@@ -1,8 +1,12 @@
 # Second Live – World Genesis
 
-**v0.15.26 · Natural Environment**
+**v0.15.27 · Free World Performance**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.27 – Free-World-Performance
+
+Wiederverwendbare Pflanzen-Instanzpuffer statt laufender Neuallokation, vereinfachte entfernte Vegetation und ein engeres Detailbudget für importierte Pflanzen. Seespiegelungen nutzen eine gemeinsame Bildrate (maximal fünf Zusatzrenderings pro Sekunde, je See höchstens 2,5), 256×256 Pixel und überspringen kleine Bodenpflanzen im Spiegelbild. Wasserwellen, Regenringe und Landschaftsspiegelungen bleiben aktiv. Free World begrenzt die Pixeldichte auf 1,25 (hohe Qualität) bzw. 1 (niedrige Qualität/Mobil); das Hotel bleibt unverändert. Keine Änderungen an Spielphysik oder Spielständen.
 
 ## Neu in 0.15.26 – Natürliche Umgebung
 

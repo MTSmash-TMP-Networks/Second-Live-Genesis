@@ -605,7 +605,7 @@ export class RoomRenderer {
     this.effects.update(dt);
     for(let i=this.cursor;i<this.pool.length;i++)this.pool[i].visible=false;
     if(this.xrMode.active){if(player)this.xrMode.place(player);this.renderer.render(scene,this.camera);return;}
-    const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight),dpr=Math.min(devicePixelRatio||1,this.quality==='1k'||mobile?1.25:1.75);
+    const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight),dpr=Math.min(devicePixelRatio||1,worldScene?(this.quality==='1k'||mobile?1:1.25):(this.quality==='1k'||mobile?1.25:1.75));
     if(w!==this.width||h!==this.height||dpr!==this.dpr){this.width=w;this.height=h;this.dpr=dpr;this.renderer.setPixelRatio(dpr);this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
     const fov=scopeZoom?28:65,far=worldScene?600:350;if(this.camera.fov!==fov||this.camera.far!==far){this.camera.fov=fov;this.camera.far=far;this.camera.updateProjectionMatrix();}
     this.camera.position.set(...eye);this.camera.lookAt(...target);this.renderer.render(scene,this.camera);

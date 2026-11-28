@@ -66,7 +66,7 @@ export function lakeShader(){
   float b=sin(dot(p,vec2(-4.3,9.1))-clock*2.02);
   float c=sin(dot(p,vec2(17.1,-9.3))+clock*2.9);
   float d=sin(dot(p,vec2(2.7,-15.9))-clock*2.4);
-  vec2 ripple=(drop(p,2.7,0.0)+drop(p,3.8,7.2))*.048*rain;
+  vec2 ripple=vec2(0.0);if(rain>0.008)ripple=(drop(p,2.7,0.0)+drop(p,3.8,7.2))*.048*rain;
   vec2 slope=vec2(a*.014+b*.010+c*.005,b*.014-a*.008+d*.005)*(1.0+storm*1.8)+ripple;
   vec3 n=normalize(vec3(slope.x,1.0,slope.y));
   vec3 v=normalize(cameraPosition-vWorld);
@@ -94,11 +94,13 @@ export function lakeShader(){
  }
  `};
 }
-function lakeReflector(geo,lake,all){
+// Shared render budget for all lakes.
+export function lakeReflectionDue(now,last,sharedLast){return now-last>=400&&now-sharedLast>=200;}
+function lakeReflector(geo,lake,all,budget,vegetation){
  // Reflector's plane is local XY with a +Z normal. Align the clipped
  // heightfield geometry to this plane, preserving every world coordinate.
  geo.translate(0,-lake.level-.006,0);geo.rotateX(Math.PI/2);
- const mesh=new Reflector(geo,{textureWidth:512,textureHeight:512,multisample:0,clipBias:.002,shader:lakeShader()});
+ const mesh=new Reflector(geo,{textureWidth:256,textureHeight:256,multisample:0,clipBias:.002,shader:lakeShader()});
  mesh.rotation.x=-Math.PI/2;mesh.position.y=lake.level+.006;
  mesh.material.transparent=true;mesh.material.depthWrite=false;mesh.material.side=THREE.DoubleSide;mesh.material.fog=true;
  mesh.name='Freshwater lake';mesh.renderOrder=3;mesh.userData.noImpact=true;
@@ -107,12 +109,14 @@ function lakeReflector(geo,lake,all){
  mesh.onBeforeRender=function(renderer,scene,camera,...args){
   const u=mesh.material.uniforms;camera.getWorldPosition(worldCamera);
   const distance=Math.hypot(worldCamera.x-lake.x,worldCamera.z-lake.z);
-  if(!camera.isPerspectiveCamera||renderer.xr?.isPresenting||worldCamera.y<lake.level+.025||distance>Math.max(lake.rx,lake.rz)+50){
+  if(!camera.isPerspectiveCamera||renderer.xr?.isPresenting||worldCamera.y<lake.level+.025||distance>Math.max(lake.rx,lake.rz)+25){
    u.reflectReady.value=0;return;
   }
-  const now=performance.now();if(now-last<66&&u.reflectReady.value>.5)return;
-  // Avoid recursive reflection renders between the two lakes.
-  const others=all.filter(o=>o!==mesh).map(o=>[o,o.visible]);
+  const now=performance.now();if(!lakeReflectionDue(now,last,budget.last))return;
+  budget.last=now;
+  // Avoid recursive reflections and skip tiny ground plants only in the
+  // reflected pass; real trees, terrain and buildings remain visible.
+  const others=all.filter(o=>o!==mesh).map(o=>[o,o.visible]);others.push([vegetation,vegetation.visible]);
   for(const [o] of others)o.visible=false;
   const target=renderer.getRenderTarget(),xr=renderer.xr.enabled,shadows=renderer.shadowMap.autoUpdate;
   try{renderReflection.call(mesh,renderer,scene,camera,...args);u.reflectReady.value=1;last=now;}
@@ -286,9 +290,10 @@ export class NatureSurface{
     mesh.receiveShadow=true;if(kind==='paint')noImpact(mesh);this.details.add(mesh);
    }
   }
+  const reflectionBudget={last:-Infinity};
   for(const lake of doc.lakes||[]){
    const geo=lakeGeometry(doc,lake);if(!geo.attributes.position.count){geo.dispose();continue;}
-   const mesh=lakeReflector(geo,lake,this.lakes);this.lakes.push(mesh);this.details.add(mesh);
+   const mesh=lakeReflector(geo,lake,this.lakes,reflectionBudget,this.vegetation.root);this.lakes.push(mesh);this.details.add(mesh);
   }
  }
  setObstacles(boxes,roads){this.vegetation.setObstacles(boxes,roads);}

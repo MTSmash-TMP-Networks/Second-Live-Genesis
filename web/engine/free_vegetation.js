@@ -7,8 +7,14 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
 
 const KINDS=['grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily','fern','stone'];
-const NEAR_BUDGET={grass:110000,tall:75000,meadow:45000,reeds:45000,cattails:35000,bush:85000,juniper:45000,hedge:30000,daisies:42000,poppies:42000,lily:50000};
-const MAX_DISTANCE={grass:64,tall:85,meadow:72,reeds:115,cattails:115,bush:115,juniper:115,hedge:95,daisies:65,poppies:65,lily:95,fern:82,stone:90};
+const NEAR_BUDGET={grass:18000,tall:14000,meadow:10000,reeds:10000,cattails:8000,bush:16000,juniper:10000,hedge:8000,daisies:8000,poppies:8000,lily:8000};
+const MAX_DISTANCE={grass:52,tall:68,meadow:60,reeds:95,cattails:95,bush:100,juniper:100,hedge:85,daisies:52,poppies:52,lily:80,fern:68,stone:75};
+const DETAIL_RADIUS=18,REBUILD_DISTANCE=10,MAX_IMPORTED_PARTS=6;
+// These are visual budgets, not gameplay or collision limits.
+export function importedPlantLimit(kind,model){
+ if(!model||!Number.isFinite(model.triangles)||model.triangles<=0||!model.parts.length||model.parts.length>MAX_IMPORTED_PARTS)return 0;
+ return Math.floor((NEAR_BUDGET[kind]||8000)/model.triangles);
+}
 function rand(seed){let n=seed>>>0;return ()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296;};}
 function clamp(x,a,b){return Math.max(a,Math.min(b,x));}
 function segmentDistance2(x,z,a,b){
@@ -87,14 +93,15 @@ export function plantSites(doc,boxes=[],roads=[]){
 
 // Low-cost, irregular 3D leaves/grass rather than flat solid-green triangles
 // or closed spheres. They remain usable when the optional network is offline.
-function localPlant(kind){
+function localPlant(kind,lowDetail=false){
  const positions=[],colors=[],r=rand(31277+KINDS.indexOf(kind)*739);
  const tri=(a,b,c,color)=>{positions.push(...a,...b,...c);for(let i=0;i<3;i++)colors.push(...color);};
  const col=(hex,t=1)=>{const c=new THREE.Color(hex).multiplyScalar(t);return [c.r,c.g,c.b];};
  function blade(x,z,h,w,angle,bend,hex){
   const dx=Math.cos(angle),dz=Math.sin(angle),sideX=-dz,sideZ=dx;let prev=null;
-  for(let i=0;i<=5;i++){
-   const t=i/5,s=w*(1-t*.91),px=x+dx*bend*t*t,pz=z+dz*bend*t*t,y=h*t;
+  const segments=lowDetail?2:5;
+  for(let i=0;i<=segments;i++){
+   const t=i/segments,s=w*(1-t*.91),px=x+dx*bend*t*t,pz=z+dz*bend*t*t,y=h*t;
    const a=[px+sideX*s,y,pz+sideZ*s],b=[px-sideX*s,y,pz-sideZ*s];
    if(prev){const c=col(hex,.58+.50*t);tri(prev[0],prev[1],a,c);tri(a,prev[1],b,c);}prev=[a,b];
   }
@@ -115,7 +122,7 @@ function localPlant(kind){
  }
  if(kind==='bush'||kind==='juniper'||kind==='hedge'){
   const h=kind==='juniper'?.62:kind==='hedge'?.9:1.06;
-  for(let i=0;i<165;i++){
+  for(let i=0;i<(lowDetail?36:165);i++){
    const a=r()*Math.PI*2,rr=Math.sqrt(r())*.53,t=.12+r()*.88,y=h*t;
    const spread=rr*Math.sqrt(Math.max(.1,1-((t-.42)*1.5)**2));
    leaf(Math.cos(a)*spread,y,Math.sin(a)*spread,.13+r()*.19,.055+r()*.05,a+(r()-.5)*2,kind==='juniper'?0x456649:0x427b39);
@@ -130,30 +137,30 @@ function localPlant(kind){
   const g=new THREE.IcosahedronGeometry(.18,1);g.scale(1,.55,.82);g.translate(0,.025,0);
   return {geometry:g,material:new THREE.MeshStandardMaterial({color:0x827e71,roughness:.94})};
  }else if(kind==='fern'){
-  for(let i=0;i<11;i++){
-   const a=i*2.39996,h=.37+r()*.23;
-   for(let j=0;j<10;j++){const t=j/10,x=Math.cos(a)*t*.55,z=Math.sin(a)*t*.55,y=h*Math.sin(t*Math.PI*.86)+.05;
+  for(let i=0;i<(lowDetail?5:11);i++){
+   const a=i*2.39996,h=.37+r()*.23,steps=lowDetail?5:10;
+   for(let j=0;j<steps;j++){const t=j/steps,x=Math.cos(a)*t*.55,z=Math.sin(a)*t*.55,y=h*Math.sin(t*Math.PI*.86)+.05;
     for(const side of [-1,1])leaf(x,y,z,(1-t)*.16+.04,.035,a+side*1.15,0x508b3a);}
   }
  }else{
   const tall=kind==='tall'||kind==='reeds'||kind==='cattails',wet=kind==='reeds'||kind==='cattails',h=wet?1.45:tall?.86:.39;
-  const n=kind==='grass'?18:kind==='meadow'?25:wet?17:19;
+  const n=lowDetail?(kind==='meadow'?9:7):kind==='grass'?18:kind==='meadow'?25:wet?17:19;
   for(let i=0;i<n;i++){
    const a=r()*Math.PI*2,rad=Math.sqrt(r())*(wet?.33:.25),x=Math.cos(a)*rad,z=Math.sin(a)*rad;
    blade(x,z,h*(.45+r()*.62),wet?.028:.014+r()*.012,a,.12+r()*.26,wet?0x6d8743:0x56893c);
   }
-  if(wet)for(let i=0;i<6;i++){
+  if(wet)for(let i=0;i<(lowDetail?2:6);i++){
    const a=r()*6.28,x=Math.cos(a)*.22,z=Math.sin(a)*.22,y=h*(.76+r()*.27);
    blade(x,z,y,.011,a,.035,0x64733e);
    if(kind==='cattails')for(let j=0;j<8;j++){const t=j*6.283/8,u=(j+1)*6.283/8,rr=.028;tri([x+Math.cos(t)*rr,y-.15,z+Math.sin(t)*rr],[x+Math.cos(u)*rr,y-.15,z+Math.sin(u)*rr],[x+Math.cos(t)*rr,y+.06,z+Math.sin(t)*rr],col(0x65482d));tri([x+Math.cos(t)*rr,y+.06,z+Math.sin(t)*rr],[x+Math.cos(u)*rr,y-.15,z+Math.sin(u)*rr],[x+Math.cos(u)*rr,y+.06,z+Math.sin(u)*rr],col(0x785134));}
   }
-  if(['meadow','daisies','poppies'].includes(kind))for(let i=0;i<(kind==='meadow'?8:5);i++){
+  if(['meadow','daisies','poppies'].includes(kind))for(let i=0;i<(lowDetail?2:kind==='meadow'?8:5);i++){
    const x=(r()-.5)*.45,z=(r()-.5)*.45,y=.19+r()*.28;
    blade(x,z,y,.008,0,0,0x638746);flower(x,y,z,kind==='poppies'?0xd52a25:i%3===0&&kind==='meadow'?0xe6bd36:0xf3eee1,.043+r()*.025);
   }
  }
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geometry.computeVertexNormals();geometry.computeBoundingSphere();
- return {geometry,material:new THREE.MeshStandardMaterial({vertexColors:true,side:THREE.DoubleSide,roughness:1})};
+ return {geometry,material:lowDetail?new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide}):new THREE.MeshStandardMaterial({vertexColors:true,side:THREE.DoubleSide,roughness:1})};
 }
 function windMaterial(material,uniforms,kind){
  if(kind==='lily'||kind==='stone')return material;
@@ -168,7 +175,7 @@ function atlasCard(map,alpha,kind){
  const geos=[],h=kind==='bush'?1.05:kind==='fern'?.65:.65,w=kind==='bush'?1.35:.8;
  for(let i=0;i<3;i++){const g=new THREE.PlaneGeometry(w,h,1,3);g.translate(0,h/2,0);g.rotateY(i*Math.PI/3);geos.push(g);}
  const geometry=mergeGeometries(geos);geos.forEach(g=>g.dispose());
- return {geometry,material:new THREE.MeshStandardMaterial({map,alphaMap:alpha,alphaTest:.42,side:THREE.DoubleSide,roughness:1})};
+ return {geometry,material:new THREE.MeshLambertMaterial({map,alphaMap:alpha,alphaTest:.42,side:THREE.DoubleSide})};
 }
 function importedPlant(raw){
  raw.updateMatrixWorld(true);const bounds=new THREE.Box3().setFromObject(raw),s=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3());
@@ -198,7 +205,7 @@ export class VegetationView{
  constructor(root){
   this.root=new THREE.Group();this.root.name='Natural ground vegetation';root.add(this.root);
   this.uniforms={plantTime:{value:0},plantWind:{value:.6}};
-  this.doc=null;this.boxes=[];this.roads=[];this.sites=[];this.batches=[];this.fallback=new Map();this.models=new Map();this.cards=new Map();this.last=null;this.key='';
+  this.doc=null;this.boxes=[];this.roads=[];this.sites=[];this.batches=[];this.pool=new Map();this.fallback=new Map();this.models=new Map();this.cards=new Map();this.last=null;this.key='';
   if(typeof document!=='undefined')this.load().catch(e=>console.warn('Optional vegetation:',e.message||e));
  }
  async load(){
@@ -222,41 +229,55 @@ export class VegetationView{
   const key=JSON.stringify([boxes,roads]);if(key===this.key)return;
   this.key=key;this.boxes=boxes;this.roads=roads;this.rebuildSites();
  }
- rebuildSites(){this.sites=plantSites(this.doc,this.boxes,this.roads);this.invalidate();this.clearBatches();}
- clearBatches(){for(const m of this.batches){m.removeFromParent();m.dispose?.();}this.batches=[];}
- getFallback(kind){
-  if(!this.fallback.has(kind))this.fallback.set(kind,localPlant(kind));
-  return this.cards.get(kind)||this.fallback.get(kind);
+ rebuildSites(){this.sites=plantSites(this.doc,this.boxes,this.roads);this.invalidate();for(const m of this.batches)m.visible=false;}
+ clearBatches(){for(const m of this.batches){m.removeFromParent();m.dispose?.();}this.batches=[];this.pool.clear();}
+ getFallback(kind,lowDetail){
+  if(lowDetail&&this.cards.has(kind))return this.cards.get(kind);
+  const key=kind+':'+lowDetail;
+  if(!this.fallback.has(key))this.fallback.set(key,localPlant(kind,lowDetail));
+  return this.fallback.get(key);
  }
- batch(kind,parts,sites){
+ batch(kind,tier,parts,sites){
   if(!sites.length)return;
   const matrix=new THREE.Matrix4(),q=new THREE.Quaternion(),p=new THREE.Vector3(),scale=new THREE.Vector3(),Y=new THREE.Vector3(0,1,0);
-  for(const {geometry,material} of parts){
-   windMaterial(material,this.uniforms,kind);
-   const m=new THREE.InstancedMesh(geometry,material,sites.length);m.name='Vegetation / '+kind;m.userData.noImpact=true;
-   m.castShadow=false;m.receiveShadow=true;
+  for(let part=0;part<parts.length;part++){
+   const {geometry,material}=parts[part],key=kind+':'+tier+':'+part;
+   let m=this.pool.get(key);
+   if(!m||m.geometry!==geometry||m.material!==material||m.instanceMatrix.count<sites.length){
+    if(m){m.removeFromParent();m.dispose?.();this.batches.splice(this.batches.indexOf(m),1);}
+    windMaterial(material,this.uniforms,kind);
+    // Grow geometrically, but reuse the GPU instance buffer when moving.
+    const capacity=2**Math.ceil(Math.log2(Math.max(1,sites.length)));
+    m=new THREE.InstancedMesh(geometry,material,capacity);m.name='Vegetation / '+kind+' / '+tier;m.userData.noImpact=true;
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);m.castShadow=false;m.receiveShadow=tier!=='far';
+    this.pool.set(key,m);this.root.add(m);this.batches.push(m);
+   }
+   m.count=sites.length;m.visible=true;
    for(let i=0;i<sites.length;i++){const s=sites[i];p.set(s.x,s.y,s.z);q.setFromAxisAngle(Y,s.yaw);scale.setScalar(s.scale);matrix.compose(p,q,scale);m.setMatrixAt(i,matrix);}
-   m.instanceMatrix.needsUpdate=true;m.computeBoundingSphere();this.root.add(m);this.batches.push(m);
+   m.instanceMatrix.needsUpdate=true;m.computeBoundingSphere();
   }
  }
  update(now,player,weather){
   this.uniforms.plantTime.value=(now/1000)%3600;this.uniforms.plantWind.value=.45+(weather.rain||0)*.6+(weather.storm||0)*1.7;
   if(!this.doc||!player)return;
   const x=player.x,z=player.z;
-  if(this.last&&Math.hypot(x-this.last[0],z-this.last[1])<7)return;
-  this.last=[x,z];this.clearBatches();
+  if(this.last&&Math.hypot(x-this.last[0],z-this.last[1])<REBUILD_DISTANCE)return;
+  this.last=[x,z];for(const m of this.batches)m.visible=false;
   const groups=new Map();
   for(const s of this.sites){
    const d=(s.x-x)**2+(s.z-z)**2;if(d>MAX_DISTANCE[s.kind]**2)continue;
    if(!groups.has(s.kind))groups.set(s.kind,[]);groups.get(s.kind).push({s,d});
   }
   for(const [kind,items] of groups){
-   const model=this.models.get(kind),limit=model?Math.max(1,Math.floor((NEAR_BUDGET[kind]||30000)/model.triangles)):0;
-   const near=[],far=[];
-   items.sort((a,b)=>a.d-b.d);
-   for(const {s,d} of items){if(model&&d<24**2&&near.length<limit)near.push(s);else far.push(s);}
-   if(near.length)this.batch(kind,model.parts,near);
-   if(far.length)this.batch(kind,[this.getFallback(kind)],far);
+   const model=this.models.get(kind),limit=importedPlantLimit(kind,model);
+   const near=[],local=[],far=[];
+   if(limit)items.sort((a,b)=>a.d-b.d);
+   for(const {s,d} of items){
+    if(d<DETAIL_RADIUS**2){if(near.length<limit)near.push(s);else local.push(s);}else far.push(s);
+   }
+   if(near.length)this.batch(kind,'model',model.parts,near);
+   if(local.length)this.batch(kind,'local',[this.getFallback(kind,false)],local);
+   if(far.length)this.batch(kind,'far',[this.getFallback(kind,true)],far);
   }
  }
  clear(){this.clearBatches();this.doc=null;this.sites=[];this.boxes=[];this.roads=[];this.key='';this.last=null;}

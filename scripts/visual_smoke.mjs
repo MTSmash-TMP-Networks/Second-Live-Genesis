@@ -1039,9 +1039,9 @@ import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle} from '.
 }
 console.log('Premium vehicle orientation, proportional scaling, driver seats, steering pivots and taxi repaint verified');
 
-import {plantSites,vegetationClearance,VegetationView} from './free_vegetation.js';
+import {plantSites,vegetationClearance,VegetationView,importedPlantLimit} from './free_vegetation.js';
 import {terrainWater} from './free_terrain.js';
-import {lakeShader} from './free_nature.js';
+import {lakeShader,lakeReflectionDue} from './free_nature.js';
 {
  const doc={version:1,half:150,step:2,heights:[],paths:[],roads:[{width:7,points:[[-140,-15],[140,-15]]}],lakes:[{x:40,z:50,rx:16,rz:12,level:.72}]};
  for(let z=-150;z<=150;z+=2)for(let x=-150;x<=150;x+=2){
@@ -1064,6 +1064,19 @@ import {lakeShader} from './free_nature.js';
  v.setObstacles(boxes,roads);v.set(doc);v.update(1000,{x:40,z:47},{rain:.7,storm:.5});
  assert.ok(v.batches.length>0&&v.batches.every(m=>m.isInstancedMesh&&m.userData.noImpact));
  assert.ok(v.uniforms.plantWind.value>1);
+ const before=new Set(v.batches);
+ v.update(1200,{x:51,z:47},{rain:.7,storm:.5});
+ assert.ok(v.batches.some(m=>m.visible&&before.has(m)),'movement must reuse vegetation instance buffers');
+ assert.ok(v.batches.every(m=>m.count<=m.instanceMatrix.count));
+ const low=v.getFallback('grass',true),high=v.getFallback('grass',false);
+ assert.ok(low.geometry.attributes.position.count<high.geometry.attributes.position.count);
+ assert.equal(importedPlantLimit('grass',{triangles:70000,parts:[{}]}),0);
+ assert.equal(importedPlantLimit('grass',{triangles:1000,parts:Array(7).fill({})}),0);
+ assert.equal(importedPlantLimit('grass',{triangles:1000,parts:[{}]}),18);
+ assert.ok(lakeReflectionDue(0,-Infinity,-Infinity));
+ assert.ok(!lakeReflectionDue(199,-Infinity,0));
+ assert.ok(!lakeReflectionDue(399,0,0));
+ assert.ok(lakeReflectionDue(400,0,200));
  v.clear();assert.equal(v.batches.length,0);assert.equal(v.root.children.length,0);
 }
 console.log('Natural vegetation spacing, deterministic placement, instancing and depth-aware lake shader verified');
