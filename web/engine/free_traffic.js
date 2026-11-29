@@ -369,6 +369,92 @@ export function nearestVehicle(rows,p){
  return (rows||[]).filter(c=>c.driverSlot==null&&Array.isArray(c.position)&&Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z)<=3.6)
   .sort((a,b)=>Math.hypot(a.position[0]-p.x,a.position[2]-p.z)-Math.hypot(b.position[0]-p.x,b.position[2]-p.z))[0]||null;
 }
+const bounded=(v,a,b)=>Math.max(a,Math.min(b,v));
+const angleDelta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
+// Render remote cars on a delayed, continuous server timeline. Never replay
+// packet bursts as accelerations; never extrapolate through a solid obstacle.
+export class VehicleMotion{
+ constructor(){this.samples=[];this.offset=null;this.playhead=-Infinity;this.identity=null;}
+ push(row,seconds,received){
+  if(!Number.isFinite(seconds)||!Number.isFinite(received))return;
+  const time=seconds*1000,last=this.samples.at(-1),identity=[row.spawnSeq??0,row.driverSlot??null,row.npc].join(':');
+  if(last&&time<last.time)return;
+  if(!last||time-last.time>1500||identity!==this.identity||Math.hypot(...row.position.map((v,i)=>v-last.position[i]))>12){
+   this.samples=[];this.offset=received-time;this.playhead=-Infinity;
+  }else{
+   this.offset+=bounded((received-time-this.offset)*.12,-12,12);
+  }
+  this.identity=identity;
+  const sample={time,position:row.position.slice(),yaw:row.yaw,speed:row.speed||0,steer:row.steer||0};
+  if(this.samples.at(-1)?.time===time)this.samples[this.samples.length-1]=sample;else this.samples.push(sample);
+  if(this.samples.length>10)this.samples.shift();
+ }
+ frame(now){
+  if(!this.samples.length)return null;
+  const last=this.samples.at(-1);
+  this.playhead=Math.min(last.time,Math.max(this.playhead,now-this.offset-360));
+  while(this.samples.length>2&&this.samples[1].time<=this.playhead)this.samples.shift();
+  const a=this.samples[0],b=this.samples[1]||a,t=b.time>a.time?bounded((this.playhead-a.time)/(b.time-a.time),0,1):0;
+  return {position:a.position.map((v,i)=>v+(b.position[i]-v)*t),yaw:a.yaw+angleDelta(a.yaw,b.yaw)*t,
+   speed:a.speed+(b.speed-a.speed)*t,steer:a.steer+(b.steer-a.steer)*t};
+ }
+}
+
+// Regional crush in vehicle-local coordinates. The original geometry is
+// retained per damaged car, not modified in the shared GLB/template cache.
+export function vehicleDent(x,y,z,damage){
+ const front=bounded((-z-1.0)/1.4,0,1)**1.5*(damage[0]||0)/100;
+ const rear=bounded((z-1.0)/1.4,0,1)**1.5*(damage[1]||0)/100;
+ const left=bounded((-x-.40)/.575,0,1)**1.4*(damage[2]||0)/100;
+ const right=bounded((x-.40)/.575,0,1)**1.4*(damage[3]||0)/100;
+ const wave=.78+.22*Math.cos(x*8+y*5+z*3);
+ return [x+(left-right)*.24*wave,y-(front+rear+left+right)*.075*wave,z+(front-rear)*.46*wave];
+}
+export function applyVehicleDamage(model,row){
+ const zones=Array.isArray(row.damage)&&row.damage.length===4?row.damage.map(v=>Number.isFinite(v)?bounded(v,0,100):0):[0,0,0,0];
+ const hp=Number.isFinite(row.hp)?bounded(row.hp,0,100):100,key=[hp,...zones].join(':');
+ if(model.damageKey===key)return;
+ model.damageKey=key;
+ if(!model.damageParts&&!zones.some(Boolean)&&hp===100)return;
+ if(!model.damageParts){
+  const root=model.root,owned=new Set(root.userData.ownedMaterials||[]),paint=root.userData.ownedPaint;
+  const candidates=[],excluded=/wheel|tyre|tire|steer|seat|interior|glass|window|windshield|lamp|light/i;
+  root.updateWorldMatrix(true,true);
+  const inverse=root.matrixWorld.clone().invert();
+  root.traverse(o=>{
+   if(!o.isMesh||!o.geometry?.attributes.position||Array.isArray(o.material))return;
+   const m=o.material;
+   if(m.transparent||excluded.test((m.name||'')+' '+o.name))return;
+   for(let node=o;node&&node!==root;node=node.parent)if(excluded.test(node.name))return;
+   if(m!==paint&&!(owned.has(m)&&(/paint|bodywork|car.?body|exterior.?body|body.?color/i.test(m.name||'')||/body|bonnet|hood|bumper|fender|door/i.test(o.name))))return;
+   const matrix=new THREE.Matrix4().multiplyMatrices(inverse,o.matrixWorld);
+   candidates.push({o,m,matrix});
+  });
+  model.damageParts=[];model.damageMaterials=new Map();let vertices=0;
+  for(const {o,m,matrix} of candidates){
+   if(!model.damageMaterials.has(m)&&m.color)model.damageMaterials.set(m,{color:m.color.clone(),roughness:m.roughness});
+   const count=o.geometry.attributes.position.count;if(vertices+count>120000)continue;vertices+=count;
+   if(!o.userData.vehicleOwnedGeometry){o.geometry=o.geometry.clone();o.userData.vehicleOwnedGeometry=true;}
+   const pos=o.geometry.attributes.position,normal=o.geometry.attributes.normal,base=new Float32Array(count*3),normals=normal?new Float32Array(count*3):null;
+   for(let i=0;i<count;i++){base[i*3]=pos.getX(i);base[i*3+1]=pos.getY(i);base[i*3+2]=pos.getZ(i);if(normals){normals[i*3]=normal.getX(i);normals[i*3+1]=normal.getY(i);normals[i*3+2]=normal.getZ(i);}}
+   model.damageParts.push({o,base,normals,matrix,inverse:matrix.clone().invert()});
+  }
+ }
+ const severity=1-hp/100;
+ for(const [m,base] of model.damageMaterials){m.color.copy(base.color).multiplyScalar(1-.38*severity);if(Number.isFinite(base.roughness))m.roughness=Math.min(1,base.roughness+.50*severity);}
+ const point=new THREE.Vector3(),damaged=zones.some(Boolean);
+ for(const part of model.damageParts){
+  const geo=part.o.geometry,pos=geo.attributes.position;
+  for(let i=0;i<pos.count;i++){
+   point.fromArray(part.base,i*3);
+   if(damaged){point.applyMatrix4(part.matrix);point.set(...vehicleDent(point.x,point.y,point.z,zones));point.applyMatrix4(part.inverse);}
+   pos.setXYZ(i,point.x,point.y,point.z);
+  }
+  pos.needsUpdate=true;geo.computeBoundingBox();geo.computeBoundingSphere();
+  if(damaged)geo.computeVertexNormals();
+  else if(part.normals&&geo.attributes.normal){const n=geo.attributes.normal;for(let i=0;i<n.count;i++)n.setXYZ(i,part.normals[i*3],part.normals[i*3+1],part.normals[i*3+2]);n.needsUpdate=true;}
+ }
+}
 export class TrafficView{
  constructor(scene){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;}
  showParking(){
@@ -386,7 +472,7 @@ export class TrafficView{
    const l=new THREE.SpotLight(0xffeed0,0,35,.27,.55,2);l.castShadow=false;l.visible=false;lightRoot.add(l,l.target);return l;
   })};
  }
- sync(rows,departed=[]){
+ sync(rows,departed=[],trafficTime=null,received=performance.now()){
   if(rows?.length)this.showParking();
   const seen=new Set();
   for(const r of rows||[]){
@@ -395,9 +481,9 @@ export class TrafficView{
    if(!a){
     const root=new THREE.Group();root.name='Traffic '+r.id;root.position.set(...r.position);root.rotation.y=r.yaw;this.scene.add(root);
     const model=fallback(r);root.add(model.root);
-    a={root,model,row:r,phase:0,lights:lamps(root),lod:-1,assetKey:null,wanted:null,pending:false,driver:null,signature:''};this.cars.set(r.id,a);
+    a={root,model,row:r,phase:0,lights:lamps(root),lod:-1,assetKey:null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion()};this.cars.set(r.id,a);
    }
-   a.row=r;
+   a.row=r;a.motion.push(r,trafficTime,received);
   }
   for(const [id,a] of this.cars)if(!seen.has(id)){this.remove(a);this.cars.delete(id);}
   const gone=new Set();
@@ -428,17 +514,21 @@ export class TrafficView{
    }
   })().catch(error=>console.warn('Vehicle import',a.row.kind,error.message||error)).finally(()=>{a.pending=false;});
  }
- step(dt,player,own,first,night){
+ step(dt,player,own,first,night,now=performance.now()){
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;
   for(const a of this.cars.values()){
-   const r=a.row,dist=Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z);
-   const target=new THREE.Vector3(...r.position);
-   if(a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,t);
-   a.root.rotation.y+=Math.atan2(Math.sin(r.yaw-a.root.rotation.y),Math.cos(r.yaw-a.root.rotation.y))*t;
+   const r=a.row,pose=r.id!==own?a.motion.frame(now):null,target=new THREE.Vector3(...(pose?.position||r.position));
+   if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,t);
+   if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*t;
+   const dist=Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z);
    a.root.visible=dist<190||r.id===own;
-   if(a.root.visible)this.load(a,dist<38||r.id===own?0:dist<90?1:2);
-   a.phase=(a.phase+(Number(r.speed)||0)*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
-   const steer=-(r.steer||0)*.40;
+   if(a.root.visible){
+    this.load(a,dist<38||r.id===own?0:dist<90?1:2);
+    applyVehicleDamage(a.model,r);
+   }
+   if(!a.root.visible)continue;
+   a.phase=(a.phase+(pose?.speed??(Number(r.speed)||0))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
+   const steer=-(pose?.steer??(r.steer||0))*.40;
    for(const w of a.model.wheels){
     if(w.pivot){w.pivot.rotation.y=w.front?steer:0;w.spin.rotation.x=-a.phase;}
     else{
@@ -450,13 +540,14 @@ export class TrafficView{
    }
    if(a.model.steering&&a.model.steeringBase)a.model.steering.quaternion.copy(a.model.steeringBase).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),-steer*2.2));
    const shadow=dist<42||r.id===own;if(a.shadow!==shadow){a.shadow=shadow;a.model.root.traverse(o=>{if(o.isMesh)o.castShadow=shadow&&!(Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent);});}
-   a.lights.head.emissiveIntensity=.08+night*2.5;a.lights.rear.emissiveIntensity=r.brake?2.6:.12+night*.6;
-   for(let i=0;i<2;i++)a.lights.blink[i].emissiveIntensity=r.indicator===(i===0?-1:1)&&Math.sin(this.time*8)>0?2.3:.04;
+   const powered=(r.hp??100)>0;
+   a.lights.head.emissiveIntensity=powered?.08+night*2.5:0;a.lights.rear.emissiveIntensity=powered?(r.brake?2.6:.12+night*.6):0;
+   for(let i=0;i<2;i++)a.lights.blink[i].emissiveIntensity=powered&&r.indicator===(i===0?-1:1)&&Math.sin(this.time*8)>0?2.3:powered?.04:0;
    if(a.model.nativeLights){
     const set=(materials,color,intensity)=>{for(const m of materials){if(!m.emissiveMap)m.emissive.setHex(color);else m.emissive.setHex(0xffffff);m.emissiveIntensity=intensity;}};
-    set(a.model.nativeLights.head,0xffeed0,.04+night*2.5);
-    set(a.model.nativeLights.rear,0xff2414,r.brake?2.6:.12+night*.6);
-    set(a.model.nativeLights.blink,0xff9911,r.indicator&&Math.sin(this.time*8)>0?1.8:.03);
+    set(a.model.nativeLights.head,0xffeed0,powered?.04+night*2.5:0);
+    set(a.model.nativeLights.rear,0xff2414,powered?(r.brake?2.6:.12+night*.6):0);
+    set(a.model.nativeLights.blink,0xff9911,powered?(r.indicator&&Math.sin(this.time*8)>0?1.8:.03):0);
     for(const m of a.model.root.userData.ownedMaterials||[])if(m.envMap)m.envMapIntensity=.24+.42*(1-night);
    }else if(a.model.root.userData.ownedPaint)a.model.root.userData.ownedPaint.envMapIntensity=.22+.50*(1-night);
    const signature=r.avatar&&dist<70?JSON.stringify(r.avatar):'';
@@ -478,7 +569,7 @@ export class TrafficView{
   }
   if(this.headlights){
    const nearest=this.cars.get(own)||[...this.cars.values()].sort((a,b)=>Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)-Math.hypot(b.root.position.x-player.x,b.root.position.z-player.z))[0];
-   const on=!!nearest&&night>.10&&Math.hypot(nearest.root.position.x-player.x,nearest.root.position.z-player.z)<45;
+   const on=!!nearest&&(nearest.row.hp??100)>0&&night>.10&&Math.hypot(nearest.root.position.x-player.x,nearest.root.position.z-player.z)<45;
    for(const [i,l] of this.headlights.lights.entries()){
     l.visible=on;l.intensity=on?140*night:0;
     if(on){const a=nearest.root;a.updateWorldMatrix(true,false);l.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.68:.68,.73,-2.38)));l.target.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.80:.80,.20,-25)));}

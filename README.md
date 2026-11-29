@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.27 · Free World Performance**
+**v0.15.28 · Vehicle Damage & Smooth Traffic**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.28 – Fahrzeugschäden und flüssiger Verkehr
+
+Gemeinsamer Fahrzeugzustand mit 0–100 Prozent, vier Schadenszonen und sichtbarer Verformung geeigneter Karosseriegeometrien. Stärkere Kollisionen und Spieltreffer beschädigen Fahrzeuge; die Höchstgeschwindigkeit sinkt und fahruntüchtige Fahrzeuge bleiben stehen. Mit R neben einem unbesetzten, angehaltenen Fahrzeug reparieren. Wracks werden frühestens nach 45 Sekunden wieder in den Verkehr eingesetzt, wenn kein Spieler im Umkreis von 45 Metern um die alte oder neue Position ist. Fahrzeugzustand gilt für die laufende Welt und wird nicht dauerhaft in SQLite gespeichert.
+
+NPC-Fahrzeuge werden auf einer verzögerten Server-Zeitleiste zwischen Positions- und Lenkungssnapshots interpoliert. Vorausschauendes Bremsen reduziert Stop-and-go. Kein zusätzlicher Grafikpass und keine neue Physikbibliothek; die vereinfachten Kollisionshüllen bleiben erhalten. Die visuelle Verformung hängt von der Geometrie der jeweiligen Modelle ab und ist keine vollständige Starrkörper-/Softbody-Crashsimulation.
 
 ## Neu in 0.15.27 – Free-World-Performance
 

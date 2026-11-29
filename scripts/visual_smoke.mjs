@@ -980,7 +980,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1003,6 +1003,29 @@ import {TrafficView,vehicleBlocked,nearestVehicle} from './free_traffic.js';
  traffic.clear();assert.equal(traffic.cars.size,0);assert.equal(scene.children.length,0);
 }
 console.log('Traffic fallback models, rotating wheels, vehicle targeting and cleanup verified');
+{
+ const motion=new VehicleMotion(),row={position:[0,0,0],yaw:Math.PI-.1,speed:4,steer:0,npc:true,spawnSeq:0};
+ for(let i=0;i<4;i++)motion.push({...row,position:[0,0,-i],yaw:i?-Math.PI+.1:row.yaw},100+i*.25,1000+i*250);
+ const turn=motion.frame(1485);
+ assert.ok(Math.abs(Math.abs(turn.yaw)-Math.PI)<.000001);
+ const p=motion.frame(1735),q=motion.frame(1760);
+ assert.ok(Math.abs(p.position[2]+1.5)<.000001);
+ assert.ok(Math.abs(q.position[2]-p.position[2]+.1)<.000001);
+ motion.push({...row,position:[30,0,0],spawnSeq:1},101,2000);
+ assert.deepEqual(motion.frame(2000).position,[30,0,0]);
+ assert.deepEqual(vehicleDent(0,.8,-2.3,[0,0,0,0]),[0,.8,-2.3]);
+ assert.ok(vehicleDent(0,.8,-2.3,[100,0,0,0])[2]>-2.1);
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene);
+ traffic.sync([{...row,id:'dent-test',kind:'sedan',color:'#aa3322',hp:100}]);
+ const a=traffic.cars.get('dent-test'),shell=a.model.root.getObjectByName('Curved bonnet and body crown');
+ const original=shell.geometry.attributes.position.array.slice();
+ applyVehicleDamage(a.model,{hp:30,damage:[100,0,0,0]});
+ assert.ok(shell.geometry.attributes.position.array.some((v,i)=>Math.abs(v-original[i])>.1));
+ applyVehicleDamage(a.model,{hp:100,damage:[0,0,0,0]});
+ assert.deepEqual(shell.geometry.attributes.position.array,original);
+ traffic.clear();
+}
+console.log('Vehicle timestamp interpolation, regional deformation and repair verified');
 
 import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle} from './free_traffic.js';
 {

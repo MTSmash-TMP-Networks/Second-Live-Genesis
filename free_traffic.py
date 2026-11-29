@@ -49,6 +49,22 @@ def car_intersects(p,yaw,q,angle):
         if abs(x*dx+z*dz)>=first+second:return False
     return True
 
+def vehicle_local(c,point):
+    dx,dz=point[0]-c['position'][0],point[2]-c['position'][2]
+    a,b=math.cos(c['yaw']),math.sin(c['yaw'])
+    return [a*dx-b*dz,point[1]-c['position'][1],b*dx+a*dz]
+
+def vehicle_zone(c,point):
+    x,_,z=vehicle_local(c,point)
+    if abs(z)/(LENGTH/2)>=abs(x)/(WIDTH/2):return 0 if z<0 else 1
+    return 2 if x<0 else 3
+
+def vehicle_ray(c,origin,direction,limit,ray_box):
+    local=vehicle_local(c,origin)
+    a,b=math.cos(c['yaw']),math.sin(c['yaw'])
+    d=[a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
+    return ray_box(local,d,[-WIDTH/2,.12,-LENGTH/2],[WIDTH,HEIGHT,LENGTH],limit)
+
 def concat(*paths):
     out=[]
     for path in paths:
@@ -116,7 +132,7 @@ class Traffic:
             c={'id':'car-'+str(i+1),'kind':kind,'assetModel':models[i],'color':color,'position':[x,terrain.height(x,z)+.085,z],'yaw':yaw,
                'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':i%4,'d':d,'cruise':5.6+(i%3)*.65,
                'owner':None,'ownerLife':None,'npc':True,'avatar':driver,'parked':parked,'input':[0.,0.],
-               'inputAt':self.last,'abandoned':None,'seatSlot':None}
+               'inputAt':self.last,'abandoned':None,'seatSlot':None,'hp':100,'damage':[0,0,0,0],'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':0}
             self.cars[c['id']]=c
     def place_initial(self,world):
         static=self.static(world)
@@ -132,9 +148,54 @@ class Traffic:
         rows=[]
         for c in self.cars.values():
             owner=players.get(c['owner'])
-            rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc')},
+            rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c['avatar'] if c['npc'] else None})
         return rows
+    def simulation_time(self):
+        return self.last-self.accumulator
+
+    def hurt(self,c,zone,amount,now):
+        if c['hp']<=0:return
+        amount=max(1,min(100,int(amount)))
+        c['hp']=max(0,c['hp']-amount)
+        c['damage'][zone]=min(100,c['damage'][zone]+amount*2)
+        if c['hp']==0:
+            c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.])
+
+    def reset_damage(self,c):
+        c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf)
+
+    def collision(self,world,c,q,angle,speed,static,now):
+        # Low-speed contact and pedestrians merely block movement.
+        if abs(speed)<2.8 or now-c['impactAt']<.45 or not self.occupied(world,c,q,angle,static,walkers=False):return
+        other=next((o for o in self.cars.values() if o is not c and car_intersects(q,angle,o['position'],o['yaw'])),None)
+        strength=abs(speed)
+        if other:
+            vx=-math.sin(angle)*speed+math.sin(other['yaw'])*other['speed']
+            vz=-math.cos(angle)*speed+math.cos(other['yaw'])*other['speed']
+            strength=math.hypot(vx,vz)
+        if strength<2.8:return
+        amount=max(1,min(45,round((strength-2.5)*3.3)))
+        c['impactAt']=now
+        self.hurt(c,vehicle_zone(c,other['position']) if other else (0 if speed>=0 else 1),amount,now)
+        if other and now-other['impactAt']>=.45:
+            other['impactAt']=now
+            self.hurt(other,vehicle_zone(other,c['position']),max(1,amount//2),now)
+
+    def repair(self,world,row,data):
+        key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
+        c=self.cars[key]
+        need(c['owner'] is None and abs(c['speed'])<.5,'Fahrzeug muss unbesetzt und angehalten sein')
+        need(math.dist(row['position'],c['position'])<=3.6,'Fahrzeug ausser Reichweite')
+        static=self.static(world)
+        for j in range(1,6):
+            q=[row['position'][k]+(c['position'][k]-row['position'][k])*j/6 for k in range(3)]
+            q[1]=self.terrain.height(q[0],q[2])
+            b,s=world.body_box(q)
+            need(not any(all(b[k]<p[k]+d[k] and b[k]+s[k]>p[k] for k in range(3)) for p,d in static),'Zugang zum Fahrzeug blockiert')
+        self.reset_damage(c)
+        return 'Fahrzeug repariert'
+
     def get(self,row):
         c=self.cars.get(row.get('vehicle'))
         return c if c and c['owner'] is not None else None
@@ -177,6 +238,7 @@ class Traffic:
         key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
         c=self.cars[key]
         need(c['owner'] is None,'Fahrzeug ist bereits besetzt')
+        need(c['hp']>0,'Fahrzeug defekt - zuerst reparieren')
         need(math.dist(row['position'],c['position'])<=3.6,'Fahrzeug ausser Reichweite')
         need(abs(c['speed'])<=2.2,'Warte bis das Fahrzeug anhaelt')
         # Do not permit entering through a wall.
@@ -237,15 +299,27 @@ class Traffic:
         for _ in range(count):
             for c in self.cars.values():
                 p=c['position'];yaw=c['yaw'];old=c['speed']
+                if c['hp']<=0:
+                    c.update(speed=0.,steer=0.,brake=True)
+                    # A wreck remains visible and solid. Recycle away from players.
+                    if c['owner'] is None and c['wreckedAt'] is not None and now-c['wreckedAt']>45 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
+                        route=self.routes[c['route']];x,z,a=route.sample(c['d'])
+                        if c['parked']:x,z,a=5.8,133.,0.
+                        q=[x,self.terrain.height(x,z)+.085,z]
+                        if all(math.dist(r['position'],q)>45 for r in world.players.values()) and not self.occupied(world,c,q,a,static):
+                            self.reset_damage(c);c.update(position=q,yaw=a,npc=True,abandoned=None,spawnSeq=c['spawnSeq']+1)
+                    continue
                 if c['owner'] is not None:
                     throttle,turn=c['input'] if now-c['inputAt']<.8 else (0.,0.)
-                    target=MAX_SPEED*throttle if throttle>=0 else REVERSE*throttle
+                    condition=.35+.65*c['hp']/100
+                    target=condition*(MAX_SPEED*throttle if throttle>=0 else REVERSE*throttle)
                     speed=approach(old,target,(7.5 if abs(target)<abs(old) or target*old<0 else 3.8)*step)
                     steer=approach(c['steer'],turn,.0+3.4*step)
                     angle=wrap(yaw-steer*speed*.17*step)
                     q=[p[0]-math.sin(angle)*speed*step,0.,p[2]-math.cos(angle)*speed*step]
                     q[1]=self.terrain.height(q[0],q[2])+.085
-                    if self.occupied(world,c,q,angle,static):speed=0.;q=p;angle=yaw
+                    if self.occupied(world,c,q,angle,static):
+                        self.collision(world,c,q,angle,speed,static,now);speed=0.;q=p;angle=yaw
                     c.update(position=q,yaw=angle,speed=speed,steer=steer,brake=abs(speed)<abs(old)-.02 or throttle<0 and old>0,indicator=0)
                     row=world.players[c['owner']];row.update(position=q[:],yaw=angle,weapon=None)
                     continue
@@ -255,19 +329,22 @@ class Traffic:
                     if c['abandoned'] is not None and now-c['abandoned']>35 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
                         route=self.routes[c['route']];x,z,angle=route.sample(c['d']);q=[x,self.terrain.height(x,z)+.085,z]
                         if all(math.dist(r['position'],q)>45 for r in world.players.values()) and not self.occupied(world,c,q,angle,static):
-                            c.update(npc=True,position=q,yaw=angle,speed=0.,abandoned=None)
+                            self.reset_damage(c);c.update(npc=True,position=q,yaw=angle,speed=0.,abandoned=None,spawnSeq=c['spawnSeq']+1)
                     continue
                 if c['parked']:continue
                 route=self.routes[c['route']]
                 # Slow through bends, near pedestrians, and before vehicles.
                 _,_,ahead=route.sample(c['d']+4.5)
-                turn=wrap(ahead-yaw);target=c['cruise']*max(.4,1-abs(turn)*.65)
+                turn=wrap(ahead-yaw);target=c['cruise']*max(.4,1-abs(turn)*.65)*(.35+.65*c['hp']/100)
                 if any(not r.get('vehicle') and math.dist(r['position'],p)<5.5 for r in world.players.values()):target=0.
-                look=max(2.4,old*.85+1.5)
+                look=max(3.,old*.85+1.5,old*old/10+1.5)
+                # Progressive braking using the existing two lookahead probes.
                 for dist in (1.25,look):
                     x,z,a=route.sample(c['d']+dist);q=[x,self.terrain.height(x,z)+.085,z]
-                    if self.occupied(world,c,q,a,static):target=0.;break
+                    if self.occupied(world,c,q,a,static):
+                        target=min(target,math.sqrt(10*max(0.,dist-1.25)));break
                 speed=approach(old,target,(8.5 if target<old else 2.5)*step)
                 nd=(c['d']+speed*step)%route.length;x,z,a=route.sample(nd);q=[x,self.terrain.height(x,z)+.085,z]
-                if self.occupied(world,c,q,a,static):speed=0.;nd=c['d'];q=p;a=yaw
-                c.update(d=nd,position=q,yaw=a,speed=speed,steer=clamp(-turn*1.5,-1.,1.),brake=speed<old-.015 or target==0.,indicator=1 if turn<-.24 else -1 if turn>.24 else 0)
+                if self.occupied(world,c,q,a,static):
+                    self.collision(world,c,q,a,speed,static,now);speed=0.;nd=c['d'];q=p;a=yaw
+                c.update(d=nd,position=q,yaw=a,speed=speed,steer=approach(c['steer'],clamp(-turn*1.5,-1.,1.),3.4*step),brake=speed<old-.015 or target==0.,indicator=1 if turn<-.24 else -1 if turn>.24 else 0)

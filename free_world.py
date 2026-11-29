@@ -7,7 +7,7 @@ from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
 from village_structure import prism_overlap, prism_ray
 from free_terrain import load_terrain
-from free_traffic import Traffic
+from free_traffic import Traffic, vehicle_ray, vehicle_zone
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
@@ -210,6 +210,7 @@ class FreeWorld:
         if revision<0:out['terrain']=self.terrain.doc
         out['vehicle']=row.get('vehicle')
         out['vehicles']=self.traffic.snapshot(self.players)
+        out['trafficTime']=self.traffic.simulation_time()
         out['departedDrivers']=list(self.traffic.departed.values())
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())
@@ -490,14 +491,24 @@ class FreeWorld:
             if npc['hp']<=0:continue
             t,zone=npc_game_hit(origin,direction,npc,stop)
             if t<stop:stop=t;target_block=None;target_scenery=None;target_npc=npc;target_zone=zone
+        target_vehicle=None
+        for car in self.traffic.cars.values():
+            t=vehicle_ray(car,origin,direction,stop,ray_box)
+            if t<stop:stop=t;target_vehicle=car;target_block=None;target_scenery=None;target_npc=None
         for key,other in self.players.items():
-            if key==player:continue
+            if key==player or other.get('vehicle'):continue
             box,size=self.body_box(other['position'],1.12 if other['stance']=='crouch' else 1.6)
             t=ray_box(origin,direction,box,size,reach)
-            if t<stop:stop=t;target=other;target_block=None;target_scenery=None;target_npc=None
-        shot={'origin':origin,'direction':direction,'distance':stop,'impact':boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc))}
+            if t<stop:stop=t;target=other;target_block=None;target_scenery=None;target_npc=None;target_vehicle=None
+        shot={'origin':origin,'direction':direction,'distance':stop,'impact':boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc,target_vehicle))}
         if now<row['shield']:return 'Spawn-Schutz aktiv',shot
         damage=self.damage_profiles[weapon][0]
+        if target_vehicle is not None:
+            point=[v+d*stop for v,d in zip(origin,direction)]
+            zone=vehicle_zone(target_vehicle,point)
+            self.traffic.hurt(target_vehicle,zone,max(1,round(damage*.5)),now)
+            shot['vehicleHit']={'id':target_vehicle['id'],'zone':zone,'hp':target_vehicle['hp']}
+            return ('Fahrzeug fahruntuechtig' if target_vehicle['hp']==0 else 'Fahrzeug beschaedigt'),shot
         if target_block is not None:
             before=block_bounds(target_block);notice=self.damage_block(target_block,direction,damage)
             key='block:'+str(target_block['id'])
@@ -561,6 +572,7 @@ class FreeWorld:
             if row.get('vehicle') and op!='vehicle_exit':raise CaptureError('Bitte zuerst aussteigen',409)
             if op=='vehicle_enter':notice=self.traffic.enter(self,player,row,data,now)
             elif op=='vehicle_exit':notice=self.traffic.exit(self,player,row,now)
+            elif op=='vehicle_repair':notice=self.traffic.repair(self,row,data)
             elif op=='sit':notice=self.sit(row,data,now)
             elif op=='stand':notice=self.stand(row,now)
             elif op=='place':notice=self.build(player,row,data,now)

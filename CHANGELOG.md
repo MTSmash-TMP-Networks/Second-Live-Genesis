@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.28 – Vehicle Damage & Smooth Traffic
+- Serverseitiger Fahrzeugzustand mit vier Schadenszonen, Kollisions- und Spieltrefferschäden, eingeschränkter Motorleistung und fahruntüchtigen Wracks. R repariert ein unbesetztes, angehaltenes Fahrzeug in Reichweite. Wiederaufbereitung entfernter Wracks und Schaden innerhalb der laufenden Welt, keine SQLite-Migration.
+- Lokale, ereignisgesteuerte Karosserieverformung, mattere Lackierung, ausgeschaltete Lichter bei Totalschaden. Gemeinsame GLB-Vorlagen bleiben unverändert; keine Verformung pro Frame.
+- Zeitgestempelte NPC-Fahrzeuginterpolation mit 360-ms-Puffer, Drehung über den kurzen Winkelweg, stetiger Rad-/Lenkbewegung und vorausschauendem Bremsen. Lokale Steuerung und bestehende Kollisionshülle bleiben serverautoritativ.
+- Neue Regressionstests für Interpolation, Kollisionsschäden, Wracks und Wiederherstellung. Keine neue Rendering-Stufe.
+
 ## 0.15.27 – Free World Performance
 - Pflanzen-Instanzpuffer mit geometrischem Kapazitätswachstum werden bei Bewegung wiederverwendet; weniger Rebuilds, reduzierte entfernte Geometrie und Lambert-Materialien, begrenztes Nahdetailbudget und keine Fernpflanzen-Schattenabfrage. Pflanzensites und Kollisionslogik unverändert.
 - Seespiegelungen teilen ein globales Budget von fünf Renderings/Sekunde und je See 2,5/Sekunde, mit 256×256 statt 512×512 Pixeln. Bodenvegetation wird nur aus der Spiegelung ausgeblendet; Wasserwellen, Regenringe und Gelände bleiben sichtbar.

@@ -96,6 +96,36 @@ class GameOnlyTest(unittest.TestCase):
             self.assertNotIn('a',world.players)
 
 
+    def test_vehicle_damage_collision_and_repair(self):
+        from free_world import FreeWorld, ray_box
+        from free_traffic import vehicle_ray, vehicle_zone
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            world.enter('a',{'slot':0,'nickname':'Driver A','avatar':DEFAULT_AVATAR})
+            traffic=world.traffic
+            taxi=traffic.cars['car-11']
+            p=taxi['position'][:]
+            self.assertEqual(taxi['hp'],100)
+            self.assertAlmostEqual(vehicle_ray(taxi,[p[0],p[1]+.8,p[2]-5],[0,0,1],8,ray_box),2.6)
+            self.assertEqual(vehicle_zone(taxi,[p[0],p[1]+.8,p[2]-2.4]),0)
+            q=[p[0],p[1],p[2]-.5]
+            wall=[[p[0]-2,p[1],p[2]-3.1],[4,3,.3]]
+            traffic.collision(world,taxi,q,0,10,[wall],now[0])
+            self.assertLess(taxi['hp'],100)
+            self.assertGreater(taxi['damage'][0],0)
+            hp=taxi['hp'];traffic.collision(world,taxi,q,0,10,[wall],now[0]+.1)
+            self.assertEqual(taxi['hp'],hp)
+            traffic.hurt(taxi,1,100,now[0])
+            self.assertEqual(taxi['hp'],0)
+            self.assertEqual(taxi['speed'],0.)
+            row=world.players['a'];row['position']=[p[0]+2,p[1],p[2]]
+            with self.assertRaises(CaptureError):traffic.enter(world,'a',row,{'id':taxi['id']},now[0])
+            traffic.repair(world,row,{'id':taxi['id']})
+            self.assertEqual(taxi['hp'],100)
+            self.assertEqual(taxi['damage'],[0,0,0,0])
+            self.assertTrue(math.isfinite(world.snapshot('a',row)['trafficTime']))
+
     def test_country_road_layout_and_terrain_migration(self):
         import sqlite3
         from contextlib import closing
