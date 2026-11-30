@@ -208,6 +208,9 @@ class FreeWorld:
                 yield self.body_box(r['position'])
             for b in self.village.structure.solids():yield b['bounds']
         if self.village.regrow(occupied()):self.revision+=1
+    @staticmethod
+    def vehicle_explosion_spawn():
+        return list(SPAWN)
     def tick_village(self,now):
         self.regrow_village()
         before=self.village.door_revision
@@ -549,7 +552,7 @@ class FreeWorld:
             zone=vehicle_zone(target_vehicle,point)
             self.traffic.hurt(target_vehicle,zone,max(1,round(damage*.5)),now)
             shot['vehicleHit']={'id':target_vehicle['id'],'zone':zone,'hp':target_vehicle['hp']}
-            return ('Fahrzeug fahruntuechtig' if target_vehicle['hp']==0 else 'Fahrzeug beschaedigt'),shot
+            return ('Fahrzeug brennt!' if target_vehicle.get('fireAt') is not None and target_vehicle.get('explodedAt') is None else 'Fahrzeug fahruntuechtig' if target_vehicle['hp']==0 else 'Fahrzeug beschaedigt'),shot
         if target_block is not None:
             before=block_bounds(target_block);notice=self.damage_block(target_block,direction,damage)
             key='block:'+str(target_block['id'])

@@ -8,7 +8,7 @@ const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
 // Exact idle-pose bounds are model-invariant for village NPCs; avoid repeating
 // the CPU skinning of every vertex when the same avatar asset is promoted.
 const villageBounds=new Map(),villageTemplates=new Map();
-let templateClock=0;
+let templateClock=0,worldAvatarQueue=Promise.resolve();
 let active=0;
 function pump(){
  while(active<3&&queue.length){
@@ -175,7 +175,8 @@ export function prepareRealistic(root,a,options,studio=false){
  const u=root.userData;if(u.disposed||u.realistic||u.realisticStatus==='loading')return;
  u.realisticStatus='loading';u.realisticError='';u.body.visible=!!u.lowDetail&&!studio;
  const look=resolveRocketboxLook(a,options);
- u.realisticTimer=setTimeout(async()=>{
+ const load=async()=>{
+  if(u.disposed)return;
   let model=null,template=null;
   try{
    let animations;
@@ -236,7 +237,17 @@ export function prepareRealistic(root,a,options,studio=false){
     u.body.visible=!studio;console.warn('Second Live Rocketbox:',look.model.file,u.realisticError);
    }
   }
- },80);
+ };
+ // Drivers and pedestrians share the same serial world-model queue. No
+ // concurrent expensive skeleton preparation just because a car arrives.
+ if(u.villageNpc){
+  worldAvatarQueue=worldAvatarQueue.then(async()=>{
+   if(u.disposed)return;
+   await new Promise(resolve=>setTimeout(resolve,80));
+   if(!u.disposed)await load();
+   await new Promise(resolve=>setTimeout(resolve,500));
+  }).catch(e=>console.warn('World avatar queue:',e.message||e));
+ }else u.realisticTimer=setTimeout(load,80);
 }
 // Keep both loops alive; a short stop does not reset the walk phase or stack fades.
 export function advanceVillageGait(r,dt,moving,playback){

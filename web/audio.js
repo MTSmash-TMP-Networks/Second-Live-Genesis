@@ -19,11 +19,15 @@ export function rainLoopWave(rate){
   return wave;
 }
 export function soundWave(kind,rate,variant=0){
-  const duration={shot:.32,click:.07,reload:.15,impact:.19,phone:.10,door:.44,thunder:3.2}[kind]||.1;
+  const duration={shot:.32,click:.07,reload:.15,impact:.19,phone:.10,door:.44,thunder:3.2,explosion:1.75}[kind]||.1;
   const out=new Float32Array(Math.ceil(rate*duration)),noise=rand(7641+variant*7919+kind.length*71);let low=0,rumble=0,bass=0;
   for(let i=0;i<out.length;i++){
     const t=i/rate,n=noise();low=.86*low+.14*n;let v;
     if(kind==='shot')v=(.56*n*Math.exp(-t*72)+.61*low*Math.exp(-t*18)+.25*Math.sin(2*Math.PI*(85+variant*8)*t)*Math.exp(-t*32));
+    else if(kind==='explosion'){
+      rumble+=(n-rumble)*.025;bass+=(n-bass)*.004;
+      v=.67*n*Math.exp(-t*48)+.82*low*Math.exp(-t*12)+1.6*rumble*Math.exp(-t*3.1)+1.8*bass*Math.exp(-t*1.9)+.36*Math.sin(2*Math.PI*46*t)*Math.exp(-t*8);
+    }
     else if(kind==='thunder'){
       rumble+=(n-rumble)*(1-Math.exp(-2*Math.PI*110/rate));bass+=(n-bass)*(1-Math.exp(-2*Math.PI*34/rate));
       const attack=Math.min(1,t/.075),decay=Math.exp(-t*.95),roll=.65+.35*Math.sin(t*9+variant*.9)**2;
@@ -49,7 +53,7 @@ export class GameAudio {
       this.greetingReady=c.decodeAudioData(bytes.buffer).then(buffer=>{this.buffers.set('greeting:0',buffer);return true;}).catch(()=>false);
     }if(this.ctx.state!=='running')await this.ctx.resume();return this.ctx.state==='running';}catch{return false;}}
   listener(eye,dir){const l=this.ctx?.listener;if(!l)return;try{if(l.positionX){l.positionX.value=eye[0];l.positionY.value=eye[1];l.positionZ.value=eye[2];l.forwardX.value=dir[0];l.forwardY.value=dir[1];l.forwardZ.value=dir[2];l.upX.value=0;l.upY.value=1;l.upZ.value=0;}else{l.setPosition(...eye);l.setOrientation(...dir,0,1,0);}}catch{}}
-  play(kind,position=null,variant=null,gain=1){const c=this.ctx;if(!this.enabled||!c||c.state!=='running'||this.sources.size>=28)return false;try{const v=kind==='greeting'?0:(variant??this.variant++%4),key=kind+':'+v;let buffer=this.buffers.get(key);if(kind==='greeting'&&!buffer)return false;if(!buffer){const wave=soundWave(kind,c.sampleRate,v);buffer=c.createBuffer(1,wave.length,c.sampleRate);buffer.copyToChannel(wave,0);this.buffers.set(key,buffer);}const source=c.createBufferSource(),level=c.createGain();source.buffer=buffer;level.gain.value=(kind==='greeting'?1.5:kind==='shot'?.82:kind==='impact'?.48:kind==='thunder'?.82:.55)*clamp(gain);source.connect(level);let node=level,panner=null;if(position&&position.every(Number.isFinite)&&c.createPanner){panner=c.createPanner();panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=1.2;panner.maxDistance=20;panner.rolloffFactor=.8;if(panner.positionX){panner.positionX.value=position[0];panner.positionY.value=position[1];panner.positionZ.value=position[2];}else panner.setPosition(...position);level.connect(panner);node=panner;}node.connect(this.master);if(kind==='shot'||kind==='impact'||kind==='door')node.connect(this.reverb);this.sources.add(source);source.onended=()=>{this.sources.delete(source);source.disconnect();level.disconnect();panner?.disconnect();};source.start();return true;}catch{return false;}}
+  play(kind,position=null,variant=null,gain=1){const c=this.ctx;if(!this.enabled||!c||c.state!=='running'||this.sources.size>=28)return false;try{const v=kind==='greeting'?0:(variant??this.variant++%4),key=kind+':'+v;let buffer=this.buffers.get(key);if(kind==='greeting'&&!buffer)return false;if(!buffer){const wave=soundWave(kind,c.sampleRate,v);buffer=c.createBuffer(1,wave.length,c.sampleRate);buffer.copyToChannel(wave,0);this.buffers.set(key,buffer);}const source=c.createBufferSource(),level=c.createGain();source.buffer=buffer;level.gain.value=(kind==='greeting'?1.5:kind==='shot'?.82:kind==='impact'?.48:kind==='thunder'?.82:kind==='explosion'?1.1:.55)*clamp(gain);source.connect(level);let node=level,panner=null;if(position&&position.every(Number.isFinite)&&c.createPanner){panner=c.createPanner();panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=kind==='explosion'?7:1.2;panner.maxDistance=kind==='explosion'?100:20;panner.rolloffFactor=.8;if(panner.positionX){panner.positionX.value=position[0];panner.positionY.value=position[1];panner.positionZ.value=position[2];}else panner.setPosition(...position);level.connect(panner);node=panner;}node.connect(this.master);if(kind==='shot'||kind==='impact'||kind==='door'||kind==='explosion')node.connect(this.reverb);this.sources.add(source);source.onended=()=>{this.sources.delete(source);source.disconnect();level.disconnect();panner?.disconnect();};source.start();return true;}catch{return false;}}
   weather(rain,sheltered=false,thunder=false){
     const c=this.ctx;if(!this.enabled||!c||c.state!=='running'){this.stopWeather();return;}
     const intensity=clamp(rain);if(thunder)this.play('thunder',null,null,sheltered?.46:.85);

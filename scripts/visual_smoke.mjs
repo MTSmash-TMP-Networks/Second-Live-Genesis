@@ -1096,7 +1096,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1172,6 +1172,27 @@ console.log('Vehicle resident original models, distance visibility and own-car p
  traffic.clear();
 }
 console.log('Vehicle timestamp interpolation, regional deformation and repair verified');
+{
+ const normal=vehicleVisualState({hp:100,condition:'normal'});
+ assert.equal(normal.smoke,0);assert.equal(normal.fire,0);assert.equal(normal.blast,-1);
+ assert.ok(vehicleVisualState({hp:55,condition:'smoke'}).smoke>0);
+ const burning=vehicleVisualState({hp:10,condition:'burning'});assert.equal(burning.fire,1);
+ const blast=vehicleVisualState({hp:0,condition:'exploded',explosionAge:.2},.1);
+ assert.ok(blast.blast>=0&&blast.blast<1.6&&blast.fire>0);
+ assert.equal(vehicleVisualState({condition:'exploded',explosionAge:21}).smoke,0);
+ const scene=new THREE.Scene(),fx=new VehicleFireEffects(scene);
+ const root=new THREE.Group(),row={condition:'burning',hp:10};
+ const cars=new Map([['one',{root,row,receivedAt:1000,fxSeed:1}]]);
+ fx.step(cars,{x:0,z:0},1,1000,{});
+ assert.ok(fx.smoke.count>0&&fx.fire.count>0&&fx.light.intensity>0);
+ assert.ok(fx.smoke.count<=768&&fx.fire.count<=768);
+ row.condition='exploded';row.explosionAge=.1;fx.step(cars,{x:0,z:0},1.1,1000,{});
+ assert.ok(fx.fire.count>=24);
+ fx.step(cars,{x:1000,z:1000},1.2,1100,{});
+ assert.equal(fx.fire.count,0);assert.equal(fx.light.intensity,0);
+ fx.dispose();assert.equal(scene.children.length,0);
+}
+console.log('Traffic fire stages, bounded particle pools, distance culling and cleanup verified');
 
 import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle} from './free_traffic.js';
 {

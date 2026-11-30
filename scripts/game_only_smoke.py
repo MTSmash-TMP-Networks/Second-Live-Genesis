@@ -98,7 +98,7 @@ class GameOnlyTest(unittest.TestCase):
 
     def test_vehicle_damage_collision_and_repair(self):
         from free_world import FreeWorld, ray_box
-        from free_traffic import vehicle_ray, vehicle_zone
+        from free_traffic import vehicle_ray, vehicle_zone, vehicle_condition, FIRE_SECONDS, WRECK_FIRE_SECONDS
         now=[100.]
         with tempfile.TemporaryDirectory() as tmp:
             world=FreeWorld(tmp,lambda:now[0])
@@ -116,14 +116,38 @@ class GameOnlyTest(unittest.TestCase):
             self.assertGreater(taxi['damage'][0],0)
             hp=taxi['hp'];traffic.collision(world,taxi,q,0,10,[wall],now[0]+.1)
             self.assertEqual(taxi['hp'],hp)
-            traffic.hurt(taxi,1,100,now[0])
+            traffic.reset_damage(taxi)
+            traffic.hurt(taxi,0,45,now[0])
+            self.assertEqual(vehicle_condition(taxi),'smoke')
+            traffic.hurt(taxi,0,25,now[0])
+            self.assertEqual(vehicle_condition(taxi),'heavy-smoke')
+            traffic.hurt(taxi,1,20,now[0])
+            self.assertEqual(vehicle_condition(taxi),'burning')
+            fire_at=taxi['fireAt']
+            traffic.hurt(taxi,1,100,now[0]+.1)
+            self.assertEqual(taxi['fireAt'],fire_at)
             self.assertEqual(taxi['hp'],0)
             self.assertEqual(taxi['speed'],0.)
             row=world.players['a'];row['position']=[p[0]+2,p[1],p[2]]
             with self.assertRaises(CaptureError):traffic.enter(world,'a',row,{'id':taxi['id']},now[0])
+            with self.assertRaises(CaptureError):traffic.repair(world,row,{'id':taxi['id']})
+            now[0]+=FIRE_SECONDS+.1;traffic.tick(world,now[0])
+            self.assertEqual(vehicle_condition(taxi),'exploded')
+            self.assertEqual(taxi['explosionSeq'],1)
+            self.assertEqual(taxi['damage'],[100,100,100,100])
+            self.assertFalse(taxi['npc'])
+            snap=next(v for v in traffic.snapshot(world.players) if v['id']==taxi['id'])
+            self.assertEqual(snap['condition'],'exploded')
+            self.assertEqual(snap['explosionSeq'],1)
+            self.assertIsNotNone(snap['explosionAge'])
+            with self.assertRaises(CaptureError):traffic.repair(world,row,{'id':taxi['id']})
+            now[0]+=WRECK_FIRE_SECONDS+.1;traffic.tick(world,now[0])
+            self.assertEqual(taxi['explosionSeq'],1)
             traffic.repair(world,row,{'id':taxi['id']})
             self.assertEqual(taxi['hp'],100)
             self.assertEqual(taxi['damage'],[0,0,0,0])
+            self.assertEqual(vehicle_condition(taxi),'normal')
+            self.assertEqual(taxi['explosionSeq'],1)
             self.assertTrue(math.isfinite(world.snapshot('a',row)['trafficTime']))
 
     def test_country_road_layout_and_terrain_migration(self):

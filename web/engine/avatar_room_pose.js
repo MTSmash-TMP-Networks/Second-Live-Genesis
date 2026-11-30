@@ -59,7 +59,8 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
     const sign=side==='Left'?-1:1;
     bend(root,rig,side,'UpLeg','Leg','Foot',[sign*.08,-.26,-1],[0,-1,.1]);
     aimBone(root,rig[side+'Foot'],rig[side+'ToeBase'],[0,-.10,-1]);
-    bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.18,-1,-.12],[0,-.38,-1]);
+    if(pose.driving)bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.16,-.56,-.84],[sign*.10,.27,-1]);
+    else bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.18,-1,-.12],[0,-.38,-1]);
    }
    offsetTo(root,r.pivot,rig.Hips,[0,hip,0]);
    if(rig.Head&&rig.Head.parent){
@@ -72,7 +73,7 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
    for(let i=0;i<2;i++){
     for(const part of [u.legs[i],u.knees[i],u.arms[i],u.elbows[i]])remember(root,part);
     u.legs[i].rotation.x=1.30;u.knees[i].rotation.x=-1.40;
-    u.arms[i].rotation.x=.22;u.elbows[i].rotation.x=1.05;
+    u.arms[i].rotation.x=pose.driving?.88:.22;u.elbows[i].rotation.x=pose.driving?.72:1.05;
    }
   }
  }else if(pose?.kind==='lie'){

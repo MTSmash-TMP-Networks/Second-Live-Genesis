@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.34 – Realistic Drivers & Vehicle Destruction
+- Realistische Rocketbox-Fahrer mit gemeinsamem Avatar-Cache, gestaffeltem Laden, angepasster Lenkradpose und Wiederverwendung beim Aussteigen.
+- Serverseitige Schadensstufen mit Rauch, Brand, zeitgesteuerter Explosion, Fahrerflucht, verkohltem Wrack und anschließender Reparatur; Explosionsschäden an nahen Fahrzeugen.
+- Stärkere Karosserieverformung, Fensterverlust am Wrack, begrenzte Rauch-/Feuerpartikel, gemeinsame Lichtquelle und synchronisierter Explosionssound.
+- F3 zeigt Fahrer-Echtmodelle, Brände und Wracks. Sichtweite und Renderoptimierungen aus 0.15.33 bleiben erhalten.
+- Regressionstests für Schadenszustände, Ereignisnummern, Reparatur, Partikelbudget und Audio.
+
 ## 0.15.33 – Resident Vehicles & Local View
 - Stabile Original-Fahrzeugmodelle unabhängig von FPS-Profilen, normale LOD1 und eigene LOD0 bevorzugt, gestaffelte Importe und erneute Versuche nach Ladefehlern. Bereits geladene Fahrzeuge bleiben beim Ausblenden im Speicher.
 - Free World: normale Kamerareichweite 130 m statt 600 m, weicher Nebel bei 75–95 m, bei Regen näher. Fernsicht im Zielfernrohr bis 330 m; Himmel und Wetter bleiben erhalten.

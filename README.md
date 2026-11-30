@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.33 · Resident Vehicles & Local View**
+**v0.15.34 · Realistic Drivers & Vehicle Destruction**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.34 – Realistic Drivers & Vehicle Destruction
+
+Fahrer verwenden dieselben realistischen Rocketbox-Charaktermodelle wie die übrigen Dorfbewohner. Das Laden und die Wiederholungsversuche erfolgen gestaffelt; Modellvorlagen werden geteilt. Die Sitzpose wird für das Lenkrad angepasst, beim Aussteigen bleibt das geladene Charaktermodell erhalten. Die Sichtweiten- und Fahrzeugoptimierungen aus 0.15.33 bleiben aktiv.
+
+Das Fahrzeugschadensmodell umfasst stärkere lokale Verformung, Rauch ab 55 % Zustand, dichten Rauch ab 30 % und Feuer ab 15 %. Sechs Sekunden nach Brandbeginn explodiert das Fahrzeug serverseitig. Fahrer versuchen vorher auszusteigen; verbleibende Spieler im Fahrzeug werden neu gespawnt. Explosionen können im Nahbereich andere Fahrzeuge beschädigen, nicht aber Gebäude oder Fußgänger. Danach bleibt ein verkohltes, vorübergehend brennendes Wrack zurück. Eine Reparatur ist erst nach Ende des Brandes möglich. Ein begrenzter Partikelpool, eine gemeinsame Brandlichtquelle, positionsabhängiger Explosionssound und synchronisierte Ereignisnummern halten die Effekte möglichst ressourcenschonend.
 
 ## Neu in 0.15.33 – Resident Vehicles & Local View
 

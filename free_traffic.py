@@ -10,6 +10,18 @@ LENGTH=4.8
 HEIGHT=1.65
 MAX_SPEED=13.0
 REVERSE=4.0
+# Fictional gameplay timing, not a physical combustion model.
+FIRE_SECONDS=6.0
+WRECK_FIRE_SECONDS=12.0
+FIRE_HP=15
+
+def vehicle_condition(c):
+    if c.get('explodedAt') is not None:return 'exploded'
+    if c.get('fireAt') is not None:return 'burning'
+    if c['hp']<=30:return 'heavy-smoke'
+    if c['hp']<=55:return 'smoke'
+    if c['hp']<100:return 'damaged'
+    return 'normal'
 
 def clamp(v,lo,hi):return max(lo,min(hi,v))
 def approach(v,target,delta):return v+clamp(target-v,-delta,delta)
@@ -132,7 +144,7 @@ class Traffic:
             c={'id':'car-'+str(i+1),'kind':kind,'assetModel':models[i],'color':color,'position':[x,terrain.height(x,z)+.085,z],'yaw':yaw,
                'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':i%4,'d':d,'cruise':5.6+(i%3)*.65,
                'owner':None,'ownerLife':None,'npc':True,'avatar':driver,'parked':parked,'input':[0.,0.],
-               'inputAt':self.last,'abandoned':None,'seatSlot':None,'hp':100,'damage':[0,0,0,0],'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':0}
+               'inputAt':self.last,'abandoned':None,'seatSlot':None,'hp':100,'damage':[0,0,0,0],'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':0,'fireAt':None,'explodedAt':None,'explosionSeq':0}
             self.cars[c['id']]=c
     def place_initial(self,world):
         static=self.static(world)
@@ -145,11 +157,14 @@ class Traffic:
                     c.update(position=p,yaw=yaw,d=nd,parked=False);break
             else:self.cars.pop(key,None)
     def snapshot(self,players):
-        rows=[]
+        rows=[];now=self.last
         for c in self.cars.values():
             owner=players.get(c['owner'])
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
-                         'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c['avatar'] if c['npc'] else None})
+                         'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c['avatar'] if c['npc'] else None,
+                         'condition':vehicle_condition(c),'explosionSeq':c.get('explosionSeq',0),
+                         'fireRemaining':max(0.,FIRE_SECONDS-(now-c['fireAt'])) if c.get('fireAt') is not None and c.get('explodedAt') is None else None,
+                         'explosionAge':max(0.,now-c['explodedAt']) if c.get('explodedAt') is not None else None})
         return rows
     def simulation_time(self):
         return self.last-self.accumulator
@@ -159,11 +174,37 @@ class Traffic:
         amount=max(1,min(100,int(amount)))
         c['hp']=max(0,c['hp']-amount)
         c['damage'][zone]=min(100,c['damage'][zone]+amount*2)
+        if c['hp']<=FIRE_HP and c.get('fireAt') is None:c['fireAt']=now
         if c['hp']==0:
             c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.])
 
     def reset_damage(self,c):
-        c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf)
+        c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf,fireAt=None,explodedAt=None)
+        # explosionSeq is monotonic even across repair and respawn.
+
+    def explode(self,world,c,now):
+        if c.get('explodedAt') is not None:return
+        owner=c.get('owner');row=world.players.get(owner)
+        if row and row.get('vehicle')==c['id']:
+            # Use the same non-graphic game respawn as other defeats. Increment
+            # life so an in-flight drive packet is not parsed as walking input.
+            self.release(owner,row,now)
+            spawn=world.vehicle_explosion_spawn()
+            row.update(hp=100,life=row['life']+1,position=spawn,yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk')
+        c.update(hp=0,damage=[100,100,100,100],speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],
+                 owner=None,ownerLife=None,seatSlot=None,npc=False,wreckedAt=now,explodedAt=now,explosionSeq=c.get('explosionSeq',0)+1)
+        # Bounded arcade splash to other cars only, never persistent buildings.
+        for other in self.cars.values():
+            if other is not c and other['hp']>0 and math.dist(c['position'],other['position'])<5.5:
+                self.hurt(other,vehicle_zone(other,c['position']),25,now)
+
+    def escape_burning_car(self,world,c,now):
+        if not c['npc'] or abs(c['speed'])>2.2:return False
+        p=self.safe_exit(world,c)
+        if p is None:return False
+        self.departed[c['id']]={'id':c['id'],'position':p,'yaw':c['yaw'],'avatar':c['avatar'],'until':now+12.,'moving':False}
+        c.update(npc=False,speed=0.,steer=0.,brake=True,input=[0.,0.],abandoned=now)
+        return True
 
     def collision(self,world,c,q,angle,speed,static,now):
         # Low-speed contact and pedestrians merely block movement.
@@ -186,6 +227,8 @@ class Traffic:
         key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
         c=self.cars[key]
         need(c['owner'] is None and abs(c['speed'])<.5,'Fahrzeug muss unbesetzt und angehalten sein')
+        now=self.last
+        need(c.get('fireAt') is None or c.get('explodedAt') is not None and now-c['explodedAt']>=WRECK_FIRE_SECONDS,'Fahrzeug brennt - Abstand halten')
         need(math.dist(row['position'],c['position'])<=3.6,'Fahrzeug ausser Reichweite')
         static=self.static(world)
         for j in range(1,6):
@@ -238,7 +281,7 @@ class Traffic:
         key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
         c=self.cars[key]
         need(c['owner'] is None,'Fahrzeug ist bereits besetzt')
-        need(c['hp']>0,'Fahrzeug defekt - zuerst reparieren')
+        need(c['hp']>0 and c.get('fireAt') is None,'Fahrzeug brennt oder ist defekt - zuerst reparieren')
         need(math.dist(row['position'],c['position'])<=3.6,'Fahrzeug ausser Reichweite')
         need(abs(c['speed'])<=2.2,'Warte bis das Fahrzeug anhaelt')
         # Do not permit entering through a wall.
@@ -285,6 +328,11 @@ class Traffic:
             if c['owner'] is not None and (not owner or owner.get('vehicle')!=c['id'] or owner['life']!=c['ownerLife']):
                 if owner and owner.get('vehicle')==c['id']:owner['vehicle']=None
                 c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,speed=0.,steer=0.,input=[0.,0.],brake=True,abandoned=now)
+        # Fire deadlines use server time, not the capped movement step. Even
+        # after a delayed poll an explosion happens exactly once.
+        for c in self.cars.values():
+            if c.get('fireAt') is not None and c.get('explodedAt') is None and now-c['fireAt']>=FIRE_SECONDS:
+                self.explode(world,c,now)
         if dt<=0:return
         # Exiting civilian NPCs walk away from the vehicle when space permits.
         for d in self.departed.values():
@@ -299,10 +347,12 @@ class Traffic:
         for _ in range(count):
             for c in self.cars.values():
                 p=c['position'];yaw=c['yaw'];old=c['speed']
+                burning=c.get('fireAt') is not None and c.get('explodedAt') is None
+                if burning and c['npc'] and self.escape_burning_car(world,c,now):continue
                 if c['hp']<=0:
                     c.update(speed=0.,steer=0.,brake=True)
                     # A wreck remains visible and solid. Recycle away from players.
-                    if c['owner'] is None and c['wreckedAt'] is not None and now-c['wreckedAt']>45 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
+                    if c['owner'] is None and c.get('explodedAt') is not None and c['wreckedAt'] is not None and now-c['wreckedAt']>45 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
                         route=self.routes[c['route']];x,z,a=route.sample(c['d'])
                         if c['parked']:x,z,a=5.8,133.,0.
                         q=[x,self.terrain.height(x,z)+.085,z]
@@ -312,6 +362,7 @@ class Traffic:
                 if c['owner'] is not None:
                     throttle,turn=c['input'] if now-c['inputAt']<.8 else (0.,0.)
                     condition=.35+.65*c['hp']/100
+                    if burning:condition*=.45
                     target=condition*(MAX_SPEED*throttle if throttle>=0 else REVERSE*throttle)
                     speed=approach(old,target,(7.5 if abs(target)<abs(old) or target*old<0 else 3.8)*step)
                     steer=approach(c['steer'],turn,.0+3.4*step)
@@ -326,7 +377,7 @@ class Traffic:
                 if not c['npc']:
                     # An abandoned car stays where the player left it. Rejoin
                     # traffic only when nobody can see the reset or occupy its start.
-                    if c['abandoned'] is not None and now-c['abandoned']>35 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
+                    if not burning and c['abandoned'] is not None and now-c['abandoned']>35 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
                         route=self.routes[c['route']];x,z,angle=route.sample(c['d']);q=[x,self.terrain.height(x,z)+.085,z]
                         if all(math.dist(r['position'],q)>45 for r in world.players.values()) and not self.occupied(world,c,q,angle,static):
                             self.reset_damage(c);c.update(npc=True,position=q,yaw=angle,speed=0.,abandoned=None,spawnSeq=c['spawnSeq']+1)
@@ -336,7 +387,7 @@ class Traffic:
                 # Slow through bends, near pedestrians, and before vehicles.
                 _,_,ahead=route.sample(c['d']+4.5)
                 turn=wrap(ahead-yaw);target=c['cruise']*max(.4,1-abs(turn)*.65)*(.35+.65*c['hp']/100)
-                if any(not r.get('vehicle') and math.dist(r['position'],p)<5.5 for r in world.players.values()):target=0.
+                if burning or any(not r.get('vehicle') and math.dist(r['position'],p)<5.5 for r in world.players.values()):target=0.
                 look=max(3.,old*.85+1.5,old*old/10+1.5)
                 # Progressive braking using the existing two lookahead probes.
                 for dist in (1.25,look):

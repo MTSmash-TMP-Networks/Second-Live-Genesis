@@ -4,7 +4,8 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
-import {createCharacter,animateCharacter,disposeCharacter} from './character.js';
+import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} from './character.js';
+import {prepareRealistic} from './realistic_character.js';
 import {applyRoomAvatarPose,resetRoomAvatarPose} from './avatar_room_pose.js';
 
 const WIDTH=1.95,LENGTH=4.8,HALF_W=WIDTH/2,HALF_L=LENGTH/2;
@@ -446,15 +447,15 @@ export function vehicleDent(x,y,z,damage){
  const rear=bounded((z-1.0)/1.4,0,1)**1.5*(damage[1]||0)/100;
  const left=bounded((-x-.40)/.575,0,1)**1.4*(damage[2]||0)/100;
  const right=bounded((x-.40)/.575,0,1)**1.4*(damage[3]||0)/100;
- const wave=.78+.22*Math.cos(x*8+y*5+z*3);
- return [x+(left-right)*.24*wave,y-(front+rear+left+right)*.075*wave,z+(front-rear)*.46*wave];
+ const wave=.76+.24*Math.cos(x*8+y*5+z*3),crush=front+rear+left+right;
+ return [x+(left-right)*.38*wave+.045*Math.sin(z*12)*crush,y-crush*.15*wave+.08*Math.sin(z*8+x*5)*crush,z+(front-rear)*.76*wave];
 }
 export function applyVehicleDamage(model,row){
  const zones=Array.isArray(row.damage)&&row.damage.length===4?row.damage.map(v=>Number.isFinite(v)?bounded(v,0,100):0):[0,0,0,0];
- const hp=Number.isFinite(row.hp)?bounded(row.hp,0,100):100,key=[hp,...zones].join(':');
+ const hp=Number.isFinite(row.hp)?bounded(row.hp,0,100):100,condition=row.condition||'normal',key=[hp,...zones,condition].join(':');
  if(model.damageKey===key)return;
  model.damageKey=key;
- if(!model.damageParts&&!zones.some(Boolean)&&hp===100)return;
+ if(!model.damageParts&&!zones.some(Boolean)&&hp===100&&condition==='normal')return;
  if(!model.damageParts){
   const root=model.root,owned=new Set(root.userData.ownedMaterials||[]),paint=root.userData.ownedPaint;
   const candidates=[],excluded=/wheel|tyre|tire|steer|seat|interior|glass|window|windshield|lamp|light/i;
@@ -469,18 +470,31 @@ export function applyVehicleDamage(model,row){
    const matrix=new THREE.Matrix4().multiplyMatrices(inverse,o.matrixWorld);
    candidates.push({o,m,matrix});
   });
-  model.damageParts=[];model.damageMaterials=new Map();let vertices=0;
+  model.damageParts=[];model.damageMaterials=new Map();model.damageWindows=[];let vertices=0;
+  root.traverse(o=>{
+   if(!o.isMesh||Array.isArray(o.material))return;
+   const m=o.material,label=(m.name||'')+' '+o.name;
+   if(/glass|window|windshield/i.test(label)&&!(/lamp|light|mirror/i.test(label)))model.damageWindows.push({mesh:o,visible:o.visible});
+   if((owned.has(m)||m===paint)&&m.color&&!/glass|window|windshield/i.test(label))model.damageMaterials.set(m,{color:m.color.clone(),roughness:m.roughness});
+  });
   for(const {o,m,matrix} of candidates){
    if(!model.damageMaterials.has(m)&&m.color)model.damageMaterials.set(m,{color:m.color.clone(),roughness:m.roughness});
-   const count=o.geometry.attributes.position.count;if(vertices+count>120000)continue;vertices+=count;
+   const count=o.geometry.attributes.position.count;if(vertices+count>48000)continue;vertices+=count;
    if(!o.userData.vehicleOwnedGeometry){o.geometry=o.geometry.clone();o.userData.vehicleOwnedGeometry=true;}
    const pos=o.geometry.attributes.position,normal=o.geometry.attributes.normal,base=new Float32Array(count*3),normals=normal?new Float32Array(count*3):null;
    for(let i=0;i<count;i++){base[i*3]=pos.getX(i);base[i*3+1]=pos.getY(i);base[i*3+2]=pos.getZ(i);if(normals){normals[i*3]=normal.getX(i);normals[i*3+1]=normal.getY(i);normals[i*3+2]=normal.getZ(i);}}
    model.damageParts.push({o,base,normals,matrix,inverse:matrix.clone().invert()});
   }
  }
- const severity=1-hp/100;
- for(const [m,base] of model.damageMaterials){m.color.copy(base.color).multiplyScalar(1-.38*severity);if(Number.isFinite(base.roughness))m.roughness=Math.min(1,base.roughness+.50*severity);}
+ const severity=1-hp/100,burned=condition==='exploded';
+ for(const [m,base] of model.damageMaterials){
+  m.color.copy(base.color);
+  if(burned)m.color.multiplyScalar(.14).lerp(new THREE.Color(0x302b26),.65);
+  else m.color.multiplyScalar(1-.53*severity);
+  if(Number.isFinite(base.roughness))m.roughness=burned?1:Math.min(1,base.roughness+.60*severity);
+ }
+ for(const w of model.damageWindows)w.mesh.visible=w.visible&&!burned;
+ const shapeKey=zones.join(':');if(model.shapeKey===shapeKey)return;model.shapeKey=shapeKey;
  const point=new THREE.Vector3(),damaged=zones.some(Boolean);
  for(const part of model.damageParts){
   const geo=part.o.geometry,pos=geo.attributes.position;
@@ -494,6 +508,127 @@ export function applyVehicleDamage(model,row){
   else if(part.normals&&geo.attributes.normal){const n=geo.attributes.normal;for(let i=0;i<n.count;i++)n.setXYZ(i,part.normals[i*3],part.normals[i*3+1],part.normals[i*3+2]);n.needsUpdate=true;}
  }
 }
+
+// Two reusable point batches for all visible vehicle effects. No per-particle
+// mesh, texture download, dynamic geometry creation or independent light.
+const VEHICLE_PARTICLES=768;
+const vehicleParticleVertex=`
+ attribute float particleSize;
+ attribute float particleOpacity;
+ attribute float particleSeed;
+ varying float vOpacity;
+ varying float vSeed;
+ varying vec3 vTint;
+ uniform float viewportHeight;
+ #include <fog_pars_vertex>
+ void main(){
+  vec4 mvPosition=modelViewMatrix*vec4(position,1.0);
+  gl_Position=projectionMatrix*mvPosition;
+  gl_PointSize=clamp(particleSize*projectionMatrix[1][1]*viewportHeight/(2.0*max(1.0,-mvPosition.z)),1.0,128.0);
+  vOpacity=particleOpacity;vSeed=particleSeed;vTint=color;
+  #include <fog_vertex>
+ }`;
+const vehicleParticleFragment=`
+ varying float vOpacity;
+ varying float vSeed;
+ varying vec3 vTint;
+ uniform float fiery;
+ #include <fog_pars_fragment>
+ void main(){
+  vec2 p=gl_PointCoord*2.0-1.0;
+  float d=length(p);
+  float wave=sin(p.x*8.0+p.y*5.0+vSeed)*cos(p.y*9.0-p.x*4.0+vSeed*1.7);
+  float edge=1.0-smoothstep(0.10,1.0,d+0.12*wave);
+  float a=vOpacity*edge*(0.78+0.22*wave);
+  if(a<0.008)discard;
+  vec3 tint=vTint*(1.0+fiery*0.7*exp(-d*d*6.0));
+  gl_FragColor=vec4(tint,a);
+  #include <fog_fragment>
+ }`;
+function vehicleParticleBatch(root,fiery){
+ const geometry=new THREE.BufferGeometry(),attrs={};
+ for(const [name,size] of [['position',3],['color',3],['particleSize',1],['particleOpacity',1],['particleSeed',1]]){
+  const attr=new THREE.BufferAttribute(new Float32Array(VEHICLE_PARTICLES*size),size).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute(name,attr);attrs[name]=attr;
+ }
+ geometry.setDrawRange(0,0);
+ const material=new THREE.ShaderMaterial({
+  uniforms:THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{viewportHeight:{value:720},fiery:{value:fiery?1:0}}]),
+  vertexShader:vehicleParticleVertex,fragmentShader:vehicleParticleFragment,vertexColors:true,
+  fog:true,transparent:true,depthWrite:false,blending:fiery?THREE.AdditiveBlending:THREE.NormalBlending,toneMapped:false
+ });
+ const points=new THREE.Points(geometry,material),size=new THREE.Vector2();
+ points.frustumCulled=false;points.visible=false;points.renderOrder=fiery?4:3;
+ points.onBeforeRender=renderer=>{renderer.getDrawingBufferSize(size);material.uniforms.viewportHeight.value=size.y;};
+ root.add(points);return {geometry,material,points,attrs,count:0};
+}
+function fxParticle(b,x,y,z,size,alpha,r,g,blue,seed){
+ const i=b.count;if(i>=VEHICLE_PARTICLES||alpha<=0)return;b.count++;
+ b.attrs.position.setXYZ(i,x,y,z);b.attrs.color.setXYZ(i,r,g,blue);
+ b.attrs.particleSize.setX(i,size);b.attrs.particleOpacity.setX(i,alpha);b.attrs.particleSeed.setX(i,seed);
+}
+const fxNoise=n=>{const x=Math.sin(n*127.1+311.7)*43758.5453;return x-Math.floor(x);};
+export function vehicleVisualState(row,elapsed=0){
+ const condition=row.condition||((row.hp??100)<=30?'heavy-smoke':(row.hp??100)<=55?'smoke':'normal');
+ const age=Number.isFinite(row.explosionAge)?Math.max(0,row.explosionAge+elapsed):Infinity;
+ return {smoke:condition==='smoke'?0.45:condition==='heavy-smoke'?0.85:condition==='burning'?1:condition==='exploded'&&age<20?Math.max(.15,1-age/20):0,
+  fire:condition==='burning'?1:condition==='exploded'&&age<12?Math.max(0,1-age/12):0,
+  blast:condition==='exploded'&&age<1.6?age:-1};
+}
+export class VehicleFireEffects{
+ constructor(scene){
+  this.root=new THREE.Group();this.root.name='Traffic fire particle pools';scene.add(this.root);
+  this.smoke=vehicleParticleBatch(this.root,false);this.fire=vehicleParticleBatch(this.root,true);
+  this.light=new THREE.PointLight(0xff782e,0,18,2);this.root.add(this.light);
+  this.light.castShadow=false;this.light.visible=true;
+ }
+ step(cars,player,time,now,performance){
+  this.smoke.count=this.fire.count=0;this.light.intensity=0;
+  let nearest=Infinity;
+  for(const a of cars.values()){
+   if(!a.root.visible)continue;
+   const p=a.root.position,dist=Math.hypot(p.x-player.x,p.z-player.z);
+   if(dist>100)continue;
+   const fx=vehicleVisualState(a.row,Math.max(0,(now-(a.receivedAt??now))/1000));
+   if(!fx.smoke&&!fx.fire&&fx.blast<0)continue;
+   const scale=dist<35?1:.5,seed=(a.fxSeed||1)*37.9,back=a.row.assetModel==='mid-engine-supercar'?1.25:-1.45;
+   const sx=p.x+Math.sin(a.root.rotation.y)*back,sz=p.z+Math.cos(a.root.rotation.y)*back,sy=p.y+.94;
+   // Deterministic looping billboards: particles do not accumulate on stalls.
+   for(let i=0,n=Math.ceil(16*scale*fx.smoke);i<n;i++){
+    const v=(time*.43+i/n+fxNoise(seed+i)*.15)%1,k=seed+i*3;
+    const spread=.20+v*.85,ang=fxNoise(k+2)*Math.PI*2;
+    const gray=fx.fire?.095:.20;
+    fxParticle(this.smoke,sx+Math.cos(ang)*spread+v*.65,sy+v*5.2,sz+Math.sin(ang)*spread,.65+v*2.8,fx.smoke*.48*Math.sin(Math.PI*v),gray,gray*.96,gray*.93,k);
+   }
+   for(let i=0,n=Math.ceil(13*scale*fx.fire);i<n;i++){
+    const v=(time*1.55+i/n+fxNoise(seed+i+77)*.12)%1,k=seed+i*5+70;
+    const ang=fxNoise(k)*Math.PI*2;
+    fxParticle(this.fire,sx+Math.cos(ang)*(.72-v*.35),sy+v*1.85,sz+Math.sin(ang)*(.72-v*.35),.45+v*.55,fx.fire*(1-v)*.88,1,.60-v*.43,.08,k);
+   }
+   if(fx.blast>=0){
+    const t=fx.blast,v=t/1.6;
+    for(let i=0;i<24;i++){
+     const k=seed+i*9,angle=fxNoise(k)*Math.PI*2,speed=1.5+fxNoise(k+1)*3.5;
+     fxParticle(this.fire,p.x+Math.cos(angle)*speed*t,p.y+.9+(2+fxNoise(k+2)*3)*t-1.45*t*t,p.z+Math.sin(angle)*speed*t,.35+(1-v)*1.2,(1-v)**2,1,.43+.45*fxNoise(k+2),.12,k);
+    }
+    if(t<.35)fxParticle(this.fire,p.x,p.y+1.1,p.z,2+t*9,1-t/.35,1,.85,.38,seed);
+   }
+   if((fx.fire||fx.blast>=0)&&dist<nearest&&dist<32){
+    nearest=dist;this.light.position.set(sx,sy+.6,sz);
+    this.light.intensity=fx.blast>=0?90*(1-fx.blast/1.6)+25*fx.fire:fx.fire*(22+7*Math.sin(time*17+seed));
+   }
+  }
+  for(const b of [this.smoke,this.fire]){
+   b.geometry.setDrawRange(0,b.count);b.points.visible=b.count>0;
+   if(b.count)for(const attr of Object.values(b.attrs))attr.needsUpdate=true;
+  }
+ }
+ dispose(){
+  for(const b of [this.smoke,this.fire]){b.geometry.dispose();b.material.dispose();}
+  this.light.dispose?.();this.root.removeFromParent();
+ }
+}
+
 // The world has eleven server-owned cars. Use their real, lighter imported
 // LOD independently of adaptive FPS; distance only schedules the first load.
 // Keep an already loaded LOD0 if the player leaves or drives away.
@@ -511,7 +646,7 @@ export function importedVehicleSatisfied(actor,lod){
  return actor.lod<=1||!premium;
 }
 export class TrafficView{
- constructor(scene,{streaming=false}={}){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;}
+ constructor(scene,{streaming=false}={}){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;}
  showParking(){
   if(this.parking)return;
   const root=new THREE.Group();root.name='Hotel taxi bay';this.scene.add(root);this.parking=root;
@@ -522,6 +657,7 @@ export class TrafficView{
   solid(root,colors.chrome,[8.15,.75,136],[.085,1.5,.085]);
   solid(root,colors.taxi,[8.15,1.52,136],[.40,.30,.07]);
   root.userData.parkingMaterial=ground;
+  this.fireFX=new VehicleFireEffects(this.scene);
   const lightRoot=new THREE.Group();lightRoot.name='Nearest traffic headlights';this.scene.add(lightRoot);
   this.headlights={root:lightRoot,lights:[-1,1].map(()=>{
    const l=new THREE.SpotLight(0xffeed0,0,35,.27,.55,2);l.castShadow=false;l.visible=this.streaming;lightRoot.add(l,l.target);return l;
@@ -538,13 +674,25 @@ export class TrafficView{
     const model=this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
     a={root,model,row:r,phase:0,lights:lamps(root),lod:this.streaming?2:-1,assetKey:this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
    }
-   a.row=r;a.avatarKey=r.avatar?JSON.stringify(r.avatar):'';a.motion.push(r,trafficTime,received);
+   a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar):'';a.motion.push(r,trafficTime,received);
   }
   for(const [id,a] of this.cars)if(!seen.has(id)){this.remove(a);this.cars.delete(id);}
   const gone=new Set();
   for(const d of departed||[]){
    gone.add(d.id);let e=this.departed.get(d.id);
-   if(!e){const root=createCharacter(d.avatar,this.streaming?{lowDetail:true,legacyOnly:true}:{});root.position.set(...d.position);this.scene.add(root);e={root};this.departed.set(d.id,e);}
+   if(!e){
+    const car=this.cars.get(d.id),signature=JSON.stringify(d.avatar);
+    // Transfer the already loaded seated NPC to the pavement, not a new
+    // procedural character. Restore its standing rig and full height.
+    let root=null;
+    if(this.streaming&&car?.driver&&car.signature===signature){
+     root=car.driver;car.driver=null;car.signature='';car.driverPoseKey=null;
+     resetRoomAvatarPose(root);root.scale.setScalar(1);
+    }
+    root??=createCharacter(d.avatar,this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{});
+    root.position.set(...d.position);root.rotation.set(0,d.yaw,0);root.visible=true;
+    this.scene.add(root);e={root,poseAt:-Infinity,poseElapsed:0};this.departed.set(d.id,e);
+   }
    e.row=d;
   }
   for(const [id,e] of this.departed)if(!gone.has(id)){disposeCharacter(e.root);this.departed.delete(id);}
@@ -605,6 +753,14 @@ export class TrafficView{
   const ordered=this.streaming?[...this.cars.values()].sort((a,b)=>
    (a.row.id===own?-1e6:Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z))-
    (b.row.id===own?-1e6:Math.hypot(b.root.position.x-player.x,b.root.position.z-player.z))):this.cars.values();
+  const avatarRoots=this.streaming?[...this.cars.values()].map(a=>a.driver).concat([...this.departed.values()].map(e=>e.root)).filter(Boolean):[];
+  let driverBusy=avatarRoots.some(g=>g.userData.realisticStatus==='loading');
+  const promoteDriver=root=>{
+   if(!this.streaming||driverBusy||typeof window==='undefined'||now-this.driverLoadAt<1800)return;
+   const u=root.userData;
+   if(u.realistic||u.realisticStatus==='loading'||now<(u.realisticRetryAt||0))return;
+   prepareRealistic(root,u.character,CHARACTER_OPTIONS);driverBusy=true;this.driverLoadAt=now;
+  };
   for(const a of ordered){
    const r=a.row,pose=r.id!==own?a.motion.frame(now):null,target=new THREE.Vector3(...(pose?.position||r.position));
    if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,t);
@@ -649,22 +805,24 @@ export class TrafficView{
    }else if(a.model.root.userData.ownedPaint)a.model.root.userData.ownedPaint.envMapIntensity=.22+.50*(1-night);
    // Drivers in a distant cabin are not separate animated NPCs. Even a
    // nearby driver needs only one seated pose, not a full rig solve per frame.
-   const driverRange=profile?.driverRadius||70,driverVisible=r.id===own||dist<driverRange+(a.driver?4:0);
-   const full=!this.streaming||r.id===own;
-   // Do not repeatedly reconstruct seated drivers at the visibility edge.
-   // Preserve the driver's existing model when simply moving out of range.
-   const signature=a.avatarKey&&(driverVisible||this.streaming&&a.driver)&&!a.model.coarse&&(r.id!==own||!first||a.driver)?a.avatarKey+':'+full:'';
+   const driverRange=this.streaming?Math.max(24,profile?.driverRadius||24):70;
+   const driverVisible=r.id===own||dist<driverRange+(a.driver?4:0);
+   const driverNear=r.id===own||dist<driverRange+9;
+   // Identity is stable across FPS tiers and the transition from NPC to
+   // player driving. The actual GLB stays resident after the car moves away.
+   const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(r.id!==own||!first||a.driver)?a.avatarKey:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
-    if(signature&&driverVisible){a.driver=createCharacter(r.avatar,this.streaming?{lowDetail:true,legacyOnly:!full}:{});a.root.add(a.driver);}
+    if(signature&&driverNear){a.driver=createCharacter(r.avatar,this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{});a.root.add(a.driver);}
     else if(signature)a.signature='';
    }
    if(a.driver){
     a.driver.visible=driverVisible&&!(r.id===own&&first);
+    if(driverNear&&!(r.id===own&&first))promoteDriver(a.driver);
     const seat=a.model.driver,key=a.model.root.uuid+':'+a.driver.userData.realisticStatus;
     if(a.driver.visible&&a.driverPoseKey!==key){
      a.driverPoseKey=key;a.driver.scale.setScalar(seat?.scale||.82);a.driver.position.set(...(seat?.position||[-.43,.24,.10]));
-     resetRoomAvatarPose(a.driver);animateCharacter(a.driver,0,false,'walk');applyRoomAvatarPose(a.driver,{kind:'sit',hip:.49},null);
+     resetRoomAvatarPose(a.driver);animateCharacter(a.driver,0,false,'walk');applyRoomAvatarPose(a.driver,{kind:'sit',hip:.49,driving:true},null);
      a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }
    }
@@ -673,7 +831,14 @@ export class TrafficView{
   for(const e of this.departed.values()){
    e.root.position.lerp(new THREE.Vector3(...e.row.position),t);e.root.rotation.y=e.row.yaw;
    e.root.visible=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z)<(scoped?345:this.performance?.npcRadius||145);
-   if(e.root.visible)animateCharacter(e.root,dt,!!e.row.moving,'walk');
+   if(e.root.visible){
+    const distance=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z);
+    if(distance<35)promoteDriver(e.root);
+    e.poseElapsed=Math.min(.25,(e.poseElapsed||0)+dt);
+    if(now-(e.poseAt??-Infinity)>=(distance<15?33:100)){
+     animateCharacter(e.root,e.poseElapsed,!!e.row.moving,'walk');e.poseAt=now;e.poseElapsed=0;
+    }
+   }
   }
   if(this.headlights){
    const nearest=this.cars.get(own)||[...this.cars.values()].sort((a,b)=>Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)-Math.hypot(b.root.position.x-player.x,b.root.position.z-player.z))[0];
@@ -684,7 +849,8 @@ export class TrafficView{
     if(on){const a=nearest.root;a.updateWorldMatrix(true,false);l.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.68:.68,.73,-2.38)));l.target.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.80:.80,.20,-25)));}
    }
   }
+  this.fireFX?.step(this.cars,player,this.time,now,this.performance);
   return ownPose;
  }
- clear(){if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }
