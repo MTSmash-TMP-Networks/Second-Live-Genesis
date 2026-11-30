@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.30 · Adaptive Free World Rendering**
+**v0.15.31 · Frame Pacing & Stable Lighting**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.31 – Frame Pacing & Stable Lighting
+
+Ein sichtbarer Frame ab 100 ms aktiviert sofort das Performance-Profil, auch bei mehr als einer Sekunde Stillstand. Das erneute Hochregeln wartet mindestens 20 Sekunden. In der niedrigsten Stufe bleiben fremde Figuren und Fahrzeuge animiert, aber ohne hochauflösende NPC-Rigs und höchste Fahrzeug-LOD; das eigene Fahrzeug bleibt priorisiert. Modellwechsel benötigen stabile Nähe und sind stärker zeitlich getrennt. Exakte NPC-Modellgrenzen werden pro Avatar-Asset wiederverwendet.
+
+Vier feste Straßenlicht-Slots, zwei Innenraumlicht-Slots und zwei feste Fahrzeug-Scheinwerfer wechseln nur Position und Intensität. Das begrenzt nahe Beleuchtung, vermeidet jedoch beim Vorbeilaufen wechselnde Lichtanzahlen und damit einen möglichen Anlass für Shader-Neukompilierung. Der F3-Monitor zeigt maximale Framezeit, Anzahl der Hänger ab 100 ms und Spitzenwerte für Verkehr, NPC/Welt, Wetter/Licht, Render-CPU und Snapshot-Verarbeitung seit Welteintritt. GPU- und asynchrone Modellladezeit sind nicht direkt messbar. Hotel, Spielphysik, Netzwerk und autoritativer Zustand bleiben unverändert.
 
 ## Neu in 0.15.30 – Adaptive Free-World-Grafik
 

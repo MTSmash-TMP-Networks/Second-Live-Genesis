@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.31 – Frame Pacing & Stable Lighting
+- Sofortiger Stutter-Schutz ab 100 ms Framezeit, 20 s Erholungspause, Spitzenwerte im F3-Monitor.
+- Stabilere NPC-Detailauswahl mit maximal einem Rig-Wechsel je Sekunde, wiederverwendete exakte Modellgrenzen und leichtere Verkehrsdarstellung im niedrigsten Profil. Eigenes Fahrzeug bleibt priorisiert.
+- Feste Licht-Slots für Straßenlampen, Innenräume und Verkehr statt wechselnder Shader-Lichtanzahlen. Inaktive Slots haben Intensität null; die Zahl gleichzeitig lokal beleuchteter Lampen ist begrenzt.
+- Diagnose pro Frameabschnitt und Regressionstests für lange Frames, Detailbudgets und konstante Lichtanzahlen. Keine Änderung der Spielphysik oder Server-Simulation.
+
 ## 0.15.30 – Adaptive Free World Rendering
 - Adaptive, hysteretische FPS-basierte Qualitätsstufen für interne Pixelzahl, Sicht-/Detailbudgets, Regen, Vegetation und Reflexionspasses. Hotel und autoritative Server-Simulation unverändert.
 - Leichte animierbare Distanzfiguren, begrenzte hochauflösende NPC-Modelle, serielle Avatar-Upgrades, reduzierte Posenfrequenz in der Ferne. Sitzpose von Fahrern nur bei Modell-/Zustandswechsel.

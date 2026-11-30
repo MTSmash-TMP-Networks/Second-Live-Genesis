@@ -28,7 +28,7 @@ export function villageRoadMaterials(){
  return Object.fromEntries(['street','walk','path'].map(k=>[k,new THREE.MeshStandardMaterial({map:surfaceTexture(k),roughness:k==='street'?.96:1})]));
 }
 export class VillageRoads{
- constructor(root,box){
+ constructor(root,box,{stableLighting=false}={}){
   this.root=root;this.box=box;this.materials=villageRoadMaterials();
   this.curb=new THREE.MeshStandardMaterial({color:0xaaa498,roughness:.91});
   this.edge=new THREE.MeshStandardMaterial({color:0x655a42,roughness:1});
@@ -37,14 +37,27 @@ export class VillageRoads{
   this.wood=new THREE.MeshStandardMaterial({color:0x80624a,roughness:.91});
   this.lamp=new THREE.MeshStandardMaterial({color:0xf7e4ae,emissive:0xffdfac,emissiveIntensity:.12,roughness:.4});
   this.lights=[];this.night=0;
+  // In Free World use a small fixed number of real lights. Source lamps remain
+  // as position markers; changing intensity/position does not recompile shaders.
+  this.lightPool=stableLighting?Array.from({length:4},()=>new THREE.PointLight(0xffe5bd,0,17,2)):[];
+  for(const light of this.lightPool)this.root.add(light);
   this.cap=new THREE.CylinderGeometry(.5,.5,1,20);this.dynamic=[];this.key='';
  }
- clear(){for(const m of this.root.children)if(m.isInstancedMesh)m.dispose();for(const g of this.dynamic)g.dispose();this.dynamic=[];for(const light of this.lights)light.dispose?.();this.lights=[];this.root.clear();}
+ clear(){for(const m of this.root.children)if(m.isInstancedMesh)m.dispose();for(const g of this.dynamic)g.dispose();this.dynamic=[];for(const light of this.lights)light.dispose?.();this.lights=[];this.root.clear();for(const light of this.lightPool){light.intensity=0;this.root.add(light);}}
  setNight(night,player=null,maxLights=8){
   this.night=Number.isFinite(night)?Math.max(0,Math.min(1,night)):0;
   const t=Math.max(0,Math.min(1,(this.night-.10)/.75)),level=t*t*(3-2*t);
   this.lamp.emissiveIntensity=.12+2.4*level;
-  const near=player?new Set(this.lights.map(light=>({light,d:Math.hypot(light.position.x-player.x,light.position.z-player.z)})).filter(a=>a.d<34).sort((a,b)=>a.d-b.d).slice(0,maxLights).map(a=>a.light)):null;
+  const ranked=player?this.lights.map(light=>({light,d:Math.hypot(light.position.x-player.x,light.position.z-player.z)})).filter(a=>a.d<34).sort((a,b)=>a.d-b.d):[];
+  if(this.lightPool.length){
+   for(let i=0;i<this.lightPool.length;i++){
+    const slot=this.lightPool[i],source=i<maxLights?ranked[i]?.light:null;
+    if(source)slot.position.copy(source.position);
+    slot.intensity=source&&level>.005?115*level:0;
+   }
+   return;
+  }
+  const near=player?new Set(ranked.slice(0,maxLights).map(a=>a.light)):null;
   for(const light of this.lights){const visible=level>.005&&(!near||near.has(light));light.intensity=visible?115*level:0;light.visible=visible;}
  }
  surface(r,y){

@@ -28,15 +28,15 @@ export function preparedDoorTriangles(key,name,geometry){
 // The authoritative server provides all scenery coordinates, collision sizes and health.
 // A small local model bank may replace these original procedural facade meshes.
 export class VillageView{
- constructor(scene){
+ constructor(scene,{stableLighting=false}={}){
   this.root=new THREE.Group();this.root.name='Hidden village';scene.add(this.root);
   this.treeRoot=new THREE.Group();this.buildingRoot=new THREE.Group();this.roadRoot=new THREE.Group();
   this.interiorRoot=new THREE.Group();this.interiorRoot.name='Village furnished interiors';
   this.root.add(this.treeRoot,this.buildingRoot,this.roadRoot,this.interiorRoot);
-  this.interior=new VillageInterior(this.interiorRoot);
+  this.interior=new VillageInterior(this.interiorRoot,{stableLighting});
   this.cube=new THREE.BoxGeometry(1,1,1);
   this.forest=new VillageForest(this.treeRoot);
-  this.roads=new VillageRoads(this.roadRoot,(...args)=>this.box(...args));
+  this.roads=new VillageRoads(this.roadRoot,(...args)=>this.box(...args),{stableLighting});
   this.walls=[0xb98d6c,0xd7bd9c,0xa5917c,0xb78a7a,0xd8c4ad,0x9f846d].map(color=>new THREE.MeshStandardMaterial({color,roughness:.93}));
   this.trim=new THREE.MeshStandardMaterial({color:0xb8ada0,roughness:.88});
   this.roof=new THREE.MeshStandardMaterial({color:0x43484b,roughness:.95});

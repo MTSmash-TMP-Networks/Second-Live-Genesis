@@ -505,7 +505,7 @@ export class TrafficView{
   root.userData.parkingMaterial=ground;
   const lightRoot=new THREE.Group();lightRoot.name='Nearest traffic headlights';this.scene.add(lightRoot);
   this.headlights={root:lightRoot,lights:[-1,1].map(()=>{
-   const l=new THREE.SpotLight(0xffeed0,0,35,.27,.55,2);l.castShadow=false;l.visible=false;lightRoot.add(l,l.target);return l;
+   const l=new THREE.SpotLight(0xffeed0,0,35,.27,.55,2);l.castShadow=false;l.visible=this.streaming;lightRoot.add(l,l.target);return l;
   })};
  }
  sync(rows,departed=[],trafficTime=null,received=performance.now()){
@@ -538,14 +538,14 @@ export class TrafficView{
   this.planAt=now;this.planProfile=profile;this.planOwn=own;
   const ranked=[...this.cars.values()].map(a=>({a,d:Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)}))
    .sort((a,b)=>(a.a.row.id===own?-1000:a.d-(a.a.requestedLod===0?3:0))-(b.a.row.id===own?-1000:b.d-(b.a.requestedLod===0?3:0)));
-  const highLimit=profile.carHigh<=12?1:profile.carHigh<=19?2:3,midLimit=highLimit+1;
+  const highLimit=profile.carHigh<=12?0:profile.carHigh<=19?2:3,midLimit=highLimit+1;
   let high=0,mid=0;
   for(const {a,d} of ranked){
    let lod=vehiclePresentationLod(d,a.row.id===own,profile,a.requestedLod);
    if(lod===0&&high>=highLimit&&a.row.id!==own)lod=1;
    if(lod===1&&mid>=midLimit)lod=2;
    if(lod===0)high++;else if(lod===1)mid++;
-   a.requestedLod=lod;
+   if(a.requestedLod!==lod){a.requestedLod=lod;a.requestedSince=now;}
   }
  }
  load(a,lod){
@@ -575,7 +575,7 @@ export class TrafficView{
    if(this.streaming&&lod===0&&a.model.coarse&&this.cars.get(a.row.id)===a&&a.wanted===wanted){
     const m=fallback(a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=0;a.assetKey='fallback';a.shadow=null;a.lights.root.visible=true;
    }
-  })().catch(error=>console.warn('Vehicle import',a.row.kind,error.message||error)).finally(()=>{a.pending=false;this.loadPending=Math.max(0,this.loadPending-1);this.nextLoadAt=performance.now()+120;});
+  })().catch(error=>console.warn('Vehicle import',a.row.kind,error.message||error)).finally(()=>{a.pending=false;this.loadPending=Math.max(0,this.loadPending-1);this.nextLoadAt=performance.now()+1000;});
  }
  step(dt,player,own,first,night,now=performance.now()){
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now);
@@ -589,7 +589,8 @@ export class TrafficView{
    if(a.root.visible){
     if(a.root.parent!==this.scene)this.scene.add(a.root);
     const lod=r.id===own?0:this.streaming&&profile?Math.max(0,a.requestedLod):dist<38?0:dist<90?1:2;
-    this.load(a,lod);
+    // Don't start GLB parsing/cloning for passing cars that only briefly enter the budget.
+    if(!this.streaming||r.id===own||lod===2||now-(a.requestedSince??now)>=1500)this.load(a,lod);
     applyVehicleDamage(a.model,r);
    }else{
     if(a.root.parent===this.scene)a.root.removeFromParent();
@@ -648,7 +649,8 @@ export class TrafficView{
    const nearest=this.cars.get(own)||[...this.cars.values()].sort((a,b)=>Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)-Math.hypot(b.root.position.x-player.x,b.root.position.z-player.z))[0];
    const on=!!nearest&&(nearest.row.hp??100)>0&&night>.10&&Math.hypot(nearest.root.position.x-player.x,nearest.root.position.z-player.z)<45;
    for(const [i,l] of this.headlights.lights.entries()){
-    l.visible=on;l.intensity=on?140*night:0;
+    // Fixed spotlight count prevents scene-wide shader variants on approach.
+    l.visible=this.streaming||on;l.intensity=on?140*night:0;
     if(on){const a=nearest.root;a.updateWorldMatrix(true,false);l.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.68:.68,.73,-2.38)));l.target.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.80:.80,.20,-25)));}
    }
   }

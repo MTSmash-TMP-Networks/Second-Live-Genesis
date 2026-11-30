@@ -7,7 +7,8 @@ let flashlightOn=false;
 let equipped=null, xrEntering=false, xrReturnFirst=true, posture=null, scopeZoom=false, lastWheel=-Infinity;
 let lobbyEnabled=false,lobbyState=null,lobbyTransition=false;
 let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,freeShape='cube',freeTexture=null,freeModelSource=null,freeLibrary=[],freeHintUntil=0,freeNoticeUntil=0,freeLastNotice='';
-let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0;
+let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0,freePeaks={};
+function freePhasePeak(name,start){if(freePerf)freePeaks[name]=Math.max(freePeaks[name]||0,performance.now()-start);}
 function togglePerformanceHud(){
  performanceHudOn=!performanceHudOn;performanceHudAt=-Infinity;
  $('free-performance-toggle').setAttribute('aria-pressed',String(performanceHudOn));
@@ -24,7 +25,10 @@ function updatePerformanceHud(now,jsMs){
  hud.textContent=[
   'SECOND LIVE · FREE WORLD · F3',
   freePerf.profile.name+' | '+(freePerf.fps?freePerf.fps.toFixed(1)+' FPS':'FPS werden gemessen')+' | '+freePerf.ms.toFixed(1)+' ms/Frame',
+  'Frame-Max: '+freePerf.peakMs.toFixed(1)+' ms | Hänger ≥100 ms: '+freePerf.stalls+' | letzter: '+freePerf.lastStallMs.toFixed(1)+' ms',
   'JS + Renderübergabe: '+jsMs.toFixed(1)+' ms',
+  'Spitzen seit Eintritt (ms): Verkehr '+(freePeaks.traffic||0).toFixed(1)+' | NPC/Welt '+(freePeaks.actors||0).toFixed(1)+' | Wetter/Licht '+(freePeaks.sky||0).toFixed(1),
+  'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
   'Auflösung: '+(stats.width??0)+' × '+(stats.height??0),
   'Draw Calls: '+(stats.calls??0).toLocaleString('de-DE')+' | Dreiecke: '+(stats.triangles??0).toLocaleString('de-DE'),
@@ -864,6 +868,7 @@ async function loadFreeTexture(id){
 }
 function applyFreeSnapshot(s,result,initial=false){
  if(freeState!==s)return;
+ const snapshotStart=performance.now();
  const previousVehicle=s.vehicle||null,nextVehicle=result.vehicle||null,vehicleChanged=previousVehicle!==nextVehicle;
  s.vehicle=nextVehicle;s.vehicles=Array.isArray(result.vehicles)?result.vehicles:[];
  freeView.traffic.sync(s.vehicles,result.departedDrivers||[],result.trafficTime,performance.now());
@@ -913,7 +918,7 @@ function applyFreeSnapshot(s,result,initial=false){
  }
  s.npcShots=nextShots;freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...(result.corpses||[])]);s.lastOK=performance.now();freeView.syncClock(result.dayPhase,s.lastOK,result.weatherTime);
  if(result.notice)$('notice').textContent=result.notice;
- updateWorldStatus();updateFreeUI();
+ updateWorldStatus();updateFreeUI();if(!initial)freePhasePeak('snapshot',snapshotStart);
 }
 async function enterFreeWorld(){
  if(!freeEnabled||!lobbyState||lobbyTransition||freeState)return;
@@ -923,7 +928,7 @@ async function enterFreeWorld(){
   const result=await freeRequest({action:'enter',lease:hall.lease});
   if(lobbyState!==hall)return;
   lobbyState=null;resetHotelViews();renderer.lobby.clear();resetGreeting();chooseWeapon('none');
-  freeView??=new FreeWorldView();freeView.clear();freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;
+  freeView??=new FreeWorldView();freeView.clear();freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;freePeaks={};
   freeState={lease:result.lease,life:0,blocks:[],peers:[],scenery:[],npcs:[],npcShots:new Map(),textures:[],revision:-1,online:1,hp:100,score:0,lastOK:performance.now(),pending:null,editing:false};
   freeHeld=null;freeSize=2;freeShape='cube';freeTexture=null;freeModelSource=null;freeLibrary=[];freeLibraryKey='';freeHintUntil=performance.now()+4000;freeNoticeUntil=0;freeLastNotice='';document.body.classList.remove('free-armed');
   document.body.classList.add('free-playing');$('free-hud').hidden=false;
@@ -1619,7 +1624,8 @@ function frame(now,xrFrame){
     if(!movable(posture.id)||!pose||pose.y<-.05||pose.y>.25||Math.hypot(player.x-pose.x,player.z-pose.z)>.25||groundAt(pose.x,pose.z)<-.1)leavePosture();
     else{player.x=pose.x;player.z=pose.z;player.y=pose.y;player.vy=0;posture.yaw=pose.yaw;}
   }
-  const carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now):null;
+  const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now):null;
+  if(freeState)freePhasePeak('traffic',trafficStart);
   if(carPose)Object.assign(player,{x:carPose.x,y:carPose.y,z:carPose.z,yaw:carPose.yaw,vy:0,stance:'walk',pitch:0});
   let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]);
   const torch=started&&flashlightOn&&!vr&&!posture?.sleeping?{origin:eye,direction:d}:null;
@@ -1635,14 +1641,16 @@ function frame(now,xrFrame){
   renderer.begin();
   if(freeState){
     $('npc-greeting').hidden=true;renderer.equip(equipped,first&&!scopeZoom);
-    const phase=freeView.updateSky(now,player),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
+    const skyStart=performance.now(),phase=freeView.updateSky(now,player),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
     $('free-time').textContent=String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
     const weather=freeView.weather.state;$('free-weather').textContent=weather.label;
     if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered,weather.thunder);
+    freePhasePeak('sky',skyStart);const actorStart=performance.now();
     freeView.step(dt,player,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat);
+    freePhasePeak('actors',actorStart);
     if(carPose&&(freeState.vehicles.find(v=>v.id===freeState.vehicle)?.hp??100)>0&&canPlay()&&!document.hidden&&document.hasFocus())audio.engine(carPose.speed,freeDriveInput()[0]);else audio.stopEngine();
     if(canPlay()&&freeHeld)freeView.showPreview(freeCandidate(freeHeld),freeHeld,loadFreeHeldModel);else freeView.showPreview(null);
-    audio.listener(eye,d);renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);
+    audio.listener(eye,d);const renderStart=performance.now();renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);freePhasePeak('render',renderStart);
     updateMinimap(now,vr);
     if(now-lastInteractionHint>=100){lastInteractionHint=now;updateInteractionHint(vr);}updatePerformanceHud(now,performance.now()-frameStart);return;
   }

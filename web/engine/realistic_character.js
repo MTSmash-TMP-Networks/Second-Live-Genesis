@@ -4,6 +4,9 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
 
 const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
+// Exact idle-pose bounds are model-invariant for village NPCs; avoid repeating
+// the CPU skinning of every vertex when the same avatar asset is promoted.
+const villageBounds=new Map();
 let active=0;
 function pump(){
  while(active<3&&queue.length){
@@ -155,7 +158,15 @@ export function prepareRealistic(root,a,options,studio=false){
    actions.idle.play();mixer.update(0);model.updateMatrixWorld(true);
    if(u.villageNpc)actions.walk.setEffectiveWeight(0).setEffectiveTimeScale(0).play();
    // All shipped garments use the same body. Fit uniformly rather than distorting proportions.
-   const bounds=new THREE.Box3().setFromObject(model,true),size=bounds.getSize(new THREE.Vector3());
+   let bounds=u.villageNpc?villageBounds.get(look.model.file):null;
+   if(!bounds){
+    bounds=new THREE.Box3().setFromObject(model,true);
+    if(u.villageNpc&&!bounds.isEmpty()&&Number.isFinite(bounds.min.y)&&Number.isFinite(bounds.max.y)){
+     villageBounds.set(look.model.file,bounds);
+     if(villageBounds.size>24)villageBounds.delete(villageBounds.keys().next().value);
+    }
+   }
+   const size=bounds.getSize(new THREE.Vector3());
    if(bounds.isEmpty()||!Number.isFinite(size.y)||size.y<1.1||size.y>2.5)throw Error('Ungültige Modellgröße');
    const center=bounds.getCenter(new THREE.Vector3());
    const offset=new THREE.Group();offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);

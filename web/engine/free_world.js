@@ -195,16 +195,24 @@ function iceGate(scene,box,map){
 }
 // Presentation budgets only; no effect on authoritative simulation.
 export const WORLD_PERFORMANCE_PROFILES=Object.freeze([
- Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,npcRadius:80,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:105,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
+ Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,npcRadius:80,npcHighRadius:19,npcHighCount:0,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:105,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
  Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:145,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
  Object.freeze({name:'Details',resolution:1,maxPixels:2500000,npcRadius:135,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:190,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
 ]);
 export class WorldPerformance{
- constructor(maxTier=2){this.maxTier=Math.max(0,Math.min(2,maxTier|0));this.tier=Math.min(1,this.maxTier);this.fps=0;this.ms=0;this.resetWindow();}
+ constructor(maxTier=2){this.maxTier=Math.max(0,Math.min(2,maxTier|0));this.tier=Math.min(1,this.maxTier);this.fps=0;this.ms=0;this.peakMs=0;this.lastStallMs=0;this.stalls=0;this.holdMs=0;this.resetWindow();}
  get profile(){return WORLD_PERFORMANCE_PROFILES[this.tier];}
  resetWindow(){this.elapsed=0;this.frames=0;this.slow=0;this.fast=0;}
  sample(ms){
-  if(!Number.isFinite(ms)||ms<=0||ms>1000){this.resetWindow();return this.profile;}
+  if(!Number.isFinite(ms)||ms<=0){this.resetWindow();return this.profile;}
+  // A single long frame is more disruptive than a low average frame rate.
+  // Never discard a visible >1 s stall; avoid bouncing back into heavy LODs.
+  this.peakMs=Math.max(this.peakMs,ms);
+  if(ms>=100){
+   this.stalls++;this.lastStallMs=ms;this.tier=0;this.holdMs=20000;
+   this.resetWindow();return this.profile;
+  }
+  this.holdMs=Math.max(0,this.holdMs-ms);
   this.elapsed+=ms;this.frames++;
   if(this.elapsed<1000)return this.profile;
   this.ms=this.elapsed/this.frames;this.fps=1000/this.ms;
@@ -213,7 +221,7 @@ export class WorldPerformance{
   else{this.slow=0;this.fast=0;}
   this.elapsed=0;this.frames=0;
   if(this.slow>=2&&this.tier>0){this.tier--;this.resetWindow();}
-  else if(this.fast>=8&&this.tier<this.maxTier){this.tier++;this.resetWindow();}
+  else if(this.fast>=8&&this.holdMs===0&&this.tier<this.maxTier){this.tier++;this.resetWindow();}
   return this.profile;
  }
 }
@@ -246,7 +254,7 @@ export class FreeWorldView{
   this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
   const box=(p,s,m)=>{const o=new THREE.Mesh(this.cube,m);o.position.set(...p);o.scale.set(...s);this.scene.add(o);return o;};
   this.impactMarks=new FreeWorldImpactMarks();this.impactProxies=new Map();this.impactProxyMaterial=new THREE.MeshBasicMaterial({visible:false});
-  this.terrainRoot=new THREE.Group();this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene);this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
+  this.terrainRoot=new THREE.Group();this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
   const iceMap=terrainTexture(false),iceMaterial=new THREE.MeshStandardMaterial({map:iceMap,vertexColors:true,roughness:.84});
   for(let side=0;side<4;side++)this.terrainRoot.add(iceCliff(side,iceMaterial));
   iceGate(this.scene,box,iceMap);
@@ -429,12 +437,20 @@ export class FreeWorldView{
   if(now-this.detailAt<450)return;
   this.detailAt=now;
   const actors=[...this.peers.values()],wanted=new Set(selectDetailedActors(actors,player,this.performance));
-  for(const a of actors)if(a.detail&&!wanted.has(a))this.replacePeerDetail(a,false);
-  const loading=actors.some(a=>a.detail&&a.g.userData.realisticStatus==='loading');
-  if(!loading&&now-this.upgradeAt>=450){
-   const next=[...wanted].find(a=>!a.detail);
-   if(next){this.replacePeerDetail(next,true);this.upgradeAt=now;}
+  for(const a of actors){
+   const demand=wanted.has(a);
+   if(a.detailDemand!==demand){a.detailDemand=demand;a.detailDemandAt=now;}
   }
+  // At most one reconstruction at a time; don't churn rigs when two NPCs
+  // cross paths or briefly enter/leave the nearest-detail budget.
+  if(now-this.upgradeAt<1000)return;
+  const down=actors.find(a=>a.detail&&!a.detailDemand&&
+   (this.performance.npcHighCount===0||now-a.detailDemandAt>=1800));
+  if(down){this.replacePeerDetail(down,false);this.upgradeAt=now;return;}
+  if(actors.some(a=>a.detail&&a.g.userData.realisticStatus==='loading'))return;
+  if(actors.filter(a=>a.detail).length>=this.performance.npcHighCount)return;
+  const next=actors.find(a=>!a.detail&&a.detailDemand&&now-a.detailDemandAt>=1500);
+  if(next){this.replacePeerDetail(next,true);this.upgradeAt=now;}
  }
  peerVisible(a,visible){
   const g=a.g;g.visible=visible;

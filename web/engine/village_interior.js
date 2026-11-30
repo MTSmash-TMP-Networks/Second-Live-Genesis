@@ -125,7 +125,7 @@ export function makeInteriorProp(item,mats){
  return root;
 }
 export class VillageInterior{
- constructor(root){this.root=root;this.materials=interiorMaterials();this.entries=new Map();}
+ constructor(root,{stableLighting=false}={}){this.root=root;this.materials=interiorMaterials();this.entries=new Map();this.lightPool=stableLighting?Array.from({length:2},()=>new THREE.PointLight(0xffe6c2,0,8.5,2)):[];for(const light of this.lightPool)this.root.add(light);this.lightPosition=new THREE.Vector3();}
  set(rows){
   const wanted=new Set();
   for(const row of rows)for(const item of row.interior||[]){
@@ -148,7 +148,13 @@ export class VillageInterior{
   }
   lights.sort((a,b)=>a.distance-b.distance);
   const level=Math.max(0,Math.min(1,Number.isFinite(night)?night:0));
-  for(let i=0;i<lights.length;i++){
+  if(this.lightPool.length){
+   for(let i=0;i<this.lightPool.length;i++){
+    const slot=this.lightPool[i],source=i<maxLights&&lights[i]?.distance<22?lights[i].light:null;
+    if(source){source.getWorldPosition(this.lightPosition);slot.position.copy(this.root.worldToLocal(this.lightPosition));}
+    slot.intensity=source?28+37*level:0;
+   }
+  }else for(let i=0;i<lights.length;i++){
    const {light,distance}=lights[i];light.visible=i<maxLights&&distance<22;
    light.intensity=28+37*level;
   }
