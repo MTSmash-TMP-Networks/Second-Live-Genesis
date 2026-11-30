@@ -128,7 +128,7 @@ export class FreeWeather{
  update(now,player,sky){
   const time=this.clock.time(now),w=freeWeatherState(time),u=this.clouds.material.uniforms;
   u.clock.value=mod(time,86400);u.cover.value=w.cloud;u.storm.value=w.storm;u.daylight.value=sky.day;u.twilight.value=sky.twilight;u.flash.value=w.flash;
-  const count=Math.round(this.count*w.rain),range=36,high=23,base=Math.max(0,player.y-3);
+  const count=Math.round(this.count*w.rain*(this.performance?.rain??1)),range=36,high=23,base=Math.max(0,player.y-3);
   const omega=2*Math.PI/WEATHER_SECONDS,angle=mod(time,WEATHER_SECONDS)*omega;
   // Integrate the wind over time instead of multiplying a changing speed by
   // the Unix epoch, which would make drops teleport during weather transitions.

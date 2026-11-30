@@ -39,12 +39,13 @@ export class VillageRoads{
   this.lights=[];this.night=0;
   this.cap=new THREE.CylinderGeometry(.5,.5,1,20);this.dynamic=[];this.key='';
  }
- clear(){for(const g of this.dynamic)g.dispose();this.dynamic=[];for(const light of this.lights)light.dispose?.();this.lights=[];this.root.clear();}
- setNight(night){
+ clear(){for(const m of this.root.children)if(m.isInstancedMesh)m.dispose();for(const g of this.dynamic)g.dispose();this.dynamic=[];for(const light of this.lights)light.dispose?.();this.lights=[];this.root.clear();}
+ setNight(night,player=null,maxLights=8){
   this.night=Number.isFinite(night)?Math.max(0,Math.min(1,night)):0;
   const t=Math.max(0,Math.min(1,(this.night-.10)/.75)),level=t*t*(3-2*t);
   this.lamp.emissiveIntensity=.12+2.4*level;
-  for(const light of this.lights){light.intensity=115*level;light.visible=level>.005;}
+  const near=player?new Set(this.lights.map(light=>({light,d:Math.hypot(light.position.x-player.x,light.position.z-player.z)})).filter(a=>a.d<34).sort((a,b)=>a.d-b.d).slice(0,maxLights).map(a=>a.light)):null;
+  for(const light of this.lights){const visible=level>.005&&(!near||near.has(light));light.intensity=visible?115*level:0;light.visible=visible;}
  }
  surface(r,y){
   const g=new THREE.PlaneGeometry(r.w,r.d);g.rotateX(-Math.PI/2);
@@ -109,6 +110,21 @@ export class VillageRoads{
    for(let x=r.x-r.w/2+.38;x<r.x+r.w/2-.12;x+=.58)
     box([x,.024,r.z],[.32,.005,r.d-.25],this.paint);
   }
+  // Repeated curb joints, paint and lamp components share geometry/material.
+  // Batch them once instead of issuing hundreds of individual draw calls.
+  const groups=new Map();
+  for(const o of this.root.children){
+   if(!o.isMesh||o.isInstancedMesh||Array.isArray(o.material))continue;
+   const key=[o.geometry.uuid,o.material.uuid,o.castShadow,o.receiveShadow].join(':');
+   if(!groups.has(key))groups.set(key,[]);groups.get(key).push(o);
+  }
+  for(const rows of groups.values()){
+   if(rows.length<4)continue;
+   const first=rows[0],mesh=new THREE.InstancedMesh(first.geometry,first.material,rows.length);
+   mesh.castShadow=first.castShadow;mesh.receiveShadow=first.receiveShadow;mesh.userData.noImpact=true;
+   for(let j=0;j<rows.length;j++){const row=rows[j];row.updateMatrix();mesh.setMatrixAt(j,row.matrix);row.removeFromParent();}
+   mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();this.root.add(mesh);
+  }
   this.setNight(this.night);
  }
 }
@@ -165,7 +181,7 @@ export function villageTreeParts(row){
 }
 export class VillageForest{
  constructor(root){
-  this.root=root;this.key='';
+  this.root=root;this.key='';this.rangeAt=-Infinity;this.rangeProfile=null;
   const trunk=new THREE.CylinderGeometry(.44,1,1,12,4),branch=new THREE.CylinderGeometry(.16,1,1,7,1);
   this.geometry={trunk,branch,leafA:foliageCluster(false,0),leafB:foliageCluster(false,1),pine:foliageCluster(true),stump:new THREE.CylinderGeometry(.83,1,1,12)};
   const bark=new THREE.MeshStandardMaterial({map:surfaceTexture('bark'),roughness:1});
@@ -182,9 +198,14 @@ export class VillageForest{
  set(rows){
   const key=rows.map(r=>r.id+':'+r.hp+':'+r.variant+':'+r.height+':'+r.bounds.flat().join(',')).join('|');if(key===this.key)return;this.key=key;
   for(const m of [...this.root.children]){m.removeFromParent();m.dispose?.();}
-  const groups={};for(const row of rows)for(const part of villageTreeParts(row))(groups[part.type]??=[]).push(part);
+  const groups=new Map();
+  // Spatially bounded instance groups let Three.js frustum-cull entire tiles.
+  for(const row of rows){const [b,s]=row.bounds,tx=Math.floor((b[0]+s[0]/2)/32),tz=Math.floor((b[2]+s[2]/2)/32);
+   for(const part of villageTreeParts(row)){const key=tx+':'+tz+':'+part.type;
+    if(!groups.has(key))groups.set(key,{type:part.type,parts:[]});groups.get(key).parts.push(part);}
+  }
   const dummy=new THREE.Object3D(),up=new THREE.Vector3(0,1,0),axis=new THREE.Vector3();
-  for(const [type,parts] of Object.entries(groups)){
+  for(const {type,parts} of groups.values()){
    const m=new THREE.InstancedMesh(this.geometry[type],this.material[type],parts.length);
    for(let i=0;i<parts.length;i++){
     const p=parts[i];dummy.position.set(...p.p);dummy.scale.set(...p.s);dummy.rotation.set(0,p.a,0);
@@ -192,6 +213,17 @@ export class VillageForest{
     dummy.updateMatrix();m.setMatrixAt(i,dummy.matrix);m.setColorAt(i,new THREE.Color().setScalar(p.tint));
    }
    m.instanceMatrix.needsUpdate=true;m.instanceColor.needsUpdate=true;m.castShadow=true;m.receiveShadow=true;m.computeBoundingSphere();this.root.add(m);
+  }
+  this.rangeAt=-Infinity;
+ }
+ update(player,profile,now){
+  if(!profile||!player||this.rangeProfile===profile&&now-this.rangeAt<250)return;
+  this.rangeAt=now;this.rangeProfile=profile;
+  const radius=profile.carRadius+25;
+  for(const m of this.root.children){
+   const b=m.boundingSphere;if(!b)continue;
+   const distance=Math.max(0,Math.hypot(b.center.x-player.x,b.center.z-player.z)-b.radius);
+   m.visible=distance<radius;m.castShadow=distance<profile.shadowActorRadius+14;m.receiveShadow=distance<profile.shadowActorRadius+28;
   }
  }
 }

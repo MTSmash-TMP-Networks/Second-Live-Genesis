@@ -121,6 +121,42 @@ function batchVehicleMeshes(root,keep=()=>false){
   const merged=solid(root,material,[0,0,0],[1,1,1],g);merged.name='Batched vehicle details';merged.userData.vehicleOwnedGeometry=true;
  }
 }
+// A deliberately small third LOD. High-detail originals remain in the
+// nearest budget. Approximate each premium silhouette in the distance.
+const coarseBox=new RoundedBoxGeometry(1,1,1,1,.12);
+const coarseTire=new THREE.CylinderGeometry(.34,.34,.23,12);coarseTire.rotateZ(Math.PI/2);
+const coarseHub=new THREE.CylinderGeometry(.19,.19,.24,10);coarseHub.rotateZ(Math.PI/2);
+const coarseDark=new THREE.MeshLambertMaterial({color:0x25282b});
+const coarseGlass=new THREE.MeshLambertMaterial({color:0x435762});
+const coarseRim=new THREE.MeshLambertMaterial({color:0x9aa2a5});
+function coarseVehicle(row){
+ const root=new THREE.Group(),paint=new THREE.MeshLambertMaterial({color:row.color}),wheels=[];
+ root.name='Distance vehicle '+(row.assetModel||row.kind);
+ const offroad=row.assetModel==='boxy-off-roader',suv=offroad||row.kind==='suv'||row.assetModel==='luxury-suv',sport=row.assetModel==='mid-engine-supercar',short=row.kind==='hatchback';
+ const length=sport?4.42:short?4.25:4.8,roof=suv?1.69:sport?1.13:1.43;
+ const body=(m,p,s)=>solid(root,m,p,s,coarseBox);
+ body(paint,[0,.64,0],[1.90,.64,length]);
+ body(coarseDark,[0,.37,0],[1.78,.22,length*.93]);
+ const cabLength=offroad?2.75:suv?2.62:short?2.55:sport?1.68:2.17,cabZ=sport?.25:suv?.28:.12;
+ body(coarseGlass,[0,(roof+.83)/2,cabZ],[1.61,roof-.83,cabLength]);
+ body(paint,[0,roof-.06,cabZ],[1.55,.14,cabLength*.79]);
+ body(paint,[0,.86,-length*.34],[1.81,.16,length*.28]);
+ body(paint,[0,.86,length*.36],[1.77,.16,length*.24]);
+ if(row.kind==='taxi')body(colors.taxi,[0,roof+.06,.05],[.44,.14,.20]);
+ for(const x of [-.90,.90])for(const z of [-1.40,1.40]){
+  const pivot=new THREE.Group(),spin=new THREE.Group();pivot.position.set(x,.34,z);pivot.add(spin);root.add(pivot);
+  solid(spin,coarseDark,[0,0,0],[1,1,1],coarseTire);solid(spin,coarseRim,[0,0,0],[1,1,1],coarseHub);
+  wheels.push({pivot,spin,front:z<0});
+ }
+ root.userData.ownedPaint=paint;
+ return {root,wheels,wheelRadius:.34,coarse:true};
+}
+export function vehiclePresentationLod(distance,own,profile,previous=-1){
+ if(own)return 0;
+ if(distance<profile.carHigh+(previous===0?5:previous>0?-3:0))return 0;
+ if(distance<profile.carMid+(previous===1?7:previous===2?-5:0))return 1;
+ return 2;
+}
 function fallback(row){
  const root=new THREE.Group();root.name='Sculpted local '+row.kind;
  const paint=new THREE.MeshPhysicalMaterial({color:row.color,metalness:.28,roughness:.32,clearcoat:.78,clearcoatRoughness:.24,side:THREE.DoubleSide,envMap:carEnvironment,envMapIntensity:.72});
@@ -456,7 +492,7 @@ export function applyVehicleDamage(model,row){
  }
 }
 export class TrafficView{
- constructor(scene){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;}
+ constructor(scene,{streaming=false}={}){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;}
  showParking(){
   if(this.parking)return;
   const root=new THREE.Group();root.name='Hotel taxi bay';this.scene.add(root);this.parking=root;
@@ -480,53 +516,86 @@ export class TrafficView{
    seen.add(r.id);let a=this.cars.get(r.id);
    if(!a){
     const root=new THREE.Group();root.name='Traffic '+r.id;root.position.set(...r.position);root.rotation.y=r.yaw;this.scene.add(root);
-    const model=fallback(r);root.add(model.root);
-    a={root,model,row:r,phase:0,lights:lamps(root),lod:-1,assetKey:null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion()};this.cars.set(r.id,a);
+    const model=this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
+    a={root,model,row:r,phase:0,lights:lamps(root),lod:this.streaming?2:-1,assetKey:this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
    }
-   a.row=r;a.motion.push(r,trafficTime,received);
+   a.row=r;a.avatarKey=r.avatar?JSON.stringify(r.avatar):'';a.motion.push(r,trafficTime,received);
   }
   for(const [id,a] of this.cars)if(!seen.has(id)){this.remove(a);this.cars.delete(id);}
   const gone=new Set();
   for(const d of departed||[]){
    gone.add(d.id);let e=this.departed.get(d.id);
-   if(!e){const root=createCharacter(d.avatar);root.position.set(...d.position);this.scene.add(root);e={root};this.departed.set(d.id,e);}
+   if(!e){const root=createCharacter(d.avatar,this.streaming?{lowDetail:true,legacyOnly:true}:{});root.position.set(...d.position);this.scene.add(root);e={root};this.departed.set(d.id,e);}
    e.row=d;
   }
   for(const [id,e] of this.departed)if(!gone.has(id)){disposeCharacter(e.root);this.departed.delete(id);}
  }
  remove(a){if(a.driver)disposeCharacter(a.driver);releaseModel(a.model);a.root.removeFromParent();a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}
+ planDetails(player,own,now){
+  const profile=this.performance;
+  if(!this.streaming||!profile)return;
+  if(this.planProfile===profile&&this.planOwn===own&&now-this.planAt<300)return;
+  this.planAt=now;this.planProfile=profile;this.planOwn=own;
+  const ranked=[...this.cars.values()].map(a=>({a,d:Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)}))
+   .sort((a,b)=>(a.a.row.id===own?-1000:a.d-(a.a.requestedLod===0?3:0))-(b.a.row.id===own?-1000:b.d-(b.a.requestedLod===0?3:0)));
+  const highLimit=profile.carHigh<=12?1:profile.carHigh<=19?2:3,midLimit=highLimit+1;
+  let high=0,mid=0;
+  for(const {a,d} of ranked){
+   let lod=vehiclePresentationLod(d,a.row.id===own,profile,a.requestedLod);
+   if(lod===0&&high>=highLimit&&a.row.id!==own)lod=1;
+   if(lod===1&&mid>=midLimit)lod=2;
+   if(lod===0)high++;else if(lod===1)mid++;
+   a.requestedLod=lod;
+  }
+ }
  load(a,lod){
+  if(this.streaming&&lod===2){
+   a.wanted='coarse';
+   if(!a.model.coarse){
+    const m=coarseVehicle(a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=2;a.assetKey='coarse';a.shadow=null;a.lights.root.visible=true;
+   }
+   return;
+  }
   const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod;
-  if(a.pending||a.wanted===wanted||typeof document==='undefined')return;
-  a.wanted=wanted;a.pending=true;
+  if(a.pending||a.wanted===wanted||typeof document==='undefined'||this.streaming&&(this.loadPending>=1||performance.now()<this.nextLoadAt))return;
+  a.wanted=wanted;a.pending=true;this.loadPending++;
   (async()=>{
    const order=lod===0?[0,1,2]:lod===1?[1,0,2]:[2,1,0];
-   const premiumOrder=lod===0?[0,1]:[1,0];
+   const premiumOrder=lod===0?[0,1]:[1];
    const candidates=[...(isPremium(model)?premiumOrder.map(level=>[model,level,true]):[]),...order.map(level=>[a.row.kind,level,false])];
    for(const [kind,level,premium] of candidates){
     const key=(premium?'premium:':'legacy:')+kind+':'+level;
     if(a.assetKey===key)return;
     const t=await template(kind,level,premium);
-    if(this.cars.get(a.row.id)!==a)return;
+    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted||this.streaming&&a.requestedLod!==lod){if(a.wanted===wanted)a.wanted=null;return;}
     if(!t)continue;
     const m=createImportedVehicle(t,a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=level;a.assetKey=key;a.shadow=null;
     a.lights.root.visible=false;return;
    }
-  })().catch(error=>console.warn('Vehicle import',a.row.kind,error.message||error)).finally(()=>{a.pending=false;});
+   if(this.streaming&&lod===0&&a.model.coarse&&this.cars.get(a.row.id)===a&&a.wanted===wanted){
+    const m=fallback(a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=0;a.assetKey='fallback';a.shadow=null;a.lights.root.visible=true;
+   }
+  })().catch(error=>console.warn('Vehicle import',a.row.kind,error.message||error)).finally(()=>{a.pending=false;this.loadPending=Math.max(0,this.loadPending-1);this.nextLoadAt=performance.now()+120;});
  }
  step(dt,player,own,first,night,now=performance.now()){
-  this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;
+  this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now);
   for(const a of this.cars.values()){
    const r=a.row,pose=r.id!==own?a.motion.frame(now):null,target=new THREE.Vector3(...(pose?.position||r.position));
    if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,t);
    if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*t;
    const dist=Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z);
-   a.root.visible=dist<190||r.id===own;
+   const profile=this.performance;
+   a.root.visible=dist<(profile?.carRadius||190)||r.id===own;
    if(a.root.visible){
-    this.load(a,dist<38||r.id===own?0:dist<90?1:2);
+    if(a.root.parent!==this.scene)this.scene.add(a.root);
+    const lod=r.id===own?0:this.streaming&&profile?Math.max(0,a.requestedLod):dist<38?0:dist<90?1:2;
+    this.load(a,lod);
     applyVehicleDamage(a.model,r);
+   }else{
+    if(a.root.parent===this.scene)a.root.removeFromParent();
+    if(this.streaming){this.load(a,2);if(a.driver){disposeCharacter(a.driver);a.driver=null;a.signature='';}}
+    continue;
    }
-   if(!a.root.visible)continue;
    a.phase=(a.phase+(pose?.speed??(Number(r.speed)||0))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
    const steer=-(pose?.steer??(r.steer||0))*.40;
    for(const w of a.model.wheels){
@@ -539,7 +608,7 @@ export class TrafficView{
     }
    }
    if(a.model.steering&&a.model.steeringBase)a.model.steering.quaternion.copy(a.model.steeringBase).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),-steer*2.2));
-   const shadow=dist<42||r.id===own;if(a.shadow!==shadow){a.shadow=shadow;a.model.root.traverse(o=>{if(o.isMesh)o.castShadow=shadow&&!(Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent);});}
+   const shadow=dist<(profile?.shadowActorRadius||42)||r.id===own;if(a.shadow!==shadow){a.shadow=shadow;a.model.root.traverse(o=>{if(o.isMesh)o.castShadow=shadow&&!(Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent);});}
    const powered=(r.hp??100)>0;
    a.lights.head.emissiveIntensity=powered?.08+night*2.5:0;a.lights.rear.emissiveIntensity=powered?(r.brake?2.6:.12+night*.6):0;
    for(let i=0;i<2;i++)a.lights.blink[i].emissiveIntensity=powered&&r.indicator===(i===0?-1:1)&&Math.sin(this.time*8)>0?2.3:powered?.04:0;
@@ -550,22 +619,30 @@ export class TrafficView{
     set(a.model.nativeLights.blink,0xff9911,powered?(r.indicator&&Math.sin(this.time*8)>0?1.8:.03):0);
     for(const m of a.model.root.userData.ownedMaterials||[])if(m.envMap)m.envMapIntensity=.24+.42*(1-night);
    }else if(a.model.root.userData.ownedPaint)a.model.root.userData.ownedPaint.envMapIntensity=.22+.50*(1-night);
-   const signature=r.avatar&&dist<70?JSON.stringify(r.avatar):'';
+   // Drivers in a distant cabin are not separate animated NPCs. Even a
+   // nearby driver needs only one seated pose, not a full rig solve per frame.
+   const driverRange=profile?.driverRadius||70,driverVisible=r.id===own||dist<driverRange+(a.driver?4:0);
+   const full=!this.streaming||r.id===own;
+   const signature=a.avatarKey&&driverVisible&&!a.model.coarse&&(r.id!==own||!first||a.driver)?a.avatarKey+':'+full:'';
    if(signature!==a.signature){
-    if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;
-    if(signature){a.driver=createCharacter(r.avatar);a.root.add(a.driver);}
+    if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
+    if(signature){a.driver=createCharacter(r.avatar,this.streaming?{lowDetail:true,legacyOnly:!full}:{});a.root.add(a.driver);}
    }
    if(a.driver){
-    const seat=a.model.driver;
-    a.driver.scale.setScalar(seat?.scale||.82);a.driver.position.set(...(seat?.position||[-.43,.24,.10]));
     a.driver.visible=!(r.id===own&&first);
-    if(a.driver.visible){resetRoomAvatarPose(a.driver);animateCharacter(a.driver,dt,false,'walk');applyRoomAvatarPose(a.driver,{kind:'sit',hip:.49},null);}
+    const seat=a.model.driver,key=a.model.root.uuid+':'+a.driver.userData.realisticStatus;
+    if(a.driver.visible&&a.driverPoseKey!==key){
+     a.driverPoseKey=key;a.driver.scale.setScalar(seat?.scale||.82);a.driver.position.set(...(seat?.position||[-.43,.24,.10]));
+     resetRoomAvatarPose(a.driver);animateCharacter(a.driver,0,false,'walk');applyRoomAvatarPose(a.driver,{kind:'sit',hip:.49},null);
+     a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
+    }
    }
    if(r.id===own)ownPose={x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:r.speed,eye:a.model.driver?.eye||[-.43,1.23,0]};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp(new THREE.Vector3(...e.row.position),t);e.root.rotation.y=e.row.yaw;
-   animateCharacter(e.root,dt,!!e.row.moving,'walk');
+   e.root.visible=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z)<(this.performance?.npcRadius||145);
+   if(e.root.visible)animateCharacter(e.root,dt,!!e.row.moving,'walk');
   }
   if(this.headlights){
    const nearest=this.cars.get(own)||[...this.cars.values()].sort((a,b)=>Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)-Math.hypot(b.root.position.x-player.x,b.root.position.z-player.z))[0];
@@ -577,5 +654,5 @@ export class TrafficView{
   }
   return ownPose;
  }
- clear(){if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }

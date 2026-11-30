@@ -109,7 +109,7 @@ function lakeReflector(geo,lake,all,budget,vegetation){
  mesh.onBeforeRender=function(renderer,scene,camera,...args){
   const u=mesh.material.uniforms;camera.getWorldPosition(worldCamera);
   const distance=Math.hypot(worldCamera.x-lake.x,worldCamera.z-lake.z);
-  if(!camera.isPerspectiveCamera||renderer.xr?.isPresenting||worldCamera.y<lake.level+.025||distance>Math.max(lake.rx,lake.rz)+25){
+  if(mesh.userData.reflectionsEnabled===false||!camera.isPerspectiveCamera||renderer.xr?.isPresenting||worldCamera.y<lake.level+.025||distance>Math.max(lake.rx,lake.rz)+25){
    u.reflectReady.value=0;return;
   }
   const now=performance.now();if(!lakeReflectionDue(now,last,budget.last))return;
@@ -298,8 +298,8 @@ export class NatureSurface{
  }
  setObstacles(boxes,roads){this.vegetation.setObstacles(boxes,roads);}
  update(now,day,weather,horizon,lightDir,player){
-  for(const lake of this.lakes){const u=lake.material.uniforms;u.clock.value=(now/1000)%3600;u.daylight.value=day;u.storm.value=weather.storm||0;u.rain.value=weather.rain||0;u.skyColor.value.copy(horizon);u.lightDir.value.copy(lightDir);}
-  this.vegetation.update(now,player,weather);
+  for(const lake of this.lakes){lake.userData.reflectionsEnabled=this.performance?.reflections!==false;const u=lake.material.uniforms;u.clock.value=(now/1000)%3600;u.daylight.value=day;u.storm.value=weather.storm||0;u.rain.value=weather.rain||0;u.skyColor.value.copy(horizon);u.lightDir.value.copy(lightDir);}
+  this.vegetation.update(now,player,weather,this.performance?.vegetation??1);
   const wet=Math.max(0,Math.min(1,weather.rain||0));
   this.roadMaterials.asphalt.color.setScalar(1-.32*wet);this.roadMaterials.asphalt.roughness=.96-.40*wet;
   this.roadMaterials.shoulder.color.setScalar(1-.20*wet);

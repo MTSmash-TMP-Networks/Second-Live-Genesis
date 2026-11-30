@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.30 – Adaptive Free World Rendering
+- Adaptive, hysteretische FPS-basierte Qualitätsstufen für interne Pixelzahl, Sicht-/Detailbudgets, Regen, Vegetation und Reflexionspasses. Hotel und autoritative Server-Simulation unverändert.
+- Leichte animierbare Distanzfiguren, begrenzte hochauflösende NPC-Modelle, serielle Avatar-Upgrades, reduzierte Posenfrequenz in der Ferne. Sitzpose von Fahrern nur bei Modell-/Zustandswechsel.
+- Dritte leichte Fahrzeug-LOD, priorisiertes eigenes Fahrzeug, begrenzte Anzahl hoher/mittlerer Fahrzeugdetails, Distanzhysterese und gedrosselte Modellimporte.
+- Räumliche Baumgruppen, gebatchte Straßenrequisiten, entfernte Innenraumdetails/Lichtquellen ausgeblendet und Sonnen-Schattenkarten mit begrenzter Aktualisierung.
+- F3-Diagnose und Schalter im Smartphone. Regressionen für Qualitätsregelung, Figuren-/Fahrzeugbudgets, Animation, räumliche Baumgruppen, Straßen-Instanzen und UI.
+
 ## 0.15.29 – Server-prepared Free World
 - Serverseitig vorbereitete, geteilte Gebäude-Kollisionsgeometrie und räumlicher 8-m-Index für lokale Bewegung, Boden, Strahlen und Bauvorschau. Cache-Epoch vermeidet erneute Übertragung unveränderter Kollisionsdaten. Exakte Tests und lokale Eingabereaktion unverändert; kompatibler Fallback.
 - Einmalig vorberechnete Geländefarbe und Materialmischung als kompakte fünf 8-Bit-Kanäle pro Gitterpunkt; keine Änderung an Höhe, Geländephysik oder Spielstand.

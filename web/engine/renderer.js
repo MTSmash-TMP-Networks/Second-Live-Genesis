@@ -26,7 +26,8 @@ import { HotelLobbyView } from './hotel_lobby.js';
 export { villageParts, villageColliders } from './village_damage.js';
 export {terrainHeight,terrainWater} from './free_terrain.js';
 export {vehicleBlocked,nearestVehicle} from './free_traffic.js';
-export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex } from './free_world.js';
+import {worldPixelRatio} from './free_world.js';
+export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex, WorldPerformance, WORLD_PERFORMANCE_PROFILES } from './free_world.js';
 import { NeighborRoomView, HallFacadeViews, hotelOpenings } from './hotel_connections.js';
 export { hotelOpenings } from './hotel_connections.js';
 import { CharacterStudio, createCharacter, animateCharacter, disposeCharacter } from './character.js';
@@ -605,9 +606,18 @@ export class RoomRenderer {
     this.effects.update(dt);
     for(let i=this.cursor;i<this.pool.length;i++)this.pool[i].visible=false;
     if(this.xrMode.active){if(player)this.xrMode.place(player);this.renderer.render(scene,this.camera);return;}
-    const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight),dpr=Math.min(devicePixelRatio||1,worldScene?(this.quality==='1k'||mobile?1:1.25):(this.quality==='1k'||mobile?1.25:1.75));
+    const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight),baseDpr=Math.min(devicePixelRatio||1,worldScene?(this.quality==='1k'||mobile?1:1.25):(this.quality==='1k'||mobile?1.25:1.75));
+    const profile=worldScene?.userData.worldPerformance,dpr=profile?Math.round(worldPixelRatio(w,h,baseDpr,profile)*100)/100:baseDpr;
     if(w!==this.width||h!==this.height||dpr!==this.dpr){this.width=w;this.height=h;this.dpr=dpr;this.renderer.setPixelRatio(dpr);this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
     const fov=scopeZoom?28:65,far=worldScene?600:350;if(this.camera.fov!==fov||this.camera.far!==far){this.camera.fov=fov;this.camera.far=far;this.camera.updateProjectionMatrix();}
-    this.camera.position.set(...eye);this.camera.lookAt(...target);this.renderer.render(scene,this.camera);
+    this.camera.position.set(...eye);this.camera.lookAt(...target);
+    if(worldScene){
+     const info=this.renderer.info,autoReset=info.autoReset,start=performance.now();
+     info.autoReset=false;info.reset();
+     try{this.renderer.render(scene,this.camera);}
+     finally{info.autoReset=autoReset;}
+     this.worldStats={submitMs:performance.now()-start,calls:info.render.calls,triangles:info.render.triangles,
+      geometries:info.memory.geometries,textures:info.memory.textures,width:this.renderer.domElement.width,height:this.renderer.domElement.height};
+    }else this.renderer.render(scene,this.camera);
   }
 }

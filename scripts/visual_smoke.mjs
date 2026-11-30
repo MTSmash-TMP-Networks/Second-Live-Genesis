@@ -382,8 +382,30 @@ import {advanceVillageGait,stabilizePatrolClip} from './realistic_character.js';
 }
 console.log('Hotel patrol: steady route clock, stationary turns and horizontal root-motion removal verified');
 
-import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles} from './free_world.js';
+import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,WorldPerformance,WORLD_PERFORMANCE_PROFILES,selectDetailedActors,worldPixelRatio} from './free_world.js';
 import {freeWorldDoorAt} from './lobby_layout.js';
+{
+ const perf=new WorldPerformance(2);
+ for(let i=0;i<60;i++)perf.sample(34);
+ assert.equal(perf.tier,0);
+ for(let i=0;i<510;i++)perf.sample(16);
+ assert.equal(perf.tier,1);
+ for(let i=0;i<510;i++)perf.sample(16);
+ assert.equal(perf.tier,2);
+ const mobile=new WorldPerformance(1);
+ for(let i=0;i<1200;i++)mobile.sample(16);
+ assert.equal(mobile.tier,1);
+ const profile=WORLD_PERFORMANCE_PROFILES[0];
+ const actors=Array.from({length:10},(_,i)=>({detail:false,target:{position:[i+1,0,0]}}));
+ assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},profile),actors.slice(0,2));
+ assert.ok(worldPixelRatio(2500,1600,1.25,profile)<.55);
+ const low=createCharacter(DEFAULT_CHARACTER,{lowDetail:true,legacyOnly:true,villageNpc:true});
+ let meshes=0;low.traverse(o=>{if(o.isMesh)meshes++;});
+ assert.ok(meshes>=12&&meshes<=20);
+ animateCharacter(low,.1,true,'walk');assert.notEqual(low.userData.legs[0].rotation.x,0);
+ disposeCharacter(low);
+}
+console.log('Adaptive frame budgets, actor LOD and lightweight avatar animation verified');
 {
  const near={id:1,hp:100,bounds:[[.5,0,.5],[1,1,1]]};
  const far={id:2,hp:100,bounds:[[80,0,80],[2,2,2]]};
@@ -564,10 +586,14 @@ import {villageTreeParts,VillageForest,VillageRoads} from './village_landscape.j
  forest.set([{...oak,hp:0}]);assert.equal(trees.children.length,1);
  assert.equal(villageTreeParts({...oak,hp:0})[0].type,'stump');
  forest.set([oak]);assert.ok(trees.children.length>1);
+ forest.set([oak,{...oak,id:'far-oak',bounds:[[140,0,140],[1,6.5,1]]}]);
+ forest.update({x:0,z:0},WORLD_PERFORMANCE_PROFILES[0],1000);
+ assert.ok(trees.children.some(m=>m.visible)&&trees.children.some(m=>!m.visible));
  const roadRoot=new THREE.Group(),cube=new THREE.BoxGeometry(1,1,1);
  const roads=new VillageRoads(roadRoot,(root,p,s,mat)=>{const o=new THREE.Mesh(cube,mat);o.position.set(...p);o.scale.set(...s);root.add(o);return o;});
  roads.set([{x:0,z:0,w:7,d:57,kind:'street'},{x:4.57,z:0,w:2,d:57,kind:'walk'},{x:0,z:2,w:7,d:3.1,kind:'crosswalk'}]);
- assert.ok(roadRoot.children.length>100);
+ const logicalRoadParts=roadRoot.children.reduce((sum,o)=>sum+(o.isInstancedMesh?o.count:1),0);
+ assert.ok(logicalRoadParts>100&&roadRoot.children.length<logicalRoadParts);
  assert.ok(roads.materials.street.map.isDataTexture&&roads.materials.walk.map.isDataTexture);
  const count=roadRoot.children.length;
  roads.set([{x:0,z:0,w:7,d:57,kind:'street'},{x:4.57,z:0,w:2,d:57,kind:'walk'},{x:0,z:2,w:7,d:3.1,kind:'crosswalk'}]);assert.equal(roadRoot.children.length,count);
@@ -1005,7 +1031,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1028,6 +1054,23 @@ import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,appl
  traffic.clear();assert.equal(traffic.cars.size,0);assert.equal(scene.children.length,0);
 }
 console.log('Traffic fallback models, rotating wheels, vehicle targeting and cleanup verified');
+{
+ const profile=WORLD_PERFORMANCE_PROFILES[0],scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true});
+ traffic.performance=profile;
+ const rows=Array.from({length:5},(_,i)=>({id:'budget-car-'+i,kind:'sedan',color:'#aabbcc',position:[i*2,0,0],yaw:0,speed:2,avatar:DEFAULT_CHARACTER}));
+ traffic.sync(rows);
+ traffic.step(.016,{x:0,y:0,z:0},null,false,1,1000);
+ assert.equal([...traffic.cars.values()].filter(a=>a.requestedLod===0).length,1);
+ assert.equal([...traffic.cars.values()].filter(a=>a.requestedLod===1).length,2);
+ assert.ok([...traffic.cars.values()].every(a=>a.model.coarse&&!a.driver));
+ const sample=traffic.cars.get(rows[0].id);let tris=0;sample.model.root.traverse(o=>{if(o.isMesh)tris+=(o.geometry.index?.count||o.geometry.attributes.position.count)/3;});
+ assert.ok(tris<20000,'bounded distance model triangles');
+ assert.equal(vehiclePresentationLod(13,false,profile,0),0);
+ assert.equal(vehiclePresentationLod(13,false,profile,1),1);
+ assert.equal(vehiclePresentationLod(200,true,profile),0);
+ traffic.clear();assert.equal(scene.children.length,0);
+}
+console.log('Vehicle distance geometry, detail caps and hysteresis verified');
 {
  const motion=new VehicleMotion(),row={position:[0,0,0],yaw:Math.PI-.1,speed:4,steer:0,npc:true,spawnSeq:0};
  for(let i=0;i<4;i++)motion.push({...row,position:[0,0,-i],yaw:i?-Math.PI+.1:row.yaw},100+i*.25,1000+i*250);

@@ -1,4 +1,4 @@
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, freeNearbyObstacles, validSceneIndex } from './engine/renderer.bundle.js';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, freeNearbyObstacles, validSceneIndex, WorldPerformance } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -7,6 +7,33 @@ let flashlightOn=false;
 let equipped=null, xrEntering=false, xrReturnFirst=true, posture=null, scopeZoom=false, lastWheel=-Infinity;
 let lobbyEnabled=false,lobbyState=null,lobbyTransition=false;
 let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,freeShape='cube',freeTexture=null,freeModelSource=null,freeLibrary=[],freeHintUntil=0,freeNoticeUntil=0,freeLastNotice='';
+let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0;
+function togglePerformanceHud(){
+ performanceHudOn=!performanceHudOn;performanceHudAt=-Infinity;
+ $('free-performance-toggle').setAttribute('aria-pressed',String(performanceHudOn));
+ $('free-performance-toggle').textContent=performanceHudOn?'Performance-Anzeige ausblenden':'Performance-Anzeige anzeigen';
+ $('free-performance-hud').hidden=!performanceHudOn||!freeState;
+}
+function updatePerformanceHud(now,jsMs){
+ const hud=$('free-performance-hud'),visible=!!(performanceHudOn&&freeState&&freePerf);
+ hud.hidden=!visible;
+ if(!visible||now-performanceHudAt<500)return;
+ performanceHudAt=now;
+ const stats=renderer.worldStats||{},peers=[...freeView.peers.values()],cars=[...freeView.traffic.cars.values()];
+ const activePeers=peers.filter(a=>a.g.visible).length,activeCars=cars.filter(a=>a.root.visible).length;
+ hud.textContent=[
+  'SECOND LIVE · FREE WORLD · F3',
+  freePerf.profile.name+' | '+(freePerf.fps?freePerf.fps.toFixed(1)+' FPS':'FPS werden gemessen')+' | '+freePerf.ms.toFixed(1)+' ms/Frame',
+  'JS + Renderübergabe: '+jsMs.toFixed(1)+' ms',
+  'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
+  'Auflösung: '+(stats.width??0)+' × '+(stats.height??0),
+  'Draw Calls: '+(stats.calls??0).toLocaleString('de-DE')+' | Dreiecke: '+(stats.triangles??0).toLocaleString('de-DE'),
+  'NPC/Spieler: '+activePeers+'/'+peers.length+' | Detail: '+peers.filter(a=>a.detail&&a.g.visible).length,
+  'Fahrzeuge: '+activeCars+'/'+cars.length+' | Detailmodelle: '+cars.filter(a=>a.root.visible&&!a.model.coarse).length,
+  'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
+  'Server-Antwort: '+Math.round(freeRequestMs)+' ms'
+ ].join('\n');
+}
 let hotelHallPending=false,hotelNeighborPending=false,hotelViewEpoch=0,hotelViewMask='',hotelNeighborAt=0;
 let accountsEnabled=false,accountProfile=null,authMode='login',studioOpen=false,editingFromGame=false,characterDraft=null,accountBusy=false;
 const weaponIds=['pistol','rifle','m16'];
@@ -820,10 +847,10 @@ function freeTextureHeaders(){return protectedGame?{'X-SecondLive-Token':token}:
 async function freeRequest(data,keepalive=false){
  // Acknowledge cached collision geometry. Normal polls carry only an integer.
  if(data.action!=='enter'&&freeState?.collisionPacket)data={...data,sceneEpoch:freeState.collisionPacket.epoch};
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
+ const requestStart=performance.now(),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
  try{
   const r=await fetch('/api/free-world',{method:'POST',cache:'no-store',credentials:'same-origin',keepalive,signal:controller.signal,headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify(data)});
-  const j=await r.json();if(!r.ok){const e=Error(j.error||'HTTP '+r.status);e.status=r.status;throw e;}return j;
+  const j=await r.json();if(!r.ok){const e=Error(j.error||'HTTP '+r.status);e.status=r.status;throw e;}if(data.action==='update'||data.action==='enter')freeRequestMs=performance.now()-requestStart;return j;
  }finally{clearTimeout(timer);}
 }
 async function loadFreeModel(id,signal){
@@ -896,7 +923,7 @@ async function enterFreeWorld(){
   const result=await freeRequest({action:'enter',lease:hall.lease});
   if(lobbyState!==hall)return;
   lobbyState=null;resetHotelViews();renderer.lobby.clear();resetGreeting();chooseWeapon('none');
-  freeView??=new FreeWorldView();freeView.clear();
+  freeView??=new FreeWorldView();freeView.clear();freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;
   freeState={lease:result.lease,life:0,blocks:[],peers:[],scenery:[],npcs:[],npcShots:new Map(),textures:[],revision:-1,online:1,hp:100,score:0,lastOK:performance.now(),pending:null,editing:false};
   freeHeld=null;freeSize=2;freeShape='cube';freeTexture=null;freeModelSource=null;freeLibrary=[];freeLibraryKey='';freeHintUntil=performance.now()+4000;freeNoticeUntil=0;freeLastNotice='';document.body.classList.remove('free-armed');
   document.body.classList.add('free-playing');$('free-hud').hidden=false;
@@ -912,7 +939,7 @@ async function leaveFreeWorld(){
   if(s.pending)await s.pending.catch(()=>{});
   const result=await freeRequest({action:'leave',lease:s.lease});
   if(freeState!==s)return;
-  chooseWeapon('none');freeState=null;audio.stopWeather();audio.stopEngine();freeView?.clear();document.body.classList.remove('free-playing','free-armed','free-driving','free-notice');$('free-hud').hidden=true;
+  chooseWeapon('none');freeState=null;audio.stopWeather();audio.stopEngine();freePerf=null;$('free-performance-hud').hidden=true;freeView?.clear();document.body.classList.remove('free-playing','free-armed','free-driving','free-notice');$('free-hud').hidden=true;
   lobbyState={slot:result.slot,lease:result.lease,online:result.online,capacity:result.capacity,lastOK:performance.now(),sending:false};
   resetHotelViews();renderer.lobby.restoreProjection();renderer.lobby.setOwn(result.slot,accountProfile);renderer.lobby.setRooms(result.rooms||[]);renderer.lobby.sync(result.peers||[]);renderer.lobby.syncNpc(result.npc);renderer.syncHallFacades(result.facades||[],result.slot,state);
   Object.assign(player,{x:result.position[0],y:0,z:result.position[2],yaw:result.yaw,pitch:0,vy:0,stance:'walk',eyeHeight:1.65});
@@ -1396,7 +1423,8 @@ window.addEventListener('wheel',e=>{
 },{passive:false});
 window.addEventListener('pointerup',e=>{if(triggerPointer===null||triggerPointer===e.pointerId)releaseTrigger();});
 window.addEventListener('pointercancel',releaseTrigger);
-window.addEventListener('keydown',e=>{if(!canPlay())return;if(canPlay()&&(freeHeld||held&&spec[held]?.imported)&&(e.key==='+'||e.key==='-'||e.code==='NumpadAdd'||e.code==='NumpadSubtract')){e.preventDefault();if(!e.repeat)resizeHeld(e.key==='-'||e.code==='NumpadSubtract'?-1:1);return;}if(['Space','KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyC'].includes(e.code))e.preventDefault();keys.add(e.code);if(e.repeat)return;if(freeState&&freeKey(e.code))return;if(e.code==='KeyE')interact();if(e.code==='KeyB')void mountHeld();if(e.code==='KeyQ')turnHeld(-90);if(e.code==='KeyF'){if(posture?.kind==='lie')secondaryInteraction();else turnHeld(90);}if(e.code==='KeyG'&&!posture)secondaryInteraction();if(e.code==='KeyV'&&!posture){setScopeZoom(false);first=!first;}if(e.code==='KeyP')phone();if(e.code==='KeyI')arsenal();if(e.code==='Digit1')chooseWeapon('pistol');if(e.code==='Digit2')chooseWeapon('rifle');if(e.code==='Digit3')chooseWeapon('m16');if(e.code==='Digit0')chooseWeapon('none');if(e.code==='KeyT')startReload();if(e.code==='KeyR')repair();});
+$('free-performance-toggle').onclick=togglePerformanceHud;
+window.addEventListener('keydown',e=>{if(e.code==='F3'&&freeState){e.preventDefault();if(!e.repeat)togglePerformanceHud();return;}if(!canPlay())return;if(canPlay()&&(freeHeld||held&&spec[held]?.imported)&&(e.key==='+'||e.key==='-'||e.code==='NumpadAdd'||e.code==='NumpadSubtract')){e.preventDefault();if(!e.repeat)resizeHeld(e.key==='-'||e.code==='NumpadSubtract'?-1:1);return;}if(['Space','KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyC'].includes(e.code))e.preventDefault();keys.add(e.code);if(e.repeat)return;if(freeState&&freeKey(e.code))return;if(e.code==='KeyE')interact();if(e.code==='KeyB')void mountHeld();if(e.code==='KeyQ')turnHeld(-90);if(e.code==='KeyF'){if(posture?.kind==='lie')secondaryInteraction();else turnHeld(90);}if(e.code==='KeyG'&&!posture)secondaryInteraction();if(e.code==='KeyV'&&!posture){setScopeZoom(false);first=!first;}if(e.code==='KeyP')phone();if(e.code==='KeyI')arsenal();if(e.code==='Digit1')chooseWeapon('pistol');if(e.code==='Digit2')chooseWeapon('rifle');if(e.code==='Digit3')chooseWeapon('m16');if(e.code==='Digit0')chooseWeapon('none');if(e.code==='KeyT')startReload();if(e.code==='KeyR')repair();});
 for(const [id,delta] of [['held-size-minus',-1],['held-size-plus',1]])$(id).addEventListener('click',e=>{e.stopPropagation();resizeHeld(delta);});
 $('held-mount').addEventListener('click',e=>{e.stopPropagation();void mountHeld();});
 window.addEventListener('keyup',e=>keys.delete(e.code));window.addEventListener('blur',()=>keys.clear());document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement!==canvas)clearControls();});document.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas&&canPlay()&&!posture?.sleeping){const sensitivity=scopeZoom ? .0012 : .003;player.yaw-=e.movementX*sensitivity;player.pitch=Math.max(-1.5,Math.min(1.5,player.pitch+e.movementY*sensitivity));}});
@@ -1541,7 +1569,9 @@ function updateMinimap(now,vr=false){
 
 let prev=performance.now();
 function frame(now,xrFrame){
-  let dt=Math.max(0,Math.min(.035,(now-prev)/1000));prev=now;
+  const frameStart=performance.now(),rawMs=now-prev;
+  let dt=Math.max(0,Math.min(.035,rawMs/1000));prev=now;
+  if(freeState&&freePerf){if(canPlay()&&!document.hidden&&document.hasFocus()&&!studioOpen)freeView.setPerformance(freePerf.sample(rawMs));else freePerf.resetWindow();}
   if(studioOpen){$('minimap').hidden=true;updateAvatarModelStatus();renderer.renderStudio(canvas,dt,$('character-preview'));return;}
   const vr=!!renderer.xrMode?.active;const xrInput=vr?renderer.xrMode.inputs(xrFrame):null;
   if(canPlay()&&!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition){
@@ -1614,7 +1644,7 @@ function frame(now,xrFrame){
     if(canPlay()&&freeHeld)freeView.showPreview(freeCandidate(freeHeld),freeHeld,loadFreeHeldModel);else freeView.showPreview(null);
     audio.listener(eye,d);renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);
     updateMinimap(now,vr);
-    if(now-lastInteractionHint>=100){lastInteractionHint=now;updateInteractionHint(vr);}return;
+    if(now-lastInteractionHint>=100){lastInteractionHint=now;updateInteractionHint(vr);}updatePerformanceHud(now,performance.now()-frameStart);return;
   }
   if(lobbyState){
     renderer.setHotelOpenings(lobbyState.slot,{},true);

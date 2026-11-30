@@ -1,8 +1,18 @@
 # Second Live – World Genesis
 
-**v0.15.29 · Server-prepared Free World**
+**v0.15.30 · Adaptive Free World Rendering**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.30 – Adaptive Free-World-Grafik
+
+Die Free World startet ausgewogen und passt ihre reine Darstellungsqualität an die gemessene Browser-Bildrate an. Zwei langsame Messfenster (unter 36 FPS) reduzieren die Detailstufe; acht schnelle Fenster (ab 53 FPS) erhöhen sie wieder. Das 1K-Profil bleibt auf höchstens der mittleren Stufe. Die interne Auflösung ist zusätzlich begrenzt, auch bei großen Retina-Displays.
+
+Die nächsten 2/4/6 Figuren erhalten hochwertige Rocketbox-Modelle, die übrigen nutzen eine leichte animierbare Distanzdarstellung. Figurenpositionen bleiben interpoliert; entfernte Skelett- und Posenanimationen laufen mit reduzierter Frequenz. Die hochwertigen Fahrzeuge werden nach Nähe priorisiert (1/2/3 höchste und 2/3/4 mittlere Detailmodelle), alle übrigen nutzen eine einfache dritte Detailstufe. NPC-Fahrer nutzen leichte Figuren und ihre Sitzpose wird nur bei Modell- oder Zustandswechseln erneut aufgebaut. Das eigene Fahrzeug bleibt priorisiert. Asset-Wechsel sind gedrosselt, mit Distanzhysterese.
+
+Bäume werden in räumlichen 32-m-Instanzgruppen gezeichnet, Straßenrequisiten zusammengefasst, entfernte Innenräume und Lichtquellen nicht mehr gezeichnet. Sonnen-Schattenkarten werden 5/8/15-mal pro Sekunde aktualisiert. Niedrige Qualität nutzt weniger Regen- und Pflanzeninstanzen sowie Wasser ohne zusätzlichen Szenenspiegelungs-Pass. Wetter, Wellen, Fahrzeugschäden, NPC-Verhalten, Kollisionsprüfung, Spielstände und Hotel bleiben funktional erhalten. Die Darstellung entfernter Figuren/Fahrzeuge ist vereinfacht; dies ist Render-Streaming, noch kein Netzwerk-Streaming der gesamten Welt.
+
+F3 (auf Macs gegebenenfalls Fn+F3) oder Smartphone → Einstellungen → Performance-Anzeige zeigt FPS, Framezeit, interne Auflösung, Renderaufrufe und Dreiecke, sichtbare Figuren/Fahrzeuge, Speicherobjektzahlen sowie Server-Antwortzeit. Renderübergabe misst CPU-Zeit, keine direkte GPU-Zeit.
 
 ## Neu in 0.15.29 – Serverseitig vorbereitete Free World
 

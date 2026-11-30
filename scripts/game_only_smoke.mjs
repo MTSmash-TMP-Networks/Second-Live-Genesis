@@ -528,3 +528,8 @@ console.log('Premium vehicle camera anchor and attribution checks passed');
 assert.ok(game.includes('freeView.setVegetationObstacles(s.blocks.concat(s.scenery||[]),s.villageRoads||[])'));
 assert.ok(html.includes('Pflanzen-Texturen')&&html.includes('Poly Haven'));
 console.log('Free World vegetation obstacle synchronization and source credits verified');
+
+assert.ok(game.includes('new WorldPerformance(')&&game.includes('freePerf.sample(rawMs)'));
+assert.ok(game.includes("e.code==='F3'&&freeState")&&html.includes('id="free-performance-hud"')&&html.includes('id="free-performance-toggle"'));
+assert.ok(game.includes('renderer.worldStats')&&game.includes('freeRequestMs=performance.now()-requestStart'));
+console.log('Free World adaptive quality and F3 diagnostics wired');

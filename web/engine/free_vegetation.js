@@ -257,15 +257,16 @@ export class VegetationView{
    m.instanceMatrix.needsUpdate=true;m.computeBoundingSphere();
   }
  }
- update(now,player,weather){
+ update(now,player,weather,distanceScale=1){
   this.uniforms.plantTime.value=(now/1000)%3600;this.uniforms.plantWind.value=.45+(weather.rain||0)*.6+(weather.storm||0)*1.7;
   if(!this.doc||!player)return;
   const x=player.x,z=player.z;
+  if(this.distanceScale!==distanceScale){this.distanceScale=distanceScale;this.invalidate();}
   if(this.last&&Math.hypot(x-this.last[0],z-this.last[1])<REBUILD_DISTANCE)return;
   this.last=[x,z];for(const m of this.batches)m.visible=false;
   const groups=new Map();
   for(const s of this.sites){
-   const d=(s.x-x)**2+(s.z-z)**2;if(d>MAX_DISTANCE[s.kind]**2)continue;
+   const d=(s.x-x)**2+(s.z-z)**2;if(d>(MAX_DISTANCE[s.kind]*distanceScale)**2)continue;
    if(!groups.has(s.kind))groups.set(s.kind,[]);groups.get(s.kind).push({s,d});
   }
   for(const [kind,items] of groups){
@@ -273,7 +274,7 @@ export class VegetationView{
    const near=[],local=[],far=[];
    if(limit)items.sort((a,b)=>a.d-b.d);
    for(const {s,d} of items){
-    if(d<DETAIL_RADIUS**2){if(near.length<limit)near.push(s);else local.push(s);}else far.push(s);
+    if(d<(DETAIL_RADIUS*distanceScale)**2){if(near.length<limit)near.push(s);else local.push(s);}else far.push(s);
    }
    if(near.length)this.batch(kind,'model',model.parts,near);
    if(local.length)this.batch(kind,'local',[this.getFallback(kind,false)],local);

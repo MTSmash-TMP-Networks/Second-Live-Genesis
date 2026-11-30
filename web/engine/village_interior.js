@@ -132,23 +132,24 @@ export class VillageInterior{
    const id=row.id+':'+item.index;wanted.add(id);
    let e=this.entries.get(id);
    if(!e){const root=makeInteriorProp(item,this.materials);this.root.add(root);e={root,item};this.entries.set(id,e);}
-   e.root.visible=(row.damage?.[item.index]||0)<4;
+   e.intact=(row.damage?.[item.index]||0)<4;e.root.visible=e.intact&&e.inRange!==false;
    if(!e.root.visible&&e.root.userData.interiorLight)e.root.userData.interiorLight.visible=false;
   }
   for(const [id,e] of this.entries)if(!wanted.has(id)){e.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();if(o.isPointLight)o.dispose?.();});e.root.removeFromParent();this.entries.delete(id);}
  }
  get(id){return this.entries.get(id);}
- setNight(night,player){
+ setNight(night,player,radius=Infinity,maxLights=4){
   const lights=[];for(const e of this.entries.values()){
+   const distance=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z);
+   e.inRange=distance<radius+(e.inRange?4:0);e.root.visible=e.intact&&e.inRange;
    const light=e.root.userData.interiorLight;if(!light)continue;
    if(!e.root.visible){light.visible=false;continue;}
-   const distance=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z);
    lights.push({light,distance});
   }
   lights.sort((a,b)=>a.distance-b.distance);
   const level=Math.max(0,Math.min(1,Number.isFinite(night)?night:0));
   for(let i=0;i<lights.length;i++){
-   const {light,distance}=lights[i];light.visible=i<4&&distance<22;
+   const {light,distance}=lights[i];light.visible=i<maxLights&&distance<22;
    light.intensity=28+37*level;
   }
   this.materials.shade.emissiveIntensity=.38+.55*level;

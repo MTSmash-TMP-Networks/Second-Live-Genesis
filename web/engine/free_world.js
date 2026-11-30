@@ -193,13 +193,46 @@ function iceGate(scene,box,map){
  for(const side of [-1,1])box([x+side*width/2,height/2,z+.01],[.028,height,.022],seam);
  box([x,height,z+.01],[width+.028,.028,.022],seam);box([x+width*.34,1.18,z+.015],[.032,.16,.024],seam);
 }
+// Presentation budgets only; no effect on authoritative simulation.
+export const WORLD_PERFORMANCE_PROFILES=Object.freeze([
+ Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,npcRadius:80,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:105,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
+ Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:145,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
+ Object.freeze({name:'Details',resolution:1,maxPixels:2500000,npcRadius:135,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:190,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
+]);
+export class WorldPerformance{
+ constructor(maxTier=2){this.maxTier=Math.max(0,Math.min(2,maxTier|0));this.tier=Math.min(1,this.maxTier);this.fps=0;this.ms=0;this.resetWindow();}
+ get profile(){return WORLD_PERFORMANCE_PROFILES[this.tier];}
+ resetWindow(){this.elapsed=0;this.frames=0;this.slow=0;this.fast=0;}
+ sample(ms){
+  if(!Number.isFinite(ms)||ms<=0||ms>1000){this.resetWindow();return this.profile;}
+  this.elapsed+=ms;this.frames++;
+  if(this.elapsed<1000)return this.profile;
+  this.ms=this.elapsed/this.frames;this.fps=1000/this.ms;
+  if(this.fps<36){this.slow++;this.fast=0;}
+  else if(this.fps>=53){this.fast++;this.slow=0;}
+  else{this.slow=0;this.fast=0;}
+  this.elapsed=0;this.frames=0;
+  if(this.slow>=2&&this.tier>0){this.tier--;this.resetWindow();}
+  else if(this.fast>=8&&this.tier<this.maxTier){this.tier++;this.resetWindow();}
+  return this.profile;
+ }
+}
+export function selectDetailedActors(actors,player,profile){
+ const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
+ return actors.filter(a=>!a.target.dead&&distance(a)<=profile.npcHighRadius+(a.detail?5:0))
+  .map(a=>({a,score:distance(a)-(a.detail?5:0)})).sort((a,b)=>a.score-b.score)
+  .slice(0,profile.npcHighCount).map(({a})=>a);
+}
+export function worldPixelRatio(width,height,base,profile){
+ return Math.max(.45,Math.min(base*profile.resolution,Math.sqrt(profile.maxPixels/Math.max(1,width*height))));
+}
 export class FreeWorldView{
  constructor(){
   this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,145,330);
   this.hemi=new THREE.HemisphereLight(0xffffff,0x77876a,1.0);this.sunlight=new THREE.DirectionalLight(0xffffff,2.1);this.moonlight=new THREE.DirectionalLight(0x9bb9ec,.18);
   this.scene.add(this.hemi,this.sunlight,this.moonlight,this.sunlight.target);
   // A bounded, local sun shadow map instead of shadowing all 300 x 300 m.
-  this.sunlight.shadow.mapSize.set(1024,1024);
+  this.sunlight.shadow.mapSize.set(1024,1024);this.sunlight.shadow.autoUpdate=false;this.sunlight.shadow.needsUpdate=true;this.lastSunShadow=-Infinity;
   Object.assign(this.sunlight.shadow.camera,{left:-38,right:38,top:38,bottom:-38,near:5,far:180});
   this.sunlight.shadow.camera.updateProjectionMatrix();this.sunlight.shadow.normalBias=.06;this.sunlight.shadow.bias=-.0002;
   this.sky=new THREE.Group();this.scene.add(this.sky);
@@ -213,7 +246,7 @@ export class FreeWorldView{
   this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
   const box=(p,s,m)=>{const o=new THREE.Mesh(this.cube,m);o.position.set(...p);o.scale.set(...s);this.scene.add(o);return o;};
   this.impactMarks=new FreeWorldImpactMarks();this.impactProxies=new Map();this.impactProxyMaterial=new THREE.MeshBasicMaterial({visible:false});
-  this.terrainRoot=new THREE.Group();this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene);this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene);this.trafficNight=0;
+  this.terrainRoot=new THREE.Group();this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene);this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
   const iceMap=terrainTexture(false),iceMaterial=new THREE.MeshStandardMaterial({map:iceMap,vertexColors:true,roughness:.84});
   for(let side=0;side<4;side++)this.terrainRoot.add(iceCliff(side,iceMaterial));
   iceGate(this.scene,box,iceMap);
@@ -223,6 +256,12 @@ export class FreeWorldView{
   this.preview.visible=false;this.scene.add(this.preview);
   const outline=new THREE.LineSegments(new THREE.EdgesGeometry(this.cube),new THREE.LineBasicMaterial({color:0x138a78,transparent:true,opacity:.92}));this.preview.add(outline);
   this.hitFlash=0;
+ }
+ setPerformance(profile){
+  if(!profile||profile===this.performance)return;
+  this.performance=profile;this.scene.userData.worldPerformance=profile;
+  this.traffic.performance=profile;this.nature.performance=profile;this.weather.performance=profile;
+  this.detailAt=-Infinity;this.lastSunShadow=-Infinity;
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
  setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.nature.set(doc,visual);this.weather.terrain=doc;}
@@ -239,7 +278,8 @@ export class FreeWorldView{
   horizon.lerp(new THREE.Color(0x1c2636).lerp(new THREE.Color(0x9da9b3),s.day),overcast).lerp(new THREE.Color(0xe0ecff),weather.flash*.18);
   this.scene.fog.near=145-105*weather.rain;this.scene.fog.far=330-205*weather.rain;
   this.skyMat.uniforms.top.value.copy(top);this.skyMat.uniforms.horizon.value.copy(horizon);this.scene.background.copy(horizon);this.scene.fog.color.copy(horizon);
-  this.sunlight.castShadow=d.y>.16&&weather.cloud<.86;
+  const hadShadow=this.sunlight.castShadow;this.sunlight.castShadow=d.y>.16&&weather.cloud<.86;
+  if(this.sunlight.castShadow&&(!hadShadow||now-this.lastSunShadow>=1000/this.performance.shadowHz)){this.sunlight.shadow.needsUpdate=true;this.lastSunShadow=now;}
   this.sunlight.target.position.set(Math.round(player.x/2)*2,terrainHeight(this.terrain,player.x,player.z),Math.round(player.z/2)*2);
   this.sunlight.position.copy(this.sunlight.target.position).addScaledVector(d,95);this.sunlight.color.set(0xfff4dc).lerp(new THREE.Color(0xffa76b),s.twilight*.75);this.sunlight.intensity=2.1*Math.max(0,d.y)**.45*(1-.78*weather.cloud)*(1-.25*weather.storm);
   this.moonlight.position.copy(d).multiplyScalar(-150);this.moonlight.intensity=.22*s.night*(1-.7*weather.cloud);
@@ -247,8 +287,9 @@ export class FreeWorldView{
   const darkness=Math.max(s.night,weather.storm*.72);
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;
-  this.village.roads.setNight(darkness);
-  this.village.interior.setNight(darkness,player);
+  this.village.forest.update(player,this.performance,now);
+  this.village.roads.setNight(darkness,player,this.performance.carHigh<=12?4:this.performance.carHigh<=19?6:8);
+  this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),this.performance.carHigh<=12?2:4);
   return phase;
  }
  material(id,load,hp=100){
@@ -347,8 +388,8 @@ export class FreeWorldView{
    this.heldModels.drawBody(row.id,{p:[row.x,row.y+Math.max(.015,size[1]*row.extent)/2,row.z],q:[0,Math.sin(a),0,Math.cos(a)]},row.hp);
   }
  }
- avatar(profile){
-  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0});
+ avatar(profile,detail=true){
+  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,legacyOnly:!detail});
   if(profile.slot<0)applyVillageStaffUniform(g,profile.staffRole);
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
   this.scene.add(g);return g;
@@ -359,7 +400,7 @@ export class FreeWorldView{
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
    seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null]);let a=this.peers.get(p.slot);
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
-   if(!a){const g=this.avatar(p);g.position.set(...p.position);g.rotation.y=p.yaw;a={g,signature};this.peers.set(p.slot,a);}
+   if(!a){const g=this.avatar(p,false);g.position.set(...p.position);g.rotation.y=p.yaw;a={g,signature,detail:false,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);}
    const now=performance.now();
    if(p.slot<0){
     if(p.dead){
@@ -377,25 +418,57 @@ export class FreeWorldView{
   }
   for(const [slot,a] of this.peers)if(!seen.has(slot)){clearRoomAvatarProps(a.g);disposeCharacter(a.g);this.peers.delete(slot);}
  }
+ replacePeerDetail(a,detail){
+  const old=a.g,g=this.avatar(a.target,detail);
+  g.position.copy(old.position);g.quaternion.copy(old.quaternion);g.visible=old.visible;
+  g.userData.villagePlayback=old.userData.villagePlayback;
+  clearRoomAvatarProps(old);disposeCharacter(old);
+  a.g=g;a.detail=detail;a.poseAt=-Infinity;a.poseElapsed=0;a.shadowKey=null;a.rested=false;
+ }
+ preparePeerDetails(player,now){
+  if(now-this.detailAt<450)return;
+  this.detailAt=now;
+  const actors=[...this.peers.values()],wanted=new Set(selectDetailedActors(actors,player,this.performance));
+  for(const a of actors)if(a.detail&&!wanted.has(a))this.replacePeerDetail(a,false);
+  const loading=actors.some(a=>a.detail&&a.g.userData.realisticStatus==='loading');
+  if(!loading&&now-this.upgradeAt>=450){
+   const next=[...wanted].find(a=>!a.detail);
+   if(next){this.replacePeerDetail(next,true);this.upgradeAt=now;}
+  }
+ }
+ peerVisible(a,visible){
+  const g=a.g;g.visible=visible;
+  if(visible){if(g.parent!==this.scene){this.scene.add(g);a.poseAt=-Infinity;}}
+  else if(g.parent===this.scene){g.removeFromParent();a.poseElapsed=0;}
+ }
+ peerShadow(a,distance){
+  const g=a.g,shadow=distance<this.performance.shadowActorRadius,
+   key=[shadow,g.userData.realisticStatus,g.userData.staffApronRealistic?.uuid,a.target.weapon||''].join(':');
+  if(key===a.shadowKey)return;
+  a.shadowKey=key;g.traverse(o=>{if(o.isMesh){o.castShadow=shadow&&!(Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent);o.receiveShadow=shadow;}});
+ }
  step(dt,player,profile,third,models=null,weapon=null,seat=null){
   this.effects.update(dt);this.village.rubble.step(dt);this.village.step(dt);
   for(const {row,size} of this.models.physicsModels()){const a=row.rotation*Math.PI/360;this.models.drawBody(row.id,{p:[row.x,row.y+Math.max(.015,size[1]*row.extent)/2,row.z],q:[0,Math.sin(a),0,Math.cos(a)]},row.hp);}
-  const t=1-Math.exp(-dt*12);
+  const now=performance.now(),t=1-Math.exp(-dt*12);this.preparePeerDetails(player,now);
   for(const a of this.peers.values()){
    const g=a.g,p=a.target;let moving,animationDt=dt;
    if(p.dead){
-    const age=Math.max(0,(performance.now()-a.deadSince)/1000),pose=villageFallPose(age,p.slot%2===0?1:-1,p.hitZone==='head'?.36:.78);
+    const age=Math.max(0,(now-a.deadSince)/1000),pose=villageFallPose(age,p.slot%2===0?1:-1,p.hitZone==='head'?.36:.78);
     g.position.x+=(p.position[0]-g.position.x)*t;g.position.z+=(p.position[2]-g.position.z)*t;
-    g.position.y=p.position[1]+pose.lift;g.visible=age<10;
+    g.position.y=p.position[1]+pose.lift;
+    const distance=Math.hypot(g.position.x-player.x,g.position.z-player.z);
+    this.peerVisible(a,age<10&&distance<this.performance.npcRadius);
     g.rotation.set(pose.tilt,p.yaw,0,'YXZ');
+    if(!g.visible)continue;
     if(g.userData.nameTag)g.userData.nameTag.visible=false;
     // Relax the walking pose during the fall, then hold it completely still.
     if(!pose.fallen||!a.rested){resetRoomAvatarPose(g);animateCharacter(g,dt,false,'walk');a.rested=pose.fallen;}
-    applyVillageStaffUniform(g,p.staffRole);
+    applyVillageStaffUniform(g,p.staffRole);this.peerShadow(a,distance);
     continue;
    }
    if(p.slot<0){
-    const pose=a.motion?.frame(performance.now(),dt);
+    const pose=a.motion?.frame(now,dt);
     if(!pose)continue;
     g.position.set(...pose.position);animationDt=pose.delta;
     g.rotation.y+=Math.atan2(Math.sin(pose.yaw-g.rotation.y),Math.cos(pose.yaw-g.rotation.y))*(1-Math.exp(-animationDt*12));
@@ -407,14 +480,25 @@ export class FreeWorldView{
     const d=new THREE.Vector3(...p.position);moving=g.position.distanceTo(d)>.035;
     g.position.lerp(d,t);g.rotation.y+=Math.atan2(Math.sin(p.yaw-g.rotation.y),Math.cos(p.yaw-g.rotation.y))*t;
    }
-   resetRoomAvatarPose(g);animateCharacter(g,animationDt,moving,p.stance);applyRoomAvatarPose(g,p.seat?{kind:'sit',hip:p.seat.hip}:null,p.seat?null:p.weapon,p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0);
+   // World position remains continuous; only skeleton/pose work is throttled.
+   const distance=Math.hypot(g.position.x-player.x,g.position.z-player.z);
+   this.peerVisible(a,distance<(p.slot<0?this.performance.npcRadius:145));
+   if(!g.visible)continue;
+   const interval=distance<12?this.performance.nearPose:distance<this.performance.npcHighRadius?1/30:.10;
+   a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+animationDt);
+   const status=g.userData.realisticStatus;
+   if(now-a.poseAt<interval*1000-.5&&a.poseStatus===status){this.peerShadow(a,distance);continue;}
+   animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
+   resetRoomAvatarPose(g);animateCharacter(g,animationDt,moving,p.stance);
+   if(p.seat||p.weapon)applyRoomAvatarPose(g,p.seat?{kind:'sit',hip:p.seat.hip}:null,p.seat?null:p.weapon,p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0);
    if(p.slot<0){
     applyVillageStaffUniform(g,p.staffRole);
-    const age=a.hitAt===undefined?Infinity:Math.max(0,(performance.now()-a.hitAt)/1000);
+    const age=a.hitAt===undefined?Infinity:Math.max(0,(now-a.hitAt)/1000);
     applyVillageNpcReaction(g,{age,zone:a.hitZone,legs:p.injuredLegs||[],moving});
     if(!p.weapon&&age>=.55)applyVillageActivity(g,p.activity,moving,animationDt);
    }
-   updateRoomAvatarProp(g,models,p.weapon);
+   if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
+   this.peerShadow(a,distance);
   }
   if(third&&profile){
    if(!this.local)this.local=this.avatar(profile);
@@ -426,7 +510,7 @@ export class FreeWorldView{
  clear(){
   this.weather.clear();this.weather.terrain=null;this.terrain=null;this.nature.clear();this.traffic.clear();
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
-  this.generation++;this.revision=-1;this.blockKey=null;this.village.rubble.clear();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
+  this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
   while(this.effects.items.length)this.effects.remove(0);this.effects.light.intensity=0;
   if(this.local){clearRoomAvatarProps(this.local);disposeCharacter(this.local);this.local=null;}
   for(const mesh of this.meshes){this.scene.remove(mesh);mesh.dispose?.();}this.meshes=[];

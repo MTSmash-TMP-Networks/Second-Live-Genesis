@@ -97,7 +97,47 @@ function faceModel(parent,a,skin,hair){
  }
  hairModel(h,a,hair);return h;
 }
-export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false}={}){
+// Lightweight articulated distance model. Shared geometry, six inexpensive
+// materials, the same joint/pose API as the original character. Only the
+// nearest selected characters request the full Rocketbox GLB.
+const liteSphere=new THREE.SphereGeometry(1,10,7);
+function lightCharacter(a,villageNpc){
+ const root=new THREE.Group(),body=part(root,[0,0,0]);
+ const h=[.925,1,1.075][a.height],bw=[.88,1,1.16,.99][a.body];
+ const skin=new THREE.MeshLambertMaterial({color:color(a,'skin')});
+ const hair=new THREE.MeshLambertMaterial({color:color(a,'hairColor')});
+ const top=new THREE.MeshLambertMaterial({color:color(a,'topColor')});
+ const pants=new THREE.MeshLambertMaterial({color:color(a,'trousersColor')});
+ const shoes=new THREE.MeshLambertMaterial({color:a.shoes===0?0xe2e1dc:a.shoes===1?0x323b45:0x4c382d});
+ const shape=(parent,p,s,m)=>{const mesh=new THREE.Mesh(liteSphere,m);mesh.position.set(...p);mesh.scale.set(...s);mesh.raycast=()=>{};parent.add(mesh);return mesh;};
+ shape(body,[0,1.26,0],[.205*bw,.30,.125*bw],top);
+ shape(body,[0,.99,0],[.175*bw,.14,.115],pants);
+ shape(body,[0,1.55,0],[.067,.10,.065],skin);
+ const head=part(body,[0,1.68,0]);
+ shape(head,[0,0,0],[.112,.145,.105],skin);
+ if(a.hair!==5)shape(head,[0,.055,.022],[.116,.114,.111],hair);
+ const arms=[],elbows=[],legs=[],knees=[];
+ for(const side of [-1,1]){
+  const arm=part(body,[side*.205*bw,1.43,0]);arms.push(arm);arm.rotation.z=side*.09;
+  shape(arm,[0,-.135,0],[.062,.17,.061],a.top===0?skin:top);
+  const elbow=part(arm,[0,-.29,0]);elbows.push(elbow);
+  shape(elbow,[0,-.15,0],[.047,.18,.045],a.top===0?skin:top);
+  shape(elbow,[0,-.32,0],[.043,.065,.028],skin);
+  const leg=part(body,[side*.091*bw,.925,0]);legs.push(leg);
+  shape(leg,[0,-.205,0],[.085*bw,.25,.085*bw],pants);
+  const knee=part(leg,[0,-.425,0]);knees.push(knee);
+  shape(knee,[0,-.20,0],[.058*bw,.23,.06],pants);
+  shape(knee,[0,-.435,-.055],[.077,.057,.137],shoes);
+ }
+ body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true};
+ return root;
+}
+export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false}={}){
+ if(lowDetail){
+  const a=normalizeCharacter(value),root=lightCharacter(a,villageNpc);
+  if(!legacyOnly)prepareRealistic(root,a,options,studio);
+  return root;
+ }
  const a=normalizeCharacter(value),root=new THREE.Group(),body=new THREE.Group();root.add(body);
  const bw=[.88,1,1.16,.99][a.body],hip=[.88,1,1.14,1.12][a.body],height=[.925,1,1.075][a.height];
  const skin=material(color(a,'skin'),.84),hair=material(color(a,'hairColor'),.89);hair.side=THREE.DoubleSide;

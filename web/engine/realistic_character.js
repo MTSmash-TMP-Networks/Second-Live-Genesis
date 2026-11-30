@@ -126,7 +126,7 @@ export function updateRealistic(root,a,options){
 }
 export function prepareRealistic(root,a,options,studio=false){
  if(typeof window==='undefined')return;
- const u=root.userData;u.realisticStatus='loading';u.realisticError='';u.body.visible=false;
+ const u=root.userData;u.realisticStatus='loading';u.realisticError='';u.body.visible=!!u.lowDetail&&!studio;
  const look=resolveRocketboxLook(a,options);
  u.realisticTimer=setTimeout(async()=>{
   let model=null;
