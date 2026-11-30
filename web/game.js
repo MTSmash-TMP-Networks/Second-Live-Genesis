@@ -22,6 +22,8 @@ function updatePerformanceHud(now,jsMs){
  performanceHudAt=now;
  const stats=renderer.worldStats||{},peers=[...freeView.peers.values()],cars=[...freeView.traffic.cars.values()];
  const activePeers=peers.filter(a=>a.g.visible).length,activeCars=cars.filter(a=>a.root.visible).length;
+ const visiblePeers=peers.filter(a=>a.g.visible),failed=peers.filter(a=>a.g.userData.realisticStatus==='fallback');
+ const countStatus=(status)=>visiblePeers.filter(a=>a.g.userData.realisticStatus===status).length;
  hud.textContent=[
   'SECOND LIVE · FREE WORLD · F3',
   freePerf.profile.name+' | '+(freePerf.fps?freePerf.fps.toFixed(1)+' FPS':'FPS werden gemessen')+' | '+freePerf.ms.toFixed(1)+' ms/Frame',
@@ -32,7 +34,9 @@ function updatePerformanceHud(now,jsMs){
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
   'Auflösung: '+(stats.width??0)+' × '+(stats.height??0),
   'Draw Calls: '+(stats.calls??0).toLocaleString('de-DE')+' | Dreiecke: '+(stats.triangles??0).toLocaleString('de-DE'),
-  'NPC/Spieler: '+activePeers+'/'+peers.length+' | Detail: '+peers.filter(a=>a.detail&&a.g.visible).length,
+  'NPC/Spieler: '+activePeers+'/'+peers.length+' | Echtmodell: '+countStatus('ready')+' | Lädt: '+countStatus('loading'),
+  'Distanz/Wartend: '+visiblePeers.filter(a=>!a.g.userData.realisticStatus).length+' | Ladefehler (alle): '+failed.length,
+  ...(failed.length?['Avatarfehler: '+(failed[0].g.userData.realisticError||'Unbekannt')]:[]),
   'Fahrzeuge: '+activeCars+'/'+cars.length+' | Detailmodelle: '+cars.filter(a=>a.root.visible&&!a.model.coarse).length,
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms'

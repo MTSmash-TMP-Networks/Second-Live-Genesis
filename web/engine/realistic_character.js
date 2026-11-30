@@ -1,12 +1,14 @@
 // Prepared, locally hosted Microsoft Rocketbox avatars. No browser mesh generation.
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
 
 const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
 // Exact idle-pose bounds are model-invariant for village NPCs; avoid repeating
 // the CPU skinning of every vertex when the same avatar asset is promoted.
-const villageBounds=new Map();
+const villageBounds=new Map(),villageTemplates=new Map();
+let templateClock=0;
 let active=0;
 function pump(){
  while(active<3&&queue.length){
@@ -33,7 +35,7 @@ function requestModel(entry,u){
  }
  job.users.add(u);pump();return job.promise.finally(()=>job.users.delete(u));
 }
-function releaseScene(scene){
+function sceneResources(scene){
  const geometry=new Set(),materials=new Set(),textures=new Set(),skeletons=new Set();
  scene.traverse(o=>{
   if(o.geometry)geometry.add(o.geometry);
@@ -42,8 +44,49 @@ function releaseScene(scene){
    materials.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);
   }
  });
- for(const s of skeletons)s.dispose();for(const g of geometry)g.dispose();
- for(const t of textures)t.dispose();for(const m of materials)m.dispose();scene.removeFromParent();
+ return {geometry,materials,textures,skeletons};
+}
+// Only the template owns shared geometry and textures. Each actor owns its
+// material clones, skeleton and accessories (including fitted staff uniforms).
+export function releaseAvatarScene(scene,shared=null){
+ const resources=sceneResources(scene);
+ for(const key of ['skeletons','geometry','textures','materials'])
+  for(const item of resources[key])if(!shared?.[key]?.has(item))item.dispose();
+ scene.removeFromParent();
+}
+export function cloneVillageTemplate(gltf){
+ const model=cloneSkinned(gltf.scene),original=[],cloned=[];
+ gltf.scene.traverse(o=>original.push(o));model.traverse(o=>cloned.push(o));
+ const uuids=new Map(original.map((o,i)=>[o.uuid,cloned[i].uuid]));
+ // GLTFLoader uses UUIDs for unnamed animation targets. A cloned rig has
+ // new UUIDs, so remap those tracks while sharing name-based clips unchanged.
+ const animations=gltf.animations.map(clip=>{
+  const target=t=>uuids.get(t.name.split('.')[0]);
+  if(!clip.tracks.some(target))return clip;
+  const copy=clip.clone();for(const track of copy.tracks){const id=target(track);if(id)track.name=id+track.name.slice(track.name.indexOf('.'));}
+  return copy;
+ });
+ return {model,animations};
+}
+function releaseVillageTemplate(item){
+ if(!item)return;
+ item.users=Math.max(0,item.users-1);item.used=++templateClock;
+ const idle=[...villageTemplates.values()].filter(e=>e.users===0&&e.gltf).sort((a,b)=>a.used-b.used);
+ while(idle.length>2){const e=idle.shift();villageTemplates.delete(e.file);releaseAvatarScene(e.gltf.scene);}
+}
+async function acquireVillageTemplate(entry){
+ let item=villageTemplates.get(entry.file);
+ if(!item){
+  item={file:entry.file,users:0,used:++templateClock,gltf:null,resources:null};
+  villageTemplates.set(entry.file,item);
+  // One decoded GLB per identity, including simultaneous subscribers.
+  item.promise=requestModel(entry,{disposed:false})
+   .then(bytes=>new GLTFLoader().parseAsync(bytes.slice(0),''))
+   .then(gltf=>{item.gltf=gltf;item.resources=sceneResources(gltf.scene);return gltf;})
+   .catch(error=>{if(villageTemplates.get(entry.file)===item)villageTemplates.delete(entry.file);throw error;});
+ }
+ item.users++;item.used=++templateClock;
+ try{await item.promise;return item;}catch(error){releaseVillageTemplate(item);throw error;}
 }
 const allParts=new Set(Object.values(OUTFIT_PARTS).flat());
 function meshLabel(o){
@@ -54,7 +97,7 @@ function meshLabel(o){
  }
  return o.name||'';
 }
-function prepareMaterials(model){
+function prepareMaterials(model,shared=false){
  const parts=[],originals=new Set(),morphMeshes=[];
  let skins=0;
  model.traverse(o=>{
@@ -76,7 +119,7 @@ function prepareMaterials(model){
   parts.push({mesh:o,label,materials,base:materials.map(m=>m.color?.clone())});
   if(o.morphTargetDictionary&&o.morphTargetInfluences)morphMeshes.push(o);
  });
- for(const m of originals)m.dispose();
+ if(!shared)for(const m of originals)m.dispose();
  if(!skins)throw Error('Avatar besitzt kein animierbares Skelett');
  return {parts,morphMeshes};
 }
@@ -129,23 +172,31 @@ export function updateRealistic(root,a,options){
 }
 export function prepareRealistic(root,a,options,studio=false){
  if(typeof window==='undefined')return;
- const u=root.userData;u.realisticStatus='loading';u.realisticError='';u.body.visible=!!u.lowDetail&&!studio;
+ const u=root.userData;if(u.disposed||u.realistic||u.realisticStatus==='loading')return;
+ u.realisticStatus='loading';u.realisticError='';u.body.visible=!!u.lowDetail&&!studio;
  const look=resolveRocketboxLook(a,options);
  u.realisticTimer=setTimeout(async()=>{
-  let model=null;
+  let model=null,template=null;
   try{
-   const bytes=await requestModel(look.model,u);if(u.disposed)return;
-   const gltf=await new GLTFLoader().parseAsync(bytes.slice(0),'');model=gltf.scene;
-   if(u.disposed){releaseScene(model);model=null;return;}
-   const {parts,morphMeshes}=prepareMaterials(model);
-   let idle=findClip(gltf.animations,'idle'),walk=findClip(gltf.animations,'walk');
+   let animations;
+   if(u.villageNpc){
+    template=await acquireVillageTemplate(look.model);
+    if(u.disposed){releaseVillageTemplate(template);return;}
+    ({model,animations}=cloneVillageTemplate(template.gltf));
+   }else{
+    const bytes=await requestModel(look.model,u);if(u.disposed)return;
+    const gltf=await new GLTFLoader().parseAsync(bytes.slice(0),'');model=gltf.scene;animations=gltf.animations;
+   }
+   if(u.disposed){releaseAvatarScene(model,template?.resources);releaseVillageTemplate(template);return;}
+   const {parts,morphMeshes}=prepareMaterials(model,!!template);
+   let idle=findClip(animations,'idle'),walk=findClip(animations,'walk');
    if(!idle||!walk)throw Error('Bewegungsanimationen fehlen');
    // A world-driven NPC must not also translate inside the native walk cycle.
    if(u.hotelNpc||u.villageNpc){idle=stabilizePatrolClip(idle,model);walk=stabilizePatrolClip(walk,model);}
    const mixer=new THREE.AnimationMixer(model),actions={idle:mixer.clipAction(idle),walk:mixer.clipAction(walk)};
-   for(const id of ['run','crouch','crouchwalk']){let clip=findClip(gltf.animations,id);if(clip){if(u.villageNpc)clip=stabilizePatrolClip(clip,model);actions[id]=mixer.clipAction(clip);}}
+   for(const id of ['run','crouch','crouchwalk']){let clip=findClip(animations,id);if(clip){if(u.villageNpc)clip=stabilizePatrolClip(clip,model);actions[id]=mixer.clipAction(clip);}}
    if(u.hotelNpc){
-    const wave=findClip(gltf.animations,'wave');
+    const wave=findClip(animations,'wave');
     if(wave){
      const tracks=wave.tracks.filter(t=>isGreetingTrack(t.name)).map(t=>t.clone());
      if(tracks.length){
@@ -171,13 +222,19 @@ export function prepareRealistic(root,a,options,studio=false){
    const center=bounds.getCenter(new THREE.Vector3());
    const offset=new THREE.Group();offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);
    const pivot=new THREE.Group();pivot.rotation.y=Math.PI;pivot.add(offset);
-   const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false};
-   applyAppearance(r,look);root.add(pivot);u.realistic=r;model=null;
+   const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template};
+   applyAppearance(r,look);root.add(pivot);u.realistic=r;model=null;template=null;
    u.body.visible=false;u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
-   u.realisticStatus='ready';
+   u.realisticStatus='ready';u.realisticFailures=0;u.realisticRetryAt=0;
   }catch(e){
-   if(model)releaseScene(model);
-   if(!u.disposed){u.realisticStatus='fallback';u.realisticError=String(e?.message||e).slice(0,280);u.body.visible=!studio;console.warn('Second Live Rocketbox:',u.realisticError);}
+   if(model)releaseAvatarScene(model,template?.resources);
+   releaseVillageTemplate(template);
+   if(!u.disposed){
+    u.realisticStatus='fallback';u.realisticError=String(e?.message||e).slice(0,280);
+    u.realisticFailures=(u.realisticFailures||0)+1;
+    u.realisticRetryAt=performance.now()+Math.min(60000,5000*2**Math.min(4,u.realisticFailures-1));
+    u.body.visible=!studio;console.warn('Second Live Rocketbox:',look.model.file,u.realisticError);
+   }
   }
  },80);
 }
@@ -226,5 +283,5 @@ export function disposeRealistic(root){
  const u=root.userData;u.disposed=true;clearTimeout(u.realisticTimer);
  const r=u.realistic;if(!r)return;
  r.mixer.stopAllAction();r.mixer.uncacheRoot(r.model);
- releaseScene(r.model);r.pivot.removeFromParent();u.realistic=null;
+ releaseAvatarScene(r.model,r.template?.resources);releaseVillageTemplate(r.template);r.pivot.removeFromParent();u.realistic=null;
 }

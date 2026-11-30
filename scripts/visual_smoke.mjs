@@ -397,8 +397,15 @@ import {freeWorldDoorAt} from './lobby_layout.js';
  assert.equal(mobile.tier,1);
  const profile=WORLD_PERFORMANCE_PROFILES[0];
  const actors=Array.from({length:10},(_,i)=>({detail:false,target:{position:[i+1,0,0]}}));
- assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},profile),[]);
+ assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},profile),actors.slice(0,2));
  assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},WORLD_PERFORMANCE_PROFILES[1]),actors.slice(0,4));
+ const residents=Array.from({length:8},(_,i)=>({detail:false,target:{slot:-100-i,position:[i+1,0,0]},g:{userData:{}}}));
+ for(const tier of WORLD_PERFORMANCE_PROFILES)
+  assert.deepEqual(selectDetailedActors(residents,{x:0,z:0},tier),residents,'all eight nearby village NPCs eligible');
+ for(const a of residents){a.detail=true;a.g.userData.realisticStatus='ready';}
+ assert.deepEqual(selectDetailedActors(residents,{x:0,z:0},profile),residents,'performance tier preserves loaded residents');
+ assert.equal(selectDetailedActors(residents,{x:1000,z:1000},profile).length,8,'loaded village identities retained outside view');
+ residents[0].target.dead=true;assert.ok(selectDetailedActors(residents,{x:0,z:0},profile).includes(residents[0]),'preserve loaded corpse appearance');
  const spike=new WorldPerformance(2);
  spike.sample(1600);assert.equal(spike.tier,0);assert.equal(spike.peakMs,1600);assert.equal(spike.stalls,1);
  for(let i=0;i<1000;i++)spike.sample(16);
@@ -414,6 +421,35 @@ import {freeWorldDoorAt} from './lobby_layout.js';
  disposeCharacter(low);
 }
 console.log('Adaptive frame budgets, actor LOD and lightweight avatar animation verified');
+
+import {cloneVillageTemplate,releaseAvatarScene} from './realistic_character.js';
+{
+ // Synthetic named bone and UUID-based animation target, no external assets.
+ const scene=new THREE.Group(),geometry=new THREE.BufferGeometry();
+ geometry.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,1,0,0,0,1,0],3));
+ geometry.setAttribute('skinIndex',new THREE.Uint16BufferAttribute(new Uint16Array(12),4));
+ geometry.setAttribute('skinWeight',new THREE.Float32BufferAttribute([1,0,0,0,1,0,0,0,1,0,0,0],4));
+ const texture=new THREE.Texture(),material=new THREE.MeshStandardMaterial({map:texture});
+ const mesh=new THREE.SkinnedMesh(geometry,material),bone=new THREE.Bone();
+ bone.name='';mesh.add(bone);scene.add(mesh);mesh.bind(new THREE.Skeleton([bone]));
+ const clip=new THREE.AnimationClip('idle',1,[new THREE.VectorKeyframeTrack(bone.uuid+'.position',[0,1],[0,0,0,0,.1,0])]);
+ const gltf={scene,animations:[clip]},a=cloneVillageTemplate(gltf),b=cloneVillageTemplate(gltf);
+ const am=a.model.children[0],bm=b.model.children[0];
+ assert.equal(am.geometry,geometry);assert.equal(bm.geometry,geometry);
+ assert.notEqual(am.skeleton,bm.skeleton);assert.notEqual(am.skeleton.bones[0],bone);
+ assert.equal(a.animations[0].tracks[0].name,am.skeleton.bones[0].uuid+'.position');
+ assert.equal(clip.tracks[0].name,bone.uuid+'.position');
+ am.skeleton.bones[0].position.x=5;assert.equal(bm.skeleton.bones[0].position.x,0);
+ const shared={geometry:new Set([geometry]),materials:new Set([material]),textures:new Set([texture]),skeletons:new Set([mesh.skeleton])};
+ let geoDisposals=0,texDisposals=0,matDisposals=0,ownDisposals=0;
+ geometry.addEventListener('dispose',()=>geoDisposals++);texture.addEventListener('dispose',()=>texDisposals++);material.addEventListener('dispose',()=>matDisposals++);
+ am.material=material.clone();am.material.addEventListener('dispose',()=>ownDisposals++);
+ releaseAvatarScene(a.model,shared);assert.equal(ownDisposals,1);assert.equal(geoDisposals+texDisposals+matDisposals,0);
+ releaseAvatarScene(b.model,shared);assert.equal(geoDisposals+texDisposals+matDisposals,0);
+ releaseAvatarScene(scene);assert.equal(geoDisposals+texDisposals+matDisposals,3);
+}
+console.log('Village avatar templates: independent skeletons, UUID bindings, safe shared resource disposal');
+
 {
  const near={id:1,hp:100,bounds:[[.5,0,.5],[1,1,1]]};
  const far={id:2,hp:100,bounds:[[80,0,80],[2,2,2]]};

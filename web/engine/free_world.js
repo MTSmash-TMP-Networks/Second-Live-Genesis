@@ -10,7 +10,8 @@ import {VillageNpcMotion,villageFallPose,villagePrismOverlap,villagePrismRay,vil
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {ShotEffects} from './shotfx.js';
-import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter} from './character.js';
+import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
+import {prepareRealistic} from './realistic_character.js';
 import {resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 const H=layout.half,Y=layout.height,G=layout.grid;
@@ -195,7 +196,7 @@ function iceGate(scene,box,map){
 }
 // Presentation budgets only; no effect on authoritative simulation.
 export const WORLD_PERFORMANCE_PROFILES=Object.freeze([
- Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,npcRadius:80,npcHighRadius:19,npcHighCount:0,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:105,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
+ Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,npcRadius:80,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:105,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
  Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:145,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
  Object.freeze({name:'Details',resolution:1,maxPixels:2500000,npcRadius:135,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:190,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
 ]);
@@ -225,11 +226,18 @@ export class WorldPerformance{
   return this.profile;
  }
 }
+// Resident NPCs have their own bounded, stable asset budget. Graphics
+// performance tiers no longer replace them with procedural distance figures.
 export function selectDetailedActors(actors,player,profile){
  const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
- return actors.filter(a=>!a.target.dead&&distance(a)<=profile.npcHighRadius+(a.detail?5:0))
+ const resident=a=>a.target.slot<0;
+ const retained=a=>a.detail&&['ready','loading'].includes(a.g?.userData?.realisticStatus);
+ const residents=actors.filter(a=>resident(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
+  .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,8);
+ const peers=actors.filter(a=>!resident(a)&&!a.target.dead&&distance(a)<=profile.npcHighRadius+(a.detail?5:0))
   .map(a=>({a,score:distance(a)-(a.detail?5:0)})).sort((a,b)=>a.score-b.score)
   .slice(0,profile.npcHighCount).map(({a})=>a);
+ return [...residents,...peers];
 }
 export function worldPixelRatio(width,height,base,profile){
  return Math.max(.45,Math.min(base*profile.resolution,Math.sqrt(profile.maxPixels/Math.max(1,width*height))));
@@ -427,7 +435,15 @@ export class FreeWorldView{
   for(const [slot,a] of this.peers)if(!seen.has(slot)){clearRoomAvatarProps(a.g);disposeCharacter(a.g);this.peers.delete(slot);}
  }
  replacePeerDetail(a,detail){
-  const old=a.g,g=this.avatar(a.target,detail);
+  if(detail){
+   // Promote in place: keep the current transform, gait and fallback body
+   // while the actual asset loads. A failed request can retry on this root.
+   a.detail=true;
+   prepareRealistic(a.g,normalizeCharacter(a.target.avatar),CHARACTER_OPTIONS);
+   a.poseAt=-Infinity;a.shadowKey=null;a.rested=false;
+   return;
+  }
+  const old=a.g,g=this.avatar(a.target,false);
   g.position.copy(old.position);g.quaternion.copy(old.quaternion);g.visible=old.visible;
   g.userData.villagePlayback=old.userData.villagePlayback;
   clearRoomAvatarProps(old);disposeCharacter(old);
@@ -441,15 +457,13 @@ export class FreeWorldView{
    const demand=wanted.has(a);
    if(a.detailDemand!==demand){a.detailDemand=demand;a.detailDemandAt=now;}
   }
-  // At most one reconstruction at a time; don't churn rigs when two NPCs
-  // cross paths or briefly enter/leave the nearest-detail budget.
-  if(now-this.upgradeAt<1000)return;
-  const down=actors.find(a=>a.detail&&!a.detailDemand&&
-   (this.performance.npcHighCount===0||now-a.detailDemandAt>=1800));
-  if(down){this.replacePeerDetail(down,false);this.upgradeAt=now;return;}
+  // Serialize model work and leave time for rendering between asset loads.
+  if(now-this.upgradeAt<1800)return;
   if(actors.some(a=>a.detail&&a.g.userData.realisticStatus==='loading'))return;
-  if(actors.filter(a=>a.detail).length>=this.performance.npcHighCount)return;
-  const next=actors.find(a=>!a.detail&&a.detailDemand&&now-a.detailDemandAt>=1500);
+  const down=actors.find(a=>a.detail&&!a.detailDemand&&now-a.detailDemandAt>=1800);
+  if(down){this.replacePeerDetail(down,false);this.upgradeAt=now;return;}
+  const next=[...wanted].find(a=>!a.target.dead&&now-a.detailDemandAt>=1500&&
+   (!a.detail||a.g.userData.realisticStatus==='fallback'&&now>=(a.g.userData.realisticRetryAt||0)));
   if(next){this.replacePeerDetail(next,true);this.upgradeAt=now;}
  }
  peerVisible(a,visible){

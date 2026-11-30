@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.32 – Resident Avatar Recovery
+- Acht Dorf-NPCs erhalten ein eigenes stabiles Rocketbox-Budget; keine Rückstufung bereits geladener Bewohner bei einem Frame-Stall.
+- GLB-Vorlagen pro Identität wiederverwenden, getrennte Skelette und Materialien, gemeinsame unveränderliche Geometrie und Texturen, begrenzter ungenutzter Cache und sichere Ressourcenfreigabe.
+- In-place-Upgrades, gestaffelte Modell-Ladevorgänge, erneute Versuche bei echten Ladefehlern und erweiterte F3-Statusanzeige.
+- Regressionen für Bewohnerbudgets, Beibehaltung der Modelle, getrennte Skelette, UUID-Animationen und Ressourcenbesitz. Autoritative Welt und NPC-Simulation unverändert.
+
 ## 0.15.31 – Frame Pacing & Stable Lighting
 - Sofortiger Stutter-Schutz ab 100 ms Framezeit, 20 s Erholungspause, Spitzenwerte im F3-Monitor.
 - Stabilere NPC-Detailauswahl mit maximal einem Rig-Wechsel je Sekunde, wiederverwendete exakte Modellgrenzen und leichtere Verkehrsdarstellung im niedrigsten Profil. Eigenes Fahrzeug bleibt priorisiert.

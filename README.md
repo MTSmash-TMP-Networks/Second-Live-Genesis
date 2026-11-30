@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.31 · Frame Pacing & Stable Lighting**
+**v0.15.32 · Resident Avatar Recovery**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.32 – Resident Avatar Recovery
+
+Die acht Dorf-NPCs besitzen ein von der Grafikstufe unabhängiges Echtmodell-Budget. Ab 65 m Nähe werden ihre Rocketbox-Modelle nacheinander geladen; bereits geladene Bewohner behalten ihre Identität auch im Performance-Profil und außerhalb des Sichtbereichs (dort werden sie nicht gerendert). Auflösung, Schatten, Animationsfrequenz und Fahrzeugbudgets bleiben adaptiv. Entfernte andere Spieler können weiterhin vereinfachte Modelle verwenden.
+
+Einmal decodierte Dorf-Avatare werden pro GLB-Datei wiederverwendet: separate Skelette, Materialien und Animationen pro Figur, geteilte unveränderliche Geometrie und Texturen. Höchstens zwei nicht mehr verwendete Vorlagen bleiben im Cache. Modell-Upgrades erfolgen im bestehenden Figuren-Root in mindestens 1,8 s Abstand; fehlgeschlagene Ladevorgänge werden mit 5–60 s Rückoff wiederholt. F3 unterscheidet Echtmodelle, Laden, Distanz/Wartend und echte Ladefehler samt Fehlermeldung. Die tatsächliche Ladegeschwindigkeit hängt weiterhin von Browser, GPU und Modellgröße ab.
 
 ## Neu in 0.15.31 – Frame Pacing & Stable Lighting
 
