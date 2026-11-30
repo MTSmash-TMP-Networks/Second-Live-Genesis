@@ -3,6 +3,7 @@ import math
 from bisect import bisect_left
 from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
+from village_structure import prism_overlap
 
 STEP=.05
 WIDTH=1.95
@@ -48,6 +49,14 @@ def intersects(position,yaw,box):
     for x,z in ((1,0),(0,1),(c,-s),(s,c)):
         if abs(dx*x+dz*z)>=abs(x)*d[0]/2+abs(z)*d[2]/2+abs(x*c-z*s)*w+abs(x*s+z*c)*l:return False
     return True
+
+def vehicle_solid_intersects(position,yaw,part):
+    # Broad-phase oriented footprint followed by actual prism/piece overlap.
+    # Retain support for plain AABB fixtures used by collision tests.
+    if not isinstance(part,dict):return intersects(position,yaw,part)
+    if 'pieces' in part:return any(vehicle_solid_intersects(position,yaw,p) for p in part['pieces'])
+    if not intersects(position,yaw,part['bounds']):return False
+    return not part.get('poly') or prism_overlap(*car_bounds(position,yaw),part)
 
 def car_intersects(p,yaw,q,angle):
     if abs(p[1]-q[1])>=HEIGHT:return False
@@ -129,7 +138,7 @@ def routes(doc):
 
 class Traffic:
     def __init__(self,terrain,clock):
-        self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.departed={}
+        self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None
         if not self.routes:return
         kinds=['sedan','hatchback','suv','sedan','hatchback','suv','sedan','hatchback','taxi','taxi','taxi']
         colors=['#667785','#a03236','#3e454a','#d78c25','#31574d','#4a5e80','#b49c7b','#535764','#efbd28','#efbd28','#efbd28']
@@ -144,9 +153,11 @@ class Traffic:
             c={'id':'car-'+str(i+1),'kind':kind,'assetModel':models[i],'color':color,'position':[x,terrain.height(x,z)+.085,z],'yaw':yaw,
                'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':i%4,'d':d,'cruise':5.6+(i%3)*.65,
                'owner':None,'ownerLife':None,'npc':True,'avatar':driver,'parked':parked,'input':[0.,0.],
-               'inputAt':self.last,'abandoned':None,'seatSlot':None,'hp':100,'damage':[0,0,0,0],'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':0,'fireAt':None,'explodedAt':None,'explosionSeq':0}
+               'inputAt':self.last,'abandoned':None,'seatSlot':None,'hp':100,'damage':[0,0,0,0],'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':0,'fireAt':None,'explodedAt':None,'explosionSeq':0,'driverAway':False,'driverGeneration':0,'serviceState':None,'towed':False}
             self.cars[c['id']]=c
     def place_initial(self,world):
+        from vehicle_service import TowService
+        self.service=TowService(self,world)
         static=self.static(world)
         for key,c in list(self.cars.items()):
             if not self.occupied(world,c,c['position'],c['yaw'],static):continue
@@ -162,7 +173,7 @@ class Traffic:
             owner=players.get(c['owner'])
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c['avatar'] if c['npc'] else None,
-                         'condition':vehicle_condition(c),'explosionSeq':c.get('explosionSeq',0),
+                         'condition':vehicle_condition(c),'explosionSeq':c.get('explosionSeq',0),'towed':bool(c.get('towed')),'serviceState':c.get('serviceState'),
                          'fireRemaining':max(0.,FIRE_SECONDS-(now-c['fireAt'])) if c.get('fireAt') is not None and c.get('explodedAt') is None else None,
                          'explosionAge':max(0.,now-c['explodedAt']) if c.get('explodedAt') is not None else None})
         return rows
@@ -191,6 +202,10 @@ class Traffic:
             self.release(owner,row,now)
             spawn=world.vehicle_explosion_spawn()
             row.update(hp=100,life=row['life']+1,position=spawn,yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk')
+        if c['npc']:
+            p=self.safe_exit(world,c)
+            driver=self.disembark_npc(world,c,p if p is not None else c['position'],now)
+            if p is None:world.village.damage_npc(driver,None,100,now,'vehicle')
         c.update(hp=0,damage=[100,100,100,100],speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],
                  owner=None,ownerLife=None,seatSlot=None,npc=False,wreckedAt=now,explodedAt=now,explosionSeq=c.get('explosionSeq',0)+1)
         # Bounded arcade splash to other cars only, never persistent buildings.
@@ -198,16 +213,24 @@ class Traffic:
             if other is not c and other['hp']>0 and math.dist(c['position'],other['position'])<5.5:
                 self.hurt(other,vehicle_zone(other,c['position']),25,now)
 
+    def disembark_npc(self,world,c,p,now):
+        dx=p[0]-c['position'][0];dz=p[2]-c['position'][2]
+        yaw=math.atan2(-dx,-dz) if math.hypot(dx,dz)>.01 else c['yaw']
+        driver=world.village.add_driver(c,p,yaw,now)
+        c['driverAway']=True
+        return driver
+
     def escape_burning_car(self,world,c,now):
         if not c['npc'] or abs(c['speed'])>2.2:return False
         p=self.safe_exit(world,c)
         if p is None:return False
-        self.departed[c['id']]={'id':c['id'],'position':p,'yaw':c['yaw'],'avatar':c['avatar'],'until':now+12.,'moving':False}
+        self.disembark_npc(world,c,p,now)
         c.update(npc=False,speed=0.,steer=0.,brake=True,input=[0.,0.],abandoned=now)
         return True
 
     def collision(self,world,c,q,angle,speed,static,now):
-        # Low-speed contact and pedestrians merely block movement.
+        # Low-speed contact is blocking; player-controlled pedestrian impacts
+        # are resolved separately using authoritative NPC state.
         if abs(speed)<2.8 or now-c['impactAt']<.45 or not self.occupied(world,c,q,angle,static,walkers=False):return
         other=next((o for o in self.cars.values() if o is not c and car_intersects(q,angle,o['position'],o['yaw'])),None)
         strength=abs(speed)
@@ -222,10 +245,34 @@ class Traffic:
         if other and now-other['impactAt']>=.45:
             other['impactAt']=now
             self.hurt(other,vehicle_zone(other,c['position']),max(1,amount//2),now)
+        return amount
+
+    def player_impact(self,world,c,q,angle,speed,static,now):
+        if abs(speed)<2.8:return False,0.
+        amount=self.collision(world,c,q,angle,speed,static,now)
+        changed=False
+        if amount and c['owner'] is not None:
+            changed=world.vehicle_damage_structure(q,angle,speed)
+            if changed:static[:]=self.static(world)
+        if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
+        struck=False
+        for npc in world.village.npcs:
+            if npc['hp']<=0 or now<npc.get('vehicleDownUntil',0.):continue
+            if not intersects(q,angle,world.body_box(npc['position'])):continue
+            # Arcade impact points are bounded game values, not real physics.
+            damage=min(100,max(15,round(abs(speed)*12)))
+            defeated=world.village.hit_by_vehicle(npc,c['owner'],damage,now)
+            if defeated and not npc.get('staffRole'):
+                owner=world.players.get(c['owner'])
+                if owner is not None:owner['score']+=1
+            struck=True
+        if self.occupied(world,c,q,angle,static):return False,0.
+        return True,speed*(.60 if changed else .78 if struck else 1.)
 
     def repair(self,world,row,data):
         key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
         c=self.cars[key]
+        need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
         need(c['owner'] is None and abs(c['speed'])<.5,'Fahrzeug muss unbesetzt und angehalten sein')
         now=self.last
         need(c.get('fireAt') is None or c.get('explodedAt') is not None and now-c['explodedAt']>=WRECK_FIRE_SECONDS,'Fahrzeug brennt - Abstand halten')
@@ -235,7 +282,7 @@ class Traffic:
             q=[row['position'][k]+(c['position'][k]-row['position'][k])*j/6 for k in range(3)]
             q[1]=self.terrain.height(q[0],q[2])
             b,s=world.body_box(q)
-            need(not any(all(b[k]<p[k]+d[k] and b[k]+s[k]>p[k] for k in range(3)) for p,d in static),'Zugang zum Fahrzeug blockiert')
+            need(not any(prism_overlap(b,s,part) for part in static),'Zugang zum Fahrzeug blockiert')
         self.reset_damage(c)
         return 'Fahrzeug repariert'
 
@@ -243,7 +290,7 @@ class Traffic:
         c=self.cars.get(row.get('vehicle'))
         return c if c and c['owner'] is not None else None
     def static(self,world):
-        return [r['bounds'] for r in world.solid_rows()]
+        return list(world.solid_rows())
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None):
         b,s=car_bounds(p,yaw)
         if abs(p[0])+s[0]/2>149.6 or abs(p[2])+s[2]/2>149.6:return True
@@ -253,33 +300,36 @@ class Traffic:
             q=local_point(p,yaw,x,z)
             if abs(self.terrain.height(q[0],q[2])-(p[1]-.085))>.85:return True
         for box in static:
-            if intersects(p,yaw,box):return True
+            if vehicle_solid_intersects(p,yaw,box):return True
+        if self.service and self.service.blocks(b,s):return True
         for o in self.cars.values():
-            if o is c:continue
+            if o is c or o.get('towed'):continue
             if car_intersects(p,yaw,o['position'],o['yaw']):return True
         if walkers:
             for key,row in world.players.items():
                 if key in (c['owner'],ignore) or row.get('vehicle'):continue
                 if intersects(p,yaw,world.body_box(row['position'])):return True
             for row in world.village.npcs:
-                if row['hp']>0 and intersects(p,yaw,world.body_box(row['position'])):return True
+                if row['hp']>0 and self.last>=row.get('vehicleDownUntil',0.) and intersects(p,yaw,world.body_box(row['position'])):return True
         return False
     def walk_blocked(self,p,height=1.6,ignore=None):
         box=([p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5])
-        return any(c['id']!=ignore and intersects(c['position'],c['yaw'],box) for c in self.cars.values())
+        return bool(self.service and self.service.blocks(*box)) or any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box) for c in self.cars.values())
     def build_blocked(self,b,s):
-        return any(intersects(c['position'],c['yaw'],(b,s)) for c in self.cars.values())
+        return bool(self.service and self.service.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s)) for c in self.cars.values())
     def safe_exit(self,world,c,player=None):
         for x,z in [(-2.,.15),(2.,.15),(-2.2,1.5),(2.2,1.5),(0.,3.2),(0.,-3.2),(-3.2,0.),(3.2,0.)]:
-            p=local_point(c['position'],c['yaw'],x,z);p[1]=self.terrain.height(p[0],p[2])
+            p=local_point(c['position'],c['yaw'],x,z);p[1]=world.village.walk_height(p[0],p[2])
             if world.blocked(p) or self.walk_blocked(p,ignore=c['id']) or self.terrain.water(p[0],p[2])>p[1]+.1:continue
             if any(key!=player and not row.get('vehicle') and math.dist(row['position'],p)<.8 for key,row in world.players.items()):continue
+            if any(n['hp']>0 and math.dist(n['position'],p)<.65 for n in world.village.npcs):continue
             return p
         return None
     def enter(self,world,player,row,data,now):
         need(not row.get('seat') and not row.get('vehicle'),'Bitte zuerst aufstehen oder aussteigen')
         key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
         c=self.cars[key]
+        need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
         need(c['owner'] is None,'Fahrzeug ist bereits besetzt')
         need(c['hp']>0 and c.get('fireAt') is None,'Fahrzeug brennt oder ist defekt - zuerst reparieren')
         need(math.dist(row['position'],c['position'])<=3.6,'Fahrzeug ausser Reichweite')
@@ -290,13 +340,13 @@ class Traffic:
             q=[row['position'][k]+(c['position'][k]-row['position'][k])*j/6 for k in range(3)]
             q[1]=self.terrain.height(q[0],q[2])
             b,s=world.body_box(q)
-            if any(all(b[k]<p[k]+d[k] and b[k]+s[k]>p[k] for k in range(3)) for p,d in static):
+            if any(prism_overlap(b,s,part) for part in static):
                 raise CaptureError('Zugang zum Fahrzeug blockiert',409)
         was_npc=c['npc']
         if was_npc:
             exit_p=self.safe_exit(world,c,player)
             need(exit_p is not None,'Kein Platz zum Aussteigen des Fahrers')
-            self.departed[key]={'id':key,'position':exit_p,'yaw':c['yaw'],'avatar':c['avatar'],'until':now+12.,'moving':False}
+            self.disembark_npc(world,c,exit_p,now)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None)
         row.update(vehicle=key,position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
         return 'Fahrzeug uebernommen' if was_npc else 'Eingestiegen'
@@ -320,8 +370,6 @@ class Traffic:
         row.update(position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
     def tick(self,world,now):
         dt=clamp(now-self.last,0.,.5);self.last=now
-        for key,d in list(self.departed.items()):
-            if d['until']<=now:self.departed.pop(key,None)
         if not self.cars:return
         for c in self.cars.values():
             owner=world.players.get(c['owner'])
@@ -334,30 +382,28 @@ class Traffic:
             if c.get('fireAt') is not None and c.get('explodedAt') is None and now-c['fireAt']>=FIRE_SECONDS:
                 self.explode(world,c,now)
         if dt<=0:return
-        # Exiting civilian NPCs walk away from the vehicle when space permits.
-        for d in self.departed.values():
-            p=d['position'];a=d['yaw'];q=[p[0]-math.sin(a)*dt*.95,p[1],p[2]-math.cos(a)*dt*.95];q[1]=self.terrain.height(q[0],q[2])
-            d['moving']=not world.blocked(q) and not self.terrain.water(q[0],q[2])
-            if d['moving']:d['position']=q
         self.accumulator=min(.5,self.accumulator+dt)
         count=int((self.accumulator+1e-8)/STEP)
         if count<1:return
         self.accumulator=max(0.,self.accumulator-count*STEP)
         static=self.static(world);step=STEP
+        if self.service:
+            self.service.tick(world,now,dt,static)
+            for c in self.cars.values():self.service.repair_tick(world,c,now)
         for _ in range(count):
             for c in self.cars.values():
+                if c.get('towed') or c.get('serviceState')=='repairing':continue
+                if c.get('serviceState')=='departing':
+                    if c.get('fireAt') is not None or c['hp']<=0:c.update(serviceState=None,servicePath=[])
+                    elif self.service:
+                        self.service.depart(world,c,step,static);continue
                 p=c['position'];yaw=c['yaw'];old=c['speed']
                 burning=c.get('fireAt') is not None and c.get('explodedAt') is None
                 if burning and c['npc'] and self.escape_burning_car(world,c,now):continue
                 if c['hp']<=0:
                     c.update(speed=0.,steer=0.,brake=True)
-                    # A wreck remains visible and solid. Recycle away from players.
-                    if c['owner'] is None and c.get('explodedAt') is not None and c['wreckedAt'] is not None and now-c['wreckedAt']>45 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
-                        route=self.routes[c['route']];x,z,a=route.sample(c['d'])
-                        if c['parked']:x,z,a=5.8,133.,0.
-                        q=[x,self.terrain.height(x,z)+.085,z]
-                        if all(math.dist(r['position'],q)>45 for r in world.players.values()) and not self.occupied(world,c,q,a,static):
-                            self.reset_damage(c);c.update(position=q,yaw=a,npc=True,abandoned=None,spawnSeq=c['spawnSeq']+1)
+                    # Burned wrecks stay until the recovery truck actually collects
+                    # them (or a player repairs them after the fire is out).
                     continue
                 if c['owner'] is not None:
                     throttle,turn=c['input'] if now-c['inputAt']<.8 else (0.,0.)
@@ -370,7 +416,8 @@ class Traffic:
                     q=[p[0]-math.sin(angle)*speed*step,0.,p[2]-math.cos(angle)*speed*step]
                     q[1]=self.terrain.height(q[0],q[2])+.085
                     if self.occupied(world,c,q,angle,static):
-                        self.collision(world,c,q,angle,speed,static,now);speed=0.;q=p;angle=yaw
+                        allowed,speed=self.player_impact(world,c,q,angle,speed,static,now)
+                        if not allowed:q=p;angle=yaw
                     c.update(position=q,yaw=angle,speed=speed,steer=steer,brake=abs(speed)<abs(old)-.02 or throttle<0 and old>0,indicator=0)
                     row=world.players[c['owner']];row.update(position=q[:],yaw=angle,weapon=None)
                     continue
@@ -380,7 +427,7 @@ class Traffic:
                     if not burning and c['abandoned'] is not None and now-c['abandoned']>35 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
                         route=self.routes[c['route']];x,z,angle=route.sample(c['d']);q=[x,self.terrain.height(x,z)+.085,z]
                         if all(math.dist(r['position'],q)>45 for r in world.players.values()) and not self.occupied(world,c,q,angle,static):
-                            self.reset_damage(c);c.update(npc=True,position=q,yaw=angle,speed=0.,abandoned=None,spawnSeq=c['spawnSeq']+1)
+                            self.reset_damage(c);c.update(npc=not c.get('driverAway',False),position=q,yaw=angle,speed=0.,abandoned=None,spawnSeq=c['spawnSeq']+1)
                     continue
                 if c['parked']:continue
                 route=self.routes[c['route']]

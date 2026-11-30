@@ -1,8 +1,18 @@
 # Second Live – World Genesis
 
-**v0.15.34 · Realistic Drivers & Vehicle Destruction**
+**v0.15.35 · Vehicle Impacts, Recovery & Fuel Station**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.35 – Vehicle Impacts, Recovery & Fuel Station
+
+Spielergesteuerte Autos können bei einem Aufprall NPCs zu Boden werfen. Der Server verwaltet Trefferpunkte, kurze Knockdown-Phasen, Aufstehen und das normale NPC-Respawn-System. NPC-Verkehr bremst weiterhin vor Passanten. Die Fahrzeugkollision nutzt die echten Wandprismen: Ab mittlerem Aufprall werden betroffene Gebäudeteile beschädigt, ein kräftiger Aufprall kann sie vollständig zerstören. Das Auto verliert Geschwindigkeit und Zustand; nur wenn die Kollisionsöffnung tatsächlich frei ist, fährt es weiter. Möbel und Türen können ebenfalls beschädigt werden. Wand- und Gebäudeschäden bleiben in SQLite gespeichert; Wiederaufbau und Türschließen sind bei Fahrzeugen im Weg gesperrt.
+
+Ausgestiegene oder geflüchtete Autofahrer werden als reguläre, unbewaffnete Welt-NPCs geführt. Sie wandern mit lokaler Hindernisvermeidung über die Karte, bleiben nach 12 Sekunden erhalten und verwenden beim Wechsel auf die Straße ihr bereits geladenes Charaktermodell. Sie sind über die normalen Treffer- und Verletzungssysteme ansprechbar. NPC-Zustände bleiben für die Serverlaufzeit erhalten; weit entfernte Fußgänger pausieren die Bewegung bis Spieler in der Nähe sind.
+
+Eine Tankstelle mit Zapfsäulen, Vordach, Werkstatt und Abschleppstützpunkt wird auf einem freien ebenen Grundstück an der Hotelzufahrt aufgebaut. Bestehende Spielerbauten werden nicht überschrieben; falls kein freier Standort vorhanden ist, bleibt der Service deaktiviert. Die Minimap markiert die Tankstelle mit T und den Abschleppwagen orange. 22 Sekunden nach einer Explosion kann der Abschleppdienst ein abgekühltes Wrack abholen. Ein einzelner serverseitiger Abschleppwagen mit inkrementeller Wegsuche fährt zum Fahrzeug, lädt es sichtbar auf, transportiert es zur Werkstatt und lädt es dort wieder ab. Nach acht Sekunden Reparatur fährt ein Fahrzeug über die Zufahrt zurück auf den Verkehrsring. Unzugängliche Wracks oder blockierte Zufahrten können den Vorgang verzögern. Manuelle Reparaturen sind außerhalb der laufenden Bergung weiterhin möglich.
+
+Je Fahrzeug gibt es höchstens drei reguläre Fahreridentitäten (Original und zwei Ersatzfahrer); ehemalige Fahrer bleiben erhalten. Bei erschöpftem Fahrerpool kann ein naher ehemaliger Fahrer zurückkehren, andernfalls bleibt das reparierte Auto zum Einsteigen stehen. Der Fahrzeugbestand selbst bleibt unverändert. Station und Abschleppwagen sind prozedural modelliert; interaktives Tanken ist noch nicht enthalten. F3 zeigt ehemalige Fahrer, Abschleppstatus und Werkstattbelegung. Begrenzte Wegsuche, gebündelte Wandtransaktionen, begrenzte Trümmer und die bisherigen Sichtweiten-/Grafikoptimierungen schützen die Darstellung.
 
 ## Neu in 0.15.34 – Realistic Drivers & Vehicle Destruction
 

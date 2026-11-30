@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.35 – Vehicle Impacts, Recovery & Fuel Station
+- Spielerfahrzeuge können NPCs umfahren; serverseitiger Knockdown, Trefferpunkte, Aufstehen und Respawn.
+- Kontaktbasierte Beschädigung und Zerstörung von Voronoi-Wandteilen, Türen und Möbeln mit aktualisierten Kollisionsflächen, persistentem Gebäudeschaden und Fahrzeugzustandsverlust. Fahrzeuge können durch freie Öffnungen weiterfahren.
+- Ausgestiegene Fahrer bleiben reguläre Welt-NPCs mit stabiler Identität, Spaziergängen, Treffer-/Verletzungssystem und wiederverwendetem Charaktermodell; begrenzter Fahrerpool.
+- Tankstelle und offene Werkstatt an der Hotelzufahrt, Minimap-Marker, ein Abschleppwagen mit begrenzter Wegsuche und sichtbarem Transport zur Werkstatt. Reparierte Fahrzeuge fahren wieder auf den Verkehrsring, sofern ein Fahrer verfügbar ist.
+- Schutz vor Wiederaufbau und Türschließen in Fahrzeuge; gebündelte Wandtransaktionen, begrenzte Trümmer, erweiterte F3-Anzeige und Regressionstests für Bergung, Fahrerwechsel, Fahrzeugtreffer und befahrbare Wandöffnungen.
+
 ## 0.15.34 – Realistic Drivers & Vehicle Destruction
 - Realistische Rocketbox-Fahrer mit gemeinsamem Avatar-Cache, gestaffeltem Laden, angepasster Lenkradpose und Wiederverwendung beim Aussteigen.
 - Serverseitige Schadensstufen mit Rauch, Brand, zeitgesteuerter Explosion, Fahrerflucht, verkohltem Wrack und anschließender Reparatur; Explosionsschäden an nahen Fahrzeugen.

@@ -406,6 +406,9 @@ import {freeWorldDoorAt} from './lobby_layout.js';
  assert.deepEqual(selectDetailedActors(residents,{x:0,z:0},profile),residents,'performance tier preserves loaded residents');
  assert.equal(selectDetailedActors(residents,{x:1000,z:1000},profile).length,8,'loaded village identities retained outside view');
  residents[0].target.dead=true;assert.ok(selectDetailedActors(residents,{x:0,z:0},profile).includes(residents[0]),'preserve loaded corpse appearance');
+ const formerDrivers=Array.from({length:11},(_,i)=>({detail:false,target:{slot:-201-i,driverCar:'car-'+(i+1),position:[i+1,0,0]},g:{userData:{}}}));
+ for(const tier of WORLD_PERFORMANCE_PROFILES)
+  assert.equal(selectDetailedActors([...residents,...formerDrivers],{x:0,z:0},tier).length,19,'former drivers have the resident real-model budget');
  const spike=new WorldPerformance(2);
  spike.sample(1600);assert.equal(spike.tier,0);assert.equal(spike.peakMs,1600);assert.equal(spike.stalls,1);
  for(let i=0;i<1000;i++)spike.sample(16);
@@ -1096,7 +1099,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1119,6 +1122,37 @@ import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,appl
  traffic.clear();assert.equal(traffic.cars.size,0);assert.equal(scene.children.length,0);
 }
 console.log('Traffic fallback models, rotating wheels, vehicle targeting and cleanup verified');
+{
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true}),avatar=DEFAULT_CHARACTER;
+ const row={id:'car-transfer',kind:'sedan',color:'#223344',position:[0,0,0],yaw:0,speed:0,avatar,npc:true};
+ traffic.sync([row]);
+ const a=traffic.cars.get(row.id),driver=createCharacter(avatar,{lowDetail:true,legacyOnly:true,villageNpc:true});
+ a.driver=driver;a.signature=JSON.stringify(avatar);a.root.add(driver);driver.scale.setScalar(.78);
+ assert.equal(traffic.takeDriver(row.id,{model:999}),null);
+ assert.equal(traffic.takeDriver(row.id,avatar),driver);
+ assert.equal(driver.parent,null);assert.equal(driver.scale.x,1);assert.equal(a.driver,null);
+ assert.equal(traffic.takeDriver(row.id,avatar),null);
+ disposeCharacter(driver);traffic.clear();assert.equal(scene.children.length,0);
+}
+console.log('Seated NPC identity transfers to pedestrian without allocating a new rig');
+{
+ const scene=new THREE.Scene(),service=new VehicleServiceView(scene);
+ const station={id:'fuel-service',origin:[18,0,78],parts:[
+  {bounds:[[3,0,66.5],[27,.05,23]],color:'#55595c'},
+  {bounds:[[11,4.1,68],[17,.46,10]],color:'#e8e9e7'}]};
+ const tow={id:'tow-service',position:[9,.085,87],yaw:Math.PI/2,speed:0,phase:'idle',width:2.5,length:6.6,height:2.65};
+ service.sync(station,tow,100,1000);
+ assert.equal(scene.children.length,2);assert.equal(service.wheels.length,6);
+ assert.ok(vehicleBlocked([tow],9,.085,87));assert.equal(nearestVehicle([tow],{x:9,y:0,z:87}),null);
+ assert.ok(!vehicleBlocked([{...tow,towed:true}],9,.085,87));
+ const truck=service.truck,root=service.station;
+ service.sync(station,{...tow,position:[12,.085,87],speed:7,phase:'pickup'},101,2000);
+ service.step({x:10,z:87},.05,2200,1);
+ assert.equal(service.truck,truck);assert.equal(service.station,root);assert.ok(truck.visible);
+ service.step({x:-140,z:-140},.05,2300,1.05);assert.ok(!truck.visible&&!root.visible);
+ service.clear();assert.equal(scene.children.length,0);
+}
+console.log('Fuel station, reusable recovery truck, collision and distance culling verified');
 {
  const profile=WORLD_PERFORMANCE_PROFILES[0],scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true});
  traffic.performance=profile;

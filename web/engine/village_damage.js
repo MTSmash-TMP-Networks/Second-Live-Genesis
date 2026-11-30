@@ -329,7 +329,9 @@ export class VillageRubble{
  constructor(scene){this.scene=scene;this.items=[];this.geometry=new THREE.DodecahedronGeometry(1,0);this.material=new THREE.MeshStandardMaterial({color:0x9d8873,roughness:.96});}
  spawn(part){
   const [b,s]=part.bounds;
-  for(let i=0;i<5;i++){
+  // A single vehicle impact can remove many cells. Never allocate and
+  // discard more meshes than the visible rubble budget in one update.
+  for(let i=0;i<5&&this.items.length<80;i++){
    const mesh=new THREE.Mesh(this.geometry,this.material),r=.08+Math.random()*.13;
    mesh.position.set(...b.map((n,j)=>n+s[j]*(.15+Math.random()*.7)));mesh.scale.set(r,r*.75,r*.8);mesh.rotation.set(Math.random()*3,Math.random()*3,0);
    this.scene.add(mesh);this.items.push({mesh,velocity:new THREE.Vector3((Math.random()-.5)*1.8,Math.random()*1.2,(Math.random()-.5)*1.8),age:0,r});

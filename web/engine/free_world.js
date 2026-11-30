@@ -239,7 +239,7 @@ export function selectDetailedActors(actors,player,profile){
  const resident=a=>a.target.slot<0;
  const retained=a=>a.detail&&['ready','loading'].includes(a.g?.userData?.realisticStatus);
  const residents=actors.filter(a=>resident(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
-  .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,8);
+  .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,41);
  const peers=actors.filter(a=>!resident(a)&&!a.target.dead&&distance(a)<=profile.npcHighRadius+(a.detail?5:0))
   .map(a=>({a,score:distance(a)-(a.detail?5:0)})).sort((a,b)=>a.score-b.score)
   .slice(0,profile.npcHighCount).map(({a})=>a);
@@ -428,7 +428,12 @@ export class FreeWorldView{
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
    seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null]);let a=this.peers.get(p.slot);
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
-   if(!a){const g=this.avatar(p,false);g.position.set(...p.position);g.rotation.y=p.yaw;a={g,signature,detail:false,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);}
+   if(!a){
+    const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar):null;
+    const g=transferred||this.avatar(p,false);if(transferred)this.scene.add(g);
+    g.position.set(...p.position);g.rotation.set(0,p.yaw,0);
+    a={g,signature,detail:!!g.userData.realisticStatus,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);
+   }
    const now=performance.now();
    if(p.slot<0){
     if(p.dead){
@@ -436,6 +441,13 @@ export class FreeWorldView{
      else a.deadSince=Math.min(a.deadSince,now-Math.max(0,p.deadAge||0)*1000);
     }else{
      const first=!a.motion;a.motion??=new VillageNpcMotion();a.motion.push(p,now);
+     if(Number.isFinite(p.vehicleDownAge)&&p.vehicleDownRemaining>0){
+      const start=now-Math.max(0,p.vehicleDownAge)*1000;
+      a.downSince=a.downSince===undefined?start:Math.min(start,a.downSince);
+      a.getUpAt=undefined;
+     }else if(a.downSince!==undefined){
+      a.downSince=undefined;a.getUpAt=now;a.downPoseStatus=null;
+     }
      if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){a.hitSeq=p.hitSeq;a.hitAt=now-Math.max(0,p.hitAge??1e6)*1000;a.hitZone=p.hitZone;}
      // Initial appearance and respawn start at the same delayed pose, not
      // at the newest packet followed by a backward jump into its history.
@@ -526,6 +538,21 @@ export class FreeWorldView{
    const distance=Math.hypot(g.position.x-player.x,g.position.z-player.z);
    this.peerVisible(a,distance<(this.viewRange?.scoped?this.viewRange.radius:this.performance.npcRadius));
    if(!g.visible)continue;
+   if(p.slot<0&&(a.downSince!==undefined||a.getUpAt!==undefined)){
+    const down=a.downSince!==undefined,age=down?Math.max(0,(now-a.downSince)/1000):Math.max(0,(now-a.getUpAt)/1000);
+    if(!down&&age>=.70){
+     a.getUpAt=undefined;a.downPoseStatus=null;a.poseAt=-Infinity;
+    }else{
+     const fall=villageFallPose(down?age:.48*(1-age/.70),p.slot%2===0?1:-1,.48);
+     g.position.y+=fall.lift;g.rotation.set(fall.tilt,g.rotation.y,0,'YXZ');
+     const status=g.userData.realisticStatus||'placeholder';
+     if(status!==a.downPoseStatus){
+      resetRoomAvatarPose(g);animateCharacter(g,.1,false,'walk');a.downPoseStatus=status;
+     }
+     this.peerShadow(a,distance);continue;
+    }
+   }
+   if(p.slot<0){g.rotation.x=0;g.rotation.z=0;}
    const interval=distance<12?this.performance.nearPose:distance<this.performance.npcHighRadius?1/30:.10;
    a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+animationDt);
    const status=g.userData.realisticStatus;

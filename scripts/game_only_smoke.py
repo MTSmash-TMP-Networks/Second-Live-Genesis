@@ -66,7 +66,8 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(entered['vehicle'],taxi['id'])
             self.assertEqual(taxi['owner'],'a')
             self.assertFalse(taxi['npc'])
-            self.assertTrue(entered['departedDrivers'])
+            self.assertFalse(entered['departedDrivers'])
+            self.assertTrue(any(n.get('driverCar')==taxi['id'] for n in entered['npcs']))
             self.assertIsNone(row['weapon'])
             with self.assertRaises(CaptureError):req('b',b,'vehicle_enter',id=taxi['id'])
             with self.assertRaises(CaptureError):req('a',a,'sit',id='missing')
@@ -149,6 +150,124 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(vehicle_condition(taxi),'normal')
             self.assertEqual(taxi['explosionSeq'],1)
             self.assertTrue(math.isfinite(world.snapshot('a',row)['trafficTime']))
+
+    def test_former_driver_lifetime_and_vehicle_impact(self):
+        from free_world import FreeWorld, npc_game_hit
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            world.enter('a',{'slot':0,'nickname':'Driver','avatar':DEFAULT_AVATAR})
+            traffic=world.traffic;taxi=traffic.cars['car-11']
+            traffic.cars={taxi['id']:taxi}
+            row=world.players['a'];p=taxi['position'][:]
+            row['position']=[p[0]+2.,p[1],p[2]]
+            traffic.enter(world,'a',row,{'id':taxi['id']},now[0])
+            driver=next(n for n in world.village.npcs if n.get('driverCar')==taxi['id'])
+            self.assertTrue(taxi['driverAway'])
+            start=driver['position'][:]
+            now[0]+=20.
+            with patch.object(world,'blocked',return_value=False):
+                world.village.roam_driver(driver,now[0],.05,world.players,world.blocked)
+            self.assertIn(driver,world.village.npcs)
+            self.assertNotEqual(driver['position'],start)
+            self.assertIs(world.village.add_driver(taxi,start,0.,now[0]),driver)
+            self.assertEqual(len([n for n in world.village.npcs if n.get('driverCar')==taxi['id']]),1)
+            snap=world.snapshot('a',row)
+            self.assertFalse(snap['departedDrivers'])
+            self.assertTrue(any(n['slot']==driver['slot'] for n in snap['npcs']))
+            # A former driver is a normal target in the authoritative game.
+            driver.update(position=[0.,0.,0.],yaw=0.)
+            self.assertEqual(npc_game_hit([0.,1.1,3.],[0.,0.,-1.],driver,8.)[1],'torso')
+            self.assertFalse(world.village.damage_npc(driver,'a',25,now[0]))
+            self.assertEqual(driver['hp'],75)
+            self.assertIsNone(driver['weapon'])
+            # Resolve a vehicle impact on a real NPC with no scenery in its way.
+            q=p[:];driver.update(position=[q[0],q[1]-.085,q[2]-1.9],hp=100)
+            static=[]
+            self.assertTrue(traffic.occupied(world,taxi,q,0.,static))
+            allowed,speed=traffic.player_impact(world,taxi,q,0.,5.,static,now[0])
+            self.assertTrue(allowed);self.assertLess(speed,5.)
+            self.assertEqual(driver['hp'],40)
+            self.assertGreater(driver['vehicleDownUntil'],now[0])
+            self.assertFalse(traffic.occupied(world,taxi,q,0.,static))
+            hit=next(n for n in world.village.snapshot() if n['slot']==driver['slot'])
+            self.assertGreater(hit['vehicleDownRemaining'],0.)
+            self.assertFalse(world.village.hit_by_vehicle(driver,'a',100,now[0]+.1))
+            self.assertEqual(driver['hp'],40)
+            # Defeat and respawn reuse the same pedestrian identity.
+            self.assertTrue(world.village.damage_npc(driver,'a',100,now[0]+.2))
+            self.assertTrue(any(n['slot']==driver['slot'] for n in world.village.corpses(now[0]+.2)))
+            now[0]+=16.
+            with patch.object(world,'blocked',return_value=False):
+                world.village._step(now[0],.05,world.players,world.blocked,None,world.solid_rows,world.body_box,[0.,0.,0.])
+            self.assertEqual(driver['hp'],100)
+            self.assertEqual(driver['life'],2)
+            self.assertIsNone(driver['vehicleDownAt'])
+
+    def test_vehicle_breaks_building_collision_and_persists(self):
+        from free_world import FreeWorld
+        from free_traffic import vehicle_solid_intersects
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);structure=world.village.structure
+            house=structure.rows['building-0-0'];b,s=house['bounds']
+            side=house['door']['side'];yaw=side*math.pi/2
+            q=[house['door']['front']+side*2.15,b[1]+.085,b[2]+s[2]*.25]
+            def contacts():
+                return [p for p in structure.solids() if p['id'].startswith(house['id']+':') and vehicle_solid_intersects(q,yaw,p)]
+            self.assertTrue(contacts())
+            revision=world.revision
+            self.assertFalse(world.vehicle_damage_structure(q,yaw,1.))
+            self.assertEqual(world.revision,revision)
+            self.assertTrue(world.vehicle_damage_structure(q,yaw,8.))
+            self.assertEqual(world.revision,revision+1)
+            destroyed=[p for p in structure.by_building[house['id']] if p['stage']==4]
+            self.assertTrue(destroyed);self.assertLessEqual(len(destroyed),32)
+            self.assertFalse(contacts(),'the destroyed wall must have a real opening')
+            again=FreeWorld(tmp,lambda:now[0])
+            self.assertTrue(all(again.village.structure.parts[p['id']]['stage']==4 for p in destroyed))
+
+    def test_recovery_truck_workshop_and_return_to_traffic(self):
+        from free_world import FreeWorld
+        from vehicle_service import PICKUP_WAIT
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic;service=traffic.service
+            self.assertIsNotNone(service.station)
+            self.assertEqual(service.phase,'idle')
+            self.assertEqual(service.snapshot()['id'],'tow-service')
+            c=traffic.cars['car-11'];traffic.cars={c['id']:c};world.village.npcs=[]
+            c.update(position=[0.,world.terrain.height(0.,104.)+.085,104.],yaw=0.,speed=0.,
+                     hp=0,damage=[100]*4,fireAt=94.,explodedAt=100.,wreckedAt=100.,
+                     npc=False,driverAway=True,owner=None,serviceState=None)
+            parts=traffic.static(world);original=c['position'][:]
+            service.tick(world,100.+PICKUP_WAIT-.1,.25,parts)
+            self.assertEqual(service.phase,'idle')
+            seen=set();repaired=False
+            for i in range(1200):
+                now[0]=100.+PICKUP_WAIT+i*.25
+                service.tick(world,now[0],.25,parts)
+                seen.add(service.phase)
+                if c.get('serviceState')=='repairing':
+                    self.assertEqual(c['position'],service.station['bay'])
+                    self.assertFalse(c['towed'])
+                    self.assertEqual(c['hp'],0)
+                    repaired=True
+                service.repair_tick(world,c,now[0])
+                if c.get('serviceState')=='departing':
+                    service.depart(world,c,.25,parts)
+                if repaired and c['hp']==100 and c.get('serviceState') is None and service.phase=='idle':break
+            self.assertTrue({'pickup','loading','haul','unloading','return'}<=seen)
+            self.assertTrue(repaired)
+            self.assertEqual(c['hp'],100)
+            self.assertEqual(c['damage'],[0]*4)
+            self.assertFalse(c['towed'])
+            self.assertIsNone(c.get('serviceState'))
+            self.assertTrue(c['npc'])
+            self.assertEqual(c['driverGeneration'],1)
+            self.assertNotEqual(c['position'],original)
+            self.assertEqual(service.phase,'idle')
+            self.assertTrue(service.reserved(*service.station['bounds']))
 
     def test_country_road_layout_and_terrain_migration(self):
         import sqlite3

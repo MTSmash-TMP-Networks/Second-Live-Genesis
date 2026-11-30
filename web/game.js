@@ -41,6 +41,8 @@ function updatePerformanceHud(now,jsMs){
   'Auto-GLB lädt: '+cars.filter(a=>a.loadStatus==='loading').length+' | Fehler: '+cars.filter(a=>a.loadStatus==='fallback').length,
   'Fahrer Echtmodell: '+cars.filter(a=>a.driver?.userData.realisticStatus==='ready').length+' | Lädt: '+cars.filter(a=>a.driver?.userData.realisticStatus==='loading').length+' | Fehler: '+cars.filter(a=>a.driver?.userData.realisticStatus==='fallback').length,
   'Fahrzeugbrand: '+cars.filter(a=>vehicleFireActive(a.row)).length+' | Wracks: '+cars.filter(a=>a.row.condition==='exploded').length,
+  'Ehemalige Fahrer zu Fuß: '+peers.filter(a=>a.target.driverCar&&!a.target.dead).length,
+  'Abschleppdienst: '+(freeState.towTruck?.phase||'nicht verfügbar')+' | Werkstatt: '+cars.filter(a=>a.row.serviceState==='repairing').length,
   'Sichtweite: '+(freeView.viewRange?.far||130)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear||45)+'–'+Math.round(freeView.viewRange?.fogFar||85)+' m',
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms'
@@ -752,7 +754,7 @@ function freeDims(size=freeSize,shape=freeShape){
 function freeShapeLabel(){return {'cube':'Würfel','wall-z':'Wandplatte Z','wall-x':'Wandplatte X','floor':'Bodenplatte'}[freeShape];}
 function freeOwn(b){return !!b&&b.ownerSlot===accountProfile?.slot;}
 function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).filter(b=>b.hp>0));}
-function freeWalkBlocked(s,x,y,z,height=1.6){return freeBlocked(freeObstacles(s),x,y,z,height)||vehicleBlocked(s.vehicles,x,y,z,height);}
+function freeWalkBlocked(s,x,y,z,height=1.6){return freeBlocked(freeObstacles(s),x,y,z,height)||vehicleBlocked(s.vehicles,x,y,z,height)||vehicleBlocked(s.serviceVehicles,x,y,z,height);}
 function freeVehicleTarget(s){return s&&!freeHeld&&!s.seat&&!s.vehicle?nearestVehicle(s.vehicles,player):null;}
 function vehicleFireActive(v){return v?.condition==='burning'||v?.condition==='exploded'&&(v.explosionAge??0)<12;}
 function vehicleConditionLabel(v){
@@ -807,7 +809,7 @@ function rebuildFreeObstacles(s){
  if(packet&&packet.count===count&&(s.validCollisionPacket===packet||validSceneIndex(packet,count))){
   s.validCollisionPacket=packet;s.obstacles=base.concat(packet.buildings);s.obstacles.spatial=packet;
  }else{
-  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders));
+  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),(s.serviceStation?.parts||[]).filter(p=>p.solid));
  }
  s.obstacles.terrain=s.terrain;
 }
@@ -890,6 +892,9 @@ function applyFreeSnapshot(s,result,initial=false){
      Math.hypot(v.position[0]-player.x,v.position[2]-player.z)<100)audio.play('explosion',v.position,0,1);
  }
  freeView.traffic.sync(s.vehicles,result.departedDrivers||[],result.trafficTime,performance.now());
+ if(Object.hasOwn(result,'serviceStation'))s.serviceStation=result.serviceStation;
+ s.towTruck=result.towTruck||null;s.serviceVehicles=s.towTruck?[s.towTruck]:[];
+ freeView.traffic.service.sync(s.serviceStation||null,s.towTruck,result.trafficTime,performance.now());
  const previousSeat=s.seat?.id||null,nextSeat=result.seat?.id||null,seatChanged=previousSeat!==nextSeat;
  s.seat=result.seat||null;
  if(initial||result.life!==s.life||result.corrected||seatChanged||vehicleChanged){
@@ -920,7 +925,7 @@ function applyFreeSnapshot(s,result,initial=false){
   rebuildFreeObstacles(s);
   // A cosmetic impact does not invalidate the rain/roof spatial cache.
   if(!s.collisionPacket||s.weatherCollisionPacket!==s.collisionPacket){freeView.setWeatherObstacles(s.obstacles);s.weatherCollisionPacket=s.collisionPacket;}
-  freeView.setVegetationObstacles(s.blocks.concat(s.scenery||[]),s.villageRoads||[]);
+  freeView.setVegetationObstacles(s.blocks.concat(s.scenery||[],s.serviceStation?[s.serviceStation]:[]),s.villageRoads||[]);
  }
  // Set obstacles before terrain: vegetation is generated once on entry.
  if(result.terrain)freeView.setTerrain(s.terrain,result.terrainVisual);
@@ -1572,6 +1577,8 @@ function updateMinimap(now,vr=false){
  const project=(x,z)=>minimapProject(x,z,player,scale);
  if(freeState){
   for(const car of freeState.vehicles||[])dot(project(car.position[0],car.position[2]),car.kind==='taxi'?'#f0c842':'#d7dce3',2.8);
+  if(freeState.towTruck){const p=freeState.towTruck.position;dot(project(p[0],p[2]),'#efa447',4);}
+  if(freeState.serviceStation){const p=freeState.serviceStation.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#e14339';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText('T',...q);}
   for(const peer of freeView.peers.values()){const v=peer.g.position;dot(project(v.x,v.z),'#8db8f5',3.5);}
   const p=minimapEdge(project(0,FREE_LAYOUT.half),78);ctx.fillStyle='#71edc0';ctx.fillRect(p[0]-3.5,p[1]-3.5,7,7);
  }else if(lobbyState){

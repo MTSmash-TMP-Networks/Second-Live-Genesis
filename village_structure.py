@@ -253,6 +253,26 @@ class VillageStructure:
         if i==DOOR_INDEX and stage>=REMOVED:row['door']['open']=True
         self.refresh(row)
         return 'Gebaeudeteil zerstoert' if stage==REMOVED else 'Gebaeudeteil beschaedigt'
+    def damage_many(self,parts,step):
+        # One transaction and one collider rebuild per affected building;
+        # vehicle contact can break several adjacent Voronoi pieces at once.
+        updates={}
+        for part in parts:
+            live=self.parts.get(part['id'])
+            if not live or live['stage']>=REMOVED:continue
+            stage=min(REMOVED,live['stage']+max(1,min(4,int(step))))
+            updates[(live['building'],live['index'])]=stage
+        if not updates:return []
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.executemany('INSERT INTO village_parts VALUES (?,?,?) ON CONFLICT(building,cell) DO UPDATE SET stage=excluded.stage',
+                           ((key,i,stage) for (key,i),stage in updates.items()))
+        changed=set()
+        for (key,i),stage in updates.items():
+            row=self.rows[key];row['damage'][str(i)]=stage;changed.add(key)
+            if i==DOOR_INDEX and stage>=REMOVED:row['door']['open']=True
+        for key in changed:self.refresh(self.rows[key])
+        return [self.parts[key+':'+str(i)] for key,i in updates]
+
     def repair(self,part,whole=False):
         row=self.rows[part['building']]
         with closing(sqlite3.connect(self.path)) as db,db:

@@ -7,7 +7,7 @@ from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
 from village_structure import prism_overlap, prism_ray
 from free_terrain import load_terrain
-from free_traffic import Traffic, vehicle_ray, vehicle_zone
+from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
@@ -104,6 +104,12 @@ def npc_game_hit(origin,direction,npc,limit):
     ox,oy,oz=origin[0]-x,origin[1]-y,origin[2]-z
     local=[c*ox-s*oz,oy,s*ox+c*oz]
     ray=[c*direction[0]-s*direction[2],direction[1],s*direction[0]+c*direction[2]]
+    # Match the arcade knockdown animation with a broad ground-level volume.
+    if npc.get('vehicleDownAt') is not None:
+        side=1 if npc['slot']%2==0 else -1
+        low_z=0. if side>0 else -1.8
+        t=ray_box(local,ray,[-.32,.015,low_z],[.64,.52,1.8],limit)
+        return t,'torso' if math.isfinite(t) else None
     # All village figures use the same medium-size 1.77 m avatar profile.
     zones=(('head',[-.17,1.52,-.17],[.34,.30,.34]),
            ('torso',[-.30,.85,-.22],[.60,.67,.44]),
@@ -154,6 +160,7 @@ class FreeWorld:
             self.terrain=load_terrain(db,legacy_boxes)
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain)
         self.traffic=Traffic(self.terrain,self.clock)
+        self.village.vehicle_blocked=self.traffic.build_blocked
         self.traffic.place_initial(self)
         self.revision=1
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
@@ -171,7 +178,7 @@ class FreeWorld:
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
             # The client still applies its own includeDestroyed/hp policy.
-            colliders=list(self.village.structure.solids())
+            colliders=list(self.village.structure.solids())+self.traffic.service.solids() if self.traffic.service else list(self.village.structure.solids())
             bounds=[block_bounds(b) for b in blocks]+[r['bounds'] for r in trees]+[r['bounds'] for r in colliders]
             self._scene_epoch+=1
             self._scene_packet={'version':1,'epoch':self._scene_epoch,'cellSize':SCENE_CELL,
@@ -199,6 +206,7 @@ class FreeWorld:
         for b in self.blocks.values():
             if b['hp']>0:yield {'bounds':block_bounds(b)}
         yield from self.village.solids()
+        if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
     def solid_boxes(self):
         for b in self.solid_rows():yield b['bounds']
     def regrow_village(self):
@@ -208,6 +216,32 @@ class FreeWorld:
                 yield self.body_box(r['position'])
             for b in self.village.structure.solids():yield b['bounds']
         if self.village.regrow(occupied()):self.revision+=1
+    def vehicle_damage_structure(self,position,yaw,speed):
+        # Fictional arcade destruction: only the contacted wall/door/furniture
+        # cells, never an entire building. The saved damage and colliders use
+        # the same Voronoi pieces as ordinary building damage.
+        if abs(speed)<3.2:return False
+        strong=abs(speed)>=6.0
+        probes=[position]
+        if strong:
+            sign=1 if speed>=0 else -1
+            probes.append([position[0]-math.sin(yaw)*sign*.65,position[1],position[2]-math.cos(yaw)*sign*.65])
+        structure=self.village.structure
+        candidates=[]
+        for part in structure.targets(position,5.):
+            if part.get('axes',[0,0,0])[2]==1 and not part.get('furniture'):continue
+            if any(vehicle_solid_intersects(q,yaw,part) for q in probes):
+                candidates.append(part)
+        if not candidates:return False
+        # Stable, bounded transaction: prefer cells closest to the contact.
+        candidates.sort(key=lambda part:distance_to_box(position,*part['bounds']))
+        changed=structure.damage_many(candidates[:32],4 if strong else 2)
+        if not changed:return False
+        destroyed=[p['id'] for p in changed if p['hp']<=0]
+        if destroyed:self.clear_impacts(destroyed)
+        self.revision+=1
+        return True
+
     @staticmethod
     def vehicle_explosion_spawn():
         return list(SPAWN)
@@ -251,7 +285,11 @@ class FreeWorld:
         out['vehicle']=row.get('vehicle')
         out['vehicles']=self.traffic.snapshot(self.players)
         out['trafficTime']=self.traffic.simulation_time()
-        out['departedDrivers']=list(self.traffic.departed.values())
+        # Former drivers now arrive in npcs/corpses, not a second render list.
+        out['departedDrivers']=[]
+        service=self.traffic.service
+        out['towTruck']=service.snapshot() if service else None
+        if revision<0:out['serviceStation']=service.station if service else None
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())
         if revision!=self.revision:
@@ -368,6 +406,7 @@ class FreeWorld:
         need(not any(x['id']!=exclude and overlap(b,s,*block_bounds(x)) for x in self.blocks.values()),'Stellplatz belegt',409)
         need(b[1]+.002>=self.terrain.max_height(b,s),'Bauobjekt ragt in das Gelaende',409)
         need(not any(prism_overlap(b,s,o) for o in self.village.solids()),'Baum oder Gebaeude im Stellplatz',409)
+        need(not self.traffic.service or not self.traffic.service.reserved(b,s),'Stellplatz der Tankstelle reserviert',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
         for other in [*self.players.values(),*self.village.snapshot()]:
             need(not overlap(b,s,*self.body_box(other['position'],1.6)),'Spieler im Stellplatz',409)
@@ -469,6 +508,7 @@ class FreeWorld:
             occupied=[block_bounds(b) for b in self.blocks.values()]
             occupied += [self.body_box(r['position'],1.12 if r.get('stance')=='crouch' else 1.6) for r in [*self.players.values(),*self.village.snapshot()]]
             need(not any(prism_overlap(*box,p) for p in repairs if p['stage']>=4 for box in occupied),'Wiederaufbau blockiert: Spieler oder Bauobjekt im Gebaeudeteil',409)
+            need(not any(self.traffic.build_blocked(*p['bounds']) for p in repairs if p['stage']>=4),'Wiederaufbau blockiert: Fahrzeug im Gebaeudeteil',409)
             notice=structure.repair(part,whole)
             self.clear_impacts(p['id'] for p in repairs)
             self.revision+=1;row['edit_at']=now
@@ -478,6 +518,7 @@ class FreeWorld:
         p,s=block_bounds(b)
         need(distance_to_box(row['position'],p,s)<=L['reach'],'Objekt ausser Reichweite')
         need(not any(overlap(p,s,*self.body_box(r['position'])) for r in self.players.values()),'Spieler im Bauplatz',409)
+        need(not self.traffic.build_blocked(p,s),'Fahrzeug im Bauplatz',409)
         with closing(sqlite3.connect(self.path)) as db,db:db.execute('UPDATE blocks SET hp=100,version=version+1 WHERE id=?',(i,))
         b['hp']=100;b['version']+=1;self.clear_impacts(['block:'+str(i)]);self.revision+=1
         return 'Objekt repariert'
@@ -522,6 +563,11 @@ class FreeWorld:
         p=row['position'];origin=[p[0],p[1]+(1.02 if row['stance']=='crouch' else 1.58),p[2]]
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
+        if self.traffic.service:
+            stop=min(stop,*(prism_ray(origin,direction,p,stop) for p in self.traffic.service.solids()),stop)
+            truck=self.traffic.service
+            if truck.station:stop=min(stop,ray_box(origin,direction,*truck.bounds(),stop))
+            boundary_hit=boundary_hit or stop<reach
         target_block=None
         for b in self.blocks.values():
             if b['hp']<=0:continue
@@ -537,6 +583,7 @@ class FreeWorld:
             if t<stop:stop=t;target_block=None;target_scenery=None;target_npc=npc;target_zone=zone
         target_vehicle=None
         for car in self.traffic.cars.values():
+            if car.get('towed'):continue
             t=vehicle_ray(car,origin,direction,stop,ray_box)
             if t<stop:stop=t;target_vehicle=car;target_block=None;target_scenery=None;target_npc=None
         for key,other in self.players.items():

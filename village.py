@@ -171,12 +171,63 @@ class Village:
             if not self.staff_station_open(npc) or any(overlap(*box,*p) for p in blocks) or any(prism_overlap(*box,p) for p in self.structure.solids()):
                 npc['hp']=0
             self.npcs.append(npc)
+    def add_driver(self,car,position,yaw,now):
+        # Each original or reserve driver has a stable walking identity.
+        # Eleven cars with three driver slots each bound the population.
+        slot=-200-int(car['id'].rsplit('-',1)[1])-11*car.get('driverGeneration',0)
+        existing=next((n for n in self.npcs if n['slot']==slot),None)
+        if existing is not None:return existing
+        npc={'slot':slot,'nickname':'Fahrer','avatar':dict(car['avatar']),'driverCar':car['id'],
+             'position':position[:],'home':position[:],'yaw':yaw,'stance':'walk','weapon':None,'hp':100,'life':1,'score':0,
+             'target':None,'velocity':[0.,0.,0.],'moving':False,'trail':[],'route':0,'patrol_turn_until':0.,
+             'next_action':now,'respawn':0.,'dead_at':None,'shot_seq':0,'shot':None,
+             'hit_seq':0,'hit_zone':None,'hit_at':None,'injured_legs':[],'stagger_until':0.,
+             'visit_building':None,'visit_elapsed':0.,'visit_after':math.inf,'visit_index':-1,'visit_wait':0.,'activity':None,
+             'roamYaw':yaw,'roamTurnAt':now+5.,'roamTurns':0}
+        self.npcs.append(npc)
+        return npc
+
+    def roam_driver(self,npc,now,dt,players,blocked):
+        p=npc['position'];npc.update(target=None,weapon=None,stance='walk',activity=None,velocity=[0.,0.,0.],moving=False)
+        if now<npc['stagger_until']:return
+        # Sleeping simulation outside every player's render neighbourhood
+        # does not despawn the identity or change its position.
+        if not any(math.hypot(p[0]-r['position'][0],p[2]-r['position'][2])<125 for r in players.values()):return
+        if now>=npc['roamTurnAt']:
+            n=npc['roamTurns']+1;npc['roamTurns']=n
+            npc['roamYaw']+=math.sin(n*2.39+abs(npc['slot']))*.85
+            npc['roamTurnAt']=now+8.+(n%5)
+        pace=NPC_WALK_SPEED*(.65 if len(npc['injured_legs'])==1 else .48 if npc['injured_legs'] else 1.)
+        heading=npc['roamYaw']
+        # Forward movement, local obstacle avoidance, no teleporting or
+        # oscillation from alternating failed forward/backward steps.
+        for offset in (0.,.75,-.75,1.55,-1.55,2.4,-2.4,math.pi):
+            yaw=heading+offset;x=p[0]-math.sin(yaw)*pace*dt;z=p[2]-math.cos(yaw)*pace*dt
+            q=[x,self.walk_height(x,z),z]
+            if abs(q[1]-p[1])>.22 or max(abs(x),abs(z))>148.5:continue
+            if self.terrain is not None and self.terrain.water(x,z)>q[1]+.05:continue
+            if any(not r.get('vehicle') and math.hypot(x-r['position'][0],z-r['position'][2])<.65 for r in players.values()):continue
+            if blocked(q):continue
+            npc.update(position=q,yaw=math.atan2(math.sin(yaw),math.cos(yaw)),roamYaw=yaw,
+                       velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True)
+            if offset:npc['roamTurnAt']=now+4.
+            return
+        npc['roamYaw']=heading+1.3;npc['roamTurnAt']=now+2.
+
+    def hit_by_vehicle(self,npc,player,damage,now):
+        if npc['hp']<=0 or now<npc.get('vehicleDownUntil',0.):return False
+        defeated=self.damage_npc(npc,player,damage,now,'vehicle')
+        npc.update(target=None,weapon=None,velocity=[0.,0.,0.],moving=False,activity=None,
+                   vehicleDownAt=now,vehicleDownUntil=now+3.)
+        return defeated
+
     def staff_station_open(self,npc):
         counter=self.structure.parts.get(npc['staffStation'])
         x,y,z=npc['home']
         return bool(counter and counter['hp']>0 and self.walk_height(x,z)>=y-.005)
     def door_clear(self,row,players,solid_rows,body_box):
         b,s=row['door']['bounds'];b=[b[0]-.25,b[1],b[2]];s=[s[0]+.5,s[1],s[2]]
+        if getattr(self,'vehicle_blocked',lambda *_:False)(b,s):return False
         if any(overlap(b,s,*body_box(p['position'])) for p in [*players.values(),*(n for n in self.npcs if n['hp']>0)]):return False
         return not any(not obj.get('kind') and overlap(b,s,*obj['bounds']) for obj in solid_rows())
     def set_door(self,row,opened,now,players,solid_rows,body_box):
@@ -218,10 +269,12 @@ class Village:
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),
                  'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
-                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'staffRole':r.get('staffRole')} for r in self.npcs if r['hp']>0]
+                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),
+                 'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
+                 'vehicleDownRemaining':max(0.,r.get('vehicleDownUntil',0.)-server_time)} for r in self.npcs if r['hp']>0]
     def corpses(self,now):
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
-                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'staffRole':r.get('staffRole')}
+                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar')}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and now-r['dead_at']<NPC_CORPSE_SECONDS]
     def damage_tree(self,row,damage):
         if row['kind']!='tree':return 'Gebaeude'
@@ -261,7 +314,7 @@ class Village:
             npc.update(target=None,weapon=None,respawn=now+15,dead_at=now,shot=None,velocity=[0.,0.,0.],moving=False)
             return True
         # Civilian employees stay unarmed and do not become training opponents.
-        if npc.get('staffRole'):return False
+        if npc.get('staffRole') or npc.get('driverCar') or zone=='vehicle':return False
         if npc['target']!=player:npc['next_action']=now+1.0
         npc.update(target=player,weapon='pistol')
         return False
@@ -292,11 +345,31 @@ class Village:
                     npc.update(hp=0,dead_at=None,respawn=now,trail=[],activity=None,velocity=[0.,0.,0.],moving=False)
                 continue
             if npc['hp']<=0:
+                if npc.get('driverCar') and now>=npc['respawn'] and blocked(npc['home']):
+                    # If the former exit point is occupied, find a nearby free
+                    # standing point before the normal respawn.
+                    home=npc['home'];free=None
+                    for radius in (2.,4.,8.,12.):
+                        for i in range(8):
+                            a=i*math.pi/4;x=home[0]+radius*math.cos(a);z=home[2]+radius*math.sin(a)
+                            q=[x,self.walk_height(x,z),z]
+                            if not blocked(q) and (self.terrain is None or self.terrain.water(x,z)<=q[1]+.05):free=q;break
+                        if free is not None:break
+                    if free is not None:npc['home']=free
                 if staff and now>=npc['respawn'] and (blocked(npc['home']) or any(overlap(*body_box(npc['home']),*body_box(p['position'])) for p in players.values())):
                     npc['respawn']=now+.5
                 if now>=npc['respawn'] and not blocked(npc['home']):
-                    npc.update(hp=100,life=npc['life']+1,position=npc['home'][:],target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,dead_at=None,patrol_turn_until=0.,trail=[],hit_seq=0,hit_zone=None,hit_at=None,injured_legs=[],stagger_until=0.,visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None)
+                    npc.update(hp=100,life=npc['life']+1,position=npc['home'][:],target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,dead_at=None,patrol_turn_until=0.,trail=[],hit_seq=0,hit_zone=None,hit_at=None,injured_legs=[],stagger_until=0.,visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,vehicleDownAt=None,vehicleDownUntil=0.)
                 else:continue
+            if npc.get('vehicleDownAt') is not None:
+                if now<npc.get('vehicleDownUntil',0.):
+                    npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
+                if blocked(npc['position']):
+                    npc['vehicleDownUntil']=now+.3
+                    npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
+                npc.update(vehicleDownAt=None,vehicleDownUntil=0.)
+            if npc.get('driverCar'):
+                self.roam_driver(npc,now,dt,players,blocked);continue
             if staff:
                 npc.update(position=npc['home'][:],target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=npc['staffActivity'])
                 continue
