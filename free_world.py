@@ -115,6 +115,17 @@ def npc_game_hit(origin,direction,npc,limit):
         if t<nearest:nearest,zone=t,name
     return nearest,zone
 
+SCENE_CELL=8
+
+def scene_bins(bounds):
+    """Conservative XZ broad phase; exact prism tests remain unchanged."""
+    cells={}
+    for i,(b,size) in enumerate(bounds):
+        for x in range(math.floor(b[0]/SCENE_CELL),math.floor((b[0]+size[0])/SCENE_CELL)+1):
+            for z in range(math.floor(b[2]/SCENE_CELL),math.floor((b[2]+size[2])/SCENE_CELL)+1):
+                cells.setdefault(f'{x}:{z}',[]).append(i)
+    return cells
+
 class FreeWorld:
     def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None):
         self.path=Path(path)/'free_world.sqlite3';self.clock=clock
@@ -145,6 +156,30 @@ class FreeWorld:
         self.traffic=Traffic(self.terrain,self.clock)
         self.traffic.place_initial(self)
         self.revision=1
+        self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
+
+    def scene_packet(self):
+        # The server already has exact Voronoi/prism colliders. Reuse them
+        # and build the spatial index once for all connected browsers.
+        if self._scene_revision==self.revision and self._scene_packet is not None:return self._scene_packet
+        blocks=list(self.blocks.values())
+        trees=[r for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0]
+        buildings=self.village.structure.rows.values()
+        key=(tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
+             tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
+             tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open']) for r in buildings))
+        if key!=self._scene_key or self._scene_packet is None:
+            # Keep destroyed player blocks in the index for repair selection.
+            # The client still applies its own includeDestroyed/hp policy.
+            colliders=list(self.village.structure.solids())
+            bounds=[block_bounds(b) for b in blocks]+[r['bounds'] for r in trees]+[r['bounds'] for r in colliders]
+            self._scene_epoch+=1
+            self._scene_packet={'version':1,'epoch':self._scene_epoch,'cellSize':SCENE_CELL,
+                                'count':len(bounds),'buildings':colliders,'cells':scene_bins(bounds)}
+            self._scene_key=key
+        self._scene_revision=self.revision
+        return self._scene_packet
+
     def clear_impacts(self,targets):
         with closing(sqlite3.connect(self.path)) as db,db:
             db.executemany('DELETE FROM free_impacts WHERE target=?',((t,) for t in targets))
@@ -197,7 +232,7 @@ class FreeWorld:
     def own_textures(self,player):
         with closing(sqlite3.connect(self.path)) as db:
             return [{'id':i,'name':n} for i,n in db.execute('SELECT id,name FROM textures WHERE owner=? ORDER BY rowid',(player,))]
-    def snapshot(self,player,row,revision=-1,corrected=False,notice=''):
+    def snapshot(self,player,row,revision=-1,corrected=False,notice='',scene_epoch=None):
         # Revision is an optional cache hint, not a prerequisite for any
         # action. Missing, null and non-integer values request a full snapshot.
         # Normalize before any ordering or equality comparison (bool is not
@@ -207,7 +242,9 @@ class FreeWorld:
         wall_time=time.time()
         peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
         out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.own_textures(player),'dayPhase':(wall_time%L['daySeconds'])/L['daySeconds'],'weatherTime':wall_time}
-        if revision<0:out['terrain']=self.terrain.doc
+        if revision<0:
+            out['terrain']=self.terrain.doc
+            out['terrainVisual']=self.terrain.visual_packet()
         out['vehicle']=row.get('vehicle')
         out['vehicles']=self.traffic.snapshot(self.players)
         out['trafficTime']=self.traffic.simulation_time()
@@ -215,6 +252,10 @@ class FreeWorld:
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())
         if revision!=self.revision:
+            scene=self.scene_packet()
+            out['sceneEpoch']=scene['epoch']
+            if revision<0 or type(scene_epoch) is not int or scene_epoch!=scene['epoch']:
+                out['sceneCollision']=scene
             out['impacts']=self.impact_snapshot()
             out['scenery']=[{**r,**({'damage':dict(r['damage']),'door':dict(r['door'])} if 'damage' in r else {})} for r in self.village.rows.values()]
             out['villageRoads']=ROADS
@@ -563,10 +604,10 @@ class FreeWorld:
                 need(not any(x['texture']==i for x in self.blocks.values()),'Textur wird noch verwendet',409)
                 with closing(sqlite3.connect(self.path)) as db,db:
                     need(db.execute('DELETE FROM textures WHERE id=? AND owner=?',(i,player)).rowcount==1,'Textur nicht vorhanden',404)
-                row['seen']=now;return self.snapshot(player,row,data.get('revision'))
+                row['seen']=now;return self.snapshot(player,row,data.get('revision'),scene_epoch=data.get('sceneEpoch'))
             if op=='update':
                 corrected=self.update(row,data,now);row['seen']=now
-                return self.snapshot(player,row,data.get('revision'),corrected)
+                return self.snapshot(player,row,data.get('revision'),corrected,scene_epoch=data.get('sceneEpoch'))
             need(type(data.get('life')) is int and data['life']==row['life'],'Spieler wurde neu gespawnt',409)
             if row.get('seat') and op!='stand':raise CaptureError('Bitte zuerst aufstehen',409)
             if row.get('vehicle') and op!='vehicle_exit':raise CaptureError('Bitte zuerst aussteigen',409)
@@ -582,10 +623,10 @@ class FreeWorld:
             elif op=='door':notice=self.toggle_village_door(row,data,now)
             elif op=='pulse':
                 notice,shot=self.pulse(player,row,data,now);row['seen']=now
-                return {**self.snapshot(player,row,data.get('revision'),notice=notice),'shot':shot}
+                return {**self.snapshot(player,row,data.get('revision'),notice=notice,scene_epoch=data.get('sceneEpoch')),'shot':shot}
             else:raise CaptureError('Unbekannte Free-World-Aktion',400)
             row['seen']=now
-            return self.snapshot(player,row,data.get('revision'),notice=notice)
+            return self.snapshot(player,row,data.get('revision'),notice=notice,scene_epoch=data.get('sceneEpoch'))
     def add_texture(self,player,lease,name,blob):
         need(0<len(blob)<=L['textureBytes'] and blob[:2]==b'\xff\xd8' and blob[-2:]==b'\xff\xd9','JPEG-Textur erwartet')
         w,h=image_size(blob,'image/jpeg')

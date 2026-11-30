@@ -382,8 +382,26 @@ import {advanceVillageGait,stabilizePatrolClip} from './realistic_character.js';
 }
 console.log('Hotel patrol: steady route clock, stationary turns and horizontal root-motion removal verified');
 
-import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement} from './free_world.js';
+import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles} from './free_world.js';
 import {freeWorldDoorAt} from './lobby_layout.js';
+{
+ const near={id:1,hp:100,bounds:[[.5,0,.5],[1,1,1]]};
+ const far={id:2,hp:100,bounds:[[80,0,80],[2,2,2]]};
+ const edge={id:3,hp:100,bounds:[[7.8,0,7.8],[.4,1,.4]]};
+ const rows=[near,far,edge],indexed=rows.slice();
+ const packet={version:1,epoch:1,count:3,cellSize:8,buildings:[],cells:{'0:0':[0,2],'10:10':[1],'0:1':[2],'1:0':[2],'1:1':[2]}};
+ assert.ok(validSceneIndex(packet,3));assert.ok(!validSceneIndex({...packet,count:4},4));
+ indexed.spatial=packet;assert.equal(freeNearbyObstacles(indexed,1,1,.3).length,2);
+ for(const x of [0,.75,1,7.7,8,8.3,80,81,120])for(const z of [0,.75,1,7.7,8,8.3,80,81,120]){
+  assert.equal(freeBlocked(indexed,x,.1,z),freeBlocked(rows,x,.1,z));
+  assert.equal(freeGround(indexed,x,1.1,z),freeGround(rows,x,1.1,z));
+ }
+ assert.deepEqual(freeRay(indexed[0].bounds[0],[1,0,0],indexed),freeRay(indexed[0].bounds[0],[1,0,0],rows));
+ assert.deepEqual(freeRay([0,.5,1],[1,0,0],indexed),freeRay([0,.5,1],[1,0,0],rows));
+ assert.deepEqual(freeRay([7,.5,8],[1,0,0],indexed),freeRay([7,.5,8],[1,0,0],rows));
+ assert.equal(freeNearbyObstacles(indexed,0,0,300),indexed);
+}
+console.log('Server-indexed collision and rays match unindexed exact geometry');
 {
  const hit=freeRay([0,1.5,0],[0,-1,0],[]);
  assert.equal(hit.normal[1],1);
@@ -928,7 +946,7 @@ import {rainLoopWave,soundWave} from './audio.js';
 
 console.log('Free World weather cycle, lightning, shelters and audio checks passed');
 
-import {terrainHeight,terrainRay,terrainGeometry,terrainMaxHeight,trailGeometry,lakeGeometry} from './free_terrain.js';
+import {terrainHeight,terrainRay,terrainGeometry,terrainMaxHeight,trailGeometry,lakeGeometry,decodeTerrainVisual} from './free_terrain.js';
 import {foliageCardTexture,foliageCluster} from './free_nature.js';
 {
  const heights=new Array(151*151).fill(0),k=75*151+75;heights[k]=1000;heights[k+1]=1200;heights[k+151]=1400;heights[k+152]=1600;
@@ -937,6 +955,13 @@ import {foliageCardTexture,foliageCluster} from './free_nature.js';
  assert.equal(terrainMaxHeight(doc,[0,0,0],[2,1,2]),16);
  assert.ok(Math.abs(terrainRay(doc,[.5,20,.5],[0,-1,0],20).dist-8.5)<.001);
  const mesh=terrainGeometry(doc);assert.equal(mesh.attributes.position.count,151*151);assert.equal(mesh.attributes.position.getY(k),10);mesh.dispose();
+ const encoded=Buffer.alloc(151*151*5,128).toString('base64');
+ const baked=decodeTerrainVisual(doc,{version:1,count:151*151,channels:5,encoding:'u8-base64',data:encoded});
+ assert.ok(baked&&baked.colors.length===151*151*3&&baked.blend.length===151*151*2);
+ assert.equal(decodeTerrainVisual(doc,{version:1,count:1,channels:5,encoding:'u8-base64',data:encoded}),null);
+ const prepared=terrainGeometry(doc,baked);
+ assert.equal(prepared.attributes.position.getY(k),10);
+ assert.ok(Math.abs(prepared.attributes.color.getX(k)-128/255)<1e-6);prepared.dispose();
  const trail=trailGeometry(doc,[[-5,-5],[0,0],[5,5]]);assert.ok(trail.attributes.position.array.every(Number.isFinite));trail.dispose();
  const lake=lakeGeometry(doc,{x:20,z:30,rx:6,rz:5,level:.72});assert.ok(lake.attributes.position.count>0);assert.ok(Math.abs(lake.attributes.position.getY(0)-.726)<.001);lake.dispose();
  for(const pine of [false,true]){const map=foliageCardTexture(pine),g=foliageCluster(pine);assert.ok(map.image.data.some((v,i)=>i%4===3&&v===0));assert.ok(map.image.data.some((v,i)=>i%4===3&&v===255));assert.ok(g.attributes.position.count>32);map.dispose();g.dispose();}

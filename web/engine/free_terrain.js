@@ -48,17 +48,33 @@ export function terrainRay(doc,origin,direction,limit){
  }
  return null;
 }
-export function terrainGeometry(doc){
+export function decodeTerrainVisual(doc,packet){
+ const count=doc?.heights?.length;
+ if(!packet||packet.version!==1||packet.channels!==5||packet.encoding!=='u8-base64'||packet.count!==count||
+    typeof packet.data!=='string'||packet.data.length!==4*Math.ceil(count*5/3))return null;
+ try{
+  const raw=atob(packet.data);if(raw.length!==count*5)return null;
+  const colors=new Float32Array(count*3),blend=new Float32Array(count*2);
+  for(let i=0;i<count;i++){
+   for(let j=0;j<3;j++)colors[i*3+j]=raw.charCodeAt(i*5+j)/255;
+   for(let j=0;j<2;j++)blend[i*2+j]=raw.charCodeAt(i*5+j+3)/255;
+  }
+  return {colors,blend};
+ }catch{return null;}
+}
+export function terrainGeometry(doc,visual=null){
  const {half:h,step:s}=doc,n=Math.round(h*2/s)+1,pos=[],uv=[],colors=[],indices=[];
  for(let j=0;j<n;j++)for(let i=0;i<n;i++){
   const x=-h+i*s,z=-h+j*s,y=doc.heights[j*n+i]/100;
   pos.push(x,y,z);uv.push((x+h)/5,(z+h)/5);
-  const slope=Math.hypot(terrainHeight(doc,x+1,z)-terrainHeight(doc,x-1,z),terrainHeight(doc,x,z+1)-terrainHeight(doc,x,z-1))/2;
-  const stone=Math.max(0,Math.min(1,(slope-.27)*2.2+(y-11)*.045)),shade=.87+.075*Math.sin(x*.13+z*.08)+.035*Math.cos(z*.43-x*.27);
-  colors.push(shade*(1-.09*stone),shade*(1-.25*stone),shade*(1-.12*stone));
+  if(!visual){
+   const slope=Math.hypot(terrainHeight(doc,x+1,z)-terrainHeight(doc,x-1,z),terrainHeight(doc,x,z+1)-terrainHeight(doc,x,z-1))/2;
+   const stone=Math.max(0,Math.min(1,(slope-.27)*2.2+(y-11)*.045)),shade=.87+.075*Math.sin(x*.13+z*.08)+.035*Math.cos(z*.43-x*.27);
+   colors.push(shade*(1-.09*stone),shade*(1-.25*stone),shade*(1-.12*stone));
+  }
   if(i<n-1&&j<n-1){const a=j*n+i;indices.push(a,a+n,a+1,a+1,a+n,a+n+1);}
  }
- const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));g.setIndex(indices);g.computeVertexNormals();g.computeBoundingSphere();return g;
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setAttribute('color',new THREE.Float32BufferAttribute(visual?visual.colors:colors,3));g.setIndex(indices);g.computeVertexNormals();g.computeBoundingSphere();return g;
 }
 export function trailGeometry(doc,path){
  // Follow the heightfield with a narrow, softly curving ribbon.

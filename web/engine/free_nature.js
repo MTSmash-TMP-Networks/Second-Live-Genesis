@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import {Reflector} from 'three/addons/objects/Reflector.js';
 import {VegetationView} from './free_vegetation.js';
-import {terrainHeight,terrainGeometry,trailGeometry,lakeGeometry} from './free_terrain.js';
+import {terrainHeight,terrainGeometry,trailGeometry,lakeGeometry,decodeTerrainVisual} from './free_terrain.js';
 
 function random(seed){let n=seed>>>0;return ()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296;};}
 function materialTexture(seed,base){
@@ -265,12 +265,12 @@ export class NatureSurface{
   if(path){this.pathMaterial.map.dispose();this.pathMaterial.map=path;this.pathMaterial.needsUpdate=true;}
   this.forest.setNatureTextures?.({bark,barkNormal,leaf,pine});
  }
- set(doc){
+ set(doc,packet=null){
   // Preserve the current obstruction set when a full snapshot refreshes terrain.
   const boxes=this.vegetation.boxes,roads=this.vegetation.roads;this.clear();this.doc=doc;
   this.vegetation.setObstacles(boxes,roads);this.vegetation.set(doc);
-  const g=terrainGeometry(doc),p=g.attributes.position,blend=[];
-  for(let i=0;i<p.count;i++){
+  const visual=decodeTerrainVisual(doc,packet),g=terrainGeometry(doc,visual),p=g.attributes.position,blend=[];
+  if(!visual)for(let i=0;i<p.count;i++){
    const x=p.getX(i),y=p.getY(i),z=p.getZ(i);
    const slope=Math.hypot(terrainHeight(doc,x+1,z)-terrainHeight(doc,x-1,z),terrainHeight(doc,x,z+1)-terrainHeight(doc,x,z-1))/2;
    const patch=.5+.28*Math.sin(x*.039+Math.cos(z*.051))+.17*Math.cos(z*.083-x*.022);
@@ -279,7 +279,7 @@ export class NatureSurface{
    const rock=Math.max(bank?.16:0,Math.min(.96,(slope-.32)*1.6+Math.max(0,y-12)*.065));
    blend.push(forest,rock);
   }
-  g.setAttribute('natureBlend',new THREE.Float32BufferAttribute(blend,2));
+  g.setAttribute('natureBlend',new THREE.Float32BufferAttribute(visual?visual.blend:blend,2));
   this.ground.geometry=g;this.ground.material=this.groundMaterial;this.ground.receiveShadow=true;
   for(const path of doc.paths||[]){const mesh=new THREE.Mesh(trailGeometry(doc,path),this.pathMaterial);mesh.name='Hiking trail';mesh.receiveShadow=true;mesh.renderOrder=1;this.details.add(mesh);}
   if(doc.roads?.length){

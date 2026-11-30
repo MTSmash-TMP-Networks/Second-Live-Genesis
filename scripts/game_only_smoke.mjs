@@ -432,8 +432,25 @@ const villageRepairRouting=new Function('assert',`
  assert.equal(freeState.editing,false);
  })();
  `);await villageRepairRouting(assert);
-assert.ok(game.includes('s.structureParts=buildings.flatMap(villageParts)'));
+assert.ok(game.includes('s.structureParts=s.structureGroups.flatMap(group=>group.parts)'));
 assert.ok(game.includes('buildings.flatMap(villageColliders)'));
+{
+ let parts=0,colliders=0;
+ const rebuild=new Function('villageParts','villageColliders','validSceneIndex',
+  getPart('function rebuildFreeObstacles(','function freeHeldExtent(')+'return rebuildFreeObstacles;')(
+  row=>{parts++;return [{id:row.id+':1',stage:0}];},row=>{colliders++;return [{id:row.id+':solid'}];},()=>true);
+ const house={id:'house',kind:'house',bounds:[[0,0,0],[4,4,4]],damage:{},door:{open:false}};
+ const s={blocks:[{id:1}],scenery:[house],terrain:{}};
+ const packet={version:1,cellSize:8,epoch:1,count:2,buildings:[{id:'house:solid'}],cells:{'0:0':[0,1]}};
+ s.collisionPacket=packet;rebuild(s);assert.equal(parts,1);assert.equal(colliders,0);
+ assert.equal(s.obstacles.spatial,packet);assert.deepEqual(s.obstacles.map(b=>b.id),[1,'house:solid']);
+ rebuild(s);assert.equal(parts,1);assert.equal(colliders,0);
+ s.scenery=[{...house,door:{open:true}}];s.collisionPacket=null;rebuild(s);
+ assert.equal(parts,2);assert.equal(colliders,1);
+}
+assert.ok(game.includes('sceneEpoch:freeState.collisionPacket.epoch'));
+assert.ok(game.includes('freeView.setTerrain(s.terrain,result.terrainVisual)'));
+console.log('Server collision cache, per-building repair cache and old-server fallback verified');
 console.log('Village repair targeting, full rebuild and own block repair routing passed');
 
 assert.ok(game.includes('freeView.syncImpactMarks(s.impacts||[],s.blocks,s.scenery||[])'));

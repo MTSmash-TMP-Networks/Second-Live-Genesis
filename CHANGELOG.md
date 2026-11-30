@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.29 – Server-prepared Free World
+- Serverseitig vorbereitete, geteilte Gebäude-Kollisionsgeometrie und räumlicher 8-m-Index für lokale Bewegung, Boden, Strahlen und Bauvorschau. Cache-Epoch vermeidet erneute Übertragung unveränderter Kollisionsdaten. Exakte Tests und lokale Eingabereaktion unverändert; kompatibler Fallback.
+- Einmalig vorberechnete Geländefarbe und Materialmischung als kompakte fünf 8-Bit-Kanäle pro Gitterpunkt; keine Änderung an Höhe, Geländephysik oder Spielstand.
+- Block-Meshes bleiben bei fremden Weltrevisionen erhalten; Reparaturgeometrie pro Gebäude wiederverwendet; Regendach-Cache bei kosmetischen Treffern erhalten; Vegetation beim Eintritt nur einmal mit Hindernissen erzeugt.
+- Regressionstests für räumliche Indexabfragen, Cache-Aktualisierung, Geländedaten und Fallback. 3D-Rendering bleibt im Browser.
+
 ## 0.15.28 – Vehicle Damage & Smooth Traffic
 - Serverseitiger Fahrzeugzustand mit vier Schadenszonen, Kollisions- und Spieltrefferschäden, eingeschränkter Motorleistung und fahruntüchtigen Wracks. R repariert ein unbesetztes, angehaltenes Fahrzeug in Reichweite. Wiederaufbereitung entfernter Wracks und Schaden innerhalb der laufenden Welt, keine SQLite-Migration.
 - Lokale, ereignisgesteuerte Karosserieverformung, mattere Lackierung, ausgeschaltete Lichter bei Totalschaden. Gemeinsame GLB-Vorlagen bleiben unverändert; keine Verformung pro Frame.

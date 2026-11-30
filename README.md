@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.28 · Vehicle Damage & Smooth Traffic**
+**v0.15.29 · Server-prepared Free World**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.29 – Serverseitig vorbereitete Free World
+
+Der Server liefert die bereits vorhandenen Gebäude-Kollisionsprismen und einen konservativen räumlichen 8-m-Index für Blöcke, Bäume und Gebäude. Der Index wird revisionsabhängig zwischengespeichert und bei unveränderter Kollisionsgeometrie nicht erneut übertragen, wenn der Client den Cache bestätigt. Lokale Kollisionen, Bodenabfragen und Strahlen berücksichtigen nur relevante Zellen; die exakte Geometrie, serverseitige Prüfung und direkte Spielersteuerung bleiben unverändert. Ohne gültigen Index wird die bisherige lokale Berechnung verwendet.
+
+Geländefarben und Materialmischung (fünf Kanäle pro Gitterpunkt) werden einmalig serverseitig vorbereitet und kompakt als Base64-kodierte 8-Bit-Werte übertragen. Die gespeicherte Höhenkarte bleibt unverändert. Spielerblöcke werden grafisch nur bei tatsächlichen Blockänderungen neu aufgebaut, Reparaturgeometrie pro Gebäude nur bei Änderungen des betreffenden Gebäudes. Die Vegetation wird beim Betreten mit den Hindernissen in einem Durchgang aufgebaut. Rendering, Texturen, Schatten, Animationen und unmittelbare Steuerung bleiben lokal; keine zusätzliche Netzwerkanfrage pro Frame. Eine einmalig größere Einstiegsantwort und gelegentliche Kollisionsdaten-Updates sind der Preis für die reduzierte Client-CPU-Arbeit.
 
 ## Neu in 0.15.28 – Fahrzeugschäden und flüssiger Verkehr
 

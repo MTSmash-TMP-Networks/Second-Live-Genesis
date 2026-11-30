@@ -1,4 +1,5 @@
 """Persistent metric heightfield shared verbatim with the browser."""
+import base64
 import json
 import math
 from pathlib import Path
@@ -97,7 +98,7 @@ def build_terrain(blocks=()):
 
 class Terrain:
     def __init__(self,doc):
-        self.doc=doc;self.heights=doc['heights']
+        self.doc=doc;self.heights=doc['heights'];self._visual_packet=None
         if doc.get('version')!=CONFIG['version'] or len(self.heights)!=N*N:
             raise ValueError('Invalid persisted terrain')
     def height(self,x,z):
@@ -105,6 +106,26 @@ class Terrain:
         i=min(N-2,int(u));j=min(N-2,int(v));a=u-i;b=v-j;k=j*N+i
         h00,h10,h01,h11=(self.heights[k],self.heights[k+1],self.heights[k+N],self.heights[k+N+1])
         return ((h00+(h10-h00)*a+(h01-h00)*b) if a+b<=1 else (h11+(h01-h11)*(1-a)+(h10-h11)*(1-b)))/100
+    def visual_packet(self):
+        """Bake the five terrain material channels once, without changing geometry."""
+        if self._visual_packet is not None:return self._visual_packet
+        values=bytearray()
+        def byte(v):return max(0,min(255,round(v*255)))
+        for j in range(N):
+            for i in range(N):
+                x,z=-H+i*STEP,-H+j*STEP;y=self.heights[j*N+i]/100
+                slope=math.hypot(self.height(x+1,z)-self.height(x-1,z),self.height(x,z+1)-self.height(x,z-1))/2
+                stone=max(0.,min(1.,(slope-.27)*2.2+(y-11)*.045))
+                shade=.87+.075*math.sin(x*.13+z*.08)+.035*math.cos(z*.43-x*.27)
+                patch=.5+.28*math.sin(x*.039+math.cos(z*.051))+.17*math.cos(z*.083-x*.022)
+                bank=any(math.hypot((x-l['x'])/l['rx'],(z-l['z'])/l['rz'])<1.05 and y<l['level']+.20 for l in self.doc.get('lakes',[]))
+                forest=.95 if bank else max(0.,min(.84,patch*.9+(.17 if x<-25 and -105<z<12 else 0.)))
+                rock=max(.16 if bank else 0.,min(.96,(slope-.32)*1.6+max(0.,y-12)*.065))
+                values.extend(map(byte,(shade*(1-.09*stone),shade*(1-.25*stone),shade*(1-.12*stone),forest,rock)))
+        self._visual_packet={'version':1,'count':N*N,'channels':5,'encoding':'u8-base64',
+                             'data':base64.b64encode(values).decode('ascii')}
+        return self._visual_packet
+
     def water(self,x,z):
         for lake in self.doc['lakes']:
             if lake_radius(x,z,lake)<1 and self.height(x,z)<lake['level']-.025:return lake['level']

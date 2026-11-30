@@ -1,4 +1,4 @@
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle } from './engine/renderer.bundle.js';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, freeNearbyObstacles, validSceneIndex } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -736,10 +736,11 @@ function freeRepairTarget(s,whole=false){
  if(!s)return null;
  const parts=s.structureParts||[],trees=(s.scenery||[]).filter(b=>b.kind==='tree'&&b.hp>0);
  const origin=playerEye(),reach=FREE_LAYOUT.reach;
- const nearby=parts.filter(b=>b.bounds[0].every((v,i)=>origin[i]>=v-reach&&origin[i]<=v+b.bounds[1][i]+reach));
+ const inReach=b=>b.bounds[0].every((v,i)=>origin[i]>=v-reach&&origin[i]<=v+b.bounds[1][i]+reach);
+ const nearby=(s.structureGroups?s.structureGroups.filter(inReach).flatMap(group=>group.parts):parts).filter(inReach);
  const hit=freeRay(origin,dir(),s.blocks.concat(trees,nearby),reach,true,s.terrain);
  if(!hit)return null;
- const part=parts.find(b=>b.id===hit.id);
+ const part=nearby.find(b=>b.id===hit.id);
  if(part){
   if(part.stage>0||whole&&(s.scenery||[]).some(b=>b.id===part.building&&Object.keys(b.damage||{}).length))return part;
   return null;
@@ -749,8 +750,23 @@ function freeRepairTarget(s,whole=false){
 }
 function rebuildFreeObstacles(s){
  const scenery=s.scenery||[],buildings=scenery.filter(b=>b.kind==='house'||b.kind==='shop');
- s.structureParts=buildings.flatMap(villageParts).filter(p=>!p.doorLeaf||p.stage>0||!buildings.find(b=>b.id===p.building)?.door?.open);
- s.obstacles=s.blocks.concat(scenery.filter(b=>b.kind==='tree'&&b.hp>0),buildings.flatMap(villageColliders));s.obstacles.terrain=s.terrain;
+ // Keep per-building repair geometry until that particular building changes.
+ const previous=s.structureCache||new Map(),cache=new Map();
+ s.structureGroups=buildings.map(row=>{
+  const key=JSON.stringify([row.bounds,row.damage||{},row.door,row.interior]);
+  let group=previous.get(row.id);
+  if(!group||group.key!==key)group={key,bounds:row.bounds,parts:villageParts(row).filter(p=>!p.doorLeaf||p.stage>0||!row.door?.open)};
+  cache.set(row.id,group);return group;
+ });
+ s.structureCache=cache;s.structureParts=s.structureGroups.flatMap(group=>group.parts);
+ const base=s.blocks.concat(scenery.filter(b=>b.kind==='tree'&&b.hp>0)),packet=s.collisionPacket;
+ const count=base.length+(Array.isArray(packet?.buildings)?packet.buildings.length:0);
+ if(packet&&packet.count===count&&(s.validCollisionPacket===packet||validSceneIndex(packet,count))){
+  s.validCollisionPacket=packet;s.obstacles=base.concat(packet.buildings);s.obstacles.spatial=packet;
+ }else{
+  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders));
+ }
+ s.obstacles.terrain=s.terrain;
 }
 function freeHeldExtent(h=freeHeld){return h?.kind==='model'?h.extent:Math.max(...(h?.dims||[1]))*FREE_LAYOUT.grid;}
 function resizeFreeObject(h,delta){
@@ -759,7 +775,7 @@ function resizeFreeObject(h,delta){
 }
 function freeCandidate(h=freeHeld,mode='place'){
  const s=freeState;if(!s||!h)return null;
- const blocks=freeObstacles(s).filter(b=>b.id!==h.id);blocks.terrain=s.terrain;const players=[[player.x,player.y,player.z],...s.peers.map(p=>p.position),...(s.npcs||[]).map(p=>p.position)],d=dir(),eye=playerEye();
+ const blocks=freeNearbyObstacles(freeObstacles(s),player.x,player.z,14).filter(b=>b.id!==h.id);blocks.terrain=s.terrain;const players=[[player.x,player.y,player.z],...s.peers.map(p=>p.position),...(s.npcs||[]).map(p=>p.position)],d=dir(),eye=playerEye();
  if(h.kind==='block')return freePlacement(freeRay(eye,d,blocks),h.dims,blocks,players);
  const e=h.extent,half=e/2,flat=Math.hypot(d[0],d[2]),fx=flat>.0001?d[0]/flat:Math.sin(player.yaw),fz=flat>.0001?d[2]/flat:Math.cos(player.yaw);
  let x=player.x+fx*(1+e*.74),z=player.z+fz*(1+e*.74),y=0,rotation=h.rotation;
@@ -802,6 +818,8 @@ async function loadFreeHeldModel(h,signal){
 }
 function freeTextureHeaders(){return protectedGame?{'X-SecondLive-Token':token}:{};}
 async function freeRequest(data,keepalive=false){
+ // Acknowledge cached collision geometry. Normal polls carry only an integer.
+ if(data.action!=='enter'&&freeState?.collisionPacket)data={...data,sceneEpoch:freeState.collisionPacket.epoch};
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
  try{
   const r=await fetch('/api/free-world',{method:'POST',cache:'no-store',credentials:'same-origin',keepalive,signal:controller.signal,headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify(data)});
@@ -842,11 +860,20 @@ function applyFreeSnapshot(s,result,initial=false){
   else{s.vehicleHintUntil=0;first=s.returnFirst??true;audio.stopEngine();$('weaponstatus').textContent='Unbewaffnet';}
   document.body.classList.toggle('free-driving',!!s.vehicle);
  }
- if(result.terrain){s.terrain=result.terrain;freeView.setTerrain(s.terrain);}
+ if(result.terrain)s.terrain=result.terrain;
  s.hp=result.hp;s.life=result.life;s.score=result.score;s.online=result.online;s.peers=result.peers||[];s.textures=result.textures||[];
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;s.revision=result.revision;freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);if(freeHeld?.id){const b=s.blocks.find(b=>b.id===freeHeld.id);if(!b||!b.hp||b.version!==freeHeld.version){freeHeld=null;$('notice').textContent='Objekt wurde verändert. Bitte erneut aufnehmen.';}}}
  if(Array.isArray(result.scenery)){s.scenery=result.scenery;s.villageRoads=result.villageRoads||[];freeView.village.set(s.scenery,s.villageRoads);}
- if(Array.isArray(result.scenery)||Array.isArray(result.blocks)||!s.obstacles){rebuildFreeObstacles(s);freeView.setWeatherObstacles(s.obstacles);freeView.setVegetationObstacles(s.blocks.concat(s.scenery||[]),s.villageRoads||[]);}
+ if(result.sceneCollision)s.collisionPacket=result.sceneCollision;
+ else if(Number.isSafeInteger(result.sceneEpoch)&&s.collisionPacket?.epoch!==result.sceneEpoch)s.collisionPacket=null;
+ if(Array.isArray(result.scenery)||Array.isArray(result.blocks)||result.sceneCollision||!s.obstacles){
+  rebuildFreeObstacles(s);
+  // A cosmetic impact does not invalidate the rain/roof spatial cache.
+  if(!s.collisionPacket||s.weatherCollisionPacket!==s.collisionPacket){freeView.setWeatherObstacles(s.obstacles);s.weatherCollisionPacket=s.collisionPacket;}
+  freeView.setVegetationObstacles(s.blocks.concat(s.scenery||[]),s.villageRoads||[]);
+ }
+ // Set obstacles before terrain: vegetation is generated once on entry.
+ if(result.terrain)freeView.setTerrain(s.terrain,result.terrainVisual);
  if(Array.isArray(result.impacts))s.impacts=result.impacts;
  freeView.syncImpactMarks(s.impacts||[],s.blocks,s.scenery||[]);
  s.npcs=result.npcs||[];

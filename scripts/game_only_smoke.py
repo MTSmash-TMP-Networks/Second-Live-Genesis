@@ -1034,6 +1034,38 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(migrated.structure.parts[key]['stage'],4)
             self.assertFalse(any(p['id']==key for p in migrated.solids()))
 
+    def test_free_world_server_scene_preparation(self):
+        import base64
+        from free_world import FreeWorld, scene_bins
+        from free_terrain import N
+        self.assertEqual(scene_bins([([-1,0,-1],[2,1,2]),([16,0,0],[1,1,1])]),
+                         {'-1:-1':[0],'-1:0':[0],'0:-1':[0],'0:0':[0],'2:0':[1]})
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.)
+            session=world.enter('a',{'slot':0,'nickname':'Guest','avatar':DEFAULT_AVATAR})
+            scene=session['sceneCollision']
+            self.assertEqual(scene['epoch'],session['sceneEpoch'])
+            self.assertEqual(scene['count'],len(session['blocks'])+sum(r['kind']=='tree' and r['hp']>0 for r in session['scenery'])+len(scene['buildings']))
+            self.assertEqual(set(i for cell in scene['cells'].values() for i in cell),set(range(scene['count'])))
+            self.assertTrue(all('bounds' in p for p in scene['buildings']))
+            self.assertEqual(len(base64.b64decode(session['terrainVisual']['data'],validate=True)),N*N*5)
+            self.assertIs(world.terrain.visual_packet(),world.terrain.visual_packet())
+            self.assertIs(scene,world.scene_packet())
+            # An impact-only revision keeps the existing collision packet.
+            world.revision+=1
+            row=world.players['a']
+            update=world.snapshot('a',row,session['revision'],scene_epoch=scene['epoch'])
+            self.assertNotIn('sceneCollision',update)
+            self.assertEqual(update['sceneEpoch'],scene['epoch'])
+            self.assertIs(scene,world.scene_packet())
+            # A door state change invalidates the shared index.
+            building=next(iter(world.village.structure.rows.values()))
+            building['door']['open']=not building['door']['open']
+            world.revision+=1
+            update=world.snapshot('a',row,world.revision-1,scene_epoch=scene['epoch'])
+            self.assertGreater(update['sceneEpoch'],scene['epoch'])
+            self.assertIn('sceneCollision',update)
+
     def test_free_world_optional_snapshot_revision(self):
         from free_world import FreeWorld
         profile={'slot':0,'nickname':'Guest','avatar':DEFAULT_AVATAR}

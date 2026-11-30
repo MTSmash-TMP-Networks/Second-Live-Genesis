@@ -32,10 +32,38 @@ export function freeRayBox(origin,direction,min,size,limit=layout.reach){
  }
  return normal&&lo<=limit?{dist:lo,normal,point:origin.map((o,i)=>o+direction[i]*lo)}:null;
 }
+// The server supplies the conservative broad phase. Exact overlaps, rays,
+// heights and immediate input response still run locally against the same rows.
+export function validSceneIndex(packet,count){
+ if(!packet||packet.version!==1||packet.cellSize!==8||packet.count!==count||
+    !Number.isSafeInteger(packet.epoch)||!Array.isArray(packet.buildings)||
+    !packet.cells||typeof packet.cells!=='object'||Array.isArray(packet.cells))return false;
+ const seen=new Set();
+ for(const [key,indices] of Object.entries(packet.cells)){
+  if(!/^-?\d+:-?\d+$/.test(key)||!Array.isArray(indices))return false;
+  for(const i of indices){if(!Number.isInteger(i)||i<0||i>=count)return false;seen.add(i);}
+ }
+ return seen.size===count;
+}
+export function sceneCandidates(rows,minX,minZ,maxX,maxZ){
+ const p=rows.spatial;if(!p||![minX,minZ,maxX,maxZ].every(Number.isFinite))return rows;
+ const x0=Math.floor(minX/p.cellSize),x1=Math.floor(maxX/p.cellSize),z0=Math.floor(minZ/p.cellSize),z1=Math.floor(maxZ/p.cellSize);
+ // Large queries are rare and a full scan is cheaper than traversing all cells.
+ if(x1<x0||z1<z0||(x1-x0+1)*(z1-z0+1)>64)return rows;
+ const indices=new Set();
+ for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
+  const key=x+':'+z;
+  if(Object.hasOwn(p.cells,key))for(const i of p.cells[key])indices.add(i);
+ }
+ const result=[...indices].sort((a,b)=>a-b).map(i=>rows[i]);result.terrain=rows.terrain;return result;
+}
+export function freeNearbyObstacles(rows,x,z,radius){return sceneCandidates(rows,x-radius,z-radius,x+radius,z+radius);}
 export function freeRay(origin,direction,blocks,limit=layout.reach,includeDestroyed=false,terrain=blocks.terrain){
  let best=null;
  const consider=(hit,id=null)=>{if(hit&&hit.dist>=0&&(!best||hit.dist<best.dist))best={...hit,id};};
- for(const block of blocks){if(!includeDestroyed&&(block.hp??100)<=0)continue;consider((block.poly||block.pieces)?villagePrismRay(origin,direction,block,limit):freeRayBox(origin,direction,...freeBox(block),limit),block.id);}
+ const end=origin.map((v,i)=>v+direction[i]*limit);
+ const candidates=sceneCandidates(blocks,Math.min(origin[0],end[0])-.001,Math.min(origin[2],end[2])-.001,Math.max(origin[0],end[0])+.001,Math.max(origin[2],end[2])+.001);
+ for(const block of candidates){if(!includeDestroyed&&(block.hp??100)<=0)continue;consider((block.poly||block.pieces)?villagePrismRay(origin,direction,block,limit):freeRayBox(origin,direction,...freeBox(block),limit),block.id);}
  const groundHit=terrainRay(terrain,origin,direction,Math.min(limit,best?.dist??limit));
  consider(groundHit);
  // The six interior faces accept blocks (not an invisible room shell).
@@ -88,11 +116,11 @@ export function freeSecretDoorAt(origin,direction,blocks=[]){
 }
 export function freeBlocked(blocks,x,y,z,height=1.6){
  if(Math.abs(x)>H-.28||Math.abs(z)>H-.28||y+height>Y+.001||y<terrainHeight(blocks.terrain,x,z)-.025)return true;
- const min=[x-.25,y+.015,z-.25],size=[.5,height-.015,.5];return blocks.some(b=>(b.hp??100)>0&&((b.poly||b.pieces)?villagePrismOverlap(min,size,b):freeOverlap(min,size,...freeBox(b))));
+ const min=[x-.25,y+.015,z-.25],size=[.5,height-.015,.5];return freeNearbyObstacles(blocks,x,z,.30).some(b=>(b.hp??100)>0&&((b.poly||b.pieces)?villagePrismOverlap(min,size,b):freeOverlap(min,size,...freeBox(b))));
 }
 export function freeGround(blocks,x,y,z){
  let ground=terrainHeight(blocks.terrain,x,z);
- for(const b of blocks){if((b.hp??100)<=0)continue;if(b.poly||b.pieces){ground=Math.max(ground,villagePrismTop(b,x,y,z));continue;}const [min,s]=freeBox(b),top=min[1]+s[1];
+ for(const b of freeNearbyObstacles(blocks,x,z,.30)){if((b.hp??100)<=0)continue;if(b.poly||b.pieces){ground=Math.max(ground,villagePrismTop(b,x,y,z));continue;}const [min,s]=freeBox(b),top=min[1]+s[1];
   if(top<=y+.025&&x>min[0]-.25&&x<min[0]+s[0]+.25&&z>min[2]-.25&&z<min[2]+s[2]+.25)ground=Math.max(ground,top);
  }
  return ground;
@@ -197,7 +225,7 @@ export class FreeWorldView{
   this.hitFlash=0;
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
- setTerrain(doc){if(!validTerrain(doc))return;this.terrain=doc;this.nature.set(doc);this.weather.terrain=doc;}
+ setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.nature.set(doc,visual);this.weather.terrain=doc;}
  setWeatherObstacles(rows){this.weather.setObstacles(rows);}
  setVegetationObstacles(rows,roads){this.nature.setObstacles(rows.filter(r=>(r.hp??100)>0).map(freeBox),roads||[]);}
  updateSky(now,player){
@@ -237,7 +265,10 @@ export class FreeWorldView{
   return m;
  }
  setBlocks(blocks,revision,load,loadModel){
-  if(this.revision===revision)return;this.revision=revision;
+  this.revision=revision;
+  // A village door opening or a terrain impact is not a player-block change.
+  const key=JSON.stringify(blocks.map(b=>[b.id,b.version,b.hp,b.texture,b.model,b.pose,b.cell,b.dims,b.bounds,b.modelName,b.modelBytes]));
+  if(key===this.blockKey)return;this.blockKey=key;
   for(const mesh of this.meshes){this.scene.remove(mesh);mesh.dispose?.();}this.meshes=[];
   const groups=new Map(),rows=[];this.modelRefs.clear();
   for(const b of blocks){
@@ -395,7 +426,7 @@ export class FreeWorldView{
  clear(){
   this.weather.clear();this.weather.terrain=null;this.terrain=null;this.nature.clear();this.traffic.clear();
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
-  this.generation++;this.revision=-1;this.village.rubble.clear();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
+  this.generation++;this.revision=-1;this.blockKey=null;this.village.rubble.clear();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
   while(this.effects.items.length)this.effects.remove(0);this.effects.light.intensity=0;
   if(this.local){clearRoomAvatarProps(this.local);disposeCharacter(this.local);this.local=null;}
   for(const mesh of this.meshes){this.scene.remove(mesh);mesh.dispose?.();}this.meshes=[];
