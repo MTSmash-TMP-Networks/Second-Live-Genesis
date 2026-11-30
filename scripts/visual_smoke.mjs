@@ -382,7 +382,7 @@ import {advanceVillageGait,stabilizePatrolClip} from './realistic_character.js';
 }
 console.log('Hotel patrol: steady route clock, stationary turns and horizontal root-motion removal verified');
 
-import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,WorldPerformance,WORLD_PERFORMANCE_PROFILES,selectDetailedActors,worldPixelRatio} from './free_world.js';
+import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,WorldPerformance,WORLD_PERFORMANCE_PROFILES,selectDetailedActors,worldPixelRatio,worldViewRange} from './free_world.js';
 import {freeWorldDoorAt} from './lobby_layout.js';
 {
  const perf=new WorldPerformance(2);
@@ -414,13 +414,28 @@ import {freeWorldDoorAt} from './lobby_layout.js';
  assert.equal(spike.tier,1,'detail recovery after stable cooldown');
  spike.sample(120);assert.equal(spike.tier,0);assert.equal(spike.stalls,2);assert.equal(spike.lastStallMs,120);
  assert.ok(worldPixelRatio(2500,1600,1.25,profile)<.55);
+ for(const tier of WORLD_PERFORMANCE_PROFILES){
+  const dry=worldViewRange(tier,0),wet=worldViewRange(tier,1),zoom=worldViewRange(tier,0,true);
+  assert.equal(dry.far,130);assert.ok(dry.fogNear<dry.fogFar&&dry.fogFar<=95);
+  assert.ok(wet.fogNear<wet.fogFar&&wet.fogFar<dry.fogFar);
+  assert.ok(dry.skyScale*420+8<dry.far,'sky remains in camera range');
+  assert.equal(zoom.far,330);assert.ok(zoom.fogFar>=300);
+  assert.ok(zoom.skyScale*420+8<zoom.far);
+ }
  const low=createCharacter(DEFAULT_CHARACTER,{lowDetail:true,legacyOnly:true,villageNpc:true});
  let meshes=0;low.traverse(o=>{if(o.isMesh)meshes++;});
  assert.ok(meshes>=12&&meshes<=20);
  animateCharacter(low,.1,true,'walk');assert.notEqual(low.userData.legs[0].rotation.x,0);
  disposeCharacter(low);
 }
-console.log('Adaptive frame budgets, actor LOD and lightweight avatar animation verified');
+console.log('Adaptive frame budgets, actor LOD, view range and lightweight avatar animation verified');
+import {villageBoundsDistance} from './village.js';
+{
+ const bounds=[[10,0,20],[8,6,12]];
+ assert.equal(villageBoundsDistance(bounds,{x:14,z:24}),0);
+ assert.equal(villageBoundsDistance(bounds,{x:5,z:24}),5);
+ assert.equal(villageBoundsDistance(bounds,{x:21,z:36}),5);
+}
 
 import {cloneVillageTemplate,releaseAvatarScene} from './realistic_character.js';
 {
@@ -1081,7 +1096,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1111,11 +1126,21 @@ console.log('Traffic fallback models, rotating wheels, vehicle targeting and cle
  traffic.sync(rows);
  traffic.step(.016,{x:0,y:0,z:0},null,false,1,1000);
  assert.equal([...traffic.cars.values()].filter(a=>a.requestedLod===0).length,0);
- assert.equal([...traffic.cars.values()].filter(a=>a.requestedLod===1).length,1);
+ assert.equal([...traffic.cars.values()].filter(a=>a.requestedLod===1).length,5);
  assert.ok([...traffic.cars.values()].every(a=>a.model.coarse&&!a.driver));
  assert.ok(traffic.headlights.lights.every(l=>l.visible));
  traffic.step(.016,{x:1000,y:0,z:1000},null,false,0,2000);
  assert.ok(traffic.headlights.lights.every(l=>l.visible&&l.intensity===0));
+ const retained=traffic.cars.get(rows[0].id),originalModel=retained.model;
+ // Simulate an already loaded imported original with its resident geometry.
+ retained.row.assetModel='grand-tourer';retained.model.premium=true;retained.model.nativeLights={head:new Set(),rear:new Set(),blink:new Set()};retained.model.coarse=false;retained.lod=1;
+ assert.ok(importedVehicleSatisfied(retained,1));assert.ok(!importedVehicleSatisfied(retained,0));
+ traffic.load(retained,2);assert.equal(retained.model,originalModel,'distant loaded cars are not discarded');
+ traffic.step(.016,{x:0,y:0,z:0},null,false,0,2400);assert.equal(retained.model,originalModel);
+ traffic.step(.016,{x:1000,y:0,z:1000},null,false,0,2800);assert.equal(retained.model,originalModel);assert.ok(!retained.root.visible);
+ assert.equal(residentVehicleLod(retained,20,false),1);assert.equal(residentVehicleLod(retained,20,true),0);
+ retained.lod=0;assert.equal(residentVehicleLod(retained,200,false),0);
+ assert.equal(residentVehicleLod({model:{coarse:true}},150,false),2);
  const sample=traffic.cars.get(rows[0].id);let tris=0;sample.model.root.traverse(o=>{if(o.isMesh)tris+=(o.geometry.index?.count||o.geometry.attributes.position.count)/3;});
  assert.ok(tris<20000,'bounded distance model triangles');
  assert.equal(vehiclePresentationLod(13,false,profile,0),0);
@@ -1123,7 +1148,7 @@ console.log('Traffic fallback models, rotating wheels, vehicle targeting and cle
  assert.equal(vehiclePresentationLod(200,true,profile),0);
  traffic.clear();assert.equal(scene.children.length,0);
 }
-console.log('Vehicle distance geometry, detail caps and hysteresis verified');
+console.log('Vehicle resident original models, distance visibility and own-car priority verified');
 {
  const motion=new VehicleMotion(),row={position:[0,0,0],yaw:Math.PI-.1,speed:4,steer:0,npc:true,spawnSeq:0};
  for(let i=0;i<4;i++)motion.push({...row,position:[0,0,-i],yaw:i?-Math.PI+.1:row.yaw},100+i*.25,1000+i*250);

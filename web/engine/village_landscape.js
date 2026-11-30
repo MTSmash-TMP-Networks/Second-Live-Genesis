@@ -229,10 +229,10 @@ export class VillageForest{
   }
   this.rangeAt=-Infinity;
  }
- update(player,profile,now){
-  if(!profile||!player||this.rangeProfile===profile&&now-this.rangeAt<250)return;
-  this.rangeAt=now;this.rangeProfile=profile;
-  const radius=profile.carRadius+25;
+ update(player,profile,now,viewRadius=null){
+  const radius=viewRadius??((profile?.carRadius||120)+25);
+  if(!profile||!player||this.rangeProfile===profile&&this.rangeRadius===radius&&now-this.rangeAt<250)return;
+  this.rangeAt=now;this.rangeProfile=profile;this.rangeRadius=radius;
   for(const m of this.root.children){
    const b=m.boundingSphere;if(!b)continue;
    const distance=Math.max(0,Math.hypot(b.center.x-player.x,b.center.z-player.z)-b.radius);

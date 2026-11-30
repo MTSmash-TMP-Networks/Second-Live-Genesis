@@ -196,10 +196,16 @@ function iceGate(scene,box,map){
 }
 // Presentation budgets only; no effect on authoritative simulation.
 export const WORLD_PERFORMANCE_PROFILES=Object.freeze([
- Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,npcRadius:80,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:105,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
- Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:145,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
- Object.freeze({name:'Details',resolution:1,maxPixels:2500000,npcRadius:135,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:190,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
+ Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,fogNear:40,fogFar:75,npcRadius:90,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:120,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
+ Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,fogNear:45,fogFar:85,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:120,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
+ Object.freeze({name:'Details',resolution:1,maxPixels:2500000,fogNear:50,fogFar:95,npcRadius:120,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:120,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
 ]);
+// The camera clips distant geometry; fog alone doesn't save draw work.
+export function worldViewRange(profile,rain=0,scoped=false){
+ const wet=Math.max(0,Math.min(1,Number.isFinite(rain)?rain:0));
+ if(scoped)return {far:330,fogNear:150-100*wet,fogFar:310-195*wet,radius:345,skyScale:.75,scoped:true};
+ return {far:130,fogNear:(profile.fogNear??45)*(1-.42*wet),fogFar:(profile.fogFar??85)*(1-.32*wet),radius:125,skyScale:.27,scoped:false};
+}
 export class WorldPerformance{
  constructor(maxTier=2){this.maxTier=Math.max(0,Math.min(2,maxTier|0));this.tier=Math.min(1,this.maxTier);this.fps=0;this.ms=0;this.peakMs=0;this.lastStallMs=0;this.stalls=0;this.holdMs=0;this.resetWindow();}
  get profile(){return WORLD_PERFORMANCE_PROFILES[this.tier];}
@@ -244,7 +250,7 @@ export function worldPixelRatio(width,height,base,profile){
 }
 export class FreeWorldView{
  constructor(){
-  this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,145,330);
+  this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,45,85);
   this.hemi=new THREE.HemisphereLight(0xffffff,0x77876a,1.0);this.sunlight=new THREE.DirectionalLight(0xffffff,2.1);this.moonlight=new THREE.DirectionalLight(0x9bb9ec,.18);
   this.scene.add(this.hemi,this.sunlight,this.moonlight,this.sunlight.target);
   // A bounded, local sun shadow map instead of shadowing all 300 x 300 m.
@@ -253,9 +259,9 @@ export class FreeWorldView{
   this.sunlight.shadow.camera.updateProjectionMatrix();this.sunlight.shadow.normalBias=.06;this.sunlight.shadow.bias=-.0002;
   this.sky=new THREE.Group();this.scene.add(this.sky);
   const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,toneMapped:false,uniforms:{top:{value:new THREE.Color(0x448cca)},horizon:{value:new THREE.Color(0xd8e9f5)}},vertexShader:'varying vec3 vDir; void main(){vDir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',fragmentShader:'varying vec3 vDir;uniform vec3 top;uniform vec3 horizon;void main(){float t=pow(clamp(normalize(vDir).y,0.,1.),0.45);gl_FragColor=vec4(mix(horizon,top,t),1.);}' });
-  this.sky.add(new THREE.Mesh(new THREE.SphereGeometry(420,32,20),skyMat));this.skyMat=skyMat;
-  this.sun=new THREE.Mesh(new THREE.SphereGeometry(7,24,16),new THREE.MeshBasicMaterial({color:0xffdf99,toneMapped:false}));
-  this.moon=new THREE.Mesh(new THREE.SphereGeometry(4.5,24,16),new THREE.MeshBasicMaterial({color:0xe3eaff,toneMapped:false}));this.sky.add(this.sun,this.moon);
+  const dome=new THREE.Mesh(new THREE.SphereGeometry(420,32,20),skyMat);dome.renderOrder=-10;this.sky.add(dome);this.skyMat=skyMat;
+  this.sun=new THREE.Mesh(new THREE.SphereGeometry(7,24,16),new THREE.MeshBasicMaterial({color:0xffdf99,toneMapped:false,fog:false,depthWrite:false}));
+  this.moon=new THREE.Mesh(new THREE.SphereGeometry(4.5,24,16),new THREE.MeshBasicMaterial({color:0xe3eaff,toneMapped:false,fog:false,depthWrite:false}));this.sun.renderOrder=this.moon.renderOrder=-9;this.sky.add(this.sun,this.moon);
   this.weather=new FreeWeather(this.scene,this.sky,freeBox,freeRay);
   this.phase=0.5;this.phaseTime=0;this.effects=new ShotEffects(this.scene,Math.max(...Object.values(layout.weaponReach)));this.models=new RoomModels(this.scene);this.models.root.name='Shared Free World models';this.modelRefs=new Map();
   this.heldModels=new RoomModels(this.scene);this.heldModels.root.name='Local object placement preview';this.heldModels.root.visible=false;this.heldAsset=null;
@@ -283,7 +289,7 @@ export class FreeWorldView{
  setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.nature.set(doc,visual);this.weather.terrain=doc;}
  setWeatherObstacles(rows){this.weather.setObstacles(rows);}
  setVegetationObstacles(rows,roads){this.nature.setObstacles(rows.filter(r=>(r.hp??100)>0).map(freeBox),roads||[]);}
- updateSky(now,player){
+ updateSky(now,player,scoped=false){
   const phase=(this.phase+Math.max(0,now-this.phaseTime)/1000/layout.daySeconds)%1,s=freeSkyState(phase),d=new THREE.Vector3(...s.direction).normalize();
   this.sky.position.set(player.x,player.y,player.z);this.sun.position.copy(d).multiplyScalar(395);this.moon.position.copy(d).multiplyScalar(-395);
   const weather=this.weather.update(now,player,s);
@@ -292,7 +298,12 @@ export class FreeWorldView{
   const overcast=weather.cloud*.42+weather.storm*.35;
   top.lerp(new THREE.Color(0x142338).lerp(new THREE.Color(0x7b8999),s.day),overcast).lerp(new THREE.Color(0xd5e7ff),weather.flash*.21);
   horizon.lerp(new THREE.Color(0x1c2636).lerp(new THREE.Color(0x9da9b3),s.day),overcast).lerp(new THREE.Color(0xe0ecff),weather.flash*.18);
-  this.scene.fog.near=145-105*weather.rain;this.scene.fog.far=330-205*weather.rain;
+  const view=worldViewRange(this.performance,weather.rain,scoped);
+  this.viewRange=view;this.scene.userData.worldViewFar=view.far;
+  this.scene.fog.near=view.fogNear;this.scene.fog.far=view.fogFar;
+  // Scale the sky as a unit so the sun, moon and cloud angular sizes stay
+  // unchanged and inside the shorter camera far plane.
+  this.sky.scale.setScalar(view.skyScale);
   this.skyMat.uniforms.top.value.copy(top);this.skyMat.uniforms.horizon.value.copy(horizon);this.scene.background.copy(horizon);this.scene.fog.color.copy(horizon);
   const hadShadow=this.sunlight.castShadow;this.sunlight.castShadow=d.y>.16&&weather.cloud<.86;
   if(this.sunlight.castShadow&&(!hadShadow||now-this.lastSunShadow>=1000/this.performance.shadowHz)){this.sunlight.shadow.needsUpdate=true;this.lastSunShadow=now;}
@@ -303,7 +314,8 @@ export class FreeWorldView{
   const darkness=Math.max(s.night,weather.storm*.72);
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;
-  this.village.forest.update(player,this.performance,now);
+  this.village.forest.update(player,this.performance,now,view.radius);
+  this.village.updateRange(player,view.radius);
   this.village.roads.setNight(darkness,player,this.performance.carHigh<=12?4:this.performance.carHigh<=19?6:8);
   this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),this.performance.carHigh<=12?2:4);
   return phase;
@@ -488,7 +500,7 @@ export class FreeWorldView{
     g.position.x+=(p.position[0]-g.position.x)*t;g.position.z+=(p.position[2]-g.position.z)*t;
     g.position.y=p.position[1]+pose.lift;
     const distance=Math.hypot(g.position.x-player.x,g.position.z-player.z);
-    this.peerVisible(a,age<10&&distance<this.performance.npcRadius);
+    this.peerVisible(a,age<10&&distance<(this.viewRange?.scoped?this.viewRange.radius:this.performance.npcRadius));
     g.rotation.set(pose.tilt,p.yaw,0,'YXZ');
     if(!g.visible)continue;
     if(g.userData.nameTag)g.userData.nameTag.visible=false;
@@ -512,7 +524,7 @@ export class FreeWorldView{
    }
    // World position remains continuous; only skeleton/pose work is throttled.
    const distance=Math.hypot(g.position.x-player.x,g.position.z-player.z);
-   this.peerVisible(a,distance<(p.slot<0?this.performance.npcRadius:145));
+   this.peerVisible(a,distance<(this.viewRange?.scoped?this.viewRange.radius:this.performance.npcRadius));
    if(!g.visible)continue;
    const interval=distance<12?this.performance.nearPose:distance<this.performance.npcHighRadius?1/30:.10;
    a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+animationDt);

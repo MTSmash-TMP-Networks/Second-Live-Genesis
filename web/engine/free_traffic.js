@@ -21,25 +21,25 @@ const PREMIUM=Object.freeze({
  'muscle-coupe':{size:[2.109875,1.368325,4.869930],centerZ:.024535,minY:0,hip:[.37,.52,-.45],scale:.80,paint:'Paint_Orange'}
 });
 const isPremium=model=>Object.hasOwn(PREMIUM,model);
-let premiumManifestPromise;
+let premiumManifestPromise,premiumManifestAt=-Infinity;
 function premiumFiles(){
- premiumManifestPromise??=fetch('/assets/polyhaven/premium-vehicles/manifest.json',{cache:'no-store'}).then(r=>{
+ if(!premiumManifestPromise||performance.now()-premiumManifestAt>=30000){premiumManifestAt=performance.now();premiumManifestPromise=fetch('/assets/polyhaven/premium-vehicles/manifest.json',{cache:'no-store'}).then(r=>{
   if(!r.ok)return new Set();return r.json().then(m=>{
    if(m.format!=='second-live-premium-vehicles-v1')return new Set();
    const files=new Set((m.files||[]).filter(f=>isPremium(f.model)&&[0,1].includes(f.lod)&&f.file===f.model+'-lod'+f.lod+'.glb').map(f=>f.file));
    console.info('Premium vehicles:',files.size,'/ 10 local assets');return files;
   });
- }).catch(e=>{console.warn('Premium vehicle manifest:',e.message||e);return new Set();});
+ }).catch(e=>{console.warn('Premium vehicle manifest:',e.message||e);return new Set();});}
  return premiumManifestPromise;
 }
 export function premiumModelSpec(model){return isPremium(model)?PREMIUM[model]:null;}
-const templates=new Map();
-let manifestPromise;
+const templates=new Map(),templateFailures=new Map();
+let manifestPromise,manifestAt=-Infinity;
 function availableModels(){
- manifestPromise??=fetch('/assets/polyhaven/vehicles/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('vehicle manifest unavailable');return r.json();}).then(m=>{
+ if(!manifestPromise||performance.now()-manifestAt>=30000){manifestAt=performance.now();manifestPromise=fetch('/assets/polyhaven/vehicles/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('vehicle manifest unavailable');return r.json();}).then(m=>{
   const files=new Set((m.files||[]).filter(f=>/^(sedan|hatchback|suv|taxi)-lod[012]-png\.glb$/.test(f.file||'')).map(f=>f.file));
   console.info('Traffic source models ready:',files.size,'/ 12');return files;
- }).catch(e=>{console.warn('Traffic manifest:',e.message||e);return null;});
+ }).catch(e=>{console.warn('Traffic manifest:',e.message||e);return null;});}
  return manifestPromise;
 }
 const box=new RoundedBoxGeometry(1,1,1,3,.08);
@@ -300,7 +300,8 @@ export function normalizeVehicleTemplate(raw,model=null){
 async function template(kind,lod,premium=false){
  const key=(premium?'premium:':'legacy:')+kind+':'+lod;
  if(!templates.has(key)){
-  templates.set(key,(async()=>{
+  if(performance.now()<(templateFailures.get(key)||0))return null;
+  const job=(async()=>{
    const name=premium?kind+'-lod'+lod+'.glb':kind+'-lod'+lod+'-png.glb';
    const available=await (premium?premiumFiles():availableModels());
    if(available&&!available.has(name))return null;
@@ -309,7 +310,9 @@ async function template(kind,lod,premium=false){
    const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await r.arrayBuffer(),'');
    const result=normalizeVehicleTemplate(gltf.scene,premium?kind:null);
    console.info('Traffic model loaded:',name);return result;
-  })().catch(error=>{console.warn('Traffic model',key,error.message||error);return null;}));
+  })().catch(error=>{console.warn('Traffic model',key,error.message||error);return null;});
+  templates.set(key,job);
+  job.then(result=>{if(!result&&templates.get(key)===job){templates.delete(key);templateFailures.set(key,performance.now()+30000);}else if(result)templateFailures.delete(key);});
  }return templates.get(key);
 }
 // Readable taxi lightbox, without a canvas or an external texture.
@@ -491,6 +494,22 @@ export function applyVehicleDamage(model,row){
   else if(part.normals&&geo.attributes.normal){const n=geo.attributes.normal;for(let i=0;i<n.count;i++)n.setXYZ(i,part.normals[i*3],part.normals[i*3+1],part.normals[i*3+2]);n.needsUpdate=true;}
  }
 }
+// The world has eleven server-owned cars. Use their real, lighter imported
+// LOD independently of adaptive FPS; distance only schedules the first load.
+// Keep an already loaded LOD0 if the player leaves or drives away.
+export function residentVehicleLod(actor,distance,own){
+ if(own)return 0;
+ if(actor.requestedLod===0&&actor.pending)return 0;
+ if(actor.model?.premium&&actor.lod===0)return 0;
+ return distance<=105?1:2;
+}
+export function importedVehicleSatisfied(actor,lod){
+ const premium=isPremium(actor.row.assetModel);
+ if(!actor.model?.nativeLights)return false;
+ if(premium&&!actor.model.premium)return false;
+ if(lod===0)return actor.lod===0;
+ return actor.lod<=1||!premium;
+}
 export class TrafficView{
  constructor(scene,{streaming=false}={}){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;}
  showParking(){
@@ -531,70 +550,78 @@ export class TrafficView{
   for(const [id,e] of this.departed)if(!gone.has(id)){disposeCharacter(e.root);this.departed.delete(id);}
  }
  remove(a){if(a.driver)disposeCharacter(a.driver);releaseModel(a.model);a.root.removeFromParent();a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}
- planDetails(player,own,now){
+ planDetails(player,own,now,scoped=false){
   const profile=this.performance;
   if(!this.streaming||!profile)return;
-  if(this.planProfile===profile&&this.planOwn===own&&now-this.planAt<300)return;
-  this.planAt=now;this.planProfile=profile;this.planOwn=own;
+  if(this.planProfile===profile&&this.planOwn===own&&this.planScoped===scoped&&now-this.planAt<300)return;
+  this.planAt=now;this.planProfile=profile;this.planOwn=own;this.planScoped=scoped;
   const ranked=[...this.cars.values()].map(a=>({a,d:Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)}))
    .sort((a,b)=>(a.a.row.id===own?-1000:a.d-(a.a.requestedLod===0?3:0))-(b.a.row.id===own?-1000:b.d-(b.a.requestedLod===0?3:0)));
-  const highLimit=profile.carHigh<=12?0:profile.carHigh<=19?2:3,midLimit=highLimit+1;
-  let high=0,mid=0;
   for(const {a,d} of ranked){
-   let lod=vehiclePresentationLod(d,a.row.id===own,profile,a.requestedLod);
-   if(lod===0&&high>=highLimit&&a.row.id!==own)lod=1;
-   if(lod===1&&mid>=midLimit)lod=2;
-   if(lod===0)high++;else if(lod===1)mid++;
+   const lod=residentVehicleLod(a,scoped&&d<320?Math.min(d,105):d,a.row.id===own);
    if(a.requestedLod!==lod){a.requestedLod=lod;a.requestedSince=now;}
   }
  }
  load(a,lod){
-  if(this.streaming&&lod===2){
-   a.wanted='coarse';
-   if(!a.model.coarse){
-    const m=coarseVehicle(a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=2;a.assetKey='coarse';a.shadow=null;a.lights.root.visible=true;
-   }
-   return;
-  }
-  const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod;
-  if(a.pending||a.wanted===wanted||typeof document==='undefined'||this.streaming&&(this.loadPending>=1||performance.now()<this.nextLoadAt))return;
-  a.wanted=wanted;a.pending=true;this.loadPending++;
+  // No real imported model is thrown away when a car becomes distant.
+  if(this.streaming&&(lod===2||importedVehicleSatisfied(a,lod)))return;
+  const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod,now=performance.now();
+  if(a.pending||typeof document==='undefined')return;
+  if(this.streaming){
+   if(this.loadPending>=1||now<this.nextLoadAt||a.retryKey===wanted&&now<(a.retryAt||0))return;
+  }else if(a.wanted===wanted)return;
+  a.wanted=wanted;a.pending=true;a.loadStatus='loading';a.loadError='';this.loadPending++;
   (async()=>{
    const order=lod===0?[0,1,2]:lod===1?[1,0,2]:[2,1,0];
-   const premiumOrder=lod===0?[0,1]:[1];
+   const premiumOrder=lod===0?[0,1]:[1,0];
    const candidates=[...(isPremium(model)?premiumOrder.map(level=>[model,level,true]):[]),...order.map(level=>[a.row.kind,level,false])];
    for(const [kind,level,premium] of candidates){
     const key=(premium?'premium:':'legacy:')+kind+':'+level;
-    if(a.assetKey===key)return;
+    // Keep an existing imported model while attempting a better one. In
+    // particular, never replace an original premium model with a legacy GLB.
+    if(a.assetKey===key)break;
+    if(this.streaming&&a.model.premium&&!premium)break;
     const t=await template(kind,level,premium);
-    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted||this.streaming&&a.requestedLod!==lod){if(a.wanted===wanted)a.wanted=null;return;}
+    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
     if(!t)continue;
     const m=createImportedVehicle(t,a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=level;a.assetKey=key;a.shadow=null;
-    a.lights.root.visible=false;return;
+    a.lights.root.visible=false;
+    break;
    }
-   if(this.streaming&&lod===0&&a.model.coarse&&this.cars.get(a.row.id)===a&&a.wanted===wanted){
-    const m=fallback(a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=0;a.assetKey='fallback';a.shadow=null;a.lights.root.visible=true;
-   }
-  })().catch(error=>console.warn('Vehicle import',a.row.kind,error.message||error)).finally(()=>{a.pending=false;this.loadPending=Math.max(0,this.loadPending-1);this.nextLoadAt=performance.now()+1000;});
+   if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
+   if(this.streaming&&!importedVehicleSatisfied(a,lod)){
+    a.loadStatus='fallback';a.loadError='Originalmodell nicht verfügbar: '+(model||a.row.kind);
+    a.retryKey=wanted;a.retryAt=performance.now()+30000;
+   }else{a.loadStatus='ready';a.retryKey=null;a.retryAt=0;}
+  })().catch(error=>{
+   a.loadStatus='fallback';a.loadError=String(error?.message||error).slice(0,160);
+   a.retryKey=wanted;a.retryAt=performance.now()+30000;
+   console.warn('Vehicle import',a.row.kind,a.loadError);
+  }).finally(()=>{a.pending=false;this.loadPending=Math.max(0,this.loadPending-1);this.nextLoadAt=performance.now()+1800;});
  }
- step(dt,player,own,first,night,now=performance.now()){
-  this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now);
-  for(const a of this.cars.values()){
+ step(dt,player,own,first,night,now=performance.now(),scoped=false){
+  this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now,scoped);
+  // Prioritize the occupied vehicle, then the nearest upcoming real model.
+  const ordered=this.streaming?[...this.cars.values()].sort((a,b)=>
+   (a.row.id===own?-1e6:Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z))-
+   (b.row.id===own?-1e6:Math.hypot(b.root.position.x-player.x,b.root.position.z-player.z))):this.cars.values();
+  for(const a of ordered){
    const r=a.row,pose=r.id!==own?a.motion.frame(now):null,target=new THREE.Vector3(...(pose?.position||r.position));
    if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,t);
    if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*t;
    const dist=Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z);
    const profile=this.performance;
-   a.root.visible=dist<(profile?.carRadius||190)||r.id===own;
+   a.root.visible=dist<(scoped?345:profile?.carRadius||190)||r.id===own;
    if(a.root.visible){
     if(a.root.parent!==this.scene)this.scene.add(a.root);
     const lod=r.id===own?0:this.streaming&&profile?Math.max(0,a.requestedLod):dist<38?0:dist<90?1:2;
     // Don't start GLB parsing/cloning for passing cars that only briefly enter the budget.
-    if(!this.streaming||r.id===own||lod===2||now-(a.requestedSince??now)>=1500)this.load(a,lod);
+    if(!this.streaming||r.id===own||lod!==2&&now-(a.requestedSince??now)>=1000)this.load(a,lod);
     applyVehicleDamage(a.model,r);
    }else{
     if(a.root.parent===this.scene)a.root.removeFromParent();
-    if(this.streaming){this.load(a,2);if(a.driver){disposeCharacter(a.driver);a.driver=null;a.signature='';}}
+    // Keep vehicle resources resident; an off-screen car is not rendered.
+    if(a.driver)a.driver.visible=false;
     continue;
    }
    a.phase=(a.phase+(pose?.speed??(Number(r.speed)||0))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
@@ -624,13 +651,16 @@ export class TrafficView{
    // nearby driver needs only one seated pose, not a full rig solve per frame.
    const driverRange=profile?.driverRadius||70,driverVisible=r.id===own||dist<driverRange+(a.driver?4:0);
    const full=!this.streaming||r.id===own;
-   const signature=a.avatarKey&&driverVisible&&!a.model.coarse&&(r.id!==own||!first||a.driver)?a.avatarKey+':'+full:'';
+   // Do not repeatedly reconstruct seated drivers at the visibility edge.
+   // Preserve the driver's existing model when simply moving out of range.
+   const signature=a.avatarKey&&(driverVisible||this.streaming&&a.driver)&&!a.model.coarse&&(r.id!==own||!first||a.driver)?a.avatarKey+':'+full:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
-    if(signature){a.driver=createCharacter(r.avatar,this.streaming?{lowDetail:true,legacyOnly:!full}:{});a.root.add(a.driver);}
+    if(signature&&driverVisible){a.driver=createCharacter(r.avatar,this.streaming?{lowDetail:true,legacyOnly:!full}:{});a.root.add(a.driver);}
+    else if(signature)a.signature='';
    }
    if(a.driver){
-    a.driver.visible=!(r.id===own&&first);
+    a.driver.visible=driverVisible&&!(r.id===own&&first);
     const seat=a.model.driver,key=a.model.root.uuid+':'+a.driver.userData.realisticStatus;
     if(a.driver.visible&&a.driverPoseKey!==key){
      a.driverPoseKey=key;a.driver.scale.setScalar(seat?.scale||.82);a.driver.position.set(...(seat?.position||[-.43,.24,.10]));
@@ -642,7 +672,7 @@ export class TrafficView{
   }
   for(const e of this.departed.values()){
    e.root.position.lerp(new THREE.Vector3(...e.row.position),t);e.root.rotation.y=e.row.yaw;
-   e.root.visible=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z)<(this.performance?.npcRadius||145);
+   e.root.visible=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z)<(scoped?345:this.performance?.npcRadius||145);
    if(e.root.visible)animateCharacter(e.root,dt,!!e.row.moving,'walk');
   }
   if(this.headlights){

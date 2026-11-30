@@ -37,7 +37,9 @@ function updatePerformanceHud(now,jsMs){
   'NPC/Spieler: '+activePeers+'/'+peers.length+' | Echtmodell: '+countStatus('ready')+' | Lädt: '+countStatus('loading'),
   'Distanz/Wartend: '+visiblePeers.filter(a=>!a.g.userData.realisticStatus).length+' | Ladefehler (alle): '+failed.length,
   ...(failed.length?['Avatarfehler: '+(failed[0].g.userData.realisticError||'Unbekannt')]:[]),
-  'Fahrzeuge: '+activeCars+'/'+cars.length+' | Detailmodelle: '+cars.filter(a=>a.root.visible&&!a.model.coarse).length,
+  'Fahrzeuge: '+activeCars+'/'+cars.length+' | Originalmodelle: '+cars.filter(a=>a.root.visible&&a.model.premium).length+' | Import: '+cars.filter(a=>a.root.visible&&a.model.nativeLights&&!a.model.premium).length,
+  'Auto-GLB lädt: '+cars.filter(a=>a.loadStatus==='loading').length+' | Fehler: '+cars.filter(a=>a.loadStatus==='fallback').length,
+  'Sichtweite: '+(freeView.viewRange?.far||130)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear||45)+'–'+Math.round(freeView.viewRange?.fogFar||85)+' m',
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms'
  ].join('\n');
@@ -1628,7 +1630,7 @@ function frame(now,xrFrame){
     if(!movable(posture.id)||!pose||pose.y<-.05||pose.y>.25||Math.hypot(player.x-pose.x,player.z-pose.z)>.25||groundAt(pose.x,pose.z)<-.1)leavePosture();
     else{player.x=pose.x;player.z=pose.z;player.y=pose.y;player.vy=0;posture.yaw=pose.yaw;}
   }
-  const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now):null;
+  const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom):null;
   if(freeState)freePhasePeak('traffic',trafficStart);
   if(carPose)Object.assign(player,{x:carPose.x,y:carPose.y,z:carPose.z,yaw:carPose.yaw,vy:0,stance:'walk',pitch:0});
   let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]);
@@ -1645,7 +1647,7 @@ function frame(now,xrFrame){
   renderer.begin();
   if(freeState){
     $('npc-greeting').hidden=true;renderer.equip(equipped,first&&!scopeZoom);
-    const skyStart=performance.now(),phase=freeView.updateSky(now,player),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
+    const skyStart=performance.now(),phase=freeView.updateSky(now,player,scopeZoom),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
     $('free-time').textContent=String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
     const weather=freeView.weather.state;$('free-weather').textContent=weather.label;
     if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered,weather.thunder);

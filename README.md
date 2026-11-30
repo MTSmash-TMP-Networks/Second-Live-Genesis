@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.32 · Resident Avatar Recovery**
+**v0.15.33 · Resident Vehicles & Local View**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.33 – Resident Vehicles & Local View
+
+Die elf serverseitigen Fahrzeuge erhalten unabhängig vom FPS-Profil ihre echten GLB-Modelle: regulär die leichtere Original-LOD1, beim eigenen Fahrzeug bevorzugt LOD0. Der Import wird in der Nähe zeitlich gestaffelt gestartet, bereits geladene Modelle bleiben erhalten und werden außerhalb des Sichtbereichs nicht gezeichnet. Fehlende Originalmodelle nutzen vorübergehend verfügbare Ersatzmodelle und werden nach 30 Sekunden erneut versucht; die Fahrzeugvorlagen bleiben geteilt.
+
+Die normale Free-World-Kamera begrenzt die Fernsicht auf 130 m statt 600 m; je nach Grafikprofil endet der weiche Nebel bei 75–95 m, bei Regen früher. Entfernte Gebäude, Türblätter, Bruchflächen und Baumgruppen werden lokal ausgeblendet. Himmel, Wolken, Sonne und Mond bleiben sichtbar. Im Zielfernrohr steht weiterhin ein größerer Renderbereich bis 330 m zur Verfügung (bei schlechtem Wetter eingeschränkt). Die Weltgröße, Kollisionen, Reichweiten der Waffen und Serversimulation ändern sich nicht. F3 zeigt Sichtweite, Nebel, Originalfahrzeuge und Ladefehler. Mehr dauerhaft geladene Fahrzeuge können zusätzlichen Grafikspeicher benötigen; die kürzere Sichtweite reduziert vor allem Renderarbeit.
 
 ## Neu in 0.15.32 – Resident Avatar Recovery
 

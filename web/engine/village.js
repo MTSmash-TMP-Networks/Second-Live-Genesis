@@ -27,6 +27,10 @@ export function preparedDoorTriangles(key,name,geometry){
 }
 // The authoritative server provides all scenery coordinates, collision sizes and health.
 // A small local model bank may replace these original procedural facade meshes.
+export function villageBoundsDistance(bounds,player){
+ const [p,s]=bounds;
+ return Math.hypot(Math.max(p[0]-player.x,0,player.x-p[0]-s[0]),Math.max(p[2]-player.z,0,player.z-p[2]-s[2]));
+}
 export class VillageView{
  constructor(scene,{stableLighting=false}={}){
   this.root=new THREE.Group();this.root.name='Hidden village';scene.add(this.root);
@@ -141,6 +145,17 @@ export class VillageView{
   const p=entry.doorPivot,d=entry.row.door;if(!p||!d)return;
   p.visible=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
   entry.doorAngle=d.open?-Math.PI/2:0;
+ }
+ updateRange(player,radius){
+  // Cull entire distant buildings, including hidden damage fragments and
+  // door leaves, without touching authoritative colliders or damage state.
+  for(const e of this.buildings.values()){
+   const visible=villageBoundsDistance(e.row.bounds,player)<radius;
+   const root=e.imported||e.fallback;
+   if(root)root.visible=visible;
+   if(e.doorPivot)e.doorPivot.visible=visible&&(e.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
+   if(e.mask?.cuts)e.mask.cuts.visible=visible&&(e.mask.cuts.geometry.attributes.position?.count||0)>0;
+  }
  }
  step(dt){
   const t=1-Math.exp(-Math.max(0,dt)*10);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.33 – Resident Vehicles & Local View
+- Stabile Original-Fahrzeugmodelle unabhängig von FPS-Profilen, normale LOD1 und eigene LOD0 bevorzugt, gestaffelte Importe und erneute Versuche nach Ladefehlern. Bereits geladene Fahrzeuge bleiben beim Ausblenden im Speicher.
+- Free World: normale Kamerareichweite 130 m statt 600 m, weicher Nebel bei 75–95 m, bei Regen näher. Fernsicht im Zielfernrohr bis 330 m; Himmel und Wetter bleiben erhalten.
+- Distanz-Culling für Gebäude einschließlich Türen und Bruchflächen sowie Baumgruppen; F3 zeigt Sichtweite, Originalfahrzeuge und Ladevorgänge. Spielphysik und Weltgröße bleiben unverändert.
+- Regressionen für Fahrzeugidentität, Sichtweite, Zoom und Entfernungsprüfung.
+
 ## 0.15.32 – Resident Avatar Recovery
 - Acht Dorf-NPCs erhalten ein eigenes stabiles Rocketbox-Budget; keine Rückstufung bereits geladener Bewohner bei einem Frame-Stall.
 - GLB-Vorlagen pro Identität wiederverwenden, getrennte Skelette und Materialien, gemeinsame unveränderliche Geometrie und Texturen, begrenzter ungenutzter Cache und sichere Ressourcenfreigabe.
