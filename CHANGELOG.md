@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.41 – Smart Traffic & NPC Drivers
+- Bedarfsgeregelte Ampeln an drei Kreuzungen, exklusive Freigaben, begrenzte Blockierungszeit.
+- Kollisionsgeprüftes Überholen/Umfahren stehender Fahrzeuge, Rückzug bei blockierten Manövern, vorausschauende Bremsung.
+- Unabhängige Spieltreffer und Ausstieg/Defeat-Zustand der NPC-Fahrer, Abschleppaufträge für fahrerlose Fahrzeuge.
+- Sichtbare Ampeln, F3-Verkehrsdiagnose und Regressionen.
+
 ## 0.15.40 – Repair & Recovery Reliability
 - Feinere NPC-Wegsuche, Türöffnung, alternative Reparaturarbeiter und kürzere Wartezeit.
 - Einheitliche Fallereignisse bei Schuss- und Fahrzeugtreffern; zeitbasierte Baumdarstellung für später eintretende Clients.

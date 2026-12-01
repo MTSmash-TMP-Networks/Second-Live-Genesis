@@ -747,8 +747,42 @@ export class VehicleServiceView{
  }
 }
 
+// Traffic signals are server-owned. Emissive meshes, no dynamic lights.
+export class TrafficSignalView{
+ constructor(scene){this.scene=scene;this.root=new THREE.Group();this.root.name='Traffic signals';this.items=new Map();this.geometry=new THREE.BoxGeometry(1,1,1);this.lens=new THREE.SphereGeometry(.115,10,6);this.pole=new THREE.CylinderGeometry(.065,.085,1,10);
+  this.housing=new THREE.MeshStandardMaterial({color:0x202426,roughness:.82});this.metal=new THREE.MeshStandardMaterial({color:0x777e81,roughness:.75});
+  this.on={};this.off={};for(const [state,color] of [['red',0xff2325],['yellow',0xffb72a],['green',0x2bea65]]){
+   this.on[state]=new THREE.MeshStandardMaterial({color,emissive:color,emissiveIntensity:2.4,roughness:.35});
+   this.off[state]=new THREE.MeshStandardMaterial({color,emissive:0x000000,emissiveIntensity:0,roughness:.8});this.off[state].color.multiplyScalar(.13);
+  }
+ }
+ sync(rows){
+  const seen=new Set();
+  for(const junction of rows||[])for(const arm of junction.arms||[]){
+   if(!Array.isArray(arm.position)||!arm.position.every(Number.isFinite)||!Number.isFinite(arm.yaw))continue;
+   const key=junction.id+':'+arm.id;seen.add(key);let item=this.items.get(key);
+   if(!item){
+    const root=new THREE.Group();root.name='Ampel '+key;root.position.set(...arm.position);root.rotation.y=arm.yaw;
+    solid(root,this.metal,[0,1.52,0],[1,3.04,1],this.pole);
+    solid(root,this.housing,[0,3.14,.055],[.36,.96,.29],this.geometry);
+    const lenses={};
+    for(const [i,state] of ['red','yellow','green'].entries()){
+     const lens=new THREE.Mesh(this.lens,this.off[state]);lens.position.set(0,3.43-i*.29,.222);lens.scale.z=.45;root.add(lens);lenses[state]=lens;
+     solid(root,this.housing,[0,3.51-i*.29,.235],[.26,.035,.23],this.geometry);
+    }
+    this.root.add(root);item={root,lenses,state:null};this.items.set(key,item);
+   }
+   if(item.state!==arm.state){item.state=arm.state;for(const [name,lens] of Object.entries(item.lenses))lens.material=name===arm.state?this.on[name]:this.off[name];}
+  }
+  for(const [key,item] of this.items)if(!seen.has(key)){item.root.removeFromParent();this.items.delete(key);}
+  if(this.items.size){if(this.root.parent!==this.scene)this.scene.add(this.root);}
+  else this.root.removeFromParent();
+ }
+ step(player,radius){for(const item of this.items.values())item.root.visible=Math.hypot(item.root.position.x-player.x,item.root.position.z-player.z)<radius+15;}
+ clear(){for(const item of this.items.values())item.root.removeFromParent();this.items.clear();this.root.removeFromParent();}
+}
 export class TrafficView{
- constructor(scene,{streaming=false}={}){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.service=new VehicleServiceView(scene);}
+ constructor(scene,{streaming=false}={}){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.service=new VehicleServiceView(scene);this.signals=new TrafficSignalView(scene);}
  showParking(){
   if(this.parking)return;
   const root=new THREE.Group();root.name='Hotel taxi bay';this.scene.add(root);this.parking=root;
@@ -872,6 +906,7 @@ export class TrafficView{
    prepareRealistic(root,u.character,CHARACTER_OPTIONS);driverBusy=true;this.driverLoadAt=now;
   };
   this.service.step(player,dt,now,this.time,scoped);
+  this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){
    const r=a.row,pose=r.id!==own?a.motion.frame(now):null,target=new THREE.Vector3(...(pose?.position||r.position));
    if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,r.id===own?1-Math.exp(-dt*22):t);
@@ -937,10 +972,11 @@ export class TrafficView{
    if(a.driver){
     a.driver.visible=driverVisible&&!(r.id===own&&first);
     if(driverNear&&!(r.id===own&&first))promoteDriver(a.driver);
-    const seat=a.model.driver,key=a.model.root.uuid+':'+a.driver.userData.realisticStatus;
+    const seat=a.model.driver,key=a.model.root.uuid+':'+a.driver.userData.realisticStatus+':'+!!r.driverDefeated;
     if(a.driver.visible&&a.driverPoseKey!==key){
      a.driverPoseKey=key;a.driver.scale.setScalar(seat?.scale||.82);a.driver.position.set(...(seat?.position||[-.43,.24,.10]));
-     resetRoomAvatarPose(a.driver);animateCharacter(a.driver,0,false,'walk');applyRoomAvatarPose(a.driver,{kind:'sit',hip:.49,driving:true},null);
+     resetRoomAvatarPose(a.driver);animateCharacter(a.driver,0,false,'walk');applyRoomAvatarPose(a.driver,{kind:'sit',hip:.49,driving:!r.driverDefeated},null);
+     a.driver.rotation.set(r.driverDefeated?.27:0,0,r.driverDefeated?-.18:0);
      a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }
    }
@@ -970,5 +1006,5 @@ export class TrafficView{
   this.fireFX?.step(this.cars,player,this.time,now,this.performance);
   return ownPose;
  }
- clear(){this.service.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.service.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }

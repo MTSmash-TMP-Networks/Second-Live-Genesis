@@ -4,6 +4,7 @@ from bisect import bisect_left
 from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
 from village_structure import prism_overlap
+from traffic_flow import TrafficFlow
 from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip
 
 STEP=.05
@@ -85,6 +86,20 @@ def vehicle_ray(c,origin,direction,limit,ray_box):
     d=[a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
     return ray_box(local,d,[-WIDTH/2,.12,-LENGTH/2],[WIDTH,HEIGHT,LENGTH],limit)
 
+def driver_game_ray(c,origin,direction,limit,ray_box):
+    """Abstract seated game-avatar target, independent of the vehicle's HP."""
+    if not c.get('npc') or c.get('owner') is not None or c.get('towed') or c.get('driverDefeatedAt') is not None or c.get('driverAway') and not c.get('serviceAvatar'):
+        return math.inf
+    local=vehicle_local(c,origin);a,b=math.cos(c['yaw']),math.sin(c['yaw'])
+    d=[a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
+    # Broad arcade cabin target for the five visual vehicle profiles.
+    low=c.get('assetModel') in ('grand-tourer','muscle-coupe','mid-engine-supercar')
+    return ray_box(local,d,[-.76,.54 if low else .72,-.78],[.72,.80 if low else .94,1.18],limit)
+
+def recovery_at(c):
+    value=c.get('explodedAt')
+    return value if value is not None else c.get('driverDisabledAt')
+
 def concat(*paths):
     out=[]
     for path in paths:
@@ -138,6 +153,7 @@ def routes(doc):
 class Traffic:
     def __init__(self,terrain,clock):
         self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None;self.road_segments=road_segments(terrain.doc)
+        self.flow=TrafficFlow(self,terrain.doc)
         if not self.routes:return
         kinds=['sedan','hatchback','suv','sedan','hatchback','suv','sedan','hatchback','taxi','taxi','taxi']
         colors=['#667785','#a03236','#3e454a','#d78c25','#31574d','#4a5e80','#b49c7b','#535764','#efbd28','#efbd28','#efbd28']
@@ -171,8 +187,10 @@ class Traffic:
         for c in self.cars.values():
             owner=players.get(c['owner'])
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
-                         'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('serviceAvatar',c['avatar']) if c['npc'] else None,
-                         'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') else 0.,
+                         'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('serviceAvatar',c['avatar']) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
+                         'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
+                         'passing':bool(c.get('passPath')),'disabled':recovery_at(c) is not None,
+                         'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') and (c.get('npc') or c.get('owner') is not None) else 0.,
                          'engineLoad':c.get('engineLoad',0.),'shiftSeq':c.get('shiftSeq',0),'shiftLeft':c.get('shiftLeft',0.),
                          'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),
                          'impactSeq':c.get('impactSeq',0),'impactAge':max(0.,now-c['soundImpactAt']) if c.get('soundImpactAt') is not None else None,
@@ -191,15 +209,19 @@ class Traffic:
         c['damage'][zone]=min(100,c['damage'][zone]+amount*2)
         if c['hp']<=FIRE_HP and c.get('fireAt') is None:c['fireAt']=now
         if c['hp']==0:
+            c.pop('passPath',None);c.pop('passTrail',None)
             c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.]);reset_motion(c)
 
     def reset_damage(self,c):
+        c.pop('passPath',None);c.pop('passTrail',None)
+        c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf,fireAt=None,explodedAt=None)
         reset_motion(c);c.pop('towRetryAt',None)
         # explosionSeq is monotonic even across repair and respawn.
 
     def explode(self,world,c,now):
         if c.get('explodedAt') is not None:return
+        c.pop('passPath',None);c.pop('passTrail',None)
         owner=c.get('owner');row=world.players.get(owner)
         if row and row.get('vehicle')==c['id']:
             # Use the same non-graphic game respawn as other defeats. Increment
@@ -219,11 +241,28 @@ class Traffic:
             if other is not c and other['hp']>0 and math.dist(c['position'],other['position'])<5.5:
                 self.hurt(other,vehicle_zone(other,c['position']),25,now)
 
+    def hit_driver(self,world,c,damage,now):
+        if not c.get('npc') or c.get('owner') is not None or c.get('towed') or c.get('driverDefeatedAt') is not None:return False
+        hp=max(0,c.get('driverHp',100)-max(1,int(damage)))
+        c.update(driverHp=hp,driverHitSeq=c.get('driverHitSeq',0)+1)
+        if hp>0:
+            c.update(driverFlee=True,driverFleeAt=now+1.5)
+            return False
+        # Keep the defeated character in its seat until recovery or takeover.
+        # The car itself is not destroyed by the avatar hit.
+        c.pop('passPath',None);c.pop('passTrail',None);c.pop('parkAfterService',None)
+        if self.service:self.service.departures.pop(c['id'],None)
+        c.update(driverDefeatedAt=now,driverDisabledAt=now,driverFlee=False,driverAway=True,npc=False,
+                 serviceState=None,speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],abandoned=None)
+        reset_motion(c)
+        return True
+
     def disembark_npc(self,world,c,p,now):
         dx=p[0]-c['position'][0];dz=p[2]-c['position'][2]
         yaw=math.atan2(-dx,-dz) if math.hypot(dx,dz)>.01 else c['yaw']
         driver=world.village.add_driver(c,p,yaw,now)
-        c['driverAway']=True
+        if 0<c.get('driverHp',100)<100:driver.update(hp=c['driverHp'],hit_at=now,hit_zone='torso',hit_seq=driver['hit_seq']+1)
+        c['driverAway']=True;c.pop('passPath',None);c.pop('passTrail',None)
         return driver
 
     def escape_burning_car(self,world,c,now):
@@ -367,6 +406,9 @@ class Traffic:
             exit_p=self.safe_exit(world,c,player)
             need(exit_p is not None,'Kein Platz zum Aussteigen des Fahrers')
             self.disembark_npc(world,c,exit_p,now)
+        c.pop('passPath',None);c.pop('passTrail',None)
+        c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
+        c.pop('serviceAvatar',None)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None)
         reset_motion(c)
         row.update(vehicle=key,position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
@@ -413,7 +455,10 @@ class Traffic:
         if self.service:
             self.service.tick(world,now,dt,static)
             for c in self.cars.values():self.service.repair_tick(world,c,now)
-        for _ in range(count):
+        self.flow.begin_tick(world)
+        for i in range(count):
+            sim_now=now-(count-i-1)*step
+            self.flow.advance(sim_now)
             for c in self.cars.values():
                 if c.get('towed') or c.get('serviceState')=='repairing':continue
                 if c.get('serviceState')=='departing':
@@ -423,6 +468,13 @@ class Traffic:
                     elif self.service:
                         self.service.depart(world,c,step,static);continue
                 p=c['position'];yaw=c['yaw'];old=c['speed']
+                if c.get('npc') and c.get('driverFlee') and now>=c.get('driverFleeAt',0.) and not c.get('passPath') and abs(old)<=2.2:
+                    exit_p=self.safe_exit(world,c)
+                    if exit_p is not None:
+                        if not c.get('driverAway'):self.disembark_npc(world,c,exit_p,now)
+                        c.update(npc=False,driverFlee=False,driverDisabledAt=now,speed=0.,steer=0.,brake=True,abandoned=None,serviceState=None)
+                        if self.service:self.service.departures.pop(c['id'],None)
+                        reset_motion(c);continue
                 burning=c.get('fireAt') is not None and c.get('explodedAt') is None
                 if burning and c['npc'] and self.escape_burning_car(world,c,now):continue
                 if c['hp']<=0:
@@ -466,20 +518,4 @@ class Traffic:
                             self.reset_damage(c);c.update(npc=not c.get('driverAway',False),position=q,yaw=angle,speed=0.,abandoned=None,spawnSeq=c['spawnSeq']+1)
                     continue
                 if c['parked']:continue
-                route=self.routes[c['route']]
-                # Slow through bends, near pedestrians, and before vehicles.
-                _,_,ahead=route.sample(c['d']+4.5)
-                turn=wrap(ahead-yaw);target=c['cruise']*max(.4,1-abs(turn)*.65)*(.35+.65*c['hp']/100)
-                if burning or any(not r.get('vehicle') and math.dist(r['position'],p)<5.5 for r in world.players.values()):target=0.
-                look=max(3.,old*.85+1.5,old*old/10+1.5)
-                # Progressive braking using the existing two lookahead probes.
-                for dist in (1.25,look):
-                    x,z,a=route.sample(c['d']+dist);q=[x,self.terrain.height(x,z)+.085,z]
-                    if self.occupied(world,c,q,a,static):
-                        target=min(target,math.sqrt(10*max(0.,dist-1.25)));break
-                speed=approach(old,target,(8.5 if target<old else 2.5)*step)
-                nd=(c['d']+speed*step)%route.length;x,z,a=route.sample(nd);q=[x,self.terrain.height(x,z)+.085,z]
-                if self.occupied(world,c,q,a,static):
-                    self.collision(world,c,q,a,speed,static,now);speed=0.;nd=c['d'];q=p;a=yaw
-                c.update(d=nd,position=q,yaw=a,speed=speed,steer=approach(c['steer'],clamp(-turn*1.5,-1.,1.),3.4*step),brake=speed<old-.015 or target==0.,indicator=1 if turn<-.24 else -1 if turn>.24 else 0)
-                transmission(c,speed,clamp((target-speed)*.25+.25,0.,1.) if target>0 else 0.,step)
+                self.flow.npc_step(world,c,step,static,sim_now)

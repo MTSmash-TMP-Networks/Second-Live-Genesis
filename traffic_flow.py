@@ -1,0 +1,260 @@
+"""Traffic signal arbitration and local detours for the fictional game world."""
+import math
+
+STOP=10.
+CLEAR=8.
+APPROACH=31.
+GREEN_MIN=4.
+GREEN_MAX=12.
+YELLOW=1.6
+ALL_RED=.8
+
+def angle_delta(a,b):
+    return math.atan2(math.sin(a-b),math.cos(a-b))
+
+def signed_distance(route,a,b):
+    return (b-a+route.length/2)%route.length-route.length/2
+
+def gap(a,b):
+    return math.hypot(a[0]-b[0],a[2]-b[2])
+
+def arm_for(point,arms):
+    x,z=point
+    length=math.hypot(x,z) or 1.
+    return max(arms,key=lambda arm:(arm['out'][0]*x+arm['out'][1]*z)/length)['id']
+
+class TrafficFlow:
+    def __init__(self,traffic,doc):
+        self.traffic=traffic;self.junctions=[];self.routes=[[] for _ in traffic.routes]
+        self.local_cache={};self.local_revision=None;self.next_plan=traffic.last
+        for index,(x,z) in enumerate(doc.get('roadJunctions',[])):
+            arms=[]
+            for road in doc.get('roads',[]):
+                points=road['points']
+                if math.hypot(points[0][0]-x,points[0][1]-z)<.1:pass
+                elif math.hypot(points[-1][0]-x,points[-1][1]-z)<.1:points=points[::-1]
+                else:continue
+                q=next((p for p in points[1:] if math.hypot(p[0]-x,p[1]-z)>=9.),points[-1])
+                dx,dz=q[0]-x,q[1]-z;norm=math.hypot(dx,dz)
+                if norm<.1:continue
+                ux,uz=dx/norm,dz/norm
+                width=road['width'];px=x+ux*(STOP+1.4)+uz*(width/2+.5);pz=z+uz*(STOP+1.4)-ux*(width/2+.5)
+                arms.append({'id':road['id'],'out':[ux,uz],'position':[px,traffic.terrain.height(px,pz),pz],'yaw':math.atan2(ux,uz)})
+            if len(arms)<3:continue
+            j={'id':'junction-'+str(index),'center':[x,z],'arms':arms,'active':0,'phase':'green','since':traffic.last,'holder':None,'lastProgress':traffic.last,'holderD':None,'blocked':{},'next':0,'wait':{}}
+            self.junctions.append(j)
+            for i,route in enumerate(traffic.routes):
+                n=max(1,math.ceil(route.length/.5))
+                d=min((k*route.length/n for k in range(n)),key=lambda d:math.dist(route.center(d),(x,z)))
+                if math.dist(route.center(d),(x,z))>3.:continue
+                before=route.center(d-14.)
+                arm=arm_for([before[0]-x,before[1]-z],arms)
+                self.routes[i].append({'junction':j,'d':d,'arm':arm})
+    def info(self,c):
+        if not c.get('npc') or c.get('parked') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
+        index=c['route'];route=self.traffic.routes[index]
+        rows=[(signed_distance(route,c['d'],r['d']),r) for r in self.routes[index]]
+        rows=[(d,r) for d,r in rows if -CLEAR<=d<=APPROACH]
+        return min(rows,key=lambda a:abs(a[0]),default=None)
+    def advance(self,now):
+        cars=self.traffic.cars
+        infos={}
+        for c in cars.values():
+            value=self.info(c)
+            if value:infos[c['id']]=value
+        for j in self.junctions:
+            center=[j['center'][0],0.,j['center'][1]]
+            holder=cars.get(j['holder'])
+
+            if holder is not None:
+                v=infos.get(holder['id'])
+                if not v or v[1]['junction'] is not j or v[0]<-CLEAR or not holder.get('npc'):
+                    j['holder']=None;j['holderD']=None
+                elif j['holderD'] is None or abs(v[0]-j['holderD'])>.4:
+                    j['holderD']=v[0];j['lastProgress']=now
+                elif now-j['lastProgress']>6. and (not holder.get('passPath') or holder.get('passBlocked',0.)>4.):
+                    # Do not let a stopped car hold all approaches red forever.
+                    j['blocked'][holder['id']]=now+4.
+                    j['holder']=None;j['holderD']=None
+            elif j['holder'] is not None:j['holder']=None
+            j['blocked']={key:until for key,until in j['blocked'].items() if now<until}
+            if j['holder'] is None:
+                inside=[(d,key) for key,(d,r) in infos.items() if r['junction'] is j and -CLEAR<=d<5.5 and key not in j['blocked']]
+                if inside and j['phase']!='green':
+                    j['holder']=min(inside)[1];j['lastProgress']=now;j['holderD']=None
+            present={}
+            for key,(d,r) in infos.items():
+                if r['junction'] is j and -CLEAR<=d<=APPROACH and key not in j['blocked']:
+                    present.setdefault(r['arm'],[]).append((d,key))
+            j['wait']={a:j['wait'].get(a,now) for a in present}
+            age=now-j['since'];arms=j['arms'];active=arms[j['active']]['id']
+            if j['phase']=='green':
+                other=[a for a in present if a!=active]
+                if age>=GREEN_MIN and (not present.get(active) or age>=GREEN_MAX):
+                    if other:
+                        wanted=min(other,key=lambda a:(j['wait'][a],a))
+                        j['next']=next(i for i,a in enumerate(arms) if a['id']==wanted)
+                        j.update(phase='yellow',since=now)
+                    elif not present and age>=GREEN_MAX:
+                        j['next']=(j['active']+1)%len(arms);j.update(phase='yellow',since=now)
+            elif j['phase']=='yellow' and age>=YELLOW:j.update(phase='red',since=now)
+            elif j['phase']=='red' and age>=ALL_RED and j['holder'] is None:
+                j.update(active=j['next'],phase='green',since=now)
+    def limit(self,c,desired,dt,now):
+        v=self.info(c)
+        if not v:return desired,None
+        distance,r=v;j=r['junction']
+        if j['holder']==c['id']:return desired,None
+        green=j['phase']=='green' and j['arms'][j['active']]['id']==r['arm']
+        remaining=max(0.,distance-STOP)
+        if green and j['holder'] is None and remaining<=2.5 and c['id'] not in j['blocked']:
+            j['holder']=c['id'];j['lastProgress']=now;j['holderD']=distance;return desired,None
+        # Exact gate cap is applied after acceleration as well, so the car
+        # cannot coast across a red light during a delayed simulation step.
+        cap=min(math.sqrt(2*4.5*remaining),remaining/max(.001,dt))
+        return min(desired,cap),cap
+    def snapshot(self):
+        return [{'id':j['id'],'arms':[{**a,'state':(j['phase'] if j['phase']!='red' and i==j['active'] else 'red')} for i,a in enumerate(j['arms'])]} for j in self.junctions]
+    def begin_tick(self,world):
+        self.local_cache.clear();self.local_revision=world.revision
+    def local_static(self,world,c,parts):
+        if self.local_revision!=world.revision:self.begin_tick(world)
+        x,_,z=c['position'];key=(math.floor(x/12.),math.floor(z/12.))
+        if key not in self.local_cache:
+            px,pz=(key[0]+.5)*12.,(key[1]+.5)*12.
+            self.local_cache[key]=[o for o in parts if all(o['bounds'][0][i]-43.<=v<=o['bounds'][0][i]+o['bounds'][1][i]+43. for i,v in ((0,px),(2,pz)))]
+        return self.local_cache[key]
+    def obstruction(self,c,route,reach):
+        # Only actual slower/stationary vehicle traffic ahead; a pedestrian
+        # or wall is not a reason to enter the other lane.
+        from free_traffic import car_intersects,car_bounds
+        candidates=[o for o in self.traffic.cars.values() if o is not c and not o.get('towed') and abs(o['speed'])<1.6 and gap(c['position'],o['position'])<reach+6.]
+        service=self.traffic.service
+        for d in (3.,5.,8.,11.,14.,17.):
+            if d>reach:break
+            x,z,yaw=route.sample(c['d']+d);p=[x,self.traffic.terrain.height(x,z)+.085,z]
+            if any(car_intersects(p,yaw,o['position'],o['yaw']) for o in candidates):return d
+            if service and abs(service.speed)<1.6 and service.blocks(*car_bounds(p,yaw)):return d
+        return None
+    def build_pass(self,world,c,route,parts,now):
+        from free_traffic import local_point
+        if now<c.get('passRetry',0.):return False
+        c['passRetry']=now+1.2
+        info=self.info(c)
+        # No overtaking a red-light queue, or negotiating a tight crossing
+        # while another vehicle holds the junction.
+        if info and info[0]<STOP and info[1]['junction']['holder']!=c['id']:return False
+        blocked=self.obstruction(c,route,17.)
+        if blocked is None or now<self.next_plan:return False
+        # Another passing car within the same local corridor gets priority.
+        if any(o is not c and o.get('passPath') and gap(c['position'],o['position'])<45 for o in self.traffic.cars.values()):return False
+        # Reserve only an open corridor. Opposing vehicles already near the
+        # manoeuvre must pass first; later arrivals are held by npc_step.
+        for o in self.traffic.cars.values():
+            if o is c or o.get('towed') or o['hp']<=0:continue
+            if abs(angle_delta(c['yaw'],o['yaw']))>2.25 and o.get('npc') and gap(c['position'],o['position'])<33 and abs(o['speed'])>1.5:return False
+        total=min(32.,max(18.,blocked+13.))
+        for entry in self.routes[c['route']]:
+            ahead=signed_distance(route,c['d'],entry['d'])
+            if -CLEAR<=ahead<=total+STOP and entry['junction']['holder']!=c['id']:
+                total=min(total,ahead-STOP-.8)
+        if total<max(15.,blocked+8.):return False
+        self.next_plan=now+.35
+        for side in (-3.15,2.85):
+            for lead in (6.,3.8):
+                # If we already stopped nose-to-tail, a short checked
+                # reverse section creates room for the lateral manoeuvre.
+                for back in (0.,3.5,6.):
+                    if back and any(-CLEAR-back<signed_distance(route,c['d'],e['d'])< -CLEAR for e in self.routes[c['route']]):continue
+                    start=c['d']-back;path=[];prev=c['position'];angle=c['yaw'];ok=True
+                    if back:
+                        for i in range(1,math.ceil(back/.65)+1):
+                            d=c['d']-back*i/math.ceil(back/.65)
+                            x,z,a=route.sample(d);q=[x,self.traffic.terrain.height(x,z)+.085,z]
+                            if self.traffic.occupied(world,c,q,a,parts):ok=False;break
+                            path.append((d,q,a,True));prev=q;angle=a
+                    if not ok:continue
+                    span=total+back;n=math.ceil(span/.65)
+                    for i in range(1,n+1):
+                        s=span*i/n;d=start+s
+                        t=min(1.,s/lead,max(0.,(span-s)/7.))
+                        offset=side*t*t*(3.-2.*t)
+                        x,z,a=route.sample(d);q=local_point([x,0.,z],a,offset,0.)
+                        q[1]=self.traffic.terrain.height(q[0],q[2])+.085
+                        yaw=math.atan2(prev[0]-q[0],prev[2]-q[2])
+                        if abs(angle_delta(yaw,angle))>1.5 or self.traffic.occupied(world,c,q,yaw,parts):
+                            ok=False;break
+                        path.append((d,q,yaw,False));prev=q;angle=yaw
+                    if ok and path:
+                        c.update(passPath=path,passSide=side,passSince=now,passBlocked=0.,passRetreat=False,
+                                 passTrail=[(c['d'],c['position'][:],c['yaw'])])
+                        return True
+        return False
+    def pass_step(self,world,c,step,parts):
+        path=c.get('passPath')
+        if not path:return False
+        d,q,yaw,reverse=path[0];p=c['position'];distance=gap(p,q)
+
+        if distance<.025:
+            if self.traffic.occupied(world,c,q,yaw,parts):
+                c.update(speed=0.,brake=True,passBlocked=c.get('passBlocked',0.)+step);return True
+            c.update(position=q[:],yaw=yaw)
+            c['d']=d%self.traffic.routes[c['route']].length;path.pop(0)
+            if not c.get('passRetreat'):c['passTrail'].append((c['d'],c['position'][:],c['yaw']))
+            if not path:
+                c.pop('passPath',None);c.pop('passTrail',None);c['indicator']=0
+            return True
+        v=min(distance,(2.3 if reverse else 4.5)*step)
+        next_p=[p[i]+(q[i]-p[i])*v/distance for i in range(3)]
+        next_p[1]=self.traffic.terrain.height(next_p[0],next_p[2])+.085
+
+        if self.traffic.occupied(world,c,next_p,yaw,parts):
+            c.update(speed=0.,brake=True,passBlocked=c.get('passBlocked',0.)+step)
+            if c['passBlocked']>4. and not c.get('passRetreat'):
+                retreat=[];prev=p;ok=True
+                for rd,rp,ra in reversed(c.get('passTrail',[])):
+                    if gap(prev,rp)<.025:continue
+                    dx=rp[0]-prev[0];dz=rp[2]-prev[2]
+                    reverse=math.sin(ra)*dx+math.cos(ra)*dz>0
+                    if self.traffic.occupied(world,c,rp,ra,parts):ok=False;break
+                    retreat.append((rd,rp,ra,reverse));prev=rp
+                if ok and retreat:c.update(passPath=retreat,passRetreat=True,passBlocked=0.)
+            return True
+        c.update(position=next_p,yaw=yaw,speed=(-1 if reverse else 1)*v/step,steer=angle_delta(yaw,c['yaw']),brake=False,
+                 indicator=-1 if c.get('passSide',0)<0 else 1,passBlocked=0.)
+        return True
+    def npc_step(self,world,c,step,parts,now):
+        from free_traffic import approach,wrap,clamp,transmission
+        route=self.traffic.routes[c['route']];p=c['position'];yaw=c['yaw'];old=max(0.,c['speed'])
+        local=self.local_static(world,c,parts)
+        if self.pass_step(world,c,step,local):
+            transmission(c,c['speed'],.45,step);return
+        _,_,ahead=route.sample(c['d']+4.5)
+        turn=wrap(ahead-yaw)
+        target=c['cruise']*max(.38,1-abs(turn)*.7)*(.35+.65*c['hp']/100)
+        burning=c.get('fireAt') is not None and c.get('explodedAt') is None
+        if burning or c.get('driverFlee'):target=0.
+        desired,gate=self.limit(c,target,step,now);target=desired
+        # The opposing lane is reserved while a checked detour is in
+        # progress. Do not stop a car behind the overtaking vehicle.
+        for o in self.traffic.cars.values():
+            if o is c or not o.get('passPath'):continue
+            dx=o['position'][0]-p[0];dz=o['position'][2]-p[2]
+            if gap(p,o['position'])<28. and -math.sin(yaw)*dx-math.cos(yaw)*dz>0. and abs(angle_delta(yaw,o['yaw']))>1.9:target=0.;break
+        # Detect a traffic obstruction early, not only after touching it.
+        if not burning and not c.get('driverFlee') and self.build_pass(world,c,route,local,now):
+            if self.pass_step(world,c,step,local):transmission(c,c['speed'],.45,step);return
+        look=max(4.,old*.9+2.,old*old/8.+2.)
+        for dist in (1.,3.,5.,8.,12.):
+            if dist>look+2.:break
+            x,z,a=route.sample(c['d']+dist);q=[x,self.traffic.terrain.height(x,z)+.085,z]
+            if self.traffic.occupied(world,c,q,a,local):
+                target=min(target,math.sqrt(8.*max(0.,dist-1.1)));break
+        speed=approach(old,target,(9. if target<old else 2.8)*step)
+        if gate is not None:speed=min(speed,gate)
+        nd=(c['d']+speed*step)%route.length;x,z,a=route.sample(nd);q=[x,self.traffic.terrain.height(x,z)+.085,z]
+        if self.traffic.occupied(world,c,q,a,local):
+            self.traffic.collision(world,c,q,a,speed,local,now);speed=0.;nd=c['d'];q=p;a=yaw
+        c.update(d=nd,position=q,yaw=a,speed=speed,steer=approach(c['steer'],clamp(-turn*1.5,-1.,1.),3.4*step),
+                 brake=speed<old-.015 or target==0.,indicator=1 if turn<-.24 else -1 if turn>.24 else 0)
+        transmission(c,speed,clamp((target-speed)*.25+.25,0.,1.) if target>0 else 0.,step)

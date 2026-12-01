@@ -124,6 +124,108 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(road_grip(road,0,10),1.)
         self.assertLess(road_grip(road,10,10),1.)
 
+    def test_traffic_signal_arbitration(self):
+        from free_world import FreeWorld
+        from traffic_flow import STOP, CLEAR, GREEN_MAX, YELLOW, ALL_RED
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic;flow=traffic.flow
+            self.assertEqual(len(flow.junctions),3)
+            self.assertTrue(all(len(j['arms'])==3 for j in flow.junctions))
+            # The northern junction is isolated from the two close southern ones.
+            j=next(j for j in flow.junctions if j['center']==[-65,-70])
+            choices=[(i,r) for i,rs in enumerate(flow.routes) for r in rs if r['junction'] is j]
+            ai,ar=choices[0];bi,br=next((i,r) for i,r in choices if r['arm']!=ar['arm'])
+            a,b=traffic.cars['car-1'],traffic.cars['car-2'];traffic.cars={a['id']:a,b['id']:b}
+            for c,i,r in ((a,ai,ar),(b,bi,br)):
+                route=traffic.routes[i];d=(r['d']-STOP)%route.length;x,z,yaw=route.sample(d)
+                c.update(route=i,d=d,position=[x,world.terrain.height(x,z)+.085,z],yaw=yaw,speed=0.,npc=True,parked=False,owner=None,hp=100)
+            j.update(active=next(i for i,arm in enumerate(j['arms']) if arm['id']==ar['arm']),phase='green',since=now[0],holder=None)
+            flow.advance(now[0])
+            self.assertEqual(flow.limit(a,6.,.05,now[0]),(6.,None))
+            self.assertAlmostEqual(flow.limit(b,6.,.05,now[0])[0],0.,places=6)
+            self.assertEqual(j['holder'],a['id'])
+            a['d']=(ar['d']+CLEAR+1.)%traffic.routes[ai].length
+            flow.advance(now[0]+1.)
+            self.assertIsNone(j['holder'])
+            flow.advance(now[0]+GREEN_MAX+.1)
+            self.assertEqual(j['phase'],'yellow')
+            flow.advance(now[0]+GREEN_MAX+YELLOW+.2)
+            self.assertEqual(j['phase'],'red')
+            flow.advance(now[0]+GREEN_MAX+YELLOW+ALL_RED+.3)
+            self.assertEqual(j['phase'],'green')
+            self.assertEqual(flow.limit(b,6.,.05,now[0]+GREEN_MAX+YELLOW+ALL_RED+.3),(6.,None))
+            self.assertEqual(j['holder'],b['id'])
+            # A blocked holder releases the intersection rather than keeping it
+            # red indefinitely, even when its wheels can no longer advance.
+            flow.advance(now[0]+GREEN_MAX+YELLOW+ALL_RED+7.)
+            self.assertIsNone(j['holder'])
+            self.assertIn(b['id'],j['blocked'])
+            for row in flow.snapshot():
+                self.assertLessEqual(sum(arm['state']=='green' for arm in row['arms']),1)
+
+    def test_traffic_overtakes_stationary_car_and_yields_to_oncoming(self):
+        from types import SimpleNamespace
+        from free_world import FreeWorld
+        from free_traffic import car_intersects
+        from traffic_flow import TrafficFlow
+        class Straight:
+            length=280.
+            def center(self,d):return [0.,100.-d%self.length]
+            def sample(self,d):return 1.55,100.-d%self.length,0.
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic
+            traffic.terrain=SimpleNamespace(height=lambda x,z:0.,water=lambda x,z:0.)
+            traffic.routes=[Straight()];traffic.service=None;world.village.npcs=[];world.players.clear()
+            c,blocked,oncoming=(traffic.cars[k] for k in ('car-1','car-2','car-3'))
+            c.update(route=0,d=30.,position=[1.55,.085,70.],yaw=0.,speed=0.,npc=True,parked=False,owner=None)
+            blocked.update(position=[1.55,.085,58.],yaw=0.,speed=0.,npc=False,hp=0)
+            oncoming.update(position=[-1.6,.085,48.],yaw=math.pi,speed=5.,npc=True,hp=100)
+            traffic.cars={v['id']:v for v in (c,blocked,oncoming)}
+            flow=TrafficFlow(traffic,{'roads':[],'roadJunctions':[]})
+            self.assertFalse(flow.build_pass(world,c,traffic.routes[0],[],now[0]))
+            traffic.cars.pop(oncoming['id'])
+            now[0]+=2.
+            self.assertTrue(flow.build_pass(world,c,traffic.routes[0],[],now[0]))
+            max_offset=0.
+            for _ in range(500):
+                if not c.get('passPath'):break
+                self.assertTrue(flow.pass_step(world,c,.05,[]))
+                self.assertFalse(car_intersects(c['position'],c['yaw'],blocked['position'],blocked['yaw']))
+                max_offset=max(max_offset,abs(c['position'][0]-1.55))
+            self.assertFalse(c.get('passPath'))
+            self.assertGreater(max_offset,2.5)
+            self.assertGreater(c['d'],42.)
+            self.assertAlmostEqual(c['position'][0],1.55,places=5)
+
+    def test_seated_driver_hits_do_not_destroy_vehicle(self):
+        from free_world import FreeWorld,ray_box
+        from free_traffic import driver_game_ray,recovery_at
+        from vehicle_service import PICKUP_WAIT
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);session=world.enter('a',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];traffic=world.traffic;c=traffic.cars['car-11']
+            traffic.cars={c['id']:c};world.village.npcs=[]
+            c.update(position=[0.,.085,120.],yaw=0.,speed=0.,npc=True,parked=True,owner=None)
+            row.update(position=[-4.,0.,120.],weapon='rifle')
+            now[0]+=4.
+            self.assertTrue(math.isfinite(driver_game_ray(c,[-4.,1.58,120.],[1.,0.,0.],8.,ray_box)))
+            self.assertTrue(math.isinf(driver_game_ray(c,[-4.,.35,120.],[1.,0.,0.],8.,ray_box)))
+            request={'action':'pulse','lease':session['lease'],'life':row['life'],'weapon':'rifle','direction':[1.,0.,0.]}
+            a=world.request('a',request)
+            self.assertEqual(a['shot']['driverHit']['hp'],10)
+            self.assertEqual(c['hp'],100)
+            now[0]+=.6;b=world.request('a',request)
+            self.assertTrue(b['shot']['driverHit']['defeated'])
+            self.assertEqual(c['hp'],100);self.assertEqual(c['speed'],0.)
+            self.assertFalse(c['npc']);self.assertIsNotNone(c['driverDefeatedAt'])
+            self.assertTrue(next(v for v in b['vehicles'] if v['id']==c['id'])['driverDefeated'])
+            self.assertEqual(recovery_at(c),now[0])
+            self.assertEqual(traffic.service.eligible(now[0]+PICKUP_WAIT+.1)[0]['id'],c['id'])
+            self.assertTrue(math.isinf(driver_game_ray(c,[-4.,1.58,120.],[1.,0.,0.],8.,ray_box)))
+
     def test_vehicle_damage_collision_and_repair(self):
         from free_world import FreeWorld, ray_box
         from free_traffic import vehicle_ray, vehicle_zone, vehicle_condition, FIRE_SECONDS, WRECK_FIRE_SECONDS

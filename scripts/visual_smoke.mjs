@@ -1119,7 +1119,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,towedVehiclePose} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,towedVehiclePose,TrafficSignalView} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1180,6 +1180,18 @@ console.log('Seated NPC identity transfers to pedestrian without allocating a ne
  service.clear();assert.equal(scene.children.length,0);
 }
 console.log('Fuel station, reusable recovery truck, collision and distance culling verified');
+{
+ const scene=new THREE.Scene(),signals=new TrafficSignalView(scene);
+ const rows=[{id:'junction-test',arms:[{id:'a',position:[0,0,0],yaw:0,state:'red'},{id:'b',position:[10,0,0],yaw:Math.PI/2,state:'green'}]}];
+ signals.sync(rows);assert.equal(signals.items.size,2);assert.equal(scene.children.length,1);
+ const first=signals.items.get('junction-test:a');assert.equal(first.lenses.red.material,signals.on.red);
+ rows[0].arms[0].state='green';rows[0].arms[1].state='red';signals.sync(rows);
+ assert.equal(signals.items.get('junction-test:a'),first);
+ assert.equal(first.lenses.green.material,signals.on.green);assert.equal(first.lenses.red.material,signals.off.red);
+ signals.step({x:100,z:100},20);assert.ok(!first.root.visible);
+ signals.clear();assert.equal(signals.items.size,0);assert.equal(scene.children.length,0);
+}
+console.log('Authoritative traffic lights, phase changes and scene cleanup verified');
 {
  const profile=WORLD_PERFORMANCE_PROFILES[0],scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true});
  traffic.performance=profile;

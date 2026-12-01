@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.40 · Repair & Recovery Reliability**
+**v0.15.41 · Smart Traffic & NPC Drivers**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.41 – Smart Traffic & NPC Drivers
+
+- Drei Kreuzungen mit serverseitig synchronisierten, bedarfsgeregelten Rot-/Gelb-/Grünphasen. Zufahrten erhalten getrennte Freigaben; bei blockierter Kreuzung wird die Freigabe nach einer Wartezeit zurückgestellt.
+- NPC-Fahrer bremsen anhand der tatsächlichen Fahrspur statt einer pauschalen Spielerentfernung. Stehende Fahrzeuge und Abschleppwagen können mit geprüften Ausweichbahnen umfahren werden, sofern Gegenverkehr, Ampeln, Gelände und Hindernisse dies zulassen. Ein blockierter Überholvorgang versucht die zuvor befahrene Bahn rückwärts zu verlassen.
+- Sitzende NPC-Fahrer haben eigene abstrakte Spieltrefferzonen und Lebenspunkte. Verletzte Fahrer bremsen und steigen nach kurzer Zeit aus, wenn ein sicherer Ausstieg möglich ist. Besiegte Fahrer bleiben zunächst im Sitz; das Fahrzeug bleibt intakt, kann übernommen oder vom Abschleppdienst abgeholt werden.
+- Sichtbare Ampeln ohne zusätzliche dynamische Lichtquellen; lokale Kollisionscaches, begrenzte Manöverplanung und F3-Diagnose für Kreuzungen, Überholvorgänge und fahrerlose Fahrzeuge.
 
 ## Neu in 0.15.40 – Repair & Recovery Reliability
 

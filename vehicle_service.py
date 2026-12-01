@@ -165,10 +165,11 @@ class TowService:
     def solids(self):
         return [p for p in self.station['parts'] if p['solid']] if self.station else []
     def snapshot(self):
+        from free_traffic import recovery_at
         if not self.station:return None
         return {'id':'tow-service','position':self.position[:],'yaw':self.yaw,'speed':self.speed,
                 'phase':self.phase,'target':self.target,'job':self.job,'reason':self.reason,
-                'queued':sum(c.get('explodedAt') is not None and not c.get('towed') for c in self.traffic.cars.values()),
+                'queued':sum(recovery_at(c) is not None and not c.get('towed') for c in self.traffic.cars.values()),
                 'width':2.5,'length':6.6,'height':2.65}
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p;yaw=self.yaw if yaw is None else yaw
@@ -261,7 +262,7 @@ class TowService:
     def eligible(self,now):
         # Reserve only the actual workshop/loading lane. A repaired car that
         # has already left the yard must not stop all further recoveries.
-        from free_traffic import car_bounds
+        from free_traffic import car_bounds,recovery_at
         bay=self.station['bay'];drop=self.station['drop']
         lane=([drop[0]-2.,bay[1],bay[2]-3.2],[bay[0]-drop[0]+5.,3.,6.4])
         blocked=[]
@@ -269,14 +270,14 @@ class TowService:
             if not c.get('towed') and overlap_box(*car_bounds(c['position'],c['yaw']),*lane):blocked.append(c)
         # A wreck in the loading lane is itself an urgent recovery job.
         # Healthy vehicles or a workshop job must clear it first.
-        if any(c.get('explodedAt') is None or c.get('serviceState') for c in blocked):
+        if any(recovery_at(c) is None or c.get('serviceState') for c in blocked):
             self.reason='workshop-lane-occupied';return []
-        jobs=[c for c in self.traffic.cars.values() if c.get('explodedAt') is not None and
-              now-c['explodedAt']>=PICKUP_WAIT and c.get('owner') is None and not c.get('serviceState') and
+        jobs=[c for c in self.traffic.cars.values() if recovery_at(c) is not None and
+              now-recovery_at(c)>=PICKUP_WAIT and c.get('owner') is None and not c.get('serviceState') and
               now>=c.get('towRetryAt',0.)]
         if blocked:
             ids={c['id'] for c in blocked};jobs=[c for c in jobs if c['id'] in ids]
-        return sorted(jobs,key=lambda c:(math.dist(self.position,c['position']),c['explodedAt'],c['id']))
+        return sorted(jobs,key=lambda c:(math.dist(self.position,c['position']),recovery_at(c),c['id']))
     def dispatch(self,world,now):
         jobs=self.eligible(now)
         if not jobs:return False
@@ -284,15 +285,17 @@ class TowService:
         self.start_plan(world,c['position'],now,'pickup')
         return True
     def cancel(self,world,now):
+        from free_traffic import recovery_at
         c=self.traffic.cars.get(self.target)
         if c and c.get('towed'):return
-        if c and c.get('explodedAt') is not None:c['towRetryAt']=now+20.
+        if c and recovery_at(c) is not None:c['towRetryAt']=now+20.
         self.target=None;self.retry=now;self.search=None;self.path=[];self.haulPath=[];self.speed=0.;self.waitSince=None
         # Never drive home just because the first wreck is inaccessible.
         # Start planning the next eligible job from the current position.
         if self.dispatch(world,now):return
         self.returnPending=True;self.start_plan(world,self.station['home'],now,'return')
     def tick(self,world,now,dt,parts):
+        from free_traffic import recovery_at
         if not self.station:return
         c=self.traffic.cars.get(self.target)
         if self.phase=='idle':
@@ -303,7 +306,7 @@ class TowService:
             return
         if self.phase=='return' and self.dispatch(world,now):return
         if self.phase=='checking-haul':
-            if not c or c.get('explodedAt') is None:self.cancel(world,now);return
+            if not c or recovery_at(c) is None:self.cancel(world,now);return
             self.search.advance(100)
             if not self.search.done:return
             if not self.search.path:
@@ -311,16 +314,16 @@ class TowService:
             self.haulPath=self.search.path;self.search=None
             self.phase='ready-load';self.waitSince=now
         if self.phase=='ready-load':
-            if not c or c.get('explodedAt') is None:self.cancel(world,now);return
+            if not c or recovery_at(c) is None:self.cancel(world,now);return
             yaw=yaw_to(c['position'],self.position)
             if not self.dynamic_clear(world,self.position,yaw,c['id'],parts) or not self.load_clear(world,c,yaw,parts):
                 self.reason='loading-area-blocked'
                 if now-self.waitSince>6.:self.cancel(world,now)
                 return
             self.yaw=yaw;self.loadFrom=c['position'][:];self.loadYaw=c['yaw'];self.reason='loading'
-            self.phase='loading';self.until=now+LOAD_SECONDS;c.update(towed=True,serviceState='loading');return
+            self.phase='loading';self.until=now+LOAD_SECONDS;c.update(towed=True,serviceState='loading',driverDefeatedAt=None,driverFlee=False);return
         if self.phase in ('pickup','haul','return'):
-            if self.phase=='pickup' and (not c or c.get('explodedAt') is None):self.cancel(world,now);return
+            if self.phase=='pickup' and (not c or recovery_at(c) is None):self.cancel(world,now);return
             dest=c['position'] if self.phase=='pickup' else self.station['drop'] if self.phase=='haul' else self.station['home']
             if self.search is None and not self.path:
                 if now<self.retry:return

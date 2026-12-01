@@ -7,7 +7,7 @@ from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
 from village_structure import prism_overlap, prism_ray
 from free_terrain import load_terrain
-from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects
+from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
 from village_maintenance import RepairCrew
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
@@ -306,6 +306,7 @@ class FreeWorld:
         out['vehicle']=row.get('vehicle')
         out['vehicles']=self.traffic.snapshot(self.players)
         out['trafficTime']=self.traffic.simulation_time()
+        out['trafficSignals']=self.traffic.flow.snapshot()
         # Former drivers now arrive in npcs/corpses, not a second render list.
         out['departedDrivers']=[]
         service=self.traffic.service
@@ -604,19 +605,32 @@ class FreeWorld:
             if npc['hp']<=0:continue
             t,zone=npc_game_hit(origin,direction,npc,stop)
             if t<stop:stop=t;target_block=None;target_scenery=None;target_npc=npc;target_zone=zone
-        target_vehicle=None
+        target_vehicle=None;target_driver=None;vehicle_entry=math.inf;scene_limit=stop
         for car in self.traffic.cars.values():
             if car.get('towed'):continue
             t=vehicle_ray(car,origin,direction,stop,ray_box)
-            if t<stop:stop=t;target_vehicle=car;target_block=None;target_scenery=None;target_npc=None
+            if t<stop:
+                # Preserve the nearest vehicle as the occluder. Only that
+                # vehicle's seated game avatar can receive the cabin hit.
+                stop=t;vehicle_entry=t;target_vehicle=car;target_driver=None;target_block=None;target_scenery=None;target_npc=None
         for key,other in self.players.items():
             if key==player or other.get('vehicle'):continue
             box,size=self.body_box(other['position'],1.12 if other['stance']=='crouch' else 1.6)
             t=ray_box(origin,direction,box,size,reach)
             if t<stop:stop=t;target=other;target_block=None;target_scenery=None;target_npc=None;target_vehicle=None
+        if target_vehicle is not None:
+            # Cabin targeting is an arcade rule, not a penetration model.
+            # Do not let a target behind the nearest car absorb the shot.
+            t=driver_game_ray(target_vehicle,origin,direction,min(scene_limit,reach,vehicle_entry+2.6),ray_box)
+            if math.isfinite(t):target_driver=target_vehicle;stop=t
         shot={'origin':origin,'direction':direction,'distance':stop,'impact':boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc,target_vehicle))}
         if now<row['shield']:return 'Spawn-Schutz aktiv',shot
         damage=self.damage_profiles[weapon][0]
+        if target_driver is not None:
+            defeated=self.traffic.hit_driver(self,target_driver,damage,now)
+            if defeated:row['score']+=1
+            shot['driverHit']={'id':target_driver['id'],'hp':target_driver.get('driverHp',100),'defeated':defeated}
+            return ('Fahrer besiegt' if defeated else 'Fahrer getroffen'),shot
         if target_vehicle is not None:
             point=[v+d*stop for v,d in zip(origin,direction)]
             zone=vehicle_zone(target_vehicle,point)
