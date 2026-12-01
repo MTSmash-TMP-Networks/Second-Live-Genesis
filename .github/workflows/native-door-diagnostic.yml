@@ -1,0 +1,19 @@
+name: Native door diagnostic
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  geometry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          npm install --no-audit --no-fund --save-exact three@0.170.0 esbuild@0.25.10
+          cp web/engine/*.js web/engine/*.json scripts/native_door_diagnostic.mjs .
+          curl -fsSL --retry 2 https://tevy.dev/models/timber-frame-house/v1/lod0.glb -o /tmp/house-a.glb
+          curl -fsSL --retry 2 https://tevy.dev/models/noodle-shop/v1/lod0.glb -o /tmp/shop-b.glb
+          curl -fsSL --retry 2 https://tevy.dev/models/supermarket-shell/v2/lod0.glb -o /tmp/shop-a.glb
+          ./node_modules/.bin/esbuild native_door_diagnostic.mjs --bundle --platform=node --format=esm --outfile=diagnostic.bundle.mjs
+          node diagnostic.bundle.mjs
