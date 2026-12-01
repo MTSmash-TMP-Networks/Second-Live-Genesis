@@ -26,7 +26,7 @@ import { HotelLobbyView } from './hotel_lobby.js';
 export { villageParts, villageColliders } from './village_damage.js';
 export {terrainHeight,terrainWater} from './free_terrain.js';
 export {vehicleBlocked,nearestVehicle} from './free_traffic.js';
-import {worldPixelRatio} from './free_world.js';
+import {worldPixelRatio,freeSkyState} from './free_world.js';
 export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex, WorldPerformance, WORLD_PERFORMANCE_PROFILES } from './free_world.js';
 import { NeighborRoomView, HallFacadeViews, hotelOpenings } from './hotel_connections.js';
 export { hotelOpenings } from './hotel_connections.js';
@@ -474,6 +474,52 @@ export class RoomRenderer {
   setCurtainsClosed(closed,immediate=false,decor={}){this.curtainControl?.setClosed(closed,immediate,decor);}
   advanceCurtains(dt,decor={}){this.curtainControl?.step(dt,decor);}
   get curtainProgress(){return this.curtainControl?.progress||0;}
+  setWorldDaylight(phase,decor={}){
+    if(!Number.isFinite(phase))return;
+    this.worldDaylight=.055+.945*freeSkyState(phase).day;
+    this.scene.backgroundIntensity=.12+.73*this.worldDaylight;
+    applyRoomDaylight(this,this.curtainProgress,decor);
+  }
+  setWindowWorld(view,prepare=null){
+    if(!view){if(this.worldWindow)this.worldWindow.visible=false;this.windowWorld=null;return;}
+    if(!this.worldWindow){
+      // A single off-axis render target behind the existing balcony/glass.
+      this.windowTarget=new THREE.WebGLRenderTarget(640,404,{depthBuffer:true});
+      const material=new THREE.MeshBasicMaterial({map:this.windowTarget.texture,toneMapped:false,side:THREE.FrontSide});
+      this.worldWindow=new THREE.Mesh(new THREE.PlaneGeometry(2.60,1.64),material);
+      this.worldWindow.name='Live Free World window';
+      this.worldWindow.position.set(-5.38,1.74,-1);this.worldWindow.rotation.y=Math.PI/2;
+      this.worldWindow.userData.noImpact=true;this.worldWindow.visible=false;
+      this.scene.add(this.worldWindow);
+      this.windowCamera=new THREE.PerspectiveCamera(65,1,.05,160);
+    }
+    this.windowWorld={view,prepare};this.windowRenderedAt=-Infinity;
+  }
+  drawWindowWorld(eye,mobile){
+    const w=this.worldWindow,source=this.windowWorld;
+    if(!w||!source||!source.view.terrain||this.xrMode.active)return;
+    const now=performance.now();
+    this.camera.updateMatrixWorld(true);w.updateMatrixWorld(true);
+    const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
+    if(eye[0]<=-5.30||this.curtainProgress>.995||!frustum.intersectsObject(w)||now-this.windowRenderedAt<(mobile?200:125))return;
+    // Virtual elevated hotel viewpoint overlooking the village.
+    // Mapping room -X to world -Z preserves window parallax.
+    const cx=-65,cy=7.5,cz=66,distance=Math.max(.08,eye[0]+5.38);
+    const x=cx-(eye[2]+1),y=cy+eye[1]-1.74,z=cz+distance;
+    const cam=this.windowCamera,n=cam.near;
+    cam.position.set(x,y,z);cam.lookAt(x,y,z-1);
+    cam.far=source.view.scene.userData.worldViewFar??130;
+    cam.projectionMatrix.makePerspective((cx-1.30-x)*n/distance,(cx+1.30-x)*n/distance,
+      (cy+.82-y)*n/distance,(cy-.82-y)*n/distance,n,cam.far);
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();cam.updateMatrixWorld(true);
+    const dt=Math.min(.25,Number.isFinite(this.windowRenderedAt)?(now-this.windowRenderedAt)/1000:.125);
+    source.prepare?.(now,{x,y,z,yaw:0,stance:'walk'},dt);
+    const r=this.renderer,old=r.getRenderTarget(),shadows=r.shadowMap.enabled;
+    try{
+      r.shadowMap.enabled=false;r.setRenderTarget(this.windowTarget);r.clear();r.render(source.view.scene,cam);
+      w.visible=true;this.windowRenderedAt=now;
+    }finally{r.setRenderTarget(old);r.shadowMap.enabled=shadows;}
+  }
   setRoomLight(on,decor={}){
     const ceiling=on&&(decor.surface_ceilinglamp||0)<4;
     if(this.ceilingLight)this.ceilingLight.intensity=ceiling?2.8:0;
@@ -613,6 +659,7 @@ export class RoomRenderer {
     if(w!==this.width||h!==this.height||dpr!==this.dpr){this.width=w;this.height=h;this.dpr=dpr;this.renderer.setPixelRatio(dpr);this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
     const fov=scopeZoom?28:65;if(this.camera.fov!==fov){this.camera.fov=fov;this.camera.updateProjectionMatrix();}
     this.camera.position.set(...eye);this.camera.lookAt(...target);
+    if(!worldScene&&!inLobby)this.drawWindowWorld(eye,mobile);
     if(worldScene){
      const info=this.renderer.info,autoReset=info.autoReset,start=performance.now();
      info.autoReset=false;info.reset();

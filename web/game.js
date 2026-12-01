@@ -7,6 +7,7 @@ let flashlightOn=false;
 let equipped=null, xrEntering=false, xrReturnFirst=true, posture=null, scopeZoom=false, lastWheel=-Infinity;
 let lobbyEnabled=false,lobbyState=null,lobbyTransition=false;
 let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,freeShape='cube',freeTexture=null,freeModelSource=null,freeLibrary=[],freeHintUntil=0,freeNoticeUntil=0,freeLastNotice='';
+let roomWorld=null,roomWorldPending=false,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
 let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0,freePeaks={};
 function freePhasePeak(name,start){if(freePerf)freePeaks[name]=Math.max(freePeaks[name]||0,performance.now()-start);}
 function togglePerformanceHud(){
@@ -300,6 +301,7 @@ function returnToRoom(message='Du bist wieder in deinem Zimmer.',notify=true){
  const p=candidates.find(([x,z])=>groundAt(x,z)>=-.05&&!coll(x,z))||[spawn[0],spawn[2]];
  Object.assign(player,{x:p[0],z:p[1],y:groundAt(...p),yaw:Math.PI,pitch:0,vy:0});
  audio.play('door');updateWorldStatus();$('notice').textContent=message;
+ roomWorldDirty=true;
  if(notify)lobbyRequest({action:'leave',lease:old.lease},true).catch(()=>{});
 }
 async function updateLobby(){
@@ -419,13 +421,86 @@ function enterPosture(id,kind){
  posture={id,kind,eye:pose.eye,yaw:pose.yaw,returnPose:{x:player.x,z:player.z,yaw:player.yaw,pitch:player.pitch,first},sleeping:false};
  first=true;Object.assign(player,{x:pose.x,z:pose.z,y:pose.y,vy:0,yaw:pose.yaw,pitch:pose.pitch,stance:'walk',eyeHeight:1.65});
  $('notice').textContent=kind==='sit'?'Du sitzt auf dem Sofa':'Du liegst im Bett';
+ if(kind==='lie'&&freeEnabled){const phase=roomPhase();if(phase===null||phase>=.75||phase<.25)setSleeping(true);}
  return true;
 }
-function setSleeping(on){
+function setSleeping(on,notify=true){
  if(!posture||posture.kind!=='lie')return;
  posture.sleeping=!!on;clearControls();$('sleep-overlay').hidden=!posture.sleeping;
+ $('sleep-status').textContent=posture.sleeping?'Warte auf die gemeinsame Welt …':'';
  $('notice').textContent=posture.sleeping?'Du schläfst':'Du bist aufgewacht';
+ if(notify){roomWorldDirty=true;void pollRoomWorld();}
 }
+function roomPhase(now=performance.now()){
+ return roomWorld?((roomWorld.dayPhase+Math.max(0,now-roomWorld.received)/1000/FREE_LAYOUT.daySeconds)%1):null;
+}
+function wantsWindow(){
+ if(posture?.sleeping||studioOpen||document.hidden||state.curtains_closed&&renderer.curtainProgress>.995)return false;
+ return player.x<1.5||dir()[0]<-.2;
+}
+function applyRoomPreview(result){
+ const now=performance.now();
+ freeView??=new FreeWorldView();
+ if(!roomPreview){
+  freeView.clear();
+  freeView.setPerformance(new WorldPerformance(0).profile);
+  roomPreview={revision:-1,blocks:[],scenery:[],roads:[],station:null,hospital:null};
+  renderer.setWindowWorld(freeView,(time,camera,dt)=>{
+   freeView.updateSky(time,camera,false);
+   freeView.traffic.step(dt,camera,null,true,freeView.trafficNight,time,false);
+   freeView.step(dt,camera,null,false,renderer.weaponModels);
+  });
+ }
+ const s=roomPreview;
+ if(Array.isArray(result.blocks)){s.blocks=result.blocks;freeView.setBlocks(s.blocks,result.revision,loadFreeTexture,loadFreeModel);}
+ if(Array.isArray(result.scenery)){s.scenery=result.scenery;s.roads=result.villageRoads||[];freeView.village.set(s.scenery,s.roads);}
+ if(Object.hasOwn(result,'serviceStation'))s.station=result.serviceStation;
+ if(Object.hasOwn(result,'hospital'))s.hospital=result.hospital;
+ if(Array.isArray(result.blocks)||Array.isArray(result.scenery)){
+  const rows=s.blocks.concat(s.scenery,s.station?[s.station]:[],s.hospital?[s.hospital]:[]);
+  freeView.setVegetationObstacles(rows,s.roads);
+  freeView.setWeatherObstacles([]);
+ }
+ if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
+ freeView.traffic.sync(result.vehicles||[],[],result.trafficTime,now);
+ freeView.traffic.signals.sync(result.trafficSignals||[]);
+ freeView.traffic.service.sync(s.station,result.towTruck,result.trafficTime,now);
+ freeView.traffic.medical?.sync(s.hospital,result.ambulance,result.trafficTime,now);
+ freeView.sync([...(result.peers||[]).filter(p=>!p.vehicle),...(result.npcs||[]),...(result.corpses||[])]);
+ freeView.syncClock(result.dayPhase,now,result.weatherTime);
+ s.revision=result.revision;
+}
+async function pollRoomWorld(){
+ if(!started||!freeEnabled||!accountProfile||!renderer||lobbyState||freeState||lobbyTransition||roomWorldPending)return;
+ const now=performance.now();
+ if(!roomWorldDirty&&now-roomWorldAt<1000)return;
+ const profile=accountProfile,epoch=hotelViewEpoch,sleeping=!!posture?.sleeping;
+ const preview=wantsWindow()&&(!roomPreview||now-(roomPreview.lastPoll??-Infinity)>=2000);
+ roomWorldPending=true;roomWorldDirty=false;roomWorldAt=now;
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+ try{
+  const response=await fetch('/api/hotel/world',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
+   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({sleeping,preview,revision:roomPreview?.revision??-1,position:[player.x,player.y,player.z]})});
+  if(!response.ok)throw Error('HTTP '+response.status);
+  const data=await response.json();
+  if(!started||accountProfile!==profile||epoch!==hotelViewEpoch||lobbyState||freeState||lobbyTransition)return;
+  roomWorld={...data,received:performance.now()};
+  renderer.setWorldDaylight(data.dayPhase,state.decor||{});
+  if(data.view){applyRoomPreview(data.view);roomPreview.lastPoll=now;}
+  else if(roomPreview)freeView.syncClock(data.dayPhase,performance.now(),data.weatherTime);
+  if(posture?.sleeping&&sleeping){
+   if(!data.night){
+    setSleeping(false,false);$('notice').textContent='Guten Morgen! Die Welt ist wieder hell.';
+   }else if(!data.sleeping){
+    setSleeping(false,false);$('notice').textContent='Schlafen nicht möglich – Bett prüfen.';
+   }else{
+    $('sleep-status').textContent=data.sleepCount+' / '+data.online+' Spieler schlafen'+(data.sleepCount<data.online?' · Warte auf die anderen':' · Die Nacht endet …');
+   }
+  }
+ }catch(e){if(posture?.sleeping)$('sleep-status').textContent='Keine Serverantwort – die Nacht wird nicht lokal übersprungen.';}
+ finally{clearTimeout(timer);roomWorldPending=false;if(roomWorldDirty)void pollRoomWorld();}
+}
+setInterval(pollRoomWorld,1000);
 function leavePosture(){
  if(!posture)return true;
  const previous=posture,base=previous.returnPose,oldY=player.y;
@@ -435,7 +510,7 @@ function leavePosture(){
  player.y=0;
  const place=candidates.find(([x,z])=>groundAt(x,z)>=-.05&&!coll(x,z,1.6));
  if(!place){player.y=oldY;setSleeping(false);$('notice').textContent='Kein freier Platz zum Aufstehen';return false;}
- posture=null;$('sleep-overlay').hidden=true;first=base.first;clearControls();
+ if(previous.sleeping)setSleeping(false);posture=null;$('sleep-overlay').hidden=true;first=base.first;clearControls();
  Object.assign(player,{x:place[0],z:place[1],y:groundAt(...place),vy:0,yaw:base.yaw,pitch:base.pitch,stance:'walk',eyeHeight:1.65});
  $('notice').textContent='Aufgestanden';return true;
 }
@@ -696,6 +771,7 @@ async function enterGame(){
   await refresh();if(protectedGame)sessionStorage.setItem('second_live_token',token);
   studioOpen=false;editingFromGame=false;renderer?.studio?.clear();document.body.classList.remove('character-editing');
   started=true;document.body.classList.add('playing');showPhonePage('home');$('phone').hidden=true;active=true;
+  roomWorldDirty=true;void pollRoomWorld();
   void refreshRoomModels().catch(e=>{$('room-model-message').textContent=e.message;});
   if(!mobile)canvas.requestPointerLock?.()?.catch?.(()=>{});
  }catch(e){if(!recoverAccountSession(e)){if(studioOpen)$('character-error').textContent=e.message;else $('loginerror').textContent=e.message;}}
@@ -979,6 +1055,7 @@ async function enterFreeWorld(){
   const result=await freeRequest({action:'enter',lease:hall.lease});
   if(lobbyState!==hall)return;
   lobbyState=null;resetHotelViews();renderer.lobby.clear();resetGreeting();chooseWeapon('none');
+  roomPreview=null;roomWorld=null;renderer.setWindowWorld(null);
   freeView??=new FreeWorldView();freeView.clear();freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;freePeaks={};
   freeState={lease:result.lease,life:0,blocks:[],peers:[],scenery:[],npcs:[],npcShots:new Map(),textures:[],revision:-1,online:1,hp:100,score:0,lastOK:performance.now(),pending:null,editing:false};
   freeHeld=null;freeSize=2;freeShape='cube';freeTexture=null;freeModelSource=null;freeLibrary=[];freeLibraryKey='';freeHintUntil=performance.now()+4000;freeNoticeUntil=0;freeLastNotice='';document.body.classList.remove('free-armed');
@@ -1738,6 +1815,7 @@ function frame(now,xrFrame){
   const openings=renderer.setHotelOpenings(accountProfile?.slot,state.walls||{});
   if(openings.hall)renderer.lobby.step(dt,null,false);
   renderer.setDoorOpen?.(!lobbyEnabled&&state.unlocked);
+  const phase=roomPhase(now);if(phase!==null)renderer.setWorldDaylight(phase,state.decor||{});
   renderer.advanceCurtains?.(dt,state.decor||{});
   if(state.unlocked&&!lobbyEnabled){part([0,-.12,-10],[10,.24,10],'a8a69a');part([-4.8,1.4,-10],[.2,2.8,10],'c1b6a6');part([4.8,1.4,-10],[.2,2.8,10],'c1b6a6');part([0,1.4,-15],[10,2.8,.2],'c1b6a6');}
   for(let [id,b] of Object.entries(bodies)){

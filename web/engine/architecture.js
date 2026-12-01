@@ -38,7 +38,7 @@ export function curtainBounds(id,progress){
 export function applyRoomDaylight(r,progress,decor={}){
  const t=Math.max(0,Math.min(1,progress)),surviving=(decor.surface_curtainrod||0)>=4?0:
   Number((decor.surface_curtain_l||0)<4)+Number((decor.surface_curtain_r||0)<4);
- const daylight=1-t*t*(3-2*t)*surviving/2;
+ const daylight=(1-t*t*(3-2*t)*surviving/2)*(r.worldDaylight??1);
  // Keep direct daylight blocked, but approximate dark-adapted vision with
  // a very small diffuse ambient contribution when the curtains are closed.
  // No change to lamp power, open-curtain lighting or exposure.

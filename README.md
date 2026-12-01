@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.58 · Service Lights & Automatic Updates**
+**v0.15.59 · Shared Night & Hotel Window**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.59 – Shared Night & Hotel Window
+
+- Live-Fensterblick auf die öffentliche Free World aus einer virtuellen erhöhten Hotelposition am Dorf. Die vorhandene Szene mit Gelände, Gebäuden, Fahrzeugen und NPCs wird durch das Fenster perspektivisch gerendert, ohne weiteren WebGL-Kontext oder Spieler-Login in der Free World. Begrenzte Auflösung und Aktualisierung (5/8 FPS). VR behält vorläufig den bisherigen Hintergrund.
+- Gemeinsame, im Welt-Datenspeicher persistierte Tageszeit. Zimmerbeleuchtung folgt der Free World; Vorhänge und Lampenschalter bleiben wirksam.
+- Nachts beginnt beim Hinlegen ins eigene Bett die Schlafabstimmung. Nur wenn alle aktiven Konten (Hotelzimmer, Flur und Free World) schlafen, endet nach kurzer Bestätigung die Nacht um 07:00. Spieler im Flur/Free World gelten als wach. Aufwachen bricht die Abstimmung ab, inaktive Zimmer-Sitzungen verfallen nach 15 Sekunden. Wetterzeit bleibt unverändert.
+- Schlafanzeige mit Anzahl schlafender und aktiver Spieler. Der Server prüft das Bett und entscheidet allein über den gemeinsamen Zeitsprung.
 
 ## Neu in 0.15.58 – Service Lights & Automatic Updates
 

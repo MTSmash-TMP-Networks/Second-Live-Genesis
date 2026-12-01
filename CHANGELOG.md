@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.59 – Shared Night & Hotel Window
+
+- Perspective live Free World window with throttled offscreen rendering and synchronized room daylight.
+- Persistent shared day clock, unanimous active-player sleep vote, morning at 07:00, awake public-area members and expired room presence handled by the server.
+
 ## 0.15.58 – Service Lights & Automatic Updates
 
 - Hide stale fallback beacons on imported service vehicles; animate native emergency-light materials or fit a verified cab-roof fixture.
