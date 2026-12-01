@@ -91,9 +91,11 @@ RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --form
 # Game-only runtime; retained player identity uses the standard library.
 FROM python:3.13-slim-bookworm
 WORKDIR /app
-COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py vehicle_handling.py vehicle_service.py village.py village_structure.py village_assets.py /app/
+COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py vehicle_handling.py vehicle_service.py village_maintenance.py village.py village_structure.py village_assets.py /app/
 COPY --chmod=0644 scripts/game_only_smoke.py /app/game_only_smoke.py
 COPY web/ /app/web/
+COPY scripts/download_vehicle_audio.py /tmp/download_vehicle_audio.py
+RUN python -u /tmp/download_vehicle_audio.py /app/web/assets/vehicle-audio && rm /tmp/download_vehicle_audio.py
 COPY optional-village/ /tmp/second-live-village/
 RUN python -c "from village_assets import bundle_village_assets; bundle_village_assets('/tmp/second-live-village','/app/web/assets/village')" \
     && rm -rf /tmp/second-live-village

@@ -175,6 +175,8 @@ class Traffic:
                          'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') else 0.,
                          'engineLoad':c.get('engineLoad',0.),'shiftSeq':c.get('shiftSeq',0),'shiftLeft':c.get('shiftLeft',0.),
                          'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),
+                         'impactSeq':c.get('impactSeq',0),'impactAge':max(0.,now-c['soundImpactAt']) if c.get('soundImpactAt') is not None else None,
+                         'impactMaterial':c.get('impactMaterial'),'impactPower':c.get('impactPower',0.),'impactPosition':c.get('impactPosition'),
                          'condition':vehicle_condition(c),'explosionSeq':c.get('explosionSeq',0),'towed':bool(c.get('towed')),'serviceState':c.get('serviceState'),
                          'fireRemaining':max(0.,FIRE_SECONDS-(now-c['fireAt'])) if c.get('fireAt') is not None and c.get('explodedAt') is None else None,
                          'explosionAge':max(0.,now-c['explodedAt']) if c.get('explodedAt') is not None else None})
@@ -232,17 +234,28 @@ class Traffic:
         c.update(npc=False,speed=0.,steer=0.,brake=True,input=[0.,0.],abandoned=now);reset_motion(c)
         return True
 
+    def impact_sound(self,c,position,material,strength,now):
+        if strength<.9 or now-c.get('soundImpactAt',-math.inf)<.40:return
+        c.update(impactSeq=c.get('impactSeq',0)+1,soundImpactAt=now,impactMaterial=material,
+                 impactPower=min(1.,.15+strength/17.),impactPosition=[position[0],position[1]+.65,position[2]])
+
     def collision(self,world,c,q,angle,speed,static,now):
         # Low-speed contact is blocking; player-controlled pedestrian impacts
         # are resolved separately using authoritative NPC state.
-        if abs(speed)<2.8 or now-c['impactAt']<.45 or not self.occupied(world,c,q,angle,static,walkers=False):return
-        other=next((o for o in self.cars.values() if o is not c and car_intersects(q,angle,o['position'],o['yaw'])),None)
+        if abs(speed)<.9 or not self.occupied(world,c,q,angle,static,walkers=False):return
+        other=next((o for o in self.cars.values() if o is not c and not o.get('towed') and car_intersects(q,angle,o['position'],o['yaw'])),None)
         strength=abs(speed)
         if other:
             vx=-math.sin(angle)*speed+math.sin(other['yaw'])*other['speed']
             vz=-math.cos(angle)*speed+math.cos(other['yaw'])*other['speed']
             strength=math.hypot(vx,vz)
-        if strength<2.8:return
+        material='metal' if other else 'stone'
+        if not other:
+            hit=next((o for o in static if vehicle_solid_intersects(q,angle,o)),None)
+            if isinstance(hit,dict):
+                material='wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('type') in ('glass','window') else 'stone'
+        self.impact_sound(c,q,material,strength,now)
+        if strength<2.8 or now-c['impactAt']<.45:return
         amount=max(1,min(45,round((strength-2.5)*3.3)))
         c['impactAt']=now
         self.hurt(c,vehicle_zone(c,other['position']) if other else (0 if speed>=0 else 1),amount,now)
@@ -252,11 +265,12 @@ class Traffic:
         return amount
 
     def player_impact(self,world,c,q,angle,speed,static,now):
-        if abs(speed)<2.8:return False,0.
         amount=self.collision(world,c,q,angle,speed,static,now)
+        if abs(speed)<2.8:return False,0.
         changed=False
         if amount and c['owner'] is not None:
             changed=world.vehicle_damage_structure(q,angle,speed)
+            changed=world.vehicle_damage_trees(q,angle,speed) or changed
             if changed:static[:]=self.static(world)
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
         struck=False

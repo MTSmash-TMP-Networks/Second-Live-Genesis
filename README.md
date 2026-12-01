@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.37 · Arcade Driving & Recovery Queue**
+**v0.15.38 · Living Village & Vehicle Audio**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.38 – Living Village & Vehicle Audio
+
+Die Free World erhält einen automatischen Reparaturauftrag für vorhandene Dorfbewohner. Nach 20 Sekunden ohne erneute Schäden laufen sie mit begrenzter Wegsuche zu beschädigten Gebäudeteilen, arbeiten sichtbar und reparieren nach je drei Sekunden einzelne Wand- oder Möbelteile. Sie setzen nahe Arbeiten fort und kehren danach zur ursprünglichen Tätigkeit zurück. Besetzte Reparaturvolumen bleiben gesperrt. Private Spielerbauten werden nicht automatisch verändert; nicht erreichbare Stellen werden später erneut versucht. Ein Auftrag gleichzeitig begrenzt die Serverlast.
+
+Fahrzeuge können Bäume beschädigen und fällen. Der Baum kippt sichtbar in Fahrtrichtung, hinterlässt einen Stumpf und wächst weiterhin nach der bisherigen persistenten Wartezeit nach. Die Darstellung aktualisiert nur betroffene Waldkacheln; maximal sechs gleichzeitig dargestellte fallende Bäume. Aufprallereignisse werden serverseitig nummeriert und mit Stärke, Material und Position synchronisiert. Metall-, Stein-, Holz- und Glasvarianten sowie Reparaturgeräusche werden lokal erzeugt. Glasvarianten setzen eine entsprechende Kollisionsklassifikation voraus.
+
+Optionale echte Motoraufnahmen: Beim Docker-Build werden drei CC0-Pitchvarianten des Originalsamples von [domasx2 (OpenGameArt)](https://lpc.opengameart.org/content/racing-car-engine-sound-loops) lokal gespeichert, normalisiert und überblendet. Drehzahl, Last, Fahrzeugprofil und Schaltpause steuern das Klangbild. Die drei Dateien stammen aus derselben Aufnahme und stellen keine drei unabhängig aufgenommenen Motoren dar. Falls der Download oder die Decodierung fehlschlägt, bleibt der synthetische Motor verfügbar. Lizenz und Herkunft stehen im Asset-Manifest. Die F3-Anzeige nennt die Anzahl tatsächlich geladener Aufnahmen und aktiver Reparatur-NPCs.
 
 ## Neu in 0.15.37 – Arcade Driving & Recovery Queue
 

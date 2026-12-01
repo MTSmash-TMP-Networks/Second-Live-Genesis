@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.38 – Living Village & Vehicle Audio
+- Automatische, sichtbare Reparaturaufträge für Dorfbewohner, begrenzte Wegsuche, Kollisionsschutz und Wiederaufnahme der ursprünglichen Tätigkeit.
+- Fahrzeugkontakt kann Bäume fällen; animierte Fallrichtung, persistenter Stumpf und Nachwachsen, inkrementelle Waldkacheln.
+- Synchronisierte Aufprallereignisse mit materialabhängigen, positionsbezogenen Geräuschen und Reparatur-Audio.
+- Optionale CC0-Motoraufnahme mit Drehzahl-/Lastüberblendung, lokaler Speicherung, Herkunftsmanifest und synthetischem Fallback.
+- F3-Diagnose und zusätzliche Regressionstests.
+
 ## 0.15.37 – Arcade Driving & Recovery Queue
 - Erreichbare Wracks zuerst: Anfahrts-/Ladebereichsprüfung, Rückstellung blockierter Aufträge, direkte Umplanung, Wiederholungsversuche.
 - Serverbasierte Arcade-Fahrphysik mit fünf Fahrzeugprofilen, automatischem Getriebe, Drehzahl/Last, Lenkungs- und Haftungsmodell, Handbremse, Ausrollen und Kollisions-Substeps.

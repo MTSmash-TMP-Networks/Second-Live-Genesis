@@ -42,6 +42,7 @@ function updatePerformanceHud(now,jsMs){
   'Fahrer Echtmodell: '+cars.filter(a=>a.driver?.userData.realisticStatus==='ready').length+' | Lädt: '+cars.filter(a=>a.driver?.userData.realisticStatus==='loading').length+' | Fehler: '+cars.filter(a=>a.driver?.userData.realisticStatus==='fallback').length,
   'Fahrzeugbrand: '+cars.filter(a=>vehicleFireActive(a.row)).length+' | Wracks: '+cars.filter(a=>a.row.condition==='exploded').length,
   'Ehemalige Fahrer zu Fuß: '+peers.filter(a=>a.target.driverCar&&!a.target.dead).length,
+  'NPC-Reparatur: '+peers.filter(a=>a.target.activity==='repair').length+' | Motor-Aufnahmen: '+(audio.engineRecordings?.filter(Boolean).length||0)+'/3',
   'Abschleppdienst: '+(freeState.towTruck?.phase||'nicht verfügbar')+' | Werkstatt: '+cars.filter(a=>a.row.serviceState==='repairing').length,
   'Sichtweite: '+(freeView.viewRange?.far||130)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear||45)+'–'+Math.round(freeView.viewRange?.fogFar||85)+' m',
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
@@ -888,6 +889,10 @@ function applyFreeSnapshot(s,result,initial=false){
  s.vehicle=nextVehicle;s.vehicles=Array.isArray(result.vehicles)?result.vehicles:[];
  if(!initial)for(const v of s.vehicles){
   const old=previousCars.get(v.id);
+  if(old&&(v.impactSeq||0)>(old.impactSeq||0)&&Number.isFinite(v.impactAge)&&v.impactAge<1.6){
+   const where=v.impactPosition||v.position,kind=['metal','stone','wood','glass'].includes(v.impactMaterial)?v.impactMaterial:'stone';
+   if(Math.hypot(where[0]-player.x,where[2]-player.z)<85)audio.play('crash-'+kind,v.id===nextVehicle?null:where,null,v.impactPower||.5);
+  }
   if(old&&(v.explosionSeq||0)>(old.explosionSeq||0)&&Number.isFinite(v.explosionAge)&&v.explosionAge<2.5&&
      Math.hypot(v.position[0]-player.x,v.position[2]-player.z)<100)audio.play('explosion',v.position,0,1);
  }
@@ -933,8 +938,11 @@ function applyFreeSnapshot(s,result,initial=false){
  if(Array.isArray(result.impacts))s.impacts=result.impacts;
  freeView.syncImpactMarks(s.impacts||[],s.blocks,s.scenery||[]);
  s.npcs=result.npcs||[];
- const nextShots=new Map();
+ const nextShots=new Map();s.repairSounds??=new Map();
  for(const npc of s.npcs){
+  if(npc.activity==='repair'&&Math.hypot(npc.position[0]-player.x,npc.position[2]-player.z)<25&&performance.now()-(s.repairSounds.get(npc.slot)||-Infinity)>850){
+   s.repairSounds.set(npc.slot,performance.now());audio.play('repair-hammer',[npc.position[0],npc.position[1]+1,npc.position[2]],null,.35);
+  }
   const sequence=npc.shot_seq||0;nextShots.set(npc.slot,sequence);
   if(!initial&&s.npcShots?.has(npc.slot)&&sequence>s.npcShots.get(npc.slot)&&npc.shot&&Math.hypot(npc.position[0]-player.x,npc.position[2]-player.z)<35){
    renderer.shot('pistol',npc.shot,freeView.effects);audio.play('shot',null,0);

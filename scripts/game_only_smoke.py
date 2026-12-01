@@ -142,8 +142,11 @@ class GameOnlyTest(unittest.TestCase):
             traffic.collision(world,taxi,q,0,10,[wall],now[0])
             self.assertLess(taxi['hp'],100)
             self.assertGreater(taxi['damage'][0],0)
-            hp=taxi['hp'];traffic.collision(world,taxi,q,0,10,[wall],now[0]+.1)
+            hp=taxi['hp'];seq=taxi['impactSeq'];traffic.collision(world,taxi,q,0,10,[wall],now[0]+.1)
             self.assertEqual(taxi['hp'],hp)
+            self.assertEqual(taxi['impactSeq'],seq)
+            self.assertEqual(taxi['impactMaterial'],'stone')
+            self.assertGreater(taxi['impactPower'],.15)
             traffic.reset_damage(taxi)
             traffic.hurt(taxi,0,45,now[0])
             self.assertEqual(vehicle_condition(taxi),'smoke')
@@ -906,6 +909,58 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(reopened.manifest(),list(KEYS))
             self.assertEqual(reopened.get('shop-a'),room_model_fixture())
             with self.assertRaises(CaptureError):reopened.get('../outside')
+
+    def test_vehicle_fells_tree_persistently(self):
+        from free_world import FreeWorld
+        from free_traffic import vehicle_solid_intersects
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            tree=next(r for r in world.village.rows.values() if r['kind']=='tree')
+            b,s=tree['bounds'];q=[b[0]+s[0]/2,b[1]+.085,b[2]+s[2]/2]
+            self.assertTrue(vehicle_solid_intersects(q,0.,tree))
+            self.assertFalse(world.vehicle_damage_trees(q,0.,1.))
+            self.assertTrue(world.vehicle_damage_trees(q,0.,8.))
+            self.assertEqual(tree['hp'],0)
+            self.assertEqual(tree['fallYaw'],0.)
+            self.assertNotIn(tree['id'],[r.get('id') for r in world.solid_rows()])
+            self.assertIn(tree['id'],world.village.regrow_at)
+            reopened=FreeWorld(tmp,lambda:now[0])
+            self.assertEqual(reopened.village.rows[tree['id']]['hp'],0)
+
+    def test_repair_crew_walks_works_and_rebuilds(self):
+        from free_world import FreeWorld
+        from village_structure import part_index
+        from village_maintenance import QUIET_SECONDS
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);world.enter('a',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+            structure=world.village.structure
+            part=structure.parts['building-0-0:'+str(part_index(7,1,1))]
+            structure.damage(part,4);part=structure.parts[part['id']]
+            b,s=part['bounds'];z=b[2]+s[2]/2
+            worker=world.village.npcs[0]
+            x=b[0]+s[0]+2.4
+            worker.update(position=[x,world.village.walk_height(x,z),z],home=[x,world.village.walk_height(x,z),z],target=None)
+            world.village.npcs=[worker]
+            world.players['a']['position']=[x+5,0.,z+3]
+            crew=world.maintenance;crew.damaged(part['building'],now[0])
+            crew.schedule(now[0]+QUIET_SECONDS-.1)
+            self.assertIsNone(crew.job)
+            now[0]+=QUIET_SECONDS+.1
+            origin=worker['position'][:];seen=set()
+            with patch.object(world,'blocked',return_value=False),patch.object(world.traffic,'build_blocked',return_value=False):
+                for _ in range(600):
+                    now[0]+=.05;crew.schedule(now[0])
+                    crew.step(worker,now[0],.05)
+                    if worker['moving']:seen.add('walking')
+                    if worker['activity']=='repair':seen.add('repair')
+                    if structure.parts[part['id']]['stage']==0:break
+            self.assertEqual(seen,{'walking','repair'})
+            self.assertEqual(structure.parts[part['id']]['stage'],0)
+            self.assertNotEqual(worker['position'],origin)
+            reopened=FreeWorld(tmp,lambda:now[0])
+            self.assertEqual(reopened.village.structure.parts[part['id']]['stage'],0)
 
     def test_village_tree_regrowth_persists_and_respects_builds(self):
         from village import Village, TREE_REGROW_SECONDS

@@ -299,7 +299,7 @@ class Village:
         with closing(sqlite3.connect(self.path)) as db,db:
             db.executemany('UPDATE village_state SET hp=100,regrow_at=NULL WHERE id=?',((key,) for key in ready))
         for key in ready:
-            self.rows[key]['hp']=100
+            self.rows[key]['hp']=100;self.rows[key].pop('fallYaw',None)
             del self.regrow_at[key]
         return True
     def damage_npc(self,npc,player,damage,now,zone='torso'):
@@ -368,6 +368,7 @@ class Village:
                     npc['vehicleDownUntil']=now+.3
                     npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
                 npc.update(vehicleDownAt=None,vehicleDownUntil=0.)
+            if getattr(self,'maintenance',None) and self.maintenance.step(npc,now,dt):continue
             if npc.get('driverCar'):
                 self.roam_driver(npc,now,dt,players,blocked);continue
             if staff:

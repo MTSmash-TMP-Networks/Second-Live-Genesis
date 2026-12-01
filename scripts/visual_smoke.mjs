@@ -648,6 +648,10 @@ import {villageTreeParts,VillageForest,VillageRoads} from './village_landscape.j
  forest.set([{...oak,hp:0}]);assert.equal(trees.children.length,1);
  assert.equal(villageTreeParts({...oak,hp:0})[0].type,'stump');
  forest.set([oak]);assert.ok(trees.children.length>1);
+ forest.set([{...oak,hp:0,fallYaw:0}]);assert.equal(forest.falls.size,1);
+ const fallen=forest.falls.get(oak.id).root;for(let i=0;i<20;i++)forest.step(.1);
+ assert.ok(Math.abs(fallen.quaternion.x)>.6);forest.clearFalls();assert.equal(forest.falls.size,0);
+ forest.set([oak]);
  forest.set([oak,{...oak,id:'far-oak',bounds:[[140,0,140],[1,6.5,1]]}]);
  forest.update({x:0,z:0},WORLD_PERFORMANCE_PROFILES[0],1000);
  assert.ok(trees.children.some(m=>m.visible)&&trees.children.some(m=>!m.visible));

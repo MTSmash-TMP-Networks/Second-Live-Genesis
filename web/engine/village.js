@@ -158,6 +158,7 @@ export class VillageView{
   }
  }
  step(dt){
+  this.forest.step(dt);
   const t=1-Math.exp(-Math.max(0,dt)*10);
   for(const e of this.buildings.values())if(e.doorPivot)e.doorPivot.rotation.y+=(e.doorAngle-e.doorPivot.rotation.y)*t;
  }

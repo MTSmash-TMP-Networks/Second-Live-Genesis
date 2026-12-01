@@ -8,6 +8,7 @@ from village import Village, ROADS
 from village_structure import prism_overlap, prism_ray
 from free_terrain import load_terrain
 from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects
+from village_maintenance import RepairCrew
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
@@ -163,6 +164,7 @@ class FreeWorld:
         self.village.vehicle_blocked=self.traffic.build_blocked
         self.traffic.place_initial(self)
         self.revision=1
+        self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
 
     def scene_packet(self):
@@ -215,7 +217,26 @@ class FreeWorld:
             for r in [*self.players.values(),*self.village.snapshot()]:
                 yield self.body_box(r['position'])
             for b in self.village.structure.solids():yield b['bounds']
+            from free_traffic import car_bounds
+            for c in self.traffic.cars.values():
+                if not c.get('towed'):yield car_bounds(c['position'],c['yaw'])
+            if self.traffic.service and self.traffic.service.station:yield self.traffic.service.bounds()
         if self.village.regrow(occupied()):self.revision+=1
+    def vehicle_damage_trees(self,position,yaw,speed):
+        if abs(speed)<3.2:return False
+        changed=False
+        for row in self.village.rows.values():
+            if row['kind']!='tree' or row['hp']<=0 or not vehicle_solid_intersects(position,yaw,row):continue
+            # Game damage values; a hard contact fells the trunk, slower
+            # contacts weaken it. Persist the existing health/regrowth state.
+            damage=min(100,max(12,round(abs(speed)*15)))
+            self.village.damage_tree(row,damage)
+            if row['hp']==0:
+                row['fallYaw']=yaw if speed>=0 else yaw+math.pi
+                self.clear_impacts([row['id']])
+            changed=True
+        if changed:self.revision+=1
+        return changed
     def vehicle_damage_structure(self,position,yaw,speed):
         # Fictional arcade destruction: only the contacted wall/door/furniture
         # cells, never an entire building. The saved damage and colliders use
@@ -239,6 +260,7 @@ class FreeWorld:
         if not changed:return False
         destroyed=[p['id'] for p in changed if p['hp']<=0]
         if destroyed:self.clear_impacts(destroyed)
+        for building in {p['building'] for p in changed}:self.maintenance.damaged(building,self.clock())
         self.revision+=1
         return True
 
@@ -247,6 +269,7 @@ class FreeWorld:
         return list(SPAWN)
     def tick_village(self,now):
         self.regrow_village()
+        self.maintenance.schedule(now)
         before=self.village.door_revision
         self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
         if before!=self.village.door_revision:self.revision+=1
@@ -610,6 +633,7 @@ class FreeWorld:
             key=target_scenery['id']
             if target_scenery['kind']=='building-part':
                 notice=self.village.structure.damage(target_scenery,self.damage_profiles[weapon][1])
+                self.maintenance.damaged(target_scenery['building'],now)
                 part=self.village.structure.parts[key]
                 if part['hp']<=0:self.clear_impacts([key])
                 else:self.record_impact(key,'building',part['building'],shot,part['stage'])

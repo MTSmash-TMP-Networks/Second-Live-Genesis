@@ -219,7 +219,8 @@ export function applyVillageStaffUniform(root,role){
 export function applyVillageActivity(root,activity,moving,dt){
  const u=root.userData;if(!u.villageNpc)return;
  const staff=activity==='checkout'||activity==='barista';
- const active=!moving&&(['visit','browse','cafe'].includes(activity)||staff);
+ const work=activity==='repair';
+ const active=!moving&&(['visit','browse','cafe'].includes(activity)||staff||work);
  const t=1-Math.exp(-Math.max(0,Math.min(.25,dt))*5);
  u.villageActivityWeight=(u.villageActivityWeight||0)+((active?1:0)-(u.villageActivityWeight||0))*t;
  const weight=u.villageActivityWeight;if(weight<.001)return;
@@ -227,6 +228,12 @@ export function applyVillageActivity(root,activity,moving,dt){
  const phase=u.villageActivityPhase,pitch=(.08+.06*Math.sin(phase*1.65))*weight,yaw=Math.sin(phase*.9)*.18*weight;
  const rig=roomRig(root);
  if(rig){
+  if(work){
+   const hit=(.5+.5*Math.sin(phase*9.5))**2;
+   bend(root,rig,'Right','Arm','ForeArm','Hand',[.12,-.34-hit*.25,-.9],[0,-.7+hit*.85,-1]);
+   bend(root,rig,'Left','Arm','ForeArm','Hand',[-.18,-.55,-.84],[0,.24,-1]);
+   avatarBoneOffset(root,rig.Spine2||rig.Spine1||rig.Spine,X,.12*weight);
+  }
   avatarBoneOffset(root,rig.Head,X,pitch);
   avatarBoneOffset(root,rig.Head,Y,yaw);
   if(activity==='browse'||activity==='cafe')avatarBoneOffset(root,rig.RightForeArm,X,-(.13+.07*Math.sin(phase*1.4))*weight);
@@ -240,6 +247,7 @@ export function applyVillageActivity(root,activity,moving,dt){
   }
  }else if(u.head){
   remember(root,u.head);u.head.rotation.x+=pitch;u.head.rotation.y+=yaw;
+  if(work){const hit=.5+.5*Math.sin(phase*9.5);for(let i=0;i<2;i++){remember(root,u.arms[i]);remember(root,u.elbows[i]);u.arms[i].rotation.x+=(.55+.45*(i?hit:0))*weight;u.elbows[i].rotation.x+=(.6+.3*(i?hit:0))*weight;}}
   if(staff){
    const gesture=(.5+.5*Math.sin(phase*1.6))**3;
    for(let i=0;i<2;i++){remember(root,u.arms[i]);remember(root,u.elbows[i]);u.arms[i].rotation.x+=(.08+.14*gesture)*weight;u.elbows[i].rotation.x+=(.18+.24*gesture)*weight;}
