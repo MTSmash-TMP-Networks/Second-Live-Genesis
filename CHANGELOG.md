@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.56 – Native Door Access & Cashier
+
+- Korrekte Ausrichtung außermittiger Originaltüren, geprüfter Türdurchgang und native metrische Kollisionswände.
+- Kassiererin am Original-Kassenplatz statt alter Raumkoordinaten.
+- Docker-Regression für tatsächliche native Gebäudezugänge und Kassenstation.
+
 ## 0.15.55 – Native Interiors & Vehicle Motion
 
 - Versionierte Originalmöbel mit geometrisch geprüften Stellflächen und serverseitigen Kollisionsprofilen.

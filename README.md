@@ -1,10 +1,17 @@
 # Second Live – World Genesis
 
-**v0.15.55 · Native Interiors & Vehicle Motion**
+**v0.15.56 · Native Door Access & Cashier**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
-## Neu in 0.15.55 – Native Interiors & Vehicle Motion
+## Neu in 0.15.56 – Native Door Access & Cashier
+
+- Originaltüren anhand ihrer dünnen Achse ausrichten, nicht anhand der Verbindung vom Gebäudezentrum zur außermittigen Tür. Originalscharnier verwenden, beide Öffnungsrichtungen am GLB prüfen und die freie Öffnung im Profil speichern.
+- Native Fußböden auf 12 cm, Wand-Kollisionsdicke in Metern statt prozentualer Gebäudebreite. Server und Browser verwenden dieselben Kollisionsflächen. Keine zusätzliche Fassade und keine künstliche Tür.
+- Kassiererin unmittelbar neben der tatsächlichen Kasse; bei fehlender freier Station wird kein beliebiger Punkt im Markt gewählt.
+- Docker-Test muss einen realen offenen Türdurchgang für alle vier nativen Dorfmodelle, einen blockierenden geschlossenen Durchgang und eine kollisionsfreie Kassenstation nachweisen.
+
+## Historisch: 0.15.55 – Native Interiors & Vehicle Motion
 
 - Originalmöbel aus versionierten CC0-GLBs: Warenregale, Kasse, Kühlregal, Werkbank und Rollstuhl. Der Build vermisst Originaldateien und prüft freie, bodengestützte Stellflächen; ungeeignete Positionen werden ausgelassen. Keine nachgebaute Architektur.
 - Beide Wohnhaus-Slots verwenden vorläufig dasselbe eingerichtete Fachwerkhaus; das reine Schaufenstermodell wird durch einen eingerichteten Imbiss ersetzt. Der eigentliche Markt behält seine begehbare Hülle und erhält eigene Originalmöbel.

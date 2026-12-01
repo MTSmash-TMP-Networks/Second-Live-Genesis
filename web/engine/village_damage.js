@@ -9,11 +9,17 @@ export const villagePartIndex=(x,y,z)=>x+NX*z+WIDTH*y;
 const FACE_SPECS=[[1,0,0,2,0,8,0,8],[1,6,0,2,0,8,0,8],[0,0,2,1,0,8,1,6],[0,7,2,1,0,8,1,6],[2,0,0,1,1,7,1,6],[2,7,0,1,1,7,1,6]];
 const EDGES=[VILLAGE_XZ,VILLAGE_Y,VILLAGE_XZ],faceCache=new Map();
 export function villageFaces(row){
- const key=JSON.stringify(row.bounds);if(faceCache.has(key))return faceCache.get(key);
+ const key=JSON.stringify([row.bounds,row.fit?.nativeAccess?row.door?.floor:null]);if(faceCache.has(key))return faceCache.get(key);
  const [origin,size]=row.bounds;
+ let edges=EDGES;
+ if(row.fit?.nativeAccess){
+  const x=VILLAGE_XZ.slice(),z=VILLAGE_XZ.slice(),y=VILLAGE_Y.slice();
+  for(const [axis,values] of [[0,x],[2,z]]){const wall=Math.min(.085,.18/size[axis]);values[1]=wall;values[values.length-2]=1-wall;}
+  y[1]=Math.max(.001,Math.min(.19,((row.door?.floor??origin[1]+.12)-origin[1])/size[1]));edges=[x,y,z];
+ }
  const result=FACE_SPECS.map(([axis,layer,u,v,cs,ce,rs,re],face)=>{
   const a=[0,0,0],b=[0,0,0];
-  for(const [j,start,end] of [[axis,layer,layer+1],[u,cs,ce],[v,rs,re]]){a[j]=origin[j]+size[j]*EDGES[j][start];b[j]=origin[j]+size[j]*EDGES[j][end];}
+  for(const [j,start,end] of [[axis,layer,layer+1],[u,cs,ce],[v,rs,re]]){a[j]=origin[j]+size[j]*edges[j][start];b[j]=origin[j]+size[j]*edges[j][end];}
   const w={axis:u,verticalAxis:v,p:a.map((x,j)=>(x+b[j])/2),s:a.map((x,j)=>b[j]-x),cols:ce-cs,rows:re-rs,kind:axis===1?'floor':'wall'};
   const parts=polygons(w).map(({c,r,point,poly})=>{
    const cell=[0,0,0];cell[axis]=layer;cell[u]=cs+c;cell[v]=rs+r;

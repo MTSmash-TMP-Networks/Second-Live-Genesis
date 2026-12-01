@@ -1283,6 +1283,36 @@ class GameOnlyTest(unittest.TestCase):
         hospital=hospital_at(-33.,-93.,{'hospital':{**BUILDING_LAYOUT['service']['hospital'],'nativeOnly':True,'size':[18.,11.5,10.]}})
         self.assertFalse(any('bed-' in p['id'] or 'cabinet-' in p['id'] for p in hospital['parts']))
 
+    def test_real_native_building_access_and_cashier(self):
+        from village_structure import load_native_buildings
+        from free_world import FreeWorld
+        from pathlib import Path
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            for row in world.village.structure.rows.values():
+                if not row.get('fit',{}).get('nativeAccess'):continue
+                d=row['door'];self.assertTrue(d['usable'] and d['enabled'],row['id'])
+                self.assertGreaterEqual(d['width'],.58,row['id'])
+                d['open']=False
+                center=[d['front']-d['side']*.08,d['floor'],d['z']]
+                self.assertTrue(world.blocked(center),row['id']+' closed door must block')
+                d['open']=True
+                for i in range(-10,11):
+                    x=d['front']+d['side']*i*.08
+                    y=world.village.walk_height(x,d['z'])
+                    self.assertFalse(world.blocked([x,y,d['z']]),(row['id'],x,y,d['z']))
+            staff=next((n for n in world.village.npcs if n.get('staffRole')=='market'),None)
+            self.assertIsNotNone(staff,'original cashier has no valid station')
+            self.assertEqual(staff['hp'],100)
+            counter=world.village.structure.parts[staff['staffStation']]
+            p,s=counter['bounds'];x,y,z=staff['position']
+            distance=math.hypot(max(p[0]-x,0.,x-p[0]-s[0]),max(p[2]-z,0.,z-p[2]-s[2]))
+            self.assertLess(distance,.55,'cashier must stand immediately beside the original checkout')
+            self.assertFalse(world.blocked(staff['position']))
+
     def test_directional_vehicle_contact(self):
         from free_traffic import contact_normal,contact_impulse,planar_velocity
         n=contact_normal([0,0,0],0,[0,0,-2.5],0,(4,.4))

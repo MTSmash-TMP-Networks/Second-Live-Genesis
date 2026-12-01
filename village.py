@@ -45,9 +45,31 @@ STAFF_STATIONS=(
     (-107,'cafe','building-1-1','cafe-counter','barista',{'model':5,'body':1,'hair':1,'top':2,'topColor':0,'trousers':1,'trousersColor':3,'shoes':1,'beard':0,'height':1}),
 )
 
-def staff_anchor(building,counter):
-    """Stand between the rear wall and counter, aligned with its register."""
+def staff_anchor(building,counter,solids=(),blocks=()):
+    """Use the original checkout chair/register, not the legacy room centre."""
     b,s=building['bounds'];p,d=counter['bounds'];side=building['door']['side']
+    if counter.get('asset'):
+        cx,cz=p[0]+d[0]/2,p[2]+d[2]/2
+        target=counter.get('staffTarget',[cx,p[1],cz])
+        register=counter.get('registerTarget',[cx,p[1],cz])
+        candidates=[]
+        # Stay just outside the original prop's collision footprint, as its
+        # chair is part of the GLB. No standing inside the belt or shelves.
+        for axis in (0,2):
+            across=2 if axis==0 else 0
+            for sign in (-1,1):
+                edge=p[axis] if sign<0 else p[axis]+d[axis]
+                for offset in (0.,-.25,.25,-.50,.50,-.85,.85):
+                    q=[cx,p[1],cz]
+                    q[axis]=edge+sign*.31
+                    q[across]=max(p[across]+.10,min(p[across]+d[across]-.10,target[across]+offset))
+                    box=([q[0]-.25,q[1]+.015,q[2]-.25],[.5,1.585,.5])
+                    if not (b[0]+.28<q[0]<b[0]+s[0]-.28 and b[2]+.28<q[2]<b[2]+s[2]-.28):continue
+                    if any(prism_overlap(*box,o) for o in solids) or any(overlap(*box,*o) for o in blocks):continue
+                    candidates.append((math.hypot(q[0]-target[0],q[2]-target[2]),q))
+        if not candidates:return None,None
+        _,q=min(candidates,key=lambda v:v[0])
+        return q,math.atan2(q[0]-register[0],q[2]-register[2])
     inner_wall=b[0]+s[0]*(.085 if side==1 else .915)
     back_edge=p[0] if side==1 else p[0]+d[0]
     x=(inner_wall+back_edge)/2
@@ -181,7 +203,10 @@ class Village:
             if not building:continue
             counter=next((p for p in self.structure.by_building[building_id] if p.get('type')==kind),None)
             if not counter:continue
-            home,yaw=staff_anchor(building,counter)
+            home,yaw=staff_anchor(building,counter,tuple(self.structure.solids()),blocks)
+            if home is None:
+                print('Checkout station has no clear staff standing point:',counter['id'],flush=True)
+                continue
             box=([home[0]-.25,home[1]+.015,home[2]-.25],[.5,1.585,.5])
             npc={'slot':slot,'nickname':'Markt-Mitarbeiterin' if role=='market' else 'Cafe-Mitarbeiter',
                  'avatar':dict(avatar),'staffRole':role,'staffStation':counter['id'],'staffActivity':activity,
@@ -272,7 +297,7 @@ class Village:
     def walk_height(self,x,z):
         height=max(sidewalk_height(x,z),self.terrain.height(x,z) if self.terrain is not None else 0.)
         for row in self.structure.rows.values():
-            b,s=row['bounds'];top=b[1]+s[1]*.025
+            b,s=row['bounds'];top=row['door']['floor'] if row.get('fit',{}).get('nativeAccess') else b[1]+s[1]*.025
             if not b[0]-.25<=x<=b[0]+s[0]+.25 or not b[2]-.25<=z<=b[2]+s[2]+.25:continue
             for p in self.structure.colliders[row['id']]:
                 if p['bounds'][0][1]+p['bounds'][1][1]<=top+1e-7 and prism_overlap([x-.25,0.,z-.25],[.5,top,.5],p):

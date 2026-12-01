@@ -43,18 +43,22 @@ export function orientCityModel(raw){
  raw.traverse(o=>{
   if(!/^(front[_ -]?door|entrance[_ -]?door|door|door[_ -]?(left|right|l|r))$/i.test(o.name))return;
   const b=new THREE.Box3().setFromObject(o);if(b.isEmpty())return;
-  const c=b.getCenter(new THREE.Vector3());if(c.y>box.min.y+size.y*.65)return;
-  candidates.push({o,c});
+  const c=b.getCenter(new THREE.Vector3()),s=b.getSize(new THREE.Vector3());
+  if(c.y>box.min.y+size.y*.65||s.y<.85)return;
+  // Off-centre doors must NOT point along a vector from the centre of
+  // an asymmetric roof/woodshed: that rotates the entire building diagonally.
+  const axis=s.x<s.z?'x':'z',sign=c[axis]>=center[axis]?1:-1;
+  if(s[axis]>Math.max(.5,s[axis==='x'?'z':'x']*.45))return;
+  candidates.push({axis,sign,distance:Math.abs(c[axis]-center[axis])/Math.max(.1,size[axis])});
  });
+ candidates.sort((a,b)=>b.distance-a.distance);
  if(candidates.length){
-  const front=new THREE.Vector3();for(const e of candidates)front.add(e.c);front.multiplyScalar(1/candidates.length).sub(center);
-  if(Math.hypot(front.x,front.z)>Math.min(size.x,size.z)*.18){
-   raw.rotation.y-=Math.atan2(front.x,front.z);
-  }
+  const {axis,sign}=candidates[0];
+  raw.rotation.y+=axis==='x'?-sign*Math.PI/2:sign<0?Math.PI:0;
  }
- // Original doors, window frames, furnishings and material nodes are kept.
  group.updateWorldMatrix(true,true);return group;
 }
+
 export class VillageView{
  constructor(scene,{stableLighting=false}={}){
   this.root=new THREE.Group();this.root.name='Hidden village';scene.add(this.root);
@@ -269,7 +273,7 @@ export class VillageView{
   }
   const clone=asset.model.clone(true),placed=new THREE.Group(),wrapper=new THREE.Group();
   placed.name='Original GLB '+entry.key;placed.position.set(min[0]+s[0]/2,min[1],min[2]+s[2]/2);wrapper.rotation.y=front*Math.PI/2;
-  const floor=s[1]*.025;
+  const floor=row.fit?.entrance?.floor??s[1]*.025;
   const fitted=Number.isFinite(row.fit?.nativeScale)
     ?fitOriginalBuilding(clone,row.fit.nativeScale,[0,0,0],floor,asset.measured)
     :fitBuildingShell(clone,[s[2],s[1],s[0]],[0,0,0],floor,asset.measured);
@@ -283,7 +287,7 @@ export class VillageView{
   entry.nativeOnly=true;entry.nativeRoot=wrapper;entry.fittedRoot=null;entry.cityFit=!!asset.city;
   entry.mask.cuts.removeFromParent();entry.mask.cuts.visible=false;
   this.buildingRoot.add(placed);entry.imported=placed;
-  entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind});
+  entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind,motion:row.fit?.entrance?.motion??1});
   this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
   if(row.door?.usable===false)this.modelErrors[entry.key]='Originalmodell: kein begehbarer Eingang nachgewiesen';
   else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';

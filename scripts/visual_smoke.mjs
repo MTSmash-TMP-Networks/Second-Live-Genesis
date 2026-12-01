@@ -1594,3 +1594,17 @@ console.log('Original workshop replaces all generated building pieces, not just 
  assert.ok(Math.max(...changes)<.18,'own car snapped at a new packet');
 }
 console.log('Owner vehicle adaptive interpolation, irregular packets and bounded movement verified');
+
+{
+ const raw=new THREE.Group(),mat=new THREE.MeshStandardMaterial();
+ const add=(name,size,p)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(...size),mat);m.name=name;m.position.set(...p);raw.add(m);return m;};
+ add('floor',[8,.12,6],[0,.06,0]);add('back',[8,3,.18],[0,1.62,-2.91]);
+ add('side',[.18,3,6],[-3.91,1.62,0]);add('side2',[.18,3,6],[3.91,1.62,0]);
+ add('frontLeft',[4.0,3,.16],[-2,1.62,2.92]);add('frontRight',[2.9,3,.16],[2.55,1.62,2.92]);
+ const door=add('door',[1.1,2.1,.10],[.55,1.17,2.92]);
+ const oriented=orientCityModel(raw);oriented.updateWorldMatrix(true,true);
+ assert.ok(Math.abs(raw.rotation.y)<1e-8,'off-centre front door rotated the building diagonally');
+ const fit=fitOriginalBuilding(oriented,1,[0,0,0],.12);
+ const d=nativeDoorLeaves(fit,{axis:'z',side:1});assert.equal(d.length,1);
+}
+console.log('Off-centre native door retains cardinal building orientation');

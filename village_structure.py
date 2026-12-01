@@ -95,12 +95,20 @@ def clip(poly,n,k):
     return out
 
 @lru_cache(maxsize=48)
-def faces_for(origin,size):
+def faces_for(origin,size,native_floor=None):
     result=[]
+    # Native entrances use metre-scale collision walls, not 8.5% of the
+    # entire facade width. Keep the legacy Voronoi IDs and layout otherwise.
+    edges=EDGES
+    if native_floor is not None:
+        x=list(XZ);z=list(XZ);y=list(Y)
+        for axis,values in ((0,x),(2,z)):
+            wall=min(.085,.18/size[axis]);values[1]=wall;values[-2]=1-wall
+        y[1]=max(.001,min(.19,native_floor/size[1]));edges=(x,y,z)
     for axis,layer,u,v,cs,ce,rs,re in FACE_SPECS:
         a=[0.]*3;b=[0.]*3
         for j,start,end in ((axis,layer,layer+1),(u,cs,ce),(v,rs,re)):
-            a[j]=origin[j]+size[j]*EDGES[j][start];b[j]=origin[j]+size[j]*EDGES[j][end]
+            a[j]=origin[j]+size[j]*edges[j][start];b[j]=origin[j]+size[j]*edges[j][end]
         w={'axis':u,'verticalAxis':v,'p':[(x+y)/2 for x,y in zip(a,b)],'s':[y-x for x,y in zip(a,b)],'cols':ce-cs,'rows':re-rs}
         sites=[site(w,c,r) for r in range(w['rows']) for c in range(w['cols'])]
         parts=[]
@@ -127,19 +135,22 @@ def door_definition(row):
     floor=b[1]+s[1]*.025
     if fit.get('nativeOnly'):
         entry=fit.get('entrance',{})
+        if fit.get('nativeAccess'):floor=b[1]+entry.get('floor',.12)
         usable=bool(entry.get('usable'))
         width=max(0.,min(s[2]*.94,entry.get('width',0.))) if usable else 0.
         # Local +Z faces the street; local X becomes -side * world Z.
         center=z-side*entry.get('x',0.)
         center=max(b[2]+width/2,min(b[2]+s[2]-width/2,center))
         height=min(b[1]+s[1],b[1]+entry.get('height',floor-b[1]))
-        enabled=bool(usable and width>=.72 and entry.get('enabled'))
-        usable=bool(usable and width>=.72 and height-floor>=1.60)
+        min_width=.58 if fit.get('nativeAccess') else .72
+        enabled=bool(usable and width>=min_width and entry.get('enabled'))
+        usable=bool(usable and width>=min_width and height-floor>=1.60)
+        wall=min(s[0]*.085,.18) if fit.get('nativeAccess') else s[0]*.085
         return {'side':side,'front':front,'z':center,'width':width,'height':height,'floor':floor,
                 'usable':usable,'enabled':enabled and usable,'openOnly':usable and not enabled,
                 'open':usable and not enabled,
-                'bounds':[[front-s[0]*.085 if side==1 else front,b[1],center-width/2],
-                          [s[0]*.085,max(0.,height-b[1]),width]]}
+                'bounds':[[front-wall if side==1 else front,b[1],center-width/2],
+                          [wall,max(0.,height-b[1]),width]]}
     height=floor+fit['doorClearHeight'] if 'doorClearHeight' in fit else b[1]+(2.04 if row['kind']=='shop' else 2.40)
     # The visible leaf and server opening have exactly the same top and width.
     return {'side':side,'front':front,'z':z,'width':2*half,'height':height,'floor':floor,
@@ -211,8 +222,12 @@ def interior_layout(row):
         for item in row['fit'].get('furniture',[]):
             x,y,z=item['center'];w,h,depth=item['size']
             world_x=cx+side*z;world_z=cz-side*x
-            result.append({**item,'theme':theme,'side':side,'flip':False,'yaw':item['yaw']+side*math.pi/2,
-                           'bounds':[[world_x-depth/2,b[1]+y,world_z-w/2],[depth,h,w]]})
+            prop={**item,'theme':theme,'side':side,'flip':False,'yaw':item['yaw']+side*math.pi/2,
+                  'bounds':[[world_x-depth/2,b[1]+y,world_z-w/2],[depth,h,w]]}
+            for k in ('staffTarget','registerTarget'):
+                if k in item:
+                    px,py,pz=item[k];prop[k]=[cx+side*pz,b[1]+py,cz-side*px]
+            result.append(prop)
         return result
     for i,(kind,u,v,depth,height,width) in enumerate(INTERIOR_LAYOUTS[theme]):
         x=d['front']-side*u;z=d['z']-side*v
@@ -230,9 +245,13 @@ def furniture_parts(row):
         yield {**item,'id':row['id']+':'+str(i),'building':row['id'],'kind':'building-part',
                'furniture':True,'stage':stage,'hp':100-25*stage}
 
+def physical_faces(row):
+    floor=row['door']['floor']-row['bounds'][0][1] if row.get('fit',{}).get('nativeAccess') else None
+    return faces_for(*map(tuple,row['bounds']),floor)
+
 def parts_for(row):
     damage=row.get('damage',{})
-    for face,(_,parts) in enumerate(faces_for(*map(tuple,row['bounds']))):
+    for face,(_,parts) in enumerate(physical_faces(row)):
         for p in parts:
             i=p['index'];stage=damage.get(str(i),0)
             yield cut_entrance({**p,'id':row['id']+':'+str(i),'building':row['id'],'kind':'building-part','stage':stage,'hp':100-25*stage},row,face)
@@ -241,7 +260,7 @@ def parts_for(row):
 
 def colliders_for(row):
     damage=row.get('damage',{})
-    for face,(bounds,parts) in enumerate(faces_for(*map(tuple,row['bounds']))):
+    for face,(bounds,parts) in enumerate(physical_faces(row)):
         if not any(damage.get(str(p['index']),0)>=REMOVED for p in parts):
             yield cut_entrance({'id':row['id']+':solid:'+str(face),'kind':'building-solid','hp':100,'bounds':bounds},row,face)
         else:

@@ -1661,8 +1661,8 @@ function frame(now,xrFrame){
       if(onGround&&Math.abs(to-from)<=.22&&!freeWalkBlocked(freeState,x,to,z,height)){player.x=x;player.z=z;player.y=to;player.vy=0;return;}
       if(!freeWalkBlocked(freeState,x,player.y,z,height)){player.x=x;player.z=z;return;}
       if(Math.abs(player.vy)>.1)return;
-      const top=freeGround(obstacles,x,player.y+.20,z);
-      if(top>player.y+.001&&top-player.y<=.20&&!freeWalkBlocked(freeState,x,top,z,height)){player.x=x;player.z=z;player.y=top;player.vy=0;}
+      const top=freeGround(obstacles,x,player.y+.30,z);
+      if(top>player.y+.001&&top-player.y<=.30&&!freeWalkBlocked(freeState,x,top,z,height)){player.x=x;player.z=z;player.y=top;player.vy=0;}
      };
      if(dx)move(player.x+dx,player.z);if(dz)move(player.x,player.z+dz);
     }else{

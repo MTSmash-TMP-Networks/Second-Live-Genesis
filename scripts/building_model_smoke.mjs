@@ -37,7 +37,26 @@ const propBank=new Map();
 for(const key of ["prop-shelf","prop-checkout","prop-chiller","prop-workbench","prop-wheelchair"]){
  const raw=await model('world-models',key);if(!raw)continue;
  const s=visibleModelBounds(raw).getSize(new THREE.Vector3()).toArray();
- if(s.every(v=>Number.isFinite(v)&&v>.05&&v<8))propBank.set(key,{size:s,hash:hash('world-models',key)});
+ if(s.every(v=>Number.isFinite(v)&&v>.05&&v<8)){
+  const prop={size:s,hash:hash('world-models',key)};
+  if(key==='prop-checkout'){
+   const center=visibleModelBounds(raw).getCenter(new THREE.Vector3()),chairs=[],registers=[];
+   raw.traverse(o=>{
+    if(!o.isMesh&&!o.children.length)return;
+    const name=o.name||'';
+    const list=/chair|seat|stool/i.test(name)?chairs:/register|monitor|screen|till|terminal/i.test(name)?registers:null;
+    if(!list)return;
+    const b=visibleModelBounds(o);
+    if(!b.isEmpty())list.push(b.getCenter(new THREE.Vector3()).sub(center));
+   });
+   const avg=arr=>arr.reduce((v,p)=>v.add(p),new THREE.Vector3()).multiplyScalar(1/arr.length);
+   const target=chairs.length?avg(chairs):registers.length?avg(registers):new THREE.Vector3(s[0]*.32,0,s[2]*.34);
+   const facing=registers.length?avg(registers):new THREE.Vector3(target.x,0,-target.z);
+   prop.staffTarget=[target.x,target.z];prop.registerTarget=[facing.x,facing.z];
+   console.log('Checkout chair/register anchor:',JSON.stringify({chairs:chairs.length,registers:registers.length,staffTarget:prop.staffTarget,registerTarget:prop.registerTarget}));
+  }
+  propBank.set(key,prop);
+ }
 }
 function furnish(root,requests,limits,floor,allow=()=>true){
  root.updateWorldMatrix(true,true);
@@ -66,7 +85,13 @@ function furnish(root,requests,limits,floor,allow=()=>true){
     if(!ok)break;
    }
    if(!ok)continue;
-   out.push({index:req.index,type:req.type,asset:req.asset,hash:prop.hash,center:[x,y,z],size,yaw});break;
+   const item={index:req.index,type:req.type,asset:req.asset,hash:prop.hash,center:[x,y,z],size,yaw};
+   if(prop.staffTarget){
+    const c=Math.cos(yaw),s=Math.sin(yaw),rot=v=>[v[0]*c+v[1]*s,-v[0]*s+v[1]*c];
+    const t=rot(prop.staffTarget),r=rot(prop.registerTarget);
+    item.staffTarget=[x+t[0],y,z+t[1]];item.registerTarget=[x+r[0],y,z+r[1]];
+   }
+   out.push(item);break;
   }
  }
  return out;
@@ -81,10 +106,12 @@ for(const [key,base] of Object.entries(layout.village)){
  // the actual depth/width follow the selected GLB rather than a 10m cube.
  const shop=key.startsWith('shop'),max=key==='shop-a'?[26.5,6,22]:key==='shop-b'?[14,9,15]:[14,12,12];
  const scale=Math.min(1,max[0]/d.x,max[1]*.975/height,max[2]/d.z),h=height*scale/.975;
- const s=[d.z*scale,h,d.x*scale],floor=h*.025;
+ const floor=.12,s=[d.z*scale,height*scale+floor,d.x*scale];
  const sample=fitOriginalBuilding(native.clone(true),scale,[0,0,0],floor,measured);
- const entrance=nativeEntranceProfile(sample,s[2],s[0],floor);
- const fit={...base,nativeOnly:true,nativeScale:scale,nativeHash:hash('world-models',key),size:s,entrance};
+ const entrance=nativeEntranceProfile(sample,s[2],s[0],floor,shop?'shop':'house');
+ console.log('Native entrance details:',key,JSON.stringify(entrance));
+ assert.ok(entrance.usable&&entrance.enabled&&entrance.width>=.58,key+' no verified open original door corridor');
+ const fit={...base,nativeOnly:true,nativeAccess:true,nativeScale:scale,nativeHash:hash('world-models',key),size:s,entrance};
  if(key==='shop-a'&&entrance.usable){
   const points=grid(-s[2]*.36,s[2]*.36,-s[0]*.36,s[0]*.25);
   const preferred=[[[-4,1],[-7,1]],[[4,1],[7,1]],[[-4,-3],[-7,-3]],[[4,-3],[7,-3]]];
