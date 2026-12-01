@@ -248,6 +248,32 @@ class Traffic:
                 if not self.occupied(world,c,p,yaw,static):
                     c.update(position=p,yaw=yaw,d=nd,parked=False);break
             else:self.cars.pop(key,None)
+    def arm_tip(self,c,angles=None):
+        arm=c['armProfile'];points=arm['pivots']+[arm['tip']];a=angles if angles is not None else c['armAngles']
+        q=points[0][:];angle=0.
+        for i in range(3):
+            angle+=a[i];x,y,z=(points[i+1][j]-points[i][j] for j in range(3))
+            q=[q[0]+x,q[1]+math.cos(angle)*y-math.sin(angle)*z,q[2]+math.sin(angle)*y+math.cos(angle)*z]
+        p=local_point(c['position'],c['yaw'],q[0],q[2]);p[1]+=q[1]
+        return p
+    def step_arm(self,world,c,step,now,stale):
+        if not c.get('armProfile') or stale or c['hp']<=0:return
+        if abs(c['speed'])>.5 or any(abs(v)>.05 for v in c['input']):return
+        for i,(lo,hi) in enumerate(((-.9,1.05),(-1.35,1.25),(-1.55,1.55))):
+            a=c['armAngles'][:];a[i]=clamp(a[i]+c['armInput'][i]*step*.65,lo,hi)
+            if a==c['armAngles']:continue
+            p=self.arm_tip(c,a);ground=self.terrain.height(p[0],p[2])
+            old=self.arm_tip(c);old_ground=self.terrain.height(old[0],old[2])
+            if p[1]<ground-.20 and p[1]-ground<old[1]-old_ground:continue
+            if math.hypot(p[0]-c['position'][0],p[2]-c['position'][2])<1.6 and p[1]<c['position'][1]+2.5:continue
+            # Protect the load-bearing concrete frame and surrounding
+            # buildings. Fence/cabin contacts are handled by the site.
+            b=[p[0]-.12,p[1]-.12,p[2]-.12];d=[.24,.24,.24]
+            if any(part.get('constructionTile') and prism_overlap(b,d,part) for part in world.village.construction_solids()):continue
+            c['armAngles']=a
+        if now>=c.get('bucketAt',0.) and c.get('bucketAction'):
+            action=c['bucketAction'];c['bucketAt']=now+.55
+            if hasattr(world,'excavate'):world.excavate(c,self.arm_tip(c),action)
     def install_excavator(self,world):
         site=world.village.construction
         if not site:return
@@ -258,6 +284,7 @@ class Traffic:
         c={'id':EXCAVATOR,'kind':'excavator','assetModel':EXCAVATOR,'color':'#e9b533',
            'constructionMachine':True,'width':w,'height':h,'length':l,
            'assetHash':part['hash'],'modelScale':part['scale'],'operatorEye':spec['operatorEye'],'operatorDriver':spec.get('operatorDriver'),
+           'armProfile':spec.get('armProfile'),'armAngles':[0.,0.,0.],'armInput':[0.,0.,0.],'bucketSoil':0,'bucketAction':None,
            'home':p[:],'homeYaw':yaw,'position':p,'yaw':yaw,'speed':0.,'steer':0.,'brake':True,'indicator':0,
            'route':0,'d':0.,'cruise':0.,'owner':None,'ownerLife':None,'npc':False,'avatar':DEFAULT_AVATAR,
            'parked':True,'input':[0.,0.],'inputAt':self.last,'abandoned':None,'seatSlot':None,
@@ -273,7 +300,7 @@ class Traffic:
         for c in self.cars.values():
             owner=players.get(c['owner'])
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
-                         **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver')} if c.get('constructionMachine') else {}),
+                         **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver','armAngles','bucketSoil')} if c.get('constructionMachine') else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
@@ -656,6 +683,11 @@ class Traffic:
         value=data.get('drive',[0.,0.])
         need(isinstance(value,list) and len(value)==2 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in value),'Ungueltige Fahrzeugsteuerung',400)
         brake=data.get('handbrake',False);need(type(brake) is bool,'Ungueltige Fahrzeugbremse',400)
+        if c.get('constructionMachine'):
+            arm=data.get('arm',[0,0,0]);action=data.get('bucketAction')
+            need(isinstance(arm,list) and len(arm)==3 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in arm),'Ungueltige Baggersteuerung',400)
+            need(action in (None,'dig','dump','interact'),'Ungueltige Schaufelaktion',400)
+            c.update(armInput=arm[:],bucketAction=action)
         c.update(input=[0.,0.] if c.get('sinkingAt') is not None else [clamp(x,-1.,1.) for x in value],inputAt=now,handbrake=brake)
         row.update(position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
     def water_depth(self,x,z):
@@ -783,6 +815,7 @@ class Traffic:
                     continue
                 if c['owner'] is not None:
                     stale=now-c['inputAt']>=.8
+                    if c.get('constructionMachine'):self.step_arm(world,c,step,sim_now,stale)
                     throttle,turn=c['input'] if not stale else (0.,0.)
                     surface=road_grip(self.road_segments,p[0],p[2])
                     if self.service and self.service.station:

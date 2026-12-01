@@ -4,7 +4,7 @@ import {createOriginalInterior} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
-import {fitBuildingShell,fitOriginalBuilding,alignFlatbed,visibleModelBounds,mountNativeDoors,poseNativeDoors} from './model_fit.js';
+import {fitBuildingShell,fitOriginalBuilding,alignFlatbed,visibleModelBounds,mountNativeDoors,poseNativeDoors,excavatorRig,poseExcavator} from './model_fit.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} from './character.js';
@@ -454,8 +454,9 @@ export function createImportedVehicle(templateRoot,row){
  }
  const steering=findWheel(root,'steering_wheel');
  if(spec&&row.kind==='taxi')premiumTaxiSign(root,driver.roof);
+ const armRig=model.userData.excavator?excavatorRig(root):null;
  root.userData.ownedMaterials=owned;
- return {root,wheels,steering,steeringBase:steering?.quaternion.clone(),nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
+ return {root,armRig,wheels,steering,steeringBase:steering?.quaternion.clone(),nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
 }
 function releaseModel(model){
  if(!model)return;model.root.removeFromParent();
@@ -1735,6 +1736,7 @@ export class TrafficView{
     continue;
    }
    if(this.streaming&&this.terrain){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step(r,a.root,this.terrain,pose?.speed??r.speed??0);}
+   if(a.model.armRig){a.armAngles??=[0,0,0];for(let i=0;i<3;i++)a.armAngles[i]+=((r.armAngles?.[i]||0)-a.armAngles[i])*t;poseExcavator(a.model.armRig,a.armAngles);}
    a.phase=(a.phase+(attached||r.towed?0:(pose?.speed??(Number(r.speed)||0)))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
    const steer=-(pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035);
    for(const w of a.model.wheels){

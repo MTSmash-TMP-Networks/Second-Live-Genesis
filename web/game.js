@@ -1167,7 +1167,8 @@ function freeDriveInput(){
  return [keys.has('Space')?0:clamp(Number(keys.has('KeyW'))-Number(keys.has('KeyS'))+touchMove[1]),clamp(Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+touchMove[0])];
 }
 function freeHandbrake(){return !canPlay()||document.hidden||!document.hasFocus()||!!freeState?.editing||keys.has('Space');}
-function freeMove(s){return {action:'update',lease:s.lease,revision:s.revision,life:s.life,position:[player.x,player.y,player.z],yaw:player.yaw,stance:player.stance,weapon:s.vehicle?null:equipped,...(s.vehicle?{drive:freeDriveInput(),handbrake:freeHandbrake()}:{})};}
+function freeArmInput(){const active=canPlay()&&!document.hidden&&document.hasFocus()&&!freeState?.editing;const axis=(a,b)=>active?Number(keys.has(a))-Number(keys.has(b)):0;return {arm:[axis('KeyR','KeyF'),axis('KeyT','KeyG'),axis('KeyY','KeyH')],bucketAction:active?(keys.has('KeyJ')?'dig':keys.has('KeyK')?'dump':keys.has('KeyL')?'interact':null):null};}
+function freeMove(s){return {action:'update',lease:s.lease,revision:s.revision,life:s.life,position:[player.x,player.y,player.z],yaw:player.yaw,stance:player.stance,weapon:s.vehicle?null:equipped,...(s.vehicle?{drive:freeDriveInput(),handbrake:freeHandbrake(),...(s.vehicle==='construction-excavator'?freeArmInput():{})}:{})};}
 async function freeVehicleAction(action){
  const s=freeState;if(!s||s.editing||!canPlay()||lobbyTransition||s.seat)return;
  const target=action==='vehicle_enter'?freeVehicleTarget(s):null;
@@ -1322,7 +1323,7 @@ function updateFreeHint(vr=false){
  document.body.classList.toggle('free-notice',playing&&!!msg&&now<freeNoticeUntil);
  if(s.vehicle){
   $('interaction-prompt').hidden=!playing||!vehicleHintVisible(s,now);$('interaction-name').textContent='Fahrzeug · '+Math.round(Math.abs(s.vehicles.find(v=>v.id===s.vehicle)?.speed||0)*3.6)+' km/h';
-  $('interaction-actions').textContent=s.vehicles.find(v=>v.id===s.vehicle)?.kind==='excavator'?'W/S: Vorwärts/Rückwärts · A/D: Ketten drehen · Leertaste: Bremse · V: Ansicht · E: Aussteigen':'W: Gas · S: Bremsen / Rückwärts · A/D: Lenken · Leertaste: Handbremse · V: Ansicht · E: Aussteigen';
+  $('interaction-actions').textContent=s.vehicles.find(v=>v.id===s.vehicle)?.kind==='excavator'?'W/S: Fahren · A/D: Drehen · R/F: Arm · T/G: Stiel · Y/H: Schaufel · J: Graben · K: Abladen · L: Objekt bewegen · E: Aussteigen':'W: Gas · S: Bremsen / Rückwärts · A/D: Lenken · Leertaste: Handbremse · V: Ansicht · E: Aussteigen';
   $('touchInteract').textContent='Aussteigen';$('touchInteract').disabled=!playing||s.editing;
   for(const id of ['touchRepair','touchFire','touchReload','touchJump','touchSprint','touchCrouch','touchSecondary'])$(id).disabled=true;
   $('touchSecondary').hidden=$('touchZoom').hidden=$('held-model-size').hidden=$('touchRotateLeft').hidden=$('touchRotateRight').hidden=true;

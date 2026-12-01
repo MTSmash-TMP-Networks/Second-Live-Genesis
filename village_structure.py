@@ -138,6 +138,11 @@ def load_native_buildings(asset_root):
                     total+=len(group['pieces'])
                 if total>12000:raise ValueError('Native concrete-frame collision budget exceeded')
             if key=='construction-excavator':
+                arm=spec.get('armProfile')
+                if not isinstance(arm,dict):raise ValueError('Missing original excavator articulation')
+                points=arm.get('pivots',[])+[arm.get('tip',[])]
+                if len(points)!=4 or any(not isinstance(p,list) or len(p)!=3 or not all(finite(v) and abs(v)<=12 for v in p) for p in points):
+                    raise ValueError('Invalid original excavator articulation')
                 eye=spec.get('operatorEye',[])
                 if len(eye)!=3 or not all(finite(v) and abs(v)<=12 for v in eye):raise ValueError('Invalid excavator operator camera')
                 driver=spec.get('operatorDriver')

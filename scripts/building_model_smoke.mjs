@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,constructionFrameColliders} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,constructionFrameColliders,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
@@ -346,6 +346,13 @@ for(const [key,catalogue,cap,triangleBudget] of [
   // Keep the installed original asset. Use a named cab when the LOD
   // has one, otherwise use an unobstructed elevated operator view.
   const local=fitConstructionPart(raw,{...p,position:[0,-.07,0],yaw:Math.PI});
+  const metric=new THREE.Group();metric.add(local);
+  const rig=excavatorRig(metric),rest=rig.tooth.getWorldPosition(new THREE.Vector3());
+  assert.ok(rig.profile.pivots.every((p,i)=>i===0||Math.hypot(...p.map((v,j)=>v-rig.profile.pivots[i-1][j]))>.10),'Original excavator joints must be distinct');
+  for(let i=0;i<3;i++){const a=[0,0,0];a[i]=.22;poseExcavator(rig,a);assert.ok(rig.tooth.getWorldPosition(new THREE.Vector3()).distanceTo(rest)>.025,'Original excavator joint does not move bucket '+i);}
+  poseExcavator(rig,[0,0,0]);assert.ok(rig.tooth.getWorldPosition(new THREE.Vector3()).distanceTo(rest)<.001);
+  profiles.construction[key].armProfile=rig.profile;
+  console.log('Original excavator articulation:',JSON.stringify(rig.profile));
   const cabins=[];
   local.traverseVisible(o=>{
    if(!/(^|[_. -])(cab|cabin|operator.?cab)([_. -]|$)/i.test(o.name))return;
