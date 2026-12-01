@@ -507,7 +507,7 @@ class Village:
         print('Construction site not placed: no free level roadside parcel; existing builds preserved',flush=True)
 
     def construction_solids(self):
-        yield from (getattr(self,'construction',None) or {}).get('colliders',())
+        yield from (p for p in (getattr(self,'construction',None) or {}).get('colliders',()) if p['hp']>0)
 
     def solids(self):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)

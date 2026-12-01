@@ -7,7 +7,7 @@ from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
 from village_event import VillageEvent
 from village_structure import prism_overlap, prism_ray, walker_overlap
-from free_terrain import load_terrain
+from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
 from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
@@ -239,6 +239,7 @@ class FreeWorld:
         self.village.install_construction(self.native_buildings.get('construction'),occupied)
         self.service_damage=ServiceDamage(self)
         self.traffic.install_excavator(self)
+        self.load_construction_edits()
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self.village.event=VillageEvent(self)
@@ -268,6 +269,71 @@ class FreeWorld:
                 self.tick_village(now);self.preview_tick_at=now
             return self.window_snapshot(revision)
 
+    def load_construction_edits(self):
+        self.earth_edits={};self.construction_key=None
+        site=self.village.construction
+        if not site:return
+        self.construction_key=json.dumps(site['bounds'][0],separators=(',',':'))
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute('CREATE TABLE IF NOT EXISTS construction_earth(site TEXT NOT NULL,idx INTEGER NOT NULL,height INTEGER NOT NULL,PRIMARY KEY(site,idx))')
+            db.execute('CREATE TABLE IF NOT EXISTS construction_damage(site TEXT NOT NULL,id TEXT NOT NULL,hp INTEGER NOT NULL,PRIMARY KEY(site,id))')
+            for i,height in db.execute('SELECT idx,height FROM construction_earth WHERE site=?',(self.construction_key,)):
+                if 0<=i<len(self.terrain.heights) and -80<=height<=80:
+                    self.terrain.heights[i]=height;self.earth_edits[i]=height
+            damage=dict(db.execute('SELECT id,hp FROM construction_damage WHERE site=?',(self.construction_key,)))
+        for p in site['parts']+site['colliders']:
+            if p['id'] in damage and not p.get('constructionTile'):p['hp']=max(0,min(100,damage[p['id']]))
+        self.terrain._visual_packet=None
+    def damage_construction(self,identifier,amount):
+        site=self.village.construction
+        if not site:return False
+        p=next((p for p in site['parts'] if p['id']==identifier and p['asset'] in ('construction-fence','construction-cabin') and p['hp']>0),None)
+        if p is None:return False
+        p['hp']=max(0,p['hp']-amount)
+        for part in site['colliders']:
+            if part['id']==identifier:part['hp']=p['hp']
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',(self.construction_key,identifier,p['hp']))
+        self.revision+=1;return True
+    def excavate(self,c,tip,action):
+        site=self.village.construction
+        if not site or not self.construction_key:return False
+        x,y,z=tip;b,s=site['bounds']
+        if not(b[0]+1<x<b[0]+s[0]-1 and b[2]+1<z<b[2]+s[2]-1):return False
+        if action=='interact':
+            box=[x-.45,y-.45,z-.45];size=[.9,.9,.9]
+            for part in site['colliders']:
+                if part['hp']>0 and not part.get('constructionTile') and prism_overlap(box,size,part):
+                    return self.damage_construction(part['id'],35)
+            return False
+        ground=self.terrain.height(x,z)
+        if not ground-.24<=y<=ground+(.55 if action=='dig' else 1.65):return False
+        i=round((x+TERRAIN_HALF)/TERRAIN_STEP);j=round((z+TERRAIN_HALF)/TERRAIN_STEP)
+        if not(1<=i<TERRAIN_N-1 and 1<=j<TERRAIN_N-1):return False
+        gx=i*TERRAIN_STEP-TERRAIN_HALF;gz=j*TERRAIN_STEP-TERRAIN_HALF;k=j*TERRAIN_N+i
+        # The changed vertex influences its four adjacent heightfield cells.
+        # Keep that complete footprint inside the site and away from every
+        # permanent building, fence foundation, road and player-built object.
+        margin=TERRAIN_STEP+.18
+        if not(b[0]+margin<=gx<=b[0]+s[0]-margin and b[2]+margin<=gz<=b[2]+s[2]-margin):return False
+        def close(box):
+            p,d=box
+            return p[0]-margin<=gx<=p[0]+d[0]+margin and p[2]-margin<=gz<=p[2]+d[2]+margin
+        if any(close(p['bounds']) for p in site['parts']) or any(close(block_bounds(p)) for p in self.blocks.values()):return False
+        for other in self.traffic.cars.values():
+            if abs(other['position'][0]-gx)<2.7 and abs(other['position'][2]-gz)<2.7:return False
+        if any(abs(p['position'][0]-gx)<2.5 and abs(p['position'][2]-gz)<2.5 for p in self.players.values() if p.get('vehicle')!=c['id']):return False
+        old=self.terrain.heights[k];load=c.get('bucketSoil',0)
+        if action=='dig':amount=min(12,80+old,48-load);new=old-amount;load+=amount
+        elif action=='dump':amount=min(12,80-old,load);new=old+amount;load-=amount
+        else:return False
+        if amount<=0:return False
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute('INSERT OR REPLACE INTO construction_earth VALUES(?,?,?)',(self.construction_key,k,new))
+        self.terrain.heights[k]=new;self.earth_edits[k]=new;c['bucketSoil']=load
+        self.terrain._visual_packet=None
+        return True
+
     def window_snapshot(self,revision=-1):
         # Read-only public geometry and actors, without a Free World lease.
         if type(revision) is not int:revision=-1
@@ -286,6 +352,7 @@ class FreeWorld:
                           **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()],
                 villageRoads=ROADS,
                 blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
+        result['terrainEdits']=list(self.earth_edits.items())
         if revision<0:result.update(terrain=self.terrain.doc,terrainVisual=self.terrain.visual_packet())
         return result
 
@@ -442,6 +509,7 @@ class FreeWorld:
         if revision<0:
             out['terrain']=self.terrain.doc
             out['terrainVisual']=self.terrain.visual_packet()
+        out['terrainEdits']=list(self.earth_edits.items())
         out['vehicle']=row.get('vehicle')
         out['vehicles']=self.traffic.snapshot(self.players)
         out['trafficTime']=self.traffic.simulation_time()
@@ -739,9 +807,10 @@ class FreeWorld:
         p=row['position'];origin=[p[0],p[1]+(1.02 if row['stance']=='crouch' else 1.58),p[2]]
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
+        construction_hit=None
         for part in self.village.construction_solids():
             t=prism_ray(origin,direction,part,stop)
-            if t<stop:stop=t;boundary_hit=True
+            if t<stop:stop=t;boundary_hit=True;construction_hit=(t,part)
         service_hit=self.service_damage.hit_test(origin,direction,stop,ray_box)
         if service_hit[0]<stop:stop=service_hit[0];boundary_hit=True
         target_block=None
@@ -778,6 +847,11 @@ class FreeWorld:
         shot={'origin':origin,'direction':direction,'distance':stop,'impact':boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc,target_vehicle))}
         if now<row['shield']:return 'Spawn-Schutz aktiv',shot
         damage=self.damage_profiles[weapon][0]
+        if construction_hit and construction_hit[0]==stop and all(x is None for x in (target,target_block,target_scenery,target_npc,target_vehicle)):
+            part=construction_hit[1]
+            if self.damage_construction(part['id'],damage):
+                shot['constructionHit']={'id':part['id'],'hp':part['hp']}
+                return ('Baustellenteil zerstoert' if not part['hp'] else 'Baustellenteil beschaedigt'),shot
         if math.isfinite(service_hit[0]) and service_hit[0]==stop and all(x is None for x in (target,target_block,target_scenery,target_npc,target_vehicle)):
             _,kind,service,part=service_hit
             point=[v+d*stop for v,d in zip(origin,direction)]

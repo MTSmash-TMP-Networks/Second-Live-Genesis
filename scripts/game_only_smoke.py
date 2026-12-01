@@ -35,6 +35,24 @@ def room_model_fixture(change=None):
     return struct.pack('<IIIII',0x46546c67,2,28+len(js)+len(vertices),len(js),0x4e4f534a)+js+struct.pack('<II',len(vertices),0x004e4942)+vertices
 
 class GameOnlyTest(unittest.TestCase):
+    def test_construction_earth_conservation(self):
+        from free_terrain import H,STEP,N
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp)
+            world.village.construction={'bounds':[[0,0,0],[20,10,20]],'parts':[],'colliders':[]}
+            world.load_construction_edits()
+            world.traffic.cars.clear()
+            c={'id':'test-excavator','bucketSoil':0}
+            k=round((10+H)/STEP)*N+round((10+H)/STEP)
+            world.terrain.heights[k]=0
+            self.assertTrue(world.excavate(c,[10,0,10],'dig'))
+            self.assertEqual(world.terrain.heights[k],-12)
+            self.assertEqual(c['bucketSoil'],12)
+            self.assertTrue(world.excavate(c,[10,0,10],'dump'))
+            self.assertEqual(world.terrain.heights[k],0)
+            self.assertEqual(c['bucketSoil'],0)
+            self.assertFalse(world.excavate(c,[.5,0,.5],'dig'))
+
     def test_shared_day_sleep_consensus_and_room_preview(self):
         from free_world import SharedDay,FreeWorld,L
         now=[0.];wall=[L['daySeconds']*.92];saved=[]

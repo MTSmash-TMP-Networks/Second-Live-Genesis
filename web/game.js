@@ -508,6 +508,7 @@ function applyRoomPreview(result){
   freeView.setVegetationObstacles(rows,s.roads);freeView.setWeatherObstacles([]);
  }
  if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
+ if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits);
  if(!freeView.terrain)throw Error('Ungültiges Weltgelände');
  freeView.traffic.sync(result.vehicles||[],[],result.trafficTime,now);
  freeView.traffic.signals.sync(result.trafficSignals||[]);
@@ -1109,6 +1110,7 @@ function applyFreeSnapshot(s,result,initial=false){
  }
  // Set obstacles before terrain: vegetation is generated once on entry.
  if(result.terrain)freeView.setTerrain(s.terrain,result.terrainVisual);
+ if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits);
  if(Array.isArray(result.impacts))s.impacts=result.impacts;
  freeView.syncImpactMarks(s.impacts||[],s.blocks,s.scenery||[]);
  s.maintenance=result.maintenance||null;
@@ -1290,7 +1292,7 @@ function updateVehicleGauge(pose){
  gauge.hidden=!visible;if(!visible)return;
  const km=Math.round(Math.abs(pose.speed||0)*3.6),rpm=Math.max(0,Math.round((pose.rpm||0)/100)*100),gear=pose.gear===-1?'R':pose.gear>0?'D'+pose.gear:'N';
  const limit=pose.kind==='excavator'?12:120;
- const label=$('vehicle-gauge-speed'),details=$('vehicle-gauge-info'),next=gear+' · '+rpm+' U/min';
+ const label=$('vehicle-gauge-speed'),details=$('vehicle-gauge-info'),next=gear+' · '+rpm+' U/min'+(pose.kind==='excavator'?' · Schaufel '+Math.round((freeState.vehicles.find(v=>v.id===freeState.vehicle)?.bucketSoil||0)/48*100)+'%':'');
  if(label.textContent!==String(km)){label.textContent=String(km);gauge.style.setProperty('--speed-angle',Math.min(1,km/limit)*270+'deg');}
  if(details.textContent!==next)details.textContent=next;
 }
