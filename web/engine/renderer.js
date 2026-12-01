@@ -514,7 +514,7 @@ export class RoomRenderer {
     const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
     if(eye[0]<=HOTEL_WINDOW_APERTURE_X+.05||this.curtainProgress>.995||!frustum.intersectsBox(this.windowAperture)||now<this.windowRetryAt)return;
     const interval=mobile?200:125;
-    if(w.visible&&!hotelWindowNeedsRender(this.windowEye,eye,now,this.windowRenderedAt,interval))return;
+    if(w.visible&&!hotelWindowNeedsRender(this.windowEye,eye,now,this.windowPreparedAt,interval))return;
     const coverage=hotelWindowCoverage(eye,.10);
     const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130,coverage);
     const r=this.renderer,old=r.getRenderTarget(),shadows=r.shadowMap.enabled;
