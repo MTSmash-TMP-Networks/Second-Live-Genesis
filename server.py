@@ -780,6 +780,29 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         return accounts.save_avatar(player,data.get('avatar'))
                     raise CaptureError('Unbekannte Kontoaktion',400)
                 self.capture_reply(account_action);return
+            if path=="/api/hotel/world":
+                if not accounts or not lobby or not free_world:
+                    self.send_json(404,{'error':'Gemeinsame Welt nicht verfuegbar'});return
+                if not self.require_game():return
+                def hotel_world():
+                    player=self.player();data=self.read_capture_body()
+                    if type(data.get('sleeping')) is not bool or type(data.get('preview',False)) is not bool:
+                        raise CaptureError('Ungueltiger Hotelstatus',400)
+                    sleeping=data['sleeping']
+                    if sleeping:
+                        own=self.personal_game().state()
+                        bed=own.get('placements',{}).get('surface_bed',HOTEL_LAYOUT['surface_bed']['p'])
+                        pos=data.get('position')
+                        sleeping=(own.get('decor',{}).get('surface_bed',0)<4
+                                  and isinstance(bed,(list,tuple)) and len(bed)==3
+                                  and isinstance(pos,list) and len(pos)==3
+                                  and all(type(v) in (int,float) and math.isfinite(v) for v in pos)
+                                  and -.05<=pos[1]<=.30 and math.hypot(pos[0]-bed[0],pos[2]-bed[2])<=1.55)
+                    with world_transition:
+                        with lobby.lock:
+                            lobby.prune(lobby.clock());hall=set(lobby.players)
+                        return free_world.hotel_poll(player,sleeping,hall,data.get('preview',False),data.get('revision',-1))
+                self.capture_reply(hotel_world);return
             if path=="/api/hotel/view":
                 if not accounts or not lobby:
                     self.send_json(404,{"error":"Hotel nicht verfuegbar"});return

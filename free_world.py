@@ -135,6 +135,53 @@ def scene_bins(bounds):
                 cells.setdefault(f'{x}:{z}',[]).append(i)
     return cells
 
+class SharedDay:
+    """Server clock and one sleep vote per active authenticated account."""
+    def __init__(self,clock=time.monotonic,wall=time.time,offset=0.,save=None):
+        self.clock=clock;self.wall=wall;self.offset=offset;self.save=save
+        self.rooms={};self.ready_since=None;self.generation=0
+
+    def phase(self):
+        return ((self.wall()+self.offset)%L['daySeconds'])/L['daySeconds']
+
+    def night(self):
+        p=self.phase()
+        return p>=.75 or p<.25
+
+    def forget(self,player):
+        if self.rooms.pop(player,None) is not None:self.ready_since=None
+
+    def prune(self,now):
+        for player,row in list(self.rooms.items()):
+            if now-row['seen']>=L['leaseSeconds']:self.forget(player)
+
+    def poll(self,player,sleeping,awake):
+        now=self.clock();self.prune(now)
+        for other in awake:self.forget(other)
+        need(player not in awake,'Bitte zuerst ins eigene Hotelzimmer zurueckkehren',409)
+        # New participants reset the unanimity timer.
+        if player not in self.rooms:self.ready_since=None
+        self.rooms[player]={'seen':now,'sleeping':bool(sleeping and self.night())}
+        active=set(self.rooms)|set(awake)
+        count=sum(bool(r['sleeping']) for r in self.rooms.values())
+        skipped=False
+        if self.night() and active and count==len(active):
+            if self.ready_since is None:self.ready_since=now
+            elif now-self.ready_since>=2.:
+                offset=self.offset+((7./24-self.phase())%1)*L['daySeconds']
+                if self.save:self.save(offset)
+                self.offset=offset;self.generation+=1;skipped=True
+                self.ready_since=None
+                for r in self.rooms.values():r['sleeping']=False
+        else:self.ready_since=None
+        if not self.night():
+            for r in self.rooms.values():r['sleeping']=False
+        return {'dayPhase':self.phase(),'weatherTime':self.wall(),'night':self.night(),
+                'sleeping':bool(self.rooms[player]['sleeping']),
+                'sleepCount':sum(bool(r['sleeping']) for r in self.rooms.values()),
+                'online':len(active),'sleepGeneration':self.generation,'skipped':skipped}
+
+
 class FreeWorld:
     def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None,native_buildings=None):
         self.path=Path(path)/'free_world.sqlite3';self.clock=clock
@@ -144,6 +191,11 @@ class FreeWorld:
         self.native_buildings=native_buildings or {}
         self.upload_slots=threading.BoundedSemaphore(2)
         with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute('CREATE TABLE IF NOT EXISTS world_clock(id INTEGER PRIMARY KEY CHECK(id=1),day_offset REAL NOT NULL)')
+            row=db.execute('SELECT day_offset FROM world_clock WHERE id=1').fetchone()
+            offset=float(row[0]) if row and math.isfinite(row[0]) else 0.
+            self.day=SharedDay(clock=clock,offset=offset,save=self.save_day_offset)
+            self.preview_tick_at=-float('inf')
             db.execute('CREATE TABLE IF NOT EXISTS blocks(id INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,slot INTEGER NOT NULL,cell TEXT NOT NULL,dims TEXT NOT NULL,texture TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS textures(id TEXT PRIMARY KEY,owner TEXT NOT NULL,name TEXT NOT NULL,data BLOB NOT NULL)')
             columns={r[1] for r in db.execute('PRAGMA table_info(blocks)')}
@@ -172,6 +224,44 @@ class FreeWorld:
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
+
+    def save_day_offset(self,offset):
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute('INSERT INTO world_clock(id,day_offset) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET day_offset=excluded.day_offset',(offset,))
+
+    def hotel_poll(self,player,sleeping,lobby_players,preview=False,revision=-1):
+        with self.lock:
+            now=self.clock();self.prune(now)
+            result=self.day.poll(player,sleeping,set(lobby_players)|set(self.players))
+            if preview:
+                if not self.players and now-self.preview_tick_at>=.5:
+                    self.tick_village(now);self.preview_tick_at=now
+                result['view']=self.window_snapshot(revision)
+            return result
+
+    def window_snapshot(self,revision=-1):
+        # Read-only public geometry and actors, without a Free World lease.
+        if type(revision) is not int:revision=-1
+        service=self.traffic.service
+        result={'revision':self.revision,'dayPhase':self.day.phase(),'weatherTime':self.day.wall(),
+                'vehicles':self.traffic.snapshot(self.players),'trafficTime':self.traffic.simulation_time(),
+                'trafficSignals':self.traffic.flow.snapshot(),'towTruck':service.snapshot() if service else None,
+                'ambulance':self.medical.snapshot(),'npcs':self.village.snapshot(),
+                'corpses':self.village.corpses(self.clock()),
+                'peers':[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
+                          'seat':r.get('seat'),'vehicle':r.get('vehicle')} for r in self.players.values()]}
+        if revision!=self.revision:
+            result.update(serviceStation=service.station if service else None,hospital=self.medical.station,
+                scenery=[{**r,**({'damage':dict(r['damage']),'door':dict(r['door'])} if 'damage' in r else {}),
+                          **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()],
+                villageRoads=ROADS,
+                blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
+        if revision<0:result.update(terrain=self.terrain.doc,terrainVisual=self.terrain.visual_packet())
+        return result
+
+    def room_can_read_asset(self,player,identifier,kind):
+        self.day.prune(self.clock())
+        return player in self.day.rooms and any(b.get(kind)==identifier and b.get('hp',0)>0 for b in self.blocks.values())
 
     def scene_packet(self):
         # The server already has exact Voronoi/prism colliders. Reuse them
@@ -295,6 +385,7 @@ class FreeWorld:
             row=self.players.get(player)
             if row:self.traffic.release(player,row,self.clock())
             self.players.pop(player,None)
+            self.day.forget(player)
     def member(self,player,lease=None,require_lease=True):
         self.prune(self.clock());row=self.players.get(player)
         need(row is not None,'Free-World-Sitzung abgelaufen',409)
@@ -313,7 +404,7 @@ class FreeWorld:
         self.release_invalid_seats(self.clock())
         wall_time=time.time()
         peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
-        out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.own_textures(player),'dayPhase':(wall_time%L['daySeconds'])/L['daySeconds'],'weatherTime':wall_time}
+        out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.own_textures(player),'dayPhase':self.day.phase(),'weatherTime':wall_time}
         if revision<0:
             out['terrain']=self.terrain.doc
             out['terrainVisual']=self.terrain.visual_packet()
@@ -348,7 +439,7 @@ class FreeWorld:
         return out
     def enter(self,player,profile):
         with self.lock:
-            now=self.clock();self.prune(now)
+            now=self.clock();self.prune(now);self.day.forget(player)
             if player in self.players:self.traffic.release(player,self.players[player],now)
             row={'slot':profile['slot'],'nickname':profile['nickname'],'avatar':profile['avatar'],'lease':secrets.token_urlsafe(24),'seen':now,'move_at':now,'edit_at':-100.,'pulse_at':-100.,'position':list(SPAWN),'yaw':0.,'stance':'walk','weapon':None,'seat':None,'seat_return':None,'vehicle':None,'hp':100,'life':1,'score':0,'shield':now+3}
             self.players[player]=row
@@ -519,7 +610,7 @@ class FreeWorld:
         return 'Block entfernt'
     def model(self,player,identifier):
         with self.lock:
-            self.member(player,require_lease=False)
+            if not self.room_can_read_asset(player,identifier,'model'):self.member(player,require_lease=False)
             need(identifier in self.models,'Modell nicht gefunden',404)
             with closing(sqlite3.connect(self.path)) as db:
                 row=db.execute('SELECT data FROM shared_models WHERE id=?',(identifier,)).fetchone()
@@ -768,7 +859,7 @@ class FreeWorld:
             return {'added':i,'textures':self.own_textures(player)}
     def texture(self,player,i):
         with self.lock:
-            self.member(player,require_lease=False)
+            if not self.room_can_read_asset(player,i,'texture'):self.member(player,require_lease=False)
             with closing(sqlite3.connect(self.path)) as db:
                 row=db.execute('SELECT data FROM textures WHERE id=?',(i,)).fetchone()
             need(row is not None,'Textur nicht vorhanden',404)

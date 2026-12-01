@@ -35,6 +35,43 @@ def room_model_fixture(change=None):
     return struct.pack('<IIIII',0x46546c67,2,28+len(js)+len(vertices),len(js),0x4e4f534a)+js+struct.pack('<II',len(vertices),0x004e4942)+vertices
 
 class GameOnlyTest(unittest.TestCase):
+    def test_shared_day_sleep_consensus_and_room_preview(self):
+        from free_world import SharedDay,FreeWorld,L
+        now=[0.];wall=[L['daySeconds']*.92];saved=[]
+        day=SharedDay(lambda:now[0],lambda:wall[0],save=saved.append)
+        day.poll('a',False,set());day.poll('b',False,set())
+        self.assertEqual(day.poll('a',True,set())['sleepCount'],1)
+        now[0]=3.
+        self.assertTrue(day.poll('a',True,set())['night'])
+        self.assertTrue(day.poll('b',True,{'c'})['night'])
+        now[0]=6.
+        self.assertFalse(day.poll('a',True,{'c'})['skipped'])
+        day.poll('a',True,set())
+        now[0]=9.
+        result=day.poll('b',True,set())
+        self.assertTrue(result['skipped']);self.assertAlmostEqual(result['dayPhase'],7/24)
+        self.assertEqual(result['sleepCount'],0);self.assertEqual(len(saved),1)
+        self.assertFalse(day.poll('a',True,set())['skipped'])
+        day=SharedDay(lambda:now[0],lambda:wall[0])
+        day.poll('a',True,set());now[0]+=3
+        self.assertTrue(day.poll('a',True,set())['skipped'])
+        day=SharedDay(lambda:now[0],lambda:wall[0])
+        day.poll('a',False,set());day.poll('b',False,set());now[0]+=16
+        self.assertEqual(day.poll('a',True,set())['online'],1)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            world.day.wall=lambda:wall[0]
+            data=world.hotel_poll('a',False,set(),True)
+            self.assertIn('terrain',data['view']);self.assertIn('scenery',data['view'])
+            self.assertNotIn('lease',data['view']);self.assertFalse(world.players)
+            self.assertNotIn('terrain',world.hotel_poll('a',False,set(),True,data['view']['revision'])['view'])
+            world.enter('b',{'slot':1,'nickname':'Other','avatar':DEFAULT_AVATAR})
+            self.assertEqual(world.hotel_poll('a',True,set())['online'],2)
+            with self.assertRaises(CaptureError):world.hotel_poll('b',True,set())
+            world.disconnect('b');world.hotel_poll('a',True,set());now[0]+=3
+            self.assertTrue(world.hotel_poll('a',True,set())['skipped'])
+            self.assertAlmostEqual(FreeWorld(tmp,lambda:now[0]).day.offset,world.day.offset)
+
     def test_traffic_routes_vehicle_ownership_and_driving(self):
         from free_world import FreeWorld
         from free_traffic import car_intersects, car_bounds, MAX_SPEED
