@@ -62,10 +62,14 @@ def transmission(c,speed,gas,dt,drive_direction=1):
     c.update(gear=gear,rpm=rpm,engineLoad=load,shiftLeft=shift,shiftLock=lock)
     return gear,rpm,shift
 
-def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False):
+def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.):
     """Advance power, tires and yaw once; caller sweeps the existing colliders."""
     top,launch,grip,red,idle,wheelbase=profile(c)
     old=c['speed'];yaw=c['yaw'];v=abs(old)
+    # Signed rise/run in the direction of the nose. Arcade gravity keeps
+    # all healthy cars usable on the authored hills without a runway.
+    grade=clamp(grade,-1.15,1.15)
+    gravity=3.2*grade/math.sqrt(1.+grade*grade)
     condition=.35+.65*clamp(c.get('hp',100)/100,0.,1.)
     if c.get('fireAt') is not None:condition*=.45
     grip*=surface;limit=top*(.68+.32*surface)*condition
@@ -88,12 +92,17 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False):
         cap=limit if direction>0 else REVERSE*condition
         force=launch*condition*surface*torque*(ratio**.45)*gas*(.16 if shift>0 else 1.)
         force*=max(0.,1.-(v/max(.5,cap))**2)**.55
+        # Low-gear hill assist: extra torque when climbing, never on a
+        # downhill or with a dead engine. Preserve flat-road tuning.
+        force+=max(0.,direction*gravity)*gas*condition*.85*max(0.,1.-v/max(.5,cap))
         drag=.23+.0018*v*v
-        speed=old+direction*(force-drag)*dt
+        speed=old+(direction*(force-drag)-gravity)*dt
         if old*direction>=0:speed=direction*clamp(direction*speed,0.,max(v,cap))
         if v>cap:speed=approach(old,direction*cap,2.4*dt)
     else:
         speed=approach(old,0.,(1.45+.003*v*v)*dt)
+        # Engine braking and hill hold prevent a parked car rolling away.
+        if abs(old)>.25 and old*gravity<0:speed=math.copysign(min(limit if old>0 else REVERSE*condition,abs(speed)+abs(gravity)*.45*dt),old)
     steer=approach(c.get('steer',0.),turn,(3.8 if abs(turn)>.01 else 5.2)*dt)
     steer_angle=steer*(.57/(1.+(v/12.)**1.5)+.035)
     desired=-speed*math.tan(steer_angle)/wheelbase

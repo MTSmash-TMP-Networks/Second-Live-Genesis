@@ -465,6 +465,14 @@ const bounded=(v,a,b)=>Math.max(a,Math.min(b,v));
 const angleDelta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
 // Render remote cars on a delayed, continuous server timeline. Never replay
 // packet bursts as accelerations; never extrapolate through a solid obstacle.
+// Match the authoritative wheel-plane sampling at the interpolated position.
+// Positive pitch lifts the -Z nose; positive roll lifts the right side.
+export function vehicleTerrainAttitude(terrain,x,z,yaw){
+ const c=Math.cos(yaw),s=Math.sin(yaw);
+ const h=(dx,dz)=>terrainHeight(terrain,x+c*dx+s*dz,z-s*dx+c*dz);
+ const fl=h(-.82,-1.8),fr=h(.82,-1.8),rl=h(-.82,1.8),rr=h(.82,1.8);
+ return {pitch:Math.atan((fl+fr-rl-rr)/7.2),roll:Math.atan((fr+rr-fl-rl)/3.28)};
+}
 export class VehicleMotion{
  constructor(){this.samples=[];this.offset=null;this.playhead=-Infinity;this.identity=null;this.cadence=100;this.jitter=0;this.lastReceived=null;this.lastFrame=null;}
  push(row,seconds,received){
@@ -1590,7 +1598,11 @@ export class TrafficView{
    const r=a.row,pose=a.motion.frame(now,r.id===own),target=new THREE.Vector3(...(pose?.position||r.position));
    if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,r.id===own?1-Math.exp(-dt*22):t);
    if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*(r.id===own?1-Math.exp(-dt*22):t);
-   a.root.rotation.order='YXZ';a.root.rotation.x+=((pose?.pitch??r.pitch??0)-a.root.rotation.x)*t;a.root.rotation.z+=((pose?.roll??r.roll??0)-a.root.rotation.z)*t;
+   // Apply the slope at the rendered position, independent of network and
+   // shadow refresh rates. Flooding/towing keep their own authored poses.
+   const ground=r.towed||['sinking','submerged','flooded'].includes(r.condition)
+    ?{pitch:0,roll:0}:vehicleTerrainAttitude(this.terrain,a.root.position.x,a.root.position.z,a.root.rotation.y);
+   a.root.rotation.order='YXZ';a.root.rotation.x+=(ground.pitch+(pose?.pitch??r.pitch??0)-a.root.rotation.x)*t;a.root.rotation.z+=(ground.roll+(pose?.roll??r.roll??0)-a.root.rotation.z)*t;
    const truck=this.service.renderPose;
    const attached=towedVehiclePose(truck,r.id,pose?.serviceState??r.serviceState);
    if(attached){
@@ -1676,7 +1688,7 @@ export class TrafficView{
      a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }
    }
-   if(r.id===own)ownPose={id:r.id,assetModel:r.assetModel,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:r.slip,eye:a.model.driver?.eye||[-.43,1.23,0]};
+   if(r.id===own)ownPose={id:r.id,assetModel:r.assetModel,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:r.slip,eye:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp(new THREE.Vector3(...e.row.position),t);e.root.rotation.y=e.row.yaw;

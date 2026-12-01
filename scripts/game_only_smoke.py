@@ -224,6 +224,39 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(road_grip(road,0,10),1.)
         self.assertLess(road_grip(road,10,10),1.)
 
+    def test_vehicle_climbs_continuous_grade_without_hitting_a_fake_wall(self):
+        from free_traffic import Traffic, vehicle_ground
+        from vehicle_handling import drive_step, reset_motion, PROFILES
+        from types import SimpleNamespace
+        class Hill:
+            def height(self,x,z):return 10.-z*.65
+            def water(self,x,z):return 0.
+        terrain=Hill();traffic=Traffic.__new__(Traffic)
+        traffic.terrain=terrain;traffic.cars={};traffic.service=None;traffic.medical=None
+        world=SimpleNamespace(players={},village=SimpleNamespace(npcs=[]))
+        for model in PROFILES:
+            p=[0.,10.085,0.]
+            c=dict(assetModel=model,position=p,yaw=0.,speed=0.,hp=100,steer=0.,owner='a')
+            reset_motion(c)
+            for _ in range(120):
+                grade,cross,rough,_=vehicle_ground(terrain,p,c['yaw'])
+                self.assertAlmostEqual(grade,.65,places=6)
+                self.assertAlmostEqual(rough,0.,places=6)
+                speed,yaw,dx,dz,_=drive_step(c,1.,0.,False,.05,.69,False,grade)
+                p=[p[0]+dx,0.,p[2]+dz];p[1]=terrain.height(p[0],p[2])+.085
+                self.assertFalse(traffic.occupied(world,c,p,yaw,[],walkers=False))
+                c.update(position=p,speed=speed,yaw=yaw)
+            self.assertGreater(p[1],12.,model+' failed to climb')
+            self.assertGreater(c['speed'],0.)
+        # A genuine abrupt wall and steep cross-slope remain solid.
+        class Cliff(Hill):
+            def height(self,x,z):return 8. if z<0 else 0.
+        traffic.terrain=Cliff()
+        self.assertTrue(traffic.occupied(world,c,[0.,.085,0.],0.,[],walkers=False))
+        self.assertTrue(traffic.occupied(world,c,[149.,.085,0.],0.,[],walkers=False))
+        traffic.terrain=terrain
+        self.assertTrue(traffic.occupied(world,c,[0.,10.085,0.],0.,[{'bounds':[[-1.,9.,-1.],[2.,4.,2.]]}],walkers=False))
+
     def test_service_pause_preserves_remaining_time_without_polls(self):
         from free_world import FreeWorld
         from medical_service import LOAD_TIME

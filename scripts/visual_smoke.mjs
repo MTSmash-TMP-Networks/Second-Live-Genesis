@@ -1891,3 +1891,16 @@ console.log('Sinking vehicle presentation, water ripple, no fire and no interact
  plants.clear();geometry.dispose();material.dispose();
 }
 console.log('Original-only world: no duplicate placeholder cars, signals, service shells, avatars, buildings or plants');
+
+// A continuous steep hill tilts the real chassis instead of being mistaken
+// for a step; a flat road retains the original zero terrain attitude.
+import {vehicleTerrainAttitude} from './free_traffic.js';
+{
+ const terrain={half:150,step:2,heights:[]};
+ for(let j=0;j<151;j++)for(let i=0;i<151;i++)terrain.heights.push(Math.round((100-(-150+j*2)*.65)*100));
+ const uphill=vehicleTerrainAttitude(terrain,0,0,0),downhill=vehicleTerrainAttitude(terrain,0,0,Math.PI);
+ assert.ok(Math.abs(uphill.pitch-Math.atan(.65))<.001);assert.ok(Math.abs(uphill.roll)<.001);
+ assert.ok(Math.abs(downhill.pitch+Math.atan(.65))<.001);
+ assert.deepEqual(vehicleTerrainAttitude(null,0,0,0),{pitch:0,roll:0});
+}
+console.log('Vehicle terrain attitude follows smooth hills in both directions');

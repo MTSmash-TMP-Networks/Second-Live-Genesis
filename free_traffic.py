@@ -39,6 +39,23 @@ def local_point(p,yaw,x,z):
     c,s=math.cos(yaw),math.sin(yaw)
     return [p[0]+c*x+s*z,p[1],p[2]-s*x+c*z]
 
+# Fit a local terrain plane through four wheel contact samples. A steady
+# hill is not a wall; discontinuities, excessive cross-slope and a crest
+# that would beach the underbody still reject a dry movement probe.
+MAX_DRIVE_GRADE=1.15
+MAX_DRIVE_CROSS_GRADE=.85
+MAX_DRIVE_ROUGHNESS=.72
+
+def vehicle_ground(terrain,p,yaw):
+    points=[local_point(p,yaw,x,z) for x,z in ((-.82,-1.8),(.82,-1.8),(-.82,1.8),(.82,1.8))]
+    fl,fr,rl,rr=(terrain.height(q[0],q[2]) for q in points)
+    front=(fl+fr)/2;rear=(rl+rr)/2;left=(fl+rl)/2;right=(fr+rr)/2
+    grade=(front-rear)/3.6;cross=(right-left)/1.64
+    center=terrain.height(p[0],p[2]);plane=(front+rear)/2
+    twist=abs(fl-fr-rl+rr)/4
+    rough=max(twist,abs(center-plane))
+    return grade,cross,rough,points
+
 def car_bounds(position,yaw):
     c,s=abs(math.cos(yaw)),abs(math.sin(yaw))
     x=c*WIDTH+s*LENGTH;z=s*WIDTH+c*LENGTH
@@ -469,13 +486,11 @@ class Traffic:
         b,s=car_bounds(p,yaw)
         if abs(p[0])+s[0]/2>149.6 or abs(p[2])+s[2]/2>149.6:return True
         if not allow_water and self.terrain.water(p[0],p[2])>p[1]+.1:return True
-        # Player cars may enter the wet shore. Dry terrain and NPC path
-        # collision rules are unchanged.
-        wheels=[local_point(p,yaw,x,z) for x,z in ((-.82,-1.8),(.82,-1.8),(-.82,1.8),(.82,1.8))]
+        # A slope is evaluated from its local contact plane, not from four
+        # absolute height differences. Keep the existing water entry path.
+        grade,cross,rough,wheels=vehicle_ground(self.terrain,p,yaw)
         wet=allow_water and (self.water_depth(p[0],p[2])>.025 or any(self.water_depth(q[0],q[2])>.025 for q in wheels))
-        if not wet:
-            for q in wheels:
-                if abs(self.terrain.height(q[0],q[2])-(p[1]-.085))>.85:return True
+        if not wet and (abs(grade)>MAX_DRIVE_GRADE or abs(cross)>MAX_DRIVE_CROSS_GRADE or rough>MAX_DRIVE_ROUGHNESS):return True
         for box in static:
             if vehicle_solid_intersects(p,yaw,box):return True
         if self.service and self.service.blocks(b,s):return True
@@ -709,7 +724,8 @@ class Traffic:
                     if self.service and self.service.station:
                         b,s=self.service.station['bounds']
                         if b[0]<=p[0]<=b[0]+s[0] and b[2]<=p[2]<=b[2]+s[2]:surface=1.
-                    speed,angle,dx,dz,brake=drive_step(c,throttle,turn,c.get('handbrake',False),step,surface,stale)
+                    grade,_,_,_=vehicle_ground(self.terrain,p,yaw)
+                    speed,angle,dx,dz,brake=drive_step(c,throttle,turn,c.get('handbrake',False),step,surface,stale,grade)
                     # Sweep the authoritative collision shapes in short substeps.
                     # Fast cars cannot jump over a thin damaged wall between ticks.
                     pieces=max(1,math.ceil(math.hypot(dx,dz)/.28))

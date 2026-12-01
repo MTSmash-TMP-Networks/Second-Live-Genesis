@@ -1858,7 +1858,14 @@ function frame(now,xrFrame){
   const torch=started&&flashlightOn&&!vr&&!posture?.sleeping?{origin:eye,direction:d}:null;
   if(carPose){
    const a=carPose.yaw,c=Math.cos(a),s=Math.sin(a);
-   if(first){const [x,y,z]=carPose.eye||[-.43,1.23,0];eye=[player.x+c*x+s*z,player.y+y,player.z-s*x+c*z];target=[eye[0]-s*10,eye[1]-.22,eye[2]-c*10];}
+   if(first){
+    // Transform the seated eye and forward direction by the same YXZ
+    // chassis rotation as the model (roll, pitch, then yaw).
+    const pitch=carPose.pitch||0,roll=carPose.roll||0,cp=Math.cos(pitch),sp=Math.sin(pitch),cr=Math.cos(roll),sr=Math.sin(roll);
+    const local=(x,y,z)=>{const u=cr*x-sr*y,v=sr*x+cr*y,w=sp*v+cp*z;return [c*u+s*w,cp*v-sp*z,-s*u+c*w];};
+    const offset=local(...(carPose.eye||[-.43,1.23,0])),look=local(0,-.22,-10);
+    eye=[player.x+offset[0],player.y+offset[1],player.z+offset[2]];target=eye.map((v,i)=>v+look[i]);
+   }
    else{const old=freeState.cameraYaw??a;const delta=Math.atan2(Math.sin(a-old),Math.cos(a-old));const camYaw=freeState.cameraYaw=old+delta*(1-Math.exp(-dt*9));const cs=Math.sin(camYaw),cc=Math.cos(camYaw),v=Math.min(1,Math.abs(carPose.speed)/25);eye=[player.x+cs*(6.6+v*1.1),player.y+2.8+v*.35,player.z+cc*(6.6+v*1.1)];target=[player.x-s*(2.5+v*.7),player.y+1.05,player.z-c*(2.5+v*.7)];
     const ray=eye.map((v,i)=>v-target[i]),len=Math.hypot(...ray);const hit=freeRay(target,ray.map(v=>v/len),freeObstacles(freeState),len,false,freeState.terrain);
     const allowed=hit&&hit.dist<len-.15?Math.max(.35,hit.dist-.2):len;
