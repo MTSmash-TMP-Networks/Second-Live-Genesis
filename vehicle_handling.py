@@ -5,6 +5,8 @@ import math
 # max m/s, launch acceleration, lateral grip, redline, idle, wheelbase
 PROFILES={
     'grand-tourer':(25.,6.0,1.00,6500.,850.,2.65),
+    'ambulance':(22.,3.8,.85,4500.,800.,3.1),
+    'tow-truck':(18.,2.7,.78,3500.,700.,3.9),
     'muscle-coupe':(27.,7.1,.90,6200.,780.,2.72),
     'luxury-suv':(22.,5.1,.91,5700.,750.,2.90),
     'mid-engine-supercar':(30.,8.0,1.12,7800.,950.,2.58),

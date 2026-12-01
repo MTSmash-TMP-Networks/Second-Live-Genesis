@@ -56,6 +56,7 @@ class ServiceDamage:
             t=ray_box(origin,direction,*part['bounds'],limit)
             if t<best[0]:best=(t,'part',service,part)
         for service in self.services():
+            if getattr(service,'manualCar',None):continue
             t=ray_box(origin,direction,*service.bounds(),limit)
             if t<best[0]:best=(t,'vehicle',service,None)
         return best
@@ -134,6 +135,7 @@ class ServiceDamage:
     def repair_vehicle(self,row,ident,now,reach,distance_to_box,need):
         service=next((s for s in self.services() if ident==('ambulance' if s is self.world.medical else 'tow-service')),None)
         if service is None:return None
+        need(not getattr(service,'manualCar',None),'Einsatzfahrzeug zuerst verlassen',409)
         origin=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
         need(distance_to_box(origin,*service.bounds())<=reach,'Einsatzfahrzeug ausser Reichweite')
         need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
@@ -157,7 +159,7 @@ class ServiceDamage:
         if now<self.next_check:return
         self.next_check=now+1.
         for service in self.services():
-            if service.hp<100 and now>=service.repair_at:self.restore_vehicle(service,now)
+            if not getattr(service,'manualCar',None) and service.hp<100 and now>=service.repair_at:self.restore_vehicle(service,now)
         count=0
         for service,part in self.parts():
             if part.get('hp',100)<100 and now>=self.repair_due.get(part['id'],math.inf):

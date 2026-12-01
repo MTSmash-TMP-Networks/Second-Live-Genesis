@@ -113,7 +113,7 @@ class MedicalService:
         return [[p[0]-w/2,p[1]+.12,p[2]-l/2],[w,HEIGHT,l]]
 
     def blocks(self,b,s):
-        return bool(self.station and overlap_box(b,s,*self.bounds()))
+        return bool(self.station and not getattr(self,'manualCar',None) and overlap_box(b,s,*self.bounds()))
 
     def reserved(self,b,s):
         return bool(self.station and overlap_box(b,s,*self.station['bounds']))
@@ -121,7 +121,10 @@ class MedicalService:
     def snapshot(self):
         if not self.station:return None
         return {'id':'ambulance',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,
-                'speed':self.speed,'phase':self.phase,'reason':self.reason,
+                'speed':self.speed,**({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
+                'driverSlot':self.manualCar.get('seatSlot') if getattr(self,'manualCar',None) else None,
+                'kind':'ambulance','assetModel':'ambulance',
+                'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'reason':self.reason,
                 'target':self.patient['slot'] if self.patient else None,'job':self.job,
                 'queued':sum(n.get('medicalState') in ('waiting','loading') for n in self.world.village.npcs),
                 'width':WIDTH,'length':LENGTH,'height':HEIGHT,
@@ -337,6 +340,7 @@ class MedicalService:
         dt=max(0.,min(.5,now-self.last));self.last=now
         if not self.station or dt<=0:return
         self.plan_walks(now)
+        if getattr(self,'manualCar',None):return
         if self.hp<=0:
             self.speed=0.;self.reason='service-vehicle-disabled'
             return
