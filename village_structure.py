@@ -104,6 +104,21 @@ def load_native_buildings(asset_root):
                 if len(item.get('center',[]))!=3 or not all(finite(v) and abs(v)<=60 for v in item['center']) or len(item.get('size',[]))!=3 or not all(finite(v) and .05<v<=8 for v in item['size']) or not finite(item.get('yaw')):
                     raise ValueError('Invalid furniture dimensions: '+key)
             result[group][key]=spec
+    # These four static assets have no legacy building shell, door or
+    # damage profile. The exact build-measured metric envelope is required.
+    construction=data.get('construction',{})
+    keys={'construction-frame','construction-excavator','construction-fence','construction-cabin'}
+    if construction:
+        if set(construction)!=keys:raise ValueError('Incomplete native construction bank')
+        result['construction']={}
+        for key,spec in construction.items():
+            record=prop_records.get(key+'-png.glb')
+            size=spec.get('size',[])
+            if not record or record.get('sha256')!=spec.get('nativeHash') or record.get('provider')!='Tevy' or record.get('license')!='CC0-1.0':
+                raise ValueError('Construction model identity mismatch: '+key)
+            if len(size)!=3 or not all(finite(v) and .05<v<=35 for v in size) or not finite(spec.get('scale')) or not 0<spec['scale']<=1.:
+                raise ValueError('Invalid native construction profile: '+key)
+            result['construction'][key]=spec
     return result
 
 def part_index(x,y,z):

@@ -9,7 +9,7 @@ from urllib.request import urlopen
 
 BANKS={
     'service-models': {'fuel','workshop','hospital','ambulance','tow-truck'},
-    'world-models': {'house-a','house-b','shop-a','shop-b','traffic-light','street-lamp','prop-shelf','prop-checkout','prop-chiller','prop-workbench','prop-wheelchair'},
+    'world-models': {'house-a','house-b','shop-a','shop-b','traffic-light','street-lamp','prop-shelf','prop-checkout','prop-chiller','prop-workbench','prop-wheelchair','construction-frame','construction-excavator','construction-fence','construction-cabin'},
 }
 PREMIUM={'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'}
 MAX=80*1024*1024
@@ -74,7 +74,7 @@ def check(base,revision=None,require_premium=False):
             failures.append(bank+': '+', '.join(sorted(missing)))
             print('Manifest errors:',json.dumps(manifest.get('errors',[]),ensure_ascii=False),flush=True)
     require(not failures,'Missing required city/service model downloads: '+'; '.join(failures))
-    print('All 16 city, furniture and service GLBs delivered with matching hashes.',flush=True)
+    print('All 20 city, construction, furniture and service GLBs delivered with matching hashes.',flush=True)
     vegetation_url=base+'/assets/polyhaven/vegetation/'
     vegetation=get_json(vegetation_url+'manifest.json')
     kinds={'grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily'}

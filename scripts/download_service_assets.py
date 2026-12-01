@@ -36,6 +36,11 @@ WORLD_ASSETS = {
     'prop-chiller': (TEVY+'multideck-dairy-chiller/v1/lod1.glb', TEVY+'multideck-dairy-chiller', 'Tevy'),
     'prop-workbench': (TEVY+'tool-chest-bench/v1/lod1.glb', TEVY+'tool-chest-bench', 'Tevy'),
     'prop-wheelchair': (TEVY+'wheelchair/v1/lod1.glb', TEVY+'wheelchair', 'Tevy'),
+    # Required original construction assets, one optimized authored LOD each.
+    'construction-frame': (TEVY+'concrete-frame-build/v1/lod1.glb', TEVY+'concrete-frame-build', 'Tevy'),
+    'construction-excavator': (TEVY+'excavator/v1/lod1.glb', TEVY+'excavator', 'Tevy'),
+    'construction-fence': (TEVY+'temporary-mesh-fence-panel/v1/lod1.glb', TEVY+'temporary-mesh-fence-panel', 'Tevy'),
+    'construction-cabin': (TEVY+'site-cabins/v1/lod1.glb', TEVY+'site-cabins', 'Tevy'),
 }
 LIMIT = 12*1024*1024
 HOSTS = {'tevy.dev','www.tevy.dev','cdn.3dassets.dev'}

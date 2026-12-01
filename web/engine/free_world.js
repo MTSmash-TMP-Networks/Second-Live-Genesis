@@ -596,7 +596,7 @@ export class FreeWorldView{
   }else if(this.local)this.local.visible=false;
  }
  clear(){
-  this.weather.clear();this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();
+  this.weather.clear();this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
   while(this.effects.items.length)this.effects.remove(0);this.effects.light.intensity=0;

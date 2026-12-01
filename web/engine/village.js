@@ -63,13 +63,28 @@ export function orientCityModel(raw){
  group.updateWorldMatrix(true,true);return group;
 }
 
+// Fit a real downloaded asset on its measured footprint. No proxy mesh.
+export function fitConstructionPart(raw,part){
+ const clone=raw.clone(true),root=new THREE.Group(),aligned=new THREE.Group();
+ clone.updateMatrixWorld(true);
+ const box=new THREE.Box3().setFromObject(clone),center=box.getCenter(new THREE.Vector3());
+ if(box.isEmpty()||!Number.isFinite(part.scale)||part.scale<=0)throw Error('Invalid original construction asset');
+ clone.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));
+ aligned.add(clone);aligned.scale.setScalar(part.scale);
+ root.add(aligned);root.position.set(...part.position);root.rotation.y=part.yaw||0;root.updateMatrixWorld(true);
+ root.name='Original construction / '+part.asset;
+ root.traverse(o=>{if(o.isMesh){o.castShadow=!o.material?.transparent;o.receiveShadow=true;}});
+ return root;
+}
 export class VillageView{
  constructor(scene,{stableLighting=false,originalOnly=false}={}){
   this.originalOnly=typeof window!=='undefined'||originalOnly;
   this.root=new THREE.Group();this.root.name='Hidden village';scene.add(this.root);
   this.treeRoot=new THREE.Group();this.buildingRoot=new THREE.Group();this.roadRoot=new THREE.Group();
   this.interiorRoot=new THREE.Group();this.interiorRoot.name='Village furnished interiors';
-  this.root.add(this.treeRoot,this.buildingRoot,this.roadRoot,this.interiorRoot);
+  this.constructionRoot=new THREE.Group();this.constructionRoot.name='Original construction site';
+  this.root.add(this.treeRoot,this.buildingRoot,this.roadRoot,this.interiorRoot,this.constructionRoot);
+  this.constructionAssets=new Map();this.constructionKey='';this.constructionRow=null;this.constructionOwned=[];
   this.interior=new VillageInterior(this.interiorRoot,{stableLighting});
   this.cube=new THREE.BoxGeometry(1,1,1);
   this.forest=new VillageForest(this.treeRoot);
@@ -217,6 +232,7 @@ export class VillageView{
   entry.doorSlide=d.open?d.width/2:0;
  }
  updateRange(player,radius){
+  this.constructionRoot.visible=!!this.constructionRow&&villageBoundsDistance(this.constructionRow.bounds,player)<radius;
   // Cull entire distant buildings, including hidden damage fragments and
   // door leaves, without touching authoritative colliders or damage state.
   for(const e of this.buildings.values()){
@@ -307,10 +323,67 @@ export class VillageView{
   else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';
   this.interior.set([...this.buildings.values()].filter(e=>!!e.imported||!this.originalOnly&&!e.row.fit?.nativeOnly).map(e=>e.row));
  }
+ async constructionAsset(part){
+  const key=part.asset+':'+part.hash;
+  if(!this.constructionAssets.has(key)){
+   const job=(async()=>{
+    const r=await fetch('/assets/polyhaven/world-models/manifest.json',{cache:'no-store'});
+    if(!r.ok)throw Error('Construction manifest HTTP '+r.status);
+    const m=await r.json(),record=m.files?.find(f=>f.file===part.asset+'-png.glb'&&f.sha256===part.hash);
+    if(!record||m.format!=='world-models-v1')throw Error('Construction model identity mismatch');
+    const res=await fetch('/assets/polyhaven/world-models/'+record.file+'?v='+part.hash.slice(0,12));
+    if(!res.ok)throw Error('Construction GLB HTTP '+res.status);
+    const raw=await res.arrayBuffer();if(raw.byteLength!==record.bytes)throw Error('Wrong construction GLB length');
+    return (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(raw,'')).scene;
+   })();
+   this.constructionAssets.set(key,job);
+   job.catch(()=>{if(this.constructionAssets.get(key)===job)this.constructionAssets.delete(key);});
+  }
+  return this.constructionAssets.get(key);
+ }
+ setConstruction(row){
+  const key=row?JSON.stringify([row.bounds,row.parts]):'';
+  if(key===this.constructionKey)return;
+  this.constructionKey=key;this.constructionRow=row;
+  for(const item of this.constructionOwned)item.dispose?.();
+  this.constructionOwned=[];this.constructionRoot.clear();
+  if(!row)return;
+  const [b,s]=row.bounds,g=new THREE.PlaneGeometry(s[0],s[2]);
+  g.rotateX(-Math.PI/2);const uv=g.attributes.uv;
+  for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)*s[0]/3,uv.getY(i)*s[2]/3);
+  const surface=new THREE.Mesh(g,this.roads.materials.path);
+  surface.name='Construction dirt surface';surface.position.set(b[0]+s[0]/2,b[1]+.010,b[2]+s[2]/2);
+  surface.receiveShadow=true;this.constructionRoot.add(surface);this.constructionOwned.push(g);
+  if(typeof window==='undefined')return;
+  (async()=>{
+   const groups=new Map();
+   for(const p of row.parts||[]){
+    if(!/^construction-(frame|excavator|fence|cabin)$/.test(p.asset)||!/^([a-f0-9]{64})$/.test(p.hash))throw Error('Invalid construction asset record');
+    const id=p.asset+':'+p.hash;if(!groups.has(id))groups.set(id,[]);groups.get(id).push(p);
+   }
+   for(const parts of groups.values()){
+    const raw=await this.constructionAsset(parts[0]);
+    if(this.constructionKey!==key)return;
+    const roots=parts.map(p=>fitConstructionPart(raw,p));
+    if(roots.length===1){this.constructionRoot.add(roots[0]);continue;}
+    // Many fence panels: one draw call per authored mesh/material, rather
+    // than one draw call for every panel. Share the original GPU resources.
+    const lists=roots.map(r=>{const out=[];r.traverse(o=>{if(o.isMesh)out.push(o);});return out;});
+    for(let i=0;i<lists[0].length;i++){
+     const source=lists[0][i],mesh=new THREE.InstancedMesh(source.geometry,source.material,roots.length);
+     for(let j=0;j<roots.length;j++)mesh.setMatrixAt(j,lists[j][i].matrixWorld);
+     mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();mesh.castShadow=source.castShadow;mesh.receiveShadow=true;
+     mesh.name='Original construction fence instances';this.constructionRoot.add(mesh);this.constructionOwned.push(mesh);
+    }
+   }
+   this.modelStatus.construction='ready';delete this.modelErrors.construction;
+  })().catch(error=>{if(this.constructionKey===key){this.modelStatus.construction='error';this.modelErrors.construction=String(error.message||error).slice(0,180);console.warn('Original construction site:',error);}});
+ }
  setRoads(roads){this.roads.set(roads);}
  set(rows,roads){
   this.setRoads(roads||[]);
-  const buildings=rows.filter(r=>r.kind!=='tree'),active=new Set(buildings.map(r=>r.id));
+  this.setConstruction(rows.find(r=>r.kind==='construction-site')||null);
+  const buildings=rows.filter(r=>r.kind==='house'||r.kind==='shop'),active=new Set(buildings.map(r=>r.id));
   for(const [id,entry] of this.buildings)if(!active.has(id)){
    (entry.imported||entry.fallback)?.removeFromParent();entry.doorPivot?.removeFromParent();for(const g of entry.doorGeometries||[])g.dispose();entry.release?.();entry.mask.dispose();this.buildings.delete(id);
   }

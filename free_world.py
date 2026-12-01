@@ -232,6 +232,11 @@ class FreeWorld:
         self.traffic.place_initial(self)
         self.medical=MedicalService(self)
         self.traffic.medical=self.medical;self.village.medical=self.medical
+        from free_traffic import car_bounds
+        occupied=list(legacy_boxes)+[car_bounds(c['position'],c['yaw']) for c in self.traffic.cars.values()]
+        if self.traffic.service and self.traffic.service.station:occupied.append(self.traffic.service.station['bounds'])
+        if self.medical.station:occupied.append(self.medical.station['bounds'])
+        self.village.install_construction(self.native_buildings.get('construction'),occupied)
         self.service_damage=ServiceDamage(self)
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
@@ -297,11 +302,12 @@ class FreeWorld:
         key=(tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
              tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open']) for r in buildings),
+             tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
              self.service_damage.scene_key())
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
             # The client still applies its own includeDestroyed/hp policy.
-            colliders=list(self.village.structure.solids())+self.medical.solids()
+            colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+self.medical.solids()
             if self.traffic.service:colliders+=self.traffic.service.solids()
             bounds=[block_bounds(b) for b in blocks]+[r['bounds'] for r in trees]+[r['bounds'] for r in colliders]
             self._scene_epoch+=1
@@ -568,6 +574,7 @@ class FreeWorld:
         need(not any(x['id']!=exclude and overlap(b,s,*block_bounds(x)) for x in self.blocks.values()),'Stellplatz belegt',409)
         need(b[1]+.002>=self.terrain.max_height(b,s),'Bauobjekt ragt in das Gelaende',409)
         need(not any(prism_overlap(b,s,o) for o in self.village.solids()),'Baum oder Gebaeude im Stellplatz',409)
+        need(not self.village.construction or not overlap(b,s,*self.village.construction['bounds']),'Baustellenflaeche reserviert',409)
         need(not self.traffic.service or not self.traffic.service.reserved(b,s),'Stellplatz der Tankstelle reserviert',409)
         need(not self.medical.reserved(b,s),'Stellplatz des Krankenhauses reserviert',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
@@ -731,6 +738,9 @@ class FreeWorld:
         p=row['position'];origin=[p[0],p[1]+(1.02 if row['stance']=='crouch' else 1.58),p[2]]
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
+        for part in self.village.construction_solids():
+            t=prism_ray(origin,direction,part,stop)
+            if t<stop:stop=t;boundary_hit=True
         service_hit=self.service_damage.hit_test(origin,direction,stop,ray_box)
         if service_hit[0]<stop:stop=service_hit[0];boundary_hit=True
         target_block=None

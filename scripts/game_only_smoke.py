@@ -257,6 +257,34 @@ class GameOnlyTest(unittest.TestCase):
         traffic.terrain=terrain
         self.assertTrue(traffic.occupied(world,c,[0.,10.085,0.],0.,[{'bounds':[[-1.,9.,-1.],[2.,4.,2.]]}],walkers=False))
 
+    def test_construction_native_site_and_collision_packet(self):
+        from free_world import FreeWorld
+        from village_structure import load_native_buildings
+        from village import overlap
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            site=world.village.construction
+            self.assertIsNotNone(site,'No free flat construction parcel in a fresh world')
+            self.assertEqual({p['asset'] for p in site['parts']},set(profiles['construction']))
+            self.assertTrue(all(not overlap(*r['bounds'],*site['bounds']) for r in world.village.rows.values() if r['kind']=='tree'))
+            packet=world.scene_packet()['buildings']
+            for part in site['parts']:
+                self.assertTrue(any(p['id']==part['id'] and p['bounds']==part['bounds'] for p in packet))
+            frame=next(p for p in site['parts'] if p['asset']=='construction-frame')
+            b,d=frame['bounds'];self.assertTrue(world.blocked([b[0]+d[0]/2,b[1],b[2]+d[2]/2]))
+            session=world.enter('a',{'slot':0,'nickname':'Builder','avatar':DEFAULT_AVATAR})
+            self.assertIn(site,session['scenery'])
+            self.assertIn(site,world.window_snapshot(-1)['scenery'])
+            # A saved build reserves the old parcel; never erase it or
+            # generate an alternate visual placeholder in its place.
+            old=site['bounds']
+            world.village.rows.pop(site['id'])
+            world.village.install_construction(profiles['construction'],[old])
+            if world.village.construction:self.assertFalse(overlap(*world.village.construction['bounds'],*old))
+
     def test_service_pause_preserves_remaining_time_without_polls(self):
         from free_world import FreeWorld
         from medical_service import LOAD_TIME

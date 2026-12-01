@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
-import {VillageView,orientCityModel} from './village.js';
+import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile} from './model_fit.js';
@@ -266,6 +266,30 @@ for(const key of ['workshop','hospital','fuel']){
  profiles.service[key]=spec;
  console.log('Original service model:',key,'native meshes',visible,'scale',root.userData.buildingFit?.scale||'existing fuel fit','original door leaves',doors.length);
  count++;
+}
+// Measure the four construction originals before a server can advertise a
+// parcel. No generated building, excavator, cabin or fence replacements.
+profiles.construction={};
+for(const [key,catalogue,cap,triangleBudget] of [
+ ['construction-frame',[28.89,21.46,19.93],[28.9,21.5,20.0],18314],
+ ['construction-excavator',[3.25,5.04,9.02],[4,5.5,9.5],11824],
+ ['construction-fence',[3.72,2.14,.70],[3.8,2.2,.85],542],
+ ['construction-cabin',[10.06,5.44,3.90],[10.5,5.8,4.5],4656]
+]){
+ const raw=await model('world-models',key);
+ assert.ok(raw,'Missing required construction GLB '+key);
+ raw.updateMatrixWorld(true);
+ const b=new THREE.Box3().setFromObject(raw),size=b.getSize(new THREE.Vector3()).toArray();
+ assert.ok(size.every((v,i)=>Number.isFinite(v)&&v>catalogue[i]*.55&&v<catalogue[i]*1.35),key+' invalid original dimensions '+size);
+ const record=worldManifest.files.find(r=>r.file===key+'-png.glb');
+ assert.ok(record&&record.provider==='Tevy'&&record.license==='CC0-1.0'&&record.triangles>0&&record.triangles<=triangleBudget,key+' wrong source or triangle budget');
+ const scale=Math.min(1,...cap.map((v,i)=>v/size[i])),fittedSize=size.map(v=>v*scale);
+ profiles.construction[key]={size:fittedSize,scale,nativeHash:hash('world-models',key)};
+ const p={asset:key,position:[0,.015,0],yaw:0,scale,hash:profiles.construction[key].nativeHash};
+ const fitted=fitConstructionPart(raw,p),actual=new THREE.Box3().setFromObject(fitted);
+ assert.ok(Math.abs(actual.min.y-.015)<.002,key+' wrong ground alignment');
+ assert.ok(actual.getSize(new THREE.Vector3()).toArray().every((v,i)=>Math.abs(v-fittedSize[i])<.003),key+' incorrect proportional fit');
+ console.log('Original construction model verified:',key,record.triangles,'triangles',fmt(fittedSize));
 }
 fs.writeFileSync(path.join(bank,'native-buildings.json'),JSON.stringify(profiles,null,2)+'\n');
 console.log('Original model geometry checked:',count,'/ 7 building sources. Missing files are reported by HTTP model-delivery CI.');
