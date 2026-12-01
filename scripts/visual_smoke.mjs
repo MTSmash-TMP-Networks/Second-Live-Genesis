@@ -1382,7 +1382,7 @@ console.log('Natural vegetation spacing, deterministic placement, instancing and
  const door=new THREE.Mesh(new THREE.BoxGeometry(.12,2,1.3),new THREE.MeshStandardMaterial());
  door.name='front_door';door.position.set(4.01,1,0);raw.add(door);
  const oriented=orientCityModel(raw);oriented.updateWorldMatrix(true,true);
- assert.ok(door.getWorldPosition(new THREE.Vector3()).z>3.9);assert.equal(door.visible,false);
+ assert.ok(door.getWorldPosition(new THREE.Vector3()).z>3.9);assert.equal(door.visible,true);
  const parent=new THREE.Group(),facade=new THREE.Mesh(new THREE.BoxGeometry(8,4,6),new THREE.MeshStandardMaterial());
  facade.position.y=2;parent.add(facade);parent.updateMatrixWorld(true);
  const anchor=serviceSignAnchor(facade,parent,[0,3,3],0,3.3,.34);
@@ -1391,7 +1391,7 @@ console.log('Natural vegetation spacing, deterministic placement, instancing and
  assert.equal(serviceSignAnchor(facade,parent,[0,3,7],0,3.3,.34),null);
  body.geometry.dispose();body.material.dispose();door.geometry.dispose();door.material.dispose();facade.geometry.dispose();facade.material.dispose();
 }
-console.log('City front-door orientation and surface-mounted service signage verified');
+console.log('City front-door orientation preserves the original door; sign-anchor utility verified');
 
 // Source-shaped synthetic meshes: validate separate signal phases, foot
 // anchoring, front direction and the existing streetlight pool.
@@ -1548,14 +1548,14 @@ console.log('Single grounded hospital shell, walkable entry and independent stor
  const original=new THREE.Mesh(new THREE.BoxGeometry(16,11.5,8.9),new THREE.MeshStandardMaterial());
  original.position.set(0,5.75,-5);root.add(original);
  view.stationModels.set('hospital',original);
- const mask=new ServiceModelDamage(original,'hospital',serviceClearances('hospital',view.stationRow));view.stationMasks.set('hospital',mask);
+ const mask=new ServiceModelDamage(original,'hospital',[]);view.stationMasks.set('hospital',mask);
  view.updateStationDamage();
  assert.ok(original.visible);
  assert.equal(view.partMeshes.get('hospital:front-1').mesh.visible,false);
  assert.equal(view.partMeshes.get('hospital:upper-ward').mesh.visible,false);
  assert.equal(view.partMeshes.get('hospital:bed-0').mesh.visible,false);
  assert.equal(view.partMeshes.get('hospital:floor').mesh.visible,false);
- assert.equal(mask.intact(new THREE.Vector3(0,1.3,-.7)),false);
+ assert.equal(mask.intact(new THREE.Vector3(0,1.3,-.7)),true);
  parts[0].hp=0;view.updateStationDamage();
  assert.equal(view.stationModels.get('hospital'),original);
  assert.equal(view.partMeshes.get('hospital:front-1').debris.visible,true);

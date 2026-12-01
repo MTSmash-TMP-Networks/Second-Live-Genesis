@@ -976,7 +976,8 @@ export class VehicleServiceView{
   if(doors.length)poseNativeDoors(doors,true);
   model.userData.nativeDoors=doors;
   const mask=new ServiceModelDamage(model,name,[]);mask.update([]);this.stationMasks.set(name,mask);
-  if(name==='workshop'&&!doors.length)this.modelErrors[name]='Originalmodell: keine getrennten Rolltor-Fluegel erkannt';
+  if(name==='workshop'&&this.stationRow?.modelFit?.workshop?.driveable===false)this.modelErrors[name]='Originalmodell: kein freier Fahrweg in die Halle nachgewiesen; Reparatur auf dem Vorplatz';
+  else if(name==='workshop'&&!doors.length)this.modelErrors[name]='Originalmodell: keine getrennten Rolltor-Fluegel erkannt';
   this.modelStatus[name]='ready'+(model.userData.serviceProvider?' ('+model.userData.serviceProvider+')':'')+' · Original';this.updateStationDamage();
  }
  async importVehicle(name,parent){

@@ -285,7 +285,8 @@ export class VillageView{
   this.buildingRoot.add(placed);entry.imported=placed;
   entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind});
   this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
-  if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';
+  if(row.door?.usable===false)this.modelErrors[entry.key]='Originalmodell: kein begehbarer Eingang nachgewiesen';
+  else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';
   this.interior.set([...this.buildings.values()].filter(e=>!e.nativeOnly&&!e.row.fit?.nativeOnly).map(e=>e.row));
  }
  setRoads(roads){this.roads.set(roads);}
