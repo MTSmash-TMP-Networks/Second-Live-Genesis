@@ -1758,6 +1758,29 @@ class GameOnlyTest(unittest.TestCase):
                     self.assertFalse(world.blocked([x,y,door['z']]),(row['id'],'blocked supermarket aisle',x))
                 self.assertTrue(all(p.get('hash') for p in fixtures))
 
+    def test_crash_transfers_momentum_even_to_destroyed_car(self):
+        from free_world import FreeWorld
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic
+            first=traffic.cars['car-1'];other=traffic.cars['car-2']
+            traffic.cars={first['id']:first,other['id']:other}
+            first.update(position=[0.,.085,20.],yaw=0.,speed=18.,npc=False)
+            other.update(position=[0.,.085,15.1],yaw=0.,speed=0.,npc=False,hp=15)
+            class Flat:
+                def height(self,x,z):return 0.
+                def water(self,x,z):return 0.
+            traffic.terrain=Flat();traffic.service=None;traffic.medical=None
+            world.village.npcs=[]
+            q=[0.,.085,19.5]
+            damage=traffic.collision(world,first,q,0.,18.,[],now[0])
+            self.assertGreater(damage,40);self.assertEqual(other['hp'],0)
+            self.assertLess(other['contactVelocity'][1],-5.)
+            before=other['position'][:]
+            for i in range(20):traffic.passive_contact(world,other,.05,[],now[0]+i*.05)
+            self.assertLess(other['position'][2],before[2]-1.5)
+            self.assertEqual(other['hp'],0)
+
     def test_directional_vehicle_contact(self):
         from free_traffic import contact_normal,contact_impulse,planar_velocity
         n=contact_normal([0,0,0],0,[0,0,-2.5],0,(4,.4))

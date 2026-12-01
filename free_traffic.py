@@ -404,14 +404,27 @@ class Traffic:
             material='wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('type') in ('glass','window') else 'stone'
         self.impact_sound(c,q,material,strength,now)
         if strength<2.8 or now-c['impactAt']<.45:return
-        amount=max(1,min(45,round((strength-2.5)*3.3)))
+        amount=max(1,min(85,round((strength-2.5)*2.1+(strength-2.5)**2*.12)))
         c['impactAt']=now
         point=[c['position'][0]-n[0]*2.2,c['position'][1]+.7,c['position'][2]-n[1]*2.2]
         self.hurt(c,vehicle_zone(c,point),amount,now)
         if other and now-other['impactAt']>=.45:
             other['impactAt']=now
             self.impact_sound(other,q,'metal',strength,now)
-            self.hurt(other,vehicle_zone(other,c['position']),max(1,round(amount*vehicle_mass(c)/(vehicle_mass(c)+vehicle_mass(other)))),now)
+            self.hurt(other,vehicle_zone(other,c['position']),max(1,round(amount*min(1.25,vehicle_mass(c)/vehicle_mass(other))*.80)),now)
+        if other and other.get('serviceState') not in ('repairing','departing') and not other.get('towed'):
+            # Preserve the impulse calculated from pre-damage velocities,
+            # even if hurt() just disabled the recipient's drivetrain.
+            _,received,_=contact_impulse(v,ov,n,vehicle_mass(c),vehicle_mass(other),.24)
+            length=math.hypot(*received)
+            if length>.6:
+                scale=min(1.,16./length)
+                local=vehicle_local(other,c['position'])
+                force=(-n[0],-n[1]);a=other['yaw']
+                fx=math.cos(a)*force[0]-math.sin(a)*force[1]
+                fz=math.sin(a)*force[0]+math.cos(a)*force[1]
+                spin=clamp((local[2]*fx-local[0]*fz)*strength*.12,-1.7,1.7)
+                other.update(contactVelocity=[received[0]*scale,received[1]*scale],contactSpin=spin)
         return amount
 
     def resolve_contact(self,world,c,p,q,angle,speed,static,step):
@@ -425,14 +438,7 @@ class Traffic:
             projection=vx*n[0]+vz*n[1]
             if projection<0:vx-=projection*n[0];vz-=projection*n[1]
         if c['hp']<=0:vx=vz=0.
-        if other and closing>.9 and not other.get('towed'):
-            if other.get('owner') is not None and other['hp']>0:
-                other['speed']=clamp(-math.sin(other['yaw'])*second[0]-math.cos(other['yaw'])*second[1],-REVERSE,MAX_SPEED)
-                other['sideSpeed']=clamp(math.cos(other['yaw'])*second[0]-math.sin(other['yaw'])*second[1],-6.,6.)
-            elif other.get('serviceState') not in ('repairing','departing'):
-                # Unoccupied and AI cars receive a short collision displacement;
-                # no route teleport while they are being pushed.
-                other['contactVelocity']=[clamp(second[0],-9.,9.),clamp(second[1],-9.,9.)]
+        # collision() already transfers the pre-damage impulse once.
         yaw=c['yaw']
         out=clamp(-math.sin(yaw)*vx-math.cos(yaw)*vz,-REVERSE,MAX_SPEED)
         side=clamp(math.cos(yaw)*vx-math.sin(yaw)*vz,-6.,6.)
@@ -451,22 +457,33 @@ class Traffic:
     def passive_contact(self,world,c,step,static,now):
         velocity=c.get('contactVelocity')
         if not velocity:return False
-        p=c['position'];vx,vz=velocity
-        q=[p[0]+vx*step,0.,p[2]+vz*step];q[1]=self.terrain.height(q[0],q[2])+.085
-        if not self.occupied(world,c,q,c['yaw'],static):
-            c['position']=q
-        else:vx=vz=0.
-        decay=math.exp(-step*3.1);vx*=decay;vz*=decay
-        c['speed']=-math.sin(c['yaw'])*vx-math.cos(c['yaw'])*vz
-        c['brake']=True
-        if math.hypot(vx,vz)>.16:
-            c['contactVelocity']=[vx,vz]
+        p=c['position'];vx,vz=velocity;spin=c.get('contactSpin',0.)
+        yaw=c['yaw'];angle=wrap(yaw+spin*step)
+        count=max(1,math.ceil((math.hypot(vx,vz)*step+abs(spin*step)*math.hypot(*vehicle_dimensions(c)[::2])/2)/.20))
+        q=p;actual=yaw
+        for i in range(1,count+1):
+            t=i/count;next_yaw=wrap(yaw+wrap(angle-yaw)*t)
+            candidate=[p[0]+vx*step*t,0.,p[2]+vz*step*t]
+            candidate[1]=self.terrain.height(candidate[0],candidate[2])+.085
+            if self.occupied(world,c,candidate,next_yaw,static,allow_water=True):
+                if self.occupied(world,c,candidate,actual,static,allow_water=True):
+                    vx=vz=spin=0.;break
+                next_yaw=actual;spin=0.
+            q=candidate;actual=next_yaw
+            if self.water_depth(q[0],q[2])>=.35:
+                self.begin_sink(world,c,q,actual,math.hypot(vx,vz),now,static);return True
+        c.update(position=q,yaw=actual)
+        decay=math.exp(-step*2.15);vx*=decay;vz*=decay;spin*=math.exp(-step*3.4)
+        c['speed']=-math.sin(actual)*vx-math.cos(actual)*vz
+        c['brake']=True;c['slip']=min(1.,math.hypot(vx,vz)/4.)
+        if math.hypot(vx,vz)>.16 or abs(spin)>.08:
+            c['contactVelocity']=[vx,vz];c['contactSpin']=spin
         else:
-            c.pop('contactVelocity',None);c['speed']=0.
-            # An off-route car remains where the collision left it. The
-            # existing out-of-sight respawn/recovery workflow can collect it.
+            c.pop('contactVelocity',None);c.pop('contactSpin',None);c['speed']=0.;c['slip']=0.
             if c.get('npc') and not c.get('parked'):
                 c.update(npc=False,abandoned=now,passPath=None,passTrail=None)
+        owner=world.players.get(c.get('owner'))
+        if owner and owner.get('vehicle')==c['id']:owner.update(position=q[:],yaw=actual,weapon=None)
         return True
 
     def player_impact(self,world,c,q,angle,speed,static,now):
@@ -749,7 +766,7 @@ class Traffic:
                     elif self.service:
                         self.service.depart(world,c,step,static);continue
                 p=c['position'];yaw=c['yaw'];old=c['speed']
-                if c.get('owner') is None and self.passive_contact(world,c,step,static,now):continue
+                if self.passive_contact(world,c,step,static,sim_now):continue
                 if c.get('npc') and c.get('driverFlee') and now>=c.get('driverFleeAt',0.) and not c.get('passPath') and abs(old)<=2.2:
                     exit_p=self.safe_exit(world,c)
                     if exit_p is not None:

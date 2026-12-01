@@ -425,7 +425,7 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
 
 // Validate and measure the actual new primary vehicle meshes, not a synthetic
 // stand-in. Persist one authored LOD0 profile for both runtime detail levels.
-import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle} from './free_traffic.js';
+import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,applyVehicleDamage} from './free_traffic.js';
 {
  const folder='premium-vehicles',manifestPath=path.join(bank,folder,'manifest.json');
  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
@@ -448,6 +448,13 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle} fr
    assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
    if(lod===0)assert.ok(instance.steering,key+' missing original steering wheel');
    assert.ok(instance.wheels.every(w=>w.node&&w.base&&w.axis),key+' invalid wheel pivots');
+   applyVehicleDamage(instance,{hp:38,damage:[100,0,0,0]});
+   assert.ok(instance.damageParts?.length,key+' LOD'+lod+' lacks deformable original body');
+   let displacement=0;
+   for(const p of instance.damageParts){const a=p.o.geometry.attributes.position;for(let i=0;i<a.count;i++){displacement=Math.max(displacement,Math.abs(a.getX(i)-p.base[i*3]),Math.abs(a.getY(i)-p.base[i*3+1]),Math.abs(a.getZ(i)-p.base[i*3+2]));}}
+   assert.ok(displacement>.005,key+' LOD'+lod+' body did not actually deform');
+   applyVehicleDamage(instance,{hp:100,damage:[0,0,0,0]});
+   for(const p of instance.damageParts){assert.deepEqual(p.o.geometry.attributes.position.array,p.base);p.o.geometry.dispose();}
    for(const m of instance.root.userData.ownedMaterials)m.dispose();
    const resources=new Set();fit.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[])resources.add(m);});
    for(const r of resources)r.dispose();

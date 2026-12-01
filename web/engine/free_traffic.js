@@ -566,7 +566,7 @@ export function vehicleDent(x,y,z,damage){
  const left=bounded((-x-.40)/.575,0,1)**1.4*(damage[2]||0)/100;
  const right=bounded((x-.40)/.575,0,1)**1.4*(damage[3]||0)/100;
  const wave=.76+.24*Math.cos(x*8+y*5+z*3),crush=front+rear+left+right;
- return [x+(left-right)*.38*wave+.045*Math.sin(z*12)*crush,y-crush*.15*wave+.08*Math.sin(z*8+x*5)*crush,z+(front-rear)*.76*wave];
+ return [x+(left-right)*.52*wave+.075*Math.sin(z*12)*crush,y-crush*.23*wave+.11*Math.sin(z*8+x*5)*crush,z+(front-rear)*1.02*wave];
 }
 export function applyVehicleDamage(model,row){
  if(model.excavator){
@@ -584,35 +584,40 @@ export function applyVehicleDamage(model,row){
  if(!model.damageParts&&!zones.some(Boolean)&&hp===100&&(condition==='normal'||waterlogged))return;
  if(!model.damageParts){
   const root=model.root,owned=new Set(root.userData.ownedMaterials||[]),paint=root.userData.ownedPaint;
-  const candidates=[],unnamed=[],excluded=/wheel|tyre|tire|steer|seat|interior|glass|window|windshield|lamp|light/i;
+  const candidates=[],excluded=/wheel|tyre|tire|steer|seat|interior|glass|window|windshield|lamp|light|mirror|brake|disc|rim/i;
   root.updateWorldMatrix(true,true);
   const inverse=root.matrixWorld.clone().invert();
+  const bodyBounds=new THREE.Box3();
+  root.traverse(o=>{if(o.isMesh&&o.geometry){o.geometry.computeBoundingBox();bodyBounds.union(o.geometry.boundingBox.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inverse,o.matrixWorld)));}});
+  const extent=bodyBounds.getSize(new THREE.Vector3()),center=bodyBounds.getCenter(new THREE.Vector3());
+  model.crushFit={x:Math.max(.5,extent.x/WIDTH),z:Math.max(.5,extent.z/LENGTH),cx:center.x,cz:center.z};
+  model.damageParts=[];model.damageMaterials=new Map();model.damageWindows=[];
   root.traverse(o=>{
-   if(!o.isMesh||!o.geometry?.attributes.position||Array.isArray(o.material))return;
-   const m=o.material;
-   if(m.transparent||excluded.test((m.name||'')+' '+o.name))return;
-   for(let node=o;node&&node!==root;node=node.parent)if(excluded.test(node.name))return;
+   if(!o.isMesh||!o.geometry?.attributes.position)return;
+   const mats=Array.isArray(o.material)?o.material:[o.material],label=mats.map(m=>m?.name||'').join(' ')+' '+o.name;
    const matrix=new THREE.Matrix4().multiplyMatrices(inverse,o.matrixWorld);
-   if(m===paint||owned.has(m)&&(/paint|bodywork|car.?body|exterior.?body|body.?color/i.test(m.name||'')||/body|bonnet|hood|bumper|fender|door/i.test(o.name)))candidates.push({o,m,matrix});
-   else if(owned.has(m)&&m.color){
-    o.geometry.computeBoundingBox();const b=o.geometry.boundingBox.clone().applyMatrix4(matrix),s=b.getSize(new THREE.Vector3());
-    if(b.max.y>.65&&s.z>2&&s.x>1.1)unnamed.push({o,m,matrix});
-   }
+   o.geometry.computeBoundingBox();const b=o.geometry.boundingBox.clone().applyMatrix4(matrix),d=b.getSize(new THREE.Vector3()),p=b.getCenter(new THREE.Vector3());
+   if(/glass|window|windshield/i.test(label)&&!(/lamp|light|mirror/i.test(label)))model.damageWindows.push({mesh:o,visible:o.visible,zone:Math.abs(p.z-center.z)>Math.abs(p.x-center.x)*2?(p.z<center.z?0:1):(p.x<center.x?2:3)});
+   for(const m of mats)if((owned.has(m)||m===paint)&&m?.color&&!/glass|window|windshield/i.test(label))model.damageMaterials.set(m,{color:m.color.clone(),roughness:m.roughness});
+   if(mats.every(m=>!m||m.transparent)||excluded.test(label))return;
+   for(let node=o;node&&node!==root;node=node.parent)if(excluded.test(node.name))return;
+   const named=mats.some(m=>m===paint||/paint|bodywork|car.?body|exterior.?body|body.?color/i.test(m?.name||''))||/body|bonnet|hood|bumper|fender|door|trunk|roof|chassis/i.test(o.name);
+   const external=b.max.y>.24&&(d.z>extent.z*.26||d.x>extent.x*.45)&&
+    (Math.abs(p.z-center.z)+d.z/2>extent.z*.28||Math.abs(p.x-center.x)+d.x/2>extent.x*.30);
+   if(named||external)candidates.push({o,matrix,priority:named?2:1,span:d.x*d.z});
   });
-  if(!candidates.length)candidates.push(...unnamed);
-  model.damageParts=[];model.damageMaterials=new Map();model.damageWindows=[];let vertices=0;
-  root.traverse(o=>{
-   if(!o.isMesh||Array.isArray(o.material))return;
-   const m=o.material,label=(m.name||'')+' '+o.name;
-   if(/glass|window|windshield/i.test(label)&&!(/lamp|light|mirror/i.test(label)))model.damageWindows.push({mesh:o,visible:o.visible});
-   if((owned.has(m)||m===paint)&&m.color&&!/glass|window|windshield/i.test(label))model.damageMaterials.set(m,{color:m.color.clone(),roughness:m.roughness});
-  });
-  for(const {o,m,matrix} of candidates){
-   if(!model.damageMaterials.has(m)&&m.color)model.damageMaterials.set(m,{color:m.color.clone(),roughness:m.roughness});
-   const count=o.geometry.attributes.position.count;if(vertices+count>48000)continue;vertices+=count;
+  candidates.sort((a,b)=>b.priority-a.priority||b.span-a.span);
+  let vertices=0;
+  for(const {o,matrix} of candidates){
+   const count=o.geometry.attributes.position.count;
+   // Never skip the largest original body solely because it exceeds the
+   // old 48k cap. Allocate writable float data only for damaged meshes.
+   if(vertices>0&&vertices+count>360000)continue;vertices+=count;
    if(!o.userData.vehicleOwnedGeometry){o.geometry=o.geometry.clone();o.userData.vehicleOwnedGeometry=true;}
-   const pos=o.geometry.attributes.position,normal=o.geometry.attributes.normal,base=new Float32Array(count*3),normals=normal?new Float32Array(count*3):null;
-   for(let i=0;i<count;i++){base[i*3]=pos.getX(i);base[i*3+1]=pos.getY(i);base[i*3+2]=pos.getZ(i);if(normals){normals[i*3]=normal.getX(i);normals[i*3+1]=normal.getY(i);normals[i*3+2]=normal.getZ(i);}}
+   const source=o.geometry.attributes.position,normal=o.geometry.attributes.normal,base=new Float32Array(count*3),normals=normal?new Float32Array(count*3):null;
+   for(let i=0;i<count;i++){base[i*3]=source.getX(i);base[i*3+1]=source.getY(i);base[i*3+2]=source.getZ(i);if(normals){normals[i*3]=normal.getX(i);normals[i*3+1]=normal.getY(i);normals[i*3+2]=normal.getZ(i);}}
+   o.geometry.setAttribute('position',new THREE.BufferAttribute(base.slice(),3).setUsage(THREE.DynamicDrawUsage));
+   if(normals)o.geometry.setAttribute('normal',new THREE.BufferAttribute(normals.slice(),3).setUsage(THREE.DynamicDrawUsage));
    model.damageParts.push({o,base,normals,matrix,inverse:matrix.clone().invert()});
   }
  }
@@ -620,17 +625,17 @@ export function applyVehicleDamage(model,row){
  for(const [m,base] of model.damageMaterials){
   m.color.copy(base.color);
   if(burned)m.color.multiplyScalar(.14).lerp(new THREE.Color(0x302b26),.65);
-  else m.color.multiplyScalar(1-.53*severity);
+  else m.color.multiplyScalar(1-.16*severity);
   if(Number.isFinite(base.roughness))m.roughness=burned?1:Math.min(1,base.roughness+.60*severity);
  }
- for(const w of model.damageWindows)w.mesh.visible=w.visible&&!burned;
+ for(const w of model.damageWindows)w.mesh.visible=w.visible&&!burned&&zones[w.zone]<78;
  const shapeKey=zones.join(':');if(model.shapeKey===shapeKey)return;model.shapeKey=shapeKey;
  const point=new THREE.Vector3(),damaged=zones.some(Boolean);
  for(const part of model.damageParts){
   const geo=part.o.geometry,pos=geo.attributes.position;
   for(let i=0;i<pos.count;i++){
    point.fromArray(part.base,i*3);
-   if(damaged){point.applyMatrix4(part.matrix);point.set(...vehicleDent(point.x,point.y,point.z,zones));point.applyMatrix4(part.inverse);}
+   if(damaged){point.applyMatrix4(part.matrix);const f=model.crushFit||{x:1,z:1,cx:0,cz:0},v=vehicleDent((point.x-f.cx)/f.x,point.y,(point.z-f.cz)/f.z,zones);point.set(v[0]*f.x+f.cx,v[1],v[2]*f.z+f.cz).applyMatrix4(part.inverse);}
    pos.setXYZ(i,point.x,point.y,point.z);
   }
   pos.needsUpdate=true;geo.computeBoundingBox();geo.computeBoundingSphere();
