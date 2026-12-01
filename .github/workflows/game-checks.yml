@@ -25,7 +25,7 @@ jobs:
           python -m unittest discover -s tests -p test_host_lifecycle.py
           python -m unittest discover -s tests -p test_restart_updater.py
           python -m unittest discover -s tests -p test_start.py
-          python -m unittest discover -s tests -p test_runtime_permissions.py
+          sudo "$(command -v python)" -m unittest discover -s tests -p test_runtime_permissions.py
   game:
     name: Full Docker build and real GLB delivery
     runs-on: ubuntu-latest
@@ -35,7 +35,9 @@ jobs:
       - name: Build with existing browser and server regressions
         run: docker build --progress=plain --build-arg SECOND_LIVE_REVISION="$GITHUB_SHA" -t second-live:ci .
       - name: Start isolated test instance
-        run: docker run -d --name second-live-ci -p 127.0.0.1:8765:8765 second-live:ci
+        run: |
+          export SECOND_LIVE_TOKEN="$(openssl rand -hex 32)"
+          docker run -d --name second-live-ci -p 127.0.0.1:8765:8765 -e SECOND_LIVE_TOKEN second-live:ci
       - name: Check health and all eleven real city and service models
         run: python3 scripts/model_delivery_smoke.py --revision "$GITHUB_SHA"
       - name: Diagnostic logs

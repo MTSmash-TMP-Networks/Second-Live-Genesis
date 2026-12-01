@@ -267,7 +267,7 @@ export class VillageView{
   // Prepared models have their entrances on local +Z, facing the village street after rotation.
   const envelope=asset.measured?.box||asset.box,dimensions=envelope.getSize(new THREE.Vector3());
   const floor=s[1]*.025,sourceFloor=asset.measured?.floor??asset.box.min.y;
-  const factor=new THREE.Vector3(s[2]/dimensions.x,asset.city?(s[1]-floor)/Math.max(.1,asset.box.max.y-sourceFloor):s[1]/asset.size.y,s[0]/dimensions.z);
+  const factor=new THREE.Vector3(s[2]/dimensions.x,asset.city?(s[1]-floor)/Math.max(.1,(asset.measured?.outer.max.y??asset.box.max.y)-sourceFloor):s[1]/asset.size.y,s[0]/dimensions.z);
   const center=envelope.getCenter(new THREE.Vector3());
   wrapper.scale.copy(factor);wrapper.rotation.y=front*Math.PI/2;
   clone.position.x-=center.x;clone.position.y+=asset.city?floor/factor.y-sourceFloor:-asset.box.min.y;clone.position.z-=center.z;

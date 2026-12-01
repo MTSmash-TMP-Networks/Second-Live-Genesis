@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.50 – Integration Follow-up
+
+- Sichtbare Gebäudehülle statt rekursiver Bounds inklusive versteckter Kind-Meshes.
+- Konsistente Höhe für vermessene Stadtgebäude; Regression für ausgeblendete GLB-Geometrie.
+- Aktualisierte Admin-Sitzungs- und Starttest-Fixtures; vollständige Runtime-Modulliste und UID-Test.
+- CI-Testserver mit zufälligem Zugriffstoken statt fehlschlagendem ungeschütztem Netzwerkstart.
+
 ## 0.15.49 – Integration Reliability
 - Mehrstöckige Bodenmessung, korrekte Servicepausen und Kollisionsrückmeldungen.
 - Rückzug bei blockierten Überholwegpunkten und Kollisionsindex-Resynchronisierung.

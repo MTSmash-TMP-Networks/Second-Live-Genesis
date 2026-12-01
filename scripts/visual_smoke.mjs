@@ -1448,6 +1448,16 @@ console.log('Real street furniture, independent traffic phases, lamp direction, 
 
 import {measureBuildingEnvelope,measureFloor,alignFlatbed,fitBuildingShell} from './model_fit.js';
 {
+ const root=new THREE.Group(),material=new THREE.MeshStandardMaterial();
+ const visible=new THREE.Mesh(new THREE.BoxGeometry(4,4,6),material);
+ visible.position.y=2;root.add(visible);
+ const hidden=new THREE.Mesh(new THREE.BoxGeometry(100,100,100),material);
+ hidden.position.y=100;hidden.visible=false;visible.add(hidden);
+ const bounds=measureBuildingEnvelope(root).outer;
+ assert.deepEqual(bounds.getSize(new THREE.Vector3()).toArray(),[4,4,6]);
+ assert.equal(bounds.min.y,0);assert.equal(bounds.max.y,4);
+}
+{
  const box=(root,size,pos)=>{const mesh=new THREE.Mesh(new THREE.BoxGeometry(...size),new THREE.MeshStandardMaterial());mesh.position.set(...pos);root.add(mesh);return mesh;};
  const root=new THREE.Group();
  box(root,[10,.30,8],[0,.15,0]);

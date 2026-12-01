@@ -26,8 +26,20 @@ function mode(values,tolerance){
  best.sort((a,b)=>a-b);return best[Math.floor(best.length/2)];
 }
 export function measureBuildingEnvelope(root){
- const meshes=visibleMeshes(root),outer=new THREE.Box3();
- for(const mesh of meshes)outer.expandByObject(mesh);
+ const meshes=visibleMeshes(root),outer=new THREE.Box3(),scratch=new THREE.Box3();
+ // expandByObject recursively includes hidden children of an otherwise
+ // visible mesh. Measure only the geometry of each eligible mesh.
+ for(const mesh of meshes){
+  let own;
+  if(mesh.boundingBox!==undefined){
+   if(mesh.boundingBox===null)mesh.computeBoundingBox();
+   own=mesh.boundingBox;
+  }else{
+   if(mesh.geometry.boundingBox===null)mesh.geometry.computeBoundingBox();
+   own=mesh.geometry.boundingBox;
+  }
+  if(own&&!own.isEmpty())outer.union(scratch.copy(own).applyMatrix4(mesh.matrixWorld));
+ }
  if(outer.isEmpty())throw Error('Empty building model');
  const size=outer.getSize(new THREE.Vector3()),center=outer.getCenter(new THREE.Vector3()),box=outer.clone();
  for(const axis of ['x','z']){

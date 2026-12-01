@@ -18,6 +18,8 @@ sys.path[:0] = [str(ROOT), str(ROOT/'scripts')]
 from updater_api import UpdateBridge, atomic_json
 from host_updater import HostUpdater, UpdateError, REQUIRED
 from server import create_server
+from game_accounts import AccountStore
+from world_capture import CaptureStore
 
 OLD='a'*40; NEW='b'*40; CID='c'*64; IMG='sha256:'+'d'*64; NEW_IMG='sha256:'+'f'*64; ADMIN='e'*64
 
@@ -27,19 +29,32 @@ class BridgeTests(unittest.TestCase):
         self.root=Path(self.tmp.name); self.bridge=UpdateBridge(self.root, ADMIN)
         for d in ('requests','status','data'): (self.root/d).mkdir()
         self.status('idle')
-        self.srv=create_server(port=0,data_dir=self.root/'data',token='player-token',updater=self.bridge)
+        email='owner@example.invalid'; password='Owner-password-123'
+        accounts=AccountStore(CaptureStore(self.root/'data'),email)
+        _,self.admin_session=accounts.register({'nickname':'Owner','email':email,'password':password},None,'host',provision_admin=True)
+        accounts.activate_update_admin(password)
+        _,self.guest_session=accounts.register({'nickname':'Other','email':'other@example.invalid','password':'Other-password-123'},None,'guest')
+        with patch.dict(os.environ,{'SECOND_LIVE_UPDATE_ADMIN_EMAIL':email}):
+            self.srv=create_server(port=0,data_dir=self.root/'data',token='player-token',updater=self.bridge,world_capture=True)
         self.thread=threading.Thread(target=self.srv.serve_forever,daemon=True); self.thread.start()
         self.addCleanup(self.srv.server_close); self.addCleanup(self.srv.shutdown)
         self.url='http://127.0.0.1:'+str(self.srv.server_port)
     def status(self,state,**other):
         atomic_json(self.root/'status'/'status.json', {'state':state,'heartbeat':time.time(),'latest':NEW,**other},0o644)
-    def req(self,path,body=None,key=ADMIN):
-        req=Request(self.url+path, data=None if body is None else json.dumps(body).encode(), headers={'X-SecondLive-Admin':key,'X-SecondLive-Token':'player-token','Content-Type':'application/json'})
-        with urlopen(req) as r: return r.status,json.load(r)
+    def req(self,path,body=None,session='admin',legacy_key=None):
+        headers={'X-SecondLive-Token':'player-token','Content-Type':'application/json'}
+        if session=='admin':session=self.admin_session
+        if session:headers['Cookie']='sl_account='+session
+        if legacy_key:headers['X-SecondLive-Admin']=legacy_key
+        req=Request(self.url+path, data=None if body is None else json.dumps(body).encode(), headers=headers)
+        with urlopen(req,timeout=8) as r: return r.status,json.load(r)
     def test_admin_only(self):
         for path,body in [('/api/update/status',None),('/api/update',{'action':'check'})]:
-            with self.assertRaises(HTTPError) as ex:self.req(path,body,'player-token')
+            with self.assertRaises(HTTPError) as ex:self.req(path,body,None,ADMIN)
             self.assertEqual(ex.exception.code,401)
+            with self.assertRaises(HTTPError) as ex:self.req(path,body,self.guest_session,ADMIN)
+            self.assertEqual(ex.exception.code,403)
+        self.assertFalse((self.root/'requests/request.json').exists())
         self.assertEqual(self.req('/api/update/status')[0],200)
     def test_no_empty_admin_bypass(self):
         self.assertFalse(UpdateBridge(None,'').authorized(''))
@@ -211,8 +226,11 @@ class ProbeTest(unittest.TestCase):
     def test_real_python_health_endpoint_from_probe(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); fixture=root/'app'; fixture.mkdir(); install=root/'install';install.mkdir()
-            for name in ('server.py','updater_api.py','wall_damage.py','world_capture.py','capture_compute.py'):shutil.copy2(ROOT/name,fixture/name)
-            layout=fixture/'web/engine/wall_layout.json';layout.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/'web/engine/wall_layout.json',layout)
+            for source in ROOT.glob('*.py'):
+                shutil.copy2(source,fixture/source.name)
+            engine=fixture/'web/engine';engine.mkdir(parents=True,exist_ok=True)
+            for source in (ROOT/'web/engine').glob('*.json'):
+                shutil.copy2(source,engine/source.name)
             for rel in ('web/assets/polyhaven/manifest.json','web/engine/renderer.bundle.js'):
                 path=fixture/rel;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('{}')
             with socket.socket() as sock:
@@ -221,7 +239,7 @@ class ProbeTest(unittest.TestCase):
                 if args[:2]==['docker','rm']:return ''
                 self.assertEqual(args[:2],['docker','run'])
                 self.assertIn('--network',args);self.assertIn('none',args)
-                env={**os.environ,'SECOND_LIVE_BIND':'127.0.0.1','SECOND_LIVE_PORT':str(port),'SECOND_LIVE_REVISION':NEW,'SECOND_LIVE_DATA_DIR':str(fixture/'data'),'SECOND_LIVE_TOKEN':'','SECOND_LIVE_WORKER':'0'}
+                env={**os.environ,'SECOND_LIVE_BIND':'127.0.0.1','SECOND_LIVE_PORT':str(port),'SECOND_LIVE_REVISION':NEW,'SECOND_LIVE_DATA_DIR':str(fixture/'data'),'SECOND_LIVE_TOKEN':'','SECOND_LIVE_WORKER':'0','SECOND_LIVE_PERSONAL_WORLD':'1','SECOND_LIVE_UPDATE_ADMIN_EMAIL':''}
                 # Only the fixture uses an ephemeral local port, rather than the
                 # container's fixed loopback port. The real health logic runs.
                 code=args[-2].replace('127.0.0.1:8765','127.0.0.1:'+str(port))

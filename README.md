@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.49 · Integration Reliability**
+**v0.15.50 · Integration Follow-up**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.50 – Integration Follow-up
+
+- Gebäudevermessung ignoriert auch versteckte Kind-Meshes; die sichtbare Außenhülle bestimmt die Skalierung der Stadtgebäude.
+- Host-Updater-Regressionen verwenden jetzt eine aktivierte lokale Admin-Sitzung und prüfen die Ablehnung alter Schlüssel sowie normaler Spielerkonten.
+- Der isolierte Server-Starttest enthält alle aktuellen Python-Module und Layouts. Die Runtime-Berechtigungsprüfung deckt auch die neuen Welt- und Service-Module ab.
+- Die CI-Instanz startet mit einem zufällig generierten Server-Token; die Authentifizierung bleibt unverändert aktiv.
 
 ## Neu in 0.15.49 – Integration Reliability
 
