@@ -422,29 +422,43 @@ const angleDelta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
 // Render remote cars on a delayed, continuous server timeline. Never replay
 // packet bursts as accelerations; never extrapolate through a solid obstacle.
 export class VehicleMotion{
- constructor(){this.samples=[];this.offset=null;this.playhead=-Infinity;this.identity=null;}
+ constructor(){this.samples=[];this.offset=null;this.playhead=-Infinity;this.identity=null;this.cadence=100;this.jitter=0;this.lastReceived=null;this.lastFrame=null;}
  push(row,seconds,received){
   if(!Number.isFinite(seconds)||!Number.isFinite(received))return;
   const time=seconds*1000,last=this.samples.at(-1),identity=[row.spawnSeq??0,row.driverSlot??null,row.npc].join(':');
   if(last&&time<last.time)return;
   if(!last||time-last.time>1500||identity!==this.identity||Math.hypot(...row.position.map((v,i)=>v-last.position[i]))>12){
-   this.samples=[];this.offset=received-time;this.playhead=-Infinity;
+   this.samples=[];this.offset=received-time;this.playhead=-Infinity;this.cadence=100;this.jitter=0;this.lastFrame=null;
   }else{
    this.offset+=bounded((received-time-this.offset)*.12,-12,12);
+   if(time>last.time){
+    const gap=bounded(time-last.time,35,500),arrival=received-(this.lastReceived??received);
+    this.cadence+=.20*(gap-this.cadence);
+    this.jitter+=.18*(Math.min(220,Math.abs(arrival-gap))-this.jitter);
+   }
   }
-  this.identity=identity;
-  const sample={time,position:row.position.slice(),yaw:row.yaw,speed:row.speed||0,steer:row.steer||0,serviceState:row.serviceState,phase:row.phase,target:row.target};
+  this.lastReceived=received;this.identity=identity;
+  const sample={time,position:row.position.slice(),yaw:row.yaw,speed:row.speed||0,steer:row.steer||0,pitch:row.pitch||0,roll:row.roll||0,serviceState:row.serviceState,phase:row.phase,target:row.target};
   if(this.samples.at(-1)?.time===time)this.samples[this.samples.length-1]=sample;else this.samples.push(sample);
   if(this.samples.length>10)this.samples.shift();
  }
- frame(now){
+ frame(now,own=false){
   if(!this.samples.length)return null;
   const last=this.samples.at(-1);
-  this.playhead=Math.min(last.time,Math.max(this.playhead,now-this.offset-360));
+  // Owner uses a much shorter jitter buffer than remote traffic. The
+  // playhead never jumps across packet intervals and never extrapolates
+  // through unconfirmed collisions. Long stalls still stop at the host.
+  const delay=own?bounded(this.cadence*1.35+this.jitter*2+18,100,260):360;
+  const target=bounded(now-this.offset-delay,this.samples[0].time,last.time);
+  if(own&&Number.isFinite(this.playhead)&&this.lastFrame!==null){
+   const elapsed=bounded(now-this.lastFrame,0,80),rate=bounded(1+(target-this.playhead-elapsed)*.006,.72,1.32);
+   this.playhead=Math.min(last.time,Math.max(this.playhead,Math.min(target,this.playhead+elapsed*rate)));
+  }else this.playhead=Math.min(last.time,Math.max(this.playhead,target));
+  this.lastFrame=now;
   while(this.samples.length>2&&this.samples[1].time<=this.playhead)this.samples.shift();
   const a=this.samples[0],b=this.samples[1]||a,t=b.time>a.time?bounded((this.playhead-a.time)/(b.time-a.time),0,1):0;
   return {position:a.position.map((v,i)=>v+(b.position[i]-v)*t),yaw:a.yaw+angleDelta(a.yaw,b.yaw)*t,
-   speed:a.speed+(b.speed-a.speed)*t,steer:a.steer+(b.steer-a.steer)*t,
+   speed:a.speed+(b.speed-a.speed)*t,steer:a.steer+(b.steer-a.steer)*t,pitch:a.pitch+(b.pitch-a.pitch)*t,roll:a.roll+(b.roll-a.roll)*t,
    serviceState:(t>=1?b:a).serviceState,phase:(t>=1?b:a).phase,target:(t>=1?b:a).target};
  }
 }
@@ -1340,10 +1354,10 @@ export class TrafficView{
   this.service.step(player,dt,now,this.time,scoped);this.medical.step(player,dt,now,this.time,scoped);
   this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){
-   const r=a.row,pose=r.id!==own?a.motion.frame(now):null,target=new THREE.Vector3(...(pose?.position||r.position));
+   const r=a.row,pose=a.motion.frame(now,r.id===own),target=new THREE.Vector3(...(pose?.position||r.position));
    if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,r.id===own?1-Math.exp(-dt*22):t);
    if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*(r.id===own?1-Math.exp(-dt*22):t);
-   a.root.rotation.order='YXZ';a.root.rotation.x+=((r.pitch||0)-a.root.rotation.x)*t;a.root.rotation.z+=((r.roll||0)-a.root.rotation.z)*t;
+   a.root.rotation.order='YXZ';a.root.rotation.x+=((pose?.pitch??r.pitch??0)-a.root.rotation.x)*t;a.root.rotation.z+=((pose?.roll??r.roll??0)-a.root.rotation.z)*t;
    const truck=this.service.renderPose;
    const attached=towedVehiclePose(truck,r.id,pose?.serviceState??r.serviceState);
    if(attached){
@@ -1412,7 +1426,7 @@ export class TrafficView{
      a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }
    }
-   if(r.id===own)ownPose={id:r.id,assetModel:r.assetModel,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:r.slip,eye:a.model.driver?.eye||[-.43,1.23,0]};
+   if(r.id===own)ownPose={id:r.id,assetModel:r.assetModel,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:r.slip,eye:a.model.driver?.eye||[-.43,1.23,0]};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp(new THREE.Vector3(...e.row.position),t);e.root.rotation.y=e.row.yaw;

@@ -933,7 +933,7 @@ function applyFreeSnapshot(s,result,initial=false){
   }else if(!result.notice&&!initial)$('notice').textContent='Aufgestanden';
  }
  if(vehicleChanged){
-  s.cameraYaw=null;s.lastPollAt=-Infinity;
+  s.cameraYaw=null;s.cameraDistance=null;s.lastPollAt=-Infinity;
   clearControls();freeHeld=null;equipped=null;reloadId=null;reloadLeft=0;renderer?.reload?.(0);updateAmmo();
   if(s.vehicle){s.returnFirst=first;first=false;player.pitch=0;s.vehicleHintUntil=performance.now()+4000;$('weaponstatus').textContent='Fahrzeug';}
   else{s.vehicleHintUntil=0;first=s.returnFirst??true;audio.stopEngine();$('weaponstatus').textContent='Unbewaffnet';}
@@ -1029,7 +1029,7 @@ async function freeVehicleAction(action){
 }
 function freePoll(){
  const s=freeState;if(!s||s.pending||s.editing||lobbyTransition)return;
- const now=performance.now(),interval=s.vehicle?100:FREE_LAYOUT.pollMilliseconds;
+ const now=performance.now(),interval=s.vehicle?65:FREE_LAYOUT.pollMilliseconds;
  if(now-(s.lastPollAt??-Infinity)<interval)return;s.lastPollAt=now;
  const p=freeRequest(freeMove(s)).then(result=>applyFreeSnapshot(s,result)).catch(e=>{
   if(freeState!==s)return;
@@ -1700,7 +1700,12 @@ function frame(now,xrFrame){
    if(first){const [x,y,z]=carPose.eye||[-.43,1.23,0];eye=[player.x+c*x+s*z,player.y+y,player.z-s*x+c*z];target=[eye[0]-s*10,eye[1]-.22,eye[2]-c*10];}
    else{const old=freeState.cameraYaw??a;const delta=Math.atan2(Math.sin(a-old),Math.cos(a-old));const camYaw=freeState.cameraYaw=old+delta*(1-Math.exp(-dt*9));const cs=Math.sin(camYaw),cc=Math.cos(camYaw),v=Math.min(1,Math.abs(carPose.speed)/25);eye=[player.x+cs*(6.6+v*1.1),player.y+2.8+v*.35,player.z+cc*(6.6+v*1.1)];target=[player.x-s*(2.5+v*.7),player.y+1.05,player.z-c*(2.5+v*.7)];
     const ray=eye.map((v,i)=>v-target[i]),len=Math.hypot(...ray);const hit=freeRay(target,ray.map(v=>v/len),freeObstacles(freeState),len,false,freeState.terrain);
-    if(hit&&hit.dist<len-.15){const t=Math.max(.35,hit.dist-.2)/len;eye=target.map((v,i)=>v+ray[i]*t);}
+    const allowed=hit&&hit.dist<len-.15?Math.max(.35,hit.dist-.2):len;
+    // Pull in instantly at a wall, but extend the chase camera smoothly.
+    // Avoid a fast in/out oscillation on adjacent geometry and car bumps.
+    const previous=freeState.cameraDistance??allowed;
+    const distance=freeState.cameraDistance=Math.min(allowed,previous+(allowed-previous)*(1-Math.exp(-dt*5)));
+    if(distance<len)eye=target.map((v,i)=>v+ray[i]*distance/len);
    }
    const v=target.map((x,i)=>x-eye[i]),l=Math.hypot(...v);d=v.map(x=>x/l);
   }else if(!first&&!vr&&!posture){let t=eye.map((v,i)=>v-d[i]*2.1);if(!coll(t[0],t[2])){eye=t;target=eye.map((v,i)=>v+d[i]);}}

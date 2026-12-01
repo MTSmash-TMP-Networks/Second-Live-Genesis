@@ -1283,6 +1283,19 @@ class GameOnlyTest(unittest.TestCase):
         hospital=hospital_at(-33.,-93.,{'hospital':{**BUILDING_LAYOUT['service']['hospital'],'nativeOnly':True,'size':[18.,11.5,10.]}})
         self.assertFalse(any('bed-' in p['id'] or 'cabinet-' in p['id'] for p in hospital['parts']))
 
+    def test_directional_vehicle_contact(self):
+        from free_traffic import contact_normal,contact_impulse,planar_velocity
+        n=contact_normal([0,0,0],0,[0,0,-2.5],0,(4,.4))
+        self.assertIsNotNone(n);self.assertGreater(n[1],.9)
+        v,other,strength=contact_impulse((3.,-10.),(0.,0.),n)
+        self.assertAlmostEqual(strength,10.);self.assertAlmostEqual(v[0],3.)
+        self.assertGreater(v[1],0.)
+        a,b,hit=contact_impulse((0.,-10.),(0.,0.),(0.,1.),1.,1.)
+        self.assertAlmostEqual(a[1]+b[1],-10.)
+        self.assertLess(b[1],-5.)
+        self.assertAlmostEqual(contact_impulse((0.,-10.),(0.,-10.),(0.,1.),1.,1.)[2],0.)
+        self.assertEqual(planar_velocity(0,5),(0.,-5.))
+
     def test_metric_village_and_service_layout(self):
         from village import make_scenery
         from village_structure import BUILDING_LAYOUT,door_definition,interior_layout,colliders_for,prism_overlap

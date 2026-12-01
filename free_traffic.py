@@ -70,6 +70,36 @@ def car_intersects(p,yaw,q,angle):
         if abs(x*dx+z*dz)>=first+second:return False
     return True
 
+# Small planar contact solver: normal points out of the contacted body.
+# It is deliberately game physics (bounded impulses), not a crash simulator.
+def contact_normal(p,yaw,q,angle=0.,size=(WIDTH,LENGTH)):
+    a=(math.cos(yaw),-math.sin(yaw));b=(math.sin(yaw),math.cos(yaw))
+    c=(math.cos(angle),-math.sin(angle));d=(math.sin(angle),math.cos(angle))
+    delta=(p[0]-q[0],p[2]-q[2]);best=None
+    for x,z in (a,b,c,d):
+        r=abs(x*a[0]+z*a[1])*WIDTH/2+abs(x*b[0]+z*b[1])*LENGTH/2
+        r+=abs(x*c[0]+z*c[1])*size[0]/2+abs(x*d[0]+z*d[1])*size[1]/2
+        projection=x*delta[0]+z*delta[1]
+        depth=r-abs(projection)
+        if depth<-.001:return None
+        sign=1. if projection>=0 else -1.
+        if best is None or depth<best[0]:best=(depth,(x*sign,z*sign))
+    return best[1] if best else None
+
+def planar_velocity(yaw,speed,side=0.):
+    return (-math.sin(yaw)*speed+math.cos(yaw)*side,-math.cos(yaw)*speed-math.sin(yaw)*side)
+
+def contact_impulse(v,other,n,mass=1.,other_mass=None,restitution=.12):
+    closing=max(0.,-((v[0]-other[0])*n[0]+(v[1]-other[1])*n[1]))
+    inv=1./mass;inv_other=0. if other_mass is None else 1./other_mass
+    impulse=(1.+restitution)*closing/(inv+inv_other)
+    first=(v[0]+impulse*inv*n[0],v[1]+impulse*inv*n[1])
+    second=(other[0]-impulse*inv_other*n[0],other[1]-impulse*inv_other*n[1])
+    return first,second,closing
+
+def vehicle_mass(c):
+    return {'luxury-suv':1.45,'boxy-off-roader':1.30,'muscle-coupe':1.15,'mid-engine-supercar':.92}.get(c.get('assetModel'),1.)
+
 def vehicle_local(c,point):
     dx,dz=point[0]-c['position'][0],point[2]-c['position'][2]
     a,b=math.cos(c['yaw']),math.sin(c['yaw'])
@@ -282,30 +312,100 @@ class Traffic:
         c.update(impactSeq=c.get('impactSeq',0)+1,soundImpactAt=now,impactMaterial=material,
                  impactPower=min(1.,.15+strength/17.),impactPosition=[position[0],position[1]+.65,position[2]])
 
-    def collision(self,world,c,q,angle,speed,static,now):
-        # Low-speed contact is blocking; player-controlled pedestrian impacts
-        # are resolved separately using authoritative NPC state.
-        if abs(speed)<.9 or not self.occupied(world,c,q,angle,static,walkers=False):return
+    def contact(self,c,q,angle,static,speed):
         other=next((o for o in self.cars.values() if o is not c and not o.get('towed') and car_intersects(q,angle,o['position'],o['yaw'])),None)
-        strength=abs(speed)
+        v=planar_velocity(angle,speed,c.get('sideSpeed',0.))
         if other:
-            vx=-math.sin(angle)*speed+math.sin(other['yaw'])*other['speed']
-            vz=-math.cos(angle)*speed+math.cos(other['yaw'])*other['speed']
-            strength=math.hypot(vx,vz)
+            n=contact_normal(q,angle,other['position'],other['yaw'])
+            ov=tuple(other.get('contactVelocity') or planar_velocity(other['yaw'],other['speed'],other.get('sideSpeed',0.)))
+            return n,other,None,v,ov
+        hit=next((o for o in static if vehicle_solid_intersects(q,angle,o)),None)
+        if hit is not None:
+            pieces=hit.get('pieces',[hit]) if isinstance(hit,dict) else [hit]
+            for part in pieces:
+                if not vehicle_solid_intersects(q,angle,part):continue
+                b,s=part['bounds'] if isinstance(part,dict) else part
+                center=[b[i]+s[i]/2 for i in range(3)]
+                n=contact_normal(q,angle,center,0.,(s[0],s[2]))
+                if n is not None:return n,None,part,v,(0.,0.)
+        # Boundaries, slopes, and service vehicles remain solid.
+        l=math.hypot(*v);n=(-v[0]/l,-v[1]/l) if l>.001 else (0.,0.)
+        return n,None,hit,v,(0.,0.)
+
+    def collision(self,world,c,q,angle,speed,static,now):
+        if not self.occupied(world,c,q,angle,static,walkers=False):return
+        n,other,hit,v,ov=self.contact(c,q,angle,static,speed)
+        if n is None:return
+        strength=max(0.,-((v[0]-ov[0])*n[0]+(v[1]-ov[1])*n[1]))
         material='metal' if other else 'stone'
-        if not other:
-            hit=next((o for o in static if vehicle_solid_intersects(q,angle,o)),None)
-            if isinstance(hit,dict):
-                material='wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('type') in ('glass','window') else 'stone'
+        if isinstance(hit,dict):
+            material='wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('type') in ('glass','window') else 'stone'
         self.impact_sound(c,q,material,strength,now)
         if strength<2.8 or now-c['impactAt']<.45:return
         amount=max(1,min(45,round((strength-2.5)*3.3)))
         c['impactAt']=now
-        self.hurt(c,vehicle_zone(c,other['position']) if other else (0 if speed>=0 else 1),amount,now)
+        point=[c['position'][0]-n[0]*2.2,c['position'][1]+.7,c['position'][2]-n[1]*2.2]
+        self.hurt(c,vehicle_zone(c,point),amount,now)
         if other and now-other['impactAt']>=.45:
             other['impactAt']=now
-            self.hurt(other,vehicle_zone(other,c['position']),max(1,amount//2),now)
+            self.impact_sound(other,q,'metal',strength,now)
+            self.hurt(other,vehicle_zone(other,c['position']),max(1,round(amount*vehicle_mass(c)/(vehicle_mass(c)+vehicle_mass(other)))),now)
         return amount
+
+    def resolve_contact(self,world,c,p,q,angle,speed,static,step):
+        n,other,hit,v,ov=self.contact(c,q,angle,static,speed)
+        if n is None:n=(0.,0.)
+        first,second,closing=contact_impulse(v,ov,n,vehicle_mass(c),vehicle_mass(other) if other else None)
+        # A tangential hit retains momentum along the obstacle. A nose-on hit
+        # loses it and may rebound a little. Never move an overlapping probe.
+        vx,vz=first;vx*=.86;vz*=.86
+        if closing<.15:
+            projection=vx*n[0]+vz*n[1]
+            if projection<0:vx-=projection*n[0];vz-=projection*n[1]
+        if c['hp']<=0:vx=vz=0.
+        if other and closing>.9 and not other.get('towed'):
+            if other.get('owner') is not None and other['hp']>0:
+                other['speed']=clamp(-math.sin(other['yaw'])*second[0]-math.cos(other['yaw'])*second[1],-REVERSE,MAX_SPEED)
+                other['sideSpeed']=clamp(math.cos(other['yaw'])*second[0]-math.sin(other['yaw'])*second[1],-6.,6.)
+            elif other.get('serviceState') not in ('repairing','departing'):
+                # Unoccupied and AI cars receive a short collision displacement;
+                # no route teleport while they are being pushed.
+                other['contactVelocity']=[clamp(second[0],-9.,9.),clamp(second[1],-9.,9.)]
+        yaw=c['yaw']
+        out=clamp(-math.sin(yaw)*vx-math.cos(yaw)*vz,-REVERSE,MAX_SPEED)
+        side=clamp(math.cos(yaw)*vx-math.sin(yaw)*vz,-6.,6.)
+        # Visual chassis reaction is limited, decays through drive_step.
+        c.update(sideSpeed=side,yawRate=clamp(c.get('yawRate',0.)*.35+(math.cos(yaw)*n[0]-math.sin(yaw)*n[1])*closing*.05,-.65,.65),
+                 pitch=clamp(c.get('pitch',0.)-.014*closing,-.14,.11),
+                 roll=clamp(c.get('roll',0.)+(math.cos(yaw)*n[0]-math.sin(yaw)*n[1])*closing*.012,-.15,.15),
+                 slip=min(1.,abs(side)/3.2))
+        # Advance only into a clear tangential/rebound position.
+        trial=[p[0]+vx*step*.65,0.,p[2]+vz*step*.65]
+        trial[1]=self.terrain.height(trial[0],trial[2])+.085
+        if math.hypot(vx,vz)>.08 and not self.occupied(world,c,trial,yaw,static):return trial,out
+        # Keep the last clear position. Do not retain inward momentum.
+        return p,0. if closing>.15 and abs(out)<.55 else out
+
+    def passive_contact(self,world,c,step,static,now):
+        velocity=c.get('contactVelocity')
+        if not velocity:return False
+        p=c['position'];vx,vz=velocity
+        q=[p[0]+vx*step,0.,p[2]+vz*step];q[1]=self.terrain.height(q[0],q[2])+.085
+        if not self.occupied(world,c,q,c['yaw'],static,walkers=False):
+            c['position']=q
+        else:vx=vz=0.
+        decay=math.exp(-step*3.1);vx*=decay;vz*=decay
+        c['speed']=-math.sin(c['yaw'])*vx-math.cos(c['yaw'])*vz
+        c['brake']=True
+        if math.hypot(vx,vz)>.16:
+            c['contactVelocity']=[vx,vz]
+        else:
+            c.pop('contactVelocity',None);c['speed']=0.
+            # An off-route car remains where the collision left it. The
+            # existing out-of-sight respawn/recovery workflow can collect it.
+            if c.get('npc') and not c.get('parked'):
+                c.update(npc=False,abandoned=now,passPath=None,passTrail=None)
+        return True
 
     def player_impact(self,world,c,q,angle,speed,static,now):
         amount=self.collision(world,c,q,angle,speed,static,now)
@@ -472,6 +572,7 @@ class Traffic:
                     elif self.service:
                         self.service.depart(world,c,step,static);continue
                 p=c['position'];yaw=c['yaw'];old=c['speed']
+                if c.get('owner') is None and self.passive_contact(world,c,step,static,now):continue
                 if c.get('npc') and c.get('driverFlee') and now>=c.get('driverFleeAt',0.) and not c.get('passPath') and abs(old)<=2.2:
                     exit_p=self.safe_exit(world,c)
                     if exit_p is not None:
@@ -496,16 +597,21 @@ class Traffic:
                     speed,angle,dx,dz,brake=drive_step(c,throttle,turn,c.get('handbrake',False),step,surface,stale)
                     # Sweep the authoritative collision shapes in short substeps.
                     # Fast cars cannot jump over a thin damaged wall between ticks.
-                    pieces=max(1,math.ceil(math.hypot(dx,dz)/.48))
+                    pieces=max(1,math.ceil(math.hypot(dx,dz)/.28))
                     q=p;actual=yaw
                     for i in range(1,pieces+1):
                         t=i/pieces;a=wrap(yaw+wrap(angle-yaw)*t)
                         probe=[p[0]+dx*t,0.,p[2]+dz*t]
                         probe[1]=self.terrain.height(probe[0],probe[2])+.085
                         if self.occupied(world,c,probe,a,static):
-                            allowed,speed=self.player_impact(world,c,probe,a,speed,static,now)
-                            if allowed:q=probe;actual=a
-                            c.update(sideSpeed=0.,yawRate=0.,slip=0.)
+                            incoming=speed
+                            allowed,speed=self.player_impact(world,c,probe,a,incoming,static,sim_now)
+                            if allowed:
+                                q=probe;actual=a;c.update(sideSpeed=c.get('sideSpeed',0.)*.65,yawRate=c.get('yawRate',0.)*.55)
+                            elif c['hp']>0 and self.occupied(world,c,probe,a,static,walkers=False):
+                                # Resolve from the last non-overlapping pose.
+                                q,speed=self.resolve_contact(world,c,q,probe,a,incoming,static,step/pieces)
+                            else:c.update(sideSpeed=0.,yawRate=0.,slip=0.)
                             brake=True;break
                         q=probe;actual=a
                     angle=actual

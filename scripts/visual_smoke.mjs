@@ -1578,3 +1578,19 @@ console.log('Hospital switches to the original imported model without duplicate 
  assert.ok(!servicePartReplaced('fuel',{id:'fuel:bay-line-0'},model));
 }
 console.log('Original workshop replaces all generated building pieces, not just the roof');
+
+// Owner presentation runs continuously between irregular server packets.
+{
+ const motion=new VehicleMotion(),row={position:[0,0,0],yaw:0,speed:10,steer:0,npc:false,driverSlot:0,spawnSeq:0};
+ let prev=null,changes=[];
+ for(let i=0;i<100;i++){
+  const now=1000+i*10;
+  if([0,7,15,23,29,39,45,53,60,67,75,82,90,98].includes(i))motion.push({...row,position:[0,0,-i*.1]},100+i*.01,now);
+  const pose=motion.frame(now,true);
+  if(prev!==null&&i>25){assert.ok(pose.position[2]<=prev+1e-8);changes.push(Math.abs(pose.position[2]-prev));}
+  prev=pose.position[2];
+ }
+ assert.ok(changes.filter(x=>x>.001).length>changes.length*.85,'own car froze between normal packets');
+ assert.ok(Math.max(...changes)<.18,'own car snapped at a new packet');
+}
+console.log('Owner vehicle adaptive interpolation, irregular packets and bounded movement verified');

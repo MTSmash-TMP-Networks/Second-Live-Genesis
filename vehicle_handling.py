@@ -20,6 +20,7 @@ def profile(c):return PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
 def reset_motion(c):
     c.update(gear=0,rpm=profile(c)[4],engineLoad=0.,shiftLeft=0.,shiftLock=0.,
              directionHold=0.,sideSpeed=0.,yawRate=0.,slip=0.,pitch=0.,roll=0.,handbrake=False)
+    c.pop('contactVelocity',None)
     c.setdefault('shiftSeq',0)
 
 def road_segments(doc):
