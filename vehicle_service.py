@@ -209,7 +209,7 @@ class TowService:
         self.phase=phase;self.search=None;self.path=[];self.speed=0.;self.blockedFor=0.;self.reason='planning'
         parts=list(world.solid_rows())
         from free_traffic import car_bounds
-        parked=[{'bounds':car_bounds(c['position'],c['yaw'])} for c in self.traffic.cars.values()
+        parked=[{'bounds':car_bounds(c['position'],c['yaw'],c)} for c in self.traffic.cars.values()
                 if c['id']!=self.target and not c.get('towed') and abs(c['speed'])<.2 and
                 (not c.get('npc') or c.get('parked') or c['hp']<=0 or self.attempts>0)]
         # The wreck is an obstacle for driving, but not for its own winch corridor.
@@ -252,7 +252,7 @@ class TowService:
         from free_traffic import car_bounds
         for c in self.traffic.cars.values():
             if c['id']==ignore or c.get('towed'):continue
-            if overlap_box(b,s,*car_bounds(c['position'],c['yaw'])):return False
+            if overlap_box(b,s,*car_bounds(c['position'],c['yaw'],c)):return False
         for r in world.players.values():
             if not r.get('vehicle') and overlap_box(b,s,*world.body_box(r['position'])):return False
         for r in world.village.npcs:
@@ -286,7 +286,7 @@ class TowService:
             a=c['yaw']+math.remainder(yaw-c['yaw'],2*math.pi)*t
             if any(vehicle_solid_intersects(p,a,o) for o in nearby):return False
             box=car_bounds(p,a)
-            if any(o is not c and not o.get('towed') and overlap_box(*box,*car_bounds(o['position'],o['yaw'])) for o in self.traffic.cars.values()):return False
+            if any(o is not c and not o.get('towed') and overlap_box(*box,*car_bounds(o['position'],o['yaw'],o)) for o in self.traffic.cars.values()):return False
             if any(not r.get('vehicle') and r.get('hp',100)>0 and overlap_box(*box,*world.body_box(r['position'])) for r in [*world.players.values(),*world.village.npcs]):return False
         return True
     def eligible(self,now):
@@ -297,7 +297,7 @@ class TowService:
         lane=([drop[0]-2.,bay[1],bay[2]-3.2],[bay[0]-drop[0]+5.,3.,6.4])
         blocked=[]
         for c in self.traffic.cars.values():
-            if not c.get('towed') and overlap_box(*car_bounds(c['position'],c['yaw']),*lane):blocked.append(c)
+            if not c.get('towed') and overlap_box(*car_bounds(c['position'],c['yaw'],c),*lane):blocked.append(c)
         # A wreck in the loading lane is itself an urgent recovery job.
         # Healthy vehicles or a workshop job must clear it first.
         if any(recovery_at(c) is None or c.get('serviceState') for c in blocked):
@@ -416,7 +416,7 @@ class TowService:
         if self.phase=='unloading' and c:
             bay=self.station['bay'];from free_traffic import car_bounds
             b,s=car_bounds(bay,math.pi/2)
-            busy=any(o is not c and overlap_box(b,s,*car_bounds(o['position'],o['yaw'])) for o in self.traffic.cars.values())
+            busy=any(o is not c and overlap_box(b,s,*car_bounds(o['position'],o['yaw'],o)) for o in self.traffic.cars.values())
             busy=busy or any(not r.get('vehicle') and overlap_box(b,s,*world.body_box(r['position'])) for r in world.players.values())
             busy=busy or any(r['hp']>0 and overlap_box(b,s,*world.body_box(r['position'])) for r in world.village.npcs)
             from village_structure import prism_overlap
@@ -467,7 +467,7 @@ class TowService:
         self.departures.pop(c['id'],None)
     def departure_plan(self,world,c,parts):
         from free_traffic import car_bounds,local_point,WIDTH,LENGTH,HEIGHT
-        parked=[{'bounds':car_bounds(o['position'],o['yaw'])} for o in self.traffic.cars.values()
+        parked=[{'bounds':car_bounds(o['position'],o['yaw'],o)} for o in self.traffic.cars.values()
                 if o is not c and not o.get('towed') and abs(o['speed'])<.2]
         grid=RecoveryGrid(world,[*parts,*parked,{'bounds':self.bounds()}],WIDTH,LENGTH,HEIGHT)
         # Choose several genuinely reachable joins on the road network, not

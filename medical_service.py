@@ -184,7 +184,7 @@ class MedicalService:
     def obstacles(self):
         from free_traffic import car_bounds
         parts=list(self.world.solid_rows())
-        parked=[{'bounds':car_bounds(c['position'],c['yaw'])}
+        parked=[{'bounds':car_bounds(c['position'],c['yaw'],c)}
                 for c in self.world.traffic.cars.values()
                 if not c.get('towed') and abs(c['speed'])<.2]
         tow=self.world.traffic.service
@@ -197,7 +197,7 @@ class MedicalService:
         world=self.world;b,s=self.bounds(p,yaw)
         if max(abs(p[0]),abs(p[2]))>146. or world.terrain.water(p[0],p[2])>p[1]+.05:return False
         if any(prism_overlap(b,s,o) for o in parts):return False
-        if any(not c.get('towed') and overlap_box(b,s,*car_bounds(c['position'],c['yaw']))
+        if any(not c.get('towed') and overlap_box(b,s,*car_bounds(c['position'],c['yaw'],c))
                for c in world.traffic.cars.values()):return False
         tow=world.traffic.service
         if tow and tow.blocks(b,s):return False

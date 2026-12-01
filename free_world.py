@@ -233,11 +233,12 @@ class FreeWorld:
         self.medical=MedicalService(self)
         self.traffic.medical=self.medical;self.village.medical=self.medical
         from free_traffic import car_bounds
-        occupied=list(legacy_boxes)+[car_bounds(c['position'],c['yaw']) for c in self.traffic.cars.values()]
+        occupied=list(legacy_boxes)+[car_bounds(c['position'],c['yaw'],c) for c in self.traffic.cars.values()]
         if self.traffic.service and self.traffic.service.station:occupied.append(self.traffic.service.station['bounds'])
         if self.medical.station:occupied.append(self.medical.station['bounds'])
         self.village.install_construction(self.native_buildings.get('construction'),occupied)
         self.service_damage=ServiceDamage(self)
+        self.traffic.install_excavator(self)
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self.village.event=VillageEvent(self)
@@ -348,7 +349,7 @@ class FreeWorld:
             for b in self.village.structure.solids():yield b['bounds']
             from free_traffic import car_bounds
             for c in self.traffic.cars.values():
-                if not c.get('towed'):yield car_bounds(c['position'],c['yaw'])
+                if not c.get('towed'):yield car_bounds(c['position'],c['yaw'],c)
             if self.traffic.service and self.traffic.service.station:yield self.traffic.service.bounds()
             if self.medical.station:
                 yield self.medical.station['bounds'];yield self.medical.bounds()

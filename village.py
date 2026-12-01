@@ -350,7 +350,7 @@ class Village:
                 parts.append({'id':'construction:'+str(len(parts)),'asset':asset,'position':pos,'yaw':yaw,
                               'scale':spec['scale'],'hash':spec['nativeHash'],'bounds':box,'hp':100})
             part('construction-frame',x+16.3,z+15.0)
-            part('construction-excavator',x+36.3,z+14.5,math.pi)
+            part('construction-excavator',x+36.3,z+14.5,0.)
             part('construction-cabin',x+36.0,z+29.5)
             # Authored modular mesh panels share one asset. Distribute panels
             # continuously and leave a truck-width opening toward the road.
@@ -373,6 +373,8 @@ class Village:
             for key,row in list(self.rows.items()):
                 if row['kind']=='tree' and overlap(*row['bounds'],*bounds):
                     self.rows.pop(key);self.regrow_at.pop(key,None)
+            excavator=next(p for p in parts if p['asset']=='construction-excavator')
+            parts=[p for p in parts if p is not excavator]
             colliders=[]
             for p in parts:
                 if p['asset']!='construction-frame':
@@ -388,7 +390,7 @@ class Village:
                                       'bounds':moved(group['bounds']),
                                       'pieces':[{'bounds':moved(piece['bounds'])} for piece in group['pieces']]})
             self.construction={'id':'village-construction','kind':'construction-site','bounds':bounds,'hp':100,
-                               'parts':parts,'colliders':colliders,'gates':[[x+36.5,0.,z+1.],[x+45.,0.,z+14.5]],'label':'Baustelle'}
+                               'parts':parts,'excavator':excavator,'colliders':colliders,'gates':[[x+36.5,0.,z+1.],[x+45.,0.,z+14.5]],'label':'Baustelle'}
             self.rows[self.construction['id']]=self.construction
             print('Original construction site placed:',x,z,len(parts),'parts',flush=True)
             return
