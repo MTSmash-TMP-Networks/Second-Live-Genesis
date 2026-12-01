@@ -72,6 +72,8 @@ console.log('Automatic reload, single-shot rifle and held-fire regression checks
 // Test actual posture state transitions with minimal DOM/room stand-ins.
 const postureTest=new Function('assert',`
 let held=null,posture=null,first=false,renderer=null,freeState=null;
+let freeEnabled=false,started=false,roomWorldDirty=false,roomWorld=null;
+const setInterval=()=>{},FREE_LAYOUT={daySeconds:1200};
 let player={x:0,y:0,z:0,vy:0,yaw:1,pitch:0},nodes={};
 const $=id=>nodes[id]??=( {hidden:true,textContent:''} );
 const spec={sofa:{s:[2.5,1.1,1.4]},surface_bed:{s:[1.56,1.2,2.26]}};
@@ -89,6 +91,11 @@ assert.ok(enterPosture('surface_bed','lie'));assert.ok(player.pitch<0);assert.eq
 setSleeping(true);assert.equal(posture.sleeping,true);assert.equal($('sleep-overlay').hidden,false);
 setSleeping(false);assert.equal($('sleep-overlay').hidden,true);
 assert.ok(leavePosture());assert.equal(posture,null);assert.equal(player.z,0);
+freeEnabled=true;roomWorld={dayPhase:.95,received:performance.now()};
+assert.ok(enterPosture('surface_bed','lie'));assert.equal(posture.sleeping,true);
+assert.equal($('sleep-overlay').hidden,false);assert.ok(leavePosture());
+roomWorld={dayPhase:.5,received:performance.now()};
+assert.ok(enterPosture('surface_bed','lie'));assert.equal(posture.sleeping,false);assert.ok(leavePosture());
 bodies.sofa.v=[1,0,0];assert.equal(furniturePose('sofa',bodies.sofa),null);
 `);postureTest(assert);
 
