@@ -17,6 +17,47 @@ NY=len(Y)-1
 DOOR_INDEX=448
 BUILDING_LAYOUT=json.loads((Path(__file__).parent/'web/engine/building_layout.json').read_text('utf8'))
 
+def load_native_buildings(asset_root):
+    """Use only the build-generated physical profile of the installed GLBs.
+
+    A missing/invalid profile never authorizes a different asset. The browser
+    additionally checks the manifest identity before installing the model.
+    """
+    root=Path(asset_root)
+    path=root/'native-buildings.json'
+    if not path.is_file():return {}
+    data=json.loads(path.read_text('utf8'))
+    if data.get('format')!='second-live-native-buildings-v1':
+        raise ValueError('Invalid native building profile format')
+    result={'village':{},'service':{}}
+    def finite(v):
+        return type(v) in (int,float) and math.isfinite(v)
+    for group,folder in (('village','world-models'),('service','service-models')):
+        bank=data.get(group,{})
+        manifest=json.loads((root/folder/'manifest.json').read_text('utf8'))
+        records={r['file']:r for r in manifest.get('files',[])}
+        for key in BUILDING_LAYOUT[group]:
+            if key not in bank:continue
+            spec=bank[key];record=records.get(key+'-png.glb')
+            if not isinstance(spec,dict) or not record or record.get('sha256')!=spec.get('nativeHash'):
+                raise ValueError('Native building profile identity mismatch: '+key)
+            size=spec.get('size',[])
+            if len(size)!=3 or not all(finite(v) and .05<v<=60 for v in size):
+                raise ValueError('Invalid native building dimensions: '+key)
+            scale=spec.get('nativeScale')
+            if not finite(scale) or not 0<scale<=20 or spec.get('nativeOnly') is not True:
+                raise ValueError('Invalid native building scale: '+key)
+            if group=='village':
+                d=spec.get('entrance',{})
+                if not all(finite(d.get(k)) for k in ('x','z','width','height','floor')) or not 0<=d['width']<=size[2] or not 0<=d['height']<=size[1]+.05:
+                    raise ValueError('Invalid native entrance profile: '+key)
+            else:
+                center=spec.get('center',[])
+                if len(center)!=3 or not all(finite(v) and abs(v)<=60 for v in center):
+                    raise ValueError('Invalid service building anchor: '+key)
+            result[group][key]=spec
+    return result
+
 def part_index(x,y,z):
     return x+NX*z+NX*NX*y
 
@@ -72,6 +113,21 @@ def door_definition(row):
     fit=row.get('fit',{})
     z=b[2]+s[2]/2;half=fit.get('doorWidth',1.06)/2
     floor=b[1]+s[1]*.025
+    if fit.get('nativeOnly'):
+        entry=fit.get('entrance',{})
+        usable=bool(entry.get('usable'))
+        width=max(0.,min(s[2]*.94,entry.get('width',0.))) if usable else 0.
+        # Local +Z faces the street; local X becomes -side * world Z.
+        center=z-side*entry.get('x',0.)
+        center=max(b[2]+width/2,min(b[2]+s[2]-width/2,center))
+        height=min(b[1]+s[1],b[1]+entry.get('height',floor-b[1]))
+        enabled=bool(usable and width>=.72 and entry.get('enabled'))
+        usable=bool(usable and width>=.72 and height-floor>=1.60)
+        return {'side':side,'front':front,'z':center,'width':width,'height':height,'floor':floor,
+                'usable':usable,'enabled':enabled and usable,'openOnly':usable and not enabled,
+                'open':usable and not enabled,
+                'bounds':[[front-s[0]*.085 if side==1 else front,b[1],center-width/2],
+                          [s[0]*.085,max(0.,height-b[1]),width]]}
     height=floor+fit['doorClearHeight'] if 'doorClearHeight' in fit else b[1]+(2.04 if row['kind']=='shop' else 2.40)
     # The visible leaf and server opening have exactly the same top and width.
     return {'side':side,'front':front,'z':z,'width':2*half,'height':height,'floor':floor,
@@ -80,13 +136,13 @@ def door_definition(row):
 def door_part(row):
     d=row['door'];i=DOOR_INDEX;stage=row.get('damage',{}).get(str(i),0)
     return {'id':row['id']+':'+str(i),'building':row['id'],'kind':'building-part','index':i,
-            'stage':stage,'hp':100-25*stage,'bounds':d['bounds'],'doorLeaf':True}
+            'stage':stage,'hp':100-25*stage if d.get('enabled',True) else 0,'bounds':d['bounds'],'doorLeaf':True}
 
 def cut_entrance(part,row,face):
     """Remove the same rectangular opening from every front-wall prism.
     Original Voronoi cell IDs and damage stages do not change."""
     d=row.get('door')
-    if not d or face!=(3 if d['side']==1 else 2):return part
+    if not d or d.get('usable') is False or face!=(3 if d['side']==1 else 2):return part
     b,s=part['bounds'];z0=d['z']-d['width']/2;z1=d['z']+d['width']/2;h=d['height']
     if b[2]>=z1 or b[2]+s[2]<=z0 or b[1]>=h:return part
     pieces=[]
@@ -226,7 +282,9 @@ class VillageStructure:
             for row in self.rows.values():
                 row['damage']={str(i):s for i,s in db.execute('SELECT cell,stage FROM village_parts WHERE building=?',(row['id'],))}
                 row['door']=door_definition(row)
-                row['interior']=interior_layout(row)
+                # Native model furnishings are part of the original asset.
+                # Do not place duplicate procedural furniture/colliders over them.
+                row['interior']=[] if row.get('fit',{}).get('nativeOnly') else interior_layout(row)
                 # Preserve any earlier player-built furniture at migration. The
                 # skipped default item can be repaired after its space is clear.
                 for p in furniture_parts(row):

@@ -136,11 +136,12 @@ def scene_bins(bounds):
     return cells
 
 class FreeWorld:
-    def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None):
+    def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None,native_buildings=None):
         self.path=Path(path)/'free_world.sqlite3';self.clock=clock
         self.lock=threading.RLock();self.players={};self.blocks={};self.revision=0
         self.damage_profiles=damage_profiles or {'pistol':(25,1,1),'m16':(40,2,2),'rifle':(90,4,4)}
         self.model_library=model_library;self.models={}
+        self.native_buildings=native_buildings or {}
         self.upload_slots=threading.BoundedSemaphore(2)
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS blocks(id INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,slot INTEGER NOT NULL,cell TEXT NOT NULL,dims TEXT NOT NULL,texture TEXT)')
@@ -161,7 +162,7 @@ class FreeWorld:
             # not move hills, lakes or trees on a server restart.
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
             self.terrain=load_terrain(db,legacy_boxes)
-        self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain)
+        self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
         self.traffic=Traffic(self.terrain,self.clock)
         self.village.vehicle_blocked=self.traffic.build_blocked
         self.traffic.place_initial(self)
@@ -529,6 +530,7 @@ class FreeWorld:
         key=data.get('id')
         need(isinstance(key,str) and key in self.village.structure.rows,'Tuer nicht vorhanden',404)
         building=self.village.structure.rows[key];door=building['door']
+        need(door.get('enabled',True),'Originalmodell hat keine separat bedienbare Tuer',409)
         need(building['damage'].get('448',0)<4,'Tuer ist zerstoert',409)
         need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
         eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]

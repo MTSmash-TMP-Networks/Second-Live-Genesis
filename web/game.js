@@ -780,7 +780,7 @@ function freeTarget(includeBroken=false){
 }
 function freeDoorTarget(s){
  if(!s)return null;
- const rows=(s.scenery||[]).filter(r=>r.door&&(r.damage?.[448]||0)<4);
+ const rows=(s.scenery||[]).filter(r=>r.door&&r.door.enabled!==false&&(r.damage?.[448]||0)<4);
  const triggers=rows.map(r=>({id:r.id+':448',bounds:r.door.bounds,hp:100}));
  const hit=freeRay(playerEye(),dir(),freeObstacles(s).concat(triggers),3.2,false,s.terrain);
  return hit?rows.find(r=>r.id+':448'===hit.id)||null:null;

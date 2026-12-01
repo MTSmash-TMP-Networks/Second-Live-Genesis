@@ -1,10 +1,18 @@
 # Second Live – World Genesis
 
-**v0.15.53 · Workshop Shell Repair**
+**v0.15.54 · Original Building Models**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
-## Neu in 0.15.53 – Workshop Shell Repair
+## Neu in 0.15.54 – Original Building Models
+
+- Die nativen GLB-Gebäude werden vollständig verwendet: keine nachgebauten Fassaden, Fenster, zusätzlichen Wände, Fundamente, Schilder oder doppelte Einrichtung. Keine permanenten Freischnittmasken mehr. Nur tatsächlich separate Original-Türflügel dürfen animiert werden.
+- Beim Docker-Build entstehen aus den echten geladenen GLBs ein hashgebundener Maßplan und Eingangsprofile. Häuser, Läden und Servicegebäude verwenden einen einzigen Skalierungsfaktor pro Modell; Grundstückstiefe und -breite folgen den gemessenen Proportionen statt einer erzwungenen 10-m-Box.
+- Ein Modell ohne erkannten begehbaren Eingang erhält keine künstliche Tür. Bei einer Werkstatt ohne nachweisbare freie Einfahrt bleibt die Fahrzeugreparatur auf der bestehenden Außenfläche. Native Innenräume erhalten keine prozeduralen Möbel; dadurch entfallen auch die bisherigen künstlichen Möbel-Kollisionen und zugehörigen Personalstationen.
+- Vorhandene Grundstücks- und Schadens-IDs bleiben bestehen. Spielerbauten haben bei einer Grundstückserweiterung Vorrang. Die serverseitige Gebäude-Kollisionshülle bleibt eine vereinfachte Näherung; eine vollständige Dreiecksmesh-Kollision ist noch nicht enthalten.
+- Buildtests vergleichen die tatsächliche Mesh-Geometrie der Originaldateien vor/nach Einbau, sichtbare Mesh-Anzahl, einheitliche Skalierung und fehlende permanente Modellmasken.
+
+## Historisch: 0.15.53 – Workshop Shell Repair (durch 0.15.54 ersetzt)
 
 - Ein erfolgreich geladenes Werkstatt-GLB gilt nicht mehr automatisch als vollständige Halle. Die sichtbaren Seiten- und Rückwände werden nach dem Freischnitt an den tatsächlichen Kollisionsflächen vermessen.
 - Originalmodell, Dach, Rahmen und vorhandene Details bleiben erhalten. Nur unvollständig abgedeckte Wandabschnitte behalten ihre physische Wand mit metrisch texturierter Metallverkleidung.

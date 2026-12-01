@@ -29,6 +29,7 @@ from game_accounts import AccountStore, SESSION_TTL
 from room_models import RoomModelStore, MAX_FILE as MAX_MODEL_FILE
 from free_world import FreeWorld, L as FREE_LAYOUT
 from village_assets import VillageAssetStore, MAX_ZIP as MAX_VILLAGE_ZIP
+from village_structure import load_native_buildings
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -390,7 +391,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     lobby = HotelLobby() if accounts else None
     facades = FacadeDirectory(accounts) if accounts else None
     room_models = RoomModelStore(store.path) if accounts else None
-    free_world = FreeWorld(store.path,damage_profiles=GameStore.WEAPON_DAMAGE,model_library=room_models) if accounts else None
+    native_buildings=load_native_buildings(WEB/'assets'/'polyhaven') if accounts else {}
+    free_world = FreeWorld(store.path,damage_profiles=GameStore.WEAPON_DAMAGE,model_library=room_models,native_buildings=native_buildings) if accounts else None
     village_assets = VillageAssetStore(store.path, WEB / 'assets' / 'village')
     world_transition = threading.RLock()
     # Keep the original player/cookie/home database, independent of image capture.
@@ -399,7 +401,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.15.53"
+        server_version = "SecondLive/0.15.54"
 
         def log_message(self, fmt, *args):
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -615,7 +617,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_data(200, filepath.read_bytes(), typ, "no-store" if rel.endswith("manifest.json") else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.53", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.54", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):

@@ -1252,6 +1252,37 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(again.rows[key]['hp'],100)
             self.assertNotIn(key,again.regrow_at)
 
+    def test_original_asset_profiles_drive_world_layout(self):
+        from village import make_scenery
+        from village_structure import door_definition,door_part,colliders_for,prism_overlap,BUILDING_LAYOUT
+        from free_world import FreeWorld
+        from vehicle_service import station_at
+        from medical_service import hospital_at
+        native={'nativeOnly':True,'nativeScale':.8,'nativeHash':'a'*64,
+                'size':[8.,7.,9.],'entrance':{'usable':True,'enabled':True,'x':1.,'z':4.,'width':1.4,'height':2.35,'floor':.175}}
+        profiles={'house-a':native}
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings={'village':profiles})
+            row=world.village.structure.rows['building-0-0']
+            self.assertEqual(row['bounds'],[[-83.,0.,-53.5],[8.,7.,9.]])
+            self.assertEqual(row['interior'],[])
+            self.assertEqual(row['door']['z'],-50.)
+            self.assertEqual(row['door']['width'],1.4)
+            self.assertTrue(row['door']['enabled'])
+            self.assertTrue(row['fit']['nativeOnly'])
+        closed={**native,'entrance':{'usable':False,'enabled':False,'x':0.,'z':4.,'width':0.,'height':.175,'floor':.175}}
+        row=next(r for r in make_scenery(native_profiles={'house-a':closed}) if r['id']=='building-0-0')
+        row['damage']={};row['door']=door_definition(row);row['interior']=[]
+        self.assertFalse(row['door']['usable']);self.assertEqual(door_part(row)['hp'],0)
+        self.assertTrue(any(prism_overlap([-75.6,.2,-49.2],[.4,1.6,.4],p) for p in colliders_for(row)))
+        work={**BUILDING_LAYOUT['service']['workshop'],'nativeOnly':True,'nativeScale':.7,
+              'size':[14.,4.54,14.],'center':[9.7,0.,8.55],'driveable':True,'bayX':9.2,'bayZ':8.9}
+        station=station_at(18.,78.,{'workshop':work})
+        self.assertEqual(station['bay'],[27.2,.085,86.9])
+        self.assertGreaterEqual(station['bounds'][0][0]+station['bounds'][1][0],18.+9.7+7.)
+        hospital=hospital_at(-33.,-93.,{'hospital':{**BUILDING_LAYOUT['service']['hospital'],'nativeOnly':True,'size':[18.,11.5,10.]}})
+        self.assertFalse(any('bed-' in p['id'] or 'cabinet-' in p['id'] for p in hospital['parts']))
+
     def test_metric_village_and_service_layout(self):
         from village import make_scenery
         from village_structure import BUILDING_LAYOUT,door_definition,interior_layout,colliders_for,prism_overlap

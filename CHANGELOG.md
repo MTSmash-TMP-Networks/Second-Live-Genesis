@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.54 – Original Building Models
+
+- Originale GLBs ohne prozedurale Fassaden, Werkstattverkleidungen, zusätzliche Gebäude-Schilder oder doppelte Möbel.
+- Build-generierte, hashgebundene native Maß-/Eingangsprofile und proportionale Skalierung; Originaltüren statt künstlicher Blätter.
+- Serverplatzierung nutzt native Gebäudeabmessungen, sperrt nicht nachgewiesene Türaktionen und schützt vorhandene Spielerbauten.
+- Werkstattfahrweg anhand echter Geometrie geprüft; bei ungeeigneter Einfahrt bleibt die Reparatur auf der Außenfläche. Kollisionshülle weiterhin vereinfacht.
+
 ## 0.15.53 – Workshop Shell Repair
 
 - Native Werkstatt-Wandabdeckung nach permanentem Freischnitt prüfen; fehlende Wände auf vorhandenen Kollisionsflächen schließen statt gesamte Halle ersetzen.

@@ -60,20 +60,22 @@ def sidewalk_height(x,z):
 def overlap(a,s,b,t):
     return all(x<y+v and x+u>y for x,u,y,v in zip(a,s,b,t))
 
-def make_scenery(terrain=None):
+def make_scenery(terrain=None,native_profiles=None):
+    native_profiles=native_profiles or {}
     rows=[]
     for side,x in enumerate((-80,-50)):
         for i,z in enumerate((-49,-30,-11)):
             kind='shop' if i==1 else 'house'
             variant=side*3+i
             key=kind+'-'+('a' if variant<3 else 'b')
-            fit=BUILDING_LAYOUT['village'][key]
+            fit=native_profiles.get(key,BUILDING_LAYOUT['village'][key])
             size=list(fit['size'])
-            # Keep the existing parcel, doorway centre and furniture IDs;
-            # only the physical building height/entrance dimensions change.
+            # Preserve the street-facing property line and the saved building
+            # IDs. The opposite edge follows the model's real depth.
+            left=(-75.-size[0] if side==0 else -55.) if fit.get('nativeOnly') else x-size[0]/2
             rows.append({'id':f'building-{side}-{i}','kind':kind,'variant':variant,'modelKey':key,'fit':dict(fit),
                          'label':('MARKT' if side==0 else 'CAFE') if kind=='shop' else '',
-                         'bounds':[[x-size[0]/2,0,z-size[2]/2],size],'hp':100})
+                         'bounds':[[left,0,z-size[2]/2],size],'hp':100})
     rng=random.Random(41927)
     def tree(x,z):
         height=round(rng.uniform(7,12),2);width=round(rng.uniform(.65,1.15),2)
@@ -110,10 +112,15 @@ def make_scenery(terrain=None):
         for row in rows:
             if row['kind']!='tree':continue
             b,s=row['bounds'];b[1]=round(terrain.height(b[0]+s[0]/2,b[2]+s[2]/2),4)
+    # Do not renumber any trees when a native building has a deeper plot.
+    # Only suppress scenery intersecting the actual native parcel.
+    if native_profiles:
+        occupied=[r['bounds'] for r in rows if r['kind']!='tree']
+        rows=[r for r in rows if r['kind']!='tree' or not any(overlap(*r['bounds'],*box) for box in occupied)]
     return rows
 
 class Village:
-    def __init__(self,path,blocks,clock,wall_clock=time.time,terrain=None):
+    def __init__(self,path,blocks,clock,wall_clock=time.time,terrain=None,native_profiles=None):
         self.terrain=terrain
         self.path=path
         self.rows={}
@@ -128,11 +135,20 @@ class Village:
             saved={i:(hp,due) for i,hp,due in db.execute('SELECT id,hp,regrow_at FROM village_state')}
             wall_now=self.wall_clock()
             from free_terrain import clear_road_tree
-            for row in make_scenery(terrain):
+            for row in make_scenery(terrain,native_profiles):
                 # Roadside clearance is deterministic and does not delete or
                 # reset the saved damage/regrowth data of existing tree IDs.
                 if terrain is not None and clear_road_tree(terrain.doc,row):continue
                 key=row['id'];b,s=row['bounds']
+                if row.get('fit',{}).get('nativeOnly'):
+                    # Do not put an enlarged original building through an
+                    # existing user construction outside the previous parcel.
+                    side=int(key.split('-')[1]);center_z=b[2]+s[2]/2
+                    old=[-85. if side==0 else -55.,0.,center_z-5.]
+                    old_size=BUILDING_LAYOUT['village'][row['modelKey']]['size']
+                    if any(overlap(b,s,*box) and not overlap(old,old_size,*box) for box in blocks):
+                        print('Native building plot occupied; preserving player construction:',key,flush=True)
+                        continue
                 # Never overwrite existing player builds during migration.
                 if key not in saved:
                     hp=-1 if any(overlap(b,s,*box) for box in blocks) else row['hp']
@@ -237,6 +253,8 @@ class Village:
         if any(overlap(b,s,*body_box(p['position'])) for p in [*players.values(),*(n for n in self.npcs if n['hp']>0)]):return False
         return not any(not obj.get('kind') and overlap(b,s,*obj['bounds']) for obj in solid_rows())
     def set_door(self,row,opened,now,players,solid_rows,body_box):
+        if row['door'].get('enabled') is False:
+            return bool(opened and row['door'].get('openOnly'))
         if row['damage'].get(str(DOOR_INDEX),0)>=4:return opened
         if not opened and not self.door_clear(row,players,solid_rows,body_box):return False
         if row['door']['open']!=opened:
@@ -262,7 +280,7 @@ class Village:
         return height
     def visit_route(self,npc):
         building=self.structure.rows.get(npc['visit_building'])
-        if not building:return None,[]
+        if not building or building['door'].get('usable') is False:return None,[]
         d=building['door'];x,z,side=d['front'],d['z'],d['side'];lane=npc['home'][0]
         return building,[[lane,0.,z],[x+side*1.8,0.,z],[x-side*2.,0.,z],[x-side*2.8,0.,z+1.2],[x-side*2.,0.,z],[x+side*1.8,0.,z],[lane,0.,z]]
     def solids(self):

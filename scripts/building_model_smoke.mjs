@@ -75,22 +75,43 @@ for(const key of ['workshop','hospital','fuel']){
  const base=layout.service[key],source=geometryList(raw),sourceVisible=visibleCount(raw);
  // First use the existing orientation logic, then measure the unchanged
  // oriented GLB. A common scale preserves architecture and signage.
- const probe=fitServiceModel(raw,key,base.size,base.center,base.floor);
+ const probe=fitServiceModel(raw,key,base.size,[0,0,0],base.floor,1);
  const fitInfo=probe.userData.buildingFit;
  let spec={...base,nativeOnly:true,nativeHash:hash('service-models',key)};
- if(fitInfo&&(key==='workshop'||key==='hospital')){
-  const [w,h,d]=fitInfo.source,scale=(base.size[1]-base.floor)/h;
-  spec.nativeScale=scale;spec.size=[w*scale,base.size[1],d*scale];
+ if(fitInfo){
+  const [w,h,d]=fitInfo.source;
+  const scale=key==='fuel'?Math.min(base.size[0]/w,(base.size[1]-base.floor)/h,base.size[2]/d):(base.size[1]-base.floor)/h;
+  spec.nativeScale=scale;spec.size=[w*scale,h*scale+base.floor,d*scale];
   if(key==='workshop')spec.center=[2.7+spec.size[0]/2,0,1.55+spec.size[2]/2];
- }
+ }else throw Error('Missing native fit for '+key);
  // Reload before fitting; do not apply the original orientation twice.
  const original=await model('service-models',key),ids=geometryList(original),visible=visibleCount(original);
  const root=fitServiceModel(original,key,spec.size,spec.center,spec.floor,spec.nativeScale??null);
  assert.deepEqual(geometryList(root),ids,key+' native source changed');
  assert.equal(visibleCount(root),visible,key+' source hidden');
  if(Number.isFinite(spec.nativeScale))assert.deepEqual(root.userData.buildingFit.scale,[spec.nativeScale,spec.nativeScale,spec.nativeScale]);
- const doors=key==='workshop'?mountNativeDoors(root,{axis:'x',side:-1,kind:'workshop'}):[];
+ const doors=key==='workshop'?mountNativeDoors(root,{axis:'x',side:-1,kind:'workshop'}):key==='hospital'?mountNativeDoors(root,{axis:'z',side:1,kind:'shop'}):[];
  if(doors.length)poseNativeDoors(doors,true);
+ root.updateWorldMatrix(true,true);
+ if(key==='workshop'){
+  // A usable car lane must be free on the ACTUAL original geometry, not
+  // merely inside the old rectangular collision envelope.
+  const meshes=[];root.traverseVisible(o=>{if(o.isMesh)meshes.push(o);});
+  const ray=new THREE.Raycaster(),[w,,d]=spec.size,[cx,,cz]=spec.center,front=cx-w/2;
+  const candidates=[];
+  for(let z=cz-d/2+1.4;z<=cz+d/2-1.4;z+=.35){
+   let ok=true;const park=front+Math.min(w-2.8,Math.max(3.8,w*.50));
+   for(const dz of [-1.03,0,1.03])for(const y of [.35,1.0,1.65]){
+    ray.set(new THREE.Vector3(front-1.1,spec.floor+y,z+dz),new THREE.Vector3(1,0,0));ray.near=0;ray.far=park-front+3.3;
+    if(ray.intersectObjects(meshes,false).some(h=>h.face)){ok=false;break;}
+   }
+   if(ok)candidates.push({z,park});
+  }
+  candidates.sort((a,b)=>Math.abs(a.z-cz)-Math.abs(b.z-cz));
+  spec.driveable=!!candidates.length;
+  if(candidates.length){spec.bayX=candidates[0].park;spec.bayZ=candidates[0].z;}
+  console.log('Original workshop vehicle passage:',spec.driveable,spec.bayX,spec.bayZ);
+ }
  assert.deepEqual(geometryList(root),ids,key+' additional door geometry');
  const mask=new ServiceModelDamage(root,key,[]);mask.update([]);
  assert.equal(mask.zones.length,0,key+' permanent model clipping');
@@ -99,5 +120,5 @@ for(const key of ['workshop','hospital','fuel']){
  console.log('Original service model:',key,'native meshes',visible,'scale',root.userData.buildingFit?.scale||'existing fuel fit','original door leaves',doors.length);
  count++;
 }
-fs.writeFileSync(path.join(bank,'native-buildings.json'),JSON.stringify(profiles,null,2)+'\\n'.replace('\\n','\n'));
+fs.writeFileSync(path.join(bank,'native-buildings.json'),JSON.stringify(profiles,null,2)+'\n');
 console.log('Original model geometry checked:',count,'/ 7 building sources. Missing files are reported by HTTP model-delivery CI.');

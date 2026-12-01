@@ -830,7 +830,7 @@ export function fitServiceModel(raw,key,size,center,bottom=0,nativeScale=null){
   const box=new THREE.Box3().setFromObject(raw),mid=box.getCenter(new THREE.Vector3());
   const doors=['roller_door_L','roller_door_R'].map(n=>raw.getObjectByName(n)).filter(Boolean);
   if(doors.length){
-   const q=new THREE.Vector3();for(const door of doors)q.add(door.getWorldPosition(new THREE.Vector3()));q.multiplyScalar(1/doors.length).sub(mid);
+   const q=new THREE.Vector3();for(const door of doors)q.add(new THREE.Box3().setFromObject(door).getCenter(new THREE.Vector3()));q.multiplyScalar(1/doors.length).sub(mid);
    if(Math.hypot(q.x,q.z)>.1)raw.rotation.y+=-Math.PI/2-Math.atan2(q.x,q.z);
    // Door meshes are preserved; only validated leaves are moved later.
   }else raw.rotation.y=-Math.PI/2;
@@ -972,7 +972,7 @@ export class VehicleServiceView{
   parent.updateWorldMatrix(true,true);
   // No permanent shader crop. Only actual game damage may affect the
   // imported mesh; opening a garage uses its original roller-door nodes.
-  const doors=name==='workshop'?mountNativeDoors(model,{axis:'x',side:-1,kind:'workshop'}):[];
+  const doors=name==='workshop'?mountNativeDoors(model,{axis:'x',side:-1,kind:'workshop'}):name==='hospital'?mountNativeDoors(model,{axis:'z',side:1,kind:'shop'}):[];
   if(doors.length)poseNativeDoors(doors,true);
   model.userData.nativeDoors=doors;
   const mask=new ServiceModelDamage(model,name,[]);mask.update([]);this.stationMasks.set(name,mask);

@@ -9,7 +9,8 @@ WIDTH, LENGTH, HEIGHT = 2.25, 4.8, 2.65
 PICKUP_DELAY, LOAD_TIME, TREAT_TIME = 3., 2.5, 8.
 
 
-def hospital_at(x, z):
+def hospital_at(x, z, native_profiles=None):
+    spec=(native_profiles or {}).get('hospital',BUILDING_LAYOUT['service']['hospital'])
     parts = []
     def add(name, p, s, color, solid=True):
         b = [x+p[0]-s[0]/2, p[1]-s[1]/2, z+p[2]-s[2]/2]
@@ -30,15 +31,26 @@ def hospital_at(x, z):
     add('sign',[0,3.65,-.50],[4.8,.72,.07],'#a82029',False)
     add('cross-v',[6.5,3.15,-.497],[.32,1.1,.035],'#b9212b',False)
     add('cross-h',[6.5,3.15,-.49],[1.1,.32,.035],'#b9212b',False)
-    for i, px in enumerate((-5.7,5.7)):
-        add('bed-'+str(i),[px,.55,-6.8],[1.1,.85,2.0],'#f4f5f2')
-        add('cabinet-'+str(i),[px,.65,-8.4],[.65,1.2,.62],'#aabfc3')
+    if not spec.get('nativeOnly'):
+        for i, px in enumerate((-5.7,5.7)):
+            add('bed-'+str(i),[px,.55,-6.8],[1.1,.85,2.0],'#f4f5f2')
+            add('cabinet-'+str(i),[px,.65,-8.4],[.65,1.2,.62],'#aabfc3')
     for i, px in enumerate((-1.65,1.65)):
         add('parking-line-'+str(i),[px,.054,7.2],[.08,.015,5.8],'#f9f9ee',False)
+    w,h,d=spec['size']
+    if spec.get('nativeOnly'):
+        # Match the building envelope to the actual uniformly scaled GLB.
+        # The existing ground-floor collision approximation is retained.
+        for part in parts:
+            if not part['solid']:continue
+            b,s=part['bounds']
+            b[0]=x+(b[0]-x)*w/16.;s[0]*=w/16.
+            b[2]=z-5.+(b[2]-(z-5.))*d/9.;s[2]*=d/9.
+    half=max(11.,w/2+.5);rear=min(-11.,-5.-d/2-.5)
     return {'id':'medical-hospital','origin':[x,0.,z],
-            'bounds':[[x-11.,0.,z-11.],[22.,11.5,22.]],
+            'bounds':[[x-half,0.,z+rear],[2*half,max(11.5,h),11.-rear]],
             'parts':parts,'home':[x,.085,z+6.],'exit':[x+6.,0.,z+3.],
-            'modelFit':{'hospital':BUILDING_LAYOUT['service']['hospital']}}
+            'modelFit':{'hospital':spec}}
 
 
 def choose_hospital(world):
@@ -51,7 +63,7 @@ def choose_hospital(world):
     # Reserve an unused, level site near a road without replacing scenery.
     for x,z in ((-33.,-93.),(-9.,-93.),(15.,-93.),(-30.,18.),
                 (-24.,84.),(-24.,108.),(27.,15.),(42.,18.),(18.,-30.)):
-        station = hospital_at(x,z)
+        station = hospital_at(x,z,getattr(world,'native_buildings',{}).get('service'))
         b,s = station['bounds']
         if any(overlap_box(b,s,*box) for box in occupied):
             continue

@@ -19,7 +19,9 @@ def overlap_box(a,s,b,t):
 def yaw_to(a,b):
     return math.atan2(a[0]-b[0],a[2]-b[2])
 
-def station_at(x,z):
+def station_at(x,z,native_profiles=None):
+    native_profiles=native_profiles or {}
+    fits={key:native_profiles.get(key,BUILDING_LAYOUT['service'][key]) for key in ('fuel','workshop')}
     parts=[]
     def add(name,p,s,color,solid=True):
         b=[x+p[0]-s[0]/2,p[1]-s[1]/2,z+p[2]-s[2]/2]
@@ -35,24 +37,36 @@ def station_at(x,z):
         add('pump-'+str(i),[px,.94,-5],[.88,1.58,.65],'#eeeeed')
         add('pump-head-'+str(i),[px,1.52,-5.34],[.65,.32,.035],'#202f39',False)
         add('pump-stripe-'+str(i),[px,.53,-5.35],[.78,.26,.045],'#bd3431',False)
-    workshop=BUILDING_LAYOUT['service']['workshop']
+    workshop=fits['workshop']
     w,h,d=workshop['size'];cx,_,cz=workshop['center'];floor=workshop['floor']
-    roof=.38;wall_top=h-roof;opening=workshop['openingHeight']
-    # Real metre-scale bay, including a continuous foundation at road height.
+    roof=.38;wall_top=h-roof;opening=min(wall_top-.05,workshop['openingHeight'])
+    # These are physics/damage envelopes, not additional rendered architecture.
     add('shop-floor',[cx,floor/2,cz],[w,floor,d],'#aaaeb1',False)
-    add('shop-back',[11.8,wall_top/2,cz],[.40,wall_top,8.5],'#dedbd3')
-    for i,pz in enumerate((1.85,10.15)):
-        add('shop-side-'+str(i),[cx,wall_top/2,pz],[9.,wall_top,.36],'#d9d9d4')
+    add('shop-back',[cx+w/2-.5,wall_top/2,cz],[.40,wall_top,d-.4],'#dedbd3')
+    for i,pz in enumerate((cz-d/2+.30,cz+d/2-.30)):
+        add('shop-side-'+str(i),[cx,wall_top/2,pz],[w-.6,wall_top,.36],'#d9d9d4')
     add('shop-roof',[cx,h-roof/2,cz],[w,roof,d],'#788187')
     add('shop-fascia',[cx-w/2,(opening+wall_top)/2,cz],[.22,wall_top-opening,d],'#b82e29')
     add('price-pole',[-10,1.85,-10],[.26,3.7,.26],'#b5b8b8')
     add('price-board',[-10,3.7,-10],[.30,1.8,2.1],'#263a43')
+    lane=workshop.get('bayZ',cz)
+    native=workshop.get('nativeOnly')
+    # The repair lane follows a measured native entrance where available.
+    # If the asset has no driveable bay, service takes place on the existing
+    # exterior forecourt, rather than inventing a garage opening.
+    bay_x=workshop.get('bayX',cx-.5) if native else 7.
+    if native and not workshop.get('driveable',False):
+        bay_x=0.;lane=max(3.2,min(cz,9.5))
+    drop_x=-4.5 if native and not workshop.get('driveable',False) else 0.
     for i in range(5):
-        add('bay-line-'+str(i),[-7+i*2.7,.058,6],[.075,.012,5.6],'#ecebe0',False)
-    return {'id':'fuel-service','origin':[x,0.,z],'bounds':[[x-15.,0.,z-11.5],[27.,5.3,23.]],
-            'home':[x-9.,.085,z+9.],'drop':[x,.085,z+6.],'bay':[x+7.,.085,z+6.],
-            'driveway':[0.,.085,z+6.],'parts':parts,
-            'modelFit':{key:BUILDING_LAYOUT['service'][key] for key in ('fuel','workshop')}}
+        add('bay-line-'+str(i),[-7+i*2.7,.058,lane],[.075,.012,5.6],'#ecebe0',False)
+    x_max=max(12.,cx+w/2+.3);z_max=max(11.5,cz+d/2+.3)
+    if native:
+        # Keep the ground apron aligned to the larger real model footprint.
+        parts[0]['bounds']=[[x-15.,0.,z-11.5],[x_max+15.,.05,z_max+11.5]]
+    return {'id':'fuel-service','origin':[x,0.,z],'bounds':[[x-15.,0.,z-11.5],[x_max+15.,max(5.3,h),z_max+11.5]],
+            'home':[x-9.,.085,z+max(9.,lane+3.)],'drop':[x+drop_x,.085,z+lane],'bay':[x+bay_x,.085,z+lane],
+            'driveway':[0.,.085,z+lane],'parts':parts,'modelFit':fits}
 
 def choose_station(world):
     # Existing builds and terrain are not overwritten. If all candidate
@@ -61,7 +75,7 @@ def choose_station(world):
     from free_world import block_bounds
     occupied.extend(block_bounds(b) for b in world.blocks.values())
     for z in (78.,60.,96.,114.,45.):
-        s=station_at(18.,z);b,t=s['bounds']
+        s=station_at(18.,z,getattr(world,'native_buildings',{}).get('service'));b,t=s['bounds']
         if any(overlap_box(b,t,p,d) for p,d in occupied):continue
         samples=[(xx,zz) for xx in (b[0],b[0]+t[0]/2,b[0]+t[0]) for zz in (b[2],b[2]+t[2]/2,b[2]+t[2])]
         if any(world.terrain.height(xx,zz)>.10 or world.terrain.water(xx,zz)>0 for xx,zz in samples):continue
