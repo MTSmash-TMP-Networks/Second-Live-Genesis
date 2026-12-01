@@ -375,7 +375,24 @@ def stair_surface(part,x,z,limit=math.inf):
     return top
 
 
+def construction_support(part,x,z,limit):
+    # Fine, build-measured tile surfaces. Only the actual foot centre can
+    # select a new level; the next tread must be within normal step height.
+    b,d=part['bounds']
+    if not b[0]-.008<=x<=b[0]+d[0]+.008 or not b[2]-.008<=z<=b[2]+d[2]+.008:return -math.inf
+    return max((q['bounds'][0][1]+q['bounds'][1][1] for q in part['pieces']
+                if q['bounds'][0][1]+q['bounds'][1][1]<=limit+.025
+                and q['bounds'][0][0]-.008<=x<=q['bounds'][0][0]+q['bounds'][1][0]+.008
+                and q['bounds'][0][2]-.008<=z<=q['bounds'][0][2]+q['bounds'][1][2]+.008),default=-math.inf)
+
 def walker_overlap(a,s,part):
+    if part.get('constructionTile'):
+        # A normal stair riser can overlap the toes before the foot centre
+        # reaches its tread. Do not waive collisions with walls or headroom.
+        b,d=part['bounds'];foot=a[1]-.015
+        if not all(x<y+v-1e-8 and x+u>y+1e-8 for x,u,y,v in zip(a,s,b,d)):return False
+        return any(prism_overlap(a,s,q) for q in part['pieces']
+                   if not (q['bounds'][0][1]<=foot+.031 and q['bounds'][0][1]+q['bounds'][1][1]<=foot+.301))
     if 'stairAxis' not in part:
         if part.get('nativeFloor') and part.get('stairLanding'):
             x,y,z=a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2

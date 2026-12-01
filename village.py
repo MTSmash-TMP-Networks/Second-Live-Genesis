@@ -4,7 +4,7 @@ import random
 import sqlite3
 import time
 from contextlib import closing
-from village_structure import VillageStructure, prism_ray, prism_overlap, native_support, DOOR_INDEX, BUILDING_LAYOUT
+from village_structure import VillageStructure, prism_ray, prism_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
 
 TREE_REGROW_SECONDS=24*60*60
 NPC_STEP=.05
@@ -305,6 +305,9 @@ class Village:
             if reference is not None:
                 for p in self.structure.colliders[row['id']]:
                     height=max(height,native_support(p,x,z,reference+.30))
+        for p in self.construction_solids():
+            if p.get('constructionTile'):
+                height=max(height,construction_support(p,x,z,(reference if reference is not None else height)+.30))
         return height
     def visit_route(self,npc):
         building=self.structure.rows.get(npc['visit_building'])
@@ -386,7 +389,7 @@ class Village:
                 # Frame is authored upright at yaw=0. Only its physical tiles
                 # collide, so the open bays remain genuinely traversable.
                 for i,group in enumerate(profiles['construction-frame']['collisionGroups']):
-                    colliders.append({'id':p['id']+':tile:'+str(i),'kind':'construction-part','hp':100,
+                    colliders.append({'id':p['id']+':tile:'+str(i),'kind':'construction-part','hp':100,'constructionTile':True,
                                       'bounds':moved(group['bounds']),
                                       'pieces':[{'bounds':moved(piece['bounds'])} for piece in group['pieces']]})
             self.construction={'id':'village-construction','kind':'construction-site','bounds':bounds,'hp':100,

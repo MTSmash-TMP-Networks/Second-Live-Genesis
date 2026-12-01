@@ -316,6 +316,30 @@ class GameOnlyTest(unittest.TestCase):
             world.village.install_construction(profiles['construction'],[old])
             if world.village.construction:self.assertFalse(overlap(*world.village.construction['bounds'],*old))
 
+    def test_construction_treads_and_upper_floor_support(self):
+        from village_structure import construction_support, walker_overlap
+        from village import Village
+        # Eight 25 cm steps, with the body overhanging the next riser.
+        pieces=[{'bounds':[[-.65,0.,-.3*i-.3],[1.3,(i+1)*.25,.3]]} for i in range(8)]
+        part={'bounds':[[-.65,0.,-2.4],[1.3,2.,2.4]],'constructionTile':True,'pieces':pieces}
+        y=0.
+        for i in range(8):
+            z=-i*.3-.15
+            top=construction_support(part,0.,z,y+.30)
+            self.assertGreater(top,y);self.assertLessEqual(top-y,.301)
+            self.assertFalse(walker_overlap([-.25,top+.015,z-.25],[.5,1.585,.5],part))
+            y=top
+        self.assertEqual(y,2.)
+        for i in range(7,-1,-1):
+            z=-i*.3-.15
+            top=construction_support(part,0.,z,y+.30)
+            self.assertLessEqual(abs(top-y),.301)
+            self.assertFalse(walker_overlap([-.25,top+.015,z-.25],[.5,1.585,.5],part))
+            y=top
+        part['pieces'].append({'bounds':[[.45,0.,-2.4],[.2,3.,2.4]]});part['bounds'][1][1]=3.
+        self.assertTrue(walker_overlap([.18,.265,-.4],[.5,1.585,.5],part))
+        self.assertFalse(walker_overlap([-.25,.265,-.4],[.5,1.585,.5],part))
+
     def test_original_excavator_drives_pivots_and_parks_without_joining_traffic(self):
         from free_world import FreeWorld
         from village_structure import load_native_buildings

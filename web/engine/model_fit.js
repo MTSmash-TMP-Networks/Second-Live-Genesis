@@ -530,9 +530,9 @@ export function constructionFrameColliders(root){
  root.updateWorldMatrix(true,true);
  const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
  if(box.isEmpty()||![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.1&&v<=35))throw Error('Invalid concrete frame dimensions');
- const step=[.45,.125,.45],origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
- const [nx,ny,nz]=dims,tile=8,n=nx*ny*nz;
- if(n>2000000)throw Error('Concrete frame collision budget exceeded');
+ const step=[.225,.125,.225],origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
+ const [nx,ny,nz]=dims,tile=16,n=nx*ny*nz;
+ if(n>4000000)throw Error('Concrete frame collision budget exceeded');
  const cells=new Uint8Array(n),idx=(x,y,z)=>x+nx*(z+nz*y);
  const triangle=new THREE.Triangle(),triBox=new THREE.Box3(),cellBox=new THREE.Box3(),points=[triangle.a,triangle.b,triangle.c];
  const coord=(axis,i)=>origin[axis]+i*step[axis];

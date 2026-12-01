@@ -6,7 +6,7 @@ import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
 import {NatureSurface} from './free_nature.js';
 import {TrafficView} from './free_traffic.js';
-import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
+import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,constructionSupport,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {ShotEffects} from './shotfx.js';
@@ -121,7 +121,7 @@ export function freeBlocked(blocks,x,y,z,height=1.6){
 }
 export function freeGround(blocks,x,y,z){
  let ground=terrainHeight(blocks.terrain,x,z);
- for(const b of freeNearbyObstacles(blocks,x,z,.30)){if((b.hp??100)<=0)continue;if(b.stairAxis!==undefined){ground=Math.max(ground,stairSurface(b,x,z,y));continue;}if(b.nativeFloor){
+ for(const b of freeNearbyObstacles(blocks,x,z,.30)){if((b.hp??100)<=0)continue;if(b.constructionTile){ground=Math.max(ground,constructionSupport(b,x,z,y));continue;}if(b.stairAxis!==undefined){ground=Math.max(ground,stairSurface(b,x,z,y));continue;}if(b.nativeFloor){
    const top=b.bounds[0][1]+b.bounds[1][1];
    // Centre-foot support, matching the server and stair treads. Do not
    // extend the landing a whole body radius over the next lower step.
