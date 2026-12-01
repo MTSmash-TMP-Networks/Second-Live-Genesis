@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.37 – Arcade Driving & Recovery Queue
+- Erreichbare Wracks zuerst: Anfahrts-/Ladebereichsprüfung, Rückstellung blockierter Aufträge, direkte Umplanung, Wiederholungsversuche.
+- Serverbasierte Arcade-Fahrphysik mit fünf Fahrzeugprofilen, automatischem Getriebe, Drehzahl/Last, Lenkungs- und Haftungsmodell, Handbremse, Ausrollen und Kollisions-Substeps.
+- Variabler Motorsound, Schaltgeräusche, Reifen- und Rollgeräusche, Gang-/Drehzahlanzeige, schnellere Steuerungsabfragen und Verfolgerkamera.
+- Regressionstests für Antriebsprofile, Mehrfach-Wrack-Auswahl, Steuerung und Soundparameter.
+
 ## 0.15.36 – Build Regression Fix
 - Veraltete Vegetations-Textprüfung durch Funktionsprüfung mit und ohne Tankstelle sowie fehlender optionaler Szenerie ersetzt. Keine Spielmechanik oder Docker-Prüfung entfernt.
 

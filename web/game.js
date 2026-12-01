@@ -910,6 +910,7 @@ function applyFreeSnapshot(s,result,initial=false){
   }else if(!result.notice&&!initial)$('notice').textContent='Aufgestanden';
  }
  if(vehicleChanged){
+  s.cameraYaw=null;s.lastPollAt=-Infinity;
   clearControls();freeHeld=null;equipped=null;reloadId=null;reloadLeft=0;renderer?.reload?.(0);updateAmmo();
   if(s.vehicle){s.returnFirst=first;first=false;player.pitch=0;s.vehicleHintUntil=performance.now()+4000;$('weaponstatus').textContent='Fahrzeug';}
   else{s.vehicleHintUntil=0;first=s.returnFirst??true;audio.stopEngine();$('weaponstatus').textContent='Unbewaffnet';}
@@ -981,7 +982,8 @@ function freeDriveInput(){
  const clamp=x=>Math.max(-1,Math.min(1,x));
  return [keys.has('Space')?0:clamp(Number(keys.has('KeyW'))-Number(keys.has('KeyS'))+touchMove[1]),clamp(Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+touchMove[0])];
 }
-function freeMove(s){return {action:'update',lease:s.lease,revision:s.revision,life:s.life,position:[player.x,player.y,player.z],yaw:player.yaw,stance:player.stance,weapon:s.vehicle?null:equipped,...(s.vehicle?{drive:freeDriveInput()}:{})};}
+function freeHandbrake(){return !canPlay()||document.hidden||!document.hasFocus()||!!freeState?.editing||keys.has('Space');}
+function freeMove(s){return {action:'update',lease:s.lease,revision:s.revision,life:s.life,position:[player.x,player.y,player.z],yaw:player.yaw,stance:player.stance,weapon:s.vehicle?null:equipped,...(s.vehicle?{drive:freeDriveInput(),handbrake:freeHandbrake()}:{})};}
 async function freeVehicleAction(action){
  const s=freeState;if(!s||s.editing||!canPlay()||lobbyTransition||s.seat)return;
  const target=action==='vehicle_enter'?freeVehicleTarget(s):null;
@@ -1000,6 +1002,8 @@ async function freeVehicleAction(action){
 }
 function freePoll(){
  const s=freeState;if(!s||s.pending||s.editing||lobbyTransition)return;
+ const now=performance.now(),interval=s.vehicle?100:FREE_LAYOUT.pollMilliseconds;
+ if(now-(s.lastPollAt??-Infinity)<interval)return;s.lastPollAt=now;
  const p=freeRequest(freeMove(s)).then(result=>applyFreeSnapshot(s,result)).catch(e=>{
   if(freeState!==s)return;
   if(e.status===401||e.status===409||performance.now()-s.lastOK>FREE_LAYOUT.leaseSeconds*1000){location.reload();return;}
@@ -1091,7 +1095,7 @@ function updateFreeUI(){
  if(!s)return;
  $('free-online').textContent=s.online+' Spieler';$('free-health-bar').style.width=Math.max(0,Math.min(100,s.hp))+'%';
  const car=s.vehicle?s.vehicles.find(v=>v.id===s.vehicle):null;
- $('free-hud-detail').textContent=s.vehicle?Math.round(Math.abs(car?.speed||0)*3.6)+' km/h · Auto '+(car?.hp??100)+'%'+(vehicleConditionLabel(car)?' · '+vehicleConditionLabel(car):'')+' · '+s.hp+' HP':s.hp+' HP · '+s.score+' Punkte';document.body.classList.toggle('free-armed',!!equipped);
+ $('free-hud-detail').textContent=s.vehicle?Math.round(Math.abs(car?.speed||0)*3.6)+' km/h · '+(car?.gear===-1?'R':car?.gear>0?'D'+car.gear:'N')+' · '+Math.round((car?.rpm||0)/100)*100+' U/min · Auto '+(car?.hp??100)+'%'+(vehicleConditionLabel(car)?' · '+vehicleConditionLabel(car):'')+' · '+s.hp+' HP':s.hp+' HP · '+s.score+' Punkte';document.body.classList.toggle('free-armed',!!equipped);
  $('free-hud-size').textContent=freeHeld?freeHeld.name+' · '+freeHeldExtent().toFixed(2).replace('.',',')+' m':(({pistol:'Pistole',rifle:'Scharfschützengewehr',m16:'M16'})[equipped]||'Unbewaffnet')+(equipped?' · '+ammo[equipped]+' / '+clipSize[equipped]:'');
  $('free-size').value=String(freeSize);$('free-shape').value=freeShape;$('free-model-select').value=freeModelSource||'';
  $('free-model-take').disabled=!freeModelSource||s.editing||!!s.seat||!!s.vehicle||freeModelUploading;$('free-block-take').disabled=s.editing||!!s.seat||!!s.vehicle;
@@ -1113,7 +1117,7 @@ function updateFreeHint(vr=false){
  document.body.classList.toggle('free-notice',playing&&!!msg&&now<freeNoticeUntil);
  if(s.vehicle){
   $('interaction-prompt').hidden=!playing||!vehicleHintVisible(s,now);$('interaction-name').textContent='Fahrzeug · '+Math.round(Math.abs(s.vehicles.find(v=>v.id===s.vehicle)?.speed||0)*3.6)+' km/h';
-  $('interaction-actions').textContent='W/S: Gas / Rückwärts · A/D: Lenken · Leertaste: Bremsen · V: Ansicht · E: Aussteigen';
+  $('interaction-actions').textContent='W: Gas · S: Bremsen / Rückwärts · A/D: Lenken · Leertaste: Handbremse · V: Ansicht · E: Aussteigen';
   $('touchInteract').textContent='Aussteigen';$('touchInteract').disabled=!playing||s.editing;
   for(const id of ['touchRepair','touchFire','touchReload','touchJump','touchSprint','touchCrouch','touchSecondary'])$(id).disabled=true;
   $('touchSecondary').hidden=$('touchZoom').hidden=$('held-model-size').hidden=$('touchRotateLeft').hidden=$('touchRotateRight').hidden=true;
@@ -1198,7 +1202,7 @@ $('free-texture-delete').onclick=async()=>{
  catch(e){$('free-texture-message').textContent=e.message;}
  finally{s.editing=false;updateFreeUI();}
 };
-setInterval(freePoll,FREE_LAYOUT.pollMilliseconds);
+setInterval(freePoll,50);
 window.addEventListener('pagehide',()=>{if(freeState)freeRequest({action:'abandon',lease:freeState.lease},true).catch(()=>{});});
 
 /* User-owned GLB furnishings: upload, select, place and persist during gameplay. */
@@ -1657,7 +1661,7 @@ function frame(now,xrFrame){
   if(carPose){
    const a=carPose.yaw,c=Math.cos(a),s=Math.sin(a);
    if(first){const [x,y,z]=carPose.eye||[-.43,1.23,0];eye=[player.x+c*x+s*z,player.y+y,player.z-s*x+c*z];target=[eye[0]-s*10,eye[1]-.22,eye[2]-c*10];}
-   else{eye=[player.x+s*6.6,player.y+2.8,player.z+c*6.6];target=[player.x-s*2.5,player.y+1.05,player.z-c*2.5];
+   else{const old=freeState.cameraYaw??a;const delta=Math.atan2(Math.sin(a-old),Math.cos(a-old));const camYaw=freeState.cameraYaw=old+delta*(1-Math.exp(-dt*9));const cs=Math.sin(camYaw),cc=Math.cos(camYaw),v=Math.min(1,Math.abs(carPose.speed)/25);eye=[player.x+cs*(6.6+v*1.1),player.y+2.8+v*.35,player.z+cc*(6.6+v*1.1)];target=[player.x-s*(2.5+v*.7),player.y+1.05,player.z-c*(2.5+v*.7)];
     const ray=eye.map((v,i)=>v-target[i]),len=Math.hypot(...ray);const hit=freeRay(target,ray.map(v=>v/len),freeObstacles(freeState),len,false,freeState.terrain);
     if(hit&&hit.dist<len-.15){const t=Math.max(.35,hit.dist-.2)/len;eye=target.map((v,i)=>v+ray[i]*t);}
    }
@@ -1673,7 +1677,7 @@ function frame(now,xrFrame){
     freePhasePeak('sky',skyStart);const actorStart=performance.now();
     freeView.step(dt,player,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat);
     freePhasePeak('actors',actorStart);
-    if(carPose&&(freeState.vehicles.find(v=>v.id===freeState.vehicle)?.hp??100)>0&&canPlay()&&!document.hidden&&document.hasFocus())audio.engine(carPose.speed,freeDriveInput()[0]);else audio.stopEngine();
+    if(carPose&&(freeState.vehicles.find(v=>v.id===freeState.vehicle)?.hp??100)>0&&canPlay()&&!document.hidden&&document.hasFocus())audio.engine(carPose,freeDriveInput()[0]);else audio.stopEngine();
     if(canPlay()&&freeHeld)freeView.showPreview(freeCandidate(freeHeld),freeHeld,loadFreeHeldModel);else freeView.showPreview(null);
     audio.listener(eye,d);const renderStart=performance.now();renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);freePhasePeak('render',renderStart);
     updateMinimap(now,vr);

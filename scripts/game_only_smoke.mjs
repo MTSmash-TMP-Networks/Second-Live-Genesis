@@ -492,10 +492,10 @@ const driveTest=new Function('assert',`
  `+getPart('function freeDriveInput(){','async function freeVehicleAction(')+`
  const state={vehicle:'car-1',lease:'test',revision:4,life:1};
  keys.add('KeyW');keys.add('KeyD');assert.deepEqual(freeDriveInput(),[1,1]);
- let data=freeMove(state);assert.deepEqual(data.drive,[1,1]);assert.equal(data.weapon,null);
- keys.add('Space');assert.deepEqual(freeDriveInput(),[0,1]);
+ let data=freeMove(state);assert.deepEqual(data.drive,[1,1]);assert.equal(data.weapon,null);assert.equal(data.handbrake,false);
+ keys.add('Space');assert.deepEqual(freeDriveInput(),[0,1]);assert.equal(freeMove(state).handbrake,true);
  keys.clear();touchMove=[-.6,-.4];assert.deepEqual(freeDriveInput(),[-.4,-.6]);
- document.hidden=true;assert.deepEqual(freeDriveInput(),[0,0]);
+ document.hidden=true;assert.deepEqual(freeDriveInput(),[0,0]);assert.equal(freeMove(state).handbrake,true);
  document.hidden=false;document.hasFocus=()=>false;assert.deepEqual(freeDriveInput(),[0,0]);
  document.hasFocus=()=>true;playing=false;assert.deepEqual(freeDriveInput(),[0,0]);
  playing=true;freeState.editing=true;assert.deepEqual(freeDriveInput(),[0,0]);

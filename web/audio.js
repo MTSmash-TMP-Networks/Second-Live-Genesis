@@ -19,7 +19,7 @@ export function rainLoopWave(rate){
   return wave;
 }
 export function soundWave(kind,rate,variant=0){
-  const duration={shot:.32,click:.07,reload:.15,impact:.19,phone:.10,door:.44,thunder:3.2,explosion:1.75}[kind]||.1;
+  const duration={shot:.32,click:.07,reload:.15,impact:.19,phone:.10,door:.44,thunder:3.2,explosion:1.75,gearshift:.19}[kind]||.1;
   const out=new Float32Array(Math.ceil(rate*duration)),noise=rand(7641+variant*7919+kind.length*71);let low=0,rumble=0,bass=0;
   for(let i=0;i<out.length;i++){
     const t=i/rate,n=noise();low=.86*low+.14*n;let v;
@@ -33,6 +33,7 @@ export function soundWave(kind,rate,variant=0){
       const attack=Math.min(1,t/.075),decay=Math.exp(-t*.95),roll=.65+.35*Math.sin(t*9+variant*.9)**2;
       v=attack*decay*(rumble*1.6+bass*1.8)*roll+.26*(n-low)*Math.exp(-Math.abs(t-.10)*18)+.10*low*Math.exp(-Math.abs(t-.67)*9);
     }
+    else if(kind==='gearshift')v=(.36*low+.17*Math.sin(2*Math.PI*114*t))*Math.exp(-t*35)+.12*(n-low)*Math.exp(-Math.abs(t-.045)*75);
     else if(kind==='reload')v=(.48*(n-low)+.16*Math.sin(2*Math.PI*870*t))*Math.exp(-t*36)+.17*low*Math.exp(-Math.abs(t-.065)*110);
     else if(kind==='impact')v=(.45*low+.22*n)*Math.exp(-t*27);
     else if(kind==='door')v=(.24*low+.10*Math.sin(2*Math.PI*(118+30*t)*t))*Math.sin(Math.PI*t/duration)*Math.exp(-t*2);
@@ -43,6 +44,37 @@ export function soundWave(kind,rate,variant=0){
     // multiplied by zero would otherwise store -0 in the Float32Array.
     out[i]=envelope===0?0:Math.max(-.85,Math.min(.85,v))*envelope;
   }return out;
+}
+// Original procedural engine timbres, not recordings or claimed specifications
+// of the real cars. The server supplies gearbox RPM, load and tire slip.
+const ENGINE_VOICES={
+ 'grand-tourer':{pulses:3,body:.68,edge:.42,idle:850,red:6500},
+ 'muscle-coupe':{pulses:4,body:1,edge:.26,idle:780,red:6200},
+ 'luxury-suv':{pulses:3,body:.82,edge:.22,idle:750,red:5700},
+ 'mid-engine-supercar':{pulses:5,body:.47,edge:.88,idle:950,red:7800},
+ 'boxy-off-roader':{pulses:2,body:.93,edge:.33,idle:800,red:5200}
+};
+export function engineSoundParameters(row={},throttle=0){
+ const voice=ENGINE_VOICES[row.assetModel]||ENGINE_VOICES['grand-tourer'];
+ const speed=Math.max(0,Math.min(32,Math.abs(Number(row.speed)||0)));
+ const rpm=Math.max(voice.idle,Math.min(voice.red,Number(row.rpm)||voice.idle+speed*155));
+ const rev=clamp((rpm-voice.idle)/(voice.red-voice.idle));
+ const load=clamp(Number.isFinite(row.engineLoad)?row.engineLoad:Math.abs(throttle));
+ const shift=clamp((row.shiftLeft||0)/.23),slip=clamp(row.slip||0);
+ const hz=rpm*voice.pulses/60;
+ return {frequency:hz,sub:hz*.5,cutoff:230+rev*1450+load*1100*voice.edge,
+  mainGain:(.055+.125*load+.065*rev)*(1-.42*shift),
+  subGain:(.055+.095*load)*voice.body*(1-.38*shift),
+  roadGain:Math.min(.11,speed/30*.11),roadCutoff:260+speed*36,
+  skidGain:slip*slip*Math.min(1,speed/5)*.11,skidFrequency:1450+speed*38,
+  body:voice.body,edge:voice.edge};
+}
+export function engineNoiseWave(rate){
+ const n=Math.max(2,Math.floor(rate*2)),wave=new Float32Array(n),noise=rand(47191);let slow=0;
+ for(let i=0;i<n;i++){const v=noise();slow+=(v-slow)*.16;wave[i]=.46*v+.54*slow;}
+ const fade=Math.min(Math.floor(n/4),Math.ceil(rate*.025));
+ for(let i=0;i<fade;i++){const t=i/fade,v=wave[i]*t+wave[n-fade+i]*(1-t);wave[i]=v;wave[n-fade+i]=v;}
+ return wave;
 }
 export class GameAudio {
   constructor(){this.ctx=null;this.buffers=new Map();this.sources=new Set();this.enabled=true;this.volume=.55;this.variant=0;try{const saved=JSON.parse(localStorage.getItem('sl_audio_v1')||'null');if(saved){this.enabled=saved.enabled!==false;this.volume=clamp(saved.volume);}}catch{}}
@@ -73,20 +105,46 @@ export class GameAudio {
     }catch{this.stopWeather();}
   }
   stopWeather(){const nodes=this.rainNodes;if(!nodes)return;this.rainNodes=null;try{nodes.source.stop();}catch{}for(const node of Object.values(nodes))try{node.disconnect();}catch{}}
-  engine(speed,throttle){
+  engine(row,throttle=0){
     const c=this.ctx;if(!this.enabled||!c||c.state!=='running'){this.stopEngine();return;}
+    if(typeof row==='number')row={speed:row};
+    if(!row||row.rpm===0){this.stopEngine();return;}
     try{
+      const tone=engineSoundParameters(row,throttle);
+      if(this.engineNodes&&this.engineNodes.identity!==String(row.id||'own')+':'+String(row.assetModel||''))this.stopEngine();
       if(!this.engineNodes){
-        const source=c.createOscillator(),filter=c.createBiquadFilter(),level=c.createGain();
-        source.type='sawtooth';source.frequency.value=35;filter.type='lowpass';filter.frequency.value=115;level.gain.value=0;
-        source.connect(filter);filter.connect(level);level.connect(this.master);this.engineNodes={source,filter,level};source.start();
+        const main=c.createOscillator(),sub=c.createOscillator(),noise=c.createBufferSource(),filter=c.createBiquadFilter(),low=c.createBiquadFilter(),road=c.createBiquadFilter(),skid=c.createBiquadFilter();
+        const level=c.createGain(),bass=c.createGain(),roadLevel=c.createGain(),skidLevel=c.createGain();
+        // Pulse harmonics create an exhaust note rather than a single sawtooth.
+        const real=new Float32Array(13),imag=new Float32Array(13);
+        for(let i=1;i<13;i++)imag[i]=Math.sin(i*Math.PI*.31)/i*(1+tone.edge*(i%2?.5:0));
+        main.setPeriodicWave(c.createPeriodicWave(real,imag));sub.type='triangle';
+        main.frequency.value=tone.frequency;sub.frequency.value=tone.sub;
+        filter.type='lowpass';filter.frequency.value=tone.cutoff;filter.Q.value=.75;
+        low.type='lowpass';low.frequency.value=240;road.type='lowpass';road.frequency.value=tone.roadCutoff;
+        skid.type='bandpass';skid.frequency.value=tone.skidFrequency;skid.Q.value=1.1;
+        for(const g of [level,bass,roadLevel,skidLevel])g.gain.value=0;
+        const key='engine:noise';let buffer=this.buffers.get(key);
+        if(!buffer){const wave=engineNoiseWave(c.sampleRate);buffer=c.createBuffer(1,wave.length,c.sampleRate);buffer.copyToChannel(wave,0);this.buffers.set(key,buffer);}
+        noise.buffer=buffer;noise.loop=true;
+        main.connect(filter).connect(level).connect(this.master);sub.connect(low).connect(bass).connect(this.master);
+        noise.connect(road).connect(roadLevel).connect(this.master);noise.connect(skid).connect(skidLevel).connect(this.master);
+        const nodes=[main,sub,noise,filter,low,road,skid,level,bass,roadLevel,skidLevel];
+        this.engineNodes={main,sub,noise,filter,low,road,skid,level,bass,roadLevel,skidLevel,nodes,
+          identity:String(row.id||'own')+':'+String(row.assetModel||''),last:-Infinity,shiftSeq:row.shiftSeq??0};
+        main.start();sub.start();noise.start();
       }
-      const {source,filter,level}=this.engineNodes,v=Math.min(1,Math.abs(speed)/13),gas=Math.abs(throttle||0);
-      source.frequency.setTargetAtTime(33+70*v+27*gas,c.currentTime,.10);
-      filter.frequency.setTargetAtTime(95+210*v+90*gas,c.currentTime,.12);
-      level.gain.setTargetAtTime(.065+.07*v+.05*gas,c.currentTime,.12);
+      const n=this.engineNodes,now=c.currentTime;
+      if(row.shiftSeq!=null&&row.shiftSeq!==n.shiftSeq){if(row.shiftSeq>n.shiftSeq)this.play('gearshift',null,0,.60);n.shiftSeq=row.shiftSeq;}
+      if(now-n.last<.035)return;n.last=now;
+      const smooth=(param,value,time=.075)=>param.setTargetAtTime(value,now,time);
+      smooth(n.main.frequency,tone.frequency,.045);smooth(n.sub.frequency,tone.sub,.055);
+      smooth(n.filter.frequency,tone.cutoff);smooth(n.low.frequency,180+tone.frequency*.8,.12);
+      smooth(n.level.gain,tone.mainGain);smooth(n.bass.gain,tone.subGain);
+      smooth(n.road.frequency,tone.roadCutoff,.13);smooth(n.roadLevel.gain,tone.roadGain,.13);
+      smooth(n.skid.frequency,tone.skidFrequency,.10);smooth(n.skidLevel.gain,tone.skidGain,.10);
     }catch{this.stopEngine();}
   }
-  stopEngine(){const nodes=this.engineNodes;if(!nodes)return;this.engineNodes=null;try{nodes.source.stop();}catch{}for(const n of Object.values(nodes))try{n.disconnect();}catch{}}
+  stopEngine(){const n=this.engineNodes;if(!n)return;this.engineNodes=null;for(const source of [n.main,n.sub,n.noise])try{source.stop();}catch{}for(const node of n.nodes)try{node.disconnect();}catch{}}
   stopAll(){this.stopWeather();this.stopEngine();for(const s of [...this.sources]){try{s.stop();}catch{}}}
 }

@@ -83,9 +83,9 @@ class GameOnlyTest(unittest.TestCase):
             peer=req('b',b,'update',position=other['position'],yaw=0.)
             self.assertEqual(next(x for x in peer['peers'] if x['slot']==0)['vehicle'],taxi['id'])
             self.assertEqual(next(x for x in peer['vehicles'] if x['id']==taxi['id'])['driverSlot'],0)
-            req('a',a,'update',drive=[0.,0.])
+            req('a',a,'update',drive=[0.,0.],handbrake=True)
             for _ in range(6):
-                now[0]+=.20;req('a',a,'update',drive=[0.,0.])
+                now[0]+=.20;req('a',a,'update',drive=[0.,0.],handbrake=True)
             exited=req('a',a,'vehicle_exit')
             self.assertIsNone(exited['vehicle'])
             self.assertIsNone(taxi['owner'])
@@ -96,6 +96,33 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(taxi['speed'],0.)
             self.assertNotIn('a',world.players)
 
+
+    def test_arcade_drivetrain_gears_brakes_and_grip(self):
+        from vehicle_handling import PROFILES, drive_step, reset_motion, profile, road_grip, road_segments
+        def run(c,steps,gas,turn=0.,brake=False,surface=1.):
+            gears=[];rpms=[];speeds=[]
+            for _ in range(steps):
+                v,yaw,dx,dz,_=drive_step(c,gas,turn,brake,.05,surface)
+                c.update(speed=v,yaw=yaw)
+                self.assertTrue(all(math.isfinite(x) for x in (v,yaw,dx,dz,c['rpm'],c['slip'])))
+                gears.append(c['gear']);rpms.append(c['rpm']);speeds.append(v)
+            return gears,rpms,speeds
+        for model in PROFILES:
+            c=dict(assetModel=model,speed=0.,yaw=0.,hp=100,steer=0.,fireAt=None);reset_motion(c)
+            gears,rpms,speeds=run(c,600,1.)
+            self.assertGreaterEqual(max(gears),4)
+            self.assertGreaterEqual(c['shiftSeq'],3)
+            self.assertLessEqual(max(speeds),profile(c)[0]+1e-6)
+            self.assertTrue(any(rpms[i]<rpms[i-1]-100 and gears[i]>=gears[i-1] for i in range(1,len(rpms))))
+            old=c['speed'];run(c,5,0.);self.assertGreater(c['speed'],0.);self.assertLess(c['speed'],old)
+            run(c,100,-1.);self.assertLess(c['speed'],0.);self.assertEqual(c['gear'],-1)
+            run(c,30,0.,brake=True);self.assertEqual(c['speed'],0.)
+        c=dict(assetModel='grand-tourer',speed=0.,yaw=0.,hp=100,steer=0.);reset_motion(c)
+        run(c,10,0.,1.);self.assertEqual(c['yaw'],0.)
+        run(c,60,1.);run(c,20,1.,1.);self.assertLess(abs(c['yawRate'])*c['speed'],9.)
+        road=road_segments({'roads':[{'points':[[0,0],[0,20]],'width':6}]})
+        self.assertEqual(road_grip(road,0,10),1.)
+        self.assertLess(road_grip(road,10,10),1.)
 
     def test_vehicle_damage_collision_and_repair(self):
         from free_world import FreeWorld, ray_box
@@ -268,6 +295,49 @@ class GameOnlyTest(unittest.TestCase):
             self.assertNotEqual(c['position'],original)
             self.assertEqual(service.phase,'idle')
             self.assertTrue(service.reserved(*service.station['bounds']))
+
+    def test_recovery_skips_inaccessible_nearer_wreck(self):
+        from types import SimpleNamespace
+        from free_world import FreeWorld
+        from vehicle_service import PICKUP_WAIT, station_at
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic;service=traffic.service
+            # Deterministic flat fixture: the nearer car is surrounded by
+            # walls; the farther one has an open road and loading approach.
+            flat=SimpleNamespace(height=lambda x,z:0.,water=lambda x,z:0.)
+            world.terrain=traffic.terrain=flat
+            service.station=station_at(18.,78.);service.position=service.station['home'][:]
+            service.yaw=math.pi/2
+            world.village.npcs=[];world.players.clear()
+            open_car=traffic.cars['car-11'];blocked=traffic.cars['car-1']
+            for c,p in ((open_car,[0.,.085,104.]),(blocked,[-6.,.085,87.])):
+                c.update(position=p,yaw=0.,speed=0.,owner=None,npc=False,hp=0,
+                         damage=[100]*4,fireAt=94.,explodedAt=100.,wreckedAt=100.,
+                         driverAway=True,towed=False,serviceState=None)
+            blocked['explodedAt']=90.
+            traffic.cars={c['id']:c for c in (open_car,blocked)}
+            obstacles=[{'bounds':[[x,0.,z],size]} for x,z,size in
+                       [(-10.,83.,[8.,3.,.4]),(-10.,90.6,[8.,3.,.4]),
+                        (-10.,83.,[.4,3.,8.]),(-2.4,83.,[.4,3.,8.])]]
+            parts=service.solids()+obstacles
+            initial=service.position[:];now[0]+=PICKUP_WAIT
+            with patch.object(world,'solid_rows',side_effect=lambda:iter(parts)):
+                service.tick(world,now[0],.25,parts)
+                self.assertEqual(service.target,blocked['id'])
+                for _ in range(20):
+                    now[0]+=.25;service.tick(world,now[0],.25,parts)
+                    if service.target==open_car['id']:break
+                self.assertEqual(service.target,open_car['id'])
+                self.assertEqual(service.position,initial)
+                self.assertGreater(blocked.get('towRetryAt',0.),now[0])
+                for _ in range(1200):
+                    now[0]+=.25;service.tick(world,now[0],.25,parts)
+                    service.repair_tick(world,open_car,now[0])
+                    if open_car.get('serviceState')=='departing':service.depart(world,open_car,.25,parts)
+                    if open_car['hp']==100 and open_car.get('serviceState') is None:break
+                self.assertEqual(open_car['hp'],100)
+                self.assertEqual(blocked['hp'],0)
 
     def test_country_road_layout_and_terrain_migration(self):
         import sqlite3

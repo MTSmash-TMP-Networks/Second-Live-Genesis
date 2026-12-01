@@ -4,13 +4,12 @@ from bisect import bisect_left
 from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
 from village_structure import prism_overlap
+from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip
 
 STEP=.05
 WIDTH=1.95
 LENGTH=4.8
 HEIGHT=1.65
-MAX_SPEED=13.0
-REVERSE=4.0
 # Fictional gameplay timing, not a physical combustion model.
 FIRE_SECONDS=6.0
 WRECK_FIRE_SECONDS=12.0
@@ -138,7 +137,7 @@ def routes(doc):
 
 class Traffic:
     def __init__(self,terrain,clock):
-        self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None
+        self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None;self.road_segments=road_segments(terrain.doc)
         if not self.routes:return
         kinds=['sedan','hatchback','suv','sedan','hatchback','suv','sedan','hatchback','taxi','taxi','taxi']
         colors=['#667785','#a03236','#3e454a','#d78c25','#31574d','#4a5e80','#b49c7b','#535764','#efbd28','#efbd28','#efbd28']
@@ -154,7 +153,7 @@ class Traffic:
                'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':i%4,'d':d,'cruise':5.6+(i%3)*.65,
                'owner':None,'ownerLife':None,'npc':True,'avatar':driver,'parked':parked,'input':[0.,0.],
                'inputAt':self.last,'abandoned':None,'seatSlot':None,'hp':100,'damage':[0,0,0,0],'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':0,'fireAt':None,'explodedAt':None,'explosionSeq':0,'driverAway':False,'driverGeneration':0,'serviceState':None,'towed':False}
-            self.cars[c['id']]=c
+            reset_motion(c);self.cars[c['id']]=c
     def place_initial(self,world):
         from vehicle_service import TowService
         self.service=TowService(self,world)
@@ -173,6 +172,9 @@ class Traffic:
             owner=players.get(c['owner'])
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c['avatar'] if c['npc'] else None,
+                         'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') else 0.,
+                         'engineLoad':c.get('engineLoad',0.),'shiftSeq':c.get('shiftSeq',0),'shiftLeft':c.get('shiftLeft',0.),
+                         'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),
                          'condition':vehicle_condition(c),'explosionSeq':c.get('explosionSeq',0),'towed':bool(c.get('towed')),'serviceState':c.get('serviceState'),
                          'fireRemaining':max(0.,FIRE_SECONDS-(now-c['fireAt'])) if c.get('fireAt') is not None and c.get('explodedAt') is None else None,
                          'explosionAge':max(0.,now-c['explodedAt']) if c.get('explodedAt') is not None else None})
@@ -187,10 +189,11 @@ class Traffic:
         c['damage'][zone]=min(100,c['damage'][zone]+amount*2)
         if c['hp']<=FIRE_HP and c.get('fireAt') is None:c['fireAt']=now
         if c['hp']==0:
-            c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.])
+            c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.]);reset_motion(c)
 
     def reset_damage(self,c):
         c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf,fireAt=None,explodedAt=None)
+        reset_motion(c);c.pop('towRetryAt',None)
         # explosionSeq is monotonic even across repair and respawn.
 
     def explode(self,world,c,now):
@@ -208,6 +211,7 @@ class Traffic:
             if p is None:world.village.damage_npc(driver,None,100,now,'vehicle')
         c.update(hp=0,damage=[100,100,100,100],speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],
                  owner=None,ownerLife=None,seatSlot=None,npc=False,wreckedAt=now,explodedAt=now,explosionSeq=c.get('explosionSeq',0)+1)
+        reset_motion(c)
         # Bounded arcade splash to other cars only, never persistent buildings.
         for other in self.cars.values():
             if other is not c and other['hp']>0 and math.dist(c['position'],other['position'])<5.5:
@@ -225,7 +229,7 @@ class Traffic:
         p=self.safe_exit(world,c)
         if p is None:return False
         self.disembark_npc(world,c,p,now)
-        c.update(npc=False,speed=0.,steer=0.,brake=True,input=[0.,0.],abandoned=now)
+        c.update(npc=False,speed=0.,steer=0.,brake=True,input=[0.,0.],abandoned=now);reset_motion(c)
         return True
 
     def collision(self,world,c,q,angle,speed,static,now):
@@ -348,6 +352,7 @@ class Traffic:
             need(exit_p is not None,'Kein Platz zum Aussteigen des Fahrers')
             self.disembark_npc(world,c,exit_p,now)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None)
+        reset_motion(c)
         row.update(vehicle=key,position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
         return 'Fahrzeug uebernommen' if was_npc else 'Eingestiegen'
     def exit(self,world,player,row,now):
@@ -359,14 +364,16 @@ class Traffic:
         return 'Ausgestiegen'
     def release(self,player,row,now):
         c=self.get(row)
-        if c and c['owner']==player:c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now)
+        if c and c['owner']==player:
+            c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now);reset_motion(c)
         row['vehicle']=None
     def control(self,player,row,data,now):
         c=self.get(row)
         need(c is not None and c['owner']==player,'Fahrzeug nicht verfuegbar')
         value=data.get('drive',[0.,0.])
         need(isinstance(value,list) and len(value)==2 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in value),'Ungueltige Fahrzeugsteuerung',400)
-        c.update(input=[clamp(x,-1.,1.) for x in value],inputAt=now)
+        brake=data.get('handbrake',False);need(type(brake) is bool,'Ungueltige Fahrzeugbremse',400)
+        c.update(input=[clamp(x,-1.,1.) for x in value],inputAt=now,handbrake=brake)
         row.update(position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
     def tick(self,world,now):
         dt=clamp(now-self.last,0.,.5);self.last=now
@@ -375,7 +382,7 @@ class Traffic:
             owner=world.players.get(c['owner'])
             if c['owner'] is not None and (not owner or owner.get('vehicle')!=c['id'] or owner['life']!=c['ownerLife']):
                 if owner and owner.get('vehicle')==c['id']:owner['vehicle']=None
-                c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,speed=0.,steer=0.,input=[0.,0.],brake=True,abandoned=now)
+                c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,speed=0.,steer=0.,input=[0.,0.],brake=True,abandoned=now);reset_motion(c)
         # Fire deadlines use server time, not the capped movement step. Even
         # after a delayed poll an explosion happens exactly once.
         for c in self.cars.values():
@@ -406,19 +413,30 @@ class Traffic:
                     # them (or a player repairs them after the fire is out).
                     continue
                 if c['owner'] is not None:
-                    throttle,turn=c['input'] if now-c['inputAt']<.8 else (0.,0.)
-                    condition=.35+.65*c['hp']/100
-                    if burning:condition*=.45
-                    target=condition*(MAX_SPEED*throttle if throttle>=0 else REVERSE*throttle)
-                    speed=approach(old,target,(7.5 if abs(target)<abs(old) or target*old<0 else 3.8)*step)
-                    steer=approach(c['steer'],turn,.0+3.4*step)
-                    angle=wrap(yaw-steer*speed*.17*step)
-                    q=[p[0]-math.sin(angle)*speed*step,0.,p[2]-math.cos(angle)*speed*step]
-                    q[1]=self.terrain.height(q[0],q[2])+.085
-                    if self.occupied(world,c,q,angle,static):
-                        allowed,speed=self.player_impact(world,c,q,angle,speed,static,now)
-                        if not allowed:q=p;angle=yaw
-                    c.update(position=q,yaw=angle,speed=speed,steer=steer,brake=abs(speed)<abs(old)-.02 or throttle<0 and old>0,indicator=0)
+                    stale=now-c['inputAt']>=.8
+                    throttle,turn=c['input'] if not stale else (0.,0.)
+                    surface=road_grip(self.road_segments,p[0],p[2])
+                    if self.service and self.service.station:
+                        b,s=self.service.station['bounds']
+                        if b[0]<=p[0]<=b[0]+s[0] and b[2]<=p[2]<=b[2]+s[2]:surface=1.
+                    speed,angle,dx,dz,brake=drive_step(c,throttle,turn,c.get('handbrake',False),step,surface,stale)
+                    # Sweep the authoritative collision shapes in short substeps.
+                    # Fast cars cannot jump over a thin damaged wall between ticks.
+                    pieces=max(1,math.ceil(math.hypot(dx,dz)/.48))
+                    q=p;actual=yaw
+                    for i in range(1,pieces+1):
+                        t=i/pieces;a=wrap(yaw+wrap(angle-yaw)*t)
+                        probe=[p[0]+dx*t,0.,p[2]+dz*t]
+                        probe[1]=self.terrain.height(probe[0],probe[2])+.085
+                        if self.occupied(world,c,probe,a,static):
+                            allowed,speed=self.player_impact(world,c,probe,a,speed,static,now)
+                            if allowed:q=probe;actual=a
+                            c.update(sideSpeed=0.,yawRate=0.,slip=0.)
+                            brake=True;break
+                        q=probe;actual=a
+                    angle=actual
+                    if c['hp']<=0:speed=0.
+                    c.update(position=q,yaw=angle,speed=speed,brake=brake or abs(speed)<abs(old)-.08,indicator=0)
                     row=world.players[c['owner']];row.update(position=q[:],yaw=angle,weapon=None)
                     continue
                 if not c['npc']:
@@ -446,3 +464,4 @@ class Traffic:
                 if self.occupied(world,c,q,a,static):
                     self.collision(world,c,q,a,speed,static,now);speed=0.;nd=c['d'];q=p;a=yaw
                 c.update(d=nd,position=q,yaw=a,speed=speed,steer=approach(c['steer'],clamp(-turn*1.5,-1.,1.),3.4*step),brake=speed<old-.015 or target==0.,indicator=1 if turn<-.24 else -1 if turn>.24 else 0)
+                transmission(c,speed,clamp((target-speed)*.25+.25,0.,1.) if target>0 else 0.,step)

@@ -1,8 +1,18 @@
 # Second Live – World Genesis
 
-**v0.15.36 · Build Regression Fix**
+**v0.15.37 · Arcade Driving & Recovery Queue**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.37 – Arcade Driving & Recovery Queue
+
+- Abschleppdienst: prüft Anfahrt und Ladebereich, priorisiert erreichbare Wracks, überspringt blockierte Aufträge und versucht diese später erneut. Kein unnötiger Rückweg nach einem fehlgeschlagenen Auftrag.
+- Fahrphysik: fünf fahrzeugspezifische Kennlinien, Fünfgang-Automatik mit Drehzahl, Last und Schaltpause, Brems-/Rückwärtslogik, Ausrollen, geschwindigkeitsabhängige Lenkung, seitlicher Schlupf, unterschiedliche Haftung auf Straße und Gelände.
+- Darstellung: Karosserie neigt sich beim Lenken und Bremsen, sichtbare Lenkbewegung passt zur Geschwindigkeit, weichere Verfolgerkamera. Steuerungsabfragen beim Fahren alle 100 ms statt 250 ms; bestehende Abfragen werden nicht überlappt.
+- Motor- und Fahrgeräusch: lokal erzeugte, fahrzeugspezifische Klangprofile, Drehzahlabfall beim Schalten, Last, Schaltgeräusch, Reifen-/Rollgeräusche. HUD zeigt Gang und Drehzahl.
+- Die autoritative Kollision bleibt erhalten. Kürzere Bewegungsschritte verhindern, dass schnelle Fahrzeuge dünne Hindernisse überspringen. Leertaste: Handbremse; S: bremsen, danach rückwärts.
+
+Technische Grundlagen (eigene, vereinfachte Arcade-Implementierung, kein fremder Spielcode): [Car Physics for Games](https://rmgi.blog/marco-monster-car-physics/), [Unity Wheel Collider tutorial](https://docs.unity.com/en-us/engine/6000.0/manual/physics-section/physics-overview/collision-section/collider-shapes/wheel-colliders/wheel-collider-tutorial), [MDN AudioParam.setTargetAtTime](https://developer.mozilla.org/en-US/docs/Web/API/AudioParam/setTargetAtTime).
 
 ## Neu in 0.15.36 – Build Regression Fix
 

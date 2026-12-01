@@ -864,8 +864,9 @@ export class TrafficView{
   };
   for(const a of ordered){
    const r=a.row,pose=r.id!==own?a.motion.frame(now):null,target=new THREE.Vector3(...(pose?.position||r.position));
-   if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,t);
-   if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*t;
+   if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,r.id===own?1-Math.exp(-dt*22):t);
+   if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*(r.id===own?1-Math.exp(-dt*22):t);
+   a.root.rotation.order='YXZ';a.root.rotation.x+=((r.pitch||0)-a.root.rotation.x)*t;a.root.rotation.z+=((r.roll||0)-a.root.rotation.z)*t;
    const dist=Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z);
    const profile=this.performance;
    a.root.visible=dist<(scoped?345:profile?.carRadius||190)||r.id===own;
@@ -882,7 +883,7 @@ export class TrafficView{
     continue;
    }
    a.phase=(a.phase+(pose?.speed??(Number(r.speed)||0))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
-   const steer=-(pose?.steer??(r.steer||0))*.40;
+   const steer=-(pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035);
    for(const w of a.model.wheels){
     if(w.pivot){w.pivot.rotation.y=w.front?steer:0;w.spin.rotation.x=-a.phase;}
     else{
@@ -927,7 +928,7 @@ export class TrafficView{
      a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }
    }
-   if(r.id===own)ownPose={x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:r.speed,eye:a.model.driver?.eye||[-.43,1.23,0]};
+   if(r.id===own)ownPose={id:r.id,assetModel:r.assetModel,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:r.slip,eye:a.model.driver?.eye||[-.43,1.23,0]};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp(new THREE.Vector3(...e.row.position),t);e.root.rotation.y=e.row.yaw;
