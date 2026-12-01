@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile} from './model_fit.js';
 import {createHash} from 'node:crypto';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -150,6 +150,8 @@ for(const [key,base] of Object.entries(layout.village)){
   fit.furniture=furnish(sample,requests,[-s[2]/2,s[2]/2,-s[0]/2,s[0]/2],floor,(x,z,size)=>z+size[2]/2<s[0]/2-1.6&&(z<0||Math.abs(x-entrance.x)>size[0]/2+1.15));
   console.log('Original supermarket furniture:',fit.furniture.map(p=>p.asset+'@'+p.center.map(v=>v.toFixed(2)).join(',')).join(' | ')||'no verified placement');
  }
+ const interior=nativeInteriorProfile(sample,modern,floor);
+ if(interior){fit.nativeWalk=interior;console.log('Native stair/floor profile:',key,JSON.stringify(interior));}
  profiles.village[key]=fit;
  assert.deepEqual(geometryList(native),source,key+' source geometry changed during orientation');
  assert.equal(visibleCount(native),sourceVisible,key+' source node hidden');

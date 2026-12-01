@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.62 – Native House Stairs & Upper Floors
+
+- Generate staircase treads and the real upper-floor slab footprint from the fitted original house meshes, preserving the stairwell opening.
+- Share the physical profile between the server spatial index and browser fallback; support bounded steps and consistent NPC ground height at multiple elevations.
+- Test ascending and descending stairways, both house orientations, and the separation between ground and upper-floor support.
+
+
 ## 0.15.61 – Stable Hotel Window Perspective
 
 - Keep the hotel window display fixed in room coordinates and use the exact current off-axis texture crop with a rigid room-to-world transform.

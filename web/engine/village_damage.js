@@ -70,12 +70,63 @@ export function villageParts(row){
  const parts=villageFaces(row).flatMap((f,i)=>f.parts.map(p=>{const stage=row.damage?.[p.index]||0;return cutEntrance({...p,id:row.id+':'+p.index,building:row.id,kind:'building-part',stage,hp:100-25*stage},row,i);}));
  const door=villageDoorPart(row);if(door)parts.push(door);return parts.concat(villageFurnitureParts(row));
 }
+export function nativeWalkColliders(row){
+ const p=row.fit?.nativeWalk;if(!p)return [];
+ const [b,s]=row.bounds,cx=b[0]+s[0]/2,cz=b[2]+s[2]/2,side=row.door.side;
+ const point=(x,z)=>[cx+side*z,cz-side*x];
+ const extent=pieces=>{
+  const lo=[0,1,2].map(i=>Math.min(...pieces.map(p=>p.bounds[0][i])));
+  return [lo,lo.map((v,i)=>Math.max(...pieces.map(p=>p.bounds[0][i]+p.bounds[1][i]))-v)];
+ };
+ let previous=p.base;
+ const steps=p.steps.map(([x0,z0,x1,z1,top])=>{
+  const a=point(x0,z0),c=point(x1,z1);
+  const bounds=[[Math.min(a[0],c[0]),b[1]+previous,Math.min(a[1],c[1])],[Math.abs(a[0]-c[0]),top-previous,Math.abs(a[1]-c[1])]];
+  previous=top;return {bounds};
+ });
+ const slab=p.triangles.map(tri=>{
+  const poly=tri.map(q=>point(...q)),x0=Math.min(...poly.map(q=>q[0])),z0=Math.min(...poly.map(q=>q[1]));
+  return {bounds:[[x0,b[1]+p.bottom,z0],[Math.max(...poly.map(q=>q[0]))-x0,p.upper-p.bottom,Math.max(...poly.map(q=>q[1]))-z0]],axes:[0,2,1],poly};
+ });
+ const common={kind:'building-solid',hp:100,building:row.id};
+ return [{...common,id:row.id+':native-stairs',bounds:extent(steps),pieces:steps,stairAxis:p.axis===0?2:0,stairBase:b[1]+p.base},
+  {...common,id:row.id+':native-upper-floor',bounds:extent(slab),pieces:slab,nativeFloor:true,stairLanding:steps.at(-1).bounds}];
+}
+export function stairSurface(part,x,z,limit=Infinity){
+ let top=-Infinity;
+ for(const {bounds:[b,s]} of part.pieces){
+  const h=b[1]+s[1];
+  if(h<=limit+.025&&x>=b[0]-.008&&x<=b[0]+s[0]+.008&&z>=b[2]-.008&&z<=b[2]+s[2]+.008)top=Math.max(top,h);
+ }
+ return top;
+}
+export function walkerPrismOverlap(a,s,part){
+ if(part.stairAxis===undefined){
+  if(part.nativeFloor&&part.stairLanding){
+   const x=a[0]+s[0]/2,y=a[1]-.015,z=a[2]+s[2]/2,top=part.bounds[0][1]+part.bounds[1][1],[b,t]=part.stairLanding;
+   if(y>=top-.48&&y<top&&x>=b[0]-.32&&x<=b[0]+t[0]+.32&&z>=b[2]-.32&&z<=b[2]+t[2]+.32&&
+      !villagePrismOverlap([x-.005,a[1],z-.005],[.01,s[1],.01],part))return false;
+  }
+  return villagePrismOverlap(a,s,part);
+ }
+ const p=[a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2],axis=part.stairAxis,lateral=2-axis,[b,t]=part.bounds;
+ if(p[lateral]>=b[lateral]-.008&&p[lateral]<=b[lateral]+t[lateral]+.008){
+  const top=stairSurface(part,p[0],p[2]);
+  if(Number.isFinite(top)){if(p[1]>=top-.025)return false;}
+  else{
+   const [first,sz]=part.pieces[0].bounds,[end,ez]=part.pieces.at(-1).bounds;
+   if(p[axis]>=first[axis]-.26&&p[axis]<=first[axis]+sz[axis]+.26&&p[1]>=part.stairBase-.025)return false;
+   if(p[axis]>=end[axis]-.26&&p[axis]<=end[axis]+ez[axis]+.26&&p[1]>=end[1]+ez[1]-.025)return false;
+  }
+ }
+ return villagePrismOverlap(a,s,part);
+}
 export function villageColliders(row){
  const parts=villageFaces(row).flatMap((f,i)=>f.parts.some(p=>(row.damage?.[p.index]||0)>=4)?
   f.parts.filter(p=>(row.damage?.[p.index]||0)<4).map(p=>cutEntrance({...p,id:row.id+':'+p.index,kind:'building-solid',hp:100},row,i)):
   [cutEntrance({id:row.id+':solid:'+i,kind:'building-solid',hp:100,bounds:f.bounds},row,i)]);
  const door=villageDoorPart(row);if(door&&door.hp>0&&!row.door.open)parts.push(door);
- return parts.concat(villageFurnitureParts(row).filter(p=>p.hp>0));
+ return parts.concat(villageFurnitureParts(row).filter(p=>p.hp>0),nativeWalkColliders(row));
 }
 export function villagePrismOverlap(a,s,part){
  if(part.pieces)return part.pieces.some(p=>villagePrismOverlap(a,s,p));

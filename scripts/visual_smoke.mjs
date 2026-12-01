@@ -1774,3 +1774,38 @@ import {prepareModernVillageKit,modernVillageSource} from './model_fit.js';
  assert.equal(nativeDoorLeaves(aligned).length,1);
 }
 console.log('Source-scoped modular door parts, aperture and walking floor are prepared consistently');
+
+import {nativeWalkColliders} from './village_damage.js';
+import {nativeInteriorProfile} from './model_fit.js';
+{
+ // Exercise extraction from combined tread mesh and an upper slab with a
+ // hole, not just manually supplied step heights.
+ const root=new THREE.Group(),mat=new THREE.MeshBasicMaterial();
+ const add=(name,size,p)=>{const mesh=new THREE.Mesh(new THREE.BoxGeometry(...size),mat);mesh.name=name;mesh.position.set(...p);root.add(mesh);};
+ for(let i=0;i<14;i++)add('S1_StairTread_'+i,[.8,.04,.2],[0,.12+(i+1)*.18-.02,i*.20-.10]);
+ add('S2_FloorSlab_1',[1.8,.32,1.20],[0,2.66,3.2]);
+ add('S2_FloorSlab_2',[1.35,.32,2.90],[1.325,2.66,1.15]);
+ const profile=nativeInteriorProfile(root,'house-suburban-a-kit',.12);
+ assert.equal(profile.steps.length,14);
+ assert.ok(Math.abs(profile.upper-2.82)<1e-5);
+ for(const side of [-1,1]){
+  const row={id:'stairs-'+side,bounds:[[-5,0,-5],[10,6,10]],door:{side},fit:{nativeWalk:profile}};
+  const colliders=nativeWalkColliders(row),[stairs,slab]=colliders;
+  assert.equal(stairs.pieces.length,14);
+  let y=.12;
+  const rows=[{bounds:[[-5,0,-5],[10,.12,10]],hp:100},...colliders];
+  for(const [a,b,expected] of [[-.45,3.15,profile.upper],[3.15,-.45,profile.base]]){
+   for(let i=0;i<=150;i++){
+    const z=a+(b-a)*i/150,x=side*z,top=freeGround(rows,x,y+.30,0);
+    assert.ok(Math.abs(top-y)<=.301,'bounded stair transition '+JSON.stringify({side,z,y,top}));
+    assert.ok(!freeBlocked(rows,x,top,0),JSON.stringify({side,z,top}));
+    y=top;
+   }
+   assert.ok(Math.abs(y-expected)<.001,'reach landing');
+  }
+  assert.ok(freeBlocked(rows,side*1,.12,0),'middle of flight obstructs ground-floor walking');
+  assert.equal(freeGround(rows,side*3.1,.12,0),.12,'upper slab never pulls a ground-floor player upward');
+  assert.ok(freeBlocked(rows,side*3.1,1.2,0),'solid upper floor stops a jump from below');
+ }
+}
+console.log('Native stair extraction, both street rotations, ascent, descent and separate floor levels verified');

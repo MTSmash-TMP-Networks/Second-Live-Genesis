@@ -1391,6 +1391,45 @@ class GameOnlyTest(unittest.TestCase):
         hospital=hospital_at(-33.,-93.,{'hospital':{**BUILDING_LAYOUT['service']['hospital'],'nativeOnly':True,'size':[18.,11.5,10.]}})
         self.assertFalse(any('bed-' in p['id'] or 'cabinet-' in p['id'] for p in hospital['parts']))
 
+    def test_native_stairs_and_upper_floor(self):
+        from village_structure import load_native_buildings
+        from free_world import FreeWorld
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            count=0
+            for row in world.village.structure.rows.values():
+                profile=row['fit'].get('nativeWalk')
+                if not profile:continue
+                count+=1
+                colliders=world.village.structure.colliders[row['id']]
+                stairs=next(p for p in colliders if 'stairAxis' in p)
+                floor=next(p for p in colliders if p.get('nativeFloor'))
+                axis=stairs['stairAxis']
+                def center(p):
+                    b,s=p['bounds'];return [b[0]+s[0]/2,b[1]+s[1],b[2]+s[2]/2]
+                points=[center(p) for p in stairs['pieces']]
+                sign=1 if points[-1][axis]>points[0][axis] else -1
+                first=points[0][:];first[axis]-=sign*(stairs['pieces'][0]['bounds'][1][axis]/2+.12)
+                last=points[-1][:];last[axis]+=sign*(stairs['pieces'][-1]['bounds'][1][axis]/2+.30)
+                first[1]=profile['base'];last[1]=profile['upper']
+                y=first[1]
+                for a,b in ((first,last),(last,first)):
+                    for i in range(151):
+                        q=[a[j]+(b[j]-a[j])*i/150 for j in range(3)]
+                        q[1]=world.village.walk_height(q[0],q[2],y)
+                        self.assertLessEqual(abs(q[1]-y),.301,(row['id'],'step height',q,y))
+                        self.assertFalse(world.blocked(q),(row['id'],'stair obstructed',q))
+                        y=q[1]
+                    self.assertAlmostEqual(y,b[1],places=2,msg=row['id']+' landing')
+                self.assertLess(world.village.walk_height(last[0],last[2],profile['base']),profile['upper']-.5)
+                packet=world.scene_packet()['buildings']
+                self.assertTrue(any(p['id']==stairs['id'] for p in packet))
+                self.assertTrue(any(p['id']==floor['id'] for p in packet))
+            self.assertEqual(count,4,'both original house types, both copies must support stairs')
+
     def test_real_native_building_access_and_cashier(self):
         from village_structure import load_native_buildings
         from free_world import FreeWorld

@@ -6,7 +6,7 @@ import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
 import {NatureSurface} from './free_nature.js';
 import {TrafficView} from './free_traffic.js';
-import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
+import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {ShotEffects} from './shotfx.js';
@@ -117,11 +117,17 @@ export function freeSecretDoorAt(origin,direction,blocks=[]){
 }
 export function freeBlocked(blocks,x,y,z,height=1.6){
  if(Math.abs(x)>H-.28||Math.abs(z)>H-.28||y+height>Y+.001||y<terrainHeight(blocks.terrain,x,z)-.025)return true;
- const min=[x-.25,y+.015,z-.25],size=[.5,height-.015,.5];return freeNearbyObstacles(blocks,x,z,.30).some(b=>(b.hp??100)>0&&((b.poly||b.pieces)?villagePrismOverlap(min,size,b):freeOverlap(min,size,...freeBox(b))));
+ const min=[x-.25,y+.015,z-.25],size=[.5,height-.015,.5];return freeNearbyObstacles(blocks,x,z,.30).some(b=>(b.hp??100)>0&&((b.poly||b.pieces)?walkerPrismOverlap(min,size,b):freeOverlap(min,size,...freeBox(b))));
 }
 export function freeGround(blocks,x,y,z){
  let ground=terrainHeight(blocks.terrain,x,z);
- for(const b of freeNearbyObstacles(blocks,x,z,.30)){if((b.hp??100)<=0)continue;if(b.poly||b.pieces){ground=Math.max(ground,villagePrismTop(b,x,y,z));continue;}const [min,s]=freeBox(b),top=min[1]+s[1];
+ for(const b of freeNearbyObstacles(blocks,x,z,.30)){if((b.hp??100)<=0)continue;if(b.stairAxis!==undefined){ground=Math.max(ground,stairSurface(b,x,z,y));continue;}if(b.nativeFloor){
+   const top=b.bounds[0][1]+b.bounds[1][1];
+   // Centre-foot support, matching the server and stair treads. Do not
+   // extend the landing a whole body radius over the next lower step.
+   if(top<=y+.025&&villagePrismOverlap([x-.008,top-.01,z-.008],[.016,.02,.016],b))ground=Math.max(ground,top);
+   continue;
+  }if(b.poly||b.pieces){ground=Math.max(ground,villagePrismTop(b,x,y,z));continue;}const [min,s]=freeBox(b),top=min[1]+s[1];
   if(top<=y+.025&&x>min[0]-.25&&x<min[0]+s[0]+.25&&z>min[2]-.25&&z<min[2]+s[2]+.25)ground=Math.max(ground,top);
  }
  return ground;

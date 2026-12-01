@@ -451,3 +451,66 @@ export function nativeCheckoutProfile(root,index,hash,floor){
  return {index,type:'checkout',nativeNode:'NativeCheckout',hash,center:[c.x,b.min.y,c.z],size:size.toArray(),yaw:0,
   staffTarget:[b.max.x+.34,b.min.y,c.z],registerTarget:[c.x,b.min.y,c.z]};
 }
+
+// Extract walkable geometry from the installed original house models.
+// Profile coordinates are the same fitted, metre-scale coordinates as
+// the door and checkout profiles. The upper slab keeps its actual hole.
+function horizontalTriangles(root,pattern){
+ const out=[];
+ root.updateWorldMatrix(true,true);
+ root.traverseVisible(o=>{
+  if(!o.isMesh||!pattern.test(o.name))return;
+  const p=o.geometry.getAttribute('position'),index=o.geometry.index;
+  if(!p)return;
+  for(let i=0;i<(index?.count??p.count)-2;i+=3){
+   const a=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(p,index?index.getX(i+j):i+j).applyMatrix4(o.matrixWorld));
+   if(Math.max(...a.map(v=>v.y))-Math.min(...a.map(v=>v.y))>.006)continue;
+   const area=(a[1].x-a[0].x)*(a[2].z-a[0].z)-(a[1].z-a[0].z)*(a[2].x-a[0].x);
+   if(Math.abs(area)<1e-6)continue;
+   if(area<0)[a[1],a[2]]=[a[2],a[1]];
+   out.push({y:a.reduce((n,v)=>n+v.y,0)/3,points:a.map(v=>[v.x,v.z])});
+  }
+ });
+ return out;
+}
+export function nativeInteriorProfile(root,id,floor){
+ if(!['house-suburban-a-kit','house-tokyo-box-b-kit'].includes(id))return null;
+ const tread=horizontalTriangles(root,/^S1_StairTread(?:_\d+)?$/i).sort((a,b)=>a.y-b.y);
+ const slab=horizontalTriangles(root,/^S2_FloorSlab(?:_\d+)?$/i);
+ if(!tread.length||!slab.length)throw Error(id+' missing original stair or upper floor triangles');
+ const upper=Math.max(...slab.map(t=>t.y)),bottom=Math.min(...slab.map(t=>t.y));
+ const round=n=>Math.round(n*100000)/100000;
+ const triangles=slab.filter(t=>upper-t.y<.008).map(t=>t.points.map(p=>p.map(round))).filter(([a,b,c])=>
+  (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])>1e-8);
+ if(!triangles.length||triangles.length>512||upper-floor<2||upper-floor>4||upper-bottom<.08||upper-bottom>.65)
+  throw Error(id+' unexpected upper floor geometry');
+ const levels=[];
+ for(const t of tread){
+  const last=levels.at(-1);
+  if(last&&t.y-last.y<=.075){last.y=t.y;last.triangles.push(t);}
+  else levels.push({y:t.y,triangles:[t]});
+ }
+ const steps=levels.filter(l=>l.y>floor+.025&&l.y<upper-.025).map(l=>{
+  const points=l.triangles.filter(t=>l.y-t.y<.008).flatMap(t=>t.points);
+  return [Math.min(...points.map(p=>p[0])),Math.min(...points.map(p=>p[1])),
+   Math.max(...points.map(p=>p[0])),Math.max(...points.map(p=>p[1])),l.y].map(round);
+ });
+ if(steps.length<8||steps.length>32)throw Error(id+' invalid stair tread count '+steps.length);
+ const center=(q,j)=>(q[j]+q[j+2])/2;
+ const first=steps[0],last=steps.at(-1),axis=Math.abs(center(last,0)-center(first,0))>Math.abs(center(last,1)-center(first,1))?0:1;
+ const sign=Math.sign(center(last,axis)-center(first,axis)),lateral=1-axis;
+ for(let i=0;i<steps.length;i++){
+  const q=steps[i],rise=q[4]-(i?steps[i-1][4]:floor),width=q[lateral+2]-q[lateral],depth=q[axis+2]-q[axis];
+  if(rise<.035||rise>.301||width<.55||width>2.2||depth<.045||depth>.55||
+     i&&((center(q,axis)-center(steps[i-1],axis))*sign<=.035||Math.abs(center(q,lateral)-center(steps[i-1],lateral))>.08))
+   throw Error(id+' invalid straight stair tread '+JSON.stringify(q)+' rise '+rise);
+ }
+ if(upper-last[4]>.301)throw Error(id+' staircase does not reach upper floor');
+ // Join only tiny bevel gaps along the flight, not the stairwell itself.
+ for(let i=1;i<steps.length;i++){
+  const a=steps[i-1],b=steps[i],j=axis+(sign>0?2:0),k=axis+(sign>0?0:2);
+  if(Math.abs(a[j]-b[k])>.10)throw Error(id+' stair tread gap');
+  a[j]=b[k]=round((a[j]+b[k])/2);
+ }
+ return {steps,axis,base:round(floor),upper:round(upper),bottom:round(bottom),triangles};
+}
