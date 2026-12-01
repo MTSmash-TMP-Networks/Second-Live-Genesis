@@ -73,11 +73,9 @@ FROM vegetation-assets AS traffic-assets
 COPY scripts/download_traffic.py scripts/bundle_premium_vehicles.py scripts/download_service_assets.py ./
 COPY optional-vehicles/ /build/optional-vehicles/
 RUN python -u bundle_premium_vehicles.py /build/optional-vehicles /build/polyhaven/premium-vehicles \
-    && if [ -f /build/optional-vehicles/Second-Live-Premium-Vehicles.zip ]; then \
-         mkdir -p /build/polyhaven/vehicles && printf '%s\n' '{"provider":"Tevy","files":[]}' > /build/polyhaven/vehicles/manifest.json; \
-       else python -u download_traffic.py /build/polyhaven/vehicles; fi \
+    && python -u download_traffic.py /build/polyhaven/vehicles \
     && rm -rf /build/optional-vehicles
-RUN python -u download_service_assets.py /build/polyhaven/service-models
+RUN python -u download_service_assets.py /build/polyhaven/service-models /build/polyhaven/world-models
 
 FROM renderer AS door-converted
 COPY --from=traffic-assets /build/polyhaven /build/polyhaven

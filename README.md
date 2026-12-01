@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.45 · Simplified Admin Update**
+**v0.15.46 · Unified City Visuals**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.46 – Unified City Visuals
+
+- Neue vier CC0-Gebäudevarianten aus derselben Tevy-Modellbibliothek wie die Werkstatt: [Wohnhaus](https://tevy.dev/models/village-house), [Landhaus](https://tevy.dev/models/red-cottage), [Markt](https://tevy.dev/models/supermarket-shell) und [Laden/Café](https://tevy.dev/models/village-shop). Automatischer Docker-Download, lokale Texturkonvertierung, separate Modellliste. Die vorhandenen Weltkoordinaten, serverseitigen Kollisionen, Türen und Möbel bleiben unverändert. Fehlt ein neues GLB, bleiben die bisherigen Dorfmodelle verfügbar.
+- Schilder an Tankstelle und Werkstatt werden verkleinert und durch eine Oberflächenmessung an der importierten Fassade montiert. Kein freischwebendes altes Banner auf dem Originalmodell; bei fehlender geeigneter Fläche bleibt ein Schild verborgen. Der begehbare Krankenhaus-Eingang behält seine eigene kleinere Beschriftung.
+- Servicegebäude bleiben auch im Schadenszustand als Original-GLB geladen. Lokale Schattierung und ausgesparte zerstörte Kollisionssegmente im Shader, bestehende Trümmer und Reparatur am selben Mesh. Keine Umschaltung auf das komplette Ersatzgebäude. Aussparungen folgen der vereinfachten Spielkollision; die exakte Fraktur jedes Fremdmodell-Dreiecks ist nicht Bestandteil dieses Updates.
+- Tevy-Fahrzeuge werden unabhängig vom optionalen Premium-Paket mitgeliefert. Für sichtbare entfernte Fahrzeuge werden leichte LOD2-GLBs geladen. Originale Premium-Fahrzeuge bleiben bevorzugt in der Nähe und werden nicht gegen grobe Modelle getauscht. Ein einzelner Fahrzeug-Loader und bestehende Distanzbudgets bleiben aktiv.
+- F3 zeigt die vier Stadtmodelle und eventuelle Download-/Ladeprobleme. Neue Tests für lokale Schadensmaske, Modellidentität, Schilderanker, Türorientierung, Konvertierung und HTTP-Routen.
 
 ## Neu in 0.15.45 – Simplified Admin Update
 

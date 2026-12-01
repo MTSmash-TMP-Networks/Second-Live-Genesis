@@ -880,7 +880,7 @@ console.log('Free World hotel-style projected impacts, extended-distance surface
 }
 console.log('Village damage shader clips destroyed cells without painting crack patterns on intact surfaces');
 
-import {preparedDoorTriangles,VillageView} from './village.js';
+import {preparedDoorTriangles,VillageView,orientCityModel} from './village.js';
 {
  // Two orientations, closed/open/destroyed door, adjacent intact walls,
  // front face prism clipping after damage, and the original asset leaf split.
@@ -1120,7 +1120,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,towedVehiclePose,TrafficSignalView} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,towedVehiclePose,TrafficSignalView} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1185,6 +1185,20 @@ console.log('Seated NPC identity transfers to pedestrian without allocating a ne
  service.sync(station,{...tow,hp:100},103,2500);
  assert.equal(service.partMeshes.get('fuel:canopy').mesh.visible,true);
  assert.equal(service.partMeshes.get('fuel:canopy').debris.visible,false);
+ // A successfully imported facade must stay resident throughout damage and repair.
+ const imported=new THREE.Group(),fixture=new THREE.Mesh(new THREE.BoxGeometry(17,.46,10),new THREE.MeshStandardMaterial({color:0xffffff}));
+ fixture.position.set(1.5,4.33,-5);imported.add(fixture);service.station.add(imported);service.assetRoots.add(imported);
+ service.stationModels.set('fuel',imported);const mask=new ServiceModelDamage(imported,'fuel');service.stationMasks.set('fuel',mask);service.stationDamageKey=null;
+ service.updateStationDamage();assert.equal(service.partMeshes.get('fuel:canopy').mesh.visible,false);
+ service.sync(damaged,{...tow,hp:100},104,2600);assert.equal(imported.visible,true);
+ assert.equal(service.partMeshes.get('fuel:canopy').mesh.visible,false);
+ assert.equal(mask.uniforms.serviceZoneCount.value,1);
+ assert.equal(mask.intact(new THREE.Vector3(19.5,4.33,73)),false);
+ assert.equal(mask.intact(new THREE.Vector3(19.5,1.5,73)),true);
+ const shader={uniforms:{},vertexShader:'#include <project_vertex>',fragmentShader:'#include <clipping_planes_fragment>\n#include <color_fragment>'};
+ patchServiceDamageShader(shader,mask.uniforms);assert.ok(shader.fragmentShader.includes('discard')&&shader.fragmentShader.includes('serviceWearAt'));
+ service.sync(station,{...tow,hp:100},105,2700);assert.equal(service.stationModels.get('fuel'),imported);assert.equal(mask.uniforms.serviceZoneCount.value,0);
+ assert.equal(service.partMeshes.get('fuel:canopy').mesh.visible,false);
  service.clear();assert.equal(scene.children.length,0);
  const model=new THREE.Group(),geo=new THREE.BoxGeometry(3,3,8),mat=new THREE.MeshBasicMaterial();model.add(new THREE.Mesh(geo,mat));
  const fitted=fitServiceModel(model,'tow-truck',[2.5,2.65,6.6],[0,0,0],0);
@@ -1228,6 +1242,8 @@ console.log('Authoritative traffic lights, phase changes and scene cleanup verif
  assert.equal(residentVehicleLod(retained,20,false),1);assert.equal(residentVehicleLod(retained,20,true),0);
  retained.lod=0;assert.equal(residentVehicleLod(retained,200,false),0);
  assert.equal(residentVehicleLod({model:{coarse:true}},150,false),2);
+ const farReal={row:{assetModel:'grand-tourer'},model:{nativeLights:{},premium:false},lod:2};
+ assert.ok(importedVehicleSatisfied(farReal,2));assert.ok(!importedVehicleSatisfied(farReal,1));
  const sample=traffic.cars.get(rows[0].id);let tris=0;sample.model.root.traverse(o=>{if(o.isMesh)tris+=(o.geometry.index?.count||o.geometry.attributes.position.count)/3;});
  assert.ok(tris<20000,'bounded distance model triangles');
  assert.equal(vehiclePresentationLod(13,false,profile,0),0);
@@ -1357,3 +1373,20 @@ import {lakeShader,lakeReflectionDue} from './free_nature.js';
  v.clear();assert.equal(v.batches.length,0);assert.equal(v.root.children.length,0);
 }
 console.log('Natural vegetation spacing, deterministic placement, instancing and depth-aware lake shader verified');
+
+{
+ const raw=new THREE.Group(),body=new THREE.Mesh(new THREE.BoxGeometry(8,5,6),new THREE.MeshStandardMaterial());
+ body.position.y=2.5;raw.add(body);
+ const door=new THREE.Mesh(new THREE.BoxGeometry(.12,2,1.3),new THREE.MeshStandardMaterial());
+ door.name='front_door';door.position.set(4.01,1,0);raw.add(door);
+ const oriented=orientCityModel(raw);oriented.updateWorldMatrix(true,true);
+ assert.ok(door.getWorldPosition(new THREE.Vector3()).z>3.9);assert.equal(door.visible,false);
+ const parent=new THREE.Group(),facade=new THREE.Mesh(new THREE.BoxGeometry(8,4,6),new THREE.MeshStandardMaterial());
+ facade.position.y=2;parent.add(facade);parent.updateMatrixWorld(true);
+ const anchor=serviceSignAnchor(facade,parent,[0,3,3],0,3.3,.34);
+ assert.ok(anchor&&Math.abs(anchor[2]-3.018)<1e-5);
+ assert.equal(serviceSignAnchor(facade,parent,[0,7,3],0,3.3,.34),null);
+ assert.equal(serviceSignAnchor(facade,parent,[0,3,7],0,3.3,.34),null);
+ body.geometry.dispose();body.material.dispose();door.geometry.dispose();door.material.dispose();facade.geometry.dispose();facade.material.dispose();
+}
+console.log('City front-door orientation and surface-mounted service signage verified');

@@ -19,7 +19,14 @@ ASSETS = {
     'tow-truck': ('https://cdn.3dassets.dev/assets/13967/v1/model.glb',
                   'https://3dassets.dev/assets/long-haul-trucking-and-truck-stop-flatbed-recovery-69db164c', '3D Assets'),
 }
-LIMIT = 16*1024*1024
+# All four city shells are separately versioned and keep their original UVs.
+WORLD_ASSETS = {
+    'house-a': (TEVY+'village-house/v2/lod0.glb', TEVY+'village-house', 'Tevy'),
+    'house-b': (TEVY+'red-cottage/v2/lod0.glb', TEVY+'red-cottage', 'Tevy'),
+    'shop-a': (TEVY+'supermarket-shell/v2/lod0.glb', TEVY+'supermarket-shell', 'Tevy'),
+    'shop-b': (TEVY+'village-shop/v2/lod0.glb', TEVY+'village-shop', 'Tevy'),
+}
+LIMIT = 12*1024*1024
 HOSTS = {'tevy.dev','www.tevy.dev','cdn.3dassets.dev'}
 
 def allowed(url):
@@ -77,7 +84,7 @@ def item(root,key,spec):
     for attempt in range(3):
         try:
             if not allowed(url):raise ValueError('Unexpected URL')
-            with build_opener(SafeRedirect()).open(Request(url,headers={'User-Agent':'SecondLive/0.15.44 asset-build','Referer':page}),timeout=20) as res:
+            with build_opener(SafeRedirect()).open(Request(url,headers={'User-Agent':'SecondLive/0.15.46 asset-build','Referer':page}),timeout=20) as res:
                 if not allowed(res.geturl()):raise ValueError('Unexpected download host')
                 raw=res.read(LIMIT+1)
             tris=validate(raw)
@@ -93,17 +100,19 @@ def item(root,key,spec):
     dest.unlink(missing_ok=True)
     return None,{'model':key,'stage':'download','error':last_error}
 
-def main(folder):
+def main(folder,assets=ASSETS,kind='service'):
     root=Path(folder);root.mkdir(parents=True,exist_ok=True)
     records=[];errors=[]
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs=[pool.submit(item,root,key,spec) for key,spec in ASSETS.items()]
+        jobs=[pool.submit(item,root,key,spec) for key,spec in assets.items()]
         for job in jobs:
             record,error=job.result()
             if record:records.append(record)
             if error:errors.append(error)
-    manifest={'format':'service-source-v1','files':records,'errors':errors,'expected':list(ASSETS)}
+    manifest={'format':kind+'-source-v1','files':records,'errors':errors,'expected':list(assets)}
     temp=root/'manifest.json.tmp';temp.write_text(json.dumps(manifest,indent=2),'utf8');temp.replace(root/'manifest.json')
-    print(f'Service downloads: {len(records)}/{len(ASSETS)}',flush=True)
+    print(f'{kind} downloads: {len(records)}/{len(assets)}',flush=True)
 
-if __name__=='__main__':main(sys.argv[1])
+if __name__=='__main__':
+    main(sys.argv[1])
+    if len(sys.argv)>2:main(sys.argv[2],WORLD_ASSETS,'world')

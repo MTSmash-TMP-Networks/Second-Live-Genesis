@@ -44,6 +44,8 @@ function updatePerformanceHud(now,jsMs){
   'Ehemalige Fahrer zu Fuß: '+peers.filter(a=>a.target.driverCar&&!a.target.dead).length,
   'Verkehr: '+(freeState.trafficSignals?.length||0)+' Kreuzungen | Überholen: '+cars.filter(a=>a.row.passing).length+' | Fahrerlos: '+cars.filter(a=>a.row.disabled).length,
   'NPC-Reparatur: '+(freeState.maintenance?.phase||'idle')+' | Offen: '+(freeState.maintenance?.pending||0)+' | Motor-Aufnahmen: '+(audio.engineRecordings?.filter(Boolean).length||0)+'/3',
+  'Stadtmodelle: '+Object.entries(freeView.village.modelStatus||{}).map(([k,v])=>k+':'+v).join(' | '),
+  ...Object.entries(freeView.village.modelErrors||{}).filter(([,v])=>v).map(([k,v])=>'Stadt-Asset '+k+': '+v),
   'Service-Modelle: '+Object.entries({...freeView.traffic.service.modelStatus,...freeView.traffic.medical.modelStatus}).map(([k,v])=>k+':'+v).join(' | '),
   ...Object.entries({...freeView.traffic.service.modelErrors,...freeView.traffic.medical.modelErrors}).filter(([,v])=>v).map(([k,v])=>'Service-Asset '+k+': '+v),
   'Rettungsdienst: '+(freeState.ambulance?.phase||'nicht verfügbar')+' | '+(freeState.ambulance?.reason||'')+' | Wartend: '+(freeState.ambulance?.queued||0)+' | Rückweg: '+(freeState.npcs||[]).filter(n=>n.medicalState==='returning').length,

@@ -2186,6 +2186,9 @@ class GameOnlyTest(unittest.TestCase):
             manifest={'format':'service-models-v1','files':files}
             (folder/'manifest.json').write_text(json.dumps(manifest),'utf8')
             for entry in files:(folder/entry['file']).write_bytes(blob)
+            city=folder.parent/'world-models';city.mkdir()
+            (city/'manifest.json').write_text(json.dumps({'format':'world-models-v1','files':[{'file':'house-a-png.glb','bytes':len(blob)}]}),'utf8')
+            (city/'house-a-png.glb').write_bytes(blob)
             (folder/'private.json').write_text('private','utf8')
             outside=root/'outside.glb';outside.write_bytes(blob)
             (folder/'outside.glb').symlink_to(outside)
@@ -2203,6 +2206,11 @@ class GameOnlyTest(unittest.TestCase):
                         with urllib.request.urlopen(url+entry['file'],timeout=5) as res:
                             self.assertEqual(res.headers.get_content_type(),'model/gltf-binary')
                             self.assertEqual(res.read(),blob)
+                    city_url=f'http://127.0.0.1:{srv.server_port}/assets/polyhaven/world-models/'
+                    with urllib.request.urlopen(city_url+'manifest.json',timeout=5) as res:
+                        self.assertEqual(res.headers.get_content_type(),'application/json');self.assertEqual(json.load(res)['format'],'world-models-v1')
+                    with urllib.request.urlopen(city_url+'house-a-png.glb',timeout=5) as res:
+                        self.assertEqual(res.read(),blob)
                     for name in ('missing.glb','private.json','outside.glb','%2e%2e/%2e%2e/outside.glb'):
                         with self.assertRaises(urllib.error.HTTPError) as err:
                             urllib.request.urlopen(url+name,timeout=5)

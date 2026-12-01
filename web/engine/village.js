@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {VillageDamageMask,VillageRubble,villageParts,VILLAGE_DOOR_INDEX} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
+import {serviceSignAnchor} from './free_traffic.js';
 
 // Vertex ranges in the four prepared CC0 assemblies. Verify the source bounds
 // and exact triangle counts before separating a leaf; arbitrary custom models
@@ -31,6 +33,29 @@ export function villageBoundsDistance(bounds,player){
  const [p,s]=bounds;
  return Math.hypot(Math.max(p[0]-player.x,0,player.x-p[0]-s[0]),Math.max(p[2]-player.z,0,player.z-p[2]-s[2]));
 }
+// Align a new source's identifiable front door towards local +Z, then use
+// the existing server doorway and floor. Older prepared GLBs retain their
+// exact original orientation and native door extraction.
+export function orientCityModel(raw){
+ const group=new THREE.Group();group.add(raw);raw.updateWorldMatrix(true,true);
+ const box=new THREE.Box3().setFromObject(raw),center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3());
+ const candidates=[];
+ raw.traverse(o=>{
+  if(!/^(front[_ -]?door|entrance[_ -]?door|door|door[_ -]?(left|right))$/i.test(o.name))return;
+  const b=new THREE.Box3().setFromObject(o);if(b.isEmpty())return;
+  const c=b.getCenter(new THREE.Vector3());if(c.y>box.min.y+size.y*.65)return;
+  candidates.push({o,c});
+ });
+ if(candidates.length){
+  const front=new THREE.Vector3();for(const e of candidates)front.add(e.c);front.multiplyScalar(1/candidates.length).sub(center);
+  if(Math.hypot(front.x,front.z)>Math.min(size.x,size.z)*.18){
+   raw.rotation.y-=Math.atan2(front.x,front.z);
+   // The existing animated physical door remains the sole entrance leaf.
+   for(const e of candidates)e.o.visible=false;
+  }
+ }
+ group.updateWorldMatrix(true,true);return group;
+}
 export class VillageView{
  constructor(scene,{stableLighting=false}={}){
   this.root=new THREE.Group();this.root.name='Hidden village';scene.add(this.root);
@@ -48,18 +73,18 @@ export class VillageView{
   this.door=new THREE.MeshStandardMaterial({color:0x4b3c30,roughness:.78});
   this.signMat=new THREE.MeshStandardMaterial({color:0x375567,roughness:.85});
 
-  this.buildings=new Map();this.assetBank=new Map();this.roadKey='';this.treeKey='';
+  this.buildings=new Map();this.assetBank=new Map();this.modelStatus={};this.modelErrors={};this.roadKey='';this.treeKey='';
   this.rubble=new VillageRubble(scene);this.assetReady=this.loadModels();
  }
  box(parent,p,s,mat){
   const m=new THREE.Mesh(this.cube,mat);m.position.set(...p);m.scale.set(...s);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m;
  }
- sign(parent,label,x,y,z,angle){
+ sign(parent,label,x,y,z,angle,width=3.2,height=.66){
   if(!label)return;
   const c=document.createElement('canvas');c.width=256;c.height=64;const ctx=c.getContext('2d');
   ctx.fillStyle='#375567';ctx.fillRect(0,0,256,64);ctx.fillStyle='#f6e9cb';ctx.font='bold 39px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,128,32);
   const tex=new THREE.CanvasTexture(c);tex.colorSpace=THREE.SRGBColorSpace;
-  const m=new THREE.Mesh(new THREE.PlaneGeometry(3.2,.66),new THREE.MeshStandardMaterial({map:tex,roughness:.85}));
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(width,height),new THREE.MeshStandardMaterial({map:tex,roughness:.85}));
   m.position.set(x,y,z);m.rotation.y=angle;parent.add(m);
  }
  fallbackBuilding(row){
@@ -163,20 +188,40 @@ export class VillageView{
   for(const e of this.buildings.values())if(e.doorPivot)e.doorPivot.rotation.y+=(e.doorAngle-e.doorPivot.rotation.y)*t;
  }
  async loadModels(){
-  // Only same-origin, administrator-installed GLBs. Missing optional art never blocks gameplay.
-  try{
-   const r=await fetch('/assets/village/manifest.json',{cache:'no-store'});if(!r.ok)return;
-   const manifest=await r.json(),loader=new GLTFLoader();
-   await Promise.all(['house-a','house-b','shop-a','shop-b'].filter(k=>manifest.includes(k)).map(async key=>{
+  const keys=['house-a','house-b','shop-a','shop-b'];
+  if(typeof window==='undefined')return;
+  const json=async url=>{try{const r=await fetch(url,{cache:'no-store'});return r.ok?await r.json():null;}catch{return null;}};
+  const [city,legacy]=await Promise.all([json('/assets/polyhaven/world-models/manifest.json'),json('/assets/village/manifest.json')]);
+  const files=new Map((city?.format==='world-models-v1'&&Array.isArray(city.files)?city.files:[]).filter(f=>/^(house-a|house-b|shop-a|shop-b)-png\.glb$/.test(f.file||'')).map(f=>[f.file,f]));
+  const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  // Sequential decoding caps texture memory and avoids four simultaneous
+  // expensive browser loads. Existing facades stay visible until ready.
+  for(const key of keys){
+   this.modelStatus[key]='loading';
+   const file=key+'-png.glb',record=files.get(file);
+   const attempts=record?[true,false]:[false];
+   let error='';
+   for(const isCity of attempts){
+    if(!isCity&&(!Array.isArray(legacy)||!legacy.includes(key)))continue;
     try{
-     const gltf=await loader.loadAsync('/assets/village/'+key+'.glb');
-     const model=gltf.scene,box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3());
-     if(![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.001))return;
-     this.assetBank.set(key,{model,box,size});
+     let gltf;
+     if(isCity){
+      const res=await fetch('/assets/polyhaven/world-models/'+file+'?v='+encodeURIComponent(String(record.sha256||'').slice(0,12)));
+      if(!res.ok)throw Error('HTTP '+res.status);
+      const data=await res.arrayBuffer();if(data.byteLength!==record.bytes)throw Error('Invalid GLB length');
+      gltf=await loader.parseAsync(data,'');
+     }else gltf=await loader.loadAsync('/assets/village/'+key+'.glb');
+     const model=isCity?orientCityModel(gltf.scene):gltf.scene;
+     const box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3());
+     if(![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.001))throw Error('Invalid bounds');
+     this.assetBank.set(key,{model,box,size,city:isCity});this.modelStatus[key]=isCity?'ready':'legacy';
+     if(isCity)delete this.modelErrors[key];else if(error)this.modelErrors[key]=error;
      for(const entry of this.buildings.values())if(entry.key===key)this.installModel(entry);
-    }catch(e){console.warn('Optional village model',key,e.message);}
-   }));
-  }catch(e){console.warn('Optional village assets:',e.message);}
+     break;
+    }catch(e){error=String(e.message||e).slice(0,160);console.warn('Optional village model',key,error);}
+   }
+   if(!this.assetBank.has(key)){this.modelStatus[key]='fallback';this.modelErrors[key]=error||'Kein Stadtmodell im Build';}
+  }
  }
  installModel(entry){
   const asset=this.assetBank.get(entry.key);if(!asset||entry.imported)return;
@@ -189,11 +234,25 @@ export class VillageView{
   wrapper.scale.copy(factor);wrapper.rotation.y=front*Math.PI/2;
   clone.position.x-=center.x;clone.position.y-=asset.box.min.y;clone.position.z-=center.z;
   clone.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});
-  wrapper.add(clone);const original=entry.row.door?this.extractOriginalDoor(wrapper,asset,entry.key):null;
+  wrapper.add(clone);const original=entry.row.door&&!asset.city?this.extractOriginalDoor(wrapper,asset,entry.key):null;
   // Align the prepared floor to the existing shallow physical foundation.
   clone.traverse(o=>{if(o.isMesh&&o.material?.name==='MI_InteriorFloor')o.position.y+=(s[1]*.025-.002)/factor.y-.10+asset.box.min.y;});
   placed.add(wrapper);placed.position.set(min[0]+s[0]/2,0,min[2]+s[2]/2);
-  if(entry.row.label)this.sign(placed,entry.row.label,front*(s[0]/2+.04),s[1]*.49,0,front*Math.PI/2);
+  if(entry.row.label){
+   if(asset.city){
+    const yaw=front*Math.PI/2,w=3.0,h=.38;
+    for(const fraction of [.60,.50,.70,.42]){
+     const anchor=serviceSignAnchor(wrapper,placed,[front*s[0]/2,s[1]*fraction,0],yaw,w,h);
+     if(anchor){this.sign(placed,entry.row.label,...anchor,yaw,w,h);break;}
+    }
+   }else this.sign(placed,entry.row.label,front*(s[0]/2+.04),s[1]*.49,0,front*Math.PI/2);
+  }
+  if(asset.city&&entry.row.door){
+   // A porch may inset the visual leaf relative to the original physical wall.
+   // Only the narrow existing doorway receives extra visual clearance.
+   const d=entry.row.door,u=entry.mask.uniforms;
+   if(d.side===1)u.villageDoorMin.value.x=d.front-2.25;else u.villageDoorMax.value.x=d.front+2.25;
+  }
   const release=entry.mask.attach(placed);
   this.buildingRoot.remove(entry.fallback);entry.release?.();entry.fallback=null;entry.release=release;this.buildingRoot.add(placed);entry.imported=placed;this.installDoor(entry,original);
  }

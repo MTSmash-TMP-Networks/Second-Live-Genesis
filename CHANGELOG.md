@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.46 – Unified City Visuals
+- Vier neue CC0-Stadtmodelle, gemeinsame automatische GLB-Konvertierung und lokale Asset-Auslieferung.
+- Oberflächengebundene Beschriftung und lokale Schäden direkt an den Service-Originalmodellen.
+- Echte niedrig aufgelöste Fahrzeug-GLBs auch in der Entfernung, unabhängiger Tevy-Download neben Premium-Fahrzeugen.
+- F3-Modellstatus und Regressionen.
+
 ## 0.15.45 – Simplified Admin Update
 - Dorfmodellpaket-Import aus dem Admin-Smartphone und zugehörige Clientlogik entfernt.
 - Normaler Docker-Modellbuild, vorhandene Modellbanken und individueller GLB-Import bleiben erhalten.

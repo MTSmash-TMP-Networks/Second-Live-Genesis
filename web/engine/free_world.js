@@ -381,9 +381,7 @@ export class FreeWorldView{
    }
    if(mark.kind==='service'){
     const view=mark.object.startsWith('hospital:')?this.traffic.medical:this.traffic.service;
-    const mesh=view.partTarget(mark.object);if(mesh)return [{root:mesh,kind:'wall'}];
-    const name=mark.object.startsWith('hospital:')?'hospital':mark.object.startsWith('fuel:shop-')?'workshop':'fuel';
-    const root=view.stationModels.get(name);return root?.visible?[{root,kind:'wall'}]:[];
+    return view.impactTarget(mark.object);
    }
    if(mark.kind==='building'){
     const entry=this.village.buildings.get(mark.object),row=entry?.row,part=mark.target.slice(mark.object.length+1);
@@ -397,7 +395,7 @@ export class FreeWorldView{
      return root&&!row.door?.open&&Math.abs(root.rotation.y)<.025?[{root,kind:'wood'}]:[];
     }
     const root=entry.imported||entry.fallback;
-    return [{root,kind:'wall',accept:p=>villageSurfaceIntact(row,p),decorate:mesh=>{
+    return [{root,kind:'wall',accept:p=>{const u=entry.mask.uniforms,lo=u.villageDoorMin.value,hi=u.villageDoorMax.value;return !(u.villageHasDoor.value&&p.x>=lo.x&&p.x<=hi.x&&p.y>=lo.y&&p.y<=hi.y&&p.z>=lo.z&&p.z<=hi.z)&&villageSurfaceIntact(row,p);},decorate:mesh=>{
      const material=mesh.material.clone();
      material.onBeforeCompile=shader=>patchVillageShader(shader,entry.mask.uniforms,false);
      material.customProgramCacheKey=()=> 'world-impact-fracture-v2-entrance';
