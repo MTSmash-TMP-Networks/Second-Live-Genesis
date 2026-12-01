@@ -341,6 +341,7 @@ async function hotelViews(){
  }
 }
 setInterval(hotelViews,500);
+setInterval(pollRoomWorld,1000);
 window.addEventListener('pagehide',()=>{if(lobbyState)lobbyRequest({action:'leave',lease:lobbyState.lease},true).catch(()=>{});});
 // Trigger only once per encounter. Re-arm after separation, never on each poll.
 const greeting={near:false,last:-Infinity,until:0};
@@ -500,7 +501,7 @@ async function pollRoomWorld(){
  }catch(e){if(posture?.sleeping)$('sleep-status').textContent='Keine Serverantwort – die Nacht wird nicht lokal übersprungen.';}
  finally{clearTimeout(timer);roomWorldPending=false;if(roomWorldDirty)void pollRoomWorld();}
 }
-setInterval(pollRoomWorld,1000);
+
 function leavePosture(){
  if(!posture)return true;
  const previous=posture,base=previous.returnPose,oldY=player.y;
