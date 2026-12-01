@@ -1,8 +1,13 @@
 # Second Live – World Genesis
 
-**v0.15.64 · Live Window, Vehicle Audio, Shadows & Water**
+**v0.15.65 · Begehbare Baustelle und fahrbarer Bagger**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.65
+
+- Baustelle: Die echten Öffnungen des Rohbaus sind begehbar. Kollisionsdaten stammen aus dem installierten Original-GLB; zwei freie Zufahrten führen auf das Grundstück.
+- Bagger: E ein-/aussteigen, W/S vorwärts/rückwärts, A/D Kettenfahrwerk drehen (auch im Stand), Leertaste bremsen, V Kamera wechseln. Das vorhandene Originalmodell ist das einzige Fahrzeugmodell. Langsames Fahrprofil, eigene Kollisionsmaße und Netzwerk-Synchronisierung. Der Ausleger bleibt in seiner Originalpose.
 
 ## Neu in 0.15.64 – Zuverlässige Live-Fenster, Fahrzeuge und echter Browser-Test
 

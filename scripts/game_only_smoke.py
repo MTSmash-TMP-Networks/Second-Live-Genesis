@@ -268,7 +268,10 @@ class GameOnlyTest(unittest.TestCase):
             world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
             site=world.village.construction
             self.assertIsNotNone(site,'No free flat construction parcel in a fresh world')
-            self.assertEqual({p['asset'] for p in site['parts']},set(profiles['construction']))
+            self.assertEqual({p['asset'] for p in site['parts']}|{site['excavator']['asset']},set(profiles['construction']))
+            self.assertNotIn('construction-excavator',{p['asset'] for p in site['parts']})
+            self.assertFalse(any(p['id']==site['excavator']['id'] for p in site['colliders']))
+            self.assertIn('construction-excavator',world.traffic.cars)
             self.assertTrue(all(not overlap(*r['bounds'],*site['bounds']) for r in world.village.rows.values() if r['kind']=='tree'))
             packet=world.scene_packet()['buildings']
             for part in site['colliders']:
@@ -312,6 +315,57 @@ class GameOnlyTest(unittest.TestCase):
             world.village.rows.pop(site['id'])
             world.village.install_construction(profiles['construction'],[old])
             if world.village.construction:self.assertFalse(overlap(*world.village.construction['bounds'],*old))
+
+    def test_original_excavator_drives_pivots_and_parks_without_joining_traffic(self):
+        from free_world import FreeWorld
+        from village_structure import load_native_buildings
+        from free_traffic import vehicle_dimensions, car_bounds, car_intersects
+        from vehicle_handling import drive_step, reset_motion
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets);now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0],native_buildings=profiles)
+            site=world.village.construction;c=world.traffic.cars['construction-excavator'];home=c['position'][:]
+            w,h,l=vehicle_dimensions(c)
+            self.assertEqual(list(vehicle_dimensions(c)),profiles['construction']['construction-excavator']['size'])
+            self.assertFalse(c['npc'])
+            a=world.enter('a',{'slot':0,'nickname':'Builder','avatar':DEFAULT_AVATAR})
+            b=world.enter('b',{'slot':1,'nickname':'Peer','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];row['position']=[home[0]+w/2+.72,0.,home[2]]
+            world.players['b']['position']=[home[0]+w/2+.72,0.,home[2]+1.0]
+            self.assertFalse(world.blocked(row['position']))
+            def req(who,session,action,**kw):
+                return world.request(who,{'action':action,'lease':session['lease'],'life':world.players[who]['life'],**kw})
+            entered=req('a',a,'vehicle_enter',id=c['id']);self.assertEqual(entered['vehicle'],c['id'])
+            with self.assertRaises(CaptureError):req('b',b,'vehicle_enter',id=c['id'])
+            world.players['b']['position']=[0.,0.,146.]
+            def drive(throttle,turn,seconds,brake=False):
+                for _ in range(round(seconds/.20)):
+                    now[0]+=.20
+                    req('a',a,'update',drive=[throttle,turn],handbrake=brake)
+            drive(0.,1.,.8)
+            self.assertLess(c['yaw'],-.18);self.assertLess(math.dist(c['position'],home),.03)
+            drive(0.,0.,.6,True)
+            # Restore the original heading between separate control tests.
+            c['yaw']=c['homeYaw'];row['yaw']=c['yaw'];reset_motion(c)
+            drive(-1.,0.,1.4);self.assertGreater(c['position'][2],home[2]+.35)
+            drive(0.,0.,.8,True)
+            # Keep the second client's lease alive while driving the first.
+            for _ in range(6):
+                drive(1.,0.,2.)
+                req('b',b,'update',position=world.players['b']['position'],yaw=0.)
+            self.assertLess(c['position'][2],site['gates'][0][2]-.5,'Excavator cannot pass the north gate')
+            self.assertLessEqual(c['speed'],2.4+.001)
+            peer=req('b',b,'update',position=world.players['b']['position'],yaw=0.)
+            self.assertEqual(next(v for v in peer['vehicles'] if v['id']==c['id'])['driverSlot'],0)
+            drive(0.,0.,1.,True)
+            result=req('a',a,'vehicle_exit');self.assertIsNone(result['vehicle']);self.assertFalse(world.blocked(result['position']))
+            parked=c['position'][:];world.players['a']['position']=[0.,0.,146.]
+            now[0]+=40.;world.traffic.tick(world,now[0])
+            self.assertEqual(c['position'],parked);self.assertFalse(c['npc'])
+            self.assertTrue(car_intersects(parked,c['yaw'],parked,c['yaw'],c,c))
+            self.assertGreater(car_bounds(parked,c['yaw'],c)[1][1],3.)
 
     def test_service_pause_preserves_remaining_time_without_polls(self):
         from free_world import FreeWorld

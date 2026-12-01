@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.65 – Accessible construction site and drivable excavator
+
+- Replace the concrete-frame solid AABB with compact collision tiles generated from original GLB triangles; keep openings, shallow floor steps and real structural surfaces.
+- Align the north gate with the clear machine lane and provide a second opening on the east side.
+- Move the one existing excavator model into authoritative traffic, with measured dimensions, slow forward/reverse crawler travel, standstill pivot steering, brakes, entry/exit, shared ownership and a machine-sized camera/shadow. Never spawn a second static model, use a passenger-car substitute, or rejoin NPC traffic.
+- Use the existing recorded truck-engine bank. The excavator keeps its authored arm pose; digging/boom controls and a dedicated track animation are not part of this patch.
+- Require real-model walkable-entry and multiplayer excavator movement tests before merging.
+
 ## 0.15.64 – Live Window, Recorded Audio, Vehicle Shadows & Water
 
 - Serve actual recorded WAV assets through the previously missing public HTTP route; require HTTP hashes, real Chromium decode and non-silent WebAudio output. Keep working engine banks even if the tyre sample cannot be decoded.
