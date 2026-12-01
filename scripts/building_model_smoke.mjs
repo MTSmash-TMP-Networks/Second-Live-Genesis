@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture} from './model_fit.js';
 import {createHash} from 'node:crypto';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -108,10 +108,14 @@ for(const [key,base] of Object.entries(layout.village)){
  const scale=Math.min(1,max[0]/d.x,max[1]*.975/height,max[2]/d.z),h=height*scale/.975;
  const floor=.12,s=[d.z*scale,height*scale+floor,d.x*scale];
  const sample=fitOriginalBuilding(native.clone(true),scale,[0,0,0],floor,measured);
+ const apertureRepair=nativeApertureRepair(sample,key);
+ const repaired=applyNativeAperture(sample,apertureRepair);
+ if(apertureRepair)assert.ok(repaired.length&&repaired[0].userData.affectedTriangles>0,key+' expected bounded source obstruction was not repaired');
+ console.log('Native aperture repair:',key,JSON.stringify(apertureRepair),repaired.map(g=>g.userData.affectedTriangles));
  const entrance=nativeEntranceProfile(sample,s[2],s[0],floor,shop?'shop':'house');
  console.log('Native entrance details:',key,JSON.stringify(entrance));
  assert.ok(entrance.usable&&entrance.enabled&&entrance.width>=.58,key+' no verified open original door corridor');
- const fit={...base,nativeOnly:true,nativeAccess:true,nativeScale:scale,nativeHash:hash('world-models',key),size:s,entrance};
+ const fit={...base,nativeOnly:true,nativeAccess:true,nativeScale:scale,nativeHash:hash('world-models',key),size:s,entrance,apertureRepair};
  if(key==='shop-a'&&entrance.usable){
   const points=grid(-s[2]*.36,s[2]*.36,-s[0]*.36,s[0]*.25);
   const preferred=[[[-4,1],[-7,1]],[[4,1],[7,1]],[[-4,-3],[-7,-3]],[[4,-3],[7,-3]]];
@@ -135,7 +139,38 @@ for(const [key,base] of Object.entries(layout.village)){
   entry.release=entry.mask.attach(entry.fallback);
   view.installModel(entry);scene.updateMatrixWorld(true);
   assert.ok(entry.imported&&entry.nativeRoot&&!entry.fittedRoot&&!entry.doorPivot,key+' procedural geometry');
-  assert.deepEqual(geometryList(entry.imported),source,key+' extra or missing geometry');
+  // Source geometry can differ only for the specifically measured
+  // obstructing mesh. No walls, props or replacement doors are generated.
+  const sourceMeshes=new Map();native.traverse(o=>{if(o.isMesh)sourceMeshes.set(o.name,o.geometry.uuid);});
+  let adjusted=0;
+  entry.imported.traverse(o=>{
+   if(!o.isMesh)return;
+   assert.ok(sourceMeshes.has(o.name),key+' synthetic building mesh '+o.name);
+   if(o.geometry.uuid!==sourceMeshes.get(o.name)){
+    assert.equal(o.name,apertureRepair?.node,key+' unrelated source geometry changed');
+    assert.ok(o.geometry.userData.nativeAperture);
+    adjusted++;
+   }
+  });
+  assert.equal(geometryList(entry.imported).length,source.length,key+' mesh count');
+  assert.equal(adjusted,repaired.length,key+' aperture geometry count');
+  // Exercise the actual installed and rotated building as well, not only
+  // the canonical probe. Test closed leaf, open passage and wall next to it.
+  assert.ok(entry.nativeDoors.length,key+' installed door not found');
+  const meshes=[];entry.imported.traverseVisible(o=>{if(o.isMesh)meshes.push(o);});
+  const ray=new THREE.Raycaster(),frontX=x+side*.4,actualX=x+side*(entrance.z-s[0]/2);
+  const materials=new Map();
+  for(const m of meshes)for(const v of Array.isArray(m.material)?m.material:[m.material])if(v&&!materials.has(v)){materials.set(v,v.side);v.side=THREE.DoubleSide;}
+  const trace=(dz,y)=>{
+   ray.set(new THREE.Vector3(frontX,floor+y,doorZ+dz),new THREE.Vector3(-side,0,0));ray.near=0;ray.far=Math.abs(frontX-actualX)+.78;
+   return ray.intersectObjects(meshes,false).some(h=>h.face);
+  };
+  assert.ok(trace(0,.8),key+' closed installed door must obstruct passage');
+  poseNativeDoors(entry.nativeDoors,true);entry.imported.updateWorldMatrix(true,true);
+  for(const dz of [-.25,0,.25])for(const y of [.22,.80,1.52])
+   assert.ok(!trace(dz,y),key+' installed open doorway is obstructed at '+side+'/'+dz+'/'+y);
+  poseNativeDoors(entry.nativeDoors,false);entry.imported.updateWorldMatrix(true,true);
+  for(const [m,v] of materials)m.side=v;
   assert.equal(visibleCount(entry.imported),sourceVisible,key+' hidden native geometry');
   assert.deepEqual(entry.imported.userData.buildingFit.scale,[scale,scale,scale]);
   assert.equal(entry.mask.nativeUniforms.villageHasDoor.value,0);
@@ -144,6 +179,7 @@ for(const [key,base] of Object.entries(layout.village)){
   console.log('Original city model:',key,side,'source',fmt([d.x,height,d.z]),'target',fmt(s),'uniform scale',scale.toFixed(3),'native entrance',entrance.usable,entrance.enabled);
   entry.release();entry.mask.dispose();entry.imported.removeFromParent();
  }
+ for(const g of repaired)g.dispose();
  count++;
 }
 for(const key of ['workshop','hospital','fuel']){

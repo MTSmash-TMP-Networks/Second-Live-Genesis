@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.57 – Original Doorway Build Fix
+
+- Bounded mesh aperture correction for verified source obstructions in the timber house and noodle shop. Original materials, surrounding geometry and door leaves preserved.
+- Validate actual installed open/closed door geometry in both street orientations; align recessed door collider and interaction with the original leaf.
+- Keep strict real-GLB and server passage/cashier regressions.
+
 ## 0.15.56 – Native Door Access & Cashier
 
 - Korrekte Ausrichtung außermittiger Originaltüren, geprüfter Türdurchgang und native metrische Kollisionswände.

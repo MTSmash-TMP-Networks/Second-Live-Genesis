@@ -1,10 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.56 · Native Door Access & Cashier**
+**v0.15.57 · Original Doorway Build Fix**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
-## Neu in 0.15.56 – Native Door Access & Cashier
+## Neu in 0.15.57 – Original Doorway Build Fix
+
+- Die Original-GLBs wurden separat diagnostiziert: Im Fachwerkhaus blockiert das feste Mesh body_dark den Durchgang hinter dem beweglichen Türblatt; im Imbiss ragt die integrierte Front in Kopfhöhe in den Eingang.
+- Nur die aus dem Original-Türblatt vermessene Öffnung des betroffenen Meshs wird ausgeschnitten. UVs, Materialien, sämtliche übrige Geometrie und die originalen Türflügel bleiben erhalten. Keine neue Fassade und keine Ersatzwände.
+- Der Test bleibt verbindlich: geschlossene Originaltür muss blockieren; geöffnete Tür muss in beiden Welt-Ausrichtungen einen realen Spielerdurchgang freigeben. Server prüft auch den zurückgesetzten Eingang und den Kassenplatz.
+
+## Historisch: 0.15.56 – Native Door Access & Cashier
 
 - Originaltüren anhand ihrer dünnen Achse ausrichten, nicht anhand der Verbindung vom Gebäudezentrum zur außermittigen Tür. Originalscharnier verwenden, beide Öffnungsrichtungen am GLB prüfen und die freie Öffnung im Profil speichern.
 - Native Fußböden auf 12 cm, Wand-Kollisionsdicke in Metern statt prozentualer Gebäudebreite. Server und Browser verwenden dieselben Kollisionsflächen. Keine zusätzliche Fassade und keine künstliche Tür.

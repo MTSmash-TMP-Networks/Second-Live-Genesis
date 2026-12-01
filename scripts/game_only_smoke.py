@@ -1297,11 +1297,13 @@ class GameOnlyTest(unittest.TestCase):
                 d=row['door'];self.assertTrue(d['usable'] and d['enabled'],row['id'])
                 self.assertGreaterEqual(d['width'],.58,row['id'])
                 d['open']=False
-                center=[d['front']-d['side']*.08,d['floor'],d['z']]
+                center=[d['bounds'][0][0]+d['bounds'][1][0]/2,d['floor'],d['z']]
                 self.assertTrue(world.blocked(center),row['id']+' closed door must block')
                 d['open']=True
-                for i in range(-10,11):
-                    x=d['front']+d['side']*i*.08
+                leaf=d['bounds'][0][0]+d['bounds'][1][0]/2
+                # Cover the full recessed approach and continue inside.
+                for i in range(31):
+                    x=d['front']+d['side']*.65+(leaf-d['side']*.85-(d['front']+d['side']*.65))*i/30
                     y=world.village.walk_height(x,d['z'])
                     self.assertFalse(world.blocked([x,y,d['z']]),(row['id'],x,y,d['z']))
             staff=next((n for n in world.village.npcs if n.get('staffRole')=='market'),None)

@@ -252,3 +252,98 @@ export function nativeEntranceProfile(root,width,depth,floor,kind='house'){
  options.sort((a,b)=>b.width-a.width);
  return options[0]||failed;
 }
+
+
+// Only two pinned source models have a fixed surface across the original
+// movable leaf. The diagnostic rays found body_dark immediately behind
+// the timber door, and the noodle shop's integrated curtain in the opening.
+// Derive the aperture from the real door, never from a generic facade.
+export function nativeApertureRepair(root,key){
+ const expected=key==='house-a'||key==='house-b'?['timber-frame-house','body_dark',.14,.10]:
+  key==='shop-b'?['noodle-shop','noodle_shop',.14,.34]:null;
+ if(!expected||!root.getObjectByName(expected[0]))return null;
+ const target=root.getObjectByName(expected[1]);
+ if(!target||!target.isMesh)return null;
+ const leaves=nativeDoorLeaves(root,{axis:'z',side:1});
+ if(leaves.length!==1)return null;
+ const b=leaves[0].box,s=b.getSize(new THREE.Vector3());
+ if(s.x<.66||s.x>1.8||s.y<1.6||s.y>3)return null;
+ return {node:expected[1],min:[b.min.x+.018,b.min.y-.006,b.min.z-expected[2]],
+         max:[b.max.x-.018,b.max.y-.018,b.max.z+expected[3]]};
+}
+
+// Subtract just the bounded door aperture from the offending ORIGINAL mesh.
+// Triangle fragments outside the aperture retain interpolated UVs, normals,
+// vertex colours and their original material. Never hide the whole mesh or
+// alter neighbouring windows/walls. Do not mutate a shared GLB geometry.
+export function applyNativeAperture(root,spec){
+ if(!spec)return [];
+ root.updateWorldMatrix(true,true);
+ const mesh=root.getObjectByName(spec.node);
+ if(!mesh?.isMesh||!mesh.geometry||mesh.isSkinnedMesh||mesh.isInstancedMesh)return [];
+ const g=mesh.geometry,attrs=Object.entries(g.attributes);
+ if(!g.attributes.position||attrs.some(([,a])=>a.itemSize>4)||Object.keys(g.morphAttributes||{}).length)return [];
+ const index=g.index,count=index?index.count:g.attributes.position.count;
+ const coord=new THREE.Vector3(),world=new THREE.Vector3(),lo=spec.min,hi=spec.max;
+ const offsets=[];let stride=0;
+ for(const [name,a] of attrs){offsets.push({name,a,start:stride});stride+=a.itemSize;}
+ const read=i=>{
+  const data=[];
+  for(const {a} of offsets)for(let k=0;k<a.itemSize;k++)data.push(k===0?a.getX(i):k===1?a.getY(i):k===2?a.getZ(i):a.getW(i));
+  const pos=g.attributes.position;coord.set(pos.getX(i),pos.getY(i),pos.getZ(i));
+  world.copy(coord).applyMatrix4(mesh.matrixWorld);
+  return {data,p:world.toArray()};
+ };
+ const lerp=(a,b,t)=>({data:a.data.map((v,k)=>v+(b.data[k]-v)*t),p:a.p.map((v,k)=>v+(b.p[k]-v)*t)});
+ const planes=[];
+ for(let axis=0;axis<3;axis++){planes.push(v=>v.p[axis]-lo[axis],v=>hi[axis]-v.p[axis]);}
+ function split(poly,distance){
+  const inside=[],outside=[];
+  for(let i=0;i<poly.length;i++){
+   const a=poly[i],b=poly[(i+1)%poly.length],da=distance(a),db=distance(b),ai=da>=-1e-8,bi=db>=-1e-8;
+   (ai?inside:outside).push(a);
+   if(ai!==bi){const q=lerp(a,b,Math.max(0,Math.min(1,da/(da-db))));inside.push(q);outside.push(q);}
+  }
+  return [inside,outside];
+ }
+ const output=offsets.map(()=>[]),groups=[];let vertices=0,affected=0;
+ function emit(poly,materialIndex){
+  if(poly.length<3)return;
+  for(let j=1;j<poly.length-1;j++){
+   const tri=[poly[0],poly[j],poly[j+1]];
+   const a=tri[0].p,b=tri[1].p,c=tri[2].p;
+   const ab=b.map((v,i)=>v-a[i]),ac=c.map((v,i)=>v-a[i]);
+   if(Math.hypot(ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0])<1e-10)continue;
+   for(const v of tri)offsets.forEach(({a,start},i)=>{for(let k=0;k<a.itemSize;k++)output[i].push(v.data[start+k]);});
+   const last=groups.at(-1);
+   if(last&&last.materialIndex===materialIndex)last.count+=3;else groups.push({start:vertices,count:3,materialIndex});
+   vertices+=3;
+  }
+ }
+ for(let i=0;i+2<count;i+=3){
+  const materialIndex=g.groups.find(v=>i>=v.start&&i<v.start+v.count)?.materialIndex||0;
+  const tri=[0,1,2].map(j=>read(index?index.getX(i+j):i+j));
+  if(lo.some((v,axis)=>tri.every(q=>q.p[axis]<v-1e-8))||hi.some((v,axis)=>tri.every(q=>q.p[axis]>v+1e-8))){
+   emit(tri,materialIndex);continue;
+  }
+  let remaining=tri,kept=[];
+  for(const plane of planes){
+   const [inside,outside]=split(remaining,plane);
+   if(outside.length>=3)kept.push(outside);
+   remaining=inside;
+   if(remaining.length<3)break;
+  }
+  // An intersection at a single edge or vertex is not a cut.
+  if(remaining.length<3){emit(tri,materialIndex);continue;}
+  affected++;
+  for(const poly of kept)emit(poly,materialIndex);
+ }
+ if(!affected)return [];
+ const next=new THREE.BufferGeometry();
+ for(const [{name,a},i] of offsets.map((v,i)=>[v,i]))next.setAttribute(name,new THREE.Float32BufferAttribute(output[i],a.itemSize));
+ if(g.groups.length)for(const v of groups)next.addGroup(v.start,v.count,v.materialIndex);
+ next.computeBoundingBox();next.computeBoundingSphere();
+ next.userData={...g.userData,nativeAperture:true,affectedTriangles:affected};
+ mesh.geometry=next;
+ return [next];
+}

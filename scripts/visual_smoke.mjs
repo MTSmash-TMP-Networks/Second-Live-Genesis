@@ -1608,3 +1608,19 @@ console.log('Owner vehicle adaptive interpolation, irregular packets and bounded
  const d=nativeDoorLeaves(fit,{axis:'z',side:1});assert.equal(d.length,1);
 }
 console.log('Off-centre native door retains cardinal building orientation');
+
+import {applyNativeAperture} from './model_fit.js';
+{
+ const root=new THREE.Group(),original=new THREE.BoxGeometry(4,3,.1);
+ const mesh=new THREE.Mesh(original,new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));mesh.name='body_dark';mesh.position.y=1.5;root.add(mesh);
+ const result=applyNativeAperture(root,{node:'body_dark',min:[-.5,0,-.12],max:[.5,2,.12]});
+ assert.equal(result.length,1);assert.notEqual(mesh.geometry,original);
+ assert.ok(mesh.geometry.attributes.uv&&mesh.geometry.attributes.normal);
+ root.updateWorldMatrix(true,true);
+ const ray=new THREE.Raycaster();
+ const hit=(x,y)=>{ray.set(new THREE.Vector3(x,y,1),new THREE.Vector3(0,0,-1));return ray.intersectObject(mesh,false).length>0;};
+ assert.equal(hit(0,1),false);assert.equal(hit(-1,1),true);assert.equal(hit(1,1),true);assert.equal(hit(0,2.5),true);
+ assert.equal(root.children.length,1);assert.equal(original.attributes.position.count,24);
+ result[0].dispose();original.dispose();mesh.material.dispose();
+}
+console.log('Native source aperture removes only the obstructing portion, preserves UVs, surrounding walls and shared original geometry');

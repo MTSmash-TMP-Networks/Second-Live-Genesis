@@ -4,7 +4,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {VillageDamageMask,VillageRubble,villageParts,VILLAGE_DOOR_INDEX} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
-import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNativeDoors,poseNativeDoors} from './model_fit.js';
+import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNativeDoors,poseNativeDoors,applyNativeAperture} from './model_fit.js';
 
 // Vertex ranges in the four prepared CC0 assemblies. Verify the source bounds
 // and exact triangle counts before separating a leaf; arbitrary custom models
@@ -277,11 +277,14 @@ export class VillageView{
   const fitted=Number.isFinite(row.fit?.nativeScale)
     ?fitOriginalBuilding(clone,row.fit.nativeScale,[0,0,0],floor,asset.measured)
     :fitBuildingShell(clone,[s[2],s[1],s[0]],[0,0,0],floor,asset.measured);
+  // The cut is performed in the fitted canonical coordinate system,
+  // before the entire building is rotated and placed on its street plot.
+  const apertureGeometry=applyNativeAperture(fitted,row.fit?.apertureRepair);
   wrapper.add(fitted);placed.add(wrapper);placed.userData.buildingFit=fitted.userData.buildingFit;
   // No floor, facade, sign, window, furniture or replacement door meshes.
   // Keep the entire downloaded scene and the source material assignments.
   const releaseNative=entry.mask.attach(wrapper,true);
-  this.buildingRoot.remove(entry.fallback);entry.release?.();entry.fallback=null;entry.release=releaseNative;
+  this.buildingRoot.remove(entry.fallback);entry.release?.();entry.fallback=null;entry.release=()=>{releaseNative();for(const g of apertureGeometry)g.dispose();};
   entry.doorPivot?.removeFromParent();entry.doorPivot=null;
   for(const g of entry.doorGeometries||[])g.dispose();entry.doorGeometries=[];entry.slidingDoors=null;
   entry.nativeOnly=true;entry.nativeRoot=wrapper;entry.fittedRoot=null;entry.cityFit=!!asset.city;

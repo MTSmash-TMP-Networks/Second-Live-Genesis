@@ -52,6 +52,13 @@ def load_native_buildings(asset_root):
                 d=spec.get('entrance',{})
                 if not all(finite(d.get(k)) for k in ('x','z','width','height','floor')) or not 0<=d['width']<=size[2] or not 0<=d['height']<=size[1]+.05:
                     raise ValueError('Invalid native entrance profile: '+key)
+                aperture=spec.get('apertureRepair')
+                if aperture is not None:
+                    allowed={'house-a':'body_dark','house-b':'body_dark','shop-b':'noodle_shop'}
+                    if not isinstance(aperture,dict) or aperture.get('node')!=allowed.get(key):raise ValueError('Invalid native aperture node: '+key)
+                    lo,hi=aperture.get('min',[]),aperture.get('max',[])
+                    if len(lo)!=3 or len(hi)!=3 or not all(finite(a) and finite(b) and abs(a)<=60 and abs(b)<=60 and .001<b-a<=3.5 for a,b in zip(lo,hi)):
+                        raise ValueError('Invalid native aperture bounds: '+key)
             else:
                 center=spec.get('center',[])
                 if len(center)!=3 or not all(finite(v) and abs(v)<=60 for v in center):
@@ -146,10 +153,13 @@ def door_definition(row):
         enabled=bool(usable and width>=min_width and entry.get('enabled'))
         usable=bool(usable and width>=min_width and height-floor>=1.60)
         wall=min(s[0]*.085,.18) if fit.get('nativeAccess') else s[0]*.085
+        # Keep the facade cut at the street-facing wall but locate the closed
+        # leaf and interaction at its actual recessed position in the GLB.
+        leaf_front=b[0]+s[0]/2+side*entry.get('z',s[0]/2) if fit.get('nativeAccess') else front
         return {'side':side,'front':front,'z':center,'width':width,'height':height,'floor':floor,
                 'usable':usable,'enabled':enabled and usable,'openOnly':usable and not enabled,
                 'open':usable and not enabled,
-                'bounds':[[front-wall if side==1 else front,b[1],center-width/2],
+                'bounds':[[leaf_front-wall/2 if fit.get('nativeAccess') else front-wall if side==1 else front,b[1],center-width/2],
                           [wall,max(0.,height-b[1]),width]]}
     height=floor+fit['doorClearHeight'] if 'doorClearHeight' in fit else b[1]+(2.04 if row['kind']=='shop' else 2.40)
     # The visible leaf and server opening have exactly the same top and width.
