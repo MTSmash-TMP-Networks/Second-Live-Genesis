@@ -293,7 +293,8 @@ export class RoomRenderer {
 
   async loadRealism(manifest,path,loader,manager){
     this.realismStatus={...manifest.realism_status};
-    if(manifest.outside){try{
+    if(this.sharedWindowEnabled)this.realismStatus.outside='live-pending';
+    if(manifest.outside&&!this.sharedWindowEnabled){try{
       const tex=await new RGBELoader(manager).loadAsync(path(manifest.outside));
       tex.mapping=THREE.EquirectangularReflectionMapping;this.scene.background=tex;this.scene.backgroundIntensity=.85;this.outsideTexture=tex;
       this.realismStatus.outside='ready';
@@ -476,9 +477,22 @@ export class RoomRenderer {
   get curtainProgress(){return this.curtainControl?.progress||0;}
   setWorldDaylight(phase,decor={}){
     if(!Number.isFinite(phase))return;
-    this.worldDaylight=.055+.945*freeSkyState(phase).day;
-    this.scene.backgroundIntensity=.12+.73*this.worldDaylight;
+    const sky=freeSkyState(phase);
+    this.worldDaylight=.055+.945*sky.day;
+    if(this.sharedWindowEnabled){
+      if(!this.scene.background?.isColor)this.scene.background=new THREE.Color();
+      this.scene.background.set(0x15233c).lerp(new THREE.Color(0xcadfec),sky.day);
+      this.scene.backgroundIntensity=1;
+    }else this.scene.backgroundIntensity=.12+.73*this.worldDaylight;
     applyRoomDaylight(this,this.curtainProgress,decor);
+  }
+  setSharedWindowEnabled(enabled){
+    this.sharedWindowEnabled=!!enabled;
+    if(enabled){
+      this.scene.background=new THREE.Color(0x15233c);
+      this.scene.backgroundIntensity=1;
+      this.realismStatus.outside='live-pending';
+    }
   }
   setWindowWorld(view,prepare=null){
     if(!view){if(this.worldWindow)this.worldWindow.visible=false;this.windowWorld=null;return;}
@@ -490,6 +504,8 @@ export class RoomRenderer {
       this.worldWindow.name='Live Free World window';
       this.worldWindow.position.set(-5.38,1.74,-1);this.worldWindow.rotation.y=Math.PI/2;
       this.worldWindow.userData.noImpact=true;this.worldWindow.visible=false;
+      this.worldWindow.frustumCulled=false;
+      this.windowFrames=0;
       this.scene.add(this.worldWindow);
       this.windowCamera=new THREE.PerspectiveCamera(65,1,.05,160);
     }
@@ -501,20 +517,32 @@ export class RoomRenderer {
     const now=performance.now();
     this.camera.updateMatrixWorld(true);w.updateMatrixWorld(true);
     const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
-    if(eye[0]<=-5.30||this.curtainProgress>.995||!frustum.intersectsObject(w)||now-this.windowRenderedAt<(mobile?200:125))return;
+    if(eye[0]<=-5.30||!frustum.intersectsObject(w)||now-this.windowRenderedAt<(mobile?200:125))return;
     // Virtual elevated hotel viewpoint overlooking the village.
     // Mapping room -X to world -Z preserves window parallax.
     const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130);
     const dt=Math.min(.25,Number.isFinite(this.windowRenderedAt)?(now-this.windowRenderedAt)/1000:.125);
     const r=this.renderer,old=r.getRenderTarget(),shadows=r.shadowMap.enabled;
+    const viewport=r.getViewport(new THREE.Vector4()),scissor=r.getScissor(new THREE.Vector4()),scissorTest=r.getScissorTest();
+    let stage='Weltanimation';
     try{
       source.prepare?.(now,observer,dt);
-      r.shadowMap.enabled=false;r.setRenderTarget(this.windowTarget);r.clear();r.render(source.view.scene,cam);
-      w.visible=true;this.windowRenderedAt=now;
+      stage='WebGL';
+      r.shadowMap.enabled=false;r.setRenderTarget(this.windowTarget);
+      r.setViewport(0,0,this.windowTarget.width,this.windowTarget.height);r.setScissorTest(false);
+      r.clear();r.render(source.view.scene,cam);
+      w.visible=true;this.windowRenderedAt=now;this.windowError=null;
+      this.windowFrames++;this.realismStatus.outside='live';
+      r.domElement.dataset.windowFrames=String(this.windowFrames);
+      r.domElement.dataset.windowPhase=String(source.view.phase);
+      r.domElement.dataset.windowStatus='live';
     }catch(error){
-      w.visible=false;this.windowRenderedAt=now+2000;
-      console.warn('Free World window rendering:',error.message||error);
-    }finally{r.setRenderTarget(old);r.shadowMap.enabled=shadows;}
+      this.windowRenderedAt=now+2000;this.windowError=stage+': '+String(error.message||error).slice(0,180);
+      r.domElement.dataset.windowStatus='error';
+      r.domElement.dataset.windowError=this.windowError;
+      console.warn('Free World window rendering:',this.windowError);
+      // Keep the last successful live frame, never an unrelated photograph.
+    }finally{r.setRenderTarget(old);r.setViewport(viewport);r.setScissor(scissor);r.setScissorTest(scissorTest);r.shadowMap.enabled=shadows;}
   }
   setRoomLight(on,decor={}){
     const ceiling=on&&(decor.surface_ceilinglamp||0)<4;
@@ -636,6 +664,7 @@ export class RoomRenderer {
     const rigScene=worldScene||this.scene;
     if(this.rig.parent!==rigScene)rigScene.add(this.rig);
     if(this.roomMirror)this.roomMirror.reflector.visible=!this.xrMode.active;
+    if(this.worldWindow)this.worldWindow.visible=!worldScene&&!inLobby&&!this.xrMode.active&&this.windowFrames>0&&!!this.windowWorld;
     this.swayTime+=dt;
     const idle=Math.sin(this.swayTime*1.4)*.004;
     this.weaponRoot.position.x=.23+idle;

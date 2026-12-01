@@ -2229,6 +2229,9 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertEqual(hotel['online'],2);self.assertEqual(hotel['sleepCount'],0)
                 self.assertIn('terrain',hotel['view']);self.assertIn('scenery',hotel['view'])
                 self.assertNotIn('lease',hotel['view'])
+                preview=req(ca,'/api/hotel/preview',{'revision':-1})
+                self.assertIn('terrain',preview);self.assertEqual(preview['revision'],hotel['view']['revision'])
+                self.assertNotIn('terrain',req(ca,'/api/hotel/preview',{'revision':preview['revision']}))
                 with self.assertRaises(urllib.error.HTTPError) as e:
                     req(ca,'/api/hotel/world',{'sleeping':'yes'})
                 self.assertEqual(e.exception.code,400)

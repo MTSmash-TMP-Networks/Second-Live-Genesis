@@ -250,6 +250,15 @@ class FreeWorld:
                 result['view']=self.window_snapshot(revision)
             return result
 
+    def hotel_preview(self,player,lobby_players,revision=-1):
+        with self.lock:
+            now=self.clock();self.prune(now);self.day.prune(now)
+            need(player not in lobby_players and player not in self.players,'Fenster nur im Hotelzimmer',409)
+            need(player in self.day.rooms,'Hotelzimmer-Sitzung fehlt',409)
+            if not self.players and now-self.preview_tick_at>=.5:
+                self.tick_village(now);self.preview_tick_at=now
+            return self.window_snapshot(revision)
+
     def window_snapshot(self,revision=-1):
         # Read-only public geometry and actors, without a Free World lease.
         if type(revision) is not int:revision=-1

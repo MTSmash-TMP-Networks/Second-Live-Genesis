@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.60 – Live Window Reliability
+
+- Separate shared clock from read-only window snapshots; remove stale photographic fallback in shared worlds and expose rendering/network diagnostics.
+- Browser integration verifies live window frames after authenticated game entry.
+
 ## 0.15.59 – Shared Night & Hotel Window
 
 - Perspective live Free World window with throttled offscreen rendering and synchronized room daylight.

@@ -8,6 +8,7 @@ let equipped=null, xrEntering=false, xrReturnFirst=true, posture=null, scopeZoom
 let lobbyEnabled=false,lobbyState=null,lobbyTransition=false;
 let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,freeShape='cube',freeTexture=null,freeModelSource=null,freeLibrary=[],freeHintUntil=0,freeNoticeUntil=0,freeLastNotice='';
 let roomWorld=null,roomWorldPending=false,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
+let windowPending=false,windowPollAt=-Infinity,windowEpoch=0,windowError='',clockError='';
 let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0,freePeaks={};
 function freePhasePeak(name,start){if(freePerf)freePeaks[name]=Math.max(freePeaks[name]||0,performance.now()-start);}
 function togglePerformanceHud(){
@@ -342,6 +343,7 @@ async function hotelViews(){
 }
 setInterval(hotelViews,500);
 setInterval(pollRoomWorld,1000);
+setInterval(pollRoomWindow,2000);
 window.addEventListener('pagehide',()=>{if(lobbyState)lobbyRequest({action:'leave',lease:lobbyState.lease},true).catch(()=>{});});
 // Trigger only once per encounter. Re-arm after separation, never on each poll.
 const greeting={near:false,last:-Infinity,until:0};
@@ -436,14 +438,12 @@ function roomPhase(now=performance.now()){
  return roomWorld?((roomWorld.dayPhase+Math.max(0,now-roomWorld.received)/1000/FREE_LAYOUT.daySeconds)%1):null;
 }
 function wantsWindow(){
- if(posture?.sleeping||studioOpen||document.hidden||state.curtains_closed&&renderer.curtainProgress>.995)return false;
- return player.x<1.5||dir()[0]<-.2;
+ return !posture?.sleeping&&!studioOpen&&!document.hidden;
 }
 function applyRoomPreview(result){
  const now=performance.now();
  freeView??=new FreeWorldView();
  if(!roomPreview){
-  freeView.clear();
   freeView.setPerformance(new WorldPerformance(0).profile);
   roomPreview={revision:-1,blocks:[],scenery:[],roads:[],station:null,hospital:null};
   renderer.setWindowWorld(freeView,(time,camera,dt)=>{
@@ -468,27 +468,64 @@ function applyRoomPreview(result){
  freeView.traffic.service.sync(s.station,result.towTruck,result.trafficTime,now);
  freeView.traffic.medical?.sync(s.hospital,result.ambulance,result.trafficTime,now);
  freeView.sync([...(result.peers||[]).filter(p=>!p.vehicle),...(result.npcs||[]),...(result.corpses||[])]);
- freeView.syncClock(result.dayPhase,now,result.weatherTime);
+ if(!freeView.terrain)throw Error('Ungültiges oder fehlendes Weltgelände');
+ freeView.syncClock(roomPhase(now)??result.dayPhase,now,roomWorld?.weatherTime??result.weatherTime);
  s.revision=result.revision;
+ canvas.dataset.windowRevision=String(result.revision);
+ canvas.dataset.windowBuildings=String(freeView.village.buildings.size);
+}
+function roomWorldStatus(){
+ if(!freeEnabled)return;
+ const phase=roomPhase(),minutes=phase===null?null:Math.floor(phase*1440)%1440;
+ const time=minutes===null?'--:--':String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+ const error=clockError||windowError||renderer?.windowError;
+ const message='Free World · '+time+' · '+(error?'Fenster: '+error:renderer?.windowFrames?'Live-Ausblick':'Live-Ausblick wird geladen');
+ const node=$('hotel-world-status');
+ if(node.textContent!==message)node.textContent=message;
+ canvas.dataset.worldPhase=phase===null?'':String(phase);
+ canvas.dataset.clockStatus=clockError?'error':phase===null?'loading':'ready';
+}
+async function pollRoomWindow(){
+ if(!started||!freeEnabled||!accountProfile||!renderer||lobbyState||freeState||lobbyTransition||!roomWorld||windowPending||!wantsWindow())return;
+ const now=performance.now();
+ if(now-windowPollAt<2000)return;
+ const profile=accountProfile,epoch=windowEpoch;
+ windowPending=true;windowPollAt=now;
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+ try{
+  const response=await fetch('/api/hotel/preview',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
+   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({revision:roomPreview?.revision??-1})});
+  if(!response.ok)throw Error('Vorschau HTTP '+response.status);
+  const data=await response.json();
+  if(!started||accountProfile!==profile||epoch!==windowEpoch||lobbyState||freeState||lobbyTransition)return;
+  applyRoomPreview(data);windowError='';roomPreview.lastPoll=now;
+ }catch(e){
+  if(epoch===windowEpoch){
+   windowError=String(e.message||e).slice(0,150);
+   canvas.dataset.windowStatus='error';canvas.dataset.windowError=windowError;
+   console.warn('Hotel Free World snapshot:',windowError);
+   if(roomPreview)roomPreview.revision=-1;
+  }
+ }finally{clearTimeout(timer);windowPending=false;}
 }
 async function pollRoomWorld(){
  if(!started||!freeEnabled||!accountProfile||!renderer||lobbyState||freeState||lobbyTransition||roomWorldPending)return;
  const now=performance.now();
  if(!roomWorldDirty&&now-roomWorldAt<1000)return;
- const profile=accountProfile,epoch=hotelViewEpoch,sleeping=!!posture?.sleeping,wasNight=roomWorld?.night;
- const preview=wantsWindow()&&(!roomPreview||now-(roomPreview.lastPoll??-Infinity)>=2000);
+ const profile=accountProfile,epoch=windowEpoch,sleeping=!!posture?.sleeping,wasNight=roomWorld?.night;
  roomWorldPending=true;roomWorldDirty=false;roomWorldAt=now;
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
  try{
   const response=await fetch('/api/hotel/world',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({sleeping,preview,revision:roomPreview?.revision??-1,position:[player.x,player.y,player.z]})});
+   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({sleeping,preview:false,position:[player.x,player.y,player.z]})});
   if(!response.ok)throw Error('HTTP '+response.status);
   const data=await response.json();
-  if(!started||accountProfile!==profile||epoch!==hotelViewEpoch||lobbyState||freeState||lobbyTransition)return;
-  roomWorld={...data,received:performance.now()};
+  if(!started||accountProfile!==profile||epoch!==windowEpoch||lobbyState||freeState||lobbyTransition)return;
+  if(!Number.isFinite(data.dayPhase)||!Number.isFinite(data.weatherTime))throw Error('Ungültige Weltzeit');
+  roomWorld={...data,received:performance.now()};clockError='';
   renderer.setWorldDaylight(data.dayPhase,state.decor||{});
-  if(data.view){applyRoomPreview(data.view);roomPreview.lastPoll=now;}
-  else if(roomPreview)freeView.syncClock(data.dayPhase,performance.now(),data.weatherTime);
+  if(roomPreview)freeView.syncClock(data.dayPhase,performance.now(),data.weatherTime);
+  void pollRoomWindow();
   if(posture?.sleeping&&sleeping){
    if(!data.night){
     setSleeping(false,false);$('notice').textContent=wasNight||data.skipped?'Guten Morgen! Die Welt ist wieder hell.':'Es ist bereits Tag.';
@@ -498,7 +535,7 @@ async function pollRoomWorld(){
     $('sleep-status').textContent=data.sleepCount+' / '+data.online+' Spieler schlafen'+(data.sleepCount<data.online?' · Warte auf die anderen':' · Die Nacht endet …');
    }
   }
- }catch(e){if(posture?.sleeping)$('sleep-status').textContent='Keine Serverantwort – die Nacht wird nicht lokal übersprungen.';}
+ }catch(e){clockError=String(e.message||e).slice(0,120);console.warn('Hotel Weltzeit:',clockError);if(posture?.sleeping)$('sleep-status').textContent='Keine Serverantwort – die Nacht wird nicht lokal übersprungen.';}
  finally{clearTimeout(timer);roomWorldPending=false;if(roomWorldDirty)void pollRoomWorld();}
 }
 
@@ -1056,7 +1093,7 @@ async function enterFreeWorld(){
   const result=await freeRequest({action:'enter',lease:hall.lease});
   if(lobbyState!==hall)return;
   lobbyState=null;resetHotelViews();renderer.lobby.clear();resetGreeting();chooseWeapon('none');
-  roomPreview=null;roomWorld=null;renderer.setWindowWorld(null);
+  windowEpoch++;roomPreview=null;roomWorld=null;windowPollAt=-Infinity;renderer.setWindowWorld(null);
   freeView??=new FreeWorldView();freeView.clear();freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;freePeaks={};
   freeState={lease:result.lease,life:0,blocks:[],peers:[],scenery:[],npcs:[],npcShots:new Map(),textures:[],revision:-1,online:1,hp:100,score:0,lastOK:performance.now(),pending:null,editing:false};
   freeHeld=null;freeSize=2;freeShape='cube';freeTexture=null;freeModelSource=null;freeLibrary=[];freeLibraryKey='';freeHintUntil=performance.now()+4000;freeNoticeUntil=0;freeLastNotice='';document.body.classList.remove('free-armed');
@@ -1817,6 +1854,7 @@ function frame(now,xrFrame){
   if(openings.hall)renderer.lobby.step(dt,null,false);
   renderer.setDoorOpen?.(!lobbyEnabled&&state.unlocked);
   const phase=roomPhase(now);if(phase!==null)renderer.setWorldDaylight(phase,state.decor||{});
+  if(freeEnabled&&started)roomWorldStatus();
   renderer.advanceCurtains?.(dt,state.decor||{});
   if(state.unlocked&&!lobbyEnabled){part([0,-.12,-10],[10,.24,10],'a8a69a');part([-4.8,1.4,-10],[.2,2.8,10],'c1b6a6');part([4.8,1.4,-10],[.2,2.8,10],'c1b6a6');part([0,1.4,-15],[10,2.8,.2],'c1b6a6');}
   for(let [id,b] of Object.entries(bodies)){
@@ -1867,6 +1905,7 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
     const health=await fetch('/api/health',{cache:'no-store'}).then(r=>r.json());protectedGame=health.requires_game_token===true; personalWorld=health.personal_world===true;lobbyEnabled=health.hotel_lobby===true;freeEnabled=health.free_world===true;$('phone-app-free').hidden=!freeEnabled;accountsEnabled=health.accounts===true; $('game-auth').hidden=!protectedGame;$('account-access').hidden=!accountsEnabled;$('start').hidden=accountsEnabled;setAuthMode('login');authButtons();
     const q=qualityChoice.value==='auto'?(matchMedia('(pointer:coarse)').matches||innerWidth<800?'1k':'2k'):qualityChoice.value;
     renderer=new RoomRenderer(canvas,q,lightChoice.value,t=>status.textContent=t);
+    renderer.setSharedWindowEnabled(freeEnabled);
     await renderer.load(spec,objects);
     for(const id of weaponIds){
       const img=$('photo-'+id),fallback=$('fallback-'+id),url=renderer.previewPaths?.[id]||renderer.photoPaths?.[id];
@@ -1874,7 +1913,7 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
     }
     $('m16-credit').textContent=renderer.m16Credit||'Lokale Spielrequisite';
     for(const id of weaponIds){ $('model-'+id).textContent=renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell'; }
-    $('realismstatus').textContent=(renderer.realismStatus?.outside==='ready'?'Fotografischer Fensterausblick':'Fensterausblick: Ersatz')+' · Hotelzimmer: modellierte Stoffe und Möbel'+' · Tür: '+(renderer.realismStatus?.door==='ready'?'Originalmodell':'Lokale Kassettentür')+' · Hände: '+(renderer.realismStatus?.hands==='ready'?'WebXR-Originalmodelle':'Modell nicht vollständig verfügbar');
+    $('realismstatus').textContent=(freeEnabled?'Live-Free-World-Fenster':renderer.realismStatus?.outside==='ready'?'Fotografischer Fensterausblick':'Fensterausblick: Ersatz')+' · Hotelzimmer: modellierte Stoffe und Möbel'+' · Tür: '+(renderer.realismStatus?.door==='ready'?'Originalmodell':'Lokale Kassettentür')+' · Hände: '+(renderer.realismStatus?.hands==='ready'?'WebXR-Originalmodelle':'Modell nicht vollständig verfügbar');
     status.textContent='Rapier-Physik wird geladen …';
     physicsWorld=await RoomPhysics.create(room.filter(o=>!movableDecor(o.surfaceId)),spec);
     status.textContent='Fotomaterialien und Rapier-Physik bereit';

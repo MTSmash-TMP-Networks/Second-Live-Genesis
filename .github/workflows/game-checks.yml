@@ -40,6 +40,12 @@ jobs:
           docker run -d --name second-live-ci -p 127.0.0.1:8765:8765 -e SECOND_LIVE_TOKEN second-live:ci
       - name: Check actual city, service and premium vehicle identity
         run: python3 scripts/model_delivery_smoke.py --revision "$GITHUB_SHA" --require-premium
+      - name: Install browser regression runtime
+        run: |
+          npm install --no-audit --no-fund --no-save playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Live hotel window in actual browser
+        run: node scripts/hotel_window_browser_smoke.mjs http://127.0.0.1:8765
       - name: Diagnostic logs
         if: always()
         run: docker logs second-live-ci || true
