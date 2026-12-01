@@ -58,6 +58,7 @@ export function soundWave(kind,rate,variant=0){
 // Original procedural engine timbres, not recordings or claimed specifications
 // of the real cars. The server supplies gearbox RPM, load and tire slip.
 const ENGINE_VOICES={
+ 'construction-excavator':{pulses:2,body:1,edge:.18,idle:800,red:2500},
  'grand-tourer':{pulses:3,body:.68,edge:.42,idle:850,red:6500},
  'muscle-coupe':{pulses:4,body:1,edge:.26,idle:780,red:6200},
  'luxury-suv':{pulses:3,body:.82,edge:.22,idle:750,red:5700},
@@ -196,7 +197,7 @@ export class GameAudio {
   }
   engineBank(row,inside){
     const banks=this.engineBanks;if(!banks)return null;
-    if((row.assetModel==='service-truck'||row.assetModel==='boxy-off-roader')&&banks.truck)return banks.truck;
+    if((row.assetModel==='service-truck'||row.assetModel==='boxy-off-roader'||row.assetModel==='construction-excavator')&&banks.truck)return banks.truck;
     if(row.assetModel==='muscle-coupe'&&banks.muscle)return banks.muscle;
     return (inside?(banks.inside||banks.outside||banks.driving):(banks.outside||banks.inside||banks.driving))||banks.muscle||banks.truck;
   }

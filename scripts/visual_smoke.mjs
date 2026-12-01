@@ -1921,3 +1921,34 @@ console.log('Vehicle terrain attitude follows smooth hills in both directions');
  assert.ok(up.target[1]>up.eye[1]+4,'Cockpit looks up the slope');
 }
 console.log('Real cockpit anchor and slope camera transforms verified');
+
+// Original geometry collision generation preserves actual gaps between
+// columns and does not manufacture an invisible building-wide blocker.
+import {constructionFrameColliders} from './model_fit.js';
+{
+ const g=new THREE.Group(),mat=new THREE.MeshBasicMaterial();
+ for(const x of [-2,2]){const column=new THREE.Mesh(new THREE.BoxGeometry(.4,3,.4),mat);column.position.set(x,1.5,0);g.add(column);}
+ const roof=new THREE.Mesh(new THREE.BoxGeometry(4.4,.15,1),mat);roof.position.y=3;g.add(roof);
+ const tiles=constructionFrameColliders(g),obstacles=tiles.map(t=>({...t,hp:100}));
+ assert.equal(freeBlocked(obstacles,0,0,0),false,'Open bay must remain accessible');
+ assert.equal(freeBlocked(obstacles,-2,0,0),true,'Real concrete column must remain solid');
+ assert.equal(freeBlocked(obstacles,0,2.1,0),true,'Real overhead slab must remain solid');
+ assert.ok(tiles.length>0&&tiles.every(t=>t.pieces.length));
+}
+console.log('Mesh-derived concrete frame collision keeps original ground-floor openings clear');
+
+// The same authored crawler stays resident at all distances, and both
+// pedestrian collision and proximity prompt use its real metric envelope.
+{
+ const r={id:'construction-excavator',kind:'excavator',assetModel:'construction-excavator',position:[0,.085,0],yaw:0,width:3.25,height:5.04,length:9.02,driverSlot:null,hp:100};
+ assert.equal(vehicleBlocked([r],0,0,-4),true);
+ assert.equal(vehicleBlocked([r],3,0,0),false);
+ assert.equal(nearestVehicle([r],{x:2.2,y:0,z:0}),r);
+ assert.equal(nearestVehicle([r],{x:0,y:0,z:-5.5}),r);
+ assert.equal(nearestVehicle([r],{x:10,y:0,z:0}),null);
+ assert.ok(importedVehicleSatisfied({row:r,model:{excavator:true}},0));
+ assert.ok(importedVehicleSatisfied({row:r,model:{excavator:true}},2));
+ const actor={row:r,model:{excavator:true},lod:1};
+ assert.equal(residentVehicleLod(actor,1,true),1);
+}
+console.log('Excavator uses its own original LOD, metric collision and interaction bounds');

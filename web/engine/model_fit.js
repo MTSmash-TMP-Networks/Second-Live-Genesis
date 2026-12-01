@@ -412,6 +412,14 @@ export function prepareModernVillageKit(raw,record){
   for(const node of second)raw.remove(node);
   let foreign=false;raw.traverse(o=>{if(/^CVT_/.test(o.name))foreign=true;});
   if(foreign)throw Error('Second convenience store still present');
+  // Replace only the named, independently authored old fixture meshes.
+  // Keep the actual walk-in cooler, walls, register and building lights.
+  // Replace its old visible door assembly with the stocked Tevy fridge.
+  for(const name of ['CVS_Gondolas','CVS_OpenCase','CVS_OpenCaseLight','CVS_FridgeDoorFrames','CVS_FridgeDoorGlass','CVS_FridgeDoorLights']){
+   const node=raw.getObjectByName(name);
+   if(!node?.isMesh)throw Error('Unexpected original retail fixture layout: '+name);
+   node.removeFromParent();
+  }
  }
  const leaf=raw.getObjectByName(spec.door),floor=raw.getObjectByName(spec.floor);
  if(!leaf?.isMesh||!floor?.isMesh)throw Error('Original entrance/floor missing: '+id);
@@ -513,4 +521,63 @@ export function nativeInteriorProfile(root,id,floor){
   a[j]=b[k]=round((a[j]+b[k])/2);
  }
  return {steps,axis,base:round(floor),upper:round(upper),bottom:round(bottom),triangles};
+}
+
+// Offline only: voxelize real triangle surfaces, not the whole shell.
+// Fine vertical cells support shallow floor edges; compact horizontally
+// into small tiles. No extra visual geometry is ever allocated in-browser.
+export function constructionFrameColliders(root){
+ root.updateWorldMatrix(true,true);
+ const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
+ if(box.isEmpty()||![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.1&&v<=35))throw Error('Invalid concrete frame dimensions');
+ const step=[.45,.125,.45],origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
+ const [nx,ny,nz]=dims,tile=8,n=nx*ny*nz;
+ if(n>2000000)throw Error('Concrete frame collision budget exceeded');
+ const cells=new Uint8Array(n),idx=(x,y,z)=>x+nx*(z+nz*y);
+ const triangle=new THREE.Triangle(),triBox=new THREE.Box3(),cellBox=new THREE.Box3(),points=[triangle.a,triangle.b,triangle.c];
+ const coord=(axis,i)=>origin[axis]+i*step[axis];
+ const limit=(v,axis)=>Math.max(0,Math.min(dims[axis]-1,Math.floor((v-origin[axis])/step[axis])));
+ const matrix=new THREE.Matrix4(),instanceMatrix=new THREE.Matrix4(),vertex=new THREE.Vector3();
+ let triangles=0;
+ root.traverseVisible(mesh=>{
+  const pos=mesh.geometry?.attributes?.position;
+  if(!mesh.isMesh||!pos)return;
+  const index=mesh.geometry.index,count=index?.count??pos.count;
+  for(let instance=0;instance<(mesh.isInstancedMesh?mesh.count:1);instance++){
+   matrix.copy(mesh.matrixWorld);
+   if(mesh.isInstancedMesh){mesh.getMatrixAt(instance,instanceMatrix);matrix.multiply(instanceMatrix);}
+   const verts=new Float32Array(pos.count*3);
+   for(let i=0;i<pos.count;i++)vertex.fromBufferAttribute(pos,i).applyMatrix4(matrix).toArray(verts,i*3);
+   for(let i=0;i+2<count;i+=3){
+    for(let k=0;k<3;k++)points[k].fromArray(verts,(index?index.getX(i+k):i+k)*3);
+    triBox.setFromPoints(points);triangles++;
+    const lo=triBox.min.toArray().map((v,j)=>limit(v-.00001,j)),hi=triBox.max.toArray().map((v,j)=>limit(v+.00001,j));
+    for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++)for(let x=lo[0];x<=hi[0];x++){
+     const k=idx(x,y,z);if(cells[k])continue;
+     cellBox.min.set(coord(0,x),coord(1,y),coord(2,z));cellBox.max.set(coord(0,x+1),coord(1,y+1),coord(2,z+1));
+     if(cellBox.intersectsTriangle(triangle))cells[k]=1;
+    }
+   }
+  }
+ });
+ if(!triangles)throw Error('No original frame triangles');
+ const round=v=>Math.round(v*100000)/100000,groups=[];
+ for(let tz=0;tz<nz;tz+=tile)for(let tx=0;tx<nx;tx+=tile){
+  const maxX=Math.min(nx,tx+tile),maxZ=Math.min(nz,tz+tile),pieces=[];
+  for(let y=0;y<ny;y++)for(let z=tz;z<maxZ;z++)for(let x=tx;x<maxX;x++){
+   if(!cells[idx(x,y,z)])continue;
+   let xe=x+1,ze=z+1,ye=y+1;
+   while(xe<maxX&&cells[idx(xe,y,z)])xe++;
+   while(ze<maxZ){let full=true;for(let xx=x;xx<xe;xx++)if(!cells[idx(xx,y,ze)]){full=false;break;}if(!full)break;ze++;}
+   while(ye<ny){let full=true;for(let zz=z;zz<ze&&full;zz++)for(let xx=x;xx<xe;xx++)if(!cells[idx(xx,ye,zz)]){full=false;break;}if(!full)break;ye++;}
+   for(let yy=y;yy<ye;yy++)for(let zz=z;zz<ze;zz++)for(let xx=x;xx<xe;xx++)cells[idx(xx,yy,zz)]=0;
+   pieces.push({bounds:[[coord(0,x),coord(1,y),coord(2,z)].map(round),[(xe-x)*step[0],(ye-y)*step[1],(ze-z)*step[2]].map(round)]});
+  }
+  if(!pieces.length)continue;
+  const min=[0,1,2].map(i=>Math.min(...pieces.map(p=>p.bounds[0][i]))),max=[0,1,2].map(i=>Math.max(...pieces.map(p=>p.bounds[0][i]+p.bounds[1][i])));
+  groups.push({bounds:[min,max.map((v,i)=>round(v-min[i]))],pieces});
+ }
+ const total=groups.reduce((n,g)=>n+g.pieces.length,0);
+ if(!total||total>12000||groups.length>144)throw Error('Invalid grouped frame collision budget: '+total);
+ return groups;
 }

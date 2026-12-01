@@ -7,7 +7,7 @@ const originalProps=new Map();
 let propManifest=null;
 async function originalProp(item){
  const name=item.asset+'-png.glb',key=name+':'+item.hash;
- if(!/^prop-(shelf|checkout|chiller|workbench|wheelchair)-png\.glb$/.test(name)||!/^[a-f0-9]{64}$/.test(item.hash||''))throw Error('Invalid original furniture identity');
+ if(!/^prop-(shelf|checkout|chiller|fridge-row|workbench|wheelchair)-png\.glb$/.test(name)||!/^[a-f0-9]{64}$/.test(item.hash||''))throw Error('Invalid original furniture identity');
  if(!originalProps.has(key)){
   const promise=(async()=>{
    propManifest??=fetch('/assets/polyhaven/world-models/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Furniture manifest '+r.status);return r.json();});

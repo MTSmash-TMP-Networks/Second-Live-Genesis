@@ -268,13 +268,44 @@ class GameOnlyTest(unittest.TestCase):
             world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
             site=world.village.construction
             self.assertIsNotNone(site,'No free flat construction parcel in a fresh world')
-            self.assertEqual({p['asset'] for p in site['parts']},set(profiles['construction']))
+            self.assertEqual({p['asset'] for p in site['parts']}|{site['excavator']['asset']},set(profiles['construction']))
+            self.assertNotIn('construction-excavator',{p['asset'] for p in site['parts']})
+            self.assertFalse(any(p['id']==site['excavator']['id'] for p in site['colliders']))
+            self.assertIn('construction-excavator',world.traffic.cars)
             self.assertTrue(all(not overlap(*r['bounds'],*site['bounds']) for r in world.village.rows.values() if r['kind']=='tree'))
             packet=world.scene_packet()['buildings']
-            for part in site['parts']:
+            for part in site['colliders']:
                 self.assertTrue(any(p['id']==part['id'] and p['bounds']==part['bounds'] for p in packet))
             frame=next(p for p in site['parts'] if p['asset']=='construction-frame')
-            b,d=frame['bounds'];self.assertTrue(world.blocked([b[0]+d[0]/2,b[1],b[2]+d[2]/2]))
+            self.assertFalse(any(p['id']==frame['id'] for p in packet),'A solid frame envelope would block every opening')
+            tiles=[p for p in packet if p['id'].startswith(frame['id']+':tile:')]
+            self.assertTrue(tiles and all(p['pieces'] for p in tiles))
+            # Verify a real traversable path from the east-side entrance into
+            # the original building, at standing height (not a teleport).
+            from collections import deque
+            from village_structure import prism_overlap
+            b,d=frame['bounds'];site_b,site_d=site['bounds'];gate=site['gates'][1]
+            step=.65
+            start=(round((gate[0]-site_b[0])/step),round((gate[2]-site_b[2])/step))
+            queue=deque([start]);seen={start};reached=False
+            while queue:
+                ix,iz=queue.popleft();x=site_b[0]+ix*step;z=site_b[2]+iz*step
+                if not site_b[0]-.2<=x<=site_b[0]+site_d[0]+.2 or not site_b[2]-.2<=z<=site_b[2]+site_d[2]+.2:continue
+                y=world.terrain.height(x,z)
+                # Same 30 cm step allowance as the normal browser walker.
+                top=y
+                for tile in tiles:
+                    a,t=tile['bounds']
+                    if not (a[0]-.25<=x<=a[0]+t[0]+.25 and a[2]-.25<=z<=a[2]+t[2]+.25):continue
+                    for p in tile['pieces']:
+                        a,t=p['bounds'];h=a[1]+t[1]
+                        if y<=h<=y+.30 and a[0]-.25<=x<=a[0]+t[0]+.25 and a[2]-.25<=z<=a[2]+t[2]+.25:top=max(top,h)
+                if world.blocked([x,top,z]):continue
+                if b[0]+1.5<x<b[0]+d[0]-1.5 and b[2]+1.5<z<b[2]+d[2]-1.5:reached=True;break
+                for dx,dz in ((1,0),(-1,0),(0,1),(0,-1)):
+                    q=(ix+dx,iz+dz)
+                    if q not in seen:seen.add(q);queue.append(q)
+            self.assertTrue(reached,'No walkable path through authored ground-floor frame')
             session=world.enter('a',{'slot':0,'nickname':'Builder','avatar':DEFAULT_AVATAR})
             self.assertIn(site,session['scenery'])
             self.assertIn(site,world.window_snapshot(-1)['scenery'])
@@ -284,6 +315,57 @@ class GameOnlyTest(unittest.TestCase):
             world.village.rows.pop(site['id'])
             world.village.install_construction(profiles['construction'],[old])
             if world.village.construction:self.assertFalse(overlap(*world.village.construction['bounds'],*old))
+
+    def test_original_excavator_drives_pivots_and_parks_without_joining_traffic(self):
+        from free_world import FreeWorld
+        from village_structure import load_native_buildings
+        from free_traffic import vehicle_dimensions, car_bounds, car_intersects
+        from vehicle_handling import drive_step, reset_motion
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets);now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0],native_buildings=profiles)
+            site=world.village.construction;c=world.traffic.cars['construction-excavator'];home=c['position'][:]
+            w,h,l=vehicle_dimensions(c)
+            self.assertEqual(list(vehicle_dimensions(c)),profiles['construction']['construction-excavator']['size'])
+            self.assertFalse(c['npc'])
+            a=world.enter('a',{'slot':0,'nickname':'Builder','avatar':DEFAULT_AVATAR})
+            b=world.enter('b',{'slot':1,'nickname':'Peer','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];row['position']=[home[0]+w/2+.72,0.,home[2]]
+            world.players['b']['position']=[home[0]+w/2+.72,0.,home[2]+1.0]
+            self.assertFalse(world.blocked(row['position']))
+            def req(who,session,action,**kw):
+                return world.request(who,{'action':action,'lease':session['lease'],'life':world.players[who]['life'],**kw})
+            entered=req('a',a,'vehicle_enter',id=c['id']);self.assertEqual(entered['vehicle'],c['id'])
+            with self.assertRaises(CaptureError):req('b',b,'vehicle_enter',id=c['id'])
+            world.players['b']['position']=[0.,0.,146.]
+            def drive(throttle,turn,seconds,brake=False):
+                for _ in range(round(seconds/.20)):
+                    now[0]+=.20
+                    req('a',a,'update',drive=[throttle,turn],handbrake=brake)
+            drive(0.,1.,.8)
+            self.assertLess(c['yaw'],-.18);self.assertLess(math.dist(c['position'],home),.03)
+            drive(0.,0.,.6,True)
+            # Restore the original heading between separate control tests.
+            c['yaw']=c['homeYaw'];row['yaw']=c['yaw'];reset_motion(c)
+            drive(-1.,0.,1.4);self.assertGreater(c['position'][2],home[2]+.35)
+            drive(0.,0.,.8,True)
+            # Keep the second client's lease alive while driving the first.
+            for _ in range(6):
+                drive(1.,0.,2.)
+                req('b',b,'update',position=world.players['b']['position'],yaw=0.)
+            self.assertLess(c['position'][2],site['gates'][0][2]-.5,'Excavator cannot pass the north gate')
+            self.assertLessEqual(c['speed'],2.4+.001)
+            peer=req('b',b,'update',position=world.players['b']['position'],yaw=0.)
+            self.assertEqual(next(v for v in peer['vehicles'] if v['id']==c['id'])['driverSlot'],0)
+            drive(0.,0.,1.,True)
+            result=req('a',a,'vehicle_exit');self.assertIsNone(result['vehicle']);self.assertFalse(world.blocked(result['position']))
+            parked=c['position'][:];world.players['a']['position']=[0.,0.,146.]
+            now[0]+=40.;world.traffic.tick(world,now[0])
+            self.assertEqual(c['position'],parked);self.assertFalse(c['npc'])
+            self.assertTrue(car_intersects(parked,c['yaw'],parked,c['yaw'],c,c))
+            self.assertGreater(car_bounds(parked,c['yaw'],c)[1][1],3.)
 
     def test_service_pause_preserves_remaining_time_without_polls(self):
         from free_world import FreeWorld
@@ -1613,6 +1695,44 @@ class GameOnlyTest(unittest.TestCase):
             distance=math.hypot(max(p[0]-x,0.,x-p[0]-s[0]),max(p[2]-z,0.,z-p[2]-s[2]))
             self.assertLess(distance,.55,'cashier must stand immediately beside the original checkout')
             self.assertFalse(world.blocked(staff['position']))
+
+    def test_original_supermarket_stocked_fixtures_and_aisles(self):
+        from village_structure import load_native_buildings, prism_overlap
+        from free_world import FreeWorld
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            markets=[row for row in world.village.structure.rows.values() if row.get('modelKey')=='shop-a']
+            self.assertTrue(markets,'Native supermarket not installed')
+            for row in markets:
+                items=row['interior'];door=row['door'];door['open']=True
+                self.assertEqual(len([p for p in items if p.get('asset')=='prop-chiller']),1)
+                self.assertEqual(len([p for p in items if p.get('asset')=='prop-fridge-row']),1)
+                fridge=next(p for p in items if p.get('asset')=='prop-fridge-row')
+                self.assertEqual(fridge['index'],519)
+                self.assertTrue(all(abs(v-e)<.20 for v,e in zip(fridge['size'],[3.75,2.1,1.01])))
+                self.assertEqual(len([p for p in items if p.get('asset')=='prop-shelf']),4)
+                self.assertEqual(len([p for p in items if p.get('nativeNode')=='NativeCheckout']),1)
+                # Same physical model positions are delivered in the scene
+                # index and used for collision, destruction and repair.
+                fixtures=[p for p in items if p.get('asset') in ('prop-chiller','prop-fridge-row','prop-shelf')]
+                packet=world.scene_packet()['buildings']
+                for item in fixtures:
+                    b,sz=item['bounds'];ident=row['id']+':'+str(item['index'])
+                    self.assertTrue(any(p['id']==ident and p['bounds']==item['bounds'] for p in packet),(row['id'],ident))
+                    self.assertTrue(world.blocked([b[0]+sz[0]/2,b[1],b[2]+sz[2]/2]),ident)
+                    for other in items:
+                        if other is not item:self.assertFalse(prism_overlap(*item['bounds'],other),(ident,other['index']))
+                # The furniture never blocks the original entrance or the
+                # central aisle through the retail floor.
+                b,sz=row['bounds'];cx=b[0]+sz[0]/2
+                for i in range(31):
+                    x=door['front']+door['side']*.35+(cx-(door['front']+door['side']*.35))*i/30
+                    y=world.village.walk_height(x,door['z'])
+                    self.assertFalse(world.blocked([x,y,door['z']]),(row['id'],'blocked supermarket aisle',x))
+                self.assertTrue(all(p.get('hash') for p in fixtures))
 
     def test_directional_vehicle_contact(self):
         from free_traffic import contact_normal,contact_impulse,planar_velocity

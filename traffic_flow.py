@@ -133,7 +133,7 @@ class TrafficFlow:
         for d in (3.,5.,8.,11.,14.,17.):
             if d>reach:break
             x,z,yaw=route.sample(c['d']+d);p=[x,self.traffic.terrain.height(x,z)+.085,z]
-            if any(car_intersects(p,yaw,o['position'],o['yaw']) for o in candidates):return d
+            if any(car_intersects(p,yaw,o['position'],o['yaw'],None,o) for o in candidates):return d
             if service and abs(service.speed)<1.6 and service.blocks(*car_bounds(p,yaw)):return d
         return None
     def build_pass(self,world,c,route,parts,now):

@@ -11,9 +11,12 @@ import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} fro
 import {prepareRealistic} from './realistic_character.js';
 import {applyRoomAvatarPose,resetRoomAvatarPose} from './avatar_room_pose.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
+import {fitConstructionPart} from './village.js';
 
 const WIDTH=1.95,LENGTH=4.8,HALF_W=WIDTH/2,HALF_L=LENGTH/2;
-const KINDS=new Set(['sedan','hatchback','suv','taxi']);
+const KINDS=new Set(['sedan','hatchback','suv','taxi','excavator']);
+const excavatorRow=r=>r?.kind==='excavator'&&r.assetModel==='construction-excavator';
+const vehicleSize=r=>excavatorRow(r)?[r.width,r.height,r.length]:[WIDTH,1.65,LENGTH];
 const wheelNames=['wheel_FL','wheel_FR','wheel_RL','wheel_RR'];
 // Bounds and seat coordinates are measured from the five uploaded LOD0
 // originals, in metres. Both LODs share the same transform, so the vehicle
@@ -365,6 +368,31 @@ async function template(kind,lod,premium=false){
   job.then(result=>{if(!result&&templates.get(key)===job){templates.delete(key);templateFailures.set(key,performance.now()+30000);}else if(result)templateFailures.delete(key);});
  }return templates.get(key);
 }
+// The site model moves into TrafficView exactly once. Reuse its original
+// LOD1 GLB and measured transform, never a passenger vehicle or proxy.
+async function excavatorTemplate(row){
+ const key='excavator:'+row.assetHash;
+ if(!/^[a-f0-9]{64}$/.test(row.assetHash||'')||!Number.isFinite(row.modelScale)||row.modelScale<=0||row.modelScale>1)throw Error('Invalid original excavator identity');
+ if(!templates.has(key)){
+  const job=(async()=>{
+   const base='/assets/polyhaven/world-models/',mr=await fetch(base+'manifest.json',{cache:'no-store'});
+   if(!mr.ok)throw Error('Excavator manifest HTTP '+mr.status);
+   const m=await mr.json(),record=m.files?.find(f=>f.file==='construction-excavator-png.glb'&&f.sha256===row.assetHash);
+   if(m.format!=='world-models-v1'||!record||record.provider!=='Tevy'||record.license!=='CC0-1.0')throw Error('Original excavator model missing');
+   const res=await fetch(base+record.file+'?v='+row.assetHash.slice(0,12));
+   if(!res.ok)throw Error('Excavator GLB HTTP '+res.status);
+   const raw=await res.arrayBuffer();if(raw.byteLength!==record.bytes)throw Error('Invalid excavator GLB length');
+   const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(raw,'');
+   const root=fitConstructionPart(gltf.scene,{asset:'construction-excavator',scale:row.modelScale,position:[0,-.07,0],yaw:Math.PI});
+   const size=new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3()).toArray();
+   if(!size.every((v,i)=>Math.abs(v-vehicleSize(row)[i])<.025))throw Error('Excavator geometry differs from server collider');
+   root.userData.driver=row.operatorDriver||null;
+   root.userData.excavator=true;return root;
+  })();
+  templates.set(key,job);job.catch(()=>{if(templates.get(key)===job)templates.delete(key);});
+ }
+ return templates.get(key);
+}
 // Readable taxi lightbox, without a canvas or an external texture.
 let taxiLabel;
 function taxiLabelMaterial(){
@@ -406,7 +434,7 @@ export function createImportedVehicle(templateRoot,row){
    const roles=materials.get(m);
    if(!roles.has(role)){
     const n=m.clone();
-    if(role==='body'&&n.color){
+    if(role==='body'&&n.color&&!excavatorRow(row)){
      if(spec&&(matName===spec.paint||/paint|body.?color|bodywork|car.?body|exterior.?body/i.test(matName)))n.color.set(row.kind==='taxi'?'#efbd28':row.color);
      else if(!spec&&row.kind!=='taxi'&&/(paint|body.?color|bodywork|car.?body|exterior.?body)/i.test(matName))n.color.set(row.color);
     }
@@ -427,7 +455,7 @@ export function createImportedVehicle(templateRoot,row){
  const steering=findWheel(root,'steering_wheel');
  if(spec&&row.kind==='taxi')premiumTaxiSign(root,driver.roof);
  root.userData.ownedMaterials=owned;
- return {root,wheels,steering,steeringBase:steering?.quaternion.clone(),nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec};
+ return {root,wheels,steering,steeringBase:steering?.quaternion.clone(),nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
 }
 function releaseModel(model){
  if(!model)return;model.root.removeFromParent();
@@ -448,18 +476,25 @@ function lamps(parent){
 }
 export function vehicleBlocked(rows,x,y,z,height=1.6){
  for(const c of rows||[]){
-  if(c.towed||!c.position||y+height<c.position[1]+.12||y>c.position[1]+.12+(c.height??1.65))continue;
+  const base=c.position?.[1]+(excavatorRow(c)?-.07:.12);
+  if(c.towed||!c.position||y+height<base||y>base+(c.height??1.65))continue;
   const dx=x-c.position[0],dz=z-c.position[2],a=Math.cos(c.yaw),b=Math.sin(c.yaw);
   if(c.id==='tow-service'){
    const w=(c.width??2.5)/2,l=(c.length??6.6)/2;
    if(Math.abs(dx)<Math.abs(a)*w+Math.abs(b)*l+.30&&Math.abs(dz)<Math.abs(b)*w+Math.abs(a)*l+.30)return true;
-  }else if(Math.abs(dx*a-dz*b)<HALF_W+.30&&Math.abs(dx*b+dz*a)<HALF_L+.30)return true;
+  }else{const [w,,l]=vehicleSize(c);if(Math.abs(dx*a-dz*b)<w/2+.30&&Math.abs(dx*b+dz*a)<l/2+.30)return true;}
  }
  return false;
 }
+function vehicleReach(c,p){
+ if(!excavatorRow(c))return Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z);
+ if(Math.abs(p.y-c.position[1])>=2)return Infinity;
+ const dx=p.x-c.position[0],dz=p.z-c.position[2],a=Math.cos(c.yaw),b=Math.sin(c.yaw),[w,,l]=vehicleSize(c);
+ return Math.hypot(Math.max(0,Math.abs(dx*a-dz*b)-w/2),Math.max(0,Math.abs(dx*b+dz*a)-l/2));
+}
 export function nearestVehicle(rows,p){
- return (rows||[]).filter(c=>c.driverSlot==null&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&c.id!=='tow-service'&&Array.isArray(c.position)&&Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z)<=3.6)
-  .sort((a,b)=>Math.hypot(a.position[0]-p.x,a.position[2]-p.z)-Math.hypot(b.position[0]-p.x,b.position[2]-p.z))[0]||null;
+ return (rows||[]).filter(c=>c.driverSlot==null&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&c.id!=='tow-service'&&Array.isArray(c.position)&&vehicleReach(c,p)<=(excavatorRow(c)?1.5:3.6))
+  .sort((a,b)=>vehicleReach(a,p)-vehicleReach(b,p))[0]||null;
 }
 const bounded=(v,a,b)=>Math.max(a,Math.min(b,v));
 const angleDelta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
@@ -467,11 +502,12 @@ const angleDelta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
 // packet bursts as accelerations; never extrapolate through a solid obstacle.
 // Match the authoritative wheel-plane sampling at the interpolated position.
 // Positive pitch lifts the -Z nose; positive roll lifts the right side.
-export function vehicleTerrainAttitude(terrain,x,z,yaw){
+export function vehicleTerrainAttitude(terrain,x,z,yaw,row=null){
+ const [w,,l]=vehicleSize(row),a=w*.82/WIDTH,b=Math.min(2.4,l*1.8/LENGTH);
  const c=Math.cos(yaw),s=Math.sin(yaw);
  const h=(dx,dz)=>terrainHeight(terrain,x+c*dx+s*dz,z-s*dx+c*dz);
- const fl=h(-.82,-1.8),fr=h(.82,-1.8),rl=h(-.82,1.8),rr=h(.82,1.8);
- return {pitch:Math.atan((fl+fr-rl-rr)/7.2),roll:Math.atan((fr+rr-fl-rl)/3.28)};
+ const fl=h(-a,-b),fr=h(a,-b),rl=h(-a,b),rr=h(a,b);
+ return {pitch:Math.atan((fl+fr-rl-rr)/(4*b)),roll:Math.atan((fr+rr-fl-rl)/(4*a))};
 }
 // Seated camera uses the exact same YXZ rotation as the rendered chassis.
 export function vehicleCameraPose(pose){
@@ -533,6 +569,14 @@ export function vehicleDent(x,y,z,damage){
  return [x+(left-right)*.38*wave+.045*Math.sin(z*12)*crush,y-crush*.15*wave+.08*Math.sin(z*8+x*5)*crush,z+(front-rear)*.76*wave];
 }
 export function applyVehicleDamage(model,row){
+ if(model.excavator){
+  // Preserve the rigid crawler and original arm geometry.
+  const hp=Number.isFinite(row.hp)?bounded(row.hp,0,100):100,wet=['sinking','submerged','flooded'].includes(row.condition),shade=wet?1:row.condition==='exploded'?.25:.45+.55*hp/100;
+  if(model.damageKey===shade)return;model.damageKey=shade;
+  model.damageColors??=new Map([...(model.root.userData.ownedMaterials||[])].filter(m=>m.color).map(m=>[m,m.color.clone()]));
+  for(const [m,c] of model.damageColors)m.color.copy(c).multiplyScalar(shade);
+  return;
+ }
  const zones=Array.isArray(row.damage)&&row.damage.length===4?row.damage.map(v=>Number.isFinite(v)?bounded(v,0,100):0):[0,0,0,0];
  const condition=row.condition||'normal',waterlogged=['sinking','submerged','flooded'].includes(condition),hp=waterlogged?100:Number.isFinite(row.hp)?bounded(row.hp,0,100):100,key=[hp,...zones,condition].join(':');
  if(model.damageKey===key)return;
@@ -719,12 +763,14 @@ export class VehicleFireEffects{
 // LOD independently of adaptive FPS; distance only schedules the first load.
 // Keep an already loaded LOD0 if the player leaves or drives away.
 export function residentVehicleLod(actor,distance,own){
+ if(excavatorRow(actor.row))return 1;
  if(own)return 0;
  if(actor.requestedLod===0&&actor.pending)return 0;
  if(actor.model?.premium&&actor.lod===0)return 0;
  return distance<=105?1:2;
 }
 export function importedVehicleSatisfied(actor,lod){
+ if(excavatorRow(actor.row))return !!actor.model?.excavator;
  const premium=isPremium(actor.row.assetModel);
  if(!actor.model?.nativeLights)return false;
  if(premium&&!actor.model.premium)return false;
@@ -1463,11 +1509,12 @@ export class TrafficView{
   const seen=new Set();
   for(const r of rows||[]){
    if(!KINDS.has(r.kind)||!r.position?.every(Number.isFinite)||!Number.isFinite(r.yaw))continue;
+   if(r.kind==='excavator'&&(!excavatorRow(r)||!vehicleSize(r).every(v=>Number.isFinite(v)&&v>.1&&v<=12)))continue;
    seen.add(r.id);let a=this.cars.get(r.id);
    if(!a){
     const root=new THREE.Group();root.name='Traffic '+r.id;root.position.set(...r.position);root.rotation.y=r.yaw;this.scene.add(root);
-    const model=this.originalOnly?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
-    a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
+    const model=this.originalOnly||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
+    a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
    }
    a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':''):'';a.motion.push(r,trafficTime,received);
   }
@@ -1496,9 +1543,10 @@ export class TrafficView{
   const [x,y,z]=position;
   for(const a of this.cars.values()){
    const p=a.root.position,angle=a.root.rotation.y;
-   if(a.row.towed||y+height<p.y+.12||y>p.y+1.77)continue;
+   const [w,h,l]=vehicleSize(a.row),base=p.y+(excavatorRow(a.row)?-.07:.12);
+   if(a.row.towed||y+height<base||y>base+h)continue;
    const dx=x-p.x,dz=z-p.z,c=Math.cos(angle),s=Math.sin(angle);
-   if(Math.abs(dx*c-dz*s)<HALF_W+.30&&Math.abs(dx*s+dz*c)<HALF_L+.30)return true;
+   if(Math.abs(dx*c-dz*s)<w/2+.30&&Math.abs(dx*s+dz*c)<l/2+.30)return true;
   }
   for(const v of [this.service,this.medical]){
    if(!v.renderPose||!v.row)continue;
@@ -1540,6 +1588,12 @@ export class TrafficView{
   }else if(a.wanted===wanted)return;
   a.wanted=wanted;a.pending=true;a.loadStatus='loading';a.loadError='';this.loadPending++;
   (async()=>{
+   if(excavatorRow(a.row)){
+    const t=await excavatorTemplate(a.row);
+    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
+    const m=createImportedVehicle(t,a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=1;a.assetKey='excavator:'+a.row.assetHash;a.shadow=null;
+    a.loadStatus='ready';a.retryKey=null;a.retryAt=0;return;
+   }
    const order=lod===0?[0,1,2]:lod===1?[1,0,2]:[2,1,0];
    const premiumOrder=lod===0?[0,1]:[1,0];
    // A selected premium car must never turn into a different vehicle type.
@@ -1608,7 +1662,7 @@ export class TrafficView{
    // Apply the slope at the rendered position, independent of network and
    // shadow refresh rates. Flooding/towing keep their own authored poses.
    const ground=r.towed||['sinking','submerged','flooded'].includes(r.condition)
-    ?{pitch:0,roll:0}:vehicleTerrainAttitude(this.terrain,a.root.position.x,a.root.position.z,a.root.rotation.y);
+    ?{pitch:0,roll:0}:vehicleTerrainAttitude(this.terrain,a.root.position.x,a.root.position.z,a.root.rotation.y,r);
    a.root.rotation.order='YXZ';a.root.rotation.x+=(ground.pitch+(pose?.pitch??r.pitch??0)-a.root.rotation.x)*t;a.root.rotation.z+=(ground.roll+(pose?.roll??r.roll??0)-a.root.rotation.z)*t;
    const truck=this.service.renderPose;
    const attached=towedVehiclePose(truck,r.id,pose?.serviceState??r.serviceState);
@@ -1648,7 +1702,7 @@ export class TrafficView{
    // Moving cars must never leave a previous pose in the low-rate sun map.
     if(a.shadow!==false){a.shadow=false;a.root.traverse(o=>{if(o.isMesh)o.castShadow=false;});}
     if((!this.originalOnly||a.model.nativeLights)&&!attached&&!r.towed&&(r.id===own||dist<(profile?.shadowActorRadius||42)+12)){
-     if(!a.contactShadow){a.contactShadow=makeVehicleContactShadow();this.scene.add(a.contactShadow.mesh);}
+     if(!a.contactShadow){const [w,,l]=vehicleSize(r);a.contactShadow=makeVehicleContactShadow(w,l);this.scene.add(a.contactShadow.mesh);}
      updateVehicleContactShadow(a.contactShadow,a.root,this.terrain,night);
     }
    if(r.condition==='sinking'&&Number.isFinite(r.waterLevel)){
@@ -1678,7 +1732,7 @@ export class TrafficView{
    const driverNear=r.id===own||dist<driverRange+9;
    // Identity is stable across FPS tiers and the transition from NPC to
    // player driving. The actual GLB stays resident after the car moves away.
-   const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(r.id!==own||!first||a.driver)?a.avatarKey:'';
+   const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver)&&(r.id!==own||!first||a.driver)?a.avatarKey:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
     if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!r.specialDriver}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
@@ -1695,7 +1749,7 @@ export class TrafficView{
      a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }
    }
-   if(r.id===own)ownPose={id:r.id,assetModel:r.assetModel,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:r.slip,eye:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
+   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:r.slip,eye:excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp(new THREE.Vector3(...e.row.position),t);e.root.rotation.y=e.row.yaw;
@@ -1711,7 +1765,7 @@ export class TrafficView{
   }
   if(this.headlights){
    const nearest=this.cars.get(own)||[...this.cars.values()].sort((a,b)=>Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)-Math.hypot(b.root.position.x-player.x,b.root.position.z-player.z))[0];
-   const on=!!nearest&&(!this.originalOnly||!!nearest.model.nativeLights)&&(nearest.row.hp??100)>0&&night>.10&&Math.hypot(nearest.root.position.x-player.x,nearest.root.position.z-player.z)<45;
+   const on=!!nearest&&!excavatorRow(nearest.row)&&(!this.originalOnly||!!nearest.model.nativeLights)&&(nearest.row.hp??100)>0&&night>.10&&Math.hypot(nearest.root.position.x-player.x,nearest.root.position.z-player.z)<45;
    for(const [i,l] of this.headlights.lights.entries()){
     // Fixed spotlight count prevents scene-wide shader variants on approach.
     l.visible=this.streaming||on;l.intensity=on?140*night:0;

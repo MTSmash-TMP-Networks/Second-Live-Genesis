@@ -16,7 +16,7 @@ REVERSE=6.
 
 def clamp(v,lo,hi):return max(lo,min(hi,v))
 def approach(v,target,delta):return v+clamp(target-v,-delta,delta)
-def profile(c):return PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
+def profile(c):return (2.4,2.1,1.15,2500.,800.,2.8) if c.get('assetModel')=='construction-excavator' else PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
 def reset_motion(c):
     c.update(gear=0,rpm=profile(c)[4],engineLoad=0.,shiftLeft=0.,shiftLock=0.,
              directionHold=0.,sideSpeed=0.,yawRate=0.,slip=0.,pitch=0.,roll=0.,handbrake=False)
@@ -62,8 +62,33 @@ def transmission(c,speed,gas,dt,drive_direction=1):
     c.update(gear=gear,rpm=rpm,engineLoad=load,shiftLeft=shift,shiftLock=lock)
     return gear,rpm,shift
 
+def tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade):
+    # Arcade crawler: slow travel, standing pivot, no passenger-car gearbox.
+    old=c['speed'];yaw=c['yaw'];hp=clamp(c.get('hp',100)/100,0.,1.)
+    condition=.35+.65*hp
+    if c.get('fireAt') is not None:condition*=.45
+    stop=emergency or handbrake or hp<=0
+    cap=(2.4 if throttle>=0 else 1.8)*condition
+    target=0. if stop else throttle*cap
+    gravity=1.1*grade/math.sqrt(1.+grade*grade)
+    acceleration=2.1*condition*(.85+.15*surface)
+    rate=4.8 if stop or old*target<0 else max(.8,acceleration-max(0.,math.copysign(1.,target)*gravity))
+    speed=approach(old,target,dt*rate)
+    steer=approach(c.get('steer',0.),0. if stop else turn,dt*3.8)
+    desired=0. if stop else -.68*steer*condition*(.85+.15*surface)*(1.-.24*min(1.,abs(speed)/2.4))
+    yaw_rate=c.get('yawRate',0.)+(desired-c.get('yawRate',0.))*(1.-math.exp(-dt*12.))
+    if stop:yaw_rate=0.
+    delta=yaw_rate*dt;angle=math.atan2(math.sin(yaw+delta),math.cos(yaw+delta));mid=yaw+delta/2.
+    load=0. if stop else min(1.,max(abs(throttle),abs(turn)*.65))
+    c.update(steer=steer,sideSpeed=0.,yawRate=yaw_rate,slip=0.,pitch=0.,roll=0.,directionHold=0.,
+             gear=-1 if speed<-.03 else 1 if speed>.03 or abs(turn)>.02 and not stop else 0,
+             rpm=approach(c.get('rpm',800.),800.+1600.*load,dt*3600.),
+             engineLoad=approach(c.get('engineLoad',0.),load,dt*4.),shiftLeft=0.,shiftLock=0.)
+    return speed,angle,-math.sin(mid)*speed*dt,-math.cos(mid)*speed*dt,stop or abs(speed)<abs(old)-.025
+
 def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.):
     """Advance power, tires and yaw once; caller sweeps the existing colliders."""
+    if c.get('assetModel')=='construction-excavator':return tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade)
     top,launch,grip,red,idle,wheelbase=profile(c)
     old=c['speed'];yaw=c['yaw'];v=abs(old)
     # Signed rise/run in the direction of the nose. Arcade gravity keeps

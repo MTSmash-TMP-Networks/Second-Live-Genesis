@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,constructionFrameColliders} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
@@ -37,7 +37,7 @@ const visibleCount=root=>{let n=0;root.traverseVisible(o=>{if(o.isMesh)n++;});re
 // Place original props only on real floors and away from source geometry.
 const worldManifest=JSON.parse(fs.readFileSync(path.join(bank,'world-models','manifest.json'),'utf8'));
 const propBank=new Map();
-for(const key of ["prop-shelf","prop-checkout","prop-chiller","prop-workbench","prop-wheelchair"]){
+for(const key of ["prop-shelf","prop-checkout","prop-chiller","prop-fridge-row","prop-workbench","prop-wheelchair"]){
  const raw=await model('world-models',key);if(!raw)continue;
  const s=visibleModelBounds(raw).getSize(new THREE.Vector3()).toArray();
  if(s.every(v=>Number.isFinite(v)&&v>.05&&v<8)){
@@ -61,7 +61,7 @@ for(const key of ["prop-shelf","prop-checkout","prop-chiller","prop-workbench","
   propBank.set(key,prop);
  }
 }
-function furnish(root,requests,limits,floor,allow=()=>true){
+function furnish(root,requests,limits,floor,allow=()=>true,existing=[],spacing=.85){
  root.updateWorldMatrix(true,true);
  const meshes=[];root.traverseVisible(o=>{if(o.isMesh){meshes.push(o);for(const m of Array.isArray(o.material)?o.material:[o.material])if(m)m.side=THREE.DoubleSide;}});
  const ray=new THREE.Raycaster(),out=[];
@@ -73,7 +73,7 @@ function furnish(root,requests,limits,floor,allow=()=>true){
   const [w,h,d]=size;
   for(const [x,z] of req.points){
    if(x-w/2<limits[0]+.65||x+w/2>limits[1]-.65||z-d/2<limits[2]+.65||z+d/2>limits[3]-.65||!allow(x,z,size))continue;
-   if(out.some(p=>Math.abs(p.center[0]-x)<(p.size[0]+w)/2+.85&&Math.abs(p.center[2]-z)<(p.size[2]+d)/2+.85))continue;
+   if([...existing,...out].some(p=>Math.abs(p.center[0]-x)<(p.size[0]+w)/2+spacing&&Math.abs(p.center[2]-z)<(p.size[2]+d)/2+spacing))continue;
    let ok=true;const floors=[];
    for(const a of [-.42,0,.42])for(const b of [-.42,0,.42]){
     const q=hit([x+a*w,floor+h+.10,z+b*d],[0,-1,0],h+.35);
@@ -141,14 +141,59 @@ for(const [key,base] of Object.entries(layout.village)){
  assert.ok(entrance.usable&&entrance.enabled&&entrance.width>=.58,key+' no verified open original door corridor');
  const fit={...base,nativeOnly:true,nativeAccess:true,nativeScale:scale,nativeHash:hash('world-models',key),size:s,entrance,apertureRepair};
  if(key==='shop-a'&&modern==='tokyo-convenience-store-kit'){
-  fit.furniture=[nativeCheckoutProfile(sample,517,fit.nativeHash,floor)];
-  console.log('Original embedded checkout:',JSON.stringify(fit.furniture[0]));
+  const checkout=nativeCheckoutProfile(sample,517,fit.nativeHash,floor);
+  const oldNames=['CVS_Gondolas','CVS_OpenCase','CVS_OpenCaseLight','CVS_FridgeDoorFrames','CVS_FridgeDoorGlass','CVS_FridgeDoorLights'];
+  assert.ok(oldNames.every(name=>!sample.getObjectByName(name)),'Old integrated retail fixtures must not remain');
+  assert.ok(sample.getObjectByName('CVS_WalkInCooler'),'Original walk-in cooler and backroom structure must remain');
+  // Retain the three verified original stocked retail GLBs. Retain the
+  // original material/stock meshes and authored LOD1, rather than inventing
+  // boxes or placing products as thousands of individual scene objects.
+  for(const [asset,source,budget] of [
+   ['prop-chiller','https://tevy.dev/models/multideck-dairy-chiller/v1/lod1.glb',9504],
+   ['prop-shelf','https://tevy.dev/models/grocery-shelf-run/v2/lod1.glb',16488],
+   ['prop-fridge-row','https://tevy.dev/models/glass-door-fridge-row/v1/lod1.glb',13435]
+  ]){
+   const rec=worldManifest.files.find(r=>r.file===asset+'-png.glb');
+   assert.ok(propBank.has(asset)&&rec?.source===source&&rec.provider==='Tevy'&&rec.license==='CC0-1.0'&&rec.triangles>0&&rec.triangles<=budget,'Required original stocked retail model: '+asset);
+  }
+  const floorBox=visibleModelBounds(sample.getObjectByName('CVS_FloorSlab'));
+  const partition=visibleModelBounds(sample.getObjectByName('CVS_Partition'));
+  const limits=[floorBox.min.x,floorBox.max.x,floorBox.min.z,floorBox.max.z];
+  const cooler=visibleModelBounds(sample.getObjectByName('CVS_WalkInCooler'));
+  const rear=Math.max(partition.max.z,cooler.max.z);
+  const depth=propBank.get('prop-chiller').size[2];
+  const chillerZ=rear+depth/2+.18;
+  const fridgeSize=propBank.get('prop-fridge-row').size;
+  assert.ok(fridgeSize.every((v,i)=>Math.abs(v-[3.75,2.1,1.01][i])<.20),'Unexpected original glass-door fridge dimensions: '+fridgeSize);
+  const fridgeZ=rear+fridgeSize[2]/2+.18;
+  // Face the open chiller toward +Z (the customer aisle). Keep a continuous
+  // central entry lane and ample space between stocked shelf rows.
+  const requests=[{index:518,type:'chiller',asset:'prop-chiller',yaw:0,
+   points:[...([3.8,3.55,4.05,3.3,4.3].flatMap(x=>[chillerZ,chillerZ+.08,chillerZ+.16].map(z=>[x,z])))]},
+   // One original five-door beverage row replaces the previous empty doors.
+   // Prioritize wall fixtures before fitting the four gondolas into the aisles.
+   {index:519,type:'chiller',asset:'prop-fridge-row',yaw:0,
+    points:[-5.3,-5.7,-4.9,-6.1,-4.5,-6.5,-4.1].flatMap(x=>[fridgeZ,fridgeZ+.08,fridgeZ+.16].map(z=>[x,z]))}];
+  for(const [i,x] of [-6.25,-2.9,2.85,5.75].entries()){
+   const points=[x,x-.16,x+.16,x-.32,x+.32].flatMap(xx=>[1.9,2.05,1.75,2.2,1.6].map(z=>[xx,z]));
+   requests.push({index:512+i,type:'shelf',asset:'prop-shelf',yaw:Math.PI/2,points});
+  }
+  const allowed=(x,z,sz)=>z-sz[2]/2>=rear+.11&&z+sz[2]/2<=limits[3]-.85
+   &&(x+sz[0]/2<=entrance.x-1.15||x-sz[0]/2>=entrance.x+1.15);
+  const stocked=furnish(sample,requests,limits,floor,allowed,[checkout],1.10);
+  assert.equal(stocked.filter(p=>p.asset==='prop-chiller').length,1,'Original dairy chiller has no verified floor placement');
+  assert.equal(stocked.filter(p=>p.asset==='prop-fridge-row').length,1,'Original glass-door fridge has no verified floor placement');
+  assert.equal(stocked.filter(p=>p.asset==='prop-shelf').length,4,'Four original shelf rows must fit without blocked aisles');
+  fit.furniture=[checkout,...stocked];
+  console.log('Original embedded checkout:',JSON.stringify(checkout));
+  console.log('Original stocked supermarket:',JSON.stringify(stocked));
  }else if(key==='shop-a'&&entrance.usable){
   const points=grid(-s[2]*.36,s[2]*.36,-s[0]*.36,s[0]*.25);
   const preferred=[[[-4,1],[-7,1]],[[4,1],[7,1]],[[-4,-3],[-7,-3]],[[4,-3],[7,-3]]];
   const requests=preferred.map((p,i)=>({index:512+i,type:'shelf',asset:'prop-shelf',yaw:Math.PI/2,points:[...p,...points]}));
   requests.unshift({index:517,type:'checkout',asset:'prop-checkout',yaw:0,points:[[4,s[0]*.28],[-4,s[0]*.28],...points]},
-   {index:518,type:'chiller',asset:'prop-chiller',yaw:0,points:[[0,-s[0]*.34],[-6,-s[0]*.34],[6,-s[0]*.34],...points]});
+   {index:518,type:'chiller',asset:'prop-chiller',yaw:0,points:[[0,-s[0]*.34],[-6,-s[0]*.34],[6,-s[0]*.34],...points]},
+   {index:519,type:'chiller',asset:'prop-fridge-row',yaw:0,points:[[-6,-s[0]*.34],[6,-s[0]*.34],...points]});
   fit.furniture=furnish(sample,requests,[-s[2]/2,s[2]/2,-s[0]/2,s[0]/2],floor,(x,z,size)=>z+size[2]/2<s[0]/2-1.6&&(z<0||Math.abs(x-entrance.x)>size[0]/2+1.15));
   console.log('Original supermarket furniture:',fit.furniture.map(p=>p.asset+'@'+p.center.map(v=>v.toFixed(2)).join(',')).join(' | ')||'no verified placement');
  }
@@ -291,6 +336,30 @@ for(const [key,catalogue,cap,triangleBudget] of [
  const fitted=fitConstructionPart(raw,p),actual=new THREE.Box3().setFromObject(fitted);
  assert.ok(Math.abs(actual.min.y-.015)<.002,key+' wrong ground alignment');
  assert.ok(actual.getSize(new THREE.Vector3()).toArray().every((v,i)=>Math.abs(v-fittedSize[i])<.003),key+' incorrect proportional fit');
+ if(key==='construction-frame'){
+  const local=fitConstructionPart(raw,{...p,position:[0,0,0]});
+  const groups=constructionFrameColliders(local);
+  profiles.construction[key].collisionGroups=groups;
+  console.log('Original concrete frame collision tiles:',groups.length,'physical boxes:',groups.reduce((n,g)=>n+g.pieces.length,0));
+ }
+ if(key==='construction-excavator'){
+  // Keep the installed original asset. Use a named cab when the LOD
+  // has one, otherwise use an unobstructed elevated operator view.
+  const local=fitConstructionPart(raw,{...p,position:[0,-.07,0],yaw:Math.PI});
+  const cabins=[];
+  local.traverseVisible(o=>{
+   if(!/(^|[_. -])(cab|cabin|operator.?cab)([_. -]|$)/i.test(o.name))return;
+   const bb=new THREE.Box3().setFromObject(o),ss=bb.getSize(new THREE.Vector3());
+   if(!bb.isEmpty()&&ss.x>.35&&ss.x<2.8&&ss.y>.65&&ss.y<3.2&&ss.z>.4&&ss.z<3.4)cabins.push({bb,ss});
+  });
+  cabins.sort((a,b)=>b.ss.x*b.ss.y*b.ss.z-a.ss.x*a.ss.y*a.ss.z);
+  const c=cabins[0];
+  const eye=c?[c.bb.getCenter(new THREE.Vector3()).x,c.bb.min.y+c.ss.y*.72,c.bb.getCenter(new THREE.Vector3()).z-.08]:[0,fittedSize[1]+.65,fittedSize[2]*.12];
+  const driver=c?{eye,position:[eye[0],eye[1]-.91,eye[2]+.16],scale:.85,roof:c.bb.max.y}:null;
+  profiles.construction[key].operatorEye=eye;
+  profiles.construction[key].operatorDriver=driver;
+  console.log('Excavator measured operator view:',JSON.stringify({eye,hasCab:!!c}));
+ }
  console.log('Original construction model verified:',key,record.triangles,'triangles',fmt(fittedSize));
 }
 // Exercise the runtime metric fit with the actual downloaded GLBs.
