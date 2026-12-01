@@ -1639,7 +1639,8 @@ import {attachServiceBeacons} from './free_traffic.js';
 }
 console.log('Native warning lights preferred; measured cab roof fixture never floats or duplicates original lights');
 
-import {configureHotelWindowCamera,applyRoomDaylight,hotelWindowCoverage,hotelWindowCovers,HOTEL_WINDOW_APERTURE_X,HOTEL_WINDOW_PLANE_X,HOTEL_WINDOW_WORLD} from './architecture.js';
+import {configureHotelWindowCamera,applyRoomDaylight,hotelWindowCoverage,hotelWindowCovers,hotelWindowTextureTransform,hotelWindowNeedsRender,hotelWindowWorldPoint,HOTEL_WINDOW_DISPLAY,HOTEL_WINDOW_APERTURE_X,HOTEL_WINDOW_PLANE_X,HOTEL_WINDOW_WORLD} from './architecture.js';
+import {RoomRenderer} from './renderer.js';
 {
  const camera=new THREE.PerspectiveCamera(65,1,.05,160),world=HOTEL_WINDOW_WORLD;
  for(const eye of [[0,1.65,0],[-4.3,1.65,-1],[-3.2,1.1,.7],[2,1.9,-2],[-4.7,.45,-4.5],[-4.7,2.5,4.5]]){
@@ -1670,6 +1671,59 @@ import {configureHotelWindowCamera,applyRoomDaylight,hotelWindowCoverage,hotelWi
  applyRoomDaylight(r,1);assert.equal(r.roomSun.intensity,0);
 }
 console.log('Live hotel window off-axis projection, parallax and synchronized curtain/daylight verified');
+
+// Test the complete correspondence: a fixed world landmark projects to
+// exactly the same room-camera pixel through the stationary display as its
+// virtual 3D position would. This tests far/near geometry, not just corners.
+{
+ const display=HOTEL_WINDOW_DISPLAY,windowCam=new THREE.PerspectiveCamera(65,1,.05,160),roomCam=new THREE.PerspectiveCamera(65,16/9,.05,350);
+ for(const x of [-4.65,-4.3,-3,0,4.65])for(const y of [.25,1.1,1.65,3.8])for(const z of [-14.5,-4.65,-1,0,4.65]){
+  const eye=[x,y,z],e=new THREE.Vector3(...eye),coverage=hotelWindowCoverage(eye,.10),uv=hotelWindowTextureTransform(coverage);
+  assert.ok(hotelWindowCovers(display,coverage),'fixed backing covers legal eye and corridor');
+  configureHotelWindowCamera(windowCam,eye,130,coverage);
+  for(const [ay,az] of [[.92,-2.3],[1.74,-1],[2.56,.3]]){
+   const opening=new THREE.Vector3(HOTEL_WINDOW_APERTURE_X,ay,az);
+   const direction=opening.clone().sub(e);
+   for(const depth of [6,25,100]){
+    const landmark=e.clone().addScaledVector(direction,(eye[0]-HOTEL_WINDOW_PLANE_X+depth)/(eye[0]-HOTEL_WINDOW_APERTURE_X));
+    const q=hotelWindowWorldPoint(landmark.toArray()).project(windowCam);
+    const hit=e.clone().addScaledVector(direction,(HOTEL_WINDOW_PLANE_X-x)/direction.x);
+    const u=.5+(display.z-hit.z)/display.width,v=.5+(hit.y-display.y)/display.height;
+    assert.ok(Math.abs((u*uv.repeat[0]+uv.offset[0])*2-1-q.x)<1e-7,'fixed landmark horizontal texture projection');
+    assert.ok(Math.abs((v*uv.repeat[1]+uv.offset[1])*2-1-q.y)<1e-7,'fixed landmark vertical texture projection');
+    for(const delta of [-.35,0,.35]){
+     roomCam.position.copy(e);roomCam.lookAt(HOTEL_WINDOW_APERTURE_X,1.74+delta,-1+delta);roomCam.updateMatrixWorld(true);
+     const projected=landmark.clone().project(roomCam),throughWindow=hit.clone().project(roomCam);
+     assert.ok(Math.abs(projected.x-throughWindow.x)<1e-7&&Math.abs(projected.y-throughWindow.y)<1e-7,'fixed 3D landmark must match room ray through window');
+    }
+   }
+  }
+ }
+ assert.ok(hotelWindowNeedsRender([-3,1.65,-1],[-3,1.65,-.99],16,0,125),'translation requires same-frame projection');
+ assert.ok(hotelWindowNeedsRender([-3,1.65,-1],[-3,1.64,-1],16,0,200),'crouch requires same-frame projection on mobile');
+ assert.ok(!hotelWindowNeedsRender([-3,1.65,-1],[-3,1.65,-1],16,0,125),'look rotation at fixed eye can reuse exact off-axis image');
+ assert.ok(hotelWindowNeedsRender([-3,1.65,-1],[-3,1.65,-1],125,0,125),'idle image still refreshes dynamic world');
+}
+{
+ // Invoke the actual renderer methods with a GPU-free renderer spy.
+ const room=new THREE.Scene(),outside=new THREE.Scene(),camera=new THREE.PerspectiveCamera(65,1,.05,350),sky=new THREE.Group();
+ outside.add(sky);let target=null,renders=0,prepares=0;
+ const r={scene:room,camera,xrMode:{active:false},curtainProgress:0,
+  renderer:{shadowMap:{enabled:true},getRenderTarget:()=>target,setRenderTarget:v=>{target=v;},clear:()=>{},
+   render:(scene,cam)=>{assert.equal(scene,outside);assert.equal(target,r.windowTarget);assert.ok(cam.isPerspectiveCamera);renders++;}}};
+ RoomRenderer.prototype.setWindowWorld.call(r,{scene:outside,terrain:{},sky},()=>prepares++);
+ const mesh=r.worldWindow,position=mesh.position.clone(),scale=mesh.scale.clone();
+ const draw=(eye,now,look=-1)=>{camera.position.set(...eye);camera.lookAt(-5.12,1.74,look);RoomRenderer.prototype.drawWindowWorld.call(r,eye,false,now);};
+ draw([-3,1.65,-1],1000);assert.equal(renders,1);assert.equal(prepares,1);
+ for(let i=1;i<=5;i++)draw([-3,1.65,-1+i*.025],1000+i*16);
+ assert.equal(renders,6,'no stale texture on any moving frame');assert.equal(prepares,1,'camera refresh must not multiply world simulation');
+ const same=[-3,1.65,-.875];draw(same,1096,-1.2);assert.equal(renders,6,'look-only rotation at fixed eye');
+ draw(same,1130,-1.2);assert.equal(renders,7);assert.equal(prepares,2);
+ assert.ok(mesh.position.equals(position)&&mesh.scale.equals(scale),'display must remain stationary');
+ assert.equal(target,null);assert.equal(r.renderer.shadowMap.enabled,true);
+ r.windowTarget.dispose();mesh.geometry.dispose();mesh.material.dispose();
+}
+console.log('Fixed window geometry, exact landmark reprojection and movement-frame refresh verified');
 
 // A corrected NPC must not interpolate back into an occupied car.
 {

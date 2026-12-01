@@ -6,7 +6,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { buildArchitecture, applyRoomDaylight, configureHotelWindowCamera, hotelWindowCoverage, hotelWindowCovers, HOTEL_WINDOW_PLANE_X, HOTEL_WINDOW_APERTURE_X } from './architecture.js';
+import { buildArchitecture, applyRoomDaylight, configureHotelWindowCamera, hotelWindowCoverage, hotelWindowTextureTransform, hotelWindowNeedsRender, HOTEL_WINDOW_DISPLAY, HOTEL_WINDOW_PLANE_X, HOTEL_WINDOW_APERTURE_X } from './architecture.js';
 export { curtainBounds } from './architecture.js';
 import { XRMode } from './xr.js';
 import { createFlashlight, updateFlashlight } from './flashlight.js';
@@ -481,44 +481,61 @@ export class RoomRenderer {
   }
   setWindowWorld(view,prepare=null){
     if(this.worldWindow)this.worldWindow.visible=false;
-    this.windowCoverage=null;this.windowRetryAt=-Infinity;
+    this.windowEye=null;this.windowPreparedAt=-Infinity;this.windowRenderedAt=-Infinity;this.windowRetryAt=-Infinity;
     if(!view){this.windowWorld=null;return;}
     if(!this.worldWindow){
       this.windowTarget=new THREE.WebGLRenderTarget(640,404,{depthBuffer:true});
       const material=new THREE.MeshBasicMaterial({map:this.windowTarget.texture,side:THREE.FrontSide,
         transparent:false,opacity:1,depthWrite:true,depthTest:true,fog:false});
-      this.worldWindow=new THREE.Mesh(new THREE.PlaneGeometry(1,1),material);
+      // Keep the display geometry fixed in room coordinates. The render
+      // texture's UV transform selects the exact current off-axis crop.
+      material.onBeforeCompile=shader=>{
+        shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+#ifdef USE_MAP
+ if(any(lessThan(vMapUv,vec2(0.0)))||any(greaterThan(vMapUv,vec2(1.0))))discard;
+#endif
+#include <map_fragment>`);
+      };
+      const display=HOTEL_WINDOW_DISPLAY;
+      this.worldWindow=new THREE.Mesh(new THREE.PlaneGeometry(display.width,display.height),material);
       this.worldWindow.name='Live Free World window';
-      this.worldWindow.position.set(HOTEL_WINDOW_PLANE_X,1.74,-1);this.worldWindow.rotation.y=Math.PI/2;
+      this.worldWindow.position.set(HOTEL_WINDOW_PLANE_X,display.y,display.z);this.worldWindow.rotation.y=Math.PI/2;
       this.worldWindow.userData.noImpact=true;this.worldWindow.visible=false;
       this.scene.add(this.worldWindow);
       this.windowAperture=new THREE.Box3(new THREE.Vector3(HOTEL_WINDOW_APERTURE_X,.91,-2.31),new THREE.Vector3(-4.87,2.57,.31));
       this.windowCamera=new THREE.PerspectiveCamera(65,1,.05,160);
     }
-    this.windowWorld={view,prepare};this.windowRenderedAt=-Infinity;
+    this.windowWorld={view,prepare};
   }
-  drawWindowWorld(eye,mobile){
+  drawWindowWorld(eye,mobile,now=performance.now()){
     const w=this.worldWindow,source=this.windowWorld;
     if(!w||!source||!source.view.terrain||this.xrMode.active)return;
-    const now=performance.now();
     this.camera.updateMatrixWorld(true);
     const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
     if(eye[0]<=HOTEL_WINDOW_APERTURE_X+.05||this.curtainProgress>.995||!frustum.intersectsBox(this.windowAperture)||now<this.windowRetryAt)return;
-    const needed=hotelWindowCoverage(eye);
-    // Refresh immediately if motion exposes an edge of the previous image.
-    if(w.visible&&hotelWindowCovers(this.windowCoverage,needed)&&now-this.windowRenderedAt<(mobile?200:125))return;
-    const coverage=hotelWindowCoverage(eye,.45);
+    const interval=mobile?200:125;
+    if(w.visible&&!hotelWindowNeedsRender(this.windowEye,eye,now,this.windowRenderedAt,interval))return;
+    const coverage=hotelWindowCoverage(eye,.10);
     const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130,coverage);
-    const dt=Math.min(.25,Number.isFinite(this.windowRenderedAt)?(now-this.windowRenderedAt)/1000:.125);
     const r=this.renderer,old=r.getRenderTarget(),shadows=r.shadowMap.enabled;
     try{
-      source.prepare?.(now,observer,dt);
+      // The public-world simulation, weather, LOD and NPC poses retain the
+      // bounded 5/8 Hz preview budget. Camera projection alone is refreshed
+      // every rendered frame while the observer moves.
+      if(now-this.windowPreparedAt>=interval){
+        const dt=Math.min(.25,Number.isFinite(this.windowPreparedAt)?(now-this.windowPreparedAt)/1000:interval/1000);
+        source.prepare?.(now,observer,dt);this.windowPreparedAt=now;
+      }
+      // The infinite sky follows the eye without shifting fixed buildings.
+      source.view.sky?.position.set(observer.x,observer.y,observer.z);
+      const far=source.view.scene.userData.worldViewFar??130;
+      if(cam.far!==far)configureHotelWindowCamera(cam,eye,far,coverage);
       r.shadowMap.enabled=false;r.setRenderTarget(this.windowTarget);r.clear();r.render(source.view.scene,cam);
-      w.position.set(HOTEL_WINDOW_PLANE_X,coverage.y,coverage.z);
-      w.scale.set(coverage.width,coverage.height,1);w.updateMatrixWorld(true);
-      this.windowCoverage=coverage;w.visible=true;this.windowRenderedAt=now;
+      const uv=hotelWindowTextureTransform(coverage),texture=this.windowTarget.texture;
+      texture.repeat.set(...uv.repeat);texture.offset.set(...uv.offset);texture.updateMatrix();
+      this.windowEye=[...eye];w.visible=true;this.windowRenderedAt=now;
     }catch(error){
-      w.visible=false;this.windowCoverage=null;this.windowRetryAt=now+2000;
+      w.visible=false;this.windowEye=null;this.windowRetryAt=now+2000;
       console.warn('Free World window rendering:',error.message||error);
     }finally{r.setRenderTarget(old);r.shadowMap.enabled=shadows;}
   }
