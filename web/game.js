@@ -50,6 +50,7 @@ function updatePerformanceHud(now,jsMs){
   'Straßenmodelle: Ampeln '+freeView.traffic.signals.modelStatus+' | Laternen '+freeView.village.roads.lampModelStatus,
   ...[freeView.traffic.signals.modelError,freeView.village.roads.lampModelError].filter(Boolean).map(e=>'Straßenmodell: '+e),
   'Stadtmodelle: '+Object.entries(freeView.village.modelStatus||{}).map(([k,v])=>k+':'+v).join(' | '),
+  ...[...freeView.village.buildings.values()].filter(e=>e.imported?.visible&&e.imported.userData.buildingFit).map(e=>e.row.modelKey+': '+e.row.bounds[1].join(' × ')+' m; GLB-Skalierung '+e.imported.userData.buildingFit.scale.map(v=>v.toFixed(2)).join('/')),
   ...Object.entries(freeView.village.modelErrors||{}).filter(([,v])=>v).map(([k,v])=>'Stadt-Asset '+k+': '+v),
   'Service-Modelle: '+Object.entries({...freeView.traffic.service.modelStatus,...freeView.traffic.medical.modelStatus}).map(([k,v])=>k+':'+v).join(' | '),
   ...Object.entries({...freeView.traffic.service.modelErrors,...freeView.traffic.medical.modelErrors}).filter(([,v])=>v).map(([k,v])=>'Service-Asset '+k+': '+v),

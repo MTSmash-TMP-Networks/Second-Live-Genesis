@@ -1252,6 +1252,38 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(again.rows[key]['hp'],100)
             self.assertNotIn(key,again.regrow_at)
 
+    def test_metric_village_and_service_layout(self):
+        from village import make_scenery
+        from village_structure import BUILDING_LAYOUT,door_definition,interior_layout,colliders_for,prism_overlap
+        from vehicle_service import station_at
+        rows=[r for r in make_scenery() if r['kind']!='tree']
+        self.assertEqual(len(rows),6)
+        for row in rows:
+            profile=BUILDING_LAYOUT['village'][row['modelKey']]
+            self.assertEqual(row['bounds'][1],profile['size'])
+            row['damage']={};row['door']=door_definition(row);row['interior']=interior_layout(row)
+            d=row['door'];floor=d['floor'];s=row['bounds'][1]
+            self.assertAlmostEqual(d['height']-floor,profile['doorClearHeight'])
+            self.assertEqual(d['width'],profile['doorWidth'])
+            self.assertLess(profile['frontTop'],s[1]*.86)
+            for item in row['interior']:
+                b,size=item['bounds']
+                self.assertAlmostEqual(b[1],floor,places=5)
+                self.assertLess(b[1]+size[1],profile['frontTop'])
+            # Open doorway is clear; both adjacent facade wings remain solid.
+            d['open']=True;parts=list(colliders_for(row))
+            for dz,blocked in ((0,False),(d['width']/2+.35,True),(-d['width']/2-.35,True)):
+                body=([d['front']-d['side']*.4-.20,floor+.015,d['z']+dz-.20],[.40,1.60,.40])
+                self.assertEqual(any(prism_overlap(*body,p) for p in parts),blocked)
+        station=station_at(18.,78.);fit=station['modelFit']['workshop']
+        floor=next(p for p in station['parts'] if p['id']=='fuel:shop-floor')
+        fascia=next(p for p in station['parts'] if p['id']=='fuel:shop-fascia')
+        roof=next(p for p in station['parts'] if p['id']=='fuel:shop-roof')
+        self.assertAlmostEqual(floor['bounds'][0][1]+floor['bounds'][1][1],fit['floor'])
+        self.assertAlmostEqual(fascia['bounds'][0][1],fit['openingHeight'])
+        self.assertAlmostEqual(roof['bounds'][0][1]+roof['bounds'][1][1],fit['size'][1])
+        self.assertGreater(fit['openingHeight'],3.2)
+
     def test_village_structural_damage_repair_persistence(self):
         from free_world import FreeWorld
         from village_structure import parts_for, part_index, prism_overlap, prism_ray

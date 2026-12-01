@@ -6,7 +6,7 @@ import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
 import {NatureSurface} from './free_nature.js';
 import {TrafficView} from './free_traffic.js';
-import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,villageSurfaceIntact,patchVillageShader} from './village_damage.js';
+import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {ShotEffects} from './shotfx.js';
@@ -394,13 +394,13 @@ export class FreeWorldView{
      const root=entry.doorPivot;
      return root&&!row.door?.open&&Math.abs(root.rotation.y)<.025&&(!entry.slidingDoors||entry.slidingDoors.every(e=>Math.abs(e.leaf.position.z-e.z)<.025))?[{root,kind:entry.slidingDoors?'glass':'wood'}]:[];
     }
-    const root=entry.imported||entry.fallback;
-    return [{root,kind:'wall',accept:p=>{const u=entry.mask.uniforms,lo=u.villageDoorMin.value,hi=u.villageDoorMax.value;const inside=(a,b)=>p.x>=a.x&&p.x<=b.x&&p.y>=a.y&&p.y<=b.y&&p.z>=a.z&&p.z<=b.z;return !(u.villageHasDoor.value&&inside(lo,hi))&&!(u.villageInteriorClear.value&&inside(u.villageInteriorMin.value,u.villageInteriorMax.value))&&villageSurfaceIntact(row,p);},decorate:mesh=>{
+    const roots=entry.imported?[[entry.nativeRoot,entry.cityFit?entry.mask.nativeUniforms:entry.mask.uniforms],[entry.fittedRoot,entry.mask.uniforms]]:[[entry.fallback,entry.mask.uniforms]];
+    return roots.filter(([root])=>root).map(([root,u])=>({root,kind:'wall',accept:p=>villageMaskAccept(u,p)&&villageSurfaceIntact(row,p),decorate:mesh=>{
      const material=mesh.material.clone();
-     material.onBeforeCompile=shader=>patchVillageShader(shader,entry.mask.uniforms,false);
-     material.customProgramCacheKey=()=> 'world-impact-fracture-v2-entrance';
+     material.onBeforeCompile=shader=>patchVillageShader(shader,u,false);
+     material.customProgramCacheKey=()=> 'world-impact-fracture-v3-metric-facade';
      material.needsUpdate=true;mesh.material=material;mesh.userData.ownedImpactMaterial=true;
-    }}];
+    }}));
    }
    return [];
   });

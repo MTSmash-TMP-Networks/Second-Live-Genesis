@@ -3,6 +3,7 @@ import math
 
 from vehicle_service import RecoveryGrid, CELL, overlap_box, yaw_to
 from service_damage import init_service_health, service_health, station_ready
+from village_structure import BUILDING_LAYOUT
 
 WIDTH, LENGTH, HEIGHT = 2.25, 4.8, 2.65
 PICKUP_DELAY, LOAD_TIME, TREAT_TIME = 3., 2.5, 8.
@@ -36,7 +37,8 @@ def hospital_at(x, z):
         add('parking-line-'+str(i),[px,.054,7.2],[.08,.015,5.8],'#f9f9ee',False)
     return {'id':'medical-hospital','origin':[x,0.,z],
             'bounds':[[x-11.,0.,z-11.],[22.,11.5,22.]],
-            'parts':parts,'home':[x,.085,z+6.],'exit':[x+6.,0.,z+3.]}
+            'parts':parts,'home':[x,.085,z+6.],'exit':[x+6.,0.,z+3.],
+            'modelFit':{'hospital':BUILDING_LAYOUT['service']['hospital']}}
 
 
 def choose_hospital(world):

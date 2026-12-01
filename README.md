@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.51 · Model Source Integrity**
+**v0.15.52 · Metric Buildings & Entrances**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.52 – Metric Buildings & Entrances
+
+- Gemeinsamer Gebäude-Maßplan: Wohnhäuser 6,60/6,80 m, Markt 4,65 m, Café 4,30 m; Grundrisse und bestehende Grundstücke bleiben gleich. Die Werkstatt hat jetzt eine 3,70 m hohe freie Einfahrt, durchgehenden Boden und einen 4,54 m hohen Dachabschluss.
+- Ein zu großes natives Schaufenster wird nicht mehr als unsichtbare Wand oder frei stehende Tür dargestellt: Nur die unpassende untere Front wird durch metrische Wand-/Fenster-/Türbereiche ergänzt. Das importierte GLB mit seinen restlichen Texturen und Dachdetails bleibt erhalten.
+- Native Freischnitte gelten nur für das importierte Modell, nicht für neue Fassadenteile, Fundament oder Schadensschnittflächen. Trefferprojektion nutzt dieselben Grenzen.
+- 1,80 m breite zweiflügelige Ladentüren und 1,10 m breite Haustüren, mit derselben Öffnung für Browser, NPCs und Host. Bestehende Schadens- und Möbel-IDs bleiben erhalten.
+- Modellmessung verwirft Treffer auf der gegenüberliegenden Innenwand; F3 zeigt Zielmaße und Skalierungsfaktoren. Werkstattschild und Freiraum werden aus den tatsächlichen Bauteilen abgeleitet.
 
 ## Neu in 0.15.51 – Model Source Integrity
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.52 – Metric Buildings & Entrances
+
+- Gemeinsame metrische Haus-, Laden- und Werkstattprofile mit unveränderten Grundstücken und persistenten Objekt-IDs.
+- Korrekte Fenster-/Türfassade über der echten Bodenhöhe; getrennte GLB-Freischnitte und Schadensdarstellung.
+- Werkstatthalle mit passierbarer 3,70-m-Einfahrt, Fundament und an der Fassade ausgerichtetem Schild.
+- Regressionen für Maße, Fensterfüllungen, Türpassage und native Geometrie in beiden Ausrichtungen.
+
 ## 0.15.51 – Model Source Integrity
 
 - Automatischer Versuch für die fünf exakt gepinnten Premium-Fahrzeuge und aktualisierte offizielle Downloadhost-Kandidaten.

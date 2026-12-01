@@ -2,6 +2,7 @@
 import heapq
 import math
 from service_damage import init_service_health, service_health, station_ready
+from village_structure import BUILDING_LAYOUT
 
 CELL=3.
 MARGIN=1.30
@@ -34,18 +35,24 @@ def station_at(x,z):
         add('pump-'+str(i),[px,.94,-5],[.88,1.58,.65],'#eeeeed')
         add('pump-head-'+str(i),[px,1.52,-5.34],[.65,.32,.035],'#202f39',False)
         add('pump-stripe-'+str(i),[px,.53,-5.35],[.78,.26,.045],'#bd3431',False)
-    add('shop-back',[11.8,1.75,6],[.40,3.5,8.5],'#dedbd3')
+    workshop=BUILDING_LAYOUT['service']['workshop']
+    w,h,d=workshop['size'];cx,_,cz=workshop['center'];floor=workshop['floor']
+    roof=.38;wall_top=h-roof;opening=workshop['openingHeight']
+    # Real metre-scale bay, including a continuous foundation at road height.
+    add('shop-floor',[cx,floor/2,cz],[w,floor,d],'#aaaeb1',False)
+    add('shop-back',[11.8,wall_top/2,cz],[.40,wall_top,8.5],'#dedbd3')
     for i,pz in enumerate((1.85,10.15)):
-        add('shop-side-'+str(i),[7.5,1.75,pz],[9.,3.5,.36],'#d9d9d4')
-    add('shop-roof',[7.5,3.80,6],[9.6,.38,8.9],'#788187')
-    add('shop-fascia',[2.7,3.55,6],[.22,.55,8.9],'#b82e29')
+        add('shop-side-'+str(i),[cx,wall_top/2,pz],[9.,wall_top,.36],'#d9d9d4')
+    add('shop-roof',[cx,h-roof/2,cz],[w,roof,d],'#788187')
+    add('shop-fascia',[cx-w/2,(opening+wall_top)/2,cz],[.22,wall_top-opening,d],'#b82e29')
     add('price-pole',[-10,1.85,-10],[.26,3.7,.26],'#b5b8b8')
     add('price-board',[-10,3.7,-10],[.30,1.8,2.1],'#263a43')
     for i in range(5):
         add('bay-line-'+str(i),[-7+i*2.7,.058,6],[.075,.012,5.6],'#ecebe0',False)
     return {'id':'fuel-service','origin':[x,0.,z],'bounds':[[x-15.,0.,z-11.5],[27.,5.3,23.]],
             'home':[x-9.,.085,z+9.],'drop':[x,.085,z+6.],'bay':[x+7.,.085,z+6.],
-            'driveway':[0.,.085,z+6.],'parts':parts}
+            'driveway':[0.,.085,z+6.],'parts':parts,
+            'modelFit':{key:BUILDING_LAYOUT['service'][key] for key in ('fuel','workshop')}}
 
 def choose_station(world):
     # Existing builds and terrain are not overwritten. If all candidate

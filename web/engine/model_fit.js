@@ -51,7 +51,9 @@ export function measureBuildingEnvelope(root){
     p[across]+=u*size[across];p.y=outer.min.y+size.y*v;
     const d=new THREE.Vector3();d[axis]=-sign;
     const hit=surface(meshes,p,d,extent*1.3,axis,sign);
-    if(hit)hits.push(hit[axis]);
+    // Rays through a shop window must not mistake the far interior wall
+    // for this facade. Keep only the exterior band on the expected side.
+    if(hit&&sign*((sign>0?outer.max[axis]:outer.min[axis])-hit[axis])<=extent*.28)hits.push(hit[axis]);
    }
    const edge=mode(hits,Math.max(.025,extent*.018));
    if(edge!==null)box[sign>0?'max':'min'][axis]=edge;
@@ -123,8 +125,8 @@ export function alignFlatbed(model){
  return {height:.86,reversed:model.rotation.y!==0};
 }
 
-export function fitBuildingShell(aligned,size,center,floorY){
- const measured=measureBuildingEnvelope(aligned);
+export function fitBuildingShell(aligned,size,center,floorY,measurement=null){
+ const measured=measurement||measureBuildingEnvelope(aligned);
  const dimensions=measured.box.getSize(new THREE.Vector3()),c=measured.box.getCenter(new THREE.Vector3());
  const height=measured.outer.max.y-measured.floor;
  if(![dimensions.x,dimensions.z,height].every(v=>Number.isFinite(v)&&v>.05))throw Error('Invalid building envelope');
@@ -132,5 +134,6 @@ export function fitBuildingShell(aligned,size,center,floorY){
  shift.add(aligned);shift.position.set(-c.x,-measured.floor,-c.z);root.add(shift);
  root.scale.set(size[0]/dimensions.x,(size[1]-floorY)/height,size[2]/dimensions.z);
  root.position.set(center[0],floorY,center[2]);root.updateWorldMatrix(true,true);
+ root.userData.buildingFit={source:[dimensions.x,height,dimensions.z],target:[...size],floor:floorY,scale:root.scale.toArray()};
  return root;
 }

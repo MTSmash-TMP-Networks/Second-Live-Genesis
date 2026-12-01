@@ -1,0 +1,90 @@
+{
+  "village": {
+    "house-a": {
+      "size": [
+        10,
+        6.6,
+        10
+      ],
+      "doorWidth": 1.1,
+      "doorClearHeight": 2.12,
+      "frontTop": 2.9,
+      "facade": "house"
+    },
+    "house-b": {
+      "size": [
+        10,
+        6.8,
+        10
+      ],
+      "doorWidth": 1.1,
+      "doorClearHeight": 2.12,
+      "frontTop": 2.9,
+      "facade": "house"
+    },
+    "shop-a": {
+      "size": [
+        10,
+        4.65,
+        10
+      ],
+      "doorWidth": 1.8,
+      "doorClearHeight": 2.2,
+      "frontTop": 3.2,
+      "facade": "market"
+    },
+    "shop-b": {
+      "size": [
+        10,
+        4.3,
+        10
+      ],
+      "doorWidth": 1.8,
+      "doorClearHeight": 2.2,
+      "frontTop": 3.15,
+      "facade": "cafe"
+    }
+  },
+  "service": {
+    "workshop": {
+      "size": [
+        9.6,
+        4.54,
+        8.9
+      ],
+      "center": [
+        7.5,
+        0,
+        6
+      ],
+      "floor": 0.085,
+      "openingHeight": 3.7
+    },
+    "hospital": {
+      "size": [
+        16,
+        11.5,
+        9
+      ],
+      "center": [
+        0,
+        0,
+        -5
+      ],
+      "floor": 0.12
+    },
+    "fuel": {
+      "size": [
+        20,
+        4.58,
+        12
+      ],
+      "center": [
+        0,
+        0,
+        -5
+      ],
+      "floor": 0
+    }
+  }
+}

@@ -10,7 +10,7 @@ MODULES = ('server.py', 'updater_api.py', 'wall_damage.py', 'world_capture.py', 
            'service_damage.py', 'village_maintenance.py', 'village.py', 'village_structure.py',
            'village_assets.py', 'runtime_permissions.py')
 REQUIRED_WEB = ('index.html', 'game.js', 'audio.js', 'updater.js',
-                'engine/renderer.bundle.js', 'engine/wall_layout.json', 'engine/hotel_layout.json', 'engine/lobby_layout.json', 'engine/character_options.json', 'engine/free_world_layout.json', 'engine/free_terrain_layout.json',
+                'engine/renderer.bundle.js', 'engine/wall_layout.json', 'engine/hotel_layout.json', 'engine/lobby_layout.json', 'engine/character_options.json', 'engine/free_world_layout.json', 'engine/free_terrain_layout.json', 'engine/building_layout.json',
                 'assets/polyhaven/manifest.json')
 
 

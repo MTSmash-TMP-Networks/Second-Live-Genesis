@@ -4,7 +4,7 @@ import random
 import sqlite3
 import time
 from contextlib import closing
-from village_structure import VillageStructure, prism_ray, prism_overlap, DOOR_INDEX
+from village_structure import VillageStructure, prism_ray, prism_overlap, DOOR_INDEX, BUILDING_LAYOUT
 
 TREE_REGROW_SECONDS=24*60*60
 NPC_STEP=.05
@@ -65,8 +65,14 @@ def make_scenery(terrain=None):
     for side,x in enumerate((-80,-50)):
         for i,z in enumerate((-49,-30,-11)):
             kind='shop' if i==1 else 'house'
-            size=[10,6 if kind=='shop' else 7.5,10]
-            rows.append({'id':f'building-{side}-{i}','kind':kind,'variant':side*3+i,'label':('MARKT' if side==0 else 'CAFE') if kind=='shop' else '',
+            variant=side*3+i
+            key=kind+'-'+('a' if variant<3 else 'b')
+            fit=BUILDING_LAYOUT['village'][key]
+            size=list(fit['size'])
+            # Keep the existing parcel, doorway centre and furniture IDs;
+            # only the physical building height/entrance dimensions change.
+            rows.append({'id':f'building-{side}-{i}','kind':kind,'variant':variant,'modelKey':key,'fit':dict(fit),
+                         'label':('MARKT' if side==0 else 'CAFE') if kind=='shop' else '',
                          'bounds':[[x-size[0]/2,0,z-size[2]/2],size],'hp':100})
     rng=random.Random(41927)
     def tree(x,z):

@@ -880,7 +880,7 @@ console.log('Free World hotel-style projected impacts, extended-distance surface
 }
 console.log('Village damage shader clips destroyed cells without painting crack patterns on intact surfaces');
 
-import {preparedDoorTriangles,VillageView,orientCityModel} from './village.js';
+import {preparedDoorTriangles,VillageView,orientCityModel,fittedFacadeLayout} from './village.js';
 {
  // Two orientations, closed/open/destroyed door, adjacent intact walls,
  // front face prism clipping after damage, and the original asset leaf split.
@@ -1447,6 +1447,40 @@ import {prepareTrafficSignal,applyTrafficSignal,prepareStreetLamp,batchStreetLam
 console.log('Real street furniture, independent traffic phases, lamp direction, instancing and light pool verified');
 
 import {measureBuildingEnvelope,measureFloor,alignFlatbed,fitBuildingShell} from './model_fit.js';
+import {villageMaskAccept} from './village_damage.js';
+{
+ for(const side of [-1,1]){
+  const x=side===1?-75:-55,z=-30,s=[10,4.65,10],floor=s[1]*.025,top=floor+2.20;
+  const row={id:'metric-market',kind:'shop',variant:1,modelKey:'shop-a',fit:{frontTop:3.20,facade:'market'},bounds:[[side===1?x-10:x,0,z-5],s],damage:{},
+   door:{side,front:x,z,width:1.8,height:top,floor,open:false,bounds:[[side===1?x-.85:x,0,z-.9],[.85,top,1.8]]}};
+  const facade=fittedFacadeLayout(row);
+  assert.ok(Math.abs(facade.floor-floor)<1e-8);
+  assert.ok(facade.panels.some(p=>p.kind==='glass'));
+  const scene=new THREE.Scene(),view=new VillageView(scene),raw=new THREE.Group();
+  const mat=new THREE.MeshStandardMaterial();
+  const box=(size,pos)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(...size),mat);m.position.set(...pos);raw.add(m);};
+  // Deliberately oversized native doorway: only roof, sidewalls and back.
+  box([10,.30,10],[0,.15,0]);box([10,.3,10],[0,5.65,0]);box([.25,5.2,10],[-4.875,2.9,0]);box([.25,5.2,10],[4.875,2.9,0]);box([10,5.2,.25],[0,2.9,-4.875]);
+  const model=orientCityModel(raw),bounds=new THREE.Box3().setFromObject(model);
+  view.assetBank.set('shop-a',{model,box:bounds,size:bounds.getSize(new THREE.Vector3()),city:true,measured:measureBuildingEnvelope(model)});
+  const entry={row,key:'shop-a',fallback:view.fallbackBuilding(row),mask:new VillageDamageMask(row)};view.buildingRoot.add(entry.fallback);entry.release=entry.mask.attach(entry.fallback);
+  view.installModel(entry);scene.updateMatrixWorld(true);
+  assert.ok(entry.imported&&entry.nativeRoot&&entry.fittedRoot&&entry.slidingDoors.length===2);
+  const ray=new THREE.Raycaster();
+  for(const dz of [-3,-1.2,0,1.2,3]){
+   ray.set(new THREE.Vector3(x+side*2,1.5,z+dz),new THREE.Vector3(-side,0,0));ray.near=0;ray.far=3;
+   const hit=ray.intersectObject(entry.fittedRoot,true).find(h=>villageMaskAccept(entry.mask.uniforms,h.point));
+   assert.equal(!!hit,dz!==0,'physical wing must be visible and the doorway empty');
+  }
+  const frontPoint=new THREE.Vector3(x,1.5,z+2);
+  assert.ok(!villageMaskAccept(entry.mask.nativeUniforms,frontPoint));
+  assert.ok(villageMaskAccept(entry.mask.uniforms,frontPoint));
+  assert.equal(entry.doorPivot.position.y,floor);
+  assert.equal(entry.slidingDoors.length,2);
+  entry.release();entry.mask.dispose();
+ }
+}
+console.log('Metric street facades, both orientations, exact glass doorway and native-only clipping verified');
 {
  const root=new THREE.Group(),material=new THREE.MeshStandardMaterial();
  const visible=new THREE.Mesh(new THREE.BoxGeometry(4,4,6),material);

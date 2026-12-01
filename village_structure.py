@@ -3,6 +3,8 @@ The former grid IDs remain stable so stored damage and repairs survive upgrades.
 These are convex game-surface prisms, not a structural-collapse simulation.
 """
 import math
+import json
+from pathlib import Path
 import sqlite3
 from contextlib import closing
 from functools import lru_cache
@@ -13,6 +15,7 @@ Y=(0,.025,.20,.375,.55,.725,.86,1)
 NX=len(XZ)-1
 NY=len(Y)-1
 DOOR_INDEX=448
+BUILDING_LAYOUT=json.loads((Path(__file__).parent/'web/engine/building_layout.json').read_text('utf8'))
 
 def part_index(x,y,z):
     return x+NX*z+NX*NX*y
@@ -66,11 +69,13 @@ def door_definition(row):
     """A centred, street-facing entrance matches the prepared Quaternius models."""
     b,s=row['bounds'];side=1 if b[0]+s[0]/2<-65 else -1
     front=b[0]+s[0] if side==1 else b[0]
-    z=b[2]+s[2]/2;half=.53
-    height=2.04 if row['kind']=='shop' else 2.40
-    # Aperture extends through the front wall. Keep the shallow floor threshold.
-    return {'side':side,'front':front,'z':z,'width':2*half,'height':height,
-            'bounds':[[front-s[0]*.085 if side==1 else front,0.,z-half],[s[0]*.085,height,2*half]],'open':False}
+    fit=row.get('fit',{})
+    z=b[2]+s[2]/2;half=fit.get('doorWidth',1.06)/2
+    floor=b[1]+s[1]*.025
+    height=floor+fit['doorClearHeight'] if 'doorClearHeight' in fit else b[1]+(2.04 if row['kind']=='shop' else 2.40)
+    # The visible leaf and server opening have exactly the same top and width.
+    return {'side':side,'front':front,'z':z,'width':2*half,'height':height,'floor':floor,
+            'bounds':[[front-s[0]*.085 if side==1 else front,b[1],z-half],[s[0]*.085,height-b[1],2*half]],'open':False}
 
 def door_part(row):
     d=row['door'];i=DOOR_INDEX;stage=row.get('damage',{}).get(str(i),0)

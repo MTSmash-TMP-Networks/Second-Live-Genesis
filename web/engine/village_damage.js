@@ -212,6 +212,10 @@ uniform vec3 villageDoorMax;
 uniform float villageInteriorClear;
 uniform vec3 villageInteriorMin;
 uniform vec3 villageInteriorMax;
+uniform float villageFacadeClear;
+uniform vec3 villageFacadeMin;
+uniform vec3 villageFacadeMax;
+bool villageFacadeHole(vec3 p){return villageFacadeClear>0.5&&all(greaterThanEqual(p,villageFacadeMin))&&all(lessThanEqual(p,villageFacadeMax));}
 bool villageInteriorHole(vec3 p){return villageInteriorClear>0.5&&all(greaterThanEqual(p,villageInteriorMin))&&all(lessThanEqual(p,villageInteriorMax));}
 bool villageDoorHole(vec3 p){return villageHasDoor>0.5&&all(greaterThanEqual(p,villageDoorMin))&&all(lessThanEqual(p,villageDoorMax));}
 float villageStageAt(vec3 p){
@@ -248,13 +252,27 @@ float villageStageAt(vec3 p){
 export function patchVillageShader(shader,uniforms){
  Object.assign(shader.uniforms,uniforms);
  shader.vertexShader='varying vec3 vVillageWorld;\n'+shader.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\nvVillageWorld=(modelMatrix*vec4(transformed,1.0)).xyz;');
- shader.fragmentShader=fragmentHeader+shader.fragmentShader.replace('#include <clipping_planes_fragment>','#include <clipping_planes_fragment>\nif(villageDoorHole(vVillageWorld)||villageInteriorHole(vVillageWorld))discard;float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;');
+ shader.fragmentShader=fragmentHeader+shader.fragmentShader.replace('#include <clipping_planes_fragment>','#include <clipping_planes_fragment>\nif(villageDoorHole(vVillageWorld)||villageInteriorHole(vVillageWorld)||villageFacadeHole(vVillageWorld))discard;float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;');
  // Only fully destroyed cells change the surface silhouette. Intact fragments
  // retain their original texture; local impact decals show individual hits.
 }
+// Both the shader and decal projection use the actual shared door prism.
+export function villageDoorClearance(row){
+ const d=row.door,[p,s]=row.bounds;
+ if(!d)return [new THREE.Vector3(),new THREE.Vector3()];
+ const x0=d.side===1?d.front-s[0]*.085:d.front,x1=d.side===1?d.front:d.front+s[0]*.085;
+ return [new THREE.Vector3(x0-.14,p[1]+s[1]*.025+.001,d.z-d.width/2),
+         new THREE.Vector3(x1+.14,d.height+.001,d.z+d.width/2)];
+}
+export function villageMaskAccept(u,p){
+ const inside=(lo,hi)=>p.x>=lo.value.x&&p.x<=hi.value.x&&p.y>=lo.value.y&&p.y<=hi.value.y&&p.z>=lo.value.z&&p.z<=hi.value.z;
+ return !(u.villageHasDoor.value&&inside(u.villageDoorMin,u.villageDoorMax))
+     &&!(u.villageInteriorClear.value&&inside(u.villageInteriorMin,u.villageInteriorMax))
+     &&!(u.villageFacadeClear.value&&inside(u.villageFacadeMin,u.villageFacadeMax));
+}
 // Mirror the shader's face selection when raycasting a visual surface for a decal.
 export function villageSurfaceIntact(row,point){
- const door=row.door;if(door&&Math.abs(point.z-door.z)<=door.width/2&&Math.abs(point.x-door.front)<=1.05&&point.y>=row.bounds[1][1]*.025+.001&&point.y<=door.height)return false;
+ if(row.door){const [lo,hi]=villageDoorClearance(row);if(new THREE.Box3(lo,hi).containsPoint(point))return false;}
  const [origin,size]=row.bounds,p=point.toArray(),q=p.map((x,j)=>clamp((x-origin[j])/size[j],0,.999999));
  let face;
  if(q[1]<.025)face=0;else if(q[1]>=.86)face=1;
@@ -295,7 +313,15 @@ export class VillageDamageMask{
  constructor(row){
   this.data=new Float32Array(65*6*4);this.texture=new THREE.DataTexture(this.data,65,6,THREE.RGBAFormat,THREE.FloatType);
   this.texture.minFilter=this.texture.magFilter=THREE.NearestFilter;this.texture.generateMipmaps=false;this.texture.flipY=false;
-  this.uniforms={villageOrigin:{value:new THREE.Vector3(...row.bounds[0])},villageSize:{value:new THREE.Vector3(...row.bounds[1])},villageSites:{value:this.texture},villageChanged:{value:0},villageInteriorClear:{value:0},villageInteriorMin:{value:new THREE.Vector3()},villageInteriorMax:{value:new THREE.Vector3()},villageHasDoor:{value:row.door?1:0},villageDoorMin:{value:new THREE.Vector3(row.door?row.door.front-1.06:0,row.bounds[1][1]*.025+.001,row.door?row.door.z-row.door.width/2:0)},villageDoorMax:{value:new THREE.Vector3(row.door?row.door.front+1.06:0,row.door?.height||0,row.door?row.door.z+row.door.width/2:0)}};
+  const [doorMin,doorMax]=villageDoorClearance(row);
+  this.uniforms={villageOrigin:{value:new THREE.Vector3(...row.bounds[0])},villageSize:{value:new THREE.Vector3(...row.bounds[1])},villageSites:{value:this.texture},villageChanged:{value:0},
+   villageInteriorClear:{value:0},villageInteriorMin:{value:new THREE.Vector3()},villageInteriorMax:{value:new THREE.Vector3()},
+   villageFacadeClear:{value:0},villageFacadeMin:{value:new THREE.Vector3()},villageFacadeMax:{value:new THREE.Vector3()},
+   villageHasDoor:{value:row.door?1:0},villageDoorMin:{value:doorMin},villageDoorMax:{value:doorMax}};
+  // Only the imported shell is cleared. New physical facade panels, floor
+  // and cut surfaces share damage but never inherit the native-model crop.
+  this.nativeUniforms={...this.uniforms,villageInteriorClear:{value:0},villageInteriorMin:{value:new THREE.Vector3()},villageInteriorMax:{value:new THREE.Vector3()},
+   villageFacadeClear:{value:0},villageFacadeMin:{value:new THREE.Vector3()},villageFacadeMax:{value:new THREE.Vector3()}};
   this.cuts=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial({color:0xc3b2a0,map:cutTexture(),roughness:.98,side:THREE.DoubleSide}));
   this.cuts.material.onBeforeCompile=shader=>{patchVillageShader(shader,this.uniforms);shader.fragmentShader=shader.fragmentShader.replace('float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;','');};
   this.cuts.material.customProgramCacheKey=()=> 'village-cut-door-v2-fitted';
@@ -316,13 +342,13 @@ export class VillageDamageMask{
   this.uniforms.villageChanged.value=changed?1:0;this.texture.needsUpdate=true;
   this.cuts.geometry.dispose();this.cuts.geometry=villageCutGeometry(row);this.cuts.visible=this.cuts.geometry.attributes.position.count>0;
  }
- attach(root){
-  const copies=new Map(),owned=new Set(),uniforms=this.uniforms;
+ attach(root,native=false){
+  const copies=new Map(),owned=new Set(),uniforms=native?this.nativeUniforms:this.uniforms;
   function patch(m,visible){
    m.side=THREE.DoubleSide;m.shadowSide=THREE.DoubleSide;
    const before=m.onBeforeCompile,cache=m.customProgramCacheKey();
    m.onBeforeCompile=function(shader,renderer){before.call(this,shader,renderer);patchVillageShader(shader,uniforms);};
-   m.customProgramCacheKey=()=>cache+'|village-voronoi-v5-fitted-room|'+visible;m.needsUpdate=true;owned.add(m);return m;
+   m.customProgramCacheKey=()=>cache+'|village-voronoi-v6-metric-facade|'+visible;m.needsUpdate=true;owned.add(m);return m;
   }
   function clone(m){if(!copies.has(m))copies.set(m,patch(m.clone(),true));return copies.get(m);}
   root.traverse(o=>{
