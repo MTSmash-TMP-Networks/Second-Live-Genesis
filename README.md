@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.63 · Recorded Vehicle Audio**
+**v0.15.64 · Live Window Browser Verification**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.64 – Zuverlässige Live-Fenster und echter Browser-Test
+
+- Weltzeit und Schlafkonsens werden separat von der umfangreichen Fenstervorschau abgefragt. Der neue authentifizierte, lesende Endpunkt /api/hotel/preview benötigt eine aktive Hotelzimmersitzung und ändert keinen Schlafstatus. Alte kombinierte Abfragen bleiben kompatibel.
+- Beide Ansichten verwenden denselben Server-Zeitanker. Veraltete Anfragen beim Raumwechsel werden abgebrochen; Netzwerk- und Renderfehler werden getrennt angezeigt. Die bisherige fest verankerte Fensterfläche und Bewegungsprojektion bleiben bestehen. Kein Foto-Fallback.
+- Die Hotelanzeige nennt Weltzeit und Fensterstatus. Lokale Canvas-Diagnostik enthält nur Renderzustand, Anzahl gerenderter Frames, Blickposition, Modellanzahl und einen einmaligen kleinen WebGL-Renderziel-Readback.
+- CI startet eine echte isolierte Spielinstanz und Chromium mit WebGL2. Registrierung und Charakterstart laufen über die normale UI. Der Test hält die Fenstervorschau gezielt zurück, prüft weiterlaufende Serverzeit, Live-Geometrie, Bildinhalt, Kamerabewegung, lokale Asset-Anfragen und CSP-/WebGL-Fehler. Diagnose und Screenshot werden als CI-Artefakt gespeichert. Der bestehende Updater verlangt weiterhin erfolgreiche Main-Checks für automatische Freigabe.
+- Dieser Stand übernimmt die noch fehlenden Fensteranforderungen aus dem älteren PR #4, nicht dessen veraltete, konfliktbehaftete Renderer- oder Innenraumänderungen.
 
 ## Neu in 0.15.63 – Echte Fahrzeugaufnahmen und korrigierte Vegetation
 

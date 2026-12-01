@@ -1720,6 +1720,11 @@ console.log('Live hotel window off-axis projection, parallax and synchronized cu
  const same=[-3,1.65,-.875];draw(same,1096,-1.2);assert.equal(renders,6,'look-only rotation at fixed eye');
  draw(same,1130,-1.2);assert.equal(renders,7);assert.equal(prepares,2);
  assert.ok(mesh.position.equals(position)&&mesh.scale.equals(scale),'display must remain stationary');
+ assert.equal(r.windowStats.frames,7);assert.equal(r.windowStats.status,'live');
+ assert.deepEqual(r.windowStats.eye,same);
+ assert.equal(r.windowStats.error,'');
+ RoomRenderer.prototype.setWindowWorld.call(r,null);
+ assert.equal(r.windowStats.frames,0);assert.equal(mesh.visible,false);assert.equal(r.windowWorld,null);
  assert.equal(target,null);assert.equal(r.renderer.shadowMap.enabled,true);
  r.windowTarget.dispose();mesh.geometry.dispose();mesh.material.dispose();
 }

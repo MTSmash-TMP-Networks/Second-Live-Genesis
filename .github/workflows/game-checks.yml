@@ -28,8 +28,8 @@ jobs:
           sudo "$(command -v python)" -m unittest discover -s tests -p test_runtime_permissions.py
   game:
     name: Full Docker build and real GLB delivery
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Build with existing browser and server regressions
@@ -37,9 +37,22 @@ jobs:
       - name: Start isolated test instance
         run: |
           export SECOND_LIVE_TOKEN="$(openssl rand -hex 32)"
-          docker run -d --name second-live-ci -p 127.0.0.1:8765:8765 -e SECOND_LIVE_TOKEN second-live:ci
+          docker run -d --name second-live-ci -p 127.0.0.1:8765:8765 -e SECOND_LIVE_TOKEN -e SECOND_LIVE_GUEST_GAME=1 -e SECOND_LIVE_PERSONAL_WORLD=1 second-live:ci
       - name: Check actual city, service and premium vehicle identity
         run: python3 scripts/model_delivery_smoke.py --revision "$GITHUB_SHA" --require-premium
+      - name: Install Chromium regression runtime
+        run: |
+          npm install --no-audit --no-fund --no-save playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Authenticated Chromium WebGL hotel window
+        run: node scripts/hotel_window_browser_smoke.mjs http://127.0.0.1:8765
+      - name: Save Chromium diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotel-window-browser-diagnostics
+          path: test-results/hotel-window/
+          if-no-files-found: ignore
       - name: Diagnostic logs
         if: always()
         run: docker logs second-live-ci || true
