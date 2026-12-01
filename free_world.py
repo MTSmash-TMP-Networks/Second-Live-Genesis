@@ -137,12 +137,12 @@ def scene_bins(bounds):
 
 class SharedDay:
     """Server clock and one sleep vote per active authenticated account."""
-    def __init__(self,clock=time.monotonic,wall=time.time,offset=0.,save=None):
-        self.clock=clock;self.wall=wall;self.offset=offset;self.save=save
+    def __init__(self,clock=time.monotonic,wall=None,offset=0.,save=None):
+        self.clock=clock;self.wall=wall if wall is not None else lambda:time.time();self.offset=offset;self.save=save
         self.rooms={};self.ready_since=None;self.generation=0
 
-    def phase(self):
-        return ((self.wall()+self.offset)%L['daySeconds'])/L['daySeconds']
+    def phase(self,wall_time=None):
+        return (((self.wall() if wall_time is None else wall_time)+self.offset)%L['daySeconds'])/L['daySeconds']
 
     def night(self):
         p=self.phase()
@@ -186,7 +186,8 @@ class SharedDay:
         else:self.ready_since=None
         if not self.night():
             for r in self.rooms.values():r['sleeping']=False
-        return {'dayPhase':self.phase(),'weatherTime':self.wall(),'night':self.night(),
+        wall_time=self.wall();phase=self.phase(wall_time)
+        return {'dayPhase':phase,'weatherTime':wall_time,'night':phase>=.75 or phase<.25,
                 'sleeping':bool(self.rooms[player]['sleeping']),
                 'sleepCount':sum(bool(r['sleeping']) for r in self.rooms.values()),
                 'online':len(active),'sleepGeneration':self.generation,'skipped':skipped}
@@ -253,7 +254,8 @@ class FreeWorld:
         # Read-only public geometry and actors, without a Free World lease.
         if type(revision) is not int:revision=-1
         service=self.traffic.service
-        result={'revision':self.revision,'dayPhase':self.day.phase(),'weatherTime':self.day.wall(),
+        wall_time=self.day.wall()
+        result={'revision':self.revision,'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time,
                 'vehicles':self.traffic.snapshot(self.players),'trafficTime':self.traffic.simulation_time(),
                 'trafficSignals':self.traffic.flow.snapshot(),'towTruck':service.snapshot() if service else None,
                 'ambulance':self.medical.snapshot(),'npcs':self.village.snapshot(),
@@ -412,9 +414,9 @@ class FreeWorld:
         # a valid revision even though Python treats it as an int subclass).
         if type(revision) is not int:revision=-1
         self.release_invalid_seats(self.clock())
-        wall_time=time.time()
+        wall_time=self.day.wall()
         peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
-        out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.own_textures(player),'dayPhase':self.day.phase(),'weatherTime':wall_time}
+        out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.own_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
         if revision<0:
             out['terrain']=self.terrain.doc
             out['terrainVisual']=self.terrain.visual_packet()
