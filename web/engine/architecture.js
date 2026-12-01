@@ -39,7 +39,27 @@ export function curtainBounds(id,progress){
 // Both the render plane and off-axis projection must use the same bounds.
 export const HOTEL_WINDOW_PLANE_X=-5.38;
 export const HOTEL_WINDOW_APERTURE_X=-5.12;
-export const HOTEL_WINDOW_WORLD={x:-65,y:7.5,z:8};
+// Fixed one-to-one room-to-world rigid transform. The hotel viewpoint never
+// moves with the render texture or the room camera's looking direction.
+export const HOTEL_WINDOW_WORLD=Object.freeze({x:-65,y:7.5,z:8});
+// A stationary display behind the railing. Large enough for every legal room
+// eye (including the old corridor extension); pixels outside the active
+// off-axis crop are discarded, not stretched over the surrounding wall.
+export const HOTEL_WINDOW_DISPLAY=Object.freeze({width:32,height:20,y:1.74,z:-1});
+export function hotelWindowTextureTransform(coverage,display=HOTEL_WINDOW_DISPLAY){
+ const rx=display.width/coverage.width,ry=display.height/coverage.height;
+ return {repeat:[rx,ry],offset:[.5+(coverage.z-display.z)/coverage.width-.5*rx,
+  .5+(display.y-coverage.y)/coverage.height-.5*ry]};
+}
+export function hotelWindowNeedsRender(previousEye,eye,now,last,interval){
+ // Only the dynamic world refresh may be throttled. Never display a texture
+ // captured at a different eye while translating, crouching or jumping.
+ return !previousEye||!Number.isFinite(last)||eye.some((v,i)=>Math.abs(v-previousEye[i])>1e-6)||now-last>=interval;
+}
+export function hotelWindowWorldPoint(point){
+ const {x,y,z}=HOTEL_WINDOW_WORLD;
+ return new THREE.Vector3(x-(point[2]+1),y+point[1]-1.74,z+point[0]-HOTEL_WINDOW_PLANE_X);
+}
 export function hotelWindowCoverage(eye,pad=0){
  const ratio=(eye[0]-HOTEL_WINDOW_PLANE_X)/Math.max(.05,eye[0]-HOTEL_WINDOW_APERTURE_X);
  return {y:eye[1]+(1.74-eye[1])*ratio,z:eye[2]+(-1-eye[2])*ratio,
@@ -50,9 +70,10 @@ export function hotelWindowCovers(outer,inner){
   Math.abs(outer.y-inner.y)+inner.height/2<=outer.height/2+1e-8;
 }
 export function configureHotelWindowCamera(cam,eye,far=130,coverage=hotelWindowCoverage(eye,.45)){
- const {x:cx,y:cy,z:cz}=HOTEL_WINDOW_WORLD,distance=Math.max(.08,eye[0]-HOTEL_WINDOW_PLANE_X);
- const x=cx-(eye[2]+1),y=cy+eye[1]-1.74,z=cz+distance,n=cam.near;
- const centerX=cx-(coverage.z+1),centerY=cy+coverage.y-1.74;
+ const distance=eye[0]-HOTEL_WINDOW_PLANE_X,n=cam.near;
+ if(distance<=0)throw Error('Hotel window eye must be on room side');
+ const {x,y,z}=hotelWindowWorldPoint(eye);
+ const {x:centerX,y:centerY}=hotelWindowWorldPoint([HOTEL_WINDOW_PLANE_X,coverage.y,coverage.z]);
  cam.position.set(x,y,z);cam.lookAt(x,y,z-1);cam.far=far;
  cam.projectionMatrix.makePerspective((centerX-coverage.width/2-x)*n/distance,(centerX+coverage.width/2-x)*n/distance,
   (centerY+coverage.height/2-y)*n/distance,(centerY-coverage.height/2-y)*n/distance,n,far);

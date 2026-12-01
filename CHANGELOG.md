@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.61 – Stable Hotel Window Perspective
+
+- Keep the hotel window display fixed in room coordinates and use the exact current off-axis texture crop with a rigid room-to-world transform.
+- Refresh the image in every translated-eye frame, retaining the bounded idle world simulation cadence and render target resolution; pure look rotation does not invalidate the projection.
+- Verify exact landmark rays, stationary display geometry and movement-frame render scheduling in the renderer regression suite.
+
 ## Modern village model candidates
 
 - Download two modern CC0 house kits and a convenience store via the publisher detail API, verify source SHA-256, resize embedded textures while preserving geometry and scene hierarchy, and retain strict native geometry and delivery checks.

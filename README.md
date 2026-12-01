@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.60 · Village Encounters & Window Coverage**
+**v0.15.61 · Stable Hotel Window Perspective**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.61 – Stabile Fensterperspektive
+
+- Fest montierte Darstellungsfläche hinter dem Fenster und feste, metrische Transformation zwischen Zimmer und Free World. Beim Gehen, Ducken oder Springen wird der Ausblick mit der aktuellen Augenposition im selben Renderframe neu projiziert; kein altes Außenbild wandert über das Fenster.
+- Beim reinen Drehen aus derselben Position bleibt das mathematisch passende Bild gültig. Wetter, NPC- und Fahrzeugvorschau behalten die bisherige 5/8-Hz-Aktualisierung, die Bildauflösung bleibt begrenzt. Tag/Nacht und Vorhänge sind unverändert.
+- Regressionstests prüfen feste 3D-Landmarken aus mehreren Blickwinkeln und die tatsächliche Render-Aktualisierung bei Bewegung.
 
 ## Moderne Dorfgebäude – Build-Kandidaten
 
