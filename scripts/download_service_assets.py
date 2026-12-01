@@ -4,6 +4,7 @@ import hashlib
 import json
 import struct
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
@@ -71,26 +72,38 @@ def validate(raw):
 
 def item(root,key,spec):
     url,page,author=spec
-    try:
-        if not allowed(url):raise ValueError('Unexpected URL')
-        with build_opener(SafeRedirect()).open(Request(url,headers={'User-Agent':'SecondLive/0.15.43 asset-build'}),timeout=20) as res:
-            if not allowed(res.geturl()):raise ValueError('Unexpected download host')
-            raw=res.read(LIMIT+1)
-        tris=validate(raw);name=key+'.glb';dest=root/name;tmp=root/(name+'.tmp')
-        tmp.write_bytes(raw);tmp.replace(dest)
-        print('Service asset:',name,tris,'triangles',flush=True)
-        return {'file':name,'source':url,'page':page,'author':author,'license':'CC0-1.0',
-                'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'triangles':tris}
-    except Exception as exc:
-        print('Optional service asset:',key,exc,'; local fallback remains available',flush=True)
-        return None
+    name=key+'.glb';dest=root/name;tmp=root/(name+'.tmp')
+    last_error=''
+    for attempt in range(3):
+        try:
+            if not allowed(url):raise ValueError('Unexpected URL')
+            with build_opener(SafeRedirect()).open(Request(url,headers={'User-Agent':'SecondLive/0.15.44 asset-build','Referer':page}),timeout=20) as res:
+                if not allowed(res.geturl()):raise ValueError('Unexpected download host')
+                raw=res.read(LIMIT+1)
+            tris=validate(raw)
+            tmp.write_bytes(raw);tmp.replace(dest)
+            print('Service asset:',name,tris,'triangles',flush=True)
+            return {'file':name,'source':url,'page':page,'author':author,'license':'CC0-1.0',
+                    'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'triangles':tris},None
+        except Exception as exc:
+            last_error=str(exc)[:240]
+            tmp.unlink(missing_ok=True)
+            print('Service asset retry:',key,attempt+1,last_error,flush=True)
+            if attempt<2:time.sleep(attempt+1)
+    dest.unlink(missing_ok=True)
+    return None,{'model':key,'stage':'download','error':last_error}
 
 def main(folder):
     root=Path(folder);root.mkdir(parents=True,exist_ok=True)
+    records=[];errors=[]
     with ThreadPoolExecutor(max_workers=3) as pool:
         jobs=[pool.submit(item,root,key,spec) for key,spec in ASSETS.items()]
-        records=[r for job in jobs if (r:=job.result()) is not None]
-    (root/'manifest.json').write_text(json.dumps({'format':'service-source-v1','files':records},indent=2),'utf8')
+        for job in jobs:
+            record,error=job.result()
+            if record:records.append(record)
+            if error:errors.append(error)
+    manifest={'format':'service-source-v1','files':records,'errors':errors,'expected':list(ASSETS)}
+    temp=root/'manifest.json.tmp';temp.write_text(json.dumps(manifest,indent=2),'utf8');temp.replace(root/'manifest.json')
     print(f'Service downloads: {len(records)}/{len(ASSETS)}',flush=True)
 
 if __name__=='__main__':main(sys.argv[1])

@@ -206,7 +206,7 @@ export async function normalizeTraffic(root, decode) {
 export async function normalizeServiceModels(root,decode){
   const folder=path.join(root,'service-models'),manifestPath=path.join(folder,'manifest.json');
   if(!fs.existsSync(manifestPath))return null;
-  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[];
+  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[],errors=Array.isArray(manifest.errors)?manifest.errors.slice():[];
   for(const record of manifest.files||[]){
     if(!/^(fuel|workshop|hospital|ambulance|tow-truck)\.glb$/.test(record.file||''))continue;
     const original=path.join(folder,record.file),name=record.file.replace(/\.glb$/,'-png.glb'),dest=path.join(folder,name);
@@ -219,10 +219,11 @@ export async function normalizeServiceModels(root,decode){
       records.push({...record,file:name,bytes:result.raw.length,source_sha256:record.sha256,
         sha256:createHash('sha256').update(result.raw).digest('hex')});
       console.log('Service model ready:',name);
-    }catch(e){fs.rmSync(dest,{force:true});fs.rmSync(dest+'.tmp',{force:true});console.warn('Optional service model:',record.file,e.message);}
+    }catch(e){fs.rmSync(dest,{force:true});fs.rmSync(dest+'.tmp',{force:true});errors.push({model:record.file.replace(/\.glb$/,''),stage:'conversion',error:String(e.message||e).slice(0,240)});console.warn('Optional service model:',record.file,e.message);}
     finally{fs.rmSync(original,{force:true});}
   }
-  manifest.files=records;manifest.format='service-models-v1';
+  manifest.files=records;manifest.errors=errors;manifest.ready=records.length;manifest.format='service-models-v1';
+  console.log('Service models ready:',records.length,'/ 5');
   fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
   return manifest;
 }

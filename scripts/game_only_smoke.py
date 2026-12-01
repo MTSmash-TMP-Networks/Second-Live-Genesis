@@ -2173,6 +2173,43 @@ class GameOnlyTest(unittest.TestCase):
             legacy=GameStore(folder)
             self.assertEqual(legacy.action({'action':'hit','id':'table'},None)['objects']['table'],75)
 
+    def test_service_models_are_served_via_http(self):
+        # The browser must discover these models via the public asset manifest.
+        # Test the real GET handler, including MIME type, cache and allowlist.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);web=root/'web'
+            folder=web/'assets'/'polyhaven'/'service-models'
+            folder.mkdir(parents=True)
+            blob=room_model_fixture()
+            files=[{'file':key+'-png.glb','bytes':len(blob)}
+                   for key in ('fuel','workshop','hospital','ambulance','tow-truck')]
+            manifest={'format':'service-models-v1','files':files}
+            (folder/'manifest.json').write_text(json.dumps(manifest),'utf8')
+            for entry in files:(folder/entry['file']).write_bytes(blob)
+            (folder/'private.json').write_text('private','utf8')
+            outside=root/'outside.glb';outside.write_bytes(blob)
+            (folder/'outside.glb').symlink_to(outside)
+            with patch('server.WEB',web):
+                srv=create_server(port=0,data_dir=root/'state',guest_game=True)
+                thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
+                url=f'http://127.0.0.1:{srv.server_port}/assets/polyhaven/service-models/'
+                try:
+                    with urllib.request.urlopen(url+'manifest.json',timeout=5) as res:
+                        self.assertEqual(res.status,200)
+                        self.assertEqual(res.headers.get_content_type(),'application/json')
+                        self.assertEqual(res.headers['Cache-Control'],'no-store')
+                        self.assertEqual(json.load(res),manifest)
+                    for entry in files:
+                        with urllib.request.urlopen(url+entry['file'],timeout=5) as res:
+                            self.assertEqual(res.headers.get_content_type(),'model/gltf-binary')
+                            self.assertEqual(res.read(),blob)
+                    for name in ('missing.glb','private.json','outside.glb','%2e%2e/%2e%2e/outside.glb'):
+                        with self.assertRaises(urllib.error.HTTPError) as err:
+                            urllib.request.urlopen(url+name,timeout=5)
+                        self.assertEqual(err.exception.code,404,name)
+                finally:
+                    srv.shutdown();srv.server_close();thread.join(timeout=5)
+
     def test_avatar_assets_and_health_share_get_handler(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

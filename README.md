@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.43 · Service Models & Destruction**
+**v0.15.44 · Service Model Delivery Fix**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.44 – Service Model Delivery Fix
+
+- Die neue Service-Modellliste war versehentlich nicht in der HTTP-Dateifreigabe enthalten (404). Das Manifest und alle fünf GLB-Dateien werden nun über die gleiche lokale Asset-Schnittstelle ausgeliefert.
+- Downloadversuche werden wiederholt. Manifest und F3-Diagnose unterscheiden fehlgeschlagene Downloads, Konvertierungsfehler, HTTP-Fehler und ungültige GLBs. Fehlgeschlagene Ladevorgänge werden nach 30 Sekunden erneut versucht; die vorhandenen Ersatzmodelle bleiben nutzbar.
+- HTTP-Regression prüft die tatsächliche Dateiauslieferung, MIME-Typ, Cache-Header und Schutz vor Pfadtraversierung. Zusätzlicher Konvertierungstest prüft das Service-Manifest.
+- Diagnose nach dem Update: `curl -fsS http://127.0.0.1:8765/assets/polyhaven/service-models/manifest.json` (bei HTTPS entsprechend die eigene Basis-URL verwenden). Erwartet: `format: service-models-v1`, `ready: 5`, leere `errors`-Liste.
 
 ## Neu in 0.15.43 – Service Models & Destruction
 

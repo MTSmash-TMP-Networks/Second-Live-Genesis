@@ -669,9 +669,22 @@ export function towedVehiclePose(truck,id,state){
 // Service GLBs are local, build-validated assets. The game retains the
 // authoritative building parts and vehicle envelope, including when a model
 // source is unavailable. Keep per-service resources independent.
-let serviceManifest;
+let serviceManifest,serviceManifestAt=-Infinity;
 async function serviceFiles(){
- if(!serviceManifest)serviceManifest=fetch('/assets/polyhaven/service-models/manifest.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(m=>new Set(m?.format==='service-models-v1'?(m.files||[]).map(f=>f.file):[])).catch(()=>new Set());
+ if(!serviceManifest||performance.now()-serviceManifestAt>=30000){
+  serviceManifestAt=performance.now();
+  serviceManifest=fetch('/assets/polyhaven/service-models/manifest.json',{cache:'no-store'}).then(async r=>{
+   if(!r.ok)throw Error('Modellmanifest HTTP '+r.status);
+   const m=await r.json();
+   if(m?.format!=='service-models-v1'||!Array.isArray(m.files))throw Error('Ungueltiges Modellmanifest');
+   const files=new Map(m.files.filter(f=>/^(fuel|workshop|hospital|ambulance|tow-truck)-png\.glb$/.test(f.file||'')).map(f=>[f.file,f]));
+   const errors=new Map((m.errors||[]).map(e=>[e.model,e.stage+': '+e.error]));
+   console.info('Second Live service GLBs:',files.size,'/ 5',m.errors||[]);
+   return {files,errors};
+  });
+  // Handle errors at each model loader, without hiding HTTP errors.
+  serviceManifest.catch(()=>{});
+ }
  return serviceManifest;
 }
 function disposeServiceModel(root){
@@ -707,25 +720,30 @@ export function fitServiceModel(raw,key,size,center,bottom=0){
  root.position.set(center[0],bottom,center[2]);root.updateMatrixWorld(true);
  return root;
 }
-async function loadServiceModel(key,size,center,bottom){
+async function loadServiceModel(key,size,center,bottom,onError){
  if(typeof window==='undefined')return null;
- const name=key+'-png.glb';if(!(await serviceFiles()).has(name))return null;
+ const name=key+'-png.glb';
  let raw=null;
  try{
-  const res=await fetch('/assets/polyhaven/service-models/'+name);
-  if(!res.ok)throw Error('HTTP '+res.status);
-  const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await res.arrayBuffer(),'');
+  const manifest=await serviceFiles(),entry=manifest.files.get(name);
+  if(!entry)throw Error(manifest.errors.get(key)||'Modell fehlt im Build');
+  const hash=typeof entry.sha256==='string'?entry.sha256.slice(0,12):'0.15.44';
+  const res=await fetch('/assets/polyhaven/service-models/'+name+'?v='+encodeURIComponent(hash),{cache:'no-cache'});
+  if(!res.ok)throw Error('GLB HTTP '+res.status);
+  const bytes=await res.arrayBuffer();
+  if(bytes.byteLength!==entry.bytes||bytes.byteLength<20||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('GLB-Groesse oder Header ungueltig');
+  const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(bytes,'');
   raw=gltf.scene;const root=fitServiceModel(raw,key,size,center,bottom);
   root.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=true;}});
   root.userData.animations=gltf.animations;
   return root;
- }catch(e){if(raw)disposeServiceModel(raw);console.warn('Optional service model',key,e.message||e);return null;}
+ }catch(e){if(raw)disposeServiceModel(raw);const reason=String(e.message||e).slice(0,160);onError?.(reason);console.warn('Optional service model',key,reason);return null;}
 }
 function servicePartGroup(part){
  const id=part.id||'';return id.startsWith('hospital:')?'hospital':id.startsWith('fuel:shop-')?'workshop':'fuel';
 }
 export class VehicleServiceView{
- constructor(scene,medical=false){this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.assetRoots=new Set();this.modelStatus={};this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;}
+ constructor(scene,medical=false){this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;}
  sync(station,row,trafficTime,received){
   const key=station?JSON.stringify([station.id,station.origin]):null;
   if(key!==this.stationKey){
@@ -774,16 +792,18 @@ export class VehicleServiceView{
  }
  async importBuilding(name,size,center,bottom,parent){
   this.modelStatus[name]='loading';
-  const model=await loadServiceModel(name,size,center,bottom);
+  let reason='';const model=await loadServiceModel(name,size,center,bottom,e=>reason=e);
   if(this.station!==parent){if(model)disposeServiceModel(model);return;}
-  if(!model){this.modelStatus[name]='fallback';return;}
+  if(!model){this.modelStatus[name]='fallback';this.modelErrors[name]=reason;this.retryModels.set(name,{args:[name,size,center,bottom,parent],at:performance.now()+30000,building:true});return;}
+  delete this.modelErrors[name];this.retryModels.delete(name);
   parent.add(model);this.assetRoots.add(model);this.stationModels.set(name,model);this.modelStatus[name]='ready';this.updateStationDamage();
  }
  async importVehicle(name,parent){
   this.modelStatus[name]='loading';
-  const model=await loadServiceModel(name,this.medical?[2.25,2.65,4.8]:[2.5,2.65,6.6],[0,0,0],0);
+  let reason='';const model=await loadServiceModel(name,this.medical?[2.25,2.65,4.8]:[2.5,2.65,6.6],[0,0,0],0,e=>reason=e);
   if(this.truck!==parent){if(model)disposeServiceModel(model);return;}
-  if(!model){this.modelStatus[name]='fallback';return;}
+  if(!model){this.modelStatus[name]='fallback';this.modelErrors[name]=reason;this.retryModels.set(name,{args:[name,parent],at:performance.now()+30000,building:false});return;}
+  delete this.modelErrors[name];this.retryModels.delete(name);
   const old=parent.children.slice(),metric=new THREE.Group();metric.name='Service vehicle metric root';metric.add(model);
   parent.add(metric);this.assetRoots.add(metric);
   // Retain the animated ramp/stretcher and the flashing beacon.
@@ -912,6 +932,11 @@ export class VehicleServiceView{
   root.visible=false;
  }
  step(player,dt,now,time,scoped=false){
+  if(typeof window!=='undefined')for(const [name,retry] of this.retryModels){
+   if(now<retry.at)continue;this.retryModels.delete(name);
+   if(retry.building)void this.importBuilding(...retry.args);else void this.importVehicle(...retry.args);
+   break;
+  }
   if(this.station)this.station.visible=Math.hypot(this.station.position.x-player.x,this.station.position.z-player.z)<(scoped?345:145);
   this.renderPose=null;if(!this.truck||!this.row)return;
   const pose=this.motion.frame(now)||this.row;this.renderPose=pose;this.truck.position.set(...pose.position);this.truck.rotation.y=pose.yaw;
@@ -935,7 +960,7 @@ export class VehicleServiceView{
  }
  clear(){
   this.station?.removeFromParent();this.truck?.removeFromParent();
-  this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.partMeshes.clear();this.modelStatus={};this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
+  this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.partMeshes.clear();this.modelStatus={};this.modelErrors={};this.retryModels.clear();this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
   for(const r of this.owned)r.dispose?.();
   this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;
  }

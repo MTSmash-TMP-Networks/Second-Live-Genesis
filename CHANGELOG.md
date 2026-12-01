@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.44 – Service Model Delivery Fix
+- HTTP-Freigabe des Service-Modellmanifests korrigiert.
+- Download- und Konvertierungsdiagnose, GLB-Prüfung, Wiederholungsversuche und F3-Fehleranzeige.
+- HTTP- und Manifest-Regressionstests.
+
 ## 0.15.43 – Service Models & Destruction
 - Fünf lizenzierte Service-GLBs mit automatischen lokalen Downloads, Texturkonvertierung und sicherem Fallback.
 - Persistente Gebäudeschäden, kollisionsfreier Schutt, Einsatzfahrzeug-Schäden und Wiederaufnahme von Bergungsaufträgen nach Reparatur.

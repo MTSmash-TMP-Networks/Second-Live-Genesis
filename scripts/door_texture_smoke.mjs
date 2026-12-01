@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { convertGLB, readGLB, writeGLB, normalizeDoors, normalizeTraffic, makeDecoder, encodePNG } from './convert_door.mjs';
+import { convertGLB, readGLB, writeGLB, normalizeDoors, normalizeTraffic, normalizeServiceModels, makeDecoder, encodePNG } from './convert_door.mjs';
 
 const ktx = Buffer.alloc(80);
 Buffer.from('ab4b5458203230bb0d0a1a0a', 'hex').copy(ktx);
@@ -74,3 +74,22 @@ try{
  assert.ok(!fs.existsSync(path.join(dir,'sedan-lod1-png.glb')));
 }finally{fs.rmSync(vehicleRoot,{recursive:true,force:true});}
 console.log('Traffic Basis texture normalization, wheel nodes, meshopt preservation and checksum fallback OK');
+
+
+// The exact manifest and filename contract expected by the world renderer.
+const serviceRoot=fs.mkdtempSync(path.join(os.tmpdir(),'sl-service-'));
+try{
+ const dir=path.join(serviceRoot,'service-models');fs.mkdirSync(dir);
+ const files=['fuel.glb','workshop.glb'].map(file=>{fs.writeFileSync(path.join(dir,file),original);return {file,sha256:createHash('sha256').update(original).digest('hex'),bytes:original.length};});
+ files[1].sha256='bad';
+ fs.writeFileSync(path.join(dir,'manifest.json'),JSON.stringify({format:'service-source-v1',files,errors:[{model:'hospital',stage:'download',error:'test unavailable'}]}));
+ const m=await normalizeServiceModels(serviceRoot,decode);
+ assert.equal(m.format,'service-models-v1');assert.equal(m.ready,1);assert.equal(m.files[0].file,'fuel-png.glb');
+ assert.deepEqual(m.errors.map(e=>[e.model,e.stage]),[['hospital','download'],['workshop','conversion']]);
+ const saved=fs.readFileSync(path.join(dir,'fuel-png.glb'));
+ assert.equal(m.files[0].sha256,createHash('sha256').update(saved).digest('hex'));
+ assert.equal(readGLB(saved).doc.images[0].mimeType,'image/png');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8')).ready,1);
+ assert.ok(!fs.existsSync(path.join(dir,'workshop-png.glb')));
+}finally{fs.rmSync(serviceRoot,{recursive:true,force:true});}
+console.log('Service GLB manifest, conversion and actionable failure reporting verified');
