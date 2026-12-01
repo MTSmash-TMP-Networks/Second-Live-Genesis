@@ -1834,3 +1834,18 @@ import {makeVehicleContactShadow,updateVehicleContactShadow} from './free_traffi
  traffic.clear();assert.equal(shadow.mesh.parent,null);
 }
 console.log('Vehicle shadow follows interpolated chassis every frame without stale sun-map casting');
+
+{
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene);
+ const r={id:'water-car',kind:'sedan',color:'#223344',position:[0,.12,0],yaw:0,speed:0,rpm:0,hp:0,npc:false,condition:'sinking',waterLevel:.72,sinkAge:.4,spawnSeq:0};
+ traffic.sync([r],[],100,1000);traffic.step(.016,{x:0,y:0,z:0},null,false,0,1100);
+ const actor=traffic.cars.get(r.id);assert.ok(actor.waterRipple?.visible);
+ assert.equal(nearestVehicle([r],{x:0,y:0,z:0}),null);
+ assert.equal(vehicleVisualState(r).fire,0);
+ traffic.sync([{...r,position:[0,-2.1,0],condition:'submerged',sinkAge:4.5}],[],105,6000);
+ traffic.step(.016,{x:0,y:0,z:0},null,false,0,6100);
+ assert.ok(!actor.waterRipple.visible);
+ assert.equal(nearestVehicle([{...r,condition:'submerged'}],{x:0,y:0,z:0}),null);
+ traffic.clear();assert.equal(actor.waterRipple.parent,null);
+}
+console.log('Sinking vehicle presentation, water ripple, no fire and no interaction with flooded wreck verified');

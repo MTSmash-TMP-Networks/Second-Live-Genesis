@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.15.64 – Live Window Browser Verification
+## 0.15.64 – Live Window, Recorded Audio, Vehicle Shadows & Water
+
+- Serve actual recorded WAV assets through the previously missing public HTTP route; require HTTP hashes, real Chromium decode and non-silent WebAudio output. Keep working engine banks even if the tyre sample cannot be decoded.
+- Remove moving vehicles from the throttled static sun shadow map. Attach terrain-conforming contact shadows to each interpolated pose, including service vehicles.
+- Allow player vehicles into genuine lakes, stall the engine, drift and sink onto the actual deeper bed, safely release the driver, prevent dry-land repair/towing and recycle out-of-sight wrecks. Preserve existing structures during the one-time lake depth migration.
 
 - Separate authenticated public-window snapshots from shared clock/sleep consensus. Preserve the legacy combined API, room membership and fixed-coordinate perspective.
 - Use one authoritative clock anchor, cancel stale requests on room changes, expose independent clock/preview/render diagnostics and verify actual render-target colour once per attached world.

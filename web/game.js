@@ -712,7 +712,8 @@ async function interact(ray=null){if(!canPlay()||busy||lobbyTransition)return;if
   if(primary?.op==='pick_up'){pickUp(primary.id);return;}
   if(doorInView(hit,ray)){if(lobbyEnabled)await enterLobby();else $('notice').textContent='Gemeinsamer Hotelflur nicht verfügbar.';}
 }
-function groundAt(x,z){if(freeState)return freeGround(freeObstacles(freeState),x,player.y,z);if(lobbyState)return 0;if(z<-5&&state.unlocked&&!lobbyEnabled)return 0;return floorSupported(WALLS.surface_0,state.walls?.surface_0||[],x,z)?0:-1.35;}
+function freeWalkingGround(x,y,z){const ground=freeGround(freeObstacles(freeState),x,y,z),water=terrainWater(freeState.terrain,x,z);return water>0?Math.max(ground,water-.62):ground;}
+function groundAt(x,z){if(freeState)return freeWalkingGround(x,player.y,z);if(lobbyState)return 0;if(z<-5&&state.unlocked&&!lobbyEnabled)return 0;return floorSupported(WALLS.surface_0,state.walls?.surface_0||[],x,z)?0:-1.35;}
 function coll(x,z,height=player.stance==='crouch'?1.12:1.6){if(freeState)return freeWalkBlocked(freeState,x,player.y,z,height);if(lobbyState)return !lobbyWalkable(x,z);if(Math.abs(x)>4.65||z>4.65||z<(!lobbyEnabled&&state.unlocked?-14.5:-4.65))return true;if(z<-4.65&&Math.abs(x)>.72&&z>-5.4)return true;return collisionRoom().some(b=>b.p[1]-b.s[1]/2<player.y+height&&b.p[1]+b.s[1]/2>Math.max(.1,player.y+.1)&&[.25,height*.53,height-.15].some(h=>solidContains(b,[x,player.y+h,z],.25)))||Object.entries(bodies).some(([id,b])=>id!==held&&id!=='surface_rug'&&state.objects[id]>0&&(!spec[id].imported||spec[id].row.solid)&&(()=>{const s=boundsSize(spec[id].s,b.q);return b.p[1]-s[1]/2<player.y+height&&b.p[1]+s[1]/2>player.y+.1&&Math.abs(x-b.p[0])<s[0]/2+.28&&Math.abs(z-b.p[2])<s[2]/2+.28;})());}
 let enteringGame=false,pendingAvatar=null;
 function isPersonalSessionError(e){
@@ -923,6 +924,8 @@ function freeWalkBlocked(s,x,y,z,height=1.6){return freeBlocked(freeObstacles(s)
 function freeVehicleTarget(s){return s&&!freeHeld&&!s.seat&&!s.vehicle?nearestVehicle(s.vehicles,player):null;}
 function vehicleFireActive(v){return v?.condition==='burning'||v?.condition==='exploded'&&(v.explosionAge??0)<12;}
 function vehicleConditionLabel(v){
+ if(v?.condition==='sinking')return 'SINKT – AUSSTEIGEN';
+ if(v?.condition==='submerged'||v?.condition==='flooded')return 'Wasserschaden';
  return v?.condition==='burning'?'BRENNT – AUSSTEIGEN':v?.condition==='exploded'?(vehicleFireActive(v)?'Brennendes Wrack':'Ausgebrannt'):v?.condition==='heavy-smoke'?'Schwer beschädigt':v?.condition==='smoke'?'Motor raucht':v?.condition==='damaged'?'Beschädigt':'';
 }
 function freeTarget(includeBroken=false){
@@ -1810,11 +1813,11 @@ function frame(now,xrFrame){
      // Walk over continuous terrain and shallow floor edges without a jump.
      const obstacles=freeObstacles(freeState),height=player.stance==='crouch'?1.12:1.6;
      const move=(x,z)=>{
-      const from=freeGround(obstacles,player.x,player.y,player.z),onGround=Math.abs(player.y-from)<=.07&&Math.abs(player.vy)<.2;
+      const from=freeWalkingGround(player.x,player.y,player.z),onGround=Math.abs(player.y-from)<=.07&&Math.abs(player.vy)<.2;
       if(onGround){
        // Select the reachable walking surface BEFORE applying horizontal
        // movement; terrain alone cannot describe a staircase or upper slab.
-       const to=freeGround(obstacles,x,player.y+.30,z);
+       const to=freeWalkingGround(x,player.y+.30,z);
        if(to-player.y<=.301&&to-player.y>=-.30&&!freeWalkBlocked(freeState,x,to,z,height)){player.x=x;player.z=z;player.y=to;player.vy=0;return;}
       }
       if(!freeWalkBlocked(freeState,x,player.y,z,height)){player.x=x;player.z=z;return;}

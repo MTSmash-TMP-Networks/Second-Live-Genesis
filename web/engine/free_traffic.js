@@ -416,7 +416,7 @@ export function vehicleBlocked(rows,x,y,z,height=1.6){
  return false;
 }
 export function nearestVehicle(rows,p){
- return (rows||[]).filter(c=>c.driverSlot==null&&!c.towed&&!c.serviceState&&c.id!=='tow-service'&&Array.isArray(c.position)&&Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z)<=3.6)
+ return (rows||[]).filter(c=>c.driverSlot==null&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&c.id!=='tow-service'&&Array.isArray(c.position)&&Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z)<=3.6)
   .sort((a,b)=>Math.hypot(a.position[0]-p.x,a.position[2]-p.z)-Math.hypot(b.position[0]-p.x,b.position[2]-p.z))[0]||null;
 }
 const bounded=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -477,10 +477,10 @@ export function vehicleDent(x,y,z,damage){
 }
 export function applyVehicleDamage(model,row){
  const zones=Array.isArray(row.damage)&&row.damage.length===4?row.damage.map(v=>Number.isFinite(v)?bounded(v,0,100):0):[0,0,0,0];
- const hp=Number.isFinite(row.hp)?bounded(row.hp,0,100):100,condition=row.condition||'normal',key=[hp,...zones,condition].join(':');
+ const condition=row.condition||'normal',waterlogged=['sinking','submerged','flooded'].includes(condition),hp=waterlogged?100:Number.isFinite(row.hp)?bounded(row.hp,0,100):100,key=[hp,...zones,condition].join(':');
  if(model.damageKey===key)return;
  model.damageKey=key;
- if(!model.damageParts&&!zones.some(Boolean)&&hp===100&&condition==='normal')return;
+ if(!model.damageParts&&!zones.some(Boolean)&&hp===100&&(condition==='normal'||waterlogged))return;
  if(!model.damageParts){
   const root=model.root,owned=new Set(root.userData.ownedMaterials||[]),paint=root.userData.ownedPaint;
   const candidates=[],unnamed=[],excluded=/wheel|tyre|tire|steer|seat|interior|glass|window|windshield|lamp|light/i;
@@ -1441,7 +1441,7 @@ export class TrafficView{
   root.rotation.set(0,0,0);root.visible=true;root.userData.villageNpc=true;
   return root;
  }
- remove(a){removeVehicleContactShadow(a.contactShadow);if(a.driver)disposeCharacter(a.driver);releaseModel(a.model);a.root.removeFromParent();a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}
+ remove(a){removeVehicleContactShadow(a.contactShadow);if(a.waterRipple){a.waterRipple.removeFromParent();a.waterRipple.geometry.dispose();a.waterRipple.material.dispose();}if(a.driver)disposeCharacter(a.driver);releaseModel(a.model);a.root.removeFromParent();a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}
  planDetails(player,own,now,scoped=false){
   const profile=this.performance;
   if(!this.streaming||!profile)return;
@@ -1540,6 +1540,7 @@ export class TrafficView{
    const profile=this.performance;
    a.root.visible=dist<(scoped?345:profile?.carRadius||190)||r.id===own;
     if(a.contactShadow)a.contactShadow.mesh.visible=false;
+    if(a.waterRipple)a.waterRipple.visible=false;
    if(a.root.visible){
     if(a.root.parent!==this.scene)this.scene.add(a.root);
     const lod=r.id===own?0:this.streaming&&profile?Math.max(0,a.requestedLod):dist<38?0:dist<90?1:2;
@@ -1570,6 +1571,16 @@ export class TrafficView{
      if(!a.contactShadow){a.contactShadow=makeVehicleContactShadow();this.scene.add(a.contactShadow.mesh);}
      updateVehicleContactShadow(a.contactShadow,a.root,this.terrain,night);
     }
+   if(r.condition==='sinking'&&Number.isFinite(r.waterLevel)){
+    if(!a.waterRipple){
+     const geometry=new THREE.RingGeometry(.86,1,44);geometry.rotateX(-Math.PI/2);
+     a.waterRipple=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color:0xc2e3e1,transparent:true,opacity:.35,depthWrite:false,side:THREE.DoubleSide}));
+     a.waterRipple.name='Sinking vehicle water ripple';a.waterRipple.renderOrder=4;this.scene.add(a.waterRipple);
+    }
+    const age=bounded((r.sinkAge||0)+Math.max(0,now-(a.receivedAt??now))/1000,0,4.5),scale=1.6+age*.95;
+    a.waterRipple.position.set(a.root.position.x,r.waterLevel+.022,a.root.position.z);
+    a.waterRipple.scale.set(scale,1,scale);a.waterRipple.material.opacity=.4*(1-age/4.5);a.waterRipple.visible=true;
+   }
    const powered=(r.hp??100)>0;
    a.lights.head.emissiveIntensity=powered?.08+night*2.5:0;a.lights.rear.emissiveIntensity=powered?(r.brake?2.6:.12+night*.6):0;
    for(let i=0;i<2;i++)a.lights.blink[i].emissiveIntensity=powered&&r.indicator===(i===0?-1:1)&&Math.sin(this.time*8)>0?2.3:powered?.04:0;

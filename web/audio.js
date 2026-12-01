@@ -261,7 +261,7 @@ export class GameAudio {
   }
   engine(row,throttle=0,inside=true){
     const c=this.ctx;
-    if(!this.enabled||!c||c.state!=='running'||!row||row.rpm===0||row.condition==='sinking'||row.condition==='submerged'){this.stopEngine();return;}
+    if(!this.enabled||!c||c.state!=='running'||!row||row.rpm===0||row.condition==='sinking'||row.condition==='submerged'||row.condition==='flooded'){this.stopEngine();return;}
     if(typeof row==='number')row={speed:row};
     if(!this.recordingReady)this.loadEngineRecordings();
     const bank=this.engineBank(row,inside);
