@@ -1696,6 +1696,40 @@ class GameOnlyTest(unittest.TestCase):
             self.assertLess(distance,.55,'cashier must stand immediately beside the original checkout')
             self.assertFalse(world.blocked(staff['position']))
 
+    def test_original_supermarket_stocked_fixtures_and_aisles(self):
+        from village_structure import load_native_buildings, prism_overlap
+        from free_world import FreeWorld
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            markets=[row for row in world.village.structure.rows.values() if row.get('modelKey')=='shop-a']
+            self.assertTrue(markets,'Native supermarket not installed')
+            for row in markets:
+                items=row['interior'];door=row['door'];door['open']=True
+                self.assertEqual(len([p for p in items if p.get('asset')=='prop-chiller']),1)
+                self.assertEqual(len([p for p in items if p.get('asset')=='prop-shelf']),4)
+                self.assertEqual(len([p for p in items if p.get('nativeNode')=='NativeCheckout']),1)
+                # Same physical model positions are delivered in the scene
+                # index and used for collision, destruction and repair.
+                fixtures=[p for p in items if p.get('asset') in ('prop-chiller','prop-shelf')]
+                packet=world.scene_packet()['buildings']
+                for item in fixtures:
+                    b,sz=item['bounds'];ident=row['id']+':'+str(item['index'])
+                    self.assertTrue(any(p['id']==ident and p['bounds']==item['bounds'] for p in packet),(row['id'],ident))
+                    self.assertTrue(world.blocked([b[0]+sz[0]/2,b[1],b[2]+sz[2]/2]),ident)
+                    for other in items:
+                        if other is not item:self.assertFalse(prism_overlap(*item['bounds'],other),(ident,other['index']))
+                # The furniture never blocks the original entrance or the
+                # central aisle through the retail floor.
+                b,sz=row['bounds'];cx=b[0]+sz[0]/2
+                for i in range(31):
+                    x=door['front']+door['side']*.35+(cx-(door['front']+door['side']*.35))*i/30
+                    y=world.village.walk_height(x,door['z'])
+                    self.assertFalse(world.blocked([x,y,door['z']]),(row['id'],'blocked supermarket aisle',x))
+                self.assertTrue(all(p.get('hash') for p in fixtures))
+
     def test_directional_vehicle_contact(self):
         from free_traffic import contact_normal,contact_impulse,planar_velocity
         n=contact_normal([0,0,0],0,[0,0,-2.5],0,(4,.4))

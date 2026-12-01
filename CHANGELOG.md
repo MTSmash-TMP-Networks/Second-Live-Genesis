@@ -7,6 +7,7 @@
 - Move the one existing excavator model into authoritative traffic, with measured dimensions, slow forward/reverse crawler travel, standstill pivot steering, brakes, entry/exit, shared ownership and a machine-sized camera/shadow. Never spawn a second static model, use a passenger-car substitute, or rejoin NPC traffic.
 - Use the existing recorded truck-engine bank. The excavator keeps its authored arm pose; digging/boom controls and a dedicated track animation are not part of this patch.
 - Require real-model walkable-entry and multiplayer excavator movement tests before merging.
+- Replace the convenience store's simple built-in open case and gondolas with the already bundled, stocked original Tevy dairy chiller and four grocery shelf units (LOD1). Measure actual floor placement, retain the native checkout and closed refrigerators, and require unobstructed aisles and matching server collision records.
 
 ## 0.15.64 – Live Window, Recorded Audio, Vehicle Shadows & Water
 

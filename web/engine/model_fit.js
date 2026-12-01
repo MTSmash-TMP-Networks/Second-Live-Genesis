@@ -412,6 +412,13 @@ export function prepareModernVillageKit(raw,record){
   for(const node of second)raw.remove(node);
   let foreign=false;raw.traverse(o=>{if(/^CVT_/.test(o.name))foreign=true;});
   if(foreign)throw Error('Second convenience store still present');
+  // Replace only the named, independently authored old fixture meshes.
+  // Keep the original walls, closed refrigerators, register and lights.
+  for(const name of ['CVS_Gondolas','CVS_OpenCase','CVS_OpenCaseLight']){
+   const node=raw.getObjectByName(name);
+   if(!node?.isMesh)throw Error('Unexpected original retail fixture layout: '+name);
+   node.removeFromParent();
+  }
  }
  const leaf=raw.getObjectByName(spec.door),floor=raw.getObjectByName(spec.floor);
  if(!leaf?.isMesh||!floor?.isMesh)throw Error('Original entrance/floor missing: '+id);
