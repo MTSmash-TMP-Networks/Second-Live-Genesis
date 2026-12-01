@@ -311,3 +311,37 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
   console.log('Actual vegetation geometry verified:',kind,plant.triangles,'triangles;',plant.parts.length,'parts; near instances',limit);
  }
 }
+
+// Validate and measure the actual new primary vehicle meshes, not a synthetic
+// stand-in. Persist one authored LOD0 profile for both runtime detail levels.
+import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle} from './free_traffic.js';
+{
+ const folder='premium-vehicles',manifestPath=path.join(bank,folder,'manifest.json');
+ const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
+ const keys=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'];
+ assert.equal(manifest.format,'second-live-premium-vehicles-v2');
+ assert.equal(manifest.ready,keys.length*2);
+ const profiles={};
+ for(const key of keys){
+  const high=await model(folder,key+'-lod0');
+  assert.ok(high,'Missing primary vehicle '+key);
+  const profile=profiles[key]=measureVehicleProfile(high);
+  for(const [lod,raw] of [[0,high],[1,await model(folder,key+'-lod1')]]){
+   assert.ok(raw,'Missing primary vehicle '+key+' LOD'+lod);
+   const fit=normalizeVehicleTemplate(raw,key,profile),bounds=new THREE.Box3().setFromObject(fit),size=bounds.getSize(new THREE.Vector3());
+   assert.ok(size.toArray().every(Number.isFinite)&&size.x<2.1&&size.y<1.9&&size.z<5.0,key+' invalid fitted bounds '+size.toArray());
+   assert.ok(Math.abs(bounds.min.y)<.03,key+' floating vehicle');
+   const d=fit.userData.driver;
+   assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
+   const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'});
+   assert.equal(instance.wheels.length,4);assert.ok(instance.steering&&instance.premium);
+   assert.ok(fit.getObjectByName('wheel_FL')||fit.getObjectByName('Wheel_FL'));
+   for(const m of instance.root.userData.ownedMaterials)m.dispose();
+   const resources=new Set();fit.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[])resources.add(m);});
+   for(const r of resources)r.dispose();
+   console.log('Actual primary vehicle verified:',key,'LOD'+lod,JSON.stringify({size:size.toArray(),driver:d}));
+  }
+ }
+ manifest.profiles=profiles;
+ fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
+}

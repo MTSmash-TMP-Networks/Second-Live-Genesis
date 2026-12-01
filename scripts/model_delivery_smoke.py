@@ -92,23 +92,26 @@ def check(base,revision=None,require_premium=False):
         print('HTTP vegetation GLB verified:',kind,record['asset_id'],size,flush=True)
     print('All 11 vegetation GLBs delivered with matching hashes.',flush=True)
     premium=get_json(base+'/assets/polyhaven/premium-vehicles/manifest.json')
-    require(premium.get('format')=='second-live-premium-vehicles-v1','Invalid premium bank')
+    require(premium.get('format')=='second-live-premium-vehicles-v2','Invalid primary vehicle bank')
+    from bundle_premium_vehicles import PINS,inspect_glb,source_url
     rows=premium.get('files',[])
     names=[r.get('file') for r in rows]
-    require(len(names)==len(set(names))==premium.get('ready'),'Invalid premium manifest count')
-    from bundle_premium_vehicles import PINS,inspect_glb
+    require(len(names)==len(set(names))==premium.get('ready')==len(PINS) and set(names)==set(PINS),'Incomplete primary vehicle bank')
+    require(set(premium.get('profiles',{}))==PREMIUM,'Missing measured vehicle profiles')
     for row in rows:
-        name=row['file']
-        require(name in PINS,'Unexpected premium filename')
-        pin,size,tris=PINS[name]
-        require((row.get('sha256'),row.get('bytes'),row.get('triangles'))==(pin,size,tris),'Premium identity mismatch: '+name)
+        name=row['file'];slug,version,lod,tris=PINS[name]
+        model=name.rsplit('-lod',1)[0];size=row.get('bytes')
+        require(row.get('model')==model and row.get('asset_id')==slug and row.get('version')==version
+                and row.get('lod')==lod and row.get('triangles')==tris and row.get('source')==source_url(slug,version,lod)
+                and row.get('provider')=='Tevy' and row.get('license')=='CC0-1.0','Primary source identity mismatch: '+name)
+        require(type(size) is int and 32<=size<=MAX and len(row.get('source_sha256',''))==64,'Invalid primary source record')
         with urlopen(base+'/assets/polyhaven/premium-vehicles/'+name,timeout=45) as r:
-            require(r.status==200 and r.headers.get_content_type()=='model/gltf-binary','Premium MIME: '+name)
+            require(r.status==200 and r.headers.get_content_type()=='model/gltf-binary','Vehicle MIME: '+name)
             raw=r.read(size+1)
-        require(len(raw)==size and hashlib.sha256(raw).hexdigest()==pin,'Premium HTTP hash: '+name)
-        require(inspect_glb(raw)[1]==tris,'Premium geometry: '+name)
-        print('HTTP premium vehicle verified:',name,flush=True)
-    missing={k+'-lod0.glb' for k in PREMIUM}-set(names)
+        require(len(raw)==size and hashlib.sha256(raw).hexdigest()==row['sha256'],'Vehicle HTTP hash: '+name)
+        require(inspect_glb(raw)==tris,'Vehicle geometry: '+name)
+        print('HTTP primary vehicle verified:',name,flush=True)
+    missing=set()
     service=get_json(base+'/assets/polyhaven/service-models/manifest.json')
     tow=next((r for r in service['files'] if r['file']=='tow-truck-png.glb'),{})
     preferred_tow=tow.get('provider') in ('vinish','local-licensed') and not tow.get('degraded')

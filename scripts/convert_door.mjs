@@ -190,17 +190,20 @@ export async function normalizeDoors(root, decode) {
 
 // Use the same CSP-safe build-time transcoder for vehicles. The manifest
 // advertises only verified, ready-to-render files, never raw Basis GLBs.
-export async function normalizeTraffic(root, decode) {
-  const folder=path.join(root,'vehicles'),manifestPath=path.join(folder,'manifest.json');
+export async function normalizeTraffic(root, decode, folderName='vehicles') {
+  assert(['vehicles','premium-vehicles'].includes(folderName),'Invalid vehicle bank');
+  const primary=folderName==='premium-vehicles';
+  const pattern=primary?/^(boxy-off-roader|grand-tourer|luxury-suv|mid-engine-supercar|muscle-coupe)-lod[01]\.glb$/:/^(sedan|hatchback|suv|taxi)-lod[012]\.glb$/;
+  const folder=path.join(root,folderName),manifestPath=path.join(folder,'manifest.json');
   if(!fs.existsSync(manifestPath))return null;
   const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[];
   for(const record of manifest.files||[]){
-    if(/^(sedan|hatchback|suv|taxi)-lod[012]-png\.glb$/.test(record.file||'')){
+    if(typeof record.file==='string'&&record.file.endsWith('-png.glb')&&pattern.test(record.file.replace(/-png\.glb$/,'.glb'))){
       try{verifiedOutput(path.join(folder,record.file),record);records.push(record);}
       catch(e){fs.rmSync(path.join(folder,record.file),{force:true});console.warn('Optional normalized vehicle',record.file,e.message);}
       continue;
     }
-    if(!/^(sedan|hatchback|suv|taxi)-lod[012]\.glb$/.test(record.file||''))continue;
+    if(!pattern.test(record.file||''))continue;
     const original=path.join(folder,record.file),name=record.file.replace(/\.glb$/,'-png.glb'),dest=path.join(folder,name);
     try{
       const source=fs.readFileSync(original);
@@ -208,7 +211,7 @@ export async function normalizeTraffic(root, decode) {
       const result=await convertGLB(source,decode),{doc}=readGLB(result.raw);
       assert(!(doc.extensionsRequired||[]).includes(BASISU)&&!(doc.images||[]).some(i=>i.mimeType==='image/ktx2'),'Unconverted vehicle texture');
       const names=new Set((doc.nodes||[]).map(n=>String(n.name||'').toLowerCase()));
-      assert(['wheel_fl','wheel_fr','wheel_rl','wheel_rr'].every(n=>names.has(n)),'Missing wheel pivots');
+      assert(['wheel_fl','wheel_fr','wheel_rl','wheel_rr',...(primary?['steering_wheel']:[])].every(n=>names.has(n)),'Missing wheel pivots');
       fs.writeFileSync(dest+'.tmp',result.raw);fs.renameSync(dest+'.tmp',dest);
       records.push({...record,file:name,bytes:result.raw.length,source_sha256:record.sha256,
        sha256:createHash('sha256').update(result.raw).digest('hex'),texture_format:'png'});
@@ -218,9 +221,10 @@ export async function normalizeTraffic(root, decode) {
       console.warn(`Optional vehicle ${record.file}: ${e.message}; fallback remains active`);
     }finally{fs.rmSync(original,{force:true});}
   }
-  manifest.files=records;manifest.format='meshopt-png-v1';manifest.ready=records.length;
+  if(primary)assert(records.length===10&&new Set(records.map(r=>r.file)).size===10,'Incomplete required primary vehicle bank after conversion');
+  manifest.files=records;manifest.format=primary?'second-live-premium-vehicles-v2':'meshopt-png-v1';manifest.ready=records.length;
   fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
-  console.log(`Traffic models ready: ${records.length}/12`);
+  console.log(`Traffic models ready: ${records.length}/${primary?10:12}`);
   return manifest;
 }
 
@@ -313,6 +317,7 @@ async function main() {
   };
   await normalizeDoors(root, decode);
   await normalizeTraffic(root, decode);
+  await normalizeTraffic(root, decode,'premium-vehicles');
   await normalizeServiceModels(root,decode);
   await normalizeServiceModels(root,decode,'world-models');
   await normalizeVegetation(root,decode);

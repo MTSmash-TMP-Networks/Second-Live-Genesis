@@ -27,14 +27,16 @@ const PREMIUM=Object.freeze({
 });
 const isPremium=model=>Object.hasOwn(PREMIUM,model);
 let premiumManifestPromise,premiumManifestAt=-Infinity;
-let premiumManifestErrors=[];
+let premiumManifestErrors=[],premiumProfiles=new Map();
 export function premiumModelDiagnostics(){return premiumManifestErrors.slice();}
 function premiumFiles(){
  if(!premiumManifestPromise||performance.now()-premiumManifestAt>=30000){premiumManifestAt=performance.now();premiumManifestPromise=fetch('/assets/polyhaven/premium-vehicles/manifest.json',{cache:'no-store'}).then(r=>{
   if(!r.ok)throw Error('Premium manifest HTTP '+r.status);return r.json().then(m=>{
-   if(m.format!=='second-live-premium-vehicles-v1')throw Error('Invalid premium manifest');
+   if(m.format!=='second-live-premium-vehicles-v2')throw Error('Invalid primary vehicle manifest');
+   premiumProfiles=new Map(Object.entries(m.profiles||{}).filter(([id,p])=>isPremium(id)&&validVehicleProfile(p)));
+   if(premiumProfiles.size!==Object.keys(PREMIUM).length)throw Error('Missing measured primary vehicle profiles');
    premiumManifestErrors=(m.errors||[]).map(e=>e.model+': '+e.error);
-   const files=new Set((m.files||[]).filter(f=>isPremium(f.model)&&[0,1].includes(f.lod)&&f.file===f.model+'-lod'+f.lod+'.glb').map(f=>f.file));
+   const files=new Set((m.files||[]).filter(f=>isPremium(f.model)&&[0,1].includes(f.lod)&&f.file===f.model+'-lod'+f.lod+'-png.glb').map(f=>f.file));
    console.info('Premium vehicles:',files.size,'/ 10 local assets');return files;
   });
  }).catch(e=>{premiumManifestErrors=[String(e.message||e)];console.warn('Premium vehicle manifest:',e.message||e);return new Set();});}
@@ -277,7 +279,7 @@ function fallback(row){
  return {root,wheels,steering};
 }
 function findWheel(root,name){let result=null;root.traverse(o=>{if(o.name.toLowerCase()===name.toLowerCase())result=o;});return result;}
-export function normalizeVehicleTemplate(raw,model=null){
+function orientVehicle(raw){
  raw.updateMatrixWorld(true);
  const wheels=wheelNames.map(n=>findWheel(raw,n));if(wheels.some(w=>!w))throw Error('missing wheel pivots');
  const front=wheels[0].getWorldPosition(new THREE.Vector3()).add(wheels[1].getWorldPosition(new THREE.Vector3())).multiplyScalar(.5);
@@ -286,8 +288,46 @@ export function normalizeVehicleTemplate(raw,model=null){
  const aligned=new THREE.Group();raw.rotation.y+=Math.PI-Math.atan2(delta.x,delta.z);aligned.add(raw);aligned.updateMatrixWorld(true);
  const b=new THREE.Box3().setFromObject(aligned),s=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
  if(![s.x,s.y,s.z].every(v=>Number.isFinite(v)&&v>.25)||s.z<s.x*1.25)throw Error('invalid vehicle bounds');
+ return {aligned,wheels,b,s,center};
+}
+function validVehicleProfile(p){
+ return p&&[p.size,p.center,p.hip].every(v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite))
+  &&p.size.every(v=>v>.25&&v<12)&&Number.isFinite(p.minY)&&Number.isFinite(p.avatarScale)&&p.avatarScale>0&&p.avatarScale<=1;
+}
+// Measure authored geometry at build time. The same LOD0 profile is used for
+// both LODs, rather than reusing the old publisher's seat/roof coordinates.
+export function measureVehicleProfile(raw){
+ const {aligned,b,s,center}=orientVehicle(raw.clone(true));
+ const steering=findWheel(aligned,'steering_wheel');if(!steering)throw Error('Missing authored steering wheel');
+ const wheelBox=new THREE.Box3().setFromObject(steering);
+ const wheel=wheelBox.isEmpty()?steering.getWorldPosition(new THREE.Vector3()):wheelBox.getCenter(new THREE.Vector3());
+ const clamp=THREE.MathUtils.clamp;
+ // Derive the seated driver from the actual steering wheel location. A
+ // modest rearward offset keeps the driver behind the wheel, in the cabin.
+ const hip=[clamp(wheel.x,b.min.x+s.x*.15,b.max.x-s.x*.15),
+  clamp(wheel.y-.26,b.min.y+s.y*.24,b.min.y+s.y*.55),
+  clamp(wheel.z+.40,b.min.z+s.z*.26,b.max.z-s.z*.19)];
+ const avatarScale=clamp((b.max.y-hip[1]-.035)/.66,.35,.86);
+ const profile={size:s.toArray(),center:center.toArray(),minY:b.min.y,hip,avatarScale};
+ if(!validVehicleProfile(profile))throw Error('Invalid measured vehicle profile');
+ return profile;
+}
+export function normalizeVehicleTemplate(raw,model=null,profile=null){
+ const {aligned,wheels,b,s,center}=orientVehicle(raw);
  const root=new THREE.Group();root.add(aligned);const spec=premiumModelSpec(model);
- if(spec){
+ if(spec&&profile){
+  if(!validVehicleProfile(profile))throw Error('Invalid primary vehicle profile');
+  const scale=Math.min(WIDTH/profile.size[0],LENGTH/profile.size[2],1.74/profile.size[1]);
+  // Use one metric scale for the same car at either detail level; align the
+  // actual ground plane even if decimation slightly changes extremal points.
+  aligned.position.set(-profile.center[0],-b.min.y,-profile.center[2]);root.scale.setScalar(scale);
+  root.updateMatrixWorld(true);
+  const hip=root.localToWorld(new THREE.Vector3(profile.hip[0]-profile.center[0],profile.hip[1]-profile.minY,profile.hip[2]-profile.center[2]));
+  const avatarScale=profile.avatarScale*scale,roof=profile.size[1]*scale;
+  root.userData.premium=model;
+  root.userData.driver={position:[hip.x,hip.y-.49*avatarScale,hip.z],scale:avatarScale,
+   eye:[hip.x,Math.min(roof-.02,hip.y+.66*avatarScale),hip.z-.045],roof};
+ }else if(spec){
   // Use the original metric dimensions, not the slightly reduced LOD bounds.
   // One uniform scale preserves the proportions and fits the arcade collision envelope.
   const scale=Math.min(WIDTH/spec.size[0],LENGTH/spec.size[2],1.74/spec.size[1]);
@@ -310,13 +350,15 @@ async function template(kind,lod,premium=false){
  if(!templates.has(key)){
   if(performance.now()<(templateFailures.get(key)||0))return null;
   const job=(async()=>{
-   const name=premium?kind+'-lod'+lod+'.glb':kind+'-lod'+lod+'-png.glb';
+   const name=kind+'-lod'+lod+'-png.glb';
    const available=await (premium?premiumFiles():availableModels());
    if(available&&!available.has(name))return null;
    const r=await fetch('/assets/polyhaven/'+(premium?'premium-vehicles/':'vehicles/')+name);
    if(!r.ok)throw Error('vehicle unavailable');
    const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await r.arrayBuffer(),'');
-   const result=normalizeVehicleTemplate(gltf.scene,premium?kind:null);
+   const profile=premium?premiumProfiles.get(kind):null;
+   if(premium&&!profile)throw Error('Missing measured model profile: '+kind);
+   const result=normalizeVehicleTemplate(gltf.scene,premium?kind:null,profile);
    console.info('Traffic model loaded:',name);return result;
   })().catch(error=>{console.warn('Traffic model',key,error.message||error);return null;});
   templates.set(key,job);
@@ -365,7 +407,7 @@ export function createImportedVehicle(templateRoot,row){
    if(!roles.has(role)){
     const n=m.clone();
     if(role==='body'&&n.color){
-     if(spec&&matName===spec.paint)n.color.set(row.kind==='taxi'?'#efbd28':row.color);
+     if(spec&&(matName===spec.paint||/paint|body.?color|bodywork|car.?body|exterior.?body/i.test(matName)))n.color.set(row.kind==='taxi'?'#efbd28':row.color);
      else if(!spec&&row.kind!=='taxi'&&/(paint|body.?color|bodywork|car.?body|exterior.?body)/i.test(matName))n.color.set(row.color);
     }
     if(n.isMeshStandardMaterial){n.envMap=carEnvironment;n.envMapIntensity=.65;}
@@ -1508,7 +1550,7 @@ export class TrafficView{
    if(!importedVehicleSatisfied(a,lod)){
     const available=isPremium(model)?await premiumFiles():null;
     if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
-    const distanceOnly=lod===2&&available?.has(model+'-lod0.glb')&&!available.has(model+'-lod1.glb');
+    const distanceOnly=lod===2&&available?.has(model+'-lod0-png.glb')&&!available.has(model+'-lod1-png.glb');
     a.loadStatus=distanceOnly&&!this.originalOnly?'distance':'fallback';
     a.loadError=distanceOnly?'Entfernungsdarstellung (LOD1 fehlt)':'Originalmodell nicht verfügbar: '+(model||a.row.kind);
     a.retryKey=wanted;a.retryAt=performance.now()+30000;
