@@ -355,31 +355,47 @@ class Village:
             # Authored modular mesh panels share one asset. Distribute panels
             # continuously and leave a truck-width opening toward the road.
             fence=profiles['construction-fence']['size'][0]
-            def line(length,cx,cz,yaw,gap=False):
+            def line(length,cx,cz,yaw,gap=None):
                 n=max(1,math.ceil(length/max(.1,fence-.12)))
                 for i in range(n):
                     offset=-length/2+(i+.5)*length/n
-                    if gap and abs(offset)<4.2+fence/2:continue
+                    if gap is not None and abs(offset-gap)<3.8+fence/2:continue
                     part('construction-fence',cx+math.cos(yaw)*offset,cz-math.sin(yaw)*offset,yaw)
-            line(44.,x+23.,z+1.,gap=True,yaw=0.)
+            # North gate aligned with the clear machine lane east of the frame.
+            # Additional east opening leaves another access/exit route.
+            line(44.,x+23.,z+1.,gap=13.5,yaw=0.)
             line(44.,x+23.,z+35.,yaw=0.)
             line(34.,x+1.,z+18.,yaw=math.pi/2)
-            line(34.,x+45.,z+18.,yaw=math.pi/2)
+            line(34.,x+45.,z+18.,gap=3.5,yaw=math.pi/2)
             if any(any(p['bounds'][0][i]<b[i]-.10 or p['bounds'][0][i]+p['bounds'][1][i]>b[i]+d[i]+.10 for i in range(3)) for p in parts):continue
             # Preserve saved tree health in SQLite. Only the current plot's
             # tree presentation/obstruction is suppressed on this instance.
             for key,row in list(self.rows.items()):
                 if row['kind']=='tree' and overlap(*row['bounds'],*bounds):
                     self.rows.pop(key);self.regrow_at.pop(key,None)
-            self.construction={'id':'village-construction','kind':'construction-site','bounds':bounds,'hp':100,'parts':parts,'label':'Baustelle'}
+            colliders=[]
+            for p in parts:
+                if p['asset']!='construction-frame':
+                    colliders.append({'id':p['id'],'kind':'construction-part','bounds':p['bounds'],'hp':100});continue
+                origin=p['position']
+                def moved(box):
+                    b,d=box
+                    return [[round(b[i]+origin[i],5) for i in range(3)],d[:]]
+                # Frame is authored upright at yaw=0. Only its physical tiles
+                # collide, so the open bays remain genuinely traversable.
+                for i,group in enumerate(profiles['construction-frame']['collisionGroups']):
+                    colliders.append({'id':p['id']+':tile:'+str(i),'kind':'construction-part','hp':100,
+                                      'bounds':moved(group['bounds']),
+                                      'pieces':[{'bounds':moved(piece['bounds'])} for piece in group['pieces']]})
+            self.construction={'id':'village-construction','kind':'construction-site','bounds':bounds,'hp':100,
+                               'parts':parts,'colliders':colliders,'gates':[[x+36.5,0.,z+1.],[x+45.,0.,z+14.5]],'label':'Baustelle'}
             self.rows[self.construction['id']]=self.construction
             print('Original construction site placed:',x,z,len(parts),'parts',flush=True)
             return
         print('Construction site not placed: no free level roadside parcel; existing builds preserved',flush=True)
 
     def construction_solids(self):
-        for part in (getattr(self,'construction',None) or {}).get('parts',()):
-            yield {'id':part['id'],'kind':'construction-part','bounds':part['bounds'],'hp':100}
+        yield from (getattr(self,'construction',None) or {}).get('colliders',())
 
     def solids(self):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)

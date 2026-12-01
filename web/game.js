@@ -920,7 +920,7 @@ function freeDims(size=freeSize,shape=freeShape){
 }
 function freeShapeLabel(){return {'cube':'Würfel','wall-z':'Wandplatte Z','wall-x':'Wandplatte X','floor':'Bodenplatte'}[freeShape];}
 function freeOwn(b){return !!b&&b.ownerSlot===accountProfile?.slot;}
-function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).filter(b=>b.hp>0));}
+function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).filter(b=>b.hp>0).flatMap(b=>b.kind==='construction-site'?(b.colliders||[]):[b]));}
 function freeWalkBlocked(s,x,y,z,height=1.6){return freeBlocked(freeObstacles(s),x,y,z,height)||vehicleBlocked(s.vehicles,x,y,z,height)||vehicleBlocked(s.serviceVehicles,x,y,z,height);}
 function freeVehicleTarget(s){return s&&!freeHeld&&!s.seat&&!s.vehicle?nearestVehicle(s.vehicles,player):null;}
 function vehicleFireActive(v){return v?.condition==='burning'||v?.condition==='exploded'&&(v.explosionAge??0)<12;}
@@ -980,7 +980,7 @@ function rebuildFreeObstacles(s){
  if(packet&&packet.count===count&&(s.validCollisionPacket===packet||validSceneIndex(packet,count))){
   s.validCollisionPacket=packet;s.obstacles=base.concat(packet.buildings);s.obstacles.spatial=packet;
  }else{
-  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),scenery.filter(r=>r.kind==='construction-site').flatMap(r=>r.parts||[]),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
+  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),scenery.filter(r=>r.kind==='construction-site').flatMap(r=>r.colliders||[]),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
  }
  s.obstacles.terrain=s.terrain;
 }

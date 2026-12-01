@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,constructionFrameColliders} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
@@ -291,6 +291,30 @@ for(const [key,catalogue,cap,triangleBudget] of [
  const fitted=fitConstructionPart(raw,p),actual=new THREE.Box3().setFromObject(fitted);
  assert.ok(Math.abs(actual.min.y-.015)<.002,key+' wrong ground alignment');
  assert.ok(actual.getSize(new THREE.Vector3()).toArray().every((v,i)=>Math.abs(v-fittedSize[i])<.003),key+' incorrect proportional fit');
+ if(key==='construction-frame'){
+  const local=fitConstructionPart(raw,{...p,position:[0,0,0]});
+  const groups=constructionFrameColliders(local);
+  profiles.construction[key].collisionGroups=groups;
+  console.log('Original concrete frame collision tiles:',groups.length,'physical boxes:',groups.reduce((n,g)=>n+g.pieces.length,0));
+ }
+ if(key==='construction-excavator'){
+  // Keep the installed original asset. Use a named cab when the LOD
+  // has one, otherwise use an unobstructed elevated operator view.
+  const local=fitConstructionPart(raw,{...p,position:[0,-.07,0],yaw:Math.PI});
+  const cabins=[];
+  local.traverseVisible(o=>{
+   if(!/(^|[_. -])(cab|cabin|operator.?cab)([_. -]|$)/i.test(o.name))return;
+   const bb=new THREE.Box3().setFromObject(o),ss=bb.getSize(new THREE.Vector3());
+   if(!bb.isEmpty()&&ss.x>.35&&ss.x<2.8&&ss.y>.65&&ss.y<3.2&&ss.z>.4&&ss.z<3.4)cabins.push({bb,ss});
+  });
+  cabins.sort((a,b)=>b.ss.x*b.ss.y*b.ss.z-a.ss.x*a.ss.y*a.ss.z);
+  const c=cabins[0];
+  const eye=c?[c.bb.getCenter(new THREE.Vector3()).x,c.bb.min.y+c.ss.y*.72,c.bb.getCenter(new THREE.Vector3()).z-.08]:[0,fittedSize[1]+.65,fittedSize[2]*.12];
+  const driver=c?{eye,position:[eye[0],eye[1]-.91,eye[2]+.16],scale:.85,roof:c.bb.max.y}:null;
+  profiles.construction[key].operatorEye=eye;
+  profiles.construction[key].operatorDriver=driver;
+  console.log('Excavator measured operator view:',JSON.stringify({eye,hasCab:!!c}));
+ }
  console.log('Original construction model verified:',key,record.triangles,'triangles',fmt(fittedSize));
 }
 // Exercise the runtime metric fit with the actual downloaded GLBs.

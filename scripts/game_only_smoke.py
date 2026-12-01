@@ -271,10 +271,38 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual({p['asset'] for p in site['parts']},set(profiles['construction']))
             self.assertTrue(all(not overlap(*r['bounds'],*site['bounds']) for r in world.village.rows.values() if r['kind']=='tree'))
             packet=world.scene_packet()['buildings']
-            for part in site['parts']:
+            for part in site['colliders']:
                 self.assertTrue(any(p['id']==part['id'] and p['bounds']==part['bounds'] for p in packet))
             frame=next(p for p in site['parts'] if p['asset']=='construction-frame')
-            b,d=frame['bounds'];self.assertTrue(world.blocked([b[0]+d[0]/2,b[1],b[2]+d[2]/2]))
+            self.assertFalse(any(p['id']==frame['id'] for p in packet),'A solid frame envelope would block every opening')
+            tiles=[p for p in packet if p['id'].startswith(frame['id']+':tile:')]
+            self.assertTrue(tiles and all(p['pieces'] for p in tiles))
+            # Verify a real traversable path from the east-side entrance into
+            # the original building, at standing height (not a teleport).
+            from collections import deque
+            from village_structure import prism_overlap
+            b,d=frame['bounds'];site_b,site_d=site['bounds'];gate=site['gates'][1]
+            step=.65
+            start=(round((gate[0]-site_b[0])/step),round((gate[2]-site_b[2])/step))
+            queue=deque([start]);seen={start};reached=False
+            while queue:
+                ix,iz=queue.popleft();x=site_b[0]+ix*step;z=site_b[2]+iz*step
+                if not site_b[0]-.2<=x<=site_b[0]+site_d[0]+.2 or not site_b[2]-.2<=z<=site_b[2]+site_d[2]+.2:continue
+                y=world.terrain.height(x,z)
+                # Same 30 cm step allowance as the normal browser walker.
+                top=y
+                for tile in tiles:
+                    a,t=tile['bounds']
+                    if not (a[0]-.25<=x<=a[0]+t[0]+.25 and a[2]-.25<=z<=a[2]+t[2]+.25):continue
+                    for p in tile['pieces']:
+                        a,t=p['bounds'];h=a[1]+t[1]
+                        if y<=h<=y+.30 and a[0]-.25<=x<=a[0]+t[0]+.25 and a[2]-.25<=z<=a[2]+t[2]+.25:top=max(top,h)
+                if world.blocked([x,top,z]):continue
+                if b[0]+1.5<x<b[0]+d[0]-1.5 and b[2]+1.5<z<b[2]+d[2]-1.5:reached=True;break
+                for dx,dz in ((1,0),(-1,0),(0,1),(0,-1)):
+                    q=(ix+dx,iz+dz)
+                    if q not in seen:seen.add(q);queue.append(q)
+            self.assertTrue(reached,'No walkable path through authored ground-floor frame')
             session=world.enter('a',{'slot':0,'nickname':'Builder','avatar':DEFAULT_AVATAR})
             self.assertIn(site,session['scenery'])
             self.assertIn(site,world.window_snapshot(-1)['scenery'])

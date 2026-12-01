@@ -118,6 +118,31 @@ def load_native_buildings(asset_root):
                 raise ValueError('Construction model identity mismatch: '+key)
             if len(size)!=3 or not all(finite(v) and .05<v<=35 for v in size) or not finite(spec.get('scale')) or not 0<spec['scale']<=1.:
                 raise ValueError('Invalid native construction profile: '+key)
+            if key=='construction-frame':
+                groups=spec.get('collisionGroups',[])
+                def physical_box(box):
+                    if not isinstance(box,list) or len(box)!=2:return False
+                    b,d=box
+                    return len(b)==len(d)==3 and all(finite(v) and abs(v)<=36 for v in b) and all(finite(v) and 0<v<=36 for v in d)
+                if not isinstance(groups,list) or not 1<=len(groups)<=144:raise ValueError('Missing native concrete-frame collision tiles')
+                total=0
+                for group in groups:
+                    if not physical_box(group.get('bounds')) or not isinstance(group.get('pieces'),list) or not group['pieces']:
+                        raise ValueError('Invalid native concrete-frame collision tile')
+                    b,d=group['bounds']
+                    for piece in group['pieces']:
+                        if not physical_box(piece.get('bounds')):raise ValueError('Invalid native concrete-frame collision box')
+                        p,t=piece['bounds']
+                        if not all(b[i]-.0002<=p[i] and p[i]+t[i]<=b[i]+d[i]+.0002 for i in range(3)):
+                            raise ValueError('Native concrete-frame box outside tile')
+                    total+=len(group['pieces'])
+                if total>12000:raise ValueError('Native concrete-frame collision budget exceeded')
+            if key=='construction-excavator':
+                eye=spec.get('operatorEye',[])
+                if len(eye)!=3 or not all(finite(v) and abs(v)<=12 for v in eye):raise ValueError('Invalid excavator operator camera')
+                driver=spec.get('operatorDriver')
+                if driver is not None and (not isinstance(driver,dict) or any(len(driver.get(k,[]))!=3 or not all(finite(v) and abs(v)<=12 for v in driver[k]) for k in ('eye','position')) or not finite(driver.get('scale')) or not 0<driver['scale']<=1. or not finite(driver.get('roof'))):
+                    raise ValueError('Invalid excavator cab profile')
             result['construction'][key]=spec
     return result
 
@@ -399,9 +424,9 @@ def colliders_for(row):
 
 def prism_overlap(a,s,part):
     """Exact convex polygon/rectangle SAT plus the prism's thickness interval."""
-    if 'pieces' in part:return any(prism_overlap(a,s,p) for p in part['pieces'])
     b,t=part['bounds']
     if not all(x<y+v-1e-8 and x+u>y+1e-8 for x,u,y,v in zip(a,s,b,t)):return False
+    if 'pieces' in part:return any(prism_overlap(a,s,p) for p in part['pieces'])
     if not part.get('poly'):return True
     u,v,_=part['axes'];poly=part['poly']
     for i,p in enumerate(poly):
@@ -415,7 +440,9 @@ def prism_overlap(a,s,part):
 
 def prism_ray(origin,direction,part,limit):
     """Parametric clipping against the same convex prism as the renderer."""
-    if 'pieces' in part:return min((prism_ray(origin,direction,p,limit) for p in part['pieces']),default=math.inf)
+    if 'pieces' in part:
+        if math.isinf(prism_ray(origin,direction,{'bounds':part['bounds']},limit)):return math.inf
+        return min((prism_ray(origin,direction,p,limit) for p in part['pieces']),default=math.inf)
     if not part.get('poly'):
         b,s=part['bounds'];lo=0.;hi=limit
         for o,d,x,w in zip(origin,direction,b,s):

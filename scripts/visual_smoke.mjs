@@ -1921,3 +1921,18 @@ console.log('Vehicle terrain attitude follows smooth hills in both directions');
  assert.ok(up.target[1]>up.eye[1]+4,'Cockpit looks up the slope');
 }
 console.log('Real cockpit anchor and slope camera transforms verified');
+
+// Original geometry collision generation preserves actual gaps between
+// columns and does not manufacture an invisible building-wide blocker.
+import {constructionFrameColliders} from './model_fit.js';
+{
+ const g=new THREE.Group(),mat=new THREE.MeshBasicMaterial();
+ for(const x of [-2,2]){const column=new THREE.Mesh(new THREE.BoxGeometry(.4,3,.4),mat);column.position.set(x,1.5,0);g.add(column);}
+ const roof=new THREE.Mesh(new THREE.BoxGeometry(4.4,.15,1),mat);roof.position.y=3;g.add(roof);
+ const tiles=constructionFrameColliders(g),obstacles=tiles.map(t=>({...t,hp:100}));
+ assert.equal(freeBlocked(obstacles,0,0,0),false,'Open bay must remain accessible');
+ assert.equal(freeBlocked(obstacles,-2,0,0),true,'Real concrete column must remain solid');
+ assert.equal(freeBlocked(obstacles,0,2.1,0),true,'Real overhead slab must remain solid');
+ assert.ok(tiles.length>0&&tiles.every(t=>t.pieces.length));
+}
+console.log('Mesh-derived concrete frame collision keeps original ground-floor openings clear');
