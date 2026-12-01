@@ -206,3 +206,13 @@ body:has(#phone:not([hidden])) #free-hud{display:none!important}
 .update-auto{margin:16px 0;padding:12px 0;border-top:1px solid #455568;border-bottom:1px solid #455568}#update-log{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;background:#101b28;border:1px solid #455568;border-radius:6px;padding:10px;color:#dce7ed;user-select:text;overscroll-behavior:contain}
 
 #hotel-world-status{max-width:340px;font-size:12px;color:#c1d9e3;font-variant-numeric:tabular-nums;margin:5px 0 0;overflow-wrap:anywhere}.mobile #hotel-world-status{font-size:10px;max-width:100%}
+
+/* Compact analogue/digital speedometer, bottom left only while driving. */
+#vehicle-gauge{--speed-angle:0deg;position:absolute;z-index:2;left:max(20px,env(safe-area-inset-left));bottom:max(18px,env(safe-area-inset-bottom));width:146px;padding:8px 10px 10px;border:1px solid #ffffff30;border-radius:20px;background:#111820e5;color:#f6fafb;pointer-events:none;text-align:center;box-shadow:0 6px 24px #0005;font-variant-numeric:tabular-nums}
+#vehicle-gauge[hidden],body:has(#phone:not([hidden])) #vehicle-gauge,.xr-playing #vehicle-gauge{display:none!important}
+.vehicle-gauge-dial{position:relative;width:124px;height:124px;margin:auto;border-radius:50%;background:conic-gradient(from 225deg,#8fe0c8 0deg var(--speed-angle),#41515c var(--speed-angle) 270deg,transparent 270deg);display:grid;place-items:center}
+.vehicle-gauge-readout{width:106px;height:106px;display:grid;align-content:center;justify-items:center;border-radius:50%;background:#16222b}
+#vehicle-gauge-speed{font-size:38px;line-height:1;font-weight:650;letter-spacing:-.06em}.vehicle-gauge-readout small{font-size:11px;color:#b9c9d0;margin-top:3px}
+#vehicle-gauge-info{font-size:12px;color:#c5d8de;margin-top:-3px}
+.mobile #vehicle-gauge{left:10px;bottom:max(202px,calc(env(safe-area-inset-bottom) + 175px));transform:scale(.72);transform-origin:bottom left}
+@media(max-height:500px){.mobile #vehicle-gauge{bottom:145px;transform:scale(.58)}}

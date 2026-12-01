@@ -1280,9 +1280,19 @@ async function freeRefreshModelLibrary(){
   $('free-model-select').value=freeModelSource||'';
  }catch(e){$('free-model-message').textContent=e.message;}
 }
+function updateVehicleGauge(pose){
+ const gauge=$('vehicle-gauge'),visible=!!pose&&!!freeState?.vehicle&&canPlay()&&!studioOpen;
+ gauge.hidden=!visible;if(!visible)return;
+ const km=Math.round(Math.abs(pose.speed||0)*3.6),rpm=Math.max(0,Math.round((pose.rpm||0)/100)*100),gear=pose.gear===-1?'R':pose.gear>0?'D'+pose.gear:'N';
+ const limit=pose.kind==='excavator'?12:120;
+ const label=$('vehicle-gauge-speed'),details=$('vehicle-gauge-info'),next=gear+' · '+rpm+' U/min';
+ if(label.textContent!==String(km)){label.textContent=String(km);gauge.style.setProperty('--speed-angle',Math.min(1,km/limit)*270+'deg');}
+ if(details.textContent!==next)details.textContent=next;
+}
 function updateFreeUI(){
  const s=freeState;$('free-outside').hidden=!!s;$('free-tools').hidden=!s;$('free-inventory-items').hidden=!s;
  $('free-hud').hidden=!s||!$('phone').hidden||studioOpen;
+ if(!s?.vehicle)$('vehicle-gauge').hidden=true;
  if(!s)return;
  $('free-online').textContent=s.online+' Spieler';$('free-health-bar').style.width=Math.max(0,Math.min(100,s.hp))+'%';
  const car=s.vehicle?s.vehicles.find(v=>v.id===s.vehicle):null;
@@ -1854,6 +1864,7 @@ function frame(now,xrFrame){
   }
   const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom):null;
   if(freeState)freePhasePeak('traffic',trafficStart);
+  updateVehicleGauge(carPose||freeState?.vehicles.find(v=>v.id===freeState.vehicle));
   if(carPose)Object.assign(player,{x:carPose.x,y:carPose.y,z:carPose.z,yaw:carPose.yaw,vy:0,stance:'walk',pitch:0});
   let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]);
   const torch=started&&flashlightOn&&!vr&&!posture?.sleeping?{origin:eye,direction:d}:null;

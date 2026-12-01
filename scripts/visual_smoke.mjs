@@ -1974,3 +1974,16 @@ console.log('Excavator uses its own original LOD, metric collision and interacti
  assert.equal(freeBlocked(obstacles,0,.25,-.15),false);
 }
 console.log('Construction tread support, descent and structural wall collisions verified');
+
+import {BrakeTrails} from './free_traffic.js';
+{
+ const scene=new THREE.Scene(),marks=new BrakeTrails(scene,4),root=new THREE.Group(),row={id:'brake-test',kind:'sedan',spawnSeq:0,brake:false};
+ marks.step(row,root,null,8);root.position.z=-.5;marks.step(row,root,null,8);assert.equal(marks.count,0);
+ row.brake=true;root.position.z=-1;marks.step(row,root,null,6);assert.equal(marks.count,2);
+ root.position.z=-1.5;marks.step(row,root,null,4);assert.equal(marks.count,4);
+ root.position.z=-2;marks.step(row,root,null,2);assert.equal(marks.count,4);
+ assert.equal(marks.geometry.drawRange.count,24);assert.equal(scene.children.length,1);
+ const cursor=marks.cursor;row.spawnSeq=1;root.position.z=20;marks.step(row,root,null,0);assert.equal(marks.cursor,cursor);
+ marks.dispose();assert.equal(scene.children.length,0);
+}
+console.log('Fixed-capacity braking trails and respawn discontinuity verified');

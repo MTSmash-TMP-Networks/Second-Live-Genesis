@@ -1491,8 +1491,50 @@ export function updateVehicleContactShadow(shadow,root,terrain,night=0){
 function removeVehicleContactShadow(shadow){
  if(!shadow)return;shadow.mesh.removeFromParent();shadow.mesh.geometry.dispose();shadow.mesh.material.dispose();shadow.texture.dispose();
 }
+// A single fixed-size GPU batch for moving tyre contact marks. No new
+// textures, per-mark meshes or unbounded geometry; old marks are recycled.
+export class BrakeTrails{
+ constructor(scene,capacity=640){
+  this.capacity=capacity;this.cursor=0;this.count=0;this.samples=new Map();
+  this.positions=new Float32Array(capacity*18);
+  this.geometry=new THREE.BufferGeometry();
+  this.geometry.setAttribute('position',new THREE.BufferAttribute(this.positions,3).setUsage(THREE.DynamicDrawUsage));
+  this.geometry.setDrawRange(0,0);
+  this.material=new THREE.MeshBasicMaterial({color:0x171719,transparent:true,opacity:.57,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3});
+  this.mesh=new THREE.Mesh(this.geometry,this.material);this.mesh.name='Pooled braking tyre marks';this.mesh.frustumCulled=false;this.mesh.renderOrder=2;scene.add(this.mesh);
+ }
+ emit(a,b,terrain,width){
+  const dx=b[0]-a[0],dz=b[1]-a[1],length=Math.hypot(dx,dz);
+  if(length<.025||length>3.5)return false;
+  const nx=-dz/length*width/2,nz=dx/length*width/2;
+  const corners=[[a[0]+nx,a[1]+nz],[a[0]-nx,a[1]-nz],[b[0]+nx,b[1]+nz],[b[0]-nx,b[1]-nz]];
+  if(corners.some(([x,z])=>terrainWater(terrain,x,z)>terrainHeight(terrain,x,z)+.025))return false;
+  let offset=(this.cursor++%this.capacity)*18;
+  for(const i of [0,1,2,2,1,3]){
+   const [x,z]=corners[i];this.positions[offset++]=x;this.positions[offset++]=terrainHeight(terrain,x,z)+.055;this.positions[offset++]=z;
+  }
+  this.count=Math.min(this.capacity,this.count+1);
+  this.geometry.setDrawRange(0,this.count*6);this.geometry.attributes.position.needsUpdate=true;
+  return true;
+ }
+ step(row,root,terrain,speed){
+  if(excavatorRow(row)||row.towed||['sinking','submerged','flooded'].includes(row.condition)){this.samples.delete(row.id);return;}
+  const [w,,l]=vehicleSize(row),yaw=root.rotation.y,c=Math.cos(yaw),s=Math.sin(yaw);
+  const points=[-w*.39,w*.39].map(x=>[root.position.x+c*x+s*l*.34,root.position.z-s*x+c*l*.34]);
+  const old=this.samples.get(row.id);
+  if(!old||old.spawn!==row.spawnSeq){this.samples.set(row.id,{points,spawn:row.spawnSeq,speed});return;}
+  const distance=Math.hypot(points[0][0]-old.points[0][0],points[0][1]-old.points[0][1]);
+  if(distance<.27)return;
+  if(distance<=3.5&&(row.brake||row.slip>.32)&&Math.max(Math.abs(speed),Math.abs(old.speed))>1.8){
+   for(let i=0;i<2;i++)this.emit(old.points[i],points[i],terrain,.19);
+  }
+  this.samples.set(row.id,{points,spawn:row.spawnSeq,speed});
+ }
+ forget(id){this.samples.delete(id);}
+ dispose(){this.mesh.removeFromParent();this.geometry.dispose();this.material.dispose();this.samples.clear();}
+}
 export class TrafficView{
- constructor(scene,{streaming=false,originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.service=new VehicleServiceView(scene,false,{originalOnly:this.originalOnly});this.medical=new VehicleServiceView(scene,true,{originalOnly:this.originalOnly});this.signals=new TrafficSignalView(scene,{originalOnly:this.originalOnly});}
+ constructor(scene,{streaming=false,originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.brakeTrails=null;this.service=new VehicleServiceView(scene,false,{originalOnly:this.originalOnly});this.medical=new VehicleServiceView(scene,true,{originalOnly:this.originalOnly});this.signals=new TrafficSignalView(scene,{originalOnly:this.originalOnly});}
  showParking(){
   if(this.parking)return;
   const root=new THREE.Group();root.name='Hotel taxi bay';this.scene.add(root);this.parking=root;
@@ -1523,7 +1565,7 @@ export class TrafficView{
    }
    a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':''):'';a.motion.push(r,trafficTime,received);
   }
-  for(const [id,a] of this.cars)if(!seen.has(id)){this.remove(a);this.cars.delete(id);}
+  for(const [id,a] of this.cars)if(!seen.has(id)){this.brakeTrails?.forget(id);this.remove(a);this.cars.delete(id);}
   const gone=new Set();
   for(const d of departed||[]){
    gone.add(d.id);let e=this.departed.get(d.id);
@@ -1692,6 +1734,7 @@ export class TrafficView{
     if(a.driver)a.driver.visible=false;
     continue;
    }
+   if(this.streaming&&this.terrain){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step(r,a.root,this.terrain,pose?.speed??r.speed??0);}
    a.phase=(a.phase+(attached||r.towed?0:(pose?.speed??(Number(r.speed)||0)))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
    const steer=-(pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035);
    for(const w of a.model.wheels){
@@ -1780,5 +1823,5 @@ export class TrafficView{
   if(this.fireFX){const actors=new Map(this.cars);for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});this.fireFX.step(actors,player,this.time,now,this.performance);}
   return ownPose;
  }
- clear(){this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }
