@@ -70,13 +70,14 @@ COPY scripts/download_vegetation.py ./
 RUN python -u download_vegetation.py --self-test && python -u download_vegetation.py /build/polyhaven
 
 FROM vegetation-assets AS traffic-assets
-COPY scripts/download_traffic.py scripts/bundle_premium_vehicles.py ./
+COPY scripts/download_traffic.py scripts/bundle_premium_vehicles.py scripts/download_service_assets.py ./
 COPY optional-vehicles/ /build/optional-vehicles/
 RUN python -u bundle_premium_vehicles.py /build/optional-vehicles /build/polyhaven/premium-vehicles \
     && if [ -f /build/optional-vehicles/Second-Live-Premium-Vehicles.zip ]; then \
          mkdir -p /build/polyhaven/vehicles && printf '%s\n' '{"provider":"Tevy","files":[]}' > /build/polyhaven/vehicles/manifest.json; \
        else python -u download_traffic.py /build/polyhaven/vehicles; fi \
     && rm -rf /build/optional-vehicles
+RUN python -u download_service_assets.py /build/polyhaven/service-models
 
 FROM renderer AS door-converted
 COPY --from=traffic-assets /build/polyhaven /build/polyhaven
@@ -91,7 +92,7 @@ RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --form
 # Game-only runtime; retained player identity uses the standard library.
 FROM python:3.13-slim-bookworm
 WORKDIR /app
-COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_service.py medical_service.py village_maintenance.py village.py village_structure.py village_assets.py /app/
+COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_service.py medical_service.py service_damage.py village_maintenance.py village.py village_structure.py village_assets.py /app/
 COPY --chmod=0644 scripts/game_only_smoke.py /app/game_only_smoke.py
 COPY web/ /app/web/
 COPY scripts/download_vehicle_audio.py /tmp/download_vehicle_audio.py
@@ -104,6 +105,9 @@ COPY --from=avatar-check /build/renderer.bundle.js /app/web/engine/renderer.bund
 COPY --from=renderer /build/THREE-LICENSE.txt /app/web/engine/THREE-LICENSE.txt
 COPY --from=realistic-avatar /build/rocketbox/ /app/web/assets/avatars/data/
 COPY docs/AVATAR-LICENSE.txt /app/web/assets/avatars/LICENSE.txt
+COPY optional-npcs/ /tmp/optional-npcs/
+COPY scripts/bundle_npc_assets.py /tmp/bundle_npc_assets.py
+RUN python -u /tmp/bundle_npc_assets.py /tmp/optional-npcs /app/web/assets/avatars/data && rm -rf /tmp/optional-npcs /tmp/bundle_npc_assets.py
 COPY --from=door-converted /build/polyhaven /app/web/assets/polyhaven/
 ARG SECOND_LIVE_REVISION=local
 LABEL org.opencontainers.image.revision=${SECOND_LIVE_REVISION}

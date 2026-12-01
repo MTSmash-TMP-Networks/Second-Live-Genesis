@@ -5,6 +5,12 @@ import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
 
 const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
+let npcOverrides;
+async function villageNpcOverrides(){
+ if(!npcOverrides)npcOverrides=fetch(base+'npc-overrides.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(m=>new Map((m?.format==='npc-overrides-v1'?m.models||[]:[]).filter(e=>Number.isInteger(e.model)&&e.model>=1&&e.model<=20&&/^npc-\d\d-[0-9a-f]{12}\.glb$/.test(e.file)&&Number.isInteger(e.size)&&e.size>0&&e.size<=16*1024*1024).map(e=>[e.model,e]))).catch(()=>new Map());
+ return npcOverrides;
+}
+
 // Exact idle-pose bounds are model-invariant for village NPCs; avoid repeating
 // the CPU skinning of every vertex when the same avatar asset is promoted.
 const villageBounds=new Map(),villageTemplates=new Map();
@@ -126,10 +132,11 @@ function prepareMaterials(model,shared=false){
 function applyAppearance(r,look){
  const available=new Set(r.parts.map(p=>p.label)),{top,visible}=outfitParts(look.top,available);
  for(const p of r.parts){
-  if(allParts.has(p.label))p.mesh.visible=visible.has(p.label);
+  if(!look.model.customNpc&&allParts.has(p.label))p.mesh.visible=visible.has(p.label);
   for(let i=0;i<p.materials.length;i++){
    const m=p.materials[i];if(!m.color||!p.base[i])continue;
    m.color.copy(p.base[i]);
+   if(look.model.customNpc)continue;
    if(p.label==='Trousers')m.color.multiply(new THREE.Color(look.trousers));
    else if(look.tint&&/^(Outfit_|Top_)/.test(p.label)){
     m.color.multiply(new THREE.Color(look.tint));
@@ -165,23 +172,27 @@ export function stabilizePatrolClip(source,model){
  return clip;
 }
 
+const uModel=root=>root.userData.character?.model;
 export function updateRealistic(root,a,options){
  const r=root?.userData?.realistic;if(!r)return false;
- const look=resolveRocketboxLook(a,options);if(look.model.file!==r.look.model.file)return false;
+ const look=resolveRocketboxLook(a,options);if(r.look.model.customNpc&&uModel(root)===a.model){applyAppearance(r,{...look,model:r.look.model});root.userData.character=a;return true;}
+ if(look.model.file!==r.look.model.file)return false;
  applyAppearance(r,look);root.userData.character=a;return true;
 }
 export function prepareRealistic(root,a,options,studio=false){
  if(typeof window==='undefined')return;
  const u=root.userData;if(u.disposed||u.realistic||u.realisticStatus==='loading')return;
  u.realisticStatus='loading';u.realisticError='';u.body.visible=!!u.lowDetail&&!studio;
- const look=resolveRocketboxLook(a,options);
- const load=async()=>{
+ const standardLook=resolveRocketboxLook(a,options);
+ const load=async(forceStandard=false)=>{
+  let look=standardLook;
+  if(u.villageNpc&&!forceStandard){const entry=(await villageNpcOverrides()).get(a.model);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
   if(u.disposed)return;
   let model=null,template=null;
   try{
    let animations;
    if(u.villageNpc){
-    template=await acquireVillageTemplate(look.model);
+    try{template=await acquireVillageTemplate(look.model);}catch(e){if(!look.model.customNpc)throw e;console.warn('Optional NPC failed:',e.message||e);look=standardLook;template=await acquireVillageTemplate(look.model);}
     if(u.disposed){releaseVillageTemplate(template);return;}
     ({model,animations}=cloneVillageTemplate(template.gltf));
    }else{
@@ -219,7 +230,7 @@ export function prepareRealistic(root,a,options,studio=false){
     }
    }
    const size=bounds.getSize(new THREE.Vector3());
-   if(bounds.isEmpty()||!Number.isFinite(size.y)||size.y<1.1||size.y>2.5)throw Error('Ungültige Modellgröße');
+   if(bounds.isEmpty()||!Number.isFinite(size.y)||size.y<(look.model.customNpc?.05:1.1)||size.y>(look.model.customNpc?100:2.5))throw Error('Ungültige Modellgröße');
    const center=bounds.getCenter(new THREE.Vector3());
    const offset=new THREE.Group();offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);
    const pivot=new THREE.Group();pivot.rotation.y=Math.PI;pivot.add(offset);
@@ -230,6 +241,7 @@ export function prepareRealistic(root,a,options,studio=false){
   }catch(e){
    if(model)releaseAvatarScene(model,template?.resources);
    releaseVillageTemplate(template);
+   if(!u.disposed&&look.model.customNpc){console.warn('Optional NPC incompatible, using Rocketbox:',e.message||e);return load(true);}
    if(!u.disposed){
     u.realisticStatus='fallback';u.realisticError=String(e?.message||e).slice(0,280);
     u.realisticFailures=(u.realisticFailures||0)+1;

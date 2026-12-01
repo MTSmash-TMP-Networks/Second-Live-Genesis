@@ -1,8 +1,20 @@
 # Second Live – World Genesis
 
-**v0.15.42 · Hospital & NPC Recovery**
+**v0.15.43 · Service Models & Destruction**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.43 – Service Models & Destruction
+
+- Automatischer Docker-Download von fünf CC0-GLBs: Tankstellenüberdachung mit Zapfsäulen, Kfz-Werkstatt, Krankenhausfassade, Krankenwagen und Pritschen-Abschleppwagen. Feste Quellversionen, begrenzte Dateigröße/Dreiecke, lokale Meshopt-/Texturkonvertierung, SHA-256-Manifest. Bei einem fehlgeschlagenen Download bleiben die bisherigen Spielmodelle aktiv.
+- Krankenhausfassade oberhalb des begehbaren Eingangs; Werkstatttore werden für die Bergung geöffnet. Die serverseitigen Kollisionsmaße und Funktionsbereiche bleiben erhalten. Bei zerstörten Teilen wird die importierte Fassade durch die passenden beschädigten Spielteile und Trümmer ersetzt. Kein Anspruch auf exakte Mesh-Fraktur des gesamten Fremdmodells.
+- Persistente Lebenspunkte für Tankstelle, Werkstatt und Krankenhaus; zerstörte Teile verlieren ihre Kollision, Treffer markieren und verdunkeln Bauteile. Einsatzfahrzeuge erhalten eigene HP, Schadenszonen, Rauch und Wrackdarstellung. Bei Ausfall wird der Dienst pausiert, nicht gelöscht. Reparatur mit R (Gebäude zusätzlich Shift+R), automatische Wiederherstellung nach einer Ruhezeit und Kollisionsprüfung beim Wiederaufbau.
+- F3 zeigt die geladenen Service-GLBs an. Neue Modellquellen im Smartphone: GTAX, Meshy und Freecreat. Optionale lizenzierte, animierte Menschenmodelle in `optional-npcs/` können beim Docker-Build die Free-World-NPCs ersetzen; Rocketbox bleibt standardmäßig aktiv. Keine ungeprüften GTA-Originalmodelle oder kontogebundenen Downloads.
+
+Modellquellen (alle fünf automatisch eingebundenen Modelle: CC0 1.0):
+- [Tevy Tankstelle](https://tevy.dev/models/fuel-station) · [Werkstatt](https://tevy.dev/models/workshop-building) · [Krankenhaus](https://tevy.dev/models/hospital-building) · [Rettungswagen](https://tevy.dev/models/ambulance)
+- [3DAssets.dev Pritschen-Abschleppwagen](https://3dassets.dev/assets/long-haul-trucking-and-truck-stop-flatbed-recovery-69db164c)
+- [Anleitung für zusätzliche NPC-Modelle](optional-npcs/README.md)
 
 ## Neu in 0.15.42 – Hospital & NPC Recovery
 

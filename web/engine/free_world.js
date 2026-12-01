@@ -379,6 +379,12 @@ export class FreeWorldView{
     const trunk=villageTreeParts(row).find(p=>p.type==='trunk');if(!trunk)return [];
     needed.add(mark.target);return [{root:this.impactProxy(mark.target,this.village.forest.geometry.trunk,trunk.p,trunk.s,trunk.a),kind:'wood'}];
    }
+   if(mark.kind==='service'){
+    const view=mark.object.startsWith('hospital:')?this.traffic.medical:this.traffic.service;
+    const mesh=view.partTarget(mark.object);if(mesh)return [{root:mesh,kind:'wall'}];
+    const name=mark.object.startsWith('hospital:')?'hospital':mark.object.startsWith('fuel:shop-')?'workshop':'fuel';
+    const root=view.stationModels.get(name);return root?.visible?[{root,kind:'wall'}]:[];
+   }
    if(mark.kind==='building'){
     const entry=this.village.buildings.get(mark.object),row=entry?.row,part=mark.target.slice(mark.object.length+1);
     if(!entry||(row.damage?.[part]||0)>=4)return [];

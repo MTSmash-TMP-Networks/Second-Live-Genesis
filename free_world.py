@@ -10,6 +10,7 @@ from free_terrain import load_terrain
 from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
+from service_damage import ServiceDamage
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
@@ -166,6 +167,7 @@ class FreeWorld:
         self.traffic.place_initial(self)
         self.medical=MedicalService(self)
         self.traffic.medical=self.medical;self.village.medical=self.medical
+        self.service_damage=ServiceDamage(self)
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
@@ -179,7 +181,8 @@ class FreeWorld:
         buildings=self.village.structure.rows.values()
         key=(tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
-             tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open']) for r in buildings))
+             tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open']) for r in buildings),
+             self.service_damage.scene_key())
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
             # The client still applies its own includeDestroyed/hp policy.
@@ -258,11 +261,12 @@ class FreeWorld:
             if part.get('axes',[0,0,0])[2]==1 and not part.get('furniture'):continue
             if any(vehicle_solid_intersects(q,yaw,part) for q in probes):
                 candidates.append(part)
-        if not candidates:return False
+        service_changed=self.service_damage.collision(position,yaw,100 if strong else 35,self.clock())
+        if not candidates:return service_changed
         # Stable, bounded transaction: prefer cells closest to the contact.
         candidates.sort(key=lambda part:distance_to_box(position,*part['bounds']))
         changed=structure.damage_many(candidates[:32],4 if strong else 2)
-        if not changed:return False
+        if not changed:return service_changed
         destroyed=[p['id'] for p in changed if p['hp']<=0]
         if destroyed:self.clear_impacts(destroyed)
         for building in {p['building'] for p in changed}:self.maintenance.damaged(building,self.clock())
@@ -274,6 +278,7 @@ class FreeWorld:
         return list(SPAWN)
     def tick_village(self,now):
         self.regrow_village()
+        self.service_damage.tick(now)
         self.maintenance.schedule(now)
         before=self.village.door_revision
         self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
@@ -319,8 +324,8 @@ class FreeWorld:
         out['departedDrivers']=[]
         service=self.traffic.service
         out['towTruck']=service.snapshot() if service else None
-        if revision<0:out['serviceStation']=service.station if service else None
-        if revision<0:out['hospital']=self.medical.station
+        if revision!=self.revision:out['serviceStation']=service.station if service else None
+        if revision!=self.revision:out['hospital']=self.medical.station
         out['ambulance']=self.medical.snapshot()
         out['maintenance']=self.maintenance.snapshot()
         out['npcs']=self.village.snapshot()
@@ -532,6 +537,10 @@ class FreeWorld:
     def repair(self,player,row,data,now):
         i=data.get('id')
         if isinstance(i,str):
+            notice=self.service_damage.repair_request(row,i,data.get('whole') is True,now,L['reach'],distance_to_box,need)
+            if notice:return notice
+            notice=self.service_damage.repair_vehicle(row,i,now,L['reach'],distance_to_box,need)
+            if notice:return notice
             part=self.village.structure.parts.get(i)
             need(part is not None,'Gebaeudeteil nicht vorhanden',404)
             whole=data.get('whole') is True
@@ -598,14 +607,8 @@ class FreeWorld:
         p=row['position'];origin=[p[0],p[1]+(1.02 if row['stance']=='crouch' else 1.58),p[2]]
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
-        if self.traffic.service:
-            stop=min(stop,*(prism_ray(origin,direction,p,stop) for p in self.traffic.service.solids()),stop)
-            truck=self.traffic.service
-            if truck.station:stop=min(stop,ray_box(origin,direction,*truck.bounds(),stop))
-            boundary_hit=boundary_hit or stop<reach
-        if self.medical.station:
-            stop=min(stop,*(prism_ray(origin,direction,p,stop) for p in self.medical.solids()),ray_box(origin,direction,*self.medical.bounds(),stop))
-            boundary_hit=boundary_hit or stop<reach
+        service_hit=self.service_damage.hit_test(origin,direction,stop,ray_box)
+        if service_hit[0]<stop:stop=service_hit[0];boundary_hit=True
         target_block=None
         for b in self.blocks.values():
             if b['hp']<=0:continue
@@ -640,6 +643,17 @@ class FreeWorld:
         shot={'origin':origin,'direction':direction,'distance':stop,'impact':boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc,target_vehicle))}
         if now<row['shield']:return 'Spawn-Schutz aktiv',shot
         damage=self.damage_profiles[weapon][0]
+        if math.isfinite(service_hit[0]) and service_hit[0]==stop and all(x is None for x in (target,target_block,target_scenery,target_npc,target_vehicle)):
+            _,kind,service,part=service_hit
+            point=[v+d*stop for v,d in zip(origin,direction)]
+            if kind=='part':
+                self.service_damage.hit_part(service,part,damage,now)
+                if part['hp']>0:self.record_impact(part['id'],'service',part['id'],shot,part['stage'])
+                shot['serviceHit']={'id':part['id'],'hp':part['hp']}
+                return ('Serviceteil zerstoert' if not part['hp'] else 'Serviceteil beschaedigt'),shot
+            self.service_damage.hit_vehicle(service,max(1,round(damage*.5)),now,point)
+            shot['serviceHit']={'id':'ambulance' if service is self.medical else 'tow-service','hp':service.hp}
+            return ('Einsatzfahrzeug ausgefallen' if not service.hp else 'Einsatzfahrzeug beschaedigt'),shot
         if target_driver is not None:
             defeated=self.traffic.hit_driver(self,target_driver,damage,now)
             if defeated:row['score']+=1

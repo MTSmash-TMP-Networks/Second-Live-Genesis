@@ -666,21 +666,87 @@ export function towedVehiclePose(truck,id,state){
  const [x,y,z]=truck.position,angle=truck.yaw;
  return {position:[x+Math.sin(angle)*1.12,y+.86,z+Math.cos(angle)*1.12],yaw:angle};
 }
+// Service GLBs are local, build-validated assets. The game retains the
+// authoritative building parts and vehicle envelope, including when a model
+// source is unavailable. Keep per-service resources independent.
+let serviceManifest;
+async function serviceFiles(){
+ if(!serviceManifest)serviceManifest=fetch('/assets/polyhaven/service-models/manifest.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(m=>new Set(m?.format==='service-models-v1'?(m.files||[]).map(f=>f.file):[])).catch(()=>new Set());
+ return serviceManifest;
+}
+function disposeServiceModel(root){
+ const resources=new Set();
+ root.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){resources.add(m);for(const t of Object.values(m))if(t?.isTexture)resources.add(t);}});
+ root.removeFromParent();for(const r of resources)r.dispose?.();
+}
+export function fitServiceModel(raw,key,size,center,bottom=0){
+ const aligned=new THREE.Group();aligned.add(raw);
+ if(key==='ambulance'){
+  const wheel=n=>raw.getObjectByName(n)?.getWorldPosition(new THREE.Vector3());
+  raw.updateMatrixWorld(true);
+  const a=wheel('wheel_FL'),b=wheel('wheel_FR'),c=wheel('wheel_RL'),d=wheel('wheel_RR');
+  if(a&&b&&c&&d){const front=a.add(b).sub(c).sub(d);raw.rotation.y+=Math.PI-Math.atan2(front.x,front.z);}
+  else raw.rotation.y=Math.PI;
+ }else if(key==='tow-truck')raw.rotation.y=Math.PI;
+ else if(key==='workshop'){
+  raw.updateMatrixWorld(true);
+  const box=new THREE.Box3().setFromObject(raw),mid=box.getCenter(new THREE.Vector3());
+  const doors=['roller_door_L','roller_door_R'].map(n=>raw.getObjectByName(n)).filter(Boolean);
+  if(doors.length){
+   const q=new THREE.Vector3();for(const door of doors)q.add(door.getWorldPosition(new THREE.Vector3()));q.multiplyScalar(1/doors.length).sub(mid);
+   if(Math.hypot(q.x,q.z)>.1)raw.rotation.y+=-Math.PI/2-Math.atan2(q.x,q.z);
+   // The workshop bay stays open for the real recovery workflow.
+   for(const door of doors)door.scale.y=.001;
+  }else raw.rotation.y=-Math.PI/2;
+ }
+ aligned.updateMatrixWorld(true);
+ const b=new THREE.Box3().setFromObject(aligned),s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
+ if(![s.x,s.y,s.z].every(v=>Number.isFinite(v)&&v>.05))throw Error('Invalid service model bounds');
+ aligned.position.set(-c.x,-b.min.y,-c.z);
+ const root=new THREE.Group();root.add(aligned);root.scale.set(size[0]/s.x,size[1]/s.y,size[2]/s.z);
+ root.position.set(center[0],bottom,center[2]);root.updateMatrixWorld(true);
+ return root;
+}
+async function loadServiceModel(key,size,center,bottom){
+ if(typeof window==='undefined')return null;
+ const name=key+'-png.glb';if(!(await serviceFiles()).has(name))return null;
+ let raw=null;
+ try{
+  const res=await fetch('/assets/polyhaven/service-models/'+name);
+  if(!res.ok)throw Error('HTTP '+res.status);
+  const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await res.arrayBuffer(),'');
+  raw=gltf.scene;const root=fitServiceModel(raw,key,size,center,bottom);
+  root.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=true;}});
+  root.userData.animations=gltf.animations;
+  return root;
+ }catch(e){if(raw)disposeServiceModel(raw);console.warn('Optional service model',key,e.message||e);return null;}
+}
+function servicePartGroup(part){
+ const id=part.id||'';return id.startsWith('hospital:')?'hospital':id.startsWith('fuel:shop-')?'workshop':'fuel';
+}
 export class VehicleServiceView{
- constructor(scene,medical=false){this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;}
+ constructor(scene,medical=false){this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.assetRoots=new Set();this.modelStatus={};this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;}
  sync(station,row,trafficTime,received){
   const key=station?JSON.stringify([station.id,station.origin]):null;
   if(key!==this.stationKey){
    this.clear();this.stationKey=key;
    if(station&&Array.isArray(station.parts)){
     const root=new THREE.Group();root.name=this.medical?'Krankenhaus':'Tankstelle und Werkstatt';root.position.set(...station.origin);
-    const materials=new Map();
-    for(const part of station.parts){
+    for(const [index,entry] of station.parts.entries()){
+     const part={...entry,id:entry.id||'service:'+index};
      const [b,s]=part.bounds,p=b.map((v,i)=>v+s[i]/2-station.origin[i]);
-     if(!materials.has(part.color)){
-      const m=new THREE.MeshStandardMaterial({color:part.color,roughness:.82});materials.set(part.color,m);this.owned.push(m);
+     const m=new THREE.MeshStandardMaterial({color:part.color,roughness:.82});this.owned.push(m);
+     const mesh=solid(root,m,p,s,coarseBox);
+     const debris=new THREE.Group();debris.name='Service debris '+part.id;
+     if(part.solid){
+      for(let i=0;i<5;i++){
+       const f=(i+.5)/5,chunk=solid(debris,m,[p[0]+(f-.5)*Math.min(s[0],2.7),.12+(i%2)*.08,p[2]+Math.sin(i*2.7)*Math.min(s[2]+.32,1.6)],
+        [Math.min(.62,Math.max(.18,s[0]*.27)),.16+(i%3)*.10,Math.min(.7,Math.max(.20,s[2]*.35))],coarseBox);
+       chunk.rotation.set(i*.42,i*1.6,i*.31);
+      }
      }
-     solid(root,materials.get(part.color),p,s,coarseBox);
+     debris.visible=false;root.add(debris);
+     this.partMeshes.set(part.id,{mesh,debris,material:m,original:new THREE.Color(part.color),part});
     }
     if(this.medical)serviceSign(root,this.owned,'KRANKENHAUS',[0,3.65,-.448],4.7,.63,0);
     else{
@@ -689,13 +755,96 @@ export class VehicleServiceView{
      serviceSign(root,this.owned,'WERKSTATT',[2.57,3.55,6],8.3,.47,-Math.PI/2);
     }
     this.scene.add(root);this.station=root;if(this.medical)this.createAmbulance();else this.createTruck();
+    // The upper hospital facade is a separate, non-walkable decorative storey.
+    // Preserve the actual walkable ground floor, doors and beds.
+    const specs=this.medical?[['hospital',[16,7,8.6],[0,0,-5],4.5]]:[
+      ['fuel',[20,4.58,12],[0,0,-5],0],['workshop',[9.6,4.0,8.9],[7.5,0,6],0]];
+    for(const [name,size,center,bottom] of specs)this.importBuilding(name,size,center,bottom,root);
+    this.importVehicle(this.medical?'ambulance':'tow-truck',this.truck);
    }
   }
-  this.row=row||null;
+  if(station!==this.stationRow){this.stationRow=station||null;this.updateStationDamage();}
+  this.row=row||null;this.receivedAt=received;
   if(this.truck){
    if(row&&!this.motion.samples.length){this.truck.position.set(...row.position);this.truck.rotation.y=row.yaw;}
    if(row)this.motion.push({...row,spawnSeq:0,npc:true},trafficTime,received);
    this.truck.visible=!!row;
+   if(row)this.updateVehicleDamage(row);
+  }
+ }
+ async importBuilding(name,size,center,bottom,parent){
+  this.modelStatus[name]='loading';
+  const model=await loadServiceModel(name,size,center,bottom);
+  if(this.station!==parent){if(model)disposeServiceModel(model);return;}
+  if(!model){this.modelStatus[name]='fallback';return;}
+  parent.add(model);this.assetRoots.add(model);this.stationModels.set(name,model);this.modelStatus[name]='ready';this.updateStationDamage();
+ }
+ async importVehicle(name,parent){
+  this.modelStatus[name]='loading';
+  const model=await loadServiceModel(name,this.medical?[2.25,2.65,4.8]:[2.5,2.65,6.6],[0,0,0],0);
+  if(this.truck!==parent){if(model)disposeServiceModel(model);return;}
+  if(!model){this.modelStatus[name]='fallback';return;}
+  const old=parent.children.slice(),metric=new THREE.Group();metric.name='Service vehicle metric root';metric.add(model);
+  parent.add(metric);this.assetRoots.add(metric);
+  // Retain the animated ramp/stretcher and the flashing beacon.
+  for(const node of old){if(node===this.ramp||node.material===this.beacon)continue;node.visible=false;}
+  const materials=new Set();
+  model.traverse(o=>{if(o.isMesh){if(o.geometry){o.userData.vehicleOwnedGeometry=true;}for(const m of Array.isArray(o.material)?o.material:[o.material]){if(m){materials.add(m);if(!m.name)m.name=o.name||'body';}}}});
+  metric.userData.ownedMaterials=materials;
+  const wheels=[];model.traverse(o=>{if(/^wheel[_ -]?(fl|fr|rl|rr|[0-9]+)$/i.test(o.name))wheels.push(o);});
+  const mixer=new THREE.AnimationMixer(model),roll=model.userData.animations?.find(c=>/wheel.?roll/i.test(c.name));
+  const wheelAction=roll?mixer.clipAction(roll).play():null;
+  this.vehicleModel={root:metric,wheels,wheelAction,mixer};
+  this.modelStatus[name]='ready';if(this.row)this.updateVehicleDamage(this.row);
+ }
+ updateStationDamage(){
+  if(!this.stationRow)return;
+  const key=JSON.stringify([this.stationRow.parts.map(p=>[p.id,p.hp]),[...this.stationModels.keys()]]);
+  if(this.stationDamageKey===key)return;this.stationDamageKey=key;
+  const groups=new Map();
+  for(const p of this.stationRow.parts||[]){
+   if(!p.solid)continue;const key=servicePartGroup(p);
+   groups.set(key,(groups.get(key)||false)||(p.hp??100)<=0);
+  }
+  for(const [name,model] of this.stationModels){
+   const upper=this.stationRow.parts.find(p=>p.id==='hospital:upper-ward');
+   model.visible=name==='hospital'?(upper?.hp??100)>0:!groups.get(name);
+  }
+  for(const [index,part] of (this.stationRow.parts||[]).entries()){
+   const e=this.partMeshes.get(part.id||'service:'+index);if(!e)continue;
+   const name=servicePartGroup(part),model=this.stationModels.get(name),hp=part.hp??100;
+   // Imported shells are shown when intact. If a collision part is destroyed,
+   // reveal the matching physical wall sections and rubble rather than keeping
+   // an invisible or unbreakable decorative wall in front of the opening.
+   const replaced=!!model?.visible&&(name==='hospital'?part.id==='hospital:upper-ward':part.id!=='fuel:forecourt'&&!String(part.id||'').includes('bay-line'));
+   e.mesh.visible=hp>0&&!replaced;
+   e.debris.visible=!!part.solid&&hp<=0;
+   e.material.color.copy(e.original).multiplyScalar(.50+.50*hp/100);
+  }
+  for(const [name,model] of this.stationModels){
+   const ps=this.stationRow.parts.filter(p=>p.solid&&servicePartGroup(p)===name&&(name!=='hospital'||p.id==='hospital:upper-ward'));
+   const hp=ps.length?Math.min(...ps.map(p=>p.hp??100)):100;
+   model.traverse(o=>{if(!o.isMesh)return;for(const m of Array.isArray(o.material)?o.material:[o.material]){
+    if(!m?.color)continue;m.userData.serviceOriginal??=m.color.clone();m.color.copy(m.userData.serviceOriginal).multiplyScalar(.55+.45*hp/100);
+   }});
+  }
+ }
+ partTarget(id){
+  const e=this.partMeshes.get(id);if(!e||!e.mesh.visible)return null;
+  return e.mesh;
+ }
+ updateVehicleDamage(row){
+  if(this.vehicleModel){applyVehicleDamage(this.vehicleModel,row);}
+  else if(this.truck){
+   const hp=row.hp??100,key=[hp,...(row.damage||[])].join(':');
+   if(this.truck.userData.serviceDamageKey===key)return;
+   this.truck.userData.serviceDamageKey=key;
+   for(const m of this.owned){if(!m.isMaterial||!m.color||m===this.beacon)continue;
+    if(!m.userData.serviceVehicleColor)m.userData.serviceVehicleColor=m.color.clone();
+    // Station materials belong to partMeshes, not the vehicle.
+    if([...this.partMeshes.values()].some(e=>e.material===m))continue;
+    m.color.copy(m.userData.serviceVehicleColor).multiplyScalar(hp===0?.18:.48+.52*hp/100);
+   }
   }
  }
  createAmbulance(){
@@ -781,10 +930,12 @@ export class VehicleServiceView{
   if(!this.truck.visible)return;
   this.wheelPhase=(this.wheelPhase+(pose.speed||0)*dt/.43)%(2*Math.PI);
   for(const wheel of this.wheels)wheel.rotation.x=-this.wheelPhase;
-  this.beacon.emissiveIntensity=this.row.phase==='idle'?.12:Math.sin(time*12)>0?2.8:.35;
+  if(this.vehicleModel){const v=this.vehicleModel;if(v.wheelAction){v.wheelAction.setEffectiveTimeScale(Math.abs(pose.speed||0)*.35);v.mixer.update(dt);}else for(const wheel of v.wheels)wheel.rotation.x=-this.wheelPhase;}
+  this.beacon.emissiveIntensity=(this.row.hp??100)<=0?0:this.row.phase==='idle'?.12:Math.sin(time*12)>0?2.8:.35;
  }
  clear(){
   this.station?.removeFromParent();this.truck?.removeFromParent();
+  this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.partMeshes.clear();this.modelStatus={};this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
   for(const r of this.owned)r.dispose?.();
   this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;
  }
@@ -1046,7 +1197,7 @@ export class TrafficView{
     if(on){const a=nearest.root;a.updateWorldMatrix(true,false);l.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.68:.68,.73,-2.38)));l.target.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.80:.80,.20,-25)));}
    }
   }
-  this.fireFX?.step(this.cars,player,this.time,now,this.performance);
+  if(this.fireFX){const actors=new Map(this.cars);for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});this.fireFX.step(actors,player,this.time,now,this.performance);}
   return ownPose;
  }
  clear(){this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}

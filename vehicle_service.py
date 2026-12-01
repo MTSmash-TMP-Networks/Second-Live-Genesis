@@ -1,6 +1,7 @@
 """Bounded fictional recovery service and roadside fuel station."""
 import heapq
 import math
+from service_damage import init_service_health, service_health, station_ready
 
 CELL=3.
 MARGIN=1.30
@@ -158,16 +159,17 @@ class RecoverySearch:
 
 class TowService:
     def __init__(self,traffic,world):
-        self.traffic=traffic;self.station=choose_station(world);self.target=None;self.phase='idle'
+        self.traffic=traffic;self.world=world;self.station=choose_station(world);self.target=None;self.phase='idle'
+        init_service_health(self)
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
         self.yaw=math.pi/2;self.speed=0.;self.search=None;self.path=[];self.revision=-1
         self.until=0.;self.retry=0.;self.blockedFor=0.;self.loadFrom=None;self.loadYaw=0.;self.job=0;self.attempts=0;self.returnPending=False;self.reason='idle';self.haulPath=[];self.waitSince=None;self.departures={}
     def solids(self):
-        return [p for p in self.station['parts'] if p['solid']] if self.station else []
+        return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0] if self.station else []
     def snapshot(self):
         from free_traffic import recovery_at
         if not self.station:return None
-        return {'id':'tow-service','position':self.position[:],'yaw':self.yaw,'speed':self.speed,
+        return {'id':'tow-service',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,'speed':self.speed,
                 'phase':self.phase,'target':self.target,'job':self.job,'reason':self.reason,
                 'queued':sum(recovery_at(c) is not None and not c.get('towed') for c in self.traffic.cars.values()),
                 'width':2.5,'length':6.6,'height':2.65}
@@ -301,6 +303,10 @@ class TowService:
     def tick(self,world,now,dt,parts):
         from free_traffic import recovery_at
         if not self.station:return
+        if self.hp<=0:
+            self.speed=0.;self.reason='service-vehicle-disabled'
+            if self.phase in ('loading','unloading'):self.until+=dt
+            return
         c=self.traffic.cars.get(self.target)
         if self.phase=='idle':
             if now<self.retry:return
@@ -403,6 +409,7 @@ class TowService:
             return
     def repair_tick(self,world,c,now):
         if c.get('serviceState')!='repairing' or now<c['serviceUntil']:return
+        if not station_ready(self.station,'workshop'):return
         self.traffic.reset_damage(c)
         # Replacements have distinct stable identities; original drivers stay
         # on foot. Keep the roster finite across repeated destruction cycles.

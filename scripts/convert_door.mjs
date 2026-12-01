@@ -202,6 +202,31 @@ export async function normalizeTraffic(root, decode) {
   return manifest;
 }
 
+// Same validated, CSP-safe conversion for the service fleet and buildings.
+export async function normalizeServiceModels(root,decode){
+  const folder=path.join(root,'service-models'),manifestPath=path.join(folder,'manifest.json');
+  if(!fs.existsSync(manifestPath))return null;
+  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[];
+  for(const record of manifest.files||[]){
+    if(!/^(fuel|workshop|hospital|ambulance|tow-truck)\.glb$/.test(record.file||''))continue;
+    const original=path.join(folder,record.file),name=record.file.replace(/\.glb$/,'-png.glb'),dest=path.join(folder,name);
+    try{
+      const source=fs.readFileSync(original);
+      assert(createHash('sha256').update(source).digest('hex')===record.sha256,'Service asset checksum mismatch');
+      const result=await convertGLB(source,decode),{doc}=readGLB(result.raw);
+      assert(!(doc.extensionsRequired||[]).includes(BASISU)&&!(doc.images||[]).some(i=>i.mimeType==='image/ktx2'),'Unconverted service texture');
+      fs.writeFileSync(dest+'.tmp',result.raw);fs.renameSync(dest+'.tmp',dest);
+      records.push({...record,file:name,bytes:result.raw.length,source_sha256:record.sha256,
+        sha256:createHash('sha256').update(result.raw).digest('hex')});
+      console.log('Service model ready:',name);
+    }catch(e){fs.rmSync(dest,{force:true});fs.rmSync(dest+'.tmp',{force:true});console.warn('Optional service model:',record.file,e.message);}
+    finally{fs.rmSync(original,{force:true});}
+  }
+  manifest.files=records;manifest.format='service-models-v1';
+  fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
+  return manifest;
+}
+
 async function main() {
   const root = process.argv[2], basisDir = process.argv[3];
   assert(root && basisDir, 'Usage: node convert_door.mjs ASSET_ROOT BASIS_DIR');
@@ -220,6 +245,7 @@ async function main() {
   };
   await normalizeDoors(root, decode);
   await normalizeTraffic(root, decode);
+  await normalizeServiceModels(root,decode);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) await main();

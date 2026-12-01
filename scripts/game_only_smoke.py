@@ -124,6 +124,48 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(road_grip(road,0,10),1.)
         self.assertLess(road_grip(road,10,10),1.)
 
+    def test_service_building_damage_repair_and_vehicle_pause(self):
+        from free_world import FreeWorld, ray_box
+        from service_damage import BUILDING_REPAIR_DELAY, VEHICLE_REPAIR_DELAY
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            service=world.traffic.service
+            self.assertIsNotNone(service.station)
+            part=next(p for p in service.station['parts'] if p['id']=='fuel:shop-roof')
+            scene=world.scene_packet();epoch=scene['epoch']
+            b,s=part['bounds'];point=[b[0]+s[0]/2,b[1]+s[1]+1,b[2]+s[2]/2]
+            hit=world.service_damage.hit_test(point,[0.,-1.,0.],3.,ray_box)
+            self.assertEqual(hit[3]['id'],part['id'])
+            self.assertTrue(world.service_damage.hit_part(service,part,40,now[0]))
+            self.assertEqual(part['hp'],60);self.assertGreater(part['stage'],0)
+            self.assertTrue(world.service_damage.hit_part(service,part,100,now[0]))
+            self.assertEqual(part['hp'],0)
+            self.assertNotIn(part['id'],[p.get('id') for p in world.solid_rows()])
+            self.assertGreater(world.scene_packet()['epoch'],epoch)
+            restored=FreeWorld(tmp,lambda:now[0])
+            restored_part=next(p for p in restored.traffic.service.station['parts'] if p['id']==part['id'])
+            self.assertEqual(restored_part['hp'],0)
+            self.assertTrue(world.service_damage.repair_parts(service,[part]))
+            self.assertEqual(part['hp'],100)
+            self.assertIn(part['id'],[p.get('id') for p in world.solid_rows()])
+            for vehicle in world.service_damage.services():
+                original=vehicle.phase
+                world.service_damage.hit_vehicle(vehicle,100,now[0])
+                self.assertEqual(vehicle.snapshot()['hp'],0)
+                self.assertTrue(vehicle.snapshot()['disabled'])
+                if vehicle is world.medical:
+                    vehicle.tick(now[0]+.25)
+                else:
+                    vehicle.tick(world,now[0]+.25,.25,list(world.solid_rows()))
+                self.assertEqual(vehicle.phase,original)
+                self.assertEqual(vehicle.speed,0.)
+            now[0]+=VEHICLE_REPAIR_DELAY+1.
+            world.service_damage.tick(now[0])
+            for vehicle in world.service_damage.services():
+                self.assertEqual(vehicle.snapshot()['hp'],100)
+                self.assertEqual(vehicle.snapshot()['damage'],[0,0,0,0])
+
     def test_hospital_ambulance_lifecycle(self):
         from free_world import FreeWorld, L
         now=[100.]

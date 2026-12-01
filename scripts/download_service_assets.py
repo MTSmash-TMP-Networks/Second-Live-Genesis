@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Download fixed, freely redistributable service GLBs at build time."""
+import hashlib
+import json
+import struct
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
+from urllib.parse import urlsplit
+
+TEVY = 'https://tevy.dev/models/'
+ASSETS = {
+    'fuel': (TEVY+'fuel-station/v2/lod0.glb', TEVY+'fuel-station', 'Tevy'),
+    'workshop': (TEVY+'workshop-building/v2/lod0.glb', TEVY+'workshop-building', 'Tevy'),
+    'hospital': (TEVY+'hospital-building/v2/lod1.glb', TEVY+'hospital-building', 'Tevy'),
+    'ambulance': (TEVY+'ambulance/v1/lod0.glb', TEVY+'ambulance', 'Tevy'),
+    'tow-truck': ('https://cdn.3dassets.dev/assets/13967/v1/model.glb',
+                  'https://3dassets.dev/assets/long-haul-trucking-and-truck-stop-flatbed-recovery-69db164c', '3D Assets'),
+}
+LIMIT = 16*1024*1024
+HOSTS = {'tevy.dev','www.tevy.dev','cdn.3dassets.dev'}
+
+def allowed(url):
+    p=urlsplit(url)
+    return p.scheme=='https' and p.hostname in HOSTS and not p.username and not p.password and p.port in (None,443)
+
+class SafeRedirect(HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        if not allowed(newurl):raise ValueError('Unapproved redirect')
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+def validate(raw):
+    if not 32<=len(raw)<=LIMIT or struct.unpack_from('<4sII',raw)!=(b'glTF',2,len(raw)):
+        raise ValueError('Expected bounded GLB 2.0')
+    n,tag=struct.unpack_from('<I4s',raw,12)
+    if tag!=b'JSON' or n%4 or n>len(raw)-20:raise ValueError('Invalid GLB JSON')
+    doc=json.loads(raw[20:20+n])
+    if doc.get('asset',{}).get('version')!='2.0' or not doc.get('scenes') or not doc.get('meshes'):
+        raise ValueError('Empty or invalid GLB')
+    if any('uri' in entry for key in ('images','buffers') for entry in doc.get(key,[])):
+        raise ValueError('External resource not allowed')
+    if 'KHR_draco_mesh_compression' in doc.get('extensionsUsed',[])+doc.get('extensionsRequired',[]):
+        raise ValueError('Draco unsupported')
+    offset=20+n;binary=0
+    while offset<len(raw):
+        if offset+8>len(raw):raise ValueError('Truncated chunk')
+        size,kind=struct.unpack_from('<I4s',raw,offset);offset+=8
+        if size%4 or offset+size>len(raw):raise ValueError('Invalid chunk')
+        if kind==b'BIN\x00':binary+=size
+        offset+=size
+    if not doc.get('buffers') or not 0<doc['buffers'][0].get('byteLength',0)<=binary:
+        raise ValueError('Missing embedded buffer')
+    for b in doc['buffers'][1:]:
+        if not b.get('extensions',{}).get('EXT_meshopt_compression',{}).get('fallback'):
+            raise ValueError('Additional buffer unsupported')
+    for view in doc.get('bufferViews',[]):
+        e=view.get('extensions',{}).get('EXT_meshopt_compression')
+        if e and (e.get('buffer')!=0 or not 0<=e.get('byteOffset',0)<=binary or
+                  not 0<e.get('byteLength',0)<=binary-e.get('byteOffset',0) or
+                  not 0<e.get('count',0)*e.get('byteStride',0)<=48*1024*1024):
+            raise ValueError('Meshopt budget exceeded')
+    triangles=0
+    for m in doc['meshes']:
+        for p in m.get('primitives',[]):
+            if p.get('mode',4)!=4:continue
+            i=p.get('indices',p.get('attributes',{}).get('POSITION'))
+            if i is not None:triangles+=doc['accessors'][i]['count']//3
+    if not 1<=triangles<=180000:raise ValueError('Geometry budget exceeded')
+    return triangles
+
+def item(root,key,spec):
+    url,page,author=spec
+    try:
+        if not allowed(url):raise ValueError('Unexpected URL')
+        with build_opener(SafeRedirect()).open(Request(url,headers={'User-Agent':'SecondLive/0.15.43 asset-build'}),timeout=20) as res:
+            if not allowed(res.geturl()):raise ValueError('Unexpected download host')
+            raw=res.read(LIMIT+1)
+        tris=validate(raw);name=key+'.glb';dest=root/name;tmp=root/(name+'.tmp')
+        tmp.write_bytes(raw);tmp.replace(dest)
+        print('Service asset:',name,tris,'triangles',flush=True)
+        return {'file':name,'source':url,'page':page,'author':author,'license':'CC0-1.0',
+                'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'triangles':tris}
+    except Exception as exc:
+        print('Optional service asset:',key,exc,'; local fallback remains available',flush=True)
+        return None
+
+def main(folder):
+    root=Path(folder);root.mkdir(parents=True,exist_ok=True)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs=[pool.submit(item,root,key,spec) for key,spec in ASSETS.items()]
+        records=[r for job in jobs if (r:=job.result()) is not None]
+    (root/'manifest.json').write_text(json.dumps({'format':'service-source-v1','files':records},indent=2),'utf8')
+    print(f'Service downloads: {len(records)}/{len(ASSETS)}',flush=True)
+
+if __name__=='__main__':main(sys.argv[1])

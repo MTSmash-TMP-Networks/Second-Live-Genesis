@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.43 – Service Models & Destruction
+- Fünf lizenzierte Service-GLBs mit automatischen lokalen Downloads, Texturkonvertierung und sicherem Fallback.
+- Persistente Gebäudeschäden, kollisionsfreier Schutt, Einsatzfahrzeug-Schäden und Wiederaufnahme von Bergungsaufträgen nach Reparatur.
+- Optionale animierte NPC-GLBs, zusätzliche Modellquellen und F3-Modellstatus.
+- Regressionen für Service-Schaden, Kollision, Reparatur und Importdarstellung.
+
 ## 0.15.42 – Hospital & NPC Recovery
 - Gemeinsamer Bewegungs-/Schussrequest, verbesserte Free-World-Spielreichweite des M16.
 - Krankenhaus, Rettungswagen, NPC-Bergungswarteschlange, Behandlung und Rückkehr derselben NPC-Identität.

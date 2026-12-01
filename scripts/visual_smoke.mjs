@@ -1120,7 +1120,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,towedVehiclePose,TrafficSignalView} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,towedVehiclePose,TrafficSignalView} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1159,8 +1159,8 @@ console.log('Seated NPC identity transfers to pedestrian without allocating a ne
 {
  const scene=new THREE.Scene(),service=new VehicleServiceView(scene);
  const station={id:'fuel-service',origin:[18,0,78],parts:[
-  {bounds:[[3,0,66.5],[27,.05,23]],color:'#55595c'},
-  {bounds:[[11,4.1,68],[17,.46,10]],color:'#e8e9e7'}]};
+  {id:'fuel:forecourt',bounds:[[3,0,66.5],[27,.05,23]],color:'#55595c',solid:false,hp:100},
+  {id:'fuel:canopy',bounds:[[11,4.1,68],[17,.46,10]],color:'#e8e9e7',solid:true,hp:100}]};
  const tow={id:'tow-service',position:[9,.085,87],yaw:Math.PI/2,speed:0,phase:'idle',width:2.5,length:6.6,height:2.65};
  const haul={...tow,phase:'haul',target:'car-test'};
  const attached=towedVehiclePose(haul,'car-test','towing');
@@ -1178,9 +1178,22 @@ console.log('Seated NPC identity transfers to pedestrian without allocating a ne
  service.step({x:10,z:87},.05,2200,1);
  assert.equal(service.truck,truck);assert.equal(service.station,root);assert.ok(truck.visible);
  service.step({x:-140,z:-140},.05,2300,1.05);assert.ok(!truck.visible&&!root.visible);
+ const damaged={...station,parts:station.parts.map(p=>p.id==='fuel:canopy'?{...p,hp:0,stage:4}:p)};
+ service.sync(damaged,{...tow,hp:0,damage:[100,0,0,0]},102,2400);
+ assert.equal(service.partMeshes.get('fuel:canopy').mesh.visible,false);
+ assert.equal(service.partMeshes.get('fuel:canopy').debris.visible,true);
+ service.sync(station,{...tow,hp:100},103,2500);
+ assert.equal(service.partMeshes.get('fuel:canopy').mesh.visible,true);
+ assert.equal(service.partMeshes.get('fuel:canopy').debris.visible,false);
  service.clear();assert.equal(scene.children.length,0);
+ const model=new THREE.Group(),geo=new THREE.BoxGeometry(3,3,8),mat=new THREE.MeshBasicMaterial();model.add(new THREE.Mesh(geo,mat));
+ const fitted=fitServiceModel(model,'tow-truck',[2.5,2.65,6.6],[0,0,0],0);
+ const bounds=new THREE.Box3().setFromObject(fitted),size=bounds.getSize(new THREE.Vector3());
+ assert.ok(size.distanceTo(new THREE.Vector3(2.5,2.65,6.6))<1e-6);
+ assert.ok(Math.abs(bounds.min.y)<1e-6);
+ geo.dispose();mat.dispose();
 }
-console.log('Fuel station, reusable recovery truck, collision and distance culling verified');
+console.log('Fuel station, recovery truck, damage/repair, model fitting and distance culling verified');
 {
  const scene=new THREE.Scene(),signals=new TrafficSignalView(scene);
  const rows=[{id:'junction-test',arms:[{id:'a',position:[0,0,0],yaw:0,state:'red'},{id:'b',position:[10,0,0],yaw:Math.PI/2,state:'green'}]}];

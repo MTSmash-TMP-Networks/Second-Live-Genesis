@@ -2,6 +2,7 @@
 import math
 
 from vehicle_service import RecoveryGrid, CELL, overlap_box, yaw_to
+from service_damage import init_service_health, service_health, station_ready
 
 WIDTH, LENGTH, HEIGHT = 2.25, 4.8, 2.65
 PICKUP_DELAY, LOAD_TIME, TREAT_TIME = 3., 2.5, 8.
@@ -22,6 +23,8 @@ def hospital_at(x, z):
         add('window-'+str(side),[side*4.7,2.35,-.518],[3.6,1.35,.025],'#527784',False)
     add('lintel',[0,3.55,-.7],[3.05,1.3,.32],'#e8e9e5')
     add('roof',[0,4.3,-5],[16.4,.4,9.3],'#75848a')
+    # Upper ward is separate from the playable ground-floor entrance.
+    add('upper-ward',[0,8.0,-5],[16.,7.,8.6],'#d6dfe2')
     add('canopy',[0,3.15,.85],[5.5,.24,3.0],'#d7e1e3')
     add('sign',[0,3.65,-.50],[4.8,.72,.07],'#a82029',False)
     add('cross-v',[6.5,3.15,-.497],[.32,1.1,.035],'#b9212b',False)
@@ -32,7 +35,7 @@ def hospital_at(x, z):
     for i, px in enumerate((-1.65,1.65)):
         add('parking-line-'+str(i),[px,.054,7.2],[.08,.015,5.8],'#f9f9ee',False)
     return {'id':'medical-hospital','origin':[x,0.,z],
-            'bounds':[[x-11.,0.,z-11.],[22.,5.,22.]],
+            'bounds':[[x-11.,0.,z-11.],[22.,11.5,22.]],
             'parts':parts,'home':[x,.085,z+6.],'exit':[x+6.,0.,z+3.]}
 
 
@@ -73,6 +76,7 @@ def choose_hospital(world):
 class MedicalService:
     def __init__(self,world):
         self.world=world
+        init_service_health(self)
         self.station=choose_hospital(world)
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
         self.yaw=0.;self.speed=0.;self.phase='idle';self.patient=None
@@ -82,7 +86,7 @@ class MedicalService:
         self.load_from=None;self.load_to=None;self.load_yaw=0.
 
     def solids(self):
-        return [p for p in self.station['parts'] if p['solid']] if self.station else []
+        return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0] if self.station else []
 
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p
@@ -99,7 +103,7 @@ class MedicalService:
 
     def snapshot(self):
         if not self.station:return None
-        return {'id':'ambulance','position':self.position[:],'yaw':self.yaw,
+        return {'id':'ambulance',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,
                 'speed':self.speed,'phase':self.phase,'reason':self.reason,
                 'target':self.patient['slot'] if self.patient else None,'job':self.job,
                 'queued':sum(n.get('medicalState') in ('waiting','loading') for n in self.world.village.npcs),
@@ -315,6 +319,10 @@ class MedicalService:
         dt=max(0.,min(.5,now-self.last));self.last=now
         if not self.station or dt<=0:return
         self.plan_walks(now)
+        if self.hp<=0:
+            self.speed=0.;self.reason='service-vehicle-disabled'
+            if self.phase in ('loading','treating'):self.until+=dt
+            return
         if self.phase=='idle':
             jobs=[n for n in self.world.village.npcs if n.get('medicalState')=='waiting'
                   and now>=n.get('medicalRetry',0.)]
@@ -364,6 +372,8 @@ class MedicalService:
             self.load_from=None;self.load_to=None
             self.retry=now;self.plan(now);return
         if self.phase=='treating' and now>=self.until:
+            if not station_ready(self.station,'hospital'):
+                self.reason='hospital-damaged';return
             if not self.discharge(self.patient,now):
                 self.reason='exit-blocked';return
             self.patient=None;self.phase='idle';self.reason='idle';self.speed=0.

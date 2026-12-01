@@ -443,6 +443,10 @@ const villageRepairRouting=new Function('assert',`
  await freeEdit('repair',null,'whole');assert.equal(calls[1].id,intact.id);assert.equal(calls[1].whole,true);
  picked={id:3,ownerSlot:2,hp:0};freeState.blocks=[picked];await freeEdit('repair');assert.equal(calls.length,2);
  picked={id:4,ownerSlot:1,hp:50,version:3};freeState.blocks=[picked];await freeEdit('repair');assert.equal(calls[2].id,4);assert.equal(calls[2].version,3);
+ const servicePart={id:'fuel:shop-roof',building:'workshop',kind:'service-station',solid:true,hp:0,stage:4,bounds:[[2,1,0],[2,1,2]]};
+ freeState.serviceStation={parts:[servicePart]};picked=servicePart;
+ assert.equal(freeRepairTarget(freeState).id,servicePart.id);
+ await freeEdit('repair',null,'whole');assert.equal(calls[3].id,servicePart.id);assert.equal(calls[3].whole,true);
  assert.equal(freeState.editing,false);
  })();
  `);await villageRepairRouting(assert);

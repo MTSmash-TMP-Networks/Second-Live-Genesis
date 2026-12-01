@@ -1,0 +1,170 @@
+"""Persistent service building damage and recoverable service fleet state."""
+import math
+import sqlite3
+from contextlib import closing
+
+BUILDING_REPAIR_DELAY=45.
+VEHICLE_REPAIR_DELAY=30.
+
+def part_stage(hp):
+    return 4 if hp<=0 else min(3,math.ceil((100-hp)/25.))
+
+def part_group(part):
+    ident=part['id']
+    if ident.startswith('hospital:'):return 'hospital'
+    if ident.startswith('fuel:shop-'):return 'workshop'
+    return 'fuel'
+
+def station_ready(station,group):
+    return bool(station and all(p.get('hp',100)>0 for p in station['parts']
+                                if p.get('solid') and part_group(p)==group))
+
+class ServiceDamage:
+    def __init__(self,world):
+        self.world=world;self.next_check=0.;self.repair_due={}
+        with closing(sqlite3.connect(world.path)) as db,db:
+            db.execute('CREATE TABLE IF NOT EXISTS service_parts (id TEXT PRIMARY KEY, hp INTEGER NOT NULL)')
+            saved=dict(db.execute('SELECT id,hp FROM service_parts'))
+        for service,part in self.parts():
+            hp=max(0,min(100,saved.get(self.key(service,part),100)))
+            part.update(hp=hp,stage=part_stage(hp),building=part_group(part))
+            if hp<100:self.repair_due[part['id']]=world.clock()+BUILDING_REPAIR_DELAY
+
+    def services(self):
+        return [s for s in (self.world.traffic.service,self.world.medical) if s and s.station]
+
+    def parts(self):
+        for service in self.services():
+            for part in service.station['parts']:
+                if part.get('solid'):yield service,part
+
+    def key(self,service,part):
+        return part['id']+'@'+','.join(str(v) for v in service.station['origin'])
+
+    def save(self,service,parts):
+        with closing(sqlite3.connect(self.world.path)) as db,db:
+            db.executemany('INSERT INTO service_parts (id,hp) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET hp=excluded.hp',
+                           [(self.key(service,p),p['hp']) for p in parts])
+
+    def scene_key(self):
+        return tuple((p['id'],p['hp']>0) for _,p in self.parts())
+
+    def hit_test(self,origin,direction,limit,ray_box):
+        best=(math.inf,None,None,None)
+        for service,part in self.parts():
+            if part.get('hp',100)<=0:continue
+            t=ray_box(origin,direction,*part['bounds'],limit)
+            if t<best[0]:best=(t,'part',service,part)
+        for service in self.services():
+            t=ray_box(origin,direction,*service.bounds(),limit)
+            if t<best[0]:best=(t,'vehicle',service,None)
+        return best
+
+    def hit_part(self,service,part,damage,now):
+        if part.get('hp',100)<=0:return False
+        part['hp']=max(0,part.get('hp',100)-max(1,int(damage)))
+        part['stage']=part_stage(part['hp'])
+        self.repair_due[part['id']]=now+BUILDING_REPAIR_DELAY
+        self.save(service,[part]);self.world.revision+=1
+        if not part['hp']:self.world.clear_impacts([part['id']])
+        return True
+
+    def hit_vehicle(self,service,damage,now,point=None):
+        if service.hp<=0:return False
+        service.hp=max(0,service.hp-max(1,int(damage)))
+        if point is None:zone=0
+        else:
+            dx=point[0]-service.position[0];dz=point[2]-service.position[2]
+            x=math.cos(service.yaw)*dx-math.sin(service.yaw)*dz
+            z=math.sin(service.yaw)*dx+math.cos(service.yaw)*dz
+            zone=(0 if z<0 else 1) if abs(z)>abs(x) else (2 if x<0 else 3)
+        service.damage[zone]=min(100,service.damage[zone]+max(1,int(damage)))
+        service.repair_at=now+VEHICLE_REPAIR_DELAY
+        if service.hp==0:
+            service.speed=0.;service.destroyed_at=now
+        return True
+
+    def collision(self,position,yaw,amount,now):
+        from free_traffic import vehicle_solid_intersects, car_bounds
+        changed=False
+        for service,part in self.parts():
+            if part.get('hp',100)>0 and vehicle_solid_intersects(position,yaw,part):
+                changed=self.hit_part(service,part,amount,now) or changed
+        b,s=car_bounds(position,yaw)
+        for service in self.services():
+            if service.blocks(b,s):self.hit_vehicle(service,amount,now,position)
+        return changed
+
+    def clear_for_repair(self,parts):
+        from free_world import block_bounds
+        from village_structure import prism_overlap
+        world=self.world
+        occupied=[block_bounds(b) for b in world.blocks.values() if b['hp']>0]
+        occupied.extend(world.body_box(r['position'],1.12 if r.get('stance')=='crouch' else 1.6)
+                        for r in [*world.players.values(),*world.village.npcs]
+                        if r.get('hp',100)>0 and not r.get('vehicle'))
+        for p in parts:
+            if p.get('hp',100)>0:continue
+            if any(prism_overlap(*box,p) for box in occupied) or world.traffic.build_blocked(*p['bounds']):
+                return False
+        return True
+
+    def repair_parts(self,service,parts):
+        changed=[p for p in parts if p.get('hp',100)<100]
+        if not changed or not self.clear_for_repair(changed):return False
+        for p in changed:
+            p.update(hp=100,stage=0)
+            self.repair_due.pop(p['id'],None)
+        self.save(service,changed)
+        self.world.clear_impacts([p['id'] for p in changed]);self.world.revision+=1
+        return True
+
+    def repair_request(self,row,ident,whole,now,reach,distance_to_box,need):
+        for service,part in self.parts():
+            if part['id']!=ident:continue
+            origin=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+            need(distance_to_box(origin,*part['bounds'])<=reach,'Serviceteil ausser Reichweite')
+            need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+            parts=[p for s,p in self.parts() if s is service and part_group(p)==part_group(part)] if whole else [part]
+            need(any(p.get('hp',100)<100 for p in parts),'Serviceteil bereits intakt',409)
+            need(self.repair_parts(service,parts),'Wiederaufbau blockiert',409)
+            row['edit_at']=now;return 'Servicegebaeude repariert'
+        return None
+
+    def repair_vehicle(self,row,ident,now,reach,distance_to_box,need):
+        service=next((s for s in self.services() if ident==('ambulance' if s is self.world.medical else 'tow-service')),None)
+        if service is None:return None
+        origin=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+        need(distance_to_box(origin,*service.bounds())<=reach,'Einsatzfahrzeug ausser Reichweite')
+        need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+        need(service.hp<100,'Einsatzfahrzeug bereits intakt',409)
+        need(abs(service.speed)<.5,'Bitte warten bis das Einsatzfahrzeug anhaelt',409)
+        self.restore_vehicle(service)
+        row['edit_at']=now
+        return 'Einsatzfahrzeug repariert'
+
+    def restore_vehicle(self,service):
+        service.hp=100;service.damage=[0,0,0,0];service.destroyed_at=None
+        if service.reason=='service-vehicle-disabled':service.reason='repaired'
+
+    def tick(self,now):
+        if now<self.next_check:return
+        self.next_check=now+1.
+        for service in self.services():
+            if service.hp<100 and now>=service.repair_at:self.restore_vehicle(service)
+        count=0
+        for service,part in self.parts():
+            if part.get('hp',100)<100 and now>=self.repair_due.get(part['id'],math.inf):
+                if self.repair_parts(service,[part]):
+                    count+=1
+                    if count>=2:break
+
+def init_service_health(service):
+    service.hp=100;service.damage=[0,0,0,0];service.repair_at=0.;service.destroyed_at=None
+
+def service_health(service,now):
+    hp=service.hp
+    return {'hp':hp,'damage':list(service.damage),'condition':
+            'exploded' if hp==0 else 'heavy-smoke' if hp<=30 else 'smoke' if hp<=55 else 'damaged' if hp<100 else 'normal',
+            'explosionAge':max(0.,now-service.destroyed_at) if service.destroyed_at is not None else None,
+            'disabled':hp==0}
