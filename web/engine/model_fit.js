@@ -258,10 +258,12 @@ export function nativeEntranceProfile(root,width,depth,floor,kind='house'){
 // movable leaf. The diagnostic rays found body_dark immediately behind
 // the timber door, and the noodle shop's integrated curtain in the opening.
 // Derive the aperture from the real door, never from a generic facade.
-export function nativeApertureRepair(root,key){
- const expected=key==='house-a'||key==='house-b'?['timber-frame-house','body_dark',.14,.10]:
-  key==='shop-b'?['noodle-shop','noodle_shop',.14,.34]:null;
- if(!expected||!root.getObjectByName(expected[0]))return null;
+export function nativeApertureRepair(root,key,source){
+ const expected=key==='house-a'||key==='house-b'?['https://tevy.dev/models/timber-frame-house/v1/lod0.glb','body_dark',.14,.10]:
+  key==='shop-b'?['https://tevy.dev/models/noodle-shop/v1/lod0.glb','noodle_shop',.14,.34]:null;
+ // The noodle GLB has multiple scene roots, not a named wrapper node.
+ // Bind this narrowly scoped correction to the pinned model source instead.
+ if(!expected||source!==expected[0])return null;
  const target=root.getObjectByName(expected[1]);
  if(!target||!target.isMesh)return null;
  const leaves=nativeDoorLeaves(root,{axis:'z',side:1});

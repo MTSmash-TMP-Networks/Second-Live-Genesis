@@ -33,6 +33,7 @@ const hash=(folder,key)=>createHash('sha256').update(fs.readFileSync(path.join(b
 const geometryList=root=>{const out=[];root.traverse(o=>{if(o.isMesh)out.push(o.geometry.uuid);});return out.sort();};
 const visibleCount=root=>{let n=0;root.traverseVisible(o=>{if(o.isMesh)n++;});return n;};
 // Place original props only on real floors and away from source geometry.
+const worldManifest=JSON.parse(fs.readFileSync(path.join(bank,'world-models','manifest.json'),'utf8'));
 const propBank=new Map();
 for(const key of ["prop-shelf","prop-checkout","prop-chiller","prop-workbench","prop-wheelchair"]){
  const raw=await model('world-models',key);if(!raw)continue;
@@ -108,7 +109,8 @@ for(const [key,base] of Object.entries(layout.village)){
  const scale=Math.min(1,max[0]/d.x,max[1]*.975/height,max[2]/d.z),h=height*scale/.975;
  const floor=.12,s=[d.z*scale,height*scale+floor,d.x*scale];
  const sample=fitOriginalBuilding(native.clone(true),scale,[0,0,0],floor,measured);
- const apertureRepair=nativeApertureRepair(sample,key);
+ const sourceRecord=worldManifest.files.find(r=>r.file===key+'-png.glb');
+ const apertureRepair=nativeApertureRepair(sample,key,sourceRecord?.source);
  const repaired=applyNativeAperture(sample,apertureRepair);
  if(apertureRepair)assert.ok(repaired.length&&repaired[0].userData.affectedTriangles>0,key+' expected bounded source obstruction was not repaired');
  console.log('Native aperture repair:',key,JSON.stringify(apertureRepair),repaired.map(g=>g.userData.affectedTriangles));
