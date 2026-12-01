@@ -16,7 +16,8 @@ import {fitConstructionPart} from './village.js';
 const WIDTH=1.95,LENGTH=4.8,HALF_W=WIDTH/2,HALF_L=LENGTH/2;
 const KINDS=new Set(['sedan','hatchback','suv','taxi','excavator']);
 const excavatorRow=r=>r?.kind==='excavator'&&r.assetModel==='construction-excavator';
-const vehicleSize=r=>excavatorRow(r)?[r.width,r.height,r.length]:[WIDTH,1.65,LENGTH];
+const serviceRow=r=>r?.id==='tow-service'||r?.id==='ambulance';
+const vehicleSize=r=>excavatorRow(r)||serviceRow(r)?[r.width,r.height,r.length]:[WIDTH,1.65,LENGTH];
 const wheelNames=['wheel_FL','wheel_FR','wheel_RL','wheel_RR'];
 // Bounds and seat coordinates are measured from the five uploaded LOD0
 // originals, in metres. Both LODs share the same transform, so the vehicle
@@ -488,13 +489,13 @@ export function vehicleBlocked(rows,x,y,z,height=1.6){
  return false;
 }
 function vehicleReach(c,p){
- if(!excavatorRow(c))return Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z);
+ if(!excavatorRow(c)&&!serviceRow(c))return Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z);
  if(Math.abs(p.y-c.position[1])>=2)return Infinity;
  const dx=p.x-c.position[0],dz=p.z-c.position[2],a=Math.cos(c.yaw),b=Math.sin(c.yaw),[w,,l]=vehicleSize(c);
  return Math.hypot(Math.max(0,Math.abs(dx*a-dz*b)-w/2),Math.max(0,Math.abs(dx*b+dz*a)-l/2));
 }
 export function nearestVehicle(rows,p){
- return (rows||[]).filter(c=>c.driverSlot==null&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&c.id!=='tow-service'&&Array.isArray(c.position)&&vehicleReach(c,p)<=(excavatorRow(c)?1.5:3.6))
+ return (rows||[]).filter(c=>c.driverSlot==null&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&(!serviceRow(c)||c.phase==='idle'&&c.hp>0)&&Array.isArray(c.position)&&vehicleReach(c,p)<=((excavatorRow(c)||serviceRow(c))?1.5:3.6))
   .sort((a,b)=>vehicleReach(a,p)-vehicleReach(b,p))[0]||null;
 }
 const bounded=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -1365,7 +1366,7 @@ export class VehicleServiceView{
   }
   root.visible=false;
  }
- step(player,dt,now,time,scoped=false){
+ step(player,dt,now,time,scoped=false,own=false){
   if(typeof window!=='undefined')for(const [name,retry] of this.retryModels){
    if(now<retry.at)continue;this.retryModels.delete(name);
    if(retry.building)void this.importBuilding(...retry.args);else void this.importVehicle(...retry.args);
@@ -1373,7 +1374,7 @@ export class VehicleServiceView{
   }
   if(this.station)this.station.visible=Math.hypot(this.station.position.x-player.x,this.station.position.z-player.z)<(scoped?345:145);
   this.renderPose=null;if(!this.truck||!this.row)return;
-  const pose=this.motion.frame(now)||this.row;this.renderPose=pose;this.truck.position.set(...pose.position);this.truck.rotation.y=pose.yaw;
+  const pose=this.motion.frame(now,own)||this.row;this.renderPose=pose;this.truck.position.set(...pose.position);this.truck.rotation.y=pose.yaw;
   if(this.ramp){
    if(this.medical){
     const q=this.row.stretcher;this.ramp.visible=this.row.phase==='loading'&&Array.isArray(q);
@@ -1692,7 +1693,7 @@ export class TrafficView{
    if(u.realistic||u.realisticStatus==='loading'||now<(u.realisticRetryAt||0))return;
    prepareRealistic(root,u.character,CHARACTER_OPTIONS);driverBusy=true;this.driverLoadAt=now;
   };
-  this.service.step(player,dt,now,this.time,scoped);this.medical.step(player,dt,now,this.time,scoped);
+  this.service.step(player,dt,now,this.time,scoped,own==='tow-service');this.medical.step(player,dt,now,this.time,scoped,own==='ambulance');
    for(const v of [this.service,this.medical]){
     if(v.contactShadow)v.contactShadow.mesh.visible=false;
     if(!v.truck||!v.renderPose||!v.truck.visible)continue;
@@ -1701,6 +1702,8 @@ export class TrafficView{
     }
     if(!v.contactShadow){v.contactShadow=makeVehicleContactShadow(v.row.width||2.5,v.row.length||6.6);this.scene.add(v.contactShadow.mesh);}
     updateVehicleContactShadow(v.contactShadow,v.truck,this.terrain,night);
+    if(v.row.id===own&&v.row.phase==='manual'){const p=v.renderPose,r=v.row;ownPose={...r,x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw,speed:p.speed,eye:[-.58,1.95,-r.length*.22],pitch:0,roll:0};}
+    if(this.streaming&&this.terrain&&v.row.phase==='manual'){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step(v.row,v.truck,this.terrain,v.renderPose.speed||0);}
    }
   this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){

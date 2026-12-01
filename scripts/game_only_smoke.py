@@ -35,7 +35,35 @@ def room_model_fixture(change=None):
     return struct.pack('<IIIII',0x46546c67,2,28+len(js)+len(vertices),len(js),0x4e4f534a)+js+struct.pack('<II',len(vertices),0x004e4942)+vertices
 
 class GameOnlyTest(unittest.TestCase):
+    def test_manual_service_ownership_and_resume(self):
+        from free_world import FreeWorld
+        from world_capture import CaptureError
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp)
+            traffic=world.traffic
+            for key in ('tow-service','ambulance'):
+                service=traffic.manual_service(key)
+                self.assertIsNotNone(service)
+                service.phase='idle';service.speed=0.;service.hp=100
+                if key=='tow-service':service.target=None
+                else:service.patient=None
+                car=traffic.manual_service_car(key,service,traffic.last)
+                car.update(owner='test',seatSlot=1)
+                service.manualCar=car;traffic.cars[key]=car
+                self.assertFalse(service.blocks(*service.bounds()))
+                with self.assertRaises(CaptureError):traffic.manual_service_car(key,service,traffic.last)
+                car['position'][0]+=.5
+                traffic.sync_manual_services()
+                self.assertEqual(service.position,car['position'])
+                self.assertEqual(service.snapshot()['phase'],'manual')
+                car['owner']=None
+                traffic.sync_manual_services()
+                self.assertNotIn(key,traffic.cars)
+                self.assertEqual(service.snapshot()['phase'],'idle')
+                self.assertIsNone(service.manualCar)
+
     def test_construction_earth_conservation(self):
+        from free_world import FreeWorld
         from free_terrain import H,STEP,N
         with tempfile.TemporaryDirectory() as tmp:
             world=FreeWorld(tmp)
