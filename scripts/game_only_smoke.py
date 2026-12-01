@@ -124,6 +124,56 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(road_grip(road,0,10),1.)
         self.assertLess(road_grip(road,10,10),1.)
 
+    def test_hospital_ambulance_lifecycle(self):
+        from free_world import FreeWorld, L
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            service=world.medical
+            self.assertIsNotNone(service.station)
+            self.assertGreater(L['weaponReach']['m16'],L['weaponReach']['pistol'])
+            self.assertTrue(any(p['id'].startswith('hospital:') for p in world.solid_rows() if 'id' in p))
+            self.assertTrue(service.reserved(*service.station['bounds']))
+            # Remove unrelated moving actors, not scenery or collisions.
+            world.traffic.cars.clear()
+            npc=world.village.npcs[0];world.village.npcs=[npc]
+            x,y,z=service.station['home'];npc.update(position=[x+6.,0.,z],home=[x+7.,0.,z+2.])
+            identity=npc['slot'];life=npc['life']
+            self.assertTrue(world.village.damage_npc(npc,'test',100,now[0]))
+            self.assertEqual(npc['medicalState'],'waiting')
+            self.assertEqual(world.village.corpses(now[0]+16.)[0]['slot'],identity)
+            phases=set();revived=False
+            for _ in range(600):
+                now[0]+=.25
+                service.tick(now[0])
+                phases.add(service.phase)
+                if npc['hp']>0:
+                    if not revived:
+                        self.assertLess(math.dist(npc['position'],service.station['exit']),3.)
+                        revived=True
+                    for i in range(5):service.walk_step(npc,now[0],.05,world.blocked,{})
+                    if npc.get('medicalState') is None:break
+            self.assertTrue({'pickup','loading','transport','treating'}.issubset(phases),phases)
+            self.assertTrue(revived)
+            self.assertEqual(npc['slot'],identity);self.assertEqual(npc['life'],life+1)
+            self.assertEqual(npc['hp'],100)
+            self.assertIsNone(npc.get('medicalState'))
+            self.assertLess(math.dist(npc['position'],npc['home']),.2)
+
+    def test_combined_free_world_move_and_pulse(self):
+        from free_world import FreeWorld
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);session=world.enter('a',{'slot':0,'nickname':'Guest','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];row['shield']=0.;now[0]+=1.
+            data={'action':'pulse','syncMove':True,'lease':session['lease'],'life':row['life'],
+                  'weapon':'m16','position':row['position'][:],'yaw':row['yaw'],'stance':'walk','direction':[0.,0.,-1.]}
+            result=world.request('a',data)
+            self.assertIn('shot',result)
+            self.assertEqual(row['weapon'],'m16')
+            self.assertEqual(result['shot']['origin'][0],row['position'][0])
+            with self.assertRaises(CaptureError):world.request('a',data)
+
     def test_traffic_signal_arbitration(self):
         from free_world import FreeWorld
         from traffic_flow import STOP, CLEAR, GREEN_MAX, YELLOW, ALL_RED
@@ -326,6 +376,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertGreater(hit['vehicleDownRemaining'],0.)
             self.assertFalse(world.village.hit_by_vehicle(driver,'a',100,now[0]+.1))
             self.assertEqual(driver['hp'],40)
+            world.village.medical=None  # legacy fallback when no hospital is available
             # Defeat and respawn reuse the same pedestrian identity.
             self.assertTrue(world.village.damage_npc(driver,'a',100,now[0]+.2))
             self.assertTrue(any(n['slot']==driver['slot'] for n in world.village.corpses(now[0]+.2)))
@@ -735,6 +786,7 @@ class GameOnlyTest(unittest.TestCase):
                 pulse('rifle',[1,0,0])
                 self.assertEqual(block['hp'],0)
                 self.assertEqual(world.impact_snapshot(),[])
+                world.village.medical=None  # isolate legacy respawn and hit-zone regression
                 hit=pulse('rifle',[1,0,0])
                 self.assertGreater(hit['distance'],79.)
                 self.assertEqual(hit['npcHit']['zone'],'head')
@@ -1204,6 +1256,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertGreaterEqual(fresh['motionTime'],now[0]-.06)
             self.assertTrue(fresh['moving'])
             self.assertGreater(fresh['position'][2],z+2.)
+            world.village.medical=None  # legacy fallback when no hospital is available
             self.assertTrue(world.village.damage_npc(npc,'a',100,now[0]))
             now[0]+=16.
             world.tick_village(now[0])
@@ -1357,6 +1410,7 @@ class GameOnlyTest(unittest.TestCase):
             n=staff[0]
             self.assertFalse(world.village.damage_npc(n,'a',25,now[0]))
             self.assertIsNone(n['target']);self.assertIsNone(n['weapon'])
+            world.village.medical=None  # legacy fallback when no hospital is available
             self.assertTrue(world.village.damage_npc(n,'a',100,now[0]))
             self.assertEqual(world.village.corpses(now[0])[0]['staffRole'],n['staffRole'])
             now[0]+=16.;world.tick_village(now[0])
@@ -1592,6 +1646,7 @@ class GameOnlyTest(unittest.TestCase):
             now[0]+=1.1;world.tick_village(now[0])
             self.assertLess(row['hp'],100)
             self.assertGreater(npc['shot_seq'],0)
+            world.village.medical=None  # legacy fallback when no hospital is available
             self.assertTrue(world.village.damage_npc(npc,'a',100,now[0]))
             self.assertNotIn(npc['slot'],[n['slot'] for n in world.village.snapshot()])
             corpse=world.village.corpses(now[0])[0]

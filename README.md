@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.41 · Smart Traffic & NPC Drivers**
+**v0.15.42 · Hospital & NPC Recovery**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.42 – Hospital & NPC Recovery
+
+- Das M16 erhält eine größere, rein spielinterne Reichweite in der Free World. Bewegung und Spielschuss verwenden einen gemeinsamen Serverrequest; die Wartezeit läuft bereits während der Anfrage. Der Host prüft weiterhin Treffer, Blickrichtung und Abstände zwischen Aktionen.
+- Ein prozedurales Krankenhaus mit begehbarem Eingangsbereich, Betten und Rettungswagen wird auf einem freien Grundstück errichtet. Vorhandene Gebäude und Spielerbauten werden nicht überschrieben; wenn kein Grundstück frei ist, bleibt der Rettungsdienst deaktiviert.
+- Besiegte NPCs bleiben bis zur Bergung sichtbar. Der Rettungswagen nutzt eine begrenzte kollisionsgeprüfte Wegsuche, lädt die Spielfigur ein, fährt zurück, wartet die Behandlung ab und lässt dieselbe NPC-Identität am Krankenhaus wieder erscheinen. Entlassene NPCs suchen einen Fußweg zurück; frühere Fahrer kehren in die Stadt zurück. Blockierte Bergungen werden erneut versucht. Mitarbeiter kehren nach dem Fußweg zum Arbeitsplatz zurück.
+- Fahrer in Fahrzeugen werden separat registriert, auch wenn der Abschleppdienst oder ein Spieler das Auto zuerst übernimmt. Servicefahrzeuge und Krankenhaus sind zunächst nicht zerstörbar. Mehrphasige, nicht-grafische Treffer- und Fallanimationen mit Knie-, Arm- und Oberkörperbewegung; Minimap und F3-Rettungsdiagnose.
 
 ## Neu in 0.15.41 – Smart Traffic & NPC Drivers
 

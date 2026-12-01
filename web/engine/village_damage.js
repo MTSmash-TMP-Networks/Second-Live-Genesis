@@ -189,6 +189,15 @@ export function villageFallPose(age,side=1,duration=.78){
  const t=clamp(age/Math.max(.1,duration),0,1),e=t*t*(3-2*t),bounce=t===1?0:Math.sin(Math.PI*t)*.035;
  return {tilt:side*Math.PI/2*e,lift:.19*e+bounce,fallen:t===1};
 }
+// A game avatar reacts, loses balance, bends its knees and settles.
+export function villageDefeatPose(age,zone,side=1){
+ const duration=zone==='head' ? .55 : zone==='left-leg'||zone==='right-leg' ? 1.06 : .86;
+ const t=clamp(age/duration,0,1),recoil=Math.sin(Math.PI*clamp(t/.31,0,1));
+ const kneel=Math.sin(Math.PI*clamp((t-.12)/.65,0,1));
+ const a=clamp((t-.12)/.88,0,1),e=a*a*(3-2*a);
+ return {tilt:side*(Math.PI/2*e-.10*recoil),lift:.19*e-.055*kneel+Math.sin(Math.PI*a)*.025,
+  roll:side*.19*recoil*(1-e),kneel:.58*kneel+.20*e,reach:.85*recoil+.18*e,fallen:t===1};
+}
 // Site coordinates and the four damage stages are in a small floating-point
 // texture. Only damaged faces evaluate nearest sites; original GLB UVs stay intact.
 const fragmentHeader=`

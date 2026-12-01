@@ -667,13 +667,13 @@ export function towedVehiclePose(truck,id,state){
  return {position:[x+Math.sin(angle)*1.12,y+.86,z+Math.cos(angle)*1.12],yaw:angle};
 }
 export class VehicleServiceView{
- constructor(scene){this.scene=scene;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;}
+ constructor(scene,medical=false){this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;}
  sync(station,row,trafficTime,received){
   const key=station?JSON.stringify([station.id,station.origin]):null;
   if(key!==this.stationKey){
    this.clear();this.stationKey=key;
    if(station&&Array.isArray(station.parts)){
-    const root=new THREE.Group();root.name='Tankstelle und Werkstatt';root.position.set(...station.origin);
+    const root=new THREE.Group();root.name=this.medical?'Krankenhaus':'Tankstelle und Werkstatt';root.position.set(...station.origin);
     const materials=new Map();
     for(const part of station.parts){
      const [b,s]=part.bounds,p=b.map((v,i)=>v+s[i]/2-station.origin[i]);
@@ -682,10 +682,13 @@ export class VehicleServiceView{
      }
      solid(root,materials.get(part.color),p,s,coarseBox);
     }
-    serviceSign(root,this.owned,'SECOND LIVE FUEL',[0,4.27,.26],15.7,.39,0);
-    serviceSign(root,this.owned,'TANKSTELLE',[-10.17,3.7,-10],1.9,1.3,-Math.PI/2);
-    serviceSign(root,this.owned,'WERKSTATT',[2.57,3.55,6],8.3,.47,-Math.PI/2);
-    this.scene.add(root);this.station=root;this.createTruck();
+    if(this.medical)serviceSign(root,this.owned,'KRANKENHAUS',[0,3.65,-.448],4.7,.63,0);
+    else{
+     serviceSign(root,this.owned,'SECOND LIVE FUEL',[0,4.27,.26],15.7,.39,0);
+     serviceSign(root,this.owned,'TANKSTELLE',[-10.17,3.7,-10],1.9,1.3,-Math.PI/2);
+     serviceSign(root,this.owned,'WERKSTATT',[2.57,3.55,6],8.3,.47,-Math.PI/2);
+    }
+    this.scene.add(root);this.station=root;if(this.medical)this.createAmbulance();else this.createTruck();
    }
   }
   this.row=row||null;
@@ -694,6 +697,36 @@ export class VehicleServiceView{
    if(row)this.motion.push({...row,spawnSeq:0,npc:true},trafficTime,received);
    this.truck.visible=!!row;
   }
+ }
+ createAmbulance(){
+  const root=new THREE.Group();root.name='Rettungswagen';this.scene.add(root);this.truck=root;
+  const m=(color,extra={})=>{const out=new THREE.MeshStandardMaterial({color,roughness:.48,...extra});this.owned.push(out);return out;};
+  const white=m(0xf5f4ed),red=m(0xd32635),steel=m(0x48515a),glass=m(0x47687d,{roughness:.24}),blue=m(0x3e9bff,{emissive:0x187dff,emissiveIntensity:.3});
+  this.beacon=blue;
+  const b=(mat,p,s)=>solid(root,mat,p,s,coarseBox);
+  b(steel,[0,.44,0],[2.12,.32,4.65]);
+  b(white,[0,1.38,-1.36],[2.15,1.7,1.9]);b(white,[0,1.51,.79],[2.22,2.05,3.1]);
+  b(glass,[0,1.85,-2.324],[1.83,.56,.05]);b(white,[0,.91,-2.24],[2.24,.63,.3]);
+  b(steel,[0,.55,-2.39],[2.23,.20,.12]);b(steel,[0,.55,2.36],[2.23,.20,.12]);
+  for(const x of [-1.12,1.12]){
+   b(glass,[x,1.78,-1.49],[.05,.55,.95]);b(glass,[x,1.95,.4],[.05,.47,1.18]);
+   b(red,[x,1.22,.72],[.06,.22,3.04]);b(red,[x,1.76,1.73],[.06,.75,.22]);b(red,[x,1.76,1.73],[.065,.22,.75]);
+   b(white,[x*.8,.92,-2.40],[.31,.19,.06]);b(red,[x*.8,.75,2.39],[.30,.20,.06]);
+  }
+  b(red,[0,1.28,2.36],[2.04,.22,.06]);b(glass,[0,1.93,2.37],[1.15,.42,.045]);
+  b(blue,[0,2.55,-1.22],[1.35,.17,.3]);b(blue,[0,2.58,2.02],[1.35,.15,.25]);
+  serviceSign(root,this.owned,'RETTUNG',[0,1.31,-2.41],1.30,.23,Math.PI);
+  const stretcher=new THREE.Group();stretcher.position.set(0,.15,3.20);root.add(stretcher);
+  solid(stretcher,steel,[0,.46,0],[.65,.10,1.84],coarseBox);
+  solid(stretcher,white,[0,.56,0],[.63,.13,1.77],coarseBox);
+  for(const x of [-.25,.25])for(const z of [-.65,.65])solid(stretcher,steel,[x,.21,z],[.07,.42,.07],coarseBox);
+  stretcher.visible=false;this.ramp=stretcher;
+  for(const z of [-1.44,1.47])for(const x of [-1.04,1.04]){
+   const wheel=new THREE.Group();wheel.position.set(x,.39,z);root.add(wheel);
+   solid(wheel,coarseDark,[0,0,0],[1.08,1.08,1.08],tire);
+   solid(wheel,coarseRim,[0,0,0],[1.06,1.06,1.06],hub);this.wheels.push(wheel);
+  }
+  root.visible=false;
  }
  createTruck(){
   const root=new THREE.Group();root.name='Abschleppwagen';this.scene.add(root);this.truck=root;
@@ -733,7 +766,17 @@ export class VehicleServiceView{
   if(this.station)this.station.visible=Math.hypot(this.station.position.x-player.x,this.station.position.z-player.z)<(scoped?345:145);
   this.renderPose=null;if(!this.truck||!this.row)return;
   const pose=this.motion.frame(now)||this.row;this.renderPose=pose;this.truck.position.set(...pose.position);this.truck.rotation.y=pose.yaw;
-  if(this.ramp){const loading=['loading','unloading'].includes(pose.phase);this.ramp.visible=loading;this.ramp.rotation.x=loading?.40:0;}
+  if(this.ramp){
+   if(this.medical){
+    const q=this.row.stretcher;this.ramp.visible=this.row.phase==='loading'&&Array.isArray(q);
+    if(this.ramp.visible){
+     this.truck.updateMatrixWorld(true);
+     const yaw=Number.isFinite(this.row.stretcherYaw)?this.row.stretcherYaw:pose.yaw;
+     const p=new THREE.Vector3(q[0]+Math.sin(yaw)*.65,q[1]-.65,q[2]+Math.cos(yaw)*.65);
+     this.ramp.position.copy(this.truck.worldToLocal(p));this.ramp.rotation.set(0,yaw-pose.yaw,0);
+    }
+   }else{const loading=['loading','unloading'].includes(pose.phase);this.ramp.visible=loading;this.ramp.rotation.x=loading?.40:0;}
+  }
   this.truck.visible=Math.hypot(pose.position[0]-player.x,pose.position[2]-player.z)<(scoped?345:130);
   if(!this.truck.visible)return;
   this.wheelPhase=(this.wheelPhase+(pose.speed||0)*dt/.43)%(2*Math.PI);
@@ -782,7 +825,7 @@ export class TrafficSignalView{
  clear(){for(const item of this.items.values())item.root.removeFromParent();this.items.clear();this.root.removeFromParent();}
 }
 export class TrafficView{
- constructor(scene,{streaming=false}={}){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.service=new VehicleServiceView(scene);this.signals=new TrafficSignalView(scene);}
+ constructor(scene,{streaming=false}={}){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.service=new VehicleServiceView(scene);this.medical=new VehicleServiceView(scene,true);this.signals=new TrafficSignalView(scene);}
  showParking(){
   if(this.parking)return;
   const root=new THREE.Group();root.name='Hotel taxi bay';this.scene.add(root);this.parking=root;
@@ -905,7 +948,7 @@ export class TrafficView{
    if(u.realistic||u.realisticStatus==='loading'||now<(u.realisticRetryAt||0))return;
    prepareRealistic(root,u.character,CHARACTER_OPTIONS);driverBusy=true;this.driverLoadAt=now;
   };
-  this.service.step(player,dt,now,this.time,scoped);
+  this.service.step(player,dt,now,this.time,scoped);this.medical.step(player,dt,now,this.time,scoped);
   this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){
    const r=a.row,pose=r.id!==own?a.motion.frame(now):null,target=new THREE.Vector3(...(pose?.position||r.position));
@@ -1006,5 +1049,5 @@ export class TrafficView{
   this.fireFX?.step(this.cars,player,this.time,now,this.performance);
   return ownPose;
  }
- clear(){this.service.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }

@@ -269,13 +269,15 @@ class Village:
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),
                  'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
-                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),
+                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
                  'vehicleDownRemaining':max(0.,r.get('vehicleDownUntil',0.)-server_time)} for r in self.npcs if r['hp']>0]
     def corpses(self,now):
+        medical=getattr(self,'medical',None)
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
-                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar')}
-                for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and now-r['dead_at']<NPC_CORPSE_SECONDS]
+                 'position':medical.carry_pose(r,now) or r['position'] if medical else r['position'],
+                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState')}
+                for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and not r.get('medicalInCar') and (r.get('medicalState') in ('waiting','loading') or not r.get('medicalState') and now-r['dead_at']<NPC_CORPSE_SECONDS)]
     def damage_tree(self,row,damage,fall_yaw=None):
         if row['kind']!='tree':return 'Gebaeude'
         hp=max(0,row['hp']-damage)
@@ -316,6 +318,8 @@ class Village:
         npc['stagger_until']=now+.24
         if not npc['hp']:
             npc.update(target=None,weapon=None,respawn=now+15,dead_at=now,shot=None,velocity=[0.,0.,0.],moving=False)
+            medical=getattr(self,'medical',None)
+            if medical:medical.enqueue(npc,now)
             return True
         # Civilian employees stay unarmed and do not become training opponents.
         if npc.get('staffRole') or npc.get('driverCar') or zone=='vehicle':return False
@@ -343,6 +347,9 @@ class Village:
             count+=1
     def _step(self,now,dt,players,blocked,ray_box,solid_rows,body_box,spawn):
         for npc in self.npcs:
+            medical=getattr(self,'medical',None)
+            if npc['hp']<=0 and npc.get('medicalState'):continue
+            if medical and medical.walk_step(npc,now,dt,blocked,players):continue
             staff=npc.get('staffRole')
             if staff and not self.staff_station_open(npc):
                 if npc['hp']>0:

@@ -114,6 +114,23 @@ function avatarBoneOffset(root,node,axis,angle){
  remember(root,node);node.quaternion.copy(node.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(world)).normalize();
  node.updateWorldMatrix(true,true);
 }
+export function applyVillageDefeatPose(root,pose){
+ const u=root.userData,r=u.realistic;
+ if(r){
+  const rig=roomRig(root);
+  for(const name of ['Left','Right']){
+   avatarBoneOffset(root,rig[name+'UpLeg'],X,-pose.kneel*.65);
+   avatarBoneOffset(root,rig[name+'Leg'],X,pose.kneel);
+   avatarBoneOffset(root,rig[name+'Arm'],X,-pose.reach);
+   avatarBoneOffset(root,rig[name+'ForeArm'],X,-pose.reach*.5);
+  }
+  avatarBoneOffset(root,rig.Spine1||rig.Spine,X,pose.kneel*.22);
+ }else{
+  for(const node of u.legs||[]){remember(root,node);node.rotation.x-=pose.kneel*.65;}
+  for(const node of u.knees||[]){remember(root,node);node.rotation.x+=pose.kneel;}
+  for(const node of u.arms||[]){remember(root,node);node.rotation.x-=pose.reach;}
+ }
+}
 export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],moving=false}={}){
  if(!root.userData.villageNpc)return;
  if(!(age>=0&&age<.55)&&!legs.length)return;
@@ -139,14 +156,15 @@ export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],mov
   if(pose.flinch){
    avatarBoneOffset(root,rig.Spine2||rig.Spine1||rig.Spine,X,pose.flinch*(pose.legHit?.12:.20));
    avatarBoneOffset(root,rig.Head,X,-pose.flinch*.13);
-   avatarBoneOffset(root,rig.LeftArm,X,-pose.flinch*.28);
+   avatarBoneOffset(root,rig.LeftArm,X,-pose.flinch*.44);
+   avatarBoneOffset(root,rig.RightArm,X,-pose.flinch*.34);
   }
  }else{
   for(const [i,bend] of [[0,pose.leftBend],[1,pose.rightBend]]){
    if(!bend)continue;
    remember(root,u.legs[i]);remember(root,u.knees[i]);u.legs[i].rotation.x-=bend*.5;u.knees[i].rotation.x+=bend;
   }
-  if(pose.flinch){remember(root,u.head);remember(root,u.arms[0]);u.head.rotation.x-=pose.flinch*.13;u.arms[0].rotation.x-=pose.flinch*.28;}
+  if(pose.flinch){remember(root,u.head);remember(root,u.arms[0]);remember(root,u.arms[1]);u.head.rotation.x-=pose.flinch*.13;u.arms[0].rotation.x-=pose.flinch*.44;u.arms[1].rotation.x-=pose.flinch*.34;}
  }
  root.updateWorldMatrix(true,true);
 }

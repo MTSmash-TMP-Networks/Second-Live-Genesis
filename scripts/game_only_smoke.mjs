@@ -341,6 +341,20 @@ const repeatBlockPlacement=new Function('assert',`
  })();
 `);await repeatBlockPlacement(assert);
 console.log('Free World repeat placement and one-shot object handling passed');
+const combinedPulse=new Function('assert',`
+ return (async()=>{
+ let freeState={life:1,lease:'test',revision:0,editing:false,pending:null},freeHeld=null,lobbyTransition=false;
+ let equipped='m16',ammo={m16:2},fireCooldown=0;
+ const FIRE_INTERVAL={m16:.08},canPlay=()=>true,dir=()=>[0,0,-1],freeMove=()=>({action:'update',position:[1,0,2],yaw:0,stance:'walk'}),applyFreeSnapshot=()=>{};
+ const audio={play(){}},renderer={shot(){}},freeView={effects:{}},weaponIds=['pistol','rifle','m16'],updateAmmo=()=>{},startReload=()=>{};
+ const $=()=>({textContent:'',classList:{add(){},remove(){}}}),setTimeout=()=>{},requests=[];
+ const freeRequest=async data=>{requests.push(data);return {shot:{}};};
+ `+getPart('async function freeEdit(','function freePrimary(')+`
+ await freeEdit('pulse','m16');assert.equal(requests.length,1);assert.equal(requests[0].action,'pulse');assert.equal(requests[0].syncMove,true);
+ assert.deepEqual(requests[0].position,[1,0,2]);assert.equal(ammo.m16,1);assert.ok(fireCooldown>0);assert.equal(freeState.editing,false);
+ })();
+`);await combinedPulse(assert);
+console.log('Single validated movement-and-shot request verified');
 
 for(const id of ['phone-app-flashlight','phone-page-flashlight','flashlight-toggle','flashlight-status'])assert.ok(ids.includes(id));
 assert.equal(nav('flashlight',true,false),'flashlight');assert.equal(nav('flashlight',false,false),'welcome');assert.equal(nav('flashlight',true,true),'character');
@@ -537,6 +551,9 @@ assert.ok(vegetationCall,'Missing Free World vegetation synchronization');
  assert.deepEqual(calls.pop(),[[block,tree,station],roads]);
  syncVegetation(view,{blocks:[block],scenery:[tree],serviceStation:null,villageRoads:roads});
  assert.deepEqual(calls.pop(),[[block,tree],roads]);
+ const hospital={id:'medical-hospital',bounds:[[10,0,10],[22,5,22]]};
+ syncVegetation(view,{blocks:[block],scenery:[tree],serviceStation:station,hospital,villageRoads:roads});
+ assert.deepEqual(calls.pop(),[[block,tree,station,hospital],roads]);
  syncVegetation(view,{blocks:[block]});
  assert.deepEqual(calls.pop(),[[block],[]]);
 }

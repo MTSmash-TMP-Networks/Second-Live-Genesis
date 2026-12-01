@@ -6,13 +6,13 @@ import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
 import {NatureSurface} from './free_nature.js';
 import {TrafficView} from './free_traffic.js';
-import {VillageNpcMotion,villageFallPose,villagePrismOverlap,villagePrismRay,villagePrismTop,villageSurfaceIntact,patchVillageShader} from './village_damage.js';
+import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,villageSurfaceIntact,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {ShotEffects} from './shotfx.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
-import {resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps} from './avatar_room_pose.js';
+import {resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 const H=layout.half,Y=layout.height,G=layout.grid;
 const ICE_GATE={x:48,width:2,height:2.65};
@@ -508,16 +508,17 @@ export class FreeWorldView{
   for(const a of this.peers.values()){
    const g=a.g,p=a.target;let moving,animationDt=dt;
    if(p.dead){
-    const age=Math.max(0,(now-a.deadSince)/1000),pose=villageFallPose(age,p.slot%2===0?1:-1,p.hitZone==='head'?.36:.78);
+    const age=Math.max(0,(now-a.deadSince)/1000),pose=villageDefeatPose(age,p.hitZone,p.slot%2===0?1:-1);
     g.position.x+=(p.position[0]-g.position.x)*t;g.position.z+=(p.position[2]-g.position.z)*t;
     g.position.y=p.position[1]+pose.lift;
     const distance=Math.hypot(g.position.x-player.x,g.position.z-player.z);
-    this.peerVisible(a,age<10&&distance<(this.viewRange?.scoped?this.viewRange.radius:this.performance.npcRadius));
-    g.rotation.set(pose.tilt,p.yaw,0,'YXZ');
+    this.peerVisible(a,!!(p.medicalState||age<10)&&distance<(this.viewRange?.scoped?this.viewRange.radius:this.performance.npcRadius));
+    g.rotation.set(pose.tilt,p.yaw,pose.roll,'YXZ');
     if(!g.visible)continue;
     if(g.userData.nameTag)g.userData.nameTag.visible=false;
-    // Relax the walking pose during the fall, then hold it completely still.
-    if(!pose.fallen||!a.rested){resetRoomAvatarPose(g);animateCharacter(g,dt,false,'walk');a.rested=pose.fallen;}
+    // Articulate the skeleton during the collapse, freeze the final pose.
+    const status=g.userData.realisticStatus||'placeholder';
+    if(!pose.fallen||!a.rested||a.deathPoseStatus!==status){resetRoomAvatarPose(g);animateCharacter(g,dt,false,'walk');applyVillageDefeatPose(g,pose);a.rested=pose.fallen;a.deathPoseStatus=status;}
     applyVillageStaffUniform(g,p.staffRole);this.peerShadow(a,distance);
     continue;
    }

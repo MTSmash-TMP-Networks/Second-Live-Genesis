@@ -213,6 +213,7 @@ class Traffic:
             c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.]);reset_motion(c)
 
     def reset_damage(self,c):
+        if getattr(self,'medical',None):self.medical.detach_driver(c)
         c.pop('passPath',None);c.pop('passTrail',None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf,fireAt=None,explodedAt=None)
@@ -255,6 +256,7 @@ class Traffic:
         c.update(driverDefeatedAt=now,driverDisabledAt=now,driverFlee=False,driverAway=True,npc=False,
                  serviceState=None,speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],abandoned=None)
         reset_motion(c)
+        if getattr(world,'medical',None):world.medical.queue_driver(c,now)
         return True
 
     def disembark_npc(self,world,c,p,now):
@@ -361,6 +363,7 @@ class Traffic:
         for box in static:
             if vehicle_solid_intersects(p,yaw,box):return True
         if self.service and self.service.blocks(b,s):return True
+        if getattr(self,'medical',None) and self.medical.blocks(b,s):return True
         for o in self.cars.values():
             if o is c or o.get('towed'):continue
             if car_intersects(p,yaw,o['position'],o['yaw']):return True
@@ -373,9 +376,9 @@ class Traffic:
         return False
     def walk_blocked(self,p,height=1.6,ignore=None):
         box=([p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5])
-        return bool(self.service and self.service.blocks(*box)) or any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box) for c in self.cars.values())
+        return bool(self.service and self.service.blocks(*box) or getattr(self,'medical',None) and self.medical.blocks(*box)) or any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box) for c in self.cars.values())
     def build_blocked(self,b,s):
-        return bool(self.service and self.service.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s)) for c in self.cars.values())
+        return bool(self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s)) for c in self.cars.values())
     def safe_exit(self,world,c,player=None):
         for x,z in [(-2.,.15),(2.,.15),(-2.2,1.5),(2.2,1.5),(0.,3.2),(0.,-3.2),(-3.2,0.),(3.2,0.)]:
             p=local_point(c['position'],c['yaw'],x,z);p[1]=world.village.walk_height(p[0],p[2])
@@ -402,6 +405,7 @@ class Traffic:
             if any(prism_overlap(b,s,part) for part in static):
                 raise CaptureError('Zugang zum Fahrzeug blockiert',409)
         was_npc=c['npc']
+        if getattr(world,'medical',None):world.medical.detach_driver(c)
         if was_npc:
             exit_p=self.safe_exit(world,c,player)
             need(exit_p is not None,'Kein Platz zum Aussteigen des Fahrers')

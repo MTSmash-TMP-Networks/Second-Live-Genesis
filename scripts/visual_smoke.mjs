@@ -585,7 +585,7 @@ console.log('Phone flashlight: actual Three.js spotlight, aim, scene switch, sha
 }
 console.log('Hidden village metric scenery collider checks passed');
 
-import {villageParts,villageFaces,villageColliders,villagePartIndex,villagePrismRay,villagePrismOverlap,VillageNpcMotion,villageFallPose,patchVillageShader,VillageDamageMask,VillageRubble} from './village_damage.js';
+import {villageParts,villageFaces,villageColliders,villagePartIndex,villagePrismRay,villagePrismOverlap,VillageNpcMotion,villageFallPose,villageDefeatPose,patchVillageShader,VillageDamageMask,VillageRubble} from './village_damage.js';
 import {villageTreeParts,VillageForest,VillageRoads} from './village_landscape.js';
 {
  const row={id:'building-test',kind:'house',bounds:[[0,0,0],[10,7.5,10]],damage:{}};
@@ -634,6 +634,7 @@ import {villageTreeParts,VillageForest,VillageRoads} from './village_landscape.j
  assert.ok(position>3.7&&position<4.5);
  assert.equal(villageFallPose(0).tilt,0);assert.ok(villageFallPose(.3).tilt>0&&villageFallPose(.3).tilt<Math.PI/2);
  assert.ok(villageFallPose(.78).fallen);assert.equal(villageFallPose(8).tilt,Math.PI/2);
+ assert.equal(villageDefeatPose(0,'torso').tilt,0);assert.ok(villageDefeatPose(.4,'left-leg').kneel>0);assert.ok(villageDefeatPose(2,'head').fallen);assert.equal(villageDefeatPose(8,'torso').tilt,Math.PI/2);
 
 }
 {

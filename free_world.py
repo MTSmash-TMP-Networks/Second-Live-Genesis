@@ -9,6 +9,7 @@ from village_structure import prism_overlap, prism_ray
 from free_terrain import load_terrain
 from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
 from village_maintenance import RepairCrew
+from medical_service import MedicalService
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
@@ -163,6 +164,8 @@ class FreeWorld:
         self.traffic=Traffic(self.terrain,self.clock)
         self.village.vehicle_blocked=self.traffic.build_blocked
         self.traffic.place_initial(self)
+        self.medical=MedicalService(self)
+        self.traffic.medical=self.medical;self.village.medical=self.medical
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
@@ -180,7 +183,8 @@ class FreeWorld:
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
             # The client still applies its own includeDestroyed/hp policy.
-            colliders=list(self.village.structure.solids())+self.traffic.service.solids() if self.traffic.service else list(self.village.structure.solids())
+            colliders=list(self.village.structure.solids())+self.medical.solids()
+            if self.traffic.service:colliders+=self.traffic.service.solids()
             bounds=[block_bounds(b) for b in blocks]+[r['bounds'] for r in trees]+[r['bounds'] for r in colliders]
             self._scene_epoch+=1
             self._scene_packet={'version':1,'epoch':self._scene_epoch,'cellSize':SCENE_CELL,
@@ -209,6 +213,7 @@ class FreeWorld:
             if b['hp']>0:yield {'bounds':block_bounds(b)}
         yield from self.village.solids()
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
+        if getattr(self,'medical',None):yield from self.medical.solids()
     def solid_boxes(self):
         for b in self.solid_rows():yield b['bounds']
     def regrow_village(self):
@@ -221,6 +226,8 @@ class FreeWorld:
             for c in self.traffic.cars.values():
                 if not c.get('towed'):yield car_bounds(c['position'],c['yaw'])
             if self.traffic.service and self.traffic.service.station:yield self.traffic.service.bounds()
+            if self.medical.station:
+                yield self.medical.station['bounds'];yield self.medical.bounds()
         if self.village.regrow(occupied()):self.revision+=1
     def vehicle_damage_trees(self,position,yaw,speed):
         if abs(speed)<3.2:return False
@@ -272,6 +279,7 @@ class FreeWorld:
         self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
         if before!=self.village.door_revision:self.revision+=1
         self.traffic.tick(self,now)
+        self.medical.tick(now)
     def prune(self,now):
         for player,row in list(self.players.items()):
             if now-row['seen']>=L['leaseSeconds']:
@@ -312,6 +320,8 @@ class FreeWorld:
         service=self.traffic.service
         out['towTruck']=service.snapshot() if service else None
         if revision<0:out['serviceStation']=service.station if service else None
+        if revision<0:out['hospital']=self.medical.station
+        out['ambulance']=self.medical.snapshot()
         out['maintenance']=self.maintenance.snapshot()
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())
@@ -431,6 +441,7 @@ class FreeWorld:
         need(b[1]+.002>=self.terrain.max_height(b,s),'Bauobjekt ragt in das Gelaende',409)
         need(not any(prism_overlap(b,s,o) for o in self.village.solids()),'Baum oder Gebaeude im Stellplatz',409)
         need(not self.traffic.service or not self.traffic.service.reserved(b,s),'Stellplatz der Tankstelle reserviert',409)
+        need(not self.medical.reserved(b,s),'Stellplatz des Krankenhauses reserviert',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
         for other in [*self.players.values(),*self.village.snapshot()]:
             need(not overlap(b,s,*self.body_box(other['position'],1.6)),'Spieler im Stellplatz',409)
@@ -592,6 +603,9 @@ class FreeWorld:
             truck=self.traffic.service
             if truck.station:stop=min(stop,ray_box(origin,direction,*truck.bounds(),stop))
             boundary_hit=boundary_hit or stop<reach
+        if self.medical.station:
+            stop=min(stop,*(prism_ray(origin,direction,p,stop) for p in self.medical.solids()),ray_box(origin,direction,*self.medical.bounds(),stop))
+            boundary_hit=boundary_hit or stop<reach
         target_block=None
         for b in self.blocks.values():
             if b['hp']<=0:continue
@@ -711,8 +725,10 @@ class FreeWorld:
             elif op=='repair':notice=self.repair(player,row,data,now)
             elif op=='door':notice=self.toggle_village_door(row,data,now)
             elif op=='pulse':
+                # Movement and game action in one validated request.
+                corrected=self.update(row,data,now) if data.get('syncMove') is True else False
                 notice,shot=self.pulse(player,row,data,now);row['seen']=now
-                return {**self.snapshot(player,row,data.get('revision'),notice=notice,scene_epoch=data.get('sceneEpoch')),'shot':shot}
+                return {**self.snapshot(player,row,data.get('revision'),corrected=corrected,notice=notice,scene_epoch=data.get('sceneEpoch')),'shot':shot}
             else:raise CaptureError('Unbekannte Free-World-Aktion',400)
             row['seen']=now
             return self.snapshot(player,row,data.get('revision'),notice=notice,scene_epoch=data.get('sceneEpoch'))

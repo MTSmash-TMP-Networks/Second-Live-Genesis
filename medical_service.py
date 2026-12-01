@@ -1,0 +1,369 @@
+"""Game-only hospital, ambulance and bounded NPC recovery workflow."""
+import math
+
+from vehicle_service import RecoveryGrid, CELL, overlap_box, yaw_to
+
+WIDTH, LENGTH, HEIGHT = 2.25, 4.8, 2.65
+PICKUP_DELAY, LOAD_TIME, TREAT_TIME = 3., 2.5, 8.
+
+
+def hospital_at(x, z):
+    parts = []
+    def add(name, p, s, color, solid=True):
+        b = [x+p[0]-s[0]/2, p[1]-s[1]/2, z+p[2]-s[2]/2]
+        parts.append({'id':'hospital:'+name,'kind':'hospital-part','bounds':[b,s],
+                      'hp':100,'color':color,'solid':solid})
+    add('forecourt',[0,.025,0],[22,.05,22],'#a7adaf',False)
+    add('floor',[0,.06,-5],[16,.12,9],'#d2d7d9',False)
+    add('back',[0,2.1,-9.3],[16,4.2,.35],'#e8e9e5')
+    for side in (-1,1):
+        add('side-'+str(side),[side*7.85,2.1,-5],[.30,4.2,8.6],'#e8e9e5')
+        add('front-'+str(side),[side*4.75,2.1,-.70],[6.5,4.2,.32],'#e8e9e5')
+        add('window-'+str(side),[side*4.7,2.35,-.518],[3.6,1.35,.025],'#527784',False)
+    add('lintel',[0,3.55,-.7],[3.05,1.3,.32],'#e8e9e5')
+    add('roof',[0,4.3,-5],[16.4,.4,9.3],'#75848a')
+    add('canopy',[0,3.15,.85],[5.5,.24,3.0],'#d7e1e3')
+    add('sign',[0,3.65,-.50],[4.8,.72,.07],'#a82029',False)
+    add('cross-v',[6.5,3.15,-.497],[.32,1.1,.035],'#b9212b',False)
+    add('cross-h',[6.5,3.15,-.49],[1.1,.32,.035],'#b9212b',False)
+    for i, px in enumerate((-5.7,5.7)):
+        add('bed-'+str(i),[px,.55,-6.8],[1.1,.85,2.0],'#f4f5f2')
+        add('cabinet-'+str(i),[px,.65,-8.4],[.65,1.2,.62],'#aabfc3')
+    for i, px in enumerate((-1.65,1.65)):
+        add('parking-line-'+str(i),[px,.054,7.2],[.08,.015,5.8],'#f9f9ee',False)
+    return {'id':'medical-hospital','origin':[x,0.,z],
+            'bounds':[[x-11.,0.,z-11.],[22.,5.,22.]],
+            'parts':parts,'home':[x,.085,z+6.],'exit':[x+6.,0.,z+3.]}
+
+
+def choose_hospital(world):
+    from free_world import block_bounds
+    occupied = [p['bounds'] for p in world.solid_rows()]
+    occupied.extend(block_bounds(b) for b in world.blocks.values())
+    service = world.traffic.service
+    if service and service.station:
+        occupied.append(service.station['bounds'])
+    # Reserve an unused, level site near a road without replacing scenery.
+    for x,z in ((-33.,-93.),(-9.,-93.),(15.,-93.),(-30.,18.),
+                (-24.,84.),(-24.,108.),(27.,15.),(42.,18.),(18.,-30.)):
+        station = hospital_at(x,z)
+        b,s = station['bounds']
+        if any(overlap_box(b,s,*box) for box in occupied):
+            continue
+        if any(world.terrain.height(xx,zz)>.08 or world.terrain.water(xx,zz)>0
+               for xx in (b[0],x,b[0]+s[0]) for zz in (b[2],z,b[2]+s[2])):
+            continue
+        # The plot must not overlap pavement or its verge.
+        road_hit = False
+        for road in world.terrain.doc.get('roads',()):
+            margin = road['width']/2+1.
+            for a,c in zip(road['points'],road['points'][1:]):
+                n=max(1,math.ceil(math.dist(a,c)))
+                for i in range(n+1):
+                    q=[a[k]+(c[k]-a[k])*i/n for k in range(2)]
+                    if b[0]-margin<q[0]<b[0]+s[0]+margin and b[2]-margin<q[1]<b[2]+s[2]+margin:
+                        road_hit=True
+                        break
+                if road_hit:break
+            if road_hit:break
+        if not road_hit:return station
+    return None
+
+
+class MedicalService:
+    def __init__(self,world):
+        self.world=world
+        self.station=choose_hospital(world)
+        self.position=self.station['home'][:] if self.station else [0.,0.,0.]
+        self.yaw=0.;self.speed=0.;self.phase='idle';self.patient=None
+        self.path=[];self.search=None;self.walk_search=None;self.walk_patient=None
+        self.last=world.clock();self.retry=0.;self.until=0.;self.blocked_for=0.
+        self.plan_at=0.;self.walk_at=0.;self.reason='idle';self.job=0
+        self.load_from=None;self.load_to=None;self.load_yaw=0.
+
+    def solids(self):
+        return [p for p in self.station['parts'] if p['solid']] if self.station else []
+
+    def bounds(self,p=None,yaw=None):
+        p=self.position if p is None else p
+        yaw=self.yaw if yaw is None else yaw
+        a,b=abs(math.cos(yaw)),abs(math.sin(yaw))
+        w,l=WIDTH*a+LENGTH*b,WIDTH*b+LENGTH*a
+        return [[p[0]-w/2,p[1]+.12,p[2]-l/2],[w,HEIGHT,l]]
+
+    def blocks(self,b,s):
+        return bool(self.station and overlap_box(b,s,*self.bounds()))
+
+    def reserved(self,b,s):
+        return bool(self.station and overlap_box(b,s,*self.station['bounds']))
+
+    def snapshot(self):
+        if not self.station:return None
+        return {'id':'ambulance','position':self.position[:],'yaw':self.yaw,
+                'speed':self.speed,'phase':self.phase,'reason':self.reason,
+                'target':self.patient['slot'] if self.patient else None,'job':self.job,
+                'queued':sum(n.get('medicalState') in ('waiting','loading') for n in self.world.village.npcs),
+                'width':WIDTH,'length':LENGTH,'height':HEIGHT,
+                'stretcher':self.carry_pose(self.patient,self.world.clock()),'stretcherYaw':self.load_yaw}
+
+    def carry_pose(self,npc,now):
+        if self.phase!='loading' or npc is None or self.patient is not npc or self.load_from is None:return None
+        progress=max(0.,min(1.,1.-(self.until-now)/LOAD_TIME))
+        t=progress*progress*(3.-2.*progress)
+        q=[a+(b-a)*t for a,b in zip(self.load_from,self.load_to)]
+        q[1]=max(q[1],self.world.terrain.height(q[0],q[2])+.5*min(1.,progress*5.))
+        return q
+
+    def begin_load(self,now,parts):
+        npc=self.patient
+        car=self.world.traffic.cars.get(npc.get('medicalInCar'))
+        if car and car.get('medicalSlot')==npc['slot']:
+            self.detach_driver(car);car['driverDefeatedAt']=None
+        dest=self.patient_position(npc)
+        # Keep the rear doors toward the pickup, using the same collision envelope.
+        yaw=yaw_to(dest,self.position)
+        if not self.clear(self.position,yaw,parts) or not self.pickup_clear(self.position,dest,parts):
+            return False
+        self.yaw=yaw;self.load_yaw=npc['yaw'];self.load_from=dest[:]
+        self.load_to=[self.position[0]+math.sin(yaw)*2.9,self.position[1]+.60,
+                      self.position[2]+math.cos(yaw)*2.9]
+        npc['medicalState']='loading';self.phase='loading';self.until=now+LOAD_TIME
+        self.reason='loading'
+        return True
+
+    def enqueue(self,npc,now):
+        if not self.station:return
+        npc.update(medicalState='waiting',medicalRetry=now+PICKUP_DELAY,
+                   medicalPath=None,medicalBlocked=0.)
+        # Cancel any old walking search when the same identity is defeated again.
+        if self.walk_patient is npc:self.walk_patient=None;self.walk_search=None
+
+    def queue_driver(self,car,now):
+        if not self.station or car.get('serviceAvatar'):return
+        npc=self.world.village.add_driver(car,car['position'],car['yaw'],now)
+        if npc['hp']<=0:return
+        self.world.village.damage_npc(npc,None,100,now,'torso')
+        npc['medicalInCar']=car['id'];car['medicalSlot']=npc['slot']
+
+    def detach_driver(self,car):
+        slot=car.pop('medicalSlot',None)
+        if slot is None:return
+        npc=next((n for n in self.world.village.npcs if n['slot']==slot and n.get('medicalInCar')==car['id']),None)
+        if npc is None:return
+        npc.pop('medicalInCar',None)
+        p=self.world.traffic.safe_exit(self.world,car)
+        npc['position']=(p or car['position'])[:]
+
+    def patient_position(self,npc):
+        car=self.world.traffic.cars.get(npc.get('medicalInCar'))
+        if car and car.get('medicalSlot')==npc['slot']:return car['position']
+        return npc['position']
+
+    def obstacles(self):
+        from free_traffic import car_bounds
+        parts=list(self.world.solid_rows())
+        parked=[{'bounds':car_bounds(c['position'],c['yaw'])}
+                for c in self.world.traffic.cars.values()
+                if not c.get('towed') and abs(c['speed'])<.2]
+        tow=self.world.traffic.service
+        if tow and tow.station:parked.append({'bounds':tow.bounds()})
+        return parts,parked
+
+    def clear(self,p,yaw,parts):
+        from village_structure import prism_overlap
+        from free_traffic import car_bounds
+        world=self.world;b,s=self.bounds(p,yaw)
+        if max(abs(p[0]),abs(p[2]))>146. or world.terrain.water(p[0],p[2])>p[1]+.05:return False
+        if any(prism_overlap(b,s,o) for o in parts):return False
+        if any(not c.get('towed') and overlap_box(b,s,*car_bounds(c['position'],c['yaw']))
+               for c in world.traffic.cars.values()):return False
+        tow=world.traffic.service
+        if tow and tow.blocks(b,s):return False
+        return not any(r.get('hp',100)>0 and not r.get('vehicle') and overlap_box(b,s,*world.body_box(r['position']))
+                       for r in [*world.players.values(),*world.village.npcs])
+
+    def open_patient_door(self,npc,now):
+        world=self.world;p=self.patient_position(npc)
+        for building in world.village.structure.rows.values():
+            b,s=building['bounds']
+            if b[0]<=p[0]<=b[0]+s[0] and b[2]<=p[2]<=b[2]+s[2]:
+                revision=world.village.door_revision
+                world.village.set_door(building,True,now,world.players,world.solid_rows,world.body_box)
+                if world.village.door_revision!=revision:world.revision+=1
+                return
+
+    def pickup_clear(self,p,dest,parts):
+        # A short game-only transfer requires an unobstructed walking corridor.
+        if not 3.5<=math.hypot(p[0]-dest[0],p[2]-dest[2])<=12.:return False
+        grid=RecoveryGrid(self.world,parts,width=.55,length=.55,height=1.6)
+        return grid.segment(p,dest)
+
+    def plan(self,now):
+        self.search=None;self.path=[];self.speed=0.;self.blocked_for=0.
+        if self.phase=='pickup':self.open_patient_door(self.patient,now)
+        parts,parked=self.obstacles()
+        grid=RecoveryGrid(self.world,parts+parked,WIDTH,LENGTH,HEIGHT)
+        if self.phase=='pickup':
+            dest=self.patient_position(self.patient)
+            foot=RecoveryGrid(self.world,parts,.55,.55,1.6)
+            goals=[]
+            for n in grid.nodes(dest,4):
+                p=grid.point(n);distance=math.hypot(p[0]-dest[0],p[2]-dest[2])
+                if not 3.5<=distance<=12.:continue
+                yaw=yaw_to(p,dest)
+                if not grid.clear(p,yaw) or not foot.segment(p,dest):continue
+                goals.append(n)
+            self.search=grid.plan(self.position,goals)
+        else:
+            dest=self.station['home']
+            goals=[n for n in grid.nodes(dest,1) if math.hypot(grid.point(n)[0]-dest[0],grid.point(n)[2]-dest[2])<=3.1]
+            self.search=grid.plan(self.position,goals)
+        self.reason='planning';self.plan_at=now
+
+    def fail(self,now):
+        self.search=None;self.path=[];self.speed=0.;self.blocked_for=0.
+        if self.phase=='pickup':
+            self.patient.update(medicalState='waiting',medicalRetry=now+12.)
+            self.patient=None;self.phase='idle';self.reason='pickup-blocked'
+        else:
+            self.retry=now+2.;self.reason='return-route-blocked'
+
+    def move(self,dt,parts):
+        remaining=dt*7.;self.speed=0.
+        while self.path and remaining>.001:
+            p=self.position;goal=self.path[0]
+            dist=math.hypot(goal[0]-p[0],goal[2]-p[2])
+            if dist<.04:self.path.pop(0);continue
+            yaw=yaw_to(p,goal);amount=min(.4,dist,remaining)
+            q=[p[k]+(goal[k]-p[k])*amount/dist for k in range(3)]
+            q[1]=self.world.terrain.height(q[0],q[2])+.085
+            if not self.clear(q,yaw,parts):self.speed=0.;return False
+            self.position=q;self.yaw=yaw;self.speed=7.;remaining-=amount
+        return True
+
+    def discharge(self,npc,now):
+        p=self.station['exit'][:]
+        world=self.world
+        candidates=[p]+[[p[0]+a,0.,p[2]+b] for a,b in ((1,0),(-1,0),(0,1),(0,-1),(2,0),(-2,0))]
+        for q in candidates:
+            q[1]=world.village.walk_height(q[0],q[2])
+            if world.blocked(q) or any(r.get('hp',100)>0 and not r.get('vehicle') and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.8 for r in [*world.players.values(),*world.village.npcs]):
+                continue
+            npc.update(hp=100,life=npc['life']+1,position=q,dead_at=None,respawn=0.,
+                       target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,
+                       trail=[],hit_seq=0,hit_zone=None,hit_at=None,injured_legs=[],stagger_until=0.,
+                       visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,
+                       vehicleDownAt=None,vehicleDownUntil=0.,patrol_turn_until=0.,
+                       medicalState='returning',medicalPath=None,medicalRetry=now,medicalBlocked=0.)
+            npc.pop('medicalInCar',None)
+            if npc.get('driverCar'):npc['home']=[-60.43,.075,-8.]
+            return True
+        return False
+
+    def return_goal(self,npc):
+        if npc.get('staffRole'):
+            b=self.world.village.structure.rows.get(npc.get('visit_building'))
+            if b:
+                d=b['door'];return [-69.57 if d['side']==1 else -60.43,.075,d['z']]
+        return npc['home'][:]
+
+    def plan_walks(self,now):
+        if now<self.walk_at:return
+        self.walk_at=now+.10
+        npc=self.walk_patient
+        if npc is not None and npc.get('medicalState')!='returning':
+            self.walk_patient=None;self.walk_search=None
+        if self.walk_search is None:
+            npc=next((n for n in self.world.village.npcs if n.get('medicalState')=='returning'
+                      and n.get('medicalPath') is None and now>=n.get('medicalRetry',0.)),None)
+            if npc is None:return
+            grid=RecoveryGrid(self.world,list(self.world.solid_rows()),.55,.55,1.6)
+            goal=self.return_goal(npc)
+            nodes=[n for n in grid.nodes(goal,2) if math.hypot(grid.point(n)[0]-goal[0],grid.point(n)[2]-goal[2])<4.
+                   and grid.segment(grid.point(n),goal)]
+            self.walk_patient=npc;self.walk_search=grid.plan(npc['position'],nodes)
+        self.walk_search.advance(80)
+        if not self.walk_search.done:return
+        npc=self.walk_patient;path=self.walk_search.path
+        self.walk_patient=None;self.walk_search=None
+        if path:npc['medicalPath']=path+[self.return_goal(npc)]
+        else:npc['medicalRetry']=now+3.
+
+    def walk_step(self,npc,now,dt,blocked,players):
+        if npc.get('medicalState')!='returning':return False
+        npc.update(target=None,weapon=None,stance='walk',activity=None,velocity=[0.,0.,0.],moving=False)
+        path=npc.get('medicalPath')
+        if path is None:return True
+        p=npc['position']
+        while path and math.hypot(p[0]-path[0][0],p[2]-path[0][2])<.07:path.pop(0)
+        if not path:
+            npc.update(medicalState=None,medicalPath=None,medicalBlocked=0.)
+            return True
+        goal=path[0];dx,dz=goal[0]-p[0],goal[2]-p[2]
+        dist=math.hypot(dx,dz);step=min(dist,dt*1.35)
+        q=[p[0]+dx/dist*step,0.,p[2]+dz/dist*step]
+        q[1]=self.world.village.walk_height(q[0],q[2])
+        if blocked(q) or abs(q[1]-p[1])>.28 or self.world.terrain.water(q[0],q[2])>q[1]+.05 or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.65 for r in players.values() if not r.get('vehicle')):
+            npc['medicalBlocked']=npc.get('medicalBlocked',0.)+dt
+            if npc['medicalBlocked']>2.:npc.update(medicalPath=None,medicalRetry=now+1.,medicalBlocked=0.)
+            return True
+        npc.update(position=q,yaw=yaw_to(p,q),moving=True,medicalBlocked=0.,
+                   velocity=[(q[i]-p[i])/dt for i in range(3)])
+        return True
+
+    def tick(self,now):
+        dt=max(0.,min(.5,now-self.last));self.last=now
+        if not self.station or dt<=0:return
+        self.plan_walks(now)
+        if self.phase=='idle':
+            jobs=[n for n in self.world.village.npcs if n.get('medicalState')=='waiting'
+                  and now>=n.get('medicalRetry',0.)]
+            if not jobs:return
+            self.patient=min(jobs,key=lambda n:(n['dead_at'],math.dist(self.position,self.patient_position(n))))
+            self.job+=1;self.phase='pickup';self.plan(now);return
+        if self.phase in ('pickup','transport'):
+            if self.phase=='pickup' and self.patient.get('medicalState')!='waiting':
+                self.patient=None;self.phase='idle';self.search=None;self.path=[];self.speed=0.;return
+            if self.search is None and not self.path:
+                if now<self.retry:return
+                self.plan(now)
+            if self.search is not None:
+                if now-self.plan_at<.07:return
+                self.plan_at=now;self.search.advance(96)
+                if not self.search.done:return
+                path=self.search.path;self.search=None
+                if not path:self.fail(now);return
+                self.path=path;self.reason='driving'
+            parts=list(self.world.solid_rows())
+            if not self.move(dt,parts):
+                self.blocked_for+=dt;self.reason='traffic-blocked'
+                if self.blocked_for>4.:self.fail(now)
+                return
+            self.blocked_for=0.
+            if self.path:return
+            self.speed=0.
+            if self.phase=='pickup':
+                self.open_patient_door(self.patient,now)
+                parts=list(self.world.solid_rows())
+                if not self.pickup_clear(self.position,self.patient_position(self.patient),parts):
+                    self.fail(now);return
+                if not self.begin_load(now,parts):self.fail(now);return
+            else:
+                self.phase='treating';self.patient['medicalState']='treating'
+                self.until=now+TREAT_TIME;self.reason='treatment'
+            return
+        if self.phase=='loading' and now>=self.until:
+            dest=self.patient_position(self.patient)
+            if not self.pickup_clear(self.position,dest,list(self.world.solid_rows())):
+                self.phase='pickup';self.fail(now);return
+            car=self.world.traffic.cars.get(self.patient.get('medicalInCar'))
+            if car and car.get('medicalSlot')==self.patient['slot']:
+                car.pop('medicalSlot',None);car['driverDefeatedAt']=None
+            self.patient.pop('medicalInCar',None)
+            self.patient['medicalState']='onboard';self.phase='transport'
+            self.load_from=None;self.load_to=None
+            self.retry=now;self.plan(now);return
+        if self.phase=='treating' and now>=self.until:
+            if not self.discharge(self.patient,now):
+                self.reason='exit-blocked';return
+            self.patient=None;self.phase='idle';self.reason='idle';self.speed=0.

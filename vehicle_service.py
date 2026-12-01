@@ -188,6 +188,8 @@ class TowService:
                 (not c.get('npc') or c.get('parked') or c['hp']<=0 or self.attempts>0)]
         # The wreck is an obstacle for driving, but not for its own winch corridor.
         obstacles=parts+parked
+        medical=getattr(self.traffic,'medical',None)
+        if medical and medical.station:obstacles.append({'bounds':medical.bounds()})
         if phase=='pickup' and self.target in self.traffic.cars:
             wreck=self.traffic.cars[self.target];obstacles=obstacles+[{'bounds':car_bounds(wreck['position'],wreck['yaw'])}]
         grid=RecoveryGrid(world,obstacles)
@@ -219,6 +221,8 @@ class TowService:
         from village_structure import prism_overlap
         for part in (world.solid_rows() if parts is None else parts):
             if prism_overlap(b,s,part):return False
+        medical=getattr(self.traffic,'medical',None)
+        if medical and medical.blocks(b,s):return False
         from free_traffic import car_bounds
         for c in self.traffic.cars.values():
             if c['id']==ignore or c.get('towed'):continue
@@ -321,6 +325,8 @@ class TowService:
                 if now-self.waitSince>6.:self.cancel(world,now)
                 return
             self.yaw=yaw;self.loadFrom=c['position'][:];self.loadYaw=c['yaw'];self.reason='loading'
+            medical=getattr(world,'medical',None)
+            if medical:medical.detach_driver(c)
             self.phase='loading';self.until=now+LOAD_SECONDS;c.update(towed=True,serviceState='loading',driverDefeatedAt=None,driverFlee=False);return
         if self.phase in ('pickup','haul','return'):
             if self.phase=='pickup' and (not c or recovery_at(c) is None):self.cancel(world,now);return

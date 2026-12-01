@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.42 – Hospital & NPC Recovery
+- Gemeinsamer Bewegungs-/Schussrequest, verbesserte Free-World-Spielreichweite des M16.
+- Krankenhaus, Rettungswagen, NPC-Bergungswarteschlange, Behandlung und Rückkehr derselben NPC-Identität.
+- Krankenhaus- und Fahrzeugkollisionen, überarbeitete mehrphasige Fallpose, Minimap/F3 und Regressionstests.
+
 ## 0.15.41 – Smart Traffic & NPC Drivers
 - Bedarfsgeregelte Ampeln an drei Kreuzungen, exklusive Freigaben, begrenzte Blockierungszeit.
 - Kollisionsgeprüftes Überholen/Umfahren stehender Fahrzeuge, Rückzug bei blockierten Manövern, vorausschauende Bremsung.
