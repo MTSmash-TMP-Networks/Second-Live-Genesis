@@ -28,7 +28,7 @@ jobs:
           sudo "$(command -v python)" -m unittest discover -s tests -p test_runtime_permissions.py
   game:
     name: Full Docker build and real GLB delivery
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
