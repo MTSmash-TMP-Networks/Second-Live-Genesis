@@ -1,9 +1,10 @@
 .env
 data/
 __pycache__/
-# Exclude development tests except the build-time live capture smoke test.
+# Exclude development tests except those explicitly used during image builds.
 tests/*
 !tests/test_live_capture.py
+!tests/test_audio.mjs
 .git/
 node_modules/
 web/assets/polyhaven/

@@ -1,8 +1,18 @@
 # Second Live – World Genesis
 
-**v0.15.62 · Native House Stairs & Upper Floors**
+**v0.15.63 · Recorded Vehicle Audio**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.63 – Echte Fahrzeugaufnahmen und korrigierte Vegetation
+
+- Die elf bisherigen fehlerhaften Vinish-Pflanzenpfade werden durch feste Tevy-v1-GLBs (LOD1, CC0) ersetzt: Wildgras, Rotes Hafergras, Wiesengras, Schilf, Rohrkolben, Heidelbeerbusch, Wacholder, Hecke, Wildblumen mit Margeriten, Lupinen als Alternative zum bisherigen Mohn-Slot und Seerosen. Quellen und tatsächliche Dateihashes stehen im Vegetationsmanifest. Die kompakte Originalgeometrie wird mit der bestehenden Meshopt-/PNG-Pipeline geladen und an die bisherige Platzierungsgröße angepasst. Alle elf Quellen sind für den Release verpflichtend, einschließlich tatsächlicher Geometrie- und HTTP-Auslieferungstests. Poly-Haven-Ferntexturen bleiben optional; Terrain und Platzierungs-Seed unverändert.
+- Der synthetische Oszillatormotor wird nicht mehr abgespielt. Zwei verbindliche CC0-Aufnahmen (Fahrgeräusch und Reifenquietschen) werden aus einem fest gepinnten, dokumentierten Archiv bezogen und vor der Auslieferung decodiert, normalisiert und als mono WAV gespeichert.
+- Optional vollständige Innen-/Außen-Drehzahlbänke (vier unabhängige BMW-120d-Aufnahmen je Perspektive, GiocoSound) sowie Muscle-Car- und LKW-Leerlauf (FreeCarSoundsGaming). Nur öffentliche CC0-Vorschauen, keine Logins; unvollständige Bänke werden verworfen. Falls sie nicht erhältlich sind, bleibt die echte Fahr-Aufnahme statt des früheren Synthesizers verfügbar. Die Aufnahmen sind generische Klangvorbilder, keine garantierten Originalmotoren jedes 3D-Fahrzeugs.
+- Benachbarte Fahrzeuge einschließlich Servicefahrzeuge erhalten räumlichen Motor-Klang, auf Desktop höchstens vier zusätzliche Motoren und auf Mobilgeräten zwei. Gegenseitige Überblendung der Drehzahlstufen und Last-/Schaltreaktion; aufgenommener Reifenklang bei Schlupf. Gemeinsame decodierte Puffer und vollständiger Abbau bei Weltwechsel, Menü und deaktiviertem Ton.
+- F3 zeigt die tatsächlich geladenen Aufnahmen und Bänke. Alle Herkunfts- und Lizenzangaben stehen in /assets/vehicle-audio/manifest.json. Hörprüfung im echten Browser erforderlich.
+
+Quellen: [modman34 – car engine](https://freesound.org/people/modman34/sounds/512558/), [audible-edge – tire squeal](https://freesound.org/people/audible-edge/sounds/71737/), [GiocoSound – Car Sound BMW 120d](https://freesound.org/people/GiocoSound/packs/22622/), [FreeCarSoundsGaming](https://freesound.org/people/FreeCarSoundsGaming/packs/30160/) (CC0 1.0). Das gepinnte GitHub-Archiv ist ein Spiegel der beiden Pflichtaufnahmen. Die Bearbeitung ist im Manifest dokumentiert.
 
 ## Neu in 0.15.62 – Begehbare Obergeschosse
 

@@ -7,7 +7,9 @@ COPY web/engine/wall_layout.json /build/wall_layout.json
 COPY web/engine/building_layout.json /build/building_layout.json
 COPY scripts/physics_smoke.mjs scripts/visual_smoke.mjs scripts/realistic_avatar_smoke.mjs scripts/room_customization_smoke.mjs ./
 COPY web/game.js web/index.html web/updater.js web/audio.js scripts/game_only_smoke.mjs ./
-RUN node --check game.js && node --check updater.js && node game_only_smoke.mjs
+COPY tests/test_audio.mjs /build/tests/test_audio.mjs
+COPY web/audio.js /build/web/audio.js
+RUN node --check game.js && node --check updater.js && node game_only_smoke.mjs && node tests/test_audio.mjs
 # Rapier 0.17.3 advertises a CJS entry that esbuild may interpret as ESM.
 # Bypass package entry resolution for both builds; use the same embedded-WASM ESM file.
 RUN test -s node_modules/@dimforge/rapier3d-compat/rapier.es.js
@@ -67,7 +69,7 @@ RUN python -u download_nature.py /build/polyhaven
 
 # Transcode optional Basis/KTX2 textures outside the browser, preserving meshopt geometry.
 FROM nature AS vegetation-assets
-COPY scripts/download_vegetation.py ./
+COPY scripts/download_vegetation.py scripts/download_service_assets.py ./
 RUN python -u download_vegetation.py --self-test && python -u download_vegetation.py /build/polyhaven
 
 FROM vegetation-assets AS traffic-assets
@@ -97,14 +99,20 @@ COPY --from=hands /build/polyhaven/hands /build/hands
 COPY scripts/avatar_smoke.mjs ./avatar_smoke.mjs
 RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/avatar_smoke.bundle.mjs && node /build/avatar_smoke.bundle.mjs
 
+# Normalize and validate real vehicle recordings in an isolated build stage.
+FROM python:3.13-slim-bookworm AS vehicle-audio
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+COPY scripts/download_vehicle_audio.py /tmp/download_vehicle_audio.py
+RUN python -u /tmp/download_vehicle_audio.py --self-test \
+    && python -u /tmp/download_vehicle_audio.py /build/vehicle-audio
+
 # Game-only runtime; retained player identity uses the standard library.
 FROM python:3.13-slim-bookworm
 WORKDIR /app
 COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_service.py medical_service.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py village_assets.py /app/
 COPY --chmod=0644 scripts/game_only_smoke.py /app/game_only_smoke.py
 COPY web/ /app/web/
-COPY scripts/download_vehicle_audio.py /tmp/download_vehicle_audio.py
-RUN python -u /tmp/download_vehicle_audio.py /app/web/assets/vehicle-audio && rm /tmp/download_vehicle_audio.py
+COPY --from=vehicle-audio /build/vehicle-audio /app/web/assets/vehicle-audio
 COPY optional-village/ /tmp/second-live-village/
 RUN python -c "from village_assets import bundle_village_assets; bundle_village_assets('/tmp/second-live-village','/app/web/assets/village')" \
     && rm -rf /tmp/second-live-village

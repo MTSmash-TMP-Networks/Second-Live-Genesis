@@ -79,16 +79,37 @@ export function engineSoundParameters(row={},throttle=0){
   skidGain:slip*slip*Math.min(1,speed/5)*.11,skidFrequency:1450+speed*38,
   body:voice.body,edge:voice.edge};
 }
-// The CC0 recording layers share one source recording at different pitches.
- // These are tuning reference bands, not measured engine RPM.
-export function recordedEngineMix(row={}){
+// Four real recordings at distinct speed ranges when a full bank is
+// available. Reference centres are game tuning, not measured source RPM.
+export const ENGINE_BANDS=[0,.28,.62,1];
+export function recordedEngineMix(row={},centers=ENGINE_BANDS,family='passenger',throttle=0){
  const voice=ENGINE_VOICES[row.assetModel]||ENGINE_VOICES['grand-tourer'];
- const rpm=Math.max(voice.idle,Math.min(voice.red,Number(row.rpm)||voice.idle));
- const rev=clamp((rpm-voice.idle)/(voice.red-voice.idle)),load=clamp(row.engineLoad||0),shift=clamp((row.shiftLeft||0)/.23);
- const centers=[0,.48,1],shape=centers.map(c=>Math.max(0,1-Math.abs(rev-c)/.52));
- const sum=shape.reduce((a,b)=>a+b,0)||1,character=voice.body*.15+voice.edge*.1;
- return centers.map((c,i)=>({rate:Math.max(.60,Math.min(2.30,(.82+rev*1.55)/(1+c*.85)*(1+character))),
-  gain:shape[i]/sum*(.18+.16*load+.06*rev)*(1-.48*shift)}));
+ const speed=Math.max(0,Math.abs(Number(row.speed)||0));
+ const rpm=Math.max(voice.idle,Math.min(voice.red,Number(row.rpm)||voice.idle+speed*155));
+ const rev=clamp((rpm-voice.idle)/(voice.red-voice.idle));
+ const load=clamp(Number.isFinite(row.engineLoad)?row.engineLoad:Math.abs(throttle));
+ const shift=clamp((row.shiftLeft||0)/.23),gain=(.40+.39*load+.15*rev)*(1-.48*shift);
+ if(centers.length===1){
+  const rate=family==='truck'?1+rev*.75:family==='muscle'?1+rev*1.35:.68+rev*1.12;
+  return [{rate,gain}];
+ }
+ let left=0;
+ while(left<centers.length-2&&rev>centers[left+1])left++;
+ const t=clamp((rev-centers[left])/(centers[left+1]-centers[left]));
+ // Constant-power crossfade between adjacent samples only. Keep the
+ // samples close to their original pitch instead of revving one loop 8x.
+ return centers.map((center,i)=>({
+  rate:Math.max(.70,Math.min(1.48,1+(rev-center)*1.25)),
+  gain:gain*(i===left?Math.cos(t*Math.PI/2):i===left+1?Math.sin(t*Math.PI/2):0)
+ }));
+}
+export function engineAudioCandidates(rows,eye,own,limit=4,retained=new Set()){
+ if(!Array.isArray(eye)||!eye.every(Number.isFinite))return [];
+ return rows.filter(r=>r&&r.id!==own&&r.rpm!==0&&(r.hp??100)>0&&!r.towed&&
+  Array.isArray(r.position)&&r.position.length===3&&r.position.every(Number.isFinite))
+  .map(row=>({row,distance:Math.hypot(...row.position.map((v,i)=>v-eye[i]))}))
+  .filter(a=>a.distance<52).sort((a,b)=>(a.distance-(retained.has(a.row.id)?3:0))-(b.distance-(retained.has(b.row.id)?3:0)))
+  .slice(0,limit);
 }
 export function engineNoiseWave(rate){
  const n=Math.max(2,Math.floor(rate*2)),wave=new Float32Array(n),noise=rand(47191);let slow=0;
@@ -128,68 +149,150 @@ export class GameAudio {
   stopWeather(){const nodes=this.rainNodes;if(!nodes)return;this.rainNodes=null;try{nodes.source.stop();}catch{}for(const node of Object.values(nodes))try{node.disconnect();}catch{}}
   loadEngineRecordings(){
     if(this.recordingReady)return this.recordingReady;
-    const c=this.ctx;if(!c||typeof fetch!=='function')return Promise.resolve([]);
-    this.recordingReady=Promise.all(['low','mid','high'].map(async name=>{
-      try{
-        const r=await fetch('/assets/vehicle-audio/engine-'+name+'.wav',{cache:'force-cache'});
-        if(!r.ok)return null;const bytes=await r.arrayBuffer();if(bytes.byteLength>1500000)return null;
-        const buffer=await c.decodeAudioData(bytes);
-        if(buffer.duration<.10||buffer.duration>12)return null;
-        return {name,buffer};
-      }catch{return null;}
-    })).then(rows=>{this.engineRecordings=rows;return rows;});
+    const c=this.ctx;if(!c||typeof fetch!=='function'||Date.now()<(this.recordingRetryAt||0))return Promise.resolve([]);
+    this.recordingStatus='lädt';
+    const expected=new Set(['driving','tyre','muscle','truck',...['inside','outside'].flatMap(p=>['idle','low','mid','high'].map(b=>p+'-'+b))]);
+    this.recordingReady=(async()=>{
+      const request=async(url,options)=>{
+        const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+        try{
+          const response=await fetch(url,{...options,signal:controller.signal});
+          if(!response.ok)throw Error('Audio HTTP '+response.status);
+          return url.endsWith('.json')?await response.json():await response.arrayBuffer();
+        }finally{clearTimeout(timer);}
+      };
+      const manifest=await request('/assets/vehicle-audio/manifest.json',{cache:'no-store'});
+      if(manifest.format!=='vehicle-audio-v2'||!Array.isArray(manifest.assets)||manifest.assets.length>expected.size)throw Error('Invalid audio manifest');
+      const rows=await Promise.all(manifest.assets.map(async entry=>{
+        try{
+          if(!expected.has(entry.name)||entry.file!==entry.name+'.wav'||!/^[a-f0-9]{64}$/.test(entry.sha256)||!Number.isInteger(entry.bytes)||entry.bytes<44||entry.bytes>1500000)return null;
+          const bytes=await request('/assets/vehicle-audio/'+entry.file+'?v='+entry.sha256.slice(0,16),{cache:'force-cache'});
+          if(bytes.byteLength!==entry.bytes)return null;
+          const buffer=await c.decodeAudioData(bytes);
+          if(buffer.numberOfChannels!==1||buffer.duration<.25||buffer.duration>6)return null;
+          return {name:entry.name,buffer};
+        }catch{return null;}
+      }));
+      this.engineRecordings=rows.filter(Boolean);
+      const samples=new Map(this.engineRecordings.map(a=>[a.name,a.buffer]));
+      const banks={};
+      for(const p of ['inside','outside']){
+        const buffers=['idle','low','mid','high'].map(b=>samples.get(p+'-'+b));
+        if(buffers.every(Boolean))banks[p]={name:p,buffers,centers:ENGINE_BANDS,family:'passenger'};
+      }
+      for(const name of ['driving','muscle','truck']){
+        if(samples.has(name))banks[name]={name,buffers:[samples.get(name)],centers:[0],family:name};
+      }
+      if(!banks.driving||!samples.has('tyre'))throw Error('Required recorded vehicle audio missing');
+      this.engineBanks=banks;this.tyreRecording=samples.get('tyre');
+      this.recordingStatus=['innen '+(banks.inside?'4/4':'Ersatzaufnahme'),'außen '+(banks.outside?'4/4':'Ersatzaufnahme'),banks.muscle?'Muscle':'',banks.truck?'LKW':''].filter(Boolean).join(' | ');
+      return this.engineRecordings;
+    })().catch(error=>{
+      this.recordingStatus='Aufnahmen fehlen – erneuter Versuch';this.engineBanks=null;this.engineRecordings=[];this.tyreRecording=null;
+      this.recordingRetryAt=Date.now()+15000;this.recordingReady=null;
+      console.warn('Vehicle recordings:',error.message||error);return [];
+    });
     return this.recordingReady;
   }
-  engine(row,throttle=0){
-    const c=this.ctx;if(!this.enabled||!c||c.state!=='running'){this.stopEngine();return;}
-    if(typeof row==='number')row={speed:row};
-    if(!row||row.rpm===0){this.stopEngine();return;}
+  engineBank(row,inside){
+    const banks=this.engineBanks;if(!banks)return null;
+    if((row.assetModel==='service-truck'||row.assetModel==='boxy-off-roader')&&banks.truck)return banks.truck;
+    if(row.assetModel==='muscle-coupe'&&banks.muscle)return banks.muscle;
+    return inside?(banks.inside||banks.outside||banks.driving):(banks.outside||banks.inside||banks.driving);
+  }
+  createEngineVoice(bank,spatial,inside){
+    const c=this.ctx,filter=c.createBiquadFilter(),level=c.createGain(),panner=spatial&&c.createPanner?c.createPanner():null;
+    filter.type='lowpass';filter.frequency.value=inside?2900:8500;filter.Q.value=.4;level.gain.value=0;
+    filter.connect(level);
+    if(panner){
+      panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=3;panner.maxDistance=52;panner.rolloffFactor=1;
+      level.connect(panner);panner.connect(this.master);
+    }else level.connect(this.master);
+    const voice={bank,spatial,inside,filter,level,panner,nodes:[filter,level,...(panner?[panner]:[])],recordings:[],sources:[],last:-Infinity};
+    const loop=(buffer,output)=>{
+      const source=c.createBufferSource(),gain=c.createGain();source.buffer=buffer;source.loop=true;gain.gain.value=0;
+      source.connect(gain);gain.connect(output);voice.nodes.push(source,gain);voice.sources.push(source);
+      // Different phase for neighbouring cars sharing the decoded buffer.
+      source.start(0,spatial?(buffer.duration*.17*(this.variant++%5))%buffer.duration:0);return {source,gain};
+    };
     try{
-      const tone=engineSoundParameters(row,throttle);
-      if(!this.recordingReady)this.loadEngineRecordings();
-      if(this.engineNodes&&this.engineNodes.identity!==String(row.id||'own')+':'+String(row.assetModel||''))this.stopEngine();
-      if(!this.engineNodes){
-        const main=c.createOscillator(),sub=c.createOscillator(),noise=c.createBufferSource(),filter=c.createBiquadFilter(),low=c.createBiquadFilter(),road=c.createBiquadFilter(),skid=c.createBiquadFilter();
-        const level=c.createGain(),bass=c.createGain(),roadLevel=c.createGain(),skidLevel=c.createGain();
-        // Pulse harmonics create an exhaust note rather than a single sawtooth.
-        const real=new Float32Array(13),imag=new Float32Array(13);
-        for(let i=1;i<13;i++)imag[i]=Math.sin(i*Math.PI*.31)/i*(1+tone.edge*(i%2?.5:0));
-        main.setPeriodicWave(c.createPeriodicWave(real,imag));sub.type='triangle';
-        main.frequency.value=tone.frequency;sub.frequency.value=tone.sub;
-        filter.type='lowpass';filter.frequency.value=tone.cutoff;filter.Q.value=.75;
-        low.type='lowpass';low.frequency.value=240;road.type='lowpass';road.frequency.value=tone.roadCutoff;
-        skid.type='bandpass';skid.frequency.value=tone.skidFrequency;skid.Q.value=1.1;
-        for(const g of [level,bass,roadLevel,skidLevel])g.gain.value=0;
-        const key='engine:noise';let buffer=this.buffers.get(key);
-        if(!buffer){const wave=engineNoiseWave(c.sampleRate);buffer=c.createBuffer(1,wave.length,c.sampleRate);buffer.copyToChannel(wave,0);this.buffers.set(key,buffer);}
-        noise.buffer=buffer;noise.loop=true;
-        main.connect(filter).connect(level).connect(this.master);sub.connect(low).connect(bass).connect(this.master);
-        noise.connect(road).connect(roadLevel).connect(this.master);noise.connect(skid).connect(skidLevel).connect(this.master);
-        const nodes=[main,sub,noise,filter,low,road,skid,level,bass,roadLevel,skidLevel];
-        this.engineNodes={main,sub,noise,filter,low,road,skid,level,bass,roadLevel,skidLevel,nodes,
-          identity:String(row.id||'own')+':'+String(row.assetModel||''),last:-Infinity,shiftSeq:row.shiftSeq??0,recordings:[]};
-        main.start();sub.start();noise.start();
+      voice.recordings=bank.buffers.map(buffer=>loop(buffer,filter));
+      if(this.tyreRecording)voice.tyre=loop(this.tyreRecording,filter);
+      return voice;
+    }catch(error){this.disposeEngineVoice(voice,false);throw error;}
+  }
+  disposeEngineVoice(voice,fade=true){
+    if(!voice||voice.stopped)return;voice.stopped=true;
+    const c=this.ctx,now=c?.currentTime||0;
+    const disconnect=()=>{for(const node of voice.nodes)try{node.disconnect();}catch{}};
+    // Fade distant cars and camera transitions without a loop cut click.
+    if(fade&&voice.sources.length&&c?.state==='running'){
+      try{voice.level.gain.setTargetAtTime(0,now,.025);}catch{}
+      let remaining=voice.sources.length;
+      for(const source of voice.sources){
+        source.onended=()=>{if(--remaining===0)disconnect();};
+        try{source.stop(now+.12);}catch{if(--remaining===0)disconnect();}
       }
-      const n=this.engineNodes,now=c.currentTime;
-      if(this.engineRecordings?.some(Boolean)&&!n.recordings.length){
-        this.engineRecordings.forEach((entry,index)=>{if(!entry)return;
-          const source=c.createBufferSource(),gain=c.createGain();source.buffer=entry.buffer;source.loop=true;gain.gain.value=0;
-          source.connect(gain).connect(this.master);source.start();n.nodes.push(source,gain);n.recordings.push({source,gain,index});
-        });
-      }
-      if(row.shiftSeq!=null&&row.shiftSeq!==n.shiftSeq){if(row.shiftSeq>n.shiftSeq)this.play('gearshift',null,0,.60);n.shiftSeq=row.shiftSeq;}
-      if(now-n.last<.035)return;n.last=now;
-      const smooth=(param,value,time=.075)=>param.setTargetAtTime(value,now,time);
-      smooth(n.main.frequency,tone.frequency,.045);smooth(n.sub.frequency,tone.sub,.055);
-      smooth(n.filter.frequency,tone.cutoff);smooth(n.low.frequency,180+tone.frequency*.8,.12);
-      const mix=recordedEngineMix(row),desired=mix.reduce((a,b)=>a+b.gain,0),weights=n.recordings.map(r=>mix[r.index].gain),total=weights.reduce((a,b)=>a+b,0);
-      const available=!!n.recordings.length;
-      for(const r of n.recordings){const v=mix[r.index];smooth(r.source.playbackRate,v.rate,.055);smooth(r.gain.gain,total>.001?v.gain/total*desired:desired/n.recordings.length,.095);}
-      smooth(n.level.gain,tone.mainGain*(available?.28:1));smooth(n.bass.gain,tone.subGain*(available?.48:1));
-      smooth(n.road.frequency,tone.roadCutoff,.13);smooth(n.roadLevel.gain,tone.roadGain,.13);
-      smooth(n.skid.frequency,tone.skidFrequency,.10);smooth(n.skidLevel.gain,tone.skidGain,.10);
+    }else{
+      for(const source of voice.sources)try{source.stop();}catch{}
+      disconnect();
+    }
+  }
+  updateEngineVoice(voice,row,throttle,position=null,distance=0){
+    const now=this.ctx.currentTime;
+    if(position&&voice.panner){
+      const p=voice.panner;
+      if(p.positionX){p.positionX.value=position[0];p.positionY.value=position[1]+.65;p.positionZ.value=position[2];}
+      else p.setPosition(position[0],position[1]+.65,position[2]);
+    }
+    if(now-voice.last<.035)return;voice.last=now;
+    const mix=recordedEngineMix(row,voice.bank.centers,voice.bank.family,throttle),smooth=(p,v,t=.065)=>p.setTargetAtTime(v,now,t);
+    for(let i=0;i<voice.recordings.length;i++){
+      const n=voice.recordings[i];smooth(n.source.playbackRate,mix[i].rate,.045);smooth(n.gain.gain,mix[i].gain,.055);
+    }
+    const load=clamp(Number.isFinite(row.engineLoad)?row.engineLoad:Math.abs(throttle));
+    smooth(voice.filter.frequency,voice.inside?2200+load*1300:5400+load*3400,.12);
+    smooth(voice.level.gain,voice.spatial?.67*clamp((52-distance)/14):1,.08);
+    if(voice.tyre){
+      const slip=clamp(row.slip||0),speed=Math.abs(Number(row.speed)||0);
+      smooth(voice.tyre.gain.gain,slip*slip*clamp(speed/4)*.36,.05);
+      smooth(voice.tyre.source.playbackRate,.90+clamp(speed/24)*.22,.10);
+    }
+  }
+  engine(row,throttle=0,inside=true){
+    const c=this.ctx;
+    if(!this.enabled||!c||c.state!=='running'||!row||row.rpm===0){this.stopEngine();return;}
+    if(typeof row==='number')row={speed:row};
+    if(!this.recordingReady)this.loadEngineRecordings();
+    const bank=this.engineBank(row,inside);
+    if(!bank){this.stopEngine();return;} // Never fall back to an artificial motor.
+    try{
+      const identity=String(row.id||'own')+':'+bank.name+':'+inside;
+      if(this.engineNodes?.identity!==identity)this.stopEngine();
+      if(!this.engineNodes){this.engineNodes=this.createEngineVoice(bank,false,inside);this.engineNodes.identity=identity;}
+      this.updateEngineVoice(this.engineNodes,row,throttle);
     }catch{this.stopEngine();}
   }
-  stopEngine(){const n=this.engineNodes;if(!n)return;this.engineNodes=null;for(const source of [n.main,n.sub,n.noise,...(n.recordings||[]).map(r=>r.source)])try{source.stop();}catch{}for(const node of n.nodes)try{node.disconnect();}catch{}}
-  stopAll(){this.stopWeather();this.stopEngine();for(const s of [...this.sources]){try{s.stop();}catch{}}}
+  traffic(rows,eye,own=null,limit=4){
+    const c=this.ctx;
+    if(!this.enabled||!c||c.state!=='running'){this.stopTraffic();return;}
+    if(!this.recordingReady)this.loadEngineRecordings();
+    if(!this.engineBanks){this.stopTraffic();return;}
+    const voices=this.trafficNodes??=new Map();
+    const candidates=engineAudioCandidates(rows,eye,own,limit,new Set(voices.keys()));
+    const wanted=new Set(candidates.map(a=>a.row.id));
+    for(const [id,voice] of voices)if(!wanted.has(id)){this.disposeEngineVoice(voice);voices.delete(id);}
+    for(const {row,distance} of candidates){
+      try{
+        const bank=this.engineBank(row,false);if(!bank)continue;
+        let voice=voices.get(row.id);
+        if(voice&&voice.bank!==bank){this.disposeEngineVoice(voice);voices.delete(row.id);voice=null;}
+        if(!voice){voice=this.createEngineVoice(bank,true,false);voices.set(row.id,voice);}
+        this.updateEngineVoice(voice,row,0,row.position,distance);
+      }catch{const voice=voices.get(row.id);this.disposeEngineVoice(voice,false);voices.delete(row.id);}
+    }
+  }
+  stopEngine(fade=true){const voice=this.engineNodes;this.engineNodes=null;this.disposeEngineVoice(voice,fade);}
+  stopTraffic(fade=true){for(const voice of this.trafficNodes?.values()||[])this.disposeEngineVoice(voice,fade);this.trafficNodes?.clear();}
+  stopAll(){this.stopWeather();this.stopEngine(false);this.stopTraffic(false);for(const s of [...this.sources]){try{s.stop();}catch{}}}
 }

@@ -286,3 +286,28 @@ for(const [key,medical,size] of [['ambulance',true,[2.25,2.65,4.8]],['tow-truck'
  if(lighting.fixture)assert.ok(Math.abs(lighting.fixture.position.y-.085/2-lighting.anchors[0][1])<.01,key+' hovering roof fixture');
  console.log('Actual service beacon:',key,lighting.mode,JSON.stringify(lighting.anchors));
 }
+
+
+// Actual converted vegetation, decoded with the same meshopt loader and
+// instancing preparation as the browser. Textures were checked by converter.
+import {importedPlant,importedPlantLimit} from './free_vegetation.js';
+{
+ const manifest=JSON.parse(fs.readFileSync(path.join(bank,'vegetation','manifest.json'),'utf8'));
+ const kinds=['grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily'];
+ assert.equal(manifest.format,'vegetation-meshopt-png-v2');
+ assert.equal(manifest.ready,kinds.length);
+ for(const kind of kinds){
+  const raw=await model('vegetation',kind);
+  assert.ok(raw,'Missing actual vegetation model '+kind);
+  const plant=importedPlant(raw,kind),limit=importedPlantLimit(kind,plant);
+  assert.ok(limit>0,kind+' cannot be displayed within existing near-field budget; parts '+plant.parts.length+' triangles '+plant.triangles);
+  const b=new THREE.Box3();
+  for(const part of plant.parts){
+   part.geometry.computeBoundingBox();b.union(part.geometry.boundingBox);
+   assert.ok(part.geometry.attributes.position.array.every(Number.isFinite),kind+' invalid plant vertices');
+  }
+  assert.ok(!b.isEmpty()&&Math.abs(b.min.y)<.015&&b.max.y>.001&&b.max.y<4,kind+' invalid plant ground alignment '+JSON.stringify([b.min.toArray(),b.max.toArray()]));
+  for(const part of plant.parts){part.geometry.dispose();part.material.dispose();}
+  console.log('Actual vegetation geometry verified:',kind,plant.triangles,'triangles;',plant.parts.length,'parts; near instances',limit);
+ }
+}

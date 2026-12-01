@@ -3,6 +3,7 @@
 // meshes cover the rest. The browser only loads assets from the game server.
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
 
@@ -177,16 +178,38 @@ function atlasCard(map,alpha,kind){
  const geometry=mergeGeometries(geos);geos.forEach(g=>g.dispose());
  return {geometry,material:new THREE.MeshLambertMaterial({map,alphaMap:alpha,alphaTest:.42,side:THREE.DoubleSide})};
 }
-function importedPlant(raw){
+// Keep new source sizes consistent with the existing placement system and
+// preserve proportions. Water lilies use width rather than their tiny height.
+const PLANT_HEIGHT={grass:.38,tall:.95,meadow:.55,reeds:1.9,cattails:1.75,bush:.85,juniper:.90,hedge:1.15,daisies:.38,poppies:.60};
+export function importedPlant(raw,kind){
  raw.updateMatrixWorld(true);const bounds=new THREE.Box3().setFromObject(raw),s=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3());
- if(![s.x,s.y,s.z].every(v=>Number.isFinite(v)&&v>.01&&v<8))throw Error('Bad plant dimensions');
+ if(![s.x,s.y,s.z].every(v=>Number.isFinite(v)&&v>.001&&v<8))throw Error('Bad plant dimensions');
  const translate=new THREE.Matrix4().makeTranslation(-center.x,-bounds.min.y,-center.z),groups=new Map();
+ const factor=kind==='lily'?.95/Math.max(s.x,s.z):PLANT_HEIGHT[kind]?PLANT_HEIGHT[kind]/s.y:1;
+ const fit=new THREE.Matrix4().makeScale(factor,factor,factor).multiply(translate);
  raw.traverse(o=>{
-  if(!o.isMesh||o.isSkinnedMesh||Array.isArray(o.material)||!o.geometry?.attributes.position)return;
-  const g=o.geometry.index?o.geometry.toNonIndexed():o.geometry.clone();g.applyMatrix4(o.matrixWorld);g.applyMatrix4(translate);
-  if(!g.attributes.normal)g.computeVertexNormals();
-  const key=o.material.uuid+'|'+Object.keys(g.attributes).sort().join(',');
-  if(!groups.has(key))groups.set(key,{material:o.material,geos:[]});groups.get(key).geos.push(g);
+  if(!o.isMesh)return;
+  if(o.isSkinnedMesh||Array.isArray(o.material)||!o.geometry?.attributes.position)throw Error('Unsupported plant primitive');
+  // Quantized meshopt attributes can clip when a world transform writes
+  // back to normalized integers. Expand transformed attributes first.
+  const instance=new THREE.Matrix4(),matrix=new THREE.Matrix4();
+  const count=o.isInstancedMesh?o.count:1;
+  if(!Number.isInteger(count)||count<1||count>256)throw Error('Plant instance budget exceeded');
+  for(let i=0;i<count;i++){
+   const g=o.geometry.index?o.geometry.toNonIndexed():o.geometry.clone();
+   for(const name of ['position','normal','tangent']){
+    const a=g.getAttribute(name);if(!a||a.array instanceof Float32Array&&!a.isInterleavedBufferAttribute&&!a.normalized)continue;
+    const data=new Float32Array(a.count*a.itemSize);
+    for(let n=0;n<a.count;n++)for(let k=0;k<a.itemSize;k++)data[n*a.itemSize+k]=a[['getX','getY','getZ','getW'][k]](n);
+    g.setAttribute(name,new THREE.BufferAttribute(data,a.itemSize));
+   }
+   matrix.copy(o.matrixWorld);
+   if(o.isInstancedMesh){o.getMatrixAt(i,instance);matrix.multiply(instance);}
+   g.applyMatrix4(matrix);g.applyMatrix4(fit);
+   if(!g.attributes.normal)g.computeVertexNormals();
+   const key=o.material.uuid+'|'+Object.keys(g.attributes).sort().join(',');
+   if(!groups.has(key))groups.set(key,{material:o.material,geos:[]});groups.get(key).geos.push(g);
+  }
  });
  const parts=[];let triangles=0;
  for(const {material,geos} of groups.values()){
@@ -210,7 +233,7 @@ export class VegetationView{
  }
  async load(){
   const response=await fetch('/assets/polyhaven/vegetation/manifest.json',{cache:'no-store'});if(!response.ok)return;
-  const m=await response.json(),loader=new GLTFLoader(),textures=new THREE.TextureLoader();
+  const m=await response.json(),loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder),textures=new THREE.TextureLoader();
   const read=async(path,space)=>{if(!localAsset(path))throw Error('Invalid plant asset path');const t=await textures.loadAsync(path);t.colorSpace=space;t.anisotropy=4;return t;};
   await Promise.all(Object.entries(m.cards||{}).map(async([kind,entry])=>{
    if(!KINDS.includes(kind))return;
@@ -218,7 +241,7 @@ export class VegetationView{
   }));
   await Promise.all(Object.entries(m.models||{}).map(async([kind,path])=>{
    if(!KINDS.includes(kind)||!localAsset(path)||!path.endsWith('.glb'))return;
-   try{const gltf=await loader.loadAsync(path);this.models.set(kind,importedPlant(gltf.scene));this.invalidate();}
+   try{const gltf=await loader.loadAsync(path);this.models.set(kind,importedPlant(gltf.scene,kind));this.invalidate();}
    catch(e){console.warn('Vegetation model',kind,e.message||e);}
   }));
   console.info('Vegetation assets ready:',this.models.size,'models;',this.cards.size,'texture sets');

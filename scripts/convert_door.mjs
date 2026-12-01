@@ -260,6 +260,41 @@ export async function normalizeServiceModels(root,decode,folderName='service-mod
   return manifest;
 }
 
+// Plant source files are compressed Tevy GLBs. Reuse the same isolated
+// KTX2-to-PNG converter used for doors, buildings and service vehicles.
+// Only advertise files after successful validation and conversion.
+export async function normalizeVegetation(root,decode){
+  const folder=path.join(root,'vegetation'),manifestPath=path.join(folder,'manifest.json');
+  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
+  const keys=['grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily'];
+  assert(manifest.version===2&&Array.isArray(manifest.expected)&&manifest.expected.length===keys.length&&keys.every(k=>manifest.expected.includes(k)),'Missing pinned vegetation manifest');
+  const records=[],models={};
+  for(const record of manifest.files||[]){
+    if(!record.kind){records.push(record);continue;} // Poly Haven card records
+    const kind=record.kind;
+    assert(keys.includes(kind)&&!models[kind]&&record.license==='CC0-1.0'&&record.lod===1&&record.version===1,'Invalid pinned plant record');
+    const name=kind+'-png.glb',dest=path.join(folder,name);
+    if(record.file===name){
+      verifiedOutput(dest,record);records.push(record);models[kind]='/assets/polyhaven/vegetation/'+name;continue;
+    }
+    assert(record.file===kind+'.glb','Invalid plant filename');
+    const sourcePath=path.join(folder,record.file),source=fs.readFileSync(sourcePath);
+    assert(source.length===record.bytes&&createHash('sha256').update(source).digest('hex')===record.sha256,'Plant source checksum mismatch');
+    const result=await convertGLB(source,decode),{doc}=readGLB(result.raw);
+    assert(!(doc.extensionsUsed||[]).includes(BASISU)&&!(doc.extensionsRequired||[]).includes(BASISU)&&!(doc.images||[]).some(i=>i.mimeType==='image/ktx2'),'Unconverted plant texture');
+    fs.writeFileSync(dest+'.tmp',result.raw);fs.renameSync(dest+'.tmp',dest);
+    records.push({...record,file:name,bytes:result.raw.length,source_sha256:record.sha256,sha256:createHash('sha256').update(result.raw).digest('hex'),texture_format:'png'});
+    models[kind]='/assets/polyhaven/vegetation/'+name;
+    fs.rmSync(sourcePath);
+    console.log('Vegetation model ready:',kind,record.asset_id,result.converted,'converted textures',result.raw.length,'bytes');
+  }
+  assert(keys.every(k=>models[k]),'Missing prepared vegetation: '+keys.filter(k=>!models[k]).join(', '));
+  manifest.files=records;manifest.models=models;manifest.ready=keys.length;manifest.format='vegetation-meshopt-png-v2';
+  fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
+  console.log('All pinned vegetation GLBs ready:',manifest.ready+'/'+keys.length);
+  return manifest;
+}
+
 async function main() {
   const root = process.argv[2], basisDir = process.argv[3];
   assert(root && basisDir, 'Usage: node convert_door.mjs ASSET_ROOT BASIS_DIR');
@@ -280,6 +315,7 @@ async function main() {
   await normalizeTraffic(root, decode);
   await normalizeServiceModels(root,decode);
   await normalizeServiceModels(root,decode,'world-models');
+  await normalizeVegetation(root,decode);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) await main();

@@ -59,6 +59,22 @@ def check(base,revision=None,require_premium=False):
             print('Manifest errors:',json.dumps(manifest.get('errors',[]),ensure_ascii=False),flush=True)
     require(not failures,'Missing required city/service model downloads: '+'; '.join(failures))
     print('All 16 city, furniture and service GLBs delivered with matching hashes.',flush=True)
+    vegetation_url=base+'/assets/polyhaven/vegetation/'
+    vegetation=get_json(vegetation_url+'manifest.json')
+    kinds={'grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily'}
+    require(vegetation.get('format')=='vegetation-meshopt-png-v2' and vegetation.get('ready')==len(kinds),'Incomplete vegetation manifest')
+    records=[r for r in vegetation.get('files',[]) if r.get('kind')]
+    require(len(records)==len(kinds) and {r['kind'] for r in records}==kinds and set(vegetation.get('models',{}))==kinds,'Incomplete vegetation bank')
+    for record in records:
+        kind=record['kind'];name=kind+'-png.glb';size=record.get('bytes')
+        require(record.get('file')==name and record.get('license')=='CC0-1.0' and record.get('lod')==1 and type(size) is int and 28<=size<=MAX,'Invalid plant record: '+kind)
+        require(vegetation['models'][kind]=='/assets/polyhaven/vegetation/'+name,'Invalid plant path '+kind)
+        with urlopen(vegetation_url+name,timeout=45) as r:
+            require(r.status==200 and r.headers.get_content_type()=='model/gltf-binary','Plant MIME: '+name)
+            raw=r.read(size+1)
+        require(len(raw)==size and struct.unpack_from('<4sII',raw)==(b'glTF',2,size) and hashlib.sha256(raw).hexdigest()==record['sha256'],'Plant HTTP hash: '+name)
+        print('HTTP vegetation GLB verified:',kind,record['asset_id'],size,flush=True)
+    print('All 11 vegetation GLBs delivered with matching hashes.',flush=True)
     premium=get_json(base+'/assets/polyhaven/premium-vehicles/manifest.json')
     require(premium.get('format')=='second-live-premium-vehicles-v1','Invalid premium bank')
     rows=premium.get('files',[])
