@@ -1,65 +1,180 @@
 #!/usr/bin/env python3
-"""Optional CC0 recorded engine layers. No client-side third-party requests."""
+"""Build a local bank of recorded vehicle sounds; never fabricate a motor."""
 import concurrent.futures
+import hashlib
+import html
 import io
 import json
+import math
+import re
 import struct
+import subprocess
 import sys
+import tempfile
 import urllib.request
 import wave
 from pathlib import Path
+from urllib.parse import urlsplit
 
-SOURCE='https://lpc.opengameart.org/content/racing-car-engine-sound-loops'
-FILES={'low':'loop_0.wav','mid':'loop_2_0.wav','high':'loop_5_0.wav'}
-BASES=('https://lpc.opengameart.org/sites/default/files/','https://opengameart.org/sites/default/files/')
-MAX_BYTES=1500000
+MAX_BYTES=2_000_000
+RATE=32000
+LICENSE='https://creativecommons.org/publicdomain/zero/1.0/'
+MIRROR='https://raw.githubusercontent.com/egore/openstreetmap-racer/8130d4c4dab99f7e637045014271b4f20c1d94ba/sounds/'
+# The two mandatory files are byte-pinned redistributable recordings with
+# independent provenance; not the old pitch-shifted procedural fallback.
+PINNED={
+ 'driving':('modman34',512558,'car_engine.mp3','b41a4b8b89a6864b4603f2338d61fbd0b85bd2ee'),
+ 'tyre':('audible-edge',71737,'tire_screech.wav','c42d6966fd0606f1661e4eebd076ada2975d94cd'),
+}
+BMW={'inside-idle':401550,'inside-low':401548,'inside-mid':401547,'inside-high':401549,
+     'outside-idle':401552,'outside-low':401556,'outside-mid':401555,'outside-high':401551}
+EXTRA={'muscle':('FreeCarSoundsGaming',535037),'truck':('FreeCarSoundsGaming',535044)}
+ALLOWED={'raw.githubusercontent.com','cdn.freesound.org','freesound.org','www.freesound.org'}
 
-def normalize(data):
-    with wave.open(io.BytesIO(data),'rb') as wav:
-        channels,width,rate,n=wav.getnchannels(),wav.getsampwidth(),wav.getframerate(),wav.getnframes()
-        if channels not in (1,2) or width not in (1,2,3,4) or not 8000<=rate<=96000 or not .1<=n/rate<=12:
-            raise ValueError('unsupported engine PCM')
-        pcm=wav.readframes(n)
-    if len(pcm)!=n*channels*width:raise ValueError('truncated audio')
-    samples=[]
-    for frame in range(n):
-        pos=frame*channels*width
-        values=[int.from_bytes(pcm[pos+j*width:pos+(j+1)*width],'little',signed=width>1) for j in range(channels)]
-        samples.append(sum(values)/channels-(128 if width==1 else 0))
-    mean=sum(samples)/n;samples=[v-mean for v in samples];peak=max(abs(v) for v in samples)
-    if peak<1:raise ValueError('silent source')
-    # A short equal-power overlap closes the loop without clicks.
-    fade=min(n//10,max(1,int(rate*.018)))
+def permitted(url):
+    p=urlsplit(url)
+    return p.scheme=='https' and p.hostname in ALLOWED and p.port in (None,443) and not p.username and not p.password
+
+class Redirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        if not permitted(newurl):raise ValueError('Unapproved redirect')
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+def fetch(url,limit=MAX_BYTES):
+    if not permitted(url):raise ValueError('Unapproved audio source')
+    req=urllib.request.Request(url,headers={'User-Agent':'SecondLive/0.15.63 (CC0 game audio builder)'})
+    with urllib.request.build_opener(Redirect()).open(req,timeout=12) as res:
+        if not permitted(res.geturl()):raise ValueError('Unapproved response')
+        data=res.read(limit+1)
+    if not 0<len(data)<=limit:raise ValueError('Audio source exceeds budget')
+    return data
+
+def source_page(author,sid):
+    return 'https://freesound.org/people/'+author+'/sounds/'+str(sid)+'/'
+
+def preview_urls(author,sid):
+    # Only public preview media, never authenticated originals. For the BMW
+    # series the uploader ID is known from GiocoSound's public profile image.
+    # Fall back to the exact preview links in the public sound page.
+    if author=='GiocoSound':
+        for ext in ('ogg','mp3'):
+            yield f'https://cdn.freesound.org/previews/{sid//1000}/{sid}_5820033-hq.{ext}'
+    page=html.unescape(fetch(source_page(author,sid)).decode('utf8','replace')).replace('\\/','/')
+    if 'creativecommons.org/publicdomain/zero/1.0' not in page:
+        raise ValueError('Public CC0 declaration not found')
+    pattern=rf'https://cdn\.freesound\.org/previews/{sid//1000}/{sid}_\d+-hq\.(?:ogg|mp3)'
+    yield from sorted(set(re.findall(pattern,page)))
+
+def decode(data):
+    # Decode a bounded local file, not a network stream or playlist.
+    if not (data.startswith((b'OggS',b'ID3',b'RIFF')) or data[0]==255 and data[1]&224==224):
+        raise ValueError('Unexpected recorded audio format')
+    with tempfile.TemporaryDirectory() as d:
+        path=Path(d)/'source.audio';path.write_bytes(data)
+        out=Path(d)/'decoded.wav'
+        subprocess.run(['ffmpeg','-nostdin','-v','error','-protocol_whitelist','file,pipe',
+                        '-i',str(path),'-map','0:a:0','-vn','-sn','-dn','-t','24',
+                        '-ac','1','-ar',str(RATE),'-af','highpass=f=32',
+                        '-c:a','pcm_s16le',str(out)],check=True,timeout=20,capture_output=True)
+        with wave.open(str(out),'rb') as w:
+            if (w.getnchannels(),w.getsampwidth(),w.getframerate())!=(1,2,RATE):
+                raise ValueError('Unexpected decoded PCM')
+            n=w.getnframes()
+            if not RATE*.35<=n<=RATE*24:raise ValueError('Unexpected recording length')
+            pcm=w.readframes(n)
+    if len(pcm)!=2*n:raise ValueError('Truncated PCM')
+    return [v/32768 for v in struct.unpack('<%dh'%n,pcm)]
+
+def stable_section(samples,seconds=3):
+    # The long driving recording is not labelled with a measured RPM.
+    # Choose a steady, audible section using level and spectral-change
+    # proxies; do not claim a particular source engine or exact RPM.
+    n=int(RATE*seconds)
+    if len(samples)<=n+RATE//5:return samples
+    hop=RATE//10
+    rms=[];rough=[]
+    for i in range(0,len(samples)-hop,hop):
+        s=samples[i:i+hop]
+        energy=math.sqrt(sum(v*v for v in s)/len(s))
+        rms.append(energy);rough.append(sum(abs(a-b) for a,b in zip(s,s[1:]))/(len(s)*max(.001,energy)))
+    median=sorted(rms)[len(rms)//2]
+    width=n//hop
+    best=None
+    for i in range(2,len(rms)-width-2):
+        levels=rms[i:i+width];texture=rough[i:i+width]
+        avg=sum(levels)/width
+        if avg<max(.002,median*.50):continue
+        score=(max(levels)-min(levels))/avg+(max(texture)-min(texture))/(sum(texture)/width+.001)
+        if best is None or score<best[0]:best=(score,i*hop)
+    start=best[1] if best else max(0,(len(samples)-n)//2)
+    return samples[start:start+n]
+
+def loop_pcm(samples,short=False):
+    # Remove preview edge padding, DC offset, then overlap the end with the
+    # beginning. Start/end meet at the original adjacent sample boundary.
+    if len(samples)>RATE*.75:
+        edge=int(RATE*.035);samples=samples[edge:-edge]
+    if len(samples)>RATE*4:samples=stable_section(samples,3)
+    mean=sum(samples)/len(samples);s=[v-mean for v in samples]
+    fade=min(len(s)//8,int(RATE*(.012 if short else .035)))
+    if fade<2:raise ValueError('Recording too short to loop')
     for i in range(fade):
-        t=i/max(1,fade-1)
-        samples[i]=samples[n-fade+i]*(1-t)+samples[i]*t
-    samples=samples[:-fade]
-    pcm=struct.pack('<%dh'%len(samples),*(int(max(-32760,min(32760,v/peak*27000))) for v in samples))
+        t=i/(fade-1);s[i]=s[-fade+i]*(1-t)+s[i]*t
+    s=s[:-fade]
+    rms=math.sqrt(sum(v*v for v in s)/len(s));peak=max(abs(v) for v in s)
+    if rms<.0005 or peak<.003:raise ValueError('Silent recording')
+    gain=min(.16/rms,.86/peak)
+    pcm=struct.pack('<%dh'%len(s),*(round(v*gain*32767) for v in s))
     out=io.BytesIO()
-    with wave.open(out,'wb') as wav:
-        wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(rate);wav.writeframes(pcm)
+    with wave.open(out,'wb') as w:
+        w.setnchannels(1);w.setsampwidth(2);w.setframerate(RATE);w.writeframes(pcm)
     return out.getvalue()
 
-def fetch_one(item,output):
-    name,file=item
-    for base in BASES:
-        try:
-            url=base+file
-            req=urllib.request.Request(url,headers={'User-Agent':'SecondLive/0.15.38 (open game asset builder)'})
-            with urllib.request.urlopen(req,timeout=8) as response:data=response.read(MAX_BYTES+1)
-            if len(data)>MAX_BYTES:raise ValueError('file too large')
-            normalized=normalize(data)
-            (output/('engine-'+name+'.wav')).write_bytes(normalized)
-            print('Recorded engine:',name,flush=True)
-            return {'band':name,'file':'engine-'+name+'.wav','url':url}
-        except Exception as error:print('Optional recorded engine',name,str(error)[:150],flush=True)
+def store(out,name,author,sid,data,url):
+    cooked=loop_pcm(decode(data),name=='tyre')
+    file=name+'.wav';(out/file).write_bytes(cooked)
+    print('Recorded vehicle audio:',name,len(cooked),'bytes',flush=True)
+    return {'name':name,'file':file,'author':author,'source':source_page(author,sid),
+            'download':url,'license':'CC0-1.0','licenseUrl':LICENSE,
+            'sha256':hashlib.sha256(cooked).hexdigest(),'bytes':len(cooked),
+            'sourceSha256':hashlib.sha256(data).hexdigest(),'sampleRate':RATE,
+            'changes':'mono, high-pass 32 Hz, trim/steady excerpt, loop overlap, RMS normalization'}
+
+def pinned(out,name,spec):
+    author,sid,file,sha=spec;url=MIRROR+file
+    data=fetch(url)
+    if hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()!=sha:
+        raise ValueError('Pinned recording mismatch: '+name)
+    return store(out,name,author,sid,data,url)
+
+def optional(out,name,author,sid):
+    error='No public preview'
+    try:
+        for url in preview_urls(author,sid):
+            try:return store(out,name,author,sid,fetch(url),url)
+            except Exception as e:error=str(e)[:160]
+    except Exception as e:error=str(e)[:160]
+    print('Recorded source unavailable:',name,error,flush=True)
     return None
 
 def main():
     out=Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        assets=[v for v in pool.map(lambda item:fetch_one(item,out),FILES.items()) if v]
-    (out/'manifest.json').write_text(json.dumps({'title':'racing car engine sound loops','author':'domasx2','license':'CC0-1.0','source':SOURCE,'changes':'mono normalization, short loop overlap, dynamic pitch and mixing','assets':assets},indent=2))
-    print('Recorded engine layers:',len(assets),'/ 3; synthetic fallback remains available',flush=True)
+    assets=[pinned(out,name,spec) for name,spec in PINNED.items()]
+    candidates=[(name,'GiocoSound',sid) for name,sid in BMW.items()]+[(name,*spec) for name,spec in EXTRA.items()]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        assets.extend(v for v in pool.map(lambda spec:optional(out,*spec),candidates) if v)
+    # A half-populated RPM bank is never silently treated as a full bank.
+    names={a['name'] for a in assets}
+    banks=[p for p in ('inside','outside') if all(p+'-'+band in names for band in ('idle','low','mid','high'))]
+    for p in ('inside','outside'):
+        if p not in banks:
+            for a in assets[:]:
+                if a['name'].startswith(p+'-'):
+                    (out/a['file']).unlink();assets.remove(a)
+    manifest={'format':'vehicle-audio-v2','assets':assets,'completeBanks':banks,
+              'fallback':'driving','required':['driving','tyre']}
+    (out/'manifest.json').write_text(json.dumps(manifest,indent=2))
+    print('Vehicle audio: real driving and tyre recordings; complete RPM banks:',banks,
+          '; optional family recordings:',[a['name'] for a in assets if a['name'] in EXTRA],flush=True)
 
 if __name__=='__main__':main()

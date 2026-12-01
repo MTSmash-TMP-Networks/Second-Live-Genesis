@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.63 – Recorded Vehicle Audio
+
+- Replace synthetic motor playback with actual local recorded engine loops; always require a pinned CC0 driving sample and tire squeal, optionally load complete four-band interior/exterior recordings and distinct recorded idle timbres.
+- Bounded positional vehicle audio, RPM/load crossfade, gear-change dip, slip-driven recorded tire sound, shared decoded buffers and deterministic voice cleanup.
+- Build-time media decoding and provenance, playback graph tests and delivered WAV integrity checks; no player-side third-party audio requests.
+
+
 ## 0.15.62 – Native House Stairs & Upper Floors
 
 - Generate staircase treads and the real upper-floor slab footprint from the fitted original house meshes, preserving the stairwell opening.

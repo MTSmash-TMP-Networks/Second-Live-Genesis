@@ -1430,6 +1430,30 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertTrue(any(p['id']==floor['id'] for p in packet))
             self.assertEqual(count,4,'both original house types, both copies must support stairs')
 
+    def test_real_vehicle_audio_delivery(self):
+        import hashlib,math,struct,wave
+        assets=Path(__file__).resolve().parent/'web/assets/vehicle-audio'
+        manifest=assets/'manifest.json'
+        if not manifest.is_file():self.skipTest('Recorded audio is available in Docker build')
+        doc=json.loads(manifest.read_text())
+        self.assertEqual(doc['format'],'vehicle-audio-v2')
+        rows={a['name']:a for a in doc['assets']}
+        self.assertTrue({'driving','tyre'}<=rows.keys())
+        for bank in doc['completeBanks']:
+            self.assertTrue({bank+'-'+b for b in ('idle','low','mid','high')}<=rows.keys())
+        for name,a in rows.items():
+            raw=(assets/a['file']).read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),a['sha256'])
+            self.assertEqual(a['license'],'CC0-1.0')
+            self.assertEqual(len(raw),a['bytes'])
+            with wave.open(str(assets/a['file']),'rb') as w:
+                self.assertEqual((w.getnchannels(),w.getsampwidth(),w.getframerate()),(1,2,32000))
+                n=w.getnframes();self.assertTrue(.25<=n/32000<=6)
+                samples=struct.unpack('<%dh'%n,w.readframes(n))
+                self.assertGreater(math.sqrt(sum(v*v for v in samples)/n),100)
+                self.assertLessEqual(max(abs(v) for v in samples),28200)
+                self.assertLess(abs(samples[-1]-samples[0]),6000,'loop boundary '+name)
+
     def test_real_native_building_access_and_cashier(self):
         from village_structure import load_native_buildings
         from free_world import FreeWorld

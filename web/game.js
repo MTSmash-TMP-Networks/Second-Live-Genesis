@@ -47,7 +47,7 @@ function updatePerformanceHud(now,jsMs){
   'Fahrzeugbrand: '+cars.filter(a=>vehicleFireActive(a.row)).length+' | Wracks: '+cars.filter(a=>a.row.condition==='exploded').length,
   'Ehemalige Fahrer zu Fuß: '+peers.filter(a=>a.target.driverCar&&!a.target.dead).length,
   'Verkehr: '+(freeState.trafficSignals?.length||0)+' Kreuzungen | Überholen: '+cars.filter(a=>a.row.passing).length+' | Fahrerlos: '+cars.filter(a=>a.row.disabled).length,
-  'NPC-Reparatur: '+(freeState.maintenance?.phase||'idle')+' | Offen: '+(freeState.maintenance?.pending||0)+' | Motor-Aufnahmen: '+(audio.engineRecordings?.filter(Boolean).length||0)+'/3',
+  'NPC-Reparatur: '+(freeState.maintenance?.phase||'idle')+' | Offen: '+(freeState.maintenance?.pending||0)+' | Motor-Aufnahmen: '+(audio.engineRecordings?.length||0)+' | '+(audio.recordingStatus||'noch nicht geladen')+' | hörbare Fahrzeuge: '+(audio.trafficNodes?.size||0),
   'Straßenmodelle: Ampeln '+freeView.traffic.signals.modelStatus+' | Laternen '+freeView.village.roads.lampModelStatus,
   ...[freeView.traffic.signals.modelError,freeView.village.roads.lampModelError].filter(Boolean).map(e=>'Straßenmodell: '+e),
   'Stadtmodelle: '+Object.entries(freeView.village.modelStatus||{}).map(([k,v])=>k+':'+v).join(' | '),
@@ -1073,7 +1073,7 @@ async function leaveFreeWorld(){
   if(s.pending)await s.pending.catch(()=>{});
   const result=await freeRequest({action:'leave',lease:s.lease});
   if(freeState!==s)return;
-  chooseWeapon('none');freeState=null;audio.stopWeather();audio.stopEngine();freePerf=null;$('free-performance-hud').hidden=true;freeView?.clear();document.body.classList.remove('free-playing','free-armed','free-driving','free-notice');$('free-hud').hidden=true;
+  chooseWeapon('none');freeState=null;audio.stopWeather();audio.stopEngine();audio.stopTraffic();freePerf=null;$('free-performance-hud').hidden=true;freeView?.clear();document.body.classList.remove('free-playing','free-armed','free-driving','free-notice');$('free-hud').hidden=true;
   lobbyState={slot:result.slot,lease:result.lease,online:result.online,capacity:result.capacity,lastOK:performance.now(),sending:false};
   resetHotelViews();renderer.lobby.restoreProjection();renderer.lobby.setOwn(result.slot,accountProfile);renderer.lobby.setRooms(result.rooms||[]);renderer.lobby.sync(result.peers||[]);renderer.lobby.syncNpc(result.npc);renderer.syncHallFacades(result.facades||[],result.slot,state);
   Object.assign(player,{x:result.position[0],y:0,z:result.position[2],yaw:result.yaw,pitch:0,vy:0,stance:'walk',eyeHeight:1.65});
@@ -1802,7 +1802,18 @@ function frame(now,xrFrame){
     freePhasePeak('sky',skyStart);const actorStart=performance.now();
     freeView.step(dt,player,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat);
     freePhasePeak('actors',actorStart);
-    if(carPose&&(freeState.vehicles.find(v=>v.id===freeState.vehicle)?.hp??100)>0&&canPlay()&&!document.hidden&&document.hasFocus())audio.engine(carPose,freeDriveInput()[0]);else audio.stopEngine();
+    if(canPlay()&&!document.hidden&&document.hasFocus()&&$('phone').hidden){
+     audio.listener(eye,d);
+     const own=freeState.vehicles.find(v=>v.id===freeState.vehicle);
+     if(carPose&&(own?.hp??100)>0)audio.engine(carPose,freeDriveInput()[0],first);else audio.stopEngine();
+     const nearby=[...freeView.traffic.cars.values()].map(a=>({...a.row,position:a.root.position.toArray()}));
+     for(const v of [freeView.traffic.service,freeView.traffic.medical]){
+      if(!v.row||!v.renderPose||v.row.phase==='idle')continue;
+      const speed=Math.abs(v.renderPose.speed??v.row.speed??0);
+      nearby.push({...v.row,assetModel:'service-truck',position:v.renderPose.position,speed,rpm:850+speed*120,engineLoad:Math.min(.7,speed*.08)});
+     }
+     audio.traffic(nearby,eye,freeState.vehicle,mobile?2:4);
+    }else{audio.stopEngine();audio.stopTraffic();}
     if(canPlay()&&freeHeld)freeView.showPreview(freeCandidate(freeHeld),freeHeld,loadFreeHeldModel);else freeView.showPreview(null);
     audio.listener(eye,d);const renderStart=performance.now();renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);freePhasePeak('render',renderStart);
     updateMinimap(now,vr);
