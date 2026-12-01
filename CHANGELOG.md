@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.45 – Simplified Admin Update
+- Dorfmodellpaket-Import aus dem Admin-Smartphone und zugehörige Clientlogik entfernt.
+- Normaler Docker-Modellbuild, vorhandene Modellbanken und individueller GLB-Import bleiben erhalten.
+- Angepasste UI-Regression.
+
 ## 0.15.44 – Service Model Delivery Fix
 - HTTP-Freigabe des Service-Modellmanifests korrigiert.
 - Download- und Konvertierungsdiagnose, GLB-Prüfung, Wiederholungsversuche und F3-Fehleranzeige.

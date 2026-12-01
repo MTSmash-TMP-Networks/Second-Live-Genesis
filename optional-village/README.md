@@ -34,19 +34,13 @@ precedence over bundled files. They are never overwritten by an update.
 If the ZIP is absent, the build still accepts individually supplied GLBs in
 this directory; missing models use the original procedural facades.
 
-## Optional administrator import
+## Update-only model packages (0.15.45+)
 
-To install a custom prepared model bank, open Smartphone → System →
-Dorfmodelle → Eigenes Modellpaket importieren (optional). Select a ZIP with
-the four root filenames above and reload the game after installation.
-
-ZIP maximum 24 MiB; GLBs maximum 16 MiB each, self-contained static uncompressed
-glTF 2.0, up to 200,000 triangles per model, up to 16 embedded textures and
-the existing room-model validation limits. No arbitrary paths or archive
-extraction to disk. All four models are validated before atomic installation.
-Model files persist in village_assets.sqlite3 in the existing Docker data volume.
-The manifest and assets are served from fixed same-origin paths; upload
-requires the activated administrator account.
+The administrator smartphone no longer offers the village ZIP upload.
+Model packages are installed with the regular GitHub/Docker update.
+Existing stored model banks retain their precedence and are not deleted.
+The legacy authenticated server-side import API remains for compatibility;
+it is no longer called by the smartphone.
 
 Doors face local +Z before placement. The renderer rotates the buildings
 toward the street and fits them to existing collision footprints.

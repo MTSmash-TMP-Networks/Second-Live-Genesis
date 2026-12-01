@@ -422,10 +422,13 @@ assert.ok(game.includes('vehicleBlocked(s.vehicles,x,y,z,height)'));
 assert.ok(game.includes('renderer.shot(\'pistol\',npc.shot,freeView.effects)'));
 console.log('Hidden village client scenery, dead tree collision and NPC snapshot checks passed');
 
-for(const id of ['village-asset-file','village-asset-upload','village-asset-status','village-asset-reload'])assert.ok(ids.includes(id));
-assert.ok(updater.includes('/api/admin/village-assets')&&updater.includes("'Content-Type':'application/zip'"));
-assert.ok(updater.includes('villageImporting'));
-console.log('Administrator village asset upload controls present');
+for(const id of ['village-asset-file','village-asset-upload','village-asset-status','village-asset-reload'])assert.ok(!ids.includes(id));
+assert.ok(!updater.includes('/api/admin/village-assets'));
+assert.ok(!/villageImporting|syncVillageImport|refreshVillageAssets|importVillageAssets|village-asset-/.test(updater));
+for(const id of ['update-check','update-install','update-reload','room-model-file','free-model-file'])assert.ok(ids.includes(id),id);
+assert.ok(updater.includes("submit({action:'check'})"));
+assert.ok(updater.includes("submit({action:'install',revision:latest})"));
+console.log('Village ZIP import removed; normal updater and individual GLB imports retained');
 
 const villageRepairRouting=new Function('assert',`
  let picked=null,freeHeld=null,lobbyTransition=false;
@@ -481,8 +484,8 @@ const demoDoor={id:'house',door:{bounds:[[1,0,0],[.85,2.4,1.06]]},damage:{}};
 assert.equal(targetDoor({scenery:[demoDoor],obstacles:[]}),demoDoor);
 demoDoor.damage[448]=4;assert.equal(targetDoor({scenery:[demoDoor],obstacles:[]}),null);
 
-assert.ok(html.includes('Eigenes Modellpaket importieren (optional)'));
-assert.ok(updater.includes('Kein manueller Import erforderlich.'));
+assert.ok(!html.includes('Eigenes Modellpaket importieren (optional)'));
+assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
 
 {
  const chair={id:'house:519',furniture:true,type:'chair',hp:100},table={id:'house:518',furniture:true,type:'dining',hp:100},s={structureParts:[chair,table]};

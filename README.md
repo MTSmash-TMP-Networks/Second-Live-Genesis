@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.44 · Service Model Delivery Fix**
+**v0.15.45 · Simplified Admin Update**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.45 – Simplified Admin Update
+
+- Der komplette Abschnitt „Dorfmodelle“ einschließlich ZIP-Import, Ladeanzeige und zusätzlicher Neustart-Schaltfläche entfällt im Admin-Smartphone. Dorfmodellpakete werden weiterhin über den normalen GitHub-/Docker-Updateprozess eingebunden.
+- Bereits gespeicherte Dorfmodellbanken und die vorhandene serverseitige Import-Schnittstelle bleiben aus Kompatibilitätsgründen unverändert. Der individuelle GLB-Import im Hotelzimmer und in der Free World ist weiterhin verfügbar.
+- UI-Regression prüft, dass alle entfernten Bedienelemente und JavaScript-Referenzen fehlen und der normale Updateprozess erhalten bleibt.
 
 ## Neu in 0.15.44 – Service Model Delivery Fix
 
@@ -194,7 +200,7 @@ Die vier Wohnhäuser, der Markt und das Café erhalten 80 Einrichtungsgegenstän
 
 ## Neu in 0.15.12 – Dorfmodelle im Docker-Build
 
-Das Standardpaket `optional-village/Second-Live-Quaternius-Village-Models.zip` wird automatisch geprüft und beim Docker-Build eingebunden, sobald die Original-ZIP im GitHub-Repository hinterlegt ist. Bereits im Datenvolume gespeicherte Modelle bleiben erhalten und haben Vorrang. Der manuelle Modellimport im Admin-Bereich ist nur noch eine optionale Zusatzfunktion. Siehe [Modellpaket](optional-village/README.md).
+Das Standardpaket `optional-village/Second-Live-Quaternius-Village-Models.zip` wird automatisch geprüft und beim Docker-Build eingebunden, sobald die Original-ZIP im GitHub-Repository hinterlegt ist. Bereits im Datenvolume gespeicherte Modelle bleiben erhalten und haben Vorrang. Seit 0.15.45 entfällt der manuelle Modellimport im Admin-Smartphone; Modellpakete werden über reguläre Updates eingebunden. Siehe [Modellpaket](optional-village/README.md).
 
 ## Neu in 0.15.11 – Begehbares Dorf
 
