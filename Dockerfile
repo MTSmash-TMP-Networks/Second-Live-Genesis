@@ -83,8 +83,9 @@ RUN python -u download_service_assets.py --self-test \
 
 FROM renderer AS door-converted
 COPY --from=traffic-assets /build/polyhaven /build/polyhaven
-COPY scripts/convert_door.mjs scripts/door_texture_smoke.mjs ./
+COPY scripts/convert_door.mjs scripts/door_texture_smoke.mjs scripts/building_model_smoke.mjs ./
 RUN node /build/door_texture_smoke.mjs && node /build/convert_door.mjs /build/polyhaven /build/node_modules/three/examples/jsm/libs/basis
+RUN ./node_modules/.bin/esbuild building_model_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/building_model_smoke.bundle.mjs && node /build/building_model_smoke.bundle.mjs /build/polyhaven
 
 FROM renderer AS avatar-check
 COPY --from=hands /build/polyhaven/hands /build/hands

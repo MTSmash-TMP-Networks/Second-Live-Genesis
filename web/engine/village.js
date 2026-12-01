@@ -5,7 +5,7 @@ import {VillageDamageMask,VillageRubble,villageParts,VILLAGE_DOOR_INDEX} from '.
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
 import {serviceSignAnchor} from './free_traffic.js';
-import {measureBuildingEnvelope,fitBuildingShell} from './model_fit.js';
+import {measureBuildingEnvelope,fitBuildingShell,visibleModelBounds} from './model_fit.js';
 
 // Vertex ranges in the four prepared CC0 assemblies. Verify the source bounds
 // and exact triangle counts before separating a leaf; arbitrary custom models
@@ -323,10 +323,13 @@ export class VillageView{
    const d=row.door,u=entry.mask.nativeUniforms,tx=s[0]*.085;
    // Replace only the incompatible lower street facade, not the roof,
    // remaining exterior geometry or original material textures.
-   const inside=d.front-front*tx,outer=d.front+front*1.25;
+   // Use actual transformed exterior bounds, not a fixed extra metre.
+   // Native protruding shop frames must not survive outside the new facade.
+   const nativeBox=visibleModelBounds(wrapper),inside=d.front-front*tx;
+   const outer=front===1?Math.max(d.front,nativeBox.max.x):Math.min(d.front,nativeBox.min.x);
    u.villageFacadeClear.value=1;
-   u.villageFacadeMin.value.set(Math.min(inside,outer)-.008,min[1]+floor-.018,min[2]-.5);
-   u.villageFacadeMax.value.set(Math.max(inside,outer)+.008,min[1]+facade.top-.001,min[2]+s[2]+.5);
+   u.villageFacadeMin.value.set(Math.min(inside,outer)-.012,min[1]+floor-.025,Math.min(min[2],nativeBox.min.z)-.02);
+   u.villageFacadeMax.value.set(Math.max(inside,outer)+.012,min[1]+facade.top-.001,Math.max(min[2]+s[2],nativeBox.max.z)+.02);
    u.villageInteriorClear.value=1;
    u.villageInteriorMin.value.set(min[0]+s[0]*.085+.005,min[1]+floor-.025,min[2]+s[2]*.085+.005);
    u.villageInteriorMax.value.set(min[0]+s[0]*.915-.005,min[1]+facade.top-.03,min[2]+s[2]*.915-.005);

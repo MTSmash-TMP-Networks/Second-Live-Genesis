@@ -11,6 +11,7 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 - Native Freischnitte gelten nur für das importierte Modell, nicht für neue Fassadenteile, Fundament oder Schadensschnittflächen. Trefferprojektion nutzt dieselben Grenzen.
 - 1,80 m breite zweiflügelige Ladentüren und 1,10 m breite Haustüren, mit derselben Öffnung für Browser, NPCs und Host. Bestehende Schadens- und Möbel-IDs bleiben erhalten.
 - Modellmessung verwirft Treffer auf der gegenüberliegenden Innenwand; F3 zeigt Zielmaße und Skalierungsfaktoren. Werkstattschild und Freiraum werden aus den tatsächlichen Bauteilen abgeleitet.
+- Der Docker-Build prüft zusätzlich die tatsächlich geladenen Gebäude-GLBs mit Three.js (Geometrie ohne Texturdekodierung): Dach-/Bodenanker, Durchgänge, geschlossene Fassadenflügel und freie Werkstatt-Einfahrt. Diese Prüfung ersetzt keinen WebGL-Sichttest.
 
 ## Neu in 0.15.51 – Model Source Integrity
 

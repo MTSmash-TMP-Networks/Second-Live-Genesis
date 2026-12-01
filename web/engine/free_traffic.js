@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
-import {fitBuildingShell,alignFlatbed} from './model_fit.js';
+import {fitBuildingShell,alignFlatbed,visibleModelBounds} from './model_fit.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} from './character.js';
@@ -877,11 +877,11 @@ export function serviceBuildingSpec(station,name){
  const legacy={hospital:{size:[16,11.5,9],center:[0,0,-5],floor:.12},fuel:{size:[20,4.58,12],center:[0,0,-5],floor:0},workshop:{size:[9.6,4.0,8.9],center:[7.5,0,6],floor:.085,openingHeight:3.25}};
  return station.modelFit?.[name]||legacy[name];
 }
-export function serviceClearances(name,station){
+export function serviceClearances(name,station,modelBox=null){
  const [x,y,z]=station.origin;
  const zone=(id,min,max)=>({id,min:[x+min[0],y+min[1],z+min[2]],max:[x+max[0],y+max[1],z+max[2]],wear:1});
  if(name==='hospital')return [
-  zone('hospital:entry-opening',[-1.525,.121,-1.7],[1.525,2.9,.8]),
+  zone('hospital:entry-opening',[-1.525,.115,-1.7],[1.525,2.9,Math.max(.8,modelBox?modelBox.max.z-z+.02:.8)]),
   zone('hospital:lobby-interior',[-7.68,.11,-9.10],[7.68,3.95,-.87])
  ];
  if(name==='workshop'){
@@ -893,7 +893,7 @@ export function serviceClearances(name,station){
   const low=left?left.bounds[0][2]+left.bounds[1][2]-z:cz-d/2+.51;
   const high=right?right.bounds[0][2]-z:cz+d/2-.51;
   return [
-   zone('workshop:open-bay',[front-.40,spec.floor-.006,low],[front+1.35,spec.openingHeight-.008,high]),
+   zone('workshop:open-bay',[Math.min(front-.40,modelBox?modelBox.min.x-x-.02:front-.40),spec.floor-.006,low],[front+1.35,spec.openingHeight-.008,high]),
    zone('workshop:clear-repair-space',[front+.15,spec.floor-.006,low],[end-.005,spec.openingHeight-.008,high])
   ];
  }
@@ -962,7 +962,7 @@ export class VehicleServiceView{
   // Permanent openings in the imported shell match the existing server
   // collision. Clear source-only furniture/partitions in playable rooms.
   parent.updateWorldMatrix(true,true);
-  this.stationMasks.set(name,new ServiceModelDamage(model,name,serviceClearances(name,this.stationRow||{origin:parent.position.toArray()})));
+  this.stationMasks.set(name,new ServiceModelDamage(model,name,serviceClearances(name,this.stationRow||{origin:parent.position.toArray()},visibleModelBounds(model))));
   const sign=this.stationSigns.get(name);
   if(sign){
    const anchor=name==='hospital'?[center[0],3.65,center[2]+size[2]/2]:name==='workshop'?[center[0]-size[0]/2,sign.pos[1],center[2]]:[center[0],size[1]-.23,center[2]+size[2]/2];
