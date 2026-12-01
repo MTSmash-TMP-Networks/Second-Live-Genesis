@@ -1894,7 +1894,7 @@ console.log('Original-only world: no duplicate placeholder cars, signals, servic
 
 // A continuous steep hill tilts the real chassis instead of being mistaken
 // for a step; a flat road retains the original zero terrain attitude.
-import {vehicleTerrainAttitude} from './free_traffic.js';
+import {vehicleTerrainAttitude,vehicleCameraPose} from './free_traffic.js';
 {
  const terrain={half:150,step:2,heights:[]};
  for(let j=0;j<151;j++)for(let i=0;i<151;i++)terrain.heights.push(Math.round((100-(-150+j*2)*.65)*100));
@@ -1904,3 +1904,20 @@ import {vehicleTerrainAttitude} from './free_traffic.js';
  assert.deepEqual(vehicleTerrainAttitude(null,0,0,0),{pitch:0,roll:0});
 }
 console.log('Vehicle terrain attitude follows smooth hills in both directions');
+
+// First-person view remains at the measured driver anchor, including
+// pitch and roll. Compare world coordinates with the actual Three chassis.
+{
+ const close=(a,b)=>assert.ok(new THREE.Vector3(...a).distanceTo(new THREE.Vector3(...b))<1e-8,JSON.stringify({a,b}));
+ for(const [yaw,pitch,roll] of [[0,0,0],[1.2,0,0],[.7,Math.atan(.65),.15],[-1.9,-.35,-.2]]){
+  const pose={x:12,y:5,z:-8,yaw,pitch,roll,eye:[-.41,1.1,.23]},chassis=new THREE.Group();
+  chassis.position.set(pose.x,pose.y,pose.z);chassis.rotation.set(pitch,yaw,roll,'YXZ');chassis.updateMatrixWorld(true);
+  const camera=vehicleCameraPose(pose);
+  close(camera.eye,chassis.localToWorld(new THREE.Vector3(...pose.eye)).toArray());
+  close(camera.target,chassis.localToWorld(new THREE.Vector3(pose.eye[0],pose.eye[1]-.22,pose.eye[2]-10)).toArray());
+  if(!pitch&&!roll)close(camera.eye,[pose.x+Math.cos(yaw)*pose.eye[0]+Math.sin(yaw)*pose.eye[2],pose.y+pose.eye[1],pose.z-Math.sin(yaw)*pose.eye[0]+Math.cos(yaw)*pose.eye[2]]);
+ }
+ const up=vehicleCameraPose({x:0,y:0,z:0,yaw:0,pitch:.5,roll:0});
+ assert.ok(up.target[1]>up.eye[1]+4,'Cockpit looks up the slope');
+}
+console.log('Real cockpit anchor and slope camera transforms verified');

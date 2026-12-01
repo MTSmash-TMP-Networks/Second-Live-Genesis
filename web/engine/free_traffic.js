@@ -473,6 +473,13 @@ export function vehicleTerrainAttitude(terrain,x,z,yaw){
  const fl=h(-.82,-1.8),fr=h(.82,-1.8),rl=h(-.82,1.8),rr=h(.82,1.8);
  return {pitch:Math.atan((fl+fr-rl-rr)/7.2),roll:Math.atan((fr+rr-fl-rl)/3.28)};
 }
+// Seated camera uses the exact same YXZ rotation as the rendered chassis.
+export function vehicleCameraPose(pose){
+ const euler=new THREE.Euler(pose.pitch||0,pose.yaw||0,pose.roll||0,'YXZ');
+ const eye=new THREE.Vector3(...(pose.eye||[-.43,1.23,0])).applyEuler(euler).add(new THREE.Vector3(pose.x,pose.y,pose.z));
+ const target=new THREE.Vector3(0,-.22,-10).applyEuler(euler).add(eye);
+ return {eye:eye.toArray(),target:target.toArray()};
+}
 export class VehicleMotion{
  constructor(){this.samples=[];this.offset=null;this.playhead=-Infinity;this.identity=null;this.cadence=100;this.jitter=0;this.lastReceived=null;this.lastFrame=null;}
  push(row,seconds,received){
