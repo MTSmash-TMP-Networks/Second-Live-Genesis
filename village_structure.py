@@ -68,7 +68,12 @@ def load_native_buildings(asset_root):
             seen=set()
             for item in furniture:
                 asset=item.get('asset','');index=item.get('index')
-                if asset not in ('prop-shelf','prop-checkout','prop-chiller','prop-workbench','prop-wheelchair') or prop_records.get(asset+'-png.glb',{}).get('sha256')!=item.get('hash'):
+                if item.get('nativeNode'):
+                    if (group!='village' or key!='shop-a' or item['nativeNode']!='NativeCheckout' or
+                        item.get('type')!='checkout' or record.get('asset_id')!='tokyo-convenience-store-kit' or
+                        item.get('hash')!=spec.get('nativeHash')):
+                        raise ValueError('Native embedded fixture identity mismatch: '+key)
+                elif asset not in ('prop-shelf','prop-checkout','prop-chiller','prop-workbench','prop-wheelchair') or prop_records.get(asset+'-png.glb',{}).get('sha256')!=item.get('hash'):
                     raise ValueError('Native furniture identity mismatch: '+key)
                 if type(index) is not int or not 512<=index<576 or index in seen:raise ValueError('Invalid furniture index: '+key)
                 seen.add(index)

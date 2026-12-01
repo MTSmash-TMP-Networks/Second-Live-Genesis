@@ -1700,3 +1700,23 @@ import {nativeDoorName} from './model_fit.js';
  for(const name of ['Door_Frame','FrontDoorHandle','Door_Hinge','Interior_Door_01','Garage_Door','Exterior_Wall','Window_Door_Trim'])assert.ok(!nativeDoorName(name),name);
 }
 console.log('Modular exterior door leaf naming remains conservative');
+
+import {prepareModernVillageKit,modernVillageSource} from './model_fit.js';
+{
+ const root=new THREE.Group(),make=(name,pos,size)=>{const mesh=new THREE.Mesh(new THREE.BoxGeometry(...size),new THREE.MeshBasicMaterial());mesh.name=name;mesh.position.set(...pos);root.add(mesh);return mesh;};
+ make('S1_FloorBlock_1',[0,.525,0],[6,.05,8]);
+ make('HouseShell_Front',[0,1.5,4.14],[6,2.4,.06]);
+ const leaf=make('HouseEntry_Door',[-2,1.5,4.2],[1,2.2,.08]),handle=make('HouseEntry_Handle',[-2.35,1.3,4.27],[.03,.4,.03]);
+ const pane=make('HouseEntry_SlitPane',[-1.8,1.5,4.25],[.10,1.6,.01]);
+ const record={asset_id:'house-suburban-a-kit',source:'https://3d.freegameui.net/en/models/house-suburban-a-kit'};
+ assert.equal(modernVillageSource({...record,source:'https://example.org'}),null);
+ root.updateWorldMatrix(true,true);const before=handle.getWorldPosition(new THREE.Vector3());
+ prepareModernVillageKit(root,record);
+ const front=root.getObjectByName('FrontDoor');assert.ok(front&&leaf.parent===front&&handle.parent===front&&pane.parent===front);
+ assert.ok(handle.getWorldPosition(new THREE.Vector3()).distanceTo(before)<1e-8);
+ assert.equal(root.userData.modernApertures[0].node,'HouseShell_Front');
+ const aligned=orientCityModel(root),measured=measureBuildingEnvelope(aligned);
+ assert.ok(Math.abs(measured.floor-.55)<1e-5);
+ assert.equal(nativeDoorLeaves(aligned).length,1);
+}
+console.log('Source-scoped modular door parts, aperture and walking floor are prepared consistently');

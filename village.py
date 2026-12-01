@@ -48,7 +48,7 @@ STAFF_STATIONS=(
 def staff_anchor(building,counter,solids=(),blocks=()):
     """Use the original checkout chair/register, not the legacy room centre."""
     b,s=building['bounds'];p,d=counter['bounds'];side=building['door']['side']
-    if counter.get('asset'):
+    if counter.get('asset') or counter.get('nativeNode'):
         cx,cz=p[0]+d[0]/2,p[2]+d[2]/2
         target=counter.get('staffTarget',[cx,p[1],cz])
         register=counter.get('registerTarget',[cx,p[1],cz])

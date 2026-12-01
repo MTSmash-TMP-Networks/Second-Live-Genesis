@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile} from './model_fit.js';
 import {createHash} from 'node:crypto';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -118,6 +118,10 @@ for(const record of worldManifest.files.filter(r=>r.asset_id)){
 let count=0;
 for(const [key,base] of Object.entries(layout.village)){
  const raw=await model('world-models',key);if(!raw)continue;
+ const sourceRecord=worldManifest.files.find(r=>r.file===key+'-png.glb');
+ const modern=modernVillageSource(sourceRecord);
+ prepareModernVillageKit(raw,sourceRecord);
+ if(modern)console.log('Prepared modern kit:',key,JSON.stringify(raw.userData.modernApertures));
  const source=geometryList(raw),sourceVisible=visibleCount(raw);
  const native=orientCityModel(raw),measured=measureBuildingEnvelope(native),d=measured.box.getSize(new THREE.Vector3()),height=measured.outer.max.y-measured.floor;
  // Real proportions. Existing street frontage and plot spacing are fixed;
@@ -126,7 +130,6 @@ for(const [key,base] of Object.entries(layout.village)){
  const scale=Math.min(1,max[0]/d.x,max[1]*.975/height,max[2]/d.z),h=height*scale/.975;
  const floor=.12,s=[d.z*scale,height*scale+floor,d.x*scale];
  const sample=fitOriginalBuilding(native.clone(true),scale,[0,0,0],floor,measured);
- const sourceRecord=worldManifest.files.find(r=>r.file===key+'-png.glb');
  const apertureRepair=nativeApertureRepair(sample,key,sourceRecord?.source);
  const repaired=applyNativeAperture(sample,apertureRepair);
  if(apertureRepair)assert.ok(repaired.length&&repaired[0].userData.affectedTriangles>0,key+' expected bounded source obstruction was not repaired');
@@ -135,7 +138,10 @@ for(const [key,base] of Object.entries(layout.village)){
  console.log('Native entrance details:',key,JSON.stringify(entrance));
  assert.ok(entrance.usable&&entrance.enabled&&entrance.width>=.58,key+' no verified open original door corridor');
  const fit={...base,nativeOnly:true,nativeAccess:true,nativeScale:scale,nativeHash:hash('world-models',key),size:s,entrance,apertureRepair};
- if(key==='shop-a'&&entrance.usable){
+ if(key==='shop-a'&&modern==='tokyo-convenience-store-kit'){
+  fit.furniture=[nativeCheckoutProfile(sample,517,fit.nativeHash,floor)];
+  console.log('Original embedded checkout:',JSON.stringify(fit.furniture[0]));
+ }else if(key==='shop-a'&&entrance.usable){
   const points=grid(-s[2]*.36,s[2]*.36,-s[0]*.36,s[0]*.25);
   const preferred=[[[-4,1],[-7,1]],[[4,1],[7,1]],[[-4,-3],[-7,-3]],[[4,-3],[7,-3]]];
   const requests=preferred.map((p,i)=>({index:512+i,type:'shelf',asset:'prop-shelf',yaw:Math.PI/2,points:[...p,...points]}));
