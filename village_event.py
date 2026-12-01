@@ -7,6 +7,7 @@ from village import CENTER, NPC_SIDEWALKS
 from village_structure import prism_ray
 from free_traffic import local_point, vehicle_ray
 from vehicle_handling import reset_motion
+from village_maintenance import pedestrian_step
 
 EVENT_SLOT=-500
 EVENT_AVATAR={**DEFAULT_AVATAR,'model':9,'top':1,'topColor':7,'trousers':1,'trousersColor':1,'beard':0}
@@ -66,17 +67,10 @@ class VillageEvent:
         return True
 
     def walk(self,goal,dt,now):
-        n=self.actor;p=n['position']
-        dx,dz=goal[0]-p[0],goal[2]-p[2];dist=math.hypot(dx,dz)
-        if dist<.08 or now<n['stagger_until']:return
-        heading=math.atan2(-dx,-dz)
+        n=self.actor
+        if now<n['stagger_until']:return False
         pace=1.6*(.65 if n['injured_legs'] else 1.)
-        for offset in (0.,.55,-.55,1.1,-1.1,1.55,-1.55):
-            yaw=heading+offset;step=min(dist,dt*pace)
-            q=self.clear_ground(p[0]-math.sin(yaw)*step,p[2]-math.cos(yaw)*step,p)
-            if q is None:continue
-            n.update(position=q,yaw=yaw,velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True)
-            return
+        return pedestrian_step(self.world,n,goal,dt,now,pace,avoid_npcs=True)
 
     def line_of_sight(self,target):
         from free_world import ray_box
@@ -109,7 +103,9 @@ class VillageEvent:
         p=n['position'];q=target['position'];n['yaw']=math.atan2(p[0]-q[0],p[2]-q[2])
         shot=self.line_of_sight(target)
         if shot is None:
-            self.walk(q,dt,now);return
+            self.walk(q,dt,now)
+            if n.get('navBlocked',0.)>3. and not n.get('navPlan'):self.begin_theft(now)
+            return
         n['weapon']='pistol'
         if now<n['next_action'] or now<n['stagger_until']:return
         n['next_action']=now+1.15
@@ -137,6 +133,7 @@ class VillageEvent:
 
     def begin_theft(self,now):
         self.phase='theft';self.deadline=now+48.
+        self.actor.pop('navPlan',None);self.actor['navBlocked']=0.
         self.actor.update(weapon=None,next_action=now,activity=None)
 
     def release_reservation(self):
@@ -179,7 +176,10 @@ class VillageEvent:
         goal=min(choices,key=lambda p:distance(p,n['position']))
         if distance(goal,n['position'])<.22:
             self.take_car(c,now)
-        else:self.walk(goal,dt,now)
+        else:
+            self.walk(goal,dt,now)
+            if n.get('navBlocked',0.)>3. and not n.get('navPlan'):
+                self.release_reservation();n['navBlocked']=0.
 
     def finish(self,now):
         w=self.world;c=w.traffic.cars.get(self.car_id)

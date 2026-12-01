@@ -754,6 +754,30 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(taxi['explosionSeq'],1)
             self.assertTrue(math.isfinite(world.snapshot('a',row)['trafficTime']))
 
+    def test_pedestrian_detour_avoids_wall(self):
+        from types import SimpleNamespace
+        from village_maintenance import pedestrian_step
+        from village_structure import prism_overlap
+        wall={'bounds':[[1.,0.,-1.],[.35,3.,2.]]}
+        body=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5])
+        world=SimpleNamespace(players={},terrain=SimpleNamespace(water=lambda x,z:0.),
+            village=SimpleNamespace(walk_height=lambda x,z,*ref:.1,npcs=[]),
+            solid_rows=lambda:iter([wall]),body_box=body,
+            blocked=lambda p:prism_overlap(*body(p),wall))
+        n={'position':[0.,.1,0.],'trail':[]}
+        for i in range(360):
+            pedestrian_step(world,n,[3.,.1,0.],.05,i*.05,1.6)
+            self.assertFalse(world.blocked(n['position']))
+            if n['position'][0]>2.85:break
+        self.assertGreater(n['position'][0],2.85,'NPC must find a route around the wall')
+        self.assertLess(abs(n['position'][2]),.8)
+        # A stale overlap can recover to a recent validated safe point, not
+        # interpolate through the wall.
+        n.update(position=[1.1,.1,0.],navSafe=[.55,.1,0.])
+        pedestrian_step(world,n,[3.,.1,0.],.05,20.,1.6)
+        self.assertFalse(world.blocked(n['position']))
+        self.assertEqual(n['motionReset'],1)
+
     def test_occasional_village_encounter_and_car_takeover(self):
         from free_world import FreeWorld
         from village_event import EVENT_SLOT, EVENT_AVATAR

@@ -15,14 +15,14 @@ def horizontal_distance(p,part):
 
 class FootRoute:
     """Incremental local A*: never run an entire search in a frame/poll."""
-    def __init__(self,world,start,part=None,destination=None):
+    def __init__(self,world,start,part=None,destination=None,allow_doors=True):
         self.world=world;self.origin=start[:];self.part=part;self.destination=destination
         self.center=destination or [part['bounds'][0][i]+part['bounds'][1][i]/2 for i in range(3)]
         # Closed door leaves are traversable by a maintenance worker: the
         # walking step opens them through the ordinary authoritative door API.
         self.bins={};self.points={}
         for o in world.solid_rows():
-            if o.get('doorLeaf'):continue
+            if allow_doors and o.get('doorLeaf'):continue
             b,s=o['bounds']
             if not all(b[i]-MAX_DISTANCE<=self.center[i]<=b[i]+s[i]+MAX_DISTANCE for i in (0,2)):continue
             for i in range(math.floor((b[0]-.30)/BIN),math.floor((b[0]+s[0]+.30)/BIN)+1):
@@ -85,6 +85,78 @@ class FootRoute:
                 if new>=self.cost.get(q,math.inf):continue
                 self.cost[q]=new;self.prev[q]=n
                 heapq.heappush(self.queue,(new+self.heuristic(pos),new,q))
+
+def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
+    """Bounded detours for village pedestrians. A path is a proposal, never
+    permission to ignore live collision, changed floors or moving vehicles."""
+    p=npc['position']
+    def clear(q,reference):
+        if abs(q[1]-reference[1])>.301 or max(abs(q[0]),abs(q[2]))>148.5:
+            return False
+        if world.terrain.water(q[0],q[2])>q[1]+.05 or world.blocked(q):return False
+        others=list(world.players.values())
+        if avoid_npcs:others.extend(n for n in world.village.npcs if n is not npc and n['hp']>0)
+        return not any(not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and
+                       math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.62 for r in others)
+    def toward(destination,buffer=0.):
+        dx,dz=destination[0]-p[0],destination[2]-p[2]
+        distance=math.hypot(dx,dz)
+        step=min(max(0.,distance-buffer),pace*dt,.12)
+        if step<1e-5:return None
+        x,z=p[0]+dx/distance*step,p[2]+dz/distance*step
+        q=[x,world.village.walk_height(x,z,p[1]),z]
+        mid=[(a+b)/2 for a,b in zip(p,q)]
+        return q if clear(mid,p) and clear(q,p) else None
+    def move(q):
+        npc.update(position=q,yaw=math.atan2(p[0]-q[0],p[2]-q[2]),
+                   velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True,
+                   navSafe=q[:],navBlocked=0.)
+        return True
+    if dt<=0 or pace<=0:return False
+    if world.blocked(p):
+        safe=npc.get('navSafe')
+        if safe and math.dist(safe,p)<1.25 and clear(safe,p):
+            npc.update(position=safe[:],velocity=[0.,0.,0.],moving=False,trail=[],
+                       motionReset=npc.get('motionReset',0)+1,navBlocked=0.)
+            npc.pop('navPlan',None)
+        else:
+            npc['navBlocked']=npc.get('navBlocked',0.)+dt
+        return False
+    npc['navSafe']=p[:]
+    if math.hypot(goal[0]-p[0],goal[2]-p[2])<=stop+.035:
+        npc.pop('navPlan',None);npc['navBlocked']=0.;return False
+    plan=npc.get('navPlan')
+    if plan and (math.hypot(goal[0]-plan['goal'][0],goal[2]-plan['goal'][2])>1.4 or abs(goal[1]-plan['goal'][1])>.4):
+        npc.pop('navPlan',None);plan=None
+    if plan is not None:
+        route=plan['route']
+        if not route.done:
+            route.advance(36)
+            return False
+        if plan['path'] is None:
+            plan['path']=list(route.path or ())
+        path=plan['path']
+        while path and math.hypot(path[0][0]-p[0],path[0][2]-p[2])<.07:path.pop(0)
+        if path:
+            q=toward(path[0])
+            if q is not None:
+                plan['blocked']=0.;return move(q)
+            plan['blocked']+=dt
+            if plan['blocked']<.7:return False
+        npc.pop('navPlan',None)
+        npc['navRetry']=now+.8
+        if not route.path:npc['navBlocked']=max(2.,npc.get('navBlocked',0.))
+    q=toward(goal,stop)
+    if q is not None:return move(q)
+    npc['navBlocked']=npc.get('navBlocked',0.)+dt
+    # Ground routes cannot teleport between storeys. Upper-floor actors
+    # remain on their level until the actual stairs can be used.
+    ground=world.village.walk_height(p[0],p[2])
+    if npc['navBlocked']>=.30 and now>=npc.get('navRetry',0.) and abs(p[1]-ground)<.32 and abs(goal[1]-p[1])<1.1:
+        npc['navPlan']={'goal':list(goal),'route':FootRoute(world,p,destination=goal,allow_doors=False),
+                        'path':None,'blocked':0.}
+        npc['navRetry']=now+2.
+    return False
 
 class RepairCrew:
     def __init__(self,world):

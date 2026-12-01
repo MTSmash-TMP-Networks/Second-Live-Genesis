@@ -6,6 +6,7 @@ import time
 from contextlib import closing
 from collections import deque
 from village_structure import VillageStructure, prism_ray, prism_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
+from village_maintenance import pedestrian_step
 
 TREE_REGROW_SECONDS=24*60*60
 NPC_STEP=.05
@@ -625,6 +626,7 @@ class Village:
                 if staff and now>=npc['respawn'] and (blocked(npc['home']) or any(overlap(*body_box(npc['home']),*body_box(p['position'])) for p in players.values())):
                     npc['respawn']=now+.5
                 if now>=npc['respawn'] and not blocked(npc['home']):
+                    npc.pop('navPlan',None);npc.pop('navSafe',None);npc['navBlocked']=0.
                     npc.update(hp=100,life=npc['life']+1,position=npc['home'][:],target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,dead_at=None,patrol_turn_until=0.,trail=[],hit_seq=0,hit_zone=None,hit_at=None,injured_legs=[],stagger_until=0.,visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,vehicleDownAt=None,vehicleDownUntil=0.)
                 else:continue
             if npc.get('vehicleDownAt') is not None:
@@ -703,18 +705,24 @@ class Village:
                 goal=[home[0],home[1],home[2]+(5 if npc['route']==0 else -5)]
                 dx,dz=goal[0]-p[0],goal[2]-p[2];dist=math.hypot(dx,dz)
             if dist>.06:
-                npc['yaw']=math.atan2(-dx,-dz)
+                if not npc.get('navPlan'):npc['yaw']=math.atan2(-dx,-dz)
                 if now>=npc['stagger_until'] and (target and dist>4. or not target and now>=npc['patrol_turn_until']):
                     pace=NPC_CHASE_SPEED if target else NPC_WALK_SPEED
                     if npc['injured_legs']:pace*=.65 if len(npc['injured_legs'])==1 else .48
-                    step=min(max(0.,dist-(4. if target else 0.)),dt*pace)
-                    steps=max(1,math.ceil(step/.12))
-                    for j in range(steps):
-                        x=p[0]+dx/dist*step/steps;z=p[2]+dz/dist*step/steps
+                    world=getattr(getattr(self,'event',None),'world',None)
+                    if world is not None:
+                        pedestrian_step(world,npc,goal,dt,now,pace,4. if target else 0.)
+                        p=npc['position']
+                        # If an edited scene makes an old visit waypoint
+                        # unreachable, return to patrol instead of idling at a wall.
+                        if visiting and npc.get('navBlocked',0.)>3. and not npc.get('navPlan'):
+                            npc.update(visit_index=-1,visit_elapsed=0.,visit_after=35.,visit_wait=0.,navBlocked=0.)
+                            npc.pop('marketPlan',None)
+                    else:
+                        step=min(max(0.,dist-(4. if target else 0.)),dt*pace)
+                        x=p[0]+dx/dist*step;z=p[2]+dz/dist*step
                         q=[x,self.walk_height(x,z,p[1]),z]
-                        if abs(q[1]-p[1])>.301 or blocked(q) or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<=.6 for r in players.values()):
-                            break
-                        npc['position']=q;p=q
+                        if abs(q[1]-p[1])<=.301 and not blocked(q):npc['position']=q;p=q
             velocity=[(p[i]-before[i])/dt for i in range(3)]
             npc.update(velocity=velocity,moving=math.hypot(velocity[0],velocity[2])>.04)
             if not target or now<npc['next_action']:continue
