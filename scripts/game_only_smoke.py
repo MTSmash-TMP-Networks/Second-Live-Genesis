@@ -1709,11 +1709,15 @@ class GameOnlyTest(unittest.TestCase):
             for row in markets:
                 items=row['interior'];door=row['door'];door['open']=True
                 self.assertEqual(len([p for p in items if p.get('asset')=='prop-chiller']),1)
+                self.assertEqual(len([p for p in items if p.get('asset')=='prop-fridge-row']),1)
+                fridge=next(p for p in items if p.get('asset')=='prop-fridge-row')
+                self.assertEqual(fridge['index'],519)
+                self.assertTrue(all(abs(v-e)<.20 for v,e in zip(fridge['size'],[3.75,2.1,1.01])))
                 self.assertEqual(len([p for p in items if p.get('asset')=='prop-shelf']),4)
                 self.assertEqual(len([p for p in items if p.get('nativeNode')=='NativeCheckout']),1)
                 # Same physical model positions are delivered in the scene
                 # index and used for collision, destruction and repair.
-                fixtures=[p for p in items if p.get('asset') in ('prop-chiller','prop-shelf')]
+                fixtures=[p for p in items if p.get('asset') in ('prop-chiller','prop-fridge-row','prop-shelf')]
                 packet=world.scene_packet()['buildings']
                 for item in fixtures:
                     b,sz=item['bounds'];ident=row['id']+':'+str(item['index'])

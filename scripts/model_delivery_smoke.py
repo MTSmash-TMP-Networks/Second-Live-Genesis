@@ -9,7 +9,7 @@ from urllib.request import urlopen
 
 BANKS={
     'service-models': {'fuel','workshop','hospital','ambulance','tow-truck'},
-    'world-models': {'house-a','house-b','shop-a','shop-b','traffic-light','street-lamp','prop-shelf','prop-checkout','prop-chiller','prop-workbench','prop-wheelchair','construction-frame','construction-excavator','construction-fence','construction-cabin','hotel-radiator','hotel-tv-stand'},
+    'world-models': {'house-a','house-b','shop-a','shop-b','traffic-light','street-lamp','prop-shelf','prop-checkout','prop-chiller','prop-fridge-row','prop-workbench','prop-wheelchair','construction-frame','construction-excavator','construction-fence','construction-cabin','hotel-radiator','hotel-tv-stand'},
 }
 PREMIUM={'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'}
 MAX=80*1024*1024
@@ -74,7 +74,7 @@ def check(base,revision=None,require_premium=False):
             failures.append(bank+': '+', '.join(sorted(missing)))
             print('Manifest errors:',json.dumps(manifest.get('errors',[]),ensure_ascii=False),flush=True)
     require(not failures,'Missing required city/service model downloads: '+'; '.join(failures))
-    print('All 22 city, construction, hotel, furniture and service GLBs delivered with matching hashes.',flush=True)
+    print('All 23 city, construction, hotel, furniture and service GLBs delivered with matching hashes.',flush=True)
     vegetation_url=base+'/assets/polyhaven/vegetation/'
     vegetation=get_json(vegetation_url+'manifest.json')
     kinds={'grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily'}

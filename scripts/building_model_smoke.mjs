@@ -37,7 +37,7 @@ const visibleCount=root=>{let n=0;root.traverseVisible(o=>{if(o.isMesh)n++;});re
 // Place original props only on real floors and away from source geometry.
 const worldManifest=JSON.parse(fs.readFileSync(path.join(bank,'world-models','manifest.json'),'utf8'));
 const propBank=new Map();
-for(const key of ["prop-shelf","prop-checkout","prop-chiller","prop-workbench","prop-wheelchair"]){
+for(const key of ["prop-shelf","prop-checkout","prop-chiller","prop-fridge-row","prop-workbench","prop-wheelchair"]){
  const raw=await model('world-models',key);if(!raw)continue;
  const s=visibleModelBounds(raw).getSize(new THREE.Vector3()).toArray();
  if(s.every(v=>Number.isFinite(v)&&v>.05&&v<8)){
@@ -142,15 +142,16 @@ for(const [key,base] of Object.entries(layout.village)){
  const fit={...base,nativeOnly:true,nativeAccess:true,nativeScale:scale,nativeHash:hash('world-models',key),size:s,entrance,apertureRepair};
  if(key==='shop-a'&&modern==='tokyo-convenience-store-kit'){
   const checkout=nativeCheckoutProfile(sample,517,fit.nativeHash,floor);
-  const oldNames=['CVS_Gondolas','CVS_OpenCase','CVS_OpenCaseLight'];
+  const oldNames=['CVS_Gondolas','CVS_OpenCase','CVS_OpenCaseLight','CVS_FridgeDoorFrames','CVS_FridgeDoorGlass','CVS_FridgeDoorLights'];
   assert.ok(oldNames.every(name=>!sample.getObjectByName(name)),'Old integrated retail fixtures must not remain');
-  assert.ok(sample.getObjectByName('CVS_FridgeDoorFrames'),'Original closed refrigerators must remain');
-  // Both GLBs are already shipped in the verified world bank. Retain the
+  assert.ok(sample.getObjectByName('CVS_WalkInCooler'),'Original walk-in cooler and backroom structure must remain');
+  // Retain the three verified original stocked retail GLBs. Retain the
   // original material/stock meshes and authored LOD1, rather than inventing
   // boxes or placing products as thousands of individual scene objects.
   for(const [asset,source,budget] of [
    ['prop-chiller','https://tevy.dev/models/multideck-dairy-chiller/v1/lod1.glb',9504],
-   ['prop-shelf','https://tevy.dev/models/grocery-shelf-run/v2/lod1.glb',16488]
+   ['prop-shelf','https://tevy.dev/models/grocery-shelf-run/v2/lod1.glb',16488],
+   ['prop-fridge-row','https://tevy.dev/models/glass-door-fridge-row/v1/lod1.glb',13435]
   ]){
    const rec=worldManifest.files.find(r=>r.file===asset+'-png.glb');
    assert.ok(propBank.has(asset)&&rec?.source===source&&rec.provider==='Tevy'&&rec.license==='CC0-1.0'&&rec.triangles>0&&rec.triangles<=budget,'Required original stocked retail model: '+asset);
@@ -158,13 +159,21 @@ for(const [key,base] of Object.entries(layout.village)){
   const floorBox=visibleModelBounds(sample.getObjectByName('CVS_FloorSlab'));
   const partition=visibleModelBounds(sample.getObjectByName('CVS_Partition'));
   const limits=[floorBox.min.x,floorBox.max.x,floorBox.min.z,floorBox.max.z];
-  const rear=partition.max.z;
+  const cooler=visibleModelBounds(sample.getObjectByName('CVS_WalkInCooler'));
+  const rear=Math.max(partition.max.z,cooler.max.z);
   const depth=propBank.get('prop-chiller').size[2];
   const chillerZ=rear+depth/2+.18;
+  const fridgeSize=propBank.get('prop-fridge-row').size;
+  assert.ok(fridgeSize.every((v,i)=>Math.abs(v-[3.75,2.1,1.01][i])<.20),'Unexpected original glass-door fridge dimensions: '+fridgeSize);
+  const fridgeZ=rear+fridgeSize[2]/2+.18;
   // Face the open chiller toward +Z (the customer aisle). Keep a continuous
   // central entry lane and ample space between stocked shelf rows.
   const requests=[{index:518,type:'chiller',asset:'prop-chiller',yaw:0,
-   points:[...([3.8,3.55,4.05,3.3,4.3].flatMap(x=>[chillerZ,chillerZ+.08,chillerZ+.16].map(z=>[x,z])))]}];
+   points:[...([3.8,3.55,4.05,3.3,4.3].flatMap(x=>[chillerZ,chillerZ+.08,chillerZ+.16].map(z=>[x,z])))]},
+   // One original five-door beverage row replaces the previous empty doors.
+   // Prioritize wall fixtures before fitting the four gondolas into the aisles.
+   {index:519,type:'chiller',asset:'prop-fridge-row',yaw:0,
+    points:[-5.3,-5.7,-4.9,-6.1,-4.5,-6.5,-4.1].flatMap(x=>[fridgeZ,fridgeZ+.08,fridgeZ+.16].map(z=>[x,z]))}];
   for(const [i,x] of [-6.25,-2.9,2.85,5.75].entries()){
    const points=[x,x-.16,x+.16,x-.32,x+.32].flatMap(xx=>[1.9,2.05,1.75,2.2,1.6].map(z=>[xx,z]));
    requests.push({index:512+i,type:'shelf',asset:'prop-shelf',yaw:Math.PI/2,points});
@@ -173,6 +182,7 @@ for(const [key,base] of Object.entries(layout.village)){
    &&(x+sz[0]/2<=entrance.x-1.15||x-sz[0]/2>=entrance.x+1.15);
   const stocked=furnish(sample,requests,limits,floor,allowed,[checkout],1.10);
   assert.equal(stocked.filter(p=>p.asset==='prop-chiller').length,1,'Original dairy chiller has no verified floor placement');
+  assert.equal(stocked.filter(p=>p.asset==='prop-fridge-row').length,1,'Original glass-door fridge has no verified floor placement');
   assert.equal(stocked.filter(p=>p.asset==='prop-shelf').length,4,'Four original shelf rows must fit without blocked aisles');
   fit.furniture=[checkout,...stocked];
   console.log('Original embedded checkout:',JSON.stringify(checkout));
@@ -182,7 +192,8 @@ for(const [key,base] of Object.entries(layout.village)){
   const preferred=[[[-4,1],[-7,1]],[[4,1],[7,1]],[[-4,-3],[-7,-3]],[[4,-3],[7,-3]]];
   const requests=preferred.map((p,i)=>({index:512+i,type:'shelf',asset:'prop-shelf',yaw:Math.PI/2,points:[...p,...points]}));
   requests.unshift({index:517,type:'checkout',asset:'prop-checkout',yaw:0,points:[[4,s[0]*.28],[-4,s[0]*.28],...points]},
-   {index:518,type:'chiller',asset:'prop-chiller',yaw:0,points:[[0,-s[0]*.34],[-6,-s[0]*.34],[6,-s[0]*.34],...points]});
+   {index:518,type:'chiller',asset:'prop-chiller',yaw:0,points:[[0,-s[0]*.34],[-6,-s[0]*.34],[6,-s[0]*.34],...points]},
+   {index:519,type:'chiller',asset:'prop-fridge-row',yaw:0,points:[[-6,-s[0]*.34],[6,-s[0]*.34],...points]});
   fit.furniture=furnish(sample,requests,[-s[2]/2,s[2]/2,-s[0]/2,s[0]/2],floor,(x,z,size)=>z+size[2]/2<s[0]/2-1.6&&(z<0||Math.abs(x-entrance.x)>size[0]/2+1.15));
   console.log('Original supermarket furniture:',fit.furniture.map(p=>p.asset+'@'+p.center.map(v=>v.toFixed(2)).join(',')).join(' | ')||'no verified placement');
  }

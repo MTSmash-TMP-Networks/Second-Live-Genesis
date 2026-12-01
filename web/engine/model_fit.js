@@ -413,8 +413,9 @@ export function prepareModernVillageKit(raw,record){
   let foreign=false;raw.traverse(o=>{if(/^CVT_/.test(o.name))foreign=true;});
   if(foreign)throw Error('Second convenience store still present');
   // Replace only the named, independently authored old fixture meshes.
-  // Keep the original walls, closed refrigerators, register and lights.
-  for(const name of ['CVS_Gondolas','CVS_OpenCase','CVS_OpenCaseLight']){
+  // Keep the actual walk-in cooler, walls, register and building lights.
+  // Replace its old visible door assembly with the stocked Tevy fridge.
+  for(const name of ['CVS_Gondolas','CVS_OpenCase','CVS_OpenCaseLight','CVS_FridgeDoorFrames','CVS_FridgeDoorGlass','CVS_FridgeDoorLights']){
    const node=raw.getObjectByName(name);
    if(!node?.isMesh)throw Error('Unexpected original retail fixture layout: '+name);
    node.removeFromParent();

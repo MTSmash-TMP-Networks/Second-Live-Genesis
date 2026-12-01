@@ -34,6 +34,7 @@ WORLD_ASSETS = {
     'prop-shelf': (TEVY+'grocery-shelf-run/v2/lod1.glb', TEVY+'grocery-shelf-run', 'Tevy'),
     'prop-checkout': (TEVY+'checkout-counter/v2/lod0.glb', TEVY+'checkout-counter', 'Tevy'),
     'prop-chiller': (TEVY+'multideck-dairy-chiller/v1/lod1.glb', TEVY+'multideck-dairy-chiller', 'Tevy'),
+    'prop-fridge-row': (TEVY+'glass-door-fridge-row/v1/lod1.glb', TEVY+'glass-door-fridge-row', 'Tevy'),
     'prop-workbench': (TEVY+'tool-chest-bench/v1/lod1.glb', TEVY+'tool-chest-bench', 'Tevy'),
     'prop-wheelchair': (TEVY+'wheelchair/v1/lod1.glb', TEVY+'wheelchair', 'Tevy'),
     # Required original construction assets, one optimized authored LOD each.
