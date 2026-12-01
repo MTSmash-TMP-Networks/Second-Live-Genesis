@@ -108,7 +108,7 @@ RECOVERY_PAGE='https://vinish.dev/free-3d-models/trucks'
 def recovery_model():
     # Resolve only the literal links published by the official CC-BY catalogue.
     # No arbitrary remote code, account login or guessed CDN filename.
-    from download_vegetation import fetch,urls,wanted
+    from download_vegetation import fetch,urls,wanted,catalogue_model_urls
     picks={'tow-truck':'recovery-truck'}
     def check(raw):
         tris=validate(raw)
@@ -121,8 +121,7 @@ def recovery_model():
         return tris
     page=fetch(RECOVERY_PAGE,4*1024*1024).decode('utf8','replace')
     links=urls(page,RECOVERY_PAGE,'glb|zip')
-    for url in links:
-        if not urlsplit(url).path.lower().endswith('.glb') or not wanted(urlsplit(url).path,picks):continue
+    for url in catalogue_model_urls(page,RECOVERY_PAGE,'recovery-truck'):
         try:
             raw=fetch(url,LIMIT);tris=check(raw)
             return raw,{'author':'vinish.dev','source':url,'page':RECOVERY_PAGE,'license':'CC-BY-4.0','triangles':tris,'provider':'vinish'}
@@ -154,10 +153,16 @@ def item(root,key,spec,local=None):
     try:
         override=local_model(local,key)
         if override is not None:return put_model(root,key,*override),None
-    except Exception as exc:print('Local model rejected:',key,str(exc)[:200],flush=True)
+    except Exception as exc:
+        # A supplied licensed override is a deliberate operator choice.
+        # Fail explicitly instead of silently publishing another model.
+        raise RuntimeError('Local model rejected: '+key+': '+str(exc)[:200]) from exc
+    preferred_error=None
     if key=='tow-truck':
         try:return put_model(root,key,*recovery_model()),None
-        except Exception as exc:print('Detailed recovery truck unavailable:',str(exc)[:200],flush=True)
+        except Exception as exc:
+            preferred_error=str(exc)[:200]
+            print('Detailed recovery truck unavailable:',preferred_error,flush=True)
     for attempt in range(3):
         try:
             if not allowed(url):raise ValueError('Unexpected URL')
@@ -167,8 +172,11 @@ def item(root,key,spec,local=None):
             tris=validate(raw)
             tmp.write_bytes(raw);tmp.replace(dest)
             print('Service asset:',name,tris,'triangles',flush=True)
-            return {'file':name,'source':url,'page':page,'author':author,'license':'CC0-1.0',
-                    'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'triangles':tris},None
+            record={'file':name,'source':url,'page':page,'author':author,'provider':author,'license':'CC0-1.0',
+                    'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'triangles':tris}
+            if preferred_error:
+                record.update(degraded=True,preferredError=preferred_error)
+            return record,None
         except Exception as exc:
             last_error=str(exc)[:240]
             tmp.unlink(missing_ok=True)

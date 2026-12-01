@@ -192,7 +192,7 @@ export function prepareRealistic(root,a,options,studio=false){
   try{
    let animations;
    if(u.villageNpc){
-    try{template=await acquireVillageTemplate(look.model);}catch(e){if(!look.model.customNpc)throw e;console.warn('Optional NPC failed:',e.message||e);look=standardLook;template=await acquireVillageTemplate(look.model);}
+    try{template=await acquireVillageTemplate(look.model);}catch(e){if(!look.model.customNpc)throw e;u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC failed:',u.customNpcError);look=standardLook;template=await acquireVillageTemplate(look.model);}
     if(u.disposed){releaseVillageTemplate(template);return;}
     ({model,animations}=cloneVillageTemplate(template.gltf));
    }else{
@@ -237,11 +237,11 @@ export function prepareRealistic(root,a,options,studio=false){
    const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template};
    applyAppearance(r,look);root.add(pivot);u.realistic=r;model=null;template=null;
    u.body.visible=false;u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
-   u.realisticStatus='ready';u.realisticFailures=0;u.realisticRetryAt=0;
+   u.realisticStatus='ready';u.realisticSource=look.model.customNpc?'licensed-custom':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
   }catch(e){
    if(model)releaseAvatarScene(model,template?.resources);
    releaseVillageTemplate(template);
-   if(!u.disposed&&look.model.customNpc){console.warn('Optional NPC incompatible, using Rocketbox:',e.message||e);return load(true);}
+   if(!u.disposed&&look.model.customNpc){u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC incompatible, using Rocketbox:',u.customNpcError);return load(true);}
    if(!u.disposed){
     u.realisticStatus='fallback';u.realisticError=String(e?.message||e).slice(0,280);
     u.realisticFailures=(u.realisticFailures||0)+1;

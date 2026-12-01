@@ -1245,7 +1245,7 @@ console.log('Authoritative traffic lights, phase changes and scene cleanup verif
  retained.lod=0;assert.equal(residentVehicleLod(retained,200,false),0);
  assert.equal(residentVehicleLod({model:{coarse:true}},150,false),2);
  const farReal={row:{assetModel:'grand-tourer'},model:{nativeLights:{},premium:false},lod:2};
- assert.ok(importedVehicleSatisfied(farReal,2));assert.ok(!importedVehicleSatisfied(farReal,1));
+ assert.ok(!importedVehicleSatisfied(farReal,2));assert.ok(!importedVehicleSatisfied(farReal,1));
  const sample=traffic.cars.get(rows[0].id);let tris=0;sample.model.root.traverse(o=>{if(o.isMesh)tris+=(o.geometry.index?.count||o.geometry.attributes.position.count)/3;});
  assert.ok(tris<20000,'bounded distance model triangles');
  assert.equal(vehiclePresentationLod(13,false,profile,0),0);

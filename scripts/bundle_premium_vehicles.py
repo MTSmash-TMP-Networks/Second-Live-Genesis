@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Install the exact user-supplied, CC BY 4.0 vehicle pack without network IO."""
+"""Install verified local premium vehicles, or fetch the five pinned originals at build time."""
 import hashlib
+import io
+from concurrent.futures import ThreadPoolExecutor
 import json
 import struct
 import sys
@@ -56,6 +58,61 @@ def inspect_glb(data):
     require(0 < triangles <= 180000, 'Vehicle exceeds triangle budget')
     return extras['title'], triangles
 
+def original_record(name,raw,url):
+    digest,size,expected_tris=PINS[name]
+    require(len(raw)==size and hashlib.sha256(raw).hexdigest()==digest,'Original differs from pinned vehicle: '+name)
+    title,tris=inspect_glb(raw)
+    require(tris==expected_tris,'Triangle count mismatch: '+name)
+    return {'file':name,'model':name[:-9],'lod':0,'title':title,'sha256':digest,'bytes':size,
+            'triangles':tris,'source':url,'page':SOURCE,'author':'vinish.dev','license':'CC BY 4.0'}
+
+def download_originals(target):
+    from download_vegetation import fetch, urls, wanted, catalogue_model_urls
+    wanted_models={name[:-9]:name[:-9] for name in PINS if name.endswith('-lod0.glb')}
+    found={};failures={}
+    def accept(model,raw,url):
+        name=model+'-lod0.glb'
+        row=original_record(name,raw,url)
+        tmp=target/(name+'.tmp');tmp.write_bytes(raw);tmp.replace(target/name)
+        found[model]=row
+        print('Pinned premium original:',name,row['triangles'],'triangles',flush=True)
+    try:
+        page=fetch(SOURCE,4*1024*1024).decode('utf8','replace')
+    except Exception as exc:
+        page='';print('Premium catalogue unavailable:',str(exc)[:180],flush=True)
+    # First try the official archive links. Never extract untrusted paths.
+    packs=[u for u in urls(page,SOURCE,'zip') if 'realistic' in u.lower() or 'cars' in u.lower()]
+    for url in packs[:4]:
+        if len(found)==len(wanted_models):break
+        try:
+            with zipfile.ZipFile(io.BytesIO(fetch(url,32*1024*1024))) as z:
+                require(len(z.infolist())<=200,'Unexpected archive entry count')
+                for item in z.infolist():
+                    model=wanted(item.filename,wanted_models)
+                    if model is None or model in found or item.is_dir() or not item.filename.lower().endswith('.glb'):continue
+                    if item.file_size!=PINS[model+'-lod0.glb'][1]:continue
+                    try:accept(model,z.read(item),url)
+                    except (ValueError,KeyError,TypeError) as exc:failures[model]=str(exc)[:180]
+        except Exception as exc:print('Premium archive unavailable:',url,str(exc)[:180],flush=True)
+    def one(model):
+        for url in catalogue_model_urls(page,SOURCE,model):
+            try:
+                raw=fetch(url,6*1024*1024)
+                row=original_record(model+'-lod0.glb',raw,url)
+                return model,raw,row,None
+            except Exception as exc:failures[model]=str(exc)[:180]
+        return model,None,None,failures.get(model,'No verified original found')
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for model,raw,row,error in pool.map(one,[k for k in wanted_models if k not in found]):
+            if row:
+                accept(model,raw,row['source'])
+            else:
+                print('PREMIUM MODEL MISSING:',model,error,flush=True)
+    records=[found[k] for k in sorted(found)]
+    errors=[{'model':k,'stage':'download','error':failures.get(k,'No verified original found')}
+            for k in sorted(wanted_models) if k not in found]
+    return records,errors
+
 def bundle(source, target):
     source, target = Path(source), Path(target)
     target.mkdir(parents=True, exist_ok=True)
@@ -64,8 +121,12 @@ def bundle(source, target):
     manifest = {'format': 'second-live-premium-vehicles-v1', 'provider': 'vinish.dev', 'license': 'CC BY 4.0', 'files': [], 'ready': 0}
     archive = source/PACK
     if not archive.is_file():
-        manifest_path.write_text(json.dumps(manifest, indent=2), 'utf8')
-        print('Premium vehicles: no local pack; previous vehicle models remain active.', flush=True)
+        print('Premium vehicles: no local pack; fetching exact pinned originals from the publisher.', flush=True)
+        records,errors=download_originals(target)
+        manifest.update(files=records,ready=len(records),errors=errors,expectedOriginals=5,mode='publisher')
+        (target/'LICENSE.txt').write_text('Original models by vinish.dev (https://vinish.dev/free-3d-models/realistic-cars), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). In-game orientation, scale, paint and animation adapted for Second Live.\n','utf8')
+        tmp=target/'manifest.json.tmp';tmp.write_text(json.dumps(manifest,indent=2),'utf8');tmp.replace(manifest_path)
+        print(f'Premium vehicles: {len(records)}/5 exact originals; {len(errors)} missing. Optimized LOD1 is supplied by the offline pack.',flush=True)
         return manifest
     records = []
     with zipfile.ZipFile(archive) as z:
@@ -84,7 +145,7 @@ def bundle(source, target):
         for record in records:
             name = record['file']; tmp = target/(name+'.tmp'); tmp.write_bytes(z.read(name)); tmp.replace(target/name)
         (target/'LICENSE.txt').write_text(credit, 'utf8')
-    manifest['files'] = records; manifest['ready'] = len(records)
+    manifest.update(files=records,ready=len(records),errors=[],expectedOriginals=5,mode='local-pack')
     tmp = target/'manifest.json.tmp'; tmp.write_text(json.dumps(manifest, indent=2), 'utf8'); tmp.replace(manifest_path)
     print(f'Premium vehicles: {len(records)}/10 local assets verified and installed.', flush=True)
     return manifest

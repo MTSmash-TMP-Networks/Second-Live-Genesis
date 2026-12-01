@@ -57,10 +57,28 @@ def urls(page,source,extensions):
         try:out.add(checked(urljoin(source,raw)))
         except ValueError:pass
         # Some catalogues store the asset host separately from relative paths.
-        if 'models.vinish.dev' in s and not raw.startswith(('http:','https:','//')) and '/' in raw:
+        if 'models.vinish.dev' in s and not raw.startswith(('http:','https:','//')):
             try:out.add(checked(urljoin('https://models.vinish.dev/',raw)))
             except ValueError:pass
+    # The publisher now uses a separate file server. Preserve the published
+    # asset path when an older link still points to the catalogue host.
+    for u in list(out):
+        parsed=urlsplit(u)
+        if parsed.hostname in ('vinish.dev','www.vinish.dev'):
+            out.add(checked('https://models.vinish.dev'+parsed.path+('?' + parsed.query if parsed.query else '')))
     return sorted(out,key=lambda u:(urlsplit(u).hostname!='models.vinish.dev',u))
+
+def catalogue_model_urls(page,source,name):
+    """Bounded same-publisher candidates; callers verify model identity/rights."""
+    candidates=[u for u in urls(page,source,'glb') if wanted(urlsplit(u).path,{'model':name})]
+    category=urlsplit(source).path.rstrip('/').rsplit('/',1)[-1]
+    # The official catalogue identifies models by slug and the publisher
+    # identifies models.vinish.dev as the new download host. Only try fixed
+    # same-host paths; a guessed URL never establishes identity or licensing.
+    for path in (f'/{category}/{name}.glb',f'/free-3d-models/{category}/{name}.glb',f'/{name}.glb'):
+        candidate=checked('https://models.vinish.dev'+path)
+        if candidate not in candidates:candidates.append(candidate)
+    return candidates[:12]
 
 def slug(name):
     return re.sub(r'[^a-z0-9]+','-',PurePosixPath(unquote(name)).stem.lower()).strip('-')

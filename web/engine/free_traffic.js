@@ -25,14 +25,17 @@ const PREMIUM=Object.freeze({
 });
 const isPremium=model=>Object.hasOwn(PREMIUM,model);
 let premiumManifestPromise,premiumManifestAt=-Infinity;
+let premiumManifestErrors=[];
+export function premiumModelDiagnostics(){return premiumManifestErrors.slice();}
 function premiumFiles(){
  if(!premiumManifestPromise||performance.now()-premiumManifestAt>=30000){premiumManifestAt=performance.now();premiumManifestPromise=fetch('/assets/polyhaven/premium-vehicles/manifest.json',{cache:'no-store'}).then(r=>{
-  if(!r.ok)return new Set();return r.json().then(m=>{
-   if(m.format!=='second-live-premium-vehicles-v1')return new Set();
+  if(!r.ok)throw Error('Premium manifest HTTP '+r.status);return r.json().then(m=>{
+   if(m.format!=='second-live-premium-vehicles-v1')throw Error('Invalid premium manifest');
+   premiumManifestErrors=(m.errors||[]).map(e=>e.model+': '+e.error);
    const files=new Set((m.files||[]).filter(f=>isPremium(f.model)&&[0,1].includes(f.lod)&&f.file===f.model+'-lod'+f.lod+'.glb').map(f=>f.file));
    console.info('Premium vehicles:',files.size,'/ 10 local assets');return files;
   });
- }).catch(e=>{console.warn('Premium vehicle manifest:',e.message||e);return new Set();});}
+ }).catch(e=>{premiumManifestErrors=[String(e.message||e)];console.warn('Premium vehicle manifest:',e.message||e);return new Set();});}
  return premiumManifestPromise;
 }
 export function premiumModelSpec(model){return isPremium(model)?PREMIUM[model]:null;}
@@ -651,8 +654,8 @@ export function residentVehicleLod(actor,distance,own){
 export function importedVehicleSatisfied(actor,lod){
  const premium=isPremium(actor.row.assetModel);
  if(!actor.model?.nativeLights)return false;
- if(lod===2)return actor.lod<=2;
  if(premium&&!actor.model.premium)return false;
+ if(lod===2)return actor.lod<=2;
  if(lod===0)return actor.lod===0;
  return actor.lod<=1||!premium;
 }
@@ -860,6 +863,7 @@ async function loadServiceModel(key,size,center,bottom,onError){
   root.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=true;}});
   root.userData.animations=gltf.animations;
   root.userData.serviceProvider=entry.provider||entry.author||'model';
+  root.userData.preferredError=entry.degraded?String(entry.preferredError||'Bevorzugtes Modell fehlt'):'';
   return root;
  }catch(e){if(raw)disposeServiceModel(raw);const reason=String(e.message||e).slice(0,160);onError?.(reason);console.warn('Optional service model',key,reason);return null;}
 }
@@ -971,7 +975,9 @@ export class VehicleServiceView{
   const mixer=new THREE.AnimationMixer(model),roll=model.userData.animations?.find(c=>/wheel.?roll/i.test(c.name));
   const wheelAction=roll?mixer.clipAction(roll).play():null;
   this.vehicleModel={root:metric,wheels,wheelAction,mixer};
-  this.modelStatus[name]='ready'+(model.userData.serviceProvider?' ('+model.userData.serviceProvider+')':'');if(this.row)this.updateVehicleDamage(this.row);
+  this.modelStatus[name]=(model.userData.preferredError?'degraded':'ready')+(model.userData.serviceProvider?' ('+model.userData.serviceProvider+')':'');
+  if(model.userData.preferredError)this.modelErrors[name]=model.userData.preferredError;
+  if(this.row)this.updateVehicleDamage(this.row);
  }
  updateStationDamage(){
   if(!this.stationRow)return;
@@ -1250,7 +1256,7 @@ export class TrafficView{
  }
  load(a,lod){
   // No real imported model is thrown away when a car becomes distant.
-  if(this.streaming&&(lod===2&&!a.model.coarse||importedVehicleSatisfied(a,lod)))return;
+  if(this.streaming&&importedVehicleSatisfied(a,lod))return;
   const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod,now=performance.now();
   if(a.pending||typeof document==='undefined')return;
   if(this.streaming){
@@ -1260,7 +1266,12 @@ export class TrafficView{
   (async()=>{
    const order=lod===0?[0,1,2]:lod===1?[1,0,2]:[2,1,0];
    const premiumOrder=lod===0?[0,1]:[1,0];
-   const candidates=lod===2?[[a.row.kind,2,false]]:[...(isPremium(model)?premiumOrder.map(level=>[model,level,true]):[]),...order.map(level=>[a.row.kind,level,false])];
+   // A selected premium car must never turn into a different vehicle type.
+   // Far away prefer its own optimized mesh; without LOD1 keep the cheap
+   // distance silhouette until it is close enough for the verified LOD0.
+   const candidates=isPremium(model)
+    ?(lod===2?[1]:premiumOrder).map(level=>[model,level,true])
+    :order.map(level=>[a.row.kind,level,false]);
    for(const [kind,level,premium] of candidates){
     const key=(premium?'premium:':'legacy:')+kind+':'+level;
     // Keep an existing imported model while attempting a better one. In
@@ -1275,8 +1286,12 @@ export class TrafficView{
     break;
    }
    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
-   if(this.streaming&&!importedVehicleSatisfied(a,lod)){
-    a.loadStatus='fallback';a.loadError='Originalmodell nicht verfügbar: '+(model||a.row.kind);
+   if(!importedVehicleSatisfied(a,lod)){
+    const available=isPremium(model)?await premiumFiles():null;
+    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
+    const distanceOnly=lod===2&&available?.has(model+'-lod0.glb')&&!available.has(model+'-lod1.glb');
+    a.loadStatus=distanceOnly?'distance':'fallback';
+    a.loadError=distanceOnly?'Entfernungsdarstellung (LOD1 fehlt)':'Originalmodell nicht verfügbar: '+(model||a.row.kind);
     a.retryKey=wanted;a.retryAt=performance.now()+30000;
    }else{a.loadStatus='ready';a.retryKey=null;a.retryAt=0;}
   })().catch(error=>{

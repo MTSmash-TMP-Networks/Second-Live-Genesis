@@ -11,6 +11,7 @@ BANKS={
     'service-models': {'fuel','workshop','hospital','ambulance','tow-truck'},
     'world-models': {'house-a','house-b','shop-a','shop-b','traffic-light','street-lamp'},
 }
+PREMIUM={'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'}
 MAX=80*1024*1024
 
 def require(condition,message):
@@ -21,7 +22,7 @@ def get_json(url):
         require(r.status==200 and r.headers.get_content_type()=='application/json',url+' is not JSON')
         return json.load(r)
 
-def check(base,revision=None):
+def check(base,revision=None,require_premium=False):
     base=base.rstrip('/')
     health=get_json(base+'/api/health')
     require(health.get('ok') is True,'Game health not OK')
@@ -58,11 +59,38 @@ def check(base,revision=None):
             print('Manifest errors:',json.dumps(manifest.get('errors',[]),ensure_ascii=False),flush=True)
     require(not failures,'Missing required city/service model downloads: '+'; '.join(failures))
     print('All 11 city and service GLBs delivered with matching hashes.',flush=True)
+    premium=get_json(base+'/assets/polyhaven/premium-vehicles/manifest.json')
+    require(premium.get('format')=='second-live-premium-vehicles-v1','Invalid premium bank')
+    rows=premium.get('files',[])
+    names=[r.get('file') for r in rows]
+    require(len(names)==len(set(names))==premium.get('ready'),'Invalid premium manifest count')
+    from bundle_premium_vehicles import PINS,inspect_glb
+    for row in rows:
+        name=row['file']
+        require(name in PINS,'Unexpected premium filename')
+        pin,size,tris=PINS[name]
+        require((row.get('sha256'),row.get('bytes'),row.get('triangles'))==(pin,size,tris),'Premium identity mismatch: '+name)
+        with urlopen(base+'/assets/polyhaven/premium-vehicles/'+name,timeout=45) as r:
+            require(r.status==200 and r.headers.get_content_type()=='model/gltf-binary','Premium MIME: '+name)
+            raw=r.read(size+1)
+        require(len(raw)==size and hashlib.sha256(raw).hexdigest()==pin,'Premium HTTP hash: '+name)
+        require(inspect_glb(raw)[1]==tris,'Premium geometry: '+name)
+        print('HTTP premium vehicle verified:',name,flush=True)
+    missing={k+'-lod0.glb' for k in PREMIUM}-set(names)
+    service=get_json(base+'/assets/polyhaven/service-models/manifest.json')
+    tow=next((r for r in service['files'] if r['file']=='tow-truck-png.glb'),{})
+    preferred_tow=tow.get('provider') in ('vinish','local-licensed') and not tow.get('degraded')
+    print('Premium originals:',5-len(missing),'/ 5; recovery source:',tow.get('provider',tow.get('author','unknown')),flush=True)
+    if missing or not preferred_tow:
+        message='Preferred assets missing: '+', '.join(sorted(missing))+(' / detailed recovery truck' if not preferred_tow else '')
+        print(message,flush=True)
+        if require_premium:raise RuntimeError(message)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--base',default='http://127.0.0.1:8765')
     parser.add_argument('--revision')
+    parser.add_argument('--require-premium',action='store_true')
     args=parser.parse_args()
     for attempt in range(30):
         try:
@@ -71,4 +99,4 @@ if __name__=='__main__':
         except Exception:
             if attempt==29:raise
             time.sleep(2)
-    check(args.base,args.revision)
+    check(args.base,args.revision,args.require_premium)

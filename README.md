@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.50 · Integration Follow-up**
+**v0.15.51 · Model Source Integrity**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.51 – Model Source Integrity
+
+- Ohne lokales Premium-ZIP versucht der Build die fünf exakt gepinnten Realistic Cars Originale vom offiziellen Anbieter zu laden. Ein falscher GLB-Hash wird abgelehnt; das Manifest zeigt fehlende Originale. Das lokale ZIP liefert zusätzlich die optimierten LOD1-Modelle.
+- Ein bestimmtes Premium-Auto wird nicht mehr durch einen anderen alten Fahrzeugtyp ersetzt. Entfernte Fahrzeuge dürfen einen einfachen Distanzproxy behalten, falls kein eigener LOD1 vorliegt.
+- CI überprüft zusätzlich zur Stadt-/Service-Bank die tatsächlich ausgelieferten Premium-Originale und die Herkunft des bevorzugten Recovery Trucks. Fehlende Originale oder ein Ersatz-Abschlepper führen zu einem roten Modelltest.
+- F3 zeigt Fahrzeug-Ladefehler, Distanzproxys, Rocketbox versus lizenzierte NPC-Overrides und die Herkunft eines Ersatz-Abschleppers. Falsche explizit konfigurierte lokale Stadtmodelle brechen den Build mit Diagnose ab.
+- Die Originaldateien aus GTA/Rockstar sind nicht Bestandteil des Projekts. Für andere freigegebene Modelle bleiben die festen lokalen Modellslots verfügbar.
 
 ## Neu in 0.15.50 – Integration Follow-up
 

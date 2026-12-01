@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.51 – Model Source Integrity
+
+- Automatischer Versuch für die fünf exakt gepinnten Premium-Fahrzeuge und aktualisierte offizielle Downloadhost-Kandidaten.
+- Keine Verwechslung eines gewählten Premium-Autos mit einem alten GLB; Distanzproxy und Original-Fehler getrennt.
+- Strenge CI-Prüfung der tatsächlich ausgelieferten Fahrzeugdateien und des bevorzugten Recovery Trucks; transparente NPC-Quellen.
+- Fehlerhafte explizite lokale Stadtmodelle werden nicht mehr still ersetzt.
+
 ## 0.15.50 – Integration Follow-up
 
 - Sichtbare Gebäudehülle statt rekursiver Bounds inklusive versteckter Kind-Meshes.
