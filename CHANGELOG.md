@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.48 – Fitted Buildings & Recovery Models
+- Gemessene Gebäudehülle und Bodenhöhe, bereinigte Innenräume, passende Eingangstüren und Möbelgrenzen.
+- Ein zusammenhängendes, bodengebundenes Krankenhausmodell mit freiem Eingang statt gestapelter Gebäude; separate Schadensbereiche und Lobby erhalten.
+- Werkstattfundament, detaillierter lizenzierter Recovery Truck und Prüfung der nutzbaren Ladefläche.
+- Lokale freigegebene GTA-kompatible GLBs beim regulären Update mit Vorrang und Herkunftsnachweis.
+
 ## 0.15.47 – Realistic Street Furniture
 - Automatische CC0-GLB-Downloads für Ampeln und Laternen, lokale Texturkonvertierung.
 - Servergesteuerte Original-Ampellinsen und instanzierte, zur Fahrbahn ausgerichtete Laternen mit Tag-/Nachtbeleuchtung.

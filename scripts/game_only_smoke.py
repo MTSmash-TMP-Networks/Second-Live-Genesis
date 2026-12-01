@@ -1482,6 +1482,11 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertEqual(len({p['index'] for p in parts}),len(parts))
                 d=row['door'];floor=row['bounds'][1][1]*.025
                 for i,p in enumerate(parts):
+                    b,s=p['bounds'];origin,size=row['bounds']
+                    for axis in (0,2):
+                        self.assertGreaterEqual(b[axis],origin[axis]+size[axis]*.085)
+                        self.assertLessEqual(b[axis]+s[axis],origin[axis]+size[axis]*.915+1e-6)
+                    self.assertAlmostEqual(b[1],floor,places=5)
                     self.assertFalse(any(prism_overlap(*p['bounds'],q) for q in parts[i+1:]))
                     self.assertTrue(any(q['id']==p['id'] for q in village.solids()))
                     # The complete entry and visit path remains free of furniture.

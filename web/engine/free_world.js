@@ -392,10 +392,10 @@ export class FreeWorldView{
     }
     if(part==='448'){
      const root=entry.doorPivot;
-     return root&&!row.door?.open&&Math.abs(root.rotation.y)<.025?[{root,kind:'wood'}]:[];
+     return root&&!row.door?.open&&Math.abs(root.rotation.y)<.025&&(!entry.slidingDoors||entry.slidingDoors.every(e=>Math.abs(e.leaf.position.z-e.z)<.025))?[{root,kind:entry.slidingDoors?'glass':'wood'}]:[];
     }
     const root=entry.imported||entry.fallback;
-    return [{root,kind:'wall',accept:p=>{const u=entry.mask.uniforms,lo=u.villageDoorMin.value,hi=u.villageDoorMax.value;return !(u.villageHasDoor.value&&p.x>=lo.x&&p.x<=hi.x&&p.y>=lo.y&&p.y<=hi.y&&p.z>=lo.z&&p.z<=hi.z)&&villageSurfaceIntact(row,p);},decorate:mesh=>{
+    return [{root,kind:'wall',accept:p=>{const u=entry.mask.uniforms,lo=u.villageDoorMin.value,hi=u.villageDoorMax.value;const inside=(a,b)=>p.x>=a.x&&p.x<=b.x&&p.y>=a.y&&p.y<=b.y&&p.z>=a.z&&p.z<=b.z;return !(u.villageHasDoor.value&&inside(lo,hi))&&!(u.villageInteriorClear.value&&inside(u.villageInteriorMin.value,u.villageInteriorMax.value))&&villageSurfaceIntact(row,p);},decorate:mesh=>{
      const material=mesh.material.clone();
      material.onBeforeCompile=shader=>patchVillageShader(shader,entry.mask.uniforms,false);
      material.customProgramCacheKey=()=> 'world-impact-fracture-v2-entrance';

@@ -246,6 +246,13 @@ finally:
                 if art.is_file() and not art.is_symlink() and 0 < art.stat().st_size <= 32*1024*1024:
                     (dest/'optional-village').mkdir(exist_ok=True)
                     shutil.copyfile(art,dest/'optional-village'/name)
+            # Local licensed city/service overrides survive regular updates.
+            for name in ('manifest.json','house-a.glb','house-b.glb','shop-a.glb','shop-b.glb','fuel.glb','workshop.glb','hospital.glb','ambulance.glb','tow-truck.glb','traffic-light.glb','street-lamp.glb'):
+                art = self.root/'optional-city-models'/name
+                limit = 64*1024 if name=='manifest.json' else 12*1024*1024
+                if art.is_file() and not art.is_symlink() and 0 < art.stat().st_size <= limit:
+                    (dest/'optional-city-models').mkdir(exist_ok=True)
+                    shutil.copyfile(art,dest/'optional-city-models'/name)
             dest.rename(folder)
         return folder
 

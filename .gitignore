@@ -14,3 +14,7 @@ web/engine/THREE-LICENSE.txt
 .sl-update/
 
 optional-village/*.glb
+
+# Operator-supplied models stay out of public Git history.
+optional-city-models/*.glb
+optional-city-models/manifest.json

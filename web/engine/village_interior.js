@@ -119,6 +119,15 @@ export function makeInteriorProp(item,mats){
  default:box([0,h/2,0],[d,h,w],'wood');
  }
  finish();
+ // Details (handles, cushions and books) must remain inside the server prop
+ // envelope. Fit merged local meshes without changing the saved item ID.
+ const actual=new THREE.Box3();
+ for(const mesh of root.children)if(mesh.isMesh){mesh.geometry.computeBoundingBox();actual.union(mesh.geometry.boundingBox);}
+ if(!actual.isEmpty()){
+  const size=actual.getSize(new THREE.Vector3()),c=actual.getCenter(new THREE.Vector3());
+  const scale=new THREE.Vector3(Math.min(1,d/Math.max(.001,size.x)),Math.min(1,h/Math.max(.001,size.y)),Math.min(1,w/Math.max(.001,size.z)));
+  for(const mesh of root.children)if(mesh.isMesh){mesh.scale.copy(scale);mesh.position.set(-c.x*scale.x,-actual.min.y*scale.y,-c.z*scale.z);}
+ }
  if(item.type==='lamp'){
   const light=new THREE.PointLight(0xffe6c2,0,8.5,2);light.position.set(0,h-.26,0);light.visible=false;light.castShadow=false;root.add(light);root.userData.interiorLight=light;
  }
@@ -131,7 +140,9 @@ export class VillageInterior{
   for(const row of rows)for(const item of row.interior||[]){
    const id=row.id+':'+item.index;wanted.add(id);
    let e=this.entries.get(id);
-   if(!e){const root=makeInteriorProp(item,this.materials);this.root.add(root);e={root,item};this.entries.set(id,e);}
+   const layout=JSON.stringify([item.type,item.bounds,item.side,item.flip,item.theme]);
+   if(e&&e.layout!==layout){e.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();if(o.isPointLight)o.dispose?.();});e.root.removeFromParent();this.entries.delete(id);e=null;}
+   if(!e){const root=makeInteriorProp(item,this.materials);this.root.add(root);e={root,item,layout};this.entries.set(id,e);}
    e.intact=(row.damage?.[item.index]||0)<4;e.root.visible=e.intact&&e.inRange!==false;
    if(!e.root.visible&&e.root.userData.interiorLight)e.root.userData.interiorLight.visible=false;
   }

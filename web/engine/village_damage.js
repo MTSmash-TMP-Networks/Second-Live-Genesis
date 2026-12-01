@@ -209,6 +209,10 @@ uniform float villageChanged;
 uniform float villageHasDoor;
 uniform vec3 villageDoorMin;
 uniform vec3 villageDoorMax;
+uniform float villageInteriorClear;
+uniform vec3 villageInteriorMin;
+uniform vec3 villageInteriorMax;
+bool villageInteriorHole(vec3 p){return villageInteriorClear>0.5&&all(greaterThanEqual(p,villageInteriorMin))&&all(lessThanEqual(p,villageInteriorMax));}
 bool villageDoorHole(vec3 p){return villageHasDoor>0.5&&all(greaterThanEqual(p,villageDoorMin))&&all(lessThanEqual(p,villageDoorMax));}
 float villageStageAt(vec3 p){
  if(villageChanged<0.5)return 0.0;
@@ -244,7 +248,7 @@ float villageStageAt(vec3 p){
 export function patchVillageShader(shader,uniforms){
  Object.assign(shader.uniforms,uniforms);
  shader.vertexShader='varying vec3 vVillageWorld;\n'+shader.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\nvVillageWorld=(modelMatrix*vec4(transformed,1.0)).xyz;');
- shader.fragmentShader=fragmentHeader+shader.fragmentShader.replace('#include <clipping_planes_fragment>','#include <clipping_planes_fragment>\nif(villageDoorHole(vVillageWorld))discard;float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;');
+ shader.fragmentShader=fragmentHeader+shader.fragmentShader.replace('#include <clipping_planes_fragment>','#include <clipping_planes_fragment>\nif(villageDoorHole(vVillageWorld)||villageInteriorHole(vVillageWorld))discard;float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;');
  // Only fully destroyed cells change the surface silhouette. Intact fragments
  // retain their original texture; local impact decals show individual hits.
 }
@@ -291,10 +295,10 @@ export class VillageDamageMask{
  constructor(row){
   this.data=new Float32Array(65*6*4);this.texture=new THREE.DataTexture(this.data,65,6,THREE.RGBAFormat,THREE.FloatType);
   this.texture.minFilter=this.texture.magFilter=THREE.NearestFilter;this.texture.generateMipmaps=false;this.texture.flipY=false;
-  this.uniforms={villageOrigin:{value:new THREE.Vector3(...row.bounds[0])},villageSize:{value:new THREE.Vector3(...row.bounds[1])},villageSites:{value:this.texture},villageChanged:{value:0},villageHasDoor:{value:row.door?1:0},villageDoorMin:{value:new THREE.Vector3(row.door?row.door.front-1.06:0,row.bounds[1][1]*.025+.001,row.door?row.door.z-row.door.width/2:0)},villageDoorMax:{value:new THREE.Vector3(row.door?row.door.front+1.06:0,row.door?.height||0,row.door?row.door.z+row.door.width/2:0)}};
+  this.uniforms={villageOrigin:{value:new THREE.Vector3(...row.bounds[0])},villageSize:{value:new THREE.Vector3(...row.bounds[1])},villageSites:{value:this.texture},villageChanged:{value:0},villageInteriorClear:{value:0},villageInteriorMin:{value:new THREE.Vector3()},villageInteriorMax:{value:new THREE.Vector3()},villageHasDoor:{value:row.door?1:0},villageDoorMin:{value:new THREE.Vector3(row.door?row.door.front-1.06:0,row.bounds[1][1]*.025+.001,row.door?row.door.z-row.door.width/2:0)},villageDoorMax:{value:new THREE.Vector3(row.door?row.door.front+1.06:0,row.door?.height||0,row.door?row.door.z+row.door.width/2:0)}};
   this.cuts=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial({color:0xc3b2a0,map:cutTexture(),roughness:.98,side:THREE.DoubleSide}));
   this.cuts.material.onBeforeCompile=shader=>{patchVillageShader(shader,this.uniforms);shader.fragmentShader=shader.fragmentShader.replace('float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;','');};
-  this.cuts.material.customProgramCacheKey=()=> 'village-cut-door-v1';
+  this.cuts.material.customProgramCacheKey=()=> 'village-cut-door-v2-fitted';
   this.cuts.castShadow=true;this.cuts.receiveShadow=true;this.key=null;this.update(row);
  }
  update(row){
@@ -318,7 +322,7 @@ export class VillageDamageMask{
    m.side=THREE.DoubleSide;m.shadowSide=THREE.DoubleSide;
    const before=m.onBeforeCompile,cache=m.customProgramCacheKey();
    m.onBeforeCompile=function(shader,renderer){before.call(this,shader,renderer);patchVillageShader(shader,uniforms);};
-   m.customProgramCacheKey=()=>cache+'|village-voronoi-v4-entrance|'+visible;m.needsUpdate=true;owned.add(m);return m;
+   m.customProgramCacheKey=()=>cache+'|village-voronoi-v5-fitted-room|'+visible;m.needsUpdate=true;owned.add(m);return m;
   }
   function clone(m){if(!copies.has(m))copies.set(m,patch(m.clone(),true));return copies.get(m);}
   root.traverse(o=>{

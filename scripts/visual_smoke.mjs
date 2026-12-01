@@ -948,6 +948,8 @@ import {VillageInterior,makeInteriorProp,interiorMaterials} from './village_inte
   const e=interior.get(row.id+':'+item.index),box=new THREE.Box3().setFromObject(e.root);
   assert.ok(!box.isEmpty()&&[...box.min.toArray(),...box.max.toArray()].every(Number.isFinite));
   assert.ok(e.root.children.some(m=>m.isMesh));
+  const [b,s]=item.bounds;
+  for(const [axis,i] of [['x',0],['y',1],['z',2]]){assert.ok(box.min[axis]>=b[i]-.0001);assert.ok(box.max[axis]<=b[i]+s[i]+.0001);}
  }
  const lamp=interior.get(row.id+':'+(512+types.indexOf('lamp'))),pos=lamp.root.position;
  interior.setNight(0,{x:pos.x,z:pos.z});assert.ok(lamp.root.userData.interiorLight.visible);
@@ -1120,7 +1122,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,towedVehiclePose,TrafficSignalView} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,hospitalShellPart,serviceClearances,serviceDamageZones,towedVehiclePose,TrafficSignalView} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1443,3 +1445,93 @@ import {prepareTrafficSignal,applyTrafficSignal,prepareStreetLamp,batchStreetLam
  assert.equal(signalColor('unmarked',[.8,.02,.02]),'red');assert.equal(signalColor('unmarked',[.8,.35,.01]),'yellow');assert.equal(signalColor('unmarked',[.03,.8,.03]),'green');
 }
 console.log('Real street furniture, independent traffic phases, lamp direction, instancing and light pool verified');
+
+import {measureBuildingEnvelope,measureFloor,alignFlatbed,fitBuildingShell} from './model_fit.js';
+{
+ const box=(root,size,pos)=>{const mesh=new THREE.Mesh(new THREE.BoxGeometry(...size),new THREE.MeshStandardMaterial());mesh.position.set(...pos);root.add(mesh);return mesh;};
+ const root=new THREE.Group();
+ box(root,[10,.30,8],[0,.15,0]);
+ box(root,[10,3,.18],[0,1.8,-3.91]);box(root,[10,3,.18],[0,1.8,3.91]);
+ box(root,[.18,3,7.64],[-4.91,1.8,0]);box(root,[.18,3,7.64],[4.91,1.8,0]);
+ box(root,[12,.15,11],[0,3.4,1]); // canopy outside the true footprint
+ const measured=measureBuildingEnvelope(root);
+ assert.ok(Math.abs(measured.box.min.x+5)<.2&&Math.abs(measured.box.max.x-5)<.2);
+ assert.ok(Math.abs(measured.box.min.z+4)<.2&&Math.abs(measured.box.max.z-4)<.2);
+ assert.ok(Math.abs(measured.floor-.30)<.04);
+ const truck=new THREE.Group();
+ box(truck,[2.1,.86,4.4],[0,.43,-1.0]);box(truck,[2.1,2.5,2.2],[0,1.25,2.1]);
+ alignFlatbed(truck);assert.ok(Math.abs(Math.abs(truck.rotation.y)-Math.PI)<1e-5);
+ const blocked=new THREE.Group();box(blocked,[2.4,2.6,6.6],[0,1.3,0]);
+ assert.throws(()=>alignFlatbed(blocked),/Pritsche/);
+ const row={id:'fitted-shop',kind:'shop',bounds:[[-85,0,-35],[10,6,10]],damage:{},door:{front:-75,side:1,z:-30,width:1.06,height:2.04,open:false}};
+ const scene=new THREE.Scene(),view=new VillageView(scene),entry={row,cityFit:true};
+ view.installDoor(entry);assert.equal(entry.slidingDoors.length,2);
+ assert.ok(Math.abs(entry.doorPivot.position.x+75.025)<1e-6);
+ row.door.open=true;view.updateDoor(entry);view.buildings.set('test',entry);view.step(1);
+ assert.ok(entry.slidingDoors.every(e=>Math.abs(e.leaf.position.z-e.z)>.52));
+ row.door.open=false;view.updateDoor(entry);view.step(1);
+ assert.ok(entry.slidingDoors.every(e=>Math.abs(e.leaf.position.z-e.z)<.001));
+ entry.doorPivot.removeFromParent();
+}
+console.log('Measured facade and floor, bounded props, fitted glass doors and actual recovery bed verified');
+
+{
+ const shell=new THREE.Group();
+ const mesh=(size,position)=>{const o=new THREE.Mesh(new THREE.BoxGeometry(...size),new THREE.MeshStandardMaterial());o.position.set(...position);shell.add(o);return o;};
+ mesh([16,.6,9],[0,.3,0]);
+ mesh([16,10,.3],[0,5.6,-4.35]);mesh([16,10,.3],[0,5.6,4.35]);
+ mesh([.3,10,8.4],[-7.85,5.6,0]);mesh([.3,10,8.4],[7.85,5.6,0]);
+ mesh([17,.2,9.7],[0,10.7,0]);
+ const fitted=fitBuildingShell(shell,[16,11.5,8.9],[0,0,-5],.12);
+ const bounds=new THREE.Box3().setFromObject(fitted);
+ assert.ok(bounds.min.y<.13&&Math.abs(bounds.max.y-11.5)<.001);
+ const position=[-33,0,-93],station={origin:position};
+ const cuts=serviceClearances('hospital',station);
+ assert.equal(cuts.length,2);
+ assert.ok(cuts.some(c=>c.id==='hospital:entry-opening'&&c.min[0]<-33&&c.max[0]>-33&&c.max[1]>=2.9));
+ for(const id of ['front-1','front--1','back','side-1','side--1','roof','upper-ward','canopy','lintel','sign','cross-v','cross-h'])assert.ok(hospitalShellPart('hospital:'+id),id);
+ for(const id of ['floor','forecourt','bed-0','cabinet-1','parking-line-0'])assert.ok(!hospitalShellPart('hospital:'+id),id);
+ const parts=[{id:'hospital:front-1',solid:true,hp:0,bounds:[[-33,0,-94],[4,4,.3]]},{id:'hospital:upper-ward',solid:true,hp:0,bounds:[[-41,4.5,-102],[16,7,8.6]]}];
+ const damage=serviceDamageZones('hospital',parts,new THREE.Box3(new THREE.Vector3(-41,0,-102),new THREE.Vector3(-25,11.5,-93)));
+ assert.equal(damage.length,2);assert.ok(damage.find(d=>d.id==='hospital:upper-ward').min[1]>4);
+ assert.ok(damage.find(d=>d.id==='hospital:front-1').max[1]<4.5);
+}
+console.log('Single grounded hospital shell, walkable entry and independent storey damage verified');
+
+
+{
+ const scene=new THREE.Scene(),view=new VehicleServiceView(scene,true),root=new THREE.Group();
+ const origin=[0,0,0],parts=[
+  {id:'hospital:front-1',bounds:[[1.525,0,-.86],[6.5,4.2,.32]],solid:true,hp:100,color:'#e8e9e5'},
+  {id:'hospital:upper-ward',bounds:[[-8,4.5,-9.3],[16,7,8.6]],solid:true,hp:100,color:'#d6dfe2'},
+  {id:'hospital:bed-0',bounds:[[-6.25,.125,-7.8],[1.1,.85,2]],solid:true,hp:100,color:'#fff'},
+  {id:'hospital:floor',bounds:[[-8,0,-9.5],[16,.12,9]],solid:false,hp:100,color:'#ddd'}
+ ];
+ view.station=root;scene.add(root);view.stationRow={origin,parts};
+ for(const part of parts){
+  const material=new THREE.MeshStandardMaterial({color:part.color}),mesh=new THREE.Mesh(new THREE.BoxGeometry(...part.bounds[1]),material),debris=new THREE.Group();
+  root.add(mesh,debris);view.partMeshes.set(part.id,{mesh,debris,material,original:new THREE.Color(part.color),part});
+ }
+ view.updateStationDamage();
+ assert.ok(view.partMeshes.get('hospital:front-1').mesh.visible);
+ const original=new THREE.Mesh(new THREE.BoxGeometry(16,11.5,8.9),new THREE.MeshStandardMaterial());
+ original.position.set(0,5.75,-5);root.add(original);
+ view.stationModels.set('hospital',original);
+ const mask=new ServiceModelDamage(original,'hospital',serviceClearances('hospital',view.stationRow));view.stationMasks.set('hospital',mask);
+ view.updateStationDamage();
+ assert.ok(original.visible);
+ assert.equal(view.partMeshes.get('hospital:front-1').mesh.visible,false);
+ assert.equal(view.partMeshes.get('hospital:upper-ward').mesh.visible,false);
+ assert.equal(view.partMeshes.get('hospital:bed-0').mesh.visible,true);
+ assert.equal(view.partMeshes.get('hospital:floor').mesh.visible,true);
+ assert.equal(mask.intact(new THREE.Vector3(0,1.3,-.7)),false);
+ parts[0].hp=0;view.updateStationDamage();
+ assert.equal(view.stationModels.get('hospital'),original);
+ assert.equal(view.partMeshes.get('hospital:front-1').debris.visible,true);
+ assert.ok(mask.intact(new THREE.Vector3(5,7,-.7)));
+ parts[0].hp=100;view.updateStationDamage();
+ assert.equal(view.partMeshes.get('hospital:front-1').debris.visible,false);
+ assert.equal(view.partMeshes.get('hospital:front-1').mesh.visible,false);
+ assert.ok(original.visible);
+}
+console.log('Hospital switches to a single imported shell; lobby stays usable after damage and repair');

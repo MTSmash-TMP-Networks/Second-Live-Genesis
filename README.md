@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.47 · Realistic Street Furniture**
+**v0.15.48 · Fitted Buildings & Recovery Models**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.48 – Fitted Buildings & Recovery Models
+
+- Die Dorfmodelle werden anhand der gemessenen Außenwandflächen und der begehbaren Bodenhöhe statt des gesamten Modell-Bounding-Box einschließlich Vordach und Fundament eingepasst. Eingebaute dekorative Möbel und Innenraumflächen werden im spielbaren Erdgeschoss ausgeblendet. Die serverseitige Einrichtung bleibt interaktiv; auch Details müssen innerhalb der jeweiligen Kollisionsmaße liegen. Die Eingangsbereiche erhalten Glas-Schiebetüren in Geschäften und passende Holzflügel in Häusern. Gespeicherte Schadens-IDs, Sitzplätze und NPC-Wege bleiben erhalten.
+- Das Krankenhaus ist ein einziges Modell mit eingepasstem Boden und ebenerdigem Eingang (kein Gebäude mehr auf einem zweiten Altbau). Die alte Fassade wird vollständig ausgeblendet; Lobby, Betten, Parkplatz und getrennte Schadensbereiche bleiben erhalten.
+- Werkstattboden wird über mehrere Messpunkte an den Parkplatz angepasst. Der Abschleppdienst bevorzugt einen detaillierten [Recovery Truck von Vinish.dev](https://vinish.dev/free-3d-models/trucks) mit separater Ladefläche (CC BY 4.0, Ausrichtung/Skalierung angepasst). Download ausschließlich über veröffentlichte Kataloglinks, mit Lizenz- und Strukturprüfung. Die bisherige CC0-Quelle bleibt als Alternative. Im Browser werden Fahrerhaus, Pritschenrichtung, freie Ladefläche und Ladehöhe geprüft; ungeeignete Modelle werden nicht geladen.
+- Lizenzierte GTA-kompatible Stadt- und Service-GLBs können über [optional-city-models](optional-city-models/README.md) beim regulären Update Vorrang erhalten. Kein Smartphone-Paketimport, keine GTA-Originaldateien im öffentlichen Repository und keine Annahme, dass kostenlose GTA-/FiveM-Downloads eine Weiterverbreitung in einem unabhängigen Spiel erlauben. Die ursprüngliche Lizenz/Quelle bleibt im Manifest.
+- Regressionen für Boden, Fassaden, Möbelgrenzen, Glasschiebetüren, Ladeflächen und die lokale Modellliste. Die physische Welt behält ihre festen Abmessungen; neue Fremdmodelle müssen weiterhin visuell geprüft werden.
 
 ## Neu in 0.15.47 – Realistic Street Furniture
 
