@@ -145,6 +145,58 @@ class GameOnlyTest(unittest.TestCase):
             self.assertNotIn('a',world.players)
 
 
+    def test_player_vehicle_enters_water_sinks_and_releases_driver(self):
+        from free_world import FreeWorld
+        from free_traffic import HEIGHT,recovery_at,vehicle_condition,reset_motion
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            session=world.enter('a',{'slot':0,'nickname':'Lake test','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];traffic=world.traffic
+            car=traffic.cars['car-11'];lake=world.terrain.doc['lakes'][0]
+            self.assertGreater(traffic.water_depth(lake['x'],lake['z']),HEIGHT+.5)
+            static=traffic.static(world);start=None
+            for sign in (-1,1):
+                for axis in (0,2):
+                    for j in range(80,35,-1):
+                        x,z=lake['x'],lake['z']
+                        if axis==0:x+=sign*lake['rx']*j/100
+                        else:z+=sign*lake['rz']*j/100
+                        depth=traffic.water_depth(x,z)
+                        if not .02<depth<.30:continue
+                        p=[x,world.terrain.height(x,z)+.085,z]
+                        yaw=sign*math.pi/2 if axis==0 else (0. if sign>0 else math.pi)
+                        if not traffic.occupied(world,car,p,yaw,static,walkers=False,allow_water=True):
+                            start=(p,yaw);break
+                    if start:break
+                if start:break
+            self.assertIsNotNone(start,'actual lake has a clear shallow entry')
+            p,yaw=start
+            car.update(position=p[:],yaw=yaw,owner='a',ownerLife=row['life'],seatSlot=0,npc=False,parked=False,speed=3.,input=[1.,0.],inputAt=now[0])
+            reset_motion(car);car['speed']=3.
+            row.update(vehicle=car['id'],position=p[:],yaw=yaw)
+            old_life=row['life'];states=[];entry_y=None;notice=[]
+            for _ in range(40):
+                now[0]+=.20
+                result=world.request('a',{'action':'update','lease':session['lease'],'life':row['life'],
+                    'drive':[1.,0.],'position':row['position'][:],'yaw':row['yaw'],'stance':'walk','weapon':None})
+                state=vehicle_condition(car);states.append(state);notice.append(result['notice'])
+                if state=='sinking':
+                    entry_y=car['position'][1] if entry_y is None else entry_y
+                    self.assertEqual(next(c for c in result['vehicles'] if c['id']==car['id'])['rpm'],0)
+                if state in ('submerged','flooded'):break
+            self.assertIn('sinking',states)
+            self.assertEqual(vehicle_condition(car),'submerged',car)
+            self.assertLess(car['position'][1],entry_y-.7)
+            self.assertLess(car['position'][1]+HEIGHT,car['sinkLevel'])
+            self.assertAlmostEqual(car['position'][1],world.terrain.height(car['position'][0],car['position'][2])+.085)
+            self.assertIsNone(row['vehicle']);self.assertGreater(row['life'],old_life)
+            self.assertIsNone(recovery_at(car));self.assertIsNone(car['fireAt']);self.assertIsNone(car['explodedAt'])
+            self.assertTrue(any('sinkt' in n for n in notice))
+            with self.assertRaises(CaptureError):traffic.enter(world,'a',row,{'id':car['id']},now[0])
+            with self.assertRaises(CaptureError):traffic.repair(world,row,{'id':car['id']})
+            self.assertEqual(car['hp'],0)
+
     def test_arcade_drivetrain_gears_brakes_and_grip(self):
         from vehicle_handling import PROFILES, drive_step, reset_motion, profile, road_grip, road_segments
         def run(c,steps,gas,turn=0.,brake=False,surface=1.):
@@ -789,11 +841,13 @@ class GameOnlyTest(unittest.TestCase):
     def test_natural_terrain_persistence_and_migration(self):
         import sqlite3
         from contextlib import closing
-        from free_terrain import Terrain, build_terrain, load_terrain, CONFIG, N
+        from free_terrain import Terrain, build_terrain, load_terrain, ensure_lake_depth, CONFIG, N
         from village import make_scenery
         t=Terrain(build_terrain());self.assertEqual(len(t.heights),N*N)
         self.assertGreater(max(t.heights),1000);self.assertEqual(len(t.doc['lakes']),2)
-        for lake in t.doc['lakes']:self.assertGreater(t.water(lake['x'],lake['z']),0)
+        for lake in t.doc['lakes']:
+            self.assertGreater(t.water(lake['x'],lake['z'])-t.height(lake['x'],lake['z']),2.5)
+        self.assertFalse(ensure_lake_depth(t.doc),'depth migration is idempotent')
         old=make_scenery();new=make_scenery(t)
         self.assertGreater(len(new),len(old));self.assertEqual([r['id'] for r in new[:len(old)]],[r['id'] for r in old])
         for row in new:

@@ -427,6 +427,8 @@ class FreeWorld:
         # a valid revision even though Python treats it as an int subclass).
         if type(revision) is not int:revision=-1
         self.release_invalid_seats(self.clock())
+        vehicle_notice=row.pop('vehicleNotice','')
+        if not notice:notice=vehicle_notice
         wall_time=self.day.wall()
         peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
         out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.own_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}

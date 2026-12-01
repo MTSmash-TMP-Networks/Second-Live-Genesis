@@ -65,6 +65,24 @@ def ensure_roads(doc):
 def lake_radius(x,z,lake):
     return math.hypot((x-lake['x'])/lake['rx'],(z-lake['z'])/lake['rz'])
 
+LAKE_DEPTH_VERSION=1
+
+def ensure_lake_depth(doc,blocks=()):
+    """Deepen only the already wet inner basin, preserving shore and builds."""
+    if doc.get('lakeDepthVersion')==LAKE_DEPTH_VERSION:return False
+    heights=doc['heights']
+    for lake in doc.get('lakes',[]):
+        if any(distance_rect(lake['x'],lake['z'],b,s)<max(lake['rx'],lake['rz'])+3 for b,s in blocks):continue
+        for j in range(max(0,math.floor((lake['z']-lake['rz']+H)/STEP)),min(N,math.ceil((lake['z']+lake['rz']+H)/STEP)+1)):
+            for i in range(max(0,math.floor((lake['x']-lake['rx']+H)/STEP)),min(N,math.ceil((lake['x']+lake['rx']+H)/STEP)+1)):
+                x,z=-H+i*STEP,-H+j*STEP;k=j*N+i
+                d=lake_radius(x,z,lake)
+                if d>=.70 or heights[k]>=round((lake['level']-.025)*100):continue
+                depth=3.0*smooth((.70-d)/.45)
+                heights[k]=min(heights[k],round((lake['level']-depth)*100))
+    doc['lakeDepthVersion']=LAKE_DEPTH_VERSION
+    return True
+
 def build_terrain(blocks=()):
     # A lake is skipped if an existing build occupies its future basin/bank.
     lakes=[l for l in CONFIG['lakes'] if not any(distance_rect(l['x'],l['z'],b,s)<max(l['rx'],l['rz'])*1.4+3 for b,s in blocks)]
@@ -93,7 +111,7 @@ def build_terrain(blocks=()):
                 if d<10:y*=smooth((d-3)/7)
             heights.append(max(0,min(2150,round(y*100))))
     doc={'version':CONFIG['version'],'step':STEP,'half':H,'heights':heights,'lakes':lakes,'paths':CONFIG['paths']}
-    ensure_roads(doc)
+    ensure_roads(doc);ensure_lake_depth(doc,blocks)
     return doc
 
 class Terrain:
@@ -171,7 +189,8 @@ def load_terrain(db,blocks):
     row=db.execute('SELECT data FROM free_terrain WHERE id=1').fetchone()
     if row:
         doc=json.loads(row[0]);terrain=Terrain(doc)
-        if ensure_roads(doc):db.execute('UPDATE free_terrain SET data=? WHERE id=1',(json.dumps(doc,separators=(',',':')),))
+        road_changed=ensure_roads(doc);depth_changed=ensure_lake_depth(doc,blocks)
+        if road_changed or depth_changed:db.execute('UPDATE free_terrain SET data=? WHERE id=1',(json.dumps(doc,separators=(',',':')),))
         return terrain
     doc=build_terrain(blocks)
     db.execute('INSERT INTO free_terrain VALUES(1,?)',(json.dumps(doc,separators=(',',':')),))

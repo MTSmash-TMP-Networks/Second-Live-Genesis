@@ -15,8 +15,13 @@ HEIGHT=1.65
 FIRE_SECONDS=6.0
 WRECK_FIRE_SECONDS=12.0
 FIRE_HP=15
+SINK_SECONDS=4.5
+SINK_RECYCLE_SECONDS=60.
 
 def vehicle_condition(c):
+    if c.get('sinkingAt') is not None:
+        if c.get('sunkAt') is None:return 'sinking'
+        return 'submerged' if c.get('sinkDepth',0.)>=HEIGHT+.12 else 'flooded'
     if c.get('explodedAt') is not None:return 'exploded'
     if c.get('fireAt') is not None:return 'burning'
     if c['hp']<=30:return 'heavy-smoke'
@@ -127,6 +132,7 @@ def driver_game_ray(c,origin,direction,limit,ray_box):
     return ray_box(local,d,[-.76,.54 if low else .72,-.78],[.72,.80 if low else .94,1.18],limit)
 
 def recovery_at(c):
+    if c.get('sinkingAt') is not None:return None
     value=c.get('explodedAt')
     return value if value is not None else c.get('driverDisabledAt')
 
@@ -226,7 +232,8 @@ class Traffic:
                          'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),
                          'impactSeq':c.get('impactSeq',0),'impactAge':max(0.,now-c['soundImpactAt']) if c.get('soundImpactAt') is not None else None,
                          'impactMaterial':c.get('impactMaterial'),'impactPower':c.get('impactPower',0.),'impactPosition':c.get('impactPosition'),
-                         'condition':vehicle_condition(c),'explosionSeq':c.get('explosionSeq',0),'towed':bool(c.get('towed')),'serviceState':c.get('serviceState'),
+                         'condition':vehicle_condition(c),'sinkAge':c.get('sinkElapsed') if c.get('sinkingAt') is not None else None,
+                          'waterLevel':c.get('sinkLevel'),'explosionSeq':c.get('explosionSeq',0),'towed':bool(c.get('towed')),'serviceState':c.get('serviceState'),
                          'fireRemaining':max(0.,FIRE_SECONDS-(now-c['fireAt'])) if c.get('fireAt') is not None and c.get('explodedAt') is None else None,
                          'explosionAge':max(0.,now-c['explodedAt']) if c.get('explodedAt') is not None else None})
         return rows
@@ -247,6 +254,7 @@ class Traffic:
         if getattr(self,'medical',None):self.medical.detach_driver(c)
         c.pop('passPath',None);c.pop('passTrail',None)
         c.pop('eventAvatar',None)
+        for key in ('sinkingAt','sunkAt','sinkElapsed','sinkStart','sinkTarget','sinkLevel','sinkDepth','sinkDirection'):c.pop(key,None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf,fireAt=None,explodedAt=None)
         reset_motion(c);c.pop('towRetryAt',None)
@@ -437,6 +445,7 @@ class Traffic:
     def repair(self,world,row,data):
         key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
         c=self.cars[key]
+        need(c.get('sinkingAt') is None,'Fahrzeug hat Wasserschaden - keine Reparatur im Wasser')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
         need(c['owner'] is None and not c.get('eventDriver') and abs(c['speed'])<.5,'Fahrzeug muss unbesetzt und angehalten sein')
         now=self.last
@@ -456,14 +465,17 @@ class Traffic:
         return c if c and c['owner'] is not None else None
     def static(self,world):
         return list(world.solid_rows())
-    def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None):
+    def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False):
         b,s=car_bounds(p,yaw)
         if abs(p[0])+s[0]/2>149.6 or abs(p[2])+s[2]/2>149.6:return True
-        if self.terrain.water(p[0],p[2])>p[1]+.1:return True
-        # Avoid cliffs and excessive cross-slope. Arcade driving, not a rigid body.
-        for x,z in ((-.82,-1.8),(.82,-1.8),(-.82,1.8),(.82,1.8)):
-            q=local_point(p,yaw,x,z)
-            if abs(self.terrain.height(q[0],q[2])-(p[1]-.085))>.85:return True
+        if not allow_water and self.terrain.water(p[0],p[2])>p[1]+.1:return True
+        # Player cars may enter the wet shore. Dry terrain and NPC path
+        # collision rules are unchanged.
+        wheels=[local_point(p,yaw,x,z) for x,z in ((-.82,-1.8),(.82,-1.8),(-.82,1.8),(.82,1.8))]
+        wet=allow_water and (self.water_depth(p[0],p[2])>.025 or any(self.water_depth(q[0],q[2])>.025 for q in wheels))
+        if not wet:
+            for q in wheels:
+                if abs(self.terrain.height(q[0],q[2])-(p[1]-.085))>.85:return True
         for box in static:
             if vehicle_solid_intersects(p,yaw,box):return True
         if self.service and self.service.blocks(b,s):return True
@@ -522,6 +534,7 @@ class Traffic:
         need(not row.get('seat') and not row.get('vehicle'),'Bitte zuerst aufstehen oder aussteigen')
         key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
         c=self.cars[key]
+        need(c.get('sinkingAt') is None,'Fahrzeug ist im Wasser versunken')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
         need(c['owner'] is None,'Fahrzeug ist bereits besetzt')
         need(not c.get('eventDriver') or c.get('driverHp',100)<=0,'Fahrzeug wird gerade vom Sonder-NPC gefahren')
@@ -567,8 +580,76 @@ class Traffic:
         value=data.get('drive',[0.,0.])
         need(isinstance(value,list) and len(value)==2 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in value),'Ungueltige Fahrzeugsteuerung',400)
         brake=data.get('handbrake',False);need(type(brake) is bool,'Ungueltige Fahrzeugbremse',400)
-        c.update(input=[clamp(x,-1.,1.) for x in value],inputAt=now,handbrake=brake)
+        c.update(input=[0.,0.] if c.get('sinkingAt') is not None else [clamp(x,-1.,1.) for x in value],inputAt=now,handbrake=brake)
         row.update(position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
+    def water_depth(self,x,z):
+        level=self.terrain.water(x,z)
+        return max(0.,level-self.terrain.height(x,z)) if level>0 else 0.
+
+    def begin_sink(self,world,c,p,yaw,speed,now,static):
+        """One shared state transition, with a swept drift to a real lake bed."""
+        level=self.terrain.water(p[0],p[2])
+        if not level or c.get('sinkingAt') is not None:return False
+        start=[p[0],max(p[1],level-.18),p[2]]
+        target=[p[0],self.terrain.height(p[0],p[2])+.085,p[2]]
+        lake=next((l for l in self.terrain.doc['lakes'] if math.hypot((p[0]-l['x'])/l['rx'],(p[2]-l['z'])/l['rz'])<1),None)
+        best=self.water_depth(p[0],p[2])
+        if lake and best<HEIGHT+.55:
+            dx,dz=lake['x']-p[0],lake['z']-p[2];dist=math.hypot(dx,dz)
+            if dist>1e-6:
+                reach=min(10.,dist)
+                for i in range(1,math.ceil(reach/.25)+1):
+                    d=min(reach,i*.25);x=p[0]+dx*d/dist;z=p[2]+dz*d/dist
+                    depth=self.water_depth(x,z)
+                    if depth<.12:break
+                    q=[x,self.terrain.height(x,z)+.085,z]
+                    if self.occupied(world,c,[x,max(q[1],level-.15),z],yaw,static,walkers=False,allow_water=True) or self.occupied(world,c,q,yaw,static,walkers=False,allow_water=True):break
+                    if depth>best:best=depth;target=q
+                    if best>=HEIGHT+.55:break
+        owner=world.players.get(c['owner'])
+        c.pop('passPath',None);c.pop('passTrail',None);c.pop('contactVelocity',None)
+        c.update(position=start,yaw=yaw,hp=0,fireAt=None,explodedAt=None,wreckedAt=now,driverDisabledAt=None,
+                 sinkingAt=now,sunkAt=None,sinkElapsed=0.,sinkStart=start[:],sinkTarget=target,
+                 sinkDepth=best,sinkLevel=level,sinkDirection=1. if speed>=0 else -1.,
+                 speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],parked=False)
+        reset_motion(c);c['rpm']=0.
+        if owner:
+            owner.update(position=start[:],yaw=yaw,weapon=None,vehicleNotice='Wasser im Motor - Fahrzeug sinkt! Aussteigen mit E.')
+        return True
+
+    def sink_step(self,world,c,step,now,static):
+        if c.get('sunkAt') is not None:
+            # Leave wrecks where they sank while a player can see them.
+            if now-c['sunkAt']>=SINK_RECYCLE_SECONDS and all(math.dist(r['position'],c['position'])>55 for r in world.players.values()):
+                route=self.routes[c['route']];x,z,yaw=route.sample(c['d']);q=[x,self.terrain.height(x,z)+.085,z]
+                if all(math.dist(r['position'],q)>55 for r in world.players.values()) and not self.occupied(world,c,q,yaw,static):
+                    self.reset_damage(c);c.update(position=q,yaw=yaw,npc=not c.get('driverAway',False),speed=0.,parked=False,abandoned=None,spawnSeq=c['spawnSeq']+1)
+            return
+        elapsed=min(SINK_SECONDS,c['sinkElapsed']+step);c['sinkElapsed']=elapsed
+        t=elapsed/SINK_SECONDS;drift=t*t*(3-2*t)
+        a,b=c['sinkStart'],c['sinkTarget'];p=c['position']
+        x=a[0]+(b[0]-a[0])*drift;z=a[2]+(b[2]-a[2])*drift
+        y=max(self.terrain.height(x,z)+.085,a[1]+(b[1]-a[1])*t)
+        q=[x,y,z]
+        if self.water_depth(x,z)<.025 or self.occupied(world,c,q,c['yaw'],static,walkers=False,allow_water=True):
+            # A new obstruction stops horizontal drift. Never cross it.
+            x,z=p[0],p[2];bottom=self.terrain.height(x,z)+.085
+            q=[x,max(bottom,p[1]-max(0.,p[1]-bottom)*step/max(step,SINK_SECONDS-elapsed+step)),z]
+            c['sinkTarget']=[x,bottom,z];c['sinkStart'][0]=x;c['sinkStart'][2]=z
+        c.update(position=q,speed=0.,rpm=0.,pitch=.17*c['sinkDirection']*math.sin(math.pi*t),roll=.045*math.sin(math.pi*t))
+        owner=c.get('owner');row=world.players.get(owner)
+        if row and row.get('vehicle')==c['id']:
+            row.update(position=q[:],yaw=c['yaw'],weapon=None)
+            if elapsed>=3.2:
+                exit_p=self.safe_exit(world,c,owner)
+                self.release(owner,row,now)
+                row.update(position=exit_p if exit_p is not None else world.vehicle_explosion_spawn(),hp=100,life=row['life']+1,
+                           yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk',
+                           vehicleNotice='Fahrzeug im Wasser verloren - du bist wieder in Sicherheit.')
+        if elapsed>=SINK_SECONDS:
+            c['position'][1]=self.terrain.height(c['position'][0],c['position'][2])+.085
+            c.update(sunkAt=now,sinkDepth=self.water_depth(c['position'][0],c['position'][2]),pitch=0.,roll=0.,rpm=0.)
+
     def tick(self,world,now):
         dt=clamp(now-self.last,0.,.5);self.last=now
         if not self.cars:return
@@ -596,6 +677,8 @@ class Traffic:
             sim_now=now-(count-i-1)*step
             self.flow.advance(sim_now)
             for c in self.cars.values():
+                if c.get('sinkingAt') is not None:
+                    self.sink_step(world,c,step,sim_now,static);continue
                 if c.get('towed') or c.get('serviceState')=='repairing':continue
                 if c.get('serviceState')=='departing':
                     if c.get('fireAt') is not None or c['hp']<=0:
@@ -635,7 +718,11 @@ class Traffic:
                         t=i/pieces;a=wrap(yaw+wrap(angle-yaw)*t)
                         probe=[p[0]+dx*t,0.,p[2]+dz*t]
                         probe[1]=self.terrain.height(probe[0],probe[2])+.085
-                        if self.occupied(world,c,probe,a,static):
+                        if not self.occupied(world,c,probe,a,static,allow_water=True):
+                            if self.water_depth(probe[0],probe[2])>=.35:
+                                self.begin_sink(world,c,probe,a,speed,sim_now,static);break
+                            q=probe;actual=a;continue
+                        if self.occupied(world,c,probe,a,static,allow_water=True):
                             incoming=speed
                             allowed,speed=self.player_impact(world,c,probe,a,incoming,static,sim_now)
                             if allowed:
@@ -646,6 +733,7 @@ class Traffic:
                             else:c.update(sideSpeed=0.,yawRate=0.,slip=0.)
                             brake=True;break
                         q=probe;actual=a
+                    if c.get('sinkingAt') is not None:continue
                     angle=actual
                     if c['hp']<=0:speed=0.
                     c.update(position=q,yaw=angle,speed=speed,brake=brake or abs(speed)<abs(old)-.08,indicator=0)
