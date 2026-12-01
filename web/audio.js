@@ -119,13 +119,13 @@ export function engineNoiseWave(rate){
  return wave;
 }
 export class GameAudio {
-  constructor(){this.ctx=null;this.buffers=new Map();this.sources=new Set();this.enabled=true;this.volume=.55;this.variant=0;try{const saved=JSON.parse(localStorage.getItem('sl_audio_v1')||'null');if(saved){this.enabled=saved.enabled!==false;this.volume=clamp(saved.volume);}}catch{}}
+  constructor(){this.ctx=null;this.buffers=new Map();this.sources=new Set();this.enabled=true;this.volume=.55;this.variant=0;try{const saved=JSON.parse(localStorage.getItem('sl_audio_v1')||'null');if(saved){this.enabled=saved.enabled!==false;if(Number.isFinite(saved.volume))this.volume=clamp(saved.volume);}}catch{}}
   configure(enabled,volume){this.enabled=!!enabled;this.volume=clamp(volume);try{localStorage.setItem('sl_audio_v1',JSON.stringify({enabled:this.enabled,volume:this.volume}));}catch{}this.applyVolume();if(!this.enabled)this.stopAll();}
   applyVolume(){if(this.master)this.master.gain.setTargetAtTime(this.enabled?this.volume*.55:0,this.ctx.currentTime,.02);}
   async unlock(){try{if(!this.ctx){const C=globalThis.AudioContext||globalThis.webkitAudioContext;if(!C)return false;this.ctx=new C();const c=this.ctx;this.master=c.createGain();this.master.gain.value=this.enabled?this.volume*.55:0;const limiter=c.createDynamicsCompressor();limiter.threshold.value=-19;limiter.knee.value=14;limiter.ratio.value=12;limiter.attack.value=.003;limiter.release.value=.18;this.master.connect(limiter).connect(c.destination);this.reverb=c.createConvolver();const ir=c.createBuffer(2,Math.ceil(c.sampleRate*.37),c.sampleRate);for(let ch=0;ch<2;ch++){const a=ir.getChannelData(ch),r=rand(1105+ch*71);for(let i=0;i<a.length;i++)a[i]=r()*Math.pow(1-i/a.length,3)*.21;}this.reverb.buffer=ir;const wet=c.createGain();wet.gain.value=.18;this.reverb.connect(wet).connect(this.master);
       const bytes=Uint8Array.from(atob(HELLO_MP3),v=>v.charCodeAt(0));
       this.greetingReady=c.decodeAudioData(bytes.buffer).then(buffer=>{this.buffers.set('greeting:0',buffer);return true;}).catch(()=>false);
-    }if(this.ctx.state!=='running')await this.ctx.resume();return this.ctx.state==='running';}catch{return false;}}
+    }if(this.ctx.state!=='running')await this.ctx.resume();if(this.ctx.state==='running'&&this.enabled&&!this.recordingReady)void this.loadEngineRecordings();return this.ctx.state==='running';}catch(error){this.audioError=String(error?.message||error).slice(0,120);return false;}}
   listener(eye,dir){const l=this.ctx?.listener;if(!l)return;try{if(l.positionX){l.positionX.value=eye[0];l.positionY.value=eye[1];l.positionZ.value=eye[2];l.forwardX.value=dir[0];l.forwardY.value=dir[1];l.forwardZ.value=dir[2];l.upX.value=0;l.upY.value=1;l.upZ.value=0;}else{l.setPosition(...eye);l.setOrientation(...dir,0,1,0);}}catch{}}
   play(kind,position=null,variant=null,gain=1){const c=this.ctx;if(!this.enabled||!c||c.state!=='running'||this.sources.size>=28)return false;try{const v=kind==='greeting'?0:(variant??this.variant++%4),key=kind+':'+v;let buffer=this.buffers.get(key);if(kind==='greeting'&&!buffer)return false;if(!buffer){const wave=soundWave(kind,c.sampleRate,v);buffer=c.createBuffer(1,wave.length,c.sampleRate);buffer.copyToChannel(wave,0);this.buffers.set(key,buffer);}const source=c.createBufferSource(),level=c.createGain();source.buffer=buffer;level.gain.value=(kind==='greeting'?1.5:kind==='shot'?.82:kind==='impact'?.48:kind==='thunder'?.82:kind==='explosion'?1.1:.55)*clamp(gain);source.connect(level);let node=level,panner=null;if(position&&position.every(Number.isFinite)&&c.createPanner){panner=c.createPanner();panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=kind==='explosion'?7:kind.startsWith('crash-')?4:1.2;panner.maxDistance=kind==='explosion'?100:kind.startsWith('crash-')?85:20;panner.rolloffFactor=.8;if(panner.positionX){panner.positionX.value=position[0];panner.positionY.value=position[1];panner.positionZ.value=position[2];}else panner.setPosition(...position);level.connect(panner);node=panner;}node.connect(this.master);if(kind==='shot'||kind==='impact'||kind==='door'||kind==='explosion'||kind.startsWith('crash-'))node.connect(this.reverb);this.sources.add(source);source.onended=()=>{this.sources.delete(source);source.disconnect();level.disconnect();panner?.disconnect();};source.start();return true;}catch{return false;}}
   weather(rain,sheltered=false,thunder=false){
@@ -183,14 +183,14 @@ export class GameAudio {
       for(const name of ['driving','muscle','truck']){
         if(samples.has(name))banks[name]={name,buffers:[samples.get(name)],centers:[0],family:name};
       }
-      if(!banks.driving||!samples.has('tyre'))throw Error('Required recorded vehicle audio missing');
-      this.engineBanks=banks;this.tyreRecording=samples.get('tyre');
+      if(!Object.keys(banks).length)throw Error('No recorded engine audio decoded');
+      this.engineBanks=banks;this.tyreRecording=samples.get('tyre');this.audioError='';
       this.recordingStatus=['innen '+(banks.inside?'4/4':'Ersatzaufnahme'),'außen '+(banks.outside?'4/4':'Ersatzaufnahme'),banks.muscle?'Muscle':'',banks.truck?'LKW':''].filter(Boolean).join(' | ');
       return this.engineRecordings;
     })().catch(error=>{
       this.recordingStatus='Aufnahmen fehlen – erneuter Versuch';this.engineBanks=null;this.engineRecordings=[];this.tyreRecording=null;
       this.recordingRetryAt=Date.now()+15000;this.recordingReady=null;
-      console.warn('Vehicle recordings:',error.message||error);return [];
+      this.audioError=String(error?.message||error).slice(0,120);console.warn('Vehicle recordings:',this.audioError);return [];
     });
     return this.recordingReady;
   }
@@ -198,7 +198,7 @@ export class GameAudio {
     const banks=this.engineBanks;if(!banks)return null;
     if((row.assetModel==='service-truck'||row.assetModel==='boxy-off-roader')&&banks.truck)return banks.truck;
     if(row.assetModel==='muscle-coupe'&&banks.muscle)return banks.muscle;
-    return inside?(banks.inside||banks.outside||banks.driving):(banks.outside||banks.inside||banks.driving);
+    return (inside?(banks.inside||banks.outside||banks.driving):(banks.outside||banks.inside||banks.driving))||banks.muscle||banks.truck;
   }
   createEngineVoice(bank,spatial,inside){
     const c=this.ctx,filter=c.createBiquadFilter(),level=c.createGain(),panner=spatial&&c.createPanner?c.createPanner():null;
@@ -261,7 +261,7 @@ export class GameAudio {
   }
   engine(row,throttle=0,inside=true){
     const c=this.ctx;
-    if(!this.enabled||!c||c.state!=='running'||!row||row.rpm===0){this.stopEngine();return;}
+    if(!this.enabled||!c||c.state!=='running'||!row||row.rpm===0||row.condition==='sinking'||row.condition==='submerged'){this.stopEngine();return;}
     if(typeof row==='number')row={speed:row};
     if(!this.recordingReady)this.loadEngineRecordings();
     const bank=this.engineBank(row,inside);
@@ -271,7 +271,7 @@ export class GameAudio {
       if(this.engineNodes?.identity!==identity)this.stopEngine();
       if(!this.engineNodes){this.engineNodes=this.createEngineVoice(bank,false,inside);this.engineNodes.identity=identity;}
       this.updateEngineVoice(this.engineNodes,row,throttle);
-    }catch{this.stopEngine();}
+    }catch(error){this.audioError=String(error?.message||error).slice(0,120);this.stopEngine();}
   }
   traffic(rows,eye,own=null,limit=4){
     const c=this.ctx;

@@ -10,6 +10,7 @@ import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
 import {applyRoomAvatarPose,resetRoomAvatarPose} from './avatar_room_pose.js';
+import {terrainHeight,terrainWater} from './free_terrain.js';
 
 const WIDTH=1.95,LENGTH=4.8,HALF_W=WIDTH/2,HALF_L=LENGTH/2;
 const KINDS=new Set(['sedan','hatchback','suv','taxi']);
@@ -1266,6 +1267,7 @@ export class VehicleServiceView{
   for(const material of this.vehicleModel?this.vehicleModel.lighting.materials:[this.beacon])if(material)material.emissiveIntensity=intensity;
  }
  clear(){
+  removeVehicleContactShadow(this.contactShadow);this.contactShadow=null;this.shadowPrepared=false;this.shadowModel=null;
   this.station?.removeFromParent();this.truck?.removeFromParent();
   this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.stationMasks.clear();this.stationSigns.clear();this.partMeshes.clear();this.modelStatus={};this.modelErrors={};this.retryModels.clear();this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
   for(const r of this.owned)r.dispose?.();
@@ -1324,6 +1326,44 @@ export class TrafficSignalView{
  step(player,radius){for(const item of this.items.values())item.root.visible=Math.hypot(item.root.position.x-player.x,item.root.position.z-player.z)<radius+15;}
  clear(){for(const item of this.items.values())item.root.removeFromParent();this.items.clear();this.root.removeFromParent();}
 }
+// Cheap ground-conforming shadow generated once per car and updated with its
+// exact interpolated display pose. Never increase the static sun map rate.
+export function makeVehicleContactShadow(width=1.95,length=4.8){
+ const n=48,pixels=new Uint8Array(n*n*4);
+ for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+  const x=Math.abs((i+.5)/n*2-1),z=Math.abs((j+.5)/n*2-1);
+  const d=Math.hypot(Math.max(0,x-.53)/.47,Math.max(0,z-.72)/.28);
+  const v=Math.max(0,1-d),a=v*v*(3-2*v);
+  const k=(j*n+i)*4;pixels[k]=pixels[k+1]=pixels[k+2]=255;pixels[k+3]=Math.round(230*a);
+ }
+ const texture=new THREE.DataTexture(pixels,n,n,THREE.RGBAFormat);
+ texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.needsUpdate=true;
+ const geometry=new THREE.PlaneGeometry(width*1.50,length*1.28,4,8);geometry.rotateX(-Math.PI/2);
+ const local=geometry.attributes.position.array.slice();
+ const material=new THREE.MeshBasicMaterial({color:0x101514,map:texture,transparent:true,opacity:.50,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
+ const mesh=new THREE.Mesh(geometry,material);
+ mesh.name='Smooth vehicle contact shadow';mesh.castShadow=false;mesh.receiveShadow=false;mesh.frustumCulled=false;mesh.renderOrder=2;mesh.userData.noImpact=true;
+ return {mesh,local,texture};
+}
+export function updateVehicleContactShadow(shadow,root,terrain,night=0){
+ const {mesh,local}=shadow;
+ const x=root.position.x,z=root.position.z,ground=terrainHeight(terrain,x,z);
+ const wet=terrainWater(terrain,x,z)>ground+.03;
+ mesh.visible=root.visible&&!wet&&root.position.y-ground<.8;
+ if(!mesh.visible)return;
+ // Position and rotation are the same as the displayed chassis. Project a
+ // subdivided rectangle onto the existing heightfield (roads lie just above).
+ const yaw=root.rotation.y,c=Math.cos(yaw),s=Math.sin(yaw),attr=mesh.geometry.attributes.position;
+ mesh.position.set(x,0,z);mesh.rotation.set(0,yaw,0);
+ for(let i=0;i<attr.count;i++){
+  const dx=local[i*3],dz=local[i*3+2],px=x+c*dx+s*dz,pz=z-s*dx+c*dz;
+  attr.setXYZ(i,dx,terrainHeight(terrain,px,pz)+.11,dz);
+ }
+ attr.needsUpdate=true;mesh.material.opacity=.52-.32*bounded(night,0,1);
+}
+function removeVehicleContactShadow(shadow){
+ if(!shadow)return;shadow.mesh.removeFromParent();shadow.mesh.geometry.dispose();shadow.mesh.material.dispose();shadow.texture.dispose();
+}
 export class TrafficView{
  constructor(scene,{streaming=false}={}){this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.service=new VehicleServiceView(scene);this.medical=new VehicleServiceView(scene,true);this.signals=new TrafficSignalView(scene);}
  showParking(){
@@ -1351,7 +1391,7 @@ export class TrafficView{
    if(!a){
     const root=new THREE.Group();root.name='Traffic '+r.id;root.position.set(...r.position);root.rotation.y=r.yaw;this.scene.add(root);
     const model=this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
-    a={root,model,row:r,phase:0,lights:lamps(root),lod:this.streaming?2:-1,assetKey:this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
+    a={root,model,row:r,phase:0,contactShadow:null,lights:lamps(root),lod:this.streaming?2:-1,assetKey:this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
    }
    a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':''):'';a.motion.push(r,trafficTime,received);
   }
@@ -1401,7 +1441,7 @@ export class TrafficView{
   root.rotation.set(0,0,0);root.visible=true;root.userData.villageNpc=true;
   return root;
  }
- remove(a){if(a.driver)disposeCharacter(a.driver);releaseModel(a.model);a.root.removeFromParent();a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}
+ remove(a){removeVehicleContactShadow(a.contactShadow);if(a.driver)disposeCharacter(a.driver);releaseModel(a.model);a.root.removeFromParent();a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}
  planDetails(player,own,now,scoped=false){
   const profile=this.performance;
   if(!this.streaming||!profile)return;
@@ -1475,6 +1515,15 @@ export class TrafficView{
    prepareRealistic(root,u.character,CHARACTER_OPTIONS);driverBusy=true;this.driverLoadAt=now;
   };
   this.service.step(player,dt,now,this.time,scoped);this.medical.step(player,dt,now,this.time,scoped);
+   for(const v of [this.service,this.medical]){
+    if(v.contactShadow)v.contactShadow.mesh.visible=false;
+    if(!v.truck||!v.renderPose||!v.truck.visible)continue;
+    if(v.shadowModel!==v.vehicleModel||!v.shadowPrepared){
+     v.shadowPrepared=true;v.shadowModel=v.vehicleModel;v.truck.traverse(o=>{if(o.isMesh)o.castShadow=false;});
+    }
+    if(!v.contactShadow){v.contactShadow=makeVehicleContactShadow(v.row.width||2.5,v.row.length||6.6);this.scene.add(v.contactShadow.mesh);}
+    updateVehicleContactShadow(v.contactShadow,v.truck,this.terrain,night);
+   }
   this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){
    const r=a.row,pose=a.motion.frame(now,r.id===own),target=new THREE.Vector3(...(pose?.position||r.position));
@@ -1490,6 +1539,7 @@ export class TrafficView{
    const dist=Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z);
    const profile=this.performance;
    a.root.visible=dist<(scoped?345:profile?.carRadius||190)||r.id===own;
+    if(a.contactShadow)a.contactShadow.mesh.visible=false;
    if(a.root.visible){
     if(a.root.parent!==this.scene)this.scene.add(a.root);
     const lod=r.id===own?0:this.streaming&&profile?Math.max(0,a.requestedLod):dist<38?0:dist<90?1:2;
@@ -1514,7 +1564,12 @@ export class TrafficView{
     }
    }
    if(a.model.steering&&a.model.steeringBase)a.model.steering.quaternion.copy(a.model.steeringBase).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),-steer*2.2));
-   const shadow=dist<(profile?.shadowActorRadius||42)||r.id===own;if(a.shadow!==shadow){a.shadow=shadow;a.model.root.traverse(o=>{if(o.isMesh)o.castShadow=shadow&&!(Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent);});}
+   // Moving cars must never leave a previous pose in the low-rate sun map.
+    if(a.shadow!==false){a.shadow=false;a.root.traverse(o=>{if(o.isMesh)o.castShadow=false;});}
+    if(!attached&&!r.towed&&(r.id===own||dist<(profile?.shadowActorRadius||42)+12)){
+     if(!a.contactShadow){a.contactShadow=makeVehicleContactShadow();this.scene.add(a.contactShadow.mesh);}
+     updateVehicleContactShadow(a.contactShadow,a.root,this.terrain,night);
+    }
    const powered=(r.hp??100)>0;
    a.lights.head.emissiveIntensity=powered?.08+night*2.5:0;a.lights.rear.emissiveIntensity=powered?(r.brake?2.6:.12+night*.6):0;
    for(let i=0;i<2;i++)a.lights.blink[i].emissiveIntensity=powered&&r.indicator===(i===0?-1:1)&&Math.sin(this.time*8)>0?2.3:powered?.04:0;

@@ -104,9 +104,33 @@ try{
  assert.ok(distance(first,JSON.parse(d.windowEye))>.16);
  const gpu=await page.locator('#world').evaluate(el=>{const gl=el.getContext('webgl2');return !!gl&&!gl.isContextLost();});
  assert.ok(gpu,'Real WebGL2 context required');
+ // Decode the real served WAV files through Chromium and render the
+ // original GameAudio voice graph to a real OfflineAudioContext.
+ const sound=await page.evaluate(async()=>{
+  const {GameAudio}=await import('/audio.js');
+  const results=[];
+  for(const inside of [true,false]){
+   const game=new GameAudio();
+   game.ctx=new OfflineAudioContext(1,48000,48000);
+   game.master=game.ctx.createGain();game.master.gain.value=.5;game.master.connect(game.ctx.destination);
+   const recordings=await game.loadEngineRecordings();
+   const row={id:'ci-car',assetModel:'grand-tourer',rpm:3200,speed:14,engineLoad:.8,slip:.15};
+   const bank=game.engineBank(row,inside);
+   if(!bank||!recordings.length)throw Error('Browser engine bank silent: '+game.audioError);
+   const voice=game.createEngineVoice(bank,false,inside);
+   game.updateEngineVoice(voice,row,.8);
+   const out=await game.ctx.startRendering(),samples=out.getChannelData(0).subarray(9600);
+   let energy=0,peak=0;for(const sample of samples){energy+=sample*sample;peak=Math.max(peak,Math.abs(sample));}
+   results.push({inside,bank:bank.name,recordings:recordings.length,rms:Math.sqrt(energy/samples.length),peak});
+   game.disposeEngineVoice(voice,false);
+  }
+  return results;
+ });
+ for(const s of sound)assert.ok(s.recordings>=2&&s.rms>.002&&s.peak>.01,'Silent decoded engine: '+JSON.stringify(s));
+ console.log('Actual Chromium recorded motor signal verified:',JSON.stringify(sound));
  assert.deepEqual(external,[],'All browser media must remain local');
  assert.deepEqual(errors,[],'Uncaught browser errors');assert.deepEqual(security,[],'CSP or WebGL errors');
- await fs.writeFile(output+'/diagnostics.json',JSON.stringify({d,clocks:clocks.length,clockWhileHeld,previews,errors,security,external},null,2));
+ await fs.writeFile(output+'/diagnostics.json',JSON.stringify({d,sound,clocks:clocks.length,clockWhileHeld,previews,errors,security,external},null,2));
  await page.screenshot({path:output+'/live-window.png',timeout:30000});
  console.log('Authenticated Chromium live window, independent clock, real render target and movement verified:',JSON.stringify(d));
 }catch(e){

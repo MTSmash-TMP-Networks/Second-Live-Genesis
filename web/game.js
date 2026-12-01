@@ -48,7 +48,7 @@ function updatePerformanceHud(now,jsMs){
   'Fahrzeugbrand: '+cars.filter(a=>vehicleFireActive(a.row)).length+' | Wracks: '+cars.filter(a=>a.row.condition==='exploded').length,
   'Ehemalige Fahrer zu Fuß: '+peers.filter(a=>a.target.driverCar&&!a.target.dead).length,
   'Verkehr: '+(freeState.trafficSignals?.length||0)+' Kreuzungen | Überholen: '+cars.filter(a=>a.row.passing).length+' | Fahrerlos: '+cars.filter(a=>a.row.disabled).length,
-  'NPC-Reparatur: '+(freeState.maintenance?.phase||'idle')+' | Offen: '+(freeState.maintenance?.pending||0)+' | Motor-Aufnahmen: '+(audio.engineRecordings?.length||0)+' | '+(audio.recordingStatus||'noch nicht geladen')+' | hörbare Fahrzeuge: '+(audio.trafficNodes?.size||0),
+  'NPC-Reparatur: '+(freeState.maintenance?.phase||'idle')+' | Offen: '+(freeState.maintenance?.pending||0)+' | Motor-Aufnahmen: '+(audio.engineRecordings?.length||0)+' | '+(audio.recordingStatus||'noch nicht geladen')+' | hörbare Fahrzeuge: '+(audio.trafficNodes?.size||0)+' | Audio: '+(audio.ctx?.state||'ausstehend')+(audio.audioError?' / '+audio.audioError:''),
   'Straßenmodelle: Ampeln '+freeView.traffic.signals.modelStatus+' | Laternen '+freeView.village.roads.lampModelStatus,
   ...[freeView.traffic.signals.modelError,freeView.village.roads.lampModelError].filter(Boolean).map(e=>'Straßenmodell: '+e),
   'Stadtmodelle: '+Object.entries(freeView.village.modelStatus||{}).map(([k,v])=>k+':'+v).join(' | '),
@@ -873,7 +873,7 @@ $('character-left').onclick=()=>renderer.studio.turn(-Math.PI/6);$('character-ri
 $('character-random').onclick=()=>{for(const k of studioFields){const v=CHARACTER_OPTIONS[k];characterDraft[k]=k==='model'?1+Math.floor(Math.random()*(v.values.length-1)):Math.floor(Math.random()*v.values.length);}renderCharacterFields();renderer.studio.set(characterDraft);};
 $('character-model-retry').onclick=()=>{if(studioOpen&&characterDraft)renderer.studio.set(characterDraft);};
 $('character-cancel').onclick=()=>{if(!accountBusy)closeStudio();};
-$('character-save').onclick=async()=>{if(accountBusy||!studioOpen)return;accountBusy=true;$('character-save').disabled=true;$('character-error').textContent='';
+$('character-save').onclick=async()=>{if(accountBusy||!studioOpen)return;void audio.unlock();accountBusy=true;$('character-save').disabled=true;$('character-error').textContent='';
  try{
   await verifyAccountSession(accountProfile);
   applyAccount(await api('/api/account',{action:'avatar',expected_slot:accountProfile.slot,avatar:characterDraft}));
@@ -1624,13 +1624,13 @@ $('room-model-retry').onclick=()=>{const row=selectedRoomModel();if(row&&roomMod
 setInterval(()=>{if(roomModelAllowed())refreshRoomModels().catch(()=>{});},6000);
 setInterval(()=>{if(!$('phone').hidden&&!$('phone-page-models').hidden)updateRoomModelUI();},500);
 
-$('phone-sound').onchange=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);updatePhone();};$('phone-volume').oninput=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);$('phone-volume-label').textContent=$('phone-volume').value+' %';};$('phone-audio-test').onclick=async()=>{await audio.unlock();audio.play('phone');};
+$('phone-sound').onchange=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);if(audio.enabled)void audio.unlock();updatePhone();};$('phone-volume').oninput=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);$('phone-volume-label').textContent=$('phone-volume').value+' %';};$('phone-audio-test').onclick=async()=>{await audio.unlock();audio.play('phone');};
 setInterval(()=>{if(!$('phone').hidden)updatePhone();},15000);
 window.addEventListener('keydown',e=>{if(e.code==='Escape'&&!$('phone').hidden&&$('updater').hidden){$('closephone').onclick();}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)audio.stopAll();});
 $('restore-hotel').onclick=async()=>{if(lobbyState||freeState||lobbyTransition){$('notice').textContent='Bitte zuerst in dein Zimmer zurückkehren.';return;}if(busy||!confirm('Möbel auf Hotel-Standardpositionen zurücksetzen? Schäden und Fortschritt bleiben erhalten.'))return;if(posture&&!leavePosture())return;if(held){bodies[held]=savedBody(state,held);held=null;}if(await action('reset_hotel_layout',null,null,{confirm:true})){for(const id of Object.keys(spec))if(id!=='window'&&!spec[id].imported)bodies[id]=savedBody(state,id);const p=HOTEL_LAYOUT.spawn.p;player.x=p[0];player.y=0;player.z=p[2];player.vy=0;player.yaw=HOTEL_LAYOUT.spawn.yaw;player.pitch=0;updatePhone();}};
-$('closephone').onclick=()=>{if(!started||studioOpen||!$('updater').hidden)return;showPhonePage('home');$('phone').hidden=true;clearControls();active=true;};$('refresh').onclick=async()=>{try{await refresh();$('notice').textContent='Weltstatus aktualisiert';updatePhone();}catch(e){$('notice').textContent=e.message;}};
-canvas.onclick=()=>{if(mobile||!canPlay())return;void audio.unlock();if(document.pointerLockElement!==canvas){canvas.requestPointerLock?.()?.catch?.(()=>{});active=true;}};
+$('closephone').onclick=()=>{if(!started||studioOpen||!$('updater').hidden)return;void audio.unlock();showPhonePage('home');$('phone').hidden=true;clearControls();active=true;};$('refresh').onclick=async()=>{try{await refresh();$('notice').textContent='Weltstatus aktualisiert';updatePhone();}catch(e){$('notice').textContent=e.message;}};
+canvas.onclick=()=>{if(!canPlay())return;void audio.unlock();if(mobile)return;if(document.pointerLockElement!==canvas){canvas.requestPointerLock?.()?.catch?.(()=>{});active=true;}};
 canvas.addEventListener('pointerdown',e=>{if(!mobile&&e.button===0&&document.pointerLockElement===canvas&&canPlay()){if(freeState)freePrimary();else pressTrigger();}});
 canvas.addEventListener('contextmenu',e=>{if(canPlay()&&!mobile)e.preventDefault();});
 window.addEventListener('mousedown',e=>{if(e.button===2&&!mobile&&document.pointerLockElement===canvas&&canPlay()){e.preventDefault();if(freeState)freeSecondary();else toggleScope();}});
@@ -1880,7 +1880,7 @@ function frame(now,xrFrame){
     if(canPlay()&&!document.hidden&&document.hasFocus()&&$('phone').hidden){
      audio.listener(eye,d);
      const own=freeState.vehicles.find(v=>v.id===freeState.vehicle);
-     if(carPose&&(own?.hp??100)>0)audio.engine(carPose,freeDriveInput()[0],first);else audio.stopEngine();
+     if(carPose&&(own?.hp??100)>0)audio.engine({...own,...carPose},freeDriveInput()[0],first);else audio.stopEngine();
      const nearby=[...freeView.traffic.cars.values()].map(a=>({...a.row,position:a.root.position.toArray()}));
      for(const v of [freeView.traffic.service,freeView.traffic.medical]){
       if(!v.row||!v.renderPose||v.row.phase==='idle')continue;

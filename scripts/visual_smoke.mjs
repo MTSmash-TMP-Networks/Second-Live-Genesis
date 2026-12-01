@@ -1814,3 +1814,23 @@ import {nativeInteriorProfile} from './model_fit.js';
  }
 }
 console.log('Native stair extraction, both street rotations, ascent, descent and separate floor levels verified');
+
+import {makeVehicleContactShadow,updateVehicleContactShadow} from './free_traffic.js';
+{
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true});
+ const row={id:'shadow-car',kind:'sedan',color:'#223344',position:[0,.085,0],yaw:0,speed:8,hp:100,npc:false,driverSlot:0,spawnSeq:0};
+ traffic.sync([row],[],100,1000);
+ traffic.sync([{...row,position:[0,.085,-2]}],[],100.25,1250);
+ traffic.step(.016,{x:0,y:0,z:0},row.id,false,0,1270);
+ const actor=traffic.cars.get(row.id),shadow=actor.contactShadow;
+ assert.ok(shadow?.mesh.visible);
+ for(let t=1286;t<1460;t+=16){
+  traffic.step(.016,{x:0,y:0,z:0},row.id,false,0,t);
+  assert.equal(shadow.mesh.position.x,actor.root.position.x);
+  assert.equal(shadow.mesh.position.z,actor.root.position.z);
+  assert.equal(shadow.mesh.rotation.y,actor.root.rotation.y);
+  actor.model.root.traverse(o=>{if(o.isMesh)assert.equal(o.castShadow,false);});
+ }
+ traffic.clear();assert.equal(shadow.mesh.parent,null);
+}
+console.log('Vehicle shadow follows interpolated chassis every frame without stale sun-map casting');

@@ -602,6 +602,18 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     else:self.send_json(404,{'error':'Dorfmodell nicht gefunden'})
                 except CaptureError as e:self.send_json(e.status,capture_error_body(e))
                 except (OSError,sqlite3.Error):self.send_json(503,{'error':'Modellspeicher nicht verfuegbar'})
+            elif path.startswith("/assets/vehicle-audio/"):
+                root=(WEB/"assets"/"vehicle-audio").resolve()
+                rel=path.removeprefix("/assets/vehicle-audio/")
+                # Exact public sound bank allowlist. No directory listing, arbitrary
+                # file types, traversal or access to the private game data volume.
+                if rel=='manifest.json':typ='application/json'
+                elif re.fullmatch(r'(?:driving|tyre|muscle|truck|(?:inside|outside)-(?:idle|low|mid|high))\.wav',rel):typ='audio/wav'
+                else:self.send_json(404,{'error':'Audio-Asset nicht gefunden'});return
+                filepath=(root/rel).resolve()
+                if not filepath.is_relative_to(root) or not filepath.is_file():
+                    self.send_json(404,{'error':'Audio-Asset nicht gefunden'});return
+                self.send_data(200,filepath.read_bytes(),typ,'no-store' if rel=='manifest.json' else 'public, max-age=3600')
             elif path.startswith("/assets/polyhaven/"):
                 root = (WEB / "assets" / "polyhaven").resolve()
                 rel = path.removeprefix("/assets/polyhaven/")

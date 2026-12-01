@@ -27,6 +27,22 @@ def check(base,revision=None,require_premium=False):
     health=get_json(base+'/api/health')
     require(health.get('ok') is True,'Game health not OK')
     if revision:require(health.get('revision')==revision,'Wrong running revision')
+    # Validate exactly the URL the WebAudio client uses, including its
+    # cache-busting query. A valid file inside Docker is not enough.
+    audio_url=base+'/assets/vehicle-audio/'
+    audio=get_json(audio_url+'manifest.json')
+    require(audio.get('format')=='vehicle-audio-v2','Invalid vehicle audio HTTP manifest')
+    sounds={a['name']:a for a in audio.get('assets',[])}
+    require({'driving','tyre'}<=sounds.keys(),'Missing mandatory real audio')
+    for key,record in sounds.items():
+        name=record['file'];size=record['bytes']
+        require(name==key+'.wav' and 44<=size<=1500000,'Invalid audio record '+key)
+        with urlopen(audio_url+name+'?v='+record['sha256'][:16],timeout=30) as resp:
+            require(resp.status==200 and resp.headers.get_content_type()=='audio/wav','Wrong audio MIME '+key)
+            raw=resp.read(size+1)
+        require(len(raw)==size and raw[:4]==b'RIFF' and raw[8:12]==b'WAVE' and hashlib.sha256(raw).hexdigest()==record['sha256'],'Audio HTTP hash '+key)
+        print('HTTP vehicle WAV verified:',key,size,flush=True)
+    print('All',len(sounds),'recorded vehicle WAVs delivered through HTTP.',flush=True)
     failures=[]
     for bank,keys in BANKS.items():
         url=base+'/assets/polyhaven/'+bank+'/'
