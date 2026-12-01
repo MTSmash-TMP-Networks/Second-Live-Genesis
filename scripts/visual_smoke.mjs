@@ -1670,3 +1670,15 @@ import {configureHotelWindowCamera,applyRoomDaylight,hotelWindowCoverage,hotelWi
  applyRoomDaylight(r,1);assert.equal(r.roomSun.intensity,0);
 }
 console.log('Live hotel window off-axis projection, parallax and synchronized curtain/daylight verified');
+
+// A corrected NPC must not interpolate back into an occupied car.
+{
+ const motion=new VillageNpcMotion();
+ const packet={motionTime:10,serverTime:10,position:[0,0,0],yaw:0,velocity:[1,0,0],moving:true,motionReset:0};
+ motion.push(packet,10000);
+ motion.push({...packet,position:[4,0,0],moving:false,velocity:[0,0,0],motionReset:1},10001);
+ assert.deepEqual(motion.frame(10001,0).position,[4,0,0]);
+ motion.push(packet,10002);
+ assert.deepEqual(motion.frame(10002,0).position,[4,0,0]);
+}
+console.log('Pedestrian collision correction resets interpolation without stale samples');

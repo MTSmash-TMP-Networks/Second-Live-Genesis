@@ -5,6 +5,7 @@ from pathlib import Path
 from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
+from village_event import VillageEvent
 from village_structure import prism_overlap, prism_ray
 from free_terrain import load_terrain
 from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
@@ -234,6 +235,7 @@ class FreeWorld:
         self.service_damage=ServiceDamage(self)
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
+        self.village.event=VillageEvent(self)
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
 
     def save_day_offset(self,offset):
@@ -388,6 +390,7 @@ class FreeWorld:
         if before!=self.village.door_revision:self.revision+=1
         self.traffic.tick(self,now)
         self.medical.tick(now)
+        self.traffic.separate_pedestrians(self)
     def prune(self,now):
         for player,row in list(self.players.items()):
             if now-row['seen']>=L['leaseSeconds']:

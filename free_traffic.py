@@ -118,7 +118,7 @@ def vehicle_ray(c,origin,direction,limit,ray_box):
 
 def driver_game_ray(c,origin,direction,limit,ray_box):
     """Abstract seated game-avatar target, independent of the vehicle's HP."""
-    if not c.get('npc') or c.get('owner') is not None or c.get('towed') or c.get('driverDefeatedAt') is not None or c.get('driverAway') and not c.get('serviceAvatar'):
+    if not c.get('npc') or c.get('owner') is not None or c.get('towed') or c.get('driverDefeatedAt') is not None or c.get('driverAway') and not (c.get('serviceAvatar') or c.get('eventDriver')):
         return math.inf
     local=vehicle_local(c,origin);a,b=math.cos(c['yaw']),math.sin(c['yaw'])
     d=[a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
@@ -217,7 +217,8 @@ class Traffic:
         for c in self.cars.values():
             owner=players.get(c['owner'])
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
-                         'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('serviceAvatar',c['avatar']) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
+                         'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
+                          'specialDriver':bool(c.get('eventDriver')),
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
                          'passing':bool(c.get('passPath')),'disabled':recovery_at(c) is not None,
                          'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') and (c.get('npc') or c.get('owner') is not None) else 0.,
@@ -245,6 +246,7 @@ class Traffic:
     def reset_damage(self,c):
         if getattr(self,'medical',None):self.medical.detach_driver(c)
         c.pop('passPath',None);c.pop('passTrail',None)
+        c.pop('eventAvatar',None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf,fireAt=None,explodedAt=None)
         reset_motion(c);c.pop('towRetryAt',None)
@@ -277,7 +279,7 @@ class Traffic:
         hp=max(0,c.get('driverHp',100)-max(1,int(damage)))
         c.update(driverHp=hp,driverHitSeq=c.get('driverHitSeq',0)+1)
         if hp>0:
-            c.update(driverFlee=True,driverFleeAt=now+1.5)
+            if not c.get('eventDriver'):c.update(driverFlee=True,driverFleeAt=now+1.5)
             return False
         # Keep the defeated character in its seat until recovery or takeover.
         # The car itself is not destroyed by the avatar hit.
@@ -286,7 +288,7 @@ class Traffic:
         c.update(driverDefeatedAt=now,driverDisabledAt=now,driverFlee=False,driverAway=True,npc=False,
                  serviceState=None,speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],abandoned=None)
         reset_motion(c)
-        if getattr(world,'medical',None):world.medical.queue_driver(c,now)
+        if getattr(world,'medical',None) and not c.get('eventDriver'):world.medical.queue_driver(c,now)
         return True
 
     def disembark_npc(self,world,c,p,now):
@@ -391,7 +393,7 @@ class Traffic:
         if not velocity:return False
         p=c['position'];vx,vz=velocity
         q=[p[0]+vx*step,0.,p[2]+vz*step];q[1]=self.terrain.height(q[0],q[2])+.085
-        if not self.occupied(world,c,q,c['yaw'],static,walkers=False):
+        if not self.occupied(world,c,q,c['yaw'],static):
             c['position']=q
         else:vx=vz=0.
         decay=math.exp(-step*3.1);vx*=decay;vz*=decay
@@ -418,8 +420,10 @@ class Traffic:
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
         struck=False
         for npc in world.village.npcs:
-            if npc['hp']<=0 or now<npc.get('vehicleDownUntil',0.):continue
+            if npc['hp']<=0 or npc.get('medicalInCar'):continue
             if not intersects(q,angle,world.body_box(npc['position'])):continue
+            if not self.separate_pedestrian(world,npc,proposed=(q,angle)):return False,0.
+            if now<npc.get('vehicleDownUntil',0.):continue
             # Arcade impact points are bounded game values, not real physics.
             damage=min(100,max(15,round(abs(speed)*12)))
             defeated=world.village.hit_by_vehicle(npc,c['owner'],damage,now)
@@ -472,11 +476,38 @@ class Traffic:
                 if key in (c['owner'],ignore) or row.get('vehicle'):continue
                 if intersects(p,yaw,world.body_box(row['position'])):return True
             for row in world.village.npcs:
-                if row['hp']>0 and self.last>=row.get('vehicleDownUntil',0.) and intersects(p,yaw,world.body_box(row['position'])):return True
+                if row['hp']>0 and not row.get('medicalInCar') and intersects(p,yaw,world.body_box(row['position'])):return True
         return False
     def walk_blocked(self,p,height=1.6,ignore=None):
         box=([p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5])
         return bool(self.service and self.service.blocks(*box) or getattr(self,'medical',None) and self.medical.blocks(*box)) or any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box) for c in self.cars.values())
+    def separate_pedestrian(self,world,npc,proposed=None):
+        """Correct exceptional overlaps on nearby unoccupied ground."""
+        p=npc['position']
+        def vehicle_blocked(q):
+            return self.walk_blocked(q) or (proposed is not None and
+                    intersects(proposed[0],proposed[1],world.body_box(q)))
+        if not vehicle_blocked(p):return True
+        for radius in (.35,.65,.95,1.3,1.7,2.2,2.8,3.5,4.4,5.5,7.):
+            for i in range(16):
+                a=i*math.pi/8
+                x,z=p[0]+radius*math.cos(a),p[2]+radius*math.sin(a)
+                q=[x,world.village.walk_height(x,z),z]
+                if abs(q[1]-p[1])>.35 or vehicle_blocked(q):continue
+                if self.terrain.water(x,z)>q[1]+.05 or world.blocked(q):continue
+                if any(not r.get('vehicle') and math.dist(q,r['position'])<.65 for r in world.players.values()):continue
+                if any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
+                       math.dist(q,n['position'])<.60 for n in world.village.npcs):continue
+                npc.update(position=q,velocity=[0.,0.,0.],moving=False,activity=None,trail=[],
+                           motionReset=npc.get('motionReset',0)+1)
+                return True
+        return False
+
+    def separate_pedestrians(self,world):
+        for npc in world.village.npcs:
+            if npc['hp']>0 and not npc.get('medicalInCar'):
+                self.separate_pedestrian(world,npc)
+
     def build_blocked(self,b,s):
         return bool(self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s)) for c in self.cars.values())
     def safe_exit(self,world,c,player=None):
@@ -493,6 +524,7 @@ class Traffic:
         c=self.cars[key]
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
         need(c['owner'] is None,'Fahrzeug ist bereits besetzt')
+        need(not c.get('eventDriver') or c.get('driverHp',100)<=0,'Fahrzeug wird gerade vom Sonder-NPC gefahren')
         need(c['hp']>0 and c.get('fireAt') is None,'Fahrzeug brennt oder ist defekt - zuerst reparieren')
         need(math.dist(row['position'],c['position'])<=3.6,'Fahrzeug ausser Reichweite')
         need(abs(c['speed'])<=2.2,'Warte bis das Fahrzeug anhaelt')
@@ -512,7 +544,7 @@ class Traffic:
             self.disembark_npc(world,c,exit_p,now)
         c.pop('passPath',None);c.pop('passTrail',None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
-        c.pop('serviceAvatar',None)
+        c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None)
         reset_motion(c)
         row.update(vehicle=key,position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)

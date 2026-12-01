@@ -530,7 +530,14 @@ export class FreeWorldView{
    if(p.slot<0){
     const pose=a.motion?.frame(now,dt);
     if(!pose)continue;
-    g.position.set(...pose.position);animationDt=pose.delta;
+    let position=pose.position;
+    if(this.traffic.pedestrianBlocked(position)){
+     if(!this.traffic.pedestrianBlocked(p.position))position=p.position;
+     else if(a.lastClearPosition&&!this.traffic.pedestrianBlocked(a.lastClearPosition))position=a.lastClearPosition;
+     else{this.peerVisible(a,false);continue;}
+    }
+    a.lastClearPosition=[...position];
+    g.position.set(...position);animationDt=pose.delta;
     g.rotation.y+=Math.atan2(Math.sin(pose.yaw-g.rotation.y),Math.cos(pose.yaw-g.rotation.y))*(1-Math.exp(-animationDt*12));
     moving=pose.moving;
     g.userData.villagePlayback=pose.playback;

@@ -10,3 +10,7 @@ Das Verzeichnis ist absichtlich leer. Es werden keine GTA-Originaldateien oder M
 ```
 
 Zulässig sind CC0-1.0, CC-BY-4.0 oder eigene Modelle mit gesicherten Rechten (`owned`). Die Angabe wird im lokal ausgelieferten Manifest veröffentlicht. Bei CC BY müssen die Angaben die Lizenzbedingungen vollständig erfüllen. Nur Free-World-NPCs mit dem jeweiligen Charakterindex (1–20) nutzen das Modell; Spieler behalten Rocketbox. Fehlerhafte Pakete werden übersprungen. Ein neuer Docker-Build installiert gültige Dateien automatisch. Keine externen Browser-Downloads.
+
+## Sonder-NPC / gelegentliches Dorfereignis
+
+Der Sonder-NPC verwendet vorläufig den vorhandenen männlichen Charakterindex 9. Für diesen Index ist ein eigenes, rechtmäßig auslieferbares, animiertes `npc-09.glb` vorgesehen. Gewünschte Referenz: [GTA V Michael De Santa 2025](https://sketchfab.com/3d-models/gta-v-michael-de-santa-2025-4bdf434225324f3e81928b7287ae42b5). Die konkrete Datei und Lizenz konnten noch nicht geprüft werden. Eine Modell-Upload-Lizenz allein genügt nicht, wenn Rechte an einer fremden Spielfigur fehlen. Keine GTA-Dateien herunterladen oder veröffentlichen, bis die nötigen Rechte und die Rig-Kompatibilität vorliegen. Spieleravatare bleiben unverändert.

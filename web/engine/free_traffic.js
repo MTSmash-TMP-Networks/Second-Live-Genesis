@@ -1376,6 +1376,23 @@ export class TrafficView{
   }
   for(const [id,e] of this.departed)if(!gone.has(id)){disposeCharacter(e.root);this.departed.delete(id);}
  }
+ pedestrianBlocked(position,height=1.6){
+  const [x,y,z]=position;
+  for(const a of this.cars.values()){
+   const p=a.root.position,angle=a.root.rotation.y;
+   if(a.row.towed||y+height<p.y+.12||y>p.y+1.77)continue;
+   const dx=x-p.x,dz=z-p.z,c=Math.cos(angle),s=Math.sin(angle);
+   if(Math.abs(dx*c-dz*s)<HALF_W+.30&&Math.abs(dx*s+dz*c)<HALF_L+.30)return true;
+  }
+  for(const v of [this.service,this.medical]){
+   if(!v.renderPose||!v.row)continue;
+   const row={...v.row,...v.renderPose},p=row.position,c=Math.cos(row.yaw),s=Math.sin(row.yaw);
+   const w=(row.width??(v.medical?2.25:2.5))/2,l=(row.length??(v.medical?4.8:6.6))/2;
+   if(y+height<p[1]+.12||y>p[1]+.12+(row.height??2.65))continue;
+   if(Math.abs(x-p[0])<Math.abs(c)*w+Math.abs(s)*l+.30&&Math.abs(z-p[2])<Math.abs(s)*w+Math.abs(c)*l+.30)return true;
+  }
+  return false;
+ }
  takeDriver(id,avatar){
   const car=this.cars.get(id);
   if(!car?.driver||car.signature!==JSON.stringify(avatar))return null;
