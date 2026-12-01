@@ -98,6 +98,55 @@ function furnish(root,requests,limits,floor,allow=()=>true){
  return out;
 }
 const grid=(xmin,xmax,zmin,zmax,step=1.5)=>{const a=[];for(let x=xmin;x<=xmax;x+=step)for(let z=zmin;z<=zmax;z+=step)a.push([x,z]);return a;};
+// Measure a pedestrian-width, head-height corridor in the actual opened GLB.
+// Bounding-box door collision alone cannot detect shutters, recesses,
+// front steps or built-in furniture. Keep the route straight in the doorway.
+function nativeWalkAndLights(root,entry,size,kind,furniture=[]){
+ const trial=root.clone(true),doors=mountNativeDoors(trial,{axis:'z',side:1,kind,motion:entry.motion});
+ poseNativeDoors(doors,true);trial.updateWorldMatrix(true,true);
+ const meshes=[],sides=new Map();
+ trial.traverseVisible(o=>{if(o.isMesh){meshes.push(o);for(const m of Array.isArray(o.material)?o.material:[o.material])if(m&&!sides.has(m)){sides.set(m,m.side);m.side=THREE.DoubleSide;}}});
+ const ray=new THREE.Raycaster(),floor=entry.floor,front=size[0]/2,x=entry.x;
+ const hit=(p,d,length)=>{ray.set(new THREE.Vector3(...p),new THREE.Vector3(...d));ray.near=0;ray.far=length;return ray.intersectObjects(meshes,false).find(h=>h.face);};
+ const insideProp=(x,z,r=.32)=>furniture.some(p=>Math.abs(p.center[0]-x)<p.size[0]/2+r&&Math.abs(p.center[2]-z)<p.size[2]/2+r);
+ let visit=null;
+ const lights=[];
+ try{
+  // Use three lateral rays at multiple heights, including the avatar head.
+  // Never authorize lateral turns inside an unmeasured original building.
+  const out=front+.9;
+  for(let end=entry.z-1.9;end<=entry.z-.80+1e-6;end+=.10){
+   if(end<-size[0]/2+.45||insideProp(x,end))continue;
+   let clear=true;
+   for(const a of [-.30,0,.30])for(const h of [.30,.70,1.15,1.55,1.68]){
+    if(hit([x+a,floor+h,out],[0,0,-1],out-end+.30))clear=false;
+   }
+   for(let z=entry.z-.25;z>=end-.25;z-=.20){
+    if(insideProp(x,z)){clear=false;break;}
+    for(const a of [-.24,0,.24]){
+     const ground=hit([x+a,floor+.29,z],[0,-1,0],.47);
+     if(!ground||Math.abs(ground.point.y-floor)>.19){clear=false;break;}
+    }
+    if(!clear)break;
+   }
+   if(clear){visit=[[x,out],[x,end+.18],[x,end]];break;}
+  }
+  if(kind==='shop'){
+   // An actual ground plane and a solid ceiling above it are required.
+   // Position the light below the ceiling, not in the roof or outside.
+   const spacing=3.0;
+   for(const [a,z] of grid(-size[2]/2+1.25,size[2]/2-1.25,-size[0]/2+1.25,size[0]/2-1.25,spacing)){
+    const ground=hit([a,floor+1.45,z],[0,-1,0],1.7);
+    if(!ground||Math.abs(ground.point.y-floor)>.19)continue;
+    const ceiling=hit([a,floor+1.65,z],[0,1,0],4.25);
+    if(!ceiling||ceiling.point.y<floor+2.10)continue;
+    const y=Math.min(floor+3.4,ceiling.point.y-.22);
+    lights.push([a,y,z]);
+   }
+  }
+ }finally{for(const [m,side] of sides)m.side=side;}
+ return {npcVisit:visit,interiorLights:lights.slice(0,64)};
+}
 let count=0;
 for(const [key,base] of Object.entries(layout.village)){
  const raw=await model('world-models',key);if(!raw)continue;
@@ -127,6 +176,10 @@ for(const [key,base] of Object.entries(layout.village)){
   fit.furniture=furnish(sample,requests,[-s[2]/2,s[2]/2,-s[0]/2,s[0]/2],floor,(x,z,size)=>z+size[2]/2<s[0]/2-1.6&&(z<0||Math.abs(x-entrance.x)>size[0]/2+1.15));
   console.log('Original supermarket furniture:',fit.furniture.map(p=>p.asset+'@'+p.center.map(v=>v.toFixed(2)).join(',')).join(' | ')||'no verified placement');
  }
+ const navigation=nativeWalkAndLights(sample,entrance,s,shop?'shop':'house',fit.furniture||[]);
+ Object.assign(fit,navigation);
+ console.log('Original pedestrian route and ceiling lights:',key,JSON.stringify(navigation.npcVisit),navigation.interiorLights.length);
+ if(key==='shop-a')assert.ok(navigation.interiorLights.length>=4,'Supermarket needs actual indoor ceiling lights');
  profiles.village[key]=fit;
  assert.deepEqual(geometryList(native),source,key+' source geometry changed during orientation');
  assert.equal(visibleCount(native),sourceVisible,key+' source node hidden');

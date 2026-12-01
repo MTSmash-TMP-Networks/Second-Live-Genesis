@@ -2,6 +2,7 @@
 
 ## 0.15.60 – Live Window Reliability
 
+- Measure real indoor ceiling light locations and allocate a fixed local light pool for native stores. Restrict NPC visits to verified full-body straight corridors through original doors.
 - Separate shared clock from read-only window snapshots; remove stale photographic fallback in shared worlds and expose rendering/network diagnostics.
 - Browser integration verifies live window frames after authenticated game entry.
 

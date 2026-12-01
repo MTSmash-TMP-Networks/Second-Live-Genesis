@@ -52,6 +52,15 @@ def load_native_buildings(asset_root):
                 d=spec.get('entrance',{})
                 if not all(finite(d.get(k)) for k in ('x','z','width','height','floor')) or not 0<=d['width']<=size[2] or not 0<=d['height']<=size[1]+.05:
                     raise ValueError('Invalid native entrance profile: '+key)
+                visit=spec.get('npcVisit')
+                if visit is not None:
+                    if not isinstance(visit,list) or len(visit)!=3 or any(not isinstance(q,list) or len(q)!=2 or not all(finite(v) and abs(v)<=60 for v in q) for q in visit):
+                        raise ValueError('Invalid native pedestrian route: '+key)
+                    if any(abs(q[0]-d['x'])>.001 for q in visit) or not visit[0][1]>visit[1][1]>visit[2][1]:
+                        raise ValueError('Native pedestrian route leaves measured entrance: '+key)
+                lights=spec.get('interiorLights',[])
+                if not isinstance(lights,list) or len(lights)>64 or any(not isinstance(q,list) or len(q)!=3 or not all(finite(v) for v in q) or abs(q[0])>size[2]/2 or abs(q[2])>size[0]/2 or not d['floor']+.9<q[1]<size[1] for q in lights):
+                    raise ValueError('Invalid native ceiling lighting: '+key)
                 aperture=spec.get('apertureRepair')
                 if aperture is not None:
                     allowed={'house-a':'body_dark','house-b':'body_dark','shop-b':'noodle_shop'}

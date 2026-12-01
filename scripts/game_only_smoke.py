@@ -1332,6 +1332,16 @@ class GameOnlyTest(unittest.TestCase):
             for row in world.village.structure.rows.values():
                 if not row.get('fit',{}).get('nativeAccess'):continue
                 d=row['door'];self.assertTrue(d['usable'] and d['enabled'],row['id'])
+                fit=row['fit']
+                if row['modelKey']=='shop-a':self.assertGreaterEqual(len(fit.get('interiorLights',[])),4)
+                npc=next((n for n in world.village.npcs if not n.get('staffRole') and n['visit_building']==row['id']),None)
+                if npc:
+                    _,route=world.village.visit_route(npc)
+                    if fit.get('npcVisit') is None:self.assertEqual(route,[])
+                    else:
+                        self.assertEqual(len(route),7)
+                        self.assertTrue(all(abs(p[2]-d['z'])<.001 for p in route),row['id']+' NPC cannot turn through facade')
+                        self.assertEqual(route[1],route[5]);self.assertEqual(route[2],route[4])
                 self.assertGreaterEqual(d['width'],.58,row['id'])
                 d['open']=False
                 center=[d['bounds'][0][0]+d['bounds'][1][0]/2,d['floor'],d['z']]

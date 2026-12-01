@@ -307,6 +307,15 @@ class Village:
         building=self.structure.rows.get(npc['visit_building'])
         if not building or building['door'].get('usable') is False:return None,[]
         d=building['door'];x,z,side=d['front'],d['z'],d['side'];lane=npc['home'][0]
+        if building.get('fit',{}).get('nativeAccess'):
+            visit=building['fit'].get('npcVisit')
+            # No verified original-model pedestrian corridor: keep the NPC
+            # on its ordinary sidewalk. Do not invent a position in the wall.
+            if not visit:return None,[]
+            b,s=building['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2
+            def world(p):return [cx+side*p[1],0.,cz-side*p[0]]
+            outside,inside,stay=map(world,visit)
+            return building,[[lane,0.,outside[2]],outside,inside,stay,inside[:],outside[:],[lane,0.,outside[2]]]
         return building,[[lane,0.,z],[x+side*1.8,0.,z],[x-side*2.,0.,z],[x-side*2.8,0.,z+1.2],[x-side*2.,0.,z],[x+side*1.8,0.,z],[lane,0.,z]]
     def solids(self):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
@@ -452,7 +461,10 @@ class Village:
                 if path and npc['visit_index']>=0:
                     visiting=True;goal=path[npc['visit_index']]
                     if npc['visit_index'] in (2,5):
+                        if building.get('fit',{}).get('nativeAccess') and not building['door']['open']:
+                            npc['visit_door_until']=now+.55
                         self.set_door(building,True,now,players,solid_rows,body_box)
+                        if now<npc.get('visit_door_until',0.):continue
                 else:goal=[home[0],home[1],home[2]+(5 if npc['route']==0 else -5)]
             else:
                 goal=target['position'];npc['stance']='walk';npc['weapon']='pistol'
@@ -472,7 +484,9 @@ class Village:
                 if now>=npc['visit_wait']:
                     if i+1<len(path):
                         npc['visit_index']=i+1
-                        if i+1 in (2,5):self.set_door(building,True,now,players,solid_rows,body_box)
+                        if i+1 in (2,5):
+                            if building.get('fit',{}).get('nativeAccess') and not building['door']['open']:npc['visit_door_until']=now+.55
+                            self.set_door(building,True,now,players,solid_rows,body_box)
                     else:
                         npc.update(visit_index=-1,visit_elapsed=0.,visit_after=22.+(abs(npc['slot'])%6)*3.,visit_wait=0.)
                 # Advance on the next fixed step; never interpolate across a corner.

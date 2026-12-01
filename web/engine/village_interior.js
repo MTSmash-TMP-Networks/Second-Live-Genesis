@@ -178,9 +178,17 @@ export function makeInteriorProp(item,mats){
  return root;
 }
 export class VillageInterior{
- constructor(root,{stableLighting=false}={}){this.root=root;this.materials=interiorMaterials();this.entries=new Map();this.lightPool=stableLighting?Array.from({length:2},()=>new THREE.PointLight(0xffe6c2,0,8.5,2)):[];for(const light of this.lightPool)this.root.add(light);this.lightPosition=new THREE.Vector3();}
+ constructor(root,{stableLighting=false}={}){this.root=root;this.materials=interiorMaterials();this.entries=new Map();this.nativeLights=[];this.lightPool=stableLighting?Array.from({length:4},()=>new THREE.PointLight(0xffe6c2,0,8.5,2)):[];this.nativePool=stableLighting?[]:Array.from({length:4},()=>new THREE.PointLight(0xfff5df,0,8.5,2));for(const light of [...this.lightPool,...this.nativePool]){light.castShadow=false;this.root.add(light);}this.lightPosition=new THREE.Vector3();}
  set(rows){
   const wanted=new Set();
+  this.nativeLights=[];
+  for(const row of rows){
+   const [b,s]=row.bounds,side=row.door?.side??1;
+   if(row.kind!=='shop'||!row.fit?.nativeOnly||(row.hp??100)<=0)continue;
+   for(const [x,y,z] of row.fit.interiorLights||[]){
+    this.nativeLights.push({row,position:new THREE.Vector3(b[0]+s[0]/2+side*z,b[1]+y,b[2]+s[2]/2-side*x)});
+   }
+  }
   for(const row of rows)for(const item of row.interior||[]){
    const id=row.id+':'+item.index;wanted.add(id);
    let e=this.entries.get(id);
@@ -203,13 +211,29 @@ export class VillageInterior{
   }
   lights.sort((a,b)=>a.distance-b.distance);
   const level=Math.max(0,Math.min(1,Number.isFinite(night)?night:0));
-  if(this.lightPool.length){
-   for(let i=0;i<this.lightPool.length;i++){
-    const slot=this.lightPool[i],source=i<maxLights&&lights[i]?.distance<22?lights[i].light:null;
+  // A native store is not a legacy room with a single decorative lamp.
+  // Allocate real local light sources to the occupied store first. The
+  // fixed-size pool avoids a shader recompilation every time a shop loads.
+  const native=this.nativeLights.map(e=>{
+   const [b,s]=e.row.bounds;
+   const inside=player.x>=b[0]-.2&&player.x<=b[0]+s[0]+.2&&player.z>=b[2]-.2&&player.z<=b[2]+s[2]+.2;
+   return {...e,inside,distance:Math.hypot(e.position.x-player.x,e.position.z-player.z)};
+  }).filter(e=>e.distance<11).sort((a,b)=>Number(b.inside)-Number(a.inside)||a.distance-b.distance);
+  const localStore=native.some(e=>e.inside),nativeCount=localStore?4:Math.min(2,maxLights);
+  const pool=this.lightPool.length?this.lightPool:this.nativePool;
+  const count=Math.min(nativeCount,native.length,pool.length);
+  for(let i=0;i<pool.length;i++){
+   const slot=pool[i];
+   if(i<count){
+    const src=native[i];slot.position.copy(this.root.worldToLocal(src.position.clone()));
+    slot.color.set(0xfff5e5);slot.distance=8.5;slot.intensity=src.inside?190:95;
+   }else if(this.lightPool.length){
+    const j=i-count,source=i<maxLights&&lights[j]?.distance<22?lights[j].light:null;
     if(source){source.getWorldPosition(this.lightPosition);slot.position.copy(this.root.worldToLocal(this.lightPosition));}
-    slot.intensity=source?28+37*level:0;
-   }
-  }else for(let i=0;i<lights.length;i++){
+    slot.color.set(0xffe6c2);slot.distance=8.5;slot.intensity=source?28+37*level:0;
+   }else slot.intensity=0;
+  }
+  if(!this.lightPool.length)for(let i=0;i<lights.length;i++){
    const {light,distance}=lights[i];light.visible=i<maxLights&&distance<22;
    light.intensity=28+37*level;
   }

@@ -7,6 +7,8 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 ## Neu in 0.15.60 – Live Window Reliability
 
 - Kein statisches Aussenfoto mehr im gemeinsamen Weltmodus. Der Himmel im Hotel folgt der Serveruhr bereits vor dem ersten Livebild.
+- Native Supermarkt- und Imbissmodelle erhalten echte, unter der Decke vermessene Innenlichtquellen; ein begrenzter Pool aus vier Lichtern beleuchtet den besuchten Laden unabhängig vom Tag-Nacht-Wechsel.
+- NPCs betreten Originalgebäude nur über einen im GLB vermessenen, körperbreiten Weg; kein ungeprüfter Seitenschritt hinter der Tür. Falls kein sicherer Weg existiert, bleiben die NPCs auf dem Gehweg.
 - Uhrzeit/Sleep-Heartbeat und grosse Fenstervorschau sind getrennt. Fehler werden in Handy > Welt und Browser-Konsole sichtbar. Ein fehlgeschlagener Snapshot wird vollstaendig neu angefordert.
 - Browser-Integrationstest fuer den echten angemeldeten Spielclient und mehrere erfolgreiche WebGL-Fensterbilder.
 
