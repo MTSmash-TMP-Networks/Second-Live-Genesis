@@ -4,8 +4,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {VillageDamageMask,VillageRubble,villageParts,VILLAGE_DOOR_INDEX} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
-import {serviceSignAnchor} from './free_traffic.js';
-import {measureBuildingEnvelope,fitBuildingShell,visibleModelBounds} from './model_fit.js';
+import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNativeDoors,poseNativeDoors} from './model_fit.js';
 
 // Vertex ranges in the four prepared CC0 assemblies. Verify the source bounds
 // and exact triangle counts before separating a leaf; arbitrary custom models
@@ -51,46 +50,10 @@ export function orientCityModel(raw){
   const front=new THREE.Vector3();for(const e of candidates)front.add(e.c);front.multiplyScalar(1/candidates.length).sub(center);
   if(Math.hypot(front.x,front.z)>Math.min(size.x,size.z)*.18){
    raw.rotation.y-=Math.atan2(front.x,front.z);
-   // The existing animated physical door remains the sole entrance leaf.
-   for(const e of candidates)e.o.visible=false;
   }
  }
- // Source furnishings and stockroom partitions are not interactive; the
- // authoritative furnished room is installed once by VillageInterior.
- raw.traverse(o=>{if(/(^|[_ -])(shelf|shelves|stockroom|checkout|furniture|bookcase|rack|counter|goods)([_ -]|$)/i.test(o.name||''))o.visible=false;});
+ // Original doors, window frames, furnishings and material nodes are kept.
  group.updateWorldMatrix(true,true);return group;
-}
-// Architectural infill for a native model's mismatched street opening.
- // All dimensions come from the server door and physical wall slab.
- // The original GLB still supplies the rest of the textured building.
-export function fittedFacadeLayout(row){
- const [p,s]=row.bounds,d=row.door,front=d.side,depth=s[0]*.085,floor=s[1]*.025;
- const doorTop=d.height-p[1],top=Math.min(s[1]*.86-.025,Math.max(doorTop+.25,row.fit?.frontTop||3.10));
- const dz=d.z-(p[2]+s[2]/2),left=dz-d.width/2,right=dz+d.width/2,half=s[2]/2;
- const result=[],shop=row.kind==='shop';
- const push=(kind,a,b,y0,y1)=>{
-  if(b-a<.004||y1-y0<.004)return;
-  const glass=kind==='glass',t=glass?.045:depth;
-  result.push({kind,p:[front*(s[0]/2-(glass?.055:depth/2)),(y0+y1)/2,(a+b)/2],s:[t,y1-y0,b-a]});
- };
- for(const [a,b] of [[-half,left],[right,half]]){
-  const w=b-a,sill=floor+(shop?.48:.88),windowTop=Math.min(doorTop-.07,floor+2.14);
-  const win=Math.min(shop?w-.75:1.78,w-.46),center=(a+b)/2;
-  const lo=center-win/2,hi=center+win/2,frame=.075;
-  if(win<.28||windowTop<=sill){push('wall',a,b,floor,top);continue;}
-  push('wall',a,b,floor,sill);push('wall',a,b,windowTop,top);
-  push('wall',a,lo,sill,windowTop);push('wall',hi,b,sill,windowTop);
-  push('frame',lo,hi,sill,sill+frame);push('frame',lo,hi,windowTop-frame,windowTop);
-  const panes=shop?Math.max(1,Math.ceil(win/1.35)):2;
-  for(let i=0;i<panes;i++){
-   const x0=lo+(hi-lo)*i/panes,x1=lo+(hi-lo)*(i+1)/panes;
-   push('frame',x0,x0+frame/2,sill+frame,windowTop-frame);
-   push('glass',x0+frame/2,x1-frame/2,sill+frame,windowTop-frame);
-   push('frame',x1-frame/2,x1,sill+frame,windowTop-frame);
-  }
- }
- push('wall',left,right,doorTop,top);
- return {panels:result,top,floor};
 }
 export class VillageView{
  constructor(scene,{stableLighting=false}={}){
@@ -107,8 +70,6 @@ export class VillageView{
   this.roof=new THREE.MeshStandardMaterial({color:0x43484b,roughness:.95});
   this.glass=new THREE.MeshStandardMaterial({color:0x567079,roughness:.28,metalness:.12});
   this.door=new THREE.MeshStandardMaterial({color:0x4b3c30,roughness:.78});
-  this.marketWall=new THREE.MeshStandardMaterial({color:0xd9d3c3,roughness:.88});
-  this.cafeWall=new THREE.MeshStandardMaterial({color:0xbca58e,roughness:.90});
   this.entryMetal=new THREE.MeshStandardMaterial({color:0x465059,roughness:.49,metalness:.45});
   this.entryGlass=new THREE.MeshStandardMaterial({color:0xaac7d3,roughness:.21,transparent:true,opacity:.36,depthWrite:false,side:THREE.DoubleSide});
   this.entryWood=new THREE.MeshStandardMaterial({color:0x826b50,roughness:.78});
@@ -191,7 +152,7 @@ export class VillageView{
  installDoor(entry,original=null){
   entry.doorPivot?.removeFromParent();
   for(const g of entry.doorGeometries||[])g.dispose();
-  const row=entry.row,d=row.door;if(!d)return;
+  const row=entry.row,d=row.door;if(!d||entry.nativeOnly||row.fit?.nativeOnly)return;
   const [min,s]=row.bounds,center=new THREE.Vector3(min[0]+s[0]/2,min[1],min[2]+s[2]/2);
   const pivot=new THREE.Group();pivot.name='Village door '+row.id;
   entry.slidingDoors=null;
@@ -233,7 +194,9 @@ export class VillageView{
   this.buildingRoot.add(pivot);this.updateDoor(entry);
  }
  updateDoor(entry){
-  const p=entry.doorPivot,d=entry.row.door;if(!p||!d)return;
+  const p=entry.doorPivot,d=entry.row.door;if(!d)return;
+  if(entry.nativeOnly){entry.nativeDoorOpen=!!d.open;entry.nativeDoorDestroyed=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)>=4;return;}
+  if(!p)return;
   p.visible=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
   entry.doorAngle=d.open?-Math.PI/2:0;
   entry.doorSlide=d.open?d.width/2:0;
@@ -244,17 +207,20 @@ export class VillageView{
   for(const e of this.buildings.values()){
    const visible=villageBoundsDistance(e.row.bounds,player)<radius;
    const root=e.imported||e.fallback;
-   if(root)root.visible=visible;
+   if(root)root.visible=visible&&(!e.row.fit?.nativeOnly||!!e.imported);
    if(e.doorPivot)e.doorPivot.visible=visible&&(e.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
-   if(e.mask?.cuts)e.mask.cuts.visible=visible&&(e.mask.cuts.geometry.attributes.position?.count||0)>0;
+   if(e.mask?.cuts)e.mask.cuts.visible=!e.nativeOnly&&!e.row.fit?.nativeOnly&&visible&&(e.mask.cuts.geometry.attributes.position?.count||0)>0;
   }
  }
  step(dt){
   this.forest.step(dt);
   const t=1-Math.exp(-Math.max(0,dt)*10);
-  for(const e of this.buildings.values())if(e.doorPivot){
-   if(e.slidingDoors)for(const {leaf,z,side} of e.slidingDoors)leaf.position.z+=(z+side*e.doorSlide-leaf.position.z)*t;
-   else e.doorPivot.rotation.y+=(e.doorAngle-e.doorPivot.rotation.y)*t;
+  for(const e of this.buildings.values()){
+   if(e.nativeOnly){poseNativeDoors(e.nativeDoors,e.nativeDoorOpen,t,e.nativeDoorDestroyed);continue;}
+   if(e.doorPivot){
+    if(e.slidingDoors)for(const {leaf,z,side} of e.slidingDoors)leaf.position.z+=(z+side*e.doorSlide-leaf.position.z)*t;
+    else e.doorPivot.rotation.y+=(e.doorAngle-e.doorPivot.rotation.y)*t;
+   }
   }
  }
  async loadModels(){
@@ -285,7 +251,7 @@ export class VillageView{
      const box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3());
      if(![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.001))throw Error('Invalid bounds');
      const measured=measureBuildingEnvelope(model);
-     this.assetBank.set(key,{model,box,size,city:isCity,measured});this.modelStatus[key]=isCity?'ready'+(record.provider==='local-licensed'?' (lokal)':''):'legacy';
+     this.assetBank.set(key,{model,box,size,city:isCity,measured,hash:isCity?record.sha256:null});this.modelStatus[key]=isCity?'ready'+(record.provider==='local-licensed'?' (lokal)':''):'legacy';
      if(isCity)delete this.modelErrors[key];else if(error)this.modelErrors[key]=error;
      for(const entry of this.buildings.values())if(entry.key===key)this.installModel(entry);
      break;
@@ -297,47 +263,30 @@ export class VillageView{
  installModel(entry){
   const asset=this.assetBank.get(entry.key);if(!asset||entry.imported)return;
   const row=entry.row,[min,s]=row.bounds,front=row.door?.side??(min[0]+s[0]/2<-65?1:-1);
-  const clone=asset.model.clone(true),placed=new THREE.Group(),wrapper=new THREE.Group();
-  placed.position.set(min[0]+s[0]/2,min[1],min[2]+s[2]/2);wrapper.rotation.y=front*Math.PI/2;
-  const floor=s[1]*.025,metric=!!row.fit&&!!row.door;
-  if(metric||asset.city){
-   const fitted=fitBuildingShell(clone,[s[2],s[1],s[0]],[0,0,0],floor,asset.measured);
-   wrapper.add(fitted);placed.userData.buildingFit=fitted.userData.buildingFit;
-  }else{
-   const center=asset.box.getCenter(new THREE.Vector3());
-   const factor=new THREE.Vector3(s[2]/asset.size.x,s[1]/asset.size.y,s[0]/asset.size.z);
-   wrapper.scale.copy(factor);clone.position.set(-center.x,-asset.box.min.y,-center.z);wrapper.add(clone);
-   clone.traverse(o=>{if(o.isMesh&&o.material?.name==='MI_InteriorFloor')o.position.y+=(floor-.002)/factor.y-.10+asset.box.min.y;});
+  if(row.fit?.nativeHash&&row.fit.nativeHash!==asset.hash){
+   this.modelErrors[entry.key]='Originalmodell stimmt nicht mit dem physischen Profil ueberein';
+   this.modelStatus[entry.key]='profile-mismatch';return;
   }
-  placed.add(wrapper);
-  entry.cityFit=metric||!!asset.city;
-  const original=row.door&&!entry.cityFit?this.extractOriginalDoor(wrapper,asset,entry.key):null;
-  clone.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});
-  const fittedRoot=new THREE.Group();fittedRoot.name='Metric foundation and entrance '+row.id;placed.add(fittedRoot);
-  if(entry.cityFit){
-   // Continuous foundation; no second raised floor or generic floating base.
-   this.box(fittedRoot,[0,floor/2,0],[s[0],floor,s[2]],row.kind==='shop'?this.trim:this.entryWood);
-   const facade=fittedFacadeLayout(row);
-   const wall=row.fit?.facade==='market'?this.marketWall:row.fit?.facade==='cafe'?this.cafeWall:this.walls[row.variant%this.walls.length];
-   for(const panel of facade.panels)this.box(fittedRoot,panel.p,panel.s,panel.kind==='glass'?this.entryGlass:panel.kind==='frame'?this.entryMetal:wall);
-   const d=row.door,u=entry.mask.nativeUniforms,tx=s[0]*.085;
-   // Replace only the incompatible lower street facade, not the roof,
-   // remaining exterior geometry or original material textures.
-   // Use actual transformed exterior bounds, not a fixed extra metre.
-   // Native protruding shop frames must not survive outside the new facade.
-   const nativeBox=visibleModelBounds(wrapper),inside=d.front-front*tx;
-   const outer=front===1?Math.max(d.front,nativeBox.max.x):Math.min(d.front,nativeBox.min.x);
-   u.villageFacadeClear.value=1;
-   u.villageFacadeMin.value.set(Math.min(inside,outer)-.012,min[1]+floor-.025,Math.min(min[2],nativeBox.min.z)-.02);
-   u.villageFacadeMax.value.set(Math.max(inside,outer)+.012,min[1]+facade.top-.001,Math.max(min[2]+s[2],nativeBox.max.z)+.02);
-   u.villageInteriorClear.value=1;
-   u.villageInteriorMin.value.set(min[0]+s[0]*.085+.005,min[1]+floor-.025,min[2]+s[2]*.085+.005);
-   u.villageInteriorMax.value.set(min[0]+s[0]*.915-.005,min[1]+facade.top-.03,min[2]+s[2]*.915-.005);
-   if(row.label)this.sign(fittedRoot,row.label,front*(s[0]/2+.022),(d.height-min[1]+facade.top)/2,0,front*Math.PI/2,3.2,Math.min(.36,facade.top-(d.height-min[1])-.06));
-  }else if(row.label)this.sign(fittedRoot,row.label,front*(s[0]/2+.04),s[1]*.49,0,front*Math.PI/2);
-  const releaseNative=entry.mask.attach(wrapper,entry.cityFit),releaseFitted=entry.mask.attach(fittedRoot);
-  this.buildingRoot.remove(entry.fallback);entry.release?.();entry.fallback=null;entry.release=()=>{releaseNative();releaseFitted();};
-  entry.nativeRoot=wrapper;entry.fittedRoot=fittedRoot;this.buildingRoot.add(placed);entry.imported=placed;this.installDoor(entry,original);
+  const clone=asset.model.clone(true),placed=new THREE.Group(),wrapper=new THREE.Group();
+  placed.name='Original GLB '+entry.key;placed.position.set(min[0]+s[0]/2,min[1],min[2]+s[2]/2);wrapper.rotation.y=front*Math.PI/2;
+  const floor=s[1]*.025;
+  const fitted=Number.isFinite(row.fit?.nativeScale)
+    ?fitOriginalBuilding(clone,row.fit.nativeScale,[0,0,0],floor,asset.measured)
+    :fitBuildingShell(clone,[s[2],s[1],s[0]],[0,0,0],floor,asset.measured);
+  wrapper.add(fitted);placed.add(wrapper);placed.userData.buildingFit=fitted.userData.buildingFit;
+  // No floor, facade, sign, window, furniture or replacement door meshes.
+  // Keep the entire downloaded scene and the source material assignments.
+  const releaseNative=entry.mask.attach(wrapper,true);
+  this.buildingRoot.remove(entry.fallback);entry.release?.();entry.fallback=null;entry.release=releaseNative;
+  entry.doorPivot?.removeFromParent();entry.doorPivot=null;
+  for(const g of entry.doorGeometries||[])g.dispose();entry.doorGeometries=[];entry.slidingDoors=null;
+  entry.nativeOnly=true;entry.nativeRoot=wrapper;entry.fittedRoot=null;entry.cityFit=!!asset.city;
+  entry.mask.cuts.removeFromParent();entry.mask.cuts.visible=false;
+  this.buildingRoot.add(placed);entry.imported=placed;
+  entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind});
+  this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
+  if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';
+  this.interior.set([...this.buildings.values()].filter(e=>!e.nativeOnly&&!e.row.fit?.nativeOnly).map(e=>e.row));
  }
  setRoads(roads){this.roads.set(roads);}
  set(rows,roads){
@@ -357,9 +306,11 @@ export class VillageView{
    }
    const entry={row,key:row.modelKey||row.kind+'-'+(row.variant<3?'a':'b'),cityFit:!!row.fit,fallback:this.fallbackBuilding(row),imported:null,mask:new VillageDamageMask(row)};
    entry.release=entry.mask.attach(entry.fallback);
-   this.buildings.set(row.id,entry);this.buildingRoot.add(entry.fallback,entry.mask.cuts);this.installDoor(entry);this.installModel(entry);
+   this.buildings.set(row.id,entry);
+   if(!row.fit?.nativeOnly){this.buildingRoot.add(entry.fallback,entry.mask.cuts);this.installDoor(entry);}
+   this.installModel(entry);
   }
-  this.interior.set(buildings);
+  this.interior.set(buildings.filter(r=>!r.fit?.nativeOnly&&!this.buildings.get(r.id)?.nativeOnly));
   this.forest.set(rows.filter(r=>r.kind==='tree'));
  }
 }

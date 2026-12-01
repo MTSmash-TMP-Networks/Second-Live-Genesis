@@ -141,3 +141,88 @@ export function fitBuildingShell(aligned,size,center,floorY,measurement=null){
  root.userData.buildingFit={source:[dimensions.x,height,dimensions.z],target:[...size],floor:floorY,scale:root.scale.toArray()};
  return root;
 }
+
+// Native building geometry is never replaced with an invented facade.
+// All three axes use one scale when the build-generated physical profile
+// provides it. The measured floor and envelope remain the shared anchors.
+export function fitOriginalBuilding(aligned,scale,center,floorY,measurement=null){
+ const m=measurement||measureBuildingEnvelope(aligned),d=m.box.getSize(new THREE.Vector3()),c=m.box.getCenter(new THREE.Vector3());
+ const height=m.outer.max.y-m.floor;
+ if(!Number.isFinite(scale)||scale<=0||![d.x,d.z,height].every(v=>Number.isFinite(v)&&v>.05))throw Error('Invalid original building profile');
+ const root=new THREE.Group(),shift=new THREE.Group();
+ shift.add(aligned);shift.position.set(-c.x,-m.floor,-c.z);root.add(shift);
+ root.scale.setScalar(scale);root.position.set(center[0],floorY,center[2]);root.updateWorldMatrix(true,true);
+ root.userData.buildingFit={source:[d.x,height,d.z],target:[d.x*scale,height*scale+floorY,d.z*scale],floor:floorY,scale:[scale,scale,scale]};
+ return root;
+}
+// Only separately named, thin door leaves may be animated. Never remove a
+// complete facade or a combined door/frame/wall mesh by name alone.
+export function nativeDoorLeaves(root,{axis='z',side=1,roller=false}={}){
+ root.updateWorldMatrix(true,true);
+ const bounds=visibleModelBounds(root),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),across=axis==='x'?'z':'x',out=[];
+ const pattern=roller?/^(?:roller[_ -]?door|garage[_ -]?door|roll[_ -]?up[_ -]?door)(?:[_ -]?(?:l|r|left|right|\d+))?$/i:/^(?:(?:front|entrance|glass|main)[_ -]?)?door(?:[_ -]?(?:l|r|left|right|\d+))?$/i;
+ root.traverseVisible(o=>{
+  if(!pattern.test(o.name||'')||out.some(v=>{for(let p=o.parent;p;p=p.parent)if(p===v.node)return true;return false;}))return;
+  const b=visibleModelBounds(o);if(b.isEmpty())return;
+  const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
+  if(s.y<.85||s.y>(roller?6:3.8)||s[across]<.32||s[across]>(roller?8:4.8)||s[axis]>Math.max(.45,s[across]*.32))return;
+  if(side*(c[axis]-center[axis])<size[axis]*.22)return;
+  if(b.min.y>bounds.min.y+Math.max(.8,size.y*.18))return;
+  out.push({node:o,box:b});
+ });
+ return out;
+}
+// Exact original nodes are reparented to transform-only pivots. No new
+// geometry or materials are introduced. Roll-up leaves compress towards
+// their original top edge instead of cutting the walls of the whole garage.
+export function mountNativeDoors(root,{axis='x',side=1,kind='house'}={}){
+ const roller=kind==='workshop',leaves=nativeDoorLeaves(root,{axis,side,roller}),across=axis==='x'?'z':'x',doors=[];
+ for(const [i,leaf] of leaves.entries()){
+  const b=leaf.box,s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3()),pivot=new THREE.Group();
+  pivot.name='Native door transform '+leaf.node.name;
+  if(roller)c.y=b.max.y;
+  else if(kind==='house')c[across]=side>0?b.min[across]:b.max[across];
+  root.add(pivot);pivot.position.copy(root.worldToLocal(c.clone()));pivot.updateWorldMatrix(true,false);pivot.attach(leaf.node);
+  const closed=pivot.position.clone(),open=closed.clone();
+  if(kind==='shop'){
+   const direction=leaves.length===1?1:(i<leaves.length/2?-1:1);
+   const target=c.clone();target[across]+=direction*s[across];open.copy(root.worldToLocal(target));
+  }
+  doors.push({pivot,leaf:leaf.node,closed,open,kind,angle:-Math.PI/2,originalScale:pivot.scale.clone()});
+ }
+ return doors;
+}
+export function poseNativeDoors(doors,open,t=1,destroyed=false){
+ for(const d of doors||[]){
+  d.pivot.visible=!destroyed;
+  if(d.kind==='workshop')d.pivot.scale.y+=(d.originalScale.y*(open?.075:1)-d.pivot.scale.y)*t;
+  else if(d.kind==='shop')d.pivot.position.lerp(open?d.open:d.closed,t);
+  else d.pivot.rotation.y+=((open?d.angle:0)-d.pivot.rotation.y)*t;
+ }
+}
+// A physically open entrance in a native GLB may remain open. No door is
+// invented for an exterior-only model. Measurements are in the fitted
+// canonical +Z entrance orientation used by the server.
+export function nativeEntranceProfile(root,width,depth,floor){
+ const leaves=nativeDoorLeaves(root,{axis:'z',side:1});
+ if(leaves.length){
+  const b=new THREE.Box3();for(const d of leaves)b.union(d.box);
+  const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
+  if(s.x>=.72&&b.max.y-floor>=1.65)return {usable:true,enabled:true,x:c.x,z:c.z,width:Math.min(s.x,width*.85),height:b.max.y,floor};
+ }
+ const meshes=visibleMeshes(root),ray=new THREE.Raycaster(),step=.20,front=depth/2;
+ let runs=[],start=null;
+ for(let x=-width*.44;x<=width*.44+1e-6;x+=step){
+  let clear=true;
+  for(const h of [.30,1.10,1.64]){
+   ray.set(new THREE.Vector3(x,floor+h,front+1.25),new THREE.Vector3(0,0,-1));ray.near=0;ray.far=2.65;
+   if(ray.intersectObjects(meshes,false).some(hit=>hit.face)){clear=false;break;}
+  }
+  if(clear){if(start===null)start=x;}
+  else if(start!==null){runs.push([start,x-step]);start=null;}
+ }
+ if(start!==null)runs.push([start,width*.44]);
+ runs=runs.filter(([a,b])=>b-a>=.80).sort((a,b)=>(b[1]-b[0])-(a[1]-a[0]));
+ if(runs.length){const [a,b]=runs[0];return {usable:true,enabled:false,openOnly:true,x:(a+b)/2,z:front,width:b-a,height:floor+1.70,floor};}
+ return {usable:false,enabled:false,x:0,z:front,width:0,height:floor,floor};
+}

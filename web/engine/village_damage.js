@@ -30,7 +30,7 @@ export const VILLAGE_DOOR_INDEX=448;
 export function villageDoorPart(row){
  if(!row.door)return null;
  const stage=row.damage?.[VILLAGE_DOOR_INDEX]||0;
- return {id:row.id+':'+VILLAGE_DOOR_INDEX,building:row.id,kind:'building-part',index:VILLAGE_DOOR_INDEX,stage,hp:100-25*stage,bounds:row.door.bounds,doorLeaf:true};
+ return {id:row.id+':'+VILLAGE_DOOR_INDEX,building:row.id,kind:'building-part',index:VILLAGE_DOOR_INDEX,stage,hp:row.door.enabled===false?0:100-25*stage,bounds:row.door.bounds,doorLeaf:true};
 }
 function entranceClip(poly,n,k){
  const out=[];
@@ -41,7 +41,7 @@ function entranceClip(poly,n,k){
  return out;
 }
 function cutEntrance(part,row,face){
- const d=row.door;if(!d||face!==(d.side===1?3:2))return part;
+ const d=row.door;if(!d||d.usable===false||face!==(d.side===1?3:2))return part;
  const [b,s]=part.bounds,z0=d.z-d.width/2,z1=d.z+d.width/2,h=d.height;
  if(b[2]>=z1||b[2]+s[2]<=z0||b[1]>=h)return part;
  const pieces=[];
@@ -320,7 +320,7 @@ export class VillageDamageMask{
    villageHasDoor:{value:row.door?1:0},villageDoorMin:{value:doorMin},villageDoorMax:{value:doorMax}};
   // Only the imported shell is cleared. New physical facade panels, floor
   // and cut surfaces share damage but never inherit the native-model crop.
-  this.nativeUniforms={...this.uniforms,villageInteriorClear:{value:0},villageInteriorMin:{value:new THREE.Vector3()},villageInteriorMax:{value:new THREE.Vector3()},
+  this.nativeUniforms={...this.uniforms,villageHasDoor:{value:0},villageInteriorClear:{value:0},villageInteriorMin:{value:new THREE.Vector3()},villageInteriorMax:{value:new THREE.Vector3()},
    villageFacadeClear:{value:0},villageFacadeMin:{value:new THREE.Vector3()},villageFacadeMax:{value:new THREE.Vector3()}};
   this.cuts=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial({color:0xc3b2a0,map:cutTexture(),roughness:.98,side:THREE.DoubleSide}));
   this.cuts.material.onBeforeCompile=shader=>{patchVillageShader(shader,this.uniforms);shader.fragmentShader=shader.fragmentShader.replace('float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;','');};
@@ -345,10 +345,10 @@ export class VillageDamageMask{
  attach(root,native=false){
   const copies=new Map(),owned=new Set(),uniforms=native?this.nativeUniforms:this.uniforms;
   function patch(m,visible){
-   m.side=THREE.DoubleSide;m.shadowSide=THREE.DoubleSide;
+   if(!native){m.side=THREE.DoubleSide;m.shadowSide=THREE.DoubleSide;}
    const before=m.onBeforeCompile,cache=m.customProgramCacheKey();
    m.onBeforeCompile=function(shader,renderer){before.call(this,shader,renderer);patchVillageShader(shader,uniforms);};
-   m.customProgramCacheKey=()=>cache+'|village-voronoi-v6-metric-facade|'+visible;m.needsUpdate=true;owned.add(m);return m;
+   m.customProgramCacheKey=()=>cache+'|village-voronoi-v7-native|'+native+'|'+visible;m.needsUpdate=true;owned.add(m);return m;
   }
   function clone(m){if(!copies.has(m))copies.set(m,patch(m.clone(),true));return copies.get(m);}
   root.traverse(o=>{

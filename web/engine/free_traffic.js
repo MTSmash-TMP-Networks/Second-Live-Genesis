@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
-import {fitBuildingShell,alignFlatbed,visibleModelBounds} from './model_fit.js';
+import {fitBuildingShell,fitOriginalBuilding,alignFlatbed,visibleModelBounds,mountNativeDoors,poseNativeDoors} from './model_fit.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} from './character.js';
@@ -805,7 +805,7 @@ function disposeServiceModel(root){
  root.traverse(o=>{if(o.geometry)resources.add(o.geometry);if(o.userData.serviceOriginalGeometry)resources.add(o.userData.serviceOriginalGeometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){resources.add(m);for(const t of Object.values(m))if(t?.isTexture)resources.add(t);}});
  root.removeFromParent();for(const r of resources)r.dispose?.();
 }
-export function fitServiceModel(raw,key,size,center,bottom=0){
+export function fitServiceModel(raw,key,size,center,bottom=0,nativeScale=null){
  const aligned=new THREE.Group();aligned.add(raw);
  if(key==='ambulance'){
   const wheel=n=>raw.getObjectByName(n)?.getWorldPosition(new THREE.Vector3());
@@ -822,8 +822,7 @@ export function fitServiceModel(raw,key,size,center,bottom=0){
    const b=new THREE.Box3().setFromObject(o);if(b.isEmpty())return;
    const v=b.getCenter(new THREE.Vector3());if(v.y>box.min.y+(box.max.y-box.min.y)*.35)return;
    q.add(v);count++;
-   // Only individual door nodes, not a combined entrance facade.
-   if(!/main[_ -]?entrance/i.test(o.name||''))o.visible=false;
+   // Preserve the actual hospital entrance, including its original glass.
   });
   if(count){q.multiplyScalar(1/count).sub(c);if(Math.hypot(q.x,q.z)>.1)raw.rotation.y-=Math.atan2(q.x,q.z);}
  }else if(key==='workshop'){
@@ -833,12 +832,15 @@ export function fitServiceModel(raw,key,size,center,bottom=0){
   if(doors.length){
    const q=new THREE.Vector3();for(const door of doors)q.add(door.getWorldPosition(new THREE.Vector3()));q.multiplyScalar(1/doors.length).sub(mid);
    if(Math.hypot(q.x,q.z)>.1)raw.rotation.y+=-Math.PI/2-Math.atan2(q.x,q.z);
-   // The workshop bay stays open for the real recovery workflow.
-   for(const door of doors)door.visible=false;
+   // Door meshes are preserved; only validated leaves are moved later.
   }else raw.rotation.y=-Math.PI/2;
  }
  aligned.updateMatrixWorld(true);
- if(key==='hospital'||key==='workshop')return fitBuildingShell(aligned,size,center,bottom>0?bottom:key==='hospital'?.12:.085);
+ if(key==='hospital'||key==='workshop'){
+  const floor=bottom>0?bottom:key==='hospital'?.12:.085;
+  return Number.isFinite(nativeScale)?fitOriginalBuilding(aligned,nativeScale,center,floor):fitBuildingShell(aligned,size,center,floor);
+ }
+ if(key==='fuel'&&Number.isFinite(nativeScale))return fitOriginalBuilding(aligned,nativeScale,center,bottom);
  const b=new THREE.Box3().setFromObject(aligned),s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
  if(![s.x,s.y,s.z].every(v=>Number.isFinite(v)&&v>.05))throw Error('Invalid service model bounds');
  aligned.position.set(-c.x,-b.min.y,-c.z);
@@ -846,20 +848,21 @@ export function fitServiceModel(raw,key,size,center,bottom=0){
  root.position.set(center[0],bottom,center[2]);root.updateMatrixWorld(true);
  return root;
 }
-async function loadServiceModel(key,size,center,bottom,onError){
+async function loadServiceModel(key,size,center,bottom,onError,nativeScale=null,nativeHash=null){
  if(typeof window==='undefined')return null;
  const name=key+'-png.glb';
  let raw=null;
  try{
   const manifest=await serviceFiles(),entry=manifest.files.get(name);
   if(!entry)throw Error(manifest.errors.get(key)||'Modell fehlt im Build');
+  if(nativeHash&&entry.sha256!==nativeHash)throw Error('Originalmodell passt nicht zum physischen Profil');
   const hash=typeof entry.sha256==='string'?entry.sha256.slice(0,12):'0.15.48';
   const res=await fetch('/assets/polyhaven/service-models/'+name+'?v='+encodeURIComponent(hash),{cache:'no-cache'});
   if(!res.ok)throw Error('GLB HTTP '+res.status);
   const bytes=await res.arrayBuffer();
   if(bytes.byteLength!==entry.bytes||bytes.byteLength<20||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('GLB-Groesse oder Header ungueltig');
   const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(bytes,'');
-  raw=gltf.scene;const root=fitServiceModel(raw,key,size,center,bottom);
+  raw=gltf.scene;const root=fitServiceModel(raw,key,size,center,bottom,nativeScale);
   if(key==='tow-truck')alignFlatbed(root);
   root.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=true;}});
   root.userData.animations=gltf.animations;
@@ -902,66 +905,12 @@ export function serviceClearances(name,station,modelBox=null){
 function servicePartGroup(part){
  const id=part.id||'';return id.startsWith('hospital:')?'hospital':id.startsWith('fuel:shop-')?'workshop':'fuel';
 }
-export function workshopWallPart(id){return /^fuel:shop-(?:back|side-[01]|fascia)$/.test(id||'');}
-// The textured GLB may contain an inset wall, an open rear, or a wall
-// removed by the permanent vehicle-bay cut. Never hide an authoritative
-// wall merely because a GLB was successfully parsed.
-export function workshopShellCoverage(model,station,mask){
- const covered=new Set(),meshes=[],ray=new THREE.Raycaster(),normalMatrix=new THREE.Matrix3();
- model.updateWorldMatrix(true,true);
- model.traverseVisible(o=>{if(o.isMesh&&o.geometry)meshes.push(o);});
- for(const part of station.parts||[]){
-  if(!workshopWallPart(part.id))continue;
-  const [b,s]=part.bounds,axis=part.id.includes('side-')?2:0,span=axis===2?0:2;
-  const sign=part.id==='fuel:shop-side-0'||part.id==='fuel:shop-fascia'?-1:1;
-  const plane=b[axis]+(sign>0?s[axis]:0),tolerance=.32;
-  let complete=true;
-  // Check both upper/lower and longitudinal wall coverage. A single
-  // column or the opposite wall is not proof of an intact facade.
-  for(const u of [.035,.16,.32,.50,.68,.84,.965])for(const v of [.07,.25,.5,.75,.93]){
-   const p=new THREE.Vector3(...b);p.setComponent(axis,plane+sign*tolerance);
-   p.setComponent(span,b[span]+s[span]*u);p.y=b[1]+s[1]*v;
-   const dir=new THREE.Vector3();dir.setComponent(axis,-sign);
-   ray.set(p,dir);ray.near=0;ray.far=s[axis]+2*tolerance;
-   const hit=ray.intersectObjects(meshes,false).find(h=>{
-    if(!h.face||!mask.intact(h.point))return false;
-    const material=Array.isArray(h.object.material)?h.object.material[h.face.materialIndex]:h.object.material;
-    if(material?.visible===false||(material?.transparent&&material.opacity<.65))return false;
-    const n=h.face.normal.clone().applyMatrix3(normalMatrix.getNormalMatrix(h.object.matrixWorld)).normalize();
-    return Math.abs(n.getComponent(axis))>.72;
-   });
-   if(!hit){complete=false;break;}
-  }
-  if(complete)covered.add(part.id);
- }
- return covered;
-}
+// Imported building architecture is the GLB alone. Procedural collision
+// parts are never rendered over it; roads and external parking markings
+// remain independent world infrastructure.
 export function servicePartReplaced(name,part,model){
  if(!model)return false;
- if(name==='hospital')return hospitalShellPart(part.id);
- if(name==='workshop'){
-  if(part.id==='fuel:shop-floor')return false;
-  if(workshopWallPart(part.id))return !!model.userData.workshopCovered?.includes(part.id);
- }
- return part.id!=='fuel:forecourt'&&!String(part.id||'').includes('bay-line');
-}
-// A missing wall is closed at its collision plane, not by replacing the
-// complete workshop. Metal cladding uses metre-scaled vertical ribs, with
-// the original roof, frames, windows and other GLB details retained.
-function workshopCladding(part){
- const n=64,data=new Uint8Array(n*n*4);
- for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-  const u=x/n*4,edge=Math.abs(u-Math.round(u));
-  const rib=35*Math.exp(-edge*edge*120)-20*Math.exp(-(edge-.13)**2*180);
-  const grain=((x*17+y*23+x*y*3)%13)-6,i=(y*n+x)*4;
-  const shade=Math.round(Math.max(0,Math.min(255,205+rib+grain)));
-  data.set([shade,shade,shade,255],i);
- }
- const map=new THREE.DataTexture(data,n,n,THREE.RGBAFormat);
- map.colorSpace=THREE.SRGBColorSpace;map.wrapS=map.wrapT=THREE.RepeatWrapping;
- const [,s]=part.bounds;map.repeat.set(Math.max(1,Math.round(Math.max(s[0],s[2])/.8)),1);
- map.needsUpdate=true;
- return map;
+ return !/(?:^fuel:forecourt$|^hospital:forecourt$|bay-line-|parking-line-)/.test(part.id||'');
 }
 export class VehicleServiceView{
  constructor(scene,medical=false){this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;}
@@ -974,12 +923,8 @@ export class VehicleServiceView{
     for(const [index,entry] of station.parts.entries()){
      const part={...entry,id:entry.id||'service:'+index};
      const [b,s]=part.bounds,p=b.map((v,i)=>v+s[i]/2-station.origin[i]);
-     const wall=workshopWallPart(part.id),map=wall?workshopCladding(part):null;
-     const m=new THREE.MeshStandardMaterial({color:part.color,roughness:wall?.74:.82,metalness:wall?.14:0,map});this.owned.push(m);
-     if(map)this.owned.push(map);
-     const geometry=wall?new THREE.BoxGeometry(1,1,1):coarseBox;
-     if(wall)this.owned.push(geometry);
-     const mesh=solid(root,m,p,s,geometry);
+     const m=new THREE.MeshStandardMaterial({color:part.color,roughness:.82});this.owned.push(m);
+     const mesh=solid(root,m,p,s,coarseBox);
      const debris=new THREE.Group();debris.name='Service debris '+part.id;
      if(part.solid){
       for(let i=0;i<5;i++){
@@ -1001,22 +946,10 @@ export class VehicleServiceView{
      const fallback=serviceSign(root,this.owned,label,pos,w,h,yaw);
      this.stationSigns.set(name,{fallback,mounted:null,label,pos,w,h,yaw,part});
     }
-    if(!this.medical){
-     const roof=station.parts.find(p=>p.id==='fuel:shop-roof');
-     if(roof){
-      const [b,s]=roof.bounds,fixtures=new THREE.Group();fixtures.name='Workshop ceiling lighting';
-      const material=new THREE.MeshStandardMaterial({color:0xe5e9e9,emissive:0xd9e6ef,emissiveIntensity:1.6,roughness:.5});
-      this.owned.push(material);
-      const x=b[0]+s[0]/2-station.origin[0],y=b[1]-station.origin[1]-.12,z=b[2]+s[2]/2-station.origin[2];
-      for(const dz of [-1.9,1.9]){const strip=solid(fixtures,material,[x,y,z+dz],[2.5,.075,.16],coarseBox);strip.castShadow=false;strip.receiveShadow=false;}
-      const light=new THREE.PointLight(0xfff0da,55,13,2);light.position.set(x,y-.32,z);light.castShadow=false;fixtures.add(light);root.add(fixtures);
-      this.workshopLighting=fixtures;this.owned.push(light);
-     }
-    }
     this.scene.add(root);this.station=root;if(this.medical)this.createAmbulance();else this.createTruck();
     // One complete hospital, from the ground floor to the roof.
     const names=this.medical?['hospital']:['fuel','workshop'];
-    for(const name of names){const spec=serviceBuildingSpec(station,name);this.importBuilding(name,spec.size,spec.center,spec.floor,root);}
+    for(const name of names){const spec=serviceBuildingSpec(station,name);this.importBuilding(name,spec.size,spec.center,spec.floor,root,spec.nativeScale??null,spec.nativeHash??null);}
     this.importVehicle(this.medical?'ambulance':'tow-truck',this.truck);
    }
   }
@@ -1029,39 +962,22 @@ export class VehicleServiceView{
    if(row)this.updateVehicleDamage(row);
   }
  }
- async importBuilding(name,size,center,bottom,parent){
+ async importBuilding(name,size,center,bottom,parent,nativeScale=null,nativeHash=null){
   this.modelStatus[name]='loading';
-  let reason='';const model=await loadServiceModel(name,size,center,bottom,e=>reason=e);
+  let reason='';const model=await loadServiceModel(name,size,center,bottom,e=>reason=e,nativeScale,nativeHash);
   if(this.station!==parent){if(model)disposeServiceModel(model);return;}
-  if(!model){this.modelStatus[name]='fallback';this.modelErrors[name]=reason;this.retryModels.set(name,{args:[name,size,center,bottom,parent],at:performance.now()+30000,building:true});return;}
+  if(!model){this.modelStatus[name]='fallback';this.modelErrors[name]=reason;this.retryModels.set(name,{args:[name,size,center,bottom,parent,nativeScale,nativeHash],at:performance.now()+30000,building:true});return;}
   delete this.modelErrors[name];this.retryModels.delete(name);
   parent.add(model);this.assetRoots.add(model);this.stationModels.set(name,model);
-  // Permanent openings in the imported shell match the existing server
-  // collision. Clear source-only furniture/partitions in playable rooms.
   parent.updateWorldMatrix(true,true);
-  const station=this.stationRow||{origin:parent.position.toArray(),parts:[...this.partMeshes.values()].map(e=>e.part)};
-  const mask=new ServiceModelDamage(model,name,serviceClearances(name,station,visibleModelBounds(model)));
-  // Coverage is evaluated only against permanent openings, not temporary
-  // damage. Repair must restore the same wall representation.
-  mask.update([]);this.stationMasks.set(name,mask);
-  if(name==='workshop')model.userData.workshopCovered=[...workshopShellCoverage(model,station,mask)];
-  const sign=this.stationSigns.get(name);
-  if(sign&&(name!=='workshop'||model.userData.workshopCovered.includes('fuel:shop-fascia'))){
-   const anchor=name==='hospital'?[center[0],3.65,center[2]+size[2]/2]:name==='workshop'?[center[0]-size[0]/2,sign.pos[1],center[2]]:[center[0],size[1]-.23,center[2]+size[2]/2];
-   for(const factor of [1,.75,.55]){
-    const w=sign.w*factor,h=sign.h*factor,pos=serviceSignAnchor(model,parent,anchor,sign.yaw,w,h);
-    if(pos){sign.mounted=serviceSign(parent,this.owned,sign.label,pos,w,h,sign.yaw);break;}
-   }
-  }
-  if(name==='workshop'){
-   // An unsupported sign uses the exact physical fascia, never a floating
-   // billboard or the GLB's missing/hidden wall.
-   if(!sign?.mounted)model.userData.workshopCovered=model.userData.workshopCovered.filter(id=>id!=='fuel:shop-fascia');
-   const missing=(station.parts||[]).filter(p=>workshopWallPart(p.id)&&!model.userData.workshopCovered.includes(p.id)).map(p=>p.id);
-   model.userData.workshopInfill=missing;
-   console.info('Workshop GLB wall coverage:',model.userData.workshopCovered,'metric cladding:',missing);
-  }
-  this.modelStatus[name]='ready'+(model.userData.serviceProvider?' ('+model.userData.serviceProvider+')':'')+(name==='workshop'&&model.userData.workshopInfill.length?' + Wandabschluss':'');this.updateStationDamage();
+  // No permanent shader crop. Only actual game damage may affect the
+  // imported mesh; opening a garage uses its original roller-door nodes.
+  const doors=name==='workshop'?mountNativeDoors(model,{axis:'x',side:-1,kind:'workshop'}):[];
+  if(doors.length)poseNativeDoors(doors,true);
+  model.userData.nativeDoors=doors;
+  const mask=new ServiceModelDamage(model,name,[]);mask.update([]);this.stationMasks.set(name,mask);
+  if(name==='workshop'&&!doors.length)this.modelErrors[name]='Originalmodell: keine getrennten Rolltor-Fluegel erkannt';
+  this.modelStatus[name]='ready'+(model.userData.serviceProvider?' ('+model.userData.serviceProvider+')':'')+' · Original';this.updateStationDamage();
  }
  async importVehicle(name,parent){
   this.modelStatus[name]='loading';
@@ -1095,17 +1011,16 @@ export class VehicleServiceView{
    const e=this.partMeshes.get(part.id||'service:'+index);if(!e)continue;
    const name=servicePartGroup(part),model=this.stationModels.get(name),hp=part.hp??100;
    const replaced=servicePartReplaced(name,part,model);
-   e.mesh.visible=hp>0&&!replaced;
-   if(model&&part.id==='hospital:floor')e.mesh.position.y=.055;
+   const nativeExpected=this.stationRow.modelFit?.[name]?.nativeOnly;
+   e.mesh.visible=hp>0&&!replaced&&(!nativeExpected||!!model||/forecourt|bay-line-|parking-line-/.test(part.id));
    e.debris.visible=!!part.solid&&hp<=0;
    e.material.color.copy(e.original).multiplyScalar(.50+.50*hp/100);
   }
-  if(this.workshopLighting)this.workshopLighting.visible=(this.stationRow.parts.find(p=>p.id==='fuel:shop-roof')?.hp??0)>0;
   for(const [name,sign] of this.stationSigns){
    const hp=this.stationRow.parts.find(p=>p.id===sign.part)?.hp??100;
    const replaced=name==='price'?this.stationModels.has('fuel'):this.stationModels.has(name);
-   const physicalFascia=name==='workshop'&&this.partMeshes.get('fuel:shop-fascia')?.mesh.visible;
-   if(sign.fallback)sign.fallback.visible=hp>0&&(!replaced||physicalFascia&&!sign.mounted);
+   const nativeExpected=this.stationRow.modelFit?.[name==='price'?'fuel':name]?.nativeOnly;
+   if(sign.fallback)sign.fallback.visible=hp>0&&!replaced&&!nativeExpected;
    if(sign.mounted){
     const normal=new THREE.Vector3(Math.sin(sign.yaw),0,Math.cos(sign.yaw));
     const contact=sign.mounted.getWorldPosition(new THREE.Vector3()).addScaledVector(normal,-.025);
@@ -1233,7 +1148,7 @@ export class VehicleServiceView{
   this.station?.removeFromParent();this.truck?.removeFromParent();
   this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.stationMasks.clear();this.stationSigns.clear();this.partMeshes.clear();this.modelStatus={};this.modelErrors={};this.retryModels.clear();this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
   for(const r of this.owned)r.dispose?.();
-  this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.workshopLighting=null;
+  this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;
  }
 }
 

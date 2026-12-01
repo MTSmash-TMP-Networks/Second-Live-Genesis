@@ -391,11 +391,12 @@ export class FreeWorldView{
      return [{root:e.root,kind:['sofa','bed','chair'].includes(e.item.type)?'fabric':e.item.type==='lamp'?'glass':'wood'}];
     }
     if(part==='448'){
+     if(entry.nativeOnly)return row.door?.open?[]:(entry.nativeDoors||[]).filter(d=>d.pivot.visible).map(d=>({root:d.pivot,kind:row.kind==='shop'?'glass':'wood'}));
      const root=entry.doorPivot;
      return root&&!row.door?.open&&Math.abs(root.rotation.y)<.025&&(!entry.slidingDoors||entry.slidingDoors.every(e=>Math.abs(e.leaf.position.z-e.z)<.025))?[{root,kind:entry.slidingDoors?'glass':'wood'}]:[];
     }
-    const roots=entry.imported?[[entry.nativeRoot,entry.cityFit?entry.mask.nativeUniforms:entry.mask.uniforms],[entry.fittedRoot,entry.mask.uniforms]]:[[entry.fallback,entry.mask.uniforms]];
-    return roots.filter(([root])=>root).map(([root,u])=>({root,kind:'wall',accept:p=>villageMaskAccept(u,p)&&villageSurfaceIntact(row,p),decorate:mesh=>{
+    const roots=entry.imported?[[entry.nativeRoot,entry.mask.nativeUniforms]]:[[entry.fallback,entry.mask.uniforms]];
+    return roots.filter(([root])=>root).map(([root,u])=>({root,kind:'wall',accept:p=>villageMaskAccept(u,p)&&(entry.nativeOnly||villageSurfaceIntact(row,p)),decorate:mesh=>{
      const material=mesh.material.clone();
      material.onBeforeCompile=shader=>patchVillageShader(shader,u,false);
      material.customProgramCacheKey=()=> 'world-impact-fracture-v3-metric-facade';

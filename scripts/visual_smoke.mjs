@@ -880,7 +880,7 @@ console.log('Free World hotel-style projected impacts, extended-distance surface
 }
 console.log('Village damage shader clips destroyed cells without painting crack patterns on intact surfaces');
 
-import {preparedDoorTriangles,VillageView,orientCityModel,fittedFacadeLayout} from './village.js';
+import {preparedDoorTriangles,VillageView,orientCityModel} from './village.js';
 {
  // Two orientations, closed/open/destroyed door, adjacent intact walls,
  // front face prism clipping after damage, and the original asset leaf split.
@@ -1122,7 +1122,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,hospitalShellPart,serviceClearances,serviceDamageZones,towedVehiclePose,TrafficSignalView,workshopShellCoverage,servicePartReplaced} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,hospitalShellPart,serviceClearances,serviceDamageZones,towedVehiclePose,TrafficSignalView,servicePartReplaced} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1447,40 +1447,24 @@ import {prepareTrafficSignal,applyTrafficSignal,prepareStreetLamp,batchStreetLam
 console.log('Real street furniture, independent traffic phases, lamp direction, instancing and light pool verified');
 
 import {measureBuildingEnvelope,measureFloor,alignFlatbed,fitBuildingShell} from './model_fit.js';
-import {villageMaskAccept} from './village_damage.js';
+import {fitOriginalBuilding,nativeDoorLeaves,mountNativeDoors,poseNativeDoors} from './model_fit.js';
 {
- for(const side of [-1,1]){
-  const x=side===1?-75:-55,z=-30,s=[10,4.65,10],floor=s[1]*.025,top=floor+2.20;
-  const row={id:'metric-market',kind:'shop',variant:1,modelKey:'shop-a',fit:{frontTop:3.20,facade:'market'},bounds:[[side===1?x-10:x,0,z-5],s],damage:{},
-   door:{side,front:x,z,width:1.8,height:top,floor,open:false,bounds:[[side===1?x-.85:x,0,z-.9],[.85,top,1.8]]}};
-  const facade=fittedFacadeLayout(row);
-  assert.ok(Math.abs(facade.floor-floor)<1e-8);
-  assert.ok(facade.panels.some(p=>p.kind==='glass'));
-  const scene=new THREE.Scene(),view=new VillageView(scene),raw=new THREE.Group();
-  const mat=new THREE.MeshStandardMaterial();
-  const box=(size,pos)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(...size),mat);m.position.set(...pos);raw.add(m);};
-  // Deliberately oversized native doorway: only roof, sidewalls and back.
-  box([10,.30,10],[0,.15,0]);box([10,.3,10],[0,5.65,0]);box([.25,5.2,10],[-4.875,2.9,0]);box([.25,5.2,10],[4.875,2.9,0]);box([10,5.2,.25],[0,2.9,-4.875]);
-  const model=orientCityModel(raw),bounds=new THREE.Box3().setFromObject(model);
-  view.assetBank.set('shop-a',{model,box:bounds,size:bounds.getSize(new THREE.Vector3()),city:true,measured:measureBuildingEnvelope(model)});
-  const entry={row,key:'shop-a',fallback:view.fallbackBuilding(row),mask:new VillageDamageMask(row)};view.buildingRoot.add(entry.fallback);entry.release=entry.mask.attach(entry.fallback);
-  view.installModel(entry);scene.updateMatrixWorld(true);
-  assert.ok(entry.imported&&entry.nativeRoot&&entry.fittedRoot&&entry.slidingDoors.length===2);
-  const ray=new THREE.Raycaster();
-  for(const dz of [-3,-1.2,0,1.2,3]){
-   ray.set(new THREE.Vector3(x+side*2,1.5,z+dz),new THREE.Vector3(-side,0,0));ray.near=0;ray.far=3;
-   const hit=ray.intersectObject(entry.fittedRoot,true).find(h=>villageMaskAccept(entry.mask.uniforms,h.point));
-   assert.equal(!!hit,dz!==0,'physical wing must be visible and the doorway empty');
-  }
-  const frontPoint=new THREE.Vector3(x,1.5,z+2);
-  assert.ok(!villageMaskAccept(entry.mask.nativeUniforms,frontPoint));
-  assert.ok(villageMaskAccept(entry.mask.uniforms,frontPoint));
-  assert.equal(entry.doorPivot.position.y,floor);
-  assert.equal(entry.slidingDoors.length,2);
-  entry.release();entry.mask.dispose();
- }
+ const raw=new THREE.Group(),mat=new THREE.MeshStandardMaterial();
+ const add=(name,size,p)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(...size),mat);m.name=name;m.position.set(...p);raw.add(m);return m;};
+ add('floor',[10,.3,8],[0,.15,0]);add('back',[10,3,.2],[0,1.8,-3.9]);add('side',[.2,3,8],[-4.9,1.8,0]);
+ add('shelf',[.6,1.8,1.4],[2,1.2,0]);add('front_door',[1.1,2.1,.08],[0,1.35,3.96]);
+ const native=orientCityModel(raw),measurement=measureBuildingEnvelope(native),source=[];
+ native.traverse(o=>{if(o.isMesh)source.push(o.geometry.uuid);});
+ const fit=fitOriginalBuilding(native,.9,[0,0,0],.1,measurement);
+ assert.deepEqual(fit.scale.toArray(),[.9,.9,.9]);
+ const doors=mountNativeDoors(fit,{axis:'z',side:1,kind:'house'});
+ assert.equal(doors.length,1);const before=doors[0].leaf.getWorldPosition(new THREE.Vector3());poseNativeDoors(doors,true);fit.updateWorldMatrix(true,true);
+ assert.ok(doors[0].leaf.getWorldPosition(new THREE.Vector3()).distanceTo(before)>.1);
+ const after=[];fit.traverse(o=>{if(o.isMesh)after.push(o.geometry.uuid);});
+ assert.deepEqual(after.sort(),source.sort(),'original door motion may not generate or remove geometry');
+ assert.ok(native.getObjectByName('shelf').visible);
 }
-console.log('Metric street facades, both orientations, exact glass doorway and native-only clipping verified');
+console.log('Native building transforms retain geometry, furnishings and real door leaves without synthetic parts');
 {
  const root=new THREE.Group(),material=new THREE.MeshStandardMaterial();
  const visible=new THREE.Mesh(new THREE.BoxGeometry(4,4,6),material);
@@ -1569,8 +1553,8 @@ console.log('Single grounded hospital shell, walkable entry and independent stor
  assert.ok(original.visible);
  assert.equal(view.partMeshes.get('hospital:front-1').mesh.visible,false);
  assert.equal(view.partMeshes.get('hospital:upper-ward').mesh.visible,false);
- assert.equal(view.partMeshes.get('hospital:bed-0').mesh.visible,true);
- assert.equal(view.partMeshes.get('hospital:floor').mesh.visible,true);
+ assert.equal(view.partMeshes.get('hospital:bed-0').mesh.visible,false);
+ assert.equal(view.partMeshes.get('hospital:floor').mesh.visible,false);
  assert.equal(mask.intact(new THREE.Vector3(0,1.3,-.7)),false);
  parts[0].hp=0;view.updateStationDamage();
  assert.equal(view.stationModels.get('hospital'),original);
@@ -1581,31 +1565,16 @@ console.log('Single grounded hospital shell, walkable entry and independent stor
  assert.equal(view.partMeshes.get('hospital:front-1').mesh.visible,false);
  assert.ok(original.visible);
 }
-console.log('Hospital switches to a single imported shell; lobby stays usable after damage and repair');
+console.log('Hospital switches to the original imported model without duplicate fixtures; damage and repair retained');
 
-// A successful import alone must not remove physical side and rear walls.
+
+// An incomplete native GLB must not be "repaired" using invented architecture.
 {
- const scene=new THREE.Scene(),view=new VehicleServiceView(scene),station=new THREE.Group();
- scene.add(station);view.station=station;
- const model=new THREE.Group();station.add(model);
- const wall=(id,b,s)=>({id,bounds:[b,s],solid:true,hp:100,color:'#d9d9d4'});
- const parts=[wall('fuel:shop-back',[11.6,0,1.75],[.4,4.16,8.5]),wall('fuel:shop-side-0',[3,0,1.67],[9,4.16,.36]),wall('fuel:shop-side-1',[3,0,9.97],[9,4.16,.36]),wall('fuel:shop-fascia',[2.59,3.7,1.55],[.22,.46,8.9])];
- const add=(root,part)=>{const [b,s]=part.bounds,m=new THREE.MeshStandardMaterial({color:part.color}),mesh=new THREE.Mesh(new THREE.BoxGeometry(...s),m);mesh.position.set(...b.map((v,i)=>v+s[i]/2));root.add(mesh);return mesh;};
- add(model,parts[1]); // Only one of the three native walls actually exists.
- view.stationRow={origin:[0,0,0],parts};
- const mask=new ServiceModelDamage(model,'workshop',[]);mask.update([]);
- const coverage=workshopShellCoverage(model,view.stationRow,mask);
- assert.deepEqual([...coverage],['fuel:shop-side-0']);
- model.userData.workshopCovered=[...coverage];view.stationModels.set('workshop',model);view.stationMasks.set('workshop',mask);
- for(const part of parts){const mesh=add(station,part),debris=new THREE.Group();station.add(debris);view.partMeshes.set(part.id,{mesh,debris,material:mesh.material,original:mesh.material.color.clone(),part});}
- view.updateStationDamage();
- assert.ok(!view.partMeshes.get(parts[1].id).mesh.visible);
- assert.ok(view.partMeshes.get(parts[0].id).mesh.visible);
- assert.ok(view.partMeshes.get(parts[2].id).mesh.visible);
- assert.ok(!servicePartReplaced('workshop',parts[0],model));
- parts[0].hp=0;view.updateStationDamage();assert.ok(!view.partMeshes.get(parts[0].id).mesh.visible);assert.ok(model.visible);
- parts[0].hp=100;view.updateStationDamage();assert.ok(view.partMeshes.get(parts[0].id).mesh.visible);
- // A wall that exists but gets clipped by the repair-space mask is not coverage.
- const cutMask={intact:()=>false};assert.equal(workshopShellCoverage(model,view.stationRow,cutMask).size,0);
+ const model=new THREE.Group();
+ for(const id of ['fuel:shop-back','fuel:shop-side-0','fuel:shop-side-1','fuel:shop-fascia','fuel:shop-floor','fuel:shop-roof']){
+  assert.ok(servicePartReplaced('workshop',{id},model));
+ }
+ assert.ok(!servicePartReplaced('fuel',{id:'fuel:forecourt'},model));
+ assert.ok(!servicePartReplaced('fuel',{id:'fuel:bay-line-0'},model));
 }
-console.log('Workshop imported shell cannot hide missing side/back walls; local damage and repair preserve coverage');
+console.log('Original workshop replaces all generated building pieces, not just the roof');
