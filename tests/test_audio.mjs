@@ -45,3 +45,27 @@ mock.traffic(cars,[200,0,0],'car0',4);assert.equal(mock.trafficNodes.size,0);ass
 mock.stopEngine();assert.equal(stopped,25);assert.ok(disconnected>25);
 mock.engineBanks=null;mock.engine({id:'own',rpm:1800},.8);assert.equal(started,25,'no synthetic fallback');
 console.log('Real recording crossfade, RPM/load response, voice limit, spatial lifecycle and no oscillator fallback verified');
+
+{
+ const originalFetch=globalThis.fetch;
+ const testAudio=new GameAudio();testAudio.ctx={decodeAudioData:async()=>({duration:2,numberOfChannels:1})};
+ let requests=0;
+ try{
+  globalThis.fetch=async()=>{requests++;return {ok:false,status:503};};
+  await testAudio.loadEngineRecordings();
+  assert.equal(testAudio.recordingReady,null);
+  assert.equal(testAudio.engineBanks,null);
+  await testAudio.loadEngineRecordings();assert.equal(requests,1,'failed fetch backs off');
+  testAudio.recordingRetryAt=0;
+  const assets=['driving','tyre'].map(name=>({name,file:name+'.wav',bytes:100,sha256:'a'.repeat(64)}));
+  globalThis.fetch=async url=>{
+   requests++;
+   return {ok:true,json:async()=>({format:'vehicle-audio-v2',assets}),arrayBuffer:async()=>new ArrayBuffer(100)};
+  };
+  await testAudio.loadEngineRecordings();
+  assert.equal(requests,4);
+  assert.ok(testAudio.engineBanks.driving&&testAudio.tyreRecording);
+  await testAudio.loadEngineRecordings();assert.equal(requests,4,'decoded buffers reused');
+ }finally{globalThis.fetch=originalFetch;}
+}
+console.log('Audio loading failure, bounded retry and shared decode regression verified');

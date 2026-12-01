@@ -221,7 +221,7 @@ class Traffic:
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
                          'passing':bool(c.get('passPath')),'disabled':recovery_at(c) is not None,
-                         'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') and (c.get('npc') or c.get('owner') is not None) else 0.,
+                         'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') and ((c.get('npc') and not c.get('parked')) or c.get('owner') is not None) else 0.,
                          'engineLoad':c.get('engineLoad',0.),'shiftSeq':c.get('shiftSeq',0),'shiftLeft':c.get('shiftLeft',0.),
                          'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),
                          'impactSeq':c.get('impactSeq',0),'impactAge':max(0.,now-c['soundImpactAt']) if c.get('soundImpactAt') is not None else None,

@@ -1434,7 +1434,9 @@ class GameOnlyTest(unittest.TestCase):
         import hashlib,math,struct,wave
         assets=Path(__file__).resolve().parent/'web/assets/vehicle-audio'
         manifest=assets/'manifest.json'
-        if not manifest.is_file():self.skipTest('Recorded audio is available in Docker build')
+        if not manifest.is_file():
+            if Path('/app/web').is_dir():self.fail('Required vehicle-audio manifest missing from image')
+            self.skipTest('Recorded audio is available in Docker build')
         doc=json.loads(manifest.read_text())
         self.assertEqual(doc['format'],'vehicle-audio-v2')
         rows={a['name']:a for a in doc['assets']}

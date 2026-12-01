@@ -103,7 +103,8 @@ RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --form
 FROM python:3.13-slim-bookworm AS vehicle-audio
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY scripts/download_vehicle_audio.py /tmp/download_vehicle_audio.py
-RUN python -u /tmp/download_vehicle_audio.py /build/vehicle-audio
+RUN python -u /tmp/download_vehicle_audio.py --self-test \
+    && python -u /tmp/download_vehicle_audio.py /build/vehicle-audio
 
 # Game-only runtime; retained player identity uses the standard library.
 FROM python:3.13-slim-bookworm

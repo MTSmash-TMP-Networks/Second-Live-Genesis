@@ -149,20 +149,25 @@ export class GameAudio {
   stopWeather(){const nodes=this.rainNodes;if(!nodes)return;this.rainNodes=null;try{nodes.source.stop();}catch{}for(const node of Object.values(nodes))try{node.disconnect();}catch{}}
   loadEngineRecordings(){
     if(this.recordingReady)return this.recordingReady;
-    const c=this.ctx;if(!c||typeof fetch!=='function')return Promise.resolve([]);
+    const c=this.ctx;if(!c||typeof fetch!=='function'||Date.now()<(this.recordingRetryAt||0))return Promise.resolve([]);
     this.recordingStatus='lädt';
     const expected=new Set(['driving','tyre','muscle','truck',...['inside','outside'].flatMap(p=>['idle','low','mid','high'].map(b=>p+'-'+b))]);
     this.recordingReady=(async()=>{
-      const res=await fetch('/assets/vehicle-audio/manifest.json',{cache:'no-store'});
-      if(!res.ok)throw Error('Missing audio manifest');
-      const manifest=await res.json();
+      const request=async(url,options)=>{
+        const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+        try{
+          const response=await fetch(url,{...options,signal:controller.signal});
+          if(!response.ok)throw Error('Audio HTTP '+response.status);
+          return url.endsWith('.json')?await response.json():await response.arrayBuffer();
+        }finally{clearTimeout(timer);}
+      };
+      const manifest=await request('/assets/vehicle-audio/manifest.json',{cache:'no-store'});
       if(manifest.format!=='vehicle-audio-v2'||!Array.isArray(manifest.assets)||manifest.assets.length>expected.size)throw Error('Invalid audio manifest');
       const rows=await Promise.all(manifest.assets.map(async entry=>{
         try{
           if(!expected.has(entry.name)||entry.file!==entry.name+'.wav'||!/^[a-f0-9]{64}$/.test(entry.sha256)||!Number.isInteger(entry.bytes)||entry.bytes<44||entry.bytes>1500000)return null;
-          const r=await fetch('/assets/vehicle-audio/'+entry.file+'?v='+entry.sha256.slice(0,16),{cache:'force-cache'});
-          if(!r.ok)return null;
-          const bytes=await r.arrayBuffer();if(bytes.byteLength!==entry.bytes)return null;
+          const bytes=await request('/assets/vehicle-audio/'+entry.file+'?v='+entry.sha256.slice(0,16),{cache:'force-cache'});
+          if(bytes.byteLength!==entry.bytes)return null;
           const buffer=await c.decodeAudioData(bytes);
           if(buffer.numberOfChannels!==1||buffer.duration<.25||buffer.duration>6)return null;
           return {name:entry.name,buffer};
@@ -178,12 +183,13 @@ export class GameAudio {
       for(const name of ['driving','muscle','truck']){
         if(samples.has(name))banks[name]={name,buffers:[samples.get(name)],centers:[0],family:name};
       }
-      if(!banks.driving)throw Error('Real driving recording missing');
+      if(!banks.driving||!samples.has('tyre'))throw Error('Required recorded vehicle audio missing');
       this.engineBanks=banks;this.tyreRecording=samples.get('tyre');
       this.recordingStatus=['innen '+(banks.inside?'4/4':'Ersatzaufnahme'),'außen '+(banks.outside?'4/4':'Ersatzaufnahme'),banks.muscle?'Muscle':'',banks.truck?'LKW':''].filter(Boolean).join(' | ');
       return this.engineRecordings;
     })().catch(error=>{
-      this.recordingStatus='Aufnahmen fehlen';this.engineBanks=null;
+      this.recordingStatus='Aufnahmen fehlen – erneuter Versuch';this.engineBanks=null;this.engineRecordings=[];this.tyreRecording=null;
+      this.recordingRetryAt=Date.now()+15000;this.recordingReady=null;
       console.warn('Vehicle recordings:',error.message||error);return [];
     });
     return this.recordingReady;
@@ -286,7 +292,7 @@ export class GameAudio {
       }catch{const voice=voices.get(row.id);this.disposeEngineVoice(voice,false);voices.delete(row.id);}
     }
   }
-  stopEngine(){const voice=this.engineNodes;this.engineNodes=null;this.disposeEngineVoice(voice);}
-  stopTraffic(){for(const voice of this.trafficNodes?.values()||[])this.disposeEngineVoice(voice);this.trafficNodes?.clear();}
-  stopAll(){this.stopWeather();this.stopEngine();this.stopTraffic();for(const s of [...this.sources]){try{s.stop();}catch{}}}
+  stopEngine(fade=true){const voice=this.engineNodes;this.engineNodes=null;this.disposeEngineVoice(voice,fade);}
+  stopTraffic(fade=true){for(const voice of this.trafficNodes?.values()||[])this.disposeEngineVoice(voice,fade);this.trafficNodes?.clear();}
+  stopAll(){this.stopWeather();this.stopEngine(false);this.stopTraffic(false);for(const s of [...this.sources]){try{s.stop();}catch{}}}
 }

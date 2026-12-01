@@ -53,21 +53,18 @@ def source_page(author,sid):
     return 'https://freesound.org/people/'+author+'/sounds/'+str(sid)+'/'
 
 def preview_urls(author,sid):
-    # Only public preview media, never authenticated originals. For the BMW
-    # series the uploader ID is known from GiocoSound's public profile image.
-    # Fall back to the exact preview links in the public sound page.
-    if author=='GiocoSound':
-        for ext in ('ogg','mp3'):
-            yield f'https://cdn.freesound.org/previews/{sid//1000}/{sid}_5820033-hq.{ext}'
+    # Discover exact public preview URLs only after verifying the license on
+    # the source sound page. No guessed uploader IDs, no authenticated files.
     page=html.unescape(fetch(source_page(author,sid)).decode('utf8','replace')).replace('\\/','/')
     if 'creativecommons.org/publicdomain/zero/1.0' not in page:
         raise ValueError('Public CC0 declaration not found')
-    pattern=rf'https://cdn\.freesound\.org/previews/{sid//1000}/{sid}_\d+-hq\.(?:ogg|mp3)'
-    yield from sorted(set(re.findall(pattern,page)))
+    pattern=rf'(?:https:)?//cdn\.freesound\.org/previews/{sid//1000}/{sid}_\d+-hq\.(?:ogg|mp3)'
+    urls={('https:'+url if url.startswith('//') else url) for url in re.findall(pattern,page)}
+    yield from sorted(urls,key=lambda url:(not url.endswith('.ogg'),url))
 
 def decode(data):
     # Decode a bounded local file, not a network stream or playlist.
-    if not (data.startswith((b'OggS',b'ID3',b'RIFF')) or data[0]==255 and data[1]&224==224):
+    if len(data)<12 or not (data.startswith((b'OggS',b'ID3',b'RIFF')) or data[0]==255 and data[1]&224==224):
         raise ValueError('Unexpected recorded audio format')
     with tempfile.TemporaryDirectory() as d:
         path=Path(d)/'source.audio';path.write_bytes(data)
@@ -116,8 +113,11 @@ def loop_pcm(samples,short=False):
         edge=int(RATE*.035);samples=samples[edge:-edge]
     if len(samples)>RATE*4:samples=stable_section(samples,3)
     mean=sum(samples)/len(samples);s=[v-mean for v in samples]
-    fade=min(len(s)//8,int(RATE*(.012 if short else .035)))
-    if fade<2:raise ValueError('Recording too short to loop')
+    target=min(len(s)//8,int(RATE*(.012 if short else .035)))
+    if target<2:raise ValueError('Recording too short to loop')
+    # Prefer a low-slope seam near the original overlap length.
+    lo=max(2,target-RATE//250);hi=min(len(s)//8,target+RATE//250)
+    fade=min(range(lo,hi+1),key=lambda n:abs(s[-n]-s[-n-1])+.00001*abs(n-target))
     for i in range(fade):
         t=i/(fade-1);s[i]=s[-fade+i]*(1-t)+s[i]*t
     s=s[:-fade]
@@ -142,7 +142,12 @@ def store(out,name,author,sid,data,url):
 
 def pinned(out,name,spec):
     author,sid,file,sha=spec;url=MIRROR+file
-    data=fetch(url)
+    for attempt in range(3):
+        try:
+            data=fetch(url);break
+        except OSError:
+            if attempt==2:raise
+            print('Retry recorded source:',name,attempt+1,flush=True)
     if hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()!=sha:
         raise ValueError('Pinned recording mismatch: '+name)
     return store(out,name,author,sid,data,url)
@@ -177,4 +182,30 @@ def main():
     print('Vehicle audio: real driving and tyre recordings; complete RPM banks:',banks,
           '; optional family recordings:',[a['name'] for a in assets if a['name'] in EXTRA],flush=True)
 
-if __name__=='__main__':main()
+def self_test():
+    from unittest.mock import patch
+    # A fixture tests only the PCM processor; it is never shipped as a motor.
+    samples=[.2*math.sin(2*math.pi*123*i/RATE)+.05*math.sin(2*math.pi*876*i/RATE) for i in range(RATE)]
+    raw=loop_pcm(samples)
+    with wave.open(io.BytesIO(raw),'rb') as w:
+        assert (w.getnchannels(),w.getsampwidth(),w.getframerate())==(1,2,RATE)
+        n=w.getnframes();pcm=struct.unpack('<%dh'%n,w.readframes(n))
+        assert .8<n/RATE<1 and max(abs(v) for v in pcm)<=28200
+        assert abs(pcm[0]-pcm[-1])<6000
+    for data in (b'',b'R',b'not an audio file'):
+        try:decode(data)
+        except ValueError:pass
+        else:raise AssertionError('Invalid input accepted')
+    page=b'<a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a><audio src="//cdn.freesound.org/previews/401/401550_123-hq.ogg"></audio>'
+    with patch(__name__+'.fetch',return_value=page):
+        assert list(preview_urls('GiocoSound',401550))==['https://cdn.freesound.org/previews/401/401550_123-hq.ogg']
+    with patch(__name__+'.fetch',return_value=b'<audio src="https://cdn.freesound.org/previews/401/401550_123-hq.ogg"></audio>'):
+        try:list(preview_urls('GiocoSound',401550))
+        except ValueError:pass
+        else:raise AssertionError('Unverified license accepted')
+    print('Recorded vehicle audio preparation, seam and source validation OK',flush=True)
+
+if __name__=='__main__':
+    if len(sys.argv)!=2:raise SystemExit('Usage: download_vehicle_audio.py --self-test|OUTPUT')
+    if sys.argv[1]=='--self-test':self_test()
+    else:main()
