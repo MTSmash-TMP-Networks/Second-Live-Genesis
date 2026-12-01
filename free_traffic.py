@@ -300,7 +300,7 @@ class Traffic:
         return driver
 
     def escape_burning_car(self,world,c,now):
-        if not c['npc'] or abs(c['speed'])>2.2:return False
+        if not c['npc'] or abs(c['speed'])>2.2 or c.get('eventDriver'):return False
         if c.get('driverAway'):
             c.update(npc=False,speed=0.,steer=0.,brake=True,input=[0.,0.]);return True
         p=self.safe_exit(world,c)
@@ -438,7 +438,7 @@ class Traffic:
         key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
         c=self.cars[key]
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
-        need(c['owner'] is None and abs(c['speed'])<.5,'Fahrzeug muss unbesetzt und angehalten sein')
+        need(c['owner'] is None and not c.get('eventDriver') and abs(c['speed'])<.5,'Fahrzeug muss unbesetzt und angehalten sein')
         now=self.last
         need(c.get('fireAt') is None or c.get('explodedAt') is not None and now-c['explodedAt']>=WRECK_FIRE_SECONDS,'Fahrzeug brennt - Abstand halten')
         need(math.dist(row['position'],c['position'])<=3.6,'Fahrzeug ausser Reichweite')

@@ -188,7 +188,7 @@ class VillageEvent:
             if c.pop('eventDriver',False):
                 c['cruise']=c.pop('eventCruise',c['cruise'])
                 if c.get('driverDefeatedAt') is None:c.pop('eventAvatar',None)
-                if c['npc'] and c['hp']>0 and c.get('owner') is None and not c.get('towed'):
+                if c['npc'] and c['hp']>0 and c.get('fireAt') is None and c.get('owner') is None and not c.get('towed'):
                     generation=self.reserve_generation(c)
                     if generation is not None:
                         roster=(1,14,5,18,3,13,4,16,2,15,6)
@@ -196,6 +196,8 @@ class VillageEvent:
                         c.update(driverGeneration=generation,driverAway=False,driverHp=100,
                                  avatar={**c['avatar'],'model':roster[(index-1+generation*4)%len(roster)]})
                     else:c.update(npc=False,abandoned=now,speed=0.,brake=True)
+                elif c.get('owner') is None and (c['hp']<=0 or c.get('fireAt') is not None):
+                    c.update(npc=False,speed=0.,brake=True)
         if self.actor is not None and self.actor in w.village.npcs:w.village.npcs.remove(self.actor)
         self.actor=None;self.car_id=None;self.target_slot=None;self.phase='idle'
         self.next_at=now+self.rng.uniform(300.,600.)
@@ -208,8 +210,23 @@ class VillageEvent:
             return
         if self.phase=='escape':
             c=w.traffic.cars.get(self.car_id)
-            if not c or not c.get('eventDriver') or c.get('owner') or c['hp']<=0 or not c['npc'] or c.get('serviceState'):
+            if not c or not c.get('eventDriver') or c.get('owner') or not c['npc'] or c.get('serviceState'):
                 self.finish(now);return
+            if c.get('fireAt') is not None or c['hp']<=0:
+                if abs(c['speed'])<=2.2:
+                    exit_p=w.traffic.safe_exit(w,c)
+                    if exit_p is not None:
+                        # Keep this same NPC identity when leaving a disabled
+                        # vehicle. Never create an extra pedestrian in the car.
+                        c.pop('eventDriver',None);c.pop('eventAvatar',None)
+                        c['cruise']=c.pop('eventCruise',c['cruise'])
+                        c.update(npc=False,speed=0.,brake=True,abandoned=now)
+                        reset_motion(c)
+                        n.update(position=exit_p,hp=max(1,c.get('driverHp',n['hp'])),weapon=None,
+                                 velocity=[0.,0.,0.],moving=False,trail=[],motionReset=n.get('motionReset',0)+1)
+                        w.village.npcs.append(n)
+                        self.phase='leave';self.car_id=None
+                return
             # Keep the actual car visible while a player follows it. Once
             # away from the village and observers, a reserve driver resumes.
             p=c['position']
