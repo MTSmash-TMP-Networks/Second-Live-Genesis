@@ -6,7 +6,7 @@ from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
 from village_event import VillageEvent
-from village_structure import prism_overlap, prism_ray
+from village_structure import prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain
 from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
 from village_maintenance import RepairCrew
@@ -520,7 +520,7 @@ class FreeWorld:
     def blocked(self,p,height=1.6):
         if abs(p[0])>L['half']-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
         b,s=self.body_box(p,height)
-        return self.traffic.walk_blocked(p,height) or any(prism_overlap(b,s,o) for o in self.solid_rows())
+        return self.traffic.walk_blocked(p,height) or any(walker_overlap(b,s,o) for o in self.solid_rows())
     def update(self,row,data,now):
         if type(data.get('life')) is not int or data['life']!=row['life']:return True
         if row.get('vehicle'):

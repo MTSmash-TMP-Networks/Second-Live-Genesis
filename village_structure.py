@@ -63,6 +63,30 @@ def load_native_buildings(asset_root):
                 center=spec.get('center',[])
                 if len(center)!=3 or not all(finite(v) and abs(v)<=60 for v in center):
                     raise ValueError('Invalid service building anchor: '+key)
+            walk=spec.get('nativeWalk')
+            modern_house=group=='village' and record.get('asset_id') in ('house-suburban-a-kit','house-tokyo-box-b-kit')
+            if modern_house and not walk:raise ValueError('Missing native stair/floor profile: '+key)
+            if walk is not None:
+                if not modern_house or not isinstance(walk,dict) or type(walk.get('axis')) is not int or walk['axis'] not in (0,1):
+                    raise ValueError('Invalid native stair source: '+key)
+                if not all(finite(walk.get(k)) for k in ('base','upper','bottom')) or not 0<=walk['base']<walk['bottom']<walk['upper']<size[1] or not .079<=walk['upper']-walk['bottom']<=.651:
+                    raise ValueError('Invalid native upper floor levels: '+key)
+                steps=walk.get('steps',[]);triangles=walk.get('triangles',[])
+                if not isinstance(steps,list) or not 8<=len(steps)<=32 or not isinstance(triangles,list) or not 1<=len(triangles)<=512:
+                    raise ValueError('Invalid native stairs/floor size: '+key)
+                def point_ok(x,z):
+                    return finite(x) and finite(z) and abs(x)<=size[2]/2+.25 and abs(z)<=size[0]/2+.25
+                last=walk['base']
+                for q in steps:
+                    if not isinstance(q,list) or len(q)!=5 or not point_ok(q[0],q[1]) or not point_ok(q[2],q[3]) or not finite(q[4]) or not q[2]>q[0] or not q[3]>q[1] or not .034<=q[4]-last<=.302:
+                        raise ValueError('Invalid native stair tread: '+key)
+                    last=q[4]
+                if not 0<walk['upper']-last<=.302:raise ValueError('Invalid stair landing: '+key)
+                for tri in triangles:
+                    if not isinstance(tri,list) or len(tri)!=3 or not all(isinstance(p,list) and len(p)==2 and point_ok(*p) for p in tri):
+                        raise ValueError('Invalid native floor triangle: '+key)
+                    a,b,c=tri
+                    if (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])<=0:raise ValueError('Degenerate upper floor triangle: '+key)
             furniture=spec.get('furniture',[])
             if not isinstance(furniture,list) or len(furniture)>32:raise ValueError('Invalid native furniture list: '+key)
             seen=set()
@@ -273,6 +297,68 @@ def parts_for(row):
     if row.get('door'):yield door_part(row)
     yield from furniture_parts(row)
 
+def native_walk_colliders(row):
+    """Stair treads and real upper slab footprint, in either street orientation."""
+    profile=row.get('fit',{}).get('nativeWalk')
+    if not profile:return
+    b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2;side=row['door']['side']
+    def point(x,z):return [cx+side*z,cz-side*x]
+    def extent(pieces):
+        low=[min(p['bounds'][0][i] for p in pieces) for i in range(3)]
+        high=[max(p['bounds'][0][i]+p['bounds'][1][i] for p in pieces) for i in range(3)]
+        return [low,[h-l for l,h in zip(low,high)]]
+    pieces=[];previous=profile['base']
+    for x0,z0,x1,z1,top in profile['steps']:
+        a=point(x0,z0);c=point(x1,z1)
+        low=[min(a[0],c[0]),b[1]+previous,min(a[1],c[1])]
+        size=[abs(a[0]-c[0]),top-previous,abs(a[1]-c[1])]
+        pieces.append({'bounds':[low,size]});previous=top
+    common={'kind':'building-solid','hp':100,'building':row['id']}
+    yield {**common,'id':row['id']+':native-stairs','bounds':extent(pieces),'pieces':pieces,
+           'stairAxis':2 if profile['axis']==0 else 0,'stairBase':b[1]+profile['base']}
+    pieces=[]
+    for tri in profile['triangles']:
+        poly=[point(*p) for p in tri];x0=min(p[0] for p in poly);z0=min(p[1] for p in poly)
+        x1=max(p[0] for p in poly);z1=max(p[1] for p in poly)
+        pieces.append({'bounds':[[x0,b[1]+profile['bottom'],z0],[x1-x0,profile['upper']-profile['bottom'],z1-z0]],
+                       'axes':[0,2,1],'poly':poly})
+    yield {**common,'id':row['id']+':native-upper-floor','bounds':extent(pieces),'pieces':pieces,'nativeFloor':True}
+
+
+def stair_surface(part,x,z,limit=math.inf):
+    top=-math.inf
+    for p in part['pieces']:
+        b,s=p['bounds'];h=b[1]+s[1]
+        if h<=limit+.025 and b[0]-.008<=x<=b[0]+s[0]+.008 and b[2]-.008<=z<=b[2]+s[2]+.008:
+            top=max(top,h)
+    return top
+
+
+def walker_overlap(a,s,part):
+    if 'stairAxis' not in part:return prism_overlap(a,s,part)
+    # Feet support the body on one tread; its forward overhang must not
+    # collide with the next shallow riser before the step can be climbed.
+    p=[a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2]
+    axis=part['stairAxis'];lateral=2-axis;b,t=part['bounds']
+    if b[lateral]-.008<=p[lateral]<=b[lateral]+t[lateral]+.008:
+        top=stair_surface(part,p[0],p[2])
+        if math.isfinite(top):
+            if p[1]>=top-.025:return False
+        else:
+            first,sz=part['pieces'][0]['bounds'];end,ez=part['pieces'][-1]['bounds']
+            if first[axis]-.26<=p[axis]<=first[axis]+sz[axis]+.26 and p[1]>=part['stairBase']-.025:return False
+            if end[axis]-.26<=p[axis]<=end[axis]+ez[axis]+.26 and p[1]>=end[1]+ez[1]-.025:return False
+    return prism_overlap(a,s,part)
+
+
+def native_support(part,x,z,limit):
+    if 'stairAxis' in part:return stair_surface(part,x,z,limit)
+    if not part.get('nativeFloor'):return -math.inf
+    top=part['bounds'][0][1]+part['bounds'][1][1]
+    if top>limit+.025:return -math.inf
+    return top if prism_overlap([x-.25,top-.01,z-.25],[.5,.02,.5],part) else -math.inf
+
+
 def colliders_for(row):
     damage=row.get('damage',{})
     for face,(bounds,parts) in enumerate(physical_faces(row)):
@@ -283,6 +369,7 @@ def colliders_for(row):
                 if damage.get(str(p['index']),0)<REMOVED:
                     yield cut_entrance({**p,'id':row['id']+':'+str(p['index']),'kind':'building-solid','hp':100},row,face)
     yield from (p for p in furniture_parts(row) if p['hp']>0)
+    yield from native_walk_colliders(row)
 
 def prism_overlap(a,s,part):
     """Exact convex polygon/rectangle SAT plus the prism's thickness interval."""

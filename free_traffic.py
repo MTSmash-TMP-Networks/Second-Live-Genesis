@@ -492,7 +492,7 @@ class Traffic:
             for i in range(16):
                 a=i*math.pi/8
                 x,z=p[0]+radius*math.cos(a),p[2]+radius*math.sin(a)
-                q=[x,world.village.walk_height(x,z),z]
+                q=[x,world.village.walk_height(x,z,p[1]),z]
                 if abs(q[1]-p[1])>.35 or vehicle_blocked(q):continue
                 if self.terrain.water(x,z)>q[1]+.05 or world.blocked(q):continue
                 if any(not r.get('vehicle') and math.dist(q,r['position'])<.65 for r in world.players.values()):continue

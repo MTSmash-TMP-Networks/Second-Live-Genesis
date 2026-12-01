@@ -1735,8 +1735,13 @@ function frame(now,xrFrame){
      // Walk over continuous terrain and shallow floor edges without a jump.
      const obstacles=freeObstacles(freeState),height=player.stance==='crouch'?1.12:1.6;
      const move=(x,z)=>{
-      const from=terrainHeight(freeState.terrain,player.x,player.z),to=terrainHeight(freeState.terrain,x,z),onGround=player.y<=from+.07&&Math.abs(player.vy)<.2;
-      if(onGround&&Math.abs(to-from)<=.22&&!freeWalkBlocked(freeState,x,to,z,height)){player.x=x;player.z=z;player.y=to;player.vy=0;return;}
+      const from=freeGround(obstacles,player.x,player.y,player.z),onGround=Math.abs(player.y-from)<=.07&&Math.abs(player.vy)<.2;
+      if(onGround){
+       // Select the reachable walking surface BEFORE applying horizontal
+       // movement; terrain alone cannot describe a staircase or upper slab.
+       const to=freeGround(obstacles,x,player.y+.30,z);
+       if(to-player.y<=.301&&to-player.y>=-.30&&!freeWalkBlocked(freeState,x,to,z,height)){player.x=x;player.z=z;player.y=to;player.vy=0;return;}
+      }
       if(!freeWalkBlocked(freeState,x,player.y,z,height)){player.x=x;player.z=z;return;}
       if(Math.abs(player.vy)>.1)return;
       const top=freeGround(obstacles,x,player.y+.30,z);

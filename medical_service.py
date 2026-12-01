@@ -324,8 +324,8 @@ class MedicalService:
         goal=path[0];dx,dz=goal[0]-p[0],goal[2]-p[2]
         dist=math.hypot(dx,dz);step=min(dist,dt*1.35)
         q=[p[0]+dx/dist*step,0.,p[2]+dz/dist*step]
-        q[1]=self.world.village.walk_height(q[0],q[2])
-        if blocked(q) or abs(q[1]-p[1])>.28 or self.world.terrain.water(q[0],q[2])>q[1]+.05 or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.65 for r in players.values() if not r.get('vehicle')):
+        q[1]=self.world.village.walk_height(q[0],q[2],p[1])
+        if blocked(q) or abs(q[1]-p[1])>.301 or self.world.terrain.water(q[0],q[2])>q[1]+.05 or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.65 for r in players.values() if not r.get('vehicle')):
             npc['medicalBlocked']=npc.get('medicalBlocked',0.)+dt
             if npc['medicalBlocked']>2.:npc.update(medicalPath=None,medicalRetry=now+1.,medicalBlocked=0.)
             return True

@@ -34,8 +34,8 @@ class VillageEvent:
 
     def clear_ground(self,x,z,origin=None):
         w=self.world
-        q=[x,w.village.walk_height(x,z),z]
-        if origin is not None and abs(q[1]-origin[1])>.28:return None
+        q=[x,w.village.walk_height(x,z,origin[1] if origin is not None else None),z]
+        if origin is not None and abs(q[1]-origin[1])>.301:return None
         if w.blocked(q) or w.terrain.water(x,z)>q[1]+.05:return None
         if any(not r.get('vehicle') and distance(q,r['position'])<.7 for r in w.players.values()):return None
         if any(n is not self.actor and n['hp']>0 and distance(q,n['position'])<.65 for n in w.village.npcs):return None

@@ -164,9 +164,9 @@ class RepairCrew:
             goal=j['path'][0];dx=goal[0]-p[0];dz=goal[2]-p[2];dist=math.hypot(dx,dz)
             if dist<.035:j['path'].pop(0);return True
             amount=min(dist,dt*1.35);q=[p[0]+dx*amount/dist,0.,p[2]+dz*amount/dist]
-            q[1]=w.village.walk_height(q[0],q[2])
+            q[1]=w.village.walk_height(q[0],q[2],p[1])
             self.open_doors(p,q,now)
-            if abs(q[1]-p[1])>.22 or w.blocked(q) or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.58 for r in w.players.values() if not r.get('vehicle')):
+            if abs(q[1]-p[1])>.301 or w.blocked(q) or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.58 for r in w.players.values() if not r.get('vehicle')):
                 j['blocked']+=dt
                 if j['blocked']>2.:
                     j['replans']=j.get('replans',0)+1;j['blocked']=0.

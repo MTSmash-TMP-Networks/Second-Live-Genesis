@@ -4,7 +4,7 @@ import random
 import sqlite3
 import time
 from contextlib import closing
-from village_structure import VillageStructure, prism_ray, prism_overlap, DOOR_INDEX, BUILDING_LAYOUT
+from village_structure import VillageStructure, prism_ray, prism_overlap, native_support, DOOR_INDEX, BUILDING_LAYOUT
 
 TREE_REGROW_SECONDS=24*60*60
 NPC_STEP=.05
@@ -250,8 +250,8 @@ class Village:
         # oscillation from alternating failed forward/backward steps.
         for offset in (0.,.75,-.75,1.55,-1.55,2.4,-2.4,math.pi):
             yaw=heading+offset;x=p[0]-math.sin(yaw)*pace*dt;z=p[2]-math.cos(yaw)*pace*dt
-            q=[x,self.walk_height(x,z),z]
-            if abs(q[1]-p[1])>.22 or max(abs(x),abs(z))>148.5:continue
+            q=[x,self.walk_height(x,z,p[1]),z]
+            if abs(q[1]-p[1])>.301 or max(abs(x),abs(z))>148.5:continue
             if self.terrain is not None and self.terrain.water(x,z)>q[1]+.05:continue
             if any(not r.get('vehicle') and math.hypot(x-r['position'][0],z-r['position'][2])<.65 for r in players.values()):continue
             if blocked(q):continue
@@ -294,7 +294,7 @@ class Village:
                 self.door_hold.pop(key,None);continue
             if now>=due:
                 if not self.set_door(row,False,now,players,solid_rows,body_box):self.door_hold[key]=now+1.
-    def walk_height(self,x,z):
+    def walk_height(self,x,z,reference=None):
         height=max(sidewalk_height(x,z),self.terrain.height(x,z) if self.terrain is not None else 0.)
         for row in self.structure.rows.values():
             b,s=row['bounds'];top=row['door']['floor'] if row.get('fit',{}).get('nativeAccess') else b[1]+s[1]*.025
@@ -302,6 +302,9 @@ class Village:
             for p in self.structure.colliders[row['id']]:
                 if p['bounds'][0][1]+p['bounds'][1][1]<=top+1e-7 and prism_overlap([x-.25,0.,z-.25],[.5,top,.5],p):
                     height=max(height,top);break
+            if reference is not None:
+                for p in self.structure.colliders[row['id']]:
+                    height=max(height,native_support(p,x,z,reference+.30))
         return height
     def visit_route(self,npc):
         building=self.structure.rows.get(npc['visit_building'])
@@ -496,8 +499,8 @@ class Village:
                     steps=max(1,math.ceil(step/.12))
                     for j in range(steps):
                         x=p[0]+dx/dist*step/steps;z=p[2]+dz/dist*step/steps
-                        q=[x,self.walk_height(x,z),z]
-                        if blocked(q) or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<=.6 for r in players.values()):
+                        q=[x,self.walk_height(x,z,p[1]),z]
+                        if abs(q[1]-p[1])>.301 or blocked(q) or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<=.6 for r in players.values()):
                             break
                         npc['position']=q;p=q
             velocity=[(p[i]-before[i])/dt for i in range(3)]
