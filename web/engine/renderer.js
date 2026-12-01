@@ -538,11 +538,20 @@ export class RoomRenderer {
     const stats=this.windowStats;
     if(!source.view.terrain){stats.status='loading';return;}
     if(this.xrMode.active){w.visible=false;stats.status='xr';return;}
-    this.camera.updateMatrixWorld(true);
+    // The camera is parented to the player rig. Refresh the entire
+    // transform chain before testing the actual visible window aperture.
+    this.camera.updateWorldMatrix(true,false);
     const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
+    const e=this.camera.matrixWorld.elements, length=Math.hypot(e[8],e[9],e[10])||1;
+    const pos=stats.viewEye??(stats.viewEye=[0,0,0]),dir=stats.viewDirection??(stats.viewDirection=[0,0,-1]);
+    pos[0]=e[12];pos[1]=e[13];pos[2]=e[14];
+    dir[0]=-e[8]/length;dir[1]=-e[9]/length;dir[2]=-e[10]/length;
+    stats.apertureCenter??=this.windowAperture.getCenter(new THREE.Vector3()).toArray();
+    stats.inFrustum=frustum.intersectsBox(this.windowAperture);
+    stats.roomSide=pos[0]>HOTEL_WINDOW_APERTURE_X+.05;
     if(now<this.windowRetryAt)return;
     if(this.curtainProgress>.995){stats.status='curtains';return;}
-    if(eye[0]<=HOTEL_WINDOW_APERTURE_X+.05||!frustum.intersectsBox(this.windowAperture)){stats.status='offscreen';return;}
+    if(!stats.roomSide||!stats.inFrustum){stats.status='offscreen';return;}
     const interval=mobile?200:125;
     if(w.visible&&!hotelWindowNeedsRender(this.windowEye,eye,now,this.windowPreparedAt,interval)){stats.status='live';return;}
     const r=this.renderer,old=r.getRenderTarget(),shadows=r.shadowMap.enabled;

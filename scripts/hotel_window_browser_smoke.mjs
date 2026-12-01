@@ -7,13 +7,60 @@ const origin=new URL(process.argv[2]||'http://127.0.0.1:8765').origin;
 const output='test-results/hotel-window';
 await fs.mkdir(output,{recursive:true});
 const browser=await chromium.launch({headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage']});
-const page=await browser.newPage({viewport:{width:960,height:640},deviceScaleFactor:1});
+// Native touch events avoid the asynchronous desktop pointer-lock race in
+// headless Chromium. This still exercises the same public look controls,
+// actual game camera, and real WebGL2 renderer.
+const page=await browser.newPage({viewport:{width:960,height:640},deviceScaleFactor:1,hasTouch:true,isMobile:true});
+const input=await page.context().newCDPSession(page);
 page.setDefaultTimeout(180000);
 const errors=[],security=[],external=[],clocks=[],previews=[];
 let previewHeld=false,previewReleased=false,clockWhileHeld=0,releasePreview;
 const gate=new Promise(resolve=>{releasePreview=resolve;});
 const data=()=>page.locator('#world').evaluate(el=>({...el.dataset}));
 const distance=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
+const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+const angles=dir=>[Math.atan2(-dir[0],-dir[2]),Math.atan2(-dir[1],Math.hypot(dir[0],dir[2]))];
+async function aimAtActualWindow(){
+ // Read renderer diagnostics only; never inject player state or skip culling.
+ for(let attempt=0;attempt<10;attempt++){
+  const d=await data(),eye=JSON.parse(d.windowViewEye||'[]'),forward=JSON.parse(d.windowViewDirection||'[]'),aperture=JSON.parse(d.windowApertureCenter||'[]');
+  assert.ok([eye,forward,aperture].every(v=>v.length===3&&v.every(Number.isFinite)),'Missing actual room camera/aperture diagnostics');
+  const [yaw,pitch]=angles(forward),[targetYaw,targetPitch]=angles(aperture.map((v,i)=>v-eye[i]));
+  const yawError=wrap(yaw-targetYaw),pitchError=targetPitch-pitch;
+  if(Math.hypot(yawError,pitchError)<.045){
+   assert.equal(d.windowRoomSide,'true','Room camera is outside the aperture');
+   assert.equal(d.windowInFrustum,'true','Aimed camera does not see aperture: '+JSON.stringify(d));
+   console.log('Actual room camera aligned with window:',JSON.stringify({eye,forward,aperture,attempt}));
+   return;
+  }
+  const sensitivity=.005;
+  const dx=clamp(Math.round(yawError/sensitivity),-160,160),dy=clamp(Math.round(pitchError/sensitivity),-100,100);
+  const start=await page.evaluate(({dx,dy})=>{
+   const canvas=document.getElementById('world'),b=canvas.getBoundingClientRect();
+   for(const yf of [.3,.4,.5,.2,.6])for(const xf of [.4,.3,.5,.2,.6,.7]){
+    const x=Math.round(b.left+b.width*xf),y=Math.round(b.top+b.height*yf);
+    if(x+dx>b.left+5&&x+dx<b.right-5&&y+dy>b.top+5&&y+dy<b.bottom-5&&document.elementFromPoint(x,y)===canvas)return {x,y};
+   }
+   return null;
+  },{dx,dy});
+  assert.ok(start,'No exposed canvas location for normal touch look');
+  await input.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{...start,id:0}]});
+  try{
+   for(let i=1;i<=4;i++)await input.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:Math.round(start.x+dx*i/4),y:Math.round(start.y+dy*i/4),id:0}]});
+  }finally{await input.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});}
+  // Wait for this specific gesture to reach the actual rendered camera,
+  // not merely for an arbitrary animation tick.
+  const nextYaw=yaw-dx*sensitivity,nextPitch=clamp(pitch+dy*sensitivity,-1.5,1.5);
+  await page.waitForFunction(({nextYaw,nextPitch})=>{
+   const v=JSON.parse(document.getElementById('world').dataset.windowViewDirection||'[]');
+   if(v.length!==3)return false;
+   const yaw=Math.atan2(-v[0],-v[2]),pitch=Math.atan2(-v[1],Math.hypot(v[0],v[2]));
+   return Math.hypot(Math.atan2(Math.sin(yaw-nextYaw),Math.cos(yaw-nextYaw)),pitch-nextPitch)<.045;
+  },{nextYaw,nextPitch},{timeout:20000});
+ }
+ throw Error('Normal controls could not align the real camera: '+JSON.stringify(await data()));
+}
 const until=async(test,ms,label)=>{
  const stop=Date.now()+ms;
  while(Date.now()<stop){if(test())return;await new Promise(r=>setTimeout(r,120));}
@@ -70,9 +117,13 @@ try{
  assert.equal(before.clockStatus,'ready');assert.equal(Number(before.windowFrames),0);
  assert.equal(before.windowBackground,'neutral-sky');
  previewReleased=true;releasePreview();
- await page.evaluate(()=>{document.exitPointerLock?.();if(!document.body.classList.contains('mobile'))document.getElementById('mode').click();});
- await page.waitForFunction(()=>!document.pointerLockElement);
- await page.mouse.move(350,300);await page.mouse.down();await page.mouse.move(493,300,{steps:8});await page.mouse.up();
+ if(!await page.locator('body').evaluate(el=>el.classList.contains('mobile')))await page.locator('#mode').click();
+ await page.waitForFunction(()=>document.body.classList.contains('mobile')&&!document.pointerLockElement);
+ await page.waitForFunction(()=>{
+  const d=document.getElementById('world').dataset;
+  return d.windowPreviewStatus==='ready'&&JSON.parse(d.windowViewEye||'[]').length===3&&JSON.parse(d.windowViewDirection||'[]').length===3&&JSON.parse(d.windowApertureCenter||'[]').length===3;
+ },null,{timeout:180000});
+ await aimAtActualWindow();
  await page.waitForFunction(()=>{
   const d=document.getElementById('world').dataset;
   return d.windowStatus==='live'&&Number(d.windowFrames)>=2&&Number(d.windowDrawCalls)>0&&Number(d.windowTriangles)>0;
@@ -80,6 +131,7 @@ try{
  let d=await data();
  const validate=d=>{
   assert.equal(d.clockStatus,'ready');assert.equal(d.windowPreviewStatus,'ready');
+  assert.equal(d.windowInFrustum,'true');assert.equal(d.windowRoomSide,'true');
   assert.equal(d.windowBackground,'neutral-sky');
   assert.ok(Number(d.windowBuildings)>=4&&Number(d.windowRevision)>=0);
   assert.ok(Number(d.windowTriangles)>0&&Number(d.windowDrawCalls)>0);

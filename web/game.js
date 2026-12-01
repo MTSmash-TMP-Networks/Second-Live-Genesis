@@ -474,6 +474,9 @@ function roomWorldStatus(now=performance.now()){
   windowPreviewStatus:previewStatus,windowStatus:renderStatus,windowError:error,
   windowRevision:roomPreview?.revision??-1,windowBuildings:roomPreview?freeView.village.buildings.size:0,
   windowFrames:stats.frames??0,windowPhase:stats.phase??'',windowEye:JSON.stringify(stats.eye||[]),
+  windowViewEye:JSON.stringify(stats.viewEye||[]),windowViewDirection:JSON.stringify(stats.viewDirection||[]),
+  windowApertureCenter:JSON.stringify(stats.apertureCenter||[]),
+  windowInFrustum:stats.inFrustum??'',windowRoomSide:stats.roomSide??'',
   windowDrawCalls:stats.calls??0,windowTriangles:stats.triangles??0,windowSampleColors:stats.colors??0,
   windowSampleOpaque:stats.opaque??0,windowBackground:renderer.scene.background?.isColor?'neutral-sky':'unexpected'};
  for(const [key,value] of Object.entries(data)){const text=String(value);if(canvas.dataset[key]!==text)canvas.dataset[key]=text;}
