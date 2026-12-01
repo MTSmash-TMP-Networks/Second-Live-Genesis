@@ -646,7 +646,19 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 except CaptureError as e:self.send_json(e.status,capture_error_body(e))
                 except (OSError,sqlite3.Error):self.send_json(503,{'error':'Modellspeicher nicht verfuegbar'})
             elif path == "/api/game":
-                if self.require_game(): self.capture_reply(lambda:self.personal_game().state())
+                if self.require_game():
+                    def room_state():
+                        result=self.personal_game().state()
+                        if accounts and free_world and lobby:
+                            player=self.player()
+                            with world_transition:
+                                with lobby.lock:
+                                    lobby.prune(lobby.clock());hall=set(lobby.players)
+                                with free_world.lock:
+                                    free_world.prune(free_world.clock())
+                                    free_world.day.observe_room(player,hall|set(free_world.players))
+                        return result
+                    self.capture_reply(room_state)
             elif path == "/api/scans":
                 if self.require_auth():
                     self.send_json(200, {"scans": store.list()})

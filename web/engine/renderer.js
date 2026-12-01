@@ -6,7 +6,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { buildArchitecture, applyRoomDaylight } from './architecture.js';
+import { buildArchitecture, applyRoomDaylight, configureHotelWindowCamera } from './architecture.js';
 export { curtainBounds } from './architecture.js';
 import { XRMode } from './xr.js';
 import { createFlashlight, updateFlashlight } from './flashlight.js';
@@ -485,7 +485,7 @@ export class RoomRenderer {
     if(!this.worldWindow){
       // A single off-axis render target behind the existing balcony/glass.
       this.windowTarget=new THREE.WebGLRenderTarget(640,404,{depthBuffer:true});
-      const material=new THREE.MeshBasicMaterial({map:this.windowTarget.texture,toneMapped:false,side:THREE.FrontSide});
+      const material=new THREE.MeshBasicMaterial({map:this.windowTarget.texture,side:THREE.FrontSide});
       this.worldWindow=new THREE.Mesh(new THREE.PlaneGeometry(2.60,1.64),material);
       this.worldWindow.name='Live Free World window';
       this.worldWindow.position.set(-5.38,1.74,-1);this.worldWindow.rotation.y=Math.PI/2;
@@ -504,20 +504,16 @@ export class RoomRenderer {
     if(eye[0]<=-5.30||this.curtainProgress>.995||!frustum.intersectsObject(w)||now-this.windowRenderedAt<(mobile?200:125))return;
     // Virtual elevated hotel viewpoint overlooking the village.
     // Mapping room -X to world -Z preserves window parallax.
-    const cx=-65,cy=7.5,cz=66,distance=Math.max(.08,eye[0]+5.38);
-    const x=cx-(eye[2]+1),y=cy+eye[1]-1.74,z=cz+distance;
-    const cam=this.windowCamera,n=cam.near;
-    cam.position.set(x,y,z);cam.lookAt(x,y,z-1);
-    cam.far=source.view.scene.userData.worldViewFar??130;
-    cam.projectionMatrix.makePerspective((cx-1.30-x)*n/distance,(cx+1.30-x)*n/distance,
-      (cy+.82-y)*n/distance,(cy-.82-y)*n/distance,n,cam.far);
-    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();cam.updateMatrixWorld(true);
+    const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130);
     const dt=Math.min(.25,Number.isFinite(this.windowRenderedAt)?(now-this.windowRenderedAt)/1000:.125);
-    source.prepare?.(now,{x,y,z,yaw:0,stance:'walk'},dt);
     const r=this.renderer,old=r.getRenderTarget(),shadows=r.shadowMap.enabled;
     try{
+      source.prepare?.(now,observer,dt);
       r.shadowMap.enabled=false;r.setRenderTarget(this.windowTarget);r.clear();r.render(source.view.scene,cam);
       w.visible=true;this.windowRenderedAt=now;
+    }catch(error){
+      w.visible=false;this.windowRenderedAt=now+2000;
+      console.warn('Free World window rendering:',error.message||error);
     }finally{r.setRenderTarget(old);r.shadowMap.enabled=shadows;}
   }
   setRoomLight(on,decor={}){

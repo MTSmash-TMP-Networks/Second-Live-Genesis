@@ -474,7 +474,7 @@ async function pollRoomWorld(){
  if(!started||!freeEnabled||!accountProfile||!renderer||lobbyState||freeState||lobbyTransition||roomWorldPending)return;
  const now=performance.now();
  if(!roomWorldDirty&&now-roomWorldAt<1000)return;
- const profile=accountProfile,epoch=hotelViewEpoch,sleeping=!!posture?.sleeping;
+ const profile=accountProfile,epoch=hotelViewEpoch,sleeping=!!posture?.sleeping,wasNight=roomWorld?.night;
  const preview=wantsWindow()&&(!roomPreview||now-(roomPreview.lastPoll??-Infinity)>=2000);
  roomWorldPending=true;roomWorldDirty=false;roomWorldAt=now;
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
@@ -490,7 +490,7 @@ async function pollRoomWorld(){
   else if(roomPreview)freeView.syncClock(data.dayPhase,performance.now(),data.weatherTime);
   if(posture?.sleeping&&sleeping){
    if(!data.night){
-    setSleeping(false,false);$('notice').textContent='Guten Morgen! Die Welt ist wieder hell.';
+    setSleeping(false,false);$('notice').textContent=wasNight||data.skipped?'Guten Morgen! Die Welt ist wieder hell.':'Es ist bereits Tag.';
    }else if(!data.sleeping){
     setSleeping(false,false);$('notice').textContent='Schlafen nicht möglich – Bett prüfen.';
    }else{

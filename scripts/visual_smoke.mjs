@@ -1638,3 +1638,23 @@ import {attachServiceBeacons} from './free_traffic.js';
  assert.ok(Math.abs(fallback.fixture.position.y-.085/2-2)<.01);
 }
 console.log('Native warning lights preferred; measured cab roof fixture never floats or duplicates original lights');
+
+import {configureHotelWindowCamera,applyRoomDaylight} from './architecture.js';
+{
+ const camera=new THREE.PerspectiveCamera(65,1,.05,160);
+ for(const eye of [[0,1.65,0],[-4.3,1.65,-1],[-3.2,1.1,.7],[2,1.9,-2]]){
+  configureHotelWindowCamera(camera,eye);
+  for(const [x,y,a,b] of [[-66.3,6.68,-1,-1],[-63.7,6.68,1,-1],[-66.3,8.32,-1,1],[-63.7,8.32,1,1]]){
+   const q=new THREE.Vector3(x,y,66).project(camera);
+   assert.ok(Math.abs(q.x-a)<1e-6&&Math.abs(q.y-b)<1e-6,'window corner must map to exact render target corner');
+  }
+ }
+ configureHotelWindowCamera(camera,[-3,1.65,-1]);const a=new THREE.Vector3(-65,7.5,40).project(camera).x;
+ configureHotelWindowCamera(camera,[-3,1.65,0]);const b=new THREE.Vector3(-65,7.5,40).project(camera).x;
+ assert.ok(Math.abs(a-b)>.1,'moving in room must change exterior parallax');
+ const r={worldDaylight:1,roomSun:{},roomHemi:{},roomIndoorLight:false,windowDaylight:{fill:{},spill:{}},scene:{}};
+ const full=applyRoomDaylight(r,0);assert.equal(full,1);assert.equal(r.roomSun.intensity,2.5);
+ r.worldDaylight=.055;applyRoomDaylight(r,0);assert.ok(r.roomSun.intensity<.15);
+ applyRoomDaylight(r,1);assert.equal(r.roomSun.intensity,0);
+}
+console.log('Live hotel window off-axis projection, parallax and synchronized curtain/daylight verified');

@@ -35,6 +35,18 @@ export function curtainBounds(id,progress){
   return {p:[-4.53,1.48,(a+b)*.5*scale+offset],s:[.36,2.89,(b-a)*scale+.12]};
 }
 // All daylight contributions follow curtain coverage, not only the window spotlight.
+// Match the room window plane to an elevated observation plane in the
+// actual Free World. Its four corners must project to the render target
+// corners for any eye position; there is no fixed panoramic image.
+export function configureHotelWindowCamera(cam,eye,far=130){
+ const cx=-65,cy=7.5,cz=66,distance=Math.max(.08,eye[0]+5.38);
+ const x=cx-(eye[2]+1),y=cy+eye[1]-1.74,z=cz+distance,n=cam.near;
+ cam.position.set(x,y,z);cam.lookAt(x,y,z-1);cam.far=far;
+ cam.projectionMatrix.makePerspective((cx-1.30-x)*n/distance,(cx+1.30-x)*n/distance,
+  (cy+.82-y)*n/distance,(cy-.82-y)*n/distance,n,far);
+ cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();cam.updateMatrixWorld(true);
+ return {x,y,z,yaw:0,stance:'walk'};
+}
 export function applyRoomDaylight(r,progress,decor={}){
  const t=Math.max(0,Math.min(1,progress)),surviving=(decor.surface_curtainrod||0)>=4?0:
   Number((decor.surface_curtain_l||0)<4)+Number((decor.surface_curtain_r||0)<4);

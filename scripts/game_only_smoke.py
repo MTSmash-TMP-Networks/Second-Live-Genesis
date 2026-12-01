@@ -2221,6 +2221,19 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertTrue(ca.startswith('sl_account='))
                 self.assertEqual(set(pa),{'nickname','slot','avatar'});self.assertEqual(pa['slot'],0);self.assertEqual(pb['slot'],1)
                 self.assertEqual(req(ca,'/api/account',{'action':'profile'}),pa)
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    req('','/api/hotel/world',{'sleeping':False,'preview':False})
+                self.assertEqual(e.exception.code,401)
+                self.assertEqual(req(cb,'/api/game'),before_b)
+                hotel=req(ca,'/api/hotel/world',{'sleeping':False,'preview':True})
+                self.assertEqual(hotel['online'],2);self.assertEqual(hotel['sleepCount'],0)
+                self.assertIn('terrain',hotel['view']);self.assertIn('scenery',hotel['view'])
+                self.assertNotIn('lease',hotel['view'])
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    req(ca,'/api/hotel/world',{'sleeping':'yes'})
+                self.assertEqual(e.exception.code,400)
+                bad_bed=req(ca,'/api/hotel/world',{'sleeping':True,'position':[99,0,99]})
+                self.assertFalse(bad_bed['sleeping'])
                 # Real upload and fetch: neither bytes nor metadata cross account boundaries.
                 blob=room_model_fixture()
                 with self.assertRaises(urllib.error.HTTPError) as e:req('','/api/room-models')
@@ -2246,6 +2259,8 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertEqual(req(cb,'/api/account',{'action':'avatar','avatar':custom})['avatar'],custom)
                 a=req(ca,'/api/lobby',{'action':'enter'});b=req(cb,'/api/lobby',{'action':'enter'})
                 self.assertEqual(b['online'],2)
+                with self.assertRaises(urllib.error.HTTPError) as e:req(ca,'/api/hotel/world',{'sleeping':True,'position':[-1.7,0,3.68]})
+                self.assertEqual(e.exception.code,409)
                 self.assertEqual(b['peers'][0]['slot'],a['slot'])
                 self.assertEqual(set(b['peers'][0]),{'slot','position','yaw','nickname','avatar','stance'})
                 self.assertEqual(b['peers'][0]['nickname'],'Alpha')

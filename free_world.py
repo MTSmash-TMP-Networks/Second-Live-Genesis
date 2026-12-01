@@ -155,6 +155,16 @@ class SharedDay:
         for player,row in list(self.rooms.items()):
             if now-row['seen']>=L['leaseSeconds']:self.forget(player)
 
+    def observe_room(self,player,awake):
+        now=self.clock();self.prune(now)
+        if player in awake:return
+        row=self.rooms.get(player)
+        if row is None:
+            self.rooms[player]={'seen':now,'sleeping':False};self.ready_since=None
+        elif not row['sleeping']:
+            row['seen']=now
+        # A regular room GET cannot prolong an old sleeping vote.
+
     def poll(self,player,sleeping,awake):
         now=self.clock();self.prune(now)
         for other in awake:self.forget(other)
