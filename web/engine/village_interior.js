@@ -1,4 +1,48 @@
 import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
+import {visibleModelBounds} from './model_fit.js';
+
+const originalProps=new Map();
+let propManifest=null;
+async function originalProp(item){
+ const name=item.asset+'-png.glb',key=name+':'+item.hash;
+ if(!/^prop-(shelf|checkout|chiller|workbench|wheelchair)-png\.glb$/.test(name)||!/^[a-f0-9]{64}$/.test(item.hash||''))throw Error('Invalid original furniture identity');
+ if(!originalProps.has(key)){
+  const promise=(async()=>{
+   propManifest??=fetch('/assets/polyhaven/world-models/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Furniture manifest '+r.status);return r.json();});
+   const manifest=await propManifest;
+   const record=manifest.files?.find(f=>f.file===name&&f.sha256===item.hash);
+   if(!record)throw Error('Furniture profile mismatch: '+name);
+   const response=await fetch('/assets/polyhaven/world-models/'+name+'?v='+item.hash.slice(0,12));
+   if(!response.ok)throw Error('Furniture HTTP '+response.status);
+   const data=await response.arrayBuffer();
+   if(data.byteLength!==record.bytes||data.byteLength<20||new DataView(data).getUint32(0,true)!==0x46546c67)throw Error('Invalid furniture GLB');
+   const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(data,'');
+   const model=gltf.scene,b=visibleModelBounds(model),c=b.getCenter(new THREE.Vector3());
+   if(b.isEmpty())throw Error('Empty furniture model');
+   const template=new THREE.Group(),offset=new THREE.Group();
+   offset.position.set(-c.x,-b.min.y,-c.z);offset.add(model);template.add(offset);
+   template.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=true;}});
+   return template;
+  })();
+  originalProps.set(key,promise);
+  promise.catch(()=>{originalProps.delete(key);propManifest=null;});
+ }
+ return originalProps.get(key);
+}
+export function createOriginalInterior(item,origin=[0,0,0]){
+ const root=new THREE.Group(),[b,s]=item.bounds;
+ root.name='Original interior '+item.asset;root.userData.nativeInterior=true;
+ root.position.set(b[0]+s[0]/2-origin[0],b[1]-origin[1],b[2]+s[2]/2-origin[2]);
+ root.rotation.y=item.yaw||0;
+ if(typeof window!=='undefined')originalProp(item).then(template=>root.add(template.clone(true))).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
+ return root;
+}
+function releaseInterior(root){
+ if(!root.userData.nativeInterior)root.traverse(o=>{if(o.isMesh)o.geometry.dispose();if(o.isPointLight)o.dispose?.();});
+ root.removeFromParent();
+}
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -140,13 +184,13 @@ export class VillageInterior{
   for(const row of rows)for(const item of row.interior||[]){
    const id=row.id+':'+item.index;wanted.add(id);
    let e=this.entries.get(id);
-   const layout=JSON.stringify([item.type,item.bounds,item.side,item.flip,item.theme]);
-   if(e&&e.layout!==layout){e.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();if(o.isPointLight)o.dispose?.();});e.root.removeFromParent();this.entries.delete(id);e=null;}
-   if(!e){const root=makeInteriorProp(item,this.materials);this.root.add(root);e={root,item,layout};this.entries.set(id,e);}
+   const layout=JSON.stringify([item.type,item.bounds,item.side,item.flip,item.theme,item.asset,item.hash,item.yaw]);
+   if(e&&e.layout!==layout){releaseInterior(e.root);this.entries.delete(id);e=null;}
+   if(!e){const root=item.asset?createOriginalInterior(item):makeInteriorProp(item,this.materials);this.root.add(root);e={root,item,layout};this.entries.set(id,e);}
    e.intact=(row.damage?.[item.index]||0)<4;e.root.visible=e.intact&&e.inRange!==false;
    if(!e.root.visible&&e.root.userData.interiorLight)e.root.userData.interiorLight.visible=false;
   }
-  for(const [id,e] of this.entries)if(!wanted.has(id)){e.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();if(o.isPointLight)o.dispose?.();});e.root.removeFromParent();this.entries.delete(id);}
+  for(const [id,e] of this.entries)if(!wanted.has(id)){releaseInterior(e.root);this.entries.delete(id);}
  }
  get(id){return this.entries.get(id);}
  setNight(night,player,radius=Infinity,maxLights=4){

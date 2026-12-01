@@ -32,6 +32,46 @@ const profiles={format:'second-live-native-buildings-v1',village:{},service:{}};
 const hash=(folder,key)=>createHash('sha256').update(fs.readFileSync(path.join(bank,folder,key+'-png.glb'))).digest('hex');
 const geometryList=root=>{const out=[];root.traverse(o=>{if(o.isMesh)out.push(o.geometry.uuid);});return out.sort();};
 const visibleCount=root=>{let n=0;root.traverseVisible(o=>{if(o.isMesh)n++;});return n;};
+// Place original props only on real floors and away from source geometry.
+const propBank=new Map();
+for(const key of ["prop-shelf","prop-checkout","prop-chiller","prop-workbench","prop-wheelchair"]){
+ const raw=await model('world-models',key);if(!raw)continue;
+ const s=visibleModelBounds(raw).getSize(new THREE.Vector3()).toArray();
+ if(s.every(v=>Number.isFinite(v)&&v>.05&&v<8))propBank.set(key,{size:s,hash:hash('world-models',key)});
+}
+function furnish(root,requests,limits,floor,allow=()=>true){
+ root.updateWorldMatrix(true,true);
+ const meshes=[];root.traverseVisible(o=>{if(o.isMesh){meshes.push(o);for(const m of Array.isArray(o.material)?o.material:[o.material])if(m)m.side=THREE.DoubleSide;}});
+ const ray=new THREE.Raycaster(),out=[];
+ function hit(from,dir,length){ray.set(new THREE.Vector3(...from),new THREE.Vector3(...dir));ray.near=0;ray.far=length;return ray.intersectObjects(meshes,false).find(h=>h.face);}
+ for(const req of requests){
+  const prop=propBank.get(req.asset);if(!prop)continue;
+  const yaw=req.yaw||0,rotated=Math.abs(Math.sin(yaw))>.7;
+  const size=rotated?[prop.size[2],prop.size[1],prop.size[0]]:prop.size.slice();
+  const [w,h,d]=size;
+  for(const [x,z] of req.points){
+   if(x-w/2<limits[0]+.65||x+w/2>limits[1]-.65||z-d/2<limits[2]+.65||z+d/2>limits[3]-.65||!allow(x,z,size))continue;
+   if(out.some(p=>Math.abs(p.center[0]-x)<(p.size[0]+w)/2+.85&&Math.abs(p.center[2]-z)<(p.size[2]+d)/2+.85))continue;
+   let ok=true;const floors=[];
+   for(const a of [-.42,0,.42])for(const b of [-.42,0,.42]){
+    const q=hit([x+a*w,floor+h+.10,z+b*d],[0,-1,0],h+.35);
+    if(!q||Math.abs(q.point.y-floor)>.20){ok=false;break;}floors.push(q.point.y);
+   }
+   if(!ok||Math.max(...floors)-Math.min(...floors)>.10)continue;
+   const y=floors.reduce((a,b)=>a+b,0)/floors.length;
+   for(const level of [.18,h*.5,h*.9]){
+    for(const a of [-.42,0,.42]){
+     if(hit([x-w/2-.06,y+level,z+a*d],[1,0,0],w+.12)||hit([x+a*w,y+level,z-d/2-.06],[0,0,1],d+.12)){ok=false;break;}
+    }
+    if(!ok)break;
+   }
+   if(!ok)continue;
+   out.push({index:req.index,type:req.type,asset:req.asset,hash:prop.hash,center:[x,y,z],size,yaw});break;
+  }
+ }
+ return out;
+}
+const grid=(xmin,xmax,zmin,zmax,step=1.5)=>{const a=[];for(let x=xmin;x<=xmax;x+=step)for(let z=zmin;z<=zmax;z+=step)a.push([x,z]);return a;};
 let count=0;
 for(const [key,base] of Object.entries(layout.village)){
  const raw=await model('world-models',key);if(!raw)continue;
@@ -39,12 +79,21 @@ for(const [key,base] of Object.entries(layout.village)){
  const native=orientCityModel(raw),measured=measureBuildingEnvelope(native),d=measured.box.getSize(new THREE.Vector3()),height=measured.outer.max.y-measured.floor;
  // Real proportions. Existing street frontage and plot spacing are fixed;
  // the actual depth/width follow the selected GLB rather than a 10m cube.
- const shop=key.startsWith('shop'),max=shop?[26.5,6,22]:[10.5,12,12];
+ const shop=key.startsWith('shop'),max=key==='shop-a'?[26.5,6,22]:key==='shop-b'?[14,9,15]:[14,12,12];
  const scale=Math.min(1,max[0]/d.x,max[1]*.975/height,max[2]/d.z),h=height*scale/.975;
  const s=[d.z*scale,h,d.x*scale],floor=h*.025;
  const sample=fitOriginalBuilding(native.clone(true),scale,[0,0,0],floor,measured);
  const entrance=nativeEntranceProfile(sample,s[2],s[0],floor);
  const fit={...base,nativeOnly:true,nativeScale:scale,nativeHash:hash('world-models',key),size:s,entrance};
+ if(key==='shop-a'&&entrance.usable){
+  const points=grid(-s[2]*.36,s[2]*.36,-s[0]*.36,s[0]*.25);
+  const preferred=[[[-4,1],[-7,1]],[[4,1],[7,1]],[[-4,-3],[-7,-3]],[[4,-3],[7,-3]]];
+  const requests=preferred.map((p,i)=>({index:512+i,type:'shelf',asset:'prop-shelf',yaw:Math.PI/2,points:[...p,...points]}));
+  requests.unshift({index:517,type:'checkout',asset:'prop-checkout',yaw:0,points:[[4,s[0]*.28],[-4,s[0]*.28],...points]},
+   {index:518,type:'chiller',asset:'prop-chiller',yaw:0,points:[[0,-s[0]*.34],[-6,-s[0]*.34],[6,-s[0]*.34],...points]});
+  fit.furniture=furnish(sample,requests,[-s[2]/2,s[2]/2,-s[0]/2,s[0]/2],floor,(x,z,size)=>z+size[2]/2<s[0]/2-1.6&&(z<0||Math.abs(x-entrance.x)>size[0]/2+1.15));
+  console.log('Original supermarket furniture:',fit.furniture.map(p=>p.asset+'@'+p.center.map(v=>v.toFixed(2)).join(',')).join(' | ')||'no verified placement');
+ }
  profiles.village[key]=fit;
  assert.deepEqual(geometryList(native),source,key+' source geometry changed during orientation');
  assert.equal(visibleCount(native),sourceVisible,key+' source node hidden');
@@ -80,9 +129,9 @@ for(const key of ['workshop','hospital','fuel']){
  let spec={...base,nativeOnly:true,nativeHash:hash('service-models',key)};
  if(fitInfo){
   const [w,h,d]=fitInfo.source;
-  const scale=key==='fuel'?Math.min(base.size[0]/w,(base.size[1]-base.floor)/h,base.size[2]/d):(base.size[1]-base.floor)/h;
+  const scale=key==='fuel'?Math.min(base.size[0]/w,(base.size[1]-base.floor)/h,base.size[2]/d):key==='workshop'?Math.min(1,14.5/w,15/d,7.2/h):(base.size[1]-base.floor)/h;
   spec.nativeScale=scale;spec.size=[w*scale,h*scale+base.floor,d*scale];
-  if(key==='workshop')spec.center=[2.7+spec.size[0]/2,0,1.55+spec.size[2]/2];
+  if(key==='workshop'){spec.center=[2.7+spec.size[0]/2,0,1.55+spec.size[2]/2];spec.openingHeight=Math.min(3.35,spec.size[1]-.45);}
  }else throw Error('Missing native fit for '+key);
  // Reload before fitting; do not apply the original orientation twice.
  const original=await model('service-models',key),ids=geometryList(original),visible=visibleCount(original);
@@ -111,6 +160,14 @@ for(const key of ['workshop','hospital','fuel']){
   spec.driveable=!!candidates.length;
   if(candidates.length){spec.bayX=candidates[0].park;spec.bayZ=candidates[0].z;}
   console.log('Original workshop vehicle passage:',spec.driveable,spec.bayX,spec.bayZ);
+ }
+ if(key==='workshop'||key==='hospital'){
+  const [w,,d]=spec.size,[cx,,cz]=spec.center;
+  const pts=grid(cx-w*.35,cx+w*.35,cz-d*.35,cz+d*.35,1.15);
+  const requests=key==='workshop'?[{index:530,type:'workbench',asset:'prop-workbench',yaw:Math.PI/2,points:pts}]:
+   [{index:530,type:'wheelchair',asset:'prop-wheelchair',points:pts}];
+  spec.furniture=furnish(root,requests,[cx-w/2,cx+w/2,cz-d/2,cz+d/2],spec.floor,(x,z,s)=>key==='workshop'?Math.abs(z-(spec.bayZ??cz))>s[2]/2+1.7:Math.abs(x-cx)>s[0]/2+1.3);
+  console.log('Original '+key+' furniture:',spec.furniture.map(p=>p.asset).join(',')||'no verified placement');
  }
  assert.deepEqual(geometryList(root),ids,key+' additional door geometry');
  const mask=new ServiceModelDamage(root,key,[]);mask.update([]);

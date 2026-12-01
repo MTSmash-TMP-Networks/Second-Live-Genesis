@@ -1,10 +1,18 @@
 # Second Live – World Genesis
 
-**v0.15.54 · Original Building Models**
+**v0.15.55 · Native Interiors & Vehicle Motion**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
-## Neu in 0.15.54 – Original Building Models
+## Neu in 0.15.55 – Native Interiors & Vehicle Motion
+
+- Originalmöbel aus versionierten CC0-GLBs: Warenregale, Kasse, Kühlregal, Werkbank und Rollstuhl. Der Build vermisst Originaldateien und prüft freie, bodengestützte Stellflächen; ungeeignete Positionen werden ausgelassen. Keine nachgebaute Architektur.
+- Beide Wohnhaus-Slots verwenden vorläufig dasselbe eingerichtete Fachwerkhaus; das reine Schaufenstermodell wird durch einen eingerichteten Imbiss ersetzt. Der eigentliche Markt behält seine begehbare Hülle und erhält eigene Originalmöbel.
+- Werkstatt: proportional größere Halle, Erkennung separater Rolltorflügel auch bei zurückgesetzter Einfahrt. Einfahrt bleibt geometrieabhängig; Reparatur auf dem Vorplatz, wenn kein freier Fahrweg nachweisbar ist.
+- Eigene Fahrzeuge: adaptive Interpolation bestätigter Serverpositionen und weichere Kamera. Kollisionen: Kontaktflächennormale, richtungsabhängige Impulse, Masse, begrenztes Abprallen und seitliches Gleiten. Server bleibt autoritativ; keine vollständige Starrkörper- oder Fahrwerksimulation.
+- Originalmöbel werden nur nach geprüftem Hashprofil angezeigt. Kollisionen und Schadens-IDs folgen gemessenen Abmessungen.
+
+## Historisch: 0.15.54 – Original Building Models
 
 - Die nativen GLB-Gebäude werden vollständig verwendet: keine nachgebauten Fassaden, Fenster, zusätzlichen Wände, Fundamente, Schilder oder doppelte Einrichtung. Keine permanenten Freischnittmasken mehr. Nur tatsächlich separate Original-Türflügel dürfen animiert werden.
 - Beim Docker-Build entstehen aus den echten geladenen GLBs ein hashgebundener Maßplan und Eingangsprofile. Häuser, Läden und Servicegebäude verwenden einen einzigen Skalierungsfaktor pro Modell; Grundstückstiefe und -breite folgen den gemessenen Proportionen statt einer erzwungenen 10-m-Box.

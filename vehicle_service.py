@@ -49,6 +49,9 @@ def station_at(x,z,native_profiles=None):
     add('shop-fascia',[cx-w/2,(opening+wall_top)/2,cz],[.22,wall_top-opening,d],'#b82e29')
     add('price-pole',[-10,1.85,-10],[.26,3.7,.26],'#b5b8b8')
     add('price-board',[-10,3.7,-10],[.30,1.8,2.1],'#263a43')
+    for item in workshop.get('furniture',[]):
+        a,b,c=item['center'];w0,h0,d0=item['size']
+        parts.append({**item,'id':'fuel:shop-prop-'+str(item['index']),'kind':'service-station','bounds':[[x+a-w0/2,b,z+c-d0/2],[w0,h0,d0]],'hp':100,'color':'#888888','solid':True})
     lane=workshop.get('bayZ',cz)
     native=workshop.get('nativeOnly')
     # The repair lane follows a measured native entrance where available.

@@ -25,12 +25,17 @@ ASSETS = {
 }
 # All four city shells are separately versioned and keep their original UVs.
 WORLD_ASSETS = {
-    'house-a': (TEVY+'village-house/v2/lod0.glb', TEVY+'village-house', 'Tevy'),
-    'house-b': (TEVY+'red-cottage/v2/lod0.glb', TEVY+'red-cottage', 'Tevy'),
+    'house-a': (TEVY+'timber-frame-house/v1/lod0.glb', TEVY+'timber-frame-house', 'Tevy'),
+    'house-b': (TEVY+'timber-frame-house/v1/lod0.glb', TEVY+'timber-frame-house', 'Tevy'),
     'shop-a': (TEVY+'supermarket-shell/v2/lod0.glb', TEVY+'supermarket-shell', 'Tevy'),
-    'shop-b': (TEVY+'village-shop/v2/lod0.glb', TEVY+'village-shop', 'Tevy'),
+    'shop-b': (TEVY+'noodle-shop/v1/lod0.glb', TEVY+'noodle-shop', 'Tevy'),
     'traffic-light': (TEVY+'traffic-light/v1/lod0.glb', TEVY+'traffic-light', 'Tevy'),
     'street-lamp': (TEVY+'street-lamp/v1/lod1.glb', TEVY+'street-lamp', 'Tevy'),
+    'prop-shelf': (TEVY+'grocery-shelf-run/v2/lod1.glb', TEVY+'grocery-shelf-run', 'Tevy'),
+    'prop-checkout': (TEVY+'checkout-counter/v2/lod0.glb', TEVY+'checkout-counter', 'Tevy'),
+    'prop-chiller': (TEVY+'multideck-dairy-chiller/v1/lod1.glb', TEVY+'multideck-dairy-chiller', 'Tevy'),
+    'prop-workbench': (TEVY+'tool-chest-bench/v1/lod1.glb', TEVY+'tool-chest-bench', 'Tevy'),
+    'prop-wheelchair': (TEVY+'wheelchair/v1/lod1.glb', TEVY+'wheelchair', 'Tevy'),
 }
 LIMIT = 12*1024*1024
 HOSTS = {'tevy.dev','www.tevy.dev','cdn.3dassets.dev'}

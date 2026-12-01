@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.55 – Native Interiors & Vehicle Motion
+
+- Versionierte Originalmöbel mit geometrisch geprüften Stellflächen und serverseitigen Kollisionsprofilen.
+- Eingerichtete Haus-/Imbissmodelle statt unzugänglicher Fassaden, Markt mit separaten Originalregalen, Kasse und Kühlung.
+- Proportionale Werkstattmaße und erweiterte Rolltorerkennung.
+- Adaptive Fahrzeuginterpolation, weichere Kameraführung und richtungs-/massenabhängige Kollisionsimpulse.
+
 ## 0.15.54 – Original Building Models
 
 - Originale GLBs ohne prozedurale Fassaden, Werkstattverkleidungen, zusätzliche Gebäude-Schilder oder doppelte Möbel.

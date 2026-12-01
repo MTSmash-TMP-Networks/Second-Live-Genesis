@@ -17,7 +17,7 @@ def part_group(part):
 
 def station_ready(station,group):
     return bool(station and all(p.get('hp',100)>0 for p in station['parts']
-                                if p.get('solid') and part_group(p)==group))
+                                if p.get('solid') and not p.get('asset') and part_group(p)==group))
 
 class ServiceDamage:
     def __init__(self,world):

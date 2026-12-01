@@ -32,6 +32,7 @@ def load_native_buildings(asset_root):
     result={'village':{},'service':{}}
     def finite(v):
         return type(v) in (int,float) and math.isfinite(v)
+    prop_records={r['file']:r for r in json.loads((root/'world-models'/'manifest.json').read_text('utf8')).get('files',[])}
     for group,folder in (('village','world-models'),('service','service-models')):
         bank=data.get(group,{})
         manifest=json.loads((root/folder/'manifest.json').read_text('utf8'))
@@ -55,6 +56,17 @@ def load_native_buildings(asset_root):
                 center=spec.get('center',[])
                 if len(center)!=3 or not all(finite(v) and abs(v)<=60 for v in center):
                     raise ValueError('Invalid service building anchor: '+key)
+            furniture=spec.get('furniture',[])
+            if not isinstance(furniture,list) or len(furniture)>32:raise ValueError('Invalid native furniture list: '+key)
+            seen=set()
+            for item in furniture:
+                asset=item.get('asset','');index=item.get('index')
+                if asset not in ('prop-shelf','prop-checkout','prop-chiller','prop-workbench','prop-wheelchair') or prop_records.get(asset+'-png.glb',{}).get('sha256')!=item.get('hash'):
+                    raise ValueError('Native furniture identity mismatch: '+key)
+                if type(index) is not int or not 512<=index<576 or index in seen:raise ValueError('Invalid furniture index: '+key)
+                seen.add(index)
+                if len(item.get('center',[]))!=3 or not all(finite(v) and abs(v)<=60 for v in item['center']) or len(item.get('size',[]))!=3 or not all(finite(v) and .05<v<=8 for v in item['size']) or not finite(item.get('yaw')):
+                    raise ValueError('Invalid furniture dimensions: '+key)
             result[group][key]=spec
     return result
 
@@ -194,6 +206,14 @@ def interior_layout(row):
     d=row['door'];side=d['side'];floor=row['bounds'][0][1]+row['bounds'][1][1]*.025
     theme='home' if row['kind']=='house' else 'market' if row['label']=='MARKT' else 'cafe'
     result=[]
+    if row.get('fit',{}).get('nativeOnly'):
+        b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2
+        for item in row['fit'].get('furniture',[]):
+            x,y,z=item['center'];w,h,depth=item['size']
+            world_x=cx+side*z;world_z=cz-side*x
+            result.append({**item,'theme':theme,'side':side,'flip':False,'yaw':item['yaw']+side*math.pi/2,
+                           'bounds':[[world_x-depth/2,b[1]+y,world_z-w/2],[depth,h,w]]})
+        return result
     for i,(kind,u,v,depth,height,width) in enumerate(INTERIOR_LAYOUTS[theme]):
         x=d['front']-side*u;z=d['z']-side*v
         tables=[q for q in INTERIOR_LAYOUTS[theme] if q[0] in ('dining','cafe-table')]
@@ -284,7 +304,7 @@ class VillageStructure:
                 row['door']=door_definition(row)
                 # Native model furnishings are part of the original asset.
                 # Do not place duplicate procedural furniture/colliders over them.
-                row['interior']=[] if row.get('fit',{}).get('nativeOnly') else interior_layout(row)
+                row['interior']=interior_layout(row)
                 # Preserve any earlier player-built furniture at migration. The
                 # skipped default item can be repaired after its space is clear.
                 for p in furniture_parts(row):

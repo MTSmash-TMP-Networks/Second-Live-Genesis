@@ -1237,7 +1237,7 @@ $('free-texture-delete').onclick=async()=>{
  catch(e){$('free-texture-message').textContent=e.message;}
  finally{s.editing=false;updateFreeUI();}
 };
-setInterval(freePoll,50);
+setInterval(freePoll,25);
 window.addEventListener('pagehide',()=>{if(freeState)freeRequest({action:'abandon',lease:freeState.lease},true).catch(()=>{});});
 
 /* User-owned GLB furnishings: upload, select, place and persist during gameplay. */

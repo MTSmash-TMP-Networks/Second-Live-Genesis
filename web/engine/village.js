@@ -287,7 +287,7 @@ export class VillageView{
   this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
   if(row.door?.usable===false)this.modelErrors[entry.key]='Originalmodell: kein begehbarer Eingang nachgewiesen';
   else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';
-  this.interior.set([...this.buildings.values()].filter(e=>!e.nativeOnly&&!e.row.fit?.nativeOnly).map(e=>e.row));
+  this.interior.set([...this.buildings.values()].filter(e=>!e.row.fit?.nativeOnly||!!e.imported).map(e=>e.row));
  }
  setRoads(roads){this.roads.set(roads);}
  set(rows,roads){
@@ -311,7 +311,7 @@ export class VillageView{
    if(!row.fit?.nativeOnly){this.buildingRoot.add(entry.fallback,entry.mask.cuts);this.installDoor(entry);}
    this.installModel(entry);
   }
-  this.interior.set(buildings.filter(r=>!r.fit?.nativeOnly&&!this.buildings.get(r.id)?.nativeOnly));
+  this.interior.set(buildings.filter(r=>!r.fit?.nativeOnly||!!this.buildings.get(r.id)?.imported));
   this.forest.set(rows.filter(r=>r.kind==='tree'));
  }
 }

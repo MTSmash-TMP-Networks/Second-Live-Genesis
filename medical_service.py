@@ -46,6 +46,9 @@ def hospital_at(x, z, native_profiles=None):
             b,s=part['bounds']
             b[0]=x+(b[0]-x)*w/16.;s[0]*=w/16.
             b[2]=z-5.+(b[2]-(z-5.))*d/9.;s[2]*=d/9.
+    for item in spec.get('furniture',[]):
+        a,b,c=item['center'];w0,h0,d0=item['size']
+        parts.append({**item,'id':'hospital:prop-'+str(item['index']),'kind':'hospital-part','bounds':[[x+a-w0/2,b,z+c-d0/2],[w0,h0,d0]],'hp':100,'color':'#888888','solid':True})
     half=max(11.,w/2+.5);rear=min(-11.,-5.-d/2-.5)
     return {'id':'medical-hospital','origin':[x,0.,z],
             'bounds':[[x-half,0.,z+rear],[2*half,max(11.5,h),11.-rear]],

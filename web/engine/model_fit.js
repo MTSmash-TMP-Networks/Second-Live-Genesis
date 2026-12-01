@@ -165,8 +165,8 @@ export function nativeDoorLeaves(root,{axis='z',side=1,roller=false}={}){
   if(!pattern.test(o.name||'')||out.some(v=>{for(let p=o.parent;p;p=p.parent)if(p===v.node)return true;return false;}))return;
   const b=visibleModelBounds(o);if(b.isEmpty())return;
   const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
-  if(s.y<.85||s.y>(roller?6:3.8)||s[across]<.32||s[across]>(roller?8:4.8)||s[axis]>Math.max(.45,s[across]*.32))return;
-  if(side*(c[axis]-center[axis])<size[axis]*.22)return;
+  if(s.y<.85||s.y>(roller?6:3.8)||s[across]<.32||s[across]>(roller?8:4.8)||s[axis]>Math.max(roller?.65:.45,s[across]*(roller?.40:.32)))return;
+  if(side*(c[axis]-center[axis])<size[axis]*(roller?.08:.18))return;
   if(b.min.y>bounds.min.y+Math.max(.8,size.y*.18))return;
   out.push({node:o,box:b});
  });

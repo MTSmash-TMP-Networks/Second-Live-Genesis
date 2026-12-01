@@ -1,5 +1,6 @@
 // Server-owned traffic presentation. Cars remain playable without optional GLBs.
 import * as THREE from 'three';
+import {createOriginalInterior} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
@@ -923,7 +924,7 @@ function servicePartGroup(part){
 // parts are never rendered over it; roads and external parking markings
 // remain independent world infrastructure.
 export function servicePartReplaced(name,part,model){
- if(!model)return false;
+ if(!model||part.asset)return false;
  return !/(?:^fuel:forecourt$|^hospital:forecourt$|bay-line-|parking-line-)/.test(part.id||'');
 }
 export class VehicleServiceView{
@@ -938,7 +939,8 @@ export class VehicleServiceView{
      const part={...entry,id:entry.id||'service:'+index};
      const [b,s]=part.bounds,p=b.map((v,i)=>v+s[i]/2-station.origin[i]);
      const m=new THREE.MeshStandardMaterial({color:part.color,roughness:.82});this.owned.push(m);
-     const mesh=solid(root,m,p,s,coarseBox);
+     const mesh=part.asset?createOriginalInterior(part,station.origin):solid(root,m,p,s,coarseBox);
+     if(part.asset)root.add(mesh);
      const debris=new THREE.Group();debris.name='Service debris '+part.id;
      if(part.solid){
       for(let i=0;i<5;i++){
@@ -1020,15 +1022,15 @@ export class VehicleServiceView{
   const key=JSON.stringify([this.stationRow.parts.map(p=>[p.id,p.hp]),[...this.stationModels.keys()]]);
   if(this.stationDamageKey===key)return;this.stationDamageKey=key;
   for(const [name,model] of this.stationModels){
-   model.visible=true;this.stationMasks.get(name)?.update(this.stationRow.parts);
+   model.visible=true;this.stationMasks.get(name)?.update(this.stationRow.parts.filter(p=>!p.asset));
   }
   for(const [index,part] of (this.stationRow.parts||[]).entries()){
    const e=this.partMeshes.get(part.id||'service:'+index);if(!e)continue;
    const name=servicePartGroup(part),model=this.stationModels.get(name),hp=part.hp??100;
    const replaced=servicePartReplaced(name,part,model);
    const nativeExpected=this.stationRow.modelFit?.[name]?.nativeOnly;
-   e.mesh.visible=hp>0&&!replaced&&(!nativeExpected||!!model||/forecourt|bay-line-|parking-line-/.test(part.id));
-   e.debris.visible=!!part.solid&&hp<=0;
+   e.mesh.visible=hp>0&&!replaced&&(part.asset?!!model:(!nativeExpected||!!model||/forecourt|bay-line-|parking-line-/.test(part.id)));
+   e.debris.visible=!!part.solid&&!part.asset&&hp<=0;
    e.material.color.copy(e.original).multiplyScalar(.50+.50*hp/100);
   }
   for(const [name,sign] of this.stationSigns){
