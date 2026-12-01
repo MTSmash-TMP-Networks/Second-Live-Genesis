@@ -218,7 +218,7 @@ class Traffic:
             owner=players.get(c['owner'])
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
-                          'specialDriver':bool(c.get('eventDriver')),
+                          'specialDriver':owner is None and bool(c.get('eventAvatar')),
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
                          'passing':bool(c.get('passPath')),'disabled':recovery_at(c) is not None,
                          'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') and (c.get('npc') or c.get('owner') is not None) else 0.,

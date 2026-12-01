@@ -1353,7 +1353,7 @@ export class TrafficView{
     const model=this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
     a={root,model,row:r,phase:0,lights:lamps(root),lod:this.streaming?2:-1,assetKey:this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
    }
-   a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar):'';a.motion.push(r,trafficTime,received);
+   a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':''):'';a.motion.push(r,trafficTime,received);
   }
   for(const [id,a] of this.cars)if(!seen.has(id)){this.remove(a);this.cars.delete(id);}
   const gone=new Set();
@@ -1535,7 +1535,7 @@ export class TrafficView{
    const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(r.id!==own||!first||a.driver)?a.avatarKey:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
-    if(signature&&driverNear){a.driver=createCharacter(r.avatar,this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{});a.root.add(a.driver);}
+    if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!r.specialDriver}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
     else if(signature)a.signature='';
    }
    if(a.driver){

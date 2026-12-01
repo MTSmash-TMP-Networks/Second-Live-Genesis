@@ -132,9 +132,10 @@ function lightCharacter(a,villageNpc){
  body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true};
  return root;
 }
-export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false}={}){
+export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false}={}){
  if(lowDetail){
   const a=normalizeCharacter(value),root=lightCharacter(a,villageNpc);
+  root.userData.specialEvent=!!specialEvent;
   if(!legacyOnly)prepareRealistic(root,a,options,studio);
   return root;
  }
@@ -177,7 +178,7 @@ export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=
   ellipsoid(shoeRoot,[0,-.056,-.035],[.080,.022,.147],sole);
   for(let j=0;j<3;j++)line(shoeRoot,[[-.031,.047,-.033-j*.019],[.031,.047,-.033-j*.019]],.003,sole);
  }
- body.scale.set(1,height,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height,villageNpc};
+ body.scale.set(1,height,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height,villageNpc,specialEvent:!!specialEvent};
  // Never show the procedural fallback as the real studio preview in the browser.
  if(studio&&typeof window!=='undefined')body.visible=false;
  if(!legacyOnly)prepareRealistic(root,a,options,studio);
