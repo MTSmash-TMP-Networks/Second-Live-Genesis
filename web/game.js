@@ -1280,6 +1280,10 @@ async function freeRefreshModelLibrary(){
   $('free-model-select').value=freeModelSource||'';
  }catch(e){$('free-model-message').textContent=e.message;}
 }
+function updateNpcDialogue(){
+ const box=$('npc-social-dialogue'),npc=freeState&&!freeState.vehicle&&canPlay()&&!studioOpen?(freeState.npcs||[]).filter(n=>n.dialogue&&n.hp>0&&Math.hypot(n.position[0]-player.x,n.position[2]-player.z)<4.5&&Math.abs(n.position[1]-player.y)<1.5).sort((a,b)=>Math.hypot(a.position[0]-player.x,a.position[2]-player.z)-Math.hypot(b.position[0]-player.x,b.position[2]-player.z))[0]:null;
+ box.hidden=!npc;if(npc&&box.textContent!==npc.dialogue)box.textContent=npc.dialogue;
+}
 function updateVehicleGauge(pose){
  const gauge=$('vehicle-gauge'),visible=!!pose&&!!freeState?.vehicle&&canPlay()&&!studioOpen;
  gauge.hidden=!visible;if(!visible)return;
@@ -1865,6 +1869,7 @@ function frame(now,xrFrame){
   const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom):null;
   if(freeState)freePhasePeak('traffic',trafficStart);
   updateVehicleGauge(carPose||freeState?.vehicles.find(v=>v.id===freeState.vehicle));
+  updateNpcDialogue();
   if(carPose)Object.assign(player,{x:carPose.x,y:carPose.y,z:carPose.z,yaw:carPose.yaw,vy:0,stance:'walk',pitch:0});
   let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]);
   const torch=started&&flashlightOn&&!vr&&!posture?.sleeping?{origin:eye,direction:d}:null;

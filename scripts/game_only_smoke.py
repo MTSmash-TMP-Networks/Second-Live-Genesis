@@ -2003,6 +2003,22 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(len([n for n in village.npcs if not n.get('staffRole')]),6)
             self.assertEqual(village.npcs[0]['home'],[x,SIDEWALK_Y,z+1])
 
+    def test_civilian_conversation_has_exclusive_pair_and_cooldown(self):
+        from village import Village
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            village=Village(Path(tmp)/'social.sqlite3',[],lambda:now[0])
+            a,b=village.npcs[:2]
+            a['position']=[0.,0.,0.];b['position']=[0.,0.,1.8]
+            players={'observer':{'position':[0.,0.,4.]}}
+            village.social_step(now[0],players,lambda:[])
+            self.assertEqual(a['socialPartner'],b['slot']);self.assertEqual(b['socialPartner'],a['slot'])
+            self.assertEqual(a['socialUntil'],b['socialUntil'])
+            now[0]+=6.
+            village.social_step(now[0],players,lambda:[])
+            self.assertIsNone(a['socialPartner']);self.assertIsNone(b['socialPartner'])
+            self.assertGreater(a['socialNext'],now[0])
+
     def test_village_enterable_buildings_and_npc_visits(self):
         from village import Village,NPC_MODELS
         from village_structure import prism_overlap,prism_ray,DOOR_INDEX
