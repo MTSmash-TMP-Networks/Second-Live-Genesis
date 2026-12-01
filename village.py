@@ -311,9 +311,80 @@ class Village:
         if not building or building['door'].get('usable') is False:return None,[]
         d=building['door'];x,z,side=d['front'],d['z'],d['side'];lane=npc['home'][0]
         return building,[[lane,0.,z],[x+side*1.8,0.,z],[x-side*2.,0.,z],[x-side*2.8,0.,z+1.2],[x-side*2.,0.,z],[x+side*1.8,0.,z],[lane,0.,z]]
+    def install_construction(self,profiles,occupied=()):
+        """Choose a flat roadside parcel without modifying user builds or terrain."""
+        self.construction=None
+        required={'construction-frame','construction-excavator','construction-fence','construction-cabin'}
+        if self.terrain is None or not profiles or set(profiles)!=required:return
+        # The parcel lies on the village's east side, just south of the
+        # country road. Alternative parcels preserve pre-existing builds.
+        taken=list(occupied)+[r['bounds'] for r in self.structure.rows.values()]
+        for x,z in ((-30.,-66.),(-17.,-66.),(-3.,-66.),(-30.,-26.),(-15.,-26.),(0.,-26.)):
+            bounds=[[x,0.,z],[46.,24.,36.]]
+            b,d=bounds
+            if any(overlap(b,d,*box) for box in taken):continue
+            if self.terrain.max_height(b,d)>.025:continue
+            if any(self.terrain.water(xx,zz)>0 for xx in (x,x+23,x+46) for zz in (z,z+18,z+36)):continue
+            # Do not place a construction parcel on the asphalt or sidewalk.
+            road_hit=False
+            for road in self.terrain.doc.get('roads',()):
+                margin=road['width']/2+.8
+                for a,c in zip(road['points'],road['points'][1:]):
+                    n=max(1,math.ceil(math.dist(a,c)))
+                    if any(x-margin<a[0]+(c[0]-a[0])*i/n<x+46+margin and z-margin<a[1]+(c[1]-a[1])*i/n<z+36+margin for i in range(n+1)):
+                        road_hit=True;break
+                if road_hit:break
+            if road_hit:continue
+            if any(r['x']-r['w']/2<x+46 and x<r['x']+r['w']/2 and z<r['z']+r['d']/2 and z+36>r['z']-r['d']/2 for r in ROADS):continue
+            # Check hiking trails as well, so the existing path remains open.
+            from free_terrain import trail_distance
+            if any(trail_distance(xx,zz)<2.2 for xx in (x,x+23,x+46) for zz in (z,z+18,z+36)):continue
+            parts=[]
+            def part(asset,cx,cz,yaw=0.):
+                spec=profiles[asset];w,h,l=spec['size']
+                # Uniform scale measured from the exact authored GLB.
+                c,si=abs(math.cos(yaw)),abs(math.sin(yaw))
+                width=c*w+si*l;depth=si*w+c*l
+                pos=[cx,.015,cz]
+                box=[[cx-width/2,pos[1],cz-depth/2],[width,h,depth]]
+                parts.append({'id':'construction:'+str(len(parts)),'asset':asset,'position':pos,'yaw':yaw,
+                              'scale':spec['scale'],'hash':spec['nativeHash'],'bounds':box,'hp':100})
+            part('construction-frame',x+16.3,z+15.0)
+            part('construction-excavator',x+36.3,z+14.5,math.pi)
+            part('construction-cabin',x+36.0,z+29.5)
+            # Authored modular mesh panels share one asset. Distribute panels
+            # continuously and leave a truck-width opening toward the road.
+            fence=profiles['construction-fence']['size'][0]
+            def line(length,cx,cz,yaw,gap=False):
+                n=max(1,math.ceil(length/max(.1,fence-.12)))
+                for i in range(n):
+                    offset=-length/2+(i+.5)*length/n
+                    if gap and abs(offset)<4.2+fence/2:continue
+                    part('construction-fence',cx+math.cos(yaw)*offset,cz-math.sin(yaw)*offset,yaw)
+            line(44.,x+23.,z+1.,gap=True,yaw=0.)
+            line(44.,x+23.,z+35.,yaw=0.)
+            line(34.,x+1.,z+18.,yaw=math.pi/2)
+            line(34.,x+45.,z+18.,yaw=math.pi/2)
+            if any(any(p['bounds'][0][i]<b[i]-.10 or p['bounds'][0][i]+p['bounds'][1][i]>b[i]+d[i]+.10 for i in range(3)) for p in parts):continue
+            # Preserve saved tree health in SQLite. Only the current plot's
+            # tree presentation/obstruction is suppressed on this instance.
+            for key,row in list(self.rows.items()):
+                if row['kind']=='tree' and overlap(*row['bounds'],*bounds):
+                    self.rows.pop(key);self.regrow_at.pop(key,None)
+            self.construction={'id':'village-construction','kind':'construction-site','bounds':bounds,'hp':100,'parts':parts,'label':'Baustelle'}
+            self.rows[self.construction['id']]=self.construction
+            print('Original construction site placed:',x,z,len(parts),'parts',flush=True)
+            return
+        print('Construction site not placed: no free level roadside parcel; existing builds preserved',flush=True)
+
+    def construction_solids(self):
+        for part in (getattr(self,'construction',None) or {}).get('parts',()):
+            yield {'id':part['id'],'kind':'construction-part','bounds':part['bounds'],'hp':100}
+
     def solids(self):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
         yield from self.structure.solids()
+        yield from self.construction_solids()
     def targets(self,origin,reach):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
         yield from self.structure.targets(origin,reach)

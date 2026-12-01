@@ -222,7 +222,7 @@ class GameStore:
         db.execute("INSERT INTO impact_marks(target,point,normal,severity) VALUES (?,?,?,?)", (target,json.dumps(p),json.dumps(n),min(self.MAX_SEVERITY,strength)))
         return True
 
-    MAX_HP = {"crate": 60, "table": 100, "window": 35, "chair": 60, "sofa": 150, "coffee_table": 100}
+    MAX_HP = {k:v['max'] for k,v in HOTEL_LAYOUT.items() if 'max' in v and not v.get('decor')}
     MOVABLE = {k:(tuple(v['p']),tuple(v['s'])) for k,v in HOTEL_LAYOUT.items() if 'max' in v and k!='window' and not v.get('decor')}
     MOVABLE_DECOR = {k:(tuple(v['p']),tuple(v['s'])) for k,v in HOTEL_LAYOUT.items() if v.get('decor')}
     @staticmethod
@@ -264,6 +264,9 @@ class GameStore:
                 raise ValueError("Stellplatz belegt")
         if oid!='surface_rug' and decor.get('surface_nightstand',0)<wall_damage.REMOVED and overlaps(HOTEL_LAYOUT['nightstand']['p'],HOTEL_LAYOUT['nightstand']['s']):
             raise ValueError("Stellplatz belegt")
+        radiator=HOTEL_LAYOUT['surface_radiator']
+        if oid!='surface_rug' and decor.get('surface_radiator',0)<wall_damage.REMOVED and overlaps(radiator['p'],radiator['s']):
+            raise ValueError("Stellplatz belegt")
         db.execute("INSERT INTO placements VALUES (?,?) ON CONFLICT(id) DO UPDATE SET position=excluded.position",(oid,json.dumps(p)))
         db.execute("INSERT INTO placement_rotations VALUES (?,?) ON CONFLICT(id) DO UPDATE SET rotation=excluded.rotation",(oid,rotation))
     def __init__(self, path):
@@ -284,7 +287,25 @@ class GameStore:
             db.execute("CREATE TABLE IF NOT EXISTS placements (id TEXT PRIMARY KEY, position TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS placement_rotations (id TEXT PRIMARY KEY, rotation INTEGER NOT NULL DEFAULT 0 CHECK(rotation IN (0,90,180,270)))")
             db.execute("INSERT OR IGNORE INTO progress VALUES (1,0)")
+            new_tv=db.execute("SELECT 1 FROM objects WHERE id='tv_stand'").fetchone() is None
             db.executemany("INSERT OR IGNORE INTO objects VALUES (?,?)", self.MAX_HP.items())
+            if new_tv:
+                slot=HOTEL_LAYOUT['tv_stand'];height=slot['s'][1]/2
+                candidates=[(slot['p'],0)]
+                candidates.extend(([x,height,z],angle) for x,z,angle in (
+                    (1.12,3.8,0),(1.2,2.8,0),(1.8,1.7,0),(4.5,1.6,90),(-4.5,1.4,270)))
+                candidates.extend(([x*.5,height,z*.5],angle) for z in range(-8,9) for x in range(-8,9) for angle in (0,90))
+                for pos,angle in candidates:
+                    try:self.placement(db,'tv_stand',pos,angle)
+                    except ValueError:continue
+                    if pos==slot['p'] and angle==0:
+                        db.execute("DELETE FROM placements WHERE id='tv_stand'")
+                        db.execute("DELETE FROM placement_rotations WHERE id='tv_stand'")
+                    break
+                else:
+                    # Preserve existing items when a legacy room has no
+                    # valid floor position. Owner can reset layout and repair.
+                    db.execute("UPDATE objects SET hp=0 WHERE id='tv_stand'")
     def state(self):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN")
@@ -401,7 +422,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.15.63"
+        server_version = "SecondLive/0.15.64"
 
         def log_message(self, fmt, *args):
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -602,6 +623,18 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     else:self.send_json(404,{'error':'Dorfmodell nicht gefunden'})
                 except CaptureError as e:self.send_json(e.status,capture_error_body(e))
                 except (OSError,sqlite3.Error):self.send_json(503,{'error':'Modellspeicher nicht verfuegbar'})
+            elif path.startswith("/assets/vehicle-audio/"):
+                root=(WEB/"assets"/"vehicle-audio").resolve()
+                rel=path.removeprefix("/assets/vehicle-audio/")
+                # Exact public sound bank allowlist. No directory listing, arbitrary
+                # file types, traversal or access to the private game data volume.
+                if rel=='manifest.json':typ='application/json'
+                elif re.fullmatch(r'(?:driving|tyre|muscle|truck|(?:inside|outside)-(?:idle|low|mid|high))\.wav',rel):typ='audio/wav'
+                else:self.send_json(404,{'error':'Audio-Asset nicht gefunden'});return
+                filepath=(root/rel).resolve()
+                if not filepath.is_relative_to(root) or not filepath.is_file():
+                    self.send_json(404,{'error':'Audio-Asset nicht gefunden'});return
+                self.send_data(200,filepath.read_bytes(),typ,'no-store' if rel=='manifest.json' else 'public, max-age=3600')
             elif path.startswith("/assets/polyhaven/"):
                 root = (WEB / "assets" / "polyhaven").resolve()
                 rel = path.removeprefix("/assets/polyhaven/")
@@ -617,7 +650,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_data(200, filepath.read_bytes(), typ, "no-store" if rel.endswith("manifest.json") else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.63", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.64", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -792,6 +825,19 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         return accounts.save_avatar(player,data.get('avatar'))
                     raise CaptureError('Unbekannte Kontoaktion',400)
                 self.capture_reply(account_action);return
+            if path=="/api/hotel/preview":
+                if not accounts or not lobby or not free_world:
+                    self.send_json(404,{'error':'Gemeinsame Welt nicht verfuegbar'});return
+                if not self.require_game():return
+                def hotel_preview():
+                    player=self.player();data=self.read_capture_body()
+                    revision=data.get('revision',-1)
+                    if type(revision) is not int or revision < -1:raise CaptureError('Ungueltige Weltrevision',400)
+                    with world_transition:
+                        with lobby.lock:
+                            lobby.prune(lobby.clock());hall=set(lobby.players)
+                        return free_world.hotel_preview(player,hall,revision)
+                self.capture_reply(hotel_preview);return
             if path=="/api/hotel/world":
                 if not accounts or not lobby or not free_world:
                     self.send_json(404,{'error':'Gemeinsame Welt nicht verfuegbar'});return

@@ -9,7 +9,7 @@ from urllib.request import urlopen
 
 BANKS={
     'service-models': {'fuel','workshop','hospital','ambulance','tow-truck'},
-    'world-models': {'house-a','house-b','shop-a','shop-b','traffic-light','street-lamp','prop-shelf','prop-checkout','prop-chiller','prop-workbench','prop-wheelchair'},
+    'world-models': {'house-a','house-b','shop-a','shop-b','traffic-light','street-lamp','prop-shelf','prop-checkout','prop-chiller','prop-workbench','prop-wheelchair','construction-frame','construction-excavator','construction-fence','construction-cabin','hotel-radiator','hotel-tv-stand'},
 }
 PREMIUM={'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'}
 MAX=80*1024*1024
@@ -27,6 +27,22 @@ def check(base,revision=None,require_premium=False):
     health=get_json(base+'/api/health')
     require(health.get('ok') is True,'Game health not OK')
     if revision:require(health.get('revision')==revision,'Wrong running revision')
+    # Validate exactly the URL the WebAudio client uses, including its
+    # cache-busting query. A valid file inside Docker is not enough.
+    audio_url=base+'/assets/vehicle-audio/'
+    audio=get_json(audio_url+'manifest.json')
+    require(audio.get('format')=='vehicle-audio-v2','Invalid vehicle audio HTTP manifest')
+    sounds={a['name']:a for a in audio.get('assets',[])}
+    require({'driving','tyre'}<=sounds.keys(),'Missing mandatory real audio')
+    for key,record in sounds.items():
+        name=record['file'];size=record['bytes']
+        require(name==key+'.wav' and 44<=size<=1500000,'Invalid audio record '+key)
+        with urlopen(audio_url+name+'?v='+record['sha256'][:16],timeout=30) as resp:
+            require(resp.status==200 and resp.headers.get_content_type()=='audio/wav','Wrong audio MIME '+key)
+            raw=resp.read(size+1)
+        require(len(raw)==size and raw[:4]==b'RIFF' and raw[8:12]==b'WAVE' and hashlib.sha256(raw).hexdigest()==record['sha256'],'Audio HTTP hash '+key)
+        print('HTTP vehicle WAV verified:',key,size,flush=True)
+    print('All',len(sounds),'recorded vehicle WAVs delivered through HTTP.',flush=True)
     failures=[]
     for bank,keys in BANKS.items():
         url=base+'/assets/polyhaven/'+bank+'/'
@@ -58,7 +74,7 @@ def check(base,revision=None,require_premium=False):
             failures.append(bank+': '+', '.join(sorted(missing)))
             print('Manifest errors:',json.dumps(manifest.get('errors',[]),ensure_ascii=False),flush=True)
     require(not failures,'Missing required city/service model downloads: '+'; '.join(failures))
-    print('All 16 city, furniture and service GLBs delivered with matching hashes.',flush=True)
+    print('All 22 city, construction, hotel, furniture and service GLBs delivered with matching hashes.',flush=True)
     vegetation_url=base+'/assets/polyhaven/vegetation/'
     vegetation=get_json(vegetation_url+'manifest.json')
     kinds={'grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily'}
@@ -76,23 +92,26 @@ def check(base,revision=None,require_premium=False):
         print('HTTP vegetation GLB verified:',kind,record['asset_id'],size,flush=True)
     print('All 11 vegetation GLBs delivered with matching hashes.',flush=True)
     premium=get_json(base+'/assets/polyhaven/premium-vehicles/manifest.json')
-    require(premium.get('format')=='second-live-premium-vehicles-v1','Invalid premium bank')
+    require(premium.get('format')=='second-live-premium-vehicles-v2','Invalid primary vehicle bank')
+    from bundle_premium_vehicles import PINS,inspect_glb,source_url,valid_triangles
     rows=premium.get('files',[])
     names=[r.get('file') for r in rows]
-    require(len(names)==len(set(names))==premium.get('ready'),'Invalid premium manifest count')
-    from bundle_premium_vehicles import PINS,inspect_glb
+    require(len(names)==len(set(names))==premium.get('ready')==len(PINS) and set(names)==set(PINS),'Incomplete primary vehicle bank')
+    require(set(premium.get('profiles',{}))==PREMIUM,'Missing measured vehicle profiles')
     for row in rows:
-        name=row['file']
-        require(name in PINS,'Unexpected premium filename')
-        pin,size,tris=PINS[name]
-        require((row.get('sha256'),row.get('bytes'),row.get('triangles'))==(pin,size,tris),'Premium identity mismatch: '+name)
+        name=row['file'];slug,version,lod,tris=PINS[name]
+        model=name.rsplit('-lod',1)[0];size=row.get('bytes')
+        require(row.get('model')==model and row.get('asset_id')==slug and row.get('version')==version
+                and row.get('lod')==lod and valid_triangles(name,row.get('triangles')) and row.get('source')==source_url(slug,version,lod)
+                and row.get('provider')=='Tevy' and row.get('license')=='CC0-1.0','Primary source identity mismatch: '+name)
+        require(type(size) is int and 32<=size<=MAX and len(row.get('source_sha256',''))==64,'Invalid primary source record')
         with urlopen(base+'/assets/polyhaven/premium-vehicles/'+name,timeout=45) as r:
-            require(r.status==200 and r.headers.get_content_type()=='model/gltf-binary','Premium MIME: '+name)
+            require(r.status==200 and r.headers.get_content_type()=='model/gltf-binary','Vehicle MIME: '+name)
             raw=r.read(size+1)
-        require(len(raw)==size and hashlib.sha256(raw).hexdigest()==pin,'Premium HTTP hash: '+name)
-        require(inspect_glb(raw)[1]==tris,'Premium geometry: '+name)
-        print('HTTP premium vehicle verified:',name,flush=True)
-    missing={k+'-lod0.glb' for k in PREMIUM}-set(names)
+        require(len(raw)==size and hashlib.sha256(raw).hexdigest()==row['sha256'],'Vehicle HTTP hash: '+name)
+        require(inspect_glb(raw,lod=lod)==row['triangles'],'Vehicle geometry: '+name)
+        print('HTTP primary vehicle verified:',name,flush=True)
+    missing=set()
     service=get_json(base+'/assets/polyhaven/service-models/manifest.json')
     tow=next((r for r in service['files'] if r['file']=='tow-truck-png.glb'),{})
     preferred_tow=tow.get('provider') in ('vinish','local-licensed') and not tow.get('degraded')

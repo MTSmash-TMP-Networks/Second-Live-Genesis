@@ -1,8 +1,21 @@
 # Second Live – World Genesis
 
-**v0.15.63 · Recorded Vehicle Audio**
+**v0.15.64 · Live Window, Vehicle Audio, Shadows & Water**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.64 – Zuverlässige Live-Fenster, Fahrzeuge und echter Browser-Test
+
+- Fahrzeugton: Der bisher fehlende HTTP-Pfad für lokale WAV-Dateien und Manifest wird über eine enge Asset-Allowlist ausgeliefert. Der reale HTTP-Test prüft MIME und Hash jeder Datei; Chromium decodiert die Aufnahmen und misst das gerenderte Audiosignal. Aktivierung erfolgt direkt bei einem Benutzerklick. Eine fehlende Reifenspur darf nicht mehr alle Motorspuren stummschalten.
+- Bewegte Autos und Servicefahrzeuge werfen keine verzögerten Schatten mehr in die bewusst mit 5–15 Hz aktualisierte statische Sonnen-Shadowmap. Weiche, bodenprojizierte Fahrzeugschatten folgen stattdessen der interpolierten Karosserie in jedem Bild. Gebäude- und Landschaftsschatten bleiben erhalten. Dies ist ein günstiger Kontaktschatten, keine vollständige dynamische Silhouette bei tief stehender Sonne.
+- Spielerautos dürfen echte Wasserflächen befahren. Nach Wassereintritt geht der Motor aus; das Fahrzeug driftet innerhalb des Teichs und sinkt bis zum tatsächlichen Boden. Der Fahrer kann aussteigen oder wird automatisch an einem sicheren Punkt abgesetzt. Versunkene Wagen brennen nicht, sind nicht reparierbar/einsteigbar und werden nicht vom gewöhnlichen Abschleppdienst angefahren. Nach mindestens 60 Sekunden außerhalb der Sichtweite kann der Verkehrsslot wiederbesetzt werden.
+- Die beiden bestehenden Teiche erhalten einmalig tiefere innere Becken; Ufer und übrige Höhen bleiben erhalten. Bei früheren Bauobjekten am Teich bleibt dessen Gelände unangetastet, dann kann ein Wagen auch teilweise untergetaucht liegen bleiben. Die vorhandene Spielerbewegung hält den Spieler in tiefem Wasser nahe der Oberfläche; keine eigenständige Schwimmanimation.
+
+- Weltzeit und Schlafkonsens werden separat von der umfangreichen Fenstervorschau abgefragt. Der neue authentifizierte, lesende Endpunkt /api/hotel/preview benötigt eine aktive Hotelzimmersitzung und ändert keinen Schlafstatus. Alte kombinierte Abfragen bleiben kompatibel.
+- Beide Ansichten verwenden denselben Server-Zeitanker. Veraltete Anfragen beim Raumwechsel werden abgebrochen; Netzwerk- und Renderfehler werden getrennt angezeigt. Die bisherige fest verankerte Fensterfläche und Bewegungsprojektion bleiben bestehen. Kein Foto-Fallback.
+- Die Hotelanzeige nennt Weltzeit und Fensterstatus. Lokale Canvas-Diagnostik enthält nur Renderzustand, Anzahl gerenderter Frames, Blickposition, Modellanzahl und einen einmaligen kleinen WebGL-Renderziel-Readback.
+- CI startet eine echte isolierte Spielinstanz und Chromium mit WebGL2. Registrierung und Charakterstart laufen über die normale UI. Der Test hält die Fenstervorschau gezielt zurück, prüft weiterlaufende Serverzeit, Live-Geometrie, Bildinhalt, Kamerabewegung, lokale Asset-Anfragen und CSP-/WebGL-Fehler. Diagnose und Screenshot werden als CI-Artefakt gespeichert. Der bestehende Updater verlangt weiterhin erfolgreiche Main-Checks für automatische Freigabe.
+- Dieser Stand übernimmt die noch fehlenden Fensteranforderungen aus dem älteren PR #4, nicht dessen veraltete, konfliktbehaftete Renderer- oder Innenraumänderungen.
 
 ## Neu in 0.15.63 – Echte Fahrzeugaufnahmen und korrigierte Vegetation
 

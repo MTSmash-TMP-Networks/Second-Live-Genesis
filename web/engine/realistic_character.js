@@ -188,7 +188,7 @@ export function updateRealistic(root,a,options){
 export function prepareRealistic(root,a,options,studio=false){
  if(typeof window==='undefined')return;
  const u=root.userData;if(u.disposed||u.realistic||u.realisticStatus==='loading')return;
- u.realisticStatus='loading';u.realisticError='';u.body.visible=!!u.lowDetail&&!studio;
+ u.realisticStatus='loading';u.realisticError='';u.body.visible=!u.originalOnly&&!!u.lowDetail&&!studio;
  const standardLook=resolveRocketboxLook(a,options);
  const load=async(forceStandard=false)=>{
   let look=standardLook;
@@ -198,7 +198,7 @@ export function prepareRealistic(root,a,options,studio=false){
   try{
    let animations;
    if(u.villageNpc){
-    try{template=await acquireVillageTemplate(look.model);}catch(e){if(!look.model.customNpc)throw e;u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC failed:',u.customNpcError);look=standardLook;template=await acquireVillageTemplate(look.model);}
+    try{template=await acquireVillageTemplate(look.model);}catch(e){if(!look.model.customNpc||u.originalOnly)throw e;u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC failed:',u.customNpcError);look=standardLook;template=await acquireVillageTemplate(look.model);}
     if(u.disposed){releaseVillageTemplate(template);return;}
     ({model,animations}=cloneVillageTemplate(template.gltf));
    }else{
@@ -247,12 +247,12 @@ export function prepareRealistic(root,a,options,studio=false){
   }catch(e){
    if(model)releaseAvatarScene(model,template?.resources);
    releaseVillageTemplate(template);
-   if(!u.disposed&&look.model.customNpc){u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC incompatible, using Rocketbox:',u.customNpcError);return load(true);}
+   if(!u.disposed&&look.model.customNpc&&!u.originalOnly){u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC incompatible, using Rocketbox:',u.customNpcError);return load(true);}
    if(!u.disposed){
     u.realisticStatus='fallback';u.realisticError=String(e?.message||e).slice(0,280);
     u.realisticFailures=(u.realisticFailures||0)+1;
     u.realisticRetryAt=performance.now()+Math.min(60000,5000*2**Math.min(4,u.realisticFailures-1));
-    u.body.visible=!studio;console.warn('Second Live Rocketbox:',look.model.file,u.realisticError);
+    u.body.visible=!u.originalOnly&&!studio;console.warn('Second Live Rocketbox:',look.model.file,u.realisticError);
    }
   }
  };

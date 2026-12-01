@@ -132,7 +132,21 @@ function lightCharacter(a,villageNpc){
  body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true};
  return root;
 }
-export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false}={}){
+export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false}={}){
+ if(typeof window!=='undefined'||originalOnly){
+  // A transform-only pose carrier is sufficient until the authored avatar
+  // is decoded. Never allocate a second sculpted or distance human mesh.
+  const a=normalizeCharacter(value),root=new THREE.Group(),body=part(root,[0,0,0]);
+  const head=part(body,[0,1.68,0]),arms=[],elbows=[],legs=[],knees=[];
+  for(const side of [-1,1]){
+   const arm=part(body,[side*.205,1.43,0]),leg=part(body,[side*.091,.925,0]);
+   arms.push(arm);elbows.push(part(arm,[0,-.29,0]));legs.push(leg);knees.push(part(leg,[0,-.425,0]));
+  }
+  const height=[.925,1,1.075][a.height];body.scale.y=height;body.visible=false;
+  root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height,villageNpc,lowDetail,specialEvent:!!specialEvent,originalOnly:true};
+  if(!legacyOnly)prepareRealistic(root,a,options,studio);
+  return root;
+ }
  if(lowDetail){
   const a=normalizeCharacter(value),root=lightCharacter(a,villageNpc);
   root.userData.specialEvent=!!specialEvent;
@@ -190,6 +204,7 @@ export function createHotelNpc(){
  const g=createCharacter(profile);
  g.userData.hotelNpc=true;
  g.userData.hotelGreeting=0;
+ if(g.userData.originalOnly)return g;
  // Keep the old uniform geometry only as an emergency fallback when loading fails.
  const {head,body,arms}=g.userData,red=material(0x9d2636,.8),gold=material(0xbda56d,.36),black=material(0x26272c,.68);
  // Pillbox concierge hat: shaped crown, dark band, gold piping and insignia.
@@ -210,7 +225,7 @@ export function createHotelNpc(){
  return g;
 }
 export function animateCharacter(root,dt,moving=false,stance='walk'){
- if(animateRealistic(root,dt,moving,stance))return;
+ if(animateRealistic(root,dt,moving,stance)||root.userData.originalOnly)return;
  const u=root.userData,crouch=stance==='crouch',sprint=stance==='sprint'&&moving;
  u.phase+=dt*(moving?(sprint?15:crouch?6.2:9.5)*(u.villageNpc?(u.villagePlayback||1):1):2.0);
  const a=moving?Math.sin(u.phase)*(sprint?.82:crouch?.21:.48):Math.sin(u.phase)*.018,t=Math.min(1,dt*12);

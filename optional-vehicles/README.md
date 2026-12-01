@@ -1,7 +1,13 @@
-# Premium vehicle pack
+# Primary vehicle assets (Tevy)
 
-Upload the file `Second-Live-Premium-Vehicles.zip` to this directory without extracting or renaming it. The archive prepared for 0.15.25 contains five original GLBs and five distance-optimized GLBs, with CC BY 4.0 attribution.
+The Docker build downloads the five selected CC0 1.0 models directly from their fixed versioned Tevy GLB URLs. No Vinish archive or optional local ZIP is used anymore. LOD0 and LOD1 are detail levels of the same original model, not substitute cars.
 
-The Docker build verifies every byte sequence against pinned SHA-256 digests and installs the models locally. No external download or browser request to the asset provider is required. Without this optional archive the build attempts to download the five exact pinned LOD0 originals from the official publisher. If unavailable, the manifest reports the missing models, and CI fails the preferred-asset check. The browser does not replace a selected premium car with a different legacy car. The offline archive supplies the optimized LOD1 models; when absent the browser uses a distance proxy until the car is near enough for LOD0. A present but corrupt archive fails the build, leaving the previous game version active.
+| Stable world ID | Tevy asset | Version |
+| --- | --- | --- |
+| boxy-off-roader | [Crew-Cab Pickup](https://tevy.dev/models/pickup-truck) | 1 |
+| grand-tourer | [Electric Grand Tourer](https://tevy.dev/models/electric-gt) | 1 |
+| luxury-suv | [Mid-Size SUV](https://tevy.dev/models/suv) | 1 |
+| mid-engine-supercar | [Mid-Engine Supercar](https://tevy.dev/models/supercar) | 2 |
+| muscle-coupe | [Muscle Car](https://tevy.dev/models/muscle-car) | 1 |
 
-Original assets: [Vinish.dev Realistic Cars](https://vinish.dev/free-3d-models/realistic-cars), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Modifications: distance-optimized meshes, in-game orientation/scale, colors, animation and taxi sign.
+All ten files are required. The build validates the versioned unique-mesh triangle counts (catalogue limits for as-yet unmeasured LOD1 files), four wheel nodes, LOD0 steering, embedded GLB data, and SHA-256 integrity through build-time texture conversion and HTTP delivery. Native vehicle geometry is used to measure the ground plane, size and driver anchor. No browser-side external fetch or procedural vehicle substitution is allowed.

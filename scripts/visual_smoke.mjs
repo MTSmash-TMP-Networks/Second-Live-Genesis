@@ -1720,6 +1720,11 @@ console.log('Live hotel window off-axis projection, parallax and synchronized cu
  const same=[-3,1.65,-.875];draw(same,1096,-1.2);assert.equal(renders,6,'look-only rotation at fixed eye');
  draw(same,1130,-1.2);assert.equal(renders,7);assert.equal(prepares,2);
  assert.ok(mesh.position.equals(position)&&mesh.scale.equals(scale),'display must remain stationary');
+ assert.equal(r.windowStats.frames,7);assert.equal(r.windowStats.status,'live');
+ assert.deepEqual(r.windowStats.eye,same);
+ assert.equal(r.windowStats.error,'');
+ RoomRenderer.prototype.setWindowWorld.call(r,null);
+ assert.equal(r.windowStats.frames,0);assert.equal(mesh.visible,false);assert.equal(r.windowWorld,null);
  assert.equal(target,null);assert.equal(r.renderer.shadowMap.enabled,true);
  r.windowTarget.dispose();mesh.geometry.dispose();mesh.material.dispose();
 }
@@ -1809,3 +1814,110 @@ import {nativeInteriorProfile} from './model_fit.js';
  }
 }
 console.log('Native stair extraction, both street rotations, ascent, descent and separate floor levels verified');
+
+import {makeVehicleContactShadow,updateVehicleContactShadow} from './free_traffic.js';
+{
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true});
+ const row={id:'shadow-car',kind:'sedan',color:'#223344',position:[0,.085,0],yaw:0,speed:8,hp:100,npc:false,driverSlot:0,spawnSeq:0};
+ traffic.sync([row],[],100,1000);
+ traffic.sync([{...row,position:[0,.085,-2]}],[],100.25,1250);
+ traffic.step(.016,{x:0,y:0,z:0},row.id,false,0,1270);
+ const actor=traffic.cars.get(row.id),shadow=actor.contactShadow;
+ assert.ok(shadow?.mesh.visible);
+ for(let t=1286;t<1460;t+=16){
+  traffic.step(.016,{x:0,y:0,z:0},row.id,false,0,t);
+  assert.equal(shadow.mesh.position.x,actor.root.position.x);
+  assert.equal(shadow.mesh.position.z,actor.root.position.z);
+  assert.equal(shadow.mesh.rotation.y,actor.root.rotation.y);
+  actor.model.root.traverse(o=>{if(o.isMesh)assert.equal(o.castShadow,false);});
+ }
+ traffic.clear();assert.equal(shadow.mesh.parent,null);
+}
+console.log('Vehicle shadow follows interpolated chassis every frame without stale sun-map casting');
+
+{
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene);
+ const r={id:'water-car',kind:'sedan',color:'#223344',position:[0,.12,0],yaw:0,speed:0,rpm:0,hp:0,npc:false,condition:'sinking',waterLevel:.72,sinkAge:.4,spawnSeq:0};
+ traffic.sync([r],[],100,1000);traffic.step(.016,{x:0,y:0,z:0},null,false,0,1100);
+ const actor=traffic.cars.get(r.id);assert.ok(actor.waterRipple?.visible);
+ assert.equal(nearestVehicle([r],{x:0,y:0,z:0}),null);
+ assert.equal(vehicleVisualState(r).fire,0);
+ traffic.sync([{...r,position:[0,-2.1,0],condition:'submerged',sinkAge:4.5}],[],105,6000);
+ traffic.step(.016,{x:0,y:0,z:0},null,false,0,6100);
+ assert.ok(!actor.waterRipple.visible);
+ assert.equal(nearestVehicle([{...r,condition:'submerged'}],{x:0,y:0,z:0}),null);
+ traffic.clear();assert.equal(actor.waterRipple.parent,null);
+}
+console.log('Sinking vehicle presentation, water ripple, no fire and no interaction with flooded wreck verified');
+
+// Browser original-only paths must also work in offline geometry tests. Old
+// procedural shapes above are fixtures only; none are allocated in the game.
+{
+ const countMeshes=root=>{let n=0;root.traverse(o=>{if(o.isMesh)n++;});return n;};
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true,originalOnly:true});
+ const row={id:'original-only-car',kind:'sedan',assetModel:'grand-tourer',color:'#223344',position:[0,0,0],yaw:0,speed:2,hp:100,npc:false};
+ traffic.sync([row],[],100,1000);
+ const actor=traffic.cars.get(row.id);
+ assert.equal(countMeshes(actor.root),0);assert.equal(actor.lights,null);
+ const pose=traffic.step(.016,{x:0,y:0,z:0},row.id,false,0,1016);
+ assert.equal(pose.id,row.id);assert.equal(actor.contactShadow,null);
+ traffic.clear();assert.equal(scene.children.length,0);
+ const signals=new TrafficSignalView(scene,{originalOnly:true});
+ signals.sync([{id:'original-only',arms:[{id:'a',position:[0,0,0],yaw:0,state:'green'}]}]);
+ const signal=signals.items.get('original-only:a');
+ assert.equal(signal.fallback,null);assert.equal(countMeshes(signal.root),0);
+ signals.clear();
+ const service=new VehicleServiceView(scene,false,{originalOnly:true});
+ service.sync({id:'s',origin:[0,0,0],parts:[{id:'fuel:canopy',bounds:[[0,0,0],[2,2,2]],color:'#ffffff',solid:true,hp:100}]},{id:'tow-service',position:[0,0,0],yaw:0,speed:0,phase:'idle'},100,1000);
+ assert.equal(service.partMeshes.size,0);
+ assert.deepEqual(service.truck.children,[service.ramp]);
+ service.clear();
+ const avatar=createCharacter(DEFAULT_CHARACTER,{originalOnly:true,legacyOnly:true,villageNpc:true});
+ assert.equal(countMeshes(avatar),0);assert.equal(avatar.userData.body.visible,false);
+ assert.equal(applyVillageStaffUniform(avatar,'market'),null);disposeCharacter(avatar);
+ const village=new VillageView(scene,{originalOnly:true});
+ village.set([{id:'original-only-house',kind:'house',variant:0,bounds:[[-10,0,-10],[8,5,8]],damage:{},fit:{nativeOnly:true}}],[]);
+ const house=village.buildings.get('original-only-house');
+ assert.equal(house.fallback,null);assert.equal(countMeshes(village.buildingRoot),0);
+ assert.equal(house.mask.cuts.isMesh,undefined);village.set([],[]);
+ const plants=new VegetationView(new THREE.Group(),{originalOnly:true});
+ plants.doc={};plants.sites=[{kind:'grass',x:0,y:0,z:0,yaw:0,scale:1}];
+ plants.update(1000,{x:0,z:0},{rain:0,storm:0});assert.equal(plants.batches.length,0);
+ assert.throws(()=>plants.getFallback('grass',true),/original-only/);
+ const geometry=new THREE.BoxGeometry(1,1,1),material=new THREE.MeshBasicMaterial();
+ plants.models.set('grass',{parts:[{geometry,material}],triangles:12});plants.invalidate();
+ plants.update(1001,{x:0,z:0},{rain:0,storm:0});
+ assert.equal(plants.batches.length,1);assert.equal(plants.batches[0].geometry,geometry);
+ plants.clear();geometry.dispose();material.dispose();
+}
+console.log('Original-only world: no duplicate placeholder cars, signals, service shells, avatars, buildings or plants');
+
+// A continuous steep hill tilts the real chassis instead of being mistaken
+// for a step; a flat road retains the original zero terrain attitude.
+import {vehicleTerrainAttitude,vehicleCameraPose} from './free_traffic.js';
+{
+ const terrain={half:150,step:2,heights:[]};
+ for(let j=0;j<151;j++)for(let i=0;i<151;i++)terrain.heights.push(Math.round((100-(-150+j*2)*.65)*100));
+ const uphill=vehicleTerrainAttitude(terrain,0,0,0),downhill=vehicleTerrainAttitude(terrain,0,0,Math.PI);
+ assert.ok(Math.abs(uphill.pitch-Math.atan(.65))<.001);assert.ok(Math.abs(uphill.roll)<.001);
+ assert.ok(Math.abs(downhill.pitch+Math.atan(.65))<.001);
+ assert.deepEqual(vehicleTerrainAttitude(null,0,0,0),{pitch:0,roll:0});
+}
+console.log('Vehicle terrain attitude follows smooth hills in both directions');
+
+// First-person view remains at the measured driver anchor, including
+// pitch and roll. Compare world coordinates with the actual Three chassis.
+{
+ const close=(a,b)=>assert.ok(new THREE.Vector3(...a).distanceTo(new THREE.Vector3(...b))<1e-8,JSON.stringify({a,b}));
+ for(const [yaw,pitch,roll] of [[0,0,0],[1.2,0,0],[.7,Math.atan(.65),.15],[-1.9,-.35,-.2]]){
+  const pose={x:12,y:5,z:-8,yaw,pitch,roll,eye:[-.41,1.1,.23]},chassis=new THREE.Group();
+  chassis.position.set(pose.x,pose.y,pose.z);chassis.rotation.set(pitch,yaw,roll,'YXZ');chassis.updateMatrixWorld(true);
+  const camera=vehicleCameraPose(pose);
+  close(camera.eye,chassis.localToWorld(new THREE.Vector3(...pose.eye)).toArray());
+  close(camera.target,chassis.localToWorld(new THREE.Vector3(pose.eye[0],pose.eye[1]-.22,pose.eye[2]-10)).toArray());
+  if(!pitch&&!roll)close(camera.eye,[pose.x+Math.cos(yaw)*pose.eye[0]+Math.sin(yaw)*pose.eye[2],pose.y+pose.eye[1],pose.z-Math.sin(yaw)*pose.eye[0]+Math.cos(yaw)*pose.eye[2]]);
+ }
+ const up=vehicleCameraPose({x:0,y:0,z:0,yaw:0,pitch:.5,roll:0});
+ assert.ok(up.target[1]>up.eye[1]+4,'Cockpit looks up the slope');
+}
+console.log('Real cockpit anchor and slope camera transforms verified');

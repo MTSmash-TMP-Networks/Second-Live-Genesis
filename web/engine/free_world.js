@@ -292,7 +292,7 @@ export class FreeWorldView{
   this.detailAt=-Infinity;this.lastSunShadow=-Infinity;
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
- setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.nature.set(doc,visual);this.weather.terrain=doc;}
+ setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.traffic.terrain=doc;this.nature.set(doc,visual);this.weather.terrain=doc;}
  setWeatherObstacles(rows){this.weather.setObstacles(rows);}
  setVegetationObstacles(rows,roads){this.nature.setObstacles(rows.filter(r=>(r.hp??100)>0).map(freeBox),roads||[]);}
  updateSky(now,player,scoped=false){
@@ -596,7 +596,7 @@ export class FreeWorldView{
   }else if(this.local)this.local.visible=false;
  }
  clear(){
-  this.weather.clear();this.weather.terrain=null;this.terrain=null;this.nature.clear();this.traffic.clear();
+  this.weather.clear();this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
   while(this.effects.items.length)this.effects.remove(0);this.effects.light.intensity=0;

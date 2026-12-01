@@ -559,8 +559,9 @@ assert.ok(game.includes("s.vehicleHintUntil=performance.now()+4000"));
 assert.ok(game.includes("s.vehicleHintUntil=0"));
 console.log('Vehicle control introduction expires and can be recalled without resetting on polling');
 
-assert.ok(game.includes("carPose.eye||[-.43,1.23,0]"));
-assert.ok(game.includes("player.x+c*x+s*z,player.y+y,player.z-s*x+c*z"));
+// The actual cockpit transform is verified against the rendered chassis in
+// visual_smoke.mjs, including the original flat-road anchor.
+assert.ok(game.includes("({eye,target}=vehicleCameraPose(carPose))"));
 assert.ok(html.includes('Vinish.dev')&&html.includes('creativecommons.org/licenses/by/4.0/'));
 console.log('Premium vehicle camera anchor and attribution checks passed');
 

@@ -65,6 +65,17 @@ class GameOnlyTest(unittest.TestCase):
             self.assertIn('terrain',data['view']);self.assertIn('scenery',data['view'])
             self.assertNotIn('lease',data['view']);self.assertFalse(world.players)
             self.assertNotIn('terrain',world.hotel_poll('a',False,set(),True,data['view']['revision'])['view'])
+            clock=world.hotel_poll('a',False,set())
+            self.assertNotIn('view',clock)
+            seen=world.day.rooms['a']['seen'];generation=world.day.generation
+            preview=world.hotel_preview('a',set(),-1)
+            self.assertIn('terrain',preview);self.assertNotIn('lease',preview)
+            self.assertEqual(preview['dayPhase'],clock['dayPhase'])
+            self.assertEqual(world.day.rooms['a']['seen'],seen)
+            self.assertEqual(world.day.generation,generation)
+            self.assertNotIn('terrain',world.hotel_preview('a',set(),preview['revision']))
+            with self.assertRaises(CaptureError):world.hotel_preview('not-present',set(),-1)
+            with self.assertRaises(CaptureError):world.hotel_preview('a',{'a'},-1)
             world.enter('b',{'slot':1,'nickname':'Other','avatar':DEFAULT_AVATAR})
             self.assertEqual(world.hotel_poll('a',True,set())['online'],2)
             with self.assertRaises(CaptureError):world.hotel_poll('b',True,set())
@@ -134,6 +145,58 @@ class GameOnlyTest(unittest.TestCase):
             self.assertNotIn('a',world.players)
 
 
+    def test_player_vehicle_enters_water_sinks_and_releases_driver(self):
+        from free_world import FreeWorld
+        from free_traffic import HEIGHT,recovery_at,vehicle_condition,reset_motion
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            session=world.enter('a',{'slot':0,'nickname':'Lake test','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];traffic=world.traffic
+            car=traffic.cars['car-11'];lake=world.terrain.doc['lakes'][0]
+            self.assertGreater(traffic.water_depth(lake['x'],lake['z']),HEIGHT+.5)
+            static=traffic.static(world);start=None
+            for sign in (-1,1):
+                for axis in (0,2):
+                    for j in range(80,35,-1):
+                        x,z=lake['x'],lake['z']
+                        if axis==0:x+=sign*lake['rx']*j/100
+                        else:z+=sign*lake['rz']*j/100
+                        depth=traffic.water_depth(x,z)
+                        if not .02<depth<.30:continue
+                        p=[x,world.terrain.height(x,z)+.085,z]
+                        yaw=sign*math.pi/2 if axis==0 else (0. if sign>0 else math.pi)
+                        if not traffic.occupied(world,car,p,yaw,static,walkers=False,allow_water=True):
+                            start=(p,yaw);break
+                    if start:break
+                if start:break
+            self.assertIsNotNone(start,'actual lake has a clear shallow entry')
+            p,yaw=start
+            car.update(position=p[:],yaw=yaw,owner='a',ownerLife=row['life'],seatSlot=0,npc=False,parked=False,speed=3.,input=[1.,0.],inputAt=now[0])
+            reset_motion(car);car['speed']=3.
+            row.update(vehicle=car['id'],position=p[:],yaw=yaw)
+            old_life=row['life'];states=[];entry_y=None;notice=[]
+            for _ in range(40):
+                now[0]+=.20
+                result=world.request('a',{'action':'update','lease':session['lease'],'life':row['life'],
+                    'drive':[1.,0.],'position':row['position'][:],'yaw':row['yaw'],'stance':'walk','weapon':None})
+                state=vehicle_condition(car);states.append(state);notice.append(result['notice'])
+                if state=='sinking':
+                    entry_y=car['position'][1] if entry_y is None else entry_y
+                    self.assertEqual(next(c for c in result['vehicles'] if c['id']==car['id'])['rpm'],0)
+                if state in ('submerged','flooded'):break
+            self.assertIn('sinking',states)
+            self.assertEqual(vehicle_condition(car),'submerged',car)
+            self.assertLess(car['position'][1],entry_y-.7)
+            self.assertLess(car['position'][1]+HEIGHT,car['sinkLevel'])
+            self.assertAlmostEqual(car['position'][1],world.terrain.height(car['position'][0],car['position'][2])+.085)
+            self.assertIsNone(row['vehicle']);self.assertGreater(row['life'],old_life)
+            self.assertIsNone(recovery_at(car));self.assertIsNone(car['fireAt']);self.assertIsNone(car['explodedAt'])
+            self.assertTrue(any('sinkt' in n for n in notice))
+            with self.assertRaises(CaptureError):traffic.enter(world,'a',row,{'id':car['id']},now[0])
+            with self.assertRaises(CaptureError):traffic.repair(world,row,{'id':car['id']})
+            self.assertEqual(car['hp'],0)
+
     def test_arcade_drivetrain_gears_brakes_and_grip(self):
         from vehicle_handling import PROFILES, drive_step, reset_motion, profile, road_grip, road_segments
         def run(c,steps,gas,turn=0.,brake=False,surface=1.):
@@ -160,6 +223,67 @@ class GameOnlyTest(unittest.TestCase):
         road=road_segments({'roads':[{'points':[[0,0],[0,20]],'width':6}]})
         self.assertEqual(road_grip(road,0,10),1.)
         self.assertLess(road_grip(road,10,10),1.)
+
+    def test_vehicle_climbs_continuous_grade_without_hitting_a_fake_wall(self):
+        from free_traffic import Traffic, vehicle_ground
+        from vehicle_handling import drive_step, reset_motion, PROFILES
+        from types import SimpleNamespace
+        class Hill:
+            def height(self,x,z):return 10.-z*.65
+            def water(self,x,z):return 0.
+        terrain=Hill();traffic=Traffic.__new__(Traffic)
+        traffic.terrain=terrain;traffic.cars={};traffic.service=None;traffic.medical=None
+        world=SimpleNamespace(players={},village=SimpleNamespace(npcs=[]))
+        for model in PROFILES:
+            p=[0.,10.085,0.]
+            c=dict(assetModel=model,position=p,yaw=0.,speed=0.,hp=100,steer=0.,owner='a')
+            reset_motion(c)
+            for _ in range(120):
+                grade,cross,rough,_=vehicle_ground(terrain,p,c['yaw'])
+                self.assertAlmostEqual(grade,.65,places=6)
+                self.assertAlmostEqual(rough,0.,places=6)
+                speed,yaw,dx,dz,_=drive_step(c,1.,0.,False,.05,.69,False,grade)
+                p=[p[0]+dx,0.,p[2]+dz];p[1]=terrain.height(p[0],p[2])+.085
+                self.assertFalse(traffic.occupied(world,c,p,yaw,[],walkers=False))
+                c.update(position=p,speed=speed,yaw=yaw)
+            self.assertGreater(p[1],12.,model+' failed to climb')
+            self.assertGreater(c['speed'],0.)
+        # A genuine abrupt wall and steep cross-slope remain solid.
+        class Cliff(Hill):
+            def height(self,x,z):return 8. if z<0 else 0.
+        traffic.terrain=Cliff()
+        self.assertTrue(traffic.occupied(world,c,[0.,.085,0.],0.,[],walkers=False))
+        self.assertTrue(traffic.occupied(world,c,[149.,.085,0.],0.,[],walkers=False))
+        traffic.terrain=terrain
+        self.assertTrue(traffic.occupied(world,c,[0.,10.085,0.],0.,[{'bounds':[[-1.,9.,-1.],[2.,4.,2.]]}],walkers=False))
+
+    def test_construction_native_site_and_collision_packet(self):
+        from free_world import FreeWorld
+        from village_structure import load_native_buildings
+        from village import overlap
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            site=world.village.construction
+            self.assertIsNotNone(site,'No free flat construction parcel in a fresh world')
+            self.assertEqual({p['asset'] for p in site['parts']},set(profiles['construction']))
+            self.assertTrue(all(not overlap(*r['bounds'],*site['bounds']) for r in world.village.rows.values() if r['kind']=='tree'))
+            packet=world.scene_packet()['buildings']
+            for part in site['parts']:
+                self.assertTrue(any(p['id']==part['id'] and p['bounds']==part['bounds'] for p in packet))
+            frame=next(p for p in site['parts'] if p['asset']=='construction-frame')
+            b,d=frame['bounds'];self.assertTrue(world.blocked([b[0]+d[0]/2,b[1],b[2]+d[2]/2]))
+            session=world.enter('a',{'slot':0,'nickname':'Builder','avatar':DEFAULT_AVATAR})
+            self.assertIn(site,session['scenery'])
+            self.assertIn(site,world.window_snapshot(-1)['scenery'])
+            # A saved build reserves the old parcel; never erase it or
+            # generate an alternate visual placeholder in its place.
+            old=site['bounds']
+            world.village.rows.pop(site['id'])
+            world.village.install_construction(profiles['construction'],[old])
+            if world.village.construction:self.assertFalse(overlap(*world.village.construction['bounds'],*old))
 
     def test_service_pause_preserves_remaining_time_without_polls(self):
         from free_world import FreeWorld
@@ -778,11 +902,13 @@ class GameOnlyTest(unittest.TestCase):
     def test_natural_terrain_persistence_and_migration(self):
         import sqlite3
         from contextlib import closing
-        from free_terrain import Terrain, build_terrain, load_terrain, CONFIG, N
+        from free_terrain import Terrain, build_terrain, load_terrain, ensure_lake_depth, CONFIG, N
         from village import make_scenery
         t=Terrain(build_terrain());self.assertEqual(len(t.heights),N*N)
         self.assertGreater(max(t.heights),1000);self.assertEqual(len(t.doc['lakes']),2)
-        for lake in t.doc['lakes']:self.assertGreater(t.water(lake['x'],lake['z']),0)
+        for lake in t.doc['lakes']:
+            self.assertGreater(t.water(lake['x'],lake['z'])-t.height(lake['x'],lake['z']),2.5)
+        self.assertFalse(ensure_lake_depth(t.doc),'depth migration is idempotent')
         old=make_scenery();new=make_scenery(t)
         self.assertGreater(len(new),len(old));self.assertEqual([r['id'] for r in new[:len(old)]],[r['id'] for r in old])
         for row in new:
@@ -2365,6 +2491,15 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertEqual(hotel['online'],2);self.assertEqual(hotel['sleepCount'],0)
                 self.assertIn('terrain',hotel['view']);self.assertIn('scenery',hotel['view'])
                 self.assertNotIn('lease',hotel['view'])
+                clock=req(ca,'/api/hotel/world',{'sleeping':False,'preview':False})
+                self.assertNotIn('view',clock);self.assertIn('dayPhase',clock)
+                preview=req(ca,'/api/hotel/preview',{'revision':-1})
+                self.assertIn('terrain',preview);self.assertIn('scenery',preview);self.assertNotIn('lease',preview)
+                self.assertNotIn('terrain',req(ca,'/api/hotel/preview',{'revision':preview['revision']}))
+                with self.assertRaises(urllib.error.HTTPError) as e:req('','/api/hotel/preview',{'revision':-1})
+                self.assertEqual(e.exception.code,401)
+                with self.assertRaises(urllib.error.HTTPError) as e:req(ca,'/api/hotel/preview',{'revision':True})
+                self.assertEqual(e.exception.code,400)
                 with self.assertRaises(urllib.error.HTTPError) as e:
                     req(ca,'/api/hotel/world',{'sleeping':'yes'})
                 self.assertEqual(e.exception.code,400)
@@ -2396,6 +2531,8 @@ class GameOnlyTest(unittest.TestCase):
                 a=req(ca,'/api/lobby',{'action':'enter'});b=req(cb,'/api/lobby',{'action':'enter'})
                 self.assertEqual(b['online'],2)
                 with self.assertRaises(urllib.error.HTTPError) as e:req(ca,'/api/hotel/world',{'sleeping':True,'position':[-1.7,0,3.68]})
+                self.assertEqual(e.exception.code,409)
+                with self.assertRaises(urllib.error.HTTPError) as e:req(ca,'/api/hotel/preview',{'revision':-1})
                 self.assertEqual(e.exception.code,409)
                 self.assertEqual(b['peers'][0]['slot'],a['slot'])
                 self.assertEqual(set(b['peers'][0]),{'slot','position','yaw','nickname','avatar','stance'})
@@ -2485,7 +2622,7 @@ class GameOnlyTest(unittest.TestCase):
                     continue
                 result=game.action({'action':'place_object','id':key,'position':spec['p'],'rotation':0},None)
                 self.assertEqual(result['placements'][key],spec['p'])
-            self.assertEqual(len(game.state()['placements']),8)
+            self.assertEqual(len(game.state()['placements']),len([r for k,r in HOTEL_LAYOUT.items() if 'max' in r and k!='window']))
             # The rug can be placed underneath existing furniture, and turned.
             rug=[2.95,.009,-2.0]
             result=game.action({'action':'place_object','id':'surface_rug','position':rug,'rotation':90},None)
@@ -2497,6 +2634,28 @@ class GameOnlyTest(unittest.TestCase):
             result=game.action({'action':'reset_hotel_layout','confirm':True},None)
             self.assertFalse(result['placements']);self.assertFalse(result['rotations']);self.assertEqual(result['objects']['crate'],hp)
 
+
+    def test_original_hotel_tv_upgrade_preserves_existing_placements(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);game=GameStore(root)
+            tv=HOTEL_LAYOUT['tv_stand']
+            self.assertEqual(game.state()['objects']['tv_stand'],tv['max'])
+            self.assertNotIn('tv_stand',game.state()['placements'])
+            with sqlite3.connect(game.path) as db:
+                db.execute("DELETE FROM objects WHERE id='tv_stand'")
+                db.execute("INSERT INTO placements(id,position) VALUES('crate',?) ON CONFLICT(id) DO UPDATE SET position=excluded.position",(json.dumps([tv['p'][0],.45,tv['p'][2]-.2]),))
+            old=game.state()['placements']['crate']
+            migrated=GameStore(root)
+            state=migrated.state()
+            self.assertEqual(state['placements']['crate'],old)
+            self.assertEqual(state['objects']['tv_stand'],tv['max'])
+            self.assertNotEqual(state['placements']['tv_stand'],tv['p'])
+            self.assertEqual(GameStore(root).state()['placements'],state['placements'])
+            damaged=migrated.action({'action':'hit','id':'tv_stand','weapon':'pistol'},None)
+            self.assertLess(damaged['objects']['tv_stand'],tv['max'])
+            repaired=migrated.action({'action':'repair','id':'tv_stand'},None)
+            self.assertEqual(repaired['objects']['tv_stand'],tv['max'])
 
     def test_distinct_game_weapon_damage_and_legacy_compatibility(self):
         from wall_damage import WALLS, REMOVED, axes, site

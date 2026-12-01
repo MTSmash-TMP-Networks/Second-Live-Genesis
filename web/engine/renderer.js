@@ -17,7 +17,7 @@ import { WALLS, floorSupported } from './wall_layout.js';
 import { inspectHand, poseContactHand } from './avatar_hands.js';
 export { WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell } from './wall_layout.js';
 import { isolateDisplayProp } from './display_prop.js';
-import { buildRoomDecor, fitDecor } from './room_decor.js';
+import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
 import { HOTEL_LAYOUT, hotelMaterials, applyPhotoMaterials, createHotelModel } from './hotel_room.js';
 export { HOTEL_LAYOUT };
@@ -25,7 +25,7 @@ import { buildPortalDoor, PORTAL_SIDES } from './portal_door.js';
 import { HotelLobbyView } from './hotel_lobby.js';
 export { villageParts, villageColliders } from './village_damage.js';
 export {terrainHeight,terrainWater} from './free_terrain.js';
-export {vehicleBlocked,nearestVehicle} from './free_traffic.js';
+export {vehicleBlocked,nearestVehicle,vehicleCameraPose} from './free_traffic.js';
 import {worldPixelRatio,freeSkyState} from './free_world.js';
 export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex, WorldPerformance, WORLD_PERFORMANCE_PROFILES } from './free_world.js';
 import { NeighborRoomView, HallFacadeViews, hotelOpenings } from './hotel_connections.js';
@@ -41,7 +41,7 @@ export { DECOR } from './room_decor.js';
 
 const BASE='/assets/polyhaven/';
 const MATERIAL_SIZE={wooden_floor_01:2.1,white_plaster_02:2.5,oak_veneer_01:.95,rough_linen:.42};
-const HOTEL_MODELS=['sofa','table','chair','coffee_table','crate'];
+const HOTEL_MODELS=['sofa','table','chair','coffee_table','crate','tv_stand'];
 
 export class RoomRenderer {
   constructor(canvas, quality, lighting, status){
@@ -295,7 +295,7 @@ export class RoomRenderer {
     this.realismStatus={...manifest.realism_status};
     // Do not display an unrelated outdoor HDRI behind the live world window.
     // Indoor environment lighting is loaded separately and remains intact.
-    this.realismStatus.outside='live';
+    this.realismStatus.outside='neutral-sky';
     // Library scenes can contain alternate versions and detached display objects.
     // Select and fit a single visual assembly rather than rendering the whole scene.
     for(const id of ['pistol','rifle']){
@@ -372,9 +372,33 @@ export class RoomRenderer {
     this.realismStatus.hands='partial';
     for(const id of ['pistol','rifle','m16']){try{this.viewHands[id]=this.buildGloves(id);this.viewHands[id].visible=false;this.weaponRoot.add(this.viewHands[id]);}catch(e){console.warn('Optionales Handmesh nicht verfügbar',id,e);}}
     if(this.viewHands.pistol?.userData.importedHands===1&&this.viewHands.rifle?.userData.importedHands===2&&this.viewHands.m16?.userData.importedHands===2)this.realismStatus.hands='ready';
+    // Required local original assets. No procedural or photo substitute.
+    const hotelOriginalManifestResponse=await fetch(BASE+'world-models/manifest.json',{cache:'no-store'});
+    if(!hotelOriginalManifestResponse.ok)throw Error('Originale Hotelmöbel: Manifest HTTP '+hotelOriginalManifestResponse.status);
+    const hotelOriginalManifest=await hotelOriginalManifestResponse.json();
+    if(hotelOriginalManifest.format!=='world-models-v1')throw Error('Ungültiges Hotelmöbel-Manifest');
+    const originalHotel=async id=>{
+      const slot=HOTEL_LAYOUT[id],file=slot.asset+'-png.glb';
+      const record=hotelOriginalManifest.files?.find(f=>f.file===file);
+      if(!record||record.provider!=='Tevy'||record.license!=='CC0-1.0'||!/^([a-f0-9]{64})$/.test(record.sha256||''))throw Error('Originales Hotelmöbel fehlt: '+id);
+      const response=await fetch(BASE+'world-models/'+file+'?v='+record.sha256.slice(0,12));
+      if(!response.ok)throw Error('Hotelmöbel '+id+' HTTP '+response.status);
+      const raw=await response.arrayBuffer();
+      if(raw.byteLength!==record.bytes)throw Error('Ungültige GLB-Größe: '+id);
+      const gltf=await loader.parseAsync(raw,'');
+      const root=fitOriginalHotelFurniture(gltf.scene,id);
+      this.realismStatus[id]='original';return root;
+    };
+    this.status('Originaler Heizkörper und TV-Lowboard werden geladen');
+    const radiator=await originalHotel('surface_radiator'),radiatorSlot=HOTEL_LAYOUT.surface_radiator;
+    // Keep old surface coordinate system (room origin) for saved marks.
+    const radiatorSurface=new THREE.Group();radiatorSurface.name='Original Heizkörper';
+    radiator.position.set(radiatorSlot.p[0],radiatorSlot.p[1]-radiatorSlot.s[1]/2,radiatorSlot.p[2]);
+    radiatorSurface.add(radiator);this.staticGroup.add(radiatorSurface);
+    this.impacts.register('surface_radiator',radiatorSurface,'wall');
     for(const id of HOTEL_MODELS){
       this.status('Hotelmöbel: '+id);
-      let root=createHotelModel(this,id);const materials=[];
+      let root=id==='tv_stand'?await originalHotel(id):createHotelModel(this,id);const materials=[];
       if(id==='chair'&&manifest.hotel_models?.chair){
         try{
           const optionalLoader=new GLTFLoader(new THREE.LoadingManager());
@@ -482,6 +506,7 @@ export class RoomRenderer {
   setWindowWorld(view,prepare=null){
     if(this.worldWindow)this.worldWindow.visible=false;
     this.windowEye=null;this.windowPreparedAt=-Infinity;this.windowRenderedAt=-Infinity;this.windowRetryAt=-Infinity;
+    this.windowStats={frames:0,status:view?'loading':'waiting',phase:null,eye:null,calls:0,triangles:0,colors:0,opaque:0,error:''};
     if(!view){this.windowWorld=null;return;}
     if(!this.worldWindow){
       this.windowTarget=new THREE.WebGLRenderTarget(640,404,{depthBuffer:true});
@@ -509,34 +534,65 @@ export class RoomRenderer {
   }
   drawWindowWorld(eye,mobile,now=performance.now()){
     const w=this.worldWindow,source=this.windowWorld;
-    if(!w||!source||!source.view.terrain||this.xrMode.active)return;
-    this.camera.updateMatrixWorld(true);
+    if(!w||!source)return;
+    const stats=this.windowStats;
+    if(!source.view.terrain){stats.status='loading';return;}
+    if(this.xrMode.active){w.visible=false;stats.status='xr';return;}
+    // The camera is parented to the player rig. Refresh the entire
+    // transform chain before testing the actual visible window aperture.
+    this.camera.updateWorldMatrix(true,false);
     const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
-    if(eye[0]<=HOTEL_WINDOW_APERTURE_X+.05||this.curtainProgress>.995||!frustum.intersectsBox(this.windowAperture)||now<this.windowRetryAt)return;
+    const e=this.camera.matrixWorld.elements, length=Math.hypot(e[8],e[9],e[10])||1;
+    const pos=stats.viewEye??(stats.viewEye=[0,0,0]),dir=stats.viewDirection??(stats.viewDirection=[0,0,-1]);
+    pos[0]=e[12];pos[1]=e[13];pos[2]=e[14];
+    dir[0]=-e[8]/length;dir[1]=-e[9]/length;dir[2]=-e[10]/length;
+    stats.apertureCenter??=this.windowAperture.getCenter(new THREE.Vector3()).toArray();
+    stats.inFrustum=frustum.intersectsBox(this.windowAperture);
+    stats.roomSide=pos[0]>HOTEL_WINDOW_APERTURE_X+.05;
+    if(now<this.windowRetryAt)return;
+    if(this.curtainProgress>.995){stats.status='curtains';return;}
+    if(!stats.roomSide||!stats.inFrustum){stats.status='offscreen';return;}
     const interval=mobile?200:125;
-    if(w.visible&&!hotelWindowNeedsRender(this.windowEye,eye,now,this.windowPreparedAt,interval))return;
-    const coverage=hotelWindowCoverage(eye,.10);
-    const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130,coverage);
+    if(w.visible&&!hotelWindowNeedsRender(this.windowEye,eye,now,this.windowPreparedAt,interval)){stats.status='live';return;}
     const r=this.renderer,old=r.getRenderTarget(),shadows=r.shadowMap.enabled;
+    let stage='projection';
     try{
-      // The public-world simulation, weather, LOD and NPC poses retain the
-      // bounded 5/8 Hz preview budget. Camera projection alone is refreshed
-      // every rendered frame while the observer moves.
+      const coverage=hotelWindowCoverage(eye,.10);
+      const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130,coverage);
+      stage='world';
       if(now-this.windowPreparedAt>=interval){
         const dt=Math.min(.25,Number.isFinite(this.windowPreparedAt)?(now-this.windowPreparedAt)/1000:interval/1000);
-        source.prepare?.(now,observer,dt);this.windowPreparedAt=now;
+        const phase=source.prepare?.(now,observer,dt);
+        if(Number.isFinite(phase))stats.phase=phase;
+        this.windowPreparedAt=now;
       }
-      // The infinite sky follows the eye without shifting fixed buildings.
       source.view.sky?.position.set(observer.x,observer.y,observer.z);
       const far=source.view.scene.userData.worldViewFar??130;
       if(cam.far!==far)configureHotelWindowCamera(cam,eye,far,coverage);
+      stage='WebGL';
       r.shadowMap.enabled=false;r.setRenderTarget(this.windowTarget);r.clear();r.render(source.view.scene,cam);
+      stats.calls=r.info?.render?.calls??0;stats.triangles=r.info?.render?.triangles??0;
+      // Small, one-time render-target readback; never on each movement frame.
+      if(stats.frames===0&&typeof r.readRenderTargetPixels==='function'){
+        const pixel=new Uint8Array(4),colors=new Set();let opaque=0;
+        for(const [x,y] of [[.2,.2],[.8,.2],[.5,.5],[.2,.8],[.8,.8]]){
+          pixel.fill(0);r.readRenderTargetPixels(this.windowTarget,Math.floor(x*this.windowTarget.width),Math.floor(y*this.windowTarget.height),1,1,pixel);
+          if(pixel[3]>0)opaque++;
+          colors.add(pixel[0]+','+pixel[1]+','+pixel[2]);
+        }
+        stats.colors=colors.size;stats.opaque=opaque;
+        if(!opaque)throw Error('Empty window render target');
+      }
       const uv=hotelWindowTextureTransform(coverage),texture=this.windowTarget.texture;
       texture.repeat.set(...uv.repeat);texture.offset.set(...uv.offset);texture.updateMatrix();
       this.windowEye=[...eye];w.visible=true;this.windowRenderedAt=now;
+      stats.frames++;stats.eye=[...eye];stats.status='live';stats.error='';
+      if(this.realismStatus)this.realismStatus.outside='live';
     }catch(error){
+      // A stale texture at another eye would repeat the sliding-world bug.
       w.visible=false;this.windowEye=null;this.windowRetryAt=now+2000;
-      console.warn('Free World window rendering:',error.message||error);
+      stats.status='error';stats.error=stage+': '+String(error.message||error).slice(0,120);
+      console.warn('Free World window rendering:',stats.error);
     }finally{r.setRenderTarget(old);r.shadowMap.enabled=shadows;}
   }
   setRoomLight(on,decor={}){

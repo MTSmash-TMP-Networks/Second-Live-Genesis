@@ -8,11 +8,13 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
-import {VillageView,orientCityModel} from './village.js';
+import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile} from './model_fit.js';
 import {createHash} from 'node:crypto';
+import {fitOriginalHotelFurniture} from './room_decor.js';
+import {HOTEL_LAYOUT} from './hotel_room.js';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 async function model(folder,key){
@@ -267,6 +269,46 @@ for(const key of ['workshop','hospital','fuel']){
  console.log('Original service model:',key,'native meshes',visible,'scale',root.userData.buildingFit?.scale||'existing fuel fit','original door leaves',doors.length);
  count++;
 }
+// Measure the four construction originals before a server can advertise a
+// parcel. No generated building, excavator, cabin or fence replacements.
+profiles.construction={};
+for(const [key,catalogue,cap,triangleBudget] of [
+ ['construction-frame',[28.89,21.46,19.93],[28.9,21.5,20.0],18314],
+ ['construction-excavator',[3.25,5.04,9.02],[4,5.5,9.5],11824],
+ ['construction-fence',[3.72,2.14,.70],[3.8,2.2,.85],542],
+ ['construction-cabin',[10.06,5.44,3.90],[10.5,5.8,4.5],4656]
+]){
+ const raw=await model('world-models',key);
+ assert.ok(raw,'Missing required construction GLB '+key);
+ raw.updateMatrixWorld(true);
+ const b=new THREE.Box3().setFromObject(raw),size=b.getSize(new THREE.Vector3()).toArray();
+ assert.ok(size.every((v,i)=>Number.isFinite(v)&&v>catalogue[i]*.55&&v<catalogue[i]*1.35),key+' invalid original dimensions '+size);
+ const record=worldManifest.files.find(r=>r.file===key+'-png.glb');
+ assert.ok(record&&record.provider==='Tevy'&&record.license==='CC0-1.0'&&record.triangles>0&&record.triangles<=triangleBudget,key+' wrong source or triangle budget');
+ const scale=Math.min(1,...cap.map((v,i)=>v/size[i])),fittedSize=size.map(v=>v*scale);
+ profiles.construction[key]={size:fittedSize,scale,nativeHash:hash('world-models',key)};
+ const p={asset:key,position:[0,.015,0],yaw:0,scale,hash:profiles.construction[key].nativeHash};
+ const fitted=fitConstructionPart(raw,p),actual=new THREE.Box3().setFromObject(fitted);
+ assert.ok(Math.abs(actual.min.y-.015)<.002,key+' wrong ground alignment');
+ assert.ok(actual.getSize(new THREE.Vector3()).toArray().every((v,i)=>Math.abs(v-fittedSize[i])<.003),key+' incorrect proportional fit');
+ console.log('Original construction model verified:',key,record.triangles,'triangles',fmt(fittedSize));
+}
+// Exercise the runtime metric fit with the actual downloaded GLBs.
+for(const [id,key,source,budget] of [
+ ['surface_radiator','hotel-radiator','https://tevy.dev/models/white-panel-radiator/v1/lod0.glb',4064],
+ ['tv_stand','hotel-tv-stand','https://tevy.dev/models/tv-stand/v2/lod0.glb',1266]
+]){
+ const raw=await model('world-models',key);
+ const record=worldManifest.files.find(r=>r.file===key+'-png.glb');
+ assert.ok(raw&&record&&record.provider==='Tevy'&&record.license==='CC0-1.0'&&record.source===source&&record.triangles>0&&record.triangles<=budget,key+' invalid original source');
+ const fitted=fitOriginalHotelFurniture(raw,id),bounds=new THREE.Box3().setFromObject(fitted);
+ const size=bounds.getSize(new THREE.Vector3()).toArray(),slot=HOTEL_LAYOUT[id];
+ assert.ok(Math.abs(bounds.min.y)<.002,key+' floating');
+ assert.ok(size.every((v,i)=>Number.isFinite(v)&&v>slot.s[i]*.80&&v<=slot.s[i]+.002),key+' original does not match collider '+size);
+ assert.ok(Math.abs(bounds.min.x+bounds.max.x)<.004&&Math.abs(bounds.min.z+bounds.max.z)<.004,key+' off-centre footprint');
+ assert.ok(visibleCount(fitted)>0,key+' empty mesh');
+ console.log('Original hotel furniture verified:',key,record.triangles,'triangles',fmt(size));
+}
 fs.writeFileSync(path.join(bank,'native-buildings.json'),JSON.stringify(profiles,null,2)+'\n');
 console.log('Original model geometry checked:',count,'/ 7 building sources. Missing files are reported by HTTP model-delivery CI.');
 
@@ -310,4 +352,39 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
   for(const part of plant.parts){part.geometry.dispose();part.material.dispose();}
   console.log('Actual vegetation geometry verified:',kind,plant.triangles,'triangles;',plant.parts.length,'parts; near instances',limit);
  }
+}
+
+// Validate and measure the actual new primary vehicle meshes, not a synthetic
+// stand-in. Persist one authored LOD0 profile for both runtime detail levels.
+import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle} from './free_traffic.js';
+{
+ const folder='premium-vehicles',manifestPath=path.join(bank,folder,'manifest.json');
+ const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
+ const keys=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'];
+ assert.equal(manifest.format,'second-live-premium-vehicles-v2');
+ assert.equal(manifest.ready,keys.length*2);
+ const profiles={};
+ for(const key of keys){
+  const high=await model(folder,key+'-lod0');
+  assert.ok(high,'Missing primary vehicle '+key);
+  const profile=profiles[key]=measureVehicleProfile(high);
+  for(const [lod,raw] of [[0,high],[1,await model(folder,key+'-lod1')]]){
+   assert.ok(raw,'Missing primary vehicle '+key+' LOD'+lod);
+   const fit=normalizeVehicleTemplate(raw,key,profile),bounds=new THREE.Box3().setFromObject(fit),size=bounds.getSize(new THREE.Vector3());
+   assert.ok(size.toArray().every(Number.isFinite)&&size.x<2.1&&size.y<1.9&&size.z<5.0,key+' invalid fitted bounds '+size.toArray());
+   assert.ok(Math.abs(bounds.min.y)<.03,key+' floating vehicle');
+   const d=fit.userData.driver;
+   assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
+   const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'});
+   assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
+   if(lod===0)assert.ok(instance.steering,key+' missing original steering wheel');
+   assert.ok(instance.wheels.every(w=>w.node&&w.base&&w.axis),key+' invalid wheel pivots');
+   for(const m of instance.root.userData.ownedMaterials)m.dispose();
+   const resources=new Set();fit.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[])resources.add(m);});
+   for(const r of resources)r.dispose();
+   console.log('Actual primary vehicle verified:',key,'LOD'+lod,JSON.stringify({size:size.toArray(),driver:d}));
+  }
+ }
+ manifest.profiles=profiles;
+ fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
 }

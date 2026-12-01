@@ -1,4 +1,4 @@
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, freeNearbyObstacles, validSceneIndex, WorldPerformance } from './engine/renderer.bundle.js';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, freeNearbyObstacles, validSceneIndex, WorldPerformance } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -7,7 +7,8 @@ let flashlightOn=false;
 let equipped=null, xrEntering=false, xrReturnFirst=true, posture=null, scopeZoom=false, lastWheel=-Infinity;
 let lobbyEnabled=false,lobbyState=null,lobbyTransition=false;
 let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,freeShape='cube',freeTexture=null,freeModelSource=null,freeLibrary=[],freeHintUntil=0,freeNoticeUntil=0,freeLastNotice='';
-let roomWorld=null,roomWorldPending=false,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
+let roomWorld=null,roomWorldPending=null,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
+let roomWindowPending=null,roomWindowAt=-Infinity,roomViewEpoch=0,roomClockError='',roomWindowError='',roomStatusAt=-Infinity;
 let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0,freePeaks={};
 function freePhasePeak(name,start){if(freePerf)freePeaks[name]=Math.max(freePeaks[name]||0,performance.now()-start);}
 function togglePerformanceHud(){
@@ -47,7 +48,7 @@ function updatePerformanceHud(now,jsMs){
   'Fahrzeugbrand: '+cars.filter(a=>vehicleFireActive(a.row)).length+' | Wracks: '+cars.filter(a=>a.row.condition==='exploded').length,
   'Ehemalige Fahrer zu Fuß: '+peers.filter(a=>a.target.driverCar&&!a.target.dead).length,
   'Verkehr: '+(freeState.trafficSignals?.length||0)+' Kreuzungen | Überholen: '+cars.filter(a=>a.row.passing).length+' | Fahrerlos: '+cars.filter(a=>a.row.disabled).length,
-  'NPC-Reparatur: '+(freeState.maintenance?.phase||'idle')+' | Offen: '+(freeState.maintenance?.pending||0)+' | Motor-Aufnahmen: '+(audio.engineRecordings?.length||0)+' | '+(audio.recordingStatus||'noch nicht geladen')+' | hörbare Fahrzeuge: '+(audio.trafficNodes?.size||0),
+  'NPC-Reparatur: '+(freeState.maintenance?.phase||'idle')+' | Offen: '+(freeState.maintenance?.pending||0)+' | Motor-Aufnahmen: '+(audio.engineRecordings?.length||0)+' | '+(audio.recordingStatus||'noch nicht geladen')+' | hörbare Fahrzeuge: '+(audio.trafficNodes?.size||0)+' | Audio: '+(audio.ctx?.state||'ausstehend')+(audio.audioError?' / '+audio.audioError:''),
   'Straßenmodelle: Ampeln '+freeView.traffic.signals.modelStatus+' | Laternen '+freeView.village.roads.lampModelStatus,
   ...[freeView.traffic.signals.modelError,freeView.village.roads.lampModelError].filter(Boolean).map(e=>'Straßenmodell: '+e),
   'Stadtmodelle: '+Object.entries(freeView.village.modelStatus||{}).map(([k,v])=>k+':'+v).join(' | '),
@@ -146,14 +147,12 @@ room.push(...PORTAL_SIDES);
 // Furniture visuals and collision layout share the same dimensions.
 for(const [id,slot] of Object.entries(DECOR))room.push({p:[slot.p[0],slot.p[1]+slot.s[1]/2,slot.p[2]],s:slot.s,surfaceId:'surface_'+id});
 
-// Open hotel wardrobe with TV; use the same collider and damage ID.
+// Open hotel wardrobe; use the same collider and damage ID.
 {const {p,s}=HOTEL_LAYOUT.surface_wardrobe;solid(...p,...s,'24282c');objects.at(-1).surfaceId='surface_wardrobe';room.at(-1).surfaceId='surface_wardrobe';}
 
-// Decorative radiator beneath the window.
-{const start=objects.length;box(-4.72,.52,-.96,.12,.84,1.6,'f0ede8');
-for(let i=0;i<7;i++)box(-4.66,.53,-1.58+i*.26,.03,.78,.13,'f0ede8');
-box(-4.61,.95,-1.72,.03,.14,.08,'c6b8a1');
-box(-4.61,.95,-.18,.03,.14,.08,'c6b8a1');groupSurface('surface_radiator',start);}
+// Original radiator is rendered once by RoomRenderer; this is only its
+// invisible collision bound and damage/repair anchor.
+{const {p,s}=HOTEL_LAYOUT.surface_radiator;room.push({p,s,surfaceId:'surface_radiator'});}
 
 // Hotel headboard, shelves and recessed lighting are rendered by room_decor.js.
 
@@ -286,7 +285,7 @@ async function enterLobby(){
   const result=await lobbyRequest({action:'enter'});
   if(!lobbyDoor(result.slot)||!Array.isArray(result.position)||!lobbyWalkable(result.position[0],result.position[2])||typeof result.lease!=='string')throw Error('Ungültige Flursitzung');
   lobbyState={slot:result.slot,lease:result.lease,online:result.online,capacity:result.capacity,lastOK:performance.now(),sending:false};
-  resetHotelViews();renderer.lobby.restoreProjection();renderer.lobby.setOwn(result.slot,accountProfile);renderer.lobby.setRooms(result.rooms||[]);renderer.lobby.sync(result.peers||[]);renderer.lobby.syncNpc(result.npc);renderer.syncHallFacades(result.facades||[],result.slot,state);
+  resetRoomWindow();resetHotelViews();renderer.lobby.restoreProjection();renderer.lobby.setOwn(result.slot,accountProfile);renderer.lobby.setRooms(result.rooms||[]);renderer.lobby.sync(result.peers||[]);renderer.lobby.syncNpc(result.npc);renderer.syncHallFacades(result.facades||[],result.slot,state);
   Object.assign(player,{x:result.position[0],y:0,z:result.position[2],yaw:result.yaw,pitch:0,vy:0,stance:'walk',eyeHeight:1.65});
   resetGreeting();
   audio.play('door');updateWorldStatus();$('notice').textContent='Willkommen im Hotelflur. Dein Zimmer: '+lobbyDoor(result.slot).number;
@@ -295,7 +294,7 @@ async function enterLobby(){
 }
 function returnToRoom(message='Du bist wieder in deinem Zimmer.',notify=true){
  const old=lobbyState;if(!old)return;
- lobbyState=null;lobbyTransition=false;resetHotelViews();renderer.lobby.clear();resetGreeting();clearControls();player.y=0;player.vy=0;player.stance='walk';player.eyeHeight=1.65;
+ lobbyState=null;lobbyTransition=false;resetRoomWindow();resetHotelViews();renderer.lobby.clear();resetGreeting();clearControls();player.y=0;player.vy=0;player.stance='walk';player.eyeHeight=1.65;
  const spawn=HOTEL_LAYOUT.spawn.p,candidates=[[0,-3.8],[-.8,-3.6],[.8,-3.6],[spawn[0],spawn[2]]];
  for(let z=-3.8;z<=4;z+=.65)for(let x=-4;x<=4;x+=.65)candidates.push([x,z]);
  const p=candidates.find(([x,z])=>groundAt(x,z)>=-.05&&!coll(x,z))||[spawn[0],spawn[2]];
@@ -342,6 +341,7 @@ async function hotelViews(){
 }
 setInterval(hotelViews,500);
 setInterval(pollRoomWorld,1000);
+setInterval(pollRoomWindow,2000);
 window.addEventListener('pagehide',()=>{if(lobbyState)lobbyRequest({action:'leave',lease:lobbyState.lease},true).catch(()=>{});});
 // Trigger only once per encounter. Re-arm after separation, never on each poll.
 const greeting={near:false,last:-Infinity,until:0};
@@ -367,7 +367,7 @@ function lobbyInteraction(ray=null){
  if(!lobbyState)return null;const {origin,direction}=interactionRay(ray);if(freeEnabled&&freeWorldDoorAt(origin,direction))return {free:true};return lobbyDoorAt(origin,direction);
 }
 const CURTAIN_TARGETS=new Set(['surface_curtain_l','surface_curtain_r','surface_curtainrod','surface_windowframe','window']);
-const OBJECT_NAMES={surface_bed:'Bett',surface_wardrobe:'Garderobe',surface_nightstand:'Nachttisch',surface_lamp:'Nachttischleuchte',surface_rug:'Teppich',surface_picture:'Kopfteil und Wandregal',surface_ceilinglamp:'Deckenbeleuchtung',surface_switch:'Lichtschalter',surface_outlet:'Steckdose',surface_doortrim:'Türzarge',surface_windowframe:'Fensterrahmen',surface_curtain_l:'Vorhänge',surface_curtain_r:'Vorhänge',surface_curtainrod:'Vorhangstange',surface_radiator:'Heizkörper',crate:'Koffer',table:'Schreibtisch',chair:'Stuhl',sofa:'Sofa',coffee_table:'Couchtisch',window:'Fenster'};
+const OBJECT_NAMES={surface_bed:'Bett',surface_wardrobe:'Garderobe',surface_nightstand:'Nachttisch',surface_lamp:'Nachttischleuchte',surface_rug:'Teppich',surface_picture:'Kopfteil und Wandregal',surface_ceilinglamp:'Deckenbeleuchtung',surface_switch:'Lichtschalter',surface_outlet:'Steckdose',surface_doortrim:'Türzarge',surface_windowframe:'Fensterrahmen',surface_curtain_l:'Vorhänge',surface_curtain_r:'Vorhänge',surface_curtainrod:'Vorhangstange',surface_radiator:'Heizkörper',tv_stand:'TV-Lowboard mit Fernseher',crate:'Koffer',table:'Schreibtisch',chair:'Stuhl',sofa:'Sofa',coffee_table:'Couchtisch',window:'Fenster'};
 function objectName(id){
   if(OBJECT_NAMES[id])return OBJECT_NAMES[id];
   if(spec[id]?.imported)return spec[id].row.name;
@@ -439,17 +439,63 @@ function wantsWindow(){
  if(posture?.sleeping||studioOpen||document.hidden||state.curtains_closed&&renderer.curtainProgress>.995)return false;
  return player.x<1.5||dir()[0]<-.2;
 }
+function resetRoomWindow(){
+ roomViewEpoch++;
+ roomWorldPending?.abort?.();roomWindowPending?.abort?.();
+ roomWorldPending=roomWindowPending=null;roomWorldAt=roomWindowAt=roomStatusAt=-Infinity;
+ if(roomPreview)freeView?.clear();
+ roomWorld=roomPreview=null;roomClockError=roomWindowError='';roomWorldDirty=true;
+ renderer?.setWindowWorld(null);
+ $('hotel-world-status').hidden=true;
+ for(const k of Object.keys(canvas.dataset))if(/^(window|clock|worldPhase|roomDaylight)/.test(k))delete canvas.dataset[k];
+}
+function inSharedRoom(){
+ return started&&freeEnabled&&!!accountProfile&&!!renderer&&!lobbyState&&!freeState&&!lobbyTransition;
+}
+function currentRoomRequest(epoch,profile){
+ return inSharedRoom()&&roomViewEpoch===epoch&&accountProfile===profile;
+}
+function syncRoomClock(){
+ if(roomPreview&&roomWorld)freeView.syncClock(roomWorld.dayPhase,roomWorld.received,roomWorld.weatherTime);
+}
+function roomWorldStatus(now=performance.now()){
+ if(!inSharedRoom()||now-roomStatusAt<250)return;
+ roomStatusAt=now;
+ const phase=roomPhase(now),minutes=phase===null?null:Math.floor(phase*1440)%1440;
+ const time=minutes===null?'--:--':String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+ const stats=renderer.windowStats||{},clockStatus=roomClockError?'error':phase===null?'loading':'ready';
+ const previewStatus=roomWindowError?'error':roomPreview?'ready':roomWindowPending?'loading':'waiting';
+ const renderStatus=stats.status||'waiting',error=roomClockError||roomWindowError||stats.error||'';
+ const label=error?'Verbindung: '+error:state.curtains_closed?'Vorhang geschlossen':stats.frames?'Live-Ausblick':'Live-Ausblick wird geladen';
+ const node=$('hotel-world-status'),message='Free World · '+time+' · '+label;
+ node.hidden=false;if(node.textContent!==message)node.textContent=message;
+ // Local diagnostics only: no account identifiers, credentials or room data.
+ const data={clockStatus,worldPhase:phase??'',roomDaylight:renderer.worldDaylight??'',
+  windowPreviewStatus:previewStatus,windowStatus:renderStatus,windowError:error,
+  windowRevision:roomPreview?.revision??-1,windowBuildings:roomPreview?freeView.village.buildings.size:0,
+  windowFrames:stats.frames??0,windowPhase:stats.phase??'',windowEye:JSON.stringify(stats.eye||[]),
+  windowViewEye:JSON.stringify(stats.viewEye||[]),windowViewDirection:JSON.stringify(stats.viewDirection||[]),
+  windowApertureCenter:JSON.stringify(stats.apertureCenter||[]),
+  windowInFrustum:stats.inFrustum??'',windowRoomSide:stats.roomSide??'',
+  windowDrawCalls:stats.calls??0,windowTriangles:stats.triangles??0,windowSampleColors:stats.colors??0,
+  windowSampleOpaque:stats.opaque??0,windowBackground:renderer.scene.background?.isColor?'neutral-sky':'unexpected'};
+ for(const [key,value] of Object.entries(data)){const text=String(value);if(canvas.dataset[key]!==text)canvas.dataset[key]=text;}
+}
 function applyRoomPreview(result){
  const now=performance.now();
+ if(!Number.isInteger(result?.revision)||result.revision<0||!Number.isFinite(result.trafficTime)||
+    !Array.isArray(result.vehicles)||!Array.isArray(result.npcs)||(!roomPreview&&(!result.terrain||!Array.isArray(result.scenery))))
+  throw Error('Ungültige Weltvorschau');
  freeView??=new FreeWorldView();
  if(!roomPreview){
   freeView.clear();
   freeView.setPerformance(new WorldPerformance(0).profile);
   roomPreview={revision:-1,blocks:[],scenery:[],roads:[],station:null,hospital:null};
   renderer.setWindowWorld(freeView,(time,camera,dt)=>{
-   freeView.updateSky(time,camera,false);
+   const phase=freeView.updateSky(time,camera,false);
    freeView.traffic.step(dt,camera,null,true,freeView.trafficNight,time,false);
    freeView.step(dt,camera,null,false,renderer.weaponModels);
+   return phase;
   });
  }
  const s=roomPreview;
@@ -459,36 +505,59 @@ function applyRoomPreview(result){
  if(Object.hasOwn(result,'hospital'))s.hospital=result.hospital;
  if(Array.isArray(result.blocks)||Array.isArray(result.scenery)){
   const rows=s.blocks.concat(s.scenery,s.station?[s.station]:[],s.hospital?[s.hospital]:[]);
-  freeView.setVegetationObstacles(rows,s.roads);
-  freeView.setWeatherObstacles([]);
+  freeView.setVegetationObstacles(rows,s.roads);freeView.setWeatherObstacles([]);
  }
  if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
+ if(!freeView.terrain)throw Error('Ungültiges Weltgelände');
  freeView.traffic.sync(result.vehicles||[],[],result.trafficTime,now);
  freeView.traffic.signals.sync(result.trafficSignals||[]);
  freeView.traffic.service.sync(s.station,result.towTruck,result.trafficTime,now);
  freeView.traffic.medical?.sync(s.hospital,result.ambulance,result.trafficTime,now);
  freeView.sync([...(result.peers||[]).filter(p=>!p.vehicle),...(result.npcs||[]),...(result.corpses||[])]);
- freeView.syncClock(result.dayPhase,now,result.weatherTime);
- s.revision=result.revision;
+ syncRoomClock();s.revision=result.revision;
+}
+async function pollRoomWindow(){
+ if(!inSharedRoom()||!roomWorld||roomWindowPending||!wantsWindow())return;
+ const now=performance.now();
+ if(now-roomWindowAt<2000)return;
+ const epoch=roomViewEpoch,profile=accountProfile,controller=new AbortController();
+ roomWindowPending=controller;roomWindowAt=now;
+ const timer=setTimeout(()=>controller.abort(),15000);
+ try{
+  const response=await fetch('/api/hotel/preview',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
+   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({revision:roomPreview?.revision??-1})});
+  if(!response.ok)throw Error('Vorschau HTTP '+response.status);
+  const data=await response.json();
+  if(!currentRoomRequest(epoch,profile))return;
+  applyRoomPreview(data);roomWindowError='';
+ }catch(e){
+  if(currentRoomRequest(epoch,profile)){
+   roomWindowError=String(e.message||e).slice(0,120);
+   if(roomPreview)roomPreview.revision=-1;
+   console.warn('Hotel Free World snapshot:',roomWindowError);
+  }
+ }finally{clearTimeout(timer);if(roomWindowPending===controller)roomWindowPending=null;}
 }
 async function pollRoomWorld(){
- if(!started||!freeEnabled||!accountProfile||!renderer||lobbyState||freeState||lobbyTransition||roomWorldPending)return;
+ if(!inSharedRoom()||roomWorldPending)return;
  const now=performance.now();
  if(!roomWorldDirty&&now-roomWorldAt<1000)return;
- const profile=accountProfile,epoch=hotelViewEpoch,sleeping=!!posture?.sleeping,wasNight=roomWorld?.night;
- const preview=wantsWindow()&&(!roomPreview||now-(roomPreview.lastPoll??-Infinity)>=2000);
- roomWorldPending=true;roomWorldDirty=false;roomWorldAt=now;
+ const profile=accountProfile,epoch=roomViewEpoch,sleeping=!!posture?.sleeping,wasNight=roomWorld?.night;
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+ roomWorldPending=controller;roomWorldDirty=false;roomWorldAt=now;
  try{
   const response=await fetch('/api/hotel/world',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({sleeping,preview,revision:roomPreview?.revision??-1,position:[player.x,player.y,player.z]})});
+   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({sleeping,preview:false,position:[player.x,player.y,player.z]})});
   if(!response.ok)throw Error('HTTP '+response.status);
   const data=await response.json();
-  if(!started||accountProfile!==profile||epoch!==hotelViewEpoch||lobbyState||freeState||lobbyTransition)return;
-  roomWorld={...data,received:performance.now()};
+  if(!currentRoomRequest(epoch,profile))return;
+  if(!Number.isFinite(data.dayPhase)||data.dayPhase<0||data.dayPhase>=1||!Number.isFinite(data.weatherTime))throw Error('Ungültige Weltzeit');
+  const generationChanged=roomWorld?.sleepGeneration!==data.sleepGeneration;
+  roomWorld={...data,received:performance.now()};roomClockError='';
   renderer.setWorldDaylight(data.dayPhase,state.decor||{});
-  if(data.view){applyRoomPreview(data.view);roomPreview.lastPoll=now;}
-  else if(roomPreview)freeView.syncClock(data.dayPhase,performance.now(),data.weatherTime);
+  syncRoomClock();
+  if(generationChanged)renderer.windowPreparedAt=-Infinity;
+  void pollRoomWindow();
   if(posture?.sleeping&&sleeping){
    if(!data.night){
     setSleeping(false,false);$('notice').textContent=wasNight||data.skipped?'Guten Morgen! Die Welt ist wieder hell.':'Es ist bereits Tag.';
@@ -498,8 +567,15 @@ async function pollRoomWorld(){
     $('sleep-status').textContent=data.sleepCount+' / '+data.online+' Spieler schlafen'+(data.sleepCount<data.online?' · Warte auf die anderen':' · Die Nacht endet …');
    }
   }
- }catch(e){if(posture?.sleeping)$('sleep-status').textContent='Keine Serverantwort – die Nacht wird nicht lokal übersprungen.';}
- finally{clearTimeout(timer);roomWorldPending=false;if(roomWorldDirty)void pollRoomWorld();}
+ }catch(e){
+  if(currentRoomRequest(epoch,profile)){
+   roomClockError=String(e.message||e).slice(0,120);console.warn('Hotel Weltzeit:',roomClockError);
+   if(posture?.sleeping)$('sleep-status').textContent='Keine Serverantwort – die Nacht wird nicht lokal übersprungen.';
+  }
+ }finally{
+  clearTimeout(timer);
+  if(roomWorldPending===controller){roomWorldPending=null;if(roomWorldDirty)void pollRoomWorld();}
+ }
 }
 
 function leavePosture(){
@@ -637,7 +713,8 @@ async function interact(ray=null){if(!canPlay()||busy||lobbyTransition)return;if
   if(primary?.op==='pick_up'){pickUp(primary.id);return;}
   if(doorInView(hit,ray)){if(lobbyEnabled)await enterLobby();else $('notice').textContent='Gemeinsamer Hotelflur nicht verfügbar.';}
 }
-function groundAt(x,z){if(freeState)return freeGround(freeObstacles(freeState),x,player.y,z);if(lobbyState)return 0;if(z<-5&&state.unlocked&&!lobbyEnabled)return 0;return floorSupported(WALLS.surface_0,state.walls?.surface_0||[],x,z)?0:-1.35;}
+function freeWalkingGround(x,y,z){const ground=freeGround(freeObstacles(freeState),x,y,z),water=terrainWater(freeState.terrain,x,z);return water>0?Math.max(ground,water-.62):ground;}
+function groundAt(x,z){if(freeState)return freeWalkingGround(x,player.y,z);if(lobbyState)return 0;if(z<-5&&state.unlocked&&!lobbyEnabled)return 0;return floorSupported(WALLS.surface_0,state.walls?.surface_0||[],x,z)?0:-1.35;}
 function coll(x,z,height=player.stance==='crouch'?1.12:1.6){if(freeState)return freeWalkBlocked(freeState,x,player.y,z,height);if(lobbyState)return !lobbyWalkable(x,z);if(Math.abs(x)>4.65||z>4.65||z<(!lobbyEnabled&&state.unlocked?-14.5:-4.65))return true;if(z<-4.65&&Math.abs(x)>.72&&z>-5.4)return true;return collisionRoom().some(b=>b.p[1]-b.s[1]/2<player.y+height&&b.p[1]+b.s[1]/2>Math.max(.1,player.y+.1)&&[.25,height*.53,height-.15].some(h=>solidContains(b,[x,player.y+h,z],.25)))||Object.entries(bodies).some(([id,b])=>id!==held&&id!=='surface_rug'&&state.objects[id]>0&&(!spec[id].imported||spec[id].row.solid)&&(()=>{const s=boundsSize(spec[id].s,b.q);return b.p[1]-s[1]/2<player.y+height&&b.p[1]+s[1]/2>player.y+.1&&Math.abs(x-b.p[0])<s[0]/2+.28&&Math.abs(z-b.p[2])<s[2]/2+.28;})());}
 let enteringGame=false,pendingAvatar=null;
 function isPersonalSessionError(e){
@@ -798,7 +875,7 @@ $('character-left').onclick=()=>renderer.studio.turn(-Math.PI/6);$('character-ri
 $('character-random').onclick=()=>{for(const k of studioFields){const v=CHARACTER_OPTIONS[k];characterDraft[k]=k==='model'?1+Math.floor(Math.random()*(v.values.length-1)):Math.floor(Math.random()*v.values.length);}renderCharacterFields();renderer.studio.set(characterDraft);};
 $('character-model-retry').onclick=()=>{if(studioOpen&&characterDraft)renderer.studio.set(characterDraft);};
 $('character-cancel').onclick=()=>{if(!accountBusy)closeStudio();};
-$('character-save').onclick=async()=>{if(accountBusy||!studioOpen)return;accountBusy=true;$('character-save').disabled=true;$('character-error').textContent='';
+$('character-save').onclick=async()=>{if(accountBusy||!studioOpen)return;void audio.unlock();accountBusy=true;$('character-save').disabled=true;$('character-error').textContent='';
  try{
   await verifyAccountSession(accountProfile);
   applyAccount(await api('/api/account',{action:'avatar',expected_slot:accountProfile.slot,avatar:characterDraft}));
@@ -848,6 +925,8 @@ function freeWalkBlocked(s,x,y,z,height=1.6){return freeBlocked(freeObstacles(s)
 function freeVehicleTarget(s){return s&&!freeHeld&&!s.seat&&!s.vehicle?nearestVehicle(s.vehicles,player):null;}
 function vehicleFireActive(v){return v?.condition==='burning'||v?.condition==='exploded'&&(v.explosionAge??0)<12;}
 function vehicleConditionLabel(v){
+ if(v?.condition==='sinking')return 'SINKT – AUSSTEIGEN';
+ if(v?.condition==='submerged'||v?.condition==='flooded')return 'Wasserschaden';
  return v?.condition==='burning'?'BRENNT – AUSSTEIGEN':v?.condition==='exploded'?(vehicleFireActive(v)?'Brennendes Wrack':'Ausgebrannt'):v?.condition==='heavy-smoke'?'Schwer beschädigt':v?.condition==='smoke'?'Motor raucht':v?.condition==='damaged'?'Beschädigt':'';
 }
 function freeTarget(includeBroken=false){
@@ -901,7 +980,7 @@ function rebuildFreeObstacles(s){
  if(packet&&packet.count===count&&(s.validCollisionPacket===packet||validSceneIndex(packet,count))){
   s.validCollisionPacket=packet;s.obstacles=base.concat(packet.buildings);s.obstacles.spatial=packet;
  }else{
-  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
+  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),scenery.filter(r=>r.kind==='construction-site').flatMap(r=>r.parts||[]),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
  }
  s.obstacles.terrain=s.terrain;
 }
@@ -1056,7 +1135,7 @@ async function enterFreeWorld(){
   const result=await freeRequest({action:'enter',lease:hall.lease});
   if(lobbyState!==hall)return;
   lobbyState=null;resetHotelViews();renderer.lobby.clear();resetGreeting();chooseWeapon('none');
-  roomPreview=null;roomWorld=null;renderer.setWindowWorld(null);
+  resetRoomWindow();
   freeView??=new FreeWorldView();freeView.clear();freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;freePeaks={};
   freeState={lease:result.lease,life:0,blocks:[],peers:[],scenery:[],npcs:[],npcShots:new Map(),textures:[],revision:-1,online:1,hp:100,score:0,lastOK:performance.now(),pending:null,editing:false};
   freeHeld=null;freeSize=2;freeShape='cube';freeTexture=null;freeModelSource=null;freeLibrary=[];freeLibraryKey='';freeHintUntil=performance.now()+4000;freeNoticeUntil=0;freeLastNotice='';document.body.classList.remove('free-armed');
@@ -1549,13 +1628,13 @@ $('room-model-retry').onclick=()=>{const row=selectedRoomModel();if(row&&roomMod
 setInterval(()=>{if(roomModelAllowed())refreshRoomModels().catch(()=>{});},6000);
 setInterval(()=>{if(!$('phone').hidden&&!$('phone-page-models').hidden)updateRoomModelUI();},500);
 
-$('phone-sound').onchange=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);updatePhone();};$('phone-volume').oninput=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);$('phone-volume-label').textContent=$('phone-volume').value+' %';};$('phone-audio-test').onclick=async()=>{await audio.unlock();audio.play('phone');};
+$('phone-sound').onchange=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);if(audio.enabled)void audio.unlock();updatePhone();};$('phone-volume').oninput=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);$('phone-volume-label').textContent=$('phone-volume').value+' %';};$('phone-audio-test').onclick=async()=>{await audio.unlock();audio.play('phone');};
 setInterval(()=>{if(!$('phone').hidden)updatePhone();},15000);
 window.addEventListener('keydown',e=>{if(e.code==='Escape'&&!$('phone').hidden&&$('updater').hidden){$('closephone').onclick();}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)audio.stopAll();});
 $('restore-hotel').onclick=async()=>{if(lobbyState||freeState||lobbyTransition){$('notice').textContent='Bitte zuerst in dein Zimmer zurückkehren.';return;}if(busy||!confirm('Möbel auf Hotel-Standardpositionen zurücksetzen? Schäden und Fortschritt bleiben erhalten.'))return;if(posture&&!leavePosture())return;if(held){bodies[held]=savedBody(state,held);held=null;}if(await action('reset_hotel_layout',null,null,{confirm:true})){for(const id of Object.keys(spec))if(id!=='window'&&!spec[id].imported)bodies[id]=savedBody(state,id);const p=HOTEL_LAYOUT.spawn.p;player.x=p[0];player.y=0;player.z=p[2];player.vy=0;player.yaw=HOTEL_LAYOUT.spawn.yaw;player.pitch=0;updatePhone();}};
-$('closephone').onclick=()=>{if(!started||studioOpen||!$('updater').hidden)return;showPhonePage('home');$('phone').hidden=true;clearControls();active=true;};$('refresh').onclick=async()=>{try{await refresh();$('notice').textContent='Weltstatus aktualisiert';updatePhone();}catch(e){$('notice').textContent=e.message;}};
-canvas.onclick=()=>{if(mobile||!canPlay())return;void audio.unlock();if(document.pointerLockElement!==canvas){canvas.requestPointerLock?.()?.catch?.(()=>{});active=true;}};
+$('closephone').onclick=()=>{if(!started||studioOpen||!$('updater').hidden)return;void audio.unlock();showPhonePage('home');$('phone').hidden=true;clearControls();active=true;};$('refresh').onclick=async()=>{try{await refresh();$('notice').textContent='Weltstatus aktualisiert';updatePhone();}catch(e){$('notice').textContent=e.message;}};
+canvas.onclick=()=>{if(!canPlay())return;void audio.unlock();if(mobile)return;if(document.pointerLockElement!==canvas){canvas.requestPointerLock?.()?.catch?.(()=>{});active=true;}};
 canvas.addEventListener('pointerdown',e=>{if(!mobile&&e.button===0&&document.pointerLockElement===canvas&&canPlay()){if(freeState)freePrimary();else pressTrigger();}});
 canvas.addEventListener('contextmenu',e=>{if(canPlay()&&!mobile)e.preventDefault();});
 window.addEventListener('mousedown',e=>{if(e.button===2&&!mobile&&document.pointerLockElement===canvas&&canPlay()){e.preventDefault();if(freeState)freeSecondary();else toggleScope();}});
@@ -1735,11 +1814,11 @@ function frame(now,xrFrame){
      // Walk over continuous terrain and shallow floor edges without a jump.
      const obstacles=freeObstacles(freeState),height=player.stance==='crouch'?1.12:1.6;
      const move=(x,z)=>{
-      const from=freeGround(obstacles,player.x,player.y,player.z),onGround=Math.abs(player.y-from)<=.07&&Math.abs(player.vy)<.2;
+      const from=freeWalkingGround(player.x,player.y,player.z),onGround=Math.abs(player.y-from)<=.07&&Math.abs(player.vy)<.2;
       if(onGround){
        // Select the reachable walking surface BEFORE applying horizontal
        // movement; terrain alone cannot describe a staircase or upper slab.
-       const to=freeGround(obstacles,x,player.y+.30,z);
+       const to=freeWalkingGround(x,player.y+.30,z);
        if(to-player.y<=.301&&to-player.y>=-.30&&!freeWalkBlocked(freeState,x,to,z,height)){player.x=x;player.z=z;player.y=to;player.vy=0;return;}
       }
       if(!freeWalkBlocked(freeState,x,player.y,z,height)){player.x=x;player.z=z;return;}
@@ -1780,7 +1859,7 @@ function frame(now,xrFrame){
   const torch=started&&flashlightOn&&!vr&&!posture?.sleeping?{origin:eye,direction:d}:null;
   if(carPose){
    const a=carPose.yaw,c=Math.cos(a),s=Math.sin(a);
-   if(first){const [x,y,z]=carPose.eye||[-.43,1.23,0];eye=[player.x+c*x+s*z,player.y+y,player.z-s*x+c*z];target=[eye[0]-s*10,eye[1]-.22,eye[2]-c*10];}
+   if(first){({eye,target}=vehicleCameraPose(carPose));}
    else{const old=freeState.cameraYaw??a;const delta=Math.atan2(Math.sin(a-old),Math.cos(a-old));const camYaw=freeState.cameraYaw=old+delta*(1-Math.exp(-dt*9));const cs=Math.sin(camYaw),cc=Math.cos(camYaw),v=Math.min(1,Math.abs(carPose.speed)/25);eye=[player.x+cs*(6.6+v*1.1),player.y+2.8+v*.35,player.z+cc*(6.6+v*1.1)];target=[player.x-s*(2.5+v*.7),player.y+1.05,player.z-c*(2.5+v*.7)];
     const ray=eye.map((v,i)=>v-target[i]),len=Math.hypot(...ray);const hit=freeRay(target,ray.map(v=>v/len),freeObstacles(freeState),len,false,freeState.terrain);
     const allowed=hit&&hit.dist<len-.15?Math.max(.35,hit.dist-.2):len;
@@ -1805,7 +1884,7 @@ function frame(now,xrFrame){
     if(canPlay()&&!document.hidden&&document.hasFocus()&&$('phone').hidden){
      audio.listener(eye,d);
      const own=freeState.vehicles.find(v=>v.id===freeState.vehicle);
-     if(carPose&&(own?.hp??100)>0)audio.engine(carPose,freeDriveInput()[0],first);else audio.stopEngine();
+     if(carPose&&(own?.hp??100)>0)audio.engine({...own,...carPose},freeDriveInput()[0],first);else audio.stopEngine();
      const nearby=[...freeView.traffic.cars.values()].map(a=>({...a.row,position:a.root.position.toArray()}));
      for(const v of [freeView.traffic.service,freeView.traffic.medical]){
       if(!v.row||!v.renderPose||v.row.phase==='idle')continue;
@@ -1839,13 +1918,13 @@ function frame(now,xrFrame){
     let o=spec[id],hp=state.objects[id];
     if(o.imported){renderer.roomModels.drawBody(id,b,hp,o.extent);if(!hp&&!debris.some(d=>d.source===id)){for(let i=0;i<3;i++){const a=i*2.1;part([b.p[0]+Math.cos(a)*.15,Math.max(.04,o.row.y+.04),b.p[2]+Math.sin(a)*.15],[.12,.07,.09],o.c,a);}}continue;}
     if(o.decor){renderer.drawMovableDecor(id,b.p,o.s,b.q,hp>0,id===held);continue;}
-    if(hp>0){if(!renderer.drawModel(id,b.p,o.s,hp,o.max,b.q))part(b.p,o.s,id==='window'?o.c:hp<o.max?'947665':o.c,0,b.q);}else {for(let i=0;i<4;i++){let a=i*1.73;const at=state.placements?.[id]||o.p,x=id==='window'?-4.42:at[0];part([x+Math.cos(a)*.19,at[1]-o.s[1]/2+.032,at[2]+Math.sin(a)*.26],id==='window'?[.13,.012,.08]:[.23,.06,.12],o.c,a);}}
+    if(hp>0){if(!renderer.drawModel(id,b.p,o.s,hp,o.max,b.q)&&!o.asset)part(b.p,o.s,id==='window'?o.c:hp<o.max?'947665':o.c,0,b.q);}else {for(let i=0;i<4;i++){let a=i*1.73;const at=state.placements?.[id]||o.p,x=id==='window'?-4.42:at[0];part([x+Math.cos(a)*.19,at[1]-o.s[1]/2+.032,at[2]+Math.sin(a)*.26],id==='window'?[.13,.012,.08]:[.23,.06,.12],o.c,a);}}
   }
   for(let b of debris)draw(b);
   const third=!first&&!vr&&!posture&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5;
   renderer.showCharacter(player,third&&started,dt,!posture&&(keys.has('KeyW')||keys.has('KeyA')||keys.has('KeyS')||keys.has('KeyD')||Math.hypot(...touchMove)>.05),started&&!vr,{posture,weapon:equipped});
   renderer.syncMarks(state.marks||[]);
-  if(started&&active)audio.listener(eye,d);renderer.equip(equipped,first&&started&&!scopeZoom);renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,null,torch);
+  if(started&&active)audio.listener(eye,d);renderer.equip(equipped,first&&started&&!scopeZoom);renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,null,torch);roomWorldStatus(now);
   updateMinimap(now,vr);
   if(performance.now()-lastInteractionHint>=100){lastInteractionHint=performance.now();updateInteractionHint(vr);}
 }

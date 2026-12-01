@@ -219,11 +219,11 @@ function fittedStaffRows(root,r,scale){
 }
 export function applyVillageStaffUniform(root,role){
  const u=root.userData;if(!u.villageNpc||!['market','cafe'].includes(role))return null;
- if(!u.staffApronFallback){
+ if(!u.originalOnly&&!u.staffApronFallback){
   u.staffApronFallback=staffApron(role,staffApronShape.map(([y,w,z])=>[y,w,z,0]),1);
   u.body.add(u.staffApronFallback);
  }
- const r=u.realistic;if(!r)return u.staffApronFallback;
+ const r=u.realistic;if(!r)return u.staffApronFallback||null;
  if(!u.staffApronRealistic){
   const scale=r.height/1.77,rows=fittedStaffRows(root,r,scale);
   const group=staffApron(role,rows,scale);root.add(group);

@@ -374,7 +374,8 @@ function cutTexture(){
  const map=new THREE.DataTexture(data,n,n,THREE.RGBAFormat);map.colorSpace=THREE.SRGBColorSpace;map.wrapS=map.wrapT=THREE.RepeatWrapping;map.needsUpdate=true;return map;
 }
 export class VillageDamageMask{
- constructor(row){
+ constructor(row,{nativeOnly=false}={}){
+  this.nativeOnly=nativeOnly;
   this.data=new Float32Array(65*6*4);this.texture=new THREE.DataTexture(this.data,65,6,THREE.RGBAFormat,THREE.FloatType);
   this.texture.minFilter=this.texture.magFilter=THREE.NearestFilter;this.texture.generateMipmaps=false;this.texture.flipY=false;
   const [doorMin,doorMax]=villageDoorClearance(row);
@@ -386,10 +387,13 @@ export class VillageDamageMask{
   // and cut surfaces share damage but never inherit the native-model crop.
   this.nativeUniforms={...this.uniforms,villageHasDoor:{value:0},villageInteriorClear:{value:0},villageInteriorMin:{value:new THREE.Vector3()},villageInteriorMax:{value:new THREE.Vector3()},
    villageFacadeClear:{value:0},villageFacadeMin:{value:new THREE.Vector3()},villageFacadeMax:{value:new THREE.Vector3()}};
-  this.cuts=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial({color:0xc3b2a0,map:cutTexture(),roughness:.98,side:THREE.DoubleSide}));
+  this.cuts=nativeOnly?new THREE.Group():new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial({color:0xc3b2a0,map:cutTexture(),roughness:.98,side:THREE.DoubleSide}));
+  if(!nativeOnly){
   this.cuts.material.onBeforeCompile=shader=>{patchVillageShader(shader,this.uniforms);shader.fragmentShader=shader.fragmentShader.replace('float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;','');};
   this.cuts.material.customProgramCacheKey=()=> 'village-cut-door-v2-fitted';
-  this.cuts.castShadow=true;this.cuts.receiveShadow=true;this.key=null;this.update(row);
+  this.cuts.castShadow=true;this.cuts.receiveShadow=true;
+  }else this.cuts.visible=false;
+  this.key=null;this.update(row);
  }
  update(row){
   const key=JSON.stringify(row.damage||{});if(key===this.key)return;
@@ -404,7 +408,7 @@ export class VillageDamageMask{
    }
   }
   this.uniforms.villageChanged.value=changed?1:0;this.texture.needsUpdate=true;
-  this.cuts.geometry.dispose();this.cuts.geometry=villageCutGeometry(row);this.cuts.visible=this.cuts.geometry.attributes.position.count>0;
+  if(!this.nativeOnly){this.cuts.geometry.dispose();this.cuts.geometry=villageCutGeometry(row);this.cuts.visible=this.cuts.geometry.attributes.position.count>0;}
  }
  attach(root,native=false){
   const copies=new Map(),owned=new Set(),uniforms=native?this.nativeUniforms:this.uniforms;
@@ -426,7 +430,7 @@ export class VillageDamageMask{
   });
   return ()=>{for(const m of owned)m.dispose();};
  }
- dispose(){this.texture.dispose();this.cuts.removeFromParent();this.cuts.geometry.dispose();this.cuts.material.map.dispose();this.cuts.material.dispose();}
+ dispose(){this.texture.dispose();this.cuts.removeFromParent();this.cuts.geometry?.dispose();this.cuts.material?.map?.dispose();this.cuts.material?.dispose();}
 }
 export class VillageRubble{
  constructor(scene){this.scene=scene;this.items=[];this.geometry=new THREE.DodecahedronGeometry(1,0);this.material=new THREE.MeshStandardMaterial({color:0x9d8873,roughness:.96});}

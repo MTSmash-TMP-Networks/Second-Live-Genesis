@@ -73,11 +73,8 @@ COPY scripts/download_vegetation.py scripts/download_service_assets.py ./
 RUN python -u download_vegetation.py --self-test && python -u download_vegetation.py /build/polyhaven
 
 FROM vegetation-assets AS traffic-assets
-COPY scripts/download_traffic.py scripts/bundle_premium_vehicles.py scripts/download_service_assets.py ./
-COPY optional-vehicles/ /build/optional-vehicles/
-RUN python -u bundle_premium_vehicles.py /build/optional-vehicles /build/polyhaven/premium-vehicles \
-    && python -u download_traffic.py /build/polyhaven/vehicles \
-    && rm -rf /build/optional-vehicles
+COPY scripts/bundle_premium_vehicles.py scripts/download_service_assets.py ./
+RUN python -u bundle_premium_vehicles.py /build/polyhaven/premium-vehicles
 # New CC0 village assets are qualified by the same native door tests.
 COPY scripts/download_modern_buildings.py ./
 RUN python -m pip install --no-cache-dir --only-binary=:all: Pillow==12.2.0
@@ -113,9 +110,6 @@ COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py gam
 COPY --chmod=0644 scripts/game_only_smoke.py /app/game_only_smoke.py
 COPY web/ /app/web/
 COPY --from=vehicle-audio /build/vehicle-audio /app/web/assets/vehicle-audio
-COPY optional-village/ /tmp/second-live-village/
-RUN python -c "from village_assets import bundle_village_assets; bundle_village_assets('/tmp/second-live-village','/app/web/assets/village')" \
-    && rm -rf /tmp/second-live-village
 RUN rm -f /app/web/scanner.html /app/web/panorama.html /app/web/capture.js /app/web/capture-flow.js /app/web/capture-quality.js /app/web/capture.css /app/web/panorama.js /app/web/panorama-flow.js /app/web/panorama.css /app/web/device-access.js /app/web/app.js /app/web/style.css /app/web/engine/capture-view.js
 COPY --from=avatar-check /build/renderer.bundle.js /app/web/engine/renderer.bundle.js
 COPY --from=renderer /build/THREE-LICENSE.txt /app/web/engine/THREE-LICENSE.txt
