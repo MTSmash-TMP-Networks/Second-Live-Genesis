@@ -225,7 +225,8 @@ function localAsset(path){
  return typeof path==='string'&&/^\/assets\/polyhaven\/vegetation\/[a-z0-9-]+\.(glb|png|jpg|jpeg)$/.test(path);
 }
 export class VegetationView{
- constructor(root){
+ constructor(root,{originalOnly=false}={}){
+  this.originalOnly=typeof window!=='undefined'||originalOnly;
   this.root=new THREE.Group();this.root.name='Natural ground vegetation';root.add(this.root);
   this.uniforms={plantTime:{value:0},plantWind:{value:.6}};
   this.doc=null;this.boxes=[];this.roads=[];this.sites=[];this.batches=[];this.pool=new Map();this.fallback=new Map();this.models=new Map();this.cards=new Map();this.last=null;this.key='';
@@ -235,7 +236,7 @@ export class VegetationView{
   const response=await fetch('/assets/polyhaven/vegetation/manifest.json',{cache:'no-store'});if(!response.ok)return;
   const m=await response.json(),loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder),textures=new THREE.TextureLoader();
   const read=async(path,space)=>{if(!localAsset(path))throw Error('Invalid plant asset path');const t=await textures.loadAsync(path);t.colorSpace=space;t.anisotropy=4;return t;};
-  await Promise.all(Object.entries(m.cards||{}).map(async([kind,entry])=>{
+  if(!this.originalOnly)await Promise.all(Object.entries(m.cards||{}).map(async([kind,entry])=>{
    if(!KINDS.includes(kind))return;
    try{const [map,alpha]=await Promise.all([read(entry.color,THREE.SRGBColorSpace),read(entry.alpha,THREE.NoColorSpace)]);this.cards.set(kind,atlasCard(map,alpha,kind));this.invalidate();}catch(e){console.warn('Vegetation card',kind,e.message||e);}
   }));
@@ -255,6 +256,7 @@ export class VegetationView{
  rebuildSites(){this.sites=plantSites(this.doc,this.boxes,this.roads);this.invalidate();for(const m of this.batches)m.visible=false;}
  clearBatches(){for(const m of this.batches){m.removeFromParent();m.dispose?.();}this.batches=[];this.pool.clear();}
  getFallback(kind,lowDetail){
+  if(this.originalOnly)throw Error('Procedural plant fixtures are not available in original-only mode');
   if(lowDetail&&this.cards.has(kind))return this.cards.get(kind);
   const key=kind+':'+lowDetail;
   if(!this.fallback.has(key))this.fallback.set(key,localPlant(kind,lowDetail));
@@ -294,6 +296,14 @@ export class VegetationView{
   }
   for(const [kind,items] of groups){
    const model=this.models.get(kind),limit=importedPlantLimit(kind,model);
+   if(this.originalOnly){
+    // Use only the selected real plant geometry, respecting the existing
+    // triangle budget across the whole visible range. No procedural/card bank.
+    if(!limit)continue;
+    items.sort((a,b)=>a.d-b.d);
+    this.batch(kind,'model',model.parts,items.slice(0,limit).map(x=>x.s));
+    continue;
+   }
    const near=[],local=[],far=[];
    if(limit)items.sort((a,b)=>a.d-b.d);
    for(const {s,d} of items){

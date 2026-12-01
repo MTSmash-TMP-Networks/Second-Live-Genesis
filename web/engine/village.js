@@ -64,7 +64,8 @@ export function orientCityModel(raw){
 }
 
 export class VillageView{
- constructor(scene,{stableLighting=false}={}){
+ constructor(scene,{stableLighting=false,originalOnly=false}={}){
+  this.originalOnly=typeof window!=='undefined'||originalOnly;
   this.root=new THREE.Group();this.root.name='Hidden village';scene.add(this.root);
   this.treeRoot=new THREE.Group();this.buildingRoot=new THREE.Group();this.roadRoot=new THREE.Group();
   this.interiorRoot=new THREE.Group();this.interiorRoot.name='Village furnished interiors';
@@ -72,7 +73,7 @@ export class VillageView{
   this.interior=new VillageInterior(this.interiorRoot,{stableLighting});
   this.cube=new THREE.BoxGeometry(1,1,1);
   this.forest=new VillageForest(this.treeRoot);
-  this.roads=new VillageRoads(this.roadRoot,(...args)=>this.box(...args),{stableLighting});
+  this.roads=new VillageRoads(this.roadRoot,(...args)=>this.box(...args),{stableLighting,originalOnly:this.originalOnly});
   this.walls=[0xb98d6c,0xd7bd9c,0xa5917c,0xb78a7a,0xd8c4ad,0x9f846d].map(color=>new THREE.MeshStandardMaterial({color,roughness:.93}));
   this.trim=new THREE.MeshStandardMaterial({color:0xb8ada0,roughness:.88});
   this.roof=new THREE.MeshStandardMaterial({color:0x43484b,roughness:.95});
@@ -223,7 +224,7 @@ export class VillageView{
    const root=e.imported||e.fallback;
    if(root)root.visible=visible&&(!e.row.fit?.nativeOnly||!!e.imported);
    if(e.doorPivot)e.doorPivot.visible=visible&&(e.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
-   if(e.mask?.cuts)e.mask.cuts.visible=!e.nativeOnly&&!e.row.fit?.nativeOnly&&visible&&(e.mask.cuts.geometry.attributes.position?.count||0)>0;
+   if(e.mask?.cuts)e.mask.cuts.visible=!this.originalOnly&&!e.nativeOnly&&!e.row.fit?.nativeOnly&&visible&&(e.mask.cuts.geometry.attributes.position?.count||0)>0;
   }
  }
  step(dt){
@@ -241,7 +242,7 @@ export class VillageView{
   const keys=['house-a','house-b','shop-a','shop-b'];
   if(typeof window==='undefined')return;
   const json=async url=>{try{const r=await fetch(url,{cache:'no-store'});return r.ok?await r.json():null;}catch{return null;}};
-  const [city,legacy]=await Promise.all([json('/assets/polyhaven/world-models/manifest.json'),json('/assets/village/manifest.json')]);
+  const [city,legacy]=await Promise.all([json('/assets/polyhaven/world-models/manifest.json'),this.originalOnly?Promise.resolve(null):json('/assets/village/manifest.json')]);
   const files=new Map((city?.format==='world-models-v1'&&Array.isArray(city.files)?city.files:[]).filter(f=>/^(house-a|house-b|shop-a|shop-b)-png\.glb$/.test(f.file||'')).map(f=>[f.file,f]));
   const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   // Sequential decoding caps texture memory and avoids four simultaneous
@@ -249,7 +250,7 @@ export class VillageView{
   for(const key of keys){
    this.modelStatus[key]='loading';
    const file=key+'-png.glb',record=files.get(file);
-   const attempts=record?[true,false]:[false];
+   const attempts=this.originalOnly?(record?[true]:[]):record?[true,false]:[false];
    let error='';
    for(const isCity of attempts){
     if(!isCity&&(!Array.isArray(legacy)||!legacy.includes(key)))continue;
@@ -294,7 +295,7 @@ export class VillageView{
   // No floor, facade, sign, window, furniture or replacement door meshes.
   // Keep the entire downloaded scene and the source material assignments.
   const releaseNative=entry.mask.attach(wrapper,true);
-  this.buildingRoot.remove(entry.fallback);entry.release?.();entry.fallback=null;entry.release=()=>{releaseNative();for(const g of apertureGeometry)g.dispose();};
+  entry.fallback?.removeFromParent();entry.release?.();entry.fallback=null;entry.release=()=>{releaseNative();for(const g of apertureGeometry)g.dispose();};
   entry.doorPivot?.removeFromParent();entry.doorPivot=null;
   for(const g of entry.doorGeometries||[])g.dispose();entry.doorGeometries=[];entry.slidingDoors=null;
   entry.nativeOnly=true;entry.nativeRoot=wrapper;entry.fittedRoot=null;entry.cityFit=!!asset.city;
@@ -304,14 +305,14 @@ export class VillageView{
   this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
   if(row.door?.usable===false)this.modelErrors[entry.key]='Originalmodell: kein begehbarer Eingang nachgewiesen';
   else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';
-  this.interior.set([...this.buildings.values()].filter(e=>!e.row.fit?.nativeOnly||!!e.imported).map(e=>e.row));
+  this.interior.set([...this.buildings.values()].filter(e=>!!e.imported||!this.originalOnly&&!e.row.fit?.nativeOnly).map(e=>e.row));
  }
  setRoads(roads){this.roads.set(roads);}
  set(rows,roads){
   this.setRoads(roads||[]);
   const buildings=rows.filter(r=>r.kind!=='tree'),active=new Set(buildings.map(r=>r.id));
   for(const [id,entry] of this.buildings)if(!active.has(id)){
-   this.buildingRoot.remove(entry.imported||entry.fallback);entry.doorPivot?.removeFromParent();for(const g of entry.doorGeometries||[])g.dispose();entry.release?.();entry.mask.dispose();this.buildings.delete(id);
+   (entry.imported||entry.fallback)?.removeFromParent();entry.doorPivot?.removeFromParent();for(const g of entry.doorGeometries||[])g.dispose();entry.release?.();entry.mask.dispose();this.buildings.delete(id);
   }
   for(const row of buildings){
    const current=this.buildings.get(row.id);
@@ -322,13 +323,13 @@ export class VillageView{
     }
     current.row=row;current.mask.update(row);this.updateDoor(current);continue;
    }
-   const entry={row,key:row.modelKey||row.kind+'-'+(row.variant<3?'a':'b'),cityFit:!!row.fit,fallback:this.fallbackBuilding(row),imported:null,mask:new VillageDamageMask(row)};
-   entry.release=entry.mask.attach(entry.fallback);
+   const entry={row,key:row.modelKey||row.kind+'-'+(row.variant<3?'a':'b'),cityFit:!!row.fit,fallback:this.originalOnly?null:this.fallbackBuilding(row),imported:null,mask:new VillageDamageMask(row,{nativeOnly:this.originalOnly})};
+   if(entry.fallback)entry.release=entry.mask.attach(entry.fallback);
    this.buildings.set(row.id,entry);
-   if(!row.fit?.nativeOnly){this.buildingRoot.add(entry.fallback,entry.mask.cuts);this.installDoor(entry);}
+   if(entry.fallback&&!row.fit?.nativeOnly){this.buildingRoot.add(entry.fallback,entry.mask.cuts);this.installDoor(entry);}
    this.installModel(entry);
   }
-  this.interior.set(buildings.filter(r=>!r.fit?.nativeOnly||!!this.buildings.get(r.id)?.imported));
+  this.interior.set(buildings.filter(r=>!!this.buildings.get(r.id)?.imported||!this.originalOnly&&!r.fit?.nativeOnly));
   this.forest.set(rows.filter(r=>r.kind==='tree'));
  }
 }

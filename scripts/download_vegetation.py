@@ -238,7 +238,6 @@ def main(root):
     manifest={'version':2,'format':'vegetation-source-v2','models':{},'cards':{},'files':[],
               'expected':list(TEVY_PLANTS),'errors':[]}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        card_job=pool.submit(poly_cards,root)
         jobs={kind:pool.submit(tevy_model,kind,spec) for kind,spec in TEVY_PLANTS.items()}
         for kind,job in jobs.items():
             try:
@@ -249,8 +248,6 @@ def main(root):
             except Exception as exc:
                 manifest['errors'].append({'kind':kind,'error':str(exc)[:240]})
                 print('Required vegetation download failed:',kind,str(exc),flush=True)
-        manifest['cards'],card_records=card_job.result()
-        manifest['files'].extend(card_records)
     (folder/'LICENSE.txt').write_text('Plant models: Tevy (https://tevy.dev/models), CC0 1.0. In-game changes: build-time texture conversion, instancing, scale and wind animation. Original model pages are recorded in manifest.json.\nFoliage textures: Poly Haven (https://polyhaven.com/), CC0 1.0.\n','utf8')
     tmp=folder/'manifest.json.tmp';tmp.write_text(json.dumps(manifest,indent=2),'utf8');tmp.replace(folder/'manifest.json')
     if manifest['errors']:

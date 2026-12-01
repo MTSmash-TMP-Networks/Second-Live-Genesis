@@ -1849,3 +1849,45 @@ console.log('Vehicle shadow follows interpolated chassis every frame without sta
  traffic.clear();assert.equal(actor.waterRipple.parent,null);
 }
 console.log('Sinking vehicle presentation, water ripple, no fire and no interaction with flooded wreck verified');
+
+// Browser original-only paths must also work in offline geometry tests. Old
+// procedural shapes above are fixtures only; none are allocated in the game.
+{
+ const countMeshes=root=>{let n=0;root.traverse(o=>{if(o.isMesh)n++;});return n;};
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true,originalOnly:true});
+ const row={id:'original-only-car',kind:'sedan',assetModel:'grand-tourer',color:'#223344',position:[0,0,0],yaw:0,speed:2,hp:100,npc:false};
+ traffic.sync([row],[],100,1000);
+ const actor=traffic.cars.get(row.id);
+ assert.equal(countMeshes(actor.root),0);assert.equal(actor.lights,null);
+ const pose=traffic.step(.016,{x:0,y:0,z:0},row.id,false,0,1016);
+ assert.equal(pose.id,row.id);assert.equal(actor.contactShadow,null);
+ traffic.clear();assert.equal(scene.children.length,0);
+ const signals=new TrafficSignalView(scene,{originalOnly:true});
+ signals.sync([{id:'original-only',arms:[{id:'a',position:[0,0,0],yaw:0,state:'green'}]}]);
+ const signal=signals.items.get('original-only:a');
+ assert.equal(signal.fallback,null);assert.equal(countMeshes(signal.root),0);
+ signals.clear();
+ const service=new VehicleServiceView(scene,false,{originalOnly:true});
+ service.sync({id:'s',origin:[0,0,0],parts:[{id:'fuel:canopy',bounds:[[0,0,0],[2,2,2]],color:'#ffffff',solid:true,hp:100}]},{id:'tow-service',position:[0,0,0],yaw:0,speed:0,phase:'idle'},100,1000);
+ assert.equal(service.partMeshes.size,0);
+ assert.deepEqual(service.truck.children,[service.ramp]);
+ service.clear();
+ const avatar=createCharacter(DEFAULT_CHARACTER,{originalOnly:true,legacyOnly:true,villageNpc:true});
+ assert.equal(countMeshes(avatar),0);assert.equal(avatar.userData.body.visible,false);
+ assert.equal(applyVillageStaffUniform(avatar,'market'),null);disposeCharacter(avatar);
+ const village=new VillageView(scene,{originalOnly:true});
+ village.set([{id:'original-only-house',kind:'house',variant:0,bounds:[[-10,0,-10],[8,5,8]],damage:{},fit:{nativeOnly:true}}],[]);
+ const house=village.buildings.get('original-only-house');
+ assert.equal(house.fallback,null);assert.equal(countMeshes(village.buildingRoot),0);
+ assert.equal(house.mask.cuts.isMesh,undefined);village.set([],[]);
+ const plants=new VegetationView(new THREE.Group(),{originalOnly:true});
+ plants.doc={};plants.sites=[{kind:'grass',x:0,y:0,z:0,yaw:0,scale:1}];
+ plants.update(1000,{x:0,z:0},{rain:0,storm:0});assert.equal(plants.batches.length,0);
+ assert.throws(()=>plants.getFallback('grass',true),/original-only/);
+ const geometry=new THREE.BoxGeometry(1,1,1),material=new THREE.MeshBasicMaterial();
+ plants.models.set('grass',{parts:[{geometry,material}],triangles:12});plants.invalidate();
+ plants.update(1001,{x:0,z:0},{rain:0,storm:0});
+ assert.equal(plants.batches.length,1);assert.equal(plants.batches[0].geometry,geometry);
+ plants.clear();geometry.dispose();material.dispose();
+}
+console.log('Original-only world: no duplicate placeholder cars, signals, service shells, avatars, buildings or plants');

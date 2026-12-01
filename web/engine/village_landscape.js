@@ -29,7 +29,8 @@ export function villageRoadMaterials(){
  return Object.fromEntries(['street','walk','path'].map(k=>[k,new THREE.MeshStandardMaterial({map:surfaceTexture(k),roughness:k==='street'?.96:1})]));
 }
 export class VillageRoads{
- constructor(root,box,{stableLighting=false}={}){
+ constructor(root,box,{stableLighting=false,originalOnly=false}={}){
+  this.originalOnly=typeof window!=='undefined'||originalOnly;
   this.root=root;this.box=box;this.materials=villageRoadMaterials();
   this.curb=new THREE.MeshStandardMaterial({color:0xaaa498,roughness:.91});
   this.edge=new THREE.MeshStandardMaterial({color:0x655a42,roughness:1});
@@ -133,11 +134,13 @@ export class VillageRoads{
      for(let z=start+offset;z<end-1;z+=14){
       const x=r.x+side*(r.w/2+2.10),armX=x-side*.40;
       this.lampSites.push({position:[x,0,z],yaw:-side*Math.PI/2});
+      if(!this.originalOnly){
       this.lampFallbackRoot.add(this.cylinder(x,.12,z,.19,.24,this.metal));
       this.lampFallbackRoot.add(this.cylinder(x,1.75,z,.065,3.45,this.metal));
       this.lampFallbackRoot.add(box([(x+armX)/2,3.41,z],[.65,.08,.10],this.metal,true));
       this.lampFallbackRoot.add(box([armX,3.40,z],[.49,.10,.37],this.metal,true));
       this.lampFallbackRoot.add(box([armX,3.32,z],[.34,.15,.26],this.lamp));
+      }
       const light=new THREE.PointLight(0xffe5bd,0,17,2);
       light.name='Village streetlight';light.position.set(armX,3.20,z);light.castShadow=false;light.visible=false;
       this.root.add(light);this.lights.push(light);
