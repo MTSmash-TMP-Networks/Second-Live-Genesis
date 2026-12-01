@@ -42,8 +42,8 @@ function updatePerformanceHud(now,jsMs){
   'Fahrer Echtmodell: '+cars.filter(a=>a.driver?.userData.realisticStatus==='ready').length+' | Lädt: '+cars.filter(a=>a.driver?.userData.realisticStatus==='loading').length+' | Fehler: '+cars.filter(a=>a.driver?.userData.realisticStatus==='fallback').length,
   'Fahrzeugbrand: '+cars.filter(a=>vehicleFireActive(a.row)).length+' | Wracks: '+cars.filter(a=>a.row.condition==='exploded').length,
   'Ehemalige Fahrer zu Fuß: '+peers.filter(a=>a.target.driverCar&&!a.target.dead).length,
-  'NPC-Reparatur: '+peers.filter(a=>a.target.activity==='repair').length+' | Motor-Aufnahmen: '+(audio.engineRecordings?.filter(Boolean).length||0)+'/3',
-  'Abschleppdienst: '+(freeState.towTruck?.phase||'nicht verfügbar')+' | Werkstatt: '+cars.filter(a=>a.row.serviceState==='repairing').length,
+  'NPC-Reparatur: '+(freeState.maintenance?.phase||'idle')+' | Offen: '+(freeState.maintenance?.pending||0)+' | Motor-Aufnahmen: '+(audio.engineRecordings?.filter(Boolean).length||0)+'/3',
+  'Abschleppdienst: '+(freeState.towTruck?.phase||'nicht verfügbar')+' | '+(freeState.towTruck?.reason||'')+' | Offen: '+(freeState.towTruck?.queued||0)+' | Werkstatt: '+cars.filter(a=>a.row.serviceState==='repairing').length,
   'Sichtweite: '+(freeView.viewRange?.far||130)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear||45)+'–'+Math.round(freeView.viewRange?.fogFar||85)+' m',
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms'
@@ -937,6 +937,7 @@ function applyFreeSnapshot(s,result,initial=false){
  if(result.terrain)freeView.setTerrain(s.terrain,result.terrainVisual);
  if(Array.isArray(result.impacts))s.impacts=result.impacts;
  freeView.syncImpactMarks(s.impacts||[],s.blocks,s.scenery||[]);
+ s.maintenance=result.maintenance||null;
  s.npcs=result.npcs||[];
  const nextShots=new Map();s.repairSounds??=new Map();
  for(const npc of s.npcs){

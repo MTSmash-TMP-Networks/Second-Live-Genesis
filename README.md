@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.39 · Village Animation Test Fix**
+**v0.15.40 · Repair & Recovery Reliability**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.40 – Repair & Recovery Reliability
+
+- Dorfbewohner beginnen nach acht ruhigen Sekunden mit Reparaturaufträgen. Feinere, räumlich indizierte Wegsuche, Öffnen intakter Türen, alternative Bewohner bei blockierten Wegen, sichtbare Arbeitsphase und Kollisionsschutz beim Wiederaufbau. Auch ehemalige Fahrer können helfen; private Spielerbauten bleiben unverändert.
+- Schuss- und Fahrzeugtreffer verwenden dieselbe serverseitige Baumfallrichtung und Zeit. Später eintretende Clients zeigen noch laufende Baumfälle; ältere Fälle werden nicht erneut abgespielt.
+- Abschleppdienst prüft Anfahrt, Ladebereich und Rückweg vor dem Aufladen, berücksichtigt blockierte Werkstattzufahrten und prüft freie Ausfahrten. Eine sichtbare Rampe und eine an den interpolierten LKW gekoppelte Fahrzeugpose stabilisieren den Transport. Reparierte Fahrzeuge fahren über eine kollisionsgeprüfte Route zurück auf die Straße. Bei erschöpftem Fahrerpool bringt ein temporärer Werkstattfahrer das Auto zu einem freien Stellplatz, ohne ehemalige Fahrer zu entfernen.
+- F3 zeigt offene Reparaturen, Arbeitsphase, Abschleppphase und Wartungsgrund. Nicht zugängliche Wracks und belegte Reparaturvolumen bleiben weiterhin zurückgestellt.
 
 ## Neu in 0.15.39 – Village Animation Test Fix
 

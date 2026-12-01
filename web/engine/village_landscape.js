@@ -209,11 +209,14 @@ export class VillageForest{
   if(pine){this.material.pine.map?.dispose();this.material.pine.map=pine;this.material.pine.needsUpdate=true;}
  }
  set(rows){
-  const key=rows.map(r=>r.id+':'+r.hp+':'+r.variant+':'+r.height+':'+r.bounds.flat().join(',')).join('|');if(key===this.key)return;this.key=key;
+  const key=rows.map(r=>r.id+':'+r.hp+':'+r.variant+':'+r.height+':'+r.bounds.flat().join(',')+':'+(r.fallAt??r.fallYaw??'')).join('|');if(key===this.key)return;this.key=key;
   const tiles=new Map(),next=new Map();
   for(const row of rows){
    const old=this.rows.get(row.id);
-   if(old?.hp>0&&row.hp<=0&&Number.isFinite(row.fallYaw))this.fall(old,row.fallYaw);
+   const recent=Number.isFinite(row.fallAge)&&row.fallAge<22;
+   if(row.hp<=0&&Number.isFinite(row.fallYaw)&&(!old||old.hp>0||old.fallAt!==row.fallAt)&& (recent||old?.hp>0&&!Number.isFinite(row.fallAge))){
+    this.fall({...row,hp:100},row.fallYaw,recent?Math.max(0,row.fallAge):0);
+   }
    if(row.hp>0&&this.falls.has(row.id))this.removeFall(row.id);
    next.set(row.id,row);const [b,s]=row.bounds,k=Math.floor((b[0]+s[0]/2)/32)+':'+Math.floor((b[2]+s[2]/2)/32);
    if(!tiles.has(k))tiles.set(k,[]);tiles.get(k).push(row);
@@ -244,7 +247,7 @@ export class VillageForest{
   }
   this.rangeAt=-Infinity;
  }
- fall(row,yaw){
+ fall(row,yaw,age=0){
   if(this.falls.has(row.id))this.removeFall(row.id);
   if(this.falls.size>=6)this.removeFall(this.falls.keys().next().value);
   const [b,s]=row.bounds,pivot=new THREE.Group(),origin=[b[0]+s[0]/2,b[1]+.28,b[2]+s[2]/2];
@@ -255,7 +258,9 @@ export class VillageForest{
    m.scale.set(...p.s);m.rotation.y=p.a;if(p.axis)m.quaternion.setFromUnitVectors(up,new THREE.Vector3(...p.axis).normalize());
    m.castShadow=false;m.receiveShadow=true;pivot.add(m);
   }
-  this.root.add(pivot);this.falls.set(row.id,{root:pivot,axis:new THREE.Vector3(-Math.cos(yaw),0,Math.sin(yaw)),age:0});
+  this.root.add(pivot);const axis=new THREE.Vector3(-Math.cos(yaw),0,Math.sin(yaw));
+  pivot.quaternion.setFromAxisAngle(axis,Math.min(1,age/1.35)**2*Math.PI*.48);
+  this.falls.set(row.id,{root:pivot,axis,age});
  }
  removeFall(id){const f=this.falls.get(id);if(f){f.root.removeFromParent();this.falls.delete(id);}}
  step(dt){

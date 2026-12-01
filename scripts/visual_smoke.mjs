@@ -651,6 +651,13 @@ import {villageTreeParts,VillageForest,VillageRoads} from './village_landscape.j
  forest.set([{...oak,hp:0,fallYaw:0}]);assert.equal(forest.falls.size,1);
  const fallen=forest.falls.get(oak.id).root;for(let i=0;i<20;i++)forest.step(.1);
  assert.ok(Math.abs(fallen.quaternion.x)>.6);forest.clearFalls();assert.equal(forest.falls.size,0);
+ // A late join must show the remaining fall animation, but not replay old falls.
+ forest.set([{...oak,hp:0,fallYaw:Math.PI/2,fallAt:10,fallAge:.8}]);
+ assert.equal(forest.falls.size,1);
+ assert.ok(Math.abs(forest.falls.get(oak.id).root.quaternion.z)>.1);
+ forest.clearFalls();
+ forest.set([{...oak,hp:0,fallYaw:Math.PI/2,fallAt:10,fallAge:23}]);
+ assert.equal(forest.falls.size,0);
  forest.set([oak]);
  forest.set([oak,{...oak,id:'far-oak',bounds:[[140,0,140],[1,6.5,1]]}]);
  forest.update({x:0,z:0},WORLD_PERFORMANCE_PROFILES[0],1000);
@@ -1112,7 +1119,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,towedVehiclePose} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1154,6 +1161,13 @@ console.log('Seated NPC identity transfers to pedestrian without allocating a ne
   {bounds:[[3,0,66.5],[27,.05,23]],color:'#55595c'},
   {bounds:[[11,4.1,68],[17,.46,10]],color:'#e8e9e7'}]};
  const tow={id:'tow-service',position:[9,.085,87],yaw:Math.PI/2,speed:0,phase:'idle',width:2.5,length:6.6,height:2.65};
+ const haul={...tow,phase:'haul',target:'car-test'};
+ const attached=towedVehiclePose(haul,'car-test','towing');
+ assert.ok(Math.abs(attached.position[0]-10.12)<1e-8);
+ assert.ok(Math.abs(attached.position[1]-.945)<1e-8);
+ assert.ok(Math.abs(attached.position[2]-87)<1e-8);
+ assert.equal(towedVehiclePose(haul,'another-car','towing'),null);
+ assert.equal(towedVehiclePose(haul,'car-test','unloading'),null);
  service.sync(station,tow,100,1000);
  assert.equal(scene.children.length,2);assert.equal(service.wheels.length,6);
  assert.ok(vehicleBlocked([tow],9,.085,87));assert.equal(nearestVehicle([tow],{x:9,y:0,z:87}),null);

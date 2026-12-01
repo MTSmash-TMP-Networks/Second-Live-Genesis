@@ -3,7 +3,8 @@ import heapq
 import math
 
 CELL=3.
-MARGIN=3.45
+MARGIN=1.30
+SPATIAL_BIN=8.
 PICKUP_WAIT=22.
 LOAD_SECONDS=3.
 UNLOAD_SECONDS=3.
@@ -61,15 +62,23 @@ def choose_station(world):
 
 class RecoveryGrid:
     """Lazy, incremental A* with bounded work per server poll."""
-    def __init__(self,world,parts):
-        self.terrain=world.terrain;self.blocked=set();self.cache={}
+    def __init__(self,world,parts,width=2.5,length=6.6,height=2.65):
+        self.terrain=world.terrain;self.blocked=set();self.cache={};self.edges={};self.bins={}
+        self.width=width;self.length=length;self.height=height;self.margin=min(MARGIN,width/2+.05)
+        from village_structure import prism_overlap
+        self.overlap=prism_overlap
         for part in parts:
             b,s=part['bounds']
+            # Keep exact obstacle geometry for directional segment checks.
+            extent=math.hypot(width,length)/2+.2
+            for i in range(math.floor((b[0]-extent)/SPATIAL_BIN),math.floor((b[0]+s[0]+extent)/SPATIAL_BIN)+1):
+                for j in range(math.floor((b[2]-extent)/SPATIAL_BIN),math.floor((b[2]+s[2]+extent)/SPATIAL_BIN)+1):
+                    self.bins.setdefault((i,j),[]).append(part)
             # Floors and high canopy roofs are not obstacles to a truck.
-            for i in range(max(-48,math.ceil((b[0]-MARGIN)/CELL)),min(48,math.floor((b[0]+s[0]+MARGIN)/CELL))+1):
-                for j in range(max(-48,math.ceil((b[2]-MARGIN)/CELL)),min(48,math.floor((b[2]+s[2]+MARGIN)/CELL))+1):
+            for i in range(max(-48,math.ceil((b[0]-self.margin)/CELL)),min(48,math.floor((b[0]+s[0]+self.margin)/CELL))+1):
+                for j in range(max(-48,math.ceil((b[2]-self.margin)/CELL)),min(48,math.floor((b[2]+s[2]+self.margin)/CELL))+1):
                     y=self.terrain.height(i*CELL,j*CELL)
-                    if b[1]+s[1]>y+.20 and b[1]<y+3.1:self.blocked.add((i,j))
+                    if b[1]+s[1]>y+.205 and b[1]<y+.205+height:self.blocked.add((i,j))
     def point(self,n):
         x,z=n[0]*CELL,n[1]*CELL
         return [x,self.terrain.height(x,z)+.085,z]
@@ -83,6 +92,27 @@ class RecoveryGrid:
             for a,b in ((2,0),(-2,0),(0,2),(0,-2)):
                 if abs(self.terrain.height(x+a,z+b)-y)>.66 or self.terrain.water(x+a,z+b)>y+.06:good=False;break
         self.cache[n]=good;return good
+    def clear(self,p,yaw):
+        a,b=abs(math.cos(yaw)),abs(math.sin(yaw))
+        width=self.width*a+self.length*b;length=self.width*b+self.length*a
+        x,y,z=p
+        if abs(x)+width/2>149.5 or abs(z)+length/2>149.5:return False
+        if self.terrain.water(x,z)>y+.05:return False
+        box=[x-width/2,y+.12,z-length/2];size=[width,self.height,length]
+        return not any(self.overlap(box,size,o) for o in self.bins.get((math.floor(x/SPATIAL_BIN),math.floor(z/SPATIAL_BIN)),()))
+    def segment(self,a,b,yaw=None):
+        d=math.hypot(a[0]-b[0],a[2]-b[2]);angle=yaw_to(a,b) if yaw is None else yaw
+        n=max(1,math.ceil(d/.65))
+        prev=a[1]
+        for i in range(n+1):
+            t=i/n;x=a[0]+(b[0]-a[0])*t;z=a[2]+(b[2]-a[2])*t;y=self.terrain.height(x,z)+.085
+            if abs(y-prev)>.40 or not self.clear([x,y,z],angle):return False
+            prev=y
+        return True
+    def edge(self,a,b):
+        key=tuple(sorted((a,b)))
+        if key not in self.edges:self.edges[key]=self.segment(self.point(a),self.point(b))
+        return self.edges[key]
     def nodes(self,p,r=2):
         i,j=round(p[0]/CELL),round(p[2]/CELL)
         nodes=[(i+a,j+b) for a in range(-r,r+1) for b in range(-r,r+1) if self.open((i+a,j+b))]
@@ -93,10 +123,16 @@ class RecoveryGrid:
 class RecoverySearch:
     def __init__(self,grid,start,goals):
         self.grid=grid;self.goals=set(goals);self.cost={};self.prev={};self.queue=[];self.done=False;self.path=None;self.expanded=0
-        starts=grid.nodes(start,1)
-        if not starts or not self.goals:self.done=True;return
-        n=starts[0];self.cost[n]=0.
-        heapq.heappush(self.queue,(self.heuristic(n),0.,n))
+        if not self.goals:self.done=True;return
+        # A replan may start between grid cells. A nearest cell on the
+        # opposite side of a wall is not a valid connection.
+        starts=grid.nodes(start,2)
+        for n in starts:
+            p=grid.point(n);cost=math.hypot(start[0]-p[0],start[2]-p[2])/CELL
+            if cost>.01 and not grid.segment(start,p):continue
+            self.cost[n]=cost;heapq.heappush(self.queue,(cost+self.heuristic(n),cost,n))
+            if len(self.cost)>=5:break
+        if not self.queue:self.done=True
     def heuristic(self,n):
         return min(math.hypot(n[0]-g[0],n[1]-g[1]) for g in self.goals)
     def advance(self,budget=100):
@@ -114,8 +150,7 @@ class RecoverySearch:
             for dx,dz in ((1,0),(-1,0),(0,1),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)):
                 q=(n[0]+dx,n[1]+dz)
                 if not self.grid.open(q):continue
-                if dx and dz and not (self.grid.open((n[0]+dx,n[1])) and self.grid.open((n[0],n[1]+dz))):continue
-                if abs(self.grid.point(q)[1]-self.grid.point(n)[1])>1.:continue
+                if not self.grid.edge(n,q):continue
                 new=cost+(1.414214 if dx and dz else 1.)
                 if new>=self.cost.get(q,math.inf):continue
                 self.cost[q]=new;self.prev[q]=n
@@ -126,13 +161,15 @@ class TowService:
         self.traffic=traffic;self.station=choose_station(world);self.target=None;self.phase='idle'
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
         self.yaw=math.pi/2;self.speed=0.;self.search=None;self.path=[];self.revision=-1
-        self.until=0.;self.retry=0.;self.blockedFor=0.;self.loadFrom=None;self.loadYaw=0.;self.job=0;self.attempts=0;self.returnPending=False
+        self.until=0.;self.retry=0.;self.blockedFor=0.;self.loadFrom=None;self.loadYaw=0.;self.job=0;self.attempts=0;self.returnPending=False;self.reason='idle';self.haulPath=[];self.waitSince=None;self.departures={}
     def solids(self):
         return [p for p in self.station['parts'] if p['solid']] if self.station else []
     def snapshot(self):
         if not self.station:return None
         return {'id':'tow-service','position':self.position[:],'yaw':self.yaw,'speed':self.speed,
-                'phase':self.phase,'target':self.target,'job':self.job,'width':2.5,'length':6.6,'height':2.65}
+                'phase':self.phase,'target':self.target,'job':self.job,'reason':self.reason,
+                'queued':sum(c.get('explodedAt') is not None and not c.get('towed') for c in self.traffic.cars.values()),
+                'width':2.5,'length':6.6,'height':2.65}
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p;yaw=self.yaw if yaw is None else yaw
         a,b=abs(math.cos(yaw)),abs(math.sin(yaw));w=2.5*a+6.6*b;l=2.5*b+6.6*a
@@ -142,12 +179,12 @@ class TowService:
     def reserved(self,b,s):
         return bool(self.station and overlap_box(b,s,*self.station['bounds']))
     def start_plan(self,world,destination,now,phase):
-        self.phase=phase;self.search=None;self.path=[];self.speed=0.;self.blockedFor=0.
+        self.phase=phase;self.search=None;self.path=[];self.speed=0.;self.blockedFor=0.;self.reason='planning'
         parts=list(world.solid_rows())
         from free_traffic import car_bounds
         parked=[{'bounds':car_bounds(c['position'],c['yaw'])} for c in self.traffic.cars.values()
                 if c['id']!=self.target and not c.get('towed') and abs(c['speed'])<.2 and
-                (not c.get('npc') or c.get('parked') or c['hp']<=0)]
+                (not c.get('npc') or c.get('parked') or c['hp']<=0 or self.attempts>0)]
         # The wreck is an obstacle for driving, but not for its own winch corridor.
         obstacles=parts+parked
         if phase=='pickup' and self.target in self.traffic.cars:
@@ -159,18 +196,21 @@ class TowService:
             if not wreck:return
             goals=[]
             nearby=[o for o in parts+parked if all(o['bounds'][0][i]-13.<=destination[i]<=o['bounds'][0][i]+o['bounds'][1][i]+13. for i in (0,2))]
-            for n in grid.nodes(destination,3):
+            for n in grid.nodes(destination,4):
                 p=grid.point(n);distance=math.hypot(p[0]-destination[0],p[2]-destination[2])
-                if not 5.8<=distance<=9.:continue
+                if not 5.8<=distance<=10.5:continue
                 yaw=yaw_to(destination,p)
                 # The winch's short fictional transfer must have an open
                 # approach; a wreck inside an inaccessible room waits.
                 samples=[[destination[k]+(p[k]-destination[k])*t for k in range(3)] for t in (.20,.4,.6,.8)]
                 if any(vehicle_solid_intersects(q,yaw,o) for o in nearby for q in samples):continue
+                if not grid.clear(p,yaw):continue
                 if not self.dynamic_clear(world,p,yaw,None,parts):continue
                 goals.append(n)
         else:
             goals=grid.nodes(destination,0)
+            if phase in ('haul','checking-haul'):
+                goals=[n for n in goals if grid.clear(grid.point(n),math.pi/2)]
         self.search=grid.plan(self.position,goals);self.revision=world.revision
     def dynamic_clear(self,world,p,yaw,ignore=None,parts=None):
         b,s=self.bounds(p,yaw)
@@ -205,11 +245,38 @@ class TowService:
         return q
     def attach(self,c):
         c.update(position=self.bed(),yaw=self.yaw,speed=self.speed,towed=True,serviceState='towing')
+    def load_clear(self,world,c,yaw,parts):
+        from free_traffic import local_point,car_bounds,vehicle_solid_intersects
+        to=local_point(self.position,yaw,0,1.12);to[1]=self.position[1]+.86
+        origin=c['position']
+        nearby=[o for o in parts if all(o['bounds'][0][i]-13<=origin[i]<=o['bounds'][0][i]+o['bounds'][1][i]+13 for i in (0,2))]
+        for t in (0.,.20,.40,.60,.80,1.):
+            p=[a+(b-a)*t for a,b in zip(origin,to)];p[1]+=math.sin(math.pi*t)*.35
+            a=c['yaw']+math.remainder(yaw-c['yaw'],2*math.pi)*t
+            if any(vehicle_solid_intersects(p,a,o) for o in nearby):return False
+            box=car_bounds(p,a)
+            if any(o is not c and not o.get('towed') and overlap_box(*box,*car_bounds(o['position'],o['yaw'])) for o in self.traffic.cars.values()):return False
+            if any(not r.get('vehicle') and r.get('hp',100)>0 and overlap_box(*box,*world.body_box(r['position'])) for r in [*world.players.values(),*world.village.npcs]):return False
+        return True
     def eligible(self,now):
-        if any(c.get('serviceState') in ('repairing','departing') for c in self.traffic.cars.values()):return []
-        return sorted((c for c in self.traffic.cars.values() if c.get('explodedAt') is not None and
-                       now-c['explodedAt']>=PICKUP_WAIT and c.get('owner') is None and not c.get('serviceState') and
-                       now>=c.get('towRetryAt',0.)),key=lambda c:(math.dist(self.position,c['position']),c['explodedAt'],c['id']))
+        # Reserve only the actual workshop/loading lane. A repaired car that
+        # has already left the yard must not stop all further recoveries.
+        from free_traffic import car_bounds
+        bay=self.station['bay'];drop=self.station['drop']
+        lane=([drop[0]-2.,bay[1],bay[2]-3.2],[bay[0]-drop[0]+5.,3.,6.4])
+        blocked=[]
+        for c in self.traffic.cars.values():
+            if not c.get('towed') and overlap_box(*car_bounds(c['position'],c['yaw']),*lane):blocked.append(c)
+        # A wreck in the loading lane is itself an urgent recovery job.
+        # Healthy vehicles or a workshop job must clear it first.
+        if any(c.get('explodedAt') is None or c.get('serviceState') for c in blocked):
+            self.reason='workshop-lane-occupied';return []
+        jobs=[c for c in self.traffic.cars.values() if c.get('explodedAt') is not None and
+              now-c['explodedAt']>=PICKUP_WAIT and c.get('owner') is None and not c.get('serviceState') and
+              now>=c.get('towRetryAt',0.)]
+        if blocked:
+            ids={c['id'] for c in blocked};jobs=[c for c in jobs if c['id'] in ids]
+        return sorted(jobs,key=lambda c:(math.dist(self.position,c['position']),c['explodedAt'],c['id']))
     def dispatch(self,world,now):
         jobs=self.eligible(now)
         if not jobs:return False
@@ -220,7 +287,7 @@ class TowService:
         c=self.traffic.cars.get(self.target)
         if c and c.get('towed'):return
         if c and c.get('explodedAt') is not None:c['towRetryAt']=now+20.
-        self.target=None;self.retry=now;self.search=None;self.path=[];self.speed=0.
+        self.target=None;self.retry=now;self.search=None;self.path=[];self.haulPath=[];self.speed=0.;self.waitSince=None
         # Never drive home just because the first wreck is inaccessible.
         # Start planning the next eligible job from the current position.
         if self.dispatch(world,now):return
@@ -235,6 +302,23 @@ class TowService:
                 self.attempts=0;self.start_plan(world,self.station['home'],now,'return')
             return
         if self.phase=='return' and self.dispatch(world,now):return
+        if self.phase=='checking-haul':
+            if not c or c.get('explodedAt') is None:self.cancel(world,now);return
+            self.search.advance(100)
+            if not self.search.done:return
+            if not self.search.path:
+                self.reason='no-haul-route';self.cancel(world,now);return
+            self.haulPath=self.search.path;self.search=None
+            self.phase='ready-load';self.waitSince=now
+        if self.phase=='ready-load':
+            if not c or c.get('explodedAt') is None:self.cancel(world,now);return
+            yaw=yaw_to(c['position'],self.position)
+            if not self.dynamic_clear(world,self.position,yaw,c['id'],parts) or not self.load_clear(world,c,yaw,parts):
+                self.reason='loading-area-blocked'
+                if now-self.waitSince>6.:self.cancel(world,now)
+                return
+            self.yaw=yaw;self.loadFrom=c['position'][:];self.loadYaw=c['yaw'];self.reason='loading'
+            self.phase='loading';self.until=now+LOAD_SECONDS;c.update(towed=True,serviceState='loading');return
         if self.phase in ('pickup','haul','return'):
             if self.phase=='pickup' and (not c or c.get('explodedAt') is None):self.cancel(world,now);return
             dest=c['position'] if self.phase=='pickup' else self.station['drop'] if self.phase=='haul' else self.station['home']
@@ -250,8 +334,9 @@ class TowService:
                     elif self.phase=='return':self.phase='idle';self.returnPending=True;self.retry=now+4.
                     else:self.retry=now+4.;self.speed=0.
                     return
-                self.path=path
+                self.path=path;self.reason='driving'
             if not self.move(world,dt,parts):
+                self.reason='route-blocked'
                 self.blockedFor+=dt
                 if self.blockedFor>3.:
                     self.attempts+=1
@@ -268,20 +353,18 @@ class TowService:
             self.speed=0.
             if self.phase=='return':
                 if self.dynamic_clear(world,self.position,math.pi/2,None,parts):self.yaw=math.pi/2
-                self.phase='idle';self.target=None;self.returnPending=False;return
+                self.phase='idle';self.reason='idle';self.target=None;self.returnPending=False;return
             if self.phase=='pickup':
                 if not c:return self.cancel(world,now)
-                yaw=yaw_to(c['position'],self.position)
-                # Reverse the rear bed toward the stationary wreck.
-                if not self.dynamic_clear(world,self.position,yaw,c['id'],parts):
-                    self.cancel(world,now);return
-                self.yaw=yaw;self.loadFrom=c['position'][:];self.loadYaw=c['yaw']
-                self.phase='loading';self.until=now+LOAD_SECONDS;c.update(towed=True,serviceState='loading');return
+                # Confirm that a loaded truck can actually get back to the
+                # workshop before committing the wreck to the flatbed.
+                self.start_plan(world,self.station['drop'],now,'checking-haul');return
             if self.phase=='haul':
                 if not self.dynamic_clear(world,self.position,math.pi/2,self.target,parts):
                     self.retry=now+2.;return
                 self.yaw=math.pi/2
                 if c:self.attach(c)
+                self.reason='unloading'
                 self.phase='unloading';self.until=now+UNLOAD_SECONDS;self.loadFrom=self.bed();self.loadYaw=self.yaw
                 if c:c.update(serviceState='unloading',speed=0.)
                 return
@@ -290,7 +373,7 @@ class TowService:
             c['position']=[a+(b-a)*t for a,b in zip(self.loadFrom,to)];c['position'][1]+=math.sin(math.pi*t)*.35
             c['yaw']=self.loadYaw+math.remainder(self.yaw-self.loadYaw,2*math.pi)*t
             if now>=self.until:
-                self.attach(c);self.start_plan(world,self.station['drop'],now,'haul')
+                self.attach(c);self.phase='haul';self.reason='driving';self.path=self.haulPath;self.haulPath=[];self.search=None;self.attempts=0;self.retry=now;self.blockedFor=0.
             return
         if self.phase=='unloading' and c:
             bay=self.station['bay'];from free_traffic import car_bounds
@@ -298,7 +381,10 @@ class TowService:
             busy=any(o is not c and overlap_box(b,s,*car_bounds(o['position'],o['yaw'])) for o in self.traffic.cars.values())
             busy=busy or any(not r.get('vehicle') and overlap_box(b,s,*world.body_box(r['position'])) for r in world.players.values())
             busy=busy or any(r['hp']>0 and overlap_box(b,s,*world.body_box(r['position'])) for r in world.village.npcs)
-            if busy:self.until+=dt;return
+            from village_structure import prism_overlap
+            busy=busy or any(prism_overlap(b,s,o) for o in parts)
+            if busy:self.reason='workshop-blocked';self.until+=dt;return
+            self.reason='unloading'
             t=max(0.,min(1.,1-(self.until-now)/UNLOAD_SECONDS))
             c['position']=[a+(b-a)*t for a,b in zip(self.loadFrom,bay)]
             c['yaw']=self.loadYaw+math.remainder(math.pi/2-self.loadYaw,2*math.pi)*t;c['speed']=0.
@@ -332,22 +418,81 @@ class TowService:
                 c.update(avatar=old['avatar'].copy(),driverGeneration=serial//11,driverAway=False)
                 world.village.npcs.remove(old)
             else:
-                c.update(serviceState=None,npc=False,parked=True,abandoned=None);return
-        # From the workshop, follow the driveway to the west traffic loop.
-        route=self.traffic.routes[2]
-        join=min(range(0,math.ceil(route.length),2),key=lambda d:math.hypot(route.sample(d)[0],route.sample(d)[1]-62.))
-        x,z,yaw=route.sample(join)
-        drop=self.station['drop'];drive=self.station['driveway'];lane=[self.station['home'][0],.085,drop[2]]
-        c.update(serviceState='departing',servicePath=[drop[:],lane,drive[:],[0.,.085,62.],[x,world.terrain.height(x,z)+.085,z]],
-                 serviceRoute=2,serviceDistance=join,npc=True,parked=False,abandoned=None)
+                # The finite roster is exhausted. A workshop valet moves the
+                # car out of the bay into a free roadside parking spot.
+                # Never leave a repaired, driverless car blocking the workshop.
+                c['serviceAvatar']={**c['avatar'],'model':3}
+        # Use the same obstacle-aware route search for workshop departures.
+        c.update(serviceState='departing',npc=True,parked=False,abandoned=None,
+                 parkAfterService=bool(c.get('driverAway')),speed=0.)
+        self.departures.pop(c['id'],None)
+    def departure_plan(self,world,c,parts):
+        from free_traffic import car_bounds,local_point,WIDTH,LENGTH,HEIGHT
+        parked=[{'bounds':car_bounds(o['position'],o['yaw'])} for o in self.traffic.cars.values()
+                if o is not c and not o.get('towed') and abs(o['speed'])<.2]
+        grid=RecoveryGrid(world,[*parts,*parked,{'bounds':self.bounds()}],WIDTH,LENGTH,HEIGHT)
+        # Choose several genuinely reachable joins on the road network, not
+        # a fixed point at (0,62) which may be occupied or off the road.
+        driveway=self.station['driveway'];samples=[]
+        for index in (2,3):
+            if index>=len(self.traffic.routes):continue
+            route=self.traffic.routes[index]
+            for d in range(0,math.ceil(route.length),4):
+                x,z,yaw=route.sample(d)
+                p=[x,world.terrain.height(x,z)+.085,z]
+                samples.append((math.hypot(x-driveway[0],z-driveway[2]),index,d,p,yaw))
+        goals={}
+        for _,index,d,p,yaw in sorted(samples,key=lambda v:v[0])[:48]:
+            points=[p]
+            if c.get('parkAfterService'):
+                points=[local_point(p,yaw,x,0.) for x in (-5.2,5.2)]
+            for q in points:
+                q[1]=world.terrain.height(q[0],q[2])+.085
+                if not grid.clear(q,yaw) or self.traffic.occupied(world,c,q,yaw,parts):continue
+                for n in grid.nodes(q,1):
+                    if not grid.segment(grid.point(n),q):continue
+                    goals.setdefault(n,(index,d,q,yaw))
+                    break
+            if len(goals)>=12:break
+        return {'search':grid.plan(c['position'],goals),'goals':goals,'path':None,'goal':None,
+                'next':world.clock(),'blocked':0.}
     def depart(self,world,c,step,parts):
-        path=c.get('servicePath',[])
+        now=world.clock();key=c['id'];state=self.departures.get(key)
+        # Let the truck vacate the unloading lane first. This avoids two
+        # service vehicles waiting nose-to-nose inside the workshop.
+        if self.phase=='return' and math.hypot(self.position[0]-self.station['drop'][0],self.position[2]-self.station['drop'][2])<5. and self.attempts<2:
+            c['speed']=0.;return
+        if state is None:
+            state=self.departure_plan(world,c,parts);self.departures[key]=state
+        if state['search']:
+            if now+1e-8<state['next']:return
+            state['next']=now+.04
+            state['search'].advance(72)
+            if not state['search'].done:return
+            path=state['search'].path;state['search']=None
+            if not path:
+                state['next']=now+2.;state['path']=None;return
+            last=path[-1];node=(round(last[0]/CELL),round(last[2]/CELL))
+            state['goal']=state['goals'][node];state['path']=path+[state['goal'][2]]
+        if state['path'] is None:
+            if now>=state['next']:self.departures.pop(key,None)
+            c['speed']=0.;return
+        path=state['path']
         if not path:
-            route=self.traffic.routes[c['serviceRoute']];x,z,yaw=route.sample(c['serviceDistance'])
-            c.update(serviceState=None,route=c['serviceRoute'],d=c['serviceDistance'],position=[x,world.terrain.height(x,z)+.085,z],yaw=yaw,speed=0.);return
+            index,d,q,yaw=state['goal']
+            if self.traffic.occupied(world,c,q,yaw,parts):
+                state['blocked']+=step
+                if state['blocked']>2.:self.departures.pop(key,None)
+                c['speed']=0.;return
+            parked=c.pop('parkAfterService',False);c.pop('serviceAvatar',None)
+            c.update(serviceState=None,route=index,d=d,position=q[:],yaw=yaw,speed=0.,npc=not parked,parked=parked,abandoned=None)
+            self.departures.pop(key,None);return
         p=c['position'];goal=path[0];distance=math.hypot(goal[0]-p[0],goal[2]-p[2])
-        if distance<.12:path.pop(0);c['speed']=0.;return
+        if distance<.025:path.pop(0);c['speed']=0.;return
         yaw=yaw_to(p,goal);amount=min(distance,4.5*step)
         q=[p[k]+(goal[k]-p[k])*amount/distance for k in range(3)];q[1]=world.terrain.height(q[0],q[2])+.085
-        if self.traffic.occupied(world,c,q,yaw,parts):c['speed']=0.;return
-        c.update(position=q,yaw=yaw,speed=4.5,brake=False)
+        if self.traffic.occupied(world,c,q,yaw,parts):
+            c['speed']=0.;state['blocked']+=step
+            if state['blocked']>2.:self.departures.pop(key,None)
+            return
+        state['blocked']=0.;c.update(position=q,yaw=yaw,speed=4.5,brake=False)

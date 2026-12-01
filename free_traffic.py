@@ -171,7 +171,7 @@ class Traffic:
         for c in self.cars.values():
             owner=players.get(c['owner'])
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
-                         'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c['avatar'] if c['npc'] else None,
+                         'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('serviceAvatar',c['avatar']) if c['npc'] else None,
                          'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') else 0.,
                          'engineLoad':c.get('engineLoad',0.),'shiftSeq':c.get('shiftSeq',0),'shiftLeft':c.get('shiftLeft',0.),
                          'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),
@@ -207,7 +207,7 @@ class Traffic:
             self.release(owner,row,now)
             spawn=world.vehicle_explosion_spawn()
             row.update(hp=100,life=row['life']+1,position=spawn,yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk')
-        if c['npc']:
+        if c['npc'] and not c.get('driverAway'):
             p=self.safe_exit(world,c)
             driver=self.disembark_npc(world,c,p if p is not None else c['position'],now)
             if p is None:world.village.damage_npc(driver,None,100,now,'vehicle')
@@ -228,6 +228,8 @@ class Traffic:
 
     def escape_burning_car(self,world,c,now):
         if not c['npc'] or abs(c['speed'])>2.2:return False
+        if c.get('driverAway'):
+            c.update(npc=False,speed=0.,steer=0.,brake=True,input=[0.,0.]);return True
         p=self.safe_exit(world,c)
         if p is None:return False
         self.disembark_npc(world,c,p,now)
@@ -415,7 +417,9 @@ class Traffic:
             for c in self.cars.values():
                 if c.get('towed') or c.get('serviceState')=='repairing':continue
                 if c.get('serviceState')=='departing':
-                    if c.get('fireAt') is not None or c['hp']<=0:c.update(serviceState=None,servicePath=[])
+                    if c.get('fireAt') is not None or c['hp']<=0:
+                        c.update(serviceState=None);c.pop('parkAfterService',None);c.pop('serviceAvatar',None)
+                        if self.service:self.service.departures.pop(c['id'],None)
                     elif self.service:
                         self.service.depart(world,c,step,static);continue
                 p=c['position'];yaw=c['yaw'];old=c['speed']

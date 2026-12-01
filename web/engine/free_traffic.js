@@ -428,7 +428,7 @@ export class VehicleMotion{
    this.offset+=bounded((received-time-this.offset)*.12,-12,12);
   }
   this.identity=identity;
-  const sample={time,position:row.position.slice(),yaw:row.yaw,speed:row.speed||0,steer:row.steer||0};
+  const sample={time,position:row.position.slice(),yaw:row.yaw,speed:row.speed||0,steer:row.steer||0,serviceState:row.serviceState,phase:row.phase,target:row.target};
   if(this.samples.at(-1)?.time===time)this.samples[this.samples.length-1]=sample;else this.samples.push(sample);
   if(this.samples.length>10)this.samples.shift();
  }
@@ -439,7 +439,8 @@ export class VehicleMotion{
   while(this.samples.length>2&&this.samples[1].time<=this.playhead)this.samples.shift();
   const a=this.samples[0],b=this.samples[1]||a,t=b.time>a.time?bounded((this.playhead-a.time)/(b.time-a.time),0,1):0;
   return {position:a.position.map((v,i)=>v+(b.position[i]-v)*t),yaw:a.yaw+angleDelta(a.yaw,b.yaw)*t,
-   speed:a.speed+(b.speed-a.speed)*t,steer:a.steer+(b.steer-a.steer)*t};
+   speed:a.speed+(b.speed-a.speed)*t,steer:a.steer+(b.steer-a.steer)*t,
+   serviceState:(t>=1?b:a).serviceState,phase:(t>=1?b:a).phase,target:(t>=1?b:a).target};
  }
 }
 
@@ -660,8 +661,13 @@ function serviceSign(root,owned,label,p,width,height,yaw=0){
  const geometry=new THREE.PlaneGeometry(width,height),mesh=new THREE.Mesh(geometry,material);
  mesh.position.set(...p);mesh.rotation.y=yaw;root.add(mesh);owned.push(map,material,geometry);
 }
+export function towedVehiclePose(truck,id,state){
+ if(truck?.phase!=='haul'||truck.target!==id||state!=='towing')return null;
+ const [x,y,z]=truck.position,angle=truck.yaw;
+ return {position:[x+Math.sin(angle)*1.12,y+.86,z+Math.cos(angle)*1.12],yaw:angle};
+}
 export class VehicleServiceView{
- constructor(scene){this.scene=scene;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.wheelPhase=0;}
+ constructor(scene){this.scene=scene;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;}
  sync(station,row,trafficTime,received){
   const key=station?JSON.stringify([station.id,station.origin]):null;
   if(key!==this.stationKey){
@@ -707,6 +713,8 @@ export class VehicleServiceView{
   body(steel,[0,.60,-3.27],[2.41,.22,.14]);
   body(deck,[0,.75,.96],[2.48,.20,4.77]);
   body(steel,[0,.92,-1.30],[2.41,.26,.38]);
+  const ramp=new THREE.Group();ramp.position.set(0,.85,3.33);root.add(ramp);this.ramp=ramp;
+  solid(ramp,deck,[0,0,1.10],[2.36,.10,2.20],coarseBox);ramp.visible=false;
   for(const x of [-1.19,1.19]){
    body(steel,[x,.87,.96],[.08,.12,4.70]);
    for(let z=-.90;z<3.19;z+=.42)body(steel,[x*.82,.861,z],[.19,.025,.08]);
@@ -723,8 +731,9 @@ export class VehicleServiceView{
  }
  step(player,dt,now,time,scoped=false){
   if(this.station)this.station.visible=Math.hypot(this.station.position.x-player.x,this.station.position.z-player.z)<(scoped?345:145);
-  if(!this.truck||!this.row)return;
-  const pose=this.motion.frame(now)||this.row;this.truck.position.set(...pose.position);this.truck.rotation.y=pose.yaw;
+  this.renderPose=null;if(!this.truck||!this.row)return;
+  const pose=this.motion.frame(now)||this.row;this.renderPose=pose;this.truck.position.set(...pose.position);this.truck.rotation.y=pose.yaw;
+  if(this.ramp){const loading=['loading','unloading'].includes(pose.phase);this.ramp.visible=loading;this.ramp.rotation.x=loading?.40:0;}
   this.truck.visible=Math.hypot(pose.position[0]-player.x,pose.position[2]-player.z)<(scoped?345:130);
   if(!this.truck.visible)return;
   this.wheelPhase=(this.wheelPhase+(pose.speed||0)*dt/.43)%(2*Math.PI);
@@ -734,7 +743,7 @@ export class VehicleServiceView{
  clear(){
   this.station?.removeFromParent();this.truck?.removeFromParent();
   for(const r of this.owned)r.dispose?.();
-  this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;
+  this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;
  }
 }
 
@@ -862,11 +871,18 @@ export class TrafficView{
    if(u.realistic||u.realisticStatus==='loading'||now<(u.realisticRetryAt||0))return;
    prepareRealistic(root,u.character,CHARACTER_OPTIONS);driverBusy=true;this.driverLoadAt=now;
   };
+  this.service.step(player,dt,now,this.time,scoped);
   for(const a of ordered){
    const r=a.row,pose=r.id!==own?a.motion.frame(now):null,target=new THREE.Vector3(...(pose?.position||r.position));
    if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,r.id===own?1-Math.exp(-dt*22):t);
    if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*(r.id===own?1-Math.exp(-dt*22):t);
    a.root.rotation.order='YXZ';a.root.rotation.x+=((r.pitch||0)-a.root.rotation.x)*t;a.root.rotation.z+=((r.roll||0)-a.root.rotation.z)*t;
+   const truck=this.service.renderPose;
+   const attached=towedVehiclePose(truck,r.id,pose?.serviceState??r.serviceState);
+   if(attached){
+    a.root.position.set(...attached.position);
+    a.root.rotation.set(0,attached.yaw,0,'YXZ');
+   }
    const dist=Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z);
    const profile=this.performance;
    a.root.visible=dist<(scoped?345:profile?.carRadius||190)||r.id===own;
@@ -882,7 +898,7 @@ export class TrafficView{
     if(a.driver)a.driver.visible=false;
     continue;
    }
-   a.phase=(a.phase+(pose?.speed??(Number(r.speed)||0))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
+   a.phase=(a.phase+(attached||r.towed?0:(pose?.speed??(Number(r.speed)||0)))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
    const steer=-(pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035);
    for(const w of a.model.wheels){
     if(w.pivot){w.pivot.rotation.y=w.front?steer:0;w.spin.rotation.x=-a.phase;}
@@ -952,7 +968,6 @@ export class TrafficView{
    }
   }
   this.fireFX?.step(this.cars,player,this.time,now,this.performance);
-  this.service.step(player,dt,now,this.time,scoped);
   return ownPose;
  }
  clear(){this.service.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}

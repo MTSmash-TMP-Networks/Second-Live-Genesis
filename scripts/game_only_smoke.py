@@ -278,6 +278,9 @@ class GameOnlyTest(unittest.TestCase):
                 now[0]=100.+PICKUP_WAIT+i*.25
                 service.tick(world,now[0],.25,parts)
                 seen.add(service.phase)
+                if c.get('serviceState')=='towing':
+                    for a,b in zip(c['position'],service.bed()):self.assertAlmostEqual(a,b)
+                    self.assertTrue(c['towed'])
                 if c.get('serviceState')=='repairing':
                     self.assertEqual(c['position'],service.station['bay'])
                     self.assertFalse(c['towed'])
@@ -287,7 +290,7 @@ class GameOnlyTest(unittest.TestCase):
                 if c.get('serviceState')=='departing':
                     service.depart(world,c,.25,parts)
                 if repaired and c['hp']==100 and c.get('serviceState') is None and service.phase=='idle':break
-            self.assertTrue({'pickup','loading','haul','unloading','return'}<=seen)
+            self.assertTrue({'pickup','checking-haul','loading','haul','unloading','return'}<=seen)
             self.assertTrue(repaired)
             self.assertEqual(c['hp'],100)
             self.assertEqual(c['damage'],[0]*4)
@@ -1470,6 +1473,10 @@ class GameOnlyTest(unittest.TestCase):
             now[0]+=.6;second=pulse([-1,0,0])
             self.assertTrue(second['shot']['impact'])
             self.assertEqual(world.village.rows[tree['id']]['hp'],0)
+            self.assertAlmostEqual(world.village.rows[tree['id']]['fallYaw'],math.pi/2)
+            self.assertEqual(world.village.rows[tree['id']]['fallAt'],now[0])
+            fallen=next(r for r in second['scenery'] if r['id']==tree['id'])
+            self.assertAlmostEqual(fallen['fallAge'],0.)
             self.assertFalse(world.blocked([x,0,z]))
             reopened=FreeWorld(tmp,lambda:now[0])
             self.assertEqual(reopened.village.rows[tree['id']]['hp'],0)

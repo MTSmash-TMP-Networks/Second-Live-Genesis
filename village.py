@@ -276,12 +276,16 @@ class Village:
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
                  'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar')}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and now-r['dead_at']<NPC_CORPSE_SECONDS]
-    def damage_tree(self,row,damage):
+    def damage_tree(self,row,damage,fall_yaw=None):
         if row['kind']!='tree':return 'Gebaeude'
         hp=max(0,row['hp']-damage)
         due=self.regrow_at.get(row['id']) if hp==0 and row['hp']==0 else self.wall_clock()+TREE_REGROW_SECONDS if hp==0 else None
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('UPDATE village_state SET hp=?,regrow_at=? WHERE id=?',(hp,due,row['id']))
+        if hp==0 and row['hp']>0:
+            # Both shots and vehicle impacts share the same falling event.
+            row['fallYaw']=math.remainder(fall_yaw,2*math.pi) if isinstance(fall_yaw,(int,float)) and math.isfinite(fall_yaw) else 0.
+            row['fallAt']=self.clock()
         row['hp']=hp
         if due is not None:self.regrow_at[row['id']]=due
         return 'Baum gefaellt' if not hp else 'Baum beschaedigt'
@@ -299,7 +303,7 @@ class Village:
         with closing(sqlite3.connect(self.path)) as db,db:
             db.executemany('UPDATE village_state SET hp=100,regrow_at=NULL WHERE id=?',((key,) for key in ready))
         for key in ready:
-            self.rows[key]['hp']=100;self.rows[key].pop('fallYaw',None)
+            self.rows[key]['hp']=100;self.rows[key].pop('fallYaw',None);self.rows[key].pop('fallAt',None)
             del self.regrow_at[key]
         return True
     def damage_npc(self,npc,player,damage,now,zone='torso'):

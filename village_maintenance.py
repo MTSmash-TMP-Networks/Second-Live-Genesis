@@ -1,11 +1,13 @@
 """Bounded pedestrian maintenance jobs for the existing village residents."""
 import heapq
 import math
-from village_structure import prism_overlap
+from village_structure import prism_overlap, prism_ray
 
-QUIET_SECONDS=20.
+QUIET_SECONDS=8.
 WORK_SECONDS=3.
-STEP=0.8
+STEP=.4
+BIN=4.
+MAX_DISTANCE=62.
 
 def horizontal_distance(p,part):
     b,s=part['bounds']
@@ -16,32 +18,53 @@ class FootRoute:
     def __init__(self,world,start,part=None,destination=None):
         self.world=world;self.origin=start[:];self.part=part;self.destination=destination
         self.center=destination or [part['bounds'][0][i]+part['bounds'][1][i]/2 for i in range(3)]
-        self.parts=[]
+        # Closed door leaves are traversable by a maintenance worker: the
+        # walking step opens them through the ordinary authoritative door API.
+        self.bins={};self.points={}
         for o in world.solid_rows():
+            if o.get('doorLeaf'):continue
             b,s=o['bounds']
-            if all(b[i]-35<=self.center[i]<=b[i]+s[i]+35 for i in (0,2)):self.parts.append(o)
+            if not all(b[i]-MAX_DISTANCE<=self.center[i]<=b[i]+s[i]+MAX_DISTANCE for i in (0,2)):continue
+            for i in range(math.floor((b[0]-.30)/BIN),math.floor((b[0]+s[0]+.30)/BIN)+1):
+                for j in range(math.floor((b[2]-.30)/BIN),math.floor((b[2]+s[2]+.30)/BIN)+1):
+                    self.bins.setdefault((i,j),[]).append(o)
         self.cache={};self.prev={};self.cost={(0,0):0.};self.queue=[(self.heuristic(start),0.,(0,0))]
         self.done=False;self.path=None;self.expanded=0
     def point(self,n):
-        x=self.origin[0]+n[0]*STEP;z=self.origin[2]+n[1]*STEP
-        return [x,self.world.village.walk_height(x,z),z]
+        if n not in self.points:
+            x=self.origin[0]+n[0]*STEP;z=self.origin[2]+n[1]*STEP
+            self.points[n]=[x,self.world.village.walk_height(x,z),z]
+        return self.points[n]
+    def nearby(self,p):return self.bins.get((math.floor(p[0]/BIN),math.floor(p[2]/BIN)),())
+    def clear(self,p):
+        b,s=self.world.body_box(p)
+        return not any(prism_overlap(b,s,o) for o in self.nearby(p))
     def open(self,n):
         if n in self.cache:return self.cache[n]
         p=self.point(n);x,y,z=p
-        ok=max(abs(x),abs(z))<148. and math.hypot(x-self.center[0],z-self.center[2])<36. and self.world.terrain.water(x,z)<=y+.04
+        ok=max(abs(x),abs(z))<148. and math.hypot(x-self.center[0],z-self.center[2])<MAX_DISTANCE and self.world.terrain.water(x,z)<=y+.04
         if ok:
-            b,s=self.world.body_box(p)
-            ok=not any(prism_overlap(b,s,o) for o in self.parts)
+            ok=self.clear(p)
         self.cache[n]=ok;return ok
     def heuristic(self,p):
         return horizontal_distance(p,self.part) if self.part else math.hypot(p[0]-self.center[0],p[2]-self.center[2])
     def goal(self,p):
-        if self.part:return .48<=self.heuristic(p)<=1.45
-        return self.heuristic(p)<=.75
-    def advance(self,budget=24):
+        if self.part:
+            if not .48<=self.heuristic(p)<=1.45:return False
+            # Don't work on furniture through a closed exterior wall. Walls
+            # themselves can be approached from either side at ground level.
+            if self.part.get('furniture'):
+                origin=[p[0],p[1]+1.,p[2]];target=self.center
+                d=[b-a for a,b in zip(origin,target)];dist=math.sqrt(sum(v*v for v in d))
+                if dist>.01:
+                    ray=[v/dist for v in d];near={id(o):o for t in (0.,.5,1.) for o in self.nearby([a+t*v for a,v in zip(origin,d)])}
+                    if any(o.get('id')!=self.part['id'] and prism_ray(origin,ray,o,dist)<dist-.10 for o in near.values()):return False
+            return self.clear(p)
+        return self.heuristic(p)<=.75 and self.clear(p)
+    def advance(self,budget=72):
         if self.done:return
         for _ in range(budget):
-            if not self.queue or self.expanded>=1400:self.done=True;return
+            if not self.queue or self.expanded>=7200:self.done=True;return
             _,cost,n=heapq.heappop(self.queue)
             if cost!=self.cost.get(n):continue
             self.expanded+=1;p=self.point(n)
@@ -56,6 +79,8 @@ class FootRoute:
                 if dx and dz and not (self.open((n[0]+dx,n[1])) and self.open((n[0],n[1]+dz))):continue
                 pos=self.point(q)
                 if abs(pos[1]-p[1])>.22:continue
+                mid=[(a+b)/2 for a,b in zip(pos,p)]
+                if not self.clear(mid):continue
                 new=cost+math.hypot(dx,dz)*STEP
                 if new>=self.cost.get(q,math.inf):continue
                 self.cost[q]=new;self.prev[q]=n
@@ -63,7 +88,7 @@ class FootRoute:
 
 class RepairCrew:
     def __init__(self,world):
-        self.world=world;self.next_scan=world.clock()+QUIET_SECONDS;self.quiet={};self.retry={};self.job=None
+        self.world=world;self.next_scan=world.clock()+1.;self.quiet={};self.retry={};self.worker_retry={};self.job=None;self.reason='idle'
     def damaged(self,building,now):
         self.quiet[building]=now+QUIET_SECONDS
         if self.job and self.job.get('building')==building:self.job['work']=0.
@@ -72,13 +97,20 @@ class RepairCrew:
     def cancel(self,now,retry=True):
         j=self.job
         if not j:return
-        if retry and j.get('part'):self.retry[j['part']]=now+15.
+        if retry and j.get('part'):self.worker_retry[(j['building'],j['slot'])]=now+18.
         n=self.worker()
-        if n:n.update(activity=None,velocity=[0.,0.,0.],moving=False)
-        self.job=None;self.next_scan=now+1.
+        if n:n.update(activity=None,velocity=[0.,0.,0.],moving=False,visit_index=-1,visit_elapsed=0.,visit_wait=0.)
+        self.job=None;self.next_scan=now+.5;self.reason='retry' if retry else 'idle'
     def return_home(self,n,now):
         j=self.job
-        j.update(part=None,building=None,phase='return',search=FootRoute(self.world,n['position'],destination=n['home']),path=[],work=0.,blocked=0.)
+        if n.get('driverCar'):
+            self.cancel(now,False);return
+        j.update(part=None,building=None,phase='return',search=FootRoute(self.world,n['position'],destination=n['home']),path=[],work=0.,blocked=0.,replans=0)
+    def snapshot(self):
+        j=self.job
+        return {'phase':('planning' if j.get('search') else j['phase'] if j['phase']=='return' else 'walking' if j['path'] else 'repairing') if j else self.reason,
+                'worker':j['slot'] if j else None,'building':j['building'] if j else None,'part':j['part'] if j else None,
+                'pending':sum(len(r['damage']) for r in self.world.village.structure.rows.values())}
     def schedule(self,now):
         w=self.world;j=self.job
         if j:
@@ -97,23 +129,31 @@ class RepairCrew:
                     j['path']=search.path
             return
         if now<self.next_scan:return
-        self.next_scan=now+2.
-        if not w.players:return
-        workers=[n for n in w.village.npcs if n['hp']>0 and not n.get('staffRole') and not n.get('driverCar') and not n.get('target') and n.get('vehicleDownAt') is None and not n.get('injured_legs')]
-        if not workers:return
+        self.next_scan=now+1.
+        if not w.players:self.reason='idle';return
+        workers=[n for n in w.village.npcs if n['hp']>0 and not n.get('staffRole') and not n.get('target') and n.get('vehicleDownAt') is None and not n.get('injured_legs')]
+        if not workers:self.reason='no-worker';return
         choices=[]
         for row in w.village.structure.rows.values():
             if not row['damage'] or now<self.quiet.get(row['id'],0.):continue
-            if not any(math.hypot(p['position'][0]-row['bounds'][0][0],p['position'][2]-row['bounds'][0][2])<60. for p in w.players.values()):continue
             for part in w.village.structure.by_building[row['id']]:
                 if not part['stage'] or now<self.retry.get(part['id'],0.):continue
-                n=min(workers,key=lambda n:horizontal_distance(n['position'],part))
-                d=horizontal_distance(n['position'],part)
-                if d<=28.:choices.append((d+(2. if part.get('furniture') else 0.),part['id'],part,n))
-        if not choices:return
-        _,_,part,n=min(choices,key=lambda x:(x[0],x[1]))
+                for n in workers:
+                    if now<self.worker_retry.get((part['building'],n['slot']),0.):continue
+                    d=horizontal_distance(n['position'],part)
+                    if d<=MAX_DISTANCE-3.:choices.append((d+(2. if part.get('furniture') else 0.),part['id'],part,n))
+        if not choices:self.reason='waiting' if any(r['damage'] for r in w.village.structure.rows.values()) else 'idle';return
+        _,_,part,n=min(choices,key=lambda x:(x[0],x[1],x[3]['slot']))
+        n.update(visit_index=-1,visit_elapsed=0.,visit_wait=0.,activity=None)
         self.job={'part':part['id'],'building':part['building'],'slot':n['slot'],'life':n['life'],'phase':'repair',
-                  'search':FootRoute(w,n['position'],part=part),'path':[],'work':0.,'blocked':0.}
+                  'search':FootRoute(w,n['position'],part=part),'path':[],'work':0.,'blocked':0.,'replans':0}
+    def open_doors(self,p,q,now):
+        w=self.world
+        for row in w.village.structure.rows.values():
+            d=row.get('door')
+            if not d:continue
+            if min(math.hypot(v[0]-d['front'],v[2]-d['z']) for v in (p,q))<1.6:
+                w.village.set_door(row,True,now,w.players,w.solid_rows,w.body_box)
     def step(self,n,now,dt):
         j=self.job;w=self.world
         if not j or n['slot']!=j['slot']:return False
@@ -125,11 +165,15 @@ class RepairCrew:
             if dist<.035:j['path'].pop(0);return True
             amount=min(dist,dt*1.35);q=[p[0]+dx*amount/dist,0.,p[2]+dz*amount/dist]
             q[1]=w.village.walk_height(q[0],q[2])
+            self.open_doors(p,q,now)
             if abs(q[1]-p[1])>.22 or w.blocked(q) or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.58 for r in w.players.values() if not r.get('vehicle')):
                 j['blocked']+=dt
-                if j['blocked']>3.:
-                    if j['phase']=='return':self.cancel(now,False)
-                    else:self.retry[j['part']]=now+15.;self.return_home(n,now)
+                if j['blocked']>2.:
+                    j['replans']=j.get('replans',0)+1;j['blocked']=0.
+                    if j['replans']>=2:self.cancel(now,j['phase']!='return')
+                    else:
+                        part=w.village.structure.parts.get(j['part']) if j.get('part') else None
+                        j.update(search=FootRoute(w,p,part=part,destination=None if part else n['home']),path=[])
                 return True
             n.update(position=q,yaw=math.atan2(-dx,-dz),velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True)
             j['blocked']=0.;return True
@@ -138,7 +182,7 @@ class RepairCrew:
         part=w.village.structure.parts.get(j['part'])
         if not part or not part['stage']:self.return_home(n,now);return True
         if now<self.quiet.get(j['building'],0.):self.return_home(n,now);return True
-        if horizontal_distance(p,part)>1.65:self.cancel(now);return True
+        if horizontal_distance(p,part)>1.65 or w.blocked(p):self.cancel(now);return True
         b,s=part['bounds'];n['yaw']=math.atan2(p[0]-b[0]-s[0]/2,p[2]-b[2]-s[2]/2)
         n['activity']='repair';j['work']+=dt
         if j['work']<WORK_SECONDS:return True
@@ -155,6 +199,6 @@ class RepairCrew:
                    if q['stage'] and now>=self.retry.get(q['id'],0.) and horizontal_distance(p,q)<12.]
         if remaining:
             next_part=min(remaining,key=lambda q:(horizontal_distance(p,q),q['id']))
-            j.update(part=next_part['id'],phase='repair',search=FootRoute(w,p,part=next_part),path=[],work=0.,blocked=0.)
+            j.update(part=next_part['id'],phase='repair',search=FootRoute(w,p,part=next_part),path=[],work=0.,blocked=0.,replans=0)
         else:self.return_home(n,now)
         return True

@@ -230,10 +230,8 @@ class FreeWorld:
             # Game damage values; a hard contact fells the trunk, slower
             # contacts weaken it. Persist the existing health/regrowth state.
             damage=min(100,max(12,round(abs(speed)*15)))
-            self.village.damage_tree(row,damage)
-            if row['hp']==0:
-                row['fallYaw']=yaw if speed>=0 else yaw+math.pi
-                self.clear_impacts([row['id']])
+            self.village.damage_tree(row,damage,yaw if speed>=0 else yaw+math.pi)
+            if row['hp']==0:self.clear_impacts([row['id']])
             changed=True
         if changed:self.revision+=1
         return changed
@@ -313,6 +311,7 @@ class FreeWorld:
         service=self.traffic.service
         out['towTruck']=service.snapshot() if service else None
         if revision<0:out['serviceStation']=service.station if service else None
+        out['maintenance']=self.maintenance.snapshot()
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())
         if revision!=self.revision:
@@ -321,7 +320,8 @@ class FreeWorld:
             if revision<0 or type(scene_epoch) is not int or scene_epoch!=scene['epoch']:
                 out['sceneCollision']=scene
             out['impacts']=self.impact_snapshot()
-            out['scenery']=[{**r,**({'damage':dict(r['damage']),'door':dict(r['door'])} if 'damage' in r else {})} for r in self.village.rows.values()]
+            out['scenery']=[{**r,**({'damage':dict(r['damage']),'door':dict(r['door'])} if 'damage' in r else {}),
+                            **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()]
             out['villageRoads']=ROADS
             out['blocks']=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()]
         return out
@@ -638,7 +638,8 @@ class FreeWorld:
                 if part['hp']<=0:self.clear_impacts([key])
                 else:self.record_impact(key,'building',part['building'],shot,part['stage'])
             else:
-                notice=self.village.damage_tree(target_scenery,damage)
+                fall_yaw=math.atan2(-direction[0],-direction[2]) if math.hypot(direction[0],direction[2])>.01 else row['yaw']
+                notice=self.village.damage_tree(target_scenery,damage,fall_yaw)
                 if target_scenery['hp']<=0:self.clear_impacts([key])
                 else:self.record_impact(key,'tree',key,shot,self.damage_profiles[weapon][2])
             self.revision+=1

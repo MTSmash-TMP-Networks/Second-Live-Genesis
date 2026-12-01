@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.40 – Repair & Recovery Reliability
+- Feinere NPC-Wegsuche, Türöffnung, alternative Reparaturarbeiter und kürzere Wartezeit.
+- Einheitliche Fallereignisse bei Schuss- und Fahrzeugtreffern; zeitbasierte Baumdarstellung für später eintretende Clients.
+- Kollisionsgeprüfter Hin- und Rückweg beim Abschleppen, Ladefläche/Rampe, gekoppelte Wrackpose und flexible Werkstattausfahrt.
+- Diagnose für Reparatur- und Abschleppaufträge sowie zusätzliche Regressionen.
+
 ## 0.15.39 – Village Animation Test Fix
 - Türanimations-Testfixture um die neue Waldkomponente ergänzt; echte Baumfall-Animation und deren Cleanup gemeinsam mit der Türanimation geprüft.
 - Keine Laufzeitfunktionen oder Build-Prüfungen deaktiviert.
