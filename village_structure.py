@@ -316,13 +316,14 @@ def native_walk_colliders(row):
     common={'kind':'building-solid','hp':100,'building':row['id']}
     yield {**common,'id':row['id']+':native-stairs','bounds':extent(pieces),'pieces':pieces,
            'stairAxis':2 if profile['axis']==0 else 0,'stairBase':b[1]+profile['base']}
+    landing=pieces[-1]['bounds']
     pieces=[]
     for tri in profile['triangles']:
         poly=[point(*p) for p in tri];x0=min(p[0] for p in poly);z0=min(p[1] for p in poly)
         x1=max(p[0] for p in poly);z1=max(p[1] for p in poly)
         pieces.append({'bounds':[[x0,b[1]+profile['bottom'],z0],[x1-x0,profile['upper']-profile['bottom'],z1-z0]],
                        'axes':[0,2,1],'poly':poly})
-    yield {**common,'id':row['id']+':native-upper-floor','bounds':extent(pieces),'pieces':pieces,'nativeFloor':True}
+    yield {**common,'id':row['id']+':native-upper-floor','bounds':extent(pieces),'pieces':pieces,'nativeFloor':True,'stairLanding':landing}
 
 
 def stair_surface(part,x,z,limit=math.inf):
@@ -335,7 +336,15 @@ def stair_surface(part,x,z,limit=math.inf):
 
 
 def walker_overlap(a,s,part):
-    if 'stairAxis' not in part:return prism_overlap(a,s,part)
+    if 'stairAxis' not in part:
+        if part.get('nativeFloor') and part.get('stairLanding'):
+            x,y,z=a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2
+            top=part['bounds'][0][1]+part['bounds'][1][1]
+            b,t=part['stairLanding']
+            if top-.48<=y<top and b[0]-.32<=x<=b[0]+t[0]+.32 and b[2]-.32<=z<=b[2]+t[2]+.32:
+                # The actual body centre must still be in the open stairwell.
+                if not prism_overlap([x-.005,a[1],z-.005],[.01,s[1],.01],part):return False
+        return prism_overlap(a,s,part)
     # Feet support the body on one tread; its forward overhang must not
     # collide with the next shallow riser before the step can be climbed.
     p=[a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2]

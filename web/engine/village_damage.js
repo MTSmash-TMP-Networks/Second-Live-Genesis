@@ -90,7 +90,7 @@ export function nativeWalkColliders(row){
  });
  const common={kind:'building-solid',hp:100,building:row.id};
  return [{...common,id:row.id+':native-stairs',bounds:extent(steps),pieces:steps,stairAxis:p.axis===0?2:0,stairBase:b[1]+p.base},
-  {...common,id:row.id+':native-upper-floor',bounds:extent(slab),pieces:slab,nativeFloor:true}];
+  {...common,id:row.id+':native-upper-floor',bounds:extent(slab),pieces:slab,nativeFloor:true,stairLanding:steps.at(-1).bounds}];
 }
 export function stairSurface(part,x,z,limit=Infinity){
  let top=-Infinity;
@@ -101,7 +101,14 @@ export function stairSurface(part,x,z,limit=Infinity){
  return top;
 }
 export function walkerPrismOverlap(a,s,part){
- if(part.stairAxis===undefined)return villagePrismOverlap(a,s,part);
+ if(part.stairAxis===undefined){
+  if(part.nativeFloor&&part.stairLanding){
+   const x=a[0]+s[0]/2,y=a[1]-.015,z=a[2]+s[2]/2,top=part.bounds[0][1]+part.bounds[1][1],[b,t]=part.stairLanding;
+   if(y>=top-.48&&y<top&&x>=b[0]-.32&&x<=b[0]+t[0]+.32&&z>=b[2]-.32&&z<=b[2]+t[2]+.32&&
+      !villagePrismOverlap([x-.005,a[1],z-.005],[.01,s[1],.01],part))return false;
+  }
+  return villagePrismOverlap(a,s,part);
+ }
  const p=[a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2],axis=part.stairAxis,lateral=2-axis,[b,t]=part.bounds;
  if(p[lateral]>=b[lateral]-.008&&p[lateral]<=b[lateral]+t[lateral]+.008){
   const top=stairSurface(part,p[0],p[2]);

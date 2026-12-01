@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.61 · Stable Hotel Window Perspective**
+**v0.15.62 · Native House Stairs & Upper Floors**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.62 – Begehbare Obergeschosse
+
+- Die beiden modernen Wohnhäuser erhalten aus den Original-GLBs gemessene Treppenstufen und die tatsächliche, triangulierte Zwischendecke mit offenem Treppenloch.
+- Spieler steigen automatisch auf die nächste erreichbare Stufe; Server und Browser verwenden dieselben Kollisionsdaten. NPCs berücksichtigen ihre aktuelle Höhenlage und erreichbare Stufen statt immer den Erdgeschossboden zu wählen.
+- Die Treppengeometrie selbst bleibt unverändert. Die Tests prüfen Auf- und Abstieg und beide Straßenausrichtungen. Eine vollständige Innenraum-Navigations-KI ist damit noch nicht eingeführt.
 
 ## Neu in 0.15.61 – Stabile Fensterperspektive
 
