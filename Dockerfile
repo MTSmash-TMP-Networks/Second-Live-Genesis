@@ -69,7 +69,7 @@ RUN python -u download_nature.py /build/polyhaven
 
 # Transcode optional Basis/KTX2 textures outside the browser, preserving meshopt geometry.
 FROM nature AS vegetation-assets
-COPY scripts/download_vegetation.py ./
+COPY scripts/download_vegetation.py scripts/download_service_assets.py ./
 RUN python -u download_vegetation.py --self-test && python -u download_vegetation.py /build/polyhaven
 
 FROM vegetation-assets AS traffic-assets

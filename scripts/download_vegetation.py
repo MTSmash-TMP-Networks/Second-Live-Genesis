@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional vegetation, downloaded once at image build time, never by the browser."""
+"""Version-pinned vegetation at image build time, plus legacy Vinish helpers for the recovery truck."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import html
@@ -9,6 +9,8 @@ from pathlib import Path, PurePosixPath
 import re
 import struct
 import sys
+import time
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit, unquote
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 import zipfile
@@ -28,6 +30,65 @@ POLY={'grass':'grass_medium_01','bush':'shrub_04','fern':'fern_02','daisies':'ce
 MAX_FILE=4*1024*1024
 MAX_ZIP=24*1024*1024
 MAX_PAGE=4*1024*1024
+
+# Exact catalog slugs and versioned LODs from the publisher's documented
+# downloads. Each LOD1 triangle count is recorded from its asset page.
+# The historical poppies slot becomes a lupine wildflower, not a mislabeled
+# red poppy. Preserve placement keys so existing worlds do not change layout.
+TEVY_PLANTS={
+    'grass': ('grass-clump', 718),
+    'tall': ('red-oat-grass-clump', 824),
+    'meadow': ('meadow-grass-patch', 2030),
+    'reeds': ('common-reed', 4040),
+    'cattails': ('cattail-clump-sparse', 812),
+    'bush': ('bilberry-bush', 2834),
+    'juniper': ('juniper-shrub', 2706),
+    'hedge': ('clipped-hedge-straight', 622),
+    'daisies': ('wildflower-patch', 1236),
+    'poppies': ('lupine-clump', 768),
+    'lily': ('water-lily-pads', 1159),
+}
+TEVY='https://tevy.dev/models/'
+
+def tevy_checked(url):
+    p=urlsplit(url)
+    if p.scheme!='https' or p.hostname not in ('tevy.dev','www.tevy.dev') or p.username or p.password or p.port not in (None,443):
+        raise ValueError('Unapproved plant download host')
+    return url
+
+class TevyRedirect(HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        return super().redirect_request(req,fp,code,msg,headers,tevy_checked(newurl))
+
+def fetch_plant(url):
+    for attempt in range(3):
+        try:
+            with build_opener(TevyRedirect()).open(Request(tevy_checked(url),headers={'User-Agent':'SecondLive/0.15.63 asset-build'}),timeout=25) as res:
+                tevy_checked(res.geturl())
+                raw=res.read(MAX_FILE+1)
+            if not 32<=len(raw)<=MAX_FILE:raise ValueError('Invalid plant file size')
+            return raw
+        except HTTPError as exc:
+            if exc.code not in (408,429,500,502,503,504) or attempt==2:raise
+        except OSError:
+            if attempt==2:raise
+        time.sleep(attempt+1)
+    raise RuntimeError('Plant download exhausted')
+
+def tevy_model(kind,spec):
+    # Reuse the service bank's existing embedded GLB/meshopt validator.
+    from download_service_assets import validate
+    slug,expected=spec
+    page=TEVY+slug;url=page+'/v1/lod1.glb'
+    raw=fetch_plant(url)
+    tris=validate(raw)
+    if tris!=expected:
+        raise ValueError(f'{kind}: expected catalog LOD1 {expected} triangles, got {tris}')
+    return raw,{'kind':kind,'file':kind+'.glb','source':url,'page':page,
+                'asset_id':slug,'version':1,'lod':1,'triangles':tris,
+                'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),
+                'author':'Tevy','license':'CC0-1.0'}
+
 
 def checked(url):
     p=urlsplit(url)
@@ -174,22 +235,27 @@ def poly_cards(root):
 
 def main(root):
     root=Path(root);folder=root/'vegetation';folder.mkdir(parents=True,exist_ok=True)
-    manifest={'version':1,'models':{},'cards':{},'files':[]}
+    manifest={'version':2,'format':'vegetation-source-v2','models':{},'cards':{},'files':[],
+              'expected':list(TEVY_PLANTS),'errors':[]}
     with ThreadPoolExecutor(max_workers=4) as pool:
         card_job=pool.submit(poly_cards,root)
-        jobs=[pool.submit(category,c,p) for c,p in PICKS.items()]
-        for job in jobs:
-            for kind,(raw,url) in job.result().items():
-                name=kind+'.glb';target=folder/name
-                tmp=folder/(name+'.tmp');tmp.write_bytes(raw);tmp.replace(target)
-                manifest['models'][kind]='/assets/polyhaven/vegetation/'+name
-                manifest['files'].append({'file':name,'source':url,'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),
-                                          'triangles':inspect(raw),'author':'vinish.dev','license':'CC BY 4.0'})
+        jobs={kind:pool.submit(tevy_model,kind,spec) for kind,spec in TEVY_PLANTS.items()}
+        for kind,job in jobs.items():
+            try:
+                raw,record=job.result()
+                tmp=folder/(record['file']+'.tmp');tmp.write_bytes(raw);tmp.replace(folder/record['file'])
+                manifest['files'].append(record)
+                print('Pinned vegetation source:',kind,record['asset_id'],record['triangles'],'triangles',len(raw),'bytes',flush=True)
+            except Exception as exc:
+                manifest['errors'].append({'kind':kind,'error':str(exc)[:240]})
+                print('Required vegetation download failed:',kind,str(exc),flush=True)
         manifest['cards'],card_records=card_job.result()
         manifest['files'].extend(card_records)
-    (folder/'LICENSE.txt').write_text('Plant models: vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). In-game changes: instancing, scale and wind animation.\nFoliage textures: Poly Haven (https://polyhaven.com/), CC0 1.0.\n','utf8')
+    (folder/'LICENSE.txt').write_text('Plant models: Tevy (https://tevy.dev/models), CC0 1.0. In-game changes: build-time texture conversion, instancing, scale and wind animation. Original model pages are recorded in manifest.json.\nFoliage textures: Poly Haven (https://polyhaven.com/), CC0 1.0.\n','utf8')
     tmp=folder/'manifest.json.tmp';tmp.write_text(json.dumps(manifest,indent=2),'utf8');tmp.replace(folder/'manifest.json')
-    print(f'Vegetation: {len(manifest["models"])} downloaded models; {len(manifest["cards"])} CC0 texture pairs; local fallbacks available.',flush=True)
+    if manifest['errors']:
+        raise RuntimeError('Missing required pinned vegetation: '+', '.join(e['kind'] for e in manifest['errors']))
+    print(f'Vegetation sources: {len(TEVY_PLANTS)}/{len(TEVY_PLANTS)} verified GLBs; {len(manifest["cards"])} optional CC0 texture pairs.',flush=True)
 
 def self_test():
     page='<a href="https://models.vinish.dev/assets/grass-tuft.glb">Download</a><a href="https://untrusted.example/grass-tuft.glb">bad</a>'
@@ -208,7 +274,19 @@ def self_test():
     try:inspect(raw[:-1])
     except ValueError:pass
     else:raise AssertionError('Truncated model accepted')
-    print('Vegetation URL allowlist, GLB inspection and ZIP selection verified',flush=True)
+    from unittest.mock import patch
+    from download_service_assets import validate
+    assert len(TEVY_PLANTS)==11 and all(0<t<=5000 for _,t in TEVY_PLANTS.values())
+    assert validate(raw)==1
+    with patch(__name__+'.fetch_plant',return_value=raw) as download:
+        data,record=tevy_model('grass',('grass-clump',1))
+        assert data==raw and record['license']=='CC0-1.0' and record['triangles']==1
+        assert record['sha256']==hashlib.sha256(raw).hexdigest()
+        download.assert_called_once_with(TEVY+'grass-clump/v1/lod1.glb')
+    try:tevy_checked('https://tevy.dev.example.org/models/grass-clump/v1/lod1.glb')
+    except ValueError:pass
+    else:raise AssertionError('Unapproved source accepted')
+    print('Vegetation pinned source, GLB inspection, legacy URL allowlist and ZIP selection verified',flush=True)
 
 if __name__=='__main__':
     if sys.argv[1]=='--self-test':self_test()
