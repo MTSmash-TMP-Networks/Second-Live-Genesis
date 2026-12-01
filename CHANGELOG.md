@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.58 – Service Lights & Automatic Updates
+
+- Hide stale fallback beacons on imported service vehicles; animate native emergency-light materials or fit a verified cab-roof fixture.
+- Host-only automatic update scheduler with exact successful main-push CI gate, persistent failed-revision quarantine, safe journal and admin controls.
+- Phone System displays automatic update state and last 24 sanitized events; manual update and existing preflight/rollback safeguards retained.
+
 ## 0.15.57 – Original Doorway Build Fix
 
 - Bounded mesh aperture correction for verified source obstructions in the timber house and noodle shop. Original materials, surrounding geometry and door leaves preserved.

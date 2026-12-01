@@ -2,6 +2,8 @@
 const $=id=>document.getElementById(id);
 const panel=$('updater'),check=$('update-check'),install=$('update-install'),reload=$('update-reload');
 const openers=[$('update-open-welcome'),$('update-open-phone')];
+const autoToggle=$('update-auto-toggle'),autoInfo=$('update-auto-info'),log=$('update-log');
+let autoEnabled=null;
 let timer=null,latest=null,pending=null,busy=false,pollActive=false,epoch=0,accessEpoch=0,allowed=false;
 const activeStates=new Set(['queued','checking','downloading','building','switching','rollback']);
 const labels={idle:'Bereit / aktuell',available:'Update verfügbar',queued:'Auftrag eingereiht',checking:'GitHub wird geprüft',downloading:'Quellcode wird geladen',building:'Docker-Image wird gebaut',switching:'Container wird aktualisiert',rollback:'Vorheriges Image wird gestartet',rolled_back:'Vorherige Version wiederhergestellt',success:'Update installiert',error:'Update fehlgeschlagen',offline:'Host-Updater nicht erreichbar',disabled:'Nicht eingerichtet'};
@@ -13,6 +15,14 @@ const api=async(path,body)=>{
     const data=await res.json();if(!res.ok){const e=Error(data.error||`HTTP ${res.status}`);e.status=res.status;throw e;}return data;
   }finally{clearTimeout(timeout);}
 };
+function showHistory(data){
+  if(!Array.isArray(data.history))return;
+  log.textContent=data.history.length?data.history.slice().reverse().map(e=>{
+    const stamp=Number.isFinite(e.at)?new Date(e.at*1000).toLocaleString('de-DE'):'–';
+    const source={automatic:'Automatisch',manual:'Manuell',host:'Host'}[e.source]||'Host';
+    return stamp+' · '+source+' · '+(labels[e.phase]||e.phase)+(e.revision?' · '+e.revision.slice(0,12):'')+'\n'+e.message;
+  }).join('\n\n'):'Noch keine protokollierten Update-Ereignisse.';
+}
 function show(data){
   latest=data.latest||null;
   const state=data.state||'offline';busy=activeStates.has(state);
@@ -23,13 +33,23 @@ function show(data){
   check.disabled=!allowed||busy||['offline','disabled'].includes(state);
   install.disabled=!allowed||busy||state!=='available'||!latest;
   reload.hidden=state!=='success';
+  if(data.auto&&typeof data.auto.enabled==='boolean'){
+    autoEnabled=data.auto.enabled;
+    autoToggle.textContent=autoEnabled?'Automatische Updates ausschalten':'Automatische Updates einschalten';
+    const next=data.auto.next_check?new Date(data.auto.next_check*1000).toLocaleTimeString('de-DE'):null;
+    autoInfo.textContent=(autoEnabled?'Aktiv':'Deaktiviert')+' · '+(data.auto.status||'Bereit')+(autoEnabled&&next?' · Nächste Prüfung: '+next:'');
+  }else if(state!=='queued'){
+    autoEnabled=null;autoInfo.textContent='Der Host-Agent muss einmalig aktualisiert werden (siehe README).';autoToggle.textContent='Automatische Updates';
+  }
+  autoToggle.disabled=!allowed||busy||autoEnabled===null||['offline','disabled'].includes(state);
+  showHistory(data);
   if(state==='success'&&pending===data.current){pending=null;$('update-message').textContent='Update erfolgreich. Mit „Spiel neu laden“ wechselst du zur neuen Version.';}
   if(['error','rolled_back'].includes(state))pending=null;
 }
 function close(){
   panel.hidden=true;latest=null;busy=false;epoch++;
   if(timer!==null){clearInterval(timer);timer=null;}
-  check.disabled=install.disabled=true;reload.hidden=true;
+  check.disabled=install.disabled=autoToggle.disabled=true;reload.hidden=true;autoEnabled=null;log.textContent='';autoInfo.textContent='Status wird abgerufen.';
   $('update-current').textContent=$('update-latest').textContent='–';
   $('update-phase').textContent='Systemstatus';$('update-message').textContent='Status wird abgerufen.';
 }
@@ -52,13 +72,13 @@ async function poll(){
     if(!panel.hidden&&epoch===currentEpoch){
       if(e.status===401||e.status===403){accessEpoch++;setAccess(false);return;}
       $('update-phase').textContent='Verbindung';$('update-message').textContent=pending?'Spielserver startet neu oder ist vorübergehend nicht erreichbar. Status wird erneut abgerufen.':e.message;
-      install.disabled=check.disabled=true;
+      install.disabled=check.disabled=autoToggle.disabled=true;
     }
   }finally{pollActive=false;}
 }
 async function submit(body){
   if(!allowed||panel.hidden||busy)return;
-  busy=true;check.disabled=install.disabled=true;const currentEpoch=++epoch;
+  busy=true;check.disabled=install.disabled=autoToggle.disabled=true;const currentEpoch=++epoch;
   if(body.action==='install')pending=body.revision;
   try{await api('/api/update',body);if(currentEpoch===epoch&&!panel.hidden)show({state:'queued',latest,message:'Auftrag an den Docker-Host gesendet.'});}
   catch(e){
@@ -72,6 +92,7 @@ for(const button of openers)button.addEventListener('click',open);
 $('update-close').addEventListener('click',close);
 check.addEventListener('click',()=>submit({action:'check'}));
 install.addEventListener('click',()=>{if(latest&&confirm('Server-Update installieren? Das Spiel wird nach dem Build kurz neu gestartet.'))submit({action:'install',revision:latest});});
+autoToggle.addEventListener('click',()=>{if(autoEnabled!==null&&!autoToggle.disabled){if(!autoEnabled&&!confirm('Automatische Updates aktivieren? Nach erfolgreichen GitHub-Tests kann der Server kurz neu starten.'))return;submit({action:autoEnabled?'auto_disable':'auto_enable'});}});
 reload.addEventListener('click',()=>location.reload());
 window.addEventListener('sl-account-change',()=>{accessEpoch++;setAccess(false);refreshAccess();});
 window.addEventListener('focus',refreshAccess);

@@ -202,3 +202,5 @@ body:has(#phone:not([hidden])) #free-hud{display:none!important}
 
 /* Local diagnostic display; does not receive pointer input or force layout every frame. */
 #free-performance-hud{position:absolute;z-index:5;right:16px;top:66px;max-width:calc(100vw - 32px);margin:0;padding:10px 12px;border:1px solid #ffffff36;border-radius:8px;background:#111820e8;color:#e3f7ea;white-space:pre-wrap;font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;pointer-events:none;font-variant-numeric:tabular-nums}body:not(.free-playing) #free-performance-hud,body:has(#phone:not([hidden])) #free-performance-hud{display:none!important}.mobile #free-performance-hud{right:10px;top:58px;font-size:10px;max-width:55vw}
+
+.update-auto{margin:16px 0;padding:12px 0;border-top:1px solid #455568;border-bottom:1px solid #455568}#update-log{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;background:#101b28;border:1px solid #455568;border-radius:6px;padding:10px;color:#dce7ed;user-select:text;overscroll-behavior:contain}

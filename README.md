@@ -1,10 +1,39 @@
 # Second Live – World Genesis
 
-**v0.15.57 · Original Doorway Build Fix**
+**v0.15.58 · Service Lights & Automatic Updates**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
-## Neu in 0.15.57 – Original Doorway Build Fix
+## Neu in 0.15.58 – Service Lights & Automatic Updates
+
+- Die alten Ersatz-Blaulichter werden bei geladenen Originalfahrzeugen ausgeblendet. Originale Signalleuchten werden anhand der Mesh-/Materialdaten animiert; nur wenn keine erkennbar sind, wird ein kleiner Lichtbalken auf einer per Raycast vermessenen Fahrerhaus-Dachfläche montiert.
+- Der Host-Agent 0.8.0 prüft alle fünf Minuten GitHub main. Automatisch installiert werden ausschließlich exakte main-Push-Revisionen mit erfolgreichem vollständigem Game-integration-Workflow. PR-Tests allein genügen nicht. Netzwerk-/CI-Fehler verhindern die Installation. Fehlgeschlagene Revisionen werden nicht automatisch erneut gebaut.
+- Der bisherige isolierte Starttest, die Operationssperre, das Rollback und die lokalen Spieler-Volumes bleiben unverändert. Der Host-Agent bleibt außerhalb des Containers; keine Docker-Socket-Freigabe an das Spiel.
+- Smartphone > System: Admin-Schalter für Auto-Updates, Status und dauerhaftes Protokoll der letzten 24 Ereignisse einschließlich Fehler und Rollbacks. Nur fest definierte Diagnosehinweise, keine rohen Docker-/Container-Logs im Browser.
+
+### Einmalige Aktivierung bei bestehenden Installationen
+
+Ein normales Handy-Update ersetzt nur das Spielimage, nicht den laufenden Host-Agenten. Zuerst 0.15.58 regulär über das Handy installieren. Danach im **bisherigen Installationsordner** (nicht im Release-Unterordner) den neuen Host-Agenten aus dem gerade aktivierten, bereits geprüften lokalen Release übernehmen:
+
+```sh
+python3 - <<'PY'
+import json, pathlib, shutil
+root = pathlib.Path.cwd().resolve()
+active = json.loads((root / '.sl-update/active.compose.json').read_text())
+build = active['services']['second-live']['build']
+source = pathlib.Path(build['context']).resolve()
+assert source.parent == root / '.sl-update/releases'
+assert source.name == build['args']['SECOND_LIVE_REVISION']
+agent = source / 'scripts/host_updater.py'
+assert "AGENT_VERSION = '0.8.0'" in agent.read_text()
+shutil.copy2(agent, root / 'scripts/host_updater.py')
+PY
+python3 scripts/restart_updater.py
+```
+
+Der Neustart betrifft nur den Host-Agenten, nicht das Spiel. Auto-Updates sind danach standardmäßig aktiv und können vom lokalen Admin im Systemmenü deaktiviert werden. Der Agent startet wie bisher über start.sh; nach absichtlichem stop.sh wird das Spiel nicht durch Auto-Updates neu gestartet. Künftige Änderungen am Host-Agenten selbst müssen weiterhin bewusst auf dem Host übernommen werden (keine automatische Ausführung beliebigen neuen Host-Codes).
+
+## Historisch: 0.15.57 – Original Doorway Build Fix
 
 - Die Original-GLBs wurden separat diagnostiziert: Im Fachwerkhaus blockiert das feste Mesh body_dark den Durchgang hinter dem beweglichen Türblatt; im Imbiss ragt die integrierte Front in Kopfhöhe in den Eingang.
 - Nur die aus dem Original-Türblatt vermessene Öffnung des betroffenen Meshs wird ausgeschnitten. UVs, Materialien, sämtliche übrige Geometrie und die originalen Türflügel bleiben erhalten. Keine neue Fassade und keine Ersatzwände.

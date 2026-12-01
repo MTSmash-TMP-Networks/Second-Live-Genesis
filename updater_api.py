@@ -54,13 +54,15 @@ class UpdateBridge:
             raise ValueError('Ungueltiger Update-Auftrag')
         action = data.get('action')
         revision = data.get('revision')
-        if action not in ('check', 'install') or (action == 'check' and revision is not None) or (action == 'install' and (not isinstance(revision, str) or not SHA.fullmatch(revision))):
+        if action not in ('check', 'install', 'auto_enable', 'auto_disable') or (action != 'install' and revision is not None) or (action == 'install' and (not isinstance(revision, str) or not SHA.fullmatch(revision))):
             raise ValueError('Ungueltiger Update-Auftrag')
         state = self.status()
         if state.get('state') in ('disabled', 'offline'):
             raise RuntimeError('Host-Updater nicht aktiv')
         if state.get('state') in ('checking', 'queued', 'downloading', 'building', 'switching', 'rollback'):
             raise RuntimeError('Ein Update-Auftrag laeuft bereits')
+        if action in ('auto_enable','auto_disable') and type((state.get('auto') or {}).get('enabled')) is not bool:
+            raise RuntimeError('Host-Agent muss einmalig aktualisiert werden')
         if action == 'install' and (state.get('state') != 'available' or state.get('latest') != revision):
             raise RuntimeError('Bitte zuerst erneut auf Updates pruefen')
         folder = self.root / 'requests'

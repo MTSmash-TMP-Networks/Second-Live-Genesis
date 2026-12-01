@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
+from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from updater_api import atomic_json, SHA
@@ -25,12 +26,54 @@ REPO = 'https://github.com/MTSmash-TMP-Networks/Second-Live-Genesis.git'
 REF = 'refs/heads/main'
 LABEL = 'org.opencontainers.image.revision'
 BUSY = {'checking', 'downloading', 'building', 'switching', 'rollback'}
-AGENT_VERSION = '0.7.5'
+AGENT_VERSION = '0.8.0'
+AUTO_INTERVAL = 300
+CI_API = 'https://api.github.com/repos/MTSmash-TMP-Networks/Second-Live-Genesis/actions/workflows/game-checks.yml/runs'
+HISTORY_LIMIT = 24
 REQUIRED = ('Dockerfile', 'server.py', 'updater_api.py', 'web/index.html', 'scripts/host_updater.py', 'UPDATE_PROTOCOL')
 
 
 class UpdateError(RuntimeError):
     pass
+
+
+def public_error_summary(message, work):
+    """Expose actionable, allowlisted diagnostics, never raw build/container logs.
+
+    Those logs may contain credentials, user data or third-party output.
+    """
+    message=str(message)
+    hints=[]
+    for pattern in (
+        r'Befehl fehlgeschlagen: (?:docker compose|docker run|docker inspect|git ls-remote|git -C|git init) \(Exit \d{1,4}\)',
+        r'Zeitlimit bei (?:docker compose|docker run|git ls-remote|git -C)',
+        r'Isolierter Starttest fehlgeschlagen',
+        r'Falsches Docker-Image gestartet',
+        r'Gestartete Revision stimmt nicht ueberein',
+        r'Gebautes Image hat nicht die erwartete GitHub-Revision',
+        r'Spielcontainer (?:exited|dead|restarting) \(Exit \d{1,4}\)',
+        r'Rollback (?:fehlgeschlagen|nicht moeglich)',
+        r'unhealthy',
+    ):
+        match=re.search(pattern,message)
+        if match:hints.append(match.group(0))
+    try:
+        with (work/'build.log').open('rb') as log:
+            log.seek(max(0,os.fstat(log.fileno()).st_size-64000))
+            tail=log.read(64000).decode('utf8','replace')
+        # Fixed test vocabulary only, not arbitrary assertion messages.
+        for pattern in (
+            r'(?:house-a|house-b|shop-a|shop-b) no verified open original door corridor',
+            r'(?:ambulance|tow-truck) no safe emergency lamp mount',
+            r'AssertionError(?: \[ERR_ASSERTION\])?',
+            r'no space left on device',
+            r'failed to solve',
+            r'exit code: \d{1,4}',
+        ):
+            match=re.search(pattern,tail,re.I)
+            if match:hints.append(match.group(0))
+    except OSError:pass
+    return ('; '.join(dict.fromkeys(hints)) or 'Auftrag fehlgeschlagen')[:350]+'. Vollstaendige Details: build.log / diagnostics.log / agent.log (Host).'
 
 
 class HostUpdater:
@@ -52,6 +95,25 @@ class HostUpdater:
         (self.work / 'releases').mkdir(mode=0o700, exist_ok=True)
         (self.work / 'status').mkdir(mode=0o755, exist_ok=True)
         self.requests.mkdir(mode=0o777, exist_ok=True)
+        self.auto_file=self.work/'auto-settings.json'
+        self.history_file=self.work/'update-history.json'
+        self.trigger='host'
+        self.next_auto=0.
+        self.history=[]
+        try:
+            with self.history_file.open('rb') as f: entries=json.loads(f.read(32769))
+            if isinstance(entries,list):
+                self.history=[e for e in entries[-HISTORY_LIMIT:] if isinstance(e,dict) and set(e)=={'at','phase','source','revision','message'} and isinstance(e.get('message'),str) and len(e['message'])<=500]
+        except (OSError,ValueError,TypeError):pass
+        try:
+            with self.auto_file.open('rb') as f: settings=json.loads(f.read(4097))
+            if not isinstance(settings,dict) or type(settings.get('enabled')) is not bool:raise ValueError('settings')
+            blocked=settings.get('blocked')
+            if blocked is not None and (not isinstance(blocked,str) or not SHA.fullmatch(blocked)):raise ValueError('blocked')
+            self.settings={'enabled':settings['enabled'],'blocked':blocked}
+        except FileNotFoundError:self.settings={'enabled':True,'blocked':None}
+        except (OSError,ValueError,TypeError):self.settings={'enabled':False,'blocked':None}
+        self.state.update(auto={'enabled':self.settings['enabled'],'interval':AUTO_INTERVAL,'status':'Bereit' if self.settings['enabled'] else 'Deaktiviert','blocked_revision':self.settings['blocked'],'last_check':None,'next_check':None,'ci_run':None},history=self.history)
 
     def _run(self, args, *, timeout=90, stream=False):
         env = dict(os.environ)
@@ -85,11 +147,107 @@ class HostUpdater:
             cmd += ['-f',str(file)]
         return self.run(cmd+list(args), timeout=timeout, stream=stream)
 
+    def append_history(self,phase,message,revision=None):
+        # Called under the existing RLock. Do not copy raw Docker logs into
+        # the bridge; this journal is read-only to the game container.
+        event={'at':time.time(),'phase':phase,'source':self.trigger,
+               'revision':revision if isinstance(revision,str) and SHA.fullmatch(revision) else None,
+               'message':str(message)[:500]}
+        last=self.history[-1] if self.history else None
+        if last and all(last[k]==event[k] for k in ('phase','source','revision','message')):return
+        self.history.append(event);del self.history[:-HISTORY_LIMIT]
+        try:atomic_json(self.history_file,self.history)
+        except OSError:pass  # Journaling must not prevent a rollback.
+ 
     def publish(self, **updates):
         with self.lock:
+            before=(self.state.get('state'),self.state.get('message'),self.state.get('latest'))
             self.state.update(updates)
+            after=(self.state.get('state'),self.state.get('message'),self.state.get('latest'))
+            if updates and before!=after and after[0] in ('checking','available','downloading','building','switching','rollback','success','error','rolled_back'):
+                phase=after[0]
+                message=public_error_summary(after[1],self.work) if phase in ('error','rolled_back','rollback') else str(after[1])[:500]
+                self.append_history(phase,message,after[2])
+            self.state['history']=self.history
             self.state['heartbeat'] = time.time()
             atomic_json(self.status_file, self.state, 0o644)
+
+    def auto_status(self,status,*,revision=None,log=False,**fields):
+        with self.lock:
+            a=dict(self.state['auto'])
+            changed=(a.get('status')!=status or a.get('revision')!=revision)
+            a.update(fields,enabled=self.settings['enabled'],blocked_revision=self.settings['blocked'],status=status,revision=revision)
+            if log and changed:self.append_history('auto',status,revision)
+            self.publish(auto=a)
+
+    def save_auto(self,**changes):
+        settings={**self.settings,**changes}
+        # Persist an attempted revision before building it. Even after an
+        # agent crash, it cannot enter an endless automatic rebuild loop.
+        atomic_json(self.auto_file,settings)
+        self.settings=settings
+
+    def toggle_auto(self,enabled):
+        self.save_auto(enabled=enabled)
+        self.next_auto=0. if enabled else time.monotonic()+AUTO_INTERVAL
+        self.auto_status('Automatische Updates aktiviert' if enabled else 'Automatische Updates deaktiviert',log=True,next_check=time.time() if enabled else None)
+
+    def ci_result(self,sha):
+        if not SHA.fullmatch(sha):raise UpdateError('Ungueltige CI-Revision')
+        url=CI_API+'?head_sha='+sha+'&event=push&branch=main&per_page=5'
+        request=Request(url,headers={'Accept':'application/vnd.github+json','User-Agent':'Second-Live-Host-Updater/'+AGENT_VERSION,'X-GitHub-Api-Version':'2022-11-28'})
+        with urlopen(request,timeout=15) as response:
+            data=json.loads(response.read(2*1024*1024))
+        runs=[r for r in data.get('workflow_runs',[]) if isinstance(r,dict) and r.get('head_sha')==sha and r.get('head_branch')=='main' and r.get('event')=='push' and type(r.get('id')) is int]
+        if not runs:return 'pending',None
+        run=max(runs,key=lambda r:r['id'])
+        if run.get('status')!='completed':return 'pending',run['id']
+        return ('success' if run.get('conclusion')=='success' else 'failed'),run['id']
+
+    def auto_tick(self,now=None):
+        # Called only by the host agent under the operation lock and never
+        # while handling a manual request or recovering a transaction.
+        now=time.monotonic() if now is None else now
+        if not self.settings['enabled'] or self.transaction.exists() or self.state.get('state') in BUSY or now<self.next_auto:return
+        self.next_auto=now+AUTO_INTERVAL
+        stamp=time.time()
+        self.trigger='automatic'
+        latest=None
+        try:
+            # revision() requires a running game container. An intentional
+            # stop never causes an automatic resurrection of the instance.
+            current=self.revision()
+            latest=self.remote_head()
+            if current==latest:
+                self.auto_status('Aktuell; kein neues Update',last_check=stamp,next_check=stamp+AUTO_INTERVAL,ci_run=None)
+                return
+            if latest==self.settings['blocked']:
+                self.auto_status('Revision nach fehlgeschlagenem oder unterbrochenem Versuch gesperrt; manuelle Wiederholung moeglich',revision=latest,log=True,last_check=stamp,next_check=stamp+AUTO_INTERVAL)
+                return
+            result,run=self.ci_result(latest)
+            fields={'last_check':stamp,'next_check':stamp+AUTO_INTERVAL,'ci_run':run}
+            if result!='success':
+                self.auto_status('GitHub-Tests noch nicht erfolgreich; kein automatischer Wechsel' if result=='pending' else 'GitHub-Tests fehlgeschlagen; Update nicht installiert',revision=latest,log=True,**fields)
+                return
+            self.save_auto(blocked=latest)
+            self.auto_status('GitHub-Tests bestanden; automatisches Update startet',revision=latest,log=True,**fields)
+            self.publish(state='available',current=current,latest=latest,message='Gepruefter GitHub-Stand verfuegbar.')
+            self.install(latest)
+            if self.state.get('state')=='success' and self.state.get('current')==latest:
+                self.save_auto(blocked=None)
+                self.auto_status('Automatisches Update erfolgreich installiert',revision=latest,log=True,**fields)
+            elif self.state.get('state') in ('error','rolled_back'):
+                self.auto_status('Automatisches Update fehlgeschlagen; keine automatische Wiederholung dieser Revision',revision=latest,log=True,**fields)
+            else:
+                self.auto_status('GitHub-Stand hat sich geaendert; naechste Pruefung abwarten',revision=latest,log=True,**fields)
+        except Exception as exc:
+            # The existing install/rollback logic owns the actual switch.
+            # Network/API errors fail closed, and do not erase prior logs.
+            print('Automatische Update-Pruefung:',type(exc).__name__,str(exc),flush=True)
+            if latest and self.settings.get('blocked')==latest:
+                self.publish(state='error',message=public_error_summary(exc,self.work))
+            self.auto_status('Automatische Pruefung/Installation fehlgeschlagen: '+type(exc).__name__,revision=latest,log=True,last_check=stamp,next_check=stamp+AUTO_INTERVAL)
+        finally:self.trigger='host'
 
     def container(self, override=None, include_stopped=False):
         args = ['ps'] + (['-a'] if include_stopped else []) + ['-q','second-live']
@@ -378,6 +536,8 @@ finally:
             try: request.unlink(missing_ok=True)
             except OSError: pass
             return
+        data=None
+        self.trigger='manual'
         try:
             with os.fdopen(fd,'rb') as f:
                 if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
@@ -390,12 +550,24 @@ finally:
                 self.check()
             elif data['action']=='install' and isinstance(data['revision'],str) and SHA.fullmatch(data['revision']):
                 self.install(data['revision'])
+            elif data['action'] in ('auto_enable','auto_disable') and data['revision'] is None:
+                self.toggle_auto(data['action']=='auto_enable')
             else:
                 raise ValueError('Auftrag')
         except Exception as exc:
             print('Update fehlgeschlagen:', type(exc).__name__, str(exc),flush=True)
             self.publish(state='error',message='Update-Auftrag fehlgeschlagen: '+(str(exc) if isinstance(exc,UpdateError) else type(exc).__name__)+'. Details in .sl-update/agent.log und build.log.')
         finally:
+            if isinstance(data,dict) and data.get('action')=='install' and isinstance(data.get('revision'),str) and SHA.fullmatch(data['revision']):
+                try:
+                    if self.state.get('state') in ('error','rolled_back'):
+                        self.save_auto(blocked=data['revision'])
+                        self.auto_status('Fehlgeschlagene Revision wird nicht automatisch wiederholt',revision=data['revision'],log=True)
+                    elif self.state.get('state')=='success':
+                        self.save_auto(blocked=None)
+                        self.auto_status('Manuelles Update erfolgreich',revision=data['revision'],log=True)
+                except OSError:pass
+            self.trigger='host'
             try: request.unlink(missing_ok=True)
             except OSError: pass
 
@@ -422,7 +594,8 @@ finally:
                                 print('Wiederherstellung fehlgeschlagen:',exc,flush=True)
                                 self.publish(state='error',message='Rollback nicht moeglich. Docker-Host pruefen.')
                                 time.sleep(15)
-                        else: self.process()
+                        elif (self.requests/'request.json').exists():self.process()
+                        else:self.auto_tick()
                 time.sleep(2)
 
 
