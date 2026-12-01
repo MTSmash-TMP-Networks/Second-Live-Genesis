@@ -7,7 +7,8 @@ let flashlightOn=false;
 let equipped=null, xrEntering=false, xrReturnFirst=true, posture=null, scopeZoom=false, lastWheel=-Infinity;
 let lobbyEnabled=false,lobbyState=null,lobbyTransition=false;
 let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,freeShape='cube',freeTexture=null,freeModelSource=null,freeLibrary=[],freeHintUntil=0,freeNoticeUntil=0,freeLastNotice='';
-let roomWorld=null,roomWorldPending=false,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
+let roomWorld=null,roomWorldPending=null,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
+let roomWindowPending=null,roomWindowAt=-Infinity,roomViewEpoch=0,roomClockError='',roomWindowError='',roomStatusAt=-Infinity;
 let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0,freePeaks={};
 function freePhasePeak(name,start){if(freePerf)freePeaks[name]=Math.max(freePeaks[name]||0,performance.now()-start);}
 function togglePerformanceHud(){
@@ -286,7 +287,7 @@ async function enterLobby(){
   const result=await lobbyRequest({action:'enter'});
   if(!lobbyDoor(result.slot)||!Array.isArray(result.position)||!lobbyWalkable(result.position[0],result.position[2])||typeof result.lease!=='string')throw Error('Ungültige Flursitzung');
   lobbyState={slot:result.slot,lease:result.lease,online:result.online,capacity:result.capacity,lastOK:performance.now(),sending:false};
-  resetHotelViews();renderer.lobby.restoreProjection();renderer.lobby.setOwn(result.slot,accountProfile);renderer.lobby.setRooms(result.rooms||[]);renderer.lobby.sync(result.peers||[]);renderer.lobby.syncNpc(result.npc);renderer.syncHallFacades(result.facades||[],result.slot,state);
+  resetRoomWindow();resetHotelViews();renderer.lobby.restoreProjection();renderer.lobby.setOwn(result.slot,accountProfile);renderer.lobby.setRooms(result.rooms||[]);renderer.lobby.sync(result.peers||[]);renderer.lobby.syncNpc(result.npc);renderer.syncHallFacades(result.facades||[],result.slot,state);
   Object.assign(player,{x:result.position[0],y:0,z:result.position[2],yaw:result.yaw,pitch:0,vy:0,stance:'walk',eyeHeight:1.65});
   resetGreeting();
   audio.play('door');updateWorldStatus();$('notice').textContent='Willkommen im Hotelflur. Dein Zimmer: '+lobbyDoor(result.slot).number;
@@ -295,7 +296,7 @@ async function enterLobby(){
 }
 function returnToRoom(message='Du bist wieder in deinem Zimmer.',notify=true){
  const old=lobbyState;if(!old)return;
- lobbyState=null;lobbyTransition=false;resetHotelViews();renderer.lobby.clear();resetGreeting();clearControls();player.y=0;player.vy=0;player.stance='walk';player.eyeHeight=1.65;
+ lobbyState=null;lobbyTransition=false;resetRoomWindow();resetHotelViews();renderer.lobby.clear();resetGreeting();clearControls();player.y=0;player.vy=0;player.stance='walk';player.eyeHeight=1.65;
  const spawn=HOTEL_LAYOUT.spawn.p,candidates=[[0,-3.8],[-.8,-3.6],[.8,-3.6],[spawn[0],spawn[2]]];
  for(let z=-3.8;z<=4;z+=.65)for(let x=-4;x<=4;x+=.65)candidates.push([x,z]);
  const p=candidates.find(([x,z])=>groundAt(x,z)>=-.05&&!coll(x,z))||[spawn[0],spawn[2]];
@@ -342,6 +343,7 @@ async function hotelViews(){
 }
 setInterval(hotelViews,500);
 setInterval(pollRoomWorld,1000);
+setInterval(pollRoomWindow,2000);
 window.addEventListener('pagehide',()=>{if(lobbyState)lobbyRequest({action:'leave',lease:lobbyState.lease},true).catch(()=>{});});
 // Trigger only once per encounter. Re-arm after separation, never on each poll.
 const greeting={near:false,last:-Infinity,until:0};
@@ -439,17 +441,60 @@ function wantsWindow(){
  if(posture?.sleeping||studioOpen||document.hidden||state.curtains_closed&&renderer.curtainProgress>.995)return false;
  return player.x<1.5||dir()[0]<-.2;
 }
+function resetRoomWindow(){
+ roomViewEpoch++;
+ roomWorldPending?.abort?.();roomWindowPending?.abort?.();
+ roomWorldPending=roomWindowPending=null;roomWorldAt=roomWindowAt=roomStatusAt=-Infinity;
+ if(roomPreview)freeView?.clear();
+ roomWorld=roomPreview=null;roomClockError=roomWindowError='';roomWorldDirty=true;
+ renderer?.setWindowWorld(null);
+ $('hotel-world-status').hidden=true;
+ for(const k of Object.keys(canvas.dataset))if(/^(window|clock|worldPhase|roomDaylight)/.test(k))delete canvas.dataset[k];
+}
+function inSharedRoom(){
+ return started&&freeEnabled&&!!accountProfile&&!!renderer&&!lobbyState&&!freeState&&!lobbyTransition;
+}
+function currentRoomRequest(epoch,profile){
+ return inSharedRoom()&&roomViewEpoch===epoch&&accountProfile===profile;
+}
+function syncRoomClock(){
+ if(roomPreview&&roomWorld)freeView.syncClock(roomWorld.dayPhase,roomWorld.received,roomWorld.weatherTime);
+}
+function roomWorldStatus(now=performance.now()){
+ if(!inSharedRoom()||now-roomStatusAt<250)return;
+ roomStatusAt=now;
+ const phase=roomPhase(now),minutes=phase===null?null:Math.floor(phase*1440)%1440;
+ const time=minutes===null?'--:--':String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+ const stats=renderer.windowStats||{},clockStatus=roomClockError?'error':phase===null?'loading':'ready';
+ const previewStatus=roomWindowError?'error':roomPreview?'ready':roomWindowPending?'loading':'waiting';
+ const renderStatus=stats.status||'waiting',error=roomClockError||roomWindowError||stats.error||'';
+ const label=error?'Verbindung: '+error:state.curtains_closed?'Vorhang geschlossen':stats.frames?'Live-Ausblick':'Live-Ausblick wird geladen';
+ const node=$('hotel-world-status'),message='Free World · '+time+' · '+label;
+ node.hidden=false;if(node.textContent!==message)node.textContent=message;
+ // Local diagnostics only: no account identifiers, credentials or room data.
+ const data={clockStatus,worldPhase:phase??'',roomDaylight:renderer.worldDaylight??'',
+  windowPreviewStatus:previewStatus,windowStatus:renderStatus,windowError:error,
+  windowRevision:roomPreview?.revision??-1,windowBuildings:roomPreview?freeView.village.buildings.size:0,
+  windowFrames:stats.frames??0,windowPhase:stats.phase??'',windowEye:JSON.stringify(stats.eye||[]),
+  windowDrawCalls:stats.calls??0,windowTriangles:stats.triangles??0,windowSampleColors:stats.colors??0,
+  windowSampleOpaque:stats.opaque??0,windowBackground:renderer.scene.background?.isColor?'neutral-sky':'unexpected'};
+ for(const [key,value] of Object.entries(data)){const text=String(value);if(canvas.dataset[key]!==text)canvas.dataset[key]=text;}
+}
 function applyRoomPreview(result){
  const now=performance.now();
+ if(!Number.isInteger(result?.revision)||result.revision<0||!Number.isFinite(result.trafficTime)||
+    !Array.isArray(result.vehicles)||!Array.isArray(result.npcs)||(!roomPreview&&(!result.terrain||!Array.isArray(result.scenery))))
+  throw Error('Ungültige Weltvorschau');
  freeView??=new FreeWorldView();
  if(!roomPreview){
   freeView.clear();
   freeView.setPerformance(new WorldPerformance(0).profile);
   roomPreview={revision:-1,blocks:[],scenery:[],roads:[],station:null,hospital:null};
   renderer.setWindowWorld(freeView,(time,camera,dt)=>{
-   freeView.updateSky(time,camera,false);
+   const phase=freeView.updateSky(time,camera,false);
    freeView.traffic.step(dt,camera,null,true,freeView.trafficNight,time,false);
    freeView.step(dt,camera,null,false,renderer.weaponModels);
+   return phase;
   });
  }
  const s=roomPreview;
@@ -459,36 +504,59 @@ function applyRoomPreview(result){
  if(Object.hasOwn(result,'hospital'))s.hospital=result.hospital;
  if(Array.isArray(result.blocks)||Array.isArray(result.scenery)){
   const rows=s.blocks.concat(s.scenery,s.station?[s.station]:[],s.hospital?[s.hospital]:[]);
-  freeView.setVegetationObstacles(rows,s.roads);
-  freeView.setWeatherObstacles([]);
+  freeView.setVegetationObstacles(rows,s.roads);freeView.setWeatherObstacles([]);
  }
  if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
+ if(!freeView.terrain)throw Error('Ungültiges Weltgelände');
  freeView.traffic.sync(result.vehicles||[],[],result.trafficTime,now);
  freeView.traffic.signals.sync(result.trafficSignals||[]);
  freeView.traffic.service.sync(s.station,result.towTruck,result.trafficTime,now);
  freeView.traffic.medical?.sync(s.hospital,result.ambulance,result.trafficTime,now);
  freeView.sync([...(result.peers||[]).filter(p=>!p.vehicle),...(result.npcs||[]),...(result.corpses||[])]);
- freeView.syncClock(result.dayPhase,now,result.weatherTime);
- s.revision=result.revision;
+ syncRoomClock();s.revision=result.revision;
+}
+async function pollRoomWindow(){
+ if(!inSharedRoom()||!roomWorld||roomWindowPending||!wantsWindow())return;
+ const now=performance.now();
+ if(now-roomWindowAt<2000)return;
+ const epoch=roomViewEpoch,profile=accountProfile,controller=new AbortController();
+ roomWindowPending=controller;roomWindowAt=now;
+ const timer=setTimeout(()=>controller.abort(),15000);
+ try{
+  const response=await fetch('/api/hotel/preview',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
+   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({revision:roomPreview?.revision??-1})});
+  if(!response.ok)throw Error('Vorschau HTTP '+response.status);
+  const data=await response.json();
+  if(!currentRoomRequest(epoch,profile))return;
+  applyRoomPreview(data);roomWindowError='';
+ }catch(e){
+  if(currentRoomRequest(epoch,profile)){
+   roomWindowError=String(e.message||e).slice(0,120);
+   if(roomPreview)roomPreview.revision=-1;
+   console.warn('Hotel Free World snapshot:',roomWindowError);
+  }
+ }finally{clearTimeout(timer);if(roomWindowPending===controller)roomWindowPending=null;}
 }
 async function pollRoomWorld(){
- if(!started||!freeEnabled||!accountProfile||!renderer||lobbyState||freeState||lobbyTransition||roomWorldPending)return;
+ if(!inSharedRoom()||roomWorldPending)return;
  const now=performance.now();
  if(!roomWorldDirty&&now-roomWorldAt<1000)return;
- const profile=accountProfile,epoch=hotelViewEpoch,sleeping=!!posture?.sleeping,wasNight=roomWorld?.night;
- const preview=wantsWindow()&&(!roomPreview||now-(roomPreview.lastPoll??-Infinity)>=2000);
- roomWorldPending=true;roomWorldDirty=false;roomWorldAt=now;
+ const profile=accountProfile,epoch=roomViewEpoch,sleeping=!!posture?.sleeping,wasNight=roomWorld?.night;
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+ roomWorldPending=controller;roomWorldDirty=false;roomWorldAt=now;
  try{
   const response=await fetch('/api/hotel/world',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({sleeping,preview,revision:roomPreview?.revision??-1,position:[player.x,player.y,player.z]})});
+   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({sleeping,preview:false,position:[player.x,player.y,player.z]})});
   if(!response.ok)throw Error('HTTP '+response.status);
   const data=await response.json();
-  if(!started||accountProfile!==profile||epoch!==hotelViewEpoch||lobbyState||freeState||lobbyTransition)return;
-  roomWorld={...data,received:performance.now()};
+  if(!currentRoomRequest(epoch,profile))return;
+  if(!Number.isFinite(data.dayPhase)||data.dayPhase<0||data.dayPhase>=1||!Number.isFinite(data.weatherTime))throw Error('Ungültige Weltzeit');
+  const generationChanged=roomWorld?.sleepGeneration!==data.sleepGeneration;
+  roomWorld={...data,received:performance.now()};roomClockError='';
   renderer.setWorldDaylight(data.dayPhase,state.decor||{});
-  if(data.view){applyRoomPreview(data.view);roomPreview.lastPoll=now;}
-  else if(roomPreview)freeView.syncClock(data.dayPhase,performance.now(),data.weatherTime);
+  syncRoomClock();
+  if(generationChanged)renderer.windowPreparedAt=-Infinity;
+  void pollRoomWindow();
   if(posture?.sleeping&&sleeping){
    if(!data.night){
     setSleeping(false,false);$('notice').textContent=wasNight||data.skipped?'Guten Morgen! Die Welt ist wieder hell.':'Es ist bereits Tag.';
@@ -498,8 +566,15 @@ async function pollRoomWorld(){
     $('sleep-status').textContent=data.sleepCount+' / '+data.online+' Spieler schlafen'+(data.sleepCount<data.online?' · Warte auf die anderen':' · Die Nacht endet …');
    }
   }
- }catch(e){if(posture?.sleeping)$('sleep-status').textContent='Keine Serverantwort – die Nacht wird nicht lokal übersprungen.';}
- finally{clearTimeout(timer);roomWorldPending=false;if(roomWorldDirty)void pollRoomWorld();}
+ }catch(e){
+  if(currentRoomRequest(epoch,profile)){
+   roomClockError=String(e.message||e).slice(0,120);console.warn('Hotel Weltzeit:',roomClockError);
+   if(posture?.sleeping)$('sleep-status').textContent='Keine Serverantwort – die Nacht wird nicht lokal übersprungen.';
+  }
+ }finally{
+  clearTimeout(timer);
+  if(roomWorldPending===controller){roomWorldPending=null;if(roomWorldDirty)void pollRoomWorld();}
+ }
 }
 
 function leavePosture(){
@@ -1056,7 +1131,7 @@ async function enterFreeWorld(){
   const result=await freeRequest({action:'enter',lease:hall.lease});
   if(lobbyState!==hall)return;
   lobbyState=null;resetHotelViews();renderer.lobby.clear();resetGreeting();chooseWeapon('none');
-  roomPreview=null;roomWorld=null;renderer.setWindowWorld(null);
+  resetRoomWindow();
   freeView??=new FreeWorldView();freeView.clear();freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;freePeaks={};
   freeState={lease:result.lease,life:0,blocks:[],peers:[],scenery:[],npcs:[],npcShots:new Map(),textures:[],revision:-1,online:1,hp:100,score:0,lastOK:performance.now(),pending:null,editing:false};
   freeHeld=null;freeSize=2;freeShape='cube';freeTexture=null;freeModelSource=null;freeLibrary=[];freeLibraryKey='';freeHintUntil=performance.now()+4000;freeNoticeUntil=0;freeLastNotice='';document.body.classList.remove('free-armed');
@@ -1845,7 +1920,7 @@ function frame(now,xrFrame){
   const third=!first&&!vr&&!posture&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5;
   renderer.showCharacter(player,third&&started,dt,!posture&&(keys.has('KeyW')||keys.has('KeyA')||keys.has('KeyS')||keys.has('KeyD')||Math.hypot(...touchMove)>.05),started&&!vr,{posture,weapon:equipped});
   renderer.syncMarks(state.marks||[]);
-  if(started&&active)audio.listener(eye,d);renderer.equip(equipped,first&&started&&!scopeZoom);renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,null,torch);
+  if(started&&active)audio.listener(eye,d);renderer.equip(equipped,first&&started&&!scopeZoom);renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,null,torch);roomWorldStatus(now);
   updateMinimap(now,vr);
   if(performance.now()-lastInteractionHint>=100){lastInteractionHint=performance.now();updateInteractionHint(vr);}
 }

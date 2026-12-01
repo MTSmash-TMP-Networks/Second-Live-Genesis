@@ -295,7 +295,7 @@ export class RoomRenderer {
     this.realismStatus={...manifest.realism_status};
     // Do not display an unrelated outdoor HDRI behind the live world window.
     // Indoor environment lighting is loaded separately and remains intact.
-    this.realismStatus.outside='live';
+    this.realismStatus.outside='neutral-sky';
     // Library scenes can contain alternate versions and detached display objects.
     // Select and fit a single visual assembly rather than rendering the whole scene.
     for(const id of ['pistol','rifle']){
@@ -482,6 +482,7 @@ export class RoomRenderer {
   setWindowWorld(view,prepare=null){
     if(this.worldWindow)this.worldWindow.visible=false;
     this.windowEye=null;this.windowPreparedAt=-Infinity;this.windowRenderedAt=-Infinity;this.windowRetryAt=-Infinity;
+    this.windowStats={frames:0,status:view?'loading':'waiting',phase:null,eye:null,calls:0,triangles:0,colors:0,opaque:0,error:''};
     if(!view){this.windowWorld=null;return;}
     if(!this.worldWindow){
       this.windowTarget=new THREE.WebGLRenderTarget(640,404,{depthBuffer:true});
@@ -509,34 +510,56 @@ export class RoomRenderer {
   }
   drawWindowWorld(eye,mobile,now=performance.now()){
     const w=this.worldWindow,source=this.windowWorld;
-    if(!w||!source||!source.view.terrain||this.xrMode.active)return;
+    if(!w||!source)return;
+    const stats=this.windowStats;
+    if(!source.view.terrain){stats.status='loading';return;}
+    if(this.xrMode.active){w.visible=false;stats.status='xr';return;}
     this.camera.updateMatrixWorld(true);
     const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
-    if(eye[0]<=HOTEL_WINDOW_APERTURE_X+.05||this.curtainProgress>.995||!frustum.intersectsBox(this.windowAperture)||now<this.windowRetryAt)return;
+    if(now<this.windowRetryAt)return;
+    if(this.curtainProgress>.995){stats.status='curtains';return;}
+    if(eye[0]<=HOTEL_WINDOW_APERTURE_X+.05||!frustum.intersectsBox(this.windowAperture)){stats.status='offscreen';return;}
     const interval=mobile?200:125;
-    if(w.visible&&!hotelWindowNeedsRender(this.windowEye,eye,now,this.windowPreparedAt,interval))return;
-    const coverage=hotelWindowCoverage(eye,.10);
-    const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130,coverage);
+    if(w.visible&&!hotelWindowNeedsRender(this.windowEye,eye,now,this.windowPreparedAt,interval)){stats.status='live';return;}
     const r=this.renderer,old=r.getRenderTarget(),shadows=r.shadowMap.enabled;
+    let stage='projection';
     try{
-      // The public-world simulation, weather, LOD and NPC poses retain the
-      // bounded 5/8 Hz preview budget. Camera projection alone is refreshed
-      // every rendered frame while the observer moves.
+      const coverage=hotelWindowCoverage(eye,.10);
+      const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130,coverage);
+      stage='world';
       if(now-this.windowPreparedAt>=interval){
         const dt=Math.min(.25,Number.isFinite(this.windowPreparedAt)?(now-this.windowPreparedAt)/1000:interval/1000);
-        source.prepare?.(now,observer,dt);this.windowPreparedAt=now;
+        const phase=source.prepare?.(now,observer,dt);
+        if(Number.isFinite(phase))stats.phase=phase;
+        this.windowPreparedAt=now;
       }
-      // The infinite sky follows the eye without shifting fixed buildings.
       source.view.sky?.position.set(observer.x,observer.y,observer.z);
       const far=source.view.scene.userData.worldViewFar??130;
       if(cam.far!==far)configureHotelWindowCamera(cam,eye,far,coverage);
+      stage='WebGL';
       r.shadowMap.enabled=false;r.setRenderTarget(this.windowTarget);r.clear();r.render(source.view.scene,cam);
+      stats.calls=r.info?.render?.calls??0;stats.triangles=r.info?.render?.triangles??0;
+      // Small, one-time render-target readback; never on each movement frame.
+      if(stats.frames===0&&typeof r.readRenderTargetPixels==='function'){
+        const pixel=new Uint8Array(4),colors=new Set();let opaque=0;
+        for(const [x,y] of [[.2,.2],[.8,.2],[.5,.5],[.2,.8],[.8,.8]]){
+          pixel.fill(0);r.readRenderTargetPixels(this.windowTarget,Math.floor(x*this.windowTarget.width),Math.floor(y*this.windowTarget.height),1,1,pixel);
+          if(pixel[3]>0)opaque++;
+          colors.add(pixel[0]+','+pixel[1]+','+pixel[2]);
+        }
+        stats.colors=colors.size;stats.opaque=opaque;
+        if(!opaque)throw Error('Empty window render target');
+      }
       const uv=hotelWindowTextureTransform(coverage),texture=this.windowTarget.texture;
       texture.repeat.set(...uv.repeat);texture.offset.set(...uv.offset);texture.updateMatrix();
       this.windowEye=[...eye];w.visible=true;this.windowRenderedAt=now;
+      stats.frames++;stats.eye=[...eye];stats.status='live';stats.error='';
+      if(this.realismStatus)this.realismStatus.outside='live';
     }catch(error){
+      // A stale texture at another eye would repeat the sliding-world bug.
       w.visible=false;this.windowEye=null;this.windowRetryAt=now+2000;
-      console.warn('Free World window rendering:',error.message||error);
+      stats.status='error';stats.error=stage+': '+String(error.message||error).slice(0,120);
+      console.warn('Free World window rendering:',stats.error);
     }finally{r.setRenderTarget(old);r.shadowMap.enabled=shadows;}
   }
   setRoomLight(on,decor={}){
