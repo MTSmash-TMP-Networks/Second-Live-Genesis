@@ -1936,3 +1936,19 @@ import {constructionFrameColliders} from './model_fit.js';
  assert.ok(tiles.length>0&&tiles.every(t=>t.pieces.length));
 }
 console.log('Mesh-derived concrete frame collision keeps original ground-floor openings clear');
+
+// The same authored crawler stays resident at all distances, and both
+// pedestrian collision and proximity prompt use its real metric envelope.
+{
+ const r={id:'construction-excavator',kind:'excavator',assetModel:'construction-excavator',position:[0,.085,0],yaw:0,width:3.25,height:5.04,length:9.02,driverSlot:null,hp:100};
+ assert.equal(vehicleBlocked([r],0,0,-4),true);
+ assert.equal(vehicleBlocked([r],3,0,0),false);
+ assert.equal(nearestVehicle([r],{x:2.2,y:0,z:0}),r);
+ assert.equal(nearestVehicle([r],{x:0,y:0,z:-5.5}),r);
+ assert.equal(nearestVehicle([r],{x:10,y:0,z:0}),null);
+ assert.ok(importedVehicleSatisfied({row:r,model:{excavator:true}},0));
+ assert.ok(importedVehicleSatisfied({row:r,model:{excavator:true}},2));
+ const actor={row:r,model:{excavator:true},lod:1};
+ assert.equal(residentVehicleLod(actor,1,true),1);
+}
+console.log('Excavator uses its own original LOD, metric collision and interaction bounds');

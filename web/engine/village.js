@@ -358,7 +358,9 @@ export class VillageView{
   (async()=>{
    const groups=new Map();
    for(const p of row.parts||[]){
-    if(!/^construction-(frame|excavator|fence|cabin)$/.test(p.asset)||!/^([a-f0-9]{64})$/.test(p.hash))throw Error('Invalid construction asset record');
+    // The original excavator is now owned exclusively by TrafficView.
+    if(p.asset==='construction-excavator')continue;
+    if(!/^construction-(frame|fence|cabin)$/.test(p.asset)||!/^([a-f0-9]{64})$/.test(p.hash))throw Error('Invalid construction asset record');
     const id=p.asset+':'+p.hash;if(!groups.has(id))groups.set(id,[]);groups.get(id).push(p);
    }
    for(const parts of groups.values()){
