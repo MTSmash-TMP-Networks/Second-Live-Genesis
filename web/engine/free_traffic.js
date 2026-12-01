@@ -817,7 +817,7 @@ async function serviceFiles(){
 }
 function disposeServiceModel(root){
  const resources=new Set();
- root.traverse(o=>{if(o.geometry)resources.add(o.geometry);if(o.userData.serviceOriginalGeometry)resources.add(o.userData.serviceOriginalGeometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){resources.add(m);for(const t of Object.values(m))if(t?.isTexture)resources.add(t);}});
+ root.traverse(o=>{for(const m of o.userData.replacedBeaconMaterials||[])resources.add(m);if(o.geometry)resources.add(o.geometry);if(o.userData.serviceOriginalGeometry)resources.add(o.userData.serviceOriginalGeometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){resources.add(m);for(const t of Object.values(m))if(t?.isTexture)resources.add(t);}});
  root.removeFromParent();for(const r of resources)r.dispose?.();
 }
 export function fitServiceModel(raw,key,size,center,bottom=0,nativeScale=null){
@@ -927,6 +927,105 @@ export function servicePartReplaced(name,part,model){
  if(!model||part.asset)return false;
  return !/(?:^fuel:forecourt$|^hospital:forecourt$|bay-line-|parking-line-)/.test(part.id||'');
 }
+// Fit emergency lighting in the unparented, metre-scale vehicle frame.
+// A visible native light always wins over a generated lightbar.
+export function serviceRoofAnchor(model,medical){
+ model.updateWorldMatrix(true,true);
+ const b=visibleModelBounds(model),s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3()),meshes=[];
+ model.traverseVisible(o=>{if(o.isMesh&&o.geometry)meshes.push(o);});
+ const ray=new THREE.Raycaster(),normalMatrix=new THREE.Matrix3(),rows=[];
+ for(let fraction=.17;fraction<=.48;fraction+=.025){
+  const z=b.min.z+s.z*fraction;
+  const hits=[];
+  for(const x of [c.x-s.x*.23,c.x,c.x+s.x*.23]){
+   ray.set(new THREE.Vector3(x,b.max.y+.3,z),new THREE.Vector3(0,-1,0));ray.near=0;ray.far=s.y*.55+.3;
+   const hit=ray.intersectObjects(meshes,false).find(h=>{
+    if(!h.face)return false;
+    const n=h.face.normal.clone().applyMatrix3(normalMatrix.getNormalMatrix(h.object.matrixWorld)).normalize();
+    return n.y>.86;
+   });
+   if(hit)hits.push(hit.point.y);
+  }
+  if(hits.length!==3||Math.max(...hits)-Math.min(...hits)>.09)continue;
+  const y=Math.max(...hits);
+  if(y<b.min.y+s.y*.57)continue;
+  // Prefer a broad, flat roof above the driver's cabin, not the rear bed
+  // or the top of the ambulance's tall equipment box.
+  rows.push({position:[c.x,y,z],width:Math.min(1.3,s.x*.54),score:Math.abs(fraction-(medical?.28:.30))+.12*(b.max.y-y)/s.y});
+ }
+ rows.sort((a,b)=>a.score-b.score);
+ return rows[0]||null;
+}
+function emergencyLabel(name){
+ return /light[_ .-]*bar|beacon|siren|emergency[_ .-]*(?:light|lamp)|warning[_ .-]*(?:light|lamp)|(?:blue|amber|orange)[_ .-]*(?:light|lamp|lens)|(?:light|lamp|lens)[_ .-]*(?:blue|amber|orange)|rotator|strobe|blaulicht|rundumleuchte/i.test(name);
+}
+// Material-slot bounds also support models with a combined body mesh and
+// separate light materials. Only the light's slot may change emissivity.
+function materialBox(mesh,slot){
+ const g=mesh.geometry,position=g.attributes.position,b=new THREE.Box3();
+ if(!position)return b;
+ if(!Array.isArray(mesh.material)){
+  if(!g.boundingBox)g.computeBoundingBox();
+  return g.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+ }
+ const v=new THREE.Vector3();
+ for(const group of g.groups){
+  if(group.materialIndex!==slot)continue;
+  const end=Math.min(group.start+group.count,g.index?.count??position.count);
+  for(let i=group.start;i<end;i++){
+   const j=g.index?g.index.getX(i):i;
+   v.fromBufferAttribute(position,j).applyMatrix4(mesh.matrixWorld);b.expandByPoint(v);
+  }
+ }
+ return b;
+}
+export function attachServiceBeacons(model,metric,medical){
+ model.updateWorldMatrix(true,true);
+ const b=visibleModelBounds(model),s=b.getSize(new THREE.Vector3()),slots=[];
+ const color=new THREE.Color(medical?0x187dff:0xff9a26);
+ model.traverseVisible(o=>{
+  if(!o.isMesh||!o.geometry)return;
+  const names=[];for(let n=o;n&&n!==model;n=n.parent)names.push(n.name||'');
+  const materials=Array.isArray(o.material)?o.material:[o.material];
+  for(const [i,m] of materials.entries()){
+   if(!m?.emissive||!m.color)continue;
+   const named=emergencyLabel((m.name||'')+' '+names.join(' '));
+   const box=materialBox(o,i);if(box.isEmpty())continue;
+   const d=box.getSize(new THREE.Vector3()),c=box.getCenter(new THREE.Vector3());
+   // Never turn the entire painted cab, windows or headlights into a lamp.
+   const compact=d.y<=Math.max(.35,s.y*.19)&&d.z<=Math.max(.65,s.z*.24)&&d.x<=s.x*1.03;
+   const roof=c.y>=b.min.y+s.y*.60;
+   const hue=medical?(m.color.b>m.color.r*1.4&&m.color.b>m.color.g*1.16):
+      (m.color.r>m.color.b*2&&m.color.g>m.color.b*1.35&&m.color.g<m.color.r*.85);
+   const glowing=medical?(m.emissive.b>m.emissive.r*1.4&&m.emissive.b>m.emissive.g*1.12):
+      (m.emissive.r>m.emissive.b*2&&m.emissive.g>m.emissive.b*1.3);
+   if(compact&&roof&&(named||hue||glowing))slots.push({mesh:o,slot:i,material:m,box});
+  }
+ });
+ const materials=[],originals=new Set();
+ for(const e of slots){
+  const m=e.material.clone();originals.add(e.material);
+  m.name='Native emergency light '+(m.name||'');m.emissive.copy(color);m.emissiveIntensity=.08;
+  // A cloned slot avoids flashing other materials shared elsewhere in GLB.
+  if(Array.isArray(e.mesh.material)){const a=e.mesh.material.slice();a[e.slot]=m;e.mesh.material=a;}
+  else e.mesh.material=m;
+  materials.push(m);
+ }
+ if(materials.length){
+  // Track replaced original materials for disposal even when no longer used.
+  metric.userData.replacedBeaconMaterials=[...originals];
+  return {mode:'native',materials,anchors:slots.map(e=>e.box.getCenter(new THREE.Vector3()).toArray())};
+ }
+ const anchor=serviceRoofAnchor(model,medical);
+ if(!anchor)return {mode:'unavailable',materials:[],anchors:[]};
+ // Only a verified roof surface can receive a new small fixture. No
+ // absolute Y offset, no rear duplicate, and no hovering lightbar.
+ const m=new THREE.MeshStandardMaterial({color,emissive:color,emissiveIntensity:.08,roughness:.32,metalness:.1});
+ const h=.085,mesh=new THREE.Mesh(new RoundedBoxGeometry(anchor.width,h,.20,2,.03),m);
+ mesh.name='Roof-mounted emergency light';mesh.position.set(anchor.position[0],anchor.position[1]+h/2-.003,anchor.position[2]);
+ metric.add(mesh);
+ return {mode:'roof',materials:[m],anchors:[anchor.position],fixture:mesh};
+}
 export class VehicleServiceView{
  constructor(scene,medical=false){this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;}
  sync(station,row,trafficTime,received){
@@ -1003,16 +1102,20 @@ export class VehicleServiceView{
   if(!model){this.modelStatus[name]='fallback';this.modelErrors[name]=reason;this.retryModels.set(name,{args:[name,parent],at:performance.now()+30000,building:false});return;}
   delete this.modelErrors[name];this.retryModels.delete(name);
   const old=parent.children.slice(),metric=new THREE.Group();metric.name='Service vehicle metric root';metric.add(model);
+  const lighting=attachServiceBeacons(model,metric,this.medical);
   parent.add(metric);this.assetRoots.add(metric);
-  // Retain the animated ramp/stretcher and the flashing beacon.
-  for(const node of old){if(node===this.ramp||node.material===this.beacon)continue;node.visible=false;}
+  // Only keep the functional ramp/stretcher. The old fallback lightbars
+  // belonged to a different body and are never visible on an imported GLB.
+  for(const node of old){if(node===this.ramp)continue;node.visible=false;}
+  console.info('Service vehicle emergency lights:',name,lighting.mode,lighting.anchors);
   const materials=new Set();
   model.traverse(o=>{if(o.isMesh){if(o.geometry){const original=o.geometry;o.geometry=original.clone();o.userData.serviceOriginalGeometry=original;o.userData.vehicleOwnedGeometry=true;}for(const m of Array.isArray(o.material)?o.material:[o.material]){if(m){materials.add(m);if(!m.name)m.name=o.name||'body';}}}});
   metric.userData.ownedMaterials=materials;
   const wheels=[];model.traverse(o=>{if(/^wheel[_ -]?(fl|fr|rl|rr|[0-9]+(?:[_ -]?(?:left|right))?)$/i.test(o.name))wheels.push(o);});
   const mixer=new THREE.AnimationMixer(model),roll=model.userData.animations?.find(c=>/wheel.?roll/i.test(c.name));
   const wheelAction=roll?mixer.clipAction(roll).play():null;
-  this.vehicleModel={root:metric,wheels,wheelAction,mixer};
+  this.vehicleModel={root:metric,wheels,wheelAction,mixer,lighting};
+  if(lighting.mode==='unavailable')this.modelErrors[name]='Originalmodell: keine sichere Dachposition fuer Signalleuchte gefunden';
   this.modelStatus[name]=(model.userData.preferredError?'degraded':'ready')+(model.userData.serviceProvider?' ('+model.userData.serviceProvider+')':'');
   if(model.userData.preferredError)this.modelErrors[name]=model.userData.preferredError;
   if(this.row)this.updateVehicleDamage(this.row);
@@ -1159,7 +1262,8 @@ export class VehicleServiceView{
   this.wheelPhase=(this.wheelPhase+(pose.speed||0)*dt/.43)%(2*Math.PI);
   for(const wheel of this.wheels)wheel.rotation.x=-this.wheelPhase;
   if(this.vehicleModel){const v=this.vehicleModel;if(v.wheelAction){v.wheelAction.setEffectiveTimeScale(Math.abs(pose.speed||0)*.35);v.mixer.update(dt);}else for(const wheel of v.wheels)wheel.rotation.x=-this.wheelPhase;}
-  this.beacon.emissiveIntensity=(this.row.hp??100)<=0?0:this.row.phase==='idle'?.12:Math.sin(time*12)>0?2.8:.35;
+  const intensity=(this.row.hp??100)<=0?0:this.row.phase==='idle'?.08:Math.sin(time*12)>0?2.8:.08;
+  for(const material of this.vehicleModel?this.vehicleModel.lighting.materials:[this.beacon])if(material)material.emissiveIntensity=intensity;
  }
  clear(){
   this.station?.removeFromParent();this.truck?.removeFromParent();

@@ -1624,3 +1624,17 @@ import {applyNativeAperture} from './model_fit.js';
  result[0].dispose();original.dispose();mesh.material.dispose();
 }
 console.log('Native source aperture removes only the obstructing portion, preserves UVs, surrounding walls and shared original geometry');
+
+import {attachServiceBeacons} from './free_traffic.js';
+{
+ const root=new THREE.Group(),metric=new THREE.Group();metric.add(root);
+ const cab=new THREE.Mesh(new THREE.BoxGeometry(2,2,2),new THREE.MeshStandardMaterial({color:0xffffff}));cab.position.set(0,1,-1.2);root.add(cab);
+ const rear=new THREE.Mesh(new THREE.BoxGeometry(2,2.65,2.4),cab.material);rear.position.set(0,1.325,1.1);root.add(rear);
+ const lamp=new THREE.Mesh(new THREE.BoxGeometry(1.2,.12,.25),new THREE.MeshStandardMaterial({color:0x287eff}));lamp.name='lightbar';lamp.position.set(0,2.06,-1.2);root.add(lamp);
+ const lighting=attachServiceBeacons(root,metric,true);assert.equal(lighting.mode,'native');assert.equal(lighting.materials.length,1);assert.equal(metric.children.length,1);
+ assert.equal(cab.material.emissive.getHex(),0);assert.notEqual(lamp.material.emissive.getHex(),0);
+ lamp.removeFromParent();const fallback=attachServiceBeacons(root,metric,true);
+ assert.equal(fallback.mode,'roof');assert.ok(Math.abs(fallback.anchors[0][1]-2)<.01);assert.ok(fallback.anchors[0][2]<-.2);
+ assert.ok(Math.abs(fallback.fixture.position.y-.085/2-2)<.01);
+}
+console.log('Native warning lights preferred; measured cab roof fixture never floats or duplicates original lights');

@@ -10,8 +10,8 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
-import {fitServiceModel,ServiceModelDamage,servicePartReplaced} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture} from './model_fit.js';
+import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed} from './model_fit.js';
 import {createHash} from 'node:crypto';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -19,7 +19,7 @@ async function model(folder,key){
  const file=path.join(bank,folder,key+'-png.glb');
  if(!fs.existsSync(file)){console.warn('Actual geometry unavailable:',key);return null;}
  const {doc,bin}=readGLB(fs.readFileSync(file));
- doc.materials=(doc.materials||[]).map(m=>({name:m.name,alphaMode:m.alphaMode,doubleSided:m.doubleSided,
+ doc.materials=(doc.materials||[]).map(m=>({name:m.name,alphaMode:m.alphaMode,doubleSided:m.doubleSided,emissiveFactor:m.emissiveFactor,
   pbrMetallicRoughness:{baseColorFactor:m.pbrMetallicRoughness?.baseColorFactor||[1,1,1,1]}}));
  // Keep only extensions that can affect the decoded vertex data/instances.
  const geometryExtensions=new Set(['EXT_meshopt_compression','KHR_mesh_quantization','EXT_mesh_gpu_instancing']);
@@ -244,3 +244,20 @@ for(const key of ['workshop','hospital','fuel']){
 }
 fs.writeFileSync(path.join(bank,'native-buildings.json'),JSON.stringify(profiles,null,2)+'\n');
 console.log('Original model geometry checked:',count,'/ 7 building sources. Missing files are reported by HTTP model-delivery CI.');
+
+for(const [key,medical,size] of [['ambulance',true,[2.25,2.65,4.8]],['tow-truck',false,[2.5,2.65,6.6]]]){
+ const raw=await model('service-models',key);if(!raw)continue;
+ const fitted=fitServiceModel(raw,key,size,[0,0,0],0);
+ if(!medical)alignFlatbed(fitted);
+ const metric=new THREE.Group();metric.add(fitted);
+ const lighting=attachServiceBeacons(fitted,metric,medical);
+ assert.ok(lighting.mode!=='unavailable',key+' no safe emergency lamp mount');
+ assert.ok(lighting.materials.length>0);
+ const b=visibleModelBounds(fitted);
+ for(const a of lighting.anchors){
+  assert.ok(a[1]<=b.max.y+.02&&a[1]>=b.min.y+(b.max.y-b.min.y)*.55,key+' emergency lamp outside upper vehicle');
+  assert.ok(a[0]>=b.min.x-.01&&a[0]<=b.max.x+.01&&a[2]>=b.min.z-.01&&a[2]<=b.max.z+.01);
+ }
+ if(lighting.fixture)assert.ok(Math.abs(lighting.fixture.position.y-.085/2-lighting.anchors[0][1])<.01,key+' hovering roof fixture');
+ console.log('Actual service beacon:',key,lighting.mode,JSON.stringify(lighting.anchors));
+}
