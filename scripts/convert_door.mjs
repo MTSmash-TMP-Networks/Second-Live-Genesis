@@ -231,7 +231,7 @@ export async function normalizeTraffic(root, decode, folderName='vehicles') {
 // Same validated, CSP-safe conversion for the service fleet and buildings.
 export async function normalizeServiceModels(root,decode,folderName='service-models'){
   assert(['service-models','world-models'].includes(folderName),'Invalid model bank');
-  const city=folderName==='world-models',pattern=city?/^(house-a|house-b|shop-a|shop-b|traffic-light|street-lamp|prop-shelf|prop-checkout|prop-chiller|prop-workbench|prop-wheelchair|construction-frame|construction-excavator|construction-fence|construction-cabin)\.glb$/:/^(fuel|workshop|hospital|ambulance|tow-truck)\.glb$/;
+  const city=folderName==='world-models',pattern=city?/^(house-a|house-b|shop-a|shop-b|traffic-light|street-lamp|prop-shelf|prop-checkout|prop-chiller|prop-workbench|prop-wheelchair|construction-frame|construction-excavator|construction-fence|construction-cabin|hotel-radiator|hotel-tv-stand)\.glb$/:/^(fuel|workshop|hospital|ambulance|tow-truck)\.glb$/;
   const folder=path.join(root,folderName),manifestPath=path.join(folder,'manifest.json');
   if(!fs.existsSync(manifestPath))return null;
   const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[],errors=Array.isArray(manifest.errors)?manifest.errors.slice():[];
@@ -259,7 +259,7 @@ export async function normalizeServiceModels(root,decode,folderName='service-mod
     finally{fs.rmSync(original,{force:true});}
   }
   manifest.files=records;manifest.errors=errors;manifest.ready=records.length;manifest.format=folderName+'-v1';
-  console.log(folderName+' ready:',records.length,'/',(manifest.expected||[]).length||(city?15:5));
+  console.log(folderName+' ready:',records.length,'/',(manifest.expected||[]).length||(city?17:5));
   fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
   return manifest;
 }

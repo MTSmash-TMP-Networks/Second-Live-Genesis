@@ -222,7 +222,7 @@ class GameStore:
         db.execute("INSERT INTO impact_marks(target,point,normal,severity) VALUES (?,?,?,?)", (target,json.dumps(p),json.dumps(n),min(self.MAX_SEVERITY,strength)))
         return True
 
-    MAX_HP = {"crate": 60, "table": 100, "window": 35, "chair": 60, "sofa": 150, "coffee_table": 100}
+    MAX_HP = {k:v['max'] for k,v in HOTEL_LAYOUT.items() if 'max' in v and not v.get('decor')}
     MOVABLE = {k:(tuple(v['p']),tuple(v['s'])) for k,v in HOTEL_LAYOUT.items() if 'max' in v and k!='window' and not v.get('decor')}
     MOVABLE_DECOR = {k:(tuple(v['p']),tuple(v['s'])) for k,v in HOTEL_LAYOUT.items() if v.get('decor')}
     @staticmethod
@@ -264,6 +264,9 @@ class GameStore:
                 raise ValueError("Stellplatz belegt")
         if oid!='surface_rug' and decor.get('surface_nightstand',0)<wall_damage.REMOVED and overlaps(HOTEL_LAYOUT['nightstand']['p'],HOTEL_LAYOUT['nightstand']['s']):
             raise ValueError("Stellplatz belegt")
+        radiator=HOTEL_LAYOUT['surface_radiator']
+        if oid!='surface_rug' and decor.get('surface_radiator',0)<wall_damage.REMOVED and overlaps(radiator['p'],radiator['s']):
+            raise ValueError("Stellplatz belegt")
         db.execute("INSERT INTO placements VALUES (?,?) ON CONFLICT(id) DO UPDATE SET position=excluded.position",(oid,json.dumps(p)))
         db.execute("INSERT INTO placement_rotations VALUES (?,?) ON CONFLICT(id) DO UPDATE SET rotation=excluded.rotation",(oid,rotation))
     def __init__(self, path):
@@ -284,7 +287,25 @@ class GameStore:
             db.execute("CREATE TABLE IF NOT EXISTS placements (id TEXT PRIMARY KEY, position TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS placement_rotations (id TEXT PRIMARY KEY, rotation INTEGER NOT NULL DEFAULT 0 CHECK(rotation IN (0,90,180,270)))")
             db.execute("INSERT OR IGNORE INTO progress VALUES (1,0)")
+            new_tv=db.execute("SELECT 1 FROM objects WHERE id='tv_stand'").fetchone() is None
             db.executemany("INSERT OR IGNORE INTO objects VALUES (?,?)", self.MAX_HP.items())
+            if new_tv:
+                slot=HOTEL_LAYOUT['tv_stand'];height=slot['s'][1]/2
+                candidates=[(slot['p'],0)]
+                candidates.extend(([x,height,z],angle) for x,z,angle in (
+                    (1.12,3.8,0),(1.2,2.8,0),(1.8,1.7,0),(4.5,1.6,90),(-4.5,1.4,270)))
+                candidates.extend(([x*.5,height,z*.5],angle) for z in range(-8,9) for x in range(-8,9) for angle in (0,90))
+                for pos,angle in candidates:
+                    try:self.placement(db,'tv_stand',pos,angle)
+                    except ValueError:continue
+                    if pos==slot['p'] and angle==0:
+                        db.execute("DELETE FROM placements WHERE id='tv_stand'")
+                        db.execute("DELETE FROM placement_rotations WHERE id='tv_stand'")
+                    break
+                else:
+                    # Preserve existing items when a legacy room has no
+                    # valid floor position. Owner can reset layout and repair.
+                    db.execute("UPDATE objects SET hp=0 WHERE id='tv_stand'")
     def state(self):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN")

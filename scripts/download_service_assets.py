@@ -41,6 +41,9 @@ WORLD_ASSETS = {
     'construction-excavator': (TEVY+'excavator/v1/lod1.glb', TEVY+'excavator', 'Tevy'),
     'construction-fence': (TEVY+'temporary-mesh-fence-panel/v1/lod1.glb', TEVY+'temporary-mesh-fence-panel', 'Tevy'),
     'construction-cabin': (TEVY+'site-cabins/v1/lod1.glb', TEVY+'site-cabins', 'Tevy'),
+    # Required original hotel furniture, pinned to immutable asset versions.
+    'hotel-radiator': (TEVY+'white-panel-radiator/v1/lod0.glb', TEVY+'white-panel-radiator', 'Tevy'),
+    'hotel-tv-stand': (TEVY+'tv-stand/v2/lod0.glb', TEVY+'tv-stand', 'Tevy'),
 }
 LIMIT = 12*1024*1024
 HOSTS = {'tevy.dev','www.tevy.dev','cdn.3dassets.dev'}

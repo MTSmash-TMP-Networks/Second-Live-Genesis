@@ -134,11 +134,8 @@ function wardrobe(g,m){
  for(const y of [.065,.38,2.10,2.76])box(g,[1.38,.055,.67],[0,y,-.018],m.black);
  for(const y of [.16,.48])box(g,[1.30,.11,.04],[0,y,-.34],m.edge);
  hangers(g,m);
- // Wall-mounted television integrated in upper cabinet.
- softBox(g,[1.31,.61,.075],[0,2.425,-.332],m.edge,.025);
- softBox(g,[1.24,.54,.016],[0,2.425,-.377],m.glass,.009);
- box(g,[.045,.008,.007],[0,2.15,-.39],m.chrome);
- sphere(g,[.55,2.15,-.388],[.006,.006,.004],m.brass);
+ // The authored TV is now on its own standalone media unit.
+ // Do not retain a second procedural TV on the wardrobe.
 }
 function desk(g,m){
  softBox(g,[1.59,.055,.84],[0,.748,0],m.black,.014);

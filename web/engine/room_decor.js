@@ -138,6 +138,16 @@ export function fitDecor(model,slot){
   const root=new THREE.Group();root.add(model);root.scale.setScalar(scale);root.position.set(-center.x*scale,-bounds.min.y*scale,-center.z*scale);
   model.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});return {root,height:size.y*scale};
 }
+// Tevy originals face +Z. Apply their fixed slot rotation and retain
+// uniform metric scaling. Floor-centered root matches movable physics.
+export function fitOriginalHotelFurniture(model,id){
+ const slot=HOTEL_LAYOUT[id];
+ if(!slot?.asset||!Number.isFinite(slot.assetYaw))throw Error('Unknown original hotel furniture: '+id);
+ const oriented=new THREE.Group();oriented.add(model);oriented.rotation.y=slot.assetYaw;
+ const fitted=fitDecor(oriented,slot);
+ const root=new THREE.Group();root.name='Original hotel / '+id;root.add(fitted.root);
+ root.updateMatrixWorld(true);return root;
+}
 export async function buildRoomDecor(r,_manifest,_path,_loader){
  const g=new THREE.Group();g.name='Hotel bedroom';r.staticGroup.add(g);rug(r,g);
  for(const [id,slot] of Object.entries(DECOR)){

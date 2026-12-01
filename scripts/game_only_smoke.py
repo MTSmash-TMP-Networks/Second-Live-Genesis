@@ -2622,7 +2622,7 @@ class GameOnlyTest(unittest.TestCase):
                     continue
                 result=game.action({'action':'place_object','id':key,'position':spec['p'],'rotation':0},None)
                 self.assertEqual(result['placements'][key],spec['p'])
-            self.assertEqual(len(game.state()['placements']),8)
+            self.assertEqual(len(game.state()['placements']),len([r for k,r in HOTEL_LAYOUT.items() if 'max' in r and k!='window']))
             # The rug can be placed underneath existing furniture, and turned.
             rug=[2.95,.009,-2.0]
             result=game.action({'action':'place_object','id':'surface_rug','position':rug,'rotation':90},None)
@@ -2634,6 +2634,28 @@ class GameOnlyTest(unittest.TestCase):
             result=game.action({'action':'reset_hotel_layout','confirm':True},None)
             self.assertFalse(result['placements']);self.assertFalse(result['rotations']);self.assertEqual(result['objects']['crate'],hp)
 
+
+    def test_original_hotel_tv_upgrade_preserves_existing_placements(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);game=GameStore(root)
+            tv=HOTEL_LAYOUT['tv_stand']
+            self.assertEqual(game.state()['objects']['tv_stand'],tv['max'])
+            self.assertNotIn('tv_stand',game.state()['placements'])
+            with sqlite3.connect(game.path) as db:
+                db.execute("DELETE FROM objects WHERE id='tv_stand'")
+                db.execute("INSERT INTO placements(id,position) VALUES('crate',?) ON CONFLICT(id) DO UPDATE SET position=excluded.position",(json.dumps([tv['p'][0],.45,tv['p'][2]-.2]),))
+            old=game.state()['placements']['crate']
+            migrated=GameStore(root)
+            state=migrated.state()
+            self.assertEqual(state['placements']['crate'],old)
+            self.assertEqual(state['objects']['tv_stand'],tv['max'])
+            self.assertNotEqual(state['placements']['tv_stand'],tv['p'])
+            self.assertEqual(GameStore(root).state()['placements'],state['placements'])
+            damaged=migrated.action({'action':'hit','id':'tv_stand','weapon':'pistol'},None)
+            self.assertLess(damaged['objects']['tv_stand'],tv['max'])
+            repaired=migrated.action({'action':'repair','id':'tv_stand'},None)
+            self.assertEqual(repaired['objects']['tv_stand'],tv['max'])
 
     def test_distinct_game_weapon_damage_and_legacy_compatibility(self):
         from wall_damage import WALLS, REMOVED, axes, site

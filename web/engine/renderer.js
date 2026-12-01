@@ -17,7 +17,7 @@ import { WALLS, floorSupported } from './wall_layout.js';
 import { inspectHand, poseContactHand } from './avatar_hands.js';
 export { WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell } from './wall_layout.js';
 import { isolateDisplayProp } from './display_prop.js';
-import { buildRoomDecor, fitDecor } from './room_decor.js';
+import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
 import { HOTEL_LAYOUT, hotelMaterials, applyPhotoMaterials, createHotelModel } from './hotel_room.js';
 export { HOTEL_LAYOUT };
@@ -41,7 +41,7 @@ export { DECOR } from './room_decor.js';
 
 const BASE='/assets/polyhaven/';
 const MATERIAL_SIZE={wooden_floor_01:2.1,white_plaster_02:2.5,oak_veneer_01:.95,rough_linen:.42};
-const HOTEL_MODELS=['sofa','table','chair','coffee_table','crate'];
+const HOTEL_MODELS=['sofa','table','chair','coffee_table','crate','tv_stand'];
 
 export class RoomRenderer {
   constructor(canvas, quality, lighting, status){
@@ -372,9 +372,33 @@ export class RoomRenderer {
     this.realismStatus.hands='partial';
     for(const id of ['pistol','rifle','m16']){try{this.viewHands[id]=this.buildGloves(id);this.viewHands[id].visible=false;this.weaponRoot.add(this.viewHands[id]);}catch(e){console.warn('Optionales Handmesh nicht verfügbar',id,e);}}
     if(this.viewHands.pistol?.userData.importedHands===1&&this.viewHands.rifle?.userData.importedHands===2&&this.viewHands.m16?.userData.importedHands===2)this.realismStatus.hands='ready';
+    // Required local original assets. No procedural or photo substitute.
+    const hotelOriginalManifestResponse=await fetch(BASE+'world-models/manifest.json',{cache:'no-store'});
+    if(!hotelOriginalManifestResponse.ok)throw Error('Originale Hotelmöbel: Manifest HTTP '+hotelOriginalManifestResponse.status);
+    const hotelOriginalManifest=await hotelOriginalManifestResponse.json();
+    if(hotelOriginalManifest.format!=='world-models-v1')throw Error('Ungültiges Hotelmöbel-Manifest');
+    const originalHotel=async id=>{
+      const slot=HOTEL_LAYOUT[id],file=slot.asset+'-png.glb';
+      const record=hotelOriginalManifest.files?.find(f=>f.file===file);
+      if(!record||record.provider!=='Tevy'||record.license!=='CC0-1.0'||!/^([a-f0-9]{64})$/.test(record.sha256||''))throw Error('Originales Hotelmöbel fehlt: '+id);
+      const response=await fetch(BASE+'world-models/'+file+'?v='+record.sha256.slice(0,12));
+      if(!response.ok)throw Error('Hotelmöbel '+id+' HTTP '+response.status);
+      const raw=await response.arrayBuffer();
+      if(raw.byteLength!==record.bytes)throw Error('Ungültige GLB-Größe: '+id);
+      const gltf=await loader.parseAsync(raw,'');
+      const root=fitOriginalHotelFurniture(gltf.scene,id);
+      this.realismStatus[id]='original';return root;
+    };
+    this.status('Originaler Heizkörper und TV-Lowboard werden geladen');
+    const radiator=await originalHotel('surface_radiator'),radiatorSlot=HOTEL_LAYOUT.surface_radiator;
+    // Keep old surface coordinate system (room origin) for saved marks.
+    const radiatorSurface=new THREE.Group();radiatorSurface.name='Original Heizkörper';
+    radiator.position.set(radiatorSlot.p[0],radiatorSlot.p[1]-radiatorSlot.s[1]/2,radiatorSlot.p[2]);
+    radiatorSurface.add(radiator);this.staticGroup.add(radiatorSurface);
+    this.impacts.register('surface_radiator',radiatorSurface,'wall');
     for(const id of HOTEL_MODELS){
       this.status('Hotelmöbel: '+id);
-      let root=createHotelModel(this,id);const materials=[];
+      let root=id==='tv_stand'?await originalHotel(id):createHotelModel(this,id);const materials=[];
       if(id==='chair'&&manifest.hotel_models?.chair){
         try{
           const optionalLoader=new GLTFLoader(new THREE.LoadingManager());
