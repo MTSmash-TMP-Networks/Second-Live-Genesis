@@ -190,6 +190,19 @@ class TrafficFlow:
                                  passTrail=[(c['d'],c['position'][:],c['yaw'])])
                         return True
         return False
+    def blocked_pass(self,world,c,step,parts):
+        c.update(speed=0.,brake=True,passBlocked=c.get('passBlocked',0.)+step)
+        if c['passBlocked']<=4. or c.get('passRetreat'):return True
+        retreat=[];prev=c['position']
+        for rd,rp,ra in reversed(c.get('passTrail',[])):
+            if gap(prev,rp)<.025:continue
+            dx=rp[0]-prev[0];dz=rp[2]-prev[2]
+            reverse=math.sin(ra)*dx+math.cos(ra)*dz>0
+            if self.traffic.occupied(world,c,rp,ra,parts):return True
+            retreat.append((rd,rp,ra,reverse));prev=rp
+        if retreat:c.update(passPath=retreat,passRetreat=True,passBlocked=0.)
+        return True
+
     def pass_step(self,world,c,step,parts):
         path=c.get('passPath')
         if not path:return False
@@ -197,8 +210,8 @@ class TrafficFlow:
 
         if distance<.025:
             if self.traffic.occupied(world,c,q,yaw,parts):
-                c.update(speed=0.,brake=True,passBlocked=c.get('passBlocked',0.)+step);return True
-            c.update(position=q[:],yaw=yaw)
+                return self.blocked_pass(world,c,step,parts)
+            c.update(position=q[:],yaw=yaw,passBlocked=0.)
             c['d']=d%self.traffic.routes[c['route']].length;path.pop(0)
             if not c.get('passRetreat'):c['passTrail'].append((c['d'],c['position'][:],c['yaw']))
             if not path:
@@ -209,17 +222,7 @@ class TrafficFlow:
         next_p[1]=self.traffic.terrain.height(next_p[0],next_p[2])+.085
 
         if self.traffic.occupied(world,c,next_p,yaw,parts):
-            c.update(speed=0.,brake=True,passBlocked=c.get('passBlocked',0.)+step)
-            if c['passBlocked']>4. and not c.get('passRetreat'):
-                retreat=[];prev=p;ok=True
-                for rd,rp,ra in reversed(c.get('passTrail',[])):
-                    if gap(prev,rp)<.025:continue
-                    dx=rp[0]-prev[0];dz=rp[2]-prev[2]
-                    reverse=math.sin(ra)*dx+math.cos(ra)*dz>0
-                    if self.traffic.occupied(world,c,rp,ra,parts):ok=False;break
-                    retreat.append((rd,rp,ra,reverse));prev=rp
-                if ok and retreat:c.update(passPath=retreat,passRetreat=True,passBlocked=0.)
-            return True
+            return self.blocked_pass(world,c,step,parts)
         c.update(position=next_p,yaw=yaw,speed=(-1 if reverse else 1)*v/step,steer=angle_delta(yaw,c['yaw']),brake=False,
                  indicator=-1 if c.get('passSide',0)<0 else 1,passBlocked=0.)
         return True

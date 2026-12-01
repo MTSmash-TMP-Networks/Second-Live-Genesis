@@ -18,3 +18,8 @@ optional-village/*.glb
 # Operator-supplied models stay out of public Git history.
 optional-city-models/*.glb
 optional-city-models/manifest.json
+
+# Licensed operator-local packs and NPC models.
+optional-vehicles/*.zip
+optional-npcs/*.glb
+optional-npcs/manifest.json

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.49 – Integration Reliability
+- Mehrstöckige Bodenmessung, korrekte Servicepausen und Kollisionsrückmeldungen.
+- Rückzug bei blockierten Überholwegpunkten und Kollisionsindex-Resynchronisierung.
+- Host-Update übernimmt lokale Fahrzeug- und NPC-Modellpakete.
+- Wiederholte Asset-Konvertierung bleibt verlustfrei; beschädigte Ausgaben werden erkannt.
+- Zusätzliche Integrationsregressionen.
+
+- Automatisierte Host-/Docker-Integrationstests und HTTP-Prüfung der elf realen GLB-Assets.
+
 ## 0.15.48 – Fitted Buildings & Recovery Models
 - Gemessene Gebäudehülle und Bodenhöhe, bereinigte Innenräume, passende Eingangstüren und Möbelgrenzen.
 - Ein zusammenhängendes, bodengebundenes Krankenhausmodell mit freiem Eingang statt gestapelter Gebäude; separate Schadensbereiche und Lobby erhalten.

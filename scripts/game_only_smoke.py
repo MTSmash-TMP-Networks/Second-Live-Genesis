@@ -124,6 +124,72 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(road_grip(road,0,10),1.)
         self.assertLess(road_grip(road,10,10),1.)
 
+    def test_service_pause_preserves_remaining_time_without_polls(self):
+        from free_world import FreeWorld
+        from medical_service import LOAD_TIME
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            service=world.medical
+            npc=world.village.npcs[0]
+            service.phase='loading';service.patient=npc
+            service.load_from=[0.,0.,0.];service.load_to=[2.,.6,0.]
+            service.until=now[0]+LOAD_TIME
+            now[0]+=1.
+            pose=service.carry_pose(npc,now[0])
+            self.assertTrue(world.service_damage.hit_vehicle(service,100,now[0]))
+            now[0]+=40.
+            self.assertEqual(service.carry_pose(npc,now[0]),pose)
+            world.service_damage.tick(now[0])
+            self.assertEqual(service.hp,100)
+            self.assertAlmostEqual(service.until-now[0],LOAD_TIME-1.)
+            self.assertEqual(service.carry_pose(npc,now[0]),pose)
+            tow=world.traffic.service
+            tow.phase='unloading';tow.until=now[0]+2.
+            self.assertTrue(world.service_damage.hit_vehicle(tow,100,now[0]))
+            now[0]+=50.
+            world.service_damage.tick(now[0])
+            self.assertAlmostEqual(tow.until-now[0],2.)
+            self.assertEqual(tow.hp,100)
+
+    def test_service_collision_reports_vehicle_damage(self):
+        from free_world import FreeWorld
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.)
+            service=world.medical
+            service.position=[-10.,.085,20.]
+            self.assertTrue(world.service_damage.collision(service.position,service.yaw,35,100.))
+            self.assertEqual(service.hp,65)
+
+    def test_collision_index_recovery_with_unchanged_revision(self):
+        from free_world import FreeWorld
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.)
+            session=world.enter('a',{'slot':0,'nickname':'Index test','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];rev=world.revision;epoch=session['sceneEpoch']
+            recovered=world.snapshot('a',row,rev,scene_epoch=-1)
+            self.assertEqual(recovered['sceneCollision']['epoch'],epoch)
+            self.assertNotIn('scenery',recovered)
+            current=world.snapshot('a',row,rev,scene_epoch=epoch)
+            self.assertNotIn('sceneCollision',current)
+            legacy=world.snapshot('a',row,rev)
+            self.assertNotIn('sceneCollision',legacy)
+
+    def test_overtake_blocked_exactly_at_waypoint_retreats(self):
+        from traffic_flow import TrafficFlow
+        from types import SimpleNamespace
+        p=[0.,.085,0.]
+        traffic=SimpleNamespace(routes=[SimpleNamespace(length=100.)],last=0.,
+                                occupied=lambda world,car,q,yaw,parts:q[2]>=0.)
+        flow=TrafficFlow(traffic,{})
+        c={'position':p[:],'yaw':0.,'d':20.,'route':0,'speed':1.,'passBlocked':4.,
+           'passPath':[(20.,p[:],0.,False)],
+           'passTrail':[(19.,[0.,.085,-1.],0.)]}
+        self.assertTrue(flow.pass_step(None,c,.05,[]))
+        self.assertTrue(c['passRetreat'])
+        self.assertEqual(c['passPath'][0][1],[0.,.085,-1.])
+        self.assertEqual(c['passBlocked'],0.)
+
     def test_service_building_damage_repair_and_vehicle_pause(self):
         from free_world import FreeWorld, ray_box
         from service_damage import BUILDING_REPAIR_DELAY, VEHICLE_REPAIR_DELAY

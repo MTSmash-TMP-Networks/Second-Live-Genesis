@@ -1,8 +1,20 @@
 # Second Live – World Genesis
 
-**v0.15.48 · Fitted Buildings & Recovery Models**
+**v0.15.49 · Integration Reliability**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.49 – Integration Reliability
+
+- Bodenmessung prüft die niedrigste großflächige tragende Fläche, statt bei mehrstöckigen Modellen das zuerst getroffene Obergeschoss zu wählen. Einzelne Möbel und Stufen bestimmen nicht die Gebäudehöhe.
+- Rettungswagen und Abschleppwagen frieren bei einem Ausfall ihre laufende Lade-, Entlade- bzw. Behandlungszeit ein. Auch lange Pausen ohne Browser-Poll überspringen diese Abläufe nach einer Reparatur nicht mehr. Fahrzeugkollisionen melden ihren Schadenszustand korrekt zurück.
+- Blockierte Überholmanöver können auch direkt an einem Wegpunkt auf den geprüften bisherigen Weg zurücksetzen.
+- Verlorener Kollisionsindex kann bei unveränderter Weltrevision gezielt neu angefordert werden. Alte Clients behalten ihr inkrementelles Protokoll.
+- Lokale Premium-Fahrzeuge und NPC-GLBs einschließlich Manifest bleiben beim Host-Update erhalten (Host-Agent 0.7.5). Keine beliebigen Dateien oder Symlinks werden übernommen. Ein bereits laufender älterer Host-Agent muss nach Aktualisierung der Host-Dateien neu gestartet werden.
+- Wiederholte GLB-Konvertierungen behalten bereits gültige Modellmanifest-Einträge; defekte normalisierte Dateien werden mit Diagnose verworfen.
+- Zusätzliche Regressionen für mehrstöckige Böden, Zeitpausen ohne Polls, Servicekollisionen, Wegpunktblockaden, verlorene Kollisionsindizes und lokale Modellpakete.
+
+- GitHub Actions führt Host-Tests, den vollständigen Docker-Build mit den bestehenden JavaScript-/Python-Regressionen und anschließend eine HTTP-Prüfung aller elf Stadt-/Service-GLBs durch. Der Modellcheck ist auch manuell möglich: `python3 scripts/model_delivery_smoke.py`. Er meldet fehlende Modelle, falsche MIME-Typen und SHA-256-Abweichungen; kein Ersatz für einen visuellen WebGL-Test.
 
 ## Neu in 0.15.48 – Fitted Buildings & Recovery Models
 

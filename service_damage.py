@@ -92,7 +92,7 @@ class ServiceDamage:
                 changed=self.hit_part(service,part,amount,now) or changed
         b,s=car_bounds(position,yaw)
         for service in self.services():
-            if service.blocks(b,s):self.hit_vehicle(service,amount,now,position)
+            if service.blocks(b,s):changed=self.hit_vehicle(service,amount,now,position) or changed
         return changed
 
     def clear_for_repair(self,parts):
@@ -139,19 +139,25 @@ class ServiceDamage:
         need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
         need(service.hp<100,'Einsatzfahrzeug bereits intakt',409)
         need(abs(service.speed)<.5,'Bitte warten bis das Einsatzfahrzeug anhaelt',409)
-        self.restore_vehicle(service)
+        self.restore_vehicle(service,now)
         row['edit_at']=now
         return 'Einsatzfahrzeug repariert'
 
-    def restore_vehicle(self,service):
-        service.hp=100;service.damage=[0,0,0,0];service.destroyed_at=None
+    def restore_vehicle(self,service,now=None):
+        now=self.world.clock() if now is None else now
+        # A long gap between browser polls must not skip the paused loading,
+        # unloading or treatment animation. Account for wall-clock downtime
+        # exactly once instead of accumulating capped simulation steps.
+        if service.destroyed_at is not None and service.phase in ('loading','unloading','treating'):
+            service.until+=max(0.,now-service.destroyed_at)
+        service.hp=100;service.damage=[0,0,0,0];service.destroyed_at=None;service.repair_at=0.
         if service.reason=='service-vehicle-disabled':service.reason='repaired'
 
     def tick(self,now):
         if now<self.next_check:return
         self.next_check=now+1.
         for service in self.services():
-            if service.hp<100 and now>=service.repair_at:self.restore_vehicle(service)
+            if service.hp<100 and now>=service.repair_at:self.restore_vehicle(service,now)
         count=0
         for service,part in self.parts():
             if part.get('hp',100)<100 and now>=self.repair_due.get(part['id'],math.inf):

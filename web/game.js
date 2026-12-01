@@ -875,7 +875,7 @@ async function loadFreeHeldModel(h,signal){
 function freeTextureHeaders(){return protectedGame?{'X-SecondLive-Token':token}:{};}
 async function freeRequest(data,keepalive=false){
  // Acknowledge cached collision geometry. Normal polls carry only an integer.
- if(data.action!=='enter'&&freeState?.collisionPacket)data={...data,sceneEpoch:freeState.collisionPacket.epoch};
+ if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1};
  const requestStart=performance.now(),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
  try{
   const r=await fetch('/api/free-world',{method:'POST',cache:'no-store',credentials:'same-origin',keepalive,signal:controller.signal,headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify(data)});

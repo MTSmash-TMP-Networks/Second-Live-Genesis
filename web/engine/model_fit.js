@@ -53,12 +53,31 @@ export function measureBuildingEnvelope(root){
 // cannot determine the height of the whole building.
 export function measureFloor(root,box,ceiling){
  const meshes=visibleMeshes(root),size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3()),hits=[];
+ const tolerance=Math.max(.02,Math.min(.08,ceiling*.10));
+ let sample=0;
  for(const u of [-.28,-.12,0,.12,.28])for(const v of [-.28,0,.28]){
   const p=new THREE.Vector3(center.x+u*size.x,box.min.y+ceiling,center.z+v*size.z);
-  const h=surface(meshes,p,new THREE.Vector3(0,-1,0),ceiling+Math.max(.2,size.y*.12),'y',1);
-  if(h)hits.push(h.y);
+  ray.set(p,new THREE.Vector3(0,-1,0));ray.near=0;ray.far=ceiling+Math.max(.2,size.y*.12);
+  for(const h of ray.intersectObjects(meshes,false)){
+   if(!h.face)continue;
+   const n=h.face.normal.clone().applyMatrix3(normalMatrix.getNormalMatrix(h.object.matrixWorld)).normalize();
+   if(n.y>.62)hits.push({y:h.point.y,sample});
+  }
+  sample++;
  }
- return mode(hits,Math.max(.02,Math.min(.08,ceiling*.10)));
+ // A tall model can have another storey above its ground floor within the
+ // probe range. Use the lowest broadly supported surface, not the first
+ // surface encountered by each downward ray. A single prop or step cannot win.
+ hits.sort((a,b)=>a.y-b.y);
+ for(let i=0;i<hits.length;i++){
+  const group=[];const seen=new Set();
+  for(let j=i;j<hits.length&&hits[j].y<=hits[i].y+2*tolerance;j++){
+   if(seen.has(hits[j].sample))continue;
+   seen.add(hits[j].sample);group.push(hits[j].y);
+  }
+  if(seen.size>=Math.ceil(sample*.53))return group[Math.floor(group.length/2)];
+ }
+ return null;
 }
 export function supportTop(root,x,z,top=3.5,bottom=0){
  const meshes=visibleMeshes(root),p=surface(meshes,new THREE.Vector3(x,top,z),new THREE.Vector3(0,-1,0),top-bottom,'y',1);

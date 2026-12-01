@@ -1,0 +1,46 @@
+name: Game integration checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: second-live-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host:
+    name: Python syntax and host updater tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m compileall -q .
+      - run: |
+          python -m unittest discover -s tests -p test_updater.py
+          python -m unittest discover -s tests -p test_host_lifecycle.py
+          python -m unittest discover -s tests -p test_restart_updater.py
+          python -m unittest discover -s tests -p test_start.py
+          python -m unittest discover -s tests -p test_runtime_permissions.py
+  game:
+    name: Full Docker build and real GLB delivery
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with existing browser and server regressions
+        run: docker build --progress=plain --build-arg SECOND_LIVE_REVISION="$GITHUB_SHA" -t second-live:ci .
+      - name: Start isolated test instance
+        run: docker run -d --name second-live-ci -p 127.0.0.1:8765:8765 second-live:ci
+      - name: Check health and all eleven real city and service models
+        run: python3 scripts/model_delivery_smoke.py --revision "$GITHUB_SHA"
+      - name: Diagnostic logs
+        if: always()
+        run: docker logs second-live-ci || true
+      - name: Stop isolated instance
+        if: always()
+        run: docker rm -f second-live-ci || true

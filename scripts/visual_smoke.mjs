@@ -1458,6 +1458,9 @@ import {measureBuildingEnvelope,measureFloor,alignFlatbed,fitBuildingShell} from
  assert.ok(Math.abs(measured.box.min.x+5)<.2&&Math.abs(measured.box.max.x-5)<.2);
  assert.ok(Math.abs(measured.box.min.z+4)<.2&&Math.abs(measured.box.max.z-4)<.2);
  assert.ok(Math.abs(measured.floor-.30)<.04);
+ // A mezzanine must not become the new ground floor.
+ box(root,[10,.20,8],[0,2.1,0]);
+ assert.ok(Math.abs(measureFloor(root,measured.box,3.0)-.30)<.04);
  const truck=new THREE.Group();
  box(truck,[2.1,.86,4.4],[0,.43,-1.0]);box(truck,[2.1,2.5,2.2],[0,1.25,2.1]);
  alignFlatbed(truck);assert.ok(Math.abs(Math.abs(truck.rotation.y)-Math.PI)<1e-5);

@@ -242,10 +242,18 @@ class GitCheckoutTest(unittest.TestCase):
             for rel in REQUIRED:
                 p=repo/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('1\n' if rel=='UPDATE_PROTOCOL' else 'test\n')
             git('add','.');git('commit','-m','fixture');sha=git('rev-parse','HEAD')
+            local=['optional-vehicles/Second-Live-Premium-Vehicles.zip','optional-npcs/manifest.json','optional-npcs/npc-01.glb','optional-city-models/hospital.glb']
+            for name in local:
+                path=install/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(name.encode())
+            (install/'optional-npcs/npc-02.glb').symlink_to(install/'optional-npcs/npc-01.glb')
+            (install/'optional-npcs/unlisted.glb').write_bytes(b'ignore')
             with patch('host_updater.REPO',str(repo)):
                 agent=HostUpdater(install,'genesis')
                 self.assertEqual(agent.remote_head(),sha)
                 out=agent.checkout(sha);self.assertEqual((out/'UPDATE_PROTOCOL').read_text(),'1\n');self.assertFalse((out/'.git').exists())
+                for name in local:self.assertEqual((out/name).read_bytes(),name.encode())
+                self.assertFalse((out/'optional-npcs/npc-02.glb').exists())
+                self.assertFalse((out/'optional-npcs/unlisted.glb').exists())
                 (repo/'UPDATE_PROTOCOL').write_text('2\n');git('add','.');git('commit','-m','incompatible');bad=git('rev-parse','HEAD')
                 with self.assertRaises(UpdateError):agent.checkout(bad)
 

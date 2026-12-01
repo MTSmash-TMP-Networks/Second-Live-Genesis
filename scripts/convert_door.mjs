@@ -138,6 +138,17 @@ export async function convertGLB(raw, decode) {
   return { raw: writeGLB(doc, Buffer.concat(additions, size)), converted };
 }
 
+// Re-running the build-stage converter on its own output is safe. Validate
+// the already-converted file instead of erasing its manifest entry.
+function verifiedOutput(file,record){
+  assert(record&&fs.statSync(file).size===record.bytes&&record.bytes<=MAX_OUTPUT,'Converted asset size mismatch');
+  const data=fs.readFileSync(file);
+  assert(createHash('sha256').update(data).digest('hex')===record.sha256,'Converted asset checksum mismatch');
+  const {doc}=readGLB(data);
+  assert(!(doc.extensionsUsed||[]).includes(BASISU)&&!(doc.extensionsRequired||[]).includes(BASISU)&&!(doc.images||[]).some(i=>i.mimeType==='image/ktx2'),'Unconverted texture');
+  return doc;
+}
+
 export async function normalizeDoors(root, decode) {
   const manifestPath = path.join(root, 'manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -145,8 +156,14 @@ export async function normalizeDoors(root, decode) {
   let records = manifest.files.filter(f => !f.file.startsWith('door/'));
   for (const quality of ['1k', '2k']) {
     const rel = `door/${quality}.glb`, target = `door/${quality}-png.glb`;
-    if (models[quality] !== `/assets/polyhaven/${rel}`) continue;
     const original = path.join(root, rel), dest = path.join(root, target);
+    if(models[quality]===`/assets/polyhaven/${target}`){
+      const record=manifest.files.find(f=>f.file===target);
+      try{verifiedOutput(dest,record);records.push(record);output[quality]=models[quality];}
+      catch(e){fs.rmSync(dest,{force:true});console.warn('Optional normalized door',quality,e.message);}
+      continue;
+    }
+    if (models[quality] !== `/assets/polyhaven/${rel}`) continue;
     try {
       const source = fs.readFileSync(original);
       const record = manifest.files.find(f => f.file === rel);
@@ -178,6 +195,11 @@ export async function normalizeTraffic(root, decode) {
   if(!fs.existsSync(manifestPath))return null;
   const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[];
   for(const record of manifest.files||[]){
+    if(/^(sedan|hatchback|suv|taxi)-lod[012]-png\.glb$/.test(record.file||'')){
+      try{verifiedOutput(path.join(folder,record.file),record);records.push(record);}
+      catch(e){fs.rmSync(path.join(folder,record.file),{force:true});console.warn('Optional normalized vehicle',record.file,e.message);}
+      continue;
+    }
     if(!/^(sedan|hatchback|suv|taxi)-lod[012]\.glb$/.test(record.file||''))continue;
     const original=path.join(folder,record.file),name=record.file.replace(/\.glb$/,'-png.glb'),dest=path.join(folder,name);
     try{
@@ -210,6 +232,14 @@ export async function normalizeServiceModels(root,decode,folderName='service-mod
   if(!fs.existsSync(manifestPath))return null;
   const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[],errors=Array.isArray(manifest.errors)?manifest.errors.slice():[];
   for(const record of manifest.files||[]){
+    if(typeof record.file==='string'&&record.file.endsWith('-png.glb')&&pattern.test(record.file.replace(/-png\.glb$/,'.glb'))){
+      try{verifiedOutput(path.join(folder,record.file),record);records.push(record);}
+      catch(e){
+        fs.rmSync(path.join(folder,record.file),{force:true});
+        errors.push({model:record.file.replace(/-png\.glb$/,''),stage:'verification',error:String(e.message||e).slice(0,240)});
+      }
+      continue;
+    }
     if(!pattern.test(record.file||''))continue;
     const original=path.join(folder,record.file),name=record.file.replace(/\.glb$/,'-png.glb'),dest=path.join(folder,name);
     try{

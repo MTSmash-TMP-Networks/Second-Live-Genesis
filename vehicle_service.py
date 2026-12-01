@@ -305,7 +305,6 @@ class TowService:
         if not self.station:return
         if self.hp<=0:
             self.speed=0.;self.reason='service-vehicle-disabled'
-            if self.phase in ('loading','unloading'):self.until+=dt
             return
         c=self.traffic.cars.get(self.target)
         if self.phase=='idle':

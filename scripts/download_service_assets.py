@@ -161,7 +161,7 @@ def item(root,key,spec,local=None):
     for attempt in range(3):
         try:
             if not allowed(url):raise ValueError('Unexpected URL')
-            with build_opener(SafeRedirect()).open(Request(url,headers={'User-Agent':'SecondLive/0.15.48 asset-build','Referer':page}),timeout=20) as res:
+            with build_opener(SafeRedirect()).open(Request(url,headers={'User-Agent':'SecondLive/0.15.49 asset-build','Referer':page}),timeout=20) as res:
                 if not allowed(res.geturl()):raise ValueError('Unexpected download host')
                 raw=res.read(LIMIT+1)
             tris=validate(raw)

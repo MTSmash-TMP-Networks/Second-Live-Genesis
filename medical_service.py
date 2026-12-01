@@ -112,6 +112,7 @@ class MedicalService:
 
     def carry_pose(self,npc,now):
         if self.phase!='loading' or npc is None or self.patient is not npc or self.load_from is None:return None
+        if self.hp<=0 and self.destroyed_at is not None:now=min(now,self.destroyed_at)
         progress=max(0.,min(1.,1.-(self.until-now)/LOAD_TIME))
         t=progress*progress*(3.-2.*progress)
         q=[a+(b-a)*t for a,b in zip(self.load_from,self.load_to)]
@@ -321,7 +322,6 @@ class MedicalService:
         self.plan_walks(now)
         if self.hp<=0:
             self.speed=0.;self.reason='service-vehicle-disabled'
-            if self.phase in ('loading','treating'):self.until+=dt
             return
         if self.phase=='idle':
             jobs=[n for n in self.world.village.npcs if n.get('medicalState')=='waiting'

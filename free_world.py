@@ -330,11 +330,15 @@ class FreeWorld:
         out['maintenance']=self.maintenance.snapshot()
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())
-        if revision!=self.revision:
+        # A client can request a lost index even when its world revision is
+        # current. -1 explicitly requests resynchronization; legacy clients
+        # without an epoch keep their previous incremental protocol.
+        if revision!=self.revision or type(scene_epoch) is int:
             scene=self.scene_packet()
             out['sceneEpoch']=scene['epoch']
             if revision<0 or type(scene_epoch) is not int or scene_epoch!=scene['epoch']:
                 out['sceneCollision']=scene
+        if revision!=self.revision:
             out['impacts']=self.impact_snapshot()
             out['scenery']=[{**r,**({'damage':dict(r['damage']),'door':dict(r['door'])} if 'damage' in r else {}),
                             **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()]

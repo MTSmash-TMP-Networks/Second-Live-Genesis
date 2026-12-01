@@ -25,7 +25,7 @@ REPO = 'https://github.com/MTSmash-TMP-Networks/Second-Live-Genesis.git'
 REF = 'refs/heads/main'
 LABEL = 'org.opencontainers.image.revision'
 BUSY = {'checking', 'downloading', 'building', 'switching', 'rollback'}
-AGENT_VERSION = '0.7.4'
+AGENT_VERSION = '0.7.5'
 REQUIRED = ('Dockerfile', 'server.py', 'updater_api.py', 'web/index.html', 'scripts/host_updater.py', 'UPDATE_PROTOCOL')
 
 
@@ -253,6 +253,15 @@ finally:
                 if art.is_file() and not art.is_symlink() and 0 < art.stat().st_size <= limit:
                     (dest/'optional-city-models').mkdir(exist_ok=True)
                     shutil.copyfile(art,dest/'optional-city-models'/name)
+            # Optional premium car and humanoid packs are local input data,
+            # not tracked source. Copy only fixed filenames and bounded sizes.
+            for name,limit in [('optional-vehicles/Second-Live-Premium-Vehicles.zip',64*1024*1024),
+                               ('optional-npcs/manifest.json',64*1024),
+                               *((f'optional-npcs/npc-{i:02d}.glb',16*1024*1024) for i in range(1,21))]:
+                art=self.root/name
+                if art.is_file() and not art.is_symlink() and 0<art.stat().st_size<=limit:
+                    (dest/name).parent.mkdir(parents=True,exist_ok=True)
+                    shutil.copyfile(art,dest/name)
             dest.rename(folder)
         return folder
 

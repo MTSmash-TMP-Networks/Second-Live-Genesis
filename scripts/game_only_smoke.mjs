@@ -469,7 +469,18 @@ assert.ok(game.includes('buildings.flatMap(villageColliders)'));
  s.scenery=[{...house,door:{open:true}}];s.collisionPacket=null;rebuild(s);
  assert.equal(parts,2);assert.equal(colliders,1);
 }
-assert.ok(game.includes('sceneEpoch:freeState.collisionPacket.epoch'));
+assert.ok(game.includes('sceneEpoch:freeState.collisionPacket?.epoch??-1'));
+{
+ const sent=[],s={collisionPacket:null};
+ let requestMs=0;
+ const request=new Function('freeState','performance','AbortController','setTimeout','clearTimeout','fetch','freeTextureHeaders','freeRequestMs',
+  getPart('async function freeRequest(','async function loadFreeModel(')+'return freeRequest;')(
+  s,{now:()=>1},class{constructor(){this.signal={};}abort(){}},()=>0,()=>{},
+  async (url,options)=>{sent.push(JSON.parse(options.body));return {ok:true,json:async()=>({})};},()=>({}),requestMs);
+ await request({action:'update'});assert.equal(sent[0].sceneEpoch,-1);
+ s.collisionPacket={epoch:7};await request({action:'update'});assert.equal(sent[1].sceneEpoch,7);
+ await request({action:'enter'});assert.ok(!Object.hasOwn(sent[2],'sceneEpoch'));
+}
 assert.ok(game.includes('freeView.setTerrain(s.terrain,result.terrainVisual)'));
 console.log('Server collision cache, per-building repair cache and old-server fallback verified');
 console.log('Village repair targeting, full rebuild and own block repair routing passed');
