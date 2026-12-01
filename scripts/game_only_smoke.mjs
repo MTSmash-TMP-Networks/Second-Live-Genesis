@@ -566,7 +566,7 @@ console.log('Premium vehicle camera anchor and attribution checks passed');
 
 // Exercise the actual vegetation synchronization call, not its old argument
 // spelling. A fuel station must reserve its full footprint from vegetation.
-const vegetationCall=game.match(/^\s*freeView\.setVegetationObstacles\([^\n]*\);\s*$/m)?.[0];
+const vegetationCall=getPart('function applyFreeSnapshot(','async function enterFreeWorld(').match(/^\s*freeView\.setVegetationObstacles\([^\n]*\);\s*$/m)?.[0];
 assert.ok(vegetationCall,'Missing Free World vegetation synchronization');
 {
  const syncVegetation=new Function('freeView','s',vegetationCall);
