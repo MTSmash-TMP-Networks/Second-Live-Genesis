@@ -1639,18 +1639,30 @@ import {attachServiceBeacons} from './free_traffic.js';
 }
 console.log('Native warning lights preferred; measured cab roof fixture never floats or duplicates original lights');
 
-import {configureHotelWindowCamera,applyRoomDaylight} from './architecture.js';
+import {configureHotelWindowCamera,applyRoomDaylight,hotelWindowCoverage,hotelWindowCovers,HOTEL_WINDOW_APERTURE_X,HOTEL_WINDOW_PLANE_X,HOTEL_WINDOW_WORLD} from './architecture.js';
 {
- const camera=new THREE.PerspectiveCamera(65,1,.05,160);
- for(const eye of [[0,1.65,0],[-4.3,1.65,-1],[-3.2,1.1,.7],[2,1.9,-2]]){
-  configureHotelWindowCamera(camera,eye);
-  for(const [x,y,a,b] of [[-66.3,6.68,-1,-1],[-63.7,6.68,1,-1],[-66.3,8.32,-1,1],[-63.7,8.32,1,1]]){
-   const q=new THREE.Vector3(x,y,66).project(camera);
-   assert.ok(Math.abs(q.x-a)<1e-6&&Math.abs(q.y-b)<1e-6,'window corner must map to exact render target corner');
+ const camera=new THREE.PerspectiveCamera(65,1,.05,160),world=HOTEL_WINDOW_WORLD;
+ for(const eye of [[0,1.65,0],[-4.3,1.65,-1],[-3.2,1.1,.7],[2,1.9,-2],[-4.7,.45,-4.5],[-4.7,2.5,4.5]]){
+  const needed=hotelWindowCoverage(eye),coverage=hotelWindowCoverage(eye,.45);
+  assert.ok(hotelWindowCovers(coverage,needed),'overscan must cover the opening');
+  configureHotelWindowCamera(camera,eye,130,coverage);
+  const cx=world.x-(coverage.z+1),cy=world.y+coverage.y-1.74;
+  for(const a of [-1,1])for(const b of [-1,1]){
+   const q=new THREE.Vector3(cx+a*coverage.width/2,cy+b*coverage.height/2,world.z).project(camera);
+   assert.ok(Math.abs(q.x-a)<1e-6&&Math.abs(q.y-b)<1e-6,'render plane corners must map to exact target corners');
+  }
+  for(const ay of [.92,2.56])for(const az of [-2.3,.3]){
+   const t=(HOTEL_WINDOW_PLANE_X-eye[0])/(HOTEL_WINDOW_APERTURE_X-eye[0]);
+   const y=eye[1]+(ay-eye[1])*t,z=eye[2]+(az-eye[2])*t;
+   assert.ok(Math.abs(y-coverage.y)<=coverage.height/2&&Math.abs(z-coverage.z)<=coverage.width/2,'every ray through the outer opening must hit the live display');
+   const q=new THREE.Vector3(world.x-(z+1),world.y+y-1.74,world.z).project(camera);
+   assert.ok(Math.abs(q.x)<1&&Math.abs(q.y)<1,'no HDRI gap at a steep viewing angle');
   }
  }
- configureHotelWindowCamera(camera,[-3,1.65,-1]);const a=new THREE.Vector3(-65,7.5,40).project(camera).x;
- configureHotelWindowCamera(camera,[-3,1.65,0]);const b=new THREE.Vector3(-65,7.5,40).project(camera).x;
+ const first=hotelWindowCoverage([-4.7,1.6,-1],.45);
+ assert.ok(!hotelWindowCovers(first,hotelWindowCoverage([-4.7,1.6,2])),'moving near the window requires a fresh render target');
+ configureHotelWindowCamera(camera,[-3,1.65,-1]);const a=new THREE.Vector3(-65,7.5,-20).project(camera).x;
+ configureHotelWindowCamera(camera,[-3,1.65,0]);const b=new THREE.Vector3(-65,7.5,-20).project(camera).x;
  assert.ok(Math.abs(a-b)>.1,'moving in room must change exterior parallax');
  const r={worldDaylight:1,roomSun:{},roomHemi:{},roomIndoorLight:false,windowDaylight:{fill:{},spill:{}},scene:{}};
  const full=applyRoomDaylight(r,0);assert.equal(full,1);assert.equal(r.roomSun.intensity,2.5);
@@ -1658,3 +1670,53 @@ import {configureHotelWindowCamera,applyRoomDaylight} from './architecture.js';
  applyRoomDaylight(r,1);assert.equal(r.roomSun.intensity,0);
 }
 console.log('Live hotel window off-axis projection, parallax and synchronized curtain/daylight verified');
+
+// A corrected NPC must not interpolate back into an occupied car.
+{
+ const motion=new VillageNpcMotion();
+ const packet={motionTime:10,serverTime:10,position:[0,0,0],yaw:0,velocity:[1,0,0],moving:true,motionReset:0};
+ motion.push(packet,10000);
+ motion.push({...packet,position:[4,0,0],moving:false,velocity:[0,0,0],motionReset:1},10001);
+ assert.deepEqual(motion.frame(10001,0).position,[4,0,0]);
+ motion.push(packet,10002);
+ assert.deepEqual(motion.frame(10002,0).position,[4,0,0]);
+}
+console.log('Pedestrian collision correction resets interpolation without stale samples');
+
+import {selectVillageNpcOverride} from './realistic_character.js';
+{
+ const entry={model:9,file:'npc-09-abcdef123456.glb',scope:'village-event'};
+ const bank=new Map([[9,entry]]);
+ assert.equal(selectVillageNpcOverride(bank,9,false),null);
+ assert.equal(selectVillageNpcOverride(bank,9,true),entry);
+ assert.equal(selectVillageNpcOverride(bank,3,true),null);
+ assert.equal(selectVillageNpcOverride(new Map([[9,{model:9}]]),9,false).model,9);
+}
+console.log('Scoped local special NPC overrides do not replace regular characters');
+
+import {nativeDoorName} from './model_fit.js';
+{
+ for(const name of ['Door','FrontDoor','Entrance_Door_01','House_A_Front_Door_Leaf.001','Automatic_Door_Left','DoorPanel','Glass_Door_R'])assert.ok(nativeDoorName(name),name);
+ for(const name of ['Door_Frame','FrontDoorHandle','Door_Hinge','Interior_Door_01','Garage_Door','Exterior_Wall','Window_Door_Trim'])assert.ok(!nativeDoorName(name),name);
+}
+console.log('Modular exterior door leaf naming remains conservative');
+
+import {prepareModernVillageKit,modernVillageSource} from './model_fit.js';
+{
+ const root=new THREE.Group(),make=(name,pos,size)=>{const mesh=new THREE.Mesh(new THREE.BoxGeometry(...size),new THREE.MeshBasicMaterial());mesh.name=name;mesh.position.set(...pos);root.add(mesh);return mesh;};
+ make('S1_FloorBlock_1',[0,.525,0],[6,.05,8]);
+ make('HouseShell_Front',[0,1.5,4.14],[6,2.4,.06]);
+ const leaf=make('HouseEntry_Door',[-2,1.5,4.2],[1,2.2,.08]),handle=make('HouseEntry_Handle',[-2.35,1.3,4.27],[.03,.4,.03]);
+ const pane=make('HouseEntry_SlitPane',[-1.8,1.5,4.25],[.10,1.6,.01]);
+ const record={asset_id:'house-suburban-a-kit',source:'https://3d.freegameui.net/en/models/house-suburban-a-kit'};
+ assert.equal(modernVillageSource({...record,source:'https://example.org'}),null);
+ root.updateWorldMatrix(true,true);const before=handle.getWorldPosition(new THREE.Vector3());
+ prepareModernVillageKit(root,record);
+ const front=root.getObjectByName('FrontDoor');assert.ok(front&&leaf.parent===front&&handle.parent===front&&pane.parent===front);
+ assert.ok(handle.getWorldPosition(new THREE.Vector3()).distanceTo(before)<1e-8);
+ assert.equal(root.userData.modernApertures[0].node,'HouseShell_Front');
+ const aligned=orientCityModel(root),measured=measureBuildingEnvelope(aligned);
+ assert.ok(Math.abs(measured.floor-.55)<1e-5);
+ assert.equal(nativeDoorLeaves(aligned).length,1);
+}
+console.log('Source-scoped modular door parts, aperture and walking floor are prepared consistently');

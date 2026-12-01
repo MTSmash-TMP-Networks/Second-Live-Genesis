@@ -422,7 +422,7 @@ export class FreeWorldView{
   }
  }
  avatar(profile,detail=true){
-  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,legacyOnly:!detail});
+  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,legacyOnly:!detail,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
   if(profile.slot<0)applyVillageStaffUniform(g,profile.staffRole);
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
   this.scene.add(g);return g;
@@ -431,7 +431,7 @@ export class FreeWorldView{
   const seen=new Set();
   for(const p of peers){
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
-   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null]);let a=this.peers.get(p.slot);
+   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null,p.eventRole||null]);let a=this.peers.get(p.slot);
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
    if(!a){
     const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar):null;
@@ -530,7 +530,14 @@ export class FreeWorldView{
    if(p.slot<0){
     const pose=a.motion?.frame(now,dt);
     if(!pose)continue;
-    g.position.set(...pose.position);animationDt=pose.delta;
+    let position=pose.position;
+    if(this.traffic.pedestrianBlocked(position)){
+     if(!this.traffic.pedestrianBlocked(p.position))position=p.position;
+     else if(a.lastClearPosition&&!this.traffic.pedestrianBlocked(a.lastClearPosition))position=a.lastClearPosition;
+     else{this.peerVisible(a,false);continue;}
+    }
+    a.lastClearPosition=[...position];
+    g.position.set(...position);animationDt=pose.delta;
     g.rotation.y+=Math.atan2(Math.sin(pose.yaw-g.rotation.y),Math.cos(pose.yaw-g.rotation.y))*(1-Math.exp(-animationDt*12));
     moving=pose.moving;
     g.userData.villagePlayback=pose.playback;

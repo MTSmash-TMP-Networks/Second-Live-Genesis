@@ -182,6 +182,7 @@ export class VillageInterior{
  set(rows){
   const wanted=new Set();
   for(const row of rows)for(const item of row.interior||[]){
+    if(item.nativeNode)continue; // already included in the original GLB
    const id=row.id+':'+item.index;wanted.add(id);
    let e=this.entries.get(id);
    const layout=JSON.stringify([item.type,item.bounds,item.side,item.flip,item.theme,item.asset,item.hash,item.yaw]);

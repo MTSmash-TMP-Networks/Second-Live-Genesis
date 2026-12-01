@@ -131,7 +131,7 @@ class RepairCrew:
         if now<self.next_scan:return
         self.next_scan=now+1.
         if not w.players:self.reason='idle';return
-        workers=[n for n in w.village.npcs if n['hp']>0 and not n.get('staffRole') and not n.get('target') and n.get('vehicleDownAt') is None and not n.get('injured_legs')]
+        workers=[n for n in w.village.npcs if n['hp']>0 and not n.get('staffRole') and not n.get('eventRole') and not n.get('target') and n.get('vehicleDownAt') is None and not n.get('injured_legs')]
         if not workers:self.reason='no-worker';return
         choices=[]
         for row in w.village.structure.rows.values():

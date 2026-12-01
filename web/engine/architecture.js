@@ -35,15 +35,27 @@ export function curtainBounds(id,progress){
   return {p:[-4.53,1.48,(a+b)*.5*scale+offset],s:[.36,2.89,(b-a)*scale+.12]};
 }
 // All daylight contributions follow curtain coverage, not only the window spotlight.
-// Match the room window plane to an elevated observation plane in the
-// actual Free World. Its four corners must project to the render target
-// corners for any eye position; there is no fixed panoramic image.
-export function configureHotelWindowCamera(cam,eye,far=130){
- const cx=-65,cy=7.5,cz=66,distance=Math.max(.08,eye[0]+5.38);
+// Project the entire outer opening onto the display behind the railing.
+// Both the render plane and off-axis projection must use the same bounds.
+export const HOTEL_WINDOW_PLANE_X=-5.38;
+export const HOTEL_WINDOW_APERTURE_X=-5.12;
+export const HOTEL_WINDOW_WORLD={x:-65,y:7.5,z:8};
+export function hotelWindowCoverage(eye,pad=0){
+ const ratio=(eye[0]-HOTEL_WINDOW_PLANE_X)/Math.max(.05,eye[0]-HOTEL_WINDOW_APERTURE_X);
+ return {y:eye[1]+(1.74-eye[1])*ratio,z:eye[2]+(-1-eye[2])*ratio,
+  width:2.60*ratio+2*pad,height:1.64*ratio+2*pad};
+}
+export function hotelWindowCovers(outer,inner){
+ return !!outer&&Math.abs(outer.z-inner.z)+inner.width/2<=outer.width/2+1e-8&&
+  Math.abs(outer.y-inner.y)+inner.height/2<=outer.height/2+1e-8;
+}
+export function configureHotelWindowCamera(cam,eye,far=130,coverage=hotelWindowCoverage(eye,.45)){
+ const {x:cx,y:cy,z:cz}=HOTEL_WINDOW_WORLD,distance=Math.max(.08,eye[0]-HOTEL_WINDOW_PLANE_X);
  const x=cx-(eye[2]+1),y=cy+eye[1]-1.74,z=cz+distance,n=cam.near;
+ const centerX=cx-(coverage.z+1),centerY=cy+coverage.y-1.74;
  cam.position.set(x,y,z);cam.lookAt(x,y,z-1);cam.far=far;
- cam.projectionMatrix.makePerspective((cx-1.30-x)*n/distance,(cx+1.30-x)*n/distance,
-  (cy+.82-y)*n/distance,(cy-.82-y)*n/distance,n,far);
+ cam.projectionMatrix.makePerspective((centerX-coverage.width/2-x)*n/distance,(centerX+coverage.width/2-x)*n/distance,
+  (centerY+coverage.height/2-y)*n/distance,(centerY-coverage.height/2-y)*n/distance,n,far);
  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();cam.updateMatrixWorld(true);
  return {x,y,z,yaw:0,stance:'walk'};
 }

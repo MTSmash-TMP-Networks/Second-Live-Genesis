@@ -76,7 +76,12 @@ COPY optional-vehicles/ /build/optional-vehicles/
 RUN python -u bundle_premium_vehicles.py /build/optional-vehicles /build/polyhaven/premium-vehicles \
     && python -u download_traffic.py /build/polyhaven/vehicles \
     && rm -rf /build/optional-vehicles
+# New CC0 village assets are qualified by the same native door tests.
+COPY scripts/download_modern_buildings.py ./
+RUN python -m pip install --no-cache-dir --only-binary=:all: Pillow==12.2.0
 COPY optional-city-models/ /build/optional-city-models/
+RUN python -u download_modern_buildings.py --self-test \
+    && python -u download_modern_buildings.py /build/optional-city-models
 RUN python -u download_service_assets.py --self-test \
     && python -u download_service_assets.py /build/polyhaven/service-models /build/polyhaven/world-models /build/optional-city-models \
     && rm -rf /build/optional-city-models
@@ -95,7 +100,7 @@ RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --form
 # Game-only runtime; retained player identity uses the standard library.
 FROM python:3.13-slim-bookworm
 WORKDIR /app
-COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_service.py medical_service.py service_damage.py village_maintenance.py village.py village_structure.py village_assets.py /app/
+COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_service.py medical_service.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py village_assets.py /app/
 COPY --chmod=0644 scripts/game_only_smoke.py /app/game_only_smoke.py
 COPY web/ /app/web/
 COPY scripts/download_vehicle_audio.py /tmp/download_vehicle_audio.py

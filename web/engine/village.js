@@ -4,7 +4,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {VillageDamageMask,VillageRubble,villageParts,VILLAGE_DOOR_INDEX} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
-import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNativeDoors,poseNativeDoors,applyNativeAperture} from './model_fit.js';
+import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNativeDoors,poseNativeDoors,applyNativeAperture,nativeDoorName,prepareModernVillageKit} from './model_fit.js';
 
 // Vertex ranges in the four prepared CC0 assemblies. Verify the source bounds
 // and exact triangle counts before separating a leaf; arbitrary custom models
@@ -38,18 +38,22 @@ export function villageBoundsDistance(bounds,player){
 // exact original orientation and native door extraction.
 export function orientCityModel(raw){
  const group=new THREE.Group();group.add(raw);raw.updateWorldMatrix(true,true);
+ if(raw.userData.modernVillageKit){group.userData.modernVillageKit=raw.userData.modernVillageKit;group.updateWorldMatrix(true,true);return group;}
  const box=new THREE.Box3().setFromObject(raw),center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3());
  const candidates=[];
  raw.traverse(o=>{
-  if(!/^(front[_ -]?door|entrance[_ -]?door|door|door[_ -]?(left|right|l|r))$/i.test(o.name))return;
+  if(!nativeDoorName(o.name))return;
   const b=new THREE.Box3().setFromObject(o);if(b.isEmpty())return;
   const c=b.getCenter(new THREE.Vector3()),s=b.getSize(new THREE.Vector3());
-  if(c.y>box.min.y+size.y*.65||s.y<.85)return;
+  if(c.y>box.min.y+size.y*.65||b.min.y>box.min.y+Math.max(.8,size.y*.18)||s.y<.85||s.y>3.8)return;
   // Off-centre doors must NOT point along a vector from the centre of
   // an asymmetric roof/woodshed: that rotates the entire building diagonally.
   const axis=s.x<s.z?'x':'z',sign=c[axis]>=center[axis]?1:-1;
   if(s[axis]>Math.max(.5,s[axis==='x'?'z':'x']*.45))return;
-  candidates.push({axis,sign,distance:Math.abs(c[axis]-center[axis])/Math.max(.1,size[axis])});
+  const distance=Math.abs(c[axis]-center[axis])/Math.max(.1,size[axis]);
+  if(distance<.06)return;
+  const namedEntrance=/(?:front|entrance|entry|main|exterior|external|automatic)/i.test(o.name);
+  candidates.push({axis,sign,distance:distance+(namedEntrance?.35:0)});
  });
  candidates.sort((a,b)=>b.distance-a.distance);
  if(candidates.length){
@@ -199,7 +203,13 @@ export class VillageView{
  }
  updateDoor(entry){
   const p=entry.doorPivot,d=entry.row.door;if(!d)return;
-  if(entry.nativeOnly){entry.nativeDoorOpen=!!d.open;entry.nativeDoorDestroyed=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)>=4;return;}
+  if(entry.nativeOnly){
+    entry.nativeDoorOpen=!!d.open;entry.nativeDoorDestroyed=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)>=4;
+    for(const item of entry.row.interior||[])if(item.nativeNode){
+     const node=entry.imported?.getObjectByName(item.nativeNode);if(node)node.visible=(entry.row.damage?.[item.index]||0)<4;
+    }
+    return;
+   }
   if(!p)return;
   p.visible=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
   entry.doorAngle=d.open?-Math.PI/2:0;
@@ -251,7 +261,7 @@ export class VillageView{
       const data=await res.arrayBuffer();if(data.byteLength!==record.bytes)throw Error('Invalid GLB length');
       gltf=await loader.parseAsync(data,'');
      }else gltf=await loader.loadAsync('/assets/village/'+key+'.glb');
-     const model=isCity?orientCityModel(gltf.scene):gltf.scene;
+     const model=isCity?orientCityModel(prepareModernVillageKit(gltf.scene,record)):gltf.scene;
      const box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3());
      if(![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.001))throw Error('Invalid bounds');
      const measured=measureBuildingEnvelope(model);

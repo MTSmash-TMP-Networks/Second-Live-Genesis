@@ -64,6 +64,18 @@ export function measureBuildingEnvelope(root){
   }
   if(box.max[axis]-box.min[axis]<extent*.55){box.min[axis]=outer.min[axis];box.max[axis]=outer.max[axis];}
  }
+ const kit=root.userData.modernVillageKit,modern=modernSources[kit];
+ if(modern){
+  const sourceFloor=root.getObjectByName(modern.floor);
+  if(!sourceFloor)throw Error('Prepared modern floor missing');
+  const level=visibleModelBounds(sourceFloor).max.y;
+  if(!Number.isFinite(level)||level<outer.min.y||level>outer.min.y+.85)throw Error('Invalid prepared floor');
+  if(kit==='tokyo-convenience-store-kit'){
+   const walls=visibleModelBounds(root.getObjectByName('CVS_Walls'));
+   box.min.x=walls.min.x;box.max.x=walls.max.x;box.min.z=walls.min.z;box.max.z=walls.max.z;
+  }
+  return {box,floor:level,outer};
+ }
  const floor=measureFloor(root,box,size.y*.24);
  return {box,floor:floor??outer.min.y,outer};
 }
@@ -157,12 +169,20 @@ export function fitOriginalBuilding(aligned,scale,center,floorY,measurement=null
 }
 // Only separately named, thin door leaves may be animated. Never remove a
 // complete facade or a combined door/frame/wall mesh by name alone.
+// Support Blender exports and modular kits without moving frames or walls.
+export function nativeDoorName(name,roller=false){
+ const n=String(name||'').replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().replace(/\.\d{3}$/,'');
+ if(roller)return /^(?:roller[_ -]?door|garage[_ -]?door|roll[_ -]?up[_ -]?door)(?:[_ -]?(?:l|r|left|right|\d+))?$/i.test(n);
+ if(/(?:frame|jamb|trim|handle|knob|hinge|threshold|lintel|track|rail|sensor|sign|wall|garage|cabinet|interior|room|closet|window|balcony|roof)/.test(n))return false;
+ if(/^(?:(?:front|entrance|glass|main)[_ -]?)?door(?:[_ -]?(?:l|r|left|right|\d+))?$/i.test(n))return true;
+ const words=n.split(/[^a-z0-9]+/).filter(Boolean);
+ return words.includes('door')&&words.some(w=>['front','entry','entrance','main','exterior','external','leaf','panel','slide','sliding','automatic','left','right','l','r','glass'].includes(w));
+}
 export function nativeDoorLeaves(root,{axis='z',side=1,roller=false}={}){
  root.updateWorldMatrix(true,true);
  const bounds=visibleModelBounds(root),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),across=axis==='x'?'z':'x',out=[];
- const pattern=roller?/^(?:roller[_ -]?door|garage[_ -]?door|roll[_ -]?up[_ -]?door)(?:[_ -]?(?:l|r|left|right|\d+))?$/i:/^(?:(?:front|entrance|glass|main)[_ -]?)?door(?:[_ -]?(?:l|r|left|right|\d+))?$/i;
  root.traverseVisible(o=>{
-  if(!pattern.test(o.name||'')||out.some(v=>{for(let p=o.parent;p;p=p.parent)if(p===v.node)return true;return false;}))return;
+  if(!nativeDoorName(o.name,roller)||out.some(v=>{for(let p=o.parent;p;p=p.parent)if(p===v.node)return true;return false;}))return;
   const b=visibleModelBounds(o);if(b.isEmpty())return;
   const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
   if(s.y<.85||s.y>(roller?6:3.8)||s[across]<.32||s[across]>(roller?8:4.8)||s[axis]>Math.max(roller?.65:.45,s[across]*(roller?.40:.32)))return;
@@ -348,4 +368,86 @@ export function applyNativeAperture(root,spec){
  next.userData={...g.userData,nativeAperture:true,affectedTriangles:affected};
  mesh.geometry=next;
  return [next];
+}
+
+const modernSources={
+ 'house-suburban-a-kit':{door:'HouseEntry_Door',moving:/^HouseEntry_(?:Door$|Handle(?:Mount_\d+)?$|Lock_\d+$|SlitPane$|SlitTrim$)/,hinge:1,floor:'S1_FloorBlock_1',repair:['HouseEntry_Frame','HouseShell_Front','HouseShell_Main','S1_OpeningFrames'],depth:[.32,.14]},
+ 'house-tokyo-box-b-kit':{door:'BoxB_EntryDoor_Leaf',moving:/^BoxB_EntryDoor_(?:Leaf|Handle)$/,hinge:-1,floor:'S1_FloorBlock_1',repair:['BoxB_EntryDoor_Frame','BoxH_RecessWalls','S1_Wall_NotchBack','S1_OpeningFrames','BoxB_Siding_Front_1F','BoxH_WallSkin_Front','BoxB_BaseFlashing'],depth:[.38,.95]},
+ 'tokyo-convenience-store-kit':{door:'CVS_DoorLeaves',floor:'CVS_FloorSlab',repair:['CVS_KickWall','CVS_StorefrontFrame','CVS_StorefrontGlass','CVS_Walls','CVS_BaseCourse'],depth:[.28,.22]}
+};
+export function modernVillageSource(record){
+ const id=record?.asset_id;
+ return Object.hasOwn(modernSources,id)&&record.source==='https://3d.freegameui.net/en/models/'+id?id:null;
+}
+function groupOriginalNodes(root,nodes,name,anchor){
+ const group=new THREE.Group();group.name=name;
+ root.add(group);group.position.copy(root.worldToLocal(anchor.clone()));group.updateWorldMatrix(true,false);
+ for(const node of nodes){if(!node?.parent)throw Error('Missing movable source part: '+name);group.attach(node);}
+ root.updateWorldMatrix(true,true);
+ return group;
+}
+function splitOriginalDoorMesh(root,name,mid){
+ const left=root.getObjectByName(name);
+ if(!left?.isMesh)throw Error('Missing original sliding door mesh: '+name);
+ const box=visibleModelBounds(left);
+ if(!(box.min.x<mid-.2&&box.max.x>mid+.2))throw Error('Sliding door does not span the center');
+ const right=left.clone(false);right.name=name+'_RightPart';left.parent.add(right);
+ root.updateWorldMatrix(true,true);
+ const lo=box.min.clone().addScalar(-.02),hi=box.max.clone().addScalar(.02);
+ const leftCut=applyNativeAperture(root,{node:left.name,min:[mid,lo.y,lo.z],max:hi.toArray()});
+ const rightCut=applyNativeAperture(root,{node:right.name,min:lo.toArray(),max:[mid,hi.y,hi.z]});
+ if(!leftCut.length||!rightCut.length)throw Error('Cannot split original sliding door');
+ for(const part of [left,right])if(part.geometry.attributes.position.count<3)throw Error('Empty original sliding door half');
+ return [left,right];
+}
+export function prepareModernVillageKit(raw,record){
+ const id=modernVillageSource(record);if(!id||raw.userData.modernVillageKit===id)return raw;
+ const spec=modernSources[id],shop=id==='tokyo-convenience-store-kit';
+ raw.updateWorldMatrix(true,true);
+ if(shop){
+  // The downloaded scene contains both the standard CVS store and compact CVT
+  // store. Only the standard building belongs on the market parcel.
+  const second=raw.children.filter(n=>/^CVT_/.test(n.name));
+  if(!second.length||!raw.getObjectByName('CVS_FloorSlab'))throw Error('Unexpected convenience store variant layout');
+  for(const node of second)raw.remove(node);
+  let foreign=false;raw.traverse(o=>{if(/^CVT_/.test(o.name))foreign=true;});
+  if(foreign)throw Error('Second convenience store still present');
+ }
+ const leaf=raw.getObjectByName(spec.door),floor=raw.getObjectByName(spec.floor);
+ if(!leaf?.isMesh||!floor?.isMesh)throw Error('Original entrance/floor missing: '+id);
+ const b=visibleModelBounds(leaf),size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
+ if(size.x<.75||size.x>2.2||size.y<1.8||size.y>2.6||size.z>.16)throw Error('Unexpected modern original door envelope: '+id);
+ if(shop){
+  const frames=splitOriginalDoorMesh(raw,'CVS_DoorLeaves',center.x);
+  const glass=splitOriginalDoorMesh(raw,'CVS_DoorGlass',center.x);
+  for(const j of [0,1])groupOriginalNodes(raw,[frames[j],glass[j]],j?'Front_Door_Right':'Front_Door_Left',center);
+  const counter=['CVS_CounterBody','CVS_CounterPlinth','CVS_CounterTop'].map(n=>raw.getObjectByName(n));
+  groupOriginalNodes(raw,counter,'NativeCheckout',visibleModelBounds(counter[0]).getCenter(new THREE.Vector3()));
+ }else{
+  const parts=[];raw.traverse(o=>{if(o.isMesh&&spec.moving.test(o.name))parts.push(o);});
+  if(!parts.includes(leaf)||parts.length<2)throw Error('Incomplete original house door parts');
+  center.x=spec.hinge>0?b.max.x:b.min.x;
+  groupOriginalNodes(raw,parts,'FrontDoor',center);
+ }
+ // Only repair actual triangles inside the measured leaf opening in the
+ // explicitly identified stationary facade meshes. No replacement facade.
+ const min=[b.min.x+.022,b.min.y+.025,b.min.z-spec.depth[0]];
+ const max=[b.max.x-.022,b.max.y-.028,b.max.z+spec.depth[1]];
+ const repaired=[];
+ for(const node of spec.repair){
+  if(!raw.getObjectByName(node)?.isMesh)continue;
+  const result=applyNativeAperture(raw,{node,min,max});
+  if(result.length)repaired.push({node,triangles:result[0].userData.affectedTriangles});
+ }
+ raw.userData.modernVillageKit=id;raw.userData.modernApertures=repaired;
+ raw.updateWorldMatrix(true,true);
+ return raw;
+}
+export function nativeCheckoutProfile(root,index,hash,floor){
+ const counter=root.getObjectByName('NativeCheckout');
+ if(!counter)throw Error('Original convenience store checkout missing');
+ const b=visibleModelBounds(counter),size=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
+ if(![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.05&&v<=8)||Math.abs(b.min.y-floor)>.20)throw Error('Invalid original checkout dimensions');
+ return {index,type:'checkout',nativeNode:'NativeCheckout',hash,center:[c.x,b.min.y,c.z],size:size.toArray(),yaw:0,
+  staffTarget:[b.max.x+.34,b.min.y,c.z],registerTarget:[c.x,b.min.y,c.z]};
 }

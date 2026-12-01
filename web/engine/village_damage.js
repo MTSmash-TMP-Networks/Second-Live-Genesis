@@ -138,6 +138,13 @@ export class VillageNpcMotion {
  constructor(){this.samples=[];this.time=null;this.speed=0;this.walking=false;this.still=0;this.delay=.50;this.offset=null;this.received=null;}
  push(packet,received){
   const stamp=Number.isFinite(packet.motionTime)?packet.motionTime:received/1000,eps=1e-7;
+  const reset=Number.isInteger(packet.motionReset)?packet.motionReset:0;
+  if(this.motionReset!==undefined&&reset<this.motionReset)return;
+  if(this.motionReset!==undefined&&reset!==this.motionReset){
+   this.samples=[];this.time=null;this.offset=null;this.received=null;
+   this.speed=0;this.walking=false;this.still=0;this.lastFrame=undefined;
+  }
+  this.motionReset=reset;
   const previous=this.samples.at(-1);
   if(previous&&stamp<=previous.stamp+eps)return;
   // The snapshot's clock is independent of the last movement step. A first

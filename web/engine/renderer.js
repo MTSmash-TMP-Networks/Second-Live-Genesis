@@ -6,7 +6,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { buildArchitecture, applyRoomDaylight, configureHotelWindowCamera } from './architecture.js';
+import { buildArchitecture, applyRoomDaylight, configureHotelWindowCamera, hotelWindowCoverage, hotelWindowCovers, HOTEL_WINDOW_PLANE_X, HOTEL_WINDOW_APERTURE_X } from './architecture.js';
 export { curtainBounds } from './architecture.js';
 import { XRMode } from './xr.js';
 import { createFlashlight, updateFlashlight } from './flashlight.js';
@@ -293,11 +293,9 @@ export class RoomRenderer {
 
   async loadRealism(manifest,path,loader,manager){
     this.realismStatus={...manifest.realism_status};
-    if(manifest.outside){try{
-      const tex=await new RGBELoader(manager).loadAsync(path(manifest.outside));
-      tex.mapping=THREE.EquirectangularReflectionMapping;this.scene.background=tex;this.scene.backgroundIntensity=.85;this.outsideTexture=tex;
-      this.realismStatus.outside='ready';
-    }catch(e){this.realismStatus.outside='unavailable';console.warn('Aussenfoto fehlt',e);}}
+    // Do not display an unrelated outdoor HDRI behind the live world window.
+    // Indoor environment lighting is loaded separately and remains intact.
+    this.realismStatus.outside='live';
     // Library scenes can contain alternate versions and detached display objects.
     // Select and fit a single visual assembly rather than rendering the whole scene.
     for(const id of ['pistol','rifle']){
@@ -476,21 +474,25 @@ export class RoomRenderer {
   get curtainProgress(){return this.curtainControl?.progress||0;}
   setWorldDaylight(phase,decor={}){
     if(!Number.isFinite(phase))return;
-    this.worldDaylight=.055+.945*freeSkyState(phase).day;
-    this.scene.backgroundIntensity=.12+.73*this.worldDaylight;
+    const sky=freeSkyState(phase);
+    this.worldDaylight=.055+.945*sky.day;
+    this.scene.background.set(0x15233c).lerp(new THREE.Color(0xcadfec),sky.day).lerp(new THREE.Color(0xf5a06b),sky.twilight*.72);
     applyRoomDaylight(this,this.curtainProgress,decor);
   }
   setWindowWorld(view,prepare=null){
-    if(!view){if(this.worldWindow)this.worldWindow.visible=false;this.windowWorld=null;return;}
+    if(this.worldWindow)this.worldWindow.visible=false;
+    this.windowCoverage=null;this.windowRetryAt=-Infinity;
+    if(!view){this.windowWorld=null;return;}
     if(!this.worldWindow){
-      // A single off-axis render target behind the existing balcony/glass.
       this.windowTarget=new THREE.WebGLRenderTarget(640,404,{depthBuffer:true});
-      const material=new THREE.MeshBasicMaterial({map:this.windowTarget.texture,side:THREE.FrontSide});
-      this.worldWindow=new THREE.Mesh(new THREE.PlaneGeometry(2.60,1.64),material);
+      const material=new THREE.MeshBasicMaterial({map:this.windowTarget.texture,side:THREE.FrontSide,
+        transparent:false,opacity:1,depthWrite:true,depthTest:true,fog:false});
+      this.worldWindow=new THREE.Mesh(new THREE.PlaneGeometry(1,1),material);
       this.worldWindow.name='Live Free World window';
-      this.worldWindow.position.set(-5.38,1.74,-1);this.worldWindow.rotation.y=Math.PI/2;
+      this.worldWindow.position.set(HOTEL_WINDOW_PLANE_X,1.74,-1);this.worldWindow.rotation.y=Math.PI/2;
       this.worldWindow.userData.noImpact=true;this.worldWindow.visible=false;
       this.scene.add(this.worldWindow);
+      this.windowAperture=new THREE.Box3(new THREE.Vector3(HOTEL_WINDOW_APERTURE_X,.91,-2.31),new THREE.Vector3(-4.87,2.57,.31));
       this.windowCamera=new THREE.PerspectiveCamera(65,1,.05,160);
     }
     this.windowWorld={view,prepare};this.windowRenderedAt=-Infinity;
@@ -499,20 +501,24 @@ export class RoomRenderer {
     const w=this.worldWindow,source=this.windowWorld;
     if(!w||!source||!source.view.terrain||this.xrMode.active)return;
     const now=performance.now();
-    this.camera.updateMatrixWorld(true);w.updateMatrixWorld(true);
+    this.camera.updateMatrixWorld(true);
     const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
-    if(eye[0]<=-5.30||this.curtainProgress>.995||!frustum.intersectsObject(w)||now-this.windowRenderedAt<(mobile?200:125))return;
-    // Virtual elevated hotel viewpoint overlooking the village.
-    // Mapping room -X to world -Z preserves window parallax.
-    const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130);
+    if(eye[0]<=HOTEL_WINDOW_APERTURE_X+.05||this.curtainProgress>.995||!frustum.intersectsBox(this.windowAperture)||now<this.windowRetryAt)return;
+    const needed=hotelWindowCoverage(eye);
+    // Refresh immediately if motion exposes an edge of the previous image.
+    if(w.visible&&hotelWindowCovers(this.windowCoverage,needed)&&now-this.windowRenderedAt<(mobile?200:125))return;
+    const coverage=hotelWindowCoverage(eye,.45);
+    const cam=this.windowCamera,observer=configureHotelWindowCamera(cam,eye,source.view.scene.userData.worldViewFar??130,coverage);
     const dt=Math.min(.25,Number.isFinite(this.windowRenderedAt)?(now-this.windowRenderedAt)/1000:.125);
     const r=this.renderer,old=r.getRenderTarget(),shadows=r.shadowMap.enabled;
     try{
       source.prepare?.(now,observer,dt);
       r.shadowMap.enabled=false;r.setRenderTarget(this.windowTarget);r.clear();r.render(source.view.scene,cam);
-      w.visible=true;this.windowRenderedAt=now;
+      w.position.set(HOTEL_WINDOW_PLANE_X,coverage.y,coverage.z);
+      w.scale.set(coverage.width,coverage.height,1);w.updateMatrixWorld(true);
+      this.windowCoverage=coverage;w.visible=true;this.windowRenderedAt=now;
     }catch(error){
-      w.visible=false;this.windowRenderedAt=now+2000;
+      w.visible=false;this.windowCoverage=null;this.windowRetryAt=now+2000;
       console.warn('Free World window rendering:',error.message||error);
     }finally{r.setRenderTarget(old);r.shadowMap.enabled=shadows;}
   }

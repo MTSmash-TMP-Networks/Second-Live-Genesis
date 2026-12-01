@@ -48,7 +48,7 @@ STAFF_STATIONS=(
 def staff_anchor(building,counter,solids=(),blocks=()):
     """Use the original checkout chair/register, not the legacy room centre."""
     b,s=building['bounds'];p,d=counter['bounds'];side=building['door']['side']
-    if counter.get('asset'):
+    if counter.get('asset') or counter.get('nativeNode'):
         cx,cz=p[0]+d[0]/2,p[2]+d[2]/2
         target=counter.get('staffTarget',[cx,p[1],cz])
         register=counter.get('registerTarget',[cx,p[1],cz])
@@ -316,7 +316,7 @@ class Village:
         yield from self.structure.targets(origin,reach)
     def snapshot(self):
         server_time=max(self.motion_time,self.clock())
-        return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),
+        return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),
                  'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
@@ -325,7 +325,7 @@ class Village:
         medical=getattr(self,'medical',None)
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
                  'position':medical.carry_pose(r,now) or r['position'] if medical else r['position'],
-                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState')}
+                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole')}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and not r.get('medicalInCar') and (r.get('medicalState') in ('waiting','loading') or not r.get('medicalState') and now-r['dead_at']<NPC_CORPSE_SECONDS)]
     def damage_tree(self,row,damage,fall_yaw=None):
         if row['kind']!='tree':return 'Gebaeude'
@@ -368,10 +368,11 @@ class Village:
         if not npc['hp']:
             npc.update(target=None,weapon=None,respawn=now+15,dead_at=now,shot=None,velocity=[0.,0.,0.],moving=False)
             medical=getattr(self,'medical',None)
-            if medical:medical.enqueue(npc,now)
+            if npc.get('eventRole'):npc['respawn']=math.inf
+            elif medical:medical.enqueue(npc,now)
             return True
         # Civilian employees stay unarmed and do not become training opponents.
-        if npc.get('staffRole') or npc.get('driverCar') or zone=='vehicle':return False
+        if npc.get('staffRole') or npc.get('driverCar') or npc.get('eventRole') or zone=='vehicle':return False
         if npc['target']!=player:npc['next_action']=now+1.0
         npc.update(target=player,weapon='pistol')
         return False
@@ -395,7 +396,9 @@ class Village:
                 if len(npc['trail'])>NPC_TRAIL_LENGTH:del npc['trail'][:-NPC_TRAIL_LENGTH]
             count+=1
     def _step(self,now,dt,players,blocked,ray_box,solid_rows,body_box,spawn):
+        if getattr(self,'event',None):self.event.step(now,dt)
         for npc in self.npcs:
+            if npc.get('eventRole'):continue
             medical=getattr(self,'medical',None)
             if npc['hp']<=0 and npc.get('medicalState'):continue
             if medical and medical.walk_step(npc,now,dt,blocked,players):continue
@@ -432,7 +435,9 @@ class Village:
             if npc.get('driverCar'):
                 self.roam_driver(npc,now,dt,players,blocked);continue
             if staff:
-                npc.update(position=npc['home'][:],target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=npc['staffActivity'])
+                if not blocked(npc['home']):
+                    npc.update(position=npc['home'][:],target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=npc['staffActivity'])
+                else:npc.update(target=None,weapon=None,velocity=[0.,0.,0.],moving=False,activity=None)
                 continue
             p=npc['position'];home=npc['home'];before=p[:]
             npc.update(velocity=[0.,0.,0.],moving=False,activity=None)

@@ -1,5 +1,18 @@
 # Changelog
 
+## Modern village model candidates
+
+- Download two modern CC0 house kits and a convenience store via the publisher detail API, verify source SHA-256, resize embedded textures while preserving geometry and scene hierarchy, and retain strict native geometry and delivery checks.
+- Keep the existing café until a playable interior replacement is verified.
+
+## 0.15.60 – Village Encounters & Window Coverage
+
+- Add a bounded shared-world visitor event: approach a pedestrian, use existing game combat, take over a suitable traffic vehicle and leave via existing traffic AI; cooldown and finite driver roster.
+- Keep the selected Sketchfab character separate from the event behavior. Use an existing licensed avatar until the requested GLB and rights are verified.
+- Remove the old outdoor photograph and cover the entire projected window aperture.
+- Recover overlapping pedestrians after vehicle movement, keep living pedestrians in collision checks, and reset stale render interpolation after a correction.
+- Document selected village building sources without redistributing unverified files.
+
 ## 0.15.59 – Shared Night & Hotel Window
 
 - Perspective live Free World window with throttled offscreen rendering and synchronized room daylight.

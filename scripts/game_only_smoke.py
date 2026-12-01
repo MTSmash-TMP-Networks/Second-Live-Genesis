@@ -478,6 +478,73 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(taxi['explosionSeq'],1)
             self.assertTrue(math.isfinite(world.snapshot('a',row)['trafficTime']))
 
+    def test_occasional_village_encounter_and_car_takeover(self):
+        from free_world import FreeWorld
+        from village_event import EVENT_SLOT, EVENT_AVATAR
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);event=world.village.event
+            self.assertIsNone(event.actor)
+            self.assertGreater(event.next_at,now[0])
+            event.step(now[0],.05)
+            self.assertIsNone(event.actor)
+            pedestrian=next(n for n in world.village.npcs if not n.get('staffRole'))
+            self.assertTrue(event.start(pedestrian['position'][:],now[0]))
+            npc=event.actor
+            self.assertEqual(npc['slot'],EVENT_SLOT)
+            self.assertFalse(event.start(npc['position'],now[0]))
+            event.target_slot=pedestrian['slot']
+            with patch.object(event,'line_of_sight',return_value={'origin':[0.,1.,0.],'direction':[0.,0.,1.],'distance':2.,'impact':True}):
+                with patch.object(world.medical,'enqueue'):
+                    for i in range(3):event.attack(now[0]+i*1.2,.05)
+            self.assertEqual(pedestrian['hp'],0)
+            self.assertEqual(npc['shot_seq'],3)
+            self.assertEqual(event.phase,'theft')
+            car=next(c for c in world.traffic.cars.values() if event.eligible_car(c))
+            world.traffic.cars={car['id']:car}
+            npc['position']=[car['position'][0]+3.,car['position'][1]-.085,car['position'][2]]
+            car['eventStop']=True;car['speed']=0.
+            with patch.object(world.traffic,'safe_exit',return_value=[car['position'][0]-3.,npc['position'][1],car['position'][2]]):
+                self.assertTrue(event.take_car(car,now[0]+4.))
+            self.assertEqual(event.phase,'escape')
+            self.assertNotIn(npc,world.village.npcs)
+            self.assertTrue(car['eventDriver'])
+            self.assertNotIn('eventStop',car)
+            self.assertEqual(world.traffic.snapshot({})[0]['avatar'],EVENT_AVATAR)
+            self.assertTrue(any(n.get('driverCar')==car['id'] for n in world.village.npcs))
+            self.assertFalse(world.traffic.hit_driver(world,car,20,now[0]+5.))
+            self.assertEqual(car['driverHp'],80)
+            self.assertFalse(car.get('driverFlee',False))
+            event.finish(now[0]+10.)
+            self.assertIsNone(event.actor)
+            self.assertNotIn('eventDriver',car)
+            self.assertNotIn('eventAvatar',car)
+            self.assertTrue(car['npc'])
+            self.assertFalse(car['driverAway'])
+            self.assertGreater(event.next_at,now[0]+10.)
+
+    def test_vehicle_pedestrian_overlap_recovery(self):
+        from free_world import FreeWorld
+        from free_traffic import intersects
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            traffic=world.traffic;car=traffic.cars['car-11']
+            traffic.cars={car['id']:car}
+            npc=world.village.npcs[0];world.village.npcs=[npc]
+            p=car['position'][:]
+            npc.update(position=[p[0],p[1]-.085,p[2]],hp=100,
+                       velocity=[1.,0.,0.],moving=True,trail=[[100.,*p,0.,1.]])
+            self.assertTrue(traffic.walk_blocked(npc['position']))
+            traffic.separate_pedestrians(world)
+            self.assertFalse(traffic.walk_blocked(npc['position']))
+            self.assertFalse(intersects(car['position'],car['yaw'],world.body_box(npc['position'])))
+            self.assertEqual(npc['velocity'],[0.,0.,0.])
+            self.assertFalse(npc['trail'])
+            self.assertEqual(npc['motionReset'],1)
+            traffic.separate_pedestrians(world)
+            self.assertEqual(npc['motionReset'],1)
+
     def test_former_driver_lifetime_and_vehicle_impact(self):
         from free_world import FreeWorld, npc_game_hit
         now=[100.]
@@ -517,6 +584,10 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(driver['hp'],40)
             self.assertGreater(driver['vehicleDownUntil'],now[0])
             self.assertFalse(traffic.occupied(world,taxi,q,0.,static))
+            from free_traffic import intersects
+            self.assertFalse(intersects(q,0.,world.body_box(driver['position'])))
+            self.assertGreater(driver.get('motionReset',0),0)
+            self.assertFalse(driver['trail'])
             hit=next(n for n in world.village.snapshot() if n['slot']==driver['slot'])
             self.assertGreater(hit['vehicleDownRemaining'],0.)
             self.assertFalse(world.village.hit_by_vehicle(driver,'a',100,now[0]+.1))
