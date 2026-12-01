@@ -157,12 +157,20 @@ export function fitOriginalBuilding(aligned,scale,center,floorY,measurement=null
 }
 // Only separately named, thin door leaves may be animated. Never remove a
 // complete facade or a combined door/frame/wall mesh by name alone.
+// Support Blender exports and modular kits without moving frames or walls.
+export function nativeDoorName(name,roller=false){
+ const n=String(name||'').replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().replace(/\.\d{3}$/,'');
+ if(roller)return /^(?:roller[_ -]?door|garage[_ -]?door|roll[_ -]?up[_ -]?door)(?:[_ -]?(?:l|r|left|right|\d+))?$/i.test(n);
+ if(/(?:frame|jamb|trim|handle|knob|hinge|threshold|lintel|track|rail|sensor|sign|wall|garage|cabinet|interior|room|closet|window|balcony|roof)/.test(n))return false;
+ if(/^(?:(?:front|entrance|glass|main)[_ -]?)?door(?:[_ -]?(?:l|r|left|right|\d+))?$/i.test(n))return true;
+ const words=n.split(/[^a-z0-9]+/).filter(Boolean);
+ return words.includes('door')&&words.some(w=>['front','entry','entrance','main','exterior','external','leaf','panel','slide','sliding','automatic','left','right','l','r','glass'].includes(w));
+}
 export function nativeDoorLeaves(root,{axis='z',side=1,roller=false}={}){
  root.updateWorldMatrix(true,true);
  const bounds=visibleModelBounds(root),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),across=axis==='x'?'z':'x',out=[];
- const pattern=roller?/^(?:roller[_ -]?door|garage[_ -]?door|roll[_ -]?up[_ -]?door)(?:[_ -]?(?:l|r|left|right|\d+))?$/i:/^(?:(?:front|entrance|glass|main)[_ -]?)?door(?:[_ -]?(?:l|r|left|right|\d+))?$/i;
  root.traverseVisible(o=>{
-  if(!pattern.test(o.name||'')||out.some(v=>{for(let p=o.parent;p;p=p.parent)if(p===v.node)return true;return false;}))return;
+  if(!nativeDoorName(o.name,roller)||out.some(v=>{for(let p=o.parent;p;p=p.parent)if(p===v.node)return true;return false;}))return;
   const b=visibleModelBounds(o);if(b.isEmpty())return;
   const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
   if(s.y<.85||s.y>(roller?6:3.8)||s[across]<.32||s[across]>(roller?8:4.8)||s[axis]>Math.max(roller?.65:.45,s[across]*(roller?.40:.32)))return;

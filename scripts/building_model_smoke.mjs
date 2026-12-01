@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves} from './model_fit.js';
 import {createHash} from 'node:crypto';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -98,6 +98,23 @@ function furnish(root,requests,limits,floor,allow=()=>true){
  return out;
 }
 const grid=(xmin,xmax,zmin,zmax,step=1.5)=>{const a=[];for(let x=xmin;x<=xmax;x+=step)for(let z=zmin;z<=zmax;z+=step)a.push([x,z]);return a;};
+// Inspect all new sources before the first assertion so diagnostics include
+// actual geometry, even when the first model fails the access test.
+for(const record of worldManifest.files.filter(r=>r.asset_id)){
+ const key=record.file.replace(/-png\.glb$/,'');
+ const root=await model('world-models',key);if(!root)continue;
+ root.updateWorldMatrix(true,true);
+ const nodes=[];
+ root.traverse(o=>{
+  if(!o.isMesh&&!/(door|entrance|entry|leaf|panel|hinge|floor|wall|shell|interior)/i.test(o.name))return;
+  const box=visibleModelBounds(o);if(box.isEmpty())return;
+  const round=v=>v.toArray().map(n=>Math.round(n*1000)/1000);
+  nodes.push({name:o.name,parent:o.parent?.name||'',min:round(box.min),max:round(box.max),mesh:!!o.isMesh});
+ });
+ console.log('Modern source geometry:',key,JSON.stringify(nodes.slice(0,260)));
+ const oriented=orientCityModel(root),measured=measureBuildingEnvelope(oriented);
+ console.log('Modern source orientation:',key,JSON.stringify({envelope:[measured.box.min.toArray(),measured.box.max.toArray()],floor:measured.floor,leaves:nativeDoorLeaves(oriented).map(o=>o.node.name)}));
+}
 let count=0;
 for(const [key,base] of Object.entries(layout.village)){
  const raw=await model('world-models',key);if(!raw)continue;

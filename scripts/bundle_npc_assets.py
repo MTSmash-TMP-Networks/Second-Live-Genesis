@@ -64,15 +64,20 @@ def main(folder,dest):
             number=e.get('model');name=e.get('file')
             if type(number) is not int or not 1<=number<=20 or number in seen:raise ValueError('Invalid NPC slot')
             if name!=f'npc-{number:02d}.glb':raise ValueError('Unexpected GLB filename')
-            if e.get('license') not in ('CC0-1.0','CC-BY-4.0','owned') or not e.get('source') or not e.get('author'):
+            if e.get('license') not in ('CC0-1.0','CC-BY-4.0','owned','licensed') or not e.get('source') or not e.get('author'):
                 raise ValueError('Explicit licence, source and author required')
+            if e['license']=='licensed' and (not isinstance(e.get('permission'),str) or not e['permission'].strip()):
+                raise ValueError('Explicit operator permission record required')
+            scope=e.get('scope','village')
+            if scope not in ('village','village-event') or scope=='village-event' and number!=9:
+                raise ValueError('Invalid NPC override scope')
             path=root/name
             if path.is_symlink() or not path.is_file() or path.stat().st_size>MAX:raise ValueError('Missing or oversized GLB')
             data=path.read_bytes();tris=validate(data);digest=hashlib.sha256(data).hexdigest()
             if e.get('sha256')!=digest:raise ValueError('SHA-256 mismatch')
             file=f'npc-{number:02d}-{digest[:12]}.glb'
             (out/file).write_bytes(data);seen.add(number)
-            records.append({**{k:e[k] for k in ('model','license','source','author')},'file':file,
+            records.append({**{k:e[k] for k in ('model','license','source','author')},'scope':scope,'file':file,
                             'size':len(data),'sha256':digest,'triangles':tris})
             print('NPC override ready:',file,flush=True)
         except Exception as exc:

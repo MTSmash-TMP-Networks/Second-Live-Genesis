@@ -1682,3 +1682,21 @@ console.log('Live hotel window off-axis projection, parallax and synchronized cu
  assert.deepEqual(motion.frame(10002,0).position,[4,0,0]);
 }
 console.log('Pedestrian collision correction resets interpolation without stale samples');
+
+import {selectVillageNpcOverride} from './realistic_character.js';
+{
+ const entry={model:9,file:'npc-09-abcdef123456.glb',scope:'village-event'};
+ const bank=new Map([[9,entry]]);
+ assert.equal(selectVillageNpcOverride(bank,9,false),null);
+ assert.equal(selectVillageNpcOverride(bank,9,true),entry);
+ assert.equal(selectVillageNpcOverride(bank,3,true),null);
+ assert.equal(selectVillageNpcOverride(new Map([[9,{model:9}]]),9,false).model,9);
+}
+console.log('Scoped local special NPC overrides do not replace regular characters');
+
+import {nativeDoorName} from './model_fit.js';
+{
+ for(const name of ['Door','FrontDoor','Entrance_Door_01','House_A_Front_Door_Leaf.001','Automatic_Door_Left','DoorPanel','Glass_Door_R'])assert.ok(nativeDoorName(name),name);
+ for(const name of ['Door_Frame','FrontDoorHandle','Door_Hinge','Interior_Door_01','Garage_Door','Exterior_Wall','Window_Door_Trim'])assert.ok(!nativeDoorName(name),name);
+}
+console.log('Modular exterior door leaf naming remains conservative');

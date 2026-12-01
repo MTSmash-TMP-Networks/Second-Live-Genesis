@@ -6,6 +6,12 @@ import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './r
 
 const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
 let npcOverrides;
+// Scope a local special character to the event actor, even if a normal
+// pedestrian or a player shares the fallback avatar index.
+export function selectVillageNpcOverride(entries,model,specialEvent=false){
+ const entry=entries.get(model);
+ return entry&&((entry.scope??'village')==='village'||entry.scope==='village-event'&&specialEvent&&model===9)?entry:null;
+}
 async function villageNpcOverrides(){
  if(!npcOverrides)npcOverrides=fetch(base+'npc-overrides.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(m=>new Map((m?.format==='npc-overrides-v1'?m.models||[]:[]).filter(e=>Number.isInteger(e.model)&&e.model>=1&&e.model<=20&&/^npc-\d\d-[0-9a-f]{12}\.glb$/.test(e.file)&&Number.isInteger(e.size)&&e.size>0&&e.size<=16*1024*1024).map(e=>[e.model,e]))).catch(()=>new Map());
  return npcOverrides;
@@ -186,7 +192,7 @@ export function prepareRealistic(root,a,options,studio=false){
  const standardLook=resolveRocketboxLook(a,options);
  const load=async(forceStandard=false)=>{
   let look=standardLook;
-  if(u.villageNpc&&!forceStandard){const entry=(await villageNpcOverrides()).get(a.model);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
+  if(u.villageNpc&&!forceStandard){const entry=selectVillageNpcOverride(await villageNpcOverrides(),a.model,u.specialEvent);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
   if(u.disposed)return;
   let model=null,template=null;
   try{
