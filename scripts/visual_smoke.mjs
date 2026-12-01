@@ -915,11 +915,20 @@ import {preparedDoorTriangles,VillageView} from './village.js';
  const g=makeGeometry(3960,856,268,184);assert.equal(preparedDoorTriangles('shop-a','MI_Trim_MetalConcrete',g).take.length,552);
  assert.equal(preparedDoorTriangles('shop-b','MI_Trim_MetalConcrete',g),null);
  assert.equal(preparedDoorTriangles('shop-a','MI_Trim_MetalConcrete',makeGeometry(3960,856,268,183)),null);
- const fake=new THREE.Group();fake.rotation.y=0;const view={buildings:new Map([['test',{doorPivot:fake,doorAngle:-Math.PI/2}]])};
+ // A VillageView always owns a VillageForest. Exercise the real forest
+ // step together with the door animation without rebuilding tree textures.
+ const fake=new THREE.Group();fake.rotation.y=0;
+ const fallenRoot=new THREE.Group(),forest=Object.create(VillageForest.prototype);
+ forest.falls=new Map([['test-tree',{root:fallenRoot,axis:new THREE.Vector3(-1,0,0),age:0}]]);
+ const view={forest,buildings:new Map([['test',{doorPivot:fake,doorAngle:-Math.PI/2}]])};
  for(let i=0;i<60;i++)VillageView.prototype.step.call(view,1/60);
  assert.ok(Math.abs(fake.rotation.y+Math.PI/2)<.001);
+ assert.ok(Math.abs(forest.falls.get('test-tree').age-1)<1e-8,'village step advances tree fall time');
+ assert.ok(Math.abs(fallenRoot.quaternion.x)>.30,'tree falls while door animates');
+ for(let i=0;i<220;i++)VillageView.prototype.step.call(view,.1);
+ assert.equal(forest.falls.size,0,'fallen tree expires through village step');
 }
-console.log('Village doors: physical opening, closed/destroyed leaf, asset extraction and animation verified');
+console.log('Village doors and forest: physical opening, asset extraction, combined animation and tree cleanup verified');
 
 import {VillageInterior,makeInteriorProp,interiorMaterials} from './village_interior.js';
 {

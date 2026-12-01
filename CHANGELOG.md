@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.39 – Village Animation Test Fix
+- Türanimations-Testfixture um die neue Waldkomponente ergänzt; echte Baumfall-Animation und deren Cleanup gemeinsam mit der Türanimation geprüft.
+- Keine Laufzeitfunktionen oder Build-Prüfungen deaktiviert.
+
 ## 0.15.38 – Living Village & Vehicle Audio
 - Automatische, sichtbare Reparaturaufträge für Dorfbewohner, begrenzte Wegsuche, Kollisionsschutz und Wiederaufnahme der ursprünglichen Tätigkeit.
 - Fahrzeugkontakt kann Bäume fällen; animierte Fallrichtung, persistenter Stumpf und Nachwachsen, inkrementelle Waldkacheln.

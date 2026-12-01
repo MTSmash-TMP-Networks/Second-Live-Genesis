@@ -1,8 +1,12 @@
 # Second Live – World Genesis
 
-**v0.15.38 · Living Village & Vehicle Audio**
+**v0.15.39 · Village Animation Test Fix**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.39 – Village Animation Test Fix
+
+Der Docker-Grafiktest für die Türanimation verwendete ein vereinfachtes VillageView-Objekt ohne Waldkomponente. Seit der Baumfallanimation in 0.15.38 ruft VillageView.step auch VillageForest.step auf. Der Test besitzt jetzt die notwendige Waldkomponente mit der echten Animationsmethode und überprüft das gleichzeitige Öffnen der Tür, den Fall eines Baums und dessen anschließende Entfernung. Alle Spielmechaniken und Docker-Prüfungen bleiben aktiv. Die Motoraufnahmen, NPC-Reparaturen und Baumzerstörung aus 0.15.38 werden nicht verändert.
 
 ## Neu in 0.15.38 – Living Village & Vehicle Audio
 
