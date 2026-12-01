@@ -121,7 +121,13 @@ export function freeBlocked(blocks,x,y,z,height=1.6){
 }
 export function freeGround(blocks,x,y,z){
  let ground=terrainHeight(blocks.terrain,x,z);
- for(const b of freeNearbyObstacles(blocks,x,z,.30)){if((b.hp??100)<=0)continue;if(b.stairAxis!==undefined){ground=Math.max(ground,stairSurface(b,x,z,y));continue;}if(b.poly||b.pieces){ground=Math.max(ground,villagePrismTop(b,x,y,z));continue;}const [min,s]=freeBox(b),top=min[1]+s[1];
+ for(const b of freeNearbyObstacles(blocks,x,z,.30)){if((b.hp??100)<=0)continue;if(b.stairAxis!==undefined){ground=Math.max(ground,stairSurface(b,x,z,y));continue;}if(b.nativeFloor){
+   const top=b.bounds[0][1]+b.bounds[1][1];
+   // Centre-foot support, matching the server and stair treads. Do not
+   // extend the landing a whole body radius over the next lower step.
+   if(top<=y+.025&&villagePrismOverlap([x-.008,top-.01,z-.008],[.016,.02,.016],b))ground=Math.max(ground,top);
+   continue;
+  }if(b.poly||b.pieces){ground=Math.max(ground,villagePrismTop(b,x,y,z));continue;}const [min,s]=freeBox(b),top=min[1]+s[1];
   if(top<=y+.025&&x>min[0]-.25&&x<min[0]+s[0]+.25&&z>min[2]-.25&&z<min[2]+s[2]+.25)ground=Math.max(ground,top);
  }
  return ground;

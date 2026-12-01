@@ -365,7 +365,9 @@ def native_support(part,x,z,limit):
     if not part.get('nativeFloor'):return -math.inf
     top=part['bounds'][0][1]+part['bounds'][1][1]
     if top>limit+.025:return -math.inf
-    return top if prism_overlap([x-.25,top-.01,z-.25],[.5,.02,.5],part) else -math.inf
+    # Use the same centre-foot support as the individual treads. A full
+    # body-radius support strip would skip a tread during descent.
+    return top if prism_overlap([x-.008,top-.01,z-.008],[.016,.02,.016],part) else -math.inf
 
 
 def colliders_for(row):
