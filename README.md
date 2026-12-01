@@ -4,6 +4,11 @@
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
+## Moderne Dorfgebäude – Build-Kandidaten
+
+- Zwei zeitgemäße Wohnhaustypen mit Außen- und Innenschalen und ein moderner Laden mit automatischer Tür aus Free Game 3D Assets (CC0).
+- Download und Hash-Prüfung im Docker-Build; eingebettete Texturen optimieren, Originalgeometrie beibehalten, Tür- und Kollisionstests unverändert. Kein ungeprüfter Rückfall auf alte Gebäude. Café zunächst unverändert.
+
 ## Neu in 0.15.60 – Village Encounters & Window Coverage
 
 - Seltener servergesteuerter Sonder-NPC am Dorf: zunächst ein vorhandenes männliches Charaktermodell, Begegnung mit regulären Dorf-NPCs, Fahrzeugübernahme mit sicherem Ausstieg des ursprünglichen Fahrers, Flucht über die bestehende Verkehrs-KI. Ein Ereignis gleichzeitig, erstes Auftreten nach 3–6 Minuten, weitere nach 5–10 Minuten und nur bei Spielern in Dorfnähe. Kein unangekündigter Angriff auf menschliche Spieler.

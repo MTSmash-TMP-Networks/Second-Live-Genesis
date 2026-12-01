@@ -76,7 +76,12 @@ COPY optional-vehicles/ /build/optional-vehicles/
 RUN python -u bundle_premium_vehicles.py /build/optional-vehicles /build/polyhaven/premium-vehicles \
     && python -u download_traffic.py /build/polyhaven/vehicles \
     && rm -rf /build/optional-vehicles
+# New CC0 village assets are qualified by the same native door tests.
+COPY scripts/download_modern_buildings.py ./
+RUN python -m pip install --no-cache-dir --only-binary=:all: Pillow==12.2.0
 COPY optional-city-models/ /build/optional-city-models/
+RUN python -u download_modern_buildings.py --self-test \
+    && python -u download_modern_buildings.py /build/optional-city-models
 RUN python -u download_service_assets.py --self-test \
     && python -u download_service_assets.py /build/polyhaven/service-models /build/polyhaven/world-models /build/optional-city-models \
     && rm -rf /build/optional-city-models

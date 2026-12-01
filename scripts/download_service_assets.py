@@ -106,7 +106,8 @@ def local_model(folder,key):
     raw=source.read_bytes()
     if hashlib.sha256(raw).hexdigest()!=entry['sha256']:raise ValueError('Local model SHA-256 mismatch')
     tris=validate(raw)
-    return raw,{**{k:entry[k] for k in ('author','source','license')},'page':entry['source'],
+    provenance={k:entry[k] for k in ('origin_sha256','origin_bytes','asset_id','texture_max') if k in entry}
+    return raw,{**{k:entry[k] for k in ('author','source','license')},**provenance,'page':entry['source'],
                 'triangles':tris,'provider':'local-licensed'}
 
 RECOVERY_PAGE='https://vinish.dev/free-3d-models/trucks'
