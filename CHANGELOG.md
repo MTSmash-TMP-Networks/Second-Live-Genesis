@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.36 – Build Regression Fix
+- Veraltete Vegetations-Textprüfung durch Funktionsprüfung mit und ohne Tankstelle sowie fehlender optionaler Szenerie ersetzt. Keine Spielmechanik oder Docker-Prüfung entfernt.
+
 ## 0.15.35 – Vehicle Impacts, Recovery & Fuel Station
 - Spielerfahrzeuge können NPCs umfahren; serverseitiger Knockdown, Trefferpunkte, Aufstehen und Respawn.
 - Kontaktbasierte Beschädigung und Zerstörung von Voronoi-Wandteilen, Türen und Möbeln mit aktualisierten Kollisionsflächen, persistentem Gebäudeschaden und Fahrzeugzustandsverlust. Fahrzeuge können durch freie Öffnungen weiterfahren.

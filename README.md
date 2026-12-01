@@ -1,8 +1,12 @@
 # Second Live – World Genesis
 
-**v0.15.35 · Vehicle Impacts, Recovery & Fuel Station**
+**v0.15.36 · Build Regression Fix**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.36 – Build Regression Fix
+
+Der Docker-Renderer-Build brach in `game_only_smoke.mjs` ab, weil eine Textprüfung noch den alten Vegetationsaufruf ohne Tankstelle erwartete. Der Test führt jetzt den tatsächlichen Aufruf mit Tankstelle, ohne Tankstelle und ohne optionale Szenerie aus. Die Tankstellen-, Abschlepp-, Fahrzeug- und NPC-Funktionen aus 0.15.35 bleiben unverändert.
 
 ## Neu in 0.15.35 – Vehicle Impacts, Recovery & Fuel Station
 

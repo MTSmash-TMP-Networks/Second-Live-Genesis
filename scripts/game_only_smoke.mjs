@@ -525,7 +525,21 @@ assert.ok(game.includes("player.x+c*x+s*z,player.y+y,player.z-s*x+c*z"));
 assert.ok(html.includes('Vinish.dev')&&html.includes('creativecommons.org/licenses/by/4.0/'));
 console.log('Premium vehicle camera anchor and attribution checks passed');
 
-assert.ok(game.includes('freeView.setVegetationObstacles(s.blocks.concat(s.scenery||[]),s.villageRoads||[])'));
+// Exercise the actual vegetation synchronization call, not its old argument
+// spelling. A fuel station must reserve its full footprint from vegetation.
+const vegetationCall=game.match(/^\s*freeView\.setVegetationObstacles\([^\n]*\);\s*$/m)?.[0];
+assert.ok(vegetationCall,'Missing Free World vegetation synchronization');
+{
+ const syncVegetation=new Function('freeView','s',vegetationCall);
+ const block={id:'block'},tree={id:'tree'},station={id:'fuel-service',bounds:[[3,0,66.5],[27,5.3,23]]},roads=[{id:'road'}];
+ const calls=[],view={setVegetationObstacles(...args){calls.push(args);}};
+ syncVegetation(view,{blocks:[block],scenery:[tree],serviceStation:station,villageRoads:roads});
+ assert.deepEqual(calls.pop(),[[block,tree,station],roads]);
+ syncVegetation(view,{blocks:[block],scenery:[tree],serviceStation:null,villageRoads:roads});
+ assert.deepEqual(calls.pop(),[[block,tree],roads]);
+ syncVegetation(view,{blocks:[block]});
+ assert.deepEqual(calls.pop(),[[block],[]]);
+}
 assert.ok(html.includes('Pflanzen-Texturen')&&html.includes('Poly Haven'));
 console.log('Free World vegetation obstacle synchronization and source credits verified');
 
