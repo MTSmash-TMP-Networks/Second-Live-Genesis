@@ -211,7 +211,7 @@ export async function normalizeTraffic(root, decode, folderName='vehicles') {
       const result=await convertGLB(source,decode),{doc}=readGLB(result.raw);
       assert(!(doc.extensionsRequired||[]).includes(BASISU)&&!(doc.images||[]).some(i=>i.mimeType==='image/ktx2'),'Unconverted vehicle texture');
       const names=new Set((doc.nodes||[]).map(n=>String(n.name||'').toLowerCase()));
-      assert(['wheel_fl','wheel_fr','wheel_rl','wheel_rr',...(primary?['steering_wheel']:[])].every(n=>names.has(n)),'Missing wheel pivots');
+      assert(['wheel_fl','wheel_fr','wheel_rl','wheel_rr',...(primary&&record.lod===0?['steering_wheel']:[])].every(n=>names.has(n)),'Missing wheel pivots');
       fs.writeFileSync(dest+'.tmp',result.raw);fs.renameSync(dest+'.tmp',dest);
       records.push({...record,file:name,bytes:result.raw.length,source_sha256:record.sha256,
        sha256:createHash('sha256').update(result.raw).digest('hex'),texture_format:'png'});

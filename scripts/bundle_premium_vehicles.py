@@ -27,14 +27,31 @@ PINS = {
     for model, (slug, version, counts) in SPECS.items()
     for lod, count in enumerate(counts)
 }
-WHEELS = {'wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr', 'steering_wheel'}
+# Published catalogue counts include reused mesh instances. The GLB validator
+# counts unique mesh primitives instead. Pin the observed counts from the
+# 0.15.64 build, and cap the two unmeasured LOD1 files by the catalogue.
+MEASURED = {
+    'boxy-off-roader-lod0-png.glb': 37244,
+    'grand-tourer-lod0-png.glb': 110108,
+    'grand-tourer-lod1-png.glb': 29407,
+    'luxury-suv-lod0-png.glb': 38593,
+    'mid-engine-supercar-lod0-png.glb': 159952,
+    'mid-engine-supercar-lod1-png.glb': 44632,
+    'muscle-coupe-lod0-png.glb': 44644,
+    'muscle-coupe-lod1-png.glb': 12555,
+}
+WHEELS = {'wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'}
+
+def valid_triangles(name, actual):
+    expected = PINS[name][3]
+    return type(actual) is int and 0 < actual <= expected and (name not in MEASURED or actual == MEASURED[name])
 MAX_OUTPUT = 80 * 1024 * 1024
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
 
-def inspect_glb(raw, converted=True):
+def inspect_glb(raw, converted=True, lod=0):
     require(32 <= len(raw) <= (MAX_OUTPUT if converted else LIMIT)
             and struct.unpack_from('<4sII', raw) == (b'glTF', 2, len(raw)), 'Invalid GLB header')
     n, tag = struct.unpack_from('<I4s', raw, 12)
@@ -43,7 +60,9 @@ def inspect_glb(raw, converted=True):
     require(doc.get('asset', {}).get('version') == '2.0' and doc.get('meshes') and doc.get('scenes'), 'Empty GLB')
     require(not any('uri' in entry for key in ('images', 'buffers') for entry in doc.get(key, [])), 'External resource URI')
     names = {str(node.get('name', '')).lower() for node in doc.get('nodes', [])}
-    require(WHEELS <= names, 'Missing animated wheel/steering nodes')
+    require(WHEELS <= names, 'Missing animated wheel nodes')
+    # Tevy deliberately omits small articulated parts from lower LODs.
+    if lod == 0:require('steering_wheel' in names, 'Missing LOD0 steering wheel')
     if converted:
         require('KHR_texture_basisu' not in doc.get('extensionsUsed', []) + doc.get('extensionsRequired', []), 'Unconverted Basis texture')
         require(all(im.get('mimeType') in ('image/png','image/jpeg') and 'bufferView' in im for im in doc.get('images', [])), 'Unsupported image')
@@ -74,8 +93,8 @@ def download(target, name, pin):
     for attempt in range(3):
         try:
             raw = fetch(url)
-            tris = inspect_glb(raw, converted=False)
-            require(tris == expected, f'{model} LOD{lod}: expected {expected} triangles, got {tris}')
+            tris = inspect_glb(raw, converted=False, lod=lod)
+            require(valid_triangles(name, tris), f'{model} LOD{lod}: invalid unique mesh triangle count {tris} (catalogue budget {expected})')
             temp.write_bytes(raw)
             temp.replace(target/filename)
             print('Required primary vehicle:',filename, tris, 'triangles',len(raw),'bytes',flush=True)
@@ -97,6 +116,9 @@ def bundle(target):
         jobs = [pool.submit(download,target,name,pin) for name,pin in PINS.items()]
         records = [job.result() for job in jobs]
     require(len(records)==len(PINS),'Incomplete primary vehicle bank')
+    for model in SPECS:
+        levels={r['lod']:r['triangles'] for r in records if r['model']==model}
+        require(levels[1]<levels[0], 'LOD1 must be lighter than LOD0: '+model)
     manifest = {'format':'second-live-traffic-source-v2','provider':'Tevy','license':'CC0-1.0',
                 'files':records,'ready':len(records),'errors':[]}
     (target/'LICENSE.txt').write_text('Primary vehicle models: Tevy (https://tevy.dev/models), CC0 1.0. Orientation, scale, paint, LOD selection and animation adapted for Second Live. Each versioned source URL is in manifest.json.\n','utf8')

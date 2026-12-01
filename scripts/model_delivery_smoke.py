@@ -93,7 +93,7 @@ def check(base,revision=None,require_premium=False):
     print('All 11 vegetation GLBs delivered with matching hashes.',flush=True)
     premium=get_json(base+'/assets/polyhaven/premium-vehicles/manifest.json')
     require(premium.get('format')=='second-live-premium-vehicles-v2','Invalid primary vehicle bank')
-    from bundle_premium_vehicles import PINS,inspect_glb,source_url
+    from bundle_premium_vehicles import PINS,inspect_glb,source_url,valid_triangles
     rows=premium.get('files',[])
     names=[r.get('file') for r in rows]
     require(len(names)==len(set(names))==premium.get('ready')==len(PINS) and set(names)==set(PINS),'Incomplete primary vehicle bank')
@@ -102,14 +102,14 @@ def check(base,revision=None,require_premium=False):
         name=row['file'];slug,version,lod,tris=PINS[name]
         model=name.rsplit('-lod',1)[0];size=row.get('bytes')
         require(row.get('model')==model and row.get('asset_id')==slug and row.get('version')==version
-                and row.get('lod')==lod and row.get('triangles')==tris and row.get('source')==source_url(slug,version,lod)
+                and row.get('lod')==lod and valid_triangles(name,row.get('triangles')) and row.get('source')==source_url(slug,version,lod)
                 and row.get('provider')=='Tevy' and row.get('license')=='CC0-1.0','Primary source identity mismatch: '+name)
         require(type(size) is int and 32<=size<=MAX and len(row.get('source_sha256',''))==64,'Invalid primary source record')
         with urlopen(base+'/assets/polyhaven/premium-vehicles/'+name,timeout=45) as r:
             require(r.status==200 and r.headers.get_content_type()=='model/gltf-binary','Vehicle MIME: '+name)
             raw=r.read(size+1)
         require(len(raw)==size and hashlib.sha256(raw).hexdigest()==row['sha256'],'Vehicle HTTP hash: '+name)
-        require(inspect_glb(raw)==tris,'Vehicle geometry: '+name)
+        require(inspect_glb(raw,lod=lod)==row['triangles'],'Vehicle geometry: '+name)
         print('HTTP primary vehicle verified:',name,flush=True)
     missing=set()
     service=get_json(base+'/assets/polyhaven/service-models/manifest.json')

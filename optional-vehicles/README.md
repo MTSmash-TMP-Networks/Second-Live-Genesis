@@ -10,4 +10,4 @@ The Docker build downloads the five selected CC0 1.0 models directly from their 
 | mid-engine-supercar | [Mid-Engine Supercar](https://tevy.dev/models/supercar) | 2 |
 | muscle-coupe | [Muscle Car](https://tevy.dev/models/muscle-car) | 1 |
 
-All ten files are required. The build validates the versioned source triangle count, wheel and steering nodes, embedded GLB data, and SHA-256 integrity through build-time texture conversion and HTTP delivery. Native vehicle geometry is used to measure the ground plane, size and driver anchor. No browser-side external fetch or procedural vehicle substitution is allowed.
+All ten files are required. The build validates the versioned unique-mesh triangle counts (catalogue limits for as-yet unmeasured LOD1 files), four wheel nodes, LOD0 steering, embedded GLB data, and SHA-256 integrity through build-time texture conversion and HTTP delivery. Native vehicle geometry is used to measure the ground plane, size and driver anchor. No browser-side external fetch or procedural vehicle substitution is allowed.

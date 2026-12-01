@@ -334,8 +334,9 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle} fr
    const d=fit.userData.driver;
    assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
    const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'});
-   assert.equal(instance.wheels.length,4);assert.ok(instance.steering&&instance.premium);
-   assert.ok(fit.getObjectByName('wheel_FL')||fit.getObjectByName('Wheel_FL'));
+   assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
+   if(lod===0)assert.ok(instance.steering,key+' missing original steering wheel');
+   assert.ok(instance.wheels.every(w=>w.node&&w.base&&w.axis),key+' invalid wheel pivots');
    for(const m of instance.root.userData.ownedMaterials)m.dispose();
    const resources=new Set();fit.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[])resources.add(m);});
    for(const r of resources)r.dispose();
