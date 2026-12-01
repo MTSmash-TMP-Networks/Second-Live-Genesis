@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.53 – Workshop Shell Repair
+
+- Native Werkstatt-Wandabdeckung nach permanentem Freischnitt prüfen; fehlende Wände auf vorhandenen Kollisionsflächen schließen statt gesamte Halle ersetzen.
+- Physisch montiertes Schild, texturierte Metallverkleidung und begrenzte Innenbeleuchtung.
+- Positive Regressionen für Rückwand/Seitenwände des tatsächlich heruntergeladenen GLB plus freien Fahrweg, Schaden und Wiederaufbau.
+
 ## 0.15.52 – Metric Buildings & Entrances
 
 - Gemeinsame metrische Haus-, Laden- und Werkstattprofile mit unveränderten Grundstücken und persistenten Objekt-IDs.

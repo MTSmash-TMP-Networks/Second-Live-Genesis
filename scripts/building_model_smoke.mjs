@@ -10,7 +10,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel} from './village.js';
 import {VillageDamageMask,villageMaskAccept} from './village_damage.js';
-import {fitServiceModel,serviceClearances,ServiceModelDamage} from './free_traffic.js';
+import {fitServiceModel,serviceClearances,ServiceModelDamage,workshopShellCoverage,VehicleServiceView} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds} from './model_fit.js';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -66,7 +66,16 @@ for(const [key,fit] of Object.entries(layout.village)){
 }
 for(const key of ['workshop','hospital']){
  const raw=await model('service-models',key);if(!raw)continue;
- const fit=layout.service[key],station={origin:[0,0,0],modelFit:{[key]:fit}};
+ const fit=layout.service[key],station={origin:[0,0,0],modelFit:{[key]:fit},parts:[]};
+ if(key==='workshop'){
+  // Mirrors the current authoritative station_at() part dimensions.
+  const [w,h,d]=fit.size,[cx,,cz]=fit.center,wallTop=h-.38,opening=fit.openingHeight;
+  const add=(name,p,s)=>station.parts.push({id:'fuel:shop-'+name,bounds:[p.map((v,i)=>v-s[i]/2),s],solid:true,hp:100,color:'#d9d9d4'});
+  add('back',[11.8,wallTop/2,cz],[.4,wallTop,8.5]);
+  add('side-0',[cx,wallTop/2,1.85],[9,wallTop,.36]);
+  add('side-1',[cx,wallTop/2,10.15],[9,wallTop,.36]);
+  add('fascia',[cx-w/2,(opening+wallTop)/2,cz],[.22,wallTop-opening,d]);
+ }
  const root=fitServiceModel(raw,key,fit.size,fit.center,fit.floor),actual=visibleModelBounds(root);
  assert.ok(Math.abs(actual.max.y-fit.size[1])<.025,key+' roof anchor');
  assert.ok(actual.min.y<=fit.floor+.01,key+' floating model');
@@ -74,6 +83,34 @@ for(const key of ['workshop','hospital']){
  const meshes=[];root.traverseVisible(o=>{if(o.isMesh)meshes.push(o);});
  const ray=new THREE.Raycaster();
  if(key==='workshop'){
+  // Verify the exact same presentation decision as the game. Previous
+  // regressions checked only the EMPTY drive-through region, so a building
+  // with no walls incorrectly passed. Require walls AND the free opening.
+  const scene=new THREE.Scene(),parent=new THREE.Group(),view=new VehicleServiceView(scene);scene.add(parent);parent.add(root);
+  view.station=parent;view.stationRow=station;
+  root.userData.workshopCovered=[...workshopShellCoverage(root,station,mask)];
+  view.stationModels.set(key,root);view.stationMasks.set(key,mask);
+  for(const part of station.parts){
+   const [b,s]=part.bounds,material=new THREE.MeshStandardMaterial({color:part.color});
+   const mesh=new THREE.Mesh(new THREE.BoxGeometry(...s),material),debris=new THREE.Group();
+   mesh.position.set(...b.map((v,i)=>v+s[i]/2));parent.add(mesh,debris);
+   view.partMeshes.set(part.id,{mesh,debris,material,original:material.color.clone(),part});
+  }
+  view.updateStationDamage();scene.updateMatrixWorld(true);
+  for(const part of station.parts){
+   if(part.id.endsWith('fascia'))continue;
+   const [b,s]=part.bounds,axis=part.id.includes('side-')?2:0,span=axis===2?0:2,sign=part.id.endsWith('side-0')?-1:1;
+   for(const u of [.06,.2,.4,.6,.8,.94])for(const v of [.15,.40,.65,.87]){
+    const p=new THREE.Vector3(...b);p.setComponent(axis,b[axis]+(sign>0?s[axis]:0)+sign*.35);p.setComponent(span,b[span]+s[span]*u);p.y=b[1]+s[1]*v;
+    const dir=new THREE.Vector3();dir.setComponent(axis,-sign);ray.set(p,dir);ray.near=0;ray.far=s[axis]+.7;
+    const native=ray.intersectObjects(meshes,false).some(hit=>mask.intact(hit.point));
+    const lining=view.partMeshes.get(part.id).mesh;
+    assert.ok(native||(lining.visible&&ray.intersectObject(lining,false).length>0),part.id+' missing physical wall at '+u+'/'+v);
+   }
+  }
+  console.log('Actual workshop wall coverage:',root.userData.workshopCovered.join(',')||'none','; every intact side/rear wall verified');
+  const rear=station.parts[0],rearView=view.partMeshes.get(rear.id);rear.hp=0;view.updateStationDamage();assert.ok(!rearView.mesh.visible&&root.visible);
+  rear.hp=100;view.updateStationDamage();assert.equal(rearView.mesh.visible,!root.userData.workshopCovered.includes(rear.id));
   for(const z of [3.6,6,8.4])for(const y of [.5,1.65,3.0]){
    const start=fit.center[0]-fit.size[0]/2-2;
    ray.set(new THREE.Vector3(start,y,z),new THREE.Vector3(1,0,0));ray.near=0;ray.far=fit.size[0]-.1;

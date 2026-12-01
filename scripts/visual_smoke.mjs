@@ -1122,7 +1122,7 @@ import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,hospitalShellPart,serviceClearances,serviceDamageZones,towedVehiclePose,TrafficSignalView} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,hospitalShellPart,serviceClearances,serviceDamageZones,towedVehiclePose,TrafficSignalView,workshopShellCoverage,servicePartReplaced} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
@@ -1582,3 +1582,30 @@ console.log('Single grounded hospital shell, walkable entry and independent stor
  assert.ok(original.visible);
 }
 console.log('Hospital switches to a single imported shell; lobby stays usable after damage and repair');
+
+// A successful import alone must not remove physical side and rear walls.
+{
+ const scene=new THREE.Scene(),view=new VehicleServiceView(scene),station=new THREE.Group();
+ scene.add(station);view.station=station;
+ const model=new THREE.Group();station.add(model);
+ const wall=(id,b,s)=>({id,bounds:[b,s],solid:true,hp:100,color:'#d9d9d4'});
+ const parts=[wall('fuel:shop-back',[11.6,0,1.75],[.4,4.16,8.5]),wall('fuel:shop-side-0',[3,0,1.67],[9,4.16,.36]),wall('fuel:shop-side-1',[3,0,9.97],[9,4.16,.36]),wall('fuel:shop-fascia',[2.59,3.7,1.55],[.22,.46,8.9])];
+ const add=(root,part)=>{const [b,s]=part.bounds,m=new THREE.MeshStandardMaterial({color:part.color}),mesh=new THREE.Mesh(new THREE.BoxGeometry(...s),m);mesh.position.set(...b.map((v,i)=>v+s[i]/2));root.add(mesh);return mesh;};
+ add(model,parts[1]); // Only one of the three native walls actually exists.
+ view.stationRow={origin:[0,0,0],parts};
+ const mask=new ServiceModelDamage(model,'workshop',[]);mask.update([]);
+ const coverage=workshopShellCoverage(model,view.stationRow,mask);
+ assert.deepEqual([...coverage],['fuel:shop-side-0']);
+ model.userData.workshopCovered=[...coverage];view.stationModels.set('workshop',model);view.stationMasks.set('workshop',mask);
+ for(const part of parts){const mesh=add(station,part),debris=new THREE.Group();station.add(debris);view.partMeshes.set(part.id,{mesh,debris,material:mesh.material,original:mesh.material.color.clone(),part});}
+ view.updateStationDamage();
+ assert.ok(!view.partMeshes.get(parts[1].id).mesh.visible);
+ assert.ok(view.partMeshes.get(parts[0].id).mesh.visible);
+ assert.ok(view.partMeshes.get(parts[2].id).mesh.visible);
+ assert.ok(!servicePartReplaced('workshop',parts[0],model));
+ parts[0].hp=0;view.updateStationDamage();assert.ok(!view.partMeshes.get(parts[0].id).mesh.visible);assert.ok(model.visible);
+ parts[0].hp=100;view.updateStationDamage();assert.ok(view.partMeshes.get(parts[0].id).mesh.visible);
+ // A wall that exists but gets clipped by the repair-space mask is not coverage.
+ const cutMask={intact:()=>false};assert.equal(workshopShellCoverage(model,view.stationRow,cutMask).size,0);
+}
+console.log('Workshop imported shell cannot hide missing side/back walls; local damage and repair preserve coverage');

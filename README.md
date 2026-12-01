@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.52 · Metric Buildings & Entrances**
+**v0.15.53 · Workshop Shell Repair**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.53 – Workshop Shell Repair
+
+- Ein erfolgreich geladenes Werkstatt-GLB gilt nicht mehr automatisch als vollständige Halle. Die sichtbaren Seiten- und Rückwände werden nach dem Freischnitt an den tatsächlichen Kollisionsflächen vermessen.
+- Originalmodell, Dach, Rahmen und vorhandene Details bleiben erhalten. Nur unvollständig abgedeckte Wandabschnitte behalten ihre physische Wand mit metrisch texturierter Metallverkleidung.
+- Werkstattschild sitzt auf der tatsächlich vorhandenen Fassade; Deckenbeleuchtung ohne dynamische Schatten, gekoppelt an den Dachzustand.
+- Zusätzliche Regression mit dem echten GLB fordert eine geschlossene Seiten-/Rückwand UND die freie Fahrzeugeinfahrt. Reparaturen dürfen nicht das gesamte Modell ersetzen. Grundriss, Objekt-IDs, Fahrzeuge und Spielstand bleiben unverändert.
 
 ## Neu in 0.15.52 – Metric Buildings & Entrances
 
