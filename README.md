@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.46 · Unified City Visuals**
+**v0.15.47 · Realistic Street Furniture**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.47 – Realistic Street Furniture
+
+- Automatischer Docker-Download von [Tevy Traffic Light](https://tevy.dev/models/traffic-light) (LOD0) und [Tevy Street Lamp](https://tevy.dev/models/street-lamp) (LOD1), beide CC0 1.0, fest versioniert. Die beiden GLBs werden über dieselbe lokale Stadtmodell-Pipeline ausgeliefert.
+- Ampelmast, Gehäuse und Leuchtflächen bleiben Originalgeometrie. Drei optische Gruppen werden beim Import erkannt und unabhängig mit den bestehenden serverseitigen Rot-/Gelb-/Grünphasen geschaltet. Unklare optische Gruppen führen zu einem sicheren visuellen Fallback, nicht zu falschen Phasen.
+- Laternen werden am Mastfuß verankert und mit dem Leuchtkopf zur Straße gedreht. Die Lichtquelle folgt der echten Leuchtfläche; Nacht-/Wettersteuerung und der feste Vier-Lichter-Pool bleiben bestehen. Wiederholte GLB-Meshes werden instanziert. Die bisherigen Standorte werden beibehalten.
+- F3 zeigt Ampel-/Laternen-Modellstatus und Ladefehler. Fehlgeschlagene Modellimporte werden erneut versucht; die vorhandene Darstellung bleibt bis zum erfolgreichen Import aktiv.
 
 ## Neu in 0.15.46 – Unified City Visuals
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {foliageCardTexture,foliageCluster} from './free_nature.js';
+import {streetModel,batchStreetLamps,setStreetLampNight} from './street_models.js';
 
 function seeded(seed){let s=seed>>>0;return ()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};}
 function hash(s){let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;}
@@ -36,18 +37,42 @@ export class VillageRoads{
   this.metal=new THREE.MeshStandardMaterial({color:0x414747,roughness:.82,metalness:.24});
   this.wood=new THREE.MeshStandardMaterial({color:0x80624a,roughness:.91});
   this.lamp=new THREE.MeshStandardMaterial({color:0xf7e4ae,emissive:0xffdfac,emissiveIntensity:.12,roughness:.4});
-  this.lights=[];this.night=0;
+  this.lights=[];this.night=0;this.lampSites=[];this.lampTemplate=null;this.lampModelStatus='fallback';this.lampModelError='';this.lampLoading=false;this.lampRetryAt=0;this.lastLampPlayer=null;this.lastMaxLights=8;
+  this.lampFallbackRoot=new THREE.Group();this.lampModelRoot=new THREE.Group();this.root.add(this.lampFallbackRoot,this.lampModelRoot);
   // In Free World use a small fixed number of real lights. Source lamps remain
   // as position markers; changing intensity/position does not recompile shaders.
   this.lightPool=stableLighting?Array.from({length:4},()=>new THREE.PointLight(0xffe5bd,0,17,2)):[];
   for(const light of this.lightPool)this.root.add(light);
   this.cap=new THREE.CylinderGeometry(.5,.5,1,20);this.dynamic=[];this.key='';
  }
- clear(){for(const m of this.root.children)if(m.isInstancedMesh)m.dispose();for(const g of this.dynamic)g.dispose();this.dynamic=[];for(const light of this.lights)light.dispose?.();this.lights=[];this.root.clear();for(const light of this.lightPool){light.intensity=0;this.root.add(light);}}
+ clear(){
+  this.root.traverse(m=>{if(m.isInstancedMesh)m.dispose();});for(const g of this.dynamic)g.dispose();this.dynamic=[];
+  for(const light of this.lights)light.dispose?.();this.lights=[];this.lampSites=[];
+  this.lampFallbackRoot.clear();this.lampModelRoot.clear();this.root.clear();
+  this.root.add(this.lampFallbackRoot,this.lampModelRoot);this.lampFallbackRoot.visible=true;
+  for(const light of this.lightPool){light.intensity=0;this.root.add(light);}
+ }
+ installLamps(){
+  if(!this.lampTemplate||!this.lampSites.length)return;
+  for(const m of this.lampModelRoot.children)if(m.isInstancedMesh)m.dispose();
+  this.lampModelRoot.clear();
+  const positions=batchStreetLamps(this.lampTemplate,this.lampSites,this.lampModelRoot);
+  positions.forEach((p,i)=>this.lights[i]?.position.copy(p));
+  this.lampFallbackRoot.visible=false;this.lampModelStatus='ready';
+ }
+ ensureLampModel(){
+  if(typeof window==='undefined'||!this.lampSites.length||this.lampTemplate||this.lampLoading||performance.now()<this.lampRetryAt)return;
+  this.lampLoading=true;this.lampModelStatus='loading';
+  streetModel('street-lamp').then(t=>{this.lampTemplate=t;this.lampModelError='';this.installLamps();this.setNight(this.night,this.lastLampPlayer,this.lastMaxLights);})
+   .catch(e=>{this.lampModelStatus='fallback';this.lampModelError=String(e.message||e).slice(0,160);this.lampRetryAt=performance.now()+30000;})
+   .finally(()=>{this.lampLoading=false;});
+ }
  setNight(night,player=null,maxLights=8){
+  this.lastLampPlayer=player?{x:player.x,z:player.z}:null;this.lastMaxLights=maxLights;
   this.night=Number.isFinite(night)?Math.max(0,Math.min(1,night)):0;
   const t=Math.max(0,Math.min(1,(this.night-.10)/.75)),level=t*t*(3-2*t);
   this.lamp.emissiveIntensity=.12+2.4*level;
+  if(this.lampTemplate)setStreetLampNight(this.lampTemplate,level);else this.ensureLampModel();
   const ranked=player?this.lights.map(light=>({light,d:Math.hypot(light.position.x-player.x,light.position.z-player.z)})).filter(a=>a.d<34).sort((a,b)=>a.d-b.d):[];
   if(this.lightPool.length){
    for(let i=0;i<this.lightPool.length;i++){
@@ -107,11 +132,12 @@ export class VillageRoads{
      const offset=side<0?5:11;
      for(let z=start+offset;z<end-1;z+=14){
       const x=r.x+side*(r.w/2+2.10),armX=x-side*.40;
-      this.cylinder(x,.12,z,.19,.24,this.metal);
-      this.cylinder(x,1.75,z,.065,3.45,this.metal);
-      box([(x+armX)/2,3.41,z],[.65,.08,.10],this.metal,true);
-      box([armX,3.40,z],[.49,.10,.37],this.metal,true);
-      box([armX,3.32,z],[.34,.15,.26],this.lamp);
+      this.lampSites.push({position:[x,0,z],yaw:-side*Math.PI/2});
+      this.lampFallbackRoot.add(this.cylinder(x,.12,z,.19,.24,this.metal));
+      this.lampFallbackRoot.add(this.cylinder(x,1.75,z,.065,3.45,this.metal));
+      this.lampFallbackRoot.add(box([(x+armX)/2,3.41,z],[.65,.08,.10],this.metal,true));
+      this.lampFallbackRoot.add(box([armX,3.40,z],[.49,.10,.37],this.metal,true));
+      this.lampFallbackRoot.add(box([armX,3.32,z],[.34,.15,.26],this.lamp));
       const light=new THREE.PointLight(0xffe5bd,0,17,2);
       light.name='Village streetlight';light.position.set(armX,3.20,z);light.castShadow=false;light.visible=false;
       this.root.add(light);this.lights.push(light);
@@ -125,8 +151,9 @@ export class VillageRoads{
   }
   // Repeated curb joints, paint and lamp components share geometry/material.
   // Batch them once instead of issuing hundreds of individual draw calls.
+  for(const parent of [this.root,this.lampFallbackRoot]){
   const groups=new Map();
-  for(const o of this.root.children){
+  for(const o of parent.children){
    if(!o.isMesh||o.isInstancedMesh||Array.isArray(o.material))continue;
    const key=[o.geometry.uuid,o.material.uuid,o.castShadow,o.receiveShadow].join(':');
    if(!groups.has(key))groups.set(key,[]);groups.get(key).push(o);
@@ -136,9 +163,10 @@ export class VillageRoads{
    const first=rows[0],mesh=new THREE.InstancedMesh(first.geometry,first.material,rows.length);
    mesh.castShadow=first.castShadow;mesh.receiveShadow=first.receiveShadow;mesh.userData.noImpact=true;
    for(let j=0;j<rows.length;j++){const row=rows[j];row.updateMatrix();mesh.setMatrixAt(j,row.matrix);row.removeFromParent();}
-   mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();this.root.add(mesh);
+   mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();parent.add(mesh);
   }
-  this.setNight(this.night);
+  }
+  this.installLamps();this.setNight(this.night);
  }
 }
 function variedGeometry(g,amount){

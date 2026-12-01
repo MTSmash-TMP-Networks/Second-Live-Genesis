@@ -25,6 +25,8 @@ WORLD_ASSETS = {
     'house-b': (TEVY+'red-cottage/v2/lod0.glb', TEVY+'red-cottage', 'Tevy'),
     'shop-a': (TEVY+'supermarket-shell/v2/lod0.glb', TEVY+'supermarket-shell', 'Tevy'),
     'shop-b': (TEVY+'village-shop/v2/lod0.glb', TEVY+'village-shop', 'Tevy'),
+    'traffic-light': (TEVY+'traffic-light/v1/lod0.glb', TEVY+'traffic-light', 'Tevy'),
+    'street-lamp': (TEVY+'street-lamp/v1/lod1.glb', TEVY+'street-lamp', 'Tevy'),
 }
 LIMIT = 12*1024*1024
 HOSTS = {'tevy.dev','www.tevy.dev','cdn.3dassets.dev'}
@@ -84,7 +86,7 @@ def item(root,key,spec):
     for attempt in range(3):
         try:
             if not allowed(url):raise ValueError('Unexpected URL')
-            with build_opener(SafeRedirect()).open(Request(url,headers={'User-Agent':'SecondLive/0.15.46 asset-build','Referer':page}),timeout=20) as res:
+            with build_opener(SafeRedirect()).open(Request(url,headers={'User-Agent':'SecondLive/0.15.47 asset-build','Referer':page}),timeout=20) as res:
                 if not allowed(res.geturl()):raise ValueError('Unexpected download host')
                 raw=res.read(LIMIT+1)
             tris=validate(raw)

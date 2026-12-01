@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.47 – Realistic Street Furniture
+- Automatische CC0-GLB-Downloads für Ampeln und Laternen, lokale Texturkonvertierung.
+- Servergesteuerte Original-Ampellinsen und instanzierte, zur Fahrbahn ausgerichtete Laternen mit Tag-/Nachtbeleuchtung.
+- F3-Modellstatus, Ladefallback und Regressionen.
+
 ## 0.15.46 – Unified City Visuals
 - Vier neue CC0-Stadtmodelle, gemeinsame automatische GLB-Konvertierung und lokale Asset-Auslieferung.
 - Oberflächengebundene Beschriftung und lokale Schäden direkt an den Service-Originalmodellen.

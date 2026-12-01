@@ -1390,3 +1390,56 @@ console.log('Natural vegetation spacing, deterministic placement, instancing and
  body.geometry.dispose();body.material.dispose();door.geometry.dispose();door.material.dispose();facade.geometry.dispose();facade.material.dispose();
 }
 console.log('City front-door orientation and surface-mounted service signage verified');
+
+// Source-shaped synthetic meshes: validate separate signal phases, foot
+// anchoring, front direction and the existing streetlight pool.
+import {prepareTrafficSignal,applyTrafficSignal,prepareStreetLamp,batchStreetLamps,setStreetLampNight,signalColor} from './street_models.js';
+{
+ const make=(root,name,size,pos,color,glow=false)=>{
+  const m=new THREE.MeshStandardMaterial({color,emissive:glow?color:0,emissiveIntensity:glow?1:0});
+  m.name=name;const mesh=new THREE.Mesh(new THREE.BoxGeometry(...size),m);mesh.name=name;mesh.position.set(...pos);root.add(mesh);return mesh;
+ };
+ const raw=new THREE.Group();
+ make(raw,'pole',[.12,3,.12],[0,1.5,0],0x777777);
+ make(raw,'base',[.45,.12,.45],[0,.06,0],0x777777);
+ make(raw,'housing',[.45,.9,.20],[0,3,.13],0x222222);
+ for(const [i,state,color] of [[0,'red',0xff0000],[1,'yellow',0xffbb00],[2,'green',0x00ff00]])
+  make(raw,'lens_'+state,[.22,.22,.04],[0,3.3-i*.3,.26],color,true);
+ const template=prepareTrafficSignal(raw),a=template.root.clone(true),b=template.root.clone(true);
+ applyTrafficSignal(a,template,'green');applyTrafficSignal(b,template,'red');
+ assert.equal(a.getObjectByName('lens_green').material.emissiveIntensity,2.4);
+ assert.equal(a.getObjectByName('lens_red').material.emissiveIntensity,0);
+ assert.equal(b.getObjectByName('lens_red').material.emissiveIntensity,2.4);
+ assert.equal(b.getObjectByName('lens_green').material.emissiveIntensity,0);
+ applyTrafficSignal(a,template,'yellow');
+ assert.equal(a.getObjectByName('lens_yellow').material.emissiveIntensity,2.4);
+ assert.equal(a.getObjectByName('lens_green').material.emissiveIntensity,0);
+ assert.equal(b.getObjectByName('lens_red').material.emissiveIntensity,2.4);
+ const scene=new THREE.Scene(),signals=new TrafficSignalView(scene);signals.template=template;
+ const rows=[{id:'original',arms:[{id:'a',position:[10,0,20],yaw:1,state:'green'}]}];
+ signals.sync(rows);const item=signals.items.get('original:a'),original=item.original;
+ assert.ok(original&&!item.fallback.visible);rows[0].arms[0].state='yellow';signals.sync(rows);
+ assert.equal(item.original,original);assert.equal(original.getObjectByName('lens_yellow').material.emissiveIntensity,2.4);
+ signals.clear();assert.equal(scene.children.length,0);
+ const lamp=new THREE.Group();
+ make(lamp,'foot',[.4,.15,.4],[0,.075,0],0x888888);
+ make(lamp,'pole',[.14,8,.14],[0,4,0],0x777777);
+ make(lamp,'arm',[.15,.12,1.8],[0,7.85,.85],0x777777);
+ make(lamp,'led_panel',[.3,.04,.5],[0,7.77,1.65],0xffffff,true);
+ const lampTemplate=prepareStreetLamp(lamp),parent=new THREE.Group(),sites=[{position:[-5,0,0],yaw:Math.PI/2},{position:[5,0,0],yaw:-Math.PI/2}];
+ const lights=batchStreetLamps(lampTemplate,sites,parent);
+ assert.ok(lights[0].x>-5&&lights[1].x<5&&lights.every(l=>l.y>3&&l.y<4));
+ assert.ok(parent.children.every(m=>m.isInstancedMesh&&m.count===2));
+ setStreetLampNight(lampTemplate,1);assert.ok([...lampTemplate.glowing].every(m=>m.emissiveIntensity>2));
+ setStreetLampNight(lampTemplate,0);assert.ok([...lampTemplate.glowing].every(m=>m.emissiveIntensity<.1));
+ const root=new THREE.Group(),cube=new THREE.BoxGeometry(),roads=new VillageRoads(root,(r,p,s,m)=>{const o=new THREE.Mesh(cube,m);o.position.set(...p);o.scale.set(...s);r.add(o);return o;},{stableLighting:true});
+ roads.lampTemplate=lampTemplate;roads.set([{x:-65,z:-30,w:7,d:57,kind:'street'}]);
+ assert.equal(roads.lights.length,8);assert.ok(!roads.lampFallbackRoot.visible);
+ assert.ok(roads.lampModelRoot.children.every(m=>m.isInstancedMesh&&m.count===8));
+ roads.setNight(1,{x:-65,z:-30});assert.ok(roads.lightPool.every(l=>l.intensity>0));
+ roads.clear();assert.equal(roads.lampModelRoot.children.length,0);assert.equal(roads.lightPool.length,4);cube.dispose();
+ assert.equal(signalColor('yellow backplate',[1,.8,0]),null);
+ assert.equal(signalColor('lens amber',[1,.5,0]),'yellow');
+ assert.equal(signalColor('unmarked',[.8,.02,.02]),'red');assert.equal(signalColor('unmarked',[.8,.35,.01]),'yellow');assert.equal(signalColor('unmarked',[.03,.8,.03]),'green');
+}
+console.log('Real street furniture, independent traffic phases, lamp direction, instancing and light pool verified');

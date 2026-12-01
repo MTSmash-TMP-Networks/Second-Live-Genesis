@@ -97,10 +97,10 @@ console.log('Service GLB manifest, conversion and actionable failure reporting v
 const cityRoot=fs.mkdtempSync(path.join(os.tmpdir(),'sl-world-'));
 try{
  const dir=path.join(cityRoot,'world-models');fs.mkdirSync(dir);
- const file='house-a.glb';fs.writeFileSync(path.join(dir,file),original);
- fs.writeFileSync(path.join(dir,'manifest.json'),JSON.stringify({format:'world-source-v1',files:[{file,bytes:original.length,sha256:createHash('sha256').update(original).digest('hex')}]}));
+ const files=['house-a.glb','traffic-light.glb','street-lamp.glb'].map(file=>{fs.writeFileSync(path.join(dir,file),original);return {file,bytes:original.length,sha256:createHash('sha256').update(original).digest('hex')};});
+ fs.writeFileSync(path.join(dir,'manifest.json'),JSON.stringify({format:'world-source-v1',files}));
  const m=await normalizeServiceModels(cityRoot,decode,'world-models');
- assert.equal(m.format,'world-models-v1');assert.equal(m.ready,1);assert.equal(m.files[0].file,'house-a-png.glb');
+ assert.equal(m.format,'world-models-v1');assert.equal(m.ready,3);assert.deepEqual(m.files.map(f=>f.file),['house-a-png.glb','traffic-light-png.glb','street-lamp-png.glb']);
  assert.equal(readGLB(fs.readFileSync(path.join(dir,m.files[0].file))).doc.images[0].mimeType,'image/png');
 }finally{fs.rmSync(cityRoot,{recursive:true,force:true});}
 console.log('City model bank conversion and manifest verified');

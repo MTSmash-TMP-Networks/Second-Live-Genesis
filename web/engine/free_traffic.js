@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
+import {streetModel,applyTrafficSignal} from './street_models.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} from './character.js';
@@ -1096,12 +1097,25 @@ export class VehicleServiceView{
 
 // Traffic signals are server-owned. Emissive meshes, no dynamic lights.
 export class TrafficSignalView{
- constructor(scene){this.scene=scene;this.root=new THREE.Group();this.root.name='Traffic signals';this.items=new Map();this.geometry=new THREE.BoxGeometry(1,1,1);this.lens=new THREE.SphereGeometry(.115,10,6);this.pole=new THREE.CylinderGeometry(.065,.085,1,10);
+ constructor(scene){this.scene=scene;this.root=new THREE.Group();this.root.name='Traffic signals';this.items=new Map();this.template=null;this.modelStatus='fallback';this.modelError='';this.loading=false;this.retryAt=0;this.geometry=new THREE.BoxGeometry(1,1,1);this.lens=new THREE.SphereGeometry(.115,10,6);this.pole=new THREE.CylinderGeometry(.065,.085,1,10);
   this.housing=new THREE.MeshStandardMaterial({color:0x202426,roughness:.82});this.metal=new THREE.MeshStandardMaterial({color:0x777e81,roughness:.75});
   this.on={};this.off={};for(const [state,color] of [['red',0xff2325],['yellow',0xffb72a],['green',0x2bea65]]){
    this.on[state]=new THREE.MeshStandardMaterial({color,emissive:color,emissiveIntensity:2.4,roughness:.35});
    this.off[state]=new THREE.MeshStandardMaterial({color,emissive:0x000000,emissiveIntensity:0,roughness:.8});this.off[state].color.multiplyScalar(.13);
   }
+ }
+ installOriginal(item){
+  if(!this.template||item.original)return;
+  const model=this.template.root.clone(true);model.name='Imported traffic signal';
+  applyTrafficSignal(model,this.template,item.state);
+  item.fallback.visible=false;item.root.add(model);item.original=model;
+ }
+ ensureModel(){
+  if(typeof window==='undefined'||!this.items.size||this.template||this.loading||performance.now()<this.retryAt)return;
+  this.loading=true;this.modelStatus='loading';
+  streetModel('traffic-light').then(t=>{this.template=t;this.modelStatus='ready';this.modelError='';for(const item of this.items.values())this.installOriginal(item);})
+   .catch(e=>{this.modelStatus='fallback';this.modelError=String(e.message||e).slice(0,160);this.retryAt=performance.now()+30000;})
+   .finally(()=>{this.loading=false;});
  }
  sync(rows){
   const seen=new Set();
@@ -1110,20 +1124,24 @@ export class TrafficSignalView{
    const key=junction.id+':'+arm.id;seen.add(key);let item=this.items.get(key);
    if(!item){
     const root=new THREE.Group();root.name='Ampel '+key;root.position.set(...arm.position);root.rotation.y=arm.yaw;
-    solid(root,this.metal,[0,1.52,0],[1,3.04,1],this.pole);
-    solid(root,this.housing,[0,3.14,.055],[.36,.96,.29],this.geometry);
+    const fallback=new THREE.Group();root.add(fallback);
+    solid(fallback,this.metal,[0,1.52,0],[1,3.04,1],this.pole);
+    solid(fallback,this.housing,[0,3.14,.055],[.36,.96,.29],this.geometry);
     const lenses={};
     for(const [i,state] of ['red','yellow','green'].entries()){
-     const lens=new THREE.Mesh(this.lens,this.off[state]);lens.position.set(0,3.43-i*.29,.222);lens.scale.z=.45;root.add(lens);lenses[state]=lens;
-     solid(root,this.housing,[0,3.51-i*.29,.235],[.26,.035,.23],this.geometry);
+     const lens=new THREE.Mesh(this.lens,this.off[state]);lens.position.set(0,3.43-i*.29,.222);lens.scale.z=.45;fallback.add(lens);lenses[state]=lens;
+     solid(fallback,this.housing,[0,3.51-i*.29,.235],[.26,.035,.23],this.geometry);
     }
-    this.root.add(root);item={root,lenses,state:null};this.items.set(key,item);
+    this.root.add(root);item={root,fallback,lenses,state:null,original:null};this.items.set(key,item);
    }
-   if(item.state!==arm.state){item.state=arm.state;for(const [name,lens] of Object.entries(item.lenses))lens.material=name===arm.state?this.on[name]:this.off[name];}
+   item.root.position.set(...arm.position);item.root.rotation.y=arm.yaw;
+   if(item.state!==arm.state){item.state=arm.state;for(const [name,lens] of Object.entries(item.lenses))lens.material=name===arm.state?this.on[name]:this.off[name];if(item.original)applyTrafficSignal(item.original,this.template,item.state);}
+   this.installOriginal(item);
   }
   for(const [key,item] of this.items)if(!seen.has(key)){item.root.removeFromParent();this.items.delete(key);}
   if(this.items.size){if(this.root.parent!==this.scene)this.scene.add(this.root);}
   else this.root.removeFromParent();
+  this.ensureModel();
  }
  step(player,radius){for(const item of this.items.values())item.root.visible=Math.hypot(item.root.position.x-player.x,item.root.position.z-player.z)<radius+15;}
  clear(){for(const item of this.items.values())item.root.removeFromParent();this.items.clear();this.root.removeFromParent();}
