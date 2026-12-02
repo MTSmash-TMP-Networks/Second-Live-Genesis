@@ -493,7 +493,7 @@ class GameOnlyTest(unittest.TestCase):
         from types import SimpleNamespace
         p=[0.,.085,0.]
         traffic=SimpleNamespace(routes=[SimpleNamespace(length=100.)],last=0.,
-                                occupied=lambda world,car,q,yaw,parts:q[2]>=0.)
+                                occupied=lambda world,car,q,yaw,parts,**kw:q[2]>=0.)
         flow=TrafficFlow(traffic,{})
         c={'position':p[:],'yaw':0.,'d':20.,'route':0,'speed':1.,'passBlocked':4.,
            'passPath':[(20.,p[:],0.,False)],
@@ -900,6 +900,124 @@ class GameOnlyTest(unittest.TestCase):
             self.assertTrue(car['npc'])
             self.assertFalse(car['driverAway'])
             self.assertGreater(event.next_at,now[0]+10.)
+
+    def test_pedestrians_evade_approaching_vehicle_with_clear_side(self):
+        from free_world import FreeWorld
+        from types import SimpleNamespace
+        from free_traffic import intersects
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic
+            car=traffic.cars['car-1'];traffic.cars={car['id']:car}
+            flat=SimpleNamespace(height=lambda x,z:0.,water=lambda x,z:0.)
+            world.terrain=traffic.terrain=flat;traffic.service=None;traffic.medical=None
+            npc=world.village.npcs[0];world.village.npcs=[npc];world.players.clear()
+            car.update(position=[0.,.085,20.],yaw=0.,speed=5.,npc=False)
+            with patch.object(world.village,'walk_height',return_value=0.),patch.object(world,'solid_rows',side_effect=lambda:iter([])):
+                npc.update(position=[0.,0.,14.],hp=100)
+                corridors=traffic.moving_vehicle_corridors()
+                self.assertEqual(len(corridors),1)
+                self.assertTrue(traffic.pedestrian_evade(world,npc,now[0],.05,corridors))
+                self.assertEqual(npc['activity'],'evade')
+                self.assertEqual(npc['stance'],'sprint')
+                self.assertLessEqual(abs(npc['position'][0]),.191)
+                for i in range(1,13):
+                    traffic.pedestrian_evade(world,npc,now[0]+i*.05,.05,corridors)
+                self.assertGreater(abs(npc['position'][0]),1.65)
+                self.assertEqual(npc['hp'],100)
+                self.assertFalse(intersects([0.,.085,14.],0.,world.body_box(npc['position']),car))
+                npc.update(position=[0.,0.,14.],vehicleEvadeGoal=None,vehicleEvadeUntil=0.)
+                with patch.object(world,'blocked',side_effect=lambda q:abs(q[0])>.26):
+                    self.assertTrue(traffic.pedestrian_evade(world,npc,102.,.05,corridors))
+                    self.assertEqual(npc['position'],[0.,0.,14.])
+                    self.assertEqual(npc['activity'],'watch-traffic')
+                for pos in ([0.,0.,27.],[0.,3.2,14.]):
+                    npc.update(position=pos,vehicleEvadeGoal=None,vehicleEvadeUntil=0.)
+                    self.assertFalse(traffic.pedestrian_evade(world,npc,103.,.05,corridors))
+
+    def test_vehicle_pedestrians_are_not_rigid_stops(self):
+        from free_world import FreeWorld
+        from free_traffic import intersects
+        from types import SimpleNamespace
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic
+            world.enter('a',{'slot':0,'nickname':'Driver','avatar':DEFAULT_AVATAR})
+            world.enter('b',{'slot':1,'nickname':'Walker','avatar':DEFAULT_AVATAR})
+            car=traffic.cars['car-1'];traffic.cars={car['id']:car}
+            flat=SimpleNamespace(height=lambda x,z:0.,water=lambda x,z:0.)
+            world.terrain=traffic.terrain=flat;traffic.service=None;traffic.medical=None
+            npc=world.village.npcs[0];world.village.npcs=[npc]
+            row=world.players['a'];other=world.players['b']
+            row.update(vehicle=car['id'],position=[0.,.085,20.])
+            other.update(position=[10.,0.,10.])
+            with patch.object(world.village,'walk_height',return_value=0.),patch.object(world,'solid_rows',side_effect=lambda:iter([])):
+                car.update(position=[0.,.085,20.],yaw=0.,speed=1.,npc=False,parked=False,
+                           owner='a',ownerLife=row['life'],input=[1.,0.],inputAt=100.)
+                npc.update(position=[0.,0.,17.34],hp=100)
+                self.assertTrue(traffic.occupied(world,car,[0.,.085,19.94],0.,[]))
+                self.assertFalse(traffic.occupied(world,car,[0.,.085,19.94],0.,[],walkers=False))
+                with patch.object(world,'blocked',return_value=True):
+                    now[0]+=.05;traffic.tick(world,now[0])
+                    self.assertLess(car['position'][2],20.)
+                    self.assertGreater(car['speed'],0.)
+                    self.assertLess(npc['hp'],100)
+                    self.assertGreater(npc['vehicleDownUntil'],now[0])
+                    hp=npc['hp']
+                    now[0]+=.05;traffic.tick(world,now[0])
+                    self.assertEqual(npc['hp'],hp,'A fallen actor cannot receive repeated per-tick damage')
+                    self.assertLess(car['position'][2],19.94)
+                npc['position']=[15.,0.,15.]
+                car.update(position=[0.,.085,20.],speed=.3)
+                other.update(position=[0.,0.,17.34],hp=100)
+                result=traffic.pedestrian_contact(world,car,car['position'],[0.,.085,19.94],0.,.3,[],101.)
+                self.assertEqual(result,.3)
+                self.assertEqual(other['hp'],100)
+                self.assertTrue(other.get('vehiclePushed'))
+                self.assertFalse(intersects([0.,.085,19.94],0.,world.body_box(other['position']),car))
+                self.assertTrue(world.update(other,{'life':other['life']},101.))
+                wall={'bounds':[[-2.,0.,17.20],[4.,3.,.35]]}
+                self.assertTrue(traffic.occupied(world,car,[0.,.085,19.94],0.,[wall],walkers=False))
+
+    def test_automatic_service_and_traffic_pass_pedestrians(self):
+        from free_world import FreeWorld
+        from free_traffic import vehicle_dimensions
+        from types import SimpleNamespace
+        from traffic_flow import TrafficFlow
+        now=[100.]
+        class Straight:
+            length=280.
+            def center(self,d):return [0.,100.-d%self.length]
+            def sample(self,d):return 0.,100.-d%self.length,0.
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic
+            flat=SimpleNamespace(height=lambda x,z:0.,water=lambda x,z:0.)
+            world.terrain=traffic.terrain=flat
+            tow,medical=traffic.service,traffic.medical
+            npc=world.village.npcs[0];world.village.npcs=[npc];world.players.clear()
+            car=traffic.cars['car-1']
+            with patch.object(world.village,'walk_height',return_value=0.),patch.object(world,'solid_rows',side_effect=lambda:iter([])),patch.object(world,'blocked',return_value=True):
+                for service in (tow,medical):
+                    traffic.cars.clear()
+                    traffic.service=tow if service is tow else None
+                    traffic.medical=medical if service is medical else None
+                    service.position=[0.,.085,20.];service.yaw=0.;service.path=[[0.,.085,10.]]
+                    _,_,length=vehicle_dimensions(service.collision_shape)
+                    npc.update(position=[0.,0.,20.-length/2-.26],hp=100,vehicleDownAt=None,vehicleDownUntil=0.,medicalState=None)
+                    if service is tow:ok=tow.move(world,.05,[])
+                    else:ok=medical.move(.05,[])
+                    self.assertTrue(ok)
+                    self.assertLess(service.position[2],20.)
+                    self.assertLess(npc['hp'],100)
+                traffic.service=None;traffic.medical=None
+                traffic.cars={car['id']:car};traffic.routes=[Straight()]
+                flow=TrafficFlow(traffic,{'roads':[],'roadJunctions':[]})
+                car.update(route=0,d=80.,position=[0.,.085,20.],yaw=0.,speed=3.,npc=True,parked=False,owner=None)
+                npc.update(position=[0.,0.,17.34],hp=100,vehicleDownAt=None,vehicleDownUntil=0.,medicalState=None)
+                flow.npc_step(world,car,.05,[],101.)
+                self.assertLess(car['position'][2],20.)
+                self.assertGreater(car['speed'],0.)
+                self.assertLess(npc['hp'],100)
 
     def test_vehicle_pedestrian_overlap_recovery(self):
         from free_world import FreeWorld
