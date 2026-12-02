@@ -120,10 +120,14 @@ def local_model(folder,key):
                 'triangles':tris,'provider':'local-licensed'}
 
 RECOVERY_PAGE='https://vinish.dev/free-3d-models/trucks'
-# Prefer the remaining direct candidate from the old working recovery
-# sequence. Do not retry the two obsolete category paths on each build.
-RECOVERY_DIRECT='https://models.vinish.dev/recovery-truck.glb'
-RECOVERY_RETIRED_PATHS=frozenset(('/trucks/recovery-truck.glb','/free-3d-models/trucks/recovery-truck.glb'))
+# The previous successful downloader tried the catalogue GLBs and then
+# these two category paths before the bare filename. CI confirmed that
+# the catalogue's old path and the bare filename are HTTP 404. Preserve
+# both remaining original candidates until the exact source is verified.
+RECOVERY_DIRECT='https://models.vinish.dev/trucks/recovery-truck.glb'
+RECOVERY_SECONDARY='https://models.vinish.dev/free-3d-models/trucks/recovery-truck.glb'
+RECOVERY_DIRECT_CANDIDATES=(RECOVERY_DIRECT,RECOVERY_SECONDARY)
+RECOVERY_RETIRED_PATHS=frozenset(('/recovery-truck.glb','/free-3d-models/recovery-truck.glb'))
 
 def recovery_model():
     # Keep the publisher/asset/license checks. If the direct candidate is
@@ -143,13 +147,14 @@ def recovery_model():
         raw=fetch(url,LIMIT);tris=check(raw)
         print('Recovery source verified:',url,flush=True)
         return raw,{'author':'vinish.dev','source':url,'page':RECOVERY_PAGE,'license':'CC-BY-4.0','triangles':tris,'provider':'vinish'}
-    try:
-        return direct(RECOVERY_DIRECT)
-    except Exception as exc:
-        print('Recovery primary unavailable:',RECOVERY_DIRECT,str(exc)[:160],flush=True)
+    for url in RECOVERY_DIRECT_CANDIDATES:
+        try:
+            return direct(url)
+        except Exception as exc:
+            print('Recovery direct unavailable:',url,str(exc)[:160],flush=True)
     page=fetch(RECOVERY_PAGE,4*1024*1024).decode('utf8','replace')
     links=urls(page,RECOVERY_PAGE,'glb|zip')
-    candidates=[u for u in links if u!=RECOVERY_DIRECT and urlsplit(u).path not in RECOVERY_RETIRED_PATHS
+    candidates=[u for u in links if u not in RECOVERY_DIRECT_CANDIDATES and urlsplit(u).path not in RECOVERY_RETIRED_PATHS
                 and urlsplit(u).path.lower().endswith('.glb') and wanted(urlsplit(u).path,picks)]
     for url in candidates[:8]:
         try:
@@ -255,8 +260,18 @@ def self_test():
             data,record=recovery_model()
             assert data==raw and record['source']==RECOVERY_DIRECT and record['provider']=='vinish'
             download.assert_called_once_with(RECOVERY_DIRECT,LIMIT)
-        # When the direct source fails, retain the publisher's ZIP route,
-        # without touching either known obsolete category path.
+        # The alternate path from the previous successful sequence must
+        # remain usable without falling through to a lower-quality model.
+        def alternate_fetch(url,limit):
+            if url==RECOVERY_DIRECT:raise HTTPError(url,404,'Not Found',None,None)
+            assert url==RECOVERY_SECONDARY
+            return raw
+        with patch('download_vegetation.fetch',side_effect=alternate_fetch) as download:
+            data,record=recovery_model()
+            assert data==raw and record['source']==RECOVERY_SECONDARY
+            assert [c.args[0] for c in download.call_args_list]==list(RECOVERY_DIRECT_CANDIDATES)
+        # When both direct sources fail, retain the publisher's ZIP route
+        # without touching any confirmed obsolete path.
         archive=io.BytesIO()
         with zipfile.ZipFile(archive,'w') as z:z.writestr('recovery-truck.glb',raw)
         zip_url='https://models.vinish.dev/trucks.zip'
@@ -264,14 +279,14 @@ def self_test():
         calls=[]
         def fixture_fetch(url,limit):
             calls.append(url)
-            if url==RECOVERY_DIRECT:raise HTTPError(url,404,'Not Found',None,None)
+            if url in RECOVERY_DIRECT_CANDIDATES:raise HTTPError(url,404,'Not Found',None,None)
             if url==RECOVERY_PAGE:return page
             if url==zip_url:return archive.getvalue()
             raise AssertionError('Unexpected recovery download: '+url)
         with patch('download_vegetation.fetch',side_effect=fixture_fetch):
             data,record=recovery_model()
             assert data==raw and record['source']==zip_url
-        assert calls==[RECOVERY_DIRECT,RECOVERY_PAGE,zip_url],calls
+        assert calls==[*RECOVERY_DIRECT_CANDIDATES,RECOVERY_PAGE,zip_url],calls
     print('Licensed local model bank and recovery URL regression checks passed',flush=True)
 
 if __name__=='__main__':
