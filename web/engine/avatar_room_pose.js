@@ -38,6 +38,27 @@ function bend(root,rig,side,upper,lower,end,d1,d2){
  aimBone(root,rig[side+upper],rig[side+lower],d1);
  aimBone(root,rig[side+lower],rig[side+end],d2);
 }
+// Solve a two-joint arm to an actual cabin steering-wheel grip. The
+// elbow bends out/down rather than forcing the avatar through the dashboard.
+function armToWheel(root,rig,side,goal){
+ const upper=rig[side+'Arm'],lower=rig[side+'ForeArm'],hand=rig[side+'Hand'];
+ if(!upper||!lower||!hand)return;
+ const shoulder=point(root,upper),elbow=point(root,lower),wrist=point(root,hand);
+ const a=shoulder.distanceTo(elbow),b=elbow.distanceTo(wrist);
+ if(a<.03||b<.03)return;
+ const delta=new THREE.Vector3(...goal).sub(shoulder),distance=delta.length();
+ if(distance<.01)return;
+ const axis=delta.normalize(),reach=Math.max(Math.abs(a-b)+.006,Math.min(a+b-.006,distance));
+ const along=(a*a+reach*reach-b*b)/(2*reach),bend=Math.sqrt(Math.max(0,a*a-along*along));
+ const sign=side==='Left'?-1:1;
+ const normal=new THREE.Vector3(sign*.45,-1,.12);normal.addScaledVector(axis,-normal.dot(axis));
+ if(normal.lengthSq()<1e-8)normal.set(sign,0,0);
+ normal.normalize();
+ const joint=shoulder.clone().addScaledVector(axis,along).addScaledVector(normal,bend);
+ const target=shoulder.clone().addScaledVector(axis,reach);
+ aimBone(root,upper,lower,joint.clone().sub(shoulder).toArray());
+ aimBone(root,lower,hand,target.sub(point(root,lower)).toArray());
+}
 function offsetTo(root,body,joint,target){
  if(!joint)return;
  remember(root,body);body.position.add(new THREE.Vector3(...target).sub(point(root,joint)));
@@ -63,6 +84,13 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
     else bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.18,-1,-.12],[0,-.38,-1]);
    }
    offsetTo(root,r.pivot,rig.Hips,[0,hip,0]);
+   if(pose.driving&&Array.isArray(pose.wheel?.center)){
+    const {center,radius,angle=0}=pose.wheel;
+    for(const side of ['Left','Right']){
+     const sign=side==='Left'?-1:1,x=sign*radius*.90,y=radius*.27;
+     armToWheel(root,rig,side,[center[0]+x*Math.cos(angle)-y*Math.sin(angle),center[1]+x*Math.sin(angle)+y*Math.cos(angle),center[2]]);
+    }
+   }
    if(rig.Head&&rig.Head.parent){
     const angle=Math.max(-.65,Math.min(.65,lookYaw));
     const q=new THREE.Quaternion().setFromAxisAngle(Y,angle).multiply(rig.Head.getWorldQuaternion(new THREE.Quaternion()));
