@@ -940,6 +940,22 @@ console.log('Village doors and forest: physical opening, asset extraction, combi
 
 import {VillageInterior,makeInteriorProp,interiorMaterials} from './village_interior.js';
 {
+ const root=new THREE.Group(),view=new VillageInterior(root,{stableLighting:true});
+ const room=(index,x,floor)=>({id:'h:light:'+index,building:'h',index,storey:floor?2:1,floor,lamp:[x,floor+2.35,0],bounds:[[x-.07,floor+1.07,-1],[.14,.18,.065]],normal:[0,0,1],radius:3.2,zones:[[x-1,-1,x+1,1]]});
+ const a=room(0,0,0),b=room(1,2.4,0),c=room(2,0,2.87);
+ const row={id:'h',rooms:[a,b,c],roomLights:{},interior:[]};
+ view.set([row]);assert.equal(view.roomEntries.size,3);view.setNight(1,{x:0,y:0,z:0});assert.ok(view.lightPool.every(l=>l.intensity===0));
+ row.roomLights={0:true,1:true,2:true};view.set([row]);view.setNight(1,{x:0,y:0,z:0});
+ assert.ok(view.roomEntries.get(a.id).diffuser.emissiveIntensity>0);
+ assert.equal(view.lightPool.filter(l=>l.intensity>0).length,1);assert.ok(Math.abs(view.lightPool[0].position.y-2.22)<.001);
+ row.roomLights={1:true,2:true};view.set([row]);view.setNight(1,{x:0,y:0,z:0});
+ assert.equal(view.roomEntries.get(a.id).diffuser.emissiveIntensity,0);assert.ok(view.lightPool.every(l=>l.intensity===0));
+ view.setNight(0,{x:2.4,y:0,z:0});assert.ok(view.lightPool[0].intensity>0);
+ view.setNight(0,{x:0,y:2.87,z:0});assert.ok(Math.abs(view.lightPool[0].position.y-5.09)<.001);
+ view.set([]);view.setNight(1,{x:0,y:0,z:0});assert.equal(view.roomEntries.size,0);assert.ok(view.lightPool.every(l=>l.intensity===0));
+}
+console.log('Independent switched room fixtures, floor-aware local light budget and cleanup verified');
+{
  const types=['sofa','coffee','media','bed','dresser','kitchen','dining','chair','bookcase','shelf','checkout','produce','crate','cafe-counter','cafe-table','lamp','plant'];
  const materials=interiorMaterials(),root=new THREE.Group(),interior=new VillageInterior(root);
  const row={id:'interior-test',kind:'house',bounds:[[0,0,0],[10,7.5,10]],damage:{},interior:types.map((type,i)=>({index:512+i,type,theme:'home',side:1,bounds:[[i*3,.1875,0],[1.4,1.86,2.1]]}))};
