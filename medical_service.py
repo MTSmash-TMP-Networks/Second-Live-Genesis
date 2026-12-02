@@ -93,6 +93,8 @@ def choose_hospital(world):
 class MedicalService:
     def __init__(self,world):
         self.world=world
+        from free_traffic import service_vehicle_shape
+        self.collision_shape=service_vehicle_shape(world,'ambulance')
         init_service_health(self)
         self.station=choose_hospital(world)
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
@@ -108,12 +110,12 @@ class MedicalService:
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p
         yaw=self.yaw if yaw is None else yaw
-        a,b=abs(math.cos(yaw)),abs(math.sin(yaw))
-        w,l=WIDTH*a+LENGTH*b,WIDTH*b+LENGTH*a
-        return [[p[0]-w/2,p[1]+.12,p[2]-l/2],[w,HEIGHT,l]]
+        from free_traffic import car_bounds
+        return car_bounds(p,yaw,self.collision_shape)
 
     def blocks(self,b,s):
-        return bool(self.station and not getattr(self,'manualCar',None) and overlap_box(b,s,*self.bounds()))
+        from free_traffic import intersects
+        return bool(self.station and not getattr(self,'manualCar',None) and intersects(self.position,self.yaw,(b,s),self.collision_shape))
 
     def reserved(self,b,s):
         return bool(self.station and overlap_box(b,s,*self.station['bounds']))
@@ -127,7 +129,7 @@ class MedicalService:
                 'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'reason':self.reason,
                 'target':self.patient['slot'] if self.patient else None,'job':self.job,
                 'queued':sum(n.get('medicalState') in ('waiting','loading') for n in self.world.village.npcs),
-                'width':WIDTH,'length':LENGTH,'height':HEIGHT,
+                **self.collision_shape,
                 'stretcher':self.carry_pose(self.patient,self.world.clock()),'stretcherYaw':self.load_yaw}
 
     def carry_pose(self,npc,now):
@@ -195,16 +197,14 @@ class MedicalService:
         return parts,parked
 
     def clear(self,p,yaw,parts):
-        from village_structure import prism_overlap
-        from free_traffic import car_bounds
-        world=self.world;b,s=self.bounds(p,yaw)
+        from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects
+        world=self.world
         if max(abs(p[0]),abs(p[2]))>146. or world.terrain.water(p[0],p[2])>p[1]+.05:return False
-        if any(prism_overlap(b,s,o) for o in parts):return False
-        if any(not c.get('towed') and overlap_box(b,s,*car_bounds(c['position'],c['yaw'],c))
+        if any(vehicle_solid_intersects(p,yaw,o,self.collision_shape) for o in parts):return False
+        if any(not c.get('towed') and car_intersects(p,yaw,c['position'],c['yaw'],self.collision_shape,c)
                for c in world.traffic.cars.values()):return False
-        tow=world.traffic.service
-        if tow and tow.blocks(b,s):return False
-        return not any(r.get('hp',100)>0 and not r.get('vehicle') and overlap_box(b,s,*world.body_box(r['position']))
+        if service_contact(self.collision_shape,p,yaw,world.traffic.service):return False
+        return not any(r.get('hp',100)>0 and not r.get('vehicle') and intersects(p,yaw,world.body_box(r['position']),self.collision_shape)
                        for r in [*world.players.values(),*world.village.npcs])
 
     def open_patient_door(self,npc,now):

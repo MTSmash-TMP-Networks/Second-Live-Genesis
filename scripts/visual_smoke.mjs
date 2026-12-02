@@ -1162,6 +1162,19 @@ import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,appl
 }
 console.log('Traffic fallback models, rotating wheels, vehicle targeting and cleanup verified');
 {
+ const shape={size:[1.8,1.1,3.8],base:0,hull:[[-.65,-1.9],[.65,-1.9],[.9,-1.5],[.9,1.5],[.65,1.9],[-.65,1.9],[-.9,1.5],[-.9,-1.5]]};
+ for(const id of ['car-test','ambulance','tow-service']){
+  const row={id,position:[0,.085,0],yaw:0,collisionShape:shape};
+  assert.ok(!vehicleBlocked([row],0,0,-2.16));
+  assert.ok(vehicleBlocked([row],0,0,-2.14));
+  assert.ok(!vehicleBlocked([row],1.13,0,-2.13),'bevelled corner has no invisible box');
+  row.yaw=Math.PI/2;
+  assert.ok(!vehicleBlocked([row],-2.16,0,0));
+  assert.ok(vehicleBlocked([row],-2.14,0,0));
+ }
+}
+console.log('Measured civilian and emergency vehicle outlines use real corners, not the generic rectangle');
+{
  const scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true}),avatar=DEFAULT_CHARACTER;
  const row={id:'car-transfer',kind:'sedan',color:'#223344',position:[0,0,0],yaw:0,speed:0,avatar,npc:true};
  traffic.sync([row]);
@@ -1796,7 +1809,9 @@ import {prepareModernVillageKit,modernVillageSource} from './model_fit.js';
 }
 console.log('Source-scoped modular door parts, aperture and walking floor are prepared consistently');
 
-import {nativeWalkColliders} from './village_damage.js';
+import {nativeWalkColliders,nativeInteriorColliders} from './village_damage.js';
+assert.deepEqual(nativeInteriorColliders({id:'legacy',bounds:[[0,0,0],[10,4,10]]}),[]);
+assert.throws(()=>nativeInteriorColliders({id:'invalid',fit:{nativeObstacles:[{node:'wall',bounds:[[0,0,0],[1,1,1]]}]}}),/orientation/);
 import {nativeInteriorProfile} from './model_fit.js';
 {
  // Exercise extraction from combined tread mesh and an upper slab with a

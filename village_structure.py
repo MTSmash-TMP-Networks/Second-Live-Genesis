@@ -119,6 +119,19 @@ def load_native_buildings(asset_root):
                         raise ValueError('Invalid room footprint: '+key)
                 if any(sum(r['storey']==n for r in rooms)<2 for n in (1,2)):raise ValueError('Incomplete house room lighting: '+key)
             elif rooms:raise ValueError('Unexpected house lighting profile: '+key)
+            obstacles=spec.get('nativeObstacles',[])
+            market=group=='village' and record.get('asset_id')=='tokyo-convenience-store-kit'
+            if not isinstance(obstacles,list) or len(obstacles)>160 or (modern_house and len(obstacles)<20) or (market and len(obstacles)!=2):
+                raise ValueError('Missing or invalid original interior obstacles: '+key)
+            if obstacles and not (modern_house or market):raise ValueError('Unexpected interior obstacles: '+key)
+            names=set()
+            for item in obstacles:
+                name=item.get('node');bounds=item.get('bounds',[])
+                if not isinstance(name,str) or len(name)>100 or name in names or (modern_house and not name.startswith(('P1_W','P2_W'))) or (market and name not in ('CVS_Partition','CVS_WalkInCooler')):
+                    raise ValueError('Invalid native obstacle identity: '+key)
+                names.add(name)
+                if len(bounds)!=2 or any(len(v)!=3 for v in bounds) or not all(finite(v) and abs(v)<=60 for v in bounds[0]) or not all(finite(v) and .011<=v<=60 for v in bounds[1]):
+                    raise ValueError('Invalid native obstacle dimensions: '+key)
             furniture=spec.get('furniture',[])
             if not isinstance(furniture,list) or len(furniture)>32:raise ValueError('Invalid native furniture list: '+key)
             seen=set()
@@ -181,6 +194,28 @@ def load_native_buildings(asset_root):
                 if driver is not None and (not isinstance(driver,dict) or any(len(driver.get(k,[]))!=3 or not all(finite(v) and abs(v)<=12 for v in driver[k]) for k in ('eye','position')) or not finite(driver.get('scale')) or not 0<driver['scale']<=1. or not finite(driver.get('roof'))):
                     raise ValueError('Invalid excavator cab profile')
             result['construction'][key]=spec
+    vehicles=data.get('vehicles')
+    if vehicles is not None:
+        models={'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','ambulance','tow-truck'}
+        if not isinstance(vehicles,dict) or set(vehicles)!=models:raise ValueError('Incomplete original vehicle collision profiles')
+        premium={r['file']:r for r in json.loads((root/'premium-vehicles'/'manifest.json').read_text('utf8')).get('files',[])}
+        services={r['file']:r for r in json.loads((root/'service-models'/'manifest.json').read_text('utf8')).get('files',[])}
+        result['vehicles']={}
+        for key,spec in vehicles.items():
+            record=services.get(key+'-png.glb') if key in ('ambulance','tow-truck') else premium.get(key+'-lod0-png.glb')
+            if not record or record.get('sha256')!=spec.get('nativeHash'):raise ValueError('Vehicle collision profile identity mismatch: '+key)
+            size=spec.get('size',[]);hull=spec.get('hull',[]);base=spec.get('base')
+            if len(size)!=3 or not all(finite(v) and .25<v<=8 for v in size) or not finite(base) or abs(base)>.15:
+                raise ValueError('Invalid original vehicle collision dimensions: '+key)
+            if not isinstance(hull,list) or not 4<=len(hull)<=32 or any(len(p)!=2 or not all(finite(v) and abs(v)<=5 for v in p) for p in hull):
+                raise ValueError('Invalid original vehicle collision outline: '+key)
+            for i,a in enumerate(hull):
+                b=hull[(i+1)%len(hull)];c=hull[(i+2)%len(hull)]
+                if (b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0])<=0:raise ValueError('Nonconvex vehicle outline: '+key)
+            for axis,dim in ((0,0),(1,2)):
+                lo=min(p[axis] for p in hull);hi=max(p[axis] for p in hull)
+                if abs(hi-lo-size[dim])>.002 or abs(hi+lo)>.15:raise ValueError('Off-centre vehicle collision outline: '+key)
+            result['vehicles'][key]=spec
     return result
 
 def part_index(x,y,z):
@@ -444,6 +479,17 @@ def parts_for(row):
     yield from furniture_parts(row)
     yield from window_parts(row)
 
+def native_interior_colliders(row):
+    if not row.get('fit',{}).get('nativeObstacles'):return
+    if row.get('door',{}).get('side') not in (-1,1):raise ValueError('Missing native interior orientation '+row['id'])
+    b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2;side=row['door']['side']
+    for i,part in enumerate(row.get('fit',{}).get('nativeObstacles',[])):
+        lo,sz=part['bounds'];x,y,z=(lo[j]+sz[j]/2 for j in range(3))
+        center=[cx+side*z,b[1]+y,cz-side*x];size=[sz[2],sz[1],sz[0]]
+        yield {'id':row['id']+':native-interior:'+str(i),'building':row['id'],'kind':'building-solid',
+               'nativeInterior':True,'node':part['node'],'hp':100,
+               'bounds':[[v-w/2 for v,w in zip(center,size)],size]}
+
 def native_walk_colliders(row):
     """Stair treads and real upper slab footprint, in either street orientation."""
     profile=row.get('fit',{}).get('nativeWalk')
@@ -546,6 +592,7 @@ def colliders_for(row):
     yield from (p for p in furniture_parts(row) if p['hp']>0)
     yield from (p for p in window_parts(row) if p['hp']>0)
     yield from native_walk_colliders(row)
+    yield from native_interior_colliders(row)
 
 def prism_overlap(a,s,part):
     """Exact convex polygon/rectangle SAT plus the prism's thickness interval."""

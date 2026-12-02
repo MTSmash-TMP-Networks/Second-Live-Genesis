@@ -20,9 +20,50 @@ SINK_RECYCLE_SECONDS=60.
 EXCAVATOR='construction-excavator'
 
 def vehicle_dimensions(c=None):
+    if c and c.get('collisionShape'):return tuple(c['collisionShape']['size'])
     return (c['width'],c['height'],c['length']) if c and (c.get('constructionMachine') or c.get('serviceMachine')) else (WIDTH,HEIGHT,LENGTH)
 
-def vehicle_base(c=None):return -.07 if c and c.get('constructionMachine') else .12
+def vehicle_base(c=None):
+    if c and c.get('collisionShape'):return c['collisionShape']['base']
+    return -.07 if c and c.get('constructionMachine') else .12
+
+def service_vehicle_shape(world,key):
+    model='tow-truck' if key=='tow-service' else 'ambulance'
+    w,h,l=(2.5,2.65,6.6) if key=='tow-service' else (2.25,2.65,4.8)
+    shape=getattr(world,'native_buildings',{}).get('vehicles',{}).get(model)
+    if shape:w,h,l=shape['size']
+    return {'id':key,'assetModel':model,'serviceMachine':True,'width':w,'height':h,'length':l,
+            **({'collisionShape':shape} if shape else {})}
+
+def footprint(position,yaw,vehicle=None,size=None):
+    w,_,l=vehicle_dimensions(vehicle)
+    if size is not None:w,l=size
+    hull=vehicle.get('collisionShape',{}).get('hull') if vehicle else None
+    if not hull:hull=((-w/2,-l/2),(w/2,-l/2),(w/2,l/2),(-w/2,l/2))
+    c,s=math.cos(yaw),math.sin(yaw)
+    return [(position[0]+x*c+z*s,position[2]-x*s+z*c) for x,z in hull]
+
+def planar_manifold(a,b):
+    # Separating-axis contact from the actual convex outlines. An empty
+    # gap, however small, cannot transfer momentum. Return the shortest
+    # translation out of the contacted body, including containment.
+    best=None
+    for polygon in (a,b):
+        for i,(x,z) in enumerate(polygon):
+            xx,zz=polygon[(i+1)%len(polygon)]
+            nx,nz=zz-z,x-xx;length=math.hypot(nx,nz)
+            if length<1e-8:continue
+            nx/=length;nz/=length
+            pa=[nx*u+nz*v for u,v in a];pb=[nx*u+nz*v for u,v in b]
+            left=max(pa)-min(pb);right=max(pb)-min(pa)
+            if min(left,right)<=1e-8:return None
+            hit=(left,(-nx,-nz)) if left<right else (right,(nx,nz))
+            if best is None or hit[0]<best[0]:best=hit
+    return best
+
+def service_contact(first,p,yaw,service):
+    return bool(service and service.station and not getattr(service,'manualCar',None) and
+                (not first or first.get('id')!=service.collision_shape['id']) and car_intersects(p,yaw,service.position,service.yaw,first,service.collision_shape))
 
 def vehicle_condition(c):
     if c.get('sinkingAt') is not None:
@@ -64,8 +105,11 @@ def vehicle_ground(terrain,p,yaw,vehicle=None):
     return grade,cross,rough,points
 
 def car_bounds(position,yaw,vehicle=None):
-    w,h,l=vehicle_dimensions(vehicle);c,s=abs(math.cos(yaw)),abs(math.sin(yaw))
-    x=c*w+s*l;z=s*w+c*l
+    w,h,l=vehicle_dimensions(vehicle)
+    if vehicle and vehicle.get('collisionShape'):
+        poly=footprint(position,yaw,vehicle);x=min(p[0] for p in poly);z=min(p[1] for p in poly)
+        return [[x,position[1]+vehicle_base(vehicle),z],[max(p[0] for p in poly)-x,h,max(p[1] for p in poly)-z]]
+    c,s=abs(math.cos(yaw)),abs(math.sin(yaw));x=c*w+s*l;z=s*w+c*l
     return [[position[0]-x/2,position[1]+vehicle_base(vehicle),position[2]-z/2],[x,h,z]]
 
 def intersects(position,yaw,box,vehicle=None):
@@ -73,6 +117,9 @@ def intersects(position,yaw,box,vehicle=None):
     b,d=box;w,h,l=vehicle_dimensions(vehicle);base=position[1]+vehicle_base(vehicle)
     if base>=b[1]+d[1] or base+h<=b[1]:return False
     dx=b[0]+d[0]/2-position[0];dz=b[2]+d[2]/2-position[2]
+    if vehicle and vehicle.get('collisionShape'):
+        if abs(dx)>d[0]/2+math.hypot(w,l)/2+.08 or abs(dz)>d[2]/2+math.hypot(w,l)/2+.08:return False
+        return planar_manifold(footprint(position,yaw,vehicle),[(b[0],b[2]),(b[0]+d[0],b[2]),(b[0]+d[0],b[2]+d[2]),(b[0],b[2]+d[2])]) is not None
     reach=math.hypot(w,l)/2
     if abs(dx)>d[0]/2+reach or abs(dz)>d[2]/2+reach:return False
     c,s=math.cos(yaw),math.sin(yaw);w/=2;l/=2
@@ -92,7 +139,9 @@ def car_intersects(p,yaw,q,angle,first=None,second=None):
     if a0>=b0+h2 or b0>=a0+h:return False
     dx,dz=q[0]-p[0],q[2]-p[2]
     reach=(math.hypot(w,l)+math.hypot(w2,l2))/2
-    if abs(dx)>reach or abs(dz)>reach:return False
+    if abs(dx)>reach+.12 or abs(dz)>reach+.12:return False
+    if (first and first.get('collisionShape')) or (second and second.get('collisionShape')):
+        return planar_manifold(footprint(p,yaw,first),footprint(q,angle,second)) is not None
     a=(math.cos(yaw),-math.sin(yaw));b=(math.sin(yaw),math.cos(yaw))
     c=(math.cos(angle),-math.sin(angle));d=(math.sin(angle),math.cos(angle))
     for x,z in (a,b,c,d):
@@ -103,7 +152,9 @@ def car_intersects(p,yaw,q,angle,first=None,second=None):
 
 # Small planar contact solver: normal points out of the contacted body.
 # It is deliberately game physics (bounded impulses), not a crash simulator.
-def contact_manifold(p,yaw,q,angle=0.,size=(WIDTH,LENGTH),vehicle=None):
+def contact_manifold(p,yaw,q,angle=0.,size=(WIDTH,LENGTH),vehicle=None,other=None):
+    if (vehicle and vehicle.get('collisionShape')) or (other and other.get('collisionShape')):
+        return planar_manifold(footprint(p,yaw,vehicle),footprint(q,angle,other,size))
     w,_,l=vehicle_dimensions(vehicle)
     a=(math.cos(yaw),-math.sin(yaw));b=(math.sin(yaw),math.cos(yaw))
     c=(math.cos(angle),-math.sin(angle));d=(math.sin(angle),math.cos(angle))
@@ -118,8 +169,8 @@ def contact_manifold(p,yaw,q,angle=0.,size=(WIDTH,LENGTH),vehicle=None):
         if best is None or depth<best[0]:best=(depth,(x*sign,z*sign))
     return best
 
-def contact_normal(p,yaw,q,angle=0.,size=(WIDTH,LENGTH),vehicle=None):
-    contact=contact_manifold(p,yaw,q,angle,size,vehicle)
+def contact_normal(p,yaw,q,angle=0.,size=(WIDTH,LENGTH),vehicle=None,other=None):
+    contact=contact_manifold(p,yaw,q,angle,size,vehicle,other)
     return contact[1] if contact else None
 
 def planar_velocity(yaw,speed,side=0.):
@@ -221,7 +272,7 @@ def routes(doc):
     return [Route(east),Route(east[::-1]),Route(west),Route(west[::-1])]
 
 class Traffic:
-    def __init__(self,terrain,clock):
+    def __init__(self,terrain,clock,vehicle_profiles=None):
         self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None;self.road_segments=road_segments(terrain.doc)
         self.flow=TrafficFlow(self,terrain.doc)
         if not self.routes:return
@@ -239,6 +290,8 @@ class Traffic:
                'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':i%4,'d':d,'cruise':5.6+(i%3)*.65,
                'owner':None,'ownerLife':None,'npc':True,'avatar':driver,'parked':parked,'input':[0.,0.],
                'inputAt':self.last,'abandoned':None,'seatSlot':None,'hp':100,'damage':[0,0,0,0],'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':0,'fireAt':None,'explodedAt':None,'explosionSeq':0,'driverAway':False,'driverGeneration':0,'serviceState':None,'towed':False}
+            shape=(vehicle_profiles or {}).get(c['assetModel'])
+            if shape:c['collisionShape']=shape
             reset_motion(c);self.cars[c['id']]=c
     def place_initial(self,world):
         from vehicle_service import TowService
@@ -307,6 +360,7 @@ class Traffic:
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
                          **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver','armAngles','bucketSoil')} if c.get('constructionMachine') else {}),
                          **({k:c[k] for k in ('width','height','length','serviceMachine')} if c.get('serviceMachine') else {}),
+                         **({'collisionShape':c['collisionShape'],'width':vehicle_dimensions(c)[0],'height':vehicle_dimensions(c)[1],'length':vehicle_dimensions(c)[2]} if c.get('collisionShape') else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
@@ -411,9 +465,14 @@ class Traffic:
         v=planar_velocity(angle,speed,c.get('sideSpeed',0.))
         if other:
             ow,_,ol=vehicle_dimensions(other)
-            n=contact_normal(q,angle,other['position'],other['yaw'],(ow,ol),c)
+            n=contact_normal(q,angle,other['position'],other['yaw'],(ow,ol),c,other)
             ov=tuple(other.get('contactVelocity') or planar_velocity(other['yaw'],other['speed'],other.get('sideSpeed',0.)))
             return n,other,None,v,ov
+        for service in (self.service,getattr(self,'medical',None)):
+            if service_contact(c,q,angle,service):
+                shape=service.collision_shape;sw,_,sl=vehicle_dimensions(shape)
+                n=contact_normal(q,angle,service.position,service.yaw,(sw,sl),c,shape)
+                if n is not None:return n,None,{'kind':'service-vehicle'},v,(0.,0.)
         hit=next((o for o in static if vehicle_solid_intersects(q,angle,o,c)),None)
         if hit is not None:
             pieces=hit.get('pieces',[hit]) if isinstance(hit,dict) else [hit]
@@ -434,7 +493,7 @@ class Traffic:
         strength=max(0.,-((v[0]-ov[0])*n[0]+(v[1]-ov[1])*n[1]))
         material='metal' if other else 'stone'
         if isinstance(hit,dict):
-            material='wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('windowPane') or hit.get('type') in ('glass','window') else 'stone'
+            material='metal' if hit.get('kind')=='service-vehicle' else 'wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('windowPane') or hit.get('type') in ('glass','window') else 'stone'
         self.impact_sound(c,q,material,strength,now)
         if strength<2.8 or now-c['impactAt']<.45:return
         amount=max(1,min(85,round((strength-2.5)*2.1+(strength-2.5)**2*.12)))
@@ -467,15 +526,26 @@ class Traffic:
         """
         if c['hp']<=0 or math.hypot(q[0]-p[0],q[2]-p[2])<1e-6:return None
         n,other,_,v,ov=self.contact(c,q,angle,static,speed)
+        idle_service=None
+        if other is None:
+            # Idle emergency vehicles use the same physical shell even
+            # while outside the manually driven traffic roster. Active jobs
+            # remain under the service controller, not the shove solver.
+            idle_service=next((s for s in (self.service,getattr(self,'medical',None))
+                               if service_contact(c,q,angle,s) and s.phase=='idle' and abs(s.speed)<.2 and
+                               not getattr(s,'target',None) and not getattr(s,'patient',None)),None)
+            if idle_service:
+                other={**idle_service.collision_shape,'position':idle_service.position[:],'yaw':idle_service.yaw,
+                       'owner':None,'hp':idle_service.hp,'speed':0.}
         if other is None or n is None or other.get('towed') or other.get('serviceState') or other.get('sinkingAt') is not None:return None
         # The construction machine can shove ordinary cars, but a normal car
         # cannot slide a heavy parked excavator around like a lightweight prop.
         ratio=vehicle_mass(c)/vehicle_mass(other)
-        if ratio<.30:return None
+        if other.get('constructionMachine') and ratio<.30:return None
         moving_in=-((q[0]-p[0])*n[0]+(q[2]-p[2])*n[1])
         if moving_in<=1e-6:return None
         ow,_,ol=vehicle_dimensions(other);start=other['position']
-        manifold=contact_manifold(q,angle,start,other['yaw'],(ow,ol),c)
+        manifold=contact_manifold(q,angle,start,other['yaw'],(ow,ol),c,other)
         if not manifold:return None
         depth,n=manifold
         distance=max(.002,depth+.003)
@@ -492,8 +562,14 @@ class Traffic:
                 return None
             target=probe
         other['position']=target
+        if idle_service:idle_service.position=target[:]
         if self.occupied(world,c,q,angle,static,allow_water=True):
-            other['position']=start;return None
+            other['position']=start
+            if idle_service:idle_service.position=start[:]
+            return None
+        if idle_service:
+            idle_service.speed=0.
+            return q,speed*clamp(.84+.055*math.log(max(.3,ratio)),.70,.94)*(.72 if abs(speed)>2.8 else 1.)
         # Repeated slow contact preserves useful drive force rather than
         # resetting speed to zero. A heavy recipient resists more strongly.
         # Hard crashes keep the existing pre-damage impulse and deformation.
@@ -586,8 +662,8 @@ class Traffic:
         if abs(speed)<2.8:return False,0.
         changed=False
         if amount and c['owner'] is not None:
-            changed=world.vehicle_damage_structure(q,angle,speed)
-            changed=world.vehicle_damage_trees(q,angle,speed) or changed
+            changed=world.vehicle_damage_structure(q,angle,speed,c)
+            changed=world.vehicle_damage_trees(q,angle,speed,c) or changed
             if changed:static[:]=self.static(world)
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
         struck=False
@@ -636,7 +712,7 @@ class Traffic:
         return list(world.solid_rows())
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False):
         b,s=car_bounds(p,yaw,c)
-        if abs(p[0])+s[0]/2>149.6 or abs(p[2])+s[2]/2>149.6:return True
+        if any(b[i]<-149.6 or b[i]+s[i]>149.6 for i in (0,2)):return True
         if c.get('serviceMachine'):allow_water=False
         if not allow_water and self.terrain.water(p[0],p[2])>p[1]+.1:return True
         # A slope is evaluated from its local contact plane, not from four
@@ -646,8 +722,7 @@ class Traffic:
         if not wet and (abs(grade)>MAX_DRIVE_GRADE or abs(cross)>MAX_DRIVE_CROSS_GRADE or rough>MAX_DRIVE_ROUGHNESS):return True
         for box in static:
             if vehicle_solid_intersects(p,yaw,box,c):return True
-        if self.service and self.service.blocks(b,s):return True
-        if getattr(self,'medical',None) and self.medical.blocks(b,s):return True
+        if service_contact(c,p,yaw,self.service) or service_contact(c,p,yaw,getattr(self,'medical',None)):return True
         for o in self.cars.values():
             if o is c or o.get('towed'):continue
             if car_intersects(p,yaw,o['position'],o['yaw'],c,o):return True
@@ -711,9 +786,7 @@ class Traffic:
         need(not getattr(service,'manualCar',None) and service.phase=='idle' and abs(service.speed)<.5 and
              not getattr(service,'target',None) and not getattr(service,'patient',None),'Einsatzfahrzeug ist im Einsatz',409)
         need(service.hp>0,'Einsatzfahrzeug zuerst reparieren',409)
-        w,h,l=(2.5,2.65,6.6) if key=='tow-service' else (2.25,2.65,4.8)
-        return {'id':key,'kind':key,'assetModel':'tow-truck' if key=='tow-service' else 'ambulance',
-                'serviceMachine':True,'width':w,'height':h,'length':l,'color':'#ffffff',
+        return {**service.collision_shape,'kind':key,'color':'#ffffff',
                 'position':service.position[:],'yaw':service.yaw,'home':service.position[:],'homeYaw':service.yaw,
                 'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':0,'d':0.,'cruise':0.,
                 'owner':None,'ownerLife':None,'seatSlot':None,'npc':False,'avatar':DEFAULT_AVATAR,
@@ -935,7 +1008,7 @@ class Traffic:
                     speed,angle,dx,dz,brake=drive_step(c,throttle,turn,c.get('handbrake',False),step,surface,stale,grade)
                     # Sweep the authoritative collision shapes in short substeps.
                     # Fast cars cannot jump over a thin damaged wall between ticks.
-                    pieces=max(1,math.ceil((math.hypot(dx,dz)+(abs(wrap(angle-yaw))*math.hypot(vehicle_dimensions(c)[0],vehicle_dimensions(c)[2])/2 if c.get('constructionMachine') else 0.))/.28))
+                    pieces=max(1,math.ceil((math.hypot(dx,dz)+abs(wrap(angle-yaw))*math.hypot(vehicle_dimensions(c)[0],vehicle_dimensions(c)[2])/2)/.28))
                     q=p;actual=yaw
                     for i in range(1,pieces+1):
                         t=i/pieces;a=wrap(yaw+wrap(angle-yaw)*t)

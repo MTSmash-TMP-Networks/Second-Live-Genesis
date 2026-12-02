@@ -778,6 +778,84 @@ class GameOnlyTest(unittest.TestCase):
         self.assertFalse(world.blocked(n['position']))
         self.assertEqual(n['motionReset'],1)
 
+    def test_npc_overlap_recovery_without_cached_safe_point(self):
+        from types import SimpleNamespace
+        from village_maintenance import recover_pedestrian
+        from village_structure import prism_overlap
+        wall={'bounds':[[1.,0.,-2.],[.25,3.,4.]]}
+        body=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5])
+        world=SimpleNamespace(players={},terrain=SimpleNamespace(water=lambda x,z:0.),
+            village=SimpleNamespace(walk_height=lambda x,z,*ref:.1,npcs=[]),
+            solid_rows=lambda:iter([wall]),body_box=body,
+            blocked=lambda p:prism_overlap(*body(p),wall))
+        for role in ('eventRole','staffRole','driverCar','medicalState'):
+            n={'position':[1.125,.1,0.],'hp':100,'trail':[[0,1.125,.1,0,0,0]],role:'returning'}
+            world.village.npcs=[n]
+            self.assertTrue(world.blocked(n['position']))
+            self.assertTrue(recover_pedestrian(world,n,100.))
+            self.assertFalse(world.blocked(n['position']))
+            self.assertEqual(n['motionReset'],1);self.assertEqual(n['trail'],[])
+            self.assertLess(math.dist(n['position'],[1.125,.1,0.]),.75)
+            self.assertFalse(recover_pedestrian(world,n,101.))
+            self.assertEqual(n['motionReset'],1)
+
+    def test_pedestrian_search_preserves_floor_levels(self):
+        from types import SimpleNamespace
+        from village_maintenance import FootRoute
+        # A synthetic flight rises in small consecutive steps; two positions
+        # with identical X/Z can be at different reachable floor heights.
+        def height(x,z,reference=None):
+            top=.1+.15*max(0,min(8,math.floor((x-1.)/.25)+1))
+            return top if reference is None or top<=reference+.301 else .1
+        world=SimpleNamespace(terrain=SimpleNamespace(water=lambda x,z:0.),
+            village=SimpleNamespace(walk_height=height),
+            solid_rows=lambda:iter([]),body_box=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5]))
+        origin=[0.,.1,0.];goal=[3.25,1.3,0.]
+        route=FootRoute(world,origin,destination=goal,precision=.25,exact=True)
+        for _ in range(100):
+            route.advance()
+            if route.done:break
+        self.assertTrue(route.done);self.assertTrue(route.path)
+        self.assertAlmostEqual(route.path[-1][1],goal[1])
+        self.assertLess(math.dist(route.path[-1],goal),.04)
+        for a,b in zip([origin]+route.path,route.path):
+            self.assertLessEqual(abs(b[1]-a[1]),.301)
+
+    def test_original_native_interior_npc_navigation(self):
+        from village_structure import load_native_buildings,walker_overlap
+        from free_world import FreeWorld
+        from village_maintenance import pedestrian_step
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            village=world.village
+            world.players.clear();world.traffic.cars.clear()
+            for row in village.structure.rows.values():
+                if row['kind']!='house':continue
+                d=row['door'];parts=[p for p in village.structure.colliders[row['id']] if p.get('nativeInterior')]
+                self.assertGreaterEqual(len(parts),20)
+                packet=world.scene_packet()['buildings']
+                self.assertTrue(all(any(q['id']==p['id'] and q['bounds']==p['bounds'] for q in packet) for p in parts))
+                walls=[p for p in parts if p['node'].endswith('_End_Wall') and p['bounds'][0][1]<d['floor']+.3 and p['bounds'][1][1]>1.8]
+                self.assertTrue(walls)
+                for part in walls:
+                    b,s=part['bounds'];q=[b[0]+s[0]/2,d['floor'],b[2]+s[2]/2]
+                    self.assertTrue(walker_overlap(*world.body_box(q),part));self.assertTrue(world.blocked(q))
+                lane=-69.57 if d['side']==1 else -60.43
+                path=village.native_visit_route(row,lane)
+                self.assertTrue(path,row['id']+' no accessible measured ground-floor visit')
+                d['open']=False
+                npc={'position':path[1][:],'trail':[]}
+                for target in path[2:6]:
+                    for i in range(220):
+                        pedestrian_step(world,npc,target,.05,100.+i*.05,1.35)
+                        self.assertFalse(world.blocked(npc['position']),(row['id'],npc['position']))
+                        if math.hypot(npc['position'][0]-target[0],npc['position'][2]-target[2])<.055:break
+                    self.assertLess(math.hypot(npc['position'][0]-target[0],npc['position'][2]-target[2]),.06,(row['id'],target))
+                self.assertTrue(d['open'])
+
     def test_occasional_village_encounter_and_car_takeover(self):
         from free_world import FreeWorld
         from village_event import EVENT_SLOT, EVENT_AVATAR
@@ -1895,6 +1973,90 @@ class GameOnlyTest(unittest.TestCase):
                     y=world.village.walk_height(x,door['z'])
                     self.assertFalse(world.blocked([x,y,door['z']]),(row['id'],'blocked supermarket aisle',x))
                 self.assertTrue(all(p.get('hash') for p in fixtures))
+
+    def test_measured_vehicle_contact_no_invisible_bumper(self):
+        from free_traffic import car_intersects,contact_manifold,vehicle_solid_intersects
+        shape={'size':[1.8,1.1,3.8],'base':0.,'hull':[[-.65,-1.9],[.65,-1.9],[.9,-1.5],[.9,1.5],[.65,1.9],[-.65,1.9],[-.9,1.5],[-.9,-1.5]]}
+        c={'collisionShape':shape};p=[0.,.085,0.]
+        # A half-metre gap formerly intersected the generic 4.8 m box.
+        self.assertFalse(car_intersects(p,0.,[0.,.085,-4.3],0.,c,c))
+        self.assertIsNone(contact_manifold(p,0.,[0.,.085,-3.81],0.,(1.8,3.8),c,c))
+        self.assertTrue(car_intersects(p,0.,[0.,.085,-3.79],0.,c,c))
+        depth,n=contact_manifold(p,0.,[0.,.085,-3.79],0.,(1.8,3.8),c,c)
+        self.assertAlmostEqual(depth,.01);self.assertAlmostEqual(n[1],1.)
+        self.assertFalse(vehicle_solid_intersects(p,0.,{'bounds':[[.86,.2,-1.89],[.02,.5,.02]]},c))
+        self.assertTrue(vehicle_solid_intersects(p,0.,{'bounds':[[.6,.2,-1.89],[.02,.5,.02]]},c))
+
+    def test_actual_all_vehicle_outlines_and_push(self):
+        from free_world import FreeWorld
+        from village_structure import load_native_buildings
+        from free_traffic import car_intersects,contact_manifold,vehicle_dimensions,service_contact
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets);bank=profiles['vehicles']
+        self.assertEqual(len(bank),7)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles);traffic=world.traffic
+            for c in traffic.cars.values():
+                if c['assetModel'] in bank:self.assertEqual(c['collisionShape'],bank[c['assetModel']])
+            services=[traffic.service,world.medical]
+            for service in services:
+                self.assertEqual(service.collision_shape['collisionShape'],bank[service.collision_shape['assetModel']])
+                self.assertEqual(service.snapshot()['collisionShape'],service.collision_shape['collisionShape'])
+                manual=traffic.manual_service_car(service.collision_shape['id'],service,100.)
+                self.assertEqual(manual['collisionShape'],service.collision_shape['collisionShape'])
+            class Flat:
+                def height(self,x,z):return 0.
+                def water(self,x,z):return 0.
+            traffic.terrain=Flat();world.village.npcs=[];world.players.clear()
+            traffic.service=None;traffic.medical=None
+            def fixture(key,ident,pos):
+                return {'id':ident,'assetModel':key,'collisionShape':bank[key],'position':pos,'yaw':0.,'speed':0.,
+                        'hp':100,'owner':None,'npc':False,'parked':True,'towed':False}
+            for first in bank:
+                for second in bank:
+                    # Front-to-rear support planes are separated by a real
+                    # 8 cm gap. No collision, impulse or damage before contact.
+                    a=min(p[1] for p in bank[first]['hull']);b=max(p[1] for p in bank[second]['hull'])
+                    c=fixture(first,'first',[0.,.085,20.]);other=fixture(second,'second',[0.,.085,20.+a-b-.08])
+                    traffic.cars={'first':c,'second':other};start=other['position'][:]
+                    for i in range(1,5):
+                        q=[0.,.085,20.-i*.015]
+                        self.assertFalse(car_intersects(q,0.,start,0.,c,other),(first,second,'early contact'))
+                        self.assertIsNone(traffic.push_contact(world,c,c['position'],q,0.,.8,[],.05,100.))
+                        self.assertEqual(other['position'],start)
+                    p=c['position']
+                    for i in range(1,45):
+                        q=[0.,.085,20.-i*.015]
+                        if car_intersects(q,0.,start,0.,c,other):break
+                        p=q
+                    else:self.fail(str((first,second,'missing true contact')))
+                    c['position']=p
+                    self.assertIsNotNone(traffic.push_contact(world,c,p,q,0.,.8,[],.05,100.),(first,second))
+                    self.assertLess(other['position'][2],start[2])
+                    self.assertFalse(car_intersects(q,0.,other['position'],0.,c,other))
+                    self.assertEqual(other['hp'],100)
+            # Idle, unoccupied services and their manually driven copies
+            # must agree on their true geometry, without an extra AABB.
+            for service in services:
+                traffic.service=service if service is services[0] else None
+                traffic.medical=service if service is services[1] else None
+                service.position=[0.,.085,15.];service.yaw=0.;service.phase='idle';service.speed=0.
+                c=fixture('mid-engine-supercar','first',[0.,.085,20.]);traffic.cars={'first':c}
+                a=min(p[1] for p in c['collisionShape']['hull']);b=max(p[1] for p in service.collision_shape['collisionShape']['hull'])
+                front=service.position[2]+b-a
+                p=[0.,.085,front+.10];c['position']=p
+                self.assertFalse(service_contact(c,p,0.,service))
+                self.assertIsNone(traffic.push_contact(world,c,p,[0.,.085,front+.04],0.,.8,[],.05,100.))
+                for i in range(1,45):
+                    q=[0.,.085,front+.10-i*.015]
+                    if service_contact(c,q,0.,service):break
+                    p=q
+                else:self.fail('Missing service contact')
+                c['position']=p;old=service.position[:]
+                self.assertIsNotNone(traffic.push_contact(world,c,p,q,0.,.8,[],.05,100.))
+                self.assertLess(service.position[2],old[2])
+                self.assertFalse(service_contact(c,q,0.,service))
 
     def test_slow_vehicle_push_without_damage_or_overlap(self):
         from free_world import FreeWorld

@@ -66,11 +66,11 @@ class VillageEvent:
         self.phase='approach';self.deadline=now+22.;self.target_slot=None
         return True
 
-    def walk(self,goal,dt,now):
+    def walk(self,goal,dt,now,stop=0.):
         n=self.actor
         if now<n['stagger_until']:return False
         pace=1.6*(.65 if n['injured_legs'] else 1.)
-        return pedestrian_step(self.world,n,goal,dt,now,pace,avoid_npcs=True)
+        return pedestrian_step(self.world,n,goal,dt,now,pace,stop=stop,avoid_npcs=True)
 
     def line_of_sight(self,target):
         from free_world import ray_box
@@ -103,8 +103,8 @@ class VillageEvent:
         p=n['position'];q=target['position'];n['yaw']=math.atan2(p[0]-q[0],p[2]-q[2])
         shot=self.line_of_sight(target)
         if shot is None:
-            self.walk(q,dt,now)
-            if n.get('navBlocked',0.)>3. and not n.get('navPlan'):self.begin_theft(now)
+            self.walk(q,dt,now,stop=.72)
+            if (n.get('navBlocked',0.)>3. or n.get('navFailures',0)>=2) and not n.get('navPlan'):self.begin_theft(now)
             return
         n['weapon']='pistol'
         if now<n['next_action'] or now<n['stagger_until']:return
@@ -178,7 +178,7 @@ class VillageEvent:
             self.take_car(c,now)
         else:
             self.walk(goal,dt,now)
-            if n.get('navBlocked',0.)>3. and not n.get('navPlan'):
+            if (n.get('navBlocked',0.)>3. or n.get('navFailures',0)>=2) and not n.get('navPlan'):
                 self.release_reservation();n['navBlocked']=0.
 
     def finish(self,now):
@@ -249,5 +249,7 @@ class VillageEvent:
         else:
             n['weapon']=None
             if not self.observed(n['position'],45.):self.finish(now);return
-            goal=[n['position'][0],0.,8. if n['position'][2]>-30. else -70.]
+            lane=min(NPC_SIDEWALKS,key=lambda r:abs(r['x']-n['position'][0]))
+            x,z=lane['x'],8. if n['position'][2]>-30. else -70.
+            goal=[x,w.village.walk_height(x,z),z]
             self.walk(goal,dt,now)

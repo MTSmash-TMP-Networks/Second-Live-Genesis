@@ -227,7 +227,7 @@ class FreeWorld:
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
             self.terrain=load_terrain(db,legacy_boxes)
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
-        self.traffic=Traffic(self.terrain,self.clock)
+        self.traffic=Traffic(self.terrain,self.clock,self.native_buildings.get('vehicles'))
         self.village.vehicle_blocked=self.traffic.build_blocked
         self.traffic.place_initial(self)
         self.medical=MedicalService(self)
@@ -421,11 +421,11 @@ class FreeWorld:
             if self.medical.station:
                 yield self.medical.station['bounds'];yield self.medical.bounds()
         if self.village.regrow(occupied()):self.revision+=1
-    def vehicle_damage_trees(self,position,yaw,speed):
+    def vehicle_damage_trees(self,position,yaw,speed,vehicle=None):
         if abs(speed)<3.2:return False
         changed=False
         for row in self.village.rows.values():
-            if row['kind']!='tree' or row['hp']<=0 or not vehicle_solid_intersects(position,yaw,row):continue
+            if row['kind']!='tree' or row['hp']<=0 or not vehicle_solid_intersects(position,yaw,row,vehicle):continue
             # Game damage values; a hard contact fells the trunk, slower
             # contacts weaken it. Persist the existing health/regrowth state.
             damage=min(100,max(12,round(abs(speed)*15)))
@@ -434,23 +434,23 @@ class FreeWorld:
             changed=True
         if changed:self.revision+=1
         return changed
-    def vehicle_damage_structure(self,position,yaw,speed):
+    def vehicle_damage_structure(self,position,yaw,speed,vehicle=None):
         # Fictional arcade destruction: only the contacted wall/door/furniture
         # cells, never an entire building. The saved damage and colliders use
         # the same Voronoi pieces as ordinary building damage.
         if abs(speed)<3.2:return False
         strong=abs(speed)>=6.0
         probes=[position]
-        if strong:
+        if strong and not (vehicle and vehicle.get('collisionShape')):
             sign=1 if speed>=0 else -1
             probes.append([position[0]-math.sin(yaw)*sign*.65,position[1],position[2]-math.cos(yaw)*sign*.65])
         structure=self.village.structure
         candidates=[]
         for part in structure.targets(position,5.):
             if part.get('axes',[0,0,0])[2]==1 and not part.get('furniture'):continue
-            if any(vehicle_solid_intersects(q,yaw,part) for q in probes):
+            if any(vehicle_solid_intersects(q,yaw,part,vehicle) for q in probes):
                 candidates.append(part)
-        service_changed=self.service_damage.collision(position,yaw,100 if strong else 35,self.clock())
+        service_changed=self.service_damage.collision(position,yaw,100 if strong else 35,self.clock(),vehicle)
         if not candidates:return service_changed
         # Stable, bounded transaction: prefer cells closest to the contact.
         candidates.sort(key=lambda part:distance_to_box(position,*part['bounds']))

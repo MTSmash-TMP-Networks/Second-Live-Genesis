@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.68
+
+- CI: keep fast updater, offline game and renderer checks automatic; move complete Docker/GLB/HTTP/Chromium integration to a separate manual workflow. Local build validation, exact main-SHA update gate and rollback remain intact.
+
+- Build-measured original interior partition walls, door apertures and open leaves, plus market backroom obstacles with matching server/client collision volumes.
+- Measured accessible native house visit routes, height-aware local A* and door-aware walking; reject unreachable destinations instead of repeatedly walking into walls.
+- Bounded overlap recovery across pedestrian roles and reset client interpolation after correction.
+- Fix legacy collider rows without native door metadata.
+- Asset-bound convex outlines from the five original passenger car GLBs and both service vehicles; use matching contact normals, footprint tests and safe pushing for all manual and idle vehicles. Verify both LODs and all 49 model pairings.
+- Regression tests for original house access, overlapping NPCs without safe history and multi-level path nodes.
+
 ## 0.15.67
 
 - Independent original house glazing, shared and persisted pane damage, bounded glass shards, exact pane repair and matching shell openings.

@@ -184,6 +184,8 @@ class RecoverySearch:
 class TowService:
     def __init__(self,traffic,world):
         self.traffic=traffic;self.world=world;self.station=choose_station(world);self.target=None;self.phase='idle'
+        from free_traffic import service_vehicle_shape
+        self.collision_shape=service_vehicle_shape(world,'tow-service')
         init_service_health(self)
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
         self.yaw=math.pi/2;self.speed=0.;self.search=None;self.path=[];self.revision=-1
@@ -199,13 +201,14 @@ class TowService:
                 'kind':'tow-service','assetModel':'tow-truck',
                 'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'target':self.target,'job':self.job,'reason':self.reason,
                 'queued':sum(recovery_at(c) is not None and not c.get('towed') for c in self.traffic.cars.values()),
-                'width':2.5,'length':6.6,'height':2.65}
+                **self.collision_shape}
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p;yaw=self.yaw if yaw is None else yaw
-        a,b=abs(math.cos(yaw)),abs(math.sin(yaw));w=2.5*a+6.6*b;l=2.5*b+6.6*a
-        return [[p[0]-w/2,p[1]+.12,p[2]-l/2],[w,2.65,l]]
+        from free_traffic import car_bounds
+        return car_bounds(p,yaw,self.collision_shape)
     def blocks(self,b,s):
-        return bool(self.station and not getattr(self,'manualCar',None) and overlap_box(b,s,*self.bounds()))
+        from free_traffic import intersects
+        return bool(self.station and not getattr(self,'manualCar',None) and intersects(self.position,self.yaw,(b,s),self.collision_shape))
     def reserved(self,b,s):
         return bool(self.station and overlap_box(b,s,*self.station['bounds']))
     def start_plan(self,world,destination,now,phase):
@@ -247,19 +250,17 @@ class TowService:
     def dynamic_clear(self,world,p,yaw,ignore=None,parts=None):
         b,s=self.bounds(p,yaw)
         if max(abs(p[0]),abs(p[2]))>146. or self.traffic.terrain.water(p[0],p[2])>p[1]+.05:return False
-        from village_structure import prism_overlap
+        from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects
         for part in (world.solid_rows() if parts is None else parts):
-            if prism_overlap(b,s,part):return False
-        medical=getattr(self.traffic,'medical',None)
-        if medical and medical.blocks(b,s):return False
-        from free_traffic import car_bounds
+            if vehicle_solid_intersects(p,yaw,part,self.collision_shape):return False
+        if service_contact(self.collision_shape,p,yaw,getattr(self.traffic,'medical',None)):return False
         for c in self.traffic.cars.values():
             if c['id']==ignore or c.get('towed'):continue
-            if overlap_box(b,s,*car_bounds(c['position'],c['yaw'],c)):return False
+            if car_intersects(p,yaw,c['position'],c['yaw'],self.collision_shape,c):return False
         for r in world.players.values():
-            if not r.get('vehicle') and overlap_box(b,s,*world.body_box(r['position'])):return False
+            if not r.get('vehicle') and intersects(p,yaw,world.body_box(r['position']),self.collision_shape):return False
         for r in world.village.npcs:
-            if r['hp']>0 and overlap_box(b,s,*world.body_box(r['position'])):return False
+            if r['hp']>0 and intersects(p,yaw,world.body_box(r['position']),self.collision_shape):return False
         return True
     def move(self,world,dt,parts):
         self.speed=0.

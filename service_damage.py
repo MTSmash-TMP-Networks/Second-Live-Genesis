@@ -85,15 +85,14 @@ class ServiceDamage:
             service.speed=0.;service.destroyed_at=now
         return True
 
-    def collision(self,position,yaw,amount,now):
-        from free_traffic import vehicle_solid_intersects, car_bounds
+    def collision(self,position,yaw,amount,now,vehicle=None):
+        from free_traffic import vehicle_solid_intersects, service_contact
         changed=False
         for service,part in self.parts():
-            if part.get('hp',100)>0 and vehicle_solid_intersects(position,yaw,part):
+            if part.get('hp',100)>0 and vehicle_solid_intersects(position,yaw,part,vehicle):
                 changed=self.hit_part(service,part,amount,now) or changed
-        b,s=car_bounds(position,yaw)
         for service in self.services():
-            if service.blocks(b,s):changed=self.hit_vehicle(service,amount,now,position) or changed
+            if service_contact(vehicle,position,yaw,service):changed=self.hit_vehicle(service,amount,now,position) or changed
         return changed
 
     def clear_for_repair(self,parts):
