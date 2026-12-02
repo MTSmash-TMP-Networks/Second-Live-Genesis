@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.69
+
+- Predict nearby moving vehicle corridors and perform continuous collision-safe pedestrian evasions, with short visual hop and sprint, across ordinary, staff, returning and encounter NPCs.
+- Resolve real pedestrian contacts as soft game-actor interactions rather than hard traffic stops for manual, AI, passive and emergency vehicle movement. Preserve actual building/car obstacles and safe loading/parking checks.
+- Keep existing non-graphic NPC fall/damage cooldown and prevent invisible downed actors or repeat per-tick damage. Displace real player avatars when safe without adding a PvP damage rule.
+- Fast offline regressions for clear/blocked evasion, slow moving vehicle contact, protected player displacement, tow truck, ambulance and normal AI traffic.
+
 ## 0.15.68
 
 - CI: keep fast updater, offline game and renderer checks automatic; move complete Docker/GLB/HTTP/Chromium integration to a separate manual workflow. Local build validation, exact main-SHA update gate and rollback remain intact.

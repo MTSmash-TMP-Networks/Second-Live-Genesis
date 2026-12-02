@@ -37,7 +37,12 @@ jobs:
             GameOnlyTest.test_measured_vehicle_contact_no_invisible_bumper \
             GameOnlyTest.test_slow_vehicle_push_without_damage_or_overlap \
             GameOnlyTest.test_crash_transfers_momentum_even_to_destroyed_car \
-            GameOnlyTest.test_directional_vehicle_contact
+            GameOnlyTest.test_directional_vehicle_contact \
+            GameOnlyTest.test_pedestrians_evade_approaching_vehicle_with_clear_side \
+            GameOnlyTest.test_vehicle_pedestrians_are_not_rigid_stops \
+            GameOnlyTest.test_automatic_service_and_traffic_pass_pedestrians \
+            GameOnlyTest.test_vehicle_pedestrian_overlap_recovery \
+            GameOnlyTest.test_former_driver_lifetime_and_vehicle_impact
   renderer:
     name: Renderer build and offline JS regressions
     runs-on: ubuntu-24.04

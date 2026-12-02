@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.68 · NPC-Wegfindung und Original-Innenwände**
+**v0.15.69 · Fußgänger-Ausweichverhalten und Fahrzeugkontakt**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.69
+
+- NPCs erkennen herannahende Fahrzeuge anhand der aktuellen Bewegung und suchen einen freien seitlichen Ausweichweg. Kurzer Sprint und sichtbarer Ausweichsprung; keine Bewegung durch Wände oder andere Fahrzeuge.
+- Menschen sind keine starren Fahrzeughindernisse mehr. Wenn kein Ausweichweg vorhanden ist, greift beim tatsächlichen Kontakt die vorhandene nichtgrafische Sturz-/Schadenslogik. Langsame Berührungen verschieben den Fußgänger, sofern Platz vorhanden ist. Autos verlieren nur einen kleinen Teil der Geschwindigkeit.
+- Normale KI-Fahrzeuge werden vorsichtiger, bleiben aber nicht dauerhaft an Fußgängern hängen. Abschleppwagen, Krankenwagen, Schiebe- und Unfallbewegungen nutzen dieselbe Regel. Park-, Verlade-, Wand- und Fahrzeugkollisionen bleiben aktiv.
+- Echte Mitspieler werden bei sicherer Ausweichposition verschoben, ohne neue PvP-Schadensregel. Serverkorrektur verhindert Rücksprünge in den Fahrzeugkörper.
+- Neue gezielte Offline-Regressionen in den schnellen GitHub-Pflichtprüfungen.
 
 ## GitHub-Prüfungen (ab 0.15.68)
 
