@@ -1,5 +1,5 @@
 """Shared, bounded creative world. Account IDs and private room state never leave the server."""
-import hashlib,json,math,secrets,sqlite3,threading,time
+import hashlib,json,math,secrets,sqlite3,threading,time,logging
 from contextlib import closing
 from pathlib import Path
 from world_capture import CaptureError
@@ -198,6 +198,10 @@ class FreeWorld:
     def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None,native_buildings=None):
         self.path=Path(path)/'free_world.sqlite3';self.clock=clock
         self.lock=threading.RLock();self.players={};self.blocks={};self.revision=0
+        self._simulation_active=False;self._simulation_thread=None
+        self._simulation_stop=threading.Event()
+        self._tick_overruns=0;self._tick_late_ms=0.;self._tick_count=0
+        self._texture_snapshot_cache={}
         self.damage_profiles=damage_profiles or {'pistol':(25,1,1),'m16':(40,2,2),'rifle':(90,4,4)}
         self.model_library=model_library;self.models={}
         self.native_buildings=native_buildings or {}
@@ -474,6 +478,58 @@ class FreeWorld:
     @staticmethod
     def vehicle_explosion_spawn():
         return list(SPAWN)
+    def start_simulation(self):
+        """Real server cadence; independent of the number of HTTP requests.
+
+        The original fixed traffic/NPC integration steps remain authoritative.
+        This thread owns no parallel world state and does not change physics
+        accuracy. The lock still serializes ticks, controls and world edits.
+        Tests using a synthetic clock can retain explicit request-driven ticks.
+        """
+        with self.lock:
+            if self._simulation_active:return
+            self._simulation_stop.clear();self._simulation_active=True
+            thread=threading.Thread(target=self._simulation_loop,name='second-live-world-tick',daemon=True)
+            self._simulation_thread=thread
+            try:thread.start()
+            except BaseException:
+                self._simulation_active=False;self._simulation_thread=None;raise
+
+    def stop_simulation(self):
+        self._simulation_stop.set()
+        thread=self._simulation_thread
+        if thread is not None and thread is not threading.current_thread():thread.join()
+        self._simulation_thread=None
+        self._simulation_active=False
+
+    def _simulation_loop(self):
+        # Match the existing vehicle integration step (20 Hz). A missed
+        # deadline is not another independent simulation tick: the existing
+        # accumulators integrate elapsed time with their bounded catch-up.
+        period=.05
+        deadline=time.monotonic()+period
+        try:
+            while not self._simulation_stop.wait(max(0.,deadline-time.monotonic())):
+                started=time.monotonic()
+                with self.lock:
+                    if self._simulation_stop.is_set():break
+                    now=self.clock();self.prune(now)
+                    if self.players:
+                        self._tick_late_ms=round(max(0.,time.monotonic()-deadline)*1000,2)
+                        self.tick_village(now)
+                        self._tick_count+=1
+                finished=time.monotonic()
+                if finished>deadline+period:
+                    self._tick_overruns+=1
+                    # Yield to queued controls/HTTP requests instead of
+                    # spinning through a backlog of expired timer deadlines.
+                    deadline=finished+.001
+                else:deadline+=period
+        except Exception:
+            logging.exception('Free World scheduled simulation failed; reverting to request-driven ticks')
+        finally:
+            self._simulation_active=False
+
     def tick_village(self,now):
         start=time.perf_counter();self._simulating=True;self._solid_index=None;self._solid_key=None
         try:
@@ -489,18 +545,23 @@ class FreeWorld:
             self.medical.tick(now)
             self.traffic.separate_pedestrians(self)
             self.simulation_timing={'totalMs':round((time.perf_counter()-start)*1000,2),
-                'npcMs':round((npc_done-start)*1000,2),'trafficMs':round((traffic_done-npc_done)*1000,2)}
+                'npcMs':round((npc_done-start)*1000,2),'trafficMs':round((traffic_done-npc_done)*1000,2),
+                'clock':'fixed' if self._simulation_active else 'request',
+                'tickHz':20 if self._simulation_active else None,
+                'lateMs':self._tick_late_ms,'overruns':self._tick_overruns,'ticks':self._tick_count}
         finally:
             self._simulating=False;self._solid_index=None;self._solid_key=None
     def prune(self,now):
         for player,row in list(self.players.items()):
             if now-row['seen']>=L['leaseSeconds']:
                 self.traffic.release(player,row,now);self.players.pop(player,None)
+                self._texture_snapshot_cache.pop(player,None)
     def disconnect(self,player):
         with self.lock:
             row=self.players.get(player)
             if row:self.traffic.release(player,row,self.clock())
             self.players.pop(player,None)
+            self._texture_snapshot_cache.pop(player,None)
             self.day.forget(player)
     def member(self,player,lease=None,require_lease=True):
         self.prune(self.clock());row=self.players.get(player)
@@ -511,7 +572,15 @@ class FreeWorld:
     def own_textures(self,player):
         with closing(sqlite3.connect(self.path)) as db:
             return [{'id':i,'name':n} for i,n in db.execute('SELECT id,name FROM textures WHERE owner=? ORDER BY rowid',(player,))]
+    def snapshot_textures(self,player):
+        # The player's immutable texture listing changes only on upload,
+        # deletion or a new session. Avoid opening SQLite on every drive poll.
+        if player not in self._texture_snapshot_cache:
+            self._texture_snapshot_cache[player]=self.own_textures(player)
+        return self._texture_snapshot_cache[player]
+
     def snapshot(self,player,row,revision=-1,corrected=False,notice='',scene_epoch=None):
+        snapshot_start=time.perf_counter()
         # Revision is an optional cache hint, not a prerequisite for any
         # action. Missing, null and non-integer values request a full snapshot.
         # Normalize before any ordering or equality comparison (bool is not
@@ -523,12 +592,13 @@ class FreeWorld:
         wall_time=self.day.wall()
         peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
         corrected=corrected or bool(row.pop('vehiclePushed',False))
-        out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.own_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
+        out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.snapshot_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
         if revision<0:
             out['terrain']=self.terrain.doc
             out['terrainVisual']=self.terrain.visual_packet()
         out['terrainEdits']=list(self.earth_edits.items())
         out['vehicle']=row.get('vehicle')
+        out['driveAck']=row.get('driveSeq',-1)
         out['vehicles']=self.traffic.snapshot(self.players)
         out['trafficTime']=self.traffic.simulation_time()
         out['simulationTiming']=getattr(self,'simulation_timing',{})
@@ -559,6 +629,7 @@ class FreeWorld:
                             **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()]
             out['villageRoads']=ROADS
             out['blocks']=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()]
+        out['snapshotMs']=round((time.perf_counter()-snapshot_start)*1000,2)
         return out
     def enter(self,player,profile):
         with self.lock:
@@ -566,6 +637,7 @@ class FreeWorld:
             if player in self.players:self.traffic.release(player,self.players[player],now)
             row={'slot':profile['slot'],'nickname':profile['nickname'],'avatar':profile['avatar'],'lease':secrets.token_urlsafe(24),'seen':now,'move_at':now,'edit_at':-100.,'pulse_at':-100.,'position':list(SPAWN),'yaw':0.,'stance':'walk','weapon':None,'seat':None,'seat_return':None,'vehicle':None,'hp':100,'life':1,'score':0,'shield':now+3}
             self.players[player]=row
+            self._texture_snapshot_cache.pop(player,None)
             # Initial NPC snapshots must use the current simulation timeline,
             # even after the world has been idle for a long time.
             self.tick_village(now)
@@ -964,15 +1036,27 @@ class FreeWorld:
     def request(self,player,data):
         with self.lock:
             now=self.clock();row=self.member(player,data.get('lease'));op=data.get('action')
-            self.tick_village(now)
+            # In production the scheduler, not HTTP polling, advances the
+            # world. A small input request never builds a full world snapshot.
+            if not self._simulation_active:self.tick_village(now)
+            if op=='drive_input':
+                need(type(data.get('driveSeq')) is int and 0<=data['driveSeq']<=9007199254740991,'Ungueltige Steuersequenz')
+                if (type(data.get('life')) is not int or data['life']!=row['life'] or
+                    not row.get('vehicle') or data.get('vehicleId')!=row['vehicle']):
+                    return {'applied':False,'driveAck':row.get('driveSeq',-1)}
+                applied=self.traffic.control(player,row,data,now)
+                row['seen']=now
+                return {'applied':bool(applied),'driveAck':row.get('driveSeq',-1)}
             if op in ('leave','abandon'):
                 self.traffic.release(player,row,now)
+                self._texture_snapshot_cache.pop(player,None)
                 del self.players[player];return {'left':True}
             if op=='texture_delete':
                 i=data.get('id');need(isinstance(i,str),'Ungueltige Textur')
                 need(not any(x['texture']==i for x in self.blocks.values()),'Textur wird noch verwendet',409)
                 with closing(sqlite3.connect(self.path)) as db,db:
                     need(db.execute('DELETE FROM textures WHERE id=? AND owner=?',(i,player)).rowcount==1,'Textur nicht vorhanden',404)
+                self._texture_snapshot_cache.pop(player,None)
                 row['seen']=now;return self.snapshot(player,row,data.get('revision'),scene_epoch=data.get('sceneEpoch'))
             if op=='update':
                 corrected=self.update(row,data,now);row['seen']=now
@@ -1012,7 +1096,8 @@ class FreeWorld:
                     need(db.execute('SELECT COUNT(*) FROM textures').fetchone()[0]<L['maxTextures'] and db.execute('SELECT COUNT(*) FROM textures WHERE owner=?',(player,)).fetchone()[0]<L['maxOwnTextures'],'Texturlimit erreicht',409)
                     db.execute('INSERT INTO textures(id,owner,name,data) VALUES(?,?,?,?)',(i,player,name,blob))
             row['seen']=self.clock()
-            return {'added':i,'textures':self.own_textures(player)}
+            self._texture_snapshot_cache.pop(player,None)
+            return {'added':i,'textures':self.snapshot_textures(player)}
     def texture(self,player,i):
         with self.lock:
             if not self.room_can_read_asset(player,i,'texture'):self.member(player,require_lease=False)

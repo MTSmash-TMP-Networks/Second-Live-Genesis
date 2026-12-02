@@ -1685,6 +1685,28 @@ console.log('Original workshop replaces all generated building pieces, not just 
  assert.ok(motion.starvedMs>0);
 }
 console.log('Owner vehicle adaptive interpolation, burst recovery and confirmed motion limit verified');
+{
+ // Render the same confirmed server instant for all road users.
+ const own=new VehicleMotion(),other=new VehicleMotion(),walker=new VillageNpcMotion();
+ const row={position:[0,0,0],yaw:0,speed:5,steer:0,npc:false,driverSlot:0,spawnSeq:0};
+ for(let i=0;i<10;i++){
+  const seconds=100+i*.05,received=1000+i*50;
+  own.push({...row,position:[i*.25,0,0]},seconds,received);
+  other.push({...row,driverSlot:1,position:[i*.25,0,2]},seconds,received);
+  walker.push({position:[i*.25,0,4],yaw:0,motionTime:seconds,serverTime:seconds,motionReset:0,velocity:[5,0,0],moving:true},received);
+  const a=own.frame(received,true),b=other.frame(received,false,own.playhead),n=walker.frame(received,.05,own.playhead/1000);
+  assert.ok(Math.abs(a.position[0]-b.position[0])<1e-6);
+  assert.ok(Math.abs(a.position[0]-n.position[0])<1e-6);
+ }
+ assert.ok(own.delayMs<145,'regular LAN traffic should not use the former 145ms minimum buffer');
+ // A pitched car's lower front is not a flat footprint floating in space.
+ const tilted={position:[0,1,0],yaw:0,bodyPhysics:true,pitch:.6,roll:0,
+  width:2,height:1.6,length:4,collisionShape:{size:[2,1.6,4],base:.12,hull:[[-1,-2],[1,-2],[1,2],[-1,2]]}};
+ assert.equal(vehicleBlocked([tilted],0,0,1.4,1.6),true);
+ assert.equal(vehicleBlocked([tilted],0,0,-1.7,.3),false);
+ assert.equal(vehicleBlocked([tilted],8,0,0),false);
+}
+console.log('Shared confirmed vehicle/NPC timeline, lower LAN delay and full tilted chassis SAT verified');
 
 {
  const raw=new THREE.Group(),mat=new THREE.MeshStandardMaterial();

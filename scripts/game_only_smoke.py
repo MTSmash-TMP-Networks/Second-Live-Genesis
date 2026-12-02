@@ -191,6 +191,57 @@ class GameOnlyTest(unittest.TestCase):
             self.assertNotIn('a',world.players)
 
 
+    def test_sequenced_drive_commands_and_independent_world_clock(self):
+        import time
+        from free_world import FreeWorld
+        from free_traffic import _chassis_axes,_frame_edges,chassis_frame,frame_edges,chassis_overlap
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            a=world.enter('a',{'slot':0,'nickname':'Driver','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];car=world.traffic.cars['car-11']
+            p=car['position'][:];row['position']=[p[0]+2.,0.,p[2]]
+            def req(action,**extra):
+                return world.request('a',{'action':action,'lease':a['lease'],'life':row['life'],**extra})
+            req('vehicle_enter',id=car['id'])
+            result=req('drive_input',vehicleId=car['id'],driveSeq=3,drive=[1.,1.],handbrake=False)
+            self.assertEqual(result,{'applied':True,'driveAck':3})
+            self.assertEqual(car['input'],[1.,1.])
+            # Full state requests can finish after a more recent command.
+            req('update',vehicleId=car['id'],driveSeq=2,drive=[-1.,-1.],handbrake=True)
+            self.assertEqual(car['input'],[1.,1.]);self.assertFalse(car['handbrake'])
+            self.assertFalse(req('drive_input',vehicleId='other',driveSeq=4,drive=[-1.,0.])['applied'])
+            self.assertTrue(req('drive_input',vehicleId=car['id'],driveSeq=4,drive=[0.,0.],handbrake=True)['applied'])
+            self.assertEqual(car['input'],[0.,0.]);self.assertTrue(car['handbrake'])
+            self.assertEqual(req('update',vehicleId=car['id'],driveSeq=4,drive=[1.,1.])['driveAck'],4)
+            self.assertEqual(car['input'],[0.,0.])
+            # Same immutable hull and exact angles reuse collision axes.
+            f=chassis_frame([0.,0.,0.],.4,{'bodyPhysics':True,'pitch':.15,'roll':-.10})
+            _frame_edges.cache_clear()
+            self.assertEqual(frame_edges(f),frame_edges(f))
+            self.assertEqual(_frame_edges.cache_info().hits,1)
+            self.assertTrue(chassis_overlap(f,f))
+            _chassis_axes.cache_clear()
+            self.assertEqual(_chassis_axes(.4,.15,-.1),_chassis_axes(.4,.15,-.1))
+            self.assertEqual(_chassis_axes.cache_info().hits,1)
+        # A real thread advances the game with no HTTP traffic.
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp)
+            world.enter('a',{'slot':0,'nickname':'Driver','avatar':DEFAULT_AVATAR})
+            initial=world.traffic.simulation_time()
+            world.start_simulation()
+            try:
+                deadline=time.monotonic()+3.
+                while world._tick_count<3 and time.monotonic()<deadline:time.sleep(.02)
+                self.assertGreaterEqual(world._tick_count,3)
+                with world.lock:
+                    self.assertGreater(world.traffic.simulation_time(),initial+.09)
+                    self.assertEqual(world.simulation_timing['clock'],'fixed')
+                    self.assertEqual(world.simulation_timing['tickHz'],20)
+            finally:world.stop_simulation()
+            self.assertFalse(world._simulation_active)
+            self.assertIsNone(world._simulation_thread)
+
     def test_player_vehicle_enters_water_sinks_and_releases_driver(self):
         from free_world import FreeWorld
         from free_traffic import HEIGHT,recovery_at,vehicle_condition,reset_motion

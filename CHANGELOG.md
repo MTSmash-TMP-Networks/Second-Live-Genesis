@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.76
+
+- Schedule the authoritative Free World independently of request cadence; maintain existing fixed integration steps, bounded catch-up and one authoritative state.
+- Prioritize sequenced driving input over pending snapshots, with validation and stale command rejection. Cache private texture listings between actual mutations.
+- Reuse exact chassis rotation and edge calculations; remove unnecessary planar SAT projection arrays and use the real 3D hull for tilted browser collisions.
+- Lower the adaptive local vehicle buffer for stable networks, synchronize confirmed road-user presentation time, and render the minimap from cached static geometry and live visible poses each frame.
+- Preserve existing quality choices; add regression coverage and timing diagnostics. Target-machine latency/FPS and remaining event timing require measurement.
+
 ## 0.15.75
 
 - Offload independent NPC foot-route and native market path searches into bounded spawn-based Python processes using isolated geometry snapshots; keep all authoritative collision checks and mutations ordered in the host.

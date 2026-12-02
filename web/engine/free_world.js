@@ -556,7 +556,7 @@ export class FreeWorldView{
     continue;
    }
    if(p.slot<0){
-    const pose=a.motion?.frame(now,dt);
+    const pose=a.motion?.frame(now,dt,this.traffic.presentationTime);
     if(!pose)continue;
     let position=pose.position;
     if(a.downSince!==undefined){position=p.position;}
