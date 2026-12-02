@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.73 · GLB-Texturfarben und Fahrer-Kabinenpassung**
+**v0.15.74 · Unveränderte GLB-Originalmaterialien**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.74
+
+- Importierte Modelle behalten direkt die vom GLTFLoader erzeugten Originalmaterialien mit allen Materialfaktoren, Texturen, Vertexfarben, Transparenzen und PBR-Eigenschaften. Keine künstliche Hautfarbkorrektur, keine Materialersetzung und kein globaler Schadensfarbfaktor. Die bisherigen Farbmodi und ihre Bedienoption entfallen. Unlit-Materialien bleiben unbeleuchtet und umgehen die filmische Tonkurve; PBR-Materialien reagieren weiterhin auf die tatsächliche Weltbeleuchtung.
+- Die gespeicherten GLB-Dateien bleiben bytegenau erhalten; kein erneuter Upload nötig. Die bestehende Kollisions-, Physik-, Treffer- und Zerstörungslogik bleibt unverändert.
+- Ergänzt einen verpflichtenden, kleinen Chromium-WebGL-Farbtest mit echten eingebetteten PNG-Texturen, Materialfaktoren, linearen Vertexfarben und native-PBR-Referenzvergleich. Kein vollständiger Welt- oder Asset-Download erforderlich. Die konkrete betroffene GLB-Datei ist noch nicht verfügbar; ihre Originalfarben und die tatsächliche Darstellung im Spiel müssen separat verglichen werden.
 
 ## Neu in 0.15.73
 
@@ -43,7 +49,7 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 
 ## GitHub-Prüfungen (ab 0.15.68)
 
-- **Automatisch bei Pull Requests und Push auf main:** schnelle Pflichtprüfungen in `game-checks.yml`: Python-Syntax, Host-Updater, die vollständige Offline-Spielregressionssuite (einschließlich expliziter Asset-Skips ohne heruntergeladene Modelle/Audio) sowie der Docker-Renderer-Target-Build mit den bestehenden JavaScript-, Physik-, Geometrie-, Avatar- und Audio-Tests. Keine externen Spielasset-Downloads, vollständige Spielcontainer oder Chromium-Installation.
+- **Automatisch bei Pull Requests und Push auf main:** schnelle Pflichtprüfungen in `game-checks.yml`: Python-Syntax, Host-Updater, die vollständige Offline-Spielregressionssuite (einschließlich expliziter Asset-Skips ohne heruntergeladene Modelle/Audio) sowie der Docker-Renderer-Target-Build mit den bestehenden JavaScript-, Physik-, Geometrie-, Avatar- und Audio-Tests. Keine externen Spielasset-Downloads oder vollständige Spielcontainer. Der kleine GLB-Pixeltest nutzt den auf dem Ubuntu-Runner vorhandenen Chrome-Browser.
 - **Optional bei Bedarf:** Actions → Full game integration checks → Run workflow (nach Übernahme in den Hauptbranch). `game-full-checks.yml` enthält den bisherigen vollständigen Docker-Build, die Original-GLB-/WAV-HTTP-Prüfung sowie den authentifizierten Chromium-WebGL-Test mit Screenshot.
 - **Lokale Installation und Updates:** Der vollständige Dockerfile-Build einschließlich Asset-Prüfung und Serverregressionen sowie der isolierte Starttest und Rollback bleiben unverändert. Die automatische Freigabe wartet weiterhin auf erfolgreiche `game-checks.yml`-Push-Checks der exakten main-Revision; diese sind nun die schnellen Pflichtprüfungen. Ein grüner Standard-Check ersetzt nicht die optionale Browser-/Originalmodellprüfung.
 

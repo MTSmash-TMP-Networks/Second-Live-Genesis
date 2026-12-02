@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.74
+
+- Remove corrective import color modes, synthetic materials and damage color multiplication. Retain the native glTF materials and color-space assignments; preserve unlit colors without the room's filmic tone curve.
+- Validate embedded PNG decoding, linear material/vertex factors and native PBR reference pixels using a small mandatory real-browser WebGL test. Keep uploaded GLB bytes, physics and hit/destruction behavior unchanged.
+
 ## 0.15.73
 
 - Add reversible texture-priority and neutral-factor GLB color views alongside authored GLB and PBR modes. Avoid multiplying already-colored albedo by duplicate RGB tints; retain vertex alpha and untextured colors.

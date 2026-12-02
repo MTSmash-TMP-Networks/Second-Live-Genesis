@@ -3,76 +3,11 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 
-// glTF normally multiplies linear baseColorFactor, decoded sRGB texture
-// and linear COLOR_0. Exporters can bake the full color into the texture
-// but leave a colored factor/vertex tint, causing a second coloration.
-// Keep exact authored reference and PBR available, never rewrite the GLB.
-const IMPORT_COLOR_MODES=['texture','untinted','original','scene'];
-const colorMode=mode=>IMPORT_COLOR_MODES.includes(mode)?mode:'texture';
-export function originalModelColorMode(){
- try{return colorMode(typeof sessionStorage!=='undefined'?sessionStorage.getItem('sl_import_color_v2'):null);}
- catch{return 'texture';}
-}
-export function importedMaterialPair(material){
- const lit=material;
- // Color maps are sRGB, normal/roughness maps remain linear data.
- if(lit.map&&lit.map.colorSpace!==THREE.SRGBColorSpace){lit.map.colorSpace=THREE.SRGBColorSpace;lit.map.needsUpdate=true;}
- if(lit.emissiveMap&&lit.emissiveMap.colorSpace!==THREE.SRGBColorSpace){lit.emissiveMap.colorSpace=THREE.SRGBColorSpace;lit.emissiveMap.needsUpdate=true;}
- if(lit.isMeshBasicMaterial)lit.toneMapped=false;
- const original=new THREE.MeshBasicMaterial({
-  name:(lit.name||'GLB material')+' · Originalfarben',color:lit.color?.clone()||new THREE.Color(1,1,1),
-  map:lit.map||null,vertexColors:!!lit.vertexColors,alphaMap:lit.alphaMap||null,
-  transparent:lit.transparent,opacity:lit.opacity,alphaTest:lit.alphaTest,side:lit.side,
-  depthTest:lit.depthTest,depthWrite:lit.depthWrite,toneMapped:false,fog:false,visible:lit.visible
- });
- const untinted=original.clone(),texture=original.clone();
- untinted.name=(lit.name||'GLB material')+' · Neutraler Materialfaktor';
- texture.name=(lit.name||'GLB material')+' · Texturfarben';
- // No texture or vertex color? Preserve the only authored color source.
- if(lit.map||lit.vertexColors){untinted.color.setRGB(1,1,1);texture.color.setRGB(1,1,1);}
- if(lit.map&&lit.vertexColors){
-  // Ignore COLOR_0 RGB for already-colored textures, but preserve alpha.
-  texture.onBeforeCompile=shader=>{
-   shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',
-    '#ifdef USE_COLOR_ALPHA\n diffuseColor.a *= vColor.a;\n#endif');
-  };
-  texture.customProgramCacheKey=()=> 'sl-import-texture-priority-v1';
- }
- const variants={original,untinted,texture,scene:lit};
- const baseColors=Object.fromEntries(Object.entries(variants).map(([key,m])=>[key,m.color?.clone()||null]));
- return {lit,original,untinted,texture,variants,baseColors,color:baseColors.scene,originalColor:baseColors.original};
-}
-function collectImportedMaterials(root){
- const pairs=new Map(),meshes=[];
- root.traverse(o=>{
-  if(!o.isMesh||!o.material)return;
-  const array=Array.isArray(o.material),materials=array?o.material:[o.material];
-  const refs=materials.map(m=>{
-   if(!pairs.has(m))pairs.set(m,importedMaterialPair(m));
-   return pairs.get(m);
-  });
-  meshes.push({mesh:o,array,refs});
- });
- return {pairs:[...pairs.values()],meshes};
-}
-function applyImportedColorMode(e,mode){
- if(!e.materials)e.materials=collectImportedMaterials(e.root);
- mode=colorMode(mode);
- if(e.colorMode===mode)return;
- e.colorMode=mode;
- for(const {mesh,array,refs} of e.materials.meshes){
-  const materials=refs.map(pair=>pair.variants[mode]);
-  mesh.material=array?materials:materials[0];
- }
-}
-function applyImportedHealth(e,hp){
- if(!e.materials||e.damage===hp)return;
- const shade=.45+.55*Math.max(0,Math.min(100,hp))/100;
- for(const pair of e.materials.pairs)for(const [key,m] of Object.entries(pair.variants)){
-  const base=pair.baseColors[key];if(base&&m.color)m.color.copy(base).multiplyScalar(shade);
- }
- e.damage=hp;
-}
+// Imported models retain the GLTFLoader materials, textures and vertex
+// colors exactly as authored. Never guess skin colors, replace PBR with
+// basic materials, multiply damage tints or reinterpret glTF color spaces.
+// Unlit assets already specify their own display colors: bypass the room's
+// filmic tone curve for those materials only. Lit PBR keeps world lighting.
 export function normalizeRoomModel(model){
  model.updateMatrixWorld(true);
  const bounds=new THREE.Box3().setFromObject(model,true),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3());
@@ -82,7 +17,15 @@ export function normalizeRoomModel(model){
  const root=new THREE.Group(),inner=new THREE.Group();
  inner.add(model);inner.scale.setScalar(1/longest);
  inner.position.set(-center.x/longest,-bounds.min.y/longest,-center.z/longest);root.add(inner);
- model.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});
+ model.traverse(o=>{
+  if(!o.isMesh)return;
+  o.castShadow=true;o.receiveShadow=true;
+  for(const material of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){
+   if(material.isMeshBasicMaterial&&material.toneMapped){
+    material.toneMapped=false;material.needsUpdate=true;
+   }
+  }
+ });
  return {root,size:size.multiplyScalar(1/longest).toArray()};
 }
 export function modelCollision(row,size){
@@ -90,10 +33,9 @@ export function modelCollision(row,size){
  const h=Math.max(.015,size[1]*e),w=Math.max(.015,(c*size[0]+s*size[2])*e),d=Math.max(.015,(s*size[0]+c*size[2])*e);
  return {id:row.id,p:[row.x,row.y+h/2,row.z],s:[w,h,d]};
 }
-function disposeModel(root,imported=null){
+function disposeModel(root){
  const geometries=new Set(),materialsToDispose=new Set(),textures=new Set(),images=new Set();
  root.traverse(o=>{if(o.geometry)geometries.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){materialsToDispose.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}});
- if(imported)for(const pair of imported.pairs)for(const m of Object.values(pair.variants)){materialsToDispose.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}
  for(const t of textures){if(t.image?.close)images.add(t.image);t.dispose();}
  for(const image of images)image.close();
  for(const g of geometries)g.dispose();for(const m of materialsToDispose)m.dispose();root.removeFromParent();
@@ -102,11 +44,7 @@ export class RoomModels{
  constructor(scene,impacts=null){
   this.impacts=impacts;
   this.root=new THREE.Group();this.root.name='Private imported room models';scene.add(this.root);
-  this.entries=new Map();this.queue=[];this.active=false;this.boxes=[];this.colorMode=originalModelColorMode();
- }
- setColorMode(mode){
-  this.colorMode=colorMode(mode);
-  for(const e of this.entries.values())if(e.root)applyImportedColorMode(e,this.colorMode);
+  this.entries=new Map();this.queue=[];this.active=false;this.boxes=[];
  }
  sync(rows,fetchBytes){
   this.fetchBytes=fetchBytes;
@@ -116,7 +54,7 @@ export class RoomModels{
    let e=this.entries.get(id);
    if(!e){e={row,status:'loading',root:null,cancelled:false};this.entries.set(id,e);this.queue.push(e);}
    else e.row=row;
-   if(e.root){e.root.visible=(row.hp??100)>0;applyImportedHealth(e,row.hp??100);}
+   if(e.root)e.root.visible=(row.hp??100)>0;
   }
   this.updateBoxes();this.pump();
  }
@@ -125,7 +63,7 @@ export class RoomModels{
   e.cancelled=true;e.controller?.abort();
   if(e.root){
    this.impacts?.invalidateTarget(e.row.id);this.impacts?.targets.delete(e.row.id);
-   disposeModel(e.root,e.materials);e.root=null;e.materials=null;
+   disposeModel(e.root);e.root=null;
   }
  }
  physicsModels(){return [...this.entries.values()].filter(e=>e.root&&e.status==='ready').map(e=>({row:e.row,size:e.size}));}
@@ -135,7 +73,6 @@ export class RoomModels{
   const scale=extent??e.row.extent;
   root.visible=hp>0;root.scale.setScalar(scale);
   root.quaternion.copy(rot);root.position.set(...body.p).add(new THREE.Vector3(0,-Math.max(.015,e.size[1]*scale)/2,0).applyQuaternion(rot));
-  applyImportedColorMode(e,this.colorMode);applyImportedHealth(e,Number.isFinite(hp)?hp:100);
   root.updateWorldMatrix(true,true);return true;
  }
  retry(id){
@@ -162,7 +99,6 @@ export class RoomModels{
    const gltf=await new GLTFLoader(manager).parseAsync(bytes,'');raw=gltf.scene;
    if(e.cancelled)return;
    const fitted=normalizeRoomModel(raw);e.root=fitted.root;e.size=fitted.size;raw=null;
-   applyImportedColorMode(e,this.colorMode);applyImportedHealth(e,e.row.hp??100);
    this.place(e);e.root.visible=(e.row.hp??100)>0;this.root.add(e.root);this.impacts?.register(e.row.id,e.root,'wood');e.status='ready';
   }catch(err){
    if(!e.cancelled){e.status='error';e.error=String(err?.message||err).slice(0,180);}
