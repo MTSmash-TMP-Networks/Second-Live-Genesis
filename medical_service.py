@@ -196,7 +196,7 @@ class MedicalService:
         if tow and tow.station:parked.append({'bounds':tow.bounds()})
         return parts,parked
 
-    def clear(self,p,yaw,parts):
+    def clear(self,p,yaw,parts,walkers=True):
         from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects
         world=self.world
         if max(abs(p[0]),abs(p[2]))>146. or world.terrain.water(p[0],p[2])>p[1]+.05:return False
@@ -204,7 +204,7 @@ class MedicalService:
         if any(not c.get('towed') and car_intersects(p,yaw,c['position'],c['yaw'],self.collision_shape,c)
                for c in world.traffic.cars.values()):return False
         if service_contact(self.collision_shape,p,yaw,world.traffic.service):return False
-        return not any(r.get('hp',100)>0 and not r.get('vehicle') and intersects(p,yaw,world.body_box(r['position']),self.collision_shape)
+        return not walkers or not any(r.get('hp',100)>0 and not r.get('vehicle') and not r.get('medicalInCar') and intersects(p,yaw,world.body_box(r['position']),self.collision_shape)
                        for r in [*world.players.values(),*world.village.npcs])
 
     def open_patient_door(self,npc,now):
@@ -259,11 +259,13 @@ class MedicalService:
             p=self.position;goal=self.path[0]
             dist=math.hypot(goal[0]-p[0],goal[2]-p[2])
             if dist<.04:self.path.pop(0);continue
-            yaw=yaw_to(p,goal);amount=min(.4,dist,remaining)
+            yaw=yaw_to(p,goal);amount=min(.28,dist,remaining)
             q=[p[k]+(goal[k]-p[k])*amount/dist for k in range(3)]
             q[1]=self.world.terrain.height(q[0],q[2])+.085
-            if not self.clear(q,yaw,parts):self.speed=0.;return False
-            self.position=q;self.yaw=yaw;self.speed=7.;remaining-=amount
+            if not self.clear(q,yaw,parts,walkers=False):self.speed=0.;return False
+            c={**self.collision_shape,'position':p,'yaw':self.yaw}
+            self.speed=self.world.traffic.pedestrian_contact(self.world,c,p,q,yaw,7.,parts,self.world.clock())
+            self.position=q;self.yaw=yaw;remaining-=amount
         return True
 
     def discharge(self,npc,now):

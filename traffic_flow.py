@@ -171,7 +171,7 @@ class TrafficFlow:
                         for i in range(1,math.ceil(back/.65)+1):
                             d=c['d']-back*i/math.ceil(back/.65)
                             x,z,a=route.sample(d);q=[x,self.traffic.terrain.height(x,z)+.085,z]
-                            if self.traffic.occupied(world,c,q,a,parts):ok=False;break
+                            if self.traffic.occupied(world,c,q,a,parts,walkers=False):ok=False;break
                             path.append((d,q,a,True));prev=q;angle=a
                     if not ok:continue
                     span=total+back;n=math.ceil(span/.65)
@@ -182,7 +182,7 @@ class TrafficFlow:
                         x,z,a=route.sample(d);q=local_point([x,0.,z],a,offset,0.)
                         q[1]=self.traffic.terrain.height(q[0],q[2])+.085
                         yaw=math.atan2(prev[0]-q[0],prev[2]-q[2])
-                        if abs(angle_delta(yaw,angle))>1.5 or self.traffic.occupied(world,c,q,yaw,parts):
+                        if abs(angle_delta(yaw,angle))>1.5 or self.traffic.occupied(world,c,q,yaw,parts,walkers=False):
                             ok=False;break
                         path.append((d,q,yaw,False));prev=q;angle=yaw
                     if ok and path:
@@ -198,20 +198,21 @@ class TrafficFlow:
             if gap(prev,rp)<.025:continue
             dx=rp[0]-prev[0];dz=rp[2]-prev[2]
             reverse=math.sin(ra)*dx+math.cos(ra)*dz>0
-            if self.traffic.occupied(world,c,rp,ra,parts):return True
+            if self.traffic.occupied(world,c,rp,ra,parts,walkers=False):return True
             retreat.append((rd,rp,ra,reverse));prev=rp
         if retreat:c.update(passPath=retreat,passRetreat=True,passBlocked=0.)
         return True
 
-    def pass_step(self,world,c,step,parts):
+    def pass_step(self,world,c,step,parts,now=None):
         path=c.get('passPath')
         if not path:return False
         d,q,yaw,reverse=path[0];p=c['position'];distance=gap(p,q)
 
         if distance<.025:
-            if self.traffic.occupied(world,c,q,yaw,parts):
+            if self.traffic.occupied(world,c,q,yaw,parts,walkers=False):
                 return self.blocked_pass(world,c,step,parts)
-            c.update(position=q[:],yaw=yaw,passBlocked=0.)
+            speed=self.traffic.pedestrian_contact(world,c,p,q,yaw,c['speed'],parts,self.traffic.last if now is None else now)
+            c.update(position=q[:],yaw=yaw,speed=speed,passBlocked=0.)
             c['d']=d%self.traffic.routes[c['route']].length;path.pop(0)
             if not c.get('passRetreat'):c['passTrail'].append((c['d'],c['position'][:],c['yaw']))
             if not path:
@@ -221,16 +222,17 @@ class TrafficFlow:
         next_p=[p[i]+(q[i]-p[i])*v/distance for i in range(3)]
         next_p[1]=self.traffic.terrain.height(next_p[0],next_p[2])+.085
 
-        if self.traffic.occupied(world,c,next_p,yaw,parts):
+        if self.traffic.occupied(world,c,next_p,yaw,parts,walkers=False):
             return self.blocked_pass(world,c,step,parts)
-        c.update(position=next_p,yaw=yaw,speed=(-1 if reverse else 1)*v/step,steer=angle_delta(yaw,c['yaw']),brake=False,
+        speed=self.traffic.pedestrian_contact(world,c,p,next_p,yaw,(-1 if reverse else 1)*v/step,parts,self.traffic.last if now is None else now)
+        c.update(position=next_p,yaw=yaw,speed=speed,steer=angle_delta(yaw,c['yaw']),brake=False,
                  indicator=-1 if c.get('passSide',0)<0 else 1,passBlocked=0.)
         return True
     def npc_step(self,world,c,step,parts,now):
         from free_traffic import approach,wrap,clamp,transmission
         route=self.traffic.routes[c['route']];p=c['position'];yaw=c['yaw'];old=max(0.,c['speed'])
         local=self.local_static(world,c,parts)
-        if self.pass_step(world,c,step,local):
+        if self.pass_step(world,c,step,local,now):
             transmission(c,c['speed'],.45,step);return
         _,_,ahead=route.sample(c['d']+4.5)
         turn=wrap(ahead-yaw)
@@ -246,18 +248,20 @@ class TrafficFlow:
             if gap(p,o['position'])<28. and -math.sin(yaw)*dx-math.cos(yaw)*dz>0. and abs(angle_delta(yaw,o['yaw']))>1.9:target=0.;break
         # Detect a traffic obstruction early, not only after touching it.
         if not burning and not c.get('driverFlee') and not c.get('eventStop') and self.build_pass(world,c,route,local,now):
-            if self.pass_step(world,c,step,local):transmission(c,c['speed'],.45,step);return
+            if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
         look=max(4.,old*.9+2.,old*old/8.+2.)
         for dist in (1.,3.,5.,8.,12.):
             if dist>look+2.:break
             x,z,a=route.sample(c['d']+dist);q=[x,self.traffic.terrain.height(x,z)+.085,z]
-            if self.traffic.occupied(world,c,q,a,local):
+            if self.traffic.occupied(world,c,q,a,local,walkers=False):
                 target=min(target,math.sqrt(8.*max(0.,dist-1.1)));break
+        target=self.traffic.pedestrian_caution(world,c,target)
         speed=approach(old,target,(9. if target<old else 2.8)*step)
         if gate is not None:speed=min(speed,gate)
         nd=(c['d']+speed*step)%route.length;x,z,a=route.sample(nd);q=[x,self.traffic.terrain.height(x,z)+.085,z]
-        if self.traffic.occupied(world,c,q,a,local):
+        if self.traffic.occupied(world,c,q,a,local,walkers=False):
             self.traffic.collision(world,c,q,a,speed,local,now);speed=0.;nd=c['d'];q=p;a=yaw
+        else:speed=self.traffic.pedestrian_contact(world,c,p,q,a,speed,local,now)
         c.update(d=nd,position=q,yaw=a,speed=speed,steer=approach(c['steer'],clamp(-turn*1.5,-1.,1.),3.4*step),
                  brake=speed<old-.015 or target==0.,indicator=1 if turn<-.24 else -1 if turn>.24 else 0)
         transmission(c,speed,clamp((target-speed)*.25+.25,0.,1.) if target>0 else 0.,step)

@@ -453,6 +453,10 @@ export class FreeWorldView{
      else a.deadSince=Math.min(a.deadSince,now-Math.max(0,p.deadAge||0)*1000);
     }else{
      const first=!a.motion;a.motion??=new VillageNpcMotion();a.motion.push(p,now);
+     if(Number.isFinite(p.vehicleEvadeAge)&&p.activity==='evade'){
+      const at=now-Math.max(0,p.vehicleEvadeAge)*1000;
+      if(a.evadeSince===undefined||Math.abs(at-a.evadeSince)>700)a.evadeSince=at;
+     }else a.evadeSince=undefined;
      if(Number.isFinite(p.vehicleDownAge)&&p.vehicleDownRemaining>0){
       const start=now-Math.max(0,p.vehicleDownAge)*1000;
       a.downSince=a.downSince===undefined?start:Math.min(start,a.downSince);
@@ -538,7 +542,8 @@ export class FreeWorldView{
     const pose=a.motion?.frame(now,dt);
     if(!pose)continue;
     let position=pose.position;
-    if(this.traffic.pedestrianBlocked(position)){
+    if(a.downSince!==undefined){position=p.position;}
+    else if(this.traffic.pedestrianBlocked(position)){
      if(!this.traffic.pedestrianBlocked(p.position))position=p.position;
      else if(a.lastClearPosition&&!this.traffic.pedestrianBlocked(a.lastClearPosition))position=a.lastClearPosition;
      else{this.peerVisible(a,false);continue;}
@@ -572,7 +577,13 @@ export class FreeWorldView{
      this.peerShadow(a,distance);continue;
     }
    }
-   if(p.slot<0){g.rotation.x=0;g.rotation.z=0;}
+   if(p.slot<0){
+    g.rotation.x=0;g.rotation.z=0;
+    if(p.activity==='evade'&&a.evadeSince!==undefined){
+     const hop=Math.max(0,Math.min(1,(now-a.evadeSince)/460));
+     g.position.y+=Math.sin(hop*Math.PI)*.17;g.rotation.x=-Math.sin(hop*Math.PI)*.13;
+    }
+   }
    const interval=distance<12?this.performance.nearPose:distance<this.performance.npcHighRadius?1/30:.10;
    a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+animationDt);
    const status=g.userData.realisticStatus;

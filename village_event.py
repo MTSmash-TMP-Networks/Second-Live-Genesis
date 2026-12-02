@@ -233,6 +233,7 @@ class VillageEvent:
             if (math.hypot(p[0]-CENTER[0],p[2]-CENTER[1])>60. or now>=self.deadline) and not self.observed(p,65.):
                 self.finish(now)
             return
+        if n.get('vehicleEvadingAt')==now:return
         n.update(velocity=[0.,0.,0.],moving=False,activity=None)
         if n['hp']<=0:
             self.release_reservation()
@@ -240,6 +241,8 @@ class VillageEvent:
             return
         if now<n.get('vehicleDownUntil',0.):return
         if n.get('vehicleDownAt') is not None:
+            if w.blocked(n['position']) and w.traffic.walk_blocked(n['position']):
+                w.traffic.separate_pedestrian(w,n,static=list(w.solid_rows()))
             if w.blocked(n['position']):return
             n.update(vehicleDownAt=None,vehicleDownUntil=0.)
         if not self.observed(n['position'],80.):
