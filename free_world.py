@@ -8,7 +8,7 @@ from village import Village, ROADS
 from village_event import VillageEvent
 from village_structure import prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
-from free_traffic import Traffic, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
+from free_traffic import Traffic, SolidIndex, nearby_solids, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from service_damage import ServiceDamage
@@ -406,6 +406,15 @@ class FreeWorld:
         yield from self.village.solids()
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
         if getattr(self,'medical',None):yield from self.medical.solids()
+    def collision_solids(self):
+        # Share the broad phase for one simulation request; a door or any
+        # geometry edit invalidates it immediately. Outside a tick use a
+        # fresh view (including build placement and manual test fixtures).
+        if not getattr(self,'_simulating',False):return SolidIndex(self.solid_rows())
+        key=(self.revision,self.village.door_revision)
+        if getattr(self,'_solid_key',None)!=key or getattr(self,'_solid_index',None) is None:
+            self._solid_index=SolidIndex(self.solid_rows());self._solid_key=key
+        return self._solid_index
     def solid_boxes(self):
         for b in self.solid_rows():yield b['bounds']
     def regrow_village(self):
@@ -466,15 +475,23 @@ class FreeWorld:
     def vehicle_explosion_spawn():
         return list(SPAWN)
     def tick_village(self,now):
-        self.regrow_village()
-        self.service_damage.tick(now)
-        self.maintenance.schedule(now)
-        before=self.village.door_revision
-        self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
-        if before!=self.village.door_revision:self.revision+=1
-        self.traffic.tick(self,now)
-        self.medical.tick(now)
-        self.traffic.separate_pedestrians(self)
+        start=time.perf_counter();self._simulating=True;self._solid_index=None;self._solid_key=None
+        try:
+            self.regrow_village()
+            self.service_damage.tick(now)
+            self.maintenance.schedule(now)
+            before=self.village.door_revision
+            self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
+            if before!=self.village.door_revision:self.revision+=1
+            npc_done=time.perf_counter()
+            self.traffic.tick(self,now)
+            traffic_done=time.perf_counter()
+            self.medical.tick(now)
+            self.traffic.separate_pedestrians(self)
+            self.simulation_timing={'totalMs':round((time.perf_counter()-start)*1000,2),
+                'npcMs':round((npc_done-start)*1000,2),'trafficMs':round((traffic_done-npc_done)*1000,2)}
+        finally:
+            self._simulating=False;self._solid_index=None;self._solid_key=None
     def prune(self,now):
         for player,row in list(self.players.items()):
             if now-row['seen']>=L['leaseSeconds']:
@@ -514,6 +531,7 @@ class FreeWorld:
         out['vehicle']=row.get('vehicle')
         out['vehicles']=self.traffic.snapshot(self.players)
         out['trafficTime']=self.traffic.simulation_time()
+        out['simulationTiming']=getattr(self,'simulation_timing',{})
         out['trafficSignals']=self.traffic.flow.snapshot()
         # Former drivers now arrive in npcs/corpses, not a second render list.
         out['departedDrivers']=[]
@@ -608,7 +626,9 @@ class FreeWorld:
     def blocked(self,p,height=1.6):
         if abs(p[0])>L['half']-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
         b,s=self.body_box(p,height)
-        return self.traffic.walk_blocked(p,height) or any(walker_overlap(b,s,o) for o in self.solid_rows())
+        if self.traffic.walk_blocked(p,height):return True
+        rows=self.collision_solids() if getattr(self,'_simulating',False) else self.solid_rows()
+        return any(walker_overlap(b,s,o) for o in nearby_solids(rows,b,s,.001))
     def update(self,row,data,now):
         if row.pop('vehiclePushed',False):return True
         if type(data.get('life')) is not int or data['life']!=row['life']:return True

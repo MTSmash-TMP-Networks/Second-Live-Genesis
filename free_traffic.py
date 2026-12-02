@@ -3,7 +3,7 @@ import math
 from bisect import bisect_left
 from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
-from village_structure import prism_overlap, walker_overlap
+from village_structure import prism_overlap, walker_overlap, prism_ray
 from traffic_flow import TrafficFlow
 from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip
 
@@ -18,6 +18,34 @@ FIRE_HP=15
 SINK_SECONDS=4.5
 SINK_RECYCLE_SECONDS=60.
 EXCAVATOR='construction-excavator'
+
+class SolidIndex(list):
+    """Stable X/Z broad phase. Exact collision shapes and ordering are unchanged."""
+    CELL=8.
+    def __init__(self,rows):
+        super().__init__(rows);self.rebuild()
+    def rebuild(self):
+        self.bins={};self.bounds=[]
+        for i,row in enumerate(self):
+            b,s=row['bounds'] if isinstance(row,dict) else row
+            self.bounds.append((b[0],b[2],b[0]+s[0],b[2]+s[2]))
+            for x in range(math.floor(b[0]/self.CELL),math.floor((b[0]+s[0])/self.CELL)+1):
+                for z in range(math.floor(b[2]/self.CELL),math.floor((b[2]+s[2])/self.CELL)+1):
+                    self.bins.setdefault((x,z),[]).append(i)
+    def __setitem__(self,key,value):
+        super().__setitem__(key,value);self.rebuild()
+    def nearby(self,x0,z0,x1,z1):
+        ids=set()
+        for x in range(math.floor(x0/self.CELL),math.floor(x1/self.CELL)+1):
+            for z in range(math.floor(z0/self.CELL),math.floor(z1/self.CELL)+1):
+                ids.update(self.bins.get((x,z),()))
+        return [self[i] for i in sorted(ids) if self.bounds[i][0]<=x1 and self.bounds[i][2]>=x0 and
+                self.bounds[i][1]<=z1 and self.bounds[i][3]>=z0]
+
+def nearby_solids(rows,b,s,pad=0.):
+    if isinstance(rows,SolidIndex):
+        return rows.nearby(b[0]-pad,b[2]-pad,b[0]+s[0]+pad,b[2]+s[2]+pad)
+    return rows
 
 def vehicle_dimensions(c=None):
     if c and c.get('collisionShape'):return tuple(c['collisionShape']['size'])
@@ -473,7 +501,8 @@ class Traffic:
                 shape=service.collision_shape;sw,_,sl=vehicle_dimensions(shape)
                 n=contact_normal(q,angle,service.position,service.yaw,(sw,sl),c,shape)
                 if n is not None:return n,None,{'kind':'service-vehicle'},v,(0.,0.)
-        hit=next((o for o in static if vehicle_solid_intersects(q,angle,o,c)),None)
+        b,s=car_bounds(q,angle,c)
+        hit=next((o for o in nearby_solids(static,b,s,.001) if vehicle_solid_intersects(q,angle,o,c)),None)
         if hit is not None:
             pieces=hit.get('pieces',[hit]) if isinstance(hit,dict) else [hit]
             for part in pieces:
@@ -622,7 +651,7 @@ class Traffic:
         # Advance only into a clear tangential/rebound position.
         trial=[p[0]+vx*step*.65,0.,p[2]+vz*step*.65]
         trial[1]=self.terrain.height(trial[0],trial[2])+.085
-        if math.hypot(vx,vz)>.08 and not self.occupied(world,c,trial,yaw,static):return trial,out
+        if math.hypot(vx,vz)>.08 and not self.occupied(world,c,trial,yaw,static,walkers=False):return trial,out
         # Keep the last clear position. Do not retain inward momentum.
         return p,0. if closing>.15 and abs(out)<.55 else out
 
@@ -703,6 +732,41 @@ class Traffic:
         if gap>speed*horizon+.30:return None
         return gap/max(speed,.45),across
 
+    def pedestrian_notice(self,world,npc,threat,now):
+        # Fictional character perception. A prediction alone is not
+        # awareness: check view direction, occlusion and reaction time.
+        origin,_,car,_,_,_,_,_,_,_=threat
+        p=npc['position'];dx=origin[0]-p[0];dz=origin[2]-p[2];distance=math.hypot(dx,dz)
+        key=car.get('id');seen=npc.get('trafficNotice')
+        if seen and seen['id']==key and now-seen['last']<.35 and now>=seen['ready']:
+            seen['last']=now
+            return True
+        if seen and seen['id']==key and now-seen['last']<.16:return False
+        yaw=npc.get('yaw',0.);facing=(-math.sin(yaw)*dx-math.cos(yaw)*dz)/max(.001,distance)
+        busy=bool(npc.get('dialogue') or npc.get('activity') in ('repair','checkout','shop','browse','talk'))
+        # Near motor sound can alert a character outside its visual field,
+        # but not instantaneously, nor through intervening solid geometry.
+        visual=facing>=(-.15 if not busy else .35)
+        audible=distance<=4.2
+        if not (visual or audible):
+            npc.pop('trafficNotice',None);return False
+        eye=[p[0],p[1]+1.45,p[2]]
+        aim=[origin[0],origin[1]+vehicle_base(car)+vehicle_dimensions(car)[1]*.55,origin[2]]
+        delta=[a-b for a,b in zip(aim,eye)];length=math.sqrt(sum(v*v for v in delta))
+        b=[min(a,v) for a,v in zip(eye,aim)];s=[abs(a-v) for a,v in zip(eye,aim)]
+        parts=self.static(world)
+        if length>.1 and any(prism_ray(eye,[v/length for v in delta],o if isinstance(o,dict) else {'bounds':o},length)<length-.1
+                            for o in nearby_solids(parts,b,s,.01)):
+            npc.pop('trafficNotice',None);return False
+        if not seen or seen['id']!=key or now-seen['last']>=.35:
+            # Stable per-character variation, not a random outcome every tick.
+            slot=abs(int(npc.get('slot',0)))
+            delay=.22+(slot%7)*.045+(.20 if busy else 0.)+(.16 if not visual else 0.)
+            npc['trafficNotice']={'id':key,'last':now,'ready':now+delay}
+            return False
+        seen['last']=now
+        return now>=seen['ready']
+
     def pedestrian_evade(self,world,npc,now,dt,corridors):
         if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating') or npc.get('vehicleDownAt') is not None:return False
         p=npc['position'];goal=npc.get('vehicleEvadeGoal')
@@ -739,11 +803,14 @@ class Traffic:
         npc.pop('vehicleEvadeGoal',None);npc.pop('vehicleEvadeAt',None)
         npc['vehicleEvadeUntil']=0.
         threats=[(danger,t) for t in corridors if (danger:=self.pedestrian_danger(p,t)) is not None]
-        if not threats:return False
-        # A current overlap is handled by the actual movement/contact solver,
-        # not by a predictive teleport. Safe paths never cross walls or cars.
-        if self.walk_blocked(p):return False
+        if not threats:
+            npc.pop('trafficNotice',None);return False
+        # An approaching vehicle can trigger movement only after the
+        # character has perceived it and had time to react.
         (_,across),threat=min(threats,key=lambda t:t[0][0])
+        if not self.pedestrian_notice(world,npc,threat,now):return False
+        # Actual contacts are still handled by the existing game solver.
+        if self.walk_blocked(p):return False
         _,_,_,_,side,_,_,_,left,right=threat
         offsets=sorted((left-.78-across,right+.78-across),key=abs)
         for offset in offsets:
@@ -764,8 +831,14 @@ class Traffic:
         """Resolve people as movable game actors, never as rigid car stops."""
         if p is not None and math.hypot(q[0]-p[0],q[2]-p[2])<1e-6 and abs(wrap(angle-c.get('yaw',angle)))<1e-5:return speed
         struck=0
+        # Broad phase once per swept pose, before body construction or SAT.
+        # The exact fitted hull remains the only physical contact trigger.
+        b,s=car_bounds(q,angle,c)
+        def near(row):
+            x,y,z=row['position']
+            return b[0]-.25<=x<=b[0]+s[0]+.25 and b[2]-.25<=z<=b[2]+s[2]+.25 and y<b[1]+s[1] and y+1.6>b[1]
         for npc in world.village.npcs:
-            if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating'):continue
+            if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating') or not near(npc):continue
             if not intersects(q,angle,world.body_box(npc['position']),c):continue
             if now<npc.get('vehicleDownUntil',0.):continue
             moved=self.separate_pedestrian(world,npc,proposed=(q,angle,c),static=static)
@@ -775,13 +848,13 @@ class Traffic:
             # Keep the existing abstract game damage scale and cooldown,
             # with a modest low-speed reaction rather than a hard stop.
             damage=min(100,max(1,round(abs(speed)*12)))
-            npc.pop('vehicleEvadeGoal',None);npc.pop('vehicleEvadeAt',None);npc['vehicleEvadeUntil']=0.
+            npc.pop('vehicleEvadeGoal',None);npc.pop('vehicleEvadeAt',None);npc.pop('trafficNotice',None);npc['vehicleEvadeUntil']=0.
             defeated=world.village.hit_by_vehicle(npc,c.get('owner'),damage,now)
             owner=world.players.get(c.get('owner'))
             if defeated and not npc.get('staffRole') and owner is not None:owner['score']+=1
             struck+=1
         for key,row in world.players.items():
-            if key==c.get('owner') or row.get('vehicle') or not intersects(q,angle,world.body_box(row['position']),c):continue
+            if key==c.get('owner') or row.get('vehicle') or not near(row) or not intersects(q,angle,world.body_box(row['position']),c):continue
             # Other human-controlled avatars also do not block cars. Keep
             # existing PvP/spawn protection unchanged: displace, not damage.
             if self.separate_pedestrian(world,row,proposed=(q,angle,c),static=static):
@@ -829,7 +902,8 @@ class Traffic:
         c=self.cars.get(row.get('vehicle'))
         return c if c and c['owner'] is not None else None
     def static(self,world):
-        return list(world.solid_rows())
+        if hasattr(world,'collision_solids'):return world.collision_solids()
+        return SolidIndex(world.solid_rows())
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False):
         b,s=car_bounds(p,yaw,c)
         if any(b[i]<-149.6 or b[i]+s[i]>149.6 for i in (0,2)):return True
@@ -840,7 +914,7 @@ class Traffic:
         grade,cross,rough,wheels=vehicle_ground(self.terrain,p,yaw,c)
         wet=allow_water and (self.water_depth(p[0],p[2])>.025 or any(self.water_depth(q[0],q[2])>.025 for q in wheels))
         if not wet and (abs(grade)>MAX_DRIVE_GRADE or abs(cross)>MAX_DRIVE_CROSS_GRADE or rough>MAX_DRIVE_ROUGHNESS):return True
-        for box in static:
+        for box in nearby_solids(static,b,s,.001):
             if vehicle_solid_intersects(p,yaw,box,c):return True
         if service_contact(c,p,yaw,self.service) or service_contact(c,p,yaw,getattr(self,'medical',None)):return True
         for o in self.cars.values():
@@ -864,7 +938,7 @@ class Traffic:
                     intersects(proposed[0],proposed[1],world.body_box(q),proposed[2] if len(proposed)>2 else None))
         if not vehicle_blocked(p):return True
         radii=(.35,.65,.95,1.3,1.7,2.2,2.8,3.5) if proposed is not None else (.35,.65,.95,1.3,1.7,2.2,2.8,3.5,4.4,5.5,7.)
-        parts=[o if isinstance(o,dict) else {'bounds':o} for o in (static or [])]
+        parts=[o if isinstance(o,dict) else {'bounds':o} for o in nearby_solids(static or [],p,[0.,0.,0.],8.)]
         nearby=[o for o in parts if all(o['bounds'][0][i]-4.<=p[i]<=o['bounds'][0][i]+o['bounds'][1][i]+4. for i in (0,2))]
         for radius in radii:
             for i in range(16):
@@ -1149,12 +1223,13 @@ class Traffic:
                         t=i/pieces;a=wrap(yaw+wrap(angle-yaw)*t)
                         probe=[p[0]+dx*t,0.,p[2]+dz*t]
                         probe[1]=self.terrain.height(probe[0],probe[2])+.085
-                        if not self.occupied(world,c,probe,a,static,walkers=False,allow_water=True):
+                        blocked=self.occupied(world,c,probe,a,static,walkers=False,allow_water=True)
+                        if not blocked:
                             speed=self.pedestrian_contact(world,c,q,probe,a,speed,static,sim_now)
                             if self.water_depth(probe[0],probe[2])>=.35:
                                 self.begin_sink(world,c,probe,a,speed,sim_now,static);break
                             q=probe;actual=a;continue
-                        if self.occupied(world,c,probe,a,static,walkers=False,allow_water=True):
+                        if blocked:
                             incoming=speed
                             allowed,speed=self.player_impact(world,c,probe,a,incoming,static,sim_now)
                             if allowed:

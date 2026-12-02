@@ -122,7 +122,9 @@ class TrafficFlow:
         x,_,z=c['position'];key=(math.floor(x/12.),math.floor(z/12.))
         if key not in self.local_cache:
             px,pz=(key[0]+.5)*12.,(key[1]+.5)*12.
-            self.local_cache[key]=[o for o in parts if all(o['bounds'][0][i]-43.<=v<=o['bounds'][0][i]+o['bounds'][1][i]+43. for i,v in ((0,px),(2,pz)))]
+            from free_traffic import SolidIndex,nearby_solids
+            nearby=nearby_solids(parts,[px-43.,0.,pz-43.],[86.,0.,86.])
+            self.local_cache[key]=SolidIndex(o for o in nearby if all(o['bounds'][0][i]-43.<=v<=o['bounds'][0][i]+o['bounds'][1][i]+43. for i,v in ((0,px),(2,pz))))
         return self.local_cache[key]
     def obstruction(self,c,route,reach):
         # Only actual slower/stationary vehicle traffic ahead; a pedestrian
