@@ -26,27 +26,11 @@ jobs:
           python -m unittest discover -s tests -p test_restart_updater.py
           python -m unittest discover -s tests -p test_start.py
           sudo "$(command -v python)" -m unittest discover -s tests -p test_runtime_permissions.py
-      - name: Essential offline game regressions
-        run: |
-          PYTHONPATH="$PWD" python -B scripts/game_only_smoke.py \
-            GameOnlyTest.test_sprung_vehicle_profiles_jump_land_and_settle \
-            GameOnlyTest.test_three_axis_chassis_collision_and_air_clearance \
-            GameOnlyTest.test_manual_service_ownership_and_resume \
-            GameOnlyTest.test_shared_day_sleep_consensus_and_room_preview \
-            GameOnlyTest.test_pedestrian_detour_avoids_wall \
-            GameOnlyTest.test_npc_overlap_recovery_without_cached_safe_point \
-            GameOnlyTest.test_pedestrian_search_preserves_floor_levels \
-            GameOnlyTest.test_measured_vehicle_contact_no_invisible_bumper \
-            GameOnlyTest.test_slow_vehicle_push_without_damage_or_overlap \
-            GameOnlyTest.test_crash_transfers_momentum_even_to_destroyed_car \
-            GameOnlyTest.test_directional_vehicle_contact \
-            GameOnlyTest.test_pedestrians_evade_approaching_vehicle_with_clear_side \
-            GameOnlyTest.test_pedestrian_awareness_and_occlusion \
-            GameOnlyTest.test_spatial_collision_index_matches_full_scan \
-            GameOnlyTest.test_vehicle_pedestrians_are_not_rigid_stops \
-            GameOnlyTest.test_automatic_service_and_traffic_pass_pedestrians \
-            GameOnlyTest.test_vehicle_pedestrian_overlap_recovery \
-            GameOnlyTest.test_former_driver_lifetime_and_vehicle_impact
+      - name: Complete offline game regression suite
+        # Run the same full suite as the Dockerfile, not a curated list.
+        # Tests requiring downloaded GLB/WAV assets keep their explicit
+        # source-checkout skips and still run in the full image build.
+        run: PYTHONPATH="$PWD" python -B scripts/game_only_smoke.py
   renderer:
     name: Renderer build and offline JS regressions
     runs-on: ubuntu-24.04

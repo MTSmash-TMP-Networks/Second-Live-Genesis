@@ -544,18 +544,46 @@ class GameOnlyTest(unittest.TestCase):
 
     def test_overtake_blocked_exactly_at_waypoint_retreats(self):
         from traffic_flow import TrafficFlow
+        from vehicle_dynamics import RIDE,save_body
         from types import SimpleNamespace
-        p=[0.,.085,0.]
+        p=[0.,RIDE,0.]
+        # The authoritative pass solver now needs terrain even at a reached
+        # waypoint; use real sprung-body physics on a controlled flat road.
+        contacts=[]
+        def pedestrian_contact(world,car,start,end,yaw,speed,parts,now):
+            contacts.append(end[:])
+            return speed
         traffic=SimpleNamespace(routes=[SimpleNamespace(length=100.)],last=0.,
-                                occupied=lambda world,car,q,yaw,parts,**kw:q[2]>=0.)
+                                terrain=SimpleNamespace(height=lambda x,z:0.),
+                                occupied=lambda world,car,q,yaw,parts,**kw:q[2]>=0.,
+                                pedestrian_contact=pedestrian_contact)
         flow=TrafficFlow(traffic,{})
-        c={'position':p[:],'yaw':0.,'d':20.,'route':0,'speed':1.,'passBlocked':4.,
+        c={'assetModel':'grand-tourer','position':p[:],'yaw':0.,'d':20.,'route':0,
+           'speed':1.,'passBlocked':4.,'bodyPhysics':True,'verticalSpeed':.1,
+           'pitch':.01,'roll':-.02,'pitchRate':.02,'rollRate':-.03,
+           'wheelTravel':[0.]*4,'wheelContact':[True]*4,'airborne':False,
+           'traction':1.,'landSpeed':0.,
            'passPath':[(20.,p[:],0.,False)],
-           'passTrail':[(19.,[0.,.085,-1.],0.)]}
+           'passTrail':[(19.,[0.,RIDE,-1.],0.)]}
+        before=save_body(c)
         self.assertTrue(flow.pass_step(None,c,.05,[]))
         self.assertTrue(c['passRetreat'])
-        self.assertEqual(c['passPath'][0][1],[0.,.085,-1.])
+        self.assertEqual(c['passPath'][0][1],[0.,RIDE,-1.])
         self.assertEqual(c['passBlocked'],0.)
+        self.assertEqual(c['position'],p)
+        self.assertEqual(save_body(c),before)
+        self.assertEqual(contacts,[])
+        # A clear retreat must then move the same sprung chassis and finish
+        # the path without phantom collisions or dropping its body state.
+        for _ in range(12):
+            if not c.get('passPath'):break
+            self.assertTrue(flow.pass_step(None,c,.05,[]))
+            self.assertTrue(c['bodyPhysics'])
+            self.assertEqual(len(c['wheelTravel']),4)
+        self.assertFalse(c.get('passPath'))
+        self.assertAlmostEqual(c['position'][2],-1.)
+        self.assertEqual(c['d'],19.)
+        self.assertTrue(contacts)
 
     def test_service_building_damage_repair_and_vehicle_pause(self):
         from free_world import FreeWorld, ray_box
