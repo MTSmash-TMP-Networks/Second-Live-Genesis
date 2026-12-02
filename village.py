@@ -381,9 +381,8 @@ class Village:
         d=building['door'];side=d['side'];front=d['front'];z=d['z']
         leaf=d['bounds'][0][0]+d['bounds'][1][0]/2
         outside=[front+side*1.1,0.,z]
-        inside=[leaf-side*.85,d['floor'],z]
         def ground(x,z):return [x,self.walk_height(x,z,d['floor']),z]
-        outside=ground(outside[0],z);inside=ground(inside[0],z)
+        outside=ground(outside[0],z)
         solids=self.structure.colliders[building['id']]
         def clear(p):
             x,y,z=p
@@ -391,7 +390,8 @@ class Village:
         def segment(a,b):
             count=max(1,math.ceil(math.hypot(a[0]-b[0],a[2]-b[2])/.10))
             return all(clear(ground(a[0]+(b[0]-a[0])*i/count,a[2]+(b[2]-a[2])*i/count)) for i in range(count+1))
-        if not segment(outside,inside):return []
+        inside=next((q for depth in (.85,.65,.45) if segment(outside,q:=ground(leaf-side*depth,z))),None)
+        if inside is None:return []
         candidates=[]
         b,s=building['bounds']
         for depth in (1.7,1.4,1.1,.85):
@@ -410,8 +410,9 @@ class Village:
         basic=[[lane,0.,z],[x+side*1.8,0.,z],[x-side*2.,0.,z],[x-side*2.8,0.,z+1.2],[x-side*2.,0.,z],[x+side*1.8,0.,z],[lane,0.,z]]
         if building.get('fit',{}).get('nativeAccess'):
             cached=npc.get('nativeVisitPlan')
-            if cached is None:
-                cached=self.native_visit_route(building,lane);npc['nativeVisitPlan']=cached
+            stamp=tuple(sorted(building['damage'].items()))
+            if cached is None or (npc['visit_index']<0 and npc.get('nativeVisitStamp')!=stamp):
+                cached=self.native_visit_route(building,lane);npc['nativeVisitPlan']=cached;npc['nativeVisitStamp']=stamp
             basic=cached
             if not basic:return building,[]
         if building.get('modelKey')=='shop-a' and building.get('fit',{}).get('nativeAccess'):

@@ -778,6 +778,84 @@ class GameOnlyTest(unittest.TestCase):
         self.assertFalse(world.blocked(n['position']))
         self.assertEqual(n['motionReset'],1)
 
+    def test_npc_overlap_recovery_without_cached_safe_point(self):
+        from types import SimpleNamespace
+        from village_maintenance import recover_pedestrian
+        from village_structure import prism_overlap
+        wall={'bounds':[[1.,0.,-2.],[.25,3.,4.]]}
+        body=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5])
+        world=SimpleNamespace(players={},terrain=SimpleNamespace(water=lambda x,z:0.),
+            village=SimpleNamespace(walk_height=lambda x,z,*ref:.1,npcs=[]),
+            solid_rows=lambda:iter([wall]),body_box=body,
+            blocked=lambda p:prism_overlap(*body(p),wall))
+        for role in ('eventRole','staffRole','driverCar','medicalState'):
+            n={'position':[1.125,.1,0.],'hp':100,'trail':[[0,1.125,.1,0,0,0]],role:'returning'}
+            world.village.npcs=[n]
+            self.assertTrue(world.blocked(n['position']))
+            self.assertTrue(recover_pedestrian(world,n,100.))
+            self.assertFalse(world.blocked(n['position']))
+            self.assertEqual(n['motionReset'],1);self.assertEqual(n['trail'],[])
+            self.assertLess(math.dist(n['position'],[1.125,.1,0.]),.75)
+            self.assertFalse(recover_pedestrian(world,n,101.))
+            self.assertEqual(n['motionReset'],1)
+
+    def test_pedestrian_search_preserves_floor_levels(self):
+        from types import SimpleNamespace
+        from village_maintenance import FootRoute
+        # A synthetic flight rises in small consecutive steps; two positions
+        # with identical X/Z can be at different reachable floor heights.
+        def height(x,z,reference=None):
+            top=.1+.15*max(0,min(8,math.floor((x-1.)/.25)+1))
+            return top if reference is None or top<=reference+.301 else .1
+        world=SimpleNamespace(terrain=SimpleNamespace(water=lambda x,z:0.),
+            village=SimpleNamespace(walk_height=height),
+            solid_rows=lambda:iter([]),body_box=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5]))
+        origin=[0.,.1,0.];goal=[3.25,1.3,0.]
+        route=FootRoute(world,origin,destination=goal,precision=.25,exact=True)
+        for _ in range(100):
+            route.advance()
+            if route.done:break
+        self.assertTrue(route.done);self.assertTrue(route.path)
+        self.assertAlmostEqual(route.path[-1][1],goal[1])
+        self.assertLess(math.dist(route.path[-1],goal),.04)
+        for a,b in zip([origin]+route.path,route.path):
+            self.assertLessEqual(abs(b[1]-a[1]),.301)
+
+    def test_original_native_interior_npc_navigation(self):
+        from village_structure import load_native_buildings,walker_overlap
+        from free_world import FreeWorld
+        from village_maintenance import pedestrian_step
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            village=world.village
+            world.players.clear();world.traffic.cars.clear()
+            for row in village.structure.rows.values():
+                if row['kind']!='house':continue
+                d=row['door'];parts=[p for p in village.structure.colliders[row['id']] if p.get('nativeInterior')]
+                self.assertGreaterEqual(len(parts),20)
+                packet=world.scene_packet()['buildings']
+                self.assertTrue(all(any(q['id']==p['id'] and q['bounds']==p['bounds'] for q in packet) for p in parts))
+                walls=[p for p in parts if p['node'].endswith('_End_Wall') and p['bounds'][0][1]<d['floor']+.3 and p['bounds'][1][1]>1.8]
+                self.assertTrue(walls)
+                for part in walls:
+                    b,s=part['bounds'];q=[b[0]+s[0]/2,d['floor'],b[2]+s[2]/2]
+                    self.assertTrue(walker_overlap(*world.body_box(q),part));self.assertTrue(world.blocked(q))
+                lane=-69.57 if d['side']==1 else -60.43
+                path=village.native_visit_route(row,lane)
+                self.assertTrue(path,row['id']+' no accessible measured ground-floor visit')
+                d['open']=False
+                npc={'position':path[1][:],'trail':[]}
+                for target in path[2:6]:
+                    for i in range(220):
+                        pedestrian_step(world,npc,target,.05,100.+i*.05,1.35)
+                        self.assertFalse(world.blocked(npc['position']),(row['id'],npc['position']))
+                        if math.hypot(npc['position'][0]-target[0],npc['position'][2]-target[2])<.055:break
+                    self.assertLess(math.hypot(npc['position'][0]-target[0],npc['position'][2]-target[2]),.06,(row['id'],target))
+                self.assertTrue(d['open'])
+
     def test_occasional_village_encounter_and_car_takeover(self):
         from free_world import FreeWorld
         from village_event import EVENT_SLOT, EVENT_AVATAR

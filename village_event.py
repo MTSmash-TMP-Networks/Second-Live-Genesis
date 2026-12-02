@@ -249,5 +249,7 @@ class VillageEvent:
         else:
             n['weapon']=None
             if not self.observed(n['position'],45.):self.finish(now);return
-            goal=[n['position'][0],0.,8. if n['position'][2]>-30. else -70.]
+            lane=min(NPC_SIDEWALKS,key=lambda r:abs(r['x']-n['position'][0]))
+            x,z=lane['x'],8. if n['position'][2]>-30. else -70.
+            goal=[x,w.village.walk_height(x,z),z]
             self.walk(goal,dt,now)

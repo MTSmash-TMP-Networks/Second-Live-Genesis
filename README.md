@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.67 · Einzelne Glasscheiben, Raumlicht und freie Fahrzeugkamera**
+**v0.15.68 · NPC-Wegfindung und Original-Innenwände**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.68
+
+- Die Original-Innenwände, offenen Türdurchgänge und festen Kühlraum-/Trennwandgeometrien erhalten server- und clientseitig übereinstimmende Kollisionsprofile.
+- NPC-Besuchswege verwenden gemessene Hauseingänge und erreichbare Erdgeschossziele. Die lokale Wegsuche berücksichtigt begehbare Höhenwechsel und tatsächliche Türen.
+- Feststeckende NPCs aller Rollen werden regelmäßig auf reale Kollisionen geprüft und nur auf einen nahen validierten Standort korrigiert. Unbrauchbare Routen werden neu geplant.
+- Zusätzliche Regressionstests für Originalgebäude, sichere Rückkehr und Stockwerkhöhen.
 
 ## Neu in 0.15.67
 
