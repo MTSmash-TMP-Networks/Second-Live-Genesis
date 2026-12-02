@@ -481,6 +481,25 @@ function horizontalTriangles(root,pattern){
  });
  return out;
 }
+// Stable independent pane IDs from pinned source meshes, not facade cells.
+export function nativeWindowProfile(root,id){
+ const pattern=id==='house-suburban-a-kit'?/^HouseWindow_(Back|Front|Left|Right)_\d+_Pane_[LR]$/:id==='house-tokyo-box-b-kit'?/^BoxB_Win_([BFLR])\d+_Glass$/:null;
+ if(!pattern)return [];
+ const rows=[];
+ root.updateWorldMatrix(true,true);
+ root.traverseVisible(o=>{
+  const match=pattern.exec(o.name);if(!o.isMesh||!match)return;
+  const b=visibleModelBounds(o),size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
+  const face={Back:-2,Front:2,Left:-1,Right:1,B:-2,F:2,L:-1,R:1}[match[1]];
+  const axis=Math.abs(face)===1?'x':'z',across=axis==='x'?'z':'x';
+  if(size[axis]>.15||size[across]<.12||size.y<.15||center[axis]*face<=0)throw Error('Invalid original window '+o.name);
+  const half=Math.max(.009,size[axis]/2);b.min[axis]=center[axis]-half;b.max[axis]=center[axis]+half;
+  rows.push({node:o.name,face,bounds:[b.min.toArray(),b.getSize(new THREE.Vector3()).toArray()]});
+ });
+ rows.sort((a,b)=>a.node<b.node?-1:a.node>b.node?1:0);
+ if(rows.length!==(id==='house-suburban-a-kit'?20:14)||new Set(rows.map(r=>r.node)).size!==rows.length)throw Error('Missing separately authored house glazing: '+id+' '+rows.length);
+ return rows.map((r,i)=>({...r,index:576+i}));
+}
 export function nativeInteriorProfile(root,id,floor){
  if(!['house-suburban-a-kit','house-tokyo-box-b-kit'].includes(id))return null;
  const tread=horizontalTriangles(root,/^S1_StairTread(?:_\d+)?$/i).sort((a,b)=>a.y-b.y);

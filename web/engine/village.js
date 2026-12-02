@@ -222,6 +222,7 @@ export class VillageView{
   const p=entry.doorPivot,d=entry.row.door;if(!d)return;
   if(entry.nativeOnly){
     entry.nativeDoorOpen=!!d.open;entry.nativeDoorDestroyed=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)>=4;
+    for(const pane of entry.row.fit?.windows||[]){const node=entry.imported?.getObjectByName(pane.node);if(node)node.visible=(entry.row.damage?.[pane.index]||0)<4;}
     for(const item of entry.row.interior||[])if(item.nativeNode){
      const node=entry.imported?.getObjectByName(item.nativeNode);if(node)node.visible=(entry.row.damage?.[item.index]||0)<4;
     }
@@ -311,6 +312,7 @@ export class VillageView{
   wrapper.add(fitted);placed.add(wrapper);placed.userData.buildingFit=fitted.userData.buildingFit;
   // No floor, facade, sign, window, furniture or replacement door meshes.
   // Keep the entire downloaded scene and the source material assignments.
+  for(const pane of row.fit?.windows||[]){const node=fitted.getObjectByName(pane.node);if(!node?.isMesh)throw Error('Missing original glass '+pane.node);node.userData.villageWindow=true;}
   const releaseNative=entry.mask.attach(wrapper,true);
   entry.fallback?.removeFromParent();entry.release?.();entry.fallback=null;entry.release=()=>{releaseNative();for(const g of apertureGeometry)g.dispose();};
   entry.doorPivot?.removeFromParent();entry.doorPivot=null;

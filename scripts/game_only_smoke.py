@@ -1758,6 +1758,41 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertLessEqual(max(abs(v) for v in samples),28200)
                 self.assertLess(abs(samples[-1]-samples[0]),6000,'loop boundary '+name)
 
+    def test_independent_native_windows_persist_and_repair(self):
+        from village_structure import VillageStructure, prism_ray, load_native_buildings
+        from village import make_scenery
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)['village']
+        with tempfile.TemporaryDirectory() as tmp:
+            path=str(Path(tmp)/'windows.sqlite')
+            houses=[r for r in make_scenery(native_profiles=profiles) if r['kind']=='house']
+            structure=VillageStructure(path,houses)
+            for row in houses:
+                panes=[p for p in structure.by_building[row['id']] if p.get('windowPane')]
+                self.assertEqual(len(panes),20 if row['modelKey']=='house-a' else 14)
+                for pane in panes:
+                    b,s=pane['bounds'];p=[v+w/2 for v,w in zip(b,s)]
+                    axis=0 if pane['face']<4 else 2;sign=1 if pane['face'] in (3,5) else -1
+                    direction=[0.,0.,0.];direction[axis]=-sign
+                    origin=p[:];origin[axis]+=sign*.85
+                    targets=list(structure.targets(origin,2.))
+                    hits=[(prism_ray(origin,direction,t,1.3),t['id']) for t in targets if t['building']==row['id']]
+                    distance,ident=min(hits)
+                    self.assertEqual(ident,pane['id'],(row['id'],pane['node'],distance,ident))
+                pane,other=panes[:2]
+                structure.damage(pane,1)
+                self.assertEqual(structure.parts[pane['id']]['hp'],0)
+                self.assertEqual(structure.parts[other['id']]['hp'],100)
+                self.assertFalse(any(p['id']==pane['id'] for p in structure.solids()))
+                self.assertTrue(any(p['id']==other['id'] for p in structure.solids()))
+            restored=VillageStructure(path,[r for r in make_scenery(native_profiles=profiles) if r['kind']=='house'])
+            for row in restored.rows.values():
+                pane=next(p for p in restored.by_building[row['id']] if p.get('windowPane') and p['stage']==4)
+                restored.repair(pane)
+                self.assertEqual(restored.parts[pane['id']]['hp'],100)
+                self.assertTrue(any(p['id']==pane['id'] for p in restored.solids()))
+
     def test_real_native_building_access_and_cashier(self):
         from village_structure import load_native_buildings
         from free_world import FreeWorld
