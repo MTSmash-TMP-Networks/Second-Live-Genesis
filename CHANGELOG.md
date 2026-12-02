@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.72
+
+- Fix the overtaking regression fixture to supply terrain and exercise the real sprung chassis, collision rollback and completed retreat.
+- Run the complete offline Python game regression suite in the mandatory GitHub workflow instead of a selected subset; retain asset-dependent tests in the full Docker build.
+- Preserve the vehicle physics, GLB color fidelity and updater rollback behavior.
+
 ## 0.15.71
 
 - Server-owned sprung 3D chassis, individual game handling profiles, wheel contact and driven-axle traction, gravity, airborne motion, landing, pitch/roll inertia and measured wheel anchors.
