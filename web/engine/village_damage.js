@@ -63,12 +63,45 @@ function cutEntrance(part,row,face){
  }
  return {...part,pieces};
 }
+function cutWindows(part,row,face){
+ if(face<2)return part;
+ const axis=face<4?0:2,u=2-axis,v=1;
+ let pieces=part.pieces||[part],changed=false;
+ for(const pane of row.windows||[]){
+  if(pane.face!==face)continue;
+  const [lo,sz]=pane.bounds,a=lo[u],c=lo[v],b=a+sz[u],d=c+sz[v],next=[];
+  for(const piece of pieces){
+   const [p,s]=piece.bounds,x0=p[u],y0=p[v],x1=x0+s[u],y1=y0+s[v];
+   if(x1<=a||x0>=b||y1<=c||y0>=d){next.push(piece);continue;}
+   changed=true;
+   for(const [l,r,k,t] of [[x0,Math.min(a,x1),y0,y1],[Math.max(b,x0),x1,y0,y1],[Math.max(a,x0),Math.min(b,x1),y0,Math.min(c,y1)],[Math.max(a,x0),Math.min(b,x1),Math.max(d,y0),y1]]){
+    if(r-l<1e-8||t-k<1e-8)continue;
+    const q=[...p],end=p.map((n,j)=>n+s[j]),out={};q[u]=l;q[v]=k;end[u]=r;end[v]=t;
+    if(piece.poly){
+     let poly=piece.poly;
+     for(const [n,edge] of [[[-1,0],-l],[[1,0],r],[[0,-1],-k],[[0,1],t]])if(poly.length)poly=entranceClip(poly,n,edge);
+     if(poly.length<3)continue;
+     q[u]=Math.min(...poly.map(p=>p[0]));q[v]=Math.min(...poly.map(p=>p[1]));
+     end[u]=Math.max(...poly.map(p=>p[0]));end[v]=Math.max(...poly.map(p=>p[1]));
+     Object.assign(out,{axes:piece.axes,poly});
+    }
+    out.bounds=[q,end.map((n,j)=>n-q[j])];next.push(out);
+   }
+  }
+  pieces=next;
+ }
+ return changed?{...part,pieces}:part;
+}
+function cutBuildingOpenings(part,row,face){return cutWindows(cutEntrance(part,row,face),row,face);}
+export function villageWindowParts(row){
+ return (row.windows||[]).map(p=>{const stage=row.damage?.[p.index]||0;return {...p,id:row.id+':'+p.index,building:row.id,kind:'building-part',windowPane:true,stage,hp:100-25*stage};});
+}
 export function villageFurnitureParts(row){
  return (row.interior||[]).map(p=>{const stage=row.damage?.[p.index]||0;return {...p,id:row.id+':'+p.index,building:row.id,kind:'building-part',furniture:true,stage,hp:100-25*stage};});
 }
 export function villageParts(row){
- const parts=villageFaces(row).flatMap((f,i)=>f.parts.map(p=>{const stage=row.damage?.[p.index]||0;return cutEntrance({...p,id:row.id+':'+p.index,building:row.id,kind:'building-part',stage,hp:100-25*stage},row,i);}));
- const door=villageDoorPart(row);if(door)parts.push(door);return parts.concat(villageFurnitureParts(row));
+ const parts=villageFaces(row).flatMap((f,i)=>f.parts.map(p=>{const stage=row.damage?.[p.index]||0;return cutBuildingOpenings({...p,id:row.id+':'+p.index,building:row.id,kind:'building-part',stage,hp:100-25*stage},row,i);}));
+ const door=villageDoorPart(row);if(door)parts.push(door);return parts.concat(villageFurnitureParts(row),villageWindowParts(row));
 }
 export function nativeWalkColliders(row){
  const p=row.fit?.nativeWalk;if(!p)return [];
@@ -133,10 +166,10 @@ export function walkerPrismOverlap(a,s,part){
 }
 export function villageColliders(row){
  const parts=villageFaces(row).flatMap((f,i)=>f.parts.some(p=>(row.damage?.[p.index]||0)>=4)?
-  f.parts.filter(p=>(row.damage?.[p.index]||0)<4).map(p=>cutEntrance({...p,id:row.id+':'+p.index,kind:'building-solid',hp:100},row,i)):
-  [cutEntrance({id:row.id+':solid:'+i,kind:'building-solid',hp:100,bounds:f.bounds},row,i)]);
+  f.parts.filter(p=>(row.damage?.[p.index]||0)<4).map(p=>cutBuildingOpenings({...p,id:row.id+':'+p.index,kind:'building-solid',hp:100},row,i)):
+  [cutBuildingOpenings({id:row.id+':solid:'+i,kind:'building-solid',hp:100,bounds:f.bounds},row,i)]);
  const door=villageDoorPart(row);if(door&&door.hp>0&&!row.door.open)parts.push(door);
- return parts.concat(villageFurnitureParts(row).filter(p=>p.hp>0),nativeWalkColliders(row));
+ return parts.concat(villageFurnitureParts(row).filter(p=>p.hp>0),villageWindowParts(row).filter(p=>p.hp>0),nativeWalkColliders(row));
 }
 export function villagePrismOverlap(a,s,part){
  if(part.pieces)return part.pieces.some(p=>villagePrismOverlap(a,s,p));
@@ -431,6 +464,7 @@ export class VillageDamageMask{
   function clone(m){if(!copies.has(m))copies.set(m,patch(m.clone(),true));return copies.get(m);}
   root.traverse(o=>{
    if(!o.isMesh)return;
+   if(o.userData.villageWindow){o.castShadow=false;o.receiveShadow=true;return;}
    const original=Array.isArray(o.material)?o.material[0]:o.material;
    o.material=Array.isArray(o.material)?o.material.map(clone):clone(o.material);
    const alpha={map:original.map||null,alphaMap:original.alphaMap||null,alphaTest:original.alphaTest||0};
@@ -443,13 +477,13 @@ export class VillageDamageMask{
  dispose(){this.texture.dispose();this.cuts.removeFromParent();this.cuts.geometry?.dispose();this.cuts.material?.map?.dispose();this.cuts.material?.dispose();}
 }
 export class VillageRubble{
- constructor(scene){this.scene=scene;this.items=[];this.geometry=new THREE.DodecahedronGeometry(1,0);this.material=new THREE.MeshStandardMaterial({color:0x9d8873,roughness:.96});}
+ constructor(scene){this.scene=scene;this.items=[];this.geometry=new THREE.DodecahedronGeometry(1,0);this.material=new THREE.MeshStandardMaterial({color:0x9d8873,roughness:.96});this.glassGeometry=new THREE.BufferGeometry();this.glassGeometry.setAttribute('position',new THREE.Float32BufferAttribute([-.5,-.4,0,.5,-.25,0,-.18,.65,0],3));this.glassGeometry.computeVertexNormals();this.glassMaterial=new THREE.MeshStandardMaterial({color:0xc2e8ee,metalness:.12,roughness:.15,transparent:true,opacity:.76,side:THREE.DoubleSide,depthWrite:false});}
  spawn(part){
   const [b,s]=part.bounds;
   // A single vehicle impact can remove many cells. Never allocate and
   // discard more meshes than the visible rubble budget in one update.
-  for(let i=0;i<5&&this.items.length<80;i++){
-   const mesh=new THREE.Mesh(this.geometry,this.material),r=.08+Math.random()*.13;
+  for(let i=0;i<(part.windowPane?15:5)&&this.items.length<80;i++){
+   const mesh=new THREE.Mesh(part.windowPane?this.glassGeometry:this.geometry,part.windowPane?this.glassMaterial:this.material),r=part.windowPane?(.045+Math.random()*.09):(.08+Math.random()*.13);
    mesh.position.set(...b.map((n,j)=>n+s[j]*(.15+Math.random()*.7)));mesh.scale.set(r,r*.75,r*.8);mesh.rotation.set(Math.random()*3,Math.random()*3,0);
    this.scene.add(mesh);this.items.push({mesh,velocity:new THREE.Vector3((Math.random()-.5)*1.8,Math.random()*1.2,(Math.random()-.5)*1.8),age:0,r});
    if(this.items.length>80)this.items.shift().mesh.removeFromParent();
@@ -459,7 +493,7 @@ export class VillageRubble{
   for(let i=this.items.length-1;i>=0;i--){
    const e=this.items[i];e.age+=dt;e.velocity.y-=9.81*dt;e.mesh.position.addScaledVector(e.velocity,dt);e.mesh.rotation.x+=dt*2;
    if(e.mesh.position.y<e.r*.65){e.mesh.position.y=e.r*.65;e.velocity.y=Math.max(0,-e.velocity.y*.23);e.velocity.x*=.6;e.velocity.z*=.6;}
-   if(e.age>7){e.mesh.removeFromParent();this.items.splice(i,1);}
+   if(e.age>(e.mesh.material===this.glassMaterial?4.5:7)){e.mesh.removeFromParent();this.items.splice(i,1);}
   }
  }
  clear(){for(const e of this.items)e.mesh.removeFromParent();this.items=[];}

@@ -25,7 +25,7 @@ import { buildPortalDoor, PORTAL_SIDES } from './portal_door.js';
 import { HotelLobbyView } from './hotel_lobby.js';
 export { villageParts, villageColliders } from './village_damage.js';
 export {terrainHeight,terrainWater} from './free_terrain.js';
-export {vehicleBlocked,nearestVehicle,vehicleCameraPose} from './free_traffic.js';
+export {vehicleBlocked,nearestVehicle,vehicleCameraPose,vehicleOrbitPose} from './free_traffic.js';
 import {worldPixelRatio,freeSkyState} from './free_world.js';
 export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex, WorldPerformance, WORLD_PERFORMANCE_PROFILES } from './free_world.js';
 import { NeighborRoomView, HallFacadeViews, hotelOpenings } from './hotel_connections.js';

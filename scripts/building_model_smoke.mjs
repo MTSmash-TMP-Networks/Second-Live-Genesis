@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,constructionFrameColliders,excavatorRig,poseExcavator} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,constructionFrameColliders,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
@@ -198,7 +198,7 @@ for(const [key,base] of Object.entries(layout.village)){
   console.log('Original supermarket furniture:',fit.furniture.map(p=>p.asset+'@'+p.center.map(v=>v.toFixed(2)).join(',')).join(' | ')||'no verified placement');
  }
  const interior=nativeInteriorProfile(sample,modern,floor);
- if(interior){fit.nativeWalk=interior;console.log('Native stair/floor profile:',key,JSON.stringify(interior));}
+ if(interior){fit.nativeWalk=interior;fit.windows=nativeWindowProfile(sample,modern);fit.rooms=nativeRoomProfile(sample,modern,interior);console.log('Original room lighting:',key,JSON.stringify(fit.rooms.map(({zones,...r})=>({...r,zoneCount:zones.length}))));console.log('Native stair/floor profile:',key,JSON.stringify(interior));console.log('Original independent glazing:',key,JSON.stringify(fit.windows));}
  profiles.village[key]=fit;
  assert.deepEqual(geometryList(native),source,key+' source geometry changed during orientation');
  assert.equal(visibleCount(native),sourceVisible,key+' source node hidden');
@@ -246,6 +246,16 @@ for(const [key,base] of Object.entries(layout.village)){
   poseNativeDoors(entry.nativeDoors,false);entry.imported.updateWorldMatrix(true,true);
   for(const [m,v] of materials)m.side=v;
   assert.equal(visibleCount(entry.imported),sourceVisible,key+' hidden native geometry');
+  if(fit.windows?.length){
+   const pane=fit.windows[0],other=fit.windows[1],node=entry.imported.getObjectByName(pane.node),neighbour=entry.imported.getObjectByName(other.node);
+   assert.ok(node?.isMesh&&neighbour?.isMesh&&node.visible&&neighbour.visible);
+   row.damage[pane.index]=4;view.updateDoor(entry);
+   assert.equal(node.visible,false,'Only the struck original glass may disappear');
+   assert.equal(neighbour.visible,true,'Adjacent glass must remain intact');
+   assert.equal(visibleCount(entry.imported),sourceVisible-1,'No frame or wall may disappear with a pane');
+   delete row.damage[pane.index];view.updateDoor(entry);
+   assert.equal(visibleCount(entry.imported),sourceVisible,'Glass repair must restore original mesh');
+  }
   assert.deepEqual(entry.imported.userData.buildingFit.scale,[scale,scale,scale]);
   assert.equal(entry.mask.nativeUniforms.villageHasDoor.value,0);
   assert.equal(entry.mask.nativeUniforms.villageInteriorClear.value,0);

@@ -512,11 +512,22 @@ export function vehicleTerrainAttitude(terrain,x,z,yaw,row=null){
  return {pitch:Math.atan((fl+fr-rl-rr)/(4*b)),roll:Math.atan((fr+rr-fl-rl)/(4*a))};
 }
 // Seated camera uses the exact same YXZ rotation as the rendered chassis.
-export function vehicleCameraPose(pose){
+export function vehicleCameraPose(pose,lookYaw=0,lookPitch=0){
  const euler=new THREE.Euler(pose.pitch||0,pose.yaw||0,pose.roll||0,'YXZ');
  const eye=new THREE.Vector3(...(pose.eye||[-.43,1.23,0])).applyEuler(euler).add(new THREE.Vector3(pose.x,pose.y,pose.z));
- const target=new THREE.Vector3(0,-.22,-10).applyEuler(euler).add(eye);
+ const target=new THREE.Vector3(0,-.22,-10).applyEuler(new THREE.Euler(-lookPitch,lookYaw,0,'YXZ')).applyEuler(euler).add(eye);
  return {eye:eye.toArray(),target:target.toArray()};
+}
+// GTA-style orbit, relative to the car but independent of steering.
+export function vehicleOrbitPose(pose,yaw=pose.yaw||0,pitch=0){
+ const tracked=pose.kind==='excavator',v=Math.min(1,Math.abs(pose.speed||0)/25);
+ const back=tracked?(pose.length||9)+3.5:Math.max(6.6,(pose.length||4.5)*.8+2.8)+v*1.1;
+ const up=tracked?(pose.height||5)+2.4:Math.max(2.8,(pose.height||1.7)+1.0)+v*.35;
+ const height=tracked?(pose.height||5)*.40:Math.max(1.05,(pose.height||1.7)*.44);
+ const elevation=Math.max(.08,Math.min(1.35,Math.atan2(up-height,back)+pitch));
+ const radius=Math.hypot(back,up-height),horizontal=radius*Math.cos(elevation);
+ const target=[pose.x,pose.y+height,pose.z];
+ return {target,eye:[target[0]+Math.sin(yaw)*horizontal,target[1]+Math.sin(elevation)*radius,target[2]+Math.cos(yaw)*horizontal]};
 }
 export class VehicleMotion{
  constructor(){this.samples=[];this.offset=null;this.playhead=-Infinity;this.identity=null;this.cadence=100;this.jitter=0;this.lastReceived=null;this.lastFrame=null;}

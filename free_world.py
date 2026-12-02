@@ -720,6 +720,25 @@ class FreeWorld:
             need(row is not None,'Modell nicht gefunden',404)
             return row[0]
 
+    def toggle_village_light(self,row,data,now):
+        identifier=data.get('id')
+        need(isinstance(identifier,str) and ':light:' in identifier,'Lichtschalter nicht vorhanden',404)
+        building=self.village.structure.rows.get(identifier.rsplit(':light:',1)[0])
+        room=next((r for r in (building or {}).get('rooms',[]) if r['id']==identifier),None)
+        need(room is not None,'Lichtschalter nicht vorhanden',404)
+        need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+        pos=row['position'];eye=[pos[0],pos[1]+(1.02 if row['stance']=='crouch' else 1.4),pos[2]]
+        need(abs(pos[1]-room['floor'])<=.55 and distance_to_box(eye,*room['bounds'])<=2.8,'Lichtschalter ausser Reichweite')
+        p,s=room['bounds'];center=[v+w/2 for v,w in zip(p,s)]
+        need(sum((v-c)*n for v,c,n in zip(eye,center,room['normal']))>=-.025,'Lichtschalter von der Raumseite bedienen')
+        distance=math.dist(eye,center)
+        if distance>.08:
+            direction=[(v-o)/distance for v,o in zip(center,eye)]
+            need(not any(prism_ray(eye,direction,o,distance)<distance-.06 for o in self.solid_rows()),'Lichtschalter verdeckt')
+        on=self.village.structure.toggle_light(building,room)
+        self.revision+=1;row['edit_at']=now
+        return 'Licht eingeschaltet' if on else 'Licht ausgeschaltet'
+
     def toggle_village_door(self,row,data,now):
         key=data.get('id')
         need(isinstance(key,str) and key in self.village.structure.rows,'Tuer nicht vorhanden',404)
@@ -947,6 +966,7 @@ class FreeWorld:
             elif op=='remove':notice=self.remove(player,row,data,now)
             elif op=='repair':notice=self.repair(player,row,data,now)
             elif op=='door':notice=self.toggle_village_door(row,data,now)
+            elif op=='light':notice=self.toggle_village_light(row,data,now)
             elif op=='pulse':
                 # Movement and game action in one validated request.
                 corrected=self.update(row,data,now) if data.get('syncMove') is True else False

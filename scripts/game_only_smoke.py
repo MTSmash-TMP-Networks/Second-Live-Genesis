@@ -1758,6 +1758,74 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertLessEqual(max(abs(v) for v in samples),28200)
                 self.assertLess(abs(samples[-1]-samples[0]),6000,'loop boundary '+name)
 
+    def test_independent_native_room_lights(self):
+        from village_structure import VillageStructure, load_native_buildings
+        from village import make_scenery
+        from free_world import FreeWorld
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            structure=world.village.structure
+            for building in structure.rows.values():
+                if building['kind']!='house':continue
+                rooms=building['rooms'];self.assertGreaterEqual(len(rooms),4)
+                self.assertEqual(len({r['id'] for r in rooms}),len(rooms))
+                self.assertEqual({r['storey'] for r in rooms},{1,2})
+                self.assertFalse(building['roomLights'])
+                for room in rooms:
+                    x,y,z=room['lamp'];self.assertTrue(any(a<=x<=c and b<=z<=d for a,b,c,d in room['zones']))
+                room,other=rooms[:2];p,s=room['bounds'];n=room['normal']
+                center=[a+b/2 for a,b in zip(p,s)]
+                player={'position':[center[0]+n[0]*.45,room['floor'],center[2]+n[2]*.45],'stance':'walk','edit_at':-100.}
+                self.assertEqual(world.toggle_village_light(player,{'id':room['id']},100.),'Licht eingeschaltet')
+                self.assertTrue(building['roomLights'][str(room['index'])])
+                self.assertFalse(building['roomLights'].get(str(other['index']),False))
+                player['position']=[0.,0.,0.]
+                with self.assertRaises(Exception):world.toggle_village_light(player,{'id':other['id']},101.)
+            restored=VillageStructure(structure.path,[r for r in make_scenery(native_profiles=profiles['village']) if r['kind']=='house'])
+            for building in restored.rows.values():
+                self.assertEqual(len(building['roomLights']),1)
+                room=next(r for r in building['rooms'] if str(r['index']) in building['roomLights'])
+                self.assertFalse(restored.toggle_light(building,room))
+                self.assertFalse(building['roomLights'])
+
+    def test_independent_native_windows_persist_and_repair(self):
+        from village_structure import VillageStructure, prism_ray, load_native_buildings
+        from village import make_scenery
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)['village']
+        with tempfile.TemporaryDirectory() as tmp:
+            path=str(Path(tmp)/'windows.sqlite')
+            houses=[r for r in make_scenery(native_profiles=profiles) if r['kind']=='house']
+            structure=VillageStructure(path,houses)
+            for row in houses:
+                panes=[p for p in structure.by_building[row['id']] if p.get('windowPane')]
+                self.assertEqual(len(panes),20 if row['modelKey']=='house-a' else 14)
+                for pane in panes:
+                    b,s=pane['bounds'];p=[v+w/2 for v,w in zip(b,s)]
+                    axis=0 if pane['face']<4 else 2;sign=1 if pane['face'] in (3,5) else -1
+                    direction=[0.,0.,0.];direction[axis]=-sign
+                    origin=p[:];origin[axis]+=sign*.85
+                    targets=list(structure.targets(origin,2.))
+                    hits=[(prism_ray(origin,direction,t,1.3),t['id']) for t in targets if t['building']==row['id']]
+                    distance,ident=min(hits)
+                    self.assertEqual(ident,pane['id'],(row['id'],pane['node'],distance,ident))
+                pane,other=panes[:2]
+                structure.damage(pane,1)
+                self.assertEqual(structure.parts[pane['id']]['hp'],0)
+                self.assertEqual(structure.parts[other['id']]['hp'],100)
+                self.assertFalse(any(p['id']==pane['id'] for p in structure.solids()))
+                self.assertTrue(any(p['id']==other['id'] for p in structure.solids()))
+            restored=VillageStructure(path,[r for r in make_scenery(native_profiles=profiles) if r['kind']=='house'])
+            for row in restored.rows.values():
+                pane=next(p for p in restored.by_building[row['id']] if p.get('windowPane') and p['stage']==4)
+                restored.repair(pane)
+                self.assertEqual(restored.parts[pane['id']]['hp'],100)
+                self.assertTrue(any(p['id']==pane['id'] for p in restored.solids()))
+
     def test_real_native_building_access_and_cashier(self):
         from village_structure import load_native_buildings
         from free_world import FreeWorld
@@ -1827,6 +1895,60 @@ class GameOnlyTest(unittest.TestCase):
                     y=world.village.walk_height(x,door['z'])
                     self.assertFalse(world.blocked([x,y,door['z']]),(row['id'],'blocked supermarket aisle',x))
                 self.assertTrue(all(p.get('hash') for p in fixtures))
+
+    def test_slow_vehicle_push_without_damage_or_overlap(self):
+        from free_world import FreeWorld
+        from free_traffic import car_intersects, vehicle_solid_intersects
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic
+            car=traffic.cars['car-1'];other=traffic.cars['car-2']
+            traffic.cars={car['id']:car,other['id']:other}
+            class Flat:
+                def height(self,x,z):return 0.
+                def water(self,x,z):return 0.
+            traffic.terrain=Flat();traffic.service=None;traffic.medical=None
+            world.village.npcs=[];world.players.clear()
+            for hp in (100,0):
+                car.update(position=[0.,.085,20.],yaw=0.,speed=.8,npc=False)
+                other.update(position=[0.,.085,15.2],yaw=0.,speed=0.,npc=False,parked=True,hp=hp)
+                other.pop('contactVelocity',None);other.pop('contactSpin',None)
+                for i in range(60):
+                    p=car['position'];q=[p[0],p[1],p[2]-.04]
+                    if traffic.occupied(world,car,q,0.,[]):
+                        result=traffic.push_contact(world,car,p,q,0.,.8,[],.05,now[0]+i*.05)
+                        self.assertIsNotNone(result,'slow bumper push must not become a static wall')
+                        q,speed=result;self.assertGreater(speed,.5)
+                    car['position']=q
+                    self.assertFalse(car_intersects(q,0.,other['position'],0.,car,other))
+                self.assertLess(car['position'][2],18.)
+                self.assertLess(other['position'][2],13.3)
+                self.assertEqual(car['hp'],100)
+                self.assertEqual(other['hp'],hp)
+            # A perpendicular contact moves the contacted car sideways.
+            car.update(position=[0.,.085,20.],yaw=math.pi/2,speed=.8)
+            other.update(position=[-3.375,.085,20.],yaw=0.,hp=100)
+            other.pop('contactVelocity',None);other.pop('contactSpin',None)
+            p=car['position'];q=[-.04,.085,20.]
+            self.assertIsNotNone(traffic.push_contact(world,car,p,q,car['yaw'],.8,[],.05,now[0]))
+            self.assertLess(other['position'][0],-3.375)
+            self.assertFalse(car_intersects(q,car['yaw'],other['position'],0.,car,other))
+            # The entire displacement is rejected against a wall or car.
+            car.update(position=[0.,.085,20.],yaw=0.,speed=.8)
+            other.update(position=[0.,.085,15.2],yaw=0.)
+            # Leave a real 1 cm clearance before pushing, rather than a
+            # zero-width contact susceptible to floating-point rounding.
+            wall={'bounds':[[-3.,0.,12.49],[6.,3.,.30]]}
+            old=other['position'][:];p=car['position'];q=[0.,.085,19.96]
+            self.assertFalse(vehicle_solid_intersects(old,0.,wall,other),
+                             'fixture must start clear of the wall')
+            self.assertTrue(car_intersects(q,0.,old,0.,car,other),
+                            'driver probe must contact the other car')
+            self.assertTrue(vehicle_solid_intersects([old[0],old[1],old[2]-.04],0.,wall,other),
+                            'proposed push must hit the wall')
+            self.assertIsNone(traffic.push_contact(world,car,p,q,0.,.8,[wall],.05,now[0]))
+            self.assertEqual(other['position'],old)
+            self.assertFalse(vehicle_solid_intersects(old,0.,wall,other))
 
     def test_crash_transfers_momentum_even_to_destroyed_car(self):
         from free_world import FreeWorld

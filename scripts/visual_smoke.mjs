@@ -940,6 +940,22 @@ console.log('Village doors and forest: physical opening, asset extraction, combi
 
 import {VillageInterior,makeInteriorProp,interiorMaterials} from './village_interior.js';
 {
+ const root=new THREE.Group(),view=new VillageInterior(root,{stableLighting:true});
+ const room=(index,x,floor)=>({id:'h:light:'+index,building:'h',index,storey:floor?2:1,floor,lamp:[x,floor+2.35,0],bounds:[[x-.07,floor+1.07,-1],[.14,.18,.065]],normal:[0,0,1],radius:3.2,zones:[[x-1,-1,x+1,1]]});
+ const a=room(0,0,0),b=room(1,2.4,0),c=room(2,0,2.87);
+ const row={id:'h',rooms:[a,b,c],roomLights:{},interior:[]};
+ view.set([row]);assert.equal(view.roomEntries.size,3);view.setNight(1,{x:0,y:0,z:0});assert.ok(view.lightPool.every(l=>l.intensity===0));
+ row.roomLights={0:true,1:true,2:true};view.set([row]);view.setNight(1,{x:0,y:0,z:0});
+ assert.ok(view.roomEntries.get(a.id).diffuser.emissiveIntensity>0);
+ assert.equal(view.lightPool.filter(l=>l.intensity>0).length,1);assert.ok(Math.abs(view.lightPool[0].position.y-2.22)<.001);
+ row.roomLights={1:true,2:true};view.set([row]);view.setNight(1,{x:0,y:0,z:0});
+ assert.equal(view.roomEntries.get(a.id).diffuser.emissiveIntensity,0);assert.ok(view.lightPool.every(l=>l.intensity===0));
+ view.setNight(0,{x:2.4,y:0,z:0});assert.ok(view.lightPool[0].intensity>0);
+ view.setNight(0,{x:0,y:2.87,z:0});assert.ok(Math.abs(view.lightPool[0].position.y-5.09)<.001);
+ view.set([]);view.setNight(1,{x:0,y:0,z:0});assert.equal(view.roomEntries.size,0);assert.ok(view.lightPool.every(l=>l.intensity===0));
+}
+console.log('Independent switched room fixtures, floor-aware local light budget and cleanup verified');
+{
  const types=['sofa','coffee','media','bed','dresser','kitchen','dining','chair','bookcase','shelf','checkout','produce','crate','cafe-counter','cafe-table','lamp','plant'];
  const materials=interiorMaterials(),root=new THREE.Group(),interior=new VillageInterior(root);
  const row={id:'interior-test',kind:'house',bounds:[[0,0,0],[10,7.5,10]],damage:{},interior:types.map((type,i)=>({index:512+i,type,theme:'home',side:1,bounds:[[i*3,.1875,0],[1.4,1.86,2.1]]}))};
@@ -1894,7 +1910,7 @@ console.log('Original-only world: no duplicate placeholder cars, signals, servic
 
 // A continuous steep hill tilts the real chassis instead of being mistaken
 // for a step; a flat road retains the original zero terrain attitude.
-import {vehicleTerrainAttitude,vehicleCameraPose} from './free_traffic.js';
+import {vehicleTerrainAttitude,vehicleCameraPose,vehicleOrbitPose} from './free_traffic.js';
 {
  const terrain={half:150,step:2,heights:[]};
  for(let j=0;j<151;j++)for(let i=0;i<151;i++)terrain.heights.push(Math.round((100-(-150+j*2)*.65)*100));
@@ -1921,6 +1937,18 @@ console.log('Vehicle terrain attitude follows smooth hills in both directions');
  assert.ok(up.target[1]>up.eye[1]+4,'Cockpit looks up the slope');
 }
 console.log('Real cockpit anchor and slope camera transforms verified');
+{
+ const pose={x:12,y:2,z:-3,yaw:0,pitch:0,roll:0,eye:[-.43,1.23,0]};
+ const front=vehicleCameraPose(pose),side=vehicleCameraPose(pose,Math.PI/2,0),rear=vehicleCameraPose(pose,Math.PI,0);
+ assert.deepEqual(front.eye,side.eye);assert.deepEqual(front.eye,rear.eye);
+ assert.ok(side.target[0]<side.eye[0]-9);assert.ok(rear.target[2]>rear.eye[2]+9);
+ assert.ok(vehicleCameraPose(pose,0,.7).target[1]<front.target[1]-4);
+ const behind=vehicleOrbitPose(pose,0),ahead=vehicleOrbitPose(pose,Math.PI),right=vehicleOrbitPose(pose,Math.PI/2);
+ assert.deepEqual(behind.target,ahead.target);assert.ok(behind.eye[2]>pose.z+5&&ahead.eye[2]<pose.z-5&&right.eye[0]>pose.x+5);
+ assert.ok(vehicleOrbitPose(pose,0,.6).eye[1]>behind.eye[1]);
+ assert.ok([behind,ahead,right].every(p=>p.eye.every(Number.isFinite)));
+}
+console.log('Independent cockpit look and full third-person vehicle orbit verified');
 
 // Original geometry collision generation preserves actual gaps between
 // columns and does not manufacture an invisible building-wide blocker.

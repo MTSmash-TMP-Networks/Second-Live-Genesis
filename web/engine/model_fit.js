@@ -481,6 +481,136 @@ function horizontalTriangles(root,pattern){
  });
  return out;
 }
+// Stable independent pane IDs from pinned source meshes, not facade cells.
+export function nativeWindowProfile(root,id){
+ const pattern=id==='house-suburban-a-kit'?/^HouseWindow_(Back|Front|Left|Right)_\d+_Pane_[LR]$/:id==='house-tokyo-box-b-kit'?/^BoxB_Win_([BFLR])\d+_Glass$/:null;
+ if(!pattern)return [];
+ const rows=[];
+ root.updateWorldMatrix(true,true);
+ root.traverseVisible(o=>{
+  const match=pattern.exec(o.name);if(!o.isMesh||!match)return;
+  const b=visibleModelBounds(o),size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
+  const face={Back:-2,Front:2,Left:-1,Right:1,B:-2,F:2,L:-1,R:1}[match[1]];
+  const axis=Math.abs(face)===1?'x':'z',across=axis==='x'?'z':'x';
+  if(size[axis]>.15||size[across]<.12||size.y<.15||center[axis]*face<=0)throw Error('Invalid original window '+o.name);
+  const half=Math.max(.009,size[axis]/2);b.min[axis]=center[axis]-half;b.max[axis]=center[axis]+half;
+  rows.push({node:o.name,face,bounds:[b.min.toArray(),b.getSize(new THREE.Vector3()).toArray()]});
+ });
+ rows.sort((a,b)=>a.node<b.node?-1:a.node>b.node?1:0);
+ if(rows.length!==(id==='house-suburban-a-kit'?20:14)||new Set(rows.map(r=>r.node)).size!==rows.length)throw Error('Missing separately authored house glazing: '+id+' '+rows.length);
+ return rows.map((r,i)=>({...r,index:576+i}));
+}
+// Rooms are extracted from the actual floor triangles and the authored
+// partition spans. Close doorway spans only for room identification; do
+// not change the original door or movement geometry.
+export function nativeRoomProfile(root,id,walk){
+ if(!walk||!['house-suburban-a-kit','house-tokyo-box-b-kit'].includes(id))return [];
+ const result=[],step=.12,round=n=>Math.round(n*100000)/100000;
+ const insideTri=(x,z,[a,b,c])=>[[a,b],[b,c],[c,a]].every(([p,q])=>(q[0]-p[0])*(z-p[1])-(q[1]-p[1])*(x-p[0])>=-1e-6);
+ for(const storey of [1,2]){
+  const floor=storey===1?walk.base:walk.upper;
+  const pattern=storey===1?/^S1_FloorBlock_1$/:/^S2_FloorSlab_1$/;
+  const triangles=horizontalTriangles(root,pattern).filter(t=>Math.abs(t.y-floor)<.02).map(t=>t.points);
+  if(!triangles.length)throw Error('Missing original room floor '+id+' '+storey);
+  const pts=triangles.flat(),minX=Math.min(...pts.map(p=>p[0]))+.15,maxX=Math.max(...pts.map(p=>p[0]))-.15;
+  const minZ=Math.min(...pts.map(p=>p[1]))+.15,maxZ=Math.max(...pts.map(p=>p[1]))-.15;
+  const nx=Math.floor((maxX-minX)/step),nz=Math.floor((maxZ-minZ)/step),walls=[],mounts=[],doors=[];
+  const wallPattern=new RegExp('^P'+storey+'_W\\d+_(?:D\\d+|End|S\\d+)_Wall$');
+  root.traverseVisible(o=>{
+   if(!o.isMesh||!wallPattern.test(o.name))return;
+   const box=visibleModelBounds(o),sz=box.getSize(new THREE.Vector3()),axis=sz.x<sz.z?0:2,across=2-axis;
+   if(sz.y<1.6||sz.getComponent(axis)>.35||sz.getComponent(across)<.015)return;
+   const w={min:box.min.toArray(),max:box.max.toArray(),axis};
+   walls.push(w);
+   if(/_D\d+_Wall$/.test(o.name))doors.push(w);else if(sz.getComponent(across)>.22)mounts.push(w);
+  });
+  if(!walls.length)throw Error('Missing original room partitions '+id+' '+storey);
+  // Box B has a recessed exterior entry; exclude its open-air notch.
+  const notchSide=storey===1&&id==='house-tokyo-box-b-kit'?root.getObjectByName('S1_Wall_NotchSide'):null;
+  const notchBack=notchSide?root.getObjectByName('S1_Wall_NotchBack'):null;
+  const notch=notchBack?[visibleModelBounds(notchSide).max.x,visibleModelBounds(notchBack).max.z]:null;
+  const point=(i,j)=>[minX+(i+.5)*step,minZ+(j+.5)*step];
+  const key=(i,j)=>i+j*nx;
+  const cells=new Set(),occupied=(x,z)=>walls.some(w=>x>w.min[0]-.055&&x<w.max[0]+.055&&z>w.min[2]-.055&&z<w.max[2]+.055);
+  for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
+   const [x,z]=point(i,j);
+   if(notch&&x>notch[0]&&z>notch[1])continue;
+   if(!occupied(x,z)&&triangles.some(t=>insideTri(x,z,t)))cells.add(key(i,j));
+  }
+  const unseen=new Set(cells);let count=0;
+  while(unseen.size){
+   const first=unseen.values().next().value,component=new Set([first]),queue=[first];unseen.delete(first);
+   for(let q=0;q<queue.length;q++){
+    const n=queue[q],i=n%nx,j=Math.floor(n/nx);
+    for(const [a,b] of [[i-1,j],[i+1,j],[i,j-1],[i,j+1]]){
+     if(a<0||b<0||a>=nx||b>=nz)continue;
+     const k=key(a,b);if(!unseen.has(k))continue;
+     unseen.delete(k);component.add(k);queue.push(k);
+    }
+   }
+   if(component.size*step*step<.45)continue;
+   const contains=(x,z)=>{const i=Math.floor((x-minX)/step),j=Math.floor((z-minZ)/step);return i>=0&&j>=0&&i<nx&&j<nz&&component.has(key(i,j));};
+   const coords=queue.map(n=>point(n%nx,Math.floor(n/nx))),mean=[0,1].map(i=>coords.reduce((s,p)=>s+p[i],0)/coords.length);
+   const clear=(x,z)=>Math.min(x-minX,maxX-x,z-minZ,maxZ-z,...walls.map(w=>Math.hypot(Math.max(w.min[0]-x,0,x-w.max[0]),Math.max(w.min[2]-z,0,z-w.max[2]))));
+   let candidates=coords;
+   if(storey===1){
+    const under=coords.filter(([x,z])=>walk.triangles.some(t=>insideTri(x,z,t)));
+    if(under.length)candidates=under;
+   }
+   const score=([x,z])=>clear(x,z)-.13*Math.hypot(x-mean[0],z-mean[1]);
+   candidates.sort((a,b)=>score(b)-score(a));
+   const center=candidates[0],mount=[];
+   // A switch goes on a solid original partition, facing its own room.
+   for(const w of mounts){
+    const axis=w.axis,across=2-axis;
+    for(const sign of [-1,1])for(let t=w.min[across]+.11;t<w.max[across]-.09;t+=.16){
+     const p=[0,floor+1.16,0],normal=[0,0,0];normal[axis]=sign;
+     p[axis]=(sign>0?w.max[axis]:w.min[axis])+sign*.028;p[across]=t;
+     if(![.17,.23,.30].some(d=>contains(p[0]+normal[0]*d,p[2]+normal[2]*d)))continue;
+     const nearDoor=doors.length?Math.min(...doors.map(d=>Math.hypot(Math.max(d.min[0]-p[0],0,p[0]-d.max[0]),Math.max(d.min[2]-p[2],0,p[2]-d.max[2])))):0;
+     mount.push({p,normal,score:nearDoor+.15*Math.hypot(p[0]-mean[0],p[2]-mean[1])});
+    }
+   }
+   // The open-plan room may have only an exterior wall. Place the switch
+   // against the inner floor perimeter, never outside the original house.
+   if(!mount.length){
+    for(const [axis,edge,sign] of [[0,minX,1],[0,maxX,-1],[2,minZ,1],[2,maxZ,-1]]){
+     const across=2-axis,lo=across===0?minX:minZ,hi=across===0?maxX:maxZ;
+     for(let t=lo+.25;t<hi-.25;t+=.16){
+      const p=[0,floor+1.16,0],normal=[0,0,0];normal[axis]=sign;p[axis]=edge+sign*.055;p[across]=t;
+      if(contains(p[0]+normal[0]*.2,p[2]+normal[2]*.2))mount.push({p,normal,score:10+Math.hypot(p[0]-mean[0],p[2]-mean[1])});
+     }
+    }
+   }
+   if(!mount.length)throw Error('No accessible light switch mount '+id+' '+storey);
+   mount.sort((a,b)=>a.score-b.score);const best=mount[0];
+   const ceiling=storey===1?walk.bottom:Math.max(...walls.map(w=>w.max[1]));
+   if(ceiling-floor<1.9||ceiling-floor>3.1)throw Error('Invalid original room ceiling '+id);
+   // Compress the walkable room cells into rectangular runs. These are
+   // used to select the observer's room without adding a pathfinding grid
+   // or a separate light source for every mesh.
+   const zones=[],active=new Map();
+   for(let j=0;j<nz;j++){
+    const current=new Set();
+    for(let i=0;i<nx;){
+     if(!component.has(key(i,j))){i++;continue;}
+     const a=i;while(i<nx&&component.has(key(i,j)))i++;
+     const k=a+':'+i;current.add(k);
+     if(active.has(k))active.get(k)[3]=minZ+(j+1)*step;
+     else{const rect=[minX+a*step,minZ+j*step,minX+i*step,minZ+(j+1)*step];zones.push(rect);active.set(k,rect);}
+    }
+    for(const k of active.keys())if(!current.has(k))active.delete(k);
+   }
+   const radius=Math.min(5.5,Math.max(3,Math.max(...coords.map(p=>Math.hypot(p[0]-center[0],p[1]-center[1])))+1.6));
+   result.push({index:result.length,storey,floor:round(floor),lamp:[center[0],ceiling-.08,center[1]].map(round),
+    switch:best.p.map(round),normal:best.normal,radius:round(radius),zones:zones.map(r=>r.map(round))});
+   count++;
+  }
+  if(count<2)throw Error('Original room layout not separated '+id+' '+storey+' '+count);
+ }
+ if(result.length>24)throw Error('Unexpected room count '+id);
+ return result;
+}
 export function nativeInteriorProfile(root,id,floor){
  if(!['house-suburban-a-kit','house-tokyo-box-b-kit'].includes(id))return null;
  const tread=horizontalTriangles(root,/^S1_StairTread(?:_\d+)?$/i).sort((a,b)=>a.y-b.y);

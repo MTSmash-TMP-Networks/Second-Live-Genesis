@@ -120,10 +120,19 @@ def local_model(folder,key):
                 'triangles':tris,'provider':'local-licensed'}
 
 RECOVERY_PAGE='https://vinish.dev/free-3d-models/trucks'
+# The previous successful downloader tried the catalogue GLBs and then
+# these two category paths before the bare filename. CI confirmed that
+# the catalogue's old path and the bare filename are HTTP 404. Preserve
+# both remaining original candidates until the exact source is verified.
+RECOVERY_DIRECT='https://models.vinish.dev/trucks/recovery-truck.glb'
+RECOVERY_SECONDARY='https://models.vinish.dev/free-3d-models/trucks/recovery-truck.glb'
+RECOVERY_DIRECT_CANDIDATES=(RECOVERY_DIRECT,RECOVERY_SECONDARY)
+RECOVERY_RETIRED_PATHS=frozenset(('/recovery-truck.glb','/free-3d-models/recovery-truck.glb'))
+
 def recovery_model():
-    # Resolve only the literal links published by the official CC-BY catalogue.
-    # No arbitrary remote code, account login or guessed CDN filename.
-    from download_vegetation import fetch,urls,wanted,catalogue_model_urls
+    # Keep the publisher/asset/license checks. If the direct candidate is
+    # unavailable, use published catalogue links and ZIPs, not guessed paths.
+    from download_vegetation import fetch,urls,wanted
     picks={'tow-truck':'recovery-truck'}
     def check(raw):
         tris=validate(raw)
@@ -134,13 +143,23 @@ def recovery_model():
         if not any(node.get('name','').lower()=='bed' for node in doc.get('nodes',[])):
             raise ValueError('Separate recovery bed missing')
         return tris
+    def direct(url):
+        raw=fetch(url,LIMIT);tris=check(raw)
+        print('Recovery source verified:',url,flush=True)
+        return raw,{'author':'vinish.dev','source':url,'page':RECOVERY_PAGE,'license':'CC-BY-4.0','triangles':tris,'provider':'vinish'}
+    for url in RECOVERY_DIRECT_CANDIDATES:
+        try:
+            return direct(url)
+        except Exception as exc:
+            print('Recovery direct unavailable:',url,str(exc)[:160],flush=True)
     page=fetch(RECOVERY_PAGE,4*1024*1024).decode('utf8','replace')
     links=urls(page,RECOVERY_PAGE,'glb|zip')
-    for url in catalogue_model_urls(page,RECOVERY_PAGE,'recovery-truck'):
+    candidates=[u for u in links if u not in RECOVERY_DIRECT_CANDIDATES and urlsplit(u).path not in RECOVERY_RETIRED_PATHS
+                and urlsplit(u).path.lower().endswith('.glb') and wanted(urlsplit(u).path,picks)]
+    for url in candidates[:8]:
         try:
-            raw=fetch(url,LIMIT);tris=check(raw)
-            return raw,{'author':'vinish.dev','source':url,'page':RECOVERY_PAGE,'license':'CC-BY-4.0','triangles':tris,'provider':'vinish'}
-        except Exception as exc:print('Recovery GLB unavailable:',str(exc)[:160],flush=True)
+            return direct(url)
+        except Exception as exc:print('Recovery catalogue GLB unavailable:',url,str(exc)[:160],flush=True)
     packs=[u for u in links if urlsplit(u).path.lower().endswith('.zip')]
     packs.sort(key=lambda u:('truck' not in u,not bool(re.search(r'(?:part|[-_])2(?:[._-]|$)',u,re.I)),u))
     for url in packs[:2]:
@@ -152,6 +171,7 @@ def recovery_model():
                     if item.is_dir() or not item.filename.lower().endswith('.glb') or not wanted(item.filename,picks):continue
                     if not 0<item.file_size<=LIMIT:continue
                     raw=archive.read(item);tris=check(raw)
+                    print('Recovery ZIP source verified:',url,flush=True)
                     return raw,{'author':'vinish.dev','source':url,'page':RECOVERY_PAGE,'license':'CC-BY-4.0','triangles':tris,'provider':'vinish'}
         except Exception as exc:print('Recovery ZIP unavailable:',str(exc)[:160],flush=True)
     raise ValueError('Licensed recovery truck not found in catalogue')
@@ -216,7 +236,7 @@ def main(folder,assets=ASSETS,kind='service',local=None):
 def self_test():
     with tempfile.TemporaryDirectory() as d:
         folder=Path(d)
-        doc={'asset':{'version':'2.0'},'scenes':[{'nodes':[0]}],'nodes':[{'mesh':0}],
+        doc={'asset':{'version':'2.0','copyright':'vinish.dev CC-BY-4.0'},'scenes':[{'nodes':[0]}],'nodes':[{'mesh':0,'name':'bed'}],
              'meshes':[{'primitives':[{'attributes':{'POSITION':0}}]}],
              'buffers':[{'byteLength':36}],'bufferViews':[{'buffer':0,'byteLength':36}],
              'accessors':[{'bufferView':0,'componentType':5126,'count':3,'type':'VEC3'}]}
@@ -232,7 +252,42 @@ def self_test():
         try:local_model(folder,'tow-truck')
         except ValueError:pass
         else:raise AssertionError('Invalid local model accepted')
-    print('Licensed local model bank validation passed',flush=True)
+        # A successful direct download must not fetch the catalogue or
+        # the retired paths. The actual GLB still passes license/bed checks.
+        from unittest.mock import patch
+        from urllib.error import HTTPError
+        with patch('download_vegetation.fetch',return_value=raw) as download:
+            data,record=recovery_model()
+            assert data==raw and record['source']==RECOVERY_DIRECT and record['provider']=='vinish'
+            download.assert_called_once_with(RECOVERY_DIRECT,LIMIT)
+        # The alternate path from the previous successful sequence must
+        # remain usable without falling through to a lower-quality model.
+        def alternate_fetch(url,limit):
+            if url==RECOVERY_DIRECT:raise HTTPError(url,404,'Not Found',None,None)
+            assert url==RECOVERY_SECONDARY
+            return raw
+        with patch('download_vegetation.fetch',side_effect=alternate_fetch) as download:
+            data,record=recovery_model()
+            assert data==raw and record['source']==RECOVERY_SECONDARY
+            assert [c.args[0] for c in download.call_args_list]==list(RECOVERY_DIRECT_CANDIDATES)
+        # When both direct sources fail, retain the publisher's ZIP route
+        # without touching any confirmed obsolete path.
+        archive=io.BytesIO()
+        with zipfile.ZipFile(archive,'w') as z:z.writestr('recovery-truck.glb',raw)
+        zip_url='https://models.vinish.dev/trucks.zip'
+        page=('<a href="'+zip_url+'">pack</a>' + ''.join('<a href="https://models.vinish.dev'+p+'">old</a>' for p in sorted(RECOVERY_RETIRED_PATHS))).encode()
+        calls=[]
+        def fixture_fetch(url,limit):
+            calls.append(url)
+            if url in RECOVERY_DIRECT_CANDIDATES:raise HTTPError(url,404,'Not Found',None,None)
+            if url==RECOVERY_PAGE:return page
+            if url==zip_url:return archive.getvalue()
+            raise AssertionError('Unexpected recovery download: '+url)
+        with patch('download_vegetation.fetch',side_effect=fixture_fetch):
+            data,record=recovery_model()
+            assert data==raw and record['source']==zip_url
+        assert calls==[*RECOVERY_DIRECT_CANDIDATES,RECOVERY_PAGE,zip_url],calls
+    print('Licensed local model bank and recovery URL regression checks passed',flush=True)
 
 if __name__=='__main__':
     if sys.argv[1]=='--self-test':self_test()

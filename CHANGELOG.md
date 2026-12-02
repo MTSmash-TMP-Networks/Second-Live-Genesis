@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.67
+
+- Independent original house glazing, shared and persisted pane damage, bounded glass shards, exact pane repair and matching shell openings.
+- Room switches and separate ceiling lights derived from the two original house floor/partition layouts; server-side persistent room state and reach validation, bounded local light budget.
+- Continuous low-speed vehicle pushing, including parked and disabled cars, with swept collision-safe movement, weight resistance and unchanged hard-crash damage.
+- Independent cockpit look and GTA-style orbit camera with obstacle pull-in, desktop and touch controls, and V/C view/reset keys.
+- Required regression coverage for original window mesh identity, independent pane repair and persistence, room switch state, floor-aware lighting and vehicle camera transforms.
+
 ## 0.15.66
 
 - Construction stair support, original excavator joint controls and persistent bounded earth edits; destructible non-structural construction fixtures.

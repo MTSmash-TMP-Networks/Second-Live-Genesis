@@ -87,6 +87,38 @@ def load_native_buildings(asset_root):
                         raise ValueError('Invalid native floor triangle: '+key)
                     a,b,c=tri
                     if (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])<=0:raise ValueError('Degenerate upper floor triangle: '+key)
+            windows=spec.get('windows',[])
+            if modern_house:
+                if not isinstance(windows,list) or len(windows)!=(20 if key=='house-a' else 14):
+                    raise ValueError('Missing independent native windows: '+key)
+                names=set()
+                for j,pane in enumerate(windows):
+                    name=pane.get('node','');face=pane.get('face');bounds=pane.get('bounds',[])
+                    if not isinstance(name,str) or not name.startswith(('HouseWindow_','BoxB_Win_')) or name in names or pane.get('index')!=576+j or face not in (-2,-1,1,2):
+                        raise ValueError('Invalid native window identity: '+key)
+                    names.add(name)
+                    if len(bounds)!=2 or any(len(v)!=3 for v in bounds) or not all(finite(v) and abs(v)<=60 for v in bounds[0]) or not all(finite(v) and .001<=v<=6 for v in bounds[1]):
+                        raise ValueError('Invalid native window bounds: '+key)
+                    if bounds[1][0 if abs(face)==1 else 2]>.15:raise ValueError('Invalid native glass thickness: '+key)
+            elif windows:raise ValueError('Unexpected independent glazing profile: '+key)
+            rooms=spec.get('rooms',[])
+            if modern_house:
+                if not isinstance(rooms,list) or not 4<=len(rooms)<=24:raise ValueError('Missing original room lighting: '+key)
+                for j,room in enumerate(rooms):
+                    storey=room.get('storey');floor=room.get('floor')
+                    if room.get('index')!=j or storey not in (1,2) or not finite(floor) or abs(floor-walk['base' if storey==1 else 'upper'])>.02:
+                        raise ValueError('Invalid native room identity: '+key)
+                    for prop in ('lamp','switch'):
+                        p=room.get(prop,[])
+                        if len(p)!=3 or not all(finite(v) and abs(v)<=60 for v in p):raise ValueError('Invalid room light anchor: '+key)
+                    if not floor+1.9<=room['lamp'][1]<=floor+3.1 or not floor+1.1<=room['switch'][1]<=floor+1.25 or room.get('normal') not in ([1,0,0],[-1,0,0],[0,0,1],[0,0,-1]):
+                        raise ValueError('Invalid room light position: '+key)
+                    if not finite(room.get('radius')) or not 2.9<=room['radius']<=5.6:raise ValueError('Invalid room light radius: '+key)
+                    zones=room.get('zones',[])
+                    if not isinstance(zones,list) or not 1<=len(zones)<=256 or any(len(z)!=4 or not all(finite(v) and abs(v)<=60 for v in z) or z[0]>=z[2] or z[1]>=z[3] for z in zones):
+                        raise ValueError('Invalid room footprint: '+key)
+                if any(sum(r['storey']==n for r in rooms)<2 for n in (1,2)):raise ValueError('Incomplete house room lighting: '+key)
+            elif rooms:raise ValueError('Unexpected house lighting profile: '+key)
             furniture=spec.get('furniture',[])
             if not isinstance(furniture,list) or len(furniture)>32:raise ValueError('Invalid native furniture list: '+key)
             seen=set()
@@ -329,6 +361,75 @@ def furniture_parts(row):
         yield {**item,'id':row['id']+':'+str(i),'building':row['id'],'kind':'building-part',
                'furniture':True,'stage':stage,'hp':100-25*stage}
 
+def room_layout(row):
+    b,s=row['bounds'];side=row['door']['side'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2
+    def point(p):return [cx+side*p[2],b[1]+p[1],cz-side*p[0]]
+    result=[]
+    for room in row.get('fit',{}).get('rooms',[]):
+        p=point(room['switch']);n=room['normal'];normal=[side*n[2],0,-side*n[0]]
+        size=[.065 if normal[0] else .14,.18,.065 if normal[2] else .14]
+        zones=[]
+        for x,z,X,Z in room['zones']:
+            a=point([x,0,z]);c=point([X,0,Z])
+            zones.append([min(a[0],c[0]),min(a[2],c[2]),max(a[0],c[0]),max(a[2],c[2])])
+        result.append({'id':row['id']+':light:'+str(room['index']),'building':row['id'],'index':room['index'],
+                       'storey':room['storey'],'floor':b[1]+room['floor'],'lamp':point(room['lamp']),
+                       'bounds':[[v-w/2 for v,w in zip(p,size)],size],'normal':normal,'radius':room['radius'],'zones':zones})
+    return result
+
+def window_layout(row):
+    b,s=row['bounds'];side=row['door']['side'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2
+    result=[]
+    for pane in row.get('fit',{}).get('windows',[]):
+        lo,sz=pane['bounds'];x,y,z=(lo[i]+sz[i]/2 for i in range(3))
+        center=[cx+side*z,b[1]+y,cz-side*x];size=[sz[2],sz[1],sz[0]]
+        face=pane['face']
+        wall_face=(3 if side*face>0 else 2) if abs(face)==2 else (5 if -side*face>0 else 4)
+        result.append({'index':pane['index'],'node':pane['node'],'face':wall_face,
+                       'bounds':[[v-w/2 for v,w in zip(center,size)],size]})
+    return result
+
+def window_parts(row):
+    for pane in row.get('windows',[]):
+        i=pane['index'];stage=row.get('damage',{}).get(str(i),0)
+        yield {**pane,'id':row['id']+':'+str(i),'building':row['id'],'kind':'building-part',
+               'windowPane':True,'stage':stage,'hp':100-25*stage}
+
+def cut_windows(part,row,face):
+    if face<2:return part
+    axis=0 if face<4 else 2;u=2-axis;v=1
+    pieces=part.get('pieces',[part]);changed=False
+    for pane in row.get('windows',[]):
+        if pane['face']!=face:continue
+        lo,sz=pane['bounds'];a,c=lo[u],lo[v];b,d=a+sz[u],c+sz[v]
+        new=[]
+        for piece in pieces:
+            p,s=piece['bounds'];x0,y0=p[u],p[v];x1,y1=x0+s[u],y0+s[v]
+            if x1<=a or x0>=b or y1<=c or y0>=d:new.append(piece);continue
+            changed=True
+            for l,r,k,t in ((x0,min(a,x1),y0,y1),(max(b,x0),x1,y0,y1),
+                            (max(a,x0),min(b,x1),y0,min(c,y1)),(max(a,x0),min(b,x1),max(d,y0),y1)):
+                if r-l<1e-8 or t-k<1e-8:continue
+                q=p[:];end=[n+w for n,w in zip(p,s)]
+                q[u],q[v],end[u],end[v]=l,k,r,t
+                out={}
+                if piece.get('poly'):
+                    poly=piece['poly'];pu,pv,_=piece['axes']
+                    if (pu,pv)!=(u,v):raise ValueError('Unexpected window wall axes')
+                    for n,edge in (((-1,0),-l),((1,0),r),((0,-1),-k),((0,1),t)):
+                        if poly:poly=clip(poly,n,edge)
+                    if len(poly)<3:continue
+                    q[u],q[v]=min(p[0] for p in poly),min(p[1] for p in poly)
+                    end[u],end[v]=max(p[0] for p in poly),max(p[1] for p in poly)
+                    out.update(axes=piece['axes'],poly=poly)
+                out['bounds']=[q,[edge-n for n,edge in zip(q,end)]]
+                new.append(out)
+        pieces=new
+    return {**part,'pieces':pieces} if changed else part
+
+def cut_building_openings(part,row,face):
+    return cut_windows(cut_entrance(part,row,face),row,face)
+
 def physical_faces(row):
     floor=row['door']['floor']-row['bounds'][0][1] if row.get('fit',{}).get('nativeAccess') else None
     return faces_for(*map(tuple,row['bounds']),floor)
@@ -338,9 +439,10 @@ def parts_for(row):
     for face,(_,parts) in enumerate(physical_faces(row)):
         for p in parts:
             i=p['index'];stage=damage.get(str(i),0)
-            yield cut_entrance({**p,'id':row['id']+':'+str(i),'building':row['id'],'kind':'building-part','stage':stage,'hp':100-25*stage},row,face)
+            yield cut_building_openings({**p,'id':row['id']+':'+str(i),'building':row['id'],'kind':'building-part','stage':stage,'hp':100-25*stage},row,face)
     if row.get('door'):yield door_part(row)
     yield from furniture_parts(row)
+    yield from window_parts(row)
 
 def native_walk_colliders(row):
     """Stair treads and real upper slab footprint, in either street orientation."""
@@ -436,12 +538,13 @@ def colliders_for(row):
     damage=row.get('damage',{})
     for face,(bounds,parts) in enumerate(physical_faces(row)):
         if not any(damage.get(str(p['index']),0)>=REMOVED for p in parts):
-            yield cut_entrance({'id':row['id']+':solid:'+str(face),'kind':'building-solid','hp':100,'bounds':bounds},row,face)
+            yield cut_building_openings({'id':row['id']+':solid:'+str(face),'kind':'building-solid','hp':100,'bounds':bounds},row,face)
         else:
             for p in parts:
                 if damage.get(str(p['index']),0)<REMOVED:
-                    yield cut_entrance({**p,'id':row['id']+':'+str(p['index']),'kind':'building-solid','hp':100},row,face)
+                    yield cut_building_openings({**p,'id':row['id']+':'+str(p['index']),'kind':'building-solid','hp':100},row,face)
     yield from (p for p in furniture_parts(row) if p['hp']>0)
+    yield from (p for p in window_parts(row) if p['hp']>0)
     yield from native_walk_colliders(row)
 
 def prism_overlap(a,s,part):
@@ -495,9 +598,14 @@ class VillageStructure:
         self.parts={};self.by_building={};self.colliders={}
         with closing(sqlite3.connect(path)) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS village_parts (building TEXT NOT NULL, cell INTEGER NOT NULL, stage INTEGER NOT NULL CHECK(stage BETWEEN 1 AND 4), PRIMARY KEY(building,cell))')
+            db.execute('CREATE TABLE IF NOT EXISTS village_lights (building TEXT NOT NULL, room INTEGER NOT NULL, PRIMARY KEY(building,room))')
             for row in self.rows.values():
                 row['damage']={str(i):s for i,s in db.execute('SELECT cell,stage FROM village_parts WHERE building=?',(row['id'],))}
                 row['door']=door_definition(row)
+                row['windows']=window_layout(row)
+                row['rooms']=room_layout(row)
+                valid={r['index'] for r in row['rooms']}
+                row['roomLights']={str(i):True for (i,) in db.execute('SELECT room FROM village_lights WHERE building=?',(row['id'],)) if i in valid}
                 # Native model furnishings are part of the original asset.
                 # Do not place duplicate procedural furniture/colliders over them.
                 row['interior']=interior_layout(row)
@@ -523,14 +631,24 @@ class VillageStructure:
             b,s=row['bounds']
             if sum(max(lo-p,p-lo-w,0)**2 for p,lo,w in zip(origin,b,s))>reach**2:continue
             yield from (p for p in self.by_building[key] if p['hp']>0 and not (p.get('doorLeaf') and row['door']['open']))
+    def toggle_light(self,row,room):
+        key=row['id'];i=room['index'];on=not row['roomLights'].get(str(i),False)
+        with closing(sqlite3.connect(self.path)) as db,db:
+            if on:db.execute('INSERT OR IGNORE INTO village_lights VALUES (?,?)',(key,i))
+            else:db.execute('DELETE FROM village_lights WHERE building=? AND room=?',(key,i))
+        if on:row['roomLights'][str(i)]=True
+        else:row['roomLights'].pop(str(i),None)
+        return on
+
     def damage(self,part,step):
         row=self.rows[part['building']];i=part['index']
-        stage=min(REMOVED,part['stage']+max(1,min(4,int(step))))
+        stage=REMOVED if part.get('windowPane') else min(REMOVED,part['stage']+max(1,min(4,int(step))))
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('INSERT INTO village_parts VALUES (?,?,?) ON CONFLICT(building,cell) DO UPDATE SET stage=excluded.stage',(row['id'],i,stage))
         row['damage'][str(i)]=stage
         if i==DOOR_INDEX and stage>=REMOVED:row['door']['open']=True
         self.refresh(row)
+        if part.get('windowPane'):return 'Fensterscheibe zerbrochen'
         return 'Gebaeudeteil zerstoert' if stage==REMOVED else 'Gebaeudeteil beschaedigt'
     def damage_many(self,parts,step):
         # One transaction and one collider rebuild per affected building;
@@ -539,7 +657,7 @@ class VillageStructure:
         for part in parts:
             live=self.parts.get(part['id'])
             if not live or live['stage']>=REMOVED:continue
-            stage=min(REMOVED,live['stage']+max(1,min(4,int(step))))
+            stage=REMOVED if live.get('windowPane') else min(REMOVED,live['stage']+max(1,min(4,int(step))))
             updates[(live['building'],live['index'])]=stage
         if not updates:return []
         with closing(sqlite3.connect(self.path)) as db,db:
@@ -560,4 +678,4 @@ class VillageStructure:
         if whole:row['damage'].clear()
         else:row['damage'].pop(str(part['index']),None)
         self.refresh(row)
-        return 'Gebaeude wiederaufgebaut' if whole else 'Gebaeudeteil repariert'
+        return 'Gebaeude wiederaufgebaut' if whole else 'Fensterscheibe repariert' if part.get('windowPane') else 'Gebaeudeteil repariert'
