@@ -1894,7 +1894,7 @@ console.log('Original-only world: no duplicate placeholder cars, signals, servic
 
 // A continuous steep hill tilts the real chassis instead of being mistaken
 // for a step; a flat road retains the original zero terrain attitude.
-import {vehicleTerrainAttitude,vehicleCameraPose} from './free_traffic.js';
+import {vehicleTerrainAttitude,vehicleCameraPose,vehicleOrbitPose} from './free_traffic.js';
 {
  const terrain={half:150,step:2,heights:[]};
  for(let j=0;j<151;j++)for(let i=0;i<151;i++)terrain.heights.push(Math.round((100-(-150+j*2)*.65)*100));
@@ -1921,6 +1921,18 @@ console.log('Vehicle terrain attitude follows smooth hills in both directions');
  assert.ok(up.target[1]>up.eye[1]+4,'Cockpit looks up the slope');
 }
 console.log('Real cockpit anchor and slope camera transforms verified');
+{
+ const pose={x:12,y:2,z:-3,yaw:0,pitch:0,roll:0,eye:[-.43,1.23,0]};
+ const front=vehicleCameraPose(pose),side=vehicleCameraPose(pose,Math.PI/2,0),rear=vehicleCameraPose(pose,Math.PI,0);
+ assert.deepEqual(front.eye,side.eye);assert.deepEqual(front.eye,rear.eye);
+ assert.ok(side.target[0]<side.eye[0]-9);assert.ok(rear.target[2]>rear.eye[2]+9);
+ assert.ok(vehicleCameraPose(pose,0,.7).target[1]<front.target[1]-4);
+ const behind=vehicleOrbitPose(pose,0),ahead=vehicleOrbitPose(pose,Math.PI),right=vehicleOrbitPose(pose,Math.PI/2);
+ assert.deepEqual(behind.target,ahead.target);assert.ok(behind.eye[2]>pose.z+5&&ahead.eye[2]<pose.z-5&&right.eye[0]>pose.x+5);
+ assert.ok(vehicleOrbitPose(pose,0,.6).eye[1]>behind.eye[1]);
+ assert.ok([behind,ahead,right].every(p=>p.eye.every(Number.isFinite)));
+}
+console.log('Independent cockpit look and full third-person vehicle orbit verified');
 
 // Original geometry collision generation preserves actual gaps between
 // columns and does not manufacture an invisible building-wide blocker.
