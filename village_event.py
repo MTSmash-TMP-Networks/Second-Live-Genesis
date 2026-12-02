@@ -241,6 +241,8 @@ class VillageEvent:
             return
         if now<n.get('vehicleDownUntil',0.):return
         if n.get('vehicleDownAt') is not None:
+            if w.blocked(n['position']) and w.traffic.walk_blocked(n['position']):
+                w.traffic.separate_pedestrian(w,n,static=list(w.solid_rows()))
             if w.blocked(n['position']):return
             n.update(vehicleDownAt=None,vehicleDownUntil=0.)
         if not self.observed(n['position'],80.):

@@ -769,7 +769,9 @@ class Traffic:
             if not intersects(q,angle,world.body_box(npc['position']),c):continue
             if now<npc.get('vehicleDownUntil',0.):continue
             moved=self.separate_pedestrian(world,npc,proposed=(q,angle,c),static=static)
-            if abs(speed)<.7 and moved:continue
+            if abs(speed)<.7 and moved:
+                npc.pop('vehicleEvadeGoal',None);npc.pop('vehicleEvadeAt',None);npc['vehicleEvadeUntil']=0.
+                continue
             # Keep the existing abstract game damage scale and cooldown,
             # with a modest low-speed reaction rather than a hard stop.
             damage=min(100,max(1,round(abs(speed)*12)))
@@ -862,7 +864,8 @@ class Traffic:
                     intersects(proposed[0],proposed[1],world.body_box(q),proposed[2] if len(proposed)>2 else None))
         if not vehicle_blocked(p):return True
         radii=(.35,.65,.95,1.3,1.7,2.2,2.8,3.5) if proposed is not None else (.35,.65,.95,1.3,1.7,2.2,2.8,3.5,4.4,5.5,7.)
-        nearby=[o for o in (static or []) if all(o['bounds'][0][i]-4.<=p[i]<=o['bounds'][0][i]+o['bounds'][1][i]+4. for i in (0,2))]
+        parts=[o if isinstance(o,dict) else {'bounds':o} for o in (static or [])]
+        nearby=[o for o in parts if all(o['bounds'][0][i]-4.<=p[i]<=o['bounds'][0][i]+o['bounds'][1][i]+4. for i in (0,2))]
         for radius in radii:
             for i in range(16):
                 a=i*math.pi/8
@@ -873,7 +876,7 @@ class Traffic:
                 if any(r is not npc and not r.get('vehicle') and math.dist(q,r['position'])<.65 for r in world.players.values()):continue
                 if any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
                        math.dist(q,n['position'])<.60 for n in world.village.npcs):continue
-                if proposed is not None:
+                if proposed is not None or static is not None:
                     # No emergency shove through a real wall, floor edge or
                     # water. The initially intersecting vehicle is ignored
                     # only along the brief displacement out of its shell.

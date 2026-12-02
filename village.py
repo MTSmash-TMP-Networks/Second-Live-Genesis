@@ -684,6 +684,8 @@ class Village:
             if npc.get('vehicleDownAt') is not None:
                 if now<npc.get('vehicleDownUntil',0.):
                     npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
+                if blocked(npc['position']) and world is not None and world.traffic.walk_blocked(npc['position']):
+                    world.traffic.separate_pedestrian(world,npc,static=list(solid_rows()))
                 if blocked(npc['position']):
                     npc['vehicleDownUntil']=now+.3
                     npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
