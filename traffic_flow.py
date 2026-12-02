@@ -127,14 +127,14 @@ class TrafficFlow:
     def obstruction(self,c,route,reach):
         # Only actual slower/stationary vehicle traffic ahead; a pedestrian
         # or wall is not a reason to enter the other lane.
-        from free_traffic import car_intersects,car_bounds
+        from free_traffic import car_intersects,service_contact
         candidates=[o for o in self.traffic.cars.values() if o is not c and not o.get('towed') and abs(o['speed'])<1.6 and gap(c['position'],o['position'])<reach+6.]
         service=self.traffic.service
         for d in (3.,5.,8.,11.,14.,17.):
             if d>reach:break
             x,z,yaw=route.sample(c['d']+d);p=[x,self.traffic.terrain.height(x,z)+.085,z]
-            if any(car_intersects(p,yaw,o['position'],o['yaw'],None,o) for o in candidates):return d
-            if service and abs(service.speed)<1.6 and service.blocks(*car_bounds(p,yaw)):return d
+            if any(car_intersects(p,yaw,o['position'],o['yaw'],c,o) for o in candidates):return d
+            if any(s and abs(s.speed)<1.6 and service_contact(c,p,yaw,s) for s in (service,getattr(self.traffic,'medical',None))):return d
         return None
     def build_pass(self,world,c,route,parts,now):
         from free_traffic import local_point
