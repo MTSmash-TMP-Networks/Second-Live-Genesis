@@ -3,6 +3,61 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 
+// Keep the glTF-authored base-color factor, sRGB albedo texture and
+// linear vertex colors separate. Never guess skin colors or swap channels.
+// The optional color-reference view bypasses scene lights and ACES, but
+// does not mutate the authored PBR materials or uploaded file.
+export function originalModelColorMode(){
+ try{return typeof sessionStorage!=='undefined'&&sessionStorage.getItem('sl_import_color')==='scene'?'scene':'original';}
+ catch{return 'original';}
+}
+export function importedMaterialPair(material){
+ const lit=material;
+ // GLTFLoader assigns sRGB to color maps and linear/no-color-space to
+ // normal, roughness and other data maps. Reassert only color maps.
+ if(lit.map&&lit.map.colorSpace!==THREE.SRGBColorSpace){lit.map.colorSpace=THREE.SRGBColorSpace;lit.map.needsUpdate=true;}
+ if(lit.emissiveMap&&lit.emissiveMap.colorSpace!==THREE.SRGBColorSpace){lit.emissiveMap.colorSpace=THREE.SRGBColorSpace;lit.emissiveMap.needsUpdate=true;}
+ if(lit.isMeshBasicMaterial)lit.toneMapped=false;
+ const original=new THREE.MeshBasicMaterial({
+  name:(lit.name||'GLB material')+' · Originalfarben',color:lit.color?.clone()||new THREE.Color(1,1,1),
+  map:lit.map||null,vertexColors:!!lit.vertexColors,alphaMap:lit.alphaMap||null,
+  transparent:lit.transparent,opacity:lit.opacity,alphaTest:lit.alphaTest,side:lit.side,
+  depthTest:lit.depthTest,depthWrite:lit.depthWrite,toneMapped:false,fog:lit.fog,
+  visible:lit.visible
+ });
+ return {lit,original,color:lit.color?.clone()||null,originalColor:original.color.clone()};
+}
+function collectImportedMaterials(root){
+ const pairs=new Map(),meshes=[];
+ root.traverse(o=>{
+  if(!o.isMesh||!o.material)return;
+  const array=Array.isArray(o.material),materials=array?o.material:[o.material];
+  const refs=materials.map(m=>{
+   if(!pairs.has(m))pairs.set(m,importedMaterialPair(m));
+   return pairs.get(m);
+  });
+  meshes.push({mesh:o,array,refs});
+ });
+ return {pairs:[...pairs.values()],meshes};
+}
+function applyImportedColorMode(e,mode){
+ if(!e.materials)e.materials=collectImportedMaterials(e.root);
+ if(e.colorMode===mode)return;
+ e.colorMode=mode;
+ for(const {mesh,array,refs} of e.materials.meshes){
+  const materials=refs.map(pair=>mode==='original'?pair.original:pair.lit);
+  mesh.material=array?materials:materials[0];
+ }
+}
+function applyImportedHealth(e,hp){
+ if(!e.materials||e.damage===hp)return;
+ const shade=.45+.55*Math.max(0,Math.min(100,hp))/100;
+ for(const pair of e.materials.pairs){
+  if(pair.color)pair.lit.color.copy(pair.color).multiplyScalar(shade);
+  pair.original.color.copy(pair.originalColor).multiplyScalar(shade);
+ }
+ e.damage=hp;
+}
 export function normalizeRoomModel(model){
  model.updateMatrixWorld(true);
  const bounds=new THREE.Box3().setFromObject(model,true),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3());
@@ -20,18 +75,23 @@ export function modelCollision(row,size){
  const h=Math.max(.015,size[1]*e),w=Math.max(.015,(c*size[0]+s*size[2])*e),d=Math.max(.015,(s*size[0]+c*size[2])*e);
  return {id:row.id,p:[row.x,row.y+h/2,row.z],s:[w,h,d]};
 }
-function disposeModel(root){
- const geometries=new Set(),materials=new Set(),textures=new Set(),images=new Set();
- root.traverse(o=>{if(o.geometry)geometries.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){materials.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}});
+function disposeModel(root,imported=null){
+ const geometries=new Set(),materialsToDispose=new Set(),textures=new Set(),images=new Set();
+ root.traverse(o=>{if(o.geometry)geometries.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){materialsToDispose.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}});
+ if(imported)for(const pair of imported.pairs)for(const m of [pair.lit,pair.original]){materialsToDispose.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}
  for(const t of textures){if(t.image?.close)images.add(t.image);t.dispose();}
  for(const image of images)image.close();
- for(const g of geometries)g.dispose();for(const m of materials)m.dispose();root.removeFromParent();
+ for(const g of geometries)g.dispose();for(const m of materialsToDispose)m.dispose();root.removeFromParent();
 }
 export class RoomModels{
  constructor(scene,impacts=null){
   this.impacts=impacts;
   this.root=new THREE.Group();this.root.name='Private imported room models';scene.add(this.root);
-  this.entries=new Map();this.queue=[];this.active=false;this.boxes=[];
+  this.entries=new Map();this.queue=[];this.active=false;this.boxes=[];this.colorMode=originalModelColorMode();
+ }
+ setColorMode(mode){
+  this.colorMode=mode==='scene'?'scene':'original';
+  for(const e of this.entries.values())if(e.root)applyImportedColorMode(e,this.colorMode);
  }
  sync(rows,fetchBytes){
   this.fetchBytes=fetchBytes;
@@ -50,7 +110,7 @@ export class RoomModels{
   e.cancelled=true;e.controller?.abort();
   if(e.root){
    this.impacts?.invalidateTarget(e.row.id);this.impacts?.targets.delete(e.row.id);
-   disposeModel(e.root);e.root=null;
+   disposeModel(e.root,e.materials);e.root=null;e.materials=null;
   }
  }
  physicsModels(){return [...this.entries.values()].filter(e=>e.root&&e.status==='ready').map(e=>({row:e.row,size:e.size}));}
@@ -60,13 +120,7 @@ export class RoomModels{
   const scale=extent??e.row.extent;
   root.visible=hp>0;root.scale.setScalar(scale);
   root.quaternion.copy(rot);root.position.set(...body.p).add(new THREE.Vector3(0,-Math.max(.015,e.size[1]*scale)/2,0).applyQuaternion(rot));
-  if(e.damage!==hp){
-   if(!e.colors){
-    e.colors=new Map();root.traverse(o=>{for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[])if(m.color&&!e.colors.has(m))e.colors.set(m,m.color.clone());});
-   }
-   for(const [m,c] of e.colors)m.color.copy(c).multiplyScalar(.45+.55*hp/100);
-   e.damage=hp;
-  }
+  applyImportedColorMode(e,this.colorMode);applyImportedHealth(e,Number.isFinite(hp)?hp:100);
   root.updateWorldMatrix(true,true);return true;
  }
  retry(id){
@@ -93,6 +147,7 @@ export class RoomModels{
    const gltf=await new GLTFLoader(manager).parseAsync(bytes,'');raw=gltf.scene;
    if(e.cancelled)return;
    const fitted=normalizeRoomModel(raw);e.root=fitted.root;e.size=fitted.size;raw=null;
+   applyImportedColorMode(e,this.colorMode);applyImportedHealth(e,e.row.hp??100);
    this.place(e);e.root.visible=(e.row.hp??100)>0;this.root.add(e.root);this.impacts?.register(e.row.id,e.root,'wood');e.status='ready';
   }catch(err){
    if(!e.cancelled){e.status='error';e.error=String(err?.message||err).slice(0,180);}

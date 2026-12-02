@@ -2005,6 +2005,12 @@ async function setupXR(){
 }
 
 const qualityChoice=$('quality'), lightChoice=$('lighting'), status=$('assetstatus');
+const importColorChoice=$('import-color-mode');
+importColorChoice.value=sessionStorage.getItem('sl_import_color')==='scene'?'scene':'original';
+importColorChoice.addEventListener('change',()=>{
+ const mode=importColorChoice.value==='scene'?'scene':'original';sessionStorage.setItem('sl_import_color',mode);
+ renderer?.roomModels?.setColorMode(mode);freeView?.models?.setColorMode(mode);freeView?.heldModels?.setColorMode(mode);
+});
 showPhonePage('welcome');updatePhone();
 qualityChoice.value=sessionStorage.getItem('sl_quality')||'auto';
 lightChoice.value=sessionStorage.getItem('sl_lighting')||'lebombo';

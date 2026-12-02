@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {normalizeRoomModel,modelCollision,withMirrorActors,buildRoomMirror,RoomModels} from './room_customization.js';
+import {normalizeRoomModel,modelCollision,withMirrorActors,buildRoomMirror,RoomModels,importedMaterialPair} from './room_customization.js';
 const mesh=new THREE.Mesh(new THREE.BoxGeometry(2,4,1),new THREE.MeshStandardMaterial());
 mesh.position.set(12,9,-4);const raw=new THREE.Group();raw.add(mesh);
 const fitted=normalizeRoomModel(raw);
@@ -83,3 +83,43 @@ console.log('Room avatar: seated and lying bone poses, restoration, hand-attache
  imports.clear();
 }
 console.log('Imported model world pose, damage tint, destruction and repair verified');
+
+// A synthetic real GLB, decoded by the actual GLTFLoader, exercises both
+// skin-tone baseColorFactor and normalized integer vertex colors. The
+// loaded source bytes are never rewritten to a guessed replacement color.
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+{
+ const bin=Buffer.alloc(48);
+ const vertices=[-1,0,0,1,0,0,0,1,0];
+ vertices.forEach((v,i)=>bin.writeFloatLE(v,4*i));
+ for(let i=0;i<3;i++){bin[36+i*4]=218;bin[37+i*4]=164;bin[38+i*4]=135;bin[39+i*4]=255;}
+ const doc={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],
+ meshes:[{primitives:[{attributes:{POSITION:0,COLOR_0:1},material:0}]}],
+ materials:[{pbrMetallicRoughness:{baseColorFactor:[.82,.69,.60,1],metallicFactor:.1,roughnessFactor:.7}}],
+ buffers:[{byteLength:bin.length}],bufferViews:[{buffer:0,byteLength:36},{buffer:0,byteOffset:36,byteLength:12}],
+ accessors:[{bufferView:0,componentType:5126,count:3,type:'VEC3',min:[-1,0,0],max:[1,1,0]},
+ {bufferView:1,componentType:5121,count:3,type:'VEC4',normalized:true}]};
+ const json=Buffer.from(JSON.stringify(doc)),padded=Buffer.concat([json,Buffer.alloc((4-json.length%4)%4,32)]);
+ const glb=Buffer.alloc(28+padded.length+bin.length);glb.writeUInt32LE(0x46546c67,0);glb.writeUInt32LE(2,4);glb.writeUInt32LE(glb.length,8);
+ glb.writeUInt32LE(padded.length,12);glb.writeUInt32LE(0x4e4f534a,16);padded.copy(glb,20);
+ glb.writeUInt32LE(bin.length,20+padded.length);glb.writeUInt32LE(0x004e4942,24+padded.length);bin.copy(glb,28+padded.length);
+ const {scene}=await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset,glb.byteOffset+glb.byteLength),'');
+ const mesh=scene.children[0],source=mesh.material,color=source.color.clone(),vertex=mesh.geometry.attributes.color;
+ assert.ok(source.vertexColors&&vertex.normalized);
+ assert.ok(Math.abs(vertex.getY(0)-164/255)<1e-6);
+ const tex=new THREE.DataTexture(new Uint8Array([218,164,135,255]),1,1);
+ source.map=tex;const dataMap=new THREE.DataTexture(new Uint8Array([128,128,255,255]),1,1);source.normalMap=dataMap;
+ const {root,size}=normalizeRoomModel(scene),imports=new RoomModels(new THREE.Scene());
+ const row={id:'skin-color',extent:1,hp:100};imports.entries.set(row.id,{root,size,row,status:'ready'});
+ imports.setColorMode('original');
+ assert.ok(mesh.material.isMeshBasicMaterial&&mesh.material.toneMapped===false&&mesh.material.vertexColors);
+ assert.ok(mesh.material.color.equals(color)&&mesh.material.map===tex&&tex.colorSpace===THREE.SRGBColorSpace);
+ assert.equal(dataMap.colorSpace,THREE.NoColorSpace);
+ const pose={p:[0,.5,0],q:[0,0,0,1]};
+ imports.drawBody(row.id,pose,40);imports.setColorMode('scene');
+ assert.equal(mesh.material,source);assert.ok(source.color.r<color.r&&source.color.g<color.g);
+ imports.drawBody(row.id,pose,100);assert.ok(source.color.equals(color));
+ imports.setColorMode('original');assert.ok(mesh.material.color.equals(color));
+ imports.clear();
+}
+console.log('Real GLB color factor, vertex color, sRGB texture, reference/PBR switch and damage restoration verified');
