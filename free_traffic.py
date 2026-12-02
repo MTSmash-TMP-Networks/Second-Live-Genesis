@@ -133,7 +133,70 @@ def vehicle_ground(terrain,p,yaw,vehicle=None):
     rough=max(twist,abs(center-plane))
     return grade,cross,rough,points
 
+# Upright cars keep the fast original 2D hull test. A tipped chassis
+# uses the measured outline extruded vertically, transformed in all three
+# axes and tested against another convex solid by SAT.
+def tilted(c):
+    return bool(c and c.get('bodyPhysics') and (abs(c.get('pitch',0.))>.001 or abs(c.get('roll',0.))>.001))
+
+def dot3(a,b):return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+def cross3(a,b):return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
+WORLD_AXES=((1.,0.,0.),(0.,1.,0.),(0.,0.,1.))
+
+def chassis_axes(yaw,c=None):
+    pitch=c.get('pitch',0.) if tilted(c) else 0.;roll=c.get('roll',0.) if tilted(c) else 0.
+    a,b=math.cos(yaw),math.sin(yaw);cp,sp=math.cos(pitch),math.sin(pitch);cr,sr=math.cos(roll),math.sin(roll)
+    # Three.js Euler YXZ: R_y * R_x * R_z.
+    return ((a*cr+b*sp*sr,cp*sr,-b*cr+a*sp*sr),
+            (-a*sr+b*sp*cr,cp*cr,b*sr+a*sp*cr),
+            (b*cp,-sp,a*cp))
+
+def chassis_frame(p,yaw,c=None):
+    w,h,l=vehicle_dimensions(c);hull=(c.get('collisionShape') or {}).get('hull') if c else None
+    if not hull:hull=((-w/2,-l/2),(w/2,-l/2),(w/2,l/2),(-w/2,l/2))
+    return (p,chassis_axes(yaw,c),hull,vehicle_base(c),h)
+
+def box_frame(box):
+    b,s=box;w,h,l=s
+    return ((b[0]+w/2,b[1],b[2]+l/2),WORLD_AXES,((-w/2,-l/2),(w/2,-l/2),(w/2,l/2),(-w/2,l/2)),0.,h)
+
+def chassis_span(frame,n):
+    p,axes,hull,base,h=frame
+    nx,ny,nz=(dot3(n,a) for a in axes);offset=dot3(p,n)
+    lo=math.inf;hi=-math.inf
+    for x,z in hull:
+        v=nx*x+nz*z;lo=min(lo,v);hi=max(hi,v)
+    u=ny*base;v=ny*(base+h)
+    return offset+lo+min(u,v),offset+hi+max(u,v)
+
+def frame_bounds(frame):
+    spans=[chassis_span(frame,n) for n in WORLD_AXES]
+    return [[a for a,b in spans],[b-a for a,b in spans]]
+
+def frame_edges(frame):
+    _,(x,y,z),hull,_,_=frame;edges=[y]
+    for i,a in enumerate(hull):
+        b=hull[(i+1)%len(hull)];dx,dz=b[0]-a[0],b[1]-a[1]
+        length=math.hypot(dx,dz)
+        if length<1e-8:continue
+        edge=tuple((dx*u+dz*v)/length for u,v in zip(x,z))
+        if not any(abs(dot3(edge,e))>1.-1e-9 for e in edges):edges.append(edge)
+    return edges
+
+def chassis_overlap(a,b):
+    def separated(n):
+        length=math.sqrt(dot3(n,n))
+        if length<1e-8:return False
+        amin,amax=chassis_span(a,n);bmin,bmax=chassis_span(b,n)
+        return min(amax-bmin,bmax-amin)<=1e-8*length
+    if any(separated(n) for n in WORLD_AXES):return False
+    ae,be=frame_edges(a),frame_edges(b)
+    for edges in (ae,be):
+        if separated(edges[0]) or any(separated(cross3(edges[0],edge)) for edge in edges[1:]):return False
+    return not any(separated(cross3(u,v)) for u in ae for v in be)
+
 def car_bounds(position,yaw,vehicle=None):
+    if tilted(vehicle):return frame_bounds(chassis_frame(position,yaw,vehicle))
     w,h,l=vehicle_dimensions(vehicle)
     if vehicle and vehicle.get('collisionShape'):
         poly=footprint(position,yaw,vehicle);x=min(p[0] for p in poly);z=min(p[1] for p in poly)
@@ -143,6 +206,10 @@ def car_bounds(position,yaw,vehicle=None):
 
 def intersects(position,yaw,box,vehicle=None):
     """SAT for the actual vehicle's oriented metric footprint and an AABB."""
+    if tilted(vehicle):
+        b,d=box;w,h,l=vehicle_dimensions(vehicle);reach=math.sqrt(w*w+h*h+l*l)
+        if abs(b[0]+d[0]/2-position[0])>d[0]/2+reach or abs(b[2]+d[2]/2-position[2])>d[2]/2+reach:return False
+        return chassis_overlap(chassis_frame(position,yaw,vehicle),box_frame(box))
     b,d=box;w,h,l=vehicle_dimensions(vehicle);base=position[1]+vehicle_base(vehicle)
     if base>=b[1]+d[1] or base+h<=b[1]:return False
     dx=b[0]+d[0]/2-position[0];dz=b[2]+d[2]/2-position[2]
@@ -164,6 +231,9 @@ def vehicle_solid_intersects(position,yaw,part,vehicle=None):
 
 def car_intersects(p,yaw,q,angle,first=None,second=None):
     w,h,l=vehicle_dimensions(first);w2,h2,l2=vehicle_dimensions(second)
+    if tilted(first) or tilted(second):
+        if math.hypot(p[0]-q[0],p[2]-q[2])>math.sqrt(w*w+h*h+l*l)+math.sqrt(w2*w2+h2*h2+l2*l2):return False
+        return chassis_overlap(chassis_frame(p,yaw,first),chassis_frame(q,angle,second))
     a0=p[1]+vehicle_base(first);b0=q[1]+vehicle_base(second)
     if a0>=b0+h2 or b0>=a0+h:return False
     dx,dz=q[0]-p[0],q[2]-p[2]
@@ -218,6 +288,9 @@ def vehicle_mass(c):
     return HANDLING.get(c.get('assetModel'),HANDLING['grand-tourer'])['mass']/1560.
 
 def vehicle_local(c,point):
+    if tilted(c):
+        delta=[a-b for a,b in zip(point,c['position'])]
+        return [dot3(delta,a) for a in chassis_axes(c['yaw'],c)]
     dx,dz=point[0]-c['position'][0],point[2]-c['position'][2]
     a,b=math.cos(c['yaw']),math.sin(c['yaw'])
     return [a*dx-b*dz,point[1]-c['position'][1],b*dx+a*dz]
@@ -231,7 +304,7 @@ def vehicle_zone(c,point):
 def vehicle_ray(c,origin,direction,limit,ray_box):
     local=vehicle_local(c,origin)
     a,b=math.cos(c['yaw']),math.sin(c['yaw'])
-    d=[a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
+    d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
     w,h,l=vehicle_dimensions(c)
     return ray_box(local,d,[-w/2,vehicle_base(c),-l/2],[w,h,l],limit)
 
@@ -240,7 +313,7 @@ def driver_game_ray(c,origin,direction,limit,ray_box):
     if not c.get('npc') or c.get('owner') is not None or c.get('towed') or c.get('driverDefeatedAt') is not None or c.get('driverAway') and not (c.get('serviceAvatar') or c.get('eventDriver')):
         return math.inf
     local=vehicle_local(c,origin);a,b=math.cos(c['yaw']),math.sin(c['yaw'])
-    d=[a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
+    d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
     # Broad arcade cabin target for the five visual vehicle profiles.
     low=c.get('assetModel') in ('grand-tourer','muscle-coupe','mid-engine-supercar')
     return ray_box(local,d,[-.76,.54 if low else .72,-.78],[.72,.80 if low else .94,1.18],limit)
@@ -694,7 +767,7 @@ class Traffic:
             after=self.pedestrian_contact(world,c,q,candidate,next_yaw,before_speed,static,now)
             if before_speed>1e-6:vx*=after/before_speed;vz*=after/before_speed
             q=candidate;actual=next_yaw
-            if self.water_depth(q[0],q[2])>=.35:
+            if self.water_depth(q[0],q[2])>=.35 and q[1]+vehicle_base(c)<=self.terrain.water(q[0],q[2])+.18:
                 self.begin_sink(world,c,q,actual,math.hypot(vx,vz),now,static);return True
         c.update(position=q,yaw=actual)
         decay=math.exp(-step*(.025 if c.get('airborne') else 2.15));vx*=decay;vz*=decay;spin*=math.exp(-step*(.40 if c.get('airborne') else 3.4))
@@ -1050,7 +1123,7 @@ class Traffic:
         need(not c.get('eventDriver') or c.get('driverHp',100)<=0,'Fahrzeug wird gerade vom Sonder-NPC gefahren')
         need(c['hp']>0 and c.get('fireAt') is None,'Fahrzeug brennt oder ist defekt - zuerst reparieren')
         need(self.in_reach(c,row['position']),'Fahrzeug ausser Reichweite')
-        need(abs(c['speed'])<=2.2,'Warte bis das Fahrzeug anhaelt')
+        need(abs(c['speed'])<=2.2 and not c.get('airborne'),'Warte bis das Fahrzeug anhaelt')
         # Do not permit entering through a wall.
         static=self.static(world)
         for j in range(1,6):
@@ -1076,7 +1149,7 @@ class Traffic:
         return 'Fahrzeug uebernommen' if was_npc else 'Eingestiegen'
     def exit(self,world,player,row,now):
         c=self.get(row);need(c is not None and c['owner']==player,'Kein Fahrzeug')
-        need(abs(c['speed'])<2.2,'Zum Aussteigen zuerst anhalten')
+        need(abs(c['speed'])<2.2 and not c.get('airborne'),'Zum Aussteigen zuerst anhalten')
         p=self.safe_exit(world,c,player);need(p is not None,'Kein freier Ausstieg')
         self.release(player,row,now)
         row.update(position=p,yaw=c['yaw'],move_at=now,weapon=None)
@@ -1084,7 +1157,7 @@ class Traffic:
     def release(self,player,row,now):
         c=self.get(row)
         if c and c['owner']==player:
-            c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now);reset_motion(c)
+            c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now);reset_motion(c,preserve_body=True)
         row['vehicle']=None
     def control(self,player,row,data,now):
         c=self.get(row)
@@ -1252,7 +1325,7 @@ class Traffic:
                         blocked=self.occupied(world,c,probe,a,static,walkers=False,allow_water=True)
                         if not blocked:
                             speed=self.pedestrian_contact(world,c,q,probe,a,speed,static,sim_now)
-                            if self.water_depth(probe[0],probe[2])>=.35:
+                            if self.water_depth(probe[0],probe[2])>=.35 and probe[1]+vehicle_base(c)<=self.terrain.water(probe[0],probe[2])+.18:
                                 self.begin_sink(world,c,probe,a,speed,sim_now,static);break
                             q=probe;actual=a;continue
                         if blocked:
@@ -1285,6 +1358,8 @@ class Traffic:
                     row=world.players[c['owner']];row.update(position=q[:],yaw=angle,weapon=None)
                     continue
                 if not c['npc']:
+                    if body_enabled(c) and (c.get('airborne') or abs(c.get('verticalSpeed',0.))>.025 or abs(c.get('pitchRate',0.))>.025 or abs(c.get('rollRate',0.))>.025):
+                        c['position']=self.settle_body(world,c,p,yaw,step,static)
                     if c.get('constructionMachine') or c.get('serviceMachine'):continue # never join ordinary NPC traffic
                     # An abandoned car stays where the player left it. Rejoin
                     # traffic only when nobody can see the reset or occupy its start.

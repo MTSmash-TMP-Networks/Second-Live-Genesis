@@ -20,12 +20,14 @@ REVERSE=6.
 def clamp(v,lo,hi):return max(lo,min(hi,v))
 def approach(v,target,delta):return v+clamp(target-v,-delta,delta)
 def profile(c):return (2.4,2.1,1.15,2500.,800.,2.8) if c.get('assetModel')=='construction-excavator' else PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
-def reset_motion(c):
-    clear_body(c)
+def reset_motion(c,preserve_body=False):
+    body={k:c[k] for k in ('pitch','roll') if k in c} if preserve_body and c.get('bodyPhysics') else {}
+    if not preserve_body:clear_body(c)
     c.update(gear=0,rpm=profile(c)[4],engineLoad=0.,shiftLeft=0.,shiftLock=0.,
              directionHold=0.,sideSpeed=0.,yawRate=0.,slip=0.,pitch=0.,roll=0.,handbrake=False)
     c.pop('contactVelocity',None);c.pop('contactSpin',None)
     c.setdefault('shiftSeq',0)
+    c.update(body)
 
 def road_segments(doc):
     out=[]

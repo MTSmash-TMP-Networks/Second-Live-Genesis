@@ -49,6 +49,7 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
     """Return a tentative position and independent body state; commit only
     after the existing authoritative collision sweep accepts the pose."""
     if not enabled(c):return [x,terrain.height(x,z)+RIDE,z],{}
+    if dt<=1e-9:return p[:],save_body(c)
     h=handling(c);mass=h['mass'];pts=wheel_points(c)
     start_yaw=c.get('yaw',yaw) if start_yaw is None else start_yaw
     pitch=c.get('pitch',0.);roll=c.get('roll',0.)
@@ -130,7 +131,7 @@ def save_body(c):
     return {k:c[k] for k in (*DYNAMIC_KEYS,'pitch','roll') if k in c}
 
 def restore_body(c,state):
-    clear_body(c)
+    clear_body(c);c.pop('pitch',None);c.pop('roll',None)
     c.update(state)
 
 def snapshot_body(c):
