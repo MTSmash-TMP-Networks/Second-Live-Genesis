@@ -122,6 +122,7 @@ class MedicalService:
 
     def snapshot(self):
         from vehicle_dynamics import snapshot_body
+        from vehicle_handling import tire_snapshot
         if not self.station:return None
         return {'id':'ambulance',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,
                 'speed':self.speed,**({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
@@ -131,7 +132,7 @@ class MedicalService:
                 'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'reason':self.reason,
                 'target':self.patient['slot'] if self.patient else None,'job':self.job,
                 'queued':sum(n.get('medicalState') in ('waiting','loading') for n in self.world.village.npcs),
-                **self.collision_shape,**snapshot_body(getattr(self,'manualCar',None) or self.bodyState),
+                **self.collision_shape,**snapshot_body(getattr(self,'manualCar',None) or self.bodyState),**tire_snapshot(getattr(self,'manualCar',None) or {}),
                 'stretcher':self.carry_pose(self.patient,self.world.clock()),'stretcherYaw':self.load_yaw}
 
     def carry_pose(self,npc,now):

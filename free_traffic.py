@@ -5,7 +5,7 @@ from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
 from traffic_flow import TrafficFlow
-from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip
+from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot
 from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body
 
 STEP=.05
@@ -470,7 +470,7 @@ class Traffic:
                          'passing':bool(c.get('passPath')),'disabled':recovery_at(c) is not None,
                          'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') and ((c.get('npc') and not c.get('parked')) or c.get('owner') is not None) else 0.,
                          'engineLoad':c.get('engineLoad',0.),'shiftSeq':c.get('shiftSeq',0),'shiftLeft':c.get('shiftLeft',0.),
-                         'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),**snapshot_body(c),
+                         'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),**snapshot_body(c),**tire_snapshot(c),
                          'impactSeq':c.get('impactSeq',0),'impactAge':max(0.,now-c['soundImpactAt']) if c.get('soundImpactAt') is not None else None,
                          'impactMaterial':c.get('impactMaterial'),'impactPower':c.get('impactPower',0.),'impactPosition':c.get('impactPosition'),
                          'condition':vehicle_condition(c),'sinkAge':c.get('sinkElapsed') if c.get('sinkingAt') is not None else None,
@@ -746,6 +746,7 @@ class Traffic:
     def passive_contact(self,world,c,step,static,now):
         velocity=c.get('contactVelocity')
         if not velocity:return False
+        clear_tire_state(c)
         p=c['position'];vx,vz=velocity;spin=c.get('contactSpin',0.)
         yaw=c['yaw'];angle=wrap(yaw+spin*step)
         count=max(1,math.ceil((math.hypot(vx,vz)*step+abs(spin*step)*math.hypot(*vehicle_dimensions(c)[::2])/2)/.20))
@@ -1273,6 +1274,7 @@ class Traffic:
             sim_now=now-(count-i-1)*step
             self.flow.advance(sim_now)
             for c in self.cars.values():
+                if c.get('owner') is None or c.get('towed') or c['hp']<=0:clear_tire_state(c)
                 if c.get('sinkingAt') is not None:
                     self.sink_step(world,c,step,sim_now,static);continue
                 if c.get('towed') or c.get('serviceState')=='repairing':continue

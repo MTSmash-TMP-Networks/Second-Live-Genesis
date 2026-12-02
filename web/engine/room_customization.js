@@ -3,18 +3,19 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 
-// Keep the glTF-authored base-color factor, sRGB albedo texture and
-// linear vertex colors separate. Never guess skin colors or swap channels.
-// The optional color-reference view bypasses scene lights and ACES, but
-// does not mutate the authored PBR materials or uploaded file.
+// glTF normally multiplies linear baseColorFactor, decoded sRGB texture
+// and linear COLOR_0. Exporters can bake the full color into the texture
+// but leave a colored factor/vertex tint, causing a second coloration.
+// Keep exact authored reference and PBR available, never rewrite the GLB.
+const IMPORT_COLOR_MODES=['texture','untinted','original','scene'];
+const colorMode=mode=>IMPORT_COLOR_MODES.includes(mode)?mode:'texture';
 export function originalModelColorMode(){
- try{return typeof sessionStorage!=='undefined'&&sessionStorage.getItem('sl_import_color')==='scene'?'scene':'original';}
- catch{return 'original';}
+ try{return colorMode(typeof sessionStorage!=='undefined'?sessionStorage.getItem('sl_import_color_v2'):null);}
+ catch{return 'texture';}
 }
 export function importedMaterialPair(material){
  const lit=material;
- // GLTFLoader assigns sRGB to color maps and linear/no-color-space to
- // normal, roughness and other data maps. Reassert only color maps.
+ // Color maps are sRGB, normal/roughness maps remain linear data.
  if(lit.map&&lit.map.colorSpace!==THREE.SRGBColorSpace){lit.map.colorSpace=THREE.SRGBColorSpace;lit.map.needsUpdate=true;}
  if(lit.emissiveMap&&lit.emissiveMap.colorSpace!==THREE.SRGBColorSpace){lit.emissiveMap.colorSpace=THREE.SRGBColorSpace;lit.emissiveMap.needsUpdate=true;}
  if(lit.isMeshBasicMaterial)lit.toneMapped=false;
@@ -22,10 +23,24 @@ export function importedMaterialPair(material){
   name:(lit.name||'GLB material')+' · Originalfarben',color:lit.color?.clone()||new THREE.Color(1,1,1),
   map:lit.map||null,vertexColors:!!lit.vertexColors,alphaMap:lit.alphaMap||null,
   transparent:lit.transparent,opacity:lit.opacity,alphaTest:lit.alphaTest,side:lit.side,
-  depthTest:lit.depthTest,depthWrite:lit.depthWrite,toneMapped:false,fog:lit.fog,
-  visible:lit.visible
+  depthTest:lit.depthTest,depthWrite:lit.depthWrite,toneMapped:false,fog:false,visible:lit.visible
  });
- return {lit,original,color:lit.color?.clone()||null,originalColor:original.color.clone()};
+ const untinted=original.clone(),texture=original.clone();
+ untinted.name=(lit.name||'GLB material')+' · Neutraler Materialfaktor';
+ texture.name=(lit.name||'GLB material')+' · Texturfarben';
+ // No texture or vertex color? Preserve the only authored color source.
+ if(lit.map||lit.vertexColors){untinted.color.setRGB(1,1,1);texture.color.setRGB(1,1,1);}
+ if(lit.map&&lit.vertexColors){
+  // Ignore COLOR_0 RGB for already-colored textures, but preserve alpha.
+  texture.onBeforeCompile=shader=>{
+   shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',
+    '#ifdef USE_COLOR_ALPHA\n diffuseColor.a *= vColor.a;\n#endif');
+  };
+  texture.customProgramCacheKey=()=> 'sl-import-texture-priority-v1';
+ }
+ const variants={original,untinted,texture,scene:lit};
+ const baseColors=Object.fromEntries(Object.entries(variants).map(([key,m])=>[key,m.color?.clone()||null]));
+ return {lit,original,untinted,texture,variants,baseColors,color:baseColors.scene,originalColor:baseColors.original};
 }
 function collectImportedMaterials(root){
  const pairs=new Map(),meshes=[];
@@ -42,19 +57,19 @@ function collectImportedMaterials(root){
 }
 function applyImportedColorMode(e,mode){
  if(!e.materials)e.materials=collectImportedMaterials(e.root);
+ mode=colorMode(mode);
  if(e.colorMode===mode)return;
  e.colorMode=mode;
  for(const {mesh,array,refs} of e.materials.meshes){
-  const materials=refs.map(pair=>mode==='original'?pair.original:pair.lit);
+  const materials=refs.map(pair=>pair.variants[mode]);
   mesh.material=array?materials:materials[0];
  }
 }
 function applyImportedHealth(e,hp){
  if(!e.materials||e.damage===hp)return;
  const shade=.45+.55*Math.max(0,Math.min(100,hp))/100;
- for(const pair of e.materials.pairs){
-  if(pair.color)pair.lit.color.copy(pair.color).multiplyScalar(shade);
-  pair.original.color.copy(pair.originalColor).multiplyScalar(shade);
+ for(const pair of e.materials.pairs)for(const [key,m] of Object.entries(pair.variants)){
+  const base=pair.baseColors[key];if(base&&m.color)m.color.copy(base).multiplyScalar(shade);
  }
  e.damage=hp;
 }
@@ -78,7 +93,7 @@ export function modelCollision(row,size){
 function disposeModel(root,imported=null){
  const geometries=new Set(),materialsToDispose=new Set(),textures=new Set(),images=new Set();
  root.traverse(o=>{if(o.geometry)geometries.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){materialsToDispose.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}});
- if(imported)for(const pair of imported.pairs)for(const m of [pair.lit,pair.original]){materialsToDispose.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}
+ if(imported)for(const pair of imported.pairs)for(const m of Object.values(pair.variants)){materialsToDispose.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}
  for(const t of textures){if(t.image?.close)images.add(t.image);t.dispose();}
  for(const image of images)image.close();
  for(const g of geometries)g.dispose();for(const m of materialsToDispose)m.dispose();root.removeFromParent();
@@ -90,7 +105,7 @@ export class RoomModels{
   this.entries=new Map();this.queue=[];this.active=false;this.boxes=[];this.colorMode=originalModelColorMode();
  }
  setColorMode(mode){
-  this.colorMode=mode==='scene'?'scene':'original';
+  this.colorMode=colorMode(mode);
   for(const e of this.entries.values())if(e.root)applyImportedColorMode(e,this.colorMode);
  }
  sync(rows,fetchBytes){
@@ -101,7 +116,7 @@ export class RoomModels{
    let e=this.entries.get(id);
    if(!e){e={row,status:'loading',root:null,cancelled:false};this.entries.set(id,e);this.queue.push(e);}
    else e.row=row;
-   if(e.root){e.root.visible=(row.hp??100)>0;}
+   if(e.root){e.root.visible=(row.hp??100)>0;applyImportedHealth(e,row.hp??100);}
   }
   this.updateBoxes();this.pump();
  }
