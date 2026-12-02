@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,constructionFrameColliders,excavatorRig,poseExcavator} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
@@ -197,6 +197,8 @@ for(const [key,base] of Object.entries(layout.village)){
   fit.furniture=furnish(sample,requests,[-s[2]/2,s[2]/2,-s[0]/2,s[0]/2],floor,(x,z,size)=>z+size[2]/2<s[0]/2-1.6&&(z<0||Math.abs(x-entrance.x)>size[0]/2+1.15));
   console.log('Original supermarket furniture:',fit.furniture.map(p=>p.asset+'@'+p.center.map(v=>v.toFixed(2)).join(',')).join(' | ')||'no verified placement');
  }
+ fit.nativeObstacles=nativeInteriorObstacles(sample,modern);
+ if(fit.nativeObstacles.length)console.log('Original interior collision volumes:',key,fit.nativeObstacles.length);
  const interior=nativeInteriorProfile(sample,modern,floor);
  if(interior){fit.nativeWalk=interior;fit.windows=nativeWindowProfile(sample,modern);fit.rooms=nativeRoomProfile(sample,modern,interior);console.log('Original room lighting:',key,JSON.stringify(fit.rooms.map(({zones,...r})=>({...r,zoneCount:zones.length}))));console.log('Native stair/floor profile:',key,JSON.stringify(interior));console.log('Original independent glazing:',key,JSON.stringify(fit.windows));}
  profiles.village[key]=fit;

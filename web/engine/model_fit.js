@@ -503,6 +503,45 @@ export function nativeWindowProfile(root,id){
 // Rooms are extracted from the actual floor triangles and the authored
 // partition spans. Close doorway spans only for room identification; do
 // not change the original door or movement geometry.
+// Use the original solid wall sections and the actual open interior door
+// geometry. An entire door frame AABB would seal a real doorway.
+export function nativeInteriorObstacles(root,id){
+ const house=['house-suburban-a-kit','house-tokyo-box-b-kit'].includes(id);
+ const market=id==='tokyo-convenience-store-kit';
+ if(!house&&!market)return [];
+ root.updateWorldMatrix(true,true);
+ const result=[];
+ const add=(name,lo,hi)=>{
+  const size=hi.map((v,i)=>v-lo[i]);
+  if(size.some(v=>!Number.isFinite(v)||v<.012))return;
+  result.push({node:name,bounds:[lo,size]});
+ };
+ root.traverseVisible(o=>{
+  if(!o.isMesh)return;
+  const name=o.name;
+  if(market){
+   if(!['CVS_Partition','CVS_WalkInCooler'].includes(name))return;
+   const box=visibleModelBounds(o);add(name,box.min.toArray(),box.max.toArray());return;
+  }
+  if(/^P[12]_W\d+_(?:End|S\d+)_Wall$/.test(name)||/^P[12]_W\d+_D\d+_(?:Leaf|Lever)$/.test(name)){
+   const box=visibleModelBounds(o);add(name,box.min.toArray(),box.max.toArray());return;
+  }
+  if(!/^P[12]_W\d+_D\d+_Wall$/.test(name))return;
+  const stop=root.getObjectByName(name.replace(/_Wall$/,'_Stop'));
+  if(!stop?.isMesh)throw Error('Missing original interior door stop '+name);
+  const wall=visibleModelBounds(o),opening=visibleModelBounds(stop);
+  const lo=wall.min.toArray(),hi=wall.max.toArray(),size=wall.getSize(new THREE.Vector3());
+  const axis=size.x<size.z?2:0;
+  const a=opening.min.getComponent(axis),b=opening.max.getComponent(axis),top=opening.max.y;
+  if(b-a<.53||a<lo[axis]-.025||b>hi[axis]+.025||top-lo[1]<1.65)throw Error('Invalid original interior doorway '+name);
+  const left=hi.slice(),right=lo.slice(),header=lo.slice();
+  left[axis]=a;right[axis]=b;header[1]=top;
+  add(name+':left',lo,left);add(name+':right',right,hi);add(name+':header',header,hi);
+ });
+ result.sort((a,b)=>a.node<b.node?-1:a.node>b.node?1:0);
+ if(house&&result.length<20||market&&result.length!==2)throw Error('Incomplete interior obstacles '+id);
+ return result;
+}
 export function nativeRoomProfile(root,id,walk){
  if(!walk||!['house-suburban-a-kit','house-tokyo-box-b-kit'].includes(id))return [];
  const result=[],step=.12,round=n=>Math.round(n*100000)/100000;

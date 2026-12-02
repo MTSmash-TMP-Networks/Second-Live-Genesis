@@ -103,6 +103,14 @@ export function villageParts(row){
  const parts=villageFaces(row).flatMap((f,i)=>f.parts.map(p=>{const stage=row.damage?.[p.index]||0;return cutBuildingOpenings({...p,id:row.id+':'+p.index,building:row.id,kind:'building-part',stage,hp:100-25*stage},row,i);}));
  const door=villageDoorPart(row);if(door)parts.push(door);return parts.concat(villageFurnitureParts(row),villageWindowParts(row));
 }
+export function nativeInteriorColliders(row){
+ const [b,s]=row.bounds,cx=b[0]+s[0]/2,cz=b[2]+s[2]/2,side=row.door.side;
+ return (row.fit?.nativeObstacles||[]).map((part,i)=>{
+  const [lo,sz]=part.bounds,[x,y,z]=lo.map((v,j)=>v+sz[j]/2);
+  const center=[cx+side*z,b[1]+y,cz-side*x],size=[sz[2],sz[1],sz[0]];
+  return {id:row.id+':native-interior:'+i,building:row.id,kind:'building-solid',nativeInterior:true,node:part.node,hp:100,bounds:[center.map((v,j)=>v-size[j]/2),size]};
+ });
+}
 export function nativeWalkColliders(row){
  const p=row.fit?.nativeWalk;if(!p)return [];
  const [b,s]=row.bounds,cx=b[0]+s[0]/2,cz=b[2]+s[2]/2,side=row.door.side;
@@ -169,7 +177,7 @@ export function villageColliders(row){
   f.parts.filter(p=>(row.damage?.[p.index]||0)<4).map(p=>cutBuildingOpenings({...p,id:row.id+':'+p.index,kind:'building-solid',hp:100},row,i)):
   [cutBuildingOpenings({id:row.id+':solid:'+i,kind:'building-solid',hp:100,bounds:f.bounds},row,i)]);
  const door=villageDoorPart(row);if(door&&door.hp>0&&!row.door.open)parts.push(door);
- return parts.concat(villageFurnitureParts(row).filter(p=>p.hp>0),villageWindowParts(row).filter(p=>p.hp>0),nativeWalkColliders(row));
+ return parts.concat(villageFurnitureParts(row).filter(p=>p.hp>0),villageWindowParts(row).filter(p=>p.hp>0),nativeWalkColliders(row),nativeInteriorColliders(row));
 }
 export function villagePrismOverlap(a,s,part){
  if(part.pieces)return part.pieces.some(p=>villagePrismOverlap(a,s,p));
