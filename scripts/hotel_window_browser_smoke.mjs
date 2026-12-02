@@ -15,6 +15,39 @@ const input=await page.context().newCDPSession(page);
 page.setDefaultTimeout(180000);
 const errors=[],security=[],external=[],clocks=[],previews=[];
 let previewHeld=false,previewReleased=false,clockWhileHeld=0,releasePreview;
+let captureAttempted=false,verifiedFrame=null,verifiedSound=null;
+const deadline=async(label,ms,operation)=>{
+ let timer;
+ try{
+  return await Promise.race([operation(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label+' exceeded '+ms+' ms')),ms);})]);
+ }finally{clearTimeout(timer);}
+};
+// Capture the actual presented browser surface, not a canvas readback or
+// fabricated image. SwiftShader can otherwise keep the compositor busy
+// rendering millions of vertices while Playwright waits for a screenshot.
+async function captureFrame(filename,requireLive=false){
+ const held=await deadline('Freeze completed browser frame',45000,()=>page.evaluate(async()=>{
+  if(typeof window.__slCiHoldFrame!=='function')return null;
+  await window.__slCiHoldFrame();
+  return {...document.getElementById('world')?.dataset};
+ }));
+ if(requireLive){
+  assert.ok(held,'Screenshot must come from the verified live page');
+  assert.equal(held.windowStatus,'live');
+  assert.ok(Number(held.windowFrames)>=Number(verifiedFrame.windowFrames),'Screenshot cannot precede verified rendering');
+ }
+ const {data:encoded}=await deadline('Chromium compositor PNG capture',120000,()=>input.send('Page.captureScreenshot',{
+  format:'png',fromSurface:true,captureBeyondViewport:false,optimizeForSpeed:true
+ }));
+ const bytes=Buffer.from(encoded,'base64');
+ assert.ok(bytes.length>24&&bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])),'Missing valid Chromium PNG');
+ const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
+ assert.ok(width>0&&height>0,'Invalid Chromium screenshot dimensions');
+ if(requireLive)assert.ok(width>=640&&height>=400&&bytes.length>1000,'Incomplete live screenshot');
+ await fs.writeFile(output+'/'+filename,bytes);
+ console.log('Chromium compositor screenshot verified:',filename,width+'x'+height,bytes.length,'bytes');
+ return {file:filename,width,height,bytes:bytes.length,held};
+}
 const gate=new Promise(resolve=>{releasePreview=resolve;});
 const data=()=>page.locator('#world').evaluate(el=>({...el.dataset}));
 const distance=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -97,7 +130,21 @@ try{
  const h=await health.json();assert.ok(h.ok&&h.accounts&&h.free_world&&h.graphics_assets&&!h.requires_game_token);
  const anonymous=await page.request.post(origin+'/api/hotel/preview',{data:{revision:-1}});
  assert.equal(anonymous.status(),401);
- await page.addInitScript(()=>sessionStorage.setItem('sl_quality','1k'));
+ await page.addInitScript(()=>{
+  sessionStorage.setItem('sl_quality','1k');
+  // Test-page-only capture control. All real game rAF callbacks run
+  // normally through login, rendering, movement and audio assertions.
+  // Stop issuing new scene renders ONLY for the final evidence capture.
+  const nativeRAF=window.requestAnimationFrame.bind(window);
+  let hold=false;
+  window.requestAnimationFrame=callback=>nativeRAF(time=>{if(!hold)callback(time);});
+  Object.defineProperty(window,'__slCiHoldFrame',{value:async()=>{
+   hold=true;
+   // Two native presentation opportunities after the last scene render.
+   // Keep the original WebGL context, camera, canvas and visible page.
+   await new Promise(resolve=>nativeRAF(()=>nativeRAF(resolve)));
+  }});
+ });
  await page.goto(origin,{waitUntil:'domcontentloaded'});
  await page.locator('#auth-register').click();
  await page.locator('#account-nickname').fill('WindowTester');
@@ -182,14 +229,23 @@ try{
  console.log('Actual Chromium recorded motor signal verified:',JSON.stringify(sound));
  assert.deepEqual(external,[],'All browser media must remain local');
  assert.deepEqual(errors,[],'Uncaught browser errors');assert.deepEqual(security,[],'CSP or WebGL errors');
- await fs.writeFile(output+'/diagnostics.json',JSON.stringify({d,sound,clocks:clocks.length,clockWhileHeld,previews,errors,security,external},null,2));
- await page.screenshot({path:output+'/live-window.png',timeout:30000});
+ verifiedFrame=d;verifiedSound=sound;
+ const report={d,sound,clocks:clocks.length,clockWhileHeld,previews,errors,security,external};
+ await fs.writeFile(output+'/diagnostics.json',JSON.stringify({...report,screenshotStatus:'pending'},null,2));
  console.log('Authenticated Chromium live window, independent clock, real render target and movement verified:',JSON.stringify(d));
+ captureAttempted=true;
+ const screenshot=await captureFrame('live-window.png',true);
+ validate(screenshot.held);
+ assert.deepEqual(external,[],'All browser media must remain local');
+ assert.deepEqual(errors,[],'Uncaught browser errors');assert.deepEqual(security,[],'CSP or WebGL errors');
+ await fs.writeFile(output+'/diagnostics.json',JSON.stringify({...report,screenshotStatus:'verified',screenshot},null,2));
 }catch(e){
  previewReleased=true;releasePreview();
- const diagnostic=await data().catch(()=>({}));
+ const diagnostic=await deadline('Failure diagnostics',15000,data).catch(()=>verifiedFrame||{});
  console.error('Browser window diagnostics:',JSON.stringify({diagnostic,clocks:clocks.length,clockWhileHeld,previews,errors,security,external}),e);
- await fs.writeFile(output+'/diagnostics.json',JSON.stringify({diagnostic,clocks:clocks.length,clockWhileHeld,previews,errors,security,external,error:String(e)},null,2));
- await page.screenshot({path:output+'/failure.png',timeout:30000}).catch(()=>{});
+ await fs.writeFile(output+'/diagnostics.json',JSON.stringify({diagnostic,verifiedFrame,sound:verifiedSound,clocks:clocks.length,clockWhileHeld,previews,errors,security,external,screenshotStatus:captureAttempted?'failed':'not-attempted',error:String(e)},null,2));
+ // A diagnostic capture must not hide the original error or issue another
+ // screenshot into a compositor whose required capture already timed out.
+ if(!captureAttempted)await captureFrame('failure.png').catch(()=>{});
  throw e;
 }finally{previewReleased=true;releasePreview();await browser.close();}
