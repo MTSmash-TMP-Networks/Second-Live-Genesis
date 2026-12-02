@@ -1,4 +1,4 @@
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, validSceneIndex, WorldPerformance } from './engine/renderer.bundle.js';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -60,7 +60,9 @@ function updatePerformanceHud(now,jsMs){
   'Abschleppdienst: '+(freeState.towTruck?.phase||'nicht verfügbar')+' | '+(freeState.towTruck?.reason||'')+' | Offen: '+(freeState.towTruck?.queued||0)+' | Werkstatt: '+cars.filter(a=>a.row.serviceState==='repairing').length,
   'Sichtweite: '+(freeView.viewRange?.far||130)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear||45)+'–'+Math.round(freeView.viewRange?.fogFar||85)+' m',
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
-  'Server-Antwort: '+Math.round(freeRequestMs)+' ms'
+  'Server-Antwort: '+Math.round(freeRequestMs)+' ms',
+  'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),
+  ...(()=>{const m=freeView.traffic.cars.get(freeState.vehicle)?.motion||(freeState.vehicle==='ambulance'?freeView.traffic.medical.motion:freeState.vehicle==='tow-service'?freeView.traffic.service.motion:null);return m?['Fahrpuffer: '+Math.round(m.bufferMs)+' ms | Ziel '+Math.round(m.delayMs)+' ms | Leerläufe '+m.starveCount+' / '+Math.round(m.starvedMs)+' ms']:[];})()
  ].join('\n');
 }
 let hotelHallPending=false,hotelNeighborPending=false,hotelViewEpoch=0,hotelViewMask='',hotelNeighborAt=0;
@@ -1069,7 +1071,7 @@ function applyFreeSnapshot(s,result,initial=false){
  const snapshotStart=performance.now();
  const previousVehicle=s.vehicle||null,nextVehicle=result.vehicle||null,vehicleChanged=previousVehicle!==nextVehicle;
  const previousCars=new Map((s.vehicles||[]).map(v=>[v.id,v]));
- s.vehicle=nextVehicle;s.vehicles=Array.isArray(result.vehicles)?result.vehicles:[];
+ s.vehicle=nextVehicle;s.vehicles=Array.isArray(result.vehicles)?result.vehicles:[];s.simulationTiming=result.simulationTiming||s.simulationTiming;
  if(!initial)for(const v of s.vehicles){
   const old=previousCars.get(v.id);
   if(old&&(v.impactSeq||0)>(old.impactSeq||0)&&Number.isFinite(v.impactAge)&&v.impactAge<1.6){
@@ -1139,7 +1141,8 @@ function applyFreeSnapshot(s,result,initial=false){
  }
  s.npcShots=nextShots;freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...(result.corpses||[])]);s.lastOK=performance.now();freeView.syncClock(result.dayPhase,s.lastOK,result.weatherTime);
  if(result.notice)$('notice').textContent=result.notice;
- updateWorldStatus();updateFreeUI();if(!initial)freePhasePeak('snapshot',snapshotStart);
+ if(initial||vehicleChanged||seatChanged||snapshotStart-(s.hudAt??-Infinity)>=150){s.hudAt=snapshotStart;updateWorldStatus();updateFreeUI();}
+ if(!initial)freePhasePeak('snapshot',snapshotStart);
 }
 async function enterFreeWorld(){
  if(!freeEnabled||!lobbyState||lobbyTransition||freeState)return;
@@ -1839,7 +1842,7 @@ let prev=performance.now();
 function frame(now,xrFrame){
   const frameStart=performance.now(),rawMs=now-prev;
   let dt=Math.max(0,Math.min(.035,rawMs/1000));prev=now;
-  if(freeState&&freePerf){if(canPlay()&&!document.hidden&&document.hasFocus()&&!studioOpen)freeView.setPerformance(freePerf.sample(rawMs));else freePerf.resetWindow();}
+  if(freeState&&freePerf){if(canPlay()&&!document.hidden&&document.hasFocus()&&!studioOpen){const profile=freePerf.sample(rawMs);freeView.setPerformance(freeState.vehicle?drivingWorldProfile(profile):profile);}else freePerf.resetWindow();}
   if(studioOpen){$('minimap').hidden=true;updateAvatarModelStatus();renderer.renderStudio(canvas,dt,$('character-preview'));return;}
   const vr=!!renderer.xrMode?.active;const xrInput=vr?renderer.xrMode.inputs(xrFrame):null;
   if(canPlay()&&!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition){
@@ -1894,7 +1897,7 @@ function frame(now,xrFrame){
   }
   const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom):null;
   if(freeState)freePhasePeak('traffic',trafficStart);
-  updateVehicleGauge(carPose||freeState?.vehicles.find(v=>v.id===freeState.vehicle));
+  if(!freeState?.vehicle||now-(freeState.gaugeAt??-Infinity)>=75){if(freeState)freeState.gaugeAt=now;updateVehicleGauge(carPose||freeState?.vehicles.find(v=>v.id===freeState.vehicle));}
   updateNpcDialogue();
   if(carPose)Object.assign(player,{x:carPose.x,y:carPose.y,z:carPose.z,yaw:carPose.yaw,vy:0,stance:'walk',pitch:0});
   let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]);
@@ -1944,7 +1947,7 @@ function frame(now,xrFrame){
      audio.traffic(nearby,eye,freeState.vehicle,mobile?2:4);
     }else{audio.stopEngine();audio.stopTraffic();}
     if(canPlay()&&freeHeld)freeView.showPreview(freeCandidate(freeHeld),freeHeld,loadFreeHeldModel);else freeView.showPreview(null);
-    audio.listener(eye,d);const renderStart=performance.now();renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);freePhasePeak('render',renderStart);
+    const renderStart=performance.now();renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);freePhasePeak('render',renderStart);
     updateMinimap(now,vr);
     if(now-lastInteractionHint>=100){lastInteractionHint=now;updateInteractionHint(vr);}updatePerformanceHud(now,performance.now()-frameStart);return;
   }

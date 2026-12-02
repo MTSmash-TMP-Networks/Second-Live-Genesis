@@ -1622,7 +1622,36 @@ console.log('Original workshop replaces all generated building pieces, not just 
  assert.ok(changes.filter(x=>x>.001).length>changes.length*.85,'own car froze between normal packets');
  assert.ok(Math.max(...changes)<.18,'own car snapped at a new packet');
 }
-console.log('Owner vehicle adaptive interpolation, irregular packets and bounded movement verified');
+// Burst arrivals and a short missing-packet interval must not repeatedly
+// clamp a moving owner's playhead to an earlier buffer target.
+{
+ const motion=new VehicleMotion(),row={position:[0,0,0],yaw:0,speed:8,steer:0,npc:false,driverSlot:0,spawnSeq:0};
+ const arrivals=[];
+ for(let i=0;i<70;i++){
+  const stamp=i*75;
+  const latency=i>=22&&i<=25?310-(i-22)*75:i%9===4?110:25;
+  arrivals.push({stamp,at:stamp+latency});
+ }
+ arrivals.sort((a,b)=>a.at-b.at);
+ let next=0,previous=null,zeros=0,frames=0;
+ for(let now=0;now<5100;now+=10){
+  while(next<arrivals.length&&arrivals[next].at<=now){const a=arrivals[next++];motion.push({...row,position:[0,0,-a.stamp*.008]},100+a.stamp/1000,now);}
+  const pose=motion.frame(now,true);if(!pose)continue;
+  const latest=motion.samples.at(-1);
+  assert.ok(pose.position[2]>=latest.position[2]-1e-8,'must not extrapolate past confirmed motion');
+  if(now>650&&previous!==null){
+   const delta=previous-pose.position[2];assert.ok(delta>=-1e-8&&delta<.17,'burst must not snap');
+   frames++;if(delta<.0005)zeros++;
+  }
+  previous=pose.position[2];
+ }
+ assert.ok(zeros<frames*.08,'packet jitter must not cause repeated stop/go '+zeros+'/'+frames);
+ const last=motion.samples.at(-1).position;
+ for(let now=5100;now<6500;now+=10)motion.frame(now,true);
+ assert.deepEqual(motion.frame(6510,true).position,last,'real network loss still stops at the last confirmed position');
+ assert.ok(motion.starvedMs>0);
+}
+console.log('Owner vehicle adaptive interpolation, burst recovery and confirmed motion limit verified');
 
 {
  const raw=new THREE.Group(),mat=new THREE.MeshStandardMaterial();

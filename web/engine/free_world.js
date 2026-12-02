@@ -212,6 +212,20 @@ export function worldViewRange(profile,rain=0,scoped=false){
  if(scoped)return {far:330,fogNear:150-100*wet,fogFar:310-195*wet,radius:345,skyScale:.75,scoped:true};
  return {far:130,fogNear:(profile.fogNear??45)*(1-.42*wet),fogFar:(profile.fogFar??85)*(1-.32*wet),radius:125,skyScale:.27,scoped:false};
 }
+// Stable driving profiles bound expensive visual work without unloading
+// original models, changing world geometry or weakening physics.
+const DRIVING_PROFILES=new WeakMap();
+export function drivingWorldProfile(profile){
+ let result=DRIVING_PROFILES.get(profile);
+ if(!result){
+  result=Object.freeze({...profile,name:profile.name+' · Fahren',resolution:Math.min(profile.resolution,.88),
+   maxPixels:Math.min(profile.maxPixels,1600000),shadowHz:Math.min(profile.shadowHz,4),
+   npcRadius:Math.min(profile.npcRadius,100),driverRadius:Math.min(profile.driverRadius,22),
+   nearPose:Math.max(profile.nearPose,1/30)});
+  DRIVING_PROFILES.set(profile,result);
+ }
+ return result;
+}
 export class WorldPerformance{
  constructor(maxTier=2){this.maxTier=Math.max(0,Math.min(2,maxTier|0));this.tier=Math.min(1,this.maxTier);this.fps=0;this.ms=0;this.peakMs=0;this.lastStallMs=0;this.stalls=0;this.holdMs=0;this.resetWindow();}
  get profile(){return WORLD_PERFORMANCE_PROFILES[this.tier];}
