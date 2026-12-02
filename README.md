@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.74 · Unveränderte GLB-Originalmaterialien und Hangkollisionen**
+**v0.15.75 · Mehrkern-Wegsuche und Browser-Netzwerk-Worker**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.75
+
+- Docker hat standardmäßig keine Ein-Kern-Begrenzung. Die autoritative Welt bleibt bewusst geordnet auf einem Spielserver; die unabhängige CPU-intensive NPC-A*-Wegsuche (einschließlich Reparaturpersonal) und native Markt-Wegplanung laufen jetzt in separaten, per Spawn gestarteten Python-Prozessen. Nur kopierte Geometrie und Geländedaten werden übertragen; Live-Kollisions- und Zustandsprüfungen bleiben beim Spielserver. Überlast oder Fehler der Wegsuche haben einen begrenzten lokalen Fallback.
+- `SECOND_LIVE_NAV_WORKERS=auto` (Standard) berücksichtigt CPU-Affinität und cgroup-Quota, reserviert mindestens einen logischen CPU-Kern und nutzt bis zu vier Navigationsprozesse. Mit `0` abschaltbar, explizite Werte bis acht werden auf verfügbare CPUs begrenzt. Die Prozesse starten bei Bedarf. Der Hauptsimulationsschritt und Three.js/WebGL-Renderaufrufe selbst bleiben seriell.
+- Ein dedizierter Browser-Web-Worker übernimmt Free-World-HTTP-POSTs und JSON-Dekodierung abseits des Renderthreads. Authentifizierung, Reihenfolge und Keepalive beim Verlassen bleiben erhalten. Nicht unterstützte Worker fallen vor dem Senden auf den bisherigen Request-Pfad zurück; bereits abgeschickte Aktionen werden bei einem Worker-Fehler niemals automatisch doppelt gesendet.
+- F3 zeigt CPU-Verfügbarkeit im Browser, Netzwerkpfad, JSON-Dekodierzeit und die tatsächlich verwendeten Navigationsprozesse, Warteschlange und abgeschlossene Aufgaben. Neue echte Prozess- und Chromium-Worker-Tests; die konkrete FPS-Verbesserung auf dem Zielrechner muss gemessen werden.
 
 ## Neu in 0.15.74
 

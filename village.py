@@ -420,7 +420,25 @@ class Village:
             # stable even if somebody damages a fixture during shopping.
             cache=npc.get('marketPlan')
             if cache is None:
-                entry=basic[2];plan=self.market_walk_plan(building,entry)
+                entry=basic[2]
+                pool=getattr(self,'navigation_workers',None)
+                if pool and pool.count and not pool.unavailable:
+                    stamp=(building['id'],tuple(entry),tuple(sorted(building['damage'].items())))
+                    pending=npc.get('marketSearch')
+                    if pending and pending[0]!=stamp:
+                        pending[1].cancel();npc.pop('marketSearch',None);pending=None
+                    if pending is None:
+                        future=pool.market(self,building,entry)
+                        if future is None:
+                            return building,[]
+                        npc['marketSearch']=(stamp,future)
+                        return building,[]
+                    if not pending[1].done():return building,[]
+                    npc.pop('marketSearch',None)
+                    try:plan=pending[1].result()['path']
+                    except Exception:
+                        pool.fallbacks+=1;plan=None
+                else:plan=self.market_walk_plan(building,entry)
                 if plan:
                     a,c,back,face,register=plan
                     route=basic[:3]+a+c+back+basic[-2:]

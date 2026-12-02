@@ -1,5 +1,7 @@
 import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
+import { WorldTransport } from './free-world-transport.js';
+const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
 let renderer=null, physicsWorld=null, graphicsReady=false;
@@ -60,7 +62,9 @@ function updatePerformanceHud(now,jsMs){
   'Abschleppdienst: '+(freeState.towTruck?.phase||'nicht verfügbar')+' | '+(freeState.towTruck?.reason||'')+' | Offen: '+(freeState.towTruck?.queued||0)+' | Werkstatt: '+cars.filter(a=>a.row.serviceState==='repairing').length,
   'Sichtweite: '+(freeView.viewRange?.far||130)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear||45)+'–'+Math.round(freeView.viewRange?.fogFar||85)+' m',
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
-  'Server-Antwort: '+Math.round(freeRequestMs)+' ms',
+  'Server-Antwort: '+Math.round(freeRequestMs)+' ms | Netzwerk '+worldTransport.mode+' | JSON '+worldTransport.decodeMs.toFixed(1)+' ms',
+  'Browser CPU: '+(navigator.hardwareConcurrency||'?')+' logische CPUs',
+  ...(()=>{const w=freeState.navigationWorkers;return w?['Server-Navigation: '+w.activeProcesses+'/'+w.configured+' Prozesse genutzt | Wartend '+w.pending+' | Fertig '+w.completed+' | Fallback '+w.fallbacks+' | Fehler '+w.failed+' | Letzter '+w.lastJobMs+' ms']:[];})(),
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),
   ...(()=>{const m=freeView.traffic.cars.get(freeState.vehicle)?.motion||(freeState.vehicle==='ambulance'?freeView.traffic.medical.motion:freeState.vehicle==='tow-service'?freeView.traffic.service.motion:null);return m?['Fahrpuffer: '+Math.round(m.bufferMs)+' ms | Ziel '+Math.round(m.delayMs)+' ms | Leerläufe '+m.starveCount+' / '+Math.round(m.starvedMs)+' ms']:[];})()
  ].join('\n');
@@ -1051,11 +1055,10 @@ function freeTextureHeaders(){return protectedGame?{'X-SecondLive-Token':token}:
 async function freeRequest(data,keepalive=false){
  // Acknowledge cached collision geometry. Normal polls carry only an integer.
  if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1};
- const requestStart=performance.now(),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
- try{
-  const r=await fetch('/api/free-world',{method:'POST',cache:'no-store',credentials:'same-origin',keepalive,signal:controller.signal,headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify(data)});
-  const j=await r.json();if(!r.ok){const e=Error(j.error||'HTTP '+r.status);e.status=r.status;throw e;}if(data.action==='update'||data.action==='enter')freeRequestMs=performance.now()-requestStart;return j;
- }finally{clearTimeout(timer);}
+ const requestStart=performance.now();
+ const j=await worldTransport.request(data,freeTextureHeaders(),keepalive);
+ if(data.action==='update'||data.action==='enter')freeRequestMs=performance.now()-requestStart;
+ return j;
 }
 async function loadFreeModel(id,signal){
  if(!id)throw Error('Modell nicht verfügbar');
@@ -1071,7 +1074,7 @@ function applyFreeSnapshot(s,result,initial=false){
  const snapshotStart=performance.now();
  const previousVehicle=s.vehicle||null,nextVehicle=result.vehicle||null,vehicleChanged=previousVehicle!==nextVehicle;
  const previousCars=new Map((s.vehicles||[]).map(v=>[v.id,v]));
- s.vehicle=nextVehicle;s.vehicles=Array.isArray(result.vehicles)?result.vehicles:[];s.simulationTiming=result.simulationTiming||s.simulationTiming;
+ s.vehicle=nextVehicle;s.vehicles=Array.isArray(result.vehicles)?result.vehicles:[];s.simulationTiming=result.simulationTiming||s.simulationTiming;s.navigationWorkers=result.navigationWorkers||s.navigationWorkers;
  if(!initial)for(const v of s.vehicles){
   const old=previousCars.get(v.id);
   if(old&&(v.impactSeq||0)>(old.impactSeq||0)&&Number.isFinite(v.impactAge)&&v.impactAge<1.6){
