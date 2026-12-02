@@ -1896,6 +1896,52 @@ class GameOnlyTest(unittest.TestCase):
                     self.assertFalse(world.blocked([x,y,door['z']]),(row['id'],'blocked supermarket aisle',x))
                 self.assertTrue(all(p.get('hash') for p in fixtures))
 
+    def test_slow_vehicle_push_without_damage_or_overlap(self):
+        from free_world import FreeWorld
+        from free_traffic import car_intersects, vehicle_solid_intersects
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic
+            car=traffic.cars['car-1'];other=traffic.cars['car-2']
+            traffic.cars={car['id']:car,other['id']:other}
+            class Flat:
+                def height(self,x,z):return 0.
+                def water(self,x,z):return 0.
+            traffic.terrain=Flat();traffic.service=None;traffic.medical=None
+            world.village.npcs=[];world.players.clear()
+            for hp in (100,0):
+                car.update(position=[0.,.085,20.],yaw=0.,speed=.8,npc=False)
+                other.update(position=[0.,.085,15.2],yaw=0.,speed=0.,npc=False,parked=True,hp=hp)
+                other.pop('contactVelocity',None);other.pop('contactSpin',None)
+                for i in range(60):
+                    p=car['position'];q=[p[0],p[1],p[2]-.04]
+                    if traffic.occupied(world,car,q,0.,[]):
+                        result=traffic.push_contact(world,car,p,q,0.,.8,[],.05,now[0]+i*.05)
+                        self.assertIsNotNone(result,'slow bumper push must not become a static wall')
+                        q,speed=result;self.assertGreater(speed,.5)
+                    car['position']=q
+                    self.assertFalse(car_intersects(q,0.,other['position'],0.,car,other))
+                self.assertLess(car['position'][2],18.)
+                self.assertLess(other['position'][2],13.3)
+                self.assertEqual(car['hp'],100)
+                self.assertEqual(other['hp'],hp)
+            # A perpendicular contact moves the contacted car sideways.
+            car.update(position=[0.,.085,20.],yaw=math.pi/2,speed=.8)
+            other.update(position=[-3.375,.085,20.],yaw=0.,hp=100)
+            other.pop('contactVelocity',None);other.pop('contactSpin',None)
+            p=car['position'];q=[-.04,.085,20.]
+            self.assertIsNotNone(traffic.push_contact(world,car,p,q,car['yaw'],.8,[],.05,now[0]))
+            self.assertLess(other['position'][0],-3.375)
+            self.assertFalse(car_intersects(q,car['yaw'],other['position'],0.,car,other))
+            # The entire displacement is rejected against a wall or car.
+            car.update(position=[0.,.085,20.],yaw=0.,speed=.8)
+            other.update(position=[0.,.085,15.2],yaw=0.)
+            wall={'bounds':[[-3.,0.,12.5],[6.,3.,.30]]}
+            old=other['position'][:];p=car['position'];q=[0.,.085,19.96]
+            self.assertIsNone(traffic.push_contact(world,car,p,q,0.,.8,[wall],.05,now[0]))
+            self.assertEqual(other['position'],old)
+            self.assertFalse(vehicle_solid_intersects(old,0.,wall,other))
+
     def test_crash_transfers_momentum_even_to_destroyed_car(self):
         from free_world import FreeWorld
         now=[100.]

@@ -8,6 +8,7 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 
 - Die separat modellierten Glasscheiben der beiden Wohnhaus-Kits haben eigene dauerhafte Schadens-IDs und Trefferbereiche. Ein Treffer zerbricht die betroffene Scheibe, mit begrenzten Glassplittern; R repariert genau dieses Teil. Rahmen und benachbarte Scheiben bleiben erhalten.
 - Aus den Original-Grundrissen abgeleitete Raumleuchten und Wandschalter auf beiden Geschossen. E bzw. Touch-Aktion schaltet den jeweiligen Raum ein/aus. Der Server speichert die Schalterzustände im bestehenden Datenvolume. Anfangs ausgeschaltet; die nahe Raumbeleuchtung nutzt ein festes Lichtbudget ohne aufwendige Echtzeit-Schatten.
+- Fahrzeuge lassen sich auch bei langsamer Fahrt mit einem anderen Fahrzeug wegschieben, einschließlich fahruntüchtiger Wracks. Gewicht, freie Bewegungsfläche und Hindernisse werden serverseitig berücksichtigt; harte Unfälle behalten die bisherige Schadensphysik.
 - V bzw. Ansicht-Button wechselt zwischen Cockpit und GTA-artiger Außenkamera. Maus/Touch erlaubt freien Rundumblick, C zentriert die Fahrzeugkamera. Die Blickrichtung beeinflusst die Lenkung nicht.
 
 ## Neu in 0.15.66

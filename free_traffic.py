@@ -103,7 +103,7 @@ def car_intersects(p,yaw,q,angle,first=None,second=None):
 
 # Small planar contact solver: normal points out of the contacted body.
 # It is deliberately game physics (bounded impulses), not a crash simulator.
-def contact_normal(p,yaw,q,angle=0.,size=(WIDTH,LENGTH),vehicle=None):
+def contact_manifold(p,yaw,q,angle=0.,size=(WIDTH,LENGTH),vehicle=None):
     w,_,l=vehicle_dimensions(vehicle)
     a=(math.cos(yaw),-math.sin(yaw));b=(math.sin(yaw),math.cos(yaw))
     c=(math.cos(angle),-math.sin(angle));d=(math.sin(angle),math.cos(angle))
@@ -116,7 +116,11 @@ def contact_normal(p,yaw,q,angle=0.,size=(WIDTH,LENGTH),vehicle=None):
         if depth<-.001:return None
         sign=1. if projection>=0 else -1.
         if best is None or depth<best[0]:best=(depth,(x*sign,z*sign))
-    return best[1] if best else None
+    return best
+
+def contact_normal(p,yaw,q,angle=0.,size=(WIDTH,LENGTH),vehicle=None):
+    contact=contact_manifold(p,yaw,q,angle,size,vehicle)
+    return contact[1] if contact else None
 
 def planar_velocity(yaw,speed,side=0.):
     return (-math.sin(yaw)*speed+math.cos(yaw)*side,-math.cos(yaw)*speed-math.sin(yaw)*side)
@@ -430,7 +434,7 @@ class Traffic:
         strength=max(0.,-((v[0]-ov[0])*n[0]+(v[1]-ov[1])*n[1]))
         material='metal' if other else 'stone'
         if isinstance(hit,dict):
-            material='wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('type') in ('glass','window') else 'stone'
+            material='wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('windowPane') or hit.get('type') in ('glass','window') else 'stone'
         self.impact_sound(c,q,material,strength,now)
         if strength<2.8 or now-c['impactAt']<.45:return
         amount=max(1,min(85,round((strength-2.5)*2.1+(strength-2.5)**2*.12)))
@@ -455,6 +459,68 @@ class Traffic:
                 spin=clamp((local[2]*fx-local[0]*fz)*strength*.12,-1.7,1.7)
                 other.update(contactVelocity=[received[0]*scale,received[1]*scale],contactSpin=spin)
         return amount
+
+    def push_contact(self,world,c,p,q,angle,speed,static,step,now):
+        """Try a small collision-safe displacement before blocking the driver.
+        A slow bumper contact moves the other car, independently of damage
+        cooldowns. Both bodies keep their last safe pose if there is no room.
+        """
+        if c['hp']<=0 or math.hypot(q[0]-p[0],q[2]-p[2])<1e-6:return None
+        n,other,_,v,ov=self.contact(c,q,angle,static,speed)
+        if other is None or n is None or other.get('towed') or other.get('serviceState') or other.get('sinkingAt') is not None:return None
+        # The construction machine can shove ordinary cars, but a normal car
+        # cannot slide a heavy parked excavator around like a lightweight prop.
+        ratio=vehicle_mass(c)/vehicle_mass(other)
+        if ratio<.30:return None
+        moving_in=-((q[0]-p[0])*n[0]+(q[2]-p[2])*n[1])
+        if moving_in<=1e-6:return None
+        ow,_,ol=vehicle_dimensions(other);start=other['position']
+        manifold=contact_manifold(q,angle,start,other['yaw'],(ow,ol),c)
+        if not manifold:return None
+        depth,n=manifold
+        distance=max(.002,depth+.003)
+        # Limit the correction to this sweep's travel. Never teleport a
+        # deeply overlapping body or move a car through a third body/wall.
+        if distance>math.hypot(q[0]-p[0],q[2]-p[2])+.025 or distance>.32:return None
+        count=max(1,math.ceil(distance/.06))
+        target=start
+        for i in range(1,count+1):
+            d=distance*i/count
+            probe=[start[0]-n[0]*d,0.,start[2]-n[1]*d]
+            probe[1]=self.terrain.height(probe[0],probe[2])+.085
+            if abs(probe[1]-target[1])>.30 or self.occupied(world,other,probe,other['yaw'],static,allow_water=True):
+                return None
+            target=probe
+        other['position']=target
+        if self.occupied(world,c,q,angle,static,allow_water=True):
+            other['position']=start;return None
+        # Repeated slow contact preserves useful drive force rather than
+        # resetting speed to zero. A heavy recipient resists more strongly.
+        # Hard crashes keep the existing pre-damage impulse and deformation.
+        push_speed=min(3.2,distance/max(step,1e-6)*(.62+.16*min(2.,ratio)))
+        existing=other.get('contactVelocity')
+        old=tuple(existing or (0.,0.))
+        along=-(old[0]*n[0]+old[1]*n[1])
+        if push_speed>along:
+            other['contactVelocity']=[old[0]-n[0]*(push_speed-along),old[1]-n[1]*(push_speed-along)]
+        other.setdefault('contactSpin',0.)
+        # If a vehicle has been pushed off its scripted NPC route, the
+        # passive solver owns its movement until it comes to rest; never
+        # jump straight back to the old lane coordinates.
+        other.pop('passPath',None);other.pop('passTrail',None)
+        other.update(brake=True,slip=min(1.,push_speed/4.))
+        if other.get('npc') and not other.get('parked'):
+            other['indicator']=0
+        owner=world.players.get(other.get('owner'))
+        if owner and owner.get('vehicle')==other['id']:
+            owner.update(position=target[:],yaw=other['yaw'],weapon=None)
+        if self.water_depth(target[0],target[2])>=.35:
+            self.begin_sink(world,other,target,other['yaw'],push_speed,now,static)
+        # A gentle push is not a damaging crash. At higher speeds still
+        # lose substantial speed and keep the original collision impulse.
+        retain=clamp(.84+.055*math.log(max(.3,ratio)),.70,.94)
+        if abs(speed)>2.8:retain*=.72
+        return q,speed*retain
 
     def resolve_contact(self,world,c,p,q,angle,speed,static,step):
         n,other,hit,v,ov=self.contact(c,q,angle,static,speed)
@@ -885,8 +951,13 @@ class Traffic:
                             if allowed:
                                 q=probe;actual=a;c.update(sideSpeed=c.get('sideSpeed',0.)*.65,yawRate=c.get('yawRate',0.)*.55)
                             elif c['hp']>0 and self.occupied(world,c,probe,a,static,walkers=False):
-                                # Resolve from the last non-overlapping pose.
-                                q,speed=self.resolve_contact(world,c,q,probe,a,incoming,static,step/pieces)
+                                # A car is movable even below the damage
+                                # threshold. Static obstacles still use the
+                                # original impulse/rebound resolution.
+                                pushed=self.push_contact(world,c,q,probe,a,incoming,static,step/pieces,sim_now)
+                                if pushed is not None:
+                                    q,speed=pushed;actual=a
+                                else:q,speed=self.resolve_contact(world,c,q,probe,a,incoming,static,step/pieces)
                             else:c.update(sideSpeed=0.,yawRate=0.,slip=0.)
                             brake=True;break
                         q=probe;actual=a
