@@ -506,15 +506,27 @@ function lamps(parent){
  }
  return {head,rear,blink,root};
 }
+function vehicleFootprint(row){
+ const [w,,l]=vehicleSize(row),hull=row.collisionShape?.hull||[[-w/2,-l/2],[w/2,-l/2],[w/2,l/2],[-w/2,l/2]];
+ const a=Math.cos(row.yaw),b=Math.sin(row.yaw),p=row.position;
+ return hull.map(([x,z])=>[p[0]+x*a+z*b,p[2]-x*b+z*a]);
+}
+function convexOverlap(a,b){
+ for(const poly of [a,b])for(let i=0;i<poly.length;i++){
+  const p=poly[i],q=poly[(i+1)%poly.length],x=q[1]-p[1],z=p[0]-q[0],length=Math.hypot(x,z);
+  if(length<1e-8)continue;
+  const A=a.map(p=>(p[0]*x+p[1]*z)/length),B=b.map(p=>(p[0]*x+p[1]*z)/length);
+  if(Math.min(Math.max(...A)-Math.min(...B),Math.max(...B)-Math.min(...A))<=1e-8)return false;
+ }
+ return true;
+}
 export function vehicleBlocked(rows,x,y,z,height=1.6){
  for(const c of rows||[]){
-  const base=c.position?.[1]+(excavatorRow(c)?-.07:.12);
-  if(c.towed||!c.position||y+height<base||y>base+(c.height??1.65))continue;
-  const dx=x-c.position[0],dz=z-c.position[2],a=Math.cos(c.yaw),b=Math.sin(c.yaw);
-  if(c.id==='tow-service'){
-   const w=(c.width??2.5)/2,l=(c.length??6.6)/2;
-   if(Math.abs(dx)<Math.abs(a)*w+Math.abs(b)*l+.30&&Math.abs(dz)<Math.abs(b)*w+Math.abs(a)*l+.30)return true;
-  }else{const [w,,l]=vehicleSize(c);if(Math.abs(dx*a-dz*b)<w/2+.30&&Math.abs(dx*b+dz*a)<l/2+.30)return true;}
+  if(c.towed||!c.position)continue;
+  const [w,h,l]=vehicleSize(c),base=c.position[1]+vehicleBase(c),dx=x-c.position[0],dz=z-c.position[2];
+  if(y+height<=base||y+.015>=base+h||Math.abs(dx)>Math.hypot(w,l)/2+.36||Math.abs(dz)>Math.hypot(w,l)/2+.36)continue;
+  // Same body rectangle and original footprint as the host.
+  if(convexOverlap(vehicleFootprint(c),[[x-.25,z-.25],[x+.25,z-.25],[x+.25,z+.25],[x-.25,z+.25]]))return true;
  }
  return false;
 }
@@ -1632,18 +1644,10 @@ export class TrafficView{
  pedestrianBlocked(position,height=1.6){
   const [x,y,z]=position;
   for(const a of this.cars.values()){
-   const p=a.root.position,angle=a.root.rotation.y;
-   const [w,h,l]=vehicleSize(a.row),base=p.y+(excavatorRow(a.row)?-.07:.12);
-   if(a.row.towed||y+height<base||y>base+h)continue;
-   const dx=x-p.x,dz=z-p.z,c=Math.cos(angle),s=Math.sin(angle);
-   if(Math.abs(dx*c-dz*s)<w/2+.30&&Math.abs(dx*s+dz*c)<l/2+.30)return true;
+   if(vehicleBlocked([{...a.row,position:a.root.position.toArray(),yaw:a.root.rotation.y}],x,y,z,height))return true;
   }
   for(const v of [this.service,this.medical]){
-   if(!v.renderPose||!v.row)continue;
-   const row={...v.row,...v.renderPose},p=row.position,c=Math.cos(row.yaw),s=Math.sin(row.yaw);
-   const w=(row.width??(v.medical?2.25:2.5))/2,l=(row.length??(v.medical?4.8:6.6))/2;
-   if(y+height<p[1]+.12||y>p[1]+.12+(row.height??2.65))continue;
-   if(Math.abs(x-p[0])<Math.abs(c)*w+Math.abs(s)*l+.30&&Math.abs(z-p[2])<Math.abs(s)*w+Math.abs(c)*l+.30)return true;
+   if(v.renderPose&&v.row&&vehicleBlocked([{...v.row,...v.renderPose}],x,y,z,height))return true;
   }
   return false;
  }

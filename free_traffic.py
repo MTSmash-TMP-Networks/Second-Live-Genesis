@@ -63,7 +63,7 @@ def planar_manifold(a,b):
 
 def service_contact(first,p,yaw,service):
     return bool(service and service.station and not getattr(service,'manualCar',None) and
-                car_intersects(p,yaw,service.position,service.yaw,first,service.collision_shape))
+                (not first or first.get('id')!=service.collision_shape['id']) and car_intersects(p,yaw,service.position,service.yaw,first,service.collision_shape))
 
 def vehicle_condition(c):
     if c.get('sinkingAt') is not None:
@@ -526,11 +526,22 @@ class Traffic:
         """
         if c['hp']<=0 or math.hypot(q[0]-p[0],q[2]-p[2])<1e-6:return None
         n,other,_,v,ov=self.contact(c,q,angle,static,speed)
+        idle_service=None
+        if other is None:
+            # Idle emergency vehicles use the same physical shell even
+            # while outside the manually driven traffic roster. Active jobs
+            # remain under the service controller, not the shove solver.
+            idle_service=next((s for s in (self.service,getattr(self,'medical',None))
+                               if service_contact(c,q,angle,s) and s.phase=='idle' and abs(s.speed)<.2 and
+                               not getattr(s,'target',None) and not getattr(s,'patient',None)),None)
+            if idle_service:
+                other={**idle_service.collision_shape,'position':idle_service.position[:],'yaw':idle_service.yaw,
+                       'owner':None,'hp':idle_service.hp,'speed':0.}
         if other is None or n is None or other.get('towed') or other.get('serviceState') or other.get('sinkingAt') is not None:return None
         # The construction machine can shove ordinary cars, but a normal car
         # cannot slide a heavy parked excavator around like a lightweight prop.
         ratio=vehicle_mass(c)/vehicle_mass(other)
-        if ratio<.30:return None
+        if other.get('constructionMachine') and ratio<.30:return None
         moving_in=-((q[0]-p[0])*n[0]+(q[2]-p[2])*n[1])
         if moving_in<=1e-6:return None
         ow,_,ol=vehicle_dimensions(other);start=other['position']
@@ -551,8 +562,14 @@ class Traffic:
                 return None
             target=probe
         other['position']=target
+        if idle_service:idle_service.position=target[:]
         if self.occupied(world,c,q,angle,static,allow_water=True):
-            other['position']=start;return None
+            other['position']=start
+            if idle_service:idle_service.position=start[:]
+            return None
+        if idle_service:
+            idle_service.speed=0.
+            return q,speed*clamp(.84+.055*math.log(max(.3,ratio)),.70,.94)*(.72 if abs(speed)>2.8 else 1.)
         # Repeated slow contact preserves useful drive force rather than
         # resetting speed to zero. A heavy recipient resists more strongly.
         # Hard crashes keep the existing pre-damage impulse and deformation.

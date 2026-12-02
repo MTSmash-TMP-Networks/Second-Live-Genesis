@@ -9,7 +9,8 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 - Die Original-Innenwände, offenen Türdurchgänge und festen Kühlraum-/Trennwandgeometrien erhalten server- und clientseitig übereinstimmende Kollisionsprofile.
 - NPC-Besuchswege verwenden gemessene Hauseingänge und erreichbare Erdgeschossziele. Die lokale Wegsuche berücksichtigt begehbare Höhenwechsel und tatsächliche Türen.
 - Feststeckende NPCs aller Rollen werden regelmäßig auf reale Kollisionen geprüft und nur auf einen nahen validierten Standort korrigiert. Unbrauchbare Routen werden neu geplant.
-- Zusätzliche Regressionstests für Originalgebäude, sichere Rückkehr und Stockwerkhöhen.
+- Individuelle, aus den sieben Original-GLBs vermessene Fahrzeug-Kollisionskonturen (fünf PKW, Krankenwagen und Abschleppwagen). Kein Schieben oder Kollisionsschaden aus dem alten pauschalen 4,80-m-Kasten. Auch freie Einsatzfahrzeuge lassen sich bei echtem Kontakt verschieben; aktive Einsätze bleiben unter der jeweiligen Steuerung.
+- Zusätzliche Regressionstests für Originalgebäude, sichere Rückkehr, Stockwerkhöhen und alle 49 Fahrzeugmodell-Paarungen.
 
 ## Neu in 0.15.67
 
