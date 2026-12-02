@@ -572,39 +572,51 @@ export function vehicleOrbitPose(pose,yaw=pose.yaw||0,pitch=0){
  return {target,eye:[target[0]+Math.sin(yaw)*horizontal,target[1]+Math.sin(elevation)*radius,target[2]+Math.cos(yaw)*horizontal]};
 }
 export class VehicleMotion{
- constructor(){this.samples=[];this.offset=null;this.playhead=-Infinity;this.identity=null;this.cadence=100;this.jitter=0;this.lastReceived=null;this.lastFrame=null;}
+ constructor(){this.samples=[];this.offset=null;this.playhead=-Infinity;this.identity=null;this.cadence=100;this.jitter=0;this.lastReceived=null;this.lastFrame=null;this.arrivalHigh=100;this.delayMs=0;this.bufferMs=0;this.starvedMs=0;this.starveCount=0;this.starved=false;this.primed=false;}
  push(row,seconds,received){
   if(!Number.isFinite(seconds)||!Number.isFinite(received))return;
   const time=seconds*1000,last=this.samples.at(-1),identity=[row.spawnSeq??0,row.driverSlot??null,row.npc].join(':');
   if(last&&time<last.time)return;
   if(!last||time-last.time>1500||identity!==this.identity||Math.hypot(...row.position.map((v,i)=>v-last.position[i]))>12){
-   this.samples=[];this.offset=received-time;this.playhead=-Infinity;this.cadence=100;this.jitter=0;this.lastFrame=null;
+   this.samples=[];this.offset=received-time;this.playhead=-Infinity;this.cadence=100;this.jitter=0;this.lastFrame=null;this.arrivalHigh=100;this.lastReceived=null;this.starved=false;this.primed=false;
   }else{
-   this.offset+=bounded((received-time-this.offset)*.12,-12,12);
+   // Duplicate simulation timestamps cannot teach us packet cadence.
    if(time>last.time){
-    const gap=bounded(time-last.time,35,500),arrival=received-(this.lastReceived??received);
+    this.offset+=bounded((received-time-this.offset)*.12,-12,12);
+    const gap=bounded(time-last.time,35,800),arrival=bounded(received-(this.lastReceived??received),0,1000);
     this.cadence+=.20*(gap-this.cadence);
-    this.jitter+=.18*(Math.min(220,Math.abs(arrival-gap))-this.jitter);
+    this.jitter+=.18*(Math.min(350,Math.abs(arrival-gap))-this.jitter);
+    this.arrivalHigh=Math.max(arrival,gap,this.arrivalHigh*.965);
    }
   }
-  this.lastReceived=received;this.identity=identity;
+  if(!last||time>last.time||this.lastReceived===null)this.lastReceived=received;
+  this.identity=identity;
   const sample={time,position:row.position.slice(),yaw:row.yaw,speed:row.speed||0,steer:row.steer||0,pitch:row.pitch||0,roll:row.roll||0,serviceState:row.serviceState,phase:row.phase,target:row.target};
   if(this.samples.at(-1)?.time===time)this.samples[this.samples.length-1]=sample;else this.samples.push(sample);
-  if(this.samples.length>10)this.samples.shift();
+  while(this.samples.length>24||this.samples.length>2&&time-this.samples[0].time>2400)this.samples.shift();
  }
  frame(now,own=false){
   if(!this.samples.length)return null;
   const last=this.samples.at(-1);
-  // Owner uses a much shorter jitter buffer than remote traffic. The
-  // playhead never jumps across packet intervals and never extrapolates
-  // through unconfirmed collisions. Long stalls still stop at the host.
-  const delay=own?bounded(this.cadence*1.35+this.jitter*2+18,100,260):360;
-  const target=bounded(now-this.offset-delay,this.samples[0].time,last.time);
+  // Use a continuous playback clock. Increasing the jitter buffer should
+  // gently slow playback, NOT clamp the playhead to a newly earlier target.
+  // Never extrapolate through the last confirmed authoritative collision.
+  const delay=own?bounded(Math.max(this.cadence*2.15+30,this.arrivalHigh*1.4+this.jitter*1.5+35),145,480):360;
+  this.delayMs=delay;
+  const first=this.samples[0].time,desired=now-this.offset-delay,target=bounded(desired,first,last.time);
   if(own&&Number.isFinite(this.playhead)&&this.lastFrame!==null){
-   const elapsed=bounded(now-this.lastFrame,0,80),rate=bounded(1+(target-this.playhead-elapsed)*.006,.72,1.32);
-   this.playhead=Math.min(last.time,Math.max(this.playhead,Math.min(target,this.playhead+elapsed*rate)));
+   const elapsed=bounded(now-this.lastFrame,0,150);
+   this.playhead=Math.max(first,this.playhead);
+   if(!this.primed&&(desired>=first||this.playhead>first+.01))this.primed=true;
+   const rate=bounded(1+(target-this.playhead-elapsed)*.0018,.62,1.24);
+   const available=last.time-this.playhead;
+   const safeRate=Math.min(rate,Math.max(.22,available/75));
+   if(this.primed)this.playhead=Math.min(last.time,this.playhead+elapsed*safeRate);
+   const starved=this.primed&&available<.5&&Math.abs(last.speed)>.15;
+   if(starved){this.starvedMs+=elapsed;if(!this.starved)this.starveCount++;}
+   this.starved=starved;
   }else this.playhead=Math.min(last.time,Math.max(this.playhead,target));
-  this.lastFrame=now;
+  this.bufferMs=Math.max(0,last.time-this.playhead);this.lastFrame=now;
   while(this.samples.length>2&&this.samples[1].time<=this.playhead)this.samples.shift();
   const a=this.samples[0],b=this.samples[1]||a,t=b.time>a.time?bounded((this.playhead-a.time)/(b.time-a.time),0,1):0;
   return {position:a.position.map((v,i)=>v+(b.position[i]-v)*t),yaw:a.yaw+angleDelta(a.yaw,b.yaw)*t,
@@ -1644,7 +1656,11 @@ export class TrafficView{
  pedestrianBlocked(position,height=1.6){
   const [x,y,z]=position;
   for(const a of this.cars.values()){
-   if(vehicleBlocked([{...a.row,position:a.root.position.toArray(),yaw:a.root.rotation.y}],x,y,z,height))return true;
+   const p=a.root.position,[w,h,l]=vehicleSize(a.row),base=p.y+vehicleBase(a.row);
+   // Reject distant cars before allocating a pose or transforming a hull.
+   const reach=Math.hypot(w,l)/2+.36;
+   if(a.row.towed||y+height<=base||y+.015>=base+h||Math.abs(x-p.x)>reach||Math.abs(z-p.z)>reach)continue;
+   if(vehicleBlocked([{...a.row,position:p.toArray(),yaw:a.root.rotation.y}],x,y,z,height))return true;
   }
   for(const v of [this.service,this.medical]){
    if(v.renderPose&&v.row&&vehicleBlocked([{...v.row,...v.renderPose}],x,y,z,height))return true;
@@ -1755,11 +1771,6 @@ export class TrafficView{
    const r=a.row,pose=a.motion.frame(now,r.id===own),target=new THREE.Vector3(...(pose?.position||r.position));
    if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,r.id===own?1-Math.exp(-dt*22):t);
    if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*(r.id===own?1-Math.exp(-dt*22):t);
-   // Apply the slope at the rendered position, independent of network and
-   // shadow refresh rates. Flooding/towing keep their own authored poses.
-   const ground=r.towed||['sinking','submerged','flooded'].includes(r.condition)
-    ?{pitch:0,roll:0}:vehicleTerrainAttitude(this.terrain,a.root.position.x,a.root.position.z,a.root.rotation.y,r);
-   a.root.rotation.order='YXZ';a.root.rotation.x+=(ground.pitch+(pose?.pitch??r.pitch??0)-a.root.rotation.x)*t;a.root.rotation.z+=(ground.roll+(pose?.roll??r.roll??0)-a.root.rotation.z)*t;
    const truck=this.service.renderPose;
    const attached=towedVehiclePose(truck,r.id,pose?.serviceState??r.serviceState);
    if(attached){
@@ -1772,6 +1783,13 @@ export class TrafficView{
     if(a.contactShadow)a.contactShadow.mesh.visible=false;
     if(a.waterRipple)a.waterRipple.visible=false;
    if(a.root.visible){
+    // Off-screen actors retain their timeline but need no wheel-plane
+    // queries or visual suspension solve. On-screen poses remain exact.
+    if(!attached){
+     const ground=r.towed||['sinking','submerged','flooded'].includes(r.condition)
+      ?{pitch:0,roll:0}:vehicleTerrainAttitude(this.terrain,a.root.position.x,a.root.position.z,a.root.rotation.y,r);
+     a.root.rotation.order='YXZ';a.root.rotation.x+=(ground.pitch+(pose?.pitch??r.pitch??0)-a.root.rotation.x)*t;a.root.rotation.z+=(ground.roll+(pose?.roll??r.roll??0)-a.root.rotation.z)*t;
+    }
     if(a.root.parent!==this.scene)this.scene.add(a.root);
     const lod=r.id===own?0:this.streaming&&profile?Math.max(0,a.requestedLod):dist<38?0:dist<90?1:2;
     // Don't start GLB parsing/cloning for passing cars that only briefly enter the budget.

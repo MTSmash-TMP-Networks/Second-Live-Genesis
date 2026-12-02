@@ -39,6 +39,8 @@ jobs:
             GameOnlyTest.test_crash_transfers_momentum_even_to_destroyed_car \
             GameOnlyTest.test_directional_vehicle_contact \
             GameOnlyTest.test_pedestrians_evade_approaching_vehicle_with_clear_side \
+            GameOnlyTest.test_pedestrian_awareness_and_occlusion \
+            GameOnlyTest.test_spatial_collision_index_matches_full_scan \
             GameOnlyTest.test_vehicle_pedestrians_are_not_rigid_stops \
             GameOnlyTest.test_automatic_service_and_traffic_pass_pedestrians \
             GameOnlyTest.test_vehicle_pedestrian_overlap_recovery \

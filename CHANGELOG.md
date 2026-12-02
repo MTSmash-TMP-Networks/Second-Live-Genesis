@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.70
+
+- Revision- and door-aware spatial broad phase for simulation collisions; keep exact measured vehicle geometry and collision ordering.
+- Adaptive confirmed-position playback with bounded jitter buffer, no repeated target clamping, and buffer-starvation diagnostics.
+- Stable driving render budget and reduced repeated visual/UI work; preserve resident original models.
+- NPC visual/audio perception, occlusion and individual reaction delays before evasive movement, instead of unconditional automatic evasion.
+- Targeted offline regressions for awareness, occlusion, indexed collision parity and bursty vehicle snapshots.
+
 ## 0.15.69
 
 - Predict nearby moving vehicle corridors and perform continuous collision-safe pedestrian evasions, with short visual hop and sprint, across ordinary, staff, returning and encounter NPCs.

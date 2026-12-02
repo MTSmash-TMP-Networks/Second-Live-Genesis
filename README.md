@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.69 · Fußgänger-Ausweichverhalten und Fahrzeugkontakt**
+**v0.15.70 · Flüssigere Fahrt und glaubwürdigere NPC-Wahrnehmung**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.70
+
+- Serverseitiger räumlicher Kollisionsindex mit sofortiger Aktualisierung bei Geometrie- und Türänderungen; weniger redundante Kollisionstests pro Fahrschritt. Die vermessenen Fahrzeugkonturen bleiben unverändert.
+- Adaptiver kontinuierlicher Fahrpuffer, der unregelmäßige Serverpakete und kurze Paketpausen glättet. Keine Vorhersage durch unbestätigte Hindernisse; bei echter Verbindungsunterbrechung bleibt das Auto auf der letzten bestätigten Position.
+- Stabiles Darstellungsbudget beim Fahren: weniger entfernte Geländeabfragen, reduzierte Schattenaktualisierung und HUD-Arbeit; Originalmodelle bleiben erhalten.
+- NPCs nehmen Fahrzeuge nur bei passender Blickrichtung bzw. nahem Motorgeräusch und freier Sicht wahr. Individuelle Reaktionszeiten und Ablenkung statt sofortigem garantiertem Ausweichen. Die bestehende Kollisions- und Sturzlogik bleibt erhalten.
+- F3 zeigt Server-Simulationszeiten, NPC-/Verkehrszeiten sowie Fahrpuffer und Leerläufe zusätzlich an. Gezielt erweiterte schnelle Offline-Regressionen.
 
 ## Neu in 0.15.69
 

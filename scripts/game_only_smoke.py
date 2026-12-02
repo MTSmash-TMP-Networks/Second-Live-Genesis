@@ -914,26 +914,93 @@ class GameOnlyTest(unittest.TestCase):
             npc=world.village.npcs[0];world.village.npcs=[npc];world.players.clear()
             car.update(position=[0.,.085,20.],yaw=0.,speed=5.,npc=False)
             with patch.object(world.village,'walk_height',return_value=0.),patch.object(world,'solid_rows',side_effect=lambda:iter([])):
-                npc.update(position=[0.,0.,14.],hp=100)
+                npc.update(position=[0.,0.,14.],hp=100,yaw=math.pi,activity=None,dialogue=None)
                 corridors=traffic.moving_vehicle_corridors()
                 self.assertEqual(len(corridors),1)
-                self.assertTrue(traffic.pedestrian_evade(world,npc,now[0],.05,corridors))
-                self.assertEqual(npc['activity'],'evade')
-                self.assertEqual(npc['stance'],'sprint')
-                self.assertLessEqual(abs(npc['position'][0]),.191)
-                for i in range(1,13):
-                    traffic.pedestrian_evade(world,npc,now[0]+i*.05,.05,corridors)
+                self.assertFalse(traffic.pedestrian_evade(world,npc,now[0],.05,corridors),'No instantaneous reaction')
+                self.assertFalse(traffic.pedestrian_evade(world,npc,now[0]+.10,.05,corridors))
+                self.assertEqual(npc['position'],[0.,0.,14.])
+                reacted=False
+                for i in range(3,34):
+                    if traffic.pedestrian_evade(world,npc,now[0]+i*.05,.05,corridors) and not reacted:
+                        reacted=True
+                        self.assertEqual(npc['activity'],'evade')
+                        self.assertEqual(npc['stance'],'sprint')
+                        self.assertLessEqual(abs(npc['position'][0]),.191)
+                self.assertTrue(reacted)
                 self.assertGreater(abs(npc['position'][0]),1.65)
                 self.assertEqual(npc['hp'],100)
                 self.assertFalse(intersects([0.,.085,14.],0.,world.body_box(npc['position']),car))
-                npc.update(position=[0.,0.,14.],vehicleEvadeGoal=None,vehicleEvadeUntil=0.)
+                npc.update(position=[0.,0.,14.],yaw=math.pi,activity=None,vehicleEvadeGoal=None,vehicleEvadeUntil=0.)
+                npc.pop('trafficNotice',None)
                 with patch.object(world,'blocked',side_effect=lambda q:abs(q[0])>.26):
-                    self.assertTrue(traffic.pedestrian_evade(world,npc,102.,.05,corridors))
+                    self.assertFalse(traffic.pedestrian_evade(world,npc,102.,.05,corridors))
+                    for i in range(1,15):traffic.pedestrian_evade(world,npc,102.+i*.05,.05,corridors)
                     self.assertEqual(npc['position'],[0.,0.,14.])
                     self.assertEqual(npc['activity'],'watch-traffic')
                 for pos in ([0.,0.,27.],[0.,3.2,14.]):
                     npc.update(position=pos,vehicleEvadeGoal=None,vehicleEvadeUntil=0.)
                     self.assertFalse(traffic.pedestrian_evade(world,npc,103.,.05,corridors))
+
+    def test_pedestrian_awareness_and_occlusion(self):
+        from free_world import FreeWorld
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.);traffic=world.traffic
+            car=traffic.cars['car-1'];traffic.cars={car['id']:car}
+            world.terrain=traffic.terrain=SimpleNamespace(height=lambda x,z:0.,water=lambda x,z:0.)
+            traffic.service=None;traffic.medical=None
+            npc=world.village.npcs[0];world.village.npcs=[npc];world.players.clear()
+            car.update(position=[0.,.085,20.],yaw=0.,speed=5.,npc=False)
+            wall={'bounds':[[-2.,0.,16.],[4.,3.,.25]]}
+            corridors=traffic.moving_vehicle_corridors()
+            with patch.object(world.village,'walk_height',return_value=0.),patch.object(world,'solid_rows',side_effect=lambda:iter([])):
+                npc.update(position=[0.,0.,14.],hp=100,yaw=0.,activity=None,dialogue=None)
+                for i in range(20):
+                    self.assertFalse(traffic.pedestrian_evade(world,npc,100.+i*.05,.05,corridors))
+                self.assertEqual(npc['position'],[0.,0.,14.])
+                npc['yaw']=math.pi
+                with patch.object(world,'solid_rows',side_effect=lambda:iter([wall])):
+                    for i in range(20):
+                        self.assertFalse(traffic.pedestrian_evade(world,npc,102.+i*.05,.05,corridors))
+                    self.assertEqual(npc['position'],[0.,0.,14.])
+                # Looking toward the vehicle with a clear view starts the
+                # normal reaction timer, not a guaranteed instant dodge.
+                self.assertFalse(traffic.pedestrian_evade(world,npc,104.,.05,corridors))
+                self.assertIsNotNone(npc.get('trafficNotice'))
+                for i in range(1,18):
+                    if traffic.pedestrian_evade(world,npc,104.+i*.05,.05,corridors):break
+                else:self.fail('A visible vehicle was never noticed')
+                self.assertEqual(npc['activity'],'evade')
+
+    def test_spatial_collision_index_matches_full_scan(self):
+        from free_traffic import SolidIndex,nearby_solids,car_bounds,vehicle_solid_intersects
+        from free_world import FreeWorld
+        from types import SimpleNamespace
+        rows=[{'id':(x,z),'bounds':[[x*8.-.35,0.,z*8.-.35],[.7,3.,.7]]}
+              for x in range(-10,11) for z in range(-10,11)]
+        index=SolidIndex(rows)
+        for x,z in ((0.,0.),(7.75,8.),(-8.1,-.01),(23.8,-25.1),(60.,60.)):
+            for yaw in (0.,.65,math.pi/2):
+                p=[x,.085,z];b,s=car_bounds(p,yaw)
+                candidates=nearby_solids(index,b,s,.001)
+                self.assertLess(len(candidates),len(rows)//10)
+                expected=[o['id'] for o in rows if vehicle_solid_intersects(p,yaw,o)]
+                actual=[o['id'] for o in candidates if vehicle_solid_intersects(p,yaw,o)]
+                self.assertEqual(expected,actual)
+        # Collision edits replace the active slice without leaving an old
+        # spatial bin that could hide a new obstacle.
+        index[:]=[{'id':'new','bounds':[[100.,0.,100.],[1.,2.,1.]]}]
+        self.assertEqual(index.nearby(-1.,-1.,1.,1.),[])
+        self.assertEqual(index.nearby(99.,99.,102.,102.)[0]['id'],'new')
+        world=FreeWorld.__new__(FreeWorld)
+        world.revision=1;world.village=SimpleNamespace(door_revision=0);world._simulating=True
+        world.solid_rows=lambda:iter(rows)
+        first=world.collision_solids();self.assertIs(first,world.collision_solids())
+        world.village.door_revision+=1
+        self.assertIsNot(first,world.collision_solids())
+        second=world.collision_solids();world.revision+=1
+        self.assertIsNot(second,world.collision_solids())
 
     def test_vehicle_pedestrians_are_not_rigid_stops(self):
         from free_world import FreeWorld
