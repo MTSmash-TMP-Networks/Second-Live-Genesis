@@ -2,6 +2,8 @@
 
 ## 0.15.68
 
+- CI: keep fast updater, offline game and renderer checks automatic; move complete Docker/GLB/HTTP/Chromium integration to a separate manual workflow. Local build validation, exact main-SHA update gate and rollback remain intact.
+
 - Build-measured original interior partition walls, door apertures and open leaves, plus market backroom obstacles with matching server/client collision volumes.
 - Measured accessible native house visit routes, height-aware local A* and door-aware walking; reject unreachable destinations instead of repeatedly walking into walls.
 - Bounded overlap recovery across pedestrian roles and reset client interpolation after correction.

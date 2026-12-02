@@ -4,6 +4,12 @@
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
+## GitHub-Prüfungen (ab 0.15.68)
+
+- **Automatisch bei Pull Requests und Push auf main:** schnelle Pflichtprüfungen in `game-checks.yml`: Python-Syntax, Host-Updater, ausgewählte Offline-Regressionen für NPCs, Fahrzeugphysik und Hotelzeit sowie der Docker-Renderer-Target-Build mit den bestehenden JavaScript-, Physik-, Geometrie-, Avatar- und Audio-Tests. Keine externen Spielasset-Downloads, vollständige Spielcontainer oder Chromium-Installation.
+- **Optional bei Bedarf:** Actions → Full game integration checks → Run workflow (nach Übernahme in den Hauptbranch). `game-full-checks.yml` enthält den bisherigen vollständigen Docker-Build, die Original-GLB-/WAV-HTTP-Prüfung sowie den authentifizierten Chromium-WebGL-Test mit Screenshot.
+- **Lokale Installation und Updates:** Der vollständige Dockerfile-Build einschließlich Asset-Prüfung und Serverregressionen sowie der isolierte Starttest und Rollback bleiben unverändert. Die automatische Freigabe wartet weiterhin auf erfolgreiche `game-checks.yml`-Push-Checks der exakten main-Revision; diese sind nun die schnellen Pflichtprüfungen. Ein grüner Standard-Check ersetzt nicht die optionale Browser-/Originalmodellprüfung.
+
 ## Neu in 0.15.68
 
 - Die Original-Innenwände, offenen Türdurchgänge und festen Kühlraum-/Trennwandgeometrien erhalten server- und clientseitig übereinstimmende Kollisionsprofile.

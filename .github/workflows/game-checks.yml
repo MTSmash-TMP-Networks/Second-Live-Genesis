@@ -26,36 +26,26 @@ jobs:
           python -m unittest discover -s tests -p test_restart_updater.py
           python -m unittest discover -s tests -p test_start.py
           sudo "$(command -v python)" -m unittest discover -s tests -p test_runtime_permissions.py
-  game:
-    name: Full Docker build and real GLB delivery
+      - name: Essential offline game regressions
+        run: |
+          PYTHONPATH="$PWD" python -B scripts/game_only_smoke.py \
+            GameOnlyTest.test_manual_service_ownership_and_resume \
+            GameOnlyTest.test_shared_day_sleep_consensus_and_room_preview \
+            GameOnlyTest.test_pedestrian_detour_avoids_wall \
+            GameOnlyTest.test_npc_overlap_recovery_without_cached_safe_point \
+            GameOnlyTest.test_pedestrian_search_preserves_floor_levels \
+            GameOnlyTest.test_measured_vehicle_contact_no_invisible_bumper \
+            GameOnlyTest.test_slow_vehicle_push_without_damage_or_overlap \
+            GameOnlyTest.test_crash_transfers_momentum_even_to_destroyed_car \
+            GameOnlyTest.test_directional_vehicle_contact
+  renderer:
+    name: Renderer build and offline JS regressions
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Build with existing browser and server regressions
-        run: docker build --progress=plain --build-arg SECOND_LIVE_REVISION="$GITHUB_SHA" -t second-live:ci .
-      - name: Start isolated test instance
-        run: |
-          export SECOND_LIVE_TOKEN="$(openssl rand -hex 32)"
-          docker run -d --name second-live-ci -p 127.0.0.1:8765:8765 -e SECOND_LIVE_TOKEN -e SECOND_LIVE_GUEST_GAME=1 -e SECOND_LIVE_PERSONAL_WORLD=1 second-live:ci
-      - name: Check actual city, service and premium vehicle identity
-        run: python3 scripts/model_delivery_smoke.py --revision "$GITHUB_SHA" --require-premium
-      - name: Install Chromium regression runtime
-        run: |
-          npm install --no-audit --no-fund --no-save playwright@1.56.1
-          npx playwright install --with-deps chromium
-      - name: Authenticated Chromium WebGL hotel window
-        run: node scripts/hotel_window_browser_smoke.mjs http://127.0.0.1:8765
-      - name: Save Chromium diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: hotel-window-browser-diagnostics
-          path: test-results/hotel-window/
-          if-no-files-found: ignore
-      - name: Diagnostic logs
-        if: always()
-        run: docker logs second-live-ci || true
-      - name: Stop isolated instance
-        if: always()
-        run: docker rm -f second-live-ci || true
+      # This target bundles the real renderer and runs the existing Node,
+      # physics, visual, character and audio smoke tests. It has no model
+      # download stages, game container startup or Chromium dependency.
+      - name: Build and verify renderer only
+        run: docker build --progress=plain --target renderer -t second-live:renderer-ci .
