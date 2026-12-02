@@ -4,7 +4,8 @@
 
 - Add reversible texture-priority and neutral-factor GLB color views alongside authored GLB and PBR modes. Avoid multiplying already-colored albedo by duplicate RGB tints; retain vertex alpha and untextured colors.
 - Measure local cabin roof clearance and fit actual seated driver geometry once per avatar/seat; preserve steering pose and tilted chassis transforms.
-- Extend renderer regressions for both cases. Actual affected GLB and original vehicle appearance require in-game verification.
+- Add original GTA-III-inspired axle grip budgets, traction loss, steering lock and brake bias; derive individual grounded wheel skid state rather than drawing stripes from brake lights or steering input. Interpolate wheel state on the confirmed vehicle timeline; use bounded per-wheel road marks with intensity-dependent opacity and no marks in midair or on loose ground.
+- Extend offline server and renderer regressions. Actual affected GLB, original vehicle appearance and real-time handling feel require in-game verification.
 
 ## 0.15.72
 

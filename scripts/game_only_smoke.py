@@ -270,6 +270,55 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(road_grip(road,0,10),1.)
         self.assertLess(road_grip(road,10,10),1.)
 
+    def test_tire_adhesion_and_real_skid_states(self):
+        from vehicle_handling import PROFILES,drive_step,reset_motion,tire_snapshot
+        def car(model,v):
+            c=dict(assetModel=model,speed=v,yaw=0.,hp=100,steer=0.)
+            reset_motion(c);return c
+        def step(c,gas=0.,turn=0.,hand=False,surface=1.,emergency=False):
+            v,yaw,dx,dz,brake=drive_step(c,gas,turn,hand,.05,surface,emergency)
+            c.update(speed=v,yaw=yaw)
+            self.assertTrue(all(math.isfinite(x) for x in (v,yaw,dx,dz,c['slip'],*tire_snapshot(c)['wheelSkid'])))
+            return brake
+        for model in PROFILES:
+            c=car(model,6.)
+            # Steering alone, a gentle curve and normal brake lights do not
+            # create dark road marks.
+            for i in range(20):
+                step(c,.25,.35)
+                self.assertEqual(tire_snapshot(c)['wheelSkid'],[0.]*4,model)
+            self.assertGreater(abs(c['yaw']),.02)
+            c=car(model,7.)
+            self.assertTrue(step(c,-.12,.15))
+            self.assertEqual(c['wheelSkid'],[0.]*4)
+            self.assertFalse(c['skidRoad'])
+            # Explicit handbrake creates rear lock while the front rolls.
+            c=car(model,14.)
+            self.assertTrue(step(c,0.,0.,True))
+            self.assertEqual(c['wheelSkid'][:2],[0.]*2)
+            self.assertGreater(min(c['wheelSkid'][2:]),.20)
+            self.assertTrue(c['skidRoad'])
+            c=car(model,14.)
+            step(c,0.,0.,True,.69)
+            self.assertFalse(c['skidRoad'])
+            c=car(model,14.)
+            c.update(bodyPhysics=True,wheelContact=[True,False,True,False],traction=.5)
+            step(c,0.,0.,True)
+            self.assertEqual(c['wheelSkid'][1::2],[0.,0.])
+            c.update(airborne=True,wheelContact=[False]*4)
+            step(c,-1.,1.,True)
+            self.assertEqual(tire_snapshot(c)['wheelSkid'],[0.]*4)
+            self.assertFalse(tire_snapshot(c)['skidRoad'])
+            c=car(model,12.)
+            step(c,0.,0.,False,1.,True)
+            self.assertEqual(c['wheelSkid'],[0.]*4)
+        # High-speed full-lock cornering can actually saturate the tires,
+        # unlike the gentle curve. Check loss of lateral grip, not a key.
+        c=car('muscle-coupe',22.)
+        for _ in range(16):step(c,.5,1.)
+        self.assertLessEqual(abs(c['speed']*c['yawRate']),9.0)
+        self.assertGreater(c['slip'],.05)
+
     def test_sprung_vehicle_profiles_jump_land_and_settle(self):
         from vehicle_dynamics import HANDLING,RIDE,suspension_step
         from vehicle_handling import drive_step,reset_motion

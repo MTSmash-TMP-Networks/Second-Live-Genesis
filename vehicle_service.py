@@ -195,6 +195,7 @@ class TowService:
     def snapshot(self):
         from free_traffic import recovery_at
         from vehicle_dynamics import snapshot_body
+        from vehicle_handling import tire_snapshot
         if not self.station:return None
         return {'id':'tow-service',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,'speed':self.speed,
                 **({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
@@ -203,7 +204,7 @@ class TowService:
                 'kind':'tow-service','assetModel':'tow-truck',
                 'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'target':self.target,'job':self.job,'reason':self.reason,
                 'queued':sum(recovery_at(c) is not None and not c.get('towed') for c in self.traffic.cars.values()),
-                **self.collision_shape,**snapshot_body(getattr(self,'manualCar',None) or self.bodyState)}
+                **self.collision_shape,**snapshot_body(getattr(self,'manualCar',None) or self.bodyState),**tire_snapshot(getattr(self,'manualCar',None) or {})}
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p;yaw=self.yaw if yaw is None else yaw
         from free_traffic import car_bounds

@@ -2084,11 +2084,19 @@ import {BrakeTrails} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),marks=new BrakeTrails(scene,4),root=new THREE.Group(),row={id:'brake-test',kind:'sedan',spawnSeq:0,brake:false};
  marks.step(row,root,null,8);root.position.z=-.5;marks.step(row,root,null,8);assert.equal(marks.count,0);
- row.brake=true;root.position.z=-1;marks.step(row,root,null,6);assert.equal(marks.count,2);
- root.position.z=-1.5;marks.step(row,root,null,4);assert.equal(marks.count,4);
- root.position.z=-2;marks.step(row,root,null,2);assert.equal(marks.count,4);
+ // Brake lamps, ordinary steering and even a legacy generic slip number
+ // are not contact-patch evidence. Only individual server wheel state is.
+ row.brake=true;row.slip=.9;row.steer=1;root.position.z=-1;marks.step(row,root,null,6);assert.equal(marks.count,0);
+ row.skidRoad=true;row.wheelSkid=[0,0,.4,.8];
+ root.position.z=-1.5;marks.step(row,root,null,5);assert.equal(marks.count,0);
+ root.position.z=-2;marks.step(row,root,null,4);assert.equal(marks.count,2);
+ assert.ok(Math.abs(marks.colors[3]-.4)<1e-6&&Math.abs(marks.colors[27]-.8)<1e-6);
+ row.wheelContact=[true,true,false,true];root.position.z=-2.5;marks.step(row,root,null,3);assert.equal(marks.count,3);
+ row.wheelContact=[true,true,true,true];root.position.z=-3;marks.step(row,root,null,2.5);assert.equal(marks.count,4);
  assert.equal(marks.geometry.drawRange.count,24);assert.equal(scene.children.length,1);
- const cursor=marks.cursor;row.spawnSeq=1;root.position.z=20;marks.step(row,root,null,0);assert.equal(marks.cursor,cursor);
+ const cursor=marks.cursor;row.spawnSeq=1;root.position.z=20;marks.step(row,root,null,5);assert.equal(marks.cursor,cursor);
+ row.airborne=true;root.position.z=21;marks.step(row,root,null,5);assert.equal(marks.cursor,cursor);
+ row.airborne=false;row.skidRoad=false;root.position.z=22;marks.step(row,root,null,5);assert.equal(marks.cursor,cursor);
  marks.dispose();assert.equal(scene.children.length,0);
 }
-console.log('Fixed-capacity braking trails and respawn discontinuity verified');
+console.log('Wheel-specific braking trails, normal steering, variable opacity, airborne contact and respawn discontinuity verified');

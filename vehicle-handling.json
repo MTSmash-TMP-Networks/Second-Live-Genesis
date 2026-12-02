@@ -8,7 +8,12 @@
     "droop": 0.15,
     "drive": "rear",
     "frontWeight": 0.52,
-    "wheelbase": 2.65
+    "wheelbase": 2.65,
+    "steeringLock": 34,
+    "tractionLoss": 0.82,
+    "tractionBias": 0.53,
+    "brakeBias": 0.63,
+    "brakeDeceleration": 10.4
   },
   "muscle-coupe": {
     "mass": 1750,
@@ -19,7 +24,12 @@
     "droop": 0.18,
     "drive": "rear",
     "frontWeight": 0.55,
-    "wheelbase": 2.72
+    "wheelbase": 2.72,
+    "steeringLock": 36,
+    "tractionLoss": 0.76,
+    "tractionBias": 0.55,
+    "brakeBias": 0.62,
+    "brakeDeceleration": 9.7
   },
   "luxury-suv": {
     "mass": 2200,
@@ -30,7 +40,12 @@
     "droop": 0.23,
     "drive": "all",
     "frontWeight": 0.53,
-    "wheelbase": 2.9
+    "wheelbase": 2.9,
+    "steeringLock": 33,
+    "tractionLoss": 0.83,
+    "tractionBias": 0.54,
+    "brakeBias": 0.67,
+    "brakeDeceleration": 10
   },
   "mid-engine-supercar": {
     "mass": 1350,
@@ -41,7 +56,12 @@
     "droop": 0.12,
     "drive": "rear",
     "frontWeight": 0.44,
-    "wheelbase": 2.58
+    "wheelbase": 2.58,
+    "steeringLock": 31,
+    "tractionLoss": 0.88,
+    "tractionBias": 0.46,
+    "brakeBias": 0.6,
+    "brakeDeceleration": 11.3
   },
   "boxy-off-roader": {
     "mass": 2050,
@@ -52,7 +72,12 @@
     "droop": 0.28,
     "drive": "all",
     "frontWeight": 0.52,
-    "wheelbase": 2.75
+    "wheelbase": 2.75,
+    "steeringLock": 35,
+    "tractionLoss": 0.8,
+    "tractionBias": 0.52,
+    "brakeBias": 0.65,
+    "brakeDeceleration": 9.1
   },
   "ambulance": {
     "mass": 3400,
@@ -63,7 +88,12 @@
     "droop": 0.2,
     "drive": "front",
     "frontWeight": 0.57,
-    "wheelbase": 3.1
+    "wheelbase": 3.1,
+    "steeringLock": 32,
+    "tractionLoss": 0.8,
+    "tractionBias": 0.58,
+    "brakeBias": 0.7,
+    "brakeDeceleration": 9.1
   },
   "tow-truck": {
     "mass": 5500,
@@ -74,6 +104,11 @@
     "droop": 0.21,
     "drive": "rear",
     "frontWeight": 0.45,
-    "wheelbase": 3.9
+    "wheelbase": 3.9,
+    "steeringLock": 31,
+    "tractionLoss": 0.78,
+    "tractionBias": 0.47,
+    "brakeBias": 0.66,
+    "brakeDeceleration": 8.5
   }
 }
