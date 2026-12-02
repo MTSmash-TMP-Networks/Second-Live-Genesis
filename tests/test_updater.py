@@ -288,8 +288,12 @@ class ProbeTest(unittest.TestCase):
     def test_real_python_health_endpoint_from_probe(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); fixture=root/'app'; fixture.mkdir(); install=root/'install';install.mkdir()
-            for source in ROOT.glob('*.py'):
-                shutil.copy2(source,fixture/source.name)
+            # Mirror the runtime's required code and data files, including
+            # vehicle-handling.json; Python files alone cannot start the server.
+            from scripts.runtime_permissions import MODULES
+            for name in MODULES:
+                source=ROOT/('scripts/runtime_permissions.py' if name=='runtime_permissions.py' else name)
+                shutil.copy2(source,fixture/name)
             engine=fixture/'web/engine';engine.mkdir(parents=True,exist_ok=True)
             for source in (ROOT/'web/engine').glob('*.json'):
                 shutil.copy2(source,engine/source.name)
