@@ -1936,8 +1936,16 @@ class GameOnlyTest(unittest.TestCase):
             # The entire displacement is rejected against a wall or car.
             car.update(position=[0.,.085,20.],yaw=0.,speed=.8)
             other.update(position=[0.,.085,15.2],yaw=0.)
-            wall={'bounds':[[-3.,0.,12.5],[6.,3.,.30]]}
+            # Leave a real 1 cm clearance before pushing, rather than a
+            # zero-width contact susceptible to floating-point rounding.
+            wall={'bounds':[[-3.,0.,12.49],[6.,3.,.30]]}
             old=other['position'][:];p=car['position'];q=[0.,.085,19.96]
+            self.assertFalse(vehicle_solid_intersects(old,0.,wall,other),
+                             'fixture must start clear of the wall')
+            self.assertTrue(car_intersects(q,0.,old,0.,car,other),
+                            'driver probe must contact the other car')
+            self.assertTrue(vehicle_solid_intersects([old[0],old[1],old[2]-.04],0.,wall,other),
+                            'proposed push must hit the wall')
             self.assertIsNone(traffic.push_contact(world,car,p,q,0.,.8,[wall],.05,now[0]))
             self.assertEqual(other['position'],old)
             self.assertFalse(vehicle_solid_intersects(old,0.,wall,other))
