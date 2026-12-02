@@ -270,6 +270,60 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(road_grip(road,0,10),1.)
         self.assertLess(road_grip(road,10,10),1.)
 
+    def test_sprung_vehicle_profiles_jump_land_and_settle(self):
+        from vehicle_dynamics import HANDLING,RIDE,suspension_step
+        from vehicle_handling import drive_step,reset_motion
+        class Flat:
+            def height(self,x,z):return 0.
+        class Crest:
+            def height(self,x,z):return 1.6*max(0.,math.cos(z*math.pi/12))**2 if abs(z)<6 else 0.
+        self.assertEqual(len(HANDLING),7)
+        for key in HANDLING:
+            c={'assetModel':key,'yaw':0.,'speed':12.,'hp':100};reset_motion(c)
+            p=[0.,RIDE,8.]
+            for _ in range(160):
+                p,state=suspension_step(c,Flat(),p,p[0],p[2],0.,.025);c.update(state)
+            self.assertAlmostEqual(p[1],RIDE,places=7)
+            self.assertEqual(c['wheelContact'],[True]*4)
+            air=0;gap=0.;land=False
+            for _ in range(180):
+                p,state=suspension_step(c,Crest(),p,0.,p[2]-.3,0.,.025);c.update(state)
+                self.assertTrue(all(math.isfinite(v) for v in (*p,c['pitch'],c['roll'],c['verticalSpeed'])))
+                if state['airborne']:
+                    air+=1;gap=max(gap,p[1]-Crest().height(p[0],p[2]))
+                    self.assertEqual(c['traction'],0.)
+                if air and not state['airborne']:land=True
+            self.assertGreater(air,3,key+' no ballistic movement')
+            self.assertGreater(gap,.35,key+' still glued to road')
+            self.assertTrue(land);self.assertAlmostEqual(p[1],RIDE,delta=.03)
+            self.assertLess(abs(c['verticalSpeed']),.10)
+            # Full brake and steering cannot apply tire force in midair.
+            c.update(airborne=True,bodyPhysics=True,speed=12.,yaw=0.,yawRate=0.,sideSpeed=0.)
+            speed,yaw,dx,dz,brake=drive_step(c,-1.,1.,True,.05)
+            self.assertGreater(speed,11.9);self.assertEqual(yaw,0.)
+            self.assertAlmostEqual(dx,0.);self.assertLess(dz,-.59)
+        # A separate wheel load and independent roll response on a bank.
+        class Bank:
+            def height(self,x,z):return .12*x
+        c={'assetModel':'luxury-suv','yaw':0.};p=[0.,RIDE,0.]
+        p,state=suspension_step(c,Bank(),p,0.,0.,0.,.05)
+        self.assertGreater(state['roll'],.05)
+        self.assertEqual(len(state['wheelTravel']),4)
+
+    def test_three_axis_chassis_collision_and_air_clearance(self):
+        from free_traffic import car_bounds,intersects,car_intersects,vehicle_local,chassis_axes
+        c={'assetModel':'grand-tourer','position':[0.,2.,0.],'yaw':.2,
+           'bodyPhysics':True,'pitch':.24,'roll':.15}
+        axes=chassis_axes(c['yaw'],c)
+        local=[.1,.8,-1.]
+        p=[c['position'][i]+sum(local[k]*axes[k][i] for k in range(3)) for i in range(3)]
+        for actual,expected in zip(vehicle_local(c,p),local):self.assertAlmostEqual(actual,expected,places=7)
+        self.assertTrue(intersects(c['position'],c['yaw'],([v-.03 for v in p],[.06]*3),c))
+        self.assertFalse(intersects(c['position'],c['yaw'],([-2.,0.,-2.],[4.,.20,4.]),c))
+        self.assertFalse(car_intersects(c['position'],c['yaw'],[0.,8.,0.],0.,c,c))
+        b,s=car_bounds(c['position'],c['yaw'],c)
+        self.assertTrue(all(b[i]<=p[i]<=b[i]+s[i] for i in range(3)))
+
     def test_vehicle_climbs_continuous_grade_without_hitting_a_fake_wall(self):
         from free_traffic import Traffic, vehicle_ground
         from vehicle_handling import drive_step, reset_motion, PROFILES

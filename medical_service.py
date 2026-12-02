@@ -126,6 +126,7 @@ class MedicalService:
         return {'id':'ambulance',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,
                 'speed':self.speed,**({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
                 'driverSlot':self.manualCar.get('seatSlot') if getattr(self,'manualCar',None) else None,
+                'avatar':self.world.players.get(self.manualCar.get('owner'),{}).get('avatar') if getattr(self,'manualCar',None) else None,
                 'kind':'ambulance','assetModel':'ambulance',
                 'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'reason':self.reason,
                 'target':self.patient['slot'] if self.patient else None,'job':self.job,
@@ -197,14 +198,16 @@ class MedicalService:
         if tow and tow.station:parked.append({'bounds':tow.bounds()})
         return parts,parked
 
-    def clear(self,p,yaw,parts,walkers=True):
-        from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects
+    def clear(self,p,yaw,parts,walkers=True,body=None):
+        from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects,car_bounds,nearby_solids
+        shape={**self.collision_shape,**(self.bodyState if body is None else body)}
+        b,s=car_bounds(p,yaw,shape)
         world=self.world
         if max(abs(p[0]),abs(p[2]))>146. or world.terrain.water(p[0],p[2])>p[1]+.05:return False
-        if any(vehicle_solid_intersects(p,yaw,o,self.collision_shape) for o in parts):return False
-        if any(not c.get('towed') and car_intersects(p,yaw,c['position'],c['yaw'],self.collision_shape,c)
+        if any(vehicle_solid_intersects(p,yaw,o,shape) for o in nearby_solids(parts,b,s,.001)):return False
+        if any(not c.get('towed') and car_intersects(p,yaw,c['position'],c['yaw'],shape,c)
                for c in world.traffic.cars.values()):return False
-        if service_contact(self.collision_shape,p,yaw,world.traffic.service):return False
+        if service_contact(shape,p,yaw,world.traffic.service):return False
         return not walkers or not any(r.get('hp',100)>0 and not r.get('vehicle') and not r.get('medicalInCar') and intersects(p,yaw,world.body_box(r['position']),self.collision_shape)
                        for r in [*world.players.values(),*world.village.npcs])
 
@@ -265,7 +268,7 @@ class MedicalService:
             from vehicle_dynamics import suspension_step
             c={**self.collision_shape,**self.bodyState,'position':p,'yaw':self.yaw}
             q,body=suspension_step(c,self.world.terrain,p,q[0],q[2],yaw,amount/7.)
-            if not self.clear(q,yaw,parts,walkers=False):self.speed=0.;return False
+            if not self.clear(q,yaw,parts,walkers=False,body=body):self.speed=0.;return False
             self.bodyState=body;c.update(body)
             self.speed=self.world.traffic.pedestrian_contact(self.world,c,p,q,yaw,7.,parts,self.world.clock())
             self.position=q;self.yaw=yaw;remaining-=amount

@@ -1065,8 +1065,9 @@ export class ServiceModelDamage{
 }
 export function towedVehiclePose(truck,id,state){
  if(truck?.phase!=='haul'||truck.target!==id||state!=='towing')return null;
- const [x,y,z]=truck.position,angle=truck.yaw;
- return {position:[x+Math.sin(angle)*1.12,y+.86,z+Math.cos(angle)*1.12],yaw:angle};
+ const angle=truck.yaw,pitch=truck.pitch||0,roll=truck.roll||0;
+ const position=new THREE.Vector3(0,.86,1.12).applyEuler(new THREE.Euler(pitch,angle,roll,'YXZ')).add(new THREE.Vector3(...truck.position)).toArray();
+ return {position,yaw:angle,...(truck.bodyPhysics?{pitch,roll}:{})};
 }
 // Service GLBs are local, build-validated assets. The game retains the
 // authoritative building parts and vehicle envelope, including when a model
@@ -1656,7 +1657,7 @@ export function updateVehicleContactShadow(shadow,root,terrain,night=0){
  const {mesh,local}=shadow;
  const x=root.position.x,z=root.position.z,ground=terrainHeight(terrain,x,z);
  const wet=terrainWater(terrain,x,z)>ground+.03;
- mesh.visible=root.visible&&!wet&&root.position.y-ground<.8;
+ mesh.visible=root.visible&&!wet&&root.position.y-ground<8.;
  if(!mesh.visible)return;
  // Position and rotation are the same as the displayed chassis. Project a
  // subdivided rectangle onto the existing heightfield (roads lie just above).
@@ -1666,7 +1667,7 @@ export function updateVehicleContactShadow(shadow,root,terrain,night=0){
   const dx=local[i*3],dz=local[i*3+2],px=x+c*dx+s*dz,pz=z-s*dx+c*dz;
   attr.setXYZ(i,dx,terrainHeight(terrain,px,pz)+.11,dz);
  }
- attr.needsUpdate=true;mesh.material.opacity=.52-.32*bounded(night,0,1);
+ attr.needsUpdate=true;mesh.material.opacity=(.52-.32*bounded(night,0,1))*Math.exp(-Math.max(0,root.position.y-ground-.085)*.48);
 }
 function removeVehicleContactShadow(shadow){
  if(!shadow)return;shadow.mesh.removeFromParent();shadow.mesh.geometry.dispose();shadow.mesh.material.dispose();shadow.texture.dispose();
@@ -1698,7 +1699,7 @@ export class BrakeTrails{
   return true;
  }
  step(row,root,terrain,speed){
-  if(excavatorRow(row)||row.towed||['sinking','submerged','flooded'].includes(row.condition)){this.samples.delete(row.id);return;}
+  if(excavatorRow(row)||row.towed||row.airborne||['sinking','submerged','flooded'].includes(row.condition)){this.samples.delete(row.id);return;}
   const [w,,l]=vehicleSize(row),yaw=root.rotation.y,c=Math.cos(yaw),s=Math.sin(yaw);
   const points=[-w*.39,w*.39].map(x=>[root.position.x+c*x+s*l*.34,root.position.z-s*x+c*l*.34]);
   const old=this.samples.get(row.id);
@@ -1877,7 +1878,7 @@ export class TrafficView{
     if(!v.contactShadow){v.contactShadow=makeVehicleContactShadow(v.row.width||2.5,v.row.length||6.6);this.scene.add(v.contactShadow.mesh);}
     updateVehicleContactShadow(v.contactShadow,v.truck,this.terrain,night);
     if(v.row.id===own&&v.row.phase==='manual'){const p=v.renderPose,r=v.row;ownPose={...r,x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw,speed:p.speed,eye:v.vehicleModel?.driverSeat?.eye||[-.58,1.95,-r.length*.22],pitch:p.pitch||0,roll:p.roll||0,airborne:!!p.airborne,verticalSpeed:p.verticalSpeed||0};}
-    if(this.streaming&&this.terrain&&v.row.phase==='manual'){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step(v.row,v.truck,this.terrain,v.renderPose.speed||0);}
+    if(this.streaming&&this.terrain&&v.row.phase==='manual'){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step({...v.row,airborne:v.renderPose.airborne},v.truck,this.terrain,v.renderPose.speed||0);}
    }
   this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){
@@ -1888,7 +1889,7 @@ export class TrafficView{
    const attached=towedVehiclePose(truck,r.id,pose?.serviceState??r.serviceState);
    if(attached){
     a.root.position.set(...attached.position);
-    a.root.rotation.set(0,attached.yaw,0,'YXZ');
+    a.root.rotation.set(attached.pitch||0,attached.yaw,attached.roll||0,'YXZ');
    }
    const dist=Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z);
    const profile=this.performance;
@@ -1917,7 +1918,7 @@ export class TrafficView{
     if(a.driver)a.driver.visible=false;
     continue;
    }
-   if(this.streaming&&this.terrain){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step(r,a.root,this.terrain,pose?.speed??r.speed??0);}
+   if(this.streaming&&this.terrain){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step({...r,airborne:pose?.airborne??r.airborne},a.root,this.terrain,pose?.speed??r.speed??0);}
    if(a.model.armRig){a.armAngles??=[0,0,0];for(let i=0;i<3;i++)a.armAngles[i]+=((r.armAngles?.[i]||0)-a.armAngles[i])*t;poseExcavator(a.model.armRig,a.armAngles);}
    a.phase=(a.phase+(attached||r.towed?0:(pose?.speed??(Number(r.speed)||0)))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
    const steer=-(pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035);

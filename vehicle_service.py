@@ -199,6 +199,7 @@ class TowService:
         return {'id':'tow-service',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,'speed':self.speed,
                 **({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
                 'driverSlot':self.manualCar.get('seatSlot') if getattr(self,'manualCar',None) else None,
+                'avatar':self.world.players.get(self.manualCar.get('owner'),{}).get('avatar') if getattr(self,'manualCar',None) else None,
                 'kind':'tow-service','assetModel':'tow-truck',
                 'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'target':self.target,'job':self.job,'reason':self.reason,
                 'queued':sum(recovery_at(c) is not None and not c.get('towed') for c in self.traffic.cars.values()),
@@ -248,16 +249,18 @@ class TowService:
             if phase in ('haul','checking-haul'):
                 goals=[n for n in goals if grid.clear(grid.point(n),math.pi/2)]
         self.search=grid.plan(self.position,goals);self.revision=world.revision
-    def dynamic_clear(self,world,p,yaw,ignore=None,parts=None,walkers=True):
-        b,s=self.bounds(p,yaw)
+    def dynamic_clear(self,world,p,yaw,ignore=None,parts=None,walkers=True,body=None):
+        from free_traffic import car_bounds,nearby_solids
+        shape={**self.collision_shape,**(self.bodyState if body is None else body)}
+        b,s=car_bounds(p,yaw,shape)
         if max(abs(p[0]),abs(p[2]))>146. or self.traffic.terrain.water(p[0],p[2])>p[1]+.05:return False
         from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects
-        for part in (world.solid_rows() if parts is None else parts):
-            if vehicle_solid_intersects(p,yaw,part,self.collision_shape):return False
-        if service_contact(self.collision_shape,p,yaw,getattr(self.traffic,'medical',None)):return False
+        for part in nearby_solids(world.solid_rows() if parts is None else parts,b,s,.001):
+            if vehicle_solid_intersects(p,yaw,part,shape):return False
+        if service_contact(shape,p,yaw,getattr(self.traffic,'medical',None)):return False
         for c in self.traffic.cars.values():
             if c['id']==ignore or c.get('towed'):continue
-            if car_intersects(p,yaw,c['position'],c['yaw'],self.collision_shape,c):return False
+            if car_intersects(p,yaw,c['position'],c['yaw'],shape,c):return False
         if walkers:
             for r in world.players.values():
                 if not r.get('vehicle') and intersects(p,yaw,world.body_box(r['position']),self.collision_shape):return False
@@ -275,17 +278,19 @@ class TowService:
             from vehicle_dynamics import suspension_step
             c={**self.collision_shape,**self.bodyState,'position':self.position,'yaw':self.yaw}
             q,body=suspension_step(c,self.traffic.terrain,self.position,q[0],q[2],yaw,step/7.)
-            if not self.dynamic_clear(world,q,yaw,self.target if self.phase=='haul' else None,parts,walkers=False):self.speed=0.;return False
+            if not self.dynamic_clear(world,q,yaw,self.target if self.phase=='haul' else None,parts,walkers=False,body=body):self.speed=0.;return False
             self.bodyState=body;c.update(body)
             self.speed=self.traffic.pedestrian_contact(world,c,self.position,q,yaw,7.,parts,world.clock())
             self.position=q;self.yaw=yaw;remaining-=step
         return True
     def bed(self):
-        from free_traffic import local_point
-        q=local_point(self.position,self.yaw,0,1.12);q[1]=self.position[1]+.86
-        return q
+        from free_traffic import chassis_axes
+        axes=chassis_axes(self.yaw,self.bodyState)
+        return [self.position[i]+axes[1][i]*.86+axes[2][i]*1.12 for i in range(3)]
     def attach(self,c):
-        c.update(position=self.bed(),yaw=self.yaw,speed=self.speed,towed=True,serviceState='towing')
+        from vehicle_dynamics import clear_body
+        clear_body(c)
+        c.update(position=self.bed(),yaw=self.yaw,pitch=self.bodyState.get('pitch',0.),roll=self.bodyState.get('roll',0.),speed=self.speed,towed=True,serviceState='towing')
     def load_clear(self,world,c,yaw,parts):
         from free_traffic import local_point,car_bounds,vehicle_solid_intersects
         to=local_point(self.position,yaw,0,1.12);to[1]=self.position[1]+.86

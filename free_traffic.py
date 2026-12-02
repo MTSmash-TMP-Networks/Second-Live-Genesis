@@ -92,7 +92,7 @@ def planar_manifold(a,b):
 
 def service_contact(first,p,yaw,service):
     return bool(service and service.station and not getattr(service,'manualCar',None) and
-                (not first or first.get('id')!=service.collision_shape['id']) and car_intersects(p,yaw,service.position,service.yaw,first,service.collision_shape))
+                (not first or first.get('id')!=service.collision_shape['id']) and car_intersects(p,yaw,service.position,service.yaw,first,{**service.collision_shape,**getattr(service,'bodyState',{})}))
 
 def vehicle_condition(c):
     if c.get('sinkingAt') is not None:
@@ -489,7 +489,7 @@ class Traffic:
         if c['hp']<=FIRE_HP and c.get('fireAt') is None:c['fireAt']=now
         if c['hp']==0:
             c.pop('passPath',None);c.pop('passTrail',None)
-            c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.]);reset_motion(c)
+            c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.]);reset_motion(c,preserve_body=True)
 
     def reset_damage(self,c):
         if getattr(self,'medical',None):self.medical.detach_driver(c)
@@ -1142,7 +1142,7 @@ class Traffic:
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None)
-        reset_motion(c)
+        reset_motion(c,preserve_body=True)
         if c.get('serviceMachine'):
             self.cars[key]=c;service.manualCar=c;service.reason='player-driving';service.speed=0.
         row.update(vehicle=key,position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
