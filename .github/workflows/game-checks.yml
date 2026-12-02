@@ -29,6 +29,8 @@ jobs:
       - name: Essential offline game regressions
         run: |
           PYTHONPATH="$PWD" python -B scripts/game_only_smoke.py \
+            GameOnlyTest.test_sprung_vehicle_profiles_jump_land_and_settle \
+            GameOnlyTest.test_three_axis_chassis_collision_and_air_clearance \
             GameOnlyTest.test_manual_service_ownership_and_resume \
             GameOnlyTest.test_shared_day_sleep_consensus_and_room_preview \
             GameOnlyTest.test_pedestrian_detour_avoids_wall \

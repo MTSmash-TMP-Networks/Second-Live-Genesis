@@ -434,6 +434,9 @@ export class FreeWorldView{
   const asset=held?.kind==='model'&&held.asset&&held.bytes?held.asset:null;
   if(asset!==this.heldAsset){this.heldModels.clear();this.heldAsset=asset;}
   this.heldModels.root.visible=!!(asset&&candidate);
+  // Keep the placement outline, but never paint a translucent solid over
+  // the imported albedo. A block still gets the familiar colored preview.
+  this.preview.material.opacity=asset?0:.28;
   if(!asset||!candidate||!load)return;
   const pose=candidate.pose;
   this.heldModels.sync([{id:asset,bytes:held.bytes,name:held.name,placed:true,hp:held.hp??100,x:pose.p[0],y:pose.p[1],z:pose.p[2],extent:pose.extent,rotation:pose.rotation}],(_,signal)=>load(held,signal));

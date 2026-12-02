@@ -1,0 +1,139 @@
+"""Server-owned 3D suspension for fictional road vehicles.
+
+A lightweight sprung chassis: vertical translation plus pitch/roll inertia,
+four independent terrain-height contacts, springs, dampers and bump stops.
+Yaw and swept horizontal hull collisions remain with the existing traffic
+solver. No proprietary game code and no external physics process.
+"""
+import json
+import math
+from pathlib import Path
+
+G=9.81
+RIDE=.085  # compatibility datum for the fitted original vehicle models
+HANDLING=json.loads(Path(__file__).with_name('vehicle-handling.json').read_text('utf8'))
+DYNAMIC_KEYS=('bodyPhysics','verticalSpeed','pitchRate','rollRate','wheelTravel',
+              'wheelContact','airborne','traction','landSpeed')
+ANGLE_LIMIT=.62
+
+def clamp(x,a,b):return max(a,min(b,x))
+
+def enabled(c):
+    return c.get('assetModel') in HANDLING and not c.get('towed') and c.get('sinkingAt') is None
+
+def handling(c):
+    return HANDLING.get(c.get('assetModel'),HANDLING['grand-tourer'])
+
+def clear_body(c):
+    for k in DYNAMIC_KEYS:c.pop(k,None)
+
+def wheel_points(c):
+    shape=c.get('collisionShape') or {}
+    points=shape.get('wheelPoints')
+    if isinstance(points,list) and len(points)==4:return points
+    w,_,l=shape.get('size',[c.get('width',1.95),c.get('height',1.65),c.get('length',4.8)])
+    half_track=w*.40;half_base=min(l*.39,handling(c)['wheelbase']/2)
+    return [[-half_track,-half_base],[half_track,-half_base],[-half_track,half_base],[half_track,half_base]]
+
+def heights(terrain,x,z,yaw,points):
+    a,b=math.cos(yaw),math.sin(yaw)
+    return [terrain.height(x+a*u+b*v,z-b*u+a*v) for u,v in points]
+
+def body_angles(terrain,p,yaw,c):
+    pts=wheel_points(c);h=heights(terrain,p[0],p[2],yaw,pts)
+    wb=max(.6,(pts[2][1]+pts[3][1]-pts[0][1]-pts[1][1])/2)
+    track=max(.6,(pts[1][0]+pts[3][0]-pts[0][0]-pts[2][0])/2)
+    return clamp(math.atan((h[0]+h[1]-h[2]-h[3])/(2*wb)),-ANGLE_LIMIT,ANGLE_LIMIT),clamp(math.atan((h[1]+h[3]-h[0]-h[2])/(2*track)),-ANGLE_LIMIT,ANGLE_LIMIT)
+
+def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None):
+    """Return a tentative position and independent body state; commit only
+    after the existing authoritative collision sweep accepts the pose."""
+    if not enabled(c):return [x,terrain.height(x,z)+RIDE,z],{}
+    if dt<=1e-9:return p[:],save_body(c)
+    h=handling(c);mass=h['mass'];pts=wheel_points(c)
+    start_yaw=c.get('yaw',yaw) if start_yaw is None else start_yaw
+    pitch=c.get('pitch',0.);roll=c.get('roll',0.)
+    if not c.get('bodyPhysics'):pitch,roll=body_angles(terrain,p,start_yaw,c)
+    vy=c.get('verticalSpeed',0.);pr=c.get('pitchRate',0.);rr=c.get('rollRate',0.)
+    y=p[1];old_ground=heights(terrain,p[0],p[2],start_yaw,pts)
+    ground=heights(terrain,x,z,yaw,pts)
+    center=terrain.height(x,z);old_center=terrain.height(p[0],p[2])
+    compression=h['compression'];droop=h['droop'];omega=2*math.pi*h['frequency']
+    # Each spring carries its share of the chassis at the authored rest
+    # height. Solve torques about a longitudinally balanced centre of mass.
+    weights=[h['frontWeight']/2]*2+[(1-h['frontWeight'])/2]*2
+    zcom=sum(w*q[1] for w,q in zip(weights,pts));xcom=sum(w*q[0] for w,q in zip(weights,pts))
+    w,body_h,l=(c.get('collisionShape') or {}).get('size',[c.get('width',1.95),c.get('height',1.65),c.get('length',4.8)])
+    ix=mass*(l*l+body_h*body_h)/12;iz=mass*(w*w+body_h*body_h)/12
+    count=max(1,math.ceil(dt/.0125));step=dt/count;land=0.
+    travel=[0.]*4;contacts=[False]*4
+    for i in range(count):
+        t=(i+1)/count
+        ground_now=[a+(b-a)*t for a,b in zip(old_ground,ground)]
+        fy=-mass*G;tx=tz=0.;support=0.
+        sp,cp,sr=math.sin(pitch),math.cos(pitch),math.sin(roll)
+        for j,((wx,wz),height,weight) in enumerate(zip(pts,ground_now,weights)):
+            ry=cp*sr*wx-sp*wz
+            delta=height+RIDE-y-ry
+            travel[j]=clamp(delta,-droop,compression)
+            contact=delta>=-droop
+            if contact:
+                k=mass*weight*omega*omega
+                damper=2*mass*weight*omega*h['damping']
+                speed=vy-pr*(wz-zcom)+rr*(wx-xcom)
+                force=clamp(mass*weight*G+k*delta-damper*speed,0.,mass*weight*G*5.)
+                # Unilateral contacts: a wheel may push but never pull the
+                # car towards the road when travelling over a convex crest.
+                contact=force>1e-5
+                if contact:
+                    support+=force;fy+=force;tx-=force*(wz-zcom);tz+=force*(wx-xcom)
+            contacts[j]=contact
+        load=clamp(support/(mass*G),0.,1.)
+        tx+=mass*h['comHeight']*clamp(long_acc,-12.,12.)*load
+        tz+=mass*h['comHeight']*clamp(lat_acc,-10.,10.)*load
+        pr=clamp((pr+tx/ix*step)*math.exp(-step*(.55 if load>.01 else .18)),-2.4,2.4)
+        rr=clamp((rr+tz/iz*step)*math.exp(-step*(.65 if load>.01 else .18)),-2.4,2.4)
+        vy=clamp(vy+fy/mass*step,-22.,12.)
+        previous_y=y;y+=vy*step
+        pitch=clamp(pitch+pr*step,-ANGLE_LIMIT,ANGLE_LIMIT);roll=clamp(roll+rr*step,-ANGLE_LIMIT,ANGLE_LIMIT)
+        if abs(pitch)>=ANGLE_LIMIT and pitch*pr>0:pr=0.
+        if abs(roll)>=ANGLE_LIMIT and roll*rr>0:rr=0.
+        # Hard suspension travel limits and a conservative underbody stop.
+        # This is not a terrain-following clamp: only penetration below
+        # the compressed suspension envelope triggers an upward impulse.
+        floor=max(height+RIDE-(math.cos(pitch)*math.sin(roll)*wx-math.sin(pitch)*wz)-compression-.035
+                  for (wx,wz),height in zip(pts,ground_now))
+        center_now=old_center*(1-t)+center*t
+        floor=max(floor,center_now+RIDE-.12)
+        if y<floor:
+            land=max(land,max(0.,-vy));y=floor
+            vy=max(0.,vy,clamp((floor-previous_y)/max(step,1e-6),0.,5.5))
+    # Re-evaluate the visual wheel positions at the accepted end pose.
+    # Their rest model is calibrated to the historical .085 m datum.
+    for j,((wx,wz),height) in enumerate(zip(pts,ground)):
+        delta=height+RIDE-y-(math.cos(pitch)*math.sin(roll)*wx-math.sin(pitch)*wz)
+        travel[j]=clamp(delta,-droop,compression)
+        contacts[j]=delta>=-droop and (contacts[j] or delta>=0.)
+    driven=(0,1) if h['drive']=='front' else (2,3) if h['drive']=='rear' else (0,1,2,3)
+    traction=sum(contacts[j] for j in driven)/len(driven)
+    state={'bodyPhysics':True,'verticalSpeed':vy,'pitchRate':pr,'rollRate':rr,'pitch':pitch,'roll':roll,
+           'wheelTravel':travel,'wheelContact':contacts,'airborne':not any(contacts),'traction':traction,'landSpeed':land}
+    return [x,y,z],state
+
+def above_terrain(c,terrain,p,yaw):
+    # A true airborne body may pass above a steep grade, but not through
+    # terrain. Grounded vehicles retain the existing cliff/slope guard.
+    if not c.get('bodyPhysics') or not c.get('airborne'):return False
+    ground=heights(terrain,p[0],p[2],yaw,wheel_points(c))
+    return p[1]>=max(ground+[terrain.height(p[0],p[2])])+RIDE-.01
+
+def save_body(c):
+    return {k:c[k] for k in (*DYNAMIC_KEYS,'pitch','roll') if k in c}
+
+def restore_body(c,state):
+    clear_body(c);c.pop('pitch',None);c.pop('roll',None)
+    c.update(state)
+
+def snapshot_body(c):
+    if not c or not c.get('bodyPhysics'):return {}
+    return {k:c[k] for k in ('bodyPhysics','verticalSpeed','pitch','roll','wheelTravel','wheelContact','airborne','traction') if k in c}

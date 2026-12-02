@@ -215,6 +215,16 @@ def load_native_buildings(asset_root):
             for axis,dim in ((0,0),(1,2)):
                 lo=min(p[axis] for p in hull);hi=max(p[axis] for p in hull)
                 if abs(hi-lo-size[dim])>.002 or abs(hi+lo)>.15:raise ValueError('Off-centre vehicle collision outline: '+key)
+            points=spec.get('wheelPoints')
+            if points is not None:
+                if not isinstance(points,list) or len(points)!=4 or any(len(p)!=2 or not all(finite(v) for v in p) or abs(p[0])>size[0]/2+.12 or abs(p[1])>size[2]/2+.12 for p in points):
+                    raise ValueError('Invalid original wheel anchors: '+key)
+                if points[1][0]-points[0][0]<.5 or points[3][0]-points[2][0]<.5 or points[2][1]-points[0][1]<.7 or points[3][1]-points[1][1]<.7:
+                    raise ValueError('Invalid axle geometry: '+key)
+            driver=spec.get('driver')
+            if driver is not None:
+                if not isinstance(driver,dict) or not all(isinstance(driver.get(k),list) and len(driver[k])==3 and all(finite(v) and abs(v)<=8 for v in driver[k]) for k in ('position','hip','eye','wheel')) or not finite(driver.get('scale')) or not .42<=driver['scale']<=1. or not isinstance(driver.get('source'),str):
+                    raise ValueError('Invalid original cabin profile: '+key)
             result['vehicles'][key]=spec
     return result
 

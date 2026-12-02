@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.71
+
+- Server-owned sprung 3D chassis, individual game handling profiles, wheel contact and driven-axle traction, gravity, airborne motion, landing, pitch/roll inertia and measured wheel anchors.
+- Interpolate the actual body and wheel state; use three-axis convex vehicle volumes and fitted cabin driver/steering-wheel targets; maintain emergency-service ownership and recovery integration.
+- Preserve user GLB base color, texture color space and vertex colors; default reversible original-color view, optional authored PBR scene lighting, no solid placement overlay.
+- Targeted offline regressions for all seven vehicle profiles, spatial chassis collision and actual GLTFLoader color decoding. No full rigid-body rollover simulation.
+
 ## 0.15.70
 
 - Revision- and door-aware spatial broad phase for simulation collisions; keep exact measured vehicle geometry and collision ordering.

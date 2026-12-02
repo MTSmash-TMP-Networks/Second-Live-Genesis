@@ -6,6 +6,7 @@ from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
 from traffic_flow import TrafficFlow
 from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip
+from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body
 
 STEP=.05
 WIDTH=1.95
@@ -91,7 +92,7 @@ def planar_manifold(a,b):
 
 def service_contact(first,p,yaw,service):
     return bool(service and service.station and not getattr(service,'manualCar',None) and
-                (not first or first.get('id')!=service.collision_shape['id']) and car_intersects(p,yaw,service.position,service.yaw,first,service.collision_shape))
+                (not first or first.get('id')!=service.collision_shape['id']) and car_intersects(p,yaw,service.position,service.yaw,first,{**service.collision_shape,**getattr(service,'bodyState',{})}))
 
 def vehicle_condition(c):
     if c.get('sinkingAt') is not None:
@@ -132,7 +133,70 @@ def vehicle_ground(terrain,p,yaw,vehicle=None):
     rough=max(twist,abs(center-plane))
     return grade,cross,rough,points
 
+# Upright cars keep the fast original 2D hull test. A tipped chassis
+# uses the measured outline extruded vertically, transformed in all three
+# axes and tested against another convex solid by SAT.
+def tilted(c):
+    return bool(c and c.get('bodyPhysics') and (abs(c.get('pitch',0.))>.001 or abs(c.get('roll',0.))>.001))
+
+def dot3(a,b):return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+def cross3(a,b):return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
+WORLD_AXES=((1.,0.,0.),(0.,1.,0.),(0.,0.,1.))
+
+def chassis_axes(yaw,c=None):
+    pitch=c.get('pitch',0.) if tilted(c) else 0.;roll=c.get('roll',0.) if tilted(c) else 0.
+    a,b=math.cos(yaw),math.sin(yaw);cp,sp=math.cos(pitch),math.sin(pitch);cr,sr=math.cos(roll),math.sin(roll)
+    # Three.js Euler YXZ: R_y * R_x * R_z.
+    return ((a*cr+b*sp*sr,cp*sr,-b*cr+a*sp*sr),
+            (-a*sr+b*sp*cr,cp*cr,b*sr+a*sp*cr),
+            (b*cp,-sp,a*cp))
+
+def chassis_frame(p,yaw,c=None):
+    w,h,l=vehicle_dimensions(c);hull=(c.get('collisionShape') or {}).get('hull') if c else None
+    if not hull:hull=((-w/2,-l/2),(w/2,-l/2),(w/2,l/2),(-w/2,l/2))
+    return (p,chassis_axes(yaw,c),hull,vehicle_base(c),h)
+
+def box_frame(box):
+    b,s=box;w,h,l=s
+    return ((b[0]+w/2,b[1],b[2]+l/2),WORLD_AXES,((-w/2,-l/2),(w/2,-l/2),(w/2,l/2),(-w/2,l/2)),0.,h)
+
+def chassis_span(frame,n):
+    p,axes,hull,base,h=frame
+    nx,ny,nz=(dot3(n,a) for a in axes);offset=dot3(p,n)
+    lo=math.inf;hi=-math.inf
+    for x,z in hull:
+        v=nx*x+nz*z;lo=min(lo,v);hi=max(hi,v)
+    u=ny*base;v=ny*(base+h)
+    return offset+lo+min(u,v),offset+hi+max(u,v)
+
+def frame_bounds(frame):
+    spans=[chassis_span(frame,n) for n in WORLD_AXES]
+    return [[a for a,b in spans],[b-a for a,b in spans]]
+
+def frame_edges(frame):
+    _,(x,y,z),hull,_,_=frame;edges=[y]
+    for i,a in enumerate(hull):
+        b=hull[(i+1)%len(hull)];dx,dz=b[0]-a[0],b[1]-a[1]
+        length=math.hypot(dx,dz)
+        if length<1e-8:continue
+        edge=tuple((dx*u+dz*v)/length for u,v in zip(x,z))
+        if not any(abs(dot3(edge,e))>1.-1e-9 for e in edges):edges.append(edge)
+    return edges
+
+def chassis_overlap(a,b):
+    def separated(n):
+        length=math.sqrt(dot3(n,n))
+        if length<1e-8:return False
+        amin,amax=chassis_span(a,n);bmin,bmax=chassis_span(b,n)
+        return min(amax-bmin,bmax-amin)<=1e-8*length
+    if any(separated(n) for n in WORLD_AXES):return False
+    ae,be=frame_edges(a),frame_edges(b)
+    for edges in (ae,be):
+        if separated(edges[0]) or any(separated(cross3(edges[0],edge)) for edge in edges[1:]):return False
+    return not any(separated(cross3(u,v)) for u in ae for v in be)
+
 def car_bounds(position,yaw,vehicle=None):
+    if tilted(vehicle):return frame_bounds(chassis_frame(position,yaw,vehicle))
     w,h,l=vehicle_dimensions(vehicle)
     if vehicle and vehicle.get('collisionShape'):
         poly=footprint(position,yaw,vehicle);x=min(p[0] for p in poly);z=min(p[1] for p in poly)
@@ -142,6 +206,10 @@ def car_bounds(position,yaw,vehicle=None):
 
 def intersects(position,yaw,box,vehicle=None):
     """SAT for the actual vehicle's oriented metric footprint and an AABB."""
+    if tilted(vehicle):
+        b,d=box;w,h,l=vehicle_dimensions(vehicle);reach=math.sqrt(w*w+h*h+l*l)
+        if abs(b[0]+d[0]/2-position[0])>d[0]/2+reach or abs(b[2]+d[2]/2-position[2])>d[2]/2+reach:return False
+        return chassis_overlap(chassis_frame(position,yaw,vehicle),box_frame(box))
     b,d=box;w,h,l=vehicle_dimensions(vehicle);base=position[1]+vehicle_base(vehicle)
     if base>=b[1]+d[1] or base+h<=b[1]:return False
     dx=b[0]+d[0]/2-position[0];dz=b[2]+d[2]/2-position[2]
@@ -163,6 +231,9 @@ def vehicle_solid_intersects(position,yaw,part,vehicle=None):
 
 def car_intersects(p,yaw,q,angle,first=None,second=None):
     w,h,l=vehicle_dimensions(first);w2,h2,l2=vehicle_dimensions(second)
+    if tilted(first) or tilted(second):
+        if math.hypot(p[0]-q[0],p[2]-q[2])>math.sqrt(w*w+h*h+l*l)+math.sqrt(w2*w2+h2*h2+l2*l2):return False
+        return chassis_overlap(chassis_frame(p,yaw,first),chassis_frame(q,angle,second))
     a0=p[1]+vehicle_base(first);b0=q[1]+vehicle_base(second)
     if a0>=b0+h2 or b0>=a0+h:return False
     dx,dz=q[0]-p[0],q[2]-p[2]
@@ -213,9 +284,13 @@ def contact_impulse(v,other,n,mass=1.,other_mass=None,restitution=.12):
     return first,second,closing
 
 def vehicle_mass(c):
-    return {'construction-excavator':5.0,'ambulance':2.5,'tow-truck':3.2,'luxury-suv':1.45,'boxy-off-roader':1.30,'muscle-coupe':1.15,'mid-engine-supercar':.92}.get(c.get('assetModel'),1.)
+    if c.get('assetModel')=='construction-excavator':return 5.
+    return HANDLING.get(c.get('assetModel'),HANDLING['grand-tourer'])['mass']/1560.
 
 def vehicle_local(c,point):
+    if tilted(c):
+        delta=[a-b for a,b in zip(point,c['position'])]
+        return [dot3(delta,a) for a in chassis_axes(c['yaw'],c)]
     dx,dz=point[0]-c['position'][0],point[2]-c['position'][2]
     a,b=math.cos(c['yaw']),math.sin(c['yaw'])
     return [a*dx-b*dz,point[1]-c['position'][1],b*dx+a*dz]
@@ -229,7 +304,7 @@ def vehicle_zone(c,point):
 def vehicle_ray(c,origin,direction,limit,ray_box):
     local=vehicle_local(c,origin)
     a,b=math.cos(c['yaw']),math.sin(c['yaw'])
-    d=[a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
+    d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
     w,h,l=vehicle_dimensions(c)
     return ray_box(local,d,[-w/2,vehicle_base(c),-l/2],[w,h,l],limit)
 
@@ -238,7 +313,7 @@ def driver_game_ray(c,origin,direction,limit,ray_box):
     if not c.get('npc') or c.get('owner') is not None or c.get('towed') or c.get('driverDefeatedAt') is not None or c.get('driverAway') and not (c.get('serviceAvatar') or c.get('eventDriver')):
         return math.inf
     local=vehicle_local(c,origin);a,b=math.cos(c['yaw']),math.sin(c['yaw'])
-    d=[a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
+    d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
     # Broad arcade cabin target for the five visual vehicle profiles.
     low=c.get('assetModel') in ('grand-tourer','muscle-coupe','mid-engine-supercar')
     return ray_box(local,d,[-.76,.54 if low else .72,-.78],[.72,.80 if low else .94,1.18],limit)
@@ -395,7 +470,7 @@ class Traffic:
                          'passing':bool(c.get('passPath')),'disabled':recovery_at(c) is not None,
                          'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') and ((c.get('npc') and not c.get('parked')) or c.get('owner') is not None) else 0.,
                          'engineLoad':c.get('engineLoad',0.),'shiftSeq':c.get('shiftSeq',0),'shiftLeft':c.get('shiftLeft',0.),
-                         'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),
+                         'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),**snapshot_body(c),
                          'impactSeq':c.get('impactSeq',0),'impactAge':max(0.,now-c['soundImpactAt']) if c.get('soundImpactAt') is not None else None,
                          'impactMaterial':c.get('impactMaterial'),'impactPower':c.get('impactPower',0.),'impactPosition':c.get('impactPosition'),
                          'condition':vehicle_condition(c),'sinkAge':c.get('sinkElapsed') if c.get('sinkingAt') is not None else None,
@@ -414,7 +489,7 @@ class Traffic:
         if c['hp']<=FIRE_HP and c.get('fireAt') is None:c['fireAt']=now
         if c['hp']==0:
             c.pop('passPath',None);c.pop('passTrail',None)
-            c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.]);reset_motion(c)
+            c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.]);reset_motion(c,preserve_body=True)
 
     def reset_damage(self,c):
         if getattr(self,'medical',None):self.medical.detach_driver(c)
@@ -586,7 +661,7 @@ class Traffic:
         for i in range(1,count+1):
             d=distance*i/count
             probe=[start[0]-n[0]*d,0.,start[2]-n[1]*d]
-            probe[1]=self.terrain.height(probe[0],probe[2])+.085
+            probe[1]=start[1] if body_enabled(other) and other.get('bodyPhysics') else self.terrain.height(probe[0],probe[2])+.085
             if abs(probe[1]-target[1])>.30 or self.occupied(world,other,probe,other['yaw'],static,walkers=False,allow_water=True):
                 return None
             target=probe
@@ -648,12 +723,25 @@ class Traffic:
                  pitch=clamp(c.get('pitch',0.)-.014*closing,-.14,.11),
                  roll=clamp(c.get('roll',0.)+(math.cos(yaw)*n[0]-math.sin(yaw)*n[1])*closing*.012,-.15,.15),
                  slip=min(1.,abs(side)/3.2))
+        if c.get('bodyPhysics'):
+            c['pitchRate']=clamp(c.get('pitchRate',0.)-.06*closing,-1.7,1.7)
+            c['rollRate']=clamp(c.get('rollRate',0.)+(math.cos(yaw)*n[0]-math.sin(yaw)*n[1])*closing*.05,-1.7,1.7)
         # Advance only into a clear tangential/rebound position.
         trial=[p[0]+vx*step*.65,0.,p[2]+vz*step*.65]
-        trial[1]=self.terrain.height(trial[0],trial[2])+.085
+        trial[1]=p[1] if body_enabled(c) else self.terrain.height(trial[0],trial[2])+.085
         if math.hypot(vx,vz)>.08 and not self.occupied(world,c,trial,yaw,static,walkers=False):return trial,out
         # Keep the last clear position. Do not retain inward momentum.
         return p,0. if closing>.15 and abs(out)<.55 else out
+
+    def settle_body(self,world,c,p,yaw,dt,static):
+        if not body_enabled(c):return p
+        before=save_body(c)
+        q,state=suspension_step(c,self.terrain,p,p[0],p[2],yaw,dt,start_yaw=yaw)
+        c.update(state)
+        # When underneath real geometry never move the chassis into it.
+        if self.occupied(world,c,q,yaw,static,walkers=False,allow_water=True):
+            restore_body(c,before);c['verticalSpeed']=0.;return p
+        return q
 
     def passive_contact(self,world,c,step,static,now):
         velocity=c.get('contactVelocity')
@@ -664,20 +752,25 @@ class Traffic:
         q=p;actual=yaw
         for i in range(1,count+1):
             t=i/count;next_yaw=wrap(yaw+wrap(angle-yaw)*t)
-            candidate=[p[0]+vx*step*t,0.,p[2]+vz*step*t]
-            candidate[1]=self.terrain.height(candidate[0],candidate[2])+.085
+            before=save_body(c)
+            candidate,body=suspension_step(c,self.terrain,q,p[0]+vx*step*t,p[2]+vz*step*t,next_yaw,step/count,start_yaw=actual)
+            c.update(body)
             if self.occupied(world,c,candidate,next_yaw,static,walkers=False,allow_water=True):
+                restore_body(c,before)
+                candidate,body=suspension_step(c,self.terrain,q,candidate[0],candidate[2],actual,step/count,start_yaw=actual);c.update(body)
                 if self.occupied(world,c,candidate,actual,static,walkers=False,allow_water=True):
+                    restore_body(c,before)
+                    q=self.settle_body(world,c,q,actual,step/count,static)
                     vx=vz=spin=0.;break
                 next_yaw=actual;spin=0.
             before_speed=math.hypot(vx,vz)
             after=self.pedestrian_contact(world,c,q,candidate,next_yaw,before_speed,static,now)
             if before_speed>1e-6:vx*=after/before_speed;vz*=after/before_speed
             q=candidate;actual=next_yaw
-            if self.water_depth(q[0],q[2])>=.35:
+            if self.water_depth(q[0],q[2])>=.35 and q[1]+vehicle_base(c)<=self.terrain.water(q[0],q[2])+.18:
                 self.begin_sink(world,c,q,actual,math.hypot(vx,vz),now,static);return True
         c.update(position=q,yaw=actual)
-        decay=math.exp(-step*2.15);vx*=decay;vz*=decay;spin*=math.exp(-step*3.4)
+        decay=math.exp(-step*(.025 if c.get('airborne') else 2.15));vx*=decay;vz*=decay;spin*=math.exp(-step*(.40 if c.get('airborne') else 3.4))
         c['speed']=-math.sin(actual)*vx-math.cos(actual)*vz
         c['brake']=True;c['slip']=min(1.,math.hypot(vx,vz)/4.)
         if math.hypot(vx,vz)>.16 or abs(spin)>.08:
@@ -913,7 +1006,7 @@ class Traffic:
         # absolute height differences. Keep the existing water entry path.
         grade,cross,rough,wheels=vehicle_ground(self.terrain,p,yaw,c)
         wet=allow_water and (self.water_depth(p[0],p[2])>.025 or any(self.water_depth(q[0],q[2])>.025 for q in wheels))
-        if not wet and (abs(grade)>MAX_DRIVE_GRADE or abs(cross)>MAX_DRIVE_CROSS_GRADE or rough>MAX_DRIVE_ROUGHNESS):return True
+        if not wet and (abs(grade)>MAX_DRIVE_GRADE or abs(cross)>MAX_DRIVE_CROSS_GRADE or rough>MAX_DRIVE_ROUGHNESS) and not above_terrain(c,self.terrain,p,yaw):return True
         for box in nearby_solids(static,b,s,.001):
             if vehicle_solid_intersects(p,yaw,box,c):return True
         if service_contact(c,p,yaw,self.service) or service_contact(c,p,yaw,getattr(self,'medical',None)):return True
@@ -995,7 +1088,7 @@ class Traffic:
         need(not getattr(service,'manualCar',None) and service.phase=='idle' and abs(service.speed)<.5 and
              not getattr(service,'target',None) and not getattr(service,'patient',None),'Einsatzfahrzeug ist im Einsatz',409)
         need(service.hp>0,'Einsatzfahrzeug zuerst reparieren',409)
-        return {**service.collision_shape,'kind':key,'color':'#ffffff',
+        return {**service.collision_shape,**getattr(service,'bodyState',{}),'kind':key,'color':'#ffffff',
                 'position':service.position[:],'yaw':service.yaw,'home':service.position[:],'homeYaw':service.yaw,
                 'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':0,'d':0.,'cruise':0.,
                 'owner':None,'ownerLife':None,'seatSlot':None,'npc':False,'avatar':DEFAULT_AVATAR,
@@ -1006,7 +1099,7 @@ class Traffic:
         for key in ('tow-service','ambulance'):
             c=self.cars.get(key);service=self.manual_service(key)
             if not c or not c.get('serviceMachine') or service is None:continue
-            service.position=c['position'][:];service.yaw=c['yaw'];service.speed=c['speed']
+            service.position=c['position'][:];service.yaw=c['yaw'];service.speed=c['speed'];service.bodyState=save_body(c)
             if service.hp!=c['hp']:
                 service.repair_at=self.last+25.
                 if c['hp']<=0:service.destroyed_at=self.last
@@ -1030,7 +1123,7 @@ class Traffic:
         need(not c.get('eventDriver') or c.get('driverHp',100)<=0,'Fahrzeug wird gerade vom Sonder-NPC gefahren')
         need(c['hp']>0 and c.get('fireAt') is None,'Fahrzeug brennt oder ist defekt - zuerst reparieren')
         need(self.in_reach(c,row['position']),'Fahrzeug ausser Reichweite')
-        need(abs(c['speed'])<=2.2,'Warte bis das Fahrzeug anhaelt')
+        need(abs(c['speed'])<=2.2 and not c.get('airborne'),'Warte bis das Fahrzeug anhaelt')
         # Do not permit entering through a wall.
         static=self.static(world)
         for j in range(1,6):
@@ -1049,14 +1142,14 @@ class Traffic:
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None)
-        reset_motion(c)
+        reset_motion(c,preserve_body=True)
         if c.get('serviceMachine'):
             self.cars[key]=c;service.manualCar=c;service.reason='player-driving';service.speed=0.
         row.update(vehicle=key,position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
         return 'Fahrzeug uebernommen' if was_npc else 'Eingestiegen'
     def exit(self,world,player,row,now):
         c=self.get(row);need(c is not None and c['owner']==player,'Kein Fahrzeug')
-        need(abs(c['speed'])<2.2,'Zum Aussteigen zuerst anhalten')
+        need(abs(c['speed'])<2.2 and not c.get('airborne'),'Zum Aussteigen zuerst anhalten')
         p=self.safe_exit(world,c,player);need(p is not None,'Kein freier Ausstieg')
         self.release(player,row,now)
         row.update(position=p,yaw=c['yaw'],move_at=now,weapon=None)
@@ -1064,7 +1157,7 @@ class Traffic:
     def release(self,player,row,now):
         c=self.get(row)
         if c and c['owner']==player:
-            c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now);reset_motion(c)
+            c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now);reset_motion(c,preserve_body=True)
         row['vehicle']=None
     def control(self,player,row,data,now):
         c=self.get(row)
@@ -1201,6 +1294,8 @@ class Traffic:
                 burning=c.get('fireAt') is not None and c.get('explodedAt') is None
                 if burning and c['npc'] and self.escape_burning_car(world,c,now):continue
                 if c['hp']<=0:
+                    if body_enabled(c) and (c.get('bodyPhysics') or abs(p[1]-self.terrain.height(p[0],p[2])-.085)>.15):
+                        c['position']=self.settle_body(world,c,p,yaw,step,static)
                     c.update(speed=0.,steer=0.,brake=True)
                     # Burned wrecks stay until the recovery truck actually collects
                     # them (or a player repairs them after the fire is out).
@@ -1214,19 +1309,23 @@ class Traffic:
                         b,s=self.service.station['bounds']
                         if b[0]<=p[0]<=b[0]+s[0] and b[2]<=p[2]<=b[2]+s[2]:surface=1.
                     grade,_,_,_=vehicle_ground(self.terrain,p,yaw,c)
+                    old_side=c.get('sideSpeed',0.)
                     speed,angle,dx,dz,brake=drive_step(c,throttle,turn,c.get('handbrake',False),step,surface,stale,grade)
+                    longitudinal=(speed-old)/step
+                    lateral=-speed*c.get('yawRate',0.)+(c.get('sideSpeed',0.)-old_side)/step
                     # Sweep the authoritative collision shapes in short substeps.
                     # Fast cars cannot jump over a thin damaged wall between ticks.
-                    pieces=max(1,math.ceil((math.hypot(dx,dz)+abs(wrap(angle-yaw))*math.hypot(vehicle_dimensions(c)[0],vehicle_dimensions(c)[2])/2)/.28))
+                    pieces=max(1,math.ceil((math.hypot(dx,dz)+abs(wrap(angle-yaw))*math.hypot(vehicle_dimensions(c)[0],vehicle_dimensions(c)[2])/2+abs(c.get('verticalSpeed',0.))*step)/.28))
                     q=p;actual=yaw
                     for i in range(1,pieces+1):
                         t=i/pieces;a=wrap(yaw+wrap(angle-yaw)*t)
-                        probe=[p[0]+dx*t,0.,p[2]+dz*t]
-                        probe[1]=self.terrain.height(probe[0],probe[2])+.085
+                        before=save_body(c)
+                        probe,body=suspension_step(c,self.terrain,q,p[0]+dx*t,p[2]+dz*t,a,step/pieces,longitudinal,lateral,start_yaw=actual)
+                        c.update(body)
                         blocked=self.occupied(world,c,probe,a,static,walkers=False,allow_water=True)
                         if not blocked:
                             speed=self.pedestrian_contact(world,c,q,probe,a,speed,static,sim_now)
-                            if self.water_depth(probe[0],probe[2])>=.35:
+                            if self.water_depth(probe[0],probe[2])>=.35 and probe[1]+vehicle_base(c)<=self.terrain.water(probe[0],probe[2])+.18:
                                 self.begin_sink(world,c,probe,a,speed,sim_now,static);break
                             q=probe;actual=a;continue
                         if blocked:
@@ -1243,8 +1342,13 @@ class Traffic:
                                     next_q,speed=pushed
                                     speed=self.pedestrian_contact(world,c,q,next_q,a,speed,static,sim_now)
                                     q=next_q;actual=a
-                                else:q,speed=self.resolve_contact(world,c,q,probe,a,incoming,static,step/pieces)
-                            else:c.update(sideSpeed=0.,yawRate=0.,slip=0.)
+                                else:
+                                    restore_body(c,before)
+                                    q,speed=self.resolve_contact(world,c,q,probe,a,incoming,static,step/pieces)
+                            else:
+                                restore_body(c,before);c.update(sideSpeed=0.,yawRate=0.,slip=0.)
+                            if body_enabled(c) and c['hp']>0:
+                                q=self.settle_body(world,c,q,actual,step*(pieces-i)/pieces if q is probe else step*(pieces-i+1)/pieces,static)
                             brake=True;break
                         q=probe;actual=a
                     if c.get('sinkingAt') is not None:continue
@@ -1254,6 +1358,8 @@ class Traffic:
                     row=world.players[c['owner']];row.update(position=q[:],yaw=angle,weapon=None)
                     continue
                 if not c['npc']:
+                    if body_enabled(c) and (c.get('airborne') or abs(c.get('verticalSpeed',0.))>.025 or abs(c.get('pitchRate',0.))>.025 or abs(c.get('rollRate',0.))>.025):
+                        c['position']=self.settle_body(world,c,p,yaw,step,static)
                     if c.get('constructionMachine') or c.get('serviceMachine'):continue # never join ordinary NPC traffic
                     # An abandoned car stays where the player left it. Rejoin
                     # traffic only when nobody can see the reset or occupy its start.
@@ -1262,6 +1368,9 @@ class Traffic:
                         if all(math.dist(r['position'],q)>45 for r in world.players.values()) and not self.occupied(world,c,q,angle,static):
                             self.reset_damage(c);c.update(npc=not c.get('driverAway',False),position=q,yaw=angle,speed=0.,abandoned=None,spawnSeq=c['spawnSeq']+1)
                     continue
-                if c['parked']:continue
+                if c['parked']:
+                    if c.get('bodyPhysics') and (abs(c.get('verticalSpeed',0.))>.025 or abs(c.get('pitchRate',0.))>.025 or abs(c.get('rollRate',0.))>.025 or c.get('airborne')):
+                        c['position']=self.settle_body(world,c,p,yaw,step,static)
+                    continue
                 self.flow.npc_step(world,c,step,static,sim_now)
         self.sync_manual_services()

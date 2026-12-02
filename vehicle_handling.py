@@ -1,5 +1,6 @@
 """Lightweight deterministic arcade drivetrain and planar handling for the game."""
 import math
+from vehicle_dynamics import clear_body
 
 # Fictional game tuning, not specifications for the depicted real-world cars.
 # max m/s, launch acceleration, lateral grip, redline, idle, wheelbase
@@ -19,11 +20,14 @@ REVERSE=6.
 def clamp(v,lo,hi):return max(lo,min(hi,v))
 def approach(v,target,delta):return v+clamp(target-v,-delta,delta)
 def profile(c):return (2.4,2.1,1.15,2500.,800.,2.8) if c.get('assetModel')=='construction-excavator' else PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
-def reset_motion(c):
+def reset_motion(c,preserve_body=False):
+    body={k:c[k] for k in ('pitch','roll') if k in c} if preserve_body and c.get('bodyPhysics') else {}
+    if not preserve_body:clear_body(c)
     c.update(gear=0,rpm=profile(c)[4],engineLoad=0.,shiftLeft=0.,shiftLock=0.,
              directionHold=0.,sideSpeed=0.,yawRate=0.,slip=0.,pitch=0.,roll=0.,handbrake=False)
     c.pop('contactVelocity',None);c.pop('contactSpin',None)
     c.setdefault('shiftSeq',0)
+    c.update(body)
 
 def road_segments(doc):
     out=[]
@@ -93,13 +97,24 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.)
     if c.get('assetModel')=='construction-excavator':return tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade)
     top,launch,grip,red,idle,wheelbase=profile(c)
     old=c['speed'];yaw=c['yaw'];v=abs(old)
+    if c.get('bodyPhysics') and c.get('airborne'):
+        # No tyre forces or steering corrections without road contact.
+        # Preserve horizontal momentum, including a previous side slip.
+        transmission(c,old,abs(throttle),dt,-1 if throttle<0 else 1)
+        speed=old*math.exp(-dt*.025);side=c.get('sideSpeed',0.)*math.exp(-dt*.025)
+        rate=c.get('yawRate',0.)*math.exp(-dt*.40);delta=rate*dt
+        angle=math.atan2(math.sin(yaw+delta),math.cos(yaw+delta));mid=yaw+delta*.5
+        c.update(steer=approach(c.get('steer',0.),turn,dt*3.8),yawRate=rate,sideSpeed=side,slip=0.)
+        return speed,angle,(-math.sin(mid)*speed+math.cos(mid)*side)*dt,(-math.cos(mid)*speed-math.sin(mid)*side)*dt,False
+    traction=clamp(c.get('traction',1.),0.,1.) if c.get('bodyPhysics') else 1.
+    contact=sum(c.get('wheelContact',[True]*4))/4 if c.get('bodyPhysics') else 1.
     # Signed rise/run in the direction of the nose. Arcade gravity keeps
     # all healthy cars usable on the authored hills without a runway.
     grade=clamp(grade,-1.15,1.15)
     gravity=3.2*grade/math.sqrt(1.+grade*grade)
     condition=.35+.65*clamp(c.get('hp',100)/100,0.,1.)
     if c.get('fireAt') is not None:condition*=.45
-    grip*=surface;limit=top*(.68+.32*surface)*condition
+    grip*=surface*max(.25,contact);limit=top*(.68+.32*surface)*condition
     brake=emergency or handbrake or throttle*old<-.07
     direction=-1 if throttle<0 else 1
     gas=0. if brake else abs(throttle)
@@ -117,7 +132,7 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.)
         torque=.68+.32*max(0.,1.-abs(rpm/red-.55)*1.8)
         ratio=GEARS[max(0,gear-1)] if gear>0 else .7
         cap=limit if direction>0 else REVERSE*condition
-        force=launch*condition*surface*torque*(ratio**.45)*gas*(.16 if shift>0 else 1.)
+        force=launch*condition*surface*torque*(ratio**.45)*gas*(.16 if shift>0 else 1.)*traction
         force*=max(0.,1.-(v/max(.5,cap))**2)**.55
         # Low-gear hill assist: extra torque when climbing, never on a
         # downhill or with a dead engine. Preserve flat-road tuning.
@@ -144,7 +159,8 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.)
     slip=clamp(abs(side)/3.2+(abs(desired)>.01 and abs(desired*yaw_rate)>0)*max(0.,abs(speed*yaw_rate)/(grip*8.3)-.73)*.60,0.,1.)
     roll=approach(c.get('roll',0.),clamp(speed*yaw_rate*.012,-.11,.11),dt*.9)
     pitch=approach(c.get('pitch',0.),clamp((speed-old)/dt*.012,-.09,.09),dt*.8)
-    c.update(steer=steer,sideSpeed=side,yawRate=yaw_rate,slip=slip,roll=roll,pitch=pitch,directionHold=hold)
+    c.update(steer=steer,sideSpeed=side,yawRate=yaw_rate,slip=slip,directionHold=hold)
+    if not c.get('bodyPhysics'):c.update(roll=roll,pitch=pitch)
     mid=yaw+delta*.5
     dx=(-math.sin(mid)*speed+math.cos(mid)*side)*dt
     dz=(-math.cos(mid)*speed-math.sin(mid)*side)*dt

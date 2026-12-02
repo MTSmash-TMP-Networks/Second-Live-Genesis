@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.70 · Flüssigere Fahrt und glaubwürdigere NPC-Wahrnehmung**
+**v0.15.71 · Räumliche Fahrzeugfederung und farbtreuer GLB-Import**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.71
+
+- Serverbasierte räumliche Fahrzeugbewegung mit vier Radaufstandspunkten, Feder-/Dämpferkräften, vertikalem Impuls, Schwerkraft, Luftphase und Landung. Sieben abstimmbare fiktive Handling-Profile in `vehicle-handling.json`; Radpositionen werden wenn möglich aus den Originalmodellen vermessen. Sechsrad-LKW verwenden vier zusammengefasste Stützgruppen.
+- Reifenkräfte hängen vom Bodenkontakt und der Antriebsart ab. Nick-/Rollbewegung, Federweg, Fahrzeughöhe und Innenkamera werden aus bestätigten Serverzuständen dargestellt. Geneigte Karosserien nutzen dreidimensionale konvexe Kollisionskörper. Der bestehende horizontale Kontakt-/Impulslöser bleibt erhalten.
+- Fahrersitz und Lenkrad werden aus den Originalmodellen abgeleitet; bei fehlenden Innenraumknoten verbleibt eine gekennzeichnete Kabinennäherung. Realistische Fahrer erhalten eine begrenzte Arm-IK zum Lenkrad.
+- Eigene GLB-Dateien verwenden standardmäßig die Ansicht **Originalfarben** (Original-BaseColor, sRGB-Farbtextur und lineare Vertexfarben ohne ACES oder Szenenlicht). Im Handy unter Einstellungen → Grafik kann jederzeit auf **Realistische Szenenbeleuchtung (PBR)** gewechselt werden. Beide Ansichten erhalten Originalmaterialien und neutralen Schadensfaktor. Die Platzierungsvorschau hat bei GLBs nur noch einen Umriss.
+- Neue kurze numerische Federungs-, Luftphasen-, Kollisions- und GLB-Materialtests. Das ist ein schlanker Chassis-Solver, kein vollständiger Sechs-Freiheitsgrad-Rigid-Body-Simulator: keine freie Überschlagphysik, keine einzelnen Rad-Rigid-Bodies. Die Fahrabstimmung und individuelle Problem-GLBs müssen im Spiel geprüft werden.
 
 ## Neu in 0.15.70
 
