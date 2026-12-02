@@ -1,0 +1,79 @@
+{
+  "grand-tourer": {
+    "mass": 1560,
+    "comHeight": 0.49,
+    "frequency": 2.1,
+    "damping": 0.73,
+    "compression": 0.12,
+    "droop": 0.15,
+    "drive": "rear",
+    "frontWeight": 0.52,
+    "wheelbase": 2.65
+  },
+  "muscle-coupe": {
+    "mass": 1750,
+    "comHeight": 0.56,
+    "frequency": 1.75,
+    "damping": 0.62,
+    "compression": 0.17,
+    "droop": 0.18,
+    "drive": "rear",
+    "frontWeight": 0.55,
+    "wheelbase": 2.72
+  },
+  "luxury-suv": {
+    "mass": 2200,
+    "comHeight": 0.74,
+    "frequency": 1.55,
+    "damping": 0.72,
+    "compression": 0.23,
+    "droop": 0.23,
+    "drive": "all",
+    "frontWeight": 0.53,
+    "wheelbase": 2.9
+  },
+  "mid-engine-supercar": {
+    "mass": 1350,
+    "comHeight": 0.36,
+    "frequency": 2.45,
+    "damping": 0.8,
+    "compression": 0.1,
+    "droop": 0.12,
+    "drive": "rear",
+    "frontWeight": 0.44,
+    "wheelbase": 2.58
+  },
+  "boxy-off-roader": {
+    "mass": 2050,
+    "comHeight": 0.76,
+    "frequency": 1.42,
+    "damping": 0.65,
+    "compression": 0.27,
+    "droop": 0.28,
+    "drive": "all",
+    "frontWeight": 0.52,
+    "wheelbase": 2.75
+  },
+  "ambulance": {
+    "mass": 3400,
+    "comHeight": 0.86,
+    "frequency": 1.65,
+    "damping": 0.79,
+    "compression": 0.19,
+    "droop": 0.2,
+    "drive": "front",
+    "frontWeight": 0.57,
+    "wheelbase": 3.1
+  },
+  "tow-truck": {
+    "mass": 5500,
+    "comHeight": 1.02,
+    "frequency": 1.65,
+    "damping": 0.83,
+    "compression": 0.22,
+    "droop": 0.21,
+    "drive": "rear",
+    "frontWeight": 0.45,
+    "wheelbase": 3.9
+  }
+}
