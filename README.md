@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.72 · Docker-Regressionstest und vollständige Offline-Prüfung**
+**v0.15.73 · GLB-Texturfarben und Fahrer-Kabinenpassung**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.73
+
+- Importierte GLBs verwenden standardmäßig die Texturfarben ohne zusätzliche Material- und Vertex-RGB-Tönung, sofern eine Farbtextur vorhanden ist. Vertex-Alpha und Transparenz bleiben erhalten. Untexturierte Modelle behalten ihre Vertex- oder Materialfarbe. Im Handy unter Einstellungen → Grafik stehen außerdem neutraler Materialfaktor, unveränderte GLB-Farbkombination und PBR zur Wahl. Die neue lokale Einstellung ersetzt die alte Standardansicht; die gespeicherten GLBs werden nicht geändert. Die konkrete rötliche Problemdatei muss noch visuell geprüft werden.
+- Fahrer passen unter die lokal gemessene Kabinendachhöhe statt der globalen Fahrzeughöhe. Die Sitzpose einschließlich sichtbarer Kopf-/Haargeometrie wird bei Modellwechsel bzw. Avatar-Laden eingepasst und zwischengespeichert; Lenkrad-IK und Karosseriebewegung bleiben erhalten. Modelle ohne messbare Kabine nutzen weiter eine gekennzeichnete Näherung.
+- Neue Offline-Regressionen für doppelte Farbtönung, Vertex-Alpha, Materialwiederherstellung, niedrige Fahrerkabine und geneigtes Fahrzeug.
 
 ## Neu in 0.15.72
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.73
+
+- Add reversible texture-priority and neutral-factor GLB color views alongside authored GLB and PBR modes. Avoid multiplying already-colored albedo by duplicate RGB tints; retain vertex alpha and untextured colors.
+- Measure local cabin roof clearance and fit actual seated driver geometry once per avatar/seat; preserve steering pose and tilted chassis transforms.
+- Extend renderer regressions for both cases. Actual affected GLB and original vehicle appearance require in-game verification.
+
 ## 0.15.72
 
 - Fix the overtaking regression fixture to supply terrain and exercise the real sprung chassis, collision rollback and completed retreat.

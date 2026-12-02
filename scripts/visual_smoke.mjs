@@ -1332,7 +1332,7 @@ console.log('Vehicle timestamp interpolation, regional deformation and repair ve
 }
 console.log('Traffic fire stages, bounded particle pools, distance culling and cleanup verified');
 
-import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle} from './free_traffic.js';
+import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureFittedDriver,applyVehicleDriverPose,seatedDriverTop} from './free_traffic.js';
 {
  const names=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'];
  assert.equal(premiumModelSpec('__proto__'),null);
@@ -1366,6 +1366,35 @@ import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle} from '.
  }
 }
 console.log('Premium vehicle orientation, proportional scaling, driver seats, steering pivots and taxi repaint verified');
+{
+ // A low driver-side roof and a taller rear cargo box deliberately make
+ // the global height misleading. Use actual triangle intersections.
+ const cab=new THREE.Group(),mat=new THREE.MeshBasicMaterial();
+ const box=(name,size,p)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(...size),mat);m.name=name;m.position.set(...p);cab.add(m);return m;};
+ box('Cab floor',[1.8,.12,4],[0,.06,0]);
+ box('Cab roof',[1.6,.06,1.3],[0,1.20,-.10]);
+ box('Tall rear cargo',[1.8,1.9,1.1],[0,.95,1.35]);
+ box('Driver seat',[.36,.16,.40],[-.43,.46,.02]);
+ box('Steering_Wheel',[.30,.30,.05],[-.43,.81,-.43]);
+ const seat=measureFittedDriver(cab,'tow-truck');
+ assert.ok(seat.roof>1.8&&seat.cabinRoof<1.26&&seat.roofSamples>0);
+ assert.ok(seat.eye[1]<seat.cabinRoof-.06);
+ const car=new THREE.Group();car.position.set(6,4,-8);car.rotation.set(.22,1.3,-.18,'YXZ');
+ car.add(cab);
+ for(const lowDetail of [false,true]){
+  const avatar=createCharacter({...DEFAULT_CHARACTER,height:2},{legacyOnly:true,lowDetail});
+  car.add(avatar);
+  for(const steer of [0,.5,-.5]){
+   applyVehicleDriverPose(avatar,seat,steer);
+   assert.ok(avatar.position.y+seatedDriverTop(avatar)*avatar.scale.y<=seat.cabinRoof-.025);
+   assert.ok(avatar.scale.y>0&&avatar.scale.y<=seat.scale);
+  }
+  assert.ok(avatar.userData.vehicleSeatFit?.seat===seat);
+  disposeCharacter(avatar);
+ }
+ cab.traverse(o=>{if(o.isMesh)o.geometry.dispose();});mat.dispose();
+}
+console.log('Driver cabin: local low roof, seated crown clearance, tilted chassis and cached steering pose verified');
 
 import {plantSites,vegetationClearance,VegetationView,importedPlantLimit} from './free_vegetation.js';
 import {terrainWater} from './free_terrain.js';

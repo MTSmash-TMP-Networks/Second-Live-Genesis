@@ -354,6 +354,22 @@ function seatCandidate(root,wheel){
  });
  return best;
 }
+// Measure the cabin over the driver's actual head footprint rather than
+// the overall roof (which may be a taxi sign, cargo box or center ridge).
+// Called only on detached fitted vehicle assets, never during driving.
+export function driverCabinRoof(root,hip,b){
+ const meshes=[];
+ root.traverseVisible(o=>{if(o.isMesh&&o.geometry&&!/wheel|tyre|tire|steer|seat|head.?rest|beacon|light.?bar|siren/i.test(o.name||''))meshes.push(o);});
+ const ray=new THREE.Raycaster(),heights=[],normal=new THREE.Matrix3();
+ for(const dx of [-.105,0,.105])for(const dz of [-.13,0,.13]){
+  ray.set(new THREE.Vector3(hip[0]+dx,b.max.y+.10,hip[2]+dz),new THREE.Vector3(0,-1,0));
+  ray.near=0;ray.far=Math.max(0,b.max.y+.10-hip[1]-.22);
+  const hit=ray.intersectObjects(meshes,false).find(h=>h.face&&h.point.y>hip[1]+.22&&
+   h.face.normal.clone().applyMatrix3(normal.getNormalMatrix(h.object.matrixWorld)).normalize().y>.12);
+  if(hit)heights.push(hit.point.y);
+ }
+ return {height:heights.length?Math.min(...heights):b.max.y-.07,samples:heights.length};
+}
 export function measureFittedDriver(root,key,fallback=null){
  root.updateWorldMatrix(true,true);
  const b=new THREE.Box3().setFromObject(root),size=b.getSize(new THREE.Vector3());
@@ -374,21 +390,70 @@ export function measureFittedDriver(root,key,fallback=null){
  hip[0]=bounded(hip[0],b.min.x+size.x*.14,b.max.x-size.x*.14);
  hip[1]=bounded(hip[1],b.min.y+size.y*.19,b.max.y-.30);
  hip[2]=bounded(hip[2],b.min.z+size.z*.14,b.max.z-size.z*.17);
- const roof=b.max.y,scale=bounded(Math.min(1,(roof-hip[1]-.06)/.76),.43,1.);
+ const roof=b.max.y,cab=driverCabinRoof(root,hip,b),cabinRoof=cab.height;
+ const minHip=b.min.y+size.y*.19;
+ hip[1]=Math.min(hip[1],Math.max(minHip,cabinRoof-.40));
+ const scale=bounded(Math.min(1,(cabinRoof-hip[1]-.055)/.90),.20,1.);
  const position=[hip[0],hip[1]-.49*scale,hip[2]];
  const wheelCenter=wheel?wheel.toArray():[hip[0],hip[1]+.27,hip[2]-.42];
  const radius=wb&&!wb.isEmpty()?bounded(Math.max(...wb.getSize(new THREE.Vector3()).toArray())/2,.13,.24):.18;
- return {position,hip,scale,roof,eye:[hip[0],Math.min(roof-.06,hip[1]+.65*scale),hip[2]-.035],
+ return {position,hip,scale,roof,cabinRoof,roofSamples:cab.samples,minHip,
+   eye:[hip[0],Math.min(cabinRoof-.085,hip[1]+.65*scale),hip[2]-.035],
    wheel:wheelCenter,wheelRadius:radius,source:real?'seat:'+real.node:wheel?'steering-anchor':'cab-estimate'};
 }
+// Measure the visible posed vertices, including hair and skin deformation,
+// in the vehicle frame, not a tilted world-space bounding box. Cache this
+// once per seat/model/pose type so steering updates do not rescan the GLB.
+export function seatedDriverTop(root){
+ // SkinnedMesh.updateMatrixWorld also refreshes the inverse bind matrix.
+ root.updateWorldMatrix(true,false);root.updateMatrixWorld(true);
+ const inverse=root.matrixWorld.clone().invert(),matrix=new THREE.Matrix4(),v=new THREE.Vector3();
+ let top=-Infinity;
+ root.traverseVisible(o=>{
+  if(!o.isMesh||!o.geometry?.attributes.position)return;
+  matrix.multiplyMatrices(inverse,o.matrixWorld);
+  const n=o.geometry.attributes.position.count;
+  for(let i=0;i<n;i++){
+   o.getVertexPosition(i,v).applyMatrix4(matrix).applyQuaternion(root.quaternion);
+   top=Math.max(top,v.y);
+  }
+ });
+ return top;
+}
 export function applyVehicleDriverPose(root,seat,steer=0,defeated=false){
- const scale=seat?.scale||.82,position=seat?.position||[-.43,.24,.10];
- resetRoomAvatarPose(root);root.scale.setScalar(scale);root.position.set(...position);
- root.rotation.set(defeated?.27:0,0,defeated?-.18:0);
- animateCharacter(root,0,false,'walk');
- const wheel=seat?.wheel&&!defeated?seat.wheel.map((v,i)=>(v-position[i])/scale):null;
- applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:!defeated,
-  wheel:wheel?{center:wheel,radius:(seat.wheelRadius||.18)/scale,angle:-steer*2.2}:null},null);
+ const nominal=seat?.scale||.82,origin=seat?.position||[-.43,.24,.10];
+ const roof=seat?.cabinRoof??seat?.roof;
+ const rig=root.userData.realistic||root.userData.body;
+ const cached=root.userData.vehicleSeatFit;
+ const same=cached&&cached.seat===seat&&cached.rig===rig&&cached.defeated===defeated;
+ let scale=same?cached.scale:nominal,position=same?cached.position:origin;
+ const pose=()=>{
+  resetRoomAvatarPose(root);root.scale.setScalar(scale);root.position.set(...position);
+  root.rotation.set(defeated?.27:0,0,defeated?-.18:0);
+  animateCharacter(root,0,false,'walk');
+  const wheel=seat?.wheel&&!defeated?seat.wheel.map((v,i)=>(v-position[i])/scale):null;
+  applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:!defeated,
+    wheel:wheel?{center:wheel,radius:(seat.wheelRadius||.18)/scale,angle:-steer*2.2}:null},null);
+ };
+ pose();
+ if(!same&&Number.isFinite(roof)){
+  // Fit the actual sitting overlay, not an assumed hip-to-head distance.
+  const top=seatedDriverTop(root);
+  if(Number.isFinite(top)){
+   const rotatedHip=new THREE.Vector3(0,.49,0).applyQuaternion(root.quaternion);
+   const hip=seat?.hip?new THREE.Vector3(...seat.hip):new THREE.Vector3(...origin).addScaledVector(rotatedHip,nominal);
+   const rise=top-rotatedHip.y,limit=roof-.045;
+   if(rise>.10){
+    const minHip=seat?.minHip??hip.y-.10;
+    const available=Math.max(0,hip.y-Math.max(minHip,hip.y-.10));
+    hip.y-=Math.min(available,Math.max(0,hip.y+rise*nominal-limit));
+    scale=Math.min(nominal,Math.max(.05,(limit-hip.y)/rise));
+    position=hip.addScaledVector(rotatedHip,-scale).toArray();
+    pose();
+   }
+   root.userData.vehicleSeatFit={seat,rig,defeated,scale,position};
+  }
+ }
 }
 function validVehicleProfile(p){
  return p&&[p.size,p.center,p.hip].every(v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite))
@@ -1566,7 +1631,7 @@ export class VehicleServiceView{
   if(this.driver){
    this.driver.visible=!(own&&first);
    const steer=bounded(pose.steer||0,-1,1)*.52;
-   const key=this.driver.userData.realisticStatus+':'+Math.round(steer*7);
+   const key=this.vehicleModel.root.uuid+':'+this.driver.userData.realisticStatus+':'+Math.round(steer*7);
    if(this.driver.visible&&key!==this.driverPoseKey){this.driverPoseKey=key;applyVehicleDriverPose(this.driver,this.vehicleModel.driverSeat,Math.round(steer*7)/7);this.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});}
   }
   const intensity=(this.row.hp??100)<=0?0:this.row.phase==='idle'?.08:Math.sin(time*12)>0?2.8:.08;
