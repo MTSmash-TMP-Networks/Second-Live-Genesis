@@ -561,7 +561,20 @@ console.log('Vehicle control introduction expires and can be recalled without re
 
 // The actual cockpit transform is verified against the rendered chassis in
 // visual_smoke.mjs, including the original flat-road anchor.
-assert.ok(game.includes("({eye,target}=vehicleCameraPose(carPose))"));
+assert.ok(game.includes("({eye,target}=vehicleCameraPose(carPose,freeState.lookYaw||0,freeState.lookPitch||0))"));
+assert.ok(game.includes("vehicleOrbitPose(carPose,camYaw+(freeState.lookYaw||0),freeState.lookPitch||0)"));
+const independentLookTest=new Function('assert',`
+ let posture=null,first=false,freeState={vehicle:'car',lookYaw:0,lookPitch:0,cameraDistance:4},player={yaw:.75,pitch:0};
+ const setScopeZoom=()=>{};
+ `+getPart('function changeView(){','function freeKey(')+`
+ changeLook(120,50,.003);assert.ok(Math.abs(freeState.lookYaw+.36)<1e-8);
+ assert.ok(Math.abs(freeState.lookPitch-.15)<1e-8);assert.equal(player.yaw,.75);assert.equal(player.pitch,0);
+ changeView();assert.equal(first,true);assert.equal(freeState.cameraDistance,null);
+ changeLook(10000,10000,.003);assert.ok(Math.abs(freeState.lookYaw)<=Math.PI);assert.equal(freeState.lookPitch,1.25);
+ freeState.vehicle=null;changeLook(10,20,.003);assert.ok(Math.abs(player.yaw-.72)<1e-8);assert.ok(Math.abs(player.pitch-.06)<1e-8);
+ `);
+independentLookTest(assert);
+console.log('Vehicle mouse/touch look never modifies steering heading; view switch and pitch clamp verified');
 assert.ok(html.includes('Vinish.dev')&&html.includes('creativecommons.org/licenses/by/4.0/'));
 console.log('Premium vehicle camera anchor and attribution checks passed');
 

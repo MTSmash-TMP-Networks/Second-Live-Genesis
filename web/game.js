@@ -939,11 +939,12 @@ function freeLightTarget(s){
  if(!s||s.seat||s.vehicle||freeHeld)return null;
  const eye=playerEye(),rows=(s.scenery||[]).flatMap(b=>(b.rooms||[]).map(r=>({...r,on:b.roomLights?.[r.index]===true}))).filter(r=>{
   if(Math.abs(player.y-r.floor)>.55)return false;
-  const [p,d]=r.bounds;return r.normal.reduce((n,v,i)=>n+(eye[i]-p[i]-d[i]/2)*v,0)>=-.025;
+  const [p,d]=r.bounds;if(eye.some((v,i)=>v<p[i]-2.8||v>p[i]+d[i]+2.8))return false;
+  return r.normal.reduce((n,v,i)=>n+(eye[i]-p[i]-d[i]/2)*v,0)>=-.025;
  });
  if(!rows.length)return null;
  const triggers=rows.map(r=>({id:r.id,bounds:r.bounds,hp:100}));
- const hit=freeRay(eye,dir(),freeObstacles(s).concat(triggers),2.8,false,s.terrain);
+ const hit=freeRay(eye,dir(),freeNearbyObstacles(freeObstacles(s),player.x,player.z,3.2).concat(triggers),2.8,false,s.terrain);
  return hit?rows.find(r=>r.id===hit.id)||null:null;
 }
 function freeDoorTarget(s){
