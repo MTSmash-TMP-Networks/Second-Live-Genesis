@@ -5,8 +5,8 @@ import sqlite3
 import time
 from contextlib import closing
 from collections import deque
-from village_structure import VillageStructure, prism_ray, prism_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
-from village_maintenance import pedestrian_step
+from village_structure import VillageStructure, prism_ray, prism_overlap, walker_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
+from village_maintenance import pedestrian_step, recover_pedestrian
 
 TREE_REGROW_SECONDS=24*60*60
 NPC_STEP=.05
@@ -375,11 +375,45 @@ class Village:
         if not a or not bpath or not back:return None
         return (a,bpath,back,face,register)
 
+    def native_visit_route(self,building,lane):
+        # Derive a round trip from the measured actual entrance and an
+        # accessible ground-floor point, rather than a guessed room center.
+        d=building['door'];side=d['side'];front=d['front'];z=d['z']
+        leaf=d['bounds'][0][0]+d['bounds'][1][0]/2
+        outside=[front+side*1.1,0.,z]
+        inside=[leaf-side*.85,d['floor'],z]
+        def ground(x,z):return [x,self.walk_height(x,z,d['floor']),z]
+        outside=ground(outside[0],z);inside=ground(inside[0],z)
+        solids=self.structure.colliders[building['id']]
+        def clear(p):
+            x,y,z=p
+            return abs(y-d['floor'])<.30 and not any(walker_overlap([x-.25,y+.015,z-.25],[.5,1.585,.5],o) for o in solids)
+        def segment(a,b):
+            count=max(1,math.ceil(math.hypot(a[0]-b[0],a[2]-b[2])/.10))
+            return all(clear(ground(a[0]+(b[0]-a[0])*i/count,a[2]+(b[2]-a[2])*i/count)) for i in range(count+1))
+        if not segment(outside,inside):return []
+        candidates=[]
+        b,s=building['bounds']
+        for depth in (1.7,1.4,1.1,.85):
+            for dz in (0.,.55,-.55,1.,-1.):
+                q=ground(leaf-side*depth,z+dz)
+                if b[0]+.35<=q[0]<=b[0]+s[0]-.35 and b[2]+.35<=q[2]<=b[2]+s[2]-.35 and segment(inside,q):
+                    candidates.append(q)
+        if not candidates:return []
+        at=ground(lane,z)
+        return [at,outside,inside,candidates[0],inside,outside,at]
+
     def visit_route(self,npc):
         building=self.structure.rows.get(npc['visit_building'])
         if not building or building['door'].get('usable') is False:return None,[]
         d=building['door'];x,z,side=d['front'],d['z'],d['side'];lane=npc['home'][0]
         basic=[[lane,0.,z],[x+side*1.8,0.,z],[x-side*2.,0.,z],[x-side*2.8,0.,z+1.2],[x-side*2.,0.,z],[x+side*1.8,0.,z],[lane,0.,z]]
+        if building.get('fit',{}).get('nativeAccess'):
+            cached=npc.get('nativeVisitPlan')
+            if cached is None:
+                cached=self.native_visit_route(building,lane);npc['nativeVisitPlan']=cached
+            basic=cached
+            if not basic:return building,[]
         if building.get('modelKey')=='shop-a' and building.get('fit',{}).get('nativeAccess'):
             # Retain this plan for an entire visit to keep waypoint indices
             # stable even if somebody damages a fixture during shopping.
@@ -599,6 +633,17 @@ class Village:
                 if len(npc['trail'])>NPC_TRAIL_LENGTH:del npc['trail'][:-NPC_TRAIL_LENGTH]
             count+=1
     def _step(self,now,dt,players,blocked,ray_box,solid_rows,body_box,spawn):
+        world=getattr(getattr(self,'event',None),'world',None)
+        # Audit all live pedestrians, even stationary staff, patients and
+        # encounter NPCs whose behaviour bypasses the normal patrol step.
+        # Stagger the check across fixed ticks to bound server load.
+        if world is not None:
+            for n in self.npcs:
+                if n['hp']<=0 or n.get('medicalInCar') or now<n.get('vehicleDownUntil',0.) or now<n.get('navAuditAt',-math.inf):continue
+                n['navAuditAt']=now+.35+(abs(n['slot'])%3)*.05
+                if recover_pedestrian(world,n,now) and getattr(self,'maintenance',None):
+                    job=self.maintenance.job
+                    if job and job['slot']==n['slot']:self.maintenance.cancel(now)
         if getattr(self,'event',None):self.event.step(now,dt)
         if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()):self.social_step(now,players,solid_rows)
         for npc in self.npcs:
@@ -667,7 +712,7 @@ class Village:
                     npc['visit_elapsed']+=dt
                     if path and npc['visit_elapsed']>=npc['visit_after']:
                         npc.update(visit_index=0,visit_wait=0.)
-                if path and npc['visit_index']>=0:
+                if path and 0<=npc['visit_index']<len(path):
                     visiting=True;goal=path[npc['visit_index']]
                     if npc['visit_index'] in npc.get('visitDoors',(2,5)):
                         self.set_door(building,True,now,players,solid_rows,body_box)
@@ -696,7 +741,7 @@ class Village:
                         npc['visit_index']=i+1
                         if i+1 in npc.get('visitDoors',(2,5)):self.set_door(building,True,now,players,solid_rows,body_box)
                     else:
-                        npc.update(visit_index=-1,visit_elapsed=0.,visit_after=22.+(abs(npc['slot'])%6)*3.,visit_wait=0.);npc.pop('marketPlan',None)
+                        npc.update(visit_index=-1,visit_elapsed=0.,visit_after=22.+(abs(npc['slot'])%6)*3.,visit_wait=0.);npc.pop('marketPlan',None);npc.pop('nativeVisitPlan',None)
                 # Advance on the next fixed step; never interpolate across a corner.
                 continue
             if not target and dist<=.06:
@@ -715,9 +760,10 @@ class Village:
                         p=npc['position']
                         # If an edited scene makes an old visit waypoint
                         # unreachable, return to patrol instead of idling at a wall.
-                        if visiting and npc.get('navBlocked',0.)>3. and not npc.get('navPlan'):
+                        if visiting and (npc.get('navBlocked',0.)>3. or npc.get('navFailures',0)>=2) and not npc.get('navPlan'):
                             npc.update(visit_index=-1,visit_elapsed=0.,visit_after=35.,visit_wait=0.,navBlocked=0.)
-                            npc.pop('marketPlan',None)
+                            npc.pop('marketPlan',None);npc.pop('nativeVisitPlan',None)
+                            npc.update(navFailures=0,navRetry=now+.8)
                     else:
                         step=min(max(0.,dist-(4. if target else 0.)),dt*pace)
                         x=p[0]+dx/dist*step;z=p[2]+dz/dist*step
