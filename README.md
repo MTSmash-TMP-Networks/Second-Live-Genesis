@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.75 · Mehrkern-Wegsuche und Browser-Netzwerk-Worker**
+**v0.15.76 · Unabhängiger Spieltakt, priorisierte Steuerung und synchronisierte Darstellung**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.76
+
+- Die laufende Free World hat einen eigenen monotonen 20-Hz-Server-Spieltakt statt einer an HTTP-Abfragen gekoppelten Simulation. Physikschritte und autoritative Kollisionen bleiben unverändert genau; der Scheduler meldet Verspätungen und Überläufe. Bei Leerlauf bleibt die Hotel-Fenstervorschau wie bisher bedarfsgesteuert.
+- Ein kleiner, sequenzierter Steuerkanal überträgt neue Lenk-/Gas-/Bremseingaben unabhängig vom laufenden Welt-Snapshot. Die Serverprüfung verwirft veraltete Befehle und fremde Fahrzeug-IDs. Reguläre Fahr-Snapshots werden alle 50 ms angefordert. Keine zusätzlichen Detail-, Schatten- oder Auflösungsreduktionen.
+- Bei stabiler Verbindung beginnt der adaptive eigene Fahrzeugpuffer bei 90 statt 145 ms; bei Jitter bleibt der größere Sicherheitspuffer möglich. Während der Fahrt teilen Fahrzeugdarstellung und NPC-Positionsinterpolation denselben bestätigten Serverzeitpunkt, ohne durch Hindernisse zu extrapolieren. Die Minimap verwendet die sichtbaren Fahrzeugpositionen und einen gecachten statischen Kartenhintergrund bei Renderfrequenz.
+- Exakte Kollisionsachsen und Kanten werden serverseitig wiederverwendet. Der Browser verwendet für geneigte Karosserien die vollständige dreidimensionale SAT-Hülle, statt nur den flachen Grundriss zu prüfen. Texturlisten werden zwischen Änderungen nicht erneut aus SQLite gelesen. F3 zeigt getrennt Spieltakt, Steuer-Roundtrip, Sequenzbestätigung, Snapshot- und Kartenzeiten.
+- Keine garantierte FPS-Zahl: reale Engpässe müssen mit F3 auf dem Zielrechner gemessen werden. Kollisions-/Schadensereignisse, die noch unmittelbar beim Snapshot-Empfang verarbeitet werden, können weiterhin einen zeitlichen Versatz aufweisen.
 
 ## Neu in 0.15.75
 

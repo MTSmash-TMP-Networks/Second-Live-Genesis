@@ -426,7 +426,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.15.75"
+        server_version = "SecondLive/0.15.76"
 
         def log_message(self, fmt, *args):
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -654,7 +654,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_data(200, filepath.read_bytes(), typ, "no-store" if rel.endswith("manifest.json") else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.75", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.76", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -962,14 +962,28 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             scan_id = path[len("/api/scans/"):]
             was_removed = store.remove(scan_id)
             self.send_json(200 if was_removed else 404, {"deleted": was_removed})
+    Handler.free_world_simulation=free_world
     return Handler
 
 
-def create_server(bind="127.0.0.1", port=8765, data_dir=None, token="", updater=None, guest_game=False, world_capture=False, legacy_capture=False, navigation_workers=None):
+class GameHTTPServer(ThreadingHTTPServer):
+    def server_close(self):
+        world=getattr(self.RequestHandlerClass,'free_world_simulation',None)
+        if world is not None:world.stop_simulation()
+        super().server_close()
+
+
+def create_server(bind="127.0.0.1", port=8765, data_dir=None, token="", updater=None, guest_game=False, world_capture=False, legacy_capture=False, navigation_workers=None, scheduled_simulation=False):
     if bind not in ("localhost", "127.0.0.1", "::1") and not token:
         raise ValueError("SECOND_LIVE_TOKEN muss fuer Netzwerkfreigabe gesetzt sein")
     store = ScanStore(Path(data_dir) if data_dir else ROOT / "data")
-    return ThreadingHTTPServer((bind, int(port)), make_handler(store, token, updater, guest_game, world_capture, legacy_capture, navigation_workers))
+    handler=make_handler(store, token, updater, guest_game, world_capture, legacy_capture, navigation_workers)
+    server=GameHTTPServer((bind, int(port)),handler)
+    if scheduled_simulation and handler.free_world_simulation is not None:
+        try:handler.free_world_simulation.start_simulation()
+        except BaseException:
+            server.server_close();raise
+    return server
 
 
 def main():
@@ -981,7 +995,7 @@ def main():
     cpus=available_cpu_count()
     pool=NavigationWorkers(configured_navigation_workers(os.getenv('SECOND_LIVE_NAV_WORKERS','auto'),cpus) if personal else 0)
     try:
-        srv = create_server(bind, port, data_dir, token, UpdateBridge(os.getenv("SECOND_LIVE_UPDATE_BRIDGE"), os.getenv("SECOND_LIVE_UPDATE_ADMIN_TOKEN")), guest_game=os.getenv("SECOND_LIVE_GUEST_GAME", "1") == "1",world_capture=personal,navigation_workers=pool)
+        srv = create_server(bind, port, data_dir, token, UpdateBridge(os.getenv("SECOND_LIVE_UPDATE_BRIDGE"), os.getenv("SECOND_LIVE_UPDATE_ADMIN_TOKEN")), guest_game=os.getenv("SECOND_LIVE_GUEST_GAME", "1") == "1",world_capture=personal,navigation_workers=pool,scheduled_simulation=True)
     except BaseException:
         pool.close();raise
     print(f"CPU availability: {cpus}; navigation process workers: {pool.count} (world state stays authoritative)",flush=True)

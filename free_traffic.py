@@ -1,6 +1,7 @@
 """Authoritative, arcade-style fictional vehicle traffic for Free World."""
 import math
 from bisect import bisect_left
+from functools import lru_cache
 from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
@@ -144,7 +145,13 @@ def cross3(a,b):return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b
 WORLD_AXES=((1.,0.,0.),(0.,1.,0.),(0.,0.,1.))
 
 def chassis_axes(yaw,c=None):
-    pitch=c.get('pitch',0.) if tilted(c) else 0.;roll=c.get('roll',0.) if tilted(c) else 0.
+    tilt=tilted(c)
+    return _chassis_axes(yaw,c.get('pitch',0.) if tilt else 0.,c.get('roll',0.) if tilt else 0.)
+
+@lru_cache(maxsize=4096)
+def _chassis_axes(yaw,pitch,roll):
+    # Reuse the exact (not quantized) rotation of a probed chassis across
+    # every broad phase, wall, pedestrian and vehicle SAT test.
     a,b=math.cos(yaw),math.sin(yaw);cp,sp=math.cos(pitch),math.sin(pitch);cr,sr=math.cos(roll),math.sin(roll)
     # Three.js Euler YXZ: R_y * R_x * R_z.
     return ((a*cr+b*sp*sr,cp*sr,-b*cr+a*sp*sr),
@@ -174,14 +181,21 @@ def frame_bounds(frame):
     return [[a for a,b in spans],[b-a for a,b in spans]]
 
 def frame_edges(frame):
-    _,(x,y,z),hull,_,_=frame;edges=[y]
+    _,axes,hull,_,_=frame
+    return _frame_edges(axes,tuple(tuple(p) for p in hull))
+
+@lru_cache(maxsize=4096)
+def _frame_edges(axes,hull):
+    # Collision geometry is keyed by its actual vertices and rotation.
+    # No stale pose, simplified hull or rounded angle can enter this cache.
+    x,y,z=axes;edges=[y]
     for i,a in enumerate(hull):
         b=hull[(i+1)%len(hull)];dx,dz=b[0]-a[0],b[1]-a[1]
         length=math.hypot(dx,dz)
         if length<1e-8:continue
         edge=tuple((dx*u+dz*v)/length for u,v in zip(x,z))
         if not any(abs(dot3(edge,e))>1.-1e-9 for e in edges):edges.append(edge)
-    return edges
+    return tuple(edges)
 
 def chassis_overlap(a,b):
     def separated(n):
@@ -1185,6 +1199,12 @@ class Traffic:
     def control(self,player,row,data,now):
         c=self.get(row)
         need(c is not None and c['owner']==player,'Fahrzeug nicht verfuegbar')
+        seq=data.get('driveSeq')
+        if seq is not None:
+            need(type(seq) is int and 0<=seq<=9007199254740991,'Ungueltige Steuersequenz')
+            # The fast input lane may overtake a full snapshot request.
+            # An older command must never undo a newer steering/brake input.
+            if data.get('vehicleId')!=row.get('vehicle') or seq<=row.get('driveSeq',-1):return False
         value=data.get('drive',[0.,0.])
         need(isinstance(value,list) and len(value)==2 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in value),'Ungueltige Fahrzeugsteuerung',400)
         brake=data.get('handbrake',False);need(type(brake) is bool,'Ungueltige Fahrzeugbremse',400)
@@ -1195,6 +1215,8 @@ class Traffic:
             c.update(armInput=arm[:],bucketAction=action)
         c.update(input=[0.,0.] if c.get('sinkingAt') is not None else [clamp(x,-1.,1.) for x in value],inputAt=now,handbrake=brake)
         row.update(position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
+        if seq is not None:row['driveSeq']=seq
+        return True
     def water_depth(self,x,z):
         level=self.terrain.water(x,z)
         return max(0.,level-self.terrain.height(x,z)) if level>0 else 0.

@@ -281,13 +281,13 @@ export class VillageNpcMotion {
   // A throttled render loop can also lose the start of its buffered timeline.
   if(this.time<this.samples[0].stamp-eps)this.time=Math.max(this.samples[0].stamp,stamp-this.delay);
  }
- frame(now,dt){
+ frame(now,dt,sharedTime=null){
   const samples=this.samples,last=samples.at(-1);if(!last)return null;
   const step=clamp(this.lastFrame===undefined?dt:(now-this.lastFrame)/1000,0,.25);this.lastFrame=now;
   const desired=now/1000+this.offset-this.delay;
   const rate=clamp(1+(desired-this.time)*.85,.88,1.12);
   const before=this.time;
-  this.time=Math.min(last.stamp,Math.max(before,before+step*rate));
+  this.time=Number.isFinite(sharedTime)?clamp(sharedTime,samples[0].stamp,last.stamp):Math.min(last.stamp,Math.max(before,before+step*rate));
   while(samples.length>2&&samples[1].stamp<=this.time)samples.shift();
   let a=samples[0],b=a;
   if(this.time>=last.stamp){a=last;b=last;}

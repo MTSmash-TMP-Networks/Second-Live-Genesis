@@ -673,18 +673,67 @@ function vehicleFootprint(row){
  return hull.map(([x,z])=>[p[0]+x*a+z*b,p[2]-x*b+z*a]);
 }
 function convexOverlap(a,b){
+ // Exact SAT projections without allocating four arrays for each edge.
  for(const poly of [a,b])for(let i=0;i<poly.length;i++){
   const p=poly[i],q=poly[(i+1)%poly.length],x=q[1]-p[1],z=p[0]-q[0],length=Math.hypot(x,z);
   if(length<1e-8)continue;
-  const A=a.map(p=>(p[0]*x+p[1]*z)/length),B=b.map(p=>(p[0]*x+p[1]*z)/length);
-  if(Math.min(Math.max(...A)-Math.min(...B),Math.max(...B)-Math.min(...A))<=1e-8)return false;
+  let amin=Infinity,amax=-Infinity,bmin=Infinity,bmax=-Infinity;
+  for(const p of a){const v=(p[0]*x+p[1]*z)/length;amin=Math.min(amin,v);amax=Math.max(amax,v);}
+  for(const p of b){const v=(p[0]*x+p[1]*z)/length;bmin=Math.min(bmin,v);bmax=Math.max(bmax,v);}
+  if(Math.min(amax-bmin,bmax-amin)<=1e-8)return false;
  }
  return true;
+}
+const COLLISION_AXES=[[1,0,0],[0,1,0],[0,0,1]];
+const WALKER_HULL=[[-.25,-.25],[.25,-.25],[.25,.25],[-.25,.25]];
+const satDot3=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const satCross3=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const vehicleTilted=c=>!!c.bodyPhysics&&(Math.abs(c.pitch||0)>.001||Math.abs(c.roll||0)>.001);
+function collisionFrame(c){
+ const [w,h,l]=vehicleSize(c),a=Math.cos(c.yaw),b=Math.sin(c.yaw),cp=Math.cos(c.pitch||0),sp=Math.sin(c.pitch||0),cr=Math.cos(c.roll||0),sr=Math.sin(c.roll||0);
+ // Identical YXZ orientation and convex hull extrusion to free_traffic.py.
+ const axes=[[a*cr+b*sp*sr,cp*sr,-b*cr+a*sp*sr],[-a*sr+b*sp*cr,cp*cr,b*sr+a*sp*cr],[b*cp,-sp,a*cp]];
+ return {p:c.position,axes,hull:c.collisionShape?.hull||[[-w/2,-l/2],[w/2,-l/2],[w/2,l/2],[-w/2,l/2]],base:vehicleBase(c),height:h};
+}
+function collisionSpan(f,n){
+ const nx=satDot3(n,f.axes[0]),ny=satDot3(n,f.axes[1]),nz=satDot3(n,f.axes[2]),offset=satDot3(f.p,n);
+ let lo=Infinity,hi=-Infinity;
+ for(const [x,z] of f.hull){const v=nx*x+nz*z;lo=Math.min(lo,v);hi=Math.max(hi,v);}
+ const u=ny*f.base,v=ny*(f.base+f.height);
+ return [offset+lo+Math.min(u,v),offset+hi+Math.max(u,v)];
+}
+function collisionEdges(f){
+ const [x,y,z]=f.axes,edges=[y],hull=f.hull;
+ for(let i=0;i<hull.length;i++){
+  const a=hull[i],b=hull[(i+1)%hull.length],dx=b[0]-a[0],dz=b[1]-a[1],length=Math.hypot(dx,dz);
+  if(length<1e-8)continue;
+  const e=x.map((v,j)=>(dx*v+dz*z[j])/length);
+  if(!edges.some(v=>Math.abs(satDot3(v,e))>1-1e-9))edges.push(e);
+ }
+ return edges;
+}
+function collisionOverlap(a,b){
+ const separated=n=>{
+  const length=Math.sqrt(satDot3(n,n));if(length<1e-8)return false;
+  const A=collisionSpan(a,n),B=collisionSpan(b,n);
+  return Math.min(A[1]-B[0],B[1]-A[0])<=1e-8*length;
+ };
+ if(COLLISION_AXES.some(separated))return false;
+ const ae=collisionEdges(a),be=collisionEdges(b);
+ for(const edges of [ae,be])if(separated(edges[0])||edges.slice(1).some(e=>separated(satCross3(edges[0],e))))return false;
+ return !ae.some(u=>be.some(v=>separated(satCross3(u,v))));
 }
 export function vehicleBlocked(rows,x,y,z,height=1.6){
  for(const c of rows||[]){
   if(c.towed||!c.position)continue;
   const [w,h,l]=vehicleSize(c),base=c.position[1]+vehicleBase(c),dx=x-c.position[0],dz=z-c.position[2];
+  if(vehicleTilted(c)){
+   // Conservative rejection first; do not flatten a pitched/rolled car.
+   const reach=Math.hypot(w,h,l)+Math.abs(vehicleBase(c))+.36;
+   if(Math.abs(dx)>reach||Math.abs(dz)>reach||y+height<c.position[1]-reach||y>c.position[1]+reach)continue;
+   if(collisionOverlap(collisionFrame(c),{p:[x,y+.015,z],axes:COLLISION_AXES,hull:WALKER_HULL,base:0,height:height-.015}))return true;
+   continue;
+  }
   if(y+height<=base||y+.015>=base+h||Math.abs(dx)>Math.hypot(w,l)/2+.36||Math.abs(dz)>Math.hypot(w,l)/2+.36)continue;
   // Same body rectangle and original footprint as the host.
   if(convexOverlap(vehicleFootprint(c),[[x-.25,z-.25],[x+.25,z-.25],[x+.25,z+.25],[x-.25,z+.25]]))return true;
@@ -756,16 +805,20 @@ export class VehicleMotion{
   if(this.samples.at(-1)?.time===time)this.samples[this.samples.length-1]=sample;else this.samples.push(sample);
   while(this.samples.length>24||this.samples.length>2&&time-this.samples[0].time>2400)this.samples.shift();
  }
- frame(now,own=false){
+ frame(now,own=false,sharedTime=null){
   if(!this.samples.length)return null;
   const last=this.samples.at(-1);
   // Use a continuous playback clock. Increasing the jitter buffer should
   // gently slow playback, NOT clamp the playhead to a newly earlier target.
   // Never extrapolate through the last confirmed authoritative collision.
-  const delay=own?bounded(Math.max(this.cadence*2.15+30,this.arrivalHigh*1.4+this.jitter*1.5+35),145,480):360;
+  const delay=own?bounded(Math.max(this.cadence*1.35+15,this.arrivalHigh*1.15+this.jitter*1.5+25),90,480):360;
   this.delayMs=delay;
   const first=this.samples[0].time,desired=now-this.offset-delay,target=bounded(desired,first,last.time);
-  if(own&&Number.isFinite(this.playhead)&&this.lastFrame!==null){
+  if(Number.isFinite(sharedTime)){
+   // One confirmed clock for the driver and nearby traffic. No extrapolation
+   // through a wall or car; each actor remains bounded by its own samples.
+   this.playhead=bounded(sharedTime,first,last.time);
+  }else if(own&&Number.isFinite(this.playhead)&&this.lastFrame!==null){
    const elapsed=bounded(now-this.lastFrame,0,150);
    this.playhead=Math.max(first,this.playhead);
    if(!this.primed&&(desired>=first||this.playhead>first+.01))this.primed=true;
@@ -1598,7 +1651,7 @@ export class VehicleServiceView{
   }
   root.visible=false;
  }
- step(player,dt,now,time,scoped=false,own=false,first=false){
+ step(player,dt,now,time,scoped=false,own=false,first=false,sharedTime=null,ownSample=null){
   if(typeof window!=='undefined')for(const [name,retry] of this.retryModels){
    if(now<retry.at)continue;this.retryModels.delete(name);
    if(retry.building)void this.importBuilding(...retry.args);else void this.importVehicle(...retry.args);
@@ -1606,7 +1659,7 @@ export class VehicleServiceView{
   }
   if(this.station)this.station.visible=Math.hypot(this.station.position.x-player.x,this.station.position.z-player.z)<(scoped?345:145);
   this.renderPose=null;if(!this.truck||!this.row)return;
-  const pose=this.motion.frame(now,own)||this.row;this.renderPose=pose;this.truck.position.set(...pose.position);this.truck.rotation.set(pose.pitch||0,pose.yaw,pose.roll||0,'YXZ');
+  const pose=ownSample||this.motion.frame(now,own,sharedTime)||this.row;this.renderPose=pose;this.truck.position.set(...pose.position);this.truck.rotation.set(pose.pitch||0,pose.yaw,pose.roll||0,'YXZ');
   if(this.ramp){
    if(this.medical){
     const q=this.row.stretcher;this.ramp.visible=this.row.phase==='loading'&&Array.isArray(q);
@@ -1853,9 +1906,10 @@ export class TrafficView{
   for(const a of this.cars.values()){
    const p=a.root.position,[w,h,l]=vehicleSize(a.row),base=p.y+vehicleBase(a.row);
    // Reject distant cars before allocating a pose or transforming a hull.
-   const reach=Math.hypot(w,l)/2+.36;
-   if(a.row.towed||y+height<=base||y+.015>=base+h||Math.abs(x-p.x)>reach||Math.abs(z-p.z)>reach)continue;
-   if(vehicleBlocked([{...a.row,position:p.toArray(),yaw:a.root.rotation.y}],x,y,z,height))return true;
+   const tilted=!!a.row.bodyPhysics&&(Math.abs(a.root.rotation.x)>.001||Math.abs(a.root.rotation.z)>.001);
+   const reach=tilted?Math.hypot(w,h,l)+Math.abs(vehicleBase(a.row))+.36:Math.hypot(w,l)/2+.36;
+   if(a.row.towed||(!tilted&&(y+height<=base||y+.015>=base+h))||Math.abs(x-p.x)>reach||Math.abs(z-p.z)>reach)continue;
+   if(vehicleBlocked([{...a.row,position:p.toArray(),yaw:a.root.rotation.y,pitch:a.root.rotation.x,roll:a.root.rotation.z}],x,y,z,height))return true;
   }
   for(const v of [this.service,this.medical]){
    if(v.renderPose&&v.row&&vehicleBlocked([{...v.row,...v.renderPose}],x,y,z,height))return true;
@@ -1937,6 +1991,10 @@ export class TrafficView{
  }
  step(dt,player,own,first,night,now=performance.now(),scoped=false){
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now,scoped);
+  const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
+  const ownSample=ownMotion?.frame(now,true)||null;
+  const sharedTime=ownSample&&Number.isFinite(ownMotion.playhead)?ownMotion.playhead:null;
+  this.presentationTime=Number.isFinite(sharedTime)?sharedTime/1000:null;
   // Prioritize the occupied vehicle, then the nearest upcoming real model.
   const ordered=this.streaming?[...this.cars.values()].sort((a,b)=>
    (a.row.id===own?-1e6:Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z))-
@@ -1949,7 +2007,7 @@ export class TrafficView{
    if(u.realistic||u.realisticStatus==='loading'||now<(u.realisticRetryAt||0))return;
    prepareRealistic(root,u.character,CHARACTER_OPTIONS);driverBusy=true;this.driverLoadAt=now;
   };
-  this.service.step(player,dt,now,this.time,scoped,own==='tow-service',first);this.medical.step(player,dt,now,this.time,scoped,own==='ambulance',first);
+  this.service.step(player,dt,now,this.time,scoped,own==='tow-service',first,sharedTime,own==='tow-service'?ownSample:null);this.medical.step(player,dt,now,this.time,scoped,own==='ambulance',first,sharedTime,own==='ambulance'?ownSample:null);
    for(const v of [this.service,this.medical]){
     if(v.contactShadow)v.contactShadow.mesh.visible=false;
     if(!v.truck||!v.renderPose||!v.truck.visible)continue;
@@ -1963,7 +2021,7 @@ export class TrafficView{
    }
   this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){
-   const r=a.row,pose=a.motion.frame(now,r.id===own),target=new THREE.Vector3(...(pose?.position||r.position));
+   const r=a.row,pose=r.id===own?ownSample:a.motion.frame(now,false,sharedTime),target=new THREE.Vector3(...(pose?.position||r.position));
    if(pose||a.root.position.distanceTo(target)>12)a.root.position.copy(target);else a.root.position.lerp(target,r.id===own?1-Math.exp(-dt*22):t);
    if(pose)a.root.rotation.y=pose.yaw;else a.root.rotation.y+=angleDelta(a.root.rotation.y,r.yaw)*(r.id===own?1-Math.exp(-dt*22):t);
    const truck=this.service.renderPose;
@@ -2088,5 +2146,5 @@ export class TrafficView{
   if(this.fireFX){const actors=new Map(this.cars);for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});this.fireFX.step(actors,player,this.time,now,this.performance);}
   return ownPose;
  }
- clear(){this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.presentationTime=null;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }
