@@ -1362,6 +1362,37 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertGreater(car['speed'],0.)
                 self.assertLess(npc['hp'],100)
 
+    def test_pedestrian_vehicle_index_keeps_exact_collision_results(self):
+        import random
+        import free_traffic as traffic_module
+        from free_traffic import Traffic
+        traffic=Traffic.__new__(Traffic)
+        traffic.service=None;traffic.medical=None
+        traffic.cars={}
+        rng=random.Random(741)
+        for i in range(40):
+            car={'id':str(i),'position':[rng.uniform(-100,100),rng.uniform(0,3),rng.uniform(-100,100)],
+                 'yaw':rng.uniform(-math.pi,math.pi),'bodyPhysics':True,
+                 'pitch':rng.uniform(-.6,.6),'roll':rng.uniform(-.35,.35),'towed':i%9==0}
+            if i%2==0:car['collisionShape']={'size':[2.,1.6,4.4],'base':.12,
+                'hull':[[-.8,-2.2],[.8,-2.2],[1.,-1.6],[1.,1.6],[.8,2.2],[-.8,2.2],[-1.,1.6],[-1.,-1.6]]}
+            traffic.cars[car['id']]=car
+        index=traffic.pedestrian_vehicle_index()
+        points=[[rng.uniform(-130,130),rng.uniform(-.5,4),rng.uniform(-130,130)] for _ in range(300)]
+        for car in traffic.cars.values():
+            x,y,z=car['position']
+            points.extend([[x+dx,y-.085,z+dz] for dx in (-2.,0.,2.) for dz in (-2.,0.,2.)])
+        with patch.object(traffic_module,'intersects',wraps=traffic_module.intersects) as exact:
+            old=[traffic.walk_blocked(p) for p in points]
+            original_count=exact.call_count;exact.reset_mock()
+            new=[traffic.walk_blocked(p,car_index=index) for p in points]
+            self.assertEqual(new,old)
+            self.assertGreater(sum(new),0)
+            self.assertLess(exact.call_count,original_count/4)
+        for car in traffic.cars.values():
+            p=car['position']
+            self.assertEqual(traffic.walk_blocked(p,ignore=car['id']),traffic.walk_blocked(p,ignore=car['id'],car_index=index))
+
     def test_vehicle_pedestrian_overlap_recovery(self):
         from free_world import FreeWorld
         from free_traffic import intersects

@@ -279,6 +279,45 @@ mp=mapMath.minimapProject(-1,0,{x:0,z:0,yaw:Math.PI/2},10);assert.ok(Math.abs(mp
 mp=mapMath.minimapEdge([96,996]);assert.equal(mp[0],96);assert.equal(mp[1],173);
 assert.ok(game.includes('updateMinimap(now,vr)')&&game.includes("renderer.renderStudio(canvas,dt,$('character-preview'))"));
 console.log('Unified phone navigation and heading-up minimap projection passed');
+{
+ const {FramePacer,presentationPolicy,normalizedFrameLimit,freeSnapshotInterval,freeControlInterval}=new Function(
+  getPart('class FramePacer{','const framePacer=new FramePacer();')+
+  'return {FramePacer,presentationPolicy,normalizedFrameLimit,freeSnapshotInterval,freeControlInterval};')();
+ assert.equal(normalizedFrameLimit(null),60);assert.equal(normalizedFrameLimit('120'),120);
+ assert.equal(normalizedFrameLimit('0'),0);assert.equal(normalizedFrameLimit('garbage'),60);
+ for(const hz of [59.94,60,90,120,144,165,240]){
+  for(const cap of [60,120,0]){
+   const p=new FramePacer(),duration=10000;
+   let rendered=0,elapsed=0;
+   for(let i=0;i<Math.floor(duration*hz/1000);i++){
+    if(p.allow(i*1000/hz,'play',cap)){rendered++;elapsed+=p.rawMs;}
+   }
+   const expected=Math.min(hz,cap||hz)*duration/1000;
+   assert.ok(Math.abs(rendered-expected)<=2,'cadence '+hz+'/'+cap+' got '+rendered+' expected '+expected);
+   assert.ok(Math.abs(elapsed-duration)<75,'accepted frames preserve elapsed time');
+  }
+ }
+ const p=new FramePacer();
+ assert.ok(p.allow(0,'play',60));assert.equal(p.allow(5,'play',60),false);
+ assert.ok(p.allow(5000,'play',60));assert.equal(p.allow(5001,'play',60),false,'no catch-up burst');
+ assert.equal(p.allow(5010,'hidden',0),false);
+ assert.equal(p.allow(60000,'hidden',0),false);
+ assert.ok(p.allow(60001,'play',60));assert.ok(p.rawMs<=17,'no accumulated background time');
+ assert.ok(p.allow(60002,'menu',20));assert.equal(p.allow(60020,'menu',20),false);
+ assert.ok(p.allow(60003,'xr',0));assert.ok(p.allow(60004,'xr',0));
+ const policy={hidden:false,focused:true,playing:true,studio:false,vr:false,limit:120};
+ assert.deepEqual(presentationPolicy(policy),{mode:'play',rate:120});
+ assert.deepEqual(presentationPolicy({...policy,playing:false}),{mode:'menu',rate:20});
+ assert.deepEqual(presentationPolicy({...policy,studio:true}),{mode:'studio',rate:60});
+ assert.deepEqual(presentationPolicy({...policy,hidden:true}),{mode:'hidden',rate:0});
+ assert.deepEqual(presentationPolicy({...policy,hidden:true,vr:true}),{mode:'xr',rate:0});
+ assert.equal(freeSnapshotInterval(true,false,false,250),50);
+ assert.equal(freeSnapshotInterval(false,false,false,250),250);
+ assert.equal(freeSnapshotInterval(true,true,false,250),500);
+ assert.equal(freeSnapshotInterval(true,true,true,250),1000);
+ assert.equal(freeControlInterval(false),150);assert.equal(freeControlInterval(true),500);
+}
+console.log('Frame deadline pacing, actual elapsed time, idle/hidden behavior, XR bypass and poll cadence verified');
 
 assert.ok(ids.includes('phone-app-free')&&ids.includes('phone-page-free')&&ids.includes('free-texture-upload')&&ids.includes('free-hud'));
 assert.ok(game.includes("freeEnabled=health.free_world===true"));

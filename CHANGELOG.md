@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.77
+
+- Add persistent 60/120/display-rate presentation limits, deadline-based pacing without catch-up bursts, 20 FPS visible-menu cadence and hidden-tab render suspension. Keep native XR timing, authoritative physics and control sequencing.
+- Reduce inactive snapshot and hidden hotel-preview work without abandoning leases or changing active-driving input cadence. Repeat unchanged idle controls at 500 ms (below the existing 800 ms stale guard); prevent local movement in an unfocused menu loop.
+- Reuse exact stationary contact-shadow projections and suppress identical GPU buffer uploads; invalidate on pose and terrain changes. Reuse unchanged imported-model transforms, traffic ranking data and vector/quaternion scratch objects.
+- Index exact vehicle bounds once for post-traffic pedestrian recovery; retain the complete original narrow-phase SAT checks. Add indexed/full-scan parity and operation-count regression, 21 display/cap combinations and geometry cache regressions.
+- Preserve existing model, texture, lighting and visibility quality choices. Actual device temperature, sustained FPS and power consumption remain to be measured.
+
 ## 0.15.76
 
 - Schedule the authoritative Free World independently of request cadence; maintain existing fixed integration steps, bounded catch-up and one authoritative state.

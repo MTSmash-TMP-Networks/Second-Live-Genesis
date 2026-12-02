@@ -45,6 +45,7 @@ export class RoomModels{
   this.impacts=impacts;
   this.root=new THREE.Group();this.root.name='Private imported room models';scene.add(this.root);
   this.entries=new Map();this.queue=[];this.active=false;this.boxes=[];
+  this.bodyRotation=new THREE.Quaternion();this.bodyPosition=new THREE.Vector3();this.bodyOffset=new THREE.Vector3();
  }
  sync(rows,fetchBytes){
   this.fetchBytes=fetchBytes;
@@ -69,11 +70,17 @@ export class RoomModels{
  physicsModels(){return [...this.entries.values()].filter(e=>e.root&&e.status==='ready').map(e=>({row:e.row,size:e.size}));}
  drawBody(id,body,hp,extent=null){
   const e=this.entries.get(id);if(!e?.root)return false;
-  const root=e.root,rot=new THREE.Quaternion(...(body.q||[0,0,0,1]));
+  const root=e.root,rot=body.q?this.bodyRotation.set(...body.q):this.bodyRotation.identity();
   const scale=extent??e.row.extent;
-  root.visible=hp>0;root.scale.setScalar(scale);
-  root.quaternion.copy(rot);root.position.set(...body.p).add(new THREE.Vector3(0,-Math.max(.015,e.size[1]*scale)/2,0).applyQuaternion(rot));
-  root.updateWorldMatrix(true,true);return true;
+  const pos=this.bodyPosition.set(...body.p).add(this.bodyOffset.set(0,-Math.max(.015,e.size[1]*scale)/2,0).applyQuaternion(rot));
+  root.visible=hp>0;
+  // Imported furnishings are static GLTF scenes. Skip the redundant
+  // explicit recursive refresh only on the exact same body and parent.
+  // Three.js still updates scene transforms normally at render time.
+  if(e.drawn&&e.drawnParent===root.parent&&root.position.equals(pos)&&root.quaternion.equals(rot)&&
+     root.scale.x===scale&&root.scale.y===scale&&root.scale.z===scale)return true;
+  root.scale.setScalar(scale);root.quaternion.copy(rot);root.position.copy(pos);
+  root.updateWorldMatrix(true,true);e.drawn=true;e.drawnParent=root.parent;return true;
  }
  retry(id){
   const old=this.entries.get(id);if(!old||old.status!=='error')return;

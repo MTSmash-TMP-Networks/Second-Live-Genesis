@@ -1949,6 +1949,24 @@ import {makeVehicleContactShadow,updateVehicleContactShadow} from './free_traffi
  traffic.clear();assert.equal(shadow.mesh.parent,null);
 }
 console.log('Vehicle shadow follows interpolated chassis every frame without stale sun-map casting');
+{
+ const shadow=makeVehicleContactShadow(),root=new THREE.Group(),doc={half:2,step:2,heights:Array(9).fill(0),lakes:[]};
+ root.position.set(0,.085,0);updateVehicleContactShadow(shadow,root,doc,0,0);
+ const attr=shadow.mesh.geometry.attributes.position,first=attr.version,projection=shadow.sample;
+ for(let i=0;i<600;i++)updateVehicleContactShadow(shadow,root,doc,0,0);
+ assert.equal(attr.version,first);assert.equal(shadow.sample,projection);
+ root.position.y=.2;updateVehicleContactShadow(shadow,root,doc,1,0);
+ assert.equal(attr.version,first);assert.ok(shadow.mesh.material.opacity<.25);
+ root.position.x=.25;updateVehicleContactShadow(shadow,root,doc,0,0);
+ assert.equal(shadow.mesh.position.x,.25);assert.equal(attr.version,first,'flat moving road needs no vertex re-upload');
+ doc.heights.fill(70);root.position.y=.785;updateVehicleContactShadow(shadow,root,doc,0,1);
+ assert.ok(attr.version>first);assert.ok(Math.abs(attr.getY(0)-.81)<1e-6);
+ doc.heights[4]=120;updateVehicleContactShadow(shadow,root,doc,0,2);
+ const before=attr.array.slice();root.rotation.y=.6;updateVehicleContactShadow(shadow,root,doc,0,2);
+ assert.equal(shadow.mesh.rotation.y,.6);assert.ok(before.some((v,i)=>v!==attr.array[i]));
+ shadow.mesh.geometry.dispose();shadow.mesh.material.dispose();shadow.texture.dispose();
+}
+console.log('Exact contact-shadow projection reuse, GPU upload avoidance and terrain-edit invalidation verified');
 
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);

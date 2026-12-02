@@ -32,7 +32,8 @@ function updatePerformanceHud(now,jsMs){
   'SECOND LIVE · FREE WORLD · F3',
   freePerf.profile.name+' | '+(freePerf.fps?freePerf.fps.toFixed(1)+' FPS':'FPS werden gemessen')+' | '+freePerf.ms.toFixed(1)+' ms/Frame',
   'Frame-Max: '+freePerf.peakMs.toFixed(1)+' ms | Hänger ≥100 ms: '+freePerf.stalls+' | letzter: '+freePerf.lastStallMs.toFixed(1)+' ms',
-  'JS + Renderübergabe: '+jsMs.toFixed(1)+' ms',
+  'Bildlimit: '+(frameLimit||'Unbegrenzt')+' | Modus '+framePacer.mode+' | Frames '+framePacer.rendered+' | übersprungene Display-Takte '+framePacer.skipped,
+   'JS + Renderübergabe: '+jsMs.toFixed(1)+' ms',
   'Spitzen seit Eintritt (ms): Verkehr '+(freePeaks.traffic||0).toFixed(1)+' | NPC/Welt '+(freePeaks.actors||0).toFixed(1)+' | Wetter/Licht '+(freePeaks.sky||0).toFixed(1),
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
@@ -313,7 +314,9 @@ function returnToRoom(message='Du bist wieder in deinem Zimmer.',notify=true){
 }
 async function updateLobby(){
  const visit=lobbyState;if(!visit||visit.sending||lobbyTransition)return;
- visit.sending=true;
+ const now=performance.now(),interval=document.hidden?1000:!canPlay()||!document.hasFocus()?500:LOBBY_LAYOUT.pollMilliseconds;
+ if(now-(visit.lastPollAt??-Infinity)<interval-5)return;
+ visit.lastPollAt=now;visit.sending=true;
  try{
   const result=await lobbyRequest({action:'update',lease:visit.lease,position:[player.x,player.y,player.z],yaw:player.yaw,stance:player.stance});
   if(lobbyState!==visit)return;
@@ -526,7 +529,7 @@ function applyRoomPreview(result){
  syncRoomClock();s.revision=result.revision;
 }
 async function pollRoomWindow(){
- if(!inSharedRoom()||!roomWorld||roomWindowPending||!wantsWindow())return;
+ if(document.hidden||!inSharedRoom()||!roomWorld||roomWindowPending||!wantsWindow())return;
  const now=performance.now();
  if(now-roomWindowAt<2000)return;
  const epoch=roomViewEpoch,profile=accountProfile,controller=new AbortController();
@@ -1201,7 +1204,8 @@ function freeControlPoll(s,now){
  // One small request in flight, coalesce inputs to the newest key state.
  if(!s.vehicle||s.controlPending||lobbyTransition)return;
  const payload=freeDrivePayload(s),key=JSON.stringify([s.vehicle,s.life,payload]);
- if(key===s.controlKey&&now-(s.controlSentAt??-Infinity)<150)return;
+ const interval=freeControlInterval(!canPlay()||document.hidden||!document.hasFocus()||studioOpen);
+ if(key===s.controlKey&&now-(s.controlSentAt??-Infinity)<interval)return;
  s.controlKey=key;s.controlSentAt=now;
  const started=performance.now(),p=freeRequest({action:'drive_input',lease:s.lease,life:s.life,...freeDriveCommand(s,payload)})
   .then(result=>{if(freeState===s){s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);s.controlRtt=performance.now()-started;}})
@@ -1230,7 +1234,7 @@ function freePoll(){
  const now=performance.now();
  freeControlPoll(s,now);
  if(s.pending||s.editing)return;
- const interval=s.vehicle?50:FREE_LAYOUT.pollMilliseconds;
+ const interval=freeSnapshotInterval(!!s.vehicle,!canPlay()||!document.hasFocus()||studioOpen,document.hidden,FREE_LAYOUT.pollMilliseconds);
  if(now-(s.lastPollAt??-Infinity)<interval)return;s.lastPollAt=now;
  const p=freeRequest(freeMove(s)).then(result=>applyFreeSnapshot(s,result)).catch(e=>{
   if(freeState!==s)return;
@@ -1336,8 +1340,14 @@ async function freeRefreshModelLibrary(){
  }catch(e){$('free-model-message').textContent=e.message;}
 }
 function updateNpcDialogue(){
- const box=$('npc-social-dialogue'),npc=freeState&&!freeState.vehicle&&canPlay()&&!studioOpen?(freeState.npcs||[]).filter(n=>n.dialogue&&n.hp>0&&Math.hypot(n.position[0]-player.x,n.position[2]-player.z)<4.5&&Math.abs(n.position[1]-player.y)<1.5).sort((a,b)=>Math.hypot(a.position[0]-player.x,a.position[2]-player.z)-Math.hypot(b.position[0]-player.x,b.position[2]-player.z))[0]:null;
- box.hidden=!npc;if(npc&&box.textContent!==npc.dialogue)box.textContent=npc.dialogue;
+ const box=$('npc-social-dialogue');let npc=null,best=4.5;
+ if(freeState&&!freeState.vehicle&&canPlay()&&!studioOpen)for(const n of freeState.npcs||[]){
+  if(!n.dialogue||n.hp<=0||Math.abs(n.position[1]-player.y)>=1.5)continue;
+  const d=Math.hypot(n.position[0]-player.x,n.position[2]-player.z);
+  if(d<best){best=d;npc=n;}
+ }
+ if(box.hidden!==!npc)box.hidden=!npc;
+ if(npc&&box.textContent!==npc.dialogue)box.textContent=npc.dialogue;
 }
 function updateVehicleGauge(pose){
  const gauge=$('vehicle-gauge'),visible=!!pose&&!!freeState?.vehicle&&canPlay()&&!studioOpen;
@@ -1766,7 +1776,23 @@ const stick=$('stick');let stickId=null;function moveStick(e){let r=stick.getBou
 canvas.addEventListener('pointerdown',e=>{if(!canPlay()||posture?.sleeping||(!mobile&&document.pointerLockElement===canvas))return;if(look)return;look={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);});canvas.addEventListener('pointermove',e=>{if(!look||look.id!==e.pointerId||!canPlay()||posture?.sleeping)return;const sensitivity=scopeZoom ? .002 : .005;changeLook(e.clientX-look.x,e.clientY-look.y,sensitivity);look.x=e.clientX;look.y=e.clientY;});for(const n of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(n,e=>{if(look?.id===e.pointerId)look=null;});
 for(const [id,fn] of [['touchInteract',interact],['touchSecondary',()=>{if(freeState&&freeHeld)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(!posture&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});const fireButton=$('touchFire');fireButton.addEventListener('pointerdown',e=>{e.preventDefault();if(!canPlay()||triggerPointer!==null)return;void audio.unlock();if(freeState)freePrimary();else pressTrigger();if(triggerHeld){triggerPointer=e.pointerId;fireButton.setPointerCapture?.(e.pointerId);}});
 for(const event of ['pointerup','pointercancel','lostpointercapture'])fireButton.addEventListener(event,e=>{if(triggerPointer===e.pointerId)releaseTrigger();});
-window.addEventListener('blur',()=>{clearControls();audio.stopAll();});document.addEventListener('visibilitychange',()=>{if(document.hidden)clearControls();});
+function refreshPresentationActivity(){
+ framePacer.reset();
+ if(freeState){
+  freeState.lastPollAt=-Infinity;
+  // Request the current braking controls immediately on blur/hide.
+  // Sequence numbers and the existing stale-input brake protect against
+  // queued requests and browsers throttling background timers.
+  freeControlPoll(freeState,performance.now());
+ }
+ if(lobbyState)lobbyState.lastPollAt=-Infinity;
+}
+window.addEventListener('blur',()=>{clearControls();audio.stopAll();refreshPresentationActivity();});
+window.addEventListener('focus',refreshPresentationActivity);
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){clearControls();audio.stopAll();}
+ refreshPresentationActivity();
+});
 
 // The HUD map is a local 2D projection of the actual game layout, not a second
 // WebGL scene. Only the local room and the already shared corridor are shown.
@@ -1883,14 +1909,59 @@ function updateMinimap(now,vr=false){
  if(freeState)freePhasePeak('map',mapStart);
 }
 
-let prev=performance.now();
+// Display pacing is independent of input and authoritative network ticks.
+// Deadlines avoid half-rate rendering on 59.94 Hz displays and discard
+// missed frames instead of accumulating catch-up work after a stall.
+class FramePacer{
+ constructor(){this.mode=null;this.limit=null;this.nextAt=0;this.last=null;this.rawMs=0;this.rendered=0;this.skipped=0;}
+ allow(now,mode,limit){
+  const changed=mode!==this.mode||limit!==this.limit;
+  if(changed){this.mode=mode;this.limit=limit;this.nextAt=now;this.last=null;}
+  if(mode==='hidden'){this.skipped++;return false;}
+  if(limit>0&&now+.5<this.nextAt){this.skipped++;return false;}
+  this.rawMs=this.last===null?Math.min(1000/(limit||60),1000/60):Math.max(0,now-this.last);
+  this.last=now;this.rendered++;
+  if(limit>0){
+   const period=1000/limit;
+   this.nextAt+=period;
+   if(this.nextAt<=now+.5)this.nextAt=now+period;
+  }
+  return true;
+ }
+ reset(){this.mode=null;this.last=null;}
+}
+function presentationPolicy({hidden,focused,playing,studio,vr,limit}){
+ if(vr)return {mode:'xr',rate:0};
+ if(hidden)return {mode:'hidden',rate:0};
+ if(studio&&focused)return {mode:'studio',rate:Math.min(limit||60,60)};
+ if(!focused||!playing)return {mode:'menu',rate:20};
+ return {mode:'play',rate:limit};
+}
+function normalizedFrameLimit(value){return ['60','120','0'].includes(String(value))?Number(value):60;}
+function freeControlInterval(idle){return idle?500:150;}
+function freeSnapshotInterval(driving,idle,hidden,walkingInterval){
+ const active=driving?50:walkingInterval;
+ return Math.max(active,hidden?1000:idle?500:0);
+}
+const framePacer=new FramePacer();
+let frameLimit=60;
 function frame(now,xrFrame){
-  const frameStart=performance.now(),rawMs=now-prev;
-  let dt=Math.max(0,Math.min(.035,rawMs/1000));prev=now;
-  if(freeState&&freePerf){if(canPlay()&&!document.hidden&&document.hasFocus()&&!studioOpen){const profile=freePerf.sample(rawMs);freeView.setPerformance(freeState.vehicle?drivingWorldProfile(profile):profile);}else freePerf.resetWindow();}
+  const policy=presentationPolicy({hidden:document.hidden,focused:document.hasFocus(),playing:canPlay(),studio:studioOpen,vr:!!renderer.xrMode?.active,limit:frameLimit});
+  const oldMode=framePacer.mode,oldRate=framePacer.limit;
+  if(!framePacer.allow(now,policy.mode,policy.rate))return;
+  const frameStart=performance.now(),rawMs=framePacer.rawMs;
+  // Menus still advance local fixed-step room physics. Hidden tabs do not
+  // accumulate a giant time step; active walking/collision keeps its cap.
+  let dt=Math.max(0,Math.min(policy.mode==='menu'?.10:.035,rawMs/1000));
+  if(freeState&&freePerf){
+   if(policy.mode==='play'){
+    if(oldMode!==policy.mode||oldRate!==policy.rate)freePerf.resetWindow();
+    const profile=freePerf.sample(rawMs);freeView.setPerformance(freeState.vehicle?drivingWorldProfile(profile):profile);
+   }else freePerf.resetWindow();
+  }
   if(studioOpen){$('minimap').hidden=true;updateAvatarModelStatus();renderer.renderStudio(canvas,dt,$('character-preview'));return;}
   const vr=!!renderer.xrMode?.active;const xrInput=vr?renderer.xrMode.inputs(xrFrame):null;
-  if(canPlay()&&!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition){
+  if((policy.mode==='play'||policy.mode==='xr')&&canPlay()&&!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition){
     stepReload(dt);stepTrigger(dt);
     if(vr)player.yaw+=xrInput.turn;
     let f=vr?xrInput.move[1]:Number(keys.has('KeyW'))-Number(keys.has('KeyS'))+touchMove[1],s=vr?xrInput.move[0]:Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+touchMove[0],a=player.yaw+(vr?xrInput.headYaw:0);
@@ -1925,7 +1996,7 @@ function frame(now,xrFrame){
     if(freeState&&player.vy>0&&freeWalkBlocked(freeState,player.x,nextY,player.z,player.stance==='crouch'?1.12:1.6))player.vy=0;
     else{player.y=nextY;if(player.y===ground)player.vy=0;}
   }
-  if(!canPlay()||posture||lobbyTransition){if(player.stance==='sprint')player.stance='walk';}
+  if(policy.mode==='menu'||!canPlay()||posture||lobbyTransition){if(player.stance==='sprint')player.stance='walk';}
   const eyeTarget=player.stance==='crouch'?1.10:1.65;
   player.eyeHeight+=(eyeTarget-player.eyeHeight)*Math.min(1,dt*13);
   if(debris.length>80)debris.splice(0,debris.length-80);
@@ -1973,8 +2044,9 @@ function frame(now,xrFrame){
   if(freeState){
     $('npc-greeting').hidden=true;renderer.equip(equipped,first&&!scopeZoom);
     const skyStart=performance.now(),phase=freeView.updateSky(now,player,scopeZoom),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
-    $('free-time').textContent=String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
-    const weather=freeView.weather.state;$('free-weather').textContent=weather.label;
+    const timeLabel=String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
+    if($('free-time').textContent!==timeLabel)$('free-time').textContent=timeLabel;
+    const weather=freeView.weather.state;if($('free-weather').textContent!==weather.label)$('free-weather').textContent=weather.label;
     if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered,weather.thunder);
     freePhasePeak('sky',skyStart);const actorStart=performance.now();
     freeView.step(dt,player,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat);
@@ -2049,7 +2121,14 @@ async function setupXR(){
   };
 }
 
-const qualityChoice=$('quality'), lightChoice=$('lighting'), status=$('assetstatus');
+const qualityChoice=$('quality'), lightChoice=$('lighting'), status=$('assetstatus'), frameChoice=$('frame-limit');
+try{frameLimit=normalizedFrameLimit(localStorage.getItem('sl_frame_limit'));}catch{}
+frameChoice.value=String(frameLimit);
+frameChoice.addEventListener('change',()=>{
+ frameLimit=normalizedFrameLimit(frameChoice.value);frameChoice.value=String(frameLimit);
+ try{localStorage.setItem('sl_frame_limit',String(frameLimit));}catch{}
+ framePacer.reset();freePerf?.resetWindow();performanceHudAt=-Infinity;
+});
 showPhonePage('welcome');updatePhone();
 qualityChoice.value=sessionStorage.getItem('sl_quality')||'auto';
 lightChoice.value=sessionStorage.getItem('sl_lighting')||'lebombo';
@@ -2073,6 +2152,6 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
     status.textContent='Fotomaterialien und Rapier-Physik bereit';
     graphicsReady=true;$('start').disabled=false;authButtons();
     if(accountsEnabled){try{if(protectedGame)token=$('token').value;applyAccount(await api('/api/account',{action:'profile'}));showAccountResume();}catch(e){if(e.status!==401)console.warn('Konto:',e.message);}}else renderer.setCharacter({avatar:DEFAULT_CHARACTER});
-    prev=performance.now();renderer.setLoop(frame);setupXR();
+    framePacer.reset();renderer.setLoop(frame);setupXR();
   }catch(e){console.error(e);status.textContent='Grafik konnte nicht geladen werden: '+e.message;$('error').hidden=false;$('error').textContent='WebGL 2 oder lokale Grafikdateien fehlen. Bitte Docker-Build und Browser prüfen.';}
 })();
