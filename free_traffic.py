@@ -1057,14 +1057,23 @@ class Traffic:
             for row in world.village.npcs:
                 if row['hp']>0 and not row.get('medicalInCar') and intersects(p,yaw,world.body_box(row['position']),c):return True
         return False
-    def walk_blocked(self,p,height=1.6,ignore=None):
+    def pedestrian_vehicle_index(self):
+        # The post-traffic pedestrian recovery phase does not move cars.
+        # One exact AABB per car can therefore serve every walker query.
+        return SolidIndex({'bounds':car_bounds(c['position'],c['yaw'],c),'car':c}
+                          for c in self.cars.values() if not c.get('towed'))
+
+    def walk_blocked(self,p,height=1.6,ignore=None,car_index=None):
         box=([p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5])
-        return bool(self.service and self.service.blocks(*box) or getattr(self,'medical',None) and self.medical.blocks(*box)) or any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box,c) for c in self.cars.values())
-    def separate_pedestrian(self,world,npc,proposed=None,static=None):
+        if self.service and self.service.blocks(*box) or getattr(self,'medical',None) and self.medical.blocks(*box):return True
+        cars=(row['car'] for row in nearby_solids(car_index,*box,pad=1e-6)) if car_index is not None else self.cars.values()
+        return any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box,c) for c in cars)
+
+    def separate_pedestrian(self,world,npc,proposed=None,static=None,car_index=None):
         """Correct exceptional overlaps on nearby unoccupied ground."""
         p=npc['position']
         def vehicle_blocked(q):
-            return self.walk_blocked(q) or (proposed is not None and
+            return self.walk_blocked(q,car_index=car_index) or (proposed is not None and
                     intersects(proposed[0],proposed[1],world.body_box(q),proposed[2] if len(proposed)>2 else None))
         if not vehicle_blocked(p):return True
         radii=(.35,.65,.95,1.3,1.7,2.2,2.8,3.5) if proposed is not None else (.35,.65,.95,1.3,1.7,2.2,2.8,3.5,4.4,5.5,7.)
@@ -1098,9 +1107,11 @@ class Traffic:
         return False
 
     def separate_pedestrians(self,world):
+        car_index=None
         for npc in world.village.npcs:
             if npc['hp']>0 and not npc.get('medicalInCar') and npc.get('vehicleDownAt') is None:
-                self.separate_pedestrian(world,npc)
+                if car_index is None:car_index=self.pedestrian_vehicle_index()
+                self.separate_pedestrian(world,npc,car_index=car_index)
 
     def build_blocked(self,b,s):
         return bool(self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s),c) for c in self.cars.values())

@@ -1,8 +1,17 @@
 # Second Live – World Genesis
 
-**v0.15.76 · Unabhängiger Spieltakt, priorisierte Steuerung und synchronisierte Darstellung**
+**v0.15.77 · Bildratenlimit, Leerlaufentlastung und exakte Geometrie-Caches**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.77
+
+- Standardmäßig maximal 60 FPS, wahlweise 120 FPS oder Display-Takt ohne zusätzliches Limit. Der neue Regler im Grafikmenü wirkt sofort und wird lokal gespeichert. Die Renderplanung nutzt monotone Frame-Deadlines und verwirft verpasste Frames statt sie nachzuholen; VR behält den nativen Display-/XR-Takt.
+- Sichtbare Menüs und inaktive Fenster rendern mit maximal 20 FPS, der sichtbare Charaktereditor mit maximal 60 FPS. Verdeckte Tabs pausieren die 3D-Darstellung, ohne einen großen Simulationsschritt beim Zurückkehren. Free-World- und Flur-Snapshots werden im Leerlauf seltener angefordert; die bestehende Steuersequenz, Bremsung, Leases und der autoritative Server-Spieltakt bleiben unverändert. Unveränderte Brems-/Leerlaufeingaben werden alle 500 statt 150 ms wiederholt; neue Eingaben werden weiterhin sofort auf dem Steuerkanal eingeplant. Browser können Hintergrund-Timer weiterhin drosseln.
+- Kontaktschatten verwenden exakt dieselbe Projektion bei unveränderter Fahrzeugpose und unverändertem Gelände; selbst auf bewegten Fahrzeugen werden identische Höhenwerte nicht erneut zur GPU übertragen. Geländebearbeitung invalidiert die Projektion und markiert die Sonnen-Schattenkarte als zu aktualisieren. Beleuchtungsdetails und bestehende Qualitätsprofile bleiben unverändert.
+- Importierte Modelle vermeiden redundante explizite rekursive Matrixaktualisierungen bei unveränderten Körpertransformationen. Vektoren, Rad-Quaternionen und Fahrzeug-Ranglisten werden wiederverwendet; Distanzsortierung berechnet jede Distanz nur einmal. NPC-Dialogsuche verwendet einen exakten linearen Minimumscan.
+- Die serverseitige Fußgänger-Überlappungskorrektur nutzt für unveränderte Fahrzeugpositionen einen räumlichen Broad-Phase-Index mit exakten Fahrzeug-AABBs. Jede relevante Kollision wird weiterhin mit der vollständigen bisherigen SAT-Geometrie entschieden. Regressionen vergleichen die Ergebnisse mit dem ungefilterten Pfad und zählen die vermiedenen Kollisionsaufrufe.
+- F3 zeigt das gewählte Bildlimit sowie gerenderte und übersprungene Display-Takte. Die tatsächliche Temperatur, Leistungsaufnahme und dauerhafte Bildrate müssen auf dem Zielgerät gemessen werden. Das Update reduziert unnötige Arbeit, verspricht aber keine bestimmte Temperatur oder FPS-Steigerung.
 
 ## Neu in 0.15.76
 
