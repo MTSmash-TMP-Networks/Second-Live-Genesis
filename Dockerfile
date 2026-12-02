@@ -6,10 +6,10 @@ COPY web/engine/renderer.js web/engine/flashlight.js web/engine/physics.js web/e
 COPY web/engine/wall_layout.json /build/wall_layout.json
 COPY web/engine/building_layout.json /build/building_layout.json
 COPY scripts/physics_smoke.mjs scripts/visual_smoke.mjs scripts/realistic_avatar_smoke.mjs scripts/room_customization_smoke.mjs ./
-COPY web/game.js web/index.html web/updater.js web/audio.js scripts/game_only_smoke.mjs ./
+COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-transport.js web/free-world-worker.js scripts/game_only_smoke.mjs ./
 COPY tests/test_audio.mjs /build/tests/test_audio.mjs
 COPY web/audio.js /build/web/audio.js
-RUN node --check game.js && node --check updater.js && node game_only_smoke.mjs && node tests/test_audio.mjs
+RUN node --check game.js && node --check updater.js && node --check free-world-transport.js && node --check free-world-worker.js && node game_only_smoke.mjs && node tests/test_audio.mjs
 # Rapier 0.17.3 advertises a CJS entry that esbuild may interpret as ESM.
 # Bypass package entry resolution for both builds; use the same embedded-WASM ESM file.
 RUN test -s node_modules/@dimforge/rapier3d-compat/rapier.es.js

@@ -28,6 +28,7 @@ from hotel_lobby import HotelLobby, FacadeDirectory
 from game_accounts import AccountStore, SESSION_TTL
 from room_models import RoomModelStore, MAX_FILE as MAX_MODEL_FILE
 from free_world import FreeWorld, L as FREE_LAYOUT
+from village_maintenance import NavigationWorkers, available_cpu_count, configured_navigation_workers
 from village_assets import VillageAssetStore, MAX_ZIP as MAX_VILLAGE_ZIP
 from village_structure import load_native_buildings
 
@@ -37,7 +38,7 @@ HOTEL_LAYOUT = json.loads((WEB / 'engine' / 'hotel_layout.json').read_text('utf-
 MAX_BODY = 9 * 1024 * 1024
 MAX_IMAGE = 6 * 1024 * 1024
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
-SAFE_FILES = {"/device-access.js":"device-access.js","/audio.js":"audio.js","/capture.js":"capture.js", "/capture-quality.js":"capture-quality.js", "/capture-flow.js":"capture-flow.js", "/capture.css":"capture.css", "/engine/capture-view.bundle.js":"engine/capture-view.bundle.js", "/updater.js": "updater.js", **{f"/assets/{n}.jpg": f"assets/{n}.jpg" for n in ("wood", "wall", "fabric")},"/scanner.html": "scanner.html", "/panorama.html":"panorama.html", "/panorama.js":"panorama.js", "/panorama-flow.js":"panorama-flow.js", "/panorama.css":"panorama.css", "/game.js": "game.js", "/bootstrap.js": "bootstrap.js", "/engine/renderer.bundle.js": "engine/renderer.bundle.js", "/assets/avatars/LICENSE.txt": "assets/avatars/LICENSE.txt", "/engine/THREE-LICENSE.txt": "engine/THREE-LICENSE.txt", "/engine/RAPIER-LICENSE.txt": "engine/RAPIER-LICENSE.txt", "/game.css": "game.css", "/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg"}
+SAFE_FILES = {"/device-access.js":"device-access.js","/audio.js":"audio.js","/capture.js":"capture.js", "/capture-quality.js":"capture-quality.js", "/capture-flow.js":"capture-flow.js", "/capture.css":"capture.css", "/engine/capture-view.bundle.js":"engine/capture-view.bundle.js", "/updater.js": "updater.js", **{f"/assets/{n}.jpg": f"assets/{n}.jpg" for n in ("wood", "wall", "fabric")},"/scanner.html": "scanner.html", "/panorama.html":"panorama.html", "/panorama.js":"panorama.js", "/panorama-flow.js":"panorama-flow.js", "/panorama.css":"panorama.css", "/game.js": "game.js", "/free-world-transport.js":"free-world-transport.js", "/free-world-worker.js":"free-world-worker.js", "/bootstrap.js": "bootstrap.js", "/engine/renderer.bundle.js": "engine/renderer.bundle.js", "/assets/avatars/LICENSE.txt": "assets/avatars/LICENSE.txt", "/engine/THREE-LICENSE.txt": "engine/THREE-LICENSE.txt", "/engine/RAPIER-LICENSE.txt": "engine/RAPIER-LICENSE.txt", "/game.css": "game.css", "/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg"}
 
 # Archive-only routes: never serve scanner assets in the normal game.
 LEGACY_SCAN_FILES = frozenset((
@@ -404,7 +405,7 @@ def capture_error_body(exc):
     return result
 
 
-def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, world_capture=False, legacy_capture=False):
+def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, world_capture=False, legacy_capture=False, navigation_workers=None):
     updater = updater or UpdateBridge(None, "")
     game = GameStore(store.path) # preserve the original legacy world unchanged in personal mode
     capture = CaptureStore(store.path) if world_capture else None
@@ -414,6 +415,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     room_models = RoomModelStore(store.path) if accounts else None
     native_buildings=load_native_buildings(WEB/'assets'/'polyhaven') if accounts else {}
     free_world = FreeWorld(store.path,damage_profiles=GameStore.WEAPON_DAMAGE,model_library=room_models,native_buildings=native_buildings) if accounts else None
+    if free_world is not None:
+        free_world.navigation_workers=navigation_workers
+        free_world.village.navigation_workers=navigation_workers
     village_assets = VillageAssetStore(store.path, WEB / 'assets' / 'village')
     world_transition = threading.RLock()
     # Keep the original player/cookie/home database, independent of image capture.
@@ -422,7 +426,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.15.74"
+        server_version = "SecondLive/0.15.75"
 
         def log_message(self, fmt, *args):
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -650,7 +654,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_data(200, filepath.read_bytes(), typ, "no-store" if rel.endswith("manifest.json") else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.74", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.75", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -961,11 +965,11 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     return Handler
 
 
-def create_server(bind="127.0.0.1", port=8765, data_dir=None, token="", updater=None, guest_game=False, world_capture=False, legacy_capture=False):
+def create_server(bind="127.0.0.1", port=8765, data_dir=None, token="", updater=None, guest_game=False, world_capture=False, legacy_capture=False, navigation_workers=None):
     if bind not in ("localhost", "127.0.0.1", "::1") and not token:
         raise ValueError("SECOND_LIVE_TOKEN muss fuer Netzwerkfreigabe gesetzt sein")
     store = ScanStore(Path(data_dir) if data_dir else ROOT / "data")
-    return ThreadingHTTPServer((bind, int(port)), make_handler(store, token, updater, guest_game, world_capture, legacy_capture))
+    return ThreadingHTTPServer((bind, int(port)), make_handler(store, token, updater, guest_game, world_capture, legacy_capture, navigation_workers))
 
 
 def main():
@@ -974,7 +978,13 @@ def main():
     token = os.getenv("SECOND_LIVE_TOKEN", "")
     data_dir=Path(os.getenv("SECOND_LIVE_DATA_DIR",str(ROOT/"data")))
     personal=os.getenv("SECOND_LIVE_PERSONAL_WORLD",os.getenv("SECOND_LIVE_WORLD_CAPTURE","1"))=="1"
-    srv = create_server(bind, port, data_dir, token, UpdateBridge(os.getenv("SECOND_LIVE_UPDATE_BRIDGE"), os.getenv("SECOND_LIVE_UPDATE_ADMIN_TOKEN")), guest_game=os.getenv("SECOND_LIVE_GUEST_GAME", "1") == "1",world_capture=personal)
+    cpus=available_cpu_count()
+    pool=NavigationWorkers(configured_navigation_workers(os.getenv('SECOND_LIVE_NAV_WORKERS','auto'),cpus) if personal else 0)
+    try:
+        srv = create_server(bind, port, data_dir, token, UpdateBridge(os.getenv("SECOND_LIVE_UPDATE_BRIDGE"), os.getenv("SECOND_LIVE_UPDATE_ADMIN_TOKEN")), guest_game=os.getenv("SECOND_LIVE_GUEST_GAME", "1") == "1",world_capture=personal,navigation_workers=pool)
+    except BaseException:
+        pool.close();raise
+    print(f"CPU availability: {cpus}; navigation process workers: {pool.count} (world state stays authoritative)",flush=True)
     import signal
     def terminate(_sig,_frame):raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,terminate)
@@ -985,6 +995,7 @@ def main():
         pass
     finally:
         srv.server_close()
+        pool.close()
 
 
 if __name__ == "__main__":

@@ -47,3 +47,5 @@ jobs:
         run: npm install --no-audit --no-fund --no-save three@0.170.0 esbuild@0.25.10 playwright-core@1.56.1
       - name: Verify native GLB colors in real WebGL
         run: node scripts/glb_color_browser_smoke.mjs
+      - name: Verify real browser world transport worker
+        run: node scripts/world_transport_browser_smoke.mjs

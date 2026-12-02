@@ -1,6 +1,13 @@
 """Bounded pedestrian maintenance jobs for the existing village residents."""
 import heapq
 import math
+import os
+import time
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace, MethodType
 from village_structure import prism_overlap, prism_ray, walker_overlap
 
 QUIET_SECONDS=8.
@@ -121,6 +128,153 @@ class FootRoute:
                 if new>=self.cost.get(q,math.inf):continue
                 self.cost[q]=new;self.prev[q]=n
                 heapq.heappush(self.queue,(new+self.heuristic(pos)+(.4*abs(pos[1]-self.center[1]) if self.exact else 0.),new,q))
+
+def available_cpu_count():
+    # Respect the Docker/cgroup CPU quota as well as affinity. No artificial
+    # CPU limit is introduced for a normal bare-metal or Docker install.
+    count=(getattr(os,'process_cpu_count',os.cpu_count)() or 1)
+    if hasattr(os,'sched_getaffinity'):
+        try:count=min(count,len(os.sched_getaffinity(0)))
+        except OSError:pass
+    try:
+        quota,period=Path('/sys/fs/cgroup/cpu.max').read_text().split()
+        if quota!='max':count=min(count,max(1,math.ceil(int(quota)/int(period))))
+    except (OSError,ValueError,ZeroDivisionError):
+        try:
+            quota=int(Path('/sys/fs/cgroup/cpu/cpu.cfs_quota_us').read_text())
+            period=int(Path('/sys/fs/cgroup/cpu/cpu.cfs_period_us').read_text())
+            if quota>0:count=min(count,max(1,math.ceil(quota/period)))
+        except (OSError,ValueError,ZeroDivisionError):pass
+    return max(1,count)
+
+
+def configured_navigation_workers(value='auto',cpus=None):
+    cpus=available_cpu_count() if cpus is None else max(1,cpus)
+    try:requested=int(value)
+    except (TypeError,ValueError):requested=min(4,max(0,cpus-1))
+    return max(0,min(8,requested,max(0,cpus-1)))
+
+
+def navigation_snapshot(world):
+    # Copy only data. Never pickle the live FreeWorld, locks, HTTP request,
+    # player sessions, credentials, SQLite connections or mutable NPCs.
+    v=world.village
+    return deepcopy({'terrain':world.terrain.doc,'rows':v.structure.rows,
+                     'colliders':v.structure.colliders,
+                     'construction':list(v.construction_solids()),
+                     'solids':list(world.solid_rows())})
+
+
+def solve_foot_snapshot(snapshot,start,options):
+    from free_terrain import Terrain
+    from village import Village
+    terrain=Terrain(snapshot['terrain'])
+    village=SimpleNamespace(terrain=terrain,structure=SimpleNamespace(
+        rows=snapshot['rows'],colliders=snapshot['colliders']))
+    village.construction_solids=lambda:iter(snapshot['construction'])
+    village.walk_height=MethodType(Village.walk_height,village)
+    world=SimpleNamespace(terrain=terrain,village=village,
+        solid_rows=lambda:iter(snapshot['solids']),
+        body_box=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5]))
+    started=time.perf_counter()
+    route=FootRoute(world,start,**options)
+    while not route.done:route.advance(128)
+    return {'path':route.path,'expanded':route.expanded,
+            'pid':os.getpid(),'ms':round((time.perf_counter()-started)*1000,2)}
+
+
+def solve_market_snapshot(building,entry,colliders,parts):
+    from village import Village
+    started=time.perf_counter()
+    village=SimpleNamespace(structure=SimpleNamespace(
+        colliders={building['id']:colliders},by_building={building['id']:parts}))
+    plan=Village.market_walk_plan(village,building,entry)
+    return {'path':plan,'pid':os.getpid(),'ms':round((time.perf_counter()-started)*1000,2)}
+
+
+class NavigationWorkers:
+    """Bounded, spawn-based process pool; no game state is owned by a worker.
+
+    The GIL in the main Python server does not serialize these CPU jobs.
+    Polling their futures never waits for a route inside a simulation tick.
+    A saturated or broken pool falls back to the original bounded solver.
+    """
+    def __init__(self,count):
+        self.count=max(0,min(8,int(count)));self.limit=self.count*2
+        self.executor=None;self.unavailable=False
+        if self.count:
+            try:self.executor=ProcessPoolExecutor(max_workers=self.count,mp_context=multiprocessing.get_context('spawn'))
+            except (OSError,RuntimeError):self.unavailable=True
+        self.pending=set();self.pids=set();self.completed=0;self.failed=int(self.unavailable);self.fallbacks=0
+        self.last_ms=0.;self.closed=False
+
+    def reap(self):
+        for future in tuple(self.pending):
+            if not future.done():continue
+            self.pending.remove(future)
+            try:
+                result=future.result()
+                self.pids.add(result['pid']);self.last_ms=result['ms'];self.completed+=1
+            except Exception:self.failed+=1
+
+    def submit(self,job,args):
+        self.reap()
+        if not self.executor or self.unavailable or self.closed or len(self.pending)>=self.limit:return None
+        try:future=self.executor.submit(job,*args())
+        except Exception:
+            self.failed+=1;self.unavailable=True;return None
+        self.pending.add(future)
+        return future
+
+    def foot(self,world,start,options):
+        return self.submit(solve_foot_snapshot,lambda:(navigation_snapshot(world),start[:],deepcopy(options)))
+
+    def market(self,village,building,entry):
+        return self.submit(solve_market_snapshot,lambda:deepcopy((
+            building,entry,village.structure.colliders[building['id']],
+            [p for p in village.structure.by_building[building['id']] if p.get('furniture') and p['hp']>0])))
+
+    def stats(self):
+        self.reap()
+        return {'configured':self.count,'activeProcesses':len(self.pids),'pending':len(self.pending),
+                'completed':self.completed,'failed':self.failed,'fallbacks':self.fallbacks,
+                'lastJobMs':self.last_ms}
+
+    def close(self):
+        self.closed=True
+        if self.executor:self.executor.shutdown(wait=True,cancel_futures=True)
+
+
+class DeferredFootRoute:
+    def __init__(self,pool,world,start,options,future):
+        self.pool=pool;self.world=world;self.start=start[:];self.options=options
+        self.future=future;self.done=False;self.path=None;self.expanded=0;self.local=None
+
+    def advance(self,budget=72):
+        if self.done:return
+        if self.local is None:
+            if not self.future.done():return
+            try:
+                result=self.future.result()
+                self.path=result['path'];self.expanded=result['expanded'];self.done=True
+                # A path is only a suggestion; every movement and changed
+                # floor/door is still checked against the live world.
+                return
+            except Exception:
+                self.pool.fallbacks+=1
+                self.local=FootRoute(self.world,self.start,**self.options)
+        self.local.advance(budget)
+        self.done=self.local.done;self.path=self.local.path;self.expanded=self.local.expanded
+
+
+def navigation_route(world,start,**options):
+    pool=getattr(world,'navigation_workers',None)
+    if pool and pool.count:
+        future=pool.foot(world,start,options)
+        if future is not None:return DeferredFootRoute(pool,world,start,options,future)
+        pool.fallbacks+=1
+    return FootRoute(world,start,**options)
+
 
 def open_navigation_doors(world,p,q,now):
     village=world.village;structure=getattr(village,'structure',None)
@@ -245,7 +399,7 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     # Multi-level local search uses real support transitions; no vertical
     # shortcut between stacked floor cells is ever added to the graph.
     if npc['navBlocked']>=.30 and now>=npc.get('navRetry',0.):
-        npc['navPlan']={'goal':list(goal),'route':FootRoute(world,p,destination=goal,allow_doors=True,precision=.25,exact=True,stop=stop),
+        npc['navPlan']={'goal':list(goal),'route':navigation_route(world,p,destination=goal,allow_doors=True,precision=.25,exact=True,stop=stop),
                         'path':None,'blocked':0.}
         npc['navRetry']=now+2.
     return False
@@ -269,7 +423,7 @@ class RepairCrew:
         j=self.job
         if n.get('driverCar'):
             self.cancel(now,False);return
-        j.update(part=None,building=None,phase='return',search=FootRoute(self.world,n['position'],destination=n['home']),path=[],work=0.,blocked=0.,replans=0)
+        j.update(part=None,building=None,phase='return',search=navigation_route(self.world,n['position'],destination=n['home']),path=[],work=0.,blocked=0.,replans=0)
     def snapshot(self):
         j=self.job
         return {'phase':('planning' if j.get('search') else j['phase'] if j['phase']=='return' else 'walking' if j['path'] else 'repairing') if j else self.reason,
@@ -310,7 +464,7 @@ class RepairCrew:
         _,_,part,n=min(choices,key=lambda x:(x[0],x[1],x[3]['slot']))
         n.update(visit_index=-1,visit_elapsed=0.,visit_wait=0.,activity=None)
         self.job={'part':part['id'],'building':part['building'],'slot':n['slot'],'life':n['life'],'phase':'repair',
-                  'search':FootRoute(w,n['position'],part=part),'path':[],'work':0.,'blocked':0.,'replans':0}
+                  'search':navigation_route(w,n['position'],part=part),'path':[],'work':0.,'blocked':0.,'replans':0}
     def open_doors(self,p,q,now):
         open_navigation_doors(self.world,p,q,now)
     def step(self,n,now,dt):
@@ -333,7 +487,7 @@ class RepairCrew:
                     if j['replans']>=2:self.cancel(now,j['phase']!='return')
                     else:
                         part=w.village.structure.parts.get(j['part']) if j.get('part') else None
-                        j.update(search=FootRoute(w,p,part=part,destination=None if part else n['home']),path=[])
+                        j.update(search=navigation_route(w,p,part=part,destination=None if part else n['home']),path=[])
                 return True
             n.update(position=q,yaw=math.atan2(-dx,-dz),velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True)
             j['blocked']=0.;return True
@@ -359,6 +513,6 @@ class RepairCrew:
                    if q['stage'] and now>=self.retry.get(q['id'],0.) and horizontal_distance(p,q)<12.]
         if remaining:
             next_part=min(remaining,key=lambda q:(horizontal_distance(p,q),q['id']))
-            j.update(part=next_part['id'],phase='repair',search=FootRoute(w,p,part=next_part),path=[],work=0.,blocked=0.,replans=0)
+            j.update(part=next_part['id'],phase='repair',search=navigation_route(w,p,part=next_part),path=[],work=0.,blocked=0.,replans=0)
         else:self.return_home(n,now)
         return True

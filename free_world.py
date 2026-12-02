@@ -532,6 +532,8 @@ class FreeWorld:
         out['vehicles']=self.traffic.snapshot(self.players)
         out['trafficTime']=self.traffic.simulation_time()
         out['simulationTiming']=getattr(self,'simulation_timing',{})
+        workers=getattr(self,'navigation_workers',None)
+        if workers:out['navigationWorkers']=workers.stats()
         out['trafficSignals']=self.traffic.flow.snapshot()
         # Former drivers now arrive in npcs/corpses, not a second render list.
         out['departedDrivers']=[]

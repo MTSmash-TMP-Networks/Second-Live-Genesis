@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.75
+
+- Offload independent NPC foot-route and native market path searches into bounded spawn-based Python processes using isolated geometry snapshots; keep all authoritative collision checks and mutations ordered in the host.
+- Respect CPU affinity and Docker cgroup quota when selecting navigation workers; reserve a core, allow configurable fallback, and expose worker diagnostics in F3.
+- Move Free World request encoding, HTTP and JSON decoding to a dedicated browser worker with same-origin authentication and no automatic replay of sent actions. Preserve direct unload keepalive and unsupported-browser fallback.
+- Test process solver parity and the real Chromium worker. Update the existing collision-cache request regression to exercise the actual transport fallback and preserve token, session and scene-epoch assertions. No claim of full parallel physics or measured target FPS improvement.
+
 ## 0.15.74
 
 - Remove corrective import color modes, synthetic materials and damage color multiplication. Retain the native glTF materials and color-space assignments; preserve unlit colors without the room's filmic tone curve.

@@ -11,6 +11,8 @@ services:
     environment:
       SECOND_LIVE_BIND: 0.0.0.0
       SECOND_LIVE_PORT: 8765
+      # Independent CPU pathfinding processes, auto reserves a core for the host.
+      SECOND_LIVE_NAV_WORKERS: ${SECOND_LIVE_NAV_WORKERS:-auto}
       SECOND_LIVE_TOKEN: ${SECOND_LIVE_TOKEN:?Set a strong token in .env}
       # Host-only account authorization; old token retained only for rollback.
       SECOND_LIVE_UPDATE_ADMIN_EMAIL: ${SECOND_LIVE_UPDATE_ADMIN_EMAIL:-}

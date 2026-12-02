@@ -983,6 +983,47 @@ class GameOnlyTest(unittest.TestCase):
             self.assertFalse(recover_pedestrian(world,n,101.))
             self.assertEqual(n['motionReset'],1)
 
+    def test_navigation_process_pool_matches_local_solver(self):
+        import os,time
+        from types import SimpleNamespace
+        from free_terrain import Terrain,CONFIG,N
+        from village_maintenance import (FootRoute,NavigationWorkers,DeferredFootRoute,
+                                         configured_navigation_workers,navigation_route)
+        terrain=Terrain({'version':CONFIG['version'],'heights':[0]*(N*N),'lakes':[]})
+        barrier={'bounds':[[6.,0.,4.],[.5,2.,2.]]}
+        village=SimpleNamespace(walk_height=lambda x,z,reference=None:terrain.height(x,z),
+            structure=SimpleNamespace(rows={},colliders={}),construction_solids=lambda:iter([]))
+        world=SimpleNamespace(terrain=terrain,village=village,solid_rows=lambda:iter([barrier]),
+            body_box=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5]))
+        self.assertEqual(configured_navigation_workers('auto',16),4)
+        self.assertEqual(configured_navigation_workers('auto',1),0)
+        self.assertEqual(configured_navigation_workers('8',3),2)
+        self.assertEqual(configured_navigation_workers('0',16),0)
+        options={'destination':[8.,0.,5.],'precision':.25,'exact':True}
+        start=[5.,0.,5.]
+        expected=FootRoute(world,start,**options)
+        while not expected.done:expected.advance()
+        self.assertTrue(expected.path)
+        pool=NavigationWorkers(2)
+        try:
+            world.navigation_workers=pool
+            route=navigation_route(world,start,**options)
+            self.assertIsInstance(route,DeferredFootRoute)
+            result=route.future.result(timeout=30)
+            self.assertNotEqual(result['pid'],os.getpid())
+            route.advance()
+            self.assertTrue(route.done);self.assertEqual(route.path,expected.path)
+            self.assertEqual(route.expanded,expected.expanded)
+            stats=pool.stats();self.assertEqual(stats['completed'],1)
+            self.assertEqual(stats['activeProcesses'],1)
+            self.assertEqual(stats['failed'],0)
+            # Disabled or saturated pools retain the deterministic original.
+            pool.limit=0
+            local=navigation_route(world,start,**options)
+            self.assertIsInstance(local,FootRoute)
+            self.assertEqual(pool.stats()['fallbacks'],1)
+        finally:pool.close()
+
     def test_pedestrian_search_preserves_floor_levels(self):
         from types import SimpleNamespace
         from village_maintenance import FootRoute
