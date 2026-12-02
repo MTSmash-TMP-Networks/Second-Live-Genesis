@@ -185,7 +185,7 @@ class TowService:
     def __init__(self,traffic,world):
         self.traffic=traffic;self.world=world;self.station=choose_station(world);self.target=None;self.phase='idle'
         from free_traffic import service_vehicle_shape
-        self.collision_shape=service_vehicle_shape(world,'tow-service')
+        self.collision_shape=service_vehicle_shape(world,'tow-service');self.bodyState={}
         init_service_health(self)
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
         self.yaw=math.pi/2;self.speed=0.;self.search=None;self.path=[];self.revision=-1
@@ -194,6 +194,7 @@ class TowService:
         return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0] if self.station else []
     def snapshot(self):
         from free_traffic import recovery_at
+        from vehicle_dynamics import snapshot_body
         if not self.station:return None
         return {'id':'tow-service',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,'speed':self.speed,
                 **({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
@@ -201,7 +202,7 @@ class TowService:
                 'kind':'tow-service','assetModel':'tow-truck',
                 'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'target':self.target,'job':self.job,'reason':self.reason,
                 'queued':sum(recovery_at(c) is not None and not c.get('towed') for c in self.traffic.cars.values()),
-                **self.collision_shape}
+                **self.collision_shape,**snapshot_body(getattr(self,'manualCar',None) or self.bodyState)}
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p;yaw=self.yaw if yaw is None else yaw
         from free_traffic import car_bounds
@@ -271,9 +272,11 @@ class TowService:
             if distance<.08:self.path.pop(0);continue
             step=min(.28,distance,remaining);yaw=yaw_to(self.position,goal)
             q=[self.position[k]+(goal[k]-self.position[k])*step/distance for k in range(3)]
-            q[1]=self.traffic.terrain.height(q[0],q[2])+.085
+            from vehicle_dynamics import suspension_step
+            c={**self.collision_shape,**self.bodyState,'position':self.position,'yaw':self.yaw}
+            q,body=suspension_step(c,self.traffic.terrain,self.position,q[0],q[2],yaw,step/7.)
             if not self.dynamic_clear(world,q,yaw,self.target if self.phase=='haul' else None,parts,walkers=False):self.speed=0.;return False
-            c={**self.collision_shape,'position':self.position,'yaw':self.yaw}
+            self.bodyState=body;c.update(body)
             self.speed=self.traffic.pedestrian_contact(world,c,self.position,q,yaw,7.,parts,world.clock())
             self.position=q;self.yaw=yaw;remaining-=step
         return True

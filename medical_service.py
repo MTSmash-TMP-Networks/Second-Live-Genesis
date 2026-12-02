@@ -94,7 +94,7 @@ class MedicalService:
     def __init__(self,world):
         self.world=world
         from free_traffic import service_vehicle_shape
-        self.collision_shape=service_vehicle_shape(world,'ambulance')
+        self.collision_shape=service_vehicle_shape(world,'ambulance');self.bodyState={}
         init_service_health(self)
         self.station=choose_hospital(world)
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
@@ -121,6 +121,7 @@ class MedicalService:
         return bool(self.station and overlap_box(b,s,*self.station['bounds']))
 
     def snapshot(self):
+        from vehicle_dynamics import snapshot_body
         if not self.station:return None
         return {'id':'ambulance',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,
                 'speed':self.speed,**({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
@@ -129,7 +130,7 @@ class MedicalService:
                 'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'reason':self.reason,
                 'target':self.patient['slot'] if self.patient else None,'job':self.job,
                 'queued':sum(n.get('medicalState') in ('waiting','loading') for n in self.world.village.npcs),
-                **self.collision_shape,
+                **self.collision_shape,**snapshot_body(getattr(self,'manualCar',None) or self.bodyState),
                 'stretcher':self.carry_pose(self.patient,self.world.clock()),'stretcherYaw':self.load_yaw}
 
     def carry_pose(self,npc,now):
@@ -261,9 +262,11 @@ class MedicalService:
             if dist<.04:self.path.pop(0);continue
             yaw=yaw_to(p,goal);amount=min(.28,dist,remaining)
             q=[p[k]+(goal[k]-p[k])*amount/dist for k in range(3)]
-            q[1]=self.world.terrain.height(q[0],q[2])+.085
+            from vehicle_dynamics import suspension_step
+            c={**self.collision_shape,**self.bodyState,'position':p,'yaw':self.yaw}
+            q,body=suspension_step(c,self.world.terrain,p,q[0],q[2],yaw,amount/7.)
             if not self.clear(q,yaw,parts,walkers=False):self.speed=0.;return False
-            c={**self.collision_shape,'position':p,'yaw':self.yaw}
+            self.bodyState=body;c.update(body)
             self.speed=self.world.traffic.pedestrian_contact(self.world,c,p,q,yaw,7.,parts,self.world.clock())
             self.position=q;self.yaw=yaw;remaining-=amount
         return True

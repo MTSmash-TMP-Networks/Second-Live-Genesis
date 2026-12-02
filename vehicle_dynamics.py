@@ -45,17 +45,18 @@ def body_angles(terrain,p,yaw,c):
     track=max(.6,(pts[1][0]+pts[3][0]-pts[0][0]-pts[2][0])/2)
     return clamp(math.atan((h[0]+h[1]-h[2]-h[3])/(2*wb)),-ANGLE_LIMIT,ANGLE_LIMIT),clamp(math.atan((h[1]+h[3]-h[0]-h[2])/(2*track)),-ANGLE_LIMIT,ANGLE_LIMIT)
 
-def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.):
+def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None):
     """Return a tentative position and independent body state; commit only
     after the existing authoritative collision sweep accepts the pose."""
     if not enabled(c):return [x,terrain.height(x,z)+RIDE,z],{}
     h=handling(c);mass=h['mass'];pts=wheel_points(c)
+    start_yaw=c.get('yaw',yaw) if start_yaw is None else start_yaw
     pitch=c.get('pitch',0.);roll=c.get('roll',0.)
-    if not c.get('bodyPhysics'):pitch,roll=body_angles(terrain,p,c.get('yaw',yaw),c)
+    if not c.get('bodyPhysics'):pitch,roll=body_angles(terrain,p,start_yaw,c)
     vy=c.get('verticalSpeed',0.);pr=c.get('pitchRate',0.);rr=c.get('rollRate',0.)
-    y=p[1];old_ground=heights(terrain,p[0],p[2],c.get('yaw',yaw),pts)
+    y=p[1];old_ground=heights(terrain,p[0],p[2],start_yaw,pts)
     ground=heights(terrain,x,z,yaw,pts)
-    center=terrain.height(x,z)
+    center=terrain.height(x,z);old_center=terrain.height(p[0],p[2])
     compression=h['compression'];droop=h['droop'];omega=2*math.pi*h['frequency']
     # Each spring carries its share of the chassis at the authored rest
     # height. Solve torques about a longitudinally balanced centre of mass.
@@ -101,7 +102,7 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.):
         # the compressed suspension envelope triggers an upward impulse.
         floor=max(height+RIDE-(math.cos(pitch)*math.sin(roll)*wx-math.sin(pitch)*wz)-compression-.035
                   for (wx,wz),height in zip(pts,ground_now))
-        center_now=terrain.height(p[0],p[2])*(1-t)+center*t if i==0 and count>1 else center
+        center_now=old_center*(1-t)+center*t
         floor=max(floor,center_now+RIDE-.12)
         if y<floor:
             land=max(land,max(0.,-vy));y=floor
@@ -124,6 +125,13 @@ def above_terrain(c,terrain,p,yaw):
     if not c.get('bodyPhysics') or not c.get('airborne'):return False
     ground=heights(terrain,p[0],p[2],yaw,wheel_points(c))
     return p[1]>=max(ground+[terrain.height(p[0],p[2])])+RIDE-.01
+
+def save_body(c):
+    return {k:c[k] for k in (*DYNAMIC_KEYS,'pitch','roll') if k in c}
+
+def restore_body(c,state):
+    clear_body(c)
+    c.update(state)
 
 def snapshot_body(c):
     if not c or not c.get('bodyPhysics'):return {}
