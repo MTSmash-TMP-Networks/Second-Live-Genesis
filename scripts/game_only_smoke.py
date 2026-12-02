@@ -359,6 +359,59 @@ class GameOnlyTest(unittest.TestCase):
         self.assertGreater(state['roll'],.05)
         self.assertEqual(len(state['wheelTravel']),4)
 
+    def test_sprung_hill_tree_impact_keeps_attitude_and_contact(self):
+        from free_traffic import Traffic,car_bounds,vehicle_solid_intersects
+        from vehicle_dynamics import RIDE,suspension_step,save_body,restore_body,wheel_points,heights
+        from vehicle_handling import reset_motion
+        from types import SimpleNamespace
+        class Hill:
+            def height(self,x,z):return 10.-z*.82
+            def water(self,x,z):return 0.
+        terrain=Hill();traffic=Traffic.__new__(Traffic)
+        traffic.terrain=terrain;traffic.cars={};traffic.service=None;traffic.medical=None
+        world=SimpleNamespace(players={},village=SimpleNamespace(npcs=[]))
+        for model in ('luxury-suv','grand-tourer','ambulance'):
+            p=[0.,10.+RIDE,0.]
+            c=dict(assetModel=model,position=p,yaw=0.,speed=8.,hp=100,steer=0.,owner='a')
+            reset_motion(c)
+            for _ in range(160):
+                p,state=suspension_step(c,terrain,p,p[0],p[2],0.,.025);c.update(state)
+            c['position']=p
+            self.assertAlmostEqual(c['pitch'],math.atan(.82),delta=.12)
+            self.assertEqual(c['wheelContact'],[True]*4)
+            self.assertLess(abs(p[1]-terrain.height(p[0],p[2])-RIDE),.18)
+            before=save_body(c)
+            # Put the trunk just ahead of the actual tilted shell; the
+            # rejected probe, rather than a flattened proxy, determines it.
+            bounds,_=car_bounds(p,0.,c)
+            tree_z=bounds[2]-.07
+            tree={'kind':'tree','bounds':[[-.20,terrain.height(0.,tree_z)-.5,tree_z-.40],[.40,6.,.40]]}
+            self.assertFalse(vehicle_solid_intersects(p,0.,tree,c))
+            probe,state=suspension_step(c,terrain,p,0.,-.23,0.,.05,start_yaw=0.)
+            c.update(state)
+            self.assertTrue(vehicle_solid_intersects(probe,0.,tree,c))
+            manifold=traffic.contact(c,probe,0.,[tree],8.)
+            restore_body(c,before)
+            q,out=traffic.resolve_contact(world,c,p,probe,0.,8.,[tree],.05,contact=manifold,safe_yaw=0.)
+            self.assertLessEqual(out,0.)
+            self.assertGreater(c['pitch'],before['pitch']-.13)
+            self.assertLessEqual(abs(c['pitch']-before['pitch']),.13)
+            self.assertFalse(vehicle_solid_intersects(q,0.,tree,c))
+            # The rebound must move along the slope with the correct
+            # suspension state, and settle without a stuck airborne rear.
+            for _ in range(120):
+                q=traffic.settle_body(world,c,q,0.,.025,[tree])
+            self.assertEqual(c['wheelContact'],[True]*4,model)
+            self.assertFalse(c['airborne'])
+            self.assertAlmostEqual(c['pitch'],math.atan(.82),delta=.12)
+            self.assertLess(abs(q[1]-terrain.height(q[0],q[2])-RIDE),.18)
+            self.assertLess(abs(c['verticalSpeed']),.10)
+            ground=heights(terrain,q[0],q[2],0.,wheel_points(c),c['pitch'],c['roll'])
+            for (wx,wz),h,travel in zip(wheel_points(c),ground,c['wheelTravel']):
+                contact_y=q[1]+math.cos(c['pitch'])*math.sin(c['roll'])*wx-math.sin(c['pitch'])*wz
+                contact_y+=(travel-RIDE)*math.cos(c['pitch'])*math.cos(c['roll'])
+                self.assertAlmostEqual(contact_y,h,delta=.035)
+
     def test_three_axis_chassis_collision_and_air_clearance(self):
         from free_traffic import car_bounds,intersects,car_intersects,vehicle_local,chassis_axes
         c={'assetModel':'grand-tourer','position':[0.,2.,0.],'yaw':.2,

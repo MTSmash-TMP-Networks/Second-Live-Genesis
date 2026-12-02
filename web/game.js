@@ -2005,15 +2005,6 @@ async function setupXR(){
 }
 
 const qualityChoice=$('quality'), lightChoice=$('lighting'), status=$('assetstatus');
-const importColorChoice=$('import-color-mode');
-const importColorModes=['texture','untinted','original','scene'];
-const savedImportColor=sessionStorage.getItem('sl_import_color_v2');
-importColorChoice.value=importColorModes.includes(savedImportColor)?savedImportColor:'texture';
-importColorChoice.addEventListener('change',()=>{
- const mode=importColorModes.includes(importColorChoice.value)?importColorChoice.value:'texture';
- sessionStorage.setItem('sl_import_color_v2',mode);
- renderer?.roomModels?.setColorMode(mode);freeView?.models?.setColorMode(mode);freeView?.heldModels?.setColorMode(mode);
-});
 showPhonePage('welcome');updatePhone();
 qualityChoice.value=sessionStorage.getItem('sl_quality')||'auto';
 lightChoice.value=sessionStorage.getItem('sl_lighting')||'lebombo';

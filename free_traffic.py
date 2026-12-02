@@ -703,8 +703,11 @@ class Traffic:
         if abs(speed)>2.8:retain*=.72
         return q,speed*retain
 
-    def resolve_contact(self,world,c,p,q,angle,speed,static,step):
-        n,other,hit,v,ov=self.contact(c,q,angle,static,speed)
+    def resolve_contact(self,world,c,p,q,angle,speed,static,step,contact=None,safe_yaw=None):
+        # The manifold belongs to the rejected probe, including its 3D
+        # orientation. The live body has already rolled back to the last
+        # accepted pose. Never re-test that probe with the rolled-back tilt.
+        n,other,hit,v,ov=contact if contact is not None else self.contact(c,q,angle,static,speed)
         if n is None:n=(0.,0.)
         first,second,closing=contact_impulse(v,ov,n,vehicle_mass(c),vehicle_mass(other) if other else None)
         # A tangential hit retains momentum along the obstacle. A nose-on hit
@@ -715,32 +718,51 @@ class Traffic:
             if projection<0:vx-=projection*n[0];vz-=projection*n[1]
         if c['hp']<=0:vx=vz=0.
         # collision() already transfers the pre-damage impulse once.
-        yaw=c['yaw']
+        yaw=c['yaw'] if safe_yaw is None else safe_yaw
         out=clamp(-math.sin(yaw)*vx-math.cos(yaw)*vz,-REVERSE,MAX_SPEED)
         side=clamp(math.cos(yaw)*vx-math.sin(yaw)*vz,-6.,6.)
-        # Visual chassis reaction is limited, decays through drive_step.
-        c.update(sideSpeed=side,yawRate=clamp(c.get('yawRate',0.)*.35+(math.cos(yaw)*n[0]-math.sin(yaw)*n[1])*closing*.05,-.65,.65),
-                 pitch=clamp(c.get('pitch',0.)-.014*closing,-.14,.11),
-                 roll=clamp(c.get('roll',0.)+(math.cos(yaw)*n[0]-math.sin(yaw)*n[1])*closing*.012,-.15,.15),
+        lateral=math.cos(yaw)*n[0]-math.sin(yaw)*n[1]
+        longitudinal=-math.sin(yaw)*n[0]-math.cos(yaw)*n[1]
+        c.update(sideSpeed=side,yawRate=clamp(c.get('yawRate',0.)*.35+lateral*closing*.05,-.65,.65),
                  slip=min(1.,abs(side)/3.2))
-        if c.get('bodyPhysics'):
-            c['pitchRate']=clamp(c.get('pitchRate',0.)-.06*closing,-1.7,1.7)
-            c['rollRate']=clamp(c.get('rollRate',0.)+(math.cos(yaw)*n[0]-math.sin(yaw)*n[1])*closing*.05,-1.7,1.7)
-        # Advance only into a clear tangential/rebound position.
-        trial=[p[0]+vx*step*.65,0.,p[2]+vz*step*.65]
-        trial[1]=p[1] if body_enabled(c) else self.terrain.height(trial[0],trial[2])+.085
-        if math.hypot(vx,vz)>.08 and not self.occupied(world,c,trial,yaw,static,walkers=False):return trial,out
-        # Keep the last clear position. Do not retain inward momentum.
-        return p,0. if closing>.15 and abs(out)<.55 else out
+        if body_enabled(c):
+            # A tree does not reset a hillside chassis to the flat-road
+            # cosmetic +/- 0.14 rad range. Apply the impact as angular
+            # momentum about the existing physical pitch and roll.
+            c['pitchRate']=clamp(c.get('pitchRate',0.)+longitudinal*min(.85,.045*closing),-1.7,1.7)
+            c['rollRate']=clamp(c.get('rollRate',0.)+lateral*min(.85,.045*closing),-1.7,1.7)
+        else:
+            c.update(pitch=clamp(c.get('pitch',0.)-.014*closing,-.14,.11),
+                     roll=clamp(c.get('roll',0.)+lateral*closing*.012,-.15,.15))
+        # Advance only into a clear tangential/rebound position. In the
+        # sprung case integrate the wheel/ground contact for this exact
+        # displacement; a fixed Y rebound can bury or suspend the tires.
+        if math.hypot(vx,vz)>.08:
+            x,z=p[0]+vx*step*.65,p[2]+vz*step*.65
+            before=save_body(c)
+            trial,state=suspension_step(c,self.terrain,p,x,z,yaw,step,start_yaw=yaw)
+            c.update(state)
+            if not self.occupied(world,c,trial,yaw,static,walkers=False):return trial,out
+            restore_body(c,before)
+        # Keep the last clear pose. A rejected rebound cannot retain side
+        # momentum directed into the obstruction on the following tick.
+        c['sideSpeed']=0.
+        return p,0. if closing>.15 else out
 
     def settle_body(self,world,c,p,yaw,dt,static):
-        if not body_enabled(c):return p
+        if not body_enabled(c) or dt<=1e-9:return p
         before=save_body(c)
         q,state=suspension_step(c,self.terrain,p,p[0],p[2],yaw,dt,start_yaw=yaw)
         c.update(state)
         # When underneath real geometry never move the chassis into it.
         if self.occupied(world,c,q,yaw,static,walkers=False,allow_water=True):
-            restore_body(c,before);c['verticalSpeed']=0.;return p
+            restore_body(c,before)
+            # Contact constrains the blocked degree of freedom, not the
+            # accepted hillside orientation. Dampen repeated blocked impulses.
+            c['verticalSpeed']=0.
+            c['pitchRate']=c.get('pitchRate',0.)*.35
+            c['rollRate']=c.get('rollRate',0.)*.35
+            return p
         return q
 
     def passive_contact(self,world,c,step,static,now):
@@ -1331,6 +1353,7 @@ class Traffic:
                                 self.begin_sink(world,c,probe,a,speed,sim_now,static);break
                             q=probe;actual=a;continue
                         if blocked:
+                            advanced=False
                             incoming=speed
                             allowed,speed=self.player_impact(world,c,probe,a,incoming,static,sim_now)
                             if allowed:
@@ -1345,12 +1368,16 @@ class Traffic:
                                     speed=self.pedestrian_contact(world,c,q,next_q,a,speed,static,sim_now)
                                     q=next_q;actual=a
                                 else:
+                                    manifold=self.contact(c,probe,a,static,incoming)
                                     restore_body(c,before)
-                                    q,speed=self.resolve_contact(world,c,q,probe,a,incoming,static,step/pieces)
+                                    prior=q
+                                    q,speed=self.resolve_contact(world,c,q,probe,a,incoming,static,step/pieces,contact=manifold,safe_yaw=actual)
+                                    advanced=q is not prior
                             else:
                                 restore_body(c,before);c.update(sideSpeed=0.,yawRate=0.,slip=0.)
                             if body_enabled(c) and c['hp']>0:
-                                q=self.settle_body(world,c,q,actual,step*(pieces-i)/pieces if q is probe else step*(pieces-i+1)/pieces,static)
+                                remaining=step*(pieces-i if q is probe or advanced else pieces-i+1)/pieces
+                                q=self.settle_body(world,c,q,actual,remaining,static)
                             brake=True;break
                         q=probe;actual=a
                     if c.get('sinkingAt') is not None:continue

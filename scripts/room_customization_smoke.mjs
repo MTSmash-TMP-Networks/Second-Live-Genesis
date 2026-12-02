@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {normalizeRoomModel,modelCollision,withMirrorActors,buildRoomMirror,RoomModels,importedMaterialPair} from './room_customization.js';
+import {normalizeRoomModel,modelCollision,withMirrorActors,buildRoomMirror,RoomModels} from './room_customization.js';
 const mesh=new THREE.Mesh(new THREE.BoxGeometry(2,4,1),new THREE.MeshStandardMaterial());
 mesh.position.set(12,9,-4);const raw=new THREE.Group();raw.add(mesh);
 const fitted=normalizeRoomModel(raw);
@@ -77,12 +77,12 @@ console.log('Room avatar: seated and lying bone poses, restoration, hand-attache
  imports.drawBody('item',{p:[1,.5,2],q:[0,0,0,1]},100,1);
  assert.ok(Math.abs(e.root.position.y)<1e-8);assert.equal(e.root.scale.x,1);assert.equal(e.row.extent,2);
  const material=raw.children[0].material,initial=material.color.r;
- imports.drawBody('item',{p:[1,1,2],q:[0,0,0,1]},50);assert.ok(material.color.r<initial);
+ imports.drawBody('item',{p:[1,1,2],q:[0,0,0,1]},50);assert.equal(material.color.r,initial);
  imports.drawBody('item',{p:[1,1,2],q:[0,0,0,1]},0);assert.equal(e.root.visible,false);
  imports.drawBody('item',{p:[1,1,2],q:[0,0,0,1]},100);assert.equal(e.root.visible,true);assert.equal(material.color.r,initial);
  imports.clear();
 }
-console.log('Imported model world pose, damage tint, destruction and repair verified');
+console.log('Imported model world pose, immutable original color, destruction and repair verified');
 
 // A synthetic real GLB, decoded by the actual GLTFLoader, exercises both
 // skin-tone baseColorFactor and normalized integer vertex colors. The
@@ -110,37 +110,31 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
  const tex=new THREE.DataTexture(new Uint8Array([218,164,135,255]),1,1);
  source.map=tex;const dataMap=new THREE.DataTexture(new Uint8Array([128,128,255,255]),1,1);source.normalMap=dataMap;
  const {root,size}=normalizeRoomModel(scene),imports=new RoomModels(new THREE.Scene());
- const row={id:'skin-color',extent:1,hp:100};imports.entries.set(row.id,{root,size,row,status:'ready'});
- imports.setColorMode('original');
- assert.ok(mesh.material.isMeshBasicMaterial&&mesh.material.toneMapped===false&&mesh.material.vertexColors);
- assert.ok(mesh.material.color.equals(color)&&mesh.material.map===tex&&tex.colorSpace===THREE.SRGBColorSpace);
+ const row={id:'skin-color',extent:1,hp:100,placed:true};imports.entries.set(row.id,{root,size,row,status:'ready'});
+ // Material identity is part of the regression, not just RGB values.
+ assert.equal(mesh.material,source);
+ assert.ok(source.isMeshStandardMaterial&&source.color.equals(color)&&source.vertexColors);
+ assert.equal(source.map,tex);assert.equal(source.normalMap,dataMap);
+ // The loader, not a game-wide override, owns texture color-space semantics.
+ assert.equal(tex.colorSpace,THREE.NoColorSpace);
  assert.equal(dataMap.colorSpace,THREE.NoColorSpace);
- imports.setColorMode('texture');
- const reference=mesh.material;
- assert.ok(reference.color.equals(new THREE.Color(1,1,1))&&reference.map===tex&&reference.vertexColors&&!reference.fog);
- const shader={fragmentShader:'#include <color_fragment>'};reference.onBeforeCompile(shader);
- assert.ok(shader.fragmentShader.includes('diffuseColor.a *= vColor.a'));
- assert.ok(!shader.fragmentShader.includes('diffuseColor.rgb'));
- assert.ok(source.color.equals(color)&&source.vertexColors);
- imports.setColorMode('untinted');
- assert.ok(mesh.material.color.equals(new THREE.Color(1,1,1))&&mesh.material.vertexColors&&mesh.material!==reference);
- imports.setColorMode('original');
- assert.ok(mesh.material.color.equals(color));
  const pose={p:[0,.5,0],q:[0,0,0,1]};
- imports.drawBody(row.id,pose,40);imports.setColorMode('scene');
- assert.equal(mesh.material,source);assert.ok(source.color.r<color.r&&source.color.g<color.g);
- imports.drawBody(row.id,pose,100);assert.ok(source.color.equals(color));
- imports.setColorMode('original');assert.ok(mesh.material.color.equals(color));
- imports.setColorMode('texture');imports.drawBody(row.id,pose,40);
- assert.ok(reference.color.r<1);
- imports.drawBody(row.id,pose,100);assert.ok(reference.color.equals(new THREE.Color(1,1,1)));
+ for(const hp of [100,40,0,100]){
+  imports.drawBody(row.id,pose,hp);
+  assert.equal(mesh.material,source);
+  assert.ok(source.color.equals(color));
+  assert.equal(root.visible,hp>0);
+ }
+ imports.sync([{...row,hp:15}],()=>{throw Error('Unexpected reload');});
+ assert.equal(mesh.material,source);assert.ok(source.color.equals(color));
+ assert.equal(mesh.geometry.attributes.color,vertex);
  imports.clear();
- // Untextured material-only and vertex-only models retain the color source.
- const plain=new THREE.MeshStandardMaterial({color:0x286b98}),p=importedMaterialPair(plain);
- assert.ok(p.texture.color.equals(plain.color)&&p.untinted.color.equals(plain.color));
- const vertexOnly=new THREE.MeshStandardMaterial({color:0xd98655,vertexColors:true}),v=importedMaterialPair(vertexOnly);
- assert.ok(v.texture.vertexColors&&v.texture.color.equals(new THREE.Color(1,1,1)));
- assert.ok(v.original.color.equals(vertexOnly.color));
- for(const pair of [p,v])for(const m of Object.values(pair.variants))m.dispose();
+ // Native KHR_materials_unlit stays native; no replacement material.
+ const unlit=new THREE.MeshBasicMaterial({color:0xcfa88f});
+ const obj=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),unlit);
+ normalizeRoomModel(obj);
+ assert.equal(obj.material,unlit);assert.equal(unlit.toneMapped,false);
+ assert.equal(unlit.color.getHex(),0xcfa88f);
+ obj.geometry.dispose();unlit.dispose();
 }
-console.log('Real GLB color factor, vertex color, sRGB texture, reference/PBR switch and damage restoration verified');
+console.log('GLB native material identity, unchanged factors/vertex colors, damage and unlit display verified');
