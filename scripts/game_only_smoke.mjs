@@ -480,13 +480,23 @@ assert.ok(game.includes('sceneEpoch:freeState.collisionPacket?.epoch??-1'));
 {
  const sent=[],s={collisionPacket:null};
  let requestMs=0;
- const request=new Function('freeState','performance','AbortController','setTimeout','clearTimeout','fetch','freeTextureHeaders','freeRequestMs',
-  getPart('async function freeRequest(','async function loadFreeModel(')+'return freeRequest;')(
-  s,{now:()=>1},class{constructor(){this.signal={};}abort(){}},()=>0,()=>{},
-  async (url,options)=>{sent.push(JSON.parse(options.body));return {ok:true,json:async()=>({})};},()=>({}),requestMs);
- await request({action:'update'});assert.equal(sent[0].sceneEpoch,-1);
- s.collisionPacket={epoch:7};await request({action:'update'});assert.equal(sent[1].sceneEpoch,7);
- await request({action:'enter'});assert.ok(!Object.hasOwn(sent[2],'sceneEpoch'));
+ const {WorldTransport}=await import('./free-world-transport.js');
+ const transport=new WorldTransport();
+ const originalFetch=globalThis.fetch;
+ globalThis.fetch=async (url,options)=>{
+  sent.push(JSON.parse(options.body));assert.equal(url,'/api/free-world');
+  assert.equal(options.credentials,'same-origin');assert.equal(options.headers['X-SecondLive-Token'],'test-token');
+  return {ok:true,text:async()=>'{}'};
+ };
+ try{
+  const request=new Function('freeState','performance','worldTransport','freeTextureHeaders','freeRequestMs',
+   getPart('async function freeRequest(','async function loadFreeModel(')+'return freeRequest;')(
+   s,{now:()=>1},transport,()=>({'X-SecondLive-Token':'test-token'}),requestMs);
+  await request({action:'update'});assert.equal(sent[0].sceneEpoch,-1);
+  s.collisionPacket={epoch:7};await request({action:'update'});assert.equal(sent[1].sceneEpoch,7);
+  await request({action:'enter'});assert.ok(!Object.hasOwn(sent[2],'sceneEpoch'));
+  assert.equal(transport.mode,'direkt');
+ }finally{globalThis.fetch=originalFetch;transport.close();}
 }
 assert.ok(game.includes('freeView.setTerrain(s.terrain,result.terrainVisual)'));
 console.log('Server collision cache, per-building repair cache and old-server fallback verified');
