@@ -194,6 +194,28 @@ def load_native_buildings(asset_root):
                 if driver is not None and (not isinstance(driver,dict) or any(len(driver.get(k,[]))!=3 or not all(finite(v) and abs(v)<=12 for v in driver[k]) for k in ('eye','position')) or not finite(driver.get('scale')) or not 0<driver['scale']<=1. or not finite(driver.get('roof'))):
                     raise ValueError('Invalid excavator cab profile')
             result['construction'][key]=spec
+    vehicles=data.get('vehicles')
+    if vehicles is not None:
+        models={'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','ambulance','tow-truck'}
+        if not isinstance(vehicles,dict) or set(vehicles)!=models:raise ValueError('Incomplete original vehicle collision profiles')
+        premium={r['file']:r for r in json.loads((root/'premium-vehicles'/'manifest.json').read_text('utf8')).get('files',[])}
+        services={r['file']:r for r in json.loads((root/'service-models'/'manifest.json').read_text('utf8')).get('files',[])}
+        result['vehicles']={}
+        for key,spec in vehicles.items():
+            record=services.get(key+'-png.glb') if key in ('ambulance','tow-truck') else premium.get(key+'-lod0-png.glb')
+            if not record or record.get('sha256')!=spec.get('nativeHash'):raise ValueError('Vehicle collision profile identity mismatch: '+key)
+            size=spec.get('size',[]);hull=spec.get('hull',[]);base=spec.get('base')
+            if len(size)!=3 or not all(finite(v) and .25<v<=8 for v in size) or not finite(base) or abs(base)>.15:
+                raise ValueError('Invalid original vehicle collision dimensions: '+key)
+            if not isinstance(hull,list) or not 4<=len(hull)<=32 or any(len(p)!=2 or not all(finite(v) and abs(v)<=5 for v in p) for p in hull):
+                raise ValueError('Invalid original vehicle collision outline: '+key)
+            for i,a in enumerate(hull):
+                b=hull[(i+1)%len(hull)];c=hull[(i+2)%len(hull)]
+                if (b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0])<=0:raise ValueError('Nonconvex vehicle outline: '+key)
+            for axis,dim in ((0,0),(1,2)):
+                lo=min(p[axis] for p in hull);hi=max(p[axis] for p in hull)
+                if abs(hi-lo-size[dim])>.002 or abs(hi+lo)>.15:raise ValueError('Off-centre vehicle collision outline: '+key)
+            result['vehicles'][key]=spec
     return result
 
 def part_index(x,y,z):

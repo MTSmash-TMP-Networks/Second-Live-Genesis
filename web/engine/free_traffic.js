@@ -17,7 +17,8 @@ const WIDTH=1.95,LENGTH=4.8,HALF_W=WIDTH/2,HALF_L=LENGTH/2;
 const KINDS=new Set(['sedan','hatchback','suv','taxi','excavator']);
 const excavatorRow=r=>r?.kind==='excavator'&&r.assetModel==='construction-excavator';
 const serviceRow=r=>r?.id==='tow-service'||r?.id==='ambulance';
-const vehicleSize=r=>excavatorRow(r)||serviceRow(r)?[r.width,r.height,r.length]:[WIDTH,1.65,LENGTH];
+const vehicleSize=r=>r?.collisionShape?.size||(excavatorRow(r)||serviceRow(r)?[r.width??(r.id==='ambulance'?2.25:2.5),r.height??2.65,r.length??(r.id==='ambulance'?4.8:6.6)]:[WIDTH,1.65,LENGTH]);
+const vehicleBase=r=>r?.collisionShape?.base??(excavatorRow(r)?-.07:.12);
 const wheelNames=['wheel_FL','wheel_FR','wheel_RL','wheel_RR'];
 // Bounds and seat coordinates are measured from the five uploaded LOD0
 // originals, in metres. Both LODs share the same transform, so the vehicle
@@ -315,6 +316,35 @@ export function measureVehicleProfile(raw){
  const profile={size:s.toArray(),center:center.toArray(),minY:b.min.y,hip,avatarScale};
  if(!validVehicleProfile(profile))throw Error('Invalid measured vehicle profile');
  return profile;
+}
+// Sample the real fitted vertices, not a generic 4.8 m box or transformed
+// mesh AABBs. The extrema in 32 directions form a bounded convex outline.
+export function measureVehicleCollision(root){
+ root.updateWorldMatrix(true,true);
+ const axes=Array.from({length:32},(_,i)=>[Math.cos(i*Math.PI/16),Math.sin(i*Math.PI/16)]);
+ const values=axes.map(()=>-Infinity),points=axes.map(()=>null),v=new THREE.Vector3();
+ let low=Infinity,high=-Infinity;
+ root.traverseVisible(o=>{
+  if(!o.isMesh||!o.geometry?.attributes.position)return;
+  const p=o.geometry.attributes.position;
+  for(let i=0;i<p.count;i++){
+   v.fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld);
+   if(![v.x,v.y,v.z].every(Number.isFinite))throw Error('Nonfinite original vehicle vertex');
+   low=Math.min(low,v.y);high=Math.max(high,v.y);
+   for(let j=0;j<axes.length;j++){
+    const [a,b]=axes[j],score=v.x*a+v.z*b;
+    if(score>values[j]){values[j]=score;points[j]=[v.x,v.z];}
+   }
+  }
+ });
+ const round=v=>Math.round(v*100000)/100000;
+ const unique=[...new Map(points.filter(Boolean).map(p=>{const q=p.map(round);return [q.join(','),q];})).values()].sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+ const cross=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);
+ const half=rows=>{const h=[];for(const p of rows){while(h.length>1&&cross(h[h.length-2],h.at(-1),p)<=1e-9)h.pop();h.push(p);}return h.slice(0,-1);};
+ const hull=half(unique).concat(half(unique.slice().reverse()));
+ if(hull.length<4||hull.length>32||!Number.isFinite(low)||high-low<.25)throw Error('Invalid original vehicle hull');
+ const span=i=>Math.max(...hull.map(p=>p[i]))-Math.min(...hull.map(p=>p[i]));
+ return {size:[span(0),high-low,span(1)].map(round),base:round(low),hull};
 }
 export function normalizeVehicleTemplate(raw,model=null,profile=null){
  const {aligned,wheels,b,s,center}=orientVehicle(raw);

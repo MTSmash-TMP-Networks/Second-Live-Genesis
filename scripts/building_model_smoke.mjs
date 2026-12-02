@@ -10,7 +10,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
-import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
+import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
@@ -30,7 +30,7 @@ async function model(folder,key){
  const glb=writeGLB(doc,bin);return (await loader.parseAsync(glb.buffer.slice(glb.byteOffset,glb.byteOffset+glb.byteLength),'')).scene;
 }
 const fmt=a=>a.map(x=>Math.round(x*100)/100).join(' x ');
-const profiles={format:'second-live-native-buildings-v1',village:{},service:{}};
+const profiles={format:'second-live-native-buildings-v1',village:{},service:{},vehicles:{}};
 const hash=(folder,key)=>createHash('sha256').update(fs.readFileSync(path.join(bank,folder,key+'-png.glb'))).digest('hex');
 const geometryList=root=>{const out=[];root.traverse(o=>{if(o.isMesh)out.push(o.geometry.uuid);});return out.sort();};
 const visibleCount=root=>{let n=0;root.traverseVisible(o=>{if(o.isMesh)n++;});return n;};
@@ -397,13 +397,16 @@ for(const [id,key,source,budget] of [
  assert.ok(visibleCount(fitted)>0,key+' empty mesh');
  console.log('Original hotel furniture verified:',key,record.triangles,'triangles',fmt(size));
 }
-fs.writeFileSync(path.join(bank,'native-buildings.json'),JSON.stringify(profiles,null,2)+'\n');
 console.log('Original model geometry checked:',count,'/ 7 building sources. Missing files are reported by HTTP model-delivery CI.');
 
 for(const [key,medical,size] of [['ambulance',true,[2.25,2.65,4.8]],['tow-truck',false,[2.5,2.65,6.6]]]){
  const raw=await model('service-models',key);if(!raw)continue;
  const fitted=fitServiceModel(raw,key,size,[0,0,0],0);
  if(!medical)alignFlatbed(fitted);
+ const collision=measureVehicleCollision(fitted);
+ assert.ok(collision.size.every((v,i)=>v>size[i]*.80&&v<=size[i]+.06),key+' invalid original collision profile '+collision.size);
+ profiles.vehicles[key]={...collision,nativeHash:hash('service-models',key)};
+ console.log('Original vehicle collision shape:',key,JSON.stringify(collision));
  const metric=new THREE.Group();metric.add(fitted);
  const lighting=attachServiceBeacons(fitted,metric,medical);
  assert.ok(lighting.mode!=='unavailable',key+' no safe emergency lamp mount');
@@ -451,16 +454,29 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
  const keys=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'];
  assert.equal(manifest.format,'second-live-premium-vehicles-v2');
  assert.equal(manifest.ready,keys.length*2);
- const profiles={};
+ const measuredProfiles={};
  for(const key of keys){
   const high=await model(folder,key+'-lod0');
   assert.ok(high,'Missing primary vehicle '+key);
-  const profile=profiles[key]=measureVehicleProfile(high);
+  const profile=measuredProfiles[key]=measureVehicleProfile(high);
   for(const [lod,raw] of [[0,high],[1,await model(folder,key+'-lod1')]]){
    assert.ok(raw,'Missing primary vehicle '+key+' LOD'+lod);
    const fit=normalizeVehicleTemplate(raw,key,profile),bounds=new THREE.Box3().setFromObject(fit),size=bounds.getSize(new THREE.Vector3());
    assert.ok(size.toArray().every(Number.isFinite)&&size.x<2.1&&size.y<1.9&&size.z<5.0,key+' invalid fitted bounds '+size.toArray());
    assert.ok(Math.abs(bounds.min.y)<.03,key+' floating vehicle');
+   const collision=measureVehicleCollision(fit);
+   if(lod===0){
+    profiles.vehicles[key]={...collision,nativeHash:hash(folder,key+'-lod0')};
+    console.log('Original vehicle collision shape:',key,JSON.stringify(collision));
+   }else{
+    const primary=profiles.vehicles[key];
+    assert.ok(collision.size.every((v,i)=>Math.abs(v-primary.size[i])<.045),key+' LOD changes physical dimensions');
+    for(let i=0;i<32;i++){
+     const x=Math.cos(i*Math.PI/16),z=Math.sin(i*Math.PI/16);
+     const support=p=>Math.max(...p.hull.map(q=>q[0]*x+q[1]*z));
+     assert.ok(Math.abs(support(collision)-support(primary))<.055,key+' LOD changes collision outline');
+    }
+   }
    const d=fit.userData.driver;
    assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
    const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'});
@@ -480,6 +496,9 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
    console.log('Actual primary vehicle verified:',key,'LOD'+lod,JSON.stringify({size:size.toArray(),driver:d}));
   }
  }
- manifest.profiles=profiles;
+ manifest.profiles=measuredProfiles;
  fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
 }
+
+// Publish the original asset-bound collision profiles only after every model test.
+fs.writeFileSync(path.join(bank,'native-buildings.json'),JSON.stringify(profiles,null,2)+'\n');
