@@ -1758,6 +1758,39 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertLessEqual(max(abs(v) for v in samples),28200)
                 self.assertLess(abs(samples[-1]-samples[0]),6000,'loop boundary '+name)
 
+    def test_independent_native_room_lights(self):
+        from village_structure import VillageStructure, load_native_buildings
+        from village import make_scenery
+        from free_world import FreeWorld
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            structure=world.village.structure
+            for building in structure.rows.values():
+                if building['kind']!='house':continue
+                rooms=building['rooms'];self.assertGreaterEqual(len(rooms),4)
+                self.assertEqual(len({r['id'] for r in rooms}),len(rooms))
+                self.assertEqual({r['storey'] for r in rooms},{1,2})
+                self.assertFalse(building['roomLights'])
+                for room in rooms:
+                    x,y,z=room['lamp'];self.assertTrue(any(a<=x<=c and b<=z<=d for a,b,c,d in room['zones']))
+                room,other=rooms[:2];p,s=room['bounds'];n=room['normal']
+                center=[a+b/2 for a,b in zip(p,s)]
+                player={'position':[center[0]+n[0]*.45,room['floor'],center[2]+n[2]*.45],'stance':'walk','edit_at':-100.}
+                self.assertEqual(world.toggle_village_light(player,{'id':room['id']},100.),'Licht eingeschaltet')
+                self.assertTrue(building['roomLights'][str(room['index'])])
+                self.assertFalse(building['roomLights'].get(str(other['index']),False))
+                player['position']=[0.,0.,0.]
+                with self.assertRaises(Exception):world.toggle_village_light(player,{'id':other['id']},101.)
+            restored=VillageStructure(structure.path,[r for r in make_scenery(native_profiles=profiles['village']) if r['kind']=='house'])
+            for building in restored.rows.values():
+                self.assertEqual(len(building['roomLights']),1)
+                room=next(r for r in building['rooms'] if str(r['index']) in building['roomLights'])
+                self.assertFalse(restored.toggle_light(building,room))
+                self.assertFalse(building['roomLights'])
+
     def test_independent_native_windows_persist_and_repair(self):
         from village_structure import VillageStructure, prism_ray, load_native_buildings
         from village import make_scenery

@@ -500,6 +500,250 @@ export function nativeWindowProfile(root,id){
  if(rows.length!==(id==='house-suburban-a-kit'?20:14)||new Set(rows.map(r=>r.node)).size!==rows.length)throw Error('Missing separately authored house glazing: '+id+' '+rows.length);
  return rows.map((r,i)=>({...r,index:576+i}));
 }
+// Rooms are extracted from the actual floor triangles and the authored
+// partition spans. Close doorway spans only for room identification; do
+// not change the original door or movement geometry.
+export function nativeRoomProfile(root,id,walk){
+ if(!walk||!['house-suburban-a-kit','house-tokyo-box-b-kit'].includes(id))return [];
+ const result=[],step=.12,round=n=>Math.round(n*100000)/100000;
+ const insideTri=(x,z,[a,b,c])=>[[a,b],[b,c],[c,a]].every(([p,q])=>(q[0]-p[0])*(z-p[1])-(q[1]-p[1])*(x-p[0])>=-1e-6);
+ for(const storey of [1,2]){
+  const floor=storey===1?walk.base:walk.upper;
+  const pattern=storey===1?/^S1_FloorBlock_1$/:/^S2_FloorSlab_1$/;
+  const triangles=horizontalTriangles(root,pattern).filter(t=>Math.abs(t.y-floor)<.02).map(t=>t.points);
+  if(!triangles.length)throw Error('Missing original room floor '+id+' '+storey);
+  const pts=triangles.flat(),minX=Math.min(...pts.map(p=>p[0]))+.15,maxX=Math.max(...pts.map(p=>p[0]))-.15;
+  const minZ=Math.min(...pts.map(p=>p[1]))+.15,maxZ=Math.max(...pts.map(p=>p[1]))-.15;
+  const nx=Math.floor((maxX-minX)/step),nz=Math.floor((maxZ-minZ)/step),walls=[],mounts=[],doors=[];
+  const wallPattern=new RegExp('^P'+storey+'_W\\d+_(?:D\\d+|End|S\\d+)_Wall
+ if(!['house-suburban-a-kit','house-tokyo-box-b-kit'].includes(id))return null;
+ const tread=horizontalTriangles(root,/^S1_StairTread(?:_\d+)?$/i).sort((a,b)=>a.y-b.y);
+ const slab=horizontalTriangles(root,/^S2_FloorSlab(?:_\d+)?$/i);
+ if(!tread.length||!slab.length)throw Error(id+' missing original stair or upper floor triangles');
+ const upper=Math.max(...slab.map(t=>t.y)),bottom=Math.min(...slab.map(t=>t.y));
+ const round=n=>Math.round(n*100000)/100000;
+ const triangles=slab.filter(t=>upper-t.y<.008).map(t=>t.points.map(p=>p.map(round))).filter(([a,b,c])=>
+  (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])>1e-8);
+ if(!triangles.length||triangles.length>512||upper-floor<2||upper-floor>4||upper-bottom<.08||upper-bottom>.65)
+  throw Error(id+' unexpected upper floor geometry');
+ const levels=[];
+ for(const t of tread){
+  const last=levels.at(-1);
+  if(last&&t.y-last.y<=.075){last.y=t.y;last.triangles.push(t);}
+  else levels.push({y:t.y,triangles:[t]});
+ }
+ const steps=levels.filter(l=>l.y>floor+.025&&l.y<upper-.025).map(l=>{
+  const points=l.triangles.filter(t=>l.y-t.y<.008).flatMap(t=>t.points);
+  return [Math.min(...points.map(p=>p[0])),Math.min(...points.map(p=>p[1])),
+   Math.max(...points.map(p=>p[0])),Math.max(...points.map(p=>p[1])),l.y].map(round);
+ });
+ if(steps.length<8||steps.length>32)throw Error(id+' invalid stair tread count '+steps.length);
+ const center=(q,j)=>(q[j]+q[j+2])/2;
+ const first=steps[0],last=steps.at(-1),axis=Math.abs(center(last,0)-center(first,0))>Math.abs(center(last,1)-center(first,1))?0:1;
+ const sign=Math.sign(center(last,axis)-center(first,axis)),lateral=1-axis;
+ for(let i=0;i<steps.length;i++){
+  const q=steps[i],rise=q[4]-(i?steps[i-1][4]:floor),width=q[lateral+2]-q[lateral],depth=q[axis+2]-q[axis];
+  if(rise<.035||rise>.301||width<.55||width>2.2||depth<.045||depth>.55||
+     i&&((center(q,axis)-center(steps[i-1],axis))*sign<=.035||Math.abs(center(q,lateral)-center(steps[i-1],lateral))>.08))
+   throw Error(id+' invalid straight stair tread '+JSON.stringify(q)+' rise '+rise);
+ }
+ if(upper-last[4]>.301)throw Error(id+' staircase does not reach upper floor');
+ // Join only tiny bevel gaps along the flight, not the stairwell itself.
+ for(let i=1;i<steps.length;i++){
+  const a=steps[i-1],b=steps[i],j=axis+(sign>0?2:0),k=axis+(sign>0?0:2);
+  if(Math.abs(a[j]-b[k])>.10)throw Error(id+' stair tread gap');
+  a[j]=b[k]=round((a[j]+b[k])/2);
+ }
+ return {steps,axis,base:round(floor),upper:round(upper),bottom:round(bottom),triangles};
+}
+
+// Offline only: voxelize real triangle surfaces, not the whole shell.
+// Fine vertical cells support shallow floor edges; compact horizontally
+// into small tiles. No extra visual geometry is ever allocated in-browser.
+export function constructionFrameColliders(root){
+ root.updateWorldMatrix(true,true);
+ const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
+ if(box.isEmpty()||![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.1&&v<=35))throw Error('Invalid concrete frame dimensions');
+ const step=[.225,.125,.225],origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
+ const [nx,ny,nz]=dims,tile=16,n=nx*ny*nz;
+ if(n>4000000)throw Error('Concrete frame collision budget exceeded');
+ const cells=new Uint8Array(n),idx=(x,y,z)=>x+nx*(z+nz*y);
+ const triangle=new THREE.Triangle(),triBox=new THREE.Box3(),cellBox=new THREE.Box3(),points=[triangle.a,triangle.b,triangle.c];
+ const coord=(axis,i)=>origin[axis]+i*step[axis];
+ const limit=(v,axis)=>Math.max(0,Math.min(dims[axis]-1,Math.floor((v-origin[axis])/step[axis])));
+ const matrix=new THREE.Matrix4(),instanceMatrix=new THREE.Matrix4(),vertex=new THREE.Vector3();
+ let triangles=0;
+ root.traverseVisible(mesh=>{
+  const pos=mesh.geometry?.attributes?.position;
+  if(!mesh.isMesh||!pos)return;
+  const index=mesh.geometry.index,count=index?.count??pos.count;
+  for(let instance=0;instance<(mesh.isInstancedMesh?mesh.count:1);instance++){
+   matrix.copy(mesh.matrixWorld);
+   if(mesh.isInstancedMesh){mesh.getMatrixAt(instance,instanceMatrix);matrix.multiply(instanceMatrix);}
+   const verts=new Float32Array(pos.count*3);
+   for(let i=0;i<pos.count;i++)vertex.fromBufferAttribute(pos,i).applyMatrix4(matrix).toArray(verts,i*3);
+   for(let i=0;i+2<count;i+=3){
+    for(let k=0;k<3;k++)points[k].fromArray(verts,(index?index.getX(i+k):i+k)*3);
+    triBox.setFromPoints(points);triangles++;
+    const lo=triBox.min.toArray().map((v,j)=>limit(v-.00001,j)),hi=triBox.max.toArray().map((v,j)=>limit(v+.00001,j));
+    for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++)for(let x=lo[0];x<=hi[0];x++){
+     const k=idx(x,y,z);if(cells[k])continue;
+     cellBox.min.set(coord(0,x),coord(1,y),coord(2,z));cellBox.max.set(coord(0,x+1),coord(1,y+1),coord(2,z+1));
+     if(cellBox.intersectsTriangle(triangle))cells[k]=1;
+    }
+   }
+  }
+ });
+ if(!triangles)throw Error('No original frame triangles');
+ const round=v=>Math.round(v*100000)/100000,groups=[];
+ for(let tz=0;tz<nz;tz+=tile)for(let tx=0;tx<nx;tx+=tile){
+  const maxX=Math.min(nx,tx+tile),maxZ=Math.min(nz,tz+tile),pieces=[];
+  for(let y=0;y<ny;y++)for(let z=tz;z<maxZ;z++)for(let x=tx;x<maxX;x++){
+   if(!cells[idx(x,y,z)])continue;
+   let xe=x+1,ze=z+1,ye=y+1;
+   while(xe<maxX&&cells[idx(xe,y,z)])xe++;
+   while(ze<maxZ){let full=true;for(let xx=x;xx<xe;xx++)if(!cells[idx(xx,y,ze)]){full=false;break;}if(!full)break;ze++;}
+   while(ye<ny){let full=true;for(let zz=z;zz<ze&&full;zz++)for(let xx=x;xx<xe;xx++)if(!cells[idx(xx,ye,zz)]){full=false;break;}if(!full)break;ye++;}
+   for(let yy=y;yy<ye;yy++)for(let zz=z;zz<ze;zz++)for(let xx=x;xx<xe;xx++)cells[idx(xx,yy,zz)]=0;
+   pieces.push({bounds:[[coord(0,x),coord(1,y),coord(2,z)].map(round),[(xe-x)*step[0],(ye-y)*step[1],(ze-z)*step[2]].map(round)]});
+  }
+  if(!pieces.length)continue;
+  const min=[0,1,2].map(i=>Math.min(...pieces.map(p=>p.bounds[0][i]))),max=[0,1,2].map(i=>Math.max(...pieces.map(p=>p.bounds[0][i]+p.bounds[1][i])));
+  groups.push({bounds:[min,max.map((v,i)=>round(v-min[i]))],pieces});
+ }
+ const total=groups.reduce((n,g)=>n+g.pieces.length,0);
+ if(!total||total>12000||groups.length>144)throw Error('Invalid grouped frame collision budget: '+total);
+ return groups;
+}
+
+// Articulate the authored named excavator parts around their actual GLB
+// pivots. The wrappers use metric vehicle coordinates, independent of the
+// source exporter scale. No replacement arm or bucket mesh is generated.
+export function excavatorRig(root){
+ root.updateWorldMatrix(true,true);
+ const nodes=['boom','stick','bucket'].map(name=>{
+  let found=null;root.traverse(o=>{if(o.name.toLowerCase()===name)found=o;});
+  if(!found)throw Error('Missing original excavator joint '+name);
+  return found;
+ });
+ const pivots=nodes.map(o=>root.worldToLocal(o.getWorldPosition(new THREE.Vector3())).toArray());
+ const vertices=[],v=new THREE.Vector3();
+ nodes[2].traverse(o=>{const a=o.geometry?.attributes.position;if(!a)return;
+  for(let i=0;i<a.count;i++){v.fromBufferAttribute(a,i);o.localToWorld(v);root.worldToLocal(v);vertices.push(v.toArray());}
+ });
+ if(!vertices.length)throw Error('Missing original bucket geometry');
+ const low=Math.min(...vertices.map(p=>p[1]));
+ const tips=vertices.filter(p=>p[1]<low+.12).sort((a,b)=>a[2]-b[2]);
+ const tip=tips[0].slice();tip[0]=(Math.min(...tips.map(p=>p[0]))+Math.max(...tips.map(p=>p[0])))/2;
+ const joints=[];let parent=root;
+ for(let i=0;i<3;i++){
+  const joint=new THREE.Group();joint.name='Excavator joint '+i;
+  root.add(joint);joint.position.fromArray(pivots[i]);joint.updateWorldMatrix(true,true);
+  parent.attach(joint);joint.attach(nodes[i]);joints.push(joint);parent=joint;
+ }
+ const tooth=new THREE.Object3D();root.add(tooth);tooth.position.fromArray(tip);tooth.updateWorldMatrix(true,false);joints[2].attach(tooth);
+ return {joints,tooth,profile:{pivots,tip}};
+}
+export function poseExcavator(rig,angles){
+ for(let i=0;i<3;i++)rig.joints[i].rotation.x=angles[i]||0;
+ rig.joints[0].updateWorldMatrix(true,true);
+}
+);
+  root.traverseVisible(o=>{
+   if(!o.isMesh||!wallPattern.test(o.name))return;
+   const box=visibleModelBounds(o),sz=box.getSize(new THREE.Vector3()),axis=sz.x<sz.z?0:2,across=2-axis;
+   if(sz.y<1.6||sz.getComponent(axis)>.35||sz.getComponent(across)<.015)return;
+   const w={min:box.min.toArray(),max:box.max.toArray(),axis};
+   walls.push(w);
+   if(/_D\d+_Wall$/.test(o.name))doors.push(w);else if(sz.getComponent(across)>.22)mounts.push(w);
+  });
+  if(!walls.length)throw Error('Missing original room partitions '+id+' '+storey);
+  // Box B has a recessed exterior entry; exclude its open-air notch.
+  const notchSide=storey===1&&id==='house-tokyo-box-b-kit'?root.getObjectByName('S1_Wall_NotchSide'):null;
+  const notchBack=notchSide?root.getObjectByName('S1_Wall_NotchBack'):null;
+  const notch=notchBack?[visibleModelBounds(notchSide).max.x,visibleModelBounds(notchBack).max.z]:null;
+  const point=(i,j)=>[minX+(i+.5)*step,minZ+(j+.5)*step];
+  const key=(i,j)=>i+j*nx;
+  const cells=new Set(),occupied=(x,z)=>walls.some(w=>x>w.min[0]-.055&&x<w.max[0]+.055&&z>w.min[2]-.055&&z<w.max[2]+.055);
+  for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
+   const [x,z]=point(i,j);
+   if(notch&&x>notch[0]&&z>notch[1])continue;
+   if(!occupied(x,z)&&triangles.some(t=>insideTri(x,z,t)))cells.add(key(i,j));
+  }
+  const unseen=new Set(cells);let count=0;
+  while(unseen.size){
+   const first=unseen.values().next().value,component=new Set([first]),queue=[first];unseen.delete(first);
+   for(let q=0;q<queue.length;q++){
+    const n=queue[q],i=n%nx,j=Math.floor(n/nx);
+    for(const [a,b] of [[i-1,j],[i+1,j],[i,j-1],[i,j+1]]){
+     if(a<0||b<0||a>=nx||b>=nz)continue;
+     const k=key(a,b);if(!unseen.has(k))continue;
+     unseen.delete(k);component.add(k);queue.push(k);
+    }
+   }
+   if(component.size*step*step<.45)continue;
+   const contains=(x,z)=>{const i=Math.floor((x-minX)/step),j=Math.floor((z-minZ)/step);return i>=0&&j>=0&&i<nx&&j<nz&&component.has(key(i,j));};
+   const coords=queue.map(n=>point(n%nx,Math.floor(n/nx))),mean=[0,1].map(i=>coords.reduce((s,p)=>s+p[i],0)/coords.length);
+   const clear=(x,z)=>Math.min(x-minX,maxX-x,z-minZ,maxZ-z,...walls.map(w=>Math.hypot(Math.max(w.min[0]-x,0,x-w.max[0]),Math.max(w.min[2]-z,0,z-w.max[2]))));
+   let candidates=coords;
+   if(storey===1){
+    const under=coords.filter(([x,z])=>walk.triangles.some(t=>insideTri(x,z,t)));
+    if(under.length)candidates=under;
+   }
+   const score=([x,z])=>clear(x,z)-.13*Math.hypot(x-mean[0],z-mean[1]);
+   candidates.sort((a,b)=>score(b)-score(a));
+   const center=candidates[0],mount=[];
+   // A switch goes on a solid original partition, facing its own room.
+   for(const w of mounts){
+    const axis=w.axis,across=2-axis;
+    for(const sign of [-1,1])for(let t=w.min[across]+.11;t<w.max[across]-.09;t+=.16){
+     const p=[0,floor+1.16,0],normal=[0,0,0];normal[axis]=sign;
+     p[axis]=(sign>0?w.max[axis]:w.min[axis])+sign*.028;p[across]=t;
+     if(![.17,.23,.30].some(d=>contains(p[0]+normal[0]*d,p[2]+normal[2]*d)))continue;
+     const nearDoor=doors.length?Math.min(...doors.map(d=>Math.hypot(Math.max(d.min[0]-p[0],0,p[0]-d.max[0]),Math.max(d.min[2]-p[2],0,p[2]-d.max[2])))):0;
+     mount.push({p,normal,score:nearDoor+.15*Math.hypot(p[0]-mean[0],p[2]-mean[1])});
+    }
+   }
+   // The open-plan room may have only an exterior wall. Place the switch
+   // against the inner floor perimeter, never outside the original house.
+   if(!mount.length){
+    for(const [axis,edge,sign] of [[0,minX,1],[0,maxX,-1],[2,minZ,1],[2,maxZ,-1]]){
+     const across=2-axis,lo=across===0?minX:minZ,hi=across===0?maxX:maxZ;
+     for(let t=lo+.25;t<hi-.25;t+=.16){
+      const p=[0,floor+1.16,0],normal=[0,0,0];normal[axis]=sign;p[axis]=edge+sign*.055;p[across]=t;
+      if(contains(p[0]+normal[0]*.2,p[2]+normal[2]*.2))mount.push({p,normal,score:10+Math.hypot(p[0]-mean[0],p[2]-mean[1])});
+     }
+    }
+   }
+   if(!mount.length)throw Error('No accessible light switch mount '+id+' '+storey);
+   mount.sort((a,b)=>a.score-b.score);const best=mount[0];
+   const ceiling=storey===1?walk.bottom:Math.max(...walls.map(w=>w.max[1]));
+   if(ceiling-floor<1.9||ceiling-floor>3.1)throw Error('Invalid original room ceiling '+id);
+   // Compress the walkable room cells into rectangular runs. These are
+   // used to select the observer's room without adding a pathfinding grid
+   // or a separate light source for every mesh.
+   const zones=[],active=new Map();
+   for(let j=0;j<nz;j++){
+    const current=new Set();
+    for(let i=0;i<nx;){
+     if(!component.has(key(i,j))){i++;continue;}
+     const a=i;while(i<nx&&component.has(key(i,j)))i++;
+     const k=a+':'+i;current.add(k);
+     if(active.has(k))active.get(k)[3]=minZ+(j+1)*step;
+     else{const rect=[minX+a*step,minZ+j*step,minX+i*step,minZ+(j+1)*step];zones.push(rect);active.set(k,rect);}
+    }
+    for(const k of active.keys())if(!current.has(k))active.delete(k);
+   }
+   const radius=Math.min(5.5,Math.max(3,Math.max(...coords.map(p=>Math.hypot(p[0]-center[0],p[1]-center[1])))+1.6));
+   result.push({index:result.length,storey,floor:round(floor),lamp:[center[0],ceiling-.08,center[1]].map(round),
+    switch:best.p.map(round),normal:best.normal,radius:round(radius),zones:zones.map(r=>r.map(round))});
+   count++;
+  }
+  if(count<2)throw Error('Original room layout not separated '+id+' '+storey+' '+count);
+ }
+ if(result.length>24)throw Error('Unexpected room count '+id);
+ return result;
+}
 export function nativeInteriorProfile(root,id,floor){
  if(!['house-suburban-a-kit','house-tokyo-box-b-kit'].includes(id))return null;
  const tread=horizontalTriangles(root,/^S1_StairTread(?:_\d+)?$/i).sort((a,b)=>a.y-b.y);
