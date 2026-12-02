@@ -233,6 +233,7 @@ class VillageEvent:
             if (math.hypot(p[0]-CENTER[0],p[2]-CENTER[1])>60. or now>=self.deadline) and not self.observed(p,65.):
                 self.finish(now)
             return
+        if n.get('vehicleEvadingAt')==now:return
         n.update(velocity=[0.,0.,0.],moving=False,activity=None)
         if n['hp']<=0:
             self.release_reservation()

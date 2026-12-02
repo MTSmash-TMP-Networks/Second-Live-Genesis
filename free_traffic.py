@@ -3,7 +3,7 @@ import math
 from bisect import bisect_left
 from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
-from village_structure import prism_overlap
+from village_structure import prism_overlap, walker_overlap
 from traffic_flow import TrafficFlow
 from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip
 
@@ -558,15 +558,16 @@ class Traffic:
             d=distance*i/count
             probe=[start[0]-n[0]*d,0.,start[2]-n[1]*d]
             probe[1]=self.terrain.height(probe[0],probe[2])+.085
-            if abs(probe[1]-target[1])>.30 or self.occupied(world,other,probe,other['yaw'],static,allow_water=True):
+            if abs(probe[1]-target[1])>.30 or self.occupied(world,other,probe,other['yaw'],static,walkers=False,allow_water=True):
                 return None
             target=probe
         other['position']=target
         if idle_service:idle_service.position=target[:]
-        if self.occupied(world,c,q,angle,static,allow_water=True):
+        if self.occupied(world,c,q,angle,static,walkers=False,allow_water=True):
             other['position']=start
             if idle_service:idle_service.position=start[:]
             return None
+        self.pedestrian_contact(world,other,start,target,other['yaw'],min(3.2,distance/max(step,1e-6)),static,now)
         if idle_service:
             idle_service.speed=0.
             return q,speed*clamp(.84+.055*math.log(max(.3,ratio)),.70,.94)*(.72 if abs(speed)>2.8 else 1.)
@@ -636,10 +637,13 @@ class Traffic:
             t=i/count;next_yaw=wrap(yaw+wrap(angle-yaw)*t)
             candidate=[p[0]+vx*step*t,0.,p[2]+vz*step*t]
             candidate[1]=self.terrain.height(candidate[0],candidate[2])+.085
-            if self.occupied(world,c,candidate,next_yaw,static,allow_water=True):
-                if self.occupied(world,c,candidate,actual,static,allow_water=True):
+            if self.occupied(world,c,candidate,next_yaw,static,walkers=False,allow_water=True):
+                if self.occupied(world,c,candidate,actual,static,walkers=False,allow_water=True):
                     vx=vz=spin=0.;break
                 next_yaw=actual;spin=0.
+            before_speed=math.hypot(vx,vz)
+            after=self.pedestrian_contact(world,c,q,candidate,next_yaw,before_speed,static,now)
+            if before_speed>1e-6:vx*=after/before_speed;vz*=after/before_speed
             q=candidate;actual=next_yaw
             if self.water_depth(q[0],q[2])>=.35:
                 self.begin_sink(world,c,q,actual,math.hypot(vx,vz),now,static);return True
@@ -657,6 +661,122 @@ class Traffic:
         if owner and owner.get('vehicle')==c['id']:owner.update(position=q[:],yaw=actual,weapon=None)
         return True
 
+    def moving_vehicle_corridors(self):
+        # Predict only a short local corridor for avoidance, never use
+        # this enlarged warning area as the actual collision shape.
+        cars=[c for c in self.cars.values() if not c.get('towed') and c.get('sinkingAt') is None]
+        for service in (self.service,getattr(self,'medical',None)):
+            if service and service.station and not getattr(service,'manualCar',None):
+                cars.append({**service.collision_shape,'position':service.position,'yaw':service.yaw,'speed':service.speed})
+        corridors=[]
+        for c in cars:
+            vx,vz=c.get('contactVelocity') or planar_velocity(c['yaw'],c.get('speed',0.),c.get('sideSpeed',0.))
+            speed=math.hypot(vx,vz)
+            if speed<.45:continue
+            f=(vx/speed,vz/speed);side=(-f[1],f[0]);p=c['position']
+            poly=footprint(p,c['yaw'],c)
+            longitudinal=[(x-p[0])*f[0]+(z-p[2])*f[1] for x,z in poly]
+            lateral=[(x-p[0])*side[0]+(z-p[2])*side[1] for x,z in poly]
+            corridors.append((p,c['yaw'],c,f,side,speed,min(longitudinal),max(longitudinal),min(lateral),max(lateral)))
+        return corridors
+
+    def pedestrian_danger(self,p,corridor,horizon=1.15):
+        origin,yaw,c,f,side,speed,back,front,left,right=corridor
+        base=origin[1]+vehicle_base(c);height=vehicle_dimensions(c)[1]
+        if p[1]+1.6<=base or p[1]+.015>=base+height:return None
+        dx,dz=p[0]-origin[0],p[2]-origin[2]
+        if abs(dx)>speed*horizon+8. or abs(dz)>speed*horizon+8.:return None
+        along=dx*f[0]+dz*f[1];across=dx*side[0]+dz*side[1]
+        if along<back-.36 or not left-.38<=across<=right+.38:return None
+        gap=max(0.,along-front-.36)
+        if gap>speed*horizon+.30:return None
+        return gap/max(speed,.45),across
+
+    def pedestrian_evade(self,world,npc,now,dt,corridors):
+        if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating') or npc.get('vehicleDownAt') is not None:return False
+        p=npc['position'];goal=npc.get('vehicleEvadeGoal')
+        def clear(q):
+            return (abs(q[1]-p[1])<=.301 and max(abs(q[0]),abs(q[2]))<=148.5 and
+                    self.terrain.water(q[0],q[2])<=q[1]+.05 and not world.blocked(q) and
+                    not any(not r.get('vehicle') and math.dist(q,r['position'])<.60 for r in world.players.values()) and
+                    not any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
+                            math.dist(q,n['position'])<.53 for n in world.village.npcs))
+        def segment(q):
+            count=max(1,math.ceil(math.hypot(q[0]-p[0],q[2]-p[2])/.13))
+            last=p
+            for i in range(1,count+1):
+                x=p[0]+(q[0]-p[0])*i/count;z=p[2]+(q[2]-p[2])*i/count
+                next_p=[x,world.village.walk_height(x,z,last[1]),z]
+                if not clear(next_p):return False
+                last=next_p
+            return True
+        def wait():
+            npc.update(velocity=[0.,0.,0.],moving=False,stance='walk',activity='watch-traffic',dialogue=None,vehicleEvadingAt=now)
+            return True
+        if goal is not None and now<npc.get('vehicleEvadeUntil',0.):
+            dx,dz=goal[0]-p[0],goal[2]-p[2];distance=math.hypot(dx,dz)
+            if distance<.055:
+                if not any(self.pedestrian_danger(p,t,.65) is not None for t in corridors):return wait()
+            else:
+                travel=min(distance,3.8*dt)
+                x=p[0]+dx/distance*travel;z=p[2]+dz/distance*travel
+                q=[x,world.village.walk_height(x,z,p[1]),z]
+                if segment(q):
+                    npc.update(position=q,yaw=math.atan2(-dx,-dz),velocity=[(q[i]-p[i])/max(dt,.001) for i in range(3)],
+                               moving=True,stance='sprint',activity='evade',dialogue=None,vehicleEvadingAt=now,navSafe=q[:])
+                    return True
+        npc.pop('vehicleEvadeGoal',None);npc.pop('vehicleEvadeAt',None)
+        npc['vehicleEvadeUntil']=0.
+        threats=[(danger,t) for t in corridors if (danger:=self.pedestrian_danger(p,t)) is not None]
+        if not threats:return False
+        # A current overlap is handled by the actual movement/contact solver,
+        # not by a predictive teleport. Safe paths never cross walls or cars.
+        if self.walk_blocked(p):return False
+        (_,across),threat=min(threats,key=lambda t:t[0][0])
+        _,_,_,_,side,_,_,_,left,right=threat
+        offsets=sorted((left-.78-across,right+.78-across),key=abs)
+        for offset in offsets:
+            x=p[0]+side[0]*offset;z=p[2]+side[1]*offset
+            q=[x,world.village.walk_height(x,z,p[1]),z]
+            if abs(offset)>3.6 or not segment(q) or any(self.pedestrian_danger(q,t,.85) is not None for t in corridors):continue
+            npc.update(vehicleEvadeGoal=q,vehicleEvadeAt=now,vehicleEvadeUntil=now+abs(offset)/3.8+.85,
+                       vehicleEvadeReturn=bool(npc.get('staffRole')),socialUntil=0.,socialPartner=None,dialogue=None,
+                       navBlocked=0.,navFailures=0)
+            npc.pop('navPlan',None);npc.pop('navRetry',None)
+            if npc.get('medicalState')=='returning':npc.update(medicalPath=None,medicalRetry=now+.8)
+            return self.pedestrian_evade(world,npc,now,dt,corridors)
+        # Nowhere safe to dodge: pause instead of walking through a wall.
+        # The vehicle solver remains free to advance and resolves real contact.
+        return wait()
+
+    def pedestrian_contact(self,world,c,p,q,angle,speed,static,now):
+        """Resolve people as movable game actors, never as rigid car stops."""
+        if p is not None and math.hypot(q[0]-p[0],q[2]-p[2])<1e-6 and abs(wrap(angle-c.get('yaw',angle)))<1e-5:return speed
+        struck=0
+        for npc in world.village.npcs:
+            if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating'):continue
+            if not intersects(q,angle,world.body_box(npc['position']),c):continue
+            if now<npc.get('vehicleDownUntil',0.):continue
+            moved=self.separate_pedestrian(world,npc,proposed=(q,angle,c),static=static)
+            if abs(speed)<.7 and moved:continue
+            # Keep the existing abstract game damage scale and cooldown,
+            # with a modest low-speed reaction rather than a hard stop.
+            damage=min(100,max(1,round(abs(speed)*12)))
+            npc.pop('vehicleEvadeGoal',None);npc.pop('vehicleEvadeAt',None);npc['vehicleEvadeUntil']=0.
+            defeated=world.village.hit_by_vehicle(npc,c.get('owner'),damage,now)
+            owner=world.players.get(c.get('owner'))
+            if defeated and not npc.get('staffRole') and owner is not None:owner['score']+=1
+            struck+=1
+        for key,row in world.players.items():
+            if key==c.get('owner') or row.get('vehicle') or not intersects(q,angle,world.body_box(row['position']),c):continue
+            # Other human-controlled avatars also do not block cars. Keep
+            # existing PvP/spawn protection unchanged: displace, not damage.
+            if self.separate_pedestrian(world,row,proposed=(q,angle,c),static=static):
+                row.update(vehiclePushed=True,seat=None,seat_return=None,move_at=now)
+        # A small gameplay speed loss; even a trapped or fallen pedestrian
+        # cannot pin a multi-ton vehicle in place.
+        return speed*max(.72,1.-.09*struck) if struck else speed
+
     def player_impact(self,world,c,q,angle,speed,static,now):
         amount=self.collision(world,c,q,angle,speed,static,now)
         if abs(speed)<2.8:return False,0.
@@ -666,21 +786,8 @@ class Traffic:
             changed=world.vehicle_damage_trees(q,angle,speed,c) or changed
             if changed:static[:]=self.static(world)
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
-        struck=False
-        for npc in world.village.npcs:
-            if npc['hp']<=0 or npc.get('medicalInCar'):continue
-            if not intersects(q,angle,world.body_box(npc['position']),c):continue
-            if not self.separate_pedestrian(world,npc,proposed=(q,angle,c)):return False,0.
-            if now<npc.get('vehicleDownUntil',0.):continue
-            # Arcade impact points are bounded game values, not real physics.
-            damage=min(100,max(15,round(abs(speed)*12)))
-            defeated=world.village.hit_by_vehicle(npc,c['owner'],damage,now)
-            if defeated and not npc.get('staffRole'):
-                owner=world.players.get(c['owner'])
-                if owner is not None:owner['score']+=1
-            struck=True
-        if self.occupied(world,c,q,angle,static):return False,0.
-        return True,speed*(.60 if changed else .78 if struck else 1.)
+        speed=self.pedestrian_contact(world,c,None,q,angle,speed,static,now)
+        return True,speed*(.60 if changed else 1.)
 
     def in_reach(self,c,p):
         if not (c.get('constructionMachine') or c.get('serviceMachine')):return math.dist(p,c['position'])<=3.6
@@ -736,23 +843,37 @@ class Traffic:
     def walk_blocked(self,p,height=1.6,ignore=None):
         box=([p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5])
         return bool(self.service and self.service.blocks(*box) or getattr(self,'medical',None) and self.medical.blocks(*box)) or any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box,c) for c in self.cars.values())
-    def separate_pedestrian(self,world,npc,proposed=None):
+    def separate_pedestrian(self,world,npc,proposed=None,static=None):
         """Correct exceptional overlaps on nearby unoccupied ground."""
         p=npc['position']
         def vehicle_blocked(q):
             return self.walk_blocked(q) or (proposed is not None and
                     intersects(proposed[0],proposed[1],world.body_box(q),proposed[2] if len(proposed)>2 else None))
         if not vehicle_blocked(p):return True
-        for radius in (.35,.65,.95,1.3,1.7,2.2,2.8,3.5,4.4,5.5,7.):
+        radii=(.35,.65,.95,1.3,1.7,2.2,2.8,3.5) if proposed is not None else (.35,.65,.95,1.3,1.7,2.2,2.8,3.5,4.4,5.5,7.)
+        nearby=[o for o in (static or []) if all(o['bounds'][0][i]-4.<=p[i]<=o['bounds'][0][i]+o['bounds'][1][i]+4. for i in (0,2))]
+        for radius in radii:
             for i in range(16):
                 a=i*math.pi/8
                 x,z=p[0]+radius*math.cos(a),p[2]+radius*math.sin(a)
                 q=[x,world.village.walk_height(x,z,p[1]),z]
                 if abs(q[1]-p[1])>.35 or vehicle_blocked(q):continue
                 if self.terrain.water(x,z)>q[1]+.05 or world.blocked(q):continue
-                if any(not r.get('vehicle') and math.dist(q,r['position'])<.65 for r in world.players.values()):continue
+                if any(r is not npc and not r.get('vehicle') and math.dist(q,r['position'])<.65 for r in world.players.values()):continue
                 if any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
                        math.dist(q,n['position'])<.60 for n in world.village.npcs):continue
+                if proposed is not None:
+                    # No emergency shove through a real wall, floor edge or
+                    # water. The initially intersecting vehicle is ignored
+                    # only along the brief displacement out of its shell.
+                    count=max(1,math.ceil(radius/.13));valid=True;last=p
+                    for j in range(1,count+1):
+                        px=p[0]+(q[0]-p[0])*j/count;pz=p[2]+(q[2]-p[2])*j/count
+                        pos=[px,world.village.walk_height(px,pz,last[1]),pz]
+                        if abs(pos[1]-last[1])>.301 or self.terrain.water(px,pz)>pos[1]+.05 or any(walker_overlap(*world.body_box(pos),o) for o in nearby):
+                            valid=False;break
+                        last=pos
+                    if not valid:continue
                 npc.update(position=q,velocity=[0.,0.,0.],moving=False,activity=None,trail=[],
                            motionReset=npc.get('motionReset',0)+1)
                 return True
@@ -760,7 +881,7 @@ class Traffic:
 
     def separate_pedestrians(self,world):
         for npc in world.village.npcs:
-            if npc['hp']>0 and not npc.get('medicalInCar'):
+            if npc['hp']>0 and not npc.get('medicalInCar') and npc.get('vehicleDownAt') is None:
                 self.separate_pedestrian(world,npc)
 
     def build_blocked(self,b,s):
@@ -1014,11 +1135,12 @@ class Traffic:
                         t=i/pieces;a=wrap(yaw+wrap(angle-yaw)*t)
                         probe=[p[0]+dx*t,0.,p[2]+dz*t]
                         probe[1]=self.terrain.height(probe[0],probe[2])+.085
-                        if not self.occupied(world,c,probe,a,static,allow_water=True):
+                        if not self.occupied(world,c,probe,a,static,walkers=False,allow_water=True):
+                            speed=self.pedestrian_contact(world,c,q,probe,a,speed,static,sim_now)
                             if self.water_depth(probe[0],probe[2])>=.35:
                                 self.begin_sink(world,c,probe,a,speed,sim_now,static);break
                             q=probe;actual=a;continue
-                        if self.occupied(world,c,probe,a,static,allow_water=True):
+                        if self.occupied(world,c,probe,a,static,walkers=False,allow_water=True):
                             incoming=speed
                             allowed,speed=self.player_impact(world,c,probe,a,incoming,static,sim_now)
                             if allowed:
@@ -1029,7 +1151,9 @@ class Traffic:
                                 # original impulse/rebound resolution.
                                 pushed=self.push_contact(world,c,q,probe,a,incoming,static,step/pieces,sim_now)
                                 if pushed is not None:
-                                    q,speed=pushed;actual=a
+                                    next_q,speed=pushed
+                                    speed=self.pedestrian_contact(world,c,q,next_q,a,speed,static,sim_now)
+                                    q=next_q;actual=a
                                 else:q,speed=self.resolve_contact(world,c,q,probe,a,incoming,static,step/pieces)
                             else:c.update(sideSpeed=0.,yawRate=0.,slip=0.)
                             brake=True;break

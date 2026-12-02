@@ -505,6 +505,7 @@ class FreeWorld:
         if not notice:notice=vehicle_notice
         wall_time=self.day.wall()
         peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
+        corrected=corrected or bool(row.pop('vehiclePushed',False))
         out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.own_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
         if revision<0:
             out['terrain']=self.terrain.doc
@@ -609,6 +610,7 @@ class FreeWorld:
         b,s=self.body_box(p,height)
         return self.traffic.walk_blocked(p,height) or any(walker_overlap(b,s,o) for o in self.solid_rows())
     def update(self,row,data,now):
+        if row.pop('vehiclePushed',False):return True
         if type(data.get('life')) is not int or data['life']!=row['life']:return True
         if row.get('vehicle'):
             player=next((key for key,r in self.players.items() if r is row),None)

@@ -436,7 +436,7 @@ class Village:
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
         civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','driverCar','eventRole','medicalState','target','weapon','vehicleDownAt'))
-                   and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
+                   and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
         for n in self.npcs:
             mate=by_slot.get(n.get('socialPartner'))
@@ -557,6 +557,7 @@ class Village:
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),
                  'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
+                 'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
                  'vehicleDownRemaining':max(0.,r.get('vehicleDownUntil',0.)-server_time)} for r in self.npcs if r['hp']>0]
     def corpses(self,now):
@@ -635,12 +636,18 @@ class Village:
             count+=1
     def _step(self,now,dt,players,blocked,ray_box,solid_rows,body_box,spawn):
         world=getattr(getattr(self,'event',None),'world',None)
+        evading=set()
+        if world is not None:
+            corridors=world.traffic.moving_vehicle_corridors()
+            for n in self.npcs:
+                if (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
+                    evading.add(n['slot'])
         # Audit all live pedestrians, even stationary staff, patients and
         # encounter NPCs whose behaviour bypasses the normal patrol step.
         # Stagger the check across fixed ticks to bound server load.
         if world is not None:
             for n in self.npcs:
-                if n['hp']<=0 or n.get('medicalInCar') or now<n.get('vehicleDownUntil',0.) or now<n.get('navAuditAt',-math.inf):continue
+                if n['slot'] in evading or n['hp']<=0 or n.get('medicalInCar') or n.get('vehicleDownAt') is not None or now<n.get('navAuditAt',-math.inf):continue
                 n['navAuditAt']=now+.35+(abs(n['slot'])%3)*.05
                 if recover_pedestrian(world,n,now) and getattr(self,'maintenance',None):
                     job=self.maintenance.job
@@ -648,10 +655,9 @@ class Village:
         if getattr(self,'event',None):self.event.step(now,dt)
         if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()):self.social_step(now,players,solid_rows)
         for npc in self.npcs:
-            if npc.get('eventRole'):continue
+            if npc.get('eventRole') or npc['slot'] in evading:continue
             medical=getattr(self,'medical',None)
             if npc['hp']<=0 and npc.get('medicalState'):continue
-            if medical and medical.walk_step(npc,now,dt,blocked,players):continue
             staff=npc.get('staffRole')
             if staff and not self.staff_station_open(npc):
                 if npc['hp']>0:
@@ -682,10 +688,16 @@ class Village:
                     npc['vehicleDownUntil']=now+.3
                     npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
                 npc.update(vehicleDownAt=None,vehicleDownUntil=0.)
+            if medical and medical.walk_step(npc,now,dt,blocked,players):continue
             if getattr(self,'maintenance',None) and self.maintenance.step(npc,now,dt):continue
             if npc.get('driverCar'):
                 self.roam_driver(npc,now,dt,players,blocked);continue
             if staff:
+                if npc.get('vehicleEvadeReturn') and world is not None and math.dist(npc['position'],npc['home'])>.065:
+                    npc.update(target=None,weapon=None,stance='walk',activity=None)
+                    pedestrian_step(world,npc,npc['home'],dt,now,NPC_WALK_SPEED)
+                    continue
+                npc.pop('vehicleEvadeReturn',None)
                 if not blocked(npc['home']):
                     npc.update(position=npc['home'][:],target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=npc['staffActivity'])
                 else:npc.update(target=None,weapon=None,velocity=[0.,0.,0.],moving=False,activity=None)
