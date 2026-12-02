@@ -1,13 +1,14 @@
 # Second Live – World Genesis
 
-**v0.15.74 · Unveränderte GLB-Originalmaterialien**
+**v0.15.74 · Unveränderte GLB-Originalmaterialien und Hangkollisionen**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
 ## Neu in 0.15.74
 
 - Importierte Modelle behalten direkt die vom GLTFLoader erzeugten Originalmaterialien mit allen Materialfaktoren, Texturen, Vertexfarben, Transparenzen und PBR-Eigenschaften. Keine künstliche Hautfarbkorrektur, keine Materialersetzung und kein globaler Schadensfarbfaktor. Die bisherigen Farbmodi und ihre Bedienoption entfallen. Unlit-Materialien bleiben unbeleuchtet und umgehen die filmische Tonkurve; PBR-Materialien reagieren weiterhin auf die tatsächliche Weltbeleuchtung.
-- Die gespeicherten GLB-Dateien bleiben bytegenau erhalten; kein erneuter Upload nötig. Die bestehende Kollisions-, Physik-, Treffer- und Zerstörungslogik bleibt unverändert.
+- Die gespeicherten GLB-Dateien bleiben bytegenau erhalten; kein erneuter Upload nötig. Modelltreffer und Zerstörung bleiben erhalten, ohne Materialtönung.
+- Fahrzeugaufprall am Hang: keine Rücksetzung der physischen Nick-/Rollwinkel auf die flache Straßenlage. Der Kollisionsimpuls wirkt auf Winkelgeschwindigkeiten, und der Rückstoß nutzt die Federung mit dem tatsächlichen Gelände. Die projizierten Radaufstandspunkte und der Neigungsbereich berücksichtigen jetzt die zugelassenen steilen Steigungen. Ergänzter Hang-/Baum-Regressionsfall mit SUV, Sportwagen und Krankenwagen; der praktische Test der konkreten Weltposition bleibt erforderlich.
 - Ergänzt einen verpflichtenden, kleinen Chromium-WebGL-Farbtest mit echten eingebetteten PNG-Texturen, Materialfaktoren, linearen Vertexfarben und native-PBR-Referenzvergleich. Kein vollständiger Welt- oder Asset-Download erforderlich. Die konkrete betroffene GLB-Datei ist noch nicht verfügbar; ihre Originalfarben und die tatsächliche Darstellung im Spiel müssen separat verglichen werden.
 
 ## Neu in 0.15.73

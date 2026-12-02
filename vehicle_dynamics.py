@@ -14,7 +14,7 @@ RIDE=.085  # compatibility datum for the fitted original vehicle models
 HANDLING=json.loads(Path(__file__).with_name('vehicle-handling.json').read_text('utf8'))
 DYNAMIC_KEYS=('bodyPhysics','verticalSpeed','pitchRate','rollRate','wheelTravel',
               'wheelContact','airborne','traction','landSpeed')
-ANGLE_LIMIT=.62
+ANGLE_LIMIT=.88  # enough tilt for the supported 1.15 rise/run driving grade
 
 def clamp(x,a,b):return max(a,min(b,x))
 
@@ -35,9 +35,14 @@ def wheel_points(c):
     half_track=w*.40;half_base=min(l*.39,handling(c)['wheelbase']/2)
     return [[-half_track,-half_base],[half_track,-half_base],[-half_track,half_base],[half_track,half_base]]
 
-def heights(terrain,x,z,yaw,points):
+def heights(terrain,x,z,yaw,points,pitch=0.,roll=0.):
+    # Project the actual tilted wheel plane (R_y R_x R_z, same as the
+    # renderer), not the horizontal wheelbase. On a slope the old longer
+    # horizontal lever arm overestimated front terrain height and lifted
+    # the rear axle. The default unrotated plane remains useful for seeding.
     a,b=math.cos(yaw),math.sin(yaw)
-    return [terrain.height(x+a*u+b*v,z-b*u+a*v) for u,v in points]
+    cp,sp,cr,sr=math.cos(pitch),math.sin(pitch),math.cos(roll),math.sin(roll)
+    return [terrain.height(x+a*cr*u+b*(sp*sr*u+cp*v),z-b*cr*u+a*(sp*sr*u+cp*v)) for u,v in points]
 
 def body_angles(terrain,p,yaw,c):
     pts=wheel_points(c);h=heights(terrain,p[0],p[2],yaw,pts)
@@ -55,8 +60,9 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
     pitch=c.get('pitch',0.);roll=c.get('roll',0.)
     if not c.get('bodyPhysics'):pitch,roll=body_angles(terrain,p,start_yaw,c)
     vy=c.get('verticalSpeed',0.);pr=c.get('pitchRate',0.);rr=c.get('rollRate',0.)
-    y=p[1];old_ground=heights(terrain,p[0],p[2],start_yaw,pts)
-    ground=heights(terrain,x,z,yaw,pts)
+    y=p[1]
+    old_ground=heights(terrain,p[0],p[2],start_yaw,pts,pitch,roll)
+    ground=heights(terrain,x,z,yaw,pts,pitch,roll)
     center=terrain.height(x,z);old_center=terrain.height(p[0],p[2])
     compression=h['compression'];droop=h['droop'];omega=2*math.pi*h['frequency']
     # Each spring carries its share of the chassis at the authored rest
@@ -70,11 +76,17 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
     for i in range(count):
         t=(i+1)/count
         ground_now=[a+(b-a)*t for a,b in zip(old_ground,ground)]
+        # Refresh the projected contacts while the body rotates on a hill.
+        # Ordinary flat-road traffic keeps the inexpensive interpolated path.
+        if abs(pitch)+abs(roll)>.12:
+            angle=start_yaw+math.atan2(math.sin(yaw-start_yaw),math.cos(yaw-start_yaw))*t
+            ground_now=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,angle,pts,pitch,roll)
         fy=-mass*G;tx=tz=0.;support=0.
         sp,cp,sr=math.sin(pitch),math.cos(pitch),math.sin(roll)
+        up=max(.35,cp*math.cos(roll))
         for j,((wx,wz),height,weight) in enumerate(zip(pts,ground_now,weights)):
             ry=cp*sr*wx-sp*wz
-            delta=height+RIDE-y-ry
+            delta=RIDE+(height-y-ry)/up
             travel[j]=clamp(delta,-droop,compression)
             contact=delta>=-droop
             if contact:
@@ -101,7 +113,11 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
         # Hard suspension travel limits and a conservative underbody stop.
         # This is not a terrain-following clamp: only penetration below
         # the compressed suspension envelope triggers an upward impulse.
-        floor=max(height+RIDE-(math.cos(pitch)*math.sin(roll)*wx-math.sin(pitch)*wz)-compression-.035
+        if abs(pitch)+abs(roll)>.12:
+            angle=start_yaw+math.atan2(math.sin(yaw-start_yaw),math.cos(yaw-start_yaw))*t
+            ground_now=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,angle,pts,pitch,roll)
+        up=max(.35,math.cos(pitch)*math.cos(roll))
+        floor=max(height+(RIDE-compression)*up-(math.cos(pitch)*math.sin(roll)*wx-math.sin(pitch)*wz)-.035
                   for (wx,wz),height in zip(pts,ground_now))
         center_now=old_center*(1-t)+center*t
         floor=max(floor,center_now+RIDE-.12)
@@ -110,8 +126,10 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
             vy=max(0.,vy,clamp((floor-previous_y)/max(step,1e-6),0.,5.5))
     # Re-evaluate the visual wheel positions at the accepted end pose.
     # Their rest model is calibrated to the historical .085 m datum.
+    ground=heights(terrain,x,z,yaw,pts,pitch,roll)
+    up=max(.35,math.cos(pitch)*math.cos(roll))
     for j,((wx,wz),height) in enumerate(zip(pts,ground)):
-        delta=height+RIDE-y-(math.cos(pitch)*math.sin(roll)*wx-math.sin(pitch)*wz)
+        delta=RIDE+(height-y-(math.cos(pitch)*math.sin(roll)*wx-math.sin(pitch)*wz))/up
         travel[j]=clamp(delta,-droop,compression)
         contacts[j]=delta>=-droop and (contacts[j] or delta>=0.)
     driven=(0,1) if h['drive']=='front' else (2,3) if h['drive']=='rear' else (0,1,2,3)

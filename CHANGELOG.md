@@ -3,7 +3,8 @@
 ## 0.15.74
 
 - Remove corrective import color modes, synthetic materials and damage color multiplication. Retain the native glTF materials and color-space assignments; preserve unlit colors without the room's filmic tone curve.
-- Validate embedded PNG decoding, linear material/vertex factors and native PBR reference pixels using a small mandatory real-browser WebGL test. Keep uploaded GLB bytes, physics and hit/destruction behavior unchanged.
+- Validate embedded PNG decoding, linear material/vertex factors and native PBR reference pixels using a small mandatory real-browser WebGL test. Keep uploaded GLB bytes and hit/destruction behavior unchanged.
+- Preserve the sprung chassis attitude through hillside impacts; use the rejected pose's actual contact manifold, angular impulses and terrain-integrated rebound. Sample projected tilted wheel positions, permit the supported uphill grade, and add hillside/tree contact regressions.
 
 ## 0.15.73
 
