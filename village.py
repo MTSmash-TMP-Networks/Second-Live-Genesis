@@ -4,7 +4,9 @@ import random
 import sqlite3
 import time
 from contextlib import closing
-from village_structure import VillageStructure, prism_ray, prism_overlap, native_support, DOOR_INDEX, BUILDING_LAYOUT
+from collections import deque
+from village_structure import VillageStructure, prism_ray, prism_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
+from village_maintenance import pedestrian_step
 
 TREE_REGROW_SECONDS=24*60*60
 NPC_STEP=.05
@@ -305,12 +307,121 @@ class Village:
             if reference is not None:
                 for p in self.structure.colliders[row['id']]:
                     height=max(height,native_support(p,x,z,reference+.30))
+        for p in self.construction_solids():
+            if p.get('constructionTile'):
+                height=max(height,construction_support(p,x,z,(reference if reference is not None else height)+.30))
         return height
+    def market_walk_plan(self,building,entry):
+        # Plan once per native market layout. Browse an actual intact shelf
+        # and then stand on the CUSTOMER side of the real cashier station.
+        floor=building['door']['floor'];b,size=building['bounds']
+        colliders=self.structure.colliders[building['id']]
+        def clear(p):
+            x,z=p
+            if not b[0]+.36<x<b[0]+size[0]-.36 or not b[2]+.36<z<b[2]+size[2]-.36:return False
+            return not any(prism_overlap([x-.25,floor+.015,z-.25],[.5,1.585,.5],o) for o in colliders)
+        def segment(a,c):
+            n=max(1,math.ceil(math.dist(a,c)/.14))
+            return all(clear((a[0]+(c[0]-a[0])*i/n,a[1]+(c[1]-a[1])*i/n)) for i in range(n+1))
+        step=.45
+        def grid(p):return (round((p[0]-entry[0])/step),round((p[1]-entry[2])/step))
+        def point(q):return (entry[0]+q[0]*step,entry[2]+q[1]*step)
+        start=(0,0);prev={start:None};queue=deque([start])
+        if not clear(point(start)):return None
+        while queue and len(prev)<3200:
+            node=queue.popleft()
+            for dx,dz in ((1,0),(-1,0),(0,1),(0,-1)):
+                nxt=(node[0]+dx,node[1]+dz)
+                if nxt not in prev and segment(point(node),point(nxt)):
+                    prev[nxt]=node;queue.append(nxt)
+        def path(a,c):
+            # A bounded second BFS from the previous stop; all nodes belong
+            # to the same connected physical walkable component.
+            seen={a:None};todo=deque([a])
+            while todo and c not in seen:
+                node=todo.popleft()
+                for dx,dz in ((1,0),(-1,0),(0,1),(0,-1)):
+                    q=node[0]+dx,node[1]+dz
+                    if q in prev and q not in seen and segment(point(node),point(q)):
+                        seen[q]=node;todo.append(q)
+            if c not in seen:return []
+            route=[c]
+            while route[-1]!=a:route.append(seen[route[-1]])
+            route.reverse()
+            out=[]
+            for q in route[1:]:
+                v=point(q);out.append([v[0],floor,v[1]])
+            return out
+        def target(parts,customer=False):
+            choices=[]
+            for part in parts:
+                p,d=part['bounds'];center=(p[0]+d[0]/2,p[2]+d[2]/2)
+                staff=part.get('staffTarget')
+                for node in prev:
+                    x,z=point(node)
+                    gap=math.hypot(max(p[0]-x,0.,x-p[0]-d[0]),max(p[2]-z,0.,z-p[2]-d[2]))
+                    if not .40<=gap<=.95:continue
+                    if customer and staff and (x-center[0])*(staff[0]-center[0])+(z-center[1])*(staff[2]-center[1])>=0:continue
+                    if customer and staff and math.hypot(x-staff[0],z-staff[2])<1.10:continue
+                    cost=math.hypot(x-entry[0],z-entry[2])
+                    choices.append((cost,node,center))
+            return min(choices,default=None)
+        parts=[p for p in self.structure.by_building[building['id']] if p.get('furniture') and p['hp']>0]
+        browse=target([p for p in parts if p['type'] in ('shelf','chiller')])
+        checkout=target([p for p in parts if p['type']=='checkout'],True)
+        if not browse or not checkout:return None
+        _,shop,face=browse;_,pay,register=checkout
+        a=path(start,shop);bpath=path(shop,pay);back=path(pay,start)
+        if not a or not bpath or not back:return None
+        return (a,bpath,back,face,register)
+
     def visit_route(self,npc):
         building=self.structure.rows.get(npc['visit_building'])
         if not building or building['door'].get('usable') is False:return None,[]
         d=building['door'];x,z,side=d['front'],d['z'],d['side'];lane=npc['home'][0]
-        return building,[[lane,0.,z],[x+side*1.8,0.,z],[x-side*2.,0.,z],[x-side*2.8,0.,z+1.2],[x-side*2.,0.,z],[x+side*1.8,0.,z],[lane,0.,z]]
+        basic=[[lane,0.,z],[x+side*1.8,0.,z],[x-side*2.,0.,z],[x-side*2.8,0.,z+1.2],[x-side*2.,0.,z],[x+side*1.8,0.,z],[lane,0.,z]]
+        if building.get('modelKey')=='shop-a' and building.get('fit',{}).get('nativeAccess'):
+            # Retain this plan for an entire visit to keep waypoint indices
+            # stable even if somebody damages a fixture during shopping.
+            cache=npc.get('marketPlan')
+            if cache is None:
+                entry=basic[2];plan=self.market_walk_plan(building,entry)
+                if plan:
+                    a,c,back,face,register=plan
+                    route=basic[:3]+a+c+back+basic[-2:]
+                    cache=(route,{2+len(a):('browse',face),2+len(a)+len(c):('purchase',register)},(2,len(route)-2))
+                else:cache=(basic,{3:('browse',None)},(2,5))
+                npc['marketPlan']=cache
+            npc['visitActions']=cache[1];npc['visitDoors']=cache[2]
+            return building,cache[0]
+        npc['visitActions']={3:('visit',None)};npc['visitDoors']=(2,5)
+        return building,basic
+
+    def social_step(self,now,players,solid_rows):
+        # Only the authored live world uses the social schedule. No new
+        # avatar instances, network services or external AI dependency.
+        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','driverCar','eventRole','medicalState','target','weapon','vehicleDownAt'))
+                   and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
+        by_slot={n['slot']:n for n in civilians}
+        for n in self.npcs:
+            mate=by_slot.get(n.get('socialPartner'))
+            if n.get('socialPartner') is not None and (n['slot'] not in by_slot or not mate or mate.get('socialPartner')!=n['slot'] or now>=n.get('socialUntil',0.) or math.dist(n['position'],mate['position'])>3.):
+                n.update(socialPartner=None,socialUntil=0.,socialNext=now+28.+abs(n['slot'])%11,dialogue=None)
+        available=[n for n in civilians if n.get('socialPartner') is None and now>=n.get('socialNext',0.)]
+        solids=None
+        for i,a in enumerate(available):
+            if a.get('socialPartner') is not None:continue
+            for b in available[i+1:]:
+                if b.get('socialPartner') is not None:continue
+                d=math.dist(a['position'],b['position'])
+                if not 1.05<d<2.6 or abs(a['position'][1]-b['position'][1])>.30:continue
+                origin=[a['position'][0],a['position'][1]+1.3,a['position'][2]]
+                direction=[(b['position'][j]-a['position'][j])/d for j in range(3)]
+                if solids is None:solids=list(solid_rows())
+                if any(prism_ray(origin,direction,o,d)<d-.15 for o in solids):continue
+                a.update(socialPartner=b['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=True)
+                b.update(socialPartner=a['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=False)
+                break
     def install_construction(self,profiles,occupied=()):
         """Choose a flat roadside parcel without modifying user builds or terrain."""
         self.construction=None
@@ -386,7 +497,7 @@ class Village:
                 # Frame is authored upright at yaw=0. Only its physical tiles
                 # collide, so the open bays remain genuinely traversable.
                 for i,group in enumerate(profiles['construction-frame']['collisionGroups']):
-                    colliders.append({'id':p['id']+':tile:'+str(i),'kind':'construction-part','hp':100,
+                    colliders.append({'id':p['id']+':tile:'+str(i),'kind':'construction-part','hp':100,'constructionTile':True,
                                       'bounds':moved(group['bounds']),
                                       'pieces':[{'bounds':moved(piece['bounds'])} for piece in group['pieces']]})
             self.construction={'id':'village-construction','kind':'construction-site','bounds':bounds,'hp':100,
@@ -397,7 +508,7 @@ class Village:
         print('Construction site not placed: no free level roadside parcel; existing builds preserved',flush=True)
 
     def construction_solids(self):
-        yield from (getattr(self,'construction',None) or {}).get('colliders',())
+        yield from (p for p in (getattr(self,'construction',None) or {}).get('colliders',()) if p['hp']>0)
 
     def solids(self):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
@@ -410,7 +521,7 @@ class Village:
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),
                  'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
-                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
+                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
                  'vehicleDownRemaining':max(0.,r.get('vehicleDownUntil',0.)-server_time)} for r in self.npcs if r['hp']>0]
     def corpses(self,now):
@@ -489,6 +600,7 @@ class Village:
             count+=1
     def _step(self,now,dt,players,blocked,ray_box,solid_rows,body_box,spawn):
         if getattr(self,'event',None):self.event.step(now,dt)
+        if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()):self.social_step(now,players,solid_rows)
         for npc in self.npcs:
             if npc.get('eventRole'):continue
             medical=getattr(self,'medical',None)
@@ -514,6 +626,7 @@ class Village:
                 if staff and now>=npc['respawn'] and (blocked(npc['home']) or any(overlap(*body_box(npc['home']),*body_box(p['position'])) for p in players.values())):
                     npc['respawn']=now+.5
                 if now>=npc['respawn'] and not blocked(npc['home']):
+                    npc.pop('navPlan',None);npc.pop('navSafe',None);npc['navBlocked']=0.
                     npc.update(hp=100,life=npc['life']+1,position=npc['home'][:],target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,dead_at=None,patrol_turn_until=0.,trail=[],hit_seq=0,hit_zone=None,hit_at=None,injured_legs=[],stagger_until=0.,visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,vehicleDownAt=None,vehicleDownUntil=0.)
                 else:continue
             if npc.get('vehicleDownAt') is not None:
@@ -532,7 +645,15 @@ class Village:
                 else:npc.update(target=None,weapon=None,velocity=[0.,0.,0.],moving=False,activity=None)
                 continue
             p=npc['position'];home=npc['home'];before=p[:]
-            npc.update(velocity=[0.,0.,0.],moving=False,activity=None)
+            npc.update(velocity=[0.,0.,0.],moving=False,activity=None,dialogue=None)
+            mate=next((n for n in self.npcs if n['slot']==npc.get('socialPartner') and n['hp']>0),None)
+            if mate and now<npc.get('socialUntil',0.) and not npc.get('target'):
+                dx,dz=mate['position'][0]-p[0],mate['position'][2]-p[2]
+                npc['yaw']=math.atan2(-dx,-dz);npc['activity']='talk'
+                age=now-npc['socialStart'];leader=npc.get('socialLeader')
+                if leader and age<2.6:npc['dialogue']='Hallo! Wie geht es dir?'
+                elif not leader and age>=2.6:npc['dialogue']='Gut, danke! Bis später.'
+                continue
             near=any(math.hypot(r['position'][0]-home[0],r['position'][2]-home[2])<38 for r in players.values())
             if not near:
                 npc.update(target=None,weapon=None,stance='walk');continue
@@ -548,7 +669,7 @@ class Village:
                         npc.update(visit_index=0,visit_wait=0.)
                 if path and npc['visit_index']>=0:
                     visiting=True;goal=path[npc['visit_index']]
-                    if npc['visit_index'] in (2,5):
+                    if npc['visit_index'] in npc.get('visitDoors',(2,5)):
                         self.set_door(building,True,now,players,solid_rows,body_box)
                 else:goal=[home[0],home[1],home[2]+(5 if npc['route']==0 else -5)]
             else:
@@ -558,20 +679,24 @@ class Village:
             # Reverse only at a reached waypoint, with a stationary turning phase.
             if visiting and dist<=.06:
                 i=npc['visit_index']
-                if i==3:
-                    if npc['visit_wait']==0.:npc['visit_wait']=now+8.+(abs(npc['slot'])%3)*2.
+                action=npc.get('visitActions',{3:('visit',None)}).get(i)
+                if action:
+                    if npc['visit_wait']==0.:npc['visit_wait']=now+(4.5 if action[0]=='purchase' else 8.+(abs(npc['slot'])%3)*2.)
                     # Face a nearby intact fixture while browsing/visiting.
-                    choices=[p for p in self.structure.by_building[building['id']] if p.get('furniture') and p['hp']>0 and p['type'] in ('sofa','bookcase','shelf','cafe-table')]
+                    choices=[p for p in self.structure.by_building[building['id']] if p.get('furniture') and p['hp']>0 and p['type'] in ('sofa','bookcase','shelf','chiller','cafe-table')]
                     if choices:
                         item=min(choices,key=lambda q:math.hypot(q['bounds'][0][0]+q['bounds'][1][0]/2-p[0],q['bounds'][0][2]+q['bounds'][1][2]/2-p[2]))
                         b,size=item['bounds'];npc['yaw']=math.atan2(p[0]-b[0]-size[0]/2,p[2]-b[2]-size[2]/2)
                         npc['activity']='browse' if item['theme']=='market' else 'cafe' if item['theme']=='cafe' else 'visit'
+                    if action[1]:
+                        x,z=action[1];npc['yaw']=math.atan2(p[0]-x,p[2]-z);npc['activity']=action[0]
+                    if action[0]=='purchase':npc.update(activity='purchase',dialogue='Das ist alles, danke!')
                 if now>=npc['visit_wait']:
                     if i+1<len(path):
                         npc['visit_index']=i+1
-                        if i+1 in (2,5):self.set_door(building,True,now,players,solid_rows,body_box)
+                        if i+1 in npc.get('visitDoors',(2,5)):self.set_door(building,True,now,players,solid_rows,body_box)
                     else:
-                        npc.update(visit_index=-1,visit_elapsed=0.,visit_after=22.+(abs(npc['slot'])%6)*3.,visit_wait=0.)
+                        npc.update(visit_index=-1,visit_elapsed=0.,visit_after=22.+(abs(npc['slot'])%6)*3.,visit_wait=0.);npc.pop('marketPlan',None)
                 # Advance on the next fixed step; never interpolate across a corner.
                 continue
             if not target and dist<=.06:
@@ -580,18 +705,24 @@ class Village:
                 goal=[home[0],home[1],home[2]+(5 if npc['route']==0 else -5)]
                 dx,dz=goal[0]-p[0],goal[2]-p[2];dist=math.hypot(dx,dz)
             if dist>.06:
-                npc['yaw']=math.atan2(-dx,-dz)
+                if not npc.get('navPlan'):npc['yaw']=math.atan2(-dx,-dz)
                 if now>=npc['stagger_until'] and (target and dist>4. or not target and now>=npc['patrol_turn_until']):
                     pace=NPC_CHASE_SPEED if target else NPC_WALK_SPEED
                     if npc['injured_legs']:pace*=.65 if len(npc['injured_legs'])==1 else .48
-                    step=min(max(0.,dist-(4. if target else 0.)),dt*pace)
-                    steps=max(1,math.ceil(step/.12))
-                    for j in range(steps):
-                        x=p[0]+dx/dist*step/steps;z=p[2]+dz/dist*step/steps
+                    world=getattr(getattr(self,'event',None),'world',None)
+                    if world is not None:
+                        pedestrian_step(world,npc,goal,dt,now,pace,4. if target else 0.)
+                        p=npc['position']
+                        # If an edited scene makes an old visit waypoint
+                        # unreachable, return to patrol instead of idling at a wall.
+                        if visiting and npc.get('navBlocked',0.)>3. and not npc.get('navPlan'):
+                            npc.update(visit_index=-1,visit_elapsed=0.,visit_after=35.,visit_wait=0.,navBlocked=0.)
+                            npc.pop('marketPlan',None)
+                    else:
+                        step=min(max(0.,dist-(4. if target else 0.)),dt*pace)
+                        x=p[0]+dx/dist*step;z=p[2]+dz/dist*step
                         q=[x,self.walk_height(x,z,p[1]),z]
-                        if abs(q[1]-p[1])>.301 or blocked(q) or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<=.6 for r in players.values()):
-                            break
-                        npc['position']=q;p=q
+                        if abs(q[1]-p[1])<=.301 and not blocked(q):npc['position']=q;p=q
             velocity=[(p[i]-before[i])/dt for i in range(3)]
             npc.update(velocity=velocity,moving=math.hypot(velocity[0],velocity[2])>.04)
             if not target or now<npc['next_action']:continue

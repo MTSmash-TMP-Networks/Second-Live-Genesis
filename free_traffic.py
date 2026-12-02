@@ -20,7 +20,7 @@ SINK_RECYCLE_SECONDS=60.
 EXCAVATOR='construction-excavator'
 
 def vehicle_dimensions(c=None):
-    return (c['width'],c['height'],c['length']) if c and c.get('constructionMachine') else (WIDTH,HEIGHT,LENGTH)
+    return (c['width'],c['height'],c['length']) if c and (c.get('constructionMachine') or c.get('serviceMachine')) else (WIDTH,HEIGHT,LENGTH)
 
 def vehicle_base(c=None):return -.07 if c and c.get('constructionMachine') else .12
 
@@ -130,7 +130,7 @@ def contact_impulse(v,other,n,mass=1.,other_mass=None,restitution=.12):
     return first,second,closing
 
 def vehicle_mass(c):
-    return {'construction-excavator':5.0,'luxury-suv':1.45,'boxy-off-roader':1.30,'muscle-coupe':1.15,'mid-engine-supercar':.92}.get(c.get('assetModel'),1.)
+    return {'construction-excavator':5.0,'ambulance':2.5,'tow-truck':3.2,'luxury-suv':1.45,'boxy-off-roader':1.30,'muscle-coupe':1.15,'mid-engine-supercar':.92}.get(c.get('assetModel'),1.)
 
 def vehicle_local(c,point):
     dx,dz=point[0]-c['position'][0],point[2]-c['position'][2]
@@ -162,7 +162,7 @@ def driver_game_ray(c,origin,direction,limit,ray_box):
 
 def recovery_at(c):
     # The passenger-car flatbed cannot recover a crawler safely.
-    if c.get('constructionMachine') or c.get('sinkingAt') is not None:return None
+    if c.get('constructionMachine') or c.get('serviceMachine') or c.get('sinkingAt') is not None:return None
     value=c.get('explodedAt')
     return value if value is not None else c.get('driverDisabledAt')
 
@@ -248,6 +248,32 @@ class Traffic:
                 if not self.occupied(world,c,p,yaw,static):
                     c.update(position=p,yaw=yaw,d=nd,parked=False);break
             else:self.cars.pop(key,None)
+    def arm_tip(self,c,angles=None):
+        arm=c['armProfile'];points=arm['pivots']+[arm['tip']];a=angles if angles is not None else c['armAngles']
+        q=points[0][:];angle=0.
+        for i in range(3):
+            angle+=a[i];x,y,z=(points[i+1][j]-points[i][j] for j in range(3))
+            q=[q[0]+x,q[1]+math.cos(angle)*y-math.sin(angle)*z,q[2]+math.sin(angle)*y+math.cos(angle)*z]
+        p=local_point(c['position'],c['yaw'],q[0],q[2]);p[1]+=q[1]
+        return p
+    def step_arm(self,world,c,step,now,stale):
+        if not c.get('armProfile') or stale or c['hp']<=0:return
+        if abs(c['speed'])>.5 or any(abs(v)>.05 for v in c['input']):return
+        for i,(lo,hi) in enumerate(((-.9,1.05),(-1.35,1.25),(-1.55,1.55))):
+            a=c['armAngles'][:];a[i]=clamp(a[i]+c['armInput'][i]*step*.65,lo,hi)
+            if a==c['armAngles']:continue
+            p=self.arm_tip(c,a);ground=self.terrain.height(p[0],p[2])
+            old=self.arm_tip(c);old_ground=self.terrain.height(old[0],old[2])
+            if p[1]<ground-.20 and p[1]-ground<old[1]-old_ground:continue
+            if math.hypot(p[0]-c['position'][0],p[2]-c['position'][2])<1.6 and p[1]<c['position'][1]+2.5:continue
+            # Protect the load-bearing concrete frame and surrounding
+            # buildings. Fence/cabin contacts are handled by the site.
+            b=[p[0]-.12,p[1]-.12,p[2]-.12];d=[.24,.24,.24]
+            if any(part.get('constructionTile') and prism_overlap(b,d,part) for part in world.village.construction_solids()):continue
+            c['armAngles']=a
+        if now>=c.get('bucketAt',0.) and c.get('bucketAction'):
+            action=c['bucketAction'];c['bucketAt']=now+.55
+            if hasattr(world,'excavate'):world.excavate(c,self.arm_tip(c),action)
     def install_excavator(self,world):
         site=world.village.construction
         if not site:return
@@ -258,6 +284,7 @@ class Traffic:
         c={'id':EXCAVATOR,'kind':'excavator','assetModel':EXCAVATOR,'color':'#e9b533',
            'constructionMachine':True,'width':w,'height':h,'length':l,
            'assetHash':part['hash'],'modelScale':part['scale'],'operatorEye':spec['operatorEye'],'operatorDriver':spec.get('operatorDriver'),
+           'armProfile':spec.get('armProfile'),'armAngles':[0.,0.,0.],'armInput':[0.,0.,0.],'bucketSoil':0,'bucketAction':None,
            'home':p[:],'homeYaw':yaw,'position':p,'yaw':yaw,'speed':0.,'steer':0.,'brake':True,'indicator':0,
            'route':0,'d':0.,'cruise':0.,'owner':None,'ownerLife':None,'npc':False,'avatar':DEFAULT_AVATAR,
            'parked':True,'input':[0.,0.],'inputAt':self.last,'abandoned':None,'seatSlot':None,
@@ -269,11 +296,13 @@ class Traffic:
         self.cars[c['id']]=c
 
     def snapshot(self,players):
+        self.sync_manual_services()
         rows=[];now=self.last
         for c in self.cars.values():
             owner=players.get(c['owner'])
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
-                         **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver')} if c.get('constructionMachine') else {}),
+                         **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver','armAngles','bucketSoil')} if c.get('constructionMachine') else {}),
+                         **({k:c[k] for k in ('width','height','length','serviceMachine')} if c.get('serviceMachine') else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
@@ -404,14 +433,27 @@ class Traffic:
             material='wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('type') in ('glass','window') else 'stone'
         self.impact_sound(c,q,material,strength,now)
         if strength<2.8 or now-c['impactAt']<.45:return
-        amount=max(1,min(45,round((strength-2.5)*3.3)))
+        amount=max(1,min(85,round((strength-2.5)*2.1+(strength-2.5)**2*.12)))
         c['impactAt']=now
         point=[c['position'][0]-n[0]*2.2,c['position'][1]+.7,c['position'][2]-n[1]*2.2]
         self.hurt(c,vehicle_zone(c,point),amount,now)
         if other and now-other['impactAt']>=.45:
             other['impactAt']=now
             self.impact_sound(other,q,'metal',strength,now)
-            self.hurt(other,vehicle_zone(other,c['position']),max(1,round(amount*vehicle_mass(c)/(vehicle_mass(c)+vehicle_mass(other)))),now)
+            self.hurt(other,vehicle_zone(other,c['position']),max(1,round(amount*min(1.25,vehicle_mass(c)/vehicle_mass(other))*.80)),now)
+        if other and other.get('serviceState') not in ('repairing','departing') and not other.get('towed'):
+            # Preserve the impulse calculated from pre-damage velocities,
+            # even if hurt() just disabled the recipient's drivetrain.
+            _,received,_=contact_impulse(v,ov,n,vehicle_mass(c),vehicle_mass(other),.24)
+            length=math.hypot(*received)
+            if length>.6:
+                scale=min(1.,16./length)
+                local=vehicle_local(other,c['position'])
+                force=(-n[0],-n[1]);a=other['yaw']
+                fx=math.cos(a)*force[0]-math.sin(a)*force[1]
+                fz=math.sin(a)*force[0]+math.cos(a)*force[1]
+                spin=clamp((local[2]*fx-local[0]*fz)*strength*.12,-1.7,1.7)
+                other.update(contactVelocity=[received[0]*scale,received[1]*scale],contactSpin=spin)
         return amount
 
     def resolve_contact(self,world,c,p,q,angle,speed,static,step):
@@ -425,14 +467,7 @@ class Traffic:
             projection=vx*n[0]+vz*n[1]
             if projection<0:vx-=projection*n[0];vz-=projection*n[1]
         if c['hp']<=0:vx=vz=0.
-        if other and closing>.9 and not other.get('towed'):
-            if other.get('owner') is not None and other['hp']>0:
-                other['speed']=clamp(-math.sin(other['yaw'])*second[0]-math.cos(other['yaw'])*second[1],-REVERSE,MAX_SPEED)
-                other['sideSpeed']=clamp(math.cos(other['yaw'])*second[0]-math.sin(other['yaw'])*second[1],-6.,6.)
-            elif other.get('serviceState') not in ('repairing','departing'):
-                # Unoccupied and AI cars receive a short collision displacement;
-                # no route teleport while they are being pushed.
-                other['contactVelocity']=[clamp(second[0],-9.,9.),clamp(second[1],-9.,9.)]
+        # collision() already transfers the pre-damage impulse once.
         yaw=c['yaw']
         out=clamp(-math.sin(yaw)*vx-math.cos(yaw)*vz,-REVERSE,MAX_SPEED)
         side=clamp(math.cos(yaw)*vx-math.sin(yaw)*vz,-6.,6.)
@@ -451,22 +486,33 @@ class Traffic:
     def passive_contact(self,world,c,step,static,now):
         velocity=c.get('contactVelocity')
         if not velocity:return False
-        p=c['position'];vx,vz=velocity
-        q=[p[0]+vx*step,0.,p[2]+vz*step];q[1]=self.terrain.height(q[0],q[2])+.085
-        if not self.occupied(world,c,q,c['yaw'],static):
-            c['position']=q
-        else:vx=vz=0.
-        decay=math.exp(-step*3.1);vx*=decay;vz*=decay
-        c['speed']=-math.sin(c['yaw'])*vx-math.cos(c['yaw'])*vz
-        c['brake']=True
-        if math.hypot(vx,vz)>.16:
-            c['contactVelocity']=[vx,vz]
+        p=c['position'];vx,vz=velocity;spin=c.get('contactSpin',0.)
+        yaw=c['yaw'];angle=wrap(yaw+spin*step)
+        count=max(1,math.ceil((math.hypot(vx,vz)*step+abs(spin*step)*math.hypot(*vehicle_dimensions(c)[::2])/2)/.20))
+        q=p;actual=yaw
+        for i in range(1,count+1):
+            t=i/count;next_yaw=wrap(yaw+wrap(angle-yaw)*t)
+            candidate=[p[0]+vx*step*t,0.,p[2]+vz*step*t]
+            candidate[1]=self.terrain.height(candidate[0],candidate[2])+.085
+            if self.occupied(world,c,candidate,next_yaw,static,allow_water=True):
+                if self.occupied(world,c,candidate,actual,static,allow_water=True):
+                    vx=vz=spin=0.;break
+                next_yaw=actual;spin=0.
+            q=candidate;actual=next_yaw
+            if self.water_depth(q[0],q[2])>=.35:
+                self.begin_sink(world,c,q,actual,math.hypot(vx,vz),now,static);return True
+        c.update(position=q,yaw=actual)
+        decay=math.exp(-step*2.15);vx*=decay;vz*=decay;spin*=math.exp(-step*3.4)
+        c['speed']=-math.sin(actual)*vx-math.cos(actual)*vz
+        c['brake']=True;c['slip']=min(1.,math.hypot(vx,vz)/4.)
+        if math.hypot(vx,vz)>.16 or abs(spin)>.08:
+            c['contactVelocity']=[vx,vz];c['contactSpin']=spin
         else:
-            c.pop('contactVelocity',None);c['speed']=0.
-            # An off-route car remains where the collision left it. The
-            # existing out-of-sight respawn/recovery workflow can collect it.
+            c.pop('contactVelocity',None);c.pop('contactSpin',None);c['speed']=0.;c['slip']=0.
             if c.get('npc') and not c.get('parked'):
                 c.update(npc=False,abandoned=now,passPath=None,passTrail=None)
+        owner=world.players.get(c.get('owner'))
+        if owner and owner.get('vehicle')==c['id']:owner.update(position=q[:],yaw=actual,weapon=None)
         return True
 
     def player_impact(self,world,c,q,angle,speed,static,now):
@@ -495,7 +541,7 @@ class Traffic:
         return True,speed*(.60 if changed else .78 if struck else 1.)
 
     def in_reach(self,c,p):
-        if not c.get('constructionMachine'):return math.dist(p,c['position'])<=3.6
+        if not (c.get('constructionMachine') or c.get('serviceMachine')):return math.dist(p,c['position'])<=3.6
         x,y,z=vehicle_local(c,p);w,_,l=vehicle_dimensions(c)
         return abs(y)<2. and math.hypot(max(0.,abs(x)-w/2),max(0.,abs(z)-l/2))<=1.5
 
@@ -525,6 +571,7 @@ class Traffic:
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False):
         b,s=car_bounds(p,yaw,c)
         if abs(p[0])+s[0]/2>149.6 or abs(p[2])+s[2]/2>149.6:return True
+        if c.get('serviceMachine'):allow_water=False
         if not allow_water and self.terrain.water(p[0],p[2])>p[1]+.1:return True
         # A slope is evaluated from its local contact plane, not from four
         # absolute height differences. Keep the existing water entry path.
@@ -579,7 +626,7 @@ class Traffic:
         return bool(self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s),c) for c in self.cars.values())
     def safe_exit(self,world,c,player=None):
         points=[(-2.,.15),(2.,.15),(-2.2,1.5),(2.2,1.5),(0.,3.2),(0.,-3.2),(-3.2,0.),(3.2,0.)]
-        if c.get('constructionMachine'):
+        if c.get('constructionMachine') or c.get('serviceMachine'):
             w,_,l=vehicle_dimensions(c);side=w/2+.72;end=l/2+.72
             points=[(x,z) for x in (-side,side) for z in (0.,-l*.22,l*.22)]+[(0.,end),(0.,-end),(-side-.5,0.),(side+.5,0.)]
         for x,z in points:
@@ -589,10 +636,46 @@ class Traffic:
             if any(n['hp']>0 and math.dist(n['position'],p)<.65 for n in world.village.npcs):continue
             return p
         return None
+    def manual_service(self,key):
+        if key=='tow-service':return self.service
+        if key=='ambulance':return getattr(self,'medical',None)
+        return None
+    def manual_service_car(self,key,service,now):
+        need(service is not None and service.station,'Einsatzfahrzeug nicht vorhanden')
+        need(not getattr(service,'manualCar',None) and service.phase=='idle' and abs(service.speed)<.5 and
+             not getattr(service,'target',None) and not getattr(service,'patient',None),'Einsatzfahrzeug ist im Einsatz',409)
+        need(service.hp>0,'Einsatzfahrzeug zuerst reparieren',409)
+        w,h,l=(2.5,2.65,6.6) if key=='tow-service' else (2.25,2.65,4.8)
+        return {'id':key,'kind':key,'assetModel':'tow-truck' if key=='tow-service' else 'ambulance',
+                'serviceMachine':True,'width':w,'height':h,'length':l,'color':'#ffffff',
+                'position':service.position[:],'yaw':service.yaw,'home':service.position[:],'homeYaw':service.yaw,
+                'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':0,'d':0.,'cruise':0.,
+                'owner':None,'ownerLife':None,'seatSlot':None,'npc':False,'avatar':DEFAULT_AVATAR,
+                'parked':True,'input':[0.,0.],'inputAt':now,'abandoned':None,'hp':service.hp,'damage':list(service.damage),
+                'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':getattr(service,'job',0),'fireAt':None,'explodedAt':None,
+                'explosionSeq':0,'driverAway':True,'driverGeneration':0,'serviceState':None,'towed':False}
+    def sync_manual_services(self):
+        for key in ('tow-service','ambulance'):
+            c=self.cars.get(key);service=self.manual_service(key)
+            if not c or not c.get('serviceMachine') or service is None:continue
+            service.position=c['position'][:];service.yaw=c['yaw'];service.speed=c['speed']
+            if service.hp!=c['hp']:
+                service.repair_at=self.last+25.
+                if c['hp']<=0:service.destroyed_at=self.last
+            service.hp=c['hp'];service.damage=c['damage'][:]
+            if c['owner'] is None:
+                service.manualCar=None;service.speed=0.;service.phase='idle';service.reason='manual-drive-ended'
+                service.retry=self.last+.5
+                if key=='tow-service':service.returnPending=True
+                self.cars.pop(key,None)
     def enter(self,world,player,row,data,now):
         need(not row.get('seat') and not row.get('vehicle'),'Bitte zuerst aufstehen oder aussteigen')
-        key=data.get('id');need(isinstance(key,str) and key in self.cars,'Fahrzeug nicht vorhanden')
-        c=self.cars[key]
+        self.sync_manual_services()
+        key=data.get('id');need(isinstance(key,str),'Fahrzeug nicht vorhanden')
+        service=self.manual_service(key)
+        c=self.cars.get(key)
+        if c is None and service is not None:c=self.manual_service_car(key,service,now)
+        need(c is not None,'Fahrzeug nicht vorhanden')
         need(c.get('sinkingAt') is None,'Fahrzeug ist im Wasser versunken')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
         need(c['owner'] is None,'Fahrzeug ist bereits besetzt')
@@ -619,6 +702,8 @@ class Traffic:
         c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None)
         reset_motion(c)
+        if c.get('serviceMachine'):
+            self.cars[key]=c;service.manualCar=c;service.reason='player-driving';service.speed=0.
         row.update(vehicle=key,position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
         return 'Fahrzeug uebernommen' if was_npc else 'Eingestiegen'
     def exit(self,world,player,row,now):
@@ -639,6 +724,11 @@ class Traffic:
         value=data.get('drive',[0.,0.])
         need(isinstance(value,list) and len(value)==2 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in value),'Ungueltige Fahrzeugsteuerung',400)
         brake=data.get('handbrake',False);need(type(brake) is bool,'Ungueltige Fahrzeugbremse',400)
+        if c.get('constructionMachine'):
+            arm=data.get('arm',[0,0,0]);action=data.get('bucketAction')
+            need(isinstance(arm,list) and len(arm)==3 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in arm),'Ungueltige Baggersteuerung',400)
+            need(action in (None,'dig','dump','interact'),'Ungueltige Schaufelaktion',400)
+            c.update(armInput=arm[:],bucketAction=action)
         c.update(input=[0.,0.] if c.get('sinkingAt') is not None else [clamp(x,-1.,1.) for x in value],inputAt=now,handbrake=brake)
         row.update(position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
     def water_depth(self,x,z):
@@ -714,17 +804,20 @@ class Traffic:
 
     def tick(self,world,now):
         dt=clamp(now-self.last,0.,.5);self.last=now
+        self.sync_manual_services()
         if not self.cars:return
         for c in self.cars.values():
             owner=world.players.get(c['owner'])
             if c['owner'] is not None and (not owner or owner.get('vehicle')!=c['id'] or owner['life']!=c['ownerLife']):
                 if owner and owner.get('vehicle')==c['id']:owner['vehicle']=None
                 c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,speed=0.,steer=0.,input=[0.,0.],brake=True,abandoned=now);reset_motion(c)
+        self.sync_manual_services()
         # Fire deadlines use server time, not the capped movement step. Even
         # after a delayed poll an explosion happens exactly once.
         for c in self.cars.values():
             if c.get('fireAt') is not None and c.get('explodedAt') is None and now-c['fireAt']>=FIRE_SECONDS:
                 self.explode(world,c,now)
+        self.sync_manual_services()
         if dt<=0:return
         self.accumulator=min(.5,self.accumulator+dt)
         count=int((self.accumulator+1e-8)/STEP)
@@ -749,7 +842,7 @@ class Traffic:
                     elif self.service:
                         self.service.depart(world,c,step,static);continue
                 p=c['position'];yaw=c['yaw'];old=c['speed']
-                if c.get('owner') is None and self.passive_contact(world,c,step,static,now):continue
+                if self.passive_contact(world,c,step,static,sim_now):continue
                 if c.get('npc') and c.get('driverFlee') and now>=c.get('driverFleeAt',0.) and not c.get('passPath') and abs(old)<=2.2:
                     exit_p=self.safe_exit(world,c)
                     if exit_p is not None:
@@ -766,6 +859,7 @@ class Traffic:
                     continue
                 if c['owner'] is not None:
                     stale=now-c['inputAt']>=.8
+                    if c.get('constructionMachine'):self.step_arm(world,c,step,sim_now,stale)
                     throttle,turn=c['input'] if not stale else (0.,0.)
                     surface=road_grip(self.road_segments,p[0],p[2])
                     if self.service and self.service.station:
@@ -803,7 +897,7 @@ class Traffic:
                     row=world.players[c['owner']];row.update(position=q[:],yaw=angle,weapon=None)
                     continue
                 if not c['npc']:
-                    if c.get('constructionMachine'):continue # park where left; never join traffic
+                    if c.get('constructionMachine') or c.get('serviceMachine'):continue # never join ordinary NPC traffic
                     # An abandoned car stays where the player left it. Rejoin
                     # traffic only when nobody can see the reset or occupy its start.
                     if not burning and c['abandoned'] is not None and now-c['abandoned']>35 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
@@ -813,3 +907,4 @@ class Traffic:
                     continue
                 if c['parked']:continue
                 self.flow.npc_step(world,c,step,static,sim_now)
+        self.sync_manual_services()

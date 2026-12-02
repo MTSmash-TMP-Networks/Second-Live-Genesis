@@ -6,7 +6,7 @@ import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
 import {NatureSurface} from './free_nature.js';
 import {TrafficView} from './free_traffic.js';
-import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
+import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,constructionSupport,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {ShotEffects} from './shotfx.js';
@@ -121,7 +121,7 @@ export function freeBlocked(blocks,x,y,z,height=1.6){
 }
 export function freeGround(blocks,x,y,z){
  let ground=terrainHeight(blocks.terrain,x,z);
- for(const b of freeNearbyObstacles(blocks,x,z,.30)){if((b.hp??100)<=0)continue;if(b.stairAxis!==undefined){ground=Math.max(ground,stairSurface(b,x,z,y));continue;}if(b.nativeFloor){
+ for(const b of freeNearbyObstacles(blocks,x,z,.30)){if((b.hp??100)<=0)continue;if(b.constructionTile){ground=Math.max(ground,constructionSupport(b,x,z,y));continue;}if(b.stairAxis!==undefined){ground=Math.max(ground,stairSurface(b,x,z,y));continue;}if(b.nativeFloor){
    const top=b.bounds[0][1]+b.bounds[1][1];
    // Centre-foot support, matching the server and stair treads. Do not
    // extend the landing a whole body radius over the next lower step.
@@ -292,7 +292,8 @@ export class FreeWorldView{
   this.detailAt=-Infinity;this.lastSunShadow=-Infinity;
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
- setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.traffic.terrain=doc;this.nature.set(doc,visual);this.weather.terrain=doc;}
+ setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.traffic.terrain=doc;this.nature.set(doc,visual);this.weather.terrain=doc;this.village.setTerrain(doc);}
+ updateEarth(edits){if(!this.terrain)return;const a=this.nature.ground.geometry.attributes.position;let changed=false;for(const entry of edits){if(!Array.isArray(entry)||entry.length!==2)continue;const [i,h]=entry;if(!Number.isInteger(i)||i<0||i>=this.terrain.heights.length||!Number.isInteger(h)||Math.abs(h)>80||this.terrain.heights[i]===h)continue;this.terrain.heights[i]=h;a.setY(i,h/100);changed=true;}if(changed){a.needsUpdate=true;this.nature.ground.geometry.computeVertexNormals();this.nature.ground.geometry.computeBoundingSphere();this.village.updateConstructionSurface();}}
  setWeatherObstacles(rows){this.weather.setObstacles(rows);}
  setVegetationObstacles(rows,roads){this.nature.setObstacles(rows.filter(r=>(r.hp??100)>0).map(freeBox),roads||[]);}
  updateSky(now,player,scoped=false){

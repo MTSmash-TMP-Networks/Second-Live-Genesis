@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.66
+
+- Construction stair support, original excavator joint controls and persistent bounded earth edits; destructible non-structural construction fixtures.
+- Vehicle crash momentum, original GLB deformation, bounded brake marks and speedometer.
+- NPC paired text conversations and shopping paths; exclusive manual driving of idle ambulance and recovery truck, automatic service resumes afterward.
+- Excavation is a coarse heightfield simulation; native hydraulic linkage, audio conversations and manual recovery/patient handling are not included.
+
+
 ## 0.15.65 – Accessible construction site and drivable excavator
 
 - Replace the concrete-frame solid AABB with compact collision tiles generated from original GLB triangles; keep openings, shallow floor steps and real structural surfaces.

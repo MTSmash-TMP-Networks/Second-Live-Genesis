@@ -238,7 +238,7 @@ export function applyVillageActivity(root,activity,moving,dt){
  const u=root.userData;if(!u.villageNpc)return;
  const staff=activity==='checkout'||activity==='barista';
  const work=activity==='repair';
- const active=!moving&&(['visit','browse','cafe'].includes(activity)||staff||work);
+ const active=!moving&&(['visit','browse','cafe','talk','purchase'].includes(activity)||staff||work);
  const t=1-Math.exp(-Math.max(0,Math.min(.25,dt))*5);
  u.villageActivityWeight=(u.villageActivityWeight||0)+((active?1:0)-(u.villageActivityWeight||0))*t;
  const weight=u.villageActivityWeight;if(weight<.001)return;
@@ -254,7 +254,11 @@ export function applyVillageActivity(root,activity,moving,dt){
   }
   avatarBoneOffset(root,rig.Head,X,pitch);
   avatarBoneOffset(root,rig.Head,Y,yaw);
-  if(activity==='browse'||activity==='cafe')avatarBoneOffset(root,rig.RightForeArm,X,-(.13+.07*Math.sin(phase*1.4))*weight);
+  if(activity==='browse'||activity==='cafe'||activity==='purchase')avatarBoneOffset(root,rig.RightForeArm,X,-(.13+.07*Math.sin(phase*1.4))*weight);
+  if(activity==='talk'||activity==='purchase'){
+   const gesture=(.5+.5*Math.sin(phase*2.7))**2*weight;
+   avatarBoneOffset(root,rig.RightArm,X,.18*gesture);avatarBoneOffset(root,rig.RightForeArm,X,.52*gesture);avatarBoneOffset(root,rig.LeftForeArm,X,.18*gesture);
+  }
   if(staff){
    // Small hand movement towards the register; keep both feet at the station.
    const gesture=(.5+.5*Math.sin(phase*1.6))**3;

@@ -35,6 +35,52 @@ def room_model_fixture(change=None):
     return struct.pack('<IIIII',0x46546c67,2,28+len(js)+len(vertices),len(js),0x4e4f534a)+js+struct.pack('<II',len(vertices),0x004e4942)+vertices
 
 class GameOnlyTest(unittest.TestCase):
+    def test_manual_service_ownership_and_resume(self):
+        from free_world import FreeWorld
+        from world_capture import CaptureError
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp)
+            traffic=world.traffic
+            for key in ('tow-service','ambulance'):
+                service=traffic.manual_service(key)
+                self.assertIsNotNone(service)
+                service.phase='idle';service.speed=0.;service.hp=100
+                if key=='tow-service':service.target=None
+                else:service.patient=None
+                car=traffic.manual_service_car(key,service,traffic.last)
+                car.update(owner='test',seatSlot=1)
+                service.manualCar=car;traffic.cars[key]=car
+                self.assertFalse(service.blocks(*service.bounds()))
+                with self.assertRaises(CaptureError):traffic.manual_service_car(key,service,traffic.last)
+                car['position'][0]+=.5
+                traffic.sync_manual_services()
+                self.assertEqual(service.position,car['position'])
+                self.assertEqual(service.snapshot()['phase'],'manual')
+                car['owner']=None
+                traffic.sync_manual_services()
+                self.assertNotIn(key,traffic.cars)
+                self.assertEqual(service.snapshot()['phase'],'idle')
+                self.assertIsNone(service.manualCar)
+
+    def test_construction_earth_conservation(self):
+        from free_world import FreeWorld
+        from free_terrain import H,STEP,N
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp)
+            world.village.construction={'bounds':[[0,0,0],[20,10,20]],'parts':[],'colliders':[]}
+            world.load_construction_edits()
+            world.traffic.cars.clear()
+            c={'id':'test-excavator','bucketSoil':0}
+            k=round((10+H)/STEP)*N+round((10+H)/STEP)
+            world.terrain.heights[k]=0
+            self.assertTrue(world.excavate(c,[10,0,10],'dig'))
+            self.assertEqual(world.terrain.heights[k],-12)
+            self.assertEqual(c['bucketSoil'],12)
+            self.assertTrue(world.excavate(c,[10,0,10],'dump'))
+            self.assertEqual(world.terrain.heights[k],0)
+            self.assertEqual(c['bucketSoil'],0)
+            self.assertFalse(world.excavate(c,[.5,0,.5],'dig'))
+
     def test_shared_day_sleep_consensus_and_room_preview(self):
         from free_world import SharedDay,FreeWorld,L
         now=[0.];wall=[L['daySeconds']*.92];saved=[]
@@ -315,6 +361,30 @@ class GameOnlyTest(unittest.TestCase):
             world.village.rows.pop(site['id'])
             world.village.install_construction(profiles['construction'],[old])
             if world.village.construction:self.assertFalse(overlap(*world.village.construction['bounds'],*old))
+
+    def test_construction_treads_and_upper_floor_support(self):
+        from village_structure import construction_support, walker_overlap
+        from village import Village
+        # Eight 25 cm steps, with the body overhanging the next riser.
+        pieces=[{'bounds':[[-.65,0.,-.3*i-.3],[1.3,(i+1)*.25,.3]]} for i in range(8)]
+        part={'bounds':[[-.65,0.,-2.4],[1.3,2.,2.4]],'constructionTile':True,'pieces':pieces}
+        y=0.
+        for i in range(8):
+            z=-i*.3-.15
+            top=construction_support(part,0.,z,y+.30)
+            self.assertGreater(top,y);self.assertLessEqual(top-y,.301)
+            self.assertFalse(walker_overlap([-.25,top+.015,z-.25],[.5,1.585,.5],part))
+            y=top
+        self.assertEqual(y,2.)
+        for i in range(7,-1,-1):
+            z=-i*.3-.15
+            top=construction_support(part,0.,z,y+.30)
+            self.assertLessEqual(abs(top-y),.301)
+            self.assertFalse(walker_overlap([-.25,top+.015,z-.25],[.5,1.585,.5],part))
+            y=top
+        part['pieces'].append({'bounds':[[.45,0.,-2.4],[.2,3.,2.4]]});part['bounds'][1][1]=3.
+        self.assertTrue(walker_overlap([.18,.265,-.4],[.5,1.585,.5],part))
+        self.assertFalse(walker_overlap([-.25,.265,-.4],[.5,1.585,.5],part))
 
     def test_original_excavator_drives_pivots_and_parks_without_joining_traffic(self):
         from free_world import FreeWorld
@@ -683,6 +753,30 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(vehicle_condition(taxi),'normal')
             self.assertEqual(taxi['explosionSeq'],1)
             self.assertTrue(math.isfinite(world.snapshot('a',row)['trafficTime']))
+
+    def test_pedestrian_detour_avoids_wall(self):
+        from types import SimpleNamespace
+        from village_maintenance import pedestrian_step
+        from village_structure import prism_overlap
+        wall={'bounds':[[1.,0.,-1.],[.35,3.,2.]]}
+        body=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5])
+        world=SimpleNamespace(players={},terrain=SimpleNamespace(water=lambda x,z:0.),
+            village=SimpleNamespace(walk_height=lambda x,z,*ref:.1,npcs=[]),
+            solid_rows=lambda:iter([wall]),body_box=body,
+            blocked=lambda p:prism_overlap(*body(p),wall))
+        n={'position':[0.,.1,0.],'trail':[]}
+        for i in range(360):
+            pedestrian_step(world,n,[3.,.1,0.],.05,i*.05,1.6)
+            self.assertFalse(world.blocked(n['position']))
+            if n['position'][0]>2.85:break
+        self.assertGreater(n['position'][0],2.85,'NPC must find a route around the wall')
+        self.assertLess(abs(n['position'][2]),.8)
+        # A stale overlap can recover to a recent validated safe point, not
+        # interpolate through the wall.
+        n.update(position=[1.1,.1,0.],navSafe=[.55,.1,0.])
+        pedestrian_step(world,n,[3.,.1,0.],.05,20.,1.6)
+        self.assertFalse(world.blocked(n['position']))
+        self.assertEqual(n['motionReset'],1)
 
     def test_occasional_village_encounter_and_car_takeover(self):
         from free_world import FreeWorld
@@ -1734,6 +1828,29 @@ class GameOnlyTest(unittest.TestCase):
                     self.assertFalse(world.blocked([x,y,door['z']]),(row['id'],'blocked supermarket aisle',x))
                 self.assertTrue(all(p.get('hash') for p in fixtures))
 
+    def test_crash_transfers_momentum_even_to_destroyed_car(self):
+        from free_world import FreeWorld
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);traffic=world.traffic
+            first=traffic.cars['car-1'];other=traffic.cars['car-2']
+            traffic.cars={first['id']:first,other['id']:other}
+            first.update(position=[0.,.085,20.],yaw=0.,speed=18.,npc=False)
+            other.update(position=[0.,.085,15.1],yaw=0.,speed=0.,npc=False,hp=15)
+            class Flat:
+                def height(self,x,z):return 0.
+                def water(self,x,z):return 0.
+            traffic.terrain=Flat();traffic.service=None;traffic.medical=None
+            world.village.npcs=[]
+            q=[0.,.085,19.5]
+            damage=traffic.collision(world,first,q,0.,18.,[],now[0])
+            self.assertGreater(damage,40);self.assertEqual(other['hp'],0)
+            self.assertLess(other['contactVelocity'][1],-5.)
+            before=other['position'][:]
+            for i in range(20):traffic.passive_contact(world,other,.05,[],now[0]+i*.05)
+            self.assertLess(other['position'][2],before[2]-1.5)
+            self.assertEqual(other['hp'],0)
+
     def test_directional_vehicle_contact(self):
         from free_traffic import contact_normal,contact_impulse,planar_velocity
         n=contact_normal([0,0,0],0,[0,0,-2.5],0,(4,.4))
@@ -1955,6 +2072,22 @@ class GameOnlyTest(unittest.TestCase):
             village=Village(Path(tmp)/'blocked.sqlite3',[([x-.5,0,z-.4],[1,2,.8])],lambda:10.)
             self.assertEqual(len([n for n in village.npcs if not n.get('staffRole')]),6)
             self.assertEqual(village.npcs[0]['home'],[x,SIDEWALK_Y,z+1])
+
+    def test_civilian_conversation_has_exclusive_pair_and_cooldown(self):
+        from village import Village
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            village=Village(Path(tmp)/'social.sqlite3',[],lambda:now[0])
+            a,b=village.npcs[:2]
+            a['position']=[0.,0.,0.];b['position']=[0.,0.,1.8]
+            players={'observer':{'position':[0.,0.,4.]}}
+            village.social_step(now[0],players,lambda:[])
+            self.assertEqual(a['socialPartner'],b['slot']);self.assertEqual(b['socialPartner'],a['slot'])
+            self.assertEqual(a['socialUntil'],b['socialUntil'])
+            now[0]+=6.
+            village.social_step(now[0],players,lambda:[])
+            self.assertIsNone(a['socialPartner']);self.assertIsNone(b['socialPartner'])
+            self.assertGreater(a['socialNext'],now[0])
 
     def test_village_enterable_buildings_and_npc_visits(self):
         from village import Village,NPC_MODELS

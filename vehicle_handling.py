@@ -5,6 +5,8 @@ import math
 # max m/s, launch acceleration, lateral grip, redline, idle, wheelbase
 PROFILES={
     'grand-tourer':(25.,6.0,1.00,6500.,850.,2.65),
+    'ambulance':(22.,3.8,.85,4500.,800.,3.1),
+    'tow-truck':(18.,2.7,.78,3500.,700.,3.9),
     'muscle-coupe':(27.,7.1,.90,6200.,780.,2.72),
     'luxury-suv':(22.,5.1,.91,5700.,750.,2.90),
     'mid-engine-supercar':(30.,8.0,1.12,7800.,950.,2.58),
@@ -20,7 +22,7 @@ def profile(c):return (2.4,2.1,1.15,2500.,800.,2.8) if c.get('assetModel')=='con
 def reset_motion(c):
     c.update(gear=0,rpm=profile(c)[4],engineLoad=0.,shiftLeft=0.,shiftLock=0.,
              directionHold=0.,sideSpeed=0.,yawRate=0.,slip=0.,pitch=0.,roll=0.,handbrake=False)
-    c.pop('contactVelocity',None)
+    c.pop('contactVelocity',None);c.pop('contactSpin',None)
     c.setdefault('shiftSeq',0)
 
 def road_segments(doc):

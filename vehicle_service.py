@@ -194,7 +194,10 @@ class TowService:
         from free_traffic import recovery_at
         if not self.station:return None
         return {'id':'tow-service',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,'speed':self.speed,
-                'phase':self.phase,'target':self.target,'job':self.job,'reason':self.reason,
+                **({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
+                'driverSlot':self.manualCar.get('seatSlot') if getattr(self,'manualCar',None) else None,
+                'kind':'tow-service','assetModel':'tow-truck',
+                'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'target':self.target,'job':self.job,'reason':self.reason,
                 'queued':sum(recovery_at(c) is not None and not c.get('towed') for c in self.traffic.cars.values()),
                 'width':2.5,'length':6.6,'height':2.65}
     def bounds(self,p=None,yaw=None):
@@ -202,7 +205,7 @@ class TowService:
         a,b=abs(math.cos(yaw)),abs(math.sin(yaw));w=2.5*a+6.6*b;l=2.5*b+6.6*a
         return [[p[0]-w/2,p[1]+.12,p[2]-l/2],[w,2.65,l]]
     def blocks(self,b,s):
-        return bool(self.station and overlap_box(b,s,*self.bounds()))
+        return bool(self.station and not getattr(self,'manualCar',None) and overlap_box(b,s,*self.bounds()))
     def reserved(self,b,s):
         return bool(self.station and overlap_box(b,s,*self.station['bounds']))
     def start_plan(self,world,destination,now,phase):
@@ -326,7 +329,7 @@ class TowService:
         self.returnPending=True;self.start_plan(world,self.station['home'],now,'return')
     def tick(self,world,now,dt,parts):
         from free_traffic import recovery_at
-        if not self.station:return
+        if not self.station or getattr(self,'manualCar',None):return
         if self.hp<=0:
             self.speed=0.;self.reason='service-vehicle-disabled'
             return

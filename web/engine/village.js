@@ -4,6 +4,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {VillageDamageMask,VillageRubble,villageParts,VILLAGE_DOOR_INDEX} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
+import {terrainHeight} from './free_terrain.js';
 import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNativeDoors,poseNativeDoors,applyNativeAperture,nativeDoorName,prepareModernVillageKit} from './model_fit.js';
 
 // Vertex ranges in the four prepared CC0 assemblies. Verify the source bounds
@@ -341,25 +342,27 @@ export class VillageView{
   }
   return this.constructionAssets.get(key);
  }
+ setTerrain(doc){this.terrain=doc;this.updateConstructionSurface();}
+ updateConstructionSurface(){const mesh=this.constructionSurface;if(!mesh||!this.terrain)return;const a=mesh.geometry.attributes.position;for(let i=0;i<a.count;i++){a.setY(i,terrainHeight(this.terrain,a.getX(i)+mesh.position.x,a.getZ(i)+mesh.position.z)+.018-mesh.position.y);}a.needsUpdate=true;mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingSphere();}
  setConstruction(row){
   const key=row?JSON.stringify([row.bounds,row.parts]):'';
   if(key===this.constructionKey)return;
   this.constructionKey=key;this.constructionRow=row;
   for(const item of this.constructionOwned)item.dispose?.();
-  this.constructionOwned=[];this.constructionRoot.clear();
+  this.constructionOwned=[];this.constructionRoot.clear();this.constructionSurface=null;
   if(!row)return;
-  const [b,s]=row.bounds,g=new THREE.PlaneGeometry(s[0],s[2]);
+  const [b,s]=row.bounds,g=new THREE.PlaneGeometry(s[0],s[2],Math.ceil(s[0]/.5),Math.ceil(s[2]/.5));
   g.rotateX(-Math.PI/2);const uv=g.attributes.uv;
   for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)*s[0]/3,uv.getY(i)*s[2]/3);
   const surface=new THREE.Mesh(g,this.roads.materials.path);
   surface.name='Construction dirt surface';surface.position.set(b[0]+s[0]/2,b[1]+.010,b[2]+s[2]/2);
-  surface.receiveShadow=true;this.constructionRoot.add(surface);this.constructionOwned.push(g);
+  surface.receiveShadow=true;this.constructionRoot.add(surface);this.constructionOwned.push(g);this.constructionSurface=surface;this.updateConstructionSurface();
   if(typeof window==='undefined')return;
   (async()=>{
    const groups=new Map();
    for(const p of row.parts||[]){
     // The original excavator is now owned exclusively by TrafficView.
-    if(p.asset==='construction-excavator')continue;
+    if(p.asset==='construction-excavator'||p.hp<=0)continue;
     if(!/^construction-(frame|fence|cabin)$/.test(p.asset)||!/^([a-f0-9]{64})$/.test(p.hash))throw Error('Invalid construction asset record');
     const id=p.asset+':'+p.hash;if(!groups.has(id))groups.set(id,[]);groups.get(id).push(p);
    }

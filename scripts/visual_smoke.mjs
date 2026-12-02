@@ -1952,3 +1952,38 @@ console.log('Mesh-derived concrete frame collision keeps original ground-floor o
  assert.equal(residentVehicleLod(actor,1,true),1);
 }
 console.log('Excavator uses its own original LOD, metric collision and interaction bounds');
+
+// The construction tile uses centre-foot support and permits a shallow
+// riser ahead of the feet, while a taller wall or slab still collides.
+{
+ const pieces=Array.from({length:8},(_,i)=>({bounds:[[-.65,0,-.3*i-.3],[1.3,(i+1)*.25,.3]]}));
+ const obstacles=[{id:'frame-stair',hp:100,constructionTile:true,bounds:[[-.65,0,-2.4],[1.3,2,2.4]],pieces}];
+ let height=0;
+ for(let i=0;i<8;i++){
+  const z=-i*.3-.15,next=freeGround(obstacles,0,height+.30,z);
+  assert.ok(next>height&&next-height<=.301);assert.equal(freeBlocked(obstacles,0,next,z),false);height=next;
+ }
+ assert.equal(height,2);
+ for(let i=7;i>=0;i--){
+  const z=-i*.3-.15,next=freeGround(obstacles,0,height+.30,z);
+  assert.ok(Math.abs(next-height)<=.301);assert.equal(freeBlocked(obstacles,0,next,z),false);height=next;
+ }
+ obstacles[0].pieces.push({bounds:[[.45,0,-2.4],[.2,3,2.4]]});
+ obstacles[0].bounds[1][1]=3;
+ assert.equal(freeBlocked(obstacles,.43,.25,-.15),true);
+ assert.equal(freeBlocked(obstacles,0,.25,-.15),false);
+}
+console.log('Construction tread support, descent and structural wall collisions verified');
+
+import {BrakeTrails} from './free_traffic.js';
+{
+ const scene=new THREE.Scene(),marks=new BrakeTrails(scene,4),root=new THREE.Group(),row={id:'brake-test',kind:'sedan',spawnSeq:0,brake:false};
+ marks.step(row,root,null,8);root.position.z=-.5;marks.step(row,root,null,8);assert.equal(marks.count,0);
+ row.brake=true;root.position.z=-1;marks.step(row,root,null,6);assert.equal(marks.count,2);
+ root.position.z=-1.5;marks.step(row,root,null,4);assert.equal(marks.count,4);
+ root.position.z=-2;marks.step(row,root,null,2);assert.equal(marks.count,4);
+ assert.equal(marks.geometry.drawRange.count,24);assert.equal(scene.children.length,1);
+ const cursor=marks.cursor;row.spawnSeq=1;root.position.z=20;marks.step(row,root,null,0);assert.equal(marks.cursor,cursor);
+ marks.dispose();assert.equal(scene.children.length,0);
+}
+console.log('Fixed-capacity braking trails and respawn discontinuity verified');

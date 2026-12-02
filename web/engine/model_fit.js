@@ -530,9 +530,9 @@ export function constructionFrameColliders(root){
  root.updateWorldMatrix(true,true);
  const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
  if(box.isEmpty()||![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.1&&v<=35))throw Error('Invalid concrete frame dimensions');
- const step=[.45,.125,.45],origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
- const [nx,ny,nz]=dims,tile=8,n=nx*ny*nz;
- if(n>2000000)throw Error('Concrete frame collision budget exceeded');
+ const step=[.225,.125,.225],origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
+ const [nx,ny,nz]=dims,tile=16,n=nx*ny*nz;
+ if(n>4000000)throw Error('Concrete frame collision budget exceeded');
  const cells=new Uint8Array(n),idx=(x,y,z)=>x+nx*(z+nz*y);
  const triangle=new THREE.Triangle(),triBox=new THREE.Box3(),cellBox=new THREE.Box3(),points=[triangle.a,triangle.b,triangle.c];
  const coord=(axis,i)=>origin[axis]+i*step[axis];
@@ -580,4 +580,37 @@ export function constructionFrameColliders(root){
  const total=groups.reduce((n,g)=>n+g.pieces.length,0);
  if(!total||total>12000||groups.length>144)throw Error('Invalid grouped frame collision budget: '+total);
  return groups;
+}
+
+// Articulate the authored named excavator parts around their actual GLB
+// pivots. The wrappers use metric vehicle coordinates, independent of the
+// source exporter scale. No replacement arm or bucket mesh is generated.
+export function excavatorRig(root){
+ root.updateWorldMatrix(true,true);
+ const nodes=['boom','stick','bucket'].map(name=>{
+  let found=null;root.traverse(o=>{if(o.name.toLowerCase()===name)found=o;});
+  if(!found)throw Error('Missing original excavator joint '+name);
+  return found;
+ });
+ const pivots=nodes.map(o=>root.worldToLocal(o.getWorldPosition(new THREE.Vector3())).toArray());
+ const vertices=[],v=new THREE.Vector3();
+ nodes[2].traverse(o=>{const a=o.geometry?.attributes.position;if(!a)return;
+  for(let i=0;i<a.count;i++){v.fromBufferAttribute(a,i);o.localToWorld(v);root.worldToLocal(v);vertices.push(v.toArray());}
+ });
+ if(!vertices.length)throw Error('Missing original bucket geometry');
+ const low=Math.min(...vertices.map(p=>p[1]));
+ const tips=vertices.filter(p=>p[1]<low+.12).sort((a,b)=>a[2]-b[2]);
+ const tip=tips[0].slice();tip[0]=(Math.min(...tips.map(p=>p[0]))+Math.max(...tips.map(p=>p[0])))/2;
+ const joints=[];let parent=root;
+ for(let i=0;i<3;i++){
+  const joint=new THREE.Group();joint.name='Excavator joint '+i;
+  root.add(joint);joint.position.fromArray(pivots[i]);joint.updateWorldMatrix(true,true);
+  parent.attach(joint);joint.attach(nodes[i]);joints.push(joint);parent=joint;
+ }
+ const tooth=new THREE.Object3D();root.add(tooth);tooth.position.fromArray(tip);tooth.updateWorldMatrix(true,false);joints[2].attach(tooth);
+ return {joints,tooth,profile:{pivots,tip}};
+}
+export function poseExcavator(rig,angles){
+ for(let i=0;i<3;i++)rig.joints[i].rotation.x=angles[i]||0;
+ rig.joints[0].updateWorldMatrix(true,true);
 }

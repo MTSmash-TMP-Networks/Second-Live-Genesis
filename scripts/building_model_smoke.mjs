@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,constructionFrameColliders} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,constructionFrameColliders,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
@@ -346,6 +346,13 @@ for(const [key,catalogue,cap,triangleBudget] of [
   // Keep the installed original asset. Use a named cab when the LOD
   // has one, otherwise use an unobstructed elevated operator view.
   const local=fitConstructionPart(raw,{...p,position:[0,-.07,0],yaw:Math.PI});
+  const metric=new THREE.Group();metric.add(local);
+  const rig=excavatorRig(metric),rest=rig.tooth.getWorldPosition(new THREE.Vector3());
+  assert.ok(rig.profile.pivots.every((p,i)=>i===0||Math.hypot(...p.map((v,j)=>v-rig.profile.pivots[i-1][j]))>.10),'Original excavator joints must be distinct');
+  for(let i=0;i<3;i++){const a=[0,0,0];a[i]=.22;poseExcavator(rig,a);assert.ok(rig.tooth.getWorldPosition(new THREE.Vector3()).distanceTo(rest)>.025,'Original excavator joint does not move bucket '+i);}
+  poseExcavator(rig,[0,0,0]);assert.ok(rig.tooth.getWorldPosition(new THREE.Vector3()).distanceTo(rest)<.001);
+  profiles.construction[key].armProfile=rig.profile;
+  console.log('Original excavator articulation:',JSON.stringify(rig.profile));
   const cabins=[];
   local.traverseVisible(o=>{
    if(!/(^|[_. -])(cab|cabin|operator.?cab)([_. -]|$)/i.test(o.name))return;
@@ -425,7 +432,7 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
 
 // Validate and measure the actual new primary vehicle meshes, not a synthetic
 // stand-in. Persist one authored LOD0 profile for both runtime detail levels.
-import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle} from './free_traffic.js';
+import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,applyVehicleDamage} from './free_traffic.js';
 {
  const folder='premium-vehicles',manifestPath=path.join(bank,folder,'manifest.json');
  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
@@ -448,6 +455,13 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle} fr
    assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
    if(lod===0)assert.ok(instance.steering,key+' missing original steering wheel');
    assert.ok(instance.wheels.every(w=>w.node&&w.base&&w.axis),key+' invalid wheel pivots');
+   applyVehicleDamage(instance,{hp:38,damage:[100,0,0,0]});
+   assert.ok(instance.damageParts?.length,key+' LOD'+lod+' lacks deformable original body');
+   let displacement=0;
+   for(const p of instance.damageParts){const a=p.o.geometry.attributes.position;for(let i=0;i<a.count;i++){displacement=Math.max(displacement,Math.abs(a.getX(i)-p.base[i*3]),Math.abs(a.getY(i)-p.base[i*3+1]),Math.abs(a.getZ(i)-p.base[i*3+2]));}}
+   assert.ok(displacement>.005,key+' LOD'+lod+' body did not actually deform');
+   applyVehicleDamage(instance,{hp:100,damage:[0,0,0,0]});
+   for(const p of instance.damageParts){assert.deepEqual(p.o.geometry.attributes.position.array,p.base);p.o.geometry.dispose();}
    for(const m of instance.root.userData.ownedMaterials)m.dispose();
    const resources=new Set();fit.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[])resources.add(m);});
    for(const r of resources)r.dispose();
