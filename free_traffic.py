@@ -680,6 +680,17 @@ class Traffic:
             corridors.append((p,c['yaw'],c,f,side,speed,min(longitudinal),max(longitudinal),min(lateral),max(lateral)))
         return corridors
 
+    def pedestrian_caution(self,world,c,target):
+        # AI drivers ease off when a person is in their path. This is a
+        # moving yield, not an indefinite rigid collision stop.
+        if target<=2.4:return target
+        p=c['position'];yaw=c['yaw'];f=(-math.sin(yaw),-math.cos(yaw));side=(-f[1],f[0]);w,h,l=vehicle_dimensions(c)
+        corridor=(p,yaw,c,f,side,max(target,abs(c.get('speed',0.))),-l/2,l/2,-w/2,w/2)
+        if any(self.pedestrian_danger(r['position'],corridor,.75) is not None for r in world.village.npcs
+               if r['hp']>0 and not r.get('medicalInCar') and r.get('vehicleDownAt') is None):return 2.4
+        if any(not r.get('vehicle') and self.pedestrian_danger(r['position'],corridor,.75) is not None for r in world.players.values()):return 2.4
+        return target
+
     def pedestrian_danger(self,p,corridor,horizon=1.15):
         origin,yaw,c,f,side,speed,back,front,left,right=corridor
         base=origin[1]+vehicle_base(c);height=vehicle_dimensions(c)[1]

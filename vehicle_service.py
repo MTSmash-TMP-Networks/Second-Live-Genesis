@@ -247,7 +247,7 @@ class TowService:
             if phase in ('haul','checking-haul'):
                 goals=[n for n in goals if grid.clear(grid.point(n),math.pi/2)]
         self.search=grid.plan(self.position,goals);self.revision=world.revision
-    def dynamic_clear(self,world,p,yaw,ignore=None,parts=None):
+    def dynamic_clear(self,world,p,yaw,ignore=None,parts=None,walkers=True):
         b,s=self.bounds(p,yaw)
         if max(abs(p[0]),abs(p[2]))>146. or self.traffic.terrain.water(p[0],p[2])>p[1]+.05:return False
         from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects
@@ -257,10 +257,11 @@ class TowService:
         for c in self.traffic.cars.values():
             if c['id']==ignore or c.get('towed'):continue
             if car_intersects(p,yaw,c['position'],c['yaw'],self.collision_shape,c):return False
-        for r in world.players.values():
-            if not r.get('vehicle') and intersects(p,yaw,world.body_box(r['position']),self.collision_shape):return False
-        for r in world.village.npcs:
-            if r['hp']>0 and intersects(p,yaw,world.body_box(r['position']),self.collision_shape):return False
+        if walkers:
+            for r in world.players.values():
+                if not r.get('vehicle') and intersects(p,yaw,world.body_box(r['position']),self.collision_shape):return False
+            for r in world.village.npcs:
+                if r['hp']>0 and not r.get('medicalInCar') and intersects(p,yaw,world.body_box(r['position']),self.collision_shape):return False
         return True
     def move(self,world,dt,parts):
         self.speed=0.
@@ -268,11 +269,13 @@ class TowService:
         while self.path and remaining>.001:
             goal=self.path[0];distance=math.hypot(goal[0]-self.position[0],goal[2]-self.position[2])
             if distance<.08:self.path.pop(0);continue
-            step=min(.6,distance,remaining);yaw=yaw_to(self.position,goal)
+            step=min(.28,distance,remaining);yaw=yaw_to(self.position,goal)
             q=[self.position[k]+(goal[k]-self.position[k])*step/distance for k in range(3)]
             q[1]=self.traffic.terrain.height(q[0],q[2])+.085
-            if not self.dynamic_clear(world,q,yaw,self.target if self.phase=='haul' else None,parts):self.speed=0.;return False
-            self.position=q;self.yaw=yaw;self.speed=7.;remaining-=step
+            if not self.dynamic_clear(world,q,yaw,self.target if self.phase=='haul' else None,parts,walkers=False):self.speed=0.;return False
+            c={**self.collision_shape,'position':self.position,'yaw':self.yaw}
+            self.speed=self.traffic.pedestrian_contact(world,c,self.position,q,yaw,7.,parts,world.clock())
+            self.position=q;self.yaw=yaw;remaining-=step
         return True
     def bed(self):
         from free_traffic import local_point
@@ -523,10 +526,11 @@ class TowService:
         path=state['path']
         if not path:
             index,d,q,yaw=state['goal']
-            if self.traffic.occupied(world,c,q,yaw,parts):
+            if self.traffic.occupied(world,c,q,yaw,parts,walkers=False):
                 state['blocked']+=step
                 if state['blocked']>2.:self.departures.pop(key,None)
                 c['speed']=0.;return
+            self.traffic.pedestrian_contact(world,c,c['position'],q,yaw,c.get('speed',0.),parts,now)
             parked=c.pop('parkAfterService',False);c.pop('serviceAvatar',None)
             c.update(serviceState=None,route=index,d=d,position=q[:],yaw=yaw,speed=0.,npc=not parked,parked=parked,abandoned=None)
             self.departures.pop(key,None);return
@@ -534,8 +538,9 @@ class TowService:
         if distance<.025:path.pop(0);c['speed']=0.;return
         yaw=yaw_to(p,goal);amount=min(distance,4.5*step)
         q=[p[k]+(goal[k]-p[k])*amount/distance for k in range(3)];q[1]=world.terrain.height(q[0],q[2])+.085
-        if self.traffic.occupied(world,c,q,yaw,parts):
+        if self.traffic.occupied(world,c,q,yaw,parts,walkers=False):
             c['speed']=0.;state['blocked']+=step
             if state['blocked']>2.:self.departures.pop(key,None)
             return
-        state['blocked']=0.;c.update(position=q,yaw=yaw,speed=4.5,brake=False)
+        speed=self.traffic.pedestrian_contact(world,c,p,q,yaw,4.5,parts,now)
+        state['blocked']=0.;c.update(position=q,yaw=yaw,speed=speed,brake=False)
