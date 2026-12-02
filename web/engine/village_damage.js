@@ -104,6 +104,9 @@ export function villageParts(row){
  const door=villageDoorPart(row);if(door)parts.push(door);return parts.concat(villageFurnitureParts(row),villageWindowParts(row));
 }
 export function nativeInteriorColliders(row){
+ // Legacy shells and synthetic regression rows need no native-door transform.
+ if(!row.fit?.nativeObstacles?.length)return [];
+ if(!row.door||![-1,1].includes(row.door.side))throw Error('Missing native interior orientation '+row.id);
  const [b,s]=row.bounds,cx=b[0]+s[0]/2,cz=b[2]+s[2]/2,side=row.door.side;
  return (row.fit?.nativeObstacles||[]).map((part,i)=>{
   const [lo,sz]=part.bounds,[x,y,z]=lo.map((v,j)=>v+sz[j]/2);

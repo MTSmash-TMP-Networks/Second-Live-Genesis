@@ -458,6 +458,8 @@ def parts_for(row):
     yield from window_parts(row)
 
 def native_interior_colliders(row):
+    if not row.get('fit',{}).get('nativeObstacles'):return
+    if row.get('door',{}).get('side') not in (-1,1):raise ValueError('Missing native interior orientation '+row['id'])
     b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2;side=row['door']['side']
     for i,part in enumerate(row.get('fit',{}).get('nativeObstacles',[])):
         lo,sz=part['bounds'];x,y,z=(lo[j]+sz[j]/2 for j in range(3))
