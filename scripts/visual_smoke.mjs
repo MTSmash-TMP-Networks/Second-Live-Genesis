@@ -382,10 +382,14 @@ import {advanceVillageGait,stabilizePatrolClip} from './realistic_character.js';
 }
 console.log('Hotel patrol: steady route clock, stationary turns and horizontal root-motion removal verified');
 
-import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,WorldPerformance,WORLD_PERFORMANCE_PROFILES,selectDetailedActors,worldPixelRatio,worldViewRange} from './free_world.js';
+import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,WorldPerformance,WORLD_PERFORMANCE_PROFILES,drivingWorldProfile,selectDetailedActors,worldPixelRatio,worldViewRange} from './free_world.js';
 import {freeWorldDoorAt} from './lobby_layout.js';
 {
  const perf=new WorldPerformance(2);
+ const driving=drivingWorldProfile(WORLD_PERFORMANCE_PROFILES[2]);
+ assert.equal(drivingWorldProfile(WORLD_PERFORMANCE_PROFILES[2]),driving);
+ assert.ok(driving.shadowHz<=4&&driving.maxPixels<=1600000&&driving.nearPose>=1/30);
+ assert.equal(WORLD_PERFORMANCE_PROFILES[2].name,'Details');
  for(let i=0;i<60;i++)perf.sample(34);
  assert.equal(perf.tier,0);
  for(let i=0;i<510;i++)perf.sample(16);

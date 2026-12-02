@@ -118,6 +118,10 @@ class TrafficFlow:
     def begin_tick(self,world):
         self.local_cache.clear();self.local_revision=world.revision
     def local_static(self,world,c,parts):
+        from free_traffic import SolidIndex
+        # The shared broad phase already selects nearby candidates at each
+        # swept probe. Avoid constructing redundant per-car spatial indices.
+        if isinstance(parts,SolidIndex):return parts
         if self.local_revision!=world.revision:self.begin_tick(world)
         x,_,z=c['position'];key=(math.floor(x/12.),math.floor(z/12.))
         if key not in self.local_cache:
