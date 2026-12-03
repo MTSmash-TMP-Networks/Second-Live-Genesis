@@ -2147,6 +2147,22 @@ console.log('Excavator uses its own original LOD, metric collision and interacti
  assert.equal(freeBlocked(obstacles,0,.25,-.15),false);
 }
 console.log('Construction tread support, descent and structural wall collisions verified');
+{
+ const pieces=Array.from({length:10},(_,i)=>({bounds:[[-.45,.20*(i+1)-.05,-.16*(i+1)],[.9,.05,.16]],cabinTread:true}));
+ const part={id:'cabin-stair',hp:100,bounds:[[-.45,0,-1.6],[.9,2,1.6]],constructionTile:true,pieces};
+ let height=0;
+ for(let i=0;i<10;i++){
+  const z=-.16*i-.08,next=freeGround([part],0,height+.30,z);
+  assert.ok(next>height&&next-height<=.301);
+  assert.equal(freeBlocked([part],0,next,z),false);height=next;
+ }
+ assert.equal(height,2);
+ pieces.push({bounds:[[.24,0,-.5],[.12,2,.5]]});
+ assert.equal(freeBlocked([part],0,.2,-.08),true);
+ pieces.pop();
+ assert.equal(freeBlocked([part],0,0,-.56),true);
+}
+console.log('Compact original-style steel treads permit toe overhang but not wall passage');
 
 import {BrakeTrails,tireRollingSpeed,tireContactPoints} from './free_traffic.js';
 {
