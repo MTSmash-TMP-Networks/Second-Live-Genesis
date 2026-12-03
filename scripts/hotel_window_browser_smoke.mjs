@@ -178,6 +178,10 @@ try{
   const d=document.getElementById('world').dataset;
   return d.windowStatus==='live'&&Number(d.windowFrames)>=2&&Number(d.windowDrawCalls)>0&&Number(d.windowTriangles)>0;
  },null,{timeout:180000});
+ // A transient timeout is not a permanent success or failure: require a
+ // fresh successful server sample after the real renderer becomes live.
+ const freshClock=()=>page.waitForFunction(()=>{const d=document.getElementById('world').dataset;return d.clockStatus==='ready'&&d.clockAgeMs!==''&&Number(d.clockAgeMs)<10000;},null,{timeout:45000});
+ await freshClock();
  let d=await data();
  const validate=d=>{
   assert.equal(d.clockStatus,'ready');assert.equal(d.windowPreviewStatus,'ready');
@@ -202,7 +206,7 @@ try{
    return d.windowStatus==='live'&&Number(d.windowFrames)>frames&&eye.length===3&&Math.hypot(...eye.map((v,i)=>v-first[i]))>.16;
   },{first,frames},{timeout:45000});
  }finally{await page.keyboard.up('w');}
- d=await data();validate(d);
+ await freshClock();d=await data();validate(d);
  assert.ok(distance(first,JSON.parse(d.windowEye))>.16);
  const gpu=await page.locator('#world').evaluate(el=>{const gl=el.getContext('webgl2');return !!gl&&!gl.isContextLost();});
  assert.ok(gpu,'Real WebGL2 context required');
