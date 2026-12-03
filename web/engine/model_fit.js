@@ -788,10 +788,52 @@ function constructionCabinEntrance(root,elevated=false){
 // Precompute only at asset build. Four independent states preserve the
 // actual stair treads, landing, railings and both moving original leaves.
 // At runtime only ONE tile set is active and transmitted to clients.
+// The site-cabins original has separate steel tread noses (cabins_9).
+// The visible step spacing is 25 cm; the triangulated nose can be only
+// 4 cm deep. Surface voxelization alone leaves unsupported gaps. Measure
+// the actual nose elevations, full width and pitch and make a continuous
+// contact tread between consecutive noses. The original stair and rails
+// stay rendered and retain their triangle-derived obstruction volumes.
+export function constructionCabinWalkProfile(root,upper){
+ const triangles=horizontalTriangles(root,/^cabins_9$/i),round=v=>Math.round(v*100000)/100000;
+ const floor=upper.bounds[0][0][1],levels=new Map();
+ for(const t of triangles){
+  const k=Math.round(t.y*1000),old=levels.get(k)||{y:t.y,points:[]};
+  old.points.push(...t.points);old.y=Math.max(old.y,t.y);levels.set(k,old);
+ }
+ const boxes=[...levels.values()].map(l=>({y:l.y,x0:Math.min(...l.points.map(p=>p[0])),x1:Math.max(...l.points.map(p=>p[0])),z0:Math.min(...l.points.map(p=>p[1])),z1:Math.max(...l.points.map(p=>p[1]))}));
+ const noses=[];
+ for(const p of boxes.sort((a,b)=>a.y-b.y)){
+  if(p.y<.09||p.y>floor-.08||p.x1-p.x0<.008||p.x1-p.x0>.10||p.z1-p.z0<.65||p.z1-p.z0>1.3)continue;
+  const previous=noses.find(n=>Math.abs(n.x0-p.x0)<.045&&Math.abs(n.y-p.y)<.055&&Math.abs(n.z0-p.z0)<.08);
+  if(previous){previous.y=Math.max(previous.y,p.y);previous.x0=Math.min(previous.x0,p.x0);previous.x1=Math.max(previous.x1,p.x1);previous.z0=Math.min(previous.z0,p.z0);previous.z1=Math.max(previous.z1,p.z1);}
+  else noses.push({...p});
+ }
+ noses.sort((a,b)=>a.y-b.y);
+ const deck=boxes.filter(p=>Math.abs(p.y-floor)<.018&&p.x1-p.x0>.7&&p.z1-p.z0>.6).sort((a,b)=>(b.x1-b.x0)*(b.z1-b.z0)-(a.x1-a.x0)*(a.z1-a.z0))[0];
+ if(noses.length<10||noses.length>20||!deck)throw Error('Missing original cabin stair noses or landing: '+JSON.stringify({noses,deck,boxes:boxes.filter(b=>b.y>0&&b.y<floor+.05)}));
+ const pieces=[];
+ for(let i=0;i<noses.length;i++){
+  const p=noses[i],next=noses[i+1]||deck,prior=noses[i-1];
+  const pitch=next.x0-p.x0,rise=p.y-(prior?.y||0);
+  if(pitch<.14||pitch>.36||rise<.12||rise>.27||Math.abs(next.y-p.y)>.30||
+     prior&&(Math.abs(prior.z0-p.z0)>.09||Math.abs(prior.z1-p.z1)>.09))
+   throw Error('Invalid original cabin stair spacing: '+JSON.stringify({p,next,rise,pitch}));
+  // Close the measured horizontal gap, not the vertical rise. Exact
+  // top of each tread, no ramp, no extra visual geometry.
+  pieces.push({bounds:[[p.x0,p.y-.03,p.z0].map(round),[pitch,.03,p.z1-p.z0].map(round)],cabinTread:true,cabinWalk:true});
+ }
+ pieces.push({bounds:[[deck.x0,deck.y-.03,deck.z0].map(round),[deck.x1-deck.x0,.03,deck.z1-deck.z0].map(round)],cabinTread:true,cabinWalk:true});
+ const lo=[0,1,2].map(i=>Math.min(...pieces.map(p=>p.bounds[0][i]))),hi=[0,1,2].map(i=>Math.max(...pieces.map(p=>p.bounds[0][i]+p.bounds[1][i])));
+ const group={bounds:[lo,hi.map((v,i)=>round(v-lo[i]))],pieces};
+ console.log('Original cabin measured continuous stair treads:',JSON.stringify(pieces.map(p=>p.bounds)));
+ return group;
+}
+
 export function constructionCabinProfile(root){
  const lower=constructionCabinEntrance(root,false),upper=constructionCabinEntrance(root,true);
  if(!lower||!upper)return null;
- const states=[];
+ const walk=constructionCabinWalkProfile(root,upper),states=[];
  for(let mask=0;mask<4;mask++){
   const trial=root.clone(true),owned=[];
   try{
@@ -803,10 +845,11 @@ export function constructionCabinProfile(root){
    trial.updateMatrixWorld(true);
    const [b,d]=upper.bounds[0],ai=upper.axis==='x'?0:2;
    const exterior=b[ai]+(upper.side>0?d[ai]:0);
-   states.push(constructionFrameColliders(trial,[.05,.05,.05],{axis:ai,side:upper.side,exterior,landing:b[1],diagnostics:mask===2}));
+   const groups=constructionFrameColliders(trial,[.05,.05,.05],{axis:ai,side:upper.side,exterior,landing:b[1],diagnostics:false});
+   groups.push(walk);states.push(groups);
   }finally{for(const g of owned)g.dispose();}
  }
- return {...lower,upper,closed:states[0],opened:states[1],upperOpened:states[2],bothOpened:states[3]};
+ return {...lower,upper,stairWalk:walk,closed:states[0],opened:states[1],upperOpened:states[2],bothOpened:states[3]};
 }
 
 export function constructionFrameColliders(root,step=[.225,.125,.225],cabin=null){
