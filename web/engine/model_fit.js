@@ -696,19 +696,85 @@ export function nativeInteriorProfile(root,id,floor){
 // Fine vertical cells support shallow floor edges; compact horizontally
 // into small tiles. No extra visual geometry is ever allocated in-browser.
 // Measure the actual lower cabin entrance and both physical door states at build time.
+// Prepare only the measured entrance of the pinned site cabin, preserving
+// every surrounding original mesh, material and UV. Probe after moving the
+// actual leaf; if a fixed skin crosses the doorway, cut just that aperture.
 export function constructionCabinProfile(root){
- const options=[],names=['door_lower'];
- for(const [axis,side,yaw] of [['z',1,0],['z',-1,Math.PI],['x',1,-Math.PI/2],['x',-1,Math.PI/2]]){
-  const trial=new THREE.Group(),clone=root.clone(true);trial.add(clone);trial.rotation.y=yaw;trial.updateMatrixWorld(true);
-  const leaves=nativeDoorLeaves(trial,{axis:'z',side:1,names});if(!leaves.length)continue;
-  const outer=new THREE.Box3().setFromObject(trial),size=outer.getSize(new THREE.Vector3());
-  const floor=Math.min(...leaves.map(d=>d.box.min.y));
-  const entrance=nativeEntranceProfile(trial,size.x,size.z,floor,'house',{names});
-  if(entrance.usable)options.push({axis,side,motion:entrance.motion,width:entrance.width,names});
+ root.updateWorldMatrix(true,true);
+ const outer=visibleModelBounds(root),size=outer.getSize(new THREE.Vector3()),center=outer.getCenter(new THREE.Vector3());
+ const candidates=[],norm=n=>String(n||'').toLowerCase().replace(/\.\d{3}$/,'');
+ root.traverseVisible(node=>{
+  const name=norm(node.name);
+  if(!/door/i.test(name)||/frame|handle|hinge|upper|roof|window|knob|trim/i.test(name))return;
+  const b=visibleModelBounds(node),s=b.getSize(new THREE.Vector3());
+  if(!b.isEmpty())console.log('Cabin door candidate:',node.name,b.min.toArray(),s.toArray());
+  if(b.isEmpty()||b.min.y>outer.min.y+Math.max(.8,size.y*.18)||s.y<1.6||s.y>3.1)return;
+  const axis=s.x<s.z?'x':'z',across=axis==='x'?'z':'x';
+  if(s[across]<.66||s[across]>2.5||s[axis]>.45)return;
+  const side=b.getCenter(new THREE.Vector3())[axis]>=center[axis]?1:-1;
+  if(Math.abs(b.getCenter(new THREE.Vector3())[axis]-center[axis])<size[axis]*.06)return;
+  candidates.push({name,axis,side,b,priority:/lower|ground|entry|entrance/.test(name)?1:0});
+ });
+ candidates.sort((a,b)=>b.priority-a.priority||a.b.min.y-b.b.min.y);
+ const ray=new THREE.Raycaster(),opts=[];
+ for(const candidate of candidates){
+  const {name,axis,side,b}=candidate,across=axis==='x'?'z':'x',names=[name],s=b.getSize(new THREE.Vector3());
+  const floor=b.min.y,front=side>0?b.max[axis]:b.min[axis];
+  // Use the leaf itself as reference, not the outer bounds of stairs,
+  // railings, roof overhangs or a second stacked cabin.
+  const scan=trial=>{
+   const meshes=visibleMeshes(trial),materials=new Map(),good=[],blockers=new Set();
+   for(const mesh of meshes)for(const m of Array.isArray(mesh.material)?mesh.material:[mesh.material])if(m&&!materials.has(m)){materials.set(m,m.side);m.side=THREE.DoubleSide;}
+   try{
+    for(let u=b.min[across]+.055;u<=b.max[across]-.055+1e-6;u+=.035){
+     let clear=true;
+     for(const y of [.22,.80,1.52]){
+      const p=new THREE.Vector3(),d=new THREE.Vector3();
+      p[axis]=front+side*.65;p[across]=u;p.y=floor+y;d[axis]=-side;
+      ray.set(p,d);ray.near=0;ray.far=.65+s[axis]+.72;
+      const hit=ray.intersectObjects(meshes,false).find(h=>h.face);
+      if(hit){clear=false;blockers.add(hit.object.name);}
+     }
+     if(clear)good.push(u);
+    }
+   }finally{for(const [m,v] of materials)m.side=v;}
+   let width=0,run=0,last=null;
+   for(const u of good){run=last!==null&&u-last<.054?run+.035:.035;width=Math.max(width,run);last=u;}
+   return {width,blockers:[...blockers]};
+  };
+  const makeRepairs=()=>{
+   const lo=b.min.toArray(),hi=b.max.toArray(),ai=axis==='x'?0:2,ui=axis==='x'?2:0;
+   // Narrow bounded cut only within the original door perimeter and the
+   // nearby wall skin, never a distant interior wall or the cabin floor.
+   lo[ui]+=.018;hi[ui]-=.018;lo[1]+=.008;hi[1]-=.018;
+   if(side>0){lo[ai]-=.38;hi[ai]+=.075;}else{lo[ai]-=.075;hi[ai]+=.38;}
+   const cut=new THREE.Box3(new THREE.Vector3(...lo),new THREE.Vector3(...hi)),specs=[];
+   root.traverseVisible(mesh=>{
+    if(!mesh.isMesh||!mesh.geometry||!mesh.name||root.getObjectByName(mesh.name)!==mesh)return;
+    for(let p=mesh;p&&p!==root;p=p.parent)if(names.includes(norm(p.name)))return;
+    if(/door|handle|hinge|floor|stair|step|rail|roof|window/i.test(mesh.name))return;
+    if(visibleModelBounds(mesh).intersectsBox(cut))specs.push({node:mesh.name,min:lo.slice(),max:hi.slice()});
+   });
+   return specs.slice(0,12);
+  };
+  for(const repairs of [[],makeRepairs()]){
+   if(!repairs.length&&opts.some(o=>o.name===name))continue;
+   for(const motion of [1,-1]){
+    const trial=root.clone(true);
+    for(const spec of repairs)applyNativeAperture(trial,spec);
+    const doors=mountNativeDoors(trial,{axis,side,motion,names,kind:'house'});if(!doors.length)continue;
+    poseNativeDoors(doors,true);
+    const result=scan(trial);
+    console.log('Cabin entrance probe:',name,axis,side,motion,'cut',repairs.map(r=>r.node),'width',result.width,'blockers',result.blockers);
+    if(result.width>=.58)opts.push({name,names,axis,side,motion,width:result.width,repairs});
+   }
+   if(opts.some(o=>o.name===name))break;
+  }
  }
- options.sort((a,b)=>b.width-a.width);
- const best=options[0];if(!best)return null;
+ opts.sort((a,b)=>a.repairs.length-b.repairs.length||b.width-a.width);
+ const best=opts[0];if(!best)return null;
  const closed=root.clone(true),opened=root.clone(true);
+ for(const spec of best.repairs){applyNativeAperture(closed,spec);applyNativeAperture(opened,spec);}
  const leaves=nativeDoorLeaves(closed,best);
  const bounds=leaves.map(({box})=>[box.min.toArray(),box.getSize(new THREE.Vector3()).toArray()]);
  if(!bounds.length)return null;
