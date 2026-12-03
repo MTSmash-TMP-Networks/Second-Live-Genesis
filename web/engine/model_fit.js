@@ -801,20 +801,23 @@ export function constructionCabinProfile(root){
     poseNativeDoors(leaves,!!(mask&(1<<i)));
    }
    trial.updateMatrixWorld(true);
-   states.push(constructionFrameColliders(trial,[.10,.10,.10]));
+   const [b,d]=upper.bounds[0],ai=upper.axis==='x'?0:2;
+   const exterior=b[ai]+(upper.side>0?d[ai]:0);
+   states.push(constructionFrameColliders(trial,[.05,.05,.05],{axis:ai,side:upper.side,exterior,landing:b[1]}));
   }finally{for(const g of owned)g.dispose();}
  }
  return {...lower,upper,closed:states[0],opened:states[1],upperOpened:states[2],bothOpened:states[3]};
 }
 
-export function constructionFrameColliders(root,step=[.225,.125,.225]){
+export function constructionFrameColliders(root,step=[.225,.125,.225],cabin=null){
  root.updateWorldMatrix(true,true);
  const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
  if(box.isEmpty()||![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.1&&v<=35))throw Error('Invalid concrete frame dimensions');
  const origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
- const [nx,ny,nz]=dims,tile=16,n=nx*ny*nz;
+ const [nx,ny,nz]=dims,tile=cabin?32:16,n=nx*ny*nz;
  if(n>4000000)throw Error('Concrete frame collision budget exceeded');
  const cells=new Uint8Array(n),idx=(x,y,z)=>x+nx*(z+nz*y);
+ const treadCells=cabin?new Uint8Array(n):null;
  const triangle=new THREE.Triangle(),triBox=new THREE.Box3(),cellBox=new THREE.Box3(),points=[triangle.a,triangle.b,triangle.c];
  const coord=(axis,i)=>origin[axis]+i*step[axis];
  const limit=(v,axis)=>Math.max(0,Math.min(dims[axis]-1,Math.floor((v-origin[axis])/step[axis])));
@@ -832,27 +835,41 @@ export function constructionFrameColliders(root,step=[.225,.125,.225]){
    for(let i=0;i+2<count;i+=3){
     for(let k=0;k<3;k++)points[k].fromArray(verts,(index?index.getX(i+k):i+k)*3);
     triBox.setFromPoints(points);triangles++;
+    // Classify horizontal authored surfaces outside the cabin wall only.
+    const tread=!!cabin&&triBox.max.y-triBox.min.y<.012&&triBox.min.y>.06&&triBox.max.y<cabin.landing+.15&&
+     Math.min(...points.map(p=>cabin.side*(p.getComponent(cabin.axis)-cabin.exterior)))>=-.035&&
+     triBox.max.x-triBox.min.x>=.09&&triBox.max.z-triBox.min.z>=.09;
     const lo=triBox.min.toArray().map((v,j)=>limit(v-.00001,j)),hi=triBox.max.toArray().map((v,j)=>limit(v+.00001,j));
     for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++)for(let x=lo[0];x<=hi[0];x++){
-     const k=idx(x,y,z);if(cells[k])continue;
+     const k=idx(x,y,z);if(cells[k]&&(!tread||treadCells[k]))continue;
      cellBox.min.set(coord(0,x),coord(1,y),coord(2,z));cellBox.max.set(coord(0,x+1),coord(1,y+1),coord(2,z+1));
-     if(cellBox.intersectsTriangle(triangle))cells[k]=1;
+     if(cellBox.intersectsTriangle(triangle)){cells[k]=1;if(tread)treadCells[k]=1;}
     }
    }
   }
  });
  if(!triangles)throw Error('No original frame triangles');
+ if(cabin){
+  let marked=0;
+  for(let y=0;y<ny;y++)for(let z=0;z<nz;z++)for(let x=0;x<nx;x++){
+   const k=idx(x,y,z);if(!treadCells[k])continue;
+   let thick=false;
+   for(const dy of [-3,-2,2,3])if(y+dy>=0&&y+dy<ny&&cells[idx(x,y+dy,z)]){thick=true;break;}
+   if(!thick){cells[k]=2;marked++;}
+  }
+  console.log('Original cabin fine collision:',dims,'tread surface cells:',marked);
+ }
  const round=v=>Math.round(v*100000)/100000,groups=[];
  for(let tz=0;tz<nz;tz+=tile)for(let tx=0;tx<nx;tx+=tile){
   const maxX=Math.min(nx,tx+tile),maxZ=Math.min(nz,tz+tile),pieces=[];
   for(let y=0;y<ny;y++)for(let z=tz;z<maxZ;z++)for(let x=tx;x<maxX;x++){
-   if(!cells[idx(x,y,z)])continue;
+   const type=cells[idx(x,y,z)];if(!type)continue;
    let xe=x+1,ze=z+1,ye=y+1;
-   while(xe<maxX&&cells[idx(xe,y,z)])xe++;
-   while(ze<maxZ){let full=true;for(let xx=x;xx<xe;xx++)if(!cells[idx(xx,y,ze)]){full=false;break;}if(!full)break;ze++;}
-   while(ye<ny){let full=true;for(let zz=z;zz<ze&&full;zz++)for(let xx=x;xx<xe;xx++)if(!cells[idx(xx,ye,zz)]){full=false;break;}if(!full)break;ye++;}
+   while(xe<maxX&&cells[idx(xe,y,z)]===type)xe++;
+   while(ze<maxZ){let full=true;for(let xx=x;xx<xe;xx++)if(cells[idx(xx,y,ze)]!==type){full=false;break;}if(!full)break;ze++;}
+   while(ye<ny){let full=true;for(let zz=z;zz<ze&&full;zz++)for(let xx=x;xx<xe;xx++)if(cells[idx(xx,ye,zz)]!==type){full=false;break;}if(!full)break;ye++;}
    for(let yy=y;yy<ye;yy++)for(let zz=z;zz<ze;zz++)for(let xx=x;xx<xe;xx++)cells[idx(xx,yy,zz)]=0;
-   pieces.push({bounds:[[coord(0,x),coord(1,y),coord(2,z)].map(round),[(xe-x)*step[0],(ye-y)*step[1],(ze-z)*step[2]].map(round)]});
+   pieces.push({bounds:[[coord(0,x),coord(1,y),coord(2,z)].map(round),[(xe-x)*step[0],(ye-y)*step[1],(ze-z)*step[2]].map(round)],...(type===2?{cabinTread:true}:{})});
   }
   if(!pieces.length)continue;
   const min=[0,1,2].map(i=>Math.min(...pieces.map(p=>p.bounds[0][i]))),max=[0,1,2].map(i=>Math.max(...pieces.map(p=>p.bounds[0][i]+p.bounds[1][i])));
