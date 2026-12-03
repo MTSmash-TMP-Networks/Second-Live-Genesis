@@ -159,8 +159,8 @@ export function applyVillageDefeatPose(root,pose){
   for(const node of u.arms||[]){remember(root,node);node.rotation.x-=pose.reach;}
  }
 }
-export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],moving=false}={}){
- if(!root.userData.villageNpc)return;
+export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],moving=false,remotePlayer=false}={}){
+ if(!root.userData.villageNpc&&!remotePlayer)return;
  if(!(age>=0&&age<.55)&&!legs.length)return;
  const u=root.userData,r=u.realistic,action=r?.actions?.walk;
  const phase=action?2*Math.PI*(action.time/(action.getClip().duration||1)):(u.phase||0);
