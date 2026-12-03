@@ -5,6 +5,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
 import {fitBuildingShell,fitOriginalBuilding,alignFlatbed,visibleModelBounds,mountNativeDoors,poseNativeDoors,excavatorRig,poseExcavator} from './model_fit.js';
+import {prepareHospitalShell} from './hospital_shell.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} from './character.js';
@@ -1455,7 +1456,7 @@ export function fitServiceModel(raw,key,size,center,bottom=0,nativeScale=null){
  root.position.set(center[0],bottom,center[2]);root.updateMatrixWorld(true);
  return root;
 }
-async function loadServiceModel(key,size,center,bottom,onError,nativeScale=null,nativeHash=null){
+async function loadServiceModel(key,size,center,bottom,onError,nativeScale=null,nativeHash=null,nativeShell=null){
  if(typeof window==='undefined')return null;
  const name=key+'-png.glb';
  let raw=null;
@@ -1470,6 +1471,7 @@ async function loadServiceModel(key,size,center,bottom,onError,nativeScale=null,
   if(bytes.byteLength!==entry.bytes||bytes.byteLength<20||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('GLB-Groesse oder Header ungueltig');
   const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(bytes,'');
   raw=gltf.scene;const root=fitServiceModel(raw,key,size,center,bottom,nativeScale);
+  if(key==='hospital'&&nativeShell)prepareHospitalShell(root,nativeShell);
   if(key==='tow-truck')alignFlatbed(root);
   root.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=true;}});
   root.userData.animations=gltf.animations;
@@ -1669,7 +1671,7 @@ export class VehicleServiceView{
     }
     // One complete hospital, from the ground floor to the roof.
     const names=this.medical?['hospital']:['fuel','workshop'];
-    for(const name of names){const spec=serviceBuildingSpec(station,name);this.importBuilding(name,spec.size,spec.center,spec.floor,root,spec.nativeScale??null,spec.nativeHash??null);}
+    for(const name of names){const spec=serviceBuildingSpec(station,name);this.importBuilding(name,spec.size,spec.center,spec.floor,root,spec.nativeScale??null,spec.nativeHash??null,spec.shell??null);}
     this.importVehicle(this.medical?'ambulance':'tow-truck',this.truck);
    }
   }
@@ -1684,16 +1686,16 @@ export class VehicleServiceView{
    if(row)this.updateVehicleDamage(row);
   }
  }
- async importBuilding(name,size,center,bottom,parent,nativeScale=null,nativeHash=null){
+ async importBuilding(name,size,center,bottom,parent,nativeScale=null,nativeHash=null,nativeShell=null){
   this.modelStatus[name]='loading';
-  let reason='';const model=await loadServiceModel(name,size,center,bottom,e=>reason=e,nativeScale,nativeHash);
+  let reason='';const model=await loadServiceModel(name,size,center,bottom,e=>reason=e,nativeScale,nativeHash,nativeShell);
   if(this.station!==parent){if(model)disposeServiceModel(model);return;}
-  if(!model){this.modelStatus[name]='fallback';this.modelErrors[name]=reason;this.retryModels.set(name,{args:[name,size,center,bottom,parent,nativeScale,nativeHash],at:performance.now()+30000,building:true});return;}
+  if(!model){this.modelStatus[name]='fallback';this.modelErrors[name]=reason;this.retryModels.set(name,{args:[name,size,center,bottom,parent,nativeScale,nativeHash,nativeShell],at:performance.now()+30000,building:true});return;}
   delete this.modelErrors[name];this.retryModels.delete(name);
   parent.add(model);this.assetRoots.add(model);this.stationModels.set(name,model);
   parent.updateWorldMatrix(true,true);
-  // No permanent shader crop. Only actual game damage may affect the
-  // imported mesh; opening a garage uses its original roller-door nodes.
+  // The hospital's measured public opening is cut in its original glass
+  // before attachment; garage animation retains the original roller doors.
   const doors=name==='workshop'?mountNativeDoors(model,{axis:'x',side:-1,kind:'workshop'}):name==='hospital'?mountNativeDoors(model,{axis:'z',side:1,kind:'shop'}):[];
   if(doors.length)poseNativeDoors(doors,true);
   model.userData.nativeDoors=doors;

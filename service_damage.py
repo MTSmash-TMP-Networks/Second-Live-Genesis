@@ -50,10 +50,13 @@ class ServiceDamage:
         return tuple((p['id'],p['hp']>0) for _,p in self.parts())
 
     def hit_test(self,origin,direction,limit,ray_box):
+        from village_structure import prism_ray
         best=(math.inf,None,None,None)
         for service,part in self.parts():
             if part.get('hp',100)<=0:continue
-            t=ray_box(origin,direction,*part['bounds'],limit)
+            # Native shells use grouped surface pieces. The broad bounds can
+            # include several empty storeys and are not themselves a wall.
+            t=prism_ray(origin,direction,part,limit) if part.get('pieces') else ray_box(origin,direction,*part['bounds'],limit)
             if t<best[0]:best=(t,'part',service,part)
         for service in self.services():
             if getattr(service,'manualCar',None):continue

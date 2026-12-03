@@ -89,7 +89,7 @@ def check(base,revision=None,require_premium=False):
     expected={'hospital-ward','hospital-theatre','hospital-reception','hospital-corridor','hospital-corridor-doors','hospital-corridor-tee','hospital-stairs'}
     require(set(modules)==expected,'Incomplete hospital module profile')
     require(all(m.get('nativeHash')==hashes.get(k+'-png.glb') for k,m in modules.items()),'Hospital geometry profile does not match delivered assets')
-    require(len(layout.get('levels',[]))==2 and {'entry','ward-0','ward-1','theatre-0','theatre-1','reception'}<=set(layout.get('routes',{})),'Incomplete hospital walking routes')
+    require(len(layout.get('levels',[]))==6 and {'entry','ward-0','ward-1','theatre-0','theatre-1','reception'}<=set(layout.get('routes',{})),'Incomplete hospital walking routes')
     print('HTTP hospital layout verified against all seven original GLB hashes.',flush=True)
     vegetation_url=base+'/assets/polyhaven/vegetation/'
     vegetation=get_json(vegetation_url+'manifest.json')

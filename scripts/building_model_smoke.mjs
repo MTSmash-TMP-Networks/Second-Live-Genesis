@@ -14,6 +14,8 @@ import {freeBlocked,freeGround} from './free_world.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,hospitalModuleDoorRig,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
+import {buildHospitalInterior} from './hospital_layout.mjs';
+import {measureHospitalShell,prepareHospitalStairs} from './hospital_shell.js';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
@@ -290,10 +292,17 @@ for(const key of ['workshop','hospital','fuel']){
  let spec={...base,nativeOnly:true,nativeHash:hash('service-models',key)};
  if(fitInfo){
   const [w,h,d]=fitInfo.source;
-  const scale=key==='fuel'?Math.min(base.size[0]/w,(base.size[1]-base.floor)/h,base.size[2]/d):key==='workshop'?Math.min(1,14.5/w,15/d,7.2/h):(base.size[1]-base.floor)/h;
+  const scale=key==='fuel'?Math.min(base.size[0]/w,(base.size[1]-base.floor)/h,base.size[2]/d):key==='workshop'?Math.min(1,14.5/w,15/d,7.2/h):.885;
   spec.nativeScale=scale;spec.size=[w*scale,h*scale+base.floor,d*scale];
   if(key==='workshop'){spec.center=[2.7+spec.size[0]/2,0,1.55+spec.size[2]/2];spec.openingHeight=Math.min(3.35,spec.size[1]-.45);}
  }else throw Error('Missing native fit for '+key);
+ if(key==='hospital'){
+  // The original facade repeats at 4m; a uniform .885 scale aligns its
+  // six storeys with the independently measured 3.54m original stairs.
+  const survey=fitServiceModel(await model('service-models',key),key,spec.size,[0,0,0],spec.floor,spec.nativeScale);
+  const measured=measureHospitalShell(survey);
+  spec.center=[-measured.entrance.center[0],0,-measured.entrance.center[2]];
+ }
  // Reload before fitting; do not apply the original orientation twice.
  const original=await model('service-models',key),ids=geometryList(original),visible=visibleCount(original);
  const root=fitServiceModel(original,key,spec.size,spec.center,spec.floor,spec.nativeScale??null);
@@ -301,43 +310,12 @@ for(const key of ['workshop','hospital','fuel']){
  assert.equal(visibleCount(root),visible,key+' source hidden');
  if(Number.isFinite(spec.nativeScale))assert.deepEqual(root.userData.buildingFit.scale,[spec.nativeScale,spec.nativeScale,spec.nativeScale]);
  if(key==='hospital'){
-  // Inspect the exact original exterior at metric scale before designing
-  // a replacement interior. Never infer the usable volume from canopy,
-  // helipad or total building bounds alone.
-  const source=await model('service-models','hospital');
-  const metric=fitServiceModel(source,'hospital',spec.size,[0,0,0],.12,1);
-  metric.updateWorldMatrix(true,true);
-  const round=v=>v.toArray().map(n=>Math.round(n*1000)/1000);
-  const meshes=[],nodes=[];
-  metric.traverseVisible(o=>{
-   if(!o.isMesh)return;
-   const box=visibleModelBounds(o);
-   if(box.isEmpty())return;
-   const materials=(Array.isArray(o.material)?o.material:[o.material]).map(m=>m?.name||'');
-   meshes.push(o);nodes.push({name:o.name,parent:o.parent?.name||'',min:round(box.min),max:round(box.max),materials});
-  });
-  const envelope=visibleModelBounds(metric);
-  console.log('Single hospital original metric shell:',JSON.stringify({min:round(envelope.min),max:round(envelope.max),nodes}));
-  // A vertical ray through the original source distinguishes roof, solid
-  // preview cores and authored floor slabs. A facade alone is not proof
-  // of a traversable building; diagnostics are not gameplay permission.
-  const rays=[],ray=new THREE.Raycaster(),sides=new Map();
-  for(const mesh of meshes)for(const m of Array.isArray(mesh.material)?mesh.material:[mesh.material])if(m&&!sides.has(m)){sides.set(m,m.side);m.side=THREE.DoubleSide;}
-  try{
-   for(const x of [-10,-5,0,5,10])for(const z of [-8,-4,0,4,8]){
-    ray.set(new THREE.Vector3(x,envelope.max.y+1,z),new THREE.Vector3(0,-1,0));ray.near=0;ray.far=envelope.max.y+2;
-    const hits=ray.intersectObjects(meshes,false).filter(h=>h.face);
-    rays.push({x,z,hits:hits.slice(0,32).map(h=>({y:Math.round(h.point.y*1000)/1000,node:h.object.name}))});
-   }
-   const facade=[];
-   for(const x of [-5,-3,-2,-1,0,1,2,3,5])for(const y of [.35,1.15,1.7,2.2,2.7]){
-    ray.set(new THREE.Vector3(x,y,envelope.max.z+1),new THREE.Vector3(0,0,-1));ray.near=0;ray.far=envelope.max.z-envelope.min.z+2;
-    const hits=ray.intersectObjects(meshes,false).filter(h=>h.face);
-    facade.push({x,y,hits:hits.slice(0,12).map(h=>({z:Math.round(h.point.z*1000)/1000,node:h.object.name}))});
-   }
-   console.log('Single hospital original floor/core intersections:',JSON.stringify(rays));
-   console.log('Single hospital original entry intersections:',JSON.stringify(facade));
-  }finally{for(const [m,side] of sides)m.side=side;}
+  const geometry=new Map();root.traverse(o=>{if(o.isMesh)geometry.set(o.name,o.geometry.uuid);});
+  spec.shell={...measureHospitalShell(root),nativeHash:spec.nativeHash,nativeScale:spec.nativeScale,anchor:spec.center};
+  const changed=[];root.traverse(o=>{if(o.isMesh&&geometry.get(o.name)!==o.geometry.uuid)changed.push(o.name);});
+  assert.deepEqual(changed,['entrances_7'],'Only the bounded original public entrance glass may be opened');
+  assert.equal(visibleCount(root),visible,'All original hospital meshes must remain visible');
+  console.log('Single hospital measured shell:',JSON.stringify({scale:spec.nativeScale,center:spec.center,interior:spec.shell.interiorBounds,envelope:spec.shell.envelope,entrance:spec.shell.entrance,colliders:spec.shell.colliders.length,pieces:spec.shell.colliders.reduce((n,g)=>n+g.pieces.length,0)}));
  }
  const doors=key==='workshop'?mountNativeDoors(root,{axis:'x',side:-1,kind:'workshop'}):key==='hospital'?mountNativeDoors(root,{axis:'z',side:1,kind:'shop'}):[];
  if(doors.length)poseNativeDoors(doors,true);
@@ -369,7 +347,7 @@ for(const key of ['workshop','hospital','fuel']){
   spec.furniture=furnish(root,requests,[cx-w/2,cx+w/2,cz-d/2,cz+d/2],spec.floor,(x,z,s)=>key==='workshop'?Math.abs(z-(spec.bayZ??cz))>s[2]/2+1.7:Math.abs(x-cx)>s[0]/2+1.3);
   console.log('Original '+key+' furniture:',spec.furniture.map(p=>p.asset).join(',')||'no verified placement');
  }
- assert.deepEqual(geometryList(root),ids,key+' additional door geometry');
+ if(key!=='hospital')assert.deepEqual(geometryList(root),ids,key+' additional door geometry');
  const mask=new ServiceModelDamage(root,key,[]);mask.update([]);
  assert.equal(mask.zones.length,0,key+' permanent model clipping');
  for(const id of ['fuel:shop-back','fuel:shop-side-0','fuel:shop-floor','fuel:shop-fascia'])assert.ok(servicePartReplaced('workshop',{id},root));
@@ -631,127 +609,6 @@ function hospitalModuleWalk(groups,size,doors,stairs=false,reception=false){
  return {path:null,highest,visited:queue.length};
 }
 
-// The original high-rise is an exterior-only asset. Assemble a physical
-// two-storey treatment wing next to it instead of pretending its solid
-// facade is a walkable interior. Original room assets keep their metric
-// size; only short architectural connections are built from slabs.
-function buildHospitalWing(bank,hospital){
- const ward=bank['hospital-ward'],theatre=bank['hospital-theatre'],entry=bank['hospital-corridor-doors'],stairs=bank['hospital-stairs'],reception=bank['hospital-reception'];
- const required=[ward,theatre,entry,stairs,reception];
- if(required.some(m=>!m.walking?.path?.length)||[ward,theatre,entry].some(m=>m.closedWalk?.path))return {error:'A required original module lacks an independent walking path'};
- const round=v=>Math.round(v*100000)/100000,rot=(p,q)=>{const [c,t]=[[1,0],[0,1],[-1,0],[0,-1]][q];return [c*p[0]+t*p[2],p[1],-t*p[0]+c*p[2]];};
- const transformed=(p,row)=>rot(p,row.quarter).map((v,i)=>round(v+row.position[i]));
- function box(bounds,row){
-  const [b,d]=bounds,corners=[];
-  for(const x of [0,1])for(const y of [0,1])for(const z of [0,1])corners.push(transformed([b[0]+x*d[0],b[1]+y*d[1],b[2]+z*d[2]],row));
-  const lo=[0,1,2].map(i=>Math.min(...corners.map(p=>p[i]))),hi=[0,1,2].map(i=>Math.max(...corners.map(p=>p[i])));
-  return [lo,hi.map((v,i)=>round(v-lo[i]))];
- }
- const W=-8.65,E=6.65,F=3.15,modules=[],architecture=[],targets=[],obstacles=[];
- function add(id,asset,position,quarter=0,visit=true){
-  const row={id,asset,position:position.map(round),quarter};modules.push(row);
-  const m=bank[asset];
-  for(const [i,g] of m.open.entries())obstacles.push({id:id+':'+i,bounds:box(g.bounds,row),pieces:g.pieces.map(p=>({bounds:box(p.bounds,row)})),hp:100,constructionTile:true,cabinTile:true});
-  if(visit&&m.walking?.path){const path=m.walking.path.map(p=>transformed(p,row));targets.push({id,point:path.at(-1),path});}
-  return row;
- }
- function slab(id,x0,x1,z0,z1,top,thickness=.12,color='#d1dce0'){
-  if(x1-x0<.04||z1-z0<.04)return;
-  const bounds=[[x0,top-thickness,z0],[x1-x0,thickness,z1-z0]].map(v=>v.map(round));
-  architecture.push({id,bounds,color,solid:true});
-  obstacles.push({id:'arch:'+id,bounds,pieces:[{bounds}],hp:100,constructionTile:true,cabinTile:true});
- }
- function wall(id,x0,x1,z0,z1,bottom,height,color='#e0e6e3'){slab(id,x0,x1,z0,z1,bottom+height,height,color);}
- function room(id,asset,cx,base){
-  const m=bank[asset],front=m.doors.reduce((v,d)=>v+(d.min[2]+d.max[2])/2/m.doors.length,0);
-  return add(id,asset,[cx,base,-front-.015]);
- }
- function side(p,size){
-  const x=Math.abs(p[0])-size[0]/2,z=Math.abs(p[2])-size[2]/2;
-  return x>z?[0,Math.sign(p[0])||1]:[2,Math.sign(p[2])||1];
- }
- const lower=stairs.walking.path[0],upper=stairs.walking.path.at(-1);
- const [axis,sign]=side(lower,stairs.size),sq=axis===0?(sign<0?0:2):(sign<0?1:3);
- const sw=sq%2?stairs.size[2]:stairs.size[0],sd=sq%2?stairs.size[0]:stairs.size[2];
- const sx=E+sw/2-.05,sz=1.5-rot(lower,sq)[2],stair=add('stair','hospital-stairs',[sx,0,sz],sq,false);
- const upperTop=upper[1],groundTop=Math.min(.24,Math.max(.06,ward.walking.path.at(-1)[1])),upperBase=upperTop-groundTop;
- if(upperBase<3.05||upperBase>4.05)return {error:'Unexpected measured upper floor elevation '+upperBase};
- for(const [level,base,top] of [[0,0,groundTop],[1,upperBase,upperTop]]){
-  room('ward-'+level,'hospital-ward',-4.25,base);room('theatre-'+level,'hospital-theatre',3.15,base);
-  slab('spine-'+level,W,E+.15,-.20,F+.05,top);
-  wall('west-'+level,W,W+.12,-.15,F,top,2.85);
-  // Cover open preview-module sides with real external architectural
-  // wall surfaces, not invisible collision blockers. Leave the room
-  // doors and the stair connection untouched.
-  const rear=-Math.max(ward.size[2],theatre.size[2])-.18;
-  wall('ward-rear-'+level,W,E,rear,rear+.12,top,2.9,'#d7e0e2');
-  wall('ward-west-'+level,W,W+.12,rear,-.15,top,2.9,'#d7e0e2');
-  wall('theatre-east-'+level,E-.12,E,rear,-.20,top,2.9,'#d7e0e2');
-  wall('room-separator-'+level,-.10,.02,rear,-.25,top,2.85);
-
-  slab('ceiling-'+level,W,E,-.15,F,top+3.03,.10,'#eef2ee');
- }
- const entrance=add('entry','hospital-corridor-doors',[0,0,F+entry.size[2]/2-.07],2);
- const [ra,rs]=side(reception.walking.path[0],reception.size),rq=ra===0?(rs>0?1:3):(rs>0?2:0);
- const rw=rq%2?reception.size[2]:reception.size[0],rd=rq%2?reception.size[0]:reception.size[2];
- const rc=-4.85;
- add('reception','hospital-reception',[rc,0,F+rd/2-.07],rq);
- // Close only the portions not occupied by the original reception/entry.
- wall('lower-front-a',W,rc-rw/2,F-.10,F+.02,groundTop,2.85);
- wall('lower-front-b',rc+rw/2,-entry.size[0]/2,F-.10,F+.02,groundTop,2.85);
- wall('lower-front-c',entry.size[0]/2,E,F-.10,F+.02,groundTop,2.85);
- wall('upper-front',W,E-.05,F-.10,F+.02,upperTop,2.85);
- // Connect the actual upper stair exit with a protected surrounding landing.
- const minX=sx-sw/2,maxX=sx+sw/2,minZ=sz-sd/2,maxZ=sz+sd/2,r=1.55;
- slab('landing-west',minX-r,minX+.08,minZ-r,maxZ+r,upperTop);
- slab('landing-east',maxX-.08,maxX+r,minZ-r,maxZ+r,upperTop);
- slab('landing-north',minX,maxX,minZ-r,minZ+.08,upperTop);
- slab('landing-south',minX,maxX,maxZ-.08,maxZ+r,upperTop);
- wall('rail-east',maxX+r-.12,maxX+r,minZ-r,maxZ+r,upperTop,1.05,'#768b92');
- wall('rail-north',minX-r,maxX+r,minZ-r,minZ-r+.12,upperTop,1.05,'#768b92');
- wall('rail-south',minX-r,maxX+r,maxZ+r-.12,maxZ+r,upperTop,1.05,'#768b92');
- // Lower landing has a full walking floor up to the measured lower door.
- slab('lower-stair-landing',E-.15,minX+.14,Math.min(-.20,sz-sd/2),Math.max(F,sz+sd/2),groundTop);
- const entryPath=entry.walking.path.map(p=>transformed(p,entrance)),start=entryPath.at(-1);
- // Test the whole connected site using its actual original collision tiles
- // and the precise same stair/walker implementation as the running client.
- const cells={};for(const [i,g] of obstacles.entries()){
-  const [b,d]=g.bounds;
-  for(let x=Math.floor(b[0]);x<=Math.floor(b[0]+d[0]);x++)for(let z=Math.floor(b[2]);z<=Math.floor(b[2]+d[2]);z++)(cells[x+':'+z]??=[]).push(i);
- }
- obstacles.spatial={cellSize:1,cells};
- const lo=[0,1,2].map(i=>Math.min(...obstacles.map(o=>o.bounds[0][i]))),hi=[0,1,2].map(i=>Math.max(...obstacles.map(o=>o.bounds[0][i]+o.bounds[1][i])));
- const step=.10,x0=start[0],z0=start[2],queue=[],seen=new Set(),found={entry:entryPath};
- function push(x,z,y,parent=-1){
-  const key=x+':'+z+':'+Math.round(y*1000);if(seen.has(key))return;
-  seen.add(key);queue.push({x,z,y,parent});
- }
- if(!freeBlocked(obstacles,start[0],start[1],start[2]))push(0,0,start[1]);
- for(let i=0;i<queue.length&&i<180000;i++){
-  const q=queue[i],p=[x0+q.x*step,q.y,z0+q.z*step];
-  for(const target of targets)if(!found[target.id]&&Math.hypot(p[0]-target.point[0],p[2]-target.point[2])<.22&&Math.abs(p[1]-target.point[1])<.22){
-   const path=[];let at=i;while(at>=0){const v=queue[at];path.push([round(x0+v.x*step),round(v.y),round(z0+v.z*step)]);at=v.parent;}
-   found[target.id]=entryPath.slice(0,-1).concat(path.reverse());
-  }
-  if(Object.keys(found).length===targets.length)break;
-  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
-   const x=q.x+dx,z=q.z+dz,wx=x0+x*step,wz=z0+z*step;
-   if(wx<lo[0]-.55||wx>hi[0]+.55||wz<lo[2]-.55||wz>hi[2]+.65)continue;
-   const y=freeGround(obstacles,wx,q.y+.30,wz);
-   if(y-q.y>.301||q.y-y>.301||freeBlocked(obstacles,wx,y,wz))continue;
-   push(x,z,y,i);
-  }
- }
- const missing=targets.map(t=>t.id).filter(id=>!found[id]);
- if(missing.length)return {error:'Connected wing walking path missing: '+missing.join(', '),visited:queue.length,found:Object.keys(found),stair:{lower,upper,quarter:sq,position:stair.position}};
- const shift=[hospital.size[0]/2-W+1.1,0,-1.0],translate=p=>p.map((v,i)=>round(v+shift[i]));
- for(const row of modules)row.position=translate(row.position);
- for(const a of architecture)a.bounds[0]=translate(a.bounds[0]);
- const routes=Object.fromEntries(Object.entries(found).map(([id,path])=>[id,path.map(translate)]));
- const bounds=[translate(lo),hi.map((v,i)=>round(v-lo[i]))];
- return {verified:true,levels:[groundTop,upperTop],modules,architecture,routes,bounds};
-}
-
 // Hospital interior originals. Publish exact metric extents and authored
 // door pivots for the later layout/collision integration, not guessed boxes.
 // These modules are not placed in the live world until a connected layout
@@ -796,6 +653,12 @@ function buildHospitalWing(bank,hospital){
   const center=box.getCenter(new THREE.Vector3()),metric=new THREE.Group();
   raw.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));metric.add(raw);
   metric.updateWorldMatrix(true,true);
+  let terminal=null;
+  if(key==='hospital-stairs'){
+   const last=metric.clone(true);prepareHospitalStairs(last,{continuation:false});
+   const closed=constructionFrameColliders(last,[.10,.06,.10]);terminal={closed,open:closed};
+   prepareHospitalStairs(metric,{continuation:true});
+  }
   const resolution=key==='hospital-stairs'?[.10,.06,.10]:[.20,.12,.20];
   const closed=constructionFrameColliders(metric,resolution);
   const leaves=hospitalModuleDoorRig(metric,expectedDoors);
@@ -813,7 +676,7 @@ function buildHospitalWing(bank,hospital){
   const reception=key==='hospital-reception';
   const walking=stairs||reception||doorLocal.length?hospitalModuleWalk(open,vec(size),doorLocal,stairs,reception):null;
   const closedWalk=doorLocal.length?hospitalModuleWalk(closed,vec(size),doorLocal):null;
-  modules[key]={nativeHash,min:vec(box.min),max:vec(box.max),size:vec(size),doors:doorLocal,closed,open,walking,closedWalk};
+  modules[key]={nativeHash,min:vec(box.min),max:vec(box.max),size:vec(size),doors:doorLocal,closed,open,walking,closedWalk,...(terminal?{terminal}:{})};
   if(walking)console.log('Hospital walking path:',key,JSON.stringify({open:walking,closed:closedWalk}));
   if(stairs&&!walking.path)console.warn('Hospital staircase needs finer measured tread/landing profile before layout activation');
   if(doorLocal.length&&(!walking.path||closedWalk?.path))console.warn('Hospital door passage needs aperture/leaf alignment before layout activation:',key);
@@ -821,20 +684,13 @@ function buildHospitalWing(bank,hospital){
   console.log('Hospital collider budget:',key,closed.length,closed.reduce((n,g)=>n+g.pieces.length,0),open.length,open.reduce((n,g)=>n+g.pieces.length,0));
   console.log('Original hospital module:',key,JSON.stringify({nativeHash,size:vec(size),doors:doorLocal}));
  }
- const wing=buildHospitalWing(modules,profiles.service.hospital);
- console.log('Hospital connected two-storey wing:',JSON.stringify(wing.verified?{levels:wing.levels,modules:wing.modules,bounds:wing.bounds,routes:Object.fromEntries(Object.entries(wing.routes).map(([id,path])=>[id,path.length]))}:wing));
- // A draft may produce measurement diagnostics, but never silently expose an
- // unconnected or blocked wing to players.
- assert.ok(wing.verified,wing.error||'Hospital wing not connected');
- // Explicit design regression: the old adjacent wing is no longer an
- // acceptable release. Before merging, replace it with a genuinely
- // hollowed, measured single shell and a verified entrance route.
- const original=profiles.service.hospital,[cx,,cz]=original.center,[w,h,d]=original.size;
- const [lo,extent]=wing.bounds;
- const inside=lo[0]>=cx-w/2-.05&&lo[0]+extent[0]<=cx+w/2+.05&&lo[2]>=cz-d/2-.05&&lo[2]+extent[2]<=cz+d/2+.05&&lo[1]>=-.05&&lo[1]+extent[1]<=h+.05;
- assert.ok(inside,'Hospital layout is outside the original building envelope; a separate treatment wing is not permitted');
-
- fs.writeFileSync(path.join(bank,'hospital-interior-profile.json'),JSON.stringify({format:'second-live-hospital-interior-v1',modules,layout:wing},null,2)+'\n');
+ const interior=buildHospitalInterior(modules,profiles.service.hospital);
+ console.log('Hospital connected original building:',JSON.stringify(interior.verified?{levels:interior.levels,modules:interior.modules,bounds:interior.bounds,routes:Object.fromEntries(Object.entries(interior.routes).map(([id,path])=>[id,path.length]))}:interior));
+ assert.ok(interior.verified,interior.error||'Original hospital floors not connected');
+ const [inner,span]=profiles.service.hospital.shell.interiorBounds,[lo,extent]=interior.bounds;
+ assert.ok(lo.every((v,i)=>v>=inner[i]-.10&&v+extent[i]<=inner[i]+span[i]+.12),'Hospital interior must remain inside the measured original enclosure');
+ assert.equal(interior.levels.length,6,'Every original hospital storey must be reachable');
+ fs.writeFileSync(path.join(bank,'hospital-interior-profile.json'),JSON.stringify({format:'second-live-hospital-interior-v1',modules,layout:interior},null,2)+'\n');
 }
 
 
