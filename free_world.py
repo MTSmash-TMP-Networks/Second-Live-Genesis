@@ -351,8 +351,16 @@ class FreeWorld:
         self.terrain._visual_packet=None
         return True
 
+    @staticmethod
+    def record_avatar_wound(target,point,direction,zone,sequence):
+        x,y,z=(point[i]-target['position'][i] for i in range(3));c=math.cos(target['yaw']);s=math.sin(target['yaw'])
+        dx,dy,dz=direction
+        wound={'id':sequence,'zone':zone,'point':[round(c*x-s*z,3),round(y,3),round(s*x+c*z,3)],
+               'direction':[round(c*dx-s*dz,4),round(dy,4),round(s*dx+c*dz,4)]}
+        target['wounds']=(target.get('wounds',[])+[wound])[-6:]
+
     def peer_hit_fields(self,row,now):
-        return {'hitSeq':row.get('hitSeq',0),'hitZone':row.get('hitZone'),
+        return {'hitSeq':row.get('hitSeq',0),'hitZone':row.get('hitZone'),'wounds':list(row.get('wounds',[])),
                 'hitAge':max(0.,now-row['hitAt']) if row.get('hitAt') is not None else None}
 
     def player_defeats(self,now):
@@ -639,6 +647,7 @@ class FreeWorld:
         if revision<0:
             out['terrain']=self.terrain.doc
             out['terrainVisual']=self.terrain.visual_packet()
+        out['wounds']=list(row.get('wounds',[]))
         out['terrainEdits']=list(self.earth_edits.items())
         out['vehicle']=row.get('vehicle')
         out['driveAck']=row.get('driveSeq',-1)
@@ -1105,6 +1114,8 @@ class FreeWorld:
             self.revision+=1
             return notice,shot
         if target_npc is not None:
+            point=[o+d*stop for o,d in zip(origin,direction)]
+            self.record_avatar_wound(target_npc,point,direction,target_zone,target_npc['hit_seq']+1)
             defeated=self.village.damage_npc(target_npc,player,damage,now,target_zone)
             staff=target_npc.get('staffRole')
             if defeated and not staff:row['score']+=1
@@ -1126,6 +1137,7 @@ class FreeWorld:
         local_x=math.cos(target['yaw'])*(point[0]-target['position'][0])-math.sin(target['yaw'])*(point[2]-target['position'][2])
         zone='head' if rel>.82 else ('left-leg' if local_x<0 else 'right-leg') if rel<.48 else 'torso'
         target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone=zone)
+        self.record_avatar_wound(target,point,direction,zone,target['hitSeq'])
         target['hp']=max(0,target['hp']-damage)
         shot['playerHit']={'slot':target['slot'],'zone':zone,'defeated':target['hp']==0}
         if target['hp']==0:
@@ -1133,11 +1145,11 @@ class FreeWorld:
             # targetable player. The actual player respawns as before.
             if not hasattr(self,'_player_defeats'):self._player_defeats={}
             self._player_defeats[target['slot']]={**{k:target[k] for k in ('nickname','avatar','yaw','stance','life')},
-                'slot':10000+target['slot'],'position':list(target['position']),'hp':0,'weapon':None,'dead':True,'deadAt':now,'hitZone':zone}
+                'slot':10000+target['slot'],'position':list(target['position']),'hp':0,'weapon':None,'dead':True,'deadAt':now,'hitZone':zone,'wounds':list(target.get('wounds',[]))}
             if target.get('vehicle'):
                 owner=next((key for key,r in self.players.items() if r is target),None)
                 self.traffic.release(owner,target,now)
-            target.update(hp=100,life=target['life']+1,position=list(SPAWN),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None)
+            target.update(hp=100,life=target['life']+1,position=list(SPAWN),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
             row['score']+=1
             return 'Spielpunkt +1',shot
         return 'Spieltreffer',shot
