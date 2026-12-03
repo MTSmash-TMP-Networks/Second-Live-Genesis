@@ -300,7 +300,7 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
                 if axle==1:lock=clamp((moving-.85)/1.8,0.,1.)
             else:lock=clamp((long_ratio-1.04)*2.6,0.,1.)*clamp((moving-.85)/1.5,0.,1.)
         spin=0.
-        if (not brake or held_spin and axle==0) and gas>.15 and not emergency:
+        if (not brake or held_spin and drive_demand[i]>0.) and gas>.15 and not emergency:
             # Torque is measured before the adhesion cap. Wheelspin can
             # occur at launch, not just once the chassis exceeds 1.8 m/s.
             budget=math.sqrt(max(0.,cap*cap-min(cap,lat_req[i])**2))
@@ -352,13 +352,13 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.,
     limit=top*(.68+.32*surface)*condition
     brake=emergency or handbrake or throttle*old<-.07
     direction=-1 if throttle<0 else 1
-    held_spin=handbrake and not emergency and throttle>.8 and v<1.4 and p['drive'] in ('front','all')
+    held_spin=handbrake and not emergency and throttle>.8 and v<1.4
     gas=abs(throttle) if not brake or held_spin else 0.
     requested_drive=0.
     hold=max(0.,c.get('directionHold',0.)-dt)
     gear,rpm,shift=transmission(c,old,gas,dt,direction)
     if brake:
-        if held_spin:requested_drive=launch*condition*gas*1.22
+        if held_spin:requested_drive=max(launch*condition*gas*1.22,13.*condition*gas)
         rate=8. if emergency else 8.8 if handbrake else p['brakeDeceleration']*abs(throttle)
         speed=approach(old,0.,rate*dt)
         if abs(speed)<.02:
