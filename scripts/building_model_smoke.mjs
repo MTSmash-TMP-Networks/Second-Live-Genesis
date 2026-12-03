@@ -532,7 +532,7 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
 
 // Validate and measure the actual new primary vehicle meshes, not a synthetic
 // stand-in. Persist one authored LOD0 profile for both runtime detail levels.
-import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,applyVehicleDamage,setWheelBurstVisual,disposeWheelBurstVisual} from './free_traffic.js';
+import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,applyVehicleDamage,setWheelBurstVisual,disposeWheelBurstVisual,poseCockpitSteering} from './free_traffic.js';
 {
  const folder='premium-vehicles',manifestPath=path.join(bank,folder,'manifest.json');
  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
@@ -568,7 +568,16 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
    assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
    const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'});
    assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
-   if(lod===0)assert.ok(instance.steering,key+' missing original steering wheel');
+   if(lod===0){
+    assert.ok(instance.steering&&instance.cockpit,key+' missing original steering wheel');
+    const rig=instance.cockpit,node=rig.node,base=node.quaternion.clone();
+    const local=rig.offset.clone().divide(node.scale),center=node.localToWorld(local.clone());
+    poseCockpitSteering(rig,.30);
+    assert.ok(base.angleTo(node.quaternion)>1,key+' steering does not rotate');
+    assert.ok(node.localToWorld(local.clone()).distanceTo(center)<.001,key+' steering hub drifts');
+    poseCockpitSteering(rig,-.30);assert.ok(rig.angle>0,key+' steering reverse');
+    poseCockpitSteering(rig,0);assert.ok(base.angleTo(node.quaternion)<1e-6,key+' steering reset');
+   }
    assert.ok(instance.wheels.every(w=>w.node&&w.base&&w.axis),key+' invalid wheel pivots');
    for(const w of instance.wheels){
     const scale=w.node.scale.clone(),original=[];
@@ -596,6 +605,50 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
  }
  manifest.profiles=measuredProfiles;
  fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
+}
+
+// Hospital interior originals. Publish exact metric extents and authored
+// door pivots for the later layout/collision integration, not guessed boxes.
+// These modules are not placed in the live world until a connected layout
+// and authoritative navigation have been verified.
+{
+ const entries=[
+  ['hospital-ward',8.2,3.6,6.16,['door_L','door_R']],
+  ['hospital-theatre',6.1,3.6,6.11,['door_L','door_R']],
+  ['hospital-reception',6.95,3.01,6.24,[]],
+  ['hospital-corridor',2.15,3.6,4,['straight_door']],
+  ['hospital-corridor-doors',2.1,3.6,4.06,['end_door_L','end_door_R']],
+  ['hospital-corridor-tee',4.05,3.6,4.05,[]],
+  ['hospital-stairs',4.1,4.72,6.05,[]]
+ ];
+ const round=v=>Math.round(v*100000)/100000,vec=v=>v.toArray().map(round);
+ const modules={};
+ for(const [key,w,h,d,expectedDoors] of entries){
+  const raw=await model('world-models',key);
+  assert.ok(raw,'Missing original hospital module '+key);
+  raw.updateWorldMatrix(true,true);
+  const record=worldManifest.files.find(f=>f.file===key+'-png.glb');
+  assert.ok(record&&record.license==='CC0-1.0'&&record.provider==='Tevy',key+' unexpected source');
+  const nativeHash=hash('world-models',key);
+  assert.equal(record.sha256,nativeHash,key+' module hash');
+  const box=visibleModelBounds(raw),size=box.getSize(new THREE.Vector3());
+  assert.ok(!box.isEmpty()&&size.toArray().every(v=>Number.isFinite(v)&&v>.5&&v<12),key+' invalid original module geometry');
+  // Provider dimensions are a sanity envelope, never a substitute for the
+  // measured vertex bounds. Tolerate a different source horizontal axis.
+  const sorted=a=>a.slice().sort((a,b)=>a-b);
+  assert.ok(sorted([size.x,size.z]).every((v,i)=>Math.abs(v-sorted([w,d])[i])<.7)&&Math.abs(size.y-h)<.7,key+' unexpected measured dimensions '+size.toArray());
+  const doors=[];
+  for(const name of expectedDoors){
+   const node=raw.getObjectByName(name);
+   assert.ok(node,key+' missing original movable node '+name);
+   const b=new THREE.Box3().setFromObject(node);
+   assert.ok(!b.isEmpty(),key+' empty movable node '+name);
+   doors.push({name,position:vec(node.getWorldPosition(new THREE.Vector3())),min:vec(b.min),max:vec(b.max)});
+  }
+  modules[key]={nativeHash,min:vec(box.min),max:vec(box.max),size:vec(size),doors};
+  console.log('Original hospital module:',key,JSON.stringify(modules[key]));
+ }
+ fs.writeFileSync(path.join(bank,'hospital-interior-profile.json'),JSON.stringify({format:'second-live-hospital-interior-v1',modules},null,2)+'\n');
 }
 
 // Publish the original asset-bound collision profiles only after every model test.
