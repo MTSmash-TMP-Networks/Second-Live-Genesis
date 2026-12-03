@@ -22,6 +22,7 @@ assert.notEqual(recordedEngineMix({rpm:6000},[0],'muscle')[0].rate,recordedEngin
 const cars=Array.from({length:10},(_,i)=>({id:'car'+i,hp:100,rpm:900,position:[i*4,0,0]}));
 assert.deepEqual(engineAudioCandidates(cars,[0,0,0],'car0',4).map(v=>v.row.id),['car1','car2','car3','car4']);
 assert.equal(engineAudioCandidates([{id:'dead',rpm:0,position:[0,0,0]}],[0,0,0],null).length,0);
+assert.deepEqual(engineAudioCandidates([{id:'passing',rpm:3000,position:[65,0,0]},{id:'out-of-range',rpm:2000,position:[76,0,0]}],[0,0,0],null).map(x=>x.row.id),['passing']);
 assert.ok(soundWave('crash-metal',48000).length!==soundWave('crash-wood',48000).length);
 // Test actual playback graph without a browser/GPU. No oscillator factory is
 // supplied: recorded voices must never accidentally start the old synth.

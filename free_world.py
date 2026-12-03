@@ -1210,9 +1210,9 @@ class FreeWorld:
                 # Movement and game action in one validated request.
                 corrected=self.update(row,data,now) if data.get('syncMove') is True else False
                 notice,shot=self.pulse(player,row,data,now);row['seen']=now
-                if notice!='Spawn-Schutz aktiv':
-                    self.shot_sequence+=1
-                    self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':row['weapon'],'shot':shot,'at':now})
+                # A valid trigger is audible even if spawn protection prevents damage.
+                self.shot_sequence+=1
+                self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':data['weapon'],'shot':{k:shot[k] for k in ('origin','direction','distance','impact')},'at':now})
                 return {**self.snapshot(player,row,data.get('revision'),corrected=corrected,notice=notice,scene_epoch=data.get('sceneEpoch')),'shot':shot}
             else:raise CaptureError('Unbekannte Free-World-Aktion',400)
             row['seen']=now

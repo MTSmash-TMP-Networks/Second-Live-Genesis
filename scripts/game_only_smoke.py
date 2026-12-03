@@ -387,7 +387,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(result['shotEvents'],[])
             peer=w.snapshot('b',rb)
             self.assertEqual(peer['shotEvents'][0]['weapon'],'pistol')
-            self.assertEqual(peer['shotEvents'][0]['shot'],result['shot'])
+            self.assertEqual(peer['shotEvents'][0]['shot'],{k:result['shot'][k] for k in ('origin','direction','distance','impact')})
             self.assertEqual(peer['shotCursor'],1)
             now[0]+=2.
             self.assertEqual(w.snapshot('b',rb)['shotEvents'],[])
