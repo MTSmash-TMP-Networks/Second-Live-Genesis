@@ -255,6 +255,42 @@ def load_native_buildings(asset_root):
                 if not isinstance(driver,dict) or not all(isinstance(driver.get(k),list) and len(driver[k])==3 and all(finite(v) and abs(v)<=8 for v in driver[k]) for k in ('position','hip','eye','wheel')) or not finite(driver.get('scale')) or not .42<=driver['scale']<=1. or not isinstance(driver.get('source'),str):
                     raise ValueError('Invalid original cabin profile: '+key)
             result['vehicles'][key]=spec
+    # Only an explicitly connected, build-verified hospital layout may be
+    # published. The measured module bank alone never authorizes gameplay.
+    hospital_profile=root/'hospital-interior-profile.json'
+    if hospital_profile.is_file():
+        doc=json.loads(hospital_profile.read_text('utf8'))
+        bank=doc.get('modules',{})
+        layout=doc.get('layout')
+        allowed={'hospital-ward','hospital-theatre','hospital-reception','hospital-corridor','hospital-corridor-doors','hospital-corridor-tee','hospital-stairs'}
+        if doc.get('format')!='second-live-hospital-interior-v1' or set(bank)!=allowed:
+            raise ValueError('Invalid hospital interior profile')
+        def valid_box(box):
+            return isinstance(box,list) and len(box)==2 and all(isinstance(v,list) and len(v)==3 for v in box) and all(finite(v) and abs(v)<=60 for v in box[0]) and all(finite(v) and .001<=v<=60 for v in box[1])
+        for asset,module in bank.items():
+            if prop_records.get(asset+'-png.glb',{}).get('sha256')!=module.get('nativeHash'):
+                raise ValueError('Hospital module identity mismatch: '+asset)
+            for state in ('closed','open'):
+                groups=module.get(state,[])
+                if not isinstance(groups,list) or not 1<=len(groups)<=144 or sum(len(g.get('pieces',[])) for g in groups)>12000:
+                    raise ValueError('Invalid hospital collider budget: '+asset)
+                for g in groups:
+                    if not valid_box(g.get('bounds')) or not g.get('pieces') or not all(valid_box(p.get('bounds')) for p in g['pieces']):
+                        raise ValueError('Invalid hospital collider: '+asset)
+            for d in module.get('doors',[]):
+                if not isinstance(d.get('name'),str) or not all(isinstance(d.get(k),list) and len(d[k])==3 and all(finite(v) and abs(v)<=12 for v in d[k]) for k in ('position','min','max')):
+                    raise ValueError('Invalid hospital door: '+asset)
+        if layout is not None:
+            rows=layout.get('modules',[])
+            if layout.get('verified') is not True or not isinstance(rows,list) or not 1<=len(rows)<=40:
+                raise ValueError('Unverified hospital interior layout')
+            ids=set()
+            for item in rows:
+                ident=item.get('id');asset=item.get('asset');p=item.get('position')
+                if not isinstance(ident,str) or not ident or len(ident)>64 or ident in ids or asset not in bank or type(item.get('quarter')) is not int or item['quarter'] not in (0,1,2,3) or not isinstance(p,list) or len(p)!=3 or not all(finite(v) and abs(v)<=60 for v in p):
+                    raise ValueError('Invalid hospital module placement')
+                ids.add(ident)
+            result['hospitalInterior']={'modules':bank,'layout':layout}
     return result
 
 def part_index(x,y,z):
