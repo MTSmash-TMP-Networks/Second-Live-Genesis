@@ -11,6 +11,8 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 - Personal und Patienten befinden sich auf allen Etagen. Verletzte Krankenhaus-NPCs werden auf einer erreichbaren Fläche derselben Höhe behandelt; Personal setzt auch einen unterbrochenen Treppenweg zu seinem Arbeitsplatz fort.
 - Der vollständige Integrationstest prüft die Originalmodelle, alle 26 Innenwege in beiden Richtungen und einen angemeldeten Browserdurchlauf mit gerendertem Empfang, Erdgeschoss und oberster Station.
 
+- Vermessene Deckenlichter beleuchten die Originalshops bei Tag und Nacht. Die Lichtstärke ist an den echten Modellen abgestimmt, damit Warenfarben und Oberflächendetails erhalten bleiben.
+
 ## Neu in 0.15.81
 
 - Geplatzte Reifen verlieren Gummiteile; die Felgen werden nicht verkleinert. Reparatur stellt die Originalgeometrie wieder her.

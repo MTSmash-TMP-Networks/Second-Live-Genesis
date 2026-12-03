@@ -8,6 +8,8 @@
 - Place hospital staff and patients on every floor; recover onsite casualties at a supported point of the same height, including staff interrupted halfway up the original stairs, and include hospital rooms and precise shell pieces in weapon occlusion.
 - Add authenticated Chromium hospital navigation, shared-door animation and real rendered screenshots to the complete Docker integration gate.
 
+- Restore measured ceiling lighting for both original shops within the existing six-light pool; calibrate occupied and outside strengths against actual day/night renders to preserve material detail.
+
 ## 0.15.84
 
 - Consolidate player SMS, camera smoothing, measured weapon grips, handbrake oversteer and positional multiplayer audio from the 0.15.83 candidate.

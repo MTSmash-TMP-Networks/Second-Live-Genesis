@@ -2332,3 +2332,25 @@ import {createCockpitRig,poseCockpitSteering,collectCockpitInstruments,updateCoc
  rim.geometry.dispose();rim.material.dispose();gauge.geometry.dispose();original.dispose();for(const m of owned)m.dispose();
 }
 console.log('Cockpit authored rotation axis, geometric hub, bidirectional steering and isolated powered instrument lights verified');
+
+for(const stableLighting of [true,false]){
+ const root=new THREE.Group(),interior=new VillageInterior(root,{stableLighting});
+ const row={id:'market-light-test',kind:'shop',hp:100,bounds:[[-80,0,-40],[20,5,20]],door:{side:1},fit:{nativeOnly:true,interiorLights:[[0,2.9,0],[3,2.9,0],[-3,2.9,0],[0,2.9,3]]},interior:[]};
+ interior.set([row]);const pool=interior.lightPool.slice();
+ for(const night of [0,1]){
+  interior.setNight(night,{x:-70,y:0,z:-30},40,6);
+  if(stableLighting){assert.equal(interior.lightPool.length,6);assert.ok(pool.every((l,i)=>l===interior.lightPool[i]),'reuse the same six shader light slots');}
+  const active=root.children.filter(l=>l.isPointLight&&l.intensity>0);
+  assert.equal(active.length,4);
+  assert.ok(active.every(l=>l.intensity===30&&l.position.y===2.9&&!l.castShadow),'calibrated indoor light stays constant by day and night');
+ }
+ for(const night of [0,1]){
+  interior.setNight(night,{x:-59,y:0,z:-30},40,6);
+  const active=root.children.filter(l=>l.isPointLight&&l.intensity>0);
+  assert.equal(active.length,2,'outside observers use only two shop lights');
+  assert.ok(active.every(l=>l.intensity===15),'outside intensity remains half the calibrated indoor level');
+ }
+ interior.setNight(1,{x:50,y:0,z:50},40,6);assert.ok(root.children.filter(l=>l.isPointLight).every(l=>l.intensity===0));
+ interior.set([]);assert.equal(interior.shopLights.length,0);
+}
+console.log('Native shop measured ceiling lighting uses existing bounded light pool day and night');

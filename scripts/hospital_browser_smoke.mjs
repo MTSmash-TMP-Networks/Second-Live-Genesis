@@ -37,6 +37,9 @@ function installHospitalQa(){
   shell?.traverseVisible(o=>{if(o.isMesh)shellMeshes++;});
   return {scene:freeState?'free-world':lobbyState?'hotel-hall':started?'hotel-room':'login',position:position(),eye:playerEye(),
    yaw:player.yaw,pitch:player.pitch,rendered:framePacer.rendered,render:renderer?.worldStats||null,renderContributions,
+   shaderPrograms:renderer?.renderer?.info?.programs?.length??null,
+   hospitalLights:(medical?.interiorLights||[]).map(l=>({attached:!!l.parent,intensity:l.intensity,visible:l.visible})),
+   modelPending:{hospital:medical?.modelStatus?.hospital==='loading'?1:0,modules:[...(medical?.interiorModules?.values()||[])].filter(n=>!n.children.length).length,vehicles:freeView?.traffic?.loadPending??0,avatars:[...(freeView?.peers?.values()||[])].filter(a=>a.g?.userData?.realisticStatus==='loading').length},
    camera:renderer?.camera?.position?.toArray(),hospital:freeState?.hospital||null,
    hospitalStatus:medical?.modelStatus?.hospital||'',hospitalError:medical?.modelErrors?.hospital||'',shellMeshes,shellFit:shell?.userData.buildingFit||null,
    modules:[...(medical?.interiorModules||[])].map(([id,node])=>({id,worldPosition:node.getWorldPosition(node.position.clone()).toArray(),loaded:node.children.length>0,error:node.userData.modelError||'',
@@ -246,6 +249,8 @@ function installHospitalQa(){
 const browser=await chromium.launch({headless:true,...(process.env.SECOND_LIVE_CHROMIUM?{executablePath:process.env.SECOND_LIVE_CHROMIUM}:{}),args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage']});
 const page=await browser.newPage({viewport:{width:960,height:640},deviceScaleFactor:1,hasTouch:true,isMobile:true});
 const input=await page.context().newCDPSession(page);
+const browserMetrics=await browser.newBrowserCDPSession().catch(()=>null);
+await input.send('Performance.enable').catch(()=>{});
 page.setDefaultTimeout(180000);
 page.on('pageerror',e=>errors.push(e.message));
 page.on('console',message=>{
@@ -319,7 +324,18 @@ async function capture(name,target){
   assert.ok(png.length>1000&&png.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])),'Invalid real browser screenshot');
   assert.equal(png.readUInt32BE(16),960);assert.equal(png.readUInt32BE(20),640);
   await fs.writeFile(output+'/'+name+'.png',png);
-  const result={name,bytes:png.length,position:frame.position,camera:frame.camera,yaw:frame.yaw,pitch:frame.pitch,render:frame.render,renderContributions:frame.renderContributions,hospitalStatus:frame.hospitalStatus,loadedModules:frame.modules.filter(m=>m.loaded).length};
+  // Diagnostics must not turn an unsupported CDP metric into a game failure.
+  const memory=await deadline('Read-only render memory metrics',10000,async()=>{
+   if(!browserMetrics)throw Error('Browser process metrics unsupported');
+   const [performanceMetrics,processInfo]=await Promise.all([input.send('Performance.getMetrics'),browserMetrics.send('SystemInfo.getProcessInfo')]);
+   const metrics=Object.fromEntries(performanceMetrics.metrics.map(m=>[m.name,m.value]));
+   const processes=await Promise.all(processInfo.processInfo.map(async p=>{
+    const status=await fs.readFile('/proc/'+p.id+'/status','utf8').catch(()=>''),rss=status.match(/^VmRSS:\s+(\d+)\s+kB/m);
+    return {type:p.type,id:p.id,cpuTime:p.cpuTime,rssBytes:rss?Number(rss[1])*1024:null};
+   }));
+   return {jsHeapUsedBytes:metrics.JSHeapUsedSize,jsHeapTotalBytes:metrics.JSHeapTotalSize,driverRssBytes:process.memoryUsage().rss,processes};
+  }).catch(error=>({measurementError:String(error).slice(0,300)}));
+  const result={name,bytes:png.length,position:frame.position,camera:frame.camera,yaw:frame.yaw,pitch:frame.pitch,render:frame.render,renderContributions:frame.renderContributions,shaderPrograms:frame.shaderPrograms,hospitalLights:frame.hospitalLights,modelPending:frame.modelPending,memory,hospitalStatus:frame.hospitalStatus,loadedModules:frame.modules.filter(m=>m.loaded).length};
   captures.push(result);console.log('Real hospital frame:',JSON.stringify(result));return frame;
  }finally{captureBusy=false;}
  });
