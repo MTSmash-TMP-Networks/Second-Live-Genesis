@@ -1332,7 +1332,7 @@ console.log('Vehicle timestamp interpolation, regional deformation and repair ve
 }
 console.log('Traffic fire stages, bounded particle pools, distance culling and cleanup verified');
 
-import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureFittedDriver,applyVehicleDriverPose,seatedDriverTop,taxiPassengerSeat} from './free_traffic.js';
+import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureFittedDriver,applyVehicleDriverPose,seatedDriverTop,taxiPassengerSeat,setWheelBurstVisual,disposeWheelBurstVisual} from './free_traffic.js';
 {
  const names=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'];
  assert.equal(premiumModelSpec('__proto__'),null);
@@ -1366,6 +1366,25 @@ import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureF
  }
 }
 console.log('Premium vehicle orientation, proportional scaling, driver seats, steering pivots and taxi repaint verified');
+{
+ const wheel=new THREE.Group(),rubber=new THREE.MeshStandardMaterial(),metal=new THREE.MeshStandardMaterial();
+ rubber.name='Tire_Rubber';metal.name='Original_Alloy_Rim';
+ const tire=new THREE.Mesh(new THREE.TorusGeometry(.27,.09,10,48),rubber);
+ const rim=new THREE.Mesh(new THREE.CylinderGeometry(.23,.23,.20,32),metal);
+ tire.rotation.y=Math.PI/2;rim.rotation.z=Math.PI/2;wheel.add(tire,rim);
+ const original=tire.geometry,rimGeometry=rim.geometry,w={node:wheel,axis:new THREE.Vector3(1,0,0)};
+ const scale=wheel.scale.clone(),originalCount=original.index.count;
+ setWheelBurstVisual(w,true);
+ assert.ok(wheel.scale.equals(scale),'Do not shrink the entire wheel');
+ assert.equal(rim.geometry,rimGeometry,'Original alloy rim must remain unchanged');
+ assert.notEqual(tire.geometry,original);assert.ok(tire.geometry.index.count<originalCount&&tire.geometry.index.count>0);
+ const torn=tire.geometry;setWheelBurstVisual(w,true);assert.equal(tire.geometry,torn,'No per-frame allocation');
+ setWheelBurstVisual(w,false);assert.equal(tire.geometry,original);assert.equal(rim.geometry,rimGeometry);
+ setWheelBurstVisual(w,true);assert.equal(tire.geometry,torn);
+ disposeWheelBurstVisual(w);assert.equal(tire.geometry,original);
+ original.dispose();rimGeometry.dispose();rubber.dispose();metal.dispose();
+}
+console.log('Torn rubber topology preserves original rims, wheel dimensions and repair restoration');
 {
  // A low driver-side roof and a taller rear cargo box deliberately make
  // the global height misleading. Use actual triangle intersections.
@@ -2078,7 +2097,7 @@ console.log('Independent cockpit look and full third-person vehicle orbit verifi
 
 // Original geometry collision generation preserves actual gaps between
 // columns and does not manufacture an invisible building-wide blocker.
-import {constructionFrameColliders} from './model_fit.js';
+import {constructionFrameColliders,constructionCabinWalkProfile} from './model_fit.js';
 {
  const g=new THREE.Group(),mat=new THREE.MeshBasicMaterial();
  for(const x of [-2,2]){const column=new THREE.Mesh(new THREE.BoxGeometry(.4,3,.4),mat);column.position.set(x,1.5,0);g.add(column);}
@@ -2128,6 +2147,52 @@ console.log('Excavator uses its own original LOD, metric collision and interacti
  assert.equal(freeBlocked(obstacles,0,.25,-.15),false);
 }
 console.log('Construction tread support, descent and structural wall collisions verified');
+{
+ const pieces=Array.from({length:10},(_,i)=>({bounds:[[-.45,.20*(i+1)-.05,-.16*(i+1)],[.9,.05,.16]],cabinTread:true}));
+ const part={id:'cabin-stair',hp:100,bounds:[[-.45,0,-1.6],[.9,2,1.6]],constructionTile:true,pieces};
+ let height=0;
+ for(let i=0;i<10;i++){
+  const z=-.16*i-.08,next=freeGround([part],0,height+.30,z);
+  assert.ok(next>height&&next-height<=.301);
+  assert.equal(freeBlocked([part],0,next,z),false);height=next;
+ }
+ assert.equal(height,2);
+ pieces.push({bounds:[[.24,0,-.5],[.12,2,.5]]});
+ assert.equal(freeBlocked([part],0,.2,-.08),true);
+ pieces.pop();
+ assert.equal(freeBlocked([part],0,0,-.56),true);
+}
+console.log('Compact original-style steel treads permit toe overhang but not wall passage');
+{
+ // Reproduce the measured source mesh: 4 cm steel noses, 25 cm pitch,
+ // 19.8 cm rise. The unmeasured gap is the original regression.
+ const root=new THREE.Group(),source=new THREE.Group(),mat=new THREE.MeshBasicMaterial();
+ const geometry=new THREE.BufferGeometry(),positions=[];
+ const face=(x0,x1,y,z0,z1)=>positions.push(x0,y,z0,x1,y,z0,x1,y,z1,x0,y,z0,x1,y,z1,x0,y,z1);
+ const first=-4.228,top=2.97,depth=.941;
+ for(let i=0;i<14;i++){
+  const x=first+i*.25,y=(i+1)*.198;
+  face(x,x+.04,y-.03,.907,.907+depth);face(x,x+.04,y,.907,.907+depth);
+ }
+ face(-.728,1.372,top,.748,1.878);
+ geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+ const mesh=new THREE.Mesh(geometry,mat);mesh.name='cabins_9';source.add(mesh);root.add(source);
+ const group=constructionCabinWalkProfile(root,{bounds:[[[0,top,.725],[.946,2.02,.098]]]});
+ assert.equal(group.pieces.length,15);
+ const obstacles=[{...group,id:'measured-cabin-steps',hp:100,constructionTile:true,cabinTile:true}];
+ let height=0;
+ for(let i=0;i<14;i++)for(let d=0;d<5;d++){
+  const x=first+i*.25+.025+d*.05,next=freeGround(obstacles,x,height+.30,1.37);
+  assert.ok(Math.abs(next-(i+1)*.198)<.001,'Missing measured tread support between original steel noses');
+  assert.equal(freeBlocked(obstacles,x,next,1.37),false);height=next;
+ }
+ const next=freeGround(obstacles,-.70,height+.30,1.37);
+ assert.ok(Math.abs(next-top)<.001);
+ assert.equal(freeBlocked(obstacles,-.70,next,1.37),false);
+ geometry.dispose();mat.dispose();
+}
+console.log('Measured thin cabin stair noses now provide continuous per-tread foot contact');
+
 
 import {BrakeTrails,tireRollingSpeed,tireContactPoints} from './free_traffic.js';
 {
@@ -2192,3 +2257,11 @@ console.log('Surface-specific tread, correct pavement height, stationary burnout
  marks.dispose();assert.equal(scene.children.length,0);
 }
 console.log('Burst rim sparks use bounded pooled particles without leaving rubber marks');
+{
+ const scene=new THREE.Scene(),marks=new BrakeTrails(scene,32),root=new THREE.Group();
+ marks.burst({kind:'sedan',speed:0},root,null,[1,3]);
+ assert.equal(marks.particlePool.filter(p=>p.rubber&&p.age<p.life).length,16);
+ for(let i=0;i<20;i++)marks.advance(.05);
+ assert.equal(marks.particles.count,0);marks.dispose();assert.equal(scene.children.length,0);
+}
+console.log('Tire burst emits bounded short-lived rubber fragments');

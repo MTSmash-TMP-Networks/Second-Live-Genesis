@@ -564,6 +564,10 @@ const targetDoor=new Function('freeObstacles','freeRay','playerEye','dir',getPar
 const demoDoor={id:'house',door:{bounds:[[1,0,0],[.85,2.4,1.06]]},damage:{}};
 assert.equal(targetDoor({scenery:[demoDoor],obstacles:[]}),demoDoor);
 demoDoor.damage[448]=4;assert.equal(targetDoor({scenery:[demoDoor],obstacles:[]}),null);
+const cabinDoor={id:'village-construction',doors:{lower:{bounds:[[0,.3,0],[.9,2,.1]],open:false},upper:{bounds:[[0,3,0],[.9,2,.1]],open:true}}};
+const upperTarget=targetDoor({scenery:[cabinDoor],obstacles:[]});
+assert.equal(upperTarget.id,'village-construction:upper');assert.equal(upperTarget.door.open,true);
+assert.equal(cabinDoor.doors.lower.open,false);
 
 assert.ok(!html.includes('Eigenes Modellpaket importieren (optional)'));
 assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));

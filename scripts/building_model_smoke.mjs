@@ -10,6 +10,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
+import {freeBlocked,freeGround} from './free_world.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
@@ -329,6 +330,63 @@ for(const key of ['workshop','hospital','fuel']){
 // Measure the four construction originals before a server can advertise a
 // parcel. No generated building, excavator, cabin or fence replacements.
 profiles.construction={};
+function cabinStairPath(cabin,box){
+ const obstacles=cabin.upperOpened.map((g,i)=>({...g,id:'cabin:'+i,hp:100,constructionTile:true,cabinTile:true}));
+ const [door,dim]=cabin.upper.bounds[0],axis=cabin.upper.axis==='x'?0:2,across=2-axis,side=cabin.upper.side;
+ const front=door[axis]+(side>0?dim[axis]:0),floor=door[1];
+ const step=.05,x0=box.min.x-.85,z0=box.min.z-.85;
+ // A build-only spatial index avoids scanning every fine tile for each
+ // sampled walking position. Runtime already has the server scene index.
+ const cells={};for(const [i,g] of obstacles.entries()){
+  const [b,d]=g.bounds;
+  for(let x=Math.floor(b[0]);x<=Math.floor(b[0]+d[0]);x++)for(let z=Math.floor(b[2]);z<=Math.floor(b[2]+d[2]);z++)(cells[x+':'+z]??=[]).push(i);
+ }
+ obstacles.spatial={cellSize:1,cells};
+ const nx=Math.ceil((box.max.x-box.min.x+1.70)/step),nz=Math.ceil((box.max.z-box.min.z+1.70)/step);
+ const queue=[],seen=new Set(),key=(x,z,y)=>x+':'+z+':'+Math.round(y*1000);
+ function add(x,z,y,parent=-1){
+  const k=key(x,z,y);
+  if(seen.has(k))return;seen.add(k);queue.push({x,z,y,parent});
+ }
+ for(let x=0;x<=nx;x++)for(let z=0;z<=nz;z++){
+  if(x!==0&&x!==nx&&z!==0&&z!==nz)continue;
+  if(!freeBlocked(obstacles,x0+x*step,0,z0+z*step))add(x,z,0);
+ }
+ let highest=0,highestPoint=null;const rejected=[];
+ for(let i=0;i<queue.length&&i<150000;i++){
+  const q=queue[i],p=[x0+q.x*step,q.y,z0+q.z*step];if(q.y>highest){highest=q.y;highestPoint=p;rejected.length=0;}
+  const inward=side*(front-p[axis]);
+  if(Math.abs(q.y-floor)<.28&&inward>.37&&inward<.95&&p[across]>door[across]+.24&&p[across]<door[across]+dim[across]-.24){
+   const path=[];let at=i;
+   while(at>=0){const v=queue[at];path.push([x0+v.x*step,v.y,z0+v.z*step]);at=v.parent;}
+   return path.reverse();
+  }
+  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   const x=q.x+dx,z=q.z+dz;if(x<0||x>nx||z<0||z>nz)continue;
+   const wx=x0+x*step,wz=z0+z*step,y=freeGround(obstacles,wx,q.y+.30,wz);
+   if(y-q.y>.301||q.y-y>.301||freeBlocked(obstacles,wx,y,wz)){
+    if(q.y>=highest-.06&&rejected.length<24){
+     const blockers=[];
+     for(const tile of obstacles){
+      const [b,d]=tile.bounds;
+      if(wx+.25<=b[0]||wx-.25>=b[0]+d[0]||wz+.25<=b[2]||wz-.25>=b[2]+d[2])continue;
+      for(const piece of tile.pieces){
+       const [p,t]=piece.bounds,top=p[1]+t[1],dx=Math.max(p[0]-wx,0,wx-p[0]-t[0]),dz=Math.max(p[2]-wz,0,wz-p[2]-t[2]);
+       if(top<=y+.301||p[1]>=y+1.6||dx*dx+dz*dz>=.0625)continue;
+       if(piece.cabinTread&&t[1]<=.151&&top<=y+.55&&!(wx>=p[0]-.008&&wx<=p[0]+t[0]+.008&&wz>=p[2]-.008&&wz<=p[2]+t[2]+.008))continue;
+       blockers.push(piece);
+      }
+     }
+     rejected.push({from:p,to:[wx,y,wz],rise:y-q.y,blockers:blockers.slice(0,8)});
+    }
+    continue;
+   }
+   add(x,z,y,i);
+  }
+ }
+ console.log('Original upper cabin stair search:',queue.length,'reachable positions; highest step',highest,'door floor',floor,JSON.stringify({highestPoint,rejected}));
+ return null;
+}
 for(const [key,catalogue,cap,triangleBudget] of [
  ['construction-frame',[28.89,21.46,19.93],[28.9,21.5,20.0],18314],
  ['construction-excavator',[3.25,5.04,9.02],[4,5.5,9.5],11824],
@@ -358,6 +416,14 @@ for(const [key,catalogue,cap,triangleBudget] of [
   const local=fitConstructionPart(raw,{...p,position:[0,0,0]});
   const cabin=constructionCabinProfile(local);
   assert.ok(cabin&&cabin.width>=.58&&cabin.names?.[0]==='door_lower','Original construction cabin has no verified movable main entrance');
+  assert.ok(cabin.upper&&cabin.upper.width>=.58&&cabin.upper.bounds[0][0][1]>cabin.bounds[0][0][1]+1.6,'Original upper cabin door missing');
+  const states=[cabin.closed,cabin.opened,cabin.upperOpened,cabin.bothOpened];
+  assert.equal(new Set(states.map(s=>JSON.stringify(s))).size,4,'Upper and lower doors must have four distinct collision states');
+  cabin.upperPath=cabinStairPath(cabin,new THREE.Box3().setFromObject(local));
+  // Keep the release gate but report tire and other original-model
+  // failures too, even if the staircase needs another correction.
+  if(cabin.upperPath?.length>8)console.log('Original cabin stair and upper entrance path verified:',cabin.upper.names,cabin.upper.width,cabin.upperPath.length,'steps');
+  else console.error('Original staircase has no continuous standing walk path');
   profiles.construction[key].cabinProfile=cabin;
  }
  if(key==='construction-excavator'){
@@ -455,7 +521,7 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
 
 // Validate and measure the actual new primary vehicle meshes, not a synthetic
 // stand-in. Persist one authored LOD0 profile for both runtime detail levels.
-import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,applyVehicleDamage} from './free_traffic.js';
+import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,applyVehicleDamage,setWheelBurstVisual,disposeWheelBurstVisual} from './free_traffic.js';
 {
  const folder='premium-vehicles',manifestPath=path.join(bank,folder,'manifest.json');
  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
@@ -493,6 +559,17 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
    assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
    if(lod===0)assert.ok(instance.steering,key+' missing original steering wheel');
    assert.ok(instance.wheels.every(w=>w.node&&w.base&&w.axis),key+' invalid wheel pivots');
+   for(const w of instance.wheels){
+    const scale=w.node.scale.clone(),original=[];
+    w.node.traverse(o=>{if(o.isMesh)original.push([o,o.geometry]);});
+    setWheelBurstVisual(w,true);
+    assert.ok(w.burstParts?.some(p=>p.removed>0),key+' LOD'+lod+' no torn tire geometry at wheel '+w.slot);
+    assert.ok(w.node.scale.equals(scale),key+' rim was scaled');
+    console.log('Original tire geometry failure:',key,lod,w.slot,w.burstParts.reduce((n,p)=>n+p.removed,0),'removed triangles');
+    setWheelBurstVisual(w,false);
+    assert.ok(original.every(([o,g])=>o.geometry===g),key+' repair did not restore original wheel');
+    disposeWheelBurstVisual(w);
+   }
    applyVehicleDamage(instance,{hp:38,damage:[100,0,0,0]});
    assert.ok(instance.damageParts?.length,key+' LOD'+lod+' lacks deformable original body');
    let displacement=0;
@@ -511,4 +588,5 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
 }
 
 // Publish the original asset-bound collision profiles only after every model test.
+assert.ok(profiles.construction['construction-cabin']?.cabinProfile?.upperPath?.length>8,'Original staircase and upper entrance have no continuous standing walk path');
 fs.writeFileSync(path.join(bank,'native-buildings.json'),JSON.stringify(profiles,null,2)+'\n');

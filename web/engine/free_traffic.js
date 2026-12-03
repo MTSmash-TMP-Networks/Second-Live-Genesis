@@ -676,8 +676,91 @@ export function createImportedVehicle(templateRoot,row){
  root.userData.ownedMaterials=owned;
  return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
 }
+// A failed tire is a different topology, not a smaller wheel. Keep the
+// authored metal hub, spokes, brake and rim at their original dimensions.
+// Only rubber/outer tread triangles are removed. A few uneven segments
+// remain at the bead as torn carcass. Work is done once on a burst transition.
+export function setWheelBurstVisual(w,burst){
+ burst=!!burst;
+ if(w.burst===burst)return;
+ const root=w.spin||w.node;
+ if(!root)return;
+ w.burst=burst;
+ if(!burst){
+  for(const entry of w.burstParts||[])entry.mesh.geometry=entry.original;
+  return;
+ }
+ if(!w.burstParts){
+  root.updateWorldMatrix(true,true);
+  const inverse=root.matrixWorld.clone().invert(),meshes=[],box=new THREE.Box3();
+  root.traverse(o=>{
+   if(!o.isMesh||!o.geometry?.attributes.position)return;
+   const matrix=new THREE.Matrix4().multiplyMatrices(inverse,o.matrixWorld);
+   o.geometry.computeBoundingBox();box.union(o.geometry.boundingBox.clone().applyMatrix4(matrix));
+   meshes.push({mesh:o,matrix});
+  });
+  w.burstParts=[];
+  if(box.isEmpty()||!meshes.length)return;
+  const center=box.getCenter(new THREE.Vector3()),axis=(w.axis||new THREE.Vector3(1,0,0)).clone().normalize();
+  const u=new THREE.Vector3(0,1,0);if(Math.abs(u.dot(axis))>.90)u.set(0,0,1);
+  u.addScaledVector(axis,-u.dot(axis)).normalize();
+  const v=new THREE.Vector3().crossVectors(axis,u),p=new THREE.Vector3();
+  let radius=0;
+  for(const entry of meshes){
+   const a=entry.mesh.geometry.attributes.position,polar=new Float32Array(a.count*3);
+   for(let i=0;i<a.count;i++){
+    p.fromBufferAttribute(a,i).applyMatrix4(entry.matrix).sub(center);
+    const y=p.dot(u),z=p.dot(v),rad=Math.hypot(y,z);
+    polar[i*3]=rad;polar[i*3+1]=y;polar[i*3+2]=z;radius=Math.max(radius,rad);
+   }
+   entry.polar=polar;
+  }
+  if(radius<1e-5)return;
+  for(const {mesh,polar} of meshes){
+   const original=mesh.geometry,index=original.index,count=index?.count??original.attributes.position.count;
+   const materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+   const groups=original.groups.length?original.groups:[{start:0,count,materialIndex:0}];
+   const kept=[],ranges=[];let removed=0;
+   for(const g of groups){
+    const material=materials[g.materialIndex]||materials[0],label=(material?.name||'')+' '+mesh.name;
+    const rubber=material===coarseDark||material===colors.black||/rubber|tyre|tire|tread|sidewall/i.test(label);
+    const namedMetal=material===coarseRim||material===colors.chrome||/rim|alloy|spoke|hub|brake|disc|chrome|metal/i.test(label);
+    // Generic metal material can also cover a merged atlas wheel. Only
+    // protect a group when its actual geometry is inside the tire envelope.
+    let groupRadius=0;
+    if(namedMetal)for(let i=g.start;i<Math.min(count,g.start+g.count);i++)groupRadius=Math.max(groupRadius,polar[(index?index.getX(i):i)*3]);
+    const metal=namedMetal&&groupRadius<radius*.94&&(!rubber||/rim|alloy|spoke|hub|brake|disc/i.test(material?.name||''));
+    const start=kept.length;
+    for(let i=g.start;i+2<Math.min(count,g.start+g.count);i+=3){
+     const a=index?index.getX(i):i,b=index?index.getX(i+1):i+1,c=index?index.getX(i+2):i+2;
+     const r=Math.max(polar[a*3],polar[b*3],polar[c*3])/radius;
+     const mean=(polar[a*3]+polar[b*3]+polar[c*3])/(3*radius);
+     const angle=Math.atan2(polar[a*3+2]+polar[b*3+2]+polar[c*3+2],polar[a*3+1]+polar[b*3+1]+polar[c*3+1]);
+     // Unlabelled atlas wheels are separated by their radial geometry.
+     // Preserve the inner face and ragged, discontinuous rubber fragments.
+     const edge=.70+.045*Math.sin(angle*7)+.025*Math.cos(angle*13);
+     const shred=(angle>-.67&&angle<-.22)||(angle>1.92&&angle<2.22);
+     const keep=metal||(rubber? r<.62||shred&&mean<.94 : r<=edge||mean<.54||shred&&mean<.94);
+     if(keep)kept.push(a,b,c);else removed++;
+    }
+    if(kept.length>start)ranges.push({start,count:kept.length-start,materialIndex:g.materialIndex});
+   }
+   if(!removed)continue;
+   const torn=original.clone();torn.setIndex(kept);torn.clearGroups();
+   for(const g of ranges)torn.addGroup(g.start,g.count,g.materialIndex);
+   torn.setDrawRange(0,kept.length);torn.computeBoundingSphere();
+   w.burstParts.push({mesh,original,torn,removed});
+  }
+ }
+ for(const entry of w.burstParts)entry.mesh.geometry=entry.torn;
+}
+export function disposeWheelBurstVisual(w){
+ for(const entry of w.burstParts||[]){entry.mesh.geometry=entry.original;entry.torn.dispose();}
+ w.burstParts=null;w.burst=undefined;
+}
 function releaseModel(model){
  if(!model)return;model.root.removeFromParent();
+ for(const w of model.wheels||[])disposeWheelBurstVisual(w);
  model.root.userData.ownedPaint?.dispose();for(const m of model.root.userData.ownedMaterials||[])m.dispose();
  model.root.traverse(o=>{if(o.userData.vehicleOwnedGeometry)o.geometry?.dispose();});
 }
@@ -1921,10 +2004,10 @@ export class BrakeTrails{
   }
   return true;
  }
- particle(point,terrain,surface,strength,root,speed,spark=false){
+ particle(point,terrain,surface,strength,root,speed,spark=false,rubber=false){
   this.particles??=vehicleParticleBatch(this.scene,false);
   const seed=this.particleCursor++,p=this.particlePool[seed%this.particlePool.length],dust=TIRE_LOOSE.has(surface);
-  p.age=0;p.life=spark?.16+fxNoise(seed+3)*.20:(dust?1.1:1.55)+fxNoise(seed+3)*.65;p.seed=seed;p.dust=dust;p.spark=spark;
+  p.age=0;p.life=rubber?.35+fxNoise(seed+3)*.32:spark?.16+fxNoise(seed+3)*.20:(dust?1.1:1.55)+fxNoise(seed+3)*.65;p.seed=seed;p.dust=dust;p.spark=spark;p.rubber=rubber;
   p.x=point[0];p.z=point[1];p.y=terrainHeight(terrain,p.x,p.z)+.13;
   const yaw=root.rotation.y,spread=(fxNoise(seed+5)-.5)*.8;
   p.vx=Math.sin(yaw)*Math.min(3,Math.abs(speed)*.12)+Math.cos(yaw)*spread;
@@ -1932,6 +2015,11 @@ export class BrakeTrails{
   p.strength=strength;p.size=.22+fxNoise(seed+7)*.18;
   p.tint=surface==='grass'?[.40,.38,.28]:dust?[.54,.41,.29]:[.67,.67,.67];
   if(spark){p.tint=[1.,.62,.12];p.size=.035+fxNoise(seed+7)*.04;p.vx*=2.5;p.vz*=2.5;}
+  if(rubber){p.tint=[.09,.085,.075];p.size=.035+fxNoise(seed+7)*.085;p.y+=.20;p.vx+=(fxNoise(seed+11)-.5)*5.;p.vz+=(fxNoise(seed+13)-.5)*5.;}
+ }
+ burst(row,root,terrain,slots){
+  const points=tireContactPoints(row,root);
+  for(const slot of slots)for(let i=0;i<8;i++)this.particle(points[slot],terrain,'asphalt',1.,root,row.speed||0,false,true);
  }
  advance(dt){
   dt=bounded(dt,0,.1);this.clock.value+=dt;
@@ -1941,9 +2029,9 @@ export class BrakeTrails{
    if(p.age>=p.life)continue;
    p.age+=dt;if(p.age>=p.life)continue;
    const f=p.age/p.life;
-   p.x+=p.vx*dt;p.z+=p.vz*dt;p.y+=(p.spark?.65-1.6*f:p.dust?.36:.68)*dt;
-   const alpha=(p.spark?.95:p.dust?.30:.40)*p.strength*(1-f)**1.55;
-   fxParticle(batch,p.x,p.y,p.z,p.spark?p.size:p.size+f*(p.dust?1.05:1.35),alpha,...p.tint,p.seed);
+   p.x+=p.vx*dt;p.z+=p.vz*dt;p.y+=(p.rubber?2.2-5.8*f:p.spark?.65-1.6*f:p.dust?.36:.68)*dt;
+   const alpha=(p.rubber?.95:p.spark?.95:p.dust?.30:.40)*p.strength*(1-f)**1.55;
+   fxParticle(batch,p.x,p.y,p.z,p.spark||p.rubber?p.size:p.size+f*(p.dust?1.05:1.35),alpha,...p.tint,p.seed);
   }
   if(!batch.count&&!prior)return;
   batch.geometry.setDrawRange(0,batch.count);batch.points.visible=batch.count>0;
@@ -2229,17 +2317,22 @@ export class TrafficView{
     this.brakeTrails?.forget(r.id);
     continue;
    }
-   if(this.streaming&&this.terrain){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,dt);}
+   if(this.streaming&&this.terrain){
+    this.brakeTrails??=new BrakeTrails(this.scene);
+    if(a.lastBurstFlags&&r.wheelBurst&&r.tireBurstSeq!==(a.lastBurstSeq??r.tireBurstSeq)){
+     const slots=[0,1,2,3].filter(i=>r.wheelBurst[i]&&!a.lastBurstFlags[i]);
+     if(slots.length&&dist<65)this.brakeTrails.burst(r,a.root,this.terrain,slots);
+    }
+    a.lastBurstFlags=r.wheelBurst?.slice();a.lastBurstSeq=r.tireBurstSeq;
+    this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,dt);
+   }
    if(a.model.armRig){a.armAngles??=[0,0,0];for(let i=0;i<3;i++)a.armAngles[i]+=((r.armAngles?.[i]||0)-a.armAngles[i])*t;poseExcavator(a.model.armRig,a.armAngles);}
    a.wheelPhases??=[0,0,0,0];
    for(let i=0;i<4;i++)a.wheelPhases[i]=(a.wheelPhases[i]+(attached||r.towed?0:tireRollingSpeed(pose||r,i,pose?.speed??(Number(r.speed)||0)))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
    const steer=-(pose?.steerAngle??r.steerAngle??((pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035)));
    for(const w of a.model.wheels){
-    const slot=w.slot??(w.front?0:2),phase=a.wheelPhases[slot],wheel=w.spin||w.node;
-    if(wheel&&w.burst!==!!r.wheelBurst?.[slot]){
-     w.originalScale??=wheel.scale.clone();w.burst=!!r.wheelBurst?.[slot];wheel.scale.copy(w.originalScale);
-     if(w.burst){const axis=w.axis||{x:1,y:0,z:0};for(const k of ['x','y','z'])wheel.scale[k]*=1-.21*(1-axis[k]*axis[k]);}
-    }
+    const slot=w.slot??(w.front?0:2),phase=a.wheelPhases[slot];
+    setWheelBurstVisual(w,r.wheelBurst?.[slot]);
     if(w.pivot){w.pivot.rotation.y=w.front?steer:0;w.spin.rotation.x=-phase;}
     else{
      const spin=(this.wheelSpinScratch??(this.wheelSpinScratch=new THREE.Quaternion())).setFromAxisAngle(w.axis,-phase);

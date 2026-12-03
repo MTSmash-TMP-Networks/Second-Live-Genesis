@@ -166,16 +166,24 @@ def load_native_buildings(asset_root):
             if key=='construction-frame' or (key=='construction-cabin' and spec.get('cabinProfile')):
                 cabin=spec.get('cabinProfile') if key=='construction-cabin' else None
                 if cabin:
-                    if cabin.get('axis') not in ('x','z') or cabin.get('side') not in (-1,1) or cabin.get('motion') not in (-1,1) or not finite(cabin.get('width')) or not .58<=cabin['width']<=4:
-                        raise ValueError('Invalid original cabin entrance')
-                    groups=cabin.get('closed',[])+cabin.get('opened',[])
+                    doors=[cabin]+([cabin['upper']] if cabin.get('upper') else [])
+                    for door in doors:
+                        if door.get('axis') not in ('x','z') or door.get('side') not in (-1,1) or door.get('motion') not in (-1,1) or not finite(door.get('width')) or not .58<=door['width']<=4:
+                            raise ValueError('Invalid original cabin entrance')
+                    if len(doors)==2 and (not cabin['upper'].get('elevated') or cabin['upper'].get('names')==cabin.get('names')):
+                        raise ValueError('Invalid independent upper cabin door')
+                    states=[cabin.get('closed',[]),cabin.get('opened',[])]+([cabin.get('upperOpened',[]),cabin.get('bothOpened',[])] if len(doors)==2 else [])
+                    if any(not isinstance(state,list) or not 1<=len(state)<=144 for state in states):raise ValueError('Missing cabin door collision state')
+                    groups=[group for state in states for group in state]
                 else:groups=spec.get('collisionGroups',[])
                 def physical_box(box):
                     if not isinstance(box,list) or len(box)!=2:return False
                     b,d=box
                     return len(b)==len(d)==3 and all(finite(v) and abs(v)<=36 for v in b) and all(finite(v) and 0<v<=36 for v in d)
-                if cabin and (not cabin.get('closed') or not cabin.get('opened') or not isinstance(cabin.get('bounds'),list) or not cabin['bounds'] or not all(physical_box(b) for b in cabin['bounds'])):raise ValueError('Invalid cabin door geometry')
-                if not isinstance(groups,list) or not 1<=len(groups)<=(288 if cabin else 144):raise ValueError('Missing native concrete-frame collision tiles')
+                if cabin:
+                    for door in doors:
+                        if not isinstance(door.get('bounds'),list) or not door['bounds'] or not all(physical_box(b) for b in door['bounds']):raise ValueError('Invalid cabin door geometry')
+                if not isinstance(groups,list) or not 1<=len(groups)<=(144*len(states) if cabin else 144):raise ValueError('Missing native concrete-frame collision tiles')
                 total=0
                 for group in groups:
                     if not physical_box(group.get('bounds')) or not isinstance(group.get('pieces'),list) or not group['pieces']:
@@ -187,7 +195,7 @@ def load_native_buildings(asset_root):
                         if not all(b[i]-.0002<=p[i] and p[i]+t[i]<=b[i]+d[i]+.0002 for i in range(3)):
                             raise ValueError('Native concrete-frame box outside tile')
                     total+=len(group['pieces'])
-                if total>(24000 if cabin else 12000):raise ValueError('Native construction collision budget exceeded')
+                if total>(12000*len(states) if cabin else 12000):raise ValueError('Native construction collision budget exceeded')
             if key=='construction-excavator':
                 arm=spec.get('armProfile')
                 if not isinstance(arm,dict):raise ValueError('Missing original excavator articulation')
@@ -575,8 +583,25 @@ def walker_overlap(a,s,part):
         # reaches its tread. Do not waive collisions with walls or headroom.
         b,d=part['bounds'];foot=a[1]-.015
         if not all(x<y+v-1e-8 and x+u>y+1e-8 for x,u,y,v in zip(a,s,b,d)):return False
-        return any(prism_overlap(a,s,q) for q in part['pieces']
-                   if not (q['bounds'][0][1]<=foot+.031 and q['bounds'][0][1]+q['bounds'][1][1]<=foot+.301))
+        cx,cz=a[0]+s[0]/2,a[2]+s[2]/2
+        radius=min(s[0],s[2])/2
+        for q in part['pieces']:
+            p,t=q['bounds'];top=p[1]+t[1]
+            if top<=foot+.301:continue
+            # A narrow steel stair can have two treads beneath the front
+            # half of the walking body's footprint. Only the marked thin
+            # exterior tread may overlap the toes, not its foot centre.
+            if (q.get('cabinTread') and t[1]<=.151 and top<=foot+.55 and
+                not (p[0]-.008<=cx<=p[0]+t[0]+.008 and p[2]-.008<=cz<=p[2]+t[2]+.008)):
+                continue
+            if part.get('cabinTile'):
+                # A round 50 cm standing body, not the four artificial
+                # corners of a box. Keep actual vertical walls solid.
+                if a[1]>=top-1e-8 or a[1]+s[1]<=p[1]+1e-8:continue
+                dx=max(p[0]-cx,0.,cx-p[0]-t[0]);dz=max(p[2]-cz,0.,cz-p[2]-t[2])
+                if dx*dx+dz*dz<radius*radius-1e-8:return True
+            elif prism_overlap(a,s,q):return True
+        return False
     if 'stairAxis' not in part:
         if part.get('nativeFloor') and part.get('stairLanding'):
             x,y,z=a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2

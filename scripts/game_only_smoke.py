@@ -685,6 +685,37 @@ class GameOnlyTest(unittest.TestCase):
             world.village.set_cabin_door(True);self.assertTrue(site['door']['open'])
             self.assertTrue(all(p in site['colliders'] for p in opened))
             world.village.set_cabin_door(False);self.assertFalse(site['door']['open'])
+            self.assertEqual(set(site['doors']),{'lower','upper'})
+            lower=site['doors']['lower'];upper=site['doors']['upper']
+            self.assertGreater(upper['bounds'][0][1],lower['bounds'][0][1]+1.6)
+            upper_only=world.village.cabin_colliders(True,'upper')
+            self.assertNotEqual(upper_only,closed);self.assertNotEqual(upper_only,opened)
+            world.village.set_cabin_door(True,'upper')
+            self.assertTrue(site['doors']['upper']['open']);self.assertFalse(site['door']['open'])
+            self.assertTrue(all(p in site['colliders'] for p in upper_only))
+            both=world.village.cabin_colliders(True)
+            self.assertNotEqual(both,upper_only);self.assertNotEqual(both,opened)
+            world.village.set_cabin_door(True);self.assertTrue(site['door']['open']);self.assertTrue(site['doors']['upper']['open'])
+            world.village.set_cabin_door(False);self.assertTrue(site['doors']['upper']['open'])
+            # Replay the build-measured continuous path through the original
+            # external stair and upper doorway using the server collision solver.
+            from village_structure import construction_support,walker_overlap
+            cabin=next(p for p in site['parts'] if p['asset']=='construction-cabin')
+            path=profiles['construction']['construction-cabin']['cabinProfile']['upperPath']
+            self.assertGreater(len(path),8)
+            ox,oy,oz=cabin['position'];previous=None
+            for x,y,z in path:
+                p=[x+ox,y+oy,z+oz]
+                self.assertFalse(any(walker_overlap(*world.body_box(p),tile) for tile in upper_only),'Upper stair path blocked at '+str(p))
+                if previous is not None:
+                    self.assertLessEqual(abs(p[1]-previous[1]),.301)
+                    self.assertLessEqual(math.hypot(p[0]-previous[0],p[2]-previous[2]),.13)
+                    top=max(oy,*(construction_support(tile,p[0],p[2],previous[1]+.30) for tile in upper_only))
+                    self.assertAlmostEqual(p[1],top,delta=.003)
+                previous=p
+            self.assertGreater(previous[1],lower['bounds'][0][1]+1.5)
+            world.village.set_cabin_door(False,'upper')
+            self.assertFalse(site['doors']['upper']['open']);self.assertFalse(site['door']['open'])
             # Verify a real traversable path from the east-side entrance into
             # the original building, at standing height (not a teleport).
             from collections import deque
@@ -744,6 +775,28 @@ class GameOnlyTest(unittest.TestCase):
         part['pieces'].append({'bounds':[[.45,0.,-2.4],[.2,3.,2.4]]});part['bounds'][1][1]=3.
         self.assertTrue(walker_overlap([.18,.265,-.4],[.5,1.585,.5],part))
         self.assertFalse(walker_overlap([-.25,.265,-.4],[.5,1.585,.5],part))
+
+    def test_narrow_cabin_tread_toe_overhang_keeps_walls_solid(self):
+        from village_structure import construction_support, walker_overlap
+        pieces=[{'bounds':[[-.45,.20*(i+1)-.05,-.16*(i+1)],[.9,.05,.16]],'cabinTread':True}
+                for i in range(10)]
+        part={'bounds':[[-.45,0.,-1.6],[.9,2.,1.6]],'constructionTile':True,'pieces':pieces}
+        y=0.
+        for i in range(10):
+            z=-.16*i-.08
+            top=construction_support(part,0.,z,y+.30)
+            self.assertGreater(top,y)
+            self.assertLessEqual(top-y,.301)
+            self.assertFalse(walker_overlap([-.25,top+.015,z-.25],[.5,1.585,.5],part))
+            y=top
+        self.assertAlmostEqual(y,2.)
+        # Only thin tread geometry is exempt from toe overhang. A wall
+        # and a tall unsupported riser must never inherit the exemption.
+        wall={'bounds':[[.24,0.,-.5],[.12,2.,.5]]}
+        part['pieces'].append(wall)
+        self.assertTrue(walker_overlap([-.25,.215,-.33],[.5,1.585,.5],part))
+        part['pieces'].pop()
+        self.assertTrue(walker_overlap([-.25,.015,-.81],[.5,1.585,.5],part))
 
     def test_original_excavator_drives_pivots_and_parks_without_joining_traffic(self):
         from free_world import FreeWorld

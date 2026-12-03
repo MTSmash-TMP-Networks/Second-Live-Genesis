@@ -178,7 +178,7 @@ export function nativeDoorName(name,roller=false){
  const words=n.split(/[^a-z0-9]+/).filter(Boolean);
  return words.includes('door')&&words.some(w=>['front','entry','entrance','main','exterior','external','leaf','panel','slide','sliding','automatic','left','right','l','r','glass'].includes(w));
 }
-export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null}={}){
+export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null,elevated=false}={}){
  root.updateWorldMatrix(true,true);
  const bounds=visibleModelBounds(root),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),across=axis==='x'?'z':'x',out=[];
  root.traverseVisible(o=>{
@@ -187,7 +187,7 @@ export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null}=
   const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
   if(s.y<.85||s.y>(roller?6:3.8)||s[across]<.32||s[across]>(roller?8:4.8)||s[axis]>Math.max(roller?.65:.45,s[across]*(roller?.40:.32)))return;
   if(side*(c[axis]-center[axis])<size[axis]*(roller?.08:.06))return;
-  if(b.min.y>bounds.min.y+Math.max(.8,size.y*.18))return;
+  if(elevated?b.min.y<bounds.min.y+1.6:b.min.y>bounds.min.y+Math.max(.8,size.y*.18))return;
   out.push({node:o,box:b});
  });
  return out;
@@ -195,8 +195,8 @@ export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null}=
 // Exact original nodes are reparented to transform-only pivots. No new
 // geometry or materials are introduced. Roll-up leaves compress towards
 // their original top edge instead of cutting the walls of the whole garage.
-export function mountNativeDoors(root,{axis='x',side=1,kind='house',motion=1,names=null}={}){
- const roller=kind==='workshop',leaves=nativeDoorLeaves(root,{axis,side,roller,names}),across=axis==='x'?'z':'x',acrossSign=axis==='x'?-side:side,doors=[];
+export function mountNativeDoors(root,{axis='x',side=1,kind='house',motion=1,names=null,elevated=false}={}){
+ const roller=kind==='workshop',leaves=nativeDoorLeaves(root,{axis,side,roller,names,elevated}),across=axis==='x'?'z':'x',acrossSign=axis==='x'?-side:side,doors=[];
  leaves.sort((a,b)=>acrossSign*(a.box.getCenter(new THREE.Vector3())[across]-b.box.getCenter(new THREE.Vector3())[across]));
  for(const [i,leaf] of leaves.entries()){
   const b=leaf.box,s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3()),pivot=new THREE.Group();
@@ -699,21 +699,24 @@ export function nativeInteriorProfile(root,id,floor){
 // Prepare only the measured entrance of the pinned site cabin, preserving
 // every surrounding original mesh, material and UV. Probe after moving the
 // actual leaf; if a fixed skin crosses the doorway, cut just that aperture.
-export function constructionCabinProfile(root){
+function constructionCabinEntrance(root,elevated=false){
  root.updateWorldMatrix(true,true);
  const outer=visibleModelBounds(root),size=outer.getSize(new THREE.Vector3()),center=outer.getCenter(new THREE.Vector3());
  const candidates=[],norm=n=>String(n||'').toLowerCase().replace(/\.\d{3}$/,'');
  root.traverseVisible(node=>{
   const name=norm(node.name);
-  if(name!=='door_lower')return; // verified original main entrance; do not select a toilet or partial leaf
+  // Upper entry may use a different exporter spelling. Select only a
+  // complete exterior door node, not toilet doors, trim or a mesh primitive.
+  if(elevated){if(!/door/.test(name)||/toilet|mesh|handle|frame|hinge|knob|trim|lower/.test(name))return;}
+  else if(name!=='door_lower')return;
   const b=visibleModelBounds(node),s=b.getSize(new THREE.Vector3());
   if(!b.isEmpty())console.log('Cabin door candidate:',node.name,b.min.toArray(),s.toArray());
-  if(b.isEmpty()||b.min.y>outer.min.y+Math.max(.8,size.y*.18)||s.y<1.6||s.y>3.1)return;
+  if(b.isEmpty()||(elevated?b.min.y<outer.min.y+1.6:b.min.y>outer.min.y+Math.max(.8,size.y*.18))||s.y<1.6||s.y>3.1)return;
   const axis=s.x<s.z?'x':'z',across=axis==='x'?'z':'x';
   if(s[across]<.66||s[across]>2.5||s[axis]>.45)return;
   const side=b.getCenter(new THREE.Vector3())[axis]>=center[axis]?1:-1;
   if(Math.abs(b.getCenter(new THREE.Vector3())[axis]-center[axis])<size[axis]*.06)return;
-  candidates.push({name,axis,side,b,priority:/lower|ground|entry|entrance/.test(name)?1:0});
+  candidates.push({name,axis,side,b,priority:(elevated?/upper|upstairs|top|high/:/lower|ground|entry|entrance/).test(name)?1:0});
  });
  candidates.sort((a,b)=>b.priority-a.priority||a.b.min.y-b.b.min.y);
  const ray=new THREE.Raycaster(),opts=[];
@@ -730,8 +733,9 @@ export function constructionCabinProfile(root){
      let clear=true;
      for(const y of [.22,.80,1.52]){
       const p=new THREE.Vector3(),d=new THREE.Vector3();
-      p[axis]=front+side*.65;p[across]=u;p.y=floor+y;d[axis]=-side;
-      ray.set(p,d);ray.near=0;ray.far=.65+s[axis]+.72;
+      const outside=elevated?.30:.65;
+      p[axis]=front+side*outside;p[across]=u;p.y=floor+y;d[axis]=-side;
+      ray.set(p,d);ray.near=0;ray.far=outside+s[axis]+.72;
       const hit=ray.intersectObjects(meshes,false).find(h=>h.face);
       if(hit){clear=false;blockers.add(hit.object.name);}
      }
@@ -764,40 +768,105 @@ export function constructionCabinProfile(root){
    for(const motion of [1,-1]){
     const trial=root.clone(true);
     for(const spec of repairs)applyNativeAperture(trial,spec);
-    const doors=mountNativeDoors(trial,{axis,side,motion,names,kind:'house'});if(!doors.length)continue;
+    const doors=mountNativeDoors(trial,{axis,side,motion,names,kind:'house',elevated});if(!doors.length)continue;
     poseNativeDoors(doors,true);
     const result=scan(trial);
     console.log('Cabin entrance probe:',name,axis,side,motion,'cut',repairs.map(r=>r.node),'width',result.width,'blockers',result.blockers);
-    if(result.width>=.58)opts.push({name,names,axis,side,motion,width:result.width,repairs});
+    if(result.width>=.58)opts.push({name,names,axis,side,motion,width:result.width,repairs,elevated,priority:candidate.priority});
    }
    if(opts.some(o=>o.name===name))break;
   }
  }
- opts.sort((a,b)=>a.repairs.length-b.repairs.length||b.width-a.width);
+ opts.sort((a,b)=>b.priority-a.priority||a.repairs.length-b.repairs.length||b.width-a.width);
  const best=opts[0];if(!best)return null;
- const closed=root.clone(true),opened=root.clone(true);
- for(const spec of best.repairs){applyNativeAperture(closed,spec);applyNativeAperture(opened,spec);}
- const leaves=nativeDoorLeaves(closed,best);
+ const leaves=nativeDoorLeaves(root,best);
  const bounds=leaves.map(({box})=>[box.min.toArray(),box.getSize(new THREE.Vector3()).toArray()]);
  if(!bounds.length)return null;
- const doors=mountNativeDoors(opened,{...best,kind:'house'});if(!doors.length)return null;
- poseNativeDoors(doors,true);opened.updateMatrixWorld(true);
- return {...best,bounds,closed:constructionFrameColliders(closed,[.10,.10,.10]),opened:constructionFrameColliders(opened,[.10,.10,.10])};
+ return {...best,bounds};
 }
 
-export function constructionFrameColliders(root,step=[.225,.125,.225]){
+// Precompute only at asset build. Four independent states preserve the
+// actual stair treads, landing, railings and both moving original leaves.
+// At runtime only ONE tile set is active and transmitted to clients.
+// The site-cabins original has separate steel tread noses (cabins_9).
+// The visible step spacing is 25 cm; the triangulated nose can be only
+// 4 cm deep. Surface voxelization alone leaves unsupported gaps. Measure
+// the actual nose elevations, full width and pitch and make a continuous
+// contact tread between consecutive noses. The original stair and rails
+// stay rendered and retain their triangle-derived obstruction volumes.
+export function constructionCabinWalkProfile(root,upper){
+ const triangles=horizontalTriangles(root,/^cabins_9$/i),round=v=>Math.round(v*100000)/100000;
+ const floor=upper.bounds[0][0][1],levels=new Map();
+ for(const t of triangles){
+  const k=Math.round(t.y*1000),old=levels.get(k)||{y:t.y,points:[]};
+  old.points.push(...t.points);old.y=Math.max(old.y,t.y);levels.set(k,old);
+ }
+ const boxes=[...levels.values()].map(l=>({y:l.y,x0:Math.min(...l.points.map(p=>p[0])),x1:Math.max(...l.points.map(p=>p[0])),z0:Math.min(...l.points.map(p=>p[1])),z1:Math.max(...l.points.map(p=>p[1]))}));
+ const noses=[];
+ for(const p of boxes.sort((a,b)=>a.y-b.y)){
+  if(p.y<.09||p.y>floor-.08||p.x1-p.x0<.008||p.x1-p.x0>.10||p.z1-p.z0<.65||p.z1-p.z0>1.3)continue;
+  const previous=noses.find(n=>Math.abs(n.x0-p.x0)<.045&&Math.abs(n.y-p.y)<.055&&Math.abs(n.z0-p.z0)<.08);
+  if(previous){previous.y=Math.max(previous.y,p.y);previous.x0=Math.min(previous.x0,p.x0);previous.x1=Math.max(previous.x1,p.x1);previous.z0=Math.min(previous.z0,p.z0);previous.z1=Math.max(previous.z1,p.z1);}
+  else noses.push({...p});
+ }
+ noses.sort((a,b)=>a.y-b.y);
+ const deck=boxes.filter(p=>Math.abs(p.y-floor)<.018&&p.x1-p.x0>.7&&p.z1-p.z0>.6).sort((a,b)=>(b.x1-b.x0)*(b.z1-b.z0)-(a.x1-a.x0)*(a.z1-a.z0))[0];
+ if(noses.length<10||noses.length>20||!deck)throw Error('Missing original cabin stair noses or landing: '+JSON.stringify({noses,deck,boxes:boxes.filter(b=>b.y>0&&b.y<floor+.05)}));
+ const pieces=[];
+ for(let i=0;i<noses.length;i++){
+  const p=noses[i],next=noses[i+1]||deck,prior=noses[i-1];
+  const pitch=next.x0-p.x0,rise=p.y-(prior?.y||0);
+  if(pitch<.14||pitch>.36||rise<.12||rise>.27||Math.abs(next.y-p.y)>.30||
+     prior&&(Math.abs(prior.z0-p.z0)>.09||Math.abs(prior.z1-p.z1)>.09))
+   throw Error('Invalid original cabin stair spacing: '+JSON.stringify({p,next,rise,pitch}));
+  // Close the measured horizontal gap, not the vertical rise. Exact
+  // top of each tread, no ramp, no extra visual geometry.
+  pieces.push({bounds:[[p.x0,p.y-.03,p.z0].map(round),[pitch,.03,p.z1-p.z0].map(round)],cabinTread:true,cabinWalk:true});
+ }
+ pieces.push({bounds:[[deck.x0,deck.y-.03,deck.z0].map(round),[deck.x1-deck.x0,.03,deck.z1-deck.z0].map(round)],cabinTread:true,cabinWalk:true});
+ const lo=[0,1,2].map(i=>Math.min(...pieces.map(p=>p.bounds[0][i]))),hi=[0,1,2].map(i=>Math.max(...pieces.map(p=>p.bounds[0][i]+p.bounds[1][i])));
+ const group={bounds:[lo,hi.map((v,i)=>round(v-lo[i]))],pieces};
+ console.log('Original cabin measured continuous stair treads:',JSON.stringify(pieces.map(p=>p.bounds)));
+ return group;
+}
+
+export function constructionCabinProfile(root){
+ const lower=constructionCabinEntrance(root,false),upper=constructionCabinEntrance(root,true);
+ if(!lower||!upper)return null;
+ const walk=constructionCabinWalkProfile(root,upper),states=[];
+ for(let mask=0;mask<4;mask++){
+  const trial=root.clone(true),owned=[];
+  try{
+   for(const door of [lower,upper])for(const spec of door.repairs)owned.push(...applyNativeAperture(trial,spec));
+   for(const [i,door] of [lower,upper].entries()){
+    const leaves=mountNativeDoors(trial,{...door,kind:'house'});if(!leaves.length)return null;
+    poseNativeDoors(leaves,!!(mask&(1<<i)));
+   }
+   trial.updateMatrixWorld(true);
+   const [b,d]=upper.bounds[0],ai=upper.axis==='x'?0:2;
+   const exterior=b[ai]+(upper.side>0?d[ai]:0);
+   const groups=constructionFrameColliders(trial,[.05,.05,.05],{axis:ai,side:upper.side,exterior,landing:b[1],walk:walk.pieces,diagnostics:false});
+   groups.push(walk);states.push(groups);
+  }finally{for(const g of owned)g.dispose();}
+ }
+ return {...lower,upper,stairWalk:walk,closed:states[0],opened:states[1],upperOpened:states[2],bothOpened:states[3]};
+}
+
+export function constructionFrameColliders(root,step=[.225,.125,.225],cabin=null){
  root.updateWorldMatrix(true,true);
  const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
  if(box.isEmpty()||![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.1&&v<=35))throw Error('Invalid concrete frame dimensions');
  const origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
- const [nx,ny,nz]=dims,tile=16,n=nx*ny*nz;
+ const [nx,ny,nz]=dims,tile=cabin?32:16,n=nx*ny*nz;
  if(n>4000000)throw Error('Concrete frame collision budget exceeded');
  const cells=new Uint8Array(n),idx=(x,y,z)=>x+nx*(z+nz*y);
+ const treadCells=cabin?new Uint8Array(n):null;
+ const stairCells=cabin?.walk?new Uint8Array(n):null;
  const triangle=new THREE.Triangle(),triBox=new THREE.Box3(),cellBox=new THREE.Box3(),points=[triangle.a,triangle.b,triangle.c];
  const coord=(axis,i)=>origin[axis]+i*step[axis];
  const limit=(v,axis)=>Math.max(0,Math.min(dims[axis]-1,Math.floor((v-origin[axis])/step[axis])));
- const matrix=new THREE.Matrix4(),instanceMatrix=new THREE.Matrix4(),vertex=new THREE.Vector3();
- let triangles=0;
+ const matrix=new THREE.Matrix4(),instanceMatrix=new THREE.Matrix4(),vertex=new THREE.Vector3(),normal=new THREE.Vector3();
+ let triangles=0;const walkSurfaceLevels=new Map();
  root.traverseVisible(mesh=>{
   const pos=mesh.geometry?.attributes?.position;
   if(!mesh.isMesh||!pos)return;
@@ -810,27 +879,63 @@ export function constructionFrameColliders(root,step=[.225,.125,.225]){
    for(let i=0;i+2<count;i+=3){
     for(let k=0;k<3;k++)points[k].fromArray(verts,(index?index.getX(i+k):i+k)*3);
     triBox.setFromPoints(points);triangles++;
+    // A real horizontal or moderately inclined surface can be divided
+    // into many small triangles, and a stair flight can turn a corner.
+    // Classify the actual triangle normal, not its individual bounding
+    // rectangle or its position relative to the upper door facade.
+    // The thin contact surface remains distinct from vertical risers.
+    const tread=!!cabin&&triBox.max.y>.035&&triBox.min.y<cabin.landing+.22&&Math.abs(triangle.getNormal(normal).y)>=.70;
+    if(tread){
+     const level=Math.round((triBox.min.y+triBox.max.y)*10)/20;
+     const key=mesh.name+'@'+level;const old=walkSurfaceLevels.get(key);
+     if(old)old.union(triBox);else walkSurfaceLevels.set(key,triBox.clone());
+    }
+    const stairSource=!!stairCells&&/^cabins_(4|9)$/i.test(mesh.name);
     const lo=triBox.min.toArray().map((v,j)=>limit(v-.00001,j)),hi=triBox.max.toArray().map((v,j)=>limit(v+.00001,j));
     for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++)for(let x=lo[0];x<=hi[0];x++){
-     const k=idx(x,y,z);if(cells[k])continue;
+     const k=idx(x,y,z);if(!stairCells&&cells[k]&&(!tread||treadCells[k]))continue;
      cellBox.min.set(coord(0,x),coord(1,y),coord(2,z));cellBox.max.set(coord(0,x+1),coord(1,y+1),coord(2,z+1));
-     if(cellBox.intersectsTriangle(triangle))cells[k]=1;
+     if(cellBox.intersectsTriangle(triangle)){cells[k]=1;if(tread)treadCells[k]=1;if(stairCells)stairCells[k]|=stairSource?1:2;}
     }
    }
   }
  });
  if(!triangles)throw Error('No original frame triangles');
+ if(cabin){
+  let marked=0;
+  for(let y=0;y<ny;y++)for(let z=0;z<nz;z++)for(let x=0;x<nx;x++){
+   const k=idx(x,y,z);
+   // No collision is discarded. A triangle-supported contact cell is
+   // separated from its neighbours so the top of an actual tread can
+   // be selected by the foot-support solver, even beside a riser.
+   if(treadCells[k]){cells[k]=2;marked++;}
+   if(stairCells?.[k]===1){
+    const px=coord(0,x+.5),pz=coord(2,z+.5),bottom=coord(1,y),top=coord(1,y+1);
+    // Replace only stair-source voxels within the measured walking
+    // tread volume. Preserve rails, headroom, walls and door leaves.
+    // The true contact plates are added separately for all door states.
+    const onWalk=cabin.walk.some(({bounds:[b,s]})=>px>b[0]-.025&&px<b[0]+s[0]+.025&&pz>b[2]+.16&&pz<b[2]+s[2]-.16&&bottom<b[1]+s[1]+.20&&top>b[1]+s[1]-.40);
+    if(onWalk)cells[k]=0;
+   }
+  }
+  console.log('Original cabin fine collision:',dims,'walk-surface cells:',marked);
+  if(!marked)throw Error('No physical walking surfaces on original cabin mesh');
+  if(cabin.diagnostics){
+   const round=v=>Math.round(v*1000)/1000;
+   console.log('Original cabin walk surfaces:',JSON.stringify([...walkSurfaceLevels].map(([key,b])=>[key,b.min.toArray().map(round),b.max.toArray().map(round)]).slice(0,180)));
+  }
+ }
  const round=v=>Math.round(v*100000)/100000,groups=[];
  for(let tz=0;tz<nz;tz+=tile)for(let tx=0;tx<nx;tx+=tile){
   const maxX=Math.min(nx,tx+tile),maxZ=Math.min(nz,tz+tile),pieces=[];
   for(let y=0;y<ny;y++)for(let z=tz;z<maxZ;z++)for(let x=tx;x<maxX;x++){
-   if(!cells[idx(x,y,z)])continue;
+   const type=cells[idx(x,y,z)];if(!type)continue;
    let xe=x+1,ze=z+1,ye=y+1;
-   while(xe<maxX&&cells[idx(xe,y,z)])xe++;
-   while(ze<maxZ){let full=true;for(let xx=x;xx<xe;xx++)if(!cells[idx(xx,y,ze)]){full=false;break;}if(!full)break;ze++;}
-   while(ye<ny){let full=true;for(let zz=z;zz<ze&&full;zz++)for(let xx=x;xx<xe;xx++)if(!cells[idx(xx,ye,zz)]){full=false;break;}if(!full)break;ye++;}
+   while(xe<maxX&&cells[idx(xe,y,z)]===type)xe++;
+   while(ze<maxZ){let full=true;for(let xx=x;xx<xe;xx++)if(cells[idx(xx,y,ze)]!==type){full=false;break;}if(!full)break;ze++;}
+   while(ye<ny&&(type!==2||ye-y<3)){let full=true;for(let zz=z;zz<ze&&full;zz++)for(let xx=x;xx<xe;xx++)if(cells[idx(xx,ye,zz)]!==type){full=false;break;}if(!full)break;ye++;}
    for(let yy=y;yy<ye;yy++)for(let zz=z;zz<ze;zz++)for(let xx=x;xx<xe;xx++)cells[idx(xx,yy,zz)]=0;
-   pieces.push({bounds:[[coord(0,x),coord(1,y),coord(2,z)].map(round),[(xe-x)*step[0],(ye-y)*step[1],(ze-z)*step[2]].map(round)]});
+   pieces.push({bounds:[[coord(0,x),coord(1,y),coord(2,z)].map(round),[(xe-x)*step[0],(ye-y)*step[1],(ze-z)*step[2]].map(round)],...(type===2?{cabinTread:true}:{})});
   }
   if(!pieces.length)continue;
   const min=[0,1,2].map(i=>Math.min(...pieces.map(p=>p.bounds[0][i]))),max=[0,1,2].map(i=>Math.max(...pieces.map(p=>p.bounds[0][i]+p.bounds[1][i])));

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.81
+
+- Replace uniform wheel scaling with torn original tire topology, preserving authored rim/hub dimensions, restoring the original mesh on repair and emitting bounded rubber fragments on burst.
+- Independently operate the lower and upper construction cabin doors with E. Measure both actual openings, preserve the original stair, landing and railing geometry, and activate one of four precomputed collision states.
+- Validate a continuous standing-height path on the real original staircase and upper entrance, replayed by the server solver, and verify tire damage and restoration on every original car LOD.
+
 ## 0.15.80
 
 - Special visitor arrives as a taxi passenger with a separate NPC driver, exits at a clear curb and releases the taxi to its usual route.
