@@ -412,7 +412,7 @@ class FreeWorld:
              tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
              tuple((k,bool(d.get('open'))) for k,d in sorted((getattr(self.village,'construction',None) or {}).get('doors',{}).items())),
              bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
-             self.service_damage.scene_key(),tuple(p['id'] for p in self.street_solids()))
+             self.service_damage.scene_key(),self.medical.interior_scene_key(),tuple(p['id'] for p in self.street_solids()))
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
             # The client still applies its own includeDestroyed/hp policy.
@@ -976,6 +976,8 @@ class FreeWorld:
 
     def toggle_village_door(self,row,data,now):
         key=data.get('id')
+        if isinstance(key,str) and key.startswith('hospital-module:'):
+            return self.medical.toggle_interior_door(row,key,now)
         site=self.village.construction
         if site and isinstance(key,str) and key in (site['id'],site['id']+':upper') and site.get('door'):
             which='upper' if key.endswith(':upper') else 'lower'
