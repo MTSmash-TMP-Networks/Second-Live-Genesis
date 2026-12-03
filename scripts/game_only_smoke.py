@@ -2265,9 +2265,12 @@ class GameOnlyTest(unittest.TestCase):
                 if weapon=='pistol':
                     peer=next(p for p in result['peers'] if p['slot']==1)
                     self.assertEqual(peer['hitSeq'],1);self.assertEqual(peer['hitAge'],0.)
+                    self.assertEqual(len(peer['wounds']),1);self.assertEqual(peer['wounds'][0]['id'],1)
+                    self.assertEqual(len(peer['wounds'][0]['point']),3)
                     self.assertEqual(peer['hitZone'],'head');self.assertFalse(result['shot']['playerHit']['defeated'])
             self.assertTrue(result['shot']['playerHit']['defeated'])
-            self.assertTrue(any(p['slot']==10001 and p['dead'] for p in result['corpses']))
+            self.assertTrue(any(p['slot']==10001 and p['dead'] and len(p['wounds'])==2 for p in result['corpses']))
+            self.assertEqual(next(p for p in result['peers'] if p['slot']==1)['wounds'],[])
             self.assertTrue(0<=result['dayPhase']<1)
             self.assertTrue(abs(result['weatherTime']-time.time())<5)
             self.assertAlmostEqual(result['dayPhase'],(result['weatherTime']%1200)/1200)
@@ -3754,6 +3757,32 @@ class GameOnlyTest(unittest.TestCase):
             self.assertNotEqual(restored.identify(k3),legacy);self.assertEqual(second['slot'],1)
             self.assertEqual(restored.directory(),[{'slot':0,'nickname':'Guest Alpha'},{'slot':1,'nickname':'Guest Beta'}])
             restored.logout(k2);self.assertIsNone(restored.identify(k2));self.assertIsNotNone(restored.identify(key))
+
+    def test_private_sms_account_inbox_and_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture=CaptureStore(tmp);accounts=AccountStore(capture)
+            a,ka=accounts.register({'nickname':'Alpha','email':'a@example.invalid','password':'Test-password-123'},None,'a')
+            b,kb=accounts.register({'nickname':'Beta','email':'b@example.invalid','password':'Test-password-456'},None,'b')
+            c,kc=accounts.register({'nickname':'Gamma','email':'c@example.invalid','password':'Test-password-789'},None,'c')
+            pa,pb,pc=(accounts.identify(k) for k in (ka,kb,kc))
+            self.assertEqual(accounts.sms(pb,{'action':'list'})['unread'],0)
+            sent=accounts.sms(pa,{'action':'send','slot':b['slot'],'message':'Hallo Beta!'})
+            msg=sent['messages'][0];self.assertEqual(msg['from'],a['slot']);self.assertEqual(msg['to'],b['slot'])
+            self.assertEqual(msg['message'],'Hallo Beta!');self.assertFalse(msg['read'])
+            inbox=accounts.sms(pb,{'action':'list'})
+            self.assertEqual(inbox['messages'],[msg]);self.assertEqual(inbox['unread'],1)
+            self.assertEqual(inbox['latestIncoming'],msg['id'])
+            self.assertEqual(accounts.sms(pc,{'action':'list'})['messages'],[])
+            accounts.sms(pc,{'action':'read','slot':a['slot'],'through':msg['id']})
+            self.assertEqual(accounts.sms(pb,{'action':'list'})['unread'],1)
+            restored=AccountStore(capture)
+            self.assertEqual(restored.sms(pb,{'action':'list'})['unread'],1)
+            read=restored.sms(pb,{'action':'read','slot':a['slot'],'through':msg['id']})
+            self.assertEqual(read['unread'],0);self.assertTrue(read['messages'][0]['read'])
+            self.assertTrue(restored.sms(pa,{'action':'list'})['messages'][0]['read'])
+            for data in ({'action':'send','slot':b['slot'],'message':' '},{'action':'send','slot':b['slot'],'message':'x'*501},{'action':'send','slot':a['slot'],'message':'self'},{'action':'send','slot':99999,'message':'unknown'}):
+                with self.assertRaises(CaptureError):restored.sms(pa,data)
+            self.assertNotIn('email',str(inbox));self.assertNotIn(pa,str(inbox));self.assertNotIn(pb,str(inbox))
 
     def test_facade_directory_existing_openings_and_repairs(self):
         import sqlite3
