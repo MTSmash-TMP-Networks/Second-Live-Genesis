@@ -104,6 +104,15 @@ function posePropPalm(root,rig,side,contact,forward,normal){
  }
  return wrist;
 }
+// Reuse existing two-bone cosmetic IK for the stretcher's handles.
+// The gait remains animated; only the arms and optional crouch are posed.
+export function applyStretcherCrewPose(root,left,right){
+ for(const [side,target] of [['Left',left],['Right',right]]){
+  const local=root.worldToLocal(target.clone());
+  cosmeticArmTo(root,side,local);
+ }
+ root.updateWorldMatrix(true,true);
+}
 const gripCache=new WeakMap();
 export function avatarPropGrips(source,kind){
  let map=gripCache.get(source);if(!map){map=new Map();gripCache.set(source,map);}

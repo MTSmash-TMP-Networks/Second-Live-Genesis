@@ -9,7 +9,7 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
-import {applyRoomAvatarPose,resetRoomAvatarPose} from './avatar_room_pose.js';
+import {applyRoomAvatarPose,resetRoomAvatarPose,applyStretcherCrewPose} from './avatar_room_pose.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
 import {fitConstructionPart} from './village.js';
 
@@ -1533,7 +1533,7 @@ export function attachServiceBeacons(model,metric,medical){
  return {mode:'roof',materials:[m],anchors:[anchor.position],fixture:mesh};
 }
 export class VehicleServiceView{
- constructor(scene,medical=false,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;}
+ constructor(scene,medical=false,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;this.rescueCrew=[];}
  sync(station,row,trafficTime,received){
   const key=station?JSON.stringify([station.id,station.origin]):null;
   if(key!==this.stationKey){
@@ -1784,6 +1784,7 @@ export class VehicleServiceView{
    }else{const loading=['loading','unloading'].includes(pose.phase);this.ramp.visible=loading;this.ramp.rotation.x=loading?.40:0;}
   }
   this.truck.visible=(!this.originalOnly||!!this.vehicleModel)&&Math.hypot(pose.position[0]-player.x,pose.position[2]-player.z)<(scoped?345:130);
+  if(this.medical)this.updateRescueCrew(this.row.rescue,this.truck.visible,dt);
   if(!this.truck.visible){if(this.driver)this.driver.visible=false;return;}
   this.wheelPhase=(this.wheelPhase+(pose.speed||0)*dt/.43)%(2*Math.PI);
   this.wheelPhases??=[0,0,0,0];for(let i=0;i<4;i++)this.wheelPhases[i]=(this.wheelPhases[i]+tireRollingSpeed(pose,i,pose.speed||0)*dt/.43)%(2*Math.PI);
@@ -1816,7 +1817,40 @@ export class VehicleServiceView{
   const intensity=(this.row.hp??100)<=0?0:this.row.phase==='idle'?.08:Math.sin(time*12)>0?2.8:.08;
   for(const material of this.vehicleModel?this.vehicleModel.lighting.materials:[this.beacon])if(material)material.emissiveIntensity=intensity;
  }
+ updateRescueCrew(rescue,visible,dt){
+  if(!rescue||!Array.isArray(rescue.crew)||!visible){
+   for(const g of this.rescueCrew)g.visible=false;
+   return;
+  }
+  const q=rescue.stretcher,yaw=rescue.yaw;
+  if(!Array.isArray(q)||q.length!==3||!q.every(Number.isFinite)||!Number.isFinite(yaw))return;
+  for(let i=0;i<Math.min(2,rescue.crew.length);i++){
+   const r=rescue.crew[i];
+   if(!Array.isArray(r.position)||!r.position.every(Number.isFinite)||!Number.isFinite(r.yaw))continue;
+   let g=this.rescueCrew[i];
+   if(!g){
+    const avatar={model:i?14:3,body:1,height:1,top:2,topColor:4,trousers:1,trousersColor:3,shoes:1,beard:0};
+    g=createCharacter(avatar,{lowDetail:true,villageNpc:true,visibleDistanceBody:true});
+    g.name='Rettungsdienst '+(i+1);this.rescueCrew[i]=g;this.scene.add(g);
+    prepareRealistic(g,avatar,CHARACTER_OPTIONS);
+   }
+   if(!g.visible||g.userData.rescueJob!==this.row.job){g.position.set(...r.position);g.rotation.y=r.yaw;}
+   else{
+    g.position.lerp(new THREE.Vector3(...r.position),1-Math.exp(-dt*12));
+    g.rotation.y+=Math.atan2(Math.sin(r.yaw-g.rotation.y),Math.cos(r.yaw-g.rotation.y))*(1-Math.exp(-dt*12));
+   }
+   g.visible=true;g.userData.rescueJob=this.row.job;
+   resetRoomAvatarPose(g);animateCharacter(g,dt,!!r.moving,r.bend>.45?'crouch':'walk');
+   // Both hands target the actual handle ends in world space.
+   const k=i===0?-.22:1.52,side=i===0?-1:1;
+   const x=q[0]+Math.sin(yaw)*k,z=q[2]+Math.cos(yaw)*k;
+   const handle=(s)=>new THREE.Vector3(x+Math.cos(yaw)*.24*s,q[1]-.08,z-Math.sin(yaw)*.24*s);
+   applyStretcherCrewPose(g,handle(side),handle(-side));
+  }
+ }
  clear(){
+  for(const g of this.rescueCrew){resetRoomAvatarPose(g);disposeCharacter(g);g.removeFromParent();}
+  this.rescueCrew=[];
   removeVehicleContactShadow(this.contactShadow);this.contactShadow=null;this.shadowPrepared=false;this.shadowModel=null;
   if(this.driver)disposeCharacter(this.driver);this.driver=null;this.driverSignature=null;this.driverPoseKey=null;
   this.station?.removeFromParent();this.truck?.removeFromParent();

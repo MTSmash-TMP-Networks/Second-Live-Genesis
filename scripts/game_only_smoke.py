@@ -1057,11 +1057,18 @@ class GameOnlyTest(unittest.TestCase):
             self.assertTrue(world.village.damage_npc(npc,'test',100,now[0]))
             self.assertEqual(npc['medicalState'],'waiting')
             self.assertEqual(world.village.corpses(now[0]+16.)[0]['slot'],identity)
-            phases=set();revived=False
+            phases=set();stages=set();revived=False
             for _ in range(600):
                 now[0]+=.25
                 service.tick(now[0])
                 phases.add(service.phase)
+                rescue=service.snapshot().get('rescue')
+                if rescue:
+                    stages.add(rescue['stage'])
+                    self.assertEqual(len(rescue['crew']),2)
+                    self.assertTrue(all(math.isfinite(v) for r in rescue['crew'] for v in r['position']))
+                    if rescue['stage']=='approach':self.assertIsNone(rescue['patient'])
+                    if rescue['stage']=='carry':self.assertEqual(rescue['patient'],rescue['stretcher'])
                 if npc['hp']>0:
                     if not revived:
                         self.assertLess(math.dist(npc['position'],service.station['exit']),3.)
@@ -1069,6 +1076,7 @@ class GameOnlyTest(unittest.TestCase):
                     for i in range(5):service.walk_step(npc,now[0],.05,world.blocked,{})
                     if npc.get('medicalState') is None:break
             self.assertTrue({'pickup','loading','transport','treating'}.issubset(phases),phases)
+            self.assertTrue({'exit','approach','lift','carry','load'}.issubset(stages),stages)
             self.assertTrue(revived)
             self.assertEqual(npc['slot'],identity);self.assertEqual(npc['life'],life+1)
             self.assertEqual(npc['hp'],100)
