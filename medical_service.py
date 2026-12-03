@@ -56,6 +56,44 @@ def hospital_at(x, z, native_profiles=None):
             'modelFit':{'hospital':spec}}
 
 
+def hospital_module_layout(station,profile):
+    """Transform actual metric module collision tiles to the shared world.
+
+    Modules are installed only after the build provides a verified layout.
+    All rotation is exact quarter-turn math; no guessed rotated AABBs.
+    """
+    if not station or not profile:return [],{}
+    origin=station['origin'];rows=[];states={}
+    for item in profile['layout']['modules']:
+        module=profile['modules'][item['asset']];q=item['quarter']
+        c,s=((1,0),(0,1),(-1,0),(0,-1))[q]
+        position=[origin[i]+item['position'][i] for i in range(3)]
+        ident='hospital-module:'+item['id']
+        def point(v):
+            return [position[0]+c*v[0]+s*v[2],position[1]+v[1],position[2]-s*v[0]+c*v[2]]
+        def box(bounds):
+            b,d=bounds
+            corners=[point([b[0]+x*d[0],b[1]+y*d[1],b[2]+z*d[2]]) for x in (0,1) for y in (0,1) for z in (0,1)]
+            lo=[min(p[i] for p in corners) for i in range(3)]
+            hi=[max(p[i] for p in corners) for i in range(3)]
+            return [[round(v,5) for v in lo],[round(hi[i]-lo[i],5) for i in range(3)]]
+        def collision(state):
+            return [{'id':ident+':'+str(i),'kind':'hospital-interior','hp':100,'solid':True,'constructionTile':True,
+                     'bounds':box(g['bounds']),'pieces':[{'bounds':box(p['bounds'])} for p in g['pieces']]}
+                    for i,g in enumerate(module[state])]
+        door_names=[d['name'] for d in module.get('doors',[])]
+        row={'id':ident,'asset':item['asset'],'hash':module['nativeHash'],'position':position,'yaw':q*math.pi/2,'doorNames':door_names}
+        if door_names:
+            triggers=[]
+            for d in module['doors']:
+                lo=[d['min'][i]-(.23 if i!=1 else .05) for i in range(3)]
+                size=[d['max'][i]-d['min'][i]+(.46 if i!=1 else .10) for i in range(3)]
+                triggers.append(box([lo,size]))
+            row['door']={'open':False,'enabled':True,'triggers':triggers,'bounds':triggers[0]}
+        rows.append(row);states[ident]={'closed':collision('closed'),'open':collision('open') if door_names else None}
+    return rows,states
+
+
 def choose_hospital(world):
     from free_world import block_bounds
     occupied = [p['bounds'] for p in world.solid_rows() if p.get('kind')!='street-furniture']
@@ -105,6 +143,8 @@ class MedicalService:
         self.collision_shape=service_vehicle_shape(world,'ambulance');self.bodyState={}
         init_service_health(self)
         self.station=choose_hospital(world)
+        self.interior,self.interior_states=hospital_module_layout(self.station,getattr(world,'native_buildings',{}).get('hospitalInterior'))
+        if self.station and self.interior:self.station['interior']=self.interior
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
         self.yaw=0.;self.speed=0.;self.phase='idle';self.patient=None
         self.path=[];self.search=None;self.walk_search=None;self.walk_patient=None
@@ -112,8 +152,31 @@ class MedicalService:
         self.plan_at=0.;self.walk_at=0.;self.reason='idle';self.job=0
         self.load_from=None;self.load_to=None;self.load_yaw=0.;self.load_duration=None
 
+    def interior_solids(self):
+        return [p for row in self.interior for p in self.interior_states[row['id']]['open' if row.get('door',{}).get('open') else 'closed']]
+
+    def interior_scene_key(self):
+        return tuple((r['id'],bool(r.get('door',{}).get('open'))) for r in self.interior)
+
+    def toggle_interior_door(self,player,key,now):
+        from free_world import need, distance_to_box
+        from village_structure import walker_overlap
+        item=next((r for r in self.interior if r['id']==key and r.get('door')),None)
+        need(item is not None,'Krankenhaustuer nicht vorhanden',404)
+        need(not player.get('vehicle') and not player.get('seat') and player.get('hp',100)>0,'Tuer nicht erreichbar',409)
+        need(now-player['edit_at']>=.12,'Bitte kurz warten',429)
+        door=item['door'];eye=[player['position'][0],player['position'][1]+1.4,player['position'][2]]
+        need(any(distance_to_box(eye,*b)<=3.2 and abs(player['position'][1]-b[0][1])<=.85 for b in door['triggers']),'Tuer ausser Reichweite')
+        opened=not door['open'];candidate=self.interior_states[key]['open' if opened else 'closed']
+        for actor in [*self.world.players.values(),*self.world.village.npcs]:
+            if actor.get('vehicle') or actor.get('hp',100)<=0:continue
+            b,s=self.world.body_box(actor['position'])
+            need(not any(walker_overlap(b,s,p) for p in candidate),'Tuerdurchgang blockiert',409)
+        door['open']=opened;self.world.revision+=1;player['edit_at']=now
+        return 'Tuer geoeffnet' if opened else 'Tuer geschlossen'
+
     def solids(self):
-        return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0] if self.station else []
+        return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0]+self.interior_solids() if self.station else []
 
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p
