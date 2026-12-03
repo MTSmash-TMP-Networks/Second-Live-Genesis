@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0);
 const keys=['Hips','Spine','Spine1','Spine2','Head','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand',
- 'LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','RightUpLeg','RightLeg','RightFoot','RightToeBase'];
+ 'LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','RightUpLeg','RightLeg','RightFoot','RightToeBase',
+ ...['Left','Right'].flatMap(side=>['Thumb','Index','Middle','Ring','Pinky'].flatMap(f=>[1,2,3].map(i=>side+'Hand'+f+i)))];
 export function roomRig(root){
  const r=root.userData.realistic;if(!r)return null;
  if(r.roomRig)return r.roomRig;
@@ -40,7 +41,7 @@ function bend(root,rig,side,upper,lower,end,d1,d2){
 }
 // Solve a two-joint arm to an actual cabin steering-wheel grip. The
 // elbow bends out/down rather than forcing the avatar through the dashboard.
-function armToWheel(root,rig,side,goal){
+function armToWheel(root,rig,side,goal,actualSide=false){
  const upper=rig[side+'Arm'],lower=rig[side+'ForeArm'],hand=rig[side+'Hand'];
  if(!upper||!lower||!hand)return;
  const shoulder=point(root,upper),elbow=point(root,lower),wrist=point(root,hand);
@@ -50,7 +51,7 @@ function armToWheel(root,rig,side,goal){
  if(distance<.01)return;
  const axis=delta.normalize(),reach=Math.max(Math.abs(a-b)+.006,Math.min(a+b-.006,distance));
  const along=(a*a+reach*reach-b*b)/(2*reach),bend=Math.sqrt(Math.max(0,a*a-along*along));
- const sign=Math.sign(shoulder.x)||(side==='Left'?-1:1);
+ const sign=actualSide?(Math.sign(shoulder.x)||(side==='Left'?-1:1)):(side==='Left'?-1:1);
  const normal=new THREE.Vector3(sign*.45,-1,.12);normal.addScaledVector(axis,-normal.dot(axis));
  if(normal.lengthSq()<1e-8)normal.set(sign,0,0);
  normal.normalize();
@@ -62,7 +63,7 @@ function armToWheel(root,rig,side,goal){
 // The same two-bone contact solve works on the lightweight distance rig.
 function cosmeticArmTo(root,side,goal){
  const u=root.userData,rig=roomRig(root);
- if(rig?.[side+'Hand']){armToWheel(root,rig,side,goal.toArray());return point(root,rig[side+'Hand']);}
+ if(rig?.[side+'Hand']){armToWheel(root,rig,side,goal.toArray(),true);return point(root,rig[side+'Hand']);}
  const index=side==='Left'?0:1,upper=u.arms?.[index],lower=u.elbows?.[index];
  if(!upper||!lower)return null;
  const shoulder=point(root,upper),elbow=point(root,lower),wrist=root.worldToLocal(lower.localToWorld(new THREE.Vector3(0,-.32,0)));
@@ -77,6 +78,31 @@ function cosmeticArmTo(root,side,goal){
  const q=new THREE.Quaternion().setFromUnitVectors(from,to).multiply(lower.getWorldQuaternion(new THREE.Quaternion()));
  remember(root,lower);lower.quaternion.copy(lower.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(q)).normalize();lower.updateWorldMatrix(true,true);
  return root.worldToLocal(lower.localToWorld(new THREE.Vector3(0,-.32,0)));
+}
+// The imported hand may have a palm joint beyond the wrist. Fit the
+// visual contact there, and articulate the authored finger chains rather
+// than leaving a straight, floating open hand. No finger/arm mesh is added.
+function palmLength(root,rig,side){
+ const wrist=rig?.[side+'Hand'],middle=rig?.[side+'HandMiddle1'];
+ return wrist&&middle?Math.min(.075,point(root,wrist).distanceTo(point(root,middle))*.65):0;
+}
+function posePropPalm(root,rig,side,contact,forward,normal){
+ const palm=palmLength(root,rig,side),goal=contact.clone().addScaledVector(forward,-palm);
+ const wrist=cosmeticArmTo(root,side,goal);
+ if(!wrist)return null;
+ const hand=rig?.[side+'Hand'],middle=rig?.[side+'HandMiddle1'];
+ if(hand&&middle){
+  aimBone(root,hand,middle,forward.toArray());
+  for(const finger of ['Index','Middle','Ring','Pinky']){
+   const a=rig[side+'Hand'+finger+1],b=rig[side+'Hand'+finger+2],c=rig[side+'Hand'+finger+3];
+   if(!a||!b)continue;
+   const bend=point(root,b).sub(point(root,a)).normalize().multiplyScalar(.65).addScaledVector(normal,.75);
+   aimBone(root,a,b,bend.toArray());
+   if(c)aimBone(root,b,c,forward.clone().multiplyScalar(-.25).addScaledVector(normal,.9).toArray());
+  }
+  return point(root,hand).lerp(point(root,middle),.65);
+ }
+ return wrist;
 }
 const gripCache=new WeakMap();
 export function avatarPropGrips(source,kind){
@@ -376,7 +402,8 @@ export function updateRoomAvatarProp(root,models,kind){
  const h=u.height||1,sign=Math.sign(right.x-left.x)||1;
  const goal=new THREE.Vector3(right.x*.48,right.y-.23*h,-.23*h);
  if(kind==='pistol'){goal.x=right.x*.85;goal.y=right.y-.23*h;goal.z=-.42*h;}
- const wrist=cosmeticArmTo(root,'Right',goal)||hand;
+ const forwardRight=new THREE.Vector3(0,-.8,-.6).normalize(),normalRight=new THREE.Vector3(-sign,0,0);
+ const wrist=posePropPalm(root,rig,'Right',goal,forwardRight,normalRight)||hand;
  const holder=entry.holder;holder.position.copy(wrist);holder.rotation.set(-.09,-sign*.12,0);
  if(entry.grips.left){
   const offset=entry.grips.left.clone().sub(entry.grips.right);
@@ -397,7 +424,9 @@ export function updateRoomAvatarProp(root,models,kind){
    entry.gripFit={rig,relative,reach:maxReach,yaw:bestYaw,pitch:bestPitch};
   }
   holder.rotation.set(entry.gripFit.pitch,entry.gripFit.yaw,0);
-  const target=offset.applyEuler(holder.rotation).add(wrist),actual=cosmeticArmTo(root,'Left',target);
+  const target=offset.applyEuler(holder.rotation).add(wrist);
+  const forwardLeft=new THREE.Vector3(sign*.45,.2,-.87).normalize().applyEuler(holder.rotation),normalLeft=new THREE.Vector3(0,1,0).applyEuler(holder.rotation);
+  const actual=posePropPalm(root,rig,'Left',target,forwardLeft,normalLeft);
   holder.userData.supportError=actual?actual.distanceTo(target):null;
  }else holder.userData.supportError=null;
  }
