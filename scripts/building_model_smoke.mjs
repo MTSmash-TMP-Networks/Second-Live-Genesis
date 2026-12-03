@@ -530,6 +530,55 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
  }
 }
 
+// Run the same walking support/obstruction functions used by the game.
+// No flying camera or assumed staircase can qualify a hospital layout.
+function hospitalModuleWalk(groups,size,doors,stairs=false){
+ const obstacles=groups.map((g,i)=>({...g,id:'hospital-profile:'+i,hp:100,constructionTile:true,cabinTile:true}));
+ const cells={};for(const [i,g] of obstacles.entries()){
+  const [b,d]=g.bounds;
+  for(let x=Math.floor(b[0]);x<=Math.floor(b[0]+d[0]);x++)for(let z=Math.floor(b[2]);z<=Math.floor(b[2]+d[2]);z++)(cells[x+':'+z]??=[]).push(i);
+ }
+ obstacles.spatial={cellSize:1,cells};
+ const step=.10,x0=-size[0]/2-.65,z0=-size[2]/2-.65;
+ const nx=Math.ceil((size[0]+1.3)/step),nz=Math.ceil((size[2]+1.3)/step);
+ const queue=[],seen=new Set(),round=v=>Math.round(v*1000)/1000;
+ const point=q=>[round(x0+q.x*step),round(q.y),round(z0+q.z*step)];
+ function add(x,z,y,parent=-1){
+  const k=x+':'+z+':'+Math.round(y*1000);if(seen.has(k))return;
+  seen.add(k);queue.push({x,z,y,parent});
+ }
+ // For doors, start directly in front of the measured leaves rather than
+ // finding an accidental alternative through the back/window of the room.
+ const center=doors.length?doors.reduce((a,d)=>a.map((v,i)=>v+(d.min[i]+d.max[i])/2/doors.length),[0,0,0]):null;
+ const axis=doors.length?((doors[0].max[0]-doors[0].min[0])<(doors[0].max[2]-doors[0].min[2])?0:2):null;
+ const sign=center?Math.sign(center[axis])||1:1;
+ if(center){
+  const p=center.slice();p[axis]+=sign*.55;
+  const x=Math.round((p[0]-x0)/step),z=Math.round((p[2]-z0)/step);
+  if(!freeBlocked(obstacles,x0+x*step,0,z0+z*step))add(x,z,0);
+ }else for(let x=0;x<=nx;x++)for(let z=0;z<=nz;z++){
+  if(x!==0&&x!==nx&&z!==0&&z!==nz)continue;
+  if(!freeBlocked(obstacles,x0+x*step,0,z0+z*step))add(x,z,0);
+ }
+ let highest=0;
+ for(let i=0;i<queue.length&&i<95000;i++){
+  const q=queue[i],p=point(q);highest=Math.max(highest,q.y);
+  const target=stairs?(p[1]>=3.30&&p[1]<=3.90&&(Math.abs(p[0])>=size[0]/2-.32||Math.abs(p[2])>=size[2]/2-.32)):
+   center&&sign*(center[axis]-p[axis])>.75&&Math.abs(p[2-axis]-center[2-axis])<.85&&p[1]<.50;
+  if(target){
+   const path=[];let at=i;while(at>=0){path.push(point(queue[at]));at=queue[at].parent;}
+   return {path:path.reverse(),highest,visited:queue.length};
+  }
+  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   const x=q.x+dx,z=q.z+dz;if(x<0||x>nx||z<0||z>nz)continue;
+   const wx=x0+x*step,wz=z0+z*step,y=freeGround(obstacles,wx,q.y+.30,wz);
+   if(y-q.y>.301||q.y-y>.301||freeBlocked(obstacles,wx,y,wz))continue;
+   add(x,z,y,i);
+  }
+ }
+ return {path:null,highest,visited:queue.length};
+}
+
 // Hospital interior originals. Publish exact metric extents and authored
 // door pivots for the later layout/collision integration, not guessed boxes.
 // These modules are not placed in the live world until a connected layout
@@ -574,10 +623,11 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
   const center=box.getCenter(new THREE.Vector3()),metric=new THREE.Group();
   raw.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));metric.add(raw);
   metric.updateWorldMatrix(true,true);
-  const closed=constructionFrameColliders(metric,[.20,.12,.20]);
+  const resolution=key==='hospital-stairs'?[.10,.06,.10]:[.20,.12,.20];
+  const closed=constructionFrameColliders(metric,resolution);
   const leaves=hospitalModuleDoorRig(metric,expectedDoors);
   poseNativeDoors(leaves,true);
-  const open=leaves.length?constructionFrameColliders(metric,[.20,.12,.20]):closed;
+  const open=leaves.length?constructionFrameColliders(metric,resolution):closed;
   poseNativeDoors(leaves,false);
   const nodes=[];
   raw.traverseVisible(node=>{
@@ -586,7 +636,13 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
    if(!bb.isEmpty())nodes.push({name:node.name,min:vec(bb.min),max:vec(bb.max)});
   });
   const doorLocal=doors.map(d=>({...d,position:d.position.map((v,i)=>round(v-[center.x,box.min.y,center.z][i])),min:d.min.map((v,i)=>round(v-[center.x,box.min.y,center.z][i])),max:d.max.map((v,i)=>round(v-[center.x,box.min.y,center.z][i]))}));
-  modules[key]={nativeHash,min:vec(box.min),max:vec(box.max),size:vec(size),doors:doorLocal,closed,open};
+  const stairs=key==='hospital-stairs';
+  const walking=stairs||doorLocal.length?hospitalModuleWalk(open,vec(size),doorLocal,stairs):null;
+  const closedWalk=doorLocal.length?hospitalModuleWalk(closed,vec(size),doorLocal):null;
+  modules[key]={nativeHash,min:vec(box.min),max:vec(box.max),size:vec(size),doors:doorLocal,closed,open,walking,closedWalk};
+  if(walking)console.log('Hospital walking path:',key,JSON.stringify({open:walking,closed:closedWalk}));
+  if(stairs&&!walking.path)console.warn('Hospital staircase needs finer measured tread/landing profile before layout activation');
+  if(doorLocal.length&&(!walking.path||closedWalk?.path))console.warn('Hospital door passage needs aperture/leaf alignment before layout activation:',key);
   console.log('Hospital geometry nodes:',key,JSON.stringify(nodes).slice(0,24000));
   console.log('Hospital collider budget:',key,closed.length,closed.reduce((n,g)=>n+g.pieces.length,0),open.length,open.reduce((n,g)=>n+g.pieces.length,0));
   console.log('Original hospital module:',key,JSON.stringify({nativeHash,size:vec(size),doors:doorLocal}));
