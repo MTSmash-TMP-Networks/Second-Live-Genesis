@@ -8,7 +8,7 @@ from village import Village, ROADS
 from village_event import VillageEvent
 from village_structure import prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
-from free_traffic import Traffic, SolidIndex, nearby_solids, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
+from free_traffic import Traffic, SolidIndex, nearby_solids, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from service_damage import ServiceDamage
@@ -974,7 +974,11 @@ class FreeWorld:
             box,size=self.body_box(other['position'],1.12 if other['stance']=='crouch' else 1.6)
             t=ray_box(origin,direction,box,size,reach)
             if t<stop:stop=t;target=other;target_block=None;target_scenery=None;target_npc=None;target_vehicle=None
+        tire_slot=None
         if target_vehicle is not None:
+            tire_t,tire_slot=vehicle_tire_ray(target_vehicle,origin,direction,min(scene_limit,reach,vehicle_entry+.12),ray_box)
+            if tire_slot is not None:stop=tire_t
+        if target_vehicle is not None and tire_slot is None:
             # Cabin targeting is an arcade rule, not a penetration model.
             # Do not let a target behind the nearest car absorb the shot.
             t=driver_game_ray(target_vehicle,origin,direction,min(scene_limit,reach,vehicle_entry+2.6),ray_box)
@@ -1004,6 +1008,12 @@ class FreeWorld:
             shot['driverHit']={'id':target_driver['id'],'hp':target_driver.get('driverHp',100),'defeated':defeated}
             return ('Fahrer besiegt' if defeated else 'Fahrer getroffen'),shot
         if target_vehicle is not None:
+            if tire_slot is not None:
+                burst=target_vehicle.setdefault('wheelBurst',[False]*4)
+                if not burst[tire_slot]:
+                    burst[tire_slot]=True;target_vehicle['tireBurstSeq']=target_vehicle.get('tireBurstSeq',0)+1
+                shot['tireHit']={'id':target_vehicle['id'],'wheel':tire_slot}
+                return 'Reifen geplatzt',shot
             point=[v+d*stop for v,d in zip(origin,direction)]
             zone=vehicle_zone(target_vehicle,point)
             self.traffic.hurt(target_vehicle,zone,max(1,round(damage*.5)),now)
