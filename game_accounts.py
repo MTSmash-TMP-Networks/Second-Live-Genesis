@@ -66,6 +66,47 @@ class AccountStore:
                 id INTEGER PRIMARY KEY CHECK(id=1),
                 player TEXT NOT NULL REFERENCES game_accounts(player),
                 email TEXT NOT NULL)''')
+            db.execute("""CREATE TABLE IF NOT EXISTS game_sms(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sender TEXT NOT NULL REFERENCES game_accounts(player),
+                recipient TEXT NOT NULL REFERENCES game_accounts(player),
+                message TEXT NOT NULL, created REAL NOT NULL, read_at REAL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS game_sms_inbox ON game_sms(recipient,id)")
+            db.execute("CREATE INDEX IF NOT EXISTS game_sms_sent ON game_sms(sender,id)")
+    def sms(self,player,data):
+        """Private, server-local mailboxes; never expose account IDs or email."""
+        op=data.get('action')
+        if op not in ('list','send','read'):raise CaptureError('Unbekannte SMS-Aktion',400)
+        now=time.time()
+        with self.capture.tx(op!='list') as db:
+            own=db.execute('SELECT room_slot FROM game_accounts WHERE player=?',(player,)).fetchone()
+            if not own:raise CaptureError('Bitte anmelden',401)
+            if op=='send':
+                slot=data.get('slot');message=data.get('message')
+                if type(slot) is not int or not isinstance(message,str):raise CaptureError('Empfaenger und Nachricht erforderlich',400)
+                message=message.strip()
+                if not 1<=len(message)<=500 or any(ord(ch)<32 and ch not in '\\n\\t' for ch in message):raise CaptureError('SMS muss 1 bis 500 Zeichen enthalten',400)
+                target=db.execute('SELECT player FROM game_accounts WHERE room_slot=?',(slot,)).fetchone()
+                if not target or target[0]==player:raise CaptureError('Empfaenger nicht vorhanden',404)
+                recent=db.execute('SELECT COUNT(*) FROM game_sms WHERE sender=? AND created>?',(player,now-60)).fetchone()[0]
+                if recent>=12:raise CaptureError('Zu viele SMS; bitte kurz warten',429)
+                db.execute('INSERT INTO game_sms(sender,recipient,message,created) VALUES (?,?,?,?)',(player,target[0],message,now))
+                # Bounded retention per participant: retain at most 1000
+                # sent messages, without truncating another sender's mailbox.
+                db.execute('DELETE FROM game_sms WHERE sender=? AND id NOT IN (SELECT id FROM game_sms WHERE sender=? ORDER BY id DESC LIMIT 1000)',(player,player))
+            elif op=='read':
+                through=data.get('through');slot=data.get('slot')
+                if type(through) is not int or through<0 or type(slot) is not int:raise CaptureError('Ungueltige Nachricht',400)
+                db.execute("""UPDATE game_sms SET read_at=? WHERE recipient=? AND read_at IS NULL AND id<=?
+                    AND sender=(SELECT player FROM game_accounts WHERE room_slot=?)""",(now,player,through,slot))
+            contacts=[{'slot':r[0],'nickname':r[1]} for r in db.execute('SELECT room_slot,nickname FROM game_accounts WHERE player<>? ORDER BY nickname COLLATE NOCASE',(player,))]
+            rows=db.execute("""SELECT m.id,m.message,m.created,m.read_at,a.room_slot,a.nickname,b.room_slot,b.nickname
+                FROM game_sms m JOIN game_accounts a ON a.player=m.sender JOIN game_accounts b ON b.player=m.recipient
+                WHERE m.sender=? OR m.recipient=? ORDER BY m.id DESC LIMIT 100""",(player,player)).fetchall()
+            messages=[{'id':r[0],'message':r[1],'created':r[2],'read':r[3] is not None,'from':r[4],'fromName':r[5],'to':r[6],'toName':r[7]} for r in reversed(rows)]
+            unread=db.execute('SELECT COUNT(*) FROM game_sms WHERE recipient=? AND read_at IS NULL',(player,)).fetchone()[0]
+            latest=db.execute('SELECT COALESCE(MAX(id),0) FROM game_sms WHERE recipient=?',(player,)).fetchone()[0]
+            return {'contacts':contacts,'messages':messages,'unread':unread,'latestIncoming':latest}
     def limit(self,ip):
         now=time.monotonic()
         with self.rate_lock:
