@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
-import {visibleModelBounds} from './model_fit.js';
+import {visibleModelBounds,hospitalModuleDoorRig,poseNativeDoors} from './model_fit.js';
 
 const originalProps=new Map();
 let propManifest=null;
 async function originalProp(item){
  const name=item.asset+'-png.glb',key=name+':'+item.hash;
- if(!/^prop-(shelf|checkout|chiller|fridge-row|workbench|wheelchair)-png\.glb$/.test(name)||!/^[a-f0-9]{64}$/.test(item.hash||''))throw Error('Invalid original furniture identity');
+ if(!/^(?:prop-(?:shelf|checkout|chiller|fridge-row|workbench|wheelchair)|hospital-(?:ward|theatre|reception|corridor|corridor-doors|corridor-tee|stairs))-png\.glb$/.test(name)||!/^[a-f0-9]{64}$/.test(item.hash||''))throw Error('Invalid original furniture identity');
  if(!originalProps.has(key)){
   const promise=(async()=>{
    propManifest??=fetch('/assets/polyhaven/world-models/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Furniture manifest '+r.status);return r.json();});
@@ -38,6 +38,28 @@ export function createOriginalInterior(item,origin=[0,0,0]){
  root.rotation.y=item.yaw||0;
  if(typeof window!=='undefined')originalProp(item).then(template=>root.add(template.clone(true))).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
  return root;
+}
+// A verified interior layout can instantiate original hospital modules
+// without per-frame GLB scanning, geometry cloning or extra shadow lights.
+export function createHospitalModule(item,origin){
+ const root=new THREE.Group();root.name='Hospital module '+item.id;
+ root.position.set(...item.position.map((v,i)=>v-origin[i]));root.rotation.y=item.yaw||0;
+ root.userData.hospitalOpen=!!item.door?.open;
+ root.userData.hospitalDoors=[];
+ if(typeof window!=='undefined')originalProp(item).then(template=>{
+  // Construct articulation in an unparented normalized metre frame.
+  const metric=new THREE.Group();metric.add(template.clone(true));
+  const doors=hospitalModuleDoorRig(metric,item.doorNames||[]);
+  poseNativeDoors(doors,root.userData.hospitalOpen);
+  root.userData.hospitalDoors=doors;root.add(metric);
+ }).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
+ return root;
+}
+export function updateHospitalModule(root,item){
+ root.userData.hospitalOpen=!!item.door?.open;
+}
+export function stepHospitalModule(root,dt){
+ poseNativeDoors(root.userData.hospitalDoors,root.userData.hospitalOpen,Math.min(1,1-Math.exp(-dt*12)));
 }
 function releaseInterior(root){
  if(!root.userData.nativeInterior)root.traverse(o=>{if(o.isMesh)o.geometry.dispose();if(o.isPointLight)o.dispose?.();});
