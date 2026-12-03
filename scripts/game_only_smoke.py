@@ -776,6 +776,28 @@ class GameOnlyTest(unittest.TestCase):
         self.assertTrue(walker_overlap([.18,.265,-.4],[.5,1.585,.5],part))
         self.assertFalse(walker_overlap([-.25,.265,-.4],[.5,1.585,.5],part))
 
+    def test_narrow_cabin_tread_toe_overhang_keeps_walls_solid(self):
+        from village_structure import construction_support, walker_overlap
+        pieces=[{'bounds':[[-.45,.20*(i+1)-.05,-.16*(i+1)],[.9,.05,.16]],'cabinTread':True}
+                for i in range(10)]
+        part={'bounds':[[-.45,0.,-1.6],[.9,2.,1.6]],'constructionTile':True,'pieces':pieces}
+        y=0.
+        for i in range(10):
+            z=-.16*i-.08
+            top=construction_support(part,0.,z,y+.30)
+            self.assertGreater(top,y)
+            self.assertLessEqual(top-y,.301)
+            self.assertFalse(walker_overlap([-.25,top+.015,z-.25],[.5,1.585,.5],part))
+            y=top
+        self.assertAlmostEqual(y,2.)
+        # Only thin tread geometry is exempt from toe overhang. A wall
+        # and a tall unsupported riser must never inherit the exemption.
+        wall={'bounds':[[.24,0.,-.5],[.12,2.,.5]]}
+        part['pieces'].append(wall)
+        self.assertTrue(walker_overlap([-.25,.215,-.33],[.5,1.585,.5],part))
+        part['pieces'].pop()
+        self.assertTrue(walker_overlap([-.25,.015,-.81],[.5,1.585,.5],part))
+
     def test_original_excavator_drives_pivots_and_parks_without_joining_traffic(self):
         from free_world import FreeWorld
         from village_structure import load_native_buildings
