@@ -50,7 +50,7 @@ export class RoomPhysics {
       if(!state.objects[id]){if(e){this.remove(e);this.entries.delete(id);}continue;}
       const sizeKey=spec.imported?spec.s.join(',')+':'+Number(!!spec.mounted):null;
       if(!e||e.ref!==b||e.sizeKey!==sizeKey){if(e)this.remove(e);e=this.add(b.p,spec.s,id==='window'||spec.decor||spec.mounted);if(id==='surface_rug')e.col.setSensor(true);if(b.q)e.body.setRotation({x:b.q[0],y:b.q[1],z:b.q[2],w:b.q[3]},true);e.ref=b;e.sizeKey=sizeKey;this.entries.set(id,e);}
-      if(id==='window')continue;
+      if(id==='window'){e.col.setEnabled(!state.window_open);continue;}
       if(id===held){if(!e.held){e.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased,true);e.col.setSensor(true);e.held=true;}e.body.setNextKinematicTranslation(vector(holdPoint));e.body.setNextKinematicRotation({x:holdRotation[0],y:holdRotation[1],z:holdRotation[2],w:holdRotation[3]});}
       else if(e.held){e.body.setBodyType(spec.decor||spec.mounted?RAPIER.RigidBodyType.Fixed:RAPIER.RigidBodyType.Dynamic,true);e.col.setSensor(id==='surface_rug');e.body.setLinvel(vector(b.v),true);e.body.setAngvel({x:0,y:0,z:0},true);e.held=false;}
     }
