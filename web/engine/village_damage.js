@@ -153,7 +153,7 @@ export function walkerPrismOverlap(a,s,part){
  if(part.constructionTile){
   const [b,d]=part.bounds,foot=a[1]-.015;
   if(!a.every((x,j)=>x<b[j]+d[j]-1e-8&&x+s[j]>b[j]+1e-8))return false;
-  return part.pieces.some(q=>!(q.bounds[0][1]<=foot+.031&&q.bounds[0][1]+q.bounds[1][1]<=foot+.301)&&villagePrismOverlap(a,s,q));
+  return part.pieces.some(q=>!(q.bounds[0][1]+q.bounds[1][1]<=foot+.301)&&villagePrismOverlap(a,s,q));
  }
  if(part.stairAxis===undefined){
   if(part.nativeFloor&&part.stairLanding){
