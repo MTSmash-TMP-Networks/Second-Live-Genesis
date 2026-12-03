@@ -331,7 +331,7 @@ for(const key of ['workshop','hospital','fuel']){
 // parcel. No generated building, excavator, cabin or fence replacements.
 profiles.construction={};
 function cabinStairPath(cabin,box){
- const obstacles=cabin.upperOpened.map((g,i)=>({...g,id:'cabin:'+i,hp:100,constructionTile:true}));
+ const obstacles=cabin.upperOpened.map((g,i)=>({...g,id:'cabin:'+i,hp:100,constructionTile:true,cabinTile:true}));
  const [door,dim]=cabin.upper.bounds[0],axis=cabin.upper.axis==='x'?0:2,across=2-axis,side=cabin.upper.side;
  const front=door[axis]+(side>0?dim[axis]:0),floor=door[1];
  const step=.05,x0=box.min.x-.85,z0=box.min.z-.85;
