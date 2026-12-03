@@ -66,6 +66,41 @@ try{
  assert.equal(result.first,'ryan');assert.equal(result.second,'ethan');assert.equal(result.same,true);assert.equal(result.outfit,'tee');assert.ok(result.visible);
  assert.equal(result.contact.length,6);assert.ok(result.contact.every(v=>v.kind==='pistol'?v.supportError===null:v.supportError<=.14));
  assert.equal(result.staff,'daniel');assert.ok(result.formal&&result.greeting&&result.walking&&result.ended);
+ const hospital=await page.evaluate(async()=>{
+  const {createHospitalModule,updateHospitalModule,stepHospitalModule,CharacterStudio}=await import('/engine/renderer.bundle.js');
+  const response=await fetch('/assets/polyhaven/hospital-interior-profile.json');
+  if(!response.ok)throw Error('Missing hospital layout HTTP '+response.status);
+  const profile=await response.json(),layout=profile.layout;
+  if(!layout?.verified)throw Error('Hospital layout not verified');
+  const studio=new CharacterStudio(),nodes=[];
+  try{
+   for(const item of layout.modules){
+    const module=profile.modules[item.asset];
+    const node=createHospitalModule({...item,hash:module.nativeHash,yaw:item.quarter*Math.PI/2,doorNames:module.doors.map(d=>d.name),door:{open:false}},[0,0,0]);
+    studio.scene.add(node);nodes.push(node);
+   }
+   for(let i=0;i<600;i++){
+    const error=nodes.find(n=>n.userData.modelError);
+    if(error)throw Error(error.name+': '+error.userData.modelError);
+    if(nodes.every(n=>n.children.length))break;
+    await new Promise(r=>setTimeout(r,100));
+   }
+   if(nodes.some(n=>!n.children.length))throw Error('Hospital browser GLB timeout');
+   let leaves=0;
+   for(const node of nodes){
+    const doors=node.userData.hospitalDoors||[];
+    leaves+=doors.length;
+    const before=doors.map(d=>d.pivot.position.clone());
+    updateHospitalModule(node,{door:{open:true}});stepHospitalModule(node,1);
+    if(doors.some((d,i)=>d.pivot.position.distanceTo(before[i])<.20))throw Error('Original hospital door did not move: '+node.name);
+    updateHospitalModule(node,{door:{open:false}});stepHospitalModule(node,1);
+    if(doors.some((d,i)=>d.pivot.position.distanceTo(before[i])>.001))throw Error('Hospital door reset: '+node.name);
+   }
+   return {modules:nodes.length,leaves,levels:layout.levels};
+  }finally{for(const node of nodes)node.removeFromParent();studio.clear();}
+ });
+ assert.ok(hospital.modules>=7&&hospital.leaves>=10&&hospital.levels[1]-hospital.levels[0]>3);
+ console.log('Browser original hospital interiors and moving door leaves:',hospital);
  assert.deepEqual(external,[]);assert.deepEqual(security,[]);
  console.log('Browser Rocketbox preview, outfit swap, identity swap and local-only loading:',result);
 }finally{await browser.close();}
