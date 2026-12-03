@@ -582,6 +582,22 @@ class Village:
             return
         print('Construction site not placed: no free level roadside parcel; existing builds preserved',flush=True)
 
+    def fall_fence(self,p,sign):
+        if p.get('fallSign'):return
+        sign=1 if sign>=0 else -1
+        p['fallSign']=sign
+        x,y,z=p['position'];angle=p['yaw'];b,d=p['bounds']
+        co,si=abs(math.cos(angle)),abs(math.sin(angle))
+        width=d[0] if co>=si else d[2]
+        depth=d[1]
+        cx=x+math.sin(angle)*sign*depth/2;cz=z+math.cos(angle)*sign*depth/2
+        w=co*width+si*depth;l=si*width+co*depth
+        box=[[cx-w/2,y,cz-l/2],[w,.12,l]]
+        # Low, traversable contact surface; no active rigid-body budget.
+        self.construction['colliders'].append({'id':p['id']+':fallen','kind':'construction-part',
+            'asset':'construction-fence','fallenFence':True,'hp':100,'constructionTile':True,
+            'bounds':box,'pieces':[{'bounds':box}]})
+
     def cabin_colliders(self,opened):
         return self._cabin_states[int(opened)] if self._cabin_states else []
 
