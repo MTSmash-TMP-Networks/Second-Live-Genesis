@@ -429,7 +429,6 @@ export function updateRoomAvatarProp(root,models,kind){
   const actual=posePropPalm(root,rig,'Left',target,forwardLeft,normalLeft);
   holder.userData.supportError=actual?actual.distanceTo(target):null;
  }else holder.userData.supportError=null;
- }
  holder.visible=true;holder.updateWorldMatrix(true,true);return holder;
 }
 
