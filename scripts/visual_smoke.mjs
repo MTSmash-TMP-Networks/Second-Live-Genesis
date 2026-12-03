@@ -2179,3 +2179,16 @@ console.log('Wheel-specific braking trails, normal steering, variable opacity, a
  marks.dispose();assert.equal(scene.children.length,0);
 }
 console.log('Surface-specific tread, correct pavement height, stationary burnout, wheel speed and bounded smoke/dust verified');
+{
+ const scene=new THREE.Scene(),marks=new BrakeTrails(scene,32),root=new THREE.Group();
+ const terrain={half:5,step:5,heights:Array(9).fill(0),lakes:[]};
+ const row={id:'rim',kind:'sedan',spawnSeq:0,wheelContact:[true,true,true,true],wheelSurface:['asphalt','asphalt','asphalt','asphalt'],
+  wheelBurst:[true,false,false,false],wheelSkid:[0,0,0,0],wheelSpin:[0,0,0,0]};
+ for(let i=0;i<20;i++){marks.step(row,root,terrain,8,.05);marks.advance(.05);}
+ assert.ok(marks.particlePool.some(p=>p.spark&&p.age<p.life),'moving bare rim produces pooled sparks');
+ assert.equal(marks.count,0,'no rubber track from a burst rim');
+ marks.forget(row.id);for(let i=0;i<20;i++)marks.advance(.05);
+ assert.equal(marks.particles.count,0);
+ marks.dispose();assert.equal(scene.children.length,0);
+}
+console.log('Burst rim sparks use bounded pooled particles without leaving rubber marks');
