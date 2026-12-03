@@ -423,8 +423,7 @@ class Traffic:
         for i,(kind,color) in enumerate(zip(kinds,colors)):
             route=self.routes[i%4];d=(.19+.29*(i//4))*route.length
             x,z,yaw=route.sample(d)
-            parked=i==10
-            if parked:x,z,yaw=5.8,133.,0.
+            parked=False
             driver={**DEFAULT_AVATAR,'model':[1,14,5,18,3,13,4,16,2,15,6][i]}
             c={'id':'car-'+str(i+1),'kind':kind,'assetModel':models[i],'color':color,'position':[x,terrain.height(x,z)+.085,z],'yaw':yaw,
                'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':i%4,'d':d,'cruise':5.6+(i%3)*.65,
@@ -436,6 +435,11 @@ class Traffic:
     def place_initial(self,world):
         from vehicle_service import TowService
         self.service=TowService(self,world)
+        parking=(self.service.station or {}).get('taxiParking')
+        if parking:
+            taxi=self.cars.get('car-11')
+            if taxi:taxi.update(position=parking['position'][:],yaw=parking['yaw'],parked=True)
+            b,s=parking['bounds'];self.tire_surfaces.add_rect(b[0],b[2],s[0],s[2],'parking')
         static=self.static(world)
         for key,c in list(self.cars.items()):
             if not self.occupied(world,c,c['position'],c['yaw'],static):continue

@@ -269,7 +269,7 @@ export function worldPixelRatio(width,height,base,profile){
  return Math.max(.45,Math.min(base*profile.resolution,Math.sqrt(profile.maxPixels/Math.max(1,width*height))));
 }
 export class FreeWorldView{
- constructor(){
+ constructor({deferModels=false}={}){
   this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,45,85);
   this.hemi=new THREE.HemisphereLight(0xffffff,0x77876a,1.0);this.sunlight=new THREE.DirectionalLight(0xffffff,2.1);this.moonlight=new THREE.DirectionalLight(0x9bb9ec,.18);
   this.scene.add(this.hemi,this.sunlight,this.moonlight,this.sunlight.target);
@@ -285,10 +285,10 @@ export class FreeWorldView{
   this.weather=new FreeWeather(this.scene,this.sky,freeBox,freeRay);
   this.phase=0.5;this.phaseTime=0;this.effects=new ShotEffects(this.scene,Math.max(...Object.values(layout.weaponReach)));this.models=new RoomModels(this.scene);this.models.root.name='Shared Free World models';this.modelRefs=new Map();
   this.heldModels=new RoomModels(this.scene);this.heldModels.root.name='Local object placement preview';this.heldModels.root.visible=false;this.heldAsset=null;
-  this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
+  this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.textureJobs=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
   const box=(p,s,m)=>{const o=new THREE.Mesh(this.cube,m);o.position.set(...p);o.scale.set(...s);this.scene.add(o);return o;};
   this.impactMarks=new FreeWorldImpactMarks();this.impactProxies=new Map();this.impactProxyMaterial=new THREE.MeshBasicMaterial({visible:false});
-  this.terrainRoot=new THREE.Group();this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
+  this.terrainRoot=new THREE.Group();this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
   const iceMap=terrainTexture(false),iceMaterial=new THREE.MeshStandardMaterial({map:iceMap,vertexColors:true,roughness:.84});
   for(let side=0;side<4;side++)this.terrainRoot.add(iceCliff(side,iceMaterial));
   iceGate(this.scene,box,iceMap);
@@ -304,6 +304,77 @@ export class FreeWorldView{
   this.performance=profile;this.scene.userData.worldPerformance=profile;
   this.traffic.performance=profile;this.nature.performance=profile;this.weather.performance=profile;
   this.detailAt=-Infinity;this.lastSunShadow=-Infinity;
+ }
+ async prepareSpawn({position=layout.spawn,needs,blocks=[],signal,onProgress=()=>{}}={}){
+  // Use the live view and its existing GLB/template owners. Await only
+  // shared surface assets and the immediate entry area, never every town
+  // building, resident or moving vehicle in the 300 m world.
+  const player={x:position[0],y:position[1],z:position[2]},radius=needs?.radius??55;
+  const aborted=()=>{if(signal?.aborted)throw new DOMException('Laden abgebrochen','AbortError');};
+  const tasks=[],observe=(label,status,error,retryable=false)=>tasks.push({label,status,error,retryable});
+  const promise=(label,job)=>{const entry={value:'loading',error:null};Promise.resolve(job).then(()=>entry.value='ready',e=>{entry.value='error';entry.error=e;});observe(label,()=>entry.value,()=>entry.error);};
+  promise('Geländetexturen',this.nature.assetReady);promise('Vegetationsmodelle',this.nature.vegetation.assetReady);
+  for(const name of needs?.service||[]){
+   const view=['hospital','ambulance'].includes(name)?this.traffic.medical:this.traffic.service;
+   observe(name,()=>view.modelStatus[name],()=>view.modelErrors[name]);
+  }
+  for(const name of needs?.world||[]){
+   const view=name==='traffic-light'?this.traffic.signals:name==='street-lamp'?this.village.roads:null;
+   if(name==='traffic-light')observe('Ampeln',()=>view.modelStatus,()=>view.modelError);
+   else if(name==='street-lamp')observe('Straßenlaternen',()=>view.lampModelStatus,()=>view.lampModelError);
+   else observe(name,()=>this.village.modelStatus[name],()=>this.village.modelErrors[name]);
+  }
+  const distance=a=>Math.hypot(a.row.position[0]-player.x,a.row.position[2]-player.z);
+  const carNames=new Set((needs?.cars||[]).map(c=>c.model));
+  const cars=[...this.traffic.cars.values()].filter(a=>distance(a)<=radius&&carNames.has(a.row.assetModel||a.row.kind)).sort((a,b)=>distance(a)-distance(b)).slice(0,3);
+  for(const a of cars){
+   const wanted=(a.row.assetModel||a.row.kind)+':0';
+   // A previous hotel-window pass may have missed this car's distant LOD.
+   // The foreground requests its original LOD0, which can still be present;
+   // only a failed attempt for that exact level is a preparation failure.
+   observe('Fahrzeug · '+(a.row.assetModel||a.row.kind),()=>a.loadStatus==='ready'&&a.lod===0?'ready':a.loadStatus==='fallback'&&a.wanted===wanted?'error':'loading',()=>a.loadError);
+  }
+  // Existing shared avatars are promoted in place. The normal distance
+  // scheduler retains all other actors and continues streaming after entry.
+  const actors=[...this.peers.values()].filter(a=>!a.target.dead&&Math.hypot(a.g.position.x-player.x,a.g.position.z-player.z)<=24).sort((a,b)=>a.g.position.distanceToSquared(new THREE.Vector3(player.x,player.y,player.z))-b.g.position.distanceToSquared(new THREE.Vector3(player.x,player.y,player.z))).slice(0,2);
+  for(const a of actors)observe('Person im Startbereich',()=>a.g.userData.realisticStatus==='ready'?'ready':a.g.userData.realisticStatus==='fallback'?'error':'loading',()=>a.g.userData.realisticError);
+  for(const [id,e] of this.models.entries){
+   const block=this.modelRefs.get(id);if(!block)continue;const {p,s}=freeBounds(block);
+   if(Math.hypot(Math.max(0,Math.abs(p[0]-player.x)-s[0]/2),Math.max(0,Math.abs(p[2]-player.z)-s[2]/2))<=radius){
+    if(e.status==='error')this.models.retry(id);
+    observe(e.row.name||'Platziertes Modell',()=>this.models.entries.get(id)?.status||'error',()=>this.models.entries.get(id)?.error,true);
+   }
+  }
+  const textureKeys=new Set();
+  for(const block of blocks){
+   if(!block.texture||block.model||(block.hp??100)<=0)continue;const {p,s}=freeBounds(block);
+   if(Math.hypot(Math.max(0,Math.abs(p[0]-player.x)-s[0]/2),Math.max(0,Math.abs(p[2]-player.z)-s[2]/2))>radius)continue;
+   const key=block.texture+':'+(block.hp??100);if(textureKeys.has(key))continue;textureKeys.add(key);
+   const previous=this.textureJobs.get(key);if(previous?.status==='error')this.loadBlockTexture(key,previous.id,previous.load,this.materials.get(key));
+   const cancel=()=>this.textureJobs.get(key)?.controller.abort();signal?.addEventListener('abort',cancel,{once:true});
+   const job=this.textureJobs.get(key);job?.promise.finally(()=>signal?.removeEventListener('abort',cancel)).catch(()=>{});
+   observe('Eigene Blocktextur',()=>this.textureJobs.get(key)?.status||'error',()=>this.textureJobs.get(key)?.error||'Textur nicht verfügbar',true);
+  }
+  const started=performance.now();
+  while(true){
+   aborted();const now=performance.now();
+   const failed=tasks.find(t=>['fallback','error','profile-mismatch','degraded'].some(v=>String(t.status()).startsWith(v)));
+   if(failed){const error=Error(failed.label+': '+(failed.error()||'Originalmodell konnte nicht vorbereitet werden.'));error.preloadRetryable=failed.retryable;throw error;}
+   const ready=tasks.filter(t=>String(t.status()).startsWith('ready')||t.status()==='legacy').length;
+   onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+' Komponenten im Startbereich',ratio:tasks.length?ready/tasks.length:1});
+   if(ready===tasks.length)break;
+   if(now-started>120000)throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
+   const next=cars.find(a=>!(a.loadStatus==='ready'&&a.lod===0)&&!a.pending);if(next)this.traffic.load(next,0);
+   if(!actors.some(a=>a.g.userData.realisticStatus==='loading')){const a=actors.find(a=>a.g.userData.realisticStatus!=='ready');if(a)this.replacePeerDetail(a,true);}
+   // Preserve the full renderer profile. These calls prepare visibility and
+   // shader state around the spawn; they do not advance a player session.
+   this.updateSky(now,player,false);this.village.updateRange(player,this.viewRange?.radius||radius);
+   await new Promise((resolve,reject)=>{
+    const cancel=()=>{clearTimeout(timer);signal?.removeEventListener('abort',cancel);reject(new DOMException('Laden abgebrochen','AbortError'));};
+    const timer=setTimeout(()=>{signal?.removeEventListener('abort',cancel);resolve();},80);signal?.addEventListener('abort',cancel,{once:true});
+   });
+  }
+  aborted();this.updateSky(performance.now(),player,false);this.traffic.step(0,player,null,true,this.trafficNight,performance.now(),false);this.step(0,player,null,false);
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
  setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.traffic.terrain=doc;this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.nature.set(doc,visual);this.weather.terrain=doc;this.village.setTerrain(doc);}
@@ -344,15 +415,18 @@ export class FreeWorldView{
  material(id,load,hp=100){
   const key=(id||'default')+':'+hp;if(this.materials.has(key))return this.materials.get(key);
   const m=new THREE.MeshStandardMaterial({color:id?0xffffff:0xe4e9ed,roughness:.86});m.color.multiplyScalar(.45+.55*hp/100);this.materials.set(key,m);
-  if(id&&load){
-   const generation=this.generation;
-   Promise.resolve().then(()=>load(id)).then(blob=>createImageBitmap(blob)).then(bitmap=>{
-    if(generation!==this.generation||this.materials.get(key)!==m){bitmap.close?.();return;}
-    const c=document.createElement('canvas');c.width=bitmap.width;c.height=bitmap.height;c.getContext('2d').drawImage(bitmap,0,0);bitmap.close?.();
-    const tex=new THREE.CanvasTexture(c);tex.colorSpace=THREE.SRGBColorSpace;this.textures.set(key,tex);m.map=tex;m.needsUpdate=true;
-   }).catch(e=>console.warn('Free World texture:',e.message));
-  }
+  if(id&&load)this.loadBlockTexture(key,id,load,m);
   return m;
+ }
+ loadBlockTexture(key,id,load,material){
+  const generation=this.generation,controller=new AbortController(),job={id,load,controller,status:'loading',error:null};this.textureJobs.set(key,job);
+  const timer=setTimeout(()=>controller.abort(),30000);
+  job.promise=Promise.resolve().then(()=>load(id,controller.signal)).then(blob=>createImageBitmap(blob)).then(bitmap=>{
+   if(controller.signal.aborted||generation!==this.generation||this.materials.get(key)!==material){bitmap.close?.();throw new DOMException('Textur nicht mehr benötigt','AbortError');}
+   const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;canvas.getContext('2d').drawImage(bitmap,0,0);bitmap.close?.();
+   const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;this.textures.get(key)?.dispose();this.textures.set(key,texture);material.map=texture;material.needsUpdate=true;job.status='ready';
+  }).catch(error=>{job.status='error';job.error=error.name==='AbortError'?'Texturladen wurde unterbrochen. Bitte erneut versuchen.':String(error.message||error);if(error.name!=='AbortError')console.warn('Free World texture:',job.error);throw error;}).finally(()=>clearTimeout(timer));
+  job.promise.catch(()=>{});return job.promise;
  }
  setBlocks(blocks,revision,load,loadModel){
   this.revision=revision;
@@ -373,7 +447,7 @@ export class FreeWorldView{
   }
   this.models.sync(rows,(id,signal)=>loadModel(this.modelRefs.get(id)?.model,signal));
   const used=new Set(groups.keys());
-  for(const [key,m] of this.materials)if(!used.has(key)){m.dispose();this.materials.delete(key);this.textures.get(key)?.dispose();this.textures.delete(key);}
+  for(const [key,m] of this.materials)if(!used.has(key)){this.textureJobs.get(key)?.controller.abort();this.textureJobs.delete(key);m.dispose();this.materials.delete(key);this.textures.get(key)?.dispose();this.textures.delete(key);}
   const obj=new THREE.Object3D();
   for(const group of groups.values()){
    const mesh=new THREE.InstancedMesh(this.cube,this.material(group[0].texture,load,group[0].hp??100),group.length);mesh.castShadow=true;mesh.receiveShadow=true;
@@ -627,6 +701,7 @@ export class FreeWorldView{
   }else if(this.local)this.local.visible=false;
  }
  clear(){
+  for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();
   this.weather.clear();this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();

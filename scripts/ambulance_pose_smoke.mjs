@@ -1,0 +1,105 @@
+// Bounded pose regressions, with the original ambulance crew GLBs in the
+// full build. Image decoding is irrelevant to skeletal contact in this gate.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {roomRig,resetRoomAvatarPose,applyRoomAvatarPose,applyStretcherCrewPose} from './avatar_room_pose.js';
+import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,disposeCharacter} from './character.js';
+import {stabilizePatrolClip} from './realistic_character.js';
+import {resolveRocketboxLook} from './rocketbox_look.js';
+import {applyVehicleDriverPose} from './free_traffic.js';
+import catalog from './rocketbox_manifest.json';
+
+const local=(root,node)=>root.worldToLocal(node.getWorldPosition(new THREE.Vector3()));
+const names=['Left','Right'];
+function saveBones(root){const saved=[];root.traverse(o=>{if(o.isBone)saved.push([o,o.position.clone(),o.quaternion.clone()]);});return saved;}
+function restored(root,saved){resetRoomAvatarPose(root);for(const [bone,p,q] of saved){assert.ok(bone.position.distanceTo(p)<1e-7,bone.name+' position reset');assert.ok(1-Math.abs(bone.quaternion.dot(q))<1e-7,bone.name+' rotation reset');}}
+function checkCrew(root,label){
+ const rig=roomRig(root),position=root.position.clone(),rotation=root.quaternion.clone();
+ let contacts=0,maxError=0;
+ for(const yaw of [0,Math.PI,.73])for(const member of [0,1])for(const height of [.65,1.05,1.23]){
+  resetRoomAvatarPose(root);
+  const q=[3,height,-5],k=member===0?-.54:1.84,handleK=member===0?-.39:1.69;
+  root.position.set(q[0]+Math.sin(yaw)*k,0,q[2]+Math.cos(yaw)*k);root.rotation.set(0,yaw+(member===0?Math.PI:0),0);
+  root.updateMatrixWorld(true);
+  const saved=saveBones(root),feet=names.map(side=>local(root,rig[side+'Foot'])),footQ=names.map(side=>rig[side+'Foot'].getWorldQuaternion(new THREE.Quaternion()));
+  const shoulders=names.map(side=>local(root,rig[side+'Arm'])),sideOrder=Math.sign(shoulders[0].x-shoulders[1].x);
+  const lengths=names.map(side=>[local(root,rig[side+'Arm']).distanceTo(local(root,rig[side+'ForeArm'])),local(root,rig[side+'ForeArm']).distanceTo(local(root,rig[side+'Hand']))]);
+  const handles=[-1,1].map(side=>new THREE.Vector3(q[0]+Math.sin(yaw)*handleK+Math.cos(yaw)*.24*side,q[1]-.08,q[2]+Math.cos(yaw)*handleK-Math.sin(yaw)*.24*side));
+  // Deliberately reverse input order for the opposing bearer. Assignment
+  // must be made from actual shoulder and target coordinates, not names.
+  if(member===0)handles.reverse();
+  const expected=handles.map(p=>root.worldToLocal(p.clone())).sort((a,b)=>(b.x-a.x)*sideOrder);
+  applyStretcherCrewPose(root,...handles);
+  const palms=names.map(side=>{const p=local(root,rig[side+'Hand']),middle=rig[side+'HandMiddle1'];return middle?p.lerp(local(root,middle),.65):p;});
+  assert.ok((palms[0].x-palms[1].x)*sideOrder>.2,label+': crossed stretcher hands');
+  for(const [i,side] of names.entries()){
+   const error=palms[i].distanceTo(expected[i]);maxError=Math.max(maxError,error);
+   assert.ok(error<.025,`${label} ${side} ${height} m grip error ${error}`);
+   assert.ok(local(root,rig[side+'Foot']).distanceTo(feet[i])<.015,label+': planted foot moved');
+   assert.ok(1-Math.abs(rig[side+'Foot'].getWorldQuaternion(new THREE.Quaternion()).dot(footQ[i]))<1e-6,label+': sole tilted');
+   const elbow=local(root,rig[side+'ForeArm']),shoulder=local(root,rig[side+'Arm']),wrist=local(root,rig[side+'Hand']);
+   assert.ok((elbow.x-(shoulders[0].x+shoulders[1].x)/2)*(i?-sideOrder:sideOrder)>0,label+': inward elbow crossed torso');
+   assert.ok(Math.abs(shoulder.distanceTo(elbow)-lengths[i][0])<1e-4&&Math.abs(elbow.distanceTo(wrist)-lengths[i][1])<1e-4,label+': limb stretched');
+   contacts++;
+  }
+  restored(root,saved);
+ }
+ root.position.copy(position);root.quaternion.copy(rotation);
+ return {label,contacts,maxError};
+}
+function fixture(reversed){
+ const root=new THREE.Group(),pivot=new THREE.Group(),model=new THREE.Group();root.add(pivot);pivot.add(model);
+ pivot.rotation.y=reversed?Math.PI:0;
+ const bone=(parent,name,p)=>{const b=new THREE.Bone();b.name='mixamorig'+name;b.position.set(...p);parent.add(b);return b;};
+ const hips=bone(model,'Hips',[0,.96,0]);bone(hips,'Head',[0,.65,0]);
+ for(const [i,side] of names.entries()){
+  const sign=i?1:-1,thigh=bone(hips,side+'UpLeg',[sign*.10,-.04,0]),shin=bone(thigh,side+'Leg',[0,-.43,0]),foot=bone(shin,side+'Foot',[0,-.42,0]);bone(foot,side+'ToeBase',[0,-.04,-.15]);
+  const arm=bone(hips,side+'Arm',[sign*.20,.48,0]),elbow=bone(arm,side+'ForeArm',[0,-.29,0]),hand=bone(elbow,side+'Hand',[0,-.26,0]);
+  for(const finger of ['Index','Middle','Ring','Pinky']){const a=bone(hand,side+'Hand'+finger+'1',[0,-.06,0]),b=bone(a,side+'Hand'+finger+'2',[0,-.025,0]);bone(b,side+'Hand'+finger+'3',[0,-.02,0]);}
+ }
+ root.userData.realistic={model,pivot,morphMeshes:[]};root.updateMatrixWorld(true);return root;
+}
+for(const reversed of [false,true]){
+ const root=fixture(reversed),rig=roomRig(root);
+ console.log('Stretcher pose:',checkCrew(root,reversed?'reversed bone convention':'native bone convention'));
+ for(const angle of [-1.1,0,1.1]){
+  applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:true,wheel:{center:[0,.9,-.35],radius:.18,angle}});
+  const shoulders=names.map(side=>local(root,rig[side+'Arm'])),wrists=names.map(side=>local(root,rig[side+'Hand']));
+  assert.ok((wrists[0].x-wrists[1].x)*(shoulders[0].x-shoulders[1].x)>0,'Named arm convention crossed steering grips');
+  resetRoomAvatarPose(root);
+ }
+}
+
+if(process.argv[2]){
+ globalThis.self=globalThis;
+ globalThis.createImageBitmap=async()=>({width:1,height:1,close(){}});
+ globalThis.Image=class{set src(value){this.height=1;queueMicrotask(()=>this.onload?.());}};
+ for(const id of ['noah','mia','emma']){
+  const entry=catalog.models.find(m=>m.id===id),bytes=readFileSync(join(process.argv[2],entry.file));
+  const sha=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+  assert.equal(sha,entry.sha,'Pinned original '+entry.file);assert.equal(bytes.length,entry.size);
+  const gltf=await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'');
+  const a={...DEFAULT_CHARACTER,model:catalog.models.indexOf(entry)+1},look=resolveRocketboxLook(a,CHARACTER_OPTIONS);
+  const model=gltf.scene,mixer=new THREE.AnimationMixer(model),actions={};
+  for(const name of ['idle','walk'])actions[name]=mixer.clipAction(stabilizePatrolClip(gltf.animations.find(c=>c.name.toLowerCase()===name),model));
+  actions.idle.play();mixer.update(0);model.updateMatrixWorld(true);
+  const bounds=new THREE.Box3().setFromObject(model,true),center=bounds.getCenter(new THREE.Vector3()),nativeHeight=bounds.max.y-bounds.min.y;
+  const root=createCharacter(a,{legacyOnly:true,lowDetail:true,villageNpc:true}),pivot=new THREE.Group(),offset=new THREE.Group();
+  offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);pivot.rotation.y=Math.PI;pivot.scale.setScalar(look.height/nativeHeight);pivot.add(offset);root.add(pivot);
+  root.userData.realistic={model,pivot,mixer,actions,current:actions.idle,parts:[],morphMeshes:[],look,height:look.height,nativeHeight,time:0};root.userData.body.visible=false;
+  actions.walk.setEffectiveWeight(0).setEffectiveTimeScale(0).play();root.updateMatrixWorld(true);
+  console.log('Original ambulance crew:',checkCrew(root,id));
+  const rig=roomRig(root),seat={position:[-.43,.2782,0],hip:[-.43,.68,0],scale:.82,wheel:[-.43,1.05,-.36],wheelRadius:.18};
+  for(const steer of [-.5,0,.5]){
+   applyVehicleDriverPose(root,seat,steer);
+   const shoulder=names.map(side=>local(root,rig[side+'Arm'])),hands=names.map(side=>local(root,rig[side+'Hand']));
+   assert.ok((hands[0].x-hands[1].x)*(shoulder[0].x-shoulder[1].x)>0,id+': crossed driver arms');
+   for(const p of hands){const world=root.localToWorld(p.clone());assert.ok(Math.abs(world.distanceTo(new THREE.Vector3(...seat.wheel))-seat.wheelRadius*Math.hypot(.9,.27))<.035,id+': steering rim contact');}
+  }
+  disposeCharacter(root);
+ }
+}else console.log('Original crew GLBs run in the full avatar build stage.');

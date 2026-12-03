@@ -230,7 +230,8 @@ export class VegetationView{
   this.root=new THREE.Group();this.root.name='Natural ground vegetation';root.add(this.root);
   this.uniforms={plantTime:{value:0},plantWind:{value:.6}};
   this.doc=null;this.boxes=[];this.roads=[];this.sites=[];this.batches=[];this.pool=new Map();this.fallback=new Map();this.models=new Map();this.cards=new Map();this.last=null;this.key='';
-  if(typeof document!=='undefined')this.load().catch(e=>console.warn('Optional vegetation:',e.message||e));
+  this.assetReady=typeof document!=='undefined'?this.load():Promise.resolve();
+  this.assetReady.catch(e=>console.warn('Optional vegetation:',e.message||e));
  }
  async load(){
   const response=await fetch('/assets/polyhaven/vegetation/manifest.json',{cache:'no-store'});if(!response.ok)return;

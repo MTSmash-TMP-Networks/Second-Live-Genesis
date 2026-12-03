@@ -127,10 +127,18 @@ def hospital_module_layout(station,profile):
         if module.get('damage'):
             row['parts']=parts
             for part in parts:repair_metadata(part,station,profile,item['id'])
-            # The terminal stair keeps its build-verified protected landing.
-            # Stairs have no removable object assemblies of their own.
+            # Use the same measured collision cells for structural damage as
+            # for walking. Original floors, walls and stairs retain independent
+            # persistent HP; empty space inside a compound tile stays empty.
+            # The terminal stair keeps its build-verified landing geometry.
             groups=collision_source['closed'] if item.get('terminal') else module['damage']['static']
             static=collision('closed',groups)
+            for i,part in enumerate(static):
+                part.update(id=ident+':structure-'+str(i),stage=0,building='hospital',
+                            hospitalDamage=True,hospitalStructure=True,hospitalModule=ident)
+                if part['bounds'][1][1]<=.31:part['repairSurface']=True
+                repair_metadata(part,station,profile,item['id'])
+            row['structureParts']=static
             states[ident]={'static':static,'objects':shapes}
         else:
             states[ident]={'closed':collision('closed'),'open':collision('open') if door_names else None}
@@ -163,6 +171,7 @@ def choose_hospital(world):
     service = world.traffic.service
     if service and service.station:
         occupied.append(service.station['bounds'])
+        if service.station.get('taxiParking'):occupied.append(service.station['taxiParking']['bounds'])
     # Reserve an unused, level site near a road without replacing scenery.
     preferred=((-33.,-93.),(-9.,-93.),(15.,-93.),(-30.,18.),
                (-24.,84.),(-24.,108.),(27.,15.),(42.,18.),(18.,-30.))
@@ -211,6 +220,8 @@ class MedicalService:
         init_service_health(self)
         self.station=choose_hospital(world)
         self.interior_profile=getattr(world,'native_buildings',{}).get('hospitalInterior')
+        from hospital_damage import split_shell_storeys
+        split_shell_storeys(self.station,self.interior_profile)
         self.interior,self.interior_states=hospital_module_layout(self.station,self.interior_profile)
         self.interior_architecture=hospital_interior_architecture(self.station,self.interior_profile)
         from hospital_damage import repair_metadata
@@ -222,7 +233,8 @@ class MedicalService:
             if part['id'].startswith('hospital-interior:floor-'):part['repairSurface']=True
             repair_metadata(part,self.station,self.interior_profile)
             self.interior_static.append(part)
-        self.interior_parts=self.interior_static+[p for row in self.interior for p in row.get('parts',[])]
+        self.interior_parts=self.interior_static+[p for row in self.interior
+            for p in (*row.get('parts',()),*row.get('structureParts',()))]
         if self.station:
             for part in self.station['parts']:
                 if part.get('solid'):repair_metadata(part,self.station,self.interior_profile)
@@ -241,7 +253,7 @@ class MedicalService:
         for row in self.interior:
             state=self.interior_states[row['id']]
             if 'static' in state:
-                solids.extend(state['static'])
+                solids.extend(p for p in state['static'] if p.get('hp',100)>0)
                 solids.extend(p for p in row['parts'] if p.get('hp',100)>0)
             else:
                 solids.extend(state['open' if row.get('door',{}).get('open') else 'closed'])
@@ -410,19 +422,22 @@ class MedicalService:
             t=max(0.,min(1.,t))
             return [x+(y-x)*t for x,y in zip(a,b)]
         # Rear-door area -> patient -> kneel/lift -> carry back -> load.
+        # The stretcher's feet are .65 m below its patient anchor. Keep them
+        # above the terrain and carry the real grips near the bearers' hips.
+        carry_height,rest_height=1.05,.65
         if age<.5:
-            stage='exit';q=start[:];height=.60;moving=False
+            stage='exit';q=start[:];height=carry_height;moving=False
         elif age<.5+walk:
-            stage='approach';q=blend(start,dest,(age-.5)/walk);height=.60;moving=True
+            stage='approach';q=blend(start,dest,(age-.5)/walk);height=carry_height;moving=True
         elif age<2.+walk:
             stage='lift';q=dest[:];u=(age-.5-walk)/1.5
-            height=.60*(1.-max(0.,1.-abs(2*u-1.)));moving=False
+            height=carry_height-(carry_height-rest_height)*max(0.,1.-abs(2*u-1.));moving=False
         elif age<2.+2*walk:
-            stage='carry';q=blend(dest,start,(age-2.-walk)/walk);height=.60;moving=True
+            stage='carry';q=blend(dest,start,(age-2.-walk)/walk);height=carry_height;moving=True
         else:
             stage='load';u=max(0.,min(1.,age-(2.+2*walk)))
             q=blend(start,[start[0]-math.sin(self.yaw)*1.15,start[1],start[2]-math.cos(self.yaw)*1.15],u)
-            height=.60+.18*u;moving=False
+            height=carry_height+.18*u;moving=False
         ground=self.world.terrain.height(q[0],q[2])
         q[1]=max(ground,dest[1] if stage=='lift' else ground)+height
         # The existing stretcher mesh is centered .65 m behind the
@@ -433,7 +448,7 @@ class MedicalService:
             x,z=q[0]+dx*k,q[2]+dz*k
             y=self.world.terrain.height(x,z)
             crew.append({'id':i,'position':[x,y,z],'yaw':yaw+(math.pi if i==0 else 0.),
-                         'moving':moving,'bend':max(0.,1.-height/.60) if stage=='lift' else 0.})
+                         'moving':moving,'bend':max(0.,(carry_height-height)/(carry_height-rest_height)) if stage=='lift' else 0.})
         patient=None
         if stage in ('carry','load'):patient=q[:]
         elif stage=='lift' and age>=1.25+walk:patient=q[:]

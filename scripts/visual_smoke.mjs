@@ -1684,6 +1684,21 @@ console.log('Hospital switches to the original imported model without duplicate 
 
 {
  const scene=new THREE.Scene(),view=new VehicleServiceView(scene,true,{originalOnly:true});
+ const part={id:'hospital-module:ward:structure-0',hospitalStructure:true,solid:true,hp:100,bounds:[[2,12,2],[1,1,1]]};
+ view.station=new THREE.Group();view.stationRow={parts:[],interior:[{structureParts:[part]}]};
+ view.updateStationDamage();assert.equal(view.damageDebris,undefined,'An intact original hospital has no fragment resources');
+ part.hp=0;view.updateStationDamage();assert.equal(view.damageDebris.items.length,5,'Original-only module damage must emit visible fragments too');
+ view.updateStationDamage();assert.equal(view.damageDebris.items.length,5,'A repeated snapshot cannot replay an impact');
+ part.hp=100;view.updateStationDamage();assert.equal(view.damageDebris.items.length,0,'A completed repair clears matching fragments');
+ view.clear();assert.equal(scene.children.length,0);
+ view.stationRow={parts:[{...part,id:'hospital:shell-old:storey-2',hp:0}],interior:[]};view.updateStationDamage();
+ assert.equal(view.damageDebris,null,'Joining an already damaged world must not replay old destruction');
+ view.clear();
+}
+console.log('Original hospital destruction emits bounded fragments once and clears them on repair or departure');
+
+{
+ const scene=new THREE.Scene(),view=new VehicleServiceView(scene,true,{originalOnly:true});
  const origin=[7,0,9],module={id:'hospital-module:reception',asset:'hospital-reception',hash:'a'.repeat(64),position:origin,yaw:0,parts:[]};
  const architecture=[
   {id:'hospital-interior:floor-0-0',bounds:[[7,.02,9],[4,.10,4]],color:'#d1dce0',solid:true,hp:100},
@@ -1754,7 +1769,8 @@ console.log('Hospital exact instanced floor repair and independent original chai
   assert.ok(start>=0&&end>start,'Missing production selector '+name);
   return game.slice(start,end);
  };
- const player={x:0,y:0,z:0},eye=()=>[0,1.5,0],direction=()=>[0,0,-1];
+ let gaze=[0,0,-1];
+ const player={x:0,y:0,z:0},eye=()=>[0,1.5,0],direction=()=>gaze;
  const selectors=new Function('freeRay','freeNearbyObstacles','player','playerEye','dir',
   'const FREE_LAYOUT={reach:4};const freeOwn=b=>b?.ownerSlot===1;'+
   extract('freeObstacles','freeWalkBlocked')+
@@ -1773,12 +1789,28 @@ console.log('Hospital exact instanced floor repair and independent original chai
  }
  state.obstacles=[];damaged.hp=100;
  assert.equal(selectors.repair(state),null,'Intact original does not request repair');
+ const structural={id:'hospital-module:ward:structure-1',bounds:[[-.5,0,-2],[1,3,.2]],solid:true,hp:0,hospitalStructure:true,building:'hospital'};
+ state.hospital.interior[0].structureParts=[structural];
+ assert.equal(selectors.repair(state)?.id,structural.id,'Destroyed original wall remains repairable independently of furniture');
+ structural.hp=100;assert.equal(selectors.repair(state),null);
  for(const kind of ['lamp','signal']){
   const street={id:'street:'+kind,kind:'street-furniture',bounds:[[-.2,0,-2],[.4,3,.3]],hp:0};
   const outside={blocks:[],scenery:[],obstacles:[],streetObjects:[street]};
   assert.equal(selectors.repair(outside)?.id,street.id,'Destroyed '+kind+' stays selectable');
   street.hp=100;assert.equal(selectors.repair(outside),null);
  }
+ const fence={id:'construction:3',asset:'construction-fence',hp:0,fallSign:1,bounds:[[-1,0,-3.4],[2,2,.25]]};
+ const fallen={id:fence.id+':fallen',hp:100,fallenFence:true,bounds:[[-1,0,-3.4],[2,.12,2.1]]};
+ const site={id:'village-construction',kind:'construction-site',parts:[fence],colliders:[fallen]};
+ const construction={blocks:[],scenery:[site],obstacles:[fallen]};
+ assert.equal(selectors.repair(construction)?.id,fence.id,'Standing footprint selects its destroyed fence');
+ gaze=[0,-.6,-.8];
+ assert.equal(selectors.repair(construction)?.id,fence.id,'Looking down at the fallen original selects the same authoritative fence');
+ construction.obstacles.push({id:'obstruction',hp:100,bounds:[[-1,.3,-1.2],[2,2,.2]]});
+ assert.equal(selectors.repair(construction),null,'An intact scene object occludes the fallen fence repair');
+ construction.obstacles=[];fence.hp=100;delete fence.fallSign;site.colliders=[];
+ assert.equal(selectors.repair(construction),null,'A restored panel no longer offers the fallen target');
+ gaze=[0,0,-1];
  const leaf={id:'hospital-module:entry:door-left',doorLeaf:true,hp:100,bounds:[[-.3,0,-1.5],[.6,2.4,.15]]};
  const entry={id:'hospital-module:entry',parts:[leaf],door:{enabled:true,open:true,bounds:[[-1,0,-2.5],[2,2.5,.1]]}};
  const doorway={blocks:[],scenery:[],obstacles:[leaf],hospital:{interior:[entry]}};

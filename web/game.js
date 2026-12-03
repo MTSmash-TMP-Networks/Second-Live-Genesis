@@ -1,9 +1,17 @@
 import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
+import { WorldPreloader, WorldLoadingOverlay, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed } from './world-preload.js';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
+const worldLoading=new WorldLoadingOverlay(document);
+const worldPreloader=new WorldPreloader({onBackground:progress=>{
+ const node=$('world-preload-status');if(!node)return;
+ node.hidden=!started||!!freeState||!!lobbyState||lobbyTransition||progress.phase==='paused'||progress.phase==='error'||progress.phase==='ready'&&!worldPreloader.completed.size;
+ if(!node.hidden)node.textContent=progress.phase==='ready'?'Startdateien im Zwischenspeicher':'Startbereich wird im Hintergrund vorgeladen · '+progress.completed+' / '+progress.files+' Dateien';
+}});
+let worldPreparation=null,worldBackgroundRequest=null,worldBackgroundAt=-Infinity,worldTransitionRecovery=false;
 let renderer=null, physicsWorld=null, graphicsReady=false;
 let flashlightOn=false;
 let equipped=null, xrEntering=false, xrReturnFirst=true, posture=null, scopeZoom=false, lastWheel=-Infinity;
@@ -346,19 +354,26 @@ async function lobbyRequest(data,keepalive=false){
 async function enterLobby(){
  if(!lobbyEnabled||lobbyState||freeState||lobbyTransition||busy||held||posture)return;
  lobbyTransition=true;chooseWeapon('none');clearControls();$('notice').textContent='Hotelflur wird verbunden …';
+ worldLoading.open('Hotelflur betreten');worldLoading.update({phase:'Hotelsitzung wird verbunden',detail:'Dein Zimmer bleibt gespeichert.'});
+ let joined=false;
  try{
+  await nextPaint();
   const result=await lobbyRequest({action:'enter'});
+  joined=true;
   if(!lobbyDoor(result.slot)||!Array.isArray(result.position)||!lobbyWalkable(result.position[0],result.position[2])||typeof result.lease!=='string')throw Error('Ungültige Flursitzung');
+  worldLoading.update({phase:'Hotelflur wird vorbereitet',detail:'Räume und Gäste werden geladen.'});
+  await nextPaint();
   lobbyState={slot:result.slot,lease:result.lease,online:result.online,capacity:result.capacity,lastOK:performance.now(),sending:false};
-  resetRoomWindow();resetHotelViews();renderer.lobby.restoreProjection();renderer.lobby.setOwn(result.slot,accountProfile);renderer.lobby.setRooms(result.rooms||[]);renderer.lobby.sync(result.peers||[]);renderer.lobby.syncNpc(result.npc);renderer.syncHallFacades(result.facades||[],result.slot,state);
+  resetRoomWindow(true);resetHotelViews();renderer.lobby.restoreProjection();renderer.lobby.setOwn(result.slot,accountProfile);renderer.lobby.setRooms(result.rooms||[]);renderer.lobby.sync(result.peers||[]);renderer.lobby.syncNpc(result.npc);renderer.syncHallFacades(result.facades||[],result.slot,state);
   Object.assign(player,{x:result.position[0],y:0,z:result.position[2],yaw:result.yaw,pitch:0,vy:0,stance:'walk',eyeHeight:1.65});
   resetGreeting();
   audio.play('door');updateWorldStatus();$('notice').textContent='Willkommen im Hotelflur. Dein Zimmer: '+lobbyDoor(result.slot).number;
- }catch(e){$('notice').textContent=e.message||'Hotelflur nicht erreichbar';}
- finally{lobbyTransition=false;clearControls();}
+ }catch(e){$('notice').textContent=e.message||'Hotelflur nicht erreichbar';if(joined)recoverWorldTransition('Die Hotelsitzung wurde bestätigt. Die Ansicht wird neu aufgebaut.');}
+ finally{lobbyTransition=worldTransitionRecovery;if(!worldTransitionRecovery)worldLoading.close();clearControls();framePacer.reset();}
 }
 function returnToRoom(message='Du bist wieder in deinem Zimmer.',notify=true){
  const old=lobbyState;if(!old)return;
+ if(worldPreparation?.hall===old){worldPreparation.controller.abort();worldLoading.cancelAction?.();}
  lobbyState=null;lobbyTransition=false;resetRoomWindow();resetHotelViews();renderer.lobby.clear();resetGreeting();clearControls();player.y=0;player.vy=0;player.stance='walk';player.eyeHeight=1.65;
  const spawn=HOTEL_LAYOUT.spawn.p,candidates=[[0,-3.8],[-.8,-3.6],[.8,-3.6],[spawn[0],spawn[2]]];
  for(let z=-3.8;z<=4;z+=.65)for(let x=-4;x<=4;x+=.65)candidates.push([x,z]);
@@ -369,7 +384,7 @@ function returnToRoom(message='Du bist wieder in deinem Zimmer.',notify=true){
  if(notify)lobbyRequest({action:'leave',lease:old.lease},true).catch(()=>{});
 }
 async function updateLobby(){
- const visit=lobbyState;if(!visit||visit.sending||lobbyTransition)return;
+ const visit=lobbyState;if(!visit||visit.sending||lobbyTransition&&!(worldPreparation?.hall===visit&&worldPreparation.phase!=='joining'))return;
  const now=performance.now(),interval=document.hidden?1000:!canPlay()||!document.hasFocus()?500:LOBBY_LAYOUT.pollMilliseconds;
  if(now-(visit.lastPollAt??-Infinity)<interval-5)return;
  visit.lastPollAt=now;visit.sending=true;
@@ -508,11 +523,11 @@ function wantsWindow(){
  if(posture?.sleeping||studioOpen||document.hidden||state.curtains_closed&&renderer.curtainProgress>.995)return false;
  return player.x<1.5||dir()[0]<-.2;
 }
-function resetRoomWindow(){
+function resetRoomWindow(preserveView=false){
  roomViewEpoch++;
  roomWorldPending?.abort?.();roomWindowPending?.abort?.();
  roomWorldPending=roomWindowPending=null;roomWorldAt=roomWindowAt=roomStatusAt=-Infinity;
- if(roomPreview)freeView?.clear();
+ if(roomPreview&&!preserveView)freeView?.clear();
  roomWorld=roomPreview=null;roomClockError=roomWindowError='';roomWorldDirty=true;
  renderer?.setWindowWorld(null);
  $('hotel-world-status').hidden=true;
@@ -558,6 +573,7 @@ function applyRoomPreview(result){
  freeView??=new FreeWorldView();
  if(!roomPreview){
   freeView.clear();
+  void freeView.village.loadModels();
   freeView.setPerformance(new WorldPerformance(0).profile);
   roomPreview={revision:-1,blocks:[],scenery:[],roads:[],station:null,hospital:null};
   renderer.setWindowWorld(freeView,(time,camera,dt)=>{
@@ -573,7 +589,7 @@ function applyRoomPreview(result){
  if(Object.hasOwn(result,'serviceStation'))s.station=result.serviceStation;
  if(Object.hasOwn(result,'hospital'))s.hospital=result.hospital;
  if(Array.isArray(result.blocks)||Array.isArray(result.scenery)){
-  const rows=s.blocks.concat(s.scenery,s.station?[s.station]:[],s.hospital?[s.hospital]:[]);
+  const rows=s.blocks.concat(s.scenery,s.station?[s.station]:[],s.hospital?[s.hospital]:[],s.station?.taxiParking?[s.station.taxiParking]:[]);
   freeView.setVegetationObstacles(rows,s.roads);freeView.setWeatherObstacles([]);
  }
  if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
@@ -583,12 +599,13 @@ function applyRoomPreview(result){
  freeView.traffic.signals.sync(result.trafficSignals||[]);
  freeView.village.roads.setDamage(result.streetFurniture||{});
  freeView.traffic.service.sync(s.station,result.towTruck,result.trafficTime,now);
+ freeView.traffic.syncParking(s.station?.taxiParking||null);
  freeView.traffic.medical?.sync(s.hospital,result.ambulance,result.trafficTime,now);
  freeView.sync([...(result.peers||[]).filter(p=>!p.vehicle),...(result.npcs||[]),...(result.corpses||[])]);
  syncRoomClock();s.revision=result.revision;
 }
 async function pollRoomWindow(){
- if(document.hidden||!inSharedRoom()||!roomWorld||roomWindowPending||!wantsWindow())return;
+ if(document.hidden||!inSharedRoom()||!roomWorld||roomWindowPending||renderer?.worldWarmupPending||!wantsWindow())return;
  const now=performance.now();
  if(now-roomWindowAt<2000)return;
  const epoch=roomViewEpoch,profile=accountProfile,controller=new AbortController();
@@ -599,6 +616,7 @@ async function pollRoomWindow(){
    priority:'low',headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({revision:roomPreview?.revision??-1})});
   if(!response.ok)throw Error('Vorschau HTTP '+response.status);
   const data=await response.json();
+  await renderer.waitForWorldPreparation(controller.signal);
   if(!currentRoomRequest(epoch,profile))return;
   applyRoomPreview(data);roomWindowError='';
  }catch(e){
@@ -630,6 +648,7 @@ async function pollRoomWorld(){
   roomWorld={...data,received:performance.now()};roomClockError='';
   renderer.setWorldDaylight(data.dayPhase,state.decor||{});
   syncRoomClock();
+  void preloadWorldInHotel();
   if(generationChanged)renderer.windowPreparedAt=-Infinity;
   void pollRoomWindow();
   if(posture?.sleeping&&sleeping){
@@ -1137,10 +1156,19 @@ function freeRepairTarget(s,whole=false){
  const parts=s.structureParts||[],trees=(s.scenery||[]).filter(b=>b.kind==='tree'&&b.hp>0);
  const origin=playerEye(),reach=FREE_LAYOUT.reach;
  const inReach=b=>b.bounds[0].every((v,i)=>origin[i]>=v-reach&&origin[i]<=v+b.bounds[1][i]+reach);
- const serviceRows=[...(s.serviceStation?.parts||[]),...(s.hospital?.parts||[]),...(s.hospital?.interior||[]).flatMap(row=>row.parts||[]),...(s.hospital?.interiorArchitecture||[])];
+ const serviceRows=[...(s.serviceStation?.parts||[]),...(s.hospital?.parts||[]),...(s.hospital?.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])]),...(s.hospital?.interiorArchitecture||[])];
  const serviceParts=serviceRows.filter(p=>p.solid&&inReach(p)).map(p=>({...p,kind:'service-part'}));
  const streetParts=s.streetObjects||[];
- const nearby=(s.structureGroups?s.structureGroups.filter(inReach).flatMap(group=>group.parts):parts).concat(serviceParts,streetParts).filter(inReach);
+ const fenceParts=(s.scenery||[]).filter(row=>row.kind==='construction-site').flatMap(row=>{
+  const fallenPanels=new Map((row.colliders||[]).filter(c=>c.fallenFence).map(c=>[c.id,c]));
+  return (row.parts||[]).filter(p=>p.asset==='construction-fence').flatMap(p=>{
+   const part={...p,kind:'construction-fence'},fallen=fallenPanels.get(p.id+':fallen');
+   // Both the original standing footprint and the visible fallen panel can
+   // select the same authoritative repair; other live scenery still occludes.
+   return fallen?[part,{...part,bounds:fallen.bounds,pieces:fallen.pieces}]:[part];
+  });
+ });
+ const nearby=(s.structureGroups?s.structureGroups.filter(inReach).flatMap(group=>group.parts):parts).concat(serviceParts,streetParts,fenceParts).filter(inReach);
  // Keep destroyed originals targetable while every intact scene obstacle
  // still occludes repairs, including construction walls and original rooms.
  const occluders=freeNearbyObstacles(freeObstacles(s),player.x,player.z,reach).filter(p=>(p.hp??100)>0);
@@ -1148,7 +1176,7 @@ function freeRepairTarget(s,whole=false){
  if(!hit)return null;
  const part=nearby.find(b=>b.id===hit.id);
  if(part){
-  if(part.kind==='street-furniture')return part.hp<100?part:null;
+  if(part.kind==='street-furniture'||part.kind==='construction-fence')return part.hp<100?part:null;
   if(part.kind==='service-part')return (part.hp??100)<100||whole&&serviceRows.some(p=>p.solid&&p.building===part.building&&(p.hp??100)<100)?part:null;
   if(part.stage>0||whole&&(s.scenery||[]).some(b=>b.id===part.building&&Object.keys(b.damage||{}).length))return part;
   return null;
@@ -1225,6 +1253,7 @@ async function loadFreeHeldModel(h,signal){
  if(!r.ok)throw Error('Modell nicht verfügbar');return r.arrayBuffer();
 }
 function freeTextureHeaders(){return protectedGame?{'X-SecondLive-Token':token}:{};}
+function freePrepareHeaders(){return {...freeTextureHeaders(),...(worldPreparation?.hall&&worldPreparation.phase!=='joining'?{'X-SecondLive-World-Prepare-Lease':worldPreparation.hall.lease}:{})};}
 async function freeRequest(data,keepalive=false){
  // Acknowledge cached collision geometry. Normal polls carry only an integer.
  if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1};
@@ -1235,11 +1264,11 @@ async function freeRequest(data,keepalive=false){
 }
 async function loadFreeModel(id,signal){
  if(!id)throw Error('Modell nicht verfügbar');
- const r=await fetch('/api/free-world/model/'+encodeURIComponent(id),{headers:freeTextureHeaders(),credentials:'same-origin',cache:'no-store',signal});
+ const r=await fetch('/api/free-world/model/'+encodeURIComponent(id),{headers:freePrepareHeaders(),credentials:'same-origin',cache:'no-store',signal});
  if(!r.ok)throw Error('Modell nicht verfügbar');return r.arrayBuffer();
 }
-async function loadFreeTexture(id){
- const r=await fetch('/api/free-world/texture/'+encodeURIComponent(id),{headers:freeTextureHeaders(),credentials:'same-origin',cache:'no-store'});
+async function loadFreeTexture(id,signal){
+ const r=await fetch('/api/free-world/texture/'+encodeURIComponent(id),{headers:freePrepareHeaders(),credentials:'same-origin',cache:'no-store',signal});
  if(!r.ok)throw Error('Textur nicht verfügbar');return r.blob();
 }
 function applyFreeSnapshot(s,result,initial=false){
@@ -1268,6 +1297,7 @@ function applyFreeSnapshot(s,result,initial=false){
  s.ambulance=result.ambulance||null;s.serviceVehicles=[s.towTruck,s.ambulance].filter(Boolean);
  freeView.traffic.medical?.sync(s.hospital||null,s.ambulance,result.trafficTime,performance.now());
  freeView.traffic.service.sync(s.serviceStation||null,s.towTruck,result.trafficTime,performance.now());
+ freeView.traffic.syncParking(s.serviceStation?.taxiParking||null);
  const previousSeat=s.seat?.id||null,nextSeat=result.seat?.id||null,seatChanged=previousSeat!==nextSeat;
  s.seat=result.seat||null;
  if(initial||result.life!==s.life||result.corrected||seatChanged||vehicleChanged){
@@ -1306,10 +1336,13 @@ function applyFreeSnapshot(s,result,initial=false){
   rebuildFreeObstacles(s);
   // A cosmetic impact does not invalidate the rain/roof spatial cache.
   if(!s.collisionPacket||s.weatherCollisionPacket!==s.collisionPacket){freeView.setWeatherObstacles(s.obstacles);s.weatherCollisionPacket=s.collisionPacket;}
-  freeView.setVegetationObstacles(s.blocks.concat(s.scenery||[],s.serviceStation?[s.serviceStation]:[],s.hospital?[s.hospital]:[]),s.villageRoads||[]);
+  freeView.setVegetationObstacles(s.blocks.concat(s.scenery||[],s.serviceStation?[s.serviceStation]:[],s.hospital?[s.hospital]:[],s.serviceStation?.taxiParking?[s.serviceStation.taxiParking]:[]),s.villageRoads||[]);
  }
  // Set obstacles before terrain: vegetation is generated once on entry.
- if(result.terrain)freeView.setTerrain(s.terrain,result.terrainVisual);
+ if(result.terrain){
+  if(initial&&worldPreparation?.terrainKey===JSON.stringify(result.terrain)&&worldPreparation.earthKey===JSON.stringify(result.terrainEdits||[])){s.terrain=freeView.terrain;}
+  else freeView.setTerrain(s.terrain,result.terrainVisual);
+ }
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits);
  if(Array.isArray(result.impacts))s.impacts=result.impacts;
  freeView.syncImpactMarks(s.impacts||[],s.blocks,s.scenery||[]);
@@ -1336,39 +1369,149 @@ function applyFreeSnapshot(s,result,initial=false){
  if(initial||vehicleChanged||seatChanged||snapshotStart-(s.hudAt??-Infinity)>=150){s.hudAt=snapshotStart;updateWorldStatus();updateFreeUI();}
  if(!initial)freePhasePeak('snapshot',snapshotStart);
 }
+async function prepareWorldSnapshot(hall,signal){
+ const controller=new AbortController(),cancel=()=>controller.abort(),timer=setTimeout(()=>controller.abort(),20000);
+ signal?.addEventListener('abort',cancel,{once:true});
+ try{
+  checkAbort(signal);
+  const response=await fetch('/api/free-world/prepare',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
+   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify(hall?{lease:hall.lease}:{})});
+  const result=await response.json();if(!response.ok){const e=Error(result.error||'Weltvorbereitung nicht erreichbar');e.status=response.status;throw e;}
+  if(!Array.isArray(result.spawn)||result.spawn.length!==3||!result.spawn.every(Number.isFinite)||!result.terrain||!Array.isArray(result.scenery)||!Array.isArray(result.blocks)||!Array.isArray(result.vehicles))throw Error('Ungültige Weltvorbereitung');
+  return result;
+ }catch(e){if(signal?.aborted)throw abortError();if(e.name==='AbortError')throw Error('Weltvorbereitung antwortet nicht. Bitte erneut versuchen.');throw e;}
+ finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
+}
+async function preloadWorldInHotel(){
+ if(!inSharedRoom()||studioOpen||worldBackgroundRequest||!backgroundAllowed()||performance.now()-worldBackgroundAt<30000)return;
+ const controller=new AbortController(),profile=accountProfile;worldBackgroundRequest=controller;worldBackgroundAt=performance.now();
+ try{const snapshot=await prepareWorldSnapshot(null,controller.signal);if(inSharedRoom()&&profile===accountProfile&&backgroundAllowed())void worldPreloader.warmBackground(snapshot);}
+ catch{}finally{if(worldBackgroundRequest===controller)worldBackgroundRequest=null;}
+}
+function prepareWorldView(snapshot,needs){
+ freeView??=new FreeWorldView({deferModels:true});
+ freeView.setPerformance(new WorldPerformance(renderer.quality==='1k'||mobile?1:2).profile);
+ void freeView.village.loadModels(needs.world);
+ const near=block=>{const {p,s}=freeBounds(block);return boundsDistance([p.map((v,i)=>v-s[i]/2),s],snapshot.spawn)<=needs.radius;};
+ // Private uploaded models outside the entry area are left to the existing
+ // live-world stream after joining. Already loaded originals stay resident.
+ const blocks=snapshot.blocks.filter(b=>!b.model&&!b.texture||near(b)||freeView.models.entries.get('block-'+b.id)?.status==='ready');
+ const scenery=snapshot.scenery.filter(r=>r.kind!=='construction-site'||boundsDistance(r.bounds,snapshot.spawn)<=needs.radius||freeView.village.constructionRow);
+ freeView.setBlocks(blocks,snapshot.revision,loadFreeTexture,loadFreeModel);freeView.village.set(scenery,snapshot.villageRoads||[]);
+ const obstacles=blocks.concat(scenery,snapshot.serviceStation?[snapshot.serviceStation]:[],snapshot.hospital?[snapshot.hospital]:[],snapshot.serviceStation?.taxiParking?[snapshot.serviceStation.taxiParking]:[]);
+ freeView.setVegetationObstacles(obstacles,snapshot.villageRoads||[]);freeView.setWeatherObstacles([]);
+ worldPreparation.terrainKey=JSON.stringify(snapshot.terrain);worldPreparation.earthKey=JSON.stringify(snapshot.terrainEdits||[]);
+ freeView.setTerrain(snapshot.terrain,snapshot.terrainVisual);freeView.updateEarth(snapshot.terrainEdits||[]);
+ const now=performance.now();
+ freeView.traffic.sync(snapshot.vehicles||[],[],snapshot.trafficTime,now);freeView.traffic.signals.sync(snapshot.trafficSignals||[]);freeView.village.roads.setDamage(snapshot.streetFurniture||{});
+ if(needs.service.some(k=>['fuel','workshop','tow-truck'].includes(k))||freeView.traffic.service.station)freeView.traffic.service.sync(snapshot.serviceStation,snapshot.towTruck,snapshot.trafficTime,now);
+ freeView.traffic.syncParking(snapshot.serviceStation?.taxiParking||null);
+ if(needs.service.some(k=>['hospital','ambulance'].includes(k))||freeView.traffic.medical.station)freeView.traffic.medical.sync(snapshot.hospital,snapshot.ambulance,snapshot.trafficTime,now);
+ freeView.sync([...(snapshot.peers||[]).filter(p=>!p.vehicle),...(snapshot.npcs||[]),...(snapshot.corpses||[])]);freeView.syncClock(snapshot.dayPhase,now,snapshot.weatherTime);
+}
+async function prepareFreeWorld(hall){
+ await worldPreloader.stopBackground();worldBackgroundRequest?.abort();
+ const profile=accountProfile;
+ while(true){
+  const controller=new AbortController();worldPreparation={hall,profile,controller,phase:'download'};
+  worldLoading.open('Free World betreten',{cancel:()=>controller.abort()});
+  try{
+   worldLoading.update({phase:'Startbereich wird ermittelt',detail:'Die Hotelsitzung bleibt verbunden.'});
+   await nextPaint(controller.signal);
+   const snapshot=await prepareWorldSnapshot(hall,controller.signal);
+   if(lobbyState!==hall||accountProfile!==profile)throw abortError();
+   const needs=worldAssetNeeds(snapshot),plan=await worldPreloader.plan(snapshot,{signal:controller.signal});
+   await worldPreloader.download(plan,{signal:controller.signal,onProgress:p=>worldLoading.download(p)});
+   checkAbort(controller.signal);worldPreparation.phase='graphics';
+   worldLoading.update({phase:'Startbereich wird aufgebaut',detail:'Originalmodelle und Spielwelt vorbereiten'});
+   await nextPaint(controller.signal);
+   await renderer.waitForWorldPreparation(controller.signal);
+   if(lobbyState!==hall||accountProfile!==profile)throw abortError();
+   prepareWorldView(snapshot,needs);
+   await freeView.prepareSpawn({position:snapshot.spawn,needs,blocks:snapshot.blocks,signal:controller.signal,onProgress:p=>worldLoading.update(p)});
+   const position=snapshot.spawn.map((v,i)=>v+(i===1?1.65:0)),yaw=snapshot.yaw||0;
+   await renderer.prepareWorld(freeView.scene,{position,target:[position[0]-Math.sin(yaw),position[1],position[2]-Math.cos(yaw)],signal:controller.signal,onProgress:p=>worldLoading.update(p)});
+   if(lobbyState!==hall||accountProfile!==profile)throw abortError();checkAbort(controller.signal);return;
+  }catch(e){
+   if(e.name==='AbortError'||lobbyState!==hall||accountProfile!==profile)throw abortError();
+   if(e.status===401||e.status===409)throw e;
+   const graphics=worldPreparation.phase==='graphics'&&!e.preloadRetryable;worldPreparation.phase='retry';
+   if(!await worldLoading.retry(e,{retryLabel:graphics?'Spiel neu laden':'Erneut versuchen',signal:controller.signal}))throw abortError();
+   if(graphics){location.reload();throw abortError();}
+  }
+ }
+}
+window.addEventListener('sl-account-change',()=>{worldBackgroundRequest?.abort();void worldPreloader.stopBackground();if(worldPreparation&&worldPreparation.profile!==accountProfile){worldPreparation.controller.abort();worldLoading.cancelAction?.();}});
+window.addEventListener('pagehide',()=>{worldPreparation?.controller.abort();worldLoading.close();worldBackgroundRequest?.abort();void worldPreloader.stopBackground();});
+function recoverWorldTransition(message){
+ // Once the server has committed a world change, the previous lease is no
+ // longer a safe rollback. Keep controls and rendering paused until a fresh
+ // page restores the authoritative session; never expose a partial scene.
+ worldTransitionRecovery=true;lobbyTransition=true;clearControls();
+ worldLoading.open('Spielsitzung wiederherstellen');
+ worldLoading.update({phase:'Spiel wird neu geladen',detail:message});
+ location.reload();
+}
 async function enterFreeWorld(){
  if(!freeEnabled||!lobbyState||lobbyTransition||freeState)return;
  if(renderer.xrMode?.active){$('notice').textContent='Bitte VR beenden, um die Free World zu betreten.';return;}
  const hall=lobbyState;lobbyTransition=true;clearControls();
+ let joined=false;
  try{
+  await prepareFreeWorld(hall);
+  worldPreparation.phase='joining';worldLoading.setCancel(null);worldLoading.update({phase:'Mit der Welt verbinden',detail:'Startbereich bereit · Spielsitzung wird geöffnet'});
+  // Stop renewals before the authoritative cross-world mutation. A late
+  // corridor response must never move a successfully joined player back.
+  while(hall.sending)await nextPaint(worldPreparation.controller.signal);
   const result=await freeRequest({action:'enter',lease:hall.lease});
   if(lobbyState!==hall)return;
+  joined=true;
   lobbyState=null;resetHotelViews();renderer.lobby.clear();resetGreeting();chooseWeapon('none');
-  resetRoomWindow();
-  freeView??=new FreeWorldView();freeView.clear();freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;freePeaks={};
+  resetRoomWindow(true);
+  freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;freePeaks={};
   freeState={lease:result.lease,life:0,blocks:[],peers:[],scenery:[],npcs:[],npcShots:new Map(),textures:[],revision:-1,online:1,hp:100,score:0,lastOK:performance.now(),pending:null,editing:false};
   freeHeld=null;freeSize=2;freeShape='cube';freeTexture=null;freeModelSource=null;freeLibrary=[];freeLibraryKey='';freeHintUntil=performance.now()+4000;freeNoticeUntil=0;freeLastNotice='';document.body.classList.remove('free-armed');
   document.body.classList.add('free-playing');$('free-hud').hidden=false;
   applyFreeSnapshot(freeState,result,true);audio.play('door');$('notice').textContent='Willkommen in der Free World';
- }catch(e){$('notice').textContent=e.message||'Free World nicht erreichbar';}
- finally{lobbyTransition=false;clearControls();}
+  void freeView.village.loadModels();
+ }catch(e){
+  $('notice').textContent=e.name==='AbortError'?'Weltwechsel abgebrochen. Du bleibst im Hotel.':e.message||'Free World nicht erreichbar';
+  if(joined)recoverWorldTransition('Der Weltwechsel wurde bestätigt. Die Ansicht wird neu aufgebaut.');
+  else if(e.status===401)recoverAccountSession(e);
+  else if(worldPreparation?.phase==='joining'&&!joined&&!e.status){
+   // The server might already have accepted enter. Never repeat an
+   // uncertain mutation against a possibly consumed corridor lease.
+   if(await worldLoading.retry(Error('Die Verbindung wurde beim Weltwechsel unterbrochen. Bitte das Spiel neu laden.'),{retryLabel:'Spiel neu laden',cancelLabel:'Schließen'}))location.reload();
+  }
+ }
+ finally{
+  worldPreparation=null;lobbyTransition=worldTransitionRecovery;if(!worldTransitionRecovery)worldLoading.close();clearControls();framePacer.reset();
+  if(!joined&&freeView&&!roomPreview){
+   const view=freeView,clear=()=>{if(freeView===view&&!freeState&&!roomPreview&&!worldPreparation)view.clear();};
+   if(renderer.worldWarmupPending)renderer.worldWarmupPending.then(clear,clear);else clear();
+  }
+ }
 }
 async function leaveFreeWorld(){
  const s=freeState;if(!s||lobbyTransition||s.editing)return;
  if(s.vehicle){$('notice').textContent='Bitte zuerst aus dem Fahrzeug aussteigen.';return;}
  lobbyTransition=true;clearControls();
+ worldLoading.open('Zurück ins Hotel');worldLoading.update({phase:'Hotelflur wird verbunden',detail:'Deine Weltänderungen bleiben gespeichert.'});
+ let left=false;
  try{
+  await nextPaint();
   if(s.pending)await s.pending.catch(()=>{});
   const result=await freeRequest({action:'leave',lease:s.lease});
   if(freeState!==s)return;
+  left=true;
   chooseWeapon('none');freeState=null;audio.stopWeather();audio.stopEngine();audio.stopTraffic();freePerf=null;$('free-performance-hud').hidden=true;freeView?.clear();document.body.classList.remove('free-playing','free-armed','free-driving','free-notice');$('free-hud').hidden=true;
   lobbyState={slot:result.slot,lease:result.lease,online:result.online,capacity:result.capacity,lastOK:performance.now(),sending:false};
   resetHotelViews();renderer.lobby.restoreProjection();renderer.lobby.setOwn(result.slot,accountProfile);renderer.lobby.setRooms(result.rooms||[]);renderer.lobby.sync(result.peers||[]);renderer.lobby.syncNpc(result.npc);renderer.syncHallFacades(result.facades||[],result.slot,state);
   Object.assign(player,{x:result.position[0],y:0,z:result.position[2],yaw:result.yaw,pitch:0,vy:0,stance:'walk',eyeHeight:1.65});
   resetGreeting();updateWorldStatus();updateFreeUI();if(!$('phone').hidden)$('closephone').onclick();
   audio.play('door');$('notice').textContent='Zurück im Hotelflur';
- }catch(e){$('notice').textContent=e.message;if(e.status===401||e.status===409)location.reload();}
- finally{lobbyTransition=false;clearControls();}
+ }catch(e){$('notice').textContent=e.message;if(left||e.status===401||e.status===409)recoverWorldTransition('Die Hotelsitzung wird wiederhergestellt.');}
+ finally{lobbyTransition=worldTransitionRecovery;if(!worldTransitionRecovery)worldLoading.close();clearControls();framePacer.reset();}
 }
 function freeDriveInput(){
  if(!canPlay()||document.hidden||!document.hasFocus()||freeState?.editing)return [0,0];
@@ -1925,7 +2068,7 @@ for(const [id,delta] of [['held-size-minus',-1],['held-size-plus',1]])$(id).addE
 $('held-mount').addEventListener('click',e=>{e.stopPropagation();void mountHeld();});
 window.addEventListener('keyup',e=>keys.delete(e.code));window.addEventListener('blur',()=>keys.clear());document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement!==canvas)clearControls();});document.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas&&canPlay()&&!posture?.sleeping){const sensitivity=scopeZoom ? .0012 : .003;changeLook(e.movementX,e.movementY,sensitivity);}});
 function part(p,s,c,r=0,q=null){draw({p,s,c:rgb(c),r,q,m:mat(c)});}
-function canPlay(){return started&&active&&$('phone').hidden&&$('arsenal').hidden&&$('updater').hidden;}
+function canPlay(){return started&&active&&!lobbyTransition&&$('phone').hidden&&$('arsenal').hidden&&$('updater').hidden;}
 function fire(ray=null){
   if(!canPlay()||lobbyState||lobbyTransition||posture||freeState?.seat||freeState?.vehicle||!equipped||busy||reloadId||fireCooldown>0)return false;
   const weapon=equipped;
@@ -2088,7 +2231,7 @@ function updateMinimap(now,vr=false){
  if(map.width!==res||map.height!==res){map.width=res;map.height=res;}
  ctx.setTransform(res/192,0,0,res/192,0,0);ctx.clearRect(0,0,192,192);
  ctx.save();ctx.beginPath();ctx.arc(96,96,91,0,Math.PI*2);ctx.clip();
- ctx.fillStyle='#101923';ctx.fillRect(0,0,192,192);
+ ctx.fillStyle='#171417';ctx.fillRect(0,0,192,192);
  const scale=freeState?3.5:lobbyState?8:13;
  const box=(p,s,color)=>{ctx.fillStyle=color;ctx.fillRect(p[0]-s[0]/2,p[2]-s[2]/2,s[0],s[2]);};
  ctx.save();ctx.translate(96,96);ctx.scale(scale,scale);ctx.rotate(player.yaw);ctx.translate(-player.x,-player.z);
@@ -2100,7 +2243,7 @@ function updateMinimap(now,vr=false){
   for(const x of [-L.halfWidth,L.halfWidth])box([x,0,0],[.15,0,L.halfLength*2],'#82929e');
   for(const z of [-L.halfLength,L.halfLength])box([0,0,z],[L.halfWidth*2,0,.15],'#82929e');
   for(let i=0;i<L.roomsPerSide*2;i++){const d=lobbyDoor(i);if(d)box([d.x,0,d.z],[.23,0,L.doorWidth],i===lobbyState.slot?'#68e3b7':'#a6b2bd');}
-  if(freeEnabled)box([0,0,-L.halfLength],[2,0,.25],'#7bddd8');
+  if(freeEnabled)box([0,0,-L.halfLength],[2,0,.25],'#ffbb73');
  }else{
   box([0,0,0],[9.8,0,9.8],'#34434e');
   for(const a of minimapRoomShapes(state.walls||{},state.objects,WALLS,bodies,held))box(a.p,a.s,a.color);
@@ -2108,7 +2251,7 @@ function updateMinimap(now,vr=false){
   if(state.unlocked&&!lobbyEnabled){box([0,0,-10],[9.8,0,10],'#34434e');for(const x of [-4.8,4.8])box([x,0,-10],[.2,0,10],'#82929e');box([0,0,-15],[9.8,0,.2],'#82929e');}
  }
  ctx.restore();
- function dot(p,color,r=3){if(Math.hypot(p[0]-96,p[1]-96)>87)return;ctx.beginPath();ctx.arc(...p,r,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.lineWidth=1;ctx.strokeStyle='#16232e';ctx.stroke();}
+ function dot(p,color,r=3){if(Math.hypot(p[0]-96,p[1]-96)>87)return;ctx.beginPath();ctx.arc(...p,r,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.lineWidth=1;ctx.strokeStyle='#1c181b';ctx.stroke();}
  const project=(x,z)=>minimapProject(x,z,player,scale);
  if(freeState){
   for(const car of freeState.vehicles||[]){
@@ -2121,18 +2264,18 @@ function updateMinimap(now,vr=false){
   if(freeState.serviceStation){const p=freeState.serviceStation.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#e14339';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText('T',...q);}
   for(const peer of freeView.peers.values()){const v=peer.g.position;dot(project(v.x,v.z),'#8db8f5',3.5);}
   const taxiGoal=freeState.vehicles.find(v=>v.id===freeState.vehicle)?.taxiDestination;if(taxiGoal)dot(minimapEdge(project(...taxiGoal),78),'#f6c94e',5);
-  const p=minimapEdge(project(0,FREE_LAYOUT.half),78);ctx.fillStyle='#71edc0';ctx.fillRect(p[0]-3.5,p[1]-3.5,7,7);
+  const p=minimapEdge(project(0,FREE_LAYOUT.half),78);ctx.fillStyle='#ffbb73';ctx.fillRect(p[0]-3.5,p[1]-3.5,7,7);
  }else if(lobbyState){
   for(const peer of renderer.lobby.peers.values()){const v=peer.g.position;dot(project(v.x,v.z),'#8db8f5',3.5);}
   const npc=renderer.lobby.npc;if(npc?.visible)dot(project(npc.position.x,npc.position.z),'#e9bc74',3.5);
-  if(freeEnabled){const p=minimapEdge(project(0,-LOBBY_LAYOUT.halfLength),78);ctx.fillStyle='#7bddd8';ctx.beginPath();ctx.arc(...p,4,0,Math.PI*2);ctx.fill();}
+  if(freeEnabled){const p=minimapEdge(project(0,-LOBBY_LAYOUT.halfLength),78);ctx.fillStyle='#ffbb73';ctx.beginPath();ctx.arc(...p,4,0,Math.PI*2);ctx.fill();}
   const own=lobbyDoor(lobbyState.slot);
-  if(own){const p=minimapEdge(project(own.x,own.z),78);ctx.fillStyle='#71edc0';ctx.fillRect(p[0]-3.5,p[1]-3.5,7,7);ctx.strokeStyle='#17252f';ctx.strokeRect(p[0]-3.5,p[1]-3.5,7,7);}
+  if(own){const p=minimapEdge(project(own.x,own.z),78);ctx.fillStyle='#ffbb73';ctx.fillRect(p[0]-3.5,p[1]-3.5,7,7);ctx.strokeStyle='#211b20';ctx.strokeRect(p[0]-3.5,p[1]-3.5,7,7);}
  }
  // Compass is rotated with the world while the player arrow always points up.
  const north=minimapEdge(project(player.x,player.z-100),80);ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#e6edf1';ctx.fillText('N',...north);
- ctx.beginPath();ctx.moveTo(96,86);ctx.lineTo(89,104);ctx.lineTo(96,100);ctx.lineTo(103,104);ctx.closePath();ctx.fillStyle='#f6fafc';ctx.fill();ctx.strokeStyle='#17252f';ctx.lineWidth=1.5;ctx.stroke();
- ctx.restore();ctx.beginPath();ctx.arc(96,96,91,0,Math.PI*2);ctx.strokeStyle='#a2b5c5b0';ctx.lineWidth=2;ctx.stroke();
+ ctx.beginPath();ctx.moveTo(96,86);ctx.lineTo(89,104);ctx.lineTo(96,100);ctx.lineTo(103,104);ctx.closePath();ctx.fillStyle='#f6fafc';ctx.fill();ctx.strokeStyle='#211b20';ctx.lineWidth=1.5;ctx.stroke();
+ ctx.restore();ctx.beginPath();ctx.arc(96,96,91,0,Math.PI*2);ctx.strokeStyle='#cec7c4c7';ctx.lineWidth=2;ctx.stroke();
  const own=accountProfile?lobbyDoor(accountProfile.slot)?.number:null;
  const label=freeState?'Free World':lobbyState?'Hotelflur · '+(own?'Zimmer '+own:'Hotel'):own?'Zimmer '+own:'Hotelzimmer';
  if($('minimap-location').textContent!==label)$('minimap-location').textContent=label;
@@ -2176,6 +2319,9 @@ function freeSnapshotInterval(driving,idle,hidden,walkingInterval){
 const framePacer=new FramePacer();
 let frameLimit=60;
 function frame(now,xrFrame){
+  // The branded overlay is animated by CSS. Yield WebGL completely while
+  // the existing scene uploads/compiles; the corridor heartbeat is separate.
+  if(worldTransitionRecovery||worldPreparation?.phase==='graphics'){framePacer.reset();return;}
   const policy=presentationPolicy({hidden:document.hidden,focused:document.hasFocus(),playing:canPlay(),studio:studioOpen,vr:!!renderer.xrMode?.active,limit:frameLimit});
   const oldMode=framePacer.mode,oldRate=framePacer.limit;
   if(!framePacer.allow(now,policy.mode,policy.rate))return;
@@ -2391,7 +2537,9 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
   try{
     const health=await fetch('/api/health',{cache:'no-store'}).then(r=>r.json());protectedGame=health.requires_game_token===true; personalWorld=health.personal_world===true;lobbyEnabled=health.hotel_lobby===true;freeEnabled=health.free_world===true;$('phone-app-free').hidden=!freeEnabled;accountsEnabled=health.accounts===true; $('game-auth').hidden=!protectedGame;$('account-access').hidden=!accountsEnabled;$('start').hidden=accountsEnabled;setAuthMode('login');authButtons();
     const q=qualityChoice.value==='auto'?(matchMedia('(pointer:coarse)').matches||innerWidth<800?'1k':'2k'):qualityChoice.value;
-    renderer=new RoomRenderer(canvas,q,lightChoice.value,t=>status.textContent=t);
+    worldLoading.open('Second Live wird geladen');worldLoading.update({phase:'Hotel und Grafik werden vorbereitet',detail:'Originaldateien werden geladen.'});
+    await nextPaint();
+    renderer=new RoomRenderer(canvas,q,lightChoice.value,t=>{status.textContent=t;worldLoading.update({phase:'Hotel und Grafik werden vorbereitet',detail:t});});
     await renderer.load(spec,objects);
     for(const id of weaponIds){
       const img=$('photo-'+id),fallback=$('fallback-'+id),url=renderer.previewPaths?.[id]||renderer.photoPaths?.[id];
@@ -2406,5 +2554,6 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
     graphicsReady=true;$('start').disabled=false;authButtons();
     if(accountsEnabled){try{if(protectedGame)token=$('token').value;applyAccount(await api('/api/account',{action:'profile'}));showAccountResume();}catch(e){if(e.status!==401)console.warn('Konto:',e.message);}}else renderer.setCharacter({avatar:DEFAULT_CHARACTER});
     framePacer.reset();renderer.setLoop(frame);setupXR();
-  }catch(e){console.error(e);status.textContent='Grafik konnte nicht geladen werden: '+e.message;$('error').hidden=false;$('error').textContent='WebGL 2 oder lokale Grafikdateien fehlen. Bitte Docker-Build und Browser prüfen.';}
+    worldLoading.close();
+  }catch(e){console.error(e);status.textContent='Grafik konnte nicht geladen werden: '+e.message;$('error').hidden=false;$('error').textContent='WebGL 2 oder lokale Grafikdateien fehlen. Bitte Docker-Build und Browser prüfen.';if(await worldLoading.retry(e,{retryLabel:'Erneut laden',cancelLabel:'Schließen'}))location.reload();worldLoading.close();}
 })();

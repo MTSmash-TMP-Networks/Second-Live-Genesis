@@ -87,7 +87,7 @@ function poseFallenFence(root,part,t){
  root.updateMatrixWorld(true);
 }
 export class VillageView{
- constructor(scene,{stableLighting=false,originalOnly=false}={}){
+ constructor(scene,{stableLighting=false,originalOnly=false,deferModels=false}={}){
   this.originalOnly=typeof window!=='undefined'||originalOnly;
   this.root=new THREE.Group();this.root.name='Hidden village';scene.add(this.root);
   this.treeRoot=new THREE.Group();this.buildingRoot=new THREE.Group();this.roadRoot=new THREE.Group();
@@ -110,7 +110,7 @@ export class VillageView{
   this.signMat=new THREE.MeshStandardMaterial({color:0x375567,roughness:.85});
 
   this.buildings=new Map();this.assetBank=new Map();this.modelStatus={};this.modelErrors={};this.roadKey='';this.treeKey='';
-  this.rubble=new VillageRubble(scene);this.assetReady=this.loadModels();
+  this.rubble=new VillageRubble(scene);this.modelQueue=Promise.resolve();this.modelRequested=new Set();this.assetReady=deferModels?Promise.resolve():this.loadModels();
  }
  box(parent,p,s,mat){
   const m=new THREE.Mesh(this.cube,mat);m.position.set(...p);m.scale.set(...s);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m;
@@ -270,8 +270,16 @@ export class VillageView{
    }
   }
  }
- async loadModels(){
-  const keys=['house-a','house-b','shop-a','shop-b'];
+ loadModels(requested=['house-a','house-b','shop-a','shop-b']){
+  const keys=requested.filter(key=>['house-a','house-b','shop-a','shop-b'].includes(key)&&!this.modelRequested.has(key)&&!this.assetBank.has(key));
+  for(const key of keys)this.modelRequested.add(key);
+  if(!keys.length)return this.modelQueue;
+  // One decoder queue per existing model bank. Foreground preparation can
+  // request the entry-area identities before the normal world stream.
+  this.modelQueue=this.modelQueue.catch(()=>{}).then(()=>this.loadModelKeys(keys));
+  return this.modelQueue;
+ }
+ async loadModelKeys(keys){
   if(typeof window==='undefined')return;
   const json=async url=>{try{const r=await fetch(url,{cache:'no-store'});return r.ok?await r.json():null;}catch{return null;}};
   const [city,legacy]=await Promise.all([json('/assets/polyhaven/world-models/manifest.json'),this.originalOnly?Promise.resolve(null):json('/assets/village/manifest.json')]);

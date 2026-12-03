@@ -30,7 +30,10 @@ jobs:
         # Run the same full suite as the Dockerfile, not a curated list.
         # Tests requiring downloaded GLB/WAV assets keep their explicit
         # source-checkout skips and still run in the full image build.
-        run: PYTHONPATH="$PWD" python -B scripts/game_only_smoke.py
+        run: |
+          PYTHONPATH="$PWD" python -B scripts/game_only_smoke.py
+          PYTHONPATH="$PWD" python -B scripts/taxi_parking_smoke.py
+          python -B -m unittest discover -s tests -p test_world_preloading.py
   renderer:
     name: Renderer build and offline JS regressions
     runs-on: ubuntu-24.04
@@ -44,10 +47,18 @@ jobs:
         with:
           node-version: '22'
       - name: Install lightweight GLB browser test dependencies
-        run: npm install --no-audit --no-fund --no-save three@0.170.0 esbuild@0.25.10 playwright-core@1.56.1
+        run: npm install --no-audit --no-fund --no-save three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3 playwright-core@1.56.1
       - name: Verify native GLB colors in real WebGL
         run: node scripts/glb_color_browser_smoke.mjs
+      - name: Verify complete hospital damage and original restoration in real WebGL
+        run: node scripts/service_damage_browser_smoke.mjs
       - name: Verify real browser world transport worker
         run: node scripts/world_transport_browser_smoke.mjs
       - name: Verify textured tire marks in real WebGL
         run: node scripts/tire_track_browser_smoke.mjs
+      - name: Verify taxi placement against shared renderer geometry
+        run: |
+          ./node_modules/.bin/esbuild scripts/taxi_parking_smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/taxi-parking-smoke.mjs
+          node /tmp/taxi-parking-smoke.mjs
+      - name: Verify loading progress, cache reuse, cancellation and retry
+        run: node scripts/world_preload_browser_smoke.mjs

@@ -6,7 +6,8 @@ import base64
 import io
 import ipaddress
 import binascii
-from contextlib import closing
+import hashlib
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -24,7 +25,7 @@ from updater_api import UpdateBridge
 import wall_damage
 from http.cookies import SimpleCookie, CookieError
 from world_capture import CaptureStore, CaptureError
-from hotel_lobby import HotelLobby, FacadeDirectory
+from hotel_lobby import HotelLobby, FacadeDirectory, LEASE as LOBBY_LEASE
 from game_accounts import AccountStore, SESSION_TTL
 from room_models import RoomModelStore, MAX_FILE as MAX_MODEL_FILE
 from free_world import FreeWorld, L as FREE_LAYOUT
@@ -38,7 +39,7 @@ HOTEL_LAYOUT = json.loads((WEB / 'engine' / 'hotel_layout.json').read_text('utf-
 MAX_BODY = 9 * 1024 * 1024
 MAX_IMAGE = 6 * 1024 * 1024
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
-SAFE_FILES = {"/device-access.js":"device-access.js","/audio.js":"audio.js","/capture.js":"capture.js", "/capture-quality.js":"capture-quality.js", "/capture-flow.js":"capture-flow.js", "/capture.css":"capture.css", "/engine/capture-view.bundle.js":"engine/capture-view.bundle.js", "/updater.js": "updater.js", **{f"/assets/{n}.jpg": f"assets/{n}.jpg" for n in ("wood", "wall", "fabric")},"/scanner.html": "scanner.html", "/panorama.html":"panorama.html", "/panorama.js":"panorama.js", "/panorama-flow.js":"panorama-flow.js", "/panorama.css":"panorama.css", "/game.js": "game.js", "/free-world-transport.js":"free-world-transport.js", "/free-world-worker.js":"free-world-worker.js", "/bootstrap.js": "bootstrap.js", "/engine/renderer.bundle.js": "engine/renderer.bundle.js", "/assets/avatars/LICENSE.txt": "assets/avatars/LICENSE.txt", "/engine/THREE-LICENSE.txt": "engine/THREE-LICENSE.txt", "/engine/RAPIER-LICENSE.txt": "engine/RAPIER-LICENSE.txt", "/game.css": "game.css", "/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg"}
+SAFE_FILES = {"/device-access.js":"device-access.js","/audio.js":"audio.js","/capture.js":"capture.js", "/capture-quality.js":"capture-quality.js", "/capture-flow.js":"capture-flow.js", "/capture.css":"capture.css", "/engine/capture-view.bundle.js":"engine/capture-view.bundle.js", "/updater.js": "updater.js", **{f"/assets/{n}.jpg": f"assets/{n}.jpg" for n in ("wood", "wall", "fabric")},"/scanner.html": "scanner.html", "/panorama.html":"panorama.html", "/panorama.js":"panorama.js", "/panorama-flow.js":"panorama-flow.js", "/panorama.css":"panorama.css", "/game.js": "game.js", "/world-preload.js": "world-preload.js", "/favicon.ico": "favicon.ico", "/free-world-transport.js":"free-world-transport.js", "/free-world-worker.js":"free-world-worker.js", "/bootstrap.js": "bootstrap.js", "/engine/renderer.bundle.js": "engine/renderer.bundle.js", "/assets/avatars/LICENSE.txt": "assets/avatars/LICENSE.txt", "/engine/THREE-LICENSE.txt": "engine/THREE-LICENSE.txt", "/engine/RAPIER-LICENSE.txt": "engine/RAPIER-LICENSE.txt", "/game.css": "game.css", "/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg"}
 
 # Archive-only routes: never serve scanner assets in the normal game.
 LEGACY_SCAN_FILES = frozenset((
@@ -456,13 +457,38 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         free_world.village.navigation_workers=navigation_workers
     village_assets = VillageAssetStore(store.path, WEB / 'assets' / 'village')
     world_transition = threading.RLock()
+    asset_etags = {}
+    asset_etag_lock = threading.Lock()
+
+    @contextmanager
+    def world_preparation(player, lease=None):
+        """Authorize a read-only preview without joining or renewing presence."""
+        with world_transition:
+            with lobby.lock:
+                row = lobby.players.get(player)
+                if row is not None and lobby.clock() - row['seen'] >= LOBBY_LEASE:
+                    row = None
+                if row is not None:
+                    if not isinstance(lease, str) or len(lease) > 64 or not lease.isascii() or not secrets.compare_digest(row['lease'], lease):
+                        raise CaptureError('Flursitzung abgelaufen; bitte erneut betreten', 409)
+                elif lease is not None:
+                    raise CaptureError('Flursitzung abgelaufen; bitte erneut betreten', 409)
+            with free_world.lock:
+                now = free_world.clock()
+                active = free_world.players.get(player)
+                if active is not None and now - active['seen'] < FREE_LAYOUT['leaseSeconds']:
+                    raise CaptureError('Die Free World ist bereits betreten', 409)
+                room = free_world.day.rooms.get(player)
+                if row is None and (room is None or now - room['seen'] >= FREE_LAYOUT['leaseSeconds']):
+                    raise CaptureError('Hotelzimmer-Sitzung fehlt', 409)
+                yield
     # Keep the original player/cookie/home database, independent of image capture.
     panorama = None
     if legacy_capture and capture:
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.15.86"
+        server_version = "SecondLive/0.15.87"
 
         def log_message(self, fmt, *args):
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -489,6 +515,41 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
 
         def send_json(self, status, value):
             self.send_data(status, json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+        def send_file(self, filepath, content_type, cache_control="no-store"):
+            # Keep only validators, never another in-memory copy of the GLBs.
+            # A matching browser revalidation avoids both disk reads and transfer.
+            with filepath.open('rb') as source:
+                stat = os.fstat(source.fileno())
+                key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                with asset_etag_lock:
+                    cached = asset_etags.get(str(filepath))
+                body = None
+                if cached is not None and cached[0] == key:
+                    etag = cached[1]
+                else:
+                    body = source.read()
+                    etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                    with asset_etag_lock:
+                        if len(asset_etags) >= 1024:
+                            asset_etags.pop(next(iter(asset_etags)))
+                        asset_etags[str(filepath)] = (key, etag)
+                validators = {value.strip().removeprefix('W/') for value in self.headers.get('If-None-Match', '').split(',')}
+                if etag in validators or '*' in validators:
+                    self.send_response(304)
+                    self.send_header('ETag', etag)
+                    self.headers_common(cache_control)
+                    self.end_headers()
+                    return
+                if body is None:
+                    body = source.read()
+            self.send_response(200)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('ETag', etag)
+            self.headers_common(cache_control)
+            self.end_headers()
+            self.wfile.write(body)
 
         def auth_ok(self):
             if not token:
@@ -641,7 +702,16 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 typ, _ = mimetypes.guess_type(filepath.name)
                 if filepath.suffix == ".wasm": typ = "application/wasm"
-                self.send_data(200, filepath.read_bytes(), (typ or "application/octet-stream") + ("; charset=utf-8" if typ and (typ.startswith("text/") or typ.endswith("javascript")) else ""))
+                self.send_file(filepath, (typ or "application/octet-stream") + ("; charset=utf-8" if typ and (typ.startswith("text/") or typ.endswith("javascript")) else ""))
+            elif path.startswith('/assets/brand/'):
+                name = path.removeprefix('/assets/brand/')
+                if not re.fullmatch(r'[a-z0-9-]+-[a-f0-9]{12}\.(?:png|webp)', name):
+                    self.send_json(404, {'error': 'Markengrafik nicht gefunden'});return
+                root = (WEB / 'assets' / 'brand').resolve()
+                filepath = (root / name).resolve()
+                if not filepath.is_relative_to(root) or not filepath.is_file():
+                    self.send_json(404, {'error': 'Markengrafik nicht gefunden'});return
+                self.send_file(filepath, 'image/png' if filepath.suffix == '.png' else 'image/webp', 'public, max-age=31536000, immutable')
             elif path.startswith("/assets/avatars/data/"):
                 root = (WEB / "assets" / "avatars" / "data").resolve()
                 # do_GET already URL-decodes the path exactly once.
@@ -656,7 +726,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 # Only inert data or images, never executable or HTML content.
                 types = {".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".txt": "text/plain; charset=utf-8"}
                 typ = types.get(filepath.suffix.lower(), "application/octet-stream")
-                self.send_data(200, filepath.read_bytes(), typ, "public, max-age=3600")
+                self.send_file(filepath, typ, "public, max-age=3600")
             elif path.startswith("/assets/village/"):
                 name=path.removeprefix("/assets/village/")
                 try:
@@ -677,7 +747,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 filepath=(root/rel).resolve()
                 if not filepath.is_relative_to(root) or not filepath.is_file():
                     self.send_json(404,{'error':'Audio-Asset nicht gefunden'});return
-                self.send_data(200,filepath.read_bytes(),typ,'no-store' if rel=='manifest.json' else 'public, max-age=3600')
+                self.send_file(filepath,typ,'no-store' if rel=='manifest.json' else 'public, max-age=3600')
             elif path.startswith("/assets/polyhaven/"):
                 root = (WEB / "assets" / "polyhaven").resolve()
                 rel = path.removeprefix("/assets/polyhaven/")
@@ -691,9 +761,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 if not typ or not filepath.is_relative_to(root) or not filepath.is_file():
                     self.send_json(404, {"error": "Asset nicht gefunden"})
                     return
-                self.send_data(200, filepath.read_bytes(), typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
+                self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.86", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.87", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -704,8 +774,14 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     kind='model' if path.startswith('/api/free-world/model/') else 'texture'
                     identifier=path.removeprefix('/api/free-world/'+kind+'/')
                     if not ID_RE.fullmatch(identifier):raise CaptureError('Textur nicht gefunden',404)
-                    if kind=='model':self.send_data(200,free_world.model(self.player(),identifier),'model/gltf-binary')
-                    else:self.send_data(200,free_world.texture(self.player(),identifier),'image/jpeg')
+                    player = self.player()
+                    lease = self.headers.get('X-SecondLive-World-Prepare-Lease')
+                    if lease is not None:
+                        with world_preparation(player, lease):
+                            blob = free_world.model(player, identifier, preparing=True) if kind == 'model' else free_world.texture(player, identifier, preparing=True)
+                    else:
+                        blob = free_world.model(player, identifier) if kind == 'model' else free_world.texture(player, identifier)
+                    self.send_data(200, blob, 'model/gltf-binary' if kind == 'model' else 'image/jpeg')
                 except CaptureError as e:self.send_json(e.status,capture_error_body(e))
                 except (OSError,sqlite3.Error):self.send_json(503,{'error':'Texturspeicher nicht verfuegbar'})
             elif path == "/api/room-models" or path.startswith("/api/room-models/"):
@@ -876,6 +952,16 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         return accounts.save_avatar(player,data.get('avatar'))
                     raise CaptureError('Unbekannte Kontoaktion',400)
                 self.capture_reply(account_action);return
+            if path == '/api/free-world/prepare':
+                if not accounts or not lobby or not free_world:
+                    self.send_json(404, {'error': 'Gemeinsame Welt nicht verfuegbar'});return
+                if not self.require_game():return
+                def prepare_world():
+                    player = self.player()
+                    data = self.read_capture_body()
+                    with world_preparation(player, data.get('lease')):
+                        return {**free_world.window_snapshot(-1), 'spawn': list(FREE_LAYOUT['spawn']), 'yaw': 0.}
+                self.capture_reply(prepare_world);return
             if path=="/api/hotel/preview":
                 if not accounts or not lobby or not free_world:
                     self.send_json(404,{'error':'Gemeinsame Welt nicht verfuegbar'});return

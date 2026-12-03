@@ -1,0 +1,82 @@
+// Exercise the real warm-up methods on real Three/WebGL objects, without
+// constructing a hotel or downloading its asset bank. No production API shim.
+import * as THREE from 'three';
+import {RoomRenderer} from '../web/engine/renderer.js';
+
+const require=(ok,message)=>{if(!ok)throw Error(message);};
+export async function verifyWorldPreparation(){
+ require(THREE.REVISION==='170','Warm-up check must use the pinned Three 0.170 API');
+ const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+ renderer.setPixelRatio(1.5);renderer.setSize(96,96);
+ renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.02;
+ renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+ document.body.append(renderer.domElement);
+ const gl=renderer.getContext();require(gl instanceof WebGL2RenderingContext,'A real WebGL2 context is required');
+ const scene=new THREE.Scene();scene.background=new THREE.Color(0x000000);scene.userData.worldViewFar=80;
+ const camera=new THREE.PerspectiveCamera(65,1,.05,350);camera.position.set(8,4,7);camera.lookAt(0,0,0);camera.updateMatrixWorld(true);
+ const uploaded=new Set(),textures=[],geometry=[],materials=[],progress=[];
+ function texture(label,rgba){
+  const data=new Uint8Array([...rgba,...rgba,...rgba,...rgba]);
+  const result=new THREE.DataTexture(data,2,2,THREE.RGBAFormat);result.name=label;result.colorSpace=THREE.SRGBColorSpace;
+  result.minFilter=result.magFilter=THREE.NearestFilter;result.generateMipmaps=false;result.anisotropy=4;
+  result.onUpdate=()=>uploaded.add(result);result.needsUpdate=true;textures.push(result);return result;
+ }
+ function mesh(shape,material,position){const object=new THREE.Mesh(shape,material);object.position.set(...position);scene.add(object);geometry.push(shape);materials.push(material);return object;}
+ const expected=[43,177,229],map=texture('Visible color map',[...expected,255]),pbrMap=texture('Visible PBR map',[218,110,66,255]),uniformMap=texture('Visible shader uniform',[180,220,150,255]);
+ const center=mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map,toneMapped:false}),[0,0,0]);
+ const box=mesh(new THREE.BoxGeometry(.8,.8,.8),new THREE.MeshStandardMaterial({map:pbrMap,metalness:.15,roughness:.7}),[1.6,0,0]);box.castShadow=true;
+ mesh(new THREE.PlaneGeometry(.7,.7),new THREE.ShaderMaterial({
+  uniforms:{detailMap:{value:uniformMap}},
+  vertexShader:'varying vec2 vUv; void main(){vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader:'uniform sampler2D detailMap; varying vec2 vUv; void main(){gl_FragColor=texture2D(detailMap,vUv);}',
+ }),[-1.6,0,0]);
+ const hiddenMap=texture('Hidden map',[255,0,255,255]),farMap=texture('Offscreen map',[0,255,0,255]);
+ const hidden=mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:hiddenMap}),[0,0,1]);hidden.visible=false;
+ mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:farMap}),[10000,0,0]);
+ scene.add(new THREE.AmbientLight(0xffffff,.5));
+ const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(2,4,3);sun.castShadow=true;sun.shadow.mapSize.set(128,128);scene.add(sun);
+ const room=Object.create(RoomRenderer.prototype);Object.assign(room,{renderer,camera,scene,quality:'2k',worldWarmupPending:null});
+ const oldTarget=new THREE.WebGLRenderTarget(8,8);renderer.setRenderTarget(oldTarget);
+ const children=[...scene.children],objects=scene.children.filter(object=>object.isMesh).map(object=>({object,parent:object.parent,geometry:object.geometry,material:object.material,positions:object.geometry.attributes.position.array}));
+ const textureState=textures.map(value=>({value,image:value.image,data:value.image.data,bytes:[...value.image.data],colorSpace:value.colorSpace,minFilter:value.minFilter,magFilter:value.magFilter,anisotropy:value.anisotropy,version:value.version}));
+ const settings=()=>JSON.stringify({quality:room.quality,pixelRatio:renderer.getPixelRatio(),size:renderer.getSize(new THREE.Vector2()).toArray(),colorSpace:renderer.outputColorSpace,toneMapping:renderer.toneMapping,exposure:renderer.toneMappingExposure,shadows:renderer.shadowMap.enabled,shadowType:renderer.shadowMap.type,cameraPosition:camera.position.toArray(),cameraQuaternion:camera.quaternion.toArray(),cameraFar:camera.far,cameraProjection:camera.projectionMatrix.toArray(),cameraMatrix:camera.matrixWorld.toArray(),textureStates:textureState.map(({value})=>[value.colorSpace,value.minFilter,value.magFilter,value.anisotropy,value.version])});
+ const before=settings(),programsBefore=renderer.info.programs.length;
+ try{
+  require(room.prepareWorld===RoomRenderer.prototype.prepareWorld&&room.waitForWorldPreparation===RoomRenderer.prototype.waitForWorldPreparation,'Production preparation methods must be used directly');
+  await room.prepareWorld(scene,{position:[0,0,5],target:[0,0,0],onProgress:row=>{
+   const count=uploaded.size,programs=renderer.info.programs.length;
+   if(Number.isFinite(row.ratio)){
+    require(count>0,'Texture progress was reported before a real texture upload');
+    require(Math.abs(row.ratio-count/3)<1e-6,'Texture progress must match the actual completed uploads');
+    require(programs>programsBefore,'Texture preparation must follow actual shader compilation');
+   }
+   progress.push({...row,uploaded:count,programs});
+  }});
+  await room.waitForWorldPreparation();
+  require(room.worldWarmupPending===null,'The actual shader preparation promise must settle');
+  require(settings()===before,'Warm-up must preserve quality, pixel ratio, material filters and the live camera');
+  require(room.scene===scene&&room.camera===camera,'Warm-up must retain the existing scene and camera');
+  require(scene.children.length===children.length&&children.every((child,i)=>scene.children[i]===child),'Warm-up must not reparent or clone scene children');
+  for(const entry of objects)require(entry.object.parent===entry.parent&&entry.object.geometry===entry.geometry&&entry.object.material===entry.material&&entry.geometry.attributes.position.array===entry.positions,'Original mesh, material or geometry identity changed');
+  require(center.material.map===map&&box.material.map===pbrMap,'Original texture assignments must remain unchanged');
+  for(const entry of textureState)require(entry.value.image===entry.image&&entry.image.data===entry.data&&entry.bytes.every((byte,i)=>entry.data[i]===byte),'Texture pixels or source identity changed');
+  require(uploaded.has(map)&&uploaded.has(pbrMap)&&uploaded.has(uniformMap),'Visible material and shader-uniform textures must reach the GPU');
+  require(!uploaded.has(hiddenMap)&&!uploaded.has(farMap),'Hidden and distant textures must not be warmed');
+  require(progress.filter(row=>Number.isFinite(row.ratio)).length===3,'Each unique visible texture must contribute one measured progress update');
+  require(progress.at(-1).ratio===null,'The final rendering stage has no fabricated percentage');
+  require(renderer.getRenderTarget()===oldTarget,'Preparation must restore an existing render target');
+  require(renderer.info.programs.length>programsBefore,'The real renderer must create shader programs');
+  require(renderer.info.programs.every(program=>gl.isProgram(program.program)&&gl.getProgramParameter(program.program,gl.LINK_STATUS)),'All created WebGL shader programs must link successfully');
+  // prepareWorld renders the first frame onto the real canvas, then restores
+  // its caller's target. Bind the canvas only to read those completed pixels.
+  renderer.setRenderTarget(null);const pixel=new Uint8Array(4),corner=new Uint8Array(4);
+  gl.readPixels(Math.floor(gl.drawingBufferWidth/2),Math.floor(gl.drawingBufferHeight/2),1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+  gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,corner);renderer.setRenderTarget(oldTarget);
+  require(expected.every((value,i)=>Math.abs(pixel[i]-value)<=3)&&pixel[3]===255,'The actual first frame must retain the original texture color: '+[...pixel]);
+  require(corner[0]+corner[1]+corner[2]<3,'The rendered scene background must be visible outside the fixture meshes');
+  require(gl.getError()===gl.NO_ERROR,'Warm-up produced a WebGL runtime error');
+  return {three:THREE.REVISION,webgl2:true,programs:renderer.info.programs.length,visibleTextures:uploaded.size,textureProgress:progress.filter(row=>Number.isFinite(row.ratio)).map(row=>({ratio:row.ratio,uploaded:row.uploaded})),pixel:[...pixel],expected,qualityUnchanged:true,identityUnchanged:true,targetRestored:true};
+ }finally{
+  renderer.setRenderTarget(null);oldTarget.dispose();for(const item of geometry)item.dispose();for(const item of materials)item.dispose();for(const item of textures)item.dispose();sun.shadow.map?.dispose();renderer.dispose();renderer.domElement.remove();
+ }
+}

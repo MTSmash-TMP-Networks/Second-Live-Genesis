@@ -1,0 +1,192 @@
+"""HTTP preparation must not grant world authority or cache personal data."""
+import copy
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from unittest.mock import patch
+
+import server
+from hotel_lobby import HotelLobby, LEASE
+
+
+class WorldPreparationHTTPTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.lobby = HotelLobby()
+        with patch.object(server, 'HotelLobby', return_value=self.lobby):
+            self.srv = server.create_server(port=0, data_dir=self.tmp.name,
+                token='test-private-host-token', guest_game=True, world_capture=True)
+        self.world = self.srv.RequestHandlerClass.free_world_simulation
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f'http://127.0.0.1:{self.srv.server_port}'
+        self.cookie = ''
+        self.req('/api/account', {'action': 'register', 'nickname': 'Loading Test',
+            'email': 'loading@example.invalid', 'password': 'Loading-test-password-123'})
+        self.req('/api/game')
+        self.player = next(iter(self.world.day.rooms))
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.thread.join()
+        self.tmp.cleanup()
+
+    def req(self, path, data=None, headers=None, raw=False):
+        request = urllib.request.Request(self.base + path,
+            data=None if data is None else json.dumps(data).encode(),
+            headers={'Cookie': self.cookie, 'Content-Type': 'application/json', **(headers or {})})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            cookie = response.headers.get('Set-Cookie')
+            if cookie:
+                self.cookie = cookie.split(';', 1)[0]
+            body = response.read()
+            return (body, response.headers) if raw else json.loads(body)
+
+    def assert_status(self, status, path, data=None, headers=None):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.req(path, data, headers)
+        self.assertEqual(caught.exception.code, status)
+
+    def test_room_preparation_is_read_only_and_personal_data_stays_private(self):
+        self.req('/api/hotel/world', {'sleeping': False})
+        before_rooms = copy.deepcopy(self.world.day.rooms)
+        before_players = copy.deepcopy(self.world.players)
+        body, headers = self.req('/api/free-world/prepare', {}, raw=True)
+        prepared = json.loads(body)
+        self.assertEqual(prepared['spawn'], server.FREE_LAYOUT['spawn'])
+        self.assertEqual(prepared['yaw'], 0.)
+        self.assertTrue({'terrain', 'scenery', 'serviceStation', 'hospital', 'blocks', 'vehicles'} <= prepared.keys())
+        self.assertTrue({'lease', 'inventory', 'textures', 'email', 'models', 'position'}.isdisjoint(prepared))
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.assertEqual(self.world.day.rooms, before_rooms)
+        self.assertEqual(self.world.players, before_players)
+        self.assert_status(401, '/api/free-world/prepare', {}, {'Cookie': ''})
+        self.assert_status(403, '/api/free-world/prepare', {}, {'Origin': 'https://foreign.invalid'})
+        self.assert_status(403, '/api/free-world/prepare', {}, {'Sec-Fetch-Site': 'cross-site'})
+
+    def test_corridor_preparation_preserves_lease_and_cannot_bypass_door(self):
+        hall = self.req('/api/lobby', {'action': 'enter'})
+        before = copy.deepcopy(self.lobby.players[self.player])
+        self.assert_status(409, '/api/free-world/prepare', {})
+        self.assert_status(409, '/api/free-world/prepare', {'lease': 'wrong'})
+        prepared = self.req('/api/free-world/prepare', {'lease': hall['lease']})
+        self.assertIn('terrain', prepared)
+        self.assertNotIn('lease', prepared)
+        self.assertEqual(self.lobby.players[self.player], before)
+        self.assertNotIn(self.player, self.world.players)
+        # Preparing from the room end of the hall must not bypass the real door.
+        self.assert_status(400, '/api/free-world', {'action': 'enter', 'lease': hall['lease']})
+        self.req('/api/lobby', {'action': 'update', 'lease': hall['lease'],
+            'position': hall['position'], 'yaw': hall['yaw']})
+        self.lobby.players[self.player]['seen'] -= LEASE + 1
+        expired = copy.deepcopy(self.lobby.players[self.player])
+        self.assert_status(409, '/api/free-world/prepare', {'lease': hall['lease']})
+        self.assertEqual(self.lobby.players[self.player], expired, 'Preparation must not renew or prune presence')
+
+    def test_preparation_does_not_prune_other_players_or_sleep_votes(self):
+        now = self.world.clock()
+        stale = {'seen': now - server.FREE_LAYOUT['leaseSeconds'] - 1, 'sleeping': True}
+        self.world.day.rooms['expired-other-room'] = stale.copy()
+        self.world.day.ready_since = now - 2
+        self.lobby.players['expired-other-hall'] = {'seen': self.lobby.clock() - LEASE - 1}
+        before_rooms = copy.deepcopy(self.world.day.rooms)
+        before_hall = copy.deepcopy(self.lobby.players)
+        self.req('/api/free-world/prepare', {})
+        self.assertEqual(self.world.day.rooms, before_rooms)
+        self.assertEqual(self.world.day.ready_since, now - 2)
+        self.assertEqual(self.lobby.players, before_hall)
+
+    def test_prepared_asset_header_can_only_read_live_public_assets(self):
+        model_id, texture_id, unused_id = 'a' * 32, 'b' * 32, 'c' * 32
+        model_data, texture_data = b'public model fixture', b'public texture fixture'
+        self.world.models[model_id] = {'owner': 'other-player', 'name': 'Public', 'bytes': len(model_data)}
+        self.world.models[unused_id] = {'owner': 'other-player', 'name': 'Private', 'bytes': len(model_data)}
+        with sqlite3.connect(self.world.path) as db:
+            db.executemany('INSERT INTO shared_models VALUES(?,?,?,?,?)', [
+                (identifier, 'other-player', 'Fixture', len(model_data), model_data)
+                for identifier in (model_id, unused_id)])
+            db.execute('INSERT INTO textures VALUES(?,?,?,?)', (texture_id, 'other-player', 'Fixture', texture_data))
+        self.world.blocks[1] = {'model': model_id, 'texture': texture_id, 'hp': 100}
+        hall = self.req('/api/lobby', {'action': 'enter'})
+        prepare_headers = {'X-SecondLive-World-Prepare-Lease': hall['lease']}
+        for kind, identifier, expected in [('model', model_id, model_data), ('texture', texture_id, texture_data)]:
+            path = f'/api/free-world/{kind}/{identifier}'
+            body, headers = self.req(path, headers=prepare_headers, raw=True)
+            self.assertEqual(body, expected)
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assert_status(409, path, headers={'X-SecondLive-World-Prepare-Lease': 'wrong'})
+            self.assert_status(409, path, headers={'X-SecondLive-World-Prepare-Lease': 'ungültig'})
+            self.assert_status(401, path, headers={**prepare_headers, 'Cookie': ''})
+        self.assert_status(404, '/api/free-world/model/' + unused_id, headers=prepare_headers)
+        self.assert_status(404, '/api/room-models/' + model_id, headers=prepare_headers)
+        self.world.blocks[1]['hp'] = 0
+        self.assert_status(404, '/api/free-world/model/' + model_id, headers=prepare_headers)
+        self.world.blocks[1]['hp'] = 100
+        self.req('/api/lobby', {'action': 'leave', 'lease': hall['lease']})
+        self.assert_status(409, '/api/free-world/model/' + model_id, headers=prepare_headers)
+
+
+class PublicAssetCacheHTTPTest(unittest.TestCase):
+    def test_revalidation_is_byte_exact_and_never_redirects_outside_public_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            web = root / 'web'
+            assets = web / 'assets' / 'polyhaven' / 'service-models'
+            assets.mkdir(parents=True)
+            source = assets / 'workshop-png.glb'
+            source.write_bytes(b'original full-resolution model bytes')
+            (assets / 'manifest.json').write_text('{}')
+            brand = web / 'assets' / 'brand'
+            brand.mkdir()
+            logo = b'approved brand fixture'
+            logo_name = 'logo-' + hashlib.sha256(logo).hexdigest()[:12] + '.webp'
+            (brand / logo_name).write_bytes(logo)
+            with patch.object(server, 'WEB', web):
+                srv = server.create_server(port=0, data_dir=root / 'data')
+                thread = threading.Thread(target=srv.serve_forever, daemon=True)
+                thread.start()
+                base = f'http://127.0.0.1:{srv.server_port}'
+                url = base + '/assets/polyhaven/service-models/workshop-png.glb?v=source-hash'
+                try:
+                    with urllib.request.urlopen(url) as first:
+                        self.assertEqual(first.read(), source.read_bytes())
+                        etag = first.headers['ETag']
+                        cache = first.headers['Cache-Control']
+                        self.assertEqual(etag, '"' + hashlib.sha256(source.read_bytes()).hexdigest() + '"')
+                    request = urllib.request.Request(url, headers={'If-None-Match': '"another", W/' + etag})
+                    with self.assertRaises(urllib.error.HTTPError) as caught:
+                        urllib.request.urlopen(request)
+                    self.assertEqual(caught.exception.code, 304)
+                    self.assertEqual(caught.exception.read(), b'')
+                    self.assertEqual(caught.exception.headers['ETag'], etag)
+                    self.assertEqual(caught.exception.headers['Cache-Control'], cache)
+                    source.write_bytes(b'new model version with different bytes')
+                    with urllib.request.urlopen(request) as changed:
+                        self.assertEqual(changed.status, 200)
+                        self.assertEqual(changed.read(), source.read_bytes())
+                        self.assertNotEqual(changed.headers['ETag'], etag)
+                    with urllib.request.urlopen(base + '/assets/polyhaven/service-models/manifest.json') as manifest:
+                        self.assertEqual(manifest.headers['Cache-Control'], 'no-store')
+                    with urllib.request.urlopen(base + '/assets/brand/' + logo_name) as image:
+                        self.assertEqual(image.read(), logo)
+                        self.assertEqual(image.headers.get_content_type(), 'image/webp')
+                        self.assertIn('immutable', image.headers['Cache-Control'])
+                    for suffix in ('../polyhaven/service-models/workshop-png.glb', '%2e%2e/manifest.json', 'logo.html'):
+                        with self.assertRaises(urllib.error.HTTPError) as invalid:
+                            urllib.request.urlopen(base + '/assets/brand/' + suffix)
+                        self.assertEqual(invalid.exception.code, 404)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    thread.join()
+
+
+if __name__ == '__main__':
+    unittest.main()

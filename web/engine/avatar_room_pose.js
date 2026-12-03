@@ -39,31 +39,37 @@ function bend(root,rig,side,upper,lower,end,d1,d2){
  aimBone(root,rig[side+upper],rig[side+lower],d1);
  aimBone(root,rig[side+lower],rig[side+end],d2);
 }
-// Solve a two-joint arm to an actual cabin steering-wheel grip. The
-// elbow bends out/down rather than forcing the avatar through the dashboard.
-function armToWheel(root,rig,side,goal,actualSide=false){
- const upper=rig[side+'Arm'],lower=rig[side+'ForeArm'],hand=rig[side+'Hand'];
- if(!upper||!lower||!hand)return;
- const shoulder=point(root,upper),elbow=point(root,lower),wrist=point(root,hand);
+// Reversible two-joint solve shared by hands and planted rescue-crew feet.
+function limbTo(root,upper,lower,tip,goal,pole){
+ if(!upper||!lower||!tip)return;
+ const shoulder=point(root,upper),elbow=point(root,lower),wrist=point(root,tip);
  const a=shoulder.distanceTo(elbow),b=elbow.distanceTo(wrist);
  if(a<.03||b<.03)return;
  const delta=new THREE.Vector3(...goal).sub(shoulder),distance=delta.length();
  if(distance<.01)return;
  const axis=delta.normalize(),reach=Math.max(Math.abs(a-b)+.006,Math.min(a+b-.006,distance));
  const along=(a*a+reach*reach-b*b)/(2*reach),bend=Math.sqrt(Math.max(0,a*a-along*along));
- const sign=actualSide?(Math.sign(shoulder.x)||(side==='Left'?-1:1)):(side==='Left'?-1:1);
- const normal=new THREE.Vector3(sign*.45,-1,.12);normal.addScaledVector(axis,-normal.dot(axis));
- if(normal.lengthSq()<1e-8)normal.set(sign,0,0);
+ const normal=pole.clone();normal.addScaledVector(axis,-normal.dot(axis));
+ if(normal.lengthSq()<1e-8)normal.set(1,0,0).addScaledVector(axis,-axis.x);
  normal.normalize();
  const joint=shoulder.clone().addScaledVector(axis,along).addScaledVector(normal,bend);
  const target=shoulder.clone().addScaledVector(axis,reach);
  aimBone(root,upper,lower,joint.clone().sub(shoulder).toArray());
- aimBone(root,lower,hand,target.sub(point(root,lower)).toArray());
+ aimBone(root,lower,tip,target.sub(point(root,lower)).toArray());
+}
+function rigSide(root,rig,side,joint='Arm'){
+ const other=side==='Left'?'Right':'Left',a=rig?.[side+joint],b=rig?.[other+joint];
+ return a&&b?(Math.sign(point(root,a).x-point(root,b).x)||(side==='Left'?-1:1)):(side==='Left'?-1:1);
+}
+function armToWheel(root,rig,side,goal){
+ // Keep the elbow outside the torso even with a rotated imported armature.
+ const sign=rigSide(root,rig,side);
+ limbTo(root,rig[side+'Arm'],rig[side+'ForeArm'],rig[side+'Hand'],goal,new THREE.Vector3(sign*.45,-1,.12));
 }
 // The same two-bone contact solve works on the lightweight distance rig.
 function cosmeticArmTo(root,side,goal){
  const u=root.userData,rig=roomRig(root);
- if(rig?.[side+'Hand']){armToWheel(root,rig,side,goal.toArray(),true);return point(root,rig[side+'Hand']);}
+ if(rig?.[side+'Hand']){armToWheel(root,rig,side,goal.toArray());return point(root,rig[side+'Hand']);}
  const index=side==='Left'?0:1,upper=u.arms?.[index],lower=u.elbows?.[index];
  if(!upper||!lower)return null;
  const shoulder=point(root,upper),elbow=point(root,lower),wrist=root.worldToLocal(lower.localToWorld(new THREE.Vector3(0,-.32,0)));
@@ -104,13 +110,53 @@ function posePropPalm(root,rig,side,contact,forward,normal){
  }
  return wrist;
 }
-// Reuse existing two-bone cosmetic IK for the stretcher's handles.
-// The gait remains animated; only the arms and optional crouch are posed.
-export function applyStretcherCrewPose(root,left,right){
- for(const [side,target] of [['Left',left],['Right',right]]){
-  const local=root.worldToLocal(target.clone());
-  cosmeticArmTo(root,side,local);
+// Match the two real handles to measured shoulder sides. The bearers face
+// opposite directions and imported rigs need not share bone-name handedness.
+// Lower the hips only when the measured arm reach requires it; preserve the
+// animated foot positions/sole orientations while bending the original knees.
+function fitStretcherReach(root,rig,goals){
+ const u=root.userData,r=u.realistic,body=r?.pivot||u.body;
+ if(!body)return;
+ let drop=0;
+ for(const [i,side] of ['Left','Right'].entries()){
+  const upper=rig?.[side+'Arm']||u.arms?.[i],lower=rig?.[side+'ForeArm']||u.elbows?.[i];
+  if(!upper||!lower)continue;
+  const a=point(root,upper),b=point(root,lower),tip=rig?.[side+'Hand'];
+  const c=tip?point(root,tip):root.worldToLocal(lower.localToWorld(new THREE.Vector3(0,-.32,0)));
+  const reach=a.distanceTo(b)+b.distanceTo(c)-.025,goal=goals[i];
+  const horizontal=(goal.x-a.x)**2+(goal.z-a.z)**2;
+  if(horizontal<reach*reach)drop=Math.max(drop,a.y-goal.y-Math.sqrt(reach*reach-horizontal));
  }
+ if(drop<=.001)return;
+ let legs;
+ if(r&&rig)legs=['Left','Right'].map(side=>({upper:rig[side+'UpLeg'],lower:rig[side+'Leg'],foot:rig[side+'Foot']}));
+ else{
+  if(!u.legs?.length||!u.knees?.length)return;
+  u.stretcherFootAnchors??=u.knees.map(knee=>{const foot=new THREE.Object3D();foot.position.set(0,-.435,0);knee.add(foot);return foot;});
+  legs=u.legs.map((upper,i)=>({upper,lower:u.knees[i],foot:u.stretcherFootAnchors[i]}));
+ }
+ if(legs.some(l=>!l.upper||!l.lower||!l.foot))return;
+ for(const leg of legs){
+  leg.goal=point(root,leg.foot);leg.rotation=leg.foot.getWorldQuaternion(new THREE.Quaternion());
+  drop=Math.min(drop,Math.max(0,point(root,leg.upper).y-leg.goal.y-.30));
+ }
+ remember(root,body);body.position.y-=drop;body.updateWorldMatrix(true,true);
+ for(const leg of legs){
+  limbTo(root,leg.upper,leg.lower,leg.foot,leg.goal.toArray(),new THREE.Vector3(0,0,-1));
+  remember(root,leg.foot);leg.foot.quaternion.copy(leg.foot.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(leg.rotation));
+  leg.foot.updateWorldMatrix(true,true);
+ }
+}
+export function applyStretcherCrewPose(root,handleA,handleB){
+ const u=root.userData,rig=roomRig(root),goals=[root.worldToLocal(handleA.clone()),root.worldToLocal(handleB.clone())];
+ const left=rig?.LeftArm||u.arms?.[0],right=rig?.RightArm||u.arms?.[1];
+ if(!left||!right)return;
+ const sign=Math.sign(point(root,left).x-point(root,right).x)||-1;
+ if((goals[0].x-goals[1].x)*sign<0)goals.reverse();
+ const forwards=[sign,-sign].map(side=>new THREE.Vector3(-side,-.25,0).normalize());
+ const wrists=goals.map((goal,i)=>goal.clone().addScaledVector(forwards[i],-palmLength(root,rig,i?'Right':'Left')));
+ fitStretcherReach(root,rig,wrists);
+ for(const [i,side] of ['Left','Right'].entries())posePropPalm(root,rig,side,goals[i],forwards[i],new THREE.Vector3(0,-1,0));
  root.updateWorldMatrix(true,true);
 }
 const gripCache=new WeakMap();
@@ -148,8 +194,8 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
   const hip=Number.isFinite(pose.hip)?pose.hip:.69;
   if(r&&rig?.Hips){
    for(const side of ['Left','Right']){
-    const sign=side==='Left'?-1:1;
-    bend(root,rig,side,'UpLeg','Leg','Foot',[sign*.08,-.26,-1],[0,-1,.1]);
+    const sign=rigSide(root,rig,side);
+    bend(root,rig,side,'UpLeg','Leg','Foot',[rigSide(root,rig,side,'UpLeg')*.08,-.26,-1],[0,-1,.1]);
     aimBone(root,rig[side+'Foot'],rig[side+'ToeBase'],[0,-.10,-1]);
     if(pose.driving)bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.16,-.56,-.84],[sign*.10,.27,-1]);
     else bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.18,-1,-.12],[0,-.38,-1]);
@@ -158,7 +204,7 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
    if(pose.driving&&Array.isArray(pose.wheel?.center)){
     const {center,radius,angle=0}=pose.wheel;
     for(const side of ['Left','Right']){
-     const sign=side==='Left'?-1:1,x=sign*radius*.90,y=radius*.27;
+     const sign=rigSide(root,rig,side),x=sign*radius*.90,y=radius*.27;
      armToWheel(root,rig,side,[center[0]+x*Math.cos(angle)-y*Math.sin(angle),center[1]+x*Math.sin(angle)+y*Math.cos(angle),center[2]]);
     }
    }
