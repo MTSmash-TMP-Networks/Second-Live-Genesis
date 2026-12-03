@@ -319,7 +319,7 @@ class TowService:
         if any(recovery_at(c) is None or c.get('serviceState') for c in blocked):
             self.reason='workshop-lane-occupied';return []
         jobs=[c for c in self.traffic.cars.values() if recovery_at(c) is not None and
-              now-recovery_at(c)>=PICKUP_WAIT and c.get('owner') is None and not c.get('serviceState') and
+              now-recovery_at(c)>=PICKUP_WAIT and c.get('owner') is None and not c.get('passenger') and not c.get('serviceState') and
               now>=c.get('towRetryAt',0.)]
         if blocked:
             ids={c['id'] for c in blocked};jobs=[c for c in jobs if c['id'] in ids]
