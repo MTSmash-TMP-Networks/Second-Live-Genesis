@@ -33,7 +33,7 @@ export { hotelOpenings } from './hotel_connections.js';
 import { CharacterStudio, createCharacter, animateCharacter, disposeCharacter } from './character.js';
 import { RoomModels, buildRoomMirror } from './room_customization.js';
 import { resetRoomAvatarPose, applyRoomAvatarPose, updateRoomAvatarProp, clearRoomAvatarProps } from './avatar_room_pose.js';
-export { resetRoomAvatarPose, applyRoomAvatarPose, updateRoomAvatarProp, clearRoomAvatarProps } from './avatar_room_pose.js';
+export { resetRoomAvatarPose, applyRoomAvatarPose, updateRoomAvatarProp, clearRoomAvatarProps, avatarPropGrips, syncAvatarWounds } from './avatar_room_pose.js';
 export { CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, CharacterStudio, createHotelNpc, animateCharacter, disposeCharacter } from './character.js';
 export { LOBBY_LAYOUT, LOBBY_CAPACITY, lobbyDoor, lobbyWalkable, lobbyDoorAt, freeWorldDoorAt } from './lobby_layout.js';
 export { PORTAL_SIDES };
