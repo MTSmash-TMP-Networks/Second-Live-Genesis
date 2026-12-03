@@ -282,13 +282,15 @@ export class VillageInterior{
   const localShop=shop.find(e=>e.inside)?.row;
   const shopCount=Math.min(maxLights,localShop?4:2);
   const selected=shop.filter(e=>!localShop||e.row===localShop).slice(0,shopCount);
+  // Calibrated on the original shop materials at the game's ACES exposure.
+  // Keep shelf labels and tile joints visible under overlapping ceiling lights.
   for(const e of selected)lights.push({shop:e,position:e.position,distance:e.inside?-.1:e.distance});
   lights.sort((a,b)=>a.distance-b.distance);
   const level=Math.max(0,Math.min(1,Number.isFinite(night)?night:0));
   if(this.lightPool.length){
    for(let i=0;i<this.lightPool.length;i++){
     const slot=this.lightPool[i],entry=i<maxLights&&lights[i]?.distance<100?lights[i]:null,source=entry?.light;
-    if(entry?.shop){slot.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));slot.color.set(0xfff5e5);slot.distance=8.5;slot.intensity=entry.shop.inside?190:95;continue;}
+    if(entry?.shop){slot.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));slot.color.set(0xfff5e5);slot.distance=8.5;slot.intensity=entry.shop.inside?30:15;continue;}
     slot.color.set(0xffe6c2);
     if(source){source.getWorldPosition(this.lightPosition);slot.position.copy(this.root.worldToLocal(this.lightPosition));}
     slot.distance=entry?.room?.radius??8.5;
@@ -299,7 +301,7 @@ export class VillageInterior{
    while(this.shopPool.length<chosen.length){const l=new THREE.PointLight(0xfff5e5,0,8.5,2);l.castShadow=false;this.shopPool.push(l);}
    for(const [i,l] of this.shopPool.entries()){
     const entry=chosen[i];
-    if(entry){if(!l.parent)this.root.add(l);l.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));l.intensity=entry.shop.inside?190:95;}
+    if(entry){if(!l.parent)this.root.add(l);l.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));l.intensity=entry.shop.inside?30:15;}
     else{l.intensity=0;l.removeFromParent();}
    }
    for(let i=0;i<lights.length;i++){
