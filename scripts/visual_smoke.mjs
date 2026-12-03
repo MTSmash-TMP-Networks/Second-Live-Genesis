@@ -1332,7 +1332,7 @@ console.log('Vehicle timestamp interpolation, regional deformation and repair ve
 }
 console.log('Traffic fire stages, bounded particle pools, distance culling and cleanup verified');
 
-import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureFittedDriver,applyVehicleDriverPose,seatedDriverTop,taxiPassengerSeat} from './free_traffic.js';
+import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureFittedDriver,applyVehicleDriverPose,seatedDriverTop,taxiPassengerSeat,setWheelBurstVisual,disposeWheelBurstVisual} from './free_traffic.js';
 {
  const names=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'];
  assert.equal(premiumModelSpec('__proto__'),null);
@@ -1366,6 +1366,25 @@ import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureF
  }
 }
 console.log('Premium vehicle orientation, proportional scaling, driver seats, steering pivots and taxi repaint verified');
+{
+ const wheel=new THREE.Group(),rubber=new THREE.MeshStandardMaterial(),metal=new THREE.MeshStandardMaterial();
+ rubber.name='Tire_Rubber';metal.name='Original_Alloy_Rim';
+ const tire=new THREE.Mesh(new THREE.TorusGeometry(.27,.09,10,48),rubber);
+ const rim=new THREE.Mesh(new THREE.CylinderGeometry(.23,.23,.20,32),metal);
+ tire.rotation.y=Math.PI/2;rim.rotation.z=Math.PI/2;wheel.add(tire,rim);
+ const original=tire.geometry,rimGeometry=rim.geometry,w={node:wheel,axis:new THREE.Vector3(1,0,0)};
+ const scale=wheel.scale.clone(),originalCount=original.index.count;
+ setWheelBurstVisual(w,true);
+ assert.ok(wheel.scale.equals(scale),'Do not shrink the entire wheel');
+ assert.equal(rim.geometry,rimGeometry,'Original alloy rim must remain unchanged');
+ assert.notEqual(tire.geometry,original);assert.ok(tire.geometry.index.count<originalCount&&tire.geometry.index.count>0);
+ const torn=tire.geometry;setWheelBurstVisual(w,true);assert.equal(tire.geometry,torn,'No per-frame allocation');
+ setWheelBurstVisual(w,false);assert.equal(tire.geometry,original);assert.equal(rim.geometry,rimGeometry);
+ setWheelBurstVisual(w,true);assert.equal(tire.geometry,torn);
+ disposeWheelBurstVisual(w);assert.equal(tire.geometry,original);
+ original.dispose();rimGeometry.dispose();rubber.dispose();metal.dispose();
+}
+console.log('Torn rubber topology preserves original rims, wheel dimensions and repair restoration');
 {
  // A low driver-side roof and a taller rear cargo box deliberately make
  // the global height misleading. Use actual triangle intersections.
@@ -2192,3 +2211,11 @@ console.log('Surface-specific tread, correct pavement height, stationary burnout
  marks.dispose();assert.equal(scene.children.length,0);
 }
 console.log('Burst rim sparks use bounded pooled particles without leaving rubber marks');
+{
+ const scene=new THREE.Scene(),marks=new BrakeTrails(scene,32),root=new THREE.Group();
+ marks.burst({kind:'sedan',speed:0},root,null,[1,3]);
+ assert.equal(marks.particlePool.filter(p=>p.rubber&&p.age<p.life).length,16);
+ for(let i=0;i<20;i++)marks.advance(.05);
+ assert.equal(marks.particles.count,0);marks.dispose();assert.equal(scene.children.length,0);
+}
+console.log('Tire burst emits bounded short-lived rubber fragments');
