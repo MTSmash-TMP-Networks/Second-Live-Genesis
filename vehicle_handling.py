@@ -39,10 +39,13 @@ def tire_snapshot(c):
     wheels=masked('wheelSkid')
     out={'wheelSkid':wheels,'wheelSpin':masked('wheelSpin'),'wheelLock':masked('wheelLock'),
          'skidRoad':bool(any(s>.08 and surface in HARD_SURFACES for s,surface in zip(wheels,surfaces)) if surfaces else c.get('skidRoad') and any(wheels))}
+    out['wheelBurst']=list(c.get('wheelBurst',[False]*4))
+    out['wheelHeat']=[round(v,3) for v in c.get('wheelHeat',[0.]*4)]
     if surfaces:out['wheelSurface']=surfaces[:]
     if 'wheelRoll' in c:
         out['wheelRoll']=[float(v) if active else 0. for v in c['wheelRoll']]
     if 'steerAngle' in c:out['steerAngle']=c['steerAngle']
+    out['tireBurstSeq']=c.get('tireBurstSeq',0)
     return out
 
 def reset_motion(c,preserve_body=False):
@@ -207,6 +210,8 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
     # Keep numeric surface input backwards compatible for small test worlds.
     grip=[SURFACE_GRIP.get(s,surface) for s in surfaces] if surfaces is not None else [surface]*4
     surfaces=surfaces or ['asphalt' if surface>=.90 else 'grass']*4
+    burst=c.get('wheelBurst',[False]*4)
+    grip=[g*(.28 if burst[i] else 1.) for i,g in enumerate(grip)]
     capacities=[]
     for i,weight in enumerate((bias,bias,1.-bias,1.-bias)):
         loss=1.-(1.-p['tractionLoss'])*previous[i]
@@ -297,6 +302,11 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
         if axle==0:longitudinal=longitudinal*math.cos(steer_angle)+(side+rate*v)*math.sin(steer_angle)
         direction=-1. if speed<-.03 or speed<=.03 and c.get('gear',0)<0 else 1.
         rolling.append(clamp(longitudinal*(1.-lock)+direction*spin*(4.+.55*torque),-40.,55.))
+    if not c.get('constructionMachine'):
+        heat=c.setdefault('wheelHeat',[0.]*4);burst=c.setdefault('wheelBurst',[False]*4)
+        for i in range(4):
+            heat[i]=clamp(heat[i]+dt*(spins[i]*gas*(.11 if surfaces[i] in HARD_SURFACES else .045)-.018),0.,1.)
+            if heat[i]>=1. and not burst[i]:burst[i]=True;c['tireBurstSeq']=c.get('tireBurstSeq',0)+1
     c.update(wheelSkid=skids,wheelSpin=spins,wheelLock=locks,wheelRoll=rolling,wheelSurface=list(surfaces),
              skidRoad=any(x>.08 and s in HARD_SURFACES for x,s in zip(skids,surfaces)),
              steerAngle=steer_angle,slip=max(skids),sideSpeed=side,yawRate=rate)
