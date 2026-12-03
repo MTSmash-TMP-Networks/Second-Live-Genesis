@@ -463,10 +463,21 @@ def window_layout(row):
                        'bounds':[[v-w/2 for v,w in zip(center,size)],size]})
     return result
 
+def window_swing(pane):
+    b,s=pane['bounds'];axis=0 if pane['face']<4 else 2;across=2-axis
+    sign=1 if pane['face'] in (3,5) else -1
+    hinge=[b[i]+s[i]/2 for i in range(3)];hinge[across]=b[across]
+    lo=b[:];size=s[:]
+    lo[axis]=hinge[axis] if sign>0 else hinge[axis]-s[across]
+    lo[across]=hinge[across]-s[axis]/2
+    size[axis],size[across]=s[across],s[axis]
+    return [lo,size]
+
 def window_parts(row):
     for pane in row.get('windows',[]):
         i=pane['index'];stage=row.get('damage',{}).get(str(i),0)
-        yield {**pane,'id':row['id']+':'+str(i),'building':row['id'],'kind':'building-part',
+        opened=bool(row.get('openWindows',{}).get(str(i),False))
+        yield {**pane,'bounds':window_swing(pane) if opened else pane['bounds'],'closedBounds':pane['bounds'],'open':opened,'id':row['id']+':'+str(i),'building':row['id'],'kind':'building-part',
                'windowPane':True,'stage':stage,'hp':100-25*stage}
 
 def cut_windows(part,row,face):
@@ -702,10 +713,13 @@ class VillageStructure:
         with closing(sqlite3.connect(path)) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS village_parts (building TEXT NOT NULL, cell INTEGER NOT NULL, stage INTEGER NOT NULL CHECK(stage BETWEEN 1 AND 4), PRIMARY KEY(building,cell))')
             db.execute('CREATE TABLE IF NOT EXISTS village_lights (building TEXT NOT NULL, room INTEGER NOT NULL, PRIMARY KEY(building,room))')
+            db.execute('CREATE TABLE IF NOT EXISTS village_open_windows (building TEXT NOT NULL, pane INTEGER NOT NULL, PRIMARY KEY(building,pane))')
             for row in self.rows.values():
                 row['damage']={str(i):s for i,s in db.execute('SELECT cell,stage FROM village_parts WHERE building=?',(row['id'],))}
                 row['door']=door_definition(row)
                 row['windows']=window_layout(row)
+                valid_windows={p['index'] for p in row['windows']}
+                row['openWindows']={str(i):True for (i,) in db.execute('SELECT pane FROM village_open_windows WHERE building=?',(row['id'],)) if i in valid_windows}
                 row['rooms']=room_layout(row)
                 valid={r['index'] for r in row['rooms']}
                 row['roomLights']={str(i):True for (i,) in db.execute('SELECT room FROM village_lights WHERE building=?',(row['id'],)) if i in valid}
@@ -734,6 +748,15 @@ class VillageStructure:
             b,s=row['bounds']
             if sum(max(lo-p,p-lo-w,0)**2 for p,lo,w in zip(origin,b,s))>reach**2:continue
             yield from (p for p in self.by_building[key] if p['hp']>0 and not (p.get('doorLeaf') and row['door']['open']))
+    def toggle_window(self,row,pane):
+        i=pane['index'];key=row['id'];opened=not row['openWindows'].get(str(i),False)
+        with closing(sqlite3.connect(self.path)) as db,db:
+            if opened:db.execute('INSERT OR IGNORE INTO village_open_windows VALUES (?,?)',(key,i))
+            else:db.execute('DELETE FROM village_open_windows WHERE building=? AND pane=?',(key,i))
+        if opened:row['openWindows'][str(i)]=True
+        else:row['openWindows'].pop(str(i),None)
+        self.refresh(row);return opened
+
     def toggle_light(self,row,room):
         key=row['id'];i=room['index'];on=not row['roomLights'].get(str(i),False)
         with closing(sqlite3.connect(self.path)) as db,db:

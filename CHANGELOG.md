@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.82
+
+- Keep remote human players visible even before their original avatar loads. Extend real-avatar eligibility to 65 m while retaining detail budgets, and maintain inexpensive visible distance avatars to the camera range.
+- Replicate authoritative PvP hit sequences and short skeletal flinch/collapse overlays without changing scoring, damage or immediate respawn.
+- Add persistent independent hotel window and curtain actions. Open both hotel sashes with E; native individually destructible house panes in the Free World have independently persistent hinge and collision states.
+- Test real original glazing in both plot orientations, two-player damage events and browser distance-avatar visibility.
+
 ## 0.15.81
 
 - Replace uniform wheel scaling with torn original tire topology, preserving authored rim/hub dimensions, restoring the original mesh on repair and emitting bounded rubber fragments on burst.

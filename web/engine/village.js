@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
-import {VillageDamageMask,VillageRubble,villageParts,VILLAGE_DOOR_INDEX} from './village_damage.js';
+import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_DOOR_INDEX} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
 import {terrainHeight} from './free_terrain.js';
@@ -231,7 +231,7 @@ export class VillageView{
   const p=entry.doorPivot,d=entry.row.door;if(!d)return;
   if(entry.nativeOnly){
     entry.nativeDoorOpen=!!d.open;entry.nativeDoorDestroyed=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)>=4;
-    for(const pane of entry.row.fit?.windows||[]){const node=entry.imported?.getObjectByName(pane.node);if(node)node.visible=(entry.row.damage?.[pane.index]||0)<4;}
+    for(const pane of entry.row.fit?.windows||[]){const node=entry.imported?.getObjectByName(pane.node);if(node)node.visible=(entry.row.damage?.[pane.index]||0)<4;const rig=entry.windowRigs?.get(pane.index);if(rig)rig.pivot.rotation.y=entry.row.openWindows?.[pane.index]?rig.yaw:0;}
     for(const item of entry.row.interior||[])if(item.nativeNode){
      const node=entry.imported?.getObjectByName(item.nativeNode);if(node)node.visible=(entry.row.damage?.[item.index]||0)<4;
     }
@@ -335,6 +335,13 @@ export class VillageView{
   entry.mask.cuts.removeFromParent();entry.mask.cuts.visible=false;
   this.buildingRoot.add(placed);entry.imported=placed;
   entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind,motion:row.fit?.entrance?.motion??1});
+  entry.windowRigs=new Map();placed.updateWorldMatrix(true,true);
+  for(const pane of row.windows||[]){
+   const node=placed.getObjectByName(pane.node);if(!node?.isMesh)continue;
+   const {hinge,yaw}=villageWindowSwing(pane),pivot=new THREE.Group();pivot.name='Window hinge '+pane.index;
+   pivot.position.copy(placed.worldToLocal(new THREE.Vector3(...hinge)));placed.add(pivot);pivot.updateWorldMatrix(true,true);pivot.attach(node);
+   entry.windowRigs.set(pane.index,{pivot,yaw});
+  }
   this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
   if(row.door?.usable===false)this.modelErrors[entry.key]='Originalmodell: kein begehbarer Eingang nachgewiesen';
   else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';

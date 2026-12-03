@@ -493,6 +493,7 @@ export class RoomRenderer {
 
   place(mesh,o){mesh.position.set(...o.p);if(o.q)mesh.quaternion.set(...o.q);else mesh.rotation.set(0,o.r||0,0);}
   setDoorOpen(open){this.portalDoor?.setOpen(open);}
+  setHotelWindowOpen(open){for(const [i,p] of (this.hotelWindowLeaves||[]).entries())p.rotation.y=open?(i===0?1:-1)*Math.PI/2:0;}
   setCurtainsClosed(closed,immediate=false,decor={}){this.curtainControl?.setClosed(closed,immediate,decor);}
   advanceCurtains(dt,decor={}){this.curtainControl?.step(dt,decor);}
   get curtainProgress(){return this.curtainControl?.progress||0;}

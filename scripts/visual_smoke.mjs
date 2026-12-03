@@ -114,6 +114,14 @@ const curtainRenderer={quality:'1k',textured:{},staticGroup:curtainScene,dynamic
 };
 buildArchitecture(curtainRenderer,{});
 const control=curtainRenderer.curtainControl;
+assert.equal(curtainRenderer.hotelWindowLeaves.length,2);
+for(const [i,leaf] of curtainRenderer.hotelWindowLeaves.entries()){
+ const pane=leaf.children.find(o=>o.geometry?.type==='PlaneGeometry');assert.ok(pane);
+ const closed=new THREE.Box3().setFromObject(pane).getSize(new THREE.Vector3());
+ leaf.rotation.y=(i===0?1:-1)*Math.PI/2;leaf.updateWorldMatrix(true,true);
+ const opened=new THREE.Box3().setFromObject(pane).getSize(new THREE.Vector3());
+ assert.ok(closed.z>1&&opened.x>1&&opened.z<.001);leaf.rotation.y=0;
+}
 assert.equal(control.progress,0);
 const left=curtainImpacts.targets.get('surface_curtain_l').root,right=curtainImpacts.targets.get('surface_curtain_r').root;
 const open=curtainBounds('surface_curtain_l',0);
@@ -402,6 +410,8 @@ import {freeWorldDoorAt} from './lobby_layout.js';
  const profile=WORLD_PERFORMANCE_PROFILES[0];
  const actors=Array.from({length:10},(_,i)=>({detail:false,target:{position:[i+1,0,0]}}));
  assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},profile),actors.slice(0,2));
+ const distant=[{detail:false,target:{slot:1,position:[55,0,0]}},{detail:false,target:{slot:2,position:[80,0,0]}}];
+ assert.deepEqual(selectDetailedActors(distant,{x:0,z:0},profile),distant.slice(0,1));
  assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},WORLD_PERFORMANCE_PROFILES[1]),actors.slice(0,4));
  const residents=Array.from({length:8},(_,i)=>({detail:false,target:{slot:-100-i,position:[i+1,0,0]},g:{userData:{}}}));
  for(const tier of WORLD_PERFORMANCE_PROFILES)
@@ -841,6 +851,16 @@ assert.ok(villageFallPose(.36,1,.36).fallen);assert.ok(!villageFallPose(.36).fal
  assert.ok(body.quaternion.angleTo(before)>.05);assert.ok(body.position.y<height);assert.ok(knee.quaternion.angleTo(kneeBefore)>.05);
  resetRoomAvatarPose(avatar);assert.ok(body.quaternion.angleTo(before)<1e-6);assert.ok(Math.abs(body.position.y-height)<1e-6);assert.ok(knee.quaternion.angleTo(kneeBefore)<1e-6);
  disposeCharacter(avatar);
+ // The browser used to create an invisible transform-only carrier for
+ // distant peers. Assert a mesh-bearing body even under browser policy.
+ const previous=globalThis.window;globalThis.window={};
+ try{
+  const peer=createCharacter(DEFAULT_CHARACTER,{legacyOnly:true,visibleDistanceBody:true,lowDetail:true});
+  let count=0;peer.traverseVisible(o=>{if(o.isMesh)count++;});assert.ok(count>0);
+  animateCharacter(peer,1/30,false,'walk');const body=peer.userData.body,q=body.quaternion.clone();
+  applyVillageNpcReaction(peer,{age:.275,zone:'torso',remotePlayer:true});assert.ok(body.quaternion.angleTo(q)>.05);
+  resetRoomAvatarPose(peer);assert.ok(body.quaternion.angleTo(q)<1e-6);disposeCharacter(peer);
+ }finally{if(previous===undefined)delete globalThis.window;else globalThis.window=previous;}
 }
 {
  const scene=new THREE.Scene(),room=new ShotEffects(scene),world=new ShotEffects(scene,300);

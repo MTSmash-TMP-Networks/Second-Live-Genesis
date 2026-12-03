@@ -351,6 +351,17 @@ class FreeWorld:
         self.terrain._visual_packet=None
         return True
 
+    def peer_hit_fields(self,row,now):
+        return {'hitSeq':row.get('hitSeq',0),'hitZone':row.get('hitZone'),
+                'hitAge':max(0.,now-row['hitAt']) if row.get('hitAt') is not None else None}
+
+    def player_defeats(self,now):
+        rows=getattr(self,'_player_defeats',{})
+        for slot,body in list(rows.items()):
+            if now-body['deadAt']>=2.8:rows.pop(slot,None)
+        return [{**{k:v for k,v in body.items() if k!='deadAt'},'deadAge':max(0.,now-body['deadAt'])}
+                for body in rows.values()]
+
     def window_snapshot(self,revision=-1):
         # Read-only public geometry and actors, without a Free World lease.
         if type(revision) is not int:revision=-1
@@ -360,8 +371,8 @@ class FreeWorld:
                 'vehicles':self.traffic.snapshot(self.players),'trafficTime':self.traffic.simulation_time(),
                 'trafficSignals':self.traffic.flow.snapshot(),'towTruck':service.snapshot() if service else None,
                 'ambulance':self.medical.snapshot(),'npcs':self.village.snapshot(),
-                'corpses':self.village.corpses(self.clock()),
-                'peers':[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
+                'corpses':self.village.corpses(self.clock())+self.player_defeats(self.clock()),
+                'peers':[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},**self.peer_hit_fields(r,self.clock()),
                           'seat':r.get('seat'),'vehicle':r.get('vehicle')} for r in self.players.values()]}
         if revision!=self.revision:
             result.update(serviceStation=service.station if service else None,hospital=self.medical.station,
@@ -386,7 +397,7 @@ class FreeWorld:
         buildings=self.village.structure.rows.values()
         key=(tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
-             tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open']) for r in buildings),
+             tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open'],tuple(sorted(r.get('openWindows',{}).items()))) for r in buildings),
              tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
              tuple((k,bool(d.get('open'))) for k,d in sorted((getattr(self.village,'construction',None) or {}).get('doors',{}).items())),
              bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
@@ -622,7 +633,7 @@ class FreeWorld:
         vehicle_notice=row.pop('vehicleNotice','')
         if not notice:notice=vehicle_notice
         wall_time=self.day.wall()
-        peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
+        peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},**self.peer_hit_fields(r,self.clock()),'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
         corrected=corrected or bool(row.pop('vehiclePushed',False))
         out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.snapshot_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
         if revision<0:
@@ -646,7 +657,7 @@ class FreeWorld:
         out['ambulance']=self.medical.snapshot()
         out['maintenance']=self.maintenance.snapshot()
         out['npcs']=self.village.snapshot()
-        out['corpses']=self.village.corpses(self.clock())
+        out['corpses']=self.village.corpses(self.clock())+self.player_defeats(self.clock())
         # A client can request a lost index even when its world revision is
         # current. -1 explicitly requests resynchronization; legacy clients
         # without an epoch keep their previous incremental protocol.
@@ -866,6 +877,23 @@ class FreeWorld:
         on=self.village.structure.toggle_light(building,room)
         self.revision+=1;row['edit_at']=now
         return 'Licht eingeschaltet' if on else 'Licht ausgeschaltet'
+
+    def toggle_village_window(self,row,data,now):
+        from village_structure import window_swing
+        key=data.get('id');part=self.village.structure.parts.get(key) if isinstance(key,str) else None
+        need(part and part.get('windowPane') and part['hp']>0,'Fenster nicht vorhanden oder zerstoert',409)
+        need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+        building=self.village.structure.rows[part['building']]
+        pane=next(p for p in building['windows'] if p['index']==part['index'])
+        eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+        need(min(distance_to_box(eye,*pane['bounds']),distance_to_box(eye,*part['bounds']))<=3.2,'Fenster ausser Reichweite')
+        bounds=pane['bounds'] if part['open'] else window_swing(pane)
+        for actor in [*self.players.values(),*self.village.npcs]:
+            if actor.get('vehicle') or actor.get('hp',100)<=0:continue
+            need(not overlap(*bounds,*self.body_box(actor['position'],1.12 if actor.get('stance')=='crouch' else 1.6)),'Fenster blockiert',409)
+        opened=self.village.structure.toggle_window(building,pane)
+        self.revision+=1;row['edit_at']=now
+        return 'Fenster geoeffnet' if opened else 'Fenster geschlossen'
 
     def toggle_village_door(self,row,data,now):
         key=data.get('id')
@@ -1090,12 +1118,26 @@ class FreeWorld:
                 return 'Oberflaechentreffer',shot
             return 'Kein Spieltreffer',shot
         if now<target['shield']:return 'Spawn-Schutz aktiv',shot
+        # Replicate a short arcade animation event on the existing hit
+        # volume. Keep health, spawn protection and scoring unchanged.
+        point=[o+d*stop for o,d in zip(origin,direction)]
+        height=1.12 if target['stance']=='crouch' else 1.6
+        rel=(point[1]-target['position'][1])/height
+        local_x=math.cos(target['yaw'])*(point[0]-target['position'][0])-math.sin(target['yaw'])*(point[2]-target['position'][2])
+        zone='head' if rel>.82 else ('left-leg' if local_x<0 else 'right-leg') if rel<.48 else 'torso'
+        target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone=zone)
         target['hp']=max(0,target['hp']-damage)
+        shot['playerHit']={'slot':target['slot'],'zone':zone,'defeated':target['hp']==0}
         if target['hp']==0:
+            # Separate cosmetic collapse at the old location, never another
+            # targetable player. The actual player respawns as before.
+            if not hasattr(self,'_player_defeats'):self._player_defeats={}
+            self._player_defeats[target['slot']]={**{k:target[k] for k in ('nickname','avatar','yaw','stance','life')},
+                'slot':10000+target['slot'],'position':list(target['position']),'hp':0,'weapon':None,'dead':True,'deadAt':now,'hitZone':zone}
             if target.get('vehicle'):
                 owner=next((key for key,r in self.players.items() if r is target),None)
                 self.traffic.release(owner,target,now)
-            target.update(hp=100,life=target['life']+1,position=list(SPAWN),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None)
+            target.update(hp=100,life=target['life']+1,position=list(SPAWN),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None)
             row['score']+=1
             return 'Spielpunkt +1',shot
         return 'Spieltreffer',shot
@@ -1141,6 +1183,7 @@ class FreeWorld:
             elif op=='repair':notice=self.repair(player,row,data,now)
             elif op=='door':notice=self.toggle_village_door(row,data,now)
             elif op=='light':notice=self.toggle_village_light(row,data,now)
+            elif op=='window':notice=self.toggle_village_window(row,data,now)
             elif op=='pulse':
                 # Movement and game action in one validated request.
                 corrected=self.update(row,data,now) if data.get('syncMove') is True else False

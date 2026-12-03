@@ -9,7 +9,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
-import {VillageDamageMask} from './village_damage.js';
+import {VillageDamageMask,villageWindowSwing} from './village_damage.js';
 import {freeBlocked,freeGround} from './free_world.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
@@ -212,6 +212,8 @@ for(const [key,base] of Object.entries(layout.village)){
   const row={id:'geometry-'+key+'-'+side,kind:shop?'shop':'house',variant:side===1?0:3,fit,modelKey:key,
    bounds:[[side===1?x-s[0]:x,0,z-s[2]/2],s],damage:{},
    door:{side,front:x,z:doorZ,width:w,height:dh,floor,open:!!entrance.openOnly,usable:entrance.usable,enabled:entrance.enabled,bounds:[[side===1?x-s[0]*.085:x,0,doorZ-w/2],[s[0]*.085,dh,w]]}};
+  const [base,dims]=row.bounds,cx=base[0]+dims[0]/2,cz=base[2]+dims[2]/2;
+  row.windows=(fit.windows||[]).map(p=>{const [lo,sz]=p.bounds,[x,y,z]=lo.map((v,i)=>v+sz[i]/2),size=[sz[2],sz[1],sz[0]],center=[cx+side*z,base[1]+y,cz-side*x],face=Math.abs(p.face)===2?(side*p.face>0?3:2):(-side*p.face>0?5:4);return {...p,face,bounds:[center.map((v,i)=>v-size[i]/2),size]};});row.openWindows={};
   const entry={row,key,fallback:view.fallbackBuilding(row),mask:new VillageDamageMask(row)};
   entry.release=entry.mask.attach(entry.fallback);
   view.installModel(entry);scene.updateMatrixWorld(true);
@@ -252,6 +254,15 @@ for(const [key,base] of Object.entries(layout.village)){
   if(fit.windows?.length){
    const pane=fit.windows[0],other=fit.windows[1],node=entry.imported.getObjectByName(pane.node),neighbour=entry.imported.getObjectByName(other.node);
    assert.ok(node?.isMesh&&neighbour?.isMesh&&node.visible&&neighbour.visible);
+   const original=new THREE.Box3().setFromObject(node),adjacent=new THREE.Box3().setFromObject(neighbour);
+   const mapped=row.windows.find(p=>p.index===pane.index),expected=villageWindowSwing(mapped).bounds;
+   row.openWindows[pane.index]=true;view.updateDoor(entry);entry.imported.updateWorldMatrix(true,true);
+   const moved=new THREE.Box3().setFromObject(node),otherBox=new THREE.Box3().setFromObject(neighbour);
+   assert.ok(moved.min.toArray().every((v,i)=>Math.abs(v-expected[0][i])<.025),'Open original pane matches server collision');
+   assert.ok(otherBox.min.distanceTo(adjacent.min)<.001&&otherBox.max.distanceTo(adjacent.max)<.001,'Only selected window opens');
+   assert.ok(node.visible,'Opening must not destroy glass');
+   delete row.openWindows[pane.index];view.updateDoor(entry);entry.imported.updateWorldMatrix(true,true);
+   assert.ok(new THREE.Box3().setFromObject(node).min.distanceTo(original.min)<.001,'Closing restores original pose');
    row.damage[pane.index]=4;view.updateDoor(entry);
    assert.equal(node.visible,false,'Only the struck original glass may disappear');
    assert.equal(neighbour.visible,true,'Adjacent glass must remain intact');
