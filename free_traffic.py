@@ -1000,6 +1000,8 @@ class Traffic:
         if amount and c['owner'] is not None:
             changed=world.vehicle_damage_structure(q,angle,speed,c)
             changed=world.vehicle_damage_trees(q,angle,speed,c) or changed
+            if hasattr(world,'vehicle_damage_construction'):
+                changed=world.vehicle_damage_construction(q,angle,speed,c) or changed
             if changed:static[:]=self.static(world)
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
         speed=self.pedestrian_contact(world,c,None,q,angle,speed,static,now)
