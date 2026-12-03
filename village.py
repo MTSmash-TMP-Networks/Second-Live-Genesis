@@ -876,7 +876,15 @@ class Village:
             if any(prism_ray(origin,direction,o,distance)<distance-.05 for o in solid_rows()):continue
             if any(ray_box(origin,direction,*body_box(r['position']),distance)<distance-.35 for r in players.values() if r is not target):continue
             npc['shot_seq']+=1;npc['shot']={'origin':origin,'direction':direction,'distance':distance,'impact':True}
+            # Use the same bounded cosmetic hit records as PvP. The NPC
+            # already aims at the torso; place the mark on the hit volume.
+            from free_world import FreeWorld
+            contact=ray_box(origin,direction,*body_box(target['position']),distance)
+            contact=contact if math.isfinite(contact) and 0<=contact<=distance else distance
+            point=[o+d*contact for o,d in zip(origin,direction)]
+            target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone='torso')
+            FreeWorld.record_avatar_wound(target,point,direction,'torso',target['hitSeq'])
             target['hp']=max(0,target['hp']-12)
             if not target['hp']:
-                target.update(hp=100,life=target['life']+1,position=list(spawn),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None)
+                target.update(hp=100,life=target['life']+1,position=list(spawn),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
                 npc.update(target=None,weapon=None)

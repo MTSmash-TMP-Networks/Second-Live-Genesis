@@ -2280,10 +2280,12 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertTrue(hit['npcHit']['defeated'])
                 self.assertEqual(row['score'],1)
                 self.assertEqual(world.village.corpses(now[0])[0]['hitZone'],'head')
+                self.assertEqual(len(world.village.corpses(now[0])[0]['wounds']),1)
                 now[0]+=16
                 world.tick_village(now[0])
                 self.assertEqual(npc['hp'],100)
                 self.assertEqual(npc['injured_legs'],[])
+                self.assertEqual(npc.get('wounds'),[])
                 npc.update(position=[80.,0.,0.],yaw=0.)
                 row['position']=[79.88,0.,4.]
                 hit=pulse('pistol',[0,.42-1.58,-4])
@@ -2293,6 +2295,8 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertEqual(snap['injuredLegs'],['left-leg'])
                 self.assertEqual(snap['hitSeq'],1)
                 self.assertEqual(snap['hitZone'],'left-leg')
+                self.assertEqual(len(snap['wounds']),1)
+                self.assertEqual(snap['wounds'][0]['zone'],'left-leg')
                 self.assertEqual(snap['hitAge'],0.)
                 npc.update(position=npc['home'][:],route=0,target=None)
                 row['position']=[npc['home'][0]+10,npc['home'][1],npc['home'][2]]
@@ -2923,6 +2927,8 @@ class GameOnlyTest(unittest.TestCase):
             services=[traffic.service,world.medical]
             for service in services:
                 self.assertEqual(service.collision_shape['collisionShape'],bank[service.collision_shape['assetModel']])
+                self.assertIsNotNone(service.station,service.collision_shape['id']+' has no valid plot with original GLBs and street furniture')
+                self.assertIsNotNone(service.snapshot(),service.collision_shape['id'])
                 self.assertEqual(service.snapshot()['collisionShape'],service.collision_shape['collisionShape'])
                 manual=traffic.manual_service_car(service.collision_shape['id'],service,100.)
                 self.assertEqual(manual['collisionShape'],service.collision_shape['collisionShape'])

@@ -58,16 +58,24 @@ def hospital_at(x, z, native_profiles=None):
 
 def choose_hospital(world):
     from free_world import block_bounds
-    occupied = [p['bounds'] for p in world.solid_rows()]
+    occupied = [p['bounds'] for p in world.solid_rows() if p.get('kind')!='street-furniture']
+    occupied.extend(p['bounds'] for p in getattr(world,'street_furniture',{}).values())
     occupied.extend(block_bounds(b) for b in world.blocks.values())
     service = world.traffic.service
     if service and service.station:
         occupied.append(service.station['bounds'])
     # Reserve an unused, level site near a road without replacing scenery.
-    for x,z in ((-33.,-93.),(-9.,-93.),(15.,-93.),(-30.,18.),
-                (-24.,84.),(-24.,108.),(27.,15.),(42.,18.),(18.,-30.)):
+    preferred=((-33.,-93.),(-9.,-93.),(15.,-93.),(-30.,18.),
+               (-24.,84.),(-24.,108.),(27.,15.),(42.,18.),(18.,-30.))
+    # Keep the old sites first, then test nearby alternatives without
+    # overlapping roads, persistent builds, poles or the workshop.
+    candidates=list(preferred)
+    candidates.extend((x+dx,z+dz) for dx,dz in ((4,0),(-4,0),(0,4),(0,-4),(8,0),(-8,0),(0,8),(0,-8),(8,8),(-8,8),(8,-8),(-8,-8),(0,12),(0,-12)) for x,z in preferred)
+    candidates.extend((float(x),float(z)) for z in (-104,-96,-52,-44,-36,-12,4,12,22,82,94,106,118) for x in (-48,-36,-24,-12,12,24,36,48))
+    for x,z in candidates:
         station = hospital_at(x,z,getattr(world,'native_buildings',{}).get('service'))
         b,s = station['bounds']
+        if any(b[i]<-149.5 or b[i]+s[i]>149.5 for i in (0,2)):continue
         if any(overlap_box(b,s,*box) for box in occupied):
             continue
         if any(world.terrain.height(xx,zz)>.08 or world.terrain.water(xx,zz)>0

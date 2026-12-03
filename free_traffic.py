@@ -555,11 +555,11 @@ class Traffic:
             # life so an in-flight drive packet is not parsed as walking input.
             self.release(owner,row,now)
             spawn=world.vehicle_explosion_spawn()
-            row.update(hp=100,life=row['life']+1,position=spawn,yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk')
+            row.update(hp=100,life=row['life']+1,position=spawn,yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk',hitSeq=0,hitAt=None,hitZone=None,wounds=[])
         passenger=c.get('passenger');r=world.players.get(passenger)
         if r and r.get('vehicle')==c['id']:
             self.release(passenger,r,now)
-            r.update(hp=100,life=r['life']+1,position=world.vehicle_explosion_spawn(),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk')
+            r.update(hp=100,life=r['life']+1,position=world.vehicle_explosion_spawn(),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk',hitSeq=0,hitAt=None,hitZone=None,wounds=[])
         if c['npc'] and not c.get('driverAway'):
             p=self.safe_exit(world,c)
             driver=self.disembark_npc(world,c,p if p is not None else c['position'],now)
@@ -1394,7 +1394,7 @@ class Traffic:
                 exit_p=self.safe_exit(world,c,owner)
                 self.release(owner,row,now)
                 row.update(position=exit_p if exit_p is not None else world.vehicle_explosion_spawn(),hp=100,life=row['life']+1,
-                           yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk',
+                           yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,weapon=None,stance='walk',hitSeq=0,hitAt=None,hitZone=None,wounds=[],
                            vehicleNotice='Fahrzeug im Wasser verloren - du bist wieder in Sicherheit.')
         if elapsed>=SINK_SECONDS:
             c['position'][1]=self.terrain.height(c['position'][0],c['position'][2])+.085
@@ -1561,5 +1561,5 @@ class Traffic:
             r.update(position=c['position'][:],yaw=c['yaw'],weapon=None)
             if c.get('sinkingAt') is not None and c.get('sinkElapsed',0)>=3.2:
                 p=self.safe_exit(world,c,key) or world.vehicle_explosion_spawn()
-                self.release(key,r,now);r.update(position=p,life=r['life']+1,hp=100,shield=now+3,move_at=now)
+                self.release(key,r,now);r.update(position=p,life=r['life']+1,hp=100,shield=now+3,move_at=now,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
         self.sync_manual_services()
