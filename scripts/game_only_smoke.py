@@ -1107,6 +1107,22 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertEqual(vehicle.snapshot()['hp'],100)
                 self.assertEqual(vehicle.snapshot()['damage'],[0,0,0,0])
 
+    def test_hospital_original_module_collision_transform(self):
+        from medical_service import hospital_module_layout
+        from village_structure import walker_overlap
+        module={'nativeHash':'a'*64,'doors':[{'name':'door_L','position':[0,0,1],'min':[-.4,0,.9],'max':[.4,2.,1.1]}],
+                'closed':[{'bounds':[[-.4,0,.9],[.8,2.,.2]],'pieces':[{'bounds':[[-.4,0,.9],[.8,2.,.2]]}]}],
+                'open':[{'bounds':[[.7,0,.9],[.8,2.,.2]],'pieces':[{'bounds':[[.7,0,.9],[.8,2.,.2]]}]}]}
+        profile={'modules':{'hospital-ward':module},'layout':{'modules':[{'id':'ward-1','asset':'hospital-ward','position':[2.,3.6,-4.],'quarter':1}]}}
+        rows,states=hospital_module_layout({'origin':[10.,0.,20.]},profile)
+        row=rows[0];self.assertEqual(row['position'],[12.,3.6,16.])
+        self.assertEqual(row['doorNames'],['door_L']);self.assertFalse(row['door']['open'])
+        closed=states[row['id']]['closed'][0];opened=states[row['id']]['open'][0]
+        self.assertEqual(closed['bounds'],[[12.9,3.6,15.6],[.2,2.,.8]])
+        self.assertTrue(walker_overlap([12.75,3.615,15.75],[.5,1.585,.5],closed))
+        self.assertFalse(walker_overlap([12.75,3.615,15.75],[.5,1.585,.5],opened))
+        self.assertEqual(hospital_module_layout(None,profile),([],{}))
+
     def test_hospital_ambulance_lifecycle(self):
         from free_world import FreeWorld, L
         now=[100.]
