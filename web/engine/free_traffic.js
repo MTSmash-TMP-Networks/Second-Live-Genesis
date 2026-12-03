@@ -1619,7 +1619,7 @@ export function attachServiceBeacons(model,metric,medical){
  return {mode:'roof',materials:[m],anchors:[anchor.position],fixture:mesh};
 }
 export class VehicleServiceView{
- constructor(scene,medical=false,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;this.rescueCrew=[];this.interiorModules=new Map();this.interiorLights=[];this.interiorLightAnchors=[];}
+ constructor(scene,medical=false,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;this.rescueCrew=[];this.interiorModules=new Map();this.interiorLights=[];this.interiorLightAnchors=[];this.interiorLightingActive=false;this.interiorLightAt=-Infinity;}
  sync(station,row,trafficTime,received){
   const key=station?JSON.stringify([station.id,station.origin]):null;
   if(key!==this.stationKey){
@@ -1665,7 +1665,7 @@ export class VehicleServiceView{
       const mesh=solid(root,materials.get(a.color),p,s,coarseBox);mesh.castShadow=false;mesh.receiveShadow=true;
      }
      for(const item of station.interior){const node=createHospitalModule(item,station.origin);root.add(node);this.interiorModules.set(item.id,node);this.interiorLightAnchors.push(item.position.map((v,i)=>v-station.origin[i]+(i===1?2.45:0)));}
-     for(let i=0;i<4;i++){const light=new THREE.PointLight(0xfff5e5,0,9,2);light.castShadow=false;root.add(light);this.interiorLights.push(light);this.owned.push(light);}
+     for(let i=0;i<4;i++){const light=new THREE.PointLight(0xfff5e5,0,9,2);light.castShadow=false;this.interiorLights.push(light);this.owned.push(light);}
     }
     // One complete hospital, from the ground floor to the roof.
     const names=this.medical?['hospital']:['fuel','workshop'];
@@ -1869,13 +1869,25 @@ export class VehicleServiceView{
    break;
   }
   if(this.station)this.station.visible=Math.hypot(this.station.position.x-player.x,this.station.position.z-player.z)<(scoped?345:145);
-  if(this.station?.visible&&this.medical){
-   for(const node of this.interiorModules.values())stepHospitalModule(node,dt);
-   if(this.interiorLights.length){
+  if(this.medical&&this.station){
+   if(this.station.visible)for(const node of this.interiorModules.values())stepHospitalModule(node,dt);
+   if(this.interiorLights.length&&now-this.interiorLightAt>=250){
+    this.interiorLightAt=now;
     const p=[player.x-this.station.position.x,(player.y||0)-this.station.position.y,player.z-this.station.position.z];
     const distance=a=>Math.hypot(a[0]-p[0],(a[1]-p[1]-1.4)*2,a[2]-p[2]);
-    const anchors=this.interiorLightAnchors.slice().sort((a,b)=>distance(a)-distance(b));
-    for(const [i,l] of this.interiorLights.entries()){const a=anchors[i];l.intensity=a&&distance(a)<13?26:0;if(a)l.position.set(...a);}
+    const nearest=Math.min(...this.interiorLightAnchors.map(distance));
+    // Zero-intensity PointLights still increase the global shader light
+    // count. Mount the pool only near the rooms, with hysteresis so camera
+    // movement at the boundary cannot trigger repeated shader compilation.
+    const active=this.station.visible&&nearest<(this.interiorLightingActive?21:17);
+    if(active!==this.interiorLightingActive){
+     this.interiorLightingActive=active;
+     for(const light of this.interiorLights){if(active)this.station.add(light);else light.removeFromParent();}
+    }
+    if(active){
+     const anchors=this.interiorLightAnchors.slice().sort((a,b)=>distance(a)-distance(b));
+     for(const [i,l] of this.interiorLights.entries()){const a=anchors[i];l.intensity=a&&distance(a)<13?26:0;if(a)l.position.set(...a);}
+    }
    }
   }
   this.renderPose=null;if(!this.truck||!this.row)return;
@@ -1965,7 +1977,7 @@ export class VehicleServiceView{
   this.rescueCrew=[];
   removeVehicleContactShadow(this.contactShadow);this.contactShadow=null;this.shadowPrepared=false;this.shadowModel=null;
   if(this.driver)disposeCharacter(this.driver);this.driver=null;this.driverSignature=null;this.driverPoseKey=null;
-  this.station?.removeFromParent();this.truck?.removeFromParent();this.interiorModules.clear();this.interiorLights=[];this.interiorLightAnchors=[];
+  this.station?.removeFromParent();this.truck?.removeFromParent();this.interiorModules.clear();this.interiorLights=[];this.interiorLightAnchors=[];this.interiorLightingActive=false;this.interiorLightAt=-Infinity;
   disposeCockpit(this.vehicleModel?.cockpit);this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.stationMasks.clear();this.stationSigns.clear();this.partMeshes.clear();this.modelStatus={};this.modelErrors={};this.retryModels.clear();this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
   for(const r of this.owned)r.dispose?.();
   this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;
