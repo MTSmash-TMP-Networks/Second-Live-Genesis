@@ -757,3 +757,5 @@ export class RoomRenderer {
     }else this.renderer.render(scene,this.camera);
   }
 }
+
+export {createHospitalModule,updateHospitalModule,stepHospitalModule} from './village_interior.js';
