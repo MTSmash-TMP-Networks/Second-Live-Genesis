@@ -32,7 +32,7 @@ EXTRA={'muscle':('FreeCarSoundsGaming',535037),'truck':('FreeCarSoundsGaming',53
 IMPACTS={'crash-metal':('squareal',237375),'crash-metal-heavy':('magnuswaker',592388),
          'crash-stone':('dslrguide',321477),'crash-wood':('markdalderup',624150),
          'crash-glass':('unfa',221528),'crash-fence':('loganzsound',873429),
-         'crash-tire':('DimitrijevicNick',867158)}
+         'crash-tire':('DimitrijevicNick',867158),'crash-air':('SamuelGremaud',457442)}
 ALLOWED={'raw.githubusercontent.com','cdn.freesound.org','freesound.org','www.freesound.org'}
 
 def permitted(url):
@@ -186,6 +186,8 @@ def main():
         assets.extend(v for v in pool.map(lambda spec:optional(out,*spec),candidates) if v)
     # A half-populated RPM bank is never silently treated as a full bank.
     names={a['name'] for a in assets}
+    missing=set(IMPACTS)-names
+    if missing:raise RuntimeError('Required CC0 impact recordings unavailable: '+', '.join(sorted(missing)))
     banks=[p for p in ('inside','outside') if all(p+'-'+band in names for band in ('idle','low','mid','high'))]
     for p in ('inside','outside'):
         if p not in banks:
@@ -193,7 +195,7 @@ def main():
                 if a['name'].startswith(p+'-'):
                     (out/a['file']).unlink();assets.remove(a)
     manifest={'format':'vehicle-audio-v2','assets':assets,'completeBanks':banks,
-              'fallback':'driving','required':['driving','tyre']}
+              'fallback':'driving','required':['driving','tyre',*sorted(IMPACTS)]}
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2))
     print('Vehicle audio: real driving and tyre recordings; complete RPM banks:',banks,
           '; optional family recordings:',[a['name'] for a in assets if a['name'] in EXTRA],flush=True)
