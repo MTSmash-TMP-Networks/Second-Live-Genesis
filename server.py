@@ -633,7 +633,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 # Exact public sound bank allowlist. No directory listing, arbitrary
                 # file types, traversal or access to the private game data volume.
                 if rel=='manifest.json':typ='application/json'
-                elif re.fullmatch(r'(?:driving|tyre|muscle|truck|(?:inside|outside)-(?:idle|low|mid|high))\.wav',rel):typ='audio/wav'
+                elif re.fullmatch(r'(?:driving|tyre|muscle|truck|(?:inside|outside)-(?:idle|low|mid|high)|crash-(?:metal(?:-heavy)?|stone|wood|glass|fence|tire|air))\.wav',rel):typ='audio/wav'
                 else:self.send_json(404,{'error':'Audio-Asset nicht gefunden'});return
                 filepath=(root/rel).resolve()
                 if not filepath.is_relative_to(root) or not filepath.is_file():
