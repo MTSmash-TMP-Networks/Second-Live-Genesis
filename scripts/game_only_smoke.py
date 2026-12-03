@@ -2692,6 +2692,33 @@ class GameOnlyTest(unittest.TestCase):
         hospital=hospital_at(-33.,-93.,{'hospital':{**BUILDING_LAYOUT['service']['hospital'],'nativeOnly':True,'size':[18.,11.5,10.]}})
         self.assertFalse(any('bed-' in p['id'] or 'cabinet-' in p['id'] for p in hospital['parts']))
 
+    def test_native_hospital_wing_routes_and_shared_doors(self):
+        from village_structure import load_native_buildings
+        from free_world import FreeWorld
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'hospital-interior-profile.json').is_file():self.skipTest('Original hospital geometry available in full Docker build')
+        profiles=load_native_buildings(assets)
+        self.assertIn('hospitalInterior',profiles)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            med=world.medical
+            self.assertTrue(med.station and med.interior,'No collision-free reserved plot for the original treatment wing')
+            layout=profiles['hospitalInterior']['layout'];origin=med.station['origin']
+            self.assertGreater(layout['levels'][1]-layout['levels'][0],3.)
+            for item in med.interior:
+                if item.get('door'):
+                    # Check state-key change even with populated rooms.
+                    before=med.interior_scene_key()
+                    self.assertTrue(med.set_interior_door(item,True),item['id'])
+                    self.assertNotEqual(before,med.interior_scene_key())
+            for key,route in layout['routes'].items():
+                for point in route[::3]+[route[-1]]:
+                    q=[round(v+origin[i],5) for i,v in enumerate(point)]
+                    self.assertFalse(world.blocked(q),(key,q))
+            staff=[n for n in world.village.npcs if n.get('hospitalRole')]
+            self.assertGreaterEqual(len(staff),4,'Missing active hospital staff')
+            self.assertTrue(any(n['position'][1]>3 for n in staff),'No upper-floor staff')
+
     def test_native_stairs_and_upper_floor(self):
         from village_structure import load_native_buildings
         from free_world import FreeWorld
