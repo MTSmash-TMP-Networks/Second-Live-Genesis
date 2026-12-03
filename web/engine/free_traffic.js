@@ -355,6 +355,89 @@ function namedSteering(root){
  const exact=findWheel(root,'steering_wheel');if(exact)return exact;
  let node=null;root.traverse(o=>{if(!node&&/steer(?:ing)?[_ -]?wheel|wheel[_ -]?steering/i.test(o.name))node=o;});return node;
 }
+// Derive the rotation plane and geometric pivot once per imported wheel.
+// GLB nodes may have arbitrary local axes and off-centre origins.
+export function createCockpitRig(root,seat,steering=namedSteering(root)){
+ if(!steering)return null;
+ root.updateWorldMatrix(true,true);
+ const inverse=steering.matrixWorld.clone().invert(),matrix=new THREE.Matrix4(),v=new THREE.Vector3(),bounds=new THREE.Box3();
+ let n=0,x=0,y=0,z=0,xx=0,xy=0,xz=0,yy=0,yz=0,zz=0;
+ steering.traverse(o=>{
+  const p=o.isMesh&&o.geometry?.attributes.position;if(!p)return;
+  matrix.multiplyMatrices(inverse,o.matrixWorld);
+  const stride=Math.max(1,Math.floor(p.count/2048));
+  for(let i=0;i<p.count;i+=stride){
+   v.fromBufferAttribute(p,i).applyMatrix4(matrix);bounds.expandByPoint(v);
+   n++;x+=v.x;y+=v.y;z+=v.z;xx+=v.x*v.x;xy+=v.x*v.y;xz+=v.x*v.z;yy+=v.y*v.y;yz+=v.y*v.z;zz+=v.z*v.z;
+  }
+ });
+ const center=n?bounds.getCenter(new THREE.Vector3()):new THREE.Vector3();
+ const anchor=root.worldToLocal(steering.localToWorld(center.clone()));
+ const eye=new THREE.Vector3(...(seat?.eye||[anchor.x,anchor.y+.30,anchor.z+.48]));
+ const toward=root.localToWorld(eye.clone()).sub(steering.localToWorld(center.clone())).transformDirection(inverse);
+ const axis=toward.clone();
+ if(n>2){
+  x/=n;y/=n;z/=n;xx=xx/n-x*x;xy=xy/n-x*y;xz=xz/n-x*z;yy=yy/n-y*y;yz=yz/n-y*z;zz=zz/n-z*z;
+  const eps=Math.max(1e-10,(xx+yy+zz)*.001);
+  const covariance=new THREE.Matrix3().set(xx+eps,xy,xz,xy,yy+eps,yz,xz,yz,zz+eps).invert();
+  for(let i=0;i<12;i++)axis.applyMatrix3(covariance).normalize();
+ }
+ if(axis.lengthSq()<.5)axis.set(0,0,1);
+ if(axis.dot(toward)<0)axis.negate();
+ const base=steering.quaternion.clone(),offset=center.multiply(steering.scale);
+ return {root,node:steering,base,position:steering.position.clone(),axis,offset,restOffset:offset.clone().applyQuaternion(base),q:new THREE.Quaternion(),scratch:new THREE.Vector3(),anchor,eye,materials:new Set(),angle:0};
+}
+export function poseCockpitSteering(rig,roadAngle){
+ if(!rig)return;
+ const angle=bounded(-(Number.isFinite(roadAngle)?roadAngle:0)*10,-Math.PI*1.5,Math.PI*1.5);
+ if(angle===rig.angle)return;
+ rig.angle=angle;rig.node.quaternion.copy(rig.base).multiply(rig.q.setFromAxisAngle(rig.axis,angle));
+ rig.node.position.copy(rig.position).add(rig.restOffset).sub(rig.scratch.copy(rig.offset).applyQuaternion(rig.node.quaternion));
+}
+const instrumentName=/speed.?ometer|tach.?ometer|instrument.?cluster|gauge|(?:^|[_ -])dial(?:$|[_ -])|dash(?:board)?.?(?:display|screen)/i;
+export function collectCockpitInstruments(rig,owned){
+ if(!rig)return;
+ const copies=new Map();
+ rig.root.traverse(o=>{
+  if(!o.isMesh)return;
+  const apply=m=>{
+   if(!m?.emissive||!instrumentName.test((m.name||'')+' '+(o.name||'')))return m;
+   if(!copies.has(m)){
+    const c=m.clone();c.emissiveMap=c.emissiveMap||c.map||null;c.emissive.setHex(c.emissiveMap?0xffffff:0x9bdcff);c.emissiveIntensity=0;
+    copies.set(m,c);owned.add(c);rig.materials.add(c);
+   }
+   return copies.get(m);
+  };
+  o.material=Array.isArray(o.material)?o.material.map(apply):apply(o.material);
+ });
+}
+// Small model-local readout only when the GLB lacks identifiable gauges.
+// No additional world lights; texture updates only on speed changes.
+export function updateCockpit(rig,active,powered,speed,night=0){
+ if(!rig)return;
+ for(const m of rig.materials)m.emissiveIntensity=powered?(active?.45+night*.7:.15):0;
+ if(rig.materials.size)return;
+ if(!rig.display&&active&&typeof document!=='undefined'){
+  const canvas=document.createElement('canvas');canvas.width=192;canvas.height=80;
+  const ctx=canvas.getContext('2d');if(!ctx)return;
+  const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
+  const mat=new THREE.MeshBasicMaterial({map,toneMapped:false});
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(.17,.071),mat);
+  mesh.name='Cockpit illuminated speed readout';mesh.position.copy(rig.anchor).add(new THREE.Vector3(0,.16,-.065));
+  mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(rig.eye,mesh.position,new THREE.Vector3(0,1,0)));
+  rig.root.add(mesh);rig.display={mesh,ctx,map,last:null};mesh.visible=false;
+ }
+ const d=rig.display;if(!d)return;d.mesh.visible=!!active;
+ if(!active)return;
+ const value=powered?Math.min(999,Math.round(Math.abs(Number(speed)||0)*3.6)):-1;
+ if(value===d.last)return;d.last=value;
+ const c=d.ctx;c.fillStyle='#10171c';c.fillRect(0,0,192,80);
+ if(powered){c.fillStyle='#c2edff';c.font='bold 44px monospace';c.textAlign='center';c.fillText(String(value),76,53);c.font='16px sans-serif';c.fillText('km/h',151,54);}
+ d.map.needsUpdate=true;
+}
+function disposeCockpit(rig){
+ const d=rig?.display;if(!d)return;d.mesh.removeFromParent();d.mesh.geometry.dispose();d.mesh.material.dispose();d.map.dispose();rig.display=null;
+}
 function seatCandidate(root,wheel){
  if(!wheel)return null;
  const b=new THREE.Box3().setFromObject(root),size=b.getSize(new THREE.Vector3());
@@ -666,7 +749,8 @@ export function createImportedVehicle(templateRoot,row){
   const q=node.quaternion.clone(),world=node.getWorldQuaternion(new THREE.Quaternion()).invert();
   wheels.push({node,base:q,axis:new THREE.Vector3(1,0,0).applyQuaternion(world).normalize(),front:name.includes('_F'),slot:wheelNames.indexOf(name),parentUp:new THREE.Vector3(0,1,0).applyQuaternion(node.parent.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize()});
  }
- const steering=findWheel(root,'steering_wheel');
+ const steering=namedSteering(root),cockpit=excavatorRow(row)?null:createCockpitRig(root,driver,steering);
+ collectCockpitInstruments(cockpit,owned);
  if(spec&&row.kind==='taxi')premiumTaxiSign(root,driver.roof);
  const armRig=model.userData.excavator?excavatorRig(root):null;
  const suspensionRig=wheelSuspensionRig(root,wheels.map(w=>w.node));
@@ -674,7 +758,7 @@ export function createImportedVehicle(templateRoot,row){
  // wheel positions so left/right cannot invert after model normalization.
  for(let i=0;i<wheels.length;i++)if(suspensionRig[i]){wheels[i].slot=suspensionRig[i].slot;wheels[i].front=wheels[i].slot<2;}
  root.userData.ownedMaterials=owned;
- return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
+ return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
 }
 // A failed tire is a different topology, not a smaller wheel. Keep the
 // authored metal hub, spokes, brake and rim at their original dimensions.
@@ -759,7 +843,7 @@ export function disposeWheelBurstVisual(w){
  w.burstParts=null;w.burst=undefined;
 }
 function releaseModel(model){
- if(!model)return;model.root.removeFromParent();
+ if(!model)return;disposeCockpit(model.cockpit);model.root.removeFromParent();
  for(const w of model.wheels||[])disposeWheelBurstVisual(w);
  model.root.userData.ownedPaint?.dispose();for(const m of model.root.userData.ownedMaterials||[])m.dispose();
  model.root.traverse(o=>{if(o.userData.vehicleOwnedGeometry)o.geometry?.dispose();});
@@ -1625,7 +1709,8 @@ export class VehicleServiceView{
   const wheels=[];model.traverse(o=>{if(/^wheel[_ -]?(fl|fr|rl|rr|[0-9]+(?:[_ -]?(?:left|right))?)$/i.test(o.name))wheels.push(o);});
   const mixer=new THREE.AnimationMixer(model),roll=model.userData.animations?.find(c=>/wheel.?roll/i.test(c.name));
   const wheelAction=roll?mixer.clipAction(roll).play():null;
-  this.vehicleModel={root:metric,wheels,wheelAction,mixer,lighting,driverSeat,suspensionRig};
+  const cockpit=createCockpitRig(metric,driverSeat);collectCockpitInstruments(cockpit,materials);
+   this.vehicleModel={root:metric,wheels,wheelAction,mixer,lighting,driverSeat,suspensionRig,cockpit};
   if(lighting.mode==='unavailable')this.modelErrors[name]='Originalmodell: keine sichere Dachposition fuer Signalleuchte gefunden';
   this.modelStatus[name]=(model.userData.preferredError?'degraded':'ready')+(model.userData.serviceProvider?' ('+model.userData.serviceProvider+')':'');
   if(model.userData.preferredError)this.modelErrors[name]=model.userData.preferredError;
@@ -1801,7 +1886,11 @@ export class VehicleServiceView{
    }else if(v.wheelAction){v.wheelAction.setEffectiveTimeScale(Math.abs(pose.speed||0)*.35);v.mixer.update(dt);}
    else for(const wheel of v.wheels)wheel.rotation.x=-this.wheelPhase;
   }
-  if(this.vehicleModel)poseSuspensionWheels(this.vehicleModel.suspensionRig,pose);
+  if(this.vehicleModel){
+    poseSuspensionWheels(this.vehicleModel.suspensionRig,pose);
+    poseCockpitSteering(this.vehicleModel.cockpit,-(pose.steerAngle??bounded(pose.steer||0,-1,1)*.52));
+    updateCockpit(this.vehicleModel.cockpit,own&&first,(this.row.hp??100)>0,pose.speed);
+   }
   const avatar=this.row.avatar,near=own||Math.hypot(pose.position[0]-player.x,pose.position[2]-player.z)<28;
   const signature=avatar&&near&&this.vehicleModel?JSON.stringify(avatar):'';
   if(signature!==this.driverSignature){
@@ -1854,7 +1943,7 @@ export class VehicleServiceView{
   removeVehicleContactShadow(this.contactShadow);this.contactShadow=null;this.shadowPrepared=false;this.shadowModel=null;
   if(this.driver)disposeCharacter(this.driver);this.driver=null;this.driverSignature=null;this.driverPoseKey=null;
   this.station?.removeFromParent();this.truck?.removeFromParent();
-  this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.stationMasks.clear();this.stationSigns.clear();this.partMeshes.clear();this.modelStatus={};this.modelErrors={};this.retryModels.clear();this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
+  disposeCockpit(this.vehicleModel?.cockpit);this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.stationMasks.clear();this.stationSigns.clear();this.partMeshes.clear();this.modelStatus={};this.modelErrors={};this.retryModels.clear();this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
   for(const r of this.owned)r.dispose?.();
   this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;
  }
@@ -2376,7 +2465,8 @@ export class TrafficView{
     }
    }
    poseSuspensionWheels(a.model.suspensionRig,attached?null:pose||r);
-   if(a.model.steering&&a.model.steeringBase)a.model.steering.quaternion.copy(a.model.steeringBase).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),-steer*2.2));
+   poseCockpitSteering(a.model.cockpit,steer);
+    updateCockpit(a.model.cockpit,r.id===own&&first,(r.hp??100)>0,pose?.speed??r.speed,night);
    // Moving cars must never leave a previous pose in the low-rate sun map.
     if(a.shadow!==false){a.shadow=false;a.root.traverse(o=>{if(o.isMesh)o.castShadow=false;});}
     if((!this.originalOnly||a.model.nativeLights)&&!attached&&!r.towed&&(r.id===own||dist<(profile?.shadowActorRadius||42)+12)){
