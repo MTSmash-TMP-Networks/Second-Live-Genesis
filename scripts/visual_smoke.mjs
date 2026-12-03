@@ -2311,3 +2311,24 @@ console.log('Burst rim sparks use bounded pooled particles without leaving rubbe
  assert.equal(marks.particles.count,0);marks.dispose();assert.equal(scene.children.length,0);
 }
 console.log('Tire burst emits bounded short-lived rubber fragments');
+
+import {createCockpitRig,poseCockpitSteering,collectCockpitInstruments,updateCockpit} from './free_traffic.js';
+{
+ const root=new THREE.Group(),wheel=new THREE.Group();wheel.name='Steering_Wheel';root.add(wheel);
+ wheel.position.set(-.4,.9,-.5);wheel.rotation.set(.21,.42,.18);
+ const rim=new THREE.Mesh(new THREE.TorusGeometry(.18,.02,8,32),new THREE.MeshStandardMaterial());
+ rim.rotation.set(0,Math.PI/2,0);rim.position.set(.03,.07,.08);wheel.add(rim);
+ const gauge=new THREE.Mesh(new THREE.BoxGeometry(.1,.04,.01),new THREE.MeshStandardMaterial());gauge.name='Speedometer';root.add(gauge);
+ const original=gauge.material,owned=new Set(),rig=createCockpitRig(root,{eye:[-.4,1.3,0]});
+ assert.ok(rig&&Math.abs(rig.axis.x)>.95,'Measure the authored wheel plane, not a hardcoded Z axis');
+ const center=rim.getWorldPosition(new THREE.Vector3()),base=wheel.quaternion.clone(),position=wheel.position.clone();
+ poseCockpitSteering(rig,.40);assert.ok(base.angleTo(wheel.quaternion)>1);
+ assert.ok(rim.getWorldPosition(new THREE.Vector3()).distanceTo(center)<1e-6,'Rotation preserves the off-centre hub');
+ poseCockpitSteering(rig,-.40);assert.ok(rig.angle>0);
+ poseCockpitSteering(rig,0);assert.ok(wheel.quaternion.angleTo(base)<1e-6&&wheel.position.distanceTo(position)<1e-6);
+ collectCockpitInstruments(rig,owned);assert.notEqual(gauge.material,original);
+ updateCockpit(rig,true,true,12,1);assert.ok(gauge.material.emissiveIntensity>.5);assert.equal(original.emissiveIntensity,1);
+ updateCockpit(rig,true,false,0,1);assert.equal(gauge.material.emissiveIntensity,0);
+ rim.geometry.dispose();rim.material.dispose();gauge.geometry.dispose();original.dispose();for(const m of owned)m.dispose();
+}
+console.log('Cockpit authored rotation axis, geometric hub, bidirectional steering and isolated powered instrument lights verified');
