@@ -623,7 +623,7 @@ class Traffic:
         strength=max(0.,-((v[0]-ov[0])*n[0]+(v[1]-ov[1])*n[1]))
         material='metal' if other else 'stone'
         if isinstance(hit,dict):
-            material='metal' if hit.get('kind')=='service-vehicle' or hit.get('asset')=='construction-fence' else 'wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('windowPane') or hit.get('type') in ('glass','window') else 'stone'
+            material='fence' if hit.get('asset')=='construction-fence' else 'metal' if hit.get('kind')=='service-vehicle' else 'wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('windowPane') or hit.get('type') in ('glass','window') else 'stone'
         self.impact_sound(c,q,material,strength,now)
         if strength<2.8 or now-c['impactAt']<.45:return
         amount=max(1,min(85,round((strength-2.5)*2.1+(strength-2.5)**2*.12)))
