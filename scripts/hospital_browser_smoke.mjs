@@ -5,6 +5,7 @@
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {installHospitalFrameGate} from './hospital_browser_frame_gate.mjs';
 
 const origin=new URL(process.argv[2]||'http://127.0.0.1:8765').origin;
 const output='test-results/hospital';
@@ -430,14 +431,12 @@ page.on('response',response=>{if(!response.ok()&&/hospital.*(?:glb|json)/i.test(
 await page.route('**/game.js',async route=>{
  const response=await route.fetch();
  assert.ok(response.ok(),'Real game module must be available');
- await route.fulfill({response,body:await response.text()+'\n;('+installHospitalQa.toString()+')();\n'});
+ // Gate only the real game callback before bootstrap installs its Three loop.
+ // nextPaint and renderer preparation keep the browser's ordinary rAFs.
+ await route.fulfill({response,body:await response.text()+'\n;frame=('+installHospitalFrameGate.toString()+')(frame);\n;('+installHospitalQa.toString()+')();\n'});
 });
 await page.addInitScript(()=>{
  sessionStorage.setItem('sl_quality','1k');
- const nativeRAF=window.requestAnimationFrame.bind(window),waiting=[];let hold=false;
- window.requestAnimationFrame=callback=>nativeRAF(time=>{if(hold)waiting.push(callback);else callback(time);});
- Object.defineProperty(window,'__slCiHoldFrame',{value:async()=>{hold=true;await new Promise(resolve=>nativeRAF(()=>nativeRAF(resolve)));}});
- Object.defineProperty(window,'__slCiResumeFrame',{value:()=>{hold=false;for(const callback of waiting.splice(0))nativeRAF(callback);}});
 });
 const read=async()=>lastSnapshot=await page.evaluate(()=>window.__hospitalQa.snapshot());
 const stableFrame=async()=>{
@@ -446,7 +445,7 @@ const stableFrame=async()=>{
  return read();
 };
 // Software rendering is functional coverage, not a hardware performance test.
-// Between camera stations, the real rAF loop is held. During real rendered
+// Between camera stations, only the game's frame callback is held. During rendered
 // frames an ordinary, authenticated, stationary update keeps the existing
 // 15-second world lease alive even if SwiftShader blocks the page's JS thread.
 // No server timing, state, model, geometry, or collision rule is substituted.

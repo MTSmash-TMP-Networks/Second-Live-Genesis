@@ -2,6 +2,8 @@
 // constructing a hotel or downloading its asset bank. No production API shim.
 import * as THREE from 'three';
 import {RoomRenderer} from '../web/engine/renderer.js';
+import {WorldLoadingOverlay,nextPaint} from '../web/world-preload.js';
+import {installHospitalFrameGate} from './hospital_browser_frame_gate.mjs';
 
 const require=(ok,message)=>{if(!ok)throw Error(message);};
 export async function verifyWorldPreparation(){
@@ -41,7 +43,22 @@ export async function verifyWorldPreparation(){
  const textureState=textures.map(value=>({value,image:value.image,data:value.image.data,bytes:[...value.image.data],colorSpace:value.colorSpace,minFilter:value.minFilter,magFilter:value.magFilter,anisotropy:value.anisotropy,version:value.version}));
  const settings=()=>JSON.stringify({quality:room.quality,pixelRatio:renderer.getPixelRatio(),size:renderer.getSize(new THREE.Vector2()).toArray(),colorSpace:renderer.outputColorSpace,toneMapping:renderer.toneMapping,exposure:renderer.toneMappingExposure,shadows:renderer.shadowMap.enabled,shadowType:renderer.shadowMap.type,cameraPosition:camera.position.toArray(),cameraQuaternion:camera.quaternion.toArray(),cameraFar:camera.far,cameraProjection:camera.projectionMatrix.toArray(),cameraMatrix:camera.matrixWorld.toArray(),textureStates:textureState.map(({value})=>[value.colorSpace,value.minFilter,value.magFilter,value.anisotropy,value.version])});
  const before=settings(),programsBefore=renderer.info.programs.length;
+ const nativeRAF=window.requestAnimationFrame,nativeCancelRAF=window.cancelAnimationFrame;
+ const overlay=new WorldLoadingOverlay(document),idleScene=new THREE.Scene();let gameFrames=0;
  try{
+  // Use the exact hospital QA gate with a real Three animation loop. Holding
+  // that loop before entering the corridor used to swallow every nextPaint
+  // callback and deadlock before the first authoritative enter request.
+  renderer.setAnimationLoop(installHospitalFrameGate(()=>{renderer.render(idleScene,camera);gameFrames++;}));
+  require(window.requestAnimationFrame===nativeRAF&&window.cancelAnimationFrame===nativeCancelRAF,'Hospital pacing must leave browser/UI animation frames native');
+  await nextPaint();require(gameFrames>0,'The real Three game callback must render before it is held');
+  await window.__slCiHoldFrame();const heldFrames=gameFrames;
+  overlay.open('Hotelflur betreten');overlay.update({phase:'Hotelsitzung wird verbunden'});
+  await nextPaint();
+  require(!document.getElementById('world-loading').hidden,'The corridor loading overlay must paint while the game callback is held');
+  overlay.update({phase:'Hotelflur wird vorbereitet'});await nextPaint();
+  require(gameFrames===heldFrames,'Corridor paint boundaries must not resume expensive game rendering');
+  overlay.update({phase:'Free World wird vorbereitet'});
   require(room.prepareWorld===RoomRenderer.prototype.prepareWorld&&room.waitForWorldPreparation===RoomRenderer.prototype.waitForWorldPreparation,'Production preparation methods must be used directly');
   await room.prepareWorld(scene,{position:[0,0,5],target:[0,0,0],onProgress:row=>{
    const count=uploaded.size,programs=renderer.info.programs.length;
@@ -75,8 +92,12 @@ export async function verifyWorldPreparation(){
   require(expected.every((value,i)=>Math.abs(pixel[i]-value)<=3)&&pixel[3]===255,'The actual first frame must retain the original texture color: '+[...pixel]);
   require(corner[0]+corner[1]+corner[2]<3,'The rendered scene background must be visible outside the fixture meshes');
   require(gl.getError()===gl.NO_ERROR,'Warm-up produced a WebGL runtime error');
-  return {three:THREE.REVISION,webgl2:true,programs:renderer.info.programs.length,visibleTextures:uploaded.size,textureProgress:progress.filter(row=>Number.isFinite(row.ratio)).map(row=>({ratio:row.ratio,uploaded:row.uploaded})),pixel:[...pixel],expected,qualityUnchanged:true,identityUnchanged:true,targetRestored:true};
+  require(gameFrames===heldFrames,'World graphics preparation must finish while ordinary game rendering remains held');
+  overlay.close();window.__slCiResumeFrame();await nextPaint();
+  require(gameFrames>heldFrames,'The same Three game callback must resume at inspection stations');
+  return {three:THREE.REVISION,webgl2:true,programs:renderer.info.programs.length,visibleTextures:uploaded.size,textureProgress:progress.filter(row=>Number.isFinite(row.ratio)).map(row=>({ratio:row.ratio,uploaded:row.uploaded})),pixel:[...pixel],expected,qualityUnchanged:true,identityUnchanged:true,targetRestored:true,hospitalFrameGate:{nativeBrowserFrames:true,corridorPaints:2,heldThroughWorldPreparation:true,resumed:true}};
  }finally{
+  renderer.setAnimationLoop(null);overlay.close();
   renderer.setRenderTarget(null);oldTarget.dispose();for(const item of geometry)item.dispose();for(const item of materials)item.dispose();for(const item of textures)item.dispose();sun.shadow.map?.dispose();renderer.dispose();renderer.domElement.remove();
  }
 }

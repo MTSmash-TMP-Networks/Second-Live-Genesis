@@ -8,6 +8,7 @@ on:
       - 'scripts/building_model_smoke.mjs'
       - 'scripts/hospital_layout.mjs'
       - 'scripts/hospital_browser_smoke.mjs'
+      - 'scripts/hospital_browser_frame_gate.mjs'
       - 'scripts/hotel_window_browser_smoke.mjs'
       - 'scripts/realistic_avatar_browser_smoke.mjs'
       - 'scripts/avatar_images_smoke.mjs'
