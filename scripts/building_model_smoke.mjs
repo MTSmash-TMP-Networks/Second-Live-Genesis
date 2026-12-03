@@ -101,6 +101,26 @@ function furnish(root,requests,limits,floor,allow=()=>true,existing=[],spacing=.
  return out;
 }
 const grid=(xmin,xmax,zmin,zmax,step=1.5)=>{const a=[];for(let x=xmin;x<=xmax;x+=step)for(let z=zmin;z<=zmax;z+=step)a.push([x,z]);return a;};
+// Measure ceiling anchors from the real, fitted shop GLB. The room
+// coordinate frame is identical to original furniture and door profiles.
+function nativeShopLights(root,size,floor,furniture=[]){
+ root.updateWorldMatrix(true,true);
+ const meshes=[],sides=new Map(),ray=new THREE.Raycaster(),lights=[];
+ root.traverseVisible(o=>{if(o.isMesh){meshes.push(o);for(const m of Array.isArray(o.material)?o.material:[o.material])if(m&&!sides.has(m)){sides.set(m,m.side);m.side=THREE.DoubleSide;}}});
+ const hit=(x,y,z,dir,far)=>{ray.set(new THREE.Vector3(x,y,z),new THREE.Vector3(0,dir,0));ray.near=0;ray.far=far;return ray.intersectObjects(meshes,false).find(h=>h.face);};
+ try{
+  for(const [x,z] of grid(-size[2]/2+1.25,size[2]/2-1.25,-size[0]/2+1.25,size[0]/2-1.25,2.4)){
+   if(furniture.some(p=>Math.abs(p.center[0]-x)<p.size[0]/2+.20&&Math.abs(p.center[2]-z)<p.size[2]/2+.20))continue;
+   const ground=hit(x,floor+1.65,z,-1,1.9);
+   if(!ground||Math.abs(ground.point.y-floor)>.19)continue;
+   const roof=hit(x,floor+1.65,z,1,Math.min(5.5,size[1]));
+   if(!roof||roof.point.y<floor+2.10)continue;
+   const y=Math.min(floor+3.4,roof.point.y-.22);
+   lights.push([x,y,z].map(n=>Math.round(n*100000)/100000));
+  }
+ }finally{for(const [m,side] of sides)m.side=side;}
+ return lights.slice(0,64);
+}
 // Inspect all new sources before the first assertion so diagnostics include
 // actual geometry, even when the first model fails the access test.
 for(const record of worldManifest.files.filter(r=>r.asset_id)){
@@ -197,6 +217,11 @@ for(const [key,base] of Object.entries(layout.village)){
    {index:519,type:'chiller',asset:'prop-fridge-row',yaw:0,points:[[-6,-s[0]*.34],[6,-s[0]*.34],...points]});
   fit.furniture=furnish(sample,requests,[-s[2]/2,s[2]/2,-s[0]/2,s[0]/2],floor,(x,z,size)=>z+size[2]/2<s[0]/2-1.6&&(z<0||Math.abs(x-entrance.x)>size[0]/2+1.15));
   console.log('Original supermarket furniture:',fit.furniture.map(p=>p.asset+'@'+p.center.map(v=>v.toFixed(2)).join(',')).join(' | ')||'no verified placement');
+ }
+ if(shop){
+  fit.interiorLights=nativeShopLights(sample,s,floor,fit.furniture||[]);
+  console.log('Original native shop ceiling anchors:',key,JSON.stringify(fit.interiorLights));
+  if(key==='shop-a')assert.ok(fit.interiorLights.length>=4,'Supermarket needs four measured ceiling light anchors');
  }
  fit.nativeObstacles=nativeInteriorObstacles(sample,modern);
  if(fit.nativeObstacles.length)console.log('Original interior collision volumes:',key,fit.nativeObstacles.length);
