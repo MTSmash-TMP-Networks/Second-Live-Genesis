@@ -169,6 +169,7 @@ const DECOR_BOUNDS={...decorBounds,surface_windowframe:{p:[-4.88,1.74,-1],s:[.45
 const spec=Object.fromEntries(Object.entries(HOTEL_LAYOUT).filter(([,o])=>typeof o.max==='number'));
 
 let wallSolids=Object.values(WALLS).map(w=>({p:w.p,s:w.s})),wallSignatures={};
+let footCameraMode=0,footCameraDistance=null;
 let state={walls:{},decor:{},marks:[],lights_on:true,curtains_closed:false,placements:{},rotations:{},objects:Object.fromEntries(Object.entries(spec).map(([id,o])=>[id,o.max])),unlocked:false}, bodies=Object.fromEntries(Object.entries(spec).map(([id,o])=>[id,{p:[...o.p],v:[0,0,0]}])), debris=[], busy=false, held=null, player={x:HOTEL_LAYOUT.spawn.p[0],z:HOTEL_LAYOUT.spawn.p[2],y:0,vy:0,yaw:HOTEL_LAYOUT.spawn.yaw,pitch:0,stance:'walk',eyeHeight:1.65}, keys=new Set(), first=true, started=false, active=false;
 let lastInteractionHint=-Infinity, heldAngle=0;
 const yawQuat=a=>[0,Math.sin(a*Math.PI/360),0,Math.cos(a*Math.PI/360)];
@@ -899,11 +900,11 @@ $('character-save').onclick=async()=>{if(accountBusy||!studioOpen)return;void au
 $('edit-character').onclick=()=>{if(lobbyState||freeState){$('notice').textContent='Bitte zuerst in dein Zimmer zurückkehren.';return;}openStudio(true);};
 $('account-logout').onclick=async()=>{if(accountBusy||!confirm('Vom Spiel abmelden? Dein Zimmer und Charakter bleiben gespeichert.'))return;accountBusy=true;try{await api('/api/account',{action:'logout'});location.reload();}catch(e){$('notice').textContent=e.message;accountBusy=false;}};
 $('start').onclick=()=>enterGame();
-const phonePages={welcome:'welcome',character:'character-editor',home:'phone-page-home',world:'phone-page-world',settings:'phone-page-settings',models:'phone-page-models',inventory:'arsenal',free:'phone-page-free',flashlight:'phone-page-flashlight'};
+const phonePages={welcome:'welcome',character:'character-editor',home:'phone-page-home',world:'phone-page-world',settings:'phone-page-settings',models:'phone-page-models',inventory:'arsenal',free:'phone-page-free',flashlight:'phone-page-flashlight',sms:'phone-page-sms'};
 function allowedPhonePage(page,playing,editing){
  if(editing)return 'character';
  if(!playing)return 'welcome';
- return ['home','world','settings','models','inventory','free','flashlight'].includes(page)?page:'home';
+ return ['home','world','settings','models','inventory','free','flashlight','sms'].includes(page)?page:'home';
 }
 function showPhonePage(page){
  page=allowedPhonePage(page,started,studioOpen);
@@ -912,7 +913,7 @@ function showPhonePage(page){
  $('closephone').hidden=!started||studioOpen;$('phone-home').hidden=!started||studioOpen;
  if(page==='settings'||page==='welcome')$(page==='settings'?'settings-graphics':'login-graphics').append($('phone-graphics'));
  $('free-inventory-items').hidden=!freeState;if(page==='free'){updateFreeUI();if(freeState)void freeRefreshModelLibrary();}
- updateFlashlightUI();$('phone').querySelector('.sl-phone-content').scrollTop=0;
+ updateFlashlightUI();if(page==='sms')void smsPoll();$('phone').querySelector('.sl-phone-content').scrollTop=0;
 }
 function updatePhone(){const now=new Date();$('phone-clock').textContent=now.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});$('phone-date').textContent=now.toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long'});$('phone-worldstate').textContent=$('worldstate').textContent;$('phone-volume').value=String(Math.round(audio.volume*100));$('phone-sound').checked=audio.enabled;$('phone-volume-label').textContent=Math.round(audio.volume*100)+' %';}
 $('phone-home').onclick=()=>{if(started&&!studioOpen&&$('updater').hidden)showPhonePage('home');};
@@ -922,6 +923,80 @@ function updateFlashlightUI(){
  $('flashlight-status').textContent=flashlightOn?'Taschenlampe ist eingeschaltet':'Taschenlampe ist ausgeschaltet';
  $('phone-app-flashlight').classList.toggle('torch-active',flashlightOn);
 }
+// The inbox is polled independently of world/lobby leases. No extra frame
+// loop work, no browser notifications or external telephone service.
+let smsAccount=null,smsPending=false,smsData=null,smsLatest=null,smsContactKey='',smsThreadKey='',smsToastTimer=null,smsSelected=null;
+function smsIsOpen(){return !$('phone').hidden&&!$('phone-page-sms').hidden;}
+function resetSms(){
+ smsAccount=accountProfile?.slot??null;smsData=null;smsLatest=null;smsContactKey='';smsThreadKey='';smsSelected=null;
+ $('sms-thread').replaceChildren();$('sms-contact').replaceChildren();$('sms-text').value='';$('sms-status').textContent='';
+ $('sms-toast').hidden=true;$('sms-unread').hidden=true;$('phone-app-sms').hidden=!accountProfile;
+ clearTimeout(smsToastTimer);
+}
+function renderSms(){
+ if(!smsData)return;
+ const badge=$('sms-unread');badge.textContent=String(Math.min(smsData.unread,999));badge.hidden=!smsData.unread;
+ if(!smsIsOpen())return;
+ const select=$('sms-contact'),key=JSON.stringify(smsData.contacts);
+ if(key!==smsContactKey){
+  smsContactKey=key;const chosen=select.value;
+  select.replaceChildren();
+  for(const p of smsData.contacts){const o=document.createElement('option');o.value=String(p.slot);o.textContent=p.nickname+' · Zimmer '+lobbyDoor(p.slot).number;select.append(o);}
+  if(smsData.contacts.some(p=>String(p.slot)===chosen))select.value=chosen;
+  if(smsSelected!==null&&smsData.contacts.some(p=>p.slot===smsSelected))select.value=String(smsSelected);
+ }
+ if(smsSelected!==null){select.value=String(smsSelected);smsSelected=null;}
+ const slot=select.value===''?null:Number(select.value),thread=smsData.messages.filter(m=>m.from===slot||m.to===slot);
+ const threadKey=JSON.stringify([slot,thread.map(m=>[m.id,m.read])]);
+ if(smsThreadKey!==threadKey){
+  smsThreadKey=threadKey;const box=$('sms-thread');box.replaceChildren();
+  for(const m of thread){const bubble=document.createElement('div'),stamp=document.createElement('small');bubble.className='sms-message'+(m.from===smsAccount?' own':'');bubble.textContent=m.message;
+   stamp.textContent=new Date(m.created*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});bubble.append(stamp);box.append(bubble);}
+  if(!thread.length)box.textContent=slot===null?'Keine weiteren Spieler registriert.':'Noch keine Nachrichten.';
+  box.scrollTop=box.scrollHeight;
+ }
+ $('sms-send').disabled=slot===null||smsPending||!$('sms-text').value.trim();
+}
+function acceptSms(data){
+ const incoming=data.messages.filter(m=>m.to===smsAccount&&!m.read),fresh=incoming.filter(m=>smsLatest===null||m.id>smsLatest);
+ smsData=data;smsLatest=Math.max(smsLatest??0,data.latestIncoming||0);
+ if(fresh.length){
+  const m=fresh[fresh.length-1];smsSelected=smsIsOpen()?null:m.from;
+  if(!smsIsOpen()||String(m.from)!==$('sms-contact').value){
+   $('sms-toast').textContent='Neue SMS von '+m.fromName+'\n'+m.message.slice(0,160);
+   $('sms-toast').hidden=false;clearTimeout(smsToastTimer);
+   smsToastTimer=setTimeout(()=>{$('sms-toast').hidden=true;},6500);
+  }
+  audio.play('sms',null,0,1);
+ }
+ renderSms();
+}
+async function smsRequest(action='list',extra={}){
+ if(!started||!accountsEnabled||!accountProfile||smsPending)return false;
+ const profile=accountProfile;if(smsAccount!==profile.slot)resetSms();
+ smsPending=true;renderSms();
+ try{const data=await api('/api/sms',{action,...extra});if(accountProfile!==profile)return false;acceptSms(data);return true;}
+ catch(e){if(smsIsOpen())$('sms-status').textContent=e.message;return false;}
+ finally{smsPending=false;renderSms();}
+}
+async function smsPoll(){
+ if(!await smsRequest())return;
+ if(smsIsOpen()&&smsData&&$('sms-contact').value!==''){
+  const slot=Number($('sms-contact').value),messages=smsData.messages.filter(m=>m.from===slot&&m.to===smsAccount&&!m.read);
+  if(messages.length)await smsRequest('read',{slot,through:messages[messages.length-1].id});
+ }
+}
+$('phone-app-sms').onclick=()=>showPhonePage('sms');
+$('sms-contact').onchange=()=>{renderSms();void smsPoll();};
+$('sms-text').oninput=renderSms;
+$('sms-send').onclick=async()=>{
+ const input=$('sms-text'),message=input.value.trim(),slot=Number($('sms-contact').value);
+ if(!message||$('sms-contact').value===''||smsPending)return;
+ if(await smsRequest('send',{slot,message})){if(input.value.trim()===message)input.value='';$('sms-status').textContent='SMS gesendet';renderSms();}
+};
+$('sms-toast').onclick=()=>{ $('sms-toast').hidden=true;phone('sms'); };
+window.addEventListener('sl-account-change',resetSms);
+setInterval(()=>{if(started&&accountProfile&&!document.hidden)void smsPoll();},2500);
 $('phone-app-flashlight').onclick=()=>showPhonePage('flashlight');
 $('flashlight-toggle').onclick=()=>{if(!started||studioOpen)return;flashlightOn=!flashlightOn;updateFlashlightUI();};
 
@@ -1342,8 +1417,9 @@ function freeSecondary(){
 }
 function vehicleHintVisible(s,now){return !!s?.vehicle&&Number.isFinite(s.vehicleHintUntil)&&now<s.vehicleHintUntil;}
 function changeView(){
- if(posture)return;setScopeZoom(false);first=!first;
- if(freeState?.vehicle){freeState.cameraDistance=null;freeState.lookPitch=Math.max(first?-1.25:-.3,Math.min(first?1.25:1,freeState.lookPitch||0));freeState.vehicleHintUntil=performance.now()+4000;}
+ if(posture)return;setScopeZoom(false);
+ if(freeState?.vehicle){first=!first;freeState.cameraDistance=null;freeState.lookPitch=Math.max(first?-1.25:-.3,Math.min(first?1.25:1,freeState.lookPitch||0));freeState.vehicleHintUntil=performance.now()+4000;}
+ else{footCameraMode=first?1:footCameraMode===1?2:0;first=footCameraMode===0;footCameraDistance=null;}
 }
 function changeLook(dx,dy,sensitivity){
  const s=freeState;
@@ -2057,11 +2133,19 @@ function frame(now,xrFrame){
    const v=target.map((x,i)=>x-eye[i]),l=Math.hypot(...v);d=v.map(x=>x/l);
   }else if(!first&&!vr&&!posture){
    if(freeState&&!freeState.seat){
-    const focus=eye.slice(),back=[-d[0]*3.2,.46-d[1]*3.2,-d[2]*3.2],len=Math.hypot(...back);
+    const focus=eye.slice(),range=footCameraMode===2?5.2:3.2,shoulder=footCameraMode===2?0:.32;
+    const back=[-d[0]*range+Math.cos(player.yaw)*shoulder,.46+(footCameraMode===2?.35:0)-d[1]*range,-d[2]*range-Math.sin(player.yaw)*shoulder],len=Math.hypot(...back);
     const ray=back.map(v=>v/len),hit=freeRay(focus,ray,freeObstacles(freeState),len,false,freeState.terrain);
-    const distance=hit?Math.max(.15,Math.min(len,hit.dist-.18)):len;
+    const allowed=hit?Math.max(.15,Math.min(len,hit.dist-.18)):len,previous=footCameraDistance??allowed;
+    const distance=footCameraDistance=Math.min(allowed,previous+(allowed-previous)*(1-Math.exp(-dt*7)));
     eye=focus.map((v,i)=>v+ray[i]*distance);target=focus.map((v,i)=>v+d[i]*12);
-   }else{let t=eye.map((v,i)=>v-d[i]*2.1);if(!coll(t[0],t[2])){eye=t;target=eye.map((v,i)=>v+d[i]);}}
+   }else{
+    const focus=eye.slice(),range=footCameraMode===2?3.5:2.1;let allowed=range;
+    // Sample the complete indoor camera path, not only its endpoint.
+    for(let distance=.18;distance<=range;distance+=.15){const p=focus.map((v,i)=>v-d[i]*distance);if(coll(p[0],p[2])){allowed=Math.max(.15,distance-.18);break;}}
+    const previous=footCameraDistance??allowed,distance=footCameraDistance=Math.min(allowed,previous+(allowed-previous)*(1-Math.exp(-dt*7)));
+    eye=focus.map((v,i)=>v-d[i]*distance);target=focus.map((v,i)=>v+d[i]*12);
+   }
   }
   renderer.begin();
   if(freeState){
