@@ -779,6 +779,9 @@ console.log('Village NPC continuous gait, animation blending and low-FPS playbac
  const fixedRoot=new THREE.Group(),fixed=new VillageRoads(fixedRoot,(r,p,s,m)=>{const o=new THREE.Mesh(cube,m);o.position.set(...p);o.scale.set(...s);r.add(o);return o;},{stableLighting:true});
  fixed.set(plan);const slots=fixed.lightPool.slice();
  fixed.setNight(1,{x:-65,z:-30});assert.ok(slots.every(l=>l.visible&&l.intensity>0));assert.ok(fixed.lights.every(l=>!l.visible));
+ fixed.setNight(1,{x:100,z:100},4);assert.ok(slots.every(l=>l.intensity===115),'all village lamps stay lit at distance');
+ fixed.setDamage({'lamp:0':0});assert.equal(slots.filter(l=>l.intensity>0).length,7);
+ fixed.setDamage({});assert.equal(slots.filter(l=>l.intensity>0).length,8);
  fixed.setNight(0,{x:100,z:100});assert.ok(slots.every(l=>l.visible&&l.intensity===0));
  fixed.set(plan.concat({x:-65,z:-1,w:3,d:18,kind:'path'}));assert.ok(slots.every(l=>l.parent===fixedRoot&&l.visible));
  fixed.clear();
@@ -975,6 +978,7 @@ import {VillageInterior,makeInteriorProp,interiorMaterials} from './village_inte
  row.roomLights={1:true,2:true};view.set([row]);view.setNight(1,{x:0,y:0,z:0});
  assert.equal(view.roomEntries.get(a.id).diffuser.emissiveIntensity,0);assert.ok(view.lightPool.every(l=>l.intensity===0));
  view.setNight(0,{x:2.4,y:0,z:0});assert.ok(view.lightPool[0].intensity>0);
+ view.setNight(1,{x:40,y:0,z:0});assert.ok(view.lightPool.some(l=>l.intensity>0),'switched-on room remains lit outside old 22m cutoff');
  view.setNight(0,{x:0,y:2.87,z:0});assert.ok(Math.abs(view.lightPool[0].position.y-5.09)<.001);
  view.set([]);view.setNight(1,{x:0,y:0,z:0});assert.equal(view.roomEntries.size,0);assert.ok(view.lightPool.every(l=>l.intensity===0));
 }
@@ -1549,7 +1553,7 @@ import {prepareTrafficSignal,applyTrafficSignal,prepareStreetLamp,batchStreetLam
  assert.equal(roads.lights.length,8);assert.ok(!roads.lampFallbackRoot.visible);
  assert.ok(roads.lampModelRoot.children.every(m=>m.isInstancedMesh&&m.count===8));
  roads.setNight(1,{x:-65,z:-30});assert.ok(roads.lightPool.every(l=>l.intensity>0));
- roads.clear();assert.equal(roads.lampModelRoot.children.length,0);assert.equal(roads.lightPool.length,4);cube.dispose();
+ roads.clear();assert.equal(roads.lampModelRoot.children.length,0);assert.equal(roads.lightPool.length,8);cube.dispose();
  assert.equal(signalColor('yellow backplate',[1,.8,0]),null);
  assert.equal(signalColor('lens amber',[1,.5,0]),'yellow');
  assert.equal(signalColor('unmarked',[.8,.02,.02]),'red');assert.equal(signalColor('unmarked',[.8,.35,.01]),'yellow');assert.equal(signalColor('unmarked',[.03,.8,.03]),'green');

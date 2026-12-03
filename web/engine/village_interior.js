@@ -201,7 +201,7 @@ function roomContains(room,player){
  return Number.isFinite(player.y)&&Math.abs(player.y-room.floor)<.85&&room.zones.some(([a,b,c,d])=>player.x>=a-.08&&player.x<=c+.08&&player.z>=b-.08&&player.z<=d+.08);
 }
 export class VillageInterior{
- constructor(root,{stableLighting=false}={}){this.root=root;this.materials=interiorMaterials();this.entries=new Map();this.roomEntries=new Map();this.lightPool=stableLighting?Array.from({length:2},()=>new THREE.PointLight(0xffe6c2,0,8.5,2)):[];for(const light of this.lightPool)this.root.add(light);this.lightPosition=new THREE.Vector3();}
+ constructor(root,{stableLighting=false}={}){this.root=root;this.materials=interiorMaterials();this.entries=new Map();this.roomEntries=new Map();this.lightPool=stableLighting?Array.from({length:6},()=>new THREE.PointLight(0xffe6c2,0,8.5,2)):[];for(const light of this.lightPool)this.root.add(light);this.lightPosition=new THREE.Vector3();}
  set(rows){
   const wanted=new Set();
   for(const row of rows)for(const item of row.interior||[]){
@@ -231,13 +231,14 @@ export class VillageInterior{
    const distance=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z);
    e.inRange=distance<radius+(e.inRange?4:0);e.root.visible=e.intact&&e.inRange;
    const light=e.root.userData.interiorLight;if(!light)continue;
-   if(!e.root.visible){light.visible=false;continue;}
+   if(!e.intact){light.visible=false;continue;}
+   if(distance>=100){light.visible=false;continue;}
    lights.push({light,distance});
   }
   const occupied=[...this.roomEntries.values()].find(e=>roomContains(e.room,player));
   for(const e of this.roomEntries.values()){
    const p=e.room.lamp,distance=Math.hypot(p[0]-player.x,p[2]-player.z,((player.y??0)+1.4-p[1])*1.8);
-   e.root.visible=distance<radius+4;e.light.visible=false;
+   e.root.visible=distance<100;e.light.visible=false;
    // Prioritize the observer's own room. Do not light a switched-off
    // room with a point-light from its neighbour through a thin wall.
    if(e.root.visible&&e.on&&(!occupied||occupied.room.building!==e.room.building||occupied===e))
@@ -247,14 +248,14 @@ export class VillageInterior{
   const level=Math.max(0,Math.min(1,Number.isFinite(night)?night:0));
   if(this.lightPool.length){
    for(let i=0;i<this.lightPool.length;i++){
-    const slot=this.lightPool[i],entry=i<maxLights&&lights[i]?.distance<22?lights[i]:null,source=entry?.light;
+    const slot=this.lightPool[i],entry=i<maxLights&&lights[i]?.distance<100?lights[i]:null,source=entry?.light;
     if(source){source.getWorldPosition(this.lightPosition);slot.position.copy(this.root.worldToLocal(this.lightPosition));}
     slot.distance=entry?.room?.radius??8.5;
-    slot.intensity=source?(entry.room?46:28+37*level):0;
+    slot.intensity=source?(entry.room?46:28+37*level)*Math.max(0,Math.min(1,(100-entry.distance)/25)):0;
    }
   }else for(let i=0;i<lights.length;i++){
-   const {light,distance,room}=lights[i];light.visible=i<maxLights&&distance<22;
-   light.intensity=room?46:28+37*level;
+   const {light,distance,room}=lights[i];light.visible=i<maxLights&&distance<100;
+   light.intensity=(room?46:28+37*level)*Math.max(0,Math.min(1,(100-distance)/25));
   }
   this.materials.shade.emissiveIntensity=.38+.55*level;
  }

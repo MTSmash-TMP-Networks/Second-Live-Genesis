@@ -337,8 +337,8 @@ export class FreeWorldView{
   this.trafficNight=darkness;
   this.village.forest.update(player,this.performance,now,view.radius);
   this.village.updateRange(player,view.radius);
-  this.village.roads.setNight(darkness,player,this.performance.carHigh<=12?4:this.performance.carHigh<=19?6:8);
-  this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),this.performance.carHigh<=12?2:4);
+  this.village.roads.setNight(darkness,player,8);
+  this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),6);
   return phase;
  }
  material(id,load,hp=100){

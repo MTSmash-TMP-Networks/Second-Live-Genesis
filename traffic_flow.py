@@ -114,7 +114,11 @@ class TrafficFlow:
         cap=min(math.sqrt(2*4.5*remaining),remaining/max(.001,dt))
         return min(desired,cap),cap
     def snapshot(self):
-        return [{'id':j['id'],'arms':[{**a,'state':(j['phase'] if j['phase']!='red' and i==j['active'] else 'red')} for i,a in enumerate(j['arms'])]} for j in self.junctions]
+        furniture=getattr(self,'street_furniture',{})
+        return [{'id':j['id'],'arms':[{**a,'hp':furniture.get('signal:'+j['id']+':'+a['id'],{}).get('hp',100),
+                 'state':('off' if furniture.get('signal:'+j['id']+':'+a['id'],{}).get('hp',100)<=0 else
+                          j['phase'] if j['phase']!='red' and i==j['active'] else 'red')}
+                 for i,a in enumerate(j['arms'])]} for j in self.junctions]
     def begin_tick(self,world):
         self.local_cache.clear();self.local_revision=world.revision
     def local_static(self,world,c,parts):

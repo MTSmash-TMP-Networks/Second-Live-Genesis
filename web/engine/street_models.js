@@ -175,15 +175,23 @@ export function prepareStreetLamp(raw){
 export function setStreetLampNight(template,level){
  for(const m of template.glowing)m.emissiveIntensity=.08+2.4*level;
 }
-export function batchStreetLamps(template,sites,parent){
+export function batchStreetLamps(template,sites,parent,fallen=false){
+ if(!sites.length)return [];
+ if(fallen&&!template.darkMaterials){
+  template.darkMaterials=new Map();
+  for(const m of template.glowing){const dark=m.clone();dark.emissiveIntensity=0;template.darkMaterials.set(m,dark);}
+ }
+ const tilt=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),Math.PI*.48);
  const position=new THREE.Vector3(),rotation=new THREE.Quaternion(),up=new THREE.Vector3(0,1,0),scale=new THREE.Vector3(1,1,1),matrix=new THREE.Matrix4();
  template.root.updateWorldMatrix(true,true);
  template.root.traverse(o=>{
   if(!o.isMesh)return;
-  const mesh=new THREE.InstancedMesh(o.geometry,o.material,sites.length);
+  const dark=m=>fallen?(template.darkMaterials.get(m)||m):m;
+  const mat=Array.isArray(o.material)?o.material.map(dark):dark(o.material);
+  const mesh=new THREE.InstancedMesh(o.geometry,mat,sites.length);
   mesh.name='Imported streetlamp '+o.name;mesh.castShadow=false;mesh.receiveShadow=true;mesh.userData.noImpact=true;
   sites.forEach((site,i)=>{
-   position.set(...site.position);rotation.setFromAxisAngle(up,site.yaw);
+   position.set(...site.position);rotation.setFromAxisAngle(up,site.yaw);if(fallen)rotation.multiply(tilt);
    matrix.compose(position,rotation,scale).multiply(o.matrixWorld);mesh.setMatrixAt(i,matrix);
   });
   mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();parent.add(mesh);

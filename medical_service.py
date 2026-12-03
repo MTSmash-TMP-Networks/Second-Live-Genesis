@@ -102,7 +102,7 @@ class MedicalService:
         self.path=[];self.search=None;self.walk_search=None;self.walk_patient=None
         self.last=world.clock();self.retry=0.;self.until=0.;self.blocked_for=0.
         self.plan_at=0.;self.walk_at=0.;self.reason='idle';self.job=0
-        self.load_from=None;self.load_to=None;self.load_yaw=0.
+        self.load_from=None;self.load_to=None;self.load_yaw=0.;self.load_duration=None
 
     def solids(self):
         return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0] if self.station else []
@@ -124,6 +124,7 @@ class MedicalService:
         from vehicle_dynamics import snapshot_body
         from vehicle_handling import tire_snapshot
         if not self.station:return None
+        rescue=self.rescue_pose(self.world.clock())
         return {'id':'ambulance',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,
                 'speed':self.speed,**({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
                 'driverSlot':self.manualCar.get('seatSlot') if getattr(self,'manualCar',None) else None,
@@ -133,16 +134,63 @@ class MedicalService:
                 'target':self.patient['slot'] if self.patient else None,'job':self.job,
                 'queued':sum(n.get('medicalState') in ('waiting','loading') for n in self.world.village.npcs),
                 **self.collision_shape,**snapshot_body(getattr(self,'manualCar',None) or self.bodyState),**tire_snapshot(getattr(self,'manualCar',None) or {}),
-                'stretcher':self.carry_pose(self.patient,self.world.clock()),'stretcherYaw':self.load_yaw}
+                'stretcher':rescue['stretcher'] if rescue else self.carry_pose(self.patient,self.world.clock()),
+                'stretcherYaw':rescue['yaw'] if rescue else self.load_yaw,'rescue':rescue}
 
     def carry_pose(self,npc,now):
         if self.phase!='loading' or npc is None or self.patient is not npc or self.load_from is None:return None
+        rescue=self.rescue_pose(now)
+        if rescue is not None:return rescue['patient']
         if self.hp<=0 and self.destroyed_at is not None:now=min(now,self.destroyed_at)
         progress=max(0.,min(1.,1.-(self.until-now)/LOAD_TIME))
         t=progress*progress*(3.-2.*progress)
         q=[a+(b-a)*t for a,b in zip(self.load_from,self.load_to)]
         q[1]=max(q[1],self.world.terrain.height(q[0],q[2])+.5*min(1.,progress*5.))
         return q
+
+    def rescue_pose(self,now):
+        """One shared timeline, including a stationary casualty before pickup.
+
+        Crew members are cosmetic service actors, not independent pathfinding
+        NPCs. Both grips follow the same stretcher position on every client.
+        """
+        if self.phase!='loading' or self.patient is None or self.load_duration is None or self.load_from is None:return None
+        if self.hp<=0 and self.destroyed_at is not None:now=min(now,self.destroyed_at)
+        walk=(self.load_duration-3.0)/2.
+        age=max(0.,min(self.load_duration,self.load_duration-(self.until-now)))
+        start,dest=self.load_to,self.load_from
+        def blend(a,b,t):
+            t=max(0.,min(1.,t))
+            return [x+(y-x)*t for x,y in zip(a,b)]
+        # Rear-door area -> patient -> kneel/lift -> carry back -> load.
+        if age<.5:
+            stage='exit';q=start[:];height=.60;moving=False
+        elif age<.5+walk:
+            stage='approach';q=blend(start,dest,(age-.5)/walk);height=.60;moving=True
+        elif age<2.+walk:
+            stage='lift';q=dest[:];u=(age-.5-walk)/1.5
+            height=.60*(1.-max(0.,1.-abs(2*u-1.)));moving=False
+        elif age<2.+2*walk:
+            stage='carry';q=blend(dest,start,(age-2.-walk)/walk);height=.60;moving=True
+        else:
+            stage='load';u=max(0.,min(1.,age-(2.+2*walk)))
+            q=blend(start,[start[0]-math.sin(self.yaw)*1.15,start[1],start[2]-math.cos(self.yaw)*1.15],u)
+            height=.60+.18*u;moving=False
+        ground=self.world.terrain.height(q[0],q[2])
+        q[1]=max(ground,dest[1] if stage=='lift' else ground)+height
+        # The existing stretcher mesh is centered .65 m behind the
+        # lying avatar's origin. Two crew stand beyond its opposite ends.
+        yaw=self.load_yaw;dx,dz=math.sin(yaw),math.cos(yaw)
+        crew=[]
+        for i,k in enumerate((-.54,1.84)):
+            x,z=q[0]+dx*k,q[2]+dz*k
+            y=self.world.terrain.height(x,z)
+            crew.append({'id':i,'position':[x,y,z],'yaw':yaw+(math.pi if i==0 else 0.),
+                         'moving':moving,'bend':max(0.,1.-height/.60) if stage=='lift' else 0.})
+        patient=None
+        if stage in ('carry','load'):patient=q[:]
+        elif stage=='lift' and age>=1.25+walk:patient=q[:]
+        return {'stage':stage,'stretcher':q,'yaw':yaw,'crew':crew,'patient':patient}
 
     def begin_load(self,now,parts):
         npc=self.patient
@@ -154,10 +202,13 @@ class MedicalService:
         yaw=yaw_to(dest,self.position)
         if not self.clear(self.position,yaw,parts) or not self.pickup_clear(self.position,dest,parts):
             return False
-        self.yaw=yaw;self.load_yaw=npc['yaw'];self.load_from=dest[:]
-        self.load_to=[self.position[0]+math.sin(yaw)*2.9,self.position[1]+.60,
+        self.yaw=yaw;self.load_from=dest[:]
+        self.load_to=[self.position[0]+math.sin(yaw)*2.9,self.position[1],
                       self.position[2]+math.cos(yaw)*2.9]
-        npc['medicalState']='loading';self.phase='loading';self.until=now+LOAD_TIME
+        self.load_yaw=yaw_to(self.load_to,dest)
+        distance=math.hypot(self.load_from[0]-self.load_to[0],self.load_from[2]-self.load_to[2])
+        self.load_duration=3.+2.*max(.8,distance/1.35)
+        npc['medicalState']='loading';self.phase='loading';self.until=now+self.load_duration
         self.reason='loading'
         return True
 
@@ -255,6 +306,7 @@ class MedicalService:
         if self.phase=='pickup':
             self.patient.update(medicalState='waiting',medicalRetry=now+12.)
             self.patient=None;self.phase='idle';self.reason='pickup-blocked'
+            self.load_from=None;self.load_to=None;self.load_duration=None
         else:
             self.retry=now+2.;self.reason='return-route-blocked'
 
@@ -399,7 +451,7 @@ class MedicalService:
                 car.pop('medicalSlot',None);car['driverDefeatedAt']=None
             self.patient.pop('medicalInCar',None)
             self.patient['medicalState']='onboard';self.phase='transport'
-            self.load_from=None;self.load_to=None
+            self.load_from=None;self.load_to=None;self.load_duration=None
             self.retry=now;self.plan(now);return
         if self.phase=='treating' and now>=self.until:
             if not station_ready(self.station,'hospital'):
