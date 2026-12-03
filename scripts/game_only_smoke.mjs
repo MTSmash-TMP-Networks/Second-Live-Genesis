@@ -18,9 +18,9 @@ assert.ok(game.includes("fetch('/api/room-models/upload?name="));
 // Function construction is test-only, never delivered to the browser.
 const start=game.indexOf('const CURTAIN_TARGETS='),end=game.indexOf('function updateInteractionHint(',start);
 assert.ok(start>=0&&end>start);
-const testState={curtains_closed:false,lights_on:true,decor:{},objects:{table:100,window:35,sofa:150,surface_bed:4,surface_rug:4},walls:{},marks:[]};
+const testState={curtains_closed:false,lights_on:true,decor:{},objects:{table:100,window:35,sofa:150,surface_bed:4,surface_rug:4,tv_stand:100},walls:{},marks:[]};
 const options=new Function('state','spec','WALLS','REMOVED','movable','movableDecor',game.slice(start,end)+';return {primaryInteraction,damaged,objectName};')(
- testState,{table:{max:100},window:{max:35}},{surface_0:{},surface_8:{}},4,id=>['table','sofa','surface_bed','surface_rug'].includes(id)&&testState.objects[id]>0,id=>id==='surface_bed'||id==='surface_rug');
+ testState,{table:{max:100},window:{max:35}},{surface_0:{},surface_8:{}},4,id=>['table','sofa','surface_bed','surface_rug','tv_stand'].includes(id)&&testState.objects[id]>0,id=>id==='surface_bed'||id==='surface_rug');
 const hit=id=>({id,dist:1.5});
 assert.equal(options.primaryInteraction(hit('surface_curtain_l')).label,'Vorhänge schließen');
 testState.curtains_closed=true;
@@ -30,6 +30,10 @@ assert.equal(options.primaryInteraction(hit('window')).label,'Fenster öffnen');
 testState.window_open=true;assert.equal(options.primaryInteraction(hit('surface_windowframe')).label,'Fenster schließen');
 assert.equal(options.primaryInteraction(hit('surface_switch')).label,'Licht ausschalten');
 assert.equal(options.primaryInteraction(hit('table')).op,'pick_up');
+assert.equal(options.primaryInteraction(hit('tv_stand')).op,'hotel_tv');
+assert.equal(options.primaryInteraction(hit('tv_stand')).secondary,'Aufheben');
+assert.equal(options.primaryInteraction({id:'tv_stand',dist:3.1}),null);
+testState.objects.tv_stand=0;assert.equal(options.primaryInteraction(hit('tv_stand')),null);
 assert.equal(options.primaryInteraction({id:'table',dist:3.1}),null);
 assert.equal(options.primaryInteraction(hit('surface_8')),null);
 assert.equal(options.damaged('table'),false);

@@ -16,6 +16,10 @@ on:
       - 'free_traffic.py'
       - 'traffic_flow.py'
       - 'web/engine/free_traffic.js'
+      - 'web/game.js'
+      - 'web/index.html'
+      - 'server.py'
+      - 'compose.yaml'
       - 'web/engine/model_fit.js'
       - '.github/workflows/game-full-checks.yml'
 permissions:
