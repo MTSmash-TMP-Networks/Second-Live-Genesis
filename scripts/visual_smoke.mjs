@@ -1553,7 +1553,7 @@ import {prepareTrafficSignal,applyTrafficSignal,prepareStreetLamp,batchStreetLam
  assert.equal(roads.lights.length,8);assert.ok(!roads.lampFallbackRoot.visible);
  assert.ok(roads.lampModelRoot.children.every(m=>m.isInstancedMesh&&m.count===8));
  roads.setNight(1,{x:-65,z:-30});assert.ok(roads.lightPool.every(l=>l.intensity>0));
- roads.clear();assert.equal(roads.lampModelRoot.children.length,0);assert.equal(roads.lightPool.length,4);cube.dispose();
+ roads.clear();assert.equal(roads.lampModelRoot.children.length,0);assert.equal(roads.lightPool.length,8);cube.dispose();
  assert.equal(signalColor('yellow backplate',[1,.8,0]),null);
  assert.equal(signalColor('lens amber',[1,.5,0]),'yellow');
  assert.equal(signalColor('unmarked',[.8,.02,.02]),'red');assert.equal(signalColor('unmarked',[.8,.35,.01]),'yellow');assert.equal(signalColor('unmarked',[.03,.8,.03]),'green');
