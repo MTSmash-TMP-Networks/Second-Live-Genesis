@@ -260,7 +260,7 @@ export function selectDetailedActors(actors,player,profile){
  const retained=a=>a.detail&&['ready','loading'].includes(a.g?.userData?.realisticStatus);
  const residents=actors.filter(a=>resident(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
   .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,41);
- const peers=actors.filter(a=>!resident(a)&&!a.target.dead&&distance(a)<=profile.npcHighRadius+(a.detail?5:0))
+ const peers=actors.filter(a=>!resident(a)&&!a.target.dead&&distance(a)<=Math.max(65,profile.npcHighRadius)+(a.detail?8:0))
   .map(a=>({a,score:distance(a)-(a.detail?5:0)})).sort((a,b)=>a.score-b.score)
   .slice(0,profile.npcHighCount).map(({a})=>a);
  return [...residents,...peers];
@@ -446,7 +446,7 @@ export class FreeWorldView{
   }
  }
  avatar(profile,detail=true){
-  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,legacyOnly:!detail,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
+  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,visibleDistanceBody:profile.slot>=0,legacyOnly:!detail,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
   if(profile.slot<0)applyVillageStaffUniform(g,profile.staffRole);
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
   this.scene.add(g);return g;
@@ -464,6 +464,8 @@ export class FreeWorldView{
     a={g,signature,detail:!!g.userData.realisticStatus,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);
    }
    const now=performance.now();
+   if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){a.hitSeq=p.hitSeq;a.hitAt=now-Math.max(0,p.hitAge??1e6)*1000;a.hitZone=p.hitZone;a.poseAt=-Infinity;}
+   if(p.dead&&a.deadSince===undefined){a.deadSince=now-Math.max(0,p.deadAge||0)*1000;clearRoomAvatarProps(a.g);resetRoomAvatarPose(a.g);}
    if(p.slot<0){
     if(p.dead){
      if(a.deadSince===undefined){a.deadSince=now-Math.max(0,p.deadAge||0)*1000;clearRoomAvatarProps(a.g);resetRoomAvatarPose(a.g);}
@@ -481,7 +483,6 @@ export class FreeWorldView{
      }else if(a.downSince!==undefined){
       a.downSince=undefined;a.getUpAt=now;a.downPoseStatus=null;
      }
-     if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){a.hitSeq=p.hitSeq;a.hitAt=now-Math.max(0,p.hitAge??1e6)*1000;a.hitZone=p.hitZone;}
      // Initial appearance and respawn start at the same delayed pose, not
      // at the newest packet followed by a backward jump into its history.
      if(first){const pose=a.motion.frame(now,0);if(pose){a.g.position.set(...pose.position);a.g.rotation.y=pose.yaw;}}
@@ -578,7 +579,7 @@ export class FreeWorldView{
    }
    // World position remains continuous; only skeleton/pose work is throttled.
    const distance=Math.hypot(g.position.x-player.x,g.position.z-player.z);
-   this.peerVisible(a,distance<(this.viewRange?.scoped?this.viewRange.radius:this.performance.npcRadius));
+   this.peerVisible(a,distance<(this.viewRange?.scoped?this.viewRange.radius:p.slot>=0?125:this.performance.npcRadius));
    if(!g.visible)continue;
    if(p.slot<0&&(a.downSince!==undefined||a.getUpAt!==undefined)){
     const down=a.downSince!==undefined,age=down?Math.max(0,(now-a.downSince)/1000):Math.max(0,(now-a.getUpAt)/1000);
@@ -601,18 +602,18 @@ export class FreeWorldView{
      g.position.y+=Math.sin(hop*Math.PI)*.17;g.rotation.x=-Math.sin(hop*Math.PI)*.13;
     }
    }
-   const interval=distance<12?this.performance.nearPose:distance<this.performance.npcHighRadius?1/30:.10;
+   const hitAge=a.hitAt===undefined?Infinity:Math.max(0,(now-a.hitAt)/1000);
+   const interval=hitAge<.55&&distance<65?1/30:distance<12?this.performance.nearPose:distance<this.performance.npcHighRadius?1/30:.10;
    a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+animationDt);
    const status=g.userData.realisticStatus;
    if(now-a.poseAt<interval*1000-.5&&a.poseStatus===status){this.peerShadow(a,distance);continue;}
    animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
    resetRoomAvatarPose(g);animateCharacter(g,animationDt,moving,p.stance);
    if(p.seat||p.weapon)applyRoomAvatarPose(g,p.seat?{kind:'sit',hip:p.seat.hip}:null,p.seat?null:p.weapon,p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0);
+   applyVillageNpcReaction(g,{age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0});
    if(p.slot<0){
     applyVillageStaffUniform(g,p.staffRole);
-    const age=a.hitAt===undefined?Infinity:Math.max(0,(now-a.hitAt)/1000);
-    applyVillageNpcReaction(g,{age,zone:a.hitZone,legs:p.injuredLegs||[],moving});
-    if(!p.weapon&&age>=.55)applyVillageActivity(g,p.activity,moving,animationDt);
+    if(!p.weapon&&hitAge>=.55)applyVillageActivity(g,p.activity,moving,animationDt);
    }
    if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
    this.peerShadow(a,distance);
