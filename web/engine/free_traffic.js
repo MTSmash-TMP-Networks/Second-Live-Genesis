@@ -2205,7 +2205,8 @@ export class TrafficView{
    for(let i=0;i<4;i++)a.wheelPhases[i]=(a.wheelPhases[i]+(attached||r.towed?0:tireRollingSpeed(pose||r,i,pose?.speed??(Number(r.speed)||0)))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
    const steer=-(pose?.steerAngle??r.steerAngle??((pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035)));
    for(const w of a.model.wheels){
-    const phase=a.wheelPhases[w.slot??(w.front?0:2)];
+    const slot=w.slot??(w.front?0:2),phase=a.wheelPhases[slot],wheel=w.spin||w.node;
+    if(wheel){w.originalScale??=wheel.scale.clone();wheel.scale.copy(w.originalScale);if(r.wheelBurst?.[slot]){wheel.scale.y*=.79;wheel.scale.z*=.79;}}
     if(w.pivot){w.pivot.rotation.y=w.front?steer:0;w.spin.rotation.x=-phase;}
     else{
      const spin=(this.wheelSpinScratch??(this.wheelSpinScratch=new THREE.Quaternion())).setFromAxisAngle(w.axis,-phase);
