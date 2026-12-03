@@ -365,7 +365,20 @@ function cabinStairPath(cabin,box){
    const x=q.x+dx,z=q.z+dz;if(x<0||x>nx||z<0||z>nz)continue;
    const wx=x0+x*step,wz=z0+z*step,y=freeGround(obstacles,wx,q.y+.30,wz);
    if(y-q.y>.301||q.y-y>.301||freeBlocked(obstacles,wx,y,wz)){
-    if(q.y>=highest-.06&&rejected.length<12)rejected.push({from:p,to:[wx,y,wz],rise:y-q.y});
+    if(q.y>=highest-.06&&rejected.length<24){
+     const blockers=[];
+     for(const tile of obstacles){
+      const [b,d]=tile.bounds;
+      if(wx+.25<=b[0]||wx-.25>=b[0]+d[0]||wz+.25<=b[2]||wz-.25>=b[2]+d[2])continue;
+      for(const piece of tile.pieces){
+       const [p,t]=piece.bounds,top=p[1]+t[1],dx=Math.max(p[0]-wx,0,wx-p[0]-t[0]),dz=Math.max(p[2]-wz,0,wz-p[2]-t[2]);
+       if(top<=y+.301||p[1]>=y+1.6||dx*dx+dz*dz>=.0625)continue;
+       if(piece.cabinTread&&t[1]<=.151&&top<=y+.55&&!(wx>=p[0]-.008&&wx<=p[0]+t[0]+.008&&wz>=p[2]-.008&&wz<=p[2]+t[2]+.008))continue;
+       blockers.push(piece);
+      }
+     }
+     rejected.push({from:p,to:[wx,y,wz],rise:y-q.y,blockers:blockers.slice(0,8)});
+    }
     continue;
    }
    add(x,z,y,i);
