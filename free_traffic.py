@@ -6,7 +6,7 @@ from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
 from traffic_flow import TrafficFlow
-from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface
+from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface, cool_tires
 from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body, wheel_points
 
 STEP=.05
@@ -1344,7 +1344,7 @@ class Traffic:
             sim_now=now-(count-i-1)*step
             self.flow.advance(sim_now)
             for c in self.cars.values():
-                if c.get('owner') is None or c.get('towed') or c['hp']<=0:clear_tire_state(c)
+                if c.get('owner') is None or c.get('towed') or c['hp']<=0:clear_tire_state(c);cool_tires(c,step)
                 if c.get('sinkingAt') is not None:
                     self.sink_step(world,c,step,sim_now,static);continue
                 if c.get('towed') or c.get('serviceState')=='repairing':continue
