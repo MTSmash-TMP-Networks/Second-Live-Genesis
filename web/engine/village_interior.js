@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {visibleModelBounds,hospitalModuleDoorRig,poseNativeDoors} from './model_fit.js';
+import {prepareHospitalStairs} from './hospital_shell.js';
 
 const originalProps=new Map();
 let propManifest=null;
 async function originalProp(item){
- const name=item.asset+'-png.glb',key=name+':'+item.hash;
+ const name=item.asset+'-png.glb',key=name+':'+item.hash+(item.asset==='hospital-stairs'?':'+(item.terminal?'terminal':'continued'):'');
  if(!/^(?:prop-(?:shelf|checkout|chiller|fridge-row|workbench|wheelchair)|hospital-(?:ward|theatre|reception|corridor|corridor-doors|corridor-tee|stairs))-png\.glb$/.test(name)||!/^[a-f0-9]{64}$/.test(item.hash||''))throw Error('Invalid original furniture identity');
  if(!originalProps.has(key)){
   const promise=(async()=>{
@@ -23,6 +24,7 @@ async function originalProp(item){
    if(b.isEmpty())throw Error('Empty furniture model');
    const template=new THREE.Group(),offset=new THREE.Group();
    offset.position.set(-c.x,-b.min.y,-c.z);offset.add(model);template.add(offset);
+   if(item.asset==='hospital-stairs')prepareHospitalStairs(template,{continuation:!item.terminal});
    template.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=true;}});
    return template;
   })();

@@ -1123,6 +1123,88 @@ class GameOnlyTest(unittest.TestCase):
         self.assertFalse(walker_overlap([12.75,3.615,15.75],[.5,1.585,.5],opened))
         self.assertEqual(hospital_module_layout(None,profile),([],{}))
 
+    def test_hospital_measured_shell_replaces_solid_preview(self):
+        from medical_service import hospital_at
+        from village_structure import BUILDING_LAYOUT,construction_support
+        floor={'bounds':[[-2.,3.54,-8.],[4.,.12,4.]]}
+        shell={'envelope':[[-20.,.12,-24.],[48.,28.6,34.]],
+               'interiorBounds':[[-18.,0.,-22.],[44.,22.,22.]],
+               'entrance':{'center':[0.,.12,0.],'min':[-1.3,.12,-.035],'max':[1.3,2.4,.035]},
+               'colliders':[{'bounds':floor['bounds'],'pieces':[floor]}]}
+        spec={**BUILDING_LAYOUT['service']['hospital'],'size':[48.,28.72,34.],'nativeOnly':True,'shell':shell}
+        station=hospital_at(20.,-50.,{'hospital':spec})
+        solids=[p for p in station['parts'] if p['solid']]
+        self.assertEqual([p['id'] for p in solids],['hospital:shell-0'])
+        self.assertEqual(solids[0]['bounds'],[[18.,3.54,-58.],[4.,.12,4.]])
+        self.assertAlmostEqual(construction_support(solids[0],20.,-56.,3.7),3.66)
+        self.assertGreater(station['home'][2]-2.9,-50.+10.,'Ambulance rear doors overlap original canopy')
+        b,s=station['bounds']
+        for point in (station['home'],station['exit'],[0.,.12,-74.],[48.,28.72,-40.]):
+            self.assertTrue(all(b[i]<=point[i]<=b[i]+s[i] for i in range(3)),point)
+
+    def test_hospital_onsite_recovery_preserves_floor_and_identity(self):
+        from free_world import FreeWorld
+        from medical_service import PICKUP_DELAY,TREAT_TIME
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);med=world.medical
+            world.traffic.cars.clear();npc=world.village.npcs[0];world.village.npcs=[npc]
+            x,_,z=med.station['origin'];floor=3.66
+            route=[[x-.8+i*.2,floor,z] for i in range(9)]
+            npc.update(hospitalRole='ward-1',hospitalRoute=route,hospitalIndex=7,hospitalDirection=-1,
+                       hospitalWait=0.,position=route[-1][:],home=route[-1][:],weapon=None,target=None)
+            med.station['parts']=[]
+            med.station['modelFit']['hospital']={**med.station['modelFit']['hospital'],
+                'shell':{'interiorBounds':[[-4.,0.,-4.],[8.,8.,8.]]}}
+            slab=[[x-3.,floor-.12,z-3.],[6.,.12,6.]]
+            med.interior_static=[{'id':'hospital-interior:floor','bounds':slab,'pieces':[{'bounds':slab}],
+                                  'hp':100,'solid':True,'constructionTile':True,'cabinTile':True}]
+            med.interior=[{'id':'hospital-module:ward-1'}]
+            med.interior_states={'hospital-module:ward-1':{'closed':[],'open':None}}
+            identity,life=npc['slot'],npc['life']
+            world.village.damage_npc(npc,'player',10,now[0])
+            self.assertIsNone(npc['weapon'],'Hospital staff must remain civilian after a hit')
+            world.village.damage_npc(npc,'player',100,now[0])
+            self.assertEqual(npc['medicalState'],'onsite')
+            self.assertTrue(any(r['slot']==identity for r in world.village.corpses(now[0])))
+            world.players={str(i):{'position':p[:],'hp':100} for i,p in enumerate(route)}
+            now[0]+=PICKUP_DELAY+TREAT_TIME+1.;med.tick(now[0])
+            self.assertEqual(npc['hp'],0,'Treatment may not place an actor inside another player')
+            self.assertEqual(med.phase,'idle');self.assertIsNone(med.patient)
+            world.players.clear();now[0]+=.6;med.tick(now[0])
+            self.assertEqual((npc['slot'],npc['life'],npc['hp']),(identity,life+1,100))
+            self.assertAlmostEqual(npc['position'][1],floor)
+            self.assertIsNone(npc['medicalState']);self.assertIsNone(npc['weapon'])
+            self.assertFalse(world.blocked(npc['position']))
+
+    def test_hospital_shots_follow_surface_pieces_and_shared_doors(self):
+        from free_world import FreeWorld,ray_box
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.);med=world.medical
+            world.traffic.cars.clear()
+            shell={'id':'hospital:shell-test','bounds':[[0.,0.,0.],[6.,8.,6.]],'solid':True,'hp':100,
+                   'pieces':[{'bounds':[[0.,0.,0.],[.2,8.,6.]]},{'bounds':[[5.8,0.,0.],[.2,8.,6.]]}]}
+            med.station['parts']=[shell]
+            self.assertEqual(world.service_damage.hit_test([3.,1.5,-1.],[0.,0.,1.],8.,ray_box)[0],math.inf,
+                             'Grouped original shell bounds must not obstruct empty interior')
+            hit=world.service_damage.hit_test([-1.,1.5,3.],[1.,0.,0.],8.,ray_box)
+            self.assertEqual(hit[3],shell);self.assertAlmostEqual(hit[0],1.)
+            world.enter('shooter',{'slot':0,'nickname':'Guest','avatar':DEFAULT_AVATAR})
+            row=world.players['shooter'];row.update(position=[30.,0.,-90.],weapon='pistol',shield=0.,pulse_at=0.)
+            npc=world.village.npcs[0];world.village.npcs=[npc];npc.update(position=[36.,0.,-90.],hp=100)
+            def panel(z):
+                box=[[33.,0.,z],[.12,3.,1.4]]
+                return {'id':'hospital-module:test:0','bounds':box,'pieces':[{'bounds':box}],
+                        'hp':100,'solid':True,'constructionTile':True,'cabinTile':True}
+            item={'id':'hospital-module:test','door':{'open':False,'enabled':True,'triggers':[]}}
+            med.interior=[item];med.interior_states={item['id']:{'closed':[panel(-90.7)],'open':[panel(-88.)]}}
+            _,closed=world.pulse('shooter',row,{'weapon':'pistol','direction':[1.,0.,0.]},100.)
+            self.assertNotIn('npcHit',closed);self.assertEqual(npc['hp'],100)
+            self.assertAlmostEqual(closed['distance'],3.)
+            self.assertTrue(med.set_interior_door(item,True))
+            _,opened=world.pulse('shooter',row,{'weapon':'pistol','direction':[1.,0.,0.]},101.)
+            self.assertIn('npcHit',opened);self.assertLess(npc['hp'],100)
+
     def test_hospital_ambulance_lifecycle(self):
         from free_world import FreeWorld, L
         now=[100.]
@@ -2692,32 +2774,117 @@ class GameOnlyTest(unittest.TestCase):
         hospital=hospital_at(-33.,-93.,{'hospital':{**BUILDING_LAYOUT['service']['hospital'],'nativeOnly':True,'size':[18.,11.5,10.]}})
         self.assertFalse(any('bed-' in p['id'] or 'cabinet-' in p['id'] for p in hospital['parts']))
 
-    def test_native_hospital_wing_routes_and_shared_doors(self):
+    def test_native_hospital_profile_rejects_mismatched_or_detached_layout(self):
+        from copy import deepcopy
+        from village_structure import load_native_buildings
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'hospital-interior-profile.json').is_file():self.skipTest('Original hospital geometry available in full Docker build')
+        original=json.loads((assets/'native-buildings.json').read_text('utf8'))
+        interior=json.loads((assets/'hospital-interior-profile.json').read_text('utf8'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for folder in ('world-models','service-models','premium-vehicles'):
+                path=assets/folder/'manifest.json'
+                if path.is_file():
+                    (root/folder).mkdir();(root/folder/'manifest.json').write_bytes(path.read_bytes())
+            def save(native,hospital):
+                (root/'native-buildings.json').write_text(json.dumps(native),'utf8')
+                (root/'hospital-interior-profile.json').write_text(json.dumps(hospital),'utf8')
+            save(original,interior);self.assertIn('hospitalInterior',load_native_buildings(root))
+            for case in ('different-fit','outside-original','missing-terminal-guard','different-shell-node'):
+                native,hospital=deepcopy(original),deepcopy(interior)
+                shell=native['service']['hospital']['shell']
+                if case=='different-fit':shell['anchor'][2]+=1.
+                elif case=='outside-original':next(item for item in hospital['layout']['modules'] if item['id']=='ward-1')['position'][0]+=50.
+                elif case=='missing-terminal-guard':next(item for item in hospital['layout']['modules'] if item.get('terminal'))['terminal']=False
+                else:shell['apertures'][0]['node']='building_1'
+                with self.subTest(case=case):
+                    save(native,hospital)
+                    with self.assertRaises(ValueError):load_native_buildings(root)
+
+    def test_native_hospital_routes_and_shared_doors(self):
         from village_structure import load_native_buildings
         from free_world import FreeWorld
         assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
         if not (assets/'hospital-interior-profile.json').is_file():self.skipTest('Original hospital geometry available in full Docker build')
-        profiles=load_native_buildings(assets)
+        profiles=load_native_buildings(assets);now=[100.]
         self.assertIn('hospitalInterior',profiles)
         with tempfile.TemporaryDirectory() as tmp:
-            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            world=FreeWorld(tmp,lambda:now[0],native_buildings=profiles)
             med=world.medical
-            self.assertTrue(med.station and med.interior,'No collision-free reserved plot for the original treatment wing')
+            self.assertTrue(med.station and med.interior,'No collision-free reserved plot for the complete original hospital')
             layout=profiles['hospitalInterior']['layout'];origin=med.station['origin']
-            self.assertGreater(layout['levels'][1]-layout['levels'][0],3.)
+            shell=profiles['service']['hospital']['shell'];b,s=shell['interiorBounds']
+            self.assertEqual(len(layout['levels']),6,'Every original hospital storey must be playable')
+            self.assertFalse(any(p['id'] in ('hospital:upper-ward','hospital:roof') for p in med.solids()))
+            self.assertTrue(any(p.get('nativeShell') for p in med.solids()))
+            self.assertGreater(med.station['home'][2]-2.9,origin[2]+sum(shell['envelope'][i][2] for i in (0,1)))
+            self.assertTrue(med.clear(med.station['home'],0.,list(world.solid_rows()),walkers=False),'Ambulance bay is obstructed')
             for item in med.interior:
                 if item.get('door'):
                     # Check state-key change even with populated rooms.
                     before=med.interior_scene_key()
                     self.assertTrue(med.set_interior_door(item,True),item['id'])
                     self.assertNotEqual(before,med.interior_scene_key())
+                for state in ('closed','open'):
+                    for part in med.interior_states[item['id']][state] or []:
+                        p,d=part['bounds']
+                        self.assertTrue(all(origin[i]+b[i]-.35<=p[i] and p[i]+d[i]<=origin[i]+b[i]+s[i]+.35 for i in range(3)),item['id'])
+            world._simulating=True
+            support_cache={};blocked_cache={}
             for key,route in layout['routes'].items():
-                for point in route[::3]+[route[-1]]:
-                    q=[round(v+origin[i],5) for i,v in enumerate(point)]
-                    self.assertFalse(world.blocked(q),(key,q))
+                path=[[round(v+origin[i],5) for i,v in enumerate(point)] for point in route]
+                for sequence in (path,path[::-1]):
+                    previous=sequence[0]
+                    for point in sequence:
+                        query=(point[0],point[2],round(previous[1],5))
+                        if query not in support_cache:support_cache[query]=world.village.walk_height(point[0],point[2],previous[1])
+                        q=[point[0],support_cache[query],point[2]]
+                        self.assertLessEqual(abs(q[1]-previous[1]),.301,(key,'step/drop',previous,q))
+                        self.assertAlmostEqual(q[1],point[1],delta=.025,msg=str((key,'lost actual floor support',point,q)))
+                        coordinate=tuple(q)
+                        if coordinate not in blocked_cache:blocked_cache[coordinate]=world.blocked(q)
+                        self.assertFalse(blocked_cache[coordinate],(key,q))
+                        previous=q
             staff=[n for n in world.village.npcs if n.get('hospitalRole')]
-            self.assertGreaterEqual(len(staff),4,'Missing active hospital staff')
-            self.assertTrue(any(n['position'][1]>3 for n in staff),'No upper-floor staff')
+            for floor,height in enumerate(layout['levels']):
+                on_floor=[n for n in staff if abs(n['position'][1]-height)<.3]
+                self.assertTrue(any(n['hospitalRole']=='ward-'+str(floor) for n in on_floor),('Missing ward staff',floor))
+                self.assertTrue(any(n['hospitalRole']=='theatre-'+str(floor) for n in on_floor),('Missing theatre staff',floor))
+            patient=max(staff,key=lambda n:n['position'][1]);identity,life=patient['slot'],patient['life']
+            world.village.damage_npc(patient,'test',100,now[0])
+            self.assertEqual(patient['medicalState'],'onsite')
+            now[0]+=12.;med.tick(now[0])
+            self.assertEqual((patient['slot'],patient['life'],patient['hp']),(identity,life+1,100))
+            self.assertAlmostEqual(patient['position'][1],layout['levels'][-1],delta=.03)
+            self.assertIsNone(patient['medicalState']);self.assertEqual(med.phase,'idle')
+
+            # A returning staff member can be defeated halfway up the actual
+            # stairs, where its short home-floor patrol has no recovery point.
+            # Treatment must preserve that height and then walk the remaining
+            # verified route home instead of waiting forever or skipping floors.
+            path=[[round(v+origin[i],5) for i,v in enumerate(p)] for p in layout['routes'][patient['hospitalRole']]]
+            index=next(i for i,p in enumerate(path) if layout['levels'][2]+.8<p[1]<layout['levels'][3]-.8)
+            casualty=path[index][:];life=patient['life']
+            self.assertFalse(any(abs(p[1]-casualty[1])<=.301 for p in patient['hospitalRoute']))
+            patient.update(position=casualty[:],medicalState='returning',medicalPath=path[index:],medicalWingExit=False)
+            self.assertFalse(world.blocked(patient['position']))
+            world.village.damage_npc(patient,'test',100,now[0])
+            self.assertEqual(patient['medicalState'],'onsite')
+            now[0]+=12.;med.tick(now[0])
+            self.assertEqual((patient['slot'],patient['life'],patient['hp']),(identity,life+1,100))
+            self.assertLessEqual(math.dist(patient['position'],casualty),.301,'Treatment skipped the actual stair route')
+            self.assertEqual(patient['medicalState'],'returning');self.assertFalse(patient['medicalWingExit'])
+            self.assertLess(math.dist(patient['medicalPath'][-1],patient['home']),.025)
+            for _ in range(1200):
+                previous=patient['position'][:];now[0]+=.1
+                med.walk_step(patient,now[0],.1,world.blocked,{})
+                self.assertLessEqual(abs(patient['position'][1]-previous[1]),.301,'Returning staff skipped a floor or tread')
+                self.assertFalse(world.blocked(patient['position']))
+                if patient['medicalState'] is None:break
+            self.assertIsNone(patient['medicalState'],'Recovered staff did not complete the original stairs')
+            self.assertLess(math.dist(patient['position'],patient['home']),.075)
+            self.assertEqual(med.phase,'idle');self.assertIsNone(med.patient)
 
     def test_native_stairs_and_upper_floor(self):
         from village_structure import load_native_buildings

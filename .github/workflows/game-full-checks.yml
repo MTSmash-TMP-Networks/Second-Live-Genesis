@@ -6,6 +6,8 @@ on:
     paths:
       - 'scripts/download_vehicle_audio.py'
       - 'scripts/building_model_smoke.mjs'
+      - 'scripts/hospital_layout.mjs'
+      - 'scripts/hospital_browser_smoke.mjs'
       - 'scripts/hotel_window_browser_smoke.mjs'
       - 'scripts/realistic_avatar_browser_smoke.mjs'
       - 'web/engine/avatar_room_pose.js'
@@ -21,6 +23,7 @@ on:
       - 'server.py'
       - 'compose.yaml'
       - 'web/engine/model_fit.js'
+      - 'web/engine/hospital_shell.js'
       - '.github/workflows/game-full-checks.yml'
 permissions:
   contents: read
@@ -67,12 +70,16 @@ jobs:
         run: node scripts/hotel_window_browser_smoke.mjs http://127.0.0.1:8765
       - name: Authenticated Chromium original avatar and weapon contact
         run: node scripts/realistic_avatar_browser_smoke.mjs http://127.0.0.1:8765
+      - name: Authenticated Chromium original hospital floors and doors
+        run: node scripts/hospital_browser_smoke.mjs http://127.0.0.1:8765
       - name: Save Chromium diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: hotel-window-browser-diagnostics
-          path: test-results/hotel-window/
+          path: |
+            test-results/hotel-window/
+            test-results/hospital/
           if-no-files-found: ignore
       - name: Diagnostic logs
         if: always()

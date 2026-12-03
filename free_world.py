@@ -1090,6 +1090,9 @@ class FreeWorld:
         for part in self.village.construction_solids():
             t=prism_ray(origin,direction,part,stop)
             if t<stop:stop=t;boundary_hit=True;construction_hit=(t,part)
+        for part in self.medical.interior_solids():
+            t=prism_ray(origin,direction,part,stop)
+            if t<stop:stop=t;boundary_hit=True
         service_hit=self.service_damage.hit_test(origin,direction,stop,ray_box)
         if service_hit[0]<stop:stop=service_hit[0];boundary_hit=True
         target_block=None
@@ -1198,10 +1201,10 @@ class FreeWorld:
             point=[o+d*stop for o,d in zip(origin,direction)]
             self.record_avatar_wound(target_npc,point,direction,target_zone,target_npc['hit_seq']+1)
             defeated=self.village.damage_npc(target_npc,player,damage,now,target_zone)
-            staff=target_npc.get('staffRole')
+            staff=target_npc.get('staffRole') or target_npc.get('hospitalRole')
             if defeated and not staff:row['score']+=1
             shot['npcHit']={'slot':target_npc['slot'],'zone':target_zone,'defeated':defeated}
-            label='Mitarbeiter' if staff else 'Trainings-NPC'
+            label='Krankenhaus-NPC' if target_npc.get('hospitalRole') else 'Mitarbeiter' if staff else 'Trainings-NPC'
             notice=label+(' besiegt' if defeated else ' verletzt')
             return ('Kopftreffer - '+notice if target_zone=='head' else notice),shot
         if target is None:

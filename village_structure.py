@@ -32,6 +32,15 @@ def load_native_buildings(asset_root):
     result={'village':{},'service':{}}
     def finite(v):
         return type(v) in (int,float) and math.isfinite(v)
+    def vector(v,limit=60):
+        return isinstance(v,list) and len(v)==3 and all(finite(n) and abs(n)<=limit for n in v)
+    def valid_box(box):
+        return isinstance(box,list) and len(box)==2 and vector(box[0]) and vector(box[1]) and all(.001<=v<=60 for v in box[1])
+    def contains_box(outer,inner,tolerance=.001):
+        b,s=outer;p,d=inner
+        return all(b[i]-tolerance<=p[i] and p[i]+d[i]<=b[i]+s[i]+tolerance for i in range(3))
+    def minmax_box(lo,hi):
+        return [lo,[hi[i]-lo[i] for i in range(3)]] if vector(lo) and vector(hi) else None
     prop_records={r['file']:r for r in json.loads((root/'world-models'/'manifest.json').read_text('utf8')).get('files',[])}
     for group,folder in (('village','world-models'),('service','service-models')):
         bank=data.get(group,{})
@@ -63,6 +72,44 @@ def load_native_buildings(asset_root):
                 center=spec.get('center',[])
                 if len(center)!=3 or not all(finite(v) and abs(v)<=60 for v in center):
                     raise ValueError('Invalid service building anchor: '+key)
+            shell=spec.get('shell')
+            if shell is not None:
+                # This measured shell belongs to the exact GLB identity checked
+                # above; it cannot be attached to a different service/model.
+                if group!='service' or key!='hospital' or not isinstance(shell,dict) or shell.get('format')!='second-live-hospital-shell-v1':
+                    raise ValueError('Invalid native hospital shell source')
+                envelope=shell.get('envelope');interior=shell.get('interiorBounds')
+                if not valid_box(envelope) or not valid_box(interior) or not contains_box(envelope,interior,.15):
+                    raise ValueError('Invalid native hospital shell envelope')
+                # The fitted facade anchor differs from the asymmetric outer
+                # canopy/helipad envelope. Bind the measurement to the actual
+                # source and fit, rather than assuming equal bounding centres.
+                if shell.get('nativeHash')!=spec['nativeHash'] or not finite(shell.get('nativeScale')) or abs(shell['nativeScale']-scale)>1e-10 or not vector(shell.get('anchor')) or any(abs(shell['anchor'][i]-center[i])>1e-5 for i in range(3)):
+                    raise ValueError('Hospital shell fit identity mismatch')
+                if any(size[i]>envelope[1][i]+.05 or not envelope[0][i]-.05<=center[i]<=envelope[0][i]+envelope[1][i]+.05 for i in (0,2)) or abs(envelope[0][1]+envelope[1][1]-size[1])>.02:
+                    raise ValueError('Hospital shell does not match the fitted original')
+                floor,roof=shell.get('floor'),shell.get('roof')
+                if not finite(floor) or not finite(roof) or not 0<=floor<roof<=size[1] or abs(roof-interior[0][1]-interior[1][1])>.02:
+                    raise ValueError('Invalid native hospital floor/roof')
+                entrance=shell.get('entrance',{})
+                opening=minmax_box(entrance.get('min'),entrance.get('max')) if isinstance(entrance,dict) else None
+                if not valid_box(opening) or not vector(entrance.get('center')) or not contains_box(envelope,opening,.15) or not .8<=opening[1][0]<=6 or not 1.8<=opening[1][1]<=4 or opening[1][2]>.5:
+                    raise ValueError('Invalid measured hospital entrance')
+                if any(not entrance['min'][i]-.01<=entrance['center'][i]<=entrance['max'][i]+.01 for i in range(3)) or abs(entrance['min'][1]-floor)>.03:
+                    raise ValueError('Invalid measured hospital entry anchor')
+                apertures=shell.get('apertures',[])
+                if not isinstance(apertures,list) or not 1<=len(apertures)<=4:
+                    raise ValueError('Invalid original hospital aperture count')
+                for aperture in apertures:
+                    cut=minmax_box(aperture.get('min'),aperture.get('max')) if isinstance(aperture,dict) else None
+                    if not isinstance(aperture,dict) or aperture.get('node')!='entrances_7' or not valid_box(cut) or not contains_box(opening,cut,.1):
+                        raise ValueError('Invalid original hospital aperture repair')
+                groups=shell.get('colliders',[])
+                if not isinstance(groups,list) or not 1<=len(groups)<=144 or any(not isinstance(g,dict) or not isinstance(g.get('pieces'),list) for g in groups) or sum(len(g['pieces']) for g in groups)>12000:
+                    raise ValueError('Invalid native hospital shell collider budget')
+                for g in groups:
+                    if not valid_box(g.get('bounds')) or not contains_box(envelope,g['bounds'],.35) or not g['pieces'] or any(not isinstance(p,dict) or not valid_box(p.get('bounds')) or not contains_box(g['bounds'],p['bounds'],.0001) for p in g['pieces']):
+                        raise ValueError('Invalid native hospital shell collision')
             walk=spec.get('nativeWalk')
             modern_house=group=='village' and record.get('asset_id') in ('house-suburban-a-kit','house-tokyo-box-b-kit')
             if modern_house and not walk:raise ValueError('Missing native stair/floor profile: '+key)
@@ -276,18 +323,23 @@ def load_native_buildings(asset_root):
         allowed={'hospital-ward','hospital-theatre','hospital-reception','hospital-corridor','hospital-corridor-doors','hospital-corridor-tee','hospital-stairs'}
         if doc.get('format')!='second-live-hospital-interior-v1' or set(bank)!=allowed:
             raise ValueError('Invalid hospital interior profile')
-        def valid_box(box):
-            return isinstance(box,list) and len(box)==2 and all(isinstance(v,list) and len(v)==3 for v in box) and all(finite(v) and abs(v)<=60 for v in box[0]) and all(finite(v) and .001<=v<=60 for v in box[1])
         for asset,module in bank.items():
             if prop_records.get(asset+'-png.glb',{}).get('sha256')!=module.get('nativeHash'):
                 raise ValueError('Hospital module identity mismatch: '+asset)
-            for state in ('closed','open'):
-                groups=module.get(state,[])
-                if not isinstance(groups,list) or not 1<=len(groups)<=144 or sum(len(g.get('pieces',[])) for g in groups)>12000:
-                    raise ValueError('Invalid hospital collider budget: '+asset)
-                for g in groups:
-                    if not valid_box(g.get('bounds')) or not g.get('pieces') or not all(valid_box(p.get('bounds')) for p in g['pieces']):
-                        raise ValueError('Invalid hospital collider: '+asset)
+            variants=[module]
+            if asset=='hospital-stairs':
+                terminal=module.get('terminal')
+                if not isinstance(terminal,dict):raise ValueError('Missing terminal hospital stair collision')
+                variants.append(terminal)
+            elif 'terminal' in module:raise ValueError('Unexpected terminal hospital module')
+            for variant in variants:
+                for state in ('closed','open'):
+                    groups=variant.get(state,[])
+                    if not isinstance(groups,list) or not 1<=len(groups)<=144 or any(not isinstance(g,dict) or not isinstance(g.get('pieces'),list) for g in groups) or sum(len(g['pieces']) for g in groups)>12000:
+                        raise ValueError('Invalid hospital collider budget: '+asset)
+                    for g in groups:
+                        if not valid_box(g.get('bounds')) or not g['pieces'] or not all(isinstance(p,dict) and valid_box(p.get('bounds')) and contains_box(g['bounds'],p['bounds'],.0001) for p in g['pieces']):
+                            raise ValueError('Invalid hospital collider: '+asset)
             for d in module.get('doors',[]):
                 if not isinstance(d.get('name'),str) or not all(isinstance(d.get(k),list) and len(d[k])==3 and all(finite(v) and abs(v)<=12 for v in d[k]) for k in ('position','min','max')):
                     raise ValueError('Invalid hospital door: '+asset)
@@ -295,21 +347,45 @@ def load_native_buildings(asset_root):
             rows=layout.get('modules',[])
             if layout.get('verified') is not True or not isinstance(rows,list) or not 1<=len(rows)<=40:
                 raise ValueError('Unverified hospital interior layout')
+            shell=result['service'].get('hospital',{}).get('shell')
+            if not shell:raise ValueError('Hospital interior requires its measured original shell')
+            levels=layout.get('levels',[])
+            if not isinstance(levels,list) or not 2<=len(levels)<=8 or not all(finite(v) and shell['floor']-.05<=v<shell['roof']-1.6 for v in levels) or any(not 3<=b-a<=5 for a,b in zip(levels,levels[1:])):
+                raise ValueError('Invalid hospital playable storeys')
             ids=set()
             for item in rows:
                 ident=item.get('id');asset=item.get('asset');p=item.get('position')
                 if not isinstance(ident,str) or not ident or len(ident)>64 or ident in ids or asset not in bank or type(item.get('quarter')) is not int or item['quarter'] not in (0,1,2,3) or not isinstance(p,list) or len(p)!=3 or not all(finite(v) and abs(v)<=60 for v in p):
                     raise ValueError('Invalid hospital module placement')
+                if type(item.get('terminal',False)) is not bool or item.get('terminal') and asset!='hospital-stairs':
+                    raise ValueError('Invalid terminal hospital stair placement')
                 ids.add(ident)
+                c,s=((1,0),(0,1),(-1,0),(0,-1))[item['quarter']]
+                collision_source=bank[asset]['terminal'] if item.get('terminal') else bank[asset]
+                for group in collision_source['closed']+collision_source['open']:
+                    b,d=group['bounds'];cx,cz=b[0]+d[0]/2,b[2]+d[2]/2
+                    extent=[abs(c)*d[0]+abs(s)*d[2],d[1],abs(s)*d[0]+abs(c)*d[2]]
+                    center=[p[0]+c*cx+s*cz,p[1]+b[1]+d[1]/2,p[2]-s*cx+c*cz]
+                    box=[[center[i]-extent[i]/2 for i in range(3)],extent]
+                    if not contains_box(shell['interiorBounds'],box,.35):
+                        raise ValueError('Hospital module leaves the enclosed original building: '+ident)
+            stairs=[item for item in rows if item['asset']=='hospital-stairs'];terminal=[item for item in stairs if item.get('terminal')]
+            if len(stairs)!=len(levels)-1 or len(terminal)!=1 or terminal[0]['position'][1]!=max(item['position'][1] for item in stairs):
+                raise ValueError('Hospital stair shaft lacks a protected terminal landing')
             architecture=layout.get('architecture',[])
-            if not valid_box(layout.get('bounds')) or not isinstance(architecture,list) or len(architecture)>80:
-                raise ValueError('Invalid hospital wing envelope')
-            if not all(isinstance(a.get('id'),str) and valid_box(a.get('bounds')) and isinstance(a.get('color'),str) for a in architecture):
-                raise ValueError('Invalid hospital wing structure')
+            if not valid_box(layout.get('bounds')) or not contains_box(shell['interiorBounds'],layout['bounds'],.35) or not isinstance(architecture,list) or len(architecture)>160:
+                raise ValueError('Hospital interior exceeds the enclosed original building')
+            if not all(isinstance(a,dict) and isinstance(a.get('id'),str) and valid_box(a.get('bounds')) and contains_box(shell['interiorBounds'],a['bounds'],.35) and isinstance(a.get('color'),str) for a in architecture):
+                raise ValueError('Invalid hospital interior structure')
             routes=layout.get('routes',{})
-            if not isinstance(routes,dict) or not {'entry','ward-0','ward-1','theatre-0','theatre-1','reception'}<=set(routes) or any(not isinstance(path,list) or not 1<=len(path)<=4000 or any(not isinstance(p,list) or len(p)!=3 or not all(finite(v) and abs(v)<=60 for v in p) for p in path) for path in routes.values()):
+            required={'entry','reception'}|{name+'-'+str(level) for name in ('ward','theatre') for level in range(len(levels))}
+            if not isinstance(routes,dict) or not required<=set(routes) or any(not isinstance(path,list) or not 1<=len(path)<=4000 or any(not vector(p) for p in path) for path in routes.values()):
                 raise ValueError('Invalid verified hospital walking routes')
+            if any(abs(routes[name+'-'+str(level)][-1][1]-height)>.15 for level,height in enumerate(levels) for name in ('ward','theatre')):
+                raise ValueError('Hospital route does not reach its declared storey')
             result['hospitalInterior']={'modules':bank,'layout':layout}
+    if result['service'].get('hospital',{}).get('shell') and 'hospitalInterior' not in result:
+        raise ValueError('Measured hospital shell requires its verified interior layout')
     return result
 
 def part_index(x,y,z):
