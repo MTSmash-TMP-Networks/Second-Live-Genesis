@@ -19,7 +19,7 @@ export function rainLoopWave(rate){
   return wave;
 }
 export function soundWave(kind,rate,variant=0){
-  const duration={shot:.32,click:.07,reload:.15,impact:.19,phone:.10,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'crash-air':1.25,'repair-hammer':.23}[kind]||.1;
+  const duration={shot:.32,click:.07,reload:.15,impact:.19,phone:.10,sms:.74,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'crash-air':1.25,'repair-hammer':.23}[kind]||.1;
   const out=new Float32Array(Math.ceil(rate*duration)),noise=rand(7641+variant*7919+kind.length*71);let low=0,rumble=0,bass=0;
   for(let i=0;i<out.length;i++){
     const t=i/rate,n=noise();low=.86*low+.14*n;let v;
@@ -50,6 +50,10 @@ export function soundWave(kind,rate,variant=0){
     else if(kind==='repair-hammer')v=(.51*low+.26*Math.sin(2*Math.PI*(213+variant*29)*t)+.14*(n-low))*Math.exp(-t*35);
     else if(kind==='impact')v=(.45*low+.22*n)*Math.exp(-t*27);
     else if(kind==='door')v=(.24*low+.10*Math.sin(2*Math.PI*(118+30*t)*t))*Math.sin(Math.PI*t/duration)*Math.exp(-t*2);
+    else if(kind==='sms'){
+      const a=t<.30?t:t-.35,frequency=t<.30?880:1174.66;
+      v=a>=0&&a<.27?.24*(Math.sin(2*Math.PI*frequency*a)+.24*Math.sin(4*Math.PI*frequency*a))*Math.min(1,a/.018)*Math.exp(-a*9):0;
+    }
     else if(kind==='phone')v=.19*Math.sin(2*Math.PI*(660+variant*90)*t)*Math.exp(-t*47);
     else v=(.37*n+.11*Math.sin(2*Math.PI*1200*t))*Math.exp(-t*86);
     const envelope=Math.min(1,t/.001,(duration-t)/.012);
