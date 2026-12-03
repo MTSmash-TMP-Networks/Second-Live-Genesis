@@ -961,7 +961,7 @@ function freeLightTarget(s){
 function freeDoorTarget(s){
  if(!s)return null;
  const rows=(s.scenery||[]).filter(r=>r.door&&r.door.enabled!==false&&(r.damage?.[448]||0)<4);
- const triggers=rows.map(r=>({id:r.id+':448',bounds:r.door.bounds,hp:100}));
+ const triggers=rows.flatMap(r=>(r.door.triggers||[r.door.bounds]).map(bounds=>({id:r.id+':448',bounds,hp:100})));
  const hit=freeRay(playerEye(),dir(),freeObstacles(s).concat(triggers),3.2,false,s.terrain);
  return hit?rows.find(r=>r.id+':448'===hit.id)||null:null;
 }
@@ -1004,7 +1004,7 @@ function rebuildFreeObstacles(s){
  if(packet&&packet.count===count&&(s.validCollisionPacket===packet||validSceneIndex(packet,count))){
   s.validCollisionPacket=packet;s.obstacles=base.concat(packet.buildings);s.obstacles.spatial=packet;
  }else{
-  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),scenery.filter(r=>r.kind==='construction-site').flatMap(r=>r.colliders||[]),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
+  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),scenery.filter(r=>r.kind==='construction-site').flatMap(r=>(r.colliders||[]).filter(p=>(p.hp??100)>0)),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
  }
  s.obstacles.terrain=s.terrain;
 }
