@@ -845,7 +845,7 @@ export function constructionCabinProfile(root){
    trial.updateMatrixWorld(true);
    const [b,d]=upper.bounds[0],ai=upper.axis==='x'?0:2;
    const exterior=b[ai]+(upper.side>0?d[ai]:0);
-   const groups=constructionFrameColliders(trial,[.05,.05,.05],{axis:ai,side:upper.side,exterior,landing:b[1],diagnostics:false});
+   const groups=constructionFrameColliders(trial,[.05,.05,.05],{axis:ai,side:upper.side,exterior,landing:b[1],walk:walk.pieces,diagnostics:false});
    groups.push(walk);states.push(groups);
   }finally{for(const g of owned)g.dispose();}
  }
@@ -861,6 +861,7 @@ export function constructionFrameColliders(root,step=[.225,.125,.225],cabin=null
  if(n>4000000)throw Error('Concrete frame collision budget exceeded');
  const cells=new Uint8Array(n),idx=(x,y,z)=>x+nx*(z+nz*y);
  const treadCells=cabin?new Uint8Array(n):null;
+ const stairCells=cabin?.walk?new Uint8Array(n):null;
  const triangle=new THREE.Triangle(),triBox=new THREE.Box3(),cellBox=new THREE.Box3(),points=[triangle.a,triangle.b,triangle.c];
  const coord=(axis,i)=>origin[axis]+i*step[axis];
  const limit=(v,axis)=>Math.max(0,Math.min(dims[axis]-1,Math.floor((v-origin[axis])/step[axis])));
@@ -889,11 +890,12 @@ export function constructionFrameColliders(root,step=[.225,.125,.225],cabin=null
      const key=mesh.name+'@'+level;const old=walkSurfaceLevels.get(key);
      if(old)old.union(triBox);else walkSurfaceLevels.set(key,triBox.clone());
     }
+    const stairSource=!!stairCells&&/^cabins_(4|9)$/i.test(mesh.name);
     const lo=triBox.min.toArray().map((v,j)=>limit(v-.00001,j)),hi=triBox.max.toArray().map((v,j)=>limit(v+.00001,j));
     for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++)for(let x=lo[0];x<=hi[0];x++){
-     const k=idx(x,y,z);if(cells[k]&&(!tread||treadCells[k]))continue;
+     const k=idx(x,y,z);if(!stairCells&&cells[k]&&(!tread||treadCells[k]))continue;
      cellBox.min.set(coord(0,x),coord(1,y),coord(2,z));cellBox.max.set(coord(0,x+1),coord(1,y+1),coord(2,z+1));
-     if(cellBox.intersectsTriangle(triangle)){cells[k]=1;if(tread)treadCells[k]=1;}
+     if(cellBox.intersectsTriangle(triangle)){cells[k]=1;if(tread)treadCells[k]=1;if(stairCells)stairCells[k]|=stairSource?1:2;}
     }
    }
   }
@@ -907,6 +909,14 @@ export function constructionFrameColliders(root,step=[.225,.125,.225],cabin=null
    // separated from its neighbours so the top of an actual tread can
    // be selected by the foot-support solver, even beside a riser.
    if(treadCells[k]){cells[k]=2;marked++;}
+   if(stairCells?.[k]===1){
+    const px=coord(0,x+.5),pz=coord(2,z+.5),bottom=coord(1,y),top=coord(1,y+1);
+    // Replace only stair-source voxels within the measured walking
+    // tread volume. Preserve rails, headroom, walls and door leaves.
+    // The true contact plates are added separately for all door states.
+    const onWalk=cabin.walk.some(({bounds:[b,s]})=>px>b[0]-.025&&px<b[0]+s[0]+.025&&pz>b[2]+.16&&pz<b[2]+s[2]-.16&&bottom<b[1]+s[1]+.20&&top>b[1]+s[1]-.40);
+    if(onWalk)cells[k]=0;
+   }
   }
   console.log('Original cabin fine collision:',dims,'walk-surface cells:',marked);
   if(!marked)throw Error('No physical walking surfaces on original cabin mesh');
