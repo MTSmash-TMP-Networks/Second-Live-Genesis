@@ -2261,6 +2261,13 @@ class GameOnlyTest(unittest.TestCase):
                 req('a',a,'update',position=[0,0,142],yaw=0,weapon=weapon)
                 result=req('a',a,'pulse',direction=[1,0,0],weapon=weapon)
                 self.assertTrue(result['shot']['impact'])
+                self.assertEqual(result['shot']['playerHit']['slot'],1)
+                if weapon=='pistol':
+                    peer=next(p for p in result['peers'] if p['slot']==1)
+                    self.assertEqual(peer['hitSeq'],1);self.assertEqual(peer['hitAge'],0.)
+                    self.assertEqual(peer['hitZone'],'head');self.assertFalse(result['shot']['playerHit']['defeated'])
+            self.assertTrue(result['shot']['playerHit']['defeated'])
+            self.assertTrue(any(p['slot']==10001 and p['dead'] for p in result['corpses']))
             self.assertTrue(0<=result['dayPhase']<1)
             self.assertTrue(abs(result['weatherTime']-time.time())<5)
             self.assertAlmostEqual(result['dayPhase'],(result['weatherTime']%1200)/1200)
