@@ -317,6 +317,22 @@ export function measureVehicleWheelPoints(root){
  if(points[1][0]-points[0][0]<.5||points[3][0]-points[2][0]<.5||points[2][1]-points[0][1]<.7||points[3][1]-points[1][1]<.7)return null;
  return points;
 }
+// Build-time local hit volumes of the original visible wheel meshes.
+export function measureVehicleWheelBounds(root){
+ root.updateWorldMatrix(true,true);
+ const bounds=originalWheelNodes(root).map(n=>new THREE.Box3().setFromObject(n)).filter(b=>!b.isEmpty());
+ if(bounds.length<4)return null;
+ const centers=bounds.map(b=>b.getCenter(new THREE.Vector3()));
+ const split=(Math.min(...centers.map(p=>p.z))+Math.max(...centers.map(p=>p.z)))/2;
+ const groups=Array.from({length:4},()=>[]);
+ const round=v=>Math.round(v*100000)/100000;
+ for(let i=0;i<bounds.length;i++){
+  const b=bounds[i],p=centers[i],s=b.getSize(new THREE.Vector3());
+  if(![s.x,s.y,s.z].every(v=>Number.isFinite(v)&&v>.035&&v<2.1))continue;
+  groups[(p.z<split?0:2)+(p.x<0?0:1)].push([b.min.toArray().map(round),s.toArray().map(round)]);
+ }
+ return groups.every(g=>g.length>0&&g.length<=3)?groups:null;
+}
 function wheelSuspensionRig(root,nodes){
  root.updateWorldMatrix(true,true);
  const positions=nodes.map(node=>{const p=node.getWorldPosition(new THREE.Vector3());return p;});
