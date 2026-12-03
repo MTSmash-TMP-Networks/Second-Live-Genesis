@@ -275,6 +275,9 @@ assert.equal(nav('home',false,false),'welcome');assert.equal(nav('models',false,
 assert.equal(nav('settings',true,true),'character');assert.equal(nav('character',false,true),'character');
 assert.equal(nav('inventory',true,false),'inventory');assert.equal(nav('settings',true,false),'settings');
 assert.equal(nav('welcome',true,false),'home');
+assert.equal(nav('sms',true,false),'sms');assert.equal(nav('sms',false,false),'welcome');assert.equal(nav('sms',true,true),'character');
+for(const id of ['phone-app-sms','phone-page-sms','sms-contact','sms-text','sms-thread','sms-send','sms-unread','sms-toast'])assert.ok(ids.includes(id),id);
+assert.ok(game.includes("api('/api/sms'"));assert.ok(game.includes("audio.play('sms'"));
 const mapMath=new Function(getPart('function minimapProject(','function minimapRoomShapes(')+'return {minimapProject,minimapEdge};')();
 let mp=mapMath.minimapProject(2,2,{x:2,z:2,yaw:0},10);assert.equal(mp[0],96);assert.equal(mp[1],96);
 mp=mapMath.minimapProject(0,-1,{x:0,z:0,yaw:0},10);assert.equal(mp[0],96);assert.equal(mp[1],86);
@@ -635,7 +638,7 @@ console.log('Vehicle control introduction expires and can be recalled without re
 assert.ok(game.includes("({eye,target}=vehicleCameraPose(carPose,freeState.lookYaw||0,freeState.lookPitch||0))"));
 assert.ok(game.includes("vehicleOrbitPose(carPose,camYaw+(freeState.lookYaw||0),freeState.lookPitch||0)"));
 const independentLookTest=new Function('assert',`
- let posture=null,first=false,freeState={vehicle:'car',lookYaw:0,lookPitch:0,cameraDistance:4},player={yaw:.75,pitch:0};
+ let posture=null,first=false,footCameraMode=0,footCameraDistance=4,freeState={vehicle:'car',lookYaw:0,lookPitch:0,cameraDistance:4},player={yaw:.75,pitch:0};
  const setScopeZoom=()=>{};
  `+getPart('function changeView(){','function freeKey(')+`
  changeLook(120,50,.003);assert.ok(Math.abs(freeState.lookYaw+.36)<1e-8);
@@ -643,6 +646,9 @@ const independentLookTest=new Function('assert',`
  changeView();assert.equal(first,true);assert.equal(freeState.cameraDistance,null);
  changeLook(10000,10000,.003);assert.ok(Math.abs(freeState.lookYaw)<=Math.PI);assert.equal(freeState.lookPitch,1.25);
  freeState.vehicle=null;changeLook(10,20,.003);assert.ok(Math.abs(player.yaw-.72)<1e-8);assert.ok(Math.abs(player.pitch-.06)<1e-8);
+ changeView();assert.equal(first,false);assert.equal(footCameraMode,1);assert.equal(footCameraDistance,null);
+ changeView();assert.equal(first,false);assert.equal(footCameraMode,2);
+ changeView();assert.equal(first,true);assert.equal(footCameraMode,0);
  `);
 independentLookTest(assert);
 console.log('Vehicle mouse/touch look never modifies steering heading; view switch and pitch clamp verified');
