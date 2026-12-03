@@ -42,6 +42,14 @@ WORLD_ASSETS = {
     'construction-excavator': (TEVY+'excavator/v1/lod1.glb', TEVY+'excavator', 'Tevy'),
     'construction-fence': (TEVY+'temporary-mesh-fence-panel/v1/lod1.glb', TEVY+'temporary-mesh-fence-panel', 'Tevy'),
     'construction-cabin': (TEVY+'site-cabins/v1/lod1.glb', TEVY+'site-cabins', 'Tevy'),
+    # Hospital interior module bank: pinned originals, measured before use.
+    'hospital-ward': (TEVY+'hospital-ward/v2/lod0.glb', TEVY+'hospital-ward', 'Tevy'),
+    'hospital-theatre': (TEVY+'operating-theatre/v2/lod0.glb', TEVY+'operating-theatre', 'Tevy'),
+    'hospital-reception': (TEVY+'reception-desk/v2/lod1.glb', TEVY+'reception-desk', 'Tevy'),
+    'hospital-corridor': (TEVY+'hospital-corridor-straight/v1/lod0.glb', TEVY+'hospital-corridor-straight', 'Tevy'),
+    'hospital-corridor-doors': (TEVY+'hospital-corridor-end-doors/v1/lod0.glb', TEVY+'hospital-corridor-end-doors', 'Tevy'),
+    'hospital-corridor-tee': (TEVY+'hospital-corridor-tee/v1/lod1.glb', TEVY+'hospital-corridor-tee', 'Tevy'),
+    'hospital-stairs': (TEVY+'school-stair-core/v1/lod0.glb', TEVY+'school-stair-core', 'Tevy'),
     # Required original hotel furniture, pinned to immutable asset versions.
     'hotel-radiator': (TEVY+'white-panel-radiator/v1/lod0.glb', TEVY+'white-panel-radiator', 'Tevy'),
     'hotel-tv-stand': (TEVY+'tv-stand/v2/lod0.glb', TEVY+'tv-stand', 'Tevy'),

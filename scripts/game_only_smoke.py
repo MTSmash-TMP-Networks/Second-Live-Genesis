@@ -164,6 +164,21 @@ class GameOnlyTest(unittest.TestCase):
             self.assertTrue(any(n.get('driverCar')==taxi['id'] for n in entered['npcs']))
             self.assertIsNone(row['weapon'])
             with self.assertRaises(CaptureError):req('b',b,'vehicle_enter',id=taxi['id'])
+            # The second authenticated player may ride, but cannot steer or
+            # replace the driver. Exiting must not release the driver's seat.
+            boarded=req('b',b,'vehicle_ride',id=taxi['id'])
+            self.assertEqual(boarded['vehicleRole'],'passenger')
+            self.assertEqual(taxi['passenger'],'b')
+            self.assertEqual(taxi['owner'],'a')
+            self.assertEqual(next(x for x in boarded['vehicles'] if x['id']==taxi['id'])['passengerSlot'],1)
+            previous=list(taxi['input'])
+            rejected=req('b',b,'drive_input',vehicleId=taxi['id'],driveSeq=99,drive=[1,1])
+            self.assertFalse(rejected['applied']);self.assertEqual(taxi['input'],previous)
+            req('b',b,'update',drive=[1.,1.])
+            self.assertEqual(taxi['input'],previous)
+            with self.assertRaises(CaptureError):req('b',b,'taxi_destination',destination=[0,0])
+            self.assertIsNone(req('b',b,'vehicle_exit')['vehicle'])
+            self.assertIsNone(taxi.get('passenger'));self.assertEqual(taxi['owner'],'a')
             with self.assertRaises(CaptureError):req('a',a,'sit',id='missing')
             with self.assertRaises(CaptureError):req('a',a,'update',drive=[10,0])
             other['position']=[0.,0.,146.]
@@ -296,6 +311,17 @@ class GameOnlyTest(unittest.TestCase):
             with self.assertRaises(CaptureError):traffic.repair(world,row,{'id':car['id']})
             self.assertEqual(car['hp'],0)
 
+    def test_hotel_tv_config(self):
+        from server import hotel_tv_config
+        self.assertEqual(hotel_tv_config(' Abc_def-123 ')['youtubeVideoId'],'Abc_def-123')
+        for bad in (None,'','https://youtube.com/watch?v=Abc_def-123','abc','Abc_def-123?','<script>','x'*12):
+            self.assertIsNone(hotel_tv_config(bad)['youtubeVideoId'])
+        rect='[0,0.9,-0.2,0.8,0.45,3.14159]'
+        self.assertEqual(hotel_tv_config(None,'https://media.example.invalid/live.webm',rect)['mediaOrigin'],'https://media.example.invalid')
+        for bad in ('http://media.example.invalid/live','https://u:p@media.example.invalid/live','https://media.example.invalid/live#x','https://media.example.invalid;evil/live'):
+            self.assertIsNone(hotel_tv_config(None,bad,rect)['directMedia'])
+        self.assertIsNone(hotel_tv_config(None,'https://media.example.invalid/live','[0,0,0,99,1,0]')['directMedia'])
+
     def test_arcade_drivetrain_gears_brakes_and_grip(self):
         from vehicle_handling import PROFILES, drive_step, reset_motion, profile, road_grip, road_segments
         def run(c,steps,gas,turn=0.,brake=False,surface=1.):
@@ -371,6 +397,102 @@ class GameOnlyTest(unittest.TestCase):
         for _ in range(16):step(c,.5,1.)
         self.assertLessEqual(abs(c['speed']*c['yawRate']),9.0)
         self.assertGreater(c['slip'],.05)
+
+    def test_npc_taxi_destination_and_release(self):
+        from free_world import FreeWorld
+        from game_accounts import DEFAULT_AVATAR
+        with tempfile.TemporaryDirectory() as tmp:
+            now=[100.]
+            w=FreeWorld(tmp,lambda:now[0])
+            session=w.enter('rider',{'slot':0,'nickname':'Rider','avatar':DEFAULT_AVATAR})
+            row=w.players['rider'];t=w.traffic
+            car=next(c for c in t.cars.values() if t.taxi_available(c))
+            car['speed']=0.
+            p=t.safe_exit(w,car,'rider');self.assertIsNotNone(p)
+            row['position']=p
+            t.ride(w,'rider',row,{'id':car['id']},now[0])
+            self.assertEqual(row['vehicleRole'],'passenger');self.assertTrue(car['taxiWait']);self.assertTrue(car['npc'])
+            route=t.routes[car['route']];x,z,_=route.sample(car['d']+24)
+            t.taxi_destination(w,'rider',row,{'destination':[x,z]},now[0])
+            self.assertIsNotNone(car.get('taxiDropoffD'));self.assertFalse(car['taxiWait'])
+            self.assertLessEqual(math.dist(car['taxiDestination'],[x,z]),55)
+            with self.assertRaises(CaptureError):t.taxi_destination(w,'rider',row,{'destination':[151,0]},now[0])
+            w.disconnect('rider')
+            self.assertIsNone(car.get('passenger'));self.assertIsNone(car.get('taxiDropoffD'));self.assertTrue(car['npc'])
+
+    def test_remote_shot_event_excludes_sender_and_expires(self):
+        from free_world import FreeWorld
+        from game_accounts import DEFAULT_AVATAR
+        with tempfile.TemporaryDirectory() as tmp:
+            now=[100.]
+            w=FreeWorld(tmp,lambda:now[0])
+            a=w.enter('a',{'slot':0,'nickname':'A','avatar':DEFAULT_AVATAR})
+            b=w.enter('b',{'slot':1,'nickname':'B','avatar':DEFAULT_AVATAR})
+            ra=w.players['a'];rb=w.players['b']
+            ra.update(shield=0.,weapon='pistol',pulse_at=0.)
+            now[0]+=1.
+            result=w.request('a',{'lease':a['lease'],'action':'pulse','life':ra['life'],'weapon':'pistol','direction':[0.,0.,-1.]})
+            self.assertEqual(result['shotEvents'],[])
+            peer=w.snapshot('b',rb)
+            self.assertEqual(peer['shotEvents'][0]['weapon'],'pistol')
+            self.assertEqual(peer['shotEvents'][0]['shot'],{k:result['shot'][k] for k in ('origin','direction','distance','impact')})
+            self.assertEqual(peer['shotCursor'],1)
+            now[0]+=2.
+            self.assertEqual(w.snapshot('b',rb)['shotEvents'],[])
+
+    def test_street_furniture_damage_persists(self):
+        from free_world import FreeWorld
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(Path(tmp))
+            lamps=[p for p in world.street_solids() if p['asset']=='street-lamp']
+            self.assertEqual(len(lamps),8)
+            lamp=lamps[0];key=lamp['id']
+            self.assertTrue(world.damage_street_furniture(key,40))
+            self.assertEqual(world.street_damage_snapshot()[key],60)
+            self.assertTrue(world.damage_street_furniture(key,60))
+            self.assertNotIn(key,{p['id'] for p in world.street_solids()})
+            self.assertFalse(world.damage_street_furniture(key,1))
+            signal=next(p for p in world.street_solids() if p['asset']=='traffic-light')
+            world.damage_street_furniture(signal['id'],100)
+            self.assertTrue(any(a['state']=='off' and a['hp']==0 for j in world.traffic.flow.snapshot() for a in j['arms']))
+            reopened=FreeWorld(Path(tmp))
+            self.assertEqual(reopened.street_damage_snapshot()[key],0)
+            self.assertEqual(reopened.street_damage_snapshot()[signal['id']],0)
+
+    def test_handbrake_oversteer_and_recovery(self):
+        from vehicle_handling import drive_step, reset_motion
+        def car():
+            c=dict(assetModel='muscle-coupe',speed=16.,yaw=0.,hp=100,steer=0.)
+            reset_motion(c)
+            return c
+        def run(c,steps,turn,hand,surfaces=None,emergency=False):
+            peak=0.
+            for _ in range(steps):
+                v,yaw,dx,dz,_=drive_step(c,0.,turn,hand,.05,emergency=emergency,surfaces=surfaces)
+                c.update(speed=v,yaw=yaw)
+                self.assertTrue(all(math.isfinite(x) for x in (v,yaw,dx,dz,c['sideSpeed'],c['yawRate'])))
+                peak=max(peak,abs(c['sideSpeed']))
+            return peak
+        normal=car();run(normal,12,1.,False)
+        drift=car();peak=run(drift,12,1.,True)
+        self.assertGreater(abs(drift['yaw']),abs(normal['yaw'])+.08)
+        self.assertGreater(peak,1.)
+        self.assertGreater(drift['wheelLock'][2],.9)
+        self.assertEqual(drift['wheelLock'][:2],[0.,0.])
+        mirror=car();run(mirror,12,-1.,True)
+        self.assertAlmostEqual(mirror['yaw'],-drift['yaw'],places=6)
+        straight=car();run(straight,12,0.,True)
+        self.assertAlmostEqual(straight['yaw'],0.)
+        self.assertAlmostEqual(straight['sideSpeed'],0.)
+        release_side=abs(drift['sideSpeed'])
+        run(drift,15,0.,False)
+        self.assertEqual(drift['wheelLock'],[0.]*4)
+        self.assertLess(abs(drift['sideSpeed']),release_side)
+        airborne=car();airborne.update(bodyPhysics=True,airborne=True,wheelContact=[False]*4)
+        run(airborne,12,1.,True)
+        self.assertEqual(airborne['yaw'],0.)
 
     def test_independent_tire_surfaces_spin_lock_and_launch(self):
         from vehicle_handling import TireSurface,drive_step,reset_motion,tire_snapshot,SURFACE_GRIP
@@ -985,6 +1107,22 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertEqual(vehicle.snapshot()['hp'],100)
                 self.assertEqual(vehicle.snapshot()['damage'],[0,0,0,0])
 
+    def test_hospital_original_module_collision_transform(self):
+        from medical_service import hospital_module_layout
+        from village_structure import walker_overlap
+        module={'nativeHash':'a'*64,'doors':[{'name':'door_L','position':[0,0,1],'min':[-.4,0,.9],'max':[.4,2.,1.1]}],
+                'closed':[{'bounds':[[-.4,0,.9],[.8,2.,.2]],'pieces':[{'bounds':[[-.4,0,.9],[.8,2.,.2]]}]}],
+                'open':[{'bounds':[[.7,0,.9],[.8,2.,.2]],'pieces':[{'bounds':[[.7,0,.9],[.8,2.,.2]]}]}]}
+        profile={'modules':{'hospital-ward':module},'layout':{'modules':[{'id':'ward-1','asset':'hospital-ward','position':[2.,3.6,-4.],'quarter':1}]}}
+        rows,states=hospital_module_layout({'origin':[10.,0.,20.]},profile)
+        row=rows[0];self.assertEqual(row['position'],[12.,3.6,16.])
+        self.assertEqual(row['doorNames'],['door_L']);self.assertFalse(row['door']['open'])
+        closed=states[row['id']]['closed'][0];opened=states[row['id']]['open'][0]
+        self.assertEqual(closed['bounds'],[[12.9,3.6,15.6],[.2,2.,.8]])
+        self.assertTrue(walker_overlap([12.75,3.615,15.75],[.5,1.585,.5],closed))
+        self.assertFalse(walker_overlap([12.75,3.615,15.75],[.5,1.585,.5],opened))
+        self.assertEqual(hospital_module_layout(None,profile),([],{}))
+
     def test_hospital_ambulance_lifecycle(self):
         from free_world import FreeWorld, L
         now=[100.]
@@ -1003,11 +1141,18 @@ class GameOnlyTest(unittest.TestCase):
             self.assertTrue(world.village.damage_npc(npc,'test',100,now[0]))
             self.assertEqual(npc['medicalState'],'waiting')
             self.assertEqual(world.village.corpses(now[0]+16.)[0]['slot'],identity)
-            phases=set();revived=False
+            phases=set();stages=set();revived=False
             for _ in range(600):
                 now[0]+=.25
                 service.tick(now[0])
                 phases.add(service.phase)
+                rescue=service.snapshot().get('rescue')
+                if rescue:
+                    stages.add(rescue['stage'])
+                    self.assertEqual(len(rescue['crew']),2)
+                    self.assertTrue(all(math.isfinite(v) for r in rescue['crew'] for v in r['position']))
+                    if rescue['stage']=='approach':self.assertIsNone(rescue['patient'])
+                    if rescue['stage']=='carry':self.assertEqual(rescue['patient'],rescue['stretcher'])
                 if npc['hp']>0:
                     if not revived:
                         self.assertLess(math.dist(npc['position'],service.station['exit']),3.)
@@ -1015,6 +1160,7 @@ class GameOnlyTest(unittest.TestCase):
                     for i in range(5):service.walk_step(npc,now[0],.05,world.blocked,{})
                     if npc.get('medicalState') is None:break
             self.assertTrue({'pickup','loading','transport','treating'}.issubset(phases),phases)
+            self.assertTrue({'exit','approach','lift','carry','load'}.issubset(stages),stages)
             self.assertTrue(revived)
             self.assertEqual(npc['slot'],identity);self.assertEqual(npc['life'],life+1)
             self.assertEqual(npc['hp'],100)
@@ -2150,10 +2296,12 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertTrue(hit['npcHit']['defeated'])
                 self.assertEqual(row['score'],1)
                 self.assertEqual(world.village.corpses(now[0])[0]['hitZone'],'head')
+                self.assertEqual(len(world.village.corpses(now[0])[0]['wounds']),1)
                 now[0]+=16
                 world.tick_village(now[0])
                 self.assertEqual(npc['hp'],100)
                 self.assertEqual(npc['injured_legs'],[])
+                self.assertEqual(npc.get('wounds'),[])
                 npc.update(position=[80.,0.,0.],yaw=0.)
                 row['position']=[79.88,0.,4.]
                 hit=pulse('pistol',[0,.42-1.58,-4])
@@ -2163,6 +2311,8 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertEqual(snap['injuredLegs'],['left-leg'])
                 self.assertEqual(snap['hitSeq'],1)
                 self.assertEqual(snap['hitZone'],'left-leg')
+                self.assertEqual(len(snap['wounds']),1)
+                self.assertEqual(snap['wounds'][0]['zone'],'left-leg')
                 self.assertEqual(snap['hitAge'],0.)
                 npc.update(position=npc['home'][:],route=0,target=None)
                 row['position']=[npc['home'][0]+10,npc['home'][1],npc['home'][2]]
@@ -2265,9 +2415,12 @@ class GameOnlyTest(unittest.TestCase):
                 if weapon=='pistol':
                     peer=next(p for p in result['peers'] if p['slot']==1)
                     self.assertEqual(peer['hitSeq'],1);self.assertEqual(peer['hitAge'],0.)
+                    self.assertEqual(len(peer['wounds']),1);self.assertEqual(peer['wounds'][0]['id'],1)
+                    self.assertEqual(len(peer['wounds'][0]['point']),3)
                     self.assertEqual(peer['hitZone'],'head');self.assertFalse(result['shot']['playerHit']['defeated'])
             self.assertTrue(result['shot']['playerHit']['defeated'])
-            self.assertTrue(any(p['slot']==10001 and p['dead'] for p in result['corpses']))
+            self.assertTrue(any(p['slot']==10001 and p['dead'] and len(p['wounds'])==2 for p in result['corpses']))
+            self.assertEqual(next(p for p in result['peers'] if p['slot']==1)['wounds'],[])
             self.assertTrue(0<=result['dayPhase']<1)
             self.assertTrue(abs(result['weatherTime']-time.time())<5)
             self.assertAlmostEqual(result['dayPhase'],(result['weatherTime']%1200)/1200)
@@ -2539,6 +2692,33 @@ class GameOnlyTest(unittest.TestCase):
         hospital=hospital_at(-33.,-93.,{'hospital':{**BUILDING_LAYOUT['service']['hospital'],'nativeOnly':True,'size':[18.,11.5,10.]}})
         self.assertFalse(any('bed-' in p['id'] or 'cabinet-' in p['id'] for p in hospital['parts']))
 
+    def test_native_hospital_wing_routes_and_shared_doors(self):
+        from village_structure import load_native_buildings
+        from free_world import FreeWorld
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'hospital-interior-profile.json').is_file():self.skipTest('Original hospital geometry available in full Docker build')
+        profiles=load_native_buildings(assets)
+        self.assertIn('hospitalInterior',profiles)
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=profiles)
+            med=world.medical
+            self.assertTrue(med.station and med.interior,'No collision-free reserved plot for the original treatment wing')
+            layout=profiles['hospitalInterior']['layout'];origin=med.station['origin']
+            self.assertGreater(layout['levels'][1]-layout['levels'][0],3.)
+            for item in med.interior:
+                if item.get('door'):
+                    # Check state-key change even with populated rooms.
+                    before=med.interior_scene_key()
+                    self.assertTrue(med.set_interior_door(item,True),item['id'])
+                    self.assertNotEqual(before,med.interior_scene_key())
+            for key,route in layout['routes'].items():
+                for point in route[::3]+[route[-1]]:
+                    q=[round(v+origin[i],5) for i,v in enumerate(point)]
+                    self.assertFalse(world.blocked(q),(key,q))
+            staff=[n for n in world.village.npcs if n.get('hospitalRole')]
+            self.assertGreaterEqual(len(staff),4,'Missing active hospital staff')
+            self.assertTrue(any(n['position'][1]>3 for n in staff),'No upper-floor staff')
+
     def test_native_stairs_and_upper_floor(self):
         from village_structure import load_native_buildings
         from free_world import FreeWorld
@@ -2790,6 +2970,8 @@ class GameOnlyTest(unittest.TestCase):
             services=[traffic.service,world.medical]
             for service in services:
                 self.assertEqual(service.collision_shape['collisionShape'],bank[service.collision_shape['assetModel']])
+                self.assertIsNotNone(service.station,service.collision_shape['id']+' has no valid plot with original GLBs and street furniture')
+                self.assertIsNotNone(service.snapshot(),service.collision_shape['id'])
                 self.assertEqual(service.snapshot()['collisionShape'],service.collision_shape['collisionShape'])
                 manual=traffic.manual_service_car(service.collision_shape['id'],service,100.)
                 self.assertEqual(manual['collisionShape'],service.collision_shape['collisionShape'])
@@ -3491,6 +3673,10 @@ class GameOnlyTest(unittest.TestCase):
             now[0]+=1.1;world.tick_village(now[0])
             self.assertLess(row['hp'],100)
             self.assertGreater(npc['shot_seq'],0)
+            self.assertGreater(row['hitSeq'],0)
+            self.assertEqual(row['hitZone'],'torso')
+            self.assertTrue(row['wounds'])
+            self.assertEqual(world.snapshot('a',row)['wounds'],row['wounds'])
             world.village.medical=None  # legacy fallback when no hospital is available
             self.assertTrue(world.village.damage_npc(npc,'a',100,now[0]))
             self.assertNotIn(npc['slot'],[n['slot'] for n in world.village.snapshot()])
@@ -3754,6 +3940,32 @@ class GameOnlyTest(unittest.TestCase):
             self.assertNotEqual(restored.identify(k3),legacy);self.assertEqual(second['slot'],1)
             self.assertEqual(restored.directory(),[{'slot':0,'nickname':'Guest Alpha'},{'slot':1,'nickname':'Guest Beta'}])
             restored.logout(k2);self.assertIsNone(restored.identify(k2));self.assertIsNotNone(restored.identify(key))
+
+    def test_private_sms_account_inbox_and_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture=CaptureStore(tmp);accounts=AccountStore(capture)
+            a,ka=accounts.register({'nickname':'Alpha','email':'a@example.invalid','password':'Test-password-123'},None,'a')
+            b,kb=accounts.register({'nickname':'Beta','email':'b@example.invalid','password':'Test-password-456'},None,'b')
+            c,kc=accounts.register({'nickname':'Gamma','email':'c@example.invalid','password':'Test-password-789'},None,'c')
+            pa,pb,pc=(accounts.identify(k) for k in (ka,kb,kc))
+            self.assertEqual(accounts.sms(pb,{'action':'list'})['unread'],0)
+            sent=accounts.sms(pa,{'action':'send','slot':b['slot'],'message':'Hallo Beta!'})
+            msg=sent['messages'][0];self.assertEqual(msg['from'],a['slot']);self.assertEqual(msg['to'],b['slot'])
+            self.assertEqual(msg['message'],'Hallo Beta!');self.assertFalse(msg['read'])
+            inbox=accounts.sms(pb,{'action':'list'})
+            self.assertEqual(inbox['messages'],[msg]);self.assertEqual(inbox['unread'],1)
+            self.assertEqual(inbox['latestIncoming'],msg['id'])
+            self.assertEqual(accounts.sms(pc,{'action':'list'})['messages'],[])
+            accounts.sms(pc,{'action':'read','slot':a['slot'],'through':msg['id']})
+            self.assertEqual(accounts.sms(pb,{'action':'list'})['unread'],1)
+            restored=AccountStore(capture)
+            self.assertEqual(restored.sms(pb,{'action':'list'})['unread'],1)
+            read=restored.sms(pb,{'action':'read','slot':a['slot'],'through':msg['id']})
+            self.assertEqual(read['unread'],0);self.assertTrue(read['messages'][0]['read'])
+            self.assertTrue(restored.sms(pa,{'action':'list'})['messages'][0]['read'])
+            for data in ({'action':'send','slot':b['slot'],'message':' '},{'action':'send','slot':b['slot'],'message':'x'*501},{'action':'send','slot':a['slot'],'message':'self'},{'action':'send','slot':99999,'message':'unknown'}):
+                with self.assertRaises(CaptureError):restored.sms(pa,data)
+            self.assertNotIn('email',str(inbox));self.assertNotIn(pa,str(inbox));self.assertNotIn(pb,str(inbox))
 
     def test_facade_directory_existing_openings_and_repairs(self):
         import sqlite3

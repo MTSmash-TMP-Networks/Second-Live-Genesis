@@ -114,7 +114,11 @@ class TrafficFlow:
         cap=min(math.sqrt(2*4.5*remaining),remaining/max(.001,dt))
         return min(desired,cap),cap
     def snapshot(self):
-        return [{'id':j['id'],'arms':[{**a,'state':(j['phase'] if j['phase']!='red' and i==j['active'] else 'red')} for i,a in enumerate(j['arms'])]} for j in self.junctions]
+        furniture=getattr(self,'street_furniture',{})
+        return [{'id':j['id'],'arms':[{**a,'hp':furniture.get('signal:'+j['id']+':'+a['id'],{}).get('hp',100),
+                 'state':('off' if furniture.get('signal:'+j['id']+':'+a['id'],{}).get('hp',100)<=0 else
+                          j['phase'] if j['phase']!='red' and i==j['active'] else 'red')}
+                 for i,a in enumerate(j['arms'])]} for j in self.junctions]
     def begin_tick(self,world):
         self.local_cache.clear();self.local_revision=world.revision
     def local_static(self,world,c,parts):
@@ -250,11 +254,15 @@ class TrafficFlow:
         turn=wrap(ahead-yaw)
         target=c['cruise']*max(.38,1-abs(turn)*.7)*(.35+.65*c['hp']/100)
         burning=c.get('fireAt') is not None and c.get('explodedAt') is None
-        if burning or c.get('driverFlee') or c.get('eventStop'):target=0.
+        taxi_hold=c.get('taxiWait') or now<c.get('taxiHailUntil',0.)
+        if burning or c.get('driverFlee') or c.get('eventStop') or taxi_hold:target=0.
         desired,gate=self.limit(c,target,step,now);target=desired
-        drop=c.get('eventDropoffD')
+        taxi_drop=c.get('taxiDropoffD')
+        drop=taxi_drop if taxi_drop is not None else c.get('eventDropoffD')
         if drop is not None:
-            remaining=max(0.,signed_distance(route,c['d'],drop))
+            remaining=(drop-c['d'])%route.length if taxi_drop is not None else max(0.,signed_distance(route,c['d'],drop))
+            if taxi_drop is not None and (remaining<.025 or remaining>route.length-.025):
+                remaining=0.;c.pop('taxiDropoffD',None);c['taxiWait']=True
             target=min(target,math.sqrt(9.*remaining))
             stop_cap=remaining/max(.001,step)
             gate=stop_cap if gate is None else min(gate,stop_cap)
@@ -265,7 +273,7 @@ class TrafficFlow:
             dx=o['position'][0]-p[0];dz=o['position'][2]-p[2]
             if gap(p,o['position'])<28. and -math.sin(yaw)*dx-math.cos(yaw)*dz>0. and abs(angle_delta(yaw,o['yaw']))>1.9:target=0.;break
         # Detect a traffic obstruction early, not only after touching it.
-        if not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and self.build_pass(world,c,route,local,now):
+        if not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
             if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
         look=max(4.,old*.9+2.,old*old/8.+2.)
         for dist in (1.,3.,5.,8.,12.):

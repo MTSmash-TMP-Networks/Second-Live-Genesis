@@ -74,11 +74,20 @@ def station_at(x,z,native_profiles=None):
 def choose_station(world):
     # Existing builds and terrain are not overwritten. If all candidate
     # parcels are occupied, disable the service instead of deleting objects.
-    occupied=[r['bounds'] for r in world.solid_rows()]
+    occupied=[r['bounds'] for r in world.solid_rows() if r.get('kind')!='street-furniture']
+    # Site reservations must not move when a lamp or signal is destroyed.
+    occupied.extend(r['bounds'] for r in getattr(world,'street_furniture',{}).values())
     from free_world import block_bounds
     occupied.extend(block_bounds(b) for b in world.blocks.values())
-    for z in (78.,60.,96.,114.,45.):
-        s=station_at(18.,z,getattr(world,'native_buildings',{}).get('service'));b,t=s['bounds']
+    preferred=(78.,60.,96.,114.,45.)
+    # Original GLB footprints and the new traffic poles can rule out all
+    # five legacy plots. Search additional bounded positions alongside the
+    # hotel road before disabling the station. No scenery is overwritten.
+    candidates=[(18.,z) for z in preferred]
+    candidates.extend((18.+dx,float(z)) for dx in (0.,2.,4.,6.,8.) for z in range(66,133,2) if dx or z not in preferred)
+    for x,z in candidates:
+        s=station_at(x,z,getattr(world,'native_buildings',{}).get('service'));b,t=s['bounds']
+        if any(b[i]<-149.5 or b[i]+t[i]>149.5 for i in (0,2)):continue
         if any(overlap_box(b,t,p,d) for p,d in occupied):continue
         samples=[(xx,zz) for xx in (b[0],b[0]+t[0]/2,b[0]+t[0]) for zz in (b[2],b[2]+t[2]/2,b[2]+t[2])]
         if any(world.terrain.height(xx,zz)>.10 or world.terrain.water(xx,zz)>0 for xx,zz in samples):continue
@@ -319,7 +328,7 @@ class TowService:
         if any(recovery_at(c) is None or c.get('serviceState') for c in blocked):
             self.reason='workshop-lane-occupied';return []
         jobs=[c for c in self.traffic.cars.values() if recovery_at(c) is not None and
-              now-recovery_at(c)>=PICKUP_WAIT and c.get('owner') is None and not c.get('serviceState') and
+              now-recovery_at(c)>=PICKUP_WAIT and c.get('owner') is None and not c.get('passenger') and not c.get('serviceState') and
               now>=c.get('towRetryAt',0.)]
         if blocked:
             ids={c['id'] for c in blocked};jobs=[c for c in jobs if c['id'] in ids]

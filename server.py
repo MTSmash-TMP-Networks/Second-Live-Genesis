@@ -47,6 +47,35 @@ LEGACY_SCAN_FILES = frozenset((
     '/panorama-flow.js','/panorama.css','/app.js','/style.css',
 ))
 
+def hotel_tv_config(video_id,media_url=None,screen=None):
+    """Operator-only media configuration; no fetching or proxying on the host."""
+    value=video_id.strip() if isinstance(video_id,str) else ''
+    result={'youtubeVideoId':value if re.fullmatch(r'[A-Za-z0-9_-]{11}',value) else None,
+            'channel':'ntv Nachrichten','directMedia':None,'screen':None,'mediaOrigin':None}
+    # A direct video source must be rights-cleared, browser-playable and CORS
+    # enabled. Require an explicit measured screen rectangle in model-local m.
+    try:
+        if not isinstance(media_url,str) or len(media_url)>2048 or any(ord(x)<33 or ord(x)>126 for x in media_url):return result
+        u=urlsplit(media_url)
+        if u.scheme!='https' or not u.hostname or not re.fullmatch(r'[a-zA-Z0-9.-]+',u.hostname) or u.username or u.password or u.fragment:return result
+        port=u.port
+        if port is not None and not 1<=port<=65535:return result
+        origin='https://'+u.hostname+((':'+str(port)) if port and port!=443 else '')
+        if u.netloc.lower() not in (origin.removeprefix('https://'),u.hostname+':443'):return result
+        rect=json.loads(screen or 'null')
+        if not isinstance(rect,list) or len(rect)!=6 or not all(type(v) in (float,int) and math.isfinite(v) for v in rect):return result
+        x,y,z,w,h,yaw=rect
+        if not (-.85<=x<=.85 and 0<=y<=1.4 and -.3<=z<=.3 and .15<=w<=1.6 and .1<=h<=1.2 and abs(yaw)<=2*math.pi):return result
+        result.update(directMedia=media_url,screen=rect,mediaOrigin=origin)
+    except (ValueError,TypeError,OverflowError):
+        pass
+    return result
+
+
+def configured_hotel_tv():
+    return hotel_tv_config(os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID'),os.environ.get('SECOND_LIVE_TV_MEDIA_URL'),os.environ.get('SECOND_LIVE_TV_SCREEN'))
+
+
 def clean_location(value):
     if value is None:
         return None
@@ -433,7 +462,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.15.82"
+        server_version = "SecondLive/0.15.84"
 
         def log_message(self, fmt, *args):
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -444,7 +473,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Permissions-Policy", ("camera=(self), geolocation=(self), " if legacy_capture else "camera=(), geolocation=(), ") + "xr-spatial-tracking=(self)")
-            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            tv=configured_hotel_tv()
+            media=" 'self' blob:"+(' '+tv['mediaOrigin'] if tv['mediaOrigin'] else '')
+            frames="https://www.youtube-nocookie.com" if tv['youtubeVideoId'] else "'none'"
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src"+media+"; style-src 'self'; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src "+frames)
 
         def send_data(self, status, body: bytes, content_type="application/json; charset=utf-8", cache_control="no-store"):
             self.send_response(status)
@@ -655,13 +687,13 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 filepath = (root / rel).resolve()
                 types = {".obj": "text/plain; charset=utf-8", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".bin": "application/octet-stream", ".hdr": "application/octet-stream", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
-                typ = "application/json" if rel in ("manifest.json","vehicles/manifest.json","nature/manifest.json","premium-vehicles/manifest.json","vegetation/manifest.json","service-models/manifest.json","world-models/manifest.json") else "text/plain; charset=utf-8" if rel in ("hands/LICENSE.txt","premium-vehicles/LICENSE.txt","vegetation/LICENSE.txt") else types.get(filepath.suffix.lower())
+                typ = "application/json" if rel in ("manifest.json","vehicles/manifest.json","nature/manifest.json","premium-vehicles/manifest.json","vegetation/manifest.json","service-models/manifest.json","world-models/manifest.json","hospital-interior-profile.json") else "text/plain; charset=utf-8" if rel in ("hands/LICENSE.txt","premium-vehicles/LICENSE.txt","vegetation/LICENSE.txt") else types.get(filepath.suffix.lower())
                 if not typ or not filepath.is_relative_to(root) or not filepath.is_file():
                     self.send_json(404, {"error": "Asset nicht gefunden"})
                     return
-                self.send_data(200, filepath.read_bytes(), typ, "no-store" if rel.endswith("manifest.json") else "public, max-age=3600")
+                self.send_data(200, filepath.read_bytes(), typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.82", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.84", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -689,6 +721,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     self.send_data(200,room_models.get(owner,identifier),'model/gltf-binary')
                 except CaptureError as e:self.send_json(e.status,capture_error_body(e))
                 except (OSError,sqlite3.Error):self.send_json(503,{'error':'Modellspeicher nicht verfuegbar'})
+            elif path == "/api/hotel/tv":
+                if self.require_game():
+                    self.send_json(200,configured_hotel_tv())
             elif path == "/api/game":
                 if self.require_game():
                     def room_state():
@@ -807,6 +842,11 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         return room_models.add(owner,name,blob)
                     finally:room_models.upload_slots.release()
                 self.capture_reply(model_action);return
+            if path=="/api/sms":
+                if not accounts:
+                    self.send_json(404,{"error":"SMS nur mit Spielerkonto verfuegbar"});return
+                if not self.require_game():return
+                self.capture_reply(lambda:accounts.sms(self.player(),self.read_capture_body()));return
             if path=="/api/account":
                 if not accounts:
                     self.send_json(404,{"error":"Benutzerkonten nicht verfuegbar"});return

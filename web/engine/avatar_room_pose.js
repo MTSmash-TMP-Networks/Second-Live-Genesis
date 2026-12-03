@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0);
 const keys=['Hips','Spine','Spine1','Spine2','Head','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand',
- 'LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','RightUpLeg','RightLeg','RightFoot','RightToeBase'];
+ 'LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','RightUpLeg','RightLeg','RightFoot','RightToeBase',
+ ...['Left','Right'].flatMap(side=>['Thumb','Index','Middle','Ring','Pinky'].flatMap(f=>[1,2,3].map(i=>side+'Hand'+f+i)))];
 export function roomRig(root){
  const r=root.userData.realistic;if(!r)return null;
  if(r.roomRig)return r.roomRig;
@@ -40,7 +41,7 @@ function bend(root,rig,side,upper,lower,end,d1,d2){
 }
 // Solve a two-joint arm to an actual cabin steering-wheel grip. The
 // elbow bends out/down rather than forcing the avatar through the dashboard.
-function armToWheel(root,rig,side,goal){
+function armToWheel(root,rig,side,goal,actualSide=false){
  const upper=rig[side+'Arm'],lower=rig[side+'ForeArm'],hand=rig[side+'Hand'];
  if(!upper||!lower||!hand)return;
  const shoulder=point(root,upper),elbow=point(root,lower),wrist=point(root,hand);
@@ -50,7 +51,7 @@ function armToWheel(root,rig,side,goal){
  if(distance<.01)return;
  const axis=delta.normalize(),reach=Math.max(Math.abs(a-b)+.006,Math.min(a+b-.006,distance));
  const along=(a*a+reach*reach-b*b)/(2*reach),bend=Math.sqrt(Math.max(0,a*a-along*along));
- const sign=side==='Left'?-1:1;
+ const sign=actualSide?(Math.sign(shoulder.x)||(side==='Left'?-1:1)):(side==='Left'?-1:1);
  const normal=new THREE.Vector3(sign*.45,-1,.12);normal.addScaledVector(axis,-normal.dot(axis));
  if(normal.lengthSq()<1e-8)normal.set(sign,0,0);
  normal.normalize();
@@ -58,6 +59,76 @@ function armToWheel(root,rig,side,goal){
  const target=shoulder.clone().addScaledVector(axis,reach);
  aimBone(root,upper,lower,joint.clone().sub(shoulder).toArray());
  aimBone(root,lower,hand,target.sub(point(root,lower)).toArray());
+}
+// The same two-bone contact solve works on the lightweight distance rig.
+function cosmeticArmTo(root,side,goal){
+ const u=root.userData,rig=roomRig(root);
+ if(rig?.[side+'Hand']){armToWheel(root,rig,side,goal.toArray(),true);return point(root,rig[side+'Hand']);}
+ const index=side==='Left'?0:1,upper=u.arms?.[index],lower=u.elbows?.[index];
+ if(!upper||!lower)return null;
+ const shoulder=point(root,upper),elbow=point(root,lower),wrist=root.worldToLocal(lower.localToWorld(new THREE.Vector3(0,-.32,0)));
+ const a=shoulder.distanceTo(elbow),b=elbow.distanceTo(wrist),delta=goal.clone().sub(shoulder),length=delta.length();
+ if(length<.001||a<.01||b<.01)return wrist;
+ const axis=delta.normalize(),reach=Math.max(Math.abs(a-b)+.006,Math.min(a+b-.006,length)),along=(a*a+reach*reach-b*b)/(2*reach);
+ const normal=new THREE.Vector3(Math.sign(shoulder.x)*.45,-1,.12);normal.addScaledVector(axis,-normal.dot(axis)).normalize();
+ const joint=shoulder.clone().addScaledVector(axis,along).addScaledVector(normal,Math.sqrt(Math.max(0,a*a-along*along)));
+ aimBone(root,upper,lower,joint.sub(shoulder).toArray());
+ const target=shoulder.clone().addScaledVector(axis,reach),p=point(root,lower),from=lower.localToWorld(new THREE.Vector3(0,-.32,0)).sub(lower.getWorldPosition(new THREE.Vector3())).normalize();
+ const to=target.sub(p).applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion())).normalize();
+ const q=new THREE.Quaternion().setFromUnitVectors(from,to).multiply(lower.getWorldQuaternion(new THREE.Quaternion()));
+ remember(root,lower);lower.quaternion.copy(lower.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(q)).normalize();lower.updateWorldMatrix(true,true);
+ return root.worldToLocal(lower.localToWorld(new THREE.Vector3(0,-.32,0)));
+}
+// The imported hand may have a palm joint beyond the wrist. Fit the
+// visual contact there, and articulate the authored finger chains rather
+// than leaving a straight, floating open hand. No finger/arm mesh is added.
+function palmLength(root,rig,side){
+ const wrist=rig?.[side+'Hand'],middle=rig?.[side+'HandMiddle1'];
+ return wrist&&middle?Math.min(.075,point(root,wrist).distanceTo(point(root,middle))*.65):0;
+}
+function posePropPalm(root,rig,side,contact,forward,normal){
+ const palm=palmLength(root,rig,side),goal=contact.clone().addScaledVector(forward,-palm);
+ const wrist=cosmeticArmTo(root,side,goal);
+ if(!wrist)return null;
+ const hand=rig?.[side+'Hand'],middle=rig?.[side+'HandMiddle1'];
+ if(hand&&middle){
+  aimBone(root,hand,middle,forward.toArray());
+  for(const finger of ['Index','Middle','Ring','Pinky']){
+   const a=rig[side+'Hand'+finger+1],b=rig[side+'Hand'+finger+2],c=rig[side+'Hand'+finger+3];
+   if(!a||!b)continue;
+   const bend=point(root,b).sub(point(root,a)).normalize().multiplyScalar(.65).addScaledVector(normal,.75);
+   aimBone(root,a,b,bend.toArray());
+   if(c)aimBone(root,b,c,forward.clone().multiplyScalar(-.25).addScaledVector(normal,.9).toArray());
+  }
+  return point(root,hand).lerp(point(root,middle),.65);
+ }
+ return wrist;
+}
+// Reuse existing two-bone cosmetic IK for the stretcher's handles.
+// The gait remains animated; only the arms and optional crouch are posed.
+export function applyStretcherCrewPose(root,left,right){
+ for(const [side,target] of [['Left',left],['Right',right]]){
+  const local=root.worldToLocal(target.clone());
+  cosmeticArmTo(root,side,local);
+ }
+ root.updateWorldMatrix(true,true);
+}
+const gripCache=new WeakMap();
+export function avatarPropGrips(source,kind){
+ let map=gripCache.get(source);if(!map){map=new Map();gripCache.set(source,map);}
+ if(map.has(kind))return map.get(kind);
+ const prop=source.clone(true);prop.visible=true;prop.updateWorldMatrix(true,true);
+ const bounds=new THREE.Box3().setFromObject(prop,true),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),verts=[];
+ if(bounds.isEmpty()||!Number.isFinite(size.length())||size.length()<1e-5)return null;
+ prop.traverse(o=>{if(!o.isMesh)return;const a=o.geometry?.attributes.position;if(!a)return;const step=Math.max(1,Math.floor(a.count/1600));for(let i=0;i<a.count;i+=step)verts.push(new THREE.Vector3().fromBufferAttribute(a,i).applyMatrix4(o.matrixWorld));});
+ const contact=(along,span,under)=>{
+  const z=bounds.min.z+size.z*along,band=verts.filter(v=>Math.abs(v.z-z)<=size.z*span);
+  if(!band.length)return new THREE.Vector3(center.x,bounds.min.y,z);
+  const ys=band.map(v=>v.y).sort((a,b)=>a-b),xs=band.map(v=>v.x).sort((a,b)=>a-b);
+  return new THREE.Vector3(under?xs[Math.floor((xs.length-1)*.5)]:xs[Math.floor((xs.length-1)*.78)]+.009,ys[Math.floor((ys.length-1)*(under?.12:.22))]-(under?.012:0),z);
+ };
+ const grips={right:contact(kind==='pistol'?.76:.69,.12,false),left:kind==='pistol'?null:contact(.38,.11,true)};
+ map.set(kind,grips);return grips;
 }
 function offsetTo(root,body,joint,target){
  if(!joint)return;
@@ -308,6 +379,7 @@ export function applyVillageActivity(root,activity,moving,dt){
 // Borrow render meshes from existing game assets, never first-person arms or
 // camera transforms. Shared geometry/materials belong to the original renderer.
 export function clearRoomAvatarProps(root){
+ clearAvatarWounds(root);
  const props=root?.userData.roomAvatarProps;if(!props)return;
  for(const e of props.values())e.holder.removeFromParent();props.clear();
 }
@@ -327,12 +399,130 @@ export function updateRoomAvatarProp(root,models,kind){
   holder.name='Avatar cosmetic prop '+kind;holder.add(visual);
   visual.traverse(o=>{if(o.isMesh){o.raycast=()=>{};o.castShadow=true;o.receiveShadow=true;}});
   holder.updateMatrixWorld(true);
-  const bounds=new THREE.Box3().setFromObject(visual,true),size=bounds.getSize(new THREE.Vector3());
-  if(bounds.isEmpty()||!Number.isFinite(size.length())||size.length()<1e-5)return null;
-  const center=bounds.getCenter(new THREE.Vector3());center.z=bounds.min.z+size.z*.75;center.y=bounds.min.y+size.y*.30;
-  visual.position.sub(center);root.add(holder);
-  entry={source,holder};props.set(kind,entry);
+  const grips=avatarPropGrips(source,kind);if(!grips)return null;
+  visual.position.sub(grips.right);root.add(holder);
+  entry={source,holder,grips};props.set(kind,entry);
  }
- entry.holder.position.copy(hand);entry.holder.rotation.set(-.40,0,0);
- entry.holder.visible=true;return entry.holder;
+ // Align the main grip to the actual right wrist, then solve the
+ // supporting hand to a measured point on the *same* original mesh.
+ // Keep the gun in front of the chest and within both arm lengths.
+ const right=rig?.RightArm?point(root,rig.RightArm):point(root,u.arms[1]);
+ const left=rig?.LeftArm?point(root,rig.LeftArm):point(root,u.arms[0]);
+ const h=u.height||1,sign=Math.sign(right.x-left.x)||1;
+ const goal=new THREE.Vector3(right.x*.48,right.y-.23*h,-.23*h);
+ if(kind==='pistol'){goal.x=right.x*.85;goal.y=right.y-.23*h;goal.z=-.42*h;}
+ const forwardRight=new THREE.Vector3(0,-.8,-.6).normalize(),normalRight=new THREE.Vector3(-sign,0,0);
+ let wrist=posePropPalm(root,rig,'Right',goal,forwardRight,normalRight)||hand;
+ const holder=entry.holder;holder.position.copy(wrist);holder.rotation.set(-.09,-sign*.12,0);
+ if(entry.grips.left){
+  const offset=entry.grips.left.clone().sub(entry.grips.right);
+  // A small yaw adjustment reduces out-of-reach support contacts without
+  // scaling the asset or stretching either arm.
+  const leftLower=rig?.LeftForeArm||u.elbows[0],leftWrist=rig?.LeftHand?point(root,rig.LeftHand):root.worldToLocal(leftLower.localToWorld(new THREE.Vector3(0,-.32,0)));
+  const maxReach=left.distanceTo(point(root,leftLower))+point(root,leftLower).distanceTo(leftWrist)-.015;
+  // Cache the fit for the current skeleton and relative shoulder geometry.
+  // Normal locomotion does not rerun the candidate search every frame.
+  const relative=left.clone().sub(wrist),fit=entry.gripFit;
+  if(!fit||fit.rig!==rig||fit.relative.distanceTo(relative)>.07||Math.abs(fit.reach-maxReach)>.025){
+   let best=Infinity,bestYaw=holder.rotation.y,bestPitch=holder.rotation.x;
+   for(const yaw of [-sign*.35,-sign*.20,-sign*.08,0,sign*.15,sign*.30])for(const pitch of [-.25,-.12,0,.14]){
+    const contact=offset.clone().applyEuler(new THREE.Euler(pitch,yaw,0)).add(wrist),dist=left.distanceTo(contact);
+    const score=Math.max(0,dist-maxReach)*15+Math.abs(yaw)*.12+Math.abs(pitch+.09)*.15;
+    if(score<best){best=score;bestYaw=yaw;bestPitch=pitch;}
+   }
+   entry.gripFit={rig,relative,reach:maxReach,yaw:bestYaw,pitch:bestPitch};
+  }
+  holder.rotation.set(entry.gripFit.pitch,entry.gripFit.yaw,0);
+  const rotatedOffset=offset.applyEuler(holder.rotation);
+  // Fit the supporting wrist, not just the palm, within the actual two-bone
+  // reach. Translate the main grip toward the supporting shoulder if needed;
+  // the rendered model follows that palm without any scaling.
+  const forwardLeft=new THREE.Vector3(sign*.45,.2,-.87).normalize().applyEuler(holder.rotation),normalLeft=new THREE.Vector3(0,1,0).applyEuler(holder.rotation);
+  let target=rotatedOffset.clone().add(wrist);
+  const reach=maxReach+.005,palm=palmLength(root,rig,'Left');
+  for(let i=0;i<2;i++){
+   const delta=target.clone().addScaledVector(forwardLeft,-palm).sub(left),distance=delta.length();
+   if(distance<=reach)break;
+   goal.addScaledVector(delta,-Math.min(.22,distance-reach+.012)/distance);
+   wrist=posePropPalm(root,rig,'Right',goal,forwardRight,normalRight)||wrist;
+   holder.position.copy(wrist);target=rotatedOffset.clone().add(wrist);
+  }
+  const actual=posePropPalm(root,rig,'Left',target,forwardLeft,normalLeft);
+  holder.userData.supportError=actual?actual.distanceTo(target):null;
+ }else holder.userData.supportError=null;
+ holder.visible=true;holder.updateWorldMatrix(true,true);return holder;
+}
+
+
+// Small non-graphic blood/clothing impact stains. Geometry and texture are
+// shared, each mark follows the relevant animated avatar bone. At most six
+// marks per life, no per-frame ray casts or mesh duplication.
+const woundGeometry=new THREE.PlaneGeometry(1,1);
+let woundMaterial=null;
+function impactStainMaterial(){
+ if(woundMaterial)return woundMaterial;
+ const n=48,data=new Uint8Array(n*n*4);
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+  const dx=(x+.5)/n*2-1,dy=(y+.5)/n*2-1,angle=Math.atan2(dy,dx),r=Math.hypot(dx,dy);
+  const edge=.63+.12*Math.sin(angle*5)+.07*Math.cos(angle*9),i=(y*n+x)*4;
+  const opacity=Math.max(0,Math.min(1,(edge-r)*8)),center=Math.max(0,1-r*2.8);
+  data[i]=Math.round(104-55*center);data[i+1]=Math.round(21-12*center);data[i+2]=Math.round(22-13*center);data[i+3]=Math.round(opacity*225);
+ }
+ const map=new THREE.DataTexture(data,n,n,THREE.RGBAFormat);map.colorSpace=THREE.SRGBColorSpace;map.needsUpdate=true;
+ return woundMaterial=new THREE.MeshBasicMaterial({map,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-3,side:THREE.DoubleSide});
+}
+export function clearAvatarWounds(root){
+ const marks=root?.userData.avatarWounds;
+ if(marks)for(const m of marks.values())m.removeFromParent();
+ if(root?.userData){root.userData.avatarWounds=null;root.userData.avatarWoundKey=null;root.userData.avatarWoundRig=null;}
+}
+export function syncAvatarWounds(root,wounds=[]){
+ const u=root.userData,rig=roomRig(root),valid=Array.isArray(wounds)?wounds.slice(-6).filter(w=>Number.isSafeInteger(w.id)&&Array.isArray(w.point)&&w.point.length===3&&w.point.every(Number.isFinite)&&Array.isArray(w.direction)&&w.direction.length===3&&w.direction.every(Number.isFinite)):[];
+ const key=valid.map(w=>w.id).join(',');
+ if(u.avatarWoundRig===rig&&u.avatarWoundKey===key)return;
+ if(u.avatarWoundRig!==rig)clearAvatarWounds(root);
+ const marks=u.avatarWounds??=new Map(),ids=new Set(valid.map(w=>w.id));
+ for(const [id,m] of marks)if(!ids.has(id)){m.removeFromParent();marks.delete(id);}
+ u.avatarWoundRig=rig;u.avatarWoundKey=key;
+ if(!valid.length)return;
+ root.updateWorldMatrix(true,true);
+ for(const w of valid){
+  if(marks.has(w.id))continue;
+  const left=w.zone==='left-leg',leg=left||w.zone==='right-leg';
+  // The host uses root-local game coordinates; choose the leg whose
+  // actual authored joint is closest to the reported hit.
+  let parent;
+  if(rig){
+   if(w.zone==='head')parent=rig.Head;
+   else if(leg){const joints=[rig.LeftUpLeg,rig.RightUpLeg,rig.LeftLeg,rig.RightLeg].filter(Boolean);joints.sort((a,b)=>point(root,a).distanceToSquared(new THREE.Vector3(...w.point))-point(root,b).distanceToSquared(new THREE.Vector3(...w.point)));parent=joints[0];}
+   else parent=rig.Spine1||rig.Spine||rig.Hips;
+  }else parent=w.zone==='head'?u.head:leg?u.legs?.[left?0:1]:u.body;
+  if(!parent)continue;
+  const rayDirection=new THREE.Vector3(...w.direction).normalize();if(rayDirection.lengthSq()<.5)rayDirection.set(0,0,-1);
+  const local=new THREE.Vector3(...w.point),normal=rayDirection.clone().negate();
+  let worldPoint=null,worldNormal=null;
+  if(u.realistic?.model){
+   const start=root.localToWorld(local.clone().addScaledVector(rayDirection,-.55)),direction=rayDirection.clone().transformDirection(root.matrixWorld);
+   const ray=new THREE.Raycaster(start,direction,0,1.15),meshes=[];
+   u.realistic.model.traverseVisible(o=>{if(o.isMesh)meshes.push(o);});
+   const hit=ray.intersectObjects(meshes,false)[0];
+   if(hit){worldPoint=hit.point;worldNormal=(hit.normal||hit.face?.normal)?.clone().transformDirection(hit.object.matrixWorld);if(worldNormal&&worldNormal.dot(direction)>0)worldNormal.negate();}
+  }
+  if(!worldPoint){
+   const center=point(root,parent),h=u.height||1;
+   if(w.zone==='head'){local.copy(center);local.y+=.035*h;}
+   else if(leg){local.x=center.x;local.y=Math.max(.12,Math.min(.83,local.y));}
+   else {local.x=Math.max(-.14,Math.min(.14,local.x));local.y=Math.max(.85*h,Math.min(1.48*h,local.y));}
+   if(Math.abs(normal.y)>.8){normal.y=0;normal.z=1;}
+   normal.normalize();local.z=center.z;local.addScaledVector(normal,(w.zone==='head'?.112:leg?.10:.135)*h);
+   worldPoint=root.localToWorld(local);worldNormal=normal.transformDirection(root.matrixWorld);
+  }
+  worldNormal??=normal.transformDirection(root.matrixWorld);
+  const mesh=new THREE.Mesh(woundGeometry,impactStainMaterial());mesh.name='Avatar impact stain '+w.id;mesh.raycast=()=>{};mesh.renderOrder=5;
+  mesh.scale.setScalar(w.zone==='head'?.115:.165);
+  root.add(mesh);mesh.position.copy(root.worldToLocal(worldPoint.clone().addScaledVector(worldNormal,.007)));
+  const localNormal=worldNormal.clone().applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion()).invert());
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),localNormal.normalize());mesh.updateWorldMatrix(true,true);parent.attach(mesh);
+  marks.set(w.id,mesh);
+ }
 }

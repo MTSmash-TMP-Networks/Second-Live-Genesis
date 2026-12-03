@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
-import {visibleModelBounds} from './model_fit.js';
+import {visibleModelBounds,hospitalModuleDoorRig,poseNativeDoors} from './model_fit.js';
 
 const originalProps=new Map();
 let propManifest=null;
 async function originalProp(item){
  const name=item.asset+'-png.glb',key=name+':'+item.hash;
- if(!/^prop-(shelf|checkout|chiller|fridge-row|workbench|wheelchair)-png\.glb$/.test(name)||!/^[a-f0-9]{64}$/.test(item.hash||''))throw Error('Invalid original furniture identity');
+ if(!/^(?:prop-(?:shelf|checkout|chiller|fridge-row|workbench|wheelchair)|hospital-(?:ward|theatre|reception|corridor|corridor-doors|corridor-tee|stairs))-png\.glb$/.test(name)||!/^[a-f0-9]{64}$/.test(item.hash||''))throw Error('Invalid original furniture identity');
  if(!originalProps.has(key)){
   const promise=(async()=>{
    propManifest??=fetch('/assets/polyhaven/world-models/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Furniture manifest '+r.status);return r.json();});
@@ -38,6 +38,28 @@ export function createOriginalInterior(item,origin=[0,0,0]){
  root.rotation.y=item.yaw||0;
  if(typeof window!=='undefined')originalProp(item).then(template=>root.add(template.clone(true))).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
  return root;
+}
+// A verified interior layout can instantiate original hospital modules
+// without per-frame GLB scanning, geometry cloning or extra shadow lights.
+export function createHospitalModule(item,origin){
+ const root=new THREE.Group();root.name='Hospital module '+item.id;
+ root.position.set(...item.position.map((v,i)=>v-origin[i]));root.rotation.y=item.yaw||0;
+ root.userData.hospitalOpen=!!item.door?.open;
+ root.userData.hospitalDoors=[];
+ if(typeof window!=='undefined')originalProp(item).then(template=>{
+  // Construct articulation in an unparented normalized metre frame.
+  const metric=new THREE.Group();metric.add(template.clone(true));
+  const doors=hospitalModuleDoorRig(metric,item.doorNames||[]);
+  poseNativeDoors(doors,root.userData.hospitalOpen);
+  root.userData.hospitalDoors=doors;root.add(metric);
+ }).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
+ return root;
+}
+export function updateHospitalModule(root,item){
+ root.userData.hospitalOpen=!!item.door?.open;
+}
+export function stepHospitalModule(root,dt){
+ poseNativeDoors(root.userData.hospitalDoors,root.userData.hospitalOpen,Math.min(1,1-Math.exp(-dt*12)));
 }
 function releaseInterior(root){
  if(!root.userData.nativeInterior)root.traverse(o=>{if(o.isMesh)o.geometry.dispose();if(o.isPointLight)o.dispose?.();});
@@ -201,7 +223,7 @@ function roomContains(room,player){
  return Number.isFinite(player.y)&&Math.abs(player.y-room.floor)<.85&&room.zones.some(([a,b,c,d])=>player.x>=a-.08&&player.x<=c+.08&&player.z>=b-.08&&player.z<=d+.08);
 }
 export class VillageInterior{
- constructor(root,{stableLighting=false}={}){this.root=root;this.materials=interiorMaterials();this.entries=new Map();this.roomEntries=new Map();this.lightPool=stableLighting?Array.from({length:2},()=>new THREE.PointLight(0xffe6c2,0,8.5,2)):[];for(const light of this.lightPool)this.root.add(light);this.lightPosition=new THREE.Vector3();}
+ constructor(root,{stableLighting=false}={}){this.root=root;this.materials=interiorMaterials();this.entries=new Map();this.roomEntries=new Map();this.lightPool=stableLighting?Array.from({length:6},()=>new THREE.PointLight(0xffe6c2,0,8.5,2)):[];for(const light of this.lightPool)this.root.add(light);this.lightPosition=new THREE.Vector3();}
  set(rows){
   const wanted=new Set();
   for(const row of rows)for(const item of row.interior||[]){
@@ -231,13 +253,14 @@ export class VillageInterior{
    const distance=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z);
    e.inRange=distance<radius+(e.inRange?4:0);e.root.visible=e.intact&&e.inRange;
    const light=e.root.userData.interiorLight;if(!light)continue;
-   if(!e.root.visible){light.visible=false;continue;}
+   if(!e.intact){light.visible=false;continue;}
+   if(distance>=100){light.visible=false;continue;}
    lights.push({light,distance});
   }
   const occupied=[...this.roomEntries.values()].find(e=>roomContains(e.room,player));
   for(const e of this.roomEntries.values()){
    const p=e.room.lamp,distance=Math.hypot(p[0]-player.x,p[2]-player.z,((player.y??0)+1.4-p[1])*1.8);
-   e.root.visible=distance<radius+4;e.light.visible=false;
+   e.root.visible=distance<100;e.light.visible=false;
    // Prioritize the observer's own room. Do not light a switched-off
    // room with a point-light from its neighbour through a thin wall.
    if(e.root.visible&&e.on&&(!occupied||occupied.room.building!==e.room.building||occupied===e))
@@ -247,14 +270,14 @@ export class VillageInterior{
   const level=Math.max(0,Math.min(1,Number.isFinite(night)?night:0));
   if(this.lightPool.length){
    for(let i=0;i<this.lightPool.length;i++){
-    const slot=this.lightPool[i],entry=i<maxLights&&lights[i]?.distance<22?lights[i]:null,source=entry?.light;
+    const slot=this.lightPool[i],entry=i<maxLights&&lights[i]?.distance<100?lights[i]:null,source=entry?.light;
     if(source){source.getWorldPosition(this.lightPosition);slot.position.copy(this.root.worldToLocal(this.lightPosition));}
     slot.distance=entry?.room?.radius??8.5;
-    slot.intensity=source?(entry.room?46:28+37*level):0;
+    slot.intensity=source?(entry.room?46:28+37*level)*Math.max(0,Math.min(1,(100-entry.distance)/25)):0;
    }
   }else for(let i=0;i<lights.length;i++){
-   const {light,distance,room}=lights[i];light.visible=i<maxLights&&distance<22;
-   light.intensity=room?46:28+37*level;
+   const {light,distance,room}=lights[i];light.visible=i<maxLights&&distance<100;
+   light.intensity=(room?46:28+37*level)*Math.max(0,Math.min(1,(100-distance)/25));
   }
   this.materials.shade.emissiveIntensity=.38+.55*level;
  }

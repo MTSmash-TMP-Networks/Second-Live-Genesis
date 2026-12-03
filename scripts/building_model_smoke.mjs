@@ -12,7 +12,7 @@ import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask,villageWindowSwing} from './village_damage.js';
 import {freeBlocked,freeGround} from './free_world.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,hospitalModuleDoorRig,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
@@ -530,9 +530,270 @@ import {importedPlant,importedPlantLimit} from './free_vegetation.js';
  }
 }
 
+// Run the same walking support/obstruction functions used by the game.
+// No flying camera or assumed staircase can qualify a hospital layout.
+function hospitalModuleWalk(groups,size,doors,stairs=false,reception=false){
+ const obstacles=groups.map((g,i)=>({...g,id:'hospital-profile:'+i,hp:100,constructionTile:true,cabinTile:true}));
+ const cells={};for(const [i,g] of obstacles.entries()){
+  const [b,d]=g.bounds;
+  for(let x=Math.floor(b[0]);x<=Math.floor(b[0]+d[0]);x++)for(let z=Math.floor(b[2]);z<=Math.floor(b[2]+d[2]);z++)(cells[x+':'+z]??=[]).push(i);
+ }
+ obstacles.spatial={cellSize:1,cells};
+ const step=.10,x0=-size[0]/2-.65,z0=-size[2]/2-.65;
+ const nx=Math.ceil((size[0]+1.3)/step),nz=Math.ceil((size[2]+1.3)/step);
+ const queue=[],seen=new Set(),round=v=>Math.round(v*1000)/1000;
+ const point=q=>[round(x0+q.x*step),round(q.y),round(z0+q.z*step)];
+ function add(x,z,y,parent=-1){
+  const k=x+':'+z+':'+Math.round(y*1000);if(seen.has(k))return;
+  seen.add(k);queue.push({x,z,y,parent});
+ }
+ // For doors, start directly in front of the measured leaves rather than
+ // finding an accidental alternative through the back/window of the room.
+ const center=doors.length?doors.reduce((a,d)=>a.map((v,i)=>v+(d.min[i]+d.max[i])/2/doors.length),[0,0,0]):null;
+ const axis=doors.length?((doors[0].max[0]-doors[0].min[0])<(doors[0].max[2]-doors[0].min[2])?0:2):null;
+ const sign=center?Math.sign(center[axis])||1:1;
+ const across=axis===null?null:2-axis;
+ const halfDoor=center?(Math.max(...doors.map(d=>d.max[across]))-Math.min(...doors.map(d=>d.min[across])))/2:0;
+ if(center){
+  const p=center.slice();p[axis]+=sign*.55;
+  const x=Math.round((p[0]-x0)/step),z=Math.round((p[2]-z0)/step);
+  if(!freeBlocked(obstacles,x0+x*step,0,z0+z*step))add(x,z,0);
+ }else for(let x=0;x<=nx;x++)for(let z=0;z<=nz;z++){
+  if(x!==0&&x!==nx&&z!==0&&z!==nz)continue;
+  if(!freeBlocked(obstacles,x0+x*step,0,z0+z*step))add(x,z,0);
+ }
+ let highest=0;
+ for(let i=0;i<queue.length&&i<95000;i++){
+  const q=queue[i],p=point(q);highest=Math.max(highest,q.y);
+  const sides=[[0,-1],[0,1],[2,-1],[2,1]];
+  const exit=stairs&&p[1]>=3.30&&p[1]<=3.90&&sides.find(([a,b])=>{
+   if(b*p[a]<size[a]/2-.38)return false;
+   for(let d=.10;d<=.70;d+=.10){const v=p.slice();v[a]+=b*d;if(freeBlocked(obstacles,v[0],v[1],v[2]))return false;}
+   return true;
+  });
+  const target=stairs?!!exit:reception?Math.abs(p[0])<size[0]/2-.90&&Math.abs(p[2])<size[2]/2-.90&&p[1]<.50:
+   center&&sign*(center[axis]-p[axis])>.75&&Math.abs(p[2-axis]-center[2-axis])<.85&&p[1]<.50;
+  if(target){
+   const path=[];let at=i;while(at>=0){path.push(point(queue[at]));at=queue[at].parent;}
+   return {path:path.reverse(),highest,visited:queue.length,exit:exit||null};
+  }
+  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   const x=q.x+dx,z=q.z+dz;if(x<0||x>nx||z<0||z>nz)continue;
+   const wx=x0+x*step,wz=z0+z*step;
+   // A closed-door regression must test this aperture. The authored
+   // preview modules can have another open side; walking around the
+   // exterior is not a successful passage through a closed door.
+   if(center&&Math.abs((across===0?wx:wz)-center[across])>halfDoor+.10)continue;
+   const y=freeGround(obstacles,wx,q.y+.30,wz);
+   if(y-q.y>.301||q.y-y>.301||freeBlocked(obstacles,wx,y,wz))continue;
+   add(x,z,y,i);
+  }
+ }
+ return {path:null,highest,visited:queue.length};
+}
+
+// The original high-rise is an exterior-only asset. Assemble a physical
+// two-storey treatment wing next to it instead of pretending its solid
+// facade is a walkable interior. Original room assets keep their metric
+// size; only short architectural connections are built from slabs.
+function buildHospitalWing(bank,hospital){
+ const ward=bank['hospital-ward'],theatre=bank['hospital-theatre'],entry=bank['hospital-corridor-doors'],stairs=bank['hospital-stairs'],reception=bank['hospital-reception'];
+ const required=[ward,theatre,entry,stairs,reception];
+ if(required.some(m=>!m.walking?.path?.length)||[ward,theatre,entry].some(m=>m.closedWalk?.path))return {error:'A required original module lacks an independent walking path'};
+ const round=v=>Math.round(v*100000)/100000,rot=(p,q)=>{const [c,t]=[[1,0],[0,1],[-1,0],[0,-1]][q];return [c*p[0]+t*p[2],p[1],-t*p[0]+c*p[2]];};
+ const transformed=(p,row)=>rot(p,row.quarter).map((v,i)=>round(v+row.position[i]));
+ function box(bounds,row){
+  const [b,d]=bounds,corners=[];
+  for(const x of [0,1])for(const y of [0,1])for(const z of [0,1])corners.push(transformed([b[0]+x*d[0],b[1]+y*d[1],b[2]+z*d[2]],row));
+  const lo=[0,1,2].map(i=>Math.min(...corners.map(p=>p[i]))),hi=[0,1,2].map(i=>Math.max(...corners.map(p=>p[i])));
+  return [lo,hi.map((v,i)=>round(v-lo[i]))];
+ }
+ const W=-8.65,E=6.65,F=3.15,modules=[],architecture=[],targets=[],obstacles=[];
+ function add(id,asset,position,quarter=0,visit=true){
+  const row={id,asset,position:position.map(round),quarter};modules.push(row);
+  const m=bank[asset];
+  for(const [i,g] of m.open.entries())obstacles.push({id:id+':'+i,bounds:box(g.bounds,row),pieces:g.pieces.map(p=>({bounds:box(p.bounds,row)})),hp:100,constructionTile:true,cabinTile:true});
+  if(visit&&m.walking?.path){const path=m.walking.path.map(p=>transformed(p,row));targets.push({id,point:path.at(-1),path});}
+  return row;
+ }
+ function slab(id,x0,x1,z0,z1,top,thickness=.12,color='#d1dce0'){
+  if(x1-x0<.04||z1-z0<.04)return;
+  const bounds=[[x0,top-thickness,z0],[x1-x0,thickness,z1-z0]].map(v=>v.map(round));
+  architecture.push({id,bounds,color,solid:true});
+  obstacles.push({id:'arch:'+id,bounds,pieces:[{bounds}],hp:100,constructionTile:true,cabinTile:true});
+ }
+ function wall(id,x0,x1,z0,z1,bottom,height,color='#e0e6e3'){slab(id,x0,x1,z0,z1,bottom+height,height,color);}
+ function room(id,asset,cx,base){
+  const m=bank[asset],front=m.doors.reduce((v,d)=>v+(d.min[2]+d.max[2])/2/m.doors.length,0);
+  return add(id,asset,[cx,base,-front-.015]);
+ }
+ function side(p,size){
+  const x=Math.abs(p[0])-size[0]/2,z=Math.abs(p[2])-size[2]/2;
+  return x>z?[0,Math.sign(p[0])||1]:[2,Math.sign(p[2])||1];
+ }
+ const lower=stairs.walking.path[0],upper=stairs.walking.path.at(-1);
+ const [axis,sign]=side(lower,stairs.size),sq=axis===0?(sign<0?0:2):(sign<0?1:3);
+ const sw=sq%2?stairs.size[2]:stairs.size[0],sd=sq%2?stairs.size[0]:stairs.size[2];
+ const sx=E+sw/2-.05,sz=1.5-rot(lower,sq)[2],stair=add('stair','hospital-stairs',[sx,0,sz],sq,false);
+ const upperTop=upper[1],groundTop=Math.min(.24,Math.max(.06,ward.walking.path.at(-1)[1])),upperBase=upperTop-groundTop;
+ if(upperBase<3.05||upperBase>4.05)return {error:'Unexpected measured upper floor elevation '+upperBase};
+ for(const [level,base,top] of [[0,0,groundTop],[1,upperBase,upperTop]]){
+  room('ward-'+level,'hospital-ward',-4.25,base);room('theatre-'+level,'hospital-theatre',3.15,base);
+  slab('spine-'+level,W,E+.15,-.20,F+.05,top);
+  wall('west-'+level,W,W+.12,-.15,F,top,2.85);
+  // Cover open preview-module sides with real external architectural
+  // wall surfaces, not invisible collision blockers. Leave the room
+  // doors and the stair connection untouched.
+  const rear=-Math.max(ward.size[2],theatre.size[2])-.18;
+  wall('ward-rear-'+level,W,E,rear,rear+.12,top,2.9,'#d7e0e2');
+  wall('ward-west-'+level,W,W+.12,rear,-.15,top,2.9,'#d7e0e2');
+  wall('theatre-east-'+level,E-.12,E,rear,-.20,top,2.9,'#d7e0e2');
+  wall('room-separator-'+level,-.10,.02,rear,-.25,top,2.85);
+
+  slab('ceiling-'+level,W,E,-.15,F,top+3.03,.10,'#eef2ee');
+ }
+ const entrance=add('entry','hospital-corridor-doors',[0,0,F+entry.size[2]/2-.07],2);
+ const [ra,rs]=side(reception.walking.path[0],reception.size),rq=ra===0?(rs>0?1:3):(rs>0?2:0);
+ const rw=rq%2?reception.size[2]:reception.size[0],rd=rq%2?reception.size[0]:reception.size[2];
+ const rc=-4.85;
+ add('reception','hospital-reception',[rc,0,F+rd/2-.07],rq);
+ // Close only the portions not occupied by the original reception/entry.
+ wall('lower-front-a',W,rc-rw/2,F-.10,F+.02,groundTop,2.85);
+ wall('lower-front-b',rc+rw/2,-entry.size[0]/2,F-.10,F+.02,groundTop,2.85);
+ wall('lower-front-c',entry.size[0]/2,E,F-.10,F+.02,groundTop,2.85);
+ wall('upper-front',W,E-.05,F-.10,F+.02,upperTop,2.85);
+ // Connect the actual upper stair exit with a protected surrounding landing.
+ const minX=sx-sw/2,maxX=sx+sw/2,minZ=sz-sd/2,maxZ=sz+sd/2,r=1.55;
+ slab('landing-west',minX-r,minX+.08,minZ-r,maxZ+r,upperTop);
+ slab('landing-east',maxX-.08,maxX+r,minZ-r,maxZ+r,upperTop);
+ slab('landing-north',minX,maxX,minZ-r,minZ+.08,upperTop);
+ slab('landing-south',minX,maxX,maxZ-.08,maxZ+r,upperTop);
+ wall('rail-east',maxX+r-.12,maxX+r,minZ-r,maxZ+r,upperTop,1.05,'#768b92');
+ wall('rail-north',minX-r,maxX+r,minZ-r,minZ-r+.12,upperTop,1.05,'#768b92');
+ wall('rail-south',minX-r,maxX+r,maxZ+r-.12,maxZ+r,upperTop,1.05,'#768b92');
+ // Lower landing has a full walking floor up to the measured lower door.
+ slab('lower-stair-landing',E-.15,minX+.14,Math.min(-.20,sz-sd/2),Math.max(F,sz+sd/2),groundTop);
+ const entryPath=entry.walking.path.map(p=>transformed(p,entrance)),start=entryPath.at(-1);
+ // Test the whole connected site using its actual original collision tiles
+ // and the precise same stair/walker implementation as the running client.
+ const cells={};for(const [i,g] of obstacles.entries()){
+  const [b,d]=g.bounds;
+  for(let x=Math.floor(b[0]);x<=Math.floor(b[0]+d[0]);x++)for(let z=Math.floor(b[2]);z<=Math.floor(b[2]+d[2]);z++)(cells[x+':'+z]??=[]).push(i);
+ }
+ obstacles.spatial={cellSize:1,cells};
+ const lo=[0,1,2].map(i=>Math.min(...obstacles.map(o=>o.bounds[0][i]))),hi=[0,1,2].map(i=>Math.max(...obstacles.map(o=>o.bounds[0][i]+o.bounds[1][i])));
+ const step=.10,x0=start[0],z0=start[2],queue=[],seen=new Set(),found={entry:entryPath};
+ function push(x,z,y,parent=-1){
+  const key=x+':'+z+':'+Math.round(y*1000);if(seen.has(key))return;
+  seen.add(key);queue.push({x,z,y,parent});
+ }
+ if(!freeBlocked(obstacles,start[0],start[1],start[2]))push(0,0,start[1]);
+ for(let i=0;i<queue.length&&i<180000;i++){
+  const q=queue[i],p=[x0+q.x*step,q.y,z0+q.z*step];
+  for(const target of targets)if(!found[target.id]&&Math.hypot(p[0]-target.point[0],p[2]-target.point[2])<.22&&Math.abs(p[1]-target.point[1])<.22){
+   const path=[];let at=i;while(at>=0){const v=queue[at];path.push([round(x0+v.x*step),round(v.y),round(z0+v.z*step)]);at=v.parent;}
+   found[target.id]=entryPath.slice(0,-1).concat(path.reverse());
+  }
+  if(Object.keys(found).length===targets.length)break;
+  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   const x=q.x+dx,z=q.z+dz,wx=x0+x*step,wz=z0+z*step;
+   if(wx<lo[0]-.55||wx>hi[0]+.55||wz<lo[2]-.55||wz>hi[2]+.65)continue;
+   const y=freeGround(obstacles,wx,q.y+.30,wz);
+   if(y-q.y>.301||q.y-y>.301||freeBlocked(obstacles,wx,y,wz))continue;
+   push(x,z,y,i);
+  }
+ }
+ const missing=targets.map(t=>t.id).filter(id=>!found[id]);
+ if(missing.length)return {error:'Connected wing walking path missing: '+missing.join(', '),visited:queue.length,found:Object.keys(found),stair:{lower,upper,quarter:sq,position:stair.position}};
+ const shift=[hospital.size[0]/2-W+1.1,0,-1.0],translate=p=>p.map((v,i)=>round(v+shift[i]));
+ for(const row of modules)row.position=translate(row.position);
+ for(const a of architecture)a.bounds[0]=translate(a.bounds[0]);
+ const routes=Object.fromEntries(Object.entries(found).map(([id,path])=>[id,path.map(translate)]));
+ const bounds=[translate(lo),hi.map((v,i)=>round(v-lo[i]))];
+ return {verified:true,levels:[groundTop,upperTop],modules,architecture,routes,bounds};
+}
+
+// Hospital interior originals. Publish exact metric extents and authored
+// door pivots for the later layout/collision integration, not guessed boxes.
+// These modules are not placed in the live world until a connected layout
+// and authoritative navigation have been verified.
+{
+ const entries=[
+  ['hospital-ward',8.2,3.6,6.16,['door_L','door_R']],
+  ['hospital-theatre',6.1,3.6,6.11,['door_L','door_R']],
+  ['hospital-reception',6.95,3.01,6.24,[]],
+  ['hospital-corridor',2.15,3.6,4,['straight_door']],
+  ['hospital-corridor-doors',2.1,3.6,4.06,['end_door_L','end_door_R']],
+  ['hospital-corridor-tee',4.05,3.6,4.05,[]],
+  ['hospital-stairs',4.1,4.72,6.05,[]]
+ ];
+ const round=v=>Math.round(v*100000)/100000,vec=v=>v.toArray().map(round);
+ const modules={};
+ for(const [key,w,h,d,expectedDoors] of entries){
+  const raw=await model('world-models',key);
+  assert.ok(raw,'Missing original hospital module '+key);
+  raw.updateWorldMatrix(true,true);
+  const record=worldManifest.files.find(f=>f.file===key+'-png.glb');
+  assert.ok(record&&record.license==='CC0-1.0'&&record.provider==='Tevy',key+' unexpected source');
+  const nativeHash=hash('world-models',key);
+  assert.equal(record.sha256,nativeHash,key+' module hash');
+  const box=visibleModelBounds(raw),size=box.getSize(new THREE.Vector3());
+  assert.ok(!box.isEmpty()&&size.toArray().every(v=>Number.isFinite(v)&&v>.5&&v<12),key+' invalid original module geometry');
+  // Provider dimensions are a sanity envelope, never a substitute for the
+  // measured vertex bounds. Tolerate a different source horizontal axis.
+  const sorted=a=>a.slice().sort((a,b)=>a-b);
+  assert.ok(sorted([size.x,size.z]).every((v,i)=>Math.abs(v-sorted([w,d])[i])<.7)&&Math.abs(size.y-h)<.7,key+' unexpected measured dimensions '+size.toArray());
+  const doors=[];
+  for(const name of expectedDoors){
+   const node=raw.getObjectByName(name);
+   assert.ok(node,key+' missing original movable node '+name);
+   const b=new THREE.Box3().setFromObject(node);
+   assert.ok(!b.isEmpty(),key+' empty movable node '+name);
+   doors.push({name,position:vec(node.getWorldPosition(new THREE.Vector3())),min:vec(b.min),max:vec(b.max)});
+  }
+  // Record geometry in a normalized local metre frame. The raw module
+  // is never rescaled to guess a room size. Closed/open door variants use
+  // the same triangle-based collider generator as the construction stairs.
+  const center=box.getCenter(new THREE.Vector3()),metric=new THREE.Group();
+  raw.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));metric.add(raw);
+  metric.updateWorldMatrix(true,true);
+  const resolution=key==='hospital-stairs'?[.10,.06,.10]:[.20,.12,.20];
+  const closed=constructionFrameColliders(metric,resolution);
+  const leaves=hospitalModuleDoorRig(metric,expectedDoors);
+  poseNativeDoors(leaves,true);
+  const open=leaves.length?constructionFrameColliders(metric,resolution):closed;
+  poseNativeDoors(leaves,false);
+  const nodes=[];
+  raw.traverseVisible(node=>{
+   if(!node.isMesh)return;
+   const bb=new THREE.Box3().setFromObject(node);
+   if(!bb.isEmpty())nodes.push({name:node.name,min:vec(bb.min),max:vec(bb.max)});
+  });
+  const doorLocal=doors.map(d=>({...d,position:d.position.map((v,i)=>round(v-[center.x,box.min.y,center.z][i])),min:d.min.map((v,i)=>round(v-[center.x,box.min.y,center.z][i])),max:d.max.map((v,i)=>round(v-[center.x,box.min.y,center.z][i]))}));
+  const stairs=key==='hospital-stairs';
+  const reception=key==='hospital-reception';
+  const walking=stairs||reception||doorLocal.length?hospitalModuleWalk(open,vec(size),doorLocal,stairs,reception):null;
+  const closedWalk=doorLocal.length?hospitalModuleWalk(closed,vec(size),doorLocal):null;
+  modules[key]={nativeHash,min:vec(box.min),max:vec(box.max),size:vec(size),doors:doorLocal,closed,open,walking,closedWalk};
+  if(walking)console.log('Hospital walking path:',key,JSON.stringify({open:walking,closed:closedWalk}));
+  if(stairs&&!walking.path)console.warn('Hospital staircase needs finer measured tread/landing profile before layout activation');
+  if(doorLocal.length&&(!walking.path||closedWalk?.path))console.warn('Hospital door passage needs aperture/leaf alignment before layout activation:',key);
+  console.log('Hospital geometry nodes:',key,JSON.stringify(nodes).slice(0,24000));
+  console.log('Hospital collider budget:',key,closed.length,closed.reduce((n,g)=>n+g.pieces.length,0),open.length,open.reduce((n,g)=>n+g.pieces.length,0));
+  console.log('Original hospital module:',key,JSON.stringify({nativeHash,size:vec(size),doors:doorLocal}));
+ }
+ const wing=buildHospitalWing(modules,profiles.service.hospital);
+ console.log('Hospital connected two-storey wing:',JSON.stringify(wing.verified?{levels:wing.levels,modules:wing.modules,bounds:wing.bounds,routes:Object.fromEntries(Object.entries(wing.routes).map(([id,path])=>[id,path.length]))}:wing));
+ // A draft may produce measurement diagnostics, but never silently expose an
+ // unconnected or blocked wing to players.
+ assert.ok(wing.verified,wing.error||'Hospital wing not connected');
+ fs.writeFileSync(path.join(bank,'hospital-interior-profile.json'),JSON.stringify({format:'second-live-hospital-interior-v1',modules,layout:wing},null,2)+'\n');
+}
+
+
 // Validate and measure the actual new primary vehicle meshes, not a synthetic
 // stand-in. Persist one authored LOD0 profile for both runtime detail levels.
-import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,applyVehicleDamage,setWheelBurstVisual,disposeWheelBurstVisual} from './free_traffic.js';
+import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,applyVehicleDamage,setWheelBurstVisual,disposeWheelBurstVisual,poseCockpitSteering} from './free_traffic.js';
 {
  const folder='premium-vehicles',manifestPath=path.join(bank,folder,'manifest.json');
  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
@@ -568,7 +829,16 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
    assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
    const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'});
    assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
-   if(lod===0)assert.ok(instance.steering,key+' missing original steering wheel');
+   if(lod===0){
+    assert.ok(instance.steering&&instance.cockpit,key+' missing original steering wheel');
+    const rig=instance.cockpit,node=rig.node,base=rig.base.clone();
+    const local=rig.offset.clone().divide(node.scale),center=node.localToWorld(local.clone());
+    poseCockpitSteering(rig,.30);
+    assert.ok(base.angleTo(node.quaternion)>1,key+' steering does not rotate');
+    assert.ok(node.localToWorld(local.clone()).distanceTo(center)<.001,key+' steering hub drifts');
+    poseCockpitSteering(rig,-.30);assert.ok(rig.angle>0,key+' steering reverse');
+    poseCockpitSteering(rig,0);assert.ok(node.quaternion.equals(base)&&node.position.equals(rig.position),key+' steering reset');
+   }
    assert.ok(instance.wheels.every(w=>w.node&&w.base&&w.axis),key+' invalid wheel pivots');
    for(const w of instance.wheels){
     const scale=w.node.scale.clone(),original=[];

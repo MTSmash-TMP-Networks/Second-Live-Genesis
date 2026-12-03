@@ -18,9 +18,9 @@ assert.ok(game.includes("fetch('/api/room-models/upload?name="));
 // Function construction is test-only, never delivered to the browser.
 const start=game.indexOf('const CURTAIN_TARGETS='),end=game.indexOf('function updateInteractionHint(',start);
 assert.ok(start>=0&&end>start);
-const testState={curtains_closed:false,lights_on:true,decor:{},objects:{table:100,window:35,sofa:150,surface_bed:4,surface_rug:4},walls:{},marks:[]};
+const testState={curtains_closed:false,lights_on:true,decor:{},objects:{table:100,window:35,sofa:150,surface_bed:4,surface_rug:4,tv_stand:100},walls:{},marks:[]};
 const options=new Function('state','spec','WALLS','REMOVED','movable','movableDecor',game.slice(start,end)+';return {primaryInteraction,damaged,objectName};')(
- testState,{table:{max:100},window:{max:35}},{surface_0:{},surface_8:{}},4,id=>['table','sofa','surface_bed','surface_rug'].includes(id)&&testState.objects[id]>0,id=>id==='surface_bed'||id==='surface_rug');
+ testState,{table:{max:100},window:{max:35}},{surface_0:{},surface_8:{}},4,id=>['table','sofa','surface_bed','surface_rug','tv_stand'].includes(id)&&testState.objects[id]>0,id=>id==='surface_bed'||id==='surface_rug');
 const hit=id=>({id,dist:1.5});
 assert.equal(options.primaryInteraction(hit('surface_curtain_l')).label,'Vorhänge schließen');
 testState.curtains_closed=true;
@@ -30,6 +30,10 @@ assert.equal(options.primaryInteraction(hit('window')).label,'Fenster öffnen');
 testState.window_open=true;assert.equal(options.primaryInteraction(hit('surface_windowframe')).label,'Fenster schließen');
 assert.equal(options.primaryInteraction(hit('surface_switch')).label,'Licht ausschalten');
 assert.equal(options.primaryInteraction(hit('table')).op,'pick_up');
+assert.equal(options.primaryInteraction(hit('tv_stand')).op,'hotel_tv');
+assert.equal(options.primaryInteraction(hit('tv_stand')).secondary,'Aufheben');
+assert.equal(options.primaryInteraction({id:'tv_stand',dist:3.1}),null);
+testState.objects.tv_stand=0;assert.equal(options.primaryInteraction(hit('tv_stand')),null);
 assert.equal(options.primaryInteraction({id:'table',dist:3.1}),null);
 assert.equal(options.primaryInteraction(hit('surface_8')),null);
 assert.equal(options.damaged('table'),false);
@@ -275,6 +279,9 @@ assert.equal(nav('home',false,false),'welcome');assert.equal(nav('models',false,
 assert.equal(nav('settings',true,true),'character');assert.equal(nav('character',false,true),'character');
 assert.equal(nav('inventory',true,false),'inventory');assert.equal(nav('settings',true,false),'settings');
 assert.equal(nav('welcome',true,false),'home');
+assert.equal(nav('sms',true,false),'sms');assert.equal(nav('sms',false,false),'welcome');assert.equal(nav('sms',true,true),'character');
+for(const id of ['phone-app-sms','phone-page-sms','sms-contact','sms-text','sms-thread','sms-send','sms-unread','sms-toast'])assert.ok(ids.includes(id),id);
+assert.ok(game.includes("api('/api/sms'"));assert.ok(game.includes("audio.play('sms'"));
 const mapMath=new Function(getPart('function minimapProject(','function minimapRoomShapes(')+'return {minimapProject,minimapEdge};')();
 let mp=mapMath.minimapProject(2,2,{x:2,z:2,yaw:0},10);assert.equal(mp[0],96);assert.equal(mp[1],96);
 mp=mapMath.minimapProject(0,-1,{x:0,z:0,yaw:0},10);assert.equal(mp[0],96);assert.equal(mp[1],86);
@@ -338,6 +345,7 @@ assert.ok(!game.includes('freeTool')&&!html.includes('free-pvp-mode'));
 assert.ok(game.includes("if(freeState){phone('inventory');return;}"));
 const freeKeyTest=new Function('assert',`
 let blocks=0,removals=0,freeState=null;
+const ridingTaxi=()=>freeState?.vehicleRole==='passenger',freeVehicleTarget=()=>null;let maps=0;const openTaxiMap=()=>maps++;
 const performance={now:()=>1000};
 const freeTakeBlock=()=>{blocks++;},freeEdit=op=>{if(op==='remove')removals++;};
 `+getPart('function freeKey(','let freeTextureKey=')+`
@@ -349,6 +357,7 @@ freeState.vehicle='car-1';
 for(const key of ['Digit0','Digit1','Digit2','Digit3','Digit4','Delete','KeyT','KeyB','KeyQ','KeyF','KeyG','KeyR','KeyW','Space'])assert.equal(freeKey(key),true);
 for(const key of ['KeyE','KeyV','KeyP','KeyI'])assert.equal(freeKey(key),false);
 assert.equal(freeKey('KeyH'),true);assert.equal(freeState.vehicleHintUntil,5000);
+freeState.vehicleRole='passenger';assert.equal(freeKey('KeyM'),true);assert.equal(maps,1);
 assert.equal(blocks,2);assert.equal(removals,1);
 freeState.vehicle=null;assert.equal(freeKey('Delete'),true);assert.equal(removals,2);
 `);
@@ -420,9 +429,13 @@ assert.ok(game.includes("if(slot==='block')freeTakeBlock();else chooseWeapon(slo
 assert.ok(game.includes("freeView.scene,torch")&&game.includes("false,true,null,torch")&&game.includes("scopeZoom,false,null,torch"));
 const flashlightUiTest=new Function('assert',`
  let flashlightOn=false,started=true,studioOpen=false;
+ const listeners=new Map(),timers=[];
+ const window={addEventListener(type,callback){listeners.set(type,callback);}};
+ const setInterval=(callback,delay)=>{timers.push({callback,delay});};
  const nodes={},$=id=>nodes[id]??={textContent:'',setAttribute(key,v){this[key]=v;},classList:{toggle(key,v){this[key]=v;}}};
  const showPhonePage=()=>{};
  `+getPart('function updateFlashlightUI(','// Free World is a separate')+`
+ assert.equal(listeners.get('sl-account-change'),resetSms);assert.equal(timers.length,1);assert.equal(timers[0].delay,2500);
  $('flashlight-toggle').onclick();assert.equal(flashlightOn,true);assert.equal($('flashlight-toggle')['aria-pressed'],'true');assert.equal($('phone-app-flashlight').classList['torch-active'],true);
  updateFlashlightUI();assert.equal(flashlightOn,true);
  $('flashlight-toggle').onclick();assert.equal(flashlightOn,false);assert.equal($('flashlight-toggle')['aria-pressed'],'false');
@@ -486,7 +499,7 @@ const villageRepairRouting=new Function('assert',`
  const calls=[],canPlay=()=>true,freeMove=()=>({action:'update'}),applyFreeSnapshot=()=>{},audio={play(){}},$=()=>({textContent:''});
  const playerEye=()=>[0,1,0],dir=()=>[1,0,0],FREE_LAYOUT={reach:8},freeOwn=b=>b?.ownerSlot===1;
  const freeRay=()=>picked?{id:picked.id}:null,freeRequest=async data=>{if(data.action!=='update')calls.push(data);return {};};
- `+getPart('function freeVehicleTarget(','function freeTarget(')+getPart('function freeRepairTarget(','function rebuildFreeObstacles(')+getPart('async function freeEdit(','function freePrimary(')+`
+ `+getPart('function rideTarget(','function freeTarget(')+getPart('function freeRepairTarget(','function rebuildFreeObstacles(')+getPart('async function freeEdit(','function freePrimary(')+`
  return (async()=>{
  const damaged={id:'building-0:1',building:'building-0',kind:'building-part',stage:4,bounds:[[1,0,0],[1,2,1]]};
  const intact={...damaged,id:'building-0:2',stage:0};
@@ -585,7 +598,7 @@ assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
  assert.ok(game.includes("if(freeState.seat)await freeEdit('stand')"));
  assert.ok(game.includes("else if(freeChairTarget(freeState))await freeEdit('sit')"));
  assert.ok(game.includes('!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition'));
- assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat)'));
+ assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[])'));
 }
 
 assert.ok(ids.includes('free-weather'));
@@ -609,7 +622,8 @@ const driveTest=new Function('assert',`
  document.hidden=false;document.hasFocus=()=>false;assert.deepEqual(freeDriveInput(),[0,0]);
  document.hasFocus=()=>true;playing=false;assert.deepEqual(freeDriveInput(),[0,0]);
  playing=true;freeState.editing=true;assert.deepEqual(freeDriveInput(),[0,0]);
- freeState.editing=false;state.vehicle=null;data=freeMove(state);
+ freeState.editing=false;state.vehicleRole='passenger';data=freeMove(state);assert.ok(!Object.hasOwn(data,'drive'));assert.equal(data.weapon,null);
+ state.vehicleRole=null;state.vehicle=null;data=freeMove(state);
  assert.equal(data.weapon,'rifle');assert.ok(!Object.hasOwn(data,'drive'));
  `);
 driveTest(assert);
@@ -625,7 +639,7 @@ const vehicleHintTest=new Function('assert',getPart('function vehicleHintVisible
  assert.equal(vehicleHintVisible({vehicle:'car-1'},1000),false);
  `);
 vehicleHintTest(assert);
-assert.ok(game.includes("hidden=!playing||!vehicleHintVisible(s,now)"));
+assert.ok(game.includes("hidden=!playing||(!vehicleHintVisible(s,now)&&s.vehicleRole!==\'passenger\')"));
 assert.ok(game.includes("s.vehicleHintUntil=performance.now()+4000"));
 assert.ok(game.includes("s.vehicleHintUntil=0"));
 console.log('Vehicle control introduction expires and can be recalled without resetting on polling');
@@ -635,7 +649,7 @@ console.log('Vehicle control introduction expires and can be recalled without re
 assert.ok(game.includes("({eye,target}=vehicleCameraPose(carPose,freeState.lookYaw||0,freeState.lookPitch||0))"));
 assert.ok(game.includes("vehicleOrbitPose(carPose,camYaw+(freeState.lookYaw||0),freeState.lookPitch||0)"));
 const independentLookTest=new Function('assert',`
- let posture=null,first=false,freeState={vehicle:'car',lookYaw:0,lookPitch:0,cameraDistance:4},player={yaw:.75,pitch:0};
+ let posture=null,first=false,footCameraMode=0,footCameraDistance=4,freeState={vehicle:'car',lookYaw:0,lookPitch:0,cameraDistance:4},player={yaw:.75,pitch:0};
  const setScopeZoom=()=>{};
  `+getPart('function changeView(){','function freeKey(')+`
  changeLook(120,50,.003);assert.ok(Math.abs(freeState.lookYaw+.36)<1e-8);
@@ -643,6 +657,9 @@ const independentLookTest=new Function('assert',`
  changeView();assert.equal(first,true);assert.equal(freeState.cameraDistance,null);
  changeLook(10000,10000,.003);assert.ok(Math.abs(freeState.lookYaw)<=Math.PI);assert.equal(freeState.lookPitch,1.25);
  freeState.vehicle=null;changeLook(10,20,.003);assert.ok(Math.abs(player.yaw-.72)<1e-8);assert.ok(Math.abs(player.pitch-.06)<1e-8);
+ changeView();assert.equal(first,false);assert.equal(footCameraMode,1);assert.equal(footCameraDistance,null);
+ changeView();assert.equal(first,false);assert.equal(footCameraMode,2);
+ changeView();assert.equal(first,true);assert.equal(footCameraMode,0);
  `);
 independentLookTest(assert);
 console.log('Vehicle mouse/touch look never modifies steering heading; view switch and pitch clamp verified');

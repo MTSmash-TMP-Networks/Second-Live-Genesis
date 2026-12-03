@@ -33,7 +33,7 @@ export { hotelOpenings } from './hotel_connections.js';
 import { CharacterStudio, createCharacter, animateCharacter, disposeCharacter } from './character.js';
 import { RoomModels, buildRoomMirror } from './room_customization.js';
 import { resetRoomAvatarPose, applyRoomAvatarPose, updateRoomAvatarProp, clearRoomAvatarProps } from './avatar_room_pose.js';
-export { resetRoomAvatarPose, applyRoomAvatarPose, updateRoomAvatarProp, clearRoomAvatarProps } from './avatar_room_pose.js';
+export { resetRoomAvatarPose, applyRoomAvatarPose, updateRoomAvatarProp, clearRoomAvatarProps, avatarPropGrips, syncAvatarWounds } from './avatar_room_pose.js';
 export { CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, CharacterStudio, createHotelNpc, animateCharacter, disposeCharacter } from './character.js';
 export { LOBBY_LAYOUT, LOBBY_CAPACITY, lobbyDoor, lobbyWalkable, lobbyDoorAt, freeWorldDoorAt } from './lobby_layout.js';
 export { PORTAL_SIDES };
@@ -292,6 +292,7 @@ export class RoomRenderer {
   }
 
   async loadRealism(manifest,path,loader,manager){
+    loader??=new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);
     this.realismStatus={...manifest.realism_status};
     // Do not display an unrelated outdoor HDRI behind the live world window.
     // Indoor environment lighting is loaded separately and remains intact.
@@ -609,6 +610,16 @@ export class RoomRenderer {
     this.roomIndoorLight=ceiling||lamp||(this.hotelLights||[]).some(h=>h.light.intensity>0);
     applyRoomDaylight(this,this.curtainProgress,decor);
   }
+  startHotelVideo(video,screen){
+    const root=this.models.tv_stand?.root;
+    if(!root||!Array.isArray(screen)||screen.length!==6||!screen.every(Number.isFinite))return false;
+    this.stopHotelVideo();
+    const [x,y,z,w,h,yaw]=screen,texture=new THREE.VideoTexture(video);texture.colorSpace=THREE.SRGBColorSpace;
+    const geometry=new THREE.PlaneGeometry(w,h),material=new THREE.MeshBasicMaterial({map:texture,toneMapped:false,side:THREE.FrontSide});
+    const mesh=new THREE.Mesh(geometry,material);mesh.name='Authorized hotel TV screen';mesh.position.set(x,y,z);mesh.rotation.y=yaw;
+    mesh.raycast=()=>{};root.add(mesh);this.hotelVideo={mesh,texture,geometry,material};return true;
+  }
+  stopHotelVideo(){const e=this.hotelVideo;if(!e)return;e.mesh.removeFromParent();e.texture.dispose();e.geometry.dispose();e.material.dispose();this.hotelVideo=null;}
   begin(){this.cursor=0;for(const m of Object.values(this.models))m.root.visible=false;for(const m of Object.values(this.contactShadows))m.visible=false;}
   chipGeometry(variant){
     const k=(variant||0)%4;if(!this.chipGeometries.has(k)){
@@ -746,3 +757,5 @@ export class RoomRenderer {
     }else this.renderer.render(scene,this.camera);
   }
 }
+
+export {createHospitalModule,updateHospitalModule,stepHospitalModule} from './village_interior.js';

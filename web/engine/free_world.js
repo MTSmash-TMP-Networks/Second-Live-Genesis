@@ -12,7 +12,7 @@ import {villageTreeParts} from './village_landscape.js';
 import {ShotEffects} from './shotfx.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
-import {resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps} from './avatar_room_pose.js';
+import {resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 const H=layout.half,Y=layout.height,G=layout.grid;
 const ICE_GATE={x:48,width:2,height:2.65};
@@ -337,8 +337,8 @@ export class FreeWorldView{
   this.trafficNight=darkness;
   this.village.forest.update(player,this.performance,now,view.radius);
   this.village.updateRange(player,view.radius);
-  this.village.roads.setNight(darkness,player,this.performance.carHigh<=12?4:this.performance.carHigh<=19?6:8);
-  this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),this.performance.carHigh<=12?2:4);
+  this.village.roads.setNight(darkness,player,8);
+  this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),6);
   return phase;
  }
  material(id,load,hp=100){
@@ -535,7 +535,7 @@ export class FreeWorldView{
   if(key===a.shadowKey)return;
   a.shadowKey=key;g.traverse(o=>{if(o.isMesh){o.castShadow=shadow&&!(Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent);o.receiveShadow=shadow;}});
  }
- step(dt,player,profile,third,models=null,weapon=null,seat=null){
+ step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[]){
   this.effects.update(dt);this.village.rubble.step(dt);this.village.step(dt);
   for(const {row,size} of this.models.physicsModels()){const a=row.rotation*Math.PI/360;this.models.drawBody(row.id,{p:[row.x,row.y+Math.max(.015,size[1]*row.extent)/2,row.z],q:[0,Math.sin(a),0,Math.cos(a)]},row.hp);}
   const now=performance.now(),t=1-Math.exp(-dt*12);this.preparePeerDetails(player,now);
@@ -553,7 +553,7 @@ export class FreeWorldView{
     // Articulate the skeleton during the collapse, freeze the final pose.
     const status=g.userData.realisticStatus||'placeholder';
     if(!pose.fallen||!a.rested||a.deathPoseStatus!==status){resetRoomAvatarPose(g);animateCharacter(g,dt,false,'walk');applyVillageDefeatPose(g,pose);a.rested=pose.fallen;a.deathPoseStatus=status;}
-    applyVillageStaffUniform(g,p.staffRole);this.peerShadow(a,distance);
+    applyVillageStaffUniform(g,p.staffRole);syncAvatarWounds(g,p.wounds);this.peerShadow(a,distance);
     continue;
    }
    if(p.slot<0){
@@ -616,13 +616,14 @@ export class FreeWorldView{
     if(!p.weapon&&hitAge>=.55)applyVillageActivity(g,p.activity,moving,animationDt);
    }
    if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
+   syncAvatarWounds(g,p.wounds);
    this.peerShadow(a,distance);
   }
   if(third&&profile){
    if(!this.local)this.local=this.avatar(profile);
    this.local.visible=true;const moving=Math.hypot(this.local.position.x-player.x,this.local.position.z-player.z)>.005;
    this.local.position.set(player.x,player.y,player.z);this.local.rotation.y=seat?.yaw??player.yaw;
-   resetRoomAvatarPose(this.local);animateCharacter(this.local,dt,!seat&&moving,player.stance);applyRoomAvatarPose(this.local,seat?{kind:'sit',hip:seat.hip}:null,seat?null:weapon,seat?Math.atan2(Math.sin(player.yaw-seat.yaw),Math.cos(player.yaw-seat.yaw)):0);updateRoomAvatarProp(this.local,models,seat?null:weapon);
+   resetRoomAvatarPose(this.local);animateCharacter(this.local,dt,!seat&&moving,player.stance);applyRoomAvatarPose(this.local,seat?{kind:'sit',hip:seat.hip}:null,seat?null:weapon,seat?Math.atan2(Math.sin(player.yaw-seat.yaw),Math.cos(player.yaw-seat.yaw)):0);updateRoomAvatarProp(this.local,models,seat?null:weapon);syncAvatarWounds(this.local,wounds);
   }else if(this.local)this.local.visible=false;
  }
  clear(){

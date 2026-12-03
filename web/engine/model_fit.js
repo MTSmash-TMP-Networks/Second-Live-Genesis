@@ -219,6 +219,28 @@ export function mountNativeDoors(root,{axis='x',side=1,kind='house',motion=1,nam
  }
  return doors;
 }
+// Hospital modules use explicitly authored door names, independent of the
+// exterior building's facade detection. Both the browser and build-time
+// collision generator use this exact metric door pose.
+export function hospitalModuleDoorRig(root,names){
+ root.updateWorldMatrix(true,true);
+ const leaves=names.map(name=>{
+  const node=root.getObjectByName(name);if(!node)throw Error('Missing hospital door '+name);
+  const b=visibleModelBounds(node),size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
+  if(b.isEmpty()||size.y<.85||size.y>3.4)throw Error('Invalid hospital door '+name);
+  const axis=size.x<size.z?'x':'z',across=axis==='x'?'z':'x';
+  if(size[axis]>.45||size[across]<.25||size[across]>2.5)throw Error('Invalid hospital door leaf '+name);
+  return {node,size,center,axis,across};
+ });
+ return leaves.map(({node,size,center,axis,across},i)=>{
+  const pivot=new THREE.Group();pivot.name='Hospital door pivot '+node.name;
+  root.add(pivot);pivot.position.copy(root.worldToLocal(center.clone()));pivot.updateWorldMatrix(true,false);pivot.attach(node);
+  const peers=leaves.filter((v,j)=>j!==i&&v.axis===axis&&Math.abs(v.center[axis]-center[axis])<.25&&Math.abs(v.center[across]-center[across])<2.8);
+  const sign=peers.length?(center[across]<peers[0].center[across]?-1:1):1;
+  const target=center.clone();target[across]+=sign*(size[across]+.065);
+  return {pivot,leaf:node,closed:pivot.position.clone(),open:root.worldToLocal(target),kind:'shop'};
+ });
+}
 export function poseNativeDoors(doors,open,t=1,destroyed=false){
  for(const d of doors||[]){
   d.pivot.visible=!destroyed;

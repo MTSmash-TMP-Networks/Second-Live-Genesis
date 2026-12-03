@@ -779,6 +779,9 @@ console.log('Village NPC continuous gait, animation blending and low-FPS playbac
  const fixedRoot=new THREE.Group(),fixed=new VillageRoads(fixedRoot,(r,p,s,m)=>{const o=new THREE.Mesh(cube,m);o.position.set(...p);o.scale.set(...s);r.add(o);return o;},{stableLighting:true});
  fixed.set(plan);const slots=fixed.lightPool.slice();
  fixed.setNight(1,{x:-65,z:-30});assert.ok(slots.every(l=>l.visible&&l.intensity>0));assert.ok(fixed.lights.every(l=>!l.visible));
+ fixed.setNight(1,{x:100,z:100},4);assert.ok(slots.every(l=>l.intensity===115),'all village lamps stay lit at distance');
+ fixed.setDamage({'lamp:0':0});assert.equal(slots.filter(l=>l.intensity>0).length,7);
+ fixed.setDamage({});assert.equal(slots.filter(l=>l.intensity>0).length,8);
  fixed.setNight(0,{x:100,z:100});assert.ok(slots.every(l=>l.visible&&l.intensity===0));
  fixed.set(plan.concat({x:-65,z:-1,w:3,d:18,kind:'path'}));assert.ok(slots.every(l=>l.parent===fixedRoot&&l.visible));
  fixed.clear();
@@ -827,7 +830,7 @@ console.log('Village streetlights: day/night, staggered coverage and scene rebui
 console.log('Village NPC cold start, stale simulation timestamps and initial display pose verified');
 
 
-import {villageReactionPose,applyVillageNpcReaction,resetRoomAvatarPose,applyRoomAvatarPose,applyVillageStaffUniform,applyVillageActivity} from './avatar_room_pose.js';
+import {villageReactionPose,applyVillageNpcReaction,resetRoomAvatarPose,applyRoomAvatarPose,applyVillageStaffUniform,applyVillageActivity,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds,clearAvatarWounds,avatarPropGrips} from './avatar_room_pose.js';
 {
  
 for(let frame=0;frame<=360;frame++){
@@ -975,6 +978,7 @@ import {VillageInterior,makeInteriorProp,interiorMaterials} from './village_inte
  row.roomLights={1:true,2:true};view.set([row]);view.setNight(1,{x:0,y:0,z:0});
  assert.equal(view.roomEntries.get(a.id).diffuser.emissiveIntensity,0);assert.ok(view.lightPool.every(l=>l.intensity===0));
  view.setNight(0,{x:2.4,y:0,z:0});assert.ok(view.lightPool[0].intensity>0);
+ view.setNight(1,{x:40,y:0,z:0});assert.ok(view.lightPool.some(l=>l.intensity>0),'switched-on room remains lit outside old 22m cutoff');
  view.setNight(0,{x:0,y:2.87,z:0});assert.ok(Math.abs(view.lightPool[0].position.y-5.09)<.001);
  view.set([]);view.setNight(1,{x:0,y:0,z:0});assert.equal(view.roomEntries.size,0);assert.ok(view.lightPool.every(l=>l.intensity===0));
 }
@@ -1549,7 +1553,7 @@ import {prepareTrafficSignal,applyTrafficSignal,prepareStreetLamp,batchStreetLam
  assert.equal(roads.lights.length,8);assert.ok(!roads.lampFallbackRoot.visible);
  assert.ok(roads.lampModelRoot.children.every(m=>m.isInstancedMesh&&m.count===8));
  roads.setNight(1,{x:-65,z:-30});assert.ok(roads.lightPool.every(l=>l.intensity>0));
- roads.clear();assert.equal(roads.lampModelRoot.children.length,0);assert.equal(roads.lightPool.length,4);cube.dispose();
+ roads.clear();assert.equal(roads.lampModelRoot.children.length,0);assert.equal(roads.lightPool.length,8);cube.dispose();
  assert.equal(signalColor('yellow backplate',[1,.8,0]),null);
  assert.equal(signalColor('lens amber',[1,.5,0]),'yellow');
  assert.equal(signalColor('unmarked',[.8,.02,.02]),'red');assert.equal(signalColor('unmarked',[.8,.35,.01]),'yellow');assert.equal(signalColor('unmarked',[.03,.8,.03]),'green');
@@ -1802,6 +1806,28 @@ console.log('Native warning lights preferred; measured cab roof fixture never fl
 
 import {configureHotelWindowCamera,applyRoomDaylight,hotelWindowCoverage,hotelWindowCovers,hotelWindowTextureTransform,hotelWindowNeedsRender,hotelWindowWorldPoint,HOTEL_WINDOW_DISPLAY,HOTEL_WINDOW_APERTURE_X,HOTEL_WINDOW_PLANE_X,HOTEL_WINDOW_WORLD} from './architecture.js';
 import {RoomRenderer} from './renderer.js';
+{
+ const renderer=Object.create(RoomRenderer.prototype),models={pistol:renderer.buildPistol(),rifle:renderer.buildRifle(),m16:renderer.buildM16()};
+ for(const kind of Object.keys(models)){
+  const avatar=createCharacter(DEFAULT_CHARACTER,{legacyOnly:true,visibleDistanceBody:true,lowDetail:true});
+  animateCharacter(avatar,.03,false,'walk');
+  const grips=avatarPropGrips(models[kind],kind);assert.ok(grips&&grips.right.length()>0);
+  assert.equal(!!grips.left,kind!=='pistol');
+  const left=avatar.userData.arms[0].quaternion.clone(),holder=updateRoomAvatarProp(avatar,models,kind);
+  assert.ok(holder?.visible);
+  if(kind==='pistol')assert.ok(avatar.userData.arms[0].quaternion.angleTo(left)<1e-6);
+  else assert.ok(holder.userData.supportError<.09,kind+' support wrist distance '+holder.userData.supportError);
+  const old=holder;resetRoomAvatarPose(avatar);animateCharacter(avatar,.03,true,'walk');assert.equal(updateRoomAvatarProp(avatar,models,kind),old);
+  const wounds=Array.from({length:8},(_,i)=>({id:i+1,zone:'torso',point:[0,1.3,-.13],direction:[0,0,1]}));
+  syncAvatarWounds(avatar,wounds);assert.equal(avatar.userData.avatarWounds.size,6);
+  const mark=avatar.userData.avatarWounds.get(8);assert.ok(mark?.parent&&mark.name.includes('8'));
+  syncAvatarWounds(avatar,wounds);assert.equal(avatar.userData.avatarWounds.get(8),mark);
+  syncAvatarWounds(avatar,[]);assert.equal(mark.parent,null);assert.equal(avatar.userData.avatarWounds.size,0);
+  clearRoomAvatarProps(avatar);disposeCharacter(avatar);
+ }
+ console.log('Avatar prop grip contact: pistol one hand; rifle/M16 two hands, stable reused holder; bounded impact stains');
+}
+
 {
  const camera=new THREE.PerspectiveCamera(65,1,.05,160),world=HOTEL_WINDOW_WORLD;
  for(const eye of [[0,1.65,0],[-4.3,1.65,-1],[-3.2,1.1,.7],[2,1.9,-2],[-4.7,.45,-4.5],[-4.7,2.5,4.5]]){
@@ -2285,3 +2311,24 @@ console.log('Burst rim sparks use bounded pooled particles without leaving rubbe
  assert.equal(marks.particles.count,0);marks.dispose();assert.equal(scene.children.length,0);
 }
 console.log('Tire burst emits bounded short-lived rubber fragments');
+
+import {createCockpitRig,poseCockpitSteering,collectCockpitInstruments,updateCockpit} from './free_traffic.js';
+{
+ const root=new THREE.Group(),wheel=new THREE.Group();wheel.name='Steering_Wheel';root.add(wheel);
+ wheel.position.set(-.4,.9,-.5);wheel.rotation.set(.21,.42,.18);
+ const rim=new THREE.Mesh(new THREE.TorusGeometry(.18,.02,8,32),new THREE.MeshStandardMaterial());
+ rim.rotation.set(0,Math.PI/2,0);rim.position.set(.03,.07,.08);wheel.add(rim);
+ const gauge=new THREE.Mesh(new THREE.BoxGeometry(.1,.04,.01),new THREE.MeshStandardMaterial());gauge.name='Speedometer';root.add(gauge);
+ const original=gauge.material,owned=new Set(),rig=createCockpitRig(root,{eye:[-.4,1.3,0]});
+ assert.ok(rig&&Math.abs(rig.axis.x)>.95,'Measure the authored wheel plane, not a hardcoded Z axis');
+ const center=rim.getWorldPosition(new THREE.Vector3()),base=wheel.quaternion.clone(),position=wheel.position.clone();
+ poseCockpitSteering(rig,.40);assert.ok(base.angleTo(wheel.quaternion)>1);
+ assert.ok(rim.getWorldPosition(new THREE.Vector3()).distanceTo(center)<1e-6,'Rotation preserves the off-centre hub');
+ poseCockpitSteering(rig,-.40);assert.ok(rig.angle>0);
+ poseCockpitSteering(rig,0);assert.ok(wheel.quaternion.angleTo(base)<1e-6&&wheel.position.distanceTo(position)<1e-6);
+ collectCockpitInstruments(rig,owned);assert.notEqual(gauge.material,original);
+ updateCockpit(rig,true,true,12,1);assert.ok(gauge.material.emissiveIntensity>.5);assert.equal(original.emissiveIntensity,1);
+ updateCockpit(rig,true,false,0,1);assert.equal(gauge.material.emissiveIntensity,0);
+ rim.geometry.dispose();rim.material.dispose();gauge.geometry.dispose();original.dispose();for(const m of owned)m.dispose();
+}
+console.log('Cockpit authored rotation axis, geometric hub, bidirectional steering and isolated powered instrument lights verified');

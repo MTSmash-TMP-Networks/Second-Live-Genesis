@@ -6,6 +6,20 @@ on:
     paths:
       - 'scripts/download_vehicle_audio.py'
       - 'scripts/building_model_smoke.mjs'
+      - 'scripts/hotel_window_browser_smoke.mjs'
+      - 'scripts/realistic_avatar_browser_smoke.mjs'
+      - 'web/engine/avatar_room_pose.js'
+      - 'web/engine/village_landscape.js'
+      - 'web/engine/village_interior.js'
+      - 'web/engine/street_models.js'
+      - 'medical_service.py'
+      - 'free_traffic.py'
+      - 'traffic_flow.py'
+      - 'web/engine/free_traffic.js'
+      - 'web/game.js'
+      - 'web/index.html'
+      - 'server.py'
+      - 'compose.yaml'
       - 'web/engine/model_fit.js'
       - '.github/workflows/game-full-checks.yml'
 permissions:
@@ -25,6 +39,7 @@ jobs:
           python-version: '3.13'
       - run: python -m compileall -q .
       - run: |
+          python -m unittest discover -s tests -p test_distributed_world.py
           python -m unittest discover -s tests -p test_updater.py
           python -m unittest discover -s tests -p test_host_lifecycle.py
           python -m unittest discover -s tests -p test_restart_updater.py
@@ -50,6 +65,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Authenticated Chromium WebGL hotel window
         run: node scripts/hotel_window_browser_smoke.mjs http://127.0.0.1:8765
+      - name: Authenticated Chromium original avatar and weapon contact
+        run: node scripts/realistic_avatar_browser_smoke.mjs http://127.0.0.1:8765
       - name: Save Chromium diagnostics
         if: always()
         uses: actions/upload-artifact@v4

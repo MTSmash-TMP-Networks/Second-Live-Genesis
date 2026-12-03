@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.15.84
+
+- Consolidate player SMS, camera smoothing, measured weapon grips, handbrake oversteer and positional multiplayer audio from the 0.15.83 candidate.
+- Synchronize destructible street lamps and signals, keep village lighting active at longer distances, and stage ambulance rescues with two paramedic avatars.
+- Add passenger seats and NPC taxi destination selection along existing traffic routes.
+- Add optional hotel TV with an official YouTube player or an operator-authorized direct video source. No permanent ntv live source is configured by default.
+- Preserve the isolated distributed-world and community builder foundations. The hospital interior, production mesh, rear seats and general taxi routing are not part of this release.
+
+## 0.15.83
+
+- Fit remote/local avatar palms and two-bone arms to the actual visual prop mesh. Single-hand pistol and two-handed rifle/M16; articulate available original finger joints; cache the grip fit.
+- Synchronize bounded non-graphic skin/clothing impact stains at avatar-local hit positions and preserve them until respawn or medical recovery.
+- Cycle first-person, near shoulder and farther third-person cameras with V; use collision-aware inward snap and smooth outward recovery. Retain the existing independent vehicle cockpit/chase camera.
+- Add server-local virtual SMS app, private account-scoped SQLite inbox, contact selector, unread count, notification banner and original two-tone sound. No external SMS delivery.
+- Add offline and authenticated Chromium tests for original avatar/prop contact, private SMS persistence and isolation, camera switching and impact cleanup.
+
+
 ## 0.15.82
 
 - Keep remote human players visible even before their original avatar loads. Extend real-avatar eligibility to 65 m while retaining detail budgets, and maintain inexpensive visible distance avatars to the camera range.

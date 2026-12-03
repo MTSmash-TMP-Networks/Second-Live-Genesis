@@ -209,10 +209,11 @@ export function prepareRealistic(root,a,options,studio=false){
    const {parts,morphMeshes}=prepareMaterials(model,!!template);
    let idle=findClip(animations,'idle'),walk=findClip(animations,'walk');
    if(!idle||!walk)throw Error('Bewegungsanimationen fehlen');
-   // A world-driven NPC must not also translate inside the native walk cycle.
-   if(u.hotelNpc||u.villageNpc){idle=stabilizePatrolClip(idle,model);walk=stabilizePatrolClip(walk,model);}
+   // All world-driven avatars (including players) use in-place gait.
+   // Strip horizontal root motion while preserving vertical gait and bones.
+   idle=stabilizePatrolClip(idle,model);walk=stabilizePatrolClip(walk,model);
    const mixer=new THREE.AnimationMixer(model),actions={idle:mixer.clipAction(idle),walk:mixer.clipAction(walk)};
-   for(const id of ['run','crouch','crouchwalk']){let clip=findClip(animations,id);if(clip){if(u.villageNpc)clip=stabilizePatrolClip(clip,model);actions[id]=mixer.clipAction(clip);}}
+   for(const id of ['run','crouch','crouchwalk']){let clip=findClip(animations,id);if(clip){clip=stabilizePatrolClip(clip,model);actions[id]=mixer.clipAction(clip);}}
    if(u.hotelNpc){
     const wave=findClip(animations,'wave');
     if(wave){

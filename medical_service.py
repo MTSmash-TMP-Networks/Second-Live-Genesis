@@ -56,18 +56,87 @@ def hospital_at(x, z, native_profiles=None):
             'modelFit':{'hospital':spec}}
 
 
+def hospital_module_layout(station,profile):
+    """Transform actual metric module collision tiles to the shared world.
+
+    Modules are installed only after the build provides a verified layout.
+    All rotation is exact quarter-turn math; no guessed rotated AABBs.
+    """
+    if not station or not profile:return [],{}
+    origin=station['origin'];rows=[];states={}
+    for item in profile['layout']['modules']:
+        module=profile['modules'][item['asset']];q=item['quarter']
+        c,s=((1,0),(0,1),(-1,0),(0,-1))[q]
+        position=[origin[i]+item['position'][i] for i in range(3)]
+        ident='hospital-module:'+item['id']
+        def point(v):
+            return [position[0]+c*v[0]+s*v[2],position[1]+v[1],position[2]-s*v[0]+c*v[2]]
+        def box(bounds):
+            b,d=bounds
+            corners=[point([b[0]+x*d[0],b[1]+y*d[1],b[2]+z*d[2]]) for x in (0,1) for y in (0,1) for z in (0,1)]
+            lo=[min(p[i] for p in corners) for i in range(3)]
+            hi=[max(p[i] for p in corners) for i in range(3)]
+            return [[round(v,5) for v in lo],[round(hi[i]-lo[i],5) for i in range(3)]]
+        def collision(state):
+            return [{'id':ident+':'+str(i),'kind':'hospital-interior','hp':100,'solid':True,'constructionTile':True,'cabinTile':True,
+                     'bounds':box(g['bounds']),'pieces':[{'bounds':box(p['bounds'])} for p in g['pieces']]}
+                    for i,g in enumerate(module[state])]
+        door_names=[d['name'] for d in module.get('doors',[])]
+        row={'id':ident,'asset':item['asset'],'hash':module['nativeHash'],'position':position,'yaw':q*math.pi/2,'doorNames':door_names}
+        if door_names:
+            triggers=[]
+            for d in module['doors']:
+                lo=[d['min'][i]-(.23 if i!=1 else .05) for i in range(3)]
+                size=[d['max'][i]-d['min'][i]+(.46 if i!=1 else .10) for i in range(3)]
+                triggers.append(box([lo,size]))
+            row['door']={'open':False,'enabled':True,'triggers':triggers,'bounds':triggers[0]}
+        rows.append(row);states[ident]={'closed':collision('closed'),'open':collision('open') if door_names else None}
+    return rows,states
+
+
+def hospital_wing_architecture(station,profile):
+    if not station or not profile:return []
+    origin=station['origin']
+    return [{**a,'id':'hospital-wing:'+a['id'],
+             'bounds':[[round(v+origin[i],5) for i,v in enumerate(a['bounds'][0])],a['bounds'][1][:]]}
+            for a in profile['layout']['architecture']]
+
+
+def expand_hospital_plot(station,profile):
+    if not profile:return
+    b,s=station['bounds'];q,d=profile['layout']['bounds'];origin=station['origin']
+    q=[q[i]+origin[i] for i in range(3)]
+    lo=[min(b[i],q[i]-(.5 if i!=1 else 0)) for i in range(3)]
+    hi=[max(b[i]+s[i],q[i]+d[i]+(.5 if i!=1 else 0)) for i in range(3)]
+    station['bounds']=[lo,[hi[i]-lo[i] for i in range(3)]]
+
+
 def choose_hospital(world):
     from free_world import block_bounds
-    occupied = [p['bounds'] for p in world.solid_rows()]
+    occupied = [p['bounds'] for p in world.solid_rows() if p.get('kind')!='street-furniture']
+    occupied.extend(p['bounds'] for p in getattr(world,'street_furniture',{}).values())
     occupied.extend(block_bounds(b) for b in world.blocks.values())
     service = world.traffic.service
     if service and service.station:
         occupied.append(service.station['bounds'])
     # Reserve an unused, level site near a road without replacing scenery.
-    for x,z in ((-33.,-93.),(-9.,-93.),(15.,-93.),(-30.,18.),
-                (-24.,84.),(-24.,108.),(27.,15.),(42.,18.),(18.,-30.)):
+    preferred=((-33.,-93.),(-9.,-93.),(15.,-93.),(-30.,18.),
+               (-24.,84.),(-24.,108.),(27.,15.),(42.,18.),(18.,-30.))
+    # Keep the old sites first, then test nearby alternatives without
+    # overlapping roads, persistent builds, poles or the workshop.
+    candidates=list(preferred)
+    candidates.extend((x+dx,z+dz) for dx,dz in ((4,0),(-4,0),(0,4),(0,-4),(8,0),(-8,0),(0,8),(0,-8),(8,8),(-8,8),(8,-8),(-8,-8),(0,12),(0,-12)) for x,z in preferred)
+    candidates.extend((float(x),float(z)) for z in (-104,-96,-52,-44,-36,-12,4,12,22,82,94,106,118) for x in (-48,-36,-24,-12,12,24,36,48))
+    interior=getattr(world,'native_buildings',{}).get('hospitalInterior')
+    if interior:
+        extra=[(float(x),float(z)) for x in range(-120,110,6) for z in range(-120,121,6)]
+        extra.sort(key=lambda p:min(math.dist(p,q) for q in preferred))
+        candidates.extend(extra)
+    for x,z in candidates:
         station = hospital_at(x,z,getattr(world,'native_buildings',{}).get('service'))
+        expand_hospital_plot(station,interior)
         b,s = station['bounds']
+        if any(b[i]<-149.5 or b[i]+s[i]>149.5 for i in (0,2)):continue
         if any(overlap_box(b,s,*box) for box in occupied):
             continue
         if any(world.terrain.height(xx,zz)>.08 or world.terrain.water(xx,zz)>0
@@ -97,15 +166,102 @@ class MedicalService:
         self.collision_shape=service_vehicle_shape(world,'ambulance');self.bodyState={}
         init_service_health(self)
         self.station=choose_hospital(world)
+        self.interior_profile=getattr(world,'native_buildings',{}).get('hospitalInterior')
+        self.interior,self.interior_states=hospital_module_layout(self.station,self.interior_profile)
+        self.interior_architecture=hospital_wing_architecture(self.station,self.interior_profile)
+        self.interior_static=[{**a,'kind':'hospital-interior','hp':100,'constructionTile':True,'cabinTile':True,'pieces':[{'bounds':a['bounds']}]} for a in self.interior_architecture if a.get('solid')]
+        if self.station and self.interior:
+            self.station['interior']=self.interior
+            self.station['interiorArchitecture']=self.interior_architecture
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
         self.yaw=0.;self.speed=0.;self.phase='idle';self.patient=None
         self.path=[];self.search=None;self.walk_search=None;self.walk_patient=None
         self.last=world.clock();self.retry=0.;self.until=0.;self.blocked_for=0.
         self.plan_at=0.;self.walk_at=0.;self.reason='idle';self.job=0
-        self.load_from=None;self.load_to=None;self.load_yaw=0.
+        self.load_from=None;self.load_to=None;self.load_yaw=0.;self.load_duration=None
+
+    def interior_solids(self):
+        return self.interior_static+[p for row in self.interior for p in self.interior_states[row['id']]['open' if row.get('door',{}).get('open') else 'closed']]
+
+    def interior_support(self,x,z,reference):
+        from village_structure import construction_support
+        if not self.interior:return -math.inf
+        b,d=self.station['bounds']
+        if not b[0]<=x<=b[0]+d[0] or not b[2]<=z<=b[2]+d[2]:return -math.inf
+        return max((construction_support(p,x,z,reference) for p in self.interior_solids()),default=-math.inf)
+
+    def set_interior_door(self,item,opened):
+        from village_structure import walker_overlap
+        door=item['door']
+        if opened==door['open']:return True
+        candidate=self.interior_states[item['id']]['open' if opened else 'closed']
+        for actor in [*self.world.players.values(),*self.world.village.npcs]:
+            if actor.get('vehicle') or actor.get('hp',100)<=0:continue
+            b,s=self.world.body_box(actor['position'])
+            if any(walker_overlap(b,s,p) for p in candidate):return False
+        door['open']=opened;self.world.revision+=1
+        return True
+
+    def install_interior_staff(self,now):
+        if not self.interior:return
+        origin=self.station['origin'];routes=self.interior_profile['layout']['routes']
+        roles=[('Empfang','reception',14,False),('Pflegekraft','ward-0',5,False),('Arzt','theatre-0',13,False),('Pflegekraft Obergeschoss','ward-1',4,False),('Arzt Obergeschoss','theatre-1',18,False),('Patient','ward-0',2,True),('Patient Obergeschoss','ward-1',3,True)]
+        for i,(name,key,model,visitor) in enumerate(roles):
+            path=routes[key][-43:-26] if visitor else routes[key][-24:]
+            path=[[round(v+origin[j],5) for j,v in enumerate(p)] for p in path]
+            if len(path)<3:continue
+            home=path[-1]
+            if self.world.blocked(home) or any(math.dist(home,n['position'])<.8 for n in self.world.village.npcs if n['hp']>0):continue
+            npc={'slot':-800-i,'nickname':name,'avatar':{'model':model,'height':1,'beard':0,'top':1 if visitor else 2,'topColor':2 if visitor else 0,'trousers':1,'trousersColor':3},
+                 'hospitalRole':key,'hospitalRoute':path,'hospitalIndex':len(path)-2,'hospitalDirection':-1,'hospitalWait':now+2.,
+                 'position':home[:],'home':home[:],'yaw':0.,'stance':'walk','weapon':None,'hp':100,'life':1,'score':0,
+                 'target':None,'velocity':[0.,0.,0.],'moving':False,'trail':[],'route':0,'patrol_turn_until':0.,
+                 'next_action':now,'respawn':0.,'dead_at':None,'shot_seq':0,'shot':None,'hit_seq':0,'hit_zone':None,'hit_at':None,'injured_legs':[],'stagger_until':0.,
+                 'visit_building':None,'visit_elapsed':0.,'visit_after':math.inf,'visit_index':-1,'visit_wait':0.,'activity':None}
+            self.world.village.npcs.append(npc)
+
+    def staff_step(self,npc,now,dt,players):
+        if not npc.get('hospitalRole'):return False
+        npc.update(target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=None)
+        if now<npc.get('hospitalWait',0.) or now<npc.get('stagger_until',0.):return True
+        p=npc['position']
+        if not any(math.dist(p,r['position'])<45. for r in players.values()):return True
+        route=npc['hospitalRoute'];i=npc['hospitalIndex'];goal=route[i]
+        if math.dist(p,goal)<.075:
+            direction=npc['hospitalDirection']
+            if i+direction<0 or i+direction>=len(route):
+                direction=-direction;npc['hospitalDirection']=direction;npc['hospitalWait']=now+2.+abs(npc['slot'])%3
+            npc['hospitalIndex']=i+direction
+            return True
+        from free_world import distance_to_box
+        eye=[p[0],p[1]+1.2,p[2]]
+        for item in self.interior:
+            door=item.get('door')
+            if door and not door['open'] and any(distance_to_box(eye,*b)<1.1 and abs(p[1]-b[0][1])<.85 for b in door['triggers']):
+                self.set_interior_door(item,True)
+        from village_maintenance import pedestrian_step
+        pedestrian_step(self.world,npc,goal,dt,now,1.05,avoid_npcs=True)
+        return True
+
+    def interior_scene_key(self):
+        return tuple((r['id'],bool(r.get('door',{}).get('open'))) for r in self.interior)
+
+    def toggle_interior_door(self,player,key,now):
+        from free_world import need, distance_to_box
+        from village_structure import walker_overlap
+        item=next((r for r in self.interior if r['id']==key and r.get('door')),None)
+        need(item is not None,'Krankenhaustuer nicht vorhanden',404)
+        need(not player.get('vehicle') and not player.get('seat') and player.get('hp',100)>0,'Tuer nicht erreichbar',409)
+        need(now-player['edit_at']>=.12,'Bitte kurz warten',429)
+        door=item['door'];eye=[player['position'][0],player['position'][1]+1.4,player['position'][2]]
+        need(any(distance_to_box(eye,*b)<=3.2 and abs(player['position'][1]-b[0][1])<=.85 for b in door['triggers']),'Tuer ausser Reichweite')
+        opened=not door['open']
+        need(self.set_interior_door(item,opened),'Tuerdurchgang blockiert',409)
+        player['edit_at']=now
+        return 'Tuer geoeffnet' if opened else 'Tuer geschlossen'
 
     def solids(self):
-        return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0] if self.station else []
+        return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0]+self.interior_solids() if self.station else []
 
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p
@@ -124,6 +280,7 @@ class MedicalService:
         from vehicle_dynamics import snapshot_body
         from vehicle_handling import tire_snapshot
         if not self.station:return None
+        rescue=self.rescue_pose(self.world.clock())
         return {'id':'ambulance',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,
                 'speed':self.speed,**({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
                 'driverSlot':self.manualCar.get('seatSlot') if getattr(self,'manualCar',None) else None,
@@ -133,16 +290,63 @@ class MedicalService:
                 'target':self.patient['slot'] if self.patient else None,'job':self.job,
                 'queued':sum(n.get('medicalState') in ('waiting','loading') for n in self.world.village.npcs),
                 **self.collision_shape,**snapshot_body(getattr(self,'manualCar',None) or self.bodyState),**tire_snapshot(getattr(self,'manualCar',None) or {}),
-                'stretcher':self.carry_pose(self.patient,self.world.clock()),'stretcherYaw':self.load_yaw}
+                'stretcher':rescue['stretcher'] if rescue else self.carry_pose(self.patient,self.world.clock()),
+                'stretcherYaw':rescue['yaw'] if rescue else self.load_yaw,'rescue':rescue}
 
     def carry_pose(self,npc,now):
         if self.phase!='loading' or npc is None or self.patient is not npc or self.load_from is None:return None
+        rescue=self.rescue_pose(now)
+        if rescue is not None:return rescue['patient']
         if self.hp<=0 and self.destroyed_at is not None:now=min(now,self.destroyed_at)
         progress=max(0.,min(1.,1.-(self.until-now)/LOAD_TIME))
         t=progress*progress*(3.-2.*progress)
         q=[a+(b-a)*t for a,b in zip(self.load_from,self.load_to)]
         q[1]=max(q[1],self.world.terrain.height(q[0],q[2])+.5*min(1.,progress*5.))
         return q
+
+    def rescue_pose(self,now):
+        """One shared timeline, including a stationary casualty before pickup.
+
+        Crew members are cosmetic service actors, not independent pathfinding
+        NPCs. Both grips follow the same stretcher position on every client.
+        """
+        if self.phase!='loading' or self.patient is None or self.load_duration is None or self.load_from is None:return None
+        if self.hp<=0 and self.destroyed_at is not None:now=min(now,self.destroyed_at)
+        walk=(self.load_duration-3.0)/2.
+        age=max(0.,min(self.load_duration,self.load_duration-(self.until-now)))
+        start,dest=self.load_to,self.load_from
+        def blend(a,b,t):
+            t=max(0.,min(1.,t))
+            return [x+(y-x)*t for x,y in zip(a,b)]
+        # Rear-door area -> patient -> kneel/lift -> carry back -> load.
+        if age<.5:
+            stage='exit';q=start[:];height=.60;moving=False
+        elif age<.5+walk:
+            stage='approach';q=blend(start,dest,(age-.5)/walk);height=.60;moving=True
+        elif age<2.+walk:
+            stage='lift';q=dest[:];u=(age-.5-walk)/1.5
+            height=.60*(1.-max(0.,1.-abs(2*u-1.)));moving=False
+        elif age<2.+2*walk:
+            stage='carry';q=blend(dest,start,(age-2.-walk)/walk);height=.60;moving=True
+        else:
+            stage='load';u=max(0.,min(1.,age-(2.+2*walk)))
+            q=blend(start,[start[0]-math.sin(self.yaw)*1.15,start[1],start[2]-math.cos(self.yaw)*1.15],u)
+            height=.60+.18*u;moving=False
+        ground=self.world.terrain.height(q[0],q[2])
+        q[1]=max(ground,dest[1] if stage=='lift' else ground)+height
+        # The existing stretcher mesh is centered .65 m behind the
+        # lying avatar's origin. Two crew stand beyond its opposite ends.
+        yaw=self.load_yaw;dx,dz=math.sin(yaw),math.cos(yaw)
+        crew=[]
+        for i,k in enumerate((-.54,1.84)):
+            x,z=q[0]+dx*k,q[2]+dz*k
+            y=self.world.terrain.height(x,z)
+            crew.append({'id':i,'position':[x,y,z],'yaw':yaw+(math.pi if i==0 else 0.),
+                         'moving':moving,'bend':max(0.,1.-height/.60) if stage=='lift' else 0.})
+        patient=None
+        if stage in ('carry','load'):patient=q[:]
+        elif stage=='lift' and age>=1.25+walk:patient=q[:]
+        return {'stage':stage,'stretcher':q,'yaw':yaw,'crew':crew,'patient':patient}
 
     def begin_load(self,now,parts):
         npc=self.patient
@@ -154,10 +358,13 @@ class MedicalService:
         yaw=yaw_to(dest,self.position)
         if not self.clear(self.position,yaw,parts) or not self.pickup_clear(self.position,dest,parts):
             return False
-        self.yaw=yaw;self.load_yaw=npc['yaw'];self.load_from=dest[:]
-        self.load_to=[self.position[0]+math.sin(yaw)*2.9,self.position[1]+.60,
+        self.yaw=yaw;self.load_from=dest[:]
+        self.load_to=[self.position[0]+math.sin(yaw)*2.9,self.position[1],
                       self.position[2]+math.cos(yaw)*2.9]
-        npc['medicalState']='loading';self.phase='loading';self.until=now+LOAD_TIME
+        self.load_yaw=yaw_to(self.load_to,dest)
+        distance=math.hypot(self.load_from[0]-self.load_to[0],self.load_from[2]-self.load_to[2])
+        self.load_duration=3.+2.*max(.8,distance/1.35)
+        npc['medicalState']='loading';self.phase='loading';self.until=now+self.load_duration
         self.reason='loading'
         return True
 
@@ -255,6 +462,7 @@ class MedicalService:
         if self.phase=='pickup':
             self.patient.update(medicalState='waiting',medicalRetry=now+12.)
             self.patient=None;self.phase='idle';self.reason='pickup-blocked'
+            self.load_from=None;self.load_to=None;self.load_duration=None
         else:
             self.retry=now+2.;self.reason='return-route-blocked'
 
@@ -278,17 +486,31 @@ class MedicalService:
     def discharge(self,npc,now):
         p=self.station['exit'][:]
         world=self.world
-        candidates=[p]+[[p[0]+a,0.,p[2]+b] for a,b in ((1,0),(-1,0),(0,1),(0,-1),(2,0),(-2,0))]
+        wing_path=[]
+        if self.interior:
+            # Release the recovered patient from a real ground-floor ward
+            # and follow the verified reverse route through the entrance.
+            origin=self.station['origin']
+            path=[[round(v+origin[i],5) for i,v in enumerate(q)] for q in self.interior_profile['layout']['routes']['ward-0']]
+            for item in self.interior:
+                if item['id'] in ('hospital-module:entry','hospital-module:ward-0') and item.get('door'):
+                    if not self.set_interior_door(item,True):return False
+            for index in range(len(path)-1,max(0,len(path)-24),-1):
+                q=path[index]
+                if not world.blocked(q) and not any(r.get('hp',100)>0 and math.dist(q,r['position'])<.8 for r in [*world.players.values(),*world.village.npcs]):
+                    p=q;wing_path=path[:index+1][::-1];break
+            if not wing_path:return False
+        candidates=[p] if wing_path else [p]+[[p[0]+a,0.,p[2]+b] for a,b in ((1,0),(-1,0),(0,1),(0,-1),(2,0),(-2,0))]
         for q in candidates:
-            q[1]=world.village.walk_height(q[0],q[2])
+            q[1]=world.village.walk_height(q[0],q[2],q[1] if wing_path else None)
             if world.blocked(q) or any(r.get('hp',100)>0 and not r.get('vehicle') and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.8 for r in [*world.players.values(),*world.village.npcs]):
                 continue
             npc.update(hp=100,life=npc['life']+1,position=q,dead_at=None,respawn=0.,
                        target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,
-                       trail=[],hit_seq=0,hit_zone=None,hit_at=None,injured_legs=[],stagger_until=0.,
+                       trail=[],hit_seq=0,hit_zone=None,hit_at=None,wounds=[],injured_legs=[],stagger_until=0.,
                        visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,
                        vehicleDownAt=None,vehicleDownUntil=0.,patrol_turn_until=0.,
-                       medicalState='returning',medicalPath=None,medicalRetry=now,medicalBlocked=0.)
+                       medicalState='returning',medicalPath=wing_path[:] if wing_path else None,medicalWingExit=bool(wing_path),medicalRetry=now,medicalBlocked=0.)
             npc.pop('medicalInCar',None)
             if npc.get('driverCar'):npc['home']=[-60.43,.075,-8.]
             return True
@@ -331,7 +553,9 @@ class MedicalService:
         p=npc['position']
         while path and math.hypot(p[0]-path[0][0],p[2]-path[0][2])<.07:path.pop(0)
         if not path:
-            npc.update(medicalState=None,medicalPath=None,medicalBlocked=0.)
+            if npc.pop('medicalWingExit',False):
+                npc.update(medicalPath=None,medicalRetry=now,medicalBlocked=0.)
+            else:npc.update(medicalState=None,medicalPath=None,medicalBlocked=0.)
             return True
         goal=path[0];dx,dz=goal[0]-p[0],goal[2]-p[2]
         dist=math.hypot(dx,dz);step=min(dist,dt*1.35)
@@ -399,7 +623,7 @@ class MedicalService:
                 car.pop('medicalSlot',None);car['driverDefeatedAt']=None
             self.patient.pop('medicalInCar',None)
             self.patient['medicalState']='onboard';self.phase='transport'
-            self.load_from=None;self.load_to=None
+            self.load_from=None;self.load_to=None;self.load_duration=None
             self.retry=now;self.plan(now);return
         if self.phase=='treating' and now>=self.until:
             if not station_ready(self.station,'hospital'):
