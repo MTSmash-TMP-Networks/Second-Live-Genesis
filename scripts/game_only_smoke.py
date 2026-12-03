@@ -164,6 +164,21 @@ class GameOnlyTest(unittest.TestCase):
             self.assertTrue(any(n.get('driverCar')==taxi['id'] for n in entered['npcs']))
             self.assertIsNone(row['weapon'])
             with self.assertRaises(CaptureError):req('b',b,'vehicle_enter',id=taxi['id'])
+            # The second authenticated player may ride, but cannot steer or
+            # replace the driver. Exiting must not release the driver's seat.
+            boarded=req('b',b,'vehicle_ride',id=taxi['id'])
+            self.assertEqual(boarded['vehicleRole'],'passenger')
+            self.assertEqual(taxi['passenger'],'b')
+            self.assertEqual(taxi['owner'],'a')
+            self.assertEqual(next(x for x in boarded['vehicles'] if x['id']==taxi['id'])['passengerSlot'],1)
+            previous=list(taxi['input'])
+            rejected=req('b',b,'drive_input',vehicleId=taxi['id'],driveSeq=99,drive=[1,1])
+            self.assertFalse(rejected['applied']);self.assertEqual(taxi['input'],previous)
+            req('b',b,'update',drive=[1.,1.])
+            self.assertEqual(taxi['input'],previous)
+            with self.assertRaises(CaptureError):req('b',b,'taxi_destination',destination=[0,0])
+            self.assertIsNone(req('b',b,'vehicle_exit')['vehicle'])
+            self.assertIsNone(taxi.get('passenger'));self.assertEqual(taxi['owner'],'a')
             with self.assertRaises(CaptureError):req('a',a,'sit',id='missing')
             with self.assertRaises(CaptureError):req('a',a,'update',drive=[10,0])
             other['position']=[0.,0.,146.]
@@ -371,6 +386,28 @@ class GameOnlyTest(unittest.TestCase):
         for _ in range(16):step(c,.5,1.)
         self.assertLessEqual(abs(c['speed']*c['yawRate']),9.0)
         self.assertGreater(c['slip'],.05)
+
+    def test_npc_taxi_destination_and_release(self):
+        from free_world import FreeWorld
+        from game_accounts import DEFAULT_AVATAR
+        with tempfile.TemporaryDirectory() as tmp:
+            now=[100.]
+            w=FreeWorld(tmp,lambda:now[0])
+            session=w.enter('rider',{'slot':0,'nickname':'Rider','avatar':DEFAULT_AVATAR})
+            row=w.players['rider'];t=w.traffic
+            car=next(c for c in t.cars.values() if t.taxi_available(c))
+            car['speed']=0.
+            p=t.safe_exit(w,car,'rider');self.assertIsNotNone(p)
+            row['position']=p
+            t.ride(w,'rider',row,{'id':car['id']},now[0])
+            self.assertEqual(row['vehicleRole'],'passenger');self.assertTrue(car['taxiWait']);self.assertTrue(car['npc'])
+            route=t.routes[car['route']];x,z,_=route.sample(car['d']+24)
+            t.taxi_destination(w,'rider',row,{'destination':[x,z]},now[0])
+            self.assertIsNotNone(car.get('taxiDropoffD'));self.assertFalse(car['taxiWait'])
+            self.assertLessEqual(math.dist(car['taxiDestination'],[x,z]),55)
+            with self.assertRaises(CaptureError):t.taxi_destination(w,'rider',row,{'destination':[151,0]},now[0])
+            w.disconnect('rider')
+            self.assertIsNone(car.get('passenger'));self.assertIsNone(car.get('taxiDropoffD'));self.assertTrue(car['npc'])
 
     def test_remote_shot_event_excludes_sender_and_expires(self):
         from free_world import FreeWorld

@@ -1052,7 +1052,7 @@ class Traffic:
         c=self.cars[key]
         need(c.get('sinkingAt') is None,'Fahrzeug hat Wasserschaden - keine Reparatur im Wasser')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
-        need(c['owner'] is None and not c.get('eventDriver') and abs(c['speed'])<.5,'Fahrzeug muss unbesetzt und angehalten sein')
+        need(c['owner'] is None and not c.get('passenger') and not c.get('eventDriver') and abs(c['speed'])<.5,'Fahrzeug muss unbesetzt und angehalten sein')
         now=self.last
         need(c.get('fireAt') is None or c.get('explodedAt') is not None and now-c['explodedAt']>=WRECK_FIRE_SECONDS,'Fahrzeug brennt - Abstand halten')
         need(self.in_reach(c,row['position']),'Fahrzeug ausser Reichweite')
@@ -1197,7 +1197,7 @@ class Traffic:
     @staticmethod
     def taxi_available(c):
         return bool(c.get('kind')=='taxi' and c.get('npc') and not c.get('parked') and
-                    not c.get('owner') and not c.get('passenger') and not c.get('eventTaxi') and
+                    not c.get('owner') and not c.get('passenger') and not c.get('passPath') and not c.get('eventTaxi') and
                     not c.get('eventDriver') and not c.get('driverFlee') and not c.get('driverAway') and
                     c.get('driverHp',100)>0 and c.get('hp',0)>0 and c.get('fireAt') is None and
                     not c.get('towed') and not c.get('serviceState') and not c.get('sinkingAt'))

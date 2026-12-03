@@ -341,6 +341,7 @@ assert.ok(!game.includes('freeTool')&&!html.includes('free-pvp-mode'));
 assert.ok(game.includes("if(freeState){phone('inventory');return;}"));
 const freeKeyTest=new Function('assert',`
 let blocks=0,removals=0,freeState=null;
+const ridingTaxi=()=>freeState?.vehicleRole==='passenger',freeVehicleTarget=()=>null;let maps=0;const openTaxiMap=()=>maps++;
 const performance={now:()=>1000};
 const freeTakeBlock=()=>{blocks++;},freeEdit=op=>{if(op==='remove')removals++;};
 `+getPart('function freeKey(','let freeTextureKey=')+`
@@ -352,6 +353,7 @@ freeState.vehicle='car-1';
 for(const key of ['Digit0','Digit1','Digit2','Digit3','Digit4','Delete','KeyT','KeyB','KeyQ','KeyF','KeyG','KeyR','KeyW','Space'])assert.equal(freeKey(key),true);
 for(const key of ['KeyE','KeyV','KeyP','KeyI'])assert.equal(freeKey(key),false);
 assert.equal(freeKey('KeyH'),true);assert.equal(freeState.vehicleHintUntil,5000);
+freeState.vehicleRole='passenger';assert.equal(freeKey('KeyM'),true);assert.equal(maps,1);
 assert.equal(blocks,2);assert.equal(removals,1);
 freeState.vehicle=null;assert.equal(freeKey('Delete'),true);assert.equal(removals,2);
 `);
@@ -493,7 +495,7 @@ const villageRepairRouting=new Function('assert',`
  const calls=[],canPlay=()=>true,freeMove=()=>({action:'update'}),applyFreeSnapshot=()=>{},audio={play(){}},$=()=>({textContent:''});
  const playerEye=()=>[0,1,0],dir=()=>[1,0,0],FREE_LAYOUT={reach:8},freeOwn=b=>b?.ownerSlot===1;
  const freeRay=()=>picked?{id:picked.id}:null,freeRequest=async data=>{if(data.action!=='update')calls.push(data);return {};};
- `+getPart('function freeVehicleTarget(','function freeTarget(')+getPart('function freeRepairTarget(','function rebuildFreeObstacles(')+getPart('async function freeEdit(','function freePrimary(')+`
+ `+getPart('function rideTarget(','function freeTarget(')+getPart('function freeRepairTarget(','function rebuildFreeObstacles(')+getPart('async function freeEdit(','function freePrimary(')+`
  return (async()=>{
  const damaged={id:'building-0:1',building:'building-0',kind:'building-part',stage:4,bounds:[[1,0,0],[1,2,1]]};
  const intact={...damaged,id:'building-0:2',stage:0};
@@ -616,7 +618,8 @@ const driveTest=new Function('assert',`
  document.hidden=false;document.hasFocus=()=>false;assert.deepEqual(freeDriveInput(),[0,0]);
  document.hasFocus=()=>true;playing=false;assert.deepEqual(freeDriveInput(),[0,0]);
  playing=true;freeState.editing=true;assert.deepEqual(freeDriveInput(),[0,0]);
- freeState.editing=false;state.vehicle=null;data=freeMove(state);
+ freeState.editing=false;state.vehicleRole='passenger';data=freeMove(state);assert.ok(!Object.hasOwn(data,'drive'));assert.equal(data.weapon,null);
+ state.vehicleRole=null;state.vehicle=null;data=freeMove(state);
  assert.equal(data.weapon,'rifle');assert.ok(!Object.hasOwn(data,'drive'));
  `);
 driveTest(assert);
