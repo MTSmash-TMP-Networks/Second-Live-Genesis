@@ -158,8 +158,9 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
    if(pose.driving&&Array.isArray(pose.wheel?.center)){
     const {center,radius,angle=0}=pose.wheel;
     for(const side of ['Left','Right']){
-     const sign=side==='Left'?-1:1,x=sign*radius*.90,y=radius*.27;
-     armToWheel(root,rig,side,[center[0]+x*Math.cos(angle)-y*Math.sin(angle),center[1]+x*Math.sin(angle)+y*Math.cos(angle),center[2]]);
+      const shoulder=rig[side+'Arm'];
+      const sign=shoulder?(Math.sign(point(root,shoulder).x)||(side==='Left'?-1:1)):(side==='Left'?-1:1),x=sign*radius*.90,y=radius*.27;
+     armToWheel(root,rig,side,[center[0]+x*Math.cos(angle)-y*Math.sin(angle),center[1]+x*Math.sin(angle)+y*Math.cos(angle),center[2]],true);
     }
    }
    if(rig.Head&&rig.Head.parent){
