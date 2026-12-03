@@ -277,7 +277,8 @@ export class NatureSurface{
    paint:new THREE.MeshStandardMaterial({map:materialTexture(1992,[214,212,199]),roughness:.88})
   };
   this.doc=null;
-  if(typeof document!=='undefined')this.loadAssets().catch(e=>console.warn('Optional nature textures:',e.message));
+  this.assetReady=typeof document!=='undefined'?this.loadAssets():Promise.resolve();
+  this.assetReady.catch(e=>console.warn('Optional nature textures:',e.message));
  }
  async loadAssets(){
   const response=await fetch('/assets/polyhaven/nature/manifest.json');if(!response.ok)return;

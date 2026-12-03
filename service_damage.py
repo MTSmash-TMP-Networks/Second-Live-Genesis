@@ -26,7 +26,10 @@ class ServiceDamage:
             db.execute('CREATE TABLE IF NOT EXISTS service_parts (id TEXT PRIMARY KEY, hp INTEGER NOT NULL)')
             saved=dict(db.execute('SELECT id,hp FROM service_parts'))
         for service,part in self.parts():
-            hp=max(0,min(100,saved.get(self.key(service,part),100)))
+            # A pre-storey shell save describes all of its new local cells.
+            # An explicitly repaired/damaged cell overrides that old value.
+            legacy=saved.get(self.key(service,{'id':part['legacyDamageId']}),100) if part.get('legacyDamageId') else 100
+            hp=max(0,min(100,saved.get(self.key(service,part),legacy)))
             part.update(hp=hp,stage=part_stage(hp),building=part_group(part))
             if hp<100:self.repair_due[part['id']]=world.clock()+BUILDING_REPAIR_DELAY
 

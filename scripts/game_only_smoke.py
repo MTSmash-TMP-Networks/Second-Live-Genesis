@@ -34,6 +34,19 @@ def room_model_fixture(change=None):
     js+=b' '*(-len(js)%4)
     return struct.pack('<IIIII',0x46546c67,2,28+len(js)+len(vertices),len(js),0x4e4f534a)+js+struct.pack('<II',len(vertices),0x004e4942)+vertices
 
+
+def construction_fence_fixture(world):
+    """One original standing/fallen collider on dry, unobstructed terrain."""
+    box=[[108.15,0.,49.75],[3.7,2.1,.5]]
+    part={'id':'fence:test','asset':'construction-fence','bounds':box,
+          'position':[110.,0.,50.],'yaw':0.,'hp':100}
+    site={'id':'village-construction','kind':'construction-site','hp':100,
+          'bounds':[[100.,0.,40.],[20.,10.,20.]],'parts':[part],
+          'colliders':[{'id':part['id'],'kind':'construction-part','asset':part['asset'],'bounds':box,'hp':100}]}
+    world.village.construction=site;world.village.rows[site['id']]=site
+    world.load_construction_edits()
+    return site,part
+
 class GameOnlyTest(unittest.TestCase):
     def test_manual_service_ownership_and_resume(self):
         from free_world import FreeWorld
@@ -131,7 +144,7 @@ class GameOnlyTest(unittest.TestCase):
 
     def test_traffic_routes_vehicle_ownership_and_driving(self):
         from free_world import FreeWorld
-        from free_traffic import car_intersects, car_bounds, MAX_SPEED
+        from free_traffic import car_intersects, car_bounds, local_point, MAX_SPEED
         now=[100.]
         with tempfile.TemporaryDirectory() as tmp:
             world=FreeWorld(tmp,lambda:now[0])
@@ -151,9 +164,9 @@ class GameOnlyTest(unittest.TestCase):
             self.assertTrue(world.blocked(taxi['position']))
             # Position the authenticated test clients beside the waiting taxi.
             row=world.players['a'];other=world.players['b']
-            p=taxi['position'][:]
-            row['position']=[p[0]+2.,0.,p[2]]
-            other['position']=[p[0]+2.,0.,p[2]+1.1]
+            p=taxi['position'][:];heading=taxi['yaw']
+            row['position']=local_point(p,heading,2.,0.);row['position'][1]=0.
+            other['position']=local_point(p,heading,2.,1.1);other['position'][1]=0.
             def req(who,session,action,**kw):
                 return world.request(who,{'action':action,'lease':session['lease'],'life':world.players[who]['life'],**kw})
             entered=req('a',a,'vehicle_enter',id=taxi['id'])
@@ -187,7 +200,8 @@ class GameOnlyTest(unittest.TestCase):
                 now[0]+=.20;result=req('a',a,'update',drive=[1.,0.])
             self.assertGreater(taxi['speed'],0)
             self.assertLessEqual(taxi['speed'],MAX_SPEED)
-            self.assertLess(taxi['position'][2],p[2]-.5)
+            forward=-(taxi['position'][0]-p[0])*math.sin(heading)-(taxi['position'][2]-p[2])*math.cos(heading)
+            self.assertGreater(forward,.5)
             self.assertEqual(result['position'],taxi['position'])
             peer=req('b',b,'update',position=other['position'],yaw=0.)
             self.assertEqual(next(x for x in peer['peers'] if x['slot']==0)['vehicle'],taxi['id'])
@@ -801,6 +815,82 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(site['parts'][0]['fallSign'],-1)
             self.assertTrue(next(world.village.construction_solids())['fallenFence'])
 
+    def test_fence_repair_restores_original_collision_and_persistence(self):
+        from free_world import FreeWorld, L, distance_to_box
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);site,part=construction_fence_fixture(world)
+            world.enter('witness',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+            row=world.players['witness'];original=world.scene_packet()['epoch']
+            self.assertTrue(world.damage_construction(part['id'],100,1))
+            fallen=next(p for p in site['colliders'] if p.get('fallenFence'))
+            self.assertGreater(world.scene_packet()['epoch'],original)
+            row['position']=part['position'][:]
+            self.assertFalse(world.repair_construction_fence(part['id']),'Do not rebuild through a live player')
+            row['position']=[110.,0.,59.]
+            car=next(iter(world.traffic.cars.values()));old=car['position'][:]
+            car['position']=part['position'][:]
+            self.assertFalse(world.repair_construction_fence(part['id']),'Do not rebuild through a parked vehicle')
+            car['position']=old
+            worker=world.village.npcs[0];old=worker['position'][:];worker['position']=part['position'][:]
+            self.assertFalse(world.repair_construction_fence(part['id']),'Do not rebuild through a live NPC')
+            worker['position']=old
+            blocker={'id':90001,'owner':'builder','cell':[0,0,0],'dims':[1,1,1],
+                     'model':'fixture','pose':{'p':part['position'][:],'extent':1.,'rotation':0},'hp':100}
+            world.blocks[blocker['id']]=blocker
+            self.assertFalse(world.repair_construction_fence(part['id']),'Do not overwrite a player build')
+            del world.blocks[blocker['id']]
+            eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+            self.assertGreater(distance_to_box(eye,*part['bounds']),L['reach'])
+            self.assertLess(distance_to_box(eye,*fallen['bounds']),L['reach'])
+            now[0]+=1.;damaged_epoch=world.scene_packet()['epoch']
+            self.assertEqual(world.repair('witness',row,{'id':part['id']},now[0]),'Zaun repariert')
+            self.assertEqual(part['hp'],100);self.assertNotIn('fallSign',part)
+            self.assertEqual([p['id'] for p in world.village.construction_solids()],[part['id']])
+            self.assertGreater(world.scene_packet()['epoch'],damaged_epoch)
+            snapshot=world.snapshot('witness',row)
+            self.assertNotIn('fallSign',next(r for r in snapshot['scenery'] if r['id']==site['id'])['parts'][0])
+            fresh=FreeWorld(tmp,lambda:now[0]);saved,saved_part=construction_fence_fixture(fresh)
+            self.assertEqual(saved_part['hp'],100);self.assertNotIn('fallSign',saved_part)
+            self.assertFalse(any(p.get('fallenFence') for p in saved['colliders']))
+            self.assertFalse(world.repair_construction_fence(part['id']))
+            # A second collision must topple again, rather than retaining a
+            # stale fall flag/collider from the earlier destruction cycle.
+            self.assertTrue(world.damage_construction(part['id'],100,-1))
+            self.assertEqual(part['fallSign'],-1)
+            self.assertEqual(sum(bool(p.get('fallenFence')) for p in site['colliders']),1)
+
+    def test_repair_crew_walks_to_fences_and_defers_occupied_rebuild(self):
+        from free_world import FreeWorld
+        from village_maintenance import QUIET_SECONDS, WORK_SECONDS
+        for damage,occupied in ((35,False),(100,True)):
+            with self.subTest(damage=damage,occupied=occupied),tempfile.TemporaryDirectory() as tmp:
+                now=[100.];world=FreeWorld(tmp,lambda:now[0]);site,part=construction_fence_fixture(world)
+                world.enter('witness',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+                worker=world.village.npcs[0];world.village.npcs=[worker]
+                worker.update(position=[110.,0.,46.5],home=[110.,0.,46.5],target=None)
+                self.assertFalse(world.blocked(worker['position']))
+                witness=world.players['witness'];witness['position']=part['position'][:] if occupied else [116.,0.,56.]
+                world.damage_construction(part['id'],damage,1)
+                crew=world.maintenance;crew.schedule(now[0]+QUIET_SECONDS-.1)
+                self.assertIsNone(crew.job)
+                now[0]+=QUIET_SECONDS+.1;seen=set();deferred=False;worked=0.
+                for _ in range(1600):
+                    now[0]+=.05;crew.schedule(now[0]);crew.step(worker,now[0],.05)
+                    if worker['moving']:seen.add('walking')
+                    if worker['activity']=='repair':seen.add('repair');worked+=.05
+                    if occupied and part['id'] in crew.retry and not deferred:
+                        self.assertEqual(part['hp'],0);deferred=True
+                        witness['position']=[116.,0.,56.]
+                    if part['hp']==100:break
+                self.assertEqual(part['hp'],100,crew.snapshot())
+                self.assertEqual(seen,{'walking','repair'});self.assertGreaterEqual(worked,WORK_SECONDS)
+                self.assertEqual(deferred,occupied)
+                self.assertFalse(any(p.get('fallenFence') for p in site['colliders']))
+                self.assertNotIn('fallSign',part)
+                fresh=FreeWorld(tmp,lambda:now[0]);_,saved=construction_fence_fixture(fresh)
+                self.assertEqual(saved['hp'],100);self.assertNotIn('fallSign',saved)
+
     def test_sprung_vehicle_profiles_jump_land_and_settle(self):
         from vehicle_dynamics import HANDLING,RIDE,suspension_step
         from vehicle_handling import drive_step,reset_motion
@@ -1396,8 +1486,13 @@ class GameOnlyTest(unittest.TestCase):
                     stages.add(rescue['stage'])
                     self.assertEqual(len(rescue['crew']),2)
                     self.assertTrue(all(math.isfinite(v) for r in rescue['crew'] for v in r['position']))
+                    q=rescue['stretcher']
+                    self.assertGreaterEqual(q[1]-world.terrain.height(q[0],q[2]),.65-1e-8)
+                    self.assertTrue(all(0.<=r['bend']<=1. for r in rescue['crew']))
                     if rescue['stage']=='approach':self.assertIsNone(rescue['patient'])
-                    if rescue['stage']=='carry':self.assertEqual(rescue['patient'],rescue['stretcher'])
+                    if rescue['stage']=='carry':
+                        self.assertEqual(rescue['patient'],rescue['stretcher'])
+                        self.assertAlmostEqual(q[1]-world.terrain.height(q[0],q[2]),1.05)
                 if npc['hp']>0:
                     if not revived:
                         self.assertLess(math.dist(npc['position'],service.station['exit']),3.)
@@ -1530,23 +1625,27 @@ class GameOnlyTest(unittest.TestCase):
 
     def test_vehicle_damage_collision_and_repair(self):
         from free_world import FreeWorld, ray_box
-        from free_traffic import vehicle_ray, vehicle_zone, vehicle_condition, FIRE_SECONDS, WRECK_FIRE_SECONDS
+        from free_traffic import vehicle_ray, vehicle_zone, vehicle_dimensions, local_point, vehicle_condition, FIRE_SECONDS, WRECK_FIRE_SECONDS
         now=[100.]
         with tempfile.TemporaryDirectory() as tmp:
             world=FreeWorld(tmp,lambda:now[0])
             world.enter('a',{'slot':0,'nickname':'Driver A','avatar':DEFAULT_AVATAR})
             traffic=world.traffic
             taxi=traffic.cars['car-11']
-            p=taxi['position'][:]
+            p=taxi['position'][:];heading=taxi['yaw'];width,_,length=vehicle_dimensions(taxi);front=length/2
             self.assertEqual(taxi['hp'],100)
-            self.assertAlmostEqual(vehicle_ray(taxi,[p[0],p[1]+.8,p[2]-5],[0,0,1],8,ray_box),2.6)
-            self.assertEqual(vehicle_zone(taxi,[p[0],p[1]+.8,p[2]-2.4]),0)
-            q=[p[0],p[1],p[2]-.5]
-            wall=[[p[0]-2,p[1],p[2]-3.1],[4,3,.3]]
-            traffic.collision(world,taxi,q,0,10,[wall],now[0])
+            ray=local_point(p,heading,0.,-front-2.6);ray[1]+=.8
+            hit=local_point(p,heading,0.,-front);hit[1]+=.8
+            self.assertAlmostEqual(vehicle_ray(taxi,ray,[math.sin(heading),0.,math.cos(heading)],8,ray_box),2.6)
+            self.assertEqual(vehicle_zone(taxi,hit),0)
+            q=local_point(p,heading,0.,-.5)
+            corners=[local_point(p,heading,x,z) for x in (-width/2-1.,width/2+1.) for z in (-front-.7,-front-.4)]
+            low=[min(c[i] for c in corners) for i in range(3)]
+            wall=[low,[max(c[0] for c in corners)-low[0],3.,max(c[2] for c in corners)-low[2]]]
+            traffic.collision(world,taxi,q,heading,10,[wall],now[0])
             self.assertLess(taxi['hp'],100)
             self.assertGreater(taxi['damage'][0],0)
-            hp=taxi['hp'];seq=taxi['impactSeq'];traffic.collision(world,taxi,q,0,10,[wall],now[0]+.1)
+            hp=taxi['hp'];seq=taxi['impactSeq'];traffic.collision(world,taxi,q,heading,10,[wall],now[0]+.1)
             self.assertEqual(taxi['hp'],hp)
             self.assertEqual(taxi['impactSeq'],seq)
             self.assertEqual(taxi['impactMaterial'],'stone')
@@ -1563,7 +1662,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(taxi['fireAt'],fire_at)
             self.assertEqual(taxi['hp'],0)
             self.assertEqual(taxi['speed'],0.)
-            row=world.players['a'];row['position']=[p[0]+2,p[1],p[2]]
+            row=world.players['a'];row['position']=local_point(p,heading,2.,0.)
             with self.assertRaises(CaptureError):traffic.enter(world,'a',row,{'id':taxi['id']},now[0])
             with self.assertRaises(CaptureError):traffic.repair(world,row,{'id':taxi['id']})
             now[0]+=FIRE_SECONDS+.1;traffic.tick(world,now[0])
@@ -4805,6 +4904,84 @@ def hospital_damage_fixture(world):
 
 
 class HospitalDamageRegression(unittest.TestCase):
+    def test_native_shell_storeys_preserve_exact_collision_union(self):
+        from copy import deepcopy
+        from hospital_damage import split_shell_storeys, repair_metadata
+        from village_structure import prism_overlap, prism_ray
+        group={'id':'hospital:shell-0','nativeShell':True,'solid':True,'hp':100,
+               'bounds':[[10.,0.,20.],[4.,11.1,4.]],'pieces':[
+                   {'bounds':[[10.,0.,20.],[.2,11.1,4.]]},
+                   {'bounds':[[13.8,0.,20.],[.2,11.1,4.]]},
+                   {'bounds':[[10.,0.,20.],[4.,.12,4.]]}]}
+        profile={'layout':{'levels':[.12,3.72,7.32],
+                           'routes':{str(i):[[2.,height,2.]] for i,height in enumerate((.12,3.72,7.32))}}}
+        station={'origin':[10.,0.,20.],'parts':[deepcopy(group)]}
+        split_shell_storeys(station,profile);parts=station['parts']
+        self.assertEqual(len(parts),3)
+        for i,part in enumerate(parts):
+            repair_metadata(part,station,profile)
+            self.assertEqual((part['repairFloor'],part['floorHeight'],part['repairRoute']),(i,profile['layout']['levels'][i],str(i)))
+            self.assertEqual(part['legacyDamageId'],group['id'])
+        # Thin actor boxes crossing a new boundary must see exactly the same
+        # original surfaces, including every preserved gap between pieces.
+        for y in (0.,.11,.13,1.,3.70,3.72,3.74,7.30,7.32,7.34,10.9):
+            for x in (9.9,10.05,10.3,12.,13.7,13.95,14.1):
+                box=([x,y,21.],[.06,.08,.2])
+                self.assertEqual(prism_overlap(*box,group),any(prism_overlap(*box,p) for p in parts),(x,y))
+            ray=([9.,y,22.],[1.,0.,0.],8.)
+            self.assertAlmostEqual(prism_ray(*ray[:2],group,ray[2]),min(prism_ray(*ray[:2],p,ray[2]) for p in parts))
+        before=deepcopy(parts);split_shell_storeys(station,profile)
+        self.assertEqual(station['parts'],before,'Preparation must not split already-local cells again')
+
+    def test_native_shell_saved_damage_migrates_and_crew_repairs_one_storey(self):
+        from copy import deepcopy
+        from contextlib import closing
+        import sqlite3
+        from hospital_damage import split_shell_storeys, repair_metadata
+        from service_damage import ServiceDamage
+        from free_world import FreeWorld
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);medical,profile=hospital_damage_fixture(world)
+            group={'id':'hospital:shell-legacy','nativeShell':True,'solid':True,'hp':100,
+                   'constructionTile':True,'cabinTile':True,
+                   'bounds':[[107.2,0.,107.2],[.12,21.72,5.6]],
+                   'pieces':[{'bounds':[[107.2,0.,107.2],[.12,21.72,5.6]]}]}
+            medical.station['parts']=[deepcopy(group)]
+            legacy=world.service_damage.key(medical,group)
+            with closing(sqlite3.connect(world.path)) as db,db:
+                db.execute('INSERT OR REPLACE INTO service_parts VALUES (?,?)',(legacy,0))
+            split_shell_storeys(medical.station,profile)
+            for part in medical.station['parts']:repair_metadata(part,medical.station,profile)
+            world.service_damage=ServiceDamage(world)
+            self.assertEqual([p['hp'] for p in medical.station['parts']],[0]*6)
+            part=next(p for p in medical.station['parts'] if p.get('repairFloor')==3)
+            crew=world.maintenance;target=next(t for t in crew.targets() if t['part'] is part)
+            worker=world.village.npcs[0];world.village.npcs=[worker]
+            worker.update(position=[108.8,0.,111.8],target=None)
+            self.assertFalse(crew.can_work(worker,target),'A worker below the facade cell cannot repair upstairs')
+            start=[108.8,part['floorHeight'],111.8]
+            worker.update(position=start[:],home=start[:])
+            world.enter('witness',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+            world.players['witness']['position']=[135.,0.,135.]
+            self.assertFalse(world.blocked(start))
+            # Keep the other migrated cells for the save check; this worker
+            # receives the specific upper-floor job for this navigation check.
+            crew.job={'slot':worker['slot'],'life':worker['life'],'walked':[start[:]],'completed':7}
+            crew.plan_target(crew.job,worker,target,now[0]);seen=set()
+            for _ in range(600):
+                now[0]+=.05;crew.schedule(now[0]);crew.step(worker,now[0],.05)
+                self.assertAlmostEqual(worker['position'][1],part['floorHeight'],delta=.025)
+                if worker['moving']:seen.add('walking')
+                if worker['activity']=='repair':seen.add('repair')
+                if part['hp']==100:break
+            self.assertEqual(part['hp'],100,crew.snapshot());self.assertEqual(seen,{'walking','repair'})
+            self.assertEqual([p['hp'] for p in medical.station['parts']],[0,0,0,100,0,0])
+            # A saved local repair overrides the legacy column damage on the
+            # next load, without silently healing any other storey.
+            world.service_damage=ServiceDamage(world)
+            self.assertEqual([p['hp'] for p in medical.station['parts']],[0,0,0,100,0,0])
+
     def test_hospital_authoritative_pulse_and_snapshot(self):
         from free_world import FreeWorld
         with tempfile.TemporaryDirectory() as tmp:
@@ -4826,12 +5003,77 @@ class HospitalDamageRegression(unittest.TestCase):
             self.assertEqual(state['hp'],0)
             self.assertFalse(any(p['id']==bed['id'] for p in world.scene_packet()['buildings']))
             self.assertTrue(world.service_damage.repair_parts(medical,[bed]))
-            # The untouched original room wall remains the shot occluder.
+            # The original room wall still occludes the bed, and now owns
+            # the visible local damage instead of swallowing the shot.
             actor['position']=[110.,18.12,114.5]
             origin=[110.,19.7,114.5];delta=[a-b for a,b in zip(target,origin)]
             length=math.sqrt(sum(v*v for v in delta));direction=[v/length for v in delta]
             notice,shot=world.pulse('tester',actor,{'weapon':'rifle','direction':direction},103.)
-            self.assertNotIn('serviceHit',shot);self.assertEqual(bed['hp'],100)
+            wall=next(p for p in row['structureParts'] if p['id']==shot['serviceHit']['id'])
+            self.assertLess(wall['hp'],100);self.assertTrue(wall['hospitalStructure'])
+            self.assertEqual(bed['hp'],100)
+
+    def test_original_hospital_structure_damage_persists_and_restores_exact_pieces(self):
+        from free_world import FreeWorld, ray_box
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);medical,_=hospital_damage_fixture(world)
+            row=next(r for r in medical.interior if r['id']=='hospital-module:ward-5')
+            floor,wall=row['structureParts'];bed=next(p for p in row['parts'] if p.get('furniture'))
+            self.assertTrue(floor['repairSurface']);self.assertTrue(wall['hospitalStructure'])
+            self.assertEqual((wall['repairFloor'],wall['floorHeight'],wall['repairRoute']),(5,18.12,'ward-5'))
+            self.assertIs(floor,medical.interior_states[row['id']]['static'][0])
+            self.assertIs(wall,next(p for p in medical.interior_parts if p['id']==wall['id']))
+            b,s=floor['bounds'];x,z=b[0]+.5,b[2]+.5
+            self.assertAlmostEqual(medical.interior_support(x,z,18.12),18.12)
+            hit=world.service_damage.hit_test([x,19.,z],[0.,-1.,0.],3.,ray_box)
+            self.assertIs(hit[3],floor)
+            before=world.scene_packet()['epoch']
+            world.service_damage.hit_part(medical,wall,100,now[0])
+            world.service_damage.hit_part(medical,floor,100,now[0])
+            self.assertFalse(any(p['id'] in (floor['id'],wall['id']) for p in medical.interior_solids()))
+            self.assertLess(medical.interior_support(x,z,18.12),18.)
+            self.assertEqual(bed['hp'],100)
+            self.assertGreater(world.scene_packet()['epoch'],before)
+            now[0]+=3600;world.service_damage.tick(now[0])
+            self.assertEqual((wall['hp'],floor['hp']),(0,0),'A timer cannot replace a visible repair crew')
+            fresh=FreeWorld(tmp,lambda:now[0]);saved,_=hospital_damage_fixture(fresh)
+            saved_row=next(r for r in saved.station['interior'] if r['id']==row['id'])
+            self.assertEqual([(p['id'],p['hp']) for p in saved_row['structureParts']],[(floor['id'],0),(wall['id'],0)])
+            b,s=wall['bounds'];occupant={'hp':100,'position':[b[0]+s[0]/2,b[1],b[2]+s[2]/2]}
+            world.players['occupant']=occupant
+            self.assertFalse(world.service_damage.repair_parts(medical,[wall]))
+            occupant['position']=[135.,0.,135.]
+            self.assertTrue(world.service_damage.repair_parts(medical,[floor,wall]))
+            self.assertAlmostEqual(medical.interior_support(x,z,18.12),18.12)
+            self.assertTrue(all(p in medical.interior_solids() for p in (floor,wall)))
+            self.assertEqual((wall['hp'],wall['stage'],floor['hp'],floor['stage']),(100,0,100,0))
+
+    def test_visible_crew_repairs_original_hospital_structure_on_its_actual_floor(self):
+        from free_world import FreeWorld
+        from village_maintenance import QUIET_SECONDS
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);medical,_=hospital_damage_fixture(world)
+            world.enter('witness',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+            world.players['witness']['position']=[130.,0.,130.]
+            row=next(r for r in medical.interior if r['id']=='hospital-module:ward-3')
+            wall=row['structureParts'][1];b,s=wall['bounds']
+            worker=world.village.npcs[0];world.village.npcs=[worker]
+            start=[b[0]+s[0]-.65,wall['floorHeight'],b[2]+s[2]+2.0]
+            worker.update(position=start,home=start[:],target=None)
+            self.assertFalse(world.blocked(start))
+            world.service_damage.hit_part(medical,wall,100,now[0]);now[0]+=QUIET_SECONDS+.1
+            seen=set();crew=world.maintenance
+            for _ in range(600):
+                now[0]+=.05;crew.schedule(now[0]);crew.step(worker,now[0],.05)
+                self.assertAlmostEqual(worker['position'][1],wall['floorHeight'],delta=.025)
+                self.assertFalse(world.blocked(worker['position']))
+                if worker['moving']:seen.add('walking')
+                if worker['activity']=='repair':seen.add('repair')
+                if wall['hp']==100:break
+            self.assertEqual(seen,{'walking','repair'})
+            self.assertEqual(wall['hp'],100,crew.snapshot())
 
     def test_hospital_damage_persistence_replication_and_visible_worker_ownership(self):
         from free_world import FreeWorld, distance_to_box, need

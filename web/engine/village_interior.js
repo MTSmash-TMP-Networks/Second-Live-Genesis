@@ -3,6 +3,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {visibleModelBounds,hospitalModuleDoorRig,poseNativeDoors} from './model_fit.js';
 import {prepareHospitalStairs} from './hospital_shell.js';
+import {ServiceModelDamage,hospitalStructureDamageZones} from './service_model_damage.js';
 
 const originalProps=new Map();
 let propManifest=null;
@@ -50,20 +51,31 @@ export function createHospitalModule(item,origin){
  root.userData.hospitalOpen=!!item.door?.open;
  root.userData.hospitalDoors=[];
  root.userData.hospitalParts=item.parts||[];root.userData.hospitalObjects=new Map();
- if(typeof window!=='undefined')originalProp(item).then(template=>{
+ root.userData.hospitalStructureParts=item.structureParts||[];
+ root.userData.hospitalStructureMask=null;root.userData.hospitalStructureMeshes=[];root.userData.hospitalStructureKey=null;
+ root.userData.hospitalDisposed=false;
+ root.userData.hospitalReady=typeof window!=='undefined'?originalProp(item).then(template=>{
+  // The shared original can finish loading after the world is left. Do
+  // not attach another clone or create private GPU materials for that visit.
+  if(root.userData.hospitalDisposed)return;
   // Construct articulation in an unparented normalized metre frame.
   const metric=new THREE.Group();metric.add(template.clone(true));
   const doors=hospitalModuleDoorRig(metric,item.doorNames||[]);
   poseNativeDoors(doors,root.userData.hospitalOpen);
   root.userData.hospitalDoors=doors;root.add(metric);
   applyHospitalObjectStates(root);
- }).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
+  applyHospitalStructureStates(root);
+  return root;
+ }).catch(e=>{if(!root.userData.hospitalDisposed){root.userData.modelError=String(e.message||e);console.warn(root.name,e);}}):Promise.resolve(root);
  return root;
 }
 export function updateHospitalModule(root,item){
+ if(root.userData.hospitalDisposed)return;
  root.userData.hospitalOpen=!!item.door?.open;
  root.userData.hospitalParts=item.parts||[];
+ root.userData.hospitalStructureParts=item.structureParts||[];
  applyHospitalObjectStates(root);
+ applyHospitalStructureStates(root);
 }
 function applyHospitalObjectStates(root){
  if(!root.children.length)return;
@@ -80,8 +92,46 @@ function applyHospitalObjectStates(root){
   for(const node of object.nodes)node.visible=(part.hp??100)>0;
  }
 }
+function applyHospitalStructureStates(root){
+ const u=root.userData;if(u.hospitalDisposed||!root.children.length)return;
+ const parts=u.hospitalStructureParts||[];
+ if(!u.hospitalStructureMask){
+  if(!parts.length)return;
+  // Furniture and articulated leaves own their independent damage state.
+  // Exclude complete named assemblies, including unnamed child meshes and
+  // the extra pivots created around original hospital doors.
+  const excluded=new Set();
+  for(const object of u.hospitalObjects.values())for(const node of object.nodes)excluded.add(node);
+  for(const door of u.hospitalDoors||[]){excluded.add(door.pivot);if(door.leaf)excluded.add(door.leaf);}
+  const selectMesh=mesh=>{
+   for(let node=mesh;node&&node!==root;node=node.parent)if(excluded.has(node))return false;
+   return true;
+  };
+  // Authoritative pieces are in world coordinates. Resolve the real parent
+  // transform before measuring the selected original structure.
+  root.updateWorldMatrix(true,true);
+  u.hospitalStructureMask=new ServiceModelDamage(root,'hospital-module',[],{selectMesh,zoneBuilder:hospitalStructureDamageZones});
+  u.hospitalStructureMeshes=u.hospitalStructureMask.meshes;
+ }
+ // The original module profile and stable part IDs fix the geometry for
+ // this visit. Polls carrying the same HP/stage must not rebuild its BVH.
+ const key=JSON.stringify(parts.map(part=>[part.id,part.hp??100,part.stage??0]));
+ if(key===u.hospitalStructureKey)return;
+ u.hospitalStructureMask.update(parts);u.hospitalStructureKey=key;
+}
 export function stepHospitalModule(root,dt){
+ if(root.userData.hospitalDisposed)return;
  poseNativeDoors(root.userData.hospitalDoors,root.userData.hospitalOpen,Math.min(1,1-Math.exp(-dt*12)));
+}
+export function disposeHospitalModule(root){
+ const u=root.userData;if(u.hospitalDisposed)return;
+ u.hospitalDisposed=true;
+ u.hospitalStructureMask?.dispose();u.hospitalStructureMask=null;
+ u.hospitalStructureMeshes=[];u.hospitalStructureParts=[];u.hospitalStructureKey=null;
+ u.hospitalDoors=[];u.hospitalParts=[];u.hospitalObjects?.clear();
+ // Geometries, textures and untouched materials belong to originalProps
+ // and other module clones. Only the private mask frees GPU resources.
+ root.clear();root.removeFromParent();
 }
 function releaseInterior(root){
  if(!root.userData.nativeInterior)root.traverse(o=>{if(o.isMesh)o.geometry.dispose();if(o.isPointLight)o.dispose?.();});

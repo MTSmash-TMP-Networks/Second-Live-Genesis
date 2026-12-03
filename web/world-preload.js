@@ -1,0 +1,219 @@
+// Warm the browser's normal HTTP cache. The renderer remains the sole owner
+// of decoded models/textures; no second GLB or scene cache lives here.
+const MiB=1024*1024;
+export const WORLD_PRELOAD_LIMITS=Object.freeze({radius:55,backgroundBytes:32*MiB,backgroundFiles:12,foregroundConcurrency:2});
+const PREFIX='/assets/polyhaven/';
+const manifestPaths=Object.freeze({service:PREFIX+'service-models/manifest.json',world:PREFIX+'world-models/manifest.json',vehicles:PREFIX+'vehicles/manifest.json',premium:PREFIX+'premium-vehicles/manifest.json',nature:PREFIX+'nature/manifest.json'});
+export function abortError(){return new DOMException('Laden abgebrochen','AbortError');}
+export function checkAbort(signal){if(signal?.aborted)throw signal.reason?.name==='AbortError'?signal.reason:abortError();}
+export function nextPaint(signal){
+ checkAbort(signal);
+ return new Promise((resolve,reject)=>{
+  let id,timer;const stop=()=>{globalThis.cancelAnimationFrame?.(id);clearTimeout(timer);signal?.removeEventListener('abort',cancel);globalThis.document?.removeEventListener('visibilitychange',hidden);};
+  const finish=()=>{stop();resolve();},cancel=()=>{stop();reject(abortError());};
+  const hidden=()=>{if(globalThis.document?.hidden){globalThis.cancelAnimationFrame?.(id);timer=setTimeout(finish,0);}};
+  signal?.addEventListener('abort',cancel,{once:true});
+  globalThis.document?.addEventListener('visibilitychange',hidden);
+  if(typeof requestAnimationFrame==='function'&&!globalThis.document?.hidden)id=requestAnimationFrame(()=>{id=requestAnimationFrame(finish);});
+  // Background tabs can suspend rAF. This is a scheduling fallback, not
+  // an artificial minimum duration or a source of loading progress.
+  else timer=setTimeout(finish,0);
+ });
+}
+function finitePosition(p){return Array.isArray(p)&&p.length===3&&p.every(Number.isFinite);}
+export function boundsDistance(bounds,position){
+ if(!Array.isArray(bounds)||bounds.length!==2||!finitePosition(bounds[0])||!finitePosition(bounds[1]))return Infinity;
+ const [p,s]=bounds;
+ return Math.hypot(Math.max(p[0]-position[0],0,position[0]-p[0]-s[0]),Math.max(p[2]-position[2],0,position[2]-p[2]-s[2]));
+}
+const positionDistance=(p,q)=>finitePosition(p)?Math.hypot(p[0]-q[0],p[2]-q[2]):Infinity;
+export function localAssetURL(value){
+ if(typeof value!=='string'||!value.startsWith(PREFIX)||/[\\\u0000-\u0020]/.test(value)||value.includes('..')||value.includes('#'))return null;
+ const url=new URL(value,'https://second-live.invalid');
+ return url.origin==='https://second-live.invalid'&&url.pathname.startsWith(PREFIX)?url.pathname+url.search:null;
+}
+function modelRecord(manifest,file){return (manifest?.files||[]).find(e=>e.file===file);}
+function stationNear(station,spawn,radius){return (station?.parts||[]).some(p=>boundsDistance(p.bounds,spawn)<=radius)||positionDistance(station?.origin,spawn)<=radius;}
+export function worldAssetNeeds(snapshot,{radius=WORLD_PRELOAD_LIMITS.radius}={}){
+ const spawn=finitePosition(snapshot?.spawn)?snapshot.spawn:[0,0,146],service=new Set(),world=new Set(),cars=[];
+ if(stationNear(snapshot?.serviceStation,spawn,radius)){service.add('fuel');service.add('workshop');}
+ if(stationNear(snapshot?.hospital,spawn,radius))service.add('hospital');
+ if(positionDistance(snapshot?.towTruck?.position,spawn)<=radius)service.add('tow-truck');
+ if(positionDistance(snapshot?.ambulance?.position,spawn)<=radius)service.add('ambulance');
+ for(const row of snapshot?.scenery||[])if(boundsDistance(row.bounds,spawn)<=radius&&/^(house-[ab]|shop-[ab])$/.test(row.modelKey||''))world.add(row.modelKey);
+ if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
+ if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>positionDistance(a.position,spawn)<=radius)||positionDistance(r.position,spawn)<=radius))world.add('traffic-light');
+ for(const row of [...(snapshot?.vehicles||[])].sort((a,b)=>positionDistance(a.position,spawn)-positionDistance(b.position,spawn))){
+  if(positionDistance(row.position,spawn)>radius||row.kind==='excavator')continue;
+  const model=row.assetModel||row.kind;
+  if(!/^[a-z][a-z-]+$/.test(model)||cars.some(r=>r.model===model))continue;
+  cars.push({model,premium:!['sedan','hatchback','suv','taxi'].includes(model)});
+  // Nearest full-quality identities first; normal distance streaming owns
+  // the remainder of the map and every other moving traffic actor.
+  if(cars.length>=3)break;
+ }
+ return {spawn,radius,service:[...service],world:[...world],cars};
+}
+export function buildWorldAssetPlan(snapshot,manifests,options={}){
+ const needs=worldAssetNeeds(snapshot,options),assets=[],seen=new Set();
+ const add=(url,bytes,label,priority=1)=>{
+  url=localAssetURL(url);if(!url||seen.has(url))return;
+  seen.add(url);assets.push({url,bytes:Number.isSafeInteger(bytes)&&bytes>0?bytes:null,label,priority});
+ };
+ for(const [type,keys,folder] of [['service',needs.service,'service-models'],['world',needs.world,'world-models']])for(const key of keys){
+  const file=key+'-png.glb',e=modelRecord(manifests[type],file);
+  if(!e)throw Error('Originalmodell fehlt im Build: '+key);
+  add(PREFIX+folder+'/'+file+'?v='+encodeURIComponent(String(e.sha256||'').slice(0,12)),e.bytes,key,type==='service'?0:2);
+ }
+ for(const {model,premium} of needs.cars){
+  const file=model+'-lod0-png.glb',e=modelRecord(manifests[premium?'premium':'vehicles'],file);
+  if(!e)throw Error('Fahrzeugmodell fehlt im Build: '+model);
+  add(PREFIX+(premium?'premium-vehicles/':'vehicles/')+file,e.bytes,model,1);
+ }
+ const nature=manifests.nature;
+ for(const key of ['grass','forest','rock','path','bark']){
+  const entry=nature?.textures?.[key];if(!entry)continue;
+  for(const path of [entry.color,...(key==='bark'?[entry.normal]:[])])if(path){const file=path.split('/').pop(),e=modelRecord(nature,file)||modelRecord(nature,path)||modelRecord(nature,path.replace(PREFIX,''));add(path,e?.bytes,'Gelände · '+key,3);}
+ }
+ for(const key of ['leaf','pine'])if(nature?.foliage?.[key]){const path=nature.foliage[key],e=modelRecord(nature,path.split('/').pop())||modelRecord(nature,path)||modelRecord(nature,path.replace(PREFIX,''));add(path,e?.bytes,'Vegetation · '+key,3);}
+ return assets.sort((a,b)=>a.priority-b.priority);
+}
+export function backgroundAssetPlan(plan,{maxBytes=WORLD_PRELOAD_LIMITS.backgroundBytes,maxFiles=WORLD_PRELOAD_LIMITS.backgroundFiles}={}){
+ let bytes=0;
+ return plan.filter(asset=>{if(!asset.bytes||bytes+asset.bytes>maxBytes||maxFiles<=0)return false;bytes+=asset.bytes;maxFiles--;return true;});
+}
+export function backgroundAllowed({connection=globalThis.navigator?.connection,hidden=globalThis.document?.hidden}={}){
+ return !hidden&&!connection?.saveData&&!['slow-2g','2g'].includes(connection?.effectiveType);
+}
+function activityWatch(signal,milliseconds,label){
+ const controller=new AbortController();let timer,timedOut=false;
+ const cancel=()=>controller.abort(),touch=()=>{clearTimeout(timer);timer=setTimeout(()=>{timedOut=true;controller.abort();},milliseconds);};
+ signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();else touch();
+ return {signal:controller.signal,touch,stop(){clearTimeout(timer);signal?.removeEventListener('abort',cancel);},error(error){return timedOut&&!signal?.aborted?Error(label+': Kein Ladefortschritt. Bitte erneut versuchen.'):error;}};
+}
+export class WorldPreloader{
+ constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000}={}){this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
+ async plan(snapshot,{signal}={}){
+  const needs=worldAssetNeeds(snapshot),kinds=['nature'];
+  if(needs.service.length)kinds.push('service');if(needs.world.length)kinds.push('world');
+  if(needs.cars.some(c=>c.premium))kinds.push('premium');if(needs.cars.some(c=>!c.premium))kinds.push('vehicles');
+  const manifests={};
+  // Small manifests are revalidated for every preparation. Cache warming
+  // uses exactly the URL later requested by the existing model loaders.
+  for(const kind of kinds){
+   checkAbort(signal);const watch=activityWatch(signal,this.inactivityMs,'Asset-Verzeichnis '+kind);
+   try{const r=await this.fetcher(manifestPaths[kind],{credentials:'same-origin',cache:'no-store',signal:watch.signal});watch.touch();
+    if(!r.ok)throw Error('Asset-Verzeichnis nicht erreichbar: '+kind+' (HTTP '+r.status+')');manifests[kind]=await r.json();checkAbort(watch.signal);
+   }catch(error){throw watch.error(error);}finally{watch.stop();}
+  }
+  return buildWorldAssetPlan(snapshot,manifests);
+ }
+ async download(plan,{signal,onProgress=()=>{},background=false}={}){
+  checkAbort(signal);
+  const controller=new AbortController(),cancel=()=>controller.abort();signal?.addEventListener('abort',cancel,{once:true});
+  const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false}));let cursor=0;
+  const report=()=>{
+   const known=progress.every(p=>Number.isFinite(p.total)&&p.total>0),done=progress.filter(p=>p.done).length;
+   const loaded=progress.reduce((n,p)=>n+p.loaded,0),total=known?progress.reduce((n,p)=>n+p.total,0):null;
+   onProgress({phase:'download',completed:done,files:plan.length,loaded,total,ratio:!plan.length?1:known?Math.min(1,loaded/total):done/plan.length,bytesKnown:known});
+  };
+  const worker=async()=>{
+   while(cursor<plan.length){
+    checkAbort(controller.signal);const index=cursor++,asset=plan[index],p=progress[index];
+    if(background&&!backgroundAllowed())throw abortError();
+    // Completed URLs are merely hints for this tab, never an in-memory copy
+    // of the asset. A foreground read still verifies the normal HTTP cache.
+    const watch=activityWatch(controller.signal,this.inactivityMs,asset.label);let reader=null;
+    const stopReader=()=>{reader?.cancel().catch(()=>{});};
+    try{
+     const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high'});watch.touch();
+     if(!r.ok)throw Error(asset.label+' konnte nicht geladen werden (HTTP '+r.status+').');
+     const header=Number(r.headers?.get?.('Content-Length'));if(!p.total&&header>0)p.total=header;
+     if(r.body?.getReader){
+      reader=r.body.getReader();watch.signal.addEventListener('abort',stopReader,{once:true});
+      while(true){checkAbort(watch.signal);const {done,value}=await reader.read();checkAbort(watch.signal);if(done)break;watch.touch();p.loaded+=value.byteLength;report();}
+     }else{const bytes=await r.arrayBuffer();checkAbort(watch.signal);p.loaded=bytes.byteLength;}
+     if(asset.bytes&&p.loaded!==asset.bytes)throw Error(asset.label+': Dateigröße stimmt nicht mit dem Build überein.');
+     p.total=p.loaded;p.done=true;this.completed.set(asset.url,p.loaded);report();
+    }catch(error){stopReader();throw watch.error(error);}
+    finally{watch.stop();watch.signal.removeEventListener('abort',stopReader);reader?.releaseLock();}
+    // Bound bookkeeping as well as work; no model data is retained here.
+    while(this.completed.size>96)this.completed.delete(this.completed.keys().next().value);
+    if(background)await this.idle(controller.signal);
+   }
+  };
+  report();
+  try{
+   const jobs=Array.from({length:Math.min(plan.length,background?1:WORLD_PRELOAD_LIMITS.foregroundConcurrency)},()=>worker());
+   await Promise.all(jobs.map(p=>p.catch(e=>{controller.abort();throw e;})));
+  }finally{signal?.removeEventListener('abort',cancel);}
+ }
+ idle(signal){
+  checkAbort(signal);
+  return new Promise((resolve,reject)=>{
+   let id,timer;const stop=()=>{globalThis.cancelIdleCallback?.(id);clearTimeout(timer);signal?.removeEventListener('abort',cancel);};
+   const cancel=()=>{stop();reject(abortError());},done=()=>{stop();backgroundAllowed()?resolve():reject(abortError());};
+   signal?.addEventListener('abort',cancel,{once:true});
+   if(typeof requestIdleCallback==='function')id=requestIdleCallback(done,{timeout:2500});else timer=setTimeout(done,250);
+  });
+ }
+ warmBackground(snapshot){
+  if(this.background||!backgroundAllowed()||performance.now()-this.backgroundAt<30000)return;
+  const controller=new AbortController();this.background=controller;this.backgroundAt=performance.now();
+  const hidden=()=>{if(!backgroundAllowed())controller.abort();};
+  globalThis.document?.addEventListener('visibilitychange',hidden);globalThis.navigator?.connection?.addEventListener?.('change',hidden);
+  const job=(async()=>{
+   await this.idle(controller.signal);
+   // Completed files must not consume this pass's budget, otherwise the
+   // first twelve cached files permanently starve every remaining asset.
+   const remaining=(await this.plan(snapshot,{signal:controller.signal})).filter(a=>!this.completed.has(a.url));
+   const plan=backgroundAssetPlan(remaining);
+   if(plan.length)await this.download(plan,{signal:controller.signal,background:true,onProgress:this.onBackground});
+   this.onBackground({phase:'ready',files:plan.length,completed:plan.length});
+  })().catch(e=>{this.onBackground({phase:e.name==='AbortError'?'paused':'error'});}).finally(()=>{
+   globalThis.document?.removeEventListener('visibilitychange',hidden);globalThis.navigator?.connection?.removeEventListener?.('change',hidden);
+   if(this.background===controller)this.background=null;
+  });
+  controller.job=job;return job;
+ }
+ async stopBackground(){const job=this.background?.job;this.background?.abort();if(job)await job;}
+}
+const formatBytes=bytes=>new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(bytes/MiB)+' MB';
+export class WorldLoadingOverlay{
+ constructor(doc){this.doc=doc;this.node=id=>doc.getElementById(id);this.root=this.node('world-loading');this.previousFocus=null;this.cancelAction=null;this.retryAction=null;this.retryFinish=null;
+  this.node('world-loading-cancel')?.addEventListener('click',()=>this.cancelAction?.());this.node('world-loading-retry')?.addEventListener('click',()=>this.retryAction?.());
+  this.root?.addEventListener('keydown',e=>{
+   if(e.key==='Escape'&&this.cancelAction){e.preventDefault();e.stopPropagation();this.cancelAction();}
+   if(e.key!=='Tab')return;
+   const buttons=[...this.root.querySelectorAll('button')].filter(n=>!n.hidden&&!n.disabled);
+   if(!buttons.length){e.preventDefault();return;}const first=buttons[0],last=buttons.at(-1);
+   if(!buttons.includes(this.doc.activeElement)){e.preventDefault();(e.shiftKey?last:first).focus();}
+   else if(e.shiftKey&&this.doc.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&this.doc.activeElement===last){e.preventDefault();first.focus();}
+  });
+ }
+ open(title,{cancel=null}={}){
+  if(!this.root)return;
+  if(this.root.hidden)this.previousFocus=this.doc.activeElement;
+  this.root.hidden=false;this.root.setAttribute('aria-busy','true');this.node('world-loading-title').textContent=title;
+  this.node('world-loading-error').hidden=true;this.node('world-loading-retry').hidden=true;this.retryAction=null;
+  this.setCancel(cancel);this.update({phase:'Vorbereitung',detail:'',ratio:null});
+  this.doc.exitPointerLock?.();(cancel?this.node('world-loading-cancel'):this.root).focus({preventScroll:true});
+ }
+ setCancel(action){this.cancelAction=action;const n=this.node('world-loading-cancel');if(n){const focused=this.doc.activeElement===n;n.hidden=!action;n.disabled=!action;if(!action&&focused&&!this.root.hidden)this.root.focus({preventScroll:true});}}
+ update({phase,detail='',ratio=null}={}){
+  if(!this.root)return;this.node('world-loading-phase').textContent=phase||'';this.node('world-loading-detail').textContent=detail;
+  const progress=this.node('world-loading-progress');if(Number.isFinite(ratio)){progress.value=Math.max(0,Math.min(1,ratio));progress.setAttribute('aria-valuetext',Math.round(progress.value*100)+' Prozent');}else{progress.removeAttribute('value');progress.removeAttribute('aria-valuetext');}
+ }
+ download(progress){
+  const {completed,files,loaded,total,bytesKnown,ratio}=progress;
+  this.update({phase:'Startbereich wird heruntergeladen',detail:bytesKnown?formatBytes(loaded)+' / '+formatBytes(total)+' · '+completed+' / '+files+' Dateien':completed+' / '+files+' Dateien · '+formatBytes(loaded),ratio});
+ }
+ retry(error,{retryLabel='Erneut versuchen',cancelLabel='Im Hotel bleiben',signal=null}={}){
+  if(!this.root)return Promise.resolve(false);
+  this.retryFinish?.(false);
+  this.root.setAttribute('aria-busy','false');const message=this.node('world-loading-error');message.textContent=error.message||String(error);message.hidden=false;
+  const retry=this.node('world-loading-retry');retry.hidden=false;retry.textContent=retryLabel;const cancel=this.node('world-loading-cancel');cancel.textContent=cancelLabel;
+  return new Promise(resolve=>{let settled=false;const cancel=()=>finish(false);const finish=value=>{if(settled)return;settled=true;signal?.removeEventListener('abort',cancel);this.retryFinish=null;this.retryAction=null;this.setCancel(null);resolve(value);};this.retryFinish=finish;this.retryAction=()=>finish(true);this.setCancel(cancel);signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)finish(false);else retry.focus({preventScroll:true});});
+ }
+ close(){this.retryFinish?.(false);if(!this.root)return;this.root.hidden=true;this.root.setAttribute('aria-busy','false');this.setCancel(null);this.retryAction=null;const focus=this.previousFocus;this.previousFocus=null;if(focus?.isConnected&&!focus.hidden)focus.focus?.({preventScroll:true});}
+}

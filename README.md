@@ -1,8 +1,23 @@
 # Second Live – World Genesis
 
-**v0.15.86 · Krankenhaus-Korrekturen und sichtbare NPC-Reparaturen**
+**v0.15.87 · Neues Erscheinungsbild, vorbereitete Weltwechsel und vollständige Krankenhaus-Reparaturteile**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.87
+
+- Das freigegebene Second-Live-Logo und das SL-Icon erscheinen im Spiel, im Browser-Tab und als App-Symbol. Die Oberfläche verwendet durchgängig Anthrazit, Silber, Rot und warme Akzente; Lebenspunkte und Warnungen behalten unterscheidbare Signalfarben.
+- Der Taxi-Stellplatz liegt neben der vermessenen Originalwerkstatt. Markierung, Fahrzeugstart, befahrbare Zufahrt und reservierte Fläche verwenden dieselben Serverdaten. Werkstatt, Abschleppbereich und Krankenhauszufahrt bleiben voneinander getrennt.
+- Die Free World lädt ihren Startbereich vor dem eigentlichen Eintritt. Die Anzeige unterscheidet Dateiübertragung, Originalmodell-Vorbereitung und Grafikvorbereitung. Bei einem Fehler kann die Vorbereitung erneut gestartet oder abgebrochen werden.
+- Auch der Wechsel in den Hotelflur und die Rückkehr aus der Welt zeigen den aktuellen Ladeschritt. Scheitert der lokale Aufbau nach einem bereits bestätigten Wechsel, bleibt die Steuerung gesperrt und die Sitzung wird neu geladen.
+- Während des Aufenthalts im Hotel werden geeignete Originaldateien begrenzt im Browser vorgeladen (höchstens 32 MiB beziehungsweise zwölf Dateien pro Hintergrunddurchlauf). Datensparmodus, sehr langsame Verbindungen und ausgeblendete Tabs pausieren das Hintergrundladen.
+- Bereits geladene Dateien werden über den normalen Browsercache wiederverwendet; unveränderte Modelldateien unterstützen ETag/304. Es entsteht keine zweite dauerhaft dekodierte Kopie der Spielwelt. Texturauflösung und Originalmodelle bleiben erhalten.
+- Die Vorbereitung stellt noch keinen Weltbeitritt dar. Der tatsächliche Eintritt prüft weiterhin die Flursitzung und die Free-World-Tür; private Modelle und persönliche Spieldaten werden nicht öffentlich zwischengespeichert.
+- Originale Krankenhaus-Innenwände, Böden und Treppen erhalten dieselben persistenten Schadens- und Reparaturabläufe wie die übrigen Gebäudeteile. Getroffene Bereiche verschwinden aus Darstellung, Kollision und begehbarer Unterstützung; eine Reparatur stellt die Originalgeometrie mit ihren Texturen wieder her. Möbel und Türen behalten ihren unabhängigen Zustand.
+- Die Krankenhausfassade besitzt getrennte Schadensbereiche je Etage. Bestehende gespeicherte Fassadenschäden werden übernommen; die exakten vermessenen Kollisionsflächen und freien Zwischenräume bleiben erhalten. Reparaturkräfte bearbeiten die betroffene Etage. Bei neuer Zerstörung fallen kurzzeitig höchstens 80 sichtbare Trümmer auf verbleibende Bodenflächen; sie verschwinden nach sieben Sekunden oder bei Reparatur.
+- Die Darstellung verarbeitet auch mehr als 24 gleichzeitig beschädigte Krankenhausbereiche. Ein räumlicher Suchbaum vermeidet die vollständige Suche durch sämtliche Schadensbereiche für jedes Bildfragment; unveränderte Zustände werden wiederverwendet.
+- Die sichtbaren Reparaturkräfte reparieren zusätzlich beschädigte und umgefahrene Baustellenzäune. Sie gehen zum Schaden und arbeiten vor Ort. Wiederaufbau wartet, wenn Spieler, NPCs, Fahrzeuge oder platzierte Objekte im Weg stehen. Zäune lassen sich auch mit **R** reparieren; die ursprüngliche stehende Kollision ersetzt dann die gefallene Fläche.
+- Die Krankenwagenbesatzung greift beide Seiten der Trage mit den passenden Händen. Sichtbare Griffstangen, eine passende Tragehöhe und gebeugte Knie mit aufgesetzten Füßen korrigieren das Überkreuzen und Einsinken beim Anheben. Auch die Lenkradgriffe richten sich nach den tatsächlich vermessenen Armseiten der Originalavatare.
 
 ## Neu in 0.15.86
 

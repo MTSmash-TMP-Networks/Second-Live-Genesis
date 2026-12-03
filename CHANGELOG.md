@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.15.87
+
+- Integrate the approved Second Live wordmark and SL favicon/app artwork, with content-addressed local assets and a graphite, silver, crimson and amber interface palette across login, HUD, phone, menus, dialogs and loading states.
+- Move the initial player-drivable taxi to a measured apron beside the workshop. Share its placement, orientation, full road connector and reserved footprint between authoritative traffic, tire surfaces and rendering; preserve tow and ambulance access.
+- Prepare the immediate Free World spawn area before authoritative entry. Reuse normal HTTP cache and existing renderer model owners, report real file/byte and model preparation progress, and provide cancel/retry states without artificial progress delays.
+- Show the same branded transition for entering the corridor and returning from the world. Keep controls and rendering locked and recover the authoritative session if local scene setup fails after an accepted transition, without repeating the mutation.
+- Bound background warming to 32 MiB/twelve files per pass with idle scheduling, connection and visibility checks. Keep original model and texture quality and continue ordinary distance streaming after entry.
+- Add content-hash ETags and body-free 304 responses for public static assets. Keep authenticated geometry previews and imported personal/shared asset responses out of public caches.
+- Authorize preparation from the active hotel room or a valid corridor lease without joining, renewing the lease or changing sleep votes. Permit corridor preparation to read only live, publicly placed model/texture references; retain normal world-entry authority checks.
+- Filter already warmed files before applying background budgets and allow the requested original vehicle LOD to recover from an earlier failed preview LOD.
+- Give original hospital module walls, floors and stairs independent persistent damage, authoritative hit/collision/support removal, safe restoration and visible worker repair. Preserve independent furniture and articulated-door ownership.
+- Split measured exterior hospital columns into independent storeys at runtime, preserving their exact collision union and migrating old column HP into each local cell. Match exterior masks to measured pieces and keep workers on the affected floor. Bound transient falling debris to 80 instanced fragments, surviving support surfaces and a seven-second lifetime; clear repaired fragments immediately.
+- Replace the 24-zone service damage cutoff with an exact spatial texture tree. Retain every damaged area, use measured structural pieces, isolate module materials and release private masks on world exit, including late loads.
+- Add occupied-area-safe repair of standing and fallen construction fences, both through visible workers and manual R targeting. Clear persisted fall state and restore the original upright collision.
+- Match ambulance crew palms to the actual stretcher handle sides, keep the stretcher above ground, and solve bounded knee bends with planted feet. Measure steering hand sides from original shoulders, retaining skeleton proportions and animation reset.
+- Cover original-avatar grip contact, independent module resources, more than 24 simultaneous holes, exact textured restoration, real WebGL shaders and worker/fence lifecycle in mandatory regression gates.
+
 ## 0.15.86
 
 - Clip hiking-trail triangles against the real country-road shoulders, junctions and village paving. Keep off-road portions, UVs and existing walking/navigation data intact; prevent visible strips across wet asphalt.

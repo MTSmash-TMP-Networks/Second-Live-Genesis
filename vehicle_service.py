@@ -85,13 +85,69 @@ def choose_station(world):
     # hotel road before disabling the station. No scenery is overwritten.
     candidates=[(18.,z) for z in preferred]
     candidates.extend((18.+dx,float(z)) for dx in (0.,2.,4.,6.,8.) for z in range(66,133,2) if dx or z not in preferred)
+    first_free=None
     for x,z in candidates:
         s=station_at(x,z,getattr(world,'native_buildings',{}).get('service'));b,t=s['bounds']
         if any(b[i]<-149.5 or b[i]+t[i]>149.5 for i in (0,2)):continue
         if any(overlap_box(b,t,p,d) for p,d in occupied):continue
         samples=[(xx,zz) for xx in (b[0],b[0]+t[0]/2,b[0]+t[0]) for zz in (b[2],b[2]+t[2]/2,b[2]+t[2])]
         if any(world.terrain.height(xx,zz)>.10 or world.terrain.water(xx,zz)>0 for xx,zz in samples):continue
-        return s
+        if first_free is None:first_free=s
+        parking=choose_taxi_parking(world,s,occupied)
+        if parking:
+            s['taxiParking']=parking
+            return s
+    # Existing player builds may leave room for the service but not for a
+    # separate taxi apron. Keep the service, without painting an occupied bay.
+    return first_free
+
+def choose_taxi_parking(world,station,occupied):
+    """Reserve a real side apron, including its unobstructed road connection.
+
+    The native workshop can be much larger than the source-only shell. The
+    stand follows its measured outer edge and the tow loading lane instead of
+    keeping a second, unrelated hotel coordinate in the renderer.
+    """
+    from free_traffic import car_bounds,vehicle_dimensions,vehicle_solid_intersects,service_vehicle_shape
+    taxi=world.traffic.cars.get('car-11')
+    if not taxi:return None
+    width,height,length=vehicle_dimensions(taxi)
+    pad_width=max(5.1,width+2.6);pad_length=max(7.1,length+2.)
+    fit=station['modelFit']['workshop'];origin=station['origin']
+    center_x=origin[0]+fit['center'][0]
+    rear=origin[2]+fit['center'][2]+fit['size'][2]/2
+    tow=service_vehicle_shape(world,'tow-service');tb,ts=car_bounds(station['home'],math.pi/2,tow)
+    rear=max(rear,station['bounds'][0][2]+station['bounds'][1][2],tb[2]+ts[2]+.8,
+             station['bay'][2]+3.2,station['drop'][2]+3.2)
+    roads=[r for r in world.terrain.doc.get('roads',[]) if r['id'] in ('hotel-south','hotel-link')]
+    obstacles=[{'bounds':box} for box in occupied]+[p for p in station['parts'] if p['solid']]
+    parked=[car_bounds(c['position'],c['yaw'],c) for c in world.traffic.cars.values() if c is not taxi]
+    for extra in (0.,2.,4.,6.,8.,10.,12.):
+        z=rear+.8+pad_width/2+extra
+        road=next(((r,a,b) for r in roads for a,b in zip(r['points'],r['points'][1:])
+                   if min(a[1],b[1])<=z<=max(a[1],b[1]) and abs(b[1]-a[1])>.001),None)
+        if not road:continue
+        r,a,b=road;road_x=a[0]+(b[0]-a[0])*(z-a[1])/(b[1]-a[1]);edge=road_x+r['width']/2
+        far=center_x+pad_length/2
+        if center_x-pad_length/2<=edge:continue
+        box=[edge,0.,z-pad_width/2];size=[far-edge,max(3.,height+.3),pad_width]
+        if any(box[i]<-149.5 or box[i]+size[i]>149.5 for i in (0,2)):continue
+        if any(overlap_box(box,size,*bounds) for bounds in occupied+parked+[station['bounds'],[tb,ts]]):continue
+        nx=max(1,math.ceil(size[0]/2));nz=max(1,math.ceil(size[2]/2))
+        samples=[(box[0]+size[0]*i/nx,box[2]+size[2]*j/nz) for i in range(nx+1) for j in range(nz+1)]
+        levels=[world.terrain.height(x,zz) for x,zz in samples]
+        if max(levels)>.10 or max(levels)-min(levels)>.035 or any(world.terrain.water(x,zz)>0 for x,zz in samples):continue
+        ground=max(levels);position=[center_x,ground+.085,z];entry=[road_x,ground+.085,z]
+        # Include the full vehicle hull as it crosses the verge; a clear
+        # centre point is not enough for the native SUV or a nearby lamp.
+        steps=max(1,math.ceil((center_x-road_x)/.65))
+        approach=[[road_x+(center_x-road_x)*i/steps,ground+.085,z] for i in range(steps+1)]
+        if any(vehicle_solid_intersects(p,math.pi/2,o,taxi) for o in obstacles for p in approach):continue
+        pickup=[center_x,ground,z+width/2+.65]
+        if any(overlap_box([pickup[0]-.35,ground,pickup[2]-.35],[.7,1.8,.7],*bounds) for bounds in occupied):continue
+        box[1]=ground
+        return {'id':'workshop-taxi','position':position,'yaw':math.pi/2,'size':[pad_width,.074,pad_length],
+                'bounds':[box,size],'ground':ground,'entry':entry,'pickup':pickup}
     return None
 
 class RecoveryGrid:
@@ -222,7 +278,8 @@ class TowService:
         from free_traffic import intersects
         return bool(self.station and not getattr(self,'manualCar',None) and intersects(self.position,self.yaw,(b,s),self.collision_shape))
     def reserved(self,b,s):
-        return bool(self.station and overlap_box(b,s,*self.station['bounds']))
+        return bool(self.station and (overlap_box(b,s,*self.station['bounds']) or
+                    self.station.get('taxiParking') and overlap_box(b,s,*self.station['taxiParking']['bounds'])))
     def start_plan(self,world,destination,now,phase):
         self.phase=phase;self.search=None;self.path=[];self.speed=0.;self.blockedFor=0.;self.reason='planning'
         parts=list(world.solid_rows())

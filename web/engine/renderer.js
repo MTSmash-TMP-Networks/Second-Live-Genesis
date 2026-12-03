@@ -130,6 +130,69 @@ export class RoomRenderer {
     canvas.addEventListener('webglcontextlost',this.onLost);
   }
 
+  async waitForWorldPreparation(signal){
+    if(!this.worldWarmupPending)return;
+    const pending=this.worldWarmupPending,canvas=this.renderer.domElement;
+    await new Promise((resolve,reject)=>{
+      let timer;const clean=()=>{clearTimeout(timer);signal?.removeEventListener('abort',cancel);canvas.removeEventListener('webglcontextlost',lost);};
+      const finish=(error)=>{clean();error?reject(error):resolve();};
+      const cancel=()=>finish(new DOMException('Laden abgebrochen','AbortError'));
+      const lost=()=>finish(Error('Grafikkontext verloren. Bitte das Spiel neu laden.'));
+      if(signal?.aborted){cancel();return;}
+      if(this.renderer.getContext().isContextLost()){lost();return;}
+      signal?.addEventListener('abort',cancel,{once:true});canvas.addEventListener('webglcontextlost',lost);
+      timer=setTimeout(()=>finish(Error('Shader-Vorbereitung antwortet nicht. Bitte das Spiel neu laden.')),60000);
+      pending.then(()=>finish(),finish);
+    });
+  }
+
+  async prepareWorld(scene,{position,target,signal,onProgress=()=>{}}={}){
+    const check=()=>{if(signal?.aborted)throw new DOMException('Laden abgebrochen','AbortError');};
+    const paint=()=>new Promise((resolve,reject)=>{
+      let id,timer;const stop=()=>{cancelAnimationFrame(id);clearTimeout(timer);signal?.removeEventListener('abort',cancel);document.removeEventListener('visibilitychange',hidden);};
+      const done=()=>{stop();resolve();},cancel=()=>{stop();reject(new DOMException('Laden abgebrochen','AbortError'));};
+      const hidden=()=>{if(document.hidden){cancelAnimationFrame(id);timer=setTimeout(done,0);}};
+      if(signal?.aborted){cancel();return;}signal?.addEventListener('abort',cancel,{once:true});document.addEventListener('visibilitychange',hidden);
+      if(document.hidden)timer=setTimeout(done,0);else id=requestAnimationFrame(()=>{id=requestAnimationFrame(done);});
+    });
+    check();
+    await this.waitForWorldPreparation(signal);check();
+    const camera=this.camera.clone(false);camera.position.set(...position);camera.lookAt(...target);
+    camera.far=scene.userData.worldViewFar??this.camera.far;camera.updateProjectionMatrix();camera.updateMatrixWorld(true);scene.updateMatrixWorld(true);
+    const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    const visible=[];
+    scene.traverseVisible(object=>{if((object.isMesh||object.isPoints||object.isLine||object.isSprite)&&(!object.frustumCulled||object.isSprite||frustum.intersectsObject(object)))visible.push(object);});
+    // Three 0.170 compileAsync accepts an Object3D plus the target scene.
+    // Its compile traversal otherwise includes invisible far-away meshes.
+    // This temporary traversal shares the real meshes/materials without
+    // cloning a GLB, reparenting it or retaining another scene/texture cache.
+    const objects=new THREE.Group();objects.traverse=visit=>{for(const object of visible)visit(object);};
+    onProgress({phase:'Shader werden vorbereitet',detail:'Materialien des Startbereichs',ratio:null});
+    const compilation=this.renderer.compileAsync(objects,camera,scene);this.worldWarmupPending=compilation;
+    compilation.finally(()=>{if(this.worldWarmupPending===compilation)this.worldWarmupPending=null;}).catch(()=>{});
+    // Three's in-flight shader check cannot be cancelled. UI cancellation
+    // is immediate; the caller retains this one view until that check ends,
+    // so disposed materials cannot be visited by a late shader callback.
+    await this.waitForWorldPreparation(signal);check();
+    const textures=new Set();
+    for(const object of visible)for(const material of object.material?(Array.isArray(object.material)?object.material:[object.material]):[]){
+      for(const value of Object.values(material))if(value?.isTexture)textures.add(value);
+      for(const uniform of Object.values(material.uniforms||{}))if(uniform?.value?.isTexture)textures.add(uniform.value);
+    }
+    let done=0;
+    for(const texture of textures){
+      check();this.renderer.initTexture(texture);done++;
+      onProgress({phase:'Texturen werden an die Grafikkarte übertragen',detail:done+' / '+textures.size+' Texturen',ratio:done/textures.size});
+      if(done%2===0)await paint();
+    }
+    check();onProgress({phase:'Startbereich wird gerendert',detail:'Geometrie und Schatten vorbereiten',ratio:null});
+    await paint();check();
+    const oldTarget=this.renderer.getRenderTarget();
+    try{this.renderer.setRenderTarget(null);this.renderer.render(scene,camera);}
+    finally{this.renderer.setRenderTarget(oldTarget);}
+    check();
+  }
+
   makeBox(size,pos,mat,parent,rotation=[0,0,0]){
     const mesh=new THREE.Mesh(new THREE.BoxGeometry(...size),mat);
     mesh.position.set(...pos);mesh.rotation.set(...rotation);mesh.castShadow=true;mesh.receiveShadow=true;

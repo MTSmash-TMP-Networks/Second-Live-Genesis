@@ -237,7 +237,6 @@ class FreeWorld:
         self.init_street_furniture()
         from vehicle_handling import TireSurface
         self.traffic.tire_surfaces=TireSurface(self.terrain.doc,ROADS)
-        self.traffic.tire_surfaces.add_rect(3.25,129.45,5.1,7.1,'parking')
         self.village.vehicle_blocked=self.traffic.build_blocked
         self.traffic.place_initial(self)
         self.medical=MedicalService(self)
@@ -249,6 +248,8 @@ class FreeWorld:
         from free_traffic import car_bounds
         occupied=list(legacy_boxes)+[car_bounds(c['position'],c['yaw'],c) for c in self.traffic.cars.values()]
         if self.traffic.service and self.traffic.service.station:occupied.append(self.traffic.service.station['bounds'])
+        taxi_parking=(self.traffic.service.station or {}).get('taxiParking') if self.traffic.service else None
+        if taxi_parking:occupied.append(taxi_parking['bounds'])
         if self.medical.station:occupied.append(self.medical.station['bounds'])
         self.village.install_construction(self.native_buildings.get('construction'),occupied)
         self.service_damage=ServiceDamage(self)
@@ -305,7 +306,7 @@ class FreeWorld:
         self.terrain._visual_packet=None
     def damage_construction(self,identifier,amount,fall_sign=1):
         site=self.village.construction
-        if not site:return False
+        if not site or amount<=0:return False
         p=next((p for p in site['parts'] if p['id']==identifier and p['asset'] in ('construction-fence','construction-cabin') and p['hp']>0),None)
         if p is None:return False
         p['hp']=max(0,p['hp']-amount)
@@ -315,27 +316,32 @@ class FreeWorld:
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',(self.construction_key,identifier,p['hp']))
             if p.get('fallSign'):db.execute('INSERT OR REPLACE INTO construction_fall VALUES(?,?,?)',(self.construction_key,identifier,p['fallSign']))
-        maintenance=getattr(self,'maintenance',None)
-        if maintenance:maintenance.damaged('construction',self.clock())
+        if p['asset']=='construction-fence' and getattr(self,'maintenance',None):
+            self.maintenance.damaged('construction:'+identifier,self.clock())
         self.revision+=1;return True
 
-    def repair_construction_fence(self,identifier):
-        """Restore the original standing panel and remove its fallen collider."""
+    def construction_fence(self,identifier):
         site=self.village.construction
-        if not site or not self.construction_key:return False
-        p=next((p for p in site['parts'] if p['id']==identifier and
-                p['asset']=='construction-fence' and p['hp']<100),None)
-        if p is None or not self.service_damage.clear_for_repair([p]):return False
+        return next((p for p in (site or {}).get('parts',())
+                     if p['id']==identifier and p['asset']=='construction-fence'),None)
+
+    def repair_construction_fence(self,identifier):
+        """Restore a fallen original panel without trapping an actor or car."""
+        part=self.construction_fence(identifier)
+        if part is None or part['hp']>=100 or not self.construction_key:return False
+        # The standing shape, not the low fallen surface, is the volume that
+        # becomes solid again. Share the live service restoration guard.
+        if not self.service_damage.clear_for_repair([part]):return False
         with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('DELETE FROM construction_damage WHERE site=? AND id=?',(self.construction_key,identifier))
+            db.execute('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',(self.construction_key,identifier,100))
             db.execute('DELETE FROM construction_fall WHERE site=? AND id=?',(self.construction_key,identifier))
-        p.update(hp=100);p.pop('fallSign',None)
-        site['colliders']=[part for part in site['colliders'] if part['id']!=identifier+':fallen']
-        for part in site['colliders']:
-            if part['id']==identifier:part.update(hp=100)
+        part['hp']=100;part.pop('fallSign',None)
+        site=self.village.construction
+        site['colliders']=[p for p in site['colliders'] if p['id']!=identifier+':fallen']
+        for collider in site['colliders']:
+            if collider['id']==identifier:collider['hp']=100
         self.clear_impacts([identifier]);self.revision+=1
         return True
-
     def excavate(self,c,tip,action):
         site=self.village.construction
         if not site or not self.construction_key:return False
@@ -968,9 +974,18 @@ class FreeWorld:
         self.clear_impacts(['block:'+str(i)])
         del self.blocks[i];self.revision+=1;row['edit_at']=now
         return 'Block entfernt'
-    def model(self,player,identifier):
+    def require_asset_reader(self,player,identifier,kind,preparing=False):
+        # preparing is set only by the HTTP handler after validating the
+        # current corridor lease under world_transition. It grants no inventory
+        # access: only a live, publicly placed block may reference these bytes.
+        if preparing:
+            need(any(b.get(kind)==identifier and b.get('hp',0)>0 for b in self.blocks.values()),'Welt-Asset nicht veroeffentlicht',404)
+        elif not self.room_can_read_asset(player,identifier,kind):
+            self.member(player,require_lease=False)
+
+    def model(self,player,identifier,preparing=False):
         with self.lock:
-            if not self.room_can_read_asset(player,identifier,'model'):self.member(player,require_lease=False)
+            self.require_asset_reader(player,identifier,'model',preparing)
             need(identifier in self.models,'Modell nicht gefunden',404)
             with closing(sqlite3.connect(self.path)) as db:
                 row=db.execute('SELECT data FROM shared_models WHERE id=?',(identifier,)).fetchone()
@@ -1054,6 +1069,16 @@ class FreeWorld:
     def repair(self,player,row,data,now):
         i=data.get('id')
         if isinstance(i,str):
+            fence=self.construction_fence(i)
+            if fence is not None:
+                eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+                shapes=[fence]+[p for p in self.village.construction['colliders'] if p['id']==i+':fallen']
+                need(min(distance_to_box(eye,*p['bounds']) for p in shapes)<=L['reach'],'Zaun ausser Reichweite')
+                need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+                need(fence['hp']<100,'Zaun bereits intakt',409)
+                need(self.repair_construction_fence(i),'Wiederaufbau blockiert',409)
+                row['edit_at']=now
+                return 'Zaun repariert'
             street=self.street_furniture.get(i)
             if street is not None:
                 eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
@@ -1356,9 +1381,9 @@ class FreeWorld:
             row['seen']=self.clock()
             self._texture_snapshot_cache.pop(player,None)
             return {'added':i,'textures':self.snapshot_textures(player)}
-    def texture(self,player,i):
+    def texture(self,player,i,preparing=False):
         with self.lock:
-            if not self.room_can_read_asset(player,i,'texture'):self.member(player,require_lease=False)
+            self.require_asset_reader(player,i,'texture',preparing)
             with closing(sqlite3.connect(self.path)) as db:
                 row=db.execute('SELECT data FROM textures WHERE id=?',(i,)).fetchone()
             need(row is not None,'Textur nicht vorhanden',404)

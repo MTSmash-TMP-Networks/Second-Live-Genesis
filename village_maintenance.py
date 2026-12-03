@@ -462,7 +462,7 @@ class RepairCrew:
             if part.get('hp',100)<100:yield {'source':'street','part':part,'building':'street:'+part['id']}
         for part in (getattr(w.village,'construction',None) or {}).get('parts',()):
             if part.get('asset')=='construction-fence' and part.get('hp',100)<100:
-                yield {'source':'construction','part':part,'building':'construction'}
+                yield {'source':'construction','part':part,'building':'construction:'+part['id']}
 
     def target(self,j=None):
         j=self.job if j is None else j
@@ -470,9 +470,7 @@ class RepairCrew:
         target=j['target'];part=target['part'];source=target['source']
         if source=='village':part=self.world.village.structure.parts.get(j['part'])
         elif source=='street':part=self.world.street_furniture.get(j['part'])
-        elif source=='construction':
-            part=next((p for p in (getattr(self.world.village,'construction',None) or {}).get('parts',())
-                       if p['id']==j['part']),None)
+        elif source=='construction':part=self.world.construction_fence(j['part'])
         if not part or part.get('hp',100)>=100:return None
         return {**target,'part':part}
 
@@ -482,7 +480,7 @@ class RepairCrew:
         if target['source'] in ('street','construction'):
             part.update(furniture=True,floorHeight=part['bounds'][0][1])
         elif target['source']=='service':
-            part['furniture']=not part.get('nativeShell')
+            part['furniture']=not (part.get('nativeShell') or part.get('hospitalStructure'))
         return part
 
     @staticmethod
@@ -611,7 +609,7 @@ class RepairCrew:
         for target in self.targets():
             part=target['part']
             if target['source']!=previous['source']:continue
-            if target['source']!='street' and target['building']!=previous['building']:continue
+            if target['source'] not in ('street','construction') and target['building']!=previous['building']:continue
             if now<self.retry.get(part['id'],0.) or now<self.quiet.get(target['building'],0.):continue
             if now<self.worker_retry.get((part['id'],n['slot']),0.):continue
             if part.get('floorHeight') is not None and abs(part['floorHeight']-p[1])>.45:continue

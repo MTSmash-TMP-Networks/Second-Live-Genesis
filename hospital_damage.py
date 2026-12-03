@@ -63,6 +63,46 @@ def compound_shape(groups, transform):
     return {'bounds':[low,[round(high[i]-low[i],5) for i in range(3)]], 'pieces':pieces}
 
 
+def split_shell_storeys(station, profile):
+    """Give each measured exterior storey its own HP without changing solids.
+
+    Older verified shell banks grouped an entire tall column into one part.
+    Split those exact pieces at the measured floor heights at runtime, so an
+    installed bank needs no asset download or geometry rebuild. Keep the old
+    identity only as a persistence fallback until a new cell is first saved.
+    """
+    if not station or not profile:
+        return
+    levels=profile['layout'].get('levels',())
+    if len(levels)<2:
+        return
+    heights=[round(station['origin'][1]+height,5) for height in levels]
+    parts=[]
+    for part in station['parts']:
+        if not part.get('nativeShell') or 'repairStorey' in part:
+            parts.append(part);continue
+        for storey,floor in enumerate(heights):
+            bottom=heights[storey] if storey else -math.inf
+            top=heights[storey+1] if storey+1<len(heights) else math.inf
+            pieces=[]
+            for piece in part.get('pieces',()):
+                b,s=piece['bounds'];low=max(bottom,b[1]);high=min(top,b[1]+s[1])
+                if high-low<=.000001:
+                    continue
+                pieces.append({**piece,'bounds':[[b[0],round(low,5),b[2]],
+                              [s[0],round(high-low,5),s[2]]]})
+            if not pieces:
+                continue
+            low=[min(p['bounds'][0][i] for p in pieces) for i in range(3)]
+            high=[max(p['bounds'][0][i]+p['bounds'][1][i] for p in pieces) for i in range(3)]
+            bounds=[low,[round(high[i]-low[i],5) for i in range(3)]]
+            parts.append({**part,'id':part['id']+':storey-'+str(storey),
+                          'legacyDamageId':part['id'],'repairStorey':storey,
+                          'floorHeight':floor,'bounds':bounds,'pieces':pieces,
+                          'repairSurface':bounds[1][1]<=.31})
+    station['parts']=parts
+
+
 def module_objects(module, row, transform):
     """Return live damage rows plus private closed/open shape variants.
 
@@ -103,7 +143,9 @@ def repair_metadata(part, station, profile, preferred=None):
     # A ceiling-mounted theatre lamp belongs to the room below it, even
     # when its mesh is geometrically closer to the next storey's floor.
     if preferred in routes and routes[preferred]:reference=routes[preferred][-1][1]
-    floor=min(range(len(levels)),key=lambda i:abs(levels[i]-reference))
+    floor=part.get('repairStorey')
+    if floor is None:
+        floor=min(range(len(levels)),key=lambda i:abs(levels[i]-reference))
     eligible=[key for key,path in routes.items()
         if path and abs(path[-1][1]-levels[floor])<.25]
     if not eligible:

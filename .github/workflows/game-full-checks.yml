@@ -25,11 +25,29 @@ on:
       - 'traffic_flow.py'
       - 'web/engine/free_traffic.js'
       - 'web/game.js'
+      - 'web/world-preload.js'
+      - 'web/game.css'
+      - 'web/assets/brand/**'
+      - 'web/engine/free_world.js'
+      - 'web/engine/renderer.js'
+      - 'web/engine/village.js'
+      - 'scripts/world_preload_smoke.mjs'
+      - 'scripts/world_preload_browser_smoke.mjs'
+      - 'scripts/world_preload_webgl_fixture.mjs'
+      - 'scripts/taxi_parking_smoke.py'
+      - 'scripts/taxi_parking_smoke.mjs'
+      - 'tests/test_world_preloading.py'
       - 'web/index.html'
       - 'server.py'
       - 'compose.yaml'
       - 'web/engine/model_fit.js'
       - 'web/engine/hospital_shell.js'
+      - 'web/engine/service_model_damage.js'
+      - 'scripts/service_damage_smoke.mjs'
+      - 'scripts/service_damage_browser_smoke.mjs'
+      - 'scripts/service_damage_webgl_fixture.mjs'
+      - 'scripts/hospital_structure_smoke.mjs'
+      - 'scripts/ambulance_pose_smoke.mjs'
       - '.github/workflows/game-full-checks.yml'
 permissions:
   contents: read
@@ -49,6 +67,7 @@ jobs:
       - run: python -m compileall -q .
       - run: |
           python -m unittest discover -s tests -p test_distributed_world.py
+          python -B -m unittest discover -s tests -p test_world_preloading.py
           python -m unittest discover -s tests -p test_updater.py
           python -m unittest discover -s tests -p test_host_lifecycle.py
           python -m unittest discover -s tests -p test_restart_updater.py

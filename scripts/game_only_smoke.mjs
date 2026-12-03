@@ -536,6 +536,16 @@ const villageRepairRouting=new Function('assert',`
  assert.equal(freeRepairTarget(freeState),streetPart);
  await freeEdit('repair');assert.equal(calls[7].id,streetPart.id);assert.equal(calls[7].whole,undefined);
  streetPart.hp=100;assert.equal(freeRepairTarget(freeState),null);
+ const hospitalWall={id:'hospital-module:ward-3:structure-4',building:'hospital',solid:true,hospitalDamage:true,hospitalStructure:true,hp:0,stage:4,bounds:[[2,0,0],[.12,2.8,2]]};
+ freeState.hospital.interior[0].structureParts=[hospitalWall];picked=hospitalWall;
+ assert.equal(freeRepairTarget(freeState).id,hospitalWall.id);
+ await freeEdit('repair');assert.equal(calls[8].id,hospitalWall.id);assert.equal(calls[8].whole,false);
+ const fence={id:'construction:3',asset:'construction-fence',hp:0,fallSign:1,bounds:[[2,0,0],[2,2,.25]]};
+ const fallen={id:fence.id+':fallen',hp:100,bounds:[[2,0,0],[2,.12,2]],fallenFence:true};
+ freeState.scenery.push({id:'village-construction',kind:'construction-site',parts:[fence],colliders:[fallen]});picked=fence;
+ assert.equal(freeRepairTarget(freeState).id,fence.id);
+ await freeEdit('repair');assert.equal(calls[9].id,fence.id);assert.equal(calls[9].whole,undefined);
+ fence.hp=100;delete fence.fallSign;assert.equal(freeRepairTarget(freeState),null);
  assert.equal(freeState.editing,false);
  })();
  `);await villageRepairRouting(assert);

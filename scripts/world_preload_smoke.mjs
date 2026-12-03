@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import {readFileSync,existsSync} from 'node:fs';
+import {basename} from 'node:path';
+const source=name=>{
+ for(const path of [new URL('../web/'+name,import.meta.url),new URL('./'+name,import.meta.url),new URL('./'+basename(name),import.meta.url)])if(existsSync(path))return readFileSync(path,'utf8');
+ throw Error('Missing fixture source '+name);
+};
+const moduleSource=source('world-preload.js');
+const {WorldPreloader,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
+const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+const snapshot={spawn:[0,0,146],serviceStation:{origin:[12,0,135],parts:[{bounds:[[10,0,130],[14,6,16]]}]},hospital:{origin:[100,0,0],parts:[]},
+ towTruck:{position:[14,0,138]},ambulance:{position:[100,0,0]},villageRoads:[{}],trafficSignals:[{arms:[{position:[0,0,125]}]}],
+ scenery:[{modelKey:'house-a',bounds:[[10,0,120],[12,8,12]]},{modelKey:'shop-b',bounds:[[100,0,-100],[12,8,12]]}],
+ vehicles:[{kind:'taxi',position:[8,0,135]},{kind:'sedan',assetModel:'luxury-sedan',position:[-10,0,126]},{kind:'suv',position:[120,0,-100]}]};
+const records=keys=>keys.map((key,i)=>({file:key+'-png.glb',bytes:10+i,sha256:'f'.repeat(64)}));
+const manifests={service:{files:records(['fuel','workshop','tow-truck'])},world:{files:records(['house-a','street-lamp','traffic-light'])},vehicles:{files:[{file:'taxi-lod0-png.glb',bytes:15}]},premium:{files:[{file:'luxury-sedan-lod0-png.glb',bytes:16}]},nature:{textures:{grass:{color:'/assets/polyhaven/nature/grass.jpg'}},files:[{file:'nature/grass.jpg',bytes:17}]}};
+const needs=worldAssetNeeds(snapshot),plan=buildWorldAssetPlan(snapshot,manifests);
+assert.deepEqual(needs.service,['fuel','workshop','tow-truck']);assert.ok(needs.world.includes('traffic-light'));assert.ok(!needs.world.includes('shop-b'));
+assert.ok(plan.some(a=>a.url.endsWith('workshop-png.glb?v='+ 'f'.repeat(12))));
+assert.ok(plan.some(a=>a.url==='/assets/polyhaven/vehicles/taxi-lod0-png.glb'));
+assert.ok(plan.some(a=>a.url==='/assets/polyhaven/nature/grass.jpg'&&a.bytes===17));
+assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away world assets must not block spawn');
+assert.throws(()=>buildWorldAssetPlan(snapshot,{...manifests,service:{files:[]}}),/Originalmodell fehlt/);
+for(const bad of ['https://outside.invalid/model.glb','/api/account','/assets/polyhaven/../private','/assets/polyhaven/%2e%2e/%2e%2e/private','//outside.invalid/a','/assets/polyhaven/a\\b'])assert.equal(localAssetURL(bad),null);
+const bounded=backgroundAssetPlan([{url:'large',bytes:33*1024*1024},{url:'one',bytes:20*1024*1024},{url:'two',bytes:12*1024*1024},{url:'overflow',bytes:1},{url:'unknown',bytes:null}]);
+assert.deepEqual(bounded.map(a=>a.url),['one','two']);
+assert.equal(backgroundAssetPlan(Array.from({length:25},(_,i)=>({url:String(i),bytes:1}))).length,12);
+assert.equal(backgroundAllowed({hidden:false,connection:{saveData:true}}),false);assert.equal(backgroundAllowed({hidden:false,connection:{effectiveType:'2g'}}),false);assert.equal(backgroundAllowed({hidden:true}),false);assert.equal(backgroundAllowed({hidden:false,connection:{effectiveType:'4g'}}),true);
+
+let active=0,peak=0;const requests=[];
+const preloader=new WorldPreloader({fetcher:async(url,options)=>{
+ requests.push({url,options});active++;peak=Math.max(peak,active);await pause(2);active--;
+ const asset=plan.find(a=>a.url===url);return new Response(new Uint8Array(asset.bytes),{headers:{'Content-Length':String(asset.bytes)}});
+}});
+const reports=[];await preloader.download(plan,{onProgress:p=>reports.push(p)});
+assert.equal(peak,2);assert.equal(reports.at(-1).completed,plan.length);assert.equal(reports.at(-1).loaded,plan.reduce((sum,a)=>sum+a.bytes,0));assert.equal(reports.at(-1).ratio,1);
+assert.ok(reports.every(p=>p.completed<=p.files&&p.loaded<=p.total&&p.ratio>=0&&p.ratio<=1));
+assert.ok([...preloader.completed.values()].every(Number.isFinite),'cache bookkeeping must not retain GLB bytes or decoded scenes');
+assert.ok(requests.every(r=>r.options.cache==='default'&&r.options.credentials==='same-origin'));
+await preloader.download(plan);assert.equal(requests.length,plan.length*2,'foreground verifies browser HTTP cache, not a stale JS success flag');
+
+const controller=new AbortController(),started=[];
+const cancellable=new WorldPreloader({fetcher:(url,{signal})=>new Promise((resolve,reject)=>{
+ started.push(url);signal.addEventListener('abort',()=>reject(abortError()),{once:true});
+})});
+const cancelled=cancellable.download(plan,{signal:controller.signal});await pause(0);assert.equal(started.length,2);controller.abort();await assert.rejects(cancelled,e=>e.name==='AbortError');assert.equal(started.length,2);
+let fail=true;const retry=new WorldPreloader({fetcher:async()=>fail?new Response('error',{status:503}):new Response(new Uint8Array(4),{headers:{'Content-Length':'4'}})}),single=[{url:'/assets/polyhaven/retry.glb',bytes:4,label:'Original'}];
+await assert.rejects(retry.download(single),/HTTP 503/);assert.equal(retry.completed.size,0);fail=false;await retry.download(single);assert.equal(retry.completed.size,1);
+const invalid=new WorldPreloader({fetcher:async()=>new Response(new Uint8Array(2))});await assert.rejects(invalid.download(single),/Dateigröße/);assert.equal(invalid.completed.size,0);
+let streamCancelled=false;
+const stalled=new WorldPreloader({inactivityMs:25,fetcher:async()=>new Response(new ReadableStream({start(c){c.enqueue(new Uint8Array(1));},cancel(){streamCancelled=true;}}))});
+await assert.rejects(stalled.download(single),/Kein Ladefortschritt/);assert.equal(streamCancelled,true);assert.equal(stalled.completed.size,0);
+const ticking=new WorldPreloader({inactivityMs:50,fetcher:async()=>new Response(new ReadableStream({start(c){let sent=0;const timer=setInterval(()=>{c.enqueue(new Uint8Array(1));if(++sent===4){clearInterval(timer);c.close();}},20);}}))});
+await ticking.download(single);assert.equal(ticking.completed.size,1,'an active transfer may exceed the inactivity duration');
+const stalledManifest=new WorldPreloader({inactivityMs:15,fetcher:(_url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(abortError()),{once:true}))});
+await assert.rejects(stalledManifest.plan(snapshot),/Kein Ladefortschritt/);
+
+// Every idle pass spends its bounded budget only on unfinished assets.
+// A cached prefix must not starve later files for the lifetime of the tab.
+{
+ const fetched=[],warm=new WorldPreloader({fetcher:async url=>{fetched.push(url);return new Response(new Uint8Array(1));}});
+ const assets=Array.from({length:14},(_,i)=>({url:'/assets/polyhaven/background-'+i+'.glb',bytes:1,label:'Model '+i}));
+ warm.plan=async()=>assets;warm.idle=async()=>{};
+ await warm.warmBackground(snapshot);assert.deepEqual(fetched,assets.slice(0,12).map(a=>a.url));
+ warm.backgroundAt=-Infinity;await warm.warmBackground(snapshot);assert.deepEqual(fetched,assets.map(a=>a.url));
+ warm.backgroundAt=-Infinity;await warm.warmBackground(snapshot);assert.equal(fetched.length,14,'completed assets must not be downloaded again in idle passes');
+}
+
+// A resolved first rAF is still before paint. Require an intervening frame
+// before CPU-heavy construction, and clean up scheduled frames on abort.
+const oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame;
+let nextId=0;const raf=new Map();globalThis.requestAnimationFrame=fn=>{const id=++nextId;raf.set(id,fn);return id;};globalThis.cancelAnimationFrame=id=>raf.delete(id);
+let painted=false;const paintedJob=nextPaint().then(()=>painted=true);
+const frame=()=>{const entries=[...raf];raf.clear();for(const [,fn] of entries)fn(0);};frame();await Promise.resolve();assert.equal(painted,false);frame();await paintedJob;assert.equal(painted,true);
+const paintAbort=new AbortController(),abortedPaint=nextPaint(paintAbort.signal);paintAbort.abort();await assert.rejects(abortedPaint,e=>e.name==='AbortError');assert.equal(raf.size,0);
+if(oldRAF)globalThis.requestAnimationFrame=oldRAF;else delete globalThis.requestAnimationFrame;if(oldCancel)globalThis.cancelAnimationFrame=oldCancel;else delete globalThis.cancelAnimationFrame;
+
+// Exercise the actual transition controller with deferred rendering and
+// network promises. These tests fail if joining is moved ahead of readiness,
+// if a cancelled transition mutates authority, or an uncertain join retries.
+const game=source('game.js');
+const between=(text,start,end)=>{const a=text.indexOf(start),b=text.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return text.slice(a,b);};
+const prepareSource=between(source('engine/free_world.js'),' async prepareSpawn(',' syncClock(').trim().replace(/^async prepareSpawn\(/,'async function prepareSpawn(');
+{
+ const texture=deferred(),job={promise:texture.promise,status:'loading',controller:new AbortController()},progress=[];
+ const view={nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},traffic:{cars:new Map(),step(){}},village:{updateRange(){}},peers:new Map(),models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map([['near:100',job]]),materials:new Map(),updateSky(){},step(){}};
+ const prepare=new Function('freeBounds','return ('+prepareSource+');')(b=>({p:b.position,s:[1,1,1]}));
+ let done=false;const pending=prepare.call(view,{position:[0,0,146],needs:{radius:55},blocks:[{texture:'near',position:[1,0,144]},{texture:'distant',position:[100,0,-100]}],onProgress:p=>progress.push(p)}).then(()=>done=true);
+ await pause(5);assert.equal(done,false);assert.ok(progress.at(-1).ratio<1,'near texture must finish before readiness, distant texture must not be a task');job.status='ready';texture.resolve();await pending;assert.equal(done,true);assert.equal(progress.at(-1).ratio,1);
+ const controller=new AbortController(),slow=deferred();job.promise=slow.promise;job.status='loading';job.controller=new AbortController();const cancelled=prepare.call(view,{position:[0,0,146],needs:{radius:55},blocks:[{texture:'near',position:[1,0,144]}],signal:controller.signal});controller.abort();await assert.rejects(cancelled,e=>e.name==='AbortError');assert.equal(job.controller.signal.aborted,true);slow.resolve();
+}
+{
+ const car={row:{id:'parked-taxi',assetModel:'premium-taxi',position:[2,0,144]},loadStatus:'fallback',loadError:'Distant LOD unavailable',wanted:'premium-taxi:2',lod:2,pending:false},loads=[];
+ const view={nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},traffic:{cars:new Map([[car.row.id,car]]),step(){},load(a,lod){loads.push(lod);a.wanted='premium-taxi:'+lod;a.lod=lod;a.loadStatus='ready';}},village:{updateRange(){}},peers:new Map(),models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map(),materials:new Map(),updateSky(){},step(){}};
+ const prepare=new Function('freeBounds','return ('+prepareSource+');')(b=>({p:b.position,s:[1,1,1]}));
+ await prepare.call(view,{position:[0,0,146],needs:{radius:55,cars:[{model:'premium-taxi'}]}});
+ assert.deepEqual(loads,[0],'a failed preview LOD must still allow loading the existing full-quality model');
+ car.loadStatus='fallback';car.loadError='Original LOD0 unavailable';
+ await assert.rejects(prepare.call(view,{position:[0,0,146],needs:{radius:55,cars:[{model:'premium-taxi'}]}}),/Original LOD0 unavailable/);
+ assert.deepEqual(loads,[0],'an actual failed full-quality load must remain an actionable error');
+}
+const entrySource=between(game,'async function enterFreeWorld(){','async function leaveFreeWorld(){');
+const recoverySource=between(game,'function recoverWorldTransition(','async function enterFreeWorld(){');
+const hallEntrySource=between(game,'async function enterLobby(){','function returnToRoom(');
+function entryContext(){
+ const order=[],nodes=new Map(),ready=deferred();const node=id=>{if(!nodes.has(id))nodes.set(id,{hidden:true,textContent:''});return nodes.get(id);};
+ const c={order,ready,freeEnabled:true,lobbyState:{lease:'hall',sending:false},lobbyTransition:false,worldTransitionRecovery:false,freeState:null,worldPreparation:null,freeView:{clear(){order.push('clear');},setPerformance(){},village:{loadModels(){order.push('stream');}}},roomPreview:null,
+  renderer:{quality:'2k',xrMode:{active:false},lobby:{clear(){}},worldWarmupPending:null},mobile:false,worldLoading:{open(){},setCancel(){},update(){},close(){order.push('close');},retry(){order.push('retry-prompt');return Promise.resolve(false);}},
+  clearControls(){},resetHotelViews(){},resetGreeting(){},chooseWeapon(){},resetRoomWindow(){},framePacer:{reset(){}},WorldPerformance:class{constructor(){this.profile={};}},document:{body:{classList:{add(){},remove(){}}}},performance,audio:{play(){}},$:node,
+  freePerf:null,performanceHudAt:0,freePeaks:null,freeHeld:null,freeSize:0,freeShape:null,freeTexture:null,freeModelSource:null,freeLibrary:null,freeLibraryKey:null,freeHintUntil:0,freeNoticeUntil:0,freeLastNotice:null,
+  nextPaint:async()=>{},recoverAccountSession(){order.push('auth-recovery');},location:{reload(){order.push('reload');}},
+  prepareFreeWorld:async hall=>{c.worldPreparation={hall,controller:new AbortController(),phase:'graphics'};order.push('prepare');await ready.promise;},
+  freeRequest:async data=>{order.push(data.action);return {lease:'world'};},applyFreeSnapshot(){order.push('snapshot');}};
+ c.enter=new Function('context','with(context){'+recoverySource+'return ('+entrySource+');}')(c);return c;
+}
+function hallEntryContext(){
+ const c=entryContext();Object.assign(c,{lobbyEnabled:true,lobbyState:null,busy:false,held:null,posture:null,accountProfile:null,state:{},player:{},
+  lobbyDoor:()=>({number:101}),lobbyWalkable:()=>true,updateWorldStatus(){},
+  nextPaint:async()=>{c.order.push('paint');},
+  lobbyRequest:async()=>{c.order.push('enter-hall');return {slot:0,lease:'hall',position:[0,0,0],yaw:0};}});
+ Object.assign(c.renderer.lobby,{restoreProjection(){},setOwn(){},setRooms(){},sync(){},syncNpc(){}});c.renderer.syncHallFacades=()=>{};
+ c.worldLoading.open=()=>c.order.push('overlay');
+ c.enterHall=new Function('context','with(context){'+recoverySource+'return ('+hallEntrySource+');}')(c);return c;
+}
+{
+ const c=hallEntryContext();await c.enterHall();assert.deepEqual(c.order,['overlay','paint','enter-hall','paint','close']);
+ assert.equal(c.lobbyState.lease,'hall');assert.equal(c.lobbyTransition,false);assert.equal(c.worldTransitionRecovery,false);
+}
+{
+ const c=hallEntryContext();c.renderer.syncHallFacades=()=>{throw Error('Hall facade setup failed');};await c.enterHall();
+ assert.deepEqual(c.order,['overlay','paint','enter-hall','paint','overlay','reload']);assert.equal(c.lobbyTransition,true);assert.equal(c.worldTransitionRecovery,true);
+}
+{
+ const c=entryContext(),p=c.enter();await pause(0);assert.deepEqual(c.order,['prepare']);assert.equal(c.freeState,null);c.ready.resolve();await p;
+ assert.deepEqual(c.order,['prepare','enter','snapshot','stream','close']);assert.equal(c.freeState.lease,'world');assert.equal(c.lobbyState,null);assert.equal(c.worldPreparation,null);assert.equal(c.lobbyTransition,false);
+}
+{
+ const c=entryContext(),p=c.enter();c.ready.reject(abortError());await p;
+ assert.ok(!c.order.includes('enter'));assert.equal(c.freeState,null);assert.equal(c.lobbyState.lease,'hall');assert.equal(c.worldPreparation,null);assert.equal(c.lobbyTransition,false);assert.ok(c.order.includes('clear'));
+}
+{
+ const c=entryContext();c.freeRequest=async()=>{c.order.push('enter');throw Error('connection lost after send');};const p=c.enter();c.ready.resolve();await p;
+ assert.equal(c.order.filter(x=>x==='enter').length,1);assert.ok(c.order.includes('retry-prompt'));assert.equal(c.freeState,null);assert.equal(c.worldPreparation,null);
+}
+{
+ const c=entryContext(),gpu=deferred();c.renderer.worldWarmupPending=gpu.promise;const p=c.enter();c.ready.reject(abortError());await p;
+ assert.ok(!c.order.includes('clear'),'late compile callbacks must not observe disposed materials');gpu.resolve();await pause(0);assert.ok(c.order.includes('clear'));
+}
+{
+ const c=entryContext();c.applyFreeSnapshot=()=>{c.order.push('snapshot');throw Error('Scene failed after server accepted enter');};const p=c.enter();c.ready.resolve();await p;
+ assert.deepEqual(c.order,['prepare','enter','snapshot','reload']);
+ assert.equal(c.worldTransitionRecovery,true);assert.equal(c.lobbyTransition,true,'controls stay locked until reload after committed entry failure');
+ assert.equal(c.order.filter(x=>x==='enter').length,1,'never retry a committed transition');
+}
+const leaveSource=between(game,'async function leaveFreeWorld(){','function freeDriveInput(){');
+{
+ const c=entryContext(),world={lease:'world',editing:false,pending:null};c.freeState=world;c.lobbyState=null;
+ c.audio={stopWeather(){},stopEngine(){},stopTraffic(){},play(){}};
+ c.renderer.lobby.restoreProjection=()=>{throw Error('Corridor setup failed after confirmed leave');};
+ c.freeRequest=async data=>{c.order.push(data.action);return {lease:'new-hall',slot:0,position:[0,0,0],yaw:0};};
+ const leave=new Function('context','with(context){'+recoverySource+'return ('+leaveSource+');}')(c);await leave();
+ assert.deepEqual(c.order,['leave','clear','reload']);assert.equal(c.freeState,null);
+ assert.equal(c.worldTransitionRecovery,true);assert.equal(c.lobbyTransition,true,'partial corridor must not resume rendering or input');
+}
+const lobbySource=between(game,'async function updateLobby(){','setInterval(updateLobby,');
+{
+ const visit={lease:'hall',sending:false,lastOK:performance.now()},calls=[];
+ const c={lobbyState:visit,lobbyTransition:true,worldPreparation:{hall:visit,phase:'download'},performance,document:{hidden:false,hasFocus:()=>true},canPlay:()=>false,LOBBY_LAYOUT:{pollMilliseconds:250,leaseSeconds:15},player:{x:1,y:0,z:2,yaw:0,stance:'walk'},
+  lobbyRequest:async data=>{calls.push(data);return {peers:[],rooms:[],online:1,capacity:40};},renderer:{lobby:{setRooms(){},sync(){},syncNpc(){}},syncHallFacades(){}},state:{},updateWorldStatus(){},$:()=>({textContent:''}),location:{reload(){}},returnToRoom(){throw Error('Unexpected lost lease');}};
+ const update=new Function('context','with(context){return ('+lobbySource+');}')(c);await update();assert.equal(calls.length,1);assert.equal(calls[0].lease,'hall');
+ c.worldPreparation.phase='joining';visit.lastPollAt=-Infinity;await update();assert.equal(calls.length,1,'no late corridor mutation during world commit');
+}
+console.log('World preload: bounded exact-URL downloads, truthful progress, cancellation/retry, paint boundary, retained shader resources and pre-join lease lifecycle passed');
