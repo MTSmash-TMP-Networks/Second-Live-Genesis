@@ -1,6 +1,6 @@
 // Server-owned traffic presentation. Cars remain playable without optional GLBs.
 import * as THREE from 'three';
-import {createOriginalInterior} from './village_interior.js';
+import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
@@ -1619,7 +1619,7 @@ export function attachServiceBeacons(model,metric,medical){
  return {mode:'roof',materials:[m],anchors:[anchor.position],fixture:mesh};
 }
 export class VehicleServiceView{
- constructor(scene,medical=false,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;this.rescueCrew=[];}
+ constructor(scene,medical=false,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;this.rescueCrew=[];this.interiorModules=new Map();}
  sync(station,row,trafficTime,received){
   const key=station?JSON.stringify([station.id,station.origin]):null;
   if(key!==this.stationKey){
@@ -1657,13 +1657,16 @@ export class VehicleServiceView{
      this.stationSigns.set(name,{fallback,mounted:null,label,pos,w,h,yaw,part});
     }
     this.scene.add(root);this.station=root;if(this.medical)this.createAmbulance();else this.createTruck();
+    if(this.medical)for(const item of station.interior||[]){const node=createHospitalModule(item,station.origin);root.add(node);this.interiorModules.set(item.id,node);}
     // One complete hospital, from the ground floor to the roof.
     const names=this.medical?['hospital']:['fuel','workshop'];
     for(const name of names){const spec=serviceBuildingSpec(station,name);this.importBuilding(name,spec.size,spec.center,spec.floor,root,spec.nativeScale??null,spec.nativeHash??null);}
     this.importVehicle(this.medical?'ambulance':'tow-truck',this.truck);
    }
   }
-  if(station!==this.stationRow){this.stationRow=station||null;this.updateStationDamage();}
+  if(station!==this.stationRow){this.stationRow=station||null;this.updateStationDamage();
+   if(this.medical)for(const item of station?.interior||[]){const node=this.interiorModules.get(item.id);if(node)updateHospitalModule(node,item);}
+  }
   this.row=row||null;this.receivedAt=received;
   if(this.truck){
    if(row&&!this.motion.samples.length){this.truck.position.set(...row.position);this.truck.rotation.y=row.yaw;}
@@ -1857,6 +1860,7 @@ export class VehicleServiceView{
    break;
   }
   if(this.station)this.station.visible=Math.hypot(this.station.position.x-player.x,this.station.position.z-player.z)<(scoped?345:145);
+  if(this.station?.visible&&this.medical)for(const node of this.interiorModules.values())stepHospitalModule(node,dt);
   this.renderPose=null;if(!this.truck||!this.row)return;
   const pose=ownSample||this.motion.frame(now,own,sharedTime)||this.row;this.renderPose=pose;this.truck.position.set(...pose.position);this.truck.rotation.set(pose.pitch||0,pose.yaw,pose.roll||0,'YXZ');
   if(this.ramp){
@@ -1944,7 +1948,7 @@ export class VehicleServiceView{
   this.rescueCrew=[];
   removeVehicleContactShadow(this.contactShadow);this.contactShadow=null;this.shadowPrepared=false;this.shadowModel=null;
   if(this.driver)disposeCharacter(this.driver);this.driver=null;this.driverSignature=null;this.driverPoseKey=null;
-  this.station?.removeFromParent();this.truck?.removeFromParent();
+  this.station?.removeFromParent();this.truck?.removeFromParent();this.interiorModules.clear();
   disposeCockpit(this.vehicleModel?.cockpit);this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.stationMasks.clear();this.stationSigns.clear();this.partMeshes.clear();this.modelStatus={};this.modelErrors={};this.retryModels.clear();this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
   for(const r of this.owned)r.dispose?.();
   this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;
