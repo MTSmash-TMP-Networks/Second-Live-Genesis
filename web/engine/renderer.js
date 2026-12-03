@@ -292,6 +292,7 @@ export class RoomRenderer {
   }
 
   async loadRealism(manifest,path,loader,manager){
+    loader??=new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);
     this.realismStatus={...manifest.realism_status};
     // Do not display an unrelated outdoor HDRI behind the live world window.
     // Indoor environment lighting is loaded separately and remains intact.
