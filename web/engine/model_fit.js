@@ -695,6 +695,28 @@ export function nativeInteriorProfile(root,id,floor){
 // Offline only: voxelize real triangle surfaces, not the whole shell.
 // Fine vertical cells support shallow floor edges; compact horizontally
 // into small tiles. No extra visual geometry is ever allocated in-browser.
+// Measure the actual lower cabin entrance and both physical door states at build time.
+export function constructionCabinProfile(root){
+ const options=[];
+ for(const [axis,side,yaw] of [['z',1,0],['z',-1,Math.PI],['x',1,-Math.PI/2],['x',-1,Math.PI/2]]){
+  const trial=new THREE.Group(),clone=root.clone(true);trial.add(clone);trial.rotation.y=yaw;trial.updateMatrixWorld(true);
+  const leaves=nativeDoorLeaves(trial,{axis:'z',side:1});if(!leaves.length)continue;
+  const outer=new THREE.Box3().setFromObject(trial),size=outer.getSize(new THREE.Vector3());
+  const floor=Math.min(...leaves.map(d=>d.box.min.y));
+  const entrance=nativeEntranceProfile(trial,size.x,size.z,floor,'house');
+  if(entrance.usable)options.push({axis,side,motion:entrance.motion,width:entrance.width});
+ }
+ options.sort((a,b)=>b.width-a.width);
+ const best=options[0];if(!best)return null;
+ const closed=root.clone(true),opened=root.clone(true);
+ const leaves=nativeDoorLeaves(closed,best);
+ const bounds=leaves.map(({box})=>[box.min.toArray(),box.getSize(new THREE.Vector3()).toArray()]);
+ if(!bounds.length)return null;
+ const doors=mountNativeDoors(opened,{...best,kind:'house'});if(!doors.length)return null;
+ poseNativeDoors(doors,true);opened.updateMatrixWorld(true);
+ return {...best,bounds,closed:constructionFrameColliders(closed),opened:constructionFrameColliders(opened)};
+}
+
 export function constructionFrameColliders(root){
  root.updateWorldMatrix(true,true);
  const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
