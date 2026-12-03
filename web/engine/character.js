@@ -132,7 +132,15 @@ function lightCharacter(a,villageNpc){
  body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true};
  return root;
 }
-export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false}={}){
+export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false,visibleDistanceBody=false}={}){
+ // Remote human players must never become name-only placeholders.
+ // A bounded articulated distance body stays visible while GLB loads.
+ if(visibleDistanceBody&&!originalOnly){
+  const a=normalizeCharacter(value),root=lightCharacter(a,villageNpc);
+  root.userData.specialEvent=!!specialEvent;
+  if(!legacyOnly)prepareRealistic(root,a,options,studio);
+  return root;
+ }
  if(typeof window!=='undefined'||originalOnly){
   // A transform-only pose carrier is sufficient until the authored avatar
   // is decoded. Never allocate a second sculpted or distance human mesh.
