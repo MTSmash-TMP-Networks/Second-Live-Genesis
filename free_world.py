@@ -441,6 +441,19 @@ class FreeWorld:
             if self.medical.station:
                 yield self.medical.station['bounds'];yield self.medical.bounds()
         if self.village.regrow(occupied()):self.revision+=1
+    def vehicle_damage_construction(self,position,yaw,speed,vehicle=None):
+        """Apply vehicle contact damage to individual temporary fence panels."""
+        if abs(speed)<2.8:return False
+        site=self.village.construction
+        if not site:return False
+        fence_ids={p['id'] for p in site['parts'] if p['asset']=='construction-fence' and p['hp']>0}
+        hits=[p for p in self.village.construction_solids()
+              if p['id'] in fence_ids and vehicle_solid_intersects(position,yaw,p,vehicle)]
+        changed=False
+        for part in hits:
+            changed=self.damage_construction(part['id'],min(100,max(25,round(abs(speed)*20)))) or changed
+        return changed
+
     def vehicle_damage_trees(self,position,yaw,speed,vehicle=None):
         if abs(speed)<3.2:return False
         changed=False
