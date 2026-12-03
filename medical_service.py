@@ -285,7 +285,7 @@ class MedicalService:
                 continue
             npc.update(hp=100,life=npc['life']+1,position=q,dead_at=None,respawn=0.,
                        target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,
-                       trail=[],hit_seq=0,hit_zone=None,hit_at=None,injured_legs=[],stagger_until=0.,
+                       trail=[],hit_seq=0,hit_zone=None,hit_at=None,wounds=[],injured_legs=[],stagger_until=0.,
                        visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,
                        vehicleDownAt=None,vehicleDownUntil=0.,patrol_turn_until=0.,
                        medicalState='returning',medicalPath=None,medicalRetry=now,medicalBlocked=0.)
