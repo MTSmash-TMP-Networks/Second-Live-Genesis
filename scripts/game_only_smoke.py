@@ -2653,7 +2653,16 @@ class GameOnlyTest(unittest.TestCase):
                     distance,ident=min(hits)
                     self.assertEqual(ident,pane['id'],(row['id'],pane['node'],distance,ident))
                 pane,other=panes[:2]
-                structure.damage(pane,1)
+                original=next(p for p in row['windows'] if p['index']==pane['index'])
+                self.assertTrue(structure.toggle_window(row,original))
+                self.assertTrue(structure.parts[pane['id']]['open'])
+                self.assertNotEqual(structure.parts[pane['id']]['bounds'],pane['bounds'])
+                self.assertEqual(structure.parts[pane['id']]['hp'],100)
+                self.assertFalse(structure.parts[other['id']]['open'])
+                self.assertFalse(structure.toggle_window(row,original))
+                self.assertEqual(structure.parts[pane['id']]['bounds'],pane['bounds'])
+                self.assertTrue(structure.toggle_window(row,original))
+                structure.damage(structure.parts[pane['id']],1)
                 self.assertEqual(structure.parts[pane['id']]['hp'],0)
                 self.assertEqual(structure.parts[other['id']]['hp'],100)
                 self.assertFalse(any(p['id']==pane['id'] for p in structure.solids()))
@@ -2661,6 +2670,7 @@ class GameOnlyTest(unittest.TestCase):
             restored=VillageStructure(path,[r for r in make_scenery(native_profiles=profiles) if r['kind']=='house'])
             for row in restored.rows.values():
                 pane=next(p for p in restored.by_building[row['id']] if p.get('windowPane') and p['stage']==4)
+                self.assertTrue(pane['open'])
                 restored.repair(pane)
                 self.assertEqual(restored.parts[pane['id']]['hp'],100)
                 self.assertTrue(any(p['id']==pane['id'] for p in restored.solids()))
@@ -3876,7 +3886,7 @@ class GameOnlyTest(unittest.TestCase):
                     db.execute("UPDATE wall_cells SET stage=4 WHERE target='surface_6'")
                 game_b.action({'action':'place_object','id':'surface_rug','position':[2.95,.009,-2.0],'rotation':90},None)
                 view=req(ca,'/api/hotel/view',{'action':'neighbor','slot':23,'player':'ignored'})['room']
-                self.assertEqual(set(view),{'placements','rotations','objects','decor','lights_on','curtains_closed'})
+                self.assertEqual(set(view),{'placements','rotations','objects','decor','lights_on','curtains_closed','window_open'})
                 self.assertEqual(view['placements']['surface_rug'],[2.95,.009,-2.0])
                 self.assertEqual(view['rotations']['surface_rug'],90)
                 self.assertEqual(view['lights_on'],before_b['lights_on'])
@@ -3896,6 +3906,21 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertEqual(req(cb2,'/api/hotel/view',{'action':'hall'})['facades'],[])
             finally:
                 srv.shutdown();srv.server_close();thread.join(timeout=5)
+
+    def test_hotel_windows_open_persist_without_glass_damage(self):
+        from server import GameStore
+        with tempfile.TemporaryDirectory() as tmp:
+            game=GameStore(Path(tmp))
+            before=game.state()
+            self.assertFalse(before['window_open'])
+            opened=game.action({'action':'toggle_window','id':'window'},None)
+            self.assertTrue(opened['window_open'])
+            self.assertEqual(opened['objects']['window'],before['objects']['window'])
+            self.assertEqual(opened['curtains_closed'],before['curtains_closed'])
+            self.assertTrue(GameStore(Path(tmp)).state()['window_open'])
+            closed=game.action({'action':'toggle_window','id':'window'},None)
+            self.assertFalse(closed['window_open'])
+            self.assertEqual(closed['objects']['window'],before['objects']['window'])
 
     def test_curtains_persist_and_preserve_other_state(self):
         with tempfile.TemporaryDirectory() as tmp:
