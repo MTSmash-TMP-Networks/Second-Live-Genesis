@@ -75,6 +75,22 @@ def check(base,revision=None,require_premium=False):
             print('Manifest errors:',json.dumps(manifest.get('errors',[]),ensure_ascii=False),flush=True)
     require(not failures,'Missing required city/service model downloads: '+'; '.join(failures))
     print('All 30 city, construction, hotel, hospital, furniture and service GLBs delivered with matching hashes.',flush=True)
+    # Catch delivery and cache-policy regressions before launching Chromium.
+    profile_url=base+'/assets/polyhaven/hospital-interior-profile.json'
+    with urlopen(profile_url,timeout=20) as r:
+        require(r.status==200 and r.headers.get_content_type()=='application/json','Hospital layout HTTP MIME')
+        require('no-store' in r.headers.get('Cache-Control',''),'Hospital layout must not be stale across updates')
+        hospital=json.load(r)
+    layout=hospital.get('layout',{})
+    require(hospital.get('format')=='second-live-hospital-interior-v1' and layout.get('verified') is True,'Unverified hospital layout delivered')
+    world=get_json(base+'/assets/polyhaven/world-models/manifest.json')
+    hashes={r['file']:r['sha256'] for r in world['files']}
+    modules=hospital.get('modules',{})
+    expected={'hospital-ward','hospital-theatre','hospital-reception','hospital-corridor','hospital-corridor-doors','hospital-corridor-tee','hospital-stairs'}
+    require(set(modules)==expected,'Incomplete hospital module profile')
+    require(all(m.get('nativeHash')==hashes.get(k+'-png.glb') for k,m in modules.items()),'Hospital geometry profile does not match delivered assets')
+    require(len(layout.get('levels',[]))==2 and {'entry','ward-0','ward-1','theatre-0','theatre-1','reception'}<=set(layout.get('routes',{})),'Incomplete hospital walking routes')
+    print('HTTP hospital layout verified against all seven original GLB hashes.',flush=True)
     vegetation_url=base+'/assets/polyhaven/vegetation/'
     vegetation=get_json(vegetation_url+'manifest.json')
     kinds={'grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily'}
