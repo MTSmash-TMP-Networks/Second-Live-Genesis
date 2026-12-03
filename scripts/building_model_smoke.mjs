@@ -673,7 +673,7 @@ function buildHospitalWing(bank,hospital){
  wall('rail-south',minX-r,maxX+r,maxZ+r-.12,maxZ+r,upperTop,1.05,'#768b92');
  // Lower landing has a full walking floor up to the measured lower door.
  slab('lower-stair-landing',E-.15,minX+.14,Math.min(-.20,sz-sd/2),Math.max(F,sz+sd/2),groundTop);
- const start=transformed(entry.walking.path[0],entrance);
+ const entryPath=entry.walking.path.map(p=>transformed(p,entrance)),start=entryPath.at(-1);
  // Test the whole connected site using its actual original collision tiles
  // and the precise same stair/walker implementation as the running client.
  const cells={};for(const [i,g] of obstacles.entries()){
@@ -682,7 +682,7 @@ function buildHospitalWing(bank,hospital){
  }
  obstacles.spatial={cellSize:1,cells};
  const lo=[0,1,2].map(i=>Math.min(...obstacles.map(o=>o.bounds[0][i]))),hi=[0,1,2].map(i=>Math.max(...obstacles.map(o=>o.bounds[0][i]+o.bounds[1][i])));
- const step=.10,x0=start[0],z0=start[2],queue=[],seen=new Set(),found={};
+ const step=.10,x0=start[0],z0=start[2],queue=[],seen=new Set(),found={entry:entryPath};
  function push(x,z,y,parent=-1){
   const key=x+':'+z+':'+Math.round(y*1000);if(seen.has(key))return;
   seen.add(key);queue.push({x,z,y,parent});
@@ -692,7 +692,7 @@ function buildHospitalWing(bank,hospital){
   const q=queue[i],p=[x0+q.x*step,q.y,z0+q.z*step];
   for(const target of targets)if(!found[target.id]&&Math.hypot(p[0]-target.point[0],p[2]-target.point[2])<.22&&Math.abs(p[1]-target.point[1])<.22){
    const path=[];let at=i;while(at>=0){const v=queue[at];path.push([round(x0+v.x*step),round(v.y),round(z0+v.z*step)]);at=v.parent;}
-   found[target.id]=path.reverse();
+   found[target.id]=entryPath.slice(0,-1).concat(path.reverse());
   }
   if(Object.keys(found).length===targets.length)break;
   for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
