@@ -310,6 +310,9 @@ class Village:
         for p in self.construction_solids():
             if p.get('constructionTile'):
                 height=max(height,construction_support(p,x,z,(reference if reference is not None else height)+.30))
+        medical=getattr(self,'medical',None)
+        if medical and reference is not None:
+            height=max(height,medical.interior_support(x,z,reference+.30))
         return height
     def market_walk_plan(self,building,entry):
         # Plan once per native market layout. Browse an actual intact shelf
@@ -635,7 +638,7 @@ class Village:
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),
                  'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
-                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
+                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
                  'vehicleDownRemaining':max(0.,r.get('vehicleDownUntil',0.)-server_time)} for r in self.npcs if r['hp']>0]
@@ -644,7 +647,7 @@ class Village:
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
                  'position':medical.carry_pose(r,now) or r['position'] if medical else r['position'],
                  'yaw':medical.load_yaw if medical and medical.carry_pose(r,now) is not None else r['yaw'],
-                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole')}
+                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole')}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and not r.get('medicalInCar') and (r.get('medicalState') in ('waiting','loading') or not r.get('medicalState') and now-r['dead_at']<NPC_CORPSE_SECONDS)]
     def damage_tree(self,row,damage,fall_yaw=None):
         if row['kind']!='tree':return 'Gebaeude'
@@ -771,6 +774,7 @@ class Village:
                     npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
                 npc.update(vehicleDownAt=None,vehicleDownUntil=0.)
             if medical and medical.walk_step(npc,now,dt,blocked,players):continue
+            if medical and medical.staff_step(npc,now,dt,players):continue
             if getattr(self,'maintenance',None) and self.maintenance.step(npc,now,dt):continue
             if npc.get('driverCar'):
                 self.roam_driver(npc,now,dt,players,blocked);continue
