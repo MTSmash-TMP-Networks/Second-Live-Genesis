@@ -49,3 +49,5 @@ jobs:
         run: node scripts/glb_color_browser_smoke.mjs
       - name: Verify real browser world transport worker
         run: node scripts/world_transport_browser_smoke.mjs
+      - name: Verify textured tire marks in real WebGL
+        run: node scripts/tire_track_browser_smoke.mjs

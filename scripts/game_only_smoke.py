@@ -370,6 +370,45 @@ class GameOnlyTest(unittest.TestCase):
         self.assertLessEqual(abs(c['speed']*c['yawRate']),9.0)
         self.assertGreater(c['slip'],.05)
 
+    def test_independent_tire_surfaces_spin_lock_and_launch(self):
+        from vehicle_handling import TireSurface,drive_step,reset_motion,tire_snapshot,SURFACE_GRIP
+        from types import SimpleNamespace
+        atlas=TireSurface({'roads':[{'points':[[0,-20],[0,20]],'width':6}],
+                           'paths':[[[10,-20],[10,20]]]},[{'x':20,'z':0,'w':4,'d':6,'kind':'street'}])
+        self.assertEqual([atlas.at(x,0) for x in (0,3.3,6,10,20)],['asphalt','gravel','grass','dirt','street'])
+        terrain=SimpleNamespace(height=lambda x,z:0.,water=lambda x,z:0.)
+        c=dict(assetModel='muscle-coupe',speed=0.,yaw=0.,hp=100,steer=0.)
+        reset_motion(c)
+        surfaces=atlas.wheels(c,terrain,[2.8,.085,0.],0.)
+        self.assertEqual(surfaces,['asphalt','gravel','asphalt','gravel'])
+        wet=SimpleNamespace(height=lambda x,z:0.,water=lambda x,z:.5 if x>3 else 0.)
+        self.assertEqual(atlas.wheels(c,wet,[2.8,.085,0.],0.),['asphalt','water','asphalt','water'])
+        def step(c,gas=1.,hand=False,surfaces=None):
+            speed,yaw,*_=drive_step(c,gas,0.,hand,.05,1.,False,0.,surfaces)
+            c.update(speed=speed,yaw=yaw)
+            return tire_snapshot(c)
+        launch=step(c,surfaces=['asphalt']*4)
+        self.assertEqual(launch['wheelSpin'][:2],[0.,0.])
+        self.assertGreater(max(launch['wheelSpin'][2:]),.05)
+        self.assertGreater(launch['wheelRoll'][2],c['speed']+1.)
+        reset_motion(c);c['speed']=0.
+        loose=step(c,surfaces=['grass']*4)
+        self.assertGreater(max(loose['wheelSpin']),max(launch['wheelSpin']))
+        self.assertFalse(loose['skidRoad'])
+        self.assertEqual(loose['wheelSurface'],['grass']*4)
+        reset_motion(c);c['speed']=0.
+        split=step(c,surfaces=['asphalt','grass','asphalt','grass'])
+        self.assertGreater(split['wheelSpin'][3],split['wheelSpin'][2])
+        reset_motion(c);c['speed']=12.
+        locked=step(c,0.,True,['asphalt']*4)
+        self.assertEqual(locked['wheelLock'][:2],[0.,0.])
+        self.assertEqual(locked['wheelLock'][2:],[1.,1.])
+        self.assertAlmostEqual(locked['wheelRoll'][2],0.)
+        self.assertGreater(locked['wheelRoll'][0],5.)
+        c.update(airborne=True,wheelContact=[False]*4)
+        self.assertEqual(tire_snapshot(c)['wheelSkid'],[0.]*4)
+        self.assertEqual(tire_snapshot(c)['wheelSpin'],[0.]*4)
+
     def test_sprung_vehicle_profiles_jump_land_and_settle(self):
         from vehicle_dynamics import HANDLING,RIDE,suspension_step
         from vehicle_handling import drive_step,reset_motion

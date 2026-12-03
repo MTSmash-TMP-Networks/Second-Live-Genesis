@@ -6,7 +6,7 @@ from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
 from traffic_flow import TrafficFlow
-from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot
+from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface
 from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body
 
 STEP=.05
@@ -390,7 +390,7 @@ def routes(doc):
 
 class Traffic:
     def __init__(self,terrain,clock,vehicle_profiles=None):
-        self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None;self.road_segments=road_segments(terrain.doc)
+        self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None;self.road_segments=road_segments(terrain.doc);self.tire_surfaces=TireSurface(terrain.doc)
         self.flow=TrafficFlow(self,terrain.doc)
         if not self.routes:return
         kinds=['sedan','hatchback','suv','sedan','hatchback','suv','sedan','hatchback','taxi','taxi','taxi']
@@ -1361,13 +1361,15 @@ class Traffic:
                     stale=now-c['inputAt']>=.8
                     if c.get('constructionMachine'):self.step_arm(world,c,step,sim_now,stale)
                     throttle,turn=c['input'] if not stale else (0.,0.)
-                    surface=road_grip(self.road_segments,p[0],p[2])
-                    if self.service and self.service.station:
-                        b,s=self.service.station['bounds']
-                        if b[0]<=p[0]<=b[0]+s[0] and b[2]<=p[2]<=b[2]+s[2]:surface=1.
+                    # Determine each contact's material, including split
+                    # grip when one axle/side leaves the road. Tests with
+                    # minimal synthetic traffic may still use the old scalar.
+                    atlas=getattr(self,'tire_surfaces',None)
+                    surfaces=atlas.wheels(c,self.terrain,p,yaw) if atlas and not c.get('constructionMachine') else None
+                    surface=1. if surfaces else road_grip(self.road_segments,p[0],p[2])
                     grade,_,_,_=vehicle_ground(self.terrain,p,yaw,c)
                     old_side=c.get('sideSpeed',0.)
-                    speed,angle,dx,dz,brake=drive_step(c,throttle,turn,c.get('handbrake',False),step,surface,stale,grade)
+                    speed,angle,dx,dz,brake=drive_step(c,throttle,turn,c.get('handbrake',False),step,surface,stale,grade,surfaces)
                     longitudinal=(speed-old)/step
                     lateral=-speed*c.get('yawRate',0.)+(c.get('sideSpeed',0.)-old_side)/step
                     # Sweep the authoritative collision shapes in short substeps.
@@ -1417,6 +1419,14 @@ class Traffic:
                     angle=actual
                     if c['hp']<=0:speed=0.
                     c.update(position=q,yaw=angle,speed=speed,brake=brake or abs(speed)<abs(old)-.08,indicator=0)
+                    if surfaces and 'wheelSurface' in c:
+                        # Effects belong to the accepted collision/suspension
+                        # pose, not the rejected probe or previous road cell.
+                        if q!=p or angle!=yaw:
+                            c['wheelSurface']=atlas.wheels(c,self.terrain,q,angle)
+                        if blocked and 'wheelRoll' in c:
+                            for wheel,spin in enumerate(c['wheelSpin']):
+                                if spin<=.05:c['wheelRoll'][wheel]=speed*(1.-c['wheelLock'][wheel])
                     row=world.players[c['owner']];row.update(position=q[:],yaw=angle,weapon=None)
                     continue
                 if not c['npc']:
@@ -1435,4 +1445,7 @@ class Traffic:
                         c['position']=self.settle_body(world,c,p,yaw,step,static)
                     continue
                 self.flow.npc_step(world,c,step,static,sim_now)
+                atlas=getattr(self,'tire_surfaces',None)
+                if atlas and abs(c['speed'])>1.2:
+                    c['wheelSurface']=atlas.wheels(c,self.terrain,c['position'],c['yaw'])
         self.sync_manual_services()

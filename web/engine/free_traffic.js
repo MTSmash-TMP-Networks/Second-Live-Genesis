@@ -161,7 +161,7 @@ function coarseVehicle(row){
  for(const x of [-.90,.90])for(const z of [-1.40,1.40]){
   const pivot=new THREE.Group(),spin=new THREE.Group();pivot.position.set(x,.34,z);pivot.add(spin);root.add(pivot);
   solid(spin,coarseDark,[0,0,0],[1,1,1],coarseTire);solid(spin,coarseRim,[0,0,0],[1,1,1],coarseHub);
-  wheels.push({pivot,spin,front:z<0});
+  wheels.push({pivot,spin,front:z<0,slot:(z<0?0:2)+(x<0?0:1)});
  }
  root.userData.ownedPaint=paint;
  return {root,wheels,wheelRadius:.34,coarse:true};
@@ -268,7 +268,7 @@ function fallback(row){
   solid(spin,colors.chrome,[side*.113,0,0],[1,1,1],rim);
   solid(spin,colors.chrome,[side*.114,0,0],[1,1,1],spokes);
   solid(spin,colors.chrome,[side*.124,0,0],[.16,.25,.25],hub);
-  batchVehicleMeshes(spin);wheels.push({pivot,spin,front:z<0});
+  batchVehicleMeshes(spin);wheels.push({pivot,spin,front:z<0,slot:(z<0?0:2)+(x<0?0:1)});
  }
  if(taxi){
   solid(root,colors.taxi,[0,roof+.072,.06],[.51,.135,.23]);
@@ -642,13 +642,17 @@ export function createImportedVehicle(templateRoot,row){
  for(const name of wheelNames){
   const node=findWheel(root,name);if(!node)continue;
   const q=node.quaternion.clone(),world=node.getWorldQuaternion(new THREE.Quaternion()).invert();
-  wheels.push({node,base:q,axis:new THREE.Vector3(1,0,0).applyQuaternion(world).normalize(),front:name.includes('_F'),parentUp:new THREE.Vector3(0,1,0).applyQuaternion(node.parent.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize()});
+  wheels.push({node,base:q,axis:new THREE.Vector3(1,0,0).applyQuaternion(world).normalize(),front:name.includes('_F'),slot:wheelNames.indexOf(name),parentUp:new THREE.Vector3(0,1,0).applyQuaternion(node.parent.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize()});
  }
  const steering=findWheel(root,'steering_wheel');
  if(spec&&row.kind==='taxi')premiumTaxiSign(root,driver.roof);
  const armRig=model.userData.excavator?excavatorRig(root):null;
+ const suspensionRig=wheelSuspensionRig(root,wheels.map(w=>w.node));
+ // GLB names refer to the author's axis convention. Use actual fitted
+ // wheel positions so left/right cannot invert after model normalization.
+ for(let i=0;i<wheels.length;i++)if(suspensionRig[i]){wheels[i].slot=suspensionRig[i].slot;wheels[i].front=wheels[i].slot<2;}
  root.userData.ownedMaterials=owned;
- return {root,armRig,wheels,suspensionRig:wheelSuspensionRig(root,wheels.map(w=>w.node)),steering,steeringBase:steering?.quaternion.clone(),nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
+ return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
 }
 function releaseModel(model){
  if(!model)return;model.root.removeFromParent();
@@ -801,7 +805,7 @@ export class VehicleMotion{
   }
   if(!last||time>last.time||this.lastReceived===null)this.lastReceived=received;
   this.identity=identity;
-  const sample={time,position:row.position.slice(),yaw:row.yaw,speed:row.speed||0,steer:row.steer||0,pitch:row.pitch||0,roll:row.roll||0,bodyPhysics:!!row.bodyPhysics,verticalSpeed:row.verticalSpeed||0,airborne:!!row.airborne,wheelTravel:Array.isArray(row.wheelTravel)?row.wheelTravel.slice():null,wheelContact:Array.isArray(row.wheelContact)?row.wheelContact.slice():null,wheelSkid:Array.isArray(row.wheelSkid)?row.wheelSkid.slice():null,skidRoad:row.skidRoad===true,slip:row.slip||0,steerAngle:Number.isFinite(row.steerAngle)?row.steerAngle:null,serviceState:row.serviceState,phase:row.phase,target:row.target};
+  const sample={time,position:row.position.slice(),yaw:row.yaw,speed:row.speed||0,steer:row.steer||0,pitch:row.pitch||0,roll:row.roll||0,bodyPhysics:!!row.bodyPhysics,verticalSpeed:row.verticalSpeed||0,airborne:!!row.airborne,wheelTravel:Array.isArray(row.wheelTravel)?row.wheelTravel.slice():null,wheelContact:Array.isArray(row.wheelContact)?row.wheelContact.slice():null,wheelSkid:Array.isArray(row.wheelSkid)?row.wheelSkid.slice():null,skidRoad:row.skidRoad===true,wheelSurface:row.wheelSurface?.slice()||null,wheelSpin:row.wheelSpin?.slice()||null,wheelLock:row.wheelLock?.slice()||null,wheelRoll:row.wheelRoll?.slice()||null,slip:row.slip||0,steerAngle:Number.isFinite(row.steerAngle)?row.steerAngle:null,serviceState:row.serviceState,phase:row.phase,target:row.target};
   if(this.samples.at(-1)?.time===time)this.samples[this.samples.length-1]=sample;else this.samples.push(sample);
   while(this.samples.length>24||this.samples.length>2&&time-this.samples[0].time>2400)this.samples.shift();
  }
@@ -838,6 +842,8 @@ export class VehicleMotion{
    bodyPhysics:(t>=1?b:a).bodyPhysics,verticalSpeed:a.verticalSpeed+(b.verticalSpeed-a.verticalSpeed)*t,airborne:(t>=1?b:a).airborne,
    wheelTravel:a.wheelTravel&&b.wheelTravel?a.wheelTravel.map((v,i)=>v+(b.wheelTravel[i]-v)*t):(t>=1?b:a).wheelTravel,
    wheelContact:(t>=1?b:a).wheelContact,wheelSkid:(t>=1?b:a).wheelSkid,skidRoad:(t>=1?b:a).skidRoad,
+    wheelSurface:(t>=.5?b:a).wheelSurface,wheelSpin:(t>=1?b:a).wheelSpin,wheelLock:(t>=1?b:a).wheelLock,
+    wheelRoll:a.wheelRoll&&b.wheelRoll?a.wheelRoll.map((v,i)=>v+(b.wheelRoll[i]-v)*t):(t>=1?b:a).wheelRoll,
    slip:a.slip+(b.slip-a.slip)*t,steerAngle:a.steerAngle!==null&&b.steerAngle!==null?a.steerAngle+(b.steerAngle-a.steerAngle)*t:(t>=1?b:a).steerAngle,
    serviceState:(t>=1?b:a).serviceState,phase:(t>=1?b:a).phase,target:(t>=1?b:a).target};
  }
@@ -1501,6 +1507,7 @@ export class VehicleServiceView{
   delete this.modelErrors[name];this.retryModels.delete(name);
   const old=parent.children.slice(),metric=new THREE.Group();metric.name='Service vehicle metric root';metric.add(model);
   const driverSeat=measureFittedDriver(model,name),nativeWheels=originalWheelNodes(model),suspensionRig=wheelSuspensionRig(metric,nativeWheels);
+  for(const rig of suspensionRig){rig.spinBase=rig.node.quaternion.clone();rig.spinAxis=new THREE.Vector3(1,0,0).applyQuaternion(rig.node.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize();}
   const lighting=attachServiceBeacons(model,metric,this.medical);
   parent.add(metric);this.assetRoots.add(metric);
   // Only keep the functional ramp/stretcher. The old fallback lightbars
@@ -1674,8 +1681,20 @@ export class VehicleServiceView{
   this.truck.visible=(!this.originalOnly||!!this.vehicleModel)&&Math.hypot(pose.position[0]-player.x,pose.position[2]-player.z)<(scoped?345:130);
   if(!this.truck.visible){if(this.driver)this.driver.visible=false;return;}
   this.wheelPhase=(this.wheelPhase+(pose.speed||0)*dt/.43)%(2*Math.PI);
+  this.wheelPhases??=[0,0,0,0];for(let i=0;i<4;i++)this.wheelPhases[i]=(this.wheelPhases[i]+tireRollingSpeed(pose,i,pose.speed||0)*dt/.43)%(2*Math.PI);
   for(const wheel of this.wheels)wheel.rotation.x=-this.wheelPhase;
-  if(this.vehicleModel){const v=this.vehicleModel;if(v.wheelAction){v.wheelAction.setEffectiveTimeScale(Math.abs(pose.speed||0)*.35);v.mixer.update(dt);}else for(const wheel of v.wheels)wheel.rotation.x=-this.wheelPhase;}
+  if(this.vehicleModel){
+   const v=this.vehicleModel,independent=Array.isArray(pose.wheelRoll)&&v.suspensionRig?.length>0;
+   if(v.independentTires!==independent){
+    if(independent)v.wheelAction?.stop();else v.wheelAction?.play();
+    v.independentTires=independent;
+   }
+   if(independent){
+    const spin=this.serviceSpinScratch??(this.serviceSpinScratch=new THREE.Quaternion());
+    for(const rig of v.suspensionRig)rig.node.quaternion.copy(rig.spinBase).multiply(spin.setFromAxisAngle(rig.spinAxis,-this.wheelPhases[rig.slot]));
+   }else if(v.wheelAction){v.wheelAction.setEffectiveTimeScale(Math.abs(pose.speed||0)*.35);v.mixer.update(dt);}
+   else for(const wheel of v.wheels)wheel.rotation.x=-this.wheelPhase;
+  }
   if(this.vehicleModel)poseSuspensionWheels(this.vehicleModel.suspensionRig,pose);
   const avatar=this.row.avatar,near=own||Math.hypot(pose.position[0]-player.x,pose.position[2]-player.z)<28;
   const signature=avatar&&near&&this.vehicleModel?JSON.stringify(avatar):'';
@@ -1804,61 +1823,160 @@ export function updateVehicleContactShadow(shadow,root,terrain,night=0,terrainRe
 function removeVehicleContactShadow(shadow){
  if(!shadow)return;shadow.mesh.removeFromParent();shadow.mesh.geometry.dispose();shadow.mesh.material.dispose();shadow.texture.dispose();
 }
-// A single fixed-size GPU batch for moving tyre contact marks. No new
-// textures, per-mark meshes or unbounded geometry; old marks are recycled.
-export class BrakeTrails{
- constructor(scene,capacity=640){
-  this.capacity=capacity;this.cursor=0;this.count=0;this.samples=new Map();
-  this.positions=new Float32Array(capacity*18);this.colors=new Float32Array(capacity*24);
-  this.geometry=new THREE.BufferGeometry();
-  this.geometry.setAttribute('position',new THREE.BufferAttribute(this.positions,3).setUsage(THREE.DynamicDrawUsage));
-  this.geometry.setAttribute('color',new THREE.BufferAttribute(this.colors,4).setUsage(THREE.DynamicDrawUsage));
-  this.geometry.setDrawRange(0,0);
-  this.material=new THREE.MeshBasicMaterial({color:0x171719,vertexColors:true,transparent:true,opacity:.62,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3});
-  this.mesh=new THREE.Mesh(this.geometry,this.material);this.mesh.name='Pooled braking tyre marks';this.mesh.frustumCulled=false;this.mesh.renderOrder=2;scene.add(this.mesh);
+// One bounded textured decal batch and one bounded particle batch for all
+// tires. The authoritative wheel mode/material controls the effect; renderer
+// never infers a skid from steering keys or brake lamps.
+const TIRE_HARD=new Set(['asphalt','street','paving','yard','parking']);
+const TIRE_LOOSE=new Set(['grass','dirt','gravel','path']);
+const TRACK_LIFT={asphalt:.106,street:.032,paving:.086,yard:.066,parking:.096,gravel:.089,dirt:.080,path:.024,grass:.018};
+const TRACK_TINT={
+ asphalt:new THREE.Color(0x191918),street:new THREE.Color(0x191918),
+ paving:new THREE.Color(0x292724),yard:new THREE.Color(0x292724),parking:new THREE.Color(0x292724),
+ gravel:new THREE.Color(0x71624e),dirt:new THREE.Color(0x705038),path:new THREE.Color(0x705038),grass:new THREE.Color(0x575637)
+};
+function trackTexture(){
+ // Two original procedural tread profiles in one small atlas. A soft
+ // feathered edge prevents the geometric black-rectangle appearance.
+ const size=64,data=new Uint8Array(size*size*4);
+ for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+  const soil=x>=32,u=((x%32)+.5)/32,edge=bounded(Math.min(u,1-u)*7,0,1);
+  const grain=fxNoise(x*7+y*13),grooves=Math.pow(Math.abs(Math.sin(u*Math.PI*4)),.35);
+  const tread=soil?(.56+.44*Math.sin(y*Math.PI/8+Math.abs(u-.5)*8)**2):.82+.18*grooves;
+  const i=(y*size+x)*4;data[i]=data[i+1]=data[i+2]=255;
+  data[i+3]=Math.round(255*edge*tread*(.76+.24*grain));
  }
- emit(a,b,terrain,width,strength){
+ const tex=new THREE.DataTexture(data,size,size,THREE.RGBAFormat);
+ tex.minFilter=tex.magFilter=THREE.LinearFilter;tex.wrapT=THREE.RepeatWrapping;tex.needsUpdate=true;
+ return tex;
+}
+export function tireContactPoints(row,root){
+ const [w,,l]=vehicleSize(row),yaw=root.rotation.y,c=Math.cos(yaw),s=Math.sin(yaw);
+ const pitch=row.bodyPhysics?root.rotation.x:0,roll=row.bodyPhysics?root.rotation.z:0;
+ const cp=Math.cos(pitch),sp=Math.sin(pitch),cr=Math.cos(roll),sr=Math.sin(roll);
+ const fitted=row.collisionShape?.wheelPoints;
+ const local=Array.isArray(fitted)&&fitted.length===4?fitted:[[-w*.40,-l*.34],[w*.40,-l*.34],[-w*.40,l*.34],[w*.40,l*.34]];
+ return local.map(([x,z])=>[root.position.x+c*cr*x+s*(sp*sr*x+cp*z),root.position.z-s*cr*x+c*(sp*sr*x+cp*z)]);
+}
+export function tireRollingSpeed(row,i,fallback=0){
+ return Number.isFinite(row?.wheelRoll?.[i])?row.wheelRoll[i]:fallback;
+}
+export class BrakeTrails{
+ constructor(scene,capacity=2048){
+  this.scene=scene;this.capacity=capacity;this.cursor=0;this.count=0;this.samples=new Map();
+  this.positions=new Float32Array(capacity*18);this.colors=new Float32Array(capacity*24);
+  this.uvs=new Float32Array(capacity*12);this.birth=new Float32Array(capacity*6);this.clock={value:0};
+  this.geometry=new THREE.BufferGeometry();
+  for(const [name,arr,size] of [['position',this.positions,3],['color',this.colors,4],['uv',this.uvs,2],['trackBirth',this.birth,1]])this.geometry.setAttribute(name,new THREE.BufferAttribute(arr,size).setUsage(THREE.DynamicDrawUsage));
+  this.geometry.setDrawRange(0,0);this.texture=trackTexture();
+  this.material=new THREE.MeshBasicMaterial({color:0xffffff,map:this.texture,vertexColors:true,transparent:true,opacity:.76,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3});
+  this.material.onBeforeCompile=shader=>{
+   shader.uniforms.trackClock=this.clock;
+   shader.vertexShader='attribute float trackBirth; varying float vTrackBirth;\n'+shader.vertexShader;
+   shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvTrackBirth=trackBirth;');
+   shader.fragmentShader='uniform float trackClock; varying float vTrackBirth;\n'+shader.fragmentShader;
+   shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>','#include <color_fragment>\ndiffuseColor.a *= 1.0-smoothstep(24.0,45.0,trackClock-vTrackBirth); if(diffuseColor.a<0.008)discard;');
+  };
+  this.mesh=new THREE.Mesh(this.geometry,this.material);this.mesh.name='Pooled textured tire tracks';this.mesh.frustumCulled=false;this.mesh.renderOrder=2;this.mesh.userData.noImpact=true;scene.add(this.mesh);
+  this.particles=null;this.particleCursor=0;this.particlePool=Array.from({length:256},()=>({age:99,life:0}));
+ }
+ emit(a,b,terrain,width,strength,surface='asphalt'){
   const dx=b[0]-a[0],dz=b[1]-a[1],length=Math.hypot(dx,dz);
-  if(length<.025||length>3.5)return false;
+  if(length<.025||length>3.5||!TRACK_TINT[surface])return false;
   const nx=-dz/length*width/2,nz=dx/length*width/2;
   const corners=[[a[0]+nx,a[1]+nz],[a[0]-nx,a[1]-nz],[b[0]+nx,b[1]+nz],[b[0]-nx,b[1]-nz]];
   if(corners.some(([x,z])=>terrainWater(terrain,x,z)>terrainHeight(terrain,x,z)+.025))return false;
-  const slot=this.cursor++%this.capacity;
-  let offset=slot*18,rgba=slot*24;
-  const alpha=bounded(strength,.10,1.);
+  const slot=this.cursor++%this.capacity;let offset=slot*18,rgba=slot*24,uv=slot*12,birth=slot*6;
+  const alpha=bounded(strength,.04,1.),tint=TRACK_TINT[surface],soil=TIRE_LOOSE.has(surface),u0=soil?.52:.02,u1=soil?.98:.48;
+  const v0=(a[0]*.37+a[1]*.29)%1,v1=v0+length/.55;
   for(const i of [0,1,2,2,1,3]){
-   const [x,z]=corners[i];this.positions[offset++]=x;this.positions[offset++]=terrainHeight(terrain,x,z)+.055;this.positions[offset++]=z;
-   this.colors[rgba++]=1;this.colors[rgba++]=1;this.colors[rgba++]=1;this.colors[rgba++]=alpha;
+   const [x,z]=corners[i];this.positions[offset++]=x;this.positions[offset++]=terrainHeight(terrain,x,z)+TRACK_LIFT[surface];this.positions[offset++]=z;
+   this.colors[rgba++]=tint.r;this.colors[rgba++]=tint.g;this.colors[rgba++]=tint.b;this.colors[rgba++]=alpha;
+   this.uvs[uv++]=i%2?u1:u0;this.uvs[uv++]=i<2?v0:v1;this.birth[birth++]=this.clock.value;
   }
-  this.count=Math.min(this.capacity,this.count+1);
-  this.geometry.setDrawRange(0,this.count*6);this.geometry.attributes.position.needsUpdate=true;this.geometry.attributes.color.needsUpdate=true;
+  this.count=Math.min(this.capacity,this.count+1);this.geometry.setDrawRange(0,this.count*6);
+  for(const [name,size] of [['position',18],['color',24],['uv',12],['trackBirth',6]]){
+   const attr=this.geometry.attributes[name];attr.addUpdateRange(slot*size,size);attr.needsUpdate=true;
+  }
   return true;
  }
- step(row,root,terrain,speed){
-  // Authoritative wheel-slip data is independent of lamps and steering.
-  // Missing data (older server), airborne wheels, water and loose ground
-  // cannot produce an asphalt stripe.
-  if(excavatorRow(row)||row.towed||row.airborne||row.skidRoad!==true||!Array.isArray(row.wheelSkid)||row.wheelSkid.length!==4||
-     Math.abs(speed)<1.8||['sinking','submerged','flooded'].includes(row.condition)){this.samples.delete(row.id);return;}
-  const [w,,l]=vehicleSize(row),yaw=root.rotation.y,c=Math.cos(yaw),s=Math.sin(yaw);
-  const fitted=row.collisionShape?.wheelPoints;
-  const local=Array.isArray(fitted)&&fitted.length===4?fitted:[[-w*.39,-l*.34],[w*.39,-l*.34],[-w*.39,l*.34],[w*.39,l*.34]];
-  const points=local.map(([x,z])=>[root.position.x+c*x+s*z,root.position.z-s*x+c*z]);
-  const strength=row.wheelSkid.map((n,i)=>row.wheelContact?.[i]===false?0:bounded(Number(n)||0,0,1));
-  const active=strength.map(n=>n>=.10);
-  const old=this.samples.get(row.id);
-  if(old&&old.spawn===row.spawnSeq){
-   for(let i=0;i<4;i++){
-    if(!active[i]||!old.active[i])continue;
-    const a=old.points[i],b=points[i],distance=Math.hypot(b[0]-a[0],b[1]-a[1]);
-    if(distance<.20){points[i]=a;continue;}
-    if(distance<=3.5)this.emit(a,b,terrain,bounded(w*.095,.13,.24),(old.strength[i]+strength[i])*.5);
+ particle(point,terrain,surface,strength,root,speed){
+  this.particles??=vehicleParticleBatch(this.scene,false);
+  const seed=this.particleCursor++,p=this.particlePool[seed%this.particlePool.length],dust=TIRE_LOOSE.has(surface);
+  p.age=0;p.life=(dust?1.1:1.55)+fxNoise(seed+3)*.65;p.seed=seed;p.dust=dust;
+  p.x=point[0];p.z=point[1];p.y=terrainHeight(terrain,p.x,p.z)+.13;
+  const yaw=root.rotation.y,spread=(fxNoise(seed+5)-.5)*.8;
+  p.vx=Math.sin(yaw)*Math.min(3,Math.abs(speed)*.12)+Math.cos(yaw)*spread;
+  p.vz=Math.cos(yaw)*Math.min(3,Math.abs(speed)*.12)-Math.sin(yaw)*spread;
+  p.strength=strength;p.size=.22+fxNoise(seed+7)*.18;
+  p.tint=surface==='grass'?[.40,.38,.28]:dust?[.54,.41,.29]:[.67,.67,.67];
+ }
+ advance(dt){
+  dt=bounded(dt,0,.1);this.clock.value+=dt;
+  if(!this.particles)return;
+  const batch=this.particles,prior=batch.count;batch.count=0;
+  for(const p of this.particlePool){
+   if(p.age>=p.life)continue;
+   p.age+=dt;if(p.age>=p.life)continue;
+   const f=p.age/p.life;
+   p.x+=p.vx*dt;p.z+=p.vz*dt;p.y+=(p.dust?.36:.68)*dt;
+   const alpha=(p.dust?.30:.40)*p.strength*(1-f)**1.55;
+   fxParticle(batch,p.x,p.y,p.z,p.size+f*(p.dust?1.05:1.35),alpha,...p.tint,p.seed);
+  }
+  if(!batch.count&&!prior)return;
+  batch.geometry.setDrawRange(0,batch.count);batch.points.visible=batch.count>0;
+  if(batch.count)for(const attr of Object.values(batch.attrs)){attr.clearUpdateRanges();attr.addUpdateRange(0,batch.count*attr.itemSize);attr.needsUpdate=true;}
+ }
+ step(row,root,terrain,speed,dt=0){
+  if(excavatorRow(row)||row.towed||row.airborne||!Array.isArray(row.wheelSkid)||row.wheelSkid.length!==4||
+     ['sinking','submerged','flooded','exploded'].includes(row.condition)||row.hp===0){this.samples.delete(row.id);return;}
+  const v=Math.abs(speed),surfaces=row.wheelSurface||Array(4).fill(row.skidRoad===true?'asphalt':null);
+  if(!surfaces.some((surface,i)=>TIRE_LOOSE.has(surface)&&v>1.2||
+     (TIRE_HARD.has(surface)||TIRE_LOOSE.has(surface))&&Math.max(row.wheelSkid[i]||0,row.wheelSpin?.[i]||0)>.10)){
+   this.samples.delete(row.id);return;
+  }
+  const points=tireContactPoints(row,root),[w]=vehicleSize(row),width=bounded(w*.105,.16,.28);
+  const old=this.samples.get(row.id),same=old&&old.spawn===row.spawnSeq;
+  const active=[],strength=[],stamped=[],emission=[];
+  for(let i=0;i<4;i++){
+   const surface=surfaces[i],hard=TIRE_HARD.has(surface),loose=TIRE_LOOSE.has(surface);
+   const p=points[i],contact=row.wheelContact?.[i]!==false&&(hard||loose)&&terrainWater(terrain,p[0],p[1])<=terrainHeight(terrain,p[0],p[1])+.025;
+   const skid=contact?bounded(Number(row.wheelSkid[i])||0,0,1):0,spin=contact?bounded(Number(row.wheelSpin?.[i])||0,0,1):0;
+   // Soft ground receives a light rolling impression, not black rubber.
+   const imprint=loose&&v>1.2?bounded(v/18,.10,surface==='grass'?.24:.38):0;
+   const power=Math.max(skid,spin);
+   strength[i]=hard?power:Math.max(imprint,power*.85);
+   active[i]=contact&&strength[i]>=.10;
+   stamped[i]=false;emission[i]=0;
+   const continuous=same&&old.active[i]&&old.surfaces[i]===surface;
+   if(active[i]&&continuous){
+    const from=old.points[i],distance=Math.hypot(p[0]-from[0],p[1]-from[1]);
+    stamped[i]=old.stamped[i]&&distance<.28;
+    if(distance<.20)points[i]=from;
+    else if(distance<=3.5)this.emit(from,p,terrain,width,(old.strength[i]+strength[i])*.5,surface);
+   }
+   // A stationary driven wheel can leave a small burnout patch, once
+   // per contact episode. Never stack a new black rectangle each frame.
+   if(active[i]&&spin>.18&&v<1.2&&!stamped[i]){
+    const yaw=root.rotation.y,dx=Math.sin(yaw)*.16,dz=Math.cos(yaw)*.16;
+    stamped[i]=this.emit([p[0]+dx,p[1]+dz],[p[0]-dx,p[1]-dz],terrain,width,power,surface);
+   }
+   if(dt>0&&contact){
+    const intensity=hard?power:Math.max(power,Math.min(.48,v/25));
+    if(intensity>.12){
+     const n=(same?old.emission[i]:0)+dt*(hard?14:18)*intensity;
+     const count=Math.min(3,Math.floor(n));emission[i]=n-Math.floor(n);
+     for(let j=0;j<count;j++)this.particle(p,terrain,surface,intensity,root,speed);
+    }
    }
   }
-  this.samples.set(row.id,{points,active,strength,spawn:row.spawnSeq});
+  if(active.some(Boolean)||emission.some(Boolean))this.samples.set(row.id,{points,active,strength,surfaces,stamped,emission,spawn:row.spawnSeq});
+  else this.samples.delete(row.id);
  }
  forget(id){this.samples.delete(id);}
- dispose(){this.mesh.removeFromParent();this.geometry.dispose();this.material.dispose();this.samples.clear();}
+ dispose(){
+  this.mesh.removeFromParent();this.geometry.dispose();this.material.dispose();this.texture.dispose();this.samples.clear();
+  if(this.particles){this.particles.points.removeFromParent();this.particles.geometry.dispose();this.particles.material.dispose();this.particles=null;}
+ }
 }
 export class TrafficView{
  constructor(scene,{streaming=false,originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.brakeTrails=null;this.service=new VehicleServiceView(scene,false,{originalOnly:this.originalOnly});this.medical=new VehicleServiceView(scene,true,{originalOnly:this.originalOnly});this.signals=new TrafficSignalView(scene,{originalOnly:this.originalOnly});}
@@ -2038,8 +2156,8 @@ export class TrafficView{
     }
     if(!v.contactShadow){v.contactShadow=makeVehicleContactShadow(v.row.width||2.5,v.row.length||6.6);this.scene.add(v.contactShadow.mesh);}
     updateVehicleContactShadow(v.contactShadow,v.truck,this.terrain,night,this.terrainRevision);
-    if(v.row.id===own&&v.row.phase==='manual'){const p=v.renderPose,r=v.row;ownPose={...r,x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw,speed:p.speed,slip:p.slip??r.slip,eye:v.vehicleModel?.driverSeat?.eye||[-.58,1.95,-r.length*.22],pitch:p.pitch||0,roll:p.roll||0,airborne:!!p.airborne,verticalSpeed:p.verticalSpeed||0};}
-    if(this.streaming&&this.terrain&&v.row.phase==='manual'){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step({...v.row,airborne:v.renderPose.airborne,wheelContact:v.renderPose.wheelContact,wheelSkid:v.renderPose.wheelSkid,skidRoad:v.renderPose.skidRoad},v.truck,this.terrain,v.renderPose.speed||0);}
+    if(v.row.id===own&&v.row.phase==='manual'){const p=v.renderPose,r=v.row;ownPose={...r,x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw,speed:p.speed,slip:p.slip??r.slip,wheelSurface:p.wheelSurface??r.wheelSurface,wheelSkid:p.wheelSkid??r.wheelSkid,wheelSpin:p.wheelSpin??r.wheelSpin,wheelLock:p.wheelLock??r.wheelLock,wheelRoll:p.wheelRoll??r.wheelRoll,eye:v.vehicleModel?.driverSeat?.eye||[-.58,1.95,-r.length*.22],pitch:p.pitch||0,roll:p.roll||0,airborne:!!p.airborne,verticalSpeed:p.verticalSpeed||0};}
+    if(this.streaming&&this.terrain&&v.row.phase==='manual'){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step({...v.row,...v.renderPose},v.truck,this.terrain,v.renderPose.speed||0,dt);}
    }
   this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){
@@ -2078,16 +2196,19 @@ export class TrafficView{
     if(a.root.parent===this.scene)a.root.removeFromParent();
     // Keep vehicle resources resident; an off-screen car is not rendered.
     if(a.driver)a.driver.visible=false;
+    this.brakeTrails?.forget(r.id);
     continue;
    }
-   if(this.streaming&&this.terrain){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step({...r,airborne:pose?.airborne??r.airborne,wheelContact:pose?.wheelContact??r.wheelContact,wheelSkid:pose?.wheelSkid??r.wheelSkid,skidRoad:pose?.skidRoad??r.skidRoad},a.root,this.terrain,pose?.speed??r.speed??0);}
+   if(this.streaming&&this.terrain){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,dt);}
    if(a.model.armRig){a.armAngles??=[0,0,0];for(let i=0;i<3;i++)a.armAngles[i]+=((r.armAngles?.[i]||0)-a.armAngles[i])*t;poseExcavator(a.model.armRig,a.armAngles);}
-   a.phase=(a.phase+(attached||r.towed?0:(pose?.speed??(Number(r.speed)||0)))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
+   a.wheelPhases??=[0,0,0,0];
+   for(let i=0;i<4;i++)a.wheelPhases[i]=(a.wheelPhases[i]+(attached||r.towed?0:tireRollingSpeed(pose||r,i,pose?.speed??(Number(r.speed)||0)))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
    const steer=-(pose?.steerAngle??r.steerAngle??((pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035)));
    for(const w of a.model.wheels){
-    if(w.pivot){w.pivot.rotation.y=w.front?steer:0;w.spin.rotation.x=-a.phase;}
+    const phase=a.wheelPhases[w.slot??(w.front?0:2)];
+    if(w.pivot){w.pivot.rotation.y=w.front?steer:0;w.spin.rotation.x=-phase;}
     else{
-     const spin=(this.wheelSpinScratch??(this.wheelSpinScratch=new THREE.Quaternion())).setFromAxisAngle(w.axis,-a.phase);
+     const spin=(this.wheelSpinScratch??(this.wheelSpinScratch=new THREE.Quaternion())).setFromAxisAngle(w.axis,-phase);
      const q=(this.wheelPoseScratch??(this.wheelPoseScratch=new THREE.Quaternion())).copy(w.base).multiply(spin);
      if(w.front)q.premultiply((this.wheelSteerScratch??(this.wheelSteerScratch=new THREE.Quaternion())).setFromAxisAngle(w.parentUp,steer));
      w.node.quaternion.copy(q);
@@ -2143,7 +2264,7 @@ export class TrafficView{
      a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }
    }
-   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,eye:excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
+   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,eye:excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp((this.targetScratch??(this.targetScratch=new THREE.Vector3())).set(...e.row.position),t);e.root.rotation.y=e.row.yaw;
@@ -2167,6 +2288,7 @@ export class TrafficView{
    }
   }
   if(this.fireFX){const actors=new Map(this.cars);for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});this.fireFX.step(actors,player,this.time,now,this.performance);}
+  this.brakeTrails?.advance(dt);
   return ownPose;
  }
  clear(){this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.removeFromParent();this.parking=null;}for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}

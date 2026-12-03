@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.78
+
+- Evaluate the four tire contacts independently against a spatially indexed road/loose-surface map; separate engine torque, adhesion, longitudinal wheelspin, wheel lock, rolling speed and lateral skid. Preserve authoritative swept chassis collisions and sprung suspension.
+- Render distinct rubber and soil tread decals above the appropriate surface, feather their edges, fade them with simulation presentation time, and avoid repeated stationary burnout stamps. Use a fixed pooled tire smoke/dust batch and partial decal-buffer uploads.
+- Rotate individual visible wheels from confirmed tire roll speed, including manual service vehicles with a valid wheel rig. Play the existing rubber recording only for hard-surface slip when material information is available.
+- Add mixed-material, launch/lock, contact masking, track material/height and bounded particle regressions, plus a real WebGL pixel check for road lift, soil tint and decal expiration. Independent GTA III-inspired tuning, not a port of proprietary physics. Real vehicle tuning, appearance and device performance remain subject to play testing.
+
 ## 0.15.77
 
 - Add persistent 60/120/display-rate presentation limits, deadline-based pacing without catch-up bursts, 20 FPS visible-menu cadence and hidden-tab render suspension. Keep native XR timing, authoritative physics and control sequencing.

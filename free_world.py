@@ -232,10 +232,17 @@ class FreeWorld:
             self.terrain=load_terrain(db,legacy_boxes)
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
         self.traffic=Traffic(self.terrain,self.clock,self.native_buildings.get('vehicles'))
+        from vehicle_handling import TireSurface
+        self.traffic.tire_surfaces=TireSurface(self.terrain.doc,ROADS)
+        self.traffic.tire_surfaces.add_rect(3.25,129.45,5.1,7.1,'parking')
         self.village.vehicle_blocked=self.traffic.build_blocked
         self.traffic.place_initial(self)
         self.medical=MedicalService(self)
         self.traffic.medical=self.medical;self.village.medical=self.medical
+        for service in (self.traffic.service,self.medical):
+            for part in (service.station or {}).get('parts',[]) if service else ():
+                if part.get('id','').endswith(':forecourt'):
+                    b,s=part['bounds'];self.traffic.tire_surfaces.add_rect(b[0],b[2],s[0],s[2],'yard')
         from free_traffic import car_bounds
         occupied=list(legacy_boxes)+[car_bounds(c['position'],c['yaw'],c) for c in self.traffic.cars.values()]
         if self.traffic.service and self.traffic.service.station:occupied.append(self.traffic.service.station['bounds'])

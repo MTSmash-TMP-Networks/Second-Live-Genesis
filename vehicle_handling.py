@@ -1,6 +1,6 @@
 """Lightweight deterministic arcade drivetrain and planar handling for the game."""
 import math
-from vehicle_dynamics import clear_body, handling, G
+from vehicle_dynamics import clear_body, handling, wheel_points, G
 
 # Fictional game tuning, not specifications for the depicted real-world cars.
 # max m/s, launch acceleration, lateral grip, redline, idle, wheelbase
@@ -21,15 +21,29 @@ def clamp(v,lo,hi):return max(lo,min(hi,v))
 def approach(v,target,delta):return v+clamp(target-v,-delta,delta)
 def profile(c):return (2.4,2.1,1.15,2500.,800.,2.8) if c.get('assetModel')=='construction-excavator' else PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
 def clear_tire_state(c):
-    for key in ('wheelSkid','skidRoad','steerAngle'):c.pop(key,None)
+    for key in ('wheelSkid','wheelSpin','wheelLock','wheelRoll','wheelSurface','skidRoad','steerAngle'):c.pop(key,None)
+
+# Surface names also determine the material and height of the rendered track.
+# These are original game tuning values, not copied from a commercial game.
+SURFACE_GRIP={'asphalt':1.,'street':1.,'paving':.94,'yard':.95,'parking':.95,
+              'gravel':.76,'dirt':.70,'path':.73,'grass':.58,'water':.25}
+HARD_SURFACES=frozenset(('asphalt','street','paving','yard','parking'))
 
 def tire_snapshot(c):
     contacts=c.get('wheelContact',[True]*4)
-    skids=c.get('wheelSkid',[0.]*4)
     active=not (c.get('airborne') or c.get('towed') or c.get('sinkingAt') is not None or c.get('hp',100)<=0)
-    wheels=[float(s) if active and contact else 0. for s,contact in zip(skids,contacts)]
-    return {'wheelSkid':wheels,'skidRoad':bool(c.get('skidRoad') and any(wheels)),
-            **({'steerAngle':c['steerAngle']} if 'steerAngle' in c else {})}
+    surfaces=c.get('wheelSurface')
+    def masked(key):
+        return [float(s) if active and contact and (not surfaces or surfaces[i]!='water') else 0.
+                for i,(s,contact) in enumerate(zip(c.get(key,[0.]*4),contacts))]
+    wheels=masked('wheelSkid')
+    out={'wheelSkid':wheels,'wheelSpin':masked('wheelSpin'),'wheelLock':masked('wheelLock'),
+         'skidRoad':bool(any(s>.08 and surface in HARD_SURFACES for s,surface in zip(wheels,surfaces)) if surfaces else c.get('skidRoad') and any(wheels))}
+    if surfaces:out['wheelSurface']=surfaces[:]
+    if 'wheelRoll' in c:
+        out['wheelRoll']=[float(v) if active else 0. for v in c['wheelRoll']]
+    if 'steerAngle' in c:out['steerAngle']=c['steerAngle']
+    return out
 
 def reset_motion(c,preserve_body=False):
     clear_tire_state(c)
@@ -56,6 +70,70 @@ def road_grip(segments,x,z):
         t=clamp(((x-ax)*dx+(z-az)*dz)/ll,0.,1.)
         if (x-ax-t*dx)**2+(z-az-t*dz)**2<=r*r:return 1.
     return .69
+
+class TireSurface:
+    """Static metric broad phase for the four wheel contacts.
+
+    The authored road centerlines and pavement rectangles are indexed once,
+    rather than searching every road for every wheel each simulation step.
+    Water is still sampled from the live heightfield.
+    """
+    CELL=8.
+    def __init__(self,doc,rects=()):
+        self.bins={}
+        for road in doc.get('roads',()):
+            width=road.get('width',6.)/2
+            for a,b in zip(road['points'],road['points'][1:]):
+                self.add_segment(a,b,width+.65,'gravel',1)
+                self.add_segment(a,b,width,'asphalt',6)
+        for path in doc.get('paths',()):
+            for a,b in zip(path,path[1:]):self.add_segment(a,b,.85,'dirt',2)
+        for road in rects:
+            surface={'street':'street','crosswalk':'street','walk':'paving','path':'path'}.get(road.get('kind'))
+            if surface:self.add_rect(road['x']-road['w']/2,road['z']-road['d']/2,road['w'],road['d'],surface,7 if surface=='paving' else 5 if surface in HARD_SURFACES else 2)
+
+    def add(self,bounds,entry):
+        x,z,X,Z=bounds
+        for i in range(math.floor(x/self.CELL),math.floor(X/self.CELL)+1):
+            for j in range(math.floor(z/self.CELL),math.floor(Z/self.CELL)+1):
+                self.bins.setdefault((i,j),[]).append(entry)
+
+    def add_segment(self,a,b,radius,surface,priority):
+        dx,dz=b[0]-a[0],b[1]-a[1];ll=dx*dx+dz*dz
+        if ll<=1e-8:return
+        self.add((min(a[0],b[0])-radius,min(a[1],b[1])-radius,max(a[0],b[0])+radius,max(a[1],b[1])+radius),
+                 (priority,surface,(a[0],a[1],dx,dz,ll,radius*radius),None))
+
+    def add_rect(self,x,z,w,d,surface='yard',priority=7):
+        rect=(x,z,x+w,z+d)
+        self.add(rect,(priority,surface,None,rect))
+
+    def at(self,x,z):
+        result='grass';best=0
+        for priority,surface,segment,rect in self.bins.get((math.floor(x/self.CELL),math.floor(z/self.CELL)),()):
+            if priority<=best:continue
+            if rect:
+                hit=rect[0]<=x<=rect[2] and rect[1]<=z<=rect[3]
+            else:
+                ax,az,dx,dz,ll,r2=segment
+                u=clamp(((x-ax)*dx+(z-az)*dz)/ll,0.,1.)
+                hit=(x-ax-u*dx)**2+(z-az-u*dz)**2<=r2
+            if hit:result=surface;best=priority
+        return result
+
+    def wheels(self,c,terrain,pos,yaw):
+        a,b=math.cos(yaw),math.sin(yaw)
+        pitch=c.get('pitch',0.) if c.get('bodyPhysics') else 0.
+        roll=c.get('roll',0.) if c.get('bodyPhysics') else 0.
+        cp,sp,cr,sr=math.cos(pitch),math.sin(pitch),math.cos(roll),math.sin(roll)
+        result=[]
+        for u,v in wheel_points(c):
+            x=pos[0]+a*cr*u+b*(sp*sr*u+cp*v)
+            z=pos[2]-b*cr*u+a*(sp*sr*u+cp*v)
+            water=terrain.water(x,z)
+            result.append('water' if water>0. and water>terrain.height(x,z)+.025 else self.at(x,z))
+        return result
+
 
 def transmission(c,speed,gas,dt,drive_direction=1):
     top,_,_,red,idle,_=profile(c)
@@ -108,7 +186,7 @@ def tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade):
 def steering_angle(steer,speed,p):
     return steer*math.radians(p['steeringLock'])*(.94/(1.+(abs(speed)/12.)**1.5)+.06)
 
-def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,basegrip,wheelbase,emergency):
+def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,basegrip,wheelbase,emergency,surfaces=None,requested_drive=None,held_spin=False):
     """Independent game handling inspired by traction-budget arcade models.
 
     Front/rear axle force shares use the available grounded tire load. A
@@ -126,12 +204,13 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
     transfer=clamp(-a*p['comHeight']/(G*wheelbase),-.13,.13)
     bias=clamp(p['tractionBias']+transfer,.18,.82)
     previous=c.get('wheelSkid',[0.]*4)
+    # Keep numeric surface input backwards compatible for small test worlds.
+    grip=[SURFACE_GRIP.get(s,surface) for s in surfaces] if surfaces is not None else [surface]*4
+    surfaces=surfaces or ['asphalt' if surface>=.90 else 'grass']*4
     capacities=[]
-    for axle,weight in enumerate((bias,1.-bias)):
-        start=axle*2
-        support=sum(contacts[start:start+2])*.5
-        loss=1.-(1.-p['tractionLoss'])*max(previous[start:start+2])
-        capacities.append(G*basegrip*surface*weight*support*loss)
+    for i,weight in enumerate((bias,bias,1.-bias,1.-bias)):
+        loss=1.-(1.-p['tractionLoss'])*previous[i]
+        capacities.append(G*basegrip*grip[i]*weight*.5*float(contacts[i])*loss)
     # Requested axle drive/braking distribution. The parking brake acts
     # predominantly at the rear; ordinary brakes use the configured bias.
     if brake:
@@ -140,10 +219,10 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
     elif p['drive']=='rear':share=0.
     else:share=front
     demand=abs(a) if brake or gas>.02 else 0.
-    long_req=[demand*share,demand*(1.-share)]
+    long_req=[demand*share*.5]*2+[demand*(1.-share)*.5]*2
     raw_yaw=-candidate*math.tan(steer_angle)/wheelbase
     lateral_req=abs(candidate*raw_yaw)
-    lat_req=[lateral_req*front,lateral_req*rear]
+    lat_req=[lateral_req*front*.5]*2+[lateral_req*rear*.5]*2
     scale=[min(1.,cap/max(1e-8,math.hypot(x,y))) for cap,x,y in zip(capacities,long_req,lat_req)]
     long_used=sum(x*k for x,k in zip(long_req,scale))
     speed=candidate if demand<=1e-8 else old+math.copysign(min(demand,long_used)*dt,a)
@@ -154,6 +233,16 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
     limit=min(available,basegrip*surface*8.3)/max(abs(speed),.12)
     desired=clamp(desired,-limit,limit)
     rate=c.get('yawRate',0.)+(desired-c.get('yawRate',0.))*(1.-math.exp(-dt*(9. if handbrake else 12.)))
+    # An unequal adhesion budget can pull a car to one side. The moment
+    # follows the longitudinal force imbalance, not a random steering error.
+    # Limit this lightweight approximation so a curb crossing cannot snap yaw.
+    if abs(speed)>.25 and (grip[0]!=grip[1] or grip[2]!=grip[3]):
+        left=long_req[0]*scale[0]+long_req[2]*scale[2]
+        right=long_req[1]*scale[1]+long_req[3]*scale[3]
+        track=max(.6,abs(wheel_points(c)[1][0]-wheel_points(c)[0][0]))
+        inertia=(wheelbase*wheelbase+track*track)/12.
+        moment=(right-left)*track*.5*math.copysign(1.,a)
+        rate+=clamp(moment/inertia*dt,-.10,.10)
     side=c.get('sideSpeed',0.)
     if abs(speed)<.12:rate=0.;side=0.
     delta=rate*dt
@@ -164,38 +253,62 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
     front_arm=wheelbase*rear
     target_side=-rear_arm*rate
     inertial=side*math.cos(delta)+speed*math.sin(delta)
-    rear_control=clamp(scale[1],0.,1.)
+    rear_control=clamp((scale[2]+scale[3])*.5,0.,1.)
     # When rear grip is exhausted let the actual momentum persist.
     blend=1.-math.exp(-dt*basegrip*surface*(2.5+13.*rear_control**2)*( .28 if handbrake else 1.))
     side=clamp(inertial+(target_side-inertial)*blend,-abs(speed)*.48,abs(speed)*.48)
     # Measure lateral contact velocity in each axle's own wheel direction.
     front_slip=abs((side-front_arm*rate)*math.cos(steer_angle)-speed*math.sin(steer_angle))
     rear_slip=abs(side+rear_arm*rate)
-    skids=[]
+    skids=[];spins=[];locks=[];rolling=[]
     moving=max(abs(old),abs(speed))
-    for axle,sliding in enumerate((front_slip,rear_slip)):
-        cap=capacities[axle]
-        ratio=math.hypot(long_req[axle],lat_req[axle])/max(.001,cap)
-        long_ratio=long_req[axle]/max(.001,cap)
-        # Ordinary low-load corners and gentle service braking leave no
-        # black marks. Require overload and actual contact-patch slide.
+    drive_share=1. if p['drive']=='front' else 0. if p['drive']=='rear' else front
+    torque=max(0.,requested_drive if requested_drive is not None else demand)
+    drive_demand=[torque*drive_share*.5]*2+[torque*(1.-drive_share)*.5]*2
+    points=wheel_points(c)
+    for i in range(4):
+        axle=i//2;sliding=front_slip if axle==0 else rear_slip
+        cap=capacities[i]
+        ratio=math.hypot(long_req[i],lat_req[i])/max(.001,cap)
+        long_ratio=long_req[i]/max(.001,cap)
+        # A normal curve does not skid merely because the steering is at
+        # full lock. The contact patch must also exceed its available grip.
         lateral=clamp((sliding-(.55+.055*abs(speed)))/1.8,0.,1.)*clamp((ratio-.92)/.30,0.,1.)
         lock=0.
-        if brake and not emergency and moving>2.8:
-            if handbrake and axle==1:lock=clamp((moving-2.8)/4.,0.,1.)*.90
-            else:lock=clamp((long_ratio-1.04)*2.6,0.,1.)
-        spin=clamp((long_ratio-1.08)*2.2,0.,1.) if not brake and gas>.65 else 0.
-        skid=max(lateral,lock,spin) if moving>1.8 else 0.
-        skids.extend(skid if contacts[i] else 0. for i in (axle*2,axle*2+1))
-    c.update(wheelSkid=skids,skidRoad=surface>=.90 and any(x>.08 for x in skids),
+        if brake and not emergency and moving>.85:
+            if handbrake:
+                if axle==1:lock=clamp((moving-.85)/1.8,0.,1.)
+            else:lock=clamp((long_ratio-1.04)*2.6,0.,1.)*clamp((moving-.85)/1.5,0.,1.)
+        spin=0.
+        if (not brake or held_spin and axle==0) and gas>.15 and not emergency:
+            # Torque is measured before the adhesion cap. Wheelspin can
+            # occur at launch, not just once the chassis exceeds 1.8 m/s.
+            budget=math.sqrt(max(0.,cap*cap-min(cap,lat_req[i])**2))
+            excess=drive_demand[i]-budget
+            spin=clamp(excess/max(.30,cap*.65),0.,1.) if drive_demand[i]>budget*1.07 else 0.
+        if not contacts[i] or surfaces[i]=='water':lateral=lock=spin=0.
+        skid=max(lateral if moving>1.8 else 0.,lock,spin)
+        skids.append(skid);spins.append(spin);locks.append(lock)
+        # Ground-relative tangential speed at each tire, including yaw,
+        # and angular overspeed/lock. Renderer uses this instead of giving
+        # every wheel the same chassis speed.
+        u,v=points[i]
+        longitudinal=speed+rate*u
+        if axle==0:longitudinal=longitudinal*math.cos(steer_angle)+(side+rate*v)*math.sin(steer_angle)
+        direction=-1. if speed<-.03 or speed<=.03 and c.get('gear',0)<0 else 1.
+        rolling.append(clamp(longitudinal*(1.-lock)+direction*spin*(4.+.55*torque),-40.,55.))
+    c.update(wheelSkid=skids,wheelSpin=spins,wheelLock=locks,wheelRoll=rolling,wheelSurface=list(surfaces),
+             skidRoad=any(x>.08 and s in HARD_SURFACES for x,s in zip(skids,surfaces)),
              steerAngle=steer_angle,slip=max(skids),sideSpeed=side,yawRate=rate)
+
     return speed,side,rate,delta
 
-def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.):
+def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.,surfaces=None):
     """Advance power, tires and yaw once; caller sweeps the existing colliders."""
     if c.get('assetModel')=='construction-excavator':return tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade)
     top,launch,grip,red,idle,wheelbase=profile(c)
     p=handling(c)
+    if surfaces is not None:surface=sum(SURFACE_GRIP[s] for s in surfaces)/4.
     old=c['speed'];yaw=c['yaw'];v=abs(old)
     if c.get('bodyPhysics') and c.get('airborne'):
         # No tyre forces or steering corrections without road contact.
@@ -218,10 +331,13 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.)
     limit=top*(.68+.32*surface)*condition
     brake=emergency or handbrake or throttle*old<-.07
     direction=-1 if throttle<0 else 1
-    gas=0. if brake else abs(throttle)
+    held_spin=handbrake and not emergency and throttle>.8 and v<1.4 and p['drive'] in ('front','all')
+    gas=abs(throttle) if not brake or held_spin else 0.
+    requested_drive=0.
     hold=max(0.,c.get('directionHold',0.)-dt)
     gear,rpm,shift=transmission(c,old,gas,dt,direction)
     if brake:
+        if held_spin:requested_drive=launch*condition*gas*1.22
         rate=8. if emergency else 8.8 if handbrake else p['brakeDeceleration']*abs(throttle)
         speed=approach(old,0.,rate*dt)
         if abs(speed)<.02:
@@ -233,12 +349,17 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.)
         torque=.68+.32*max(0.,1.-abs(rpm/red-.55)*1.8)
         ratio=GEARS[max(0,gear-1)] if gear>0 else .7
         cap=limit if direction>0 else REVERSE*condition
-        force=launch*condition*surface*torque*(ratio**.45)*gas*(.16 if shift>0 else 1.)*traction
+        force=launch*condition*torque*(ratio**.45)*gas*(.16 if shift>0 else 1.)
         force*=max(0.,1.-(v/max(.5,cap))**2)**.55
+        # Clutch take-up supplies a short low-speed torque peak. Surface
+        # friction limits the force at the tire, not the engine itself.
+        force*=1.+.26*max(0.,(gas-.7)/.3)*max(0.,1.-v/4.)
+        requested_drive=force
+        force*=traction
         # Low-gear hill assist: extra torque when climbing, never on a
         # downhill or with a dead engine. Preserve flat-road tuning.
         force+=max(0.,direction*gravity)*gas*condition*.85*max(0.,1.-v/max(.5,cap))
-        drag=.23+.0018*v*v
+        drag=.23+.8*(1.-surface)+.0018*v*v
         speed=old+(direction*(force-drag)-gravity)*dt
         if old*direction>=0:speed=direction*clamp(direction*speed,0.,max(v,cap))
         if v>cap:speed=approach(old,direction*cap,2.4*dt)
@@ -248,7 +369,9 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.)
         if abs(old)>.25 and old*gravity<0:speed=math.copysign(min(limit if old>0 else REVERSE*condition,abs(speed)+abs(gravity)*.45*dt),old)
     steer=approach(c.get('steer',0.),turn,(3.8 if abs(turn)>.01 else 5.2)*dt)
     steer_angle=steering_angle(steer,v,p)
-    speed,side,yaw_rate,delta=tire_forces(c,old,speed,steer_angle,brake,handbrake,gas,dt,surface,grip,wheelbase,emergency)
+    speed,side,yaw_rate,delta=tire_forces(c,old,speed,steer_angle,brake,handbrake,gas,dt,surface,grip,wheelbase,emergency,surfaces,requested_drive,held_spin)
+    if max(c['wheelSpin'])>.05 and gas>.15:
+        c['rpm']=approach(c['rpm'],max(c['rpm'],idle+(red-idle)*(.28+.55*max(c['wheelSpin']))*gas),dt*6500.)
     angle=math.atan2(math.sin(yaw+delta),math.cos(yaw+delta))
     roll=approach(c.get('roll',0.),clamp(speed*yaw_rate*.012,-.11,.11),dt*.9)
     pitch=approach(c.get('pitch',0.),clamp((speed-old)/dt*.012,-.09,.09),dt*.8)
