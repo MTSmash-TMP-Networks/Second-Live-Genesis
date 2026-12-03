@@ -392,6 +392,27 @@ class GameOnlyTest(unittest.TestCase):
             now[0]+=2.
             self.assertEqual(w.snapshot('b',rb)['shotEvents'],[])
 
+    def test_street_furniture_damage_persists(self):
+        from free_world import FreeWorld
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(Path(tmp))
+            lamps=[p for p in world.street_solids() if p['asset']=='street-lamp']
+            self.assertEqual(len(lamps),8)
+            lamp=lamps[0];key=lamp['id']
+            self.assertTrue(world.damage_street_furniture(key,40))
+            self.assertEqual(world.street_damage_snapshot()[key],60)
+            self.assertTrue(world.damage_street_furniture(key,60))
+            self.assertNotIn(key,{p['id'] for p in world.street_solids()})
+            self.assertFalse(world.damage_street_furniture(key,1))
+            signal=next(p for p in world.street_solids() if p['asset']=='traffic-light')
+            world.damage_street_furniture(signal['id'],100)
+            self.assertTrue(any(a['state']=='off' and a['hp']==0 for j in world.traffic.flow.snapshot() for a in j['arms']))
+            reopened=FreeWorld(Path(tmp))
+            self.assertEqual(reopened.street_damage_snapshot()[key],0)
+            self.assertEqual(reopened.street_damage_snapshot()[signal['id']],0)
+
     def test_handbrake_oversteer_and_recovery(self):
         from vehicle_handling import drive_step, reset_motion
         def car():
@@ -1056,11 +1077,18 @@ class GameOnlyTest(unittest.TestCase):
             self.assertTrue(world.village.damage_npc(npc,'test',100,now[0]))
             self.assertEqual(npc['medicalState'],'waiting')
             self.assertEqual(world.village.corpses(now[0]+16.)[0]['slot'],identity)
-            phases=set();revived=False
+            phases=set();stages=set();revived=False
             for _ in range(600):
                 now[0]+=.25
                 service.tick(now[0])
                 phases.add(service.phase)
+                rescue=service.snapshot().get('rescue')
+                if rescue:
+                    stages.add(rescue['stage'])
+                    self.assertEqual(len(rescue['crew']),2)
+                    self.assertTrue(all(math.isfinite(v) for r in rescue['crew'] for v in r['position']))
+                    if rescue['stage']=='approach':self.assertIsNone(rescue['patient'])
+                    if rescue['stage']=='carry':self.assertEqual(rescue['patient'],rescue['stretcher'])
                 if npc['hp']>0:
                     if not revived:
                         self.assertLess(math.dist(npc['position'],service.station['exit']),3.)
@@ -1068,6 +1096,7 @@ class GameOnlyTest(unittest.TestCase):
                     for i in range(5):service.walk_step(npc,now[0],.05,world.blocked,{})
                     if npc.get('medicalState') is None:break
             self.assertTrue({'pickup','loading','transport','treating'}.issubset(phases),phases)
+            self.assertTrue({'exit','approach','lift','carry','load'}.issubset(stages),stages)
             self.assertTrue(revived)
             self.assertEqual(npc['slot'],identity);self.assertEqual(npc['life'],life+1)
             self.assertEqual(npc['hp'],100)
