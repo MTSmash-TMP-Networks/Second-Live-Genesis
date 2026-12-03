@@ -2444,7 +2444,8 @@ console.log('Native shop measured ceiling lighting uses existing bounded light p
  }
  for(const x of cut.attributes.position.array)assert.ok(Number.isFinite(x));
  original.dispose();cut.dispose();
- const root=new THREE.Group(),ground=new THREE.Mesh(new THREE.PlaneGeometry(300,300),new THREE.MeshStandardMaterial());
+ const root=new THREE.Group(),tex=new THREE.DataTexture(new Uint8Array([100,120,90,255]),1,1);
+ const ground=new THREE.Mesh(new THREE.PlaneGeometry(300,300),new THREE.MeshStandardMaterial({map:tex}));
  root.add(ground);const nature=new NatureSurface(root,ground,{});
  nature.setObstacles([],village);nature.set(doc);
  const trails=nature.details.children.filter(m=>m.name==='Hiking trail');
