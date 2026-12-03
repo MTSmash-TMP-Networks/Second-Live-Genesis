@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.83
+
+- Fit remote/local avatar palms and two-bone arms to the actual visual prop mesh. Single-hand pistol and two-handed rifle/M16; articulate available original finger joints; cache the grip fit.
+- Synchronize bounded non-graphic skin/clothing impact stains at avatar-local hit positions and preserve them until respawn or medical recovery.
+- Cycle first-person, near shoulder and farther third-person cameras with V; use collision-aware inward snap and smooth outward recovery. Retain the existing independent vehicle cockpit/chase camera.
+- Add server-local virtual SMS app, private account-scoped SQLite inbox, contact selector, unread count, notification banner and original two-tone sound. No external SMS delivery.
+- Add offline and authenticated Chromium tests for original avatar/prop contact, private SMS persistence and isolation, camera switching and impact cleanup.
+
+
 ## 0.15.82
 
 - Keep remote human players visible even before their original avatar loads. Extend real-avatar eligibility to 65 m while retaining detail budgets, and maintain inexpensive visible distance avatars to the camera range.

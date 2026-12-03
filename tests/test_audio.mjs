@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { GameAudio,soundWave,engineSoundParameters,engineNoiseWave,recordedEngineMix,engineAudioCandidates } from '../web/audio.js';
-for(const kind of ['shot','reload','click','impact','phone','door','explosion','gearshift','crash-metal','crash-stone','crash-wood','crash-glass','crash-fence','crash-tire','crash-air','repair-hammer']){const a=soundWave(kind,48000);assert.ok(a.length>0);assert.ok(a.every(v=>Number.isFinite(v)&&Math.abs(v)<=.850001));assert.ok(a.some(v=>Math.abs(v)>.001));assert.ok(a[0]===0);}
+for(const kind of ['shot','reload','click','impact','phone','sms','door','explosion','gearshift','crash-metal','crash-stone','crash-wood','crash-glass','crash-fence','crash-tire','crash-air','repair-hammer']){const a=soundWave(kind,48000);assert.ok(a.length>0);assert.ok(a.every(v=>Number.isFinite(v)&&Math.abs(v)<=.850001));assert.ok(a.some(v=>Math.abs(v)>.001));assert.ok(a[0]===0);}
+const tone=soundWave('sms',48000);assert.ok(tone.length>30000);assert.ok(tone.slice(0,12000).some(v=>Math.abs(v)>.04));assert.ok(tone.slice(16800).some(v=>Math.abs(v)>.04));
 const audio=new GameAudio();assert.equal(audio.play('shot'),false);assert.equal(await audio.unlock(),false);audio.configure(false,5);assert.equal(audio.volume,1);assert.equal(audio.enabled,false);console.log('Sound samples, volume clamp and unavailable audio fallback OK');
 
 const idle=engineSoundParameters({rpm:850,speed:0,engineLoad:0,assetModel:'grand-tourer'}),rev=engineSoundParameters({rpm:6000,speed:20,engineLoad:1,assetModel:'grand-tourer'});
@@ -21,6 +22,7 @@ assert.notEqual(recordedEngineMix({rpm:6000},[0],'muscle')[0].rate,recordedEngin
 const cars=Array.from({length:10},(_,i)=>({id:'car'+i,hp:100,rpm:900,position:[i*4,0,0]}));
 assert.deepEqual(engineAudioCandidates(cars,[0,0,0],'car0',4).map(v=>v.row.id),['car1','car2','car3','car4']);
 assert.equal(engineAudioCandidates([{id:'dead',rpm:0,position:[0,0,0]}],[0,0,0],null).length,0);
+assert.deepEqual(engineAudioCandidates([{id:'passing',rpm:3000,position:[65,0,0]},{id:'out-of-range',rpm:2000,position:[76,0,0]}],[0,0,0],null).map(x=>x.row.id),['passing']);
 assert.ok(soundWave('crash-metal',48000).length!==soundWave('crash-wood',48000).length);
 // Test actual playback graph without a browser/GPU. No oscillator factory is
 // supplied: recorded voices must never accidentally start the old synth.

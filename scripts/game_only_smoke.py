@@ -372,6 +372,59 @@ class GameOnlyTest(unittest.TestCase):
         self.assertLessEqual(abs(c['speed']*c['yawRate']),9.0)
         self.assertGreater(c['slip'],.05)
 
+    def test_remote_shot_event_excludes_sender_and_expires(self):
+        from free_world import FreeWorld
+        from game_accounts import DEFAULT_AVATAR
+        with tempfile.TemporaryDirectory() as tmp:
+            now=[100.]
+            w=FreeWorld(tmp,lambda:now[0])
+            a=w.enter('a',{'slot':0,'nickname':'A','avatar':DEFAULT_AVATAR})
+            b=w.enter('b',{'slot':1,'nickname':'B','avatar':DEFAULT_AVATAR})
+            ra=w.players['a'];rb=w.players['b']
+            ra.update(shield=0.,weapon='pistol',pulse_at=0.)
+            now[0]+=1.
+            result=w.request('a',{'lease':a['lease'],'action':'pulse','life':ra['life'],'weapon':'pistol','direction':[0.,0.,-1.]})
+            self.assertEqual(result['shotEvents'],[])
+            peer=w.snapshot('b',rb)
+            self.assertEqual(peer['shotEvents'][0]['weapon'],'pistol')
+            self.assertEqual(peer['shotEvents'][0]['shot'],{k:result['shot'][k] for k in ('origin','direction','distance','impact')})
+            self.assertEqual(peer['shotCursor'],1)
+            now[0]+=2.
+            self.assertEqual(w.snapshot('b',rb)['shotEvents'],[])
+
+    def test_handbrake_oversteer_and_recovery(self):
+        from vehicle_handling import drive_step, reset_motion
+        def car():
+            c=dict(assetModel='muscle-coupe',speed=16.,yaw=0.,hp=100,steer=0.)
+            reset_motion(c)
+            return c
+        def run(c,steps,turn,hand,surfaces=None,emergency=False):
+            peak=0.
+            for _ in range(steps):
+                v,yaw,dx,dz,_=drive_step(c,0.,turn,hand,.05,emergency=emergency,surfaces=surfaces)
+                c.update(speed=v,yaw=yaw)
+                self.assertTrue(all(math.isfinite(x) for x in (v,yaw,dx,dz,c['sideSpeed'],c['yawRate'])))
+                peak=max(peak,abs(c['sideSpeed']))
+            return peak
+        normal=car();run(normal,12,1.,False)
+        drift=car();peak=run(drift,12,1.,True)
+        self.assertGreater(abs(drift['yaw']),abs(normal['yaw'])+.08)
+        self.assertGreater(peak,1.)
+        self.assertGreater(drift['wheelLock'][2],.9)
+        self.assertEqual(drift['wheelLock'][:2],[0.,0.])
+        mirror=car();run(mirror,12,-1.,True)
+        self.assertAlmostEqual(mirror['yaw'],-drift['yaw'],places=6)
+        straight=car();run(straight,12,0.,True)
+        self.assertAlmostEqual(straight['yaw'],0.)
+        self.assertAlmostEqual(straight['sideSpeed'],0.)
+        release_side=abs(drift['sideSpeed'])
+        run(drift,15,0.,False)
+        self.assertEqual(drift['wheelLock'],[0.]*4)
+        self.assertLess(abs(drift['sideSpeed']),release_side)
+        airborne=car();airborne.update(bodyPhysics=True,airborne=True,wheelContact=[False]*4)
+        run(airborne,12,1.,True)
+        self.assertEqual(airborne['yaw'],0.)
+
     def test_independent_tire_surfaces_spin_lock_and_launch(self):
         from vehicle_handling import TireSurface,drive_step,reset_motion,tire_snapshot,SURFACE_GRIP
         from types import SimpleNamespace
@@ -2265,9 +2318,12 @@ class GameOnlyTest(unittest.TestCase):
                 if weapon=='pistol':
                     peer=next(p for p in result['peers'] if p['slot']==1)
                     self.assertEqual(peer['hitSeq'],1);self.assertEqual(peer['hitAge'],0.)
+                    self.assertEqual(len(peer['wounds']),1);self.assertEqual(peer['wounds'][0]['id'],1)
+                    self.assertEqual(len(peer['wounds'][0]['point']),3)
                     self.assertEqual(peer['hitZone'],'head');self.assertFalse(result['shot']['playerHit']['defeated'])
             self.assertTrue(result['shot']['playerHit']['defeated'])
-            self.assertTrue(any(p['slot']==10001 and p['dead'] for p in result['corpses']))
+            self.assertTrue(any(p['slot']==10001 and p['dead'] and len(p['wounds'])==2 for p in result['corpses']))
+            self.assertEqual(next(p for p in result['peers'] if p['slot']==1)['wounds'],[])
             self.assertTrue(0<=result['dayPhase']<1)
             self.assertTrue(abs(result['weatherTime']-time.time())<5)
             self.assertAlmostEqual(result['dayPhase'],(result['weatherTime']%1200)/1200)
@@ -3754,6 +3810,32 @@ class GameOnlyTest(unittest.TestCase):
             self.assertNotEqual(restored.identify(k3),legacy);self.assertEqual(second['slot'],1)
             self.assertEqual(restored.directory(),[{'slot':0,'nickname':'Guest Alpha'},{'slot':1,'nickname':'Guest Beta'}])
             restored.logout(k2);self.assertIsNone(restored.identify(k2));self.assertIsNotNone(restored.identify(key))
+
+    def test_private_sms_account_inbox_and_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture=CaptureStore(tmp);accounts=AccountStore(capture)
+            a,ka=accounts.register({'nickname':'Alpha','email':'a@example.invalid','password':'Test-password-123'},None,'a')
+            b,kb=accounts.register({'nickname':'Beta','email':'b@example.invalid','password':'Test-password-456'},None,'b')
+            c,kc=accounts.register({'nickname':'Gamma','email':'c@example.invalid','password':'Test-password-789'},None,'c')
+            pa,pb,pc=(accounts.identify(k) for k in (ka,kb,kc))
+            self.assertEqual(accounts.sms(pb,{'action':'list'})['unread'],0)
+            sent=accounts.sms(pa,{'action':'send','slot':b['slot'],'message':'Hallo Beta!'})
+            msg=sent['messages'][0];self.assertEqual(msg['from'],a['slot']);self.assertEqual(msg['to'],b['slot'])
+            self.assertEqual(msg['message'],'Hallo Beta!');self.assertFalse(msg['read'])
+            inbox=accounts.sms(pb,{'action':'list'})
+            self.assertEqual(inbox['messages'],[msg]);self.assertEqual(inbox['unread'],1)
+            self.assertEqual(inbox['latestIncoming'],msg['id'])
+            self.assertEqual(accounts.sms(pc,{'action':'list'})['messages'],[])
+            accounts.sms(pc,{'action':'read','slot':a['slot'],'through':msg['id']})
+            self.assertEqual(accounts.sms(pb,{'action':'list'})['unread'],1)
+            restored=AccountStore(capture)
+            self.assertEqual(restored.sms(pb,{'action':'list'})['unread'],1)
+            read=restored.sms(pb,{'action':'read','slot':a['slot'],'through':msg['id']})
+            self.assertEqual(read['unread'],0);self.assertTrue(read['messages'][0]['read'])
+            self.assertTrue(restored.sms(pa,{'action':'list'})['messages'][0]['read'])
+            for data in ({'action':'send','slot':b['slot'],'message':' '},{'action':'send','slot':b['slot'],'message':'x'*501},{'action':'send','slot':a['slot'],'message':'self'},{'action':'send','slot':99999,'message':'unknown'}):
+                with self.assertRaises(CaptureError):restored.sms(pa,data)
+            self.assertNotIn('email',str(inbox));self.assertNotIn(pa,str(inbox));self.assertNotIn(pb,str(inbox))
 
     def test_facade_directory_existing_openings_and_repairs(self):
         import sqlite3

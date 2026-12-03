@@ -634,7 +634,7 @@ class Village:
     def snapshot(self):
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),
-                 'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
+                 'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
@@ -643,7 +643,7 @@ class Village:
         medical=getattr(self,'medical',None)
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
                  'position':medical.carry_pose(r,now) or r['position'] if medical else r['position'],
-                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole')}
+                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole')}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and not r.get('medicalInCar') and (r.get('medicalState') in ('waiting','loading') or not r.get('medicalState') and now-r['dead_at']<NPC_CORPSE_SECONDS)]
     def damage_tree(self,row,damage,fall_yaw=None):
         if row['kind']!='tree':return 'Gebaeude'
@@ -758,7 +758,7 @@ class Village:
                     npc['respawn']=now+.5
                 if now>=npc['respawn'] and not blocked(npc['home']):
                     npc.pop('navPlan',None);npc.pop('navSafe',None);npc['navBlocked']=0.
-                    npc.update(hp=100,life=npc['life']+1,position=npc['home'][:],target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,dead_at=None,patrol_turn_until=0.,trail=[],hit_seq=0,hit_zone=None,hit_at=None,injured_legs=[],stagger_until=0.,visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,vehicleDownAt=None,vehicleDownUntil=0.)
+                    npc.update(hp=100,life=npc['life']+1,position=npc['home'][:],target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,dead_at=None,patrol_turn_until=0.,trail=[],hit_seq=0,hit_zone=None,hit_at=None,wounds=[],injured_legs=[],stagger_until=0.,visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,vehicleDownAt=None,vehicleDownUntil=0.)
                 else:continue
             if npc.get('vehicleDownAt') is not None:
                 if now<npc.get('vehicleDownUntil',0.):

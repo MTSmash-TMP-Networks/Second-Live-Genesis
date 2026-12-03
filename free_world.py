@@ -1,6 +1,7 @@
 """Shared, bounded creative world. Account IDs and private room state never leave the server."""
 import hashlib,json,math,secrets,sqlite3,threading,time,logging
 from contextlib import closing
+from collections import deque
 from pathlib import Path
 from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
@@ -198,6 +199,7 @@ class FreeWorld:
     def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None,native_buildings=None):
         self.path=Path(path)/'free_world.sqlite3';self.clock=clock
         self.lock=threading.RLock();self.players={};self.blocks={};self.revision=0
+        self.shot_events=deque(maxlen=256);self.shot_sequence=0
         self._simulation_active=False;self._simulation_thread=None
         self._simulation_stop=threading.Event()
         self._tick_overruns=0;self._tick_late_ms=0.;self._tick_count=0
@@ -351,8 +353,16 @@ class FreeWorld:
         self.terrain._visual_packet=None
         return True
 
+    @staticmethod
+    def record_avatar_wound(target,point,direction,zone,sequence):
+        x,y,z=(point[i]-target['position'][i] for i in range(3));c=math.cos(target['yaw']);s=math.sin(target['yaw'])
+        dx,dy,dz=direction
+        wound={'id':sequence,'zone':zone,'point':[round(c*x-s*z,3),round(y,3),round(s*x+c*z,3)],
+               'direction':[round(c*dx-s*dz,4),round(dy,4),round(s*dx+c*dz,4)]}
+        target['wounds']=(target.get('wounds',[])+[wound])[-6:]
+
     def peer_hit_fields(self,row,now):
-        return {'hitSeq':row.get('hitSeq',0),'hitZone':row.get('hitZone'),
+        return {'hitSeq':row.get('hitSeq',0),'hitZone':row.get('hitZone'),'wounds':list(row.get('wounds',[])),
                 'hitAge':max(0.,now-row['hitAt']) if row.get('hitAt') is not None else None}
 
     def player_defeats(self,now):
@@ -639,6 +649,15 @@ class FreeWorld:
         if revision<0:
             out['terrain']=self.terrain.doc
             out['terrainVisual']=self.terrain.visual_packet()
+        # Short-lived authoritative audiovisual events. No identity data,
+        # no audio upload and no replay after initial connection.
+        event_now=self.clock()
+        out['shotCursor']=self.shot_sequence
+        out['shotEvents']=[{**event,'age':max(0.,event_now-event['at'])}
+                           for event in self.shot_events
+                           if event_now-event['at']<=1.5 and event['slot']!=row['slot']
+                           and math.dist(event['shot']['origin'],row['position'])<=180.]
+        out['wounds']=list(row.get('wounds',[]))
         out['terrainEdits']=list(self.earth_edits.items())
         out['vehicle']=row.get('vehicle')
         out['driveAck']=row.get('driveSeq',-1)
@@ -1105,6 +1124,8 @@ class FreeWorld:
             self.revision+=1
             return notice,shot
         if target_npc is not None:
+            point=[o+d*stop for o,d in zip(origin,direction)]
+            self.record_avatar_wound(target_npc,point,direction,target_zone,target_npc['hit_seq']+1)
             defeated=self.village.damage_npc(target_npc,player,damage,now,target_zone)
             staff=target_npc.get('staffRole')
             if defeated and not staff:row['score']+=1
@@ -1126,6 +1147,7 @@ class FreeWorld:
         local_x=math.cos(target['yaw'])*(point[0]-target['position'][0])-math.sin(target['yaw'])*(point[2]-target['position'][2])
         zone='head' if rel>.82 else ('left-leg' if local_x<0 else 'right-leg') if rel<.48 else 'torso'
         target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone=zone)
+        self.record_avatar_wound(target,point,direction,zone,target['hitSeq'])
         target['hp']=max(0,target['hp']-damage)
         shot['playerHit']={'slot':target['slot'],'zone':zone,'defeated':target['hp']==0}
         if target['hp']==0:
@@ -1133,11 +1155,11 @@ class FreeWorld:
             # targetable player. The actual player respawns as before.
             if not hasattr(self,'_player_defeats'):self._player_defeats={}
             self._player_defeats[target['slot']]={**{k:target[k] for k in ('nickname','avatar','yaw','stance','life')},
-                'slot':10000+target['slot'],'position':list(target['position']),'hp':0,'weapon':None,'dead':True,'deadAt':now,'hitZone':zone}
+                'slot':10000+target['slot'],'position':list(target['position']),'hp':0,'weapon':None,'dead':True,'deadAt':now,'hitZone':zone,'wounds':list(target.get('wounds',[]))}
             if target.get('vehicle'):
                 owner=next((key for key,r in self.players.items() if r is target),None)
                 self.traffic.release(owner,target,now)
-            target.update(hp=100,life=target['life']+1,position=list(SPAWN),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None)
+            target.update(hp=100,life=target['life']+1,position=list(SPAWN),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
             row['score']+=1
             return 'Spielpunkt +1',shot
         return 'Spieltreffer',shot
@@ -1188,6 +1210,9 @@ class FreeWorld:
                 # Movement and game action in one validated request.
                 corrected=self.update(row,data,now) if data.get('syncMove') is True else False
                 notice,shot=self.pulse(player,row,data,now);row['seen']=now
+                # A valid trigger is audible even if spawn protection prevents damage.
+                self.shot_sequence+=1
+                self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':data['weapon'],'shot':{k:shot[k] for k in ('origin','direction','distance','impact')},'at':now})
                 return {**self.snapshot(player,row,data.get('revision'),corrected=corrected,notice=notice,scene_epoch=data.get('sceneEpoch')),'shot':shot}
             else:raise CaptureError('Unbekannte Free-World-Aktion',400)
             row['seen']=now

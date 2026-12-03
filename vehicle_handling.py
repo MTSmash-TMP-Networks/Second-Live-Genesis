@@ -275,6 +275,37 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
     # When rear grip is exhausted let the actual momentum persist.
     blend=1.-math.exp(-dt*basegrip*surface*(2.5+13.*rear_control**2)*( .28 if handbrake else 1.))
     side=clamp(inertial+(target_side-inertial)*blend,-abs(speed)*.48,abs(speed)*.48)
+    # Handbrake cornering: locked rear wheels lose lateral guidance while
+    # the rolling front axle still generates a steering moment. Integrate
+    # actual axle slip forces, not a scripted yaw multiplier. Use the same
+    # grounded grip budget and preserve the incoming momentum on rotation.
+    # No extra physics work for ordinary driving, crawlers or airborne cars.
+    if handbrake and not emergency and abs(speed)>2.5 and any(contacts[:2]) and any(contacts[2:]):
+        old_side=c.get('sideSpeed',0.)
+        old_rate=c.get('yawRate',0.)
+        front_contact=(old_side-front_arm*old_rate)*math.cos(steer_angle)-speed*math.sin(steer_angle)
+        rear_contact=old_side+rear_arm*old_rate
+        lateral_budget=[math.sqrt(max(0.,cap*cap-(req*k)**2))
+                        for cap,req,k in zip(capacities,long_req,scale)]
+        front_budget=sum(lateral_budget[:2])
+        rear_budget=min(sum(lateral_budget[2:]),.22*sum(capacities[2:]))
+        front_force=clamp(-front_contact*5.,-front_budget,front_budget)
+        rear_force=clamp(-rear_contact*4.,-rear_budget,rear_budget)
+        track=max(.6,abs(wheel_points(c)[1][0]-wheel_points(c)[0][0]))
+        inertia=max(.8,(wheelbase*wheelbase+track*track)/12.)
+        angular_acc=(-front_arm*front_force+rear_arm*rear_force)/inertia
+        rate=clamp(old_rate+dt*(angular_acc-.65*old_rate),-1.6,1.6)
+        delta=rate*dt
+        # Apply the lateral acceleration then rotate into the new body
+        # frame. Neither steering nor locking may add translational energy.
+        lateral_velocity=old_side+(front_force+rear_force)*dt
+        magnitude=math.hypot(speed,old_side)
+        norm=math.hypot(speed,lateral_velocity)
+        scale_v=min(1.,magnitude/max(1e-8,norm))
+        v_new=(speed*math.cos(delta)-lateral_velocity*math.sin(delta))*scale_v
+        side_new=(lateral_velocity*math.cos(delta)+speed*math.sin(delta))*scale_v
+        speed=math.copysign(max(0.,math.copysign(1.,speed)*v_new),speed)
+        side=clamp(side_new,-abs(speed)*.85,abs(speed)*.85)
     # Measure lateral contact velocity in each axle's own wheel direction.
     front_slip=abs((side-front_arm*rate)*math.cos(steer_angle)-speed*math.sin(steer_angle))
     rear_slip=abs(side+rear_arm*rate)

@@ -827,7 +827,7 @@ console.log('Village streetlights: day/night, staggered coverage and scene rebui
 console.log('Village NPC cold start, stale simulation timestamps and initial display pose verified');
 
 
-import {villageReactionPose,applyVillageNpcReaction,resetRoomAvatarPose,applyRoomAvatarPose,applyVillageStaffUniform,applyVillageActivity} from './avatar_room_pose.js';
+import {villageReactionPose,applyVillageNpcReaction,resetRoomAvatarPose,applyRoomAvatarPose,applyVillageStaffUniform,applyVillageActivity,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds,clearAvatarWounds,avatarPropGrips} from './avatar_room_pose.js';
 {
  
 for(let frame=0;frame<=360;frame++){
@@ -1802,6 +1802,28 @@ console.log('Native warning lights preferred; measured cab roof fixture never fl
 
 import {configureHotelWindowCamera,applyRoomDaylight,hotelWindowCoverage,hotelWindowCovers,hotelWindowTextureTransform,hotelWindowNeedsRender,hotelWindowWorldPoint,HOTEL_WINDOW_DISPLAY,HOTEL_WINDOW_APERTURE_X,HOTEL_WINDOW_PLANE_X,HOTEL_WINDOW_WORLD} from './architecture.js';
 import {RoomRenderer} from './renderer.js';
+{
+ const renderer=Object.create(RoomRenderer.prototype),models={pistol:renderer.buildPistol(),rifle:renderer.buildRifle(),m16:renderer.buildM16()};
+ for(const kind of Object.keys(models)){
+  const avatar=createCharacter(DEFAULT_CHARACTER,{legacyOnly:true,visibleDistanceBody:true,lowDetail:true});
+  animateCharacter(avatar,.03,false,'walk');
+  const grips=avatarPropGrips(models[kind],kind);assert.ok(grips&&grips.right.length()>0);
+  assert.equal(!!grips.left,kind!=='pistol');
+  const left=avatar.userData.arms[0].quaternion.clone(),holder=updateRoomAvatarProp(avatar,models,kind);
+  assert.ok(holder?.visible);
+  if(kind==='pistol')assert.ok(avatar.userData.arms[0].quaternion.angleTo(left)<1e-6);
+  else assert.ok(holder.userData.supportError<.09,kind+' support wrist distance '+holder.userData.supportError);
+  const old=holder;resetRoomAvatarPose(avatar);animateCharacter(avatar,.03,true,'walk');assert.equal(updateRoomAvatarProp(avatar,models,kind),old);
+  const wounds=Array.from({length:8},(_,i)=>({id:i+1,zone:'torso',point:[0,1.3,-.13],direction:[0,0,1]}));
+  syncAvatarWounds(avatar,wounds);assert.equal(avatar.userData.avatarWounds.size,6);
+  const mark=avatar.userData.avatarWounds.get(8);assert.ok(mark?.parent&&mark.name.includes('8'));
+  syncAvatarWounds(avatar,wounds);assert.equal(avatar.userData.avatarWounds.get(8),mark);
+  syncAvatarWounds(avatar,[]);assert.equal(mark.parent,null);assert.equal(avatar.userData.avatarWounds.size,0);
+  clearRoomAvatarProps(avatar);disposeCharacter(avatar);
+ }
+ console.log('Avatar prop grip contact: pistol one hand; rifle/M16 two hands, stable reused holder; bounded impact stains');
+}
+
 {
  const camera=new THREE.PerspectiveCamera(65,1,.05,160),world=HOTEL_WINDOW_WORLD;
  for(const eye of [[0,1.65,0],[-4.3,1.65,-1],[-3.2,1.1,.7],[2,1.9,-2],[-4.7,.45,-4.5],[-4.7,2.5,4.5]]){
