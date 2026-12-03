@@ -539,7 +539,7 @@ class Village:
                     self.rows.pop(key);self.regrow_at.pop(key,None)
             excavator=next(p for p in parts if p['asset']=='construction-excavator')
             parts=[p for p in parts if p is not excavator]
-            colliders=[];cabin_door=None
+            colliders=[];cabin_doors=None
             for p in parts:
                 profile=profiles['construction-cabin'].get('cabinProfile') if p['asset']=='construction-cabin' else None
                 if profile:
@@ -552,15 +552,20 @@ class Village:
                                  'hp':100,'constructionTile':True,'bounds':move(g['bounds']),
                                  'pieces':[{'bounds':move(piece['bounds'])} for piece in g['pieces']]}
                                 for i,g in enumerate(groups)]
-                    self._cabin_states=(tiles(profile['closed']),tiles(profile['opened']))
+                    states=[profile['closed'],profile['opened']]
+                    if profile.get('upper'):states.extend([profile['upperOpened'],profile['bothOpened']])
+                    self._cabin_states=tuple(tiles(state) for state in states)
                     colliders.extend(self._cabin_states[0])
-                    triggers=[]
-                    for box in profile['bounds']:
-                        b,d=move(box)
-                        triggers.append([[v-.12 for v in b],[v+.24 for v in d]])
-                    cabin_door={'enabled':True,'open':False,'bounds':triggers[0],'triggers':triggers,
-                                'axis':profile['axis'],'side':profile['side'],'motion':profile['motion'],
-                                'names':profile.get('names',['door_lower']),'repairs':profile.get('repairs',[])}
+                    cabin_doors={}
+                    for key,door in [('lower',profile)]+([('upper',profile['upper'])] if profile.get('upper') else []):
+                        triggers=[]
+                        for box in door['bounds']:
+                            b,d=move(box)
+                            triggers.append([[v-.12 for v in b],[v+.24 for v in d]])
+                        cabin_doors[key]={'enabled':True,'open':False,'bounds':triggers[0],'triggers':triggers,
+                                         'axis':door['axis'],'side':door['side'],'motion':door['motion'],
+                                         'names':door.get('names',['door_lower']),'repairs':door.get('repairs',[]),
+                                         'elevated':key=='upper','label':'Container Obergeschoss' if key=='upper' else 'Container Erdgeschoss'}
                     p['cabinDoor']=True
                     continue
                 if p['asset']!='construction-frame':
@@ -577,7 +582,9 @@ class Village:
                                       'pieces':[{'bounds':moved(piece['bounds'])} for piece in group['pieces']]})
             self.construction={'id':'village-construction','kind':'construction-site','bounds':bounds,'hp':100,
                                'parts':parts,'excavator':excavator,'colliders':colliders,'gates':[[x+36.5,0.,z+1.],[x+45.,0.,z+14.5]],'label':'Baustelle'}
-            if cabin_door:self.construction['door']=cabin_door
+            if cabin_doors:
+                self.construction['doors']=cabin_doors
+                self.construction['door']=cabin_doors['lower'] # backward-compatible lower entrance
             self.rows[self.construction['id']]=self.construction
             print('Original construction site placed:',x,z,len(parts),'parts',flush=True)
             return
@@ -599,13 +606,19 @@ class Village:
             'asset':'construction-fence','fallenFence':True,'hp':100,'constructionTile':True,
             'bounds':box,'pieces':[{'bounds':box}]})
 
-    def cabin_colliders(self,opened):
-        return self._cabin_states[int(opened)] if self._cabin_states else []
+    def cabin_colliders(self,opened,which='lower'):
+        if not self._cabin_states:return []
+        doors=self.construction.get('doors',{})
+        lower=opened if which=='lower' else doors.get('lower',self.construction.get('door',{})).get('open',False)
+        upper=opened if which=='upper' else doors.get('upper',{}).get('open',False)
+        return self._cabin_states[int(lower)+2*int(upper)]
 
-    def set_cabin_door(self,opened):
+    def set_cabin_door(self,opened,which='lower'):
         site=self.construction
-        site['colliders']=[p for p in site['colliders'] if not (p.get('asset')=='construction-cabin' and p.get('constructionTile'))]+self.cabin_colliders(opened)
-        site['door']={**site['door'],'open':opened}
+        site['colliders']=[p for p in site['colliders'] if not (p.get('asset')=='construction-cabin' and p.get('constructionTile'))]+self.cabin_colliders(opened,which)
+        doors=site.get('doors',{'lower':site['door']})
+        doors={**doors,which:{**doors[which],'open':opened}}
+        site['doors']=doors;site['door']=doors['lower']
         self.door_revision+=1
 
     def construction_solids(self):
