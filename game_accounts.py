@@ -85,7 +85,7 @@ class AccountStore:
                 slot=data.get('slot');message=data.get('message')
                 if type(slot) is not int or not isinstance(message,str):raise CaptureError('Empfaenger und Nachricht erforderlich',400)
                 message=message.strip()
-                if not 1<=len(message)<=500 or any(ord(ch)<32 and ch not in '\\n\\t' for ch in message):raise CaptureError('SMS muss 1 bis 500 Zeichen enthalten',400)
+                if not 1<=len(message)<=500 or any(ord(ch)<32 and ch not in '\n\t' for ch in message):raise CaptureError('SMS muss 1 bis 500 Zeichen enthalten',400)
                 target=db.execute('SELECT player FROM game_accounts WHERE room_slot=?',(slot,)).fetchone()
                 if not target or target[0]==player:raise CaptureError('Empfaenger nicht vorhanden',404)
                 recent=db.execute('SELECT COUNT(*) FROM game_sms WHERE sender=? AND created>?',(player,now-60)).fetchone()[0]
