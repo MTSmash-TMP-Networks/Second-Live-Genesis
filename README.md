@@ -1,8 +1,19 @@
 # Second Live – World Genesis
 
-**v0.15.78 · Individuelle Reifenhaftung, Bremsspuren und Untergrund-Effekte**
+**v0.15.80 · Spezial-NPC als Taxifahrgast und freie Weiterfahrt**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.80
+
+- Spezial-NPC steigt als Beifahrer aus; der Taxifahrer fährt weiter.
+
+## Neu in 0.15.79
+
+- Baustellenzäune durch Fahrzeugkontakt umwerfen; Originalmodelle bleiben liegen.
+- Vermessene Original-Containertür mit E bedienen.
+- Einzelne Reifenschäden durch Treffer und anhaltende Burnouts, inklusive Reparatur.
+- Materialabhängige CC0-Kollisionsaufnahmen.
 
 ## Neu in 0.15.78
 
