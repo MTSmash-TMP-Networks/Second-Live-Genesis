@@ -348,8 +348,9 @@ export class VillageView{
  updateConstructionSurface(){const mesh=this.constructionSurface;if(!mesh||!this.terrain)return;const a=mesh.geometry.attributes.position;for(let i=0;i<a.count;i++){a.setY(i,terrainHeight(this.terrain,a.getX(i)+mesh.position.x,a.getZ(i)+mesh.position.z)+.018-mesh.position.y);}a.needsUpdate=true;mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingSphere();}
  setConstruction(row){
   const key=row?JSON.stringify([row.bounds,row.parts]):'';
-  if(key===this.constructionKey)return;
-  this.constructionKey=key;this.constructionRow=row;
+  this.constructionRow=row;
+  if(key===this.constructionKey){poseNativeDoors(this.constructionCabinDoors,row?.door?.open);return;}
+  this.constructionKey=key;this.constructionCabinDoors=[];
   for(const item of this.constructionOwned)item.dispose?.();
   this.constructionOwned=[];this.constructionRoot.clear();this.constructionSurface=null;
   if(!row)return;
@@ -372,7 +373,15 @@ export class VillageView{
     const raw=await this.constructionAsset(parts[0]);
     if(this.constructionKey!==key)return;
     const roots=parts.map(p=>fitConstructionPart(raw,p));
-    if(roots.length===1){this.constructionRoot.add(roots[0]);continue;}
+    if(roots.length===1){
+     this.constructionRoot.add(roots[0]);
+     if(parts[0].asset==='construction-cabin'&&this.constructionRow?.door){
+      const door=this.constructionRow.door;
+      this.constructionCabinDoors=mountNativeDoors(roots[0],{axis:door.axis,side:door.side,kind:'house',motion:door.motion});
+      poseNativeDoors(this.constructionCabinDoors,door.open);
+     }
+     continue;
+    }
     // Many fence panels: one draw call per authored mesh/material, rather
     // than one draw call for every panel. Share the original GPU resources.
     const lists=roots.map(r=>{const out=[];r.traverse(o=>{if(o.isMesh)out.push(o);});return out;});
