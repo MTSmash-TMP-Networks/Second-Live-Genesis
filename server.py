@@ -47,11 +47,33 @@ LEGACY_SCAN_FILES = frozenset((
     '/panorama-flow.js','/panorama.css','/app.js','/style.css',
 ))
 
-def hotel_tv_config(video_id):
-    """Only operator-selected YouTube video IDs, never arbitrary iframe URLs."""
+def hotel_tv_config(video_id,media_url=None,screen=None):
+    """Operator-only media configuration; no fetching or proxying on the host."""
     value=video_id.strip() if isinstance(video_id,str) else ''
-    return {'youtubeVideoId':value if re.fullmatch(r'[A-Za-z0-9_-]{11}',value) else None,
-            'channel':'ntv Nachrichten'}
+    result={'youtubeVideoId':value if re.fullmatch(r'[A-Za-z0-9_-]{11}',value) else None,
+            'channel':'ntv Nachrichten','directMedia':None,'screen':None,'mediaOrigin':None}
+    # A direct video source must be rights-cleared, browser-playable and CORS
+    # enabled. Require an explicit measured screen rectangle in model-local m.
+    try:
+        if not isinstance(media_url,str) or len(media_url)>2048 or any(ord(x)<33 or ord(x)>126 for x in media_url):return result
+        u=urlsplit(media_url)
+        if u.scheme!='https' or not u.hostname or not re.fullmatch(r'[a-zA-Z0-9.-]+',u.hostname) or u.username or u.password or u.fragment:return result
+        port=u.port
+        if port is not None and not 1<=port<=65535:return result
+        origin='https://'+u.hostname+((':'+str(port)) if port and port!=443 else '')
+        if u.netloc.lower() not in (origin.removeprefix('https://'),u.hostname+':443'):return result
+        rect=json.loads(screen or 'null')
+        if not isinstance(rect,list) or len(rect)!=6 or not all(type(v) in (float,int) and math.isfinite(v) for v in rect):return result
+        x,y,z,w,h,yaw=rect
+        if not (-.85<=x<=.85 and 0<=y<=1.4 and -.3<=z<=.3 and .15<=w<=1.6 and .1<=h<=1.2 and abs(yaw)<=2*math.pi):return result
+        result.update(directMedia=media_url,screen=rect,mediaOrigin=origin)
+    except (ValueError,TypeError,OverflowError):
+        pass
+    return result
+
+
+def configured_hotel_tv():
+    return hotel_tv_config(os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID'),os.environ.get('SECOND_LIVE_TV_MEDIA_URL'),os.environ.get('SECOND_LIVE_TV_SCREEN'))
 
 
 def clean_location(value):
@@ -451,9 +473,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Permissions-Policy", ("camera=(self), geolocation=(self), " if legacy_capture else "camera=(), geolocation=(), ") + "xr-spatial-tracking=(self)")
-            tv=hotel_tv_config(os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID'))
+            tv=configured_hotel_tv()
+            media=" 'self' blob:"+(' '+tv['mediaOrigin'] if tv['mediaOrigin'] else '')
             frames="https://www.youtube-nocookie.com" if tv['youtubeVideoId'] else "'none'"
-            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src "+frames)
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src"+media+"; style-src 'self'; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src "+frames)
 
         def send_data(self, status, body: bytes, content_type="application/json; charset=utf-8", cache_control="no-store"):
             self.send_response(status)
@@ -700,7 +723,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 except (OSError,sqlite3.Error):self.send_json(503,{'error':'Modellspeicher nicht verfuegbar'})
             elif path == "/api/hotel/tv":
                 if self.require_game():
-                    self.send_json(200,hotel_tv_config(os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID')))
+                    self.send_json(200,configured_hotel_tv())
             elif path == "/api/game":
                 if self.require_game():
                     def room_state():

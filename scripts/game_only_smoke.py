@@ -301,6 +301,11 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(hotel_tv_config(' Abc_def-123 ')['youtubeVideoId'],'Abc_def-123')
         for bad in (None,'','https://youtube.com/watch?v=Abc_def-123','abc','Abc_def-123?','<script>','x'*12):
             self.assertIsNone(hotel_tv_config(bad)['youtubeVideoId'])
+        rect='[0,0.9,-0.2,0.8,0.45,3.14159]'
+        self.assertEqual(hotel_tv_config(None,'https://media.example.invalid/live.webm',rect)['mediaOrigin'],'https://media.example.invalid')
+        for bad in ('http://media.example.invalid/live','https://u:p@media.example.invalid/live','https://media.example.invalid/live#x','https://media.example.invalid;evil/live'):
+            self.assertIsNone(hotel_tv_config(None,bad,rect)['directMedia'])
+        self.assertIsNone(hotel_tv_config(None,'https://media.example.invalid/live','[0,0,0,99,1,0]')['directMedia'])
 
     def test_arcade_drivetrain_gears_brakes_and_grip(self):
         from vehicle_handling import PROFILES, drive_step, reset_motion, profile, road_grip, road_segments

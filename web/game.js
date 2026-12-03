@@ -276,11 +276,12 @@ for(const id of [...weaponIds,'none'])$('equip-'+id).onclick=()=>{if(!started||s
 chooseWeapon('none');
 // The standard YouTube player is deliberately kept intact in a viewing
 // panel. A cross-origin iframe cannot be a WebGL video texture.
-let tvRequest=0,tvVideoId=null;
+let tvRequest=0,tvVideoId=null,tvDirectConfig=null,tvInWorld=null;
 async function openHotelTv(){
  if(!canPlay()||freeState||lobbyState||lobbyTransition||held||posture||state.objects.tv_stand<=0||renderer?.xrMode?.active)return;
+ if(tvInWorld){stopDirectHotelTv();$('notice').textContent='Fernseher ausgeschaltet';return;}
  const dialog=$('hotel-tv'),request=++tvRequest;
- tvVideoId=null;$('hotel-tv-player').replaceChildren();$('hotel-tv-play').disabled=true;
+ tvVideoId=null;tvDirectConfig=null;$('hotel-tv-player').replaceChildren();$('hotel-tv-play').disabled=true;$('hotel-tv-direct').disabled=true;
  $('hotel-tv-status').textContent='Sender wird geprüft …';
  active=false;clearControls();audio.stopAll();document.exitPointerLock?.();dialog.showModal();
  try{
@@ -288,11 +289,13 @@ async function openHotelTv(){
   if(request!==tvRequest||!dialog.open)return;
   tvVideoId=typeof config.youtubeVideoId==='string'&&/^[A-Za-z0-9_-]{11}$/.test(config.youtubeVideoId)?config.youtubeVideoId:null;
   $('hotel-tv-play').disabled=!tvVideoId;
-  $('hotel-tv-status').textContent=tvVideoId?'YouTube erst nach deiner Bestätigung laden. Bild und Ton werden vom Anbieter wiedergegeben.':'Kein YouTube-Livestream eingestellt. Das offizielle ntv-Liveprogramm ist über den Link erreichbar.';
+  tvDirectConfig=typeof config.directMedia==='string'&&config.directMedia.startsWith('https://')&&Array.isArray(config.screen)&&config.screen.length===6&&config.screen.every(Number.isFinite)?config:null;
+  $('hotel-tv-direct').disabled=!tvDirectConfig;
+  $('hotel-tv-status').textContent=tvDirectConfig?'Freigegebene 3D-Videoquelle eingestellt. Beim Einschalten wird der externe Anbieter kontaktiert.':tvVideoId?'YouTube erst nach deiner Bestätigung laden. Bild und Ton werden vom Anbieter wiedergegeben.':'Kein YouTube-Livestream eingestellt. Das offizielle ntv-Liveprogramm ist über den Link erreichbar.';
  }catch(e){if(request===tvRequest&&dialog.open)$('hotel-tv-status').textContent='TV-Konfiguration nicht erreichbar: '+e.message;}
 }
 function stopHotelTv(){
- ++tvRequest;tvVideoId=null;$('hotel-tv-player').replaceChildren();$('hotel-tv-play').disabled=true;
+ ++tvRequest;tvVideoId=null;tvDirectConfig=null;$('hotel-tv-player').replaceChildren();$('hotel-tv-play').disabled=true;$('hotel-tv-direct').disabled=true;
 }
 $('hotel-tv-play').onclick=()=>{
  if(!$('hotel-tv').open||!tvVideoId||! /^[A-Za-z0-9_-]{11}$/.test(tvVideoId))return;
@@ -304,10 +307,28 @@ $('hotel-tv-play').onclick=()=>{
  $('hotel-tv-player').replaceChildren(frame);$('hotel-tv-play').disabled=true;
  $('hotel-tv-status').textContent='Falls der Stream nicht abspielt, nutze den offiziellen Live-Link. Ton gegebenenfalls im Player einschalten.';
 };
+function stopDirectHotelTv(){
+ const video=tvInWorld;tvInWorld=null;
+ renderer?.stopHotelVideo?.();
+ if(video){video.pause();video.removeAttribute('src');video.load();}
+}
+$('hotel-tv-direct').onclick=()=>{
+ if(!$('hotel-tv').open||!tvDirectConfig||tvInWorld||!renderer)return;
+ const config=tvDirectConfig,video=document.createElement('video');
+ video.crossOrigin='anonymous';video.playsInline=true;video.preload='none';
+ video.volume=audio.enabled?Math.min(1,audio.volume):0;
+ if(!renderer.startHotelVideo(video,config.screen)){$('hotel-tv-status').textContent='TV-Modell nicht bereit.';return;}
+ tvInWorld=video;
+ const fail=()=>{if(tvInWorld!==video)return;stopDirectHotelTv();$('notice').textContent='TV-Quelle nicht abspielbar (Format, CORS oder Anbieterfreigabe).';};
+ video.addEventListener('error',fail,{once:true});
+ video.src=config.directMedia;
+ video.play().catch(fail);
+ $('hotel-tv').close();
+};
 $('hotel-tv-close').onclick=()=>$('hotel-tv').close();
 $('hotel-tv').addEventListener('close',()=>{stopHotelTv();clearControls();if(started&&!studioOpen&&$('phone').hidden&&$('updater').hidden)active=true;});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&$('hotel-tv').open)$('hotel-tv').close();});
-window.addEventListener('pagehide',stopHotelTv);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if($('hotel-tv').open)$('hotel-tv').close();stopDirectHotelTv();}});
+window.addEventListener('pagehide',()=>{stopHotelTv();stopDirectHotelTv();});
 function phone(page='home'){if(!started||studioOpen)return;if(renderer?.xrMode?.active){renderer.xrMode.end().then(()=>phone(page)).catch(e=>$('notice').textContent=e.message);return;}document.exitPointerLock?.();clearControls();$('phone').hidden=false;active=false;audio.stopAll();audio.play('phone');showPhonePage(page);updatePhone();}
 const movable=id=>id&&id!=='window'&&Object.hasOwn(spec,id)&&state.objects[id]>0;
 function updateWorldStatus(){
@@ -2059,6 +2080,10 @@ function frame(now,xrFrame){
   const eyeTarget=player.stance==='crouch'?1.10:1.65;
   player.eyeHeight+=(eyeTarget-player.eyeHeight)*Math.min(1,dt*13);
   if(debris.length>80)debris.splice(0,debris.length-80);
+  if(tvInWorld){
+   if(!started||lobbyState||freeState||lobbyTransition||held==='tv_stand'||!(state.objects.tv_stand>0)||document.hidden)stopDirectHotelTv();
+   else{const at=bodies.tv_stand?.p;if(at){const distance=Math.hypot(player.x-at[0],player.y+1.4-at[1],player.z-at[2]);tvInWorld.volume=audio.enabled?Math.min(1,audio.volume/(1+.24*distance*distance)):0;}}
+  }
   if(started&&!lobbyState&&!freeState){
     syncRoomModelBodies();
     const holdPoint=held?heldPosition(held):[0,0,0];
