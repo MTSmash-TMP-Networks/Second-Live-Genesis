@@ -257,6 +257,7 @@ class FreeWorld:
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self.village.event=VillageEvent(self)
+        self.medical.install_interior_staff(self.clock())
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
 
     def save_day_offset(self,offset):
