@@ -334,7 +334,14 @@ function cabinStairPath(cabin,box){
  const obstacles=cabin.upperOpened.map((g,i)=>({...g,id:'cabin:'+i,hp:100,constructionTile:true}));
  const [door,dim]=cabin.upper.bounds[0],axis=cabin.upper.axis==='x'?0:2,across=2-axis,side=cabin.upper.side;
  const front=door[axis]+(side>0?dim[axis]:0),floor=door[1];
- const step=.125,x0=box.min.x-.85,z0=box.min.z-.85;
+ const step=.05,x0=box.min.x-.85,z0=box.min.z-.85;
+ // A build-only spatial index avoids scanning every fine tile for each
+ // sampled walking position. Runtime already has the server scene index.
+ const cells={};for(const [i,g] of obstacles.entries()){
+  const [b,d]=g.bounds;
+  for(let x=Math.floor(b[0]);x<=Math.floor(b[0]+d[0]);x++)for(let z=Math.floor(b[2]);z<=Math.floor(b[2]+d[2]);z++)(cells[x+':'+z]??=[]).push(i);
+ }
+ obstacles.spatial={cellSize:1,cells};
  const nx=Math.ceil((box.max.x-box.min.x+1.70)/step),nz=Math.ceil((box.max.z-box.min.z+1.70)/step);
  const queue=[],seen=new Set(),key=(x,z,y)=>x+':'+z+':'+Math.round(y*1000);
  function add(x,z,y,parent=-1){
@@ -345,9 +352,9 @@ function cabinStairPath(cabin,box){
   if(x!==0&&x!==nx&&z!==0&&z!==nz)continue;
   if(!freeBlocked(obstacles,x0+x*step,0,z0+z*step))add(x,z,0);
  }
- let highest=0;
- for(let i=0;i<queue.length&&i<40000;i++){
-  const q=queue[i],p=[x0+q.x*step,q.y,z0+q.z*step];highest=Math.max(highest,q.y);
+ let highest=0,highestPoint=null;const rejected=[];
+ for(let i=0;i<queue.length&&i<150000;i++){
+  const q=queue[i],p=[x0+q.x*step,q.y,z0+q.z*step];if(q.y>highest){highest=q.y;highestPoint=p;rejected.length=0;}
   const inward=side*(front-p[axis]);
   if(Math.abs(q.y-floor)<.28&&inward>.37&&inward<.95&&p[across]>door[across]+.24&&p[across]<door[across]+dim[across]-.24){
    const path=[];let at=i;
@@ -357,11 +364,14 @@ function cabinStairPath(cabin,box){
   for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
    const x=q.x+dx,z=q.z+dz;if(x<0||x>nx||z<0||z>nz)continue;
    const wx=x0+x*step,wz=z0+z*step,y=freeGround(obstacles,wx,q.y+.30,wz);
-   if(y-q.y>.301||q.y-y>.301||freeBlocked(obstacles,wx,y,wz))continue;
+   if(y-q.y>.301||q.y-y>.301||freeBlocked(obstacles,wx,y,wz)){
+    if(q.y>=highest-.06&&rejected.length<12)rejected.push({from:p,to:[wx,y,wz],rise:y-q.y});
+    continue;
+   }
    add(x,z,y,i);
   }
  }
- console.log('Original upper cabin stair search:',queue.length,'reachable positions; highest step',highest,'door floor',floor);
+ console.log('Original upper cabin stair search:',queue.length,'reachable positions; highest step',highest,'door floor',floor,JSON.stringify({highestPoint,rejected}));
  return null;
 }
 for(const [key,catalogue,cap,triangleBudget] of [
@@ -397,8 +407,10 @@ for(const [key,catalogue,cap,triangleBudget] of [
   const states=[cabin.closed,cabin.opened,cabin.upperOpened,cabin.bothOpened];
   assert.equal(new Set(states.map(s=>JSON.stringify(s))).size,4,'Upper and lower doors must have four distinct collision states');
   cabin.upperPath=cabinStairPath(cabin,new THREE.Box3().setFromObject(local));
-  assert.ok(cabin.upperPath?.length>8,'Original staircase and upper entrance have no continuous standing walk path');
-  console.log('Original cabin stair and upper entrance path verified:',cabin.upper.names,cabin.upper.width,cabin.upperPath.length,'steps');
+  // Keep the release gate but report tire and other original-model
+  // failures too, even if the staircase needs another correction.
+  if(cabin.upperPath?.length>8)console.log('Original cabin stair and upper entrance path verified:',cabin.upper.names,cabin.upper.width,cabin.upperPath.length,'steps');
+  else console.error('Original staircase has no continuous standing walk path');
   profiles.construction[key].cabinProfile=cabin;
  }
  if(key==='construction-excavator'){
@@ -563,4 +575,5 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
 }
 
 // Publish the original asset-bound collision profiles only after every model test.
+assert.ok(profiles.construction['construction-cabin']?.cabinProfile?.upperPath?.length>8,'Original staircase and upper entrance have no continuous standing walk path');
 fs.writeFileSync(path.join(bank,'native-buildings.json'),JSON.stringify(profiles,null,2)+'\n');
