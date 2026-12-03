@@ -372,6 +372,27 @@ class GameOnlyTest(unittest.TestCase):
         self.assertLessEqual(abs(c['speed']*c['yawRate']),9.0)
         self.assertGreater(c['slip'],.05)
 
+    def test_street_furniture_damage_persists(self):
+        from free_world import FreeWorld
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(Path(tmp))
+            lamps=[p for p in world.street_solids() if p['asset']=='street-lamp']
+            self.assertEqual(len(lamps),8)
+            lamp=lamps[0];key=lamp['id']
+            self.assertTrue(world.damage_street_furniture(key,40))
+            self.assertEqual(world.street_damage_snapshot()[key],60)
+            self.assertTrue(world.damage_street_furniture(key,60))
+            self.assertNotIn(key,{p['id'] for p in world.street_solids()})
+            self.assertFalse(world.damage_street_furniture(key,1))
+            signal=next(p for p in world.street_solids() if p['asset']=='traffic-light')
+            world.damage_street_furniture(signal['id'],100)
+            self.assertTrue(any(a['state']=='off' and a['hp']==0 for j in world.traffic.flow.snapshot() for a in j['arms']))
+            reopened=FreeWorld(Path(tmp))
+            self.assertEqual(reopened.street_damage_snapshot()[key],0)
+            self.assertEqual(reopened.street_damage_snapshot()[signal['id']],0)
+
     def test_handbrake_oversteer_and_recovery(self):
         from vehicle_handling import drive_step, reset_motion
         def car():

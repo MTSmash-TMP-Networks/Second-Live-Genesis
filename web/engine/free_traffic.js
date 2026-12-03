@@ -1866,7 +1866,7 @@ export class TrafficSignalView{
     }
     this.root.add(root);item={root,fallback,lenses,state:null,original:null};this.items.set(key,item);
    }
-   item.root.position.set(...arm.position);item.root.rotation.y=arm.yaw;
+   item.root.position.set(...arm.position);item.root.rotation.set(0,arm.yaw,arm.hp===0?Math.PI*.48:0,'YXZ');
    if(item.state!==arm.state){item.state=arm.state;for(const [name,lens] of Object.entries(item.lenses))lens.material=name===arm.state?this.on[name]:this.off[name];if(item.original)applyTrafficSignal(item.original,this.template,item.state);}
    this.installOriginal(item);
   }

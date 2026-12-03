@@ -525,6 +525,7 @@ function applyRoomPreview(result){
  if(!freeView.terrain)throw Error('Ungültiges Weltgelände');
  freeView.traffic.sync(result.vehicles||[],[],result.trafficTime,now);
  freeView.traffic.signals.sync(result.trafficSignals||[]);
+ freeView.village.roads.setDamage(result.streetFurniture||{});
  freeView.traffic.service.sync(s.station,result.towTruck,result.trafficTime,now);
  freeView.traffic.medical?.sync(s.hospital,result.ambulance,result.trafficTime,now);
  freeView.sync([...(result.peers||[]).filter(p=>!p.vehicle),...(result.npcs||[]),...(result.corpses||[])]);
@@ -1218,6 +1219,7 @@ function applyFreeSnapshot(s,result,initial=false){
  s.hp=result.hp;s.life=result.life;s.wounds=result.wounds||[];s.score=result.score;s.online=result.online;s.peers=result.peers||[];s.textures=result.textures||[];
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;s.revision=result.revision;freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);if(freeHeld?.id){const b=s.blocks.find(b=>b.id===freeHeld.id);if(!b||!b.hp||b.version!==freeHeld.version){freeHeld=null;$('notice').textContent='Objekt wurde verändert. Bitte erneut aufnehmen.';}}}
  if(Array.isArray(result.scenery)){s.scenery=result.scenery;s.villageRoads=result.villageRoads||[];freeView.village.set(s.scenery,s.villageRoads);}
+ freeView.village.roads.setDamage(result.streetFurniture||{});
  if(result.sceneCollision)s.collisionPacket=result.sceneCollision;
  else if(Number.isSafeInteger(result.sceneEpoch)&&s.collisionPacket?.epoch!==result.sceneEpoch)s.collisionPacket=null;
  if(Array.isArray(result.scenery)||Array.isArray(result.blocks)||result.sceneCollision||!s.obstacles){

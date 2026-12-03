@@ -38,11 +38,11 @@ export class VillageRoads{
   this.metal=new THREE.MeshStandardMaterial({color:0x414747,roughness:.82,metalness:.24});
   this.wood=new THREE.MeshStandardMaterial({color:0x80624a,roughness:.91});
   this.lamp=new THREE.MeshStandardMaterial({color:0xf7e4ae,emissive:0xffdfac,emissiveIntensity:.12,roughness:.4});
-  this.lights=[];this.night=0;this.lampSites=[];this.lampTemplate=null;this.lampModelStatus='fallback';this.lampModelError='';this.lampLoading=false;this.lampRetryAt=0;this.lastLampPlayer=null;this.lastMaxLights=8;
+  this.lights=[];this.night=0;this.lampSites=[];this.lampTemplate=null;this.lampModelStatus='fallback';this.lampModelError='';this.lampLoading=false;this.lampRetryAt=0;this.lastLampPlayer=null;this.lastMaxLights=8;this.damage={};this.damageKey='';
   this.lampFallbackRoot=new THREE.Group();this.lampModelRoot=new THREE.Group();this.root.add(this.lampFallbackRoot,this.lampModelRoot);
   // In Free World use a small fixed number of real lights. Source lamps remain
   // as position markers; changing intensity/position does not recompile shaders.
-  this.lightPool=stableLighting?Array.from({length:4},()=>new THREE.PointLight(0xffe5bd,0,17,2)):[];
+  this.lightPool=stableLighting?Array.from({length:8},()=>new THREE.PointLight(0xffe5bd,0,17,2)):[];
   for(const light of this.lightPool)this.root.add(light);
   this.cap=new THREE.CylinderGeometry(.5,.5,1,20);this.dynamic=[];this.key='';
  }
@@ -57,9 +57,22 @@ export class VillageRoads{
   if(!this.lampTemplate||!this.lampSites.length)return;
   for(const m of this.lampModelRoot.children)if(m.isInstancedMesh)m.dispose();
   this.lampModelRoot.clear();
-  const positions=batchStreetLamps(this.lampTemplate,this.lampSites,this.lampModelRoot);
-  positions.forEach((p,i)=>this.lights[i]?.position.copy(p));
+  const intact=this.lampSites.filter(s=>this.damage[s.id]!==0),fallen=this.lampSites.filter(s=>this.damage[s.id]===0);
+  const positions=batchStreetLamps(this.lampTemplate,intact,this.lampModelRoot);
+  positions.forEach((p,i)=>this.lights[intact[i].index]?.position.copy(p));
+  if(fallen.length)batchStreetLamps(this.lampTemplate,fallen,this.lampModelRoot,true);
   this.lampFallbackRoot.visible=false;this.lampModelStatus='ready';
+ }
+ setDamage(rows){
+  const next=Object.fromEntries(Object.entries(rows||{}).filter(([id,hp])=>id.startsWith('lamp:')&&hp===0));
+  const key=Object.keys(next).sort().join('|');if(key===this.damageKey)return;
+  this.damage=next;this.damageKey=key;
+  for(const s of this.lampSites)if(s.fallback){
+   const broken=this.damage[s.id]===0;
+   s.fallback.rotation.z=broken?Math.PI*.48:0;
+   if(s.bulb)s.bulb.material=broken?this.metal:this.lamp;
+  }
+  this.installLamps();this.setNight(this.night,this.lastLampPlayer,this.lastMaxLights);
  }
  ensureLampModel(){
   if(typeof window==='undefined'||!this.lampSites.length||this.lampTemplate||this.lampLoading||performance.now()<this.lampRetryAt)return;
@@ -74,17 +87,20 @@ export class VillageRoads{
   const t=Math.max(0,Math.min(1,(this.night-.10)/.75)),level=t*t*(3-2*t);
   this.lamp.emissiveIntensity=.12+2.4*level;
   if(this.lampTemplate)setStreetLampNight(this.lampTemplate,level);else this.ensureLampModel();
-  const ranked=player?this.lights.map(light=>({light,d:Math.hypot(light.position.x-player.x,light.position.z-player.z)})).filter(a=>a.d<34).sort((a,b)=>a.d-b.d):[];
+  const intact=this.lights.filter((_,i)=>this.damage[this.lampSites[i]?.id]!==0);
+  // All eight current village lamps remain physically illuminated, even
+  // when viewed from the hotel. Only future larger layouts need selection.
+  const ranked=intact.map(light=>({light,d:player?Math.hypot(light.position.x-player.x,light.position.z-player.z):0})).sort((a,b)=>a.d-b.d);
   if(this.lightPool.length){
    for(let i=0;i<this.lightPool.length;i++){
-    const slot=this.lightPool[i],source=i<maxLights?ranked[i]?.light:null;
+    const slot=this.lightPool[i],source=(intact.length<=this.lightPool.length||i<maxLights)?ranked[i]?.light:null;
     if(source)slot.position.copy(source.position);
     slot.intensity=source&&level>.005?115*level:0;
    }
    return;
   }
-  const near=player?new Set(ranked.slice(0,maxLights).map(a=>a.light)):null;
-  for(const light of this.lights){const visible=level>.005&&(!near||near.has(light));light.intensity=visible?115*level:0;light.visible=visible;}
+  const near=new Set(ranked.slice(0,Math.max(maxLights,8)).map(a=>a.light));
+  for(const light of this.lights){const visible=level>.005&&near.has(light);light.intensity=visible?115*level:0;light.visible=visible;}
  }
  surface(r,y){
   const g=new THREE.PlaneGeometry(r.w,r.d);g.rotateX(-Math.PI/2);
@@ -133,13 +149,17 @@ export class VillageRoads{
      const offset=side<0?5:11;
      for(let z=start+offset;z<end-1;z+=14){
       const x=r.x+side*(r.w/2+2.10),armX=x-side*.40;
-      this.lampSites.push({position:[x,0,z],yaw:-side*Math.PI/2});
+      const index=this.lampSites.length,site={id:'lamp:'+index,index,position:[x,0,z],yaw:-side*Math.PI/2};
+      this.lampSites.push(site);
       if(!this.originalOnly){
-      this.lampFallbackRoot.add(this.cylinder(x,.12,z,.19,.24,this.metal));
-      this.lampFallbackRoot.add(this.cylinder(x,1.75,z,.065,3.45,this.metal));
-      this.lampFallbackRoot.add(box([(x+armX)/2,3.41,z],[.65,.08,.10],this.metal,true));
-      this.lampFallbackRoot.add(box([armX,3.40,z],[.49,.10,.37],this.metal,true));
-      this.lampFallbackRoot.add(box([armX,3.32,z],[.34,.15,.26],this.lamp));
+       const g=new THREE.Group();g.position.set(x,0,z);this.lampFallbackRoot.add(g);site.fallback=g;
+       const part=o=>{o.position.x-=x;o.position.z-=z;g.add(o);return o;};
+       part(this.cylinder(x,.12,z,.19,.24,this.metal));
+       part(this.cylinder(x,1.75,z,.065,3.45,this.metal));
+       part(box([(x+armX)/2,3.41,z],[.65,.08,.10],this.metal,true));
+       part(box([armX,3.40,z],[.49,.10,.37],this.metal,true));
+       site.bulb=part(box([armX,3.32,z],[.34,.15,.26],this.lamp));
+       if(this.damage[site.id]===0){g.rotation.z=Math.PI*.48;site.bulb.material=this.metal;}
       }
       const light=new THREE.PointLight(0xffe5bd,0,17,2);
       light.name='Village streetlight';light.position.set(armX,3.20,z);light.castShadow=false;light.visible=false;
