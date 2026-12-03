@@ -705,7 +705,7 @@ export function constructionCabinProfile(root){
  const candidates=[],norm=n=>String(n||'').toLowerCase().replace(/\.\d{3}$/,'');
  root.traverseVisible(node=>{
   const name=norm(node.name);
-  if(!/door/i.test(name)||/frame|handle|hinge|upper|roof|window|knob|trim/i.test(name))return;
+  if(name!=='door_lower')return; // verified original main entrance; do not select a toilet or partial leaf
   const b=visibleModelBounds(node),s=b.getSize(new THREE.Vector3());
   if(!b.isEmpty())console.log('Cabin door candidate:',node.name,b.min.toArray(),s.toArray());
   if(b.isEmpty()||b.min.y>outer.min.y+Math.max(.8,size.y*.18)||s.y<1.6||s.y>3.1)return;
@@ -757,7 +757,9 @@ export function constructionCabinProfile(root){
    });
    return specs.slice(0,12);
   };
-  for(const repairs of [[],makeRepairs()]){
+  const boundedRepairs=makeRepairs();
+  const wallOnly=boundedRepairs.filter(r=>r.node==='cabins_8');
+  for(const repairs of [[],wallOnly,boundedRepairs]){
    if(!repairs.length&&opts.some(o=>o.name===name))continue;
    for(const motion of [1,-1]){
     const trial=root.clone(true);
