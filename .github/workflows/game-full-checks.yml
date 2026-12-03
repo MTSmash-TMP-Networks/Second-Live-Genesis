@@ -6,6 +6,13 @@ on:
     paths:
       - 'scripts/download_vehicle_audio.py'
       - 'scripts/building_model_smoke.mjs'
+      - 'scripts/hotel_window_browser_smoke.mjs'
+      - 'scripts/realistic_avatar_browser_smoke.mjs'
+      - 'web/engine/avatar_room_pose.js'
+      - 'web/engine/village_landscape.js'
+      - 'web/engine/village_interior.js'
+      - 'web/engine/street_models.js'
+      - 'medical_service.py'
       - 'web/engine/model_fit.js'
       - '.github/workflows/game-full-checks.yml'
 permissions:
