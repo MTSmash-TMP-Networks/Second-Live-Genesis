@@ -1086,7 +1086,9 @@ function applyFreeSnapshot(s,result,initial=false){
    const where=v.impactPosition||v.position,kind=['metal','stone','wood','glass','fence'].includes(v.impactMaterial)?v.impactMaterial:'stone';
    if(Math.hypot(where[0]-player.x,where[2]-player.z)<85)audio.play('crash-'+kind,v.id===nextVehicle?null:where,null,v.impactPower||.5);
   }
-  if(old&&(v.tireBurstSeq||0)>(old.tireBurstSeq||0)&&Math.hypot(v.position[0]-player.x,v.position[2]-player.z)<65)audio.play('crash-tire',v.id===nextVehicle?null:v.position,null,.85);
+  if(old&&(v.tireBurstSeq||0)>(old.tireBurstSeq||0)&&Math.hypot(v.position[0]-player.x,v.position[2]-player.z)<65){
+   const where=v.id===nextVehicle?null:v.position;audio.play('crash-tire',where,null,.85);audio.play('crash-air',where,null,.46);
+  }
   if(old&&(v.explosionSeq||0)>(old.explosionSeq||0)&&Number.isFinite(v.explosionAge)&&v.explosionAge<2.5&&
      Math.hypot(v.position[0]-player.x,v.position[2]-player.z)<100)audio.play('explosion',v.position,0,1);
  }
