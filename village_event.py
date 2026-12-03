@@ -8,6 +8,7 @@ from village_structure import prism_ray
 from free_traffic import local_point, vehicle_ray
 from vehicle_handling import reset_motion
 from village_maintenance import pedestrian_step
+from traffic_flow import signed_distance
 
 EVENT_SLOT=-500
 EVENT_AVATAR={**DEFAULT_AVATAR,'model':9,'top':1,'topColor':7,'trousers':1,'trousersColor':1,'beard':0}
@@ -29,6 +30,7 @@ class VillageEvent:
         self.deadline=0.
         self.target_slot=None
         self.life=0
+        self.arrival_stop_at=None
 
     def observed(self,p,radius):
         return any(distance(r['position'],p)<radius for r in self.world.players.values())
@@ -42,18 +44,81 @@ class VillageEvent:
         if any(n is not self.actor and n['hp']>0 and distance(q,n['position'])<.65 for n in w.village.npcs):return None
         return q
 
-    def spawn(self,now):
+    def dropoff_ground(self,p,yaw,car):
+        """Use the curb on the passenger side, never the opposing lane."""
         w=self.world
-        candidates=[(lane['x'],z) for lane in NPC_SIDEWALKS for z in (-55.,-44.,-33.,-22.,-11.,-5.)]
-        self.rng.shuffle(candidates)
-        for x,z in candidates:
-            q=self.clear_ground(x,z)
-            if q is None or self.observed(q,12.) or not self.observed(q,70.):continue
-            self.start(q,now)
-            return True
-        return False
+        for offset in (.15,-.65,.85,-1.3,1.3):
+            side=local_point(p,yaw,3.05,offset)
+            lane=min(NPC_SIDEWALKS,key=lambda r:abs(r['x']-side[0]))
+            if abs(lane['x']-side[0])>.85 or abs(side[2]-lane['z'])>lane['d']/2-.6:continue
+            q=self.clear_ground(lane['x'],side[2])
+            if q is None or w.traffic.walk_blocked(q,ignore=car['id']):continue
+            # Verify the short walking path from the passenger door to the
+            # pavement instead of teleporting through a wall or another car.
+            edge=local_point(p,yaw,1.25,offset)
+            good=True
+            for i in range(1,5):
+                x=edge[0]+(q[0]-edge[0])*i/4;z=edge[2]+(q[2]-edge[2])*i/4
+                probe=[x,w.village.walk_height(x,z,q[1]),z]
+                if w.blocked(probe) or w.traffic.walk_blocked(probe,ignore=car['id']):
+                    good=False;break
+            if good:return q
+        return None
 
-    def start(self,p,now):
+    def choose_taxi(self):
+        w=self.world;choices=[]
+        for c in w.traffic.cars.values():
+            if c.get('kind')!='taxi' or not self.eligible_car(c):continue
+            route=w.traffic.routes[c['route']]
+            # Sample only when an event is due, not in every simulation step.
+            # Stop on the straight village road away from crossings/junctions.
+            for meters in range(8,int(min(170.,route.length*.44)),2):
+                d=(c['d']+meters)%route.length
+                x,z,yaw=route.sample(d)
+                if abs(x-CENTER[0])>2.2 or not -49.<z<-12. or abs(z+28.)<7.:continue
+                if abs(math.cos(yaw))<.96:continue
+                p=[x,w.terrain.height(x,z)+.085,z]
+                if not self.observed(p,70.):continue
+                if any(math.hypot(x-j['center'][0],z-j['center'][1])<14. for j in w.traffic.flow.junctions):continue
+                if self.dropoff_ground(p,yaw,c) is None:continue
+                choices.append((meters/max(1.,c['cruise']),c,d));break
+        return min(choices,key=lambda v:v[0],default=None)
+
+    def spawn(self,now):
+        selected=self.choose_taxi()
+        if selected is None:return False
+        _,c,d=selected
+        return self.start(c['position'],now,arrival_car=c,dropoff_d=d)
+
+    def arrival(self,now):
+        w=self.world;n=self.actor;c=w.traffic.cars.get(self.car_id)
+        if (not c or not c.get('eventTaxi') or c.get('owner') is not None or not c.get('npc') or
+            c.get('driverAway') or c.get('driverFlee') or c.get('driverDefeatedAt') is not None or
+            c.get('towed') or c.get('serviceState') or c.get('sinkingAt') is not None or
+            c.get('fireAt') is not None or c['hp']<=0 or now>=self.deadline):
+            self.finish(now);self.next_at=now+20.;return
+        route=w.traffic.routes[c['route']]
+        remaining=signed_distance(route,c['d'],c['eventDropoffD'])
+        if remaining<-.65:
+            self.finish(now);self.next_at=now+20.;return
+        if remaining>.55 or abs(c['speed'])>.4:return
+        if self.arrival_stop_at is None:self.arrival_stop_at=now
+        q=self.dropoff_ground(c['position'],c['yaw'],c)
+        if q is None:
+            # At most three seconds of event-induced stopping. If the
+            # sidewalk is blocked, continue normal service and retry later.
+            if now-self.arrival_stop_at>=3.:
+                self.finish(now);self.next_at=now+20.
+            return
+        n.update(position=q,home=q[:],yaw=c['yaw'],velocity=[0.,0.,0.],moving=False,
+                 trail=[],next_action=now,motionReset=n.get('motionReset',0)+1)
+        w.village.npcs.append(n)
+        self.release_reservation()
+        self.phase='approach';self.deadline=now+22.;self.arrival_stop_at=None
+        # The taxi still has the same NPC driver, route and transmission.
+        # It resumes normal traffic on the very next fixed simulation step.
+
+    def start(self,p,now,arrival_car=None,dropoff_d=None):
         if self.actor is not None:return False
         self.life+=1
         self.actor={'slot':EVENT_SLOT,'nickname':'Unbekannter Besucher','avatar':dict(EVENT_AVATAR),'eventRole':'visitor',
@@ -62,8 +127,13 @@ class VillageEvent:
                     'next_action':now,'respawn':math.inf,'dead_at':None,'shot_seq':0,'shot':None,
                     'hit_seq':0,'hit_zone':None,'hit_at':None,'injured_legs':[],'stagger_until':0.,
                     'visit_building':None,'visit_elapsed':0.,'visit_after':math.inf,'visit_index':-1,'visit_wait':0.,'activity':None}
-        self.world.village.npcs.append(self.actor)
-        self.phase='approach';self.deadline=now+22.;self.target_slot=None
+        if arrival_car is not None:
+            self.car_id=arrival_car['id'];self.phase='arrival';self.deadline=now+75.;self.arrival_stop_at=None
+            arrival_car.update(eventTaxi=True,eventPassenger=dict(self.actor['avatar']),eventDropoffD=dropoff_d)
+        else:
+            self.world.village.npcs.append(self.actor)
+            self.phase='approach';self.deadline=now+22.
+        self.target_slot=None
         return True
 
     def walk(self,goal,dt,now,stop=0.):
@@ -123,7 +193,7 @@ class VillageEvent:
     def eligible_car(self,c):
         if not (c and c['npc'] and not c.get('owner') and not c.get('driverAway') and not c.get('parked') and
                 c['hp']>65 and not c.get('towed') and not c.get('serviceState') and not c.get('passPath') and
-                c.get('fireAt') is None and not c.get('driverFlee') and not c.get('eventDriver')):return False
+                c.get('fireAt') is None and not c.get('driverFlee') and not c.get('eventDriver') and not c.get('eventTaxi')):return False
         if self.reserve_generation(c) is None:return False
         # The existing traffic controller follows this route; never jump an
         # off-route wreck or a player-parked car onto the road network.
@@ -138,12 +208,13 @@ class VillageEvent:
 
     def release_reservation(self):
         c=self.world.traffic.cars.get(self.car_id)
-        if c:c.pop('eventStop',None)
+        if c:
+            for k in ('eventStop','eventTaxi','eventPassenger','eventDropoffD'):c.pop(k,None)
         self.car_id=None
 
     def take_car(self,c,now):
         w=self.world;n=self.actor
-        if not self.eligible_car(c) or abs(c['speed'])>.4:return False
+        if not self.eligible_car(c) or c.get('kind')=='taxi' or abs(c['speed'])>.4:return False
         exit_p=w.traffic.safe_exit(w,c)
         if exit_p is None:return False
         w.traffic.disembark_npc(w,c,exit_p,now)
@@ -162,9 +233,9 @@ class VillageEvent:
         if now>=self.deadline:
             self.release_reservation();self.phase='leave';return
         c=w.traffic.cars.get(self.car_id)
-        if not self.eligible_car(c):
+        if not self.eligible_car(c) or c.get('kind')=='taxi':
             self.release_reservation()
-            choices=[v for v in w.traffic.cars.values() if self.eligible_car(v) and distance(v['position'],n['position'])<25.]
+            choices=[v for v in w.traffic.cars.values() if self.eligible_car(v) and v.get('kind')!='taxi' and distance(v['position'],n['position'])<25.]
             if not choices:return
             c=min(choices,key=lambda v:distance(v['position'],n['position']))
             self.car_id=c['id'];c['eventStop']=True
@@ -184,7 +255,7 @@ class VillageEvent:
     def finish(self,now):
         w=self.world;c=w.traffic.cars.get(self.car_id)
         if c:
-            c.pop('eventStop',None)
+            for k in ('eventStop','eventTaxi','eventPassenger','eventDropoffD'):c.pop(k,None)
             if c.pop('eventDriver',False):
                 c['cruise']=c.pop('eventCruise',c['cruise'])
                 if c.get('driverDefeatedAt') is None:c.pop('eventAvatar',None)
@@ -208,6 +279,8 @@ class VillageEvent:
             if now>=self.next_at:
                 if not self.spawn(now):self.next_at=now+10.
             return
+        if self.phase=='arrival':
+            self.arrival(now);return
         if self.phase=='escape':
             c=w.traffic.cars.get(self.car_id)
             if not c or not c.get('eventDriver') or c.get('owner') or not c['npc'] or c.get('serviceState'):
