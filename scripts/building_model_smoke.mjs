@@ -552,6 +552,8 @@ function hospitalModuleWalk(groups,size,doors,stairs=false,reception=false){
  const center=doors.length?doors.reduce((a,d)=>a.map((v,i)=>v+(d.min[i]+d.max[i])/2/doors.length),[0,0,0]):null;
  const axis=doors.length?((doors[0].max[0]-doors[0].min[0])<(doors[0].max[2]-doors[0].min[2])?0:2):null;
  const sign=center?Math.sign(center[axis])||1:1;
+ const across=axis===null?null:2-axis;
+ const halfDoor=center?(Math.max(...doors.map(d=>d.max[across]))-Math.min(...doors.map(d=>d.min[across])))/2:0;
  if(center){
   const p=center.slice();p[axis]+=sign*.55;
   const x=Math.round((p[0]-x0)/step),z=Math.round((p[2]-z0)/step);
@@ -577,7 +579,12 @@ function hospitalModuleWalk(groups,size,doors,stairs=false,reception=false){
   }
   for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
    const x=q.x+dx,z=q.z+dz;if(x<0||x>nx||z<0||z>nz)continue;
-   const wx=x0+x*step,wz=z0+z*step,y=freeGround(obstacles,wx,q.y+.30,wz);
+   const wx=x0+x*step,wz=z0+z*step;
+   // A closed-door regression must test this aperture. The authored
+   // preview modules can have another open side; walking around the
+   // exterior is not a successful passage through a closed door.
+   if(center&&Math.abs((across===0?wx:wz)-center[across])>halfDoor+.10)continue;
+   const y=freeGround(obstacles,wx,q.y+.30,wz);
    if(y-q.y>.301||q.y-y>.301||freeBlocked(obstacles,wx,y,wz))continue;
    add(x,z,y,i);
   }
@@ -634,6 +641,15 @@ function buildHospitalWing(bank,hospital){
   room('ward-'+level,'hospital-ward',-4.25,base);room('theatre-'+level,'hospital-theatre',3.15,base);
   slab('spine-'+level,W,E+.15,-.20,F+.05,top);
   wall('west-'+level,W,W+.12,-.15,F,top,2.85);
+  // Cover open preview-module sides with real external architectural
+  // wall surfaces, not invisible collision blockers. Leave the room
+  // doors and the stair connection untouched.
+  const rear=-Math.max(ward.size[2],theatre.size[2])-.18;
+  wall('ward-rear-'+level,W,E,rear,rear+.12,top,2.9,'#d7e0e2');
+  wall('ward-west-'+level,W,W+.12,rear,-.15,top,2.9,'#d7e0e2');
+  wall('theatre-east-'+level,E-.12,E,rear,-.20,top,2.9,'#d7e0e2');
+  wall('room-separator-'+level,-.10,.02,rear,-.25,top,2.85);
+
   slab('ceiling-'+level,W,E,-.15,F,top+3.03,.10,'#eef2ee');
  }
  const entrance=add('entry','hospital-corridor-doors',[0,0,F+entry.size[2]/2-.07],2);
