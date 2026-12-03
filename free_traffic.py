@@ -239,6 +239,7 @@ def intersects(position,yaw,box,vehicle=None):
 
 def vehicle_solid_intersects(position,yaw,part,vehicle=None):
     if not isinstance(part,dict):return intersects(position,yaw,part,vehicle)
+    if part.get('fallenFence'):return False
     if not intersects(position,yaw,part['bounds'],vehicle):return False
     if 'pieces' in part:return any(vehicle_solid_intersects(position,yaw,p,vehicle) for p in part['pieces'])
     return not part.get('poly') or prism_overlap(*car_bounds(position,yaw,vehicle),part)
@@ -1012,9 +1013,9 @@ class Traffic:
         if amount and c['owner'] is not None:
             changed=world.vehicle_damage_structure(q,angle,speed,c)
             changed=world.vehicle_damage_trees(q,angle,speed,c) or changed
-            if hasattr(world,'vehicle_damage_construction'):
-                changed=world.vehicle_damage_construction(q,angle,speed,c) or changed
-            if changed:static[:]=self.static(world)
+        if c['owner'] is not None and hasattr(world,'vehicle_damage_construction'):
+            changed=world.vehicle_damage_construction(q,angle,speed,c) or changed
+        if changed:static[:]=self.static(world)
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
         speed=self.pedestrian_contact(world,c,None,q,angle,speed,static,now)
         return True,speed*(.60 if changed else 1.)
