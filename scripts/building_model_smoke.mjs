@@ -10,7 +10,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
-import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureFittedDriver} from './free_traffic.js';
+import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
@@ -411,8 +411,8 @@ for(const [key,medical,size] of [['ambulance',true,[2.25,2.65,4.8]],['tow-truck'
  if(!medical)alignFlatbed(fitted);
  const collision=measureVehicleCollision(fitted);
  assert.ok(collision.size.every((v,i)=>v>size[i]*.80&&v<=size[i]+.06),key+' invalid original collision profile '+collision.size);
- const wheelPoints=measureVehicleWheelPoints(fitted),driver=measureFittedDriver(fitted,key);
- profiles.vehicles[key]={...collision,...(wheelPoints?{wheelPoints}:{}),driver,nativeHash:hash('service-models',key)};
+ const wheelPoints=measureVehicleWheelPoints(fitted),wheelBounds=measureVehicleWheelBounds(fitted),driver=measureFittedDriver(fitted,key);
+ profiles.vehicles[key]={...collision,...(wheelPoints?{wheelPoints}:{}),...(wheelBounds?{wheelBounds}:{}),driver,nativeHash:hash('service-models',key)};
  console.log('Original service cabin and wheel anchors:',key,driver.source,JSON.stringify(wheelPoints));
  console.log('Original vehicle collision shape:',key,JSON.stringify(collision));
  const metric=new THREE.Group();metric.add(fitted);
@@ -474,8 +474,8 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
    assert.ok(Math.abs(bounds.min.y)<.03,key+' floating vehicle');
    const collision=measureVehicleCollision(fit);
    if(lod===0){
-    const wheelPoints=measureVehicleWheelPoints(fit);assert.ok(wheelPoints,key+' missing four original wheel anchors');
-    profiles.vehicles[key]={...collision,wheelPoints,driver:fit.userData.driver,nativeHash:hash(folder,key+'-lod0')};
+    const wheelPoints=measureVehicleWheelPoints(fit),wheelBounds=measureVehicleWheelBounds(fit);assert.ok(wheelPoints&&wheelBounds,key+' missing four original wheel hit groups');
+    profiles.vehicles[key]={...collision,wheelPoints,wheelBounds,driver:fit.userData.driver,nativeHash:hash(folder,key+'-lod0')};
     console.log('Original driver and wheel anchors:',key,fit.userData.driver.source,JSON.stringify(wheelPoints));
     console.log('Original vehicle collision shape:',key,JSON.stringify(collision));
    }else{

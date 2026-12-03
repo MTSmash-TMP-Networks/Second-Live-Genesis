@@ -478,11 +478,12 @@ console.log('Village ZIP import removed; normal updater and individual GLB impor
 
 const villageRepairRouting=new Function('assert',`
  let picked=null,freeHeld=null,lobbyTransition=false;
- const freeState={life:1,lease:'test',revision:0,editing:false,pending:null,blocks:[],scenery:[{id:'building-0',kind:'house',damage:{1:4}}],structureParts:[]};
+ const player={x:0,y:0,z:0},nearestVehicle=rows=>rows[0]||null;
+ const freeState={life:1,lease:'test',revision:0,editing:false,pending:null,blocks:[],vehicles:[],scenery:[{id:'building-0',kind:'house',damage:{1:4}}],structureParts:[]};
  const calls=[],canPlay=()=>true,freeMove=()=>({action:'update'}),applyFreeSnapshot=()=>{},audio={play(){}},$=()=>({textContent:''});
  const playerEye=()=>[0,1,0],dir=()=>[1,0,0],FREE_LAYOUT={reach:8},freeOwn=b=>b?.ownerSlot===1;
  const freeRay=()=>picked?{id:picked.id}:null,freeRequest=async data=>{if(data.action!=='update')calls.push(data);return {};};
- `+getPart('function freeRepairTarget(','function rebuildFreeObstacles(')+getPart('async function freeEdit(','function freePrimary(')+`
+ `+getPart('function freeVehicleTarget(','function freeTarget(')+getPart('function freeRepairTarget(','function rebuildFreeObstacles(')+getPart('async function freeEdit(','function freePrimary(')+`
  return (async()=>{
  const damaged={id:'building-0:1',building:'building-0',kind:'building-part',stage:4,bounds:[[1,0,0],[1,2,1]]};
  const intact={...damaged,id:'building-0:2',stage:0};
@@ -496,6 +497,19 @@ const villageRepairRouting=new Function('assert',`
  freeState.serviceStation={parts:[servicePart]};picked=servicePart;
  assert.equal(freeRepairTarget(freeState).id,servicePart.id);
  await freeEdit('repair',null,'whole');assert.equal(calls[3].id,servicePart.id);assert.equal(calls[3].whole,true);
+ picked=null;
+ const car={id:'car-1',hp:100,speed:0,condition:'normal',wheelBurst:[false,true,false,false]};
+ freeState.vehicles=[car];
+ assert.equal(vehicleNeedsRepair(car),true);assert.equal(tireDamageCount(car),1);
+ assert.ok(vehicleConditionLabel(car).includes('Reifen geplatzt'));
+ await freeEdit('repair');assert.equal(calls[4].action,'vehicle_repair');assert.equal(calls[4].id,car.id);
+ car.wheelBurst.fill(false);assert.equal(vehicleNeedsRepair(car),false);
+ await freeEdit('repair');assert.equal(calls.length,5);
+ car.hp=80;assert.equal(vehicleNeedsRepair(car),true);
+ await freeEdit('repair');assert.equal(calls[5].action,'vehicle_repair');
+ car.hp=100;car.wheelBurst[0]=true;car.speed=5;
+ await freeEdit('repair');assert.equal(calls.length,6);
+ car.speed=0;car.condition='burning';await freeEdit('repair');assert.equal(calls.length,6);
  assert.equal(freeState.editing,false);
  })();
  `);await villageRepairRouting(assert);
@@ -581,7 +595,8 @@ const driveTest=new Function('assert',`
  const state={vehicle:'car-1',lease:'test',revision:4,life:1};
  keys.add('KeyW');keys.add('KeyD');assert.deepEqual(freeDriveInput(),[1,1]);
  let data=freeMove(state);assert.deepEqual(data.drive,[1,1]);assert.equal(data.weapon,null);assert.equal(data.handbrake,false);assert.equal(data.driveSeq,1);assert.equal(data.vehicleId,'car-1');
- keys.add('Space');assert.deepEqual(freeDriveInput(),[0,1]);const braking=freeMove(state);assert.equal(braking.handbrake,true);assert.equal(braking.driveSeq,2);
+ keys.add('Space');assert.deepEqual(freeDriveInput(),[1,1]);const braking=freeMove(state);assert.deepEqual(braking.drive,[1,1]);assert.equal(braking.handbrake,true);assert.equal(braking.driveSeq,2);
+ keys.delete('KeyW');assert.deepEqual(freeDriveInput(),[0,1]);assert.equal(freeHandbrake(),true);
  keys.clear();touchMove=[-.6,-.4];assert.deepEqual(freeDriveInput(),[-.4,-.6]);
  document.hidden=true;assert.deepEqual(freeDriveInput(),[0,0]);assert.equal(freeMove(state).handbrake,true);
  document.hidden=false;document.hasFocus=()=>false;assert.deepEqual(freeDriveInput(),[0,0]);

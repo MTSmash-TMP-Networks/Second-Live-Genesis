@@ -180,8 +180,6 @@ def tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade):
     old=c['speed'];yaw=c['yaw'];hp=clamp(c.get('hp',100)/100,0.,1.)
     condition=.35+.65*hp
     if c.get('fireAt') is not None:condition*=.45
-    burst_count=sum(c.get('wheelBurst',()))
-    if burst_count:condition*=max(.35,1.-.15*burst_count)
     stop=emergency or handbrake or hp<=0
     cap=(2.4 if throttle>=0 else 1.8)*condition
     target=0. if stop else throttle*cap
@@ -307,6 +305,7 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
             excess=drive_demand[i]-budget
             spin=clamp(excess/max(.30,cap*.65),0.,1.) if drive_demand[i]>budget*1.07 else 0.
         if not contacts[i] or surfaces[i]=='water':lateral=lock=spin=0.
+        if burst[i]:spin=0. # no rubber smoke or fresh burnout wear on a bare rim
         skid=max(lateral if moving>1.8 else 0.,lock,spin)
         skids.append(skid);spins.append(spin);locks.append(lock)
         # Ground-relative tangential speed at each tire, including yaw,
@@ -349,6 +348,9 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.,
     gravity=3.2*grade/math.sqrt(1.+grade*grade)
     condition=.35+.65*clamp(c.get('hp',100)/100,0.,1.)
     if c.get('fireAt') is not None:condition*=.45
+    burst_count=sum(c.get('wheelBurst',()))
+    # Limit limp-home speed, independent of undamaged engine output.
+    if burst_count:condition*=max(.35,1.-.15*burst_count)
     limit=top*(.68+.32*surface)*condition
     brake=emergency or handbrake or throttle*old<-.07
     direction=-1 if throttle<0 else 1
@@ -358,7 +360,7 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.,
     hold=max(0.,c.get('directionHold',0.)-dt)
     gear,rpm,shift=transmission(c,old,gas,dt,direction)
     if brake:
-        if held_spin:requested_drive=max(launch*condition*gas*1.22,13.*condition*gas)
+        if held_spin:requested_drive=max(launch*condition*gas*1.22,16.*gas)
         rate=8. if emergency else 8.8 if handbrake else p['brakeDeceleration']*abs(throttle)
         speed=approach(old,0.,rate*dt)
         if abs(speed)<.02:

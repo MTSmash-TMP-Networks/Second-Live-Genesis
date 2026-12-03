@@ -7,7 +7,7 @@ from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
 from traffic_flow import TrafficFlow
 from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface, cool_tires
-from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body, wheel_points
+from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body, wheel_points, RIDE
 
 STEP=.05
 WIDTH=1.95
@@ -329,9 +329,20 @@ def vehicle_tire_ray(c,origin,direction,limit,ray_box):
     a,b=math.cos(c['yaw']),math.sin(c['yaw'])
     d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
     best=limit;slot=None
-    for i,(x,z) in enumerate(wheel_points(c)):
-        t=ray_box(local,d,[x-.16,.02,z-.34],[.32,.68,.68],best)
-        if t<best:best=t;slot=i
+    groups=(c.get('collisionShape') or {}).get('wheelBounds')
+    if not groups:
+        w,_,l=vehicle_dimensions(c)
+        half_width=min(.24,max(.12,w*.08));radius=min(.55,max(.27,l*.071))
+        groups=[[[[x-half_width,0.,z-radius],[2*half_width,2*radius,2*radius]]] for x,z in wheel_points(c)]
+    travel=c.get('wheelTravel',[RIDE]*4) if c.get('bodyPhysics') else [RIDE]*4
+    for i,group in enumerate(groups):
+        offset=max(-.40,min(.26,travel[i]-RIDE))
+        for b,s in group:
+            # Small game-interaction tolerance matches the moving rendered
+            # wheel. No extra physics object or per-frame triangle queries.
+            t=ray_box(local,d,[b[0]-.035,b[1]+offset-.025,b[2]-.035],
+                      [s[0]+.07,s[1]+.05,s[2]+.07],best)
+            if t<best:best=t;slot=i
     return (best,slot) if slot is not None else (math.inf,None)
 
 def driver_game_ray(c,origin,direction,limit,ray_box):
@@ -492,6 +503,7 @@ class Traffic:
                          **({'collisionShape':c['collisionShape'],'width':vehicle_dimensions(c)[0],'height':vehicle_dimensions(c)[1],'length':vehicle_dimensions(c)[2]} if c.get('collisionShape') else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
+                         'eventPassenger':c.get('eventPassenger') if owner is None and c.get('eventTaxi') else None,
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
                          'passing':bool(c.get('passPath')),'disabled':recovery_at(c) is not None,
                          'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') and ((c.get('npc') and not c.get('parked')) or c.get('owner') is not None) else 0.,
@@ -521,6 +533,7 @@ class Traffic:
         if getattr(self,'medical',None):self.medical.detach_driver(c)
         c.pop('passPath',None);c.pop('passTrail',None)
         c.pop('eventAvatar',None)
+        for k in ('eventTaxi','eventPassenger','eventDropoffD'):c.pop(k,None)
         for key in ('sinkingAt','sunkAt','sinkElapsed','sinkStart','sinkTarget','sinkLevel','sinkDepth','sinkDirection'):c.pop(key,None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf,fireAt=None,explodedAt=None)
@@ -1204,6 +1217,7 @@ class Traffic:
         c.pop('passPath',None);c.pop('passTrail',None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
+        for k in ('eventTaxi','eventPassenger','eventDropoffD'):c.pop(k,None)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None)
         reset_motion(c,preserve_body=True)
         if c.get('serviceMachine'):

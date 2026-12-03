@@ -215,6 +215,8 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(car['input'],[0.,0.]);self.assertTrue(car['handbrake'])
             self.assertEqual(req('update',vehicleId=car['id'],driveSeq=4,drive=[1.,1.])['driveAck'],4)
             self.assertEqual(car['input'],[0.,0.])
+            self.assertTrue(req('drive_input',vehicleId=car['id'],driveSeq=5,drive=[1.,0.],handbrake=True)['applied'])
+            self.assertEqual(car['input'],[1.,0.]);self.assertTrue(car['handbrake'])
             # Same immutable hull and exact angles reuse collision axes.
             f=chassis_frame([0.,0.,0.],.4,{'bodyPhysics':True,'pitch':.15,'roll':-.10})
             _frame_edges.cache_clear()
@@ -442,6 +444,54 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(c['wheelBurst'][:2],[False,False])
         self.assertTrue(all(c['wheelBurst'][2:]))
         self.assertLess(abs(c['speed']),1.)
+        # All-wheel drive and front-wheel drive must also hold wheelspin
+        # while stationary; ordinary braking without throttle never heats.
+        from vehicle_dynamics import HANDLING
+        for model in HANDLING:
+            c={'assetModel':model,'speed':0.,'yaw':0.,'hp':100};reset_motion(c)
+            for _ in range(400):
+                v,yaw,*_=drive_step(c,1.,0.,True,.05,surfaces=['asphalt']*4);c.update(speed=v,yaw=yaw)
+            expected={'rear':[False,False,True,True],'front':[True,True,False,False],'all':[True]*4}[HANDLING[model]['drive']]
+            self.assertEqual(c['wheelBurst'],expected,model)
+            self.assertEqual(c['tireBurstSeq'],sum(expected))
+            self.assertLess(abs(c['speed']),1.)
+            self.assertEqual(c['wheelSpin'],[0.]*4)
+            self.assertEqual(tire_snapshot(c)['wheelBurst'],expected)
+            healthy={'assetModel':model,'speed':0.,'yaw':0.,'hp':100};reset_motion(healthy)
+            for _ in range(300):
+                v,yaw,*_=drive_step(healthy,0.,0.,True,.05,surfaces=['asphalt']*4);healthy.update(speed=v,yaw=yaw)
+            self.assertFalse(any(healthy.get('wheelBurst',[])),model)
+            self.assertFalse(any(healthy.get('wheelHeat',[])),model)
+
+    def test_tire_hit_game_request_and_repair_without_body_damage(self):
+        from free_world import FreeWorld
+        from vehicle_dynamics import wheel_points
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            session=world.enter('a',{'slot':0,'nickname':'Wheel test','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];car=world.traffic.cars['car-11']
+            world.traffic.cars={car['id']:car};world.village.npcs=[]
+            car.update(position=[0.,.085,120.],yaw=0.,speed=0.,npc=False,parked=True,owner=None)
+            now[0]+=4.
+            row.update(weapon='rifle',stance='walk')
+            def fire(slot):
+                x,z=wheel_points(car)[slot]
+                side=-1 if x<0 else 1
+                row['position']=[x+side*2.,0.,120.+z]
+                dx=-side*2.;dy=.085+.34-1.58
+                n=math.hypot(dx,dy)
+                now[0]+=.6
+                return world.request('a',{'action':'pulse','lease':session['lease'],'life':row['life'],'weapon':'rifle','direction':[dx/n,dy/n,0.]})
+            for slot in (0,0,3):
+                shot=fire(slot)
+                self.assertEqual(shot['shot']['tireHit']['wheel'],slot)
+                self.assertEqual(car['hp'],100)
+            self.assertEqual(car['wheelBurst'],[True,False,False,True])
+            self.assertEqual(car['tireBurstSeq'],2)
+            self.assertEqual(next(v for v in shot['vehicles'] if v['id']==car['id'])['wheelBurst'],car['wheelBurst'])
+            world.traffic.reset_damage(car)
+            self.assertFalse(any(car.get('wheelBurst',[])))
 
     def test_vehicle_fence_impact_persistence_and_clearance(self):
         from free_world import FreeWorld
@@ -1233,6 +1283,70 @@ class GameOnlyTest(unittest.TestCase):
                         if math.hypot(npc['position'][0]-target[0],npc['position'][2]-target[2])<.055:break
                     self.assertLess(math.hypot(npc['position'][0]-target[0],npc['position'][2]-target[2]),.06,(row['id'],target))
                 self.assertTrue(d['open'])
+
+    def test_special_npc_taxi_arrival_keeps_driver_and_releases_lane(self):
+        from free_world import FreeWorld
+        from village_event import EVENT_AVATAR
+        from traffic_flow import signed_distance
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);event=world.village.event;traffic=world.traffic
+            car=next(c for c in traffic.cars.values() if c['kind']=='taxi' and event.eligible_car(c))
+            traffic.cars={car['id']:car}
+            route=traffic.routes[car['route']]
+            # Pick the actual straight road in the village, not a fictional
+            # coordinate where the route could not reach the pavement.
+            stop=next(d for d in range(int(route.length))
+                      if abs(route.sample(d)[0]+65)<2.2 and -43.<route.sample(d)[1]<-37.
+                      and abs(math.cos(route.sample(d)[2]))>.96)
+            def place(d,speed):
+                x,z,yaw=route.sample(d)
+                car.update(d=d,position=[x,world.terrain.height(x,z)+.085,z],yaw=yaw,speed=speed)
+            place((stop-8.)%route.length,4.)
+            original_avatar=dict(car['avatar']);original_generation=car['driverGeneration']
+            original_cruise=car['cruise'];original_route=car['route']
+            self.assertTrue(event.start(car['position'],now[0],arrival_car=car,dropoff_d=stop))
+            actor=event.actor
+            self.assertEqual(event.phase,'arrival')
+            self.assertNotIn(actor,world.village.npcs)
+            self.assertEqual(traffic.snapshot({})[0]['eventPassenger'],EVENT_AVATAR)
+            self.assertEqual(traffic.snapshot({})[0]['avatar'],original_avatar)
+            self.assertFalse(traffic.snapshot({})[0]['specialDriver'])
+            event.step(now[0],.05)
+            self.assertEqual(event.phase,'arrival')
+            place(stop,0.)
+            sidewalk=[-60.43 if math.cos(car['yaw'])>0 else -69.57,.075,car['position'][2]]
+            with patch.object(event,'dropoff_ground',return_value=sidewalk):
+                event.step(now[0]+2.,.05)
+            self.assertEqual(event.phase,'approach')
+            self.assertIn(actor,world.village.npcs)
+            self.assertEqual(actor['position'],sidewalk)
+            self.assertEqual(sum(n is actor for n in world.village.npcs),1)
+            self.assertTrue(car['npc']);self.assertFalse(car['driverAway'])
+            self.assertEqual(car['avatar'],original_avatar)
+            self.assertEqual(car['driverGeneration'],original_generation)
+            self.assertEqual(car['route'],original_route);self.assertEqual(car['cruise'],original_cruise)
+            self.assertFalse(any(car.get(k) is not None for k in ('eventStop','eventTaxi','eventPassenger','eventDropoffD')))
+            self.assertIsNone(traffic.snapshot({})[0]['eventPassenger'])
+            self.assertFalse(event.take_car(car,now[0]+2.1),'Special NPC must not steal a taxi after dropoff')
+            event.finish(now[0]+3.)
+            # When the curb is blocked, the original driver is released
+            # after a bounded dwell rather than waiting indefinitely.
+            self.assertTrue(event.start(car['position'],now[0]+4.,arrival_car=car,dropoff_d=stop))
+            with patch.object(event,'dropoff_ground',return_value=None):
+                event.step(now[0]+4.,.05)
+                self.assertEqual(event.phase,'arrival')
+                event.step(now[0]+7.01,.05)
+            self.assertEqual(event.phase,'idle');self.assertIsNone(event.actor)
+            self.assertNotIn('eventDropoffD',car)
+            self.assertNotIn('eventStop',car)
+            self.assertTrue(car['npc']);self.assertEqual(car['avatar'],original_avatar)
+            # Route following resumes using the ordinary controller.
+            traffic.flow.begin_tick(world)
+            with patch.object(traffic.flow,'limit',side_effect=lambda c,target,step,now:(target,None)),patch.object(traffic,'pedestrian_caution',side_effect=lambda world,c,target:target):
+                traffic.flow.npc_step(world,car,.05,traffic.static(world),now[0]+7.1)
+            self.assertGreater(car['speed'],0.)
+            self.assertGreater(signed_distance(route,stop,car['d']),0.)
 
     def test_occasional_village_encounter_and_car_takeover(self):
         from free_world import FreeWorld
@@ -2589,6 +2703,16 @@ class GameOnlyTest(unittest.TestCase):
         if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
         profiles=load_native_buildings(assets);bank=profiles['vehicles']
         self.assertEqual(len(bank),7)
+        from free_traffic import vehicle_tire_ray
+        from free_world import ray_box
+        for key,spec in bank.items():
+            if key in ('ambulance','tow-truck') and not spec.get('wheelBounds'):continue
+            self.assertEqual(len(spec['wheelBounds']),4)
+            c={'assetModel':key,'collisionShape':spec,'position':[0.,0.,0.],'yaw':0.}
+            for i,group in enumerate(spec['wheelBounds']):
+                b,d=group[0];center=[v+w/2 for v,w in zip(b,d)];side=-1 if i%2==0 else 1
+                t,slot=vehicle_tire_ray(c,[center[0]+side*2,center[1],center[2]],[-side,0.,0.],6.,ray_box)
+                self.assertTrue(math.isfinite(t));self.assertEqual(slot,i,key)
         with tempfile.TemporaryDirectory() as tmp:
             world=FreeWorld(tmp,lambda:100.,native_buildings=profiles);traffic=world.traffic
             for c in traffic.cars.values():

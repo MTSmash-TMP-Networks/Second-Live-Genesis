@@ -994,7 +994,9 @@ class FreeWorld:
             if car.get('towed'):continue
             body_t=vehicle_ray(car,origin,direction,stop,ray_box)
             tire_t,slot=vehicle_tire_ray(car,origin,direction,stop,ray_box)
-            wheel_hit=slot is not None and tire_t<=body_t+.12
+            # Permit recessed original wheels behind the conservative body
+            # envelope, but never a hit through a closer scene obstruction.
+            wheel_hit=slot is not None and tire_t<=body_t+.30
             t=tire_t if wheel_hit else body_t
             if t<stop:
                 # Preserve the nearest vehicle as the occluder. Only that
@@ -1037,10 +1039,11 @@ class FreeWorld:
         if target_vehicle is not None:
             if tire_slot is not None:
                 burst=target_vehicle.setdefault('wheelBurst',[False]*4)
-                if not burst[tire_slot]:
+                fresh=not burst[tire_slot]
+                if fresh:
                     burst[tire_slot]=True;target_vehicle['tireBurstSeq']=target_vehicle.get('tireBurstSeq',0)+1
-                shot['tireHit']={'id':target_vehicle['id'],'wheel':tire_slot}
-                return 'Reifen geplatzt',shot
+                shot['tireHit']={'id':target_vehicle['id'],'wheel':tire_slot,'burst':True}
+                return ('Reifen geplatzt' if fresh else 'Reifen bereits beschaedigt'),shot
             point=[v+d*stop for v,d in zip(origin,direction)]
             zone=vehicle_zone(target_vehicle,point)
             self.traffic.hurt(target_vehicle,zone,max(1,round(damage*.5)),now)
