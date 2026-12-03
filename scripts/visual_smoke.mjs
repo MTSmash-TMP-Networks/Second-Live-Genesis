@@ -1332,7 +1332,7 @@ console.log('Vehicle timestamp interpolation, regional deformation and repair ve
 }
 console.log('Traffic fire stages, bounded particle pools, distance culling and cleanup verified');
 
-import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureFittedDriver,applyVehicleDriverPose,seatedDriverTop} from './free_traffic.js';
+import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureFittedDriver,applyVehicleDriverPose,seatedDriverTop,taxiPassengerSeat} from './free_traffic.js';
 {
  const names=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'];
  assert.equal(premiumModelSpec('__proto__'),null);
@@ -1390,6 +1390,15 @@ console.log('Premium vehicle orientation, proportional scaling, driver seats, st
    assert.ok(avatar.scale.y>0&&avatar.scale.y<=seat.scale);
   }
   assert.ok(avatar.userData.vehicleSeatFit?.seat===seat);
+  const passengerSeat=taxiPassengerSeat(seat);
+  assert.equal(passengerSeat.passenger,true);
+  assert.equal(passengerSeat.wheel,null);
+  assert.equal(passengerSeat.position[0],-seat.position[0]);
+  assert.equal(passengerSeat.hip[0],-seat.hip[0]);
+  applyVehicleDriverPose(avatar,passengerSeat);
+  assert.ok(avatar.position.x>0);
+  assert.ok(avatar.position.y+seatedDriverTop(avatar)*avatar.scale.y<=seat.cabinRoof-.025);
+  assert.equal(avatar.userData.vehicleSeatFit?.seat,passengerSeat);
   disposeCharacter(avatar);
  }
  cab.traverse(o=>{if(o.isMesh)o.geometry.dispose();});mat.dispose();
