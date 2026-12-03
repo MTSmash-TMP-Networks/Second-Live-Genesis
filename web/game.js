@@ -274,6 +274,40 @@ function arsenal(){if(freeState){phone('inventory');return;}if(!started||studioO
 $('closearsenal').onclick=()=>showPhonePage('home');
 for(const id of [...weaponIds,'none'])$('equip-'+id).onclick=()=>{if(!started||studioOpen||lobbyState||lobbyTransition||freeState?.editing)return;chooseWeapon(id);$('closephone').onclick();};
 chooseWeapon('none');
+// The standard YouTube player is deliberately kept intact in a viewing
+// panel. A cross-origin iframe cannot be a WebGL video texture.
+let tvRequest=0,tvVideoId=null;
+async function openHotelTv(){
+ if(!canPlay()||freeState||lobbyState||lobbyTransition||held||posture||state.objects.tv_stand<=0||renderer?.xrMode?.active)return;
+ const dialog=$('hotel-tv'),request=++tvRequest;
+ tvVideoId=null;$('hotel-tv-player').replaceChildren();$('hotel-tv-play').disabled=true;
+ $('hotel-tv-status').textContent='Sender wird geprüft …';
+ active=false;clearControls();audio.stopAll();document.exitPointerLock?.();dialog.showModal();
+ try{
+  const config=await api('/api/hotel/tv');
+  if(request!==tvRequest||!dialog.open)return;
+  tvVideoId=typeof config.youtubeVideoId==='string'&&/^[A-Za-z0-9_-]{11}$/.test(config.youtubeVideoId)?config.youtubeVideoId:null;
+  $('hotel-tv-play').disabled=!tvVideoId;
+  $('hotel-tv-status').textContent=tvVideoId?'YouTube erst nach deiner Bestätigung laden. Bild und Ton werden vom Anbieter wiedergegeben.':'Kein YouTube-Livestream eingestellt. Das offizielle ntv-Liveprogramm ist über den Link erreichbar.';
+ }catch(e){if(request===tvRequest&&dialog.open)$('hotel-tv-status').textContent='TV-Konfiguration nicht erreichbar: '+e.message;}
+}
+function stopHotelTv(){
+ ++tvRequest;tvVideoId=null;$('hotel-tv-player').replaceChildren();$('hotel-tv-play').disabled=true;
+}
+$('hotel-tv-play').onclick=()=>{
+ if(!$('hotel-tv').open||!tvVideoId||! /^[A-Za-z0-9_-]{11}$/.test(tvVideoId))return;
+ const frame=document.createElement('iframe');
+ frame.title='Offizieller YouTube-Videoplayer';frame.width='640';frame.height='360';
+ frame.referrerPolicy='strict-origin-when-cross-origin';
+ frame.allow='autoplay; encrypted-media; fullscreen; picture-in-picture';frame.allowFullscreen=true;
+ frame.src='https://www.youtube-nocookie.com/embed/'+tvVideoId+'?autoplay=1&playsinline=1';
+ $('hotel-tv-player').replaceChildren(frame);$('hotel-tv-play').disabled=true;
+ $('hotel-tv-status').textContent='Falls der Stream nicht abspielt, nutze den offiziellen Live-Link. Ton gegebenenfalls im Player einschalten.';
+};
+$('hotel-tv-close').onclick=()=>$('hotel-tv').close();
+$('hotel-tv').addEventListener('close',()=>{stopHotelTv();clearControls();if(started&&!studioOpen&&$('phone').hidden&&$('updater').hidden)active=true;});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&$('hotel-tv').open)$('hotel-tv').close();});
+window.addEventListener('pagehide',stopHotelTv);
 function phone(page='home'){if(!started||studioOpen)return;if(renderer?.xrMode?.active){renderer.xrMode.end().then(()=>phone(page)).catch(e=>$('notice').textContent=e.message);return;}document.exitPointerLock?.();clearControls();$('phone').hidden=false;active=false;audio.stopAll();audio.play('phone');showPhonePage(page);updatePhone();}
 const movable=id=>id&&id!=='window'&&Object.hasOwn(spec,id)&&state.objects[id]>0;
 function updateWorldStatus(){
@@ -399,6 +433,7 @@ function primaryInteraction(hit,ray=null){
   if(id==='surface_switch'&&!removed(id))return {id,op:'toggle_light',label:state.lights_on!==false?'Licht ausschalten':'Licht einschalten',short:state.lights_on!==false?'Licht aus':'Licht an'};
   if((id==='window'||id==='surface_windowframe')&&state.objects.window>0)return {id:'window',op:'toggle_window',label:state.window_open?'Fenster schließen':'Fenster öffnen',short:state.window_open?'Schließen':'Öffnen'};
   if(CURTAIN_TARGETS.has(id)&&curtainsUsable())return {id,op:'toggle_curtains',label:state.curtains_closed?'Vorhänge öffnen':'Vorhänge schließen',short:state.curtains_closed?'Öffnen':'Schließen'};
+  if(id==='tv_stand'&&movable(id))return {id,op:'hotel_tv',label:'Fernseher öffnen',short:'Fernseher',secondary:'Aufheben'};
   if(movable(id)&&id==='sofa')return {id,op:'sit',label:'Hinsetzen',short:'Hinsetzen',secondary:'Aufheben'};
   if(movable(id)&&id==='surface_bed')return {id,op:'lie',label:'Hinlegen',short:'Hinlegen',secondary:'Aufheben'};
   if(movable(id))return {id,op:'pick_up',label:'Aufheben',short:'Aufheben'};
@@ -720,6 +755,7 @@ function placementPoint(id){
 }
 async function interact(ray=null){if(!canPlay()||busy||lobbyTransition)return;if(freeState){if(freeState.vehicle)await freeVehicleAction('vehicle_exit');else if(freeState.seat)await freeEdit('stand');else if(freeHeld)await freeEdit('place');else if(freeExitAt(playerEye(),dir()))await leaveFreeWorld();else if(freeVehicleTarget(freeState))await freeVehicleAction('vehicle_enter');else if(freeSecretDoorAt(playerEye(),dir(),freeObstacles(freeState)))$('notice').textContent='Die Tür ist verschlossen.';else if(freeLightTarget(freeState))await freeEdit('light');else if(freeDoorTarget(freeState))await freeEdit('door');else if(freeWindowTarget(freeState))await freeEdit('window');else if(freeChairTarget(freeState))await freeEdit('sit');else freeGrab();return;}if(lobbyState){const door=lobbyInteraction(ray);if(door?.free){await enterFreeWorld();return;}if(door?.slot===lobbyState.slot)returnToRoom();else if(door)$('notice').textContent='Dieses Gästezimmer ist privat.';return;}if(posture){if(posture.sleeping)setSleeping(false);else leavePosture();return;}if(held){const id=held,p=placementPoint(id);if(!p){$('notice').textContent='Kein freier Stellplatz – weiter bewegen';return;}const angle=heldAngle;if(await action('place_object',id,null,{position:p,rotation:angle})){held=null;bodies[id]={p:[...p],v:[0,0,0],q:yawQuat(angle)};}return;}
   const hit=interactionTarget(ray),primary=primaryInteraction(hit,ray);
+  if(primary?.op==='hotel_tv'){void openHotelTv();return;}
   if(primary?.op==='toggle_light'){audio.play('click');await action(primary.op,primary.id);return;}
   if(primary?.op==='toggle_curtains'||primary?.op==='toggle_window'){await action(primary.op,primary.id);return;}
   if(primary?.op==='sit'||primary?.op==='lie'){enterPosture(primary.id,primary.op);return;}

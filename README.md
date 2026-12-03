@@ -770,3 +770,11 @@ Taste `3` oder die dritte Inventarkarte wählt das M16-Spielmodell. Auf Desktop 
 ### Eigene 3D-Modelle im Hotelzimmer
 
 Im virtuellen Smartphone unter **3D-Modelle** können angemeldete Spieler statische GLB-Gegenstände importieren und dauerhaft im privaten Zimmer platzieren. Geeignete Quellen und Exporthinweise: [Room Model Import](docs/ROOM-MODELS.md). Ein Echtzeitspiegel zeigt den Raum und den eigenen Charakter.
+
+## Hotel-TV (experimentell)
+
+Im Hotelzimmer auf den Fernseher bzw. das TV-Lowboard schauen und E drücken (Touch: Fernseher). G hebt das Möbel weiterhin auf. Der offizielle YouTube-Player öffnet sich erst nach ausdrücklicher Bestätigung. Ausschalten oder Tab-Wechsel entfernt den iframe vollständig; keine externe Anfrage im normalen Spielbetrieb. Ohne konfigurierten Video-ID gibt es nur Links zum offiziellen ntv-Angebot.
+
+Betreiber können in der bestehenden `.env` die Variable `SECOND_LIVE_TV_YOUTUBE_ID` auf die elfstellige ID eines aktuell sendenden, für diesen Einsatz zulässigen und einbettbaren Videos setzen und den Container mit `docker compose up -d --force-recreate` neu erstellen (kein Image-Neubau nötig). Es wird keine beliebige URL akzeptiert, keine YouTube-Quelle extrahiert, kein Stream vom Spielserver weiterverteilt und kein fremder Player überdeckt. Der Streamanbieter bestimmt Verfügbarkeit, geografische Einschränkungen, Ton und Werbeeinblendungen. Eine permanente YouTube-Live-ID von ntv ist nicht bestätigt. Offizieller 24h-Stream: https://www.n-tv.de/mediathek/livestream/24-Stunden-ntv-Livestream-article9511936.html .
+
+Der Modus ist ein TV-Ansichtsfenster, noch kein frei sichtbarer 3D-Videotextur-Fernseher. Dafür ist später eine vom Sender freigegebene, technisch geeignete Medienquelle erforderlich; für kommerzielles Product Placement vorab Nutzungsrechte klären.

@@ -296,6 +296,12 @@ class GameOnlyTest(unittest.TestCase):
             with self.assertRaises(CaptureError):traffic.repair(world,row,{'id':car['id']})
             self.assertEqual(car['hp'],0)
 
+    def test_hotel_tv_config(self):
+        from server import hotel_tv_config
+        self.assertEqual(hotel_tv_config(' Abc_def-123 ')['youtubeVideoId'],'Abc_def-123')
+        for bad in (None,'','https://youtube.com/watch?v=Abc_def-123','abc','Abc_def-123?','<script>','x'*12):
+            self.assertIsNone(hotel_tv_config(bad)['youtubeVideoId'])
+
     def test_arcade_drivetrain_gears_brakes_and_grip(self):
         from vehicle_handling import PROFILES, drive_step, reset_motion, profile, road_grip, road_segments
         def run(c,steps,gas,turn=0.,brake=False,surface=1.):

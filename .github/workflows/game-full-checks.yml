@@ -6,6 +6,10 @@ on:
     paths:
       - 'scripts/download_vehicle_audio.py'
       - 'scripts/building_model_smoke.mjs'
+      - 'web/game.js'
+      - 'web/index.html'
+      - 'server.py'
+      - 'compose.yaml'
       - 'web/engine/model_fit.js'
       - '.github/workflows/game-full-checks.yml'
 permissions:

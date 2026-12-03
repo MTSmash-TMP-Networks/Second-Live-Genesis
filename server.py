@@ -47,6 +47,13 @@ LEGACY_SCAN_FILES = frozenset((
     '/panorama-flow.js','/panorama.css','/app.js','/style.css',
 ))
 
+def hotel_tv_config(video_id):
+    """Only operator-selected YouTube video IDs, never arbitrary iframe URLs."""
+    value=video_id.strip() if isinstance(video_id,str) else ''
+    return {'youtubeVideoId':value if re.fullmatch(r'[A-Za-z0-9_-]{11}',value) else None,
+            'channel':'ntv Nachrichten'}
+
+
 def clean_location(value):
     if value is None:
         return None
@@ -444,7 +451,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Permissions-Policy", ("camera=(self), geolocation=(self), " if legacy_capture else "camera=(), geolocation=(), ") + "xr-spatial-tracking=(self)")
-            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            tv=hotel_tv_config(os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID'))
+            frames="https://www.youtube-nocookie.com" if tv['youtubeVideoId'] else "'none'"
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src "+frames)
 
         def send_data(self, status, body: bytes, content_type="application/json; charset=utf-8", cache_control="no-store"):
             self.send_response(status)
@@ -689,6 +698,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     self.send_data(200,room_models.get(owner,identifier),'model/gltf-binary')
                 except CaptureError as e:self.send_json(e.status,capture_error_body(e))
                 except (OSError,sqlite3.Error):self.send_json(503,{'error':'Modellspeicher nicht verfuegbar'})
+            elif path == "/api/hotel/tv":
+                if self.require_game():
+                    self.send_json(200,hotel_tv_config(os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID')))
             elif path == "/api/game":
                 if self.require_game():
                     def room_state():

@@ -218,3 +218,6 @@ body:has(#phone:not([hidden])) #free-hud{display:none!important}
 @media(max-height:500px){.mobile #vehicle-gauge{bottom:145px;transform:scale(.58)}}
 
 #npc-social-dialogue{position:absolute;z-index:2;left:50%;bottom:16%;transform:translateX(-50%);padding:7px 14px;max-width:70vw;border-radius:8px;color:#f5f5f5;background:#101820d6;text-align:center;pointer-events:none;font-size:14px}#npc-social-dialogue[hidden],.xr-playing #npc-social-dialogue,body:has(#phone:not([hidden])) #npc-social-dialogue{display:none!important}
+
+/* Native modal keeps the standard external player visible and usable. */
+#hotel-tv{box-sizing:border-box;width:min(760px,96vw);max-height:92vh;overflow:auto;background:#18202a;color:#f2f4f6;border:1px solid #576779;border-radius:12px;padding:20px;z-index:1000}#hotel-tv::backdrop{background:#000b}#hotel-tv header{display:flex;justify-content:space-between;align-items:center;gap:12px}#hotel-tv h2{margin:0}#hotel-tv button{padding:10px 14px;cursor:pointer}#hotel-tv a{color:#abd7ff}#hotel-tv-player iframe{display:block;width:100%;height:auto;min-width:200px;min-height:200px;aspect-ratio:16/9;border:0;margin-top:12px}#hotel-tv-player:empty{display:none}
