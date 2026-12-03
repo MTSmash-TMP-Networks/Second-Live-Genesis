@@ -857,6 +857,23 @@ class FreeWorld:
 
     def toggle_village_door(self,row,data,now):
         key=data.get('id')
+        site=self.village.construction
+        if site and key==site['id'] and site.get('door'):
+            door=site['door'];opened=not door['open']
+            need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+            eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+            need(any(distance_to_box(eye,*b)<=3.2 for b in door['triggers']),'Tuer ausser Reichweite')
+            tiles=self.village.cabin_colliders(opened)
+            for actor in [*self.players.values(),*self.village.npcs]:
+                if actor.get('vehicle') or actor.get('hp',100)<=0:continue
+                b,d=self.body_box(actor['position'])
+                need(not any(walker_overlap(b,d,t) for t in tiles),'Tuerdurchgang blockiert',409)
+            for car in self.traffic.cars.values():
+                if car.get('towed'):continue
+                need(not any(vehicle_solid_intersects(car['position'],car['yaw'],t,car) for t in tiles),'Tuerdurchgang blockiert',409)
+            self.village.set_cabin_door(opened)
+            self.revision+=1;row['edit_at']=now
+            return 'Tuer geoeffnet' if opened else 'Tuer geschlossen'
         need(isinstance(key,str) and key in self.village.structure.rows,'Tuer nicht vorhanden',404)
         building=self.village.structure.rows[key];door=building['door']
         need(door.get('enabled',True),'Originalmodell hat keine separat bedienbare Tuer',409)
