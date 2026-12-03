@@ -320,7 +320,11 @@ function installHospitalQa(){
   for(const candidate of candidates){
    const point=[candidate[0],freeGround(freeObstacles(freeState),candidate[0],player.y+.30,candidate[2]),candidate[2]];
    if(!clear(point)||freeWalkBlocked(freeState,...point))continue;
-   const route=approach(point);await walk(route);travelled.push(...route.slice(1));
+   // approach() yields while planning to keep the live world lease active.
+   // Wait for that real path before passing it to the movement protocol.
+   const route=await approach(point);
+   if(!Array.isArray(route)||route.length<2)throw Error('Reception observation route was not resolved');
+   await walk(route);travelled.push(...route.slice(1));
    if(clear(position()))return {position:position(),returnPath:travelled.reverse()};
   }
   throw Error('No physically reachable reception observation point clear of live avatars');
