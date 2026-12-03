@@ -178,7 +178,7 @@ export function nativeDoorName(name,roller=false){
  const words=n.split(/[^a-z0-9]+/).filter(Boolean);
  return words.includes('door')&&words.some(w=>['front','entry','entrance','main','exterior','external','leaf','panel','slide','sliding','automatic','left','right','l','r','glass'].includes(w));
 }
-export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null}={}){
+export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null,elevated=false}={}){
  root.updateWorldMatrix(true,true);
  const bounds=visibleModelBounds(root),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),across=axis==='x'?'z':'x',out=[];
  root.traverseVisible(o=>{
@@ -187,7 +187,7 @@ export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null}=
   const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
   if(s.y<.85||s.y>(roller?6:3.8)||s[across]<.32||s[across]>(roller?8:4.8)||s[axis]>Math.max(roller?.65:.45,s[across]*(roller?.40:.32)))return;
   if(side*(c[axis]-center[axis])<size[axis]*(roller?.08:.06))return;
-  if(b.min.y>bounds.min.y+Math.max(.8,size.y*.18))return;
+  if(elevated?b.min.y<bounds.min.y+1.6:b.min.y>bounds.min.y+Math.max(.8,size.y*.18))return;
   out.push({node:o,box:b});
  });
  return out;
@@ -195,8 +195,8 @@ export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null}=
 // Exact original nodes are reparented to transform-only pivots. No new
 // geometry or materials are introduced. Roll-up leaves compress towards
 // their original top edge instead of cutting the walls of the whole garage.
-export function mountNativeDoors(root,{axis='x',side=1,kind='house',motion=1,names=null}={}){
- const roller=kind==='workshop',leaves=nativeDoorLeaves(root,{axis,side,roller,names}),across=axis==='x'?'z':'x',acrossSign=axis==='x'?-side:side,doors=[];
+export function mountNativeDoors(root,{axis='x',side=1,kind='house',motion=1,names=null,elevated=false}={}){
+ const roller=kind==='workshop',leaves=nativeDoorLeaves(root,{axis,side,roller,names,elevated}),across=axis==='x'?'z':'x',acrossSign=axis==='x'?-side:side,doors=[];
  leaves.sort((a,b)=>acrossSign*(a.box.getCenter(new THREE.Vector3())[across]-b.box.getCenter(new THREE.Vector3())[across]));
  for(const [i,leaf] of leaves.entries()){
   const b=leaf.box,s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3()),pivot=new THREE.Group();
@@ -699,21 +699,24 @@ export function nativeInteriorProfile(root,id,floor){
 // Prepare only the measured entrance of the pinned site cabin, preserving
 // every surrounding original mesh, material and UV. Probe after moving the
 // actual leaf; if a fixed skin crosses the doorway, cut just that aperture.
-export function constructionCabinProfile(root){
+function constructionCabinEntrance(root,elevated=false){
  root.updateWorldMatrix(true,true);
  const outer=visibleModelBounds(root),size=outer.getSize(new THREE.Vector3()),center=outer.getCenter(new THREE.Vector3());
  const candidates=[],norm=n=>String(n||'').toLowerCase().replace(/\.\d{3}$/,'');
  root.traverseVisible(node=>{
   const name=norm(node.name);
-  if(name!=='door_lower')return; // verified original main entrance; do not select a toilet or partial leaf
+  // Upper entry may use a different exporter spelling. Select only a
+  // complete exterior door node, not toilet doors, trim or a mesh primitive.
+  if(elevated){if(!/door/.test(name)||/toilet|mesh|handle|frame|hinge|knob|trim|lower/.test(name))return;}
+  else if(name!=='door_lower')return;
   const b=visibleModelBounds(node),s=b.getSize(new THREE.Vector3());
   if(!b.isEmpty())console.log('Cabin door candidate:',node.name,b.min.toArray(),s.toArray());
-  if(b.isEmpty()||b.min.y>outer.min.y+Math.max(.8,size.y*.18)||s.y<1.6||s.y>3.1)return;
+  if(b.isEmpty()||(elevated?b.min.y<outer.min.y+1.6:b.min.y>outer.min.y+Math.max(.8,size.y*.18))||s.y<1.6||s.y>3.1)return;
   const axis=s.x<s.z?'x':'z',across=axis==='x'?'z':'x';
   if(s[across]<.66||s[across]>2.5||s[axis]>.45)return;
   const side=b.getCenter(new THREE.Vector3())[axis]>=center[axis]?1:-1;
   if(Math.abs(b.getCenter(new THREE.Vector3())[axis]-center[axis])<size[axis]*.06)return;
-  candidates.push({name,axis,side,b,priority:/lower|ground|entry|entrance/.test(name)?1:0});
+  candidates.push({name,axis,side,b,priority:(elevated?/upper|upstairs|top|high/:/lower|ground|entry|entrance/).test(name)?1:0});
  });
  candidates.sort((a,b)=>b.priority-a.priority||a.b.min.y-b.b.min.y);
  const ray=new THREE.Raycaster(),opts=[];
@@ -730,8 +733,9 @@ export function constructionCabinProfile(root){
      let clear=true;
      for(const y of [.22,.80,1.52]){
       const p=new THREE.Vector3(),d=new THREE.Vector3();
-      p[axis]=front+side*.65;p[across]=u;p.y=floor+y;d[axis]=-side;
-      ray.set(p,d);ray.near=0;ray.far=.65+s[axis]+.72;
+      const outside=elevated?.30:.65;
+      p[axis]=front+side*outside;p[across]=u;p.y=floor+y;d[axis]=-side;
+      ray.set(p,d);ray.near=0;ray.far=outside+s[axis]+.72;
       const hit=ray.intersectObjects(meshes,false).find(h=>h.face);
       if(hit){clear=false;blockers.add(hit.object.name);}
      }
@@ -764,25 +768,43 @@ export function constructionCabinProfile(root){
    for(const motion of [1,-1]){
     const trial=root.clone(true);
     for(const spec of repairs)applyNativeAperture(trial,spec);
-    const doors=mountNativeDoors(trial,{axis,side,motion,names,kind:'house'});if(!doors.length)continue;
+    const doors=mountNativeDoors(trial,{axis,side,motion,names,kind:'house',elevated});if(!doors.length)continue;
     poseNativeDoors(doors,true);
     const result=scan(trial);
     console.log('Cabin entrance probe:',name,axis,side,motion,'cut',repairs.map(r=>r.node),'width',result.width,'blockers',result.blockers);
-    if(result.width>=.58)opts.push({name,names,axis,side,motion,width:result.width,repairs});
+    if(result.width>=.58)opts.push({name,names,axis,side,motion,width:result.width,repairs,elevated,priority:candidate.priority});
    }
    if(opts.some(o=>o.name===name))break;
   }
  }
- opts.sort((a,b)=>a.repairs.length-b.repairs.length||b.width-a.width);
+ opts.sort((a,b)=>b.priority-a.priority||a.repairs.length-b.repairs.length||b.width-a.width);
  const best=opts[0];if(!best)return null;
- const closed=root.clone(true),opened=root.clone(true);
- for(const spec of best.repairs){applyNativeAperture(closed,spec);applyNativeAperture(opened,spec);}
- const leaves=nativeDoorLeaves(closed,best);
+ const leaves=nativeDoorLeaves(root,best);
  const bounds=leaves.map(({box})=>[box.min.toArray(),box.getSize(new THREE.Vector3()).toArray()]);
  if(!bounds.length)return null;
- const doors=mountNativeDoors(opened,{...best,kind:'house'});if(!doors.length)return null;
- poseNativeDoors(doors,true);opened.updateMatrixWorld(true);
- return {...best,bounds,closed:constructionFrameColliders(closed,[.10,.10,.10]),opened:constructionFrameColliders(opened,[.10,.10,.10])};
+ return {...best,bounds};
+}
+
+// Precompute only at asset build. Four independent states preserve the
+// actual stair treads, landing, railings and both moving original leaves.
+// At runtime only ONE tile set is active and transmitted to clients.
+export function constructionCabinProfile(root){
+ const lower=constructionCabinEntrance(root,false),upper=constructionCabinEntrance(root,true);
+ if(!lower||!upper)return null;
+ const states=[];
+ for(let mask=0;mask<4;mask++){
+  const trial=root.clone(true),owned=[];
+  try{
+   for(const door of [lower,upper])for(const spec of door.repairs)owned.push(...applyNativeAperture(trial,spec));
+   for(const [i,door] of [lower,upper].entries()){
+    const leaves=mountNativeDoors(trial,{...door,kind:'house'});if(!leaves.length)return null;
+    poseNativeDoors(leaves,!!(mask&(1<<i)));
+   }
+   trial.updateMatrixWorld(true);
+   states.push(constructionFrameColliders(trial,[.10,.10,.10]));
+  }finally{for(const g of owned)g.dispose();}
+ }
+ return {...lower,upper,closed:states[0],opened:states[1],upperOpened:states[2],bothOpened:states[3]};
 }
 
 export function constructionFrameColliders(root,step=[.225,.125,.225]){
