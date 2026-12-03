@@ -9,7 +9,7 @@ import fs from 'node:fs/promises';
 const origin=new URL(process.argv[2]||'http://127.0.0.1:8765').origin;
 const output='test-results/hospital';
 await fs.mkdir(output,{recursive:true});
-const errors=[],graphicsErrors=[],external=[],assetErrors=[],captures=[],doorChecks=[];
+const errors=[],graphicsErrors=[],external=[],assetErrors=[],captures=[],doorChecks=[],repairChecks=[];
 let lastSnapshot=null,captureBusy=false;
 const deadline=async(label,ms,operation)=>{
  let timer;
@@ -240,8 +240,94 @@ function installHospitalQa(){
    applyFreeSnapshot(s,result);return snapshot();
   }finally{if(s)s.editing=false;}
  }
+ function doorVisibility(id){
+  const module=freeView?.traffic?.medical?.interiorModules.get(id),camera=renderer.camera;
+  if(!module)return [];
+  freeView.scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);
+  const meshes=[];
+  freeView.traffic.medical.station.traverseVisible(node=>{if(node.isMesh)meshes.push(node);});
+  const ray=new freeView.impactMarks.ray.constructor(),eye=camera.getWorldPosition(camera.position.clone());
+  const translucent=hit=>{const mat=Array.isArray(hit.object.material)?hit.object.material[hit.face?.materialIndex||0]:hit.object.material;return mat?.visible===false||(mat?.transmission||0)>.5||mat?.transparent&&mat.opacity<.65;};
+  return (module.userData.hospitalDoors||[]).map(door=>{
+   const leaf=door.leaf||door.node||door.pivot,originals=new Set();leaf.traverseVisible(node=>{if(node.isMesh)originals.add(node);});
+   let samples=0,visible=0;
+   for(const mesh of originals){
+    const geometry=mesh.geometry,positions=geometry.attributes.position,index=geometry.index,count=index?.count||positions.count;
+    // Sample actual triangle centroids, including the frame and handles.
+    // The test fails if the leaf has moved into an opaque wall even when
+    // its pivot still animates and the original meshes remain attached.
+    const stride=Math.max(1,Math.ceil(count/3/36));
+    for(let triangle=0;triangle<count/3;triangle+=stride){
+     const point=eye.clone().set(0,0,0);
+     for(let v=0;v<3;v++)point.add(eye.clone().fromBufferAttribute(positions,index?index.getX(triangle*3+v):triangle*3+v));
+     point.multiplyScalar(1/3).applyMatrix4(mesh.matrixWorld);
+     const screen=point.clone().project(camera);
+     if(Math.abs(screen.x)>.98||Math.abs(screen.y)>.98||screen.z<-1||screen.z>1)continue;
+     samples++;
+     const direction=point.clone().sub(eye),distance=direction.length();ray.set(eye,direction.normalize());ray.far=distance+.02;
+     const hit=ray.intersectObjects(meshes,false).find(hit=>originals.has(hit.object)||!translucent(hit));
+     if(hit&&originals.has(hit.object))visible++;
+    }
+   }
+   return {name:leaf.name,meshes:originals.size,samples,visible};
+  });
+ }
+ async function furnitureRepairCycle(moduleId){
+  const module=()=>freeState.hospital.interior.find(row=>row.id===moduleId);
+  const object=id=>freeView.traffic.medical.interiorModules.get(moduleId)?.userData.hospitalObjects?.get(id);
+  const signature=entry=>entry.nodes.flatMap(node=>{
+   const ids=[];node.traverse(mesh=>{if(mesh.isMesh&&!mesh.userData.impactDecal)ids.push([mesh.uuid,mesh.geometry.uuid,...(Array.isArray(mesh.material)?mesh.material:[mesh.material]).map(material=>material.uuid)].join(':'));});return ids;
+  }).sort();
+  let selected=null;
+  const candidates=(module()?.parts||[]).filter(part=>part.furniture&&part.hp===100&&part.bounds[0][1]<player.y+1.6)
+   .sort((a,b)=>distance(a.bounds[0],position())-distance(b.bounds[0],position()));
+  for(const part of candidates){
+   for(const piece of part.pieces||[{bounds:part.bounds}]){
+    const [b,s]=piece.bounds,point=b.map((v,i)=>v+s[i]/2);
+    if(distance(playerEye(),point)>FREE_LAYOUT.reach)continue;
+    look(point);
+    if(freeRay(playerEye(),dir(),freeObstacles(freeState),FREE_LAYOUT.reach,false,freeState.terrain)?.id!==part.id)continue;
+    // Keep this repair acceptance test independent of NPC combat/movement.
+    const people=(freeState.npcs||[]).concat(freeState.peers||[]).filter(n=>n.hp>0).map(n=>({id:n.slot,hp:100,bounds:[[n.position[0]-.35,n.position[1],n.position[2]-.35],[.7,1.9,.7]]}));
+    if(freeRay(playerEye(),dir(),people,distance(playerEye(),point),false))continue;
+    selected={id:part.id,point};break;
+   }
+   if(selected)break;
+  }
+  if(!selected)throw Error('No reachable original hospital furnishing for live damage/repair acceptance: '+moduleId);
+  const before=signature(object(selected.id)),hp=[];
+  if(!before.length)throw Error('Original furnishing has no real meshes');
+  chooseWeapon('rifle');
+  for(let i=0;i<3;i++){
+   look(selected.point);await freeEdit('pulse','rifle');
+   const current=module().parts.find(part=>part.id===selected.id);hp.push(current.hp);
+   if(current.hp<=0)break;
+   await sleep(550);
+  }
+  if(hp.at(-1)!==0||object(selected.id).nodes.some(node=>node.visible))throw Error('Destroyed furnishing did not disappear independently: '+JSON.stringify({selected,hp}));
+  if(freeObstacles(freeState).some(part=>part.id===selected.id))throw Error('Destroyed furnishing still has live collision');
+  chooseWeapon('none');look(selected.point);
+  if(freeRepairTarget(freeState)?.id!==selected.id)throw Error('Destroyed original cannot be targeted by the real R action');
+  await sleep(150);await freeEdit('repair');
+  const restored=module().parts.find(part=>part.id===selected.id),after=signature(object(selected.id));
+  if(restored.hp!==100||object(selected.id).nodes.some(node=>!node.visible)||JSON.stringify(before)!==JSON.stringify(after))throw Error('Repair did not restore the same original furnishing meshes/materials');
+  if(!freeObstacles(freeState).some(part=>part.id===selected.id))throw Error('Repaired original collision is missing');
+  return {id:selected.id,hp,restoredHp:restored.hp,originalMeshes:before.length,sameOriginals:true,collisionRestored:true};
+ }
+ async function observationPoint(candidates){
+  const travelled=[position()];
+  const clear=point=>!(freeState.npcs||[]).concat(freeState.peers||[]).some(n=>n.hp>0&&!n.vehicle&&Math.abs(n.position[1]-point[1])<2.1&&Math.hypot(n.position[0]-point[0],n.position[2]-point[2])<1.8);
+  for(const candidate of candidates){
+   const point=[candidate[0],freeGround(freeObstacles(freeState),candidate[0],player.y+.30,candidate[2]),candidate[2]];
+   if(!clear(point)||freeWalkBlocked(freeState,...point))continue;
+   const route=approach(point);await walk(route);travelled.push(...route.slice(1));
+   if(clear(position()))return {position:position(),returnPath:travelled.reverse()};
+  }
+  throw Error('No physically reachable reception observation point clear of live avatars');
+ }
  Object.defineProperty(window,'__hospitalQa',{value:Object.freeze({snapshot,join,approach,walk,toggleDoor,look,beginFrames,endFrames,
   camera:target=>{look(target);return snapshot();},
+  doorVisibility,furnitureRepairCycle,observationPoint,
   doorState:id=>{const d=doors().find(d=>d.id===id),m=freeView?.traffic?.medical?.interiorModules.get(id);return d&&{open:d.door.open,position:position(),leaves:(m?.userData.hospitalDoors||[]).map(leaf=>({position:leaf.pivot.position.toArray(),quaternion:leaf.pivot.quaternion.toArray()}))};}
  })});
 }
@@ -377,11 +463,13 @@ async function assertDoorMotion(id){
  await page.evaluate(id=>window.__hospitalQa.toggleDoor(id,true),id);
  await renderedPhase(()=>page.waitForFunction(({id,closed})=>{
   const state=window.__hospitalQa.doorState(id);
-  return state?.open&&state.leaves.every((leaf,i)=>Math.hypot(...leaf.position.map((v,j)=>v-closed.leaves[i].position[j]))>.15);
+  return state?.open&&state.leaves.every((leaf,i)=>Math.abs(leaf.quaternion.reduce((sum,v,j)=>sum+v*closed.leaves[i].quaternion[j],0))<.96);
  },{id,closed},{timeout:45000}));
  const opened=await page.evaluate(id=>window.__hospitalQa.doorState(id),id);
- doorChecks.push({id,closed,opened});
- console.log('Shared hospital door and actual original leaf animation verified:',id);
+ const visibility=await page.evaluate(id=>window.__hospitalQa.doorVisibility(id),id);
+ assert.ok(visibility.length&&visibility.every(leaf=>leaf.meshes>0&&leaf.samples>0&&leaf.visible>0),'Opened original entrance leaves must remain visible outside their walls: '+JSON.stringify(visibility));
+ doorChecks.push({id,closed,opened,visibility});
+ console.log('Shared hospital door, native hinge animation and visible original leaves verified:',id);
 }
 
 try{
@@ -446,13 +534,24 @@ try{
  const entryDoor=(await read()).nearbyDoors.find(d=>d.id==='hospital-module:entry');
  assert.ok(entryDoor,'Main entrance must be reachable from outside');
  await assertDoorMotion(entryDoor.id);
+ await capture('01b-open-entrance-outside',aim);
+ await walk(routes.entry,'main-entrance-visible-leaves-inside');
+ await capture('01c-open-entrance-inside',worldPoint([0,1.4,.25],offset));
+ const insideVisibility=await page.evaluate(id=>window.__hospitalQa.doorVisibility(id),entryDoor.id);
+ assert.ok(insideVisibility.length&&insideVisibility.every(leaf=>leaf.visible>0),'Opened original entrance must also remain visible from inside: '+JSON.stringify(insideVisibility));
+ doorChecks.at(-1).insideVisibility=insideVisibility;
+ await walk(reversed(routes.entry),'main-entrance-return-to-approach');
  await walk(routes.reception,'main-entrance-to-reception');
  const receptionModule=station.interior.find(item=>item.asset==='hospital-reception');
  assert.ok(receptionModule,'Original reception furnishing required');
  const receptionSize=profile.modules['hospital-reception'].size;
+ const observation=await page.evaluate(points=>window.__hospitalQa.observationPoint(points),[[-4,-3],[-3.5,-2.5],[-4.5,-3.5],[-3,-3.5]].map(([x,z])=>worldPoint([x,layout.levels[0],z],offset)));
+ console.log('Physically reached unobstructed reception observation point:',JSON.stringify(observation.position));
  // This clear view covers the curved desk, chair and west divider. Aiming at
  // the module's bounding-box centre faces the nearby opaque divider instead.
  await capture('02-reception',[receptionModule.position[0]-receptionSize[0]*.40,receptionModule.position[1]+1.25,receptionModule.position[2]]);
+ await capture('02b-floor-seams',worldPoint([-4,layout.levels[0],0],offset));
+ await walk(observation.returnPath,'foyer-observation-to-reception');
  await walk(reversed(routes.reception),'reception-to-entry');
  for(const [index,name] of [wards[0],wards.at(-1)].entries()){
   await walk(routes[name],'entry-to-'+name);
@@ -463,6 +562,10 @@ try{
   const item=station.interior.find(item=>item.id==='hospital-module:'+name);
   assert.ok(item,'Original ward module missing');
   await capture(index?'04-upper-ward':'03-ground-ward',item.position.map((v,i)=>v+(i===1?1.25:0)));
+  if(!index){
+   const repair=await page.evaluate(id=>window.__hospitalQa.furnitureRepairCycle(id),item.id);
+   repairChecks.push(repair);console.log('Real hospital furniture damage and R repair:',JSON.stringify(repair));
+  }
   await walk(reversed(routes[name]),name+'-to-entry');
  }
  const final=await renderedPhase(stableFrame);
@@ -472,11 +575,11 @@ try{
  assert.ok(gl,'Actual game WebGL2 context required');
  assert.deepEqual(errors,[],'Uncaught full-game browser error');assert.deepEqual(graphicsErrors,[],'CSP/WebGL error');
  assert.deepEqual(assetErrors,[],'Original hospital asset failure');assert.deepEqual(external,[],'Game assets must remain local');
- await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'passed',levels:layout.levels,moduleCount:initial.modules.length,doorChecks,captures,final,errors,graphicsErrors,assetErrors,external},null,2));
+ await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'passed',levels:layout.levels,moduleCount:initial.modules.length,doorChecks,repairChecks,captures,final,errors,graphicsErrors,assetErrors,external},null,2));
  console.log('Actual full-game hospital: original single building, reception, lower/upper wards, shared door animation and server-accepted stair traversal verified.');
 }catch(error){
  const diagnostic=await deadline('Hospital failure diagnostics',15000,read).catch(()=>lastSnapshot);
- await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'failed',error:String(error),diagnostic,doorChecks,captures,errors,graphicsErrors,assetErrors,external},null,2));
+ await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'failed',error:String(error),diagnostic,doorChecks,repairChecks,captures,errors,graphicsErrors,assetErrors,external},null,2));
  console.error('Hospital browser regression:',String(error),JSON.stringify({position:diagnostic?.position,notice:diagnostic?.notice,errors,graphicsErrors,assetErrors}));
  if(!captureBusy&&diagnostic?.scene==='free-world')await capture('failure').catch(()=>{});
  throw error;

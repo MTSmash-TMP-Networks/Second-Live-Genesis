@@ -7,7 +7,7 @@ from pathlib import Path
 MODULES = ('server.py', 'updater_api.py', 'wall_damage.py', 'world_capture.py', 'hotel_lobby.py', 'game_accounts.py',
            'room_models.py', 'free_world.py', 'free_terrain.py', 'free_traffic.py',
            'traffic_flow.py', 'vehicle_handling.py', 'vehicle_dynamics.py', 'vehicle-handling.json', 'vehicle_service.py', 'medical_service.py',
-           'service_damage.py', 'village_maintenance.py', 'village.py', 'village_event.py', 'village_structure.py',
+           'hospital_damage.py', 'service_damage.py', 'village_maintenance.py', 'village.py', 'village_event.py', 'village_structure.py',
            'village_assets.py', 'runtime_permissions.py')
 REQUIRED_WEB = ('index.html', 'game.js', 'audio.js', 'updater.js', 'free-world-transport.js', 'free-world-worker.js',
                 'engine/renderer.bundle.js', 'engine/wall_layout.json', 'engine/hotel_layout.json', 'engine/lobby_layout.json', 'engine/character_options.json', 'engine/free_world_layout.json', 'engine/free_terrain_layout.json', 'engine/building_layout.json',

@@ -59,6 +59,9 @@ function availableModels(){
  return manifestPromise;
 }
 const box=new RoundedBoxGeometry(1,1,1,3,.08);
+// Architectural joins require eight exact corners. Vehicle body geometry
+// remains rounded and must never be stretched into a hospital floor cell.
+const hospitalArchitectureBox=new THREE.BoxGeometry(1,1,1);
 // Rounded tire shoulders, recessed alloy rims and actual spokes.
 const tire=new THREE.LatheGeometry([[.22,-.116],[.28,-.116],[.32,-.106],[.34,-.075],[.345,-.045],[.345,.045],[.34,.075],[.32,.106],[.28,.116],[.22,.116],[.22,-.116]].map(v=>new THREE.Vector2(...v)),40);tire.rotateZ(Math.PI/2);
 const hub=new THREE.CylinderGeometry(.20,.20,.215,32);hub.rotateZ(Math.PI/2);
@@ -1621,7 +1624,7 @@ export function attachServiceBeacons(model,metric,medical){
  return {mode:'roof',materials:[m],anchors:[anchor.position],fixture:mesh};
 }
 export class VehicleServiceView{
- constructor(scene,medical=false,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;this.rescueCrew=[];this.interiorModules=new Map();this.interiorLights=[];this.interiorLightAnchors=[];this.interiorLightingActive=false;this.interiorLightAt=-Infinity;}
+ constructor(scene,medical=false,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;this.rescueCrew=[];this.interiorModules=new Map();this.interiorArchitecture=new Map();this.interiorLights=[];this.interiorLightAnchors=[];this.interiorLightingActive=false;this.interiorLightAt=-Infinity;}
  sync(station,row,trafficTime,received){
   const key=station?JSON.stringify([station.id,station.origin]):null;
   if(key!==this.stationKey){
@@ -1660,11 +1663,25 @@ export class VehicleServiceView{
     }
     this.scene.add(root);this.station=root;if(this.medical)this.createAmbulance();else this.createTruck();
     if(this.medical&&station.interior?.length){
-     const materials=new Map();
+     const batches=new Map();
      for(const a of station.interiorArchitecture||[]){
-      const [b,s]=a.bounds,p=b.map((v,i)=>v+s[i]/2-station.origin[i]);
-      if(!materials.has(a.color)){const m=new THREE.MeshStandardMaterial({color:a.color,roughness:.8});materials.set(a.color,m);this.owned.push(m);}
-      const mesh=solid(root,materials.get(a.color),p,s,coarseBox);mesh.castShadow=false;mesh.receiveShadow=true;
+      if(!batches.has(a.color))batches.set(a.color,[]);batches.get(a.color).push(a);
+     }
+     for(const [color,parts] of batches){
+      const material=new THREE.MeshStandardMaterial({color,roughness:.8});this.owned.push(material);
+      // Exact square corners meet without stretched prop bevels. Local
+      // repair cells share one draw per material, including all six floors.
+      const mesh=new THREE.InstancedMesh(hospitalArchitectureBox,material,parts.length);
+      mesh.name='Hospital architecture '+color;mesh.castShadow=false;mesh.receiveShadow=true;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);root.add(mesh);this.owned.push(mesh);
+      for(const [index,part] of parts.entries()){
+       const [b,s]=part.bounds,p=b.map((v,i)=>v+s[i]/2-station.origin[i]);
+       const matrix=new THREE.Matrix4().compose(new THREE.Vector3(...p),new THREE.Quaternion(),new THREE.Vector3(...s));
+       const hidden=matrix.clone().scale(new THREE.Vector3(0,0,0));
+       mesh.setMatrixAt(index,(part.hp??100)>0?matrix:hidden);
+       this.interiorArchitecture.set(part.id,{mesh,index,matrix,hidden,part,proxy:null,intact:(part.hp??100)>0});
+      }
+      mesh.computeBoundingSphere();mesh.computeBoundingBox();
      }
      for(const item of station.interior){const node=createHospitalModule(item,station.origin);root.add(node);this.interiorModules.set(item.id,node);this.interiorLightAnchors.push(item.position.map((v,i)=>v-station.origin[i]+(i===1?2.45:0)));}
      for(let i=0;i<4;i++){const light=new THREE.PointLight(0xfff5e5,0,9,2);light.castShadow=false;this.interiorLights.push(light);this.owned.push(light);}
@@ -1734,7 +1751,7 @@ export class VehicleServiceView{
  }
  updateStationDamage(){
   if(!this.stationRow)return;
-  const key=JSON.stringify([this.stationRow.parts.map(p=>[p.id,p.hp]),[...this.stationModels.keys()]]);
+  const key=JSON.stringify([this.stationRow.parts.map(p=>[p.id,p.hp]),(this.stationRow.interiorArchitecture||[]).map(p=>[p.id,p.hp]),[...this.stationModels.keys()]]);
   if(this.stationDamageKey===key)return;this.stationDamageKey=key;
   for(const [name,model] of this.stationModels){
    model.visible=true;this.stationMasks.get(name)?.update(this.stationRow.parts.filter(p=>!p.asset));
@@ -1747,6 +1764,12 @@ export class VehicleServiceView{
    e.mesh.visible=hp>0&&!replaced&&(part.asset?!!model:(!nativeExpected||!!model||/forecourt|bay-line-|parking-line-/.test(part.id)));
    e.debris.visible=!!part.solid&&!part.asset&&hp<=0;
    e.material.color.copy(e.original).multiplyScalar(.50+.50*hp/100);
+  }
+  for(const part of this.stationRow.interiorArchitecture||[]){
+   const entry=this.interiorArchitecture.get(part.id);if(!entry)continue;
+   const intact=(part.hp??100)>0,wasIntact=entry.intact;entry.part=part;entry.intact=intact;
+   if(intact!==wasIntact){entry.mesh.setMatrixAt(entry.index,intact?entry.matrix:entry.hidden);entry.mesh.instanceMatrix.needsUpdate=true;}
+   if(entry.proxy)entry.proxy.visible=intact;
   }
   for(const [name,sign] of this.stationSigns){
    const hp=this.stationRow.parts.find(p=>p.id===sign.part)?.hp??100;
@@ -1761,15 +1784,35 @@ export class VehicleServiceView{
   }
  }
  partTarget(id){
+  const architecture=this.interiorArchitecture.get(id);if(architecture&&(architecture.part.hp??100)>0)return this.architectureTarget(architecture);
+  for(const module of this.interiorModules.values()){
+   const object=module.userData.hospitalObjects?.get(id);if(object&&(object.part.hp??100)>0)return object.nodes.find(n=>n.visible)||null;
+  }
   const e=this.partMeshes.get(id);if(!e||!e.mesh.visible)return null;
   return e.mesh;
  }
  impactTarget(id){
+  const architecture=this.interiorArchitecture.get(id);
+  if(architecture)return (architecture.part.hp??100)>0?[{root:this.architectureTarget(architecture),kind:'wall',version:architecture.part.hp}]:[];
+  for(const module of this.interiorModules.values()){
+   const object=module.userData.hospitalObjects?.get(id);
+   if(object)return (object.part.hp??100)>0?object.nodes.filter(n=>n.visible).map(root=>({root,kind:'wall',version:object.part.hp})):[];
+  }
   const e=this.partMeshes.get(id),part=this.stationRow?.parts.find(p=>p.id===id);
   if(!part||(part.hp??100)<=0)return [];
   if(e?.mesh.visible)return [{root:e.mesh,kind:'wall'}];
   const name=servicePartGroup(part),root=this.stationModels.get(name),mask=this.stationMasks.get(name);
   return root?.visible?[{root,kind:'wall',accept:p=>!mask||mask.intact(p),version:this.stationDamageKey}]:[];
+ }
+ architectureTarget(entry){
+  if(!entry.proxy){
+   // DecalGeometry projects onto one ordinary mesh. Allocate its exact
+   // per-cell proxy only after a hit; the proxy material makes no draw.
+   const material=new THREE.MeshBasicMaterial();material.visible=false;this.owned.push(material);
+   const proxy=new THREE.Mesh(hospitalArchitectureBox,material);proxy.name='Hospital impact '+entry.part.id;
+   proxy.matrix.copy(entry.matrix);proxy.matrixAutoUpdate=false;this.station.add(proxy);entry.proxy=proxy;
+  }
+  return entry.proxy;
  }
  updateVehicleDamage(row){
   if(this.vehicleModel){applyVehicleDamage(this.vehicleModel,row);}
@@ -1979,7 +2022,7 @@ export class VehicleServiceView{
   this.rescueCrew=[];
   removeVehicleContactShadow(this.contactShadow);this.contactShadow=null;this.shadowPrepared=false;this.shadowModel=null;
   if(this.driver)disposeCharacter(this.driver);this.driver=null;this.driverSignature=null;this.driverPoseKey=null;
-  this.station?.removeFromParent();this.truck?.removeFromParent();this.interiorModules.clear();this.interiorLights=[];this.interiorLightAnchors=[];this.interiorLightingActive=false;this.interiorLightAt=-Infinity;
+  this.station?.removeFromParent();this.truck?.removeFromParent();this.interiorModules.clear();this.interiorArchitecture.clear();this.interiorLights=[];this.interiorLightAnchors=[];this.interiorLightingActive=false;this.interiorLightAt=-Infinity;
   disposeCockpit(this.vehicleModel?.cockpit);this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.stationMasks.clear();this.stationSigns.clear();this.partMeshes.clear();this.modelStatus={};this.modelErrors={};this.retryModels.clear();this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
   for(const r of this.owned)r.dispose?.();
   this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;

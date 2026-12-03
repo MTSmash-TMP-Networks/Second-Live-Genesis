@@ -22,9 +22,10 @@ def horizontal_distance(p,part):
 
 class FootRoute:
     """Incremental local A*: never run an entire search in a frame/poll."""
-    def __init__(self,world,start,part=None,destination=None,allow_doors=True,precision=STEP,exact=False,stop=0.):
+    def __init__(self,world,start,part=None,destination=None,allow_doors=True,precision=STEP,exact=False,stop=0.,max_distance=MAX_DISTANCE):
         self.world=world;self.origin=start[:];self.part=part;self.destination=destination
         self.step=precision;self.exact=exact;self.stop=stop;self.endpoint=None
+        self.max_distance=min(310.,max(MAX_DISTANCE,float(max_distance)))
         self.center=destination or [part['bounds'][0][i]+part['bounds'][1][i]/2 for i in range(3)]
         # Closed door leaves are traversable by a maintenance worker: the
         # walking step opens them through the ordinary authoritative door API.
@@ -32,7 +33,7 @@ class FootRoute:
         for o in world.solid_rows():
             if allow_doors and o.get('doorLeaf'):continue
             b,s=o['bounds']
-            if not all(b[i]-MAX_DISTANCE<=self.center[i]<=b[i]+s[i]+MAX_DISTANCE for i in (0,2)):continue
+            if not all(b[i]-self.max_distance<=self.center[i]<=b[i]+s[i]+self.max_distance for i in (0,2)):continue
             for i in range(math.floor((b[0]-.30)/BIN),math.floor((b[0]+s[0]+.30)/BIN)+1):
                 for j in range(math.floor((b[2]-.30)/BIN),math.floor((b[2]+s[2]+.30)/BIN)+1):
                     self.bins.setdefault((i,j),[]).append(o)
@@ -67,7 +68,7 @@ class FootRoute:
     def open(self,n):
         if n in self.cache:return self.cache[n]
         p=self.point(n);x,y,z=p
-        ok=max(abs(x),abs(z))<148. and math.hypot(x-self.center[0],z-self.center[2])<MAX_DISTANCE and self.world.terrain.water(x,z)<=y+.04
+        ok=max(abs(x),abs(z))<148. and math.hypot(x-self.center[0],z-self.center[2])<self.max_distance and self.world.terrain.water(x,z)<=y+.04
         if ok:
             ok=self.clear(p)
         self.cache[n]=ok;return ok
@@ -75,10 +76,19 @@ class FootRoute:
         return horizontal_distance(p,self.part) if self.part else math.hypot(p[0]-self.center[0],p[2]-self.center[2])
     def goal(self,p):
         if self.part:
-            if not .48<=self.heuristic(p)<=1.45:return False
+            distance=self.heuristic(p)
+            if distance>1.45:return False
+            floor=self.part.get('floorHeight')
+            if floor is not None and abs(p[1]-floor)>.45:return False
+            b,s=self.part['bounds']
+            # A floor can be rebuilt from a surviving landing/module floor.
+            # Its own footprint is safe only when the new surface remains
+            # below the worker's feet. Never work from the storey below.
+            floor_surface=self.part.get('repairSurface') and distance<.48 and b[1]+s[1]<=p[1]+.025
+            if distance<.48 and not floor_surface:return False
             # Don't work on furniture through a closed exterior wall. Walls
             # themselves can be approached from either side at ground level.
-            if self.part.get('furniture'):
+            if self.part.get('furniture') and not floor_surface:
                 origin=[p[0],p[1]+1.,p[2]];target=self.center
                 d=[b-a for a,b in zip(origin,target)];dist=math.sqrt(sum(v*v for v in d))
                 if dist>.01:
@@ -159,10 +169,16 @@ def navigation_snapshot(world):
     # Copy only data. Never pickle the live FreeWorld, locks, HTTP request,
     # player sessions, credentials, SQLite connections or mutable NPCs.
     v=world.village
+    medical=getattr(world,'medical',None)
+    hospital=None
+    if medical and medical.station and getattr(medical,'interior',None):
+        hospital={'bounds':medical.station['bounds'],
+                  'supports':medical.interior_solids()+[p for p in medical.station['parts']
+                      if p.get('nativeShell') and p.get('hp',100)>0]}
     return deepcopy({'terrain':world.terrain.doc,'rows':v.structure.rows,
                      'colliders':v.structure.colliders,
                      'construction':list(v.construction_solids()),
-                     'solids':list(world.solid_rows())})
+                     'solids':list(world.solid_rows()),'hospital':hospital})
 
 
 def solve_foot_snapshot(snapshot,start,options):
@@ -172,6 +188,14 @@ def solve_foot_snapshot(snapshot,start,options):
     village=SimpleNamespace(terrain=terrain,structure=SimpleNamespace(
         rows=snapshot['rows'],colliders=snapshot['colliders']))
     village.construction_solids=lambda:iter(snapshot['construction'])
+    hospital=snapshot.get('hospital')
+    if hospital:
+        from village_structure import construction_support
+        def hospital_support(x,z,reference):
+            b,s=hospital['bounds']
+            if not b[0]<=x<=b[0]+s[0] or not b[2]<=z<=b[2]+s[2]:return -math.inf
+            return max((construction_support(p,x,z,reference) for p in hospital['supports']),default=-math.inf)
+        village.medical=SimpleNamespace(interior_support=hospital_support)
     village.walk_height=MethodType(Village.walk_height,village)
     world=SimpleNamespace(terrain=terrain,village=village,
         solid_rows=lambda:iter(snapshot['solids']),
@@ -278,6 +302,9 @@ def navigation_route(world,start,**options):
 
 def open_navigation_doors(world,p,q,now):
     village=world.village;structure=getattr(village,'structure',None)
+    medical=getattr(world,'medical',None)
+    if medical and getattr(medical,'interior',None):
+        medical.open_interior_near(p)
     if structure is None:return
     for row in structure.rows.values():
         d=row['door'];b,s=d['bounds'];leaf=b[0]+s[0]/2
@@ -405,114 +432,318 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     return False
 
 class RepairCrew:
+    """One visible crew, shared by public buildings and street fixtures.
+
+    Targets retain their owning damage API. The crew cannot repair user
+    builds, borrow an occupied driver, or bypass a safe restoration check.
+    """
     def __init__(self,world):
-        self.world=world;self.next_scan=world.clock()+1.;self.quiet={};self.retry={};self.worker_retry={};self.job=None;self.reason='idle'
+        self.world=world;self.next_scan=world.clock()+1.;self.quiet={};self.retry={};self.worker_retry={}
+        self.job=None;self.reason='idle';self.pending=0;self.pending_at=0.;self.scan_cursor=0
+
     def damaged(self,building,now):
         self.quiet[building]=now+QUIET_SECONDS
+        self.next_scan=min(self.next_scan,now+.15)
+        self.pending_at=0.
         if self.job and self.job.get('building')==building:self.job['work']=0.
+
+    def targets(self):
+        w=self.world
+        for row in w.village.structure.rows.values():
+            if not row['damage']:continue
+            for part in w.village.structure.by_building[row['id']]:
+                if part.get('stage',0):yield {'source':'village','part':part,'building':part['building']}
+        service_damage=getattr(w,'service_damage',None)
+        if service_damage:
+            for service,part in service_damage.parts():
+                if part.get('hp',100)<100:
+                    yield {'source':'service','part':part,'building':'service:'+part['building'],'service':service}
+        for part in getattr(w,'street_furniture',{}).values():
+            if part.get('hp',100)<100:yield {'source':'street','part':part,'building':'street:'+part['id']}
+
+    def target(self,j=None):
+        j=self.job if j is None else j
+        if not j or not j.get('part'):return None
+        target=j['target'];part=target['part'];source=target['source']
+        if source=='village':part=self.world.village.structure.parts.get(j['part'])
+        elif source=='street':part=self.world.street_furniture.get(j['part'])
+        if not part or part.get('hp',100)>=100:return None
+        return {**target,'part':part}
+
+    @staticmethod
+    def navigation_part(target):
+        part=dict(target['part'])
+        if target['source']=='street':
+            part.update(furniture=True,floorHeight=part['bounds'][0][1])
+        elif target['source']=='service':
+            part['furniture']=not part.get('nativeShell')
+        return part
+
+    @staticmethod
+    def available(n,now):
+        # A detached driver still belongs to the traffic/medical lifecycle.
+        # Hospital patients and staff retain their floor-specific schedules.
+        return (n.get('hp',0)>0 and not any(n.get(k) for k in
+                ('staffRole','hospitalRole','driverCar','eventRole','medicalState','medicalInCar',
+                 'target','weapon','vehicle','seat','injured_legs')) and
+                n.get('vehicleDownAt') is None and now>=n.get('stagger_until',0.) and
+                now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now)
+
     def worker(self):
         return next((n for n in self.world.village.npcs if self.job and n['slot']==self.job['slot']),None)
+
     def cancel(self,now,retry=True):
         j=self.job
         if not j:return
-        if retry and j.get('part'):self.worker_retry[(j['building'],j['slot'])]=now+18.
+        if retry and j.get('part'):
+            self.worker_retry[(j['part'],j['slot'])]=now+18.
+            self.retry[j['part']]=max(self.retry.get(j['part'],0.),now+4.)
         n=self.worker()
-        if n:n.update(activity=None,velocity=[0.,0.,0.],moving=False,visit_index=-1,visit_elapsed=0.,visit_wait=0.)
+        if n:
+            n.pop('repairJob',None);n.pop('navPlan',None);n.pop('navRetry',None)
+            n.update(velocity=[0.,0.,0.],moving=False,visit_index=-1,visit_elapsed=0.,visit_wait=0.)
+            if n.get('activity')=='repair':n['activity']=None
         self.job=None;self.next_scan=now+.5;self.reason='retry' if retry else 'idle'
+
+    def snapshot(self):
+        now=self.world.clock()
+        if now>=self.pending_at:
+            self.pending=sum(1 for _ in self.targets());self.pending_at=now+1.
+        j=self.job
+        phase=('planning' if j.get('search') else 'return' if j['phase']=='return' else
+               'walking' if j['path'] or j['legs'] else 'repairing') if j else self.reason
+        return {'phase':phase,'worker':j['slot'] if j else None,'building':j['building'] if j else None,
+                'part':j['part'] if j else None,'pending':self.pending,
+                'progress':min(1.,j['work']/WORK_SECONDS) if j and phase=='repairing' else 0.}
+
+    def search(self,j,n,leg,now):
+        p=n['position']
+        if leg['kind']=='part':
+            target=self.target(j)
+            if target is None:return False
+            part=self.navigation_part(target);center=[b+s/2 for b,s in zip(*part['bounds'])]
+            options={'part':part,'precision':.25 if part.get('repairRoute') else STEP}
+        else:
+            center=leg['goal'];options={'destination':center,'exact':True,'precision':STEP}
+        # The six residents live in the west village. Distant lamps and the
+        # workshop must remain eligible, with the same bounded A* node budget.
+        options['max_distance']=max(MAX_DISTANCE,math.hypot(center[0]-p[0],center[2]-p[2])+3.)
+        j.update(search=navigation_route(self.world,p,**options),search_at=now,path=[])
+        return True
+
+    def next_leg(self,j,n,now):
+        while j['legs']:
+            leg=j['legs'].pop(0)
+            if leg['kind']=='verified':
+                if not leg['path']:continue
+                j['path']=[p[:] for p in leg['path']];return
+            if self.search(j,n,leg,now):return
+        j['search']=None
+
+    def hospital_exit_legs(self,p):
+        medical=getattr(self.world,'medical',None)
+        if not medical or not medical.station or not getattr(medical,'interior_profile',None):return []
+        b,s=medical.station['bounds'];origin=medical.station['origin'];layout=medical.interior_profile['layout']
+        if not b[0]<=p[0]<=b[0]+s[0] or not b[2]<=p[2]<=b[2]+s[2]:return []
+        if p[1]<=origin[1]+layout['levels'][0]+.4:return []
+        closest=None
+        for points in layout['routes'].values():
+            path=[[round(v+origin[i],5) for i,v in enumerate(q)] for q in points]
+            for i,q in enumerate(path):
+                if abs(q[1]-p[1])>.3:continue
+                distance=math.dist(p,q)
+                if closest is None or distance<closest[0]:closest=(distance,i,path)
+        if closest is None:return []
+        _,index,path=closest
+        return [{'kind':'destination','goal':path[index]},
+                {'kind':'verified','path':path[:index+1][::-1]}]
+
+    def hospital_legs(self,n,target):
+        part=target['part'];medical=getattr(self.world,'medical',None)
+        route=medical.repair_route(part) if medical and hasattr(medical,'repair_route') and target['source']=='service' else []
+        if not route:return []
+        p=n['position'];floor=part.get('floorHeight',route[-1][1])
+        # Once on the target storey use a local supported approach, avoiding
+        # a needless trip downstairs between neighbouring damaged objects.
+        if abs(p[1]-floor)<=.4 and horizontal_distance(p,part)<18.:return []
+        choices=[i for i,q in enumerate(route) if abs(q[1]-floor)<=.4]
+        if choices:
+            close=[i for i in choices if horizontal_distance(route[i],part)<=2.2]
+            index=min(close) if close else min(choices,key=lambda i:(horizontal_distance(route[i],part),i))
+            route=route[:index+1]
+        legs=[]
+        if abs(p[1]-route[0][1])>.4:
+            # An interrupted visit may start upstairs. Join a measured route
+            # on that same floor and walk it backwards before changing floors.
+            legs.extend(self.hospital_exit_legs(p))
+        legs.extend([{'kind':'destination','goal':route[0]},{'kind':'verified','path':route}])
+        return legs
+
+    def plan_target(self,j,n,target,now):
+        part=target['part']
+        n['repairJob']=part['id']
+        j.update(part=part['id'],building=target['building'],target=target,phase='repair',search=None,
+                 path=[],legs=self.hospital_legs(n,target)+[{'kind':'part'}],work=0.,blocked=0.,replans=0,quiet_since=None)
+        self.next_leg(j,n,now)
+
     def return_home(self,n,now):
         j=self.job
-        if n.get('driverCar'):
-            self.cancel(now,False);return
-        j.update(part=None,building=None,phase='return',search=navigation_route(self.world,n['position'],destination=n['home']),path=[],work=0.,blocked=0.,replans=0)
-    def snapshot(self):
+        if not j:return
+        # These points were actually walked with live support/collision checks.
+        # Retracing them keeps upper-floor workers on the verified stairs.
+        path=[p[:] for p in reversed(j['walked'])]
+        j.update(part=None,building=None,target=None,phase='return',search=None,path=path,
+                 legs=self.hospital_exit_legs(path[-1] if path else n['position'])+
+                      [{'kind':'destination','goal':n['home'][:]}],work=0.,blocked=0.,replans=0)
+        n['repairJob']='return'
+        if not path:self.next_leg(j,n,now)
+
+    def continue_nearby(self,n,now):
+        j=self.job;previous=j['target'];p=n['position']
+        if j['completed']>=8:self.return_home(n,now);return
+        choices=[]
+        for target in self.targets():
+            part=target['part']
+            if target['source']!=previous['source']:continue
+            if target['source']!='street' and target['building']!=previous['building']:continue
+            if now<self.retry.get(part['id'],0.) or now<self.quiet.get(target['building'],0.):continue
+            if now<self.worker_retry.get((part['id'],n['slot']),0.):continue
+            if part.get('floorHeight') is not None and abs(part['floorHeight']-p[1])>.45:continue
+            distance=horizontal_distance(p,part)
+            if distance<12.:choices.append((distance,part['id'],target))
+        if choices:self.plan_target(j,n,min(choices,key=lambda row:(row[0],row[1]))[2],now)
+        else:self.return_home(n,now)
+
+    def fail(self,n,now,delay=15.):
         j=self.job
-        return {'phase':('planning' if j.get('search') else j['phase'] if j['phase']=='return' else 'walking' if j['path'] else 'repairing') if j else self.reason,
-                'worker':j['slot'] if j else None,'building':j['building'] if j else None,'part':j['part'] if j else None,
-                'pending':sum(len(r['damage']) for r in self.world.village.structure.rows.values())}
+        if j['phase']=='return':self.cancel(now,False);return
+        self.retry[j['part']]=now+delay
+        self.worker_retry[(j['part'],j['slot'])]=now+max(18.,delay)
+        self.continue_nearby(n,now)
+
     def schedule(self,now):
         w=self.world;j=self.job
         if j:
             n=self.worker()
-            if not n or n['hp']<=0 or n['life']!=j['life'] or n.get('target') or n.get('vehicleDownAt') is not None:
+            if not n or n['life']!=j['life'] or not self.available(n,now):
                 self.cancel(now);return
-            if j.get('part'):
-                part=w.village.structure.parts.get(j['part'])
-                if not part or part['stage']==0:self.return_home(n,now);return
+            if j.get('part') and self.target(j) is None:self.return_home(n,now);return
             search=j.get('search')
             if search:
                 search.advance()
                 if search.done:
                     j['search']=None
-                    if search.path is None:self.cancel(now);return
-                    j['path']=search.path
+                    if search.path is None:self.fail(n,now);return
+                    j['path']=list(search.path)
+                elif now-j['search_at']>24.:
+                    self.fail(n,now)
             return
         if now<self.next_scan:return
         self.next_scan=now+1.
         if not w.players:self.reason='idle';return
-        workers=[n for n in w.village.npcs if n['hp']>0 and not n.get('staffRole') and not n.get('eventRole') and not n.get('target') and n.get('vehicleDownAt') is None and not n.get('injured_legs')]
+        self.retry={key:due for key,due in self.retry.items() if due>now}
+        self.worker_retry={key:due for key,due in self.worker_retry.items() if due>now}
+        self.quiet={key:due for key,due in self.quiet.items() if due>now}
+        targets=list(self.targets());self.pending=len(targets);self.pending_at=now+1.
+        workers=[n for n in w.village.npcs if self.available(n,now)]
         if not workers:self.reason='no-worker';return
+        # Cap candidate/worker comparisons per scan; rotate over large scenes.
+        if targets:
+            start=self.scan_cursor%len(targets);targets=(targets[start:]+targets[:start])[:128]
+            self.scan_cursor=start+len(targets)
         choices=[]
-        for row in w.village.structure.rows.values():
-            if not row['damage'] or now<self.quiet.get(row['id'],0.):continue
-            for part in w.village.structure.by_building[row['id']]:
-                if not part['stage'] or now<self.retry.get(part['id'],0.):continue
-                for n in workers:
-                    if now<self.worker_retry.get((part['building'],n['slot']),0.):continue
-                    d=horizontal_distance(n['position'],part)
-                    if d<=MAX_DISTANCE-3.:choices.append((d+(2. if part.get('furniture') else 0.),part['id'],part,n))
-        if not choices:self.reason='waiting' if any(r['damage'] for r in w.village.structure.rows.values()) else 'idle';return
-        _,_,part,n=min(choices,key=lambda x:(x[0],x[1],x[3]['slot']))
-        n.update(visit_index=-1,visit_elapsed=0.,visit_wait=0.,activity=None)
-        self.job={'part':part['id'],'building':part['building'],'slot':n['slot'],'life':n['life'],'phase':'repair',
-                  'search':navigation_route(w,n['position'],part=part),'path':[],'work':0.,'blocked':0.,'replans':0}
+        for target in targets:
+            part=target['part']
+            if now<self.quiet.get(target['building'],0.) or now<self.retry.get(part['id'],0.):continue
+            for n in workers:
+                if now<self.worker_retry.get((part['id'],n['slot']),0.):continue
+                distance=horizontal_distance(n['position'],part)
+                floor=part.get('floorHeight',n['position'][1])
+                score=distance+5.*abs(n['position'][1]-floor)+(2. if part.get('furniture') else 0.)
+                choices.append((score,part['id'],n['slot'],target,n))
+        if not choices:self.reason='waiting' if self.pending else 'idle';return
+        _,_,_,target,n=min(choices,key=lambda row:row[:3])
+        n.pop('navPlan',None);n.pop('navRetry',None)
+        n.update(visit_index=-1,visit_elapsed=0.,visit_wait=0.,activity=None,socialPartner=None,socialUntil=0.,dialogue=None)
+        self.job={'slot':n['slot'],'life':n['life'],'walked':[n['position'][:]],'completed':0}
+        self.plan_target(self.job,n,target,now)
+
     def open_doors(self,p,q,now):
         open_navigation_doors(self.world,p,q,now)
+
+    def repair(self,target):
+        w=self.world;part=target['part']
+        if target['source']=='service':return w.service_damage.repair_parts(target['service'],[part])
+        if target['source']=='street':return w.repair_street_furniture(part['id'])
+        # The ordinary village shares the same safe-rebuild rule as manual R.
+        from free_world import block_bounds
+        boxes=[block_bounds(b) for b in w.blocks.values() if b.get('hp',100)>0]
+        boxes.extend(w.body_box(r['position'],1.12 if r.get('stance')=='crouch' else 1.6)
+                     for r in [*w.players.values(),*w.village.npcs] if r.get('hp',100)>0 and not r.get('vehicle'))
+        if part['stage']>=4 and (any(prism_overlap(*box,part) for box in boxes) or w.traffic.build_blocked(*part['bounds'])):return False
+        w.village.structure.repair(part);w.clear_impacts([part['id']]);w.revision+=1
+        return True
+
+    def can_work(self,n,target):
+        # Recheck visibility and the exact floor against live geometry at the
+        # beginning and end of work; a newly built wall cannot be bypassed.
+        return FootRoute(self.world,n['position'],part=self.navigation_part(target),allow_doors=False).goal(n['position'])
+
     def step(self,n,now,dt):
         j=self.job;w=self.world
         if not j or n['slot']!=j['slot']:return False
-        n.update(activity=None,velocity=[0.,0.,0.],moving=False,stance='walk',weapon=None)
-        if j['search'] or now<n['stagger_until']:return True
+        if n['life']!=j['life'] or not self.available(n,now):self.cancel(now);return False
+        n.update(activity=None,velocity=[0.,0.,0.],moving=False,stance='walk')
+        if j['search']:return True
         p=n['position']
         if j['path']:
             goal=j['path'][0];dx=goal[0]-p[0];dz=goal[2]-p[2];dist=math.hypot(dx,dz)
-            if dist<.035 and abs(goal[1]-p[1])<.07:j['path'].pop(0);return True
-            if dist<1e-6:self.cancel(now);return True
-            amount=min(dist,dt*1.35);q=[p[0]+dx*amount/dist,0.,p[2]+dz*amount/dist]
+            if dist<.035 and abs(goal[1]-p[1])<.07:
+                j['path'].pop(0)
+                if j['phase']!='return' and math.dist(j['walked'][-1],p)>.025:j['walked'].append(p[:])
+                return True
+            if dist<1e-6:self.fail(n,now);return True
+            amount=min(dist,dt*1.35,.10);q=[p[0]+dx*amount/dist,0.,p[2]+dz*amount/dist]
             q[1]=w.village.walk_height(q[0],q[2],p[1])
+            mid=[(a+b)/2 for a,b in zip(p,q)];mid[1]=w.village.walk_height(mid[0],mid[2],p[1])
             self.open_doors(p,q,now)
-            if abs(q[1]-p[1])>.301 or w.blocked(q) or any(math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.58 for r in w.players.values() if not r.get('vehicle')):
+            occupied=[r for r in [*w.players.values(),*w.village.npcs] if r is not n and r.get('hp',100)>0 and not r.get('vehicle')]
+            blocked=any(abs(v[1]-p[1])>.301 or w.terrain.water(v[0],v[2])>v[1]+.05 or w.blocked(v) or
+                        any(abs(v[1]-r['position'][1])<1.1 and math.hypot(v[0]-r['position'][0],v[2]-r['position'][2])<.58 for r in occupied)
+                        for v in (mid,q))
+            if blocked:
                 j['blocked']+=dt
                 if j['blocked']>2.:
-                    j['replans']=j.get('replans',0)+1;j['blocked']=0.
-                    if j['replans']>=2:self.cancel(now,j['phase']!='return')
+                    j['replans']+=1;j['blocked']=0.
+                    if j['replans']>=2:self.fail(n,now)
                     else:
-                        part=w.village.structure.parts.get(j['part']) if j.get('part') else None
-                        j.update(search=navigation_route(w,p,part=part,destination=None if part else n['home']),path=[])
+                        # Detour only to the next measured waypoint, keeping
+                        # the remaining stair route and its supported heights.
+                        remaining=j['path'];j['legs'].insert(0,{'kind':'verified','path':remaining})
+                        self.search(j,n,{'kind':'destination','goal':goal},now)
                 return True
-            n.update(position=q,yaw=math.atan2(-dx,-dz),velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True)
+            n.update(position=q,yaw=math.atan2(-dx,-dz),velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True,navSafe=q[:])
             j['blocked']=0.;return True
-        if j['phase']=='return':
-            self.cancel(now,False);return True
-        part=w.village.structure.parts.get(j['part'])
-        if not part or not part['stage']:self.return_home(n,now);return True
-        if now<self.quiet.get(j['building'],0.):self.return_home(n,now);return True
-        if horizontal_distance(p,part)>1.65 or w.blocked(p):self.cancel(now);return True
-        b,s=part['bounds'];n['yaw']=math.atan2(p[0]-b[0]-s[0]/2,p[2]-b[2]-s[2]/2)
+        if j['legs']:
+            self.next_leg(j,n,now);return True
+        if j['phase']=='return':self.cancel(now,False);return True
+        target=self.target(j)
+        if target is None:self.return_home(n,now);return True
+        if now<self.quiet.get(j['building'],0.):
+            j['work']=0.
+            if j['quiet_since'] is None:j['quiet_since']=now
+            # Repeated gunfire in one large building must not hold the only
+            # crew forever while unrelated street fixtures remain broken.
+            if now-j['quiet_since']>=12.:self.fail(n,now)
+            return True
+        j['quiet_since']=None
+        if j['work']==0. and not self.can_work(n,target):self.fail(n,now);return True
+        part=target['part'];b,s=part['bounds']
+        if w.blocked(p) or (part.get('floorHeight') is not None and abs(p[1]-part['floorHeight'])>.45):self.fail(n,now);return True
+        n['yaw']=math.atan2(p[0]-b[0]-s[0]/2,p[2]-b[2]-s[2]/2)
         n['activity']='repair';j['work']+=dt
         if j['work']<WORK_SECONDS:return True
-        # The same safe-rebuild rule as manual repair, including vehicles.
-        from free_world import block_bounds
-        boxes=[block_bounds(b) for b in w.blocks.values()]
-        boxes.extend(w.body_box(r['position']) for r in [*w.players.values(),*w.village.npcs] if r.get('hp',100)>0)
-        if part['stage']>=4 and (any(prism_overlap(*box,part) for box in boxes) or w.traffic.build_blocked(*part['bounds'])):
-            self.retry[part['id']]=now+15.;self.return_home(n,now);return True
-        w.village.structure.repair(part);w.clear_impacts([part['id']]);w.revision+=1
-        # Continue with nearby cells of the same building instead of walking
-        # home and back for every fragment of a large crash opening.
-        remaining=[q for q in w.village.structure.by_building[part['building']]
-                   if q['stage'] and now>=self.retry.get(q['id'],0.) and horizontal_distance(p,q)<12.]
-        if remaining:
-            next_part=min(remaining,key=lambda q:(horizontal_distance(p,q),q['id']))
-            j.update(part=next_part['id'],phase='repair',search=navigation_route(w,p,part=next_part),path=[],work=0.,blocked=0.,replans=0)
-        else:self.return_home(n,now)
+        if not self.can_work(n,target) or not self.repair(target):self.fail(n,now);return True
+        self.pending=max(0,self.pending-1);j['completed']+=1
+        self.continue_nearby(n,now)
         return True

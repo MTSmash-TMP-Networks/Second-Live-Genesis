@@ -234,11 +234,20 @@ export function hospitalModuleDoorRig(root,names){
  });
  return leaves.map(({node,size,center,axis,across},i)=>{
   const pivot=new THREE.Group();pivot.name='Hospital door pivot '+node.name;
-  root.add(pivot);pivot.position.copy(root.worldToLocal(center.clone()));pivot.updateWorldMatrix(true,false);pivot.attach(node);
   const peers=leaves.filter((v,j)=>j!==i&&v.axis===axis&&Math.abs(v.center[axis]-center[axis])<.25&&Math.abs(v.center[across]-center[across])<2.8);
-  const sign=peers.length?(center[across]<peers[0].center[across]?-1:1):1;
-  const target=center.clone();target[across]+=sign*(size[across]+.065);
-  return {pivot,leaf:node,closed:pivot.position.clone(),open:root.worldToLocal(target),kind:'shop'};
+  // These originals are hinged leaves. Sliding a 0.885m leaf sideways in
+  // the 2.10m entrance module buries it in the side wall. Use the authored
+  // hinge origin and swing into the clear approach, preserving the complete
+  // leaf and its materials in every intermediate and final pose.
+  const hinge=node.getWorldPosition(new THREE.Vector3());
+  const sign=peers.length?(center[across]<peers[0].center[across]?-1:1):Math.sign(hinge[across]-center[across]);
+  if(Math.abs(hinge[across]-center[across])<size[across]*.35||Math.abs(hinge[across]-center[across])>size[across]*.70)throw Error('Hospital door hinge is not on its authored edge: '+node.name);
+  const side=Math.sign(center[axis])||1;
+  const approach=names.every(name=>name.startsWith('end_door_'))?1:-1;
+  root.add(pivot);pivot.position.copy(root.worldToLocal(hinge));pivot.updateWorldMatrix(true,false);pivot.attach(node);
+  // The exterior entrance opens beneath its canopy. Room leaves open into
+  // their clear centre aisles, leaving the shared corridor/reception clear.
+  return {pivot,leaf:node,closed:pivot.position.clone(),kind:'hospital',angle:approach*(axis==='x'?-1:1)*side*sign*Math.PI*75/180};
  });
 }
 export function poseNativeDoors(doors,open,t=1,destroyed=false){

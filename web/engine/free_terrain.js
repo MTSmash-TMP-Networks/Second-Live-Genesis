@@ -76,9 +76,70 @@ export function terrainGeometry(doc,visual=null){
  }
  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setAttribute('color',new THREE.Float32BufferAttribute(visual?visual.colors:colors,3));g.setIndex(indices);g.computeVertexNormals();g.computeBoundingSphere();return g;
 }
-export function trailGeometry(doc,path){
+// Subtract actual paved footprints in the horizontal plane. Preserve winding
+// and interpolate the trail UVs at every cut; no transparent road overlay,
+// no per-frame masks, no changes to terrain or pedestrian routing.
+function trailPolygonArea(poly){
+ let area=0;for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length];area+=a[0]*b[1]-b[0]*a[1];}
+ return area*.5;
+}
+function trailBounds(poly){
+ return [Math.min(...poly.map(p=>p[0])),Math.min(...poly.map(p=>p[1])),Math.max(...poly.map(p=>p[0])),Math.max(...poly.map(p=>p[1]))];
+}
+function trailBoundsOverlap(a,b){
+ return a[0]<b[2]+1e-8&&a[2]>b[0]-1e-8&&a[1]<b[3]+1e-8&&a[3]>b[1]-1e-8;
+}
+export function makeTrailMask(polygons){
+ const cell=4,cells=new Map(),entries=[];
+ for(const raw of polygons){
+  const area=trailPolygonArea(raw);if(Math.abs(area)<1e-9)continue;
+  const polygon=area>0?raw:raw.slice().reverse(),bounds=trailBounds(polygon),entry={polygon,bounds};
+  entries.push(entry);
+  for(let x=Math.floor(bounds[0]/cell);x<=Math.floor(bounds[2]/cell);x++)for(let z=Math.floor(bounds[1]/cell);z<=Math.floor(bounds[3]/cell);z++){
+   const k=x+':'+z;if(!cells.has(k))cells.set(k,[]);cells.get(k).push(entry);
+  }
+ }
+ return {cell,cells,entries};
+}
+function trailSplit(poly,a,b){
+ const inside=[],outside=[],dx=b[0]-a[0],dz=b[1]-a[1],side=p=>dx*(p[1]-a[1])-dz*(p[0]-a[0]);
+ for(let i=0;i<poly.length;i++){
+  const p=poly[i],q=poly[(i+1)%poly.length],dp=side(p),dq=side(q),ip=dp>=0,iq=dq>=0;
+  (ip?inside:outside).push(p);
+  if(ip!==iq){
+   const f=dp/(dp-dq),cut=p.map((v,j)=>v+(q[j]-v)*f);inside.push(cut);outside.push(cut);
+  }
+ }
+ return {inside,outside};
+}
+function subtractTrailPolygon(poly,mask){
+ if(!trailBoundsOverlap(trailBounds(poly),mask.bounds))return [poly];
+ let current=poly;const outside=[];
+ for(let i=0;i<mask.polygon.length;i++){
+  const split=trailSplit(current,mask.polygon[i],mask.polygon[(i+1)%mask.polygon.length]);
+  if(split.outside.length>=3&&Math.abs(trailPolygonArea(split.outside))>1e-9)outside.push(split.outside);
+  current=split.inside;
+  if(current.length<3||Math.abs(trailPolygonArea(current))<=1e-9)return [poly];
+ }
+ return outside;
+}
+export function clipTrailTriangle(triangle,mask){
+ if(!mask?.entries?.length)return [triangle];
+ const b=trailBounds(triangle),c=mask.cell,near=new Set();
+ for(let x=Math.floor(b[0]/c);x<=Math.floor(b[2]/c);x++)for(let z=Math.floor(b[1]/c);z<=Math.floor(b[3]/c);z++){
+  for(const entry of mask.cells.get(x+':'+z)||[])near.add(entry);
+ }
+ let parts=[triangle];
+ for(const entry of near){
+  if(!trailBoundsOverlap(b,entry.bounds))continue;
+  parts=parts.flatMap(p=>subtractTrailPolygon(p,entry));
+  if(!parts.length)break;
+ }
+ return parts;
+}
+export function trailGeometry(doc,path,mask=null){
  // Follow the heightfield with a narrow, softly curving ribbon.
- const curve=new THREE.CatmullRomCurve3(path.map(p=>new THREE.Vector3(p[0],0,p[1])),false,'centripetal'),n=Math.ceil(curve.getLength()*3);
+ const curve=new THREE.CatmullRomCurve3(path.map(p=>new THREE.Vector3(p[0],0,p[1])),false,'centripetal'),n=Math.max(1,Math.ceil(curve.getLength()*3));
  const pos=[],uv=[],indices=[];
  for(let i=0;i<=n;i++){
   const p=curve.getPointAt(i/n),t=curve.getTangentAt(i/n),w=.85+.17*Math.sin(i*.21);
@@ -87,7 +148,22 @@ export function trailGeometry(doc,path){
   }
   if(i<n)for(let j=0;j<2;j++){const a=i*3+j;indices.push(a,a+3,a+1,a+1,a+3,a+4);}
  }
- const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(indices);g.computeVertexNormals();return g;
+ const g=new THREE.BufferGeometry();
+ if(mask?.entries?.length){
+  const output=[],tex=[];
+  for(let i=0;i<indices.length;i+=3){
+   const triangle=indices.slice(i,i+3).map(k=>[pos[k*3],pos[k*3+2],uv[k*2],uv[k*2+1]]);
+   for(const poly of clipTrailTriangle(triangle,mask))for(let j=1;j+1<poly.length;j++){
+    const face=[poly[0],poly[j],poly[j+1]];
+    if(Math.abs(trailPolygonArea(face))<1e-9)continue;
+    for(const [x,z,u,v] of face){output.push(x,terrainHeight(doc,x,z)+.065,z);tex.push(u,v);}
+   }
+  }
+  g.setAttribute('position',new THREE.Float32BufferAttribute(output,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(tex,2));
+ }else{
+  g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(indices);
+ }
+ g.computeVertexNormals();if(g.attributes.position.count)g.computeBoundingSphere();return g;
 }
 // Clip the water surface to the submerged terrain triangles. No rectangular
 // blue plane sticking out through a bank.

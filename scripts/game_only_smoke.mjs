@@ -498,7 +498,7 @@ const villageRepairRouting=new Function('assert',`
  const freeState={life:1,lease:'test',revision:0,editing:false,pending:null,blocks:[],vehicles:[],scenery:[{id:'building-0',kind:'house',damage:{1:4}}],structureParts:[]};
  const calls=[],canPlay=()=>true,freeMove=()=>({action:'update'}),applyFreeSnapshot=()=>{},audio={play(){}},$=()=>({textContent:''});
  const playerEye=()=>[0,1,0],dir=()=>[1,0,0],FREE_LAYOUT={reach:8},freeOwn=b=>b?.ownerSlot===1;
- const freeRay=()=>picked?{id:picked.id}:null,freeRequest=async data=>{if(data.action!=='update')calls.push(data);return {};};
+ const freeObstacles=s=>s.obstacles||s.blocks,freeNearbyObstacles=rows=>rows,freeRay=()=>picked?{id:picked.id}:null,freeRequest=async data=>{if(data.action!=='update')calls.push(data);return {};};
  `+getPart('function rideTarget(','function freeTarget(')+getPart('function freeRepairTarget(','function rebuildFreeObstacles(')+getPart('async function freeEdit(','function freePrimary(')+`
  return (async()=>{
  const damaged={id:'building-0:1',building:'building-0',kind:'building-part',stage:4,bounds:[[1,0,0],[1,2,1]]};
@@ -526,6 +526,16 @@ const villageRepairRouting=new Function('assert',`
  car.hp=100;car.wheelBurst[0]=true;car.speed=5;
  await freeEdit('repair');assert.equal(calls.length,6);
  car.speed=0;car.condition='burning';await freeEdit('repair');assert.equal(calls.length,6);
+ freeState.vehicles=[];
+ const hospitalPart={id:'hospital-module:ward-3:bed_1',building:'hospital',solid:true,hospitalDamage:true,hp:0,stage:4,bounds:[[2,0,0],[1,1,2]]};
+ freeState.hospital={parts:[],interior:[{id:'hospital-module:ward-3',parts:[hospitalPart]}],interiorArchitecture:[]};picked=hospitalPart;
+ assert.equal(freeRepairTarget(freeState).id,hospitalPart.id);
+ await freeEdit('repair');assert.equal(calls[6].id,hospitalPart.id);assert.equal(calls[6].whole,false);
+ const streetPart={id:'lamp:0',kind:'street-furniture',asset:'street-lamp',hp:0,solid:true,bounds:[[1,0,0],[.24,4,.24]]};
+ freeState.streetObjects=[streetPart];picked=streetPart;
+ assert.equal(freeRepairTarget(freeState),streetPart);
+ await freeEdit('repair');assert.equal(calls[7].id,streetPart.id);assert.equal(calls[7].whole,undefined);
+ streetPart.hp=100;assert.equal(freeRepairTarget(freeState),null);
  assert.equal(freeState.editing,false);
  })();
  `);await villageRepairRouting(assert);

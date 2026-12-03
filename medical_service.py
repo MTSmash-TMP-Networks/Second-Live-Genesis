@@ -92,6 +92,7 @@ def hospital_module_layout(station,profile):
     Modules are installed only after the build provides a verified layout.
     All rotation is exact quarter-turn math; no guessed rotated AABBs.
     """
+    from hospital_damage import module_objects,repair_metadata
     if not station or not profile:return [],{}
     origin=station['origin'];rows=[];states={}
     for item in profile['layout']['modules']:
@@ -108,10 +109,10 @@ def hospital_module_layout(station,profile):
             lo=[min(p[i] for p in corners) for i in range(3)]
             hi=[max(p[i] for p in corners) for i in range(3)]
             return [[round(v,5) for v in lo],[round(hi[i]-lo[i],5) for i in range(3)]]
-        def collision(state):
+        def collision(state,groups=None):
             return [{'id':ident+':'+str(i),'kind':'hospital-interior','hp':100,'solid':True,'constructionTile':True,'cabinTile':True,
-                     'bounds':box(g['bounds']),'pieces':[{'bounds':box(p['bounds'])} for p in g['pieces']]}
-                    for i,g in enumerate(collision_source[state])]
+                     'bounds':box(g['bounds']),'pieces':[{**p,'bounds':box(p['bounds'])} for p in g['pieces']]}
+                    for i,g in enumerate(collision_source[state] if groups is None else groups)]
         door_names=[d['name'] for d in module.get('doors',[])]
         row={'id':ident,'asset':item['asset'],'hash':module['nativeHash'],'position':position,'yaw':q*math.pi/2,'doorNames':door_names}
         if item.get('terminal'):row['terminal']=True
@@ -122,7 +123,18 @@ def hospital_module_layout(station,profile):
                 size=[d['max'][i]-d['min'][i]+(.46 if i!=1 else .10) for i in range(3)]
                 triggers.append(box([lo,size]))
             row['door']={'open':False,'enabled':True,'triggers':triggers,'bounds':triggers[0]}
-        rows.append(row);states[ident]={'closed':collision('closed'),'open':collision('open') if door_names else None}
+        parts,shapes=module_objects(module,row,box)
+        if module.get('damage'):
+            row['parts']=parts
+            for part in parts:repair_metadata(part,station,profile,item['id'])
+            # The terminal stair keeps its build-verified protected landing.
+            # Stairs have no removable object assemblies of their own.
+            groups=collision_source['closed'] if item.get('terminal') else module['damage']['static']
+            static=collision('closed',groups)
+            states[ident]={'static':static,'objects':shapes}
+        else:
+            states[ident]={'closed':collision('closed'),'open':collision('open') if door_names else None}
+        rows.append(row)
     return rows,states
 
 
@@ -201,7 +213,19 @@ class MedicalService:
         self.interior_profile=getattr(world,'native_buildings',{}).get('hospitalInterior')
         self.interior,self.interior_states=hospital_module_layout(self.station,self.interior_profile)
         self.interior_architecture=hospital_interior_architecture(self.station,self.interior_profile)
-        self.interior_static=[{**a,'kind':'hospital-interior','hp':100,'constructionTile':True,'cabinTile':True,'pieces':[{'bounds':a['bounds']}]} for a in self.interior_architecture if a.get('solid')]
+        from hospital_damage import repair_metadata
+        self.interior_static=[]
+        for part in self.interior_architecture:
+            if not part.get('solid'):continue
+            part.update(kind='hospital-interior',hp=100,stage=0,building='hospital',hospitalDamage=True,
+                        constructionTile=True,cabinTile=True,pieces=[{'bounds':part['bounds']}])
+            if part['id'].startswith('hospital-interior:floor-'):part['repairSurface']=True
+            repair_metadata(part,self.station,self.interior_profile)
+            self.interior_static.append(part)
+        self.interior_parts=self.interior_static+[p for row in self.interior for p in row.get('parts',[])]
+        if self.station:
+            for part in self.station['parts']:
+                if part.get('solid'):repair_metadata(part,self.station,self.interior_profile)
         if self.station and self.interior:
             self.station['interior']=self.interior
             self.station['interiorArchitecture']=self.interior_architecture
@@ -213,7 +237,19 @@ class MedicalService:
         self.load_from=None;self.load_to=None;self.load_yaw=0.;self.load_duration=None
 
     def interior_solids(self):
-        return self.interior_static+[p for row in self.interior for p in self.interior_states[row['id']]['open' if row.get('door',{}).get('open') else 'closed']]
+        solids=[p for p in self.interior_static if p.get('hp',100)>0]
+        for row in self.interior:
+            state=self.interior_states[row['id']]
+            if 'static' in state:
+                solids.extend(state['static'])
+                solids.extend(p for p in row['parts'] if p.get('hp',100)>0)
+            else:
+                solids.extend(state['open' if row.get('door',{}).get('open') else 'closed'])
+        return solids
+
+    def repair_route(self,part):
+        from hospital_damage import measured_repair_route
+        return measured_repair_route(part,self.station,self.interior_profile)
 
     def interior_support(self,x,z,reference):
         from village_structure import construction_support
@@ -227,12 +263,23 @@ class MedicalService:
         from village_structure import walker_overlap
         door=item['door']
         if opened==door['open']:return True
-        candidate=self.interior_states[item['id']]['open' if opened else 'closed']
+        state=self.interior_states[item['id']];key='open' if opened else 'closed'
+        if 'objects' in state:
+            # Check only the moving original leaves; a patient beside a bed
+            # elsewhere in the room must not prevent a door from opening.
+            candidate=[{**p,**state['objects'][p['id']][key]} for p in item['parts']
+                       if p.get('doorLeaf') and p.get('hp',100)>0]
+        else:candidate=state[key]
         for actor in [*self.world.players.values(),*self.world.village.npcs]:
             if actor.get('vehicle') or actor.get('hp',100)<=0:continue
             b,s=self.world.body_box(actor['position'])
             if any(walker_overlap(b,s,p) for p in candidate):return False
-        door['open']=opened;self.world.revision+=1
+        if any(self.world.traffic.build_blocked(*piece['bounds']) for p in candidate
+               for piece in p.get('pieces',[{'bounds':p['bounds']}])):return False
+        door['open']=opened
+        if 'objects' in state:
+            for part in item['parts']:part.update(state['objects'][part['id']][key])
+        self.world.revision+=1
         return True
 
     def open_interior_near(self,p):
@@ -240,7 +287,8 @@ class MedicalService:
         eye=[p[0],p[1]+1.2,p[2]]
         for item in self.interior:
             door=item.get('door')
-            if door and not door['open'] and any(distance_to_box(eye,*b)<1.1 and abs(p[1]-b[0][1])<.85 for b in door['triggers']):
+            leaves=[part for part in item.get('parts',[]) if part.get('doorLeaf')]
+            if door and not door['open'] and (not leaves or any(part['hp']>0 for part in leaves)) and any(distance_to_box(eye,*b)<1.1 and abs(p[1]-b[0][1])<.85 for b in door['triggers']):
                 self.set_interior_door(item,True)
 
     def install_interior_staff(self,now):
@@ -292,6 +340,8 @@ class MedicalService:
         from village_structure import walker_overlap
         item=next((r for r in self.interior if r['id']==key and r.get('door')),None)
         need(item is not None,'Krankenhaustuer nicht vorhanden',404)
+        leaves=[part for part in item.get('parts',[]) if part.get('doorLeaf')]
+        need(not leaves or any(part['hp']>0 for part in leaves),'Krankenhaustuer muss repariert werden',409)
         need(not player.get('vehicle') and not player.get('seat') and player.get('hp',100)>0,'Tuer nicht erreichbar',409)
         need(now-player['edit_at']>=.12,'Bitte kurz warten',429)
         door=item['door'];eye=[player['position'][0],player['position'][1]+1.4,player['position'][2]]

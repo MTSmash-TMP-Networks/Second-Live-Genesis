@@ -45,20 +45,40 @@ export function createOriginalInterior(item,origin=[0,0,0]){
 // without per-frame GLB scanning, geometry cloning or extra shadow lights.
 export function createHospitalModule(item,origin){
  const root=new THREE.Group();root.name='Hospital module '+item.id;
+ root.userData.nativeInterior=true;
  root.position.set(...item.position.map((v,i)=>v-origin[i]));root.rotation.y=item.yaw||0;
  root.userData.hospitalOpen=!!item.door?.open;
  root.userData.hospitalDoors=[];
+ root.userData.hospitalParts=item.parts||[];root.userData.hospitalObjects=new Map();
  if(typeof window!=='undefined')originalProp(item).then(template=>{
   // Construct articulation in an unparented normalized metre frame.
   const metric=new THREE.Group();metric.add(template.clone(true));
   const doors=hospitalModuleDoorRig(metric,item.doorNames||[]);
   poseNativeDoors(doors,root.userData.hospitalOpen);
   root.userData.hospitalDoors=doors;root.add(metric);
+  applyHospitalObjectStates(root);
  }).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
  return root;
 }
 export function updateHospitalModule(root,item){
  root.userData.hospitalOpen=!!item.door?.open;
+ root.userData.hospitalParts=item.parts||[];
+ applyHospitalObjectStates(root);
+}
+function applyHospitalObjectStates(root){
+ if(!root.children.length)return;
+ for(const part of root.userData.hospitalParts||[]){
+  let object=root.userData.hospitalObjects.get(part.id);
+  if(!object){
+   const nodes=(part.nodes||[]).map(name=>root.getObjectByName(name));
+   if(!nodes.length||nodes.some(n=>!n))throw Error('Missing original hospital damage object '+part.id);
+   object={nodes,part};root.userData.hospitalObjects.set(part.id,object);
+  }
+  object.part=part;
+  // Hide only the authored object root. Its original geometry/materials and
+  // door articulation remain attached, so a repair restores the same model.
+  for(const node of object.nodes)node.visible=(part.hp??100)>0;
+ }
 }
 export function stepHospitalModule(root,dt){
  poseNativeDoors(root.userData.hospitalDoors,root.userData.hospitalOpen,Math.min(1,1-Math.exp(-dt*12)));

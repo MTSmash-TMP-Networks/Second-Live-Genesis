@@ -343,6 +343,8 @@ def load_native_buildings(asset_root):
             for d in module.get('doors',[]):
                 if not isinstance(d.get('name'),str) or not all(isinstance(d.get(k),list) and len(d[k])==3 and all(finite(v) and abs(v)<=12 for v in d[k]) for k in ('position','min','max')):
                     raise ValueError('Invalid hospital door: '+asset)
+            from hospital_damage import validate_module_damage
+            validate_module_damage(module,asset,valid_box,contains_box)
         if layout is not None:
             rows=layout.get('modules',[])
             if layout.get('verified') is not True or not isinstance(rows,list) or not 1<=len(rows)<=40:
@@ -362,21 +364,33 @@ def load_native_buildings(asset_root):
                 ids.add(ident)
                 c,s=((1,0),(0,1),(-1,0),(0,-1))[item['quarter']]
                 collision_source=bank[asset]['terminal'] if item.get('terminal') else bank[asset]
-                for group in collision_source['closed']+collision_source['open']:
+                # The original public entrance leaves swing into their own
+                # measured canopy aperture.  Only those two open door shapes
+                # may leave the enclosed facade; room structure stays inside.
+                entrance=shell['entrance'];inside,span=shell['interiorBounds']
+                aperture=[[entrance['min'][0]-.05,entrance['min'][1]-.05,inside[2]+span[2]-.35],
+                          [entrance['max'][0]-entrance['min'][0]+.10,entrance['max'][1]-entrance['min'][1]+.10,
+                           entrance['center'][2]+1.05-(inside[2]+span[2]-.35)]]
+                entry_leaves=[g for obj in bank[asset].get('damage',{}).get('objects',[]) if obj.get('kind')=='door' for g in obj['open']]
+                for state,group in ((state,g) for state in ('closed','open') for g in collision_source[state]):
                     b,d=group['bounds'];cx,cz=b[0]+d[0]/2,b[2]+d[2]/2
                     extent=[abs(c)*d[0]+abs(s)*d[2],d[1],abs(s)*d[0]+abs(c)*d[2]]
                     center=[p[0]+c*cx+s*cz,p[1]+b[1]+d[1]/2,p[2]-s*cx+c*cz]
                     box=[[center[i]-extent[i]/2 for i in range(3)],extent]
-                    if not contains_box(shell['interiorBounds'],box,.35):
+                    public_leaf=(ident=='entry' and asset=='hospital-corridor-doors' and state=='open'
+                                 and group in entry_leaves and contains_box(aperture,box,.0001))
+                    if not contains_box(shell['interiorBounds'],box,.35) and not public_leaf:
                         raise ValueError('Hospital module leaves the enclosed original building: '+ident)
             stairs=[item for item in rows if item['asset']=='hospital-stairs'];terminal=[item for item in stairs if item.get('terminal')]
             if len(stairs)!=len(levels)-1 or len(terminal)!=1 or terminal[0]['position'][1]!=max(item['position'][1] for item in stairs):
                 raise ValueError('Hospital stair shaft lacks a protected terminal landing')
             architecture=layout.get('architecture',[])
-            if not valid_box(layout.get('bounds')) or not contains_box(shell['interiorBounds'],layout['bounds'],.35) or not isinstance(architecture,list) or len(architecture)>160:
+            if not valid_box(layout.get('bounds')) or not contains_box(shell['interiorBounds'],layout['bounds'],.35) or not isinstance(architecture,list) or len(architecture)>1000:
                 raise ValueError('Hospital interior exceeds the enclosed original building')
             if not all(isinstance(a,dict) and isinstance(a.get('id'),str) and valid_box(a.get('bounds')) and contains_box(shell['interiorBounds'],a['bounds'],.35) and isinstance(a.get('color'),str) for a in architecture):
                 raise ValueError('Invalid hospital interior structure')
+            if len({a['id'] for a in architecture})!=len(architecture):
+                raise ValueError('Duplicate hospital interior damage identity')
             routes=layout.get('routes',{})
             required={'entry','reception'}|{name+'-'+str(level) for name in ('ward','theatre') for level in range(len(levels))}
             if not isinstance(routes,dict) or not required<=set(routes) or any(not isinstance(path,list) or not 1<=len(path)<=4000 or any(not vector(p) for p in path) for path in routes.values()):

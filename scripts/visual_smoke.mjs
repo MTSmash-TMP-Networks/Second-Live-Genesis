@@ -965,7 +965,7 @@ import {preparedDoorTriangles,VillageView,orientCityModel} from './village.js';
 }
 console.log('Village doors and forest: physical opening, asset extraction, combined animation and tree cleanup verified');
 
-import {VillageInterior,makeInteriorProp,interiorMaterials} from './village_interior.js';
+import {VillageInterior,makeInteriorProp,interiorMaterials,createHospitalModule,updateHospitalModule,stepHospitalModule} from './village_interior.js';
 {
  const root=new THREE.Group(),view=new VillageInterior(root,{stableLighting:true});
  const room=(index,x,floor)=>({id:'h:light:'+index,building:'h',index,storey:floor?2:1,floor,lamp:[x,floor+2.35,0],bounds:[[x-.07,floor+1.07,-1],[.14,.18,.065]],normal:[0,0,1],radius:3.2,zones:[[x-1,-1,x+1,1]]});
@@ -1107,7 +1107,7 @@ import {rainLoopWave,soundWave} from './audio.js';
 
 console.log('Free World weather cycle, lightning, shelters and audio checks passed');
 
-import {terrainHeight,terrainRay,terrainGeometry,terrainMaxHeight,trailGeometry,lakeGeometry,decodeTerrainVisual} from './free_terrain.js';
+import {terrainHeight,terrainRay,terrainGeometry,terrainMaxHeight,trailGeometry,lakeGeometry,decodeTerrainVisual,makeTrailMask,clipTrailTriangle} from './free_terrain.js';
 import {foliageCardTexture,foliageCluster} from './free_nature.js';
 {
  const heights=new Array(151*151).fill(0),k=75*151+75;heights[k]=1000;heights[k+1]=1200;heights[k+151]=1400;heights[k+152]=1600;
@@ -1129,7 +1129,7 @@ import {foliageCardTexture,foliageCluster} from './free_nature.js';
 }
 console.log('Natural terrain, lake geometry and foliage checks passed');
 
-import {roadStations,roadGeometry,NatureSurface} from './free_nature.js';
+import {roadStations,roadGeometry,NatureSurface,roadTrailMask} from './free_nature.js';
 {
  const heights=new Array(151*151).fill(0);
  // Exact uniform grade: all road vertices must stay on the heightfield,
@@ -1680,6 +1680,68 @@ console.log('Single grounded hospital shell, walkable entry and independent stor
  assert.ok(original.visible);
 }
 console.log('Hospital switches to the original imported model without duplicate fixtures; damage and repair retained');
+
+{
+ const scene=new THREE.Scene(),view=new VehicleServiceView(scene,true,{originalOnly:true});
+ const origin=[7,0,9],module={id:'hospital-module:reception',asset:'hospital-reception',hash:'a'.repeat(64),position:origin,yaw:0,parts:[]};
+ const architecture=[
+  {id:'hospital-interior:floor-0-0',bounds:[[7,.02,9],[4,.10,4]],color:'#d1dce0',solid:true,hp:100},
+  {id:'hospital-interior:floor-0-1',bounds:[[11,.02,9],[4,.10,4]],color:'#d1dce0',solid:true,hp:100},
+  {id:'hospital-interior:wall-0',bounds:[[7,.12,13],[8,3.18,.10]],color:'#e0e6e3',solid:true,hp:100},
+  {id:'hospital-interior:guard-1',bounds:[[7,3.72,9],[.08,1.05,4]],color:'#768b92',solid:true,hp:100}
+ ];
+ const station={id:'medical-hospital',origin,parts:[],interior:[module],interiorArchitecture:architecture};
+ view.sync(station,null,100,1000);
+ const batches=view.station.children.filter(o=>o.isInstancedMesh);
+ assert.equal(batches.length,3,'Local hospital repair cells share three material draws');
+ for(const batch of batches){
+  assert.equal(batch.geometry.index.count,36,'Each hospital architecture instance must be a plain twelve-triangle box');
+  const positions=batch.geometry.attributes.position,corners=new Set();
+  for(let i=0;i<positions.count;i++){
+   const p=[positions.getX(i),positions.getY(i),positions.getZ(i)];
+   assert.ok(p.every(v=>Math.abs(Math.abs(v)-.5)<.000001),'Hospital architecture must have true cube corners without vehicle-body bevels');
+   corners.add(p.join(':'));
+  }
+  assert.equal(corners.size,8,'Hospital architectural cube has eight exact corners');
+ }
+ const first=view.interiorArchitecture.get(architecture[0].id),second=view.interiorArchitecture.get(architecture[1].id),matrix=new THREE.Matrix4();
+ assert.equal(first.mesh,second.mesh,'Adjacent floor repair cells share their render batch');
+ view.station.updateWorldMatrix(true,true);
+ for(const part of architecture){
+  const entry=view.interiorArchitecture.get(part.id);entry.mesh.getMatrixAt(entry.index,matrix);
+  const bounds=new THREE.Box3().setFromBufferAttribute(entry.mesh.geometry.attributes.position).applyMatrix4(entry.mesh.matrixWorld.clone().multiply(matrix));
+  const expected=new THREE.Box3(new THREE.Vector3(...part.bounds[0]),new THREE.Vector3(...part.bounds[0]).add(new THREE.Vector3(...part.bounds[1])));
+  assert.ok(bounds.min.distanceTo(expected.min)<.00001&&bounds.max.distanceTo(expected.max)<.00001,'Hospital architecture render must exactly match square collision bounds');
+ }
+ const intactFirst=new THREE.Matrix4(),intactSecond=new THREE.Matrix4();
+ first.mesh.getMatrixAt(first.index,intactFirst);second.mesh.getMatrixAt(second.index,intactSecond);
+ const broken={...station,interiorArchitecture:architecture.map((a,i)=>i?{...a}:{...a,hp:0,stage:4})};
+ view.sync(broken,null,101,1100);first.mesh.getMatrixAt(first.index,matrix);
+ assert.equal(matrix.determinant(),0,'Only destroyed floor cell is removed');
+ second.mesh.getMatrixAt(second.index,matrix);assert.ok(matrix.equals(intactSecond));
+ assert.deepEqual(view.impactTarget(architecture[0].id),[]);
+ view.sync({...station},null,102,1200);first.mesh.getMatrixAt(first.index,matrix);
+ assert.ok(matrix.equals(intactFirst),'Repair restores the exact original floor instance');
+ const impact=view.impactTarget(architecture[0].id);
+ assert.equal(impact.length,1);assert.equal(impact[0].root.material.visible,false,'Per-cell decal proxy adds no render draw');
+ assert.equal(impact[0].root.geometry,first.mesh.geometry,'Architecture impact proxy uses the same square twelve-triangle box');
+ assert.equal(first.mesh.count,2);assert.equal(second.mesh.count,2);
+ view.clear();assert.equal(scene.children.length,0);
+}
+{
+ const part=(id,nodes,hp=100)=>({id:'hospital-module:reception:'+id,nodes,hp});
+ const row={id:'hospital-module:reception',asset:'hospital-reception',hash:'a'.repeat(64),position:[0,.12,0],yaw:0,parts:[part('chair',['chair_base_lod1','seat']),part('desk',['reception-desk_mesh_lod1'])]};
+ const root=createHospitalModule(row,[0,0,0]),material=new THREE.MeshStandardMaterial(),geometry=new THREE.BoxGeometry(1,1,1);
+ const base=new THREE.Mesh(geometry,material),seat=new THREE.Group(),desk=new THREE.Mesh(geometry,material);
+ base.name='chair_base_lod1';seat.name='seat';desk.name='reception-desk_mesh_lod1';root.add(base,seat,desk);
+ updateHospitalModule(root,row);assert.equal(root.userData.hospitalObjects.size,2);
+ updateHospitalModule(root,{...row,parts:[part('chair',['chair_base_lod1','seat'],0),row.parts[1]]});stepHospitalModule(root,.05);
+ assert.equal(base.visible,false);assert.equal(seat.visible,false);assert.equal(desk.visible,true,'Chair damage cannot hide the reception desk');
+ updateHospitalModule(root,row);assert.ok(base.visible&&seat.visible&&desk.visible);
+ assert.equal(base.geometry,geometry);assert.equal(base.material,material);assert.equal(root.getObjectByName('chair_base_lod1'),base,'Repair restores the same authored object identity');
+ geometry.dispose();material.dispose();
+}
+console.log('Hospital exact instanced floor repair and independent original chair restoration verified');
 
 
 // An incomplete native GLB must not be "repaired" using invented architecture.
@@ -2354,3 +2416,41 @@ for(const stableLighting of [true,false]){
  interior.set([]);assert.equal(interior.shopLights.length,0);
 }
 console.log('Native shop measured ceiling lighting uses existing bounded light pool day and night');
+
+{
+ // Regress the diagonal brown hiking ribbon crossing the wet asphalt.
+ // Exact area and UV checks also protect small edge fragments and overlaps.
+ const area=p=>Math.abs(p.reduce((a,v,i)=>{const q=p[(i+1)%p.length];return a+v[0]*q[1]-q[0]*v[1];},0)*.5);
+ const total=polys=>polys.reduce((s,p)=>s+area(p),0),rect=(a,b,c,d)=>[[a,b],[c,b],[c,d],[a,d]];
+ const triangles=[[[-10,-1,0,0],[10,-1,1,0],[10,1,1,1]],[[-10,-1,0,0],[10,1,1,1],[-10,1,0,1]]];
+ const mask=makeTrailMask([rect(-3,-8,3,8),rect(0,-8,5,8)]);
+ const pieces=triangles.flatMap(p=>clipTrailTriangle(p,mask));
+ assert.ok(Math.abs(total(pieces)-24)<1e-7,'Road subtraction removes the union of overlapping footprints');
+ for(const p of pieces)for(const [x,z,u,v] of p){
+  assert.ok(x<=-3+1e-8||x>=5-1e-8);
+  assert.ok(Math.abs(u-(x+10)/20)<1e-8&&Math.abs(v-(z+1)/2)<1e-8,'Trail UVs stay continuous');
+ }
+ assert.equal(clipTrailTriangle([[0,0],[1,0],[0,1]],mask).length,0);
+ const doc={version:1,half:150,step:2,heights:new Array(151*151).fill(0),lakes:[],
+  paths:[[[ -12,-9],[0,0],[12,9]]],
+  roads:[{id:'north',width:6.5,points:[[0,-24],[0,0]]},{id:'south',width:6.5,points:[[0,0],[2,12],[5,24]]},{id:'east',width:7,points:[[0,0],[24,0]]}],roadJunctions:[[0,0]]};
+ const village=[{kind:'street',x:-9,z:-9,w:3,d:10}];
+ const exclusions=roadTrailMask(doc,village),original=trailGeometry(doc,doc.paths[0]),cut=trailGeometry(doc,doc.paths[0],exclusions);
+ const polygons=g=>{const p=g.attributes.position,index=g.index,faces=[];for(let i=0;i<(index?.count||p.count);i+=3)faces.push([0,1,2].map(j=>{const k=index?index.getX(i+j):i+j;return [p.getX(k),p.getZ(k)];}));return faces;};
+ const before=total(polygons(original)),after=total(polygons(cut));
+ assert.ok(after>1&&after<before-5,'Off-road trails survive while pavement is excluded');
+ for(const face of polygons(cut)){
+  assert.ok(Math.abs(area(face)-total(clipTrailTriangle(face,exclusions)))<2e-5,'No rendered trail triangle overlaps the road shoulder or village pavement');
+ }
+ for(const x of cut.attributes.position.array)assert.ok(Number.isFinite(x));
+ original.dispose();cut.dispose();
+ const root=new THREE.Group(),ground=new THREE.Mesh(new THREE.PlaneGeometry(300,300),new THREE.MeshStandardMaterial());
+ root.add(ground);const nature=new NatureSurface(root,ground,{});
+ nature.setObstacles([],village);nature.set(doc);
+ const trails=nature.details.children.filter(m=>m.name==='Hiking trail');
+ assert.ok(trails.length&&trails.every(m=>polygons(m.geometry).every(p=>Math.abs(area(p)-total(clipTrailTriangle(p,exclusions)))<2e-5)));
+ nature.update(1000,1,{rain:1,storm:.5},new THREE.Color(0xabccee),new THREE.Vector3(0,1,0));
+ assert.ok(nature.roadMaterials.asphalt.roughness<.6,'Wet asphalt remains unchanged');
+ nature.clear();
+}
+console.log('Hiking paths are clipped to the actual road/shoulder and village pavement footprints, including rain and junctions');
