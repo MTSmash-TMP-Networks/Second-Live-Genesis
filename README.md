@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**v0.15.81 · Aufgerissene Reifen und obere Containertür**
+**v0.15.82 · Sichtbare Mitspieler, Trefferreaktionen und Fenster**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
