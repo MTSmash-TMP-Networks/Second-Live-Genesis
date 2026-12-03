@@ -153,7 +153,7 @@ function nameTag(name,y,width,height){
  tag.position.set(0,y,0);tag.scale.set(width,height,1);return tag;
 }
 function avatar(slot,profile){
- const g=createCharacter(profile?.avatar),name=profile?.nickname||'Gast '+lobbyDoor(slot).number;
+ const g=createCharacter(profile?.avatar,{lowDetail:true,visibleDistanceBody:true}),name=profile?.nickname||'Gast '+lobbyDoor(slot).number;
  const tag=nameTag(name,2.03*g.userData.height,.83,.31);g.add(tag);g.userData.nameTag=tag;
  return g;
 }
