@@ -592,7 +592,7 @@ assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
  assert.ok(game.includes("if(freeState.seat)await freeEdit('stand')"));
  assert.ok(game.includes("else if(freeChairTarget(freeState))await freeEdit('sit')"));
  assert.ok(game.includes('!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition'));
- assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat)'));
+ assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[])'));
 }
 
 assert.ok(ids.includes('free-weather'));
