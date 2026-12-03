@@ -11,7 +11,7 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask} from './village_damage.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureFittedDriver} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,excavatorRig,poseExcavator} from './model_fit.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
@@ -353,6 +353,12 @@ for(const [key,catalogue,cap,triangleBudget] of [
   const groups=constructionFrameColliders(local);
   profiles.construction[key].collisionGroups=groups;
   console.log('Original concrete frame collision tiles:',groups.length,'physical boxes:',groups.reduce((n,g)=>n+g.pieces.length,0));
+ }
+ if(key==='construction-cabin'){
+  const local=fitConstructionPart(raw,{...p,position:[0,0,0]});
+  const cabin=constructionCabinProfile(local);
+  assert.ok(cabin&&cabin.width>=.58,'Original construction cabin has no verified movable ground-level entrance');
+  profiles.construction[key].cabinProfile=cabin;
  }
  if(key==='construction-excavator'){
   // Keep the installed original asset. Use a named cab when the LOD
