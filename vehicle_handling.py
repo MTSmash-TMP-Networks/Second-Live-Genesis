@@ -29,6 +29,19 @@ SURFACE_GRIP={'asphalt':1.,'street':1.,'paving':.94,'yard':.95,'parking':.95,
               'gravel':.76,'dirt':.70,'path':.73,'grass':.58,'water':.25}
 HARD_SURFACES=frozenset(('asphalt','street','paving','yard','parking'))
 
+def update_tire_heat(c,spins,gas,surfaces,dt):
+    if c.get('constructionMachine'):return
+    heat=c.setdefault('wheelHeat',[0.]*4);burst=c.setdefault('wheelBurst',[False]*4)
+    for i in range(4):
+        heat[i]=clamp(heat[i]+dt*(spins[i]*gas*(.11 if surfaces[i] in HARD_SURFACES else .045)-.018),0.,1.)
+        if heat[i]>=1. and not burst[i]:
+            burst[i]=True;c['tireBurstSeq']=c.get('tireBurstSeq',0)+1
+
+def cool_tires(c,dt):
+    heat=c.get('wheelHeat')
+    if heat and any(heat):
+        for i in range(4):heat[i]=max(0.,heat[i]-.018*dt)
+
 def tire_snapshot(c):
     contacts=c.get('wheelContact',[True]*4)
     active=not (c.get('airborne') or c.get('towed') or c.get('sinkingAt') is not None or c.get('hp',100)<=0)
@@ -167,6 +180,8 @@ def tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade):
     old=c['speed'];yaw=c['yaw'];hp=clamp(c.get('hp',100)/100,0.,1.)
     condition=.35+.65*hp
     if c.get('fireAt') is not None:condition*=.45
+    burst_count=sum(c.get('wheelBurst',()))
+    if burst_count:condition*=max(.35,1.-.15*burst_count)
     stop=emergency or handbrake or hp<=0
     cap=(2.4 if throttle>=0 else 1.8)*condition
     target=0. if stop else throttle*cap
@@ -302,11 +317,7 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
         if axle==0:longitudinal=longitudinal*math.cos(steer_angle)+(side+rate*v)*math.sin(steer_angle)
         direction=-1. if speed<-.03 or speed<=.03 and c.get('gear',0)<0 else 1.
         rolling.append(clamp(longitudinal*(1.-lock)+direction*spin*(4.+.55*torque),-40.,55.))
-    if not c.get('constructionMachine'):
-        heat=c.setdefault('wheelHeat',[0.]*4);burst=c.setdefault('wheelBurst',[False]*4)
-        for i in range(4):
-            heat[i]=clamp(heat[i]+dt*(spins[i]*gas*(.11 if surfaces[i] in HARD_SURFACES else .045)-.018),0.,1.)
-            if heat[i]>=1. and not burst[i]:burst[i]=True;c['tireBurstSeq']=c.get('tireBurstSeq',0)+1
+    update_tire_heat(c,spins,gas,surfaces,dt)
     c.update(wheelSkid=skids,wheelSpin=spins,wheelLock=locks,wheelRoll=rolling,wheelSurface=list(surfaces),
              skidRoad=any(x>.08 and s in HARD_SURFACES for x,s in zip(skids,surfaces)),
              steerAngle=steer_angle,slip=max(skids),sideSpeed=side,yawRate=rate)
@@ -327,7 +338,7 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.,
         speed=old*math.exp(-dt*.025);side=c.get('sideSpeed',0.)*math.exp(-dt*.025)
         rate=c.get('yawRate',0.)*math.exp(-dt*.40);delta=rate*dt
         angle=math.atan2(math.sin(yaw+delta),math.cos(yaw+delta));mid=yaw+delta*.5
-        clear_tire_state(c)
+        clear_tire_state(c);cool_tires(c,dt)
         steer=approach(c.get('steer',0.),turn,dt*3.8)
         c.update(steer=steer,steerAngle=steering_angle(steer,old,p),yawRate=rate,sideSpeed=side,slip=0.)
         return speed,angle,(-math.sin(mid)*speed+math.cos(mid)*side)*dt,(-math.cos(mid)*speed-math.sin(mid)*side)*dt,False
