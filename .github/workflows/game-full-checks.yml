@@ -50,6 +50,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Authenticated Chromium WebGL hotel window
         run: node scripts/hotel_window_browser_smoke.mjs http://127.0.0.1:8765
+      - name: Authenticated Chromium original avatar and weapon contact
+        run: node scripts/realistic_avatar_browser_smoke.mjs http://127.0.0.1:8765
       - name: Save Chromium diagnostics
         if: always()
         uses: actions/upload-artifact@v4
