@@ -364,8 +364,11 @@ export class VillageView{
   const key=row?JSON.stringify([row.bounds,row.parts]):'';
   const previous=new Map((this.constructionRow?.parts||[]).map(p=>[p.id,p]));
   this.constructionRow=row;
-  if(key===this.constructionKey){poseNativeDoors(this.constructionCabinDoors,row?.door?.open);return;}
-  this.constructionKey=key;this.constructionCabinDoors=[];this.constructionFalls=[];
+  if(key===this.constructionKey){
+   for(const [name,rig] of Object.entries(this.constructionCabinDoors||{}))poseNativeDoors(rig,(row?.doors?.[name]||(name==='lower'?row?.door:null))?.open);
+   return;
+  }
+  this.constructionKey=key;this.constructionCabinDoors={};this.constructionFalls=[];
   for(const item of this.constructionOwned)item.dispose?.();
   this.constructionOwned=[];this.constructionRoot.clear();this.constructionSurface=null;
   if(!row)return;
@@ -398,15 +401,18 @@ export class VillageView{
     if(roots.length===1){
      this.constructionRoot.add(roots[0]);
      if(parts[0].asset==='construction-cabin'&&this.constructionRow?.door){
-      const door=this.constructionRow.door;
+      const doors=this.constructionRow.doors||{lower:this.constructionRow.door};
       const root=roots[0],position=root.position.clone();
       // The build measured repairs in the fitted model's local metric
       // coordinates. Use the same coordinates before mounting the leaf.
       root.position.set(0,0,0);root.updateMatrixWorld(true);
-      for(const spec of door.repairs||[])this.constructionOwned.push(...applyNativeAperture(root,spec));
+      for(const door of Object.values(doors))for(const spec of door.repairs||[])this.constructionOwned.push(...applyNativeAperture(root,spec));
       root.position.copy(position);root.updateMatrixWorld(true);
-      this.constructionCabinDoors=mountNativeDoors(root,{axis:door.axis,side:door.side,kind:'house',motion:door.motion,names:door.names||['door_lower']});
-      poseNativeDoors(this.constructionCabinDoors,door.open);
+      for(const [name,door] of Object.entries(doors)){
+       const rig=mountNativeDoors(root,{axis:door.axis,side:door.side,kind:'house',motion:door.motion,names:door.names||['door_lower'],elevated:!!door.elevated});
+       if(!rig.length)throw Error('Missing original cabin door '+name);
+       this.constructionCabinDoors[name]=rig;poseNativeDoors(rig,door.open);
+      }
      }
      continue;
     }
