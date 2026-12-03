@@ -357,7 +357,7 @@ for(const [key,catalogue,cap,triangleBudget] of [
  if(key==='construction-cabin'){
   const local=fitConstructionPart(raw,{...p,position:[0,0,0]});
   const cabin=constructionCabinProfile(local);
-  assert.ok(cabin&&cabin.width>=.58,'Original construction cabin has no verified movable ground-level entrance');
+  assert.ok(cabin&&cabin.width>=.58&&cabin.names?.[0]==='door_lower','Original construction cabin has no verified movable main entrance');
   profiles.construction[key].cabinProfile=cabin;
  }
  if(key==='construction-excavator'){
