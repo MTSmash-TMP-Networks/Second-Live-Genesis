@@ -64,6 +64,7 @@ export class NeighborRoomView{
    entry.root.visible=spec.decor?(state.decor?.[id]||0)<REMOVED:(state.objects?.[id]??spec.max)>0;
    entry.root.rotation.set(0,id==='window'?0:a,0);
    entry.root.position.set(...p);
+   if(id==='window')for(const [i,leaf] of entry.root.children.filter(c=>c.name.startsWith('Hotel sash ')).entries())leaf.rotation.y=state.window_open?(i===0?1:-1)*Math.PI/2:0;
    if(!entry.centered)entry.root.position.y-=spec.s[1]/2;
   }
   for(const [side,id] of [['left','surface_curtain_l'],['right','surface_curtain_r']]){
