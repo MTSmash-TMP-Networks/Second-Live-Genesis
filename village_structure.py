@@ -584,7 +584,7 @@ def walker_overlap(a,s,part):
         b,d=part['bounds'];foot=a[1]-.015
         if not all(x<y+v-1e-8 and x+u>y+1e-8 for x,u,y,v in zip(a,s,b,d)):return False
         return any(prism_overlap(a,s,q) for q in part['pieces']
-                   if not (q['bounds'][0][1]<=foot+.031 and q['bounds'][0][1]+q['bounds'][1][1]<=foot+.301))
+                   if not (q['bounds'][0][1]+q['bounds'][1][1]<=foot+.301))
     if 'stairAxis' not in part:
         if part.get('nativeFloor') and part.get('stairLanding'):
             x,y,z=a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2
