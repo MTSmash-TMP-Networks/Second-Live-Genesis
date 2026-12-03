@@ -559,7 +559,8 @@ class Village:
                         b,d=move(box)
                         triggers.append([[v-.12 for v in b],[v+.24 for v in d]])
                     cabin_door={'enabled':True,'open':False,'bounds':triggers[0],'triggers':triggers,
-                                'axis':profile['axis'],'side':profile['side'],'motion':profile['motion']}
+                                'axis':profile['axis'],'side':profile['side'],'motion':profile['motion'],
+                                'names':profile.get('names',['door_lower']),'repairs':profile.get('repairs',[])}
                     p['cabinDoor']=True
                     continue
                 if p['asset']!='construction-frame':
