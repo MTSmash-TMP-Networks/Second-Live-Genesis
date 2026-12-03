@@ -583,8 +583,18 @@ def walker_overlap(a,s,part):
         # reaches its tread. Do not waive collisions with walls or headroom.
         b,d=part['bounds'];foot=a[1]-.015
         if not all(x<y+v-1e-8 and x+u>y+1e-8 for x,u,y,v in zip(a,s,b,d)):return False
-        return any(prism_overlap(a,s,q) for q in part['pieces']
-                   if not (q['bounds'][0][1]+q['bounds'][1][1]<=foot+.301))
+        cx,cz=a[0]+s[0]/2,a[2]+s[2]/2
+        for q in part['pieces']:
+            p,t=q['bounds'];top=p[1]+t[1]
+            if top<=foot+.301:continue
+            # A narrow steel stair can have two treads beneath the front
+            # half of the walking body's footprint. Only the marked thin
+            # exterior tread may overlap the toes, not its foot centre.
+            if (q.get('cabinTread') and t[1]<=.151 and top<=foot+.55 and
+                not (p[0]-.008<=cx<=p[0]+t[0]+.008 and p[2]-.008<=cz<=p[2]+t[2]+.008)):
+                continue
+            if prism_overlap(a,s,q):return True
+        return False
     if 'stairAxis' not in part:
         if part.get('nativeFloor') and part.get('stairLanding'):
             x,y,z=a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2
