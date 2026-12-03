@@ -50,7 +50,7 @@ function armToWheel(root,rig,side,goal){
  if(distance<.01)return;
  const axis=delta.normalize(),reach=Math.max(Math.abs(a-b)+.006,Math.min(a+b-.006,distance));
  const along=(a*a+reach*reach-b*b)/(2*reach),bend=Math.sqrt(Math.max(0,a*a-along*along));
- const sign=side==='Left'?-1:1;
+ const sign=Math.sign(shoulder.x)||(side==='Left'?-1:1);
  const normal=new THREE.Vector3(sign*.45,-1,.12);normal.addScaledVector(axis,-normal.dot(axis));
  if(normal.lengthSq()<1e-8)normal.set(sign,0,0);
  normal.normalize();
@@ -58,6 +58,42 @@ function armToWheel(root,rig,side,goal){
  const target=shoulder.clone().addScaledVector(axis,reach);
  aimBone(root,upper,lower,joint.clone().sub(shoulder).toArray());
  aimBone(root,lower,hand,target.sub(point(root,lower)).toArray());
+}
+// The same two-bone contact solve works on the lightweight distance rig.
+function cosmeticArmTo(root,side,goal){
+ const u=root.userData,rig=roomRig(root);
+ if(rig?.[side+'Hand']){armToWheel(root,rig,side,goal.toArray());return point(root,rig[side+'Hand']);}
+ const index=side==='Left'?0:1,upper=u.arms?.[index],lower=u.elbows?.[index];
+ if(!upper||!lower)return null;
+ const shoulder=point(root,upper),elbow=point(root,lower),wrist=root.worldToLocal(lower.localToWorld(new THREE.Vector3(0,-.32,0)));
+ const a=shoulder.distanceTo(elbow),b=elbow.distanceTo(wrist),delta=goal.clone().sub(shoulder),length=delta.length();
+ if(length<.001||a<.01||b<.01)return wrist;
+ const axis=delta.normalize(),reach=Math.max(Math.abs(a-b)+.006,Math.min(a+b-.006,length)),along=(a*a+reach*reach-b*b)/(2*reach);
+ const normal=new THREE.Vector3(Math.sign(shoulder.x)*.45,-1,.12);normal.addScaledVector(axis,-normal.dot(axis)).normalize();
+ const joint=shoulder.clone().addScaledVector(axis,along).addScaledVector(normal,Math.sqrt(Math.max(0,a*a-along*along)));
+ aimBone(root,upper,lower,joint.sub(shoulder).toArray());
+ const target=shoulder.clone().addScaledVector(axis,reach),p=point(root,lower),from=lower.localToWorld(new THREE.Vector3(0,-.32,0)).sub(lower.getWorldPosition(new THREE.Vector3())).normalize();
+ const to=target.sub(p).applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion())).normalize();
+ const q=new THREE.Quaternion().setFromUnitVectors(from,to).multiply(lower.getWorldQuaternion(new THREE.Quaternion()));
+ remember(root,lower);lower.quaternion.copy(lower.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(q)).normalize();lower.updateWorldMatrix(true,true);
+ return root.worldToLocal(lower.localToWorld(new THREE.Vector3(0,-.32,0)));
+}
+const gripCache=new WeakMap();
+export function avatarPropGrips(source,kind){
+ let map=gripCache.get(source);if(!map){map=new Map();gripCache.set(source,map);}
+ if(map.has(kind))return map.get(kind);
+ const prop=source.clone(true);prop.visible=true;prop.updateWorldMatrix(true,true);
+ const bounds=new THREE.Box3().setFromObject(prop,true),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),verts=[];
+ if(bounds.isEmpty()||!Number.isFinite(size.length())||size.length()<1e-5)return null;
+ prop.traverse(o=>{if(!o.isMesh)return;const a=o.geometry?.attributes.position;if(!a)return;const step=Math.max(1,Math.floor(a.count/1600));for(let i=0;i<a.count;i+=step)verts.push(new THREE.Vector3().fromBufferAttribute(a,i).applyMatrix4(o.matrixWorld));});
+ const contact=(along,span,under)=>{
+  const z=bounds.min.z+size.z*along,band=verts.filter(v=>Math.abs(v.z-z)<=size.z*span);
+  if(!band.length)return new THREE.Vector3(center.x,bounds.min.y,z);
+  const ys=band.map(v=>v.y).sort((a,b)=>a-b),xs=band.map(v=>v.x).sort((a,b)=>a-b);
+  return new THREE.Vector3(under?xs[Math.floor((xs.length-1)*.5)]:xs[Math.floor((xs.length-1)*.78)]+.009,ys[Math.floor((ys.length-1)*(under?.12:.22))]-(under?.012:0),z);
+ };
+ const grips={right:contact(kind==='pistol'?.76:.69,.12,false),left:kind==='pistol'?null:contact(.38,.11,true)};
+ map.set(kind,grips);return grips;
 }
 function offsetTo(root,body,joint,target){
  if(!joint)return;
@@ -327,12 +363,34 @@ export function updateRoomAvatarProp(root,models,kind){
   holder.name='Avatar cosmetic prop '+kind;holder.add(visual);
   visual.traverse(o=>{if(o.isMesh){o.raycast=()=>{};o.castShadow=true;o.receiveShadow=true;}});
   holder.updateMatrixWorld(true);
-  const bounds=new THREE.Box3().setFromObject(visual,true),size=bounds.getSize(new THREE.Vector3());
-  if(bounds.isEmpty()||!Number.isFinite(size.length())||size.length()<1e-5)return null;
-  const center=bounds.getCenter(new THREE.Vector3());center.z=bounds.min.z+size.z*.75;center.y=bounds.min.y+size.y*.30;
-  visual.position.sub(center);root.add(holder);
-  entry={source,holder};props.set(kind,entry);
+  const grips=avatarPropGrips(source,kind);if(!grips)return null;
+  visual.position.sub(grips.right);root.add(holder);
+  entry={source,holder,grips};props.set(kind,entry);
  }
- entry.holder.position.copy(hand);entry.holder.rotation.set(-.40,0,0);
- entry.holder.visible=true;return entry.holder;
+ // Align the main grip to the actual right wrist, then solve the
+ // supporting hand to a measured point on the *same* original mesh.
+ // Keep the gun in front of the chest and within both arm lengths.
+ const right=rig?.RightArm?point(root,rig.RightArm):point(root,u.arms[1]);
+ const left=rig?.LeftArm?point(root,rig.LeftArm):point(root,u.arms[0]);
+ const h=u.height||1,sign=Math.sign(right.x-left.x)||1;
+ const goal=new THREE.Vector3(right.x*.65,right.y-.27*h,-.29*h);
+ if(kind==='pistol'){goal.x=right.x*.85;goal.y=right.y-.23*h;goal.z=-.42*h;}
+ const wrist=cosmeticArmTo(root,'Right',goal)||hand;
+ const holder=entry.holder;holder.position.copy(wrist);holder.rotation.set(-.09,-sign*.12,0);
+ if(entry.grips.left){
+  const offset=entry.grips.left.clone().sub(entry.grips.right);
+  // A small yaw adjustment reduces out-of-reach support contacts without
+  // scaling the asset or stretching either arm.
+  let best=Infinity,bestYaw=holder.rotation.y,bestPitch=holder.rotation.x;
+  const leftUpper=rig?.LeftArm||u.arms[0],leftLower=rig?.LeftForeArm||u.elbows[0],leftWrist=rig?.LeftHand?point(root,rig.LeftHand):root.worldToLocal(leftLower.localToWorld(new THREE.Vector3(0,-.32,0)));
+  const maxReach=left.distanceTo(point(root,leftLower))+point(root,leftLower).distanceTo(leftWrist)-.015;
+  for(const yaw of [-sign*.35,-sign*.20,-sign*.08,0,sign*.15,sign*.30])for(const pitch of [-.25,-.12,0,.14]){
+   const contact=offset.clone().applyEuler(new THREE.Euler(pitch,yaw,0)).add(wrist),dist=left.distanceTo(contact);
+   const score=Math.max(0,dist-maxReach)*15+Math.abs(yaw)*.12+Math.abs(pitch+.09)*.15;
+   if(score<best){best=score;bestYaw=yaw;bestPitch=pitch;}
+  }
+  holder.rotation.set(bestPitch,bestYaw,0);
+  cosmeticArmTo(root,'Left',offset.applyEuler(holder.rotation).add(wrist));
+ }
+ holder.visible=true;holder.updateWorldMatrix(true,true);return holder;
 }
