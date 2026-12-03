@@ -1118,7 +1118,7 @@ function freeWindowTarget(s){
 }
 function freeDoorTarget(s){
  if(!s)return null;
- const rows=(s.scenery||[]).flatMap(r=>r.doors?Object.entries(r.doors).map(([key,door])=>({...r,id:key==='lower'?r.id:r.id+':'+key,door})): [r]).filter(r=>r.door&&r.door.enabled!==false&&(r.damage?.[448]||0)<4);
+ const rows=[...(s.scenery||[]),...(s.hospital?.interior||[])].flatMap(r=>r.doors?Object.entries(r.doors).map(([key,door])=>({...r,id:key==='lower'?r.id:r.id+':'+key,door})): [r]).filter(r=>r.door&&r.door.enabled!==false&&(r.damage?.[448]||0)<4);
  const triggers=rows.flatMap(r=>(r.door.triggers||[r.door.bounds]).map(bounds=>({id:r.id+':448',bounds,hp:100})));
  const hit=freeRay(playerEye(),dir(),freeObstacles(s).concat(triggers),3.2,false,s.terrain);
  return hit?rows.find(r=>r.id+':448'===hit.id)||null:null;
