@@ -93,8 +93,17 @@ function cutWindows(part,row,face){
  return changed?{...part,pieces}:part;
 }
 function cutBuildingOpenings(part,row,face){return cutWindows(cutEntrance(part,row,face),row,face);}
+export function villageWindowSwing(pane){
+ const [b,s]=pane.bounds,axis=pane.face<4?0:2,across=2-axis,sign=[3,5].includes(pane.face)?1:-1;
+ const hinge=b.map((v,i)=>v+s[i]/2);hinge[across]=b[across];
+ const lo=b.slice(),size=s.slice();
+ lo[axis]=sign>0?hinge[axis]:hinge[axis]-s[across];
+ lo[across]=hinge[across]-s[axis]/2;
+ size[axis]=s[across];size[across]=s[axis];
+ return {hinge,yaw:sign*(axis===0?1:-1)*Math.PI/2,bounds:[lo,size]};
+}
 export function villageWindowParts(row){
- return (row.windows||[]).map(p=>{const stage=row.damage?.[p.index]||0;return {...p,id:row.id+':'+p.index,building:row.id,kind:'building-part',windowPane:true,stage,hp:100-25*stage};});
+ return (row.windows||[]).map(p=>{const stage=row.damage?.[p.index]||0,open=!!row.openWindows?.[p.index];return {...p,bounds:open?villageWindowSwing(p).bounds:p.bounds,closedBounds:p.bounds,open,id:row.id+':'+p.index,building:row.id,kind:'building-part',windowPane:true,stage,hp:100-25*stage};});
 }
 export function villageFurnitureParts(row){
  return (row.interior||[]).map(p=>{const stage=row.damage?.[p.index]||0;return {...p,id:row.id+':'+p.index,building:row.id,kind:'building-part',furniture:true,stage,hp:100-25*stage};});
