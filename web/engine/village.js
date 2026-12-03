@@ -399,7 +399,7 @@ export class VillageView{
      this.constructionRoot.add(roots[0]);
      if(parts[0].asset==='construction-cabin'&&this.constructionRow?.door){
       const door=this.constructionRow.door;
-      this.constructionCabinDoors=mountNativeDoors(roots[0],{axis:door.axis,side:door.side,kind:'house',motion:door.motion});
+      this.constructionCabinDoors=mountNativeDoors(roots[0],{axis:door.axis,side:door.side,kind:'house',motion:door.motion,names:['door_lower']});
       poseNativeDoors(this.constructionCabinDoors,door.open);
      }
      continue;
