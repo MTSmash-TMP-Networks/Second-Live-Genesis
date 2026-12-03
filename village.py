@@ -549,7 +549,7 @@ class Village:
                         return [[round(b[i]+origin[i],5) for i in range(3)],d[:]]
                     def tiles(groups):
                         return [{'id':p['id']+':cabin:'+str(i),'kind':'construction-part','asset':p['asset'],
-                                 'hp':100,'constructionTile':True,'bounds':move(g['bounds']),
+                                 'hp':100,'constructionTile':True,'cabinTile':True,'bounds':move(g['bounds']),
                                  'pieces':[{'bounds':move(piece['bounds']),**({'cabinTread':True} if piece.get('cabinTread') else {})} for piece in g['pieces']]}
                                 for i,g in enumerate(groups)]
                     states=[profile['closed'],profile['opened']]
