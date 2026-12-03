@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.84
+
+- Consolidate player SMS, camera smoothing, measured weapon grips, handbrake oversteer and positional multiplayer audio from the 0.15.83 candidate.
+- Synchronize destructible street lamps and signals, keep village lighting active at longer distances, and stage ambulance rescues with two paramedic avatars.
+- Add passenger seats and NPC taxi destination selection along existing traffic routes.
+- Add optional hotel TV with an official YouTube player or an operator-authorized direct video source. No permanent ntv live source is configured by default.
+- Preserve the isolated distributed-world and community builder foundations. The hospital interior, production mesh, rear seats and general taxi routing are not part of this release.
+
 ## 0.15.83
 
 - Fit remote/local avatar palms and two-bone arms to the actual visual prop mesh. Single-hand pistol and two-handed rifle/M16; articulate available original finger joints; cache the grip fit.
