@@ -714,6 +714,7 @@ class FreeWorld:
         out['wounds']=list(row.get('wounds',[]))
         out['terrainEdits']=list(self.earth_edits.items())
         out['vehicle']=row.get('vehicle')
+        out['vehicleRole']=row.get('vehicleRole','driver') if row.get('vehicle') else None
         out['driveAck']=row.get('driveSeq',-1)
         out['vehicles']=self.traffic.snapshot(self.players)
         out['trafficTime']=self.traffic.simulation_time()
@@ -825,6 +826,10 @@ class FreeWorld:
         if type(data.get('life')) is not int or data['life']!=row['life']:return True
         if row.get('vehicle'):
             player=next((key for key,r in self.players.items() if r is row),None)
+            if row.get('vehicleRole')=='passenger':
+                c=self.traffic.get(row)
+                if c and c.get('passenger')==player:row.update(position=c['position'][:],yaw=c['yaw'],weapon=None,move_at=now)
+                return False
             self.traffic.control(player,row,data,now)
             return False
         p=vec(data.get('position'));yaw=data.get('yaw');stance=data.get('stance','walk')
@@ -1235,7 +1240,7 @@ class FreeWorld:
             if op=='drive_input':
                 need(type(data.get('driveSeq')) is int and 0<=data['driveSeq']<=9007199254740991,'Ungueltige Steuersequenz')
                 if (type(data.get('life')) is not int or data['life']!=row['life'] or
-                    not row.get('vehicle') or data.get('vehicleId')!=row['vehicle']):
+                    not row.get('vehicle') or row.get('vehicleRole')=='passenger' or data.get('vehicleId')!=row['vehicle']):
                     return {'applied':False,'driveAck':row.get('driveSeq',-1)}
                 applied=self.traffic.control(player,row,data,now)
                 row['seen']=now
@@ -1256,9 +1261,11 @@ class FreeWorld:
                 return self.snapshot(player,row,data.get('revision'),corrected,scene_epoch=data.get('sceneEpoch'))
             need(type(data.get('life')) is int and data['life']==row['life'],'Spieler wurde neu gespawnt',409)
             if row.get('seat') and op!='stand':raise CaptureError('Bitte zuerst aufstehen',409)
-            if row.get('vehicle') and op!='vehicle_exit':raise CaptureError('Bitte zuerst aussteigen',409)
+            if row.get('vehicle') and op not in ('vehicle_exit','taxi_destination'):raise CaptureError('Bitte zuerst aussteigen',409)
             if op=='vehicle_enter':notice=self.traffic.enter(self,player,row,data,now)
             elif op=='vehicle_exit':notice=self.traffic.exit(self,player,row,now)
+            elif op=='vehicle_ride':notice=self.traffic.ride(self,player,row,data,now)
+            elif op=='taxi_destination':notice=self.traffic.taxi_destination(self,player,row,data,now)
             elif op=='vehicle_repair':notice=self.traffic.repair(self,row,data)
             elif op=='sit':notice=self.sit(row,data,now)
             elif op=='stand':notice=self.stand(row,now)
