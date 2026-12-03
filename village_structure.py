@@ -166,16 +166,24 @@ def load_native_buildings(asset_root):
             if key=='construction-frame' or (key=='construction-cabin' and spec.get('cabinProfile')):
                 cabin=spec.get('cabinProfile') if key=='construction-cabin' else None
                 if cabin:
-                    if cabin.get('axis') not in ('x','z') or cabin.get('side') not in (-1,1) or cabin.get('motion') not in (-1,1) or not finite(cabin.get('width')) or not .58<=cabin['width']<=4:
-                        raise ValueError('Invalid original cabin entrance')
-                    groups=cabin.get('closed',[])+cabin.get('opened',[])
+                    doors=[cabin]+([cabin['upper']] if cabin.get('upper') else [])
+                    for door in doors:
+                        if door.get('axis') not in ('x','z') or door.get('side') not in (-1,1) or door.get('motion') not in (-1,1) or not finite(door.get('width')) or not .58<=door['width']<=4:
+                            raise ValueError('Invalid original cabin entrance')
+                    if len(doors)==2 and (not cabin['upper'].get('elevated') or cabin['upper'].get('names')==cabin.get('names')):
+                        raise ValueError('Invalid independent upper cabin door')
+                    states=[cabin.get('closed',[]),cabin.get('opened',[])]+([cabin.get('upperOpened',[]),cabin.get('bothOpened',[])] if len(doors)==2 else [])
+                    if any(not isinstance(state,list) or not 1<=len(state)<=144 for state in states):raise ValueError('Missing cabin door collision state')
+                    groups=[group for state in states for group in state]
                 else:groups=spec.get('collisionGroups',[])
                 def physical_box(box):
                     if not isinstance(box,list) or len(box)!=2:return False
                     b,d=box
                     return len(b)==len(d)==3 and all(finite(v) and abs(v)<=36 for v in b) and all(finite(v) and 0<v<=36 for v in d)
-                if cabin and (not cabin.get('closed') or not cabin.get('opened') or not isinstance(cabin.get('bounds'),list) or not cabin['bounds'] or not all(physical_box(b) for b in cabin['bounds'])):raise ValueError('Invalid cabin door geometry')
-                if not isinstance(groups,list) or not 1<=len(groups)<=(288 if cabin else 144):raise ValueError('Missing native concrete-frame collision tiles')
+                if cabin:
+                    for door in doors:
+                        if not isinstance(door.get('bounds'),list) or not door['bounds'] or not all(physical_box(b) for b in door['bounds']):raise ValueError('Invalid cabin door geometry')
+                if not isinstance(groups,list) or not 1<=len(groups)<=(144*len(states) if cabin else 144):raise ValueError('Missing native concrete-frame collision tiles')
                 total=0
                 for group in groups:
                     if not physical_box(group.get('bounds')) or not isinstance(group.get('pieces'),list) or not group['pieces']:
@@ -187,7 +195,7 @@ def load_native_buildings(asset_root):
                         if not all(b[i]-.0002<=p[i] and p[i]+t[i]<=b[i]+d[i]+.0002 for i in range(3)):
                             raise ValueError('Native concrete-frame box outside tile')
                     total+=len(group['pieces'])
-                if total>(24000 if cabin else 12000):raise ValueError('Native construction collision budget exceeded')
+                if total>(12000*len(states) if cabin else 12000):raise ValueError('Native construction collision budget exceeded')
             if key=='construction-excavator':
                 arm=spec.get('armProfile')
                 if not isinstance(arm,dict):raise ValueError('Missing original excavator articulation')
