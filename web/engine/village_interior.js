@@ -223,7 +223,7 @@ function roomContains(room,player){
  return Number.isFinite(player.y)&&Math.abs(player.y-room.floor)<.85&&room.zones.some(([a,b,c,d])=>player.x>=a-.08&&player.x<=c+.08&&player.z>=b-.08&&player.z<=d+.08);
 }
 export class VillageInterior{
- constructor(root,{stableLighting=false}={}){this.root=root;this.materials=interiorMaterials();this.entries=new Map();this.roomEntries=new Map();this.lightPool=stableLighting?Array.from({length:6},()=>new THREE.PointLight(0xffe6c2,0,8.5,2)):[];for(const light of this.lightPool)this.root.add(light);this.lightPosition=new THREE.Vector3();}
+ constructor(root,{stableLighting=false}={}){this.root=root;this.materials=interiorMaterials();this.entries=new Map();this.roomEntries=new Map();this.shopLights=[];this.shopPool=[];this.lightPool=stableLighting?Array.from({length:6},()=>new THREE.PointLight(0xffe6c2,0,8.5,2)):[];for(const light of this.lightPool)this.root.add(light);this.lightPosition=new THREE.Vector3();}
  set(rows){
   const wanted=new Set();
   for(const row of rows)for(const item of row.interior||[]){
@@ -237,6 +237,14 @@ export class VillageInterior{
    if(!e.root.visible&&e.root.userData.interiorLight)e.root.userData.interiorLight.visible=false;
   }
   for(const [id,e] of this.entries)if(!wanted.has(id)){releaseInterior(e.root);this.entries.delete(id);}
+  this.shopLights=[];
+  for(const row of rows){
+   if(row.kind!=='shop'||!row.fit?.nativeOnly||(row.hp??100)<=0)continue;
+   const [b,s]=row.bounds,side=row.door?.side??1;
+   for(const [x,y,z] of row.fit.interiorLights||[]){
+    this.shopLights.push({row,position:new THREE.Vector3(b[0]+s[0]/2+side*z,b[1]+y,b[2]+s[2]/2-side*x)});
+   }
+  }
   const roomIds=new Set();
   for(const row of rows)for(const room of row.rooms||[]){
    roomIds.add(room.id);let e=this.roomEntries.get(room.id);const layout=JSON.stringify(room);
@@ -266,18 +274,39 @@ export class VillageInterior{
    if(e.root.visible&&e.on&&(!occupied||occupied.room.building!==e.room.building||occupied===e))
     lights.push({light:e.light,distance:occupied===e?0:distance,room:e.room});
   }
+  const shop=this.shopLights.map(e=>{
+   const [b,s]=e.row.bounds;
+   const inside=player.x>=b[0]&&player.x<=b[0]+s[0]&&player.z>=b[2]&&player.z<=b[2]+s[2]&&(!Number.isFinite(player.y)||player.y>=b[1]-.3&&player.y<=b[1]+3.2);
+   return {...e,inside,distance:Math.hypot(e.position.x-player.x,e.position.z-player.z)};
+  }).filter(e=>e.distance<12&&!occupied).sort((a,b)=>Number(b.inside)-Number(a.inside)||a.distance-b.distance);
+  const localShop=shop.find(e=>e.inside)?.row;
+  const shopCount=Math.min(maxLights,localShop?4:2);
+  const selected=shop.filter(e=>!localShop||e.row===localShop).slice(0,shopCount);
+  for(const e of selected)lights.push({shop:e,position:e.position,distance:e.inside?-.1:e.distance});
   lights.sort((a,b)=>a.distance-b.distance);
   const level=Math.max(0,Math.min(1,Number.isFinite(night)?night:0));
   if(this.lightPool.length){
    for(let i=0;i<this.lightPool.length;i++){
     const slot=this.lightPool[i],entry=i<maxLights&&lights[i]?.distance<100?lights[i]:null,source=entry?.light;
+    if(entry?.shop){slot.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));slot.color.set(0xfff5e5);slot.distance=8.5;slot.intensity=entry.shop.inside?190:95;continue;}
+    slot.color.set(0xffe6c2);
     if(source){source.getWorldPosition(this.lightPosition);slot.position.copy(this.root.worldToLocal(this.lightPosition));}
     slot.distance=entry?.room?.radius??8.5;
     slot.intensity=source?(entry.room?46:28+37*level)*Math.max(0,Math.min(1,(100-entry.distance)/25)):0;
    }
-  }else for(let i=0;i<lights.length;i++){
-   const {light,distance,room}=lights[i];light.visible=i<maxLights&&distance<100;
-   light.intensity=(room?46:28+37*level)*Math.max(0,Math.min(1,(100-distance)/25));
+  }else{
+   const chosen=lights.slice(0,maxLights).filter(e=>e.shop);
+   while(this.shopPool.length<chosen.length){const l=new THREE.PointLight(0xfff5e5,0,8.5,2);l.castShadow=false;this.shopPool.push(l);}
+   for(const [i,l] of this.shopPool.entries()){
+    const entry=chosen[i];
+    if(entry){if(!l.parent)this.root.add(l);l.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));l.intensity=entry.shop.inside?190:95;}
+    else{l.intensity=0;l.removeFromParent();}
+   }
+   for(let i=0;i<lights.length;i++){
+    const {light,distance,room}=lights[i];if(!light)continue;
+    light.visible=i<maxLights&&distance<100;
+    light.intensity=(room?46:28+37*level)*Math.max(0,Math.min(1,(100-distance)/25));
+   }
   }
   this.materials.shade.emissiveIntensity=.38+.55*level;
  }
