@@ -3630,6 +3630,10 @@ class GameOnlyTest(unittest.TestCase):
             now[0]+=1.1;world.tick_village(now[0])
             self.assertLess(row['hp'],100)
             self.assertGreater(npc['shot_seq'],0)
+            self.assertGreater(row['hitSeq'],0)
+            self.assertEqual(row['hitZone'],'torso')
+            self.assertTrue(row['wounds'])
+            self.assertEqual(world.snapshot('a',row)['wounds'],row['wounds'])
             world.village.medical=None  # legacy fallback when no hospital is available
             self.assertTrue(world.village.damage_npc(npc,'a',100,now[0]))
             self.assertNotIn(npc['slot'],[n['slot'] for n in world.village.snapshot()])
