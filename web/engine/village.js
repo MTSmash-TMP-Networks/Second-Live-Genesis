@@ -399,7 +399,13 @@ export class VillageView{
      this.constructionRoot.add(roots[0]);
      if(parts[0].asset==='construction-cabin'&&this.constructionRow?.door){
       const door=this.constructionRow.door;
-      this.constructionCabinDoors=mountNativeDoors(roots[0],{axis:door.axis,side:door.side,kind:'house',motion:door.motion,names:['door_lower']});
+      const root=roots[0],position=root.position.clone();
+      // The build measured repairs in the fitted model's local metric
+      // coordinates. Use the same coordinates before mounting the leaf.
+      root.position.set(0,0,0);root.updateMatrixWorld(true);
+      for(const spec of door.repairs||[])this.constructionOwned.push(...applyNativeAperture(root,spec));
+      root.position.copy(position);root.updateMatrixWorld(true);
+      this.constructionCabinDoors=mountNativeDoors(root,{axis:door.axis,side:door.side,kind:'house',motion:door.motion,names:door.names||['door_lower']});
       poseNativeDoors(this.constructionCabinDoors,door.open);
      }
      continue;
