@@ -300,6 +300,45 @@ for(const key of ['workshop','hospital','fuel']){
  assert.deepEqual(geometryList(root),ids,key+' native source changed');
  assert.equal(visibleCount(root),visible,key+' source hidden');
  if(Number.isFinite(spec.nativeScale))assert.deepEqual(root.userData.buildingFit.scale,[spec.nativeScale,spec.nativeScale,spec.nativeScale]);
+ if(key==='hospital'){
+  // Inspect the exact original exterior at metric scale before designing
+  // a replacement interior. Never infer the usable volume from canopy,
+  // helipad or total building bounds alone.
+  const source=await model('service-models','hospital');
+  const metric=fitServiceModel(source,'hospital',spec.size,[0,0,0],.12,1);
+  metric.updateWorldMatrix(true,true);
+  const round=v=>v.toArray().map(n=>Math.round(n*1000)/1000);
+  const meshes=[],nodes=[];
+  metric.traverseVisible(o=>{
+   if(!o.isMesh)return;
+   const box=visibleModelBounds(o);
+   if(box.isEmpty())return;
+   const materials=(Array.isArray(o.material)?o.material:[o.material]).map(m=>m?.name||'');
+   meshes.push(o);nodes.push({name:o.name,parent:o.parent?.name||'',min:round(box.min),max:round(box.max),materials});
+  });
+  const envelope=visibleModelBounds(metric);
+  console.log('Single hospital original metric shell:',JSON.stringify({min:round(envelope.min),max:round(envelope.max),nodes}));
+  // A vertical ray through the original source distinguishes roof, solid
+  // preview cores and authored floor slabs. A facade alone is not proof
+  // of a traversable building; diagnostics are not gameplay permission.
+  const rays=[],ray=new THREE.Raycaster(),sides=new Map();
+  for(const mesh of meshes)for(const m of Array.isArray(mesh.material)?mesh.material:[mesh.material])if(m&&!sides.has(m)){sides.set(m,m.side);m.side=THREE.DoubleSide;}
+  try{
+   for(const x of [-10,-5,0,5,10])for(const z of [-8,-4,0,4,8]){
+    ray.set(new THREE.Vector3(x,envelope.max.y+1,z),new THREE.Vector3(0,-1,0));ray.near=0;ray.far=envelope.max.y+2;
+    const hits=ray.intersectObjects(meshes,false).filter(h=>h.face);
+    rays.push({x,z,hits:hits.slice(0,32).map(h=>({y:Math.round(h.point.y*1000)/1000,node:h.object.name}))});
+   }
+   const facade=[];
+   for(const x of [-5,-3,-2,-1,0,1,2,3,5])for(const y of [.35,1.15,1.7,2.2,2.7]){
+    ray.set(new THREE.Vector3(x,y,envelope.max.z+1),new THREE.Vector3(0,0,-1));ray.near=0;ray.far=envelope.max.z-envelope.min.z+2;
+    const hits=ray.intersectObjects(meshes,false).filter(h=>h.face);
+    facade.push({x,y,hits:hits.slice(0,12).map(h=>({z:Math.round(h.point.z*1000)/1000,node:h.object.name}))});
+   }
+   console.log('Single hospital original floor/core intersections:',JSON.stringify(rays));
+   console.log('Single hospital original entry intersections:',JSON.stringify(facade));
+  }finally{for(const [m,side] of sides)m.side=side;}
+ }
  const doors=key==='workshop'?mountNativeDoors(root,{axis:'x',side:-1,kind:'workshop'}):key==='hospital'?mountNativeDoors(root,{axis:'z',side:1,kind:'shop'}):[];
  if(doors.length)poseNativeDoors(doors,true);
  root.updateWorldMatrix(true,true);
@@ -787,6 +826,14 @@ function buildHospitalWing(bank,hospital){
  // A draft may produce measurement diagnostics, but never silently expose an
  // unconnected or blocked wing to players.
  assert.ok(wing.verified,wing.error||'Hospital wing not connected');
+ // Explicit design regression: the old adjacent wing is no longer an
+ // acceptable release. Before merging, replace it with a genuinely
+ // hollowed, measured single shell and a verified entrance route.
+ const original=profiles.service.hospital,[cx,,cz]=original.center,[w,h,d]=original.size;
+ const [lo,extent]=wing.bounds;
+ const inside=lo[0]>=cx-w/2-.05&&lo[0]+extent[0]<=cx+w/2+.05&&lo[2]>=cz-d/2-.05&&lo[2]+extent[2]<=cz+d/2+.05&&lo[1]>=-.05&&lo[1]+extent[1]<=h+.05;
+ assert.ok(inside,'Hospital layout is outside the original building envelope; a separate treatment wing is not permitted');
+
  fs.writeFileSync(path.join(bank,'hospital-interior-profile.json'),JSON.stringify({format:'second-live-hospital-interior-v1',modules,layout:wing},null,2)+'\n');
 }
 
