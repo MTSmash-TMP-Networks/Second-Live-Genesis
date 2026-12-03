@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.80
+
+- Special visitor arrives as a taxi passenger with a separate NPC driver, exits at a clear curb and releases the taxi to its usual route.
+- Bound blocked dropoff dwell to three seconds; exclude taxis from later scripted vehicle takeover.
+- Reuse existing traffic and cached passenger seating; add arrival and departure regression coverage.
+
+## 0.15.79 (candidate)
+
+- Connect vehicle impacts to individually persistent, directionally toppled construction fences. Settled panels remain visible and traversable; they are not simulated as freely sliding rigid bodies.
+- Measure the original lower site-cabin door and open/closed collision tiles during the full model build; synchronize E interaction and reject blocked door motion.
+- Add four independent burst flags and thermal wear, low-speed burnout input, wheel hit zones, grip/speed degradation, visible wheel scaling and repair reset.
+- Replace crash audio with license-checked CC0 material recordings, with separate heavy metal, fence, glass, timber, concrete and layered puncture effects. The burst uses recorded balloon Foley plus recorded bicycle puncture air escape.
+- Keep the 20 Hz simulation, spatial collision indices, existing rendering quality and bounded audio/geometry budgets. Candidate must pass offline and full Docker checks before merge.
+
 ## 0.15.78
 
 - Evaluate the four tire contacts independently against a spatially indexed road/loose-surface map; separate engine torque, adhesion, longitudinal wheelspin, wheel lock, rolling speed and lateral skid. Preserve authoritative swept chassis collisions and sprung suspension.
