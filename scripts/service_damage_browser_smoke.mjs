@@ -4,7 +4,8 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import {chromium} from 'playwright-core';
 
-const bundle=await build({entryPoints:[fileURLToPath(new URL('./service_damage_webgl_fixture.mjs',import.meta.url))],bundle:true,platform:'browser',format:'esm',target:'es2020',write:false});
+const bundle=await build({entryPoints:[fileURLToPath(new URL('./service_damage_webgl_fixture.mjs',import.meta.url))],bundle:true,platform:'browser',format:'esm',target:'es2020',write:false,
+ alias:{'@dimforge/rapier3d-compat':fileURLToPath(new URL('../node_modules/@dimforge/rapier3d-compat/rapier.es.js',import.meta.url))}});
 const server=createServer((req,res)=>{
  if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><meta charset="utf-8"><title>Hospital damage regression</title><body><script type="module" src="/test.js"></script>');}
  else if(req.url==='/test.js'){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'});res.end(bundle.outputFiles[0].contents);}

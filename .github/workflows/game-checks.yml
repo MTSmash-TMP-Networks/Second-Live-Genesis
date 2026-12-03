@@ -58,7 +58,7 @@ jobs:
         run: node scripts/tire_track_browser_smoke.mjs
       - name: Verify taxi placement against shared renderer geometry
         run: |
-          ./node_modules/.bin/esbuild scripts/taxi_parking_smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/taxi-parking-smoke.mjs
+          ./node_modules/.bin/esbuild scripts/taxi_parking_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/taxi-parking-smoke.mjs
           node /tmp/taxi-parking-smoke.mjs
       - name: Verify loading progress, cache reuse, cancellation and retry
         run: node scripts/world_preload_browser_smoke.mjs

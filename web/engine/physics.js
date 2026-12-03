@@ -3,8 +3,10 @@ import { WALLS, collisionMesh, wallSignature } from './wall_layout.js';
 const vector = p => ({x:p[0],y:p[1],z:p[2]});
 const array = v => [v.x,v.y,v.z];
 const rotation = q => [q.x,q.y,q.z,q.w];
+let ready;
+export function physicsReady(){return ready??=RAPIER.init();}
 export class RoomPhysics {
-  static async create(room,spec){await RAPIER.init();return new RoomPhysics(room,spec);}
+  static async create(room,spec){await physicsReady();return new RoomPhysics(room,spec);}
   constructor(room,spec){
     this.world=new RAPIER.World({x:0,y:-9.81,z:0});this.spec=spec;this.entries=new Map();this.fragments=new Map();this.acc=0;
     this.world.timestep=1/60;

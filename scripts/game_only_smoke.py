@@ -4906,7 +4906,7 @@ def hospital_damage_fixture(world):
 class HospitalDamageRegression(unittest.TestCase):
     def test_native_shell_storeys_preserve_exact_collision_union(self):
         from copy import deepcopy
-        from hospital_damage import split_shell_storeys, repair_metadata
+        from hospital_damage import split_shell_storeys, repair_metadata, split_structure_cells
         from village_structure import prism_overlap, prism_ray
         group={'id':'hospital:shell-0','nativeShell':True,'solid':True,'hp':100,
                'bounds':[[10.,0.,20.],[4.,11.1,4.]],'pieces':[
@@ -4917,6 +4917,8 @@ class HospitalDamageRegression(unittest.TestCase):
                            'routes':{str(i):[[2.,height,2.]] for i,height in enumerate((.12,3.72,7.32))}}}
         station={'origin':[10.,0.,20.],'parts':[deepcopy(group)]}
         split_shell_storeys(station,profile);parts=station['parts']
+        cells=split_structure_cells(parts)
+        self.assertTrue(all(max(p['bounds'][1])<=1.00001 for p in cells))
         self.assertEqual(len(parts),3)
         for i,part in enumerate(parts):
             repair_metadata(part,station,profile)
@@ -4928,6 +4930,7 @@ class HospitalDamageRegression(unittest.TestCase):
             for x in (9.9,10.05,10.3,12.,13.7,13.95,14.1):
                 box=([x,y,21.],[.06,.08,.2])
                 self.assertEqual(prism_overlap(*box,group),any(prism_overlap(*box,p) for p in parts),(x,y))
+                self.assertEqual(prism_overlap(*box,group),any(prism_overlap(*box,p) for p in cells),(x,y))
             ray=([9.,y,22.],[1.,0.,0.],8.)
             self.assertAlmostEqual(prism_ray(*ray[:2],group,ray[2]),min(prism_ray(*ray[:2],p,ray[2]) for p in parts))
         before=deepcopy(parts);split_shell_storeys(station,profile)
@@ -4937,7 +4940,7 @@ class HospitalDamageRegression(unittest.TestCase):
         from copy import deepcopy
         from contextlib import closing
         import sqlite3
-        from hospital_damage import split_shell_storeys, repair_metadata
+        from hospital_damage import split_shell_storeys, repair_metadata, split_structure_cells
         from service_damage import ServiceDamage
         from free_world import FreeWorld
         now=[100.]
@@ -4981,6 +4984,15 @@ class HospitalDamageRegression(unittest.TestCase):
             # next load, without silently healing any other storey.
             world.service_damage=ServiceDamage(world)
             self.assertEqual([p['hp'] for p in medical.station['parts']],[0,0,0,100,0,0])
+            medical.station['parts']=split_structure_cells(medical.station['parts'])
+            world.service_damage=ServiceDamage(world)
+            repaired=[p for p in medical.station['parts'] if p['repairStorey']==3]
+            self.assertTrue(repaired and all(p['hp']==100 for p in repaired))
+            self.assertTrue(all(p['hp']==0 for p in medical.station['parts'] if p['repairStorey']!=3))
+            world.service_damage.hit_part(medical,repaired[0],25,now[0])
+            world.service_damage=ServiceDamage(world)
+            self.assertEqual(repaired[0]['hp'],75,'Local damage overrides a repaired storey and legacy column')
+            self.assertTrue(all(p['hp']==100 for p in repaired[1:]))
 
     def test_hospital_authoritative_pulse_and_snapshot(self):
         from free_world import FreeWorld
@@ -5010,7 +5022,11 @@ class HospitalDamageRegression(unittest.TestCase):
             length=math.sqrt(sum(v*v for v in delta));direction=[v/length for v in delta]
             notice,shot=world.pulse('tester',actor,{'weapon':'rifle','direction':direction},103.)
             wall=next(p for p in row['structureParts'] if p['id']==shot['serviceHit']['id'])
-            self.assertLess(wall['hp'],100);self.assertTrue(wall['hospitalStructure'])
+            self.assertEqual(wall['hp'],0,'Hospital rifle uses the hotel fracture stage, not 90 HP')
+            self.assertTrue(wall['hospitalStructure'])
+            self.assertEqual(wall['impact']['direction'],[round(v,5) for v in direction])
+            self.assertEqual(wall['impact']['point'],[round(v+d*shot['distance'],5) for v,d in zip(shot['origin'],direction)])
+            self.assertTrue(all(p['hp']==100 for p in row['structureParts'] if p is not wall),'Adjacent original cells remain intact')
             self.assertEqual(bed['hp'],100)
 
     def test_original_hospital_structure_damage_persists_and_restores_exact_pieces(self):
@@ -5019,7 +5035,9 @@ class HospitalDamageRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             world=FreeWorld(tmp,lambda:now[0]);medical,_=hospital_damage_fixture(world)
             row=next(r for r in medical.interior if r['id']=='hospital-module:ward-5')
-            floor,wall=row['structureParts'];bed=next(p for p in row['parts'] if p.get('furniture'))
+            floor=next(p for p in row['structureParts'] if p.get('repairSurface'))
+            wall=next(p for p in row['structureParts'] if not p.get('repairSurface'))
+            bed=next(p for p in row['parts'] if p.get('furniture'))
             self.assertTrue(floor['repairSurface']);self.assertTrue(wall['hospitalStructure'])
             self.assertEqual((wall['repairFloor'],wall['floorHeight'],wall['repairRoute']),(5,18.12,'ward-5'))
             self.assertIs(floor,medical.interior_states[row['id']]['static'][0])
@@ -5039,7 +5057,8 @@ class HospitalDamageRegression(unittest.TestCase):
             self.assertEqual((wall['hp'],floor['hp']),(0,0),'A timer cannot replace a visible repair crew')
             fresh=FreeWorld(tmp,lambda:now[0]);saved,_=hospital_damage_fixture(fresh)
             saved_row=next(r for r in saved.station['interior'] if r['id']==row['id'])
-            self.assertEqual([(p['id'],p['hp']) for p in saved_row['structureParts']],[(floor['id'],0),(wall['id'],0)])
+            self.assertEqual({p['id'] for p in saved_row['structureParts'] if p['hp']==0},{floor['id'],wall['id']})
+            self.assertTrue(all(max(p['bounds'][1])<=1.00001 for p in row['structureParts']))
             b,s=wall['bounds'];occupant={'hp':100,'position':[b[0]+s[0]/2,b[1],b[2]+s[2]/2]}
             world.players['occupant']=occupant
             self.assertFalse(world.service_damage.repair_parts(medical,[wall]))
@@ -5058,9 +5077,9 @@ class HospitalDamageRegression(unittest.TestCase):
             world.enter('witness',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
             world.players['witness']['position']=[130.,0.,130.]
             row=next(r for r in medical.interior if r['id']=='hospital-module:ward-3')
-            wall=row['structureParts'][1];b,s=wall['bounds']
+            wall=next(p for p in row['structureParts'] if not p.get('repairSurface') and p['bounds'][0][1]<=row['position'][1]+.2);b,s=wall['bounds']
             worker=world.village.npcs[0];world.village.npcs=[worker]
-            start=[b[0]+s[0]-.65,wall['floorHeight'],b[2]+s[2]+2.0]
+            start=[108.8,wall['floorHeight'],111.8]
             worker.update(position=start,home=start[:],target=None)
             self.assertFalse(world.blocked(start))
             world.service_damage.hit_part(medical,wall,100,now[0]);now[0]+=QUIET_SECONDS+.1
@@ -5131,9 +5150,9 @@ class HospitalDamageRegression(unittest.TestCase):
         from free_world import FreeWorld
         with tempfile.TemporaryDirectory() as tmp:
             world=FreeWorld(tmp,lambda:100.);medical,_=hospital_damage_fixture(world)
-            part=medical.interior_static[0];self.assertTrue(part['repairSurface'])
-            self.assertEqual(part['repairFloor'],3)
             x,z=113.5,113.5
+            part=next(p for p in medical.interior_static if p['bounds'][0][0]<x<p['bounds'][0][0]+p['bounds'][1][0] and p['bounds'][0][2]<z<p['bounds'][0][2]+p['bounds'][1][2]);self.assertTrue(part['repairSurface'])
+            self.assertEqual(part['repairFloor'],3)
             self.assertAlmostEqual(medical.interior_support(x,z,11.),10.92)
             self.assertTrue(world.service_damage.hit_part(medical,part,100,100.))
             self.assertLess(medical.interior_support(x,z,11.),10.9)

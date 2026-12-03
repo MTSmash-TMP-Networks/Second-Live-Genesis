@@ -63,6 +63,50 @@ def compound_shape(groups, transform):
     return {'bounds':[low,[round(high[i]-low[i],5) for i in range(3)]], 'pieces':pieces}
 
 
+def split_structure_cells(parts, size=1.):
+    """Keep a shot local without changing the union of measured surfaces.
+
+    Asset collision banks group large rooms/columns to make loading cheap.
+    Those broad groups are not a useful unit of destruction. Clip their
+    original pieces into stable metre cells; furniture and doors retain
+    their authored object ownership. Older column, storey and room saves
+    remain fallbacks until an individual cell is saved.
+    """
+    result=[]
+    for part in parts:
+        structural=(part.get('nativeShell') or part.get('hospitalStructure') or
+                    part['id'].startswith('hospital-interior:'))
+        if (not structural or not part.get('solid') or part.get('asset') or
+                part.get('furniture') or part.get('doorLeaf') or part.get('damageCell')):
+            result.append(part);continue
+        origin,extent=part['bounds']
+        if max(extent)<=size+.00001:
+            result.append(part);continue
+        cells={}
+        for piece in part.get('pieces') or [{'bounds':part['bounds']}]:
+            b,s=piece['bounds']
+            lo=[max(0,math.floor((b[i]-origin[i]+.000001)/size)) for i in range(3)]
+            hi=[max(lo[i],math.floor((b[i]+s[i]-origin[i]-.000001)/size)) for i in range(3)]
+            for x in range(lo[0],hi[0]+1):
+                for y in range(lo[1],hi[1]+1):
+                    for z in range(lo[2],hi[2]+1):
+                        index=(x,y,z)
+                        low=[max(b[i],origin[i]+index[i]*size) for i in range(3)]
+                        high=[min(b[i]+s[i],origin[i]+(index[i]+1)*size) for i in range(3)]
+                        if any(high[i]-low[i]<=.000001 for i in range(3)):continue
+                        cells.setdefault(index,[]).append({**piece,'bounds':[
+                            [round(v,5) for v in low],[round(high[i]-low[i],5) for i in range(3)]]})
+        legacy=list(dict.fromkeys([part['id'],*part.get('legacyDamageIds',()),
+                                  *([part['legacyDamageId']] if part.get('legacyDamageId') else [])]))
+        for index,pieces in sorted(cells.items()):
+            low=[min(p['bounds'][0][i] for p in pieces) for i in range(3)]
+            high=[max(p['bounds'][0][i]+p['bounds'][1][i] for p in pieces) for i in range(3)]
+            result.append({**part,'id':part['id']+':cell-'+'-'.join(map(str,index)),
+                           'damageCell':True,'legacyDamageIds':legacy,'legacyDamageId':part['id'],
+                           'bounds':[low,[round(high[i]-low[i],5) for i in range(3)]],'pieces':pieces})
+    return result
+
+
 def split_shell_storeys(station, profile):
     """Give each measured exterior storey its own HP without changing solids.
 

@@ -28,7 +28,9 @@ class ServiceDamage:
         for service,part in self.parts():
             # A pre-storey shell save describes all of its new local cells.
             # An explicitly repaired/damaged cell overrides that old value.
-            legacy=saved.get(self.key(service,{'id':part['legacyDamageId']}),100) if part.get('legacyDamageId') else 100
+            ancestors=part.get('legacyDamageIds',([part['legacyDamageId']] if part.get('legacyDamageId') else []))
+            legacy=next((saved[self.key(service,{'id':ident})] for ident in ancestors
+                         if self.key(service,{'id':ident}) in saved),100)
             hp=max(0,min(100,saved.get(self.key(service,part),legacy)))
             part.update(hp=hp,stage=part_stage(hp),building=part_group(part))
             if hp<100:self.repair_due[part['id']]=world.clock()+BUILDING_REPAIR_DELAY
@@ -67,10 +69,17 @@ class ServiceDamage:
             if t<best[0]:best=(t,'vehicle',service,None)
         return best
 
-    def hit_part(self,service,part,damage,now):
+    def hit_part(self,service,part,damage,now,point=None,direction=None):
         if part.get('hp',100)<=0:return False
         part['hp']=max(0,part.get('hp',100)-max(1,int(damage)))
         part['stage']=part_stage(part['hp'])
+        # Transient server-confirmed contact, carried by the same HP snapshot
+        # to every observer. It is not persisted/replayed after a reconnect.
+        if point is not None and direction is not None:
+            part['impact']={'point':[round(v,5) for v in point],
+                            'direction':[round(v,5) for v in direction],
+                            'strength':min(2.,max(.5,damage/40.))}
+        else:part.pop('impact',None)
         self.repair_due[part['id']]=now+BUILDING_REPAIR_DELAY
         self.save(service,[part]);self.world.revision+=1
         if not part['hp']:self.world.clear_impacts([part['id']])
@@ -126,6 +135,7 @@ class ServiceDamage:
         if not changed or not self.clear_for_repair(changed):return False
         for p in changed:
             p.update(hp=100,stage=0)
+            p.pop('impact',None)
             self.repair_due.pop(p['id'],None)
         self.save(service,changed)
         self.world.clear_impacts([p['id'] for p in changed]);self.world.revision+=1

@@ -257,13 +257,18 @@ export class WorldPerformance{
 export function selectDetailedActors(actors,player,profile){
  const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
  const resident=a=>a.target.slot<0;
+ const mechanic=a=>resident(a)&&!!a.target.maintenanceRole;
  const retained=a=>a.detail&&['ready','loading'].includes(a.g?.userData?.realisticStatus);
- const residents=actors.filter(a=>resident(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
+ // The two dedicated mechanics must not wait behind 41 retained residents.
+ // Keep those original models resident and reserve two bounded crew slots.
+ const crew=actors.filter(a=>mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
+  .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,2);
+ const residents=actors.filter(a=>resident(a)&&!mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
   .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,41);
  const peers=actors.filter(a=>!resident(a)&&!a.target.dead&&distance(a)<=Math.max(65,profile.npcHighRadius)+(a.detail?8:0))
   .map(a=>({a,score:distance(a)-(a.detail?5:0)})).sort((a,b)=>a.score-b.score)
   .slice(0,profile.npcHighCount).map(({a})=>a);
- return [...residents,...peers];
+ return [...crew,...residents,...peers];
 }
 export function worldPixelRatio(width,height,base,profile){
  return Math.max(.45,Math.min(base*profile.resolution,Math.sqrt(profile.maxPixels/Math.max(1,width*height))));
@@ -521,7 +526,7 @@ export class FreeWorldView{
  }
  avatar(profile,detail=true){
   const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,visibleDistanceBody:profile.slot>=0,legacyOnly:!detail,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
-  if(profile.slot<0)applyVillageStaffUniform(g,profile.staffRole);
+  if(profile.slot<0)applyVillageStaffUniform(g,profile.maintenanceRole?'maintenance':profile.staffRole);
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
   this.scene.add(g);return g;
  }
@@ -529,7 +534,7 @@ export class FreeWorldView{
   const seen=new Set();
   for(const p of peers){
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
-   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null,p.eventRole||null]);let a=this.peers.get(p.slot);
+   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null]);let a=this.peers.get(p.slot);
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
    if(!a){
     const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar):null;
@@ -627,7 +632,7 @@ export class FreeWorldView{
     // Articulate the skeleton during the collapse, freeze the final pose.
     const status=g.userData.realisticStatus||'placeholder';
     if(!pose.fallen||!a.rested||a.deathPoseStatus!==status){resetRoomAvatarPose(g);animateCharacter(g,dt,false,'walk');applyVillageDefeatPose(g,pose);a.rested=pose.fallen;a.deathPoseStatus=status;}
-    applyVillageStaffUniform(g,p.staffRole);syncAvatarWounds(g,p.wounds);this.peerShadow(a,distance);
+    applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);syncAvatarWounds(g,p.wounds);this.peerShadow(a,distance);
     continue;
    }
    if(p.slot<0){
@@ -686,7 +691,7 @@ export class FreeWorldView{
    if(p.seat||p.weapon)applyRoomAvatarPose(g,p.seat?{kind:'sit',hip:p.seat.hip}:null,p.seat?null:p.weapon,p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0);
    applyVillageNpcReaction(g,{age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0});
    if(p.slot<0){
-    applyVillageStaffUniform(g,p.staffRole);
+    applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
     if(!p.weapon&&hitAge>=.55)applyVillageActivity(g,p.activity,moving,animationDt);
    }
    if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);

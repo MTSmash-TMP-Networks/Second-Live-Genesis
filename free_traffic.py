@@ -507,9 +507,10 @@ class Traffic:
                          **({'collisionShape':c['collisionShape'],'width':vehicle_dimensions(c)[0],'height':vehicle_dimensions(c)[1],'length':vehicle_dimensions(c)[2]} if c.get('collisionShape') else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
+                         **({k:c[k] for k in ('maintenanceService','maintenancePhase','maintenanceCrew')} if c.get('maintenanceService') else {}),
                          'eventPassenger':c.get('eventPassenger') if owner is None and c.get('eventTaxi') else None,
-                         'passengerSlot':passenger['slot'] if passenger else None,
-                         'passengerAvatar':passenger['avatar'] if passenger else None,
+                         'passengerSlot':passenger['slot'] if passenger else -621 if c.get('maintenancePassenger') else None,
+                         'passengerAvatar':passenger['avatar'] if passenger else c.get('maintenancePassenger'),
                          'taxiAvailable':self.taxi_available(c),
                          'taxiDestination':c.get('taxiDestination') if passenger else None,
                          'taxiWaiting':bool(c.get('taxiWait')),
@@ -1438,6 +1439,10 @@ class Traffic:
                 if c.get('sinkingAt') is not None:
                     self.sink_step(world,c,step,sim_now,static);continue
                 if c.get('towed') or c.get('serviceState')=='repairing':continue
+                if c.get('maintenanceService') and c.get('serviceState')=='maintenance' and c['hp']>0 and c.get('fireAt') is None:
+                    # Its bounded dispatcher owns movement; regular route AI
+                    # must not overwrite the trip or the parked work site.
+                    continue
                 if c.get('serviceState')=='departing':
                     if c.get('fireAt') is not None or c['hp']<=0:
                         c.update(serviceState=None);c.pop('parkAfterService',None);c.pop('serviceAvatar',None)

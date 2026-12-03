@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import {physicsReady} from './physics.js';
 
 export function servicePartGroup(part){
  const id=part.id||'';
@@ -200,49 +202,97 @@ export class ServiceModelDamage{
  }
 }
 
-// Transient fragments use the same local destruction event as the collision
-// removal. One instanced draw, at most 80 fragments, and no work while idle.
-// Their landing heights come from surviving measured pieces on that storey.
+// The same Rapier gravity/contact solver as the hotel room. Only nearby
+// surviving measured pieces become static colliders, and only while a bounded
+// pool of fragments is active. No guessed landing plane can survive a floor
+// being destroyed underneath the debris.
 export class ServiceDamageDebris{
- constructor(scene){this.scene=scene;this.items=[];this.mesh=null;this.capacity=80;this.matrix=new THREE.Matrix4();this.quaternion=new THREE.Quaternion();}
- spawn(part,supports=[]){
-  if(this.items.length>=this.capacity)return;
+ constructor(scene){
+  this.scene=scene;this.items=[];this.mesh=null;this.capacity=80;this.matrix=new THREE.Matrix4();this.quaternion=new THREE.Quaternion();
+  this.supports=[];this.colliders=[];this.world=null;this.acc=0;this.collisionAt=0;this.disposed=false;
+  this.ready=physicsReady().then(()=>{
+   if(this.disposed)return;
+   this.world=new RAPIER.World({x:0,y:-9.81,z:0});this.world.timestep=1/60;
+   // Service plots are required to be level dry ground by their placement.
+   this.world.createCollider(RAPIER.ColliderDesc.cuboid(200,.1,200).setTranslation(0,-.1,0).setFriction(.78));
+   this.syncColliders();for(const item of this.items)this.addBody(item);
+  });
+ }
+ syncSupports(parts){
+  this.supports=parts.filter(p=>p.solid&&(p.hp??100)>0).flatMap(p=>p.pieces?.length?p.pieces:[p]);
+  if(this.world&&this.items.length)this.syncColliders();
+ }
+ syncColliders(){
+  if(!this.world||!this.items.length)return;
+  const points=this.items.map(e=>e.position),near=([b,s])=>points.some(p=>
+   p.y+2>=b[1]&&p.x+4>=b[0]&&p.x-4<=b[0]+s[0]&&p.z+4>=b[2]&&p.z-4<=b[2]+s[2]);
+  let boxes=mergeZones(this.supports.filter(p=>near(p.bounds)).map(p=>({min:p.bounds[0],max:p.bounds[0].map((v,i)=>v+p.bounds[1][i]),wear:0})));
+  if(boxes.length>4096){
+   const distance=b=>Math.min(...points.map(p=>Math.max(b.min[0]-p.x,0,p.x-b.max[0])**2+
+    Math.max(b.min[1]-p.y,0,p.y-b.max[1])**2+Math.max(b.min[2]-p.z,0,p.z-b.max[2])**2));
+   boxes=boxes.map(box=>({box,d:distance(box)})).sort((a,b)=>a.d-b.d).slice(0,4096).map(e=>e.box);
+  }
+  const key=JSON.stringify(boxes.map(b=>[b.min,b.max]));if(key===this.collisionKey)return;this.collisionKey=key;
+  for(const collider of this.colliders)this.world.removeCollider(collider,true);this.colliders=[];
+  for(const box of boxes){
+   const half=box.max.map((v,i)=>Math.max(.00005,(v-box.min[i])/2)),centre=box.min.map((v,i)=>v+half[i]);
+   this.colliders.push(this.world.createCollider(RAPIER.ColliderDesc.cuboid(...half).setTranslation(...centre).setFriction(.78)));
+  }
+  // Removing a supporting floor wakes resting pieces so gravity takes over.
+  for(const item of this.items)item.body?.wakeUp();
+ }
+ addBody(item){
+  if(!this.world||item.body)return;
+  const body=this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(...item.position.toArray())
+   .setRotation(item.quaternion).setLinearDamping(.24).setAngularDamping(.48).setCcdEnabled(true));
+  this.world.createCollider(RAPIER.ColliderDesc.cuboid(...item.scale.toArray()).setDensity(1).setFriction(.78).setRestitution(.18),body);
+  body.setLinvel(item.velocity,true);body.setAngvel({x:2,y:1,z:3},true);item.body=body;
+ }
+ spawn(part,supports=[],impact=part.impact){
+  if(this.disposed||this.items.length>=this.capacity)return;
   if(!this.mesh){
    this.mesh=new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1,0),new THREE.MeshStandardMaterial({color:0xb5aca3,roughness:.96}),this.capacity);
    this.mesh.name='Service damage fragments';this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);this.mesh.frustumCulled=false;
    this.mesh.count=0;this.scene.add(this.mesh);
   }
-  const pieces=part.pieces?.length?part.pieces:[part];
-  for(let i=0;i<5&&this.items.length<this.capacity;i++){
-   const [b,s]=pieces[Math.floor(i*pieces.length/5)].bounds,r=.08+Math.random()*.13;
-   const position=new THREE.Vector3(...b.map((v,j)=>v+s[j]*(.15+Math.random()*.7)));
-   let floor=0;
-   for(const support of supports){
-    if(!support.solid||(support.hp??100)<=0)continue;
-    for(const {bounds:[p,t]} of support.pieces?.length?support.pieces:[support]){
-     const top=p[1]+t[1];
-     if(top<=position.y+.001&&top>floor&&position.x>=p[0]&&position.x<=p[0]+t[0]&&position.z>=p[2]&&position.z<=p[2]+t[2])floor=top;
-    }
-   }
-   this.items.push({id:part.id,position,velocity:new THREE.Vector3((Math.random()-.5)*1.8,Math.random()*1.2,(Math.random()-.5)*1.8),
-    rotation:new THREE.Euler(Math.random()*3,Math.random()*3,0),scale:new THREE.Vector3(r,r*.75,r*.8),r,floor,age:0});
+  const destroyed=(part.hp??100)<=0,count=destroyed?5:3,pieces=part.pieces?.length?part.pieces:[part];
+  const contact=impact?.point?.length===3?new THREE.Vector3(...impact.point):null;
+  const direction=impact?.direction?.length===3?new THREE.Vector3(...impact.direction).normalize():new THREE.Vector3();
+  const strength=Math.max(.5,Math.min(2,impact?.strength||1));
+  for(let i=0;i<count&&this.items.length<this.capacity;i++){
+   const [b,s]=pieces[Math.floor(i*pieces.length/count)].bounds,r=destroyed?.07+Math.random()*.09:.025+Math.random()*.025;
+   const position=contact?contact.clone().addScaledVector(direction,-r-.035):new THREE.Vector3(...b.map((v,j)=>v+s[j]*(.15+Math.random()*.7)));
+   if(contact)position.add(new THREE.Vector3((Math.random()-.5)*r,(Math.random()-.5)*r,(Math.random()-.5)*r));
+   const velocity=new THREE.Vector3((Math.random()-.5)*1.2,.4+Math.random()*.9,(Math.random()-.5)*1.2)
+    .addScaledVector(direction,(destroyed?1:-1)*strength);
+   const item={id:part.id,position,velocity,quaternion:new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.random()*3,Math.random()*3,0)),
+    scale:new THREE.Vector3(r,r*.75,r*.8),r,age:0,body:null};
+   this.items.push(item);this.addBody(item);
   }
-  this.update();
+  this.syncSupports(supports);this.update();
  }
  update(){
   if(!this.mesh)return;this.mesh.count=this.items.length;
-  this.items.forEach((e,i)=>{this.quaternion.setFromEuler(e.rotation);this.matrix.compose(e.position,this.quaternion,e.scale);this.mesh.setMatrixAt(i,this.matrix);});
+  this.items.forEach((e,i)=>{this.matrix.compose(e.position,e.quaternion,e.scale);this.mesh.setMatrixAt(i,this.matrix);});
   this.mesh.instanceMatrix.needsUpdate=true;
  }
- step(dt){
-  if(!this.items.length)return;
+ remove(index){const item=this.items[index];if(item.body)this.world.removeRigidBody(item.body);this.items.splice(index,1);}
+ step(delta){
+  if(!this.items.length||!this.world)return;
+  const dt=Math.max(0,Math.min(.1,delta||0));this.collisionAt+=dt;
+  if(this.collisionAt>=.5){this.collisionAt=0;this.syncColliders();}
+  this.acc=Math.min(.1,this.acc+dt);
+  while(this.acc>=1/60){this.world.step();this.acc-=1/60;}
   for(let i=this.items.length-1;i>=0;i--){
-   const e=this.items[i];e.age+=dt;e.velocity.y-=9.81*dt;e.position.addScaledVector(e.velocity,dt);e.rotation.x+=dt*2;
-   if(e.position.y<e.floor+e.r*.65){e.position.y=e.floor+e.r*.65;e.velocity.y=Math.max(0,-e.velocity.y*.23);e.velocity.x*=.6;e.velocity.z*=.6;}
-   if(e.age>7)this.items.splice(i,1);
+   const e=this.items[i];e.age+=dt;
+   const p=e.body.translation(),q=e.body.rotation();e.position.set(p.x,p.y,p.z);e.quaternion.set(q.x,q.y,q.z,q.w);
+   if(e.age>7)this.remove(i);
   }
   this.update();
  }
- repair(id){const count=this.items.length;this.items=this.items.filter(e=>e.id!==id);if(count!==this.items.length)this.update();}
- dispose(){this.items=[];if(this.mesh){this.mesh.removeFromParent();this.mesh.geometry.dispose();this.mesh.material.dispose();this.mesh.dispose();this.mesh=null;}}
+ repair(id){for(let i=this.items.length-1;i>=0;i--)if(this.items[i].id===id)this.remove(i);this.update();}
+ dispose(){
+  if(this.disposed)return;this.disposed=true;this.items=[];this.supports=[];this.colliders=[];this.world?.free();this.world=null;
+  if(this.mesh){this.mesh.removeFromParent();this.mesh.geometry.dispose();this.mesh.material.dispose();this.mesh.dispose();this.mesh=null;}
+ }
 }
