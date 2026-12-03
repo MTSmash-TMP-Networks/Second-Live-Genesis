@@ -372,6 +372,39 @@ class GameOnlyTest(unittest.TestCase):
         self.assertLessEqual(abs(c['speed']*c['yawRate']),9.0)
         self.assertGreater(c['slip'],.05)
 
+    def test_handbrake_oversteer_and_recovery(self):
+        from vehicle_handling import drive_step, reset_motion
+        def car():
+            c=dict(assetModel='muscle-coupe',speed=16.,yaw=0.,hp=100,steer=0.)
+            reset_motion(c)
+            return c
+        def run(c,steps,turn,hand,surfaces=None,emergency=False):
+            peak=0.
+            for _ in range(steps):
+                v,yaw,dx,dz,_=drive_step(c,0.,turn,hand,.05,emergency=emergency,surfaces=surfaces)
+                c.update(speed=v,yaw=yaw)
+                self.assertTrue(all(math.isfinite(x) for x in (v,yaw,dx,dz,c['sideSpeed'],c['yawRate'])))
+                peak=max(peak,abs(c['sideSpeed']))
+            return peak
+        normal=car();run(normal,12,1.,False)
+        drift=car();peak=run(drift,12,1.,True)
+        self.assertGreater(abs(drift['yaw']),abs(normal['yaw'])+.08)
+        self.assertGreater(peak,1.)
+        self.assertGreater(drift['wheelLock'][2],.9)
+        self.assertEqual(drift['wheelLock'][:2],[0.,0.])
+        mirror=car();run(mirror,12,-1.,True)
+        self.assertAlmostEqual(mirror['yaw'],-drift['yaw'],places=6)
+        straight=car();run(straight,12,0.,True)
+        self.assertAlmostEqual(straight['yaw'],0.)
+        self.assertAlmostEqual(straight['sideSpeed'],0.)
+        release_side=abs(drift['sideSpeed'])
+        run(drift,15,0.,False)
+        self.assertEqual(drift['wheelLock'],[0.]*4)
+        self.assertLess(abs(drift['sideSpeed']),release_side)
+        airborne=car();airborne.update(bodyPhysics=True,airborne=True,wheelContact=[False]*4)
+        run(airborne,12,1.,True)
+        self.assertEqual(airborne['yaw'],0.)
+
     def test_independent_tire_surfaces_spin_lock_and_launch(self):
         from vehicle_handling import TireSurface,drive_step,reset_motion,tire_snapshot,SURFACE_GRIP
         from types import SimpleNamespace
