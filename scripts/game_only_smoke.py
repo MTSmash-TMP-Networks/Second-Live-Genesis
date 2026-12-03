@@ -150,7 +150,23 @@ class GameOnlyTest(unittest.TestCase):
             world=FreeWorld(tmp,lambda:now[0])
             a=world.enter('a',{'slot':0,'nickname':'Driver A','avatar':DEFAULT_AVATAR})
             b=world.enter('b',{'slot':1,'nickname':'Driver B','avatar':DEFAULT_AVATAR})
-            self.assertEqual(len(a['vehicles']),11)
+            ordinary=[c for c in a['vehicles'] if not c.get('maintenanceService')]
+            repairs=[c for c in a['vehicles'] if c.get('maintenanceService')]
+            self.assertEqual(len(ordinary),11)
+            self.assertEqual({c['id'] for c in ordinary},{'car-'+str(i) for i in range(1,12)})
+            self.assertEqual(len(repairs),1)
+            repair=repairs[0];transport=world.maintenance.transport
+            self.assertEqual((repair['id'],repair['kind'],repair['assetModel']),('car-12','suv','luxury-suv'))
+            self.assertEqual(repair['maintenancePhase'],'idle')
+            self.assertEqual(repair['maintenanceCrew'],[-620,-621])
+            self.assertEqual(repair['passengerSlot'],-621)
+            self.assertIs(world.traffic.cars[repair['id']],transport.car)
+            self.assertEqual([n['slot'] for n in transport.members],repair['maintenanceCrew'])
+            self.assertTrue(transport.aboard())
+            self.assertFalse(any(n['slot'] in repair['maintenanceCrew'] for n in world.village.npcs))
+            # A second player observes the same convoy, without another car
+            # or duplicate on-foot identities beside its seated occupants.
+            self.assertEqual([c['id'] for c in b['vehicles'] if c.get('maintenanceService')],[repair['id']])
             self.assertEqual(sum(c['kind']=='taxi' for c in a['vehicles']),3)
             self.assertEqual({c['assetModel'] for c in a['vehicles']},{'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'})
             self.assertTrue(all(c['assetModel']=='luxury-suv' for c in a['vehicles'] if c['kind']=='taxi'))

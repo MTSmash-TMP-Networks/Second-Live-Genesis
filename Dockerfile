@@ -22,7 +22,7 @@ RUN ./node_modules/.bin/esbuild avatar_images_smoke.mjs --bundle --platform=node
 RUN ./node_modules/.bin/esbuild room_customization_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/room_customization_smoke.bundle.mjs && node /build/room_customization_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild service_damage_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/service_damage_smoke.bundle.mjs && node /build/service_damage_smoke.bundle.mjs \
     && ./node_modules/.bin/esbuild hospital_structure_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/hospital_structure_smoke.bundle.mjs && node /build/hospital_structure_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild ambulance_pose_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/ambulance_pose_smoke.bundle.mjs && node /build/ambulance_pose_smoke.bundle.mjs
+RUN ./node_modules/.bin/esbuild ambulance_pose_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/ambulance_pose_smoke.bundle.mjs && node /build/ambulance_pose_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --target=es2020 --minify --outfile=/build/renderer.bundle.js && cp node_modules/three/LICENSE /build/THREE-LICENSE.txt
 
 # Independently cached, pinned and integrity-checked finished Rocketbox GLBs.
