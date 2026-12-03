@@ -460,6 +460,9 @@ class RepairCrew:
                     yield {'source':'service','part':part,'building':'service:'+part['building'],'service':service}
         for part in getattr(w,'street_furniture',{}).values():
             if part.get('hp',100)<100:yield {'source':'street','part':part,'building':'street:'+part['id']}
+        for part in (getattr(w.village,'construction',None) or {}).get('parts',()):
+            if part.get('asset')=='construction-fence' and part.get('hp',100)<100:
+                yield {'source':'construction','part':part,'building':'construction'}
 
     def target(self,j=None):
         j=self.job if j is None else j
@@ -467,13 +470,16 @@ class RepairCrew:
         target=j['target'];part=target['part'];source=target['source']
         if source=='village':part=self.world.village.structure.parts.get(j['part'])
         elif source=='street':part=self.world.street_furniture.get(j['part'])
+        elif source=='construction':
+            part=next((p for p in (getattr(self.world.village,'construction',None) or {}).get('parts',())
+                       if p['id']==j['part']),None)
         if not part or part.get('hp',100)>=100:return None
         return {**target,'part':part}
 
     @staticmethod
     def navigation_part(target):
         part=dict(target['part'])
-        if target['source']=='street':
+        if target['source'] in ('street','construction'):
             part.update(furniture=True,floorHeight=part['bounds'][0][1])
         elif target['source']=='service':
             part['furniture']=not part.get('nativeShell')
@@ -675,6 +681,7 @@ class RepairCrew:
         w=self.world;part=target['part']
         if target['source']=='service':return w.service_damage.repair_parts(target['service'],[part])
         if target['source']=='street':return w.repair_street_furniture(part['id'])
+        if target['source']=='construction':return w.repair_construction_fence(part['id'])
         # The ordinary village shares the same safe-rebuild rule as manual R.
         from free_world import block_bounds
         boxes=[block_bounds(b) for b in w.blocks.values() if b.get('hp',100)>0]

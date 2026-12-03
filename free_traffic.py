@@ -438,7 +438,37 @@ class Traffic:
         self.service=TowService(self,world)
         static=self.static(world)
         for key,c in list(self.cars.items()):
+            if c.get('parked') and c['kind']=='taxi' and self.service.station:
+                # Park beside the actual measured workshop, not in the old
+                # lot, garage entrance or tow truck loading lane.
+                station=self.service.station
+                floor=next((p for p in station['parts'] if p['id']=='fuel:shop-floor'),None)
+                if floor:
+                    b,s=floor['bounds'];candidates=[]
+                    for gap in (3.4,4.6,6.0):
+                        for fraction in (.5,.25,.75):
+                            candidates.extend([(b[0]+s[0]*fraction,b[2]+s[2]+gap,0.),
+                                               (b[0]+s[0]*fraction,b[2]-gap,math.pi),
+                                               (b[0]+s[0]+gap,b[2]+s[2]*fraction,math.pi/2)])
+                    for x,z,yaw in sorted(candidates,key=lambda v:math.hypot(v[0],v[1]-133.)):
+                        if max(abs(x),abs(z))>145.:continue
+                        if any(math.hypot(x-station[k][0],z-station[k][2])<5.5 for k in ('home','drop','bay')):continue
+                        p=[x,self.terrain.height(x,z)+.085,z]
+                        if self.occupied(world,c,p,yaw,static):continue
+                        c.update(position=p,yaw=yaw);break
             if not self.occupied(world,c,c['position'],c['yaw'],static):continue
+            if c.get('parked'):
+                # Keep the waiting taxi parked if a clear alternative exists.
+                found=False
+                for radius in (3.,5.,8.,12.,16.):
+                    candidates=[(5.8+radius*math.cos(a),133.+radius*math.sin(a))
+                                for a in (0.,math.pi/2,math.pi,3*math.pi/2)]
+                    for x,z in candidates:
+                        p=[x,self.terrain.height(x,z)+.085,z]
+                        if not self.occupied(world,c,p,0.,static):
+                            c.update(position=p,yaw=0.);found=True;break
+                    if found:break
+                if found:continue
             route=self.routes[c['route']]
             for i in range(1,81):
                 nd=(c['d']+i*5.)%route.length;x,z,yaw=route.sample(nd);p=[x,self.terrain.height(x,z)+.085,z]

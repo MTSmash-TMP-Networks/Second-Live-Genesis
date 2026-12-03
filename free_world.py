@@ -315,7 +315,27 @@ class FreeWorld:
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',(self.construction_key,identifier,p['hp']))
             if p.get('fallSign'):db.execute('INSERT OR REPLACE INTO construction_fall VALUES(?,?,?)',(self.construction_key,identifier,p['fallSign']))
+        maintenance=getattr(self,'maintenance',None)
+        if maintenance:maintenance.damaged('construction',self.clock())
         self.revision+=1;return True
+
+    def repair_construction_fence(self,identifier):
+        """Restore the original standing panel and remove its fallen collider."""
+        site=self.village.construction
+        if not site or not self.construction_key:return False
+        p=next((p for p in site['parts'] if p['id']==identifier and
+                p['asset']=='construction-fence' and p['hp']<100),None)
+        if p is None or not self.service_damage.clear_for_repair([p]):return False
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute('DELETE FROM construction_damage WHERE site=? AND id=?',(self.construction_key,identifier))
+            db.execute('DELETE FROM construction_fall WHERE site=? AND id=?',(self.construction_key,identifier))
+        p.update(hp=100);p.pop('fallSign',None)
+        site['colliders']=[part for part in site['colliders'] if part['id']!=identifier+':fallen']
+        for part in site['colliders']:
+            if part['id']==identifier:part.update(hp=100)
+        self.clear_impacts([identifier]);self.revision+=1
+        return True
+
     def excavate(self,c,tip,action):
         site=self.village.construction
         if not site or not self.construction_key:return False
