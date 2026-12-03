@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import {Reflector} from 'three/addons/objects/Reflector.js';
 import {VegetationView} from './free_vegetation.js';
-import {terrainHeight,terrainGeometry,trailGeometry,lakeGeometry,decodeTerrainVisual} from './free_terrain.js';
+import {terrainHeight,terrainGeometry,trailGeometry,lakeGeometry,decodeTerrainVisual,makeTrailMask} from './free_terrain.js';
 
 function random(seed){let n=seed>>>0;return ()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296;};}
 function materialTexture(seed,base){
@@ -157,6 +157,35 @@ export function roadStations(points){
  const last=p.at(-1),off=offsets.at(-1);stations.push({x:last[0],z:last[1],ox:off[0],oz:off[1],d});return stations;
 }
 const ROAD_LIFT={shoulder:.074,asphalt:.085,paint:.097};
+const ROAD_SHOULDER=.65;
+// The mask follows precisely the same station/miter geometry as the
+// rendered shoulder and junctions. A 3 cm seam tolerance prevents
+// floating point slivers at the pavement edge, even on steep terrain.
+export function roadTrailMask(doc,villageRoads=[]){
+ const polygons=[],roads=doc.roads||[],edge=.03,stationsAt=(s,o)=>[s.x+s.ox*o,s.z+s.oz*o];
+ for(const road of roads){
+  const stations=roadStations(road.points),w=road.width/2+ROAD_SHOULDER+edge;
+  for(let i=1;i<stations.length;i++){
+   const a=stations[i-1],b=stations[i],al=stationsAt(a,-w),ar=stationsAt(a,w),bl=stationsAt(b,-w),br=stationsAt(b,w);
+   // Split into convex triangles using the same diagonal as roadBuilder.
+   polygons.push([al,ar,bl],[ar,br,bl]);
+  }
+ }
+ for(const [x,z] of doc.roadJunctions||[]){
+  const connected=roads.filter(r=>[r.points[0],r.points.at(-1)].some(p=>p&&Math.hypot(p[0]-x,p[1]-z)<.01));
+  if(connected.length<2)continue;
+  const radius=Math.max(...connected.map(r=>r.width/2))+ROAD_SHOULDER+edge;
+  polygons.push(Array.from({length:48},(_,i)=>[x+Math.cos(i*Math.PI/24)*radius,z+Math.sin(i*Math.PI/24)*radius]));
+ }
+ // Village road/sidewalk rectangles are received from the authoritative
+ // scene before terrain is built. Keep genuine paved sidewalks visible.
+ for(const r of villageRoads||[]){
+  if(!['street','walk','crosswalk'].includes(r.kind)||![r.x,r.z,r.w,r.d].every(Number.isFinite)||r.w<=0||r.d<=0)continue;
+  const a=r.x-r.w/2-edge,b=r.x+r.w/2+edge,c=r.z-r.d/2-edge,d=r.z+r.d/2+edge;
+  polygons.push([[a,c],[b,c],[b,d],[a,d]]);
+ }
+ return makeTrailMask(polygons);
+}
 function roadBuilder(doc){
  const position=[],uv=[],index=[];
  const vertex=(x,z,lift)=>{
@@ -201,7 +230,7 @@ export function roadGeometry(doc){
    const distance=road.id==='village-south'?s.d:road.id==='village-north'?length-s.d:2;
    return ROAD_LIFT[kind]-.060*Math.max(0,1-distance/2);
   };
-  shoulder.strip(stations,-w-.65,w+.65,s=>lift('shoulder',s));
+  shoulder.strip(stations,-w-ROAD_SHOULDER,w+ROAD_SHOULDER,s=>lift('shoulder',s));
   asphalt.strip(stations,-w,w,s=>lift('asphalt',s));
   for(let i=1;i<stations.length;i++){
    const a=stations[i-1],b=stations[i],x=(a.x+b.x)/2,z=(a.z+b.z)/2,d=(a.d+b.d)/2;
@@ -219,7 +248,7 @@ export function roadGeometry(doc){
   const connected=roads.filter(r=>[r.points[0],r.points.at(-1)].some(p=>p&&Math.hypot(p[0]-x,p[1]-z)<.01));
   if(connected.length<2)continue;
   const r=Math.max(...connected.map(q=>q.width/2));
-  shoulder.disk(x,z,r+.65,ROAD_LIFT.shoulder+.002);
+  shoulder.disk(x,z,r+ROAD_SHOULDER,ROAD_LIFT.shoulder+.002);
   asphalt.disk(x,z,r,ROAD_LIFT.asphalt+.003);
  }
  return {shoulder:shoulder.finish(),asphalt:asphalt.finish(),paint:paint.finish()};
@@ -281,7 +310,8 @@ export class NatureSurface{
   }
   g.setAttribute('natureBlend',new THREE.Float32BufferAttribute(visual?visual.blend:blend,2));
   this.ground.geometry=g;this.ground.material=this.groundMaterial;this.ground.receiveShadow=true;
-  for(const path of doc.paths||[]){const mesh=new THREE.Mesh(trailGeometry(doc,path),this.pathMaterial);mesh.name='Hiking trail';mesh.receiveShadow=true;mesh.renderOrder=1;this.details.add(mesh);}
+  const trailMask=roadTrailMask(doc,roads);
+  for(const path of doc.paths||[]){const geo=trailGeometry(doc,path,trailMask);if(!geo.attributes.position.count){geo.dispose();continue;}const mesh=new THREE.Mesh(geo,this.pathMaterial);mesh.name='Hiking trail';mesh.receiveShadow=true;mesh.renderOrder=1;this.details.add(mesh);}
   if(doc.roads?.length){
    const geometries=roadGeometry(doc);
    for(const [kind,geo] of Object.entries(geometries)){

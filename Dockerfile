@@ -5,7 +5,8 @@ RUN npm install --no-audit --no-fund --save-exact three@0.170.0 esbuild@0.25.10 
 COPY web/engine/renderer.js web/engine/flashlight.js web/engine/physics.js web/engine/architecture.js web/engine/xr.js web/engine/room_decor.js web/engine/hotel_room.js web/engine/hotel_layout.json web/engine/hotel_reference.json web/engine/shotfx.js web/engine/impact_marks.js web/engine/display_prop.js web/engine/wall_layout.js web/engine/wall_mesh.js web/engine/hand_mesh.js web/engine/avatar_hands.js web/engine/portal_door.js web/engine/optional_asset.js web/engine/hotel_lobby.js web/engine/lobby_layout.js web/engine/lobby_layout.json web/engine/hotel_connections.js web/engine/character.js web/engine/character_options.json web/engine/realistic_character.js web/engine/rocketbox_look.js web/engine/rocketbox_manifest.json web/engine/room_customization.js web/engine/avatar_room_pose.js web/engine/free_world.js web/engine/village.js web/engine/village_damage.js web/engine/village_landscape.js web/engine/village_interior.js web/engine/free_weather.js web/engine/free_terrain.js web/engine/free_nature.js web/engine/free_vegetation.js web/engine/free_traffic.js web/engine/street_models.js web/engine/model_fit.js web/engine/hospital_shell.js web/engine/free_world_layout.json ./
 COPY web/engine/wall_layout.json /build/wall_layout.json
 COPY web/engine/building_layout.json /build/building_layout.json
-COPY scripts/physics_smoke.mjs scripts/visual_smoke.mjs scripts/realistic_avatar_smoke.mjs scripts/room_customization_smoke.mjs ./
+COPY web/engine/avatar_images.js ./
+COPY scripts/physics_smoke.mjs scripts/visual_smoke.mjs scripts/realistic_avatar_smoke.mjs scripts/avatar_images_smoke.mjs scripts/room_customization_smoke.mjs ./
 COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-transport.js web/free-world-worker.js scripts/game_only_smoke.mjs ./
 COPY tests/test_audio.mjs /build/tests/test_audio.mjs
 COPY web/audio.js /build/web/audio.js
@@ -16,6 +17,7 @@ RUN test -s node_modules/@dimforge/rapier3d-compat/rapier.es.js
 RUN ./node_modules/.bin/esbuild physics_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/physics_smoke.bundle.mjs && node /build/physics_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild visual_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/visual_smoke.bundle.mjs && node /build/visual_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild realistic_avatar_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/realistic_avatar_smoke.bundle.mjs && node /build/realistic_avatar_smoke.bundle.mjs
+RUN ./node_modules/.bin/esbuild avatar_images_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/avatar_images_smoke.bundle.mjs && node /build/avatar_images_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild room_customization_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/room_customization_smoke.bundle.mjs && node /build/room_customization_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --target=es2020 --minify --outfile=/build/renderer.bundle.js && cp node_modules/three/LICENSE /build/THREE-LICENSE.txt
 
@@ -92,9 +94,11 @@ RUN node /build/door_texture_smoke.mjs && node /build/convert_door.mjs /build/po
 RUN ./node_modules/.bin/esbuild building_model_smoke.mjs --bundle --platform=node --format=esm --external:./convert_door.mjs --outfile=/build/building_model_smoke.bundle.mjs && node /build/building_model_smoke.bundle.mjs /build/polyhaven
 
 FROM renderer AS avatar-check
+COPY --from=realistic-avatar /build/rocketbox /build/rocketbox
 COPY --from=hands /build/polyhaven/hands /build/hands
 COPY scripts/avatar_smoke.mjs ./avatar_smoke.mjs
 RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/avatar_smoke.bundle.mjs && node /build/avatar_smoke.bundle.mjs
+RUN node /build/avatar_images_smoke.bundle.mjs /build/rocketbox
 
 # Normalize and validate real vehicle recordings in an isolated build stage.
 FROM python:3.13-slim-bookworm AS vehicle-audio
@@ -106,7 +110,7 @@ RUN python -u /tmp/download_vehicle_audio.py --self-test \
 # Game-only runtime; retained player identity uses the standard library.
 FROM python:3.13-slim-bookworm
 WORKDIR /app
-COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_dynamics.py vehicle-handling.json vehicle_service.py medical_service.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py village_assets.py /app/
+COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_dynamics.py vehicle-handling.json vehicle_service.py medical_service.py hospital_damage.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py village_assets.py /app/
 COPY --chmod=0644 scripts/game_only_smoke.py /app/game_only_smoke.py
 COPY web/ /app/web/
 COPY --from=vehicle-audio /build/vehicle-audio /app/web/assets/vehicle-audio

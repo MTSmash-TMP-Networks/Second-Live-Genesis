@@ -90,11 +90,38 @@ try{
    for(const node of nodes){
     const doors=node.userData.hospitalDoors||[];
     leaves+=doors.length;
-    const before=doors.map(d=>d.pivot.position.clone());
-    updateHospitalModule(node,{door:{open:true}});stepHospitalModule(node,1);
-    if(doors.some((d,i)=>d.pivot.position.distanceTo(before[i])<.20))throw Error('Original hospital door did not move: '+node.name);
+    // Hinged original doors rotate around a fixed pivot. Track an actual
+    // point on the visible leaf, not translation of the hinge.
+    const probes=doors.map(d=>{
+     if(d.kind!=='hospital'||!Number.isFinite(d.angle)||Math.abs(d.angle)<1)throw Error('Missing hospital hinge: '+node.name);
+     const hinge=d.pivot.getWorldPosition(d.pivot.position.clone());
+     let probe=null,radius=0;
+     d.leaf.traverseVisible(mesh=>{
+      if(!mesh.isMesh||!mesh.geometry)return;
+      const g=mesh.geometry;if(!g.boundingBox)g.computeBoundingBox();
+      if(!g.boundingBox||g.boundingBox.isEmpty())return;
+      const point=g.boundingBox.getCenter(hinge.clone()),before=mesh.localToWorld(point.clone());
+      const r=Math.hypot(before.x-hinge.x,before.z-hinge.z);
+      if(r>radius){radius=r;probe={mesh,point,before};}
+     });
+     if(!probe||radius<.18)throw Error('No visible original door leaf geometry: '+node.name);
+     return {...probe,d,hinge,closed:d.pivot.quaternion.clone()};
+    });
+    updateHospitalModule(node,{door:{open:true}});stepHospitalModule(node,.05);
+    for(const {d,hinge,closed,mesh,point,before} of probes){
+     const angle=closed.angleTo(d.pivot.quaternion);
+     if(!d.pivot.visible||!d.leaf.visible||angle<.1||angle>=Math.abs(d.angle)||mesh.localToWorld(point.clone()).distanceTo(before)<.05)throw Error('Original hospital door did not animate: '+node.name);
+     if(d.pivot.getWorldPosition(hinge.clone()).distanceTo(hinge)>.001)throw Error('Hospital hinge drift: '+node.name);
+    }
+    stepHospitalModule(node,1);
+    for(const {d,hinge,closed,mesh,point,before} of probes){
+     if(!d.pivot.visible||!d.leaf.visible||Math.abs(closed.angleTo(d.pivot.quaternion)-Math.abs(d.angle))>.001||mesh.localToWorld(point.clone()).distanceTo(before)<.20)throw Error('Original hospital door did not open: '+node.name);
+     if(d.pivot.getWorldPosition(hinge.clone()).distanceTo(hinge)>.001)throw Error('Hospital hinge drift: '+node.name);
+    }
     updateHospitalModule(node,{door:{open:false}});stepHospitalModule(node,1);
-    if(doors.some((d,i)=>d.pivot.position.distanceTo(before[i])>.001))throw Error('Hospital door reset: '+node.name);
+    for(const {d,hinge,closed,mesh,point,before} of probes){
+     if(closed.angleTo(d.pivot.quaternion)>.001||mesh.localToWorld(point.clone()).distanceTo(before)>.001||d.pivot.getWorldPosition(hinge.clone()).distanceTo(hinge)>.001)throw Error('Hospital door reset: '+node.name);
+    }
    }
    return {modules:nodes.length,leaves,levels:layout.levels};
   }finally{for(const node of nodes)node.removeFromParent();studio.clear();}

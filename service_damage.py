@@ -11,7 +11,7 @@ def part_stage(hp):
 
 def part_group(part):
     ident=part['id']
-    if ident.startswith('hospital:'):return 'hospital'
+    if ident.startswith(('hospital:','hospital-module:','hospital-interior:')):return 'hospital'
     if ident.startswith('fuel:shop-'):return 'workshop'
     return 'fuel'
 
@@ -35,7 +35,7 @@ class ServiceDamage:
 
     def parts(self):
         for service in self.services():
-            for part in service.station['parts']:
+            for part in (*service.station['parts'],*getattr(service,'interior_parts',())):
                 if part.get('solid'):yield service,part
 
     def key(self,service,part):
@@ -71,6 +71,8 @@ class ServiceDamage:
         self.repair_due[part['id']]=now+BUILDING_REPAIR_DELAY
         self.save(service,[part]);self.world.revision+=1
         if not part['hp']:self.world.clear_impacts([part['id']])
+        maintenance=getattr(self.world,'maintenance',None)
+        if maintenance:maintenance.damaged('service:'+part_group(part),now)
         return True
 
     def hit_vehicle(self,service,damage,now,point=None):
@@ -108,7 +110,11 @@ class ServiceDamage:
                         if r.get('hp',100)>0 and not r.get('vehicle'))
         for p in parts:
             if p.get('hp',100)>0:continue
-            if any(prism_overlap(*box,p) for box in occupied) or world.traffic.build_blocked(*p['bounds']):
+            # An original bed/door assembly may enclose empty space.  Guard
+            # the real restoration pieces, never an inflated enclosing box.
+            vehicle_blocked=any(world.traffic.build_blocked(*piece['bounds'])
+                                for piece in p.get('pieces',[{'bounds':p['bounds']}]))
+            if any(prism_overlap(*box,p) for box in occupied) or vehicle_blocked:
                 return False
         return True
 
@@ -126,7 +132,8 @@ class ServiceDamage:
         for service,part in self.parts():
             if part['id']!=ident:continue
             origin=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
-            need(distance_to_box(origin,*part['bounds'])<=reach,'Serviceteil ausser Reichweite')
+            distance=min(distance_to_box(origin,*p['bounds']) for p in part.get('pieces',[{'bounds':part['bounds']}]))
+            need(distance<=reach,'Serviceteil ausser Reichweite')
             need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
             parts=[p for s,p in self.parts() if s is service and part_group(p)==part_group(part)] if whole else [part]
             need(any(p.get('hp',100)<100 for p in parts),'Serviceteil bereits intakt',409)
@@ -162,12 +169,9 @@ class ServiceDamage:
         self.next_check=now+1.
         for service in self.services():
             if not getattr(service,'manualCar',None) and service.hp<100 and now>=service.repair_at:self.restore_vehicle(service,now)
-        count=0
-        for service,part in self.parts():
-            if part.get('hp',100)<100 and now>=self.repair_due.get(part['id'],math.inf):
-                if self.repair_parts(service,[part]):
-                    count+=1
-                    if count>=2:break
+        # Building parts are restored by the visible maintenance worker or a
+        # player's R request.  A timer must not finish the job behind the
+        # worker's back, especially while an upper-floor approach is pending.
 
 def init_service_health(service):
     service.hp=100;service.damage=[0,0,0,0];service.repair_at=0.;service.destroyed_at=None

@@ -388,6 +388,7 @@ class FreeWorld:
                           'seat':r.get('seat'),'vehicle':r.get('vehicle')} for r in self.players.values()]}
         if revision!=self.revision:
             result.update(serviceStation=service.station if service else None,hospital=self.medical.station,
+                streetObjects=list(self.street_furniture.values()),
                 scenery=[{**r,**({'damage':dict(r['damage']),'door':dict(r['door'])} if 'damage' in r else {}),
                           **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()],
                 villageRoads=ROADS,
@@ -450,7 +451,7 @@ class FreeWorld:
         def add(key,kind,position,yaw):
             x,y,z=position
             self.street_furniture[key]={'id':key,'kind':'street-furniture','asset':kind,
-                'position':list(position),'yaw':yaw,'hp':100,
+                'position':list(position),'yaw':yaw,'hp':100,'solid':True,
                 'bounds':[[x-.12,y,z-.12],[.24,4. if kind=='street-lamp' else 3.6,.24]]}
         index=0
         for r in ROADS:
@@ -483,7 +484,23 @@ class FreeWorld:
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',(key,hp))
         p['hp']=hp
+        maintenance=getattr(self,'maintenance',None)
+        if maintenance:maintenance.damaged('street:'+key,self.clock())
         self.revision+=1
+        return True
+
+    def repair_street_furniture(self,key):
+        """Restore the original upright fixture after checking its actual site."""
+        part=self.street_furniture.get(key)
+        if not part or part['hp']>=100:return False
+        # A fallen lamp/signal has left the collision scene, but rebuilding it
+        # must still reserve its original upright volume. Share the same live
+        # occupancy guard as hospital furnishings and service structures.
+        if not self.service_damage.clear_for_repair([part]):return False
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',(key,100))
+        part.update(hp=100,stage=0,solid=True)
+        self.clear_impacts([key]);self.revision+=1
         return True
 
     def vehicle_damage_street(self,position,yaw,speed,vehicle=None):
@@ -724,6 +741,7 @@ class FreeWorld:
         if workers:out['navigationWorkers']=workers.stats()
         out['trafficSignals']=self.traffic.flow.snapshot()
         out['streetFurniture']=self.street_damage_snapshot()
+        if revision!=self.revision:out['streetObjects']=list(self.street_furniture.values())
         # Former drivers now arrive in npcs/corpses, not a second render list.
         out['departedDrivers']=[]
         service=self.traffic.service
@@ -1016,6 +1034,15 @@ class FreeWorld:
     def repair(self,player,row,data,now):
         i=data.get('id')
         if isinstance(i,str):
+            street=self.street_furniture.get(i)
+            if street is not None:
+                eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+                need(distance_to_box(eye,*street['bounds'])<=L['reach'],'Strassenobjekt ausser Reichweite')
+                need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+                need(street['hp']<100,'Strassenobjekt bereits intakt',409)
+                need(self.repair_street_furniture(i),'Wiederaufbau blockiert',409)
+                row['edit_at']=now
+                return 'Laterne repariert' if street['asset']=='street-lamp' else 'Ampel repariert'
             notice=self.service_damage.repair_request(row,i,data.get('whole') is True,now,L['reach'],distance_to_box,need)
             if notice:return notice
             notice=self.service_damage.repair_vehicle(row,i,now,L['reach'],distance_to_box,need)
@@ -1091,6 +1118,7 @@ class FreeWorld:
             t=prism_ray(origin,direction,part,stop)
             if t<stop:stop=t;boundary_hit=True;construction_hit=(t,part)
         for part in self.medical.interior_solids():
+            if part.get('hospitalDamage'):continue
             t=prism_ray(origin,direction,part,stop)
             if t<stop:stop=t;boundary_hit=True
         service_hit=self.service_damage.hit_test(origin,direction,stop,ray_box)

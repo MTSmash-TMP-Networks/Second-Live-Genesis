@@ -19,6 +19,15 @@ function index(obstacles){
  }
  obstacles.spatial={cellSize:1,cells};
 }
+function subtract(rectangles,[cx0,cx1,cz0,cz1]){
+ const out=[];
+ for(const [x0,x1,z0,z1] of rectangles){
+  const ax=Math.max(x0,cx0),bx=Math.min(x1,cx1),az=Math.max(z0,cz0),bz=Math.min(z1,cz1);
+  if(ax>=bx||az>=bz){out.push([x0,x1,z0,z1]);continue;}
+  for(const r of [[x0,ax,z0,z1],[bx,x1,z0,z1],[ax,bx,z0,az],[ax,bx,bz,z1]])if(r[1]-r[0]>.00001&&r[3]-r[2]>.00001)out.push(r);
+ }
+ return out;
+}
 
 export function buildHospitalInterior(bank,hospital){
  const shell=hospital?.shell;
@@ -26,58 +35,52 @@ export function buildHospitalInterior(bank,hospital){
  const ward=bank['hospital-ward'],theatre=bank['hospital-theatre'],entry=bank['hospital-corridor-doors'],stairs=bank['hospital-stairs'],reception=bank['hospital-reception'];
  if([ward,theatre,entry,stairs,reception].some(m=>!m.walking?.path?.length)||[ward,theatre,entry].some(m=>m.closedWalk?.path))return {error:'A required original module lacks a verified doorway or stair route'};
  const [inside,size]=shell.interiorBounds,far=inside.map((v,i)=>v+size[i]);
- const groundTop=ward.walking.path.at(-1)[1],rise=stairs.walking.path.at(-1)[1]-groundTop;
- const count=Math.floor((far[1]-Math.max(ward.size[1],theatre.size[1]))/rise)+1;
+ const groundTop=shell.entrance.center[1],rise=stairs.floor?.rise;
+ const count=Math.floor((far[1]-groundTop-Math.max(ward.size[1],theatre.size[1]))/rise)+1;
  if(count!==6||rise<3.3||rise>3.7)return {error:'Original facade, room and stair storeys no longer agree'};
  const modules=[],architecture=[],targets=[],obstacles=shell.colliders.map((g,i)=>({...g,id:'shell:'+i,hp:100,solid:true,constructionTile:true,cabinTile:true}));
  function add(id,asset,position,quarter=0,visit=true,terminal=false){
   const row={id,asset,position:position.map(round),quarter,...(terminal?{terminal:true}:{})};modules.push(row);
   const m=bank[asset];
-  for(const [i,g] of (terminal?m.terminal.open:m.open).entries())obstacles.push({id:id+':'+i,bounds:box(g.bounds,row),pieces:g.pieces.map(p=>({bounds:box(p.bounds,row)})),hp:100,solid:true,constructionTile:true,cabinTile:true});
+  for(const [i,g] of (terminal?m.terminal.open:m.open).entries())obstacles.push({id:id+':'+i,bounds:box(g.bounds,row),pieces:g.pieces.map(p=>({...p,bounds:box(p.bounds,row)})),hp:100,solid:true,constructionTile:true,cabinTile:true});
   if(visit)targets.push({id,point:point(m.walking.path.at(-1),row)});
   return row;
  }
- function slab(id,x0,x1,z0,z1,top,thickness=.10,color='#d1dce0'){
-  if(x1-x0<.04||z1-z0<.04)return;
+ function slab(id,x0,x1,z0,z1,top,thickness=.10,color='#d1dce0',floor=false){
+  if(x1-x0<.00001||z1-z0<.00001)return;
   const bounds=[[x0,top-thickness,z0],[x1-x0,thickness,z1-z0]].map(v=>v.map(round));
-  architecture.push({id,bounds,color,solid:true});
+  architecture.push({id,bounds,color,solid:true,...(floor?{floor:true}:{})});
   obstacles.push({id:'arch:'+id,bounds,pieces:[{bounds}],hp:100,solid:true,constructionTile:true,cabinTile:true});
  }
  function wall(id,x0,x1,z0,z1,bottom,height,color='#e0e6e3'){slab(id,x0,x1,z0,z1,bottom+height,height,color);}
- function room(id,asset,x,front,base){
+ function room(id,asset,x,front,top){
   const m=bank[asset],door=m.doors.reduce((v,d)=>v+(d.min[2]+d.max[2])/2/m.doors.length,0);
+  const base=top-m.floor.height;
   const row=add(id,asset,[x,base,front-door]);
   const back=row.position[2]-m.size[2]/2,w=m.size[0]/2;
   // The provider's preview rooms have open backs/sides. Finish those walls
   // inside the exterior, while retaining the original furnished room front.
-  wall(id+'-back',x-w,x+w,back-.08,back+.02,base+groundTop,3.18);
-  wall(id+'-left',x-w-.08,x-w+.02,back,front-.22,base+groundTop,3.18);
-  wall(id+'-right',x+w-.02,x+w+.08,back,front-.22,base+groundTop,3.18);
+  wall(id+'-back',x-w,x+w,back-.08,back+.02,top,3.18);
+  wall(id+'-left',x-w-.08,x-w+.02,back,front-.22,top,3.18);
+  wall(id+'-right',x+w-.02,x+w+.08,back,front-.22,top,3.18);
   return row;
  }
  // Keep the entire playable slab inside the wall faces, not the paving or
  // canopy envelope. A single repeated stair shaft joins all six storeys.
- const xmin=inside[0]+.10,xmax=far[0]-.10,zmin=inside[2]+.10,zmax=far[2]-.10;
- const sx=12,sz=-9,sw=stairs.size[0],sd=stairs.size[2],pad=.06;
+ const xmin=inside[0],xmax=far[0],zmin=inside[2],zmax=far[2];
+ // The source landing ends at the stair envelope. Extra shaft padding here
+ // would leave a real unsupported gap before the surrounding floor starts.
+ const sx=12,sz=-9,sw=stairs.size[0],sd=stairs.size[2],pad=0;
  const hx0=sx-sw/2-pad,hx1=sx+sw/2+pad,hz0=sz-sd/2-pad,hz1=sz+sd/2+pad;
  const levels=[];
  for(let level=0;level<count;level++){
-  const base=round(level*rise),top=round(base+groundTop);levels.push(top);
-  // The backing floor is 2cm below the original room floors, avoiding
-  // overlapping visible surfaces while keeping the walking step trivial.
-  if(!level)slab('floor-0',xmin,xmax,zmin,zmax,base+.10);
-  else{
-   slab('floor-west-'+level,xmin,hx0,zmin,zmax,base+.10);
-   slab('floor-east-'+level,hx1,xmax,zmin,zmax,base+.10);
-   slab('floor-rear-'+level,hx0,hx1,zmin,hz0,base+.10);
-   slab('floor-front-'+level,hx0,hx1,hz1,zmax,base+.10);
-  }
+  const top=round(groundTop+level*rise);levels.push(top);
   const front=level===0?-7.50:-6.60; // Ground-floor reception circulation.
-  room('ward-'+level,'hospital-ward',-5.75,front,base);
-  room('theatre-'+level,'hospital-theatre',1.80,front,base);
-  room('ward-rear-'+level,'hospital-ward',-5.75,-15.00,base);
-  room('theatre-rear-'+level,'hospital-theatre',1.80,-15.00,base);
-  if(level<count-1)add('stair-'+level,'hospital-stairs',[sx,base,sz],0,false,level===count-2);
+  room('ward-'+level,'hospital-ward',-5.75,front,top);
+  room('theatre-'+level,'hospital-theatre',1.80,front,top);
+  room('ward-rear-'+level,'hospital-ward',-5.75,-15.00,top);
+  room('theatre-rear-'+level,'hospital-theatre',1.80,-15.00,top);
+  if(level<count-1)add('stair-'+level,'hospital-stairs',[sx,top-stairs.floor.height,sz],0,false,level===count-2);
   if(level){
    // The original core protects its own flights; these short rails guard
    // the outer slab cut, leaving the measured front landing fully open.
@@ -87,8 +90,50 @@ export function buildHospitalInterior(bank,hospital){
   }
  }
  const doorZ=entry.doors.reduce((v,d)=>v+(d.min[2]+d.max[2])/2/entry.doors.length,0);
- const entrance=add('entry','hospital-corridor-doors',[shell.entrance.center[0],0,shell.entrance.center[2]+doorZ-.10],2,false);
- add('reception','hospital-reception',[-9.00,0,-3.55],2);
+ const entrance=add('entry','hospital-corridor-doors',[shell.entrance.center[0],groundTop-entry.floor.height,shell.entrance.center[2]+doorZ-.10],2,false);
+ add('reception','hospital-reception',[-9.00,groundTop,-3.55],2);
+
+ // Floor fill meets the original textured module planes at the same exact
+ // height. Their footprints and the upper stair shaft are excluded, so no
+ // white plate covers an original floor and no coplanar faces overlap.
+ // Four-metre cells bound individual damage and leave neighbouring support
+ // for a repair crew; exact box edges have no stretched rounded bevels.
+ const floorAudit=[];
+ for(const [level,top] of levels.entries()){
+  const cuts=level?[[hx0,hx1,hz0,hz1]]:[];
+  for(const row of modules){
+   const floor=bank[row.asset].floor;
+   if(!floor||floor.rendered===false||Math.abs(row.position[1]+floor.height-top)>.001)continue;
+   const [b,s]=box(floor.bounds,row);cuts.push([b[0],b[0]+s[0],b[2],b[2]+s[2]]);
+  }
+  let area=0,tiles=0;
+  for(let ix=0,x=xmin;x<xmax-.00001;ix++,x=xmin+ix*4)for(let iz=0,z=zmin;z<zmax-.00001;iz++,z=zmin+iz*4){
+   let cells=[[x,Math.min(x+4,xmax),z,Math.min(z+4,zmax)]];
+   for(const cut of cuts)cells=subtract(cells,cut);
+   for(const [i,[x0,x1,z0,z1]] of cells.entries()){
+    slab('floor-'+level+'-'+ix+'-'+iz+'-'+i,x0,x1,z0,z1,top,.10,'#d1dce0',true);
+    area+=(x1-x0)*(z1-z0);tiles++;
+   }
+  }
+  const uncovered=cuts.reduce((rows,cut)=>subtract(rows,cut),[[xmin,xmax,zmin,zmax]]);
+  const expected=uncovered.reduce((n,[x0,x1,z0,z1])=>n+(x1-x0)*(z1-z0),0);
+  if(Math.abs(area-expected)>.0001)return {error:'Hospital floor fill has a gap or overlap',level,area,expected};
+  const seals=shell.facadeSeals?.find(row=>Math.abs(row.height-top)<.00001);
+  if(!seals?.rectangles?.length)return {error:'Missing measured hospital floor facade contour',level};
+  let facadeArea=0,facadeTiles=0;
+  for(const [segment,{rect}] of seals.rectangles.entries()){
+   const [x0,x1,z0,z1]=rect,nx=Math.ceil((x1-x0)/4),nz=Math.ceil((z1-z0)/4);
+   for(let ix=0;ix<nx;ix++)for(let iz=0;iz<nz;iz++){
+    let cells=[[x0+ix*(x1-x0)/nx,x0+(ix+1)*(x1-x0)/nx,z0+iz*(z1-z0)/nz,z0+(iz+1)*(z1-z0)/nz]];
+    for(const cut of cuts)cells=subtract(cells,cut);
+    for(const [piece,[a,b,c,d]] of cells.entries()){
+     slab('floor-facade-'+level+'-'+segment+'-'+ix+'-'+iz+'-'+piece,a,b,c,d,top,.10,'#d1dce0',true);
+     facadeArea+=(b-a)*(d-c);facadeTiles++;
+    }
+   }
+  }
+  floorAudit.push({level,height:top,tiles:tiles+facadeTiles,fillArea:round(area+facadeArea),facadeSeals:facadeTiles,facadeArea:round(facadeArea)});
+ }
 
  // Module containment uses the enclosed volume. Only the original entrance
  // frame may occupy the measured facade thickness at the actual opening.
@@ -146,13 +191,21 @@ export function buildHospitalInterior(bank,hospital){
  }
  const missing=targets.map(t=>t.id).filter(id=>!found[id]);
  if(missing.length)return {error:'Connected original hospital route missing: '+missing.join(', '),visited:queue.length,found:Object.keys(found),highest:queue.reduce((h,q)=>Math.max(h,q.y),0)};
- // Check the reverse path too: an upward step must never hide an excessive
- // drop or a one-way obstruction introduced by stacked stair assets.
+ // Check both directions at actual movement-sized substeps. The route grid
+ // alone can skip a narrow shaft gap or a riser collision between samples.
  for(const [id,route] of Object.entries(found))for(const path of [route,route.slice().reverse()]){
-  let y=path[0][1];
-  for(const p of path){const next=freeGround(obstacles,p[0],y+.30,p[2]);if(Math.abs(next-y)>.301||Math.abs(next-p[1])>.03||freeBlocked(obstacles,p[0],next,p[2]))return {error:'Hospital route cannot be walked both ways: '+id,point:p,height:next,previous:y};y=next;}
+  let prior=path[0],y=prior[1];
+  for(const p of path){
+   const steps=Math.max(1,Math.ceil(Math.hypot(p[0]-prior[0],p[2]-prior[2])/.025));
+   for(let i=1;i<=steps;i++){
+    const x=prior[0]+(p[0]-prior[0])*i/steps,z=prior[2]+(p[2]-prior[2])*i/steps,next=freeGround(obstacles,x,y+.30,z);
+    if(Math.abs(next-y)>.301||(i===steps&&Math.abs(next-p[1])>.03)||freeBlocked(obstacles,x,next,z))return {error:'Hospital route cannot be walked continuously both ways: '+id,point:[round(x),round(next),round(z)],expected:p,previous:y};
+    y=next;
+   }
+   prior=p;
+  }
  }
  const occupied=[...architecture.map(a=>a.bounds),...modules.map(row=>{const m=bank[row.asset];return box([[-m.size[0]/2,0,-m.size[2]/2],m.size],row);})];
  const lo=[0,1,2].map(i=>Math.min(...occupied.map(b=>b[0][i]))),hi=[0,1,2].map(i=>Math.max(...occupied.map(b=>b[0][i]+b[1][i])));
- return {verified:true,levels,modules,architecture,routes:found,bounds:[lo,hi.map((v,i)=>round(v-lo[i]))]};
+ return {verified:true,levels,modules,architecture,floorAudit,routes:found,bounds:[lo,hi.map((v,i)=>round(v-lo[i]))]};
 }

@@ -456,7 +456,7 @@ class Village:
     def social_step(self,now,players,solid_rows):
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
-        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','hospitalRole','driverCar','eventRole','medicalState','target','weapon','vehicleDownAt'))
+        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','hospitalRole','driverCar','eventRole','medicalState','repairJob','target','weapon','vehicleDownAt'))
                    and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
         for n in self.npcs:

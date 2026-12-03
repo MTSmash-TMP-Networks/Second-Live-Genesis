@@ -401,7 +401,7 @@ export class FreeWorldView{
     needed.add(mark.target);return [{root:this.impactProxy(mark.target,this.village.forest.geometry.trunk,trunk.p,trunk.s,trunk.a),kind:'wood'}];
    }
    if(mark.kind==='service'){
-    const view=mark.object.startsWith('hospital:')?this.traffic.medical:this.traffic.service;
+    const view=/^hospital(?::|-module:|-interior:)/.test(mark.object)?this.traffic.medical:this.traffic.service;
     return view.impactTarget(mark.object);
    }
    if(mark.kind==='building'){

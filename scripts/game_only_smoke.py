@@ -461,6 +461,169 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(reopened.street_damage_snapshot()[key],0)
             self.assertEqual(reopened.street_damage_snapshot()[signal['id']],0)
 
+    def test_street_furniture_repair_restores_function_and_defers_occupied_rebuild(self):
+        from free_world import FreeWorld, L
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            world.enter('a',{'slot':0,'nickname':'Repair witness','avatar':DEFAULT_AVATAR})
+            row=world.players['a']
+            lamp=next(p for p in world.street_solids() if p['asset']=='street-lamp')
+            signal=next(p for p in world.street_solids() if p['asset']=='traffic-light')
+            initial_epoch=world.scene_packet()['epoch']
+            world.damage_street_furniture(lamp['id'],100)
+            world.damage_street_furniture(signal['id'],100)
+            destroyed_epoch=world.scene_packet()['epoch']
+            self.assertGreater(destroyed_epoch,initial_epoch)
+            targets={p['id']:p for p in world.snapshot('a',row)['streetObjects']}
+            self.assertEqual(targets[lamp['id']]['bounds'],lamp['bounds'])
+            self.assertEqual(targets[lamp['id']]['hp'],0,'Destroyed originals must remain aimable with R')
+            row['position']=lamp['position'][:]
+            self.assertFalse(world.repair_street_furniture(lamp['id']),'Do not rebuild through a live player')
+            row['position']=[lamp['position'][0]+1.5,lamp['position'][1],lamp['position'][2]]
+            b,s=lamp['bounds']
+            blocker={'id':90001,'owner':'builder','cell':[0,0,0],'dims':[1,1,1],
+                     'model':'fixture','pose':{'p':[b[0]+s[0]/2,b[1],b[2]+s[2]/2],'extent':1.,'rotation':0},'hp':100}
+            world.blocks[blocker['id']]=blocker
+            self.assertFalse(world.repair_street_furniture(lamp['id']),'Do not overwrite a player build')
+            del world.blocks[blocker['id']]
+            car=next(iter(world.traffic.cars.values()))
+            old_position=car['position'][:]
+            car['position']=lamp['position'][:]
+            self.assertFalse(world.repair_street_furniture(lamp['id']),'Do not rebuild through a parked vehicle')
+            car['position']=old_position
+            world.record_impact(lamp['id'],'street',lamp['id'],{'origin':[0,1.5,0],'direction':[1,0,0],'distance':1.},2)
+            now[0]+=1
+            self.assertEqual(world.repair('a',row,{'id':lamp['id']},now[0]),'Laterne repariert')
+            self.assertEqual(lamp['hp'],100)
+            self.assertTrue(lamp['solid'])
+            self.assertNotIn(lamp['id'],world.street_damage_snapshot())
+            self.assertFalse(any(mark['target']==lamp['id'] for mark in world.impact_snapshot()))
+            self.assertGreater(world.scene_packet()['epoch'],destroyed_epoch)
+            self.assertIn(lamp['id'],{p['id'] for p in world.street_solids()})
+            row['position']=[signal['position'][0]+L['reach']+2,0.,signal['position'][2]]
+            with self.assertRaises(CaptureError):world.repair('a',row,{'id':signal['id']},now[0]+1)
+            row['position']=[signal['position'][0]+1.5,0.,signal['position'][2]]
+            now[0]+=2
+            self.assertEqual(world.repair('a',row,{'id':signal['id']},now[0]),'Ampel repariert')
+            arms=[arm for junction in world.traffic.flow.snapshot() for arm in junction['arms']]
+            self.assertTrue(all(arm['state']!='off' and arm['hp']==100 for arm in arms))
+            self.assertFalse(world.repair_street_furniture(lamp['id']))
+            reopened=FreeWorld(tmp,lambda:now[0])
+            self.assertEqual(reopened.street_furniture[lamp['id']]['hp'],100)
+            self.assertEqual(reopened.street_furniture[signal['id']]['hp'],100)
+            self.assertNotIn(lamp['id'],reopened.street_damage_snapshot())
+
+    def test_repair_crew_restores_street_objects_after_real_walk_and_safe_retry(self):
+        from free_world import FreeWorld
+        from village_maintenance import QUIET_SECONDS
+        for asset,damage,occupied in [('street-lamp',35,False),('traffic-light',100,False),('street-lamp',100,True)]:
+            with self.subTest(asset=asset,damage=damage,occupied=occupied),tempfile.TemporaryDirectory() as tmp:
+                now=[100.];world=FreeWorld(tmp,lambda:now[0])
+                world.enter('a',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+                part=next(p for p in world.street_furniture.values() if p['asset']==asset)
+                b,size=part['bounds'];center=[b[i]+size[i]/2 for i in range(3)]
+                worker=world.village.npcs[0];world.village.npcs=[worker]
+                approaches=[]
+                for i in range(16):
+                    angle=i*math.pi/8;x=center[0]+3*math.cos(angle);z=center[2]+3*math.sin(angle)
+                    q=[x,world.village.walk_height(x,z),z]
+                    if not world.blocked(q):approaches.append(q)
+                self.assertTrue(approaches)
+                worker.update(position=approaches[0],home=approaches[0][:],target=None)
+                start=worker['position'][:];witness=[center[0]+6,0.,center[2]+5]
+                world.players['a']['position']=[center[0],world.village.walk_height(center[0],center[2]),center[2]] if occupied else witness
+                world.damage_street_furniture(part['id'],damage)
+                crew=world.maintenance;crew.schedule(now[0]+QUIET_SECONDS-.1)
+                self.assertIsNone(crew.job,'New damage must settle before a visible repair starts')
+                now[0]+=QUIET_SECONDS+.1;seen=set();deferred=False
+                # This uses actual world collision, vehicle occupancy, worker
+                # motion and the real work timer; no path/physics mocks.
+                for _ in range(1800):
+                    now[0]+=.05;crew.schedule(now[0]);crew.step(worker,now[0],.05)
+                    if worker['moving']:seen.add('walking')
+                    if worker['activity']=='repair':seen.add('repair')
+                    if occupied and part['id'] in crew.retry and not deferred:
+                        self.assertEqual(part['hp'],0)
+                        deferred=True;world.players['a']['position']=witness
+                    if part['hp']==100:break
+                self.assertEqual(seen,{'walking','repair'})
+                self.assertNotEqual(worker['position'],start)
+                self.assertEqual(part['hp'],100,crew.snapshot())
+                self.assertEqual(deferred,occupied)
+                self.assertEqual(FreeWorld(tmp,lambda:now[0]).street_furniture[part['id']]['hp'],100)
+
+    def test_repair_crew_reaches_distant_signal(self):
+        from free_world import FreeWorld
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            world.enter('witness',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+            world.players['witness']['position']=[90.,0.,90.]
+            part=next(p for p in world.street_furniture.values() if p['asset']=='traffic-light')
+            starts={n['slot']:n['position'][:] for n in world.village.npcs}
+            world.damage_street_furniture(part['id'],100)
+            now[0]+=9.;seen=set();worker=None
+            for _ in range(2600):
+                now[0]+=.05;world.maintenance.schedule(now[0])
+                worker=world.maintenance.worker()
+                if worker:
+                    world.maintenance.step(worker,now[0],.05)
+                    if worker['moving']:seen.add('walking')
+                    if worker['activity']=='repair':seen.add('repair')
+                if part['hp']==100:break
+            self.assertEqual(part['hp'],100,'A fixture outside the old62m scan radius stays broken')
+            self.assertEqual(seen,{'walking','repair'})
+            self.assertGreater(math.dist(starts[worker['slot']],worker['position']),62.)
+            self.assertEqual(FreeWorld(tmp,lambda:now[0]).street_furniture[part['id']]['hp'],100)
+
+    def test_repair_crew_keeps_roles_and_reassigns_dead_worker(self):
+        from free_world import FreeWorld
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            world.enter('witness',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+            part=next(iter(world.street_furniture.values()))
+            b,s=part['bounds'];near=[b[0]+1.5,b[1],b[2]]
+            base=world.village.npcs[0]
+            roles=('staffRole','hospitalRole','driverCar','eventRole','medicalState','medicalInCar','vehicle','seat')
+            protected=[{**base,'slot':-900-i,'position':near[:],role:'occupied','activity':'role-work'} for i,role in enumerate(roles)]
+            first={**base,'slot':-100,'position':[near[0]+5.,near[1],near[2]],'home':[near[0]+5.,near[1],near[2]]}
+            second={**base,'slot':-101,'position':[near[0]+8.,near[1],near[2]],'home':[near[0]+8.,near[1],near[2]]}
+            world.village.npcs=protected+[first,second]
+            world.damage_street_furniture(part['id'],55);now[0]+=9.
+            crew=world.maintenance;crew.schedule(now[0])
+            self.assertEqual(crew.worker()['slot'],first['slot'])
+            self.assertTrue(all(n['activity']=='role-work' and not n.get('repairJob') for n in protected))
+            first['hp']=0;crew.schedule(now[0]+.05)
+            self.assertIsNone(crew.job);self.assertNotIn('repairJob',first)
+            self.assertEqual(part['hp'],45)
+            now[0]+=5.;crew.schedule(now[0])
+            self.assertEqual(crew.worker()['slot'],second['slot'])
+
+    def test_hospital_repair_navigation_pool_keeps_upper_floor(self):
+        from free_world import FreeWorld
+        from village_maintenance import FootRoute,NavigationWorkers,navigation_route
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);medical,_=hospital_damage_fixture(world)
+            part=next(p for p in medical.interior_parts if p.get('repairFloor')==3 and p.get('furniture'))
+            b,s=part['bounds'];start=[b[0]+s[0]/2,part['floorHeight'],b[2]+s[2]+2.]
+            self.assertFalse(world.blocked(start))
+            world.service_damage.hit_part(medical,part,100,now[0])
+            target={'source':'service','part':part,'building':'service:hospital','service':medical}
+            options={'part':world.maintenance.navigation_part(target),'precision':.25}
+            local=FootRoute(world,start,**options)
+            while not local.done:local.advance()
+            self.assertTrue(local.path)
+            pool=NavigationWorkers(1);world.navigation_workers=pool
+            try:
+                remote=navigation_route(world,start,**options)
+                remote.future.result(timeout=30);remote.advance()
+                self.assertEqual(remote.path,local.path)
+                self.assertTrue(all(abs(p[1]-part['floorHeight'])<.025 for p in remote.path))
+            finally:pool.close()
+
     def test_handbrake_oversteer_and_recovery(self):
         from vehicle_handling import drive_step, reset_motion
         def car():
@@ -2827,9 +2990,25 @@ class GameOnlyTest(unittest.TestCase):
                     self.assertTrue(med.set_interior_door(item,True),item['id'])
                     self.assertNotEqual(before,med.interior_scene_key())
                 for state in ('closed','open'):
-                    for part in med.interior_states[item['id']][state] or []:
+                    state_info=med.interior_states[item['id']]
+                    state_rows=(state_info['static']+[{**part,**state_info['objects'][part['id']][state]} for part in item.get('parts',[])]) if 'objects' in state_info else state_info[state] or []
+                    for part in state_rows:
                         p,d=part['bounds']
-                        self.assertTrue(all(origin[i]+b[i]-.35<=p[i] and p[i]+d[i]<=origin[i]+b[i]+s[i]+.35 for i in range(3)),item['id'])
+                        enclosed=all(origin[i]+b[i]-.35<=p[i] and p[i]+d[i]<=origin[i]+b[i]+s[i]+.35 for i in range(3))
+                        if not enclosed and item['id']=='hospital-module:entry' and state=='open':
+                            # The public hinged originals swing beneath the
+                            # canopy. Only measured open door pieces may use
+                            # that narrow exterior aperture, never room walls.
+                            shapes=med.interior_states[item['id']]['objects']
+                            leaves=[shapes[leaf['id']]['open'] for leaf in item['parts'] if leaf.get('doorLeaf')]
+                            self.assertTrue(any(all(piece in leaf['pieces'] for piece in part['pieces']) for leaf in leaves))
+                            entrance=shell['entrance']
+                            self.assertGreaterEqual(p[0],origin[0]+entrance['min'][0]-.05)
+                            self.assertLessEqual(p[0]+d[0],origin[0]+entrance['max'][0]+.05)
+                            self.assertGreaterEqual(p[1],origin[1]+entrance['min'][1]-.05)
+                            self.assertLessEqual(p[1]+d[1],origin[1]+entrance['max'][1]+.05)
+                            self.assertLessEqual(p[2]+d[2],origin[2]+entrance['center'][2]+1.05)
+                        else:self.assertTrue(enclosed,item['id'])
             world._simulating=True
             support_cache={};blocked_cache={}
             for key,route in layout['routes'].items():
@@ -2885,6 +3064,47 @@ class GameOnlyTest(unittest.TestCase):
             self.assertIsNone(patient['medicalState'],'Recovered staff did not complete the original stairs')
             self.assertLess(math.dist(patient['position'],patient['home']),.075)
             self.assertEqual(med.phase,'idle');self.assertIsNone(med.patient)
+
+    def test_native_hospital_crew_repairs_top_floor_and_walks_home(self):
+        from village_structure import load_native_buildings
+        from free_world import FreeWorld
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'hospital-interior-profile.json').is_file():self.skipTest('Original hospital geometry available in full Docker build')
+        profiles=load_native_buildings(assets);now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0],native_buildings=profiles)
+            world.enter('witness',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
+            world.players['witness']['position']=[100.,0.,100.]
+            medical=world.medical
+            part=next(p for p in medical.interior_parts if p['id']=='hospital-module:ward-5:bed_1')
+            entry=medical.repair_route(part)[0][:]
+            worker=world.village.npcs[0];world.village.npcs=[worker]
+            worker.update(position=entry[:],home=entry[:],target=None)
+            self.assertFalse(world.blocked(entry))
+            world.service_damage.hit_part(medical,part,100,now[0]);now[0]+=9.
+            crew=world.maintenance;world._simulating=True;seen=set();floors=set();repaired=False
+            # The worker's normal1.35m/s gait samples between the coarser
+            # generated waypoints. This catches merged risers and narrow
+            # landing gaps that endpoint-only route checks cannot detect.
+            for _ in range(6500):
+                now[0]+=.05;crew.schedule(now[0]);before=worker['position'][:]
+                crew.step(worker,now[0],.05)
+                self.assertLessEqual(abs(worker['position'][1]-before[1]),.301,'Repair worker skipped a stair/floor')
+                self.assertFalse(world.blocked(worker['position']),('Repair worker overlaps original geometry',worker['position']))
+                for floor,y in enumerate(profiles['hospitalInterior']['layout']['levels']):
+                    if abs(worker['position'][1]-y)<.11:floors.add(floor)
+                if worker['moving']:seen.add('walking')
+                if worker['activity']=='repair':
+                    seen.add('repair')
+                    self.assertAlmostEqual(worker['position'][1],part['floorHeight'],delta=.05)
+                repaired=repaired or part['hp']==100
+                if repaired and crew.job is None:break
+            self.assertTrue(repaired,crew.snapshot())
+            self.assertEqual(seen,{'walking','repair'})
+            self.assertEqual(floors,set(range(6)))
+            self.assertFalse(crew.retry)
+            self.assertIsNone(crew.job,'Repair worker failed to descend the original stairs')
+            self.assertLess(math.dist(worker['position'],entry),.08)
 
     def test_native_stairs_and_upper_floor(self):
         from village_structure import load_native_buildings
@@ -4547,5 +4767,140 @@ class GameOnlyTest(unittest.TestCase):
                     self.assertEqual(db.execute('SELECT status FROM scans WHERE id=?',(sid,)).fetchone()['status'],'capturing')
             finally:
                 srv.shutdown();srv.server_close();thread.join(timeout=5)
+
+
+# Compact collision fixture for damage ownership; actual downloaded models
+# and their generated ownership profile are checked by the full asset suite.
+def hospital_test_box_group(b,s):
+    return {'bounds':[b,s],'pieces':[{'bounds':[b[:],s[:]]}]}
+
+
+def hospital_damage_fixture(world):
+    from medical_service import MedicalService
+    from service_damage import ServiceDamage
+    floor=hospital_test_box_group([-2.8,0.,-2.8],[5.6,.12,5.6])
+    wall=hospital_test_box_group([-2.8,.12,-2.8],[.12,2.8,5.6])
+    bed=hospital_test_box_group([-.5,.12,-.9],[1.,.9,1.8])
+    door=hospital_test_box_group([-.5,.12,2.4],[1.,2.1,.12])
+    opened=hospital_test_box_group([-1.55,.12,2.4],[1.,2.1,.12])
+    module={'nativeHash':'a'*64,'doors':[{'name':'door_L','position':[0,.12,2.4],
+        'min':[-.5,.12,2.4],'max':[.5,2.22,2.52]}],
+        'closed':[floor,wall,bed,door],'open':[floor,wall,bed,opened],
+        'damage':{'static':[floor,wall],'objects':[
+            {'id':'bed_1','nodes':['bed_1_frame'],'kind':'furniture','closed':[bed],'open':[bed]},
+            {'id':'door_L','nodes':['door_L_geo'],'kind':'door','closed':[door],'open':[opened]}]}}
+    levels=[.12+3.6*i for i in range(6)]
+    profile={'modules':{'hospital-ward':module},'layout':{'levels':levels,
+        'modules':[{'id':'ward-'+str(i),'asset':'hospital-ward','position':[0,round(3.6*i,5),0],'quarter':i%4} for i in (0,3,5)],
+        'architecture':[{'id':'floor-west-3-0-0','bounds':[[-4,10.82,-4],[8,.1,8]],'solid':True,'color':'#ffffff'}],
+        'routes':{'ward-'+str(i):[[0,.12,4],[1.9,levels[i],1.9]] for i in (0,3,5)}}}
+    station={'id':'medical-hospital','origin':[110.,0.,110.],'bounds':[[106.,0.,106.],[8.,24.,8.]],
+             'parts':[],'home':[118.,.085,110.],'exit':[120.,0.,110.]}
+    world.native_buildings['hospitalInterior']=profile
+    with patch('medical_service.choose_hospital',return_value=station):
+        medical=MedicalService(world)
+    world.medical=medical;world.traffic.medical=medical;world.village.medical=medical
+    world.service_damage=ServiceDamage(world)
+    return medical,profile
+
+
+class HospitalDamageRegression(unittest.TestCase):
+    def test_hospital_authoritative_pulse_and_snapshot(self):
+        from free_world import FreeWorld
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.);medical,_=hospital_damage_fixture(world)
+            world.enter('tester',{'slot':1,'nickname':'Tester','avatar':DEFAULT_AVATAR})
+            actor=world.players['tester'];actor.update(weapon='rifle',shield=0.)
+            row=next(r for r in medical.interior if r['id']=='hospital-module:ward-5')
+            bed=next(p for p in row['parts'] if p.get('furniture'));b,s=bed['bounds']
+            actor['position']=[b[0]+s[0]+1.2,b[1],b[2]+s[2]/2]
+            origin=[actor['position'][0],actor['position'][1]+1.58,actor['position'][2]]
+            target=[b[i]+s[i]/2 for i in range(3)];delta=[a-b for a,b in zip(target,origin)]
+            length=math.sqrt(sum(v*v for v in delta));direction=[v/length for v in delta]
+            for now in (101.,102.):
+                notice,shot=world.pulse('tester',actor,{'weapon':'rifle','direction':direction},now)
+                self.assertEqual(shot['serviceHit']['id'],bed['id'])
+            self.assertEqual(bed['hp'],0)
+            packet=world.snapshot('tester',actor,revision=0)
+            state=next(p for r in packet['hospital']['interior'] for p in r.get('parts',[]) if p['id']==bed['id'])
+            self.assertEqual(state['hp'],0)
+            self.assertFalse(any(p['id']==bed['id'] for p in world.scene_packet()['buildings']))
+            self.assertTrue(world.service_damage.repair_parts(medical,[bed]))
+            # The untouched original room wall remains the shot occluder.
+            actor['position']=[110.,18.12,114.5]
+            origin=[110.,19.7,114.5];delta=[a-b for a,b in zip(target,origin)]
+            length=math.sqrt(sum(v*v for v in delta));direction=[v/length for v in delta]
+            notice,shot=world.pulse('tester',actor,{'weapon':'rifle','direction':direction},103.)
+            self.assertNotIn('serviceHit',shot);self.assertEqual(bed['hp'],100)
+
+    def test_hospital_damage_persistence_replication_and_visible_worker_ownership(self):
+        from free_world import FreeWorld, distance_to_box, need
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0]);medical,_=hospital_damage_fixture(world)
+            row=next(r for r in medical.interior if r['id']=='hospital-module:ward-3')
+            bed=next(p for p in row['parts'] if p.get('furniture'))
+            peer=next(p for r in medical.interior if r['id']=='hospital-module:ward-5' for p in r['parts'] if p.get('furniture'))
+            self.assertEqual((bed['repairFloor'],bed['floorHeight'],bed['repairRoute']),(3,10.92,'ward-3'))
+            self.assertEqual(medical.repair_route(bed)[-1],[111.9,10.92,111.9])
+            epoch=world.scene_packet()['epoch']
+            self.assertTrue(world.service_damage.hit_part(medical,bed,45,now[0]))
+            self.assertEqual(bed['hp'],55);self.assertEqual(row['parts'][0]['hp'],55)
+            self.assertTrue(world.service_damage.hit_part(medical,bed,100,now[0]))
+            self.assertEqual(peer['hp'],100)
+            self.assertNotIn(bed['id'],[p['id'] for p in medical.interior_solids()])
+            self.assertTrue(medical.interior_states[row['id']]['static'])
+            self.assertGreater(world.scene_packet()['epoch'],epoch)
+            now[0]+=3600;world.service_damage.tick(now[0])
+            self.assertEqual(bed['hp'],0,'Timer cannot silently replace a visible maintenance job')
+            fresh=FreeWorld(tmp,lambda:now[0]);restored,_=hospital_damage_fixture(fresh)
+            saved=next(p for p in restored.interior_parts if p['id']==bed['id'])
+            self.assertEqual(saved['hp'],0);self.assertEqual(saved['stage'],4)
+            self.assertIs(saved,next(p for r in restored.station['interior'] for p in r['parts'] if p['id']==bed['id']))
+            b,s=bed['bounds']
+            player={'position':[b[0]+s[0]/2,b[1],b[2]+s[2]/2],'hp':100,'edit_at':0.}
+            world.players['test']=player
+            self.assertFalse(world.service_damage.repair_parts(medical,[bed]))
+            player['position']=[b[0]-1.,b[1],b[2]+s[2]/2]
+            self.assertEqual(world.service_damage.repair_request(player,bed['id'],False,now[0],3.2,distance_to_box,need),'Servicegebaeude repariert')
+            self.assertEqual(bed['hp'],100)
+            self.assertIn(bed['id'],[p['id'] for p in medical.interior_solids()])
+
+    def test_hospital_door_pose_and_exact_occupied_restoration(self):
+        import copy
+        from free_world import FreeWorld
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.);medical,_=hospital_damage_fixture(world)
+            row=medical.interior[0];door=next(p for p in row['parts'] if p.get('doorLeaf'))
+            closed=copy.deepcopy(door['bounds'])
+            self.assertTrue(medical.set_interior_door(row,True));self.assertNotEqual(door['bounds'],closed)
+            opened=copy.deepcopy(door['bounds'])
+            self.assertTrue(world.service_damage.hit_part(medical,door,100,100.))
+            b,s=opened
+            actor={'position':[b[0]+s[0]/2,b[1],b[2]+s[2]/2],'hp':100}
+            world.players['occupant']=actor
+            self.assertFalse(world.service_damage.repair_parts(medical,[door]))
+            actor['position']=[130.,0.,130.]
+            self.assertTrue(world.service_damage.repair_parts(medical,[door]))
+            self.assertEqual(door['bounds'],opened);self.assertTrue(row['door']['open'])
+            self.assertTrue(medical.set_interior_door(row,False));self.assertEqual(door['bounds'],closed)
+
+    def test_hospital_floor_support_and_foot_occupancy(self):
+        from free_world import FreeWorld
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.);medical,_=hospital_damage_fixture(world)
+            part=medical.interior_static[0];self.assertTrue(part['repairSurface'])
+            self.assertEqual(part['repairFloor'],3)
+            x,z=113.5,113.5
+            self.assertAlmostEqual(medical.interior_support(x,z,11.),10.92)
+            self.assertTrue(world.service_damage.hit_part(medical,part,100,100.))
+            self.assertLess(medical.interior_support(x,z,11.),10.9)
+            b,s=part['bounds']
+            actor={'position':[x,b[1]-.02,z],'hp':100};world.players['occupant']=actor
+            self.assertFalse(world.service_damage.repair_parts(medical,[part]))
+            actor['position']=[x,b[1]+s[1],z]
+            self.assertTrue(world.service_damage.repair_parts(medical,[part]),'Feet above restored support remain safe')
+            self.assertAlmostEqual(medical.interior_support(x,z,11.),10.92)
+
 
 if __name__=='__main__':unittest.main()

@@ -1,6 +1,6 @@
 // Prepared, locally hosted Microsoft Rocketbox avatars. No browser mesh generation.
 import * as THREE from 'three';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {parseAvatar,releaseAvatarImages} from './avatar_images.js';
 import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
 
@@ -64,6 +64,7 @@ export function releaseAvatarScene(scene,shared=null){
  const resources=sceneResources(scene);
  for(const key of ['skeletons','geometry','textures','materials'])
   for(const item of resources[key])if(!shared?.[key]?.has(item))item.dispose();
+ releaseAvatarImages(scene);
  scene.removeFromParent();
 }
 export function cloneVillageTemplate(gltf){
@@ -93,7 +94,7 @@ async function acquireVillageTemplate(entry){
   villageTemplates.set(entry.file,item);
   // One decoded GLB per identity, including simultaneous subscribers.
   item.promise=requestModel(entry,{disposed:false})
-   .then(bytes=>new GLTFLoader().parseAsync(bytes.slice(0),''))
+   .then(bytes=>parseAvatar(bytes.slice(0)))
    .then(gltf=>{item.gltf=gltf;item.resources=sceneResources(gltf.scene);return gltf;})
    .catch(error=>{if(villageTemplates.get(entry.file)===item)villageTemplates.delete(entry.file);throw error;});
  }
@@ -203,7 +204,7 @@ export function prepareRealistic(root,a,options,studio=false){
     ({model,animations}=cloneVillageTemplate(template.gltf));
    }else{
     const bytes=await requestModel(look.model,u);if(u.disposed)return;
-    const gltf=await new GLTFLoader().parseAsync(bytes.slice(0),'');model=gltf.scene;animations=gltf.animations;
+    const gltf=await parseAvatar(bytes.slice(0));model=gltf.scene;animations=gltf.animations;
    }
    if(u.disposed){releaseAvatarScene(model,template?.resources);releaseVillageTemplate(template);return;}
    const {parts,morphMeshes}=prepareMaterials(model,!!template);
