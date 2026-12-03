@@ -1921,16 +1921,17 @@ export class BrakeTrails{
   }
   return true;
  }
- particle(point,terrain,surface,strength,root,speed){
+ particle(point,terrain,surface,strength,root,speed,spark=false){
   this.particles??=vehicleParticleBatch(this.scene,false);
   const seed=this.particleCursor++,p=this.particlePool[seed%this.particlePool.length],dust=TIRE_LOOSE.has(surface);
-  p.age=0;p.life=(dust?1.1:1.55)+fxNoise(seed+3)*.65;p.seed=seed;p.dust=dust;
+  p.age=0;p.life=spark?.16+fxNoise(seed+3)*.20:(dust?1.1:1.55)+fxNoise(seed+3)*.65;p.seed=seed;p.dust=dust;p.spark=spark;
   p.x=point[0];p.z=point[1];p.y=terrainHeight(terrain,p.x,p.z)+.13;
   const yaw=root.rotation.y,spread=(fxNoise(seed+5)-.5)*.8;
   p.vx=Math.sin(yaw)*Math.min(3,Math.abs(speed)*.12)+Math.cos(yaw)*spread;
   p.vz=Math.cos(yaw)*Math.min(3,Math.abs(speed)*.12)-Math.sin(yaw)*spread;
   p.strength=strength;p.size=.22+fxNoise(seed+7)*.18;
   p.tint=surface==='grass'?[.40,.38,.28]:dust?[.54,.41,.29]:[.67,.67,.67];
+  if(spark){p.tint=[1.,.62,.12];p.size=.035+fxNoise(seed+7)*.04;p.vx*=2.5;p.vz*=2.5;}
  }
  advance(dt){
   dt=bounded(dt,0,.1);this.clock.value+=dt;
@@ -1940,9 +1941,9 @@ export class BrakeTrails{
    if(p.age>=p.life)continue;
    p.age+=dt;if(p.age>=p.life)continue;
    const f=p.age/p.life;
-   p.x+=p.vx*dt;p.z+=p.vz*dt;p.y+=(p.dust?.36:.68)*dt;
-   const alpha=(p.dust?.30:.40)*p.strength*(1-f)**1.55;
-   fxParticle(batch,p.x,p.y,p.z,p.size+f*(p.dust?1.05:1.35),alpha,...p.tint,p.seed);
+   p.x+=p.vx*dt;p.z+=p.vz*dt;p.y+=(p.spark?.65-1.6*f:p.dust?.36:.68)*dt;
+   const alpha=(p.spark?.95:p.dust?.30:.40)*p.strength*(1-f)**1.55;
+   fxParticle(batch,p.x,p.y,p.z,p.spark?p.size:p.size+f*(p.dust?1.05:1.35),alpha,...p.tint,p.seed);
   }
   if(!batch.count&&!prior)return;
   batch.geometry.setDrawRange(0,batch.count);batch.points.visible=batch.count>0;
@@ -1952,7 +1953,7 @@ export class BrakeTrails{
   if(excavatorRow(row)||row.towed||row.airborne||!Array.isArray(row.wheelSkid)||row.wheelSkid.length!==4||
      ['sinking','submerged','flooded','exploded'].includes(row.condition)||row.hp===0){this.samples.delete(row.id);return;}
   const v=Math.abs(speed),surfaces=row.wheelSurface||Array(4).fill(row.skidRoad===true?'asphalt':null);
-  if(!surfaces.some((surface,i)=>TIRE_LOOSE.has(surface)&&v>1.2||
+  if(!surfaces.some((surface,i)=>TIRE_HARD.has(surface)&&row.wheelBurst?.[i]&&v>2.||TIRE_LOOSE.has(surface)&&v>1.2||
      (TIRE_HARD.has(surface)||TIRE_LOOSE.has(surface))&&Math.max(row.wheelSkid[i]||0,row.wheelSpin?.[i]||0)>.10)){
    this.samples.delete(row.id);return;
   }
@@ -1965,7 +1966,7 @@ export class BrakeTrails{
    const skid=contact?bounded(Number(row.wheelSkid[i])||0,0,1):0,spin=contact?bounded(Number(row.wheelSpin?.[i])||0,0,1):0;
    // Soft ground receives a light rolling impression, not black rubber.
    const imprint=loose&&v>1.2?bounded(v/18,.10,surface==='grass'?.24:.38):0;
-   const power=Math.max(skid,spin);
+   const bare=!!row.wheelBurst?.[i],power=bare?0:Math.max(skid,spin);
    strength[i]=hard?power:Math.max(imprint,power*.85);
    active[i]=contact&&strength[i]>=.10;
    stamped[i]=false;emission[i]=0;
@@ -1982,7 +1983,11 @@ export class BrakeTrails{
     const yaw=root.rotation.y,dx=Math.sin(yaw)*.16,dz=Math.cos(yaw)*.16;
     stamped[i]=this.emit([p[0]+dx,p[1]+dz],[p[0]-dx,p[1]-dz],terrain,width,power,surface);
    }
-   if(dt>0&&contact){
+   if(dt>0&&contact&&bare&&hard&&v>2.){
+    const n=(same?old.emission[i]:0)+dt*12*bounded(v/10,.25,1.);
+    emission[i]=n-Math.floor(n);
+    for(let j=0;j<Math.min(2,Math.floor(n));j++)this.particle(p,terrain,surface,.85,root,speed,true);
+   }else if(dt>0&&contact){
     const intensity=hard?power:Math.max(power,Math.min(.48,v/25));
     if(intensity>.12){
      const n=(same?old.emission[i]:0)+dt*(hard?14:18)*intensity;
@@ -2231,7 +2236,10 @@ export class TrafficView{
    const steer=-(pose?.steerAngle??r.steerAngle??((pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035)));
    for(const w of a.model.wheels){
     const slot=w.slot??(w.front?0:2),phase=a.wheelPhases[slot],wheel=w.spin||w.node;
-    if(wheel){w.originalScale??=wheel.scale.clone();wheel.scale.copy(w.originalScale);if(r.wheelBurst?.[slot]){wheel.scale.y*=.79;wheel.scale.z*=.79;}}
+    if(wheel&&w.burst!==!!r.wheelBurst?.[slot]){
+     w.originalScale??=wheel.scale.clone();w.burst=!!r.wheelBurst?.[slot];wheel.scale.copy(w.originalScale);
+     if(w.burst){const axis=w.axis||{x:1,y:0,z:0};for(const k of ['x','y','z'])wheel.scale[k]*=1-.21*(1-axis[k]*axis[k]);}
+    }
     if(w.pivot){w.pivot.rotation.y=w.front?steer:0;w.spin.rotation.x=-phase;}
     else{
      const spin=(this.wheelSpinScratch??(this.wheelSpinScratch=new THREE.Quaternion())).setFromAxisAngle(w.axis,-phase);
