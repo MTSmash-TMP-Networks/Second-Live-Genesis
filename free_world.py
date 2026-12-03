@@ -388,7 +388,7 @@ class FreeWorld:
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
              tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open']) for r in buildings),
              tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
-             bool((self.village.construction or {}).get('door',{}).get('open')),
+             bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
              self.service_damage.scene_key())
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
@@ -989,23 +989,22 @@ class FreeWorld:
             if npc['hp']<=0:continue
             t,zone=npc_game_hit(origin,direction,npc,stop)
             if t<stop:stop=t;target_block=None;target_scenery=None;target_npc=npc;target_zone=zone
-        target_vehicle=None;target_driver=None;vehicle_entry=math.inf;scene_limit=stop
+        target_vehicle=None;target_driver=None;tire_slot=None;vehicle_entry=math.inf;scene_limit=stop
         for car in self.traffic.cars.values():
             if car.get('towed'):continue
-            t=vehicle_ray(car,origin,direction,stop,ray_box)
+            body_t=vehicle_ray(car,origin,direction,stop,ray_box)
+            tire_t,slot=vehicle_tire_ray(car,origin,direction,stop,ray_box)
+            wheel_hit=slot is not None and tire_t<=body_t+.12
+            t=tire_t if wheel_hit else body_t
             if t<stop:
                 # Preserve the nearest vehicle as the occluder. Only that
                 # vehicle's seated game avatar can receive the cabin hit.
-                stop=t;vehicle_entry=t;target_vehicle=car;target_driver=None;target_block=None;target_scenery=None;target_npc=None
+                stop=t;vehicle_entry=t;target_vehicle=car;target_driver=None;tire_slot=slot if wheel_hit else None;target_block=None;target_scenery=None;target_npc=None
         for key,other in self.players.items():
             if key==player or other.get('vehicle'):continue
             box,size=self.body_box(other['position'],1.12 if other['stance']=='crouch' else 1.6)
             t=ray_box(origin,direction,box,size,reach)
             if t<stop:stop=t;target=other;target_block=None;target_scenery=None;target_npc=None;target_vehicle=None
-        tire_slot=None
-        if target_vehicle is not None:
-            tire_t,tire_slot=vehicle_tire_ray(target_vehicle,origin,direction,min(scene_limit,reach,vehicle_entry+.12),ray_box)
-            if tire_slot is not None:stop=tire_t
         if target_vehicle is not None and tire_slot is None:
             # Cabin targeting is an arcade rule, not a penetration model.
             # Do not let a target behind the nearest car absorb the shot.
