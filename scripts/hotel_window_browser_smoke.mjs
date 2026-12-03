@@ -82,15 +82,18 @@ async function aimAtActualWindow(){
   try{
    for(let i=1;i<=4;i++)await input.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:Math.round(start.x+dx*i/4),y:Math.round(start.y+dy*i/4),id:0}]});
   }finally{await input.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});}
-  // Wait for this specific gesture to reach the actual rendered camera,
-  // not merely for an arbitrary animation tick.
-  const nextYaw=yaw-dx*sensitivity,nextPitch=clamp(pitch+dy*sensitivity,-1.5,1.5);
-  await page.waitForFunction(({nextYaw,nextPitch})=>{
+  // Chromium may coalesce touch moves or publish a newer camera sample
+  // than the one used to compute this gesture. Wait for actual movement
+  // or the actual target, then remeasure and correct in the outer loop.
+  // Never require an intermediate predicted angle that may be skipped.
+  await page.waitForFunction(({forward,eye,aperture})=>{
    const v=JSON.parse(document.getElementById('world').dataset.windowViewDirection||'[]');
-   if(v.length!==3)return false;
-   const yaw=Math.atan2(-v[0],-v[2]),pitch=Math.atan2(-v[1],Math.hypot(v[0],v[2]));
-   return Math.hypot(Math.atan2(Math.sin(yaw-nextYaw),Math.cos(yaw-nextYaw)),pitch-nextPitch)<.045;
-  },{nextYaw,nextPitch},{timeout:20000});
+   if(v.length!==3||!v.every(Number.isFinite))return false;
+   const target=aperture.map((n,i)=>n-eye[i]),len=Math.hypot(...target);
+   const aligned=len>0&&Math.hypot(...v.map((n,i)=>n-target[i]/len))<.04;
+   const moved=Math.hypot(...v.map((n,i)=>n-forward[i]))>.008;
+   return aligned||moved;
+  },{forward,eye,aperture},{timeout:45000});
  }
  throw Error('Normal controls could not align the real camera: '+JSON.stringify(await data()));
 }
