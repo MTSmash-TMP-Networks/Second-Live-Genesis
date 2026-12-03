@@ -119,6 +119,17 @@ def load_native_buildings(asset_root):
                         raise ValueError('Invalid room footprint: '+key)
                 if any(sum(r['storey']==n for r in rooms)<2 for n in (1,2)):raise ValueError('Incomplete house room lighting: '+key)
             elif rooms:raise ValueError('Unexpected house lighting profile: '+key)
+            shop_lights=spec.get('interiorLights',[])
+            if not isinstance(shop_lights,list) or len(shop_lights)>64:
+                raise ValueError('Invalid native shop lighting budget: '+key)
+            if shop_lights and (group!='village' or not key.startswith('shop')):
+                raise ValueError('Unexpected native shop lighting: '+key)
+            if group=='village' and key.startswith('shop'):
+                floor=spec['entrance']['floor']
+                if any(not isinstance(q,list) or len(q)!=3 or not all(finite(v) for v in q)
+                       or abs(q[0])>size[2]/2 or abs(q[2])>size[0]/2
+                       or not floor+1.85<=q[1]<size[1] for q in shop_lights):
+                    raise ValueError('Invalid native shop ceiling light: '+key)
             obstacles=spec.get('nativeObstacles',[])
             market=group=='village' and record.get('asset_id')=='tokyo-convenience-store-kit'
             if not isinstance(obstacles,list) or len(obstacles)>160 or (modern_house and len(obstacles)<20) or (market and len(obstacles)!=2):
