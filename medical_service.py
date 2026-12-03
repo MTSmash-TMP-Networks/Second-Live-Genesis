@@ -205,14 +205,14 @@ class MedicalService:
     def install_interior_staff(self,now):
         if not self.interior:return
         origin=self.station['origin'];routes=self.interior_profile['layout']['routes']
-        roles=[('Empfang','reception',14),('Pflegekraft','ward-0',5),('Arzt','theatre-0',13),('Pflegekraft Obergeschoss','ward-1',4),('Arzt Obergeschoss','theatre-1',18)]
-        for i,(name,key,model) in enumerate(roles):
-            path=routes[key][-24:]
+        roles=[('Empfang','reception',14,False),('Pflegekraft','ward-0',5,False),('Arzt','theatre-0',13,False),('Pflegekraft Obergeschoss','ward-1',4,False),('Arzt Obergeschoss','theatre-1',18,False),('Patient','ward-0',2,True),('Patient Obergeschoss','ward-1',3,True)]
+        for i,(name,key,model,visitor) in enumerate(roles):
+            path=routes[key][-43:-26] if visitor else routes[key][-24:]
             path=[[round(v+origin[j],5) for j,v in enumerate(p)] for p in path]
             if len(path)<3:continue
             home=path[-1]
-            if self.world.blocked(home):continue
-            npc={'slot':-800-i,'nickname':name,'avatar':{'model':model,'height':1,'beard':0,'top':2,'topColor':0,'trousers':1,'trousersColor':3},
+            if self.world.blocked(home) or any(math.dist(home,n['position'])<.8 for n in self.world.village.npcs if n['hp']>0):continue
+            npc={'slot':-800-i,'nickname':name,'avatar':{'model':model,'height':1,'beard':0,'top':1 if visitor else 2,'topColor':2 if visitor else 0,'trousers':1,'trousersColor':3},
                  'hospitalRole':key,'hospitalRoute':path,'hospitalIndex':len(path)-2,'hospitalDirection':-1,'hospitalWait':now+2.,
                  'position':home[:],'home':home[:],'yaw':0.,'stance':'walk','weapon':None,'hp':100,'life':1,'score':0,
                  'target':None,'velocity':[0.,0.,0.],'moving':False,'trail':[],'route':0,'patrol_turn_until':0.,
@@ -486,9 +486,23 @@ class MedicalService:
     def discharge(self,npc,now):
         p=self.station['exit'][:]
         world=self.world
-        candidates=[p]+[[p[0]+a,0.,p[2]+b] for a,b in ((1,0),(-1,0),(0,1),(0,-1),(2,0),(-2,0))]
+        wing_path=[]
+        if self.interior:
+            # Release the recovered patient from a real ground-floor ward
+            # and follow the verified reverse route through the entrance.
+            origin=self.station['origin']
+            path=[[round(v+origin[i],5) for i,v in enumerate(q)] for q in self.interior_profile['layout']['routes']['ward-0']]
+            for item in self.interior:
+                if item['id'] in ('hospital-module:entry','hospital-module:ward-0') and item.get('door'):
+                    if not self.set_interior_door(item,True):return False
+            for index in range(len(path)-1,max(0,len(path)-24),-1):
+                q=path[index]
+                if not world.blocked(q) and not any(r.get('hp',100)>0 and math.dist(q,r['position'])<.8 for r in [*world.players.values(),*world.village.npcs]):
+                    p=q;wing_path=path[:index+1][::-1];break
+            if not wing_path:return False
+        candidates=[p] if wing_path else [p]+[[p[0]+a,0.,p[2]+b] for a,b in ((1,0),(-1,0),(0,1),(0,-1),(2,0),(-2,0))]
         for q in candidates:
-            q[1]=world.village.walk_height(q[0],q[2])
+            q[1]=world.village.walk_height(q[0],q[2],q[1] if wing_path else None)
             if world.blocked(q) or any(r.get('hp',100)>0 and not r.get('vehicle') and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.8 for r in [*world.players.values(),*world.village.npcs]):
                 continue
             npc.update(hp=100,life=npc['life']+1,position=q,dead_at=None,respawn=0.,
@@ -496,7 +510,7 @@ class MedicalService:
                        trail=[],hit_seq=0,hit_zone=None,hit_at=None,wounds=[],injured_legs=[],stagger_until=0.,
                        visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,
                        vehicleDownAt=None,vehicleDownUntil=0.,patrol_turn_until=0.,
-                       medicalState='returning',medicalPath=None,medicalRetry=now,medicalBlocked=0.)
+                       medicalState='returning',medicalPath=wing_path[:] if wing_path else None,medicalWingExit=bool(wing_path),medicalRetry=now,medicalBlocked=0.)
             npc.pop('medicalInCar',None)
             if npc.get('driverCar'):npc['home']=[-60.43,.075,-8.]
             return True
@@ -539,7 +553,9 @@ class MedicalService:
         p=npc['position']
         while path and math.hypot(p[0]-path[0][0],p[2]-path[0][2])<.07:path.pop(0)
         if not path:
-            npc.update(medicalState=None,medicalPath=None,medicalBlocked=0.)
+            if npc.pop('medicalWingExit',False):
+                npc.update(medicalPath=None,medicalRetry=now,medicalBlocked=0.)
+            else:npc.update(medicalState=None,medicalPath=None,medicalBlocked=0.)
             return True
         goal=path[0];dx,dz=goal[0]-p[0],goal[2]-p[2]
         dist=math.hypot(dx,dz);step=min(dist,dt*1.35)
