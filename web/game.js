@@ -532,14 +532,14 @@ function roomWorldStatus(now=performance.now()){
  roomStatusAt=now;
  const phase=roomPhase(now),minutes=phase===null?null:Math.floor(phase*1440)%1440;
  const time=minutes===null?'--:--':String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
- const stats=renderer.windowStats||{},clockStatus=roomClockError?'error':phase===null?'loading':'ready';
+ const stats=renderer.windowStats||{},clockAge=roomWorld?Math.max(0,now-roomWorld.received):null,clockStatus=roomClockError?'error':phase===null?'loading':clockAge>20000?'stale':'ready';
  const previewStatus=roomWindowError?'error':roomPreview?'ready':roomWindowPending?'loading':'waiting';
  const renderStatus=stats.status||'waiting',error=roomClockError||roomWindowError||stats.error||'';
  const label=error?'Verbindung: '+error:state.curtains_closed?'Vorhang geschlossen':stats.frames?'Live-Ausblick':'Live-Ausblick wird geladen';
  const node=$('hotel-world-status'),message='Free World · '+time+' · '+label;
  node.hidden=false;if(node.textContent!==message)node.textContent=message;
  // Local diagnostics only: no account identifiers, credentials or room data.
- const data={clockStatus,worldPhase:phase??'',roomDaylight:renderer.worldDaylight??'',
+ const data={clockStatus,clockAgeMs:clockAge===null?'':Math.round(clockAge),worldPhase:phase??'',roomDaylight:renderer.worldDaylight??'',
   windowPreviewStatus:previewStatus,windowStatus:renderStatus,windowError:error,
   windowRevision:roomPreview?.revision??-1,windowBuildings:roomPreview?freeView.village.buildings.size:0,
   windowFrames:stats.frames??0,windowPhase:stats.phase??'',windowEye:JSON.stringify(stats.eye||[]),
@@ -596,7 +596,7 @@ async function pollRoomWindow(){
  const timer=setTimeout(()=>controller.abort(),15000);
  try{
   const response=await fetch('/api/hotel/preview',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({revision:roomPreview?.revision??-1})});
+   priority:'low',headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({revision:roomPreview?.revision??-1})});
   if(!response.ok)throw Error('Vorschau HTTP '+response.status);
   const data=await response.json();
   if(!currentRoomRequest(epoch,profile))return;
@@ -614,11 +614,14 @@ async function pollRoomWorld(){
  const now=performance.now();
  if(!roomWorldDirty&&now-roomWorldAt<1000)return;
  const profile=accountProfile,epoch=roomViewEpoch,sleeping=!!posture?.sleeping,wasNight=roomWorld?.night;
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+ // The clock is independent of geometry downloads. Keep one outstanding
+ // request, allow for a busy software WebGL compositor, and retry on the
+ // next polling interval. The last confirmed phase remains interpolated.
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
  roomWorldPending=controller;roomWorldDirty=false;roomWorldAt=now;
  try{
   const response=await fetch('/api/hotel/world',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({sleeping,preview:false,position:[player.x,player.y,player.z]})});
+   priority:'high',headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({sleeping,preview:false,position:[player.x,player.y,player.z]})});
   if(!response.ok)throw Error('HTTP '+response.status);
   const data=await response.json();
   if(!currentRoomRequest(epoch,profile))return;
@@ -641,6 +644,7 @@ async function pollRoomWorld(){
  }catch(e){
   if(currentRoomRequest(epoch,profile)){
    roomClockError=String(e.message||e).slice(0,120);console.warn('Hotel Weltzeit:',roomClockError);
+   roomWorldAt=performance.now(); // bounded retry; never overlap clock requests
    if(posture?.sleeping)$('sleep-status').textContent='Keine Serverantwort – die Nacht wird nicht lokal übersprungen.';
   }
  }finally{
