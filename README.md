@@ -7,6 +7,8 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 ## Neu in 0.15.80
 
 - Spezial-NPC steigt als Beifahrer aus; der Taxifahrer fährt weiter.
+- Burnout: im Stand **W + Leertaste** halten. Anhaltender Radschlupf erhitzt die Reifen abhängig vom Untergrund, bis einzelne Reifen platzen.
+- Reifentreffer nutzen vermessene Originalrad-Geometrie. Geplatzte Reifen reduzieren die Haftung und Fahrleistung, erzeugen Funken auf festem Untergrund und werden im HUD angezeigt; mit R am angehaltenen, unbesetzten Fahrzeug reparieren.
 
 ## Neu in 0.15.79
 
