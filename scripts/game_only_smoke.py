@@ -215,6 +215,8 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(car['input'],[0.,0.]);self.assertTrue(car['handbrake'])
             self.assertEqual(req('update',vehicleId=car['id'],driveSeq=4,drive=[1.,1.])['driveAck'],4)
             self.assertEqual(car['input'],[0.,0.])
+            self.assertTrue(req('drive_input',vehicleId=car['id'],driveSeq=5,drive=[1.,0.],handbrake=True)['applied'])
+            self.assertEqual(car['input'],[1.,0.]);self.assertTrue(car['handbrake'])
             # Same immutable hull and exact angles reuse collision axes.
             f=chassis_frame([0.,0.,0.],.4,{'bodyPhysics':True,'pitch':.15,'roll':-.10})
             _frame_edges.cache_clear()
@@ -442,6 +444,54 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(c['wheelBurst'][:2],[False,False])
         self.assertTrue(all(c['wheelBurst'][2:]))
         self.assertLess(abs(c['speed']),1.)
+        # All-wheel drive and front-wheel drive must also hold wheelspin
+        # while stationary; ordinary braking without throttle never heats.
+        from vehicle_dynamics import HANDLING
+        for model in HANDLING:
+            c={'assetModel':model,'speed':0.,'yaw':0.,'hp':100};reset_motion(c)
+            for _ in range(400):
+                v,yaw,*_=drive_step(c,1.,0.,True,.05,surfaces=['asphalt']*4);c.update(speed=v,yaw=yaw)
+            expected={'rear':[False,False,True,True],'front':[True,True,False,False],'all':[True]*4}[HANDLING[model]['drive']]
+            self.assertEqual(c['wheelBurst'],expected,model)
+            self.assertEqual(c['tireBurstSeq'],sum(expected))
+            self.assertLess(abs(c['speed']),1.)
+            self.assertEqual(c['wheelSpin'],[0.]*4)
+            self.assertEqual(tire_snapshot(c)['wheelBurst'],expected)
+            healthy={'assetModel':model,'speed':0.,'yaw':0.,'hp':100};reset_motion(healthy)
+            for _ in range(300):
+                v,yaw,*_=drive_step(healthy,0.,0.,True,.05,surfaces=['asphalt']*4);healthy.update(speed=v,yaw=yaw)
+            self.assertFalse(any(healthy.get('wheelBurst',[])),model)
+            self.assertFalse(any(healthy.get('wheelHeat',[])),model)
+
+    def test_tire_hit_game_request_and_repair_without_body_damage(self):
+        from free_world import FreeWorld
+        from vehicle_dynamics import wheel_points
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:now[0])
+            session=world.enter('a',{'slot':0,'nickname':'Wheel test','avatar':DEFAULT_AVATAR})
+            row=world.players['a'];car=world.traffic.cars['car-11']
+            world.traffic.cars={car['id']:car};world.village.npcs=[]
+            car.update(position=[0.,.085,120.],yaw=0.,speed=0.,npc=False,parked=True,owner=None)
+            now[0]+=4.
+            row.update(weapon='rifle',stance='walk')
+            def fire(slot):
+                x,z=wheel_points(car)[slot]
+                side=-1 if x<0 else 1
+                row['position']=[x+side*2.,0.,120.+z]
+                dx=-side*2.;dy=.085+.34-1.58
+                n=math.hypot(dx,dy)
+                now[0]+=.6
+                return world.request('a',{'action':'pulse','lease':session['lease'],'life':row['life'],'weapon':'rifle','direction':[dx/n,dy/n,0.]})
+            for slot in (0,0,3):
+                shot=fire(slot)
+                self.assertEqual(shot['shot']['tireHit']['wheel'],slot)
+                self.assertEqual(car['hp'],100)
+            self.assertEqual(car['wheelBurst'],[True,False,False,True])
+            self.assertEqual(car['tireBurstSeq'],2)
+            self.assertEqual(next(v for v in shot['vehicles'] if v['id']==car['id'])['wheelBurst'],car['wheelBurst'])
+            world.traffic.reset_damage(car)
+            self.assertFalse(any(car.get('wheelBurst',[])))
 
     def test_vehicle_fence_impact_persistence_and_clearance(self):
         from free_world import FreeWorld
@@ -2653,6 +2703,16 @@ class GameOnlyTest(unittest.TestCase):
         if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
         profiles=load_native_buildings(assets);bank=profiles['vehicles']
         self.assertEqual(len(bank),7)
+        from free_traffic import vehicle_tire_ray
+        from free_world import ray_box
+        for key,spec in bank.items():
+            if key in ('ambulance','tow-truck') and not spec.get('wheelBounds'):continue
+            self.assertEqual(len(spec['wheelBounds']),4)
+            c={'assetModel':key,'collisionShape':spec,'position':[0.,0.,0.],'yaw':0.}
+            for i,group in enumerate(spec['wheelBounds']):
+                b,d=group[0];center=[v+w/2 for v,w in zip(b,d)];side=-1 if i%2==0 else 1
+                t,slot=vehicle_tire_ray(c,[center[0]+side*2,center[1],center[2]],[-side,0.,0.],6.,ray_box)
+                self.assertTrue(math.isfinite(t));self.assertEqual(slot,i,key)
         with tempfile.TemporaryDirectory() as tmp:
             world=FreeWorld(tmp,lambda:100.,native_buildings=profiles);traffic=world.traffic
             for c in traffic.cars.values():
