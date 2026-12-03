@@ -643,6 +643,7 @@ class Village:
         medical=getattr(self,'medical',None)
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
                  'position':medical.carry_pose(r,now) or r['position'] if medical else r['position'],
+                 'yaw':medical.load_yaw if medical and medical.carry_pose(r,now) is not None else r['yaw'],
                  'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'staffRole':r.get('staffRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole')}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and not r.get('medicalInCar') and (r.get('medicalState') in ('waiting','loading') or not r.get('medicalState') and now-r['dead_at']<NPC_CORPSE_SECONDS)]
     def damage_tree(self,row,damage,fall_yaw=None):
