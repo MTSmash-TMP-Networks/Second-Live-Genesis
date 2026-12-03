@@ -252,6 +252,12 @@ class TrafficFlow:
         burning=c.get('fireAt') is not None and c.get('explodedAt') is None
         if burning or c.get('driverFlee') or c.get('eventStop'):target=0.
         desired,gate=self.limit(c,target,step,now);target=desired
+        drop=c.get('eventDropoffD')
+        if drop is not None:
+            remaining=max(0.,signed_distance(route,c['d'],drop))
+            target=min(target,math.sqrt(9.*remaining))
+            stop_cap=remaining/max(.001,step)
+            gate=stop_cap if gate is None else min(gate,stop_cap)
         # The opposing lane is reserved while a checked detour is in
         # progress. Do not stop a car behind the overtaking vehicle.
         for o in self.traffic.cars.values():
@@ -259,7 +265,7 @@ class TrafficFlow:
             dx=o['position'][0]-p[0];dz=o['position'][2]-p[2]
             if gap(p,o['position'])<28. and -math.sin(yaw)*dx-math.cos(yaw)*dz>0. and abs(angle_delta(yaw,o['yaw']))>1.9:target=0.;break
         # Detect a traffic obstruction early, not only after touching it.
-        if not burning and not c.get('driverFlee') and not c.get('eventStop') and self.build_pass(world,c,route,local,now):
+        if not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and self.build_pass(world,c,route,local,now):
             if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
         look=max(4.,old*.9+2.,old*old/8.+2.)
         for dist in (1.,3.,5.,8.,12.):
