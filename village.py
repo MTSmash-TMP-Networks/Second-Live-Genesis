@@ -542,7 +542,7 @@ class Village:
             colliders=[]
             for p in parts:
                 if p['asset']!='construction-frame':
-                    colliders.append({'id':p['id'],'kind':'construction-part','bounds':p['bounds'],'hp':100});continue
+                    colliders.append({'id':p['id'],'kind':'construction-part','asset':p['asset'],'bounds':p['bounds'],'hp':100});continue
                 origin=p['position']
                 def moved(box):
                     b,d=box
