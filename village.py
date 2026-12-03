@@ -550,7 +550,7 @@ class Village:
                     def tiles(groups):
                         return [{'id':p['id']+':cabin:'+str(i),'kind':'construction-part','asset':p['asset'],
                                  'hp':100,'constructionTile':True,'bounds':move(g['bounds']),
-                                 'pieces':[{'bounds':move(piece['bounds'])} for piece in g['pieces']]}
+                                 'pieces':[{'bounds':move(piece['bounds']),**({'cabinTread':True} if piece.get('cabinTread') else {})} for piece in g['pieces']]}
                                 for i,g in enumerate(groups)]
                     states=[profile['closed'],profile['opened']]
                     if profile.get('upper'):states.extend([profile['upperOpened'],profile['bothOpened']])
