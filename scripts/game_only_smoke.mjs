@@ -635,7 +635,7 @@ const vehicleHintTest=new Function('assert',getPart('function vehicleHintVisible
  assert.equal(vehicleHintVisible({vehicle:'car-1'},1000),false);
  `);
 vehicleHintTest(assert);
-assert.ok(game.includes("hidden=!playing||!vehicleHintVisible(s,now)"));
+assert.ok(game.includes("hidden=!playing||(!vehicleHintVisible(s,now)&&s.vehicleRole!==\'passenger\')"));
 assert.ok(game.includes("s.vehicleHintUntil=performance.now()+4000"));
 assert.ok(game.includes("s.vehicleHintUntil=0"));
 console.log('Vehicle control introduction expires and can be recalled without resetting on polling');
