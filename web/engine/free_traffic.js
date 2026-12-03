@@ -2124,7 +2124,7 @@ export class TrafficView{
     a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
    }
    a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':''):'';a.motion.push(r,trafficTime,received);
-   const passengerKey=r.eventPassenger?JSON.stringify(r.eventPassenger):'';
+   const passengerKey=r.passengerAvatar?JSON.stringify([r.passengerSlot,r.passengerAvatar]):r.eventPassenger?JSON.stringify(r.eventPassenger):'';
    if(passengerKey!==a.passengerKey){if(a.passenger)disposeCharacter(a.passenger);a.passenger=null;a.passengerKey=passengerKey;a.passengerPoseKey=null;}
   }
   for(const [id,a] of this.cars)if(!seen.has(id)){this.brakeTrails?.forget(id);this.remove(a);this.cars.delete(id);}
@@ -2248,10 +2248,10 @@ export class TrafficView{
   for(let j=0;j<i;j++)out[j]=ranked[j].a;
   return out;
  }
- step(dt,player,own,first,night,now=performance.now(),scoped=false){
+ step(dt,player,own,first,night,now=performance.now(),scoped=false,role=null){
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now,scoped);
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
-  const ownSample=ownMotion?.frame(now,true)||null;
+  const ownSample=ownMotion?.frame(now,role!=='passenger')||null;
   const sharedTime=ownSample&&Number.isFinite(ownMotion.playhead)?ownMotion.playhead:null;
   this.presentationTime=Number.isFinite(sharedTime)?sharedTime/1000:null;
   // Prioritize the occupied vehicle, then the nearest upcoming real model.
@@ -2376,15 +2376,15 @@ export class TrafficView{
    const driverNear=r.id===own||dist<driverRange+9;
    // Identity is stable across FPS tiers and the transition from NPC to
    // player driving. The actual GLB stays resident after the car moves away.
-   const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver)&&(r.id!==own||!first||a.driver)?a.avatarKey:'';
+   const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver)&&(r.id!==own||!first||role==='passenger'||a.driver)?a.avatarKey:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
     if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!r.specialDriver}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
     else if(signature)a.signature='';
    }
    if(a.driver){
-    a.driver.visible=driverVisible&&!(r.id===own&&first);
-    if(driverNear&&!(r.id===own&&first))promoteDriver(a.driver);
+    a.driver.visible=driverVisible&&!(r.id===own&&first&&role!=='passenger');
+    if(driverNear&&!(r.id===own&&first&&role!=='passenger'))promoteDriver(a.driver);
     const seat=a.model.driver,key=a.model.root.uuid+':'+a.driver.userData.realisticStatus+':'+!!r.driverDefeated+':'+Math.round(steer*7);
     if(a.driver.visible&&a.driverPoseKey!==key){
      a.driverPoseKey=key;applyVehicleDriverPose(a.driver,seat,Math.round(steer*7)/7,!!r.driverDefeated);
@@ -2393,12 +2393,12 @@ export class TrafficView{
    }
    // Only the active event taxi carries a second avatar. Reuse its
    // seated rig and measured mirrored seat, never simulate a second driver.
-   if(a.passengerKey&&r.kind==='taxi'&&driverNear&&!a.model.coarse&&a.model.driver&&(!this.originalOnly||a.model.nativeLights)){
+   if(a.passengerKey&&driverNear&&!a.model.coarse&&a.model.driver&&(!this.originalOnly||a.model.nativeLights)){
     if(!a.passenger){
-     a.passenger=createCharacter(r.eventPassenger,{lowDetail:true,legacyOnly:this.streaming,villageNpc:true,specialEvent:true});
+     a.passenger=createCharacter(r.passengerAvatar||r.eventPassenger,{lowDetail:true,legacyOnly:this.streaming,villageNpc:true,specialEvent:!!r.eventPassenger});
      a.root.add(a.passenger);a.passengerPoseKey=null;
     }
-    a.passenger.visible=driverVisible;
+    a.passenger.visible=driverVisible&&!(r.id===own&&first&&role==='passenger');
     if(a.passenger.visible){
      promoteDriver(a.passenger);
      if(a.passengerSeatModel!==a.model.root.uuid){
@@ -2411,7 +2411,7 @@ export class TrafficView{
      }
     }
    }else if(a.passenger)a.passenger.visible=false;
-   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,eye:excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
+   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,eye:role==='passenger'?(taxiPassengerSeat(a.model.driver).eye||[.43,1.23,0]):excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp((this.targetScratch??(this.targetScratch=new THREE.Vector3())).set(...e.row.position),t);e.root.rotation.y=e.row.yaw;

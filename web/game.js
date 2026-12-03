@@ -719,7 +719,7 @@ function placementPoint(id){
   if(id!=='surface_rug'&&Object.entries(bodies).some(([k,b])=>k!==id&&k!=='surface_rug'&&state.objects[k]>0&&overlap(b.p,boundsSize(spec[k].s,b.q))))return null;
   return p.map(v=>Math.round(v*10000)/10000);
 }
-async function interact(ray=null){if(!canPlay()||busy||lobbyTransition)return;if(freeState){if(freeState.vehicle)await freeVehicleAction('vehicle_exit');else if(freeState.seat)await freeEdit('stand');else if(freeHeld)await freeEdit('place');else if(freeExitAt(playerEye(),dir()))await leaveFreeWorld();else if(freeVehicleTarget(freeState))await freeVehicleAction('vehicle_enter');else if(freeSecretDoorAt(playerEye(),dir(),freeObstacles(freeState)))$('notice').textContent='Die Tür ist verschlossen.';else if(freeLightTarget(freeState))await freeEdit('light');else if(freeDoorTarget(freeState))await freeEdit('door');else if(freeWindowTarget(freeState))await freeEdit('window');else if(freeChairTarget(freeState))await freeEdit('sit');else freeGrab();return;}if(lobbyState){const door=lobbyInteraction(ray);if(door?.free){await enterFreeWorld();return;}if(door?.slot===lobbyState.slot)returnToRoom();else if(door)$('notice').textContent='Dieses Gästezimmer ist privat.';return;}if(posture){if(posture.sleeping)setSleeping(false);else leavePosture();return;}if(held){const id=held,p=placementPoint(id);if(!p){$('notice').textContent='Kein freier Stellplatz – weiter bewegen';return;}const angle=heldAngle;if(await action('place_object',id,null,{position:p,rotation:angle})){held=null;bodies[id]={p:[...p],v:[0,0,0],q:yawQuat(angle)};}return;}
+async function interact(ray=null){if(!canPlay()||busy||lobbyTransition)return;if(freeState){if(freeState.vehicle)await freeVehicleAction('vehicle_exit');else if(freeState.seat)await freeEdit('stand');else if(freeHeld)await freeEdit('place');else if(freeExitAt(playerEye(),dir()))await leaveFreeWorld();else if(freeVehicleTarget(freeState))await freeVehicleAction(rideTarget(freeVehicleTarget(freeState))?'vehicle_ride':'vehicle_enter');else if(freeSecretDoorAt(playerEye(),dir(),freeObstacles(freeState)))$('notice').textContent='Die Tür ist verschlossen.';else if(freeLightTarget(freeState))await freeEdit('light');else if(freeDoorTarget(freeState))await freeEdit('door');else if(freeWindowTarget(freeState))await freeEdit('window');else if(freeChairTarget(freeState))await freeEdit('sit');else freeGrab();return;}if(lobbyState){const door=lobbyInteraction(ray);if(door?.free){await enterFreeWorld();return;}if(door?.slot===lobbyState.slot)returnToRoom();else if(door)$('notice').textContent='Dieses Gästezimmer ist privat.';return;}if(posture){if(posture.sleeping)setSleeping(false);else leavePosture();return;}if(held){const id=held,p=placementPoint(id);if(!p){$('notice').textContent='Kein freier Stellplatz – weiter bewegen';return;}const angle=heldAngle;if(await action('place_object',id,null,{position:p,rotation:angle})){held=null;bodies[id]={p:[...p],v:[0,0,0],q:yawQuat(angle)};}return;}
   const hit=interactionTarget(ray),primary=primaryInteraction(hit,ray);
   if(primary?.op==='toggle_light'){audio.play('click');await action(primary.op,primary.id);return;}
   if(primary?.op==='toggle_curtains'||primary?.op==='toggle_window'){await action(primary.op,primary.id);return;}
@@ -1010,7 +1010,14 @@ function freeShapeLabel(){return {'cube':'Würfel','wall-z':'Wandplatte Z','wall
 function freeOwn(b){return !!b&&b.ownerSlot===accountProfile?.slot;}
 function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).filter(b=>b.hp>0).flatMap(b=>b.kind==='construction-site'?(b.colliders||[]):[b]));}
 function freeWalkBlocked(s,x,y,z,height=1.6){return freeBlocked(freeObstacles(s),x,y,z,height)||vehicleBlocked(s.vehicles,x,y,z,height)||vehicleBlocked(s.serviceVehicles,x,y,z,height);}
-function freeVehicleTarget(s){return s&&!freeHeld&&!s.seat&&!s.vehicle?nearestVehicle(s.vehicles.concat((s.serviceVehicles||[]).filter(v=>v.phase==='idle')),player):null;}
+function rideTarget(v){return !!v&&(v.taxiAvailable||v.driverSlot!=null&&v.passengerSlot==null&&['sedan','hatchback','suv','taxi'].includes(v.kind));}
+function freeVehicleTarget(s){
+ if(!s||freeHeld||s.seat||s.vehicle)return null;
+ const rows=s.vehicles.concat((s.serviceVehicles||[]).filter(v=>v.phase==='idle')).filter(v=>v.passengerSlot==null&&(v.driverSlot==null||rideTarget(v)));
+ const candidate=nearestVehicle(rows.map(v=>rideTarget(v)?{...v,driverSlot:null}:v),player);
+ return rows.find(v=>v.id===candidate?.id)||null;
+}
+function ridingTaxi(s=freeState){return !!(s?.vehicleRole==='passenger'&&s.vehicles.find(v=>v.id===s.vehicle&&v.kind==='taxi'&&v.npc&&v.driverSlot==null));}
 function vehicleFireActive(v){return v?.condition==='burning'||v?.condition==='exploded'&&(v.explosionAge??0)<12;}
 function tireDamageCount(v){return (v?.wheelBurst||[]).filter(Boolean).length;}
 function vehicleNeedsRepair(v){return !!v&&((v.hp??100)<100||tireDamageCount(v)>0);}
@@ -1172,7 +1179,7 @@ function applyFreeSnapshot(s,result,initial=false){
  const snapshotStart=performance.now();
  const previousVehicle=s.vehicle||null,nextVehicle=result.vehicle||null,vehicleChanged=previousVehicle!==nextVehicle;
  const previousCars=new Map((s.vehicles||[]).map(v=>[v.id,v]));
- s.vehicle=nextVehicle;s.vehicles=Array.isArray(result.vehicles)?result.vehicles:[];s.simulationTiming=result.simulationTiming||s.simulationTiming;s.navigationWorkers=result.navigationWorkers||s.navigationWorkers;s.snapshotMs=result.snapshotMs??s.snapshotMs;s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);
+ s.vehicle=nextVehicle;s.vehicleRole=result.vehicleRole||null;s.vehicles=Array.isArray(result.vehicles)?result.vehicles:[];s.simulationTiming=result.simulationTiming||s.simulationTiming;s.navigationWorkers=result.navigationWorkers||s.navigationWorkers;s.snapshotMs=result.snapshotMs??s.snapshotMs;s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);
  if(!initial)for(const v of s.vehicles){
   const old=previousCars.get(v.id);
   if(old&&(v.impactSeq||0)>(old.impactSeq||0)&&Number.isFinite(v.impactAge)&&v.impactAge<1.6){
@@ -1305,11 +1312,11 @@ function freeDriveCommand(s,payload=freeDrivePayload(s)){
  s.driveSeq=Math.max(s.driveSeq??0,s.driveAck??0)+1;
  return {...payload,vehicleId:s.vehicle,driveSeq:s.driveSeq};
 }
-function freeMove(s){return {action:'update',lease:s.lease,revision:s.revision,life:s.life,position:[player.x,player.y,player.z],yaw:player.yaw,stance:player.stance,weapon:s.vehicle?null:equipped,...(s.vehicle?freeDriveCommand(s):{})};}
+function freeMove(s){return {action:'update',lease:s.lease,revision:s.revision,life:s.life,position:[player.x,player.y,player.z],yaw:player.yaw,stance:player.stance,weapon:s.vehicle?null:equipped,...(s.vehicle&&s.vehicleRole!=='passenger'?freeDriveCommand(s):{})};}
 function freeControlPoll(s,now){
  // A slow full snapshot must not hold the next steering or brake command.
  // One small request in flight, coalesce inputs to the newest key state.
- if(!s.vehicle||s.controlPending||lobbyTransition)return;
+ if(!s.vehicle||s.vehicleRole==='passenger'||s.controlPending||lobbyTransition)return;
  const payload=freeDrivePayload(s),key=JSON.stringify([s.vehicle,s.life,payload]);
  const interval=freeControlInterval(!canPlay()||document.hidden||!document.hasFocus()||studioOpen);
  if(key===s.controlKey&&now-(s.controlSentAt??-Infinity)<interval)return;
@@ -1322,17 +1329,18 @@ function freeControlPoll(s,now){
 }
 async function freeVehicleAction(action){
  const s=freeState;if(!s||s.editing||!canPlay()||lobbyTransition||s.seat)return;
- const target=action==='vehicle_enter'?freeVehicleTarget(s):null;
- if(action==='vehicle_enter'&&!target||action==='vehicle_exit'&&!s.vehicle)return;
+ const entering=action==='vehicle_enter'||action==='vehicle_ride',target=entering?freeVehicleTarget(s):null;
+ if(entering&&!target||action==='vehicle_exit'&&!s.vehicle)return;
  s.editing=true;
  try{
   if(s.pending)await s.pending;
   if(freeState!==s||!canPlay())return;
   const life=s.life;applyFreeSnapshot(s,await freeRequest(freeMove(s)));
   if(freeState!==s||s.life!==life||!canPlay())return;
-  if(action==='vehicle_enter'&&freeVehicleTarget(s)?.id!==target.id)return;
+  if(entering&&freeVehicleTarget(s)?.id!==target.id)return;
   applyFreeSnapshot(s,await freeRequest({action,lease:s.lease,revision:s.revision,life:s.life,...(target?{id:target.id}:{})}));
-  audio.play('door');
+  if(s.vehicle||action==='vehicle_exit')audio.play('door');
+  if(action==='vehicle_ride'&&ridingTaxi(s))openTaxiMap();
  }catch(e){$('notice').textContent=e.message;if(e.status===401)location.reload();}
  finally{s.editing=false;}
 }
@@ -1437,7 +1445,7 @@ function changeLook(dx,dy,sensitivity){
  if(s?.vehicle){const yaw=(s.lookYaw||0)-dx*sensitivity;s.lookYaw=Math.atan2(Math.sin(yaw),Math.cos(yaw));s.lookPitch=Math.max(first?-1.25:-.3,Math.min(first?1.25:1,(s.lookPitch||0)+dy*sensitivity));}
  else{player.yaw-=dx*sensitivity;player.pitch=Math.max(-1.5,Math.min(1.5,player.pitch+dy*sensitivity));}
 }
-function freeKey(code){if(freeState?.vehicle){if(code==='KeyC'){freeState.lookYaw=freeState.lookPitch=0;freeState.cameraDistance=null;return true;}if(code==='KeyH'){freeState.vehicleHintUntil=performance.now()+4000;return true;}if(!['KeyE','KeyV','KeyP','KeyI'].includes(code))return true;}if(code==='Digit4'){freeTakeBlock();return true;}if(code==='Delete'){void freeEdit('remove');return true;}return false;}
+function freeKey(code){if(code==='KeyM'&&ridingTaxi()){openTaxiMap();return true;}if(code==='KeyG'&&!freeState?.vehicle&&freeVehicleTarget(freeState)?.taxiAvailable){void freeVehicleAction('vehicle_enter');return true;}if(freeState?.vehicle){if(code==='KeyC'){freeState.lookYaw=freeState.lookPitch=0;freeState.cameraDistance=null;return true;}if(code==='KeyH'){freeState.vehicleHintUntil=performance.now()+4000;return true;}if(!['KeyE','KeyV','KeyP','KeyI'].includes(code))return true;}if(code==='Digit4'){freeTakeBlock();return true;}if(code==='Delete'){void freeEdit('remove');return true;}return false;}
 let freeTextureKey='',freeLibraryKey='',freeModelUploading=false;
 async function freeRefreshModelLibrary(){
  const s=freeState;if(!s)return;
@@ -1496,12 +1504,17 @@ function updateFreeHint(vr=false){
  const msg=$('notice').textContent;if(msg!==freeLastNotice){freeLastNotice=msg;freeNoticeUntil=now+3500;}
  document.body.classList.toggle('free-notice',playing&&!!msg&&now<freeNoticeUntil);
  if(s.vehicle){
-  $('interaction-prompt').hidden=!playing||!vehicleHintVisible(s,now);$('interaction-name').textContent='Fahrzeug · '+Math.round(Math.abs(s.vehicles.find(v=>v.id===s.vehicle)?.speed||0)*3.6)+' km/h';
+  $('interaction-prompt').hidden=!playing||(!vehicleHintVisible(s,now)&&s.vehicleRole!=='passenger');$('interaction-name').textContent='Fahrzeug · '+Math.round(Math.abs(s.vehicles.find(v=>v.id===s.vehicle)?.speed||0)*3.6)+' km/h';
   $('interaction-actions').textContent=s.vehicles.find(v=>v.id===s.vehicle)?.kind==='excavator'?'W/S: Fahren · A/D: Drehen · R/F: Arm · T/G: Stiel · Y/H: Schaufel · J: Graben · K: Abladen · L: Objekt bewegen · E: Aussteigen':'W: Gas · S: Bremsen / Rückwärts · A/D: Lenken · Leertaste: Handbremse · W + Leertaste: Burnout im Stand · V: Innen-/GTA-Ansicht · Maus: Rundumblick · C: Zentrieren · E: Aussteigen';
   $('touchInteract').textContent='Aussteigen';$('touchInteract').disabled=!playing||s.editing;
   for(const id of ['touchRepair','touchFire','touchReload','touchJump','touchSprint','touchCrouch','touchSecondary'])$(id).disabled=true;
   $('touchSecondary').hidden=$('touchZoom').hidden=$('held-model-size').hidden=$('touchRotateLeft').hidden=$('touchRotateRight').hidden=true;
-  $('cross').classList.toggle('actionable',false);$('hint').textContent='Fahren · V: Innen-/GTA-Ansicht · Maus/Touch: Rundumblick · C: Zentrieren · E: Aussteigen';updateFreeUI();return;
+  if(s.vehicleRole==='passenger'){
+   $('interaction-name').textContent=ridingTaxi(s)?'Taxi · Fahrgast':'Beifahrer';
+   $('interaction-actions').textContent=ridingTaxi(s)?'M · Ziel auf Karte wählen · V · Ansicht · E · Aussteigen':'V · Ansicht · Maus · Rundumblick · E · Aussteigen';
+   $('touchSecondary').hidden=!ridingTaxi(s);$('touchSecondary').disabled=!playing||s.editing;$('touchSecondary').textContent='Taxiziel';
+  }
+  $('cross').classList.toggle('actionable',false);$('hint').textContent=s.vehicleRole==='passenger'?'Mitfahren · V: Ansicht · E: Aussteigen'+(ridingTaxi(s)?' · M: Taxiziel':''):'Fahren · V: Innen-/GTA-Ansicht · Maus/Touch: Rundumblick · C: Zentrieren · E: Aussteigen';updateFreeUI();return;
  }
  if(s.seat){
   $('interaction-prompt').hidden=!playing;$('interaction-name').textContent='Stuhl · sitzend';$('interaction-actions').textContent='E · Aufstehen';
@@ -1525,12 +1538,12 @@ function updateFreeHint(vr=false){
  $('touchSecondary').hidden=!h;$('touchSecondary').textContent=building?'Entfernen':'Ablegen';
  $('touchSecondary').disabled=!playing||s.editing||(building?!canRemove:!candidate);
  $('touchFire').disabled=!playing||s.editing||(h?.kind==='block'?!candidate:!equipped||!!h||!!reloadId);$('touchFire').textContent=h?.kind==='block'?'Setzen':'Feuer';
- $('touchInteract').disabled=!playing||(!exit&&!gate&&!light&&!door&&!pane&&!chair&&!candidate&&!vehicle&&!(own&&target.hp>0))||s.editing;$('touchInteract').textContent=exit?'Hotel':vehicle?(vehicle.npc?'Übernehmen':'Einsteigen'):gate?'Untersuchen':light?(light.on?'Licht aus':'Licht an'):door?(door.door.open?'Schließen':'Öffnen'):pane?(pane.open?'Schließen':'Öffnen'):chair?'Hinsetzen':h?'Abstellen':'Aufheben';
+ $('touchInteract').disabled=!playing||(!exit&&!gate&&!light&&!door&&!pane&&!chair&&!candidate&&!vehicle&&!(own&&target.hp>0))||s.editing;$('touchInteract').textContent=exit?'Hotel':vehicle?(rideTarget(vehicle)?'Mitfahren':vehicle.npc?'Übernehmen':'Einsteigen'):gate?'Untersuchen':light?(light.on?'Licht aus':'Licht an'):door?(door.door.open?'Schließen':'Öffnen'):pane?(pane.open?'Schließen':'Öffnen'):chair?'Hinsetzen':h?'Abstellen':'Aufheben';
  $('touchRepair').disabled=!playing||s.editing||(!fix&&!carFix&&!serviceFix);$('touchReload').disabled=!equipped||!!reloadId;$('touchArsenal').disabled=false;$('touchArsenal').textContent='Inventar';
  $('touchJump').disabled=player.stance==='crouch';$('touchSprint').disabled=$('touchCrouch').disabled=!playing;
  $('touchSprint').setAttribute('aria-pressed',String(player.stance==='sprint'||touchSprint));$('touchCrouch').setAttribute('aria-pressed',String(player.stance==='crouch'||touchCrouch));
  $('interaction-name').textContent=exit?'HOTEL · Ausgang':vehicle?((vehicle.kind==='excavator'?'Bagger':vehicle.kind==='ambulance'?'Krankenwagen':vehicle.kind==='tow-service'?'Abschleppwagen':vehicle.kind==='taxi'?'Taxi':'Auto')+' · '+(vehicle.hp??100)+'%'+(vehicleConditionLabel(vehicle)?' · '+vehicleConditionLabel(vehicle):'')):gate?'Eingefrorene Tür':light?'Lichtschalter':door?(door.door.label||'Gebäudetür'):pane?'Fenster':chair?'Stuhl':h?(candidate?'Objekt abstellen':canRemove?'Eigenen Block entfernen':'Stellplatz blockiert'):structureFix?(structureFix.windowPane?'Fensterscheibe zerbrochen':structureFix.stage===4?'Gebäudeteil zerstört':structureFix.stage>0?'Gebäudeteil beschädigt':'Gebäude beschädigt'):own?(target.hp?'Eigenes Objekt':'Objekt zerstört'):'Free World';
- $('interaction-actions').textContent=exit?'E · Zum Hotel':vehicle?(vehicleFireActive(vehicle)?'Fahrzeug brennt – Abstand halten':(vehicle.hp??100)<=0?'Fahrzeug defekt · R: Reparieren':(Math.abs(vehicle.speed)>2.2?'Fahrzeug hält an …':vehicle.npc?'E · Fahrzeug übernehmen':'E · Einsteigen')+(carFix?' · R: Reparieren':'')):gate?'E · Untersuchen':light?(light.on?'E · Licht ausschalten':'E · Licht einschalten'):door?('E · '+(door.door.open?'Schließen':'Öffnen')+((door.damage?.[448]||0)>0?' · R: Reparieren':'')):pane?('E · '+(pane.open?'Fenster schließen':'Fenster öffnen')):chair?(s.peers.some(p=>p.seat?.id===chair.id)?'Besetzt':'E · Hinsetzen')+(chair.stage?' · R: Reparieren':''):h?(building?'Linksklick: setzen · Rechtsklick: entfernen · +/−: Größe · Q/F: drehen · 0: abbrechen':(h.kind==='block'?'Linksklick/E: abstellen':'E: abstellen · B: Wand')+' · Q/F: drehen · +/−: Größe · 0: abbrechen'):structureFix?(structureFix.windowPane?'R: Fensterscheibe reparieren · Shift+R: Gebäude wiederaufbauen':'R: Teil reparieren · Shift+R: Gebäude wiederaufbauen'):serviceFix?'R: Einsatzfahrzeug reparieren':own?(target.hp?'E · Aufheben · Entf · Entfernen'+(target.hp<100?' · R: Reparieren':''):'R · Reparieren · Entf · Entfernen'):'I · Inventar · 1–3 · Spielwaffen · 4 · Baublock';
+ $('interaction-actions').textContent=exit?'E · Zum Hotel':vehicle?(vehicleFireActive(vehicle)?'Fahrzeug brennt – Abstand halten':(vehicle.hp??100)<=0?'Fahrzeug defekt · R: Reparieren':(rideTarget(vehicle)?(vehicle.taxiAvailable?'E · Taxi rufen / mitfahren · G · Übernehmen':'E · Mitfahren (bei Stillstand)'):Math.abs(vehicle.speed)>2.2?'Fahrzeug hält an …':vehicle.npc?'E · Fahrzeug übernehmen':'E · Einsteigen')+(carFix?' · R: Reparieren':'')):gate?'E · Untersuchen':light?(light.on?'E · Licht ausschalten':'E · Licht einschalten'):door?('E · '+(door.door.open?'Schließen':'Öffnen')+((door.damage?.[448]||0)>0?' · R: Reparieren':'')):pane?('E · '+(pane.open?'Fenster schließen':'Fenster öffnen')):chair?(s.peers.some(p=>p.seat?.id===chair.id)?'Besetzt':'E · Hinsetzen')+(chair.stage?' · R: Reparieren':''):h?(building?'Linksklick: setzen · Rechtsklick: entfernen · +/−: Größe · Q/F: drehen · 0: abbrechen':(h.kind==='block'?'Linksklick/E: abstellen':'E: abstellen · B: Wand')+' · Q/F: drehen · +/−: Größe · 0: abbrechen'):structureFix?(structureFix.windowPane?'R: Fensterscheibe reparieren · Shift+R: Gebäude wiederaufbauen':'R: Teil reparieren · Shift+R: Gebäude wiederaufbauen'):serviceFix?'R: Einsatzfahrzeug reparieren':own?(target.hp?'E · Aufheben · Entf · Entfernen'+(target.hp<100?' · R: Reparieren':''):'R · Reparieren · Entf · Entfernen'):'I · Inventar · 1–3 · Spielwaffen · 4 · Baublock';
  $('cross').classList.toggle('actionable',playing&&(exit||!!vehicle||gate||!!light||!!door||!!pane||!!chair||!!candidate||own||canRemove||!!structureFix||!!serviceFix));
  $('hint').textContent='Free World · I: Inventar';updateFreeUI();
 }
@@ -1884,7 +1897,7 @@ function repair(ray=null){if(freeState){void freeEdit('repair',null,keys.has('Sh
 $('mode').onclick=()=>setMode(!mobile);setMode(mobile);
 const stick=$('stick');let stickId=null;function moveStick(e){let r=stick.getBoundingClientRect(),x=(e.clientX-r.left-r.width/2)/(r.width*.36),y=(e.clientY-r.top-r.height/2)/(r.height*.36),l=Math.max(1,Math.hypot(x,y));touchMove=[x/l,-y/l];stick.style.setProperty('--jx',`${x/l*33}px`);stick.style.setProperty('--jy',`${y/l*33}px`);}stick.addEventListener('pointerdown',e=>{if(!canPlay()||stickId!==null)return;e.preventDefault();stickId=e.pointerId;stick.setPointerCapture(e.pointerId);moveStick(e);});stick.addEventListener('pointermove',e=>{if(e.pointerId===stickId&&canPlay())moveStick(e);});for(const n of ['pointerup','pointercancel','lostpointercapture'])stick.addEventListener(n,e=>{if(e.pointerId===stickId){stickId=null;touchMove=[0,0];stick.style.setProperty('--jx','0px');stick.style.setProperty('--jy','0px');}});
 canvas.addEventListener('pointerdown',e=>{if(!canPlay()||posture?.sleeping||(!mobile&&document.pointerLockElement===canvas))return;if(look)return;look={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);});canvas.addEventListener('pointermove',e=>{if(!look||look.id!==e.pointerId||!canPlay()||posture?.sleeping)return;const sensitivity=scopeZoom ? .002 : .005;changeLook(e.clientX-look.x,e.clientY-look.y,sensitivity);look.x=e.clientX;look.y=e.clientY;});for(const n of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(n,e=>{if(look?.id===e.pointerId)look=null;});
-for(const [id,fn] of [['touchInteract',interact],['touchSecondary',()=>{if(freeState&&freeHeld)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(!posture&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});const fireButton=$('touchFire');fireButton.addEventListener('pointerdown',e=>{e.preventDefault();if(!canPlay()||triggerPointer!==null)return;void audio.unlock();if(freeState)freePrimary();else pressTrigger();if(triggerHeld){triggerPointer=e.pointerId;fireButton.setPointerCapture?.(e.pointerId);}});
+for(const [id,fn] of [['touchInteract',interact],['touchSecondary',()=>{if(ridingTaxi())openTaxiMap();else if(freeState&&freeHeld)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(!posture&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});const fireButton=$('touchFire');fireButton.addEventListener('pointerdown',e=>{e.preventDefault();if(!canPlay()||triggerPointer!==null)return;void audio.unlock();if(freeState)freePrimary();else pressTrigger();if(triggerHeld){triggerPointer=e.pointerId;fireButton.setPointerCapture?.(e.pointerId);}});
 for(const event of ['pointerup','pointercancel','lostpointercapture'])fireButton.addEventListener(event,e=>{if(triggerPointer===e.pointerId)releaseTrigger();});
 function refreshPresentationActivity(){
  framePacer.reset();
@@ -1959,6 +1972,42 @@ function freeMinimapLayer(s,dpr){
   for(const z of [-half,half])box([0,0,z],[2*half,0,.2],'#abb8bf');box([0,0,half],[2,0,.3],'#68e3b7');
  return s.minimapLayer={canvas,half:margin,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads};
 }
+let taxiSelection=null;
+function drawTaxiMap(){
+ const s=freeState;if(!ridingTaxi(s))return;
+ const map=$('taxi-map-canvas'),ctx=map.getContext('2d'),layer=freeMinimapLayer(s,1),half=layer.half;
+ ctx.clearRect(0,0,map.width,map.height);ctx.drawImage(layer.canvas,0,0,map.width,map.height);
+ const dot=(x,z,color)=>{ctx.beginPath();ctx.arc((x+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,7,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();};
+ dot(player.x,player.z,'#75e4c4');
+ const dest=s.vehicles.find(v=>v.id===s.vehicle)?.taxiDestination;
+ if(dest)dot(dest[0],dest[1],'#f6c94e');
+ if(taxiSelection)dot(taxiSelection[0],taxiSelection[1],'#ff635c');
+ $('taxi-map-go').disabled=!taxiSelection||s.editing;
+}
+function openTaxiMap(){
+ if(!ridingTaxi()||$('taxi-map').open)return;
+ taxiSelection=null;clearControls();document.exitPointerLock?.();active=false;
+ $('taxi-map-status').textContent='Ziel antippen. Das Taxi hält am erreichbaren Straßenpunkt.';
+ $('taxi-map').showModal();drawTaxiMap();
+}
+$('taxi-map-canvas').onclick=e=>{
+ if(!ridingTaxi())return;
+ const r=e.currentTarget.getBoundingClientRect(),h=FREE_LAYOUT.half+1;
+ taxiSelection=[Math.max(-150,Math.min(150,((e.clientX-r.left)/r.width*2-1)*h)),Math.max(-150,Math.min(150,((e.clientY-r.top)/r.height*2-1)*h))];
+ drawTaxiMap();
+};
+$('taxi-map-close').onclick=()=>$('taxi-map').close();
+$('taxi-map').addEventListener('close',()=>{taxiSelection=null;clearControls();if(started&&$('phone').hidden&&$('updater').hidden)active=true;});
+$('taxi-map-go').onclick=async()=>{
+ const s=freeState;if(!ridingTaxi(s)||!taxiSelection||s.editing)return;
+ const destination=taxiSelection.slice();s.editing=true;$('taxi-map-go').disabled=true;
+ try{
+  if(s.pending)await s.pending;
+  if(freeState!==s||!ridingTaxi(s))return;
+  applyFreeSnapshot(s,await freeRequest({action:'taxi_destination',lease:s.lease,life:s.life,revision:s.revision,destination}));
+  $('taxi-map').close();
+ }catch(e){$('taxi-map-status').textContent=e.message;}finally{s.editing=false;if($('taxi-map').open)drawTaxiMap();}
+};
 function updateMinimap(now,vr=false){
  const hud=$('minimap'),visible=started&&!studioOpen&&!vr&&!posture?.sleeping&&!scopeZoom&&$('phone').hidden;
  hud.hidden=!visible;
@@ -2001,6 +2050,7 @@ function updateMinimap(now,vr=false){
   if(freeState.hospital){const p=freeState.hospital.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#f8f8f3';ctx.fillRect(q[0]-6,q[1]-6,12,12);ctx.fillStyle='#c52932';ctx.font='bold 10px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('H',...q);}
   if(freeState.serviceStation){const p=freeState.serviceStation.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#e14339';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText('T',...q);}
   for(const peer of freeView.peers.values()){const v=peer.g.position;dot(project(v.x,v.z),'#8db8f5',3.5);}
+  const taxiGoal=freeState.vehicles.find(v=>v.id===freeState.vehicle)?.taxiDestination;if(taxiGoal)dot(minimapEdge(project(...taxiGoal),78),'#f6c94e',5);
   const p=minimapEdge(project(0,FREE_LAYOUT.half),78);ctx.fillStyle='#71edc0';ctx.fillRect(p[0]-3.5,p[1]-3.5,7,7);
  }else if(lobbyState){
   for(const peer of renderer.lobby.peers.values()){const v=peer.g.position;dot(project(v.x,v.z),'#8db8f5',3.5);}
@@ -2121,7 +2171,7 @@ function frame(now,xrFrame){
     if(!movable(posture.id)||!pose||pose.y<-.05||pose.y>.25||Math.hypot(player.x-pose.x,player.z-pose.z)>.25||groundAt(pose.x,pose.z)<-.1)leavePosture();
     else{player.x=pose.x;player.z=pose.z;player.y=pose.y;player.vy=0;posture.yaw=pose.yaw;}
   }
-  const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom):null;
+  const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom,freeState.vehicleRole):null;
   if(freeState)freePhasePeak('traffic',trafficStart);
   if(!freeState?.vehicle||now-(freeState.gaugeAt??-Infinity)>=75){if(freeState)freeState.gaugeAt=now;updateVehicleGauge(carPose||freeState?.vehicles.find(v=>v.id===freeState.vehicle));}
   updateNpcDialogue();
