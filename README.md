@@ -4,6 +4,13 @@
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
+## Neu in 0.15.85
+
+- Das Originalkrankenhaus enthält sechs begehbare Etagen mit Empfang, zwölf möblierten Stationen und zwölf OP-Räumen. Die verbundenen Originaltreppen führen bis zur obersten Station und zurück.
+- Eingang und Stationstüren nutzen gemeinsame, serverseitig geprüfte Türzustände. Die Kollision folgt den vermessenen Originalwänden, Möbeln und Treppen.
+- Personal und Patienten befinden sich auf allen Etagen. Verletzte Krankenhaus-NPCs werden auf einer erreichbaren Fläche derselben Höhe behandelt; Personal setzt auch einen unterbrochenen Treppenweg zu seinem Arbeitsplatz fort.
+- Der vollständige Integrationstest prüft die Originalmodelle, alle 26 Innenwege in beiden Richtungen und einen angemeldeten Browserdurchlauf mit gerendertem Empfang, Erdgeschoss und oberster Station.
+
 ## Neu in 0.15.81
 
 - Geplatzte Reifen verlieren Gummiteile; die Felgen werden nicht verkleinert. Reparatur stellt die Originalgeometrie wieder her.
@@ -101,8 +108,8 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 ## GitHub-Prüfungen (ab 0.15.68)
 
 - **Automatisch bei Pull Requests und Push auf main:** schnelle Pflichtprüfungen in `game-checks.yml`: Python-Syntax, Host-Updater, die vollständige Offline-Spielregressionssuite (einschließlich expliziter Asset-Skips ohne heruntergeladene Modelle/Audio) sowie der Docker-Renderer-Target-Build mit den bestehenden JavaScript-, Physik-, Geometrie-, Avatar- und Audio-Tests. Keine externen Spielasset-Downloads oder vollständige Spielcontainer. Der kleine GLB-Pixeltest nutzt den auf dem Ubuntu-Runner vorhandenen Chrome-Browser.
-- **Optional bei Bedarf:** Actions → Full game integration checks → Run workflow (nach Übernahme in den Hauptbranch). `game-full-checks.yml` enthält den bisherigen vollständigen Docker-Build, die Original-GLB-/WAV-HTTP-Prüfung sowie den authentifizierten Chromium-WebGL-Test mit Screenshot.
-- **Lokale Installation und Updates:** Der vollständige Dockerfile-Build einschließlich Asset-Prüfung und Serverregressionen sowie der isolierte Starttest und Rollback bleiben unverändert. Die automatische Freigabe wartet weiterhin auf erfolgreiche `game-checks.yml`-Push-Checks der exakten main-Revision; diese sind nun die schnellen Pflichtprüfungen. Ein grüner Standard-Check ersetzt nicht die optionale Browser-/Originalmodellprüfung.
+- **Vollständiger Build und echte Browserprüfung:** `game-full-checks.yml` läuft automatisch bei Pull Requests, die die dort aufgeführten Modell-, Krankenhaus-, Renderer- oder Laufzeitdateien ändern. Der Workflow ist zusätzlich unter Actions → Full game integration checks → Run workflow manuell startbar. Er baut den vollständigen Spielcontainer, prüft Original-GLB-/WAV-Auslieferung und führt angemeldete Chromium-WebGL-Tests für Hotelfenster, Avatare/Waffen sowie Krankenhauswege und Türen mit Screenshots aus.
+- **Lokale Installation und Updates:** Der vollständige Dockerfile-Build einschließlich Asset-Prüfung und Serverregressionen sowie der isolierte Starttest und Rollback bleiben unverändert. Die automatische Freigabe wartet weiterhin auf erfolgreiche `game-checks.yml`-Push-Checks der exakten main-Revision; diese sind nun die schnellen Pflichtprüfungen. Ein grüner Standard-Check ersetzt nicht die vollständige Browser-/Originalmodellprüfung.
 
 ## Neu in 0.15.68
 

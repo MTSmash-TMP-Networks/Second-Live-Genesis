@@ -60,6 +60,10 @@ function installHospitalQa(){
  async function join(){
   if(!started||!accountProfile)throw Error('Authenticated game entry required');
   clearControls();chooseWeapon('none');
+  // The lobby uses the same software-rendering pacing as world navigation.
+  // Its real request timeout is 3.5 seconds, so shader compilation must not
+  // block an otherwise successful ordinary corridor update on this test page.
+  await window.__slCiHoldFrame();
   await enterLobby();
   if(!lobbyState)throw Error('Real lobby entry failed: '+$('notice').textContent);
   const visit=lobbyState;visit.sending=true;
@@ -280,11 +284,13 @@ async function renderedPhase(operation){
  let lastResult=null,inFlight=null,heartbeatError=null,timer=null;
  const heartbeat=async()=>{
   const response=await page.request.post(origin+'/api/free-world',{data:move,timeout:6000});
-  assert.ok(response.ok(),'Real stationary render update failed: '+await response.text());
-  const result=await response.json();
-  assert.equal(result.life,move.life,'Life changed during original scene rendering');
-  assert.ok(!result.corrected&&result.position.every((v,i)=>Math.abs(v-move.position[i])<.01),'Server rejected the actual rendered standing position');
-  lastResult=result;
+  try{
+   assert.ok(response.ok(),'Real stationary render update failed: '+await response.text());
+   const result=await response.json();
+   assert.equal(result.life,move.life,'Life changed during original scene rendering');
+   assert.ok(!result.corrected&&result.position.every((v,i)=>Math.abs(v-move.position[i])<.01),'Server rejected the actual rendered standing position');
+   lastResult=result;
+  }finally{await response.dispose();}
  };
  try{
   await heartbeat();
@@ -313,7 +319,7 @@ async function capture(name,target){
   assert.ok(png.length>1000&&png.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])),'Invalid real browser screenshot');
   assert.equal(png.readUInt32BE(16),960);assert.equal(png.readUInt32BE(20),640);
   await fs.writeFile(output+'/'+name+'.png',png);
-  const result={name,bytes:png.length,position:frame.position,camera:frame.camera,render:frame.render,renderContributions:frame.renderContributions,hospitalStatus:frame.hospitalStatus,loadedModules:frame.modules.filter(m=>m.loaded).length};
+  const result={name,bytes:png.length,position:frame.position,camera:frame.camera,yaw:frame.yaw,pitch:frame.pitch,render:frame.render,renderContributions:frame.renderContributions,hospitalStatus:frame.hospitalStatus,loadedModules:frame.modules.filter(m=>m.loaded).length};
   captures.push(result);console.log('Real hospital frame:',JSON.stringify(result));return frame;
  }finally{captureBusy=false;}
  });
@@ -385,7 +391,7 @@ try{
   const s=window.__hospitalQa.snapshot();
   if(s.hospitalError||s.modules.some(m=>m.error))throw Error(JSON.stringify({shell:s.hospitalError,modules:s.modules.filter(m=>m.error)}));
   return s.hospitalStatus.startsWith('ready')&&s.shellMeshes>0&&s.modules.length>=7&&s.modules.every(m=>m.loaded);
- },null,{timeout:180000});
+ },null,{timeout:180000,polling:100});
  const profileResponse=await page.request.get(origin+'/assets/polyhaven/hospital-interior-profile.json');
  assert.ok(profileResponse.ok(),'Built hospital profile must be delivered by the real server');
  const profile=await profileResponse.json(),layout=profile.layout;
@@ -427,9 +433,10 @@ try{
  await walk(routes.reception,'main-entrance-to-reception');
  const receptionModule=station.interior.find(item=>item.asset==='hospital-reception');
  assert.ok(receptionModule,'Original reception furnishing required');
- await capture('02-reception',receptionModule.position.map((v,i)=>v+(i===1?1.0:0)));
  const receptionSize=profile.modules['hospital-reception'].size;
- await capture('02b-reception-west',[receptionModule.position[0]-receptionSize[0]*.40,receptionModule.position[1]+1.25,receptionModule.position[2]]);
+ // This clear view covers the curved desk, chair and west divider. Aiming at
+ // the module's bounding-box centre faces the nearby opaque divider instead.
+ await capture('02-reception',[receptionModule.position[0]-receptionSize[0]*.40,receptionModule.position[1]+1.25,receptionModule.position[2]]);
  await walk(reversed(routes.reception),'reception-to-entry');
  for(const [index,name] of [wards[0],wards.at(-1)].entries()){
   await walk(routes[name],'entry-to-'+name);

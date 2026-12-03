@@ -2859,6 +2859,33 @@ class GameOnlyTest(unittest.TestCase):
             self.assertAlmostEqual(patient['position'][1],layout['levels'][-1],delta=.03)
             self.assertIsNone(patient['medicalState']);self.assertEqual(med.phase,'idle')
 
+            # A returning staff member can be defeated halfway up the actual
+            # stairs, where its short home-floor patrol has no recovery point.
+            # Treatment must preserve that height and then walk the remaining
+            # verified route home instead of waiting forever or skipping floors.
+            path=[[round(v+origin[i],5) for i,v in enumerate(p)] for p in layout['routes'][patient['hospitalRole']]]
+            index=next(i for i,p in enumerate(path) if layout['levels'][2]+.8<p[1]<layout['levels'][3]-.8)
+            casualty=path[index][:];life=patient['life']
+            self.assertFalse(any(abs(p[1]-casualty[1])<=.301 for p in patient['hospitalRoute']))
+            patient.update(position=casualty[:],medicalState='returning',medicalPath=path[index:],medicalWingExit=False)
+            self.assertFalse(world.blocked(patient['position']))
+            world.village.damage_npc(patient,'test',100,now[0])
+            self.assertEqual(patient['medicalState'],'onsite')
+            now[0]+=12.;med.tick(now[0])
+            self.assertEqual((patient['slot'],patient['life'],patient['hp']),(identity,life+1,100))
+            self.assertLessEqual(math.dist(patient['position'],casualty),.301,'Treatment skipped the actual stair route')
+            self.assertEqual(patient['medicalState'],'returning');self.assertFalse(patient['medicalWingExit'])
+            self.assertLess(math.dist(patient['medicalPath'][-1],patient['home']),.025)
+            for _ in range(1200):
+                previous=patient['position'][:];now[0]+=.1
+                med.walk_step(patient,now[0],.1,world.blocked,{})
+                self.assertLessEqual(abs(patient['position'][1]-previous[1]),.301,'Returning staff skipped a floor or tread')
+                self.assertFalse(world.blocked(patient['position']))
+                if patient['medicalState'] is None:break
+            self.assertIsNone(patient['medicalState'],'Recovered staff did not complete the original stairs')
+            self.assertLess(math.dist(patient['position'],patient['home']),.075)
+            self.assertEqual(med.phase,'idle');self.assertIsNone(med.patient)
+
     def test_native_stairs_and_upper_floor(self):
         from village_structure import load_native_buildings
         from free_world import FreeWorld

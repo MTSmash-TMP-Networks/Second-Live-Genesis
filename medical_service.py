@@ -443,10 +443,18 @@ class MedicalService:
             if npc.get('medicalState')!='onsite' or now<npc.get('medicalRetry',0.):continue
             npc['medicalRetry']=now+.5
             if not station_ready(self.station,'hospital'):continue
-            p=npc['position'];role=npc.get('hospitalRole');candidates=[]
+            p=npc['position'];role=npc.get('hospitalRole');candidates=[];patrol=None
             if role:
-                path=npc['hospitalRoute']
-                candidates=[(math.dist(p,q),q,i,path) for i,q in enumerate(path) if abs(q[1]-p[1])<=.301]
+                patrol=npc['hospitalRoute']
+                candidates=[(math.dist(p,q),q,i,patrol) for i,q in enumerate(patrol) if abs(q[1]-p[1])<=.301]
+                # Returning staff can be defeated between storeys, far from
+                # their short home-floor patrol. Recover on the same supported
+                # stair route and finish walking home, without changing floors
+                # during treatment or invoking the terrain-only planner.
+                route=(self.interior_profile or {}).get('layout',{}).get('routes',{}).get(role,[])
+                origin=self.station['origin']
+                path=[[round(v+origin[i],5) for i,v in enumerate(q)] for q in route]
+                candidates.extend((math.dist(p,q),q,i,path) for i,q in enumerate(path) if abs(q[1]-p[1])<=.301)
             else:
                 origin=self.station['origin']
                 for route in self.interior_profile['layout']['routes'].values():
@@ -458,10 +466,17 @@ class MedicalService:
                 if any(actor is not npc and actor.get('hp',100)>0 and not actor.get('vehicle') and
                        abs(q[1]-actor['position'][1])<1.1 and math.hypot(q[0]-actor['position'][0],q[2]-actor['position'][2])<.8
                        for actor in [*self.world.players.values(),*self.world.village.npcs]):continue
-                self.restore_patient(npc,q,now,None if role else path[:index+1][::-1])
-                if role:
+                if role and path is patrol:
+                    self.restore_patient(npc,q,now)
                     npc.update(medicalState=None,medicalPath=None,medicalWingExit=False,
                                hospitalIndex=index,hospitalDirection=-1 if index==len(path)-1 else 1,hospitalWait=now+2.)
+                elif role:
+                    home_index=min(range(len(path)),key=lambda i:math.dist(path[i],npc['home']))
+                    remaining=path[index:home_index+1] if index<=home_index else path[home_index:index+1][::-1]
+                    self.restore_patient(npc,q,now,remaining)
+                    npc.update(medicalWingExit=False,hospitalIndex=len(patrol)-1,hospitalDirection=-1,hospitalWait=now+2.)
+                else:
+                    self.restore_patient(npc,q,now,path[:index+1][::-1])
                 break
 
     def queue_driver(self,car,now):

@@ -5,7 +5,7 @@
 - Fit the original hospital uniformly to its measured facade pitch and install all six playable storeys inside its enclosed walls. Remove the detached treatment wing and legacy solid upper-ward collision box.
 - Keep the original facade, canopy, helipad, furnishings and textures; open only the original public entrance panes and the measured stair obstructions needed to connect successive floors.
 - Connect reception, furnished wards and operating rooms with authoritative shared doors and original stairs. Generate and verify the full walking routes in both directions against actual shell and module geometry.
-- Place hospital staff and patients on every floor; recover onsite casualties on verified same-floor routes, and include hospital rooms and precise shell pieces in weapon occlusion.
+- Place hospital staff and patients on every floor; recover onsite casualties at a supported point of the same height, including staff interrupted halfway up the original stairs, and include hospital rooms and precise shell pieces in weapon occlusion.
 - Add authenticated Chromium hospital navigation, shared-door animation and real rendered screenshots to the complete Docker integration gate.
 
 ## 0.15.84
