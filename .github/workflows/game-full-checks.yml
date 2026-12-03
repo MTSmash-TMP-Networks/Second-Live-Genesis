@@ -1,6 +1,13 @@
 name: Full game integration checks
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/download_vehicle_audio.py'
+      - 'scripts/building_model_smoke.mjs'
+      - 'web/engine/model_fit.js'
+      - '.github/workflows/game-full-checks.yml'
 permissions:
   contents: read
 concurrency:
