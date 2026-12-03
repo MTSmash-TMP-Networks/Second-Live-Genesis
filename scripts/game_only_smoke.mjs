@@ -423,9 +423,13 @@ assert.ok(game.includes("if(slot==='block')freeTakeBlock();else chooseWeapon(slo
 assert.ok(game.includes("freeView.scene,torch")&&game.includes("false,true,null,torch")&&game.includes("scopeZoom,false,null,torch"));
 const flashlightUiTest=new Function('assert',`
  let flashlightOn=false,started=true,studioOpen=false;
+ const listeners=new Map(),timers=[];
+ const window={addEventListener(type,callback){listeners.set(type,callback);}};
+ const setInterval=(callback,delay)=>{timers.push({callback,delay});};
  const nodes={},$=id=>nodes[id]??={textContent:'',setAttribute(key,v){this[key]=v;},classList:{toggle(key,v){this[key]=v;}}};
  const showPhonePage=()=>{};
  `+getPart('function updateFlashlightUI(','// Free World is a separate')+`
+ assert.equal(listeners.get('sl-account-change'),resetSms);assert.equal(timers.length,1);assert.equal(timers[0].delay,2500);
  $('flashlight-toggle').onclick();assert.equal(flashlightOn,true);assert.equal($('flashlight-toggle')['aria-pressed'],'true');assert.equal($('phone-app-flashlight').classList['torch-active'],true);
  updateFlashlightUI();assert.equal(flashlightOn,true);
  $('flashlight-toggle').onclick();assert.equal(flashlightOn,false);assert.equal($('flashlight-toggle')['aria-pressed'],'false');
