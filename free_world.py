@@ -382,6 +382,7 @@ class FreeWorld:
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
              tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open']) for r in buildings),
              tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
+             bool((self.village.construction or {}).get('door',{}).get('open')),
              self.service_damage.scene_key())
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
