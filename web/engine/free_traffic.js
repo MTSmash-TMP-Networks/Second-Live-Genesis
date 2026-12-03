@@ -384,14 +384,16 @@ export function createCockpitRig(root,seat,steering=namedSteering(root)){
  }
  if(axis.lengthSq()<.5)axis.set(0,0,1);
  if(axis.dot(toward)<0)axis.negate();
- const base=steering.quaternion.clone(),offset=center.multiply(steering.scale);
+ const base=steering.quaternion.clone().normalize(),offset=center.multiply(steering.scale);
  return {root,node:steering,base,position:steering.position.clone(),axis,offset,restOffset:offset.clone().applyQuaternion(base),q:new THREE.Quaternion(),scratch:new THREE.Vector3(),anchor,eye,materials:new Set(),angle:0};
 }
 export function poseCockpitSteering(rig,roadAngle){
  if(!rig)return;
  const angle=bounded(-(Number.isFinite(roadAngle)?roadAngle:0)*10,-Math.PI*1.5,Math.PI*1.5);
  if(angle===rig.angle)return;
- rig.angle=angle;rig.node.quaternion.copy(rig.base).multiply(rig.q.setFromAxisAngle(rig.axis,angle));
+ rig.angle=angle;
+ if(angle===0){rig.node.quaternion.copy(rig.base);rig.node.position.copy(rig.position);return;}
+ rig.node.quaternion.copy(rig.base).multiply(rig.q.setFromAxisAngle(rig.axis,angle)).normalize();
  rig.node.position.copy(rig.position).add(rig.restOffset).sub(rig.scratch.copy(rig.offset).applyQuaternion(rig.node.quaternion));
 }
 const instrumentName=/speed.?ometer|tach.?ometer|instrument.?cluster|gauge|(?:^|[_ -])dial(?:$|[_ -])|dash(?:board)?.?(?:display|screen)/i;
