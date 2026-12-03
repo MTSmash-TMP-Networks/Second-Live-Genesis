@@ -714,14 +714,14 @@ export function constructionCabinProfile(root){
  if(!bounds.length)return null;
  const doors=mountNativeDoors(opened,{...best,kind:'house'});if(!doors.length)return null;
  poseNativeDoors(doors,true);opened.updateMatrixWorld(true);
- return {...best,bounds,closed:constructionFrameColliders(closed),opened:constructionFrameColliders(opened)};
+ return {...best,bounds,closed:constructionFrameColliders(closed,[.10,.10,.10]),opened:constructionFrameColliders(opened,[.10,.10,.10])};
 }
 
-export function constructionFrameColliders(root){
+export function constructionFrameColliders(root,step=[.225,.125,.225]){
  root.updateWorldMatrix(true,true);
  const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
  if(box.isEmpty()||![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.1&&v<=35))throw Error('Invalid concrete frame dimensions');
- const step=[.225,.125,.225],origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
+ const origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
  const [nx,ny,nz]=dims,tile=16,n=nx*ny*nz;
  if(n>4000000)throw Error('Concrete frame collision budget exceeded');
  const cells=new Uint8Array(n),idx=(x,y,z)=>x+nx*(z+nz*y);
