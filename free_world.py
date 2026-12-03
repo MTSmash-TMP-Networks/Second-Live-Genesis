@@ -397,7 +397,7 @@ class FreeWorld:
         buildings=self.village.structure.rows.values()
         key=(tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
-             tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open']) for r in buildings),
+             tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open'],tuple(sorted(r.get('openWindows',{}).items()))) for r in buildings),
              tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
              tuple((k,bool(d.get('open'))) for k,d in sorted((getattr(self.village,'construction',None) or {}).get('doors',{}).items())),
              bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
@@ -878,6 +878,23 @@ class FreeWorld:
         self.revision+=1;row['edit_at']=now
         return 'Licht eingeschaltet' if on else 'Licht ausgeschaltet'
 
+    def toggle_village_window(self,row,data,now):
+        from village_structure import window_swing
+        key=data.get('id');part=self.village.structure.parts.get(key) if isinstance(key,str) else None
+        need(part and part.get('windowPane') and part['hp']>0,'Fenster nicht vorhanden oder zerstoert',409)
+        need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+        building=self.village.structure.rows[part['building']]
+        pane=next(p for p in building['windows'] if p['index']==part['index'])
+        eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+        need(min(distance_to_box(eye,*pane['bounds']),distance_to_box(eye,*part['bounds']))<=3.2,'Fenster ausser Reichweite')
+        bounds=pane['bounds'] if part['open'] else window_swing(pane)
+        for actor in [*self.players.values(),*self.village.npcs]:
+            if actor.get('vehicle') or actor.get('hp',100)<=0:continue
+            need(not overlap(*bounds,*self.body_box(actor['position'],1.12 if actor.get('stance')=='crouch' else 1.6)),'Fenster blockiert',409)
+        opened=self.village.structure.toggle_window(building,pane)
+        self.revision+=1;row['edit_at']=now
+        return 'Fenster geoeffnet' if opened else 'Fenster geschlossen'
+
     def toggle_village_door(self,row,data,now):
         key=data.get('id')
         site=self.village.construction
@@ -1166,6 +1183,7 @@ class FreeWorld:
             elif op=='repair':notice=self.repair(player,row,data,now)
             elif op=='door':notice=self.toggle_village_door(row,data,now)
             elif op=='light':notice=self.toggle_village_light(row,data,now)
+            elif op=='window':notice=self.toggle_village_window(row,data,now)
             elif op=='pulse':
                 # Movement and game action in one validated request.
                 corrected=self.update(row,data,now) if data.get('syncMove') is True else False
