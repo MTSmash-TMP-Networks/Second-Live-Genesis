@@ -227,6 +227,21 @@ def load_native_buildings(asset_root):
                     raise ValueError('Invalid original wheel anchors: '+key)
                 if points[1][0]-points[0][0]<.5 or points[3][0]-points[2][0]<.5 or points[2][1]-points[0][1]<.7 or points[3][1]-points[1][1]<.7:
                     raise ValueError('Invalid axle geometry: '+key)
+            wheel_bounds=spec.get('wheelBounds')
+            if wheel_bounds is not None:
+                if not isinstance(wheel_bounds,list) or len(wheel_bounds)!=4:
+                    raise ValueError('Invalid wheel hit groups: '+key)
+                for group in wheel_bounds:
+                    if not isinstance(group,list) or not 1<=len(group)<=3:
+                        raise ValueError('Invalid wheel hit group: '+key)
+                    for box in group:
+                        if not isinstance(box,list) or len(box)!=2:
+                            raise ValueError('Invalid wheel hit box: '+key)
+                        b,d=box
+                        if len(b)!=3 or len(d)!=3 or not all(finite(v) for v in b+d) or not all(.035<v<2.1 for v in d):
+                            raise ValueError('Invalid wheel hit dimensions: '+key)
+                        if any(abs(b[i])>size[i]+1. or abs(b[i]+d[i])>size[i]+1. for i in range(3)):
+                            raise ValueError('Wheel hit box outside vehicle: '+key)
             driver=spec.get('driver')
             if driver is not None:
                 if not isinstance(driver,dict) or not all(isinstance(driver.get(k),list) and len(driver[k])==3 and all(finite(v) and abs(v)<=8 for v in driver[k]) for k in ('position','hip','eye','wheel')) or not finite(driver.get('scale')) or not .42<=driver['scale']<=1. or not isinstance(driver.get('source'),str):
