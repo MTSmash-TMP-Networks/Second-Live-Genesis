@@ -1196,7 +1196,12 @@ function applyFreeSnapshot(s,result,initial=false){
  const previousSeat=s.seat?.id||null,nextSeat=result.seat?.id||null,seatChanged=previousSeat!==nextSeat;
  s.seat=result.seat||null;
  if(initial||result.life!==s.life||result.corrected||seatChanged||vehicleChanged){
-  Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],yaw:result.yaw,pitch:0,vy:0,stance:'walk',eyeHeight:1.65});
+  const small=!initial&&result.life===s.life&&result.corrected&&!seatChanged&&!vehicleChanged;
+  const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]];
+  const old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);
+  s.presentationOffset=small&&Math.hypot(...offset)<.65?offset:[0,0,0];
+  const view=small?{yaw:player.yaw,pitch:player.pitch,stance:player.stance,eyeHeight:player.eyeHeight}:{yaw:result.yaw,pitch:0,stance:'walk',eyeHeight:1.65};
+  Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0,...view});
   if(!initial&&result.life!==s.life){freeHeld=null;clearControls();$('notice').textContent='Neu gespawnt · kurzer Schutz aktiv';}
   else if(!initial&&result.corrected&&!seatChanged&&!vehicleChanged)$('notice').textContent='Position korrigiert';
  }
@@ -1239,11 +1244,17 @@ function applyFreeSnapshot(s,result,initial=false){
    s.repairSounds.set(npc.slot,performance.now());audio.play('repair-hammer',[npc.position[0],npc.position[1]+1,npc.position[2]],null,.35);
   }
   const sequence=npc.shot_seq||0;nextShots.set(npc.slot,sequence);
-  if(!initial&&s.npcShots?.has(npc.slot)&&sequence>s.npcShots.get(npc.slot)&&npc.shot&&Math.hypot(npc.position[0]-player.x,npc.position[2]-player.z)<35){
-   renderer.shot('pistol',npc.shot,freeView.effects);audio.play('shot',null,0);
+  if(!initial&&s.npcShots?.has(npc.slot)&&sequence>s.npcShots.get(npc.slot)&&npc.shot&&Math.hypot(npc.position[0]-player.x,npc.position[2]-player.z)<150){
+   renderer.shot('pistol',npc.shot,freeView.effects);audio.play('shot',npc.shot.origin||npc.position,0);
   }
  }
- s.npcShots=nextShots;freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...(result.corpses||[])]);s.lastOK=performance.now();freeView.syncClock(result.dayPhase,s.lastOK,result.weatherTime);
+ s.npcShots=nextShots;
+ if(!initial&&Number.isSafeInteger(s.shotCursor))for(const event of result.shotEvents||[]){
+  if(!Number.isSafeInteger(event.seq)||event.seq<=s.shotCursor||event.age>1.5||!weaponIds.includes(event.weapon)||!event.shot?.origin)continue;
+  if(Math.hypot(event.shot.origin[0]-player.x,event.shot.origin[2]-player.z)<150){renderer.shot(event.weapon,event.shot,freeView.effects);audio.play('shot',event.shot.origin,weaponIds.indexOf(event.weapon));}
+ }
+ s.shotCursor=Math.max(s.shotCursor||0,result.shotCursor||0);
+ freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...(result.corpses||[])]);s.lastOK=performance.now();freeView.syncClock(result.dayPhase,s.lastOK,result.weatherTime);
  if(result.notice)$('notice').textContent=result.notice;
  if(initial||vehicleChanged||seatChanged||snapshotStart-(s.hudAt??-Infinity)>=150){s.hudAt=snapshotStart;updateWorldStatus();updateFreeUI();}
  if(!initial)freePhasePeak('snapshot',snapshotStart);
@@ -2115,7 +2126,18 @@ function frame(now,xrFrame){
   if(!freeState?.vehicle||now-(freeState.gaugeAt??-Infinity)>=75){if(freeState)freeState.gaugeAt=now;updateVehicleGauge(carPose||freeState?.vehicles.find(v=>v.id===freeState.vehicle));}
   updateNpcDialogue();
   if(carPose)Object.assign(player,{x:carPose.x,y:carPose.y,z:carPose.z,yaw:carPose.yaw,vy:0,stance:'walk',pitch:0});
+  // Simulation coordinates remain authoritative. Small network correction
+  // offsets are presentation only and decay in the same frame for body and
+  // third-person camera. Never interpolate a respawn or vehicle transition.
+  let presentedPlayer=player;
+  if(freeState&&!freeState.vehicle&&!freeState.seat){
+   const offset=freeState.presentationOffset;
+   if(offset){const decay=Math.exp(-dt*12);for(let i=0;i<3;i++)offset[i]*=decay;
+    if(!first&&Math.hypot(...offset)>.001)presentedPlayer={...player,x:player.x+offset[0],y:player.y+offset[1],z:player.z+offset[2]};
+   }
+  }
   let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]);
+  if(presentedPlayer!==player){const offset=freeState.presentationOffset;eye=eye.map((v,i)=>v+offset[i]);target=eye.map((v,i)=>v+d[i]);}
   const torch=started&&flashlightOn&&!vr&&!posture?.sleeping?{origin:eye,direction:d}:null;
   if(carPose){
    const a=carPose.yaw;
@@ -2156,7 +2178,7 @@ function frame(now,xrFrame){
     const weather=freeView.weather.state;if($('free-weather').textContent!==weather.label)$('free-weather').textContent=weather.label;
     if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered,weather.thunder);
     freePhasePeak('sky',skyStart);const actorStart=performance.now();
-    freeView.step(dt,player,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[]);
+    freeView.step(dt,presentedPlayer,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[]);
     freePhasePeak('actors',actorStart);
     if(canPlay()&&!document.hidden&&document.hasFocus()&&$('phone').hidden){
      audio.listener(eye,d);

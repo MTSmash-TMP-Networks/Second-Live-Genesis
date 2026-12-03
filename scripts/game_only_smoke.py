@@ -372,6 +372,26 @@ class GameOnlyTest(unittest.TestCase):
         self.assertLessEqual(abs(c['speed']*c['yawRate']),9.0)
         self.assertGreater(c['slip'],.05)
 
+    def test_remote_shot_event_excludes_sender_and_expires(self):
+        from free_world import FreeWorld
+        from game_accounts import DEFAULT_AVATAR
+        with tempfile.TemporaryDirectory() as tmp:
+            now=[100.]
+            w=FreeWorld(tmp,lambda:now[0])
+            a=w.enter('a',{'slot':0,'nickname':'A','avatar':DEFAULT_AVATAR})
+            b=w.enter('b',{'slot':1,'nickname':'B','avatar':DEFAULT_AVATAR})
+            ra=w.players['a'];rb=w.players['b']
+            ra.update(shield=0.,weapon='pistol',pulse_at=0.)
+            now[0]+=1.
+            result=w.request('a',{'lease':a['lease'],'action':'pulse','life':ra['life'],'weapon':'pistol','direction':[0.,0.,-1.]})
+            self.assertEqual(result['shotEvents'],[])
+            peer=w.snapshot('b',rb)
+            self.assertEqual(peer['shotEvents'][0]['weapon'],'pistol')
+            self.assertEqual(peer['shotEvents'][0]['shot'],result['shot'])
+            self.assertEqual(peer['shotCursor'],1)
+            now[0]+=2.
+            self.assertEqual(w.snapshot('b',rb)['shotEvents'],[])
+
     def test_handbrake_oversteer_and_recovery(self):
         from vehicle_handling import drive_step, reset_motion
         def car():

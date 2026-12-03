@@ -116,7 +116,7 @@ export function engineAudioCandidates(rows,eye,own,limit=4,retained=new Set()){
  return rows.filter(r=>r&&r.id!==own&&r.rpm!==0&&(r.hp??100)>0&&!r.towed&&
   Array.isArray(r.position)&&r.position.length===3&&r.position.every(Number.isFinite))
   .map(row=>({row,distance:Math.hypot(...row.position.map((v,i)=>v-eye[i]))}))
-  .filter(a=>a.distance<52).sort((a,b)=>(a.distance-(retained.has(a.row.id)?3:0))-(b.distance-(retained.has(b.row.id)?3:0)))
+  .filter(a=>a.distance<75).sort((a,b)=>(a.distance-(retained.has(a.row.id)?3:0))-(b.distance-(retained.has(b.row.id)?3:0)))
   .slice(0,limit);
 }
 export function engineNoiseWave(rate){
@@ -135,7 +135,7 @@ export class GameAudio {
       this.greetingReady=c.decodeAudioData(bytes.buffer).then(buffer=>{this.buffers.set('greeting:0',buffer);return true;}).catch(()=>false);
     }if(this.ctx.state!=='running')await this.ctx.resume();if(this.ctx.state==='running'&&this.enabled&&!this.recordingReady)void this.loadEngineRecordings();return this.ctx.state==='running';}catch(error){this.audioError=String(error?.message||error).slice(0,120);return false;}}
   listener(eye,dir){const l=this.ctx?.listener;if(!l)return;try{if(l.positionX){l.positionX.value=eye[0];l.positionY.value=eye[1];l.positionZ.value=eye[2];l.forwardX.value=dir[0];l.forwardY.value=dir[1];l.forwardZ.value=dir[2];l.upX.value=0;l.upY.value=1;l.upZ.value=0;}else{l.setPosition(...eye);l.setOrientation(...dir,0,1,0);}}catch{}}
-  play(kind,position=null,variant=null,gain=1){const c=this.ctx;if(!this.enabled||!c||c.state!=='running'||this.sources.size>=28)return false;try{const v=kind==='greeting'?0:(variant??this.variant++%4),key=kind+':'+v;let buffer=(kind==='crash-metal'&&gain>.65?this.impactRecordings?.get('crash-metal-heavy'):null)||this.impactRecordings?.get(kind)||this.buffers.get(key);if(kind==='greeting'&&!buffer)return false;if(!buffer){const wave=soundWave(kind,c.sampleRate,v);buffer=c.createBuffer(1,wave.length,c.sampleRate);buffer.copyToChannel(wave,0);this.buffers.set(key,buffer);}const source=c.createBufferSource(),level=c.createGain();source.buffer=buffer;if(kind.startsWith('crash-'))source.playbackRate.value=.88+.08*v+.07*(1-clamp(gain));level.gain.value=(kind==='greeting'?1.5:kind==='shot'?.82:kind==='impact'?.48:kind==='thunder'?.82:kind==='explosion'?1.1:.55)*clamp(gain);source.connect(level);let node=level,panner=null;if(position&&position.every(Number.isFinite)&&c.createPanner){panner=c.createPanner();panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=kind==='explosion'?7:kind.startsWith('crash-')?4:1.2;panner.maxDistance=kind==='explosion'?100:kind.startsWith('crash-')?85:20;panner.rolloffFactor=.8;if(panner.positionX){panner.positionX.value=position[0];panner.positionY.value=position[1];panner.positionZ.value=position[2];}else panner.setPosition(...position);level.connect(panner);node=panner;}node.connect(this.master);if(kind==='shot'||kind==='impact'||kind==='door'||kind==='explosion'||kind.startsWith('crash-'))node.connect(this.reverb);this.sources.add(source);source.onended=()=>{this.sources.delete(source);source.disconnect();level.disconnect();panner?.disconnect();};source.start();return true;}catch{return false;}}
+  play(kind,position=null,variant=null,gain=1){const c=this.ctx;if(!this.enabled||!c||c.state!=='running'||this.sources.size>=28)return false;try{const v=kind==='greeting'?0:(variant??this.variant++%4),key=kind+':'+v;let buffer=(kind==='crash-metal'&&gain>.65?this.impactRecordings?.get('crash-metal-heavy'):null)||this.impactRecordings?.get(kind)||this.buffers.get(key);if(kind==='greeting'&&!buffer)return false;if(!buffer){const wave=soundWave(kind,c.sampleRate,v);buffer=c.createBuffer(1,wave.length,c.sampleRate);buffer.copyToChannel(wave,0);this.buffers.set(key,buffer);}const source=c.createBufferSource(),level=c.createGain();source.buffer=buffer;if(kind.startsWith('crash-'))source.playbackRate.value=.88+.08*v+.07*(1-clamp(gain));level.gain.value=(kind==='greeting'?1.5:kind==='shot'?.82:kind==='impact'?.48:kind==='thunder'?.82:kind==='explosion'?1.1:.55)*clamp(gain);source.connect(level);let node=level,panner=null;if(position&&position.every(Number.isFinite)&&c.createPanner){panner=c.createPanner();panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=kind==='shot'?8:kind==='explosion'?7:kind.startsWith('crash-')?4:1.2;panner.maxDistance=kind==='shot'?150:kind==='explosion'?100:kind.startsWith('crash-')?85:20;panner.rolloffFactor=.8;if(panner.positionX){panner.positionX.value=position[0];panner.positionY.value=position[1];panner.positionZ.value=position[2];}else panner.setPosition(...position);level.connect(panner);node=panner;}node.connect(this.master);if(kind==='shot'||kind==='impact'||kind==='door'||kind==='explosion'||kind.startsWith('crash-'))node.connect(this.reverb);this.sources.add(source);source.onended=()=>{this.sources.delete(source);source.disconnect();level.disconnect();panner?.disconnect();};source.start();return true;}catch{return false;}}
   weather(rain,sheltered=false,thunder=false){
     const c=this.ctx;if(!this.enabled||!c||c.state!=='running'){this.stopWeather();return;}
     const intensity=clamp(rain);if(thunder)this.play('thunder',null,null,sheltered?.46:.85);
@@ -214,7 +214,7 @@ export class GameAudio {
     filter.type='lowpass';filter.frequency.value=inside?2900:8500;filter.Q.value=.4;level.gain.value=0;
     filter.connect(level);
     if(panner){
-      panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=3;panner.maxDistance=52;panner.rolloffFactor=1;
+      panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=5;panner.maxDistance=75;panner.rolloffFactor=.8;
       level.connect(panner);panner.connect(this.master);
     }else level.connect(this.master);
     const voice={bank,spatial,inside,filter,level,panner,nodes:[filter,level,...(panner?[panner]:[])],recordings:[],sources:[],last:-Infinity};
@@ -256,12 +256,15 @@ export class GameAudio {
     }
     if(now-voice.last<.035)return;voice.last=now;
     const mix=recordedEngineMix(row,voice.bank.centers,voice.bank.family,throttle),smooth=(p,v,t=.065)=>p.setTargetAtTime(v,now,t);
+    const elapsed=voice.lastDistanceAt===undefined?0:now-voice.lastDistanceAt;
+    const radial=voice.spatial&&elapsed>.01&&elapsed<.5?Math.max(-55,Math.min(55,(distance-voice.lastDistance)/elapsed)):0;
+    const doppler=343/(343+radial);voice.lastDistance=distance;voice.lastDistanceAt=now;
     for(let i=0;i<voice.recordings.length;i++){
-      const n=voice.recordings[i];smooth(n.source.playbackRate,mix[i].rate,.045);smooth(n.gain.gain,mix[i].gain,.055);
+      const n=voice.recordings[i];smooth(n.source.playbackRate,mix[i].rate*doppler,.045);smooth(n.gain.gain,mix[i].gain,.055);
     }
     const load=clamp(Number.isFinite(row.engineLoad)?row.engineLoad:Math.abs(throttle));
     smooth(voice.filter.frequency,voice.inside?2200+load*1300:5400+load*3400,.12);
-    smooth(voice.level.gain,voice.spatial?.67*clamp((52-distance)/14):1,.08);
+    smooth(voice.level.gain,voice.spatial?.85*clamp((75-distance)/20):1,.08);
     if(voice.tyre){
       const speed=Math.abs(Number(row.speed)||0);
       // The recording is rubber on hard pavement, not grass or gravel.
@@ -272,7 +275,8 @@ export class GameAudio {
         slip=Math.max(slip,clamp(row.wheelSkid[i]||0));spin=Math.max(spin,clamp(row.wheelSpin?.[i]||0));
        }
       }
-      smooth(voice.tyre.gain.gain,slip*slip*Math.max(clamp(speed/4),spin)*.36,.05);
+      const skid=Math.max(slip,spin*.85);
+      smooth(voice.tyre.gain.gain,skid*skid*Math.max(clamp(speed/4),spin)*.46,.05);
       smooth(voice.tyre.source.playbackRate,.90+clamp(Math.max(speed,spin*12)/24)*.22,.10);
     }
   }

@@ -1,6 +1,7 @@
 """Shared, bounded creative world. Account IDs and private room state never leave the server."""
 import hashlib,json,math,secrets,sqlite3,threading,time,logging
 from contextlib import closing
+from collections import deque
 from pathlib import Path
 from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
@@ -198,6 +199,7 @@ class FreeWorld:
     def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None,native_buildings=None):
         self.path=Path(path)/'free_world.sqlite3';self.clock=clock
         self.lock=threading.RLock();self.players={};self.blocks={};self.revision=0
+        self.shot_events=deque(maxlen=256);self.shot_sequence=0
         self._simulation_active=False;self._simulation_thread=None
         self._simulation_stop=threading.Event()
         self._tick_overruns=0;self._tick_late_ms=0.;self._tick_count=0
@@ -647,6 +649,14 @@ class FreeWorld:
         if revision<0:
             out['terrain']=self.terrain.doc
             out['terrainVisual']=self.terrain.visual_packet()
+        # Short-lived authoritative audiovisual events. No identity data,
+        # no audio upload and no replay after initial connection.
+        event_now=self.clock()
+        out['shotCursor']=self.shot_sequence
+        out['shotEvents']=[{**event,'age':max(0.,event_now-event['at'])}
+                           for event in self.shot_events
+                           if event_now-event['at']<=1.5 and event['slot']!=row['slot']
+                           and math.dist(event['shot']['origin'],row['position'])<=180.]
         out['wounds']=list(row.get('wounds',[]))
         out['terrainEdits']=list(self.earth_edits.items())
         out['vehicle']=row.get('vehicle')
@@ -1200,6 +1210,9 @@ class FreeWorld:
                 # Movement and game action in one validated request.
                 corrected=self.update(row,data,now) if data.get('syncMove') is True else False
                 notice,shot=self.pulse(player,row,data,now);row['seen']=now
+                if notice!='Spawn-Schutz aktiv':
+                    self.shot_sequence+=1
+                    self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':row['weapon'],'shot':shot,'at':now})
                 return {**self.snapshot(player,row,data.get('revision'),corrected=corrected,notice=notice,scene_epoch=data.get('sceneEpoch')),'shot':shot}
             else:raise CaptureError('Unbekannte Free-World-Aktion',400)
             row['seen']=now

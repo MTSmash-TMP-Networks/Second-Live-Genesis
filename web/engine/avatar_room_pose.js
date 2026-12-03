@@ -403,7 +403,7 @@ export function updateRoomAvatarProp(root,models,kind){
  const goal=new THREE.Vector3(right.x*.48,right.y-.23*h,-.23*h);
  if(kind==='pistol'){goal.x=right.x*.85;goal.y=right.y-.23*h;goal.z=-.42*h;}
  const forwardRight=new THREE.Vector3(0,-.8,-.6).normalize(),normalRight=new THREE.Vector3(-sign,0,0);
- const wrist=posePropPalm(root,rig,'Right',goal,forwardRight,normalRight)||hand;
+ let wrist=posePropPalm(root,rig,'Right',goal,forwardRight,normalRight)||hand;
  const holder=entry.holder;holder.position.copy(wrist);holder.rotation.set(-.09,-sign*.12,0);
  if(entry.grips.left){
   const offset=entry.grips.left.clone().sub(entry.grips.right);
@@ -424,8 +424,20 @@ export function updateRoomAvatarProp(root,models,kind){
    entry.gripFit={rig,relative,reach:maxReach,yaw:bestYaw,pitch:bestPitch};
   }
   holder.rotation.set(entry.gripFit.pitch,entry.gripFit.yaw,0);
-  const target=offset.applyEuler(holder.rotation).add(wrist);
+  const rotatedOffset=offset.applyEuler(holder.rotation);
+  // Fit the supporting wrist, not just the palm, within the actual two-bone
+  // reach. Translate the main grip toward the supporting shoulder if needed;
+  // the rendered model follows that palm without any scaling.
   const forwardLeft=new THREE.Vector3(sign*.45,.2,-.87).normalize().applyEuler(holder.rotation),normalLeft=new THREE.Vector3(0,1,0).applyEuler(holder.rotation);
+  let target=rotatedOffset.clone().add(wrist);
+  const reach=maxReach+.005,palm=palmLength(root,rig,'Left');
+  for(let i=0;i<2;i++){
+   const delta=target.clone().addScaledVector(forwardLeft,-palm).sub(left),distance=delta.length();
+   if(distance<=reach)break;
+   goal.addScaledVector(delta,-Math.min(.22,distance-reach+.012)/distance);
+   wrist=posePropPalm(root,rig,'Right',goal,forwardRight,normalRight)||wrist;
+   holder.position.copy(wrist);target=rotatedOffset.clone().add(wrist);
+  }
   const actual=posePropPalm(root,rig,'Left',target,forwardLeft,normalLeft);
   holder.userData.supportError=actual?actual.distanceTo(target):null;
  }else holder.userData.supportError=null;
