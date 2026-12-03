@@ -5,8 +5,11 @@
 - Special visitor arrives as a taxi passenger with a separate NPC driver, exits at a clear curb and releases the taxi to its usual route.
 - Bound blocked dropoff dwell to three seconds; exclude taxis from later scripted vehicle takeover.
 - Reuse existing traffic and cached passenger seating; add arrival and departure regression coverage.
+- Fix browser input suppressing throttle while Space was pressed; W + Space now reaches the stationary burnout solver. Preserve focus-loss braking and ordinary handbrake.
+- Measure actual fitted GLB wheel volumes, including suspension travel, for independent game tire damage. Add burst event, drive-axle heat and repair integration tests.
+- Apply burst-related speed limitation to wheeled cars, add damage indications and repair prompts even with full body HP, and render bounded rim sparks without fresh rubber tracks.
 
-## 0.15.79 (candidate)
+## 0.15.79
 
 - Connect vehicle impacts to individually persistent, directionally toppled construction fences. Settled panels remain visible and traversable; they are not simulated as freely sliding rigid bodies.
 - Measure the original lower site-cabin door and open/closed collision tiles during the full model build; synchronize E interaction and reject blocked door motion.
