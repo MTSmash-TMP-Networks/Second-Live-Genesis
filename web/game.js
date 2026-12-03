@@ -936,10 +936,12 @@ function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).fi
 function freeWalkBlocked(s,x,y,z,height=1.6){return freeBlocked(freeObstacles(s),x,y,z,height)||vehicleBlocked(s.vehicles,x,y,z,height)||vehicleBlocked(s.serviceVehicles,x,y,z,height);}
 function freeVehicleTarget(s){return s&&!freeHeld&&!s.seat&&!s.vehicle?nearestVehicle(s.vehicles.concat((s.serviceVehicles||[]).filter(v=>v.phase==='idle')),player):null;}
 function vehicleFireActive(v){return v?.condition==='burning'||v?.condition==='exploded'&&(v.explosionAge??0)<12;}
+function tireDamageCount(v){return (v?.wheelBurst||[]).filter(Boolean).length;}
+function vehicleNeedsRepair(v){return !!v&&((v.hp??100)<100||tireDamageCount(v)>0);}
 function vehicleConditionLabel(v){
  if(v?.condition==='sinking')return 'SINKT – AUSSTEIGEN';
  if(v?.condition==='submerged'||v?.condition==='flooded')return 'Wasserschaden';
- return v?.condition==='burning'?'BRENNT – AUSSTEIGEN':v?.condition==='exploded'?(vehicleFireActive(v)?'Brennendes Wrack':'Ausgebrannt'):v?.condition==='heavy-smoke'?'Schwer beschädigt':v?.condition==='smoke'?'Motor raucht':v?.condition==='damaged'?'Beschädigt':'';
+ return v?.condition==='burning'?'BRENNT – AUSSTEIGEN':v?.condition==='exploded'?(vehicleFireActive(v)?'Brennendes Wrack':'Ausgebrannt'):v?.condition==='heavy-smoke'?'Schwer beschädigt':v?.condition==='smoke'?'Motor raucht':v?.condition==='damaged'?'Beschädigt':tireDamageCount(v)?tireDamageCount(v)+' Reifen geplatzt':'';
 }
 function freeTarget(includeBroken=false){
  if(!freeState)return null;
@@ -1192,7 +1194,7 @@ async function leaveFreeWorld(){
 function freeDriveInput(){
  if(!canPlay()||document.hidden||!document.hasFocus()||freeState?.editing)return [0,0];
  const clamp=x=>Math.max(-1,Math.min(1,x));
- return [keys.has('Space')?0:clamp(Number(keys.has('KeyW'))-Number(keys.has('KeyS'))+touchMove[1]),clamp(Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+touchMove[0])];
+ return [clamp(Number(keys.has('KeyW'))-Number(keys.has('KeyS'))+touchMove[1]),clamp(Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+touchMove[0])];
 }
 function freeHandbrake(){return !canPlay()||document.hidden||!document.hasFocus()||!!freeState?.editing||keys.has('Space');}
 function freeArmInput(){const active=canPlay()&&!document.hidden&&document.hasFocus()&&!freeState?.editing;const axis=(a,b)=>active?Number(keys.has(a))-Number(keys.has(b)):0;return {arm:[axis('KeyR','KeyF'),axis('KeyT','KeyG'),axis('KeyY','KeyH')],bucketAction:active?(keys.has('KeyJ')?'dig':keys.has('KeyK')?'dump':keys.has('KeyL')?'interact':null):null};}
@@ -1278,7 +1280,7 @@ async function freeEdit(op,weapon=null,mode='place'){
    const door=freeDoorTarget(s);if(!door||door.id!==aimedDoor.id)return;extra={id:door.id};
   }else if(op==='repair'){
    const car=s.vehicles?.length?freeVehicleTarget(s):null;
-   if(car&&(car.hp??100)<100&&Math.abs(car.speed)<.5){if(vehicleFireActive(car)){$('notice').textContent='Fahrzeug brennt – Abstand halten';return;}action='vehicle_repair';extra={id:car.id};}
+   if(vehicleNeedsRepair(car)&&Math.abs(car.speed)<.5){if(vehicleFireActive(car)){$('notice').textContent='Fahrzeug brennt – Abstand halten';return;}action='vehicle_repair';extra={id:car.id};}
    else{
     const serviceCar=(s.serviceVehicles||[]).filter(v=>(v.hp??100)<100&&Math.abs(v.speed||0)<.5).find(v=>Math.hypot(v.position[0]-player.x,v.position[2]-player.z)<3.2);
     const b=freeRepairTarget(s,mode==='whole')||serviceCar;if(!b)return;
@@ -1390,7 +1392,7 @@ function updateFreeHint(vr=false){
  document.body.classList.toggle('free-notice',playing&&!!msg&&now<freeNoticeUntil);
  if(s.vehicle){
   $('interaction-prompt').hidden=!playing||!vehicleHintVisible(s,now);$('interaction-name').textContent='Fahrzeug · '+Math.round(Math.abs(s.vehicles.find(v=>v.id===s.vehicle)?.speed||0)*3.6)+' km/h';
-  $('interaction-actions').textContent=s.vehicles.find(v=>v.id===s.vehicle)?.kind==='excavator'?'W/S: Fahren · A/D: Drehen · R/F: Arm · T/G: Stiel · Y/H: Schaufel · J: Graben · K: Abladen · L: Objekt bewegen · E: Aussteigen':'W: Gas · S: Bremsen / Rückwärts · A/D: Lenken · Leertaste: Handbremse · V: Innen-/GTA-Ansicht · Maus: Rundumblick · C: Zentrieren · E: Aussteigen';
+  $('interaction-actions').textContent=s.vehicles.find(v=>v.id===s.vehicle)?.kind==='excavator'?'W/S: Fahren · A/D: Drehen · R/F: Arm · T/G: Stiel · Y/H: Schaufel · J: Graben · K: Abladen · L: Objekt bewegen · E: Aussteigen':'W: Gas · S: Bremsen / Rückwärts · A/D: Lenken · Leertaste: Handbremse · W + Leertaste: Burnout im Stand · V: Innen-/GTA-Ansicht · Maus: Rundumblick · C: Zentrieren · E: Aussteigen';
   $('touchInteract').textContent='Aussteigen';$('touchInteract').disabled=!playing||s.editing;
   for(const id of ['touchRepair','touchFire','touchReload','touchJump','touchSprint','touchCrouch','touchSecondary'])$(id).disabled=true;
   $('touchSecondary').hidden=$('touchZoom').hidden=$('held-model-size').hidden=$('touchRotateLeft').hidden=$('touchRotateRight').hidden=true;
@@ -1403,7 +1405,7 @@ function updateFreeHint(vr=false){
   $('touchSecondary').hidden=$('touchZoom').hidden=$('held-model-size').hidden=$('touchRotateLeft').hidden=$('touchRotateRight').hidden=true;
   $('cross').classList.toggle('actionable',playing);$('hint').textContent='Free World · E: Aufstehen';updateFreeUI();return;
  }
- const vehicle=freeVehicleTarget(s),carFix=!!vehicle&&(vehicle.hp??100)<100&&!vehicleFireActive(vehicle)&&Math.abs(vehicle.speed)<.5;
+ const vehicle=freeVehicleTarget(s),carFix=vehicleNeedsRepair(vehicle)&&!vehicleFireActive(vehicle)&&Math.abs(vehicle.speed)<.5;
  const h=freeHeld,exit=!h&&freeExitAt(playerEye(),dir()),gate=!h&&!exit&&freeSecretDoorAt(playerEye(),dir(),freeObstacles(s)),light=!h&&!exit&&!gate?freeLightTarget(s):null,door=!h&&!exit&&!gate&&!light?freeDoorTarget(s):null,chair=!h&&!exit&&!gate&&!light&&!door?freeChairTarget(s):null,target=!h&&!exit&&!gate&&!light&&!door&&!chair?freeTarget(true):null,own=freeOwn(target),candidate=playing&&h?freeCandidate(h):null;
  const building=h?.kind==='block'&&!h.id,removeTarget=building?freeTarget(true):null,canRemove=building&&freeOwn(removeTarget)&&!removeTarget.model;
  const wholeFix=!h&&!exit&&!gate?freeRepairTarget(s,true):null,fix=['building-part','service-part'].includes(wholeFix?.kind)&&wholeFix.stage===0?null:wholeFix;
