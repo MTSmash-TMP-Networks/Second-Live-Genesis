@@ -584,6 +584,7 @@ def walker_overlap(a,s,part):
         b,d=part['bounds'];foot=a[1]-.015
         if not all(x<y+v-1e-8 and x+u>y+1e-8 for x,u,y,v in zip(a,s,b,d)):return False
         cx,cz=a[0]+s[0]/2,a[2]+s[2]/2
+        radius=min(s[0],s[2])/2
         for q in part['pieces']:
             p,t=q['bounds'];top=p[1]+t[1]
             if top<=foot+.301:continue
@@ -593,7 +594,13 @@ def walker_overlap(a,s,part):
             if (q.get('cabinTread') and t[1]<=.151 and top<=foot+.55 and
                 not (p[0]-.008<=cx<=p[0]+t[0]+.008 and p[2]-.008<=cz<=p[2]+t[2]+.008)):
                 continue
-            if prism_overlap(a,s,q):return True
+            if part.get('cabinTile'):
+                # A round 50 cm standing body, not the four artificial
+                # corners of a box. Keep actual vertical walls solid.
+                if a[1]>=top-1e-8 or a[1]+s[1]<=p[1]+1e-8:continue
+                dx=max(p[0]-cx,0.,cx-p[0]-t[0]);dz=max(p[2]-cz,0.,cz-p[2]-t[2])
+                if dx*dx+dz*dz<radius*radius-1e-8:return True
+            elif prism_overlap(a,s,q):return True
         return False
     if 'stairAxis' not in part:
         if part.get('nativeFloor') and part.get('stairLanding'):
