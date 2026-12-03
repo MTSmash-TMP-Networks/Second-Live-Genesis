@@ -19,7 +19,7 @@ export function rainLoopWave(rate){
   return wave;
 }
 export function soundWave(kind,rate,variant=0){
-  const duration={shot:.32,click:.07,reload:.15,impact:.19,phone:.10,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'repair-hammer':.23}[kind]||.1;
+  const duration={shot:.32,click:.07,reload:.15,impact:.19,phone:.10,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'crash-air':1.25,'repair-hammer':.23}[kind]||.1;
   const out=new Float32Array(Math.ceil(rate*duration)),noise=rand(7641+variant*7919+kind.length*71);let low=0,rumble=0,bass=0;
   for(let i=0;i<out.length;i++){
     const t=i/rate,n=noise();low=.86*low+.14*n;let v;
@@ -39,7 +39,8 @@ export function soundWave(kind,rate,variant=0){
       rumble+=(n-rumble)*.035;bass+=(n-bass)*.009;
       const body=(.85*rumble+1.25*bass)*Math.exp(-t*12)+.25*Math.sin(2*Math.PI*(57+variant*9)*t)*Math.exp(-t*19);
       const rattle=.18*(n-low)*(Math.exp(-Math.abs(t-.09)*42)+.45*Math.exp(-Math.abs(t-.24)*28));
-      if(kind==='crash-tire')v=.65*(n-low)*Math.exp(-t*48)+.28*n*Math.exp(-t*6);
+      if(kind==='crash-air')v=.31*(n-low)*Math.exp(-t*3.4);
+      else if(kind==='crash-tire')v=.65*(n-low)*Math.exp(-t*48)+.28*n*Math.exp(-t*6);
       else if(kind==='crash-fence')v=body*.35+rattle*2+.34*(n-low)*Math.exp(-t*16)+.28*Math.sin(2*Math.PI*630*t)*Math.exp(-t*11);
       else if(kind==='crash-metal')v=body+.57*(n-low)*Math.exp(-t*24)+rattle+.19*Math.sin(2*Math.PI*(387+variant*61)*t)*Math.exp(-t*8)+.11*Math.sin(2*Math.PI*921*t)*Math.exp(-t*14);
       else if(kind==='crash-wood')v=body+.47*(n-low)*(Math.exp(-t*32)+.52*Math.exp(-Math.abs(t-.13)*58)+.35*Math.exp(-Math.abs(t-.35)*34))+.22*low*Math.exp(-t*4)*Math.sin(8*t)**2;
@@ -154,7 +155,7 @@ export class GameAudio {
     if(this.recordingReady)return this.recordingReady;
     const c=this.ctx;if(!c||typeof fetch!=='function'||Date.now()<(this.recordingRetryAt||0))return Promise.resolve([]);
     this.recordingStatus='lädt';
-    const expected=new Set(['driving','tyre','muscle','truck','crash-metal','crash-metal-heavy','crash-stone','crash-wood','crash-glass','crash-fence','crash-tire',...['inside','outside'].flatMap(p=>['idle','low','mid','high'].map(b=>p+'-'+b))]);
+    const expected=new Set(['driving','tyre','muscle','truck','crash-metal','crash-metal-heavy','crash-stone','crash-wood','crash-glass','crash-fence','crash-tire','crash-air',...['inside','outside'].flatMap(p=>['idle','low','mid','high'].map(b=>p+'-'+b))]);
     this.recordingReady=(async()=>{
       const request=async(url,options)=>{
         const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
