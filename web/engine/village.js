@@ -73,9 +73,18 @@ export function fitConstructionPart(raw,part){
  clone.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));
  aligned.add(clone);aligned.scale.setScalar(part.scale);
  root.add(aligned);root.position.set(...part.position);root.rotation.y=part.yaw||0;root.updateMatrixWorld(true);
+ if(part.fallSign)poseFallenFence(root,part,1);
  root.name='Original construction / '+part.asset;
  root.traverse(o=>{if(o.isMesh){o.castShadow=!o.material?.transparent;o.receiveShadow=true;}});
  return root;
+}
+function poseFallenFence(root,part,t){
+ root.rotation.order='YXZ';
+ root.rotation.x=(part.fallSign<0?-1:1)*Math.PI/2*t;
+ root.position.y=part.position[1];root.updateMatrixWorld(true);
+ const b=new THREE.Box3().setFromObject(root);
+ root.position.y+=Math.max(0,part.position[1]-b.min.y);
+ root.updateMatrixWorld(true);
 }
 export class VillageView{
  constructor(scene,{stableLighting=false,originalOnly=false}={}){
@@ -247,6 +256,11 @@ export class VillageView{
  }
  step(dt){
   this.forest.step(dt);
+  const falls=this.constructionFalls;
+  if(falls?.length){
+   for(const f of falls){f.age=Math.min(.65,f.age+Math.max(0,dt));poseFallenFence(f.root,f.part,Math.sin(f.age/.65*Math.PI/2));}
+   if(falls.every(f=>f.age>=.65)){this.constructionKey='';this.setConstruction(this.constructionRow);}
+  }
   const t=1-Math.exp(-Math.max(0,dt)*10);
   for(const e of this.buildings.values()){
    if(e.nativeOnly){poseNativeDoors(e.nativeDoors,e.nativeDoorOpen,t,e.nativeDoorDestroyed);continue;}
@@ -348,8 +362,10 @@ export class VillageView{
  updateConstructionSurface(){const mesh=this.constructionSurface;if(!mesh||!this.terrain)return;const a=mesh.geometry.attributes.position;for(let i=0;i<a.count;i++){a.setY(i,terrainHeight(this.terrain,a.getX(i)+mesh.position.x,a.getZ(i)+mesh.position.z)+.018-mesh.position.y);}a.needsUpdate=true;mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingSphere();}
  setConstruction(row){
   const key=row?JSON.stringify([row.bounds,row.parts]):'';
-  if(key===this.constructionKey)return;
-  this.constructionKey=key;this.constructionRow=row;
+  const previous=new Map((this.constructionRow?.parts||[]).map(p=>[p.id,p]));
+  this.constructionRow=row;
+  if(key===this.constructionKey){poseNativeDoors(this.constructionCabinDoors,row?.door?.open);return;}
+  this.constructionKey=key;this.constructionCabinDoors=[];this.constructionFalls=[];
   for(const item of this.constructionOwned)item.dispose?.();
   this.constructionOwned=[];this.constructionRoot.clear();this.constructionSurface=null;
   if(!row)return;
@@ -364,15 +380,36 @@ export class VillageView{
    const groups=new Map();
    for(const p of row.parts||[]){
     // The original excavator is now owned exclusively by TrafficView.
-    if(p.asset==='construction-excavator'||p.hp<=0)continue;
+    if(p.asset==='construction-excavator'||(p.hp<=0&&!p.fallSign))continue;
     if(!/^construction-(frame|fence|cabin)$/.test(p.asset)||!/^([a-f0-9]{64})$/.test(p.hash))throw Error('Invalid construction asset record');
     const id=p.asset+':'+p.hash;if(!groups.has(id))groups.set(id,[]);groups.get(id).push(p);
    }
    for(const parts of groups.values()){
     const raw=await this.constructionAsset(parts[0]);
     if(this.constructionKey!==key)return;
-    const roots=parts.map(p=>fitConstructionPart(raw,p));
-    if(roots.length===1){this.constructionRoot.add(roots[0]);continue;}
+    const standing=[];
+    for(const p of parts){
+     if(p.fallSign&&previous.has(p.id)&&!previous.get(p.id).fallSign){
+      const root=fitConstructionPart(raw,{...p,fallSign:0});this.constructionRoot.add(root);this.constructionFalls.push({root,part:p,age:0});
+     }else standing.push(p);
+    }
+    const roots=standing.map(p=>fitConstructionPart(raw,p));
+    if(!roots.length)continue;
+    if(roots.length===1){
+     this.constructionRoot.add(roots[0]);
+     if(parts[0].asset==='construction-cabin'&&this.constructionRow?.door){
+      const door=this.constructionRow.door;
+      const root=roots[0],position=root.position.clone();
+      // The build measured repairs in the fitted model's local metric
+      // coordinates. Use the same coordinates before mounting the leaf.
+      root.position.set(0,0,0);root.updateMatrixWorld(true);
+      for(const spec of door.repairs||[])this.constructionOwned.push(...applyNativeAperture(root,spec));
+      root.position.copy(position);root.updateMatrixWorld(true);
+      this.constructionCabinDoors=mountNativeDoors(root,{axis:door.axis,side:door.side,kind:'house',motion:door.motion,names:door.names||['door_lower']});
+      poseNativeDoors(this.constructionCabinDoors,door.open);
+     }
+     continue;
+    }
     // Many fence panels: one draw call per authored mesh/material, rather
     // than one draw call for every panel. Share the original GPU resources.
     const lists=roots.map(r=>{const out=[];r.traverse(o=>{if(o.isMesh)out.push(o);});return out;});

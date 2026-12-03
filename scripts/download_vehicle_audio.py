@@ -29,6 +29,10 @@ PINNED={
 BMW={'inside-idle':401550,'inside-low':401548,'inside-mid':401547,'inside-high':401549,
      'outside-idle':401552,'outside-low':401556,'outside-mid':401555,'outside-high':401551}
 EXTRA={'muscle':('FreeCarSoundsGaming',535037),'truck':('FreeCarSoundsGaming',535044)}
+IMPACTS={'crash-metal':('squareal',237375),'crash-metal-heavy':('magnuswaker',592388),
+         'crash-stone':('dslrguide',321477),'crash-wood':('markdalderup',624150),
+         'crash-glass':('unfa',221528),'crash-fence':('loganzsound',873429),
+         'crash-tire':('DimitrijevicNick',867158),'crash-air':('SamuelGremaud',457442)}
 ALLOWED={'raw.githubusercontent.com','cdn.freesound.org','freesound.org','www.freesound.org'}
 
 def permitted(url):
@@ -130,15 +134,27 @@ def loop_pcm(samples,short=False):
         w.setnchannels(1);w.setsampwidth(2);w.setframerate(RATE);w.writeframes(pcm)
     return out.getvalue()
 
+def impact_pcm(samples):
+    # Preserve the attack; do not loop or crossfade the crash into itself.
+    samples=samples[:RATE*5]
+    peak=max(abs(v) for v in samples)
+    if peak<.003:raise ValueError('Silent impact')
+    fade=min(RATE//100,len(samples)//4)
+    pcm=struct.pack('<%dh'%len(samples),*(round(v*.85/peak*min(1.,(i+1)/fade,(len(samples)-i)/fade)*32767) for i,v in enumerate(samples)))
+    out=io.BytesIO()
+    with wave.open(out,'wb') as w:
+        w.setnchannels(1);w.setsampwidth(2);w.setframerate(RATE);w.writeframes(pcm)
+    return out.getvalue()
+
 def store(out,name,author,sid,data,url):
-    cooked=loop_pcm(decode(data),name=='tyre')
+    cooked=impact_pcm(decode(data)) if name in IMPACTS else loop_pcm(decode(data),name=='tyre')
     file=name+'.wav';(out/file).write_bytes(cooked)
     print('Recorded vehicle audio:',name,len(cooked),'bytes',flush=True)
     return {'name':name,'file':file,'author':author,'source':source_page(author,sid),
             'download':url,'license':'CC0-1.0','licenseUrl':LICENSE,
             'sha256':hashlib.sha256(cooked).hexdigest(),'bytes':len(cooked),
             'sourceSha256':hashlib.sha256(data).hexdigest(),'sampleRate':RATE,
-            'changes':'mono, high-pass 32 Hz, trim/steady excerpt, loop overlap, RMS normalization'}
+            'changes':('mono, high-pass 32 Hz, bounded one-shot, peak normalization' if name in IMPACTS else 'mono, high-pass 32 Hz, trim/steady excerpt, loop overlap, RMS normalization')}
 
 def pinned(out,name,spec):
     author,sid,file,sha=spec;url=MIRROR+file
@@ -165,11 +181,13 @@ def optional(out,name,author,sid):
 def main():
     out=Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
     assets=[pinned(out,name,spec) for name,spec in PINNED.items()]
-    candidates=[(name,'GiocoSound',sid) for name,sid in BMW.items()]+[(name,*spec) for name,spec in EXTRA.items()]
+    candidates=[(name,'GiocoSound',sid) for name,sid in BMW.items()]+[(name,*spec) for name,spec in {**EXTRA,**IMPACTS}.items()]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         assets.extend(v for v in pool.map(lambda spec:optional(out,*spec),candidates) if v)
     # A half-populated RPM bank is never silently treated as a full bank.
     names={a['name'] for a in assets}
+    missing=set(IMPACTS)-names
+    if missing:raise RuntimeError('Required CC0 impact recordings unavailable: '+', '.join(sorted(missing)))
     banks=[p for p in ('inside','outside') if all(p+'-'+band in names for band in ('idle','low','mid','high'))]
     for p in ('inside','outside'):
         if p not in banks:
@@ -177,7 +195,7 @@ def main():
                 if a['name'].startswith(p+'-'):
                     (out/a['file']).unlink();assets.remove(a)
     manifest={'format':'vehicle-audio-v2','assets':assets,'completeBanks':banks,
-              'fallback':'driving','required':['driving','tyre']}
+              'fallback':'driving','required':['driving','tyre',*sorted(IMPACTS)]}
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2))
     print('Vehicle audio: real driving and tyre recordings; complete RPM banks:',banks,
           '; optional family recordings:',[a['name'] for a in assets if a['name'] in EXTRA],flush=True)

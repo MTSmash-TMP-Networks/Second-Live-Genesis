@@ -178,11 +178,11 @@ export function nativeDoorName(name,roller=false){
  const words=n.split(/[^a-z0-9]+/).filter(Boolean);
  return words.includes('door')&&words.some(w=>['front','entry','entrance','main','exterior','external','leaf','panel','slide','sliding','automatic','left','right','l','r','glass'].includes(w));
 }
-export function nativeDoorLeaves(root,{axis='z',side=1,roller=false}={}){
+export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null}={}){
  root.updateWorldMatrix(true,true);
  const bounds=visibleModelBounds(root),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),across=axis==='x'?'z':'x',out=[];
  root.traverseVisible(o=>{
-  if(!nativeDoorName(o.name,roller)||out.some(v=>{for(let p=o.parent;p;p=p.parent)if(p===v.node)return true;return false;}))return;
+  if(!(names?names.includes(String(o.name).toLowerCase().replace(/\.\d{3}$/,'')):nativeDoorName(o.name,roller))||out.some(v=>{for(let p=o.parent;p;p=p.parent)if(p===v.node)return true;return false;}))return;
   const b=visibleModelBounds(o);if(b.isEmpty())return;
   const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
   if(s.y<.85||s.y>(roller?6:3.8)||s[across]<.32||s[across]>(roller?8:4.8)||s[axis]>Math.max(roller?.65:.45,s[across]*(roller?.40:.32)))return;
@@ -195,8 +195,8 @@ export function nativeDoorLeaves(root,{axis='z',side=1,roller=false}={}){
 // Exact original nodes are reparented to transform-only pivots. No new
 // geometry or materials are introduced. Roll-up leaves compress towards
 // their original top edge instead of cutting the walls of the whole garage.
-export function mountNativeDoors(root,{axis='x',side=1,kind='house',motion=1}={}){
- const roller=kind==='workshop',leaves=nativeDoorLeaves(root,{axis,side,roller}),across=axis==='x'?'z':'x',acrossSign=axis==='x'?-side:side,doors=[];
+export function mountNativeDoors(root,{axis='x',side=1,kind='house',motion=1,names=null}={}){
+ const roller=kind==='workshop',leaves=nativeDoorLeaves(root,{axis,side,roller,names}),across=axis==='x'?'z':'x',acrossSign=axis==='x'?-side:side,doors=[];
  leaves.sort((a,b)=>acrossSign*(a.box.getCenter(new THREE.Vector3())[across]-b.box.getCenter(new THREE.Vector3())[across]));
  for(const [i,leaf] of leaves.entries()){
   const b=leaf.box,s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3()),pivot=new THREE.Group();
@@ -233,8 +233,8 @@ export function poseNativeDoors(doors,open,t=1,destroyed=false){
 // Measure a real passable corridor through the moved original door. Never
 // report a gap under a roof/porch, an adjacent window, or a gap beside a
 // recessed facade as an entrance. The source remains visually untouched.
-export function nativeEntranceProfile(root,width,depth,floor,kind='house'){
- const leaves=nativeDoorLeaves(root,{axis:'z',side:1});
+export function nativeEntranceProfile(root,width,depth,floor,kind='house',doorOptions={}){
+ const leaves=nativeDoorLeaves(root,{axis:'z',side:1,...doorOptions});
  const failed={usable:false,enabled:false,x:0,z:depth/2,width:0,height:floor,floor};
  if(!leaves.length)return failed;
  const b=new THREE.Box3();for(const d of leaves)b.union(d.box);
@@ -244,7 +244,7 @@ export function nativeEntranceProfile(root,width,depth,floor,kind='house'){
  // direction is persisted and reused by the renderer.
  const ray=new THREE.Raycaster(),options=[];
  for(const motion of [1,-1]){
-  const trial=root.clone(true),doors=mountNativeDoors(trial,{axis:'z',side:1,kind,motion});
+  const trial=root.clone(true),doors=mountNativeDoors(trial,{axis:'z',side:1,kind,motion,...doorOptions});
   if(!doors.length)continue;
   poseNativeDoors(doors,true);
   const meshes=visibleMeshes(trial),materials=new Map();
@@ -695,11 +695,101 @@ export function nativeInteriorProfile(root,id,floor){
 // Offline only: voxelize real triangle surfaces, not the whole shell.
 // Fine vertical cells support shallow floor edges; compact horizontally
 // into small tiles. No extra visual geometry is ever allocated in-browser.
-export function constructionFrameColliders(root){
+// Measure the actual lower cabin entrance and both physical door states at build time.
+// Prepare only the measured entrance of the pinned site cabin, preserving
+// every surrounding original mesh, material and UV. Probe after moving the
+// actual leaf; if a fixed skin crosses the doorway, cut just that aperture.
+export function constructionCabinProfile(root){
+ root.updateWorldMatrix(true,true);
+ const outer=visibleModelBounds(root),size=outer.getSize(new THREE.Vector3()),center=outer.getCenter(new THREE.Vector3());
+ const candidates=[],norm=n=>String(n||'').toLowerCase().replace(/\.\d{3}$/,'');
+ root.traverseVisible(node=>{
+  const name=norm(node.name);
+  if(name!=='door_lower')return; // verified original main entrance; do not select a toilet or partial leaf
+  const b=visibleModelBounds(node),s=b.getSize(new THREE.Vector3());
+  if(!b.isEmpty())console.log('Cabin door candidate:',node.name,b.min.toArray(),s.toArray());
+  if(b.isEmpty()||b.min.y>outer.min.y+Math.max(.8,size.y*.18)||s.y<1.6||s.y>3.1)return;
+  const axis=s.x<s.z?'x':'z',across=axis==='x'?'z':'x';
+  if(s[across]<.66||s[across]>2.5||s[axis]>.45)return;
+  const side=b.getCenter(new THREE.Vector3())[axis]>=center[axis]?1:-1;
+  if(Math.abs(b.getCenter(new THREE.Vector3())[axis]-center[axis])<size[axis]*.06)return;
+  candidates.push({name,axis,side,b,priority:/lower|ground|entry|entrance/.test(name)?1:0});
+ });
+ candidates.sort((a,b)=>b.priority-a.priority||a.b.min.y-b.b.min.y);
+ const ray=new THREE.Raycaster(),opts=[];
+ for(const candidate of candidates){
+  const {name,axis,side,b}=candidate,across=axis==='x'?'z':'x',names=[name],s=b.getSize(new THREE.Vector3());
+  const floor=b.min.y,front=side>0?b.max[axis]:b.min[axis];
+  // Use the leaf itself as reference, not the outer bounds of stairs,
+  // railings, roof overhangs or a second stacked cabin.
+  const scan=trial=>{
+   const meshes=visibleMeshes(trial),materials=new Map(),good=[],blockers=new Set();
+   for(const mesh of meshes)for(const m of Array.isArray(mesh.material)?mesh.material:[mesh.material])if(m&&!materials.has(m)){materials.set(m,m.side);m.side=THREE.DoubleSide;}
+   try{
+    for(let u=b.min[across]+.055;u<=b.max[across]-.055+1e-6;u+=.035){
+     let clear=true;
+     for(const y of [.22,.80,1.52]){
+      const p=new THREE.Vector3(),d=new THREE.Vector3();
+      p[axis]=front+side*.65;p[across]=u;p.y=floor+y;d[axis]=-side;
+      ray.set(p,d);ray.near=0;ray.far=.65+s[axis]+.72;
+      const hit=ray.intersectObjects(meshes,false).find(h=>h.face);
+      if(hit){clear=false;blockers.add(hit.object.name);}
+     }
+     if(clear)good.push(u);
+    }
+   }finally{for(const [m,v] of materials)m.side=v;}
+   let width=0,run=0,last=null;
+   for(const u of good){run=last!==null&&u-last<.054?run+.035:.035;width=Math.max(width,run);last=u;}
+   return {width,blockers:[...blockers]};
+  };
+  const makeRepairs=()=>{
+   const lo=b.min.toArray(),hi=b.max.toArray(),ai=axis==='x'?0:2,ui=axis==='x'?2:0;
+   // Narrow bounded cut only within the original door perimeter and the
+   // nearby wall skin, never a distant interior wall or the cabin floor.
+   lo[ui]+=.018;hi[ui]-=.018;lo[1]+=.008;hi[1]-=.018;
+   if(side>0){lo[ai]-=.38;hi[ai]+=.075;}else{lo[ai]-=.075;hi[ai]+=.38;}
+   const cut=new THREE.Box3(new THREE.Vector3(...lo),new THREE.Vector3(...hi)),specs=[];
+   root.traverseVisible(mesh=>{
+    if(!mesh.isMesh||!mesh.geometry||!mesh.name||root.getObjectByName(mesh.name)!==mesh)return;
+    for(let p=mesh;p&&p!==root;p=p.parent)if(names.includes(norm(p.name)))return;
+    if(/door|handle|hinge|floor|stair|step|rail|roof|window/i.test(mesh.name))return;
+    if(visibleModelBounds(mesh).intersectsBox(cut))specs.push({node:mesh.name,min:lo.slice(),max:hi.slice()});
+   });
+   return specs.slice(0,12);
+  };
+  const boundedRepairs=makeRepairs();
+  const wallOnly=boundedRepairs.filter(r=>r.node==='cabins_8');
+  for(const repairs of [[],wallOnly,boundedRepairs]){
+   if(!repairs.length&&opts.some(o=>o.name===name))continue;
+   for(const motion of [1,-1]){
+    const trial=root.clone(true);
+    for(const spec of repairs)applyNativeAperture(trial,spec);
+    const doors=mountNativeDoors(trial,{axis,side,motion,names,kind:'house'});if(!doors.length)continue;
+    poseNativeDoors(doors,true);
+    const result=scan(trial);
+    console.log('Cabin entrance probe:',name,axis,side,motion,'cut',repairs.map(r=>r.node),'width',result.width,'blockers',result.blockers);
+    if(result.width>=.58)opts.push({name,names,axis,side,motion,width:result.width,repairs});
+   }
+   if(opts.some(o=>o.name===name))break;
+  }
+ }
+ opts.sort((a,b)=>a.repairs.length-b.repairs.length||b.width-a.width);
+ const best=opts[0];if(!best)return null;
+ const closed=root.clone(true),opened=root.clone(true);
+ for(const spec of best.repairs){applyNativeAperture(closed,spec);applyNativeAperture(opened,spec);}
+ const leaves=nativeDoorLeaves(closed,best);
+ const bounds=leaves.map(({box})=>[box.min.toArray(),box.getSize(new THREE.Vector3()).toArray()]);
+ if(!bounds.length)return null;
+ const doors=mountNativeDoors(opened,{...best,kind:'house'});if(!doors.length)return null;
+ poseNativeDoors(doors,true);opened.updateMatrixWorld(true);
+ return {...best,bounds,closed:constructionFrameColliders(closed,[.10,.10,.10]),opened:constructionFrameColliders(opened,[.10,.10,.10])};
+}
+
+export function constructionFrameColliders(root,step=[.225,.125,.225]){
  root.updateWorldMatrix(true,true);
  const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
  if(box.isEmpty()||![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.1&&v<=35))throw Error('Invalid concrete frame dimensions');
- const step=[.225,.125,.225],origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
+ const origin=box.min.toArray(),dims=size.toArray().map((v,i)=>Math.ceil(v/step[i]));
  const [nx,ny,nz]=dims,tile=16,n=nx*ny*nz;
  if(n>4000000)throw Error('Concrete frame collision budget exceeded');
  const cells=new Uint8Array(n),idx=(x,y,z)=>x+nx*(z+nz*y);

@@ -8,7 +8,7 @@ from village import Village, ROADS
 from village_event import VillageEvent
 from village_structure import prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
-from free_traffic import Traffic, SolidIndex, nearby_solids, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray
+from free_traffic import Traffic, SolidIndex, nearby_solids, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from service_damage import ServiceDamage
@@ -288,14 +288,18 @@ class FreeWorld:
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS construction_earth(site TEXT NOT NULL,idx INTEGER NOT NULL,height INTEGER NOT NULL,PRIMARY KEY(site,idx))')
             db.execute('CREATE TABLE IF NOT EXISTS construction_damage(site TEXT NOT NULL,id TEXT NOT NULL,hp INTEGER NOT NULL,PRIMARY KEY(site,id))')
+            db.execute('CREATE TABLE IF NOT EXISTS construction_fall(site TEXT NOT NULL,id TEXT NOT NULL,sign INTEGER NOT NULL,PRIMARY KEY(site,id))')
+            falls=dict(db.execute('SELECT id,sign FROM construction_fall WHERE site=?',(self.construction_key,)))
             for i,height in db.execute('SELECT idx,height FROM construction_earth WHERE site=?',(self.construction_key,)):
                 if 0<=i<len(self.terrain.heights) and -80<=height<=80:
                     self.terrain.heights[i]=height;self.earth_edits[i]=height
             damage=dict(db.execute('SELECT id,hp FROM construction_damage WHERE site=?',(self.construction_key,)))
         for p in site['parts']+site['colliders']:
             if p['id'] in damage and not p.get('constructionTile'):p['hp']=max(0,min(100,damage[p['id']]))
+        for p in site['parts']:
+            if p['asset']=='construction-fence' and p['hp']==0:self.village.fall_fence(p,falls.get(p['id'],1))
         self.terrain._visual_packet=None
-    def damage_construction(self,identifier,amount):
+    def damage_construction(self,identifier,amount,fall_sign=1):
         site=self.village.construction
         if not site:return False
         p=next((p for p in site['parts'] if p['id']==identifier and p['asset'] in ('construction-fence','construction-cabin') and p['hp']>0),None)
@@ -303,8 +307,10 @@ class FreeWorld:
         p['hp']=max(0,p['hp']-amount)
         for part in site['colliders']:
             if part['id']==identifier:part['hp']=p['hp']
+        if p['hp']==0 and p['asset']=='construction-fence':self.village.fall_fence(p,fall_sign)
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',(self.construction_key,identifier,p['hp']))
+            if p.get('fallSign'):db.execute('INSERT OR REPLACE INTO construction_fall VALUES(?,?,?)',(self.construction_key,identifier,p['fallSign']))
         self.revision+=1;return True
     def excavate(self,c,tip,action):
         site=self.village.construction
@@ -382,6 +388,7 @@ class FreeWorld:
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
              tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open']) for r in buildings),
              tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
+             bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
              self.service_damage.scene_key())
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
@@ -441,6 +448,23 @@ class FreeWorld:
             if self.medical.station:
                 yield self.medical.station['bounds'];yield self.medical.bounds()
         if self.village.regrow(occupied()):self.revision+=1
+    def vehicle_damage_construction(self,position,yaw,speed,vehicle=None):
+        """Apply vehicle contact damage to individual temporary fence panels."""
+        if abs(speed)<2.8:return False
+        site=self.village.construction
+        if not site:return False
+        fence_ids={p['id'] for p in site['parts'] if p['asset']=='construction-fence' and p['hp']>0}
+        hits=[p for p in self.village.construction_solids()
+              if p['id'] in fence_ids and vehicle_solid_intersects(position,yaw,p,vehicle)]
+        changed=False
+        panels={p['id']:p for p in site['parts'] if p['id'] in fence_ids}
+        for part in hits:
+            panel=panels[part['id']]
+            normal=-(math.cos(yaw-panel['yaw']))*speed
+            sign=1 if normal>=0 else -1
+            changed=self.damage_construction(part['id'],min(100,max(25,round(abs(speed)*20))),sign) or changed
+        return changed
+
     def vehicle_damage_trees(self,position,yaw,speed,vehicle=None):
         if abs(speed)<3.2:return False
         changed=False
@@ -844,6 +868,23 @@ class FreeWorld:
 
     def toggle_village_door(self,row,data,now):
         key=data.get('id')
+        site=self.village.construction
+        if site and key==site['id'] and site.get('door'):
+            door=site['door'];opened=not door['open']
+            need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+            eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+            need(any(distance_to_box(eye,*b)<=3.2 for b in door['triggers']),'Tuer ausser Reichweite')
+            tiles=self.village.cabin_colliders(opened)
+            for actor in [*self.players.values(),*self.village.npcs]:
+                if actor.get('vehicle') or actor.get('hp',100)<=0:continue
+                b,d=self.body_box(actor['position'])
+                need(not any(walker_overlap(b,d,t) for t in tiles),'Tuerdurchgang blockiert',409)
+            for car in self.traffic.cars.values():
+                if car.get('towed'):continue
+                need(not any(vehicle_solid_intersects(car['position'],car['yaw'],t,car) for t in tiles),'Tuerdurchgang blockiert',409)
+            self.village.set_cabin_door(opened)
+            self.revision+=1;row['edit_at']=now
+            return 'Tuer geoeffnet' if opened else 'Tuer geschlossen'
         need(isinstance(key,str) and key in self.village.structure.rows,'Tuer nicht vorhanden',404)
         building=self.village.structure.rows[key];door=building['door']
         need(door.get('enabled',True),'Originalmodell hat keine separat bedienbare Tuer',409)
@@ -948,20 +989,23 @@ class FreeWorld:
             if npc['hp']<=0:continue
             t,zone=npc_game_hit(origin,direction,npc,stop)
             if t<stop:stop=t;target_block=None;target_scenery=None;target_npc=npc;target_zone=zone
-        target_vehicle=None;target_driver=None;vehicle_entry=math.inf;scene_limit=stop
+        target_vehicle=None;target_driver=None;tire_slot=None;vehicle_entry=math.inf;scene_limit=stop
         for car in self.traffic.cars.values():
             if car.get('towed'):continue
-            t=vehicle_ray(car,origin,direction,stop,ray_box)
+            body_t=vehicle_ray(car,origin,direction,stop,ray_box)
+            tire_t,slot=vehicle_tire_ray(car,origin,direction,stop,ray_box)
+            wheel_hit=slot is not None and tire_t<=body_t+.12
+            t=tire_t if wheel_hit else body_t
             if t<stop:
                 # Preserve the nearest vehicle as the occluder. Only that
                 # vehicle's seated game avatar can receive the cabin hit.
-                stop=t;vehicle_entry=t;target_vehicle=car;target_driver=None;target_block=None;target_scenery=None;target_npc=None
+                stop=t;vehicle_entry=t;target_vehicle=car;target_driver=None;tire_slot=slot if wheel_hit else None;target_block=None;target_scenery=None;target_npc=None
         for key,other in self.players.items():
             if key==player or other.get('vehicle'):continue
             box,size=self.body_box(other['position'],1.12 if other['stance']=='crouch' else 1.6)
             t=ray_box(origin,direction,box,size,reach)
             if t<stop:stop=t;target=other;target_block=None;target_scenery=None;target_npc=None;target_vehicle=None
-        if target_vehicle is not None:
+        if target_vehicle is not None and tire_slot is None:
             # Cabin targeting is an arcade rule, not a penetration model.
             # Do not let a target behind the nearest car absorb the shot.
             t=driver_game_ray(target_vehicle,origin,direction,min(scene_limit,reach,vehicle_entry+2.6),ray_box)
@@ -991,6 +1035,12 @@ class FreeWorld:
             shot['driverHit']={'id':target_driver['id'],'hp':target_driver.get('driverHp',100),'defeated':defeated}
             return ('Fahrer besiegt' if defeated else 'Fahrer getroffen'),shot
         if target_vehicle is not None:
+            if tire_slot is not None:
+                burst=target_vehicle.setdefault('wheelBurst',[False]*4)
+                if not burst[tire_slot]:
+                    burst[tire_slot]=True;target_vehicle['tireBurstSeq']=target_vehicle.get('tireBurstSeq',0)+1
+                shot['tireHit']={'id':target_vehicle['id'],'wheel':tire_slot}
+                return 'Reifen geplatzt',shot
             point=[v+d*stop for v,d in zip(origin,direction)]
             zone=vehicle_zone(target_vehicle,point)
             self.traffic.hurt(target_vehicle,zone,max(1,round(damage*.5)),now)

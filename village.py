@@ -477,7 +477,7 @@ class Village:
                 break
     def install_construction(self,profiles,occupied=()):
         """Choose a flat roadside parcel without modifying user builds or terrain."""
-        self.construction=None
+        self.construction=None;self._cabin_states=None
         required={'construction-frame','construction-excavator','construction-fence','construction-cabin'}
         if self.terrain is None or not profiles or set(profiles)!=required:return
         # The parcel lies on the village's east side, just south of the
@@ -539,10 +539,32 @@ class Village:
                     self.rows.pop(key);self.regrow_at.pop(key,None)
             excavator=next(p for p in parts if p['asset']=='construction-excavator')
             parts=[p for p in parts if p is not excavator]
-            colliders=[]
+            colliders=[];cabin_door=None
             for p in parts:
+                profile=profiles['construction-cabin'].get('cabinProfile') if p['asset']=='construction-cabin' else None
+                if profile:
+                    origin=p['position']
+                    def move(box):
+                        b,d=box
+                        return [[round(b[i]+origin[i],5) for i in range(3)],d[:]]
+                    def tiles(groups):
+                        return [{'id':p['id']+':cabin:'+str(i),'kind':'construction-part','asset':p['asset'],
+                                 'hp':100,'constructionTile':True,'bounds':move(g['bounds']),
+                                 'pieces':[{'bounds':move(piece['bounds'])} for piece in g['pieces']]}
+                                for i,g in enumerate(groups)]
+                    self._cabin_states=(tiles(profile['closed']),tiles(profile['opened']))
+                    colliders.extend(self._cabin_states[0])
+                    triggers=[]
+                    for box in profile['bounds']:
+                        b,d=move(box)
+                        triggers.append([[v-.12 for v in b],[v+.24 for v in d]])
+                    cabin_door={'enabled':True,'open':False,'bounds':triggers[0],'triggers':triggers,
+                                'axis':profile['axis'],'side':profile['side'],'motion':profile['motion'],
+                                'names':profile.get('names',['door_lower']),'repairs':profile.get('repairs',[])}
+                    p['cabinDoor']=True
+                    continue
                 if p['asset']!='construction-frame':
-                    colliders.append({'id':p['id'],'kind':'construction-part','bounds':p['bounds'],'hp':100});continue
+                    colliders.append({'id':p['id'],'kind':'construction-part','asset':p['asset'],'bounds':p['bounds'],'hp':100});continue
                 origin=p['position']
                 def moved(box):
                     b,d=box
@@ -555,10 +577,36 @@ class Village:
                                       'pieces':[{'bounds':moved(piece['bounds'])} for piece in group['pieces']]})
             self.construction={'id':'village-construction','kind':'construction-site','bounds':bounds,'hp':100,
                                'parts':parts,'excavator':excavator,'colliders':colliders,'gates':[[x+36.5,0.,z+1.],[x+45.,0.,z+14.5]],'label':'Baustelle'}
+            if cabin_door:self.construction['door']=cabin_door
             self.rows[self.construction['id']]=self.construction
             print('Original construction site placed:',x,z,len(parts),'parts',flush=True)
             return
         print('Construction site not placed: no free level roadside parcel; existing builds preserved',flush=True)
+
+    def fall_fence(self,p,sign):
+        if p.get('fallSign'):return
+        sign=1 if sign>=0 else -1
+        p['fallSign']=sign
+        x,y,z=p['position'];angle=p['yaw'];b,d=p['bounds']
+        co,si=abs(math.cos(angle)),abs(math.sin(angle))
+        width=d[0] if co>=si else d[2]
+        depth=d[1]
+        cx=x+math.sin(angle)*sign*depth/2;cz=z+math.cos(angle)*sign*depth/2
+        w=co*width+si*depth;l=si*width+co*depth
+        box=[[cx-w/2,y,cz-l/2],[w,.12,l]]
+        # Low, traversable contact surface; no active rigid-body budget.
+        self.construction['colliders'].append({'id':p['id']+':fallen','kind':'construction-part',
+            'asset':'construction-fence','fallenFence':True,'hp':100,'constructionTile':True,
+            'bounds':box,'pieces':[{'bounds':box}]})
+
+    def cabin_colliders(self,opened):
+        return self._cabin_states[int(opened)] if self._cabin_states else []
+
+    def set_cabin_door(self,opened):
+        site=self.construction
+        site['colliders']=[p for p in site['colliders'] if not (p.get('asset')=='construction-cabin' and p.get('constructionTile'))]+self.cabin_colliders(opened)
+        site['door']={**site['door'],'open':opened}
+        self.door_revision+=1
 
     def construction_solids(self):
         yield from (p for p in (getattr(self,'construction',None) or {}).get('colliders',()) if p['hp']>0)

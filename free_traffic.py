@@ -6,8 +6,8 @@ from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
 from traffic_flow import TrafficFlow
-from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface
-from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body
+from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface, cool_tires
+from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body, wheel_points
 
 STEP=.05
 WIDTH=1.95
@@ -239,6 +239,7 @@ def intersects(position,yaw,box,vehicle=None):
 
 def vehicle_solid_intersects(position,yaw,part,vehicle=None):
     if not isinstance(part,dict):return intersects(position,yaw,part,vehicle)
+    if part.get('fallenFence'):return False
     if not intersects(position,yaw,part['bounds'],vehicle):return False
     if 'pieces' in part:return any(vehicle_solid_intersects(position,yaw,p,vehicle) for p in part['pieces'])
     return not part.get('poly') or prism_overlap(*car_bounds(position,yaw,vehicle),part)
@@ -321,6 +322,17 @@ def vehicle_ray(c,origin,direction,limit,ray_box):
     d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
     w,h,l=vehicle_dimensions(c)
     return ray_box(local,d,[-w/2,vehicle_base(c),-l/2],[w,h,l],limit)
+
+def vehicle_tire_ray(c,origin,direction,limit,ray_box):
+    if c.get('constructionMachine'):return math.inf,None
+    local=vehicle_local(c,origin)
+    a,b=math.cos(c['yaw']),math.sin(c['yaw'])
+    d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
+    best=limit;slot=None
+    for i,(x,z) in enumerate(wheel_points(c)):
+        t=ray_box(local,d,[x-.16,.02,z-.34],[.32,.68,.68],best)
+        if t<best:best=t;slot=i
+    return (best,slot) if slot is not None else (math.inf,None)
 
 def driver_game_ray(c,origin,direction,limit,ray_box):
     """Abstract seated game-avatar target, independent of the vehicle's HP."""
@@ -512,6 +524,7 @@ class Traffic:
         for key in ('sinkingAt','sunkAt','sinkElapsed','sinkStart','sinkTarget','sinkLevel','sinkDepth','sinkDirection'):c.pop(key,None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf,fireAt=None,explodedAt=None)
+        c.pop('wheelBurst',None);c.pop('wheelHeat',None)
         reset_motion(c);c.pop('towRetryAt',None)
         # explosionSeq is monotonic even across repair and respawn.
 
@@ -611,7 +624,7 @@ class Traffic:
         strength=max(0.,-((v[0]-ov[0])*n[0]+(v[1]-ov[1])*n[1]))
         material='metal' if other else 'stone'
         if isinstance(hit,dict):
-            material='metal' if hit.get('kind')=='service-vehicle' else 'wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('windowPane') or hit.get('type') in ('glass','window') else 'stone'
+            material='fence' if hit.get('asset')=='construction-fence' else 'metal' if hit.get('kind')=='service-vehicle' else 'wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('windowPane') or hit.get('type') in ('glass','window') else 'stone'
         self.impact_sound(c,q,material,strength,now)
         if strength<2.8 or now-c['impactAt']<.45:return
         amount=max(1,min(85,round((strength-2.5)*2.1+(strength-2.5)**2*.12)))
@@ -1000,7 +1013,9 @@ class Traffic:
         if amount and c['owner'] is not None:
             changed=world.vehicle_damage_structure(q,angle,speed,c)
             changed=world.vehicle_damage_trees(q,angle,speed,c) or changed
-            if changed:static[:]=self.static(world)
+        if c['owner'] is not None and hasattr(world,'vehicle_damage_construction'):
+            changed=world.vehicle_damage_construction(q,angle,speed,c) or changed
+        if changed:static[:]=self.static(world)
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
         speed=self.pedestrian_contact(world,c,None,q,angle,speed,static,now)
         return True,speed*(.60 if changed else 1.)
@@ -1329,7 +1344,7 @@ class Traffic:
             sim_now=now-(count-i-1)*step
             self.flow.advance(sim_now)
             for c in self.cars.values():
-                if c.get('owner') is None or c.get('towed') or c['hp']<=0:clear_tire_state(c)
+                if c.get('owner') is None or c.get('towed') or c['hp']<=0:clear_tire_state(c);cool_tires(c,step)
                 if c.get('sinkingAt') is not None:
                     self.sink_step(world,c,step,sim_now,static);continue
                 if c.get('towed') or c.get('serviceState')=='repairing':continue

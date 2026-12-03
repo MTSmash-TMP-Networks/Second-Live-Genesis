@@ -409,6 +409,63 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(tire_snapshot(c)['wheelSkid'],[0.]*4)
         self.assertEqual(tire_snapshot(c)['wheelSpin'],[0.]*4)
 
+    def test_tire_burst_heat_puncture_and_repair(self):
+        from vehicle_handling import drive_step, reset_motion, update_tire_heat, cool_tires, tire_snapshot
+        from vehicle_dynamics import wheel_points
+        from free_traffic import vehicle_tire_ray
+        from free_world import FreeWorld, ray_box
+        c={'assetModel':'muscle-coupe','speed':0.,'yaw':0.,'hp':100,'position':[0.,0.,0.]}
+        reset_motion(c)
+        for _ in range(200):update_tire_heat(c,[0.,0.,1.,1.],1.,['asphalt']*3+['grass'],.05)
+        self.assertEqual(c['wheelBurst'],[False]*4)
+        for _ in range(40):update_tire_heat(c,[0.,0.,1.,1.],1.,['asphalt']*3+['grass'],.05)
+        self.assertEqual(tire_snapshot(c)['wheelBurst'],[False,False,True,False])
+        self.assertEqual(c['tireBurstSeq'],1)
+        cool_tires(c,10.)
+        self.assertLess(c['wheelHeat'][2],1.)
+        self.assertTrue(c['wheelBurst'][2])
+        x,z=wheel_points(c)[0]
+        t,slot=vehicle_tire_ray(c,[x-2.,.35,z],[1.,0.,0.],5.,ray_box)
+        self.assertTrue(math.isfinite(t));self.assertEqual(slot,0)
+        self.assertIsNone(vehicle_tire_ray(c,[x-2.,1.3,z],[1.,0.,0.],5.,ray_box)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.)
+            car=next(iter(world.traffic.cars.values()))
+            car.update(wheelBurst=[False,True,False,False],wheelHeat=[0.,1.,0.,0.],tireBurstSeq=4)
+            world.traffic.reset_damage(car)
+            self.assertEqual(tire_snapshot(car)['wheelBurst'],[False]*4)
+            self.assertEqual(tire_snapshot(car)['tireBurstSeq'],4)
+        # Actual drivetrain: stationary intentional rear-drive burnout.
+        c={'assetModel':'muscle-coupe','speed':0.,'yaw':0.,'hp':100};reset_motion(c)
+        for _ in range(300):
+            v,yaw,*_=drive_step(c,1.,0.,True,.05,surfaces=['asphalt']*4);c.update(speed=v,yaw=yaw)
+        self.assertEqual(c['wheelBurst'][:2],[False,False])
+        self.assertTrue(all(c['wheelBurst'][2:]))
+        self.assertLess(abs(c['speed']),1.)
+
+    def test_vehicle_fence_impact_persistence_and_clearance(self):
+        from free_world import FreeWorld
+        from free_traffic import vehicle_solid_intersects
+        def fixture():
+            box=[[-1.85,0.,-.25],[3.7,2.1,.5]]
+            part={'id':'fence:test','asset':'construction-fence','bounds':box,'position':[0.,0.,0.],'yaw':0.,'hp':100}
+            return {'id':'village-construction','bounds':[[-10.,0.,-10.],[20.,10.,20.]],'parts':[part],
+                    'colliders':[{'id':part['id'],'kind':'construction-part','asset':part['asset'],'bounds':box,'hp':100}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.)
+            site=fixture();world.village.construction=site;world.load_construction_edits()
+            self.assertTrue(vehicle_solid_intersects([0.,0.,0.],0.,site['colliders'][0]))
+            self.assertTrue(world.vehicle_damage_construction([0.,0.,0.],0.,8.))
+            self.assertEqual(site['parts'][0]['hp'],0)
+            self.assertEqual(site['parts'][0]['fallSign'],-1)
+            fallen=list(world.village.construction_solids())
+            self.assertEqual(len(fallen),1);self.assertTrue(fallen[0]['fallenFence'])
+            self.assertFalse(vehicle_solid_intersects([0.,0.,0.],0.,fallen[0]))
+            self.assertFalse(world.vehicle_damage_construction([0.,0.,0.],0.,8.))
+            site=fixture();world.village.construction=site;world.load_construction_edits()
+            self.assertEqual(site['parts'][0]['fallSign'],-1)
+            self.assertTrue(next(world.village.construction_solids())['fallenFence'])
+
     def test_sprung_vehicle_profiles_jump_land_and_settle(self):
         from vehicle_dynamics import HANDLING,RIDE,suspension_step
         from vehicle_handling import drive_step,reset_motion
@@ -572,6 +629,12 @@ class GameOnlyTest(unittest.TestCase):
             self.assertFalse(any(p['id']==frame['id'] for p in packet),'A solid frame envelope would block every opening')
             tiles=[p for p in packet if p['id'].startswith(frame['id']+':tile:')]
             self.assertTrue(tiles and all(p['pieces'] for p in tiles))
+            self.assertTrue(site.get('door'),'Original lower cabin door profile missing')
+            closed=world.village.cabin_colliders(False);opened=world.village.cabin_colliders(True)
+            self.assertNotEqual(closed,opened)
+            world.village.set_cabin_door(True);self.assertTrue(site['door']['open'])
+            self.assertTrue(all(p in site['colliders'] for p in opened))
+            world.village.set_cabin_door(False);self.assertFalse(site['door']['open'])
             # Verify a real traversable path from the east-side entrance into
             # the original building, at standing height (not a teleport).
             from collections import deque
@@ -2351,7 +2414,7 @@ class GameOnlyTest(unittest.TestCase):
         doc=json.loads(manifest.read_text())
         self.assertEqual(doc['format'],'vehicle-audio-v2')
         rows={a['name']:a for a in doc['assets']}
-        self.assertTrue({'driving','tyre'}<=rows.keys())
+        self.assertTrue({'driving','tyre','crash-metal','crash-metal-heavy','crash-wood','crash-glass','crash-fence','crash-stone','crash-tire','crash-air'}<=rows.keys())
         for bank in doc['completeBanks']:
             self.assertTrue({bank+'-'+b for b in ('idle','low','mid','high')}<=rows.keys())
         for name,a in rows.items():

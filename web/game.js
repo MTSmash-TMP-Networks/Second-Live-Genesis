@@ -961,7 +961,7 @@ function freeLightTarget(s){
 function freeDoorTarget(s){
  if(!s)return null;
  const rows=(s.scenery||[]).filter(r=>r.door&&r.door.enabled!==false&&(r.damage?.[448]||0)<4);
- const triggers=rows.map(r=>({id:r.id+':448',bounds:r.door.bounds,hp:100}));
+ const triggers=rows.flatMap(r=>(r.door.triggers||[r.door.bounds]).map(bounds=>({id:r.id+':448',bounds,hp:100})));
  const hit=freeRay(playerEye(),dir(),freeObstacles(s).concat(triggers),3.2,false,s.terrain);
  return hit?rows.find(r=>r.id+':448'===hit.id)||null:null;
 }
@@ -1004,7 +1004,7 @@ function rebuildFreeObstacles(s){
  if(packet&&packet.count===count&&(s.validCollisionPacket===packet||validSceneIndex(packet,count))){
   s.validCollisionPacket=packet;s.obstacles=base.concat(packet.buildings);s.obstacles.spatial=packet;
  }else{
-  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),scenery.filter(r=>r.kind==='construction-site').flatMap(r=>r.colliders||[]),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
+  s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),scenery.filter(r=>r.kind==='construction-site').flatMap(r=>(r.colliders||[]).filter(p=>(p.hp??100)>0)),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
  }
  s.obstacles.terrain=s.terrain;
 }
@@ -1083,8 +1083,11 @@ function applyFreeSnapshot(s,result,initial=false){
  if(!initial)for(const v of s.vehicles){
   const old=previousCars.get(v.id);
   if(old&&(v.impactSeq||0)>(old.impactSeq||0)&&Number.isFinite(v.impactAge)&&v.impactAge<1.6){
-   const where=v.impactPosition||v.position,kind=['metal','stone','wood','glass'].includes(v.impactMaterial)?v.impactMaterial:'stone';
+   const where=v.impactPosition||v.position,kind=['metal','stone','wood','glass','fence'].includes(v.impactMaterial)?v.impactMaterial:'stone';
    if(Math.hypot(where[0]-player.x,where[2]-player.z)<85)audio.play('crash-'+kind,v.id===nextVehicle?null:where,null,v.impactPower||.5);
+  }
+  if(old&&(v.tireBurstSeq||0)>(old.tireBurstSeq||0)&&Math.hypot(v.position[0]-player.x,v.position[2]-player.z)<65){
+   const where=v.id===nextVehicle?null:v.position;audio.play('crash-tire',where,null,.85);audio.play('crash-air',where,null,.46);
   }
   if(old&&(v.explosionSeq||0)>(old.explosionSeq||0)&&Number.isFinite(v.explosionAge)&&v.explosionAge<2.5&&
      Math.hypot(v.position[0]-player.x,v.position[2]-player.z)<100)audio.play('explosion',v.position,0,1);
