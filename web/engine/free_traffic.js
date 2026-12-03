@@ -722,9 +722,14 @@ export function setWheelBurstVisual(w,burst){
    const groups=original.groups.length?original.groups:[{start:0,count,materialIndex:0}];
    const kept=[],ranges=[];let removed=0;
    for(const g of groups){
-    const material=materials[g.materialIndex],label=(material?.name||'')+' '+mesh.name;
+    const material=materials[g.materialIndex]||materials[0],label=(material?.name||'')+' '+mesh.name;
     const rubber=material===coarseDark||material===colors.black||/rubber|tyre|tire|tread|sidewall/i.test(label);
-    const metal=!rubber&&(material===coarseRim||material===colors.chrome||/rim|alloy|spoke|hub|brake|disc|chrome|metal/i.test(label));
+    const namedMetal=material===coarseRim||material===colors.chrome||/rim|alloy|spoke|hub|brake|disc|chrome|metal/i.test(label);
+    // Generic metal material can also cover a merged atlas wheel. Only
+    // protect a group when its actual geometry is inside the tire envelope.
+    let groupRadius=0;
+    if(namedMetal)for(let i=g.start;i<Math.min(count,g.start+g.count);i++)groupRadius=Math.max(groupRadius,polar[(index?index.getX(i):i)*3]);
+    const metal=namedMetal&&groupRadius<radius*.94&&(!rubber||/rim|alloy|spoke|hub|brake|disc/i.test(material?.name||''));
     const start=kept.length;
     for(let i=g.start;i+2<Math.min(count,g.start+g.count);i+=3){
      const a=index?index.getX(i):i,b=index?index.getX(i+1):i+1,c=index?index.getX(i+2):i+2;
