@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.80
+
+- Special visitor arrives as a taxi passenger with a separate NPC driver, exits at a clear curb and releases the taxi to its usual route.
+- Bound blocked dropoff dwell to three seconds; exclude taxis from later scripted vehicle takeover.
+- Reuse existing traffic and cached passenger seating; add arrival and departure regression coverage.
+
 ## 0.15.79 (candidate)
 
 - Connect vehicle impacts to individually persistent, directionally toppled construction fences. Settled panels remain visible and traversable; they are not simulated as freely sliding rigid bodies.
