@@ -7,7 +7,7 @@ from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
 from traffic_flow import TrafficFlow
 from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface, cool_tires
-from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body, wheel_points
+from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body, wheel_points, RIDE
 
 STEP=.05
 WIDTH=1.95
@@ -329,9 +329,20 @@ def vehicle_tire_ray(c,origin,direction,limit,ray_box):
     a,b=math.cos(c['yaw']),math.sin(c['yaw'])
     d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
     best=limit;slot=None
-    for i,(x,z) in enumerate(wheel_points(c)):
-        t=ray_box(local,d,[x-.16,.02,z-.34],[.32,.68,.68],best)
-        if t<best:best=t;slot=i
+    groups=(c.get('collisionShape') or {}).get('wheelBounds')
+    if not groups:
+        w,_,l=vehicle_dimensions(c)
+        half_width=min(.24,max(.12,w*.08));radius=min(.55,max(.27,l*.071))
+        groups=[[[[x-half_width,0.,z-radius],[2*half_width,2*radius,2*radius]]] for x,z in wheel_points(c)]
+    travel=c.get('wheelTravel',[RIDE]*4) if c.get('bodyPhysics') else [RIDE]*4
+    for i,group in enumerate(groups):
+        offset=max(-.40,min(.26,travel[i]-RIDE))
+        for b,s in group:
+            # Small game-interaction tolerance matches the moving rendered
+            # wheel. No extra physics object or per-frame triangle queries.
+            t=ray_box(local,d,[b[0]-.035,b[1]+offset-.025,b[2]-.035],
+                      [s[0]+.07,s[1]+.05,s[2]+.07],best)
+            if t<best:best=t;slot=i
     return (best,slot) if slot is not None else (math.inf,None)
 
 def driver_game_ray(c,origin,direction,limit,ray_box):
