@@ -1125,7 +1125,7 @@ function freeDoorTarget(s){
  const rows=[...(s.scenery||[]),...(s.hospital?.interior||[])].flatMap(r=>r.doors?Object.entries(r.doors).map(([key,door])=>({...r,id:key==='lower'?r.id:r.id+':'+key,door})): [r]).filter(r=>r.door&&r.door.enabled!==false&&(r.damage?.[448]||0)<4&&(!r.parts?.some(p=>p.doorLeaf)||r.parts.some(p=>p.doorLeaf&&(p.hp??100)>0)));
  const triggers=rows.flatMap(r=>(r.door.triggers||[r.door.bounds]).map(bounds=>({id:r.id+':448',bounds,hp:100})));
  const hit=freeRay(playerEye(),dir(),freeObstacles(s).concat(triggers),3.2,false,s.terrain);
- return hit?rows.find(r=>r.id+':448'===hit.id)||null:null;
+ return hit?rows.find(r=>r.id+':448'===hit.id||r.parts?.some(p=>p.doorLeaf&&(p.hp??100)>0&&p.id===hit.id))||null:null;
 }
 function freeChairTarget(s){
  if(!s||s.seat||freeHeld)return null;
@@ -1141,10 +1141,10 @@ function freeRepairTarget(s,whole=false){
  const serviceParts=serviceRows.filter(p=>p.solid&&inReach(p)).map(p=>({...p,kind:'service-part'}));
  const streetParts=s.streetObjects||[];
  const nearby=(s.structureGroups?s.structureGroups.filter(inReach).flatMap(group=>group.parts):parts).concat(serviceParts,streetParts).filter(inReach);
- // Keep destroyed originals targetable, while the actual intact hospital
- // walls still occlude objects in the next room or on another floor.
- const hospitalWalls=freeNearbyObstacles(freeObstacles(s),player.x,player.z,reach).filter(p=>p.kind==='hospital-interior'&&!p.hospitalDamage&&(p.hp??100)>0);
- const hit=freeRay(origin,dir(),s.blocks.concat(trees,nearby,hospitalWalls),reach,true,s.terrain);
+ // Keep destroyed originals targetable while every intact scene obstacle
+ // still occludes repairs, including construction walls and original rooms.
+ const occluders=freeNearbyObstacles(freeObstacles(s),player.x,player.z,reach).filter(p=>(p.hp??100)>0);
+ const hit=freeRay(origin,dir(),s.blocks.concat(trees,nearby,occluders),reach,true,s.terrain);
  if(!hit)return null;
  const part=nearby.find(b=>b.id===hit.id);
  if(part){

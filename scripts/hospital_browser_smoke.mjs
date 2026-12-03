@@ -31,13 +31,30 @@ function installHospitalQa(){
  };
  const doors=()=>freeState?.hospital?.interior?.filter(item=>item.door)||[];
  const doorDistance=item=>Math.min(...item.door.triggers.map(([b,s])=>Math.hypot(...playerEye().map((v,i)=>Math.max(b[i]-v,0,v-b[i]-s[i])))));
- function snapshot(){
+ function textureBudget(){
+  const textures=new Map(),sources=new Map();
+  freeView?.scene?.traverse(node=>{
+   for(const material of Array.isArray(node.material)?node.material:[node.material]){
+    if(!material)continue;
+    for(const texture of Object.values(material)){
+     if(!texture?.isTexture)continue;
+     const image=texture.source?.data||texture.image,width=image?.width,height=image?.height;
+     if(!(width>0&&height>0))continue;
+     textures.set(texture.uuid,width*height*4);
+     sources.set(texture.source?.uuid||texture.uuid,width*height*4);
+    }
+   }
+  });
+  // This is a raw RGBA pixel estimate, not a GPU/process memory reading.
+  return {textures:textures.size,sources:sources.size,textureRgbaBytes:[...textures.values()].reduce((a,b)=>a+b,0),sourceRgbaBytes:[...sources.values()].reduce((a,b)=>a+b,0)};
+ }
+ function snapshot(includeTextures=false){
   const medical=freeView?.traffic?.medical,models=medical?.stationModels;
   const shell=models?.get('hospital');let shellMeshes=0;medical?.station?.updateWorldMatrix(true,true);
   shell?.traverseVisible(o=>{if(o.isMesh)shellMeshes++;});
   return {scene:freeState?'free-world':lobbyState?'hotel-hall':started?'hotel-room':'login',position:position(),eye:playerEye(),
    yaw:player.yaw,pitch:player.pitch,rendered:framePacer.rendered,render:renderer?.worldStats||null,renderContributions,
-   shaderPrograms:renderer?.renderer?.info?.programs?.length??null,
+   shaderPrograms:renderer?.renderer?.info?.programs?.length??null,...(includeTextures?{textureBudget:textureBudget()}:{}),
    hospitalLights:(medical?.interiorLights||[]).map(l=>({attached:!!l.parent,intensity:l.intensity,visible:l.visible})),
    modelPending:{hospital:medical?.modelStatus?.hospital==='loading'?1:0,modules:[...(medical?.interiorModules?.values()||[])].filter(n=>!n.children.length).length,vehicles:freeView?.traffic?.loadPending??0,avatars:[...(freeView?.peers?.values()||[])].filter(a=>a.g?.userData?.realisticStatus==='loading').length},
    camera:renderer?.camera?.position?.toArray(),hospital:freeState?.hospital||null,
@@ -172,9 +189,27 @@ function installHospitalQa(){
   if(doors().find(d=>d.id===id)?.door.open!==opened)throw Error('Shared door operation rejected: '+id+' / '+$('notice').textContent);
   return snapshot();
  }
+ const vehicleSnapshot=s=>(s.vehicles||[]).concat(s.serviceVehicles||[]).filter(row=>Array.isArray(row.position)).map(row=>({...row,position:row.position.slice()}));
+ function crossedByTraffic(s,before,after,points){
+  const bounds=s.hospital?.bounds;
+  // A hospital collision discrepancy must fail even if a nearby car exists.
+  if(!bounds||points.some(p=>p[0]>=bounds[0][0]-.5&&p[0]<=bounds[0][0]+bounds[1][0]+.5&&p[2]>=bounds[0][2]-.5&&p[2]<=bounds[0][2]+bounds[1][2]+.5))return false;
+  const previous=new Map(before.map(row=>[row.id,row]));
+  const current=new Map(after.map(row=>[row.id,row]));
+  for(const id of new Set([...previous.keys(),...current.keys()])){
+   const a=previous.get(id)||current.get(id),b=current.get(id)||a;
+   const turn=Math.atan2(Math.sin((b.yaw||0)-(a.yaw||0)),Math.cos((b.yaw||0)-(a.yaw||0)));
+   const count=Math.min(32,Math.max(1,Math.ceil(distance(a.position,b.position)/.12),Math.ceil(Math.abs(turn)/.04)));
+   for(let i=0;i<=count;i++){
+    const fraction=i/count,row={...b,position:a.position.map((v,j)=>v+(b.position[j]-v)*fraction),yaw:(a.yaw||0)+turn*fraction};
+    if(points.some(point=>vehicleBlocked([row],...point)))return true;
+   }
+  }
+  return false;
+ }
  async function walk(route){
   if(!Array.isArray(route)||route.length<1)throw Error('Missing measured walking route');
-  let travelled=0,steps=0,opened=0;const startedAt=performance.now();
+  let travelled=0,steps=0,opened=0,trafficCorrections=0;const startedAt=performance.now();
   for(const goal of route){
    if(!Array.isArray(goal)||goal.length!==3||!goal.every(Number.isFinite))throw Error('Invalid route point');
    let stalled=0,trafficRetries=0;
@@ -201,6 +236,7 @@ function installHospitalQa(){
      // the next step from that accepted pose rather than a stale position.
      if(freeState!==s||distance(position(),from)>.001)continue;
      clearControls();
+     const trafficBefore=vehicleSnapshot(s);
      await sleep(length/3.0*1000);
      const result=await freeRequest({...freeMove(s),position:q,yaw,stance:'walk',weapon:null});
      if(freeState!==s||result.life!==s.life)throw Error('World lease/life changed during physical traversal');
@@ -209,8 +245,10 @@ function installHospitalQa(){
       // A real car may enter the sampled street segment during the request.
       // Retry only confirmed dynamic traffic; a static client/server mismatch
       // inside the hospital remains a hard regression failure.
-      const traffic=vehicleBlocked(s.vehicles,...q)||vehicleBlocked(s.serviceVehicles,...q);
-      if(traffic&&trafficRetries++<30){await sleep(200);continue;}
+      // The car may have cleared q by the response. Confirm its actual
+      // swept hull between the two snapshots, at the relevant body poses.
+      const traffic=crossedByTraffic(s,trafficBefore,vehicleSnapshot(s),[from,q,result.position]);
+      if(traffic&&trafficRetries++<30){trafficCorrections++;await sleep(200);continue;}
       throw Error('Server rejected hospital walking position '+JSON.stringify({from,requested:q,accepted:result.position,corrected:result.corrected}));
      }
      trafficRetries=0;
@@ -221,7 +259,7 @@ function installHospitalQa(){
    }
    if(Math.abs(player.y-goal[1])>.25)throw Error('Unreachable floor height '+JSON.stringify({actual:position(),goal}));
   }
-  return {travelled,steps,opened,position:position()};
+  return {travelled,steps,opened,trafficCorrections,position:position()};
  }
  let renderingSession=null;
  async function beginFrames(){
@@ -278,6 +316,29 @@ function installHospitalQa(){
   const signature=entry=>entry.nodes.flatMap(node=>{
    const ids=[];node.traverse(mesh=>{if(mesh.isMesh&&!mesh.userData.impactDecal)ids.push([mesh.uuid,mesh.geometry.uuid,...(Array.isArray(mesh.material)?mesh.material:[mesh.material]).map(material=>material.uuid)].join(':'));});return ids;
   }).sort();
+  const pulseEye=()=>[player.x,player.y+(player.stance==='crouch'?1.02:1.58),player.z];
+  const clearShot=(point,id)=>{
+   look(point);
+   const direction=dir(),obstacles=freeObstacles(freeState);
+   const people=(freeState.npcs||[]).concat(freeState.peers||[]).filter(n=>n.hp>0).map(n=>({id:n.slot,hp:100,bounds:[[n.position[0]-.35,n.position[1],n.position[2]-.35],[.7,1.9,.7]]}));
+   // The camera is normally 1.65 m high; the authoritative pulse starts at
+   // 1.58 m. Both real rays must reach this same original object, without
+   // crossing an NPC or another player's conservative body envelope.
+   return [playerEye(),pulseEye()].every(eye=>{
+    const hit=freeRay(eye,direction,obstacles,FREE_LAYOUT.reach,false,freeState.terrain);
+    return hit?.id===id&&!freeRay(eye,direction,people,Math.max(0,hit.dist-.01),false);
+   });
+  };
+  const refreshPeople=async()=>{
+   const s=freeState;if(!s||s.editing)throw Error('Concurrent hospital furnishing acceptance operation');
+   s.editing=true;
+   try{
+    if(s.pending)await s.pending;
+    const result=await freeRequest(freeMove(s));
+    if(freeState!==s||result.life!==s.life)throw Error('Live world changed during furnishing acceptance');
+    applyFreeSnapshot(s,result);
+   }finally{s.editing=false;}
+  };
   let selected=null;
   const candidates=(module()?.parts||[]).filter(part=>part.furniture&&part.hp===100&&part.bounds[0][1]<player.y+1.6)
    .sort((a,b)=>distance(a.bounds[0],position())-distance(b.bounds[0],position()));
@@ -285,11 +346,7 @@ function installHospitalQa(){
    for(const piece of part.pieces||[{bounds:part.bounds}]){
     const [b,s]=piece.bounds,point=b.map((v,i)=>v+s[i]/2);
     if(distance(playerEye(),point)>FREE_LAYOUT.reach)continue;
-    look(point);
-    if(freeRay(playerEye(),dir(),freeObstacles(freeState),FREE_LAYOUT.reach,false,freeState.terrain)?.id!==part.id)continue;
-    // Keep this repair acceptance test independent of NPC combat/movement.
-    const people=(freeState.npcs||[]).concat(freeState.peers||[]).filter(n=>n.hp>0).map(n=>({id:n.slot,hp:100,bounds:[[n.position[0]-.35,n.position[1],n.position[2]-.35],[.7,1.9,.7]]}));
-    if(freeRay(playerEye(),dir(),people,distance(playerEye(),point),false))continue;
+    if(!clearShot(point,part.id))continue;
     selected={id:part.id,point};break;
    }
    if(selected)break;
@@ -297,10 +354,22 @@ function installHospitalQa(){
   if(!selected)throw Error('No reachable original hospital furnishing for live damage/repair acceptance: '+moduleId);
   const before=signature(object(selected.id)),hp=[];
   if(!before.length)throw Error('Original furnishing has no real meshes');
-  chooseWeapon('rifle');
+  // The sniper's one-round magazine needs rendered reload frames. Use the
+  // ordinary M16 magazine and real elapsed cooldown for all three pulses.
+  chooseWeapon('m16');
+  if(equipped!=='m16'||ammo.m16<3)throw Error('Normal M16 magazine unavailable for damage/repair acceptance');
   for(let i=0;i<3;i++){
-   look(selected.point);await freeEdit('pulse','rifle');
+   let clear=false;
+   for(let attempt=0;attempt<=12;attempt++){
+    await refreshPeople();
+    if(clearShot(selected.point,selected.id)){clear=true;break;}
+    if(attempt<12)await sleep(200);
+   }
+   if(!clear)throw Error('Live character or scene blocks the original furnishing pulse: '+selected.id);
+   const previousHp=module().parts.find(part=>part.id===selected.id).hp;
+   await freeEdit('pulse','m16');
    const current=module().parts.find(part=>part.id===selected.id);hp.push(current.hp);
+   if(current.hp>=previousHp)throw Error('Authoritative furnishing pulse was not accepted: '+JSON.stringify({selected,hp,notice:$('notice').textContent}));
    if(current.hp<=0)break;
    await sleep(550);
   }
@@ -319,15 +388,22 @@ function installHospitalQa(){
   const clear=point=>!(freeState.npcs||[]).concat(freeState.peers||[]).some(n=>n.hp>0&&!n.vehicle&&Math.abs(n.position[1]-point[1])<2.1&&Math.hypot(n.position[0]-point[0],n.position[2]-point[2])<1.8);
   for(const candidate of candidates){
    const point=[candidate[0],freeGround(freeObstacles(freeState),candidate[0],player.y+.30,candidate[2]),candidate[2]];
-   if(!clear(point)||freeWalkBlocked(freeState,...point))continue;
+   if(Math.abs(point[1]-candidate[1])>.25||!clear(point)||freeWalkBlocked(freeState,...point))continue;
    // approach() yields while planning to keep the live world lease active.
    // Wait for that real path before passing it to the movement protocol.
-   const route=await approach(point);
-   if(!Array.isArray(route)||route.length<2)throw Error('Reception observation route was not resolved');
+   let route;
+   try{route=await approach(point);}
+   catch(error){
+    // A different clear vantage may have a route. Never swallow a walking,
+    // lease, server collision or other actual game failure here.
+    if(/^No physical route from real world spawn to hospital/.test(error.message))continue;
+    throw error;
+   }
+   if(!Array.isArray(route)||route.length<2)throw Error('Hospital observation route was not resolved');
    await walk(route);travelled.push(...route.slice(1));
    if(clear(position()))return {position:position(),returnPath:travelled.reverse()};
   }
-  throw Error('No physically reachable reception observation point clear of live avatars');
+  throw Error('No physically reachable hospital observation point clear of live avatars');
  }
  Object.defineProperty(window,'__hospitalQa',{value:Object.freeze({snapshot,join,approach,walk,toggleDoor,look,beginFrames,endFrames,
   camera:target=>{look(target);return snapshot();},
@@ -408,7 +484,7 @@ async function capture(name,target){
  await stableFrame();
  captureBusy=true;
  try{
-  const frame=await deadline('Freeze actual hospital frame',45000,()=>page.evaluate(async()=>{await window.__slCiHoldFrame();return window.__hospitalQa.snapshot();}));
+  const frame=await deadline('Freeze actual hospital frame',45000,()=>page.evaluate(async()=>{await window.__slCiHoldFrame();return window.__hospitalQa.snapshot(true);}));
   const {data}=await deadline('Capture actual hospital compositor',120000,()=>input.send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false,optimizeForSpeed:true}));
   const png=Buffer.from(data,'base64');
   assert.ok(png.length>1000&&png.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])),'Invalid real browser screenshot');
@@ -425,7 +501,7 @@ async function capture(name,target){
    }));
    return {jsHeapUsedBytes:metrics.JSHeapUsedSize,jsHeapTotalBytes:metrics.JSHeapTotalSize,driverRssBytes:process.memoryUsage().rss,processes};
   }).catch(error=>({measurementError:String(error).slice(0,300)}));
-  const result={name,bytes:png.length,position:frame.position,camera:frame.camera,yaw:frame.yaw,pitch:frame.pitch,render:frame.render,renderContributions:frame.renderContributions,shaderPrograms:frame.shaderPrograms,hospitalLights:frame.hospitalLights,modelPending:frame.modelPending,memory,hospitalStatus:frame.hospitalStatus,loadedModules:frame.modules.filter(m=>m.loaded).length};
+  const result={name,bytes:png.length,position:frame.position,camera:frame.camera,yaw:frame.yaw,pitch:frame.pitch,render:frame.render,renderContributions:frame.renderContributions,shaderPrograms:frame.shaderPrograms,hospitalLights:frame.hospitalLights,modelPending:frame.modelPending,textureBudget:frame.textureBudget,memory,hospitalStatus:frame.hospitalStatus,loadedModules:frame.modules.filter(m=>m.loaded).length};
   captures.push(result);console.log('Real hospital frame:',JSON.stringify(result));return frame;
  }finally{captureBusy=false;}
  });
@@ -459,12 +535,14 @@ async function walk(route,label){
  const result=await deadline('Physical route '+label,420000,()=>page.evaluate(route=>window.__hospitalQa.walk(route),compact(route)));
  console.log('Server-accepted hospital route:',label,JSON.stringify(result));return result;
 }
-async function assertDoorMotion(id){
+async function assertDoorMotion(id,viewpoint,aim){
  await page.evaluate(id=>window.__hospitalQa.toggleDoor(id,false),id);
  await renderedPhase(stableFrame);
  const closed=await page.evaluate(id=>window.__hospitalQa.doorState(id),id);
  assert.ok(closed&&!closed.open&&closed.leaves.length,'Closed original hospital leaves missing');
  await page.evaluate(id=>window.__hospitalQa.toggleDoor(id,true),id);
+ const observation=await page.evaluate(points=>window.__hospitalQa.observationPoint(points),[viewpoint]);
+ await page.evaluate(target=>window.__hospitalQa.camera(target),aim);
  await renderedPhase(()=>page.waitForFunction(({id,closed})=>{
   const state=window.__hospitalQa.doorState(id);
   return state?.open&&state.leaves.every((leaf,i)=>Math.abs(leaf.quaternion.reduce((sum,v,j)=>sum+v*closed.leaves[i].quaternion[j],0))<.96);
@@ -474,6 +552,7 @@ async function assertDoorMotion(id){
  assert.ok(visibility.length&&visibility.every(leaf=>leaf.meshes>0&&leaf.samples>0&&leaf.visible>0),'Opened original entrance leaves must remain visible outside their walls: '+JSON.stringify(visibility));
  doorChecks.push({id,closed,opened,visibility});
  console.log('Shared hospital door, native hinge animation and visible original leaves verified:',id);
+ return observation;
 }
 
 try{
@@ -537,13 +616,18 @@ try{
  await capture('01-original-main-entrance',aim);
  const entryDoor=(await read()).nearbyDoors.find(d=>d.id==='hospital-module:entry');
  assert.ok(entryDoor,'Main entrance must be reachable from outside');
- await assertDoorMotion(entryDoor.id);
- await capture('01b-open-entrance-outside',aim);
+ const entranceAim=worldPoint([0,1.30,-.10],offset);
+ const outsideDoorObservation=await assertDoorMotion(entryDoor.id,worldPoint([0,layout.levels[0],2.2],offset),entranceAim);
+ await capture('01b-open-entrance-outside',entranceAim);
+ await walk(outsideDoorObservation.returnPath,'entrance-outside-observation-to-route');
  await walk(routes.entry,'main-entrance-visible-leaves-inside');
- await capture('01c-open-entrance-inside',worldPoint([0,1.4,.25],offset));
+ const insideDoorObservation=await page.evaluate(points=>window.__hospitalQa.observationPoint(points),[worldPoint([0,layout.levels[0],-2.2],offset)]);
+ await capture('01c-open-entrance-inside',entranceAim);
  const insideVisibility=await page.evaluate(id=>window.__hospitalQa.doorVisibility(id),entryDoor.id);
  assert.ok(insideVisibility.length&&insideVisibility.every(leaf=>leaf.visible>0),'Opened original entrance must also remain visible from inside: '+JSON.stringify(insideVisibility));
  doorChecks.at(-1).insideVisibility=insideVisibility;
+ doorChecks.at(-1).insidePosition=insideDoorObservation.position;
+ await walk(insideDoorObservation.returnPath,'entrance-inside-observation-to-route');
  await walk(reversed(routes.entry),'main-entrance-return-to-approach');
  await walk(routes.reception,'main-entrance-to-reception');
  const receptionModule=station.interior.find(item=>item.asset==='hospital-reception');
@@ -565,11 +649,13 @@ try{
   if(index)assert.ok(s.position[1]-routes[wards[0]].at(-1)[1]>3,'Highest ward was not reached by stairs');
   const item=station.interior.find(item=>item.id==='hospital-module:'+name);
   assert.ok(item,'Original ward module missing');
-  await capture(index?'04-upper-ward':'03-ground-ward',item.position.map((v,i)=>v+(i===1?1.25:0)));
+  const wardObservation=await page.evaluate(points=>window.__hospitalQa.observationPoint(points),[[0,-2],[0,-2.4],[-.3,-2.1],[.2,-2.1]].map(([x,z])=>[expected[0]+x,expected[1],expected[2]+z]));
+  await capture(index?'04-upper-ward':'03-ground-ward',item.position.map((v,i)=>v+(i===0?1.7:1.1)));
   if(!index){
    const repair=await page.evaluate(id=>window.__hospitalQa.furnitureRepairCycle(id),item.id);
    repairChecks.push(repair);console.log('Real hospital furniture damage and R repair:',JSON.stringify(repair));
   }
+  await walk(wardObservation.returnPath,name+'-observation-to-route');
   await walk(reversed(routes[name]),name+'-to-entry');
  }
  const final=await renderedPhase(stableFrame);

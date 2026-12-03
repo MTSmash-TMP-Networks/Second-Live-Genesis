@@ -7,10 +7,13 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 ## Neu in 0.15.86
 
 - Krankenhausböden schließen ohne gestreckte Rundungen aneinander an. Ergänzte Flächen lassen die Originalböden frei; Etagen und Treppen richten sich nach den vermessenen Modellflächen.
+- Bodenränder reichen bis an den vermessenen Fassadensockel. Eingang und Treppenöffnungen bleiben frei.
 - Originaltürflügel drehen um ihre Scharniere und bleiben beim Öffnen sichtbar. Serverkollision und sichtbare Tür verwenden dieselbe Pose.
 - Einzelne Krankenhausmöbel, Türflügel und ergänzte Bauteile besitzen gemeinsame, persistente Schadens- und Reparaturzustände. Schaden entfernt nur das betroffene Originalobjekt samt seiner Kollision; Reparatur stellt es wieder her.
 - Die vorhandene Reparaturtruppe übernimmt auch Krankenhaus, Servicegebäude, Laternen und Ampeln. Handwerker gehen zum Schaden, arbeiten vor Ort und nutzen für höhere Etagen die verbundenen Originaltreppen. Krankenhauspersonal und andere besetzte NPC-Rollen behalten ihre Aufgaben.
 - Beschädigte und zerstörte Laternen und Ampeln lassen sich außerdem mit **R** reparieren. Licht, Ampelsteuerung und Kollision kehren zurück. Besetzte Wiederaufbauflächen werden freigehalten und später erneut geprüft.
+- Identische NPC-Bilddaten werden gemeinsam geladen. Auflösung, Materialien, Kleidung und Anzahl der Figuren bleiben erhalten.
+- Wanderwege werden an den tatsächlichen Straßenrändern, Kreuzungen und Dorfpflasterflächen ausgeschnitten; ihre übrigen Abschnitte und die begehbaren Routen bleiben erhalten.
 
 ## Neu in 0.15.85
 

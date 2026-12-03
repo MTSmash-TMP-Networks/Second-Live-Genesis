@@ -1,5 +1,6 @@
 // Runs against actual Three.js math and meshes during Docker build, without a GPU.
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import * as THREE from 'three';
 import { DECOR, pillowGeometry, quiltGeometry, hotelDrape, fitDecor, buildRoomDecor } from './room_decor.js';
 import { ShotEffects } from './shotfx.js';
@@ -1742,6 +1743,55 @@ console.log('Hospital switches to the original imported model without duplicate 
  geometry.dispose();material.dispose();
 }
 console.log('Hospital exact instanced floor repair and independent original chair restoration verified');
+
+// Run the actual client selectors against the production scene raycaster.
+// Destroyed objects stay selectable, but intact scenery must still block R;
+// an open original door leaf must resolve back to its shared door action.
+{
+ const game=readFileSync(new URL('./game.js',import.meta.url),'utf8');
+ const extract=(name,next)=>{
+  const start=game.indexOf('function '+name+'('),end=game.indexOf('function '+next+'(',start);
+  assert.ok(start>=0&&end>start,'Missing production selector '+name);
+  return game.slice(start,end);
+ };
+ const player={x:0,y:0,z:0},eye=()=>[0,1.5,0],direction=()=>[0,0,-1];
+ const selectors=new Function('freeRay','freeNearbyObstacles','player','playerEye','dir',
+  'const FREE_LAYOUT={reach:4};const freeOwn=b=>b?.ownerSlot===1;'+
+  extract('freeObstacles','freeWalkBlocked')+
+  extract('freeDoorTarget','freeChairTarget')+
+  extract('freeRepairTarget','rebuildFreeObstacles')+
+  'return {door:freeDoorTarget,repair:freeRepairTarget};')(
+   freeRay,freeNearbyObstacles,player,eye,direction);
+ const damaged={id:'hospital-module:ward:bed-4',bounds:[[-.5,1,-2.5],[1,1,.3]],solid:true,hp:0,building:'hospital'};
+ const state={blocks:[],scenery:[],obstacles:[],hospital:{interior:[{id:'hospital-module:ward',parts:[damaged]}]}};
+ assert.equal(selectors.repair(state)?.id,damaged.id,'Destroyed original remains repairable');
+ for(const kind of ['construction-site','hospital-interior','service-part']){
+  state.obstacles=[{id:'opaque-'+kind,kind,bounds:[[-1,0,-1.2],[2,3,.2]],hp:100}];
+  assert.equal(selectors.repair(state),null,'Intact '+kind+' must occlude repair');
+  state.obstacles[0].hp=0;
+  assert.equal(selectors.repair(state)?.id,damaged.id,'Destroyed obstacle no longer occludes repair');
+ }
+ state.obstacles=[];damaged.hp=100;
+ assert.equal(selectors.repair(state),null,'Intact original does not request repair');
+ for(const kind of ['lamp','signal']){
+  const street={id:'street:'+kind,kind:'street-furniture',bounds:[[-.2,0,-2],[.4,3,.3]],hp:0};
+  const outside={blocks:[],scenery:[],obstacles:[],streetObjects:[street]};
+  assert.equal(selectors.repair(outside)?.id,street.id,'Destroyed '+kind+' stays selectable');
+  street.hp=100;assert.equal(selectors.repair(outside),null);
+ }
+ const leaf={id:'hospital-module:entry:door-left',doorLeaf:true,hp:100,bounds:[[-.3,0,-1.5],[.6,2.4,.15]]};
+ const entry={id:'hospital-module:entry',parts:[leaf],door:{enabled:true,open:true,bounds:[[-1,0,-2.5],[2,2.5,.1]]}};
+ const doorway={blocks:[],scenery:[],obstacles:[leaf],hospital:{interior:[entry]}};
+ assert.equal(selectors.door(doorway)?.id,entry.id,'Visible open leaf resolves to the original shared door');
+ doorway.obstacles=[];
+ assert.equal(selectors.door(doorway)?.id,entry.id,'Clear original trigger remains interactive');
+ leaf.hp=0;
+ assert.equal(selectors.door(doorway),null,'Destroyed leaves cannot leave an invisible door trigger');
+ leaf.hp=100;
+ doorway.obstacles=[{id:'wall',bounds:[[-1,0,-.8],[2,3,.2]],hp:100},leaf];
+ assert.equal(selectors.door(doorway),null,'An intact wall still occludes the door');
+}
+console.log('Production hospital/street repair targeting, scene occlusion and original open-door selection verified');
 
 
 // An incomplete native GLB must not be "repaired" using invented architecture.

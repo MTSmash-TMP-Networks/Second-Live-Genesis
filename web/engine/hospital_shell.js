@@ -140,6 +140,79 @@ export function measureHospitalShell(root){
  return profile;
 }
 
+// Recessed windows bound the room volume, but the solid facade at each floor
+// can sit farther out. Measure that actual horizontal contour separately;
+// growing the entire floor envelope would also cover the public threshold.
+export function measureHospitalFloorSeals(root,profile,levels){
+ if(root.parent||!profile?.interiorBounds||!levels?.length)throw Error('Missing original hospital floor survey');
+ root.updateWorldMatrix(true,true);
+ const meshes=['building_1','building_2','building_7','building_8','building_9','entrances_2','entrances_7'].map(name=>requireMesh(root,name));
+ const [inside,size]=profile.interiorBounds,far=inside.map((v,i)=>round(v+size[i]));
+ const triangles=[];
+ for(const mesh of meshes){
+  const p=mesh.geometry.attributes.position,index=mesh.geometry.index;
+  for(let i=0;i<(index?.count??p.count);i+=3)triangles.push([0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(p,index?index.getX(i+j):i+j).applyMatrix4(mesh.matrixWorld)));
+ }
+ return levels.map(height=>{
+  // The ground glass begins less than two micrometres above its rounded
+  // profile height. Sample just above that plane, without crossing a sill.
+  const y=height+.00002,segments=[];
+  for(const triangle of triangles){
+   const points=[];
+   for(let j=0;j<3;j++){
+    const a=triangle[j],b=triangle[(j+1)%3];
+    if((a.y>y)===(b.y>y))continue;
+    points.push(a.clone().lerp(b,(y-a.y)/(b.y-a.y)));
+   }
+   if(points.length===2)segments.push(points);
+  }
+  // The earlier bounded glass cut removes these triangles for the real
+  // doors. Its measured original plane still defines the floor threshold.
+  const entry=profile.entrance;
+  if(y>=entry.min[1]&&y<=entry.max[1])segments.push([
+   new THREE.Vector3(entry.min[0],y,entry.center[2]),new THREE.Vector3(entry.max[0],y,entry.center[2])
+  ]);
+  function edge(axis,sign,span){
+   const at=sign<0?inside[axis]:far[axis],across=2-axis,candidates=[];
+   for(const [a,b] of segments){
+    const depth=round((a.getComponent(axis)+b.getComponent(axis))/2),distance=sign*(depth-at);
+    if(Math.abs(a.getComponent(axis)-b.getComponent(axis))>.00001||distance<-.00001||distance>.35)continue;
+    const start=round(Math.max(span[0],Math.min(a.getComponent(across),b.getComponent(across))));
+    const end=round(Math.min(span[1],Math.max(a.getComponent(across),b.getComponent(across))));
+    if(end-start>.00001)candidates.push({start,end,depth});
+   }
+   const breaks=unique([span[0],span[1],...candidates.flatMap(r=>[r.start,r.end])],.000001),parts=[];
+   for(let i=1;i<breaks.length;i++){
+    const start=breaks[i-1],end=breaks[i],mid=(start+end)/2;
+    const hit=candidates.filter(r=>r.start<=mid&&r.end>=mid).sort((a,b)=>sign*(a.depth-b.depth))[0];
+    parts.push({start,end,depth:hit?.depth});
+   }
+   for(let i=0;i<parts.length;i++)if(parts[i].depth===undefined){
+    // The pinned GLB has a 0.4 mm join between one door trim and the
+    // facade. Join only such sub-millimetre seams at the inward measured
+    // face. A missing wall or a wider opening is never padded over.
+    const neighbours=[parts[i-1]?.depth,parts[i+1]?.depth].filter(Number.isFinite);
+    if(parts[i].end-parts[i].start>.001||!neighbours.length)throw Error('Original hospital floor facade is not closed');
+    parts[i].depth=neighbours.sort((a,b)=>sign*(a-b))[0];
+   }
+   const merged=[];
+   for(const part of parts){const previous=merged.at(-1);if(previous?.depth===part.depth)previous.end=part.end;else merged.push({...part});}
+   return merged;
+  }
+  const west=edge(0,-1,[inside[2],far[2]]),east=edge(0,1,[inside[2],far[2]]);
+  if(west.length!==1||east.length!==1)throw Error('Original hospital side facade contour changed');
+  const left=west[0].depth,right=east[0].depth,rectangles=[];
+  function add(side,rect){if(rect[1]-rect[0]>.00001&&rect[3]-rect[2]>.00001)rectangles.push({side,rect:rect.map(round)});}
+  add('west',[left,inside[0],inside[2],far[2]]);
+  add('east',[far[0],right,inside[2],far[2]]);
+  // Front/back include the measured corners, disjoint from the side strips.
+  for(const part of edge(2,-1,[left,right]))add('back',[part.start,part.end,part.depth,inside[2]]);
+  for(const part of edge(2,1,[left,right]))add('front',[part.start,part.end,far[2],part.depth]);
+  if(!rectangles.length)throw Error('Original hospital facade floor seals are missing');
+  return {height:round(height),rectangles};
+ });
+}
+
 // The provider's staircase is a standalone preview: a flat ground plane
 // spans its whole footprint, including underneath both flights. Repeating
 // it upstairs caps the preceding flight and duplicates its upper landing.

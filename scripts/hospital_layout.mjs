@@ -118,7 +118,21 @@ export function buildHospitalInterior(bank,hospital){
   const uncovered=cuts.reduce((rows,cut)=>subtract(rows,cut),[[xmin,xmax,zmin,zmax]]);
   const expected=uncovered.reduce((n,[x0,x1,z0,z1])=>n+(x1-x0)*(z1-z0),0);
   if(Math.abs(area-expected)>.0001)return {error:'Hospital floor fill has a gap or overlap',level,area,expected};
-  floorAudit.push({level,height:top,tiles,fillArea:round(area)});
+  const seals=shell.facadeSeals?.find(row=>Math.abs(row.height-top)<.00001);
+  if(!seals?.rectangles?.length)return {error:'Missing measured hospital floor facade contour',level};
+  let facadeArea=0,facadeTiles=0;
+  for(const [segment,{rect}] of seals.rectangles.entries()){
+   const [x0,x1,z0,z1]=rect,nx=Math.ceil((x1-x0)/4),nz=Math.ceil((z1-z0)/4);
+   for(let ix=0;ix<nx;ix++)for(let iz=0;iz<nz;iz++){
+    let cells=[[x0+ix*(x1-x0)/nx,x0+(ix+1)*(x1-x0)/nx,z0+iz*(z1-z0)/nz,z0+(iz+1)*(z1-z0)/nz]];
+    for(const cut of cuts)cells=subtract(cells,cut);
+    for(const [piece,[a,b,c,d]] of cells.entries()){
+     slab('floor-facade-'+level+'-'+segment+'-'+ix+'-'+iz+'-'+piece,a,b,c,d,top,.10,'#d1dce0',true);
+     facadeArea+=(b-a)*(d-c);facadeTiles++;
+    }
+   }
+  }
+  floorAudit.push({level,height:top,tiles:tiles+facadeTiles,fillArea:round(area+facadeArea),facadeSeals:facadeTiles,facadeArea:round(facadeArea)});
  }
 
  // Module containment uses the enclosed volume. Only the original entrance

@@ -5,10 +5,13 @@
 - Clip hiking-trail triangles against the real country-road shoulders, junctions and village paving. Keep off-road portions, UVs and existing walking/navigation data intact; prevent visible strips across wet asphalt.
 
 - Align hospital support and floor fills to measured original floor planes and stair rise. Replace stretched rounded slabs with flush, disjoint square-edged cells while preserving original room materials.
+- Extend floor edges to the measured original facade base without filling the entry or stair openings.
 - Articulate original hospital doors around authored hinges, keeping open leaves visible beside the passage and sharing the exact pose with collision generation.
 - Give original hospital furnishing assemblies, door leaves and added architecture independent persistent damage, collision removal and safe original restoration; replicate the same object state to every client.
 - Extend the existing visible maintenance crew to hospital and service parts, street lamps and traffic signals. Follow collision-checked routes and measured hospital stairs, exclude occupied NPC roles, defer obstructed repairs per target and remove invisible timed building restoration.
 - Add player repair targeting for destroyed hospital and street objects. Restore original lamp lighting, signal control and upright collision with persisted HP and cleared impact marks.
+- Keep all intact scenery in the repair sight check and resolve visible open hospital leaves to their shared door action.
+- Share byte-identical embedded avatar image sources across loaded originals. Preserve texture resolution, materials, UVs and independent sampler settings; release shared pixels only after their final owner leaves.
 - Exercise authoritative damage and snapshots, real worker walking and work time, occupied restoration and retries; inspect floor joins and visible original entrance leaves in the authenticated browser gate.
 
 ## 0.15.85

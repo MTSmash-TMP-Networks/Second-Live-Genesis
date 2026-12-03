@@ -15,7 +15,7 @@ import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeac
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,hospitalModuleDoorRig,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {buildHospitalInterior} from './hospital_layout.mjs';
-import {measureHospitalShell,prepareHospitalStairs,measureHospitalModuleFloor,hospitalModuleColliders} from './hospital_shell.js';
+import {measureHospitalShell,measureHospitalFloorSeals,prepareHospitalStairs,measureHospitalModuleFloor,hospitalModuleColliders} from './hospital_shell.js';
 import {fitOriginalHotelFurniture} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
@@ -34,6 +34,7 @@ async function model(folder,key){
 }
 const fmt=a=>a.map(x=>Math.round(x*100)/100).join(' x ');
 const profiles={format:'second-live-native-buildings-v1',village:{},service:{},vehicles:{}};
+let hospitalOriginal=null;
 const hash=(folder,key)=>createHash('sha256').update(fs.readFileSync(path.join(bank,folder,key+'-png.glb'))).digest('hex');
 const geometryList=root=>{const out=[];root.traverse(o=>{if(o.isMesh)out.push(o.geometry.uuid);});return out.sort();};
 const visibleCount=root=>{let n=0;root.traverseVisible(o=>{if(o.isMesh)n++;});return n;};
@@ -335,6 +336,7 @@ for(const key of ['workshop','hospital','fuel']){
  assert.equal(visibleCount(root),visible,key+' source hidden');
  if(Number.isFinite(spec.nativeScale))assert.deepEqual(root.userData.buildingFit.scale,[spec.nativeScale,spec.nativeScale,spec.nativeScale]);
  if(key==='hospital'){
+  hospitalOriginal=root;
   const geometry=new Map();root.traverse(o=>{if(o.isMesh)geometry.set(o.name,o.geometry.uuid);});
   spec.shell={...measureHospitalShell(root),nativeHash:spec.nativeHash,nativeScale:spec.nativeScale,anchor:spec.center};
   const changed=[];root.traverse(o=>{if(o.isMesh&&geometry.get(o.name)!==o.geometry.uuid)changed.push(o.name);});
@@ -765,11 +767,16 @@ function hospitalDoorVisibility(root,leaves){
   console.log('Hospital collider budget:',key,closed.length,closed.reduce((n,g)=>n+g.pieces.length,0),open.length,open.reduce((n,g)=>n+g.pieces.length,0));
   console.log('Original hospital module:',key,JSON.stringify({nativeHash,size:vec(size),doors:doorLocal}));
  }
- const interior=buildHospitalInterior(modules,profiles.service.hospital);
+ const hospital=profiles.service.hospital,shell=hospital.shell;
+ const rise=modules['hospital-stairs'].floor.rise,ground=shell.entrance.center[1];
+ const count=Math.floor((shell.roof-ground-Math.max(modules['hospital-ward'].size[1],modules['hospital-theatre'].size[1]))/rise)+1;
+ shell.facadeSeals=measureHospitalFloorSeals(hospitalOriginal,shell,Array.from({length:count},(_,i)=>round(ground+i*rise)));
+ const interior=buildHospitalInterior(modules,hospital);
  console.log('Hospital connected original building:',JSON.stringify(interior.verified?{levels:interior.levels,modules:interior.modules,bounds:interior.bounds,routes:Object.fromEntries(Object.entries(interior.routes).map(([id,path])=>[id,path.length]))}:interior));
  assert.ok(interior.verified,interior.error||'Original hospital floors not connected');
  const [inner,span]=profiles.service.hospital.shell.interiorBounds,[lo,extent]=interior.bounds;
- assert.ok(lo.every((v,i)=>v>=inner[i]-.10&&v+extent[i]<=inner[i]+span[i]+.12),'Hospital interior must remain inside the measured original enclosure');
+ assert.ok(lo[1]>=inner[1]-.10&&lo[1]+extent[1]<=inner[1]+span[1]+.12,'Hospital floors must remain below the original roof');
+ for(const {bounds:[b,s]} of interior.architecture.filter(a=>!a.floor))assert.ok(b.every((v,i)=>v>=inner[i]-.10&&v+s[i]<=inner[i]+span[i]+.12),'Hospital walls and rails must remain inside the measured original enclosure');
  assert.equal(interior.levels.length,6,'Every original hospital storey must be reachable');
  assert.equal(Object.keys(interior.routes).length,26,'Every original hospital destination remains reachable');
  const fills=interior.architecture.filter(a=>a.floor);
@@ -778,10 +785,21 @@ function hospitalDoorVisibility(root,leaves){
  for(const floor of fills){
   const top=floor.bounds[0][1]+floor.bounds[1][1];
   assert.ok(interior.levels.some(y=>Math.abs(top-y)<.00001),'Generated floor top must meet the real original floor plane');
+  const [b,s]=floor.bounds,seals=shell.facadeSeals.find(row=>Math.abs(row.height-top)<.00001);
+  const allowed=[[inner[0],inner[0]+span[0],inner[2],inner[2]+span[2]],...seals.rectangles.map(row=>row.rect)];
+  assert.ok(allowed.some(([x0,x1,z0,z1])=>b[0]>=x0-.00002&&b[0]+s[0]<=x1+.00002&&b[2]>=z0-.00002&&b[2]+s[2]<=z1+.00002),'Hospital floor may reach only its measured facade contour');
   for(const other of fills){
    if(other===floor||Math.abs(other.bounds[0][1]-floor.bounds[0][1])>.001)continue;
    const overlap=[0,2].map(i=>Math.min(floor.bounds[0][i]+floor.bounds[1][i],other.bounds[0][i]+other.bounds[1][i])-Math.max(floor.bounds[0][i],other.bounds[0][i]));
    assert.ok(overlap.some(v=>v<.00002),'Hospital floor cells must never overlap');
+  }
+ }
+ assert.equal(shell.facadeSeals.length,interior.levels.length);
+ for(const [level,seals] of shell.facadeSeals.entries()){
+  assert.deepEqual(new Set(seals.rectangles.map(row=>row.side)),new Set(['west','east','back','front']),'Seal all four original facade edges');
+  assert.ok(interior.floorAudit[level].facadeArea>0,'Missing hospital facade floor fill');
+  if(level===0)for(const {side,rect:[x0,x1,,z1]} of seals.rectangles){
+   if(side==='front'&&x0<shell.entrance.max[0]&&x1>shell.entrance.min[0])assert.ok(z1<=shell.entrance.center[2]+.00001,'The floor seal must not grow beyond the original entrance threshold');
   }
  }
  console.log('Hospital flush floor audit:',JSON.stringify(interior.floorAudit));
