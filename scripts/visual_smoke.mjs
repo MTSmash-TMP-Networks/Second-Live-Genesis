@@ -2120,7 +2120,7 @@ console.log('Excavator uses its own original LOD, metric collision and interacti
 }
 console.log('Construction tread support, descent and structural wall collisions verified');
 
-import {BrakeTrails} from './free_traffic.js';
+import {BrakeTrails,tireRollingSpeed,tireContactPoints} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),marks=new BrakeTrails(scene,4),root=new THREE.Group(),row={id:'brake-test',kind:'sedan',spawnSeq:0,brake:false};
  marks.step(row,root,null,8);root.position.z=-.5;marks.step(row,root,null,8);assert.equal(marks.count,0);
@@ -2140,3 +2140,33 @@ import {BrakeTrails} from './free_traffic.js';
  marks.dispose();assert.equal(scene.children.length,0);
 }
 console.log('Wheel-specific braking trails, normal steering, variable opacity, airborne contact and respawn discontinuity verified');
+{
+ const scene=new THREE.Scene(),marks=new BrakeTrails(scene,32),root=new THREE.Group();
+ const terrain={half:5,step:5,heights:Array(9).fill(0),lakes:[]};
+ const row={id:'mixed',kind:'sedan',spawnSeq:0,bodyPhysics:true,wheelContact:[true,true,true,true],
+  wheelSurface:['asphalt','grass','asphalt','dirt'],wheelSkid:[0,0,.85,.85],wheelSpin:[0,0,.85,.85],wheelRoll:[0,0,9,10]};
+ marks.step(row,root,terrain,0,.05);
+ assert.equal(marks.count,2,'stationary burnout stamps only the driven wheels');
+ assert.ok(Math.abs(marks.positions[1]-.106)<1e-6,'rubber mark lies above .085 m road mesh');
+ assert.ok(Math.abs(marks.positions[19]-.080)<1e-6,'dirt mark lies above trail');
+ assert.ok(marks.colors[24]>marks.colors[0],'earth has a different material color');
+ for(let i=0;i<80;i++){marks.step(row,root,terrain,0,.025);marks.advance(.025);}
+ assert.equal(marks.count,2,'no repeated stationary geometry');
+ assert.ok(marks.particles?.count>0);assert.ok(marks.particlePool.length<=256);
+ assert.equal(tireRollingSpeed(row,2,0),9);assert.equal(tireRollingSpeed(row,0,8),0);
+ assert.equal(tireRollingSpeed({},0,8),8);
+ // Each of the four rendered wheels uses the actual tilted contact plane.
+ root.rotation.set(.4,0,0,'YXZ');
+ assert.ok(Math.abs(tireContactPoints(row,root)[0][1])<1.632);
+ root.rotation.set(0,0,0);root.position.z=-.5;marks.forget(row.id);
+ marks.step({...row,wheelSpin:[0,0,0,0],wheelSkid:[0,0,0,0]},root,terrain,5,.05);
+ root.position.z=-1;
+ marks.step({...row,wheelSpin:[0,0,0,0],wheelSkid:[0,0,0,0]},root,terrain,5,.05);
+ assert.equal(marks.count,4,'ordinary rolling creates only grass/dirt tracks, not asphalt');
+ const count=marks.count;
+ marks.step({...row,airborne:true},root,terrain,6,.05);assert.equal(marks.count,count);
+ for(let i=0;i<100;i++)marks.advance(.05);
+ assert.equal(marks.particles.count,0);
+ marks.dispose();assert.equal(scene.children.length,0);
+}
+console.log('Surface-specific tread, correct pavement height, stationary burnout, wheel speed and bounded smoke/dust verified');

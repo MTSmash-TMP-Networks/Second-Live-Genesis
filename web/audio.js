@@ -255,9 +255,17 @@ export class GameAudio {
     smooth(voice.filter.frequency,voice.inside?2200+load*1300:5400+load*3400,.12);
     smooth(voice.level.gain,voice.spatial?.67*clamp((52-distance)/14):1,.08);
     if(voice.tyre){
-      const slip=clamp(row.slip||0),speed=Math.abs(Number(row.speed)||0);
-      smooth(voice.tyre.gain.gain,slip*slip*clamp(speed/4)*.36,.05);
-      smooth(voice.tyre.source.playbackRate,.90+clamp(speed/24)*.22,.10);
+      const speed=Math.abs(Number(row.speed)||0);
+      // The recording is rubber on hard pavement, not grass or gravel.
+      let slip=clamp(row.slip||0),spin=0;
+      if(row.wheelSurface&&row.wheelSkid){
+       slip=0;
+       for(let i=0;i<4;i++)if(['asphalt','street','paving','yard','parking'].includes(row.wheelSurface[i])){
+        slip=Math.max(slip,clamp(row.wheelSkid[i]||0));spin=Math.max(spin,clamp(row.wheelSpin?.[i]||0));
+       }
+      }
+      smooth(voice.tyre.gain.gain,slip*slip*Math.max(clamp(speed/4),spin)*.36,.05);
+      smooth(voice.tyre.source.playbackRate,.90+clamp(Math.max(speed,spin*12)/24)*.22,.10);
     }
   }
   engine(row,throttle=0,inside=true){

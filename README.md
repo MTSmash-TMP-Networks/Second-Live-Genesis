@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.77 · Bildratenlimit, Leerlaufentlastung und exakte Geometrie-Caches**
+**v0.15.78 · Individuelle Reifenhaftung, Bremsspuren und Untergrund-Effekte**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.78
+
+- GTA-III-inspirierte, unabhängige Reifenphysik: Motorleistung und Reibungsbudget werden getrennt; die vier Räder erhalten individuelle Haftungs-, Schlupf-, Blockier- und Rollgeschwindigkeitszustände. Beim kräftigen Anfahren kann ein angetriebenes Rad bereits bei fast stehendem Fahrzeug durchdrehen; blockierte Räder rollen nicht künstlich weiter. Antriebsart, Bremsbalance und Gewichtsverlagerung bleiben fahrzeugabhängig.
+- Der serverseitig einmal aufgebaute räumliche Untergrundindex unterscheidet Asphalt, Pflaster, Schotter, Wege, Gras und Wasser pro Kontaktpunkt. Die Kollision bleibt autoritativ; die Reifenkräfte verwenden den tatsächlichen Untergrund unter den Rädern. Straßenränder und Wanderwege sind aus den vorhandenen Mittellinien und Breiten abgeleitet (keine pixelgenaue Materialabfrage des GLB-Renderers).
+- Texturierte, weich auslaufende Gummi-/Erdspuren mit unterschiedlichen Farben, korrigierter Höhe über der sichtbaren Straßenoberfläche, variabler Deckkraft und zeitlichem Ausblenden. Normales Rollen auf Asphalt erzeugt keine schwarzen Streifen; loser Boden erhält dezente Abdrücke, starker Schlupf erzeugt kräftigere Spuren. Ein stehendes, durchdrehendes Rad erzeugt höchstens einen kurzen Abbrandabdruck pro Kontaktphase. Wasser, abgehobene Räder und Kettenfahrzeuge erzeugen keine Reifenabdrücke.
+- Je ein gemeinsamer begrenzter GPU-Decal- und Partikelpool für Reifen: grauer Gummirauch auf Hartboden, erdfarbener Staub auf losem Untergrund; kein Objekt pro Partikel, kein Schatten pro Reifenabdruck. Nur veränderte Decal-Pufferbereiche werden übertragen. Die bereits vorhandene Reifenaufnahme wird auf Hartboden-Schlupf begrenzt; loser Boden erzeugt kein Asphaltquietschen. Keine neuen Modell-/Textur- oder Schattenqualitätsreduktionen.
+- Die eigenständige 20-Hz-Simulation, Fahrwerks- und Kollisionsschritte bleiben bestehen. Autonome NPC-Fahrzeuge folgen weiterhin ihrer bisherigen Routenlogik, mit Untergrunderkennung für Rollspuren; keine künstlich erzeugten Driftzustände. Das Handling lehnt sich an öffentlich beschriebene Parameter aus GTA III an, nicht an übernommene Engine-Implementierungen oder Original-Assets: https://www.grandtheftwiki.com/Handling.cfg und zeitgenössischer Erfahrungsbericht https://www.gamesfirst.com/articles/2001/grand-theft-auto-3-ps2/. Neue Regressionen für geteilte Bodenhaftung, Startschlupf, Handbremsblockade, Spurenhöhe und Partikelgrenzen sowie einen echten WebGL-Pixeltest für sichtbare und ausgeblendete Bremsspuren. Die endgültige Abstimmung und tatsächliche Darstellung müssen im Spiel geprüft werden.
 
 ## Neu in 0.15.77
 
