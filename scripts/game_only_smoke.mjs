@@ -581,7 +581,8 @@ const driveTest=new Function('assert',`
  const state={vehicle:'car-1',lease:'test',revision:4,life:1};
  keys.add('KeyW');keys.add('KeyD');assert.deepEqual(freeDriveInput(),[1,1]);
  let data=freeMove(state);assert.deepEqual(data.drive,[1,1]);assert.equal(data.weapon,null);assert.equal(data.handbrake,false);assert.equal(data.driveSeq,1);assert.equal(data.vehicleId,'car-1');
- keys.add('Space');assert.deepEqual(freeDriveInput(),[0,1]);const braking=freeMove(state);assert.equal(braking.handbrake,true);assert.equal(braking.driveSeq,2);
+ keys.add('Space');assert.deepEqual(freeDriveInput(),[1,1]);const braking=freeMove(state);assert.deepEqual(braking.drive,[1,1]);assert.equal(braking.handbrake,true);assert.equal(braking.driveSeq,2);
+ keys.delete('KeyW');assert.deepEqual(freeDriveInput(),[0,1]);assert.equal(freeHandbrake(),true);
  keys.clear();touchMove=[-.6,-.4];assert.deepEqual(freeDriveInput(),[-.4,-.6]);
  document.hidden=true;assert.deepEqual(freeDriveInput(),[0,0]);assert.equal(freeMove(state).handbrake,true);
  document.hidden=false;document.hasFocus=()=>false;assert.deepEqual(freeDriveInput(),[0,0]);
