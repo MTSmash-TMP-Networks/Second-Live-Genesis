@@ -290,6 +290,14 @@ def load_native_buildings(asset_root):
                 if not isinstance(ident,str) or not ident or len(ident)>64 or ident in ids or asset not in bank or type(item.get('quarter')) is not int or item['quarter'] not in (0,1,2,3) or not isinstance(p,list) or len(p)!=3 or not all(finite(v) and abs(v)<=60 for v in p):
                     raise ValueError('Invalid hospital module placement')
                 ids.add(ident)
+            architecture=layout.get('architecture',[])
+            if not valid_box(layout.get('bounds')) or not isinstance(architecture,list) or len(architecture)>80:
+                raise ValueError('Invalid hospital wing envelope')
+            if not all(isinstance(a.get('id'),str) and valid_box(a.get('bounds')) and isinstance(a.get('color'),str) for a in architecture):
+                raise ValueError('Invalid hospital wing structure')
+            routes=layout.get('routes',{})
+            if not isinstance(routes,dict) or not {'entry','ward-0','ward-1','theatre-0','theatre-1','reception'}<=set(routes) or any(not isinstance(path,list) or not 1<=len(path)<=4000 or any(not isinstance(p,list) or len(p)!=3 or not all(finite(v) and abs(v)<=60 for v in p) for p in path) for path in routes.values()):
+                raise ValueError('Invalid verified hospital walking routes')
             result['hospitalInterior']={'modules':bank,'layout':layout}
     return result
 
