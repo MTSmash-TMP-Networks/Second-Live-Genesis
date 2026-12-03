@@ -2097,7 +2097,7 @@ console.log('Independent cockpit look and full third-person vehicle orbit verifi
 
 // Original geometry collision generation preserves actual gaps between
 // columns and does not manufacture an invisible building-wide blocker.
-import {constructionFrameColliders} from './model_fit.js';
+import {constructionFrameColliders,constructionCabinWalkProfile} from './model_fit.js';
 {
  const g=new THREE.Group(),mat=new THREE.MeshBasicMaterial();
  for(const x of [-2,2]){const column=new THREE.Mesh(new THREE.BoxGeometry(.4,3,.4),mat);column.position.set(x,1.5,0);g.add(column);}
@@ -2163,6 +2163,36 @@ console.log('Construction tread support, descent and structural wall collisions 
  assert.equal(freeBlocked([part],0,0,-.56),true);
 }
 console.log('Compact original-style steel treads permit toe overhang but not wall passage');
+{
+ // Reproduce the measured source mesh: 4 cm steel noses, 25 cm pitch,
+ // 19.8 cm rise. The unmeasured gap is the original regression.
+ const root=new THREE.Group(),source=new THREE.Group(),mat=new THREE.MeshBasicMaterial();
+ const geometry=new THREE.BufferGeometry(),positions=[];
+ const face=(x0,x1,y,z0,z1)=>positions.push(x0,y,z0,x1,y,z0,x1,y,z1,x0,y,z0,x1,y,z1,x0,y,z1);
+ const first=-4.228,top=2.97,depth=.941;
+ for(let i=0;i<14;i++){
+  const x=first+i*.25,y=(i+1)*.198;
+  face(x,x+.04,y-.03,.907,.907+depth);face(x,x+.04,y,.907,.907+depth);
+ }
+ face(-.728,1.372,top,.748,1.878);
+ geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+ const mesh=new THREE.Mesh(geometry,mat);mesh.name='cabins_9';source.add(mesh);root.add(source);
+ const group=constructionCabinWalkProfile(root,{bounds:[[[0,top,.725],[.946,2.02,.098]]]});
+ assert.equal(group.pieces.length,15);
+ const obstacles=[{...group,id:'measured-cabin-steps',hp:100,constructionTile:true,cabinTile:true}];
+ let height=0;
+ for(let i=0;i<14;i++)for(let d=0;d<5;d++){
+  const x=first+i*.25+.025+d*.05,next=freeGround(obstacles,x,height+.30,1.37);
+  assert.ok(Math.abs(next-(i+1)*.198)<.001,'Missing measured tread support between original steel noses');
+  assert.equal(freeBlocked(obstacles,x,next,1.37),false);height=next;
+ }
+ const next=freeGround(obstacles,-.70,height+.30,1.37);
+ assert.ok(Math.abs(next-top)<.001);
+ assert.equal(freeBlocked(obstacles,-.70,next,1.37),false);
+ geometry.dispose();mat.dispose();
+}
+console.log('Measured thin cabin stair noses now provide continuous per-tread foot contact');
+
 
 import {BrakeTrails,tireRollingSpeed,tireContactPoints} from './free_traffic.js';
 {
