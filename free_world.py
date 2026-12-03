@@ -288,14 +288,18 @@ class FreeWorld:
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS construction_earth(site TEXT NOT NULL,idx INTEGER NOT NULL,height INTEGER NOT NULL,PRIMARY KEY(site,idx))')
             db.execute('CREATE TABLE IF NOT EXISTS construction_damage(site TEXT NOT NULL,id TEXT NOT NULL,hp INTEGER NOT NULL,PRIMARY KEY(site,id))')
+            db.execute('CREATE TABLE IF NOT EXISTS construction_fall(site TEXT NOT NULL,id TEXT NOT NULL,sign INTEGER NOT NULL,PRIMARY KEY(site,id))')
+            falls=dict(db.execute('SELECT id,sign FROM construction_fall WHERE site=?',(self.construction_key,)))
             for i,height in db.execute('SELECT idx,height FROM construction_earth WHERE site=?',(self.construction_key,)):
                 if 0<=i<len(self.terrain.heights) and -80<=height<=80:
                     self.terrain.heights[i]=height;self.earth_edits[i]=height
             damage=dict(db.execute('SELECT id,hp FROM construction_damage WHERE site=?',(self.construction_key,)))
         for p in site['parts']+site['colliders']:
             if p['id'] in damage and not p.get('constructionTile'):p['hp']=max(0,min(100,damage[p['id']]))
+        for p in site['parts']:
+            if p['asset']=='construction-fence' and p['hp']==0:self.village.fall_fence(p,falls.get(p['id'],1))
         self.terrain._visual_packet=None
-    def damage_construction(self,identifier,amount):
+    def damage_construction(self,identifier,amount,fall_sign=1):
         site=self.village.construction
         if not site:return False
         p=next((p for p in site['parts'] if p['id']==identifier and p['asset'] in ('construction-fence','construction-cabin') and p['hp']>0),None)
@@ -303,8 +307,10 @@ class FreeWorld:
         p['hp']=max(0,p['hp']-amount)
         for part in site['colliders']:
             if part['id']==identifier:part['hp']=p['hp']
+        if p['hp']==0 and p['asset']=='construction-fence':self.village.fall_fence(p,fall_sign)
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',(self.construction_key,identifier,p['hp']))
+            if p.get('fallSign'):db.execute('INSERT OR REPLACE INTO construction_fall VALUES(?,?,?)',(self.construction_key,identifier,p['fallSign']))
         self.revision+=1;return True
     def excavate(self,c,tip,action):
         site=self.village.construction
@@ -451,8 +457,12 @@ class FreeWorld:
         hits=[p for p in self.village.construction_solids()
               if p['id'] in fence_ids and vehicle_solid_intersects(position,yaw,p,vehicle)]
         changed=False
+        panels={p['id']:p for p in site['parts'] if p['id'] in fence_ids}
         for part in hits:
-            changed=self.damage_construction(part['id'],min(100,max(25,round(abs(speed)*20)))) or changed
+            panel=panels[part['id']]
+            normal=-(math.cos(yaw-panel['yaw']))*speed
+            sign=1 if normal>=0 else -1
+            changed=self.damage_construction(part['id'],min(100,max(25,round(abs(speed)*20))),sign) or changed
         return changed
 
     def vehicle_damage_trees(self,position,yaw,speed,vehicle=None):
