@@ -58,11 +58,22 @@ assert.equal(serviceDamageTreeWear(shellTree,[.5,13.65,.5]),0,'Native exterior m
 
 const debrisScene=new THREE.Scene(),debris=new ServiceDamageDebris(debrisScene),part={id:'hospital:local-cell',hp:0,solid:true,bounds:[[2,12,2],[1,1,1]]};
 const floor={hp:100,solid:true,bounds:[[0,10,0],[6,.1,6]]};
+await debris.ready;
 debris.spawn(part,[floor]);assert.equal(debris.items.length,5);assert.equal(debris.mesh.count,5);
-assert.ok(debris.items.every(e=>e.floor===10.1),'Upper-floor fragments land on surviving measured support');
-for(let i=0;i<80;i++)debris.step(.05);
-assert.ok(debris.items.every(e=>e.position.y>=10.1&&e.position.y<10.3),'Gravity settles fragments on their own floor');
+for(let i=0;i<240;i++)debris.step(1/60);
+assert.ok(debris.items.every(e=>e.position.y>=10.1&&e.position.y<10.4),'Rapier fragments settle on their actual upper-storey floor');
+assert.ok(debris.items.every(e=>Math.abs(e.body.linvel().y)<.1),'Actual floor contacts settle the rigid bodies');
+debris.syncSupports([{...floor,hp:0}]);
+for(let i=0;i<60;i++)debris.step(1/60);
+assert.ok(debris.items.every(e=>e.position.y<9),'Removing a floor wakes debris and lets it fall through the real opening');
 debris.repair(part.id);assert.equal(debris.items.length,0);assert.equal(debris.mesh.count,0);
+const wall={id:'hospital:wall',hp:75,solid:true,bounds:[[3,10.1,0],[.15,3,6]],impact:{point:[3,11.2,2.5],direction:[1,0,0],strength:1}};
+debris.spawn(wall,[floor,wall]);assert.equal(debris.items.length,3,'A partial bullet hit releases chips immediately');
+assert.ok(debris.items.every(e=>e.position.distanceTo(new THREE.Vector3(...wall.impact.point))<.2),'Fragments start at the actual server-confirmed contact');
+for(const e of debris.items)e.body.setLinvel({x:4,y:0,z:0},true);
+for(let i=0;i<45;i++)debris.step(1/60);
+assert.ok(debris.items.every(e=>e.position.x<3),'Remaining original wall collision stops fragments');
+debris.repair(wall.id);
 for(let i=0;i<30;i++)debris.spawn({...part,id:'cell-'+i},[floor]);
 assert.equal(debris.items.length,80,'A simultaneous destructive impact has a fixed fragment budget');
 assert.equal(debrisScene.children.length,1,'All service debris shares one instanced draw');

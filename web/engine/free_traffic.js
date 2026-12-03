@@ -12,7 +12,7 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
-import {applyRoomAvatarPose,resetRoomAvatarPose,applyStretcherCrewPose} from './avatar_room_pose.js';
+import {applyRoomAvatarPose,resetRoomAvatarPose,applyStretcherCrewPose,applyVillageStaffUniform} from './avatar_room_pose.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
 import {fitConstructionPart} from './village.js';
 
@@ -719,6 +719,31 @@ function premiumTaxiSign(root,y){
  solid(sign,taxiLabelMaterial(),[0,.043,-.091],[.409,.101,.004]);
  solid(sign,taxiLabelMaterial(),[0,.043,.091],[.409,.101,.004]);
 }
+function repairVehicleMarker(root,owned){
+ // The original SUV remains the vehicle. Fit its small service sign and
+ // warning lamps to the actual imported roof before it joins the scene.
+ const anchor=serviceRoofAnchor(root,false);if(!anchor)return null;
+ const glyphs={R:'11110/10001/10001/11110/10100/10010/10001',E:'11111/10000/10000/11110/10000/10000/11111',P:'11110/10001/10001/11110/10000/10000/10000',A:'01110/10001/10001/11111/10001/10001/10001',T:'11111/00100/00100/00100/00100/00100/00100',U:'10001/10001/10001/10001/10001/10001/01110'};
+ const w=128,h=32,pixels=new Uint8Array(w*h*4),word='REPARATUR';
+ for(let i=0;i<w*h;i++)pixels.set([255,177,49,255],i*4);
+ for(let c=0;c<word.length;c++)for(const [y,row] of glyphs[word[c]].split('/').entries())for(let x=0;x<5;x++)if(row[x]==='1')for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
+  const xx=11+c*12+x*2+dx,yy=h-1-(9+y*2+dy);pixels.set([28,32,36,255],(yy*w+xx)*4);
+ }
+ const texture=new THREE.DataTexture(pixels,w,h);texture.colorSpace=THREE.SRGBColorSpace;texture.needsUpdate=true;
+ texture.magFilter=THREE.LinearFilter;texture.minFilter=THREE.LinearFilter;
+ root.userData.ownedTextures=new Set([texture]);
+ const label=new THREE.MeshStandardMaterial({map:texture,roughness:.65}),amber=new THREE.MeshStandardMaterial({color:0xffa51e,emissive:0xffa51e,emissiveIntensity:.1,roughness:.3});
+ owned.add(label);owned.add(amber);
+ const sign=new THREE.Group();sign.name='Reparaturkolonne · Dachkennzeichnung';sign.position.set(...anchor.position);root.add(sign);
+ const width=Math.min(.92,anchor.width),labelWidth=Math.max(.55,width-.20);
+ solid(sign,colors.black,[0,.018,0],[width,.036,.20]);
+ solid(sign,label,[0,.115,0],[labelWidth,.16,.09]);
+ for(const side of [-1,1]){
+  const lamp=solid(sign,amber,[side*(width/2-.055),.105,0],[1,1,1],new THREE.CylinderGeometry(.047,.054,.14,12));
+  lamp.userData.vehicleOwnedGeometry=true;
+ }
+ return {root:sign,amber};
+}
 export function createImportedVehicle(templateRoot,row){
  const model=templateRoot.clone(true),root=new THREE.Group(),wheels=[],owned=new Set(),nativeLights={head:new Set(),rear:new Set(),blink:new Set()};
  root.add(model);root.updateMatrixWorld(true);
@@ -760,13 +785,14 @@ export function createImportedVehicle(templateRoot,row){
  const steering=namedSteering(root),cockpit=excavatorRow(row)?null:createCockpitRig(root,driver,steering);
  collectCockpitInstruments(cockpit,owned);
  if(spec&&row.kind==='taxi')premiumTaxiSign(root,driver.roof);
+ const repairMarker=row.maintenanceService?repairVehicleMarker(root,owned):null;
  const armRig=model.userData.excavator?excavatorRig(root):null;
  const suspensionRig=wheelSuspensionRig(root,wheels.map(w=>w.node));
  // GLB names refer to the author's axis convention. Use actual fitted
  // wheel positions so left/right cannot invert after model normalization.
  for(let i=0;i<wheels.length;i++)if(suspensionRig[i]){wheels[i].slot=suspensionRig[i].slot;wheels[i].front=wheels[i].slot<2;}
  root.userData.ownedMaterials=owned;
- return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
+ return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,repairMarker,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
 }
 // A failed tire is a different topology, not a smaller wheel. Keep the
 // authored metal hub, spokes, brake and rim at their original dimensions.
@@ -854,6 +880,7 @@ function releaseModel(model){
  if(!model)return;disposeCockpit(model.cockpit);model.root.removeFromParent();
  for(const w of model.wheels||[])disposeWheelBurstVisual(w);
  model.root.userData.ownedPaint?.dispose();for(const m of model.root.userData.ownedMaterials||[])m.dispose();
+ for(const texture of model.root.userData.ownedTextures||[])texture.dispose();
  model.root.traverse(o=>{if(o.userData.vehicleOwnedGeometry)o.geometry?.dispose();});
 }
 function lamps(parent){
@@ -1685,12 +1712,15 @@ export class VehicleServiceView{
   const parts=[...this.stationRow.parts,...(this.stationRow.interiorArchitecture||[]),
    ...(this.stationRow.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])])];
   const key=JSON.stringify([parts.map(p=>[p.id,p.hp]),[...this.stationModels.keys()]]);
+  this.damageDebris?.syncSupports(parts);
   if(this.stationDamageKey===key)return;this.stationDamageKey=key;
   const previous=this.damageHealth||new Map();
   for(const part of parts){
    const hp=part.hp??100,old=previous.get(part.id);
-   if(part.solid&&hp<=0&&old>0){this.damageDebris??=new ServiceDamageDebris(this.scene);this.damageDebris.spawn(part,parts);}
-   else if(hp>0&&old===0)this.damageDebris?.repair(part.id);
+   // Snapshot deltas drive the effect for every observer. The initial
+   // snapshot only establishes HP, so old damage never replays on entry.
+   if(part.solid&&old!==undefined&&hp<old){this.damageDebris??=new ServiceDamageDebris(this.scene);this.damageDebris.spawn(part,parts);}
+   else if(hp>old)this.damageDebris?.repair(part.id);
   }
   this.damageHealth=new Map(parts.map(p=>[p.id,p.hp??100]));
   for(const [name,model] of this.stationModels){
@@ -2297,7 +2327,7 @@ export class TrafficView{
     const model=this.originalOnly||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
     a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
    }
-   a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':''):'';a.motion.push(r,trafficTime,received);
+   a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':'')+(r.maintenanceService?'|maintenance':''):'';a.motion.push(r,trafficTime,received);
    const passengerKey=r.passengerAvatar?JSON.stringify([r.passengerSlot,r.passengerAvatar]):r.eventPassenger?JSON.stringify(r.eventPassenger):'';
    if(passengerKey!==a.passengerKey){if(a.passenger)disposeCharacter(a.passenger);a.passenger=null;a.passengerKey=passengerKey;a.passengerPoseKey=null;}
   }
@@ -2535,6 +2565,7 @@ export class TrafficView{
     a.waterRipple.scale.set(scale,1,scale);a.waterRipple.material.opacity=.4*(1-age/4.5);a.waterRipple.visible=true;
    }
    const powered=(r.hp??100)>0;
+   if(a.model.repairMarker)a.model.repairMarker.amber.emissiveIntensity=powered&&r.maintenancePhase!=='idle'&&r.maintenancePhase!=='unavailable'?(Math.sin(this.time*9)>0?2.8:.12):.04;
    if(a.lights){a.lights.head.emissiveIntensity=powered?.08+night*2.5:0;a.lights.rear.emissiveIntensity=powered?(r.brake?2.6:.12+night*.6):0;
    for(let i=0;i<2;i++)a.lights.blink[i].emissiveIntensity=powered&&r.indicator===(i===0?-1:1)&&Math.sin(this.time*8)>0?2.3:powered?.04:0;}
    if(a.model.nativeLights){
@@ -2554,7 +2585,7 @@ export class TrafficView{
    const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver)&&(r.id!==own||!first||role==='passenger'||a.driver)?a.avatarKey:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
-    if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!r.specialDriver}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
+    if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!(r.specialDriver||r.maintenanceService)}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
     else if(signature)a.signature='';
    }
    if(a.driver){
@@ -2565,9 +2596,10 @@ export class TrafficView{
      a.driverPoseKey=key;applyVehicleDriverPose(a.driver,seat,Math.round(steer*7)/7,!!r.driverDefeated);
      a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }
+    if(r.maintenanceService)applyVillageStaffUniform(a.driver,'maintenance');
    }
-   // Only the active event taxi carries a second avatar. Reuse its
-   // seated rig and measured mirrored seat, never simulate a second driver.
+   // Passenger profiles also cover the repair crew while they travel.
+   // Reuse the measured mirrored seat, never simulate a second driver.
    if(a.passengerKey&&driverNear&&!a.model.coarse&&a.model.driver&&(!this.originalOnly||a.model.nativeLights)){
     if(!a.passenger){
      a.passenger=createCharacter(r.passengerAvatar||r.eventPassenger,{lowDetail:true,legacyOnly:this.streaming,villageNpc:true,specialEvent:!!r.eventPassenger});
@@ -2584,6 +2616,7 @@ export class TrafficView{
       a.passengerPoseKey=key;applyVehicleDriverPose(a.passenger,a.passengerSeat,0,false);
       a.passenger.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
      }
+     if(r.maintenanceService)applyVillageStaffUniform(a.passenger,'maintenance');
     }
    }else if(a.passenger)a.passenger.visible=false;
    if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:r.rpm,gear:r.gear,engineLoad:r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,eye:role==='passenger'?(taxiPassengerSeat(a.model.driver).eye||[.43,1.23,0]):excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};

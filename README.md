@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.87 · Neues Erscheinungsbild, vorbereitete Weltwechsel und vollständige Krankenhaus-Reparaturteile**
+**v0.15.88 · Reparaturkolonne mit Fahrzeug und Krankenhaus-Trefferphysik**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.88
+
+- Eine eigene Reparaturkolonne fährt mit einem gekennzeichneten Fahrzeug zum Schaden. Zwei Handwerker steigen vor Ort aus, erledigen die Reparatur und fahren anschließend zurück. Das Fahrzeug zeigt ein gelbes Warnlicht; laufende Aufgaben und andere NPC-Rollen bleiben getrennt.
+- Die Kolonne übernimmt Krankenhaus- und Gebäudeschäden sowie Laternen, Ampeln und Baustellenzäune. Anfahrt, Ausstieg, Fußweg und Wiederaufbau berücksichtigen Hindernisse und belegte Flächen.
+- Krankenhauswände, Böden und Fassade reagieren in lokalen Bereichen mit den Schadensstufen des Hotelzimmers. Treffer erzeugen Splitter am getroffenen Punkt; Bruchstücke fallen mit Schwerkraft und kollidieren mit den noch vorhandenen Wänden und Böden.
+- Darstellung, Geschossprüfung und Laufkollision verwenden dieselben zerstörten Bereiche. Reparatur stellt die Originaloberflächen samt Texturen wieder her; gespeicherte Schäden werden übernommen.
 
 ## Neu in 0.15.87
 

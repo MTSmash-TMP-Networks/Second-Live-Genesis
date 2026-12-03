@@ -1,4 +1,4 @@
-"""Bounded pedestrian maintenance jobs for the existing village residents."""
+"""Visible repair transport and bounded, collision-aware pedestrian jobs."""
 import heapq
 import math
 import os
@@ -20,6 +20,22 @@ def horizontal_distance(p,part):
     b,s=part['bounds']
     return math.hypot(max(b[0]-p[0],0.,p[0]-b[0]-s[0]),max(b[2]-p[2],0.,p[2]-b[2]-s[2]))
 
+def navigation_solids(world):
+    """Include parked vehicles in foot detours, not only in live step rejection."""
+    yield from world.solid_rows()
+    traffic=getattr(world,'traffic',None)
+    if traffic:
+        from free_traffic import car_bounds,footprint
+        for car in traffic.cars.values():
+            if not car.get('towed') and abs(car.get('speed',0.))<.2:
+                yield {'bounds':car_bounds(car['position'],car['yaw'],car),'kind':'parked-vehicle',
+                       'axes':[0,2,1],'poly':footprint(car['position'],car['yaw'],car)}
+        for service in (traffic.service,getattr(world,'medical',None)):
+            if service and service.station and not getattr(service,'manualCar',None) and abs(service.speed)<.2:
+                yield {'bounds':service.bounds(),'kind':'parked-service','axes':[0,2,1],
+                       'poly':footprint(service.position,service.yaw,service.collision_shape)}
+
+
 class FootRoute:
     """Incremental local A*: never run an entire search in a frame/poll."""
     def __init__(self,world,start,part=None,destination=None,allow_doors=True,precision=STEP,exact=False,stop=0.,max_distance=MAX_DISTANCE):
@@ -30,7 +46,7 @@ class FootRoute:
         # Closed door leaves are traversable by a maintenance worker: the
         # walking step opens them through the ordinary authoritative door API.
         self.bins={};self.points={};self.levels={}
-        for o in world.solid_rows():
+        for o in navigation_solids(world):
             if allow_doors and o.get('doorLeaf'):continue
             b,s=o['bounds']
             if not all(b[i]-self.max_distance<=self.center[i]<=b[i]+s[i]+self.max_distance for i in (0,2)):continue
@@ -178,7 +194,7 @@ def navigation_snapshot(world):
     return deepcopy({'terrain':world.terrain.doc,'rows':v.structure.rows,
                      'colliders':v.structure.colliders,
                      'construction':list(v.construction_solids()),
-                     'solids':list(world.solid_rows()),'hospital':hospital})
+                     'solids':list(navigation_solids(world)),'hospital':hospital})
 
 
 def solve_foot_snapshot(snapshot,start,options):
@@ -426,10 +442,297 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     # Multi-level local search uses real support transitions; no vertical
     # shortcut between stacked floor cells is ever added to the graph.
     if npc['navBlocked']>=.30 and now>=npc.get('navRetry',0.):
-        npc['navPlan']={'goal':list(goal),'route':navigation_route(world,p,destination=goal,allow_doors=True,precision=.25,exact=True,stop=stop),
+        npc['navPlan']={'goal':list(goal),'route':navigation_route(world,p,destination=goal,allow_doors=True,precision=.25,exact=True,stop=stop,
+                                                   max_distance=max(MAX_DISTANCE,math.hypot(goal[0]-p[0],goal[2]-p[2])+3.)),
                         'path':None,'blocked':0.}
         npc['navRetry']=now+2.
     return False
+
+class RepairTransport:
+    """One real service car; crew identities exist either in its seats or on foot.
+
+    Driving uses the recovery service's bounded search and the normal measured
+    car collision/suspension. The existing RepairCrew remains responsible for
+    walking, floor access and safe, persistent restoration at the actual target.
+    """
+    def __init__(self,crew):
+        self.crew=crew;self.world=crew.world;self.car=None;self.home=None
+        self.phase='idle';self.target=None;self.search=None;self.path=[]
+        self.last=self.world.clock();self.retry=0.;self.blocked=0.;self.plan_at=0.
+        self.members=[];self.follow=[];self.returning=False;self.parking_reject=set();self.scan_at=0.
+
+    def obstacles(self):
+        from free_traffic import car_bounds
+        w=self.world
+        parts=list(w.solid_rows())
+        parts.extend({'bounds':car_bounds(c['position'],c['yaw'],c)} for c in w.traffic.cars.values()
+                     if c is not self.car and not c.get('towed') and
+                     (not c.get('npc') or c.get('parked') or c['hp']<=0))
+        for service in (w.traffic.service,getattr(w,'medical',None)):
+            if service and service.station:parts.append({'bounds':service.bounds()})
+        return parts
+
+    def install(self,now):
+        from game_accounts import DEFAULT_AVATAR
+        from free_traffic import vehicle_dimensions
+        from vehicle_handling import reset_motion
+        from vehicle_service import RecoveryGrid
+        w=self.world;traffic=w.traffic
+        if not traffic.routes:return False
+        avatars=[{**DEFAULT_AVATAR,'model':model,'top':2,'topColor':4,'trousers':1,'trousersColor':3}
+                 for model in (3,5)]
+        c={'id':'car-12','kind':'suv','assetModel':'luxury-suv','color':'#d88722',
+           'maintenanceService':True,'maintenancePhase':'idle','maintenanceCrew':[-620,-621],
+           'position':[0.,.085,0.],'yaw':math.pi/2,'speed':0.,'steer':0.,'brake':True,'indicator':0,
+           'route':0,'d':0.,'cruise':5.5,'owner':None,'ownerLife':None,'npc':True,'avatar':avatars[0],
+           'serviceAvatar':avatars[0],'maintenancePassenger':avatars[1],'parked':True,'input':[0.,0.],
+           'inputAt':now,'abandoned':None,'seatSlot':None,'hp':100,'damage':[0,0,0,0],
+           'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':0,'fireAt':None,'explodedAt':None,
+           'explosionSeq':0,'driverAway':True,'driverGeneration':0,'serviceState':'maintenance','towed':False}
+        shape=getattr(w,'native_buildings',{}).get('vehicles',{}).get('luxury-suv')
+        if shape:c['collisionShape']=shape
+        self.car=c;reset_motion(c)
+        width,height,length=vehicle_dimensions(c)
+        grid=RecoveryGrid(w,self.obstacles(),width,length,height)
+        station=(traffic.service.station or {}) if traffic.service else {}
+        depot=station.get('driveway',[0.,.085,60.])
+        static=traffic.static(w)
+        for node in grid.nodes(depot,6):
+            q=grid.point(node)
+            # Keep the workshop drive and the main lane open while waiting.
+            if math.hypot(q[0]-depot[0],q[2]-depot[2])<5.5:continue
+            road_overlap=False
+            for ax,az,dx,dz,ll,radius in traffic.road_segments:
+                t=max(0.,min(1.,((q[0]-ax)*dx+(q[2]-az)*dz)/ll))
+                if math.hypot(q[0]-ax-t*dx,q[2]-az-t*dz)<radius+math.hypot(width,length)/2+.15:
+                    road_overlap=True;break
+            if road_overlap:continue
+            if not grid.clear(q,c['yaw']) or traffic.occupied(w,c,q,c['yaw'],static):continue
+            c['position']=q;self.home=q[:];traffic.cars[c['id']]=c
+            self.members=[self.member(i,avatars[i],q,now) for i in range(2)]
+            return True
+        self.car=None;self.retry=now+5.;return False
+
+    @staticmethod
+    def member(index,avatar,p,now):
+        return {'slot':-620-index,'nickname':'Reparaturkolonne '+str(index+1),'avatar':dict(avatar),
+                'maintenanceRole':'lead' if index==0 else 'helper',
+                'position':p[:],'home':p[:],'yaw':0.,'stance':'walk','weapon':None,'hp':100,'life':1,'score':0,
+                'target':None,'velocity':[0.,0.,0.],'moving':False,'trail':[],'route':0,'patrol_turn_until':0.,
+                'next_action':now,'respawn':0.,'dead_at':None,'shot_seq':0,'shot':None,
+                'hit_seq':0,'hit_zone':None,'hit_at':None,'injured_legs':[],'stagger_until':0.,
+                'visit_building':None,'visit_elapsed':0.,'visit_after':math.inf,'visit_index':-1,
+                'visit_wait':0.,'activity':None}
+
+    def aboard(self):
+        return bool(self.members) and not any(n in self.world.village.npcs for n in self.members)
+
+    def seat_state(self):
+        c=self.car
+        if not c:return
+        aboard=self.aboard()
+        c.update(maintenancePhase=self.phase,npc=aboard,parked=self.phase not in ('driving','returning'))
+        if aboard:
+            c['serviceAvatar']=self.members[0]['avatar'];c['maintenancePassenger']=self.members[1]['avatar']
+        else:
+            c.pop('serviceAvatar',None);c.pop('maintenancePassenger',None)
+
+    def destination(self,target):
+        medical=getattr(self.world,'medical',None)
+        route=medical.repair_route(target['part']) if target['source']=='service' and medical and hasattr(medical,'repair_route') else []
+        if route:return route[0][:]
+        b,s=target['part']['bounds'];p=[b[i]+s[i]/2 for i in range(3)]
+        p[1]=self.world.village.walk_height(p[0],p[2])
+        return p
+
+    def exits(self,p=None,yaw=None):
+        from free_traffic import local_point,vehicle_dimensions,intersects
+        w=self.world;c=self.car;p=c['position'] if p is None else p;yaw=c['yaw'] if yaw is None else yaw
+        width,_,length=vehicle_dimensions(c);out=[]
+        for x,z in ((-width/2-.72,.20),(width/2+.72,.20),(-width/2-.72,length*.22),(width/2+.72,length*.22),(0.,length/2+.8),(0.,-length/2-.8)):
+            q=local_point(p,yaw,x,z);q[1]=w.village.walk_height(q[0],q[2])
+            if abs(q[1]-p[1])>.4 or w.terrain.water(q[0],q[2])>q[1]+.05:continue
+            if any(walker_overlap(*w.body_box(q),o) for o in w.collision_solids()):continue
+            if any(o is not c and not o.get('towed') and intersects(o['position'],o['yaw'],w.body_box(q),o) for o in w.traffic.cars.values()):continue
+            if any(r.get('hp',100)>0 and not r.get('vehicle') and not r.get('medicalInCar') and
+                   abs(q[1]-r['position'][1])<1.1 and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.7
+                   for r in [*w.players.values(),*w.village.npcs]):continue
+            if any(math.dist(q,other)<.8 for other in out):continue
+            out.append(q)
+            if len(out)==2:break
+        return out
+
+    def plan(self,now,returning=False):
+        from free_traffic import vehicle_dimensions
+        from vehicle_service import RecoveryGrid,yaw_to
+        c=self.car;w=self.world;self.returning=returning
+        self.phase='returning' if returning else 'planning';self.path=[];self.blocked=0.;c['speed']=0.
+        width,height,length=vehicle_dimensions(c)
+        grid=RecoveryGrid(w,self.obstacles(),width,length,height)
+        dest=self.home if returning else self.destination(self.target)
+        goals=[]
+        for node in grid.nodes(dest,0 if returning else 6):
+            q=grid.point(node);distance=math.hypot(q[0]-dest[0],q[2]-dest[2])
+            if returning:
+                if distance>3.1:continue
+            elif not 4.<=distance<=18. or node in self.parking_reject:continue
+            yaw=yaw_to(q,dest)
+            if not grid.clear(q,yaw) or w.traffic.occupied(w,c,q,yaw,w.traffic.static(w),walkers=False):continue
+            if not returning and len(self.exits(q,yaw))<2:continue
+            goals.append(node)
+            if len(goals)>=18:break
+        self.search=grid.plan(c['position'],goals);self.plan_at=now
+        self.seat_state()
+
+    def dispatch(self,target,now):
+        self.target=target;self.parking_reject.clear();self.plan(now)
+
+    def failed(self,now):
+        if self.target:self.crew.retry[self.target['part']['id']]=now+15.
+        self.search=None;self.path=[];self.car['speed']=0.;self.retry=now+2.
+        self.phase='blocked'
+        self.seat_state()
+
+    def move(self,now,dt):
+        from vehicle_service import yaw_to
+        from vehicle_dynamics import suspension_step
+        w=self.world;c=self.car;static=w.traffic.static(w);remaining=dt*5.5;c['speed']=0.
+        while self.path and remaining>.001:
+            goal=self.path[0];p=c['position'];dist=math.hypot(goal[0]-p[0],goal[2]-p[2])
+            if dist<.035:self.path.pop(0);continue
+            amount=min(dist,remaining,.22);yaw=yaw_to(p,goal)
+            q,body=suspension_step(c,w.terrain,p,p[0]+(goal[0]-p[0])*amount/dist,
+                                   p[2]+(goal[2]-p[2])*amount/dist,yaw,amount/5.5)
+            # Check the proposed native hull without treating its old pose as
+            # another car. Normal traffic and people remain real obstacles.
+            saved={k:c.get(k) for k in body};c.update(body)
+            occupied=w.traffic.occupied(w,c,q,yaw,static,walkers=True)
+            if occupied:
+                for key,value in saved.items():
+                    if value is None:c.pop(key,None)
+                    else:c[key]=value
+                self.blocked+=dt
+                if self.blocked>2.:self.plan(now,self.returning)
+                return
+            c.update(position=q,yaw=yaw,speed=5.5,brake=False,rpm=1450.,gear=1,engineLoad=.35)
+            remaining-=amount;self.blocked=0.
+        if not self.path:
+            c.update(speed=0.,brake=True,rpm=700.,engineLoad=.0)
+            if self.returning:
+                self.phase='idle';self.target=None;self.returning=False;self.retry=now+.5;self.seat_state()
+            else:self.disembark(now)
+
+    def disembark(self,now):
+        from vehicle_service import yaw_to
+        c=self.car;w=self.world;dest=self.destination(self.target);yaw=yaw_to(c['position'],dest)
+        if not w.traffic.occupied(w,c,c['position'],yaw,w.traffic.static(w),walkers=False):c['yaw']=yaw
+        points=self.exits()
+        if len(points)<2:
+            self.parking_reject.add((round(c['position'][0]/3.),round(c['position'][2]/3.)))
+            self.plan(now);return
+        self.phase='working';self.follow=[]
+        for n,p in zip(self.members,points):
+            n.update(position=p[:],home=p[:],navSafe=p[:],trail=[],velocity=[0.,0.,0.],moving=False,
+                     maintenanceRole='lead' if n is self.members[0] else 'helper',activity=None)
+            w.village.npcs.append(n)
+        self.follow=[self.members[0]['position'][:]]
+        n=self.members[0]
+        self.crew.job={'slot':n['slot'],'life':n['life'],'walked':[n['position'][:]],'completed':0}
+        self.crew.plan_target(self.crew.job,n,self.target,now)
+        self.seat_state()
+
+    def board(self,now):
+        w=self.world;c=self.car
+        # Both identities must reach their actual door. Never remove a distant
+        # worker or a hospital patient merely because the lead has finished.
+        if not all(n in w.village.npcs and self.crew.available(n,now) and
+                   math.dist(n['position'],n['home'])<.32 and math.dist(n['position'],c['position'])<4.2 for n in self.members):return False
+        for n in self.members:
+            w.village.npcs.remove(n);n.pop('repairJob',None);n.pop('navPlan',None)
+            n.update(activity=None,velocity=[0.,0.,0.],moving=False,trail=[])
+        self.follow=[];self.target=None;self.plan(now,True)
+        return True
+
+    def actor_step(self,n,now,dt):
+        if n not in self.members:return False
+        if n.get('medicalState') or n['hp']<=0:return False
+        lead=self.members[0]
+        n.update(activity=None,velocity=[0.,0.,0.],moving=False,stance='walk',target=None,weapon=None)
+        if self.crew.job and n is lead:return False
+        if not self.crew.job:
+            pedestrian_step(self.world,n,n['home'],dt,now,1.35,avoid_npcs=True)
+            return True
+        p=lead['position']
+        if not self.follow or math.dist(self.follow[-1],p)>.18:self.follow.append(p[:])
+        while self.follow and math.dist(n['position'],self.follow[0])<.16:self.follow.pop(0)
+        distance=math.dist(n['position'],p)
+        if self.follow and (len(self.follow)>5 or distance>1.15):
+            pedestrian_step(self.world,n,self.follow[0],dt,now,1.5,avoid_npcs=True)
+        elif lead.get('activity')=='repair':
+            target=self.crew.target()
+            if target and distance<2.6 and abs(n['position'][1]-p[1])<.3:
+                # The second mechanic assists the working lead; only the
+                # lead's safe restoration check applies structural changes.
+                n.update(activity='repair',yaw=lead['yaw'])
+        return True
+
+    def tick(self,now):
+        dt=max(0.,min(.25,now-self.last));self.last=now
+        if self.car is None:
+            if now<self.retry or not self.install(now):return
+        c=self.car
+        disabled=c['hp']<=0 or c.get('fireAt') is not None or c.get('driverDefeatedAt') is not None
+        if disabled and c.get('serviceState')=='maintenance':c['serviceState']=None
+        if disabled or c.get('towed') or c.get('serviceState') not in (None,'maintenance'):
+            # Hand a disabled car to the ordinary tow lifecycle. Never reset
+            # its loading/towing/repair/departure state or move it ourselves.
+            if disabled and not c.get('towed'):c['speed']=0.
+            self.phase='recovery';self.search=None;self.path=[]
+            if self.crew.job:self.crew.schedule(now)
+            return
+        if c.get('owner') is not None:return
+        c['serviceState']='maintenance'
+        if self.phase=='recovery':
+            if self.aboard():self.plan(now,True)
+            else:
+                points=self.exits()
+                if len(points)<2:return
+                for n,p in zip(self.members,points):n['home']=p
+                self.phase='working'
+        if self.phase=='working':
+            if self.crew.job:self.crew.schedule(now)
+            else:
+                self.phase='boarding';self.board(now)
+            self.seat_state();return
+        if self.phase=='boarding':
+            self.board(now);self.seat_state();return
+        if self.search:
+            self.search.advance(80)
+            if self.search.done:
+                path=self.search.path;self.search=None
+                if path is None:self.failed(now);return
+                self.path=list(path);self.phase='returning' if self.returning else 'driving';self.seat_state()
+            elif now-self.plan_at>20.:self.failed(now)
+            return
+        if self.phase in ('driving','returning'):
+            self.move(now,dt);self.seat_state();return
+        if self.phase=='blocked':
+            if now>=self.retry:
+                if self.returning:self.plan(now,True)
+                else:
+                    self.target=None;self.plan(now,True)
+            return
+        if now<self.retry or now<self.scan_at:return
+        self.scan_at=now+1.
+        targets=[t for t in self.crew.targets() if now>=self.crew.quiet.get(t['building'],0.) and
+                 now>=self.crew.retry.get(t['part']['id'],0.)]
+        if targets:
+            players=list(self.world.players.values())
+            target=min(targets,key=lambda t:(min((horizontal_distance(r['position'],t['part']) for r in players),default=0.)+
+                                             .1*horizontal_distance(c['position'],t['part']),t['part']['id']))
+            self.dispatch(target,now)
+        self.seat_state()
+
 
 class RepairCrew:
     """One visible crew, shared by public buildings and street fixtures.
@@ -440,11 +743,17 @@ class RepairCrew:
     def __init__(self,world):
         self.world=world;self.next_scan=world.clock()+1.;self.quiet={};self.retry={};self.worker_retry={}
         self.job=None;self.reason='idle';self.pending=0;self.pending_at=0.;self.scan_cursor=0
+        self.transport=RepairTransport(self)
+
+    def tick(self,now):
+        # Production dispatch starts at the depot; schedule() is the shared
+        # on-foot executor, also usable for an already present repair worker.
+        if self.world.players:self.transport.tick(now)
 
     def damaged(self,building,now):
         self.quiet[building]=now+QUIET_SECONDS
         self.next_scan=min(self.next_scan,now+.15)
-        self.pending_at=0.
+        self.pending_at=0.;self.transport.scan_at=min(self.transport.scan_at,now+.15)
         if self.job and self.job.get('building')==building:self.job['work']=0.
 
     def targets(self):
@@ -516,8 +825,11 @@ class RepairCrew:
         j=self.job
         phase=('planning' if j.get('search') else 'return' if j['phase']=='return' else
                'walking' if j['path'] or j['legs'] else 'repairing') if j else self.reason
-        return {'phase':phase,'worker':j['slot'] if j else None,'building':j['building'] if j else None,
-                'part':j['part'] if j else None,'pending':self.pending,
+        transport=self.transport;target=transport.target
+        if not j and transport.phase!='idle':phase=transport.phase
+        return {'phase':phase,'worker':j['slot'] if j else None,'building':j['building'] if j else target['building'] if target else None,
+                'part':j['part'] if j else target['part']['id'] if target else None,'pending':self.pending,
+                'vehicle':transport.car['id'] if transport.car else None,'crew':[-620,-621] if transport.car else [],
                 'progress':min(1.,j['work']/WORK_SECONDS) if j and phase=='repairing' else 0.}
 
     def search(self,j,n,leg,now):
@@ -588,6 +900,7 @@ class RepairCrew:
         n['repairJob']=part['id']
         j.update(part=part['id'],building=target['building'],target=target,phase='repair',search=None,
                  path=[],legs=self.hospital_legs(n,target)+[{'kind':'part'}],work=0.,blocked=0.,replans=0,quiet_since=None)
+        j.pop('crew_wait',None)
         self.next_leg(j,n,now)
 
     def return_home(self,n,now):
@@ -695,6 +1008,7 @@ class RepairCrew:
         return FootRoute(self.world,n['position'],part=self.navigation_part(target),allow_doors=False).goal(n['position'])
 
     def step(self,n,now,dt):
+        if self.transport.actor_step(n,now,dt):return True
         j=self.job;w=self.world
         if not j or n['slot']!=j['slot']:return False
         if n['life']!=j['life'] or not self.available(n,now):self.cancel(now);return False
@@ -743,6 +1057,13 @@ class RepairCrew:
             return True
         j['quiet_since']=None
         if j['work']==0. and not self.can_work(n,target):self.fail(n,now);return True
+        if j['work']==0. and self.transport.members and n is self.transport.members[0]:
+            helper=self.transport.members[1]
+            if helper in w.village.npcs and self.available(helper,now) and math.dist(helper['position'],p)>2.6:
+                # Give the second worker a short chance to round the car and
+                # join the task. An obstructed helper cannot halt all repairs.
+                j.setdefault('crew_wait',now)
+                if now-j['crew_wait']<8.:return True
         part=target['part'];b,s=part['bounds']
         if w.blocked(p) or (part.get('floorHeight') is not None and abs(p[1]-part['floorHeight'])>.45):self.fail(n,now);return True
         n['yaw']=math.atan2(p[0]-b[0]-s[0]/2,p[2]-b[2]-s[2]/2)

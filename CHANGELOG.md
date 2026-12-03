@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.88
+
+- Dispatch a dedicated two-person repair crew by an original vehicle, with visible travel, safe disembarkation, local repair work, boarding and return. Mark the vehicle as a repair service and animate an amber warning beacon.
+- Keep construction fences, street fixtures and public buildings on their existing authoritative repair and occupied-area checks. Avoid borrowing unrelated villagers for production maintenance dispatch.
+- Apply hotel-room structural damage classes to localized measured hospital cells. Preserve the exact collision union, existing gaps, original furniture ownership and saved parent damage during migration.
+- Emit short-lived server-confirmed hospital impact metadata, including partial hits, and simulate bounded fragments with the room's existing Rapier engine against surviving measured structure.
+- Fix the existing hospital browser harness to pause only the game render loop while leaving real browser paint callbacks available to loading transitions.
+
 ## 0.15.87
 
 - Integrate the approved Second Live wordmark and SL favicon/app artwork, with content-addressed local assets and a graphite, silver, crimson and amber interface palette across login, HUD, phone, menus, dialogs and loading states.

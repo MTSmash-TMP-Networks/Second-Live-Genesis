@@ -328,16 +328,24 @@ function staffCloth(parent,rows,material){
  const mesh=new THREE.Mesh(geo,material);mesh.userData.ownedGeometry=true;mesh.castShadow=true;mesh.receiveShadow=true;mesh.raycast=()=>{};parent.add(mesh);return mesh;
 }
 function staffApron(role,rows,scale){
- const group=new THREE.Group();group.name='Village staff apron '+role;
- const cloth=new THREE.MeshStandardMaterial({color:role==='market'?0x315c47:0x633e32,roughness:.96,side:THREE.DoubleSide});
+ const group=new THREE.Group();group.name=role==='maintenance'?'Reparaturkolonne · Warnweste':'Village staff apron '+role;
+ const cloth=new THREE.MeshStandardMaterial({color:role==='maintenance'?0xf18126:role==='market'?0x315c47:0x633e32,roughness:.96,side:THREE.DoubleSide});
  const pocket=cloth.clone();pocket.color.multiplyScalar(1.13);
- staffCloth(group,rows.slice(0,5),cloth);
+ staffCloth(group,rows.slice(role==='maintenance'?1:0,5),cloth);
  for(const side of [-1,1]){
   const a=rows[4],b=rows[5];
   staffCloth(group,[[a[0],.018*scale,a[2]-.004,a[3]+side*a[1]*.82],[b[0],.017*scale,b[2]-.004,b[3]+side*b[1]*.80]],cloth);
  }
- const a=rows[1],b=rows[2],front=Math.min(a[2],b[2])-.012*scale;
- staffCloth(group,[[a[0],.09*scale,front,a[3]],[b[0]-.025*scale,.09*scale,front,b[3]]],pocket);
+ if(role==='maintenance'){
+  pocket.color.setHex(0xe4e9e2);pocket.roughness=.38;
+  for(const [a,b,t] of [[rows[1],rows[2],.70],[rows[3],rows[4],.48]]){
+   const y=a[0]+(b[0]-a[0])*t,w=a[1]+(b[1]-a[1])*t,z=a[2]+(b[2]-a[2])*t-.007*scale,c=a[3]+(b[3]-a[3])*t;
+   staffCloth(group,[[y-.018*scale,w,z,c],[y+.018*scale,w,z,c]],pocket);
+  }
+ }else{
+  const a=rows[1],b=rows[2],front=Math.min(a[2],b[2])-.012*scale;
+  staffCloth(group,[[a[0],.09*scale,front,a[3]],[b[0]-.025*scale,.09*scale,front,b[3]]],pocket);
+ }
  return group;
 }
 // Fit the bib to the actual visible garment in root-local space; the
@@ -363,7 +371,7 @@ function fittedStaffRows(root,r,scale){
  return rows;
 }
 export function applyVillageStaffUniform(root,role){
- const u=root.userData;if(!u.villageNpc||!['market','cafe'].includes(role))return null;
+ const u=root.userData;if(!u.villageNpc||!['market','cafe','maintenance'].includes(role))return null;
  if(!u.originalOnly&&!u.staffApronFallback){
   u.staffApronFallback=staffApron(role,staffApronShape.map(([y,w,z])=>[y,w,z,0]),1);
   u.body.add(u.staffApronFallback);

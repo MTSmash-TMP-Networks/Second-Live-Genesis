@@ -2256,7 +2256,7 @@ function updateMinimap(now,vr=false){
  if(freeState){
   for(const car of freeState.vehicles||[]){
     const p=freeView.traffic.cars.get(car.id)?.root.position;
-    dot(project(p?.x??car.position[0],p?.z??car.position[2]),car.kind==='taxi'?'#f0c842':'#d7dce3',2.8);
+    dot(project(p?.x??car.position[0],p?.z??car.position[2]),car.maintenanceService?'#ff9b35':car.kind==='taxi'?'#f0c842':'#d7dce3',car.maintenanceService?4:2.8);
    }
   if(freeState.towTruck){const p=freeView.traffic.service.renderPose?.position||freeState.towTruck.position;dot(project(p[0],p[2]),'#efa447',4);}
   if(freeState.ambulance){const p=freeView.traffic.medical.renderPose?.position||freeState.ambulance.position;dot(project(p[0],p[2]),'#55b8ff',4);}

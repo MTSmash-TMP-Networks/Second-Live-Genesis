@@ -92,7 +92,7 @@ def hospital_module_layout(station,profile):
     Modules are installed only after the build provides a verified layout.
     All rotation is exact quarter-turn math; no guessed rotated AABBs.
     """
-    from hospital_damage import module_objects,repair_metadata
+    from hospital_damage import module_objects,repair_metadata,split_structure_cells
     if not station or not profile:return [],{}
     origin=station['origin'];rows=[];states={}
     for item in profile['layout']['modules']:
@@ -137,6 +137,8 @@ def hospital_module_layout(station,profile):
                 part.update(id=ident+':structure-'+str(i),stage=0,building='hospital',
                             hospitalDamage=True,hospitalStructure=True,hospitalModule=ident)
                 if part['bounds'][1][1]<=.31:part['repairSurface']=True
+            static=split_structure_cells(static)
+            for part in static:
                 repair_metadata(part,station,profile,item['id'])
             row['structureParts']=static
             states[ident]={'static':static,'objects':shapes}
@@ -220,10 +222,11 @@ class MedicalService:
         init_service_health(self)
         self.station=choose_hospital(world)
         self.interior_profile=getattr(world,'native_buildings',{}).get('hospitalInterior')
-        from hospital_damage import split_shell_storeys
+        from hospital_damage import split_shell_storeys,split_structure_cells
         split_shell_storeys(self.station,self.interior_profile)
+        if self.station:self.station['parts']=split_structure_cells(self.station['parts'])
         self.interior,self.interior_states=hospital_module_layout(self.station,self.interior_profile)
-        self.interior_architecture=hospital_interior_architecture(self.station,self.interior_profile)
+        self.interior_architecture=split_structure_cells(hospital_interior_architecture(self.station,self.interior_profile))
         from hospital_damage import repair_metadata
         self.interior_static=[]
         for part in self.interior_architecture:
@@ -268,8 +271,27 @@ class MedicalService:
         if not self.interior:return -math.inf
         b,d=self.station['bounds']
         if not b[0]<=x<=b[0]+d[0] or not b[2]<=z<=b[2]+d[2]:return -math.inf
-        supports=self.interior_solids()+[p for p in self.station['parts'] if p.get('nativeShell') and p.get('hp',100)>0]
-        return max((construction_support(p,x,z,reference) for p in supports),default=-math.inf)
+        # Metre damage cells must not turn every NPC footstep into a scan of
+        # the whole six-storey hospital. Keep references, including damaged
+        # cells, so damage/repair changes are visible without rebuilding.
+        key=(id(self.interior_static),id(self.station['parts']),
+             tuple((id(row),row.get('door',{}).get('open')) for row in self.interior))
+        if key!=getattr(self,'_support_key',None):
+            parts=list(self.interior_static)
+            for row in self.interior:
+                state=self.interior_states[row['id']]
+                parts.extend([*state['static'],*row['parts']] if 'static' in state else
+                             state['open' if row.get('door',{}).get('open') else 'closed'])
+            parts.extend(p for p in self.station['parts'] if p.get('nativeShell'))
+            cells={}
+            for part in parts:
+                a,s=part['bounds']
+                for cx in range(math.floor((a[0]-.008)/4),math.floor((a[0]+s[0]+.008)/4)+1):
+                    for cz in range(math.floor((a[2]-.008)/4),math.floor((a[2]+s[2]+.008)/4)+1):
+                        cells.setdefault((cx,cz),[]).append(part)
+            self._support_cells=cells;self._support_key=key
+        supports=self._support_cells.get((math.floor(x/4),math.floor(z/4)),())
+        return max((construction_support(p,x,z,reference) for p in supports if p.get('hp',100)>0),default=-math.inf)
 
     def set_interior_door(self,item,opened):
         from village_structure import walker_overlap

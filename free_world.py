@@ -686,7 +686,7 @@ class FreeWorld:
         try:
             self.regrow_village()
             self.service_damage.tick(now)
-            self.maintenance.schedule(now)
+            self.maintenance.tick(now)
             before=self.village.door_revision
             self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
             if before!=self.village.door_revision:self.revision+=1
@@ -1224,7 +1224,13 @@ class FreeWorld:
             _,kind,service,part=service_hit
             point=[v+d*stop for v,d in zip(origin,direction)]
             if kind=='part':
-                self.service_damage.hit_part(service,part,damage,now)
+                # The hotel uses fracture steps 1/2/4 for pistol/M16/rifle.
+                # Apply those same steps to a local hospital surface cell;
+                # authored furniture and doors retain their ordinary HP.
+                structural=(service is self.medical and not part.get('asset') and
+                            not part.get('furniture') and not part.get('doorLeaf'))
+                amount=self.damage_profiles[weapon][1]*25 if structural else damage
+                self.service_damage.hit_part(service,part,amount,now,point,direction)
                 if part['hp']>0:self.record_impact(part['id'],'service',part['id'],shot,part['stage'])
                 shot['serviceHit']={'id':part['id'],'hp':part['hp']}
                 return ('Serviceteil zerstoert' if not part['hp'] else 'Serviceteil beschaedigt'),shot
