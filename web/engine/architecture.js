@@ -110,18 +110,12 @@ export function buildArchitecture(r,spec) {
     bx([.16,.10,2.60],[x,y,z]);bx([.12,.035,2.38],[x+.035,y+(y<mid?.072:-.072),z],seal);
   }
   bx([.16,1.54,.10],[x,mid,z]);
-  for(const dz of [-.62,.62]){
-    for(const y of [1.06,2.42])bx([.08,.045,1.16],[x+.09,y,z+dz]);
-    for(const edge of [-.56,.56])bx([.08,1.40,.045],[x+.09,mid,z+dz+edge]);
-  }
+  // Moving sash borders are built with the glass leaves below.
   bx([.40,.068,2.80],[-4.78,.915,z],stone);
   // Inner reveal surfaces, no permanent glass geometry.
   for(const edge of [-2.31,.31])bx([.24,1.64,.025],[-5,mid,edge],white);
   bx([.24,.025,2.60],[-5,2.55,z],white);
-  for(const dz of [-.13,.13]){
-    bx([.035,.15,.055],[x+.13,1.67,z+dz],satin);
-    r.makeCylinder(.021,.021,.105,16,[x+.165,1.66,z+dz],satin,group);
-  }
+  // Handles belong to the independently hinged window sashes.
   // A real shallow French balcony railing gives the outdoor view parallax.
   const railing=new THREE.Group();railing.name='French balcony';r.staticGroup.add(railing);
   const iron=new THREE.MeshStandardMaterial({color:0x282a28,roughness:.54,metalness:.55});
@@ -136,10 +130,17 @@ export function buildArchitecture(r,spec) {
   // Glass is rendered only when the persistent window is alive.
   const glassRoot=new THREE.Group();glassRoot.visible=false;r.dynamicGroup.add(glassRoot);
   const glass=new THREE.MeshPhysicalMaterial({color:0xe0eff0,transparent:true,opacity:.13,roughness:.075,metalness:0,depthWrite:false,side:THREE.DoubleSide,clearcoat:.65,clearcoatRoughness:.07,envMapIntensity:.85});
-  for(const dz of [-.62,.62]){
+  const leaves=[];
+  for(const side of [-1,1]){
+    const dz=side*.62,pivot=new THREE.Group();pivot.name='Hotel sash '+side;pivot.position.z=dz+side*.56;glassRoot.add(pivot);leaves.push(pivot);
     const pane=new THREE.Mesh(new THREE.PlaneGeometry(1.12,1.36),glass);
-    pane.rotation.y=Math.PI/2;pane.position.set(0,0,dz);pane.renderOrder=1;glassRoot.add(pane);
+    pane.rotation.y=Math.PI/2;pane.position.set(0,0,-side*.56);pane.renderOrder=1;pivot.add(pane);
+    for(const y of [-.68,.68])r.makeBox([.08,.045,1.16],[0,y,-side*.56],white,pivot);
+    for(const edge of [0,-side*1.12])r.makeBox([.08,1.40,.045],[0,0,edge],white,pivot);
+    r.makeBox([.035,.15,.055],[.065,-.07,-side*1.05],satin,pivot);
+    r.makeCylinder(.021,.021,.105,16,[.10,-.08,-side*1.05],satin,pivot);
   }
+  r.hotelWindowLeaves=leaves;
   r.models.window={root:glassRoot,glass,materials:[],damage:null,centered:true};
   // Double-layer textiles; gathered curtains leave the view largely open.
   const linen=r.textured.rough_linen;
