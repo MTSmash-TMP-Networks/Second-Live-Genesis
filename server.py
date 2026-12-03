@@ -807,6 +807,11 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         return room_models.add(owner,name,blob)
                     finally:room_models.upload_slots.release()
                 self.capture_reply(model_action);return
+            if path=="/api/sms":
+                if not accounts:
+                    self.send_json(404,{"error":"SMS nur mit Spielerkonto verfuegbar"});return
+                if not self.require_game():return
+                self.capture_reply(lambda:accounts.sms(self.player(),self.read_capture_body()));return
             if path=="/api/account":
                 if not accounts:
                     self.send_json(404,{"error":"Benutzerkonten nicht verfuegbar"});return
