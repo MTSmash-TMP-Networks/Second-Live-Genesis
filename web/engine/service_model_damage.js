@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import {physicsReady} from './physics.js';
 import {polygons} from './wall_layout.js';
+import {edgeTexture} from './wall_mesh.js';
 
 export function servicePartGroup(part){
  const id=part.id||'';
@@ -27,6 +28,45 @@ export function hospitalFracture(part){
  if(hospitalFractureCache.size>=768)hospitalFractureCache.delete(hospitalFractureCache.keys().next().value);
  hospitalFractureCache.set(cacheKey,result);
  return result;
+}
+
+// Exposed plaster/stone thickness uses the same Voronoi footprint as the
+// clipped original surface. Merge all cut edges into one dynamic mesh per
+// module, not thousands of independent draw calls or per-frame CSG.
+export function hospitalCutGeometry(parts,model){
+ const positions=[],normals=[],uv=[],inverse=model.matrixWorld.clone().invert();
+ const point=(xy,axis,thin,u,v)=>{
+  const p=[0,0,0];p[u]=xy[0];p[v]=xy[1];p[axis]=thin;
+  return new THREE.Vector3(...p).applyMatrix4(inverse);
+ };
+ for(const part of parts){
+  if((part.hp??100)>0)continue;
+  const fracture=hospitalFracture(part);if(!fracture)continue;
+  const [u,v,axis]=fracture.axes,poly=fracture.poly;
+  if(poly.length<3)continue;
+  const low=fracture.min[axis],high=fracture.max[axis];
+  if(high-low<.005)continue;
+  for(let j=0;j<poly.length;j++){
+   const a=poly[j],b=poly[(j+1)%poly.length],length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+   if(length<.0001)continue;
+   const corners=[point(a,axis,low,u,v),point(b,axis,low,u,v),
+    point(b,axis,high,u,v),point(a,axis,high,u,v)];
+   const n=new THREE.Vector3().subVectors(corners[1],corners[0]).cross(new THREE.Vector3().subVectors(corners[3],corners[0])).normalize();
+   if(n.lengthSq()<.5)continue;
+   // Flat-shaded cut face with stable metre-based UVs, not an overlay decal.
+   for(const k of [0,1,2,0,2,3]){
+    const p=corners[k];positions.push(p.x,p.y,p.z);normals.push(n.x,n.y,n.z);
+    const uvpoint=[[0,0],[length,0],[length,high-low],[0,high-low]][k];
+    uv.push(...uvpoint);
+   }
+  }
+ }
+ const geometry=new THREE.BufferGeometry();
+ geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+ geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
+ geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+ if(positions.length)geometry.computeBoundingSphere();
+ return geometry;
 }
 
 // Apply damage to the original textured model, retaining every authoritative
@@ -249,6 +289,21 @@ export class ServiceModelDamage{
    this.uniforms.serviceDamageTree.value=texture;old?.dispose();
   }else texture.image.data=tree.data;
   texture.needsUpdate=true;this.tree=tree;
+  // Only fully destroyed hotel-style Voronoi cells expose inner wall faces.
+  // Mesh replacement occurs on damage revisions, never during ordinary
+  // walking/traffic rendering.
+  if(parts.some(p=>p.damageCell&&(p.hp??100)<=0)||this.fractureRims){
+   this.model.updateWorldMatrix(true,false);
+   const cut=hospitalCutGeometry(parts,this.model);
+   if(!this.fractureRims){
+    const material=new THREE.MeshStandardMaterial({color:0xc3b2a0,map:edgeTexture(),roughness:.98,side:THREE.DoubleSide});
+    this.fractureRims=new THREE.Mesh(cut,material);
+    this.fractureRims.name='Hotel Voronoi hospital fracture thickness';
+    this.fractureRims.receiveShadow=true;this.fractureRims.castShadow=false;
+    this.model.add(this.fractureRims);
+   }else{this.fractureRims.geometry.dispose();this.fractureRims.geometry=cut;}
+   this.fractureRims.visible=!!cut.attributes.position.count;
+  }
   const previousShape=this.uniforms.serviceFractureTree.value;
   let shape=previousShape;
   if(!shape||shape.image.width!==tree.shapeWidth||shape.image.height!==tree.shapeHeight){
@@ -266,6 +321,10 @@ export class ServiceModelDamage{
   if(this.disposed)return;this.disposed=true;
   this.uniforms.serviceDamageTree.value?.dispose();this.uniforms.serviceDamageTree.value=null;
   this.uniforms.serviceFractureTree.value?.dispose();this.uniforms.serviceFractureTree.value=null;
+  if(this.fractureRims){
+   this.fractureRims.removeFromParent();this.fractureRims.geometry.dispose();
+   this.fractureRims.material.map?.dispose();this.fractureRims.material.dispose();this.fractureRims=null;
+  }
   for(const {mesh,original,assigned} of this.bindings)if(mesh.material===assigned)mesh.material=original;
   for(const material of this.materials.values())material.dispose();
   this.bindings=[];this.materials.clear();this.meshes=[];
