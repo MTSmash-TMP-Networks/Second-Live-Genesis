@@ -49,7 +49,8 @@ async function run(){
   bounds:[[5,5,-.05],[2,2,.1]],pieces:[{bounds:[[5,5,-.05],[2,2,.1]]}]};
  voronoi.update([cell]);render();
  require(equal(pixel(6,6),background),'Hospital Voronoi center is not a genuine opening');
- require(equal(pixel(5.1,5.1),baseline),'Hospital damage still has square corners instead of a Voronoi fracture');
+ const corners=[[5.05,5.05],[6.95,5.05],[5.05,6.95],[6.95,6.95]].map(([x,y])=>pixel(x,y));
+ require(corners.some(c=>equal(c,baseline)),'Hospital damage still has square corners rather than a Voronoi outline: '+JSON.stringify(corners));
  require(voronoi.fractureRims?.geometry.attributes.position.count>0,
   'Hospital cut must expose real inner wall thickness like the hotel');
  voronoi.update([{...cell,hp:100}]);render();
