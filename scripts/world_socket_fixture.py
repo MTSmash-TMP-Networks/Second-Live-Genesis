@@ -37,7 +37,7 @@ def main():
         guard = threading.RLock()
         records = {'http': 0, 'requests': [], 'frames': [], 'dropped': 0}
         expected = {}
-        fault = {'action': None, 'observe_delay': 0.}
+        fault = {'action': None, 'observe_delay': 0., 'plain_worker': False}
         walk_peer = None
         large_sparse = None
         original_get, original_post, original_request = handler.do_GET, handler.do_POST, world.request
@@ -50,6 +50,13 @@ def main():
                 # headers/CSP and end_headers path without loading a renderer.
                 self.send_data(200, b'<!doctype html><title>World socket browser regression</title>',
                                content_type='text/html; charset=utf-8')
+                return
+            if self.path == '/free-world-worker.js' and fault['plain_worker']:
+                # Exercise a browser without decompression support while
+                # retaining the real worker response's network provenance.
+                prefix = b"Object.defineProperty(globalThis,'DecompressionStream',{value:undefined,configurable:true});\n"
+                self.send_data(200, prefix + (server.WEB / 'free-world-worker.js').read_bytes(),
+                               content_type='text/javascript; charset=utf-8')
                 return
             return original_get(self)
 
@@ -168,6 +175,9 @@ def main():
                         assert 0 <= delay <= .5, 'Bounded snapshot delay required'
                         fault['observe_delay'] = delay
                         value = {'seconds': delay}
+                    elif op == 'plain_worker':
+                        fault['plain_worker'] = bool(command.get('enabled'))
+                        value = {'enabled': fault['plain_worker']}
                     elif op == 'walk_peer':
                         saved_cookie = cookie
                         cookie = ''

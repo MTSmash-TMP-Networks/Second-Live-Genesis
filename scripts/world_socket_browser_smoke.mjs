@@ -326,12 +326,9 @@ try{
  // DecompressionStream. Disable that capability in the actual worker realm,
  // keeping large parsing and reconstruction on the same production path.
  const beforePlain=await command('stats');
- const plainWorker=async route=>{
-  const response=await route.fetch(),headers=response.headers();delete headers['content-length'];
-  await route.fulfill({status:response.status(),headers,contentType:'text/javascript',
-   body:"Object.defineProperty(globalThis,'DecompressionStream',{value:undefined,configurable:true});\n"+await response.text()});
- };
- await page.route(config.url+'/free-world-worker.js',plainWorker);
+ // Load the capability-test worker from the real HTTP fixture as well. A
+ // fulfilled response does not reproduce an ordinary network security context.
+ await command('plain_worker',{enabled:true});
  let plain;
  try{
   plain=await page.evaluate(async()=>{
@@ -341,6 +338,8 @@ try{
    try{
     const full=await transport.request({...globalThis.fixtureInput,action:'observe'},globalThis.fixtureHeaders);
     const baseline={mode:transport.mode,kind:transport.snapshotKind,bytes:transport.snapshotBytes};
+    if(baseline.mode!=='Worker · WebSocket Δ'||baseline.kind!=='full'||!full.hospital?.parts||!full.sceneCollision?.buildings)
+     throw Error('Large plaintext baseline did not use the full worker socket: '+JSON.stringify({baseline,fields:Object.keys(full)}));
     const groups={hospital:full.hospital.parts,collision:full.sceneCollision.buildings};
     const geometry=Object.fromEntries(Object.entries(groups).map(([key,rows])=>[key,{count:rows.length,samples:[rows[0],rows[Math.floor(rows.length/2)],rows.at(-1)]}]));
     const next=await transport.request({...globalThis.fixtureInput,action:'observe'},globalThis.fixtureHeaders);
@@ -348,7 +347,7 @@ try{
      repeatedGeometry:Object.hasOwn(next,'hospital')||Object.hasOwn(next,'sceneCollision')}};
    }finally{transport.close();}
   });
- }finally{await page.unroute(config.url+'/free-world-worker.js',plainWorker);}
+ }finally{await command('plain_worker',{enabled:false});}
  assert.equal(plain.baseline.mode,'Worker · WebSocket Δ','plaintext capability uses the actual network worker without retries or HTTP fallback');
  assert.equal(plain.baseline.kind,'full');
  assert.ok(plain.baseline.bytes>8*1024*1024&&plain.baseline.bytes<64*1024*1024);
