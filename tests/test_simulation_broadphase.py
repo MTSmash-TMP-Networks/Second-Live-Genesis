@@ -52,7 +52,11 @@ class SimulationBroadphaseTests(unittest.TestCase):
         parts=[(service,p) for service,p in damage.parts() if p.get('hp',100)==100][:2]
         self.assertEqual(len(parts),2)
         ids={p['id'] for _,p in parts}
-        with patch('free_traffic.vehicle_solid_intersects',side_effect=lambda pos,yaw,p,vehicle:p['id'] in ids), \
+        # Supply two nearby candidate rows; this test targets batching,
+        # while the separate spatial-index test checks candidate rejection.
+        candidates=[{'bounds':p['bounds'],'service':service,'part':p} for service,p in parts]
+        with patch.object(damage._hit_index,'nearby',return_value=candidates), \
+             patch('free_traffic.vehicle_solid_intersects',side_effect=lambda pos,yaw,p,vehicle:p['id'] in ids), \
              patch('free_traffic.service_contact',return_value=False), \
              patch.object(damage,'save_many',wraps=damage.save_many) as writes:
             self.assertTrue(damage.collision([0,0,0],0,25,self.now))
@@ -61,6 +65,15 @@ class SimulationBroadphaseTests(unittest.TestCase):
             for service,p in parts:
                 self.assertEqual(p['hp'],75)
                 self.assertEqual(db.execute('SELECT hp FROM service_parts WHERE id=?',(damage.key(service,p),)).fetchone()[0],75)
+
+    def test_distant_car_does_not_scan_unrelated_hospital_parts(self):
+        damage=self.world.service_damage
+        # The existing index should reject the entire hospital, so the exact
+        # (costly) collision test must never run for a distant vehicle.
+        with patch('free_traffic.vehicle_solid_intersects',
+                   side_effect=AssertionError('Distant car scanned hospital geometry')), \
+             patch('free_traffic.service_contact',return_value=False):
+            self.assertFalse(damage.collision([1000.,0.,1000.],0.,25,self.now))
 
     def test_shot_occluders_preserve_doors_without_scanning_damage_cells(self):
         medical=self.world.medical
