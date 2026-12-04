@@ -543,13 +543,20 @@ class FreeWorld:
     def street_damage_snapshot(self):
         return {key:p['hp'] for key,p in self.street_furniture.items() if p['hp']<100}
 
-    def damage_street_furniture(self,key,amount):
+    def persist_street_damage(self,parts):
+        rows=[(p['id'],p['hp']) for p in parts]
+        if not rows:return
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.executemany('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',rows)
+
+    def damage_street_furniture(self,key,amount,*,persist=True):
         p=self.street_furniture.get(key)
         if not p or not p['hp'] or amount<=0:return False
         hp=max(0,p['hp']-int(amount))
         if hp==p['hp']:return False
-        with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',(key,hp))
+        if persist:
+            with closing(sqlite3.connect(self.path)) as db,db:
+                db.execute('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',(key,hp))
         p['hp']=hp
         maintenance=getattr(self,'maintenance',None)
         if maintenance:maintenance.damaged('street:'+key,self.clock())
@@ -573,10 +580,12 @@ class FreeWorld:
     def vehicle_damage_street(self,position,yaw,speed,vehicle=None):
         if abs(speed)<2.8:return False
         hits=[p for p in self.street_solids() if vehicle_solid_intersects(position,yaw,p,vehicle)]
-        changed=False
+        changed=[]
         for p in hits:
-            changed=self.damage_street_furniture(p['id'],min(100,max(25,round(abs(speed)*15)))) or changed
-        return changed
+            if self.damage_street_furniture(p['id'],min(100,max(25,round(abs(speed)*15))),persist=False):
+                changed.append(p)
+        if changed:self.persist_street_damage(changed)
+        return bool(changed)
 
     def solid_rows(self):
         for b in self.blocks.values():
