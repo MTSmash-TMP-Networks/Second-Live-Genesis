@@ -1473,6 +1473,15 @@ class FreeWorld:
                 # A valid trigger is audible even if spawn protection prevents damage.
                 self.shot_sequence+=1
                 self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':data['weapon'],'shot':{k:shot[k] for k in ('origin','direction','distance','impact')},'at':now})
+                # High-frequency input uses a compact acknowledgement. All
+                # damage and hit events remain authoritative; the next normal
+                # observe carries any changed world revision and visual deltas.
+                if data.get('fast') is True:
+                    return {'shot':shot,'position':row['position'][:],
+                            'positionSyncTime':now,'life':row['life'],
+                            'corrected':corrected,
+                            'correctionReason':row.get('correctionReason') if corrected else None,
+                            'score':row['score'],'notice':notice}
                 return {**self.snapshot(player,row,data.get('revision'),corrected=corrected,notice=notice,scene_epoch=data.get('sceneEpoch')),'shot':shot}
             else:raise CaptureError('Unbekannte Free-World-Aktion',400)
             row['seen']=now
