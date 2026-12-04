@@ -1,7 +1,7 @@
 """Personal home identities and transactional capture registry (LAN evaluation)."""
 from __future__ import annotations
 import base64, binascii, hashlib, io, json, math, os, re, secrets, shutil, sqlite3, time, uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 HEX = re.compile(r'^[0-9a-f]{32}$')
