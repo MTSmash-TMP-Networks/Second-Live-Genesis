@@ -798,6 +798,19 @@ class FreeWorld:
             self._texture_snapshot_cache[player]=self.own_textures(player)
         return self._texture_snapshot_cache[player]
 
+    def compact_shot_events(self,row,cursor,now):
+        # The existing 20 Hz walk/drive lane also carries recent damage for
+        # nearby observers. No new polling loop or persistent DB reads.
+        if type(cursor) is not int or cursor<0:cursor=self.shot_sequence
+        events=[]
+        for event in self.shot_events:
+            if event['seq']<=cursor or event['slot']==row['slot'] or now-event['at']>1.5:continue
+            if math.dist(event['shot']['origin'],row['position'])>180.:continue
+            events.append({**event,'age':max(0.,now-event['at'])})
+            if len(events)>=24:break
+        return {'shotEvents':events,
+                'shotCursor':events[-1]['seq'] if len(events)>=24 else self.shot_sequence}
+
     def peer_snapshot(self,player,compact=False):
         now=self.clock()
         if compact:
@@ -1500,10 +1513,12 @@ class FreeWorld:
                 need(type(data.get('driveSeq')) is int and 0<=data['driveSeq']<=9007199254740991,'Ungueltige Steuersequenz')
                 if (type(data.get('life')) is not int or data['life']!=row['life'] or
                     not row.get('vehicle') or row.get('vehicleRole')=='passenger' or data.get('vehicleId')!=row['vehicle']):
-                    return {'applied':False,'driveAck':row.get('driveSeq',-1)}
+                    return {'applied':False,'driveAck':row.get('driveSeq',-1),
+                            **self.compact_shot_events(row,data.get('shotCursor'),now)}
                 applied=self.traffic.control(player,row,data,now)
                 row['seen']=now
-                return {'applied':bool(applied),'driveAck':row.get('driveSeq',-1)}
+                return {'applied':bool(applied),'driveAck':row.get('driveSeq',-1),
+                        **self.compact_shot_events(row,data.get('shotCursor'),now)}
             if op in ('leave','abandon'):
                 self.traffic.release(player,row,now)
                 self._texture_snapshot_cache.pop(player,None)
@@ -1520,7 +1535,8 @@ class FreeWorld:
                 corrected=self.update(row,data,now);row['seen']=now
                 return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,
                         'positionSyncTime':now,'correctionReason':row.get('correctionReason') if corrected else None,
-                        'online':len(self.players),'peers':self.peer_snapshot(player,compact=True)}
+                        'online':len(self.players),'peers':self.peer_snapshot(player,compact=True),
+                        **self.compact_shot_events(row,data.get('shotCursor'),now)}
             if op=='observe':
                 # The fast walking lane is the only writer during multiplayer
                 # locomotion. A slow scenery reply must not apply an old input.
@@ -1556,7 +1572,10 @@ class FreeWorld:
                 # A valid trigger is audible even if spawn protection prevents damage.
                 self.shot_sequence+=1
                 shot['eventSequence']=self.shot_sequence
-                self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':data['weapon'],'shot':{k:shot[k] for k in ('origin','direction','distance','impact')},'at':now})
+                self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':data['weapon'],
+                                         'shot':{k:shot[k] for k in ('origin','direction','distance','impact')},
+                                         'damage':{k:shot[k] for k in ('worldDamage','impactMark','clearImpactTarget','npcHit','worldRevision','eventSequence') if k in shot},
+                                         'at':now})
                 # High-frequency input uses a compact acknowledgement. All
                 # damage and hit events remain authoritative; the next normal
                 # observe carries any changed world revision and visual deltas.
