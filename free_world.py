@@ -1555,6 +1555,7 @@ class FreeWorld:
                 shot['worldRevision']=self.revision
                 # A valid trigger is audible even if spawn protection prevents damage.
                 self.shot_sequence+=1
+                shot['eventSequence']=self.shot_sequence
                 self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':data['weapon'],'shot':{k:shot[k] for k in ('origin','direction','distance','impact')},'at':now})
                 # High-frequency input uses a compact acknowledgement. All
                 # damage and hit events remain authoritative; the next normal
