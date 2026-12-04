@@ -1275,11 +1275,11 @@ async function loadFreeTexture(id,signal){
  const r=await fetch('/api/free-world/texture/'+encodeURIComponent(id),{headers:freePrepareHeaders(),credentials:'same-origin',cache:'no-store',signal});
  if(!r.ok)throw Error('Textur nicht verfügbar');return r.blob();
 }
-function applyFreeSnapshot(s,result,initial=false){
+function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(freeState!==s)return;
  const snapshotStart=performance.now();
  const freshPosition=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
- if(Number.isFinite(result.positionSyncTime)&&freshPosition)s.lastPositionSyncTime=result.positionSyncTime;
+ if(Number.isFinite(result.positionSyncTime)&&freshPosition&&(!observing||result.corrected))s.lastPositionSyncTime=result.positionSyncTime;
  const corrected=result.corrected&&freshPosition;
  const previousVehicle=s.vehicle||null,nextVehicle=result.vehicle||null,vehicleChanged=previousVehicle!==nextVehicle;
  const previousCars=new Map((s.vehicles||[]).map(v=>[v.id,v]));
@@ -1332,7 +1332,7 @@ function applyFreeSnapshot(s,result,initial=false){
   document.body.classList.toggle('free-driving',!!s.vehicle);
  }
  if(result.terrain)s.terrain=result.terrain;
- s.hp=result.hp;s.life=result.life;s.wounds=result.wounds||[];s.score=result.score;s.online=result.online;const oldPeers=new Map((s.peers||[]).map(p=>[p.slot,p]));s.peers=(result.peers||[]).map(p=>{const old=oldPeers.get(p.slot);return old?.life===p.life&&old.motionTime>p.motionTime?{...p,position:old.position,yaw:old.yaw,stance:old.stance,seat:old.seat,vehicle:old.vehicle,motionTime:old.motionTime,serverTime:old.serverTime}:p;});s.textures=result.textures||[];
+ s.hp=result.hp;s.life=result.life;s.wounds=result.wounds||[];s.score=result.score;s.online=result.online;const oldPeers=new Map((s.peers||[]).map(p=>[p.slot,p]));s.peers=(result.peers||[]).map(p=>{const old=oldPeers.get(p.slot);return old?.life===p.life&&(old.motionTime>p.motionTime||old.motionTime===p.motionTime&&old.serverTime>p.serverTime)?{...p,position:old.position,yaw:old.yaw,stance:old.stance,seat:old.seat,vehicle:old.vehicle,motionTime:old.motionTime,serverTime:old.serverTime}:p;});s.textures=result.textures||[];
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;s.revision=result.revision;freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);if(freeHeld?.id){const b=s.blocks.find(b=>b.id===freeHeld.id);if(!b||!b.hp||b.version!==freeHeld.version){freeHeld=null;$('notice').textContent='Objekt wurde verändert. Bitte erneut aufnehmen.';}}}
  if(Number.isSafeInteger(result.revision))s.revision=result.revision;
  if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
@@ -1599,7 +1599,7 @@ function freeWalkPoll(s,now){
   }
   if(Number.isInteger(result.online))s.online=result.online;
   const poses=new Map((result.peers||[]).map(p=>[p.slot,p]));
-  s.peers=(s.peers||[]).filter(p=>poses.has(p.slot)).map(p=>{const pose=poses.get(p.slot);return pose.life===p.life&&!(p.motionTime>pose.motionTime)?{...p,...pose}:p;});
+  s.peers=(s.peers||[]).filter(p=>poses.has(p.slot)).map(p=>{const pose=poses.get(p.slot);return pose.life===p.life&&!(p.motionTime>pose.motionTime||p.motionTime===pose.motionTime&&p.serverTime>pose.serverTime)?{...p,...pose}:p;});
   freeView.syncRemotePlayers(s.peers.filter(p=>!p.vehicle));
  }).catch(e=>{
   if(freeState!==s)return;
@@ -1623,7 +1623,7 @@ function freePoll(){
  s.lastPollAt=now;s.pollObserving=live;
  const command=live?{action:'observe',lease:s.lease,revision:s.revision,life:s.life}:freeMove(s);
  if(!live)s.lastWalkAt=now;
- const p=freeRequest(command).then(result=>applyFreeSnapshot(s,result)).catch(e=>{
+ const p=freeRequest(command).then(result=>applyFreeSnapshot(s,result,false,live)).catch(e=>{
   if(freeState!==s)return;
   if(e.status===401||e.status===409||performance.now()-s.lastOK>FREE_LAYOUT.leaseSeconds*1000){location.reload();return;}
   $('notice').textContent='Free World: Verbindung wird wiederhergestellt';
