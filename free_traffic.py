@@ -1219,14 +1219,15 @@ class Traffic:
         need(not c.get('passenger') and not c.get('eventPassenger'),'Beifahrersitz besetzt')
         need(c['hp']>0 and c.get('fireAt') is None and c.get('sinkingAt') is None and
              not c.get('towed') and not c.get('serviceState'),'Fahrzeug nicht verfuegbar')
-        need(self.in_reach(c,row['position']),'Fahrzeug ausser Reichweite')
+        hailing=taxi and abs(c['speed'])>.5
+        need(self.in_reach(c,row['position']) or hailing and math.dist(c['position'],row['position'])<=6.,'Fahrzeug ausser Reichweite')
         static=self.static(world)
         for j in range(1,6):
             q=[row['position'][k]+(c['position'][k]-row['position'][k])*j/6 for k in range(3)]
             q[1]=self.terrain.height(q[0],q[2])
             b,s=world.body_box(q)
             need(not any(prism_overlap(b,s,part) for part in static),'Zugang zum Fahrzeug blockiert')
-        if taxi and abs(c['speed'])>.5:
+        if hailing:
             c['taxiHailUntil']=now+12.
             return 'Taxi haelt an - erneut E zum Einsteigen'
         need(abs(c['speed'])<=.5 and not c.get('airborne'),'Warte bis das Fahrzeug anhaelt')
