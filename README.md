@@ -4,6 +4,16 @@
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
+## Alternative: Native Debian-13-Installation ohne Docker
+
+Neben `./start.sh` (Docker/Compose) gibt es `./debian-start.sh`: Der
+native Installer bereitet dieselben Originalmodelle, Renderer-Bundles und
+Servermodule vor und startet die Python-Weltsimulation unter systemd.
+Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
+öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
+Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
+und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
 ## Neu in 0.15.94
 
 - Behebt wiederholte WebSocket-Abbrüche in der vollständigen Originalwelt: Der Krankenhauszustand allein umfasst rund 14 MB JSON und überschritt die bisherige 8-MiB-Grenze bereits vor der Kompression. Komprimierte Übertragung und entpackter Zustand erhalten passende, getrennte Obergrenzen. Gültige vollständige Zustände können dadurch über dieselbe Verbindung in kleine Folgeänderungen übergehen.
