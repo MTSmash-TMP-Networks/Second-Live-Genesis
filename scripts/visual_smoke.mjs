@@ -1781,10 +1781,14 @@ console.log('Original hospital destruction emits bounded fragments once and clea
  const broken={...station,interiorArchitecture:architecture.map((a,i)=>i?{...a}:{...a,hp:0,stage:4})};
  view.sync(broken,null,101,1100);first.mesh.getMatrixAt(first.index,matrix);
  assert.equal(matrix.determinant(),0,'Only destroyed floor cell is removed');
+ assert.ok(view.interiorArchitectureCuts?.geometry.attributes.position.count>=18,
+  'Architectural floors must expose actual Voronoi cut thickness, not a featureless square void');
+ assert.equal(view.interiorArchitectureCuts.parent,view.station,'Use one shared mesh for hospital fracture edges');
  second.mesh.getMatrixAt(second.index,matrix);assert.ok(matrix.equals(intactSecond));
  assert.deepEqual(view.impactTarget(architecture[0].id),[]);
  view.sync({...station},null,102,1200);first.mesh.getMatrixAt(first.index,matrix);
  assert.ok(matrix.equals(intactFirst),'Repair restores the exact original floor instance');
+ assert.equal(view.interiorArchitectureCuts,null,'Repair must dispose the architectural fracture-edge mesh');
  const impact=view.impactTarget(architecture[0].id);
  assert.equal(impact.length,1);assert.equal(impact[0].root.material.visible,false,'Per-cell decal proxy adds no render draw');
  assert.equal(impact[0].root.geometry,first.mesh.geometry,'Architecture impact proxy uses the same square twelve-triangle box');
