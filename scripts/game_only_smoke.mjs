@@ -711,3 +711,12 @@ assert.ok(game.includes('new WorldPerformance(')&&game.includes('freePerf.sample
 assert.ok(game.includes("e.code==='F3'&&freeState")&&html.includes('id="free-performance-hud"')&&html.includes('id="free-performance-toggle"'));
 assert.ok(game.includes('renderer.worldStats')&&game.includes('freeRequestMs=performance.now()-requestStart'));
 console.log('Free World adaptive quality and F3 diagnostics wired');
+
+// The handset boot screen must exist before the dynamic engine import and
+// must never replace genuine readiness with an artificial timeout.
+for(const id of ['phone-boot','phone-boot-progress','phone-boot-status','phone-nav-title'])assert.ok(ids.includes(id),id);
+assert.ok(html.indexOf('id="phone-boot"')<html.indexOf('id="welcome"'));
+assert.ok(game.includes("bootPhase(4,'Bereit');finishPhoneBoot();"));
+assert.ok(game.includes("catch(e){finishPhoneBoot();worldLoading.open("));
+assert.ok(html.includes('class="sl-app-dock"'));
+console.log('Handset boot and app launcher markup checks passed');
