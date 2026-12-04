@@ -256,8 +256,12 @@ def parse_env(path: Path) -> dict[str, str]:
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
             continue
         value = value.strip()
-        if value[:1] in ("'", '"') and value[-1:] == value[:1]:
-            value = value[1:-1]
+        if value[:1] in ("'", '"'):
+            quote = value[0]
+            end = value.find(quote, 1)
+            if end < 0 or value[end + 1:].strip() and not value[end + 1:].lstrip().startswith("#"):
+                raise ValueError("Ungueltige .env-Zeile: " + key)
+            value = value[1:end]
         else:
             value = re.split(r"\s+#", value, 1)[0].rstrip()
         result[key] = value
