@@ -262,6 +262,33 @@ class MedicalService:
                 solids.extend(state['open' if row.get('door',{}).get('open') else 'closed'])
         return solids
 
+    def shot_occluders(self):
+        """Undamageable native interiors still block rays, without rescanning
+        the thousands of hospital damage cells already in ServiceDamage's
+        shared indexed hit_test(). Door state remains live, not cached.
+        """
+        if not hasattr(self,'_shot_occluder_rows'):
+            rows=[]
+            for row in self.interior:
+                state=self.interior_states[row['id']]
+                if 'static' in state:
+                    rows.append((row,
+                        tuple(p for p in (*state['static'],*row['parts'])
+                              if not p.get('hospitalDamage')) ,None))
+                else:
+                    rows.append((row,(),state))
+            self._shot_occluder_rows=rows
+            self._shot_occluder_architecture=tuple(p for p in self.interior_static
+                                                    if not p.get('hospitalDamage'))
+        for p in self._shot_occluder_architecture:
+            if p.get('hp',100)>0:yield p
+        for row,unindexed,state in self._shot_occluder_rows:
+            if state is None:
+                for p in unindexed:
+                    if p.get('hp',100)>0:yield p
+            else:
+                yield from state['open' if row.get('door',{}).get('open') else 'closed']
+
     def repair_route(self,part):
         from hospital_damage import measured_repair_route
         return measured_repair_route(part,self.station,self.interior_profile)
