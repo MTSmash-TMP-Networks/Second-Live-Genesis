@@ -59,7 +59,7 @@ class CaptureStore:
         # WAL allows readers (sessions/profiles) alongside a world write.
         # Set it once before opening transactional connections: journal_mode
         # cannot be changed from inside a write transaction.
-        with sqlite3.connect(self.db, timeout=20) as database:
+        with closing(sqlite3.connect(self.db, timeout=20)) as database:
             database.execute('PRAGMA journal_mode=WAL')
         with self.tx() as db:
             db.executescript('''
