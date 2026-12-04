@@ -2388,6 +2388,8 @@ export class TrafficView{
   })};
  }
  sync(rows,departed=[],trafficTime=null,received=performance.now()){
+  // New authoritative traffic poses can change the local swept-contact result.
+  this.prediction?.invalidateReplay();
   if(rows?.length)this.ensureEffects();
   const seen=new Set();
   for(const r of rows||[]){
@@ -2529,7 +2531,7 @@ export class TrafficView{
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
   const confirmedSample=ownMotion?.frame(now,role!=='passenger')||null;
   let predicted=null;
-  try{predicted=this.predictionFrame(now,own,role);}catch(error){this.predictionError=String(error?.message||error);this.prediction?.invalidateReplay();}
+  try{predicted=this.predictionFrame(now,own,role);this.predictionError=null;}catch(error){this.predictionError=String(error?.message||error);this.prediction?.invalidateReplay();}
   // The prediction is presentation-only. If it rejects a probe, never freeze
   // the actual vehicle at the rejected local pose while the host is moving.
   const latest=ownMotion?.samples.at(-1),usable=!!predicted&&!this.prediction?.blocked;
