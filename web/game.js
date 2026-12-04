@@ -1161,8 +1161,34 @@ function freeRepairTarget(s,whole=false){
  const parts=s.structureParts||[],trees=(s.scenery||[]).filter(b=>b.kind==='tree'&&b.hp>0);
  const origin=playerEye(),reach=FREE_LAYOUT.reach;
  const inReach=b=>b.bounds[0].every((v,i)=>origin[i]>=v-reach&&origin[i]<=v+b.bounds[1][i]+reach);
- const serviceRows=[...(s.serviceStation?.parts||[]),...(s.hospital?.parts||[]),...(s.hospital?.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])]),...(s.hospital?.interiorArchitecture||[])];
- const serviceParts=serviceRows.filter(p=>p.solid&&inReach(p)).map(p=>({...p,kind:'service-part'}));
+ // A persistent six-storey hospital has many fine-grained repair cells.
+ // Keep their fixed X/Z boxes in an eight-metre spatial index, rebuilt
+ // when the authoritative service/hospital snapshot changes. Only nearby
+ // cells are considered by the 100ms interaction hint / repair ray.
+ let cache=s.repairPartsCache;
+ if(!cache||cache.hospital!==s.hospital||cache.station!==s.serviceStation){
+  const rows=[...(s.serviceStation?.parts||[]),...(s.hospital?.parts||[]),
+   ...(s.hospital?.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])]),
+   ...(s.hospital?.interiorArchitecture||[])];
+  const bins=new Map(),cell=8;
+  for(let i=0;i<rows.length;i++){
+   const part=rows[i];if(!part.solid||!part.bounds)continue;
+   const [b,d]=part.bounds;
+   for(let x=Math.floor(b[0]/cell);x<=Math.floor((b[0]+d[0])/cell);x++)
+    for(let z=Math.floor(b[2]/cell);z<=Math.floor((b[2]+d[2])/cell);z++){
+     const key=x+':'+z,indices=bins.get(key)||[];
+     indices.push(i);bins.set(key,indices);
+    }
+  }
+  cache=s.repairPartsCache={hospital:s.hospital,station:s.serviceStation,rows,bins,cell};
+ }
+ const serviceRows=cache.rows,serviceIndices=new Set();
+ const cell=cache.cell;
+ for(let x=Math.floor((origin[0]-reach)/cell);x<=Math.floor((origin[0]+reach)/cell);x++)
+  for(let z=Math.floor((origin[2]-reach)/cell);z<=Math.floor((origin[2]+reach)/cell);z++)
+   for(const i of cache.bins.get(x+':'+z)||[])serviceIndices.add(i);
+ const serviceParts=[...serviceIndices].sort((a,b)=>a-b).map(i=>serviceRows[i])
+  .filter(p=>p.solid&&inReach(p)).map(p=>({...p,kind:'service-part'}));
  const streetParts=s.streetObjects||[];
  const fenceParts=(s.scenery||[]).filter(row=>row.kind==='construction-site').flatMap(row=>{
   const fallenPanels=new Map((row.colliders||[]).filter(c=>c.fallenFence).map(c=>[c.id,c]));
