@@ -75,6 +75,7 @@ function updatePerformanceHud(now,jsMs){
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms | Netzwerk '+worldTransport.mode+' | JSON '+worldTransport.decodeMs.toFixed(1)+' ms',
   'Welt-Nutzdaten ('+(worldTransport.snapshotKind==='delta'?'Änderungen':'Abgleich')+'): '+(worldTransport.snapshotBytes===null?'unbekannt':(worldTransport.snapshotBytes/1024).toFixed(1)+' KiB')+' | geschätzt '+(worldTransport.snapshotRate/1024).toFixed(1)+' KiB/s (ohne Assets und Header)',
+  'Spieler-Sync: '+(freeState.walkSamples||0)+' kompakte Pakete | '+Math.round(freeState.walkRtt||0)+' ms | Korrekturen '+(freeState.correctionCount||0)+' | Grund: '+(freeState.correctionReason||'–'),
   'Browser CPU: '+(navigator.hardwareConcurrency||'?')+' logische CPUs',
   ...(()=>{const w=freeState.navigationWorkers;return w?['Server-Navigation: '+w.activeProcesses+'/'+w.configured+' Prozesse genutzt | Wartend '+w.pending+' | Fertig '+w.completed+' | Fallback '+w.fallbacks+' | Fehler '+w.failed+' | Letzter '+w.lastJobMs+' ms']:[];})(),
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),
@@ -1311,7 +1312,7 @@ function applyFreeSnapshot(s,result,initial=false){
   const view=small?{yaw:player.yaw,pitch:player.pitch,stance:player.stance,eyeHeight:player.eyeHeight}:{yaw:result.yaw,pitch:0,stance:'walk',eyeHeight:1.65};
   Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0,...view});
   if(!initial&&result.life!==s.life){freeHeld=null;clearControls();$('notice').textContent='Neu gespawnt · kurzer Schutz aktiv';}
-  else if(!initial&&result.corrected&&!seatChanged&&!vehicleChanged)$('notice').textContent='Position korrigiert';
+  else if(!initial&&result.corrected&&!seatChanged&&!vehicleChanged){s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';$('notice').textContent='Position korrigiert';}
  }
  if(seatChanged){
   clearControls();freeHeld=null;
@@ -1591,8 +1592,9 @@ function freePoll(){
  const p=freeRequest(command).then(result=>{
   if(freeState!==s)return;
   if(fullDue)applyFreeSnapshot(s,result);
-  else if(result.life===s.life){
-   if(result.corrected){const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]];const old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});$('notice').textContent='Position korrigiert';}
+  else if(!result.resync&&result.life===s.life){
+   s.walkSamples=(s.walkSamples||0)+1;s.walkRtt=performance.now()-now;
+   if(result.corrected){s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]];const old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});$('notice').textContent='Position korrigiert';}
    const poses=new Map((result.peers||[]).map(p=>[p.slot,p]));s.peers=(s.peers||[]).filter(p=>poses.has(p.slot)).map(p=>{const pose=poses.get(p.slot);return pose.life===p.life?{...p,...pose}:p;});freeView.syncRemotePlayers(s.peers.filter(p=>!p.vehicle));
   }else s.lastPollAt=-Infinity;
  }).catch(e=>{
