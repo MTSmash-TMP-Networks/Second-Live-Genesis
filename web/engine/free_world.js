@@ -46,17 +46,38 @@ export function validSceneIndex(packet,count){
  }
  return seen.size===count;
 }
+// Most walking, vehicle camera and ray queries stay inside the same 8m
+// spatial cells for dozens of frames. Cache immutable *indices*, not object
+// snapshots: live HP/door edits still read the current geometry from rows.
+const candidateIndexCache=new WeakMap();
 export function sceneCandidates(rows,minX,minZ,maxX,maxZ){
  const p=rows.spatial;if(!p||![minX,minZ,maxX,maxZ].every(Number.isFinite))return rows;
  const x0=Math.floor(minX/p.cellSize),x1=Math.floor(maxX/p.cellSize),z0=Math.floor(minZ/p.cellSize),z1=Math.floor(maxZ/p.cellSize);
- // Large queries are rare and a full scan is cheaper than traversing all cells.
+ // Preserve full-scene fallback, correct near-edge queries and source order.
  if(x1<x0||z1<z0||(x1-x0+1)*(z1-z0+1)>64)return rows;
- const indices=new Set();
- for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
-  const key=x+':'+z;
-  if(Object.hasOwn(p.cells,key))for(const i of p.cells[key])indices.add(i);
+ let cache=candidateIndexCache.get(rows);
+ if(!cache||cache.packet!==p||cache.cells!==p.cells||cache.epoch!==p.epoch||cache.count!==rows.length){
+  cache={packet:p,cells:p.cells,epoch:p.epoch,count:rows.length,queries:new Map()};
+  candidateIndexCache.set(rows,cache);
  }
- const result=[...indices].sort((a,b)=>a-b).map(i=>rows[i]);result.terrain=rows.terrain;return result;
+ const key=x0+':'+z0+':'+x1+':'+z1;
+ let indices=cache.queries.get(key);
+ if(!indices){
+  const found=new Set();
+  for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
+   const cell=x+':'+z;
+   if(Object.hasOwn(p.cells,cell))for(const i of p.cells[cell])found.add(i);
+  }
+  indices=[...found].sort((a,b)=>a-b);
+  // A bounded LRU: large walks cannot indefinitely retain every visited
+  // hospital corridor. Re-entering a cell recomputes exact candidates.
+  if(cache.queries.size>=96)cache.queries.delete(cache.queries.keys().next().value);
+  cache.queries.set(key,indices);
+ }else{
+  cache.queries.delete(key);
+  cache.queries.set(key,indices);
+ }
+ const result=indices.map(i=>rows[i]);result.terrain=rows.terrain;return result;
 }
 export function freeNearbyObstacles(rows,x,z,radius){return sceneCandidates(rows,x-radius,z-radius,x+radius,z+radius);}
 export function freeRay(origin,direction,blocks,limit=layout.reach,includeDestroyed=false,terrain=blocks.terrain){
