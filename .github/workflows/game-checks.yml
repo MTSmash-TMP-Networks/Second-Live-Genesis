@@ -23,6 +23,10 @@ jobs:
         with:
           node-version: '22'
       - run: python -m compileall -q .
+      - name: Native Debian bootstrap offline syntax and safety checks
+        run: |
+          bash -n debian-start.sh
+          python -B scripts/debian_native_build.py self-test
       - run: |
           python -m unittest discover -s tests -p test_updater.py
           python -m unittest discover -s tests -p test_host_lifecycle.py
