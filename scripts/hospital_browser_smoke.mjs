@@ -315,6 +315,9 @@ function installHospitalQa(){
    const latest=await freeRequest(command);
    if(freeState!==s||latest.life!==s.life||latest.resync||latest.corrected||distance(latest.position,expected)>.01)
     throw Error('Live world changed during render completion');
+   // The live compact acknowledgement also refreshes this paused test
+   // page's client-side lease clock (the server was kept alive by real HTTP).
+   s.lastOK=performance.now();
    return snapshot();
   }finally{if(s)s.editing=false;}
  }
