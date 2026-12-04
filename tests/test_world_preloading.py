@@ -1,6 +1,7 @@
 """HTTP preparation must not grant world authority or cache personal data."""
 import copy
 import hashlib
+import gzip
 import json
 from pathlib import Path
 import sqlite3
@@ -70,6 +71,27 @@ class WorldPreparationHTTPTest(unittest.TestCase):
         self.assert_status(401, '/api/free-world/prepare', {}, {'Cookie': ''})
         self.assert_status(403, '/api/free-world/prepare', {}, {'Origin': 'https://foreign.invalid'})
         self.assert_status(403, '/api/free-world/prepare', {}, {'Sec-Fetch-Site': 'cross-site'})
+
+    def test_world_preview_compression_is_negotiated_and_byte_exact(self):
+        # Exercise the real authenticated HTTP route with a deterministic
+        # snapshot, independent of the continuously moving world clock.
+        self.req('/api/hotel/world', {'sleeping': False})
+        snapshot = {'revision': 7, 'npcs': [{'position': [1, 0, 3], 'name': 'Test'} for _ in range(160)]}
+        with patch.object(self.world, 'hotel_preview', return_value=snapshot):
+            path = '/api/hotel/preview'
+            plain, headers = self.req(path, {'revision': 7}, headers={'Accept-Encoding': 'identity'}, raw=True)
+            self.assertIsNone(headers.get('Content-Encoding'))
+            packed, headers = self.req(path, {'revision': 7}, headers={'Accept-Encoding': 'gzip, deflate'}, raw=True)
+            self.assertEqual(headers['Content-Encoding'], 'gzip')
+            self.assertEqual(headers['Vary'], 'Accept-Encoding')
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertEqual(int(headers['Content-Length']), len(packed))
+            self.assertEqual(gzip.decompress(packed), plain)
+            self.assertEqual(json.loads(plain), snapshot)
+            self.assertLess(len(packed), len(plain))
+            disabled, headers = self.req(path, {'revision': 7}, headers={'Accept-Encoding': 'gzip;q=0, *;q=1'}, raw=True)
+            self.assertIsNone(headers.get('Content-Encoding'))
+            self.assertEqual(disabled, plain)
 
     def test_corridor_preparation_preserves_lease_and_cannot_bypass_door(self):
         hall = self.req('/api/lobby', {'action': 'enter'})
@@ -172,6 +194,14 @@ class PublicAssetCacheHTTPTest(unittest.TestCase):
                         self.assertEqual(changed.status, 200)
                         self.assertEqual(changed.read(), source.read_bytes())
                         self.assertNotEqual(changed.headers['ETag'], etag)
+                    source.write_bytes(b'original fixture data' * 16384)
+                    with urllib.request.urlopen(url) as normal:
+                        normal_body, normal_etag = normal.read(), normal.headers['ETag']
+                    warm_request = urllib.request.Request(url, headers={'X-SecondLive-Preload': 'background'})
+                    with urllib.request.urlopen(warm_request) as warm:
+                        self.assertEqual(warm.read(), normal_body)
+                        self.assertEqual(warm.headers['ETag'], normal_etag)
+                        self.assertEqual(warm.headers['Cache-Control'], cache)
                     with urllib.request.urlopen(base + '/assets/polyhaven/service-models/manifest.json') as manifest:
                         self.assertEqual(manifest.headers['Cache-Control'], 'no-store')
                     with urllib.request.urlopen(base + '/assets/brand/' + logo_name) as image:
