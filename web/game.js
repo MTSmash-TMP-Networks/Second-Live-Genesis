@@ -106,7 +106,7 @@ function updatePerformanceHud(now,jsMs){
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms | Netzwerk '+worldTransport.mode+' | JSON '+worldTransport.decodeMs.toFixed(1)+' ms',
   'Welt-Nutzdaten ('+(worldTransport.snapshotKind==='delta'?'Änderungen':'Abgleich')+'): '+(worldTransport.snapshotBytes===null?'unbekannt':(worldTransport.snapshotBytes/1024).toFixed(1)+' KiB')+' | geschätzt '+(worldTransport.snapshotRate/1024).toFixed(1)+' KiB/s (ohne Assets und Header)',
   'Spieler-Sync: '+(freeState.walkSamples||0)+' kompakte Pakete | '+Math.round(freeState.walkRtt||0)+' ms | Korrekturen '+(freeState.correctionCount||0)+' | Grund: '+(freeState.correctionReason||'–'),
-  'Schüsse: '+(freeState.shotsInFlight||0)+' / '+MAX_PENDING_SHOTS+' ausstehend | Spitze '+(freeState.shotsPeak||0)+' | Bestätigung '+Math.round(freeState.shotRtt||0)+' ms | Schadensübernahme '+Math.round(freeState.shotVisibleMs||0)+' ms | Client-Update '+(freeState.shotApplyMs||0).toFixed(1)+' ms | Fehler '+(freeState.shotErrors||0),
+  'Schüsse: '+(freeState.shotsInFlight||0)+' / '+MAX_PENDING_SHOTS+' ausstehend | Spitze '+(freeState.shotsPeak||0)+' | RTT '+Math.round(freeState.shotRtt||0)+' ms | Server '+(freeState.shotServerMs||0).toFixed(1)+' ms (Raycast '+(freeState.shotRayMs||0).toFixed(1)+') | Schadensübernahme '+Math.round(freeState.shotVisibleMs||0)+' ms | Client-Update '+(freeState.shotApplyMs||0).toFixed(1)+' ms | 429 '+(freeState.shotRateLimited||0)+' | Fehler '+(freeState.shotErrors||0),
   'Browser CPU: '+(navigator.hardwareConcurrency||'?')+' logische CPUs',
   ...(()=>{const w=freeState.navigationWorkers;return w?['Server-Navigation: '+w.activeProcesses+'/'+w.configured+' Prozesse genutzt | Wartend '+w.pending+' | Fertig '+w.completed+' | Fallback '+w.fallbacks+' | Fehler '+w.failed+' | Letzter '+w.lastJobMs+' ms']:[];})(),
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),
@@ -1914,6 +1914,8 @@ async function freePulse(weapon){
   const result=await freeRequest(command);
   if(freeState!==s||lobbyTransition||s.life!==life)return true;
   s.shotRtt=performance.now()-started;
+  if(Number.isFinite(result.shot?.serverMs))s.shotServerMs=result.shot.serverMs;
+  if(Number.isFinite(result.shot?.rayMs))s.shotRayMs=result.shot.rayMs;
   const fresh=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
   if(fresh&&Number.isFinite(result.positionSyncTime))s.lastPositionSyncTime=result.positionSyncTime;
   if(fresh&&result.corrected){
@@ -1939,7 +1941,10 @@ async function freePulse(weapon){
    // A definite 429/400 means the server did not fire. An unknown socket
    // timeout may have committed the shot: never blindly resend or refund it.
    if((e.status===429||e.status===400)&&!reloadId){ammo[weapon]=Math.min(clipSize[weapon],ammo[weapon]+1);updateAmmo();}
-   $('notice').textContent=e.message;
+   // A rate cap is not a loading failure. Keep the HUD counter without
+   // flashing the old misleading message during sustained automatic fire.
+   if(e.status===429)s.shotRateLimited=(s.shotRateLimited||0)+1;
+   else $('notice').textContent=e.message;
    if(e.status===401)location.reload();
    if(e.status===409)s.lastPollAt=-Infinity;
    s.shotErrors=(s.shotErrors||0)+1;
