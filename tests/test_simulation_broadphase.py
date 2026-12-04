@@ -31,6 +31,7 @@ class SimulationBroadphaseTests(unittest.TestCase):
             'damaged':{'static':damage},
             'swing-door':{'closed':[swing],'open':[]},
         }
+        medical.prepare_shot_occluders()
         def old():return [p['id'] for p in medical.interior_solids()
                            if not p.get('hospitalDamage')]
         def new():return [p['id'] for p in medical.shot_occluders()]
