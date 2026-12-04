@@ -2,6 +2,7 @@
 import hashlib,json,math,secrets,sqlite3,threading,time,logging
 from contextlib import closing
 from collections import deque
+from world_impact_store import ImpactPersistence
 from pathlib import Path
 from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
@@ -27,6 +28,18 @@ WALK_MARGIN=(.48,.5)
 
 def need(ok,message,status=400):
     if not ok:raise CaptureError(message,status)
+
+def spend_fire_credit(row,weapon,now):
+    # A two-shot jitter buffer with the same long-run authoritative rate.
+    # This prevents 429s when valid 80ms M16 packets are received together,
+    # without letting clients bypass ammunition or damage validation.
+    interval={'pistol':.24,'rifle':.45,'m16':.08}[weapon]
+    last=row.get('fire_credit_at',row.get('pulse_at',now))
+    credits=min(2.,row.get('fire_credits',1.)+max(0.,now-last)/interval)
+    need(credits>=1.,'Feuerrate begrenzt',429)
+    row['fire_credits']=credits-1.
+    row['fire_credit_at']=now
+
 
 def numeric(v):
     return type(v) in (int,float) and abs(v)<=1000000 and math.isfinite(v)
@@ -238,6 +251,11 @@ class FreeWorld:
             db.execute('CREATE INDEX IF NOT EXISTS free_impacts_target ON free_impacts(target,id)')
             # Loaded once on startup; snapshots use RAM instead of a DB query.
             self._impact_marks=[{'id':i,**json.loads(mark)} for i,mark in db.execute('SELECT id,mark FROM free_impacts ORDER BY id')]
+            # Keep monotonic cosmetic IDs even when older marks were pruned.
+            used=db.execute("SELECT seq FROM sqlite_sequence WHERE name='free_impacts'").fetchone()
+            self._impact_next_id=max((m['id'] for m in self._impact_marks),default=0)
+            if used:self._impact_next_id=max(self._impact_next_id,int(used[0]))
+            self._impact_writer=None
             # Persist the migrated terrain once; subsequent player builds do
             # not move hills, lakes or trees on a server restart.
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
@@ -481,6 +499,14 @@ class FreeWorld:
         self.revision+=1
         if cached:self._scene_revision=self.revision
 
+    def _ensure_impact_writer(self):
+        # Only production FreeWorld instances have the initialized ID counter.
+        # Minimal test doubles preserve their existing synchronous SQL behavior.
+        if not hasattr(self,'_impact_next_id'):return None
+        if self._impact_writer is None:
+            self._impact_writer=ImpactPersistence(self.path,self._impact_marks)
+        return self._impact_writer
+
     def clear_impacts(self,targets):
         # Materialize generators before executing SQL and update the cache only
         # after a successful transaction. The authoritative world lock protects
@@ -488,9 +514,12 @@ class FreeWorld:
         targets=set(targets)
         if not targets:return
         with self.lock:
-            with closing(sqlite3.connect(self.path)) as db,db:
-                db.executemany('DELETE FROM free_impacts WHERE target=?',((t,) for t in targets))
+            writer=self._ensure_impact_writer()
+            if writer is None:
+                with closing(sqlite3.connect(self.path)) as db,db:
+                    db.executemany('DELETE FROM free_impacts WHERE target=?',((t,) for t in targets))
             self._impact_marks=[m for m in self._impact_marks if m['target'] not in targets]
+            if writer is not None:writer.update(self._impact_marks)
     def record_impact(self,target,kind,object_id,shot,severity):
         # Server-derived game ray only. Shared cosmetic marks have a strict
         # budget, retained in SQLite and mirrored in RAM for fast snapshots.
@@ -500,19 +529,26 @@ class FreeWorld:
             # Preserve the last 12 marks per target and last 384 overall.
             existing=self._impact_marks
             target_ids=[m['id'] for m in existing if m['target']==target]
-            with closing(sqlite3.connect(self.path)) as db,db:
-                ident=db.execute('INSERT INTO free_impacts(target,mark) VALUES(?,?)',
-                                 (target,json.dumps(mark,separators=(',',':')))).lastrowid
-                removed=set(target_ids[:-11]) if len(target_ids)>=12 else set()
-                survivors=[m for m in existing if m['id'] not in removed]
-                # After the insert the global cap can be exceeded by one.
-                if len(survivors)>=384:
-                    removed.update(m['id'] for m in survivors[:len(survivors)-383])
-                if removed:
+            writer=self._ensure_impact_writer()
+            if writer is None:
+                # Legacy standalone test stores still persist immediately.
+                with closing(sqlite3.connect(self.path)) as db,db:
+                    ident=db.execute('INSERT INTO free_impacts(target,mark) VALUES(?,?)',
+                                     (target,json.dumps(mark,separators=(',',':')))).lastrowid
+            else:
+                self._impact_next_id+=1
+                ident=self._impact_next_id
+            removed=set(target_ids[:-11]) if len(target_ids)>=12 else set()
+            survivors=[m for m in existing if m['id'] not in removed]
+            if len(survivors)>=384:
+                removed.update(m['id'] for m in survivors[:len(survivors)-383])
+            if writer is None and removed:
+                with closing(sqlite3.connect(self.path)) as db,db:
                     db.executemany('DELETE FROM free_impacts WHERE id=?',((i,) for i in removed))
             self._impact_marks=[m for m in existing if m['id'] not in removed]
             saved={'id':ident,**mark}
             self._impact_marks.append(saved)
+            if writer is not None:writer.update(self._impact_marks)
             self.visual_revision()
             return saved
     def impact_snapshot(self):
@@ -718,6 +754,10 @@ class FreeWorld:
         if thread is not None and thread is not threading.current_thread():thread.join()
         self._simulation_thread=None
         self._simulation_active=False
+        writer=getattr(self,'_impact_writer',None)
+        if writer is not None:
+            writer.close()
+            self._impact_writer=None
 
     def _simulation_loop(self):
         # Match the existing vehicle integration step (20 Hz). A missed
@@ -1313,10 +1353,18 @@ class FreeWorld:
         return 'Objekt zerstoert' if not hp else 'Objekt beschaedigt'
 
     def pulse(self,player,row,data,now):
+        # Total hit cost includes raycasts, damage logic and durable HP writes.
+        started=time.perf_counter()
+        notice,shot=self._pulse_target(player,row,data,now)
+        shot['serverMs']=round((time.perf_counter()-started)*1000,2)
+        return notice,shot
+
+    def _pulse_target(self,player,row,data,now):
         # Reuse the hotel game's fictional damage classes; the host validates all hits.
+        ray_started=time.perf_counter()
         weapon=data.get('weapon')
         need(isinstance(weapon,str) and weapon in GAME_PROPS and weapon==row['weapon'],'Bitte eine Spielwaffe auswaehlen')
-        need(now-row['pulse_at']>=({'pistol':.24,'rifle':.45,'m16':.08}[weapon]-.005),'Spielaktion laedt noch',429)
+        spend_fire_credit(row,weapon,now)
         direction=vec(data.get('direction'));norm=math.sqrt(sum(x*x for x in direction))
         need(.99<=norm<=1.01,'Ungueltige Blickrichtung')
         direction=[x/norm for x in direction];row['pulse_at']=now
@@ -1378,7 +1426,9 @@ class FreeWorld:
         for part in self.street_solids():
             t=ray_box(origin,direction,*part['bounds'],stop)
             if t<stop:stop=t;street_hit=part
-        shot={'origin':origin,'direction':direction,'distance':stop,'impact':street_hit is not None or boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc,target_vehicle))}
+        shot={'origin':origin,'direction':direction,'distance':stop,
+              'rayMs':round((time.perf_counter()-ray_started)*1000,2),
+              'impact':street_hit is not None or boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc,target_vehicle))}
         if now<row['shield']:return 'Spawn-Schutz aktiv',shot
         damage=self.damage_profiles[weapon][0]
         if street_hit is not None:
