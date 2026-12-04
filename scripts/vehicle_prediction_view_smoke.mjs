@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {TrafficView} from './free_traffic.js';
+import {TrafficView,nearestHeadlightCar} from './free_traffic.js';
 const view=new TrafficView(new THREE.Scene(),{originalOnly:true});
 view.terrain={version:1,half:150,step:2,heights:Array(151*151).fill(0),lakes:[],roads:[{width:7,points:[[0,-50],[0,50]]}]};
 const profile=[25,6,1,6500,850,2.65],handling={mass:1560,comHeight:.49,frequency:2.1,damping:.73,compression:.12,droop:.15,drive:'rear',frontWeight:.52,wheelbase:2.65,steeringLock:34,tractionLoss:.82,tractionBias:.53,brakeBias:.63,brakeDeceleration:10.4};
@@ -33,4 +33,12 @@ for(const delay of [100,150,250]){
  }
 }
 
+// Nearest headlight selection must match the former stable distance sort,
+ // without allocating a new array or sorting every frame.
+const fake=(x,z)=>({root:{position:{x,z}}}),headCars=new Map([
+ ['one',fake(3,4)],['two',fake(1,1)],['three',fake(-1,-1)]]);
+assert.equal(nearestHeadlightCar(headCars,null,{x:0,z:0}),headCars.get('two'));
+assert.equal(nearestHeadlightCar(headCars,'one',{x:0,z:0}),headCars.get('one'));
+assert.equal(nearestHeadlightCar(new Map(),null,{x:0,z:0}),null);
+headCars.delete('two');assert.equal(nearestHeadlightCar(headCars,null,{x:0,z:0}),headCars.get('three'));
 console.log('Traffic prediction integration: thin walls, damage geometry update, other cars, passenger and ownership guard passed');
