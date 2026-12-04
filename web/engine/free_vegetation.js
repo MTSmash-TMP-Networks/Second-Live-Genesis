@@ -11,6 +11,9 @@ const KINDS=['grass','tall','meadow','reeds','cattails','bush','juniper','hedge'
 const NEAR_BUDGET={grass:18000,tall:14000,meadow:10000,reeds:10000,cattails:8000,bush:16000,juniper:10000,hedge:8000,daisies:8000,poppies:8000,lily:8000};
 const MAX_DISTANCE={grass:52,tall:68,meadow:60,reeds:95,cattails:95,bush:100,juniper:100,hedge:85,daisies:52,poppies:52,lily:80,fern:68,stone:75};
 const DETAIL_RADIUS=18,REBUILD_DISTANCE=10,MAX_IMPORTED_PARTS=6;
+// Budget only optional visual preparation; collision and server simulation
+// never wait for vegetation to fill the whole 300 x 300 metre world.
+const VEGETATION_CPU_BUDGET_MS=2.5;
 // These are visual budgets, not gameplay or collision limits.
 export function importedPlantLimit(kind,model){
  if(!model||!Number.isFinite(model.triangles)||model.triangles<=0||!model.parts.length||model.parts.length>MAX_IMPORTED_PARTS)return 0;
@@ -239,11 +242,12 @@ function localAsset(path){
  return typeof path==='string'&&/^\/assets\/polyhaven\/vegetation\/[a-z0-9-]+\.(glb|png|jpg|jpeg)$/.test(path);
 }
 export class VegetationView{
- constructor(root,{originalOnly=false}={}){
-  this.originalOnly=typeof window!=='undefined'||originalOnly;
+ constructor(root,{originalOnly=false,progressive=typeof window!=='undefined'}={}){
+  this.originalOnly=typeof window!=='undefined'||originalOnly;this.progressive=progressive;
   this.root=new THREE.Group();this.root.name='Natural ground vegetation';root.add(this.root);
   this.uniforms={plantTime:{value:0},plantWind:{value:.6}};
   this.doc=null;this.boxes=[];this.roads=[];this.sites=[];this.batches=[];this.pool=new Map();this.fallback=new Map();this.models=new Map();this.cards=new Map();this.last=null;this.key='';
+  this.siteWork=null;this.refreshWork=null;
   this.assetReady=typeof document!=='undefined'?this.load():Promise.resolve();
   this.assetReady.catch(e=>console.warn('Optional vegetation:',e.message||e));
  }
@@ -262,13 +266,76 @@ export class VegetationView{
   }));
   console.info('Vegetation assets ready:',this.models.size,'models;',this.cards.size,'texture sets');
  }
- invalidate(){this.last=null;}
+ invalidate(){this.last=null;this.refreshWork=null;}
  set(doc){this.doc=doc;this.rebuildSites();}
  setObstacles(boxes,roads){
   const key=JSON.stringify([boxes,roads]);if(key===this.key)return;
   this.key=key;this.boxes=boxes;this.roads=roads;this.rebuildSites();
  }
- rebuildSites(){this.sites=plantSites(this.doc,this.boxes,this.roads);this.invalidate();for(const m of this.batches)m.visible=false;}
+ rebuildSites(){
+  // Live clients rebuild 20k+ candidate ground cells incrementally. A late
+  // road/block repair replaces the pending generator; the old live vegetation
+  // remains visible until an internally consistent new site bank is ready.
+  this.siteWork=this.progressive?plantSitesProgress(this.doc,this.boxes,this.roads):null;
+  if(!this.progressive)this.sites=plantSites(this.doc,this.boxes,this.roads);
+  this.invalidate();
+  if(!this.progressive)for(const m of this.batches)m.visible=false;
+ }
+ advanceSites(){
+  if(!this.siteWork)return;
+  const start=performance.now();let result;
+  do{result=this.siteWork.next();}
+  while(!result.done&&performance.now()-start<VEGETATION_CPU_BUDGET_MS);
+  if(result.done){this.sites=result.value;this.siteWork=null;this.invalidate();}
+ }
+ advanceVisible(){
+  const job=this.refreshWork;if(!job)return;
+  const start=performance.now(),budget=VEGETATION_CPU_BUDGET_MS;
+  if(job.phase==='collect'){
+   while(job.cursor<this.sites.length){
+    const s=this.sites[job.cursor++],d=(s.x-job.x)**2+(s.z-job.z)**2;
+    if(d<=(MAX_DISTANCE[s.kind]*job.scale)**2){
+     if(!job.groups.has(s.kind))job.groups.set(s.kind,[]);
+     job.groups.get(s.kind).push({s,d});
+    }
+    if(performance.now()-start>=budget)break;
+   }
+   if(job.cursor<this.sites.length)return;
+   job.phase='batch';job.cursor=0;job.tasks=[...job.groups];job.groups.clear();
+  }
+  while(job.cursor<job.tasks.length){
+   const [kind,items]=job.tasks[job.cursor++],model=this.models.get(kind),limit=importedPlantLimit(kind,model);
+   if(this.originalOnly){
+    if(limit){
+     items.sort((a,b)=>a.d-b.d);
+     this.batch(kind,'model',model.parts,items.slice(0,limit).map(x=>x.s));
+     for(let i=0;i<model.parts.length;i++)job.used.add(kind+':model:'+i);
+    }
+   }else{
+    const near=[],local=[],far=[];
+    if(limit)items.sort((a,b)=>a.d-b.d);
+    for(const {s,d} of items){
+     if(d<(DETAIL_RADIUS*job.scale)**2){if(near.length<limit)near.push(s);else local.push(s);}else far.push(s);
+    }
+    for(const [tier,parts,sites] of [
+     ['model',model?.parts||[],near],
+     ['local',local.length?[this.getFallback(kind,false)]:[],local],
+     ['far',far.length?[this.getFallback(kind,true)]:[],far]
+    ]){
+     if(!sites.length)continue;
+     this.batch(kind,tier,parts,sites);
+     for(let i=0;i<parts.length;i++)job.used.add(kind+':'+tier+':'+i);
+    }
+   }
+   // Spread plant types and GPU instance-buffer uploads across animation
+   // frames; do not hide the old bank until all new groups are ready.
+   if(performance.now()-start>=budget)break;
+  }
+  if(job.cursor===job.tasks.length){
+   for(const [key,m] of this.pool)if(!job.used.has(key))m.visible=false;
+   this.refreshWork=null;
+  }
+ }
  clearBatches(){for(const m of this.batches){m.removeFromParent();m.dispose?.();}this.batches=[];this.pool.clear();}
  getFallback(kind,lowDetail){
   if(this.originalOnly)throw Error('Procedural plant fixtures are not available in original-only mode');
@@ -302,6 +369,15 @@ export class VegetationView{
   if(!this.doc||!player)return;
   const x=player.x,z=player.z;
   if(this.distanceScale!==distanceScale){this.distanceScale=distanceScale;this.invalidate();}
+  if(this.progressive){
+   if(this.siteWork){this.advanceSites();if(this.siteWork)return;}
+   if(!this.refreshWork){
+    if(this.last&&Math.hypot(x-this.last[0],z-this.last[1])<REBUILD_DISTANCE)return;
+    this.last=[x,z];
+    this.refreshWork={x,z,scale:distanceScale,phase:'collect',cursor:0,groups:new Map(),tasks:[],used:new Set()};
+   }
+   this.advanceVisible();return;
+  }
   if(this.last&&Math.hypot(x-this.last[0],z-this.last[1])<REBUILD_DISTANCE)return;
   this.last=[x,z];for(const m of this.batches)m.visible=false;
   const groups=new Map();
@@ -329,5 +405,5 @@ export class VegetationView{
    if(far.length)this.batch(kind,'far',[this.getFallback(kind,true)],far);
   }
  }
- clear(){this.clearBatches();this.doc=null;this.sites=[];this.boxes=[];this.roads=[];this.key='';this.last=null;}
+ clear(){this.siteWork=null;this.refreshWork=null;this.clearBatches();this.doc=null;this.sites=[];this.boxes=[];this.roads=[];this.key='';this.last=null;}
 }
