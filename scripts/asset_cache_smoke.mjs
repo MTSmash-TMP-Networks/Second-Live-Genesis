@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import {readFileSync,existsSync} from 'node:fs';
+import {webcrypto,createHash} from 'node:crypto';
+const read=name=>{
+ for(const path of [new URL('../web/'+name,import.meta.url),new URL('./'+name,import.meta.url)])if(existsSync(path))return readFileSync(path,'utf8');
+ throw Error('Missing fixture source '+name);
+};
+const moduleURL=name=>'data:text/javascript;base64,'+Buffer.from(read(name)).toString('base64');
+// Production uses a classic service worker for Firefox ESR compatibility.
+// Add exports only inside this Node fixture, leaving the served worker intact.
+const workerModule=read('asset-cache-worker.js')+'\nexport {AssetCacheRuntime,ASSET_CACHE_LIMITS,assetManifestEntries};';
+const {AssetCacheRuntime,ASSET_CACHE_LIMITS,assetManifestEntries}=await import('data:text/javascript;base64,'+Buffer.from(workerModule).toString('base64'));
+const origin='https://game.second-live.test',folder='/assets/polyhaven/world-models/',url=folder+'house-a-png.glb';
+const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+const payload=Uint8Array.of(1,2,3,4),record=bytes=>({file:'house-a-png.glb',bytes:bytes.length,sha256:sha(bytes)});
+class MemoryCache{
+ constructor(){this.rows=new Map();}
+ key(request){return typeof request==='string'?request:request.url;}
+ async match(request){const row=this.rows.get(this.key(request));return row?new Response(row.bytes,{status:row.status,headers:row.headers}):undefined;}
+ async put(request,response){this.rows.set(this.key(request),{bytes:await response.arrayBuffer(),status:response.status,headers:[...response.headers]});}
+ async keys(){return [...this.rows.keys()].map(url=>new Request(url));}
+ async delete(request){return this.rows.delete(this.key(request));}
+}
+function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),limits={},storage=null,status=200,cacheStorage={open:async()=>cache}}={}){
+ const calls=[],jobs=[];let currentBody=body,currentManifest=manifest;
+ const fetcher=async request=>{
+  const path=new URL(request.url).pathname;calls.push({path,headers:request.headers});
+  if(path===folder+'manifest.json')return new Response(JSON.stringify({files:[currentManifest]}),{headers:{'Content-Type':'application/json'}});
+  return new Response(currentBody,{status,headers:{'Content-Type':'model/gltf-binary'}});
+ };
+ const make=()=>new AssetCacheRuntime({origin,fetcher,cacheStorage,storage,subtle:webcrypto.subtle,limits:{...ASSET_CACHE_LIMITS,...limits}});
+ const runtime=make(),request=(path=url,options={})=>new Request(origin+path,options),fetch=(r=runtime,p=url,options={})=>r.respond(request(p,options),job=>jobs.push(job));
+ return {runtime,cache,calls,make,fetch,request,update(bytes){currentBody=bytes;currentManifest=record(bytes);},async drain(){await Promise.all(jobs.splice(0));}};
+}
+{
+ const f=fixture();
+ for(const path of ['/api/free-world','/api/account','/game.js','/index.html','/assets/polyhaven/manifest.json/','/assets/polyhaven/world-models/house.glb?token=secret'])assert.equal(f.runtime.accepts(f.request(path)),false,path);
+ assert.equal(f.runtime.accepts(new Request('https://outside.test'+url)),false);
+ assert.equal(f.runtime.accepts(f.request(url,{method:'POST'})),false);
+ assert.equal(f.runtime.accepts(f.request(url,{headers:{Range:'bytes=0-8'}})),false);
+ assert.equal(f.runtime.accepts(f.request()),true);
+ assert.equal(f.runtime.accepts(f.request(folder+'manifest.json')),true);
+}
+{
+ const f=fixture();
+ const first=await f.fetch();assert.deepEqual(new Uint8Array(await first.arrayBuffer()),payload);await f.drain();
+ const second=await f.fetch();assert.equal(second.headers.get('X-SecondLive-Asset-Cache'),'hit');assert.deepEqual(new Uint8Array(await second.arrayBuffer()),payload);
+ assert.equal(f.calls.filter(r=>r.path===url).length,1,'unchanged original bytes must not touch the network twice');
+ const restarted=f.make(),persisted=await f.fetch(restarted);assert.equal(persisted.headers.get('X-SecondLive-Asset-Cache'),'hit');assert.equal(f.calls.filter(r=>r.path===url).length,1,'cache survives worker/browser restarts');
+ const newer=Uint8Array.of(8,7,6,5);f.update(newer);
+ const updated=await f.fetch(f.make());assert.deepEqual(new Uint8Array(await updated.arrayBuffer()),newer);await f.drain();
+ assert.equal(f.calls.filter(r=>r.path===url).length,2,'manifest hash changes select fresh original bytes');
+ const fresh=f.make();await f.fetch(fresh);assert.equal(f.calls.filter(r=>r.path===url).length,2);
+ const unversionedManifests=f.calls.filter(r=>r.path===folder+'manifest.json');assert.equal(unversionedManifests.length,4,'each fresh runtime checks the small authoritative manifest');
+}
+{
+ const f=fixture();
+ const responses=await Promise.all([f.fetch(),f.fetch(),f.fetch()]);await Promise.all(responses.map(r=>r.arrayBuffer()));await f.drain();
+ assert.equal(f.calls.filter(r=>r.path===url).length,1,'parallel renderer and preloader requests join one verified transfer');
+ assert.equal(f.runtime.stats.hits,2);
+}
+{
+ const f=fixture({body:Uint8Array.of(9,9,9,9)});await(await f.fetch()).arrayBuffer();await f.drain();
+ assert.equal(f.cache.rows.size,0,'equal-length corrupt bytes must never poison the content-addressed cache');
+ await(await f.fetch()).arrayBuffer();await f.drain();assert.equal(f.calls.filter(r=>r.path===url).length,2);
+ const incomplete=fixture({body:Uint8Array.of(1,2)});await(await incomplete.fetch()).arrayBuffer();await incomplete.drain();assert.equal(incomplete.cache.rows.size,0);
+ const oversized=fixture({body:Uint8Array.of(1,2,3,4,5,6)});await(await oversized.fetch()).arrayBuffer();await oversized.drain();assert.equal(oversized.cache.rows.size,0);
+ const failed=fixture({status:503});assert.equal((await failed.fetch()).status,503);await failed.drain();assert.equal(failed.cache.rows.size,0);
+}
+{
+ const f=fixture({limits:{bytes:7,files:1}});await(await f.fetch()).arrayBuffer();await f.drain();
+ const previous=[...f.cache.rows.keys()][0];f.update(Uint8Array.of(4,3,2,1));await(await f.fetch(f.make())).arrayBuffer();await f.drain();
+ assert.equal(f.cache.rows.size,1);assert.equal(f.cache.rows.has(previous),false,'bounded disk cache evicts old versions');
+ const denied=fixture({cacheStorage:{open:async()=>{throw Error('Storage disabled');}}});assert.deepEqual(new Uint8Array(await(await denied.fetch()).arrayBuffer()),payload);await denied.drain();
+ assert.equal(denied.cache.rows.size,0,'storage denial falls back to ordinary network/HTTP cache');
+ const quota=fixture({storage:{estimate:async()=>({quota:20,usage:0})}});await(await quota.fetch()).arrayBuffer();await quota.drain();assert.equal(quota.cache.rows.size,0,'leave storage headroom instead of filling the origin quota');
+}
+{
+ const f=fixture();await(await f.fetch(f.runtime,url,{headers:{'X-SecondLive-Preload':'background'}})).arrayBuffer();await f.drain();
+ assert.equal(f.calls.find(r=>r.path===url).headers.get('X-SecondLive-Preload'),'background','cache misses preserve paced background transfers');
+ await(await f.fetch(f.runtime,url,{cache:'reload'})).arrayBuffer();await f.drain();assert.equal(f.calls.filter(r=>r.path===url).length,1,'Firefox reload requests retain verified immutable bytes');
+ await(await f.fetch(f.runtime,url,{cache:'no-store'})).arrayBuffer();await f.drain();assert.equal(f.calls.filter(r=>r.path===url).length,2,'no-store remains a transparent network request');
+}
+{
+ const f=fixture();await(await f.fetch()).arrayBuffer();await f.drain();
+ f.runtime.beginNavigation();const unchanged=await f.fetch(f.runtime,url,{cache:'reload'});
+ assert.equal(unchanged.headers.get('X-SecondLive-Asset-Cache'),'hit');assert.equal(f.calls.filter(r=>r.path===url).length,1);
+ assert.equal(f.calls.filter(r=>r.path.endsWith('manifest.json')).length,2,'new document refreshes only the small manifest');
+ f.update(Uint8Array.of(7,7,7,7));f.runtime.beginNavigation();
+ assert.deepEqual(new Uint8Array(await(await f.fetch(f.runtime,url,{cache:'reload'})).arrayBuffer()),Uint8Array.of(7,7,7,7));await f.drain();
+ assert.equal(f.calls.filter(r=>r.path===url).length,2,'a new release still replaces changed bytes after reload');
+}
+{
+ const entries=assetManifestEntries('/assets/polyhaven/nature/manifest.json',{files:[{file:'nature/grass.jpg',bytes:4,sha256:sha(payload)},{file:'../../api/session',bytes:4,sha256:sha(payload)}]});
+ assert.deepEqual([...entries.keys()],['/assets/polyhaven/nature/grass.jpg']);
+ const header=Buffer.from('blob '+payload.length+'\0'),gitsha=createHash('sha1').update(header).update(payload).digest('hex');
+ const avatars=assetManifestEntries('/engine/rocketbox_manifest.json',{models:[{file:'noah_smart.glb',size:4,sha:gitsha}]});
+ const entry=avatars.get('/assets/avatars/data/noah_smart.glb');assert.equal(entry.algorithm,'git-sha1');assert.equal(await fixture().runtime.verify(payload.buffer,entry),true);
+ assert.equal(await fixture().runtime.verify(Uint8Array.of(4,3,2,1).buffer,entry),false);
+}
+{
+ // A cache-only manifest fetch/stream can stall independently from a valid
+ // asset. Abort it, release the asset and back off rather than retry-spam.
+ for(const bodyStall of [false,true]){
+  let manifests=0,assets=0,aborted=0;const jobs=[];
+  const runtime=new AssetCacheRuntime({origin,subtle:webcrypto.subtle,cacheStorage:{open:async()=>new MemoryCache()},
+   limits:{...ASSET_CACHE_LIMITS,manifestMs:15},fetcher:async request=>{
+    if(new URL(request.url).pathname.endsWith('manifest.json')){
+     manifests++;
+     if(!bodyStall)return new Promise((_,reject)=>request.signal.addEventListener('abort',()=>{aborted++;reject(new DOMException('Aborted','AbortError'));},{once:true}));
+     return new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{"files":['));request.signal.addEventListener('abort',()=>{aborted++;controller.error(new DOMException('Aborted','AbortError'));},{once:true});}}));
+    }
+    assets++;return new Response(payload);
+   }});
+  const request=new Request(origin+url);
+  assert.deepEqual(new Uint8Array(await(await runtime.respond(request,job=>jobs.push(job))).arrayBuffer()),payload);
+  assert.equal(aborted,1);assert.equal(runtime.manifestJobs.size,0);
+  await runtime.respond(request);await runtime.respond(request);await Promise.all(jobs);
+  assert.equal(manifests,1,'failed manifest stays in backoff while ordinary assets remain available');assert.equal(assets,3);
+ }
+}
+{
+ // Boot must remain available when workers are unsupported, rejected, or the
+ // browser never hands over control. No modal permission or hanging ready().
+ let counter=0;
+ const fresh=()=>import(moduleURL('asset-cache.js')+'#'+counter++);
+ assert.equal(await(await fresh()).prepareAssetCache({secure:false,navigator:{}}),false);
+ const listeners=new Set(),sw={addEventListener:(_n,fn)=>listeners.add(fn),removeEventListener:(_n,fn)=>listeners.delete(fn),register:()=>Promise.reject(Error('Denied'))};
+ assert.equal(await(await fresh()).prepareAssetCache({secure:true,navigator:{serviceWorker:sw},timeoutMs:10}),false);assert.equal(listeners.size,0);
+ sw.register=()=>{throw Error('Storage disabled');};assert.equal(await(await fresh()).prepareAssetCache({secure:true,navigator:{serviceWorker:sw},timeoutMs:10}),false);assert.equal(listeners.size,0);
+ sw.register=()=>new Promise(()=>{});assert.equal(await(await fresh()).prepareAssetCache({secure:true,navigator:{serviceWorker:sw},timeoutMs:10}),false);assert.equal(listeners.size,0);
+ sw.controller={scriptURL:origin+'/asset-cache-worker.js'};sw.register=()=>Promise.resolve({});assert.equal(await(await fresh()).prepareAssetCache({secure:true,navigator:{serviceWorker:sw},timeoutMs:10}),true);assert.equal(listeners.size,0);
+}
+console.log('Asset cache: exact byte/hash reuse, restart/update safety, bounded storage, joined transfers, corruption/error/denial fallbacks, and nonblocking boot passed');

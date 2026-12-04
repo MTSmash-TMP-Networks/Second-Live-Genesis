@@ -1,5 +1,5 @@
-// Warm the browser's normal HTTP cache. The renderer remains the sole owner
-// of decoded models/textures; no second GLB or scene cache lives here.
+// Prepare public originals through the verified disk cache (when supported)
+// and normal HTTP cache. Only the renderer owns decoded/GPU model resources.
 const MiB=1024*1024;
 export const WORLD_PRELOAD_LIMITS=Object.freeze({radius:55,backgroundBytes:32*MiB,backgroundFiles:12,foregroundConcurrency:2});
 const PREFIX='/assets/polyhaven/';
@@ -111,12 +111,15 @@ export class WorldPreloader{
  async download(plan,{signal,onProgress=()=>{},background=false}={}){
   checkAbort(signal);
   const controller=new AbortController(),cancel=()=>controller.abort();signal?.addEventListener('abort',cancel,{once:true});
-  const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false}));let cursor=0,lastReport=-Infinity;
+  // A shared asset may be referenced by several nearby objects. Download it
+  // once per pass; the service worker also joins cross-loader cache misses.
+  plan=[...new Map(plan.map(asset=>[asset.url,asset])).values()];
+  const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false,cached:false}));let cursor=0,lastReport=-Infinity;
   const report=(force=false)=>{
    const now=performance.now();if(background&&!force&&now-lastReport<250)return;lastReport=now;
    const known=progress.every(p=>Number.isFinite(p.total)&&p.total>0),done=progress.filter(p=>p.done).length;
-   const loaded=progress.reduce((n,p)=>n+p.loaded,0),total=known?progress.reduce((n,p)=>n+p.total,0):null;
-   onProgress({phase:'download',completed:done,files:plan.length,loaded,total,ratio:!plan.length?1:known?Math.min(1,loaded/total):done/plan.length,bytesKnown:known});
+   const loaded=progress.reduce((n,p)=>n+p.loaded,0),total=known?progress.reduce((n,p)=>n+p.total,0):null,cachedFiles=progress.filter(p=>p.done&&p.cached).length;
+   onProgress({phase:'download',completed:done,files:plan.length,loaded,total,ratio:!plan.length?1:known?Math.min(1,loaded/total):done/plan.length,bytesKnown:known,cachedFiles});
   };
   const worker=async()=>{
    while(cursor<plan.length){
@@ -129,6 +132,7 @@ export class WorldPreloader{
     try{
      const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high',...(background?{headers:{'X-SecondLive-Preload':'background'}}:{})});watch.touch();
      if(!r.ok)throw Error(asset.label+' konnte nicht geladen werden (HTTP '+r.status+').');
+     p.cached=r.headers?.get?.('X-SecondLive-Asset-Cache')==='hit';
      const header=Number(r.headers?.get?.('Content-Length'));if(!p.total&&header>0)p.total=header;
      if(r.body?.getReader){
       reader=r.body.getReader();watch.signal.addEventListener('abort',stopReader,{once:true});
@@ -206,8 +210,9 @@ export class WorldLoadingOverlay{
   const progress=this.node('world-loading-progress');if(Number.isFinite(ratio)){progress.value=Math.max(0,Math.min(1,ratio));progress.setAttribute('aria-valuetext',Math.round(progress.value*100)+' Prozent');}else{progress.removeAttribute('value');progress.removeAttribute('aria-valuetext');}
  }
  download(progress){
-  const {completed,files,loaded,total,bytesKnown,ratio}=progress;
-  this.update({phase:'Startbereich wird heruntergeladen',detail:bytesKnown?formatBytes(loaded)+' / '+formatBytes(total)+' · '+completed+' / '+files+' Dateien':completed+' / '+files+' Dateien · '+formatBytes(loaded),ratio});
+  const {completed,files,loaded,total,bytesKnown,ratio,cachedFiles=0}=progress;
+  const detail=bytesKnown?formatBytes(loaded)+' / '+formatBytes(total)+' · '+completed+' / '+files+' Dateien':completed+' / '+files+' Dateien · '+formatBytes(loaded);
+  this.update({phase:'Startbereich wird vorbereitet',detail:detail+(cachedFiles?' · '+cachedFiles+' lokal gespeichert':''),ratio});
  }
  retry(error,{retryLabel='Erneut versuchen',cancelLabel='Im Hotel bleiben',signal=null}={}){
   if(!this.root)return Promise.resolve(false);

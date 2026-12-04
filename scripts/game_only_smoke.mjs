@@ -321,11 +321,11 @@ console.log('Unified phone navigation and heading-up minimap projection passed')
  assert.deepEqual(presentationPolicy({...policy,studio:true}),{mode:'studio',rate:60});
  assert.deepEqual(presentationPolicy({...policy,hidden:true}),{mode:'hidden',rate:0});
  assert.deepEqual(presentationPolicy({...policy,hidden:true,vr:true}),{mode:'xr',rate:0});
- assert.equal(freeSnapshotInterval(true,false,false,250),50);
+ assert.equal(freeSnapshotInterval(true,false,false,250),100);
  assert.equal(freeSnapshotInterval(false,false,false,250),250);
  assert.equal(freeSnapshotInterval(true,true,false,250),500);
  assert.equal(freeSnapshotInterval(true,true,true,250),1000);
- assert.equal(freeControlInterval(false),150);assert.equal(freeControlInterval(true),500);
+ assert.equal(freeControlInterval(false),500);assert.equal(freeControlInterval(true),500);
 }
 console.log('Frame deadline pacing, actual elapsed time, idle/hidden behavior, XR bypass and poll cadence verified');
 
@@ -476,7 +476,7 @@ const obstacles=new Function(getPart('function freeObstacles(','function freeTar
 const placed={id:1,hp:100},aliveTree={id:'tree-1',hp:100},deadTree={id:'tree-2',hp:0},building={id:'building-1',hp:100};
 assert.deepEqual(obstacles({blocks:[placed],scenery:[aliveTree,deadTree,building]}),[placed,aliveTree,building]);
 assert.deepEqual(obstacles({blocks:[placed]}),[placed]);
-assert.ok(game.includes('freeView.village.set(s.scenery,s.villageRoads)'));
+assert.ok(game.includes('freeView.village.set(s.scenery,s.villageRoads||[])'));
 assert.ok(game.includes('freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...(result.corpses||[])])'));
 assert.ok(game.includes('s.npcs=result.npcs||[];'));
 assert.ok(game.includes('freeWalkBlocked(freeState,x,player.y,z,height)'));
@@ -578,9 +578,9 @@ assert.ok(game.includes('sceneEpoch:freeState.collisionPacket?.epoch??-1'));
   return {ok:true,text:async()=>'{}',headers:{get:name=>name==='Content-Length'?'2':null}};
  };
  try{
-  const request=new Function('freeState','performance','worldTransport','freeTextureHeaders','freeRequestMs',
+  const request=new Function('freeState','performance','worldTransport','freeTextureHeaders','freeRequestMs','scopeZoom',
    getPart('async function freeRequest(','async function loadFreeModel(')+'return freeRequest;')(
-   s,{now:()=>1},transport,()=>({'X-SecondLive-Token':'test-token'}),requestMs);
+   s,{now:()=>1},transport,()=>({'X-SecondLive-Token':'test-token'}),requestMs,false);
   await request({action:'update'});assert.equal(sent[0].sceneEpoch,-1);
   s.collisionPacket={epoch:7};await request({action:'update'});assert.equal(sent[1].sceneEpoch,7);
   await request({action:'enter'});assert.ok(!Object.hasOwn(sent[2],'sceneEpoch'));
@@ -630,6 +630,7 @@ assert.ok(game.includes('freeState=null;audio.stopWeather()'));
 const driveTest=new Function('assert',`
  let keys=new Set(),touchMove=[0,0],freeState={vehicle:'car-1'},playing=true;
  let document={hidden:false,hasFocus:()=>true},player={x:1,y:2,z:3,yaw:0,stance:'walk'},equipped='rifle';
+ const freeView={traffic:{setDriveInput(){}}};
  const canPlay=()=>playing;
  `+getPart('function freeDriveInput(){','async function freeVehicleAction(')+`
  const state={vehicle:'car-1',lease:'test',revision:4,life:1};

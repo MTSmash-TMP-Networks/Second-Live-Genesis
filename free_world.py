@@ -13,6 +13,7 @@ from free_traffic import Traffic, SolidIndex, nearby_solids, vehicle_ray, vehicl
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from service_damage import ServiceDamage
+from vehicle_prediction import prediction_packet
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
@@ -760,6 +761,8 @@ class FreeWorld:
         out['vehicle']=row.get('vehicle')
         out['vehicleRole']=row.get('vehicleRole','driver') if row.get('vehicle') else None
         out['driveAck']=row.get('driveSeq',-1)
+        out['drivePrediction']=(prediction_packet(self.traffic.get(row),out['driveAck'],self.traffic.simulation_time())
+                                if row.get('vehicle') and row.get('vehicleRole','driver')!='passenger' else None)
         out['vehicles']=self.traffic.snapshot(self.players)
         out['trafficTime']=self.traffic.simulation_time()
         out['simulationTiming']=getattr(self,'simulation_timing',{})

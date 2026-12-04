@@ -1,0 +1,176 @@
+"""Tiny real-host fixture for the browser world socket regression.
+
+Only test setup/fault injection lives here; authentication, HTTP/WS parsing,
+world requests, compression and delta encoding are the production code paths.
+"""
+import copy
+import gzip
+import json
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import threading
+import traceback
+import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import server
+
+
+TOKEN = 'world-socket-browser-fixture-key'
+SPARSE = frozenset(('terrain', 'terrainVisual', 'sceneCollision', 'streetObjects',
+    'serviceStation', 'hospital', 'impacts', 'scenery', 'villageRoads', 'blocks'))
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='second-live-socket-') as directory:
+        srv = server.create_server(port=0, data_dir=directory, token=TOKEN,
+            guest_game=False, world_capture=True)
+        handler = srv.RequestHandlerClass
+        handler.log_message = lambda *_args: None  # Keep stdout reserved for fixture IPC.
+        world = handler.free_world_simulation
+        base = f'http://127.0.0.1:{srv.server_port}'
+        cookie = ''
+        local = threading.local()
+        guard = threading.RLock()
+        records = {'http': 0, 'requests': [], 'frames': [], 'dropped': 0}
+        expected = {}
+        fault = {'action': None}
+        original_post, original_request = handler.do_POST, world.request
+        original_send, original_send_json = server.WorldSocket.send, server.WorldSocket.send_json
+        original_encode = server.WorldSyncChannel.encode
+
+        def counted_post(self):
+            local.source = 'http'
+            if self.path == '/api/free-world':
+                with guard:records['http'] += 1
+            try:return original_post(self)
+            finally:local.source = None
+
+        def remember(value):
+            with guard:
+                # Preserve only the renderer's documented sparse components.
+                retained = {k: v for k, v in expected.items() if k in SPARSE}
+                expected.clear();expected.update(retained);expected.update(copy.deepcopy(value))
+
+        def counted_encode(self, value, *args, **kwargs):
+            # Capture the authoritative input, including interest policy,
+            # before either production delta algorithm touches it.
+            remember(value)
+            return original_encode(self, value, *args, **kwargs)
+
+        def counted_request(player, data):
+            local.action = data.get('action')
+            with guard:records['requests'].append({'action': local.action, 'source': getattr(local, 'source', None) or 'ws'})
+            with world.lock:
+                value = original_request(player, data)
+                if getattr(local, 'source', None) == 'http' and 'revision' in value and 'position' in value:remember(value)
+                return value
+
+        def counted_send(self, payload, opcode=1):
+            result = original_send(self, payload, opcode)
+            if opcode in (1, 2):
+                unpacked = gzip.decompress(payload) if opcode == 2 else payload
+                doc = json.loads(unpacked)
+                value = doc.get('result', {})
+                kind = 'full' if 'full' in value else 'delta' if 'delta' in value else 'control' if 'driveAck' in value else 'ready'
+                with guard:records['frames'].append({'opcode': opcode, 'bytes': len(payload),
+                    'plainBytes': len(unpacked), 'kind': kind, 'action': getattr(local, 'action', None)})
+            return result
+
+        def lossy_send_json(self, value, compress=False):
+            with guard:
+                drop = value.get('ok') is True and fault['action'] == getattr(local, 'action', None) and fault['action'] is not None
+                if drop:fault['action'] = None;records['dropped'] += 1
+            if drop:
+                # The actual mutation already committed; lose only its reply.
+                self.connection.shutdown(socket.SHUT_RDWR)
+                raise BrokenPipeError('Fixture dropped a committed mutation reply')
+            return original_send_json(self, value, compress)
+
+        handler.do_POST = counted_post
+        world.request = counted_request
+        server.WorldSocket.send, server.WorldSocket.send_json = counted_send, lossy_send_json
+        server.WorldSyncChannel.encode = counted_encode
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def http(path, data=None):
+                nonlocal cookie
+                request = urllib.request.Request(base + path,
+                    data=None if data is None else json.dumps(data).encode(),
+                    headers={'Content-Type': 'application/json', 'Cookie': cookie, 'X-SecondLive-Token': TOKEN})
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    if response.headers.get('Set-Cookie'):cookie = response.headers['Set-Cookie'].split(';', 1)[0]
+                    return json.loads(response.read())
+
+            profile = http('/api/account', {'action': 'register', 'nickname': 'Socket Fixture',
+                'email': 'socket-fixture@example.invalid', 'password': 'Socket-fixture-password-123'})
+            http('/api/game')
+            player = next(iter(world.day.rooms))
+            entered = world.enter(player, profile)
+            position = entered['position'][:]
+            emit({'ready': True, 'url': base, 'cookie': cookie, 'token': TOKEN,
+                'lease': entered['lease'], 'position': position, 'life': entered['life']})
+            for line in sys.stdin:
+                command = json.loads(line)
+                try:
+                    op = command['op']
+                    if op == 'stop':
+                        emit({'id': command['id'], 'ok': True, 'result': {}});break
+                    elif op == 'stats':
+                        with guard:value = copy.deepcopy(records)
+                        value['shots'] = world.shot_sequence
+                    elif op == 'expected':
+                        with guard:value = copy.deepcopy(expected)
+                    elif op == 'drop':
+                        with guard:fault['action'] = command['action']
+                        value = {'armed': command['action']}
+                    elif op == 'drive':
+                        with world.lock:
+                            row = world.players[player]
+                            car = next(c for c in world.traffic.cars.values() if not c.get('owner') and not c.get('repairCrew') and not c.get('constructionMachine'))
+                            now = world.clock()
+                            car.update(owner=player, ownerLife=row['life'], seatSlot=row['slot'], npc=False,
+                                speed=0., input=[0., 0.], inputAt=now, parked=False, abandoned=None)
+                            row.update(vehicle=car['id'], vehicleRole='driver', position=car['position'][:],
+                                yaw=car['yaw'], weapon=None, move_at=now)
+                            value = {'id': car['id'], 'position': row['position'], 'yaw': row['yaw']}
+                    elif op == 'walk':
+                        with world.lock:
+                            row = world.players[player]
+                            world.traffic.release(player, row, world.clock())
+                            row.update(position=position[:], yaw=0., weapon='pistol', move_at=world.clock())
+                            value = {'position': row['position'], 'yaw': row['yaw']}
+                    elif op == 'damage':
+                        with world.lock:
+                            hospital = world.medical.station
+                            assert hospital, 'Source-only hospital fixture must exist'
+                            part = next(p for p in hospital['parts'] if p.get('solid') and p.get('hp', 100) == 100)
+                            world.service_damage.hit_part(world.medical, part, 25, world.clock())
+                            lamp = next(iter(world.street_furniture))
+                            world.damage_street_furniture(lamp, 25)
+                            # An ordinary persisted-build-shaped row, away from
+                            # actors. Real scene/snapshot generation sees it.
+                            block = {'id': 900001, 'owner': player, 'ownerSlot': profile['slot'], 'cell': [220, 0, 220],
+                                'dims': [1, 1, 1], 'texture': None, 'hp': 100, 'model': None, 'pose': None, 'version': 0}
+                            world.blocks[block['id']] = block
+                            world.revision += 1
+                            value = {'hospital': part['id'], 'lamp': lamp, 'block': block['id'], 'revision': world.revision}
+                    else:raise ValueError('Unknown fixture command')
+                    emit({'id': command['id'], 'ok': True, 'result': value})
+                except Exception as error:
+                    traceback.print_exc(file=sys.stderr)
+                    emit({'id': command.get('id'), 'ok': False, 'error': str(error)})
+        finally:
+            srv.shutdown();srv.server_close();thread.join(timeout=3)
+            server.WorldSocket.send, server.WorldSocket.send_json = original_send, original_send_json
+            server.WorldSyncChannel.encode = original_encode
+
+
+def emit(value):
+    print(json.dumps(value, separators=(',', ':'), allow_nan=False), flush=True)
+
+
+if __name__ == '__main__':main()

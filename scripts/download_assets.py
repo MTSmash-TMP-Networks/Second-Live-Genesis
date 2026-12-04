@@ -132,7 +132,11 @@ class Builder:
             target.write_bytes(data)
             self.cache[(url, md5)] = target
         self.total += size
-        self.records.append({'file': str(rel), 'url': url, 'bytes': size, 'md5': md5, 'license': 'CC0-1.0'})
+        # Publish a browser-verifiable content key for both fresh downloads and
+        # deduplicated source copies. Keep the provider MD5 validation above.
+        with target.open('rb') as written:
+            digest = hashlib.file_digest(written, 'sha256').hexdigest()
+        self.records.append({'file': str(rel), 'url': url, 'bytes': size, 'md5': md5, 'sha256': digest, 'license': 'CC0-1.0'})
         return '/' + 'assets/polyhaven/' + str(rel)
 
     def texture(self, slug, meta, quality):

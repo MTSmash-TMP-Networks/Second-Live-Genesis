@@ -1,8 +1,18 @@
 # Second Live – World Genesis
 
-**v0.15.88 · Reparaturkolonne mit Fahrzeug und Krankenhaus-Trefferphysik**
+**v0.15.89 · Browsercache, kompakte Weltsynchronisierung und lokale Fahrzeugvorhersage**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.89
+
+- Die Free World verwendet eine dauerhafte WebSocket-Verbindung. Nach einem vollständigen Ausgangszustand werden bestätigte Änderungen einzelner Felder und Akteure übertragen, bei größeren Antworten zusätzlich mit Gzip. Unveränderte Profile, Gebäude und Modellangaben bleiben im Browser.
+- Aktives Fahren benötigt höchstens zehn Zustandsabfragen pro Sekunde. Eingaben werden zusammengefasst; Bremsen und Loslassen bleiben unmittelbar übertragbar. Die eigene Fahrzeugdarstellung berechnet Antrieb und Federung lokal voraus und gleicht sie mit dem Server ab. Bei ausbleibenden Antworten endet die Vorhersage nach höchstens 200 ms.
+- Kosmetische Bewegungen weit entfernter Figuren und Fahrzeuge werden seltener aktualisiert. Nahbereich, Zielfernrohr, eigenes Fahrzeug und Rettungs-/Reparaturdienste berücksichtigen ihre tatsächliche Sicht- und Interaktionsreichweite. Gesundheit, Schäden, Besitz und gemeinsame Aktionen bleiben serverseitig verbindlich.
+- Ein begrenzter, inhaltsgeprüfter Browsercache speichert öffentliche Originalmodelle, Texturen, Avatare und Geräusche über Seitenneuladungen hinweg. Gleichzeitige Abrufe derselben Datei teilen sich den Transfer. Geänderte Dateien werden anhand ihrer Prüfsummen ersetzt; Auflösung und Originalmodelle bleiben erhalten.
+- Der dauerhafte Assetcache funktioniert über HTTPS oder localhost. Ohne diese Browserfunktion laufen Spiel und bisheriger HTTPcache weiter. Private Konten- und Welt-APIs werden nicht zwischengespeichert.
+- Nach einer unterbrochenen Verbindung wird ein vollständiger neuer Ausgangszustand geladen. Bereits gesendete Spielaktionen werden nicht automatisch wiederholt. Proxys ohne WebSocket-Unterstützung verwenden weiterhin den komprimierten HTTP-Pfad.
+- F3 zeigt Verbindungstyp, vollständigen Abgleich beziehungsweise Änderungsnachricht und deren tatsächliche Nutzdatengröße. Details, Grenzen und eine reproduzierbare lokale Messung stehen in [Weltsynchronisierung](docs/WORLD-SYNC.md).
 
 ## Neu in 0.15.88
 

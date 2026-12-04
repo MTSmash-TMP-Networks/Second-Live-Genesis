@@ -9,9 +9,13 @@ COPY web/engine/avatar_images.js web/engine/service_model_damage.js ./
 COPY scripts/physics_smoke.mjs scripts/visual_smoke.mjs scripts/realistic_avatar_smoke.mjs scripts/avatar_images_smoke.mjs scripts/room_customization_smoke.mjs scripts/ambulance_pose_smoke.mjs ./
 COPY scripts/service_damage_smoke.mjs scripts/hospital_structure_smoke.mjs ./
 COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-transport.js web/free-world-worker.js web/world-preload.js scripts/game_only_smoke.mjs scripts/world_preload_smoke.mjs ./
+COPY web/world-sync.js web/world-socket.js web/asset-cache.js web/asset-cache-worker.js scripts/world_sync_smoke.mjs scripts/asset_cache_smoke.mjs ./
+COPY scripts/world_input_smoke.mjs ./
+COPY web/engine/vehicle_prediction.js scripts/vehicle_prediction_smoke.mjs scripts/vehicle_prediction_view_smoke.mjs ./
 COPY tests/test_audio.mjs /build/tests/test_audio.mjs
 COPY web/audio.js /build/web/audio.js
 RUN node --check game.js && node --check updater.js && node --check free-world-transport.js && node --check free-world-worker.js && node --check world-preload.js && node game_only_smoke.mjs && node world_preload_smoke.mjs && node tests/test_audio.mjs
+RUN node --check world-socket.js && node --check asset-cache.js && node --check asset-cache-worker.js && node world_sync_smoke.mjs && node asset_cache_smoke.mjs && node vehicle_prediction_smoke.mjs && node world_input_smoke.mjs
 # Rapier 0.17.3 advertises a CJS entry that esbuild may interpret as ESM.
 # Bypass package entry resolution for both builds; use the same embedded-WASM ESM file.
 RUN test -s node_modules/@dimforge/rapier3d-compat/rapier.es.js
@@ -23,6 +27,7 @@ RUN ./node_modules/.bin/esbuild room_customization_smoke.mjs --bundle --platform
 RUN ./node_modules/.bin/esbuild service_damage_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/service_damage_smoke.bundle.mjs && node /build/service_damage_smoke.bundle.mjs \
     && ./node_modules/.bin/esbuild hospital_structure_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/hospital_structure_smoke.bundle.mjs && node /build/hospital_structure_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild ambulance_pose_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/ambulance_pose_smoke.bundle.mjs && node /build/ambulance_pose_smoke.bundle.mjs
+RUN ./node_modules/.bin/esbuild vehicle_prediction_view_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/vehicle_prediction_view_smoke.bundle.mjs && node /build/vehicle_prediction_view_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --target=es2020 --minify --outfile=/build/renderer.bundle.js && cp node_modules/three/LICENSE /build/THREE-LICENSE.txt
 
 # Independently cached, pinned and integrity-checked finished Rocketbox GLBs.
@@ -117,6 +122,7 @@ FROM python:3.13-slim-bookworm
 WORKDIR /app
 COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_dynamics.py vehicle-handling.json vehicle_service.py medical_service.py hospital_damage.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py village_assets.py /app/
 COPY --chmod=0644 scripts/game_only_smoke.py /app/game_only_smoke.py
+COPY world_socket.py world_sync.py vehicle_prediction.py /app/
 COPY --chmod=0644 scripts/taxi_parking_smoke.py /app/taxi_parking_smoke.py
 COPY web/ /app/web/
 COPY --from=vehicle-audio /build/vehicle-audio /app/web/assets/vehicle-audio
