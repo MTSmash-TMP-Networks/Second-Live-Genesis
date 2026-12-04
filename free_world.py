@@ -214,6 +214,9 @@ class FreeWorld:
         self.native_buildings=native_buildings or {}
         self.upload_slots=threading.BoundedSemaphore(2)
         with closing(sqlite3.connect(self.path)) as db,db:
+            # Persistent journal mode is shared by every short-lived connection.
+            # Readers of world assets and impacts no longer block a writer's commit.
+            db.execute('PRAGMA journal_mode=WAL')
             db.execute('CREATE TABLE IF NOT EXISTS world_clock(id INTEGER PRIMARY KEY CHECK(id=1),day_offset REAL NOT NULL)')
             row=db.execute('SELECT day_offset FROM world_clock WHERE id=1').fetchone()
             offset=float(row[0]) if row and math.isfinite(row[0]) else 0.
@@ -233,6 +236,8 @@ class FreeWorld:
                 self.blocks[i]={'id':i,'owner':owner,'ownerSlot':slot,'cell':json.loads(cell),'dims':json.loads(dims),'texture':texture,'hp':hp,'model':model,'pose':json.loads(pose) if pose else None,'version':version}
             db.execute('CREATE TABLE IF NOT EXISTS free_impacts(id INTEGER PRIMARY KEY AUTOINCREMENT,target TEXT NOT NULL,mark TEXT NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS free_impacts_target ON free_impacts(target,id)')
+            # Loaded once on startup; snapshots use RAM instead of a DB query.
+            self._impact_marks=[{'id':i,**json.loads(mark)} for i,mark in db.execute('SELECT id,mark FROM free_impacts ORDER BY id')]
             # Persist the migrated terrain once; subsequent player builds do
             # not move hills, lakes or trees on a server restart.
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
@@ -309,7 +314,15 @@ class FreeWorld:
         for p in site['parts']:
             if p['asset']=='construction-fence' and p['hp']==0:self.village.fall_fence(p,falls.get(p['id'],1))
         self.terrain._visual_packet=None
-    def damage_construction(self,identifier,amount,fall_sign=1):
+    def persist_construction_damage(self,parts):
+        rows=[(self.construction_key,p['id'],p['hp']) for p in parts]
+        fallen=[(self.construction_key,p['id'],p['fallSign']) for p in parts if p.get('fallSign')]
+        if not rows:return
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.executemany('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',rows)
+            if fallen:db.executemany('INSERT OR REPLACE INTO construction_fall VALUES(?,?,?)',fallen)
+
+    def damage_construction(self,identifier,amount,fall_sign=1,*,persist=True):
         site=self.village.construction
         if not site or amount<=0:return False
         p=next((p for p in site['parts'] if p['id']==identifier and p['asset'] in ('construction-fence','construction-cabin') and p['hp']>0),None)
@@ -318,9 +331,7 @@ class FreeWorld:
         for part in site['colliders']:
             if part['id']==identifier:part['hp']=p['hp']
         if p['hp']==0 and p['asset']=='construction-fence':self.village.fall_fence(p,fall_sign)
-        with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',(self.construction_key,identifier,p['hp']))
-            if p.get('fallSign'):db.execute('INSERT OR REPLACE INTO construction_fall VALUES(?,?,?)',(self.construction_key,identifier,p['fallSign']))
+        if persist:self.persist_construction_damage([p])
         if p['asset']=='construction-fence' and getattr(self,'maintenance',None):
             self.maintenance.damaged('construction:'+identifier,self.clock())
         self.revision+=1;return True
@@ -471,20 +482,41 @@ class FreeWorld:
         if cached:self._scene_revision=self.revision
 
     def clear_impacts(self,targets):
-        with closing(sqlite3.connect(self.path)) as db,db:
-            db.executemany('DELETE FROM free_impacts WHERE target=?',((t,) for t in targets))
+        # Materialize generators before executing SQL and update the cache only
+        # after a successful transaction. The authoritative world lock protects
+        # all normal game mutations.
+        targets=set(targets)
+        if not targets:return
+        with self.lock:
+            with closing(sqlite3.connect(self.path)) as db,db:
+                db.executemany('DELETE FROM free_impacts WHERE target=?',((t,) for t in targets))
+            self._impact_marks=[m for m in self._impact_marks if m['target'] not in targets]
     def record_impact(self,target,kind,object_id,shot,severity):
-        # Server-derived game ray only. Shared cosmetic marks have a strict budget.
+        # Server-derived game ray only. Shared cosmetic marks have a strict
+        # budget, retained in SQLite and mirrored in RAM for fast snapshots.
         mark={'target':target,'kind':kind,'object':object_id,'origin':shot['origin'],'direction':shot['direction'],
               'distance':shot['distance'],'severity':max(1,min(6,int(severity)))}
-        with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('INSERT INTO free_impacts(target,mark) VALUES(?,?)',(target,json.dumps(mark,separators=(',',':'))))
-            db.execute('DELETE FROM free_impacts WHERE target=? AND id NOT IN (SELECT id FROM free_impacts WHERE target=? ORDER BY id DESC LIMIT 12)',(target,target))
-            db.execute('DELETE FROM free_impacts WHERE id NOT IN (SELECT id FROM free_impacts ORDER BY id DESC LIMIT 384)')
-        self.visual_revision()
+        with self.lock:
+            # Preserve the last 12 marks per target and last 384 overall.
+            existing=self._impact_marks
+            target_ids=[m['id'] for m in existing if m['target']==target]
+            with closing(sqlite3.connect(self.path)) as db,db:
+                ident=db.execute('INSERT INTO free_impacts(target,mark) VALUES(?,?)',
+                                 (target,json.dumps(mark,separators=(',',':')))).lastrowid
+                removed=set(target_ids[:-11]) if len(target_ids)>=12 else set()
+                survivors=[m for m in existing if m['id'] not in removed]
+                # After the insert the global cap can be exceeded by one.
+                if len(survivors)>=384:
+                    removed.update(m['id'] for m in survivors[:len(survivors)-383])
+                if removed:
+                    db.executemany('DELETE FROM free_impacts WHERE id=?',((i,) for i in removed))
+            self._impact_marks=[m for m in existing if m['id'] not in removed]
+            self._impact_marks.append({'id':ident,**mark})
+            self.visual_revision()
     def impact_snapshot(self):
-        with closing(sqlite3.connect(self.path)) as db:
-            return [{'id':i,**json.loads(mark)} for i,mark in db.execute('SELECT id,mark FROM free_impacts ORDER BY id')]
+        # A detached list prevents accidental callers from changing cache state.
+        with self.lock:
+            return [dict(mark) for mark in self._impact_marks]
     def init_street_furniture(self):
         # The village layout and the signal controller are the authoritative
         # site sources. IDs are deterministic for the built-in layout.
@@ -517,13 +549,20 @@ class FreeWorld:
     def street_damage_snapshot(self):
         return {key:p['hp'] for key,p in self.street_furniture.items() if p['hp']<100}
 
-    def damage_street_furniture(self,key,amount):
+    def persist_street_damage(self,parts):
+        rows=[(p['id'],p['hp']) for p in parts]
+        if not rows:return
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.executemany('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',rows)
+
+    def damage_street_furniture(self,key,amount,*,persist=True):
         p=self.street_furniture.get(key)
         if not p or not p['hp'] or amount<=0:return False
         hp=max(0,p['hp']-int(amount))
         if hp==p['hp']:return False
-        with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',(key,hp))
+        if persist:
+            with closing(sqlite3.connect(self.path)) as db,db:
+                db.execute('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',(key,hp))
         p['hp']=hp
         maintenance=getattr(self,'maintenance',None)
         if maintenance:maintenance.damaged('street:'+key,self.clock())
@@ -547,10 +586,12 @@ class FreeWorld:
     def vehicle_damage_street(self,position,yaw,speed,vehicle=None):
         if abs(speed)<2.8:return False
         hits=[p for p in self.street_solids() if vehicle_solid_intersects(position,yaw,p,vehicle)]
-        changed=False
+        changed=[]
         for p in hits:
-            changed=self.damage_street_furniture(p['id'],min(100,max(25,round(abs(speed)*15)))) or changed
-        return changed
+            if self.damage_street_furniture(p['id'],min(100,max(25,round(abs(speed)*15))),persist=False):
+                changed.append(p)
+        if changed:self.persist_street_damage(changed)
+        return bool(changed)
 
     def solid_rows(self):
         for b in self.blocks.values():
@@ -593,28 +634,33 @@ class FreeWorld:
         fence_ids={p['id'] for p in site['parts'] if p['asset']=='construction-fence' and p['hp']>0}
         hits=[p for p in self.village.construction_solids()
               if p['id'] in fence_ids and vehicle_solid_intersects(position,yaw,p,vehicle)]
-        changed=False
+        changed=[]
         panels={p['id']:p for p in site['parts'] if p['id'] in fence_ids}
         for part in hits:
             panel=panels[part['id']]
             normal=-(math.cos(yaw-panel['yaw']))*speed
             sign=1 if normal>=0 else -1
-            changed=self.damage_construction(part['id'],min(100,max(25,round(abs(speed)*20))),sign) or changed
-        return changed
+            if self.damage_construction(part['id'],min(100,max(25,round(abs(speed)*20))),sign,persist=False):
+                changed.append(panel)
+        if changed:self.persist_construction_damage(changed)
+        return bool(changed)
 
     def vehicle_damage_trees(self,position,yaw,speed,vehicle=None):
         if abs(speed)<3.2:return False
-        changed=False
+        changed=[];destroyed=[]
         for row in self.village.rows.values():
             if row['kind']!='tree' or row['hp']<=0 or not vehicle_solid_intersects(position,yaw,row,vehicle):continue
-            # Game damage values; a hard contact fells the trunk, slower
-            # contacts weaken it. Persist the existing health/regrowth state.
+            # Keep live HP, falling and regrowth clocks in server RAM.
+            # Persist all trees struck by this vehicle in one transaction.
             damage=min(100,max(12,round(abs(speed)*15)))
-            self.village.damage_tree(row,damage,yaw if speed>=0 else yaw+math.pi)
-            if row['hp']==0:self.clear_impacts([row['id']])
-            changed=True
-        if changed:self.revision+=1
-        return changed
+            self.village.damage_tree(row,damage,yaw if speed>=0 else yaw+math.pi,persist=False)
+            changed.append(row)
+            if row['hp']==0:destroyed.append(row['id'])
+        if changed:
+            self.village.persist_tree_damage(changed)
+            if destroyed:self.clear_impacts(destroyed)
+            self.revision+=1
+        return bool(changed)
     def vehicle_damage_structure(self,position,yaw,speed,vehicle=None):
         # Fictional arcade destruction: only the contacted wall/door/furniture
         # cells, never an entire building. The saved damage and colliders use
@@ -1270,7 +1316,8 @@ class FreeWorld:
         # broad-phase index below. Scanning every six-floor native collider
         # again for each impact made M16 rounds slower than missed shots.
         # Undamageable doors/geometry still occlude exactly as before.
-        if self.medical.station and math.isfinite(ray_box(origin,direction,*self.medical.station['bounds'],stop)):
+        occluder_bounds=getattr(self.medical,'_shot_occluder_bounds',None)
+        if occluder_bounds and math.isfinite(ray_box(origin,direction,*occluder_bounds,stop)):
             for part in self.medical.shot_occluders():
                 t=prism_ray(origin,direction,part,stop)
                 if t<stop:stop=t;boundary_hit=True

@@ -1,4 +1,5 @@
 """Static broad-phase reuse must preserve edits and moving vehicle collisions."""
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,99 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.now = 100.
         self.world = FreeWorld(self.directory.name, lambda: self.now)
+
+    def test_npc_vehicle_snapshots_read_only_ram(self):
+        # NPC and vehicle transient state must not depend on database latency.
+        world=self.world
+        with patch('sqlite3.connect',side_effect=AssertionError('No SQL in NPC/car snapshot')):
+            npcs=world.village.snapshot()
+            cars=world.traffic.snapshot(world.players)
+        self.assertIsInstance(npcs,list)
+        self.assertIsInstance(cars,list)
+
+    def test_vehicle_contacts_batch_tree_and_street_damage_durably(self):
+        world=self.world
+        trees=[p for p in world.village.rows.values() if p['kind']=='tree' and p['hp']==100][:2]
+        lamps=[p for p in world.street_furniture.values() if p['hp']==100][:2]
+        self.assertEqual(len(trees),2)
+        self.assertEqual(len(lamps),2)
+        ids={p['id'] for p in (*trees,*lamps)}
+        with patch('free_world.vehicle_solid_intersects',side_effect=lambda pos,yaw,p,vehicle:p['id'] in ids), \
+             patch.object(world.village,'persist_tree_damage',wraps=world.village.persist_tree_damage) as tree_write, \
+             patch.object(world,'persist_street_damage',wraps=world.persist_street_damage) as lamp_write:
+            self.assertTrue(world.vehicle_damage_trees([0,0,0],0,4))
+            self.assertTrue(world.vehicle_damage_street([0,0,0],0,4))
+        self.assertEqual(tree_write.call_count,1)
+        self.assertEqual(lamp_write.call_count,1)
+        with sqlite3.connect(world.path) as db:
+            for p in trees:
+                self.assertEqual(p['hp'],40)
+                self.assertEqual(db.execute('SELECT hp FROM village_state WHERE id=?',(p['id'],)).fetchone()[0],40)
+            for p in lamps:
+                self.assertEqual(p['hp'],40)
+                self.assertEqual(db.execute('SELECT hp FROM street_furniture WHERE id=?',(p['id'],)).fetchone()[0],40)
+
+    def test_vehicle_hits_on_multiple_service_parts_batch_persistence(self):
+        world=self.world
+        damage=world.service_damage
+        parts=[(service,p) for service,p in damage.parts() if p.get('hp',100)==100][:2]
+        self.assertEqual(len(parts),2)
+        ids={p['id'] for _,p in parts}
+        # Supply two nearby candidate rows; this test targets batching,
+        # while the separate spatial-index test checks candidate rejection.
+        candidates=[{'bounds':p['bounds'],'service':service,'part':p} for service,p in parts]
+        with patch.object(damage._hit_index,'nearby',return_value=candidates), \
+             patch('free_traffic.vehicle_solid_intersects',side_effect=lambda pos,yaw,p,vehicle:p['id'] in ids), \
+             patch('free_traffic.service_contact',return_value=False), \
+             patch.object(damage,'save_many',wraps=damage.save_many) as writes:
+            self.assertTrue(damage.collision([0,0,0],0,25,self.now))
+        self.assertEqual(writes.call_count,1)
+        with sqlite3.connect(world.path) as db:
+            for service,p in parts:
+                self.assertEqual(p['hp'],75)
+                self.assertEqual(db.execute('SELECT hp FROM service_parts WHERE id=?',(damage.key(service,p),)).fetchone()[0],75)
+
+    def test_vehicle_fence_contacts_batch_persisted_damage(self):
+        world=self.world
+        parts=[{'id':'unit-fence-a','asset':'construction-fence','hp':100,'yaw':0.},
+               {'id':'unit-fence-b','asset':'construction-fence','hp':100,'yaw':0.}]
+        world.village.construction={'parts':parts,'colliders':[dict(p) for p in parts]}
+        world.construction_key='unit-test'
+        with sqlite3.connect(world.path) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS construction_damage(site TEXT,id TEXT,hp INTEGER,PRIMARY KEY(site,id))')
+            db.execute('CREATE TABLE IF NOT EXISTS construction_fall(site TEXT,id TEXT,sign INTEGER,PRIMARY KEY(site,id))')
+        with patch('free_world.vehicle_solid_intersects',return_value=True), \
+             patch.object(world.maintenance,'damaged'), \
+             patch.object(world,'persist_construction_damage',wraps=world.persist_construction_damage) as write:
+            self.assertTrue(world.vehicle_damage_construction([0,0,0],0.,3.))
+        self.assertEqual(write.call_count,1)
+        with sqlite3.connect(world.path) as db:
+            for p in parts:
+                self.assertEqual(p['hp'],40)
+                self.assertEqual(db.execute('SELECT hp FROM construction_damage WHERE site=? AND id=?',
+                                            ('unit-test',p['id'])).fetchone()[0],40)
+
+    def test_hospital_door_pose_invalidates_shared_vehicle_hit_index(self):
+        world=self.world
+        medical=world.medical
+        damage=world.service_damage
+        self.assertIsNotNone(damage._hit_topology)
+        fixture={'id':'index-test-door','door':{'open':False},'parts':[]}
+        medical.interior_states[fixture['id']]={'closed':[],'open':[]}
+        self.assertTrue(medical.set_interior_door(fixture,True))
+        self.assertIsNone(damage._hit_topology)
+        with patch('free_traffic.service_contact',return_value=False):
+            self.assertFalse(damage.collision([1000.,0.,1000.],0.,25,self.now))
+        self.assertIsNotNone(damage._hit_topology)
+
+    def test_distant_car_does_not_scan_unrelated_hospital_parts(self):
+        damage=self.world.service_damage
+        # The existing index should reject the entire hospital, so the exact
+        # (costly) collision test must never run for a distant vehicle.
+        with patch('free_traffic.vehicle_solid_intersects',
+                   side_effect=AssertionError('Distant car scanned hospital geometry')), \
+             patch('free_traffic.service_contact',return_value=False):
+            self.assertFalse(damage.collision([1000.,0.,1000.],0.,25,self.now))
 
     def test_shot_occluders_preserve_doors_without_scanning_damage_cells(self):
         medical=self.world.medical

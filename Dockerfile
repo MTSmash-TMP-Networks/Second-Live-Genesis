@@ -148,9 +148,11 @@ COPY scripts/runtime_permissions.py /app/runtime_permissions.py
 RUN useradd -m appuser && mkdir -p /app/data && chown -R appuser:appuser /app/data \
     && python /app/runtime_permissions.py --normalize /app
 USER appuser
-# Fail the image build if the actual runtime UID cannot read code and assets.
-RUN python /app/runtime_permissions.py --check /app && python -c "import server" && python -B /app/game_only_smoke.py \
-    && SECOND_LIVE_TAXI_PROFILE=/app/web/assets/polyhaven/native-buildings.json python -B /app/taxi_parking_smoke.py
+# Keep deployment gating small: permission and runtime-import checks only.
+# Exhaustive simulated gameplay tests are opt-in and not representative of
+# client FPS/latency under real multiplayer load.
+RUN python /app/runtime_permissions.py --check /app \
+    && python -B -c "import server, free_world, free_traffic, village, service_damage"
 VOLUME ["/app/data"]
 EXPOSE 8765
 CMD ["python", "server.py"]

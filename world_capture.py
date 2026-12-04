@@ -1,7 +1,7 @@
 """Personal home identities and transactional capture registry (LAN evaluation)."""
 from __future__ import annotations
 import base64, binascii, hashlib, io, json, math, os, re, secrets, shutil, sqlite3, time, uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 HEX = re.compile(r'^[0-9a-f]{32}$')
@@ -56,6 +56,11 @@ class CaptureStore:
         self.root=Path(root); self.root.mkdir(parents=True,exist_ok=True)
         self.db=self.root/'genesis.sqlite3'; self.files=self.root/'capture'; self.files.mkdir(exist_ok=True)
         self.homes=self.root/'homes'; self.homes.mkdir(exist_ok=True)
+        # WAL allows readers (sessions/profiles) alongside a world write.
+        # Set it once before opening transactional connections: journal_mode
+        # cannot be changed from inside a write transaction.
+        with closing(sqlite3.connect(self.db, timeout=20)) as database:
+            database.execute('PRAGMA journal_mode=WAL')
         with self.tx() as db:
             db.executescript('''
             CREATE TABLE IF NOT EXISTS players(id TEXT PRIMARY KEY, secret TEXT UNIQUE NOT NULL, region TEXT, created REAL NOT NULL);

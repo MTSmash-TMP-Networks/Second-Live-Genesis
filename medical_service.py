@@ -276,6 +276,21 @@ class MedicalService:
         self._shot_occluder_rows=rows
         self._shot_occluder_architecture=tuple(p for p in self.interior_static
                                                 if not p.get('hospitalDamage'))
+        # Broad-phase must include the actual live door geometry, not only
+        # the outer hospital station AABB. A modular room may extend beyond
+        # the station envelope (also exercised by the door regression test).
+        candidates=list(self._shot_occluder_architecture)
+        for _,unindexed,state in rows:
+            if state is None:candidates.extend(unindexed)
+            else:
+                candidates.extend(state['closed'])
+                candidates.extend(state['open'])
+        if candidates:
+            lo=[min(part['bounds'][0][axis] for part in candidates) for axis in range(3)]
+            hi=[max(part['bounds'][0][axis]+part['bounds'][1][axis] for part in candidates) for axis in range(3)]
+            self._shot_occluder_bounds=(lo,[hi[axis]-lo[axis] for axis in range(3)])
+        else:
+            self._shot_occluder_bounds=None
 
     def shot_occluders(self):
         """Only native undamageable doors/surfaces obstruct this prepass.
@@ -341,6 +356,10 @@ class MedicalService:
         door['open']=opened
         if 'objects' in state:
             for part in item['parts']:part.update(state['objects'][part['id']][key])
+        # Moving door leaves can change the AABBs of indexed service parts.
+        # Invalidate the shared ray/vehicle broad phase before the next hit.
+        damage=getattr(self.world,'service_damage',None)
+        if damage is not None:damage._hit_topology=None
         self.world.revision+=1
         return True
 

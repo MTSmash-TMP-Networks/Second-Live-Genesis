@@ -61,10 +61,16 @@ class ServiceDamage:
     def key(self,service,part):
         return part['id']+'@'+','.join(str(v) for v in service.station['origin'])
 
-    def save(self,service,parts):
+    def save_many(self,entries):
+        # Multiple vehicle contacts are one durable transaction rather than
+        # opening SQLite for every piece of a damaged hospital/workshop.
+        rows=[(self.key(service,p),p['hp']) for service,p in entries]
+        if not rows:return
         with closing(sqlite3.connect(self.world.path)) as db,db:
-            db.executemany('INSERT INTO service_parts (id,hp) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET hp=excluded.hp',
-                           [(self.key(service,p),p['hp']) for p in parts])
+            db.executemany('INSERT INTO service_parts (id,hp) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET hp=excluded.hp',rows)
+
+    def save(self,service,parts):
+        self.save_many((service,p) for p in parts)
 
     def scene_key(self):
         return tuple((p['id'],p['hp']>0) for _,p in self.parts())
@@ -99,7 +105,7 @@ class ServiceDamage:
             if t<best[0]:best=(t,'vehicle',service,None)
         return best
 
-    def hit_part(self,service,part,damage,now,point=None,direction=None):
+    def hit_part(self,service,part,damage,now,point=None,direction=None,*,persist=True,clear_marks=True):
         if part.get('hp',100)<=0:return False
         old_hp=part.get('hp',100)
         part['hp']=max(0,old_hp-max(1,int(damage)))
@@ -112,10 +118,10 @@ class ServiceDamage:
                             'strength':min(2.,max(.5,damage/40.))}
         else:part.pop('impact',None)
         self.repair_due[part['id']]=now+BUILDING_REPAIR_DELAY
-        self.save(service,[part])
+        if persist:self.save(service,[part])
         if old_hp>0 and part['hp']>0:self.world.visual_revision()
         else:self.world.revision+=1
-        if not part['hp']:self.world.clear_impacts([part['id']])
+        if not part['hp'] and clear_marks:self.world.clear_impacts([part['id']])
         maintenance=getattr(self.world,'maintenance',None)
         if maintenance:maintenance.damaged('service:'+part_group(part),now)
         return True
@@ -136,11 +142,30 @@ class ServiceDamage:
         return True
 
     def collision(self,position,yaw,amount,now,vehicle=None):
-        from free_traffic import vehicle_solid_intersects, service_contact
+        from free_traffic import car_bounds, vehicle_solid_intersects, service_contact, SolidIndex
         changed=False
-        for service,part in self.parts():
+        touched=[];removed=[]
+        # Share the already-built spatial index used by ray hit-testing.
+        # Avoid testing thousands of six-floor hospital parts for each car.
+        topology=self.hit_topology()
+        if topology!=self._hit_topology:
+            self._hit_index=SolidIndex({'bounds':part['bounds'],'service':service,'part':part}
+                                       for service,part in self.parts())
+            self._hit_topology=topology
+        box,size=car_bounds(position,yaw,vehicle)
+        candidates=self._hit_index.nearby(box[0],box[2],box[0]+size[0],box[2]+size[2])
+        for entry in candidates:
+            service,part=entry['service'],entry['part']
             if part.get('hp',100)>0 and vehicle_solid_intersects(position,yaw,part,vehicle):
-                changed=self.hit_part(service,part,amount,now) or changed
+                if self.hit_part(service,part,amount,now,persist=False,clear_marks=False):
+                    touched.append((service,part))
+                    if part['hp']<=0:removed.append(part['id'])
+                    changed=True
+        # One SQLite transaction for all affected pieces in this contact.
+        # All runtime HP, hit FX and collider decisions remain authoritative
+        # in RAM. We still confirm persistence before acknowledging the hit.
+        if touched:self.save_many(touched)
+        if removed:self.world.clear_impacts(removed)
         for service in self.services():
             if service_contact(vehicle,position,yaw,service):changed=self.hit_vehicle(service,amount,now,position) or changed
         return changed

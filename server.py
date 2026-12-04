@@ -326,6 +326,7 @@ class GameStore:
     def __init__(self, path):
         self.path = path / "world.sqlite3"
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('PRAGMA journal_mode=WAL')
             db.execute("CREATE TABLE IF NOT EXISTS objects (id TEXT PRIMARY KEY, hp INTEGER NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY CHECK(id=1), unlocked INTEGER NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS impact_marks (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, point TEXT NOT NULL, normal TEXT NOT NULL, severity INTEGER NOT NULL DEFAULT 1)")
@@ -681,6 +682,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 channel, interest, lease = WorldSyncChannel(), WorldInterest(), None
                 authenticated_at = rate_at = time.monotonic()
                 budget = 60.
+                last_slow_log = 0.
                 while True:
                     self.connection.settimeout(15)
                     message = wire.receive()
@@ -723,7 +725,11 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         compute_ms=(time.perf_counter()-started)*1000.
                         wire.send_json({'id': ident, 'ok': True, 'result': value}, compress=snapshot)
                         total_ms=(time.perf_counter()-started)*1000.
-                        if total_ms>=500:
+                        # Diagnose hit stalls before they become half-second
+                        # freezes; cap log frequency on each connection.
+                        threshold_ms = 80. if data.get('action') == 'pulse' else 200.
+                        if total_ms >= threshold_ms and now - last_slow_log >= 2.:
+                            last_slow_log = now
                             # No user IDs, tokens, world coordinates, or
                             # message content in performance diagnostics.
                             print('Slow world socket: action=%s world_ms=%.1f encode_ms=%.1f wire_ms=%.1f' %
