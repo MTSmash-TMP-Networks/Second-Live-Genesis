@@ -675,14 +675,38 @@ export class RoomRenderer {
   }
   startHotelVideo(video,screen){
     const root=this.models.tv_stand?.root;
-    if(!root||!Array.isArray(screen)||screen.length!==6||!screen.every(Number.isFinite))return false;
+    if(!root)return false;
     this.stopHotelVideo();
+    if(screen==null){
+      // Tevy TV Stand's picture area is an independent UV-mapped mesh.
+      // Prefer its name/material, otherwise accept only a flat, wide panel
+      // at television height. Never paint the entire cabinet.
+      root.updateWorldMatrix(true,true);
+      const inverse=root.matrixWorld.clone().invert(),candidates=[];
+      root.traverse(o=>{
+        if(!o.isMesh||!o.geometry?.attributes?.uv||Array.isArray(o.material))return;
+        o.geometry.computeBoundingBox();
+        const b=o.geometry.boundingBox.clone().applyMatrix4(inverse.clone().multiply(o.matrixWorld));
+        const size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
+        if(size.x<.65||size.x>1.5||size.y<.3||size.y>.85||size.z>.055||center.y<.72||size.x/size.y<1.4||size.x/size.y>2.2)return;
+        const names=(o.name+' '+o.material.name+' '+(o.parent?.name||'')).toLowerCase();
+        const named=/screen|picture|display/.test(names),dark=(o.material.color?.getHex()??0xffffff)<0x555555;
+        if(!named&&!dark)return;
+        candidates.push({o,score:(named?10:0)+(dark?1:0)+size.x*size.y});
+      });
+      candidates.sort((a,b)=>b.score-a.score);
+      const mesh=candidates[0]?.o;if(!mesh)return false;
+      const texture=new THREE.VideoTexture(video);texture.colorSpace=THREE.SRGBColorSpace;texture.flipY=false;
+      const original=mesh.material,material=new THREE.MeshBasicMaterial({map:texture,toneMapped:false,side:original.side});
+      mesh.material=material;this.hotelVideo={mesh,texture,material,original};return true;
+    }
+    if(!Array.isArray(screen)||screen.length!==6||!screen.every(Number.isFinite))return false;
     const [x,y,z,w,h,yaw]=screen,texture=new THREE.VideoTexture(video);texture.colorSpace=THREE.SRGBColorSpace;
     const geometry=new THREE.PlaneGeometry(w,h),material=new THREE.MeshBasicMaterial({map:texture,toneMapped:false,side:THREE.FrontSide});
     const mesh=new THREE.Mesh(geometry,material);mesh.name='Authorized hotel TV screen';mesh.position.set(x,y,z);mesh.rotation.y=yaw;
     mesh.raycast=()=>{};root.add(mesh);this.hotelVideo={mesh,texture,geometry,material};return true;
   }
-  stopHotelVideo(){const e=this.hotelVideo;if(!e)return;e.mesh.removeFromParent();e.texture.dispose();e.geometry.dispose();e.material.dispose();this.hotelVideo=null;}
+  stopHotelVideo(){const e=this.hotelVideo;if(!e)return;if(e.original)e.mesh.material=e.original;else{e.mesh.removeFromParent();e.geometry.dispose();}e.texture.dispose();e.material.dispose();this.hotelVideo=null;}
   begin(){this.cursor=0;for(const m of Object.values(this.models))m.root.visible=false;for(const m of Object.values(this.contactShadows))m.visible=false;}
   chipGeometry(variant){
     const k=(variant||0)%4;if(!this.chipGeometries.has(k)){
