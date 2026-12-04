@@ -1716,6 +1716,21 @@ export class VehicleServiceView{
   if(model.userData.preferredError)this.modelErrors[name]=model.userData.preferredError;
   if(this.row)this.updateVehicleDamage(this.row);
  }
+ // Compact authoritative hit feedback. Keep the existing GLB/materials;
+ // only recompute damage for the affected station's current cached state.
+ applyPartDamage(id,hp,stage,impact=null){
+  if(!this.stationRow||!Number.isFinite(hp))return false;
+  const station=this.stationRow;
+  const part=[...(station.parts||[]),...(station.interiorArchitecture||[]),
+   ...(station.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])])].find(p=>p.id===id);
+  if(!part)return false;
+  if(part.hp===hp&&part.stage===stage)return true;
+  part.hp=hp;
+  if(Number.isFinite(stage))part.stage=stage;
+  if(impact)part.impact=impact;
+  this.updateStationDamage();
+  return true;
+ }
  updateStationDamage(){
   if(!this.stationRow)return;
   const parts=[...this.stationRow.parts,...(this.stationRow.interiorArchitecture||[]),

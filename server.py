@@ -713,6 +713,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         # Each connection owns its own interest and delta state.
                         started = time.perf_counter()
                         with free_world.lock:
+                            lock_wait_ms=(time.perf_counter()-started)*1000.
                             result = free_world.request(player, {**data, **channel.hints})
                             lease = requested_lease
                             snapshot = 'revision' in result and 'position' in result
@@ -732,8 +733,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             last_slow_log = now
                             # No user IDs, tokens, world coordinates, or
                             # message content in performance diagnostics.
-                            print('Slow world socket: action=%s world_ms=%.1f encode_ms=%.1f wire_ms=%.1f' %
-                                  (str(data.get('action',''))[:24],world_ms,compute_ms-world_ms,total_ms-compute_ms),flush=True)
+                            print('Slow world socket: action=%s lock_wait_ms=%.1f world_ms=%.1f encode_ms=%.1f wire_ms=%.1f' %
+                                  (str(data.get('action',''))[:24],lock_wait_ms,world_ms,compute_ms-world_ms,total_ms-compute_ms),flush=True)
                     except CaptureError as exc:
                         wire.send_json({'id': ident, 'ok': False, 'status': exc.status, **capture_error_body(exc)})
                         if exc.status == 401:wire.close(1008);return

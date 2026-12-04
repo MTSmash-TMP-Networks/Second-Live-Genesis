@@ -29,7 +29,10 @@ jobs:
           node --check web/free-world-transport.js
           node --check web/world-socket.js
           node --check web/free-world-worker.js
+          node --check web/engine/village.js
+          node --check web/engine/free_traffic.js
       - name: Small database regression
         run: |
           python -B -m unittest discover -s tests -p test_sqlite_concurrency.py
           python -B -m unittest discover -s tests -p test_impact_cache.py
+          python -B -m unittest discover -s tests -p test_realtime_hit_feedback.py

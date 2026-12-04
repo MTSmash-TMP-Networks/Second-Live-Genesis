@@ -106,7 +106,7 @@ function updatePerformanceHud(now,jsMs){
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms | Netzwerk '+worldTransport.mode+' | JSON '+worldTransport.decodeMs.toFixed(1)+' ms',
   'Welt-Nutzdaten ('+(worldTransport.snapshotKind==='delta'?'Änderungen':'Abgleich')+'): '+(worldTransport.snapshotBytes===null?'unbekannt':(worldTransport.snapshotBytes/1024).toFixed(1)+' KiB')+' | geschätzt '+(worldTransport.snapshotRate/1024).toFixed(1)+' KiB/s (ohne Assets und Header)',
   'Spieler-Sync: '+(freeState.walkSamples||0)+' kompakte Pakete | '+Math.round(freeState.walkRtt||0)+' ms | Korrekturen '+(freeState.correctionCount||0)+' | Grund: '+(freeState.correctionReason||'–'),
-  'Schüsse: '+(freeState.shotsInFlight||0)+' / '+MAX_PENDING_SHOTS+' ausstehend | Spitze '+(freeState.shotsPeak||0)+' | Bestätigungszeit '+Math.round(freeState.shotRtt||0)+' ms | Fehler '+(freeState.shotErrors||0),
+  'Schüsse: '+(freeState.shotsInFlight||0)+' / '+MAX_PENDING_SHOTS+' ausstehend | Spitze '+(freeState.shotsPeak||0)+' | Bestätigung '+Math.round(freeState.shotRtt||0)+' ms | Schadensübernahme '+Math.round(freeState.shotVisibleMs||0)+' ms | Client-Update '+(freeState.shotApplyMs||0).toFixed(1)+' ms | Fehler '+(freeState.shotErrors||0),
   'Browser CPU: '+(navigator.hardwareConcurrency||'?')+' logische CPUs',
   ...(()=>{const w=freeState.navigationWorkers;return w?['Server-Navigation: '+w.activeProcesses+'/'+w.configured+' Prozesse genutzt | Wartend '+w.pending+' | Fertig '+w.completed+' | Fallback '+w.fallbacks+' | Fehler '+w.failed+' | Letzter '+w.lastJobMs+' ms']:[];})(),
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),
@@ -1351,6 +1351,13 @@ async function loadFreeTexture(id,signal){
 }
 function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(freeState!==s)return;
+ // A snapshot started before an urgent shot can arrive after its ACK.
+ if(!initial&&Number.isSafeInteger(result.revision)&&result.revision<(s.fastDamageRevision??-1)){
+  s.lastPollAt=-Infinity;return;
+ }
+ if(Number.isSafeInteger(result.revision)&&result.revision>=(s.fastDamageRevision??-1)){
+  s.fastDamageRevision=-1;s.fastDamageEntities?.clear();
+ }
  const snapshotStart=performance.now();
  const freshPosition=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
  if(Number.isFinite(result.positionSyncTime)&&freshPosition&&(!observing||result.corrected))s.lastPositionSyncTime=result.positionSyncTime;
@@ -1413,7 +1420,8 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
  if(Array.isArray(result.scenery))s.scenery=result.scenery;
  if(Array.isArray(result.scenery)||Array.isArray(result.villageRoads))freeView.village.set(s.scenery,s.villageRoads||[]);
- freeView.village.roads.setDamage(result.streetFurniture||{});
+ if(result.streetFurniture)s.streetDamage=result.streetFurniture;
+ freeView.village.roads.setDamage(s.streetDamage||{});
  if(Array.isArray(result.streetObjects))s.streetObjects=result.streetObjects;
  if(result.sceneCollision)s.collisionPacket=result.sceneCollision;
  else if(Number.isSafeInteger(result.sceneEpoch)&&s.collisionPacket?.epoch!==result.sceneEpoch)s.collisionPacket=null;
@@ -1658,8 +1666,8 @@ function freeControlPoll(s,now){
  const stop=payload.handbrake&&!s.controlHandbrake||payload.drive[0]===0&&s.controlThrottle!==0;
  if(!stop&&now-(s.controlSentAt??-Infinity)<50)return;
  s.controlKey=key;s.controlSentAt=now;
- const started=performance.now(),p=freeRequest({action:'drive_input',lease:s.lease,life:s.life,...freeDriveCommand(s,payload)})
-  .then(result=>{if(freeState===s){s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);s.controlRtt=performance.now()-started;}})
+ const started=performance.now(),p=freeRequest({action:'drive_input',lease:s.lease,life:s.life,shotCursor:s.shotCursor??0,...freeDriveCommand(s,payload)})
+  .then(result=>{if(freeState===s){s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);s.controlRtt=performance.now()-started;applyFreeRemoteShotEvents(s,result);}})
   .catch(()=>{if(freeState===s)s.controlErrors=(s.controlErrors||0)+1;})
   .finally(()=>{if(s.controlPending===p)s.controlPending=null;});
  s.controlPending=p;
@@ -1685,10 +1693,11 @@ function freeWalkPoll(s,now){
  const interval=s.online>1||(s.walkTrail?.length??0)>1?50:250;
  if(s.walkPending||now-(s.lastWalkAt??-Infinity)<interval)return;
  s.lastWalkAt=now;
- const command=freeMove(s);command.action='walk_sync';
+ const command=freeMove(s);command.action='walk_sync';command.shotCursor=s.shotCursor??0;
  const p=freeRequest(command).then(result=>{
   if(freeState!==s||lobbyTransition)return;
   if(result.resync||result.life!==s.life){s.lastPollAt=-Infinity;return;}
+  applyFreeRemoteShotEvents(s,result);
   s.walkSamples=(s.walkSamples||0)+1;s.walkRtt=performance.now()-now;
   const fresh=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
   if(fresh&&Number.isFinite(result.positionSyncTime))s.lastPositionSyncTime=result.positionSyncTime;
@@ -1793,6 +1802,94 @@ async function freeEdit(op,weapon=null,mode='place'){
  }catch(e){$('notice').textContent=e.message;if(e.status===401)location.reload();}
  finally{s.editing=false;}
 }
+// Reuse existing movement/control acknowledgements to deliver nearby
+// multiplayer impacts; never add a second polling timer or replay old sounds.
+function applyFreeRemoteShotEvents(s,result){
+ const cursor=s.shotCursor??0;
+ for(const event of result?.shotEvents||[]){
+  if(!Number.isSafeInteger(event.seq)||event.seq<=cursor)continue;
+  if(event.damage)applyFreeConfirmedShot(s,event.damage);
+  if(event.age<=1.5&&event.shot?.origin&&weaponIds.includes(event.weapon)&&
+     Math.hypot(event.shot.origin[0]-player.x,event.shot.origin[2]-player.z)<150){
+   renderer.shot(event.weapon,event.shot,freeView.effects);
+   audio.play('shot',event.shot.origin,weaponIds.indexOf(event.weapon));
+  }
+ }
+ if(Number.isSafeInteger(result?.shotCursor))s.shotCursor=Math.max(s.shotCursor??0,result.shotCursor);
+}
+// A compact, server-confirmed hit changes the visible world immediately.
+// The next full world snapshot remains authoritative for all other players.
+function applyFreeConfirmedShot(s,shot){
+ if(!shot||!Number.isSafeInteger(shot.worldRevision))return;
+ const revision=shot.worldRevision,d=shot.worldDamage,
+  key=d?d.kind+':'+d.id+(d.kind==='building'?':'+d.index:''):null,
+  order=Number.isSafeInteger(shot.eventSequence)?shot.eventSequence:revision;
+ // NPC and car damage does not increment the static scenery revision.
+ const scenery=!!shot.impactMark||!!shot.clearImpactTarget||
+  ['building','service','block','tree','street','construction'].includes(d?.kind);
+ if(scenery&&revision<=(s.revision??-1))return;
+ if(!scenery&&Number.isSafeInteger(shot.eventSequence)&&shot.eventSequence<=(s.shotCursor??0))return;
+ s.fastDamageRevision=Math.max(s.fastDamageRevision??-1,revision);
+ s.fastDamageEntities??=new Map();
+ const stale=key&&order<(s.fastDamageEntities.get(key)??-1);
+ if(key&&!stale)s.fastDamageEntities.set(key,order);
+ if(d&&!stale){
+  if(d.kind==='building'){
+   const row=s.scenery?.find(r=>r.id===d.id);
+   if(row&&!freeView.village.applyPartDamage(d.id,d.index,d.stage,d.doorOpen)){
+    row.damage??={};row.damage[d.index]=d.stage;
+   }
+  }else if(d.kind==='service'){
+   const view=d.service==='hospital'?freeView.traffic.medical:freeView.traffic.service;
+   view?.applyPartDamage(d.id,d.hp,d.stage,d.impact);
+  }else if(d.kind==='block'){
+   const block=s.blocks?.find(b=>b.id===d.id);
+   if(block&&(d.version??0)>=(block.version??0)){
+    Object.assign(block,{hp:d.hp,cell:d.cell,dims:d.dims,pose:d.pose,version:d.version});
+    freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);
+   }
+  }else if(d.kind==='tree'){
+   const row=s.scenery?.find(r=>r.id===d.id);
+   if(row){const fell=row.hp>0&&d.hp<=0;row.hp=d.hp;
+    if(fell){row.fallYaw=d.fallYaw;row.fallAge=d.fallAge;
+     freeView.village.forest.set(s.scenery.filter(r=>r.kind==='tree'));}
+   }
+  }else if(d.kind==='street'){
+   const row=s.streetObjects?.find(r=>r.id===d.id);if(row)row.hp=d.hp;
+   s.streetDamage??={};if(d.hp<100)s.streetDamage[d.id]=d.hp;else delete s.streetDamage[d.id];
+   freeView.village.roads.setDamage(s.streetDamage);
+  }else if(d.kind==='construction'){
+   const site=s.scenery?.find(r=>r.kind==='construction-site'),part=site?.parts?.find(p=>p.id===d.id);
+   if(part){part.hp=d.hp;if(d.fallSign)part.fallSign=d.fallSign;freeView.village.setConstruction(site);}
+  }else if(d.kind==='vehicle'){
+   const car=s.vehicles?.find(v=>v.id===d.id);if(car){car.hp=d.hp;car.damage=d.damage;}
+  }else if(d.kind==='serviceVehicle'){
+   const medical=d.id==='ambulance',vehicle=medical?s.ambulance:s.towTruck;
+   if(vehicle){vehicle.hp=d.hp;(medical?freeView.traffic.medical:freeView.traffic.service)?.updateVehicleDamage(vehicle);}
+  }
+ }
+ if(!stale&&shot.npcHit){
+  const hit=shot.npcHit,npc=s.npcs?.find(n=>n.slot===hit.slot);
+  if(npc&&(hit.hitSeq??0)>=(npc.hitSeq??0)){
+   npc.hp=hit.hp;npc.hitSeq=hit.hitSeq;npc.hitZone=hit.zone;npc.wounds=hit.wounds||[];
+   freeView.sync([...(s.peers||[]).filter(p=>!p.vehicle),...s.npcs]);
+  }
+ }
+ let changed=false;
+ if(!stale&&shot.clearImpactTarget){s.impacts=(s.impacts||[]).filter(m=>m.target!==shot.clearImpactTarget);changed=true;}
+ const mark=shot.impactMark;
+ if(mark&&!stale&&!(s.impacts||[]).some(m=>m.id===mark.id)){
+  s.impacts??=[];s.impacts.push(mark);s.impacts.sort((a,b)=>a.id-b.id);
+  const target=s.impacts.filter(m=>m.target===mark.target);
+  if(target.length>12){
+   const old=new Set(target.slice(0,-12).map(m=>m.id));
+   s.impacts=s.impacts.filter(m=>!old.has(m.id));
+  }
+  if(s.impacts.length>384)s.impacts=s.impacts.slice(-384);
+  changed=true;
+ }
+ if(changed)freeView.syncImpactMarks(s.impacts||[],s.blocks||[],s.scenery||[]);
+}
 async function freePulse(weapon){
  const s=freeState;
  if(!s||(s.shotsInFlight||0)>=MAX_PENDING_SHOTS||s.editing||lobbyTransition||!canPlay()||s.vehicle||s.seat||freeHeld||
@@ -1827,6 +1924,10 @@ async function freePulse(weapon){
    $('notice').textContent='Position korrigiert';
   }
   if(Number.isFinite(result.score))s.score=result.score;
+  const visualStart=performance.now();
+  applyFreeConfirmedShot(s,result.shot);
+  s.shotApplyMs=performance.now()-visualStart;
+  if(result.shot?.worldDamage||result.shot?.impactMark)s.shotVisibleMs=performance.now()-started;
   if(result.shot?.impact){
    const point=result.shot.origin.map((v,i)=>v+result.shot.direction[i]*result.shot.distance);
    freeView.effects.burst({x:point[0],y:point[1],z:point[2]});
