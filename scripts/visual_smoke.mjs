@@ -905,8 +905,18 @@ console.log('NPC regional reactions, reversible pose overlays and extended Free 
  marks.syncWorld([impact],()=>[]);assert.equal(marks.live.size,0);
  marks.syncWorld([impact],resolve);assert.equal(marks.live.size,1);
  marks.clearWorld();assert.equal(marks.live.size,0);
+ const burst=Array.from({length:14},(_,i)=>({...impact,id:100+i}));
+ marks.syncWorld(burst,resolve);
+ assert.ok(marks.live.size>=1&&marks.live.size<=2,
+  'An impact event cannot raycast all fourteen original facades in one main-thread turn');
+ assert.equal(marks.live.size+marks.worldPending.size,burst.length,
+  'Every confirmed hit remains queued or already projected');
+ for(let i=0;i<20&&marks.worldPending.size;i++)marks.stepWorld(0);
+ assert.equal(marks.live.size,burst.length,'Original-model decals eventually project without disappearing');
+ assert.equal(marks.worldPending.size,0);
+ marks.syncWorld([],resolve);assert.equal(marks.live.size,0);
 }
-console.log('Free World hotel-style projected impacts, extended-distance surface projection and cleanup passed');
+console.log('Free World hotel-style projected impacts, bounded per-frame raycasts and cleanup passed');
 
 {
  // Building surfaces, decal masks and shadow materials must never apply
