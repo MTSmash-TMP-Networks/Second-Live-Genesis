@@ -2360,20 +2360,28 @@ export function createTaxiParking(parking){
 // host may break a wall, push another car or award collision damage.
 class PredictionObstacles{
  constructor(rows=[]){
-  this.bins=new Map();
-  for(const row of rows){
-   if((row.hp??100)<=0||row.fallenFence)continue;
+  this.bins=new Map();this.leafCount=0;this.queryCount=0;this.exactCount=0;
+  // Hospital and native building colliders frequently contain thousands of
+  // small pieces under one large AABB. Index the *leaves* once on scene
+  // changes: a car approaching a hospital wall should not recursively test
+  // every stair, floor and distant room for every 0.2m prediction probe.
+  const index=row=>{
+   if((row.hp??100)<=0||row.fallenFence)return;
+   if(Array.isArray(row.pieces)){for(const part of row.pieces)index(part);return;}
    let bounds=row.bounds;
    if(!bounds&&row.cell&&row.dims)bounds=[row.cell.map(v=>v*predictionLayout.grid),row.dims.map(v=>v*predictionLayout.grid)];
    if(!bounds&&row.pose){const e=row.pose.extent,p=row.pose.p;bounds=[[p[0]-e/2,p[1],p[2]-e/2],[e,e,e]];}
-   if(!bounds)continue;
-   const item={...row,bounds},[p,s]=bounds;
-   for(let x=Math.floor(p[0]/8);x<=Math.floor((p[0]+s[0])/8);x++)for(let z=Math.floor(p[2]/8);z<=Math.floor((p[2]+s[2])/8);z++){
-    const key=x+':'+z,items=this.bins.get(key)||[];items.push(item);this.bins.set(key,items);
-   }
-  }
+   if(!bounds)return;
+   const item={...row,bounds},[p,s]=bounds;this.leafCount++;
+   for(let x=Math.floor(p[0]/8);x<=Math.floor((p[0]+s[0])/8);x++)
+    for(let z=Math.floor(p[2]/8);z<=Math.floor((p[2]+s[2])/8);z++){
+     const key=x+':'+z,items=this.bins.get(key)||[];items.push(item);this.bins.set(key,items);
+    }
+  };
+  for(const row of rows)index(row);
  }
  blocked(row){
+  this.queryCount++;
   const frame=collisionFrame(row),span=COLLISION_AXES.map(n=>collisionSpan(frame,n)),min=span.map(s=>s[0]),size=span.map(s=>s[1]-s[0]);
   if([0,2].some(i=>min[i]<-149.6||min[i]+size[i]>149.6))return true;
   const seen=new Set(),overlap=part=>{
@@ -2381,6 +2389,7 @@ class PredictionObstacles{
    if(!min.every((v,i)=>v<p[i]+s[i]-1e-8&&v+size[i]>p[i]+1e-8))return false;
    if(part.pieces)return part.pieces.some(overlap);
    const box={p:[p[0]+s[0]/2,p[1],p[2]+s[2]/2],axes:COLLISION_AXES,hull:[[-s[0]/2,-s[2]/2],[s[0]/2,-s[2]/2],[s[0]/2,s[2]/2],[-s[0]/2,s[2]/2]],base:0,height:s[1]};
+   this.exactCount++;
    return collisionOverlap(frame,box)&&(!part.poly||villagePrismOverlap(min,size,part));
   };
   for(let x=Math.floor(min[0]/8);x<=Math.floor((min[0]+size[0])/8);x++)for(let z=Math.floor(min[2]/8);z<=Math.floor((min[2]+size[2])/8);z++)for(const item of this.bins.get(x+':'+z)||[]){
@@ -2490,9 +2499,30 @@ export class TrafficView{
   }
   for(const [id,e] of this.departed)if(!gone.has(id)){disposeCharacter(e.root);this.departed.delete(id);}
  }
+ rebuildPedestrianVehicleIndex(){
+  // Animated NPCs query nearby cars multiple times per frame. Bin the
+  // *rendered* vehicle poses once after presentation; keep the exact fitted
+  // collision hull test below for the remaining nearby candidates.
+  const bins=this.pedestrianCarBins??(this.pedestrianCarBins=new Map());
+  bins.clear();
+  const cell=8;
+  for(const a of this.cars.values()){
+   if(a.row.towed)continue;
+   const p=a.root.position,[w,h,l]=vehicleSize(a.row);
+   const tilted=!!a.row.bodyPhysics&&(Math.abs(a.root.rotation.x)>.001||Math.abs(a.root.rotation.z)>.001);
+   const reach=tilted?Math.hypot(w,h,l)+Math.abs(vehicleBase(a.row))+.36:Math.hypot(w,l)/2+.36;
+   const x0=Math.floor((p.x-reach)/cell),x1=Math.floor((p.x+reach)/cell);
+   const z0=Math.floor((p.z-reach)/cell),z1=Math.floor((p.z+reach)/cell);
+   for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
+    const key=x+':'+z,items=bins.get(key);
+    if(items)items.push(a);else bins.set(key,[a]);
+   }
+  }
+ }
  pedestrianBlocked(position,height=1.6){
   const [x,y,z]=position;
-  for(const a of this.cars.values()){
+  const cars=this.pedestrianCarBins?this.pedestrianCarBins.get(Math.floor(x/8)+':'+Math.floor(z/8))||[]:this.cars.values();
+  for(const a of cars){
    const p=a.root.position,[w,h,l]=vehicleSize(a.row),base=p.y+vehicleBase(a.row);
    // Reject distant cars before allocating a pose or transforming a hull.
    const tilted=!!a.row.bodyPhysics&&(Math.abs(a.root.rotation.x)>.001||Math.abs(a.root.rotation.z)>.001);
@@ -2596,11 +2626,21 @@ export class TrafficView{
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
   const confirmedSample=ownMotion?.frame(now,role!=='passenger')||null;
   let predicted=null;
+  const predictionStart=performance.now();
+  const obstacleCalls=this.predictionObstacles?.queryCount??0,exactCalls=this.predictionObstacles?.exactCount??0;
   try{predicted=this.predictionFrame(now,own,role);this.predictionError=null;}catch(error){this.predictionError=String(error?.message||error);this.prediction?.invalidateReplay();}
+  this.predictionLastMs=performance.now()-predictionStart;
+  this.predictionPeakMs=Math.max(this.predictionPeakMs||0,this.predictionLastMs);
+  this.predictionQueries=(this.predictionObstacles?.queryCount??0)-obstacleCalls;
+  this.predictionExact=(this.predictionObstacles?.exactCount??0)-exactCalls;
   // The prediction is presentation-only. If it rejects a probe, never freeze
   // the actual vehicle at the rejected local pose while the host is moving.
   const latest=ownMotion?.samples.at(-1),usable=!!predicted&&!this.prediction?.blocked;
-  const ownSample=role==='passenger'?confirmedSample:usable?predicted:latest||confirmedSample;
+  // On a conservative local contact the earlier code displayed only the
+  // *latest raw snapshot* (~10Hz), making the car appear frozen/teleported
+  // just before a collision. Continue rendering the authoritative motion
+  // timeline instead; never extrapolate through the blocker.
+  const ownSample=role==='passenger'?confirmedSample:usable?predicted:confirmedSample||latest;
   this.ownRenderMode=role==='passenger'?'Mitfahrt':usable?'lokal':'Server'+(this.prediction?.blocked?' (Kontakt)':this.predictionError?' (Fallback)':'');
   // Remote actors share a short confirmed interpolation clock. The local
   // driver alone gets bounded input prediction, never remote NPC authority.
@@ -2792,7 +2832,8 @@ export class TrafficView{
   }
   if(this.fireFX){const actors=new Map(this.cars);for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});this.fireFX.step(actors,player,this.time,now,this.performance);}
   this.brakeTrails?.advance(dt);
+  this.rebuildPedestrianVehicleIndex();
   return ownPose;
  }
- clear(){this.prediction?.clear();this.predictionRows=null;this.predictionObstacles=null;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.pedestrianCarBins?.clear();this.prediction?.clear();this.predictionRows=null;this.predictionObstacles=null;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }

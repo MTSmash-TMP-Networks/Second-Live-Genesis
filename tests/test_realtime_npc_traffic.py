@@ -24,6 +24,22 @@ class RealtimeNpcTrafficTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertAlmostEqual(calls[-1][1], NPC_STEP)
 
+    def test_vehicle_overlap_relocation_search_is_bounded_per_tick(self):
+        traffic = Traffic.__new__(Traffic)
+        queries = []
+        def blocked(_pos, **kwargs):
+            queries.append(1)
+            return True
+        traffic.walk_blocked = blocked
+        npc = {'slot': 1, 'position': [0., 0., 0.], 'hp': 100}
+        world = SimpleNamespace(village=SimpleNamespace(npcs=[npc],walk_height=lambda *_args:0.),
+                                players={})
+        self.assertFalse(traffic.separate_pedestrian(world,npc,static=[]))
+        self.assertLessEqual(len(queries),5) # entry check + four candidates
+        self.assertEqual(npc['_vehicleSepCursor'],4)
+        self.assertFalse(traffic.separate_pedestrian(world,npc,static=[]))
+        self.assertEqual(npc['_vehicleSepCursor'],8)
+
     def test_overlapping_npc_cleanup_only_checks_nearby_vehicles(self):
         traffic = Traffic.__new__(Traffic)
         traffic.last = 10.

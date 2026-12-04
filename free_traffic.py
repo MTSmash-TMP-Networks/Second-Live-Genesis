@@ -1143,12 +1143,28 @@ class Traffic:
         def vehicle_blocked(q):
             return self.walk_blocked(q,car_index=car_index) or (proposed is not None and
                     intersects(proposed[0],proposed[1],world.body_box(q),proposed[2] if len(proposed)>2 else None))
-        if not vehicle_blocked(p):return True
+        if not vehicle_blocked(p):
+            npc.pop('_vehicleSepCursor',None);npc.pop('_vehicleSepKey',None)
+            return True
         radii=(.35,.65,.95,1.3,1.7,2.2,2.8,3.5) if proposed is not None else (.35,.65,.95,1.3,1.7,2.2,2.8,3.5,4.4,5.5,7.)
+        # When a pedestrian overlaps a car/wall, the old algorithm could
+        # synchronously try 176 relocation sites, each with up to 54 terrain
+        # and geometry samples. That stalls *the car* before contact resolves.
+        # Search a few safe sites per simulation tick; every chosen path is
+        # still validated exactly, never teleported through walls or water.
+        search_key=(round(p[0],2),round(p[2],2),proposed is not None)
+        if npc.get('_vehicleSepKey')!=search_key:
+            npc['_vehicleSepKey']=search_key;npc['_vehicleSepCursor']=0
+        start=npc.get('_vehicleSepCursor',0);candidate=0;checked=0
         parts=[o if isinstance(o,dict) else {'bounds':o} for o in nearby_solids(static or [],p,[0.,0.,0.],8.)]
         nearby=[o for o in parts if all(o['bounds'][0][i]-4.<=p[i]<=o['bounds'][0][i]+o['bounds'][1][i]+4. for i in (0,2))]
         for radius in radii:
             for i in range(16):
+                if candidate<start:candidate+=1;continue
+                if checked>=4:
+                    npc['_vehicleSepCursor']=candidate
+                    return False
+                candidate+=1;checked+=1
                 a=i*math.pi/8
                 x,z=p[0]+radius*math.cos(a),p[2]+radius*math.sin(a)
                 q=[x,world.village.walk_height(x,z,p[1]),z]
@@ -1171,7 +1187,9 @@ class Traffic:
                     if not valid:continue
                 npc.update(position=q,velocity=[0.,0.,0.],moving=False,activity=None,trail=[],
                            motionReset=npc.get('motionReset',0)+1)
+                npc.pop('_vehicleSepCursor',None);npc.pop('_vehicleSepKey',None)
                 return True
+        npc['_vehicleSepCursor']=0
         return False
 
     def separate_pedestrians(self,world):

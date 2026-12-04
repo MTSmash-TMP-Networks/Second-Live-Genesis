@@ -31,6 +31,8 @@ jobs:
           node --check web/free-world-worker.js
           node --check web/engine/village.js
           node --check web/engine/free_traffic.js
+          node --check web/engine/vehicle_prediction.js
+          node --check scripts/vehicle_prediction_view_smoke.mjs
       - name: Small database regression
         run: |
           python -B -m unittest discover -s tests -p test_sqlite_concurrency.py
