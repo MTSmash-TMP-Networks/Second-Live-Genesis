@@ -227,13 +227,14 @@ export class PredictionSurfaces{
 }
 export class LocalVehiclePrediction{
  constructor(){this.clear();}
- clear(){this.packet=null;this.state=null;this.render=null;this.input=null;this.inputHistory=[];this.correction=[0,0,0];this.angleCorrection=0;this.correctionAt=0;this.predictedMs=0;this.lastFrame=null;this.blocked=false;}
+ clear(){this.packet=null;this.state=null;this.render=null;this.input=null;this.inputHistory=[];this.correction=[0,0,0];this.angleCorrection=0;this.correctionAt=0;this.predictedMs=0;this.lastFrame=null;this.blocked=false;this.replay=null;this.replaySteps=0;}
+ invalidateReplay(){this.replay=null;}
  setInput(id,payload,now){
-  if(!id){this.input=null;this.inputHistory=[];return;}
+  if(!id){this.input=null;this.inputHistory=[];this.invalidateReplay();return;}
   const drive=payload?.drive;if(!Array.isArray(drive)||drive.length!==2||!drive.every(Number.isFinite))return;
   const item={id,drive:drive.map(v=>clamp(v,-1,1)),handbrake:!!payload.handbrake,at:now,seq:Number.isSafeInteger(payload.driveSeq)?payload.driveSeq:null};
   const last=this.input;
-  if(!last||last.id!==id||last.drive.some((v,i)=>v!==item.drive[i])||last.handbrake!==item.handbrake){this.inputHistory.push(item);this.inputHistory=this.inputHistory.filter(p=>p.id===id&&now-p.at<500).slice(-32);}
+  if(!last||last.id!==id||last.drive.some((v,i)=>v!==item.drive[i])||last.handbrake!==item.handbrake){this.invalidateReplay();this.inputHistory.push(item);this.inputHistory=this.inputHistory.filter(p=>p.id===id&&now-p.at<500).slice(-32);}
   else if(item.seq!==null){last.seq=item.seq;const recorded=this.inputHistory.at(-1);if(recorded?.id===id)recorded.seq=item.seq;}
   this.input={...item,seq:item.seq??(last?.id===id?last.seq:null)};
  }
@@ -243,10 +244,11 @@ export class LocalVehiclePrediction{
   if(this.packet&&packet.vehicleId===this.packet.vehicleId&&packet.time===this.packet.time&&JSON.stringify(packet.state)===JSON.stringify(this.packet.state)){
    // An action can acknowledge controls between two simulation ticks. It
    // must not restart the prediction horizon on an unchanged physical seed.
+   if(this.packet.handbrake!==packet.handbrake||this.packet.input.some((v,i)=>v!==packet.input[i]))this.invalidateReplay();
    this.packet.ack=packet.ack;this.packet.input=packet.input.slice();this.packet.handbrake=packet.handbrake;return;
   }
   const old=this.packet,discontinuity=!old||old.vehicleId!==packet.vehicleId||old.state.spawnSeq!==packet.state.spawnSeq||old.state.impactSeq!==packet.state.impactSeq||packet.time-old.time>.5||Math.hypot(...packet.state.position.map((v,i)=>v-old.state.position[i]))>12;
-  this.packet=clone(packet);this.received=received;this.state=clone(packet.state);this.integrated=0;this.blocked=false;
+  this.packet=clone(packet);this.received=received;this.state=clone(packet.state);this.integrated=0;this.blocked=false;this.invalidateReplay();
   this.inputHistory=this.inputHistory.filter(p=>p.id===packet.vehicleId&&received-p.at<500&&(p.seq===null||p.seq>packet.ack));
   if(discontinuity){this.render=null;this.correction=[0,0,0];this.angleCorrection=0;this.lastFrame=null;}
   else if(this.render){
@@ -262,9 +264,12 @@ export class LocalVehiclePrediction{
   // Rebuild at most four 50ms steps from the latest authoritative state.
   // A final fractional frame is disposable, so render FPS cannot drift the
   // fixed simulation state or make the car accelerate more on fast screens.
-  const c=clone(packet.state),h=packet.handling;
-  let at=0,hit=false;
+  // Reuse completed fixed steps; only the last fractional render step is disposable.
+  const cached=this.replay&&this.replay.at<=target+1e-8?this.replay:null;
+  const c=clone(cached?.state||packet.state),h=packet.handling;
+  let at=cached?.at||0,hit=false;this.replaySteps=0;
   while(at<target-1e-8){
+   this.replaySteps++;
    const dt=Math.min(.05,target-at),when=this.received+(at+dt)*1000;
    const recent=this.inputHistory.filter(p=>p.id===packet.vehicleId&&p.at<=when).at(-1);
    const local=recent||(this.input?.id===packet.vehicleId?this.input:null);
@@ -288,7 +293,8 @@ export class LocalVehiclePrediction{
     if(blocked(trial)||steep&&!above||water(probe[0],probe[2])>center+.30){hit=true;break;}
     Object.assign(c,body);q=probe;actual=nextYaw;
    }
-   Object.assign(c,{position:q,yaw:actual,speed:hit?0:speed,brake:hit||brake});if(hit)break;at+=dt;
+   Object.assign(c,{position:q,yaw:actual,speed:hit?0:speed,brake:hit||brake});if(hit){this.invalidateReplay();break;}at+=dt;
+   if(dt>=.05-1e-8)this.replay={at,state:clone(c)};
   }
   this.state=c;this.blocked=hit;this.predictedMs=target*1000;
   const rendered={...c,position:c.position.slice()},decay=Math.exp(-Math.max(0,now-this.correctionAt)/70);
