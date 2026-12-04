@@ -444,6 +444,25 @@ export class VillageView{
    this.modelStatus.construction='ready';delete this.modelErrors.construction;
   })().catch(error=>{if(this.constructionKey===key){this.modelStatus.construction='error';this.modelErrors.construction=String(error.message||error).slice(0,180);console.warn('Original construction site:',error);}});
  }
+ // Apply a single server-confirmed Voronoi damage cell without rebuilding
+ // every building, road, tree and imported GLB in the world.
+ applyPartDamage(id,index,stage,doorOpen){
+  const entry=this.buildings.get(id);
+  if(!entry||!Number.isInteger(index)||!Number.isInteger(stage))return false;
+  const row=entry.row,old=row.damage?.[index]||0,wasOpen=!!row.door?.open;
+  row.damage??={};
+  if(stage>0)row.damage[index]=stage;else delete row.damage[index];
+  if(typeof doorOpen==='boolean'&&row.door)row.door.open=doorOpen;
+  if(stage===old&&wasOpen===!!row.door?.open)return true;
+  if(old<4&&stage>=4){
+   const broken=villageParts(row).find(part=>part.index===index);
+   if(broken)this.rubble.spawn(broken);
+  }
+  entry.mask.update(row);
+  this.updateDoor(entry);
+  if(index>=512)this.interior.set([...this.buildings.values()].filter(e=>e.imported||!this.originalOnly&&!e.row.fit?.nativeOnly).map(e=>e.row));
+  return true;
+ }
  setRoads(roads){this.roads.set(roads);}
  set(rows,roads){
   this.setRoads(roads||[]);
