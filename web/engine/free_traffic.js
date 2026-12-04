@@ -14,7 +14,7 @@ import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} fro
 import {prepareRealistic} from './realistic_character.js';
 import {applyRoomAvatarPose,resetRoomAvatarPose,applyStretcherCrewPose,applyVillageStaffUniform} from './avatar_room_pose.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
-import {applyVehicleDamageProgressive} from './vehicle_damage_progressive.js';
+import {applyVehicleDamageProgressive,beginVehicleDamageFrame} from './vehicle_damage_progressive.js';
 import {fitConstructionPart} from './village.js';
 import {LocalVehiclePrediction,PredictionSurfaces} from './vehicle_prediction.js';
 import {villagePrismOverlap} from './village_damage.js';
@@ -2543,6 +2543,7 @@ export class TrafficView{
   return out;
  }
  step(dt,player,own,first,night,now=performance.now(),scoped=false,role=null){
+  beginVehicleDamageFrame(now);
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now,scoped);
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
   const confirmedSample=ownMotion?.frame(now,role!=='passenger')||null;
