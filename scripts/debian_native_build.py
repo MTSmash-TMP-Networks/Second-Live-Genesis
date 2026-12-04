@@ -15,6 +15,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import socket
 import shutil
 import subprocess
 import sys
@@ -304,7 +305,7 @@ def config(bind: str | None = None, port: int | None = None) -> None:
     host = bind or previous.get("SECOND_LIVE_BIND", "127.0.0.1")
     if host not in ("127.0.0.1", "0.0.0.0"):
         raise ValueError("Native Bind-Adresse muss 127.0.0.1 oder 0.0.0.0 sein")
-    listening = port or int(previous.get("SECOND_LIVE_PORT") or options.get("SECOND_LIVE_PORT", 8765))
+    listening = port if port is not None else int(previous.get("SECOND_LIVE_PORT") or options.get("SECOND_LIVE_PORT", 8765))
     if not 1 <= int(listening) <= 65535:
         raise ValueError("Port ausserhalb 1..65535")
     if host == "0.0.0.0":
@@ -402,6 +403,20 @@ def health() -> None:
     print("Native Health OK:", url, "Version:", payload.get("version"))
 
 
+def bind_check() -> None:
+    options = parse_env(NATIVE / "runtime.env")
+    host = options.get("SECOND_LIVE_BIND", "127.0.0.1")
+    port = int(options.get("SECOND_LIVE_PORT", "8765"))
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        try:
+            listener.bind((host, port))
+        except OSError as exc:
+            raise RuntimeError("Nativer Spielport " + str(port) +
+                               " bereits belegt. Docker ggf. bewusst stoppen "
+                               "oder --port 8766 verwenden.") from exc
+    print("Port frei:", host, port)
+
+
 def foreground() -> None:
     if not (RUNTIME / "server.py").is_file():
         raise RuntimeError("Runtime fehlt: ./debian-start.sh --build")
@@ -429,13 +444,13 @@ def self_test() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("build", "config", "unit", "check",
-                                            "health", "foreground", "self-test"))
+                                            "health", "bind-check", "foreground", "self-test"))
     parser.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"))
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
     action = {
         "build": build, "config": lambda: config(args.bind, args.port),
-        "unit": unit, "check": check, "health": health,
+        "unit": unit, "check": check, "health": health, "bind-check": bind_check,
         "foreground": foreground, "self-test": self_test,
     }[args.command]
     action()
