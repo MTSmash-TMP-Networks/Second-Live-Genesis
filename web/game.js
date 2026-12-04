@@ -301,9 +301,9 @@ async function openHotelTv(){
   if(request!==tvRequest||!dialog.open)return;
   tvVideoId=typeof config.youtubeVideoId==='string'&&/^[A-Za-z0-9_-]{11}$/.test(config.youtubeVideoId)?config.youtubeVideoId:null;
   $('hotel-tv-play').disabled=!tvVideoId;
-  tvDirectConfig=typeof config.directMedia==='string'&&config.directMedia.startsWith('https://')&&Array.isArray(config.screen)&&config.screen.length===6&&config.screen.every(Number.isFinite)?config:null;
+  tvDirectConfig=typeof config.directMedia==='string'&&config.directMedia.startsWith('https://')&&(config.autoScreen===true||Array.isArray(config.screen)&&config.screen.length===6&&config.screen.every(Number.isFinite))?config:null;
   $('hotel-tv-direct').disabled=!tvDirectConfig;
-  $('hotel-tv-status').textContent=tvDirectConfig?'Freigegebene 3D-Videoquelle eingestellt. Beim Einschalten wird der externe Anbieter kontaktiert.':tvVideoId?'YouTube erst nach deiner Bestätigung laden. Bild und Ton werden vom Anbieter wiedergegeben.':'Kein YouTube-Livestream eingestellt. Das offizielle ntv-Liveprogramm ist über den Link erreichbar.';
+  $('hotel-tv-status').textContent=tvDirectConfig?`${config.channel||'TV'} · Wiedergabe direkt auf dem Fernseher. Beim Einschalten wird der externe Anbieter kontaktiert.`:tvVideoId?'YouTube erst nach deiner Bestätigung laden. Bild und Ton werden vom Anbieter wiedergegeben.':'Kein YouTube-Livestream eingestellt. Das offizielle ntv-Liveprogramm ist über den Link erreichbar.';
  }catch(e){if(request===tvRequest&&dialog.open)$('hotel-tv-status').textContent='TV-Konfiguration nicht erreichbar: '+e.message;}
 }
 function stopHotelTv(){
@@ -327,9 +327,9 @@ function stopDirectHotelTv(){
 $('hotel-tv-direct').onclick=()=>{
  if(!$('hotel-tv').open||!tvDirectConfig||tvInWorld||!renderer)return;
  const config=tvDirectConfig,video=document.createElement('video');
- video.crossOrigin='anonymous';video.playsInline=true;video.preload='none';
+ video.crossOrigin='anonymous';video.playsInline=true;video.preload='none';video.loop=config.loop===true;
  video.volume=audio.enabled?Math.min(1,audio.volume):0;
- if(!renderer.startHotelVideo(video,config.screen)){$('hotel-tv-status').textContent='TV-Modell nicht bereit.';return;}
+ if(!renderer.startHotelVideo(video,config.autoScreen?null:config.screen)){$('hotel-tv-status').textContent='Bildschirmfläche des TV-Modells nicht erkannt.';return;}
  tvInWorld=video;
  const fail=()=>{if(tvInWorld!==video)return;stopDirectHotelTv();$('notice').textContent='TV-Quelle nicht abspielbar (Format, CORS oder Anbieterfreigabe).';};
  video.addEventListener('error',fail,{once:true});
@@ -1568,7 +1568,7 @@ async function freeVehicleAction(action){
   if(freeState!==s||!canPlay())return;
   const life=s.life;applyFreeSnapshot(s,await freeRequest(freeMove(s)));
   if(freeState!==s||s.life!==life||!canPlay())return;
-  if(entering&&freeVehicleTarget(s)?.id!==target.id)return;
+  if(entering&&!s.vehicles.concat(s.serviceVehicles||[]).some(v=>v.id===target.id))return; // Preserve the selected vehicle; the server validates current reach and occupancy.
   applyFreeSnapshot(s,await freeRequest({action,lease:s.lease,revision:s.revision,life:s.life,...(target?{id:target.id}:{})}));
   if(s.vehicle||action==='vehicle_exit')audio.play('door');
   if(action==='vehicle_ride'&&ridingTaxi(s))openTaxiMap();
