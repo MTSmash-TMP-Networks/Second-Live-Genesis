@@ -422,7 +422,8 @@ console.log('Free World repeat placement and one-shot object handling passed');
 const combinedPulse=new Function('assert',`
  return (async()=>{
  let freeState={life:1,lease:'test',revision:0,editing:false,pending:null},freeHeld=null,lobbyTransition=false;
- let equipped='m16',ammo={m16:2},fireCooldown=0;
+ let equipped='m16',ammo={m16:2},fireCooldown=0,reloadId=null;
+ const MAX_PENDING_SHOTS=8,clipSize={m16:40},FREE_LAYOUT={weaponReach:{m16:120}};
  const FIRE_INTERVAL={m16:.08},canPlay=()=>true,dir=()=>[0,0,-1],freeMove=()=>({action:'update',position:[1,0,2],yaw:0,stance:'walk'}),applyFreeSnapshot=()=>{};
  const audio={play(){}},renderer={shot(){}},freeView={effects:{}},weaponIds=['pistol','rifle','m16'],updateAmmo=()=>{},startReload=()=>{};
  const $=()=>({textContent:'',classList:{add(){},remove(){}}}),setTimeout=()=>{},requests=[];
