@@ -408,7 +408,7 @@ const combinedPulse=new Function('assert',`
  const $=()=>({textContent:'',classList:{add(){},remove(){}}}),setTimeout=()=>{},requests=[];
  const freeRequest=async data=>{requests.push(data);return {shot:{}};};
  `+getPart('async function freeEdit(','function freePrimary(')+`
- await freeEdit('pulse','m16');assert.equal(requests.length,1);assert.equal(requests[0].action,'pulse');assert.equal(requests[0].syncMove,true);
+ await freeEdit('pulse','m16');assert.equal(requests.length,1);assert.equal(requests[0].action,'pulse');assert.equal(requests[0].fast,true);assert.equal(requests[0].syncMove,true);
  assert.deepEqual(requests[0].position,[1,0,2]);assert.equal(ammo.m16,1);assert.ok(fireCooldown>0);assert.equal(freeState.editing,false);
  })();
 `);await combinedPulse(assert);
