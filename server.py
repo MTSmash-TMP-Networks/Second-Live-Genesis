@@ -7,6 +7,8 @@ import io
 import ipaddress
 import binascii
 import hashlib
+import gzip
+import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -504,9 +506,11 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             frames="https://www.youtube-nocookie.com" if tv['youtubeVideoId'] else "'none'"
             self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src"+media+"; style-src 'self'; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src "+frames)
 
-        def send_data(self, status, body: bytes, content_type="application/json; charset=utf-8", cache_control="no-store"):
+        def send_data(self, status, body: bytes, content_type="application/json; charset=utf-8", cache_control="no-store", content_encoding=None, vary_encoding=False):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
+            if content_encoding: self.send_header("Content-Encoding", content_encoding)
+            if vary_encoding: self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.headers_common(cache_control)
             if getattr(self,"session_cookie",None): self.send_header("Set-Cookie",self.session_cookie)
@@ -514,7 +518,27 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             self.wfile.write(body)
 
         def send_json(self, status, value):
-            self.send_data(status, json.dumps(value, ensure_ascii=False).encode("utf-8"))
+            body = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode("utf-8")
+            # Compress the large, frequent world snapshots, not account/session
+            # responses or initial lease-bearing entries. Never change JSON fields.
+            eligible = (status == 200 and urlsplit(self.path).path in ("/api/free-world", "/api/hotel/preview")
+                        and isinstance(value, dict) and "lease" not in value and "revision" in value and len(body) >= 2048)
+            if eligible:
+                encodings = {}
+                for entry in self.headers.get("Accept-Encoding", "").lower().split(","):
+                    name, *params = entry.strip().split(";")
+                    q = 1.0
+                    for param in params:
+                        if param.strip().startswith("q="):
+                            try: q = float(param.strip()[2:])
+                            except ValueError: q = 0.0
+                    encodings[name.strip()] = q
+                if encodings.get("gzip", encodings.get("*", 0.0)) > 0:
+                    packed = gzip.compress(body, compresslevel=1, mtime=0)
+                    if len(packed) < len(body):
+                        self.send_data(status, packed, content_encoding="gzip", vary_encoding=True)
+                        return
+            self.send_data(status, body, vary_encoding=eligible)
 
         def send_file(self, filepath, content_type, cache_control="no-store"):
             # Keep only validators, never another in-memory copy of the GLBs.
@@ -549,7 +573,22 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             self.send_header('ETag', etag)
             self.headers_common(cache_control)
             self.end_headers()
-            self.wfile.write(body)
+            # Only speculative public asset warming is paced. Ordinary model
+            # loads, API requests and explicit world entry retain full speed.
+            if (urlsplit(self.path).path.startswith("/assets/polyhaven/")
+                    and self.headers.get("X-SecondLive-Preload") == "background"
+                    and len(body) > 65536):
+                rate, chunk = 2 * 1024 * 1024, 65536
+                start = time.monotonic()
+                try:
+                    for offset in range(0, len(body), chunk):
+                        delay = start + offset / rate - time.monotonic()
+                        if delay > 0: time.sleep(delay)
+                        self.wfile.write(memoryview(body)[offset:offset + chunk])
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+            else:
+                self.wfile.write(body)
 
         def auth_ok(self):
             if not token:
