@@ -193,12 +193,18 @@ class SocketHostTest(unittest.TestCase):
         self.assertTrue(ready['ready'])
         original = server.WorldSyncChannel.encode
         observed = []
+        lamp = next(iter(self.world.street_furniture.values()))
 
         def observe(channel, snapshot, ack=None, force_full=False):
             acquired = threading.Event()
             def probe():
                 if self.world.lock.acquire(timeout=.25):
-                    try:acquired.set()
+                    try:
+                        acquired.set()
+                        # A concurrent authoritative mutation while the first
+                        # baseline is being encoded must not corrupt that
+                        # historical snapshot or its subsequent delta.
+                        if not observed:self.world.damage_street_furniture(lamp['id'], 100)
                     finally:self.world.lock.release()
             thread = threading.Thread(target=probe)
             thread.start();thread.join(timeout=1.)
@@ -210,6 +216,11 @@ class SocketHostTest(unittest.TestCase):
             second, _ = self.send(connection, source, {'id': 2, 'ack': first['result']['seq'], 'data': self.move()})
         self.assertTrue(first['ok'] and second['ok'])
         self.assertEqual(observed, [True, True], 'World snapshot encoding blocked the shared simulation tick')
+        before = next(item for item in first['result']['full']['streetObjects'] if item['id'] == lamp['id'])
+        self.assertEqual(before['hp'], 100, 'Snapshot must be frozen before another tick mutates live furniture')
+        delta = second['result']['delta']
+        self.assertEqual(delta['objects']['streetFurniture']['set'][lamp['id']], 0,
+                         'The next delta must carry the new damage without corrupting the previous snapshot')
 
     def test_http_fallback_accepts_the_same_bounded_walk_trail_as_socket(self):
         # A normal maximum-length browser trail can exceed the old HTTP-only
