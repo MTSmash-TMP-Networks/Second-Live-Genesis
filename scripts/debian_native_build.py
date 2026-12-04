@@ -29,6 +29,7 @@ RUNTIME = NATIVE / "runtime"
 DATA = NATIVE / "data"
 SERVICE = "second-live-native.service"
 PYTHON = sys.executable
+ASSET_PYTHON = NATIVE / "asset-venv" / "bin" / "python"
 NODE_PACKAGES = ("three@0.170.0", "esbuild@0.25.10", "@dimforge/rapier3d-compat@0.17.3")
 WEB_FILES = (
     "game.js", "index.html", "updater.js", "audio.js",
@@ -62,8 +63,6 @@ def run(*args: object, cwd: Path | None = None, extra_env: dict | None = None) -
 def prerequisites() -> None:
     missing = [name for name in ("node", "npm", "ffmpeg", "python3")
                if not shutil.which(name)]
-    if importlib.util.find_spec("PIL") is None:
-        missing.append("python3-pil")
     if missing:
         raise RuntimeError("Fehlende native Build-Pakete: " + ", ".join(missing)
                            + " (./debian-start.sh --install-deps)")
@@ -72,8 +71,19 @@ def prerequisites() -> None:
         raise RuntimeError("Node.js >= 20 erforderlich; vorhanden: " + version)
 
 
+def prepare_python() -> None:
+    # Docker uses precisely Pillow 12.2.0 for normalized original GLBs.
+    # A private venv reproduces that image-building dependency without
+    # altering Debian's externally managed system Python installation.
+    if not ASSET_PYTHON.is_file():
+        run(PYTHON, "-m", "venv", NATIVE / "asset-venv")
+    run(ASSET_PYTHON, "-m", "pip", "install", "--no-cache-dir",
+        "--only-binary=:all:", "--disable-pip-version-check", "Pillow==12.2.0")
+
+
 def step(script: str, *args: object) -> None:
-    run(PYTHON, ROOT / "scripts" / script, *args)
+    run(ASSET_PYTHON if ASSET_PYTHON.is_file() else PYTHON,
+        ROOT / "scripts" / script, *args)
 
 
 def prepare_js() -> Path:
@@ -250,6 +260,7 @@ def build() -> None:
         raise RuntimeError("Bitte als normaler Benutzer bauen, nicht mit sudo.")
     prerequisites()
     DATA.mkdir(parents=True, exist_ok=True)
+    prepare_python()
     esbuild = prepare_js()
     prepare_assets(esbuild)
     runtime = stage_runtime()
@@ -441,6 +452,7 @@ def self_test() -> None:
         assert parse_env(path) == {"SECOND_LIVE_PORT": "8765", "SECOND_LIVE_TOKEN": "abc123"}
         path.write_text('SECOND_LIVE_TOKEN="long secure token"\n')
         assert parse_env(path)["SECOND_LIVE_TOKEN"] == "long secure token"
+    assert "Pillow==12.2.0" in (ROOT / "Dockerfile").read_text("utf-8")
     assert "renderer.js" in (ROOT / "Dockerfile").read_text("utf-8")
     assert set(SMOKES) <= {p.name for p in (ROOT / "scripts").glob("*.mjs")}
     assert set(WEB_FILES) <= {p.name for p in (ROOT / "web").iterdir()}
