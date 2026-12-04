@@ -1053,7 +1053,18 @@ class Traffic:
             changed=world.vehicle_damage_construction(q,angle,speed,c) or changed
         if amount and hasattr(world,'vehicle_damage_street'):
             changed=world.vehicle_damage_street(q,angle,speed,c) or changed
-        if changed:static[:]=self.static(world)
+        if changed:
+            refreshed=self.static(world)
+            if refreshed is not static:
+                if isinstance(static,SolidIndex) and isinstance(refreshed,SolidIndex):
+                    # A collision can destroy a street lamp or wall while
+                    # the same 20Hz traffic tick still holds the old index.
+                    # __setitem__ would rebuild all six hospital floors a
+                    # *second* time after collision_solids already did it.
+                    list.__setitem__(static,slice(None),refreshed)
+                    static.bins=refreshed.bins
+                    static.bounds=refreshed.bounds
+                else:static[:]=refreshed
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
         speed=self.pedestrian_contact(world,c,None,q,angle,speed,static,now)
         return True,speed*(.60 if changed else 1.)
