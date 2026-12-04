@@ -589,7 +589,10 @@ class MedicalService:
 
     def obstacles(self):
         from free_traffic import car_bounds
-        parts=list(self.world.solid_rows())
+        # Reuse the already revision-cached static broad phase shared with
+        # walking and traffic. Reconstructing six floors of measured boxes
+        # for every ambulance/navigation step can stall the 20 Hz server tick.
+        parts=self.world.collision_solids()
         parked=[{'bounds':car_bounds(c['position'],c['yaw'],c)}
                 for c in self.world.traffic.cars.values()
                 if not c.get('towed') and abs(c['speed'])<.2]
@@ -726,7 +729,7 @@ class MedicalService:
                 origin=self.station['origin']
                 npc['medicalPath']=[[round(v+origin[i],5) for i,v in enumerate(p)] for p in self.interior_profile['layout']['routes'][npc['hospitalRole']]]
                 return
-            grid=RecoveryGrid(self.world,list(self.world.solid_rows()),.55,.55,1.6)
+            grid=RecoveryGrid(self.world,self.world.collision_solids(),.55,.55,1.6)
             nodes=[n for n in grid.nodes(goal,2) if math.hypot(grid.point(n)[0]-goal[0],grid.point(n)[2]-goal[2])<4.
                    and grid.segment(grid.point(n),goal)]
             self.walk_patient=npc;self.walk_search=grid.plan(npc['position'],nodes)
