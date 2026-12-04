@@ -44,6 +44,28 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.assertEqual(new(),old())
         self.assertEqual(new(),['permanent'])
 
+    def test_cosmetic_bullet_hits_preserve_scene_packet_until_real_destruction(self):
+        world=self.world
+        scene=world.scene_packet()
+        epoch=scene['epoch']
+        shot={'origin':[0.,1.58,0.],'direction':[0.,0.,-1.],'distance':2.}
+        world.record_impact('terrain','terrain','terrain',shot,1)
+        self.assertIs(world.scene_packet(),scene,
+                      'A mark alone must never reassemble all hospital collision bins')
+        self.assertEqual(world._scene_epoch,epoch)
+        service,part=next((service,part) for service,part in world.service_damage.parts()
+                          if part.get('hp',100)==100)
+        world.service_damage.hit_part(service,part,25,self.now)
+        self.assertEqual(part['hp'],75)
+        self.assertIs(world.scene_packet(),scene,
+                      'A surviving wall retains the same physical collision volumes')
+        world.service_damage.hit_part(service,part,100,self.now)
+        self.assertEqual(part['hp'],0)
+        changed=world.scene_packet()
+        self.assertIsNot(changed,scene,
+                         'Actual structural destruction must invalidate the collision grid')
+        self.assertGreater(changed['epoch'],epoch)
+
     def test_scheduled_ticks_and_walk_share_static_index(self):
         world = self.world
         world._simulation_active = True
