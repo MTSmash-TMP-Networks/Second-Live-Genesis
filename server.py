@@ -82,8 +82,18 @@ def hotel_tv_config(video_id,media_url=None,screen=None):
     return result
 
 
+# Low-bitrate public-domain NASA footage; progressive video, not a live news feed.
+DEFAULT_TV_MEDIA='https://upload.wikimedia.org/wikipedia/commons/transcoded/e/e6/Look_Back_at_Earth_with_NASA_Astronaut_Andrew_Morgan.webm/Look_Back_at_Earth_with_NASA_Astronaut_Andrew_Morgan.webm.240p.vp9.webm'
+
 def configured_hotel_tv():
-    return hotel_tv_config(os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID'),os.environ.get('SECOND_LIVE_TV_MEDIA_URL'),os.environ.get('SECOND_LIVE_TV_SCREEN'))
+    video_id=os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID')
+    media=os.environ.get('SECOND_LIVE_TV_MEDIA_URL')
+    screen=os.environ.get('SECOND_LIVE_TV_SCREEN')
+    config=hotel_tv_config(video_id,media,screen)
+    if not media:
+        config.update(directMedia=DEFAULT_TV_MEDIA,mediaOrigin='https://upload.wikimedia.org',
+                      autoScreen=True,loop=True,channel='NASA - Erde aus dem All (Aufzeichnung)')
+    return config
 
 
 def clean_location(value):
