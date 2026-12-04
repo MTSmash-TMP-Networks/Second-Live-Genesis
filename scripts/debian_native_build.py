@@ -82,6 +82,13 @@ def prepare_js() -> Path:
             shutil.copy2(source, BUILD / source.name)
     for source in (ROOT / "scripts").glob("*.mjs"):
         shutil.copy2(source, BUILD / source.name)
+    # Two upstream Docker smoke fixtures contain absolute /build paths.
+    # Rewrite only their staged copies so native builds stay self-contained;
+    # neither production engine nor checked-in tests are modified.
+    for name in ("avatar_smoke.mjs", "building_model_smoke.mjs"):
+        path = BUILD / name
+        path.write_text(path.read_text("utf-8").replace("/build/", str(BUILD) + "/"),
+                        "utf-8")
     for name in WEB_FILES:
         shutil.copy2(ROOT / "web" / name, BUILD / name)
     (BUILD / "web").mkdir(exist_ok=True)
@@ -136,6 +143,10 @@ def prepare_assets(esbuild: Path) -> None:
     step("download_service_assets.py", "--self-test")
     step("download_service_assets.py", assets / "service-models",
          assets / "world-models", BUILD / "optional-city-models")
+    hands = BUILD / "hands"
+    if hands.exists():
+        shutil.rmtree(hands)
+    shutil.copytree(assets / "hands", hands)
     run("node", "door_texture_smoke.mjs", cwd=BUILD)
     run("node", "convert_door.mjs", assets,
         BUILD / "node_modules" / "three" / "examples" / "jsm" / "libs" / "basis",
@@ -287,6 +298,7 @@ def config(bind: str | None = None, port: int | None = None) -> None:
         os.chmod(original, 0o600)
     if not re.fullmatch(r"[A-Za-z0-9._~+/@=%:-]{32,}", token):
         raise ValueError("Bestehendes SECOND_LIVE_TOKEN ungueltig oder zu kurz")
+    os.chmod(original, 0o600)
     native_path = NATIVE / "runtime.env"
     previous = parse_env(native_path)
     host = bind or previous.get("SECOND_LIVE_BIND", "127.0.0.1")
