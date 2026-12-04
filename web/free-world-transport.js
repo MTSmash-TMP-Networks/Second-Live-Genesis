@@ -87,7 +87,7 @@ export class WorldTransport{
    });
    this.mode=result.transport?'Worker · '+result.transport:'Worker';
   }
-  if(data.action==='update'||data.action==='enter'){
+  if(data.action==='update'||data.action==='observe'||data.action==='enter'){
    this.decodeMs=result.decodeMs;this.snapshotBytes=result.encodedBytes??null;
    this.snapshotKind=result.syncMode||'full';
    const now=performance.now();
