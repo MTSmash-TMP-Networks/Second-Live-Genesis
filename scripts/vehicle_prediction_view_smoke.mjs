@@ -9,6 +9,11 @@ const seed={version:1,vehicleId:'car-1',time:10,ack:0,input:[1,0],handbrake:fals
 const wall={id:'thin-wall',hp:100,bounds:[[-5,0,-2.85],[10,4,.1]]};
 view.setPredictionObstacles([wall]);view.setPrediction(seed,1000);view.setDriveInput('car-1',{drive:[1,0],handbrake:false},1000);
 const blocked=view.predictionFrame(1200,'car-1','driver');assert.ok(blocked.position[2]>=-.45);assert.equal(blocked.speed,0);assert.equal(view.prediction.blocked,true,'cached thin wall stops the swept local car');
+const sweeps=view.predictionObstacles.queryCount;
+const sameContact=view.predictionFrame(1216,'car-1','driver');
+assert.equal(view.predictionObstacles.queryCount,sweeps,'blocked pose does not resweep every animation frame');
+assert.equal(sameContact.speed,0);
+assert.ok(view.prediction.contactReuses>0,'contact preview reuses prior collision verdict');
 view.setPredictionObstacles([{...wall,hp:0}]);view.setPrediction({...seed,time:10.1},1200);
 const open=view.predictionFrame(1300,'car-1','driver');assert.ok(open.position[2]<-1,'authoritatively destroyed obstacle permits prediction');
 view.cars.set('car-2',{row:{...state,id:'car-2',position:[0,.085,-5.1],speed:0}});
@@ -32,6 +37,23 @@ for(const delay of [100,150,250]){
   const pose=view.predictionFrame(t,'car-1','driver');assert.equal(view.predictionObstacles.blocked(pose),false,'late turn/reconciliation cannot overlap thin wall');assert.ok(view.prediction.predictedMs<=200);
  }
 }
+
+// Thousands of hospital floor/stair pieces must be indexed individually.
+// A vehicle contacting one wall must not test unrelated distant floors.
+const farPieces=Array.from({length:400},(_,i)=>({bounds:[[50+i%25,3,50+Math.floor(i/25)],[.6,1,.6]],hp:100}));
+view.setPredictionObstacles([{bounds:[[-5,0,-5],[100,20,100]],pieces:[wall,...farPieces],hp:100}]);
+assert.equal(view.predictionObstacles.leafCount,401,'the hospital broadphase indexes actual child pieces');
+const checks=view.predictionObstacles.exactCount;
+assert.equal(view.predictionObstacles.blocked({...state,position:[0,.085,-2]}),true);
+assert.ok(view.predictionObstacles.exactCount-checks<5,'near-contact broadphase skips distant rooms');
+// NPC presentation uses one visual vehicle index per frame.
+const g=new THREE.Group();g.position.set(0,.085,0);
+view.cars.clear();view.cars.set('near',{row:{...state},root:g});
+const h=new THREE.Group();h.position.set(100,.085,100);
+view.cars.set('far',{row:{...state,id:'far',position:[100,.085,100]},root:h});
+view.rebuildPedestrianVehicleIndex();
+assert.equal(view.pedestrianBlocked([0,.085,0]),true,'nearby person retains exact car hull collision');
+assert.equal(view.pedestrianBlocked([60,.085,60]),false,'distant vehicles do not enter a pedestrian collision query');
 
 // Nearest headlight selection must match the former stable distance sort,
  // without allocating a new array or sorting every frame.
