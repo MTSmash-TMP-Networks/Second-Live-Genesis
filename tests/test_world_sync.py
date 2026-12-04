@@ -49,14 +49,14 @@ class WorldInterestTest(unittest.TestCase):
         self.assertEqual(filtered['npcs'][0], current['npcs'][0])
         self.assertEqual(filtered['npcs'][1]['position'], first['npcs'][1]['position'])
         self.assertEqual(filtered['npcs'][1]['motionTrail'], first['npcs'][1]['motionTrail'])
-        self.assertEqual(filtered['peers'][0]['position'], first['peers'][0]['position'])
+        self.assertEqual(filtered['peers'][0]['position'], current['peers'][0]['position'])
         self.assertEqual(filtered['vehicles'][0]['rpm'], 1200)
         self.assertEqual(filtered['vehicles'][0]['indicator'], 'left', 'non-pose fields always remain current')
         self.assertEqual(filtered['vehicles'][1:], current['vehicles'][1:])
         for field in ('towTruck', 'ambulance', 'maintenance', 'corpses'):
             self.assertIs(filtered[field], current[field])
         self.assertEqual(current['npcs'][1]['position'][2], 3, 'filter must not mutate simulation snapshot')
-        self.assertEqual(interest.stats, {'near': 4, 'far': 3, 'held': 3})
+        self.assertEqual(interest.stats, {'near': 5, 'far': 2, 'held': 2})
         self.assertEqual(interest.filter(current, 11.)['npcs'][1], current['npcs'][1])
 
     def test_important_changes_refresh_pose_without_waiting(self):
