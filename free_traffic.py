@@ -1203,7 +1203,7 @@ class Traffic:
                 self.cars.pop(key,None)
     @staticmethod
     def taxi_available(c):
-        return bool(c.get('kind')=='taxi' and c.get('npc') and not c.get('parked') and
+        return bool(c.get('kind')=='taxi' and c.get('npc') and (not c.get('parked') or c.get('id')=='car-11') and
                     not c.get('owner') and not c.get('passenger') and not c.get('passPath') and not c.get('eventTaxi') and
                     not c.get('eventDriver') and not c.get('driverFlee') and not c.get('driverAway') and
                     c.get('driverHp',100)>0 and c.get('hp',0)>0 and c.get('fireAt') is None and
@@ -1236,6 +1236,43 @@ class Traffic:
                    stance='walk',weapon=None,move_at=now)
         return 'Taxi - Ziel auf der Karte waehlen' if taxi else 'Als Beifahrer eingestiegen'
 
+    def taxi_departure_plan(self,world,c):
+        """Join the nearest reachable lane from the real parking apron.
+        The existing collision-checked detour follower executes the curve;
+        no change to position is made while planning.
+        """
+        p=c['position'];yaw=c['yaw'];static=self.static(world)
+        parking=(self.service.station or {}).get('taxiParking') if self.service else None
+        if not parking:return None
+        entry=parking['entry']
+        candidates=[]
+        for index,route in enumerate(self.routes):
+            for d in range(0,int(route.length),2):
+                x,z,a=route.sample(d)
+                dist=math.hypot(x-entry[0],z-entry[2])
+                if dist<=24.:
+                    candidates.append((dist,index,d,x,z,a))
+        candidates.sort()
+        for _,index,d,x,z,a in candidates[:36]:
+            distance=math.hypot(x-p[0],z-p[2])
+            for lead in (max(2.,distance*.38),max(3.,distance*.6)):
+                end_lead=max(2.,min(7.,distance*.35))
+                # Both tangents follow the vehicle's forward direction.
+                b=[p[0]-math.sin(yaw)*lead,p[2]-math.cos(yaw)*lead]
+                e=[x+math.sin(a)*end_lead,z+math.cos(a)*end_lead]
+                n=max(12,math.ceil((distance+lead+end_lead)/.35))
+                path=[];prev=p;prev_yaw=yaw
+                for i in range(1,n+1):
+                    t=i/n;u=1-t
+                    px=u**3*p[0]+3*u*u*t*b[0]+3*u*t*t*e[0]+t**3*x
+                    pz=u**3*p[2]+3*u*u*t*b[1]+3*u*t*t*e[1]+t**3*z
+                    angle=a if i==n else math.atan2(prev[0]-px,prev[2]-pz)
+                    q=[px,self.terrain.height(px,pz)+.085,pz]
+                    if abs(wrap(angle-prev_yaw))>.45 or self.occupied(world,c,q,angle,static,walkers=False):break
+                    path.append((d,q,angle,False));prev=q;prev_yaw=angle
+                if len(path)==n:return index,d,path
+        return None
+
     def taxi_destination(self,world,player,row,data,now):
         c=self.get(row)
         need(c is not None and row.get('vehicleRole')=='passenger' and c.get('passenger')==player and
@@ -1243,11 +1280,14 @@ class Traffic:
              not c.get('fireAt') and not c.get('towed') and not c.get('serviceState'),'Kein verfuegbares NPC-Taxi')
         target=data.get('destination')
         need(isinstance(target,list) and len(target)==2 and all(type(v) in (float,int) and math.isfinite(v) and abs(v)<=150 for v in target),'Ungueltiges Taxiziel')
-        route=self.routes[c['route']]
+        departure=self.taxi_departure_plan(world,c) if c.get('parked') else None
+        if c.get('parked'):need(departure is not None,'Taxiausfahrt blockiert - bitte erneut versuchen',409)
+        route_index,start_d=(departure[0],departure[1]) if departure else (c['route'],c['d'])
+        route=self.routes[route_index]
         # Existing traffic loops; choose a legal forward stop with a free exit.
         best=None
         for meters in range(3,max(4,int(route.length)),2):
-            d=(c['d']+meters)%route.length;x,z,yaw=route.sample(d)
+            d=(start_d+meters)%route.length;x,z,yaw=route.sample(d)
             distance=math.hypot(x-target[0],z-target[1])
             score=distance+meters*.005
             if best is not None and score>=best[0]:continue
@@ -1257,6 +1297,9 @@ class Traffic:
             if self.safe_exit(world,probe,player) is None:continue
             best=(score,d,x,z,distance)
         need(best is not None and best[4]<=55.,'Kein erreichbarer Haltepunkt auf dieser Taxiroute')
+        if departure:
+            index,d,path=departure
+            c.update(route=index,d=d,parked=False,taxiDeparture=True,passPath=path,passSide=0,passSince=now,passBlocked=0.,passRetreat=False,passTrail=[(d,c['position'][:],c['yaw'])])
         c.update(taxiDropoffD=best[1],taxiDestination=[best[2],best[3]],taxiWait=False)
         return 'Taxiziel gesetzt'
 
