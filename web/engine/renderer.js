@@ -17,7 +17,7 @@ import { WALLS, floorSupported } from './wall_layout.js';
 import { inspectHand, poseContactHand } from './avatar_hands.js';
 export { WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell } from './wall_layout.js';
 import { isolateDisplayProp } from './display_prop.js';
-import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture } from './room_decor.js';
+import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture, findHotelTVScreen } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
 import { HOTEL_LAYOUT, hotelMaterials, applyPhotoMaterials, createHotelModel } from './hotel_room.js';
 export { HOTEL_LAYOUT };
@@ -681,21 +681,7 @@ export class RoomRenderer {
       // Tevy TV Stand's picture area is an independent UV-mapped mesh.
       // Prefer its name/material, otherwise accept only a flat, wide panel
       // at television height. Never paint the entire cabinet.
-      root.updateWorldMatrix(true,true);
-      const inverse=root.matrixWorld.clone().invert(),candidates=[];
-      root.traverse(o=>{
-        if(!o.isMesh||!o.geometry?.attributes?.uv||Array.isArray(o.material))return;
-        o.geometry.computeBoundingBox();
-        const b=o.geometry.boundingBox.clone().applyMatrix4(inverse.clone().multiply(o.matrixWorld));
-        const size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
-        if(size.x<.65||size.x>1.5||size.y<.3||size.y>.85||size.z>.055||center.y<.72||size.x/size.y<1.4||size.x/size.y>2.2)return;
-        const names=(o.name+' '+o.material.name+' '+(o.parent?.name||'')).toLowerCase();
-        const named=/screen|picture|display/.test(names),dark=(o.material.color?.getHex()??0xffffff)<0x555555;
-        if(!named&&!dark)return;
-        candidates.push({o,score:(named?10:0)+(dark?1:0)+size.x*size.y});
-      });
-      candidates.sort((a,b)=>b.score-a.score);
-      const mesh=candidates[0]?.o;if(!mesh)return false;
+      const mesh=findHotelTVScreen(root);if(!mesh)return false;
       const texture=new THREE.VideoTexture(video);texture.colorSpace=THREE.SRGBColorSpace;texture.flipY=false;
       const original=mesh.material,material=new THREE.MeshBasicMaterial({map:texture,toneMapped:false,side:original.side});
       mesh.material=material;this.hotelVideo={mesh,texture,material,original};return true;
