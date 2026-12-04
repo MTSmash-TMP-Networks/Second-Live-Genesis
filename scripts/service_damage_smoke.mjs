@@ -110,6 +110,15 @@ for(const e of debris.items)e.body.setLinvel({x:4,y:0,z:0},true);
 for(let i=0;i<45;i++)debris.step(1/60);
 assert.ok(debris.items.every(e=>e.position.x<3),'Remaining original wall collision stops fragments');
 debris.repair(wall.id);
+// Every partial hit still emits chips, but the support grid may not
+// rescan 12,000 static hospital pieces just because HP changed 100->75.
+const stableGrid=debris.supportGrid;
+debris.spawn({...wall,id:'partial-75',hp:75},[floor],null,true);
+debris.spawn({...wall,id:'partial-50',hp:50},[floor],null,true);
+assert.strictEqual(debris.supportGrid,stableGrid,'Two standing-wall bullet hits reuse original support index');
+assert.ok(debris.items.length>=6,'Both partial bullets spawn independent real fragments');
+debris.repair('partial-75');debris.repair('partial-50');
+debris.syncSupports([floor]);assert.notStrictEqual(debris.supportGrid,stableGrid,'An actual structural change must rebuild support collision');
 for(let i=0;i<30;i++)debris.spawn({...part,id:'cell-'+i},[floor]);
 assert.equal(debris.items.length,80,'A simultaneous destructive impact has a fixed fragment budget');
 assert.equal(debrisScene.children.length,1,'All service debris shares one instanced draw');
