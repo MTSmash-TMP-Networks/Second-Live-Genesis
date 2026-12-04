@@ -1864,7 +1864,8 @@ function applyFreeConfirmedShot(s,shot){
   }else if(d.kind==='vehicle'){
    const car=s.vehicles?.find(v=>v.id===d.id);if(car){car.hp=d.hp;car.damage=d.damage;}
   }else if(d.kind==='serviceVehicle'){
-   const vehicle=d.id==='ambulance'?s.ambulance:s.towTruck;if(vehicle)vehicle.hp=d.hp;
+   const medical=d.id==='ambulance',vehicle=medical?s.ambulance:s.towTruck;
+   if(vehicle){vehicle.hp=d.hp;(medical?freeView.traffic.medical:freeView.traffic.service)?.updateVehicleDamage(vehicle);}
   }
  }
  if(!stale&&shot.npcHit){
