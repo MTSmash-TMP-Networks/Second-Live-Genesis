@@ -778,9 +778,10 @@ class FreeWorld:
                 finished=time.monotonic()
                 if finished>deadline+period:
                     self._tick_overruns+=1
-                    # Yield to queued controls/HTTP requests instead of
-                    # spinning through a backlog of expired timer deadlines.
-                    deadline=finished+.001
+                    # Let queued steering/shots acquire the lock before the
+                    # next expensive NPC/vehicle cycle. The server already
+                    # dropped stale catch-up steps inside Village/Traffic.
+                    deadline=finished+.005
                 else:deadline+=period
         except Exception:
             logging.exception('Free World scheduled simulation failed; reverting to request-driven ticks')
@@ -801,12 +802,23 @@ class FreeWorld:
             self.traffic.tick(self,now)
             traffic_done=time.perf_counter()
             self.medical.tick(now)
+            medical_done=time.perf_counter()
             self.traffic.separate_pedestrians(self)
-            self.simulation_timing={'totalMs':round((time.perf_counter()-start)*1000,2),
+            tick_done=time.perf_counter()
+            self.simulation_timing={'totalMs':round((tick_done-start)*1000,2),
                 'npcMs':round((npc_done-start)*1000,2),'trafficMs':round((traffic_done-npc_done)*1000,2),
+                'medicalMs':round((medical_done-traffic_done)*1000,2),
+                'separationMs':round((tick_done-medical_done)*1000,2),
                 'clock':'fixed' if self._simulation_active else 'request',
                 'tickHz':20 if self._simulation_active else None,
                 'lateMs':self._tick_late_ms,'overruns':self._tick_overruns,'ticks':self._tick_count}
+            # Sparse timing for field debugging without per-frame log spam.
+            if tick_done-start>.100 and now-getattr(self,'_last_slow_tick_log',-math.inf)>5.:
+                self._last_slow_tick_log=now
+                logging.warning('Slow world tick: total_ms=%.1f npc_ms=%.1f traffic_ms=%.1f medical_ms=%.1f pedestrian_ms=%.1f npcs=%d cars=%d',
+                                (tick_done-start)*1000,(npc_done-start)*1000,(traffic_done-npc_done)*1000,
+                                (medical_done-traffic_done)*1000,(tick_done-medical_done)*1000,
+                                len(self.village.npcs),len(self.traffic.cars))
         finally:
             self._simulating=False
             if not self._simulation_active:self._solid_index=None;self._solid_key=None

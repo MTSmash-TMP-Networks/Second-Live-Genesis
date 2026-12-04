@@ -37,3 +37,4 @@ jobs:
           python -B -m unittest discover -s tests -p test_impact_cache.py
           python -B -m unittest discover -s tests -p test_realtime_hit_feedback.py
           python -B -m unittest discover -s tests -p test_fast_shot_hot_path.py
+          python -B -m unittest discover -s tests -p test_realtime_npc_traffic.py

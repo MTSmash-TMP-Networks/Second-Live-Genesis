@@ -710,9 +710,18 @@ class Village:
     def tick(self,now,players,blocked,ray_box,solid_rows,body_box,spawn):
         # Requests may arrive in bursts; advance NPC simulation at a stable 20 Hz.
         elapsed=max(0.,min(1.,now-self.last_tick));self.last_tick=now
-        self.motion_accumulator=min(1.05,self.motion_accumulator+elapsed)
+        # The scheduled 20 Hz server must never do a full second of old
+        # pathfinding/recovery while it holds the global control lock.
+        # In normal operation this still advances exactly one 50 ms step.
+        # Only after an overload do we drop stale simulation debt; nearby
+        # clients interpolate from the latest authoritative pose.
+        world=getattr(getattr(self,'event',None),'world',None)
+        realtime=bool(getattr(world,'_simulation_active',False))
+        max_steps=2 if realtime else 21
+        self.motion_accumulator=min(NPC_STEP*max_steps if realtime else 1.05,
+                                    self.motion_accumulator+elapsed)
         count=0
-        while self.motion_accumulator+1e-8>=NPC_STEP and count<21:
+        while self.motion_accumulator+1e-8>=NPC_STEP and count<max_steps:
             self.motion_accumulator=max(0.,self.motion_accumulator-NPC_STEP)
             self.motion_time=max(self.motion_time,now-self.motion_accumulator)
             self._step(self.motion_time,NPC_STEP,players,blocked,ray_box,solid_rows,body_box,spawn)
