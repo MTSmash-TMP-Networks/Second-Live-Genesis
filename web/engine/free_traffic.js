@@ -2499,9 +2499,30 @@ export class TrafficView{
   }
   for(const [id,e] of this.departed)if(!gone.has(id)){disposeCharacter(e.root);this.departed.delete(id);}
  }
+ rebuildPedestrianVehicleIndex(){
+  // Animated NPCs query nearby cars multiple times per frame. Bin the
+  // *rendered* vehicle poses once after presentation; keep the exact fitted
+  // collision hull test below for the remaining nearby candidates.
+  const bins=this.pedestrianCarBins??(this.pedestrianCarBins=new Map());
+  bins.clear();
+  const cell=8;
+  for(const a of this.cars.values()){
+   if(a.row.towed)continue;
+   const p=a.root.position,[w,h,l]=vehicleSize(a.row);
+   const tilted=!!a.row.bodyPhysics&&(Math.abs(a.root.rotation.x)>.001||Math.abs(a.root.rotation.z)>.001);
+   const reach=tilted?Math.hypot(w,h,l)+Math.abs(vehicleBase(a.row))+.36:Math.hypot(w,l)/2+.36;
+   const x0=Math.floor((p.x-reach)/cell),x1=Math.floor((p.x+reach)/cell);
+   const z0=Math.floor((p.z-reach)/cell),z1=Math.floor((p.z+reach)/cell);
+   for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
+    const key=x+':'+z,items=bins.get(key);
+    if(items)items.push(a);else bins.set(key,[a]);
+   }
+  }
+ }
  pedestrianBlocked(position,height=1.6){
   const [x,y,z]=position;
-  for(const a of this.cars.values()){
+  const cars=this.pedestrianCarBins?this.pedestrianCarBins.get(Math.floor(x/8)+':'+Math.floor(z/8))||[]:this.cars.values();
+  for(const a of cars){
    const p=a.root.position,[w,h,l]=vehicleSize(a.row),base=p.y+vehicleBase(a.row);
    // Reject distant cars before allocating a pose or transforming a hull.
    const tilted=!!a.row.bodyPhysics&&(Math.abs(a.root.rotation.x)>.001||Math.abs(a.root.rotation.z)>.001);
@@ -2811,7 +2832,8 @@ export class TrafficView{
   }
   if(this.fireFX){const actors=new Map(this.cars);for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});this.fireFX.step(actors,player,this.time,now,this.performance);}
   this.brakeTrails?.advance(dt);
+  this.rebuildPedestrianVehicleIndex();
   return ownPose;
  }
- clear(){this.prediction?.clear();this.predictionRows=null;this.predictionObstacles=null;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.pedestrianCarBins?.clear();this.prediction?.clear();this.predictionRows=null;this.predictionObstacles=null;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }
