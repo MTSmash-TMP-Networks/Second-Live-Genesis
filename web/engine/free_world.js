@@ -46,17 +46,38 @@ export function validSceneIndex(packet,count){
  }
  return seen.size===count;
 }
+// Most walking, vehicle camera and ray queries stay inside the same 8m
+// spatial cells for dozens of frames. Cache immutable *indices*, not object
+// snapshots: live HP/door edits still read the current geometry from rows.
+const candidateIndexCache=new WeakMap();
 export function sceneCandidates(rows,minX,minZ,maxX,maxZ){
  const p=rows.spatial;if(!p||![minX,minZ,maxX,maxZ].every(Number.isFinite))return rows;
  const x0=Math.floor(minX/p.cellSize),x1=Math.floor(maxX/p.cellSize),z0=Math.floor(minZ/p.cellSize),z1=Math.floor(maxZ/p.cellSize);
- // Large queries are rare and a full scan is cheaper than traversing all cells.
+ // Preserve full-scene fallback, correct near-edge queries and source order.
  if(x1<x0||z1<z0||(x1-x0+1)*(z1-z0+1)>64)return rows;
- const indices=new Set();
- for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
-  const key=x+':'+z;
-  if(Object.hasOwn(p.cells,key))for(const i of p.cells[key])indices.add(i);
+ let cache=candidateIndexCache.get(rows);
+ if(!cache||cache.packet!==p||cache.cells!==p.cells||cache.epoch!==p.epoch||cache.count!==rows.length){
+  cache={packet:p,cells:p.cells,epoch:p.epoch,count:rows.length,queries:new Map()};
+  candidateIndexCache.set(rows,cache);
  }
- const result=[...indices].sort((a,b)=>a-b).map(i=>rows[i]);result.terrain=rows.terrain;return result;
+ const key=x0+':'+z0+':'+x1+':'+z1;
+ let indices=cache.queries.get(key);
+ if(!indices){
+  const found=new Set();
+  for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
+   const cell=x+':'+z;
+   if(Object.hasOwn(p.cells,cell))for(const i of p.cells[cell])found.add(i);
+  }
+  indices=[...found].sort((a,b)=>a-b);
+  // A bounded LRU: large walks cannot indefinitely retain every visited
+  // hospital corridor. Re-entering a cell recomputes exact candidates.
+  if(cache.queries.size>=96)cache.queries.delete(cache.queries.keys().next().value);
+  cache.queries.set(key,indices);
+ }else{
+  cache.queries.delete(key);
+  cache.queries.set(key,indices);
+ }
+ const result=indices.map(i=>rows[i]);result.terrain=rows.terrain;return result;
 }
 export function freeNearbyObstacles(rows,x,z,radius){return sceneCandidates(rows,x-radius,z-radius,x+radius,z+radius);}
 export function freeRay(origin,direction,blocks,limit=layout.reach,includeDestroyed=false,terrain=blocks.terrain){
@@ -139,6 +160,18 @@ function textSprite(value,width=1.5,height=.4){
  const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,depthTest:true}));sprite.scale.set(width,height,1);sprite.raycast=()=>{};return sprite;
 }
 // One virtual solar cycle, phase 0 = midnight, 0.5 = noon.
+// Constant palettes and per-view scratch keep sky/weather updates from
+// allocating many THREE.Color/Vector3 objects at 60/120 display fps.
+const SKY_PALETTE={
+ topNight:new THREE.Color(0x08142f),topDay:new THREE.Color(0x4e99d5),
+ horizonNight:new THREE.Color(0x15233c),horizonDay:new THREE.Color(0xcadfec),
+ dusk:new THREE.Color(0xf5a06b),
+ overcastNight:new THREE.Color(0x142338),overcastDay:new THREE.Color(0x7b8999),
+ overcastHorizonNight:new THREE.Color(0x1c2636),overcastHorizonDay:new THREE.Color(0x9da9b3),
+ flash:new THREE.Color(0xd5e7ff),horizonFlash:new THREE.Color(0xe0ecff),
+ sunDay:new THREE.Color(0xfff4dc),sunDusk:new THREE.Color(0xffa76b),
+ hemiNight:new THREE.Color(0x99b3ec),hemiDay:new THREE.Color(0xffffff)
+};
 export function freeSkyState(phase){
  const angle=(phase-.25)*Math.PI*2,elevation=Math.sin(angle);
  const day=Math.max(0,Math.min(1,(elevation+.12)/.42));
@@ -387,14 +420,18 @@ export class FreeWorldView{
  setWeatherObstacles(rows){this.weather.setObstacles(rows);}
  setVegetationObstacles(rows,roads){this.nature.setObstacles(rows.filter(r=>(r.hp??100)>0).map(freeBox),roads||[]);}
  updateSky(now,player,scoped=false){
-  const phase=(this.phase+Math.max(0,now-this.phaseTime)/1000/layout.daySeconds)%1,s=freeSkyState(phase),d=new THREE.Vector3(...s.direction).normalize();
+  const phase=(this.phase+Math.max(0,now-this.phaseTime)/1000/layout.daySeconds)%1,s=freeSkyState(phase),d=(this.skyDirectionScratch??=new THREE.Vector3()).set(...s.direction).normalize();
   this.sky.position.set(player.x,player.y,player.z);this.sun.position.copy(d).multiplyScalar(395);this.moon.position.copy(d).multiplyScalar(-395);
   const weather=this.weather.update(now,player,s);
   this.sun.visible=d.y>-.04;this.moon.visible=d.y<.04;
-  const top=new THREE.Color(0x08142f).lerp(new THREE.Color(0x4e99d5),s.day),horizon=new THREE.Color(0x15233c).lerp(new THREE.Color(0xcadfec),s.day).lerp(new THREE.Color(0xf5a06b),s.twilight*.72);
+  const top=this.skyTopScratch??=new THREE.Color(),horizon=this.skyHorizonScratch??=new THREE.Color(),cloudTop=this.skyCloudTopScratch??=new THREE.Color(),cloudHorizon=this.skyCloudHorizonScratch??=new THREE.Color();
+  top.copy(SKY_PALETTE.topNight).lerp(SKY_PALETTE.topDay,s.day);
+  horizon.copy(SKY_PALETTE.horizonNight).lerp(SKY_PALETTE.horizonDay,s.day).lerp(SKY_PALETTE.dusk,s.twilight*.72);
   const overcast=weather.cloud*.42+weather.storm*.35;
-  top.lerp(new THREE.Color(0x142338).lerp(new THREE.Color(0x7b8999),s.day),overcast).lerp(new THREE.Color(0xd5e7ff),weather.flash*.21);
-  horizon.lerp(new THREE.Color(0x1c2636).lerp(new THREE.Color(0x9da9b3),s.day),overcast).lerp(new THREE.Color(0xe0ecff),weather.flash*.18);
+  cloudTop.copy(SKY_PALETTE.overcastNight).lerp(SKY_PALETTE.overcastDay,s.day);
+  cloudHorizon.copy(SKY_PALETTE.overcastHorizonNight).lerp(SKY_PALETTE.overcastHorizonDay,s.day);
+  top.lerp(cloudTop,overcast).lerp(SKY_PALETTE.flash,weather.flash*.21);
+  horizon.lerp(cloudHorizon,overcast).lerp(SKY_PALETTE.horizonFlash,weather.flash*.18);
   const view=worldViewRange(this.performance,weather.rain,scoped);
   this.viewRange=view;this.scene.userData.worldViewFar=view.far;
   this.scene.fog.near=view.fogNear;this.scene.fog.far=view.fogFar;
@@ -405,9 +442,9 @@ export class FreeWorldView{
   const hadShadow=this.sunlight.castShadow;this.sunlight.castShadow=d.y>.16&&weather.cloud<.86;
   if(this.sunlight.castShadow&&(!hadShadow||now-this.lastSunShadow>=1000/this.performance.shadowHz)){this.sunlight.shadow.needsUpdate=true;this.lastSunShadow=now;}
   this.sunlight.target.position.set(Math.round(player.x/2)*2,terrainHeight(this.terrain,player.x,player.z),Math.round(player.z/2)*2);
-  this.sunlight.position.copy(this.sunlight.target.position).addScaledVector(d,95);this.sunlight.color.set(0xfff4dc).lerp(new THREE.Color(0xffa76b),s.twilight*.75);this.sunlight.intensity=2.1*Math.max(0,d.y)**.45*(1-.78*weather.cloud)*(1-.25*weather.storm);
+  this.sunlight.position.copy(this.sunlight.target.position).addScaledVector(d,95);this.sunlight.color.copy(SKY_PALETTE.sunDay).lerp(SKY_PALETTE.sunDusk,s.twilight*.75);this.sunlight.intensity=2.1*Math.max(0,d.y)**.45*(1-.78*weather.cloud)*(1-.25*weather.storm);
   this.moonlight.position.copy(d).multiplyScalar(-150);this.moonlight.intensity=.22*s.night*(1-.7*weather.cloud);
-  this.hemi.color.set(0x99b3ec).lerp(new THREE.Color(0xffffff),s.day);this.hemi.intensity=(.20+1.6*s.day)*(1-.38*weather.cloud-.20*weather.storm)+weather.flash*.9;
+  this.hemi.color.copy(SKY_PALETTE.hemiNight).lerp(SKY_PALETTE.hemiDay,s.day);this.hemi.intensity=(.20+1.6*s.day)*(1-.38*weather.cloud-.20*weather.storm)+weather.flash*.9;
   const darkness=Math.max(s.night,weather.storm*.72);
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;

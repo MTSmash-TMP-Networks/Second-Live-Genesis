@@ -491,6 +491,18 @@ console.log('Village avatar templates: independent skeletons, UUID bindings, saf
  const packet={version:1,epoch:1,count:3,cellSize:8,buildings:[],cells:{'0:0':[0,2],'10:10':[1],'0:1':[2],'1:0':[2],'1:1':[2]}};
  assert.ok(validSceneIndex(packet,3));assert.ok(!validSceneIndex({...packet,count:4},4));
  indexed.spatial=packet;assert.equal(freeNearbyObstacles(indexed,1,1,.3).length,2);
+ // Repeated same-cell queries may reuse the broad-phase index, but never a
+ // stale collision body or stale HP. Source order determines exact ray ties.
+ for(let i=0;i<200;i++)assert.deepEqual([...freeNearbyObstacles(indexed,1,1,.3)],[near,edge]);
+ near.hp=0;assert.equal(freeNearbyObstacles(indexed,1,1,.3)[0].hp,0);
+ near.hp=100;
+ const replacement={...near,id:'new-body'};indexed[0]=replacement;
+ assert.equal(freeNearbyObstacles(indexed,1,1,.3)[0],replacement);
+ indexed[0]=near;
+ // A new server collision packet or revision cannot share cached indices.
+ const changed={...packet,epoch:2,cells:{'0:0':[2,0],'10:10':[1],'0:1':[2],'1:0':[2],'1:1':[2]}};
+ indexed.spatial=changed;assert.deepEqual([...freeNearbyObstacles(indexed,1,1,.3)],[near,edge]);
+ indexed.spatial=packet;
  for(const x of [0,.75,1,7.7,8,8.3,80,81,120])for(const z of [0,.75,1,7.7,8,8.3,80,81,120]){
   assert.equal(freeBlocked(indexed,x,.1,z),freeBlocked(rows,x,.1,z));
   assert.equal(freeGround(indexed,x,1.1,z),freeGround(rows,x,1.1,z));
@@ -1449,7 +1461,7 @@ console.log('Torn rubber topology preserves original rims, wheel dimensions and 
 }
 console.log('Driver cabin: local low roof, seated crown clearance, tilted chassis and cached steering pose verified');
 
-import {plantSites,vegetationClearance,VegetationView,importedPlantLimit} from './free_vegetation.js';
+import {plantSites,plantSitesProgress,vegetationClearance,VegetationView,importedPlantLimit} from './free_vegetation.js';
 import {terrainWater} from './free_terrain.js';
 import {lakeShader,lakeReflectionDue} from './free_nature.js';
 {
@@ -1461,6 +1473,12 @@ import {lakeShader,lakeReflectionDue} from './free_nature.js';
  const boxes=[[[-5,0,-5],[10,4,10]]],roads=[{x:30,z:-40,w:4,d:12}];
  const sites=plantSites(doc,boxes,roads),blocked=vegetationClearance(doc,boxes,roads);
  assert.ok(sites.length>3000);assert.deepEqual(plantSites(doc,boxes,roads),sites);
+ const generator=plantSitesProgress(doc,boxes,roads);
+ assert.equal(generator.next().done,false,'site generator must yield before scanning the whole terrain');
+ let genState=generator.next();let slices=1;
+ while(!genState.done){genState=generator.next();slices++;}
+ assert.ok(slices>100,'site preparation should have many small resumable slices');
+ assert.deepEqual(genState.value,sites,'chunked vegetation preserves exact seeded density and placement');
  assert.ok(sites.every(s=>!blocked(s.x,s.z)));
  assert.ok(sites.every(s=>['reeds','cattails','lily','stone'].includes(s.kind)||!terrainWater(doc,s.x,s.z)));
  assert.ok(sites.some(s=>s.kind==='reeds')&&sites.some(s=>s.kind==='lily'));
@@ -1488,6 +1506,35 @@ import {lakeShader,lakeReflectionDue} from './free_nature.js';
  assert.ok(!lakeReflectionDue(399,0,0));
  assert.ok(lakeReflectionDue(400,0,200));
  v.clear();assert.equal(v.batches.length,0);assert.equal(v.root.children.length,0);
+ const progressive=new VegetationView(new THREE.Group(),{progressive:true});
+ progressive.setObstacles(boxes,roads);progressive.set(doc);
+ assert.ok(progressive.siteWork,'browser site generation must start as a resumable job');
+ assert.equal(progressive.sites.length,0,'no terrain-wide synchronous generation on entry');
+ for(let i=0;i<2000&&(progressive.siteWork||progressive.refreshWork||!progressive.last);i++)
+  progressive.update(i*16,{x:40,z:47},{rain:.4,storm:0});
+ assert.equal(progressive.siteWork,null,'progressive world initialization terminates');
+ assert.equal(progressive.refreshWork,null,'all plant batches complete');
+ assert.deepEqual(progressive.sites,sites,'progressive generation preserves all original plants');
+ assert.ok(progressive.batches.some(m=>m.visible),'completed incremental site bank renders');
+ progressive.setObstacles(boxes.concat([[[-90,0,-90],[5,4,5]]]),roads);
+ assert.ok(progressive.siteWork,'obstruction changes generate a new incremental bank');
+ assert.ok(progressive.batches.some(m=>m.visible),'old foliage remains while new clearance computes');
+ for(let i=0;i<2000&&(progressive.siteWork||progressive.refreshWork||!progressive.last);i++)
+  progressive.update(i*16,{x:40,z:47},{rain:.4,storm:0});
+ assert.deepEqual(progressive.sites,changed,'new obstruction removes exactly the same sites as sync generator');
+ progressive.clear();assert.equal(progressive.siteWork,null);assert.equal(progressive.refreshWork,null);
+ // Production browsers are original-model-only, unlike the test fallback
+ // viewport. Exercise their incremental batching path with an actual mesh.
+ const original=new VegetationView(new THREE.Group(),{originalOnly:true,progressive:true});
+ const originalGeometry=new THREE.BoxGeometry(.1,.2,.1),originalMaterial=new THREE.MeshStandardMaterial();
+ original.models.set('grass',{triangles:120,parts:[{geometry:originalGeometry,material:originalMaterial}]});
+ original.setObstacles(boxes,roads);original.set(doc);
+ for(let i=0;i<2000&&(original.siteWork||original.refreshWork||!original.last);i++)
+  original.update(i*16,{x:40,z:47},{rain:0,storm:0});
+ assert.equal(original.siteWork,null);assert.equal(original.refreshWork,null);
+ assert.ok(original.batches.some(m=>m.visible&&m.isInstancedMesh&&m.count>0),
+  'production original-model-only mode must render streamed plants');
+ original.clear();originalGeometry.dispose();originalMaterial.dispose();
 }
 console.log('Natural vegetation spacing, deterministic placement, instancing and depth-aware lake shader verified');
 

@@ -293,8 +293,9 @@ console.log('Unified phone navigation and heading-up minimap projection passed')
  const {FramePacer,presentationPolicy,normalizedFrameLimit,freeSnapshotInterval,freeControlInterval}=new Function(
   getPart('class FramePacer{','const framePacer=new FramePacer();')+
   'return {FramePacer,presentationPolicy,normalizedFrameLimit,freeSnapshotInterval,freeControlInterval};')();
- assert.equal(normalizedFrameLimit(null),60);assert.equal(normalizedFrameLimit('120'),120);
- assert.equal(normalizedFrameLimit('0'),0);assert.equal(normalizedFrameLimit('garbage'),60);
+ assert.equal(normalizedFrameLimit(null),-1);assert.equal(normalizedFrameLimit('-1'),-1);
+ assert.equal(normalizedFrameLimit('120'),120);
+ assert.equal(normalizedFrameLimit('0'),0);assert.equal(normalizedFrameLimit('garbage'),-1);
  for(const hz of [59.94,60,90,120,144,165,240]){
   for(const cap of [60,120,0]){
    const p=new FramePacer(),duration=10000;
@@ -306,6 +307,19 @@ console.log('Unified phone navigation and heading-up minimap projection passed')
    assert.ok(Math.abs(rendered-expected)<=2,'cadence '+hz+'/'+cap+' got '+rendered+' expected '+expected);
    assert.ok(Math.abs(elapsed-duration)<75,'accepted frames preserve elapsed time');
   }
+ }
+ // AUTO measures the rAF display clock, then presents at an exact refresh
+ // divisor instead of alternating 13.9/20.8ms frames on a 144Hz monitor.
+ for(const hz of [60,90,120,144,165,240]){
+  const p=new FramePacer(),ticks=[],rate=hz/Math.max(1,Math.round(hz/75));
+  for(let i=0;i<Math.floor(4*hz);i++){
+   const now=i*1000/hz;
+   if(p.allow(now,'play',-1)&&now>1000)ticks.push(now);
+  }
+  const intervals=ticks.slice(1).map((v,i)=>v-ticks[i]);
+  assert.ok(Math.abs(p.displayRate-rate)<.5,'measured refresh '+hz+' became '+p.displayRate);
+  assert.ok(intervals.every(dt=>Math.abs(dt-1000/rate)<.3),
+   'AUTO uneven at '+hz+' Hz: '+JSON.stringify(intervals.slice(0,14)));
  }
  const p=new FramePacer();
  assert.ok(p.allow(0,'play',60));assert.equal(p.allow(5,'play',60),false);
@@ -319,6 +333,7 @@ console.log('Unified phone navigation and heading-up minimap projection passed')
  assert.deepEqual(presentationPolicy(policy),{mode:'play',rate:120});
  assert.deepEqual(presentationPolicy({...policy,playing:false}),{mode:'menu',rate:20});
  assert.deepEqual(presentationPolicy({...policy,studio:true}),{mode:'studio',rate:60});
+ assert.deepEqual(presentationPolicy({...policy,limit:-1,studio:true}),{mode:'studio',rate:60});
  assert.deepEqual(presentationPolicy({...policy,hidden:true}),{mode:'hidden',rate:0});
  assert.deepEqual(presentationPolicy({...policy,hidden:true,vr:true}),{mode:'xr',rate:0});
  assert.equal(freeSnapshotInterval(true,false,false,250),100);

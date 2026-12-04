@@ -2336,6 +2336,17 @@ class PredictionObstacles{
   return false;
  }
 }
+// Lights care only about the nearest car. Full sorting + temporary arrays
+// on every rendered frame do not change the result (ties keep map order).
+export function nearestHeadlightCar(cars,own,player){
+ const occupied=cars.get(own);if(occupied)return occupied;
+ let nearest=null,best=Infinity;
+ for(const actor of cars.values()){
+  const dx=actor.root.position.x-player.x,dz=actor.root.position.z-player.z,d2=dx*dx+dz*dz;
+  if(d2<best){best=d2;nearest=actor;}
+ }
+ return nearest;
+}
 export class TrafficView{
  constructor(scene,{streaming=false,originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.brakeTrails=null;this.service=new VehicleServiceView(scene,false,{originalOnly:this.originalOnly});this.medical=new VehicleServiceView(scene,true,{originalOnly:this.originalOnly});this.signals=new TrafficSignalView(scene,{originalOnly:this.originalOnly});}
  setPrediction(packet,received=performance.now()){
@@ -2717,7 +2728,7 @@ export class TrafficView{
    }
   }
   if(this.headlights){
-   const nearest=this.cars.get(own)||[...this.cars.values()].sort((a,b)=>Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)-Math.hypot(b.root.position.x-player.x,b.root.position.z-player.z))[0];
+   const nearest=nearestHeadlightCar(this.cars,own,player);
    const on=!!nearest&&!excavatorRow(nearest.row)&&(!this.originalOnly||!!nearest.model.nativeLights)&&(nearest.row.hp??100)>0&&night>.10&&Math.hypot(nearest.root.position.x-player.x,nearest.root.position.z-player.z)<45;
    for(const [i,l] of this.headlights.lights.entries()){
     // Fixed spotlight count prevents scene-wide shader variants on approach.
