@@ -243,7 +243,20 @@ export function prepareRealistic(root,a,options,studio=false){
    const offset=new THREE.Group();offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);
    const pivot=new THREE.Group();pivot.rotation.y=Math.PI;pivot.add(offset);
    const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template};
-   applyAppearance(r,look);root.add(pivot);u.realistic=r;model=null;template=null;
+   applyAppearance(r,look);root.add(pivot);u.realistic=r;
+   // The old unconditional frustumCulled=false submits even off-camera
+   // skinned geometry. Use a generous whole-avatar animated bound instead
+   // of the bind-pose bound; no per-frame skinned vertex scan is required.
+   if(u.villageNpc){
+    root.updateWorldMatrix(true,true);
+    const radius=Math.max(look.height*1.8,size.length()*look.height/size.y);
+    for(const {mesh} of parts)if(mesh.isSkinnedMesh){
+     const transform=mesh.matrixWorld.clone().invert().multiply(root.matrixWorld);
+     mesh.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,look.height*.5,0),radius).applyMatrix4(transform);
+     mesh.frustumCulled=true;
+    }
+   }
+   model=null;template=null;
    u.body.visible=false;u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
    u.realisticStatus='ready';u.realisticSource=look.model.customNpc?'licensed-custom':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
   }catch(e){
