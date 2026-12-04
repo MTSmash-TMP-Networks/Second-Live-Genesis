@@ -655,7 +655,8 @@ export class FreeWorldView{
    }else if(p.seat){
     g.position.set(...p.seat.position);g.rotation.y=p.seat.yaw;moving=false;
    }else{
-    const pose=a.playerMotion?.frame(now);if(pose){g.position.set(...pose.position);g.rotation.y=pose.yaw;moving=pose.moving;}
+    const rows=this.traffic.predictionRows,height=p.stance==='crouch'?1.12:1.6;
+    const pose=a.playerMotion?.frame(now,q=>!!rows&&freeBlocked(rows,...q,height)||this.traffic.pedestrianBlocked(q,height));if(pose){g.position.set(...pose.position);g.rotation.y=pose.yaw;moving=pose.moving;}
     else{g.position.set(...p.position);g.rotation.y=p.yaw;moving=false;}
    }
    // World position remains continuous; only skeleton/pose work is throttled.

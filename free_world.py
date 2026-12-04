@@ -731,8 +731,12 @@ class FreeWorld:
             self._texture_snapshot_cache[player]=self.own_textures(player)
         return self._texture_snapshot_cache[player]
 
-    def peer_snapshot(self,player):
+    def peer_snapshot(self,player,compact=False):
         now=self.clock()
+        if compact:
+            return [{**{k:r[k] for k in ('slot','position','yaw','stance','life')},
+                     'seat':r.get('seat'),'vehicle':r.get('vehicle'),
+                     'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
                  **self.peer_hit_fields(r,now),'seat':r.get('seat'),'vehicle':r.get('vehicle'),
                  'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
@@ -751,6 +755,7 @@ class FreeWorld:
         peers=self.peer_snapshot(player)
         corrected=corrected or bool(row.pop('vehiclePushed',False))
         out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.snapshot_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
+        out['positionSyncTime']=self.clock()
         if corrected:out['correctionReason']=row.get('correctionReason','authoritative-state')
         if revision<0:
             out['terrain']=self.terrain.doc
@@ -1362,7 +1367,14 @@ class FreeWorld:
             if op=='walk_sync':
                 if row.get('vehicle') or row.get('seat'):return {'resync':True}
                 corrected=self.update(row,data,now);row['seen']=now
-                return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,'correctionReason':row.get('correctionReason') if corrected else None,'peers':[{k:p[k] for k in ('slot','position','yaw','stance','life','seat','vehicle','motionTime','serverTime')} for p in self.peer_snapshot(player)]}
+                return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,
+                        'positionSyncTime':now,'correctionReason':row.get('correctionReason') if corrected else None,
+                        'online':len(self.players),'peers':self.peer_snapshot(player,compact=True)}
+            if op=='observe':
+                # The fast walking lane is the only writer during multiplayer
+                # locomotion. A slow scenery reply must not apply an old input.
+                row['seen']=now
+                return self.snapshot(player,row,data.get('revision'),scene_epoch=data.get('sceneEpoch'))
             if op=='update':
                 corrected=self.update(row,data,now);row['seen']=now
                 return self.snapshot(player,row,data.get('revision'),corrected,scene_epoch=data.get('sceneEpoch'))

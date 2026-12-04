@@ -109,7 +109,7 @@ export class WorldSocketClient{
   }
   const token=headers['X-SecondLive-Token']||'';
   if(this.lease!==data.lease||this.token!==token){this.disconnect();this.lease=data.lease;this.token=token;this.retryAt=0;}
-  if(data.action==='drive_input')return this.dispatch(data,headers);
+  if(data.action==='drive_input'||data.action==='walk_sync')return this.dispatch(data,headers);
   if(this.queuedSnapshots>=4)return Promise.reject(Error('Weltauftraege werden bereits verarbeitet'));
   this.queuedSnapshots++;
   const generation=this.generation;

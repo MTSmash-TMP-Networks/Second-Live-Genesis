@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.91
+
+- Replace the fixed 160 ms peer playback delay with newest confirmed poses and bounded, collision-checked horizontal prediction. Keep real players current at all distances. Separate 20 Hz compact walking updates from read-only 4 Hz world snapshots, retain one in-flight request per lane and drain before actions. Reject stale position corrections and disable TCP Nagle on the world socket.
+- Bound minimap redraw to 20 Hz in Free World without changing scene quality. Add regression checks for immediate peer poses, stale packets, collision guards and read-only world observation.
+
 ## 0.15.90
 
 - Enable passenger boarding at the workshop taxi stand and plan collision-checked road departure; retain driver ownership, explicit destination selection and reach validation.

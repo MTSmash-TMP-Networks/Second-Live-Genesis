@@ -1263,7 +1263,7 @@ async function freeRequest(data,keepalive=false){
  if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1,view:scopeZoom?'scope':'normal'};
  const requestStart=performance.now();
  const j=await worldTransport.request(data,freeTextureHeaders(),keepalive);
- if(data.action==='update'||data.action==='enter')freeRequestMs=performance.now()-requestStart;
+ if(data.action==='update'||data.action==='observe'||data.action==='enter')freeRequestMs=performance.now()-requestStart;
  return j;
 }
 async function loadFreeModel(id,signal){
@@ -1275,9 +1275,12 @@ async function loadFreeTexture(id,signal){
  const r=await fetch('/api/free-world/texture/'+encodeURIComponent(id),{headers:freePrepareHeaders(),credentials:'same-origin',cache:'no-store',signal});
  if(!r.ok)throw Error('Textur nicht verfügbar');return r.blob();
 }
-function applyFreeSnapshot(s,result,initial=false){
+function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(freeState!==s)return;
  const snapshotStart=performance.now();
+ const freshPosition=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
+ if(Number.isFinite(result.positionSyncTime)&&freshPosition&&(!observing||result.corrected))s.lastPositionSyncTime=result.positionSyncTime;
+ const corrected=result.corrected&&freshPosition;
  const previousVehicle=s.vehicle||null,nextVehicle=result.vehicle||null,vehicleChanged=previousVehicle!==nextVehicle;
  const previousCars=new Map((s.vehicles||[]).map(v=>[v.id,v]));
  s.vehicle=nextVehicle;s.vehicleRole=result.vehicleRole||null;s.vehicles=Array.isArray(result.vehicles)?result.vehicles:[];s.simulationTiming=result.simulationTiming||s.simulationTiming;s.navigationWorkers=result.navigationWorkers||s.navigationWorkers;s.snapshotMs=result.snapshotMs??s.snapshotMs;s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);
@@ -1304,15 +1307,15 @@ function applyFreeSnapshot(s,result,initial=false){
  freeView.traffic.syncParking(s.serviceStation?.taxiParking||null);
  const previousSeat=s.seat?.id||null,nextSeat=result.seat?.id||null,seatChanged=previousSeat!==nextSeat;
  s.seat=result.seat||null;
- if(initial||result.life!==s.life||result.corrected||seatChanged||vehicleChanged){
-  const small=!initial&&result.life===s.life&&result.corrected&&!seatChanged&&!vehicleChanged;
+ if(initial||result.life!==s.life||corrected||seatChanged||vehicleChanged){
+  const small=!initial&&result.life===s.life&&corrected&&!seatChanged&&!vehicleChanged;
   const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]];
   const old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);
   s.presentationOffset=small&&Math.hypot(...offset)<.65?offset:[0,0,0];
   const view=small?{yaw:player.yaw,pitch:player.pitch,stance:player.stance,eyeHeight:player.eyeHeight}:{yaw:result.yaw,pitch:0,stance:'walk',eyeHeight:1.65};
   Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0,...view});
   if(!initial&&result.life!==s.life){freeHeld=null;clearControls();$('notice').textContent='Neu gespawnt · kurzer Schutz aktiv';}
-  else if(!initial&&result.corrected&&!seatChanged&&!vehicleChanged){s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';$('notice').textContent='Position korrigiert';}
+  else if(!initial&&corrected&&!seatChanged&&!vehicleChanged){s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';$('notice').textContent='Position korrigiert';}
  }
  if(seatChanged){
   clearControls();freeHeld=null;
@@ -1329,7 +1332,7 @@ function applyFreeSnapshot(s,result,initial=false){
   document.body.classList.toggle('free-driving',!!s.vehicle);
  }
  if(result.terrain)s.terrain=result.terrain;
- s.hp=result.hp;s.life=result.life;s.wounds=result.wounds||[];s.score=result.score;s.online=result.online;s.peers=result.peers||[];s.textures=result.textures||[];
+ s.hp=result.hp;s.life=result.life;s.wounds=result.wounds||[];s.score=result.score;s.online=result.online;const oldPeers=new Map((s.peers||[]).map(p=>[p.slot,p]));s.peers=(result.peers||[]).map(p=>{const old=oldPeers.get(p.slot);return old?.life===p.life&&(old.motionTime>p.motionTime||old.motionTime===p.motionTime&&old.serverTime>p.serverTime)?{...p,position:old.position,yaw:old.yaw,stance:old.stance,seat:old.seat,vehicle:old.vehicle,motionTime:old.motionTime,serverTime:old.serverTime}:p;});s.textures=result.textures||[];
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;s.revision=result.revision;freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);if(freeHeld?.id){const b=s.blocks.find(b=>b.id===freeHeld.id);if(!b||!b.hp||b.version!==freeHeld.version){freeHeld=null;$('notice').textContent='Objekt wurde verändert. Bitte erneut aufnehmen.';}}}
  if(Number.isSafeInteger(result.revision))s.revision=result.revision;
  if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
@@ -1509,7 +1512,7 @@ async function leaveFreeWorld(){
  let left=false;
  try{
   await nextPaint();
-  if(s.pending)await s.pending.catch(()=>{});
+  if(s.pending)await s.pending.catch(()=>{});if(s.walkPending)await s.walkPending.catch(()=>{});
   const result=await freeRequest({action:'leave',lease:s.lease});
   if(freeState!==s)return;
   left=true;
@@ -1565,7 +1568,7 @@ async function freeVehicleAction(action){
  if(entering&&!target||action==='vehicle_exit'&&!s.vehicle)return;
  s.editing=true;
  try{
-  if(s.pending)await s.pending;
+  if(s.pending)await s.pending;if(s.walkPending)await s.walkPending;
   if(freeState!==s||!canPlay())return;
   const life=s.life;applyFreeSnapshot(s,await freeRequest(freeMove(s)));
   if(freeState!==s||s.life!==life||!canPlay())return;
@@ -1576,32 +1579,55 @@ async function freeVehicleAction(action){
  }catch(e){$('notice').textContent=e.message;if(e.status===401)location.reload();}
  finally{s.editing=false;}
 }
+function freeWalkPoll(s,now){
+ if(s.walkPending||now-(s.lastWalkAt??-Infinity)<50)return;
+ s.lastWalkAt=now;
+ const command=freeMove(s);command.action='walk_sync';
+ const p=freeRequest(command).then(result=>{
+  if(freeState!==s||lobbyTransition)return;
+  if(result.resync||result.life!==s.life){s.lastPollAt=-Infinity;return;}
+  s.walkSamples=(s.walkSamples||0)+1;s.walkRtt=performance.now()-now;
+  const fresh=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
+  if(fresh&&Number.isFinite(result.positionSyncTime))s.lastPositionSyncTime=result.positionSyncTime;
+  // Accepted movement is already simulated on the browser. Never reassign it
+  // from an ordinary acknowledgement; correct only a genuinely rejected pose.
+  if(fresh&&result.corrected){
+   s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';
+   const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]],old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);
+   s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];
+   Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});$('notice').textContent='Position korrigiert';
+  }
+  if(Number.isInteger(result.online))s.online=result.online;
+  const poses=new Map((result.peers||[]).map(p=>[p.slot,p]));
+  s.peers=(s.peers||[]).filter(p=>poses.has(p.slot)).map(p=>{const pose=poses.get(p.slot);return pose.life===p.life&&!(p.motionTime>pose.motionTime||p.motionTime===pose.motionTime&&p.serverTime>pose.serverTime)?{...p,...pose}:p;});
+  freeView.syncRemotePlayers(s.peers.filter(p=>!p.vehicle));
+ }).catch(e=>{
+  if(freeState!==s)return;
+  if(e.status===401){location.reload();return;}
+  if(e.status===409)s.lastPollAt=-Infinity;
+ }).finally(()=>{if(s.walkPending===p)s.walkPending=null;});
+ s.walkPending=p;
+}
 function freePoll(){
  const s=freeState;if(!s||lobbyTransition)return;
  const now=performance.now();
- if(s.pending||s.editing){freeControlPoll(s,now);return;}
+ if(s.editing){freeControlPoll(s,now);return;}
  const idle=!canPlay()||!document.hasFocus()||studioOpen;
+ const live=!s.vehicle&&!s.seat&&!idle&&!document.hidden&&s.online>1;
+ // One latest movement request and one read-only world request in flight.
+ // A slow world response no longer prevents dispatching the next live pose.
+ if(live&&(!s.pending||s.pollObserving))freeWalkPoll(s,now);
+ if(s.pending||(!live&&s.walkPending)){freeControlPoll(s,now);return;}
  const interval=freeSnapshotInterval(!!s.vehicle,idle,document.hidden,FREE_LAYOUT.pollMilliseconds);
- const fullDue=now-(s.lastPollAt??-Infinity)>=interval;
- const walkDue=!s.vehicle&&!s.seat&&!idle&&!document.hidden&&s.online>1&&now-(s.lastWalkAt??-Infinity)>=100;
- if(!fullDue&&!walkDue){freeControlPoll(s,now);return;}
- if(fullDue)s.lastPollAt=now;s.lastWalkAt=now;
- // A due snapshot carries the newest controls itself. A separate input lane
- // is needed only between snapshots or while their response is still pending.
- const command=freeMove(s);if(!fullDue)command.action='walk_sync';
- const p=freeRequest(command).then(result=>{
-  if(freeState!==s)return;
-  if(fullDue)applyFreeSnapshot(s,result);
-  else if(!result.resync&&result.life===s.life){
-   s.walkSamples=(s.walkSamples||0)+1;s.walkRtt=performance.now()-now;
-   if(result.corrected){s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]];const old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});$('notice').textContent='Position korrigiert';}
-   const poses=new Map((result.peers||[]).map(p=>[p.slot,p]));s.peers=(s.peers||[]).filter(p=>poses.has(p.slot)).map(p=>{const pose=poses.get(p.slot);return pose.life===p.life?{...p,...pose}:p;});freeView.syncRemotePlayers(s.peers.filter(p=>!p.vehicle));
-  }else s.lastPollAt=-Infinity;
- }).catch(e=>{
+ if(now-(s.lastPollAt??-Infinity)<interval){freeControlPoll(s,now);return;}
+ s.lastPollAt=now;s.pollObserving=live;
+ const command=live?{action:'observe',lease:s.lease,revision:s.revision,life:s.life}:freeMove(s);
+ if(!live)s.lastWalkAt=now;
+ const p=freeRequest(command).then(result=>applyFreeSnapshot(s,result,false,live)).catch(e=>{
   if(freeState!==s)return;
   if(e.status===401||e.status===409||performance.now()-s.lastOK>FREE_LAYOUT.leaseSeconds*1000){location.reload();return;}
   $('notice').textContent='Free World: Verbindung wird wiederhergestellt';
- }).finally(()=>{if(s.pending===p)s.pending=null;});
+ }).finally(()=>{if(s.pending===p){s.pending=null;s.pollObserving=false;}});
  s.pending=p;
 }
 async function freeEdit(op,weapon=null,mode='place'){
@@ -1616,7 +1642,7 @@ async function freeEdit(op,weapon=null,mode='place'){
  if(buildingRemove&&(!freeOwn(aimed)||aimed.model)){if(aimed)$('notice').textContent='Nur eigene Baublöcke können so entfernt werden.';return;}
  s.editing=true;
  try{
-  if(s.pending)await s.pending;
+  if(s.pending)await s.pending;if(s.walkPending)await s.walkPending;
   if(freeState!==s||lobbyTransition||!canPlay())return;
   const life=s.life;
   if(op!=='pulse')applyFreeSnapshot(s,await freeRequest(freeMove(s)));
@@ -1827,7 +1853,7 @@ $('free-texture-upload').onclick=async()=>{
   }finally{bitmap.close?.();}
   if(!blob||blob.size>FREE_LAYOUT.textureBytes)throw Error('Bild konnte nicht auf 256 KiB verkleinert werden');
   if(freeState!==s)return;
-  if(s.pending)await s.pending;
+  if(s.pending)await s.pending;if(s.walkPending)await s.walkPending;
   const r=await fetch('/api/free-world/texture?name='+encodeURIComponent(file.name.slice(0,64)),{method:'POST',cache:'no-store',credentials:'same-origin',headers:{...freeTextureHeaders(),'Content-Type':'image/jpeg','X-SecondLive-World-Lease':s.lease},body:blob});
   const j=await r.json();if(!r.ok)throw Error(j.error||'Texturimport fehlgeschlagen');
   if(freeState!==s)return;
@@ -1838,7 +1864,7 @@ $('free-texture-upload').onclick=async()=>{
 $('free-texture-delete').onclick=async()=>{
  const s=freeState,id=freeTexture;if(!s||s.editing||!id)return;
  s.editing=true;updateFreeUI();
- try{if(s.pending)await s.pending;const j=await freeRequest({action:'texture_delete',lease:s.lease,revision:s.revision,id});applyFreeSnapshot(s,j);$('free-texture-message').textContent='Textur gelöscht.';}
+ try{if(s.pending)await s.pending;if(s.walkPending)await s.walkPending;const j=await freeRequest({action:'texture_delete',lease:s.lease,revision:s.revision,id});applyFreeSnapshot(s,j);$('free-texture-message').textContent='Textur gelöscht.';}
  catch(e){$('free-texture-message').textContent=e.message;}
  finally{s.editing=false;updateFreeUI();}
 };
@@ -2248,7 +2274,7 @@ $('taxi-map-go').onclick=async()=>{
  const s=freeState;if(!ridingTaxi(s)||!taxiSelection||s.editing)return;
  const destination=taxiSelection.slice();s.editing=true;$('taxi-map-go').disabled=true;
  try{
-  if(s.pending)await s.pending;
+  if(s.pending)await s.pending;if(s.walkPending)await s.walkPending;
   if(freeState!==s||!ridingTaxi(s))return;
   applyFreeSnapshot(s,await freeRequest({action:'taxi_destination',lease:s.lease,life:s.life,revision:s.revision,destination}));
   $('taxi-map').close();
@@ -2257,7 +2283,7 @@ $('taxi-map-go').onclick=async()=>{
 function updateMinimap(now,vr=false){
  const hud=$('minimap'),visible=started&&!studioOpen&&!vr&&!posture?.sleeping&&!scopeZoom&&$('phone').hidden;
  hud.hidden=!visible;
- if(!visible||(!freeState&&now-lastMinimap<80))return;lastMinimap=now;
+ if(!visible||now-lastMinimap<(freeState?50:80))return;lastMinimap=now;
  const mapStart=performance.now();
  const map=$('minimap-canvas'),ctx=map.getContext('2d');if(!ctx)return;
  const dpr=Math.min(2,window.devicePixelRatio||1),res=Math.round(192*dpr);

@@ -728,6 +728,12 @@ console.log('Handset boot and app launcher markup checks passed');
  const a=source.indexOf('export class RemotePlayerMotion'),b=source.indexOf('export function villageFallPose',a);
  const Motion=new Function('clamp',source.slice(a,b).replace('export class','class')+';return RemotePlayerMotion;')((v,a,b)=>Math.max(a,Math.min(b,v)));
  const m=new Motion();m.push({position:[0,0,0],yaw:0,motionTime:10,serverTime:10},1000);m.push({position:[.4,0,0],yaw:0,motionTime:10.1,serverTime:10.1},1100);m.push({position:[.8,0,0],yaw:0,motionTime:10.2,serverTime:10.2},1200);
- const p=m.frame(1310);assert.ok(Math.abs(p.position[0]-.6)<.00001);assert.ok(p.moving);
- assert.equal(m.frame(1500).position[0],.8);assert.equal(m.frame(1500).moving,false);
+ const p=m.frame(1200);assert.ok(p.position[0]>=.8,'newest confirmed position is visible immediately');assert.ok(p.moving);
+ const q=m.frame(1240);assert.ok(q.position[0]>.8&&q.position[0]<1.11);
+ assert.ok(m.frame(1500).position[0]<=1.100001);assert.equal(m.frame(1500).moving,false);
+ assert.equal(m.frame(1240,()=>true).position[0],.8,'never predict through a collision');
+ m.push({position:[.8,0,0],yaw:1,motionTime:10.3,serverTime:10.3},1300);assert.equal(m.frame(1300).yaw,1);assert.equal(m.frame(1400).moving,false);
+ m.push({position:[.4,0,0],yaw:0,motionTime:10.1,serverTime:10.4},1400);assert.equal(m.frame(1500).yaw,1,'stale packets never rewind live pose');
+ m.push({position:[1,0,0],yaw:2,motionTime:10.3,serverTime:10.31},1510);assert.equal(m.frame(1510).yaw,2);
+ m.push({position:[.8,0,0],yaw:1,motionTime:10.3,serverTime:10.3},1520);assert.equal(m.frame(1520).yaw,2,'stale same-tick snapshot must not undo corrected pose');
 }
