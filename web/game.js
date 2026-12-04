@@ -1351,6 +1351,13 @@ async function loadFreeTexture(id,signal){
 }
 function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(freeState!==s)return;
+ // A snapshot started before an urgent shot can arrive after its ACK.
+ if(!initial&&Number.isSafeInteger(result.revision)&&result.revision<(s.fastDamageRevision??-1)){
+  s.lastPollAt=-Infinity;return;
+ }
+ if(Number.isSafeInteger(result.revision)&&result.revision>=(s.fastDamageRevision??-1)){
+  s.fastDamageRevision=-1;s.fastDamageEntities?.clear();
+ }
  const snapshotStart=performance.now();
  const freshPosition=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
  if(Number.isFinite(result.positionSyncTime)&&freshPosition&&(!observing||result.corrected))s.lastPositionSyncTime=result.positionSyncTime;
@@ -1413,7 +1420,8 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
  if(Array.isArray(result.scenery))s.scenery=result.scenery;
  if(Array.isArray(result.scenery)||Array.isArray(result.villageRoads))freeView.village.set(s.scenery,s.villageRoads||[]);
- freeView.village.roads.setDamage(result.streetFurniture||{});
+ if(result.streetFurniture)s.streetDamage=result.streetFurniture;
+ freeView.village.roads.setDamage(s.streetDamage||{});
  if(Array.isArray(result.streetObjects))s.streetObjects=result.streetObjects;
  if(result.sceneCollision)s.collisionPacket=result.sceneCollision;
  else if(Number.isSafeInteger(result.sceneEpoch)&&s.collisionPacket?.epoch!==result.sceneEpoch)s.collisionPacket=null;
@@ -1793,6 +1801,69 @@ async function freeEdit(op,weapon=null,mode='place'){
  }catch(e){$('notice').textContent=e.message;if(e.status===401)location.reload();}
  finally{s.editing=false;}
 }
+// A compact, server-confirmed hit changes the visible world immediately.
+// The next full world snapshot remains authoritative for all other players.
+function applyFreeConfirmedShot(s,shot){
+ if(!shot||!Number.isSafeInteger(shot.worldRevision)||shot.worldRevision<=(s.revision??-1))return;
+ const revision=shot.worldRevision,d=shot.worldDamage,key=d?d.kind+':'+d.id:null;
+ s.fastDamageRevision=Math.max(s.fastDamageRevision??-1,revision);
+ s.fastDamageEntities??=new Map();
+ const stale=key&&revision<(s.fastDamageEntities.get(key)??-1);
+ if(key&&!stale)s.fastDamageEntities.set(key,revision);
+ if(d&&!stale){
+  if(d.kind==='building'){
+   const row=s.scenery?.find(r=>r.id===d.id);
+   if(row&&!freeView.village.applyPartDamage(d.id,d.index,d.stage,d.doorOpen)){
+    row.damage??={};row.damage[d.index]=d.stage;
+   }
+  }else if(d.kind==='service'){
+   const view=d.service==='hospital'?freeView.traffic.medical:freeView.traffic.service;
+   view?.applyPartDamage(d.id,d.hp,d.stage,d.impact);
+  }else if(d.kind==='block'){
+   const block=s.blocks?.find(b=>b.id===d.id);
+   if(block&&(d.version??0)>=(block.version??0)){
+    Object.assign(block,{hp:d.hp,cell:d.cell,dims:d.dims,pose:d.pose,version:d.version});
+    freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);
+   }
+  }else if(d.kind==='tree'){
+   const row=s.scenery?.find(r=>r.id===d.id);
+   if(row){const fell=row.hp>0&&d.hp<=0;row.hp=d.hp;
+    if(fell){row.fallYaw=d.fallYaw;row.fallAge=d.fallAge;
+     freeView.village.forest.set(s.scenery.filter(r=>r.kind==='tree'));}
+   }
+  }else if(d.kind==='street'){
+   const row=s.streetObjects?.find(r=>r.id===d.id);if(row)row.hp=d.hp;
+   s.streetDamage??={};if(d.hp<100)s.streetDamage[d.id]=d.hp;else delete s.streetDamage[d.id];
+   freeView.village.roads.setDamage(s.streetDamage);
+  }else if(d.kind==='construction'){
+   const site=s.scenery?.find(r=>r.kind==='construction-site'),part=site?.parts?.find(p=>p.id===d.id);
+   if(part){part.hp=d.hp;if(d.fallSign)part.fallSign=d.fallSign;freeView.village.setConstruction(site);}
+  }else if(d.kind==='vehicle'){
+   const car=s.vehicles?.find(v=>v.id===d.id);if(car){car.hp=d.hp;car.damage=d.damage;}
+  }else if(d.kind==='serviceVehicle'){
+   const vehicle=d.id==='ambulance'?s.ambulance:s.towTruck;if(vehicle)vehicle.hp=d.hp;
+  }
+ }
+ if(!stale&&shot.npcHit){
+  const hit=shot.npcHit,npc=s.npcs?.find(n=>n.slot===hit.slot);
+  if(npc){npc.hp=hit.hp;npc.hitSeq=hit.hitSeq;npc.hitZone=hit.zone;npc.wounds=hit.wounds||[];
+   freeView.sync([...(s.peers||[]).filter(p=>!p.vehicle),...s.npcs]);}
+ }
+ let changed=false;
+ if(!stale&&shot.clearImpactTarget){s.impacts=(s.impacts||[]).filter(m=>m.target!==shot.clearImpactTarget);changed=true;}
+ const mark=shot.impactMark;
+ if(mark&&!stale&&!(s.impacts||[]).some(m=>m.id===mark.id)){
+  s.impacts??=[];s.impacts.push(mark);s.impacts.sort((a,b)=>a.id-b.id);
+  const target=s.impacts.filter(m=>m.target===mark.target);
+  if(target.length>12){
+   const old=new Set(target.slice(0,-12).map(m=>m.id));
+   s.impacts=s.impacts.filter(m=>!old.has(m.id));
+  }
+  if(s.impacts.length>384)s.impacts=s.impacts.slice(-384);
+  changed=true;
+ }
+ if(changed)freeView.syncImpactMarks(s.impacts||[],s.blocks||[],s.scenery||[]);
+}
 async function freePulse(weapon){
  const s=freeState;
  if(!s||(s.shotsInFlight||0)>=MAX_PENDING_SHOTS||s.editing||lobbyTransition||!canPlay()||s.vehicle||s.seat||freeHeld||
@@ -1827,6 +1898,7 @@ async function freePulse(weapon){
    $('notice').textContent='Position korrigiert';
   }
   if(Number.isFinite(result.score))s.score=result.score;
+  applyFreeConfirmedShot(s,result.shot);
   if(result.shot?.impact){
    const point=result.shot.origin.map((v,i)=>v+result.shot.direction[i]*result.shot.distance);
    freeView.effects.burst({x:point[0],y:point[1],z:point[2]});
