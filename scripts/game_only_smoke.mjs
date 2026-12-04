@@ -390,7 +390,12 @@ console.log('Unified inventory and independent 10 cm model / 50 cm block sizing 
 
 assert.ok(ids.includes('free-model-select')&&ids.includes('free-model-upload')&&ids.includes('free-time'));
 assert.ok(game.includes("extra.sourceModel=h.source")&&game.includes("freeView.syncClock(result.dayPhase"));
-assert.ok(game.includes("renderer.shot(weapon,result.shot,freeView.effects)"));
+assert.ok(game.includes("renderer.shot(weapon,{origin,direction:command.direction,"),
+ 'A free-world shot must play its tracer immediately, without awaiting the damage response');
+assert.ok(game.includes("freeView.effects.burst({x:point[0],y:point[1],z:point[2]})"),
+ 'Only an authoritative impact may create hit sparks');
+assert.ok(!game.includes("renderer.shot(weapon,result.shot,freeView.effects)"),
+ 'Delayed server ACKs must not replay the shot animation');
 assert.ok(game.includes("now>=freeHintUntil")&&game.includes("freeNoticeUntil=now+3500"));
 console.log('Free World private model selection, shared damage effects, clock and timed hints checks passed');
 
