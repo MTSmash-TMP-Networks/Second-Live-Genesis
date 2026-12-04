@@ -333,14 +333,14 @@ export class RemotePlayerMotion{
   const stamp=Number.isFinite(p.motionTime)?p.motionTime:received/1000;
   const server=Number.isFinite(p.serverTime)?Math.max(stamp,p.serverTime):stamp;
   const prev=this.sample;
-  if(prev&&stamp<prev.stamp)return;
+  if(prev&&(stamp<prev.stamp||stamp===prev.stamp&&server<prev.server))return;
   if(prev&&stamp===prev.stamp&&p.position.every((v,i)=>v===prev.position[i])&&p.yaw===prev.yaw)return;
   const dt=prev?stamp-prev.stamp:0,dx=prev?p.position[0]-prev.position[0]:0,dz=prev?p.position[2]-prev.position[2]:0,dist=Math.hypot(dx,dz);
   const old=prev?this.frame(received):null;
   this.velocity=dt>=.015&&dt<=.35&&dist<=dt*6.4+.12&&dist>.008?[dx/dt,dz/dt]:[0,0];
   const speed=Math.hypot(...this.velocity);if(speed>6.4)this.velocity=this.velocity.map(v=>v*6.4/speed);
   if(Math.abs(p.position[1]-(prev?.position[1]??p.position[1]))>.12)this.velocity=[0,0];
-  this.sample={stamp,position:p.position.slice(),yaw:p.yaw,received,age:clamp(server-stamp,0,.075)};
+  this.sample={stamp,server,position:p.position.slice(),yaw:p.yaw,received,age:clamp(server-stamp,0,.075)};
   // Only soften a small prediction overshoot. Never hold a newer confirmed
   // pose back behind the old rendered pose, and never smooth teleport/reset.
   const projected=this.frame(received,null,true);
