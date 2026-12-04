@@ -142,10 +142,20 @@ class ServiceDamage:
         return True
 
     def collision(self,position,yaw,amount,now,vehicle=None):
-        from free_traffic import vehicle_solid_intersects, service_contact
+        from free_traffic import car_bounds, vehicle_solid_intersects, service_contact, SolidIndex
         changed=False
         touched=[];removed=[]
-        for service,part in self.parts():
+        # Share the already-built spatial index used by ray hit-testing.
+        # Avoid testing thousands of six-floor hospital parts for each car.
+        topology=self.hit_topology()
+        if topology!=self._hit_topology:
+            self._hit_index=SolidIndex({'bounds':part['bounds'],'service':service,'part':part}
+                                       for service,part in self.parts())
+            self._hit_topology=topology
+        box,size=car_bounds(position,yaw,vehicle)
+        candidates=self._hit_index.nearby(box[0],box[2],box[0]+size[0],box[2]+size[2])
+        for entry in candidates:
+            service,part=entry['service'],entry['part']
             if part.get('hp',100)>0 and vehicle_solid_intersects(position,yaw,part,vehicle):
                 if self.hit_part(service,part,amount,now,persist=False,clear_marks=False):
                     touched.append((service,part))
