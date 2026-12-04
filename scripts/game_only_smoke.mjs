@@ -390,7 +390,12 @@ console.log('Unified inventory and independent 10 cm model / 50 cm block sizing 
 
 assert.ok(ids.includes('free-model-select')&&ids.includes('free-model-upload')&&ids.includes('free-time'));
 assert.ok(game.includes("extra.sourceModel=h.source")&&game.includes("freeView.syncClock(result.dayPhase"));
-assert.ok(game.includes("renderer.shot(weapon,result.shot,freeView.effects)"));
+assert.ok(game.includes("renderer.shot(weapon,{origin,direction:command.direction,"),
+ 'A free-world shot must play its tracer immediately, without awaiting the damage response');
+assert.ok(game.includes("freeView.effects.burst({x:point[0],y:point[1],z:point[2]})"),
+ 'Only an authoritative impact may create hit sparks');
+assert.ok(!game.includes("renderer.shot(weapon,result.shot,freeView.effects)"),
+ 'Delayed server ACKs must not replay the shot animation');
 assert.ok(game.includes("now>=freeHintUntil")&&game.includes("freeNoticeUntil=now+3500"));
 console.log('Free World private model selection, shared damage effects, clock and timed hints checks passed');
 
@@ -417,7 +422,8 @@ console.log('Free World repeat placement and one-shot object handling passed');
 const combinedPulse=new Function('assert',`
  return (async()=>{
  let freeState={life:1,lease:'test',revision:0,editing:false,pending:null},freeHeld=null,lobbyTransition=false;
- let equipped='m16',ammo={m16:2},fireCooldown=0;
+ let equipped='m16',ammo={m16:2},fireCooldown=0,reloadId=null;
+ const MAX_PENDING_SHOTS=8,clipSize={m16:40},FREE_LAYOUT={weaponReach:{m16:120}};
  const FIRE_INTERVAL={m16:.08},canPlay=()=>true,dir=()=>[0,0,-1],freeMove=()=>({action:'update',position:[1,0,2],yaw:0,stance:'walk'}),applyFreeSnapshot=()=>{};
  const audio={play(){}},renderer={shot(){}},freeView={effects:{}},weaponIds=['pistol','rifle','m16'],updateAmmo=()=>{},startReload=()=>{};
  const $=()=>({textContent:'',classList:{add(){},remove(){}}}),setTimeout=()=>{},requests=[];

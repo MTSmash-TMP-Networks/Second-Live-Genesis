@@ -460,6 +460,16 @@ class FreeWorld:
         self._scene_revision=self.revision
         return self._scene_packet
 
+    def visual_revision(self):
+        # A bullet hole or non-destroying wall hit changes presentation HP
+        # and persisted marks, not walk/vehicle collision. Preserve the
+        # shared six-floor collider packet and spatial bins if still fresh.
+        # If any unrelated structural change already made the packet stale,
+        # do not advance its revision: the next snapshot must rebuild it.
+        cached=self._scene_packet is not None and self._scene_revision==self.revision
+        self.revision+=1
+        if cached:self._scene_revision=self.revision
+
     def clear_impacts(self,targets):
         with closing(sqlite3.connect(self.path)) as db,db:
             db.executemany('DELETE FROM free_impacts WHERE target=?',((t,) for t in targets))
@@ -471,7 +481,7 @@ class FreeWorld:
             db.execute('INSERT INTO free_impacts(target,mark) VALUES(?,?)',(target,json.dumps(mark,separators=(',',':'))))
             db.execute('DELETE FROM free_impacts WHERE target=? AND id NOT IN (SELECT id FROM free_impacts WHERE target=? ORDER BY id DESC LIMIT 12)',(target,target))
             db.execute('DELETE FROM free_impacts WHERE id NOT IN (SELECT id FROM free_impacts ORDER BY id DESC LIMIT 384)')
-        self.revision+=1
+        self.visual_revision()
     def impact_snapshot(self):
         with closing(sqlite3.connect(self.path)) as db:
             return [{'id':i,**json.loads(mark)} for i,mark in db.execute('SELECT id,mark FROM free_impacts ORDER BY id')]
@@ -1256,10 +1266,14 @@ class FreeWorld:
         for part in self.village.construction_solids():
             t=prism_ray(origin,direction,part,stop)
             if t<stop:stop=t;boundary_hit=True;construction_hit=(t,part)
-        for part in self.medical.interior_solids():
-            if part.get('hospitalDamage'):continue
-            t=prism_ray(origin,direction,part,stop)
-            if t<stop:stop=t;boundary_hit=True
+        # Damagable hospital surfaces are already in ServiceDamage's
+        # broad-phase index below. Scanning every six-floor native collider
+        # again for each impact made M16 rounds slower than missed shots.
+        # Undamageable doors/geometry still occlude exactly as before.
+        if self.medical.station and math.isfinite(ray_box(origin,direction,*self.medical.station['bounds'],stop)):
+            for part in self.medical.shot_occluders():
+                t=prism_ray(origin,direction,part,stop)
+                if t<stop:stop=t;boundary_hit=True
         service_hit=self.service_damage.hit_test(origin,direction,stop,ray_box)
         if service_hit[0]<stop:stop=service_hit[0];boundary_hit=True
         target_block=None

@@ -14,6 +14,59 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.now = 100.
         self.world = FreeWorld(self.directory.name, lambda: self.now)
 
+    def test_shot_occluders_preserve_doors_without_scanning_damage_cells(self):
+        medical=self.world.medical
+        bounds=lambda x: [[x,0.,0.],[.5,2.,.5]]
+        damage=[{'id':'damage-'+str(i),'bounds':bounds(i*.1),
+                 'hp':100,'hospitalDamage':True} for i in range(2500)]
+        permanent={'id':'permanent','bounds':bounds(5.),'hp':100}
+        furniture={'id':'furniture','bounds':bounds(7.),'hp':100}
+        swing={'id':'swing','bounds':bounds(8.),'hp':100}
+        medical.interior_static=damage+[permanent]
+        medical.interior=[
+            {'id':'damaged','parts':[furniture],'door':{'open':False}},
+            {'id':'swing-door','door':{'open':False}},
+        ]
+        medical.interior_states={
+            'damaged':{'static':damage},
+            'swing-door':{'closed':[swing],'open':[]},
+        }
+        medical.prepare_shot_occluders()
+        def old():return [p['id'] for p in medical.interior_solids()
+                           if not p.get('hospitalDamage')]
+        def new():return [p['id'] for p in medical.shot_occluders()]
+        self.assertEqual(new(),old())
+        self.assertEqual(new(),['permanent','furniture','swing'])
+        self.assertEqual(len(medical._shot_occluder_architecture),1)
+        medical.interior[1]['door']['open']=True
+        self.assertEqual(new(),old())
+        self.assertEqual(new(),['permanent','furniture'])
+        furniture['hp']=0
+        self.assertEqual(new(),old())
+        self.assertEqual(new(),['permanent'])
+
+    def test_cosmetic_bullet_hits_preserve_scene_packet_until_real_destruction(self):
+        world=self.world
+        scene=world.scene_packet()
+        epoch=scene['epoch']
+        shot={'origin':[0.,1.58,0.],'direction':[0.,0.,-1.],'distance':2.}
+        world.record_impact('terrain','terrain','terrain',shot,1)
+        self.assertIs(world.scene_packet(),scene,
+                      'A mark alone must never reassemble all hospital collision bins')
+        self.assertEqual(world._scene_epoch,epoch)
+        service,part=next((service,part) for service,part in world.service_damage.parts()
+                          if part.get('hp',100)==100)
+        world.service_damage.hit_part(service,part,25,self.now)
+        self.assertEqual(part['hp'],75)
+        self.assertIs(world.scene_packet(),scene,
+                      'A surviving wall retains the same physical collision volumes')
+        world.service_damage.hit_part(service,part,100,self.now)
+        self.assertEqual(part['hp'],0)
+        changed=world.scene_packet()
+        self.assertIsNot(changed,scene,
+                         'Actual structural destruction must invalidate the collision grid')
+        self.assertGreater(changed['epoch'],epoch)
+
     def test_scheduled_ticks_and_walk_share_static_index(self):
         world = self.world
         world._simulation_active = True

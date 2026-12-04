@@ -1722,15 +1722,19 @@ export class VehicleServiceView{
    ...(this.stationRow.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])])];
   const key=JSON.stringify([parts.map(p=>[p.id,p.hp]),[...this.stationModels.keys()]]);
   if(this.stationDamageKey===key)return;this.stationDamageKey=key;
-  // Maintaining the 3D support index is expensive for six hospital floors.
-  // Never rebuild it from an unchanged station snapshot or routine poll.
-  this.damageDebris?.syncSupports(parts);
   const previous=this.damageHealth||new Map();
+  // Partial bullets (100 -> 75 -> 50 -> 25 HP) do not change supporting
+  // geometry. A fresh array arrives with each network delta, so its
+  // identity cannot tell us whether the collision topology changed.
+  // Rebuild the 3D support grid only for actual destroy/repair transitions.
+  const supportChanged=!this.damageHealth||parts.some(part=>part.solid&&
+   ((previous.get(part.id)??100)>0)!==((part.hp??100)>0));
+  if(supportChanged)this.damageDebris?.syncSupports(parts);
   for(const part of parts){
    const hp=part.hp??100,old=previous.get(part.id);
    // Snapshot deltas drive the effect for every observer. The initial
    // snapshot only establishes HP, so old damage never replays on entry.
-   if(part.solid&&old!==undefined&&hp<old){this.damageDebris??=new ServiceDamageDebris(this.scene);this.damageDebris.spawn(part,parts);}
+   if(part.solid&&old!==undefined&&hp<old){this.damageDebris??=new ServiceDamageDebris(this.scene);this.damageDebris.spawn(part,parts,part.impact,true);}
    else if(hp>old)this.damageDebris?.repair(part.id);
   }
   this.damageHealth=new Map(parts.map(p=>[p.id,p.hp??100]));

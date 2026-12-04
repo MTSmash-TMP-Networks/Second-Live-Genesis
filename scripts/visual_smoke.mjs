@@ -1,6 +1,7 @@
 // Runs against actual Three.js math and meshes during Docker build, without a GPU.
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import * as THREE from 'three';
 import { DECOR, pillowGeometry, quiltGeometry, hotelDrape, fitDecor, buildRoomDecor } from './room_decor.js';
 import { ShotEffects } from './shotfx.js';
@@ -904,8 +905,18 @@ console.log('NPC regional reactions, reversible pose overlays and extended Free 
  marks.syncWorld([impact],()=>[]);assert.equal(marks.live.size,0);
  marks.syncWorld([impact],resolve);assert.equal(marks.live.size,1);
  marks.clearWorld();assert.equal(marks.live.size,0);
+ const burst=Array.from({length:14},(_,i)=>({...impact,id:100+i}));
+ marks.syncWorld(burst,resolve);
+ assert.ok(marks.live.size>=1&&marks.live.size<=2,
+  'An impact event cannot raycast all fourteen original facades in one main-thread turn');
+ assert.equal(marks.live.size+marks.worldPending.size,burst.length,
+  'Every confirmed hit remains queued or already projected');
+ for(let i=0;i<20&&marks.worldPending.size;i++)marks.stepWorld(0);
+ assert.equal(marks.live.size,burst.length,'Original-model decals eventually project without disappearing');
+ assert.equal(marks.worldPending.size,0);
+ marks.syncWorld([],resolve);assert.equal(marks.live.size,0);
 }
-console.log('Free World hotel-style projected impacts, extended-distance surface projection and cleanup passed');
+console.log('Free World hotel-style projected impacts, bounded per-frame raycasts and cleanup passed');
 
 {
  // Building surfaces, decal masks and shadow materials must never apply
@@ -2623,3 +2634,47 @@ console.log('Native shop measured ceiling lighting uses existing bounded light p
  nature.clear();
 }
 console.log('Hiking paths are clipped to the actual road/shoulder and village pavement footprints, including rain and junctions');
+
+{
+ // The actual production game handler (not a rewritten mock) must accept a
+ // bounded burst while the first hit still waits for the server. Missing
+ // shots do not run a 28MB scene poll. Late ACKs never add a second tracer
+ // or consume a second round; a definite 429 refunds the local prediction.
+ const source=readFileSync(existsSync('web/game.js')?'web/game.js':'game.js','utf8');
+ const start=source.indexOf('async function freePulse(weapon){'),end=source.indexOf('function freePrimary(){',start);
+ assert.ok(start>0&&end>start,'Real free-world fire handler must exist');
+ const pending=[],s={life:1,editing:false,seat:null,vehicle:null,shotsInFlight:0};
+ const ammo={m16:40},effects={bursts:[],burst(point){this.bursts.push(point);}},tracers=[],sounds=[];
+ const cross={classList:{add(){},remove(){}}},notice={textContent:''};
+ let reloads=0;
+ const sandbox={
+  freeState:s,freeHeld:null,lobbyTransition:false,canPlay:()=>true,equipped:'m16',ammo,clipSize:{m16:40},
+  player:{x:0,y:0,z:0,stance:'walk',yaw:0},freeMove:()=>({position:[0,0,0],stance:'walk',yaw:0,life:1,lease:'test'}),
+  dir:()=>[0,0,-1],FIRE_INTERVAL:{m16:.08},FREE_LAYOUT:{weaponReach:{m16:120}},
+  renderer:{shot(...args){tracers.push(args);}},freeView:{effects},audio:{play(...args){sounds.push(args);}},
+  weaponIds:['pistol','rifle','m16'],updateAmmo(){},startReload(){reloads++;},$:(id)=>id==='cross'?cross:notice,
+  setTimeout,performance,location:{reload(){throw Error('Unexpected game reload');}},
+  freeRequest(cmd){return new Promise((resolve,reject)=>pending.push({cmd,resolve,reject}));}
+ };
+ runInNewContext('const MAX_PENDING_SHOTS=8;let fireCooldown=0;let reloadId=null;'+source.slice(start,end)+';this.trigger=freePulse;',sandbox);
+ const jobs=Array.from({length:8},()=>sandbox.trigger('m16'));
+ assert.equal(s.shotsInFlight,8,'A pending impact cannot stop the remaining bounded burst');
+ assert.equal(pending.length,8,'All eight independently aimed shots must reach the transport');
+ assert.equal(tracers.length,8,'All muzzle/tracer animations begin on trigger, not late server ACK');
+ assert.equal(ammo.m16,32,'Each trigger reserves exactly one round');
+ assert.equal(await sandbox.trigger('m16'),false,'Ninth outstanding shot must be backpressured');
+ assert.equal(pending.length,8);
+ for(let i=0;i<8;i++)pending[i].resolve({life:1,position:[0,0,0],positionSyncTime:i+1,score:0,
+  shot:{origin:[0,1.58,0],direction:[0,0,-1],distance:5,impact:i%2===0},notice:''});
+ assert.ok((await Promise.all(jobs)).every(Boolean));
+ assert.equal(s.shotsInFlight,0);
+ assert.equal(tracers.length,8,'ACK does not spawn a duplicate tracer');
+ assert.equal(effects.bursts.length,4,'Only confirmed impacts spawn sparks');
+ assert.equal(ammo.m16,32,'ACK does not consume ammunition twice');
+ assert.equal(reloads,0);
+ const denied=sandbox.trigger('m16');
+ pending.at(-1).reject(Object.assign(Error('Cooldown'),{status:429}));
+ await denied;
+ assert.equal(ammo.m16,32,'Only an explicitly rejected 429 restores the locally reserved round');
+}
+console.log('Real M16 handler: independent bounded trigger cadence, immediate tracer, authoritative impact and exact ammo accounting passed');

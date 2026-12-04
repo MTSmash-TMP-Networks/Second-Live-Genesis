@@ -1523,6 +1523,10 @@ class GameOnlyTest(unittest.TestCase):
                         'hp':100,'solid':True,'constructionTile':True,'cabinTile':True}
             item={'id':'hospital-module:test','door':{'open':False,'enabled':True,'triggers':[]}}
             med.interior=[item];med.interior_states={item['id']:{'closed':[panel(-90.7)],'open':[panel(-88.)]}}
+            # This synthetic fixture replaces the real authored modules
+            # after world construction. Refresh the eagerly prepared hit
+            # occluders, just as a newly loaded layout does on startup.
+            med.prepare_shot_occluders()
             _,closed=world.pulse('shooter',row,{'weapon':'pistol','direction':[1.,0.,0.]},100.)
             self.assertNotIn('npcHit',closed);self.assertEqual(npc['hp'],100)
             self.assertAlmostEqual(closed['distance'],3.)

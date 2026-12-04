@@ -114,11 +114,11 @@ export class ImpactMarks {
 /** Shared world decals use the hotel textures/geometry on the actual visible
  * surface near the server-confirmed contact. They are never camera billboards. */
 export class FreeWorldImpactMarks extends ImpactMarks{
-  constructor(){super();this.worldSignatures=new Map();}
+  constructor(){super();this.worldSignatures=new Map();this.worldPending=new Map();}
   forgetWorld(id){
     const mesh=this.live.get(id);
     if(mesh?.userData.ownedImpactMaterial)mesh.material.dispose();
-    this.forget(id);this.worldSignatures.delete(id);
+    this.forget(id);this.worldSignatures.delete(id);this.worldPending.delete(id);
   }
   syncWorld(marks,resolve){
     const wanted=new Set(marks.map(m=>m.id));
@@ -128,14 +128,27 @@ export class FreeWorldImpactMarks extends ImpactMarks{
       if(!candidates.length){this.forgetWorld(mark.id);continue;}
       const signature=JSON.stringify([mark,candidates.map(t=>[t.root.uuid,t.version||''])]);
       const prior=this.worldSignatures.get(mark.id);
-      if(prior===signature&&(!this.live.has(mark.id)||this.live.get(mark.id).parent))continue;
+      if(prior===signature&&(this.worldPending.has(mark.id)||!this.live.has(mark.id)||this.live.get(mark.id).parent))continue;
       this.forgetWorld(mark.id);this.worldSignatures.set(mark.id,signature);
+      this.worldPending.set(mark.id,{mark,candidates});
+    }
+    // A hit on an original multi-mesh facade must never block the whole
+    // authoritative snapshot while hundreds of old decals are raycast.
+    // Always install the first new mark, then process at most two per frame.
+    this.stepWorld();
+  }
+  stepWorld(budgetMs=1.5){
+    const started=performance.now();let processed=0;
+    for(const [id,{mark,candidates}] of this.worldPending){
+      if(processed>=2||processed&&performance.now()-started>=budgetMs)break;
+      this.worldPending.delete(id);processed++;
       const d=v(mark.direction).normalize();
       if(d.lengthSq()<.5||!Number.isFinite(mark.distance))continue;
-      // Imported facade geometry can be inset from the authoritative collision shell.
+      // Imported facade geometry can be inset from authoritative collision.
       this.ray.set(v(mark.origin),d);this.ray.near=Math.max(.005,mark.distance-1.2);this.ray.far=mark.distance+1.2;
       let best=null,target=null;
       for(const t of candidates){
+        if(!t.root.visible)continue;
         t.root.updateWorldMatrix(true,true);
         const hit=this.ray.intersectObjects(meshes(t.root),false).find(h=>h.face&&(!t.accept||t.accept(h.point)));
         if(hit&&(!best||hit.distance<best.distance)){best=hit;target=t;}
@@ -146,5 +159,5 @@ export class FreeWorldImpactMarks extends ImpactMarks{
       if(mesh){target.decorate?.(mesh);this.live.set(mark.id,mesh);}
     }
   }
-  clearWorld(){for(const id of this.worldSignatures.keys())this.forgetWorld(id);}
+  clearWorld(){for(const id of [...this.worldSignatures.keys()])this.forgetWorld(id);this.worldPending.clear();}
 }

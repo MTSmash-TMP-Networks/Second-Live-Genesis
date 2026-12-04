@@ -101,7 +101,8 @@ class ServiceDamage:
 
     def hit_part(self,service,part,damage,now,point=None,direction=None):
         if part.get('hp',100)<=0:return False
-        part['hp']=max(0,part.get('hp',100)-max(1,int(damage)))
+        old_hp=part.get('hp',100)
+        part['hp']=max(0,old_hp-max(1,int(damage)))
         part['stage']=part_stage(part['hp'])
         # Transient server-confirmed contact, carried by the same HP snapshot
         # to every observer. It is not persisted/replayed after a reconnect.
@@ -111,7 +112,9 @@ class ServiceDamage:
                             'strength':min(2.,max(.5,damage/40.))}
         else:part.pop('impact',None)
         self.repair_due[part['id']]=now+BUILDING_REPAIR_DELAY
-        self.save(service,[part]);self.world.revision+=1
+        self.save(service,[part])
+        if old_hp>0 and part['hp']>0:self.world.visual_revision()
+        else:self.world.revision+=1
         if not part['hp']:self.world.clear_impacts([part['id']])
         maintenance=getattr(self.world,'maintenance',None)
         if maintenance:maintenance.damaged('service:'+part_group(part),now)

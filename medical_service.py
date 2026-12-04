@@ -238,6 +238,7 @@ class MedicalService:
             self.interior_static.append(part)
         self.interior_parts=self.interior_static+[p for row in self.interior
             for p in (*row.get('parts',()),*row.get('structureParts',()))]
+        self.prepare_shot_occluders()
         if self.station:
             for part in self.station['parts']:
                 if part.get('solid'):repair_metadata(part,self.station,self.interior_profile)
@@ -261,6 +262,33 @@ class MedicalService:
             else:
                 solids.extend(state['open' if row.get('door',{}).get('open') else 'closed'])
         return solids
+
+    def prepare_shot_occluders(self):
+        # Build at map initialization, never on the first player-triggered
+        # shot. Door open/closed state and HP stay live as part references.
+        rows=[]
+        for row in self.interior:
+            state=self.interior_states[row['id']]
+            if 'static' in state:
+                rows.append((row,tuple(p for p in (*state['static'],*row['parts'])
+                                            if not p.get('hospitalDamage')),None))
+            else:rows.append((row,(),state))
+        self._shot_occluder_rows=rows
+        self._shot_occluder_architecture=tuple(p for p in self.interior_static
+                                                if not p.get('hospitalDamage'))
+
+    def shot_occluders(self):
+        """Only native undamageable doors/surfaces obstruct this prepass.
+        Destructible hospital surfaces are raycast by ServiceDamage's BVH.
+        """
+        for p in self._shot_occluder_architecture:
+            if p.get('hp',100)>0:yield p
+        for row,unindexed,state in self._shot_occluder_rows:
+            if state is None:
+                for p in unindexed:
+                    if p.get('hp',100)>0:yield p
+            else:
+                yield from state['open' if row.get('door',{}).get('open') else 'closed']
 
     def repair_route(self,part):
         from hospital_damage import measured_repair_route
