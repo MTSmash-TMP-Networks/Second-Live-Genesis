@@ -23,7 +23,9 @@ export class WorldTransport{
  }
  fail(reason){
   this.disabled=true;this.mode='direkt';this.worker?.terminate();this.worker=null;
-  this.direct.disconnect(reason);this.fastDirect.disconnect(reason);
+  // A slow/crashed snapshot worker must NOT tear down the independent fast
+  // steering/walking/shot WebSocket. Disconnect it only on an explicit exit.
+  this.direct.disconnect(reason);
   for(const entry of this.pending.values()){
    clearTimeout(entry.timer);entry.reject(Error(reason));
   }
@@ -103,5 +105,5 @@ export class WorldTransport{
   }
   return result.value;
  }
- close(){this.fail('Netzwerk-Worker beendet');}
+ close(){this.fail('Netzwerk-Worker beendet');this.fastDirect.disconnect('Spielsitzung beendet');}
 }
