@@ -6,6 +6,8 @@ const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
 const worldLoading=new WorldLoadingOverlay(document);
+function bootPhase(value,message){$('phone-boot-progress').value=value;$('phone-boot-status').textContent=message;}
+function finishPhoneBoot(){$('phone-boot').setAttribute('aria-busy','false');$('phone-boot').hidden=true;}
 const worldPreloader=new WorldPreloader({onBackground:progress=>{
  const node=$('world-preload-status');if(!node)return;
  node.hidden=!started||!!freeState||!!lobbyState||lobbyTransition||progress.phase==='paused'||progress.phase==='error'||progress.phase==='ready'&&!worldPreloader.completed.size;
@@ -990,7 +992,7 @@ function allowedPhonePage(page,playing,editing){
 function showPhonePage(page){
  page=allowedPhonePage(page,started,studioOpen);
  for(const [key,id] of Object.entries(phonePages))$(id).hidden=key!==page;
- $('phone').hidden=false;
+ $('phone').hidden=false;$('phone').dataset.page=page;$('phone-nav-title').textContent=({welcome:'',character:'',home:'',world:'Welt',settings:'Einstellungen',models:'3D-Modelle',inventory:'Inventar',free:'Free World',flashlight:'Licht',sms:'SMS'})[page]||'';
  $('closephone').hidden=!started||studioOpen;$('phone-home').hidden=!started||studioOpen;
  if(page==='settings'||page==='welcome')$(page==='settings'?'settings-graphics':'login-graphics').append($('phone-graphics'));
  $('free-inventory-items').hidden=!freeState;if(page==='free'){updateFreeUI();if(freeState)void freeRefreshModelLibrary();}
@@ -2535,11 +2537,12 @@ function changeProfile(){sessionStorage.setItem('sl_quality',qualityChoice.value
 qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListener('change',changeProfile);
 (async()=>{
   try{
-    const health=await fetch('/api/health',{cache:'no-store'}).then(r=>r.json());protectedGame=health.requires_game_token===true; personalWorld=health.personal_world===true;lobbyEnabled=health.hotel_lobby===true;freeEnabled=health.free_world===true;$('phone-app-free').hidden=!freeEnabled;accountsEnabled=health.accounts===true; $('game-auth').hidden=!protectedGame;$('account-access').hidden=!accountsEnabled;$('start').hidden=accountsEnabled;setAuthMode('login');authButtons();
+    bootPhase(1,'Verbindung zum Spielserver');
+    const health=await fetch('/api/health',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Spielserver: HTTP '+r.status);return r.json();});protectedGame=health.requires_game_token===true; personalWorld=health.personal_world===true;lobbyEnabled=health.hotel_lobby===true;freeEnabled=health.free_world===true;$('phone-app-free').hidden=!freeEnabled;accountsEnabled=health.accounts===true; $('game-auth').hidden=!protectedGame;$('account-access').hidden=!accountsEnabled;$('start').hidden=accountsEnabled;setAuthMode('login');authButtons();
     const q=qualityChoice.value==='auto'?(matchMedia('(pointer:coarse)').matches||innerWidth<800?'1k':'2k'):qualityChoice.value;
-    worldLoading.open('Second Live wird geladen');worldLoading.update({phase:'Hotel und Grafik werden vorbereitet',detail:'Originaldateien werden geladen.'});
+    bootPhase(2,'Grafik und Hotel werden vorbereitet');
     await nextPaint();
-    renderer=new RoomRenderer(canvas,q,lightChoice.value,t=>{status.textContent=t;worldLoading.update({phase:'Hotel und Grafik werden vorbereitet',detail:t});});
+    renderer=new RoomRenderer(canvas,q,lightChoice.value,t=>{status.textContent=t;$('phone-boot-status').textContent=t;});
     await renderer.load(spec,objects);
     for(const id of weaponIds){
       const img=$('photo-'+id),fallback=$('fallback-'+id),url=renderer.previewPaths?.[id]||renderer.photoPaths?.[id];
@@ -2548,12 +2551,12 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
     $('m16-credit').textContent=renderer.m16Credit||'Lokale Spielrequisite';
     for(const id of weaponIds){ $('model-'+id).textContent=renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell'; }
     $('realismstatus').textContent=(freeEnabled?'Live-Fensterausblick auf die Free World':'Fensterausblick: neutraler Himmel')+' · Hotelzimmer: modellierte Stoffe und Möbel'+' · Tür: '+(renderer.realismStatus?.door==='ready'?'Originalmodell':'Lokale Kassettentür')+' · Hände: '+(renderer.realismStatus?.hands==='ready'?'WebXR-Originalmodelle':'Modell nicht vollständig verfügbar');
-    status.textContent='Rapier-Physik wird geladen …';
+    status.textContent='Rapier-Physik wird geladen …';bootPhase(3,'Physik und Sitzung werden vorbereitet');
     physicsWorld=await RoomPhysics.create(room.filter(o=>!movableDecor(o.surfaceId)),spec);
     status.textContent='Fotomaterialien und Rapier-Physik bereit';
     graphicsReady=true;$('start').disabled=false;authButtons();
     if(accountsEnabled){try{if(protectedGame)token=$('token').value;applyAccount(await api('/api/account',{action:'profile'}));showAccountResume();}catch(e){if(e.status!==401)console.warn('Konto:',e.message);}}else renderer.setCharacter({avatar:DEFAULT_CHARACTER});
     framePacer.reset();renderer.setLoop(frame);setupXR();
-    worldLoading.close();
-  }catch(e){console.error(e);status.textContent='Grafik konnte nicht geladen werden: '+e.message;$('error').hidden=false;$('error').textContent='WebGL 2 oder lokale Grafikdateien fehlen. Bitte Docker-Build und Browser prüfen.';if(await worldLoading.retry(e,{retryLabel:'Erneut laden',cancelLabel:'Schließen'}))location.reload();worldLoading.close();}
+    bootPhase(4,'Bereit');finishPhoneBoot();
+  }catch(e){finishPhoneBoot();worldLoading.open('Second Live konnte nicht starten');console.error(e);status.textContent='Grafik konnte nicht geladen werden: '+e.message;$('error').hidden=false;$('error').textContent='WebGL 2 oder lokale Grafikdateien fehlen. Bitte Docker-Build und Browser prüfen.';if(await worldLoading.retry(e,{retryLabel:'Erneut laden',cancelLabel:'Schließen'}))location.reload();worldLoading.close();}
 })();
