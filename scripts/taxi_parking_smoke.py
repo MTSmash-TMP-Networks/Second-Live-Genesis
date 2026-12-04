@@ -49,7 +49,7 @@ class TaxiParkingTest(unittest.TestCase):
                 self.assertEqual(taxi['position'],parking['position'])
                 self.assertEqual(taxi['yaw'],parking['yaw'])
                 self.assertEqual(taxi['kind'],'taxi')
-                self.assertFalse(traffic.taxi_available(taxi),'Keep the original player-drivable waiting taxi')
+                self.assertTrue(traffic.taxi_available(taxi),'The waiting NPC taxi accepts a passenger')
                 self.assertEqual(world.window_snapshot()['serviceStation']['taxiParking'],parking)
                 b,s=parking['bounds'];fit=station['modelFit']['workshop']
                 native_rear=station['origin'][2]+fit['center'][2]+fit['size'][2]/2
@@ -84,6 +84,20 @@ class TaxiParkingTest(unittest.TestCase):
                 taxi['position']=[0.,.085,135.]
                 self.assertTrue(service.reserved([b[0]+.5,0.,b[2]+.5],[1.,2.,1.]))
                 print(label, 'workshop',station['origin'], 'taxi',parking['position'], 'road',parking['entry'])
+
+    def test_waiting_taxi_boards_without_replacing_driver(self):
+        from game_accounts import DEFAULT_AVATAR
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.)
+            traffic=world.traffic;taxi=traffic.cars['car-11']
+            session=world.enter('rider',{'slot':0,'nickname':'Rider','avatar':DEFAULT_AVATAR})
+            row=world.players['rider'];row['position']=traffic.service.station['taxiParking']['pickup'][:]
+            traffic.ride(world,'rider',row,{'id':taxi['id']},100.)
+            self.assertEqual(row['vehicleRole'],'passenger')
+            self.assertTrue(taxi['npc']);self.assertTrue(taxi['taxiWait']);self.assertIsNone(taxi['owner'])
+            self.assertTrue(taxi['parked'])
+            traffic.release('rider',row,100.)
+            self.assertTrue(traffic.taxi_available(taxi))
 
     def test_occupied_apron_is_skipped_without_removing_scenery(self):
         with tempfile.TemporaryDirectory() as tmp:
