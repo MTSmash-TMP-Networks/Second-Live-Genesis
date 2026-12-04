@@ -1296,7 +1296,8 @@ class FreeWorld:
         # broad-phase index below. Scanning every six-floor native collider
         # again for each impact made M16 rounds slower than missed shots.
         # Undamageable doors/geometry still occlude exactly as before.
-        if self.medical.station and math.isfinite(ray_box(origin,direction,*self.medical.station['bounds'],stop)):
+        occluder_bounds=getattr(self.medical,'_shot_occluder_bounds',None)
+        if occluder_bounds and math.isfinite(ray_box(origin,direction,*occluder_bounds,stop)):
             for part in self.medical.shot_occluders():
                 t=prism_ray(origin,direction,part,stop)
                 if t<stop:stop=t;boundary_hit=True
