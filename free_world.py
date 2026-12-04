@@ -731,6 +731,12 @@ class FreeWorld:
             self._texture_snapshot_cache[player]=self.own_textures(player)
         return self._texture_snapshot_cache[player]
 
+    def peer_snapshot(self,player):
+        now=self.clock()
+        return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
+                 **self.peer_hit_fields(r,now),'seat':r.get('seat'),'vehicle':r.get('vehicle'),
+                 'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
+
     def snapshot(self,player,row,revision=-1,corrected=False,notice='',scene_epoch=None):
         snapshot_start=time.perf_counter()
         # Revision is an optional cache hint, not a prerequisite for any
@@ -742,9 +748,10 @@ class FreeWorld:
         vehicle_notice=row.pop('vehicleNotice','')
         if not notice:notice=vehicle_notice
         wall_time=self.day.wall()
-        peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},**self.peer_hit_fields(r,self.clock()),'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
+        peers=self.peer_snapshot(player)
         corrected=corrected or bool(row.pop('vehiclePushed',False))
         out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.snapshot_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
+        if corrected:out['correctionReason']=row.get('correctionReason','authoritative-state')
         if revision<0:
             out['terrain']=self.terrain.doc
             out['terrainVisual']=self.terrain.visual_packet()
@@ -863,15 +870,19 @@ class FreeWorld:
             p=self.village.structure.parts.get(seat['id']);x,y,z=seat['position']
             if not p or p['hp']<=0 or self.village.walk_height(x,z)<y-.005:
                 self.stand(row,now,True)
-    def blocked(self,p,height=1.6):
+    def blocked(self,p,height=1.6,solids=None):
         if abs(p[0])>L['half']-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
         b,s=self.body_box(p,height)
         if self.traffic.walk_blocked(p,height):return True
-        rows=self.collision_solids() if getattr(self,'_simulating',False) else self.solid_rows()
+        rows=solids if solids is not None else self.collision_solids() if getattr(self,'_simulating',False) else self.solid_rows()
         return any(walker_overlap(b,s,o) for o in nearby_solids(rows,b,s,.001))
     def update(self,row,data,now):
-        if row.pop('vehiclePushed',False):return True
-        if type(data.get('life')) is not int or data['life']!=row['life']:return True
+        row.pop('correctionReason',None)
+        def reject(reason):
+            row['correctionReason']=reason
+            return True
+        if row.pop('vehiclePushed',False):return reject('vehicle-contact')
+        if type(data.get('life')) is not int or data['life']!=row['life']:return reject('life')
         if row.get('vehicle'):
             player=next((key for key,r in self.players.items() if r is row),None)
             if row.get('vehicleRole')=='passenger':
@@ -891,16 +902,20 @@ class FreeWorld:
         row['weapon']=weapon
         elapsed=min(1.5,max(.05,now-row['move_at']));old=row['position']
         height=1.12 if stance=='crouch' else 1.6
-        if math.hypot(p[0]-old[0],p[2]-old[2])>elapsed*6.4+.48 or abs(p[1]-old[1])>elapsed*9+.5 or self.blocked(p,height):return True
+        if math.hypot(p[0]-old[0],p[2]-old[2])>elapsed*6.4+.48 or abs(p[1]-old[1])>elapsed*9+.5:return reject('movement-limit')
+        # Reuse the same solid list for the endpoint and swept path, rather
+        # than rebuilding building collision rows for every 20 cm sample.
+        solids=list(self.solid_rows())
+        if self.blocked(p,height,solids):return reject('endpoint-collision')
         # Client locomotion, bounded on the host; sample the swept path as well.
         steps=max(1,min(48,math.ceil(math.dist(old,p)/.20)))
         if abs(old[1]-p[1])<.025:
             for i in range(1,steps):
                 q=[a+(b-a)*i/steps for a,b in zip(old,p)]
                 ground=self.terrain.height(q[0],q[2])
-                if ground-q[1]>.20:return True
+                if ground-q[1]>.20:return reject('terrain-step')
                 q[1]=max(q[1],ground)
-                if self.blocked(q,height):return True
+                if self.blocked(q,height,solids):return reject('path-collision')
         row.update(position=[round(x,4) for x in p],yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
         return False
     def validate_placement(self,row,cell,dims,pose,exclude=None):
@@ -1344,6 +1359,10 @@ class FreeWorld:
                     need(db.execute('DELETE FROM textures WHERE id=? AND owner=?',(i,player)).rowcount==1,'Textur nicht vorhanden',404)
                 self._texture_snapshot_cache.pop(player,None)
                 row['seen']=now;return self.snapshot(player,row,data.get('revision'),scene_epoch=data.get('sceneEpoch'))
+            if op=='walk_sync':
+                if row.get('vehicle') or row.get('seat'):return {'resync':True}
+                corrected=self.update(row,data,now);row['seen']=now
+                return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,'correctionReason':row.get('correctionReason') if corrected else None,'peers':[{k:p[k] for k in ('slot','position','yaw','stance','life','seat','vehicle','motionTime','serverTime')} for p in self.peer_snapshot(player)]}
             if op=='update':
                 corrected=self.update(row,data,now);row['seen']=now
                 return self.snapshot(player,row,data.get('revision'),corrected,scene_epoch=data.get('sceneEpoch'))

@@ -324,6 +324,33 @@ export class VillageNpcMotion {
   return {position,yaw:heading,moving:this.walking,speed:this.speed,playback:clamp(this.speed/1.35,.8,1.5),delta:step};
  }
 }
+// Players have their own network timeline; never synchronize it to delayed
+// NPC/traffic playback. Interpolate the confirmed poses with a short jitter
+// buffer. Hold rather than extrapolate through an unknown wall or doorway.
+export class RemotePlayerMotion{
+ constructor(){this.samples=[];this.offset=null;this.last=null;this.delay=.16;}
+ push(p,received){
+  const stamp=Number.isFinite(p.motionTime)?p.motionTime:received/1000;
+  const server=Number.isFinite(p.serverTime)?Math.max(stamp,p.serverTime):stamp;
+  const prev=this.samples.at(-1),offset=server-received/1000;
+  if(prev&&stamp<=prev.stamp)return;
+  if(prev&&(stamp-prev.stamp>1.5||Math.hypot(...p.position.map((v,i)=>v-prev.position[i]))>8)){this.samples=[];this.offset=null;}
+  this.offset=this.offset===null?offset:Math.max(this.offset-.01,Math.min(this.offset+.02,offset));
+  this.samples.push({stamp,position:p.position.slice(),yaw:p.yaw});
+  while(this.samples.length>16)this.samples.shift();
+ }
+ frame(now){
+  const rows=this.samples,last=rows.at(-1);if(!last)return null;
+  const time=now/1000+this.offset-this.delay;
+  while(rows.length>2&&rows[1].stamp<=time)rows.shift();
+  const a=rows[0],b=rows[1]||a,span=b.stamp-a.stamp;
+  const t=span>0?clamp((time-a.stamp)/span,0,1):0;
+  const position=a.position.map((v,i)=>v+(b.position[i]-v)*t);
+  const yaw=a.yaw+Math.atan2(Math.sin(b.yaw-a.yaw),Math.cos(b.yaw-a.yaw))*t;
+  const moving=span>0&&time<=b.stamp+.06&&Math.hypot(b.position[0]-a.position[0],b.position[2]-a.position[2])>.015;
+  return {position,yaw,moving};
+ }
+}
 export function villageFallPose(age,side=1,duration=.78){
  const t=clamp(age/Math.max(.1,duration),0,1),e=t*t*(3-2*t),bounce=t===1?0:Math.sin(Math.PI*t)*.035;
  return {tilt:side*Math.PI/2*e,lift:.19*e+bounce,fallen:t===1};

@@ -75,6 +75,7 @@ function updatePerformanceHud(now,jsMs){
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms | Netzwerk '+worldTransport.mode+' | JSON '+worldTransport.decodeMs.toFixed(1)+' ms',
   'Welt-Nutzdaten ('+(worldTransport.snapshotKind==='delta'?'Änderungen':'Abgleich')+'): '+(worldTransport.snapshotBytes===null?'unbekannt':(worldTransport.snapshotBytes/1024).toFixed(1)+' KiB')+' | geschätzt '+(worldTransport.snapshotRate/1024).toFixed(1)+' KiB/s (ohne Assets und Header)',
+  'Spieler-Sync: '+(freeState.walkSamples||0)+' kompakte Pakete | '+Math.round(freeState.walkRtt||0)+' ms | Korrekturen '+(freeState.correctionCount||0)+' | Grund: '+(freeState.correctionReason||'–'),
   'Browser CPU: '+(navigator.hardwareConcurrency||'?')+' logische CPUs',
   ...(()=>{const w=freeState.navigationWorkers;return w?['Server-Navigation: '+w.activeProcesses+'/'+w.configured+' Prozesse genutzt | Wartend '+w.pending+' | Fertig '+w.completed+' | Fallback '+w.fallbacks+' | Fehler '+w.failed+' | Letzter '+w.lastJobMs+' ms']:[];})(),
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),
@@ -1311,7 +1312,7 @@ function applyFreeSnapshot(s,result,initial=false){
   const view=small?{yaw:player.yaw,pitch:player.pitch,stance:player.stance,eyeHeight:player.eyeHeight}:{yaw:result.yaw,pitch:0,stance:'walk',eyeHeight:1.65};
   Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0,...view});
   if(!initial&&result.life!==s.life){freeHeld=null;clearControls();$('notice').textContent='Neu gespawnt · kurzer Schutz aktiv';}
-  else if(!initial&&result.corrected&&!seatChanged&&!vehicleChanged)$('notice').textContent='Position korrigiert';
+  else if(!initial&&result.corrected&&!seatChanged&&!vehicleChanged){s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';$('notice').textContent='Position korrigiert';}
  }
  if(seatChanged){
   clearControls();freeHeld=null;
@@ -1579,11 +1580,24 @@ function freePoll(){
  const s=freeState;if(!s||lobbyTransition)return;
  const now=performance.now();
  if(s.pending||s.editing){freeControlPoll(s,now);return;}
- const interval=freeSnapshotInterval(!!s.vehicle,!canPlay()||!document.hasFocus()||studioOpen,document.hidden,FREE_LAYOUT.pollMilliseconds);
- if(now-(s.lastPollAt??-Infinity)<interval){freeControlPoll(s,now);return;}s.lastPollAt=now;
+ const idle=!canPlay()||!document.hasFocus()||studioOpen;
+ const interval=freeSnapshotInterval(!!s.vehicle,idle,document.hidden,FREE_LAYOUT.pollMilliseconds);
+ const fullDue=now-(s.lastPollAt??-Infinity)>=interval;
+ const walkDue=!s.vehicle&&!s.seat&&!idle&&!document.hidden&&s.online>1&&now-(s.lastWalkAt??-Infinity)>=100;
+ if(!fullDue&&!walkDue){freeControlPoll(s,now);return;}
+ if(fullDue)s.lastPollAt=now;s.lastWalkAt=now;
  // A due snapshot carries the newest controls itself. A separate input lane
  // is needed only between snapshots or while their response is still pending.
- const p=freeRequest(freeMove(s)).then(result=>applyFreeSnapshot(s,result)).catch(e=>{
+ const command=freeMove(s);if(!fullDue)command.action='walk_sync';
+ const p=freeRequest(command).then(result=>{
+  if(freeState!==s)return;
+  if(fullDue)applyFreeSnapshot(s,result);
+  else if(!result.resync&&result.life===s.life){
+   s.walkSamples=(s.walkSamples||0)+1;s.walkRtt=performance.now()-now;
+   if(result.corrected){s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]];const old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});$('notice').textContent='Position korrigiert';}
+   const poses=new Map((result.peers||[]).map(p=>[p.slot,p]));s.peers=(s.peers||[]).filter(p=>poses.has(p.slot)).map(p=>{const pose=poses.get(p.slot);return pose.life===p.life?{...p,...pose}:p;});freeView.syncRemotePlayers(s.peers.filter(p=>!p.vehicle));
+  }else s.lastPollAt=-Infinity;
+ }).catch(e=>{
   if(freeState!==s)return;
   if(e.status===401||e.status===409||performance.now()-s.lastOK>FREE_LAYOUT.leaseSeconds*1000){location.reload();return;}
   $('notice').textContent='Free World: Verbindung wird wiederhergestellt';
@@ -2423,7 +2437,7 @@ function frame(now,xrFrame){
   if(freeState&&!freeState.vehicle&&!freeState.seat){
    const offset=freeState.presentationOffset;
    if(offset){const decay=Math.exp(-dt*12);for(let i=0;i<3;i++)offset[i]*=decay;
-    if(!first&&Math.hypot(...offset)>.001)presentedPlayer={...player,x:player.x+offset[0],y:player.y+offset[1],z:player.z+offset[2]};
+    if(Math.hypot(...offset)>.001)presentedPlayer={...player,x:player.x+offset[0],y:player.y+offset[1],z:player.z+offset[2]};
    }
   }
   let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]);

@@ -456,6 +456,22 @@ class GameOnlyTest(unittest.TestCase):
             w.disconnect('rider')
             self.assertIsNone(car.get('passenger'));self.assertIsNone(car.get('taxiDropoffD'));self.assertTrue(car['npc'])
 
+    def test_walk_sync_only_returns_players_and_checks_movement(self):
+        from free_world import FreeWorld
+        from game_accounts import DEFAULT_AVATAR
+        with tempfile.TemporaryDirectory() as tmp:
+            now=[100.]
+            w=FreeWorld(tmp,lambda:now[0])
+            a=w.enter('a',{'slot':0,'nickname':'A','avatar':DEFAULT_AVATAR})
+            w.enter('b',{'slot':1,'nickname':'B','avatar':DEFAULT_AVATAR})
+            row=w.players['a'];pos=row['position'][:]
+            now[0]+=.1
+            r=w.request('a',{'action':'walk_sync','lease':a['lease'],'life':row['life'],'position':pos,'yaw':.2,'stance':'walk','weapon':None})
+            self.assertFalse(r['corrected']);self.assertEqual(len(r['peers']),1)
+            self.assertIn('motionTime',r['peers'][0]);self.assertNotIn('revision',r);self.assertNotIn('vehicles',r)
+            r=w.request('a',{'action':'walk_sync','lease':a['lease'],'life':row['life'],'position':[pos[0]+30,pos[1],pos[2]],'yaw':0.,'stance':'walk','weapon':None})
+            self.assertTrue(r['corrected']);self.assertEqual(r['position'],pos)
+
     def test_remote_shot_event_excludes_sender_and_expires(self):
         from free_world import FreeWorld
         from game_accounts import DEFAULT_AVATAR
