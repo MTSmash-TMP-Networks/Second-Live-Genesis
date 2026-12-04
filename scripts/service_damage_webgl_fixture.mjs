@@ -41,6 +41,20 @@ async function run(){
  structural.update([{...section,hp:100}]);render();
  require(equal(pixel(3,3),baseline)&&equal(pixel(9,3),baseline),'Original structural repair failed');
  structural.dispose();
+ // A 1m hospital structural tile now uses the HOTEL'S jittered Voronoi
+ // boundary, not a rectangular box cut. The center must disappear while
+ // the corners of the measured tile retain original material.
+ const voronoi=new ServiceModelDamage(model,'hospital-module',[],{zoneBuilder:hospitalStructureDamageZones});
+ const cell={id:'hospital-module:ward:structure-0:cell-1-1-0',damageCell:true,hp:0,solid:true,
+  bounds:[[5,5,-.05],[2,2,.1]],pieces:[{bounds:[[5,5,-.05],[2,2,.1]]}]};
+ voronoi.update([cell]);render();
+ require(equal(pixel(6,6),background),'Hospital Voronoi center is not a genuine opening');
+ require(equal(pixel(5.1,5.1),baseline),'Hospital damage still has square corners instead of a Voronoi fracture');
+ require(voronoi.fractureRims?.geometry.attributes.position.count>0,
+  'Hospital cut must expose real inner wall thickness like the hotel');
+ voronoi.update([{...cell,hp:100}]);render();
+ require(equal(pixel(6,6),baseline),'Hospital Voronoi repair must restore original face');
+ voronoi.dispose();
  // The native exterior uses the same measured-piece mask, including its
  // exact storey seam. Its old broad AABB must not erase this middle pane.
  const exterior=new ServiceModelDamage(model,'hospital');
