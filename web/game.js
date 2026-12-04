@@ -80,7 +80,8 @@ function updatePerformanceHud(now,jsMs){
   ...(()=>{const w=freeState.navigationWorkers;return w?['Server-Navigation: '+w.activeProcesses+'/'+w.configured+' Prozesse genutzt | Wartend '+w.pending+' | Fertig '+w.completed+' | Fallback '+w.fallbacks+' | Fehler '+w.failed+' | Letzter '+w.lastJobMs+' ms']:[];})(),
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),
    'Spieltakt: '+(freeState.simulationTiming?.clock||'?')+' | verspätet '+(freeState.simulationTiming?.lateMs??0)+' ms | Überläufe '+(freeState.simulationTiming?.overruns??0)+' | Snapshot '+(freeState.snapshotMs??0)+' ms',
-   ...(freeState.vehicle?['Steuerkanal: '+Math.round(freeState.controlRtt||0)+' ms | bestätigt '+(freeState.driveAck??-1)+' / '+(freeState.driveSeq??0)+' | Fehler '+(freeState.controlErrors||0)]:[]),
+   ...(freeState.vehicle?['Steuerkanal: '+Math.round(freeState.controlRtt||0)+' ms | bestätigt '+(freeState.driveAck??-1)+' / '+(freeState.driveSeq??0)+' | Fehler '+(freeState.controlErrors||0),'Fahrdarstellung: '+(freeView.traffic.ownRenderMode||'–')+' | Server '+Math.round(Math.abs(freeState.vehicles.find(v=>v.id===freeState.vehicle)?.speed||0)*3.6)+' km/h']:[]),
+  'NPC-Pose: '+(freeView.poseStats?.updated??0)+' aktualisiert | '+(freeView.poseStats?.deferred??0)+' verteilt | '+(freeView.poseStats?.ms??0).toFixed(1)+' ms',
   ...(()=>{const m=freeView.traffic.cars.get(freeState.vehicle)?.motion||(freeState.vehicle==='ambulance'?freeView.traffic.medical.motion:freeState.vehicle==='tow-service'?freeView.traffic.service.motion:null);return m?['Fahrpuffer: '+Math.round(m.bufferMs)+' ms | Ziel '+Math.round(m.delayMs)+' ms | Leerläufe '+m.starveCount+' / '+Math.round(m.starvedMs)+' ms']:[];})()
  ].join('\n');
 }
@@ -1629,19 +1630,23 @@ function freeWalkPoll(s,now){
 function freePoll(){
  const s=freeState;if(!s||lobbyTransition)return;
  const now=performance.now();
- if(s.editing){freeControlPoll(s,now);return;}
+ // The control heartbeat is independent of the snapshot deadline.
+ freeControlPoll(s,now);
+ if(s.editing)return;
  const idle=!canPlay()||!document.hasFocus()||studioOpen;
  const live=!s.vehicle&&!s.seat&&!idle&&!document.hidden;
  // One latest movement request and one read-only world request in flight.
  // A slow world response no longer prevents dispatching the next live pose.
  if(live&&(!s.pending||s.pollObserving))freeWalkPoll(s,now);
- if(s.pending||(!live&&s.walkPending)){freeControlPoll(s,now);return;}
+ if(s.pending||(!live&&s.walkPending))return;
  const interval=freeSnapshotInterval(!!s.vehicle,idle,document.hidden,FREE_LAYOUT.pollMilliseconds);
- if(now-(s.lastPollAt??-Infinity)<interval){freeControlPoll(s,now);return;}
- s.lastPollAt=now;s.pollObserving=live;
- const command=live?{action:'observe',lease:s.lease,revision:s.revision,life:s.life}:freeMove(s);
+ if(now-(s.lastPollAt??-Infinity)<interval)return;
+ const observing=live||!!(s.vehicle&&s.vehicleRole!=='passenger');
+ s.lastPollAt=now;s.pollObserving=observing;
+ // A scenery response must never submit a second, possibly stale, driving input.
+ const command=observing?{action:'observe',lease:s.lease,revision:s.revision,life:s.life}:freeMove(s);
  if(!live)s.lastWalkAt=now;
- const p=freeRequest(command).then(result=>applyFreeSnapshot(s,result,false,live)).catch(e=>{
+ const p=freeRequest(command).then(result=>applyFreeSnapshot(s,result,false,observing)).catch(e=>{
   if(freeState!==s)return;
   if(e.status===401||e.status===409||performance.now()-s.lastOK>FREE_LAYOUT.leaseSeconds*1000){location.reload();return;}
   $('notice').textContent='Free World: Verbindung wird wiederhergestellt';
@@ -2140,10 +2145,10 @@ window.addEventListener('wheel',e=>{
 window.addEventListener('pointerup',e=>{if(triggerPointer===null||triggerPointer===e.pointerId)releaseTrigger();});
 window.addEventListener('pointercancel',releaseTrigger);
 $('free-performance-toggle').onclick=togglePerformanceHud;
-window.addEventListener('keydown',e=>{if(e.code==='F3'&&freeState){e.preventDefault();if(!e.repeat)togglePerformanceHud();return;}if(!canPlay())return;if(canPlay()&&(freeHeld||held&&spec[held]?.imported)&&(e.key==='+'||e.key==='-'||e.code==='NumpadAdd'||e.code==='NumpadSubtract')){e.preventDefault();if(!e.repeat)resizeHeld(e.key==='-'||e.code==='NumpadSubtract'?-1:1);return;}if(['Space','KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyC'].includes(e.code))e.preventDefault();keys.add(e.code);if(e.repeat)return;if(freeState&&freeKey(e.code))return;if(e.code==='KeyE')interact();if(e.code==='KeyB')void mountHeld();if(e.code==='KeyQ')turnHeld(-90);if(e.code==='KeyF'){if(posture?.kind==='lie')secondaryInteraction();else turnHeld(90);}if(e.code==='KeyG'&&!posture)secondaryInteraction();if(e.code==='KeyV')changeView();if(e.code==='KeyP')phone();if(e.code==='KeyI')arsenal();if(e.code==='Digit1')chooseWeapon('pistol');if(e.code==='Digit2')chooseWeapon('rifle');if(e.code==='Digit3')chooseWeapon('m16');if(e.code==='Digit0')chooseWeapon('none');if(e.code==='KeyT')startReload();if(e.code==='KeyR')repair();});
+window.addEventListener('keydown',e=>{if(e.code==='F3'&&freeState){e.preventDefault();if(!e.repeat)togglePerformanceHud();return;}if(!canPlay())return;if(canPlay()&&(freeHeld||held&&spec[held]?.imported)&&(e.key==='+'||e.key==='-'||e.code==='NumpadAdd'||e.code==='NumpadSubtract')){e.preventDefault();if(!e.repeat)resizeHeld(e.key==='-'||e.code==='NumpadSubtract'?-1:1);return;}if(['Space','KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyC'].includes(e.code))e.preventDefault();keys.add(e.code);if(e.repeat)return;if(freeState?.vehicle&&['KeyW','KeyA','KeyS','KeyD','Space','KeyR','KeyF','KeyT','KeyG','KeyY','KeyH','KeyJ','KeyK','KeyL'].includes(e.code))freeControlPoll(freeState,performance.now());if(freeState&&freeKey(e.code))return;if(e.code==='KeyE')interact();if(e.code==='KeyB')void mountHeld();if(e.code==='KeyQ')turnHeld(-90);if(e.code==='KeyF'){if(posture?.kind==='lie')secondaryInteraction();else turnHeld(90);}if(e.code==='KeyG'&&!posture)secondaryInteraction();if(e.code==='KeyV')changeView();if(e.code==='KeyP')phone();if(e.code==='KeyI')arsenal();if(e.code==='Digit1')chooseWeapon('pistol');if(e.code==='Digit2')chooseWeapon('rifle');if(e.code==='Digit3')chooseWeapon('m16');if(e.code==='Digit0')chooseWeapon('none');if(e.code==='KeyT')startReload();if(e.code==='KeyR')repair();});
 for(const [id,delta] of [['held-size-minus',-1],['held-size-plus',1]])$(id).addEventListener('click',e=>{e.stopPropagation();resizeHeld(delta);});
 $('held-mount').addEventListener('click',e=>{e.stopPropagation();void mountHeld();});
-window.addEventListener('keyup',e=>keys.delete(e.code));window.addEventListener('blur',()=>keys.clear());document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement!==canvas)clearControls();});document.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas&&canPlay()&&!posture?.sleeping){const sensitivity=scopeZoom ? .0012 : .003;changeLook(e.movementX,e.movementY,sensitivity);}});
+window.addEventListener('keyup',e=>{keys.delete(e.code);if(freeState?.vehicle&&['KeyW','KeyA','KeyS','KeyD','Space','KeyR','KeyF','KeyT','KeyG','KeyY','KeyH','KeyJ','KeyK','KeyL'].includes(e.code))freeControlPoll(freeState,performance.now());});window.addEventListener('blur',()=>keys.clear());document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement!==canvas)clearControls();});document.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas&&canPlay()&&!posture?.sleeping){const sensitivity=scopeZoom ? .0012 : .003;changeLook(e.movementX,e.movementY,sensitivity);}});
 function part(p,s,c,r=0,q=null){draw({p,s,c:rgb(c),r,q,m:mat(c)});}
 function canPlay(){return started&&active&&!lobbyTransition&&$('phone').hidden&&$('arsenal').hidden&&$('updater').hidden;}
 function fire(ray=null){
@@ -2388,7 +2393,7 @@ function presentationPolicy({hidden,focused,playing,studio,vr,limit}){
  return {mode:'play',rate:limit};
 }
 function normalizedFrameLimit(value){return ['60','120','0'].includes(String(value))?Number(value):60;}
-function freeControlInterval(idle){return 500;}
+function freeControlInterval(idle){return idle?500:200;}
 function freeSnapshotInterval(driving,idle,hidden,walkingInterval){
  const active=driving?100:walkingInterval;
  return Math.max(active,hidden?1000:idle?500:0);
