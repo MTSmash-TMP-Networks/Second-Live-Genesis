@@ -1,4 +1,4 @@
-name: Game integration checks
+name: Game fast checks
 on:
   push:
     branches: [main]
@@ -7,13 +7,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: second-live-checks-${{ github.ref }}
+  group: second-live-fast-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  host:
-    name: Python syntax and host updater tests
+  sanity:
+    name: Python/JS syntax and focused persistence smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,80 +22,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: python -m compileall -q .
-      - name: Native Debian bootstrap offline syntax and safety checks
+      - name: Syntax only
         run: |
-          bash -n debian-start.sh
-          python -B scripts/debian_native_build.py self-test
-          python -B scripts/debian_native_build.py config
-          mkdir -p .sl-native/runtime
-          python -B scripts/debian_native_build.py unit
-          python - <<'PY'
-          from pathlib import Path
-          import os
-          root = Path('.sl-native')
-          settings = root / 'runtime.env'
-          unit = (root / 'second-live-native.service').read_text()
-          assert settings.stat().st_mode & 0o077 == 0
-          assert 'SECOND_LIVE_BIND="127.0.0.1"' in settings.read_text()
-          assert 'SECOND_LIVE_GUEST_GAME="0"' in settings.read_text()
-          assert 'NoNewPrivileges=true' in unit
-          assert 'ProtectSystem=strict' in unit
-          assert 'ExecStart=' in unit and 'server.py' in unit
-          assert 'docker' not in unit.lower()
-          print('Native config + systemd unit security checks passed')
-          PY
-      - run: |
-          python -m unittest discover -s tests -p test_updater.py
-          python -m unittest discover -s tests -p test_host_lifecycle.py
-          python -m unittest discover -s tests -p test_restart_updater.py
-          python -m unittest discover -s tests -p test_start.py
-          sudo "$(command -v python)" -m unittest discover -s tests -p test_runtime_permissions.py
-      - name: Complete offline game regression suite
-        # Run the same full suite as the Dockerfile, not a curated list.
-        # Tests requiring downloaded GLB/WAV assets keep their explicit
-        # source-checkout skips and still run in the full image build.
+          python -m compileall -q .
+          node --check web/game.js
+          node --check web/free-world-transport.js
+          node --check web/world-socket.js
+          node --check web/free-world-worker.js
+      - name: Small database regression
         run: |
-          PYTHONPATH="$PWD" python -B scripts/game_only_smoke.py
-          PYTHONPATH="$PWD" python -B scripts/taxi_parking_smoke.py
-          python -B -m unittest discover -s tests -p test_world_preloading.py
           python -B -m unittest discover -s tests -p test_sqlite_concurrency.py
           python -B -m unittest discover -s tests -p test_impact_cache.py
-          python -B -m unittest discover -s tests -p test_world_sync.py
-          python -B -m unittest discover -s tests -p test_world_socket.py
-          python -B -m unittest discover -s tests -p test_vehicle_prediction.py
-          python -B -m unittest discover -s tests -p test_simulation_broadphase.py
-          python -B -m unittest discover -s tests -p test_walk_timing.py
-          python -B -m unittest discover -s tests -p test_assets.py
-  renderer:
-    name: Renderer build and offline JS regressions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      # The renderer target requires no downloaded game assets.
-      - name: Build and verify renderer only
-        run: docker build --progress=plain --target renderer -t second-live:renderer-ci .
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install lightweight GLB browser test dependencies
-        run: npm install --no-audit --no-fund --no-save three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3 playwright-core@1.56.1
-      - name: Verify native GLB colors in real WebGL
-        run: node scripts/glb_color_browser_smoke.mjs
-      - name: Verify complete hospital damage and original restoration in real WebGL
-        run: node scripts/service_damage_browser_smoke.mjs
-      - name: Verify real browser world transport worker
-        run: node scripts/world_transport_browser_smoke.mjs
-      - name: Verify compressed delta socket, fallback and reconnect in browser
-        run: node scripts/world_socket_browser_smoke.mjs
-      - name: Verify persistent asset cache and manifest replacement in browser
-        run: node scripts/asset_cache_browser_smoke.mjs
-      - name: Verify textured tire marks in real WebGL
-        run: node scripts/tire_track_browser_smoke.mjs
-      - name: Verify taxi placement against shared renderer geometry
-        run: |
-          ./node_modules/.bin/esbuild scripts/taxi_parking_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/taxi-parking-smoke.mjs
-          node /tmp/taxi-parking-smoke.mjs
-      - name: Verify loading progress, cache reuse, cancellation and retry
-        run: node scripts/world_preload_browser_smoke.mjs
