@@ -511,8 +511,10 @@ class FreeWorld:
                 if removed:
                     db.executemany('DELETE FROM free_impacts WHERE id=?',((i,) for i in removed))
             self._impact_marks=[m for m in existing if m['id'] not in removed]
-            self._impact_marks.append({'id':ident,**mark})
+            saved={'id':ident,**mark}
+            self._impact_marks.append(saved)
             self.visual_revision()
+            return saved
     def impact_snapshot(self):
         # A detached list prevents accidental callers from changing cache state.
         with self.lock:
@@ -1369,11 +1371,13 @@ class FreeWorld:
         if street_hit is not None:
             self.damage_street_furniture(street_hit['id'],damage)
             shot['streetHit']={'id':street_hit['id'],'hp':street_hit['hp']}
+            shot['worldDamage']={'kind':'street','id':street_hit['id'],'hp':street_hit['hp']}
             return ('Strassenobjekt zerstoert' if not street_hit['hp'] else 'Strassenobjekt beschaedigt'),shot
         if construction_hit and construction_hit[0]==stop and all(x is None for x in (target,target_block,target_scenery,target_npc,target_vehicle)):
             part=construction_hit[1]
             if self.damage_construction(part['id'],damage):
                 shot['constructionHit']={'id':part['id'],'hp':part['hp']}
+                shot['worldDamage']={'kind':'construction','id':part['id'],'hp':part['hp'],'fallSign':part.get('fallSign',0)}
                 return ('Baustellenteil zerstoert' if not part['hp'] else 'Baustellenteil beschaedigt'),shot
         if math.isfinite(service_hit[0]) and service_hit[0]==stop and all(x is None for x in (target,target_block,target_scenery,target_npc,target_vehicle)):
             _,kind,service,part=service_hit
@@ -1386,11 +1390,15 @@ class FreeWorld:
                             not part.get('furniture') and not part.get('doorLeaf'))
                 amount=self.damage_profiles[weapon][1]*25 if structural else damage
                 self.service_damage.hit_part(service,part,amount,now,point,direction)
-                if part['hp']>0:self.record_impact(part['id'],'service',part['id'],shot,part['stage'])
+                if part['hp']>0:shot['impactMark']=self.record_impact(part['id'],'service',part['id'],shot,part['stage'])
+                else:shot['clearImpactTarget']=part['id']
                 shot['serviceHit']={'id':part['id'],'hp':part['hp']}
+                shot['worldDamage']={'kind':'service','id':part['id'],'service':'hospital' if service is self.medical else 'workshop',
+                                     'hp':part['hp'],'stage':part['stage'],'impact':part.get('impact')}
                 return ('Serviceteil zerstoert' if not part['hp'] else 'Serviceteil beschaedigt'),shot
             self.service_damage.hit_vehicle(service,max(1,round(damage*.5)),now,point)
             shot['serviceHit']={'id':'ambulance' if service is self.medical else 'tow-service','hp':service.hp}
+            shot['worldDamage']={'kind':'serviceVehicle','id':shot['serviceHit']['id'],'hp':service.hp}
             return ('Einsatzfahrzeug ausgefallen' if not service.hp else 'Einsatzfahrzeug beschaedigt'),shot
         if target_driver is not None:
             defeated=self.traffic.hit_driver(self,target_driver,damage,now)
@@ -1409,12 +1417,17 @@ class FreeWorld:
             zone=vehicle_zone(target_vehicle,point)
             self.traffic.hurt(target_vehicle,zone,max(1,round(damage*.5)),now)
             shot['vehicleHit']={'id':target_vehicle['id'],'zone':zone,'hp':target_vehicle['hp']}
+            shot['worldDamage']={'kind':'vehicle','id':target_vehicle['id'],'hp':target_vehicle['hp'],'damage':target_vehicle['damage'][:]}
             return ('Fahrzeug brennt!' if target_vehicle.get('fireAt') is not None and target_vehicle.get('explodedAt') is None else 'Fahrzeug fahruntuechtig' if target_vehicle['hp']==0 else 'Fahrzeug beschaedigt'),shot
         if target_block is not None:
             before=block_bounds(target_block);notice=self.damage_block(target_block,direction,damage)
             key='block:'+str(target_block['id'])
-            if target_block['hp']<=0 or block_bounds(target_block)!=before:self.clear_impacts([key])
-            else:self.record_impact(key,'block',target_block['id'],shot,self.damage_profiles[weapon][2])
+            if target_block['hp']<=0 or block_bounds(target_block)!=before:
+                self.clear_impacts([key]);shot['clearImpactTarget']=key
+            else:shot['impactMark']=self.record_impact(key,'block',target_block['id'],shot,self.damage_profiles[weapon][2])
+            shot['worldDamage']={'kind':'block','id':target_block['id'],'hp':target_block['hp'],
+                                 'cell':target_block['cell'][:],'dims':target_block['dims'][:],
+                                 'pose':target_block.get('pose'),'version':target_block['version']}
             return notice,shot
         if target_scenery is not None:
             key=target_scenery['id']
@@ -1422,13 +1435,18 @@ class FreeWorld:
                 notice=self.village.structure.damage(target_scenery,self.damage_profiles[weapon][1])
                 self.maintenance.damaged(target_scenery['building'],now)
                 part=self.village.structure.parts[key]
-                if part['hp']<=0:self.clear_impacts([key])
-                else:self.record_impact(key,'building',part['building'],shot,part['stage'])
+                if part['hp']<=0:self.clear_impacts([key]);shot['clearImpactTarget']=key
+                else:shot['impactMark']=self.record_impact(key,'building',part['building'],shot,part['stage'])
+                building=self.village.structure.rows[part['building']]
+                shot['worldDamage']={'kind':'building','id':part['building'],'index':part['index'],
+                                     'stage':part['stage'],'doorOpen':building['door']['open']}
             else:
                 fall_yaw=math.atan2(-direction[0],-direction[2]) if math.hypot(direction[0],direction[2])>.01 else row['yaw']
                 notice=self.village.damage_tree(target_scenery,damage,fall_yaw)
-                if target_scenery['hp']<=0:self.clear_impacts([key])
-                else:self.record_impact(key,'tree',key,shot,self.damage_profiles[weapon][2])
+                if target_scenery['hp']<=0:self.clear_impacts([key]);shot['clearImpactTarget']=key
+                else:shot['impactMark']=self.record_impact(key,'tree',key,shot,self.damage_profiles[weapon][2])
+                shot['worldDamage']={'kind':'tree','id':key,'hp':target_scenery['hp'],
+                                     'fallYaw':target_scenery.get('fallYaw'),'fallAge':0. if target_scenery['hp']<=0 else None}
             self.revision+=1
             return notice,shot
         if target_npc is not None:
@@ -1437,13 +1455,14 @@ class FreeWorld:
             defeated=self.village.damage_npc(target_npc,player,damage,now,target_zone)
             staff=target_npc.get('staffRole') or target_npc.get('hospitalRole')
             if defeated and not staff:row['score']+=1
-            shot['npcHit']={'slot':target_npc['slot'],'zone':target_zone,'defeated':defeated}
+            shot['npcHit']={'slot':target_npc['slot'],'zone':target_zone,'defeated':defeated,'hp':target_npc['hp'],
+                             'hitSeq':target_npc['hit_seq'],'wounds':list(target_npc.get('wounds',[]))}
             label='Krankenhaus-NPC' if target_npc.get('hospitalRole') else 'Mitarbeiter' if staff else 'Trainings-NPC'
             notice=label+(' besiegt' if defeated else ' verletzt')
             return ('Kopftreffer - '+notice if target_zone=='head' else notice),shot
         if target is None:
             if boundary_hit:
-                self.record_impact('terrain','terrain','terrain',shot,self.damage_profiles[weapon][2])
+                shot['impactMark']=self.record_impact('terrain','terrain','terrain',shot,self.damage_profiles[weapon][2])
                 return 'Oberflaechentreffer',shot
             return 'Kein Spieltreffer',shot
         if now<target['shield']:return 'Spawn-Schutz aktiv',shot
@@ -1531,6 +1550,9 @@ class FreeWorld:
                 # Movement and game action in one validated request.
                 corrected=self.update(row,data,now) if data.get('syncMove') is True else False
                 notice,shot=self.pulse(player,row,data,now);row['seen']=now
+                # The fast lane carries the server-confirmed visual change.
+                # Rendering must not wait for the next heavy scenery snapshot.
+                shot['worldRevision']=self.revision
                 # A valid trigger is audible even if spawn protection prevents damage.
                 self.shot_sequence+=1
                 self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':data['weapon'],'shot':{k:shot[k] for k in ('origin','direction','distance','impact')},'at':now})
