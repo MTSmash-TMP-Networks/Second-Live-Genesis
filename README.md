@@ -1,8 +1,13 @@
 # Second Live – World Genesis
 
-**v0.15.90 · Taxi-Mitfahrt und 3D-Hotel-TV**
+**v0.15.91 · Direkte Multiplayer-Bewegung**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.91
+
+- Kein fester Wiedergabepuffer für echte Mitspieler: aktuelle bestätigte Position sofort, maximal 75 ms lokale Bewegungsvorhersage, veraltete Antworten werden verworfen. Kompakte Positionsupdates bis 20 Hz im aktiven Multiplayer, getrennt von unveränderten 4-Hz-Weltabfragen zu Fuß. Der Server validiert weiterhin Bewegung, Kollisionen und Spielzustand.
+- Minimap unabhängig vom 3D-Rendering aktualisieren (20 Hz in der Free World); Originalgrafik bleibt unverändert.
 
 ## Neu in 0.15.90
 
