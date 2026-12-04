@@ -219,7 +219,8 @@ class SocketHostTest(unittest.TestCase):
         before = next(item for item in first['result']['full']['streetObjects'] if item['id'] == lamp['id'])
         self.assertEqual(before['hp'], 100, 'Snapshot must be frozen before another tick mutates live furniture')
         delta = second['result']['delta']
-        self.assertEqual(delta['objects']['streetFurniture']['set'][lamp['id']], 0,
+        street = delta.get('set', {}).get('streetFurniture') or delta.get('objects', {}).get('streetFurniture', {}).get('set', {})
+        self.assertEqual(street.get(lamp['id']), 0,
                          'The next delta must carry the new damage without corrupting the previous snapshot')
 
     def test_http_fallback_accepts_the_same_bounded_walk_trail_as_socket(self):
