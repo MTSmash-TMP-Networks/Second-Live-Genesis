@@ -31,7 +31,51 @@ def timings(values):
             'maxMs': round(max(values), 3)}
 
 
-def run(frames=120, fresh_solids=False, profile=False):
+def cluster_traffic(world,car,driver):
+    """Use actual road geometry and three original cars; reproduce a queue
+    with one pedestrian temporarily occupying a car's hull after contact."""
+    from free_traffic import car_intersects
+    traffic=world.traffic
+    queued,stalled=[v for v in traffic.cars.values() if v is not car][:2]
+    selected=(car,queued,stalled)
+    route_index=car['route'];route=traffic.routes[route_index]
+    residents=[n for n in world.village.npcs if n['hp']>0 and not n.get('staffRole') and not n.get('medicalInCar')]
+    if not residents:raise RuntimeError('No live NPC for contact benchmark')
+    original=traffic.cars
+    traffic.cars={k:v for k,v in original.items() if not any(v is c for c in selected)}
+    try:
+        # Start on real, unoccupied road, near the existing pedestrians.
+        candidates=[]
+        for d in range(0,int(route.length),4):
+            x,z,_=route.sample(d)
+            distance=min(math.hypot(n['position'][0]-x,n['position'][2]-z) for n in residents)
+            candidates.append((distance,d))
+        static=world.collision_solids()
+        for _,d in sorted(candidates):
+            poses=[]
+            for v,offset in zip(selected,(0.,7.,14.)):
+                dist=(d+offset)%route.length
+                x,z,yaw=route.sample(dist);p=[x,traffic.terrain.height(x,z)+.085,z]
+                if traffic.occupied(world,v,p,yaw,static,walkers=False):break
+                if any(car_intersects(p,yaw,q,a,v,u) for u,_,q,a in poses):break
+                poses.append((v,dist,p,yaw))
+            if len(poses)==3:break
+        else:raise RuntimeError('No valid three-car road segment for benchmark')
+    finally:traffic.cars=original
+    for v,d,p,yaw in poses:
+        v.update(route=route_index,d=d,position=p,yaw=yaw,speed=0.,steer=0.,parked=False)
+    queued.update(npc=True,owner=None,ownerLife=None)
+    stalled.update(npc=False,owner=None,ownerLife=None,abandoned=None)
+    driver['position']=car['position'][:]
+    # The overlap audit is the critical path after a pedestrian/car contact.
+    npc=min(residents,key=lambda n:math.dist(n['position'],stalled['position']))
+    npc.update(position=stalled['position'][:],home=stalled['position'][:],velocity=[0.,0.,0.],
+               moving=False,trail=[],navAuditAt=0.,recoverAt=0.)
+    npc.pop('navSafe',None)
+    return [v['id'] for v in selected]
+
+
+def run(frames=120, fresh_solids=False, profile=False, clustered=False):
     if not 2 <= frames <= 600:
         raise ValueError('frames must be between 2 and 600')
     with tempfile.TemporaryDirectory(prefix='second-live-simulation-') as tmp:
@@ -45,6 +89,7 @@ def run(frames=120, fresh_solids=False, profile=False):
         car.update(owner='driver', ownerLife=driver['life'], seatSlot=driver['slot'],
                    npc=False, parked=False, input=[0., 0.], inputAt=now[0])
         driver.update(vehicle=car['id'], vehicleRole='driver', position=car['position'][:])
+        cluster=cluster_traffic(world,car,driver) if clustered else []
         start = car['position'][:]
         # Exercise scheduled-world cache ownership with a controlled clock;
         # do not start a competing real-time thread in this measurement.
@@ -77,7 +122,7 @@ def run(frames=120, fresh_solids=False, profile=False):
         encoded = json.dumps(state, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
         result = {'fixture': {'frames': frames, 'stepSeconds': .05, 'npcs': len(world.village.npcs),
                              'vehicles': len(world.traffic.cars), 'players': 2,
-                             'persistentStaticIndex': not fresh_solids},
+                             'persistentStaticIndex': not fresh_solids,'clusteredCars':cluster},
                   'tick': timings(ticks), 'walkInput': timings(walks), 'driveInput': timings(controls),
                   'walkCorrections': corrections,
                   'vehicleDisplacementMeters': round(math.dist(start, car['position']), 3),
@@ -95,9 +140,10 @@ if __name__ == '__main__':
     parser.add_argument('--frames', type=int, default=120)
     parser.add_argument('--fresh-solids', action='store_true')
     parser.add_argument('--profile', action='store_true')
+    parser.add_argument('--clustered', action='store_true',help='Three cars queued near NPCs using the real server road geometry')
     args = parser.parse_args()
     if not 2 <= args.frames <= 600:parser.error('--frames must be between 2 and 600')
-    result = run(args.frames, args.fresh_solids, args.profile)
+    result = run(args.frames, args.fresh_solids, args.profile, args.clustered)
     profile_text = result.pop('profile', None)
     print(json.dumps(result, indent=2))
     if profile_text:print(profile_text)
