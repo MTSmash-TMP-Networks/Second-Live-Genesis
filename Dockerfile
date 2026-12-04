@@ -125,7 +125,7 @@ FROM python:3.13-slim-bookworm
 WORKDIR /app
 COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_dynamics.py vehicle-handling.json vehicle_service.py medical_service.py hospital_damage.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py village_assets.py /app/
 COPY --chmod=0644 scripts/game_only_smoke.py /app/game_only_smoke.py
-COPY world_socket.py world_sync.py vehicle_prediction.py /app/
+COPY world_socket.py world_sync.py vehicle_prediction.py world_impact_store.py /app/
 COPY --chmod=0644 scripts/taxi_parking_smoke.py /app/taxi_parking_smoke.py
 COPY web/ /app/web/
 COPY --from=vehicle-audio /build/vehicle-audio /app/web/assets/vehicle-audio
