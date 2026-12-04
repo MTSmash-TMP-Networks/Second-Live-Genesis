@@ -575,7 +575,7 @@ assert.ok(game.includes('sceneEpoch:freeState.collisionPacket?.epoch??-1'));
  globalThis.fetch=async (url,options)=>{
   sent.push(JSON.parse(options.body));assert.equal(url,'/api/free-world');
   assert.equal(options.credentials,'same-origin');assert.equal(options.headers['X-SecondLive-Token'],'test-token');
-  return {ok:true,text:async()=>'{}'};
+  return {ok:true,text:async()=>'{}',headers:{get:name=>name==='Content-Length'?'2':null}};
  };
  try{
   const request=new Function('freeState','performance','worldTransport','freeTextureHeaders','freeRequestMs',
@@ -584,7 +584,7 @@ assert.ok(game.includes('sceneEpoch:freeState.collisionPacket?.epoch??-1'));
   await request({action:'update'});assert.equal(sent[0].sceneEpoch,-1);
   s.collisionPacket={epoch:7};await request({action:'update'});assert.equal(sent[1].sceneEpoch,7);
   await request({action:'enter'});assert.ok(!Object.hasOwn(sent[2],'sceneEpoch'));
-  assert.equal(transport.mode,'direkt');
+  assert.equal(transport.mode,'direkt');assert.equal(transport.snapshotBytes,2);
  }finally{globalThis.fetch=originalFetch;transport.close();}
 }
 assert.ok(game.includes('freeView.setTerrain(s.terrain,result.terrainVisual)'));

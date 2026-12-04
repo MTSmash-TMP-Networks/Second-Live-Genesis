@@ -74,6 +74,7 @@ function updatePerformanceHud(now,jsMs){
   'Sichtweite: '+(freeView.viewRange?.far||130)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear||45)+'–'+Math.round(freeView.viewRange?.fogFar||85)+' m',
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms | Netzwerk '+worldTransport.mode+' | JSON '+worldTransport.decodeMs.toFixed(1)+' ms',
+  'Snapshot HTTP-Nutzdaten: '+(worldTransport.snapshotBytes===null?'unbekannt':(worldTransport.snapshotBytes/1024).toFixed(1)+' KiB')+' | geschätzt '+(worldTransport.snapshotRate/1024).toFixed(1)+' KiB/s (ohne Assets und Header)',
   'Browser CPU: '+(navigator.hardwareConcurrency||'?')+' logische CPUs',
   ...(()=>{const w=freeState.navigationWorkers;return w?['Server-Navigation: '+w.activeProcesses+'/'+w.configured+' Prozesse genutzt | Wartend '+w.pending+' | Fertig '+w.completed+' | Fallback '+w.fallbacks+' | Fehler '+w.failed+' | Letzter '+w.lastJobMs+' ms']:[];})(),
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),

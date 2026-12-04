@@ -111,8 +111,9 @@ export class WorldPreloader{
  async download(plan,{signal,onProgress=()=>{},background=false}={}){
   checkAbort(signal);
   const controller=new AbortController(),cancel=()=>controller.abort();signal?.addEventListener('abort',cancel,{once:true});
-  const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false}));let cursor=0;
-  const report=()=>{
+  const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false}));let cursor=0,lastReport=-Infinity;
+  const report=(force=false)=>{
+   const now=performance.now();if(background&&!force&&now-lastReport<250)return;lastReport=now;
    const known=progress.every(p=>Number.isFinite(p.total)&&p.total>0),done=progress.filter(p=>p.done).length;
    const loaded=progress.reduce((n,p)=>n+p.loaded,0),total=known?progress.reduce((n,p)=>n+p.total,0):null;
    onProgress({phase:'download',completed:done,files:plan.length,loaded,total,ratio:!plan.length?1:known?Math.min(1,loaded/total):done/plan.length,bytesKnown:known});
@@ -126,7 +127,7 @@ export class WorldPreloader{
     const watch=activityWatch(controller.signal,this.inactivityMs,asset.label);let reader=null;
     const stopReader=()=>{reader?.cancel().catch(()=>{});};
     try{
-     const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high'});watch.touch();
+     const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high',...(background?{headers:{'X-SecondLive-Preload':'background'}}:{})});watch.touch();
      if(!r.ok)throw Error(asset.label+' konnte nicht geladen werden (HTTP '+r.status+').');
      const header=Number(r.headers?.get?.('Content-Length'));if(!p.total&&header>0)p.total=header;
      if(r.body?.getReader){
@@ -134,7 +135,7 @@ export class WorldPreloader{
       while(true){checkAbort(watch.signal);const {done,value}=await reader.read();checkAbort(watch.signal);if(done)break;watch.touch();p.loaded+=value.byteLength;report();}
      }else{const bytes=await r.arrayBuffer();checkAbort(watch.signal);p.loaded=bytes.byteLength;}
      if(asset.bytes&&p.loaded!==asset.bytes)throw Error(asset.label+': Dateigröße stimmt nicht mit dem Build überein.');
-     p.total=p.loaded;p.done=true;this.completed.set(asset.url,p.loaded);report();
+     p.total=p.loaded;p.done=true;this.completed.set(asset.url,p.loaded);report(true);
     }catch(error){stopReader();throw watch.error(error);}
     finally{watch.stop();watch.signal.removeEventListener('abort',stopReader);reader?.releaseLock();}
     // Bound bookkeeping as well as work; no model data is retained here.

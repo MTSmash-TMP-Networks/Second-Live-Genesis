@@ -8,14 +8,16 @@ export async function requestWorld(data,headers={},keepalive=false){
   const bytes=await response.text(),start=performance.now();
   const value=JSON.parse(bytes),decodeMs=performance.now()-start;
   if(!response.ok){const e=Error(value.error||'HTTP '+response.status);e.status=response.status;throw e;}
-  return {value,decodeMs};
+  const length=response.headers?.get?.('Content-Length');
+  const encodedBytes=length!=null&&/^\d+$/.test(length)?Number(length):null;
+  return {value,decodeMs,encodedBytes};
  }finally{clearTimeout(timer);}
 }
 
 export class WorldTransport{
  constructor(){
   this.worker=null;this.starting=null;this.pending=new Map();this.seq=0;
-  this.mode='direkt';this.decodeMs=0;this.disabled=false;
+  this.mode='direkt';this.decodeMs=0;this.disabled=false;this.snapshotBytes=null;this.snapshotRate=0;this.snapshotAt=0;
  }
  fail(reason){
   this.disabled=true;this.mode='direkt';this.worker?.terminate();this.worker=null;
@@ -76,7 +78,14 @@ export class WorldTransport{
     catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}
    });
   }
-  this.decodeMs=result.decodeMs;return result.value;
+  if(data.action==='update'||data.action==='enter'){
+   this.decodeMs=result.decodeMs;this.snapshotBytes=result.encodedBytes??null;
+   const now=performance.now();
+   if(data.action==='enter'||now-this.snapshotAt>3000)this.snapshotRate=0;
+   else if(this.snapshotAt&&this.snapshotBytes!==null){const dt=Math.max(.025,(now-this.snapshotAt)/1000);const rate=this.snapshotBytes/dt;this.snapshotRate=this.snapshotRate?this.snapshotRate+(rate-this.snapshotRate)*(1-Math.exp(-dt/2)):rate;}
+   this.snapshotAt=now;
+  }
+  return result.value;
  }
  close(){this.fail('Netzwerk-Worker beendet');}
 }

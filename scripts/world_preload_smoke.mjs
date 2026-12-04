@@ -60,7 +60,7 @@ await assert.rejects(stalledManifest.plan(snapshot),/Kein Ladefortschritt/);
 // Every idle pass spends its bounded budget only on unfinished assets.
 // A cached prefix must not starve later files for the lifetime of the tab.
 {
- const fetched=[],warm=new WorldPreloader({fetcher:async url=>{fetched.push(url);return new Response(new Uint8Array(1));}});
+ const fetched=[],warm=new WorldPreloader({fetcher:async (url,options)=>{assert.equal(options.headers?.['X-SecondLive-Preload'],'background');assert.equal(options.cache,'default');fetched.push(url);return new Response(new Uint8Array(1));}});
  const assets=Array.from({length:14},(_,i)=>({url:'/assets/polyhaven/background-'+i+'.glb',bytes:1,label:'Model '+i}));
  warm.plan=async()=>assets;warm.idle=async()=>{};
  await warm.warmBackground(snapshot);assert.deepEqual(fetched,assets.slice(0,12).map(a=>a.url));
