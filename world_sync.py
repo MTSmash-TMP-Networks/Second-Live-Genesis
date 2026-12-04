@@ -204,6 +204,7 @@ class WorldInterest:
     Ordinary actors are fresh within 180 m, and remain fresh until beyond
     220 m. Scoped rendering has a 330 m far plane, so it uses 350/390 m instead.
     Outside that interest area, only pose fields may be up to one second old.
+    Real player poses are never coalesced, regardless of distance.
     All identities, removals and non-pose fields remain current, including the
     global minimap roster. Gameplay transitions and entry into range refresh
     poses immediately. The player's own vehicle, service vehicles and active
@@ -274,7 +275,7 @@ class WorldInterest:
                         row.get('maintenanceRole') or row.get('hospitalRole') or row.get('medicalState')
                         or row.get('staffRole') or row.get('activity') == 'repair')
                     distance = math.hypot(position[0] - origin[0], position[2] - origin[2])
-                    nearby = own or service or distance <= (exit_radius if previous and previous['near'] else enter_radius)
+                    nearby = group == 'peers' or own or service or distance <= (exit_radius if previous and previous['near'] else enter_radius)
                     if nearby:
                         # No need to retain near actor profiles/poses. A move
                         # outside the range captures a fresh sample that frame.
