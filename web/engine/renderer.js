@@ -677,15 +677,7 @@ export class RoomRenderer {
     const root=this.models.tv_stand?.root;
     if(!root)return false;
     this.stopHotelVideo();
-    if(screen==null){
-      // Tevy TV Stand's picture area is an independent UV-mapped mesh.
-      // Prefer its name/material, otherwise accept only a flat, wide panel
-      // at television height. Never paint the entire cabinet.
-      const mesh=findHotelTVScreen(root);if(!mesh)return false;
-      const texture=new THREE.VideoTexture(video);texture.colorSpace=THREE.SRGBColorSpace;texture.flipY=false;
-      const original=mesh.material,material=new THREE.MeshBasicMaterial({map:texture,toneMapped:false,side:original.side});
-      mesh.material=material;this.hotelVideo={mesh,texture,material,original};return true;
-    }
+    if(screen==null)screen=findHotelTVScreen(root);
     if(!Array.isArray(screen)||screen.length!==6||!screen.every(Number.isFinite))return false;
     const [x,y,z,w,h,yaw]=screen,texture=new THREE.VideoTexture(video);texture.colorSpace=THREE.SRGBColorSpace;
     const geometry=new THREE.PlaneGeometry(w,h),material=new THREE.MeshBasicMaterial({map:texture,toneMapped:false,side:THREE.FrontSide});
