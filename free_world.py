@@ -731,6 +731,12 @@ class FreeWorld:
             self._texture_snapshot_cache[player]=self.own_textures(player)
         return self._texture_snapshot_cache[player]
 
+    def peer_snapshot(self,player):
+        now=self.clock()
+        return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
+                 **self.peer_hit_fields(r,now),'seat':r.get('seat'),'vehicle':r.get('vehicle'),
+                 'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
+
     def snapshot(self,player,row,revision=-1,corrected=False,notice='',scene_epoch=None):
         snapshot_start=time.perf_counter()
         # Revision is an optional cache hint, not a prerequisite for any
@@ -742,7 +748,7 @@ class FreeWorld:
         vehicle_notice=row.pop('vehicleNotice','')
         if not notice:notice=vehicle_notice
         wall_time=self.day.wall()
-        peers=[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},**self.peer_hit_fields(r,self.clock()),'seat':r.get('seat'),'vehicle':r.get('vehicle')} for key,r in self.players.items() if key!=player]
+        peers=self.peer_snapshot(player)
         corrected=corrected or bool(row.pop('vehiclePushed',False))
         out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.snapshot_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
         if revision<0:
@@ -1344,6 +1350,10 @@ class FreeWorld:
                     need(db.execute('DELETE FROM textures WHERE id=? AND owner=?',(i,player)).rowcount==1,'Textur nicht vorhanden',404)
                 self._texture_snapshot_cache.pop(player,None)
                 row['seen']=now;return self.snapshot(player,row,data.get('revision'),scene_epoch=data.get('sceneEpoch'))
+            if op=='walk_sync':
+                need(not row.get('vehicle') and not row.get('seat'),'Keine Gehbewegung im Sitz',409)
+                corrected=self.update(row,data,now);row['seen']=now
+                return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,'peers':self.peer_snapshot(player)}
             if op=='update':
                 corrected=self.update(row,data,now);row['seen']=now
                 return self.snapshot(player,row,data.get('revision'),corrected,scene_epoch=data.get('sceneEpoch'))
