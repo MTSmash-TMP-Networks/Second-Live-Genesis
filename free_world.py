@@ -29,6 +29,18 @@ WALK_MARGIN=(.48,.5)
 def need(ok,message,status=400):
     if not ok:raise CaptureError(message,status)
 
+def spend_fire_credit(row,weapon,now):
+    # A two-shot jitter buffer with the same long-run authoritative rate.
+    # This prevents 429s when valid 80ms M16 packets are received together,
+    # without letting clients bypass ammunition or damage validation.
+    interval={'pistol':.24,'rifle':.45,'m16':.08}[weapon]
+    last=row.get('fire_credit_at',row.get('pulse_at',now))
+    credits=min(2.,row.get('fire_credits',1.)+max(0.,now-last)/interval)
+    need(credits>=1.,'Feuerrate begrenzt',429)
+    row['fire_credits']=credits-1.
+    row['fire_credit_at']=now
+
+
 def numeric(v):
     return type(v) in (int,float) and abs(v)<=1000000 and math.isfinite(v)
 
@@ -1352,15 +1364,7 @@ class FreeWorld:
         ray_started=time.perf_counter()
         weapon=data.get('weapon')
         need(isinstance(weapon,str) and weapon in GAME_PROPS and weapon==row['weapon'],'Bitte eine Spielwaffe auswaehlen')
-        # Absorb small network jitter without admitting unlimited queued shots.
-        # Two burst credits permit delayed-but-valid M16 packets arriving close
-        # together; the server refills at the authoritative weapon interval.
-        interval={'pistol':.24,'rifle':.45,'m16':.08}[weapon]
-        last=row.get('fire_credit_at',row['pulse_at'])
-        credits=min(2.,row.get('fire_credits',1.)+max(0.,now-last)/interval)
-        need(credits>=1.,'Feuerrate begrenzt',429)
-        row['fire_credits']=credits-1.
-        row['fire_credit_at']=now
+        spend_fire_credit(row,weapon,now)
         direction=vec(data.get('direction'));norm=math.sqrt(sum(x*x for x in direction))
         need(.99<=norm<=1.01,'Ungueltige Blickrichtung')
         direction=[x/norm for x in direction];row['pulse_at']=now
