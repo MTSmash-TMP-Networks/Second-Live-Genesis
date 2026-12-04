@@ -491,6 +491,18 @@ console.log('Village avatar templates: independent skeletons, UUID bindings, saf
  const packet={version:1,epoch:1,count:3,cellSize:8,buildings:[],cells:{'0:0':[0,2],'10:10':[1],'0:1':[2],'1:0':[2],'1:1':[2]}};
  assert.ok(validSceneIndex(packet,3));assert.ok(!validSceneIndex({...packet,count:4},4));
  indexed.spatial=packet;assert.equal(freeNearbyObstacles(indexed,1,1,.3).length,2);
+ // Repeated same-cell queries may reuse the broad-phase index, but never a
+ // stale collision body or stale HP. Source order determines exact ray ties.
+ for(let i=0;i<200;i++)assert.deepEqual(freeNearbyObstacles(indexed,1,1,.3),[near,edge]);
+ near.hp=0;assert.equal(freeNearbyObstacles(indexed,1,1,.3)[0].hp,0);
+ near.hp=100;
+ const replacement={...near,id:'new-body'};indexed[0]=replacement;
+ assert.equal(freeNearbyObstacles(indexed,1,1,.3)[0],replacement);
+ indexed[0]=near;
+ // A new server collision packet or revision cannot share cached indices.
+ const changed={...packet,epoch:2,cells:{'0:0':[2,0],'10:10':[1],'0:1':[2],'1:0':[2],'1:1':[2]}};
+ indexed.spatial=changed;assert.deepEqual(freeNearbyObstacles(indexed,1,1,.3),[near,edge]);
+ indexed.spatial=packet;
  for(const x of [0,.75,1,7.7,8,8.3,80,81,120])for(const z of [0,.75,1,7.7,8,8.3,80,81,120]){
   assert.equal(freeBlocked(indexed,x,.1,z),freeBlocked(rows,x,.1,z));
   assert.equal(freeGround(indexed,x,1.1,z),freeGround(rows,x,1.1,z));
