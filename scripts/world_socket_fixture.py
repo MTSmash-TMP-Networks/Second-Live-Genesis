@@ -40,9 +40,18 @@ def main():
         fault = {'action': None, 'observe_delay': 0.}
         walk_peer = None
         large_sparse = None
-        original_post, original_request = handler.do_POST, world.request
+        original_get, original_post, original_request = handler.do_GET, handler.do_POST, world.request
         original_send, original_send_json = server.WorldSocket.send, server.WorldSocket.send_json
         original_encode = server.WorldSyncChannel.encode
+
+        def fixture_get(self):
+            if self.path == '/socket-fixture.html':
+                # Navigate a real network document, retaining the production
+                # headers/CSP and end_headers path without loading a renderer.
+                self.send_data(200, b'<!doctype html><title>World socket browser regression</title>',
+                               content_type='text/html; charset=utf-8')
+                return
+            return original_get(self)
 
         def counted_post(self):
             local.source = 'http'
@@ -116,7 +125,7 @@ def main():
             try:return original_send_json(self, value, compress)
             finally:local.reply = None
 
-        handler.do_POST = counted_post
+        handler.do_GET, handler.do_POST = fixture_get, counted_post
         world.request = counted_request
         server.WorldSocket.send, server.WorldSocket.send_json = counted_send, lossy_send_json
         server.WorldSyncChannel.encode = counted_encode

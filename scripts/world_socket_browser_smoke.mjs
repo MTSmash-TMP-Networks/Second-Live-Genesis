@@ -52,6 +52,23 @@ export async function createHarness(config){
 }`;
 const child=spawn(process.env.PYTHON||'python',['-B','scripts/world_socket_fixture.py'],{cwd:root,stdio:['pipe','pipe','pipe']});
 let stderr='',nextId=0,browser,readyResolve,readyReject;
+const browserDiagnostics=[];
+async function monitorPage(page,label){
+ page.on('console',message=>{if(['warning','error'].includes(message.type()))browserDiagnostics.push({page:label,type:message.type(),text:message.text(),location:message.location()});});
+ page.on('pageerror',error=>browserDiagnostics.push({page:label,type:'pageerror',message:error.message}));
+ page.on('requestfailed',request=>browserDiagnostics.push({page:label,type:'requestfailed',url:request.url(),error:request.failure()?.errorText}));
+ await page.addInitScript(()=>{
+  globalThis.fixturePolicyViolations=[];
+  document.addEventListener('securitypolicyviolation',event=>{
+   const detail={blockedURI:event.blockedURI,effectiveDirective:event.effectiveDirective,
+    violatedDirective:event.violatedDirective,originalPolicy:event.originalPolicy,
+    disposition:event.disposition,statusCode:event.statusCode,sourceFile:event.sourceFile,
+    lineNumber:event.lineNumber,columnNumber:event.columnNumber};
+   globalThis.fixturePolicyViolations.push(detail);
+   console.error('Socket fixture securitypolicyviolation: '+JSON.stringify(detail));
+  });
+ });
+}
 const pending=new Map(),ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});
 child.stderr.on('data',data=>{stderr=(stderr+data).slice(-20000);});
 const lines=createInterface({input:child.stdout});
@@ -76,15 +93,12 @@ const timeout=new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('
 try{
  const config=await Promise.race([ready,timeout]);
  browser=await browserType.launch({...process.env.SECOND_LIVE_BROWSER_PATH?{executablePath:process.env.SECOND_LIVE_BROWSER_PATH}:useFirefox?{}:{channel:'chrome'},headless:true,...!useFirefox?{args:['--disable-dev-shm-usage']}:{}});
+ console.log('Socket regression browser:',browser.version());
  const context=await browser.newContext(),[cookieName,...cookieValue]=config.cookie.split('=');
  await context.addCookies([{name:cookieName,value:cookieValue.join('='),url:config.url,httpOnly:true,sameSite:'Strict'}]);
  const page=await context.newPage();
- await page.route(config.url+'/',async route=>{
-  const response=await route.fetch(),headers=response.headers();delete headers['content-length'];
-  // Retain the real host CSP while omitting its renderer/bootstrap assets.
-  await route.fulfill({status:response.status(),headers,contentType:'text/html',body:'<!doctype html><title>World socket browser regression</title>'});
- });
- await page.goto(config.url+'/');
+ await monitorPage(page,'primary');
+ await page.goto(config.url+'/socket-fixture.html');
  const first=await page.evaluate(async config=>{
   const {WorldTransport}=await import('/free-world-transport.js');
   const transport=new WorldTransport();globalThis.fixtureTransport=transport;
@@ -205,7 +219,13 @@ try{
   const {WorldSocketClient}=await import('/world-socket.js');
   const descriptor=Object.getOwnPropertyDescriptor(globalThis,'DecompressionStream');
   Object.defineProperty(globalThis,'DecompressionStream',{value:undefined,configurable:true});
-  const socket=new WorldSocketClient(),events=[],started=performance.now(),open=socket.open.bind(socket);
+  const socket=new WorldSocketClient(),events=[],disconnects=[],started=performance.now(),open=socket.open.bind(socket),disconnect=socket.disconnect.bind(socket);
+  socket.disconnect=(reason,retry=false)=>{
+   // The production handler can resolve open() before later event listeners
+   // run. Capture its reason synchronously, without retrying the handshake.
+   if(retry)disconnects.push({message:reason instanceof Error?reason.message:String(reason),ms:performance.now()-started});
+   return disconnect(reason,retry);
+  };
   socket.open=headers=>{
    const pending=open(headers),wire=socket.socket;
    if(wire){
@@ -218,9 +238,15 @@ try{
   };
   try{
    const result=await socket.request({...globalThis.fixtureInput,action:'walk_sync',position:config.position},globalThis.fixtureHeaders);
-   if(!result)return {connected:false,events,failures:socket.failures,elapsed:performance.now()-started};
+   if(!result){
+    const elapsed=performance.now()-started;
+    // Let diagnostic event listeners finish; this does not retry the request.
+    await new Promise(resolve=>setTimeout(resolve,0));
+    return {connected:false,events,disconnects,failures:socket.failures,elapsed,
+     securityPolicyViolations:globalThis.fixturePolicyViolations};
+   }
    return {connected:true,transport:result.transport,bytes:result.encodedBytes,
-    corrected:result.value.corrected,position:result.value.position};
+    corrected:result.value.corrected,position:result.value.position,disconnects};
   }finally{socket.disconnect();if(descriptor)Object.defineProperty(globalThis,'DecompressionStream',descriptor);else delete globalThis.DecompressionStream;}
  },config);
  assert.equal(directPlain.connected,true,'plaintext WebSocket handshake must succeed without retry: '+JSON.stringify(directPlain));
@@ -231,11 +257,8 @@ try{
  const [peerCookieName,...peerCookieValue]=peer.cookie.split('=');
  await peerContext.addCookies([{name:peerCookieName,value:peerCookieValue.join('='),url:config.url,httpOnly:true,sameSite:'Strict'}]);
  const peerPage=await peerContext.newPage();
- await peerPage.route(config.url+'/',async route=>{
-  const response=await route.fetch(),headers=response.headers();delete headers['content-length'];
-  await route.fulfill({status:response.status(),headers,contentType:'text/html',body:'<!doctype html><title>Walking peer regression</title>'});
- });
- await peerPage.goto(config.url+'/');
+ await monitorPage(peerPage,'peer');
+ await peerPage.goto(config.url+'/socket-fixture.html');
  const walkers=[{page,account:config},{page:peerPage,account:peer}],walkingSockets=walkers.map(()=>({opened:0,closed:0}));
  for(const [index,walker] of walkers.entries()){
   walker.page.on('websocket',socket=>{walkingSockets[index].opened++;socket.on('close',()=>walkingSockets[index].closed++);});
@@ -372,6 +395,7 @@ try{
  console.log('Large native world transport: '+largeFull[0].plainBytes+' decoded bytes / '+largeFull[0].bytes+' gzip bytes, exact geometry samples, small deltas, full reconnect and plaintext fallback passed.');
  console.log('Real Python host ↔ browser worker: full + 12 exact deltas, gzip binary, zero steady HTTP polls, small ordered controls, lost-reply no-replay, HTTP fallback and complete reconnect state passed ('+fullBytes+' full bytes; '+Math.round(deltaBytes.reduce((a,b)=>a+b,0)/deltaBytes.length)+' mean delta bytes).');
 }catch(error){
+ if(browserDiagnostics.length)console.error('Browser diagnostics: '+JSON.stringify(browserDiagnostics));
  if(stderr)console.error(stderr);throw error;
 }finally{
  try{await browser?.close();}finally{
