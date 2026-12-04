@@ -1805,15 +1805,18 @@ async function freeEdit(op,weapon=null,mode='place'){
 // The next full world snapshot remains authoritative for all other players.
 function applyFreeConfirmedShot(s,shot){
  if(!shot||!Number.isSafeInteger(shot.worldRevision))return;
- const revision=shot.worldRevision,d=shot.worldDamage,key=d?d.kind+':'+d.id:null;
+ const revision=shot.worldRevision,d=shot.worldDamage,
+  key=d?d.kind+':'+d.id+(d.kind==='building'?':'+d.index:''):null,
+  order=Number.isSafeInteger(shot.eventSequence)?shot.eventSequence:revision;
  // NPC and car damage does not increment the static scenery revision.
  const scenery=!!shot.impactMark||!!shot.clearImpactTarget||
   ['building','service','block','tree','street','construction'].includes(d?.kind);
  if(scenery&&revision<=(s.revision??-1))return;
+ if(!scenery&&Number.isSafeInteger(shot.eventSequence)&&shot.eventSequence<=(s.shotCursor??0))return;
  s.fastDamageRevision=Math.max(s.fastDamageRevision??-1,revision);
  s.fastDamageEntities??=new Map();
- const stale=key&&revision<(s.fastDamageEntities.get(key)??-1);
- if(key&&!stale)s.fastDamageEntities.set(key,revision);
+ const stale=key&&order<(s.fastDamageEntities.get(key)??-1);
+ if(key&&!stale)s.fastDamageEntities.set(key,order);
  if(d&&!stale){
   if(d.kind==='building'){
    const row=s.scenery?.find(r=>r.id===d.id);
