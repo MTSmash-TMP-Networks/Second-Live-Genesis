@@ -1341,7 +1341,15 @@ class FreeWorld:
         return 'Objekt zerstoert' if not hp else 'Objekt beschaedigt'
 
     def pulse(self,player,row,data,now):
+        # Total hit cost includes raycasts, damage logic and durable HP writes.
+        started=time.perf_counter()
+        notice,shot=self._pulse_target(player,row,data,now)
+        shot['serverMs']=round((time.perf_counter()-started)*1000,2)
+        return notice,shot
+
+    def _pulse_target(self,player,row,data,now):
         # Reuse the hotel game's fictional damage classes; the host validates all hits.
+        ray_started=time.perf_counter()
         weapon=data.get('weapon')
         need(isinstance(weapon,str) and weapon in GAME_PROPS and weapon==row['weapon'],'Bitte eine Spielwaffe auswaehlen')
         # Absorb small network jitter without admitting unlimited queued shots.
@@ -1414,7 +1422,9 @@ class FreeWorld:
         for part in self.street_solids():
             t=ray_box(origin,direction,*part['bounds'],stop)
             if t<stop:stop=t;street_hit=part
-        shot={'origin':origin,'direction':direction,'distance':stop,'impact':street_hit is not None or boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc,target_vehicle))}
+        shot={'origin':origin,'direction':direction,'distance':stop,
+              'rayMs':round((time.perf_counter()-ray_started)*1000,2),
+              'impact':street_hit is not None or boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc,target_vehicle))}
         if now<row['shield']:return 'Spawn-Schutz aktiv',shot
         damage=self.damage_profiles[weapon][0]
         if street_hit is not None:
