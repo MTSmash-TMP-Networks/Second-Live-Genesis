@@ -14,6 +14,7 @@ import {createCharacter,animateCharacter,disposeCharacter,CHARACTER_OPTIONS} fro
 import {prepareRealistic} from './realistic_character.js';
 import {applyRoomAvatarPose,resetRoomAvatarPose,applyStretcherCrewPose,applyVillageStaffUniform} from './avatar_room_pose.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
+import {applyVehicleDamageProgressive,beginVehicleDamageFrame} from './vehicle_damage_progressive.js';
 import {fitConstructionPart} from './village.js';
 import {LocalVehiclePrediction,PredictionSurfaces} from './vehicle_prediction.js';
 import {villagePrismOverlap} from './village_damage.js';
@@ -1087,6 +1088,10 @@ export function vehicleDent(x,y,z,damage){
  return [x+(left-right)*.52*wave+.075*Math.sin(z*12)*crush,y-crush*.23*wave+.11*Math.sin(z*8+x*5)*crush,z+(front-rear)*1.02*wave];
 }
 export function applyVehicleDamage(model,row){
+ // The original test/build path stays synchronous. In a real browser, an
+ // authoritative crash queues its detailed mesh deformation across frames,
+ // so driving, shooting and camera motion never wait for 360k vertices.
+ if(typeof window!=='undefined'&&!model.excavator)return applyVehicleDamageProgressive(model,row,vehicleDent);
  if(model.excavator){
   // Preserve the rigid crawler and original arm geometry.
   const hp=Number.isFinite(row.hp)?bounded(row.hp,0,100):100,wet=['sinking','submerged','flooded'].includes(row.condition),shade=wet?1:row.condition==='exploded'?.25:.45+.55*hp/100;
@@ -2538,6 +2543,7 @@ export class TrafficView{
   return out;
  }
  step(dt,player,own,first,night,now=performance.now(),scoped=false,role=null){
+  beginVehicleDamageFrame(now);
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now,scoped);
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
   const confirmedSample=ownMotion?.frame(now,role!=='passenger')||null;
