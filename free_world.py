@@ -881,6 +881,32 @@ class FreeWorld:
         if self.traffic.walk_blocked(p,height):return True
         rows=solids if solids is not None else self.collision_solids() if getattr(self,'_simulating',False) else self.solid_rows()
         return any(walker_overlap(b,s,o) for o in nearby_solids(rows,b,s,.001))
+    def walk_solids(self):
+        # The static scene changes on revisions, not on every position packet.
+        # Keep test/manual worlds fresh, and never cache dynamic vehicles here.
+        if not self._simulation_active:return SolidIndex(self.solid_rows())
+        key=(self.revision,self.village.door_revision)
+        if getattr(self,'_walk_solid_key',None)!=key:
+            self._walk_solid_index=SolidIndex(self.solid_rows())
+            self._walk_solid_key=key
+        return self._walk_solid_index
+
+    @staticmethod
+    def validated_walk_trail(old,p,trail,elapsed):
+        # The browser already checks short X/Z/vertical steps. Validate the
+        # actual route, rather than cutting a diagonal chord through a corner.
+        if not isinstance(trail,list) or not 2<=len(trail)<=64:return None
+        if not all(isinstance(q,list) and len(q)==3 and all(numeric(v) for v in q) for q in trail):return None
+        if math.dist(old,trail[0])>.002 or math.dist(p,trail[-1])>.002:return None
+        points=[old,*trail[1:-1],p]
+        horizontal=vertical=0.
+        for a,b in zip(points,points[1:]):
+            d=math.hypot(b[0]-a[0],b[2]-a[2]);dy=abs(b[1]-a[1])
+            if d>.24 or dy>.36:return None
+            horizontal+=d;vertical+=dy
+        if horizontal>math.sqrt(2)*(elapsed*6.4+.48)+.02 or vertical>elapsed*18+1.:return None
+        return points[1:]
+
     def update(self,row,data,now):
         row.pop('correctionReason',None)
         def reject(reason):
@@ -910,7 +936,20 @@ class FreeWorld:
         if math.hypot(p[0]-old[0],p[2]-old[2])>elapsed*6.4+.48 or abs(p[1]-old[1])>elapsed*9+.5:return reject('movement-limit')
         # Reuse the same solid list for the endpoint and swept path, rather
         # than rebuilding building collision rows for every 20 cm sample.
-        solids=list(self.solid_rows())
+        solids=self.walk_solids()
+        trail=self.validated_walk_trail(old,p,data.get('walkTrail'),elapsed)
+        if trail is not None:
+            accepted=old
+            for q in trail:
+                if self.blocked(q,height,solids):
+                    # Retain all verified progress before the actual contact.
+                    # Never move through the rejected sample.
+                    row.update(position=[round(x,4) for x in accepted],yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
+                    return reject('walk-contact')
+                accepted=q
+            row.update(position=[round(x,4) for x in p],yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
+            return False
+        # Older clients or a lost trail retain the conservative legacy check.
         if self.blocked(p,height,solids):return reject('endpoint-collision')
         # Client locomotion, bounded on the host; sample the swept path as well.
         steps=max(1,min(48,math.ceil(math.dist(old,p)/.20)))

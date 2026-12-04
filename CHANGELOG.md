@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.92
+
+- Validate bounded client walking substeps against authoritative colliders; retain the valid prefix when contact rejects a later point. Reuse the static spatial collision index by scene revision, align browser collider overlap semantics, and separate walking updates from world snapshots even in single-player mode.
+
 ## 0.15.91
 
 - Replace the fixed 160 ms peer playback delay with newest confirmed poses and bounded, collision-checked horizontal prediction. Keep real players current at all distances. Separate 20 Hz compact walking updates from read-only 4 Hz world snapshots, retain one in-flight request per lane and drain before actions. Reject stale position corrections and disable TCP Nagle on the world socket.
