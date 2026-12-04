@@ -59,6 +59,8 @@ jobs:
           PYTHONPATH="$PWD" python -B scripts/game_only_smoke.py
           PYTHONPATH="$PWD" python -B scripts/taxi_parking_smoke.py
           python -B -m unittest discover -s tests -p test_world_preloading.py
+          python -B -m unittest discover -s tests -p test_sqlite_concurrency.py
+          python -B -m unittest discover -s tests -p test_impact_cache.py
           python -B -m unittest discover -s tests -p test_world_sync.py
           python -B -m unittest discover -s tests -p test_world_socket.py
           python -B -m unittest discover -s tests -p test_vehicle_prediction.py
