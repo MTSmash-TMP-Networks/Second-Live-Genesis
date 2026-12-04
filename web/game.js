@@ -1161,8 +1161,46 @@ function freeRepairTarget(s,whole=false){
  const parts=s.structureParts||[],trees=(s.scenery||[]).filter(b=>b.kind==='tree'&&b.hp>0);
  const origin=playerEye(),reach=FREE_LAYOUT.reach;
  const inReach=b=>b.bounds[0].every((v,i)=>origin[i]>=v-reach&&origin[i]<=v+b.bounds[1][i]+reach);
- const serviceRows=[...(s.serviceStation?.parts||[]),...(s.hospital?.parts||[]),...(s.hospital?.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])]),...(s.hospital?.interiorArchitecture||[])];
- const serviceParts=serviceRows.filter(p=>p.solid&&inReach(p)).map(p=>({...p,kind:'service-part'}));
+ // A persistent six-storey hospital has many fine-grained repair cells.
+ // Keep their fixed X/Z boxes in an eight-metre spatial index, rebuilt
+ // when the authoritative service/hospital snapshot changes. Only nearby
+ // cells are considered by the 100ms interaction hint / repair ray.
+ let cache=s.repairPartsCache;
+ const rooms=s.hospital?.interior||[];
+ const sourcesCurrent=cache?.roomSources?.length===rooms.length&&
+  cache.roomSources.every((a,i)=>a.row===rooms[i]&&a.parts===rooms[i].parts&&
+   a.structureParts===rooms[i].structureParts&&
+   a.partsLength===(rooms[i].parts?.length||0)&&
+   a.structureLength===(rooms[i].structureParts?.length||0));
+ if(!cache||cache.hospital!==s.hospital||cache.station!==s.serviceStation||
+    !sourcesCurrent||cache.hospitalPartLength!==(s.hospital?.parts?.length||0)||
+    cache.stationPartLength!==(s.serviceStation?.parts?.length||0)){
+  const rows=[...(s.serviceStation?.parts||[]),...(s.hospital?.parts||[]),
+   ...(s.hospital?.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])]),
+   ...(s.hospital?.interiorArchitecture||[])];
+  const bins=new Map(),cell=8;
+  for(let i=0;i<rows.length;i++){
+   const part=rows[i];if(!part.solid||!part.bounds)continue;
+   const [b,d]=part.bounds;
+   for(let x=Math.floor(b[0]/cell);x<=Math.floor((b[0]+d[0])/cell);x++)
+    for(let z=Math.floor(b[2]/cell);z<=Math.floor((b[2]+d[2])/cell);z++){
+     const key=x+':'+z,indices=bins.get(key)||[];
+     indices.push(i);bins.set(key,indices);
+    }
+  }
+  cache=s.repairPartsCache={hospital:s.hospital,station:s.serviceStation,rows,bins,cell,
+   hospitalPartLength:s.hospital?.parts?.length||0,
+   stationPartLength:s.serviceStation?.parts?.length||0,
+   roomSources:rooms.map(row=>({row,parts:row.parts,structureParts:row.structureParts,
+    partsLength:row.parts?.length||0,structureLength:row.structureParts?.length||0}))};
+ }
+ const serviceRows=cache.rows,serviceIndices=new Set();
+ const cell=cache.cell;
+ for(let x=Math.floor((origin[0]-reach)/cell);x<=Math.floor((origin[0]+reach)/cell);x++)
+  for(let z=Math.floor((origin[2]-reach)/cell);z<=Math.floor((origin[2]+reach)/cell);z++)
+   for(const i of cache.bins.get(x+':'+z)||[])serviceIndices.add(i);
+ const serviceParts=[...serviceIndices].sort((a,b)=>a-b).map(i=>serviceRows[i])
+  .filter(p=>p.solid&&inReach(p)).map(p=>({...p,kind:'service-part'}));
  const streetParts=s.streetObjects||[];
  const fenceParts=(s.scenery||[]).filter(row=>row.kind==='construction-site').flatMap(row=>{
   const fallenPanels=new Map((row.colliders||[]).filter(c=>c.fallenFence).map(c=>[c.id,c]));
@@ -1357,7 +1395,13 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  }
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits);
  if(Array.isArray(result.impacts))s.impacts=result.impacts;
- freeView.syncImpactMarks(s.impacts||[],s.blocks,s.scenery||[]);
+ // Static decals require raycasts only on geometry/mark changes; late
+ // imported models still get a retry so their marks eventually appear.
+ if(initial||Object.hasOwn(result,'impacts')||Array.isArray(result.blocks)||Array.isArray(result.scenery)||
+    (s.impacts?.length&&snapshotStart-(s.lastImpactCheck??-Infinity)>=1200)){
+  s.lastImpactCheck=snapshotStart;
+  freeView.syncImpactMarks(s.impacts||[],s.blocks,s.scenery||[]);
+ }
  s.maintenance=result.maintenance||null;
  s.npcs=result.npcs||[];
  const nextShots=new Map();s.repairSounds??=new Map();
@@ -1661,6 +1705,8 @@ function freePoll(){
 async function freeEdit(op,weapon=null,mode='place'){
  const s=freeState,h=freeHeld;if(!s||!canPlay()||s.editing||lobbyTransition||s.vehicle||s.seat&&op!=='stand')return;
  if(op==='pulse'&&(!weapon||weapon!==equipped||h)||op==='place'&&!h||op==='repair'&&h)return;
+ // A shot must not be held behind a heavy world snapshot or freeze walking.
+ if(op==='pulse')return freePulse(weapon);
  // A reusable block is a construction tool, not the object to delete.
  // Capture the aimed block before awaiting a poll so a later mouse movement cannot delete another block.
  const buildingRemove=op==='remove'&&h?.kind==='block'&&!h.id;
@@ -1673,7 +1719,7 @@ async function freeEdit(op,weapon=null,mode='place'){
   if(s.pending)await s.pending;if(s.walkPending)await s.walkPending;
   if(freeState!==s||lobbyTransition||!canPlay())return;
   const life=s.life;
-  if(op!=='pulse')applyFreeSnapshot(s,await freeRequest(freeMove(s)));
+  applyFreeSnapshot(s,await freeRequest(freeMove(s)));
   if(freeState!==s||lobbyTransition||s.life!==life||!canPlay()||freeHeld!==h||(op==='pulse'&&weapon!==equipped))return;
   let extra={},action=op;
   if(op==='place'){
@@ -1704,24 +1750,48 @@ async function freeEdit(op,weapon=null,mode='place'){
    if(!freeOwn(b))return;
    if(buildingRemove&&(b.model||b.version!==aimed.version)){ $('notice').textContent='Block wurde verändert. Bitte erneut anvisieren.';return; }
    extra={id:b.id,version:b.version};
-  }else if(op==='pulse'){
-   if(!canPlay()||s.vehicle||s.seat||ammo[weapon]<=0)return;
-   extra={...freeMove(s),action:'pulse',direction:dir(),weapon,syncMove:true};
-   // Run the existing game cooldown during network transit, not after it.
-   fireCooldown=Math.max(fireCooldown,FIRE_INTERVAL[weapon]);
   }
   const result=await freeRequest({action,lease:s.lease,revision:s.revision,life:s.life,...extra});
   if(freeState===s&&(op==='place'||op==='remove'&&h&&!buildingRemove))freeHeld=op==='place'&&h.kind==='block'&&!h.id?h:null;
   applyFreeSnapshot(s,result);
-  if(op==='pulse'&&freeState===s){
-   ammo[weapon]=Math.max(0,ammo[weapon]-1);updateAmmo();
-   renderer.shot(weapon,result.shot,freeView.effects);audio.play('shot',null,weaponIds.indexOf(weapon));
-   if(result.shot?.impact)audio.play('impact',result.shot.origin.map((v,i)=>v+result.shot.direction[i]*result.shot.distance));
-   $('cross').classList.add('pulse');setTimeout(()=>$('cross').classList.remove('pulse'),100);
-   if(equipped===weapon&&ammo[weapon]===0)startReload(true);
-  }else audio.play('click');
+  audio.play('click');
  }catch(e){$('notice').textContent=e.message;if(e.status===401)location.reload();}
  finally{s.editing=false;}
+}
+async function freePulse(weapon){
+ const s=freeState;
+ if(!s||s.shotPending||s.editing||lobbyTransition||!canPlay()||s.vehicle||s.seat||freeHeld||
+    !weapon||weapon!==equipped||ammo[weapon]<=0)return;
+ const life=s.life;
+ // Aim and position are captured at the trigger edge. The server still
+ // validates collision, cooldown, life, ownership and hit damage.
+ const command={...freeMove(s),action:'pulse',fast:true,direction:dir(),weapon,syncMove:true};
+ s.shotPending=true;fireCooldown=Math.max(fireCooldown,FIRE_INTERVAL[weapon]);
+ // Recoil/audio follow input immediately; confirmed damage comes later.
+ renderer.kick=({pistol:.060,m16:.078,rifle:.13})[weapon]??.060;
+ audio.play('shot',null,weaponIds.indexOf(weapon));
+ try{
+  const result=await freeRequest(command);
+  if(freeState!==s||lobbyTransition||s.life!==life)return;
+  const fresh=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
+  if(fresh&&Number.isFinite(result.positionSyncTime))s.lastPositionSyncTime=result.positionSyncTime;
+  if(fresh&&result.corrected){
+   s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';
+   const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]],old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);
+   s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];
+   Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});s.walkTrail=null;
+   $('notice').textContent='Position korrigiert';
+  }
+  if(Number.isFinite(result.score))s.score=result.score;
+  ammo[weapon]=Math.max(0,ammo[weapon]-1);updateAmmo();
+  renderer.shot(weapon,result.shot,freeView.effects);
+  if(result.shot?.impact)audio.play('impact',result.shot.origin.map((v,i)=>v+result.shot.direction[i]*result.shot.distance));
+  $('cross').classList.add('pulse');setTimeout(()=>$('cross').classList.remove('pulse'),100);
+  if(equipped===weapon&&ammo[weapon]===0)startReload(true);
+  if(result.notice)$('notice').textContent=result.notice;
+ }catch(e){
+  if(freeState===s){$('notice').textContent=e.message;if(e.status===401)location.reload();if(e.status===409)s.lastPollAt=-Infinity;}
+ }finally{s.shotPending=false;}
 }
 function freePrimary(){
  if(freeState?.vehicle)return;
@@ -2545,14 +2615,18 @@ function frame(now,xrFrame){
      audio.listener(eye,d);
      const own=freeState.vehicles.find(v=>v.id===freeState.vehicle);
      if(carPose&&(own?.hp??100)>0)audio.engine({...own,...carPose},freeDriveInput()[0],first);else audio.stopEngine();
-     const nearby=[...freeView.traffic.cars.values()].map(a=>({...a.row,position:a.root.position.toArray()}));
+     // The player engine remains per-frame; nearby banks update at 10Hz.
+     if(now-(freeState.trafficAudioAt??-Infinity)>=100){
+      freeState.trafficAudioAt=now;
+      const nearby=[...freeView.traffic.cars.values()].map(a=>({...a.row,position:a.root.position.toArray()}));
      for(const v of [freeView.traffic.service,freeView.traffic.medical]){
       if(!v.row||!v.renderPose||v.row.phase==='idle')continue;
       const speed=Math.abs(v.renderPose.speed??v.row.speed??0);
       nearby.push({...v.row,assetModel:'service-truck',position:v.renderPose.position,speed,rpm:850+speed*120,engineLoad:Math.min(.7,speed*.08)});
      }
-     audio.traffic(nearby,eye,freeState.vehicle,mobile?2:4);
-    }else{audio.stopEngine();audio.stopTraffic();}
+      audio.traffic(nearby,eye,freeState.vehicle,mobile?2:4);
+     }
+    }else{if(freeState)freeState.trafficAudioAt=-Infinity;audio.stopEngine();audio.stopTraffic();}
     if(canPlay()&&freeHeld)freeView.showPreview(freeCandidate(freeHeld),freeHeld,loadFreeHeldModel);else freeView.showPreview(null);
     const renderStart=performance.now();renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);freePhasePeak('render',renderStart);
     updateMinimap(now,vr);
