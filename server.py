@@ -72,7 +72,10 @@ def hotel_tv_config(video_id,media_url=None,screen=None):
         if port is not None and not 1<=port<=65535:return result
         origin='https://'+u.hostname+((':'+str(port)) if port and port!=443 else '')
         if u.netloc.lower() not in (origin.removeprefix('https://'),u.hostname+':443'):return result
-        rect=json.loads(screen or 'null')
+        if not screen:
+            result.update(directMedia=media_url,mediaOrigin=origin,autoScreen=True)
+            return result
+        rect=json.loads(screen)
         if not isinstance(rect,list) or len(rect)!=6 or not all(type(v) in (float,int) and math.isfinite(v) for v in rect):return result
         x,y,z,w,h,yaw=rect
         if not (-.85<=x<=.85 and 0<=y<=1.4 and -.3<=z<=.3 and .15<=w<=1.6 and .1<=h<=1.2 and abs(yaw)<=2*math.pi):return result
