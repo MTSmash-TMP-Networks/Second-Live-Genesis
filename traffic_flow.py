@@ -121,6 +121,20 @@ class TrafficFlow:
                  for i,a in enumerate(j['arms'])]} for j in self.junctions]
     def begin_tick(self,world):
         self.local_cache.clear();self.local_revision=world.revision
+        # Traffic AI planning is background work, not vehicle integration.
+        # Share a finite probe budget across the entire real-time world tick.
+        self._pass_probe_budget=12
+        plan=getattr(self,'_pass_plan',None)
+        if plan:
+            car=plan['car']
+            if (self.traffic.cars.get(car['id']) is not car or not car.get('npc') or
+                car.get('parked') or car.get('owner') is not None or car.get('towed') or
+                car['hp']<=0 or car.get('serviceState') or car.get('fireAt') is not None or
+                car.get('driverFlee') or car.get('eventStop') or car.get('eventDropoffD') is not None or
+                car.get('taxiDropoffD') is not None or car.get('taxiWait') or
+                car.get('passPath') or gap(car['position'],plan['position'])>.15 or
+                abs(car['speed'])>.1):
+                self._pass_plan=None
     def local_static(self,world,c,parts):
         from free_traffic import SolidIndex
         # The shared broad phase already selects nearby candidates at each
@@ -146,34 +160,11 @@ class TrafficFlow:
             if any(car_intersects(p,yaw,o['position'],o['yaw'],c,o) for o in candidates):return d
             if any(s and abs(s.speed)<1.6 and service_contact(c,p,yaw,s) for s in (service,getattr(self.traffic,'medical',None))):return d
         return None
-    def build_pass(self,world,c,route,parts,now):
+    def _pass_candidates(self,c,route,total):
+        """Generate exact candidate probes without monopolizing the world lock."""
         from free_traffic import local_point
-        if now<c.get('passRetry',0.):return False
-        c['passRetry']=now+1.2
-        info=self.info(c)
-        # No overtaking a red-light queue, or negotiating a tight crossing
-        # while another vehicle holds the junction.
-        if info and info[0]<STOP and info[1]['junction']['holder']!=c['id']:return False
-        blocked=self.obstruction(c,route,17.)
-        if blocked is None or now<self.next_plan:return False
-        # Another passing car within the same local corridor gets priority.
-        if any(o is not c and o.get('passPath') and gap(c['position'],o['position'])<45 for o in self.traffic.cars.values()):return False
-        # Reserve only an open corridor. Opposing vehicles already near the
-        # manoeuvre must pass first; later arrivals are held by npc_step.
-        for o in self.traffic.cars.values():
-            if o is c or o.get('towed') or o['hp']<=0:continue
-            if abs(angle_delta(c['yaw'],o['yaw']))>2.25 and o.get('npc') and gap(c['position'],o['position'])<33 and abs(o['speed'])>1.5:return False
-        total=min(32.,max(18.,blocked+13.))
-        for entry in self.routes[c['route']]:
-            ahead=signed_distance(route,c['d'],entry['d'])
-            if -CLEAR<=ahead<=total+STOP and entry['junction']['holder']!=c['id']:
-                total=min(total,ahead-STOP-.8)
-        if total<max(15.,blocked+8.):return False
-        self.next_plan=now+.35
         for side in (-3.15,2.85):
             for lead in (6.,3.8):
-                # If we already stopped nose-to-tail, a short checked
-                # reverse section creates room for the lateral manoeuvre.
                 for back in (0.,3.5,6.):
                     if back and any(-CLEAR-back<signed_distance(route,c['d'],e['d'])< -CLEAR for e in self.routes[c['route']]):continue
                     start=c['d']-back;path=[];prev=c['position'];angle=c['yaw'];ok=True
@@ -181,7 +172,7 @@ class TrafficFlow:
                         for i in range(1,math.ceil(back/.65)+1):
                             d=c['d']-back*i/math.ceil(back/.65)
                             x,z,a=route.sample(d);q=[x,self.traffic.terrain.height(x,z)+.085,z]
-                            if self.traffic.occupied(world,c,q,a,parts,walkers=False):ok=False;break
+                            if (yield (q,a)):ok=False;break
                             path.append((d,q,a,True));prev=q;angle=a
                     if not ok:continue
                     span=total+back;n=math.ceil(span/.65)
@@ -192,14 +183,70 @@ class TrafficFlow:
                         x,z,a=route.sample(d);q=local_point([x,0.,z],a,offset,0.)
                         q[1]=self.traffic.terrain.height(q[0],q[2])+.085
                         yaw=math.atan2(prev[0]-q[0],prev[2]-q[2])
-                        if abs(angle_delta(yaw,angle))>1.5 or self.traffic.occupied(world,c,q,yaw,parts,walkers=False):
+                        if abs(angle_delta(yaw,angle))>1.5 or (yield (q,yaw)):
                             ok=False;break
                         path.append((d,q,yaw,False));prev=q;angle=yaw
-                    if ok and path:
-                        c.update(passPath=path,passSide=side,passSince=now,passBlocked=0.,passRetreat=False,
-                                 passTrail=[(c['d'],c['position'][:],c['yaw'])])
-                        return True
+                    if ok and path:return path,side
+        return None
+
+    def build_pass(self,world,c,route,parts,now):
+        live=getattr(world,'_simulation_active',False)
+        plan=getattr(self,'_pass_plan',None) if live else None
+        if plan and plan['car'] is not c:return False
+        if not plan:
+            if now<c.get('passRetry',0.):return False
+            # A queued NPC first brakes normally. Its immutable starting pose
+            # is needed for incremental detour planning. Manual drivers are
+            # never subjected to this AI scheduling.
+            if live and abs(c['speed'])>.02:return False
+            c['passRetry']=now+1.2
+        info=self.info(c)
+        blocked=self.obstruction(c,route,17.)
+        conflict=bool(info and info[0]<STOP and info[1]['junction']['holder']!=c['id'])
+        conflict=conflict or blocked is None
+        conflict=conflict or any(o is not c and o.get('passPath') and gap(c['position'],o['position'])<45 for o in self.traffic.cars.values())
+        # Preserve oncoming traffic priority even while a plan is in progress.
+        conflict=conflict or any(o is not c and not o.get('towed') and o['hp']>0 and
+            abs(angle_delta(c['yaw'],o['yaw']))>2.25 and o.get('npc') and
+            gap(c['position'],o['position'])<33 and abs(o['speed'])>1.5
+            for o in self.traffic.cars.values())
+        if conflict:
+            if plan:self._pass_plan=None
+            return False
+        if not plan:
+            if now<self.next_plan:return False
+            if live and getattr(self,'_pass_probe_budget',12)<=0:return False
+            total=min(32.,max(18.,blocked+13.))
+            for entry in self.routes[c['route']]:
+                ahead=signed_distance(route,c['d'],entry['d'])
+                if -CLEAR<=ahead<=total+STOP and entry['junction']['holder']!=c['id']:
+                    total=min(total,ahead-STOP-.8)
+            if total<max(15.,blocked+8.):return False
+            self.next_plan=now+.35
+            search=self._pass_candidates(c,route,total)
+            try:probe=next(search)
+            except StopIteration:return False
+            plan={'car':c,'position':c['position'][:],'search':search,'probe':probe}
+            if live:self._pass_plan=plan
+        # Never construct an entire multi-candidate overtaking route during
+        # one 50ms tick. Existing occupied() still validates every probe;
+        # pass_step also rechecks the live scene at each executed movement.
+        budget=getattr(self,'_pass_probe_budget',12) if live else math.inf
+        while budget>0:
+            q,yaw=plan['probe']
+            occupied=self.traffic.occupied(world,c,q,yaw,parts,walkers=False)
+            budget-=1
+            if live:self._pass_probe_budget=budget
+            try:plan['probe']=plan['search'].send(occupied)
+            except StopIteration as done:
+                if live:self._pass_plan=None
+                if done.value is None:return False
+                path,side=done.value
+                c.update(passPath=path,passSide=side,passSince=now,passBlocked=0.,passRetreat=False,
+                         passTrail=[(c['d'],c['position'][:],c['yaw'])])
+                return True
         return False
+
     def blocked_pass(self,world,c,step,parts):
         c.update(speed=0.,brake=True,passBlocked=c.get('passBlocked',0.)+step)
         if c.get('taxiDeparture') or c['passBlocked']<=4. or c.get('passRetreat'):return True
@@ -275,6 +322,8 @@ class TrafficFlow:
         # Detect a traffic obstruction early, not only after touching it.
         if not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
             if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
+        pending=getattr(self,'_pass_plan',None)
+        if pending and pending['car'] is c:target=0.
         look=max(4.,old*.9+2.,old*old/8.+2.)
         for dist in (1.,3.,5.,8.,12.):
             if dist>look+2.:break
