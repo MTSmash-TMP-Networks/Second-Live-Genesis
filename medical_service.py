@@ -356,6 +356,10 @@ class MedicalService:
         door['open']=opened
         if 'objects' in state:
             for part in item['parts']:part.update(state['objects'][part['id']][key])
+        # Moving door leaves can change the AABBs of indexed service parts.
+        # Invalidate the shared ray/vehicle broad phase before the next hit.
+        damage=getattr(self.world,'service_damage',None)
+        if damage is not None:damage._hit_topology=None
         self.world.revision+=1
         return True
 
