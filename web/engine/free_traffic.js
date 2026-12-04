@@ -1715,8 +1715,10 @@ export class VehicleServiceView{
   const parts=[...this.stationRow.parts,...(this.stationRow.interiorArchitecture||[]),
    ...(this.stationRow.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])])];
   const key=JSON.stringify([parts.map(p=>[p.id,p.hp]),[...this.stationModels.keys()]]);
-  this.damageDebris?.syncSupports(parts);
   if(this.stationDamageKey===key)return;this.stationDamageKey=key;
+  // Maintaining the 3D support index is expensive for six hospital floors.
+  // Never rebuild it from an unchanged station snapshot or routine poll.
+  this.damageDebris?.syncSupports(parts);
   const previous=this.damageHealth||new Map();
   for(const part of parts){
    const hp=part.hp??100,old=previous.get(part.id);
