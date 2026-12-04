@@ -1523,6 +1523,18 @@ import {lakeShader,lakeReflectionDue} from './free_nature.js';
   progressive.update(i*16,{x:40,z:47},{rain:.4,storm:0});
  assert.deepEqual(progressive.sites,changed,'new obstruction removes exactly the same sites as sync generator');
  progressive.clear();assert.equal(progressive.siteWork,null);assert.equal(progressive.refreshWork,null);
+ // Production browsers are original-model-only, unlike the test fallback
+ // viewport. Exercise their incremental batching path with an actual mesh.
+ const original=new VegetationView(new THREE.Group(),{originalOnly:true,progressive:true});
+ const originalGeometry=new THREE.BoxGeometry(.1,.2,.1),originalMaterial=new THREE.MeshStandardMaterial();
+ original.models.set('grass',{triangles:120,parts:[{geometry:originalGeometry,material:originalMaterial}]});
+ original.setObstacles(boxes,roads);original.set(doc);
+ for(let i=0;i<2000&&(original.siteWork||original.refreshWork||!original.last);i++)
+  original.update(i*16,{x:40,z:47},{rain:0,storm:0});
+ assert.equal(original.siteWork,null);assert.equal(original.refreshWork,null);
+ assert.ok(original.batches.some(m=>m.visible&&m.isInstancedMesh&&m.count>0),
+  'production original-model-only mode must render streamed plants');
+ original.clear();originalGeometry.dispose();originalMaterial.dispose();
 }
 console.log('Natural vegetation spacing, deterministic placement, instancing and depth-aware lake shader verified');
 
