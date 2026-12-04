@@ -236,6 +236,8 @@ class FreeWorld:
                 self.blocks[i]={'id':i,'owner':owner,'ownerSlot':slot,'cell':json.loads(cell),'dims':json.loads(dims),'texture':texture,'hp':hp,'model':model,'pose':json.loads(pose) if pose else None,'version':version}
             db.execute('CREATE TABLE IF NOT EXISTS free_impacts(id INTEGER PRIMARY KEY AUTOINCREMENT,target TEXT NOT NULL,mark TEXT NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS free_impacts_target ON free_impacts(target,id)')
+            # Loaded once on startup; snapshots use RAM instead of a DB query.
+            self._impact_marks=[{'id':i,**json.loads(mark)} for i,mark in db.execute('SELECT id,mark FROM free_impacts ORDER BY id')]
             # Persist the migrated terrain once; subsequent player builds do
             # not move hills, lakes or trees on a server restart.
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
@@ -474,20 +476,41 @@ class FreeWorld:
         if cached:self._scene_revision=self.revision
 
     def clear_impacts(self,targets):
-        with closing(sqlite3.connect(self.path)) as db,db:
-            db.executemany('DELETE FROM free_impacts WHERE target=?',((t,) for t in targets))
+        # Materialize generators before executing SQL and update the cache only
+        # after a successful transaction. The authoritative world lock protects
+        # all normal game mutations.
+        targets=set(targets)
+        if not targets:return
+        with self.lock:
+            with closing(sqlite3.connect(self.path)) as db,db:
+                db.executemany('DELETE FROM free_impacts WHERE target=?',((t,) for t in targets))
+            self._impact_marks=[m for m in self._impact_marks if m['target'] not in targets]
     def record_impact(self,target,kind,object_id,shot,severity):
-        # Server-derived game ray only. Shared cosmetic marks have a strict budget.
+        # Server-derived game ray only. Shared cosmetic marks have a strict
+        # budget, retained in SQLite and mirrored in RAM for fast snapshots.
         mark={'target':target,'kind':kind,'object':object_id,'origin':shot['origin'],'direction':shot['direction'],
               'distance':shot['distance'],'severity':max(1,min(6,int(severity)))}
-        with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('INSERT INTO free_impacts(target,mark) VALUES(?,?)',(target,json.dumps(mark,separators=(',',':'))))
-            db.execute('DELETE FROM free_impacts WHERE target=? AND id NOT IN (SELECT id FROM free_impacts WHERE target=? ORDER BY id DESC LIMIT 12)',(target,target))
-            db.execute('DELETE FROM free_impacts WHERE id NOT IN (SELECT id FROM free_impacts ORDER BY id DESC LIMIT 384)')
-        self.visual_revision()
+        with self.lock:
+            # Preserve the last 12 marks per target and last 384 overall.
+            existing=self._impact_marks
+            target_ids=[m['id'] for m in existing if m['target']==target]
+            with closing(sqlite3.connect(self.path)) as db,db:
+                ident=db.execute('INSERT INTO free_impacts(target,mark) VALUES(?,?)',
+                                 (target,json.dumps(mark,separators=(',',':')))).lastrowid
+                removed=set(target_ids[:-11]) if len(target_ids)>=12 else set()
+                survivors=[m for m in existing if m['id'] not in removed]
+                # After the insert the global cap can be exceeded by one.
+                if len(survivors)>=384:
+                    removed.update(m['id'] for m in survivors[:len(survivors)-383])
+                if removed:
+                    db.executemany('DELETE FROM free_impacts WHERE id=?',((i,) for i in removed))
+            self._impact_marks=[m for m in existing if m['id'] not in removed]
+            self._impact_marks.append({'id':ident,**mark})
+            self.visual_revision()
     def impact_snapshot(self):
-        with closing(sqlite3.connect(self.path)) as db:
-            return [{'id':i,**json.loads(mark)} for i,mark in db.execute('SELECT id,mark FROM free_impacts ORDER BY id')]
+        # A detached list prevents accidental callers from changing cache state.
+        with self.lock:
+            return [dict(mark) for mark in self._impact_marks]
     def init_street_furniture(self):
         # The village layout and the signal controller are the authoritative
         # site sources. IDs are deterministic for the built-in layout.
