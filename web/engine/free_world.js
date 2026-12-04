@@ -418,7 +418,16 @@ export class FreeWorldView{
  setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.traffic.terrain=doc;this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.nature.set(doc,visual);this.weather.terrain=doc;this.village.setTerrain(doc);}
  updateEarth(edits){if(!this.terrain)return;const a=this.nature.ground.geometry.attributes.position;let changed=false;for(const entry of edits){if(!Array.isArray(entry)||entry.length!==2)continue;const [i,h]=entry;if(!Number.isInteger(i)||i<0||i>=this.terrain.heights.length||!Number.isInteger(h)||Math.abs(h)>80||this.terrain.heights[i]===h)continue;this.terrain.heights[i]=h;a.setY(i,h/100);changed=true;}if(changed){this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.sunlight.shadow.needsUpdate=true;a.needsUpdate=true;this.nature.ground.geometry.computeVertexNormals();this.nature.ground.geometry.computeBoundingSphere();this.village.updateConstructionSurface();}}
  setWeatherObstacles(rows){this.weather.setObstacles(rows);}
- setVegetationObstacles(rows,roads){this.nature.setObstacles(rows.filter(r=>(r.hp??100)>0).map(freeBox),roads||[]);}
+ setVegetationObstacles(rows,roads){
+  const boxes=rows.filter(r=>(r.hp??100)>0).map(freeBox);
+  const key=JSON.stringify([boxes,roads||[]]);
+  // Falling streetlights and colliding cars do not move houses, trees or
+  // roads. Don't restart the 300m vegetation clearance generator because an
+  // unrelated authoritative scene revision re-emitted unchanged scenery.
+  if(key===this.vegetationObstacleKey)return;
+  this.vegetationObstacleKey=key;
+  this.nature.setObstacles(boxes,roads||[]);
+ }
  updateSky(now,player,scoped=false){
   const phase=(this.phase+Math.max(0,now-this.phaseTime)/1000/layout.daySeconds)%1,s=freeSkyState(phase),d=(this.skyDirectionScratch??=new THREE.Vector3()).set(...s.direction).normalize();
   this.sky.position.set(player.x,player.y,player.z);this.sun.position.copy(d).multiplyScalar(395);this.moon.position.copy(d).multiplyScalar(-395);
@@ -772,6 +781,7 @@ export class FreeWorldView{
  }
  clear(){
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();
+  this.vegetationObstacleKey=null;
   this.weather.clear();this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
