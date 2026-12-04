@@ -9,7 +9,7 @@ export function wallGeometry(w,cells){
   for(const f of faces)emit(f);const start=pos.length/3;for(const f of cuts)emit(f);
   const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('normal',new THREE.Float32BufferAttribute(norm,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setAttribute('uv1',geo.attributes.uv.clone());if(start)geo.addGroup(0,start,0);if(pos.length/3>start)geo.addGroup(start,pos.length/3-start,1);if(pos.length)geo.computeBoundingSphere();return geo;
 }
-function edgeTexture(){
+export function edgeTexture(){
   const n=64,data=new Uint8Array(n*n*4);let seed=90871;
   for(let i=0;i<n*n;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;const x=i%n,y=Math.floor(i/n),v=155+Math.round((seed/4294967296)*55+14*Math.sin(x*1.7+y*.9));data.set([v,Math.round(v*.91),Math.round(v*.81),255],i*4);}
   const map=new THREE.DataTexture(data,n,n,THREE.RGBAFormat);map.colorSpace=THREE.SRGBColorSpace;map.wrapS=map.wrapT=THREE.RepeatWrapping;map.repeat.set(22,22);map.magFilter=THREE.LinearFilter;map.minFilter=THREE.LinearFilter;map.needsUpdate=true;return map;
