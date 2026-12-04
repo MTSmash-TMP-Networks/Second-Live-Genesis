@@ -1256,10 +1256,14 @@ class FreeWorld:
         for part in self.village.construction_solids():
             t=prism_ray(origin,direction,part,stop)
             if t<stop:stop=t;boundary_hit=True;construction_hit=(t,part)
-        for part in self.medical.interior_solids():
-            if part.get('hospitalDamage'):continue
-            t=prism_ray(origin,direction,part,stop)
-            if t<stop:stop=t;boundary_hit=True
+        # Damagable hospital surfaces are already in ServiceDamage's
+        # broad-phase index below. Scanning every six-floor native collider
+        # again for each impact made M16 rounds slower than missed shots.
+        # Undamageable doors/geometry still occlude exactly as before.
+        if self.medical.station and math.isfinite(ray_box(origin,direction,*self.medical.station['bounds'],stop)):
+            for part in self.medical.shot_occluders():
+                t=prism_ray(origin,direction,part,stop)
+                if t<stop:stop=t;boundary_hit=True
         service_hit=self.service_damage.hit_test(origin,direction,stop,ray_box)
         if service_hit[0]<stop:stop=service_hit[0];boundary_hit=True
         target_block=None
