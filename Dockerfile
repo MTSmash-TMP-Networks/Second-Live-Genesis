@@ -8,6 +8,7 @@ COPY web/engine/building_layout.json /build/building_layout.json
 COPY web/engine/avatar_images.js web/engine/service_model_damage.js ./
 COPY scripts/physics_smoke.mjs scripts/visual_smoke.mjs scripts/realistic_avatar_smoke.mjs scripts/avatar_images_smoke.mjs scripts/room_customization_smoke.mjs scripts/ambulance_pose_smoke.mjs ./
 COPY scripts/service_damage_smoke.mjs scripts/hospital_structure_smoke.mjs ./
+COPY scripts/npc_frame_smoke.mjs ./
 COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-transport.js web/free-world-worker.js web/world-preload.js scripts/game_only_smoke.mjs scripts/world_preload_smoke.mjs ./
 COPY web/world-sync.js web/world-socket.js web/asset-cache.js web/asset-cache-worker.js scripts/world_sync_smoke.mjs scripts/asset_cache_smoke.mjs ./
 COPY scripts/world_input_smoke.mjs ./
@@ -22,6 +23,7 @@ RUN test -s node_modules/@dimforge/rapier3d-compat/rapier.es.js
 RUN ./node_modules/.bin/esbuild physics_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/physics_smoke.bundle.mjs && node /build/physics_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild visual_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/visual_smoke.bundle.mjs && node /build/visual_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild realistic_avatar_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/realistic_avatar_smoke.bundle.mjs && node /build/realistic_avatar_smoke.bundle.mjs
+RUN ./node_modules/.bin/esbuild npc_frame_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/npc_frame_smoke.bundle.mjs && node /build/npc_frame_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild avatar_images_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/avatar_images_smoke.bundle.mjs && node /build/avatar_images_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild room_customization_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/room_customization_smoke.bundle.mjs && node /build/room_customization_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild service_damage_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/service_damage_smoke.bundle.mjs && node /build/service_damage_smoke.bundle.mjs \
@@ -109,6 +111,7 @@ COPY scripts/avatar_smoke.mjs ./avatar_smoke.mjs
 RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/avatar_smoke.bundle.mjs && node /build/avatar_smoke.bundle.mjs
 RUN node /build/avatar_images_smoke.bundle.mjs /build/rocketbox
 RUN node /build/ambulance_pose_smoke.bundle.mjs /build/rocketbox
+RUN node /build/npc_frame_smoke.bundle.mjs /build/rocketbox/ryan_smart.glb
 
 # Normalize and validate real vehicle recordings in an isolated build stage.
 FROM python:3.13-slim-bookworm AS vehicle-audio

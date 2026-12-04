@@ -134,9 +134,18 @@ def main():
                             now = world.clock()
                             car.update(owner=player, ownerLife=row['life'], seatSlot=row['slot'], npc=False,
                                 speed=0., input=[0., 0.], inputAt=now, parked=False, abandoned=None)
+                            if command.get('safe'):
+                                from vehicle_handling import reset_motion
+                                reset_motion(car)
+                                car.update(position=[0.,world.terrain.height(0.,120.)+.085,120.],yaw=0.,
+                                           handbrake=False)
                             row.update(vehicle=car['id'], vehicleRole='driver', position=car['position'][:],
                                 yaw=car['yaw'], weapon=None, move_at=now)
                             value = {'id': car['id'], 'position': row['position'], 'yaw': row['yaw']}
+                    elif op == 'simulation':
+                        if command.get('enabled'):world.start_simulation()
+                        else:world.stop_simulation()
+                        value = {'active':world._simulation_active}
                     elif op == 'walk':
                         with world.lock:
                             row = world.players[player]

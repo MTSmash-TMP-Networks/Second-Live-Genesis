@@ -107,6 +107,45 @@ try{
  assert.ok(rebuilt.blocks.some(b=>b.id===changed.block));
  assert.equal((await page.evaluate(()=>globalThis.fixtureUpdate())).kind,'delta');
  stats=await command('stats');assert.equal(stats.http,1);assert.equal(stats.shots,1);
+ // Exercise actual driving with the scheduled host, production worker and
+ // read-only snapshots. An acknowledged throttle alone does not prove that
+ // a car moves, keeps moving between snapshots, or responds to its release.
+ const scheduled=await command('drive',{safe:true});
+ await command('simulation',{enabled:true});
+ const driving=await page.evaluate(async car=>{
+  const transport=globalThis.fixtureTransport,headers=globalThis.fixtureHeaders;
+  let seq=30;
+  const control=(drive,handbrake)=>transport.request({action:'drive_input',lease:globalThis.fixtureInput.lease,
+   life:globalThis.fixtureInput.life,vehicleId:car.id,driveSeq:++seq,drive,handbrake},headers);
+  const observe=()=>transport.request({action:'observe',lease:globalThis.fixtureInput.lease,
+   life:globalThis.fixtureInput.life},headers);
+  const samples=[];
+  for(let i=0;i<12;i++){
+   if(i%2===0)await control([1,0],false);
+   const snapshot=await observe(),vehicle=snapshot.vehicles.find(v=>v.id===car.id);
+   samples.push({position:vehicle.position,speed:vehicle.speed,ack:snapshot.driveAck,
+    clock:snapshot.simulationTiming.clock});
+   await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  const stop=await control([0,0],true);
+  const stopped=[];
+  for(let i=0;i<15;i++){
+   const snapshot=await observe(),vehicle=snapshot.vehicles.find(v=>v.id===car.id);
+   stopped.push({speed:vehicle.speed,ack:snapshot.driveAck});
+   if(Math.abs(vehicle.speed)<.01)break;
+   await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  return {samples,stop,stopped};
+ },scheduled);
+ await command('simulation',{enabled:false});
+ assert.ok(driving.samples.slice(3).every(s=>s.clock==='fixed'),'browser uses independently scheduled host physics after its first tick');
+ assert.ok(driving.samples.at(-1).position[2]<driving.samples[0].position[2]-.5,'held throttle actually moves the car');
+ assert.ok(driving.samples.slice(3).every(s=>s.speed>.1),'read-only snapshots do not stop the driver');
+ assert.ok(driving.samples.every((s,i)=>i===0||s.position[2]<=driving.samples[i-1].position[2]+.001),'authoritative driving does not reverse between updates');
+ assert.equal(driving.stop.applied,true);
+ assert.ok(driving.stopped.every(s=>s.ack===driving.stop.driveAck),'read-only snapshots preserve the latest release');
+ assert.ok(Math.abs(driving.stopped.at(-1).speed)<.01,'immediate brake stops the real simulated car');
+ console.log('Scheduled host driving: sustained 200 ms throttle controls, 100 ms read-only snapshots, forward movement and confirmed braking passed.');
  console.log('Real Python host ↔ browser worker: full + 12 exact deltas, gzip binary, zero steady HTTP polls, small ordered controls, lost-reply no-replay, HTTP fallback and complete reconnect state passed ('+fullBytes+' full bytes; '+Math.round(deltaBytes.reduce((a,b)=>a+b,0)/deltaBytes.length)+' mean delta bytes).');
 }catch(error){
  if(stderr)console.error(stderr);throw error;

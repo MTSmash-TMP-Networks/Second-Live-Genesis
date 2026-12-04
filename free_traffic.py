@@ -246,12 +246,17 @@ def vehicle_solid_intersects(position,yaw,part,vehicle=None):
 
 def car_intersects(p,yaw,q,angle,first=None,second=None):
     w,h,l=vehicle_dimensions(first);w2,h2,l2=vehicle_dimensions(second)
+    dx,dz=q[0]-p[0],q[2]-p[2]
+    # Most probes are against distant traffic. Reject them before inspecting
+    # body state or constructing any SAT frame. The original full-diagonal
+    # bound also contains a tilted chassis; exact contact tests stay below.
+    broad=_chassis_reach(w,h,l)+_chassis_reach(w2,h2,l2)
+    if abs(dx)>broad+.12 or abs(dz)>broad+.12:return False
     if tilted(first) or tilted(second):
-        if math.hypot(p[0]-q[0],p[2]-q[2])>math.sqrt(w*w+h*h+l*l)+math.sqrt(w2*w2+h2*h2+l2*l2):return False
+        if math.hypot(dx,dz)>broad:return False
         return chassis_overlap(chassis_frame(p,yaw,first),chassis_frame(q,angle,second))
     a0=p[1]+vehicle_base(first);b0=q[1]+vehicle_base(second)
     if a0>=b0+h2 or b0>=a0+h:return False
-    dx,dz=q[0]-p[0],q[2]-p[2]
     reach=(math.hypot(w,l)+math.hypot(w2,l2))/2
     if abs(dx)>reach+.12 or abs(dz)>reach+.12:return False
     if (first and first.get('collisionShape')) or (second and second.get('collisionShape')):
@@ -263,6 +268,10 @@ def car_intersects(p,yaw,q,angle,first=None,second=None):
         t=abs(x*c[0]+z*c[1])*w2/2+abs(x*d[0]+z*d[1])*l2/2
         if abs(x*dx+z*dz)>=r+t:return False
     return True
+
+@lru_cache(maxsize=256)
+def _chassis_reach(w,h,l):
+    return math.sqrt(w*w+h*h+l*l)
 
 # Small planar contact solver: normal points out of the contacted body.
 # It is deliberately game physics (bounded impulses), not a crash simulator.

@@ -1,4 +1,4 @@
-# Weltsynchronisierung und Browsercache · 0.15.89
+# Weltsynchronisierung und Browsercache · 0.15.93
 
 Der Browser hält Grafikdateien, dekodierte Szenen und den letzten bestätigten Weltzustand vor. Der Server verwaltet die verbindlichen Spielregeln und sendet Änderungen. Modelle oder komplette Gebäude werden nicht mit jedem Positionsupdate neu übertragen.
 
@@ -22,14 +22,17 @@ Der erste Zustand ist vollständig. Folgende Pakete beschreiben geänderte Felde
 
 Große Zustandsantworten können als Gzip-Binärpayload übertragen werden, wenn der Browser Dekompression unterstützt. Der Netzwerk-Worker übernimmt Empfang, Dekompression, JSON und Delta-Rekonstruktion. Das ist ein ausdrücklich ausgehandeltes Anwendungsformat; es benötigt keine WebSocket-Kompressionserweiterung im Proxy. Der Renderer bekommt das vertraute Zustandsformat. Unveränderte statische Komponenten werden nicht erneut zur Szeneninitialisierung eingereicht.
 
-| Situation | Höchste reguläre Zustandsrate |
-| --- | ---: |
-| Aktives Fahren | 10/s |
-| Aktives Laufen | 4/s |
-| Menü, Fokusverlust oder Editor | 2/s |
-| Verdeckter Tab | 1/s, soweit der Browser Hintergrundtimer ausführt |
+| Situation | Weltzustände | Separate Bewegung/Steuerung |
+| --- | ---: | --- |
+| Aktives Fahren | 10/s, lesend | Geänderte analoge Eingaben bis 20/s; gehaltene Eingaben 5/s |
+| Aktives Laufen | 4/s, lesend | Kompakte Positionen bis 20/s |
+| Einzelspieler steht still | 4/s, lesend | Kompakte Positionen 4/s |
+| Menü, Fokusverlust oder Editor | 2/s | Neutralstellung/Bremse; Steuerauffrischung höchstens 2/s |
+| Verdeckter Tab | 1/s | Neutralstellung/Bremse, soweit der Browser Hintergrundtimer ausführt |
 
-Ein ohnehin fälliges Update trägt die neuesten Fahrzeuginputs. Zusätzliche analoge Änderungen werden auf 50-ms-Abstand zusammengefasst; Brems- und Loslasskanten bleiben unmittelbar sendbar. Unveränderte Inputs benötigen höchstens eine zusätzliche Auffrischung nach 500 ms, falls die reguläre Antwort noch aussteht. Der vorhandene serverseitige Stopp bei veralteter Steuerung bleibt aktiv. Tatsächliche Raten können durch Laufzeit, Netzwerklatenz und Browserpausen geringer sein.
+Während der Fahrt tragen die periodischen Weltabfragen keine Fahrbefehle. Der separate Steuerkanal frischt gehaltene Eingaben alle 200 ms auf; analoge Änderungen werden auf 50-ms-Abstand zusammengefasst. Bremse und Gasloslassen umgehen dieses Zeitfenster, auch wenn weiterhin gelenkt wird. Pro Kanal bleibt höchstens eine Anfrage offen. Wartet eine Steueranfrage noch auf ihre Antwort, reagiert die lokale Darstellung bereits auf die neue Eingabe; anschließend wird nur der neueste Zustand gesendet. Der vorhandene serverseitige Stopp bei veralteter Steuerung bleibt aktiv. Tatsächliche Raten können durch Laufzeit, Netzwerklatenz und Browserpausen geringer sein.
+
+Zu Fuß sind kurze Positionsmeldungen und die größere Weltabfrage ebenfalls getrennt. Der Server prüft die tatsächlich gelaufenen kleinen Wegstücke gegen die gemeinsamen Hindernisse. Eine gewöhnliche Bestätigung setzt die bereits weitergelaufene lokale Figur nicht zurück. Veraltete Korrekturen und ältere Posen anderer Spieler werden verworfen. Echte Mitspieler verwenden die neueste bestätigte Pose mit höchstens 75 ms begrenzter Bewegungsvorhersage, ohne zusätzlichen festen Wiedergabepuffer.
 
 ## Wiederverbindung und Fehler
 
@@ -43,11 +46,13 @@ Ein langsamer Empfänger erhält keine unbeschränkte Sendewarteschlange. Frames
 
 Der eigene Fahrer erhält zusätzlich einen kleinen Zustand des vorhandenen Antriebs- und Federungsmodells. Ein numerisch geprüfter JavaScript-Port berechnet die Darstellung zwischen zwei Antworten voraus. Neuere lokale Eingaben bleiben erhalten, wenn eine ältere Bestätigung eintrifft; kleine Abweichungen werden ausgeglichen. Der Browser prüft die Bewegung entlang des Weges gegen bekannte Geometrie und Fahrzeuge. Bestätigte Unfälle, Fahrzeugwechsel und Respawns ersetzen den alten Zustand.
 
+Die Vorhersage speichert abgeschlossene 50-ms-Schritte. Neue Eingaben werden erst ab ihrem tatsächlichen Zeitpunkt angewendet; ein Lenken oder Bremsen darf die bereits dargestellte Bewegung vor der Eingabe nicht nachträglich ändern. Bestätigte Eingaben überschreiben keine neueren serverseitigen Steuerzustände. Die gleiche Abfolge von Eingaben führt unabhängig von zusätzlichen Renderbildern zum gleichen berechneten Zustand. Wenn eine lokale Kollisionsprobe die Vorhersage beendet, bleibt die bestätigte Fahrzeugdarstellung verfügbar.
+
 Die Vorhersage endet spätestens 200 ms nach dem letzten neuen Simulationszustand. Ein gleicher Zeitstempel verlängert sie nicht. Nach einem längeren Ausfall fährt das Auto deshalb nicht unbegrenzt lokal weiter. Die übertragenen Fahrdaten bleiben Steuerbefehle; eine vorhergesagte Position kann weder Schäden noch Besitz oder Treffer auf dem Server festlegen. Bagger und laufende serverseitige Kollisionsimpulse verwenden die bisherige bestätigte Interpolation.
 
 ## Entfernte Akteure
 
-Nahe Akteure bleiben aktuell: Eintritt in den Nahbereich bei 180 m, Austritt erst bei 220 m. Beim Zielfernrohr wachsen die Grenzen auf 350/390 m. Diese Hysterese verhindert ständiges Umschalten am Rand. Weiter entfernte kosmetische Posen werden höchstens einmal pro Sekunde erneuert. Ihre IDs bleiben für den Stadtplan vorhanden.
+Nahe NPCs und Fahrzeuge bleiben aktuell: Eintritt in den Nahbereich bei 180 m, Austritt erst bei 220 m. Beim Zielfernrohr wachsen die Grenzen auf 350/390 m. Diese Hysterese verhindert ständiges Umschalten am Rand. Weiter entfernte kosmetische Posen werden höchstens einmal pro Sekunde erneuert. Ihre IDs bleiben für den Stadtplan vorhanden. Echte Spielerpositionen sind von dieser Entfernungsfilterung ausgenommen.
 
 Gesundheit, Schaden, Besitz, Aktivitäten und andere Spielzustände werden weiterhin sofort mit dem nächsten Paket übermittelt. Treffer, Respawn und wichtige Zustandswechsel erneuern auch die Pose unmittelbar. Eigenes Fahrzeug, Mitfahrzeug, Servicefahrzeuge, Krankenhaus- und Reparaturpersonal sowie aktive Reparaturarbeiten bleiben unabhängig von der Entfernung aktuell.
 
@@ -70,3 +75,12 @@ python scripts/world_sync_benchmark.py
 Sie verwendet kontrollierte Uhren und eine temporäre Standardwelt mit acht NPCs und zwölf Fahrzeugen. Die erste vollständige Synchronisierung wird getrennt ausgewiesen. Ein lokaler Lauf über 25 Schritte ergab im Mittel etwa **5,6 KB** je bisherigem komprimiertem Folgepaket, **2,7 KB** als komprimiertes Delta und **1,9 KB** mit zusätzlicher Entfernungsfilterung. Diese Zahlen sind Fixture-Ergebnisse. Eine Hochrechnung mit 20 beziehungsweise 10 Paketen/s berücksichtigt weder Assets, Steuerbefehle noch Transportheader und ist keine Messung der Netzwerkkarte oder des Nutzerrechners.
 
 Gezielte Prüfungen decken Python/JavaScript-Rekonstruktion, Löschungen, verlorene Bestätigungen, reale Browserverbindungen, einmalige Mutation trotz verlorener Antwort, HTTP-Fallback, Wiederverbindung mit geänderten Gebäuden, Cache-Neuladung/Versionswechsel und die Übereinstimmung der Fahrzeugmodelle ab. F3 zeigt den aktiven Transport, Abgleich/Delta, die tatsächlich empfangenen Nutzdatenbytes und eine geglättete Schätzung; Assetverkehr wird separat behandelt.
+
+Der Browsertest `scripts/world_socket_browser_smoke.mjs` prüft zusätzlich echte Fahrbewegung mit dem zeitgesteuerten Python-Server: 200-ms-Steuerbefehle, 100-ms-Weltabfragen, fortlaufende Bewegung und Bremsen bis zum Stillstand. Er verwendet den produktiven Netzwerk-Worker, lädt aber keine vollständige Grafikszene. Er ist deshalb kein FPS-Nachweis für die installierte Spielwelt.
+
+## Technische Grundlagen
+
+- [Gabriel Gambetta: Client-Side Prediction and Server Reconciliation](https://www.gabrielgambetta.com/client-side-prediction-server-reconciliation.html): unmittelbare lokale Reaktion und Abgleich anhand bestätigter Eingaben.
+- [Glenn Fiedler: Fix Your Timestep!](https://gafferongames.com/post/fix_your_timestep/): feste Simulationsschritte, getrennte Darstellung und begrenzte Nachholarbeit.
+- [MDN: WebSocket](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket): fehlende automatische Empfangs-Backpressure als Grund für explizit begrenzte Anfragen und Warteschlangen.
+- [Three.js: SkinnedMesh](https://threejs.org/docs/pages/SkinnedMesh.html): animierte Geometrie und die Kosten beziehungsweise Aktualisierung ihrer räumlichen Grenzen.

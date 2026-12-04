@@ -1538,10 +1538,11 @@ function freeDrivePayload(s){return {drive:freeDriveInput(),handbrake:freeHandbr
 function freeDriveCommand(s,payload=freeDrivePayload(s)){
  s.driveSeq=Math.max(s.driveSeq??0,s.driveAck??0)+1;
  const command={...payload,vehicleId:s.vehicle,driveSeq:s.driveSeq};
- // Snapshot updates already refresh controls. Don't send an identical second
- // heartbeat beside them; changed keys still use the immediate input lane.
+ // Only dispatched controls advance the sequence. Ordinary world snapshots
+ // are read-only and cannot renew or overwrite the active driving command.
  s.controlKey=JSON.stringify([s.vehicle,s.life,payload]);s.controlSentAt=performance.now();
- s.controlStopped=payload.handbrake||payload.drive.every(value=>value===0);
+ s.controlHandbrake=payload.handbrake;s.controlThrottle=payload.drive[0];
+ s.controlPreviewKey=s.controlKey;
  freeView.traffic.setDriveInput(s.vehicle,command,s.controlSentAt);
  return command;
 }
@@ -1565,14 +1566,18 @@ function freeMove(s){
 function freeControlPoll(s,now){
  // A slow full snapshot must not hold the next steering or brake command.
  // One small request in flight, coalesce inputs to the newest key state.
- if(!s.vehicle||s.vehicleRole==='passenger'||s.controlPending||lobbyTransition)return;
+ if(!s.vehicle||s.vehicleRole==='passenger'||lobbyTransition)return;
  const payload=freeDrivePayload(s),key=JSON.stringify([s.vehicle,s.life,payload]);
+ // Presentation reacts to the key edge even while a prior input awaits its
+ // acknowledgement. The wire queue remains bounded to one fresh command.
+ if(key!==s.controlPreviewKey){s.controlPreviewKey=key;freeView.traffic.setDriveInput(s.vehicle,payload,now);}
+ if(s.controlPending)return;
  const interval=freeControlInterval(!canPlay()||document.hidden||!document.hasFocus()||studioOpen);
  if(key===s.controlKey&&now-(s.controlSentAt??-Infinity)<interval)return;
  // Analog sticks may change every rendered frame. Coalesce to at most 20Hz;
  // brake/release remains immediate, including tab blur and touch cancellation.
- const stop=payload.handbrake||payload.drive.every(value=>value===0);
- if(!(stop&&!s.controlStopped)&&now-(s.controlSentAt??-Infinity)<50)return;
+ const stop=payload.handbrake&&!s.controlHandbrake||payload.drive[0]===0&&s.controlThrottle!==0;
+ if(!stop&&now-(s.controlSentAt??-Infinity)<50)return;
  s.controlKey=key;s.controlSentAt=now;
  const started=performance.now(),p=freeRequest({action:'drive_input',lease:s.lease,life:s.life,...freeDriveCommand(s,payload)})
   .then(result=>{if(freeState===s){s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);s.controlRtt=performance.now()-started;}})

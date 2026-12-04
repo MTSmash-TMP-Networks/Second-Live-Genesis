@@ -625,6 +625,8 @@ export class FreeWorldView{
   const actors=[...this.peers.values()];
   actors.sort((a,b)=>Number(b.target.slot>=0)-Number(a.target.slot>=0)||(a.poseAt??-Infinity)-(b.poseAt??-Infinity));
   let poseMs=0,poseCount=0,poseDeferred=0;
+  const poseAllowed=p=>{if(p.slot>=0||poseCount===0||poseMs<5)return true;poseDeferred++;return false;};
+  const recordPose=(p,start)=>{if(p.slot<0){poseCount++;poseMs+=performance.now()-start;}};
   for(const a of actors){
    const g=a.g,p=a.target;let moving,animationDt=dt;
    if(p.dead){
@@ -637,9 +639,17 @@ export class FreeWorldView{
     if(!g.visible)continue;
     if(g.userData.nameTag)g.userData.nameTag.visible=false;
     // Articulate the skeleton during the collapse, freeze the final pose.
+    // Collapse/knockdown overlays must obey the same budget as walking;
+    // a pile of casualties used to bypass it and solve every rig each frame.
     const status=g.userData.realisticStatus||'placeholder';
-    if(!pose.fallen||!a.rested||a.deathPoseStatus!==status){resetRoomAvatarPose(g);animateCharacter(g,dt,false,'walk');applyVillageDefeatPose(g,pose);a.rested=pose.fallen;a.deathPoseStatus=status;}
-    applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);syncAvatarWounds(g,p.wounds);this.peerShadow(a,distance);
+    a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+dt);
+    if((p.slot>=0||now-a.poseAt>=1000/30-.5||a.deathPoseStatus!==status)&&poseAllowed(p)){
+     const poseStart=performance.now(),elapsed=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;
+     if(!pose.fallen||!a.rested||a.deathPoseStatus!==status){resetRoomAvatarPose(g);animateCharacter(g,elapsed,false,'walk');applyVillageDefeatPose(g,pose);a.rested=pose.fallen;a.deathPoseStatus=status;}
+     applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);syncAvatarWounds(g,p.wounds);
+     recordPose(p,poseStart);
+    }
+    this.peerShadow(a,distance);
     continue;
    }
    if(p.slot<0){
@@ -680,8 +690,10 @@ export class FreeWorldView{
      const fall=villageFallPose(down?age:.48*(1-age/.70),p.slot%2===0?1:-1,.48);
      g.position.y+=fall.lift;g.rotation.set(fall.tilt,g.rotation.y,0,'YXZ');
      const status=g.userData.realisticStatus||'placeholder';
-     if(status!==a.downPoseStatus){
+     if(status!==a.downPoseStatus&&poseAllowed(p)){
+      const poseStart=performance.now();a.poseAt=now;
       resetRoomAvatarPose(g);animateCharacter(g,.1,false,'walk');a.downPoseStatus=status;
+      recordPose(p,poseStart);
      }
      this.peerShadow(a,distance);continue;
     }
@@ -698,7 +710,7 @@ export class FreeWorldView{
    a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+animationDt);
    const status=g.userData.realisticStatus;
    if(now-a.poseAt<interval*1000-.5&&a.poseStatus===status){this.peerShadow(a,distance);continue;}
-   if(p.slot<0&&poseCount>0&&poseMs>=5){poseDeferred++;this.peerShadow(a,distance);continue;}
+   if(!poseAllowed(p)){this.peerShadow(a,distance);continue;}
    const poseStart=performance.now();
    animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
    resetRoomAvatarPose(g);animateCharacter(g,animationDt,moving,p.stance);
@@ -711,7 +723,7 @@ export class FreeWorldView{
    if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
    syncAvatarWounds(g,p.wounds);
    this.peerShadow(a,distance);
-   if(p.slot<0){poseCount++;poseMs+=performance.now()-poseStart;}
+   recordPose(p,poseStart);
   }
   this.poseStats={updated:poseCount,deferred:poseDeferred,ms:poseMs};
   if(third&&profile){
