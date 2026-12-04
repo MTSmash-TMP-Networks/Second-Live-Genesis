@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.89
+
+- Keep one authenticated same-origin WebSocket for world updates and controls; reconstruct acknowledged field/entity deltas in the network worker, gzip large payloads, and keep bounded sequence baselines. Preserve HTTP fallback and never replay an already dispatched mutation after a lost response.
+- Reduce active vehicle snapshot cadence from 20 to at most 10 Hz. Coalesce analog controls and duplicate heartbeats while prioritizing brake/release edges. Predict the driver's original drivetrain and suspension locally for at most 200 ms, reconcile acknowledged inputs, and retain authoritative collision/damage/ownership checks.
+- Coalesce distant cosmetic poses to 1 Hz with normal/scope visibility hysteresis; retain all entity IDs, immediately deliver important state changes, and keep owned vehicles and medical/repair services current.
+- Cache hash-verified public original models, textures, avatars and audio in bounded persistent browser storage. Share concurrent asset misses, preserve background pacing, refresh changed hashes, and fall back transparently when secure-context/storage support is absent. Publish SHA-256 for existing core and nature manifests as well.
+- Preserve sparse scene dependencies and mutable terrain isolation across decoder/renderer boundaries. Restore a complete baseline after reconnect, including damage, repairs, collision indices and building changes.
+- Add actual Python-host/browser-worker fault-injection checks, persistent cache reload/version checks, Python/JavaScript vehicle solver parity, control-cadence checks and a small optional bandwidth benchmark. Expose wire payload and synchronization mode in F3 without mixing asset transfers into the estimate.
+
 ## 0.15.88
 
 - Dispatch a dedicated two-person repair crew by an original vehicle, with visible travel, safe disembarkation, local repair work, boarding and return. Mark the vehicle as a repair service and animate an amber warning beacon.

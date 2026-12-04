@@ -74,7 +74,7 @@ function updatePerformanceHud(now,jsMs){
   'Sichtweite: '+(freeView.viewRange?.far||130)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear||45)+'–'+Math.round(freeView.viewRange?.fogFar||85)+' m',
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms | Netzwerk '+worldTransport.mode+' | JSON '+worldTransport.decodeMs.toFixed(1)+' ms',
-  'Snapshot HTTP-Nutzdaten: '+(worldTransport.snapshotBytes===null?'unbekannt':(worldTransport.snapshotBytes/1024).toFixed(1)+' KiB')+' | geschätzt '+(worldTransport.snapshotRate/1024).toFixed(1)+' KiB/s (ohne Assets und Header)',
+  'Welt-Nutzdaten ('+(worldTransport.snapshotKind==='delta'?'Änderungen':'Abgleich')+'): '+(worldTransport.snapshotBytes===null?'unbekannt':(worldTransport.snapshotBytes/1024).toFixed(1)+' KiB')+' | geschätzt '+(worldTransport.snapshotRate/1024).toFixed(1)+' KiB/s (ohne Assets und Header)',
   'Browser CPU: '+(navigator.hardwareConcurrency||'?')+' logische CPUs',
   ...(()=>{const w=freeState.navigationWorkers;return w?['Server-Navigation: '+w.activeProcesses+'/'+w.configured+' Prozesse genutzt | Wartend '+w.pending+' | Fertig '+w.completed+' | Fallback '+w.fallbacks+' | Fehler '+w.failed+' | Letzter '+w.lastJobMs+' ms']:[];})(),
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),
@@ -1259,7 +1259,7 @@ function freeTextureHeaders(){return protectedGame?{'X-SecondLive-Token':token}:
 function freePrepareHeaders(){return {...freeTextureHeaders(),...(worldPreparation?.hall&&worldPreparation.phase!=='joining'?{'X-SecondLive-World-Prepare-Lease':worldPreparation.hall.lease}:{})};}
 async function freeRequest(data,keepalive=false){
  // Acknowledge cached collision geometry. Normal polls carry only an integer.
- if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1};
+ if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1,view:scopeZoom?'scope':'normal'};
  const requestStart=performance.now();
  const j=await worldTransport.request(data,freeTextureHeaders(),keepalive);
  if(data.action==='update'||data.action==='enter')freeRequestMs=performance.now()-requestStart;
@@ -1330,7 +1330,10 @@ function applyFreeSnapshot(s,result,initial=false){
  if(result.terrain)s.terrain=result.terrain;
  s.hp=result.hp;s.life=result.life;s.wounds=result.wounds||[];s.score=result.score;s.online=result.online;s.peers=result.peers||[];s.textures=result.textures||[];
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;s.revision=result.revision;freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);if(freeHeld?.id){const b=s.blocks.find(b=>b.id===freeHeld.id);if(!b||!b.hp||b.version!==freeHeld.version){freeHeld=null;$('notice').textContent='Objekt wurde verändert. Bitte erneut aufnehmen.';}}}
- if(Array.isArray(result.scenery)){s.scenery=result.scenery;s.villageRoads=result.villageRoads||[];freeView.village.set(s.scenery,s.villageRoads);}
+ if(Number.isSafeInteger(result.revision))s.revision=result.revision;
+ if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
+ if(Array.isArray(result.scenery))s.scenery=result.scenery;
+ if(Array.isArray(result.scenery)||Array.isArray(result.villageRoads))freeView.village.set(s.scenery,s.villageRoads||[]);
  freeView.village.roads.setDamage(result.streetFurniture||{});
  if(Array.isArray(result.streetObjects))s.streetObjects=result.streetObjects;
  if(result.sceneCollision)s.collisionPacket=result.sceneCollision;
@@ -1368,6 +1371,8 @@ function applyFreeSnapshot(s,result,initial=false){
  }
  s.shotCursor=Math.max(s.shotCursor||0,result.shotCursor||0);
  freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...(result.corpses||[])]);s.lastOK=performance.now();freeView.syncClock(result.dayPhase,s.lastOK,result.weatherTime);
+ freeView.traffic.setPredictionObstacles(freeObstacles(s),s.villageRoads||[]);
+ freeView.traffic.setPrediction(result.drivePrediction||null,s.lastOK);
  if(result.notice)$('notice').textContent=result.notice;
  if(initial||vehicleChanged||seatChanged||snapshotStart-(s.hudAt??-Infinity)>=150){s.hudAt=snapshotStart;updateWorldStatus();updateFreeUI();}
  if(!initial)freePhasePeak('snapshot',snapshotStart);
@@ -1526,7 +1531,13 @@ function freeArmInput(){const active=canPlay()&&!document.hidden&&document.hasFo
 function freeDrivePayload(s){return {drive:freeDriveInput(),handbrake:freeHandbrake(),...(s.vehicle==='construction-excavator'?freeArmInput():{})};}
 function freeDriveCommand(s,payload=freeDrivePayload(s)){
  s.driveSeq=Math.max(s.driveSeq??0,s.driveAck??0)+1;
- return {...payload,vehicleId:s.vehicle,driveSeq:s.driveSeq};
+ const command={...payload,vehicleId:s.vehicle,driveSeq:s.driveSeq};
+ // Snapshot updates already refresh controls. Don't send an identical second
+ // heartbeat beside them; changed keys still use the immediate input lane.
+ s.controlKey=JSON.stringify([s.vehicle,s.life,payload]);s.controlSentAt=performance.now();
+ s.controlStopped=payload.handbrake||payload.drive.every(value=>value===0);
+ freeView.traffic.setDriveInput(s.vehicle,command,s.controlSentAt);
+ return command;
 }
 function freeMove(s){return {action:'update',lease:s.lease,revision:s.revision,life:s.life,position:[player.x,player.y,player.z],yaw:player.yaw,stance:player.stance,weapon:s.vehicle?null:equipped,...(s.vehicle&&s.vehicleRole!=='passenger'?freeDriveCommand(s):{})};}
 function freeControlPoll(s,now){
@@ -1536,6 +1547,10 @@ function freeControlPoll(s,now){
  const payload=freeDrivePayload(s),key=JSON.stringify([s.vehicle,s.life,payload]);
  const interval=freeControlInterval(!canPlay()||document.hidden||!document.hasFocus()||studioOpen);
  if(key===s.controlKey&&now-(s.controlSentAt??-Infinity)<interval)return;
+ // Analog sticks may change every rendered frame. Coalesce to at most 20Hz;
+ // brake/release remains immediate, including tab blur and touch cancellation.
+ const stop=payload.handbrake||payload.drive.every(value=>value===0);
+ if(!(stop&&!s.controlStopped)&&now-(s.controlSentAt??-Infinity)<50)return;
  s.controlKey=key;s.controlSentAt=now;
  const started=performance.now(),p=freeRequest({action:'drive_input',lease:s.lease,life:s.life,...freeDriveCommand(s,payload)})
   .then(result=>{if(freeState===s){s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);s.controlRtt=performance.now()-started;}})
@@ -1563,10 +1578,11 @@ async function freeVehicleAction(action){
 function freePoll(){
  const s=freeState;if(!s||lobbyTransition)return;
  const now=performance.now();
- freeControlPoll(s,now);
- if(s.pending||s.editing)return;
+ if(s.pending||s.editing){freeControlPoll(s,now);return;}
  const interval=freeSnapshotInterval(!!s.vehicle,!canPlay()||!document.hasFocus()||studioOpen,document.hidden,FREE_LAYOUT.pollMilliseconds);
- if(now-(s.lastPollAt??-Infinity)<interval)return;s.lastPollAt=now;
+ if(now-(s.lastPollAt??-Infinity)<interval){freeControlPoll(s,now);return;}s.lastPollAt=now;
+ // A due snapshot carries the newest controls itself. A separate input lane
+ // is needed only between snapshots or while their response is still pending.
  const p=freeRequest(freeMove(s)).then(result=>applyFreeSnapshot(s,result)).catch(e=>{
   if(freeState!==s)return;
   if(e.status===401||e.status===409||performance.now()-s.lastOK>FREE_LAYOUT.leaseSeconds*1000){location.reload();return;}
@@ -2314,9 +2330,9 @@ function presentationPolicy({hidden,focused,playing,studio,vr,limit}){
  return {mode:'play',rate:limit};
 }
 function normalizedFrameLimit(value){return ['60','120','0'].includes(String(value))?Number(value):60;}
-function freeControlInterval(idle){return idle?500:150;}
+function freeControlInterval(idle){return 500;}
 function freeSnapshotInterval(driving,idle,hidden,walkingInterval){
- const active=driving?50:walkingInterval;
+ const active=driving?100:walkingInterval;
  return Math.max(active,hidden?1000:idle?500:0);
 }
 const framePacer=new FramePacer();
@@ -2394,6 +2410,7 @@ function frame(now,xrFrame){
     if(!movable(posture.id)||!pose||pose.y<-.05||pose.y>.25||Math.hypot(player.x-pose.x,player.z-pose.z)>.25||groundAt(pose.x,pose.z)<-.1)leavePosture();
     else{player.x=pose.x;player.z=pose.z;player.y=pose.y;player.vy=0;posture.yaw=pose.yaw;}
   }
+  if(freeState)freeView.traffic.setDriveInput(freeState.vehicleRole==='passenger'?null:freeState.vehicle,freeDrivePayload(freeState),now);
   const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom,freeState.vehicleRole):null;
   if(freeState)freePhasePeak('traffic',trafficStart);
   if(!freeState?.vehicle||now-(freeState.gaugeAt??-Infinity)>=75){if(freeState)freeState.gaugeAt=now;updateVehicleGauge(carPose||freeState?.vehicles.find(v=>v.id===freeState.vehicle));}

@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import sqlite3
 import threading
 from urllib.parse import unquote, urlsplit, parse_qs
@@ -34,6 +35,8 @@ from free_world import FreeWorld, L as FREE_LAYOUT
 from village_maintenance import NavigationWorkers, available_cpu_count, configured_navigation_workers
 from village_assets import VillageAssetStore, MAX_ZIP as MAX_VILLAGE_ZIP
 from village_structure import load_native_buildings
+from world_socket import WorldSocket, SocketProtocolError, accept_key
+from world_sync import WorldSyncChannel, WorldInterest
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -42,6 +45,10 @@ MAX_BODY = 9 * 1024 * 1024
 MAX_IMAGE = 6 * 1024 * 1024
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 SAFE_FILES = {"/device-access.js":"device-access.js","/audio.js":"audio.js","/capture.js":"capture.js", "/capture-quality.js":"capture-quality.js", "/capture-flow.js":"capture-flow.js", "/capture.css":"capture.css", "/engine/capture-view.bundle.js":"engine/capture-view.bundle.js", "/updater.js": "updater.js", **{f"/assets/{n}.jpg": f"assets/{n}.jpg" for n in ("wood", "wall", "fabric")},"/scanner.html": "scanner.html", "/panorama.html":"panorama.html", "/panorama.js":"panorama.js", "/panorama-flow.js":"panorama-flow.js", "/panorama.css":"panorama.css", "/game.js": "game.js", "/world-preload.js": "world-preload.js", "/favicon.ico": "favicon.ico", "/free-world-transport.js":"free-world-transport.js", "/free-world-worker.js":"free-world-worker.js", "/bootstrap.js": "bootstrap.js", "/engine/renderer.bundle.js": "engine/renderer.bundle.js", "/assets/avatars/LICENSE.txt": "assets/avatars/LICENSE.txt", "/engine/THREE-LICENSE.txt": "engine/THREE-LICENSE.txt", "/engine/RAPIER-LICENSE.txt": "engine/RAPIER-LICENSE.txt", "/game.css": "game.css", "/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg"}
+SAFE_FILES.update({f'/{name}': name for name in (
+    'world-sync.js', 'world-socket.js', 'asset-cache.js', 'asset-cache-worker.js',
+    'engine/rocketbox_manifest.json',
+)})
 
 # Archive-only routes: never serve scanner assets in the normal game.
 LEGACY_SCAN_FILES = frozenset((
@@ -461,6 +468,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     world_transition = threading.RLock()
     asset_etags = {}
     asset_etag_lock = threading.Lock()
+    world_sockets = set()
+    world_sockets_lock = threading.Lock()
+    world_socket_slots = threading.BoundedSemaphore(64)
 
     @contextmanager
     def world_preparation(player, lease=None):
@@ -490,7 +500,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.15.88"
+        server_version = "SecondLive/0.15.89"
 
         def log_message(self, fmt, *args):
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -614,6 +624,95 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return False
             return True
 
+        def world_socket(self):
+            """One authenticated ordered connection; HTTP remains a fallback."""
+            if free_world is None:
+                self.send_json(404, {'error': 'Free World nicht verfuegbar'});return
+            origin = urlsplit(self.headers.get('Origin', ''))
+            if (self.headers.get('Sec-Fetch-Site') == 'cross-site' or origin.scheme not in ('http', 'https')
+                    or origin.netloc.lower() != self.headers.get('Host', '').lower()):
+                self.send_json(403, {'error': 'Fremde Browser-Origin nicht erlaubt'});return
+            try:
+                key = accept_key(self.headers)
+                player = self.player()
+            except CaptureError as exc:
+                self.send_json(exc.status, capture_error_body(exc));return
+            except ValueError as exc:
+                self.send_json(400, {'error': str(exc)});return
+            if not world_socket_slots.acquire(blocking=False):
+                self.send_json(503, {'error': 'Weltverbindungen ausgelastet'});return
+            wire = None
+            try:
+                self.protocol_version = 'HTTP/1.1'
+                self.close_connection = True
+                self.send_response(101)
+                self.send_header('Upgrade', 'websocket')
+                self.send_header('Connection', 'Upgrade')
+                self.send_header('Sec-WebSocket-Accept', key)
+                self.end_headers();self.wfile.flush()
+                self.connection.settimeout(4)
+                wire = WorldSocket(self.rfile, self.connection)
+                with world_sockets_lock:world_sockets.add(self.connection)
+                # Browser WebSocket cannot set a custom HTTP header. Send the
+                # host token in the first private frame, never in the URL/logs.
+                hello = wire.receive()
+                supplied = hello.get('token', '')
+                if (hello.get('protocol') != 1 or not isinstance(supplied, str) or not supplied.isascii()
+                        or not guest_game and token and not secrets.compare_digest(token, supplied)):
+                    wire.send_json({'ready': False, 'status': 401, 'error': 'Zugriffsschluessel fehlt oder ist falsch'})
+                    wire.close(1008);return
+                wire.gzip = hello.get('gzip') is True
+                wire.send_json({'ready': True, 'protocol': 1})
+                channel, interest, lease = WorldSyncChannel(), WorldInterest(), None
+                authenticated_at = rate_at = time.monotonic()
+                budget = 60.
+                while True:
+                    self.connection.settimeout(15)
+                    message = wire.receive()
+                    now = time.monotonic()
+                    budget = min(60., budget + (now - rate_at) * 40.) - 1
+                    rate_at = now
+                    if budget < 0:raise SocketProtocolError('Zu viele Weltauftraege', 1008)
+                    ident, data = message.get('id'), message.get('data')
+                    if type(ident) is not int or not 1 <= ident <= 9007199254740991 or not isinstance(data, dict):
+                        raise SocketProtocolError('Ungueltiger Weltauftrag', 1008)
+                    self.connection.settimeout(4)
+                    try:
+                        # Recheck revocation during a long-lived session.
+                        if now - authenticated_at >= 2:
+                            if self.player() != player:raise PersonalSessionRequired()
+                            authenticated_at = now
+                        if data.get('action') in ('enter', 'leave', 'abandon'):
+                            raise CaptureError('Weltenwechsel benoetigt eine HTTP-Anfrage', 400)
+                        requested_lease = data.get('lease')
+                        if (not isinstance(requested_lease, str) or not requested_lease.isascii()
+                                or not 1 <= len(requested_lease) <= 64
+                                or lease is not None and not secrets.compare_digest(lease, requested_lease)):
+                            raise CaptureError('Weltsitzung abgelaufen; bitte erneut betreten', 409)
+                        # Use this connection's acknowledged cache, independent
+                        # of a concurrent HTTP fallback/action. No lost statics.
+                        with free_world.lock:
+                            result = free_world.request(player, {**data, **channel.hints})
+                            lease = requested_lease
+                            snapshot = 'revision' in result and 'position' in result
+                            if snapshot:result=interest.filter(result,now,scoped=data.get('view')=='scope')
+                            value = channel.encode(result, message.get('ack')) if snapshot else result
+                        wire.send_json({'id': ident, 'ok': True, 'result': value}, compress=snapshot)
+                    except CaptureError as exc:
+                        wire.send_json({'id': ident, 'ok': False, 'status': exc.status, **capture_error_body(exc)})
+                        if exc.status == 401:wire.close(1008);return
+                    except (ValueError, TypeError, KeyError) as exc:
+                        wire.send_json({'id': ident, 'ok': False, 'status': 400, 'error': 'Ungueltiger Auftrag: ' + str(exc)[:200]})
+                    except (OSError, sqlite3.Error):
+                        wire.send_json({'id': ident, 'ok': False, 'status': 503, 'error': 'Lokaler Datenspeicher nicht verfuegbar'})
+            except SocketProtocolError as exc:
+                if wire:wire.close(exc.code)
+            except (OSError, EOFError):
+                pass
+            finally:
+                with world_sockets_lock:world_sockets.discard(self.connection)
+                world_socket_slots.release()
+
         def player_cookie(self):
             try:
                 jar=SimpleCookie();jar.load(self.headers.get('Cookie',''));return jar['sl_player'].value if 'sl_player' in jar else None
@@ -724,6 +823,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
 
         def do_GET(self):
             path = unquote(urlsplit(self.path).path)
+            if path == '/api/free-world/socket':
+                self.world_socket();return
             if not legacy_capture and (path in LEGACY_SCAN_FILES or path in ('/api/scans','/api/world','/api/capture','/api/capture/locate','/api/session/pair') or path.startswith(('/api/capture/','/api/scans/','/media/'))):
                 self.send_json(404,{'error':'Aufnahmefunktion eingestellt'});return
             if capture and path.startswith('/api/capture/photo/'):
@@ -802,7 +903,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.88", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.89", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -1135,11 +1236,17 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             was_removed = store.remove(scan_id)
             self.send_json(200 if was_removed else 404, {"deleted": was_removed})
     Handler.free_world_simulation=free_world
+    Handler.world_sockets=world_sockets
+    Handler.world_sockets_lock=world_sockets_lock
     return Handler
 
 
 class GameHTTPServer(ThreadingHTTPServer):
     def server_close(self):
+        with self.RequestHandlerClass.world_sockets_lock:
+            for connection in tuple(self.RequestHandlerClass.world_sockets):
+                try:connection.shutdown(socket.SHUT_RDWR)
+                except OSError:pass
         world=getattr(self.RequestHandlerClass,'free_world_simulation',None)
         if world is not None:world.stop_simulation()
         super().server_close()

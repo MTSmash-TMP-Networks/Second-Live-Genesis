@@ -1,4 +1,6 @@
-import('./game.js').catch(error=>{
+import {prepareAssetCache} from './asset-cache.js';
+
+prepareAssetCache().then(()=>import('./game.js')).catch(error=>{
   console.error(error);
   const boot=document.getElementById('phone-boot');boot.setAttribute('aria-busy','false');boot.hidden=true;
   document.getElementById('loginerror').textContent='Systemstart fehlgeschlagen. Bitte die Seite neu laden.';

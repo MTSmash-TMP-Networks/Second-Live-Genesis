@@ -19,6 +19,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - run: python -m compileall -q .
       - run: |
           python -m unittest discover -s tests -p test_updater.py
@@ -34,6 +37,10 @@ jobs:
           PYTHONPATH="$PWD" python -B scripts/game_only_smoke.py
           PYTHONPATH="$PWD" python -B scripts/taxi_parking_smoke.py
           python -B -m unittest discover -s tests -p test_world_preloading.py
+          python -B -m unittest discover -s tests -p test_world_sync.py
+          python -B -m unittest discover -s tests -p test_world_socket.py
+          python -B -m unittest discover -s tests -p test_vehicle_prediction.py
+          python -B -m unittest discover -s tests -p test_assets.py
   renderer:
     name: Renderer build and offline JS regressions
     runs-on: ubuntu-24.04
@@ -54,6 +61,10 @@ jobs:
         run: node scripts/service_damage_browser_smoke.mjs
       - name: Verify real browser world transport worker
         run: node scripts/world_transport_browser_smoke.mjs
+      - name: Verify compressed delta socket, fallback and reconnect in browser
+        run: node scripts/world_socket_browser_smoke.mjs
+      - name: Verify persistent asset cache and manifest replacement in browser
+        run: node scripts/asset_cache_browser_smoke.mjs
       - name: Verify textured tire marks in real WebGL
         run: node scripts/tire_track_browser_smoke.mjs
       - name: Verify taxi placement against shared renderer geometry

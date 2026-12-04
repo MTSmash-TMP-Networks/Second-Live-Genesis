@@ -46,7 +46,7 @@ def foliage(builder,slug,kind):
         # Use only the verified alpha-bearing color image, not the model or BIN.
         rel=f'nature/{kind}.png';target=builder.root/rel
         target.write_bytes(data)
-        builder.records.append({'file':rel,'url':dep['url'],'bytes':len(data),'md5':hashlib.md5(data).hexdigest(),'license':'CC0-1.0'})
+        builder.records.append({'file':rel,'url':dep['url'],'bytes':len(data),'md5':hashlib.md5(data).hexdigest(),'sha256':hashlib.sha256(data).hexdigest(),'license':'CC0-1.0'})
         builder.total+=len(data)
         return '/assets/polyhaven/'+rel
     raise ValueError('No usable alpha foliage image in source model')

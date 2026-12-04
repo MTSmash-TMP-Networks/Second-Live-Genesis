@@ -1,0 +1,131 @@
+// Lossless decoder for world_sync.py. State belongs to one connection/lease.
+// Reconstructed values are immutable application data, as with HTTP snapshots.
+export const WORLD_SYNC_VERSION=1;
+export const WORLD_SYNC_SPARSE_FIELDS=new Set([
+ 'terrain','terrainVisual','sceneCollision','streetObjects','serviceStation',
+ 'hospital','impacts','scenery','villageRoads','blocks',
+]);
+const own=(value,key)=>Object.hasOwn(value,key);
+const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const identity=value=>typeof value==='string'||Number.isSafeInteger(value);
+const put=(target,key,value)=>{
+ if(key==='__proto__')Object.defineProperty(target,key,{value,writable:true,enumerable:true,configurable:true});
+ else target[key]=value;
+};
+function invalid(message){const error=Error('World sync: '+message);error.resync=true;error.code='WORLD_SYNC_RESYNC';throw error;}
+function copy(value,depth=0){
+ if(depth>64)invalid('state nesting exceeds limit');
+ if(value===null||typeof value==='string'||typeof value==='boolean')return value;
+ if(typeof value==='number'){if(!Number.isFinite(value))invalid('non-finite state value');return value;}
+ if(Array.isArray(value))return value.map(item=>copy(item,depth+1));
+ if(!object(value))invalid('invalid state value');
+ const result={};for(const [key,item] of Object.entries(value))put(result,key,copy(item,depth+1));return result;
+}
+function keysOnly(value,allowed){
+ if(!object(value)||Object.keys(value).some(key=>!allowed.includes(key)))invalid('invalid patch shape');
+}
+function indexed(rows,key){
+ if(!Array.isArray(rows))invalid('list target is absent');
+ const result=new Map();
+ for(const row of rows){
+  if(!object(row)||!own(row,key)||!identity(row[key])||result.has(row[key]))invalid('invalid entity identity');
+  result.set(row[key],row);
+ }
+ return result;
+}
+function listPatch(before,patch,depth){
+ keysOnly(patch,['key','set','patch','remove','order']);
+ if(patch.key!=='id'&&patch.key!=='slot')invalid('invalid entity key');
+ const rows=indexed(before,patch.key),touched=new Set();
+ const touch=id=>{if(!identity(id)||touched.has(id))invalid('duplicate entity operation');touched.add(id);};
+ if(own(patch,'remove')){
+  if(!Array.isArray(patch.remove))invalid('invalid entity removals');
+  for(const id of patch.remove){touch(id);if(!rows.delete(id))invalid('missing removed entity');}
+ }
+ if(own(patch,'patch')){
+  if(!Array.isArray(patch.patch))invalid('invalid entity updates');
+  for(const pair of patch.patch){
+   if(!Array.isArray(pair)||pair.length!==2)invalid('invalid entity update');
+   const [id,delta]=pair;touch(id);if(!rows.has(id))invalid('missing updated entity');
+   const row=objectPatch(rows.get(id),delta,depth+1);
+   if(row[patch.key]!==id)invalid('entity identity changed');rows.set(id,row);
+  }
+ }
+ if(own(patch,'set')){
+  if(!Array.isArray(patch.set))invalid('invalid entity additions');
+  for(const row of patch.set){
+   if(!object(row)||!own(row,patch.key))invalid('missing added entity identity');
+   const id=row[patch.key];touch(id);if(rows.has(id))invalid('existing added entity');rows.set(id,copy(row,depth+1));
+  }
+ }
+ if(!own(patch,'order'))return [...rows.values()];
+ if(!Array.isArray(patch.order)||patch.order.length!==rows.size)invalid('invalid entity order');
+ const seen=new Set(),result=[];
+ for(const id of patch.order){
+  if(!identity(id)||seen.has(id)||!rows.has(id))invalid('invalid entity order');
+  seen.add(id);result.push(rows.get(id));
+ }
+ return result;
+}
+function objectPatch(before,patch,depth=0){
+ if(depth>64)invalid('patch nesting exceeds limit');
+ if(!object(before))invalid('object target is absent');
+ keysOnly(patch,['set','remove','objects','lists']);
+ const result={...before},touched=new Set();
+ const touch=key=>{if(typeof key!=='string'||touched.has(key))invalid('duplicate field operation');touched.add(key);};
+ if(own(patch,'remove')){
+  if(!Array.isArray(patch.remove))invalid('invalid field removals');
+  for(const key of patch.remove){touch(key);if(!own(result,key))invalid('missing removed field');delete result[key];}
+ }
+ if(own(patch,'set')){
+  if(!object(patch.set))invalid('invalid field replacements');
+  for(const [key,value] of Object.entries(patch.set)){touch(key);put(result,key,copy(value,depth+1));}
+ }
+ if(own(patch,'objects')){
+  if(!object(patch.objects))invalid('invalid nested objects');
+  for(const [key,value] of Object.entries(patch.objects)){
+   touch(key);if(!own(result,key))invalid('missing nested object');put(result,key,objectPatch(result[key],value,depth+1));
+  }
+ }
+ if(own(patch,'lists')){
+  if(!object(patch.lists))invalid('invalid nested lists');
+  for(const [key,value] of Object.entries(patch.lists)){
+   touch(key);if(!own(result,key))invalid('missing nested list');put(result,key,listPatch(result[key],value,depth+1));
+  }
+ }
+ return result;
+}
+
+export class WorldSyncDecoder{
+ constructor(){this.reset();}
+ reset(){this.sequence=0;this.state=null;this.changedKeys=new Set();}
+ apply(envelope){
+  if(!object(envelope)||envelope.worldSync!==WORLD_SYNC_VERSION||!Number.isSafeInteger(envelope.seq)||envelope.seq<1)invalid('unsupported envelope');
+  // A delayed duplicate does not roll back a later authoritative snapshot.
+  if(envelope.seq<=this.sequence)return null;
+  const full=own(envelope,'full');
+  if(full===own(envelope,'delta'))invalid('expected exactly one state payload');
+  let state,changed;
+  if(full){
+   if(envelope.base!==0||!object(envelope.full))invalid('invalid full state');
+   state=copy(envelope.full);changed=new Set(Object.keys(state));
+  }else{
+   if(!this.state||envelope.base!==this.sequence||envelope.seq!==this.sequence+1)invalid('baseline mismatch');
+   state=objectPatch(this.state,envelope.delta);
+   changed=new Set([
+    ...Object.keys(envelope.delta.set||{}),...(envelope.delta.remove||[]),
+    ...Object.keys(envelope.delta.objects||{}),...Object.keys(envelope.delta.lists||{}),
+   ]);
+  }
+  // Publish only after the entire patch validated. A malformed message keeps
+  // the previous baseline and acknowledgement intact for an explicit resync.
+  this.state=state;this.sequence=envelope.seq;this.changedKeys=changed;
+  const snapshot={...state};
+  if(!full)for(const key of WORLD_SYNC_SPARSE_FIELDS)if(!changed.has(key))delete snapshot[key];
+  // These renderer APIs consume a pair from one authoritative revision. Supply
+  // the cached companion locally; it did not need to cross the network again.
+  if(own(snapshot,'scenery')&&own(state,'villageRoads'))snapshot.villageRoads=state.villageRoads;
+  if(own(snapshot,'terrain')&&own(state,'terrainVisual'))snapshot.terrainVisual=state.terrainVisual;
+  return snapshot;
+ }
+}

@@ -56,7 +56,25 @@ class AssetTests(unittest.TestCase):
             self.assertEqual(set(manifest['photos']),set(PHOTOS))
             for rec in manifest['files']:
                 path=Path(temp)/rec['file'];self.assertTrue(path.is_file());self.assertEqual(hashlib.md5(path.read_bytes()).hexdigest(),rec['md5'])
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),rec['sha256'])
             self.assertEqual(json.loads((Path(temp)/'manifest.json').read_text())['bytes'],manifest['bytes'])
+    def test_nature_foliage_publishes_browser_content_hash(self):
+        # Exercise the actual alpha-extraction manifest writer without downloads.
+        with patch.dict(sys.modules, {'download_assets': sys.modules['scripts.download_assets']}):
+            from scripts import download_nature
+        with tempfile.TemporaryDirectory() as temp:
+            p=MockProvider();png=b'\x89PNG\r\n\x1a\n'+b'\0'*17+bytes([6])+b'\0'*7
+            doc={'materials':[{'alphaMode':'MASK','pbrMetallicRoughness':{'baseColorTexture':{'index':0}}}],
+                 'textures':[{'source':0}],'images':[{'uri':'leaf.png'}]}
+            main=p.entry('tree.gltf',json.dumps(doc).encode());main['include']={'leaf.png':p.entry('leaf.png',png)}
+            p.metadata['tree_small_02']={'gltf':{'1k':{'gltf':main}}}
+            builder=Builder(temp,p);(Path(temp)/'nature').mkdir()
+            with patch.object(download_nature,'fetch',side_effect=p):
+                url=download_nature.foliage(builder,'tree_small_02','leaf')
+            self.assertEqual(url,'/assets/polyhaven/nature/leaf.png')
+            self.assertEqual(builder.records[0]['sha256'],hashlib.sha256(png).hexdigest())
+            self.assertEqual(builder.records[0]['md5'],hashlib.md5(png).hexdigest())
+            self.assertEqual((Path(temp)/'nature/leaf.png').read_bytes(),png)
     def test_real_api_key_casing_and_legacy_aliases(self):
         for color, normal, rough in [('Diffuse', 'nor_gl', 'Rough'), ('diff', 'nor_gl', 'rough'), ('DIFFUSE', 'NOR_GL', 'ROUGHNESS')]:
             with self.subTest(keys=(color, normal, rough)):

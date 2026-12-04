@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {chromium} from 'playwright-core';
-const allowed=new Map(await Promise.all(['free-world-transport.js','free-world-worker.js'].map(async name=>['/'+name,await readFile(new URL('../web/'+name,import.meta.url))])));
+const allowed=new Map(await Promise.all(['free-world-transport.js','free-world-worker.js','world-socket.js','world-sync.js'].map(async name=>['/'+name,await readFile(new URL('../web/'+name,import.meta.url))])));
 const seen=[];
 let slowSeenResolve;
 const slowSeen=new Promise(resolve=>{slowSeenResolve=resolve;});
