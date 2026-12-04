@@ -44,13 +44,13 @@ export function vegetationClearance(doc,boxes=[],roads=[]){
  rect(-9,125,19,25,1);
  return (x,z)=>(grid.get(Math.floor(x/size)+':'+Math.floor(z/size))||[]).some(test=>test(x,z));
 }
-export function plantSites(doc,boxes=[],roads=[]){
+export function* plantSitesProgress(doc,boxes=[],roads=[]){
  if(!doc)return [];
  const blocked=vegetationClearance(doc,boxes,roads),out=[];
  let r=rand(1938801);const cell=(x,z,salt)=>rand((Math.imul(Math.round(x*100),73856093)^Math.imul(Math.round(z*100),19349663)^salt)>>>0);
  const add=(kind,x,z,y,scale)=>out.push({kind,x,y,z,scale,yaw:r()*Math.PI*2});
  const dry=(x,z)=>!blocked(x,z)&&!terrainWater(doc,x,z);
- for(let x=-145;x<=145;x+=2.2)for(let z=-145;z<=145;z+=2.2){
+ for(let x=-145;x<=145;x+=2.2){for(let z=-145;z<=145;z+=2.2){
   r=cell(x,z,1938801);
   const px=x+(r()-.5)*1.85,pz=z+(r()-.5)*1.85,y=terrainHeight(doc,px,pz),density=.42+.25*Math.sin(px*.073+Math.cos(pz*.062))+.19*Math.cos(pz*.095-px*.032);
   if(r()>density||!dry(px,pz))continue;
@@ -59,11 +59,16 @@ export function plantSites(doc,boxes=[],roads=[]){
   const f=r();const kind=f<.62?'grass':f<.78?'tall':f<.88?'meadow':f<.93?'fern':f<.975?'daisies':'poppies';
   add(kind,px,pz,y,.72+r()*.76);
  }
- for(let x=-139;x<=139;x+=8.4)for(let z=-139;z<=139;z+=8.4){
+ // Resume between 2.2m world rows so no frame processes the entire map.
+ yield null;
+ }
+ for(let x=-139;x<=139;x+=8.4){for(let z=-139;z<=139;z+=8.4){
   r=cell(x,z,3860129);
   const px=x+(r()-.5)*6,pz=z+(r()-.5)*6,y=terrainHeight(doc,px,pz);
   if(r()>.31||!dry(px,pz)||blocked(px+1.7,pz)||blocked(px-1.7,pz)||blocked(px,pz+1.7)||blocked(px,pz-1.7))continue;
   add(px>-93&&px<-36&&pz>-61&&pz<4&&r()<.42?'hedge':r()<.68?'bush':'juniper',px,pz,y,.75+r()*.65);
+ }
+ yield null;
  }
  for(const l of doc.lakes||[]){
   const n=Math.ceil(Math.PI*(l.rx+l.rz)/.95);
@@ -87,9 +92,18 @@ export function plantSites(doc,boxes=[],roads=[]){
     const level=terrainWater(doc,px,pz);
     if(level&&!blocked(px,pz)){add('lily',px,pz,level+.012,.65+r()*.65);if(r()<.55&&!blocked(px+.32,pz))add('stone',px+.32,pz,terrainHeight(doc,px+.32,pz),.65+r()*.6);}
    }
+   // Large lakes can have hundreds of bank samples; yield regularly.
+   if(i%8===7)yield null;
   }
+  yield null;
  }
  return out;
+}
+// Keep the deterministic synchronous API for offline tests and build tools.
+export function plantSites(doc,boxes=[],roads=[]){
+ const task=plantSitesProgress(doc,boxes,roads);let state=task.next();
+ while(!state.done)state=task.next();
+ return state.value;
 }
 
 // Low-cost, irregular 3D leaves/grass rather than flat solid-green triangles
