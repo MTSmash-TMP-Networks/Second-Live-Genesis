@@ -117,7 +117,7 @@ export function freeSecretDoorAt(origin,direction,blocks=[]){
 }
 export function freeBlocked(blocks,x,y,z,height=1.6){
  if(Math.abs(x)>H-.28||Math.abs(z)>H-.28||y+height>Y+.001||y<terrainHeight(blocks.terrain,x,z)-.025)return true;
- const min=[x-.25,y+.015,z-.25],size=[.5,height-.015,.5];return freeNearbyObstacles(blocks,x,z,.30).some(b=>(b.hp??100)>0&&((b.poly||b.pieces)?walkerPrismOverlap(min,size,b):freeOverlap(min,size,...freeBox(b))));
+ const min=[x-.25,y+.015,z-.25],size=[.5,height-.015,.5];return freeNearbyObstacles(blocks,x,z,.30).some(b=>(b.hp??100)>0&&walkerPrismOverlap(min,size,b.bounds?b:{bounds:freeBox(b)}));
 }
 export function freeGround(blocks,x,y,z){
  let ground=terrainHeight(blocks.terrain,x,z);
