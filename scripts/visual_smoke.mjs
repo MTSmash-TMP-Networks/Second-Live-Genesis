@@ -1461,7 +1461,7 @@ console.log('Torn rubber topology preserves original rims, wheel dimensions and 
 }
 console.log('Driver cabin: local low roof, seated crown clearance, tilted chassis and cached steering pose verified');
 
-import {plantSites,vegetationClearance,VegetationView,importedPlantLimit} from './free_vegetation.js';
+import {plantSites,plantSitesProgress,vegetationClearance,VegetationView,importedPlantLimit} from './free_vegetation.js';
 import {terrainWater} from './free_terrain.js';
 import {lakeShader,lakeReflectionDue} from './free_nature.js';
 {
@@ -1473,6 +1473,12 @@ import {lakeShader,lakeReflectionDue} from './free_nature.js';
  const boxes=[[[-5,0,-5],[10,4,10]]],roads=[{x:30,z:-40,w:4,d:12}];
  const sites=plantSites(doc,boxes,roads),blocked=vegetationClearance(doc,boxes,roads);
  assert.ok(sites.length>3000);assert.deepEqual(plantSites(doc,boxes,roads),sites);
+ const generator=plantSitesProgress(doc,boxes,roads);
+ assert.equal(generator.next().done,false,'site generator must yield before scanning the whole terrain');
+ let genState=generator.next();let slices=1;
+ while(!genState.done){genState=generator.next();slices++;}
+ assert.ok(slices>100,'site preparation should have many small resumable slices');
+ assert.deepEqual(genState.value,sites,'chunked vegetation preserves exact seeded density and placement');
  assert.ok(sites.every(s=>!blocked(s.x,s.z)));
  assert.ok(sites.every(s=>['reeds','cattails','lily','stone'].includes(s.kind)||!terrainWater(doc,s.x,s.z)));
  assert.ok(sites.some(s=>s.kind==='reeds')&&sites.some(s=>s.kind==='lily'));
@@ -1500,6 +1506,23 @@ import {lakeShader,lakeReflectionDue} from './free_nature.js';
  assert.ok(!lakeReflectionDue(399,0,0));
  assert.ok(lakeReflectionDue(400,0,200));
  v.clear();assert.equal(v.batches.length,0);assert.equal(v.root.children.length,0);
+ const progressive=new VegetationView(new THREE.Group(),{progressive:true});
+ progressive.setObstacles(boxes,roads);progressive.set(doc);
+ assert.ok(progressive.siteWork,'browser site generation must start as a resumable job');
+ assert.equal(progressive.sites.length,0,'no terrain-wide synchronous generation on entry');
+ for(let i=0;i<2000&&(progressive.siteWork||progressive.refreshWork||!progressive.last);i++)
+  progressive.update(i*16,{x:40,z:47},{rain:.4,storm:0});
+ assert.equal(progressive.siteWork,null,'progressive world initialization terminates');
+ assert.equal(progressive.refreshWork,null,'all plant batches complete');
+ assert.deepEqual(progressive.sites,sites,'progressive generation preserves all original plants');
+ assert.ok(progressive.batches.some(m=>m.visible),'completed incremental site bank renders');
+ progressive.setObstacles(boxes.concat([[[-90,0,-90],[5,4,5]]]),roads);
+ assert.ok(progressive.siteWork,'obstruction changes generate a new incremental bank');
+ assert.ok(progressive.batches.some(m=>m.visible),'old foliage remains while new clearance computes');
+ for(let i=0;i<2000&&(progressive.siteWork||progressive.refreshWork||!progressive.last);i++)
+  progressive.update(i*16,{x:40,z:47},{rain:.4,storm:0});
+ assert.deepEqual(progressive.sites,changed,'new obstruction removes exactly the same sites as sync generator');
+ progressive.clear();assert.equal(progressive.siteWork,null);assert.equal(progressive.refreshWork,null);
 }
 console.log('Natural vegetation spacing, deterministic placement, instancing and depth-aware lake shader verified');
 
