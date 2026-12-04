@@ -1579,11 +1579,23 @@ function freePoll(){
  const s=freeState;if(!s||lobbyTransition)return;
  const now=performance.now();
  if(s.pending||s.editing){freeControlPoll(s,now);return;}
- const interval=freeSnapshotInterval(!!s.vehicle,!canPlay()||!document.hasFocus()||studioOpen,document.hidden,FREE_LAYOUT.pollMilliseconds);
- if(now-(s.lastPollAt??-Infinity)<interval){freeControlPoll(s,now);return;}s.lastPollAt=now;
+ const idle=!canPlay()||!document.hasFocus()||studioOpen;
+ const interval=freeSnapshotInterval(!!s.vehicle,idle,document.hidden,FREE_LAYOUT.pollMilliseconds);
+ const fullDue=now-(s.lastPollAt??-Infinity)>=interval;
+ const walkDue=!s.vehicle&&!s.seat&&!idle&&!document.hidden&&s.online>1&&now-(s.lastWalkAt??-Infinity)>=100;
+ if(!fullDue&&!walkDue){freeControlPoll(s,now);return;}
+ if(fullDue)s.lastPollAt=now;s.lastWalkAt=now;
  // A due snapshot carries the newest controls itself. A separate input lane
  // is needed only between snapshots or while their response is still pending.
- const p=freeRequest(freeMove(s)).then(result=>applyFreeSnapshot(s,result)).catch(e=>{
+ const command=freeMove(s);if(!fullDue)command.action='walk_sync';
+ const p=freeRequest(command).then(result=>{
+  if(freeState!==s)return;
+  if(fullDue)applyFreeSnapshot(s,result);
+  else if(result.life===s.life){
+   if(result.corrected){const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]];const old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});$('notice').textContent='Position korrigiert';}
+   s.peers=result.peers||[];freeView.syncRemotePlayers(s.peers.filter(p=>!p.vehicle));
+  }else s.lastPollAt=-Infinity;
+ }).catch(e=>{
   if(freeState!==s)return;
   if(e.status===401||e.status===409||performance.now()-s.lastOK>FREE_LAYOUT.leaseSeconds*1000){location.reload();return;}
   $('notice').textContent='Free World: Verbindung wird wiederhergestellt';
@@ -2423,7 +2435,7 @@ function frame(now,xrFrame){
   if(freeState&&!freeState.vehicle&&!freeState.seat){
    const offset=freeState.presentationOffset;
    if(offset){const decay=Math.exp(-dt*12);for(let i=0;i<3;i++)offset[i]*=decay;
-    if(!first&&Math.hypot(...offset)>.001)presentedPlayer={...player,x:player.x+offset[0],y:player.y+offset[1],z:player.z+offset[2]};
+    if(Math.hypot(...offset)>.001)presentedPlayer={...player,x:player.x+offset[0],y:player.y+offset[1],z:player.z+offset[2]};
    }
   }
   let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]);
