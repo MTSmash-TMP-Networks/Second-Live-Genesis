@@ -209,7 +209,8 @@ export class ServiceModelDamage{
 export class ServiceDamageDebris{
  constructor(scene){
   this.scene=scene;this.items=[];this.mesh=null;this.capacity=80;this.matrix=new THREE.Matrix4();this.quaternion=new THREE.Quaternion();
-  this.supports=[];this.colliders=[];this.world=null;this.acc=0;this.collisionAt=0;this.disposed=false;
+  this.supports=[];this.supportGrid=new Map();this.colliders=[];this.world=null;this.acc=0;this.collisionAt=0;this.disposed=false;
+  this.supportCandidates=0;this.supportQueries=0;
   this.ready=physicsReady().then(()=>{
    if(this.disposed)return;
    this.world=new RAPIER.World({x:0,y:-9.81,z:0});this.world.timestep=1/60;
@@ -220,13 +221,36 @@ export class ServiceDamageDebris{
  }
  syncSupports(parts){
   this.supports=parts.filter(p=>p.solid&&(p.hp??100)>0).flatMap(p=>p.pieces?.length?p.pieces:[p]);
+  // One coarse 3D index for the static scene after a structural change.
+  // A 0.5s debris step must never scan every measured tile in six floors.
+  const grid=new Map(),cell=8;
+  for(const part of this.supports){
+   const [b,s]=part.bounds;
+   for(let x=Math.floor(b[0]/cell);x<=Math.floor((b[0]+s[0])/cell);x++)
+    for(let y=Math.floor(b[1]/cell);y<=Math.floor((b[1]+s[1])/cell);y++)
+     for(let z=Math.floor(b[2]/cell);z<=Math.floor((b[2]+s[2])/cell);z++){
+      const key=x+':'+y+':'+z,bin=grid.get(key)||[];
+      bin.push(part);grid.set(key,bin);
+     }
+  }
+  this.supportGrid=grid;
   if(this.world&&this.items.length)this.syncColliders();
  }
  syncColliders(){
   if(!this.world||!this.items.length)return;
   const points=this.items.map(e=>e.position),near=([b,s])=>points.some(p=>
    p.y+2>=b[1]&&p.x+4>=b[0]&&p.x-4<=b[0]+s[0]&&p.z+4>=b[2]&&p.z-4<=b[2]+s[2]);
-  let boxes=mergeZones(this.supports.filter(p=>near(p.bounds)).map(p=>({min:p.bounds[0],max:p.bounds[0].map((v,i)=>v+p.bounds[1][i]),wear:0})));
+  const possible=new Set(),cell=8;
+  for(const p of points){
+   for(let x=Math.floor((p.x-4)/cell);x<=Math.floor((p.x+4)/cell);x++)
+    for(let y=Math.floor((p.y-2)/cell);y<=Math.floor((p.y+2)/cell);y++)
+     for(let z=Math.floor((p.z-4)/cell);z<=Math.floor((p.z+4)/cell);z++){
+      const bin=this.supportGrid.get(x+':'+y+':'+z);
+      if(bin)for(const part of bin)possible.add(part);
+     }
+  }
+  this.supportCandidates=possible.size;this.supportQueries++;
+  let boxes=mergeZones([...possible].filter(p=>near(p.bounds)).map(p=>({min:p.bounds[0],max:p.bounds[0].map((v,i)=>v+p.bounds[1][i]),wear:0})));
   if(boxes.length>4096){
    const distance=b=>Math.min(...points.map(p=>Math.max(b.min[0]-p.x,0,p.x-b.max[0])**2+
     Math.max(b.min[1]-p.y,0,p.y-b.max[1])**2+Math.max(b.min[2]-p.z,0,p.z-b.max[2])**2));
@@ -292,7 +316,7 @@ export class ServiceDamageDebris{
  }
  repair(id){for(let i=this.items.length-1;i>=0;i--)if(this.items[i].id===id)this.remove(i);this.update();}
  dispose(){
-  if(this.disposed)return;this.disposed=true;this.items=[];this.supports=[];this.colliders=[];this.world?.free();this.world=null;
+  if(this.disposed)return;this.disposed=true;this.items=[];this.supports=[];this.supportGrid.clear();this.colliders=[];this.world?.free();this.world=null;
   if(this.mesh){this.mesh.removeFromParent();this.mesh.geometry.dispose();this.mesh.material.dispose();this.mesh.dispose();this.mesh=null;}
  }
 }
