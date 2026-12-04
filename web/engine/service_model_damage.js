@@ -405,7 +405,7 @@ export class ServiceDamageDebris{
   this.world.createCollider(RAPIER.ColliderDesc.cuboid(...item.scale.toArray()).setDensity(1).setFriction(.78).setRestitution(.18),body);
   body.setLinvel(item.velocity,true);body.setAngvel({x:2,y:1,z:3},true);item.body=body;
  }
- spawn(part,supports=[],impact=part.impact){
+ spawn(part,supports=[],impact=part.impact,unchangedSupportTopology=false){
   if(this.disposed||this.items.length>=this.capacity)return;
   if(!this.mesh){
    this.mesh=new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1,0),new THREE.MeshStandardMaterial({color:0xb5aca3,roughness:.96}),this.capacity);
@@ -426,7 +426,12 @@ export class ServiceDamageDebris{
     scale:new THREE.Vector3(r,r*.75,r*.8),r,age:0,body:null};
    this.items.push(item);this.addBody(item);
   }
-  this.syncSupports(supports);this.update();
+  // A second bullet in the same still-standing hospital wall changes HP
+  // and debris, not the physical support topology. The authoritative view
+  // tells us if any solid actually crossed hp=0. Standalone callers retain
+  // the original always-refresh behavior.
+  if(!unchangedSupportTopology||!this.supportsSource)this.syncSupports(supports);
+  this.update();
  }
  update(){
   if(!this.mesh)return;this.mesh.count=this.items.length;
