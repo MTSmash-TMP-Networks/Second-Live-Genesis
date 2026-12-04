@@ -2360,20 +2360,28 @@ export function createTaxiParking(parking){
 // host may break a wall, push another car or award collision damage.
 class PredictionObstacles{
  constructor(rows=[]){
-  this.bins=new Map();
-  for(const row of rows){
-   if((row.hp??100)<=0||row.fallenFence)continue;
+  this.bins=new Map();this.leafCount=0;this.queryCount=0;this.exactCount=0;
+  // Hospital and native building colliders frequently contain thousands of
+  // small pieces under one large AABB. Index the *leaves* once on scene
+  // changes: a car approaching a hospital wall should not recursively test
+  // every stair, floor and distant room for every 0.2m prediction probe.
+  const index=row=>{
+   if((row.hp??100)<=0||row.fallenFence)return;
+   if(Array.isArray(row.pieces)){for(const part of row.pieces)index(part);return;}
    let bounds=row.bounds;
    if(!bounds&&row.cell&&row.dims)bounds=[row.cell.map(v=>v*predictionLayout.grid),row.dims.map(v=>v*predictionLayout.grid)];
    if(!bounds&&row.pose){const e=row.pose.extent,p=row.pose.p;bounds=[[p[0]-e/2,p[1],p[2]-e/2],[e,e,e]];}
-   if(!bounds)continue;
-   const item={...row,bounds},[p,s]=bounds;
-   for(let x=Math.floor(p[0]/8);x<=Math.floor((p[0]+s[0])/8);x++)for(let z=Math.floor(p[2]/8);z<=Math.floor((p[2]+s[2])/8);z++){
-    const key=x+':'+z,items=this.bins.get(key)||[];items.push(item);this.bins.set(key,items);
-   }
-  }
+   if(!bounds)return;
+   const item={...row,bounds},[p,s]=bounds;this.leafCount++;
+   for(let x=Math.floor(p[0]/8);x<=Math.floor((p[0]+s[0])/8);x++)
+    for(let z=Math.floor(p[2]/8);z<=Math.floor((p[2]+s[2])/8);z++){
+     const key=x+':'+z,items=this.bins.get(key)||[];items.push(item);this.bins.set(key,items);
+    }
+  };
+  for(const row of rows)index(row);
  }
  blocked(row){
+  this.queryCount++;
   const frame=collisionFrame(row),span=COLLISION_AXES.map(n=>collisionSpan(frame,n)),min=span.map(s=>s[0]),size=span.map(s=>s[1]-s[0]);
   if([0,2].some(i=>min[i]<-149.6||min[i]+size[i]>149.6))return true;
   const seen=new Set(),overlap=part=>{
@@ -2381,6 +2389,7 @@ class PredictionObstacles{
    if(!min.every((v,i)=>v<p[i]+s[i]-1e-8&&v+size[i]>p[i]+1e-8))return false;
    if(part.pieces)return part.pieces.some(overlap);
    const box={p:[p[0]+s[0]/2,p[1],p[2]+s[2]/2],axes:COLLISION_AXES,hull:[[-s[0]/2,-s[2]/2],[s[0]/2,-s[2]/2],[s[0]/2,s[2]/2],[-s[0]/2,s[2]/2]],base:0,height:s[1]};
+   this.exactCount++;
    return collisionOverlap(frame,box)&&(!part.poly||villagePrismOverlap(min,size,part));
   };
   for(let x=Math.floor(min[0]/8);x<=Math.floor((min[0]+size[0])/8);x++)for(let z=Math.floor(min[2]/8);z<=Math.floor((min[2]+size[2])/8);z++)for(const item of this.bins.get(x+':'+z)||[]){
