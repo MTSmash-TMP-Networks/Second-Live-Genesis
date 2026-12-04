@@ -471,6 +471,19 @@ class GameOnlyTest(unittest.TestCase):
             self.assertIn('motionTime',r['peers'][0]);self.assertNotIn('revision',r);self.assertNotIn('vehicles',r)
             r=w.request('a',{'action':'walk_sync','lease':a['lease'],'life':row['life'],'position':[pos[0]+30,pos[1],pos[2]],'yaw':0.,'stance':'walk','weapon':None})
             self.assertTrue(r['corrected']);self.assertEqual(r['position'],pos)
+            self.assertNotIn('avatar',r['peers'][0]);self.assertEqual(r['online'],2)
+            now[0]+=.05
+            next_pos=[pos[0],pos[1],pos[2]-.15]
+            r=w.request('a',{'action':'walk_sync','lease':a['lease'],'life':row['life'],'position':next_pos,'yaw':.3,'stance':'walk','weapon':None})
+            self.assertFalse(r['corrected']);self.assertEqual(r['position'],next_pos)
+            b=w.players['b']
+            remote=w.request('b',{'action':'walk_sync','lease':b['lease'],'life':b['life'],'position':b['position'][:],'yaw':0.,'stance':'walk','weapon':None})
+            self.assertEqual(remote['peers'][0]['position'],next_pos)
+            self.assertEqual(remote['peers'][0]['yaw'],.3)
+            now[0]+=.05
+            observed=w.request('a',{'action':'observe','lease':a['lease'],'life':row['life'],'position':[pos[0]+30,pos[1],pos[2]],'revision':w.revision})
+            self.assertEqual(observed['position'],next_pos);self.assertEqual(row['position'],next_pos)
+            self.assertFalse(observed['corrected']);self.assertIn('vehicles',observed)
 
     def test_remote_shot_event_excludes_sender_and_expires(self):
         from free_world import FreeWorld
