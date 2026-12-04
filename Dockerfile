@@ -17,9 +17,9 @@ RUN node --check game.js && node --check updater.js && node --check free-world-t
 RUN test -s node_modules/@dimforge/rapier3d-compat/rapier.es.js
 RUN ./node_modules/.bin/esbuild physics_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/physics_smoke.bundle.mjs && node /build/physics_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild visual_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/visual_smoke.bundle.mjs && node /build/visual_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild realistic_avatar_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/realistic_avatar_smoke.bundle.mjs && node /build/realistic_avatar_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild avatar_images_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/avatar_images_smoke.bundle.mjs && node /build/avatar_images_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild room_customization_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/room_customization_smoke.bundle.mjs && node /build/room_customization_smoke.bundle.mjs
+RUN ./node_modules/.bin/esbuild realistic_avatar_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/realistic_avatar_smoke.bundle.mjs && node /build/realistic_avatar_smoke.bundle.mjs
+RUN ./node_modules/.bin/esbuild avatar_images_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/avatar_images_smoke.bundle.mjs && node /build/avatar_images_smoke.bundle.mjs
+RUN ./node_modules/.bin/esbuild room_customization_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/room_customization_smoke.bundle.mjs && node /build/room_customization_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild service_damage_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/service_damage_smoke.bundle.mjs && node /build/service_damage_smoke.bundle.mjs \
     && ./node_modules/.bin/esbuild hospital_structure_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/hospital_structure_smoke.bundle.mjs && node /build/hospital_structure_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild ambulance_pose_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/ambulance_pose_smoke.bundle.mjs && node /build/ambulance_pose_smoke.bundle.mjs
@@ -95,13 +95,13 @@ FROM renderer AS door-converted
 COPY --from=traffic-assets /build/polyhaven /build/polyhaven
 COPY scripts/convert_door.mjs scripts/door_texture_smoke.mjs scripts/building_model_smoke.mjs scripts/hospital_layout.mjs ./
 RUN node /build/door_texture_smoke.mjs && node /build/convert_door.mjs /build/polyhaven /build/node_modules/three/examples/jsm/libs/basis
-RUN ./node_modules/.bin/esbuild building_model_smoke.mjs --bundle --platform=node --format=esm --external:./convert_door.mjs --outfile=/build/building_model_smoke.bundle.mjs && node /build/building_model_smoke.bundle.mjs /build/polyhaven
+RUN ./node_modules/.bin/esbuild building_model_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --external:./convert_door.mjs --outfile=/build/building_model_smoke.bundle.mjs && node /build/building_model_smoke.bundle.mjs /build/polyhaven
 
 FROM renderer AS avatar-check
 COPY --from=realistic-avatar /build/rocketbox /build/rocketbox
 COPY --from=hands /build/polyhaven/hands /build/hands
 COPY scripts/avatar_smoke.mjs ./avatar_smoke.mjs
-RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/avatar_smoke.bundle.mjs && node /build/avatar_smoke.bundle.mjs
+RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/avatar_smoke.bundle.mjs && node /build/avatar_smoke.bundle.mjs
 RUN node /build/avatar_images_smoke.bundle.mjs /build/rocketbox
 RUN node /build/ambulance_pose_smoke.bundle.mjs /build/rocketbox
 
