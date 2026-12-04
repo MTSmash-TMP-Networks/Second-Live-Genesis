@@ -47,11 +47,11 @@ install_deps() {
   printf 'Installiere ausschliesslich Debian-Buildpakete (kein Docker).\n'
   as_root apt-get update
   as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates python3 python3-pil nodejs npm ffmpeg git rsync
+    ca-certificates python3 python3-venv nodejs npm ffmpeg git rsync
 }
 need_deps() {
   [ -x "$PYTHON" ] || fail '/usr/bin/python3 fehlt.'
-  if ! "$PYTHON" -c 'from PIL import Image' >/dev/null 2>&1 ||
+  if ! "$PYTHON" -m ensurepip --version >/dev/null 2>&1 ||
       ! command -v node >/dev/null 2>&1 ||
       ! command -v npm >/dev/null 2>&1 ||
       ! command -v ffmpeg >/dev/null 2>&1; then
