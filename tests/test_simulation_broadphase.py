@@ -41,6 +41,44 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.assertIsNot(damaged, opened)
         self.assertNotIn(fixture, damaged)
 
+    def test_destructive_vehicle_contact_does_not_rebuild_full_scene_twice(self):
+        # A lamp crash historically rebuilt the six-floor world index via
+        # collision_solids(), then invoked SolidIndex.__setitem__ on a slice
+        # and rebuilt it a second time before the car was allowed to move.
+        from free_traffic import SolidIndex
+        world = self.world
+        world._simulation_active = True
+        traffic = world.traffic
+        car = next(iter(traffic.cars.values()))
+        car['owner'] = 'collision-test'
+        lamp = next(iter(world.street_furniture.values()))
+        static = world.collision_solids()
+        count = [0]
+        original_rebuild = SolidIndex.rebuild
+
+        def counted(index):
+            count[0] += 1
+            return original_rebuild(index)
+
+        def knock(*_args):
+            return world.damage_street_furniture(lamp['id'], 100)
+
+        with patch.object(SolidIndex, 'rebuild', counted), \
+             patch.object(traffic, 'collision', return_value=25), \
+             patch.object(traffic, 'occupied', return_value=False), \
+             patch.object(traffic, 'pedestrian_contact', return_value=6.), \
+             patch.object(world, 'vehicle_damage_structure', return_value=False), \
+             patch.object(world, 'vehicle_damage_trees', return_value=False), \
+             patch.object(world, 'vehicle_damage_construction', return_value=False), \
+             patch.object(world, 'vehicle_damage_street', side_effect=knock):
+            allowed, speed = traffic.player_impact(world, car, car['position'], car['yaw'], 6., static, self.now)
+
+        self.assertTrue(allowed)
+        self.assertGreater(speed, 0)
+        self.assertEqual(count[0], 1, 'A broken lamp must not rebuild the hospital index twice')
+        self.assertNotIn(lamp, static, 'The same simulation tick must see fallen furniture collision removed')
+        self.assertEqual(static.bounds, world.collision_solids().bounds)
+
     def test_manual_world_edits_stay_fresh(self):
         world = self.world
         first = world.collision_solids()
