@@ -664,6 +664,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 self.send_header('Sec-WebSocket-Accept', key)
                 self.end_headers();self.wfile.flush()
                 self.connection.settimeout(4)
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 wire = WorldSocket(self.rfile, self.connection)
                 with world_sockets_lock:world_sockets.add(self.connection)
                 # Browser WebSocket cannot set a custom HTTP header. Send the
