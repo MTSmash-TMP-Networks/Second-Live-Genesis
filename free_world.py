@@ -898,9 +898,6 @@ class FreeWorld:
         elapsed=min(1.5,max(.05,now-row['move_at']));old=row['position']
         height=1.12 if stance=='crouch' else 1.6
         if math.hypot(p[0]-old[0],p[2]-old[2])>elapsed*6.4+.48 or abs(p[1]-old[1])>elapsed*9+.5:return True
-        if p==old:
-            row.update(yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
-            return False
         # Reuse the same solid list for the endpoint and swept path, rather
         # than rebuilding building collision rows for every 20 cm sample.
         solids=list(self.solid_rows())
