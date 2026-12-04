@@ -869,11 +869,11 @@ class FreeWorld:
             p=self.village.structure.parts.get(seat['id']);x,y,z=seat['position']
             if not p or p['hp']<=0 or self.village.walk_height(x,z)<y-.005:
                 self.stand(row,now,True)
-    def blocked(self,p,height=1.6):
+    def blocked(self,p,height=1.6,solids=None):
         if abs(p[0])>L['half']-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
         b,s=self.body_box(p,height)
         if self.traffic.walk_blocked(p,height):return True
-        rows=self.collision_solids() if getattr(self,'_simulating',False) else self.solid_rows()
+        rows=solids if solids is not None else self.collision_solids() if getattr(self,'_simulating',False) else self.solid_rows()
         return any(walker_overlap(b,s,o) for o in nearby_solids(rows,b,s,.001))
     def update(self,row,data,now):
         if row.pop('vehiclePushed',False):return True
@@ -897,7 +897,14 @@ class FreeWorld:
         row['weapon']=weapon
         elapsed=min(1.5,max(.05,now-row['move_at']));old=row['position']
         height=1.12 if stance=='crouch' else 1.6
-        if math.hypot(p[0]-old[0],p[2]-old[2])>elapsed*6.4+.48 or abs(p[1]-old[1])>elapsed*9+.5 or self.blocked(p,height):return True
+        if math.hypot(p[0]-old[0],p[2]-old[2])>elapsed*6.4+.48 or abs(p[1]-old[1])>elapsed*9+.5:return True
+        if p==old:
+            row.update(yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
+            return False
+        # Reuse the same solid list for the endpoint and swept path, rather
+        # than rebuilding building collision rows for every 20 cm sample.
+        solids=list(self.solid_rows())
+        if self.blocked(p,height,solids):return True
         # Client locomotion, bounded on the host; sample the swept path as well.
         steps=max(1,min(48,math.ceil(math.dist(old,p)/.20)))
         if abs(old[1]-p[1])<.025:
@@ -906,7 +913,7 @@ class FreeWorld:
                 ground=self.terrain.height(q[0],q[2])
                 if ground-q[1]>.20:return True
                 q[1]=max(q[1],ground)
-                if self.blocked(q,height):return True
+                if self.blocked(q,height,solids):return True
         row.update(position=[round(x,4) for x in p],yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
         return False
     def validate_placement(self,row,cell,dims,pose,exclude=None):
@@ -1353,7 +1360,7 @@ class FreeWorld:
             if op=='walk_sync':
                 need(not row.get('vehicle') and not row.get('seat'),'Keine Gehbewegung im Sitz',409)
                 corrected=self.update(row,data,now);row['seen']=now
-                return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,'peers':self.peer_snapshot(player)}
+                return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,'peers':[{k:p[k] for k in ('slot','position','yaw','stance','life','seat','vehicle','motionTime','serverTime')} for p in self.peer_snapshot(player)]}
             if op=='update':
                 corrected=self.update(row,data,now);row['seen']=now
                 return self.snapshot(player,row,data.get('revision'),corrected,scene_epoch=data.get('sceneEpoch'))
