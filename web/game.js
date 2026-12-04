@@ -1804,8 +1804,12 @@ async function freeEdit(op,weapon=null,mode='place'){
 // A compact, server-confirmed hit changes the visible world immediately.
 // The next full world snapshot remains authoritative for all other players.
 function applyFreeConfirmedShot(s,shot){
- if(!shot||!Number.isSafeInteger(shot.worldRevision)||shot.worldRevision<=(s.revision??-1))return;
+ if(!shot||!Number.isSafeInteger(shot.worldRevision))return;
  const revision=shot.worldRevision,d=shot.worldDamage,key=d?d.kind+':'+d.id:null;
+ // NPC and car damage does not increment the static scenery revision.
+ const scenery=!!shot.impactMark||!!shot.clearImpactTarget||
+  ['building','service','block','tree','street','construction'].includes(d?.kind);
+ if(scenery&&revision<=(s.revision??-1))return;
  s.fastDamageRevision=Math.max(s.fastDamageRevision??-1,revision);
  s.fastDamageEntities??=new Map();
  const stale=key&&revision<(s.fastDamageEntities.get(key)??-1);
@@ -1846,8 +1850,10 @@ function applyFreeConfirmedShot(s,shot){
  }
  if(!stale&&shot.npcHit){
   const hit=shot.npcHit,npc=s.npcs?.find(n=>n.slot===hit.slot);
-  if(npc){npc.hp=hit.hp;npc.hitSeq=hit.hitSeq;npc.hitZone=hit.zone;npc.wounds=hit.wounds||[];
-   freeView.sync([...(s.peers||[]).filter(p=>!p.vehicle),...s.npcs]);}
+  if(npc&&(hit.hitSeq??0)>=(npc.hitSeq??0)){
+   npc.hp=hit.hp;npc.hitSeq=hit.hitSeq;npc.hitZone=hit.zone;npc.wounds=hit.wounds||[];
+   freeView.sync([...(s.peers||[]).filter(p=>!p.vehicle),...s.npcs]);
+  }
  }
  let changed=false;
  if(!stale&&shot.clearImpactTarget){s.impacts=(s.impacts||[]).filter(m=>m.target!==shot.clearImpactTarget);changed=true;}
