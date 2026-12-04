@@ -649,12 +649,21 @@ class Village:
                  'yaw':medical.load_yaw if medical and medical.carry_pose(r,now) is not None else r['yaw'],
                  'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole')}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and not r.get('medicalInCar') and (r.get('medicalState') in ('waiting','loading','onsite') or not r.get('medicalState') and now-r['dead_at']<NPC_CORPSE_SECONDS)]
-    def damage_tree(self,row,damage,fall_yaw=None):
+    def persist_tree_damage(self,rows):
+        # Vehicle contact can damage several trees in a single simulation
+        # step. Batch their already-calculated RAM states into one transaction.
+        updates=[(r['hp'],self.regrow_at.get(r['id']),r['id']) for r in rows]
+        if not updates:return
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.executemany('UPDATE village_state SET hp=?,regrow_at=? WHERE id=?',updates)
+
+    def damage_tree(self,row,damage,fall_yaw=None,*,persist=True):
         if row['kind']!='tree':return 'Gebaeude'
         hp=max(0,row['hp']-damage)
         due=self.regrow_at.get(row['id']) if hp==0 and row['hp']==0 else self.wall_clock()+TREE_REGROW_SECONDS if hp==0 else None
-        with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('UPDATE village_state SET hp=?,regrow_at=? WHERE id=?',(hp,due,row['id']))
+        if persist:
+            with closing(sqlite3.connect(self.path)) as db,db:
+                db.execute('UPDATE village_state SET hp=?,regrow_at=? WHERE id=?',(hp,due,row['id']))
         if hp==0 and row['hp']>0:
             # Both shots and vehicle impacts share the same falling event.
             row['fallYaw']=math.remainder(fall_yaw,2*math.pi) if isinstance(fall_yaw,(int,float)) and math.isfinite(fall_yaw) else 0.
