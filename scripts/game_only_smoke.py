@@ -1523,6 +1523,11 @@ class GameOnlyTest(unittest.TestCase):
                         'hp':100,'solid':True,'constructionTile':True,'cabinTile':True}
             item={'id':'hospital-module:test','door':{'open':False,'enabled':True,'triggers':[]}}
             med.interior=[item];med.interior_states={item['id']:{'closed':[panel(-90.7)],'open':[panel(-88.)]}}
+            # The synthetic test door is at x=33, z=-90, outside the real
+            # hospital in the production map. Give the fixture its own
+            # surrounding hospital envelope so the optimized broad-phase
+            # can reach it without scanning distant real modules.
+            med.station['bounds']=[[29.,0.,-92.],[12.,8.,12.]]
             # This synthetic fixture replaces the real authored modules
             # after world construction. Refresh the eagerly prepared hit
             # occluders, just as a newly loaded layout does on startup.
