@@ -86,6 +86,19 @@ class SimulationBroadphaseTests(unittest.TestCase):
                 self.assertEqual(db.execute('SELECT hp FROM construction_damage WHERE site=? AND id=?',
                                             ('unit-test',p['id'])).fetchone()[0],40)
 
+    def test_hospital_door_pose_invalidates_shared_vehicle_hit_index(self):
+        world=self.world
+        medical=world.medical
+        damage=world.service_damage
+        self.assertIsNotNone(damage._hit_topology)
+        fixture={'id':'index-test-door','door':{'open':False},'parts':[]}
+        medical.interior_states[fixture['id']]={'closed':[],'open':[]}
+        self.assertTrue(medical.set_interior_door(fixture,True))
+        self.assertIsNone(damage._hit_topology)
+        with patch('free_traffic.service_contact',return_value=False):
+            self.assertFalse(damage.collision([1000.,0.,1000.],0.,25,self.now))
+        self.assertIsNotNone(damage._hit_topology)
+
     def test_distant_car_does_not_scan_unrelated_hospital_parts(self):
         damage=self.world.service_damage
         # The existing index should reject the entire hospital, so the exact
