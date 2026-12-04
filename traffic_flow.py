@@ -51,7 +51,7 @@ class TrafficFlow:
                 arm=arm_for([before[0]-x,before[1]-z],arms)
                 self.routes[i].append({'junction':j,'d':d,'arm':arm})
     def info(self,c):
-        if not c.get('npc') or c.get('parked') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
+        if not c.get('npc') or c.get('parked') or c.get('taxiDeparture') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
         index=c['route'];route=self.traffic.routes[index]
         rows=[(signed_distance(route,c['d'],r['d']),r) for r in self.routes[index]]
         rows=[(d,r) for d,r in rows if -CLEAR<=d<=APPROACH]
