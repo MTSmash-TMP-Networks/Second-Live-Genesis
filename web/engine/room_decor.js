@@ -148,6 +148,26 @@ export function fitOriginalHotelFurniture(model,id){
  const root=new THREE.Group();root.name='Original hotel / '+id;root.add(fitted.root);
  root.updateMatrixWorld(true);return root;
 }
+// Locate the picture mesh in the metric-fitted original, independent of room pose.
+export function findHotelTVScreen(root){
+ if(!root)return null;
+ root.updateWorldMatrix(true,true);
+ const inverse=root.matrixWorld.clone().invert(),candidates=[];
+ root.traverse(o=>{
+   if(!o.isMesh||!o.geometry?.attributes?.uv||Array.isArray(o.material))return;
+   o.geometry.computeBoundingBox();
+   const b=o.geometry.boundingBox.clone().applyMatrix4(inverse.clone().multiply(o.matrixWorld));
+   const size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
+   if(size.x<.65||size.x>1.5||size.y<.3||size.y>.85||size.z>.055||center.y<.72||size.x/size.y<1.4||size.x/size.y>2.2)return;
+   const names=(o.name+' '+o.material.name+' '+(o.parent?.name||'')).toLowerCase();
+   const named=/screen|picture|display/.test(names),dark=(o.material.color?.getHex()??0xffffff)<0x555555;
+   if(!named&&!dark)return;
+   candidates.push({o,score:(named?10:0)+(dark?1:0)+size.x*size.y});
+ });
+ candidates.sort((a,b)=>b.score-a.score);
+ return candidates[0]?.o||null;
+
+}
 export async function buildRoomDecor(r,_manifest,_path,_loader){
  const g=new THREE.Group();g.name='Hotel bedroom';r.staticGroup.add(g);rug(r,g);
  for(const [id,slot] of Object.entries(DECOR)){
