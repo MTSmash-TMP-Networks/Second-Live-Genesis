@@ -721,3 +721,13 @@ assert.ok(game.includes("bootPhase(4,'Bereit');finishPhoneBoot();"));
 assert.ok(game.includes("catch(e){finishPhoneBoot();worldLoading.open("));
 assert.ok(html.includes('class="sl-app-dock"'));
 console.log('Handset boot and app launcher markup checks passed');
+
+// The fast player timeline is independent of NPC/traffic playback.
+{
+ const source=readFileSync(new URL('./village_damage.js',import.meta.url),'utf8');
+ const a=source.indexOf('export class RemotePlayerMotion'),b=source.indexOf('export function villageFallPose',a);
+ const Motion=new Function('clamp',source.slice(a,b).replace('export class','class')+';return RemotePlayerMotion;')((v,a,b)=>Math.max(a,Math.min(b,v)));
+ const m=new Motion();m.push({position:[0,0,0],yaw:0,motionTime:10,serverTime:10},1000);m.push({position:[.4,0,0],yaw:0,motionTime:10.1,serverTime:10.1},1100);m.push({position:[.8,0,0],yaw:0,motionTime:10.2,serverTime:10.2},1200);
+ const p=m.frame(1310);assert.ok(Math.abs(p.position[0]-.6)<.00001);assert.ok(p.moving);
+ assert.equal(m.frame(1500).position[0],.8);assert.equal(m.frame(1500).moving,false);
+}
