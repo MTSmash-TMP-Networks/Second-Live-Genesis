@@ -121,7 +121,7 @@ export function buildServiceDamageTree(zones){
    min[a]=Math.min(min[a],items[i].min[a]);max[a]=Math.max(max[a],items[i].max[a]);
    const c=centre(items[i],a);cmin[a]=Math.min(cmin[a],c);cmax[a]=Math.max(cmax[a],c);
   }
-  const n={min,max,wear:end-start===1?items[start].wear:-1,escape:0};nodes.push(n);
+  const n={min,max,wear:end-start===1?items[start].wear:-1,fracture:end-start===1?items[start].fracture:null,escape:0};nodes.push(n);
   if(end-start>1){
    let axis=0;for(let a=1;a<3;a++)if(cmax[a]-cmin[a]>cmax[axis]-cmin[axis])axis=a;
    const mid=start+((end-start)>>1);split(start,end,axis,mid);branch(start,mid);branch(mid,end);
@@ -131,8 +131,21 @@ export function buildServiceDamageTree(zones){
  if(items.length)branch(0,items.length);
  const width=Math.min(256,Math.max(2,nodes.length*2)),height=Math.max(1,Math.ceil(nodes.length*2/width));
  const data=new Float32Array(width*height*4);
- nodes.forEach((n,i)=>{data.set([...n.min,n.wear,...n.max,n.escape],i*8);});
- return {data,width,height,count:nodes.length};
+ // Metadata and up to 12 world-coordinate vertices per Voronoi cut; stored
+ // alongside BVH leaves to avoid a costly global search in fragment shaders.
+ const shapeStride=7,shapeWidth=Math.min(256,Math.max(2,nodes.length*shapeStride));
+ const shapeHeight=Math.max(1,Math.ceil(nodes.length*shapeStride/shapeWidth));
+ const shapeData=new Float32Array(shapeWidth*shapeHeight*4);
+ nodes.forEach((n,i)=>{
+  data.set([...n.min,n.wear,...n.max,n.escape],i*8);
+  if(!n.fracture)return;
+  const {axes,poly}=n.fracture;
+  if(poly.length<3||poly.length>12)throw Error('Hospital fracture vertex budget exceeded');
+  const start=i*shapeStride*4;
+  shapeData.set([axes[0],axes[1],axes[2],poly.length],start);
+  for(let j=0;j<poly.length;j++)shapeData.set(poly[j],start+4+j*2);
+ });
+ return {data,width,height,count:nodes.length,shapeData,shapeWidth,shapeHeight};
 }
 
 export function serviceDamageTreeWear(tree,point,stats=null){
@@ -160,6 +173,28 @@ export function patchServiceDamageShader(shader,uniforms){
  uniform sampler2D serviceDamageTree;
  uniform int serviceTreeWidth;
  uniform int serviceNodeCount;
+ uniform sampler2D serviceFractureTree;
+ uniform int serviceFractureWidth;
+ vec4 serviceFractureTexel(int index){
+  return texelFetch(serviceFractureTree,ivec2(index%serviceFractureWidth,index/serviceFractureWidth),0);
+ }
+ bool serviceFractureInside(vec3 p,int node){
+  int base=node*7;
+  vec4 meta=serviceFractureTexel(base);
+  int count=int(meta.w);
+  if(count<3)return true;
+  float u=p[int(meta.x)],v=p[int(meta.y)];
+  vec2 first=vec2(0.0),prev=vec2(0.0);
+  for(int j=0;j<12;j++){
+   if(j>=count)break;
+   vec4 pair=serviceFractureTexel(base+1+j/2);
+   vec2 current=(j%2==0)?pair.xy:pair.zw;
+   if(j==0)first=current;
+   else if((current.x-prev.x)*(v-prev.y)-(current.y-prev.y)*(u-prev.x)<-0.00002)return false;
+   prev=current;
+  }
+  return (first.x-prev.x)*(v-prev.y)-(first.y-prev.y)*(u-prev.x)>=-0.00002;
+ }
  float serviceWearAt(vec3 p){
   float wear=0.0;int node=0;
   for(int visited=0;visited<serviceNodeCount;visited++){
@@ -168,7 +203,7 @@ export function patchServiceDamageShader(shader,uniforms){
    vec4 lo=texelFetch(serviceDamageTree,ivec2(texel%serviceTreeWidth,texel/serviceTreeWidth),0);
    vec4 hi=texelFetch(serviceDamageTree,ivec2((texel+1)%serviceTreeWidth,(texel+1)/serviceTreeWidth),0);
    bool inside=all(greaterThanEqual(p,lo.xyz))&&all(lessThanEqual(p,hi.xyz));
-   if(inside&&lo.w>=0.0){wear=max(wear,lo.w);if(wear>=0.999)return wear;}
+   if(inside&&lo.w>=0.0&&serviceFractureInside(p,node)){wear=max(wear,lo.w);if(wear>=0.999)return wear;}
    node=inside&&lo.w<0.0?node+1:int(hi.w);
   }
   return wear;
@@ -181,7 +216,8 @@ export class ServiceModelDamage{
  constructor(model,name,clearances=[],{selectMesh=()=>true,zoneBuilder=null}={}){
   this.model=model;this.name=name;this.clearances=clearances;this.zones=[];this.zoneBuilder=zoneBuilder;
   this.bindings=[];this.materials=new Map();this.meshes=[];this.disposed=false;
-  this.uniforms={serviceZoneCount:{value:0},serviceNodeCount:{value:0},serviceTreeWidth:{value:2},serviceDamageTree:{value:null}};
+  this.uniforms={serviceZoneCount:{value:0},serviceNodeCount:{value:0},serviceTreeWidth:{value:2},
+   serviceDamageTree:{value:null},serviceFractureTree:{value:null},serviceFractureWidth:{value:2}};
   const uniforms=this.uniforms;
   model.traverse(o=>{
    if(!o.isMesh||!selectMesh(o))return;this.meshes.push(o);
@@ -213,12 +249,23 @@ export class ServiceModelDamage{
    this.uniforms.serviceDamageTree.value=texture;old?.dispose();
   }else texture.image.data=tree.data;
   texture.needsUpdate=true;this.tree=tree;
-  this.uniforms.serviceZoneCount.value=zones.length;this.uniforms.serviceNodeCount.value=tree.count;this.uniforms.serviceTreeWidth.value=tree.width;
+  const previousShape=this.uniforms.serviceFractureTree.value;
+  let shape=previousShape;
+  if(!shape||shape.image.width!==tree.shapeWidth||shape.image.height!==tree.shapeHeight){
+   shape=new THREE.DataTexture(tree.shapeData,tree.shapeWidth,tree.shapeHeight,THREE.RGBAFormat,THREE.FloatType);
+   shape.name='Hospital Voronoi fracture faces';shape.minFilter=shape.magFilter=THREE.NearestFilter;
+   shape.generateMipmaps=false;shape.colorSpace=THREE.NoColorSpace;
+   this.uniforms.serviceFractureTree.value=shape;previousShape?.dispose();
+  }else shape.image.data=tree.shapeData;
+  shape.needsUpdate=true;
+  this.uniforms.serviceZoneCount.value=zones.length;this.uniforms.serviceNodeCount.value=tree.count;
+  this.uniforms.serviceTreeWidth.value=tree.width;this.uniforms.serviceFractureWidth.value=tree.shapeWidth;
  }
  intact(point){return serviceDamageTreeWear(this.tree,point)<.999;}
  dispose(){
   if(this.disposed)return;this.disposed=true;
   this.uniforms.serviceDamageTree.value?.dispose();this.uniforms.serviceDamageTree.value=null;
+  this.uniforms.serviceFractureTree.value?.dispose();this.uniforms.serviceFractureTree.value=null;
   for(const {mesh,original,assigned} of this.bindings)if(mesh.material===assigned)mesh.material=original;
   for(const material of this.materials.values())material.dispose();
   this.bindings=[];this.materials.clear();this.meshes=[];
