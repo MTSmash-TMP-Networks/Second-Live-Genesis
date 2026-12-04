@@ -9,6 +9,13 @@ const PAINT=/paint|bodywork|car.?body|exterior.?body|body.?color/i;
 const WIDTH=1.95,LENGTH=4.8;
 const bounded=(x,a,b)=>Math.max(a,Math.min(b,x));
 const epoch=()=>performance.now();
+// A pile-up must share one 3ms presentation budget across *all* cars,
+// rather than spending 2.5ms per damaged NPC on the same animation frame.
+let frameBudget=Infinity,frameToken=null;
+export function beginVehicleDamageFrame(now){
+ if(typeof window==='undefined')return;
+ if(frameToken!==now){frameToken=now;frameBudget=3;}
+}
 
 function* prepareVehicle(model){
  const root=model.root,owned=new Set(root.userData.ownedMaterials||[]),paint=root.userData.ownedPaint;
@@ -137,20 +144,23 @@ export function applyVehicleDamageProgressive(model,row,dent,budgetMs=2.5){
  const key=[hp,...zones,condition].join(':');
  if(!model.progressPrepare&&!model.damagePrepared&&!zones.some(Boolean)&&hp===100&&(condition==='normal'||waterlogged))return;
  if(model.damagePrepared&&model.damageKey===key&&!model.progressShape)return;
- const start=epoch(),limit=Math.max(.02,budgetMs);
+ const start=epoch(),limit=Math.max(0,Math.min(budgetMs,frameBudget));
+ if(limit<=0)return;
  const advance=job=>{let done=false;do{done=job.next().done;}while(!done&&epoch()-start<limit);return done;};
+ const settleBudget=()=>{if(Number.isFinite(frameBudget))frameBudget=Math.max(0,frameBudget-(epoch()-start));};
  if(!model.damagePrepared){
   model.progressPrepare??=prepareVehicle(model);
   if(advance(model.progressPrepare)){model.progressPrepare=null;model.damagePrepared=true;}
-  else return;
+  else {settleBudget();return;}
  }
  if(key!==model.progressGoalKey){
   model.progressGoalKey=key;model.damageKey=null;model.progressShape=null;
   applyAppearance(model,{hp,zones,condition});
  }
  if(!model.progressShape)model.progressShape=deformVehicle(model,zones,dent);
- if(epoch()-start>=limit)return;
+ if(epoch()-start>=limit){settleBudget();return;}
  if(advance(model.progressShape)){
   model.progressShape=null;model.damageKey=key;model.shapeKey=zones.join(':');
  }
+ settleBudget();
 }
