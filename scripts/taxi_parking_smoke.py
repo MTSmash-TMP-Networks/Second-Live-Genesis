@@ -96,8 +96,17 @@ class TaxiParkingTest(unittest.TestCase):
             self.assertEqual(row['vehicleRole'],'passenger')
             self.assertTrue(taxi['npc']);self.assertTrue(taxi['taxiWait']);self.assertIsNone(taxi['owner'])
             self.assertTrue(taxi['parked'])
+            before=taxi['position'][:]
+            departure=traffic.taxi_departure_plan(world,taxi)
+            self.assertIsNotNone(departure,'Taxi must have a checked way from its stand onto a road')
+            index,d,path=departure;self.assertTrue(path);self.assertEqual(taxi['position'],before)
+            self.assertLess(math.dist(path[0][1],before),.8)
+            x,z,_=traffic.routes[index].sample(d+24.)
+            traffic.taxi_destination(world,'rider',row,{'destination':[x,z]},100.)
+            self.assertFalse(taxi['parked']);self.assertTrue(taxi['taxiDeparture']);self.assertEqual(taxi['position'],before)
+            self.assertFalse(taxi['taxiWait']);self.assertTrue(taxi['passPath'])
             traffic.release('rider',row,100.)
-            self.assertTrue(traffic.taxi_available(taxi))
+            self.assertIsNone(taxi.get('passenger'));self.assertTrue(taxi['npc'])
 
     def test_occupied_apron_is_skipped_without_removing_scenery(self):
         with tempfile.TemporaryDirectory() as tmp:
