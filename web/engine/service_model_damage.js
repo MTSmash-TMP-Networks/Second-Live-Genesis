@@ -338,7 +338,7 @@ export class ServiceModelDamage{
 export class ServiceDamageDebris{
  constructor(scene){
   this.scene=scene;this.items=[];this.mesh=null;this.capacity=80;this.matrix=new THREE.Matrix4();this.quaternion=new THREE.Quaternion();
-  this.supports=[];this.supportGrid=new Map();this.colliders=[];this.world=null;this.acc=0;this.collisionAt=0;this.disposed=false;
+  this.supports=[];this.supportsSource=null;this.supportGrid=new Map();this.colliders=[];this.world=null;this.acc=0;this.collisionAt=0;this.disposed=false;
   this.supportCandidates=0;this.supportQueries=0;
   this.ready=physicsReady().then(()=>{
    if(this.disposed)return;
@@ -349,6 +349,10 @@ export class ServiceDamageDebris{
   });
  }
  syncSupports(parts){
+  // Damage already indexed this same snapshot. Spawning 3-5 chips must
+  // not rebuild six floors once for every particle.
+  if(this.supportsSource===parts)return;
+  this.supportsSource=parts;
   this.supports=parts.filter(p=>p.solid&&(p.hp??100)>0).flatMap(p=>p.pieces?.length?p.pieces:[p]);
   // One coarse 3D index for the static scene after a structural change.
   // A 0.5s debris step must never scan every measured tile in six floors.
@@ -445,7 +449,7 @@ export class ServiceDamageDebris{
  }
  repair(id){for(let i=this.items.length-1;i>=0;i--)if(this.items[i].id===id)this.remove(i);this.update();}
  dispose(){
-  if(this.disposed)return;this.disposed=true;this.items=[];this.supports=[];this.supportGrid.clear();this.colliders=[];this.world?.free();this.world=null;
+  if(this.disposed)return;this.disposed=true;this.items=[];this.supports=[];this.supportsSource=null;this.supportGrid.clear();this.colliders=[];this.world?.free();this.world=null;
   if(this.mesh){this.mesh.removeFromParent();this.mesh.geometry.dispose();this.mesh.material.dispose();this.mesh.dispose();this.mesh=null;}
  }
 }
