@@ -342,7 +342,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(car['hp'],0)
 
     def test_hotel_tv_config(self):
-        from server import hotel_tv_config
+        from server import hotel_tv_config, configured_hotel_tv
         self.assertEqual(hotel_tv_config(' Abc_def-123 ')['youtubeVideoId'],'Abc_def-123')
         for bad in (None,'','https://youtube.com/watch?v=Abc_def-123','abc','Abc_def-123?','<script>','x'*12):
             self.assertIsNone(hotel_tv_config(bad)['youtubeVideoId'])
@@ -351,6 +351,12 @@ class GameOnlyTest(unittest.TestCase):
         for bad in ('http://media.example.invalid/live','https://u:p@media.example.invalid/live','https://media.example.invalid/live#x','https://media.example.invalid;evil/live'):
             self.assertIsNone(hotel_tv_config(None,bad,rect)['directMedia'])
         self.assertIsNone(hotel_tv_config(None,'https://media.example.invalid/live','[0,0,0,99,1,0]')['directMedia'])
+        self.assertTrue(hotel_tv_config(None,'https://media.example.invalid/live.webm')['autoScreen'])
+        from unittest.mock import patch
+        with patch.dict(os.environ,{'SECOND_LIVE_TV_MEDIA_URL':'','SECOND_LIVE_TV_SCREEN':''}):
+            config=configured_hotel_tv()
+            self.assertTrue(config['autoScreen']);self.assertTrue(config['loop'])
+            self.assertEqual(config['mediaOrigin'],'https://upload.wikimedia.org')
 
     def test_arcade_drivetrain_gears_brakes_and_grip(self):
         from vehicle_handling import PROFILES, drive_step, reset_motion, profile, road_grip, road_segments
