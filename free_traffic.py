@@ -1020,7 +1020,11 @@ class Traffic:
             if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating') or not near(npc):continue
             if not intersects(q,angle,world.body_box(npc['position']),c):continue
             if now<npc.get('vehicleDownUntil',0.):continue
-            moved=self.separate_pedestrian(world,npc,proposed=(q,angle,c),static=static)
+            # At road speed the collision solver applies the hit; the
+            # expensive 176-position pedestrian relocation search cannot
+            # prevent it and previously stalled steering for every contact.
+            # Keep the gentle low-speed nudge for parking and bumper contact.
+            moved=abs(speed)<.7 and self.separate_pedestrian(world,npc,proposed=(q,angle,c),static=static)
             if abs(speed)<.7 and moved:
                 npc.pop('vehicleEvadeGoal',None);npc.pop('vehicleEvadeAt',None);npc['vehicleEvadeUntil']=0.
                 continue
