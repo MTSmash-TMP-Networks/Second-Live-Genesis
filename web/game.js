@@ -22,6 +22,23 @@ let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,free
 let roomWorld=null,roomWorldPending=null,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
 let roomWindowPending=null,roomWindowAt=-Infinity,roomViewEpoch=0,roomClockError='',roomWindowError='',roomStatusAt=-Infinity;
 let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0,freePeaks={};
+// Browser freezes may occur outside the rAF loop during asset import or
+// network snapshot delivery. Track real tasks >=50ms separately from FPS.
+const mainThreadStalls={supported:false,count:0,peakMs:0,lastMs:0,lastAt:-Infinity};
+try{
+ if(typeof PerformanceObserver!=='undefined'&&PerformanceObserver.supportedEntryTypes?.includes('longtask')){
+  new PerformanceObserver(list=>{
+   for(const task of list.getEntries()){
+    if(task.duration<50)continue;
+    mainThreadStalls.count++;
+    mainThreadStalls.lastMs=task.duration;
+    mainThreadStalls.peakMs=Math.max(mainThreadStalls.peakMs,task.duration);
+    mainThreadStalls.lastAt=task.startTime+task.duration;
+   }
+  }).observe({type:'longtask',buffered:false});
+  mainThreadStalls.supported=true;
+ }
+}catch{ /* Unsupported on some browsers; frame peaks remain available. */ }
 function freePhasePeak(name,start){if(freePerf)freePeaks[name]=Math.max(freePeaks[name]||0,performance.now()-start);}
 function togglePerformanceHud(){
  performanceHudOn=!performanceHudOn;performanceHudAt=-Infinity;
@@ -42,6 +59,9 @@ function updatePerformanceHud(now,jsMs){
   'SECOND LIVE · FREE WORLD · F3',
   freePerf.profile.name+' | '+(freePerf.fps?freePerf.fps.toFixed(1)+' FPS':'FPS werden gemessen')+' | '+freePerf.ms.toFixed(1)+' ms/Frame',
   'Frame-Max: '+freePerf.peakMs.toFixed(1)+' ms | Hänger ≥100 ms: '+freePerf.stalls+' | letzter: '+freePerf.lastStallMs.toFixed(1)+' ms',
+  mainThreadStalls.supported
+   ?'Browser-Hauptthread blockiert ≥50 ms: '+mainThreadStalls.count+'× | Max '+mainThreadStalls.peakMs.toFixed(1)+' ms | zuletzt '+mainThreadStalls.lastMs.toFixed(1)+' ms ('+Math.round(Math.max(0,now-mainThreadStalls.lastAt)/1000)+' s her)'
+   :'Browser-Long-Task-Messung nicht verfügbar (Frame-Max bleibt aktiv)',
   'Bildlimit: '+(frameLimit===-1?'Display-Sync '+framePacer.effectiveRate.toFixed(1)+' FPS':frameLimit||'Unbegrenzt')+' | Modus '+framePacer.mode+' | Frames '+framePacer.rendered+' | übersprungene Display-Takte '+framePacer.skipped,
    'JS + Renderübergabe: '+jsMs.toFixed(1)+' ms',
   'Spitzen seit Eintritt (ms): Verkehr '+(freePeaks.traffic||0).toFixed(1)+' | NPC/Welt '+(freePeaks.actors||0).toFixed(1)+' | Wetter/Licht '+(freePeaks.sky||0).toFixed(1),
