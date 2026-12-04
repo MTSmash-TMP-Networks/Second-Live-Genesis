@@ -11,9 +11,11 @@ garantierte FPS-Steigerung.
 ## Voraussetzungen
 
 Debian 13 mit systemd, ein normaler Benutzer mit sudo-Rechten, Python 3.13,
-Node.js >=20 + npm, Pillow, FFmpeg, Git und Netzwerkzugriff für den ersten
-Build mit Originalmodellen. Die Debian-Pakete werden bei Bedarf per apt
-installiert – **Docker wird nie installiert oder ausgeführt**.
+Node.js >=20 + npm, python3-venv, FFmpeg, Git und Netzwerkzugriff für den ersten
+Build mit Originalmodellen. Pillow 12.2.0 wird ausschließlich in einer
+isolierten Build-venv wie im Docker-Image verwendet, nicht im System-Python.
+Die Debian-Pakete werden bei Bedarf per apt installiert – **Docker wird nie
+installiert oder ausgeführt**.
 
 Für den initialen vollständigen Download und Build sind 8–16 GB RAM und
 80–120 GB freier Speicher empfehlenswert. Die Runtime selbst benötigt keinen
