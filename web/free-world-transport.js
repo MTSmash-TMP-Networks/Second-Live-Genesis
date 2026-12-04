@@ -67,10 +67,14 @@ export class WorldTransport{
  }
  async request(data,headers={},keepalive=false){
   let result;
-  // A page-unload keepalive must not wait for worker delivery. Use the
-  // original fetch path. A crashed worker may have submitted a mutation;
-  // do not retry any already dispatched request on the main thread.
-  if(keepalive||!(await this.start())||!this.worker||this.disabled){
+  // Urgent confirmations bypass the snapshot worker entirely. Large world
+  // JSON parsing in that worker must never delay driving, walking or shots.
+  // The direct fast WebSocket handles only small authoritative packets.
+  const urgent=!keepalive&&(data.action==='drive_input'||data.action==='walk_sync'||data.action==='pulse'&&data.fast===true);
+  if(urgent){
+   result=await this.fastDirect.request(data,headers)||await requestWorld(data,headers,false);
+   this.mode=result.transport?'Schnellkanal · '+result.transport:'Schnellkanal · HTTP';
+  }else if(keepalive||!(await this.start())||!this.worker||this.disabled){
    if(keepalive){this.direct.disconnect();this.fastDirect.disconnect();this.worker?.postMessage({reset:true});}
    const urgent=data.action==='drive_input'||data.action==='walk_sync'||data.action==='pulse'&&data.fast===true;
    const client=urgent?this.fastDirect:this.direct;
