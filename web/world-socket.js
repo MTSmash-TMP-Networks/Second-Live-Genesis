@@ -10,7 +10,7 @@ const errorWithStatus=(message,status)=>Object.assign(Error(message),Number.isIn
 // it. This bounds baseline history and prevents ack lag from causing full dumps.
 export class WorldSocketClient{
  constructor(){
-  this.socket=null;this.opening=null;this.pending=new Map();this.nextId=0;
+  this.socket=null;this.opening=null;this.pending=new Map();this.nextId=0;this.timeouts=0;
   this.decoder=new WorldSyncDecoder();this.snapshotQueue=Promise.resolve();
   this.queuedSnapshots=0;
   this.receiveQueue=Promise.resolve();this.retryAt=0;this.failures=0;
@@ -19,7 +19,7 @@ export class WorldSocketClient{
  supported(){return typeof WebSocket!=='undefined'&&typeof location!=='undefined'&&/^https?:$/.test(location.protocol);}
  disconnect(reason='Weltverbindung beendet',retry=false){
   const socket=this.socket;this.socket=null;this.generation++;
-  this.decoder.reset();this.opening=null;
+  this.decoder.reset();this.opening=null;this.timeouts=0;
   if(retry){this.failures=Math.min(6,this.failures+1);this.retryAt=performance.now()+Math.min(30000,500*2**this.failures);}
   for(const entry of this.pending.values()){clearTimeout(entry.timer);entry.reject(reason instanceof Error?reason:errorWithStatus(reason));}
   this.pending.clear();
@@ -58,7 +58,7 @@ export class WorldSocketClient{
      }
      const pending=this.pending.get(message.id);
      if(!pending)return;
-     this.pending.delete(message.id);clearTimeout(pending.timer);
+     this.pending.delete(message.id);clearTimeout(pending.timer);this.timeouts=0;
      if(!message.ok){pending.reject(errorWithStatus(message.error||'Weltauftrag fehlgeschlagen',message.status));return;}
      try{
       const start=performance.now(),wire=message.result;
@@ -102,7 +102,15 @@ export class WorldSocketClient{
   if(socket.bufferedAmount>MAX_BUFFER||this.pending.size>=32){this.disconnect('Weltverbindung ausgelastet',true);throw Error('Weltverbindung ausgelastet');}
   return new Promise((resolve,reject)=>{
    const id=++this.nextId;
-   const timer=setTimeout(()=>{if(this.pending.has(id))this.disconnect('Weltantwort ausgeblieben; Aktion nicht automatisch wiederholt',true);},6000);
+   const timer=setTimeout(()=>{
+    const entry=this.pending.get(id);
+    if(!entry)return;
+    // One slow response must not reject every other valid shot/drive command.
+    // The server might already have applied this action: never retry it.
+    this.pending.delete(id);
+    entry.reject(errorWithStatus('Weltantwort ausgeblieben; Aktion nicht automatisch wiederholt',504));
+    if(++this.timeouts>=3)this.disconnect('Weltverbindung mehrfach ohne Antwort',true);
+   },data.action==='observe'||data.action==='update'?10000:6000);
    this.pending.set(id,{resolve,reject,timer});
    try{socket.send(JSON.stringify({id,ack:this.decoder.sequence,data}));}
    catch(error){this.pending.delete(id);clearTimeout(timer);reject(error);this.disconnect('Weltverbindung unterbrochen',true);}
