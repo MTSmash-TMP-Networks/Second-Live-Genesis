@@ -2669,11 +2669,12 @@ console.log('Hiking paths are clipped to the actual road/shoulder and village pa
  assert.equal(await sandbox.trigger('m16'),false,'Ninth outstanding shot must be backpressured');
  assert.equal(pending.length,8);
  for(let i=0;i<8;i++)pending[i].resolve({life:1,position:[0,0,0],positionSyncTime:i+1,score:0,
-  shot:{origin:[0,1.58,0],direction:[0,0,-1],distance:5,impact:i%2===0},notice:''});
+  shot:{origin:[0,1.58,0],direction:[0,0,-1],distance:5,impact:i%2===0,worldRevision:1,eventSequence:i+1},notice:''});
  assert.ok((await Promise.all(jobs)).every(Boolean));
  assert.equal(s.shotsInFlight,0);
  assert.equal(tracers.length,8,'ACK does not spawn a duplicate tracer');
  assert.equal(effects.bursts.length,4,'Only confirmed impacts spawn sparks');
+ assert.equal(s.fastDamageRevision,1,'Confirmed-shot helper handles production acknowledgement fields');
  assert.equal(ammo.m16,32,'ACK does not consume ammunition twice');
  assert.equal(reloads,0);
  const denied=sandbox.trigger('m16');
