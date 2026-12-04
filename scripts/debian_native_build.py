@@ -139,6 +139,12 @@ def prepare_assets(esbuild: Path) -> None:
     step("download_vegetation.py", "--self-test")
     step("download_vegetation.py", assets)
     step("bundle_premium_vehicles.py", assets / "premium-vehicles")
+    # Match Dockerfile's COPY optional-city-models/ into the licensed model
+    # bank before any native city-building download/verification takes place.
+    optional_cities = ROOT / "optional-city-models"
+    if optional_cities.is_dir():
+        shutil.copytree(optional_cities, BUILD / "optional-city-models",
+                        dirs_exist_ok=True)
     step("download_modern_buildings.py", "--self-test")
     step("download_modern_buildings.py", BUILD / "optional-city-models")
     step("download_service_assets.py", "--self-test")
