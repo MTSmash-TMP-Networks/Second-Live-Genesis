@@ -1171,11 +1171,22 @@ class Traffic:
         return False
 
     def separate_pedestrians(self,world):
-        car_index=None
+        # Recovery is only needed for a real overlap. Most NPCs are nowhere
+        # near a vehicle, yet the previous path rechecked every pedestrian
+        # at 20 Hz and repeatedly searched up to 176 candidate positions.
+        car_index=self.pedestrian_vehicle_index()
         for npc in world.village.npcs:
-            if npc['hp']>0 and not npc.get('medicalInCar') and npc.get('vehicleDownAt') is None:
-                if car_index is None:car_index=self.pedestrian_vehicle_index()
-                self.separate_pedestrian(world,npc,car_index=car_index)
+            if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('vehicleDownAt') is not None:continue
+            box=world.body_box(npc['position'])
+            near=bool(nearby_solids(car_index,*box,pad=.001))
+            if not near and not (self.service and self.service.blocks(*box)) and not (
+                    getattr(self,'medical',None) and self.medical.blocks(*box)):continue
+            # This background cleanup runs 5 Hz per overlapped NPC, not 20 Hz.
+            # Actual player-car pedestrian contacts still call the immediate
+            # exact collision solver and are deliberately NOT throttled.
+            if self.last<npc.get('vehicleSeparationAt',-math.inf):continue
+            npc['vehicleSeparationAt']=self.last+.2
+            self.separate_pedestrian(world,npc,car_index=car_index)
 
     def build_blocked(self,b,s):
         return bool(self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s),c) for c in self.cars.values())
@@ -1496,7 +1507,11 @@ class Traffic:
                 self.explode(world,c,now)
         self.sync_manual_services()
         if dt<=0:return
-        self.accumulator=min(.5,self.accumulator+dt)
+        # A late server tick must not replay ten obsolete collision/AI steps
+        # while player steering and WebSocket requests wait on the world lock.
+        # This does not change ordinary fixed-step car physics at 20 Hz.
+        max_debt=STEP*2 if getattr(world,'_simulation_active',False) else .5
+        self.accumulator=min(max_debt,self.accumulator+dt)
         count=int((self.accumulator+1e-8)/STEP)
         if count<1:return
         self.accumulator=max(0.,self.accumulator-count*STEP)
