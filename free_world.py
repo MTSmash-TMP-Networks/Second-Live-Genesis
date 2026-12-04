@@ -630,17 +630,20 @@ class FreeWorld:
 
     def vehicle_damage_trees(self,position,yaw,speed,vehicle=None):
         if abs(speed)<3.2:return False
-        changed=False
+        changed=[];destroyed=[]
         for row in self.village.rows.values():
             if row['kind']!='tree' or row['hp']<=0 or not vehicle_solid_intersects(position,yaw,row,vehicle):continue
-            # Game damage values; a hard contact fells the trunk, slower
-            # contacts weaken it. Persist the existing health/regrowth state.
+            # Keep live HP, falling and regrowth clocks in server RAM.
+            # Persist all trees struck by this vehicle in one transaction.
             damage=min(100,max(12,round(abs(speed)*15)))
-            self.village.damage_tree(row,damage,yaw if speed>=0 else yaw+math.pi)
-            if row['hp']==0:self.clear_impacts([row['id']])
-            changed=True
-        if changed:self.revision+=1
-        return changed
+            self.village.damage_tree(row,damage,yaw if speed>=0 else yaw+math.pi,persist=False)
+            changed.append(row)
+            if row['hp']==0:destroyed.append(row['id'])
+        if changed:
+            self.village.persist_tree_damage(changed)
+            if destroyed:self.clear_impacts(destroyed)
+            self.revision+=1
+        return bool(changed)
     def vehicle_damage_structure(self,position,yaw,speed,vehicle=None):
         # Fictional arcade destruction: only the contacted wall/door/furniture
         # cells, never an entire building. The saved damage and colliders use
