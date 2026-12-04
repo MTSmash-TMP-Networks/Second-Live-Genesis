@@ -20,7 +20,7 @@ const seed=(s=state,t=10,ack=0)=>({version:1,vehicleId:'car-1',time:t,ack,input:
 const env={terrain:()=>0,water:()=>0,surfaces:new PredictionSurfaces({roads:[{width:7,points:[[0,-50],[0,50]]}]})};
 const predictor=new LocalVehiclePrediction();predictor.push(seed(),1000);predictor.setInput('car-1',{drive:[1,0],handbrake:false,driveSeq:1},1000);
 const first=predictor.frame(1017,env);assert.ok(first.speed>0&&first.position[2]<0,'input moves the local car within one rendered frame');
-const bounded=predictor.frame(1200,env);predictor.push(seed(),1250);near(predictor.frame(5000,env).position,bounded.position,'stale network and duplicate seeds stop prediction at 200ms');assert.equal(predictor.predictedMs,200);
+const bounded=predictor.frame(1200,env);assert.equal(predictor.replaySteps,4);predictor.frame(1201,env);assert.equal(predictor.replaySteps,0,'reuse completed fixed prediction steps');predictor.push(seed(),1250);near(predictor.frame(5000,env).position,bounded.position,'stale network and duplicate seeds stop prediction at 200ms');assert.equal(predictor.predictedMs,200);
 const fast=new LocalVehiclePrediction(),slow=new LocalVehiclePrediction();for(const p of [fast,slow]){p.push(seed(),1000);p.setInput('car-1',{drive:[1,.8],handbrake:false},1000);}
 for(let i=1;i<=12;i++)fast.frame(1000+i*100/12,env);for(let i=1;i<=3;i++)slow.frame(1000+i*100/3,env);near(fast.render.position,slow.render.position,'render rate independent');near(fast.render.yaw,slow.render.yaw);
 const moving={...state,speed:18},guard=new LocalVehiclePrediction();guard.push(seed(moving),1000);guard.setInput('car-1',{drive:[1,0]},1000);
@@ -47,5 +47,68 @@ for(const delay of [100,150,250]){
 }
 
 guard.push(null,1220);assert.equal(guard.frame(1230,env),null,'exit and death return to authoritative interpolation');
+// A key event is causal: changing it at the current presentation time may
+// change future acceleration, never the pose already reached at that instant.
+for(const at of [17,40,60,117]){
+ const p=new LocalVehiclePrediction();p.push(seed({...state,speed:8}),1000);
+ p.setInput('car-1',{drive:[1,0],driveSeq:1},1000);
+ const before=structuredClone(p.frame(1000+at,env));
+ p.setInput('car-1',{drive:[0,1],handbrake:true,driveSeq:2},1000+at);
+ const edge=p.frame(1000+at,env);
+ near(edge.position,before.position,'key edge cannot rewrite earlier position at '+at+'ms');
+ near(edge.yaw,before.yaw,'key edge cannot rewrite earlier heading at '+at+'ms');
+ near(edge.speed,before.speed,'key edge cannot rewrite earlier speed at '+at+'ms');
+ assert.ok(p.frame(1000+at+15,env).speed<before.speed,'braking applies after the edge');
+}
+// Input edges between fixed ticks give the same result with or without
+// intermediate render frames. This covers the cached replay path as well.
+{
+ const a=new LocalVehiclePrediction(),b=new LocalVehiclePrediction();
+ for(const p of [a,b]){p.push(seed({...state,speed:8}),1000);p.setInput('car-1',{drive:[1,.8],driveSeq:1},1000);}
+ for(const t of [1010,1030,1050,1060])a.frame(t,env);
+ for(const p of [a,b])p.setInput('car-1',{drive:[1,-.4],driveSeq:2},1060);
+ for(const t of [1070,1090,1100,1120,1135])a.frame(t,env);
+ for(const p of [a,b])p.setInput('car-1',{drive:[0,0],handbrake:true,driveSeq:3},1135);
+ for(const t of [1140,1150,1170,1190,1200])a.frame(t,env);
+ near(a.render.position,b.frame(1200,env).position,'causal input replay is render-rate independent');
+ near(a.render.yaw,b.render.yaw);near(a.render.speed,b.render.speed);
+}
+// Once an input is acknowledged, the server's control state wins. In
+// particular, sinking/coasting cannot be overridden by an old local throttle.
+{
+ const p=new LocalVehiclePrediction();p.push(seed({...state,speed:8}),1000);
+ p.setInput('car-1',{drive:[1,0],driveSeq:1},1000);
+ p.push({...seed({...state,speed:8},10.1,1),input:[0,0],handbrake:true},1100);
+ assert.ok(p.frame(1120,env).speed<8,'acknowledged stale throttle cannot override authoritative braking');
+ p.push(seed({...state,spawnSeq:1},10.2,0),1200);
+ const respawned=p.frame(1250,env);
+ assert.equal(respawned.speed,0,'old controls cannot leak into a respawned vehicle');
+ assert.deepEqual(respawned.position.slice(0,1),[0]);
+ assert.equal(respawned.position[2],0);
+}
+// Intermediate previews are never sent individually. An ACK for the newest
+// coalesced command must retire all of them instead of reviving an old turn.
+{
+ const p=new LocalVehiclePrediction();p.push(seed({...state,speed:8}),1000);
+ p.setInput('car-1',{drive:[1,0],driveSeq:1},1000);
+ p.setInput('car-1',{drive:[1,1]},1010);
+ p.setInput('car-1',{drive:[1,-1]},1020);
+ p.setInput('car-1',{drive:[1,-1],driveSeq:2},1050);
+ p.push({...seed({...state,speed:8},10.1,2),input:[1,-1]},1100);
+ assert.equal(p.inputHistory.length,0,'coalesced ACK retires all superseded previews');
+ assert.ok(p.frame(1120,env).steer<0,'old unsent turn cannot override acknowledged steering');
+}
+// An ACK can arrive between server ticks without changing the physical seed.
+// Retire its speculative cached steps without extending the 200ms horizon.
+{
+ const p=new LocalVehiclePrediction(),moving={...state,speed:8};p.push(seed(moving),1000);
+ p.setInput('car-1',{drive:[1,1],driveSeq:1},1000);p.frame(1100,env);
+ p.push(seed(moving,10,1),1100);
+ assert.equal(p.replay,null,'new ACK invalidates steps based on superseded input');
+ assert.equal(p.received,1000,'input ACK does not renew physical seed time');
+ assert.equal(p.frame(1100,env).steer,0,'authoritative neutral input wins after same-tick ACK');
+ p.push({...seed(moving,10,0),input:[1,1]},1110);
+ assert.equal(p.packet.ack,1,'late older ACK cannot revive a confirmed turn');
+}
 const atlas=new PredictionSurfaces({roads:[{width:6,points:[[0,0],[0,30]]}],paths:[[[10,0],[10,30]]]},[{kind:'walk',x:4,z:10,w:2,d:20}]);assert.equal(atlas.at(0,10),'asphalt');assert.equal(atlas.at(3.4,10),'paving');assert.equal(atlas.at(10,10),'dirt');assert.equal(atlas.at(20,10),'grass');
-console.log('Vehicle prediction: immediate input, bounded outage, FPS independence, collision stop, delayed input release, authoritative impact and lifetime resets passed');
+console.log('Vehicle prediction: causal input edges, bounded outage, FPS independence, collision stop, delayed release, authoritative controls and lifetime resets passed');

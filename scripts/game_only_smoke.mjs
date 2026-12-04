@@ -325,7 +325,7 @@ console.log('Unified phone navigation and heading-up minimap projection passed')
  assert.equal(freeSnapshotInterval(false,false,false,250),250);
  assert.equal(freeSnapshotInterval(true,true,false,250),500);
  assert.equal(freeSnapshotInterval(true,true,true,250),1000);
- assert.equal(freeControlInterval(false),500);assert.equal(freeControlInterval(true),500);
+ assert.equal(freeControlInterval(false),200);assert.equal(freeControlInterval(true),500);
 }
 console.log('Frame deadline pacing, actual elapsed time, idle/hidden behavior, XR bypass and poll cadence verified');
 

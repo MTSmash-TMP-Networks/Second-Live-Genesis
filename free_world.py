@@ -546,10 +546,12 @@ class FreeWorld:
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
         if getattr(self,'medical',None):yield from self.medical.solids()
     def collision_solids(self):
-        # Share the broad phase for one simulation request; a door or any
-        # geometry edit invalidates it immediately. Outside a tick use a
-        # fresh view (including build placement and manual test fixtures).
-        if not getattr(self,'_simulating',False):return SolidIndex(self.solid_rows())
+        # Scheduled ticks and walking packets share the unchanged static
+        # scene. Doors and geometry edits invalidate it by revision; live
+        # vehicles/services remain separate collision queries. Request-only
+        # worlds keep fresh views for direct/manual fixture edits.
+        if not (getattr(self,'_simulation_active',False) or getattr(self,'_simulating',False)):
+            return SolidIndex(self.solid_rows())
         key=(self.revision,self.village.door_revision)
         if getattr(self,'_solid_key',None)!=key or getattr(self,'_solid_index',None) is None:
             self._solid_index=SolidIndex(self.solid_rows());self._solid_key=key
@@ -640,6 +642,7 @@ class FreeWorld:
         """
         with self.lock:
             if self._simulation_active:return
+            self._solid_index=None;self._solid_key=None
             self._simulation_stop.clear();self._simulation_active=True
             thread=threading.Thread(target=self._simulation_loop,name='second-live-world-tick',daemon=True)
             self._simulation_thread=thread
@@ -683,7 +686,8 @@ class FreeWorld:
             self._simulation_active=False
 
     def tick_village(self,now):
-        start=time.perf_counter();self._simulating=True;self._solid_index=None;self._solid_key=None
+        start=time.perf_counter();self._simulating=True
+        if not self._simulation_active:self._solid_index=None;self._solid_key=None
         try:
             self.regrow_village()
             self.service_damage.tick(now)
@@ -702,7 +706,8 @@ class FreeWorld:
                 'tickHz':20 if self._simulation_active else None,
                 'lateMs':self._tick_late_ms,'overruns':self._tick_overruns,'ticks':self._tick_count}
         finally:
-            self._simulating=False;self._solid_index=None;self._solid_key=None
+            self._simulating=False
+            if not self._simulation_active:self._solid_index=None;self._solid_key=None
     def prune(self,now):
         for player,row in list(self.players.items()):
             if now-row['seen']>=L['leaseSeconds']:
@@ -882,14 +887,7 @@ class FreeWorld:
         rows=solids if solids is not None else self.collision_solids() if getattr(self,'_simulating',False) else self.solid_rows()
         return any(walker_overlap(b,s,o) for o in nearby_solids(rows,b,s,.001))
     def walk_solids(self):
-        # The static scene changes on revisions, not on every position packet.
-        # Keep test/manual worlds fresh, and never cache dynamic vehicles here.
-        if not self._simulation_active:return SolidIndex(self.solid_rows())
-        key=(self.revision,self.village.door_revision)
-        if getattr(self,'_walk_solid_key',None)!=key:
-            self._walk_solid_index=SolidIndex(self.solid_rows())
-            self._walk_solid_key=key
-        return self._walk_solid_index
+        return self.collision_solids()
 
     @staticmethod
     def validated_walk_trail(old,p,trail,elapsed):

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.93
+
+- Refresh driver controls independently of read-only world observations; send keyboard edges through the existing sequenced control lane. Fall back to the latest authoritative vehicle pose when local prediction is blocked or fails. Cache completed 50-ms prediction steps without extending the 200-ms outage bound.
+- Distribute NPC pose updates within a soft 5-ms frame budget, cap near NPC skeleton updates at 30 Hz, preserve real player animation, and skip contact checks for actors beyond the existing visibility range. Enable conservative animated frustum bounds for world NPC skinned meshes without reducing asset quality. Add F3 driving and NPC pose diagnostics.
+- Preserve each original avatar's shared skeleton across clothing meshes when cloning; keep actors independent. Measure exact animated model bounds in cooperative slices, and include falling/defeated NPC poses in the frame budget.
+- Apply local steering immediately while an earlier input is pending. Send throttle release while steering and handbrake activation as immediate edges. Replay inputs from their actual timestamps, retire acknowledged/coalesced previews, and clear controls on vehicle respawn.
+- Reuse the revision-bound static collision index across scheduled ticks and walking validation, retaining live vehicle/service checks. Reject distant vehicle pairs before detailed chassis tests without changing collision geometry.
+- Repair the outdated driving scheduler regression and check actual scheduled-host driving/braking through the browser worker. Add collision-cache equivalence, original-skeleton sharing, exact cooperative bounds and fair NPC-budget regressions.
+
 ## 0.15.92
 
 - Validate bounded client walking substeps against authoritative colliders; retain the valid prefix when contact rejects a later point. Reuse the static spatial collision index by scene revision, align browser collider overlap semantics, and separate walking updates from world snapshots even in single-player mode.

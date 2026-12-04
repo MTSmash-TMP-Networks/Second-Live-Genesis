@@ -1,8 +1,17 @@
 # Second Live – World Genesis
 
-**v0.15.92 · Konsistente Bewegungsprüfung**
+**v0.15.93 · Fahrzeugsteuerung und NPC-Framebudget**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.93
+
+- Fahrbefehle werden ausschließlich über den unabhängigen Steuerkanal während der Fahrt übertragen; die periodischen Weltantworten sind dabei lesend. Aktive Steuerimpulse werden alle 200 ms aufgefrischt, Änderungen direkt im vorhandenen Frequenzlimit gesendet. Die Darstellung greift auf bestätigte Fahrzeugpositionen zurück, falls die lokale Vorhersage blockiert oder fehlschlägt.
+- Fahrzeugvorhersage nutzt bereits berechnete feste 50-ms-Teilschritte erneut. NPC-Animationsarbeit wird auf Bilder verteilt (weiches 5-ms-Budget, maximal 30 Hz für nahe NPC-Posen); Positionen bleiben pro Bild aktuell. Konservative animierte Sichtfeldgrenzen vermeiden unsichtbare Skinned-Mesh-Renderarbeit. Originalgeometrie und Texturen bleiben unverändert.
+- Lenken und Bremsen reagieren lokal bereits während einer ausstehenden Steuerantwort. Neue Eingaben wirken erst ab ihrem tatsächlichen Zeitpunkt; bestätigte oder durch neuere Eingaben ersetzte Steuerzustände kehren beim Abgleich nicht zurück. Gasloslassen beim Lenken und Handbremse beim Ausrollen werden sofort übertragen.
+- Kleidungsmeshes eines Original-NPCs teilen sich wieder dasselbe Skelett, wie in der Modelldatei vorgesehen. Unterschiedliche Figuren behalten unabhängige Skelette. Die exakte Modellvermessung gibt den Browser zwischen kurzen Arbeitsschritten frei; auch stürzende und besiegte NPCs beachten das Animationsbudget.
+- Unveränderte statische Kollisionsdaten werden über Serverticks und Gehprüfungen hinweg wiederverwendet. Türen, Schäden und Reparaturen erneuern den Index; Fahrzeuge und Rettungsdienste bleiben dynamisch geprüft. Ein reproduzierbarer Vergleich und seine Grenzen stehen in [Performanceprüfung 0.15.93](docs/PERFORMANCE-01593.md).
+- F3 zeigt zusätzlich den Fahrdarstellungsmodus, die bestätigte Geschwindigkeit und den NPC-Poseaufwand. Die Verbesserung im vollständigen Spiel muss auf dem Zielgerät gemessen werden.
 
 ## Neu in 0.15.92
 

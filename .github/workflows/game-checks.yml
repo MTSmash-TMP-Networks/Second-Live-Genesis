@@ -40,6 +40,7 @@ jobs:
           python -B -m unittest discover -s tests -p test_world_sync.py
           python -B -m unittest discover -s tests -p test_world_socket.py
           python -B -m unittest discover -s tests -p test_vehicle_prediction.py
+          python -B -m unittest discover -s tests -p test_simulation_broadphase.py
           python -B -m unittest discover -s tests -p test_assets.py
   renderer:
     name: Renderer build and offline JS regressions

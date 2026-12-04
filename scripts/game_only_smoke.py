@@ -255,6 +255,8 @@ class GameOnlyTest(unittest.TestCase):
             # Full state requests can finish after a more recent command.
             req('update',vehicleId=car['id'],driveSeq=2,drive=[-1.,-1.],handbrake=True)
             self.assertEqual(car['input'],[1.,1.]);self.assertFalse(car['handbrake'])
+            observed=req('observe',drive=[0.,0.],handbrake=True,driveSeq=99)
+            self.assertEqual(observed['driveAck'],3);self.assertEqual(car['input'],[1.,1.]);self.assertFalse(car['handbrake'])
             self.assertFalse(req('drive_input',vehicleId='other',driveSeq=4,drive=[-1.,0.])['applied'])
             self.assertTrue(req('drive_input',vehicleId=car['id'],driveSeq=4,drive=[0.,0.],handbrake=True)['applied'])
             self.assertEqual(car['input'],[0.,0.]);self.assertTrue(car['handbrake'])

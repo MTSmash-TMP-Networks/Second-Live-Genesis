@@ -27,8 +27,8 @@ const build=new Function('environment',`
          freeControlInterval,freeSnapshotInterval};
 `);
 const flush=async()=>{for(let i=0;i<6;i++)await Promise.resolve();};
-function fixture({stallUpdates=false}={}){
- const clock={now:0},flags={focused:true,playing:true,hidden:false},sent=[],prediction=[],waiting=[];
+function fixture({stallUpdates=false,stallInputs=false}={}){
+ const clock={now:0},flags={focused:true,playing:true,hidden:false},sent=[],prediction=[],waiting=[],controls=[];
  const state={vehicle:'car-1',vehicleRole:'driver',lease:'test-lease',life:1,revision:1,
   driveSeq:0,driveAck:0,lastOK:0,pending:null,editing:false};
  const environment={
@@ -39,7 +39,9 @@ function fixture({stallUpdates=false}={}){
   freeRequest:data=>{
    sent.push({at:clock.now,...structuredClone(data)});
    const result={driveAck:data.driveSeq??0};
-   return stallUpdates&&data.action==='update'?new Promise(resolve=>waiting.push(()=>resolve(result))):Promise.resolve(result);
+   if(stallUpdates&&data.action==='observe')return new Promise(resolve=>waiting.push(()=>resolve(result)));
+   if(stallInputs&&data.action==='drive_input')return new Promise(resolve=>controls.push(()=>resolve(result)));
+   return Promise.resolve(result);
   },
   applyFreeSnapshot:(target,result)=>{target.driveAck=Math.max(target.driveAck,result.driveAck);target.lastOK=clock.now;},
   location:{reload(){assert.fail('unexpected session recovery in successful input fixture');}},
@@ -49,18 +51,23 @@ function fixture({stallUpdates=false}={}){
  return {clock,flags,state,sent,prediction,keys:environment.keys,touch:environment.touchMove,game,
   async step(time){clock.now=time;game.freePoll();await flush();},
   async resolveSnapshots(){for(const resolve of waiting.splice(0))resolve();await flush();},
+  async resolveInputs(){for(const resolve of controls.splice(0))resolve();await flush();},
  };
 }
 
-// A snapshot already carries the held controls: no duplicate input heartbeat.
+// Driving controls and full snapshots are independent. Scenery replies never
+// carry a duplicate input, advance its sequence, or renew the control lease.
 {
  const f=fixture();
  for(let time=0;time<2000;time+=5)await f.step(time);
- assert.equal(f.sent.filter(row=>row.action==='update').length,20,'held driving uses ten snapshots per second');
- assert.equal(f.sent.filter(row=>row.action==='drive_input').length,0,'snapshots renew the identical held input themselves');
- assert.deepEqual(f.sent.map(row=>row.at),Array.from({length:20},(_,i)=>i*100));
- assert.ok(f.sent.every(row=>row.drive[0]===1&&row.drive[1]===0));
- assert.equal(f.prediction.length,20,'each dispatched command also reaches local prediction');
+ const snapshots=f.sent.filter(row=>row.action==='observe'),inputs=f.sent.filter(row=>row.action==='drive_input');
+ assert.equal(snapshots.length,20,'held driving uses ten read-only snapshots per second');
+ assert.equal(inputs.length,10,'independent held input is refreshed every 200ms');
+ assert.deepEqual(snapshots.map(row=>row.at),Array.from({length:20},(_,i)=>i*100));
+ assert.deepEqual(inputs.map(row=>row.at),Array.from({length:10},(_,i)=>i*200));
+ assert.ok(snapshots.every(row=>!Object.hasOwn(row,'drive')&&!Object.hasOwn(row,'driveSeq')&&!Object.hasOwn(row,'position')),'observing cannot overwrite a driving command or player position');
+ assert.ok(inputs.every((row,i)=>row.drive[0]===1&&row.drive[1]===0&&row.driveSeq===i+1));
+ assert.equal(f.prediction.filter(row=>Number.isSafeInteger(row.command.driveSeq)).length,10,'only dispatched commands advance local prediction sequence');
 }
 
 // An analog stick changes more often than supported rendering. Coalesce to
@@ -71,35 +78,39 @@ function fixture({stallUpdates=false}={}){
   f.touch[0]=Math.sin(time/130)*.8;f.touch[1]=.7;
   await f.step(time);
  }
- const updates=f.sent.filter(row=>row.action==='update'),inputs=f.sent.filter(row=>row.action==='drive_input');
+ const updates=f.sent.filter(row=>row.action==='observe'),inputs=f.sent.filter(row=>row.action==='drive_input');
  assert.equal(updates.length,10);
- assert.ok(inputs.length>0&&inputs.length<=20,'changed analog input is coalesced to at most 20 Hz');
- assert.ok(f.sent.length<=30,'combined snapshot/input traffic remains within 30 messages per second');
- for(const [index,row] of f.sent.entries()){
-  assert.equal(row.driveSeq,index+1,'drive sequence stays monotonic across both lanes');
+ assert.equal(inputs.length,20,'changed analog input is coalesced to at most 20 Hz');
+ assert.equal(f.sent.length,30,'combined snapshot/input traffic remains within 30 messages per second');
+ for(const [index,row] of inputs.entries()){
+  assert.equal(row.driveSeq,index+1,'drive sequence stays monotonic on the control lane');
   assert.equal(row.drive[1],Math.sin(row.at/130)*.8,'dispatch uses the newest analog position');
   assert.equal(row.drive[0],.7);
  }
 }
 
-// Braking and releasing movement are safety edges: they bypass the 50 ms
-// analog coalescing window, but holding the resulting stop does not spam it.
-for(const edge of ['brake','release','blur']){
- const f=fixture();await f.step(0);
- if(edge==='brake')f.keys.add('Space');
- else if(edge==='release')f.keys.delete('KeyW');
+// Braking and throttle release bypass the 50ms analog window, including a
+// release while still steering and applying the brake after already coasting.
+for(const edge of ['brake','release','release-turning','brake-coasting','blur','hidden']){
+ const f=fixture();
+ if(edge==='release-turning')f.keys.add('KeyD');
+ if(edge==='brake-coasting')f.keys.clear();
+ await f.step(0);
+ if(edge==='brake'||edge==='brake-coasting')f.keys.add('Space');
+ else if(edge==='release'||edge==='release-turning')f.keys.delete('KeyW');
+ else if(edge==='hidden')f.flags.hidden=true;
  else f.flags.focused=false;
  await f.step(10);
  const stop=f.sent.at(-1);
  assert.equal(stop.action,'drive_input',edge+' bypasses the snapshot wait');
  assert.equal(stop.at,10,edge+' is immediate inside 50 ms');
- assert.ok(stop.handbrake||stop.drive.every(value=>value===0),edge+' sends a stop command');
+ assert.ok(stop.handbrake||stop.drive[0]===0,edge+' sends a stop command');
  await f.step(11);
- assert.equal(f.sent.length,2,edge+' is sent once at the edge');
+ assert.equal(f.sent.length,3,edge+' is sent once at the edge');
 }
 
-// A delayed snapshot never blocks the small control lane; unchanged controls
-// receive a 500 ms keepalive while that snapshot remains outstanding.
+// A delayed world response never blocks steering, braking or unchanged-input
+// renewals. It also must not cause parallel full-world requests to accumulate.
 {
  const f=fixture({stallUpdates:true});await f.step(0);
  const pending=f.state.pending;assert.ok(pending);
@@ -107,14 +118,46 @@ for(const edge of ['brake','release','blur']){
  assert.equal(f.sent.at(-1).action,'drive_input');
  assert.equal(f.state.pending,pending,'input does not replace the outstanding snapshot');
  assert.equal(f.state.controlPending,null,'small response completes independently');
- await f.step(549);assert.equal(f.sent.length,2);
- await f.step(550);assert.equal(f.sent.length,3);assert.equal(f.sent.at(-1).action,'drive_input');
- await f.step(1049);assert.equal(f.sent.length,3);
- await f.step(1050);assert.equal(f.sent.length,4);
- assert.equal(f.sent.filter(row=>row.action==='update').length,1,'no parallel full-snapshot buildup');
- assert.deepEqual(f.sent.slice(1).map(row=>row.at),[50,550,1050]);
- assert.ok(f.sent.slice(1).every(row=>row.drive[0]===1&&row.drive[1]===1));
+ await f.step(249);assert.equal(f.sent.length,3);
+ await f.step(250);assert.equal(f.sent.length,4);assert.equal(f.sent.at(-1).action,'drive_input');
+ await f.step(449);assert.equal(f.sent.length,4);
+ await f.step(450);assert.equal(f.sent.length,5);
+ assert.equal(f.sent.filter(row=>row.action==='observe').length,1,'no parallel full-snapshot buildup');
+ assert.deepEqual(f.sent.filter(row=>row.action==='drive_input').map(row=>row.at),[0,50,250,450]);
  await f.resolveSnapshots();assert.equal(f.state.pending,null);
 }
 
-console.log('World input scheduling: 10 Hz held snapshots, bounded analog changes, immediate stop edges and independent 500 ms keepalives passed');
+// A pending input acknowledgement cannot stall local steering/brake response.
+// Once the wire becomes free, dispatch only the newest controls, no backlog.
+{
+ const f=fixture({stallInputs:true});await f.step(0);
+ const pending=f.state.controlPending;assert.ok(pending);
+ f.keys.add('KeyD');await f.step(10);
+ assert.equal(f.prediction.at(-1).time,10);
+ assert.deepEqual(f.prediction.at(-1).command.drive,[1,1],'local steering immediately follows the key edge');
+ f.keys.delete('KeyW');f.keys.add('Space');await f.step(20);
+ assert.equal(f.prediction.at(-1).command.handbrake,true,'local brake immediately follows the key edge');
+ assert.equal(f.state.controlPending,pending);
+ assert.equal(f.sent.filter(row=>row.action==='drive_input').length,1,'no unbounded control queue');
+ await f.resolveInputs();await f.step(25);
+ const latest=f.sent.at(-1);assert.equal(latest.action,'drive_input');
+ assert.deepEqual(latest.drive,[0,1]);assert.equal(latest.handbrake,true);
+ assert.equal(latest.driveSeq,2,'coalesced local previews do not consume wire sequences');
+ await f.resolveInputs();await f.step(30);
+ assert.equal(f.sent.filter(row=>row.action==='drive_input').length,2,'stale steering-only command is never replayed');
+}
+
+// Passengers never command the driver. A new vehicle/lifetime uses a fresh
+// command even when the keys are identical; its globally monotonic sequence
+// cannot be confused with an in-flight reply for the previous vehicle.
+{
+ const f=fixture();await f.step(0);
+ f.state.vehicleRole='passenger';await f.step(200);
+ assert.equal(f.sent.filter(row=>row.action==='drive_input').length,1);
+ assert.equal(f.prediction.filter(row=>Number.isSafeInteger(row.command.driveSeq)).length,1);
+ f.state.vehicle='car-2';f.state.life=2;f.state.vehicleRole='driver';await f.step(250);
+ const last=f.sent.filter(row=>row.action==='drive_input').at(-1);
+ assert.equal(last.vehicleId,'car-2');assert.equal(last.life,2);assert.equal(last.driveSeq,2);
+}
+
+console.log('World input scheduling: read-only 10 Hz snapshots, independent 200ms controls, bounded queues, immediate local input and safe release/ownership passed');

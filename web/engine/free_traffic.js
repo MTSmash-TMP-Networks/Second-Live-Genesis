@@ -2345,7 +2345,7 @@ export class TrafficView{
   this.prediction??=new LocalVehiclePrediction();this.prediction.setInput(id,payload,now);
  }
  setPredictionObstacles(rows,roads=[]){
-  if(this.predictionRows!==rows){this.predictionRows=rows;this.predictionObstacles=new PredictionObstacles(rows);}
+  if(this.predictionRows!==rows){this.predictionRows=rows;this.predictionObstacles=new PredictionObstacles(rows);this.prediction?.invalidateReplay();}
   this.predictionRoads=roads;
  }
  predictionFrame(now,id,role){
@@ -2388,6 +2388,8 @@ export class TrafficView{
   })};
  }
  sync(rows,departed=[],trafficTime=null,received=performance.now()){
+  // New authoritative traffic poses can change the local swept-contact result.
+  this.prediction?.invalidateReplay();
   if(rows?.length)this.ensureEffects();
   const seen=new Set();
   for(const r of rows||[]){
@@ -2528,10 +2530,16 @@ export class TrafficView{
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now,scoped);
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
   const confirmedSample=ownMotion?.frame(now,role!=='passenger')||null;
-  const predicted=this.predictionFrame(now,own,role),ownSample=predicted||confirmedSample;
+  let predicted=null;
+  try{predicted=this.predictionFrame(now,own,role);this.predictionError=null;}catch(error){this.predictionError=String(error?.message||error);this.prediction?.invalidateReplay();}
+  // The prediction is presentation-only. If it rejects a probe, never freeze
+  // the actual vehicle at the rejected local pose while the host is moving.
+  const latest=ownMotion?.samples.at(-1),usable=!!predicted&&!this.prediction?.blocked;
+  const ownSample=role==='passenger'?confirmedSample:usable?predicted:latest||confirmedSample;
+  this.ownRenderMode=role==='passenger'?'Mitfahrt':usable?'lokal':'Server'+(this.prediction?.blocked?' (Kontakt)':this.predictionError?' (Fallback)':'');
   // Remote actors share a short confirmed interpolation clock. The local
   // driver alone gets bounded input prediction, never remote NPC authority.
-  const sharedTime=predicted&&Number.isFinite(ownMotion?.offset)?now-ownMotion.offset-160:ownSample&&Number.isFinite(ownMotion?.playhead)?ownMotion.playhead:null;
+  const sharedTime=usable&&Number.isFinite(ownMotion?.offset)?now-ownMotion.offset-160:confirmedSample&&Number.isFinite(ownMotion?.playhead)?ownMotion.playhead:null;
   this.presentationTime=Number.isFinite(sharedTime)?sharedTime/1000:null;
   // Prioritize the occupied vehicle, then the nearest upcoming real model.
   const ordered=this.streaming?this.orderedCars(player,own):this.cars.values();

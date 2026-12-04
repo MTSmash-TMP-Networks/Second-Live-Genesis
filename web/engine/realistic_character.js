@@ -70,6 +70,16 @@ export function releaseAvatarScene(scene,shared=null){
 export function cloneVillageTemplate(gltf){
  const model=cloneSkinned(gltf.scene),original=[],cloned=[];
  gltf.scene.traverse(o=>original.push(o));model.traverse(o=>cloned.push(o));
+ // SkeletonUtils creates a new Skeleton for every SkinnedMesh, even when
+ // all garments shared one rig in the GLB. Keep that sharing within this
+ // actor: WebGLObjects then updates/uploads its bone palette only once
+ // per frame. Never share a live skeleton between different actors.
+ const skeletons=new Map();
+ for(let i=0;i<original.length;i++)if(original[i].isSkinnedMesh){
+  const source=original[i].skeleton,mesh=cloned[i],shared=skeletons.get(source);
+  if(shared){mesh.skeleton.dispose();mesh.skeleton=shared;}
+  else skeletons.set(source,mesh.skeleton);
+ }
  const uuids=new Map(original.map((o,i)=>[o.uuid,cloned[i].uuid]));
  // GLTFLoader uses UUIDs for unnamed animation targets. A cloned rig has
  // new UUIDs, so remap those tracks while sharing name-based clips unchanged.
@@ -80,6 +90,30 @@ export function cloneVillageTemplate(gltf){
   return copy;
  });
  return {model,animations};
+}
+// Measure the exact posed vertices, but let input/render tasks run between
+// short slices. This work runs when a nearby identity first loads, outside
+// the normal animation budget; a synchronous full skin scan stalls play.
+// The detached model cannot animate until this preparation is complete.
+export async function measureAvatarBounds(model,{cancelled=()=>false,maxSliceMs=3,yieldTask=()=>new Promise(resolve=>setTimeout(resolve,0))}={}){
+ if(cancelled())return null;
+ model.updateWorldMatrix(true,true);
+ const bounds=new THREE.Box3(),point=new THREE.Vector3(),meshes=[];
+ model.traverse(o=>{if(o.geometry?.attributes.position)meshes.push(o);});
+ let sliceStart=performance.now(),batch=0;
+ for(const mesh of meshes){
+  if(mesh.isInstancedMesh){if(!mesh.boundingBox)mesh.computeBoundingBox();bounds.union(mesh.boundingBox.clone().applyMatrix4(mesh.matrixWorld));continue;}
+  const positions=mesh.geometry.attributes.position;
+  for(let i=0;i<positions.count;i++){
+   if(mesh.isMesh)mesh.getVertexPosition(i,point);else point.fromBufferAttribute(positions,i);
+   bounds.expandByPoint(point.applyMatrix4(mesh.matrixWorld));
+   if(++batch===128){
+    batch=0;if(cancelled())return null;
+    if(performance.now()-sliceStart>=maxSliceMs){await yieldTask();if(cancelled())return null;sliceStart=performance.now();}
+   }
+  }
+ }
+ return bounds;
 }
 function releaseVillageTemplate(item){
  if(!item)return;
@@ -231,7 +265,8 @@ export function prepareRealistic(root,a,options,studio=false){
    // All shipped garments use the same body. Fit uniformly rather than distorting proportions.
    let bounds=u.villageNpc?villageBounds.get(look.model.file):null;
    if(!bounds){
-    bounds=new THREE.Box3().setFromObject(model,true);
+    bounds=await measureAvatarBounds(model,{cancelled:()=>u.disposed});
+    if(!bounds||u.disposed){releaseAvatarScene(model,template?.resources);releaseVillageTemplate(template);return;}
     if(u.villageNpc&&!bounds.isEmpty()&&Number.isFinite(bounds.min.y)&&Number.isFinite(bounds.max.y)){
      villageBounds.set(look.model.file,bounds);
      if(villageBounds.size>24)villageBounds.delete(villageBounds.keys().next().value);
@@ -243,7 +278,20 @@ export function prepareRealistic(root,a,options,studio=false){
    const offset=new THREE.Group();offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);
    const pivot=new THREE.Group();pivot.rotation.y=Math.PI;pivot.add(offset);
    const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template};
-   applyAppearance(r,look);root.add(pivot);u.realistic=r;model=null;template=null;
+   applyAppearance(r,look);root.add(pivot);u.realistic=r;
+   // The old unconditional frustumCulled=false submits even off-camera
+   // skinned geometry. Use a generous whole-avatar animated bound instead
+   // of the bind-pose bound; no per-frame skinned vertex scan is required.
+   if(u.villageNpc){
+    root.updateWorldMatrix(true,true);
+    const radius=Math.max(look.height*1.8,size.length()*look.height/size.y);
+    for(const {mesh} of parts)if(mesh.isSkinnedMesh){
+     const transform=mesh.matrixWorld.clone().invert().multiply(root.matrixWorld);
+     mesh.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,look.height*.5,0),radius).applyMatrix4(transform);
+     mesh.frustumCulled=true;
+    }
+   }
+   model=null;template=null;
    u.body.visible=false;u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
    u.realisticStatus='ready';u.realisticSource=look.model.customNpc?'licensed-custom':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
   }catch(e){
