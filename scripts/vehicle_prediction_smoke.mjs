@@ -20,7 +20,7 @@ const seed=(s=state,t=10,ack=0)=>({version:1,vehicleId:'car-1',time:t,ack,input:
 const env={terrain:()=>0,water:()=>0,surfaces:new PredictionSurfaces({roads:[{width:7,points:[[0,-50],[0,50]]}]})};
 const predictor=new LocalVehiclePrediction();predictor.push(seed(),1000);predictor.setInput('car-1',{drive:[1,0],handbrake:false,driveSeq:1},1000);
 const first=predictor.frame(1017,env);assert.ok(first.speed>0&&first.position[2]<0,'input moves the local car within one rendered frame');
-const bounded=predictor.frame(1200,env);predictor.push(seed(),1250);near(predictor.frame(5000,env).position,bounded.position,'stale network and duplicate seeds stop prediction at 200ms');assert.equal(predictor.predictedMs,200);
+const bounded=predictor.frame(1200,env);assert.equal(predictor.replaySteps,4);predictor.frame(1201,env);assert.equal(predictor.replaySteps,0,'reuse completed fixed prediction steps');predictor.push(seed(),1250);near(predictor.frame(5000,env).position,bounded.position,'stale network and duplicate seeds stop prediction at 200ms');assert.equal(predictor.predictedMs,200);
 const fast=new LocalVehiclePrediction(),slow=new LocalVehiclePrediction();for(const p of [fast,slow]){p.push(seed(),1000);p.setInput('car-1',{drive:[1,.8],handbrake:false},1000);}
 for(let i=1;i<=12;i++)fast.frame(1000+i*100/12,env);for(let i=1;i<=3;i++)slow.frame(1000+i*100/3,env);near(fast.render.position,slow.render.position,'render rate independent');near(fast.render.yaw,slow.render.yaw);
 const moving={...state,speed:18},guard=new LocalVehiclePrediction();guard.push(seed(moving),1000);guard.setInput('car-1',{drive:[1,0]},1000);
