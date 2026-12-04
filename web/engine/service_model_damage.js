@@ -1,10 +1,32 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import {physicsReady} from './physics.js';
+import {polygons} from './wall_layout.js';
 
 export function servicePartGroup(part){
  const id=part.id||'';
  return /^(hospital:|hospital-module:|hospital-interior:)/.test(id)?'hospital':id.startsWith('fuel:shop-')?'workshop':'fuel';
+}
+
+// The same deterministic Voronoi polygons used for hotel walls are projected
+// onto hospital structural cells, replacing visible rectangular hole masks.
+const hospitalFractureCache=new Map();
+export function hospitalFracture(part){
+ if(!part?.damageCell||!part?.bounds)return null;
+ const [b,s]=part.bounds;
+ if(s.some(v=>!Number.isFinite(v)||v<.005))return null;
+ const piece=part.pieces?.length?part.pieces.reduce((a,p)=>Math.min(...p.bounds[1])<Math.min(...a.bounds[1])?p:a):part;
+ const extent=piece.bounds[1],axis=extent[1]===Math.min(...extent)?1:extent[0]<=extent[2]?0:2;
+ const u=axis===0?2:0,v=axis===1?2:1,center=b.map((n,i)=>n+s[i]/2);
+ const cacheKey=[part.id,...b,...s,axis].join(':');
+ if(hospitalFractureCache.has(cacheKey))return hospitalFractureCache.get(cacheKey);
+ const plane={axis:u,verticalAxis:v,p:[0,0,0],s:[1,1,1],cols:3,rows:3,kind:'wall'};
+ plane.s[u]=s[u]*3;plane.s[v]=s[v]*3;plane.s[axis]=s[axis];
+ const points=polygons(plane)[4].poly.map(([x,y])=>[x+center[u],y+center[v]]);
+ const result={axes:[u,v,axis],poly:points,min:b.slice(),max:b.map((n,i)=>n+s[i])};
+ if(hospitalFractureCache.size>=768)hospitalFractureCache.delete(hospitalFractureCache.keys().next().value);
+ hospitalFractureCache.set(cacheKey,result);
+ return result;
 }
 
 // Apply damage to the original textured model, retaining every authoritative
@@ -39,7 +61,8 @@ function mergeZones(zones){
  for(const axis of [0,2,1]){
   const groups=new Map(),other=[0,1,2].filter(i=>i!==axis);
   for(const z of zones){
-   const key=[z.wear,...other.flatMap(i=>[z.min[i],z.max[i]])].join(':');
+   // Fractured cells from different Voronoi sites must never merge.
+   const key=[z.wear,z.fracture?z.id:'',...other.flatMap(i=>[z.min[i],z.max[i]])].join(':');
    if(!groups.has(key))groups.set(key,[]);groups.get(key).push(z);
   }
   const merged=[];
@@ -60,12 +83,12 @@ export function hospitalStructureDamageZones(parts){
  for(const part of parts){
   const hp=part.hp??100;
   if(!part.solid||hp>=100)continue;
-  const wear=1-Math.max(0,Math.min(100,hp))/100;
+  const wear=1-Math.max(0,Math.min(100,hp))/100,fracture=hospitalFracture(part);
   // Use measured pieces, not the enclosing tile: an AABB can contain an
   // intact neighbouring floor, stair opening or separate wall.
   for(const piece of part.pieces?.length?part.pieces:[part]){
    const [b,s]=piece.bounds;
-   zones.push({id:part.id,min:b.slice(),max:b.map((v,i)=>v+s[i]),wear});
+   zones.push({id:part.id,min:b.slice(),max:b.map((v,i)=>v+s[i]),wear,fracture});
   }
  }
  return mergeZones(zones).map(z=>({...z,min:z.min.map(v=>v-.00008),max:z.max.map(v=>v+.00008)}));
