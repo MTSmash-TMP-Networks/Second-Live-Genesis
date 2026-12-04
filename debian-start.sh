@@ -118,6 +118,11 @@ if [ "$ACTION" = foreground ]; then
 fi
 [ "$ACTION" = start ] || fail 'Unbekannte Aktion'
 command -v systemctl >/dev/null 2>&1 || fail 'systemd wird benoetigt.'
+# Avoid mistaking a still-running Docker game on the same port for a
+# successful native health check. An already active native unit may restart.
+if ! systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
+  "$PYTHON" scripts/debian_native_build.py bind-check
+fi
 "$PYTHON" scripts/debian_native_build.py unit
 as_root install -m 0644 "$NATIVE/$SERVICE" "/etc/systemd/system/$SERVICE"
 as_root systemctl daemon-reload
@@ -125,7 +130,7 @@ as_root systemctl enable "$SERVICE" >/dev/null
 as_root systemctl restart "$SERVICE"
 ready=0
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
-  if "$PYTHON" scripts/debian_native_build.py health >/dev/null 2>&1; then
+  if systemctl is-active --quiet "$SERVICE" && "$PYTHON" scripts/debian_native_build.py health >/dev/null 2>&1; then
     ready=1
     break
   fi
