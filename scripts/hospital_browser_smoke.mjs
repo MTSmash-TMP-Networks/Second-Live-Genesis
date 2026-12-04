@@ -9,7 +9,7 @@ import fs from 'node:fs/promises';
 const origin=new URL(process.argv[2]||'http://127.0.0.1:8765').origin;
 const output='test-results/hospital';
 await fs.mkdir(output,{recursive:true});
-const errors=[],graphicsErrors=[],external=[],assetErrors=[],captures=[],doorChecks=[],repairChecks=[];
+const errors=[],graphicsErrors=[],external=[],assetErrors=[],captures=[],doorChecks=[],repairChecks=[],transportChecks=[];
 let lastSnapshot=null,captureBusy=false;
 const deadline=async(label,ms,operation)=>{
  let timer;
@@ -40,6 +40,7 @@ function installHospitalQa(){
  let renderContributions=null;
  const position=()=>[player.x,player.y,player.z];
  const distance=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
+ const transportSnapshot=()=>({mode:worldTransport.mode,snapshotKind:worldTransport.snapshotKind,snapshotBytes:worldTransport.snapshotBytes,decodeMs:worldTransport.decodeMs});
  const look=target=>{
   const eye=playerEye(),v=target.map((n,i)=>n-eye[i]);
   player.yaw=Math.atan2(-v[0],-v[2]);player.pitch=Math.atan2(-v[1],Math.hypot(v[0],v[2]));
@@ -69,7 +70,7 @@ function installHospitalQa(){
   const shell=models?.get('hospital');let shellMeshes=0;medical?.station?.updateWorldMatrix(true,true);
   shell?.traverseVisible(o=>{if(o.isMesh)shellMeshes++;});
   return {scene:freeState?'free-world':lobbyState?'hotel-hall':started?'hotel-room':'login',position:position(),eye:playerEye(),
-   yaw:player.yaw,pitch:player.pitch,rendered:framePacer.rendered,render:renderer?.worldStats||null,renderContributions,
+   yaw:player.yaw,pitch:player.pitch,rendered:framePacer.rendered,render:renderer?.worldStats||null,renderContributions,worldTransport:transportSnapshot(),
    shaderPrograms:renderer?.renderer?.info?.programs?.length??null,...(includeTextures?{textureBudget:textureBudget()}:{}),
    hospitalLights:(medical?.interiorLights||[]).map(l=>({attached:!!l.parent,intensity:l.intensity,visible:l.visible})),
    modelPending:{hospital:medical?.modelStatus?.hospital==='loading'?1:0,modules:[...(medical?.interiorModules?.values()||[])].filter(n=>!n.children.length).length,vehicles:freeView?.traffic?.loadPending??0,avatars:[...(freeView?.peers?.values()||[])].filter(a=>a.g?.userData?.realisticStatus==='loading').length},
@@ -226,6 +227,7 @@ function installHospitalQa(){
  async function walk(route){
   if(!Array.isArray(route)||route.length<1)throw Error('Missing measured walking route');
   let travelled=0,steps=0,opened=0,trafficCorrections=0;const startedAt=performance.now();
+  const transport={fullSnapshots:0,deltaSnapshots:0,first:null,last:null};
   for(const goal of route){
    if(!Array.isArray(goal)||goal.length!==3||!goal.every(Number.isFinite))throw Error('Invalid route point');
    let stalled=0,trafficRetries=0;
@@ -255,6 +257,12 @@ function installHospitalQa(){
      const trafficBefore=vehicleSnapshot(s);
      await sleep(length/3.0*1000);
      const result=await freeRequest({...freeMove(s),position:q,yaw,stance:'walk',weapon:null});
+     // Check the completed walking request, not an idle socket while a slow
+     // original frame is inspected. HTTP fallback must not conceal a failed
+     // full native-world baseline; a resumed connection may start with full.
+     const network=transportSnapshot();
+     if(!['Worker · WebSocket Δ','WebSocket Δ'].includes(network.mode)||!['full','delta'].includes(network.snapshotKind)||!(network.snapshotBytes>0))
+      throw Error('Hospital walking update must use the real WebSocket transport: '+JSON.stringify(network));
      if(freeState!==s||result.life!==s.life)throw Error('World lease/life changed during physical traversal');
      applyFreeSnapshot(s,result);
      if(result.corrected||distance(result.position,q)>.01){
@@ -270,12 +278,15 @@ function installHospitalQa(){
      trafficRetries=0;
      Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],yaw,pitch:0,vy:0,stance:'walk',eyeHeight:1.65});
      travelled+=distance(from,q);steps++;
+     transport[network.snapshotKind==='delta'?'deltaSnapshots':'fullSnapshots']++;
+     transport.first??=network;transport.last=network;
      if(steps%40===0)console.log('Hospital QA progress:',JSON.stringify({steps,travelled,elapsedMs:Math.round(performance.now()-startedAt),position:position(),rendered:framePacer.rendered}));
     }finally{s.editing=false;}
    }
    if(Math.abs(player.y-goal[1])>.25)throw Error('Unreachable floor height '+JSON.stringify({actual:position(),goal}));
   }
-  return {travelled,steps,opened,trafficCorrections,position:position()};
+  if(steps>1&&!transport.deltaSnapshots)throw Error('Steady hospital walking must receive WebSocket deltas: '+JSON.stringify(transport));
+  return {travelled,steps,opened,trafficCorrections,position:position(),worldTransport:transport};
  }
  let renderingSession=null;
  async function beginFrames(){
@@ -545,6 +556,7 @@ function compact(route){
 }
 async function walk(route,label){
  const result=await deadline('Physical route '+label,420000,()=>page.evaluate(route=>window.__hospitalQa.walk(route),compact(route)));
+ transportChecks.push({label,steps:result.steps,...result.worldTransport});
  console.log('Server-accepted hospital route:',label,JSON.stringify(result));return result;
 }
 async function assertDoorMotion(id,viewpoint,aim){
@@ -677,12 +689,12 @@ try{
  assert.ok(gl,'Actual game WebGL2 context required');
  assert.deepEqual(errors,[],'Uncaught full-game browser error');assert.deepEqual(graphicsErrors,[],'CSP/WebGL error');
  assert.deepEqual(assetErrors,[],'Original hospital asset failure');assert.deepEqual(external,[],'Game assets must remain local');
- await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'passed',levels:layout.levels,moduleCount:initial.modules.length,doorChecks,repairChecks,captures,final,errors,graphicsErrors,assetErrors,external},null,2));
+ await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'passed',levels:layout.levels,moduleCount:initial.modules.length,doorChecks,repairChecks,transportChecks,captures,final,errors,graphicsErrors,assetErrors,external},null,2));
  console.log('Actual full-game hospital: original single building, reception, lower/upper wards, shared door animation and server-accepted stair traversal verified.');
 }catch(error){
  const diagnostic=await deadline('Hospital failure diagnostics',15000,read).catch(()=>lastSnapshot);
- await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'failed',error:String(error),diagnostic,doorChecks,repairChecks,captures,errors,graphicsErrors,assetErrors,external},null,2));
- console.error('Hospital browser regression:',String(error),JSON.stringify({position:diagnostic?.position,notice:diagnostic?.notice,errors,graphicsErrors,assetErrors}));
+ await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'failed',error:String(error),diagnostic,doorChecks,repairChecks,transportChecks,captures,errors,graphicsErrors,assetErrors,external},null,2));
+ console.error('Hospital browser regression:',String(error),JSON.stringify({position:diagnostic?.position,notice:diagnostic?.notice,worldTransport:diagnostic?.worldTransport,errors,graphicsErrors,assetErrors}));
  if(!captureBusy&&diagnostic?.scene==='free-world')await capture('failure').catch(()=>{});
  throw error;
 }finally{await browser.close();}

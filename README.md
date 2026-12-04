@@ -1,10 +1,15 @@
 # Second Live – World Genesis
 
-**v0.15.93 · Fahrzeugsteuerung und NPC-Framebudget**
+**v0.15.94 · Stabile Weltverbindung mit dem Originalkrankenhaus**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
-## Neu in 0.15.93
+## Neu in 0.15.94
+
+- Behebt wiederholte WebSocket-Abbrüche in der vollständigen Originalwelt: Der Krankenhauszustand allein umfasst rund 14 MB JSON und überschritt die bisherige 8-MiB-Grenze bereits vor der Kompression. Komprimierte Übertragung und entpackter Zustand erhalten passende, getrennte Obergrenzen. Gültige vollständige Zustände können dadurch über dieselbe Verbindung in kleine Folgeänderungen übergehen.
+- Die Prüfung umfasst große Anfangszustände, exakte Folgeänderungen und Wiederverbindungen im echten Browser-Worker sowie die unveränderte vollständige Krankenhausprüfung. Details und Messgrenzen stehen in [Weltsynchronisierung](docs/WORLD-SYNC.md).
+
+## Fahrzeugsteuerung und NPCs seit 0.15.93
 
 - Fahrbefehle werden ausschließlich über den unabhängigen Steuerkanal während der Fahrt übertragen; die periodischen Weltantworten sind dabei lesend. Aktive Steuerimpulse werden alle 200 ms aufgefrischt, Änderungen direkt im vorhandenen Frequenzlimit gesendet. Die Darstellung greift auf bestätigte Fahrzeugpositionen zurück, falls die lokale Vorhersage blockiert oder fehlschlägt.
 - Fahrzeugvorhersage nutzt bereits berechnete feste 50-ms-Teilschritte erneut. NPC-Animationsarbeit wird auf Bilder verteilt (weiches 5-ms-Budget, maximal 30 Hz für nahe NPC-Posen); Positionen bleiben pro Bild aktuell. Konservative animierte Sichtfeldgrenzen vermeiden unsichtbare Skinned-Mesh-Renderarbeit. Originalgeometrie und Texturen bleiben unverändert.

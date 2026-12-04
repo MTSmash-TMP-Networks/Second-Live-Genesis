@@ -1,4 +1,4 @@
-# Weltsynchronisierung und Browsercache · 0.15.93
+# Weltsynchronisierung und Browsercache · 0.15.94
 
 Der Browser hält Grafikdateien, dekodierte Szenen und den letzten bestätigten Weltzustand vor. Der Server verwaltet die verbindlichen Spielregeln und sendet Änderungen. Modelle oder komplette Gebäude werden nicht mit jedem Positionsupdate neu übertragen.
 
@@ -21,6 +21,33 @@ Die vorhandene Serversimulation bleibt bei 20 Hz. Ihre Schrittzahl hängt nicht 
 Der erste Zustand ist vollständig. Folgende Pakete beschreiben geänderte Felder, hinzugekommene und entfernte Akteure sowie geänderte Listenreihenfolgen. NPCs und Fahrzeuge haben stabile IDs. Jede Nachricht benennt ihre Sequenz und den bestätigten Ausgangszustand. Pro Verbindung existiert nur eine Baseline; Snapshot-Anfragen werden nacheinander abgearbeitet. Kleine Steuerbefehle können unabhängig davon eintreffen. Der Server validiert ihre monotonen `driveSeq`-Nummern.
 
 Große Zustandsantworten können als Gzip-Binärpayload übertragen werden, wenn der Browser Dekompression unterstützt. Der Netzwerk-Worker übernimmt Empfang, Dekompression, JSON und Delta-Rekonstruktion. Das ist ein ausdrücklich ausgehandeltes Anwendungsformat; es benötigt keine WebSocket-Kompressionserweiterung im Proxy. Der Renderer bekommt das vertraute Zustandsformat. Unveränderte statische Komponenten werden nicht erneut zur Szeneninitialisierung eingereicht.
+
+### Vollständige Originalwelt und Antwortgrenzen
+
+Die Nachprüfung von PR #55 mit allen Originaldateien fand einen zusätzlichen
+Transportfehler: Im [vollständigen CI-Lauf](https://github.com/MTSmash-TMP-Networks/Second-Live-Genesis/actions/runs/47327248147)
+enthielt allein das reale Feld `hospital` **13.971.890 Bytes** kompaktes UTF-8-JSON.
+Eine minimale Antwort mit diesem Feld benötigte komprimiert etwa 801 KB.
+Die bisherige 8-MiB-Prüfung galt jedoch bereits für das unkomprimierte JSON.
+Der Server schloss deshalb jede neue vollständige WebSocket-Synchronisierung
+mit Code 1009, obwohl die komprimierte Übertragung klein genug gewesen wäre.
+HTTP-Fallback und erneuter Verbindungsaufbau führten zu wiederholten Abbrüchen.
+
+Eine lokale Rekonstruktion mit diesem Originalkrankenhaus und den produktiven
+Kollisions-/Snapshot-Funktionen ergab **28.230.352 Bytes** für die vollständige
+Antwort und **1.751.548 Bytes** nach Gzip. Darin entfielen weitere 13.946.843 Bytes
+auf das gemeinsame Kollisionspaket. Der übrige Weltinhalt stammte bei dieser
+Messung aus der Quellenfixture; sie ist deshalb keine Größenmessung der
+gesamten ausgelieferten Originalwelt.
+
+Ab 0.15.94 gelten getrennte, endliche Grenzen: **64 MiB für entpacktes JSON
+beziehungsweise unkomprimierten Text** und **8 MiB für komprimierte Binärframes**.
+Der Browser prüft die entpackte Größe während des Lesens. Ohne
+`DecompressionStream` bleibt der Textpfad mit derselben JSON-Grenze verfügbar.
+Clientbefehle bleiben auf 16 KiB begrenzt. Die größere Anfangsantwort ändert
+weder Pollraten noch Deltaformat; nach dem ersten Abgleich folgen weiterhin
+kleine Änderungen. Verlorene Antworten auf bereits gesendete Aktionen werden
+weiterhin nicht automatisch wiederholt.
 
 | Situation | Weltzustände | Separate Bewegung/Steuerung |
 | --- | ---: | --- |
@@ -83,4 +110,5 @@ Der Browsertest `scripts/world_socket_browser_smoke.mjs` prüft zusätzlich echt
 - [Gabriel Gambetta: Client-Side Prediction and Server Reconciliation](https://www.gabrielgambetta.com/client-side-prediction-server-reconciliation.html): unmittelbare lokale Reaktion und Abgleich anhand bestätigter Eingaben.
 - [Glenn Fiedler: Fix Your Timestep!](https://gafferongames.com/post/fix_your_timestep/): feste Simulationsschritte, getrennte Darstellung und begrenzte Nachholarbeit.
 - [MDN: WebSocket](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket): fehlende automatische Empfangs-Backpressure als Grund für explizit begrenzte Anfragen und Warteschlangen.
+- [RFC 6455, Abschnitt 10.4](https://datatracker.ietf.org/doc/html/rfc6455#section-10.4) und [MDN: CloseEvent.code](https://developer.mozilla.org/en-US/docs/Web/API/CloseEvent/code): begrenzte Nachrichtenverarbeitung und die Bedeutung des Abschlusscodes 1009. Die konkrete 8-MiB-Grenze war eine Festlegung dieses Spiels, keine allgemeine WebSocket-Vorgabe.
 - [Three.js: SkinnedMesh](https://threejs.org/docs/pages/SkinnedMesh.html): animierte Geometrie und die Kosten beziehungsweise Aktualisierung ihrer räumlichen Grenzen.

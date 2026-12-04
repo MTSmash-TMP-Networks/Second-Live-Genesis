@@ -6,6 +6,7 @@ world requests, compression and delta encoding are the production code paths.
 import copy
 import gzip
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -37,6 +38,7 @@ def main():
         records = {'http': 0, 'requests': [], 'frames': [], 'dropped': 0}
         expected = {}
         fault = {'action': None}
+        large_sparse = None
         original_post, original_request = handler.do_POST, world.request
         original_send, original_send_json = server.WorldSocket.send, server.WorldSocket.send_json
         original_encode = server.WorldSyncChannel.encode
@@ -65,6 +67,12 @@ def main():
             with guard:records['requests'].append({'action': local.action, 'source': getattr(local, 'source', None) or 'ws'})
             with world.lock:
                 value = original_request(player, data)
+                if large_sparse and 'revision' in value and 'position' in value:
+                    # Transport-only fixture: retain the real host, lease,
+                    # sparse revision policy and delta encoder. These exact
+                    # geometry-shaped fields exercise a native-size baseline.
+                    for key,geometry in large_sparse.items():
+                        if key in value:value[key]=geometry
                 if getattr(local, 'source', None) == 'http' and 'revision' in value and 'position' in value:remember(value)
                 return value
 
@@ -167,6 +175,25 @@ def main():
                             world.blocks[block['id']] = block
                             world.revision += 1
                             value = {'hospital': part['id'], 'lamp': lamp, 'block': block['id'], 'revision': world.revision}
+                    elif op == 'large_snapshot':
+                        fixture_path=os.environ.get('SECOND_LIVE_LARGE_WORLD_FIXTURE')
+                        if fixture_path:
+                            saved=json.loads(Path(fixture_path).read_text())
+                            snapshot=saved.get('result',saved)
+                            snapshot=snapshot.get('full',snapshot)
+                            large_sparse={key:snapshot[key] for key in ('hospital','sceneCollision')}
+                        else:
+                            part={'kind':'hospital-part','hp':100,'solid':True,
+                                  'bounds':[[.125,.25,-.375],[.4,2.4,.15]],
+                                  'pieces':[{'bounds':[[.125,.25,-.375],[.4,.6,.15]]} for _ in range(8)]}
+                            parts=[{**part,'id':f'hospital-native-{i}'} for i in range(12000)]
+                            large_sparse={'hospital':{**world.medical.station,'parts':parts},
+                                          'sceneCollision':{**world.scene_packet(),'buildings':parts}}
+                        with world.lock:world.revision+=1
+                        groups={'hospital':large_sparse['hospital']['parts'],
+                                'collision':large_sparse['sceneCollision']['buildings']}
+                        value={key:{'count':len(rows),'samples':[rows[i] for i in (0,len(rows)//2,len(rows)-1)]}
+                               for key,rows in groups.items()}
                     else:raise ValueError('Unknown fixture command')
                     emit({'id': command['id'], 'ok': True, 'result': value})
                 except Exception as error:

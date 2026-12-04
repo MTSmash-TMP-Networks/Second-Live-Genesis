@@ -11,7 +11,8 @@ import unittest
 import urllib.request
 
 import server
-from world_socket import WorldSocket, SocketProtocolError, accept_key, MAX_MESSAGE
+from world_socket import (WorldSocket, SocketProtocolError, accept_key, MAX_MESSAGE,
+                          MAX_RESPONSE, MAX_COMPRESSED_RESPONSE)
 
 
 def frame(payload, opcode=1, final=True, masked=True):
@@ -65,6 +66,39 @@ class SocketFramesTest(unittest.TestCase):
         opcode,packed=read_frame(io.BytesIO(sink.body));self.assertEqual(opcode,2)
         self.assertEqual(gzip.decompress(packed),plain)
         self.assertLess(len(packed),len(plain))
+
+    def test_large_native_geometry_keeps_separate_wire_and_decoded_limits(self):
+        # A real hospital contains many original collision pieces in both
+        # its building state and scene index. Exercise that JSON shape, not
+        # a small compressed-only fixture that misses the old 8 MiB gate.
+        part={'kind':'hospital-part','hp':100,'solid':True,
+              'bounds':[[.125,.25,-.375],[.4,2.4,.15]],
+              'pieces':[{'bounds':[[.125,.25,-.375],[.4,.6,.15]]} for _ in range(8)]}
+        parts=[{**part,'id':f'hospital-native-{i}'} for i in range(12000)]
+        value={'id':1,'ok':True,'result':{'hospital':{'parts':parts},
+                                       'sceneCollision':{'buildings':parts}}}
+        raw=json.dumps(value,separators=(',',':'),ensure_ascii=False).encode()
+        self.assertGreater(len(raw),8*1024*1024)
+        self.assertLess(len(raw),MAX_RESPONSE)
+        sink=Sink();wire=WorldSocket(io.BytesIO(),sink);wire.gzip=True
+        wire.send_json(value,compress=True)
+        opcode,packed=read_frame(io.BytesIO(sink.body))
+        self.assertEqual(opcode,2)
+        self.assertLessEqual(len(packed),MAX_COMPRESSED_RESPONSE)
+        self.assertEqual(gzip.decompress(packed),raw)
+        # Browsers without gzip support retain the same logical capacity.
+        sink.body=b'';wire.gzip=False;wire.send_json(value,compress=True)
+        self.assertEqual(read_frame(io.BytesIO(sink.body)),(1,raw))
+        # Neither an oversized binary frame nor an oversized logical state
+        # may be written, even when the latter would compress to very little.
+        sink.body=b''
+        with self.assertRaises(SocketProtocolError) as caught:
+            wire.send(b'x'*(MAX_COMPRESSED_RESPONSE+1),2)
+        self.assertEqual(caught.exception.code,1009);self.assertEqual(sink.body,b'')
+        wire.gzip=True
+        with self.assertRaises(SocketProtocolError) as caught:
+            wire.send_json({'geometry':'x'*MAX_RESPONSE},compress=True)
+        self.assertEqual(caught.exception.code,1009);self.assertEqual(sink.body,b'')
 
     def test_rfc_handshake(self):
         self.assertEqual(accept_key({'Upgrade':'websocket','Connection':'keep-alive, Upgrade',

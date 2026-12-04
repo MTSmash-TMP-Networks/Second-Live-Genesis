@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.94
+
+- Fix repeated world-socket disconnects with the original hospital: its real state alone is 13,971,890 bytes before compression, exceeding the former 8-MiB response limit. Bound decoded JSON separately from compressed wire payloads, retaining finite limits and plain-text compatibility.
+- Verify large baselines, exact small deltas, reconnects and response limits through the actual Python host and browser worker. Preserve lost-response mutation handling and existing control/snapshot cadences. Include transport changes in the full original-asset integration gate.
+
 ## 0.15.93
 
 - Refresh driver controls independently of read-only world observations; send keyboard edges through the existing sequenced control lane. Fall back to the latest authoritative vehicle pose when local prediction is blocked or fails. Cache completed 50-ms prediction steps without extending the 200-ms outage bound.

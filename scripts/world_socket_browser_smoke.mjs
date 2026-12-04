@@ -146,6 +146,89 @@ try{
  assert.ok(driving.stopped.every(s=>s.ack===driving.stop.driveAck),'read-only snapshots preserve the latest release');
  assert.ok(Math.abs(driving.stopped.at(-1).speed)<.01,'immediate brake stops the real simulated car');
  console.log('Scheduled host driving: sustained 200 ms throttle controls, 100 ms read-only snapshots, forward movement and confirmed braking passed.');
+ // Native hospital state alone exceeded the previous 8 MiB logical cap.
+ // Reproduce a large geometry baseline through the real host and worker,
+ // including sparse deltas and a fresh connection after that baseline.
+ await command('walk');
+ const largeExpected=await command('large_snapshot');
+ const beforeLarge=await command('stats');
+ const large=await page.evaluate(async()=>{
+  const {WorldTransport}=await import('/free-world-transport.js');
+  globalThis.fixtureTransport.close();
+  const transport=new WorldTransport();globalThis.fixtureTransport=transport;
+  const full=await transport.request(globalThis.fixtureInput,globalThis.fixtureHeaders);
+  const groups={hospital:full.hospital.parts,collision:full.sceneCollision.buildings};
+  const geometry=Object.fromEntries(Object.entries(groups).map(([key,rows])=>[key,{count:rows.length,samples:[rows[0],rows[Math.floor(rows.length/2)],rows.at(-1)]}]));
+  const baseline={mode:transport.mode,kind:transport.snapshotKind};
+  const next=await transport.request({...globalThis.fixtureInput,action:'observe'},globalThis.fixtureHeaders);
+  const delta={mode:transport.mode,kind:transport.snapshotKind,bytes:transport.snapshotBytes,
+   repeatedGeometry:Object.hasOwn(next,'hospital')||Object.hasOwn(next,'sceneCollision')};
+  transport.close();
+  const replacement=new WorldTransport();globalThis.fixtureTransport=replacement;
+  const recovered=await replacement.request({...globalThis.fixtureInput,action:'observe'},globalThis.fixtureHeaders);
+  return {geometry,baseline,delta,reconnect:{mode:replacement.mode,kind:replacement.snapshotKind,
+   hospital:recovered.hospital.parts.length,collision:recovered.sceneCollision.buildings.length}};
+ });
+ assert.deepEqual(large.geometry,largeExpected,'large native geometry survives host encoding and worker reconstruction');
+ assert.equal(large.baseline.mode,'Worker · WebSocket Δ');assert.equal(large.baseline.kind,'full');
+ assert.equal(large.delta.mode,'Worker · WebSocket Δ');assert.equal(large.delta.kind,'delta');
+ assert.equal(large.delta.repeatedGeometry,false,'unchanged large geometry stays out of follow-up messages');
+ assert.equal(large.reconnect.mode,'Worker · WebSocket Δ');assert.equal(large.reconnect.kind,'full');
+ assert.equal(large.reconnect.hospital,largeExpected.hospital.count);assert.equal(large.reconnect.collision,largeExpected.collision.count);
+ stats=await command('stats');
+ const largeFrames=stats.frames.slice(beforeLarge.frames.length),largeFull=largeFrames.filter(row=>row.kind==='full');
+ assert.equal(largeFull.length,2,'initial and replacement connection each receive exactly one baseline');
+ assert.ok(largeFull.every(row=>row.opcode===2&&row.plainBytes>8*1024*1024&&row.plainBytes<64*1024*1024&&row.bytes<=8*1024*1024));
+ assert.equal(stats.http,beforeLarge.http,'large snapshots do not enter a WebSocket-close/HTTP-fallback loop');
+ assert.ok(large.delta.bytes<largeFull[0].bytes/10,'steady state still transfers small deltas');
+ // A browser without DecompressionStream uses bounded plaintext JSON with
+ // the same logical capacity, rather than a different hidden size limit.
+ const plain=await page.evaluate(async()=>{
+  const {WorldSocketClient}=await import('/world-socket.js');
+  globalThis.fixtureTransport.close();
+  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'DecompressionStream');
+  Object.defineProperty(globalThis,'DecompressionStream',{value:undefined,configurable:true});
+  const socket=new WorldSocketClient();
+  try{
+   const result=await socket.request({...globalThis.fixtureInput,action:'observe'},globalThis.fixtureHeaders);
+   return {transport:result.transport,mode:result.syncMode,bytes:result.encodedBytes,
+    hospital:result.value.hospital.parts.length,collision:result.value.sceneCollision.buildings.length};
+  }finally{socket.disconnect();if(descriptor)Object.defineProperty(globalThis,'DecompressionStream',descriptor);else delete globalThis.DecompressionStream;}
+ });
+ assert.equal(plain.transport,'WebSocket Δ');assert.equal(plain.mode,'full');
+ assert.ok(plain.bytes>8*1024*1024&&plain.bytes<64*1024*1024);
+ assert.equal(plain.hospital,largeExpected.hospital.count);assert.equal(plain.collision,largeExpected.collision.count);
+ // Exercise the real browser decoder with invalid bounds too. Generate the
+ // large compressed body in the page, so no oversized fixture crosses IPC.
+ const bounds=await page.evaluate(async()=>{
+  const {WorldSocketClient}=await import('/world-socket.js'),client=new WorldSocketClient();
+  const rejected=async data=>{try{await client.decode(data);return null;}catch(error){return error.message;}};
+  const wire=await rejected(new ArrayBuffer(8*1024*1024+1));
+  const encoder=new TextEncoder(),chunk=new Uint8Array(64*1024).fill(120);let index=0;
+  const source=new ReadableStream({pull(controller){
+   if(index===0)controller.enqueue(encoder.encode('{"payload":"'));
+   else if(index<=1024)controller.enqueue(chunk);
+   else if(index===1025)controller.enqueue(encoder.encode('"}'));
+   else controller.close();
+   index++;
+  }});
+  const packed=await new Response(source.pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+  const originalCancel=ReadableStreamDefaultReader.prototype.cancel;let cancellations=0,decoded;
+  ReadableStreamDefaultReader.prototype.cancel=function(...args){cancellations++;return originalCancel.apply(this,args);};
+  try{decoded=await rejected(packed);}finally{ReadableStreamDefaultReader.prototype.cancel=originalCancel;}
+  // UTF-8 bytes, not UTF-16 string length, determine the plaintext bound.
+  const text=await rejected('{"payload":"'+'ä'.repeat(32*1024*1024)+'"}');
+  const healthy=await client.decode('{"ok":true}');
+  return {wire,decoded,text,cancellations,packedBytes:packed.byteLength,healthy:healthy.message};
+ });
+ assert.match(bounds.wire,/Komprimierte Weltantwort zu gross/,'compressed input remains limited to 8 MiB');
+ assert.ok(bounds.packedBytes<8*1024*1024,'decoded overflow arrives within the compressed wire bound');
+ assert.match(bounds.decoded,/Weltantwort zu gross/,'gzip expansion remains limited to 64 MiB');
+ assert.ok(bounds.cancellations>=1,'an overflowing gzip reader is canceled');
+ assert.match(bounds.text,/Weltantwort zu gross/,'multibyte plaintext is limited by UTF-8 bytes');
+ assert.deepEqual(bounds.healthy,{ok:true},'rejected input does not poison subsequent bounded decoding');
+ console.log('Browser response bounds: 8 MiB compressed input, 64 MiB gzip expansion and UTF-8 plaintext, streaming cancellation and subsequent decoding passed.');
+ console.log('Large native world transport: '+largeFull[0].plainBytes+' decoded bytes / '+largeFull[0].bytes+' gzip bytes, exact geometry samples, small deltas, full reconnect and plaintext fallback passed.');
  console.log('Real Python host ↔ browser worker: full + 12 exact deltas, gzip binary, zero steady HTTP polls, small ordered controls, lost-reply no-replay, HTTP fallback and complete reconnect state passed ('+fullBytes+' full bytes; '+Math.round(deltaBytes.reduce((a,b)=>a+b,0)/deltaBytes.length)+' mean delta bytes).');
 }catch(error){
  if(stderr)console.error(stderr);throw error;

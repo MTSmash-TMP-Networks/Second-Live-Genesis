@@ -1,6 +1,8 @@
 import {WorldSyncDecoder} from './world-sync.js';
 
-const MAX_BUFFER=65536,MAX_RESPONSE=8*1024*1024;
+// Match world_socket.py: a complete native world is larger than its wire
+// representation. Keep both decoded JSON and compressed input strictly bounded.
+const MAX_BUFFER=65536,MAX_RESPONSE=64*1024*1024,MAX_COMPRESSED_RESPONSE=8*1024*1024;
 const errorWithStatus=(message,status)=>Object.assign(Error(message),Number.isInteger(status)?{status}:{});
 
 // Used inside the network worker (or directly when workers are unavailable).
@@ -19,7 +21,7 @@ export class WorldSocketClient{
   const socket=this.socket;this.socket=null;this.generation++;
   this.decoder.reset();this.opening=null;
   if(retry){this.failures=Math.min(6,this.failures+1);this.retryAt=performance.now()+Math.min(30000,500*2**this.failures);}
-  for(const entry of this.pending.values()){clearTimeout(entry.timer);entry.reject(errorWithStatus(reason));}
+  for(const entry of this.pending.values()){clearTimeout(entry.timer);entry.reject(reason instanceof Error?reason:errorWithStatus(reason));}
   this.pending.clear();
   if(socket){socket.onclose=socket.onerror=socket.onmessage=null;try{socket.close();}catch{}}
  }
@@ -31,7 +33,7 @@ export class WorldSocketClient{
   this.opening=new Promise(resolve=>{
    let socket,settled=false,timer;
    const finish=ok=>{if(settled)return;settled=true;clearTimeout(timer);this.opening=null;resolve(ok);};
-   const failed=()=>{if(this.socket!==socket)return;this.disconnect('Weltverbindung unterbrochen; Aktion nicht automatisch wiederholt',true);finish(false);};
+   const failed=reason=>{if(this.socket!==socket)return;this.disconnect(reason instanceof Error?reason:'Weltverbindung unterbrochen; Aktion nicht automatisch wiederholt',true);finish(false);};
    try{socket=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/api/free-world/socket');}
    catch{this.retryAt=performance.now()+30000;queueMicrotask(()=>finish(false));return;}
    this.socket=socket;socket.binaryType='arraybuffer';
@@ -41,7 +43,8 @@ export class WorldSocketClient{
     try{socket.send(JSON.stringify({protocol:1,token:headers['X-SecondLive-Token']||'',gzip:typeof DecompressionStream!=='undefined'}));}
     catch{failed();}
    };
-   socket.onerror=socket.onclose=failed;
+   socket.onerror=failed;
+   socket.onclose=event=>failed(Error('Weltverbindung geschlossen (Code '+event.code+'); Aktion nicht automatisch wiederholt'));
    socket.onmessage=event=>{
     this.receiveQueue=this.receiveQueue.then(async()=>{
      if(this.socket!==socket)return;
@@ -63,23 +66,27 @@ export class WorldSocketClient{
       if(value===null)throw Error('Veraltete Weltantwort');
       pending.resolve({value,decodeMs:parsed.decodeMs+performance.now()-start,encodedBytes:parsed.bytes,
        transport:'WebSocket Δ',syncMode:wire?.worldSync===1?(wire.full?'full':'delta'):null});
-     }catch(error){pending.reject(error);failed();}
-    }).catch(()=>{failed();finish(false);});
+     }catch(error){pending.reject(error);failed(error);}
+    }).catch(error=>{failed(error);finish(false);});
    };
   });
   return this.opening;
  }
  async decode(data){
   const start=performance.now();let raw,bytes;
-  if(typeof data==='string'){raw=data;bytes=new TextEncoder().encode(data).byteLength;}
+  if(typeof data==='string'){
+   if(data.length>MAX_RESPONSE)throw Error('Weltantwort zu gross');
+   raw=data;bytes=new TextEncoder().encode(data).byteLength;
+  }
   else{
    const buffer=data instanceof ArrayBuffer?data:await data.arrayBuffer();bytes=buffer.byteLength;
-   if(bytes>MAX_RESPONSE||typeof DecompressionStream==='undefined')throw Error('Weltantwort zu gross oder unlesbar');
+   if(bytes>MAX_COMPRESSED_RESPONSE||typeof DecompressionStream==='undefined')throw Error('Komprimierte Weltantwort zu gross oder unlesbar');
    // Read a bounded decompressed stream: a broken host must not allocate an
    // unbounded JSON string, even when the compressed input itself is small.
    const reader=new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
    const decoder=new TextDecoder('utf-8',{fatal:true});let length=0;const chunks=[];
    try{for(;;){const {value,done}=await reader.read();if(done)break;length+=value.byteLength;if(length>MAX_RESPONSE)throw Error('Weltantwort zu gross');chunks.push(decoder.decode(value,{stream:true}));}chunks.push(decoder.decode());}
+   catch(error){await reader.cancel().catch(()=>{});throw error;}
    finally{reader.releaseLock();}
    raw=chunks.join('');
   }

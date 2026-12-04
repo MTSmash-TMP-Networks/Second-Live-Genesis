@@ -14,7 +14,11 @@ import struct
 
 
 MAX_MESSAGE = 16 * 1024
-MAX_RESPONSE = 8 * 1024 * 1024
+# Native hospital geometry and its collision index exceed the old 8 MiB
+# logical limit even though their gzip payload is small. Bound logical JSON
+# separately from compressed frames; both limits stay finite on the client.
+MAX_RESPONSE = 64 * 1024 * 1024
+MAX_COMPRESSED_RESPONSE = 8 * 1024 * 1024
 
 
 def _invalid_constant(_value):
@@ -55,7 +59,7 @@ class WorldSocket:
         return data
 
     def send(self, payload, opcode=1):
-        if len(payload) > MAX_RESPONSE:
+        if len(payload) > (MAX_COMPRESSED_RESPONSE if opcode == 2 else MAX_RESPONSE):
             raise SocketProtocolError('Weltantwort zu gross', 1009)
         size = len(payload)
         header = bytes((0x80 | opcode, size)) if size < 126 else (
@@ -71,7 +75,7 @@ class WorldSocket:
             raise SocketProtocolError('Weltantwort zu gross', 1009)
         if self.gzip and compress and len(payload) >= 2048:
             packed = gzip.compress(payload, compresslevel=1, mtime=0)
-            if len(packed) < len(payload):
+            if len(packed) < len(payload) and len(packed) <= MAX_COMPRESSED_RESPONSE:
                 self.send(packed, 2)
                 return len(packed)
         self.send(payload)
