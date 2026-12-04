@@ -314,7 +314,15 @@ class FreeWorld:
         for p in site['parts']:
             if p['asset']=='construction-fence' and p['hp']==0:self.village.fall_fence(p,falls.get(p['id'],1))
         self.terrain._visual_packet=None
-    def damage_construction(self,identifier,amount,fall_sign=1):
+    def persist_construction_damage(self,parts):
+        rows=[(self.construction_key,p['id'],p['hp']) for p in parts]
+        fallen=[(self.construction_key,p['id'],p['fallSign']) for p in parts if p.get('fallSign')]
+        if not rows:return
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.executemany('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',rows)
+            if fallen:db.executemany('INSERT OR REPLACE INTO construction_fall VALUES(?,?,?)',fallen)
+
+    def damage_construction(self,identifier,amount,fall_sign=1,*,persist=True):
         site=self.village.construction
         if not site or amount<=0:return False
         p=next((p for p in site['parts'] if p['id']==identifier and p['asset'] in ('construction-fence','construction-cabin') and p['hp']>0),None)
@@ -323,9 +331,7 @@ class FreeWorld:
         for part in site['colliders']:
             if part['id']==identifier:part['hp']=p['hp']
         if p['hp']==0 and p['asset']=='construction-fence':self.village.fall_fence(p,fall_sign)
-        with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('INSERT OR REPLACE INTO construction_damage VALUES(?,?,?)',(self.construction_key,identifier,p['hp']))
-            if p.get('fallSign'):db.execute('INSERT OR REPLACE INTO construction_fall VALUES(?,?,?)',(self.construction_key,identifier,p['fallSign']))
+        if persist:self.persist_construction_damage([p])
         if p['asset']=='construction-fence' and getattr(self,'maintenance',None):
             self.maintenance.damaged('construction:'+identifier,self.clock())
         self.revision+=1;return True
@@ -628,14 +634,16 @@ class FreeWorld:
         fence_ids={p['id'] for p in site['parts'] if p['asset']=='construction-fence' and p['hp']>0}
         hits=[p for p in self.village.construction_solids()
               if p['id'] in fence_ids and vehicle_solid_intersects(position,yaw,p,vehicle)]
-        changed=False
+        changed=[]
         panels={p['id']:p for p in site['parts'] if p['id'] in fence_ids}
         for part in hits:
             panel=panels[part['id']]
             normal=-(math.cos(yaw-panel['yaw']))*speed
             sign=1 if normal>=0 else -1
-            changed=self.damage_construction(part['id'],min(100,max(25,round(abs(speed)*20))),sign) or changed
-        return changed
+            if self.damage_construction(part['id'],min(100,max(25,round(abs(speed)*20))),sign,persist=False):
+                changed.append(panel)
+        if changed:self.persist_construction_damage(changed)
+        return bool(changed)
 
     def vehicle_damage_trees(self,position,yaw,speed,vehicle=None):
         if abs(speed)<3.2:return False
