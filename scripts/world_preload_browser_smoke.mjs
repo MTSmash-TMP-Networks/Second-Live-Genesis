@@ -91,11 +91,22 @@ try{
  const page=await browser.newPage({viewport:{width:390,height:844}}),pageErrors=[];
  page.on('pageerror',error=>pageErrors.push(String(error)));
  await page.goto('http://127.0.0.1:'+server.address().port+'/',{waitUntil:'networkidle'});
+ // The real HTML starts with a visible handset boot screen. This fixture
+ // deliberately substitutes the game bootstrap, so it must explicitly model
+ // successful initialization before testing focus restoration on the Start button.
+ assert.equal(await page.locator('#phone-boot').isVisible(),true);
+ assert.equal(await page.locator('#start').isVisible(),false);
  await page.evaluate(async()=>{
   const module=await import('/world-preload.js');
   globalThis.preloadTest={module,overlay:new module.WorldLoadingOverlay(document)};
-  document.getElementById('start').disabled=false;
+  const boot=document.getElementById('phone-boot');
+  document.getElementById('phone-boot-progress').value=4;
+  boot.setAttribute('aria-busy','false');boot.hidden=true;
+  const start=document.getElementById('start');start.disabled=false;start.focus();
  });
+ assert.equal(await page.locator('#phone-boot').isVisible(),false);
+ assert.equal(await page.locator('#start').isVisible(),true);
+ assert.equal(await page.evaluate(()=>document.activeElement?.id),'start');
  const visible=selector=>page.locator(selector).isVisible();
  const focused=()=>page.evaluate(()=>document.activeElement?.id);
  const metrics=()=>page.evaluate(()=>({progress:document.getElementById('world-loading-progress').position,busy:document.getElementById('world-loading').getAttribute('aria-busy')}));
