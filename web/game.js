@@ -1593,7 +1593,7 @@ function freePoll(){
   if(fullDue)applyFreeSnapshot(s,result);
   else if(result.life===s.life){
    if(result.corrected){const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]];const old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});$('notice').textContent='Position korrigiert';}
-   s.peers=result.peers||[];freeView.syncRemotePlayers(s.peers.filter(p=>!p.vehicle));
+   const poses=new Map((result.peers||[]).map(p=>[p.slot,p]));s.peers=(s.peers||[]).filter(p=>poses.has(p.slot)).map(p=>{const pose=poses.get(p.slot);return pose.life===p.life?{...p,...pose}:p;});freeView.syncRemotePlayers(s.peers.filter(p=>!p.vehicle));
   }else s.lastPollAt=-Infinity;
  }).catch(e=>{
   if(freeState!==s)return;
