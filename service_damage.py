@@ -41,6 +41,14 @@ class ServiceDamage:
         from free_traffic import SolidIndex
         self._hit_index=SolidIndex({'bounds':part['bounds'],'service':service,'part':part}
                                    for service,part in self.parts())
+        self._hit_topology=self.hit_topology()
+
+    def hit_topology(self):
+        # O(services) topology check: damage/repair changes HP in-place, while
+        # a rebuilt station/interior may replace the underlying lists.
+        return tuple((id(s.station['parts']),len(s.station['parts']),
+                      id(getattr(s,'interior_parts',None)),len(getattr(s,'interior_parts',())))
+                     for s in self.services())
 
     def services(self):
         return [s for s in (self.world.traffic.service,self.world.medical) if s and s.station]
@@ -64,6 +72,12 @@ class ServiceDamage:
     def hit_test(self,origin,direction,limit,ray_box):
         from village_structure import prism_ray
         best=(math.inf,None,None,None)
+        topology=self.hit_topology()
+        if topology!=self._hit_topology:
+            from free_traffic import SolidIndex
+            self._hit_index=SolidIndex({'bounds':part['bounds'],'service':service,'part':part}
+                                       for service,part in self.parts())
+            self._hit_topology=topology
         # Broad-phase X/Z boxes can reject almost the whole hospital
         # without altering exact piece-level ray geometry or damage rules.
         # Unbounded callers retain the original full-scan semantics.
