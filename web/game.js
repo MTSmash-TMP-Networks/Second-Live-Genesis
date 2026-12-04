@@ -1166,7 +1166,15 @@ function freeRepairTarget(s,whole=false){
  // when the authoritative service/hospital snapshot changes. Only nearby
  // cells are considered by the 100ms interaction hint / repair ray.
  let cache=s.repairPartsCache;
- if(!cache||cache.hospital!==s.hospital||cache.station!==s.serviceStation){
+ const rooms=s.hospital?.interior||[];
+ const sourcesCurrent=cache?.roomSources?.length===rooms.length&&
+  cache.roomSources.every((a,i)=>a.row===rooms[i]&&a.parts===rooms[i].parts&&
+   a.structureParts===rooms[i].structureParts&&
+   a.partsLength===(rooms[i].parts?.length||0)&&
+   a.structureLength===(rooms[i].structureParts?.length||0));
+ if(!cache||cache.hospital!==s.hospital||cache.station!==s.serviceStation||
+    !sourcesCurrent||cache.hospitalPartLength!==(s.hospital?.parts?.length||0)||
+    cache.stationPartLength!==(s.serviceStation?.parts?.length||0)){
   const rows=[...(s.serviceStation?.parts||[]),...(s.hospital?.parts||[]),
    ...(s.hospital?.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])]),
    ...(s.hospital?.interiorArchitecture||[])];
@@ -1180,7 +1188,11 @@ function freeRepairTarget(s,whole=false){
      indices.push(i);bins.set(key,indices);
     }
   }
-  cache=s.repairPartsCache={hospital:s.hospital,station:s.serviceStation,rows,bins,cell};
+  cache=s.repairPartsCache={hospital:s.hospital,station:s.serviceStation,rows,bins,cell,
+   hospitalPartLength:s.hospital?.parts?.length||0,
+   stationPartLength:s.serviceStation?.parts?.length||0,
+   roomSources:rooms.map(row=>({row,parts:row.parts,structureParts:row.structureParts,
+    partsLength:row.parts?.length||0,structureLength:row.structureParts?.length||0}))};
  }
  const serviceRows=cache.rows,serviceIndices=new Set();
  const cell=cache.cell;
