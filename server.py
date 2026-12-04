@@ -72,7 +72,10 @@ def hotel_tv_config(video_id,media_url=None,screen=None):
         if port is not None and not 1<=port<=65535:return result
         origin='https://'+u.hostname+((':'+str(port)) if port and port!=443 else '')
         if u.netloc.lower() not in (origin.removeprefix('https://'),u.hostname+':443'):return result
-        rect=json.loads(screen or 'null')
+        if not screen:
+            result.update(directMedia=media_url,mediaOrigin=origin,autoScreen=True)
+            return result
+        rect=json.loads(screen)
         if not isinstance(rect,list) or len(rect)!=6 or not all(type(v) in (float,int) and math.isfinite(v) for v in rect):return result
         x,y,z,w,h,yaw=rect
         if not (-.85<=x<=.85 and 0<=y<=1.4 and -.3<=z<=.3 and .15<=w<=1.6 and .1<=h<=1.2 and abs(yaw)<=2*math.pi):return result
@@ -82,8 +85,18 @@ def hotel_tv_config(video_id,media_url=None,screen=None):
     return result
 
 
+# Low-bitrate public-domain NASA footage; progressive video, not a live news feed.
+DEFAULT_TV_MEDIA='https://upload.wikimedia.org/wikipedia/commons/transcoded/e/e6/Look_Back_at_Earth_with_NASA_Astronaut_Andrew_Morgan.webm/Look_Back_at_Earth_with_NASA_Astronaut_Andrew_Morgan.webm.240p.vp9.webm'
+
 def configured_hotel_tv():
-    return hotel_tv_config(os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID'),os.environ.get('SECOND_LIVE_TV_MEDIA_URL'),os.environ.get('SECOND_LIVE_TV_SCREEN'))
+    video_id=os.environ.get('SECOND_LIVE_TV_YOUTUBE_ID')
+    media=os.environ.get('SECOND_LIVE_TV_MEDIA_URL')
+    screen=os.environ.get('SECOND_LIVE_TV_SCREEN')
+    config=hotel_tv_config(video_id,media,screen)
+    if not media:
+        config.update(directMedia=DEFAULT_TV_MEDIA,mediaOrigin='https://upload.wikimedia.org',
+                      autoScreen=True,loop=True,channel='NASA - Erde aus dem All (Aufzeichnung)')
+    return config
 
 
 def clean_location(value):
@@ -500,7 +513,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.15.89"
+        server_version = "SecondLive/0.15.90"
 
         def log_message(self, fmt, *args):
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -903,7 +916,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.89", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.90", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):

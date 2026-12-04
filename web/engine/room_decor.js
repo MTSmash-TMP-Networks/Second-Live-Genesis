@@ -148,6 +148,49 @@ export function fitOriginalHotelFurniture(model,id){
  const root=new THREE.Group();root.name='Original hotel / '+id;root.add(fitted.root);
  root.updateMatrixWorld(true);return root;
 }
+// Locate the picture mesh in the metric-fitted original, independent of room pose.
+export function findHotelTVScreen(root,diagnostics=null){
+ if(!root)return null;
+ root.updateWorldMatrix(true,true);
+ const inverse=root.matrixWorld.clone().invert(),candidates=[];
+ const v=[new THREE.Vector3(),new THREE.Vector3(),new THREE.Vector3()],edge1=new THREE.Vector3(),edge2=new THREE.Vector3(),normal=new THREE.Vector3();
+ root.traverse(o=>{
+  if(!o.isMesh||!o.geometry?.attributes?.position)return;
+  const g=o.geometry,positions=g.attributes.position,index=g.index;
+  const matrix=inverse.clone().multiply(o.matrixWorld);
+  const materials=Array.isArray(o.material)?o.material:[o.material];
+  const groups=g.groups.length?g.groups:[{start:0,count:index?index.count:positions.count,materialIndex:0}];
+  for(const group of groups){
+   const mat=materials[group.materialIndex||0],names=(o.name+' '+(mat?.name||'')+' '+(o.parent?.name||'')).toLowerCase();
+   const named=/screen|picture|display/.test(names),faces=new Map();
+   for(let i=group.start;i+2<Math.min(group.start+group.count,index?index.count:positions.count);i+=3){
+    for(let j=0;j<3;j++)v[j].fromBufferAttribute(positions,index?index.getX(i+j):i+j).applyMatrix4(matrix);
+    edge1.subVectors(v[1],v[0]);edge2.subVectors(v[2],v[0]);normal.crossVectors(edge1,edge2);
+    const area=normal.length()/2;if(area<1e-8||Math.abs(normal.z)/(2*area)<.97)continue;
+    // Tevy front faces +Z; room fitting rotates the TV by pi.
+    if(normal.z>=0)continue;
+    const z=(v[0].z+v[1].z+v[2].z)/3;
+    if(Math.max(...v.map(q=>Math.abs(q.z-z)))>.004)continue;
+    const key=Math.round(z*500);let f=faces.get(key);
+    if(!f){f={minX:Infinity,maxX:-Infinity,minY:Infinity,maxY:-Infinity,z,area:0};faces.set(key,f);}
+    for(const q of v){f.minX=Math.min(f.minX,q.x);f.maxX=Math.max(f.maxX,q.x);f.minY=Math.min(f.minY,q.y);f.maxY=Math.max(f.maxY,q.y);}
+    f.area+=area;
+   }
+   for(const f of faces.values()){
+    const w=f.maxX-f.minX,h=f.maxY-f.minY,cy=(f.minY+f.maxY)/2;
+    if(w<.3||h<.15)continue;
+    diagnostics?.push({mesh:o.name,material:mat?.name,w,h,cy,z:f.z,coverage:f.area/(w*h)});
+    if(w<.45||w>1.61||h<.22||h>1.0||cy<.50||w/h<1.35||w/h>2.4||f.area/(w*h)<.60)continue;
+    const dark=(mat?.color?.getHex()??0xffffff)<0x555555;
+    // Named picture surfaces outrank cabinet panels; higher and more
+    // screen-shaped faces outrank unrelated horizontal cabinet doors.
+    const score=(named?10:0)+(dark?1:0)+cy*3-Math.abs(w/h-16/9)*3;
+    candidates.push({screen:[(f.minX+f.maxX)/2,cy,f.z-.001,w*.98,h*.98,Math.PI],score});
+   }
+  }
+ });
+ candidates.sort((a,b)=>b.score-a.score);return candidates[0]?.screen||null;
+}
 export async function buildRoomDecor(r,_manifest,_path,_loader){
  const g=new THREE.Group();g.name='Hotel bedroom';r.staticGroup.add(g);rug(r,g);
  for(const [id,slot] of Object.entries(DECOR)){

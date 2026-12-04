@@ -1,8 +1,13 @@
 # Second Live – World Genesis
 
-**v0.15.89 · Browsercache, kompakte Weltsynchronisierung und lokale Fahrzeugvorhersage**
+**v0.15.90 · Taxi-Mitfahrt und 3D-Hotel-TV**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.15.90
+
+- Das Taxi am Werkstatt-Stellplatz nimmt Fahrgäste auf, plant die Ausfahrt zur nächsten erreichbaren Fahrspur und übernimmt die Fahrt zum gewählten Haltepunkt. Bewegte Taxis werden gerufen; andere Spieler behalten beim Mitfahren die Kontrolle über ihr Fahrzeug.
+- Der Hotel-TV verwendet die eigene Bildfläche des Originalmodells und lädt standardmäßig frei verfügbares NASA-Videomaterial in 240p direkt im Browser. Eigene kompatible HTTPS-Medienquellen bleiben möglich.
 
 ## Neu in 0.15.89
 
@@ -825,12 +830,12 @@ Im virtuellen Smartphone unter **3D-Modelle** können angemeldete Spieler statis
 
 ## Hotel-TV (experimentell)
 
-Im Hotelzimmer auf den Fernseher bzw. das TV-Lowboard schauen und E drücken (Touch: Fernseher). G hebt das Möbel weiterhin auf. Der offizielle YouTube-Player öffnet sich erst nach ausdrücklicher Bestätigung. Ausschalten oder Tab-Wechsel entfernt den iframe vollständig; keine externe Anfrage im normalen Spielbetrieb. Ohne konfigurierten Video-ID gibt es nur Links zum offiziellen ntv-Angebot.
+Im Hotelzimmer auf den Fernseher bzw. das TV-Lowboard schauen und E drücken (Touch: Fernseher). G hebt das Möbel weiterhin auf. Der offizielle YouTube-Player öffnet sich erst nach ausdrücklicher Bestätigung. Ausschalten oder Tab-Wechsel entfernt den iframe vollständig; keine externe Anfrage im normalen Spielbetrieb. Ohne eigene Medienquelle spielt der 3D-Fernseher auf seiner UV-gemappten Original-Bildschirmfläche ein frei verfügbares NASA-Video (Aufzeichnung in Dauerschleife, 240p) von Wikimedia Commons ab. Kein Live-Nachrichtensender; der Abruf erfolgt erst nach dem Einschalten direkt durch den Browser. Quelle: https://commons.wikimedia.org/wiki/File:Look_Back_at_Earth_with_NASA_Astronaut_Andrew_Morgan.webm
 
 Betreiber können in der bestehenden `.env` die Variable `SECOND_LIVE_TV_YOUTUBE_ID` auf die elfstellige ID eines aktuell sendenden, für diesen Einsatz zulässigen und einbettbaren Videos setzen und den Container mit `docker compose up -d --force-recreate` neu erstellen (kein Image-Neubau nötig). Es wird keine beliebige URL akzeptiert, keine YouTube-Quelle extrahiert, kein Stream vom Spielserver weiterverteilt und kein fremder Player überdeckt. Der Streamanbieter bestimmt Verfügbarkeit, geografische Einschränkungen, Ton und Werbeeinblendungen. Eine permanente YouTube-Live-ID von ntv ist nicht bestätigt. Offizieller 24h-Stream: https://www.n-tv.de/mediathek/livestream/24-Stunden-ntv-Livestream-article9511936.html .
 
-Der Modus ist ein TV-Ansichtsfenster, noch kein frei sichtbarer 3D-Videotextur-Fernseher. Dafür ist später eine vom Sender freigegebene, technisch geeignete Medienquelle erforderlich; für kommerzielles Product Placement vorab Nutzungsrechte klären.
+Der YouTube-Modus ist weiterhin ein separates Ansichtsfenster. Der direkte Videomodus hingegen verwendet die Original-Bildschirmfläche des Fernsehers. Für externe Live-Sender müssen Quelle, CORS und Nutzungsrechte geeignet sein.
 
 ### Optionaler 3D-Fernseher (nur freigegebene direkte Medienquelle)
 
-`SECOND_LIVE_TV_MEDIA_URL` bezeichnet eine vom Betreiber freigegebene direkte HTTPS-Videoquelle, die der Browser nativ abspielen kann und die CORS für die Spiel-Origin erlaubt. Kein YouTube-Watch-Link, kein Stream-Extractor und kein serverseitiger Proxy. `SECOND_LIVE_TV_SCREEN` ist ein JSON-Array [x,y,z,breite,höhe,yaw] in Metern und Radiant relativ zum Fußpunkt des gefitteten TV-Modells; die Werte sind am Originalmodell zu messen, keine unbestätigte Standardposition. Erst wenn beide gültig sind, kann die 3D-Videoquelle ausdrücklich aktiviert werden. Das Bild folgt dem bewegbaren Modell; der Ton wird abhängig von der Spielerentfernung und der Audio-Einstellung geregelt. Bei Raumwechsel, Beschädigung bis HP 0, Aufheben, Tab-Wechsel oder erneutem E wird der Decoder vollständig beendet. Eine echte ntv-Quelle und deren kommerzielle Nutzungsfreigabe sind nicht Bestandteil dieses Patches. HLS/DASH ohne native Browser-Unterstützung erfordert einen separat geprüften Player.
+`SECOND_LIVE_TV_MEDIA_URL` bezeichnet eine vom Betreiber freigegebene direkte HTTPS-Videoquelle, die der Browser nativ abspielen kann und die CORS für die Spiel-Origin erlaubt. Kein YouTube-Watch-Link, kein Stream-Extractor und kein serverseitiger Proxy. `SECOND_LIVE_TV_SCREEN` ist ein JSON-Array [x,y,z,breite,höhe,yaw] in Metern und Radiant relativ zum Fußpunkt des gefitteten TV-Modells; die Werte sind optional am Originalmodell zu messen. Ohne Rechteck wird die separate Original-Bildschirmfläche automatisch erkannt. Wenn die Medienquelle gültig ist, kann die 3D-Videoquelle ausdrücklich aktiviert werden. Das Bild folgt dem bewegbaren Modell; der Ton wird abhängig von der Spielerentfernung und der Audio-Einstellung geregelt. Bei Raumwechsel, Beschädigung bis HP 0, Aufheben, Tab-Wechsel oder erneutem E wird der Decoder vollständig beendet. Eine echte ntv-Quelle und deren kommerzielle Nutzungsfreigabe sind nicht Bestandteil dieses Patches. HLS/DASH ohne native Browser-Unterstützung erfordert einen separat geprüften Player.

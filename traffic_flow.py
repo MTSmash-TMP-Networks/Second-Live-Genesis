@@ -51,7 +51,7 @@ class TrafficFlow:
                 arm=arm_for([before[0]-x,before[1]-z],arms)
                 self.routes[i].append({'junction':j,'d':d,'arm':arm})
     def info(self,c):
-        if not c.get('npc') or c.get('parked') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
+        if not c.get('npc') or c.get('parked') or c.get('taxiDeparture') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
         index=c['route'];route=self.traffic.routes[index]
         rows=[(signed_distance(route,c['d'],r['d']),r) for r in self.routes[index]]
         rows=[(d,r) for d,r in rows if -CLEAR<=d<=APPROACH]
@@ -202,7 +202,7 @@ class TrafficFlow:
         return False
     def blocked_pass(self,world,c,step,parts):
         c.update(speed=0.,brake=True,passBlocked=c.get('passBlocked',0.)+step)
-        if c['passBlocked']<=4. or c.get('passRetreat'):return True
+        if c.get('taxiDeparture') or c['passBlocked']<=4. or c.get('passRetreat'):return True
         retreat=[];prev=c['position']
         for rd,rp,ra in reversed(c.get('passTrail',[])):
             if gap(prev,rp)<.025:continue
@@ -229,7 +229,7 @@ class TrafficFlow:
             c['d']=d%self.traffic.routes[c['route']].length;path.pop(0)
             if not c.get('passRetreat'):c['passTrail'].append((c['d'],c['position'][:],c['yaw']))
             if not path:
-                c.pop('passPath',None);c.pop('passTrail',None);c['indicator']=0
+                c.pop('passPath',None);c.pop('passTrail',None);c.pop('taxiDeparture',None);c['indicator']=0
             return True
         v=min(distance,(2.3 if reverse else 4.5)*step)
         next_p=[p[i]+(q[i]-p[i])*v/distance for i in range(3)]

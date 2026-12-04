@@ -1203,7 +1203,7 @@ class Traffic:
                 self.cars.pop(key,None)
     @staticmethod
     def taxi_available(c):
-        return bool(c.get('kind')=='taxi' and c.get('npc') and not c.get('parked') and
+        return bool(c.get('kind')=='taxi' and c.get('npc') and (not c.get('parked') or c.get('id')=='car-11') and
                     not c.get('owner') and not c.get('passenger') and not c.get('passPath') and not c.get('eventTaxi') and
                     not c.get('eventDriver') and not c.get('driverFlee') and not c.get('driverAway') and
                     c.get('driverHp',100)>0 and c.get('hp',0)>0 and c.get('fireAt') is None and
@@ -1219,14 +1219,15 @@ class Traffic:
         need(not c.get('passenger') and not c.get('eventPassenger'),'Beifahrersitz besetzt')
         need(c['hp']>0 and c.get('fireAt') is None and c.get('sinkingAt') is None and
              not c.get('towed') and not c.get('serviceState'),'Fahrzeug nicht verfuegbar')
-        need(self.in_reach(c,row['position']),'Fahrzeug ausser Reichweite')
+        hailing=taxi and abs(c['speed'])>.5
+        need(self.in_reach(c,row['position']) or hailing and math.dist(c['position'],row['position'])<=6.,'Fahrzeug ausser Reichweite')
         static=self.static(world)
         for j in range(1,6):
             q=[row['position'][k]+(c['position'][k]-row['position'][k])*j/6 for k in range(3)]
             q[1]=self.terrain.height(q[0],q[2])
             b,s=world.body_box(q)
             need(not any(prism_overlap(b,s,part) for part in static),'Zugang zum Fahrzeug blockiert')
-        if taxi and abs(c['speed'])>.5:
+        if hailing:
             c['taxiHailUntil']=now+12.
             return 'Taxi haelt an - erneut E zum Einsteigen'
         need(abs(c['speed'])<=.5 and not c.get('airborne'),'Warte bis das Fahrzeug anhaelt')
@@ -1236,6 +1237,53 @@ class Traffic:
                    stance='walk',weapon=None,move_at=now)
         return 'Taxi - Ziel auf der Karte waehlen' if taxi else 'Als Beifahrer eingestiegen'
 
+    def taxi_departure_plan(self,world,c):
+        """Use the actual hotel access road before joining an NPC traffic loop."""
+        p=c['position'];yaw=c['yaw'];static=self.static(world)
+        parking=(self.service.station or {}).get('taxiParking') if self.service else None
+        road=next((r for r in self.terrain.doc.get('roads',[]) if r['id']=='hotel-south'),None)
+        if not parking or not road:return None
+        entry=parking['entry'];points=road['points']
+        # The stand is east of a north/south road. Join the northbound
+        # right-hand lane and follow that road to the hotel-link junction.
+        junction=min(points,key=lambda q:q[1]);lane_x=junction[0]+1.55
+        candidates=[]
+        for index,route in enumerate(self.routes):
+            for d in range(0,int(route.length),2):
+                x,z,a=route.sample(d)
+                if z>junction[1]+3. or abs(x-lane_x)>9. or abs(wrap(a))>1.0:continue
+                dist=math.hypot(x-lane_x,z-junction[1])
+                if dist<=25.:candidates.append((dist,index,d,x,z,a))
+        candidates.sort()
+        def curve(path,start,a,end,b,d,lead1,lead2):
+            distance=math.hypot(end[0]-start[0],end[2]-start[2])
+            n=max(4,math.ceil((distance+lead1+lead2)/.35))
+            ctrl1=[start[0]-math.sin(a)*lead1,start[2]-math.cos(a)*lead1]
+            ctrl2=[end[0]+math.sin(b)*lead2,end[2]+math.cos(b)*lead2]
+            prev=start;prev_yaw=a
+            for i in range(1,n+1):
+                t=i/n;u=1-t
+                x=u**3*start[0]+3*u*u*t*ctrl1[0]+3*u*t*t*ctrl2[0]+t**3*end[0]
+                z=u**3*start[2]+3*u*u*t*ctrl1[1]+3*u*t*t*ctrl2[1]+t**3*end[2]
+                angle=b if i==n else math.atan2(prev[0]-x,prev[2]-z)
+                q=[x,self.terrain.height(x,z)+.085,z]
+                if abs(wrap(angle-prev_yaw))>.45 or self.occupied(world,c,q,angle,static,walkers=False):return False
+                path.append((d,q,angle,False));prev=q;prev_yaw=angle
+            return True
+        for _,index,d,x,z,a in candidates[:24]:
+            for turn in (6.,8.,10.):
+                join=[lane_x,0.,entry[2]-turn]
+                middle=[lane_x,0.,max(z+8.,junction[1]+5.)]
+                if middle[2]>=join[2]:continue
+                path=[]
+                if not curve(path,p,yaw,join,0.,d,max(3.,p[0]-lane_x-5.),turn*.55):continue
+                length=join[2]-middle[2]
+                if not curve(path,join,0.,middle,0.,d,length/3,length/3):continue
+                dist=math.hypot(x-middle[0],z-middle[2])
+                if not curve(path,middle,0.,[x,0.,z],a,d,dist/3,dist/3):continue
+                return index,d,path
+        return None
+
     def taxi_destination(self,world,player,row,data,now):
         c=self.get(row)
         need(c is not None and row.get('vehicleRole')=='passenger' and c.get('passenger')==player and
@@ -1243,11 +1291,14 @@ class Traffic:
              not c.get('fireAt') and not c.get('towed') and not c.get('serviceState'),'Kein verfuegbares NPC-Taxi')
         target=data.get('destination')
         need(isinstance(target,list) and len(target)==2 and all(type(v) in (float,int) and math.isfinite(v) and abs(v)<=150 for v in target),'Ungueltiges Taxiziel')
-        route=self.routes[c['route']]
+        departure=self.taxi_departure_plan(world,c) if c.get('parked') else None
+        if c.get('parked'):need(departure is not None,'Taxiausfahrt blockiert - bitte erneut versuchen',409)
+        route_index,start_d=(departure[0],departure[1]) if departure else (c['route'],c['d'])
+        route=self.routes[route_index]
         # Existing traffic loops; choose a legal forward stop with a free exit.
         best=None
         for meters in range(3,max(4,int(route.length)),2):
-            d=(c['d']+meters)%route.length;x,z,yaw=route.sample(d)
+            d=(start_d+meters)%route.length;x,z,yaw=route.sample(d)
             distance=math.hypot(x-target[0],z-target[1])
             score=distance+meters*.005
             if best is not None and score>=best[0]:continue
@@ -1257,6 +1308,9 @@ class Traffic:
             if self.safe_exit(world,probe,player) is None:continue
             best=(score,d,x,z,distance)
         need(best is not None and best[4]<=55.,'Kein erreichbarer Haltepunkt auf dieser Taxiroute')
+        if departure:
+            index,d,path=departure
+            c.update(route=index,d=d,parked=False,taxiDeparture=True,passPath=path,passSide=0,passSince=now,passBlocked=0.,passRetreat=False,passTrail=[(d,c['position'][:],c['yaw'])])
         c.update(taxiDropoffD=best[1],taxiDestination=[best[2],best[3]],taxiWait=False)
         return 'Taxiziel gesetzt'
 

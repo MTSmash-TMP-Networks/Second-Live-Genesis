@@ -16,7 +16,7 @@ import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEnt
 import {createHash} from 'node:crypto';
 import {buildHospitalInterior} from './hospital_layout.mjs';
 import {measureHospitalShell,measureHospitalFloorSeals,prepareHospitalStairs,measureHospitalModuleFloor,hospitalModuleColliders} from './hospital_shell.js';
-import {fitOriginalHotelFurniture} from './room_decor.js';
+import {fitOriginalHotelFurniture,findHotelTVScreen} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
 const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -522,6 +522,7 @@ for(const [id,key,source,budget] of [
  assert.ok(size.every((v,i)=>Number.isFinite(v)&&v>slot.s[i]*.80&&v<=slot.s[i]+.002),key+' original does not match collider '+size);
  assert.ok(Math.abs(bounds.min.x+bounds.max.x)<.004&&Math.abs(bounds.min.z+bounds.max.z)<.004,key+' off-centre footprint');
  assert.ok(visibleCount(fitted)>0,key+' empty mesh');
+ if(id==='tv_stand'){const candidates=[],screen=findHotelTVScreen(fitted,candidates);assert.ok(Array.isArray(screen)&&screen.length===6&&screen.every(Number.isFinite),'Original TV picture surface missing: '+JSON.stringify(candidates));console.log('Original TV picture surface:',screen);}
  console.log('Original hotel furniture verified:',key,record.triangles,'triangles',fmt(size));
 }
 console.log('Original model geometry checked:',count,'/ 7 building sources. Missing files are reported by HTTP model-delivery CI.');

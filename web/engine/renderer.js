@@ -17,7 +17,7 @@ import { WALLS, floorSupported } from './wall_layout.js';
 import { inspectHand, poseContactHand } from './avatar_hands.js';
 export { WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell } from './wall_layout.js';
 import { isolateDisplayProp } from './display_prop.js';
-import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture } from './room_decor.js';
+import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture, findHotelTVScreen } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
 import { HOTEL_LAYOUT, hotelMaterials, applyPhotoMaterials, createHotelModel } from './hotel_room.js';
 export { HOTEL_LAYOUT };
@@ -675,14 +675,16 @@ export class RoomRenderer {
   }
   startHotelVideo(video,screen){
     const root=this.models.tv_stand?.root;
-    if(!root||!Array.isArray(screen)||screen.length!==6||!screen.every(Number.isFinite))return false;
+    if(!root)return false;
     this.stopHotelVideo();
+    if(screen==null)screen=findHotelTVScreen(root);
+    if(!Array.isArray(screen)||screen.length!==6||!screen.every(Number.isFinite))return false;
     const [x,y,z,w,h,yaw]=screen,texture=new THREE.VideoTexture(video);texture.colorSpace=THREE.SRGBColorSpace;
     const geometry=new THREE.PlaneGeometry(w,h),material=new THREE.MeshBasicMaterial({map:texture,toneMapped:false,side:THREE.FrontSide});
     const mesh=new THREE.Mesh(geometry,material);mesh.name='Authorized hotel TV screen';mesh.position.set(x,y,z);mesh.rotation.y=yaw;
     mesh.raycast=()=>{};root.add(mesh);this.hotelVideo={mesh,texture,geometry,material};return true;
   }
-  stopHotelVideo(){const e=this.hotelVideo;if(!e)return;e.mesh.removeFromParent();e.texture.dispose();e.geometry.dispose();e.material.dispose();this.hotelVideo=null;}
+  stopHotelVideo(){const e=this.hotelVideo;if(!e)return;if(e.original)e.mesh.material=e.original;else{e.mesh.removeFromParent();e.geometry.dispose();}e.texture.dispose();e.material.dispose();this.hotelVideo=null;}
   begin(){this.cursor=0;for(const m of Object.values(this.models))m.root.visible=false;for(const m of Object.values(this.contactShadows))m.visible=false;}
   chipGeometry(variant){
     const k=(variant||0)%4;if(!this.chipGeometries.has(k)){
