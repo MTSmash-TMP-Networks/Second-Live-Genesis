@@ -66,6 +66,26 @@ class SimulationBroadphaseTests(unittest.TestCase):
                 self.assertEqual(p['hp'],75)
                 self.assertEqual(db.execute('SELECT hp FROM service_parts WHERE id=?',(damage.key(service,p),)).fetchone()[0],75)
 
+    def test_vehicle_fence_contacts_batch_persisted_damage(self):
+        world=self.world
+        parts=[{'id':'unit-fence-a','asset':'construction-fence','hp':100,'yaw':0.},
+               {'id':'unit-fence-b','asset':'construction-fence','hp':100,'yaw':0.}]
+        world.village.construction={'parts':parts,'colliders':[dict(p) for p in parts]}
+        world.construction_key='unit-test'
+        with sqlite3.connect(world.path) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS construction_damage(site TEXT,id TEXT,hp INTEGER,PRIMARY KEY(site,id))')
+            db.execute('CREATE TABLE IF NOT EXISTS construction_fall(site TEXT,id TEXT,sign INTEGER,PRIMARY KEY(site,id))')
+        with patch('free_world.vehicle_solid_intersects',return_value=True), \
+             patch.object(world.maintenance,'damaged'), \
+             patch.object(world,'persist_construction_damage',wraps=world.persist_construction_damage) as write:
+            self.assertTrue(world.vehicle_damage_construction([0,0,0],0.,3.))
+        self.assertEqual(write.call_count,1)
+        with sqlite3.connect(world.path) as db:
+            for p in parts:
+                self.assertEqual(p['hp'],40)
+                self.assertEqual(db.execute('SELECT hp FROM construction_damage WHERE site=? AND id=?',
+                                            ('unit-test',p['id'])).fetchone()[0],40)
+
     def test_distant_car_does_not_scan_unrelated_hospital_parts(self):
         damage=self.world.service_damage
         # The existing index should reject the entire hospital, so the exact
