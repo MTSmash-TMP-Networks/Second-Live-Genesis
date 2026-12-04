@@ -1344,6 +1344,27 @@ console.log('Vehicle resident original models, distance visibility and own-car p
  assert.ok(shell.geometry.attributes.position.array.some((v,i)=>Math.abs(v-original[i])>.1));
  applyVehicleDamage(a.model,{hp:100,damage:[0,0,0,0]});
  assert.deepEqual(shell.geometry.attributes.position.array,original);
+ // Production uses bounded progressive damage, while the established
+ // offline damage helper remains synchronous for exact consistency.
+ traffic.sync([{...row,id:'dent-test',kind:'sedan',color:'#aa3322',hp:100},
+  {...row,id:'dent-progress',kind:'sedan',color:'#22aa33',hp:100}]);
+ const progress=traffic.cars.get('dent-progress').model;
+ const bonnet=progress.root.getObjectByName('Curved bonnet and body crown');
+ const before=bonnet.geometry.attributes.position.array.slice();
+ const damaged={hp:30,damage:[100,0,0,0],condition:'normal'};
+ let frames=0;
+ do{applyVehicleDamageProgressive(progress,damaged,vehicleDent,.08);frames++;}
+ while(progress.damageKey!=='30:100:0:0:0:normal'&&frames<10000);
+ assert.ok(frames>1&&frames<10000,'Vehicle first crash is spread across short frame budgets');
+ assert.ok(bonnet.geometry.attributes.position.array.some((v,i)=>Math.abs(v-before[i])>.1),
+  'Every original damaged body mesh must still be physically deformed');
+ const repair={hp:100,damage:[0,0,0,0],condition:'normal'};
+ frames=0;
+ do{applyVehicleDamageProgressive(progress,repair,vehicleDent,.08);frames++;}
+ while(progress.damageKey!=='100:0:0:0:0:normal'&&frames<10000);
+ assert.ok(frames<10000,'Vehicle repair must eventually finish');
+ assert.deepEqual(bonnet.geometry.attributes.position.array,before,
+  'Progressive vehicle repair restores every original model vertex');
  traffic.clear();
 }
 console.log('Vehicle timestamp interpolation, regional deformation and repair verified');
@@ -1558,6 +1579,7 @@ console.log('City front-door orientation preserves the original door; sign-ancho
 // Source-shaped synthetic meshes: validate separate signal phases, foot
 // anchoring, front direction and the existing streetlight pool.
 import {prepareTrafficSignal,applyTrafficSignal,prepareStreetLamp,batchStreetLamps,setStreetLampNight,signalColor} from './street_models.js';
+import {applyVehicleDamageProgressive} from './vehicle_damage_progressive.js';
 {
  const make=(root,name,size,pos,color,glow=false)=>{
   const m=new THREE.MeshStandardMaterial({color,emissive:glow?color:0,emissiveIntensity:glow?1:0});
@@ -1600,6 +1622,19 @@ import {prepareTrafficSignal,applyTrafficSignal,prepareStreetLamp,batchStreetLam
  roads.lampTemplate=lampTemplate;roads.set([{x:-65,z:-30,w:7,d:57,kind:'street'}]);
  assert.equal(roads.lights.length,8);assert.ok(!roads.lampFallbackRoot.visible);
  assert.ok(roads.lampModelRoot.children.every(m=>m.isInstancedMesh&&m.count===8));
+ const stableBatches=roads.lampModelRoot.children.slice();
+ const intactLamp=stableBatches.find(m=>!m.userData.streetLampFallen);
+ const brokenLamp=stableBatches.find(m=>m.userData.streetLampFallen);
+ assert.ok(intactLamp&&brokenLamp&&!brokenLamp.visible);
+ const matrix=new THREE.Matrix4();
+ roads.setDamage({'lamp:0':0});assert.deepEqual(roads.lampModelRoot.children,stableBatches,
+  'Driving into a lamp cannot reconstruct the complete world streetlight batch');
+ intactLamp.getMatrixAt(0,matrix);assert.equal(matrix.determinant(),0,'Destroyed lamp disappears from intact instance');
+ brokenLamp.getMatrixAt(0,matrix);assert.ok(Math.abs(matrix.determinant())>.1&&brokenLamp.visible,'Fallen original model is shown');
+ intactLamp.getMatrixAt(1,matrix);assert.ok(Math.abs(matrix.determinant())>.1,'Nearby intact lamp is unaffected');
+ roads.setDamage({});assert.deepEqual(roads.lampModelRoot.children,stableBatches);
+ intactLamp.getMatrixAt(0,matrix);assert.ok(Math.abs(matrix.determinant())>.1,'Repair brings original lamp upright');
+ assert.equal(brokenLamp.visible,false,'No fallen lamps still render after repair');
  roads.setNight(1,{x:-65,z:-30});assert.ok(roads.lightPool.every(l=>l.intensity>0));
  roads.clear();assert.equal(roads.lampModelRoot.children.length,0);assert.equal(roads.lightPool.length,8);cube.dispose();
  assert.equal(signalColor('yellow backplate',[1,.8,0]),null);
