@@ -1666,8 +1666,8 @@ function freeControlPoll(s,now){
  const stop=payload.handbrake&&!s.controlHandbrake||payload.drive[0]===0&&s.controlThrottle!==0;
  if(!stop&&now-(s.controlSentAt??-Infinity)<50)return;
  s.controlKey=key;s.controlSentAt=now;
- const started=performance.now(),p=freeRequest({action:'drive_input',lease:s.lease,life:s.life,...freeDriveCommand(s,payload)})
-  .then(result=>{if(freeState===s){s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);s.controlRtt=performance.now()-started;}})
+ const started=performance.now(),p=freeRequest({action:'drive_input',lease:s.lease,life:s.life,shotCursor:s.shotCursor??0,...freeDriveCommand(s,payload)})
+  .then(result=>{if(freeState===s){s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);s.controlRtt=performance.now()-started;applyFreeRemoteShotEvents(s,result);}})
   .catch(()=>{if(freeState===s)s.controlErrors=(s.controlErrors||0)+1;})
   .finally(()=>{if(s.controlPending===p)s.controlPending=null;});
  s.controlPending=p;
@@ -1693,10 +1693,11 @@ function freeWalkPoll(s,now){
  const interval=s.online>1||(s.walkTrail?.length??0)>1?50:250;
  if(s.walkPending||now-(s.lastWalkAt??-Infinity)<interval)return;
  s.lastWalkAt=now;
- const command=freeMove(s);command.action='walk_sync';
+ const command=freeMove(s);command.action='walk_sync';command.shotCursor=s.shotCursor??0;
  const p=freeRequest(command).then(result=>{
   if(freeState!==s||lobbyTransition)return;
   if(result.resync||result.life!==s.life){s.lastPollAt=-Infinity;return;}
+  applyFreeRemoteShotEvents(s,result);
   s.walkSamples=(s.walkSamples||0)+1;s.walkRtt=performance.now()-now;
   const fresh=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
   if(fresh&&Number.isFinite(result.positionSyncTime))s.lastPositionSyncTime=result.positionSyncTime;
@@ -1800,6 +1801,21 @@ async function freeEdit(op,weapon=null,mode='place'){
   audio.play('click');
  }catch(e){$('notice').textContent=e.message;if(e.status===401)location.reload();}
  finally{s.editing=false;}
+}
+// Reuse existing movement/control acknowledgements to deliver nearby
+// multiplayer impacts; never add a second polling timer or replay old sounds.
+function applyFreeRemoteShotEvents(s,result){
+ const cursor=s.shotCursor??0;
+ for(const event of result?.shotEvents||[]){
+  if(!Number.isSafeInteger(event.seq)||event.seq<=cursor)continue;
+  if(event.damage)applyFreeConfirmedShot(s,event.damage);
+  if(event.age<=1.5&&event.shot?.origin&&weaponIds.includes(event.weapon)&&
+     Math.hypot(event.shot.origin[0]-player.x,event.shot.origin[2]-player.z)<150){
+   renderer.shot(event.weapon,event.shot,freeView.effects);
+   audio.play('shot',event.shot.origin,weaponIds.indexOf(event.weapon));
+  }
+ }
+ if(Number.isSafeInteger(result?.shotCursor))s.shotCursor=Math.max(s.shotCursor??0,result.shotCursor);
 }
 // A compact, server-confirmed hit changes the visible world immediately.
 // The next full world snapshot remains authoritative for all other players.
