@@ -106,7 +106,7 @@ function updatePerformanceHud(now,jsMs){
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms | Netzwerk '+worldTransport.mode+' | JSON '+worldTransport.decodeMs.toFixed(1)+' ms',
   'Welt-Nutzdaten ('+(worldTransport.snapshotKind==='delta'?'Änderungen':'Abgleich')+'): '+(worldTransport.snapshotBytes===null?'unbekannt':(worldTransport.snapshotBytes/1024).toFixed(1)+' KiB')+' | geschätzt '+(worldTransport.snapshotRate/1024).toFixed(1)+' KiB/s (ohne Assets und Header)',
   'Spieler-Sync: '+(freeState.walkSamples||0)+' kompakte Pakete | '+Math.round(freeState.walkRtt||0)+' ms | Korrekturen '+(freeState.correctionCount||0)+' | Grund: '+(freeState.correctionReason||'–'),
-  'Schüsse: '+(freeState.shotsInFlight||0)+' / '+MAX_PENDING_SHOTS+' ausstehend | Spitze '+(freeState.shotsPeak||0)+' | Bestätigungszeit '+Math.round(freeState.shotRtt||0)+' ms | Fehler '+(freeState.shotErrors||0),
+  'Schüsse: '+(freeState.shotsInFlight||0)+' / '+MAX_PENDING_SHOTS+' ausstehend | Spitze '+(freeState.shotsPeak||0)+' | Bestätigung '+Math.round(freeState.shotRtt||0)+' ms | Schadensübernahme '+Math.round(freeState.shotVisibleMs||0)+' ms | Client-Update '+(freeState.shotApplyMs||0).toFixed(1)+' ms | Fehler '+(freeState.shotErrors||0),
   'Browser CPU: '+(navigator.hardwareConcurrency||'?')+' logische CPUs',
   ...(()=>{const w=freeState.navigationWorkers;return w?['Server-Navigation: '+w.activeProcesses+'/'+w.configured+' Prozesse genutzt | Wartend '+w.pending+' | Fertig '+w.completed+' | Fallback '+w.fallbacks+' | Fehler '+w.failed+' | Letzter '+w.lastJobMs+' ms']:[];})(),
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0),
@@ -1904,7 +1904,10 @@ async function freePulse(weapon){
    $('notice').textContent='Position korrigiert';
   }
   if(Number.isFinite(result.score))s.score=result.score;
+  const visualStart=performance.now();
   applyFreeConfirmedShot(s,result.shot);
+  s.shotApplyMs=performance.now()-visualStart;
+  if(result.shot?.worldDamage||result.shot?.impactMark)s.shotVisibleMs=performance.now()-started;
   if(result.shot?.impact){
    const point=result.shot.origin.map((v,i)=>v+result.shot.direction[i]*result.shot.distance);
    freeView.effects.burst({x:point[0],y:point[1],z:point[2]});
