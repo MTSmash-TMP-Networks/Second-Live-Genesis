@@ -2642,7 +2642,8 @@ console.log('Hiking paths are clipped to the actual road/shoulder and village pa
  // or consume a second round; a definite 429 refunds the local prediction.
  const source=readFileSync(existsSync('web/game.js')?'web/game.js':'game.js','utf8');
  const start=source.indexOf('async function freePulse(weapon){'),end=source.indexOf('function freePrimary(){',start);
- assert.ok(start>0&&end>start,'Real free-world fire handler must exist');
+ const helper=source.indexOf('function applyFreeConfirmedShot(s,shot){');
+ assert.ok(helper>0&&helper<start&&end>start,'Real free-world fire handler and confirmed-shot helper must exist');
  const pending=[],s={life:1,editing:false,seat:null,vehicle:null,shotsInFlight:0};
  const ammo={m16:40},effects={bursts:[],burst(point){this.bursts.push(point);}},tracers=[],sounds=[];
  const cross={classList:{add(){},remove(){}}},notice={textContent:''};
@@ -2656,7 +2657,10 @@ console.log('Hiking paths are clipped to the actual road/shoulder and village pa
   setTimeout,performance,location:{reload(){throw Error('Unexpected game reload');}},
   freeRequest(cmd){return new Promise((resolve,reject)=>pending.push({cmd,resolve,reject}));}
  };
- runInNewContext('const MAX_PENDING_SHOTS=8;let fireCooldown=0;let reloadId=null;'+source.slice(start,end)+';this.trigger=freePulse;',sandbox);
+ // The production handler now calls applyFreeConfirmedShot; execute the
+ // actual helper too, or the handler catches a missing-function ReferenceError
+ // and a valid confirmed impact is incorrectly reported as a failed spark.
+ runInNewContext('const MAX_PENDING_SHOTS=8;let fireCooldown=0;let reloadId=null;'+source.slice(helper,end)+';this.trigger=freePulse;',sandbox);
  const jobs=Array.from({length:8},()=>sandbox.trigger('m16'));
  assert.equal(s.shotsInFlight,8,'A pending impact cannot stop the remaining bounded burst');
  assert.equal(pending.length,8,'All eight independently aimed shots must reach the transport');
