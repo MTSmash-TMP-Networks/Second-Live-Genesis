@@ -1238,40 +1238,50 @@ class Traffic:
         return 'Taxi - Ziel auf der Karte waehlen' if taxi else 'Als Beifahrer eingestiegen'
 
     def taxi_departure_plan(self,world,c):
-        """Join the nearest reachable lane from the real parking apron.
-        The existing collision-checked detour follower executes the curve;
-        no change to position is made while planning.
-        """
+        """Use the actual hotel access road before joining an NPC traffic loop."""
         p=c['position'];yaw=c['yaw'];static=self.static(world)
         parking=(self.service.station or {}).get('taxiParking') if self.service else None
-        if not parking:return None
-        entry=parking['entry']
+        road=next((r for r in self.terrain.doc.get('roads',[]) if r['id']=='hotel-south'),None)
+        if not parking or not road:return None
+        entry=parking['entry'];points=road['points']
+        # The stand is east of a north/south road. Join the northbound
+        # right-hand lane and follow that road to the hotel-link junction.
+        junction=min(points,key=lambda q:q[1]);lane_x=junction[0]+1.55
         candidates=[]
         for index,route in enumerate(self.routes):
             for d in range(0,int(route.length),2):
                 x,z,a=route.sample(d)
-                dist=math.hypot(x-entry[0],z-entry[2])
-                if dist<=24.:
-                    candidates.append((dist,index,d,x,z,a))
+                if z>junction[1]+3. or abs(x-lane_x)>9. or abs(wrap(a))>1.0:continue
+                dist=math.hypot(x-lane_x,z-junction[1])
+                if dist<=25.:candidates.append((dist,index,d,x,z,a))
         candidates.sort()
-        for _,index,d,x,z,a in candidates[:36]:
-            distance=math.hypot(x-p[0],z-p[2])
-            for lead in (max(2.,distance*.38),max(3.,distance*.6)):
-                end_lead=max(2.,min(7.,distance*.35))
-                # Both tangents follow the vehicle's forward direction.
-                b=[p[0]-math.sin(yaw)*lead,p[2]-math.cos(yaw)*lead]
-                e=[x+math.sin(a)*end_lead,z+math.cos(a)*end_lead]
-                n=max(12,math.ceil((distance+lead+end_lead)/.35))
-                path=[];prev=p;prev_yaw=yaw
-                for i in range(1,n+1):
-                    t=i/n;u=1-t
-                    px=u**3*p[0]+3*u*u*t*b[0]+3*u*t*t*e[0]+t**3*x
-                    pz=u**3*p[2]+3*u*u*t*b[1]+3*u*t*t*e[1]+t**3*z
-                    angle=a if i==n else math.atan2(prev[0]-px,prev[2]-pz)
-                    q=[px,self.terrain.height(px,pz)+.085,pz]
-                    if abs(wrap(angle-prev_yaw))>.45 or self.occupied(world,c,q,angle,static,walkers=False):break
-                    path.append((d,q,angle,False));prev=q;prev_yaw=angle
-                if len(path)==n:return index,d,path
+        def curve(path,start,a,end,b,d,lead1,lead2):
+            distance=math.hypot(end[0]-start[0],end[2]-start[2])
+            n=max(4,math.ceil((distance+lead1+lead2)/.35))
+            ctrl1=[start[0]-math.sin(a)*lead1,start[2]-math.cos(a)*lead1]
+            ctrl2=[end[0]+math.sin(b)*lead2,end[2]+math.cos(b)*lead2]
+            prev=start;prev_yaw=a
+            for i in range(1,n+1):
+                t=i/n;u=1-t
+                x=u**3*start[0]+3*u*u*t*ctrl1[0]+3*u*t*t*ctrl2[0]+t**3*end[0]
+                z=u**3*start[2]+3*u*u*t*ctrl1[1]+3*u*t*t*ctrl2[1]+t**3*end[2]
+                angle=b if i==n else math.atan2(prev[0]-x,prev[2]-z)
+                q=[x,self.terrain.height(x,z)+.085,z]
+                if abs(wrap(angle-prev_yaw))>.45 or self.occupied(world,c,q,angle,static,walkers=False):return False
+                path.append((d,q,angle,False));prev=q;prev_yaw=angle
+            return True
+        for _,index,d,x,z,a in candidates[:24]:
+            for turn in (6.,8.,10.):
+                join=[lane_x,0.,entry[2]-turn]
+                middle=[lane_x,0.,max(z+8.,junction[1]+5.)]
+                if middle[2]>=join[2]:continue
+                path=[]
+                if not curve(path,p,yaw,join,0.,d,max(3.,p[0]-lane_x-5.),turn*.55):continue
+                length=join[2]-middle[2]
+                if not curve(path,join,0.,middle,0.,d,length/3,length/3):continue
+                dist=math.hypot(x-middle[0],z-middle[2])
+                if not curve(path,middle,0.,[x,0.,z],a,d,dist/3,dist/3):continue
+                return index,d,path
         return None
 
     def taxi_destination(self,world,player,row,data,now):
