@@ -13,7 +13,7 @@ export function servicePartGroup(part){
 // onto hospital structural cells, replacing visible rectangular hole masks.
 const hospitalFractureCache=new Map();
 export function hospitalFracture(part){
- if(!part?.damageCell||!part?.bounds)return null;
+ if(!(part?.damageCell||part?.id?.startsWith('hospital-interior:'))||!part?.bounds)return null;
  const [b,s]=part.bounds;
  if(s.some(v=>!Number.isFinite(v)||v<.005))return null;
  const piece=part.pieces?.length?part.pieces.reduce((a,p)=>Math.min(...p.bounds[1])<Math.min(...a.bounds[1])?p:a):part;
