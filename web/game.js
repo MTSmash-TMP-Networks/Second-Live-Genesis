@@ -127,6 +127,9 @@ const clipSize={pistol:12,rifle:1,m16:40};
 const ammo={...clipSize};let reloadLeft=0,reloadId=null;
 const RELOAD_TIME={pistol:1.05,rifle:1.65,m16:1.35};
 const FIRE_INTERVAL={pistol:.24,rifle:.45,m16:.08};
+// Bounded pipeline. The server independently validates every shot and hit;
+// a slow wall-damage acknowledgement must not gate the next trigger edge.
+const MAX_PENDING_SHOTS=8;
 const GAME_IMPULSE={pistol:1,m16:1.4,rifle:1.8};
 let triggerHeld=false,triggerPointer=null,fireCooldown=0;
 function releaseTrigger(){triggerHeld=false;triggerPointer=null;}
@@ -147,6 +150,7 @@ function updateAmmo(){
 }
 function startReload(automatic=false){
  if(!canPlay()||posture||!equipped||reloadId||ammo[equipped]===clipSize[equipped]||lobbyState||lobbyTransition)return;
+ if(freeState&&(freeState.shotsInFlight||0)>0)return;
  if(automatic!==true||equipped!=='m16')releaseTrigger();
  setScopeZoom(false);reloadId=equipped;reloadLeft=RELOAD_TIME[reloadId];audio.play('reload',null,0);updateAmmo();
 }
@@ -1790,19 +1794,28 @@ async function freeEdit(op,weapon=null,mode='place'){
 }
 async function freePulse(weapon){
  const s=freeState;
- if(!s||s.shotPending||s.editing||lobbyTransition||!canPlay()||s.vehicle||s.seat||freeHeld||
-    !weapon||weapon!==equipped||ammo[weapon]<=0)return;
+ if(!s||(s.shotsInFlight||0)>=MAX_PENDING_SHOTS||s.editing||lobbyTransition||!canPlay()||s.vehicle||s.seat||freeHeld||
+    !weapon||weapon!==equipped||ammo[weapon]<=0)return false;
  const life=s.life;
- // Aim and position are captured at the trigger edge. The server still
- // validates collision, cooldown, life, ownership and hit damage.
+ // Every edge captures its own authoritative direction and walking pose.
+ // Keep the accepted M16 fire rate independent of the preceding impact's
+ // network/database/geometry response, without unbounded socket requests.
  const command={...freeMove(s),action:'pulse',fast:true,direction:dir(),weapon,syncMove:true};
- s.shotPending=true;fireCooldown=Math.max(fireCooldown,FIRE_INTERVAL[weapon]);
- // Recoil/audio follow input immediately; confirmed damage comes later.
- renderer.kick=({pistol:.060,m16:.078,rifle:.13})[weapon]??.060;
+ s.shotsInFlight=(s.shotsInFlight||0)+1;
+ s.shotsPeak=Math.max(s.shotsPeak||0,s.shotsInFlight);
+ const started=performance.now();
+ ammo[weapon]--;fireCooldown=Math.max(fireCooldown,FIRE_INTERVAL[weapon]);updateAmmo();
+ // Show the real trigger immediately. The visual tracer is deliberately
+ // non-authoritative; contact sparks and surface damage await the server.
+ const origin=[command.position[0],command.position[1]+(command.stance==='crouch'?1.02:1.58),command.position[2]];
+ renderer.shot(weapon,{origin,direction:command.direction,
+  distance:Math.min(FREE_LAYOUT.weaponReach?.[weapon]||80,80),impact:false},freeView.effects);
  audio.play('shot',null,weaponIds.indexOf(weapon));
+ $('cross').classList.add('pulse');setTimeout(()=>$('cross').classList.remove('pulse'),100);
  try{
   const result=await freeRequest(command);
-  if(freeState!==s||lobbyTransition||s.life!==life)return;
+  if(freeState!==s||lobbyTransition||s.life!==life)return true;
+  s.shotRtt=performance.now()-started;
   const fresh=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
   if(fresh&&Number.isFinite(result.positionSyncTime))s.lastPositionSyncTime=result.positionSyncTime;
   if(fresh&&result.corrected){
@@ -1813,15 +1826,27 @@ async function freePulse(weapon){
    $('notice').textContent='Position korrigiert';
   }
   if(Number.isFinite(result.score))s.score=result.score;
-  ammo[weapon]=Math.max(0,ammo[weapon]-1);updateAmmo();
-  renderer.shot(weapon,result.shot,freeView.effects);
-  if(result.shot?.impact)audio.play('impact',result.shot.origin.map((v,i)=>v+result.shot.direction[i]*result.shot.distance));
-  $('cross').classList.add('pulse');setTimeout(()=>$('cross').classList.remove('pulse'),100);
-  if(equipped===weapon&&ammo[weapon]===0)startReload(true);
+  if(result.shot?.impact){
+   const point=result.shot.origin.map((v,i)=>v+result.shot.direction[i]*result.shot.distance);
+   freeView.effects.burst({x:point[0],y:point[1],z:point[2]});
+   audio.play('impact',point);
+  }
   if(result.notice)$('notice').textContent=result.notice;
  }catch(e){
-  if(freeState===s){$('notice').textContent=e.message;if(e.status===401)location.reload();if(e.status===409)s.lastPollAt=-Infinity;}
- }finally{s.shotPending=false;}
+  if(freeState===s){
+   // A definite 429/400 means the server did not fire. An unknown socket
+   // timeout may have committed the shot: never blindly resend or refund it.
+   if((e.status===429||e.status===400)&&!reloadId){ammo[weapon]=Math.min(clipSize[weapon],ammo[weapon]+1);updateAmmo();}
+   $('notice').textContent=e.message;
+   if(e.status===401)location.reload();
+   if(e.status===409)s.lastPollAt=-Infinity;
+   s.shotErrors=(s.shotErrors||0)+1;
+  }
+ }finally{
+  s.shotsInFlight=Math.max(0,(s.shotsInFlight||1)-1);
+  if(freeState===s&&equipped===weapon&&ammo[weapon]===0&&s.shotsInFlight===0)startReload(true);
+ }
+ return true;
 }
 function freePrimary(){
  if(freeState?.vehicle)return;
@@ -2260,7 +2285,7 @@ function fire(ray=null){
   if(!canPlay()||lobbyState||lobbyTransition||posture||freeState?.seat||freeState?.vehicle||!equipped||busy||reloadId||fireCooldown>0)return false;
   const weapon=equipped;
   if(ammo[weapon]<=0){startReload(true);return false;}
-  if(freeState){if(freeHeld||freeState.editing)return false;void freeEdit('pulse',weapon);return true;}
+  if(freeState){if(freeHeld||freeState.editing||(freeState.shotsInFlight||0)>=MAX_PENDING_SHOTS)return false;void freeEdit('pulse',weapon);return true;}
   const direction=ray?.direction||dir(),origin=ray?.origin||playerEye(),a=renderer.surfaceHit(origin,direction,held);
   ammo[weapon]--;fireCooldown=FIRE_INTERVAL[weapon];updateAmmo();
   renderer.shot(weapon,{origin,direction,distance:Math.min(8,a.dist),impact:a.dist<=8});
