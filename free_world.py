@@ -217,7 +217,6 @@ class FreeWorld:
             # Persistent journal mode is shared by every short-lived connection.
             # Readers of world assets and impacts no longer block a writer's commit.
             db.execute('PRAGMA journal_mode=WAL')
-            db.execute('PRAGMA synchronous=NORMAL')
             db.execute('CREATE TABLE IF NOT EXISTS world_clock(id INTEGER PRIMARY KEY CHECK(id=1),day_offset REAL NOT NULL)')
             row=db.execute('SELECT day_offset FROM world_clock WHERE id=1').fetchone()
             offset=float(row[0]) if row and math.isfinite(row[0]) else 0.
