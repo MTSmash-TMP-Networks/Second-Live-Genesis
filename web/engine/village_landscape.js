@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {foliageCardTexture,foliageCluster} from './free_nature.js';
-import {streetModel,batchStreetLamps,setStreetLampNight} from './street_models.js';
+import {streetModel,batchStreetLamps,setStreetLampNight,setStreetLampInstance} from './street_models.js';
 
 function seeded(seed){let s=seed>>>0;return ()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};}
 function hash(s){let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;}
@@ -38,7 +38,7 @@ export class VillageRoads{
   this.metal=new THREE.MeshStandardMaterial({color:0x414747,roughness:.82,metalness:.24});
   this.wood=new THREE.MeshStandardMaterial({color:0x80624a,roughness:.91});
   this.lamp=new THREE.MeshStandardMaterial({color:0xf7e4ae,emissive:0xffdfac,emissiveIntensity:.12,roughness:.4});
-  this.lights=[];this.night=0;this.lampSites=[];this.lampTemplate=null;this.lampModelStatus='fallback';this.lampModelError='';this.lampLoading=false;this.lampRetryAt=0;this.lastLampPlayer=null;this.lastMaxLights=8;this.damage={};this.damageKey='';
+  this.lights=[];this.night=0;this.lampSites=[];this.lampBatches=[];this.lampTemplate=null;this.lampModelStatus='fallback';this.lampModelError='';this.lampLoading=false;this.lampRetryAt=0;this.lastLampPlayer=null;this.lastMaxLights=8;this.damage={};this.damageKey='';
   this.lampFallbackRoot=new THREE.Group();this.lampModelRoot=new THREE.Group();this.root.add(this.lampFallbackRoot,this.lampModelRoot);
   // In Free World use a small fixed number of real lights. Source lamps remain
   // as position markers; changing intensity/position does not recompile shaders.
@@ -48,7 +48,7 @@ export class VillageRoads{
  }
  clear(){
   this.root.traverse(m=>{if(m.isInstancedMesh)m.dispose();});for(const g of this.dynamic)g.dispose();this.dynamic=[];
-  for(const light of this.lights)light.dispose?.();this.lights=[];this.lampSites=[];
+  for(const light of this.lights)light.dispose?.();this.lights=[];this.lampSites=[];this.lampBatches=[];
   this.lampFallbackRoot.clear();this.lampModelRoot.clear();this.root.clear();
   this.root.add(this.lampFallbackRoot,this.lampModelRoot);this.lampFallbackRoot.visible=true;
   for(const light of this.lightPool){light.intensity=0;this.root.add(light);}
@@ -57,22 +57,38 @@ export class VillageRoads{
   if(!this.lampTemplate||!this.lampSites.length)return;
   for(const m of this.lampModelRoot.children)if(m.isInstancedMesh)m.dispose();
   this.lampModelRoot.clear();
-  const intact=this.lampSites.filter(s=>this.damage[s.id]!==0),fallen=this.lampSites.filter(s=>this.damage[s.id]===0);
-  const positions=batchStreetLamps(this.lampTemplate,intact,this.lampModelRoot);
-  positions.forEach((p,i)=>this.lights[intact[i].index]?.position.copy(p));
-  if(fallen.length)batchStreetLamps(this.lampTemplate,fallen,this.lampModelRoot,true);
+  // One-time preparation when model/roads load. The broken variant already
+  // exists before a vehicle strikes its first lamp.
+  const positions=batchStreetLamps(this.lampTemplate,this.lampSites,this.lampModelRoot,false,site=>this.damage[site.id]!==0);
+  positions.forEach((p,i)=>this.lights[i]?.position.copy(p));
+  batchStreetLamps(this.lampTemplate,this.lampSites,this.lampModelRoot,true,site=>this.damage[site.id]===0);
+  this.lampBatches=this.lampModelRoot.children.filter(o=>o.isInstancedMesh);
+  const anyBroken=this.lampSites.some(site=>this.damage[site.id]===0);
+  for(const mesh of this.lampBatches)if(mesh.userData.streetLampFallen)mesh.visible=anyBroken;
   this.lampFallbackRoot.visible=false;this.lampModelStatus='ready';
  }
  setDamage(rows){
   const next=Object.fromEntries(Object.entries(rows||{}).filter(([id,hp])=>id.startsWith('lamp:')&&hp===0));
   const key=Object.keys(next).sort().join('|');if(key===this.damageKey)return;
-  this.damage=next;this.damageKey=key;
-  for(const s of this.lampSites)if(s.fallback){
-   const broken=this.damage[s.id]===0;
-   s.fallback.rotation.z=broken?Math.PI*.48:0;
-   if(s.bulb)s.bulb.material=broken?this.metal:this.lamp;
+  const previous=this.damage;this.damage=next;this.damageKey=key;
+  const changed=[];
+  for(const site of this.lampSites){
+   const broken=this.damage[site.id]===0;
+   if((previous[site.id]===0)!==broken){
+    changed.push(site);
+    if(site.fallback)site.fallback.rotation.z=broken?Math.PI*.48:0;
+    if(site.bulb)site.bulb.material=broken?this.metal:this.lamp;
+   }
   }
-  this.installLamps();this.setNight(this.night,this.lastLampPlayer,this.lastMaxLights);
+  // Update only the two instance positions for the affected lamp. Formerly
+  // every collision destroyed and recreated every original streetlight mesh.
+  if(changed.length&&this.lampBatches.length)for(const mesh of this.lampBatches){
+   const fallen=!!mesh.userData.streetLampFallen;
+   for(const site of changed)setStreetLampInstance(mesh,site,site.index,(this.damage[site.id]===0)===fallen);
+  }
+  const anyBroken=this.lampSites.some(site=>this.damage[site.id]===0);
+  for(const mesh of this.lampBatches)if(mesh.userData.streetLampFallen)mesh.visible=anyBroken;
+  this.setNight(this.night,this.lastLampPlayer,this.lastMaxLights);
  }
  ensureLampModel(){
   if(typeof window==='undefined'||!this.lampSites.length||this.lampTemplate||this.lampLoading||performance.now()<this.lampRetryAt)return;
