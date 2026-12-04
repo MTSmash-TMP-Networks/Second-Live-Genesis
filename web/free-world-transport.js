@@ -18,12 +18,12 @@ export async function requestWorld(data,headers={},keepalive=false){
 export class WorldTransport{
  constructor(){
   this.worker=null;this.starting=null;this.pending=new Map();this.seq=0;
-  this.direct=new WorldSocketClient();this.snapshotKind='full';
+  this.direct=new WorldSocketClient();this.fastDirect=new WorldSocketClient();this.snapshotKind='full';
   this.mode='direkt';this.decodeMs=0;this.disabled=false;this.snapshotBytes=null;this.snapshotRate=0;this.snapshotAt=0;
  }
  fail(reason){
   this.disabled=true;this.mode='direkt';this.worker?.terminate();this.worker=null;
-  this.direct.disconnect(reason);
+  this.direct.disconnect(reason);this.fastDirect.disconnect(reason);
   for(const entry of this.pending.values()){
    clearTimeout(entry.timer);entry.reject(Error(reason));
   }
@@ -71,8 +71,10 @@ export class WorldTransport{
   // original fetch path. A crashed worker may have submitted a mutation;
   // do not retry any already dispatched request on the main thread.
   if(keepalive||!(await this.start())||!this.worker||this.disabled){
-   if(keepalive){this.direct.disconnect();this.worker?.postMessage({reset:true});}
-   result=(!keepalive?await this.direct.request(data,headers):null)||await requestWorld(data,headers,keepalive);
+   if(keepalive){this.direct.disconnect();this.fastDirect.disconnect();this.worker?.postMessage({reset:true});}
+   const urgent=data.action==='drive_input'||data.action==='walk_sync'||data.action==='pulse'&&data.fast===true;
+   const client=urgent?this.fastDirect:this.direct;
+   result=(!keepalive?await client.request(data,headers):null)||await requestWorld(data,headers,keepalive);
    // The renderer mutates its terrain height array after digging. A worker
    // postMessage normally detaches ownership; direct mode needs the same copy.
    if(result.transport)result={...result,value:structuredClone(result.value)};
