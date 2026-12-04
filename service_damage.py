@@ -34,6 +34,13 @@ class ServiceDamage:
             hp=max(0,min(100,saved.get(self.key(service,part),legacy)))
             part.update(hp=hp,stage=part_stage(hp),building=part_group(part))
             if hp<100:self.repair_due[part['id']]=world.clock()+BUILDING_REPAIR_DELAY
+        # The hospital's six floors are immutable in topology at runtime:
+        # HP changes update the same part objects, never their bounds.
+        # Build a spatial broad phase once instead of testing every floor
+        # and room against every single pistol/M16/sniper shot.
+        from free_traffic import SolidIndex
+        self._hit_index=SolidIndex({'bounds':part['bounds'],'service':service,'part':part}
+                                   for service,part in self.parts())
 
     def services(self):
         return [s for s in (self.world.traffic.service,self.world.medical) if s and s.station]
@@ -57,10 +64,19 @@ class ServiceDamage:
     def hit_test(self,origin,direction,limit,ray_box):
         from village_structure import prism_ray
         best=(math.inf,None,None,None)
-        for service,part in self.parts():
+        # Broad-phase X/Z boxes can reject almost the whole hospital
+        # without altering exact piece-level ray geometry or damage rules.
+        # Unbounded callers retain the original full-scan semantics.
+        if math.isfinite(limit):
+            end=[a+b*limit for a,b in zip(origin,direction)]
+            candidates=self._hit_index.nearby(min(origin[0],end[0]),min(origin[2],end[2]),
+                                                max(origin[0],end[0]),max(origin[2],end[2]))
+        else:
+            candidates=self._hit_index
+        for candidate in candidates:
+            service,part=candidate['service'],candidate['part']
             if part.get('hp',100)<=0:continue
-            # Native shells use grouped surface pieces. The broad bounds can
-            # include several empty storeys and are not themselves a wall.
+            # Grouped native surfaces remain exact; index is broad-phase only.
             t=prism_ray(origin,direction,part,limit) if part.get('pieces') else ray_box(origin,direction,*part['bounds'],limit)
             if t<best[0]:best=(t,'part',service,part)
         for service in self.services():
