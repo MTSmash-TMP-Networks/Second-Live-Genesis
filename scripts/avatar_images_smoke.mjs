@@ -19,15 +19,29 @@ const options={premultiplyAlpha:'none',colorSpaceConversion:'none'};
   b.acquire(bytes,'image/png',{colorSpaceConversion:'none',premultiplyAlpha:'none'})
  ]);
  assert.equal(decoded.length,1);assert.equal(first,again);assert.equal(first,otherOwner);
+ assert.equal(pool.entries.keys().next().value,'image/png:[["colorSpaceConversion","none"],["premultiplyAlpha","none"]]:4:1355899585','Original FNV32 key remains stable');
  assert.notEqual(await a.acquire(new Uint8Array([0,8,255,38]).buffer,'image/png',options),first);
+ assert.notEqual(await a.acquire(new Uint8Array([0,8,255,37,0]).buffer,'image/png',options),first);
  assert.notEqual(await a.acquire(bytes,'image/webp',options),first);
  assert.notEqual(await a.acquire(bytes,'image/png',{...options,imageOrientation:'flipY'}),first);
- assert.equal(decoded.length,4);
+ assert.equal(decoded.length,5);
  a.release();a.release();
  assert.equal(first.data.closes,0,'Another parsed avatar still owns these pixels');
- assert.deepEqual(decoded.slice(1).map(i=>i.closes),[1,1,1]);
- b.release();b.release();assert.deepEqual(decoded.map(i=>i.closes),[1,1,1,1]);assert.equal(pool.entries.size,0);
+ assert.deepEqual(decoded.slice(1).map(i=>i.closes),[1,1,1,1]);
+ b.release();b.release();assert.deepEqual(decoded.map(i=>i.closes),[1,1,1,1,1]);assert.equal(pool.entries.size,0);
  await assert.rejects(a.acquire(bytes,'image/png',options),/released/);
+}
+{
+ // Both payloads hash to 3215497948. Exact byte equality must remain the
+ // final check, so a hash collision cannot replace an avatar's texture.
+ const a=new Uint8Array([139,210,246,50,216,29,95,252]).buffer,b=new Uint8Array([39,26,45,57,115,85,95,215]).buffer;
+ const pool=new AvatarImagePool(async()=>bitmap()),owner=pool.owner();
+ const first=await owner.acquire(a,'image/png',options),second=await owner.acquire(b,'image/png',options);
+ assert.equal(pool.entries.size,1);assert.equal(pool.entries.values().next().value.length,2);
+ assert.notEqual(first,second);
+ assert.equal(await owner.acquire(a.slice(0),'image/png',options),first);
+ assert.equal(await owner.acquire(b.slice(0),'image/png',options),second);
+ owner.release();assert.equal(first.data.closes,1);assert.equal(second.data.closes,1);assert.equal(pool.entries.size,0);
 }
 {
  let finish;const image=bitmap(),pool=new AvatarImagePool(()=>new Promise(resolve=>{finish=resolve;}));

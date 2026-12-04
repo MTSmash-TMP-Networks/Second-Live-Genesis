@@ -1,4 +1,21 @@
-# Performanceprüfung 0.15.93
+# Performanceprüfung 0.15.93 und Nachprüfung 0.15.94
+
+## Zusätzlicher Befund aus der vollständigen Originalwelt
+
+Die schnelle CI-Prüfung der Korrekturen bestand. Der anschließende vollständige
+[Originalwelt-Lauf](https://github.com/MTSmash-TMP-Networks/Second-Live-Genesis/actions/runs/47327248147)
+bestand Build, Modellprüfung, Hotelfenster und Avatar-/Waffenkontakt, scheiterte
+aber beim ersten Krankenhaus-Fußweg an einem Verbindungsabbruch. Das echte
+Krankenhausfeld im Diagnoseartefakt war bereits 13.971.890 Bytes groß; die
+bisherige WebSocket-Grenze von 8 MiB wurde vor der Gzip-Kompression geprüft.
+Der Transport schloss daher neue vollständige Zustände mit Code 1009 und fiel
+wiederholt auf HTTP zurück.
+
+Version 0.15.94 trennt die Grenzen für komprimierte Übertragung und entpacktes
+JSON. Die [Transportdokumentation](WORLD-SYNC.md#vollständige-originalwelt-und-antwortgrenzen)
+enthält die gemessenen Größen, die begrenzte Rekonstruktion des Anfangszustands
+und die ergänzten Regressionen. Die folgenden Fahr-/NPC-Messungen bleiben
+separate Befunde; sie allein hätten diesen Transportfehler nicht nachgewiesen.
 
 ## Anlass und belegte Fehler
 

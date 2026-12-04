@@ -4,13 +4,14 @@ Only test setup/fault injection lives here; authentication, HTTP/WS parsing,
 world requests, compression and delta encoding are the production code paths.
 """
 import copy
-import gzip
 import json
+import os
 from pathlib import Path
 import socket
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import urllib.request
 
@@ -36,10 +37,28 @@ def main():
         guard = threading.RLock()
         records = {'http': 0, 'requests': [], 'frames': [], 'dropped': 0}
         expected = {}
-        fault = {'action': None}
-        original_post, original_request = handler.do_POST, world.request
+        fault = {'action': None, 'observe_delay': 0., 'plain_worker': False}
+        walk_peer = None
+        large_sparse = None
+        original_get, original_post, original_request = handler.do_GET, handler.do_POST, world.request
         original_send, original_send_json = server.WorldSocket.send, server.WorldSocket.send_json
         original_encode = server.WorldSyncChannel.encode
+
+        def fixture_get(self):
+            if self.path == '/socket-fixture.html':
+                # Navigate a real network document, retaining the production
+                # headers/CSP and end_headers path without loading a renderer.
+                self.send_data(200, b'<!doctype html><title>World socket browser regression</title>',
+                               content_type='text/html; charset=utf-8')
+                return
+            if self.path == '/free-world-worker.js' and fault['plain_worker']:
+                # Exercise a browser without decompression support while
+                # retaining the real worker response's network provenance.
+                prefix = b"Object.defineProperty(globalThis,'DecompressionStream',{value:undefined,configurable:true});\n"
+                self.send_data(200, prefix + (server.WEB / 'free-world-worker.js').read_bytes(),
+                               content_type='text/javascript; charset=utf-8')
+                return
+            return original_get(self)
 
         def counted_post(self):
             local.source = 'http'
@@ -57,29 +76,51 @@ def main():
         def counted_encode(self, value, *args, **kwargs):
             # Capture the authoritative input, including interest policy,
             # before either production delta algorithm touches it.
-            remember(value)
+            # The later large-geometry case compares its samples directly;
+            # duplicating that whole graph here would add fixture-only work.
+            if large_sparse is None:remember(value)
             return original_encode(self, value, *args, **kwargs)
 
         def counted_request(player, data):
             local.action = data.get('action')
-            with guard:records['requests'].append({'action': local.action, 'source': getattr(local, 'source', None) or 'ws'})
+            record = {'action': local.action, 'source': getattr(local, 'source', None) or 'ws'}
+            with guard:records['requests'].append(record)
             with world.lock:
                 value = original_request(player, data)
+                if local.action == 'walk_sync':
+                    with guard:record.update(corrected=value.get('corrected', False),
+                                             reason=value.get('correctionReason'))
+                if large_sparse and 'revision' in value and 'position' in value:
+                    # Transport-only fixture: retain the real host, lease,
+                    # sparse revision policy and delta encoder. These exact
+                    # geometry-shaped fields exercise a native-size baseline.
+                    for key,geometry in large_sparse.items():
+                        if key in value:value[key]=geometry
                 if getattr(local, 'source', None) == 'http' and 'revision' in value and 'position' in value:remember(value)
                 return value
 
         def counted_send(self, payload, opcode=1):
-            result = original_send(self, payload, opcode)
-            if opcode in (1, 2):
-                unpacked = gzip.decompress(payload) if opcode == 2 else payload
-                doc = json.loads(unpacked)
-                value = doc.get('result', {})
-                kind = 'full' if 'full' in value else 'delta' if 'delta' in value else 'control' if 'driveAck' in value else 'ready'
-                with guard:records['frames'].append({'opcode': opcode, 'bytes': len(payload),
-                    'plainBytes': len(unpacked), 'kind': kind, 'action': getattr(local, 'action', None)})
-            return result
+            # A browser can receive a reply before this thread runs again.
+            # Make stats wait for its record instead of racing that delivery.
+            with guard:
+                result = original_send(self, payload, opcode)
+                if opcode in (1, 2):
+                    value = getattr(local, 'reply', {}).get('result', {})
+                    kind = 'full' if 'full' in value else 'delta' if 'delta' in value else 'control' if 'driveAck' in value else 'ready'
+                    # All bounded frames are < 2**32 bytes, so gzip ISIZE is exact.
+                    # The actual browser verifies decompression and JSON contents;
+                    # stats must not parse a second 28 MB graph on the host thread.
+                    plain_bytes = int.from_bytes(payload[-4:], 'little') if opcode == 2 else len(payload)
+                    records['frames'].append({'opcode': opcode, 'bytes': len(payload),
+                        'plainBytes': plain_bytes, 'kind': kind, 'action': getattr(local, 'action', None)})
+                return result
 
         def lossy_send_json(self, value, compress=False):
+            # A slow snapshot occupies the ordered socket while the next
+            # already-sampled walking position waits behind it. The server
+            # must preserve unused movement time when that sample arrives.
+            if fault['observe_delay'] and getattr(local, 'action', None) == 'observe' and value.get('ok') is True:
+                time.sleep(fault['observe_delay'])
             with guard:
                 drop = value.get('ok') is True and fault['action'] == getattr(local, 'action', None) and fault['action'] is not None
                 if drop:fault['action'] = None;records['dropped'] += 1
@@ -87,9 +128,11 @@ def main():
                 # The actual mutation already committed; lose only its reply.
                 self.connection.shutdown(socket.SHUT_RDWR)
                 raise BrokenPipeError('Fixture dropped a committed mutation reply')
-            return original_send_json(self, value, compress)
+            local.reply = value
+            try:return original_send_json(self, value, compress)
+            finally:local.reply = None
 
-        handler.do_POST = counted_post
+        handler.do_GET, handler.do_POST = fixture_get, counted_post
         world.request = counted_request
         server.WorldSocket.send, server.WorldSocket.send_json = counted_send, lossy_send_json
         server.WorldSyncChannel.encode = counted_encode
@@ -127,6 +170,29 @@ def main():
                     elif op == 'drop':
                         with guard:fault['action'] = command['action']
                         value = {'armed': command['action']}
+                    elif op == 'delay_observe':
+                        delay = float(command.get('seconds', 0))
+                        assert 0 <= delay <= .5, 'Bounded snapshot delay required'
+                        fault['observe_delay'] = delay
+                        value = {'seconds': delay}
+                    elif op == 'plain_worker':
+                        fault['plain_worker'] = bool(command.get('enabled'))
+                        value = {'enabled': fault['plain_worker']}
+                    elif op == 'walk_peer':
+                        saved_cookie = cookie
+                        cookie = ''
+                        peer_profile = http('/api/account', {'action': 'register', 'nickname': 'Walking Peer',
+                            'email': 'walking-peer@example.invalid', 'password': 'Walking-peer-password-123'})
+                        http('/api/game')
+                        walk_peer = next(key for key in world.day.rooms if key != player)
+                        peer_entered = world.enter(walk_peer, peer_profile)
+                        value = {'cookie': cookie, 'lease': peer_entered['lease'],
+                                 'position': peer_entered['position'], 'life': peer_entered['life']}
+                        cookie = saved_cookie
+                    elif op == 'walk_peer_stop':
+                        if walk_peer:world.disconnect(walk_peer)
+                        walk_peer = None
+                        value = {}
                     elif op == 'drive':
                         with world.lock:
                             row = world.players[player]
@@ -167,6 +233,25 @@ def main():
                             world.blocks[block['id']] = block
                             world.revision += 1
                             value = {'hospital': part['id'], 'lamp': lamp, 'block': block['id'], 'revision': world.revision}
+                    elif op == 'large_snapshot':
+                        fixture_path=os.environ.get('SECOND_LIVE_LARGE_WORLD_FIXTURE')
+                        if fixture_path:
+                            saved=json.loads(Path(fixture_path).read_text())
+                            snapshot=saved.get('result',saved)
+                            snapshot=snapshot.get('full',snapshot)
+                            large_sparse={key:snapshot[key] for key in ('hospital','sceneCollision')}
+                        else:
+                            part={'kind':'hospital-part','hp':100,'solid':True,
+                                  'bounds':[[.125,.25,-.375],[.4,2.4,.15]],
+                                  'pieces':[{'bounds':[[.125,.25,-.375],[.4,.6,.15]]} for _ in range(8)]}
+                            parts=[{**part,'id':f'hospital-native-{i}'} for i in range(12000)]
+                            large_sparse={'hospital':{**world.medical.station,'parts':parts},
+                                          'sceneCollision':{**world.scene_packet(),'buildings':parts}}
+                        with world.lock:world.revision+=1
+                        groups={'hospital':large_sparse['hospital']['parts'],
+                                'collision':large_sparse['sceneCollision']['buildings']}
+                        value={key:{'count':len(rows),'samples':[rows[i] for i in (0,len(rows)//2,len(rows)-1)]}
+                               for key,rows in groups.items()}
                     else:raise ValueError('Unknown fixture command')
                     emit({'id': command['id'], 'ok': True, 'result': value})
                 except Exception as error:

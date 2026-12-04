@@ -4,13 +4,71 @@ import assert from 'node:assert/strict';
 import {isDeepStrictEqual} from 'node:util';
 function sameSnapshot(actual,expected){assert.deepEqual(Object.keys(actual).sort(),Object.keys(expected).sort());for(const key of Object.keys(expected))assert.ok(isDeepStrictEqual(actual[key],expected[key]),'Reconstructed server field differs: '+key);}
 import {spawn} from 'node:child_process';
+import {readFileSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {chromium,firefox} from 'playwright-core';
 const useFirefox=process.env.SECOND_LIVE_BROWSER==='firefox',browserType=useFirefox?firefox:chromium;
 const root=fileURLToPath(new URL('../',import.meta.url));
+// Keep the game's network scheduling and correction functions unchanged.
+// The fixture generates valid walking positions and stubs rendering, UI,
+// focus and client scenery collision; the real host validates movement.
+const gameSource=readFileSync(root+'/web/game.js','utf8');
+const between=(a,b)=>{const start=gameSource.indexOf(a),end=gameSource.indexOf(b,start+a.length);assert.ok(start>=0&&end>start,'Actual game function section: '+a);return gameSource.slice(start,end);};
+const walkingFunctions=[between('async function freeRequest(','async function loadFreeModel('),
+ between('function applyFreeSnapshot(','async function prepareWorldSnapshot('),
+ between('function freeDriveInput(){','async function freeVehicleAction('),
+ between('function freeWalkPoll(','async function freeEdit('),
+ between('function freeControlInterval(','const framePacer=')].join('\n');
+const walkingHarness=`import {WorldTransport} from '/free-world-transport.js';
+export async function createHarness(config){
+ const noop=()=>{},worldTransport=new WorldTransport(),events=[],errors=[],notices=[];
+ const request=worldTransport.request.bind(worldTransport);
+ worldTransport.request=async(data,...args)=>{
+  const record={at:performance.now(),action:data.action,position:data.position,trailFirst:data.walkTrail?.[0]};events.push(record);
+  try{const result=await request(data,...args);Object.assign(record,{end:performance.now(),corrected:result.corrected,reason:result.correctionReason,accepted:result.position,sync:result.positionSyncTime});return result;}
+  catch(error){errors.push({at:performance.now(),message:error.message});throw error;}
+ };
+ const freeState={lease:config.lease,life:config.life,vehicle:null,vehicleRole:null,seat:null,revision:-1,blocks:[],scenery:[],peers:[],vehicles:[],lastOK:performance.now(),editing:false};
+ const player={x:config.position[0],y:config.position[1],z:config.position[2],yaw:0,pitch:0,vy:0,stance:'walk',eyeHeight:1.65};
+ const freeView={traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth:noop,syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
+ const document={hidden:false,hasFocus:()=>true,body:{classList:{toggle:noop}}},canPlay=()=>true,lobbyTransition=false,studioOpen=false,equipped=null,scopeZoom=false,worldPreparation=null;
+ const FREE_LAYOUT={pollMilliseconds:250,leaseSeconds:20},freeTextureHeaders=()=>({'X-SecondLive-Token':config.token}),freeObstacles=s=>s.obstacles||[],rebuildFreeObstacles=s=>{s.obstacles=[];};
+ let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0;
+ const clearControls=noop,updateAmmo=noop,updateWorldStatus=noop,updateFreeUI=noop,freePhasePeak=noop,loadFreeTexture=noop,loadFreeModel=noop,audio={play:noop,stopEngine:noop},renderer={shot:noop},weaponIds=[],keys=new Set(),touchMove=[0,0];
+ const notice={set textContent(value){notices.push({at:performance.now(),value});}},$=()=>notice,location={reload(){errors.push({at:performance.now(),message:'Unexpected session reload'});}};
+ ${walkingFunctions}
+ applyFreeSnapshot(freeState,await freeRequest({action:'observe',lease:config.lease,life:config.life,revision:-1}),true);
+ return {
+  async run(milliseconds){
+   const before={corrections:freeState.correctionCount||0,event:events.length,error:errors.length,notice:notices.length,z:player.z};let previous=performance.now(),distance=0;
+   const move=setInterval(()=>{const now=performance.now(),dt=Math.min(.035,(now-previous)/1000);previous=now;recordWalkPoint(freeState);player.z-=3.4*dt;distance+=3.4*dt;recordWalkPoint(freeState);},16);
+   const poll=setInterval(freePoll,25);freePoll();
+   await new Promise(resolve=>setTimeout(resolve,milliseconds));clearInterval(move);clearInterval(poll);
+   await Promise.all([freeState.pending,freeState.walkPending]);
+   return {distance,progress:before.z-player.z,corrections:(freeState.correctionCount||0)-before.corrections,reason:freeState.correctionReason,errors:errors.slice(before.error),notices:notices.slice(before.notice),events:events.slice(before.event),online:freeState.online,mode:worldTransport.mode};
+  },close(){worldTransport.close();}
+ };
+}`;
 const child=spawn(process.env.PYTHON||'python',['-B','scripts/world_socket_fixture.py'],{cwd:root,stdio:['pipe','pipe','pipe']});
 let stderr='',nextId=0,browser,readyResolve,readyReject;
+const browserDiagnostics=[];
+async function monitorPage(page,label){
+ page.on('console',message=>{if(['warning','error'].includes(message.type()))browserDiagnostics.push({page:label,type:message.type(),text:message.text(),location:message.location()});});
+ page.on('pageerror',error=>browserDiagnostics.push({page:label,type:'pageerror',message:error.message}));
+ page.on('requestfailed',request=>browserDiagnostics.push({page:label,type:'requestfailed',url:request.url(),error:request.failure()?.errorText}));
+ await page.addInitScript(()=>{
+  globalThis.fixturePolicyViolations=[];
+  document.addEventListener('securitypolicyviolation',event=>{
+   const detail={blockedURI:event.blockedURI,effectiveDirective:event.effectiveDirective,
+    violatedDirective:event.violatedDirective,originalPolicy:event.originalPolicy,
+    disposition:event.disposition,statusCode:event.statusCode,sourceFile:event.sourceFile,
+    lineNumber:event.lineNumber,columnNumber:event.columnNumber};
+   globalThis.fixturePolicyViolations.push(detail);
+   console.error('Socket fixture securitypolicyviolation: '+JSON.stringify(detail));
+  });
+ });
+}
 const pending=new Map(),ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});
 child.stderr.on('data',data=>{stderr=(stderr+data).slice(-20000);});
 const lines=createInterface({input:child.stdout});
@@ -35,15 +93,12 @@ const timeout=new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('
 try{
  const config=await Promise.race([ready,timeout]);
  browser=await browserType.launch({...process.env.SECOND_LIVE_BROWSER_PATH?{executablePath:process.env.SECOND_LIVE_BROWSER_PATH}:useFirefox?{}:{channel:'chrome'},headless:true,...!useFirefox?{args:['--disable-dev-shm-usage']}:{}});
+ console.log('Socket regression browser:',browser.version());
  const context=await browser.newContext(),[cookieName,...cookieValue]=config.cookie.split('=');
  await context.addCookies([{name:cookieName,value:cookieValue.join('='),url:config.url,httpOnly:true,sameSite:'Strict'}]);
  const page=await context.newPage();
- await page.route(config.url+'/',async route=>{
-  const response=await route.fetch(),headers=response.headers();delete headers['content-length'];
-  // Retain the real host CSP while omitting its renderer/bootstrap assets.
-  await route.fulfill({status:response.status(),headers,contentType:'text/html',body:'<!doctype html><title>World socket browser regression</title>'});
- });
- await page.goto(config.url+'/');
+ await monitorPage(page,'primary');
+ await page.goto(config.url+'/socket-fixture.html');
  const first=await page.evaluate(async config=>{
   const {WorldTransport}=await import('/free-world-transport.js');
   const transport=new WorldTransport();globalThis.fixtureTransport=transport;
@@ -119,19 +174,25 @@ try{
    life:globalThis.fixtureInput.life,vehicleId:car.id,driveSeq:++seq,drive,handbrake},headers);
   const observe=()=>transport.request({action:'observe',lease:globalThis.fixtureInput.lease,
    life:globalThis.fixtureInput.life},headers);
-  const samples=[];
-  for(let i=0;i<12;i++){
-   if(i%2===0)await control([1,0],false);
+  // Roundtrips advance the independent simulation too. Reach an observed
+  // speed instead of accelerating for a fixed number of network replies.
+  const samples=[],driveDeadline=performance.now()+6000;let lastControl=-Infinity;
+  while(performance.now()<driveDeadline){
+   if(performance.now()-lastControl>=200){await control([1,0],false);lastControl=performance.now();}
    const snapshot=await observe(),vehicle=snapshot.vehicles.find(v=>v.id===car.id);
    samples.push({position:vehicle.position,speed:vehicle.speed,ack:snapshot.driveAck,
-    clock:snapshot.simulationTiming.clock});
+    clock:snapshot.simulationTiming.clock,time:snapshot.trafficTime});
+   if(samples.length>=4&&vehicle.speed>=3&&snapshot.trafficTime-samples[0].time>=.4)break;
    await new Promise(resolve=>setTimeout(resolve,100));
   }
+  if(!(samples.length>=4&&samples.at(-1).speed>=3&&samples.at(-1).time-samples[0].time>=.4))
+   throw Error('Scheduled car did not complete the observed acceleration phase: '+JSON.stringify(samples));
   const stop=await control([0,0],true);
-  const stopped=[];
-  for(let i=0;i<15;i++){
+  const stopped=[],stopDeadline=performance.now()+6000;
+  while(performance.now()<stopDeadline){
    const snapshot=await observe(),vehicle=snapshot.vehicles.find(v=>v.id===car.id);
-   stopped.push({speed:vehicle.speed,ack:snapshot.driveAck});
+   stopped.push({speed:vehicle.speed,ack:snapshot.driveAck,time:snapshot.trafficTime,
+    input:snapshot.drivePrediction?.input,handbrake:snapshot.drivePrediction?.handbrake});
    if(Math.abs(vehicle.speed)<.01)break;
    await new Promise(resolve=>setTimeout(resolve,100));
   }
@@ -144,10 +205,196 @@ try{
  assert.ok(driving.samples.every((s,i)=>i===0||s.position[2]<=driving.samples[i-1].position[2]+.001),'authoritative driving does not reverse between updates');
  assert.equal(driving.stop.applied,true);
  assert.ok(driving.stopped.every(s=>s.ack===driving.stop.driveAck),'read-only snapshots preserve the latest release');
- assert.ok(Math.abs(driving.stopped.at(-1).speed)<.01,'immediate brake stops the real simulated car');
+ assert.ok(driving.stopped.every(s=>s.handbrake===true&&s.input?.[0]===0&&s.input?.[1]===0),'the authoritative car retains zero throttle and the applied handbrake');
+ assert.ok(driving.stopped.at(-1).time>driving.samples.at(-1).time,'scheduled physics advances after the release');
+ assert.ok(driving.stopped.every((s,i)=>i===0||Math.abs(s.speed)<=Math.abs(driving.stopped[i-1].speed)+.02),'braking speed decreases across subsequent simulation steps: '+JSON.stringify(driving.stopped));
+ assert.ok(Math.abs(driving.stopped.at(-1).speed)<.01,'acknowledged brake stops the real simulated car within the bounded phase: '+JSON.stringify(driving));
  console.log('Scheduled host driving: sustained 200 ms throttle controls, 100 ms read-only snapshots, forward movement and confirmed braking passed.');
+ // Two authenticated browser clients walk at the game's normal speed. A
+ // delayed observe reply must not make a late, small walking sample consume
+ // the server's entire elapsed-time allowance before the next fresh sample.
+ await command('walk');
+ // Keep the direct-client handshake covered with a compact valid movement.
+ const directPlain=await page.evaluate(async config=>{
+  const {WorldSocketClient}=await import('/world-socket.js');
+  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'DecompressionStream');
+  Object.defineProperty(globalThis,'DecompressionStream',{value:undefined,configurable:true});
+  const socket=new WorldSocketClient(),events=[],disconnects=[],started=performance.now(),open=socket.open.bind(socket),disconnect=socket.disconnect.bind(socket);
+  socket.disconnect=(reason,retry=false)=>{
+   // The production handler can resolve open() before later event listeners
+   // run. Capture its reason synchronously, without retrying the handshake.
+   if(retry)disconnects.push({message:reason instanceof Error?reason.message:String(reason),ms:performance.now()-started});
+   return disconnect(reason,retry);
+  };
+  socket.open=headers=>{
+   const pending=open(headers),wire=socket.socket;
+   if(wire){
+    wire.addEventListener('open',()=>events.push({event:'open',ms:performance.now()-started}));
+    wire.addEventListener('error',()=>events.push({event:'error',ms:performance.now()-started}));
+    wire.addEventListener('close',event=>events.push({event:'close',code:event.code,ms:performance.now()-started}));
+    wire.addEventListener('message',event=>{if(typeof event.data==='string'&&event.data.length<256)events.push({event:'handshake',data:event.data,ms:performance.now()-started});});
+   }
+   return pending;
+  };
+  try{
+   const result=await socket.request({...globalThis.fixtureInput,action:'walk_sync',position:config.position},globalThis.fixtureHeaders);
+   if(!result){
+    const elapsed=performance.now()-started;
+    // Let diagnostic event listeners finish; this does not retry the request.
+    await new Promise(resolve=>setTimeout(resolve,0));
+    return {connected:false,events,disconnects,failures:socket.failures,elapsed,
+     securityPolicyViolations:globalThis.fixturePolicyViolations};
+   }
+   return {connected:true,transport:result.transport,bytes:result.encodedBytes,
+    corrected:result.value.corrected,position:result.value.position,disconnects};
+  }finally{socket.disconnect();if(descriptor)Object.defineProperty(globalThis,'DecompressionStream',descriptor);else delete globalThis.DecompressionStream;}
+ },config);
+ assert.equal(directPlain.connected,true,'plaintext WebSocket handshake must succeed without retry: '+JSON.stringify(directPlain));
+ assert.equal(directPlain.transport,'WebSocket Δ');assert.equal(directPlain.corrected,false);
+ assert.deepEqual(directPlain.position,config.position);assert.ok(directPlain.bytes<4096);
+ await page.evaluate(()=>globalThis.fixtureTransport.close());
+ const peer=await command('walk_peer'),peerContext=await browser.newContext();
+ const [peerCookieName,...peerCookieValue]=peer.cookie.split('=');
+ await peerContext.addCookies([{name:peerCookieName,value:peerCookieValue.join('='),url:config.url,httpOnly:true,sameSite:'Strict'}]);
+ const peerPage=await peerContext.newPage();
+ await monitorPage(peerPage,'peer');
+ await peerPage.goto(config.url+'/socket-fixture.html');
+ const walkers=[{page,account:config},{page:peerPage,account:peer}],walkingSockets=walkers.map(()=>({opened:0,closed:0}));
+ for(const [index,walker] of walkers.entries()){
+  walker.page.on('websocket',socket=>{walkingSockets[index].opened++;socket.on('close',()=>walkingSockets[index].closed++);});
+  await walker.page.route(config.url+'/walk-fixture.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:walkingHarness}));
+  await walker.page.evaluate(async config=>{const {createHarness}=await import('/walk-fixture.js');globalThis.walkHarness=await createHarness(config);},{...walker.account,token:config.token});
+ }
+ await command('simulation',{enabled:true});
+ const ordinaryWalk=await Promise.all(walkers.map(({page})=>page.evaluate(()=>globalThis.walkHarness.run(1800))));
+ await command('delay_observe',{seconds:.4});
+ const delayedWalk=await Promise.all(walkers.map(({page})=>page.evaluate(()=>globalThis.walkHarness.run(2400))));
+ await command('delay_observe',{seconds:0});
+ await command('simulation',{enabled:false});
+ for(const [label,runs] of [['ordinary',ordinaryWalk],['delayed',delayedWalk]])for(const run of runs){
+  assert.equal(run.online,2,label+' walk has two real members');
+  assert.equal(run.mode,'Worker · WebSocket Δ');
+  assert.deepEqual(run.errors,[],label+' walk has no transport errors');
+  assert.equal(run.corrections,0,label+' physically valid walk has no false authoritative corrections: '+JSON.stringify(run.events.filter(row=>row.corrected)));
+  assert.ok(run.distance>2,label+' browser actually moves');
+  assert.ok(Math.abs(run.progress-run.distance)<.001,label+' authoritative replies do not undo valid local movement');
+ }
+ for(const run of delayedWalk){
+  assert.ok(run.events.some(row=>row.action==='walk_sync'&&row.end-row.at>=300),'a walking sample really waits behind a slow observe');
+  assert.ok(run.events.filter(row=>row.action==='observe').length>=2,'multiple delayed snapshots exercise sustained walking');
+ }
+ assert.deepEqual(walkingSockets,[{opened:1,closed:0},{opened:1,closed:0}],'walking retains both connections without a hidden reconnect loop');
+ for(const walker of walkers)await walker.page.evaluate(()=>globalThis.walkHarness.close());
+ await peerContext.close();await command('walk_peer_stop');
+ console.log('Two-client walking: normal 3.4 m/s motion, delayed 400 ms observe replies, zero false corrections or disconnects and no lost local progress passed.');
+ // Native hospital state alone exceeded the previous 8 MiB logical cap.
+ // Reproduce a large geometry baseline through the real host and worker,
+ // including sparse deltas and a fresh connection after that baseline.
+ await command('walk');
+ const largeExpected=await command('large_snapshot');
+ const beforeLarge=await command('stats');
+ const large=await page.evaluate(async()=>{
+  const {WorldTransport}=await import('/free-world-transport.js');
+  globalThis.fixtureTransport.close();
+  const transport=new WorldTransport();globalThis.fixtureTransport=transport;
+  const full=await transport.request(globalThis.fixtureInput,globalThis.fixtureHeaders);
+  const groups={hospital:full.hospital.parts,collision:full.sceneCollision.buildings};
+  const geometry=Object.fromEntries(Object.entries(groups).map(([key,rows])=>[key,{count:rows.length,samples:[rows[0],rows[Math.floor(rows.length/2)],rows.at(-1)]}]));
+  const baseline={mode:transport.mode,kind:transport.snapshotKind};
+  const next=await transport.request({...globalThis.fixtureInput,action:'observe'},globalThis.fixtureHeaders);
+  const delta={mode:transport.mode,kind:transport.snapshotKind,bytes:transport.snapshotBytes,
+   repeatedGeometry:Object.hasOwn(next,'hospital')||Object.hasOwn(next,'sceneCollision')};
+  transport.close();
+  const replacement=new WorldTransport();globalThis.fixtureTransport=replacement;
+  const recovered=await replacement.request({...globalThis.fixtureInput,action:'observe'},globalThis.fixtureHeaders);
+  return {geometry,baseline,delta,reconnect:{mode:replacement.mode,kind:replacement.snapshotKind,
+   hospital:recovered.hospital.parts.length,collision:recovered.sceneCollision.buildings.length}};
+ });
+ assert.deepEqual(large.geometry,largeExpected,'large native geometry survives host encoding and worker reconstruction');
+ assert.equal(large.baseline.mode,'Worker · WebSocket Δ');assert.equal(large.baseline.kind,'full');
+ assert.equal(large.delta.mode,'Worker · WebSocket Δ');assert.equal(large.delta.kind,'delta');
+ assert.equal(large.delta.repeatedGeometry,false,'unchanged large geometry stays out of follow-up messages');
+ assert.equal(large.reconnect.mode,'Worker · WebSocket Δ');assert.equal(large.reconnect.kind,'full');
+ assert.equal(large.reconnect.hospital,largeExpected.hospital.count);assert.equal(large.reconnect.collision,largeExpected.collision.count);
+ stats=await command('stats');
+ const largeFrames=stats.frames.slice(beforeLarge.frames.length),largeFull=largeFrames.filter(row=>row.kind==='full');
+ assert.equal(largeFull.length,2,'initial and replacement connection each receive exactly one baseline');
+ assert.ok(largeFull.every(row=>row.opcode===2&&row.plainBytes>8*1024*1024&&row.plainBytes<64*1024*1024&&row.bytes<=8*1024*1024));
+ assert.equal(stats.http,beforeLarge.http,'large snapshots do not enter a WebSocket-close/HTTP-fallback loop');
+ assert.ok(large.delta.bytes<largeFull[0].bytes/10,'steady state still transfers small deltas');
+ // An older browser can still run the network worker without supporting
+ // DecompressionStream. Disable that capability in the actual worker realm,
+ // keeping large parsing and reconstruction on the same production path.
+ const beforePlain=await command('stats');
+ // Load the capability-test worker from the real HTTP fixture as well. A
+ // fulfilled response does not reproduce an ordinary network security context.
+ await command('plain_worker',{enabled:true});
+ let plain;
+ try{
+  plain=await page.evaluate(async()=>{
+   const {WorldTransport}=await import('/free-world-transport.js');
+   globalThis.fixtureTransport.close();
+   const transport=new WorldTransport();globalThis.fixtureTransport=transport;
+   try{
+    const full=await transport.request({...globalThis.fixtureInput,action:'observe'},globalThis.fixtureHeaders);
+    const baseline={mode:transport.mode,kind:transport.snapshotKind,bytes:transport.snapshotBytes};
+    if(baseline.mode!=='Worker · WebSocket Δ'||baseline.kind!=='full'||!full.hospital?.parts||!full.sceneCollision?.buildings)
+     throw Error('Large plaintext baseline did not use the full worker socket: '+JSON.stringify({baseline,fields:Object.keys(full)}));
+    const groups={hospital:full.hospital.parts,collision:full.sceneCollision.buildings};
+    const geometry=Object.fromEntries(Object.entries(groups).map(([key,rows])=>[key,{count:rows.length,samples:[rows[0],rows[Math.floor(rows.length/2)],rows.at(-1)]}]));
+    const next=await transport.request({...globalThis.fixtureInput,action:'observe'},globalThis.fixtureHeaders);
+    return {baseline,geometry,delta:{mode:transport.mode,kind:transport.snapshotKind,bytes:transport.snapshotBytes,
+     repeatedGeometry:Object.hasOwn(next,'hospital')||Object.hasOwn(next,'sceneCollision')}};
+   }finally{transport.close();}
+  });
+ }finally{await command('plain_worker',{enabled:false});}
+ assert.equal(plain.baseline.mode,'Worker · WebSocket Δ','plaintext capability uses the actual network worker without retries or HTTP fallback');
+ assert.equal(plain.baseline.kind,'full');
+ assert.ok(plain.baseline.bytes>8*1024*1024&&plain.baseline.bytes<64*1024*1024);
+ assert.deepEqual(plain.geometry,largeExpected,'large plaintext geometry reconstructs exactly in the production worker');
+ assert.equal(plain.delta.mode,'Worker · WebSocket Δ');assert.equal(plain.delta.kind,'delta');
+ assert.equal(plain.delta.repeatedGeometry,false);assert.ok(plain.delta.bytes<plain.baseline.bytes/10);
+ stats=await command('stats');
+ const plainFrames=stats.frames.slice(beforePlain.frames.length);
+ assert.equal(stats.http,beforePlain.http,'missing decompression support never causes HTTP fallback');
+ assert.equal(plainFrames.filter(row=>row.kind==='full').length,1);
+ assert.equal(plainFrames.filter(row=>row.kind==='delta').length,1);
+ assert.ok(plainFrames.every(row=>row.opcode===1),'the capability override actually negotiates text frames');
+ assert.equal(plainFrames.find(row=>row.kind==='full').bytes,plain.baseline.bytes);
+ // Exercise the real browser decoder with invalid bounds too. Generate the
+ // large compressed body in the page, so no oversized fixture crosses IPC.
+ const bounds=await page.evaluate(async()=>{
+  const {WorldSocketClient}=await import('/world-socket.js'),client=new WorldSocketClient();
+  const rejected=async data=>{try{await client.decode(data);return null;}catch(error){return error.message;}};
+  const wire=await rejected(new ArrayBuffer(8*1024*1024+1));
+  const encoder=new TextEncoder(),chunk=new Uint8Array(64*1024).fill(120);let index=0;
+  const source=new ReadableStream({pull(controller){
+   if(index===0)controller.enqueue(encoder.encode('{"payload":"'));
+   else if(index<=1024)controller.enqueue(chunk);
+   else if(index===1025)controller.enqueue(encoder.encode('"}'));
+   else controller.close();
+   index++;
+  }});
+  const packed=await new Response(source.pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+  const originalCancel=ReadableStreamDefaultReader.prototype.cancel;let cancellations=0,decoded;
+  ReadableStreamDefaultReader.prototype.cancel=function(...args){cancellations++;return originalCancel.apply(this,args);};
+  try{decoded=await rejected(packed);}finally{ReadableStreamDefaultReader.prototype.cancel=originalCancel;}
+  // UTF-8 bytes, not UTF-16 string length, determine the plaintext bound.
+  const text=await rejected('{"payload":"'+'ä'.repeat(32*1024*1024)+'"}');
+  const healthy=await client.decode('{"ok":true}');
+  return {wire,decoded,text,cancellations,packedBytes:packed.byteLength,healthy:healthy.message};
+ });
+ assert.match(bounds.wire,/Komprimierte Weltantwort zu gross/,'compressed input remains limited to 8 MiB');
+ assert.ok(bounds.packedBytes<8*1024*1024,'decoded overflow arrives within the compressed wire bound');
+ assert.match(bounds.decoded,/Weltantwort zu gross/,'gzip expansion remains limited to 64 MiB');
+ assert.ok(bounds.cancellations>=1,'an overflowing gzip reader is canceled');
+ assert.match(bounds.text,/Weltantwort zu gross/,'multibyte plaintext is limited by UTF-8 bytes');
+ assert.deepEqual(bounds.healthy,{ok:true},'rejected input does not poison subsequent bounded decoding');
+ console.log('Browser response bounds: 8 MiB compressed input, 64 MiB gzip expansion and UTF-8 plaintext, streaming cancellation and subsequent decoding passed.');
+ console.log('Large native world transport: '+largeFull[0].plainBytes+' decoded bytes / '+largeFull[0].bytes+' gzip bytes, exact geometry samples, small deltas, full reconnect and plaintext fallback passed.');
  console.log('Real Python host ↔ browser worker: full + 12 exact deltas, gzip binary, zero steady HTTP polls, small ordered controls, lost-reply no-replay, HTTP fallback and complete reconnect state passed ('+fullBytes+' full bytes; '+Math.round(deltaBytes.reduce((a,b)=>a+b,0)/deltaBytes.length)+' mean delta bytes).');
 }catch(error){
+ if(browserDiagnostics.length)console.error('Browser diagnostics: '+JSON.stringify(browserDiagnostics));
  if(stderr)console.error(stderr);throw error;
 }finally{
  try{await browser?.close();}finally{

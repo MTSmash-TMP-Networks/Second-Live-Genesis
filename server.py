@@ -35,7 +35,7 @@ from free_world import FreeWorld, L as FREE_LAYOUT
 from village_maintenance import NavigationWorkers, available_cpu_count, configured_navigation_workers
 from village_assets import VillageAssetStore, MAX_ZIP as MAX_VILLAGE_ZIP
 from village_structure import load_native_buildings
-from world_socket import WorldSocket, SocketProtocolError, accept_key
+from world_socket import WorldSocket, SocketProtocolError, accept_key, MAX_MESSAGE as MAX_WORLD_MESSAGE
 from world_sync import WorldSyncChannel, WorldInterest
 
 ROOT = Path(__file__).resolve().parent
@@ -513,7 +513,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.15.93"
+        server_version = "SecondLive/0.15.94"
 
         def log_message(self, fmt, *args):
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -762,10 +762,11 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             except (ValueError,TypeError,KeyError) as e:self.send_json(400,{'error':'Ungueltiger Auftrag: '+str(e)[:200]})
             except OSError:self.send_json(503,{'error':'Lokaler Datenspeicher nicht verfuegbar'})
 
-        def read_capture_body(self):
+        def read_capture_body(self,max_bytes=None):
             try: n=int(self.headers.get('Content-Length','0'))
             except ValueError: n=0
-            if not 0<n<=(3_100_000 if legacy_capture else 4096):raise CaptureError('Ungueltige Anfragegroesse',413)
+            limit=max_bytes if max_bytes is not None else (3_100_000 if legacy_capture else 4096)
+            if not 0<n<=limit:raise CaptureError('Ungueltige Anfragegroesse',413)
             if self.headers.get('Content-Type','').split(';')[0].strip()!='application/json':raise CaptureError('JSON erwartet',415)
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict):raise CaptureError('JSON-Objekt erwartet',400)
@@ -917,7 +918,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.93", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.15.94", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -1032,7 +1033,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             name=parse_qs(urlsplit(self.path).query).get('name',['Bild'])[0]
                             return free_world.add_texture(player,self.headers.get('X-SecondLive-World-Lease'),name,blob)
                         finally:free_world.upload_slots.release()
-                    data=self.read_capture_body()
+                    # The HTTP fallback carries the same bounded movement
+                    # commands as WebSocket, including a 64-point walk trail.
+                    data=self.read_capture_body(MAX_WORLD_MESSAGE)
                     op=data.get('action')
                     if op in ('enter','leave'):
                         with world_transition:

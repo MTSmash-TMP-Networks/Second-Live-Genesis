@@ -11,7 +11,8 @@ import unittest
 import urllib.request
 
 import server
-from world_socket import WorldSocket, SocketProtocolError, accept_key, MAX_MESSAGE
+from world_socket import (WorldSocket, SocketProtocolError, accept_key, MAX_MESSAGE,
+                          MAX_RESPONSE, MAX_COMPRESSED_RESPONSE)
 
 
 def frame(payload, opcode=1, final=True, masked=True):
@@ -65,6 +66,39 @@ class SocketFramesTest(unittest.TestCase):
         opcode,packed=read_frame(io.BytesIO(sink.body));self.assertEqual(opcode,2)
         self.assertEqual(gzip.decompress(packed),plain)
         self.assertLess(len(packed),len(plain))
+
+    def test_large_native_geometry_keeps_separate_wire_and_decoded_limits(self):
+        # A real hospital contains many original collision pieces in both
+        # its building state and scene index. Exercise that JSON shape, not
+        # a small compressed-only fixture that misses the old 8 MiB gate.
+        part={'kind':'hospital-part','hp':100,'solid':True,
+              'bounds':[[.125,.25,-.375],[.4,2.4,.15]],
+              'pieces':[{'bounds':[[.125,.25,-.375],[.4,.6,.15]]} for _ in range(8)]}
+        parts=[{**part,'id':f'hospital-native-{i}'} for i in range(12000)]
+        value={'id':1,'ok':True,'result':{'hospital':{'parts':parts},
+                                       'sceneCollision':{'buildings':parts}}}
+        raw=json.dumps(value,separators=(',',':'),ensure_ascii=False).encode()
+        self.assertGreater(len(raw),8*1024*1024)
+        self.assertLess(len(raw),MAX_RESPONSE)
+        sink=Sink();wire=WorldSocket(io.BytesIO(),sink);wire.gzip=True
+        wire.send_json(value,compress=True)
+        opcode,packed=read_frame(io.BytesIO(sink.body))
+        self.assertEqual(opcode,2)
+        self.assertLessEqual(len(packed),MAX_COMPRESSED_RESPONSE)
+        self.assertEqual(gzip.decompress(packed),raw)
+        # Browsers without gzip support retain the same logical capacity.
+        sink.body=b'';wire.gzip=False;wire.send_json(value,compress=True)
+        self.assertEqual(read_frame(io.BytesIO(sink.body)),(1,raw))
+        # Neither an oversized binary frame nor an oversized logical state
+        # may be written, even when the latter would compress to very little.
+        sink.body=b''
+        with self.assertRaises(SocketProtocolError) as caught:
+            wire.send(b'x'*(MAX_COMPRESSED_RESPONSE+1),2)
+        self.assertEqual(caught.exception.code,1009);self.assertEqual(sink.body,b'')
+        wire.gzip=True
+        with self.assertRaises(SocketProtocolError) as caught:
+            wire.send_json({'geometry':'x'*MAX_RESPONSE},compress=True)
+        self.assertEqual(caught.exception.code,1009);self.assertEqual(sink.body,b'')
 
     def test_rfc_handshake(self):
         self.assertEqual(accept_key({'Upgrade':'websocket','Connection':'keep-alive, Upgrade',
@@ -147,6 +181,27 @@ class SocketHostTest(unittest.TestCase):
         synced,_=self.send(connection,source,{'id':4,'ack':-1,'data':self.move()})
         self.assertIn('full',synced['result'])
         self.assertEqual(synced['result']['full']['hp'],self.world.players[self.player]['hp'])
+
+    def test_http_fallback_accepts_the_same_bounded_walk_trail_as_socket(self):
+        # A normal maximum-length browser trail can exceed the old HTTP-only
+        # 4096-byte cap with full-precision floats, despite tiny valid steps.
+        trail=[[-.12345678901234567-i*.000123456789012345,
+                 .12345678901234567+i*.000123456789012345,
+                 133.12345678901234-i*.000123456789012345] for i in range(64)]
+        row=self.world.players[self.player]
+        with self.world.lock:
+            row.update(position=trail[0][:],move_at=self.world.clock()-.1)
+        data={**self.move(),'action':'walk_sync','position':trail[-1],
+              'yaw':.4487989505128276,'walkTrail':trail,'view':'normal'}
+        compact=json.dumps(data,separators=(',',':')).encode()
+        self.assertGreater(len(compact),4096)
+        self.assertLessEqual(len(json.dumps(data).encode()),MAX_MESSAGE)
+        accepted=self.http('/api/free-world',data)
+        self.assertFalse(accepted['corrected'])
+        self.assertEqual(accepted['position'],[round(v,4) for v in trail[-1]])
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.http('/api/free-world',{**data,'padding':'x'*MAX_MESSAGE})
+        self.assertEqual(caught.exception.code,413)
 
 
 if __name__=='__main__':unittest.main()

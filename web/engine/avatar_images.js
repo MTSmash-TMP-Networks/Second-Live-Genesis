@@ -6,11 +6,15 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 // byte comparison after the hash also makes hash collisions harmless.
 function imageKey(bytes,mime,options){
  let hash=2166136261;
- for(const byte of bytes)hash=Math.imul(hash^byte,16777619);
+ // Original avatars contain megabytes of compressed images. Indexed byte
+ // loops keep the identical hash without iterator/callback work per byte.
+ for(let i=0;i<bytes.length;i++)hash=Math.imul(hash^bytes[i],16777619);
  return mime+':'+JSON.stringify(Object.keys(options).sort().map(k=>[k,options[k]]))+':'+bytes.length+':'+(hash>>>0);
 }
 function sameBytes(a,b){
- return a.length===b.length&&a.every((byte,i)=>byte===b[i]);
+ if(a.length!==b.length)return false;
+ for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;
+ return true;
 }
 const decodeImage=(bytes,mime,options)=>createImageBitmap(new Blob([bytes],{type:mime}),options);
 export class AvatarImagePool{

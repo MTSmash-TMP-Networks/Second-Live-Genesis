@@ -6,7 +6,9 @@ import random
 import shutil
 import subprocess
 import unittest
+from unittest.mock import patch
 
+import world_sync
 from world_sync import SPARSE_FIELDS, WorldInterest, WorldSyncChannel
 
 
@@ -119,6 +121,105 @@ class WorldInterestTest(unittest.TestCase):
 
 
 class WorldSyncTest(unittest.TestCase):
+    def test_unchanged_reemitted_sparse_geometry_reuses_the_detached_baseline(self):
+        channel = WorldSyncChannel()
+        hospital = {'parts': [{'id': 'wall', 'hp': 100, 'bounds': [[0, 0, 0], [1, 2, .2]],
+                               'pieces': [{'bounds': [[0, 0, 0], [1, 2, .2]]}]}]}
+        first = channel.encode({'revision': 1, 'hospital': hospital})
+        with patch('world_sync._object_delta', wraps=world_sync._object_delta) as compare:
+            result = channel.encode({'revision': 2, 'hospital': copy.deepcopy(hospital)}, ack=1)
+        self.assertEqual(result['delta'], {'set': {'revision': 2}})
+        self.assertEqual(compare.call_count, 1, 'unrelated revision must not recursively walk native hospital geometry')
+        self.assertIs(channel._state['hospital'], first['full']['hospital'])
+        self.assertIsNot(channel._state['hospital'], hospital)
+        cached = channel._sparse_bytes['hospital']
+        channel.encode({'revision': 2}, ack=2)
+        self.assertIs(channel._sparse_bytes['hospital'], cached, 'omitted sparse components retain only their current signature')
+
+    def test_sparse_source_mutation_is_detected_and_old_packets_remain_unchanged(self):
+        channel = WorldSyncChannel()
+        hospital = {'parts': [{'id': 'wall', 'hp': 100, 'bounds': [[0, 0, 0], [1, 2, .2]], 'solid': True}]}
+        first = channel.encode({'hospital': hospital})
+        original = copy.deepcopy(first)
+        hospital['parts'][0]['hp'] = 75
+        hospital['parts'][0]['bounds'][0][0] = 3
+        hospital['parts'][0]['solid'] = 1
+        result = channel.encode({'hospital': hospital}, ack=1)
+        changes = result['delta']['objects']['hospital']['lists']['parts']['patch']
+        self.assertEqual(changes, [['wall', {'set': {'hp': 75, 'bounds': [[3, 0, 0], [1, 2, .2]], 'solid': 1}}]])
+        self.assertEqual(first, original)
+        self.assertIs(type(channel._state['hospital']['parts'][0]['solid']), int)
+        hospital['parts'][0]['hp'] = 50
+        self.assertEqual(changes[0][1]['set']['hp'], 75)
+
+    def test_unchanged_geometry_rows_skip_recursive_pieces_but_keep_boolean_types(self):
+        row = {'id': 'wall', 'hp': 100, 'bounds': [[0, 0, 0], [1, 2, .2]],
+               'pieces': [{'bounds': [[0, 0, 0], [1, 2, .2]]}], 'solid': True}
+        same = copy.deepcopy(row)
+        with patch('world_sync._list_delta', side_effect=AssertionError('unchanged geometry must not walk its pieces')):
+            self.assertEqual(world_sync._object_delta(row, same), {})
+        same['solid'] = 1
+        self.assertEqual(world_sync._object_delta(row, same), {'set': {'solid': 1}})
+        same['solid'] = True
+        same['hp'] = 100.0
+        self.assertEqual(world_sync._object_delta(row, same), {}, 'different typed bytes fall back to existing JSON-number semantics')
+
+    def test_sparse_signature_differences_fall_back_to_json_key_and_sequence_normalization(self):
+        channel = WorldSyncChannel()
+        shared = [1, 2]
+        hospital = {'damage': {1: {'hp': 80}, None: False}, 'first': shared, 'second': shared,
+                    'bounds': ([0, 0, 0], [1, 2, .2])}
+        first = channel.encode({'hospital': hospital})
+        detached = copy.deepcopy(hospital)
+        detached['second'] = detached['second'][:]
+        self.assertEqual(channel.encode({'hospital': detached}, ack=1)['delta'], {}, 'alias topology is not state')
+        normalized = {'bounds': [[0, 0, 0], [1, 2, .2]], 'second': [1, 2], 'first': [1, 2],
+                      'damage': {'1': {'hp': 80.0}, 'null': False}}
+        self.assertEqual(channel.encode({'hospital': normalized}, ack=2)['delta'], {})
+        self.assertEqual(channel.encode({}, ack=3, force_full=True)['full'], first['full'])
+        normalized['damage']['1']['hp'] = 60
+        changes = channel.encode({'hospital': normalized}, ack=4)['delta']
+        self.assertEqual(changes, {'objects': {'hospital': {'objects': {'damage': {'objects': {'1': {'set': {'hp': 60}}}}}}}})
+
+    def test_invalid_sparse_values_cannot_poison_cached_signatures_or_consume_sequence(self):
+        class Unsupported:
+            def __reduce__(self):
+                raise AssertionError('comparison must never call pickle hooks')
+
+        channel = WorldSyncChannel()
+        hospital = {'parts': [{'id': 'wall', 'hp': 100, 'bounds': [[0, 0, 0], [1, 2, .2]]}]}
+        first = channel.encode({'hospital': hospital})
+        cached = channel._sparse_bytes.copy()
+        cycle = []
+        cycle.append(cycle)
+        for invalid in (float('nan'), float('inf'), Unsupported(), b'bytes', {1, 2}, 1j, cycle):
+            with self.subTest(kind=type(invalid).__name__):
+                changed = copy.deepcopy(hospital)
+                changed['parts'][0]['invalid'] = invalid
+                with self.assertRaises((ValueError, TypeError, RecursionError)):
+                    channel.encode({'hospital': changed}, ack=1)
+                self.assertEqual(channel.sequence, 1)
+                self.assertEqual(channel._sparse_bytes, cached)
+                self.assertEqual(channel._state, first['full'])
+        self.assertEqual(channel.encode({'hospital': hospital}, ack=1)['delta'], {})
+
+    def test_sparse_byte_cache_is_bounded_and_reset_and_null_release_large_entries(self):
+        hospital = {'parts': [{'id': 'wall', 'hp': 100, 'bounds': [[0, 0, 0], [1, 2, .2]], 'name': 'x' * 1000}]}
+        with patch('world_sync.MAX_SPARSE_CACHE_BYTES', 128):
+            channel = WorldSyncChannel()
+            channel.encode({'hospital': hospital, 'terrain': {'size': 300}})
+            self.assertNotIn('hospital', channel._sparse_bytes)
+            self.assertLessEqual(sum(map(len, channel._sparse_bytes.values())), 128)
+            hospital['parts'][0]['hp'] = 75
+            self.assertEqual(channel.encode({'hospital': hospital}, ack=1)['delta'],
+                             {'objects': {'hospital': {'lists': {'parts': {'key': 'id', 'patch': [['wall', {'set': {'hp': 75}}]]}}}}})
+            self.assertLessEqual(sum(map(len, channel._sparse_bytes.values())), 128)
+            channel.encode({'hospital': None}, ack=2)
+            self.assertEqual(channel._sparse_bytes['hospital'], world_sync._typed_bytes(None))
+            channel.reset()
+            self.assertEqual(channel._sparse_bytes, {})
+            self.assertEqual(channel.hints, {'revision': -1, 'sceneEpoch': -1})
+
     def test_one_baseline_and_resync_have_complete_cached_components(self):
         channel = WorldSyncChannel()
         self.assertEqual(channel.hints, {'revision': -1, 'sceneEpoch': -1})
