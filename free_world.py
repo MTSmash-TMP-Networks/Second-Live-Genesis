@@ -460,6 +460,16 @@ class FreeWorld:
         self._scene_revision=self.revision
         return self._scene_packet
 
+    def visual_revision(self):
+        # A bullet hole or non-destroying wall hit changes presentation HP
+        # and persisted marks, not walk/vehicle collision. Preserve the
+        # shared six-floor collider packet and spatial bins if still fresh.
+        # If any unrelated structural change already made the packet stale,
+        # do not advance its revision: the next snapshot must rebuild it.
+        cached=self._scene_packet is not None and self._scene_revision==self.revision
+        self.revision+=1
+        if cached:self._scene_revision=self.revision
+
     def clear_impacts(self,targets):
         with closing(sqlite3.connect(self.path)) as db,db:
             db.executemany('DELETE FROM free_impacts WHERE target=?',((t,) for t in targets))
@@ -471,7 +481,7 @@ class FreeWorld:
             db.execute('INSERT INTO free_impacts(target,mark) VALUES(?,?)',(target,json.dumps(mark,separators=(',',':'))))
             db.execute('DELETE FROM free_impacts WHERE target=? AND id NOT IN (SELECT id FROM free_impacts WHERE target=? ORDER BY id DESC LIMIT 12)',(target,target))
             db.execute('DELETE FROM free_impacts WHERE id NOT IN (SELECT id FROM free_impacts ORDER BY id DESC LIMIT 384)')
-        self.revision+=1
+        self.visual_revision()
     def impact_snapshot(self):
         with closing(sqlite3.connect(self.path)) as db:
             return [{'id':i,**json.loads(mark)} for i,mark in db.execute('SELECT id,mark FROM free_impacts ORDER BY id')]
