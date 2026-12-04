@@ -175,14 +175,25 @@ export function prepareStreetLamp(raw){
 export function setStreetLampNight(template,level){
  for(const m of template.glowing)m.emissiveIntensity=.08+2.4*level;
 }
-export function batchStreetLamps(template,sites,parent,fallen=false){
+// Both intact and fallen street lamps retain their instanced geometry.
+// Collision changes update only affected instance matrices, never rebuild
+// the whole original GLB batch (or compile its materials) at impact time.
+export function setStreetLampInstance(mesh,site,index,enabled){
+ const position=new THREE.Vector3(...site.position);
+ const rotation=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),site.yaw);
+ if(mesh.userData.streetLampFallen)rotation.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),Math.PI*.48));
+ const scale=new THREE.Vector3(enabled?1:0,enabled?1:0,enabled?1:0);
+ const matrix=new THREE.Matrix4().compose(position,rotation,scale).multiply(mesh.userData.streetLampSourceMatrix);
+ mesh.setMatrixAt(index,matrix);
+ mesh.instanceMatrix.needsUpdate=true;
+}
+export function batchStreetLamps(template,sites,parent,fallen=false,active=null){
  if(!sites.length)return [];
  if(fallen&&!template.darkMaterials){
   template.darkMaterials=new Map();
   for(const m of template.glowing){const dark=m.clone();dark.emissiveIntensity=0;template.darkMaterials.set(m,dark);}
  }
- const tilt=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),Math.PI*.48);
- const position=new THREE.Vector3(),rotation=new THREE.Quaternion(),up=new THREE.Vector3(0,1,0),scale=new THREE.Vector3(1,1,1),matrix=new THREE.Matrix4();
+ const up=new THREE.Vector3(0,1,0);
  template.root.updateWorldMatrix(true,true);
  template.root.traverse(o=>{
   if(!o.isMesh)return;
@@ -190,11 +201,13 @@ export function batchStreetLamps(template,sites,parent,fallen=false){
   const mat=Array.isArray(o.material)?o.material.map(dark):dark(o.material);
   const mesh=new THREE.InstancedMesh(o.geometry,mat,sites.length);
   mesh.name='Imported streetlamp '+o.name;mesh.castShadow=false;mesh.receiveShadow=true;mesh.userData.noImpact=true;
-  sites.forEach((site,i)=>{
-   position.set(...site.position);rotation.setFromAxisAngle(up,site.yaw);if(fallen)rotation.multiply(tilt);
-   matrix.compose(position,rotation,scale).multiply(o.matrixWorld);mesh.setMatrixAt(i,matrix);
-  });
-  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();parent.add(mesh);
+  mesh.userData.streetLampFallen=fallen;
+  mesh.userData.streetLampSourceMatrix=o.matrixWorld.clone();
+  // Static fixtures are inexpensive to draw, but damage can restore any
+  // hidden instance. Don't depend on an obsolete initial bounding sphere.
+  mesh.frustumCulled=false;
+  sites.forEach((site,i)=>setStreetLampInstance(mesh,site,i,active?active(site):true));
+  parent.add(mesh);
  });
  return sites.map(site=>template.emitter.clone().applyAxisAngle(up,site.yaw).add(new THREE.Vector3(...site.position)));
 }
