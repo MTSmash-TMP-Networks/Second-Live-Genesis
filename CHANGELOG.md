@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.90
+
+- Enable passenger boarding at the workshop taxi stand and plan collision-checked road departure; retain driver ownership, explicit destination selection and reach validation.
+- Play a low-bitrate public-domain NASA recording on the original TV picture mesh, with distance-dependent audio and explicit activation. Keep operator-configured direct media and YouTube options. Add real-asset screen identification and taxi boarding/departure regression checks.
+
 ## 0.15.89
 
 - Keep one authenticated same-origin WebSocket for world updates and controls; reconstruct acknowledged field/entity deltas in the network worker, gzip large payloads, and keep bounded sequence baselines. Preserve HTTP fallback and never replay an already dispatched mutation after a lost response.
