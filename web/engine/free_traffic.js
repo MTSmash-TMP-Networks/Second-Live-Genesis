@@ -2605,11 +2605,21 @@ export class TrafficView{
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
   const confirmedSample=ownMotion?.frame(now,role!=='passenger')||null;
   let predicted=null;
+  const predictionStart=performance.now();
+  const obstacleCalls=this.predictionObstacles?.queryCount??0,exactCalls=this.predictionObstacles?.exactCount??0;
   try{predicted=this.predictionFrame(now,own,role);this.predictionError=null;}catch(error){this.predictionError=String(error?.message||error);this.prediction?.invalidateReplay();}
+  this.predictionLastMs=performance.now()-predictionStart;
+  this.predictionPeakMs=Math.max(this.predictionPeakMs||0,this.predictionLastMs);
+  this.predictionQueries=(this.predictionObstacles?.queryCount??0)-obstacleCalls;
+  this.predictionExact=(this.predictionObstacles?.exactCount??0)-exactCalls;
   // The prediction is presentation-only. If it rejects a probe, never freeze
   // the actual vehicle at the rejected local pose while the host is moving.
   const latest=ownMotion?.samples.at(-1),usable=!!predicted&&!this.prediction?.blocked;
-  const ownSample=role==='passenger'?confirmedSample:usable?predicted:latest||confirmedSample;
+  // On a conservative local contact the earlier code displayed only the
+  // *latest raw snapshot* (~10Hz), making the car appear frozen/teleported
+  // just before a collision. Continue rendering the authoritative motion
+  // timeline instead; never extrapolate through the blocker.
+  const ownSample=role==='passenger'?confirmedSample:usable?predicted:confirmedSample||latest;
   this.ownRenderMode=role==='passenger'?'Mitfahrt':usable?'lokal':'Server'+(this.prediction?.blocked?' (Kontakt)':this.predictionError?' (Fallback)':'');
   // Remote actors share a short confirmed interpolation clock. The local
   // driver alone gets bounded input prediction, never remote NPC authority.
