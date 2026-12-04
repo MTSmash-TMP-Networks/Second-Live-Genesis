@@ -14,6 +14,36 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.now = 100.
         self.world = FreeWorld(self.directory.name, lambda: self.now)
 
+    def test_shot_occluders_preserve_doors_without_scanning_damage_cells(self):
+        medical=self.world.medical
+        bounds=lambda x: [[x,0.,0.],[.5,2.,.5]]
+        damage=[{'id':'damage-'+str(i),'bounds':bounds(i*.1),
+                 'hp':100,'hospitalDamage':True} for i in range(2500)]
+        permanent={'id':'permanent','bounds':bounds(5.),'hp':100}
+        furniture={'id':'furniture','bounds':bounds(7.),'hp':100}
+        swing={'id':'swing','bounds':bounds(8.),'hp':100}
+        medical.interior_static=damage+[permanent]
+        medical.interior=[
+            {'id':'damaged','parts':[furniture],'door':{'open':False}},
+            {'id':'swing-door','door':{'open':False}},
+        ]
+        medical.interior_states={
+            'damaged':{'static':damage},
+            'swing-door':{'closed':[swing],'open':[]},
+        }
+        def old():return [p['id'] for p in medical.interior_solids()
+                           if not p.get('hospitalDamage')]
+        def new():return [p['id'] for p in medical.shot_occluders()]
+        self.assertEqual(new(),old())
+        self.assertEqual(new(),['permanent','furniture','swing'])
+        self.assertEqual(len(medical._shot_occluder_architecture),1)
+        medical.interior[1]['door']['open']=True
+        self.assertEqual(new(),old())
+        self.assertEqual(new(),['permanent','furniture'])
+        furniture['hp']=0
+        self.assertEqual(new(),old())
+        self.assertEqual(new(),['permanent'])
+
     def test_scheduled_ticks_and_walk_share_static_index(self):
         world = self.world
         world._simulation_active = True
