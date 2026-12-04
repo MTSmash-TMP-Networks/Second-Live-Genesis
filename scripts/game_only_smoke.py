@@ -485,6 +485,25 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(observed['position'],next_pos);self.assertEqual(row['position'],next_pos)
             self.assertFalse(observed['corrected']);self.assertIn('vehicles',observed)
 
+    def test_walk_trail_validates_actual_corner_and_keeps_safe_progress(self):
+        from free_world import FreeWorld
+        w=object.__new__(FreeWorld)
+        w.walk_solids=lambda:[]
+        # An obstacle intersects the diagonal chord, not the sampled route.
+        w.blocked=lambda p,height,solids: .08<p[0]<.16 and .08<p[2]<.16
+        points=[[0.,0.,0.],[.2,0.,0.],[.2,0.,.2],[.4,0.,.2],[.4,0.,.4]]
+        data={'life':1,'position':points[-1],'yaw':0.,'stance':'walk','weapon':None,'walkTrail':points}
+        row={'life':1,'move_at':0.,'position':points[0][:]}
+        self.assertFalse(w.update(row,data,.15))
+        self.assertEqual(row['position'],points[-1])
+        w.blocked=lambda p,height,solids:p[0]>.3
+        row={'life':1,'move_at':0.,'position':points[0][:]}
+        self.assertTrue(w.update(row,data,.15))
+        self.assertEqual(row['position'],points[2])
+        self.assertEqual(row['correctionReason'],'walk-contact')
+        self.assertIsNone(w.validated_walk_trail(points[0],[30.,0.,0.],[points[0],[30.,0.,0.]],.05))
+        self.assertIsNone(w.validated_walk_trail(points[0],points[-1],points[1:],.15))
+
     def test_remote_shot_event_excludes_sender_and_expires(self):
         from free_world import FreeWorld
         from game_accounts import DEFAULT_AVATAR
