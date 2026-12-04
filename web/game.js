@@ -42,7 +42,7 @@ function updatePerformanceHud(now,jsMs){
   'SECOND LIVE · FREE WORLD · F3',
   freePerf.profile.name+' | '+(freePerf.fps?freePerf.fps.toFixed(1)+' FPS':'FPS werden gemessen')+' | '+freePerf.ms.toFixed(1)+' ms/Frame',
   'Frame-Max: '+freePerf.peakMs.toFixed(1)+' ms | Hänger ≥100 ms: '+freePerf.stalls+' | letzter: '+freePerf.lastStallMs.toFixed(1)+' ms',
-  'Bildlimit: '+(frameLimit||'Unbegrenzt')+' | Modus '+framePacer.mode+' | Frames '+framePacer.rendered+' | übersprungene Display-Takte '+framePacer.skipped,
+  'Bildlimit: '+(frameLimit===-1?'Display-Sync '+framePacer.effectiveRate.toFixed(1)+' FPS':frameLimit||'Unbegrenzt')+' | Modus '+framePacer.mode+' | Frames '+framePacer.rendered+' | übersprungene Display-Takte '+framePacer.skipped,
    'JS + Renderübergabe: '+jsMs.toFixed(1)+' ms',
   'Spitzen seit Eintritt (ms): Verkehr '+(freePeaks.traffic||0).toFixed(1)+' | NPC/Welt '+(freePeaks.actors||0).toFixed(1)+' | Wetter/Licht '+(freePeaks.sky||0).toFixed(1),
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
@@ -2443,38 +2443,59 @@ function updateMinimap(now,vr=false){
 // Deadlines avoid half-rate rendering on 59.94 Hz displays and discard
 // missed frames instead of accumulating catch-up work after a stall.
 class FramePacer{
- constructor(){this.mode=null;this.limit=null;this.nextAt=0;this.last=null;this.rawMs=0;this.rendered=0;this.skipped=0;}
+ constructor(){
+  this.mode=null;this.limit=null;this.nextAt=0;this.last=null;this.rawMs=0;this.rendered=0;this.skipped=0;
+  this.lastTick=null;this.displaySamples=[];this.displayRate=60;this.effectiveRate=60;
+ }
+ observeDisplay(now){
+  const delta=this.lastTick===null?null:now-this.lastTick;this.lastTick=now;
+  // Measure rAF callbacks including skipped renders: their interval is the
+  // display clock, not the current game frame cap. Ignore stalls and jitter.
+  if(delta>=3&&delta<=28)this.displaySamples.push(delta);
+  else if(delta>100)this.displaySamples.length=0;
+  if(this.displaySamples.length<48)return;
+  const samples=this.displaySamples.sort((a,b)=>a-b),mid=(samples[23]+samples[24])/2;
+  this.displaySamples=[];
+  const hz=1000/mid;
+  if(hz<45||hz>300)return;
+  // Use an integer display refresh divisor: e.g. 144 -> 72 fps, 120 -> 60,
+  // 165 -> 82.5. A strict 60 fps gate on 144 Hz alternates 13.9/20.8 ms.
+  const rate=hz/Math.max(1,Math.round(hz/75));
+  if(Math.abs(rate-this.displayRate)>.75)this.displayRate=rate;
+ }
  allow(now,mode,limit){
-  const changed=mode!==this.mode||limit!==this.limit;
-  if(changed){this.mode=mode;this.limit=limit;this.nextAt=now;this.last=null;}
+  this.observeDisplay(now);
+  const rate=limit===-1?this.displayRate:limit;
+  const changed=mode!==this.mode||limit!==this.limit||Math.abs(rate-this.effectiveRate)>.75;
+  if(changed){this.mode=mode;this.limit=limit;this.effectiveRate=rate;this.nextAt=now;this.last=null;}
   if(mode==='hidden'){this.skipped++;return false;}
-  if(limit>0&&now+.5<this.nextAt){this.skipped++;return false;}
-  this.rawMs=this.last===null?Math.min(1000/(limit||60),1000/60):Math.max(0,now-this.last);
+  if(rate>0&&now+.5<this.nextAt){this.skipped++;return false;}
+  this.rawMs=this.last===null?Math.min(1000/(rate||60),1000/60):Math.max(0,now-this.last);
   this.last=now;this.rendered++;
-  if(limit>0){
-   const period=1000/limit;
+  if(rate>0){
+   const period=1000/rate;
    this.nextAt+=period;
    if(this.nextAt<=now+.5)this.nextAt=now+period;
   }
   return true;
  }
- reset(){this.mode=null;this.last=null;}
+ reset(){this.mode=null;this.last=null;this.lastTick=null;this.displaySamples.length=0;}
 }
 function presentationPolicy({hidden,focused,playing,studio,vr,limit}){
  if(vr)return {mode:'xr',rate:0};
  if(hidden)return {mode:'hidden',rate:0};
- if(studio&&focused)return {mode:'studio',rate:Math.min(limit||60,60)};
+ if(studio&&focused)return {mode:'studio',rate:Math.min(limit>0?limit:60,60)};
  if(!focused||!playing)return {mode:'menu',rate:20};
  return {mode:'play',rate:limit};
 }
-function normalizedFrameLimit(value){return ['60','120','0'].includes(String(value))?Number(value):60;}
+function normalizedFrameLimit(value){return ['-1','60','120','0'].includes(String(value))?Number(value):-1;}
 function freeControlInterval(idle){return idle?500:200;}
 function freeSnapshotInterval(driving,idle,hidden,walkingInterval){
  const active=driving?100:walkingInterval;
  return Math.max(active,hidden?1000:idle?500:0);
 }
 const framePacer=new FramePacer();
-let frameLimit=60;
+let frameLimit=-1;
 function frame(now,xrFrame){
   // The branded overlay is animated by CSS. Yield WebGL completely while
   // the existing scene uploads/compiles; the corridor heartbeat is separate.
