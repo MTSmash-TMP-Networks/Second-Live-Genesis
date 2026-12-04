@@ -227,8 +227,8 @@ export class PredictionSurfaces{
 }
 export class LocalVehiclePrediction{
  constructor(){this.clear();}
- clear(){this.packet=null;this.state=null;this.render=null;this.input=null;this.inputHistory=[];this.correction=[0,0,0];this.angleCorrection=0;this.correctionAt=0;this.predictedMs=0;this.lastFrame=null;this.blocked=false;this.replay=null;this.replaySteps=0;}
- invalidateReplay(){this.replay=null;}
+ clear(){this.packet=null;this.state=null;this.render=null;this.input=null;this.inputHistory=[];this.correction=[0,0,0];this.angleCorrection=0;this.correctionAt=0;this.predictedMs=0;this.lastFrame=null;this.blocked=false;this.replay=null;this.replaySteps=0;this.contactUntil=0;this.contactPose=null;this.contactReuses=0;}
+ invalidateReplay(){this.replay=null;this.contactUntil=0;this.contactPose=null;}
  setInput(id,payload,now){
   if(!id){this.input=null;this.inputHistory=[];this.invalidateReplay();return;}
   const drive=payload?.drive;if(!Array.isArray(drive)||drive.length!==2||!drive.every(Number.isFinite))return;
@@ -266,6 +266,16 @@ export class LocalVehiclePrediction{
  }
  frame(now,{terrain,water=()=>0,surfaces=null,blocked=()=>false}={}){
   const packet=this.packet;if(!packet||!terrain)return null;
+  // After a confirmed local obstacle contact, the *server* decides the
+  // next car pose. Replaying the same expensive 200ms/0.2m SAT search at
+  // every rAF callback cannot move the client through the obstacle and can
+  // stall the browser exactly while approaching an NPC/building.
+  // Refresh within 100ms, or immediately after new input, server pose or
+  // changed scenery (each invalidates this contact cache).
+  if(this.contactPose&&now<this.contactUntil){
+   this.blocked=true;this.replaySteps=0;this.contactReuses++;
+   return this.contactPose;
+  }
   const elapsed=Math.max(0,now-this.received),target=Math.min(.2,elapsed/1000);
   // Reuse completed 50ms steps from the latest authoritative state. Split a
   // step exactly at input edges: a new brake/turn must not rewrite movement
@@ -315,6 +325,9 @@ export class LocalVehiclePrediction{
    const pos=rendered.position.map((v,i)=>v+this.correction[i]*decay),yaw=rendered.yaw+this.angleCorrection*decay;
    if(!blocked({...rendered,position:pos,yaw})){rendered.position=pos;rendered.yaw=yaw;}
   }
-  this.render=rendered;this.lastFrame=now;return rendered;
+  this.render=rendered;this.lastFrame=now;
+  if(hit){this.contactPose=rendered;this.contactUntil=now+100;}
+  else{this.contactPose=null;this.contactUntil=0;}
+  return rendered;
  }
 }
