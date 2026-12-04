@@ -61,7 +61,6 @@ class CaptureStore:
         # cannot be changed from inside a write transaction.
         with sqlite3.connect(self.db, timeout=20) as database:
             database.execute('PRAGMA journal_mode=WAL')
-            database.execute('PRAGMA synchronous=NORMAL')
         with self.tx() as db:
             db.executescript('''
             CREATE TABLE IF NOT EXISTS players(id TEXT PRIMARY KEY, secret TEXT UNIQUE NOT NULL, region TEXT, created REAL NOT NULL);
