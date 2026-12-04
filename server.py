@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import io
 import ipaddress
 import binascii
@@ -703,15 +704,30 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                                 or not 1 <= len(requested_lease) <= 64
                                 or lease is not None and not secrets.compare_digest(lease, requested_lease)):
                             raise CaptureError('Weltsitzung abgelaufen; bitte erneut betreten', 409)
-                        # Use this connection's acknowledged cache, independent
-                        # of a concurrent HTTP fallback/action. No lost statics.
+                        # Keep authoritative world changes under the simulation
+                        # lock, but NEVER marshal/diff a six-floor hospital while
+                        # holding it. Freeze the response first: the live source
+                        # dictionaries may change during the next 20Hz tick.
+                        # Each connection owns its own interest and delta state.
+                        started = time.perf_counter()
                         with free_world.lock:
                             result = free_world.request(player, {**data, **channel.hints})
                             lease = requested_lease
                             snapshot = 'revision' in result and 'position' in result
-                            if snapshot:result=interest.filter(result,now,scoped=data.get('view')=='scope')
-                            value = channel.encode(result, message.get('ack')) if snapshot else result
+                            if snapshot:result=copy.deepcopy(result)
+                        world_ms = (time.perf_counter()-started)*1000.
+                        if snapshot:
+                            result=interest.filter(result,now,scoped=data.get('view')=='scope')
+                            value=channel.encode(result,message.get('ack'))
+                        else:value=result
+                        compute_ms=(time.perf_counter()-started)*1000.
                         wire.send_json({'id': ident, 'ok': True, 'result': value}, compress=snapshot)
+                        total_ms=(time.perf_counter()-started)*1000.
+                        if total_ms>=500:
+                            # No user IDs, tokens, world coordinates, or
+                            # message content in performance diagnostics.
+                            print('Slow world socket: action=%s world_ms=%.1f encode_ms=%.1f wire_ms=%.1f' %
+                                  (str(data.get('action',''))[:24],world_ms,compute_ms-world_ms,total_ms-compute_ms),flush=True)
                     except CaptureError as exc:
                         wire.send_json({'id': ident, 'ok': False, 'status': exc.status, **capture_error_body(exc)})
                         if exc.status == 401:wire.close(1008);return

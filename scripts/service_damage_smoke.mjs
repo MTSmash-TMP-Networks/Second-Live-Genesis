@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {ServiceModelDamage,ServiceDamageDebris,buildServiceDamageTree,serviceDamageTreeWear,hospitalStructureDamageZones,serviceDamageZones} from './service_model_damage.js';
+import {ServiceModelDamage,ServiceDamageDebris,buildServiceDamageTree,serviceDamageTreeWear,hospitalStructureDamageZones,serviceDamageZones,hospitalFracture,hospitalCutGeometry} from './service_model_damage.js';
 
 const zones=Array.from({length:512},(_,i)=>({id:String(i),min:[i%16*2,Math.floor(i/16)%8*2,Math.floor(i/128)*2],
  max:[i%16*2+.7,Math.floor(i/16)%8*2+.8,Math.floor(i/128)*2+.6],wear:(i%4+1)/4}));
@@ -56,10 +56,46 @@ assert.equal(serviceDamageTreeWear(shellTree,[2,11,.5]),0,'Native exterior masks
 assert.equal(serviceDamageTreeWear(shellTree,[.5,9.95,.5]),0,'Native exterior masks must not bleed onto the intact storey below');
 assert.equal(serviceDamageTreeWear(shellTree,[.5,13.65,.5]),0,'Native exterior masks must not bleed onto the intact storey above');
 
+// Real hotel-style Voronoi polygons must replace rectangular holes for
+// destroyed native hospital cells, while keeping measured server box bounds.
+{
+ const model=new THREE.Mesh(new THREE.BoxGeometry(3,3,.2),new THREE.MeshStandardMaterial({color:0xbdb6a9}));
+ model.position.set(6,4,0);model.updateWorldMatrix(true,false);
+ const part={id:'hospital-module:ward:structure-0:cell-1-2-3',damageCell:true,hp:0,solid:true,
+  bounds:[[5,3,-.1],[1,1,.2]],pieces:[{bounds:[[5,3,-.1],[1,1,.2]]}]};
+ const fracture=hospitalFracture(part);
+ assert.ok(fracture&&fracture.poly.length>=4,'Hospital must use actual hotel Voronoi polygon');
+ const xs=fracture.poly.map(p=>p[0]),ys=fracture.poly.map(p=>p[1]);
+ assert.ok(new Set(xs.map(x=>Math.round(x*10000))).size>=3&&new Set(ys.map(y=>Math.round(y*10000))).size>=3,
+  'Voronoi fracture cannot be a four-corner rectangular cut');
+ const damaged=hospitalStructureDamageZones([part]);
+ assert.ok(damaged.every(z=>z.fracture),'Both sides of a hospital wall use the same irregular opening');
+ const tree=buildServiceDamageTree(damaged);
+ assert.ok(tree.shapeData.some(v=>v>0),'BVH packets must contain the actual polygon boundary');
+ const mask=new ServiceModelDamage(model,'hospital-module',[],{zoneBuilder:hospitalStructureDamageZones});
+ mask.update([part]);
+ assert.ok(mask.fractureRims?.geometry.attributes.position.count>=18,
+  'Destroyed wall must show real three-dimensional hotel-style exposed edges');
+ assert.ok(mask.fractureRims.geometry.attributes.normal.count>0);
+ const oldRim=mask.fractureRims;
+ mask.update([{...part,hp:100}]);
+ assert.equal(oldRim.visible,false,'Repair removes exposed fracture edges');
+ assert.equal(mask.intact([5.5,3.5,0]),true,'Repair restores original face and collisions');
+ mask.dispose();assert.equal(oldRim.parent,null,'Leaving the hospital releases cut geometry');
+ model.geometry.dispose();model.material.dispose();
+}
+
 const debrisScene=new THREE.Scene(),debris=new ServiceDamageDebris(debrisScene),part={id:'hospital:local-cell',hp:0,solid:true,bounds:[[2,12,2],[1,1,1]]};
 const floor={hp:100,solid:true,bounds:[[0,10,0],[6,.1,6]]};
 await debris.ready;
 debris.spawn(part,[floor]);assert.equal(debris.items.length,5);assert.equal(debris.mesh.count,5);
+const far=Array.from({length:12000},(_,i)=>({hp:100,solid:true,
+ bounds:[[100+(i%120)*.33,1+Math.floor(i/120)%25*.2,100+Math.floor(i/3000)*.3],[.2,.1,.2]]}));
+debris.syncSupports([floor,...far]);
+debris.syncColliders();
+assert.equal(debris.supports.length,far.length+1);
+assert.ok(debris.supportCandidates<100,'A live fragment must not scan thousands of distant hospital pieces: '+debris.supportCandidates);
+debris.syncSupports([floor]);
 for(let i=0;i<240;i++)debris.step(1/60);
 assert.ok(debris.items.every(e=>e.position.y>=10.1&&e.position.y<10.4),'Rapier fragments settle on their actual upper-storey floor');
 assert.ok(debris.items.every(e=>Math.abs(e.body.linvel().y)<.1),'Actual floor contacts settle the rigid bodies');

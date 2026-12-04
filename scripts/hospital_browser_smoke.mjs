@@ -306,12 +306,19 @@ function installHospitalQa(){
    if(freeState!==s||result.life!==s.life)throw Error('Live world changed while rendering');
    // The ordinary gravity/frame loop must retain genuine floor support.
    if(distance(position(),expected)>.12)throw Error('Actual rendered player lost floor support: '+JSON.stringify({expected,actual:position()}));
-   // Once SwiftShader is held, refresh the ordinary world state through the
-   // real transport. Compact keepalives need not build a scene every second.
-   const latest=await freeRequest({action:'observe',lease:s.lease,life:s.life,revision:s.revision});
-   if(freeState!==s||latest.life!==s.life||latest.corrected||distance(latest.position,expected)>.01)
+   // The door mutation already received a complete authoritative scene
+   // snapshot. Re-check post-render footing and lease with the game's
+   // *existing* compact movement acknowledgement: a duplicate full scene
+   // observe here used to marshal all six floors merely to check a position.
+   // Walking + door editing still exercise the full authenticated delta path.
+   const command=freeMove(s);command.action='walk_sync';
+   const latest=await freeRequest(command);
+   if(freeState!==s||latest.life!==s.life||latest.resync||latest.corrected||distance(latest.position,expected)>.01)
     throw Error('Live world changed during render completion');
-   applyFreeSnapshot(s,latest,false,true);return snapshot();
+   // The live compact acknowledgement also refreshes this paused test
+   // page's client-side lease clock (the server was kept alive by real HTTP).
+   s.lastOK=performance.now();
+   return snapshot();
   }finally{if(s)s.editing=false;}
  }
  function doorVisibility(id){

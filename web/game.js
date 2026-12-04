@@ -67,6 +67,16 @@ function updatePerformanceHud(now,jsMs){
   'Spitzen seit Eintritt (ms): Verkehr '+(freePeaks.traffic||0).toFixed(1)+' | NPC/Welt '+(freePeaks.actors||0).toFixed(1)+' | Wetter/Licht '+(freePeaks.sky||0).toFixed(1),
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
+  // Distinguish the expensive physical collider pass from browser/GPU
+  // bottlenecks while looking toward the hospital during a shooting test.
+  (()=>{
+   const hospital=freeView.traffic.medical,debris=hospital?.damageDebris;
+   const nodeCount=[...hospital?.stationMasks?.values?.()||[]].reduce((n,m)=>n+(m.tree?.count||0),0)+
+    [...hospital?.interiorModules?.values?.()||[]].reduce((n,m)=>n+(m.userData?.hospitalStructureMask?.tree?.count||0),0);
+   return 'Krankenhaus: Bruch-Masken-BVH '+nodeCount+' Knoten | Trümmer '+(debris?.items.length||0)+
+    ' | Trümmer-Kollisionskandidaten '+(debris?.supportCandidates||0)+' / '+(debris?.supports.length||0)+
+    ' | Rapier-Kollisionskörper '+(debris?.colliders.length||0);
+  })(),
   'Auflösung: '+(stats.width??0)+' × '+(stats.height??0),
   'Draw Calls: '+(stats.calls??0).toLocaleString('de-DE')+' | Dreiecke: '+(stats.triangles??0).toLocaleString('de-DE'),
   'NPC/Spieler: '+activePeers+'/'+peers.length+' | Echtmodell: '+countStatus('ready')+' | Lädt: '+countStatus('loading'),

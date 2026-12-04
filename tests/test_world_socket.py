@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+from unittest.mock import patch
 
 import server
 from world_socket import (WorldSocket, SocketProtocolError, accept_key, MAX_MESSAGE,
@@ -181,6 +182,46 @@ class SocketHostTest(unittest.TestCase):
         synced,_=self.send(connection,source,{'id':4,'ack':-1,'data':self.move()})
         self.assertIn('full',synced['result'])
         self.assertEqual(synced['result']['full']['hp'],self.world.players[self.player]['hp'])
+
+    def test_large_world_delta_encoding_does_not_hold_simulation_lock(self):
+        # Original multi-floor snapshots can require large marshal/diff/JSON
+        # operations. A different simulation tick must remain free to acquire
+        # its authoritative lock while this client's delta is encoded.
+        connection, source, status = self.connect()
+        self.assertEqual(status, 101)
+        ready, _ = self.send(connection, source, {'protocol': 1, 'token': 'private-host-key', 'gzip': True})
+        self.assertTrue(ready['ready'])
+        original = server.WorldSyncChannel.encode
+        observed = []
+        lamp = next(iter(self.world.street_furniture.values()))
+
+        def observe(channel, snapshot, ack=None, force_full=False):
+            acquired = threading.Event()
+            def probe():
+                if self.world.lock.acquire(timeout=.25):
+                    try:
+                        acquired.set()
+                        # A concurrent authoritative mutation while the first
+                        # baseline is being encoded must not corrupt that
+                        # historical snapshot or its subsequent delta.
+                        if not observed:self.world.damage_street_furniture(lamp['id'], 100)
+                    finally:self.world.lock.release()
+            thread = threading.Thread(target=probe)
+            thread.start();thread.join(timeout=1.)
+            observed.append(acquired.is_set())
+            return original(channel, snapshot, ack, force_full)
+
+        with patch.object(server.WorldSyncChannel, 'encode', observe):
+            first, _ = self.send(connection, source, {'id': 1, 'ack': 0, 'data': self.move()})
+            second, _ = self.send(connection, source, {'id': 2, 'ack': first['result']['seq'], 'data': self.move()})
+        self.assertTrue(first['ok'] and second['ok'])
+        self.assertEqual(observed, [True, True], 'World snapshot encoding blocked the shared simulation tick')
+        before = next(item for item in first['result']['full']['streetObjects'] if item['id'] == lamp['id'])
+        self.assertEqual(before['hp'], 100, 'Snapshot must be frozen before another tick mutates live furniture')
+        delta = second['result']['delta']
+        street = delta.get('set', {}).get('streetFurniture') or delta.get('objects', {}).get('streetFurniture', {}).get('set', {})
+        self.assertEqual(street.get(lamp['id']), 0,
+                         'The next delta must carry the new damage without corrupting the previous snapshot')
 
     def test_http_fallback_accepts_the_same_bounded_walk_trail_as_socket(self):
         # A normal maximum-length browser trail can exceed the old HTTP-only
