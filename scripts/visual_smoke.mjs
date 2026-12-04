@@ -1,6 +1,6 @@
 // Runs against actual Three.js math and meshes during Docker build, without a GPU.
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import * as THREE from 'three';
 import { DECOR, pillowGeometry, quiltGeometry, hotelDrape, fitDecor, buildRoomDecor } from './room_decor.js';
@@ -2605,7 +2605,7 @@ console.log('Hiking paths are clipped to the actual road/shoulder and village pa
  // bounded burst while the first hit still waits for the server. Missing
  // shots do not run a 28MB scene poll. Late ACKs never add a second tracer
  // or consume a second round; a definite 429 refunds the local prediction.
- const source=readFileSync(new URL('../web/game.js',import.meta.url),'utf8');
+ const source=readFileSync(existsSync('web/game.js')?'web/game.js':'game.js','utf8');
  const start=source.indexOf('async function freePulse(weapon){'),end=source.indexOf('function freePrimary(){',start);
  assert.ok(start>0&&end>start,'Real free-world fire handler must exist');
  const pending=[],s={life:1,editing:false,seat:null,vehicle:null,shotsInFlight:0};
