@@ -6,7 +6,7 @@ import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
 import {NatureSurface} from './free_nature.js';
 import {TrafficView} from './free_traffic.js';
-import {VillageNpcMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,constructionSupport,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
+import {VillageNpcMotion,RemotePlayerMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,constructionSupport,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {ShotEffects} from './shotfx.js';
@@ -530,7 +530,8 @@ export class FreeWorldView{
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
   this.scene.add(g);return g;
  }
- sync(peers){
+ syncRemotePlayers(peers){this.sync(peers,true);}
+ sync(peers,playersOnly=false){
   const seen=new Set();
   for(const p of peers){
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
@@ -567,9 +568,10 @@ export class FreeWorldView{
      if(first){const pose=a.motion.frame(now,0);if(pose){a.g.position.set(...pose.position);a.g.rotation.y=pose.yaw;}}
     }
    }
+   if(p.slot>=0){if(p.seat)a.playerMotion=null;else{a.playerMotion??=new RemotePlayerMotion();a.playerMotion.push(p,now);}}
    a.target=p;
   }
-  for(const [slot,a] of this.peers)if(!seen.has(slot)){clearRoomAvatarProps(a.g);disposeCharacter(a.g);this.peers.delete(slot);}
+  for(const [slot,a] of this.peers)if((!playersOnly||slot>=0)&&!seen.has(slot)){clearRoomAvatarProps(a.g);disposeCharacter(a.g);this.peers.delete(slot);}
  }
  replacePeerDetail(a,detail){
   if(detail){
@@ -653,8 +655,8 @@ export class FreeWorldView{
    }else if(p.seat){
     g.position.set(...p.seat.position);g.rotation.y=p.seat.yaw;moving=false;
    }else{
-    const d=(this.peerTargetScratch??(this.peerTargetScratch=new THREE.Vector3())).set(...p.position);moving=g.position.distanceTo(d)>.035;
-    g.position.lerp(d,t);g.rotation.y+=Math.atan2(Math.sin(p.yaw-g.rotation.y),Math.cos(p.yaw-g.rotation.y))*t;
+    const pose=a.playerMotion?.frame(now);if(pose){g.position.set(...pose.position);g.rotation.y=pose.yaw;moving=pose.moving;}
+    else{g.position.set(...p.position);g.rotation.y=p.yaw;moving=false;}
    }
    // World position remains continuous; only skeleton/pose work is throttled.
    const distance=Math.hypot(g.position.x-player.x,g.position.z-player.z);
