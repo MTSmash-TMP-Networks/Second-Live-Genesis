@@ -132,8 +132,10 @@ class TrafficFlow:
                 car['hp']<=0 or car.get('serviceState') or car.get('fireAt') is not None or
                 car.get('driverFlee') or car.get('eventStop') or car.get('eventDropoffD') is not None or
                 car.get('taxiDropoffD') is not None or car.get('taxiWait') or
+                self.traffic.last<car.get('taxiHailUntil',0.) or
                 car.get('passPath') or gap(car['position'],plan['position'])>.15 or
-                abs(car['speed'])>.1):
+                car['route']!=plan['route'] or abs(car['d']-plan['d'])>.15 or
+                abs(angle_delta(car['yaw'],plan['yaw']))>.05 or abs(car['speed'])>.1):
                 self._pass_plan=None
     def local_static(self,world,c,parts):
         from free_traffic import SolidIndex
@@ -223,10 +225,14 @@ class TrafficFlow:
                     total=min(total,ahead-STOP-.8)
             if total<max(15.,blocked+8.):return False
             self.next_plan=now+.35
-            search=self._pass_candidates(c,route,total)
+            # Freeze only the route origin; all subsequent occupied() checks
+            # use the current authoritative vehicle and scene.
+            origin={**c,'position':c['position'][:]}
+            search=self._pass_candidates(origin,route,total)
             try:probe=next(search)
             except StopIteration:return False
-            plan={'car':c,'position':c['position'][:],'search':search,'probe':probe}
+            plan={'car':c,'position':origin['position'],'route':c['route'],'d':c['d'],
+                  'yaw':c['yaw'],'search':search,'probe':probe}
             if live:self._pass_plan=plan
         # Never construct an entire multi-candidate overtaking route during
         # one 50ms tick. Existing occupied() still validates every probe;
