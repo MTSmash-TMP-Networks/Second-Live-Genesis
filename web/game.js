@@ -65,6 +65,10 @@ function updatePerformanceHud(now,jsMs){
   'Bildlimit: '+(frameLimit===-1?'Display-Sync '+framePacer.effectiveRate.toFixed(1)+' FPS':frameLimit||'Unbegrenzt')+' | Modus '+framePacer.mode+' | Frames '+framePacer.rendered+' | übersprungene Display-Takte '+framePacer.skipped,
    'JS + Renderübergabe: '+jsMs.toFixed(1)+' ms',
   'Spitzen seit Eintritt (ms): Verkehr '+(freePeaks.traffic||0).toFixed(1)+' | NPC/Welt '+(freePeaks.actors||0).toFixed(1)+' | Wetter/Licht '+(freePeaks.sky||0).toFixed(1),
+  'Lokale Fahrzeugvorhersage: letzter Frame '+(freeView.traffic.predictionLastMs||0).toFixed(1)+' ms | Spitze '+(freeView.traffic.predictionPeakMs||0).toFixed(1)+
+    ' ms | Geometriechecks '+(freeView.traffic.predictionExact||0)+' | Sweeps '+(freeView.traffic.predictionQueries||0)+
+    ' | Kollision-Cache '+(freeView.traffic.prediction?.contactReuses||0)+' | Geometrie-Teile '+(freeView.traffic.predictionObstacles?.leafCount||0)+
+    ' | Zustand '+(freeView.traffic.ownRenderMode||'–'),
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
   // Distinguish the expensive physical collider pass from browser/GPU
