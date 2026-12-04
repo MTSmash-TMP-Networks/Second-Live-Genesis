@@ -7,6 +7,7 @@ replacement instead of growing a resend queue. Use ``channel.hints`` when
 building the next world snapshot, never the client's independent HTTP hints.
 """
 import math
+import marshal
 import threading
 
 
@@ -18,6 +19,9 @@ SPARSE_FIELDS = frozenset((
     'terrain', 'terrainVisual', 'sceneCollision', 'streetObjects',
     'serviceStation', 'hospital', 'impacts', 'scenery', 'villageRoads', 'blocks',
 ))
+# Only signatures of the current sparse baseline are retained. The bound is
+# independent of the wire format; a component which does not fit still diffs.
+MAX_SPARSE_CACHE_BYTES = 64 * 1024 * 1024
 
 # Only presentation samples are coalesced. Health, ownership, interaction state,
 # object identity and every other field retain the current authoritative value.
@@ -90,6 +94,20 @@ def _equal(left, right):
     return left == right
 
 
+def _typed_bytes(value):
+    """Private comparison bytes, never loaded, persisted or sent to a client.
+
+    The C serializer preserves booleans versus numbers. Format 2 has no object
+    references, so sharing/aliasing does not change an otherwise equal value.
+    Different order/key spellings or tuple/list types can only miss this fast
+    path: the existing JSON normalization and exact delta remain authoritative.
+    """
+    try:
+        return marshal.dumps(value, 2)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def _identity(rows, key):
     result = {}
     for row in rows:
@@ -136,6 +154,13 @@ def _list_delta(before, after):
 def _object_delta(before, after):
     if before is after:
         return {}
+    # A changed door/cell must not recursively compare all the unchanged
+    # bounds, pieces and repair metadata of tens of thousands of other cells.
+    # Whole buildings have bounds too; limit this check to health-bearing rows.
+    if 'bounds' in before and 'hp' in before and 'bounds' in after and 'hp' in after:
+        encoded = _typed_bytes(after)
+        if encoded is not None and encoded == _typed_bytes(before):
+            return {}
     after = _mapping(after)
     sets, objects, lists = {}, {}, {}
     removed = [key for key in before if key not in after]
@@ -316,6 +341,7 @@ class WorldSyncChannel:
         self._lock = threading.RLock()
         self._state = None
         self._sequence = 0
+        self._sparse_bytes = {}
 
     @property
     def sequence(self):
@@ -332,6 +358,7 @@ class WorldSyncChannel:
         """Drop the baseline. Use a fresh channel for a new connection/lease."""
         with self._lock:
             self._state = None
+            self._sparse_bytes.clear()
             # Keep sequence monotonic on the same connection so late messages
             # cannot be mistaken for a newly initialized state.
 
@@ -342,17 +369,38 @@ class WorldSyncChannel:
             if self._sequence >= 9007199254740990:
                 raise OverflowError('World synchronization sequence exhausted')
             before = self._state
+            incoming = {key: value for key, value in (before or {}).items() if key in SPARSE_FIELDS}
+            incoming.update(snapshot)
+            # A global revision may re-emit unchanged native hospital geometry.
+            # Compare exact typed bytes instead of traversing that tree in
+            # Python under the simulation lock. Re-encode the input every time:
+            # a reused source object may have been mutated in place.
+            sparse_bytes = self._sparse_bytes.copy()
+            cached_size = sum(map(len, sparse_bytes.values()))
+            for key, value in snapshot.items():
+                if key not in SPARSE_FIELDS:
+                    continue
+                encoded = _typed_bytes(value)
+                previous = sparse_bytes.pop(key, None)
+                cached_size -= len(previous) if previous is not None else 0
+                if encoded is None:
+                    continue
+                if before is not None and key in before and encoded == previous:
+                    incoming[key] = before[key]
+                    encoded = previous
+                if cached_size + len(encoded) <= MAX_SPARSE_CACHE_BYTES:
+                    sparse_bytes[key] = encoded
+                    cached_size += len(encoded)
             if before is None:
-                after = _clone(snapshot)
+                after = _clone(incoming)
                 delta = None
             else:
-                incoming = {key: value for key, value in before.items() if key in SPARSE_FIELDS}
-                incoming.update(snapshot)
                 delta = _object_delta(before, incoming)
                 after = _apply(before, delta)
             previous_sequence = self._sequence
             self._sequence += 1
             self._state = after
+            self._sparse_bytes = sparse_bytes
             envelope = {'worldSync': VERSION, 'seq': self._sequence, 'base': 0}
             if before is None or force_full or type(ack) is not int or ack != previous_sequence:
                 envelope['full'] = after

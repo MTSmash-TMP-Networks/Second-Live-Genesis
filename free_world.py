@@ -20,6 +20,10 @@ HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
 SIZES=tuple(L['sizes'])
 SPAWN=L['spawn']
 GAME_PROPS=frozenset(('pistol','rifle','m16'))
+WALK_SPEED_LIMIT=6.4
+WALK_HEIGHT_LIMIT=9.
+WALK_BURST_SECONDS=1.5
+WALK_MARGIN=(.48,.5)
 
 def need(ok,message,status=400):
     if not ok:raise CaptureError(message,status)
@@ -890,7 +894,7 @@ class FreeWorld:
         return self.collision_solids()
 
     @staticmethod
-    def validated_walk_trail(old,p,trail,elapsed):
+    def validated_walk_trail(old,p,trail,elapsed,allowances=None):
         # The browser already checks short X/Z/vertical steps. Validate the
         # actual route, rather than cutting a diagonal chord through a corner.
         if not isinstance(trail,list) or not 2<=len(trail)<=64:return None
@@ -902,7 +906,8 @@ class FreeWorld:
             d=math.hypot(b[0]-a[0],b[2]-a[2]);dy=abs(b[1]-a[1])
             if d>.24 or dy>.36:return None
             horizontal+=d;vertical+=dy
-        if horizontal>math.sqrt(2)*(elapsed*6.4+.48)+.02 or vertical>elapsed*18+1.:return None
+        limits=allowances if allowances is not None else (elapsed*WALK_SPEED_LIMIT+WALK_MARGIN[0],elapsed*WALK_HEIGHT_LIMIT+WALK_MARGIN[1])
+        if horizontal>math.sqrt(2)*limits[0]+.02 or vertical>2*limits[1]:return None
         return points[1:]
 
     def update(self,row,data,now):
@@ -929,23 +934,52 @@ class FreeWorld:
             row.update(yaw=math.remainder(yaw,2*math.pi),weapon=None,stance='walk',move_at=now)
             return math.dist(p,row['position'])>.005
         row['weapon']=weapon
-        elapsed=min(1.5,max(.05,now-row['move_at']));old=row['position']
+        elapsed=min(WALK_BURST_SECONDS,max(.05,now-row['move_at']));old=row['position']
+        budget=row.get('_walk_budget')
+        # A late, old sample must not consume the whole elapsed-time window:
+        # the next ordered sample may already contain the movement made while
+        # a scenery reply held the connection/world lock. Accrue allowance on
+        # the server clock and spend only accepted travel. Never trust a client
+        # timestamp or refresh horizontal tolerance for every packet.
+        rates=(WALK_SPEED_LIMIT,WALK_HEIGHT_LIMIT)
+        if (budget and budget['at']==row['move_at'] and budget['life']==row['life']
+                and budget['position']==tuple(old)):
+            delta=max(0.,now-budget['at'])
+            limits=tuple(min(rate*WALK_BURST_SECONDS+margin,left+rate*delta)
+                         for rate,margin,left in zip(rates,WALK_MARGIN,budget['remaining']))
+            # Gravity can already exceed 9 m/s within the existing per-packet
+            # vertical tolerance. Keep that accepted fall behaviour while
+            # carrying unused vertical time across a delayed response too.
+            limits=(limits[0],max(limits[1],WALK_HEIGHT_LIMIT*elapsed+WALK_MARGIN[1]))
+        else:
+            # Spawn, seats, vehicles and other authoritative repositioning
+            # establish a new origin. Retain the previous initial tolerance.
+            limits=tuple(rate*elapsed+margin for rate,margin in zip(rates,WALK_MARGIN))
+        def accept(position,path_horizontal=0.,path_vertical=0.):
+            # Client X/Z stepping can represent a diagonal as two short axis
+            # steps; use the same sqrt(2)/2 bounds as trail validation.
+            spent=(max(math.hypot(position[0]-old[0],position[2]-old[2]),path_horizontal/math.sqrt(2)),
+                   max(abs(position[1]-old[1]),path_vertical/2))
+            row.update(position=[round(x,4) for x in position],yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
+            row['_walk_budget']={'at':now,'life':row['life'],'position':tuple(row['position']),
+                                 'remaining':tuple(max(0.,limit-distance) for limit,distance in zip(limits,spent))}
         height=1.12 if stance=='crouch' else 1.6
-        if math.hypot(p[0]-old[0],p[2]-old[2])>elapsed*6.4+.48 or abs(p[1]-old[1])>elapsed*9+.5:return reject('movement-limit')
+        if math.hypot(p[0]-old[0],p[2]-old[2])>limits[0] or abs(p[1]-old[1])>limits[1]:return reject('movement-limit')
         # Reuse the same solid list for the endpoint and swept path, rather
         # than rebuilding building collision rows for every 20 cm sample.
         solids=self.walk_solids()
-        trail=self.validated_walk_trail(old,p,data.get('walkTrail'),elapsed)
+        trail=self.validated_walk_trail(old,p,data.get('walkTrail'),elapsed,limits)
         if trail is not None:
-            accepted=old
+            accepted=old;path_horizontal=path_vertical=0.
             for q in trail:
                 if self.blocked(q,height,solids):
                     # Retain all verified progress before the actual contact.
                     # Never move through the rejected sample.
-                    row.update(position=[round(x,4) for x in accepted],yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
+                    accept(accepted,path_horizontal,path_vertical)
                     return reject('walk-contact')
+                path_horizontal+=math.hypot(q[0]-accepted[0],q[2]-accepted[2]);path_vertical+=abs(q[1]-accepted[1])
                 accepted=q
-            row.update(position=[round(x,4) for x in p],yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
+            accept(p,path_horizontal,path_vertical)
             return False
         # Older clients or a lost trail retain the conservative legacy check.
         if self.blocked(p,height,solids):return reject('endpoint-collision')
@@ -958,7 +992,7 @@ class FreeWorld:
                 if ground-q[1]>.20:return reject('terrain-step')
                 q[1]=max(q[1],ground)
                 if self.blocked(q,height,solids):return reject('path-collision')
-        row.update(position=[round(x,4) for x in p],yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
+        accept(p)
         return False
     def validate_placement(self,row,cell,dims,pose,exclude=None):
         b,s=block_bounds({'cell':cell,'dims':dims,'pose':pose})

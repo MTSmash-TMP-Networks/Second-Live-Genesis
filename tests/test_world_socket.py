@@ -182,5 +182,26 @@ class SocketHostTest(unittest.TestCase):
         self.assertIn('full',synced['result'])
         self.assertEqual(synced['result']['full']['hp'],self.world.players[self.player]['hp'])
 
+    def test_http_fallback_accepts_the_same_bounded_walk_trail_as_socket(self):
+        # A normal maximum-length browser trail can exceed the old HTTP-only
+        # 4096-byte cap with full-precision floats, despite tiny valid steps.
+        trail=[[-.12345678901234567-i*.000123456789012345,
+                 .12345678901234567+i*.000123456789012345,
+                 133.12345678901234-i*.000123456789012345] for i in range(64)]
+        row=self.world.players[self.player]
+        with self.world.lock:
+            row.update(position=trail[0][:],move_at=self.world.clock()-.1)
+        data={**self.move(),'action':'walk_sync','position':trail[-1],
+              'yaw':.4487989505128276,'walkTrail':trail,'view':'normal'}
+        compact=json.dumps(data,separators=(',',':')).encode()
+        self.assertGreater(len(compact),4096)
+        self.assertLessEqual(len(json.dumps(data).encode()),MAX_MESSAGE)
+        accepted=self.http('/api/free-world',data)
+        self.assertFalse(accepted['corrected'])
+        self.assertEqual(accepted['position'],[round(v,4) for v in trail[-1]])
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.http('/api/free-world',{**data,'padding':'x'*MAX_MESSAGE})
+        self.assertEqual(caught.exception.code,413)
+
 
 if __name__=='__main__':unittest.main()

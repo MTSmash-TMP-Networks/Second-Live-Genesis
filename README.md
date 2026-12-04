@@ -1,13 +1,16 @@
 # Second Live – World Genesis
 
-**v0.15.94 · Stabile Weltverbindung mit dem Originalkrankenhaus**
+**v0.15.94 · Weltverbindung, Laufbewegung und NPC-Ladeaufwand**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
 ## Neu in 0.15.94
 
 - Behebt wiederholte WebSocket-Abbrüche in der vollständigen Originalwelt: Der Krankenhauszustand allein umfasst rund 14 MB JSON und überschritt die bisherige 8-MiB-Grenze bereits vor der Kompression. Komprimierte Übertragung und entpackter Zustand erhalten passende, getrennte Obergrenzen. Gültige vollständige Zustände können dadurch über dieselbe Verbindung in kleine Folgeänderungen übergehen.
-- Die Prüfung umfasst große Anfangszustände, exakte Folgeänderungen und Wiederverbindungen im echten Browser-Worker sowie die unveränderte vollständige Krankenhausprüfung. Details und Messgrenzen stehen in [Weltsynchronisierung](docs/WORLD-SYNC.md).
+- Die Prüfung umfasst große Anfangszustände, exakte Folgeänderungen und Wiederverbindungen im echten Browser-Worker sowie die vollständige Krankenhausprüfung mit Originalmodellen. Details und Messgrenzen stehen in [Weltsynchronisierung](docs/WORLD-SYNC.md).
+- Verzögerte Weltantworten lassen gültige Laufbewegung nicht mehr fälschlich als zu schnell erscheinen. Der Server erhält ungenutztes, begrenztes Bewegungsguthaben zwischen geordneten Positionsmeldungen. Ein echter Zwei-Client-Test mit 400 ms verzögerten Weltantworten prüft den vollständigen Wegfortschritt ohne falsche Korrekturen.
+- Gültige Laufpfade mit bis zu 64 Punkten passen auch durch den HTTP-Ersatzweg. Hash und exakter Vergleich eingebetteter NPC-Bilder verwenden schnellere Schleifen mit identischem Ergebnis. Befunde, Messwerte und geprüfte Begrenzungen stehen in [Performanceprüfung 0.15.94](docs/PERFORMANCE-01594.md).
+- Unveränderte Originalgeometrie wird bei fremden Weltänderungen schneller verglichen. Der begrenzte Vergleichscache hält den Delta-Inhalt exakt gleich und verringert gemessene Wartezeiten anderer Spieler.
 
 ## Fahrzeugsteuerung und NPCs seit 0.15.93
 

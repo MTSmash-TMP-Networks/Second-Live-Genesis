@@ -65,7 +65,7 @@ function installHospitalQa(){
   // This is a raw RGBA pixel estimate, not a GPU/process memory reading.
   return {textures:textures.size,sources:sources.size,textureRgbaBytes:[...textures.values()].reduce((a,b)=>a+b,0),sourceRgbaBytes:[...sources.values()].reduce((a,b)=>a+b,0)};
  }
- function snapshot(includeTextures=false){
+ function snapshot(includeTextures=false,includeHospital=false){
   const medical=freeView?.traffic?.medical,models=medical?.stationModels;
   const shell=models?.get('hospital');let shellMeshes=0;medical?.station?.updateWorldMatrix(true,true);
   shell?.traverseVisible(o=>{if(o.isMesh)shellMeshes++;});
@@ -74,7 +74,10 @@ function installHospitalQa(){
    shaderPrograms:renderer?.renderer?.info?.programs?.length??null,...(includeTextures?{textureBudget:textureBudget()}:{}),
    hospitalLights:(medical?.interiorLights||[]).map(l=>({attached:!!l.parent,intensity:l.intensity,visible:l.visible})),
    modelPending:{hospital:medical?.modelStatus?.hospital==='loading'?1:0,modules:[...(medical?.interiorModules?.values()||[])].filter(n=>!n.children.length).length,vehicles:freeView?.traffic?.loadPending??0,avatars:[...(freeView?.peers?.values()||[])].filter(a=>a.g?.userData?.realisticStatus==='loading').length},
-   camera:renderer?.camera?.position?.toArray(),hospital:freeState?.hospital||null,
+   // Geometry is needed for the initial enclosure checks and a failure
+   // artifact, not every frame/pose read. Sending it through CDP repeatedly
+   // creates large copies in both the browser and the test driver.
+   camera:renderer?.camera?.position?.toArray(),...(includeHospital?{hospital:freeState?.hospital||null}:{}),
    hospitalStatus:medical?.modelStatus?.hospital||'',hospitalError:medical?.modelErrors?.hospital||'',shellMeshes,shellFit:shell?.userData.buildingFit||null,
    modules:[...(medical?.interiorModules||[])].map(([id,node])=>({id,worldPosition:node.getWorldPosition(node.position.clone()).toArray(),loaded:node.children.length>0,error:node.userData.modelError||'',
     open:node.userData.hospitalOpen,leaves:(node.userData.hospitalDoors||[]).map(d=>({name:d.name||d.node?.name||'',position:d.pivot.position.toArray(),quaternion:d.pivot.quaternion.toArray()}))})),
@@ -293,16 +296,22 @@ function installHospitalQa(){
   const s=freeState;if(!s||s.editing||renderingSession)throw Error('Concurrent hospital frame operation');
   s.editing=true;renderingSession=s;
   if(s.pending)await s.pending;
+  if(s.walkPending)await s.walkPending;
   clearControls();
-  return {...freeMove(s),sceneEpoch:s.collisionPacket?.epoch??-1};
+  return {...freeMove(s),action:'walk_sync',sceneEpoch:s.collisionPacket?.epoch??-1};
  }
- function endFrames(result,expected){
+ async function endFrames(result,expected){
   const s=renderingSession;renderingSession=null;
   try{
    if(freeState!==s||result.life!==s.life)throw Error('Live world changed while rendering');
    // The ordinary gravity/frame loop must retain genuine floor support.
    if(distance(position(),expected)>.12)throw Error('Actual rendered player lost floor support: '+JSON.stringify({expected,actual:position()}));
-   applyFreeSnapshot(s,result);return snapshot();
+   // Once SwiftShader is held, refresh the ordinary world state through the
+   // real transport. Compact keepalives need not build a scene every second.
+   const latest=await freeRequest({action:'observe',lease:s.lease,life:s.life,revision:s.revision});
+   if(freeState!==s||latest.life!==s.life||latest.corrected||distance(latest.position,expected)>.01)
+    throw Error('Live world changed during render completion');
+   applyFreeSnapshot(s,latest,false,true);return snapshot();
   }finally{if(s)s.editing=false;}
  }
  function doorVisibility(id){
@@ -462,7 +471,7 @@ await page.route('**/game.js',async route=>{
 await page.addInitScript(()=>{
  sessionStorage.setItem('sl_quality','1k');
 });
-const read=async()=>lastSnapshot=await page.evaluate(()=>window.__hospitalQa.snapshot());
+const read=async(includeHospital=false)=>lastSnapshot=await page.evaluate(includeHospital=>window.__hospitalQa.snapshot(false,includeHospital),includeHospital);
 const stableFrame=async()=>{
  const before=(await read()).rendered;
  await page.waitForFunction(before=>{const s=window.__hospitalQa.snapshot();return s.scene==='free-world'&&s.rendered>=before+2&&s.render?.calls>0&&s.render?.triangles>0;},before,{timeout:120000});
@@ -470,8 +479,8 @@ const stableFrame=async()=>{
 };
 // Software rendering is functional coverage, not a hardware performance test.
 // Between camera stations, only the real game's render loop is held. During rendered
-// frames an ordinary, authenticated, stationary update keeps the existing
-// 15-second world lease alive even if SwiftShader blocks the page's JS thread.
+// frames an authenticated, compact stationary walk update keeps the existing
+// world lease alive even if SwiftShader blocks the page's JS thread.
 // No server timing, state, model, geometry, or collision rule is substituted.
 async function renderedPhase(operation){
  const move=await page.evaluate(()=>window.__hospitalQa.beginFrames());
@@ -607,7 +616,7 @@ try{
  assert.ok(profileResponse.ok(),'Built hospital profile must be delivered by the real server');
  const profile=await profileResponse.json(),layout=profile.layout;
  assert.equal(layout?.verified,true);assert.ok(layout.levels.length>=2);
- const initial=await read(),station=initial.hospital,offset=station.origin;
+ const initial=await read(true),station=initial.hospital,offset=station.origin;
  assert.equal(initial.modules.length,layout.modules.length,'Actual hospital must contain the complete measured layout');
  assert.ok(initial.hospitalStatus.includes('Original'),'Original exterior GLB required');
  assert.ok(initial.staff.length>=4,'Live hospital staff and patients must be present in the world');
@@ -692,7 +701,7 @@ try{
  await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'passed',levels:layout.levels,moduleCount:initial.modules.length,doorChecks,repairChecks,transportChecks,captures,final,errors,graphicsErrors,assetErrors,external},null,2));
  console.log('Actual full-game hospital: original single building, reception, lower/upper wards, shared door animation and server-accepted stair traversal verified.');
 }catch(error){
- const diagnostic=await deadline('Hospital failure diagnostics',15000,read).catch(()=>lastSnapshot);
+ const diagnostic=await deadline('Hospital failure diagnostics',15000,()=>read(true)).catch(()=>lastSnapshot);
  await fs.writeFile(output+'/diagnostics.json',JSON.stringify({status:'failed',error:String(error),diagnostic,doorChecks,repairChecks,transportChecks,captures,errors,graphicsErrors,assetErrors,external},null,2));
  console.error('Hospital browser regression:',String(error),JSON.stringify({position:diagnostic?.position,notice:diagnostic?.notice,worldTransport:diagnostic?.worldTransport,errors,graphicsErrors,assetErrors}));
  if(!captureBusy&&diagnostic?.scene==='free-world')await capture('failure').catch(()=>{});
