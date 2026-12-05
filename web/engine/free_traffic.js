@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {configureModelTextureCompression,loadVerifiedModel} from './model_texture_loader.js';
+import {configureModelTextureCompression,loadVerifiedModel,prepareImportedWorldModel} from './model_texture_loader.js';
 export {configureModelTextureCompression as configureVehicleTextureCompression} from './model_texture_loader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
@@ -2606,7 +2606,10 @@ export class TrafficView{
    if(excavatorRow(a.row)){
     const t=await excavatorTemplate(a.row);
     if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
-    const m=createImportedVehicle(t,a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=1;a.assetKey='excavator:'+a.row.assetHash;a.shadow=null;
+    const m=createImportedVehicle(t,a.row);
+    await prepareImportedWorldModel(m.root,this.scene,()=>this.cars.get(a.row.id)===a&&a.wanted===wanted);
+    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted){releaseModel(m);return;}
+    releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=1;a.assetKey='excavator:'+a.row.assetHash;a.shadow=null;
     a.loadStatus='ready';a.retryKey=null;a.retryAt=0;return;
    }
    const order=lod===0?[0,1,2]:lod===1?[1,0,2]:[2,1,0];
@@ -2631,7 +2634,11 @@ export class TrafficView{
     if(!t)continue;
     // The player may have entered this car while its lighter LOD loaded.
     if(downgrade&&a.requestedLod===0){a.loadStatus='ready';a.loadError=null;return;}
-    const m=createImportedVehicle(t,a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=level;a.assetKey=key;a.shadow=null;
+    const m=createImportedVehicle(t,a.row);
+    await prepareImportedWorldModel(m.root,this.scene,()=>this.cars.get(a.row.id)===a&&a.wanted===wanted&&!(downgrade&&a.requestedLod===0));
+    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted){releaseModel(m);return;}
+    if(downgrade&&a.requestedLod===0){releaseModel(m);a.loadStatus='ready';a.loadError=null;return;}
+    releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=level;a.assetKey=key;a.shadow=null;
     if(a.lights)a.lights.root.visible=false;
     break;
    }
