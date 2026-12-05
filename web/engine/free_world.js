@@ -317,7 +317,7 @@ export class FreeWorldView{
   this.hemi=new THREE.HemisphereLight(0xffffff,0x77876a,1.0);this.sunlight=new THREE.DirectionalLight(0xffffff,2.1);this.moonlight=new THREE.DirectionalLight(0x9bb9ec,.18);
   this.scene.add(this.hemi,this.sunlight,this.moonlight,this.sunlight.target);
   // A bounded, local sun shadow map instead of shadowing all 300 x 300 m.
-  this.sunlight.shadow.mapSize.set(1024,1024);this.sunlight.shadow.autoUpdate=false;this.sunlight.shadow.needsUpdate=true;this.lastSunShadow=-Infinity;
+  this.sunlight.castShadow=true;this.sunlight.shadow.mapSize.set(1024,1024);this.sunlight.shadow.autoUpdate=false;this.sunlight.shadow.needsUpdate=true;this.lastSunShadow=-Infinity;this.sunShadowCenter=null;this.sunShadowDirection=null;
   Object.assign(this.sunlight.shadow.camera,{left:-38,right:38,top:38,bottom:-38,near:5,far:180});
   this.sunlight.shadow.camera.updateProjectionMatrix();this.sunlight.shadow.normalBias=.06;this.sunlight.shadow.bias=-.0002;
   this.sky=new THREE.Group();this.scene.add(this.sky);
@@ -453,9 +453,27 @@ export class FreeWorldView{
   // unchanged and inside the shorter camera far plane.
   this.sky.scale.setScalar(view.skyScale);
   this.skyMat.uniforms.top.value.copy(top);this.skyMat.uniforms.horizon.value.copy(horizon);this.scene.background.copy(horizon);this.scene.fog.color.copy(horizon);
-  const hadShadow=this.sunlight.castShadow;this.sunlight.castShadow=d.y>.16&&weather.cloud<.86;
-  if(this.sunlight.castShadow&&(!hadShadow||now-this.lastSunShadow>=1000/this.performance.shadowHz)){this.sunlight.shadow.needsUpdate=true;this.lastSunShadow=now;}
-  this.sunlight.target.position.set(Math.round(player.x/2)*2,terrainHeight(this.terrain,player.x,player.z),Math.round(player.z/2)*2);
+  // Keep the sun's shader layout stable: toggling castShadow invalidates
+  // material programs across the whole visible town. Fade shadow strength
+  // instead, and retain the existing full-resolution shadow map.
+  const shadow=this.sunlight.shadow,shadowStrength=Math.max(0,Math.min(1,(d.y-.12)/.04))*Math.max(0,Math.min(1,(.90-weather.cloud)/.08));
+  if('intensity' in shadow)shadow.intensity=shadowStrength;
+  const target=this.sunlight.target.position;
+  target.set(Math.round(player.x/2)*2,terrainHeight(this.terrain,player.x,player.z),Math.round(player.z/2)*2);
+  const elapsed=now-this.lastSunShadow,driving=this.performance.name.includes('Fahren');
+  const moved=this.sunShadowCenter?Math.hypot(target.x-this.sunShadowCenter.x,target.z-this.sunShadowCenter.z):Infinity;
+  const sunChanged=!this.sunShadowDirection||this.sunShadowDirection.dot(d)<.99985;
+  // Static buildings do not need a second complete scene traversal every
+  // 250ms. Refresh on movement, sun angle, or geometry invalidation; retain
+  // a bounded refresh for changed doors/debris even when standing still.
+  const minInterval=driving?800:500,maxInterval=driving?2400:1500;
+  if(!Number.isFinite(this.lastSunShadow)||shadow.needsUpdate||
+     (shadowStrength>0&&((moved>=20&&elapsed>=250)||(elapsed>=minInterval&&(moved>=5||sunChanged||elapsed>=maxInterval))))){
+   shadow.needsUpdate=true;this.lastSunShadow=now;
+   (this.sunShadowCenter??=new THREE.Vector3()).copy(target);
+   (this.sunShadowDirection??=new THREE.Vector3()).copy(d);
+  }
+  this.scene.userData.worldShadowPending=!!shadow.needsUpdate;
   this.sunlight.position.copy(this.sunlight.target.position).addScaledVector(d,95);this.sunlight.color.copy(SKY_PALETTE.sunDay).lerp(SKY_PALETTE.sunDusk,s.twilight*.75);this.sunlight.intensity=2.1*Math.max(0,d.y)**.45*(1-.78*weather.cloud)*(1-.25*weather.storm);
   this.moonlight.position.copy(d).multiplyScalar(-150);this.moonlight.intensity=.22*s.night*(1-.7*weather.cloud);
   this.hemi.color.copy(SKY_PALETTE.hemiNight).lerp(SKY_PALETTE.hemiDay,s.day);this.hemi.intensity=(.20+1.6*s.day)*(1-.38*weather.cloud-.20*weather.storm)+weather.flash*.9;
