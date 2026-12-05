@@ -41,7 +41,7 @@ SMOKES = (
     "npc_frame_smoke.mjs", "avatar_images_smoke.mjs",
     "room_customization_smoke.mjs", "service_damage_smoke.mjs",
     "hospital_structure_smoke.mjs", "ambulance_pose_smoke.mjs",
-    "vehicle_prediction_view_smoke.mjs",
+    "vehicle_prediction_view_smoke.mjs", "client_parallel_smoke.mjs",
 )
 REMOVED_WEB = (
     "scanner.html", "panorama.html", "capture.js", "capture-flow.js",
