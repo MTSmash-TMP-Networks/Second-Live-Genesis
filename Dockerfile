@@ -12,6 +12,7 @@ COPY scripts/npc_frame_smoke.mjs ./
 COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-transport.js web/free-world-worker.js web/world-preload.js scripts/game_only_smoke.mjs scripts/world_preload_smoke.mjs ./
 COPY web/world-sync.js web/world-socket.js web/asset-cache.js web/asset-cache-worker.js scripts/world_sync_smoke.mjs scripts/asset_cache_smoke.mjs ./
 COPY scripts/world_input_smoke.mjs ./
+COPY web/engine/npc_gait_math.js web/engine/npc_gait_client.js web/engine/npc_gait_worker.js ./
 COPY web/engine/vehicle_prediction.js web/engine/vehicle_collision.js web/engine/world_collision_math.js web/engine/vehicle_physics_client.js web/engine/vehicle_physics_worker.js scripts/vehicle_prediction_smoke.mjs scripts/vehicle_prediction_view_smoke.mjs ./
 COPY tests/test_audio.mjs /build/tests/test_audio.mjs
 COPY web/audio.js /build/web/audio.js
@@ -33,6 +34,8 @@ RUN ./node_modules/.bin/esbuild vehicle_prediction_view_smoke.mjs --bundle --pla
 RUN ./node_modules/.bin/esbuild renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --target=es2020 --minify --outfile=/build/renderer.bundle.js && cp node_modules/three/LICENSE /build/THREE-LICENSE.txt
 
 RUN ./node_modules/.bin/esbuild vehicle_physics_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=/build/vehicle-physics-worker.bundle.js
+
+RUN ./node_modules/.bin/esbuild npc_gait_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=/build/npc-gait-worker.bundle.js
 
 # Independently cached, pinned and integrity-checked finished Rocketbox GLBs.
 FROM python:3.13-slim AS realistic-avatar
@@ -135,6 +138,7 @@ RUN rm -f /app/web/scanner.html /app/web/panorama.html /app/web/capture.js /app/
 COPY --from=avatar-check /build/renderer.bundle.js /app/web/engine/renderer.bundle.js
 COPY --from=renderer /build/THREE-LICENSE.txt /app/web/engine/THREE-LICENSE.txt
 COPY --from=renderer /build/vehicle-physics-worker.bundle.js /app/web/engine/vehicle-physics-worker.bundle.js
+COPY --from=renderer /build/npc-gait-worker.bundle.js /app/web/engine/npc-gait-worker.bundle.js
 COPY --from=renderer /build/node_modules/three/examples/jsm/libs/basis/basis_transcoder.js /build/node_modules/three/examples/jsm/libs/basis/basis_transcoder.wasm /app/web/engine/basis/
 COPY --from=realistic-avatar /build/rocketbox/ /app/web/assets/avatars/data/
 COPY docs/AVATAR-LICENSE.txt /app/web/assets/avatars/LICENSE.txt
