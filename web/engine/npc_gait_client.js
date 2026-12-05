@@ -21,7 +21,7 @@ export function buildNpcGaitPlan(model,idle,walk){
 }
 export function serializeNpcGaitPlan(plan){
  const channels=plan.channels.map(({property,size,base})=>({property,size,base}));
- const clips=plan.clips.map(clip=>({name:clip.name,duration:clip.duration,blendMode:clip.blendMode,tracks:clip.tracks.map(track=>({
+ const clips=plan.clips.map(clip=>({uuid:clip.uuid,name:clip.name,duration:clip.duration,blendMode:clip.blendMode,tracks:clip.tracks.map(track=>({
   ...THREE.KeyframeTrack.toJSON(track),name:'n'+plan.byName.get(track.name)+'.'+plan.channels[plan.byName.get(track.name)].property
  }))}));
  return {channels,clips};
