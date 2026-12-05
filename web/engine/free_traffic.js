@@ -2694,7 +2694,7 @@ export class TrafficView{
     if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
     if(!t)continue;
     // The player may have entered this car while its lighter LOD loaded.
-    if(downgrade&&a.requestedLod===0)return;
+    if(downgrade&&a.requestedLod===0){a.loadStatus='ready';a.loadError=null;return;}
     const m=createImportedVehicle(t,a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=level;a.assetKey=key;a.shadow=null;
     if(a.lights)a.lights.root.visible=false;
     break;
@@ -2707,7 +2707,7 @@ export class TrafficView{
     a.loadStatus=distanceOnly&&!this.originalOnly?'distance':'fallback';
     a.loadError=distanceOnly?'Entfernungsdarstellung (LOD1 fehlt)':'Originalmodell nicht verfügbar: '+(model||a.row.kind);
     a.retryKey=wanted;a.retryAt=performance.now()+30000;
-   }else{a.loadStatus='ready';if(!downgrade||a.lod!==0){a.retryKey=null;a.retryAt=0;}}
+   }else{a.loadStatus='ready';if(downgrade&&a.lod===0){a.retryKey=wanted;a.retryAt=performance.now()+30000;}else{a.retryKey=null;a.retryAt=0;}}
   })().catch(error=>{
    a.loadStatus='fallback';a.loadError=String(error?.message||error).slice(0,160);
    a.retryKey=wanted;a.retryAt=performance.now()+30000;
@@ -2808,6 +2808,7 @@ export class TrafficView{
     if(!this.streaming||r.id===own||now-(a.requestedSince??now)>=1000)this.load(a,lod);
     if(!this.originalOnly||a.model.nativeLights)applyVehicleDamage(a.model,r);
    }else{
+    if(this.streaming&&a.model.premium&&a.lod===0&&a.requestedLod>0)this.load(a,a.requestedLod);
     if(a.root.parent===this.scene)a.root.removeFromParent();
     // Keep vehicle resources resident; an off-screen car is not rendered.
     if(a.driver)a.driver.visible=false;
