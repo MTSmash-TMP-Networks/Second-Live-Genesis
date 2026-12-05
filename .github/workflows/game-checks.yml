@@ -40,16 +40,3 @@ jobs:
           python -B -m unittest discover -s tests -p test_realtime_hit_feedback.py
           python -B -m unittest discover -s tests -p test_fast_shot_hot_path.py
           python -B -m unittest discover -s tests -p test_realtime_npc_traffic.py
-
-      - name: One-time three-car server hotspot measurement
-        if: github.event_name == 'pull_request' && github.head_ref == 'fix/vehicle-npc-planning-budget-20261205'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git fetch --depth=1 origin "$BASE_SHA"
-          git worktree add --detach /tmp/second-live-before "$BASE_SHA"
-          cp scripts/world_tick_benchmark.py /tmp/second-live-before/scripts/world_tick_benchmark.py
-          echo "=== BEFORE: original server code ==="
-          (cd /tmp/second-live-before && python -B scripts/world_tick_benchmark.py --frames 60 --clustered)
-          echo "=== AFTER: updated server code ==="
-          python -B scripts/world_tick_benchmark.py --frames 60 --clustered
