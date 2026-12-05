@@ -505,7 +505,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         'worldRequestMs','decodeMs','snapshotKiB','mainStalls','mainPeakMs',
         'mainLastMs','heapUsedMiB','heapTotalMiB','browser','networkMode',
         'socketTimeouts','socketFailures','fastSocketTimeouts','fastSocketFailures',
-        'pendingWorld','queuedSnapshots','transportError','worldAction',
+        'pendingWorld','queuedSnapshots','transportErrors','transportTimeouts','transportError','worldAction',
         'worldError','worldStatus'
     }
 
