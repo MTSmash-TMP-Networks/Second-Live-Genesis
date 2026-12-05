@@ -54,6 +54,8 @@ try{
   assert.deepEqual(m.door_models,{'1k':'/assets/polyhaven/door/1k-png.glb'});
   assert.equal(m.files.length,1);const saved=fs.readFileSync(path.join(root,m.files[0].file));
   assert.equal(m.files[0].sha256,createHash('sha256').update(saved).digest('hex'));assert.equal(m.files[0].source_sha256,files[0].sha256);assert.equal(m.bytes,saved.length);
+  assert.equal(m.compressed_files.length,1);assert.equal(m.compressed_files[0].fallback,'door/1k-png.glb');
+  assert.deepEqual(fs.readFileSync(path.join(root,'door/1k-ktx2.glb')),original);
   const repeated=await normalizeDoors(root,()=>{throw Error('Already normalized');});assert.deepEqual(repeated,m);
   assert(!fs.existsSync(path.join(root,'door/1k.glb')));assert(!fs.existsSync(path.join(root,'door/2k.glb')));assert(!fs.existsSync(path.join(root,'door/2k-png.glb')));
 }finally{fs.rmSync(root,{recursive:true,force:true});}
@@ -93,10 +95,11 @@ try{
  const saved=fs.readFileSync(path.join(dir,'fuel-png.glb'));
  assert.equal(m.files[0].sha256,createHash('sha256').update(saved).digest('hex'));
  assert.equal(readGLB(saved).doc.images[0].mimeType,'image/png');
+ assert.equal(m.compressed_files.length,1);assert.deepEqual(fs.readFileSync(path.join(dir,'fuel-ktx2.glb')),original);
  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8')).ready,1);
  assert.deepEqual(await normalizeServiceModels(serviceRoot,()=>{throw Error('Already normalized');}),m);
  fs.writeFileSync(path.join(dir,'fuel-png.glb'),Buffer.from('corrupt'));
- const broken=await normalizeServiceModels(serviceRoot,decode);assert.equal(broken.ready,0);assert.equal(broken.errors.at(-1).stage,'verification');
+ const broken=await normalizeServiceModels(serviceRoot,decode);assert.equal(broken.ready,0);assert.equal(broken.compressed_files.length,0);assert.equal(broken.errors.at(-1).stage,'verification');
  assert.ok(!fs.existsSync(path.join(dir,'workshop-png.glb')));
 }finally{fs.rmSync(serviceRoot,{recursive:true,force:true});}
 console.log('Service GLB manifest, conversion and actionable failure reporting verified');
@@ -109,6 +112,7 @@ try{
  const m=await normalizeServiceModels(cityRoot,decode,'world-models');
  assert.equal(m.format,'world-models-v1');assert.equal(m.ready,3);assert.deepEqual(m.files.map(f=>f.file),['house-a-png.glb','traffic-light-png.glb','street-lamp-png.glb']);
  assert.equal(readGLB(fs.readFileSync(path.join(dir,m.files[0].file))).doc.images[0].mimeType,'image/png');
+ assert.equal(m.compressed_files.length,3);assert.deepEqual(fs.readFileSync(path.join(dir,'house-a-ktx2.glb')),original);
  assert.deepEqual(await normalizeServiceModels(cityRoot,()=>{throw Error('Already normalized');},'world-models'),m);
 }finally{fs.rmSync(cityRoot,{recursive:true,force:true});}
 console.log('City model bank conversion and manifest verified');
