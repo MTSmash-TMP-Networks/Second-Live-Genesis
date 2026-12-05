@@ -1,0 +1,39 @@
+import * as THREE from 'three';
+import {advanceVillageGait,gaitClock,applyGaitClock} from './npc_gait_math.js';
+export class NpcGaitRuntime{
+ constructor(){this.templates=new Map();}
+ register(key,plan){
+  const model=new THREE.Group(),nodes=plan.channels.map((c,i)=>{
+   const node=new THREE.Object3D();node.name='n'+i;node[c.property].fromArray(c.base);model.add(node);return node;
+  });
+  const clips=plan.clips.map(c=>THREE.AnimationClip.parse(c)),mixer=new THREE.AnimationMixer(model);
+  const actions={idle:mixer.clipAction(clips[0]).play(),walk:mixer.clipAction(clips[1]).play()};
+  const rig={mixer,actions,time:0,walkWeight:0,walkRate:1};
+  this.templates.set(key,{nodes,channels:plan.channels,rig,values:plan.channels.reduce((n,c)=>n+c.size,0)});
+ }
+ sample(job){
+  const t=this.templates.get(job.key);if(!t)throw Error('Missing NPC gait template');
+  const r=t.rig;
+  // Stateless clocks allow the same original clip pair to serve all
+  // residents of a model without sharing their mutable bone poses.
+  r.actions.idle.reset().play();r.actions.walk.reset().play();
+  applyGaitClock(r,job.state);
+  advanceVillageGait(r,job.dt,job.moving,job.playback);
+  const pose=new Float32Array(t.values);let offset=0;
+  for(let i=0;i<t.channels.length;i++){const c=t.channels[i];t.nodes[i][c.property].toArray(pose,offset);offset+=c.size;}
+  return {index:job.index,pose,state:gaitClock(r)};
+ }
+}
+if(typeof self!=='undefined'&&typeof self.postMessage==='function'&&typeof window==='undefined'){
+ const runtime=new NpcGaitRuntime();
+ self.onmessage=({data})=>{
+  try{
+   if(data.type==='register'){runtime.register(data.key,data.plan);return;}
+   if(data.type==='sample'){
+    const start=performance.now(),samples=data.jobs.map(job=>runtime.sample(job));
+    self.postMessage({type:'samples',id:data.id,samples,ms:performance.now()-start},samples.map(s=>s.pose.buffer));
+   }
+  }catch(e){self.postMessage({type:'error',message:String(e?.message||e)});}
+ };
+ self.postMessage({type:'ready'});
+}

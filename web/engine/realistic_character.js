@@ -3,6 +3,9 @@ import * as THREE from 'three';
 import {parseAvatar,releaseAvatarImages} from './avatar_images.js';
 import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
+import {advanceVillageGait} from './npc_gait_math.js';
+import {buildNpcGaitPlan} from './npc_gait_client.js';
+export {advanceVillageGait} from './npc_gait_math.js';
 
 const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
 let npcOverrides;
@@ -247,6 +250,7 @@ export function prepareRealistic(root,a,options,studio=false){
    // All world-driven avatars (including players) use in-place gait.
    // Strip horizontal root motion while preserving vertical gait and bones.
    idle=stabilizePatrolClip(idle,model);walk=stabilizePatrolClip(walk,model);
+   const gaitPlan=u.villageNpc&&typeof Worker!=='undefined'&&typeof window!=='undefined'?buildNpcGaitPlan(model,idle,walk):null;
    const mixer=new THREE.AnimationMixer(model),actions={idle:mixer.clipAction(idle),walk:mixer.clipAction(walk)};
    for(const id of ['run','crouch','crouchwalk']){let clip=findClip(animations,id);if(clip){clip=stabilizePatrolClip(clip,model);actions[id]=mixer.clipAction(clip);}}
    if(u.hotelNpc){
@@ -277,7 +281,7 @@ export function prepareRealistic(root,a,options,studio=false){
    const center=bounds.getCenter(new THREE.Vector3());
    const offset=new THREE.Group();offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);
    const pivot=new THREE.Group();pivot.rotation.y=Math.PI;pivot.add(offset);
-   const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template};
+   const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template,gaitPlan};
    applyAppearance(r,look);root.add(pivot);u.realistic=r;
    // The old unconditional frustumCulled=false submits even off-camera
    // skinned geometry. Use a generous whole-avatar animated bound instead
@@ -318,16 +322,6 @@ export function prepareRealistic(root,a,options,studio=false){
  }else u.realisticTimer=setTimeout(load,80);
 }
 // Keep both loops alive; a short stop does not reset the walk phase or stack fades.
-export function advanceVillageGait(r,dt,moving,playback){
- const delta=Math.max(0,Math.min(dt,.25)),t=1-Math.exp(-delta*9);
- r.walkWeight=(r.walkWeight||0)+((moving?1:0)-(r.walkWeight||0))*t;
- const target=Math.max(.80,Math.min(1.5,Number.isFinite(playback)?playback:1));
- r.walkRate=(r.walkRate||1)+(target-(r.walkRate||1))*(1-Math.exp(-delta*4));
- const weight=r.walkWeight<.001?0:r.walkWeight>.999?1:r.walkWeight;
- r.actions.idle.setEffectiveWeight(1-weight);
- r.actions.walk.setEffectiveWeight(weight).setEffectiveTimeScale(weight===0?0:r.walkRate);
- r.mixer.update(delta);r.time+=delta;
-}
 export function animateRealistic(root,dt,moving,stance){
  const u=root.userData,r=u.realistic;if(!r)return false;
  // The shipped GLBs provide native idle/walk. Use native run/crouch if present;

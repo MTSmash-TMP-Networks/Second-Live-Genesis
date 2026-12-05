@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {villagePrismOverlap} from './world_collision_math.js';
 import {polygons,site,boundary} from './wall_layout.js';
 
 // The hotel Voronoi algorithm, with stable IDs from the previous village grid.
@@ -203,20 +204,7 @@ export function villageColliders(row){
  const door=villageDoorPart(row);if(door&&door.hp>0&&!row.door.open)parts.push(door);
  return parts.concat(villageFurnitureParts(row).filter(p=>p.hp>0),villageWindowParts(row).filter(p=>p.hp>0),nativeWalkColliders(row),nativeInteriorColliders(row));
 }
-export function villagePrismOverlap(a,s,part){
- if(part.pieces)return part.pieces.some(p=>villagePrismOverlap(a,s,p));
- const [b,t]=part.bounds;
- if(!a.every((x,j)=>x<b[j]+t[j]-1e-8&&x+s[j]>b[j]+1e-8))return false;
- if(!part.poly)return true;
- const [u,v]=part.axes,poly=part.poly;
- for(let i=0;i<poly.length;i++){
-  const p=poly[i],q=poly[(i+1)%poly.length],nx=q[1]-p[1],ny=p[0]-q[0];
-  if(Math.abs(nx)+Math.abs(ny)<1e-10)continue;
-  const nearest=nx*(nx>=0?a[u]:a[u]+s[u])+ny*(ny>=0?a[v]:a[v]+s[v]);
-  if(nearest>=nx*p[0]+ny*p[1]-1e-8)return false;
- }
- return true;
-}
+export {villagePrismOverlap} from './world_collision_math.js';
 export function villagePrismRay(origin,direction,part,limit){
  if(part.pieces){let best=null;for(const p of part.pieces){const hit=villagePrismRay(origin,direction,p,limit);if(hit&&(!best||hit.dist<best.dist))best=hit;}return best;}
  if(!part.poly){const [b,s]=part.bounds;let lo=0,hi=limit,normal=null;for(let i=0;i<3;i++){const o=origin[i],v=direction[i];if(Math.abs(v)<1e-9){if(o<b[i]||o>b[i]+s[i])return null;continue;}const t0=(b[i]-o)/v,t1=(b[i]+s[i]-o)/v,t=Math.min(t0,t1);if(t>=lo){lo=t;normal=[0,0,0];normal[i]=v>0?-1:1;}hi=Math.min(hi,Math.max(t0,t1));if(lo>hi)return null;}return normal&&lo<=limit?{dist:lo,normal,point:origin.map((o,i)=>o+direction[i]*lo)}:null;}

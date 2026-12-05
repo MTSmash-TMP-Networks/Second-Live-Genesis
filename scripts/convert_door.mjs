@@ -189,14 +189,25 @@ export async function normalizeDoors(root, decode) {
 }
 
 // Use the same CSP-safe build-time transcoder for vehicles. The manifest
-// advertises only verified, ready-to-render files, never raw Basis GLBs.
+// retains validated Basis originals as optional compressed GPU variants.
 export async function normalizeTraffic(root, decode, folderName='vehicles') {
   assert(['vehicles','premium-vehicles'].includes(folderName),'Invalid vehicle bank');
   const primary=folderName==='premium-vehicles';
   const pattern=primary?/^(boxy-off-roader|grand-tourer|luxury-suv|mid-engine-supercar|muscle-coupe)-lod[01]\.glb$/:/^(sedan|hatchback|suv|taxi)-lod[012]\.glb$/;
   const folder=path.join(root,folderName),manifestPath=path.join(folder,'manifest.json');
   if(!fs.existsSync(manifestPath))return null;
-  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[];
+  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[],compressed=[];
+  // Rebuilds keep already-verified compressed originals alongside the PNG
+  // compatibility bank. The PNG bank remains the source for geometry tests.
+  for(const entry of manifest.compressed_files||[]){
+    if(typeof entry.file!=='string'||!entry.file.endsWith('-ktx2.glb')||!pattern.test(entry.file.replace(/-ktx2\.glb$/,'.glb')))continue;
+    try{
+      const raw=fs.readFileSync(path.join(folder,entry.file));
+      assert(raw.length===entry.bytes&&createHash('sha256').update(raw).digest('hex')===entry.sha256,'Compressed vehicle checksum mismatch');
+      const {doc}=readGLB(raw);assert((doc.textures||[]).some(t=>t.extensions?.[BASISU]),'No Basis texture');
+      compressed.push(entry);
+    }catch(error){console.warn('Optional compressed vehicle:',entry.file,error.message);}
+  }
   for(const record of manifest.files||[]){
     if(typeof record.file==='string'&&record.file.endsWith('-png.glb')&&pattern.test(record.file.replace(/-png\.glb$/,'.glb'))){
       try{verifiedOutput(path.join(folder,record.file),record);records.push(record);}
@@ -215,6 +226,16 @@ export async function normalizeTraffic(root, decode, folderName='vehicles') {
       fs.writeFileSync(dest+'.tmp',result.raw);fs.renameSync(dest+'.tmp',dest);
       records.push({...record,file:name,bytes:result.raw.length,source_sha256:record.sha256,
        sha256:createHash('sha256').update(result.raw).digest('hex'),texture_format:'png'});
+      // Keep exactly the pinned original bytes, not a second lossy encode.
+      // Only publish after the full PNG compatibility conversion validated
+      // the embedded images, dimensions and mesh nodes above.
+      if(result.converted>0&&(readGLB(source).doc.textures||[]).some(t=>t.extensions?.[BASISU])){
+        const file=record.file.replace(/\.glb$/,'-ktx2.glb'),out=path.join(folder,file);
+        try{
+          fs.writeFileSync(out+'.tmp',source);fs.renameSync(out+'.tmp',out);
+          compressed.push({...record,file,fallback:name,bytes:source.length,sha256:record.sha256,texture_format:'ktx2'});
+        }catch(error){fs.rmSync(out+'.tmp',{force:true});console.warn('Optional KTX2 variant:',file,error.message);}
+      }
       console.log(`Traffic ${name}: ${result.converted} Basis textures converted; ${result.raw.length} bytes`);
     }catch(e){
       fs.rmSync(dest,{force:true});fs.rmSync(dest+'.tmp',{force:true});
@@ -222,7 +243,9 @@ export async function normalizeTraffic(root, decode, folderName='vehicles') {
     }finally{fs.rmSync(original,{force:true});}
   }
   if(primary)assert(records.length===10&&new Set(records.map(r=>r.file)).size===10,'Incomplete required primary vehicle bank after conversion');
-  manifest.files=records;manifest.format=primary?'second-live-premium-vehicles-v2':'meshopt-png-v1';manifest.ready=records.length;
+  manifest.files=records;
+  manifest.compressed_files=[...new Map(compressed.filter(c=>records.some(r=>r.file===c.fallback&&r.source_sha256===c.sha256)).map(c=>[c.file,c])).values()];
+  manifest.format=primary?'second-live-premium-vehicles-v2':'meshopt-png-v1';manifest.ready=records.length;
   fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
   console.log(`Traffic models ready: ${records.length}/${primary?10:12}`);
   return manifest;

@@ -12,6 +12,7 @@ import {villageTreeParts} from './village_landscape.js';
 import {ShotEffects} from './shotfx.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
+import {NpcGaitClient} from './npc_gait_client.js';
 import {resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 const H=layout.half,Y=layout.height,G=layout.grid;
@@ -670,6 +671,7 @@ export class FreeWorldView{
   this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
   for(const {row,size} of this.models.physicsModels()){const a=row.rotation*Math.PI/360;this.models.drawBody(row.id,{p:[row.x,row.y+Math.max(.015,size[1]*row.extent)/2,row.z],q:[0,Math.sin(a),0,Math.cos(a)]},row.hp);}
   const now=performance.now(),t=1-Math.exp(-dt*12);this.preparePeerDetails(player,now);
+  this.npcGait?.begin(now);
   // Real players and local input never share an NPC animation budget.
   // Oldest waiting poses first; every position still advances each frame.
   const actors=[...this.peers.values()];
@@ -680,6 +682,7 @@ export class FreeWorldView{
   for(const a of actors){
    const g=a.g,p=a.target;let moving,animationDt=dt;
    if(p.dead){
+    this.npcGait?.invalidate(g);
     const age=Math.max(0,(now-a.deadSince)/1000),pose=villageDefeatPose(age,p.hitZone,p.slot%2===0?1:-1);
     g.position.x+=(p.position[0]-g.position.x)*t;g.position.z+=(p.position[2]-g.position.z)*t;
     g.position.y=p.position[1]+pose.lift;
@@ -733,6 +736,7 @@ export class FreeWorldView{
    this.peerVisible(a,distance<(this.viewRange?.scoped?this.viewRange.radius:p.slot>=0?125:this.performance.npcRadius));
    if(!g.visible)continue;
    if(p.slot<0&&(a.downSince!==undefined||a.getUpAt!==undefined)){
+    this.npcGait?.invalidate(g);
     const down=a.downSince!==undefined,age=down?Math.max(0,(now-a.downSince)/1000):Math.max(0,(now-a.getUpAt)/1000);
     if(!down&&age>=.70){
      a.getUpAt=undefined;a.downPoseStatus=null;a.poseAt=-Infinity;
@@ -763,7 +767,13 @@ export class FreeWorldView{
    if(!poseAllowed(p)){this.peerShadow(a,distance);continue;}
    const poseStart=performance.now();
    animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
-   resetRoomAvatarPose(g);animateCharacter(g,animationDt,moving,p.stance);
+   resetRoomAvatarPose(g);
+   // Ordinary native idle/walk sampling is independent of the scene graph.
+   // Keep weapons, hit reactions, fall poses and IK overlays synchronous.
+   const workerEligible=p.slot<0&&!p.seat&&!p.weapon&&hitAge>=.55&&g.userData.realistic?.gaitPlan;
+   if(workerEligible&&!this.npcGait&&typeof Worker!=='undefined'&&typeof window!=='undefined')this.npcGait=new NpcGaitClient();
+   if(!workerEligible)this.npcGait?.invalidate(g);
+   if(!workerEligible||!this.npcGait?.sample(g,animationDt,moving))animateCharacter(g,animationDt,moving,p.stance);
    if(p.seat||p.weapon)applyRoomAvatarPose(g,p.seat?{kind:'sit',hip:p.seat.hip}:null,p.seat?null:p.weapon,p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0);
    applyVillageNpcReaction(g,{age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0});
    if(p.slot<0){
@@ -775,6 +785,7 @@ export class FreeWorldView{
    this.peerShadow(a,distance);
    recordPose(p,poseStart);
   }
+  this.npcGait?.flush(now);
   this.poseStats={updated:poseCount,deferred:poseDeferred,ms:poseMs};
   if(third&&profile){
    if(!this.local)this.local=this.avatar(profile);
@@ -784,6 +795,7 @@ export class FreeWorldView{
   }else if(this.local)this.local.visible=false;
  }
  clear(){
+  this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();
   this.vegetationObstacleKey=null;
   this.weather.clear();this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
