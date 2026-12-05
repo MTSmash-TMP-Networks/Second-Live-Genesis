@@ -129,6 +129,8 @@ def prepare_js() -> Path:
         "--outfile=" + str(BUILD / "renderer.bundle.js"), cwd=BUILD)
     run(esbuild, "vehicle_physics_worker.js", "--bundle", "--platform=browser", "--format=esm",
         "--target=es2020", "--minify", "--outfile=" + str(BUILD / "vehicle-physics-worker.bundle.js"), cwd=BUILD)
+    run(esbuild, "npc_gait_worker.js", "--bundle", "--platform=browser", "--format=esm",
+        "--target=es2020", "--minify", "--outfile=" + str(BUILD / "npc-gait-worker.bundle.js"), cwd=BUILD)
     return esbuild
 
 
@@ -207,6 +209,7 @@ def stage_runtime() -> Path:
     engine = target / "web" / "engine"
     shutil.copy2(BUILD / "renderer.bundle.js", engine / "renderer.bundle.js")
     shutil.copy2(BUILD / "vehicle-physics-worker.bundle.js", engine / "vehicle-physics-worker.bundle.js")
+    shutil.copy2(BUILD / "npc-gait-worker.bundle.js", engine / "npc-gait-worker.bundle.js")
     basis = engine / "basis"
     basis.mkdir(exist_ok=True)
     for name in ("basis_transcoder.js", "basis_transcoder.wasm"):
@@ -240,7 +243,7 @@ def validate_runtime(runtime: Path) -> None:
     run(PYTHON, "-B", "taxi_parking_smoke.py", cwd=runtime,
         extra_env={"SECOND_LIVE_TAXI_PROFILE": str(
             runtime / "web" / "assets" / "polyhaven" / "native-buildings.json")})
-    for name in ("renderer.bundle.js", "vehicle-physics-worker.bundle.js", "basis/basis_transcoder.js", "basis/basis_transcoder.wasm"):
+    for name in ("renderer.bundle.js", "vehicle-physics-worker.bundle.js", "npc-gait-worker.bundle.js", "basis/basis_transcoder.js", "basis/basis_transcoder.wasm"):
         if not (runtime / "web" / "engine" / name).is_file():
             raise RuntimeError("Renderer fehlt: " + name)
     if not (runtime / "web" / "assets" / "polyhaven" / "manifest.json").is_file():
