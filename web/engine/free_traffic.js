@@ -50,12 +50,15 @@ export function configureVehicleTextureCompression(renderer){
   if(supported)vehicleKtxLoader=new KTX2Loader().setTranscoderPath('/engine/basis/').setWorkerLimit(1).detectSupport(renderer);
  }catch(error){console.warn('Vehicle GPU texture compression unavailable:',error.message||error);}
 }
+async function withVehicleTextureDeadline(job){
+ let timer;try{return await Promise.race([job,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('KTX2 transcoder timeout')),8000);})]);}finally{clearTimeout(timer);}
+}
 function noteCompressedVehicleFiles(manifest,premium){
  const map=compressedVehicles[premium?'premium':'legacy'];map.clear();
  const primary=new Map((manifest.files||[]).map(r=>[r.file,r]));
  for(const row of manifest.compressed_files||[]){
   const file=row.fallback,original=primary.get(file);
-  if(!original||typeof file!=='string'||!file.endsWith('-png.glb')||row.file!==file.replace(/-png\\.glb$/,'-ktx2.glb')||row.sha256!==original.source_sha256||!/^[a-f0-9]{64}$/.test(row.sha256)||!Number.isSafeInteger(row.bytes)||row.bytes<=0)continue;
+  if(!original||typeof file!=='string'||!file.endsWith('-png.glb')||row.file!==file.replace(/-png\.glb$/,'-ktx2.glb')||row.sha256!==original.source_sha256||!/^[a-f0-9]{64}$/.test(row.sha256)||!Number.isSafeInteger(row.bytes)||row.bytes<=0)continue;
   map.set(file,row);
  }
 }
@@ -770,7 +773,7 @@ async function template(kind,lod,premium=false){
      const r=await fetch(base+compressed.file+'?v='+compressed.sha256.slice(0,12));
      if(!r.ok)throw Error('Compressed vehicle HTTP '+r.status);
      const raw=await r.arrayBuffer();if(raw.byteLength!==compressed.bytes)throw Error('Compressed vehicle length mismatch');
-     gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setKTX2Loader(vehicleKtxLoader).parseAsync(raw,'');
+     gltf=await withVehicleTextureDeadline(new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setKTX2Loader(vehicleKtxLoader).parseAsync(raw,''));
      textureMode='KTX2';
     }catch(error){vehicleKtxUnavailable=true;console.warn('Vehicle KTX2 fallback to PNG:',error.message||error);}
    }
