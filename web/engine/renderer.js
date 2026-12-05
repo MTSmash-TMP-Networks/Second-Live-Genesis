@@ -149,6 +149,51 @@ export class RoomRenderer {
     });
   }
 
+  warmWorldTexture(texture){
+    this.worldWarmTextures??=new WeakMap();
+    this.worldWarmObserved??=new WeakSet();
+    if(this.worldWarmTextures.get(texture)===texture.version)return;
+    this.renderer.initTexture(texture);
+    this.worldWarmTextures.set(texture,texture.version);
+    if(!this.worldWarmObserved.has(texture)){
+      this.worldWarmObserved.add(texture);
+      texture.addEventListener('dispose',()=>this.worldWarmTextures.delete(texture));
+    }
+  }
+
+  queueWorldModel(model,scene,alive){
+    const paint=()=>new Promise(resolve=>{
+      // Yield a complete frame before each potentially costly upload.
+      // Keep cancellation/hidden tabs from wedging the serialized queue.
+      let raf=0,timer=0,done=false;
+      const finish=()=>{if(done)return;done=true;cancelAnimationFrame(raf);clearTimeout(timer);resolve();};
+      if(document.hidden)timer=setTimeout(finish,16);
+      else{raf=requestAnimationFrame(()=>{raf=requestAnimationFrame(finish);});timer=setTimeout(finish,100);}
+    });
+    const run=async()=>{
+      if(!alive()||this.renderer.getContext().isContextLost())return;
+      const textures=new Set();
+      model.traverseVisible(object=>{
+        for(const m of object.material?(Array.isArray(object.material)?object.material:[object.material]):[]){
+          for(const value of Object.values(m))if(value?.isTexture)textures.add(value);
+          for(const uniform of Object.values(m.uniforms||{}))if(uniform?.value?.isTexture)textures.add(uniform.value);
+        }
+      });
+      // One previously unseen texture per display interval, rather than a
+      // burst of 18+ uploads inside renderer.render(). Keep texture versions
+      // and disposal semantics intact; shared original textures stay shared.
+      for(const texture of textures){
+        if(!alive())return;
+        if(this.worldWarmTextures?.get(texture)===texture.version)continue;
+        await paint();if(!alive()||this.renderer.getContext().isContextLost())return;
+        this.warmWorldTexture(texture);
+      }
+    };
+    const job=(this.worldAssetQueue||Promise.resolve()).catch(()=>{}).then(run);
+    this.worldAssetQueue=job.catch(()=>{});
+    return job;
+  }
+
   async prepareWorld(scene,{position,target,signal,onProgress=()=>{}}={}){
     const check=()=>{if(signal?.aborted)throw new DOMException('Laden abgebrochen','AbortError');};
     const paint=()=>new Promise((resolve,reject)=>{
@@ -184,7 +229,7 @@ export class RoomRenderer {
     }
     let done=0;
     for(const texture of textures){
-      check();this.renderer.initTexture(texture);done++;
+      check();this.warmWorldTexture(texture);done++;
       onProgress({phase:'Texturen werden an die Grafikkarte übertragen',detail:done+' / '+textures.size+' Texturen',ratio:done/textures.size});
       if(done%2===0)await paint();
     }
@@ -816,6 +861,11 @@ export class RoomRenderer {
     this.camera.position.set(...eye);this.camera.lookAt(...target);
     if(!worldScene&&!inLobby)this.drawWindowWorld(eye,mobile);
     if(worldScene){
+     this.worldAssetScenes??=new WeakSet();
+     if(!this.worldAssetScenes.has(worldScene)){
+      this.worldAssetScenes.add(worldScene);
+      worldScene.userData.prepareImportedWorldModel=(model,alive)=>this.queueWorldModel(model,worldScene,alive);
+     }
      const info=this.renderer.info,autoReset=info.autoReset,start=performance.now();
      info.autoReset=false;info.reset();
      try{this.renderer.render(scene,this.camera);}
