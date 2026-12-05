@@ -487,6 +487,50 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     world_sockets = set()
     world_sockets_lock = threading.Lock()
     world_socket_slots = threading.BoundedSemaphore(64)
+    # Browser-side driving stalls happen outside the Python simulation. Keep a
+    # compact, bounded diagnostic stream in both Docker stdout and the data
+    # volume so a real play session can be inspected afterwards.
+    client_perf_path = store.path / 'client-performance.log'
+    client_perf_lock = threading.Lock()
+    client_perf_keys = {
+        'session','seq','kind','clientAt','frameMs','rawMs','trafficMs','actorsMs',
+        'skyMs','renderMs','mapMs','fps','profile','frameLimit','frameSkipped',
+        'vehicle','speedKph','throttle','steer','handbrake','hp','condition',
+        'impactSeq','blocked','nearCars','nearNpcs','activeCars','activeNpcs',
+        'drawCalls','triangles','textures','geometries','submitMs','physicsWorkerMs',
+        'physicsSweeps','physicsExact','predictionMs','predictionPeakMs',
+        'collisionLeaves','npcWorkerMs','npcWorkerPoses','npcPoseApplyMs',
+        'npcPoseBudget','visualApplied','visualSkipped','serverSimMs','serverNpcMs',
+        'serverTrafficMs','serverSeparationMs','snapshotMs','controlRtt',
+        'worldRequestMs','decodeMs','snapshotKiB','mainStalls','mainPeakMs',
+        'mainLastMs','heapUsedMiB','heapTotalMiB','browser'
+    }
+
+    def record_client_performance(data):
+        clean={}
+        for key in client_perf_keys:
+            value=data.get(key)
+            if isinstance(value,bool) or isinstance(value,(int,float)) and not isinstance(value,bool):
+                if isinstance(value,float) and not math.isfinite(value):continue
+                clean[key]=value
+            elif isinstance(value,str):
+                clean[key]=value[:200]
+        clean['serverAt']=datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+        clean['revision']=os.getenv('SECOND_LIVE_REVISION','local')[:64]
+        line='SL-PERF '+json.dumps(clean,ensure_ascii=True,separators=(',',':'))
+        print(line,flush=True)
+        try:
+            with client_perf_lock:
+                if client_perf_path.exists() and client_perf_path.stat().st_size>4*1024*1024:
+                    previous=client_perf_path.with_suffix('.log.1')
+                    previous.unlink(missing_ok=True)
+                    client_perf_path.replace(previous)
+                with client_perf_path.open('a',encoding='utf-8') as out:
+                    out.write(line+'\n')
+        except OSError:
+            # Docker stdout remains the primary diagnostic path.
+            pass
+        return {'ok':True}
 
     @contextmanager
     def world_preparation(player, lease=None):
@@ -519,6 +563,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         server_version = "SecondLive/0.15.94"
 
         def log_message(self, fmt, *args):
+            if urlsplit(self.path).path == '/api/client-performance':
+                return
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
 
         def headers_common(self, cache_control="no-store"):
@@ -1018,6 +1064,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             path=urlsplit(self.path).path
             if not legacy_capture and (path in ('/api/scans','/api/world','/api/session/pair','/api/capture') or path.startswith(('/api/capture/','/api/scans/','/media/'))):
                 self.send_json(404,{'error':'Aufnahmefunktion eingestellt'});return
+            if path=="/api/client-performance":
+                self.close_connection=True
+                if not self.require_game():return
+                self.capture_reply(lambda:record_client_performance(self.read_capture_body(12_288)));return
             if path=="/api/admin/village-assets":
                 self.close_connection=True
                 if not self.require_admin():return
