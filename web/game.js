@@ -62,6 +62,7 @@ function clientPerformanceSnapshot(kind,frameMs=0,extra={}){
   socketTimeouts:Number(worldTransport.direct?.timeouts||0),socketFailures:Number(worldTransport.direct?.failures||0),
   fastSocketTimeouts:Number(worldTransport.fastDirect?.timeouts||0),fastSocketFailures:Number(worldTransport.fastDirect?.failures||0),
   pendingWorld:Number(worldTransport.pending?.size||0),queuedSnapshots:Number(worldTransport.direct?.queuedSnapshots||0),
+  transportErrors:Number(worldTransport.errors||0),transportTimeouts:Number(worldTransport.timeouts||0),
   transportError:String(worldTransport.lastError||''),...extra
  };
 }
