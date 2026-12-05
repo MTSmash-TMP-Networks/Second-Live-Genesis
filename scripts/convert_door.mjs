@@ -231,8 +231,10 @@ export async function normalizeTraffic(root, decode, folderName='vehicles') {
       // the embedded images, dimensions and mesh nodes above.
       if(result.converted>0&&(readGLB(source).doc.textures||[]).some(t=>t.extensions?.[BASISU])){
         const file=record.file.replace(/\.glb$/,'-ktx2.glb'),out=path.join(folder,file);
-        fs.writeFileSync(out+'.tmp',source);fs.renameSync(out+'.tmp',out);
-        compressed.push({...record,file,fallback:name,bytes:source.length,sha256:record.sha256,texture_format:'ktx2'});
+        try{
+          fs.writeFileSync(out+'.tmp',source);fs.renameSync(out+'.tmp',out);
+          compressed.push({...record,file,fallback:name,bytes:source.length,sha256:record.sha256,texture_format:'ktx2'});
+        }catch(error){fs.rmSync(out+'.tmp',{force:true});console.warn('Optional KTX2 variant:',file,error.message);}
       }
       console.log(`Traffic ${name}: ${result.converted} Basis textures converted; ${result.raw.length} bytes`);
     }catch(e){
