@@ -21,7 +21,10 @@ export class VehiclePhysicsClient{
  fail(message){this.close();this.error=String(message||'Physics-Worker Fehler');}
  close(){this.worker?.terminate();this.worker=null;this.ready=false;this.pending=null;this.result=null;}
  send(msg){if(!this.worker)return;try{this.worker.postMessage(msg);}catch(e){this.fail(e?.message||e);}}
- geometry(rows){this.invalidate();this.send({type:'geometry',rows:rows.slice()});}
+ geometry(rows){
+  this.invalidate();const p=rows.spatial;
+  this.send({type:'geometry',rows:rows.slice(),spatial:p?{version:p.version,count:p.count,cellSize:p.cellSize,cells:p.cells}:null});
+ }
  environment(terrain,roads,parking,courts){this.invalidate();this.send({type:'environment',terrain,roads,parking,courts});}
  snapshot(packet,received,rows){
   if(packet&&(!packet.state?.position?.every(Number.isFinite)||!Number.isFinite(packet.time)||packet.version!==1||packet.profile?.length!==6||!packet.handling))packet=null;
