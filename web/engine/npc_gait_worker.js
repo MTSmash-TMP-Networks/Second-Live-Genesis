@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {advanceVillageGait,gaitClock,applyGaitClock} from './npc_gait_math.js';
+import {createNpcPoseProxy,solveNpcPoseProxy} from './npc_pose_rig.js';
 export class NpcGaitRuntime{
  constructor(){this.templates=new Map();}
  register(key,plan){
@@ -9,7 +10,7 @@ export class NpcGaitRuntime{
   const clips=plan.clips.map(c=>THREE.AnimationClip.parse(c)),mixer=new THREE.AnimationMixer(model);
   const actions={idle:mixer.clipAction(clips[0]).play(),walk:mixer.clipAction(clips[1]).play()};
   const rig={mixer,actions,time:0,walkWeight:0,walkRate:1};
-  this.templates.set(key,{nodes,channels:plan.channels,rig,values:plan.channels.reduce((n,c)=>n+c.size,0)});
+  this.templates.set(key,{nodes,channels:plan.channels,rig,proxy:plan.poseRig?createNpcPoseProxy(plan.poseRig):null,walkDuration:clips[1].duration,values:plan.channels.reduce((n,c)=>n+c.size,0)});
  }
  sample(job){
   const t=this.templates.get(job.key);if(!t)throw Error('Missing NPC gait template');
@@ -21,7 +22,13 @@ export class NpcGaitRuntime{
   advanceVillageGait(r,job.dt,job.moving,job.playback);
   const pose=new Float32Array(t.values);let offset=0;
   for(let i=0;i<t.channels.length;i++){const c=t.channels[i];t.nodes[i][c.property].toArray(pose,offset);offset+=c.size;}
-  return {index:job.index,pose,state:gaitClock(r)};
+  const state=gaitClock(r);
+  let overlay=null;
+  if(job.poseJob){
+   if(!t.proxy)throw Error('Missing NPC pose hierarchy');
+   overlay=solveNpcPoseProxy(t.proxy,job.poseJob,t.channels,pose,state,t.walkDuration);
+  }
+  return {index:job.index,pose,state,overlay};
  }
 }
 if(typeof self!=='undefined'&&typeof self.postMessage==='function'&&typeof window==='undefined'){
@@ -30,8 +37,12 @@ if(typeof self!=='undefined'&&typeof self.postMessage==='function'&&typeof windo
   try{
    if(data.type==='register'){runtime.register(data.key,data.plan);return;}
    if(data.type==='sample'){
-    const start=performance.now(),samples=data.jobs.map(job=>runtime.sample(job));
-    self.postMessage({type:'samples',id:data.id,samples,ms:performance.now()-start},samples.map(s=>s.pose.buffer));
+    const start=performance.now(),samples=data.jobs.map(job=>{
+     try{return runtime.sample(job);}catch(e){return {index:job.index,error:String(e?.message||e)};}
+    });
+    const transfer=[];
+    for(const s of samples){if(s.pose)transfer.push(s.pose.buffer);if(s.overlay?.values)transfer.push(s.overlay.values.buffer);}
+    self.postMessage({type:'samples',id:data.id,samples,ms:performance.now()-start},transfer);
    }
   }catch(e){self.postMessage({type:'error',message:String(e?.message||e)});}
  };
