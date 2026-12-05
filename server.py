@@ -774,7 +774,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             value=channel.encode(result,message.get('ack'))
                         else:value=result
                         compute_ms=(time.perf_counter()-started)*1000.
-                        wire.send_json({'id': ident, 'ok': True, 'result': value}, compress=snapshot)
+                        wire_bytes=wire.send_json({'id': ident, 'ok': True, 'result': value}, compress=snapshot)
                         total_ms=(time.perf_counter()-started)*1000.
                         # Diagnose hit stalls before they become half-second
                         # freezes; cap log frequency on each connection.
@@ -783,8 +783,15 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             last_slow_log = now
                             # No user IDs, tokens, world coordinates, or
                             # message content in performance diagnostics.
-                            print('Slow world socket: action=%s lock_wait_ms=%.1f world_ms=%.1f encode_ms=%.1f wire_ms=%.1f' %
-                                  (str(data.get('action',''))[:24],lock_wait_ms,world_ms,compute_ms-world_ms,total_ms-compute_ms),flush=True)
+                            print('SL-WORLD '+json.dumps({
+                                'transport':'websocket','event':'slow-response',
+                                'action':str(data.get('action',''))[:24],
+                                'snapshot':bool(snapshot),'bytes':wire_bytes,
+                                'totalMs':round(total_ms,1),'lockWaitMs':round(lock_wait_ms,1),
+                                'worldMs':round(world_ms-lock_wait_ms,1),
+                                'encodeMs':round(compute_ms-world_ms,1),
+                                'wireMs':round(total_ms-compute_ms,1)
+                            },separators=(',',':')),flush=True)
                     except CaptureError as exc:
                         wire.send_json({'id': ident, 'ok': False, 'status': exc.status, **capture_error_body(exc)})
                         if exc.status == 401:wire.close(1008);return
