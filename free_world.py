@@ -493,6 +493,26 @@ class FreeWorld:
             colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+self.medical.solids()
             if self.traffic.service:colliders+=self.traffic.service.solids()
             colliders+=list(self.street_solids())
+            # Native collision IDs are stable. Keep their slot numbers stable
+            # too: opening one door must not shift thousands of subsequent
+            # hospital parts and invalidate every spatial bin on the wire.
+            # Inactive slots carry no physical geometry and can be reactivated
+            # in place when a door closes or a repair restores a part.
+            ids=[p.get('id') for p in colliders]
+            previous=(self._scene_packet or {}).get('buildings',())
+            old_ids=[p.get('id') for p in previous]
+            if (all(isinstance(i,str) for i in ids+old_ids)
+                    and len(set(ids))==len(ids) and len(set(old_ids))==len(old_ids)):
+                active=dict(zip(ids,colliders))
+                stable=[]
+                for part in previous:
+                    ident=part['id']
+                    live=active.pop(ident,None)
+                    if live is not None:stable.append(live)
+                    elif part.get('collisionInactive'):stable.append(part)
+                    else:stable.append({'id':ident,'bounds':part['bounds'],'hp':0,'collisionInactive':True})
+                stable.extend(active.values())
+                colliders=stable
             bounds=[block_bounds(b) for b in blocks]+[r['bounds'] for r in trees]+[r['bounds'] for r in colliders]
             self._scene_epoch+=1
             self._scene_packet={'version':1,'epoch':self._scene_epoch,'cellSize':SCENE_CELL,

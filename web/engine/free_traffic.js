@@ -2420,30 +2420,35 @@ export class TrafficView{
   this.prediction??=new LocalVehiclePrediction();this.prediction.setInput(id,payload,now);
  }
  setPredictionObstacles(rows,roads=[]){
-  // The validated server scene packet changes only with collision topology.
-  // Keep the latest HP/repair rows for raycasts, but do not flatten thousands
-  // of identical collider leaves again after a cosmetic impact snapshot.
-  const geometryKey=rows.spatial||rows;
+  // Walking/observing must not continually clone a complete collision scene
+  // into an idle vehicle worker. Retain the newest geometry and prepare it
+  // only when the local player actually drives a vehicle.
   this.predictionRows=rows;
-  if(this.predictionGeometryKey!==geometryKey||!this.predictionObstacles){
-   this.predictionGeometryKey=geometryKey;
-   if(this.usesPhysicsWorker){
-    this.physicsClient().geometry(rows);
-    // Diagnostics only; the worker, not the browser UI, owns the real index.
-    this.predictionObstacles={leafCount:0,queryCount:0,exactCount:0};
-   }else{this.predictionObstacles=new PredictionObstacles(rows);this.prediction?.invalidateReplay();}
-   this.predictionIndexBuilds=(this.predictionIndexBuilds||0)+1;
-  }
+  if(!this.usesPhysicsWorker)this.preparePredictionGeometry();
   if(this.predictionRoadSource!==roads){
    this.predictionRoadSource=roads;const key=JSON.stringify(roads);
    if(this.predictionRoadSignature!==key){this.predictionRoadSignature=key;this.predictionRoads=roads;}
   }
  }
+ preparePredictionGeometry(){
+  const rows=this.predictionRows;if(!rows)return false;
+  const geometryKey=rows.spatial||rows;
+  if(this.predictionGeometryKey!==geometryKey||!this.predictionObstacles){
+   this.predictionGeometryKey=geometryKey;
+   if(this.usesPhysicsWorker){
+    this.physicsClient().geometry(rows);
+    this.predictionObstacles={leafCount:0,queryCount:0,exactCount:0};
+   }else{this.predictionObstacles=new PredictionObstacles(rows,rows.spatial);this.prediction?.invalidateReplay();}
+   this.predictionIndexBuilds=(this.predictionIndexBuilds||0)+1;
+  }
+  return true;
+ }
  predictionFrame(now,id,role){
   const prediction=this.prediction,client=this.workerPhysics;
   this.workerBlocked=false;
-  if(!id||role==='passenger'||!this.terrain||!this.predictionObstacles)return null;
+  if(!id||role==='passenger'||!this.terrain)return null;
   if(this.usesPhysicsWorker?client?.packet?.vehicleId!==id:prediction?.packet?.vehicleId!==id)return null;
+  if(!this.preparePredictionGeometry())return null;
   if(this.predictionStation!==this.service.stationRow||this.predictionHospital!==this.medical.stationRow||!this.predictionForecourts){
    this.predictionStation=this.service.stationRow;this.predictionHospital=this.medical.stationRow;
    const courts=[];

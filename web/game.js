@@ -2713,7 +2713,7 @@ function updateMinimap(now,vr=false){
 class FramePacer{
  constructor(){
   this.mode=null;this.limit=null;this.nextAt=0;this.last=null;this.rawMs=0;this.rendered=0;this.skipped=0;
-  this.lastTick=null;this.displaySamples=[];this.displayRate=60;this.effectiveRate=60;
+  this.lastTick=null;this.displaySamples=[];this.displayHz=60;this.displayRate=60;this.effectiveRate=60;
  }
  observeDisplay(now){
   const delta=this.lastTick===null?null:now-this.lastTick;this.lastTick=now;
@@ -2726,6 +2726,7 @@ class FramePacer{
   this.displaySamples=[];
   const hz=1000/mid;
   if(hz<45||hz>300)return;
+  this.displayHz=hz;
   // Use an integer display refresh divisor: e.g. 144 -> 72 fps, 120 -> 60,
   // 165 -> 82.5. A strict 60 fps gate on 144 Hz alternates 13.9/20.8 ms.
   const rate=hz/Math.max(1,Math.round(hz/75));
@@ -2737,10 +2738,13 @@ class FramePacer{
   const changed=mode!==this.mode||limit!==this.limit||Math.abs(rate-this.effectiveRate)>.75;
   if(changed){this.mode=mode;this.limit=limit;this.effectiveRate=rate;this.nextAt=now;this.last=null;}
   if(mode==='hidden'){this.skipped++;return false;}
-  if(rate>0&&now+.5<this.nextAt){this.skipped++;return false;}
+  // In display-sync mode the browser already paces a normal-refresh
+  // monitor. A second software deadline can skip a legitimate callback.
+  const paced=rate>0&&(limit!==-1||this.displayHz>75);
+  if(paced&&now+.5<this.nextAt){this.skipped++;return false;}
   this.rawMs=this.last===null?Math.min(1000/(rate||60),1000/60):Math.max(0,now-this.last);
   this.last=now;this.rendered++;
-  if(rate>0){
+  if(paced){
    const period=1000/rate;
    this.nextAt+=period;
    if(this.nextAt<=now+.5)this.nextAt=now+period;
