@@ -850,7 +850,7 @@ class MedicalService:
                 path=self.search.path;self.search=None
                 if not path:self.fail(now);return
                 self.path=path;self.reason='driving'
-            parts=list(self.world.solid_rows())
+            parts=self.world.collision_solids()
             if not self.move(dt,parts):
                 self.blocked_for+=dt;self.reason='traffic-blocked'
                 if self.blocked_for>4.:self.fail(now)
@@ -860,7 +860,7 @@ class MedicalService:
             self.speed=0.
             if self.phase=='pickup':
                 self.open_patient_door(self.patient,now)
-                parts=list(self.world.solid_rows())
+                parts=self.world.collision_solids()
                 if not self.pickup_clear(self.position,self.patient_position(self.patient),parts):
                     self.fail(now);return
                 if not self.begin_load(now,parts):self.fail(now);return
@@ -870,7 +870,7 @@ class MedicalService:
             return
         if self.phase=='loading' and now>=self.until:
             dest=self.patient_position(self.patient)
-            if not self.pickup_clear(self.position,dest,list(self.world.solid_rows())):
+            if not self.pickup_clear(self.position,dest,self.world.collision_solids()):
                 self.phase='pickup';self.fail(now);return
             car=self.world.traffic.cars.get(self.patient.get('medicalInCar'))
             if car and car.get('medicalSlot')==self.patient['slot']:
