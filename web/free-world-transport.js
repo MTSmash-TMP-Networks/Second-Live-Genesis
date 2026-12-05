@@ -20,8 +20,15 @@ export class WorldTransport{
   this.worker=null;this.starting=null;this.pending=new Map();this.seq=0;
   this.direct=new WorldSocketClient();this.fastDirect=new WorldSocketClient();this.snapshotKind='full';
   this.mode='direkt';this.decodeMs=0;this.disabled=false;this.snapshotBytes=null;this.snapshotRate=0;this.snapshotAt=0;
+  this.errors=0;this.timeouts=0;this.lastError='';this.lastErrorAt=-Infinity;
+ }
+ noteError(error){
+  const message=String(error?.message||error||'Netzwerkfehler');
+  this.errors++;this.lastError=message.slice(0,200);this.lastErrorAt=performance.now();
+  if(/Zeitüberschreitung|ausgeblieben|ohne Antwort/i.test(message))this.timeouts++;
  }
  fail(reason){
+  this.noteError(reason);
   this.disabled=true;this.mode='direkt';this.worker?.terminate();this.worker=null;
   // A slow/crashed snapshot worker must NOT tear down the independent fast
   // steering/walking/shot WebSocket. Disconnect it only on an explicit exit.
@@ -62,48 +69,50 @@ export class WorldTransport{
     if(!p)return;
     this.pending.delete(msg.id);clearTimeout(p.timer);
     if(msg.ok){p.resolve(msg.result);}
-    else{const error=Error(msg.error||'Netzwerkfehler');if(Number.isInteger(msg.status))error.status=msg.status;p.reject(error);}
+    else{const error=Error(msg.error||'Netzwerkfehler');if(Number.isInteger(msg.status))error.status=msg.status;this.noteError(error);p.reject(error);}
    };
   });
   return this.starting;
  }
  async request(data,headers={},keepalive=false){
-  let result;
-  // Urgent confirmations bypass the snapshot worker entirely. Large world
-  // JSON parsing in that worker must never delay driving, walking or shots.
-  // The direct fast WebSocket handles only small authoritative packets.
-  const urgent=!keepalive&&(data.action==='drive_input'||data.action==='walk_sync'||data.action==='pulse'&&data.fast===true);
-  if(urgent){
-   result=await this.fastDirect.request(data,headers)||await requestWorld(data,headers,false);
-   this.mode=result.transport?'Schnellkanal · '+result.transport:'Schnellkanal · HTTP';
-  }else if(keepalive||!(await this.start())||!this.worker||this.disabled){
-   if(keepalive){this.direct.disconnect();this.fastDirect.disconnect();this.worker?.postMessage({reset:true});}
-   const urgent=data.action==='drive_input'||data.action==='walk_sync'||data.action==='pulse'&&data.fast===true;
-   const client=urgent?this.fastDirect:this.direct;
-   result=(!keepalive?await client.request(data,headers):null)||await requestWorld(data,headers,keepalive);
-   // The renderer mutates its terrain height array after digging. A worker
-   // postMessage normally detaches ownership; direct mode needs the same copy.
-   if(result.transport)result={...result,value:structuredClone(result.value)};
-   this.mode=result.transport||'direkt';
-  }else{
-   result=await new Promise((resolve,reject)=>{
-    const id=++this.seq;
-    const timer=setTimeout(()=>this.fail('Netzwerk-Worker Zeitüberschreitung'),8000);
-    this.pending.set(id,{resolve,reject,timer});
-    try{this.worker.postMessage({id,data,headers});}
-    catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}
-   });
-   this.mode=result.transport?'Worker · '+result.transport:'Worker';
-  }
-  if(data.action==='update'||data.action==='observe'||data.action==='enter'){
-   this.decodeMs=result.decodeMs;this.snapshotBytes=result.encodedBytes??null;
-   this.snapshotKind=result.syncMode||'full';
-   const now=performance.now();
-   if(data.action==='enter'||now-this.snapshotAt>3000)this.snapshotRate=0;
-   else if(this.snapshotAt&&this.snapshotBytes!==null){const dt=Math.max(.025,(now-this.snapshotAt)/1000);const rate=this.snapshotBytes/dt;this.snapshotRate=this.snapshotRate?this.snapshotRate+(rate-this.snapshotRate)*(1-Math.exp(-dt/2)):rate;}
-   this.snapshotAt=now;
-  }
-  return result.value;
+  try{
+   let result;
+   // Urgent confirmations bypass the snapshot worker entirely. Large world
+   // JSON parsing in that worker must never delay driving, walking or shots.
+   // The direct fast WebSocket handles only small authoritative packets.
+   const urgent=!keepalive&&(data.action==='drive_input'||data.action==='walk_sync'||data.action==='pulse'&&data.fast===true);
+   if(urgent){
+    result=await this.fastDirect.request(data,headers)||await requestWorld(data,headers,false);
+    this.mode=result.transport?'Schnellkanal · '+result.transport:'Schnellkanal · HTTP';
+   }else if(keepalive||!(await this.start())||!this.worker||this.disabled){
+    if(keepalive){this.direct.disconnect();this.fastDirect.disconnect();this.worker?.postMessage({reset:true});}
+    const urgent=data.action==='drive_input'||data.action==='walk_sync'||data.action==='pulse'&&data.fast===true;
+    const client=urgent?this.fastDirect:this.direct;
+    result=(!keepalive?await client.request(data,headers):null)||await requestWorld(data,headers,keepalive);
+    // The renderer mutates its terrain height array after digging. A worker
+    // postMessage normally detaches ownership; direct mode needs the same copy.
+    if(result.transport)result={...result,value:structuredClone(result.value)};
+    this.mode=result.transport||'direkt';
+   }else{
+    result=await new Promise((resolve,reject)=>{
+     const id=++this.seq;
+     const timer=setTimeout(()=>this.fail('Netzwerk-Worker Zeitüberschreitung'),8000);
+     this.pending.set(id,{resolve,reject,timer});
+     try{this.worker.postMessage({id,data,headers});}
+     catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}
+    });
+    this.mode=result.transport?'Worker · '+result.transport:'Worker';
+   }
+   if(data.action==='update'||data.action==='observe'||data.action==='enter'){
+    this.decodeMs=result.decodeMs;this.snapshotBytes=result.encodedBytes??null;
+    this.snapshotKind=result.syncMode||'full';
+    const now=performance.now();
+    if(data.action==='enter'||now-this.snapshotAt>3000)this.snapshotRate=0;
+    else if(this.snapshotAt&&this.snapshotBytes!==null){const dt=Math.max(.025,(now-this.snapshotAt)/1000);const rate=this.snapshotBytes/dt;this.snapshotRate=this.snapshotRate?this.snapshotRate+(rate-this.snapshotRate)*(1-Math.exp(-dt/2)):rate;}
+    this.snapshotAt=now;
+   }
+    return result.value;
+  }catch(error){this.noteError(error);throw error;}
  }
  close(){this.fail('Netzwerk-Worker beendet');this.fastDirect.disconnect('Spielsitzung beendet');}
 }
