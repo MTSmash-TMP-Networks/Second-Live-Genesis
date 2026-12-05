@@ -501,7 +501,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         'physicsSweeps','physicsExact','predictionMs','predictionPeakMs',
         'collisionLeaves','npcWorkerMs','npcWorkerPoses','npcPoseApplyMs',
         'npcPoseBudget','visualApplied','visualSkipped','serverSimMs','serverNpcMs',
-        'serverTrafficMs','serverSeparationMs','snapshotMs','controlRtt',
+        'serverTrafficMs','serverMedicalMs','serverSeparationMs','snapshotMs','controlRtt',
         'worldRequestMs','decodeMs','snapshotKiB','mainStalls','mainPeakMs',
         'mainLastMs','heapUsedMiB','heapTotalMiB','browser','networkMode',
         'socketTimeouts','socketFailures','fastSocketTimeouts','fastSocketFailures',

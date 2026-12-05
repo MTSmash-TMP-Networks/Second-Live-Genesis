@@ -53,7 +53,7 @@ function clientPerformanceSnapshot(kind,frameMs=0,extra={}){
   npcPoseApplyMs:+(view?.poseStats?.ms||0).toFixed(2),npcPoseBudget:+(view?.poseStats?.budget||0).toFixed(2),
   visualApplied:Number(view?.traffic?.visualApplied||0),visualSkipped:Number(view?.traffic?.visualSkipped||0),
   serverSimMs:Number(s?.simulationTiming?.totalMs??0),serverNpcMs:Number(s?.simulationTiming?.npcMs??0),
-  serverTrafficMs:Number(s?.simulationTiming?.trafficMs??0),serverSeparationMs:Number(s?.simulationTiming?.separationMs??0),snapshotMs:Number(s?.snapshotMs??0),
+  serverTrafficMs:Number(s?.simulationTiming?.trafficMs??0),serverMedicalMs:Number(s?.simulationTiming?.medicalMs??0),serverSeparationMs:Number(s?.simulationTiming?.separationMs??0),snapshotMs:Number(s?.snapshotMs??0),
   controlRtt:+(s?.controlRtt||0).toFixed(1),worldRequestMs:+(freeRequestMs||0).toFixed(1),decodeMs:+(worldTransport.decodeMs||0).toFixed(2),
   snapshotKiB:worldTransport.snapshotBytes==null?0:+(worldTransport.snapshotBytes/1024).toFixed(1),
   mainStalls:mainThreadStalls.count,mainPeakMs:+mainThreadStalls.peakMs.toFixed(1),mainLastMs:+mainThreadStalls.lastMs.toFixed(1),
