@@ -8,7 +8,7 @@ const $=id=>document.getElementById(id), canvas=$('world');
 const worldLoading=new WorldLoadingOverlay(document);
 function bootPhase(value,message){$('phone-boot-progress').value=value;$('phone-boot-status').textContent=message;}
 function finishPhoneBoot(){$('phone-boot').setAttribute('aria-busy','false');$('phone-boot').hidden=true;}
-const worldPreloader=new WorldPreloader({onBackground:progress=>{
+const worldPreloader=new WorldPreloader({preferCompressed:()=>modelTextureStats().enabled,onBackground:progress=>{
  const node=$('world-preload-status');if(!node)return;
  node.hidden=!started||!!freeState||!!lobbyState||lobbyTransition||progress.phase==='paused'||progress.phase==='error'||progress.phase==='ready'&&!worldPreloader.completed.size;
  if(!node.hidden)node.textContent=progress.phase==='ready'?'Startdateien im Zwischenspeicher':'Startbereich wird im Hintergrund vorgeladen · '+progress.completed+' / '+progress.files+' Dateien';
