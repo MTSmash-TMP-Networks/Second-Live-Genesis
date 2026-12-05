@@ -73,10 +73,13 @@ function fixture(){
   const player=actor(0),npcs=[];for(let i=1;i<=12;i++)npcs.push(actor(-i,i%2===0));
   view.step(1/60,{x:0,y:0,z:0},null,false);
   assert.equal(player.updates(),1,'player animation is independent of the NPC limit');
-  assert.equal(view.poseStats.updated,2,'two 3ms poses stop further NPC work in a 5ms budget');
-  assert.equal(view.poseStats.deferred,10,'dead and living NPCs use the same limit');
+  assert.equal(view.poseStats.budget,2.5,'balanced world uses the bounded 2.5ms NPC presentation budget');
+  assert.equal(view.poseStats.updated,1,'one 3ms pose exhausts the 2.5ms NPC presentation budget');
+  assert.equal(view.poseStats.deferred,11,'dead and living NPCs use the same limit');
   for(const a of npcs)assert.ok(a.g.position.x>0,'every actor position advances even when its skeleton is deferred');
-  for(let frame=1;frame<7;frame++){clock=1000+frame*40;view.step(1/60,{x:0,y:0,z:0},null,false);}
+  // One deliberately expensive 3ms pose fits per frame. Run enough frames
+  // for the oldest-first scheduler to visit all twelve living/dead NPCs.
+  for(let frame=1;frame<14;frame++){clock=1000+frame*40;view.step(1/60,{x:0,y:0,z:0},null,false);}
   for(const a of npcs)assert.ok(a.updates()>0,'oldest-first scheduling does not starve a living or dying NPC');
   player.target.dead=true;player.deadSince=clock;view.step(1/60,{x:0,y:0,z:0},null,false);
   const updates=player.updates();clock+=5;view.step(1/60,{x:0,y:0,z:0},null,false);

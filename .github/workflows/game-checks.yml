@@ -51,11 +51,13 @@ jobs:
           node scripts/world_preload_smoke.mjs
           BUILD="$RUNNER_TEMP/second-live-client"
           mkdir -p "$BUILD"
-          cp web/engine/*.js web/engine/*.json scripts/client_parallel_smoke.mjs scripts/convert_door.mjs scripts/door_texture_smoke.mjs "$BUILD/"
+          cp web/engine/*.js web/engine/*.json scripts/client_parallel_smoke.mjs scripts/npc_frame_smoke.mjs scripts/convert_door.mjs scripts/door_texture_smoke.mjs "$BUILD/"
           cd "$BUILD"
           npm install --no-audit --no-fund --save-exact three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
           ./node_modules/.bin/esbuild client_parallel_smoke.mjs --bundle --platform=node --format=esm --outfile=parallel.bundle.mjs
           node parallel.bundle.mjs
+          ./node_modules/.bin/esbuild npc_frame_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=npc-frame.bundle.mjs
+          node npc-frame.bundle.mjs
           node door_texture_smoke.mjs
           ./node_modules/.bin/esbuild vehicle_physics_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=vehicle-physics-worker.bundle.js
           ./node_modules/.bin/esbuild npc_gait_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=npc-gait-worker.bundle.js
