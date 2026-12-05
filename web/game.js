@@ -66,20 +66,29 @@ function clientPerformanceSnapshot(kind,frameMs=0,extra={}){
   transportError:String(worldTransport.lastError||''),...extra
  };
 }
-function sendClientPerformance(kind,frameMs=0,extra={}){
+function postClientPerformance(payload){
  if(clientPerfSending>=2)return;
- const payload=clientPerformanceSnapshot(kind,frameMs,extra);
  clientPerfSending++;
  fetch('/api/client-performance',{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,
   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify(payload)})
   .catch(()=>{}).finally(()=>{clientPerfSending=Math.max(0,clientPerfSending-1);});
+}
+function sendClientPerformance(kind,frameMs=0,extra={}){
+ try{postClientPerformance(clientPerformanceSnapshot(kind,frameMs,extra));}
+ catch(error){
+  // The diagnostics must never be able to break the render loop. Report a
+  // minimal self-diagnostic that avoids touching world/renderer structures.
+  postClientPerformance({session:clientPerfSession,seq:++clientPerfSeq,kind:'logger-error',clientAt:Date.now(),
+   browser:clientBrowserLabel(),worldError:String(error?.message||error||'Loggerfehler').slice(0,200)});
+ }
 }
 function sampleClientPerformance(now,frameMs){
  if(!freeState)return;
  const recentLong=mainThreadStalls.lastAt>0&&now-mainThreadStalls.lastAt<500?mainThreadStalls.lastMs:0;
  const stall=Math.max(frameMs,framePacer.rawMs||0,recentLong);
  if(stall>=50&&now-clientPerfStallAt>=250){clientPerfStallAt=now;sendClientPerformance('stall',frameMs);}
- if(freeState.vehicle&&now-clientPerfAt>=1000){clientPerfAt=now;sendClientPerformance('drive',frameMs);}
+ const interval=freeState.vehicle?1000:5000;
+ if(now-clientPerfAt>=interval){clientPerfAt=now;sendClientPerformance(freeState.vehicle?'drive':'world-heartbeat',frameMs);}
 }
 // Browser freezes may occur outside the rAF loop during asset import or
 // network snapshot delivery. Track real tasks >=50ms separately from FPS.
