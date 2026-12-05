@@ -212,7 +212,7 @@ export async function normalizeDoors(root, decode) {
   manifest.realism_status = { ...manifest.realism_status, door: Object.keys(output).length ? 'downloaded' : 'local' };
   manifest.files = records;
   manifest.compressed_files=verifiedVariants(compressed,records);
-  manifest.bytes = records.reduce((n, f) => n + f.bytes, 0)+manifest.compressed_files.reduce((n,f)=>n+f.bytes,0);
+  manifest.bytes = records.reduce((n, f) => n + f.bytes, 0);
   fs.writeFileSync(manifestPath + '.tmp', JSON.stringify(manifest, null, 2));
   fs.renameSync(manifestPath + '.tmp', manifestPath);
   return manifest;
