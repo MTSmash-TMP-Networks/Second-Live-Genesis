@@ -48,7 +48,7 @@ export function worldAssetNeeds(snapshot,{radius=WORLD_PRELOAD_LIMITS.radius}={}
   const model=row.assetModel||row.kind;
   if(!/^[a-z][a-z-]+$/.test(model)||cars.some(r=>r.model===model))continue;
   cars.push({model,premium:!['sedan','hatchback','suv','taxi'].includes(model)});
-  // Nearest full-quality identities first; normal distance streaming owns
+  // Nearest original traffic identities first; normal distance streaming owns
   // the remainder of the map and every other moving traffic actor.
   if(cars.length>=3)break;
  }
@@ -155,7 +155,7 @@ export class WorldPreloader{
     }catch(error){
      stopReader();
      if(!asset.fallback||controller.signal.aborted)throw watch.error(error);
-     if(background){p.done=true;p.loaded=p.total||0;report(true);break;}
+     if(background){p.done=true;p.total=p.loaded;p.cached=false;report(true);break;}
      asset=asset.fallback;p.loaded=0;p.total=asset.bytes;p.cached=false;
      continue;
     }finally{watch.stop();watch.signal.removeEventListener('abort',stopReader);reader?.releaseLock();}
