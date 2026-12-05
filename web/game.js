@@ -119,7 +119,8 @@ function updatePerformanceHud(now,jsMs){
   'Server-Simulation: '+(freeState.simulationTiming?.totalMs??0)+' ms | NPC '+(freeState.simulationTiming?.npcMs??0)+' | Verkehr '+(freeState.simulationTiming?.trafficMs??0)+' | Sanitäter '+(freeState.simulationTiming?.medicalMs??0)+' | Kollision NPC/Auto '+(freeState.simulationTiming?.separationMs??0),
    'Spieltakt: '+(freeState.simulationTiming?.clock||'?')+' | verspätet '+(freeState.simulationTiming?.lateMs??0)+' ms | Überläufe '+(freeState.simulationTiming?.overruns??0)+' | Snapshot '+(freeState.snapshotMs??0)+' ms',
    ...(freeState.vehicle?['Steuerkanal: '+Math.round(freeState.controlRtt||0)+' ms | bestätigt '+(freeState.driveAck??-1)+' / '+(freeState.driveSeq??0)+' | Fehler '+(freeState.controlErrors||0),'Fahrdarstellung: '+(freeView.traffic.ownRenderMode||'–')+' | Server '+Math.round(Math.abs(freeState.vehicles.find(v=>v.id===freeState.vehicle)?.speed||0)*3.6)+' km/h']:[]),
-  'NPC-Pose: '+(freeView.poseStats?.updated??0)+' aktualisiert | '+(freeView.poseStats?.deferred??0)+' verteilt | '+(freeView.poseStats?.ms??0).toFixed(1)+' ms',
+  'NPC-Pose: '+(freeView.poseStats?.updated??0)+' aktualisiert | '+(freeView.poseStats?.deferred??0)+' verteilt | '+(freeView.poseStats?.ms??0).toFixed(1)+' / '+(freeView.poseStats?.budget??0).toFixed(1)+' ms Budget',
+  'Fahrzeug-Visuals: '+(freeView.traffic.visualApplied??0)+' aktualisiert | '+(freeView.traffic.visualSkipped??0)+' auf Folgeframe verschoben',
   ...(()=>{const m=freeView.traffic.cars.get(freeState.vehicle)?.motion||(freeState.vehicle==='ambulance'?freeView.traffic.medical.motion:freeState.vehicle==='tow-service'?freeView.traffic.service.motion:null);return m?['Fahrpuffer: '+Math.round(m.bufferMs)+' ms | Ziel '+Math.round(m.delayMs)+' ms | Leerläufe '+m.starveCount+' / '+Math.round(m.starvedMs)+' ms']:[];})()
  ].join('\n');
 }
