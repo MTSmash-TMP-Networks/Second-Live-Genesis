@@ -46,6 +46,13 @@ assert.equal(view.predictionObstacles.leafCount,401,'the hospital broadphase ind
 const checks=view.predictionObstacles.exactCount;
 assert.equal(view.predictionObstacles.blocked({...state,position:[0,.085,-2]}),true);
 assert.ok(view.predictionObstacles.exactCount-checks<5,'near-contact broadphase skips distant rooms');
+// Cosmetic changes reuse the validated static collision packet.
+const packet={epoch:1};const rows1=[wall];rows1.spatial=packet;view.setPredictionObstacles(rows1);
+const staticIndex=view.predictionObstacles;
+const rows2=[{...wall,hp:75}];rows2.spatial=packet;view.setPredictionObstacles(rows2);
+assert.equal(view.predictionObstacles,staticIndex);assert.equal(view.predictionRows,rows2);
+const rows3=[{...wall,hp:0}];rows3.spatial={epoch:2};view.setPredictionObstacles(rows3);
+assert.notEqual(view.predictionObstacles,staticIndex);
 // NPC presentation uses one visual vehicle index per frame.
 const g=new THREE.Group();g.position.set(0,.085,0);
 view.cars.clear();view.cars.set('near',{row:{...state},root:g});
