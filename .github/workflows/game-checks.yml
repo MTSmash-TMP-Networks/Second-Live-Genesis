@@ -41,6 +41,8 @@ jobs:
           node --check web/engine/npc_gait_client.js
           node --check web/engine/npc_gait_worker.js
           node --check web/engine/npc_gait_math.js
+          node --check web/engine/npc_pose_rig.js
+          node --check web/engine/model_texture_loader.js
           node --check web/engine/realistic_character.js
           node --check web/engine/renderer.js
           node --check scripts/vehicle_prediction_view_smoke.mjs
