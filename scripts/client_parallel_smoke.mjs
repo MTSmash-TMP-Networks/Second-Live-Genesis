@@ -78,7 +78,7 @@ for(let frame=0;frame<100;frame++)for(const [i,actor] of [a,b].entries()){
  const result=gait.sample({index:i,key:'model',state:gaitClock(actor.rig),dt,moving,playback});
  advanceVillageGait(actor.rig,dt,moving,playback);
  const expected=actor.plan.channels.flatMap(c=>c.node[c.property].toArray());
- assert.ok(expected.every((v,n)=>Math.abs(v-result.pose[n])<2e-5),'worker native clip transforms equal the original mixer');
+ assert.ok(expected.every((v,n)=>Math.abs(v-result.pose[n])<2e-5),'worker native clip transforms equal the original mixer: '+JSON.stringify({frame,i,expected,actual:[...result.pose],direct:gaitClock(actor.rig),worker:result.state}));
  assert.ok(Math.abs(gaitClock(actor.rig).walkTime-result.state.walkTime)<1e-8);
 }
 console.log('Parallel client: identical vehicle sweeps, bounded worker messaging, stale result rejection, independent exact native NPC gait passed.');
