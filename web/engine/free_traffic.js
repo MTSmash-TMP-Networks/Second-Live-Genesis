@@ -2417,7 +2417,7 @@ export class TrafficView{
  physicsClient(){return this.workerPhysics??=new VehiclePhysicsClient();}
  setPrediction(packet,received=performance.now()){
   if(this.usesPhysicsWorker){
-   if(!packet&&!this.workerPhysics)return;
+   if(!packet&&!this.workerPhysics?.packet)return;
    const client=this.physicsClient();
    const rows=[...this.cars.values()].map(a=>a.row);
    for(const service of [this.service,this.medical])if(service.row&&!this.cars.has(service.row.id))rows.push(service.row);
