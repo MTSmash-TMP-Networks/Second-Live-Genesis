@@ -72,6 +72,8 @@ try{
  const output=readGLB(fs.readFileSync(path.join(dir,m.files[0].file))).doc;
  assert.equal(output.images[0].mimeType,'image/png');assert.deepEqual(output.extensionsRequired,[meshopt]);
  assert.equal(output.nodes.length,4);assert.ok(!fs.existsSync(path.join(dir,'taxi-lod0.glb')));
+ assert.equal(m.compressed_files.length,1);assert.equal(m.compressed_files[0].fallback,'taxi-lod0-png.glb');
+ assert.deepEqual(fs.readFileSync(path.join(dir,'taxi-lod0-ktx2.glb')),model,'compressed variant is byte-identical to the pinned original');
  assert.deepEqual(await normalizeTraffic(vehicleRoot,()=>{throw Error('Already normalized');}),m);
  assert.ok(!fs.existsSync(path.join(dir,'sedan-lod1-png.glb')));
 }finally{fs.rmSync(vehicleRoot,{recursive:true,force:true});}
