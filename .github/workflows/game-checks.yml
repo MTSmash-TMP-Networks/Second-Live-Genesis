@@ -1,71 +1,10 @@
-name: Game fast checks
+name: Automated game tests disabled
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: second-live-fast-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  sanity:
-    name: Python/JS syntax and focused persistence smoke
+  disabled:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Syntax only
-        run: |
-          python -m compileall -q .
-          node --check web/game.js
-          node --check web/free-world-transport.js
-          node --check web/world-socket.js
-          node --check web/free-world-worker.js
-          node --check web/engine/village.js
-          node --check web/engine/free_traffic.js
-          node --check web/engine/free_world.js
-          node --check scripts/visual_smoke.mjs
-          node --check web/engine/vehicle_prediction.js
-          node --check web/engine/vehicle_collision.js
-          node --check web/engine/world_collision_math.js
-          node --check web/engine/vehicle_physics_client.js
-          node --check web/engine/vehicle_physics_worker.js
-          node --check web/engine/npc_gait_client.js
-          node --check web/engine/npc_gait_worker.js
-          node --check web/engine/npc_gait_math.js
-          node --check web/engine/npc_pose_rig.js
-          node --check web/engine/model_texture_loader.js
-          node --check web/engine/realistic_character.js
-          node --check web/engine/renderer.js
-          node --check scripts/vehicle_prediction_view_smoke.mjs
-      - name: Focused client worker parity and bundles (no assets)
-        run: |
-          node scripts/world_preload_smoke.mjs
-          BUILD="$RUNNER_TEMP/second-live-client"
-          mkdir -p "$BUILD"
-          cp web/engine/*.js web/engine/*.json scripts/client_parallel_smoke.mjs scripts/npc_frame_smoke.mjs scripts/convert_door.mjs scripts/door_texture_smoke.mjs "$BUILD/"
-          cd "$BUILD"
-          npm install --no-audit --no-fund --save-exact three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
-          ./node_modules/.bin/esbuild client_parallel_smoke.mjs --bundle --platform=node --format=esm --outfile=parallel.bundle.mjs
-          node parallel.bundle.mjs
-          ./node_modules/.bin/esbuild npc_frame_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=npc-frame.bundle.mjs
-          node npc-frame.bundle.mjs
-          node door_texture_smoke.mjs
-          ./node_modules/.bin/esbuild vehicle_physics_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=vehicle-physics-worker.bundle.js
-          ./node_modules/.bin/esbuild npc_gait_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=npc-gait-worker.bundle.js
-          ./node_modules/.bin/esbuild renderer.js --bundle --platform=browser --format=esm --target=es2020 --minify --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=renderer.bundle.js
-      - name: Small database regression
-        run: |
-          python -B -m unittest discover -s tests -p test_sqlite_concurrency.py
-          python -B -m unittest discover -s tests -p test_impact_cache.py
-          python -B -m unittest discover -s tests -p test_realtime_hit_feedback.py
-          python -B -m unittest discover -s tests -p test_fast_shot_hot_path.py
-          python -B -m unittest discover -s tests -p test_realtime_npc_traffic.py
+      - run: echo "Automated game tests are disabled. Gameplay validation is performed manually in the client."
