@@ -2430,13 +2430,14 @@ export class TrafficView{
    if(this.predictionRoadSignature!==key){this.predictionRoadSignature=key;this.predictionRoads=roads;}
   }
  }
- preparePredictionGeometry(){
+ preparePredictionGeometry(position=null){
   const rows=this.predictionRows;if(!rows)return false;
   const geometryKey=rows.spatial||rows;
-  if(this.predictionGeometryKey!==geometryKey||!this.predictionObstacles){
-   this.predictionGeometryKey=geometryKey;
+  const region=this.usesPhysicsWorker&&rows.spatial&&position?Math.floor(position[0]/16)+':'+Math.floor(position[2]/16):null;
+  if(this.predictionGeometryKey!==geometryKey||this.predictionRegionKey!==region||!this.predictionObstacles){
+   this.predictionGeometryKey=geometryKey;this.predictionRegionKey=region;
    if(this.usesPhysicsWorker){
-    this.physicsClient().geometry(rows);
+    this.physicsClient().geometry(rows,position);
     this.predictionObstacles={leafCount:0,queryCount:0,exactCount:0};
    }else{this.predictionObstacles=new PredictionObstacles(rows,rows.spatial);this.prediction?.invalidateReplay();}
    this.predictionIndexBuilds=(this.predictionIndexBuilds||0)+1;
@@ -2448,7 +2449,7 @@ export class TrafficView{
   this.workerBlocked=false;
   if(!id||role==='passenger'||!this.terrain)return null;
   if(this.usesPhysicsWorker?client?.packet?.vehicleId!==id:prediction?.packet?.vehicleId!==id)return null;
-  if(!this.preparePredictionGeometry())return null;
+  if(!this.preparePredictionGeometry(this.usesPhysicsWorker?client.packet.state.position:null))return null;
   if(this.predictionStation!==this.service.stationRow||this.predictionHospital!==this.medical.stationRow||!this.predictionForecourts){
    this.predictionStation=this.service.stationRow;this.predictionHospital=this.medical.stationRow;
    const courts=[];
@@ -2898,5 +2899,5 @@ export class TrafficView{
   if(now-(this.pedestrianIndexAt??-Infinity)>=33){this.pedestrianIndexAt=now;this.rebuildPedestrianVehicleIndex();}
   return ownPose;
  }
- clear(){this.pedestrianCarBins?.clear();this.pedestrianIndexAt=-Infinity;this.headlightAt=-Infinity;this.fireAt=-Infinity;this.visualApplied=0;this.visualSkipped=0;this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.pedestrianCarBins?.clear();this.pedestrianIndexAt=-Infinity;this.headlightAt=-Infinity;this.fireAt=-Infinity;this.visualApplied=0;this.visualSkipped=0;this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionRegionKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }
