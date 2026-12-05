@@ -487,6 +487,53 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     world_sockets = set()
     world_sockets_lock = threading.Lock()
     world_socket_slots = threading.BoundedSemaphore(64)
+    # Browser-side driving stalls happen outside the Python simulation. Keep a
+    # compact, bounded diagnostic stream in both Docker stdout and the data
+    # volume so a real play session can be inspected afterwards.
+    client_perf_path = store.path / 'client-performance.log'
+    client_perf_lock = threading.Lock()
+    client_perf_keys = {
+        'session','seq','kind','clientAt','frameMs','rawMs','trafficMs','actorsMs',
+        'skyMs','renderMs','mapMs','fps','profile','frameLimit','frameSkipped',
+        'vehicle','speedKph','throttle','steer','handbrake','hp','condition',
+        'impactSeq','blocked','nearCars','nearNpcs','activeCars','activeNpcs',
+        'drawCalls','triangles','textures','geometries','submitMs','physicsWorkerMs',
+        'physicsSweeps','physicsExact','predictionMs','predictionPeakMs',
+        'collisionLeaves','npcWorkerMs','npcWorkerPoses','npcPoseApplyMs',
+        'npcPoseBudget','visualApplied','visualSkipped','serverSimMs','serverNpcMs',
+        'serverTrafficMs','serverSeparationMs','snapshotMs','controlRtt',
+        'worldRequestMs','decodeMs','snapshotKiB','mainStalls','mainPeakMs',
+        'mainLastMs','heapUsedMiB','heapTotalMiB','browser','networkMode',
+        'socketTimeouts','socketFailures','fastSocketTimeouts','fastSocketFailures',
+        'pendingWorld','queuedSnapshots','transportErrors','transportTimeouts','transportError','worldAction',
+        'worldError','worldStatus'
+    }
+
+    def record_client_performance(data):
+        clean={}
+        for key in client_perf_keys:
+            value=data.get(key)
+            if isinstance(value,bool) or isinstance(value,(int,float)) and not isinstance(value,bool):
+                if isinstance(value,float) and not math.isfinite(value):continue
+                clean[key]=value
+            elif isinstance(value,str):
+                clean[key]=value[:200]
+        clean['serverAt']=datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+        clean['revision']=os.getenv('SECOND_LIVE_REVISION','local')[:64]
+        line='SL-PERF '+json.dumps(clean,ensure_ascii=True,separators=(',',':'))
+        print(line,flush=True)
+        try:
+            with client_perf_lock:
+                if client_perf_path.exists() and client_perf_path.stat().st_size>4*1024*1024:
+                    previous=client_perf_path.with_suffix('.log.1')
+                    previous.unlink(missing_ok=True)
+                    client_perf_path.replace(previous)
+                with client_perf_path.open('a',encoding='utf-8') as out:
+                    out.write(line+'\n')
+        except OSError:
+            # Docker stdout remains the primary diagnostic path.
+            pass
+        return {'ok':True}
 
     @contextmanager
     def world_preparation(player, lease=None):
@@ -519,6 +566,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         server_version = "SecondLive/0.15.94"
 
         def log_message(self, fmt, *args):
+            if urlsplit(self.path).path == '/api/client-performance':
+                return
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
 
         def headers_common(self, cache_control="no-store"):
@@ -725,7 +774,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             value=channel.encode(result,message.get('ack'))
                         else:value=result
                         compute_ms=(time.perf_counter()-started)*1000.
-                        wire.send_json({'id': ident, 'ok': True, 'result': value}, compress=snapshot)
+                        wire_bytes=wire.send_json({'id': ident, 'ok': True, 'result': value}, compress=snapshot)
                         total_ms=(time.perf_counter()-started)*1000.
                         # Diagnose hit stalls before they become half-second
                         # freezes; cap log frequency on each connection.
@@ -734,8 +783,15 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             last_slow_log = now
                             # No user IDs, tokens, world coordinates, or
                             # message content in performance diagnostics.
-                            print('Slow world socket: action=%s lock_wait_ms=%.1f world_ms=%.1f encode_ms=%.1f wire_ms=%.1f' %
-                                  (str(data.get('action',''))[:24],lock_wait_ms,world_ms,compute_ms-world_ms,total_ms-compute_ms),flush=True)
+                            print('SL-WORLD '+json.dumps({
+                                'transport':'websocket','event':'slow-response',
+                                'action':str(data.get('action',''))[:24],
+                                'snapshot':bool(snapshot),'bytes':wire_bytes,
+                                'totalMs':round(total_ms,1),'lockWaitMs':round(lock_wait_ms,1),
+                                'worldMs':round(world_ms-lock_wait_ms,1),
+                                'encodeMs':round(compute_ms-world_ms,1),
+                                'wireMs':round(total_ms-compute_ms,1)
+                            },separators=(',',':')),flush=True)
                     except CaptureError as exc:
                         wire.send_json({'id': ident, 'ok': False, 'status': exc.status, **capture_error_body(exc)})
                         if exc.status == 401:wire.close(1008);return
@@ -744,9 +800,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     except (OSError, sqlite3.Error):
                         wire.send_json({'id': ident, 'ok': False, 'status': 503, 'error': 'Lokaler Datenspeicher nicht verfuegbar'})
             except SocketProtocolError as exc:
+                print('SL-WORLD '+json.dumps({'transport':'websocket','event':'protocol-close','code':exc.code,'error':str(exc)[:160]},separators=(',',':')),flush=True)
                 if wire:wire.close(exc.code)
-            except (OSError, EOFError):
-                pass
+            except (OSError, EOFError) as exc:
+                print('SL-WORLD '+json.dumps({'transport':'websocket','event':'disconnect','error':type(exc).__name__},separators=(',',':')),flush=True)
             finally:
                 with world_sockets_lock:world_sockets.discard(self.connection)
                 world_socket_slots.release()
@@ -1018,6 +1075,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             path=urlsplit(self.path).path
             if not legacy_capture and (path in ('/api/scans','/api/world','/api/session/pair','/api/capture') or path.startswith(('/api/capture/','/api/scans/','/media/'))):
                 self.send_json(404,{'error':'Aufnahmefunktion eingestellt'});return
+            if path=="/api/client-performance":
+                self.close_connection=True
+                if not self.require_game():return
+                self.capture_reply(lambda:record_client_performance(self.read_capture_body(12_288)));return
             if path=="/api/admin/village-assets":
                 self.close_connection=True
                 if not self.require_admin():return
@@ -1072,7 +1133,12 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             result['facades']=facades.snapshot()
                             return result
                     return free_world.request(player,data)
-                self.capture_reply(free_action);return
+                http_started=time.perf_counter()
+                self.capture_reply(free_action)
+                http_ms=(time.perf_counter()-http_started)*1000.
+                if http_ms>=150.:
+                    print('SL-WORLD '+json.dumps({'transport':'http','ms':round(http_ms,1)},separators=(',',':')),flush=True)
+                return
             if path in ("/api/room-models","/api/room-models/upload"):
                 # Uploads and model mutations are authenticated, same-origin and private.
                 self.close_connection=True
