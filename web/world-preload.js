@@ -60,15 +60,24 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
   url=localAssetURL(url);if(!url||seen.has(url))return;
   seen.add(url);assets.push({url,bytes:Number.isSafeInteger(bytes)&&bytes>0?bytes:null,label,priority});
  };
+ const addModel=(folder,manifest,e,label,priority)=>{
+  const base=PREFIX+folder+'/',urlFor=row=>base+row.file+(row.sha256?'?v='+encodeURIComponent(row.sha256.slice(0,12)):'');
+  const variant=options.preferCompressed&&(manifest?.compressed_files||[]).find(v=>v.fallback===e.file&&v.file===e.file.replace(/-png\.glb$/,'-ktx2.glb')&&v.sha256===e.source_sha256&&/^[a-f0-9]{64}$/.test(v.sha256)&&Number.isSafeInteger(v.bytes)&&v.bytes>=20&&v.bytes<=80*MiB);
+  if(variant){
+   const before=assets.length;add(urlFor(variant),variant.bytes,label,priority);
+   if(assets.length>before)assets.at(-1).fallback={url:urlFor(e),bytes:e.bytes,label,priority};
+  }else add(urlFor(e),e.bytes,label,priority);
+ };
  for(const [type,keys,folder] of [['service',needs.service,'service-models'],['world',needs.world,'world-models']])for(const key of keys){
   const file=key+'-png.glb',e=modelRecord(manifests[type],file);
   if(!e)throw Error('Originalmodell fehlt im Build: '+key);
-  add(PREFIX+folder+'/'+file+'?v='+encodeURIComponent(String(e.sha256||'').slice(0,12)),e.bytes,key,type==='service'?0:2);
+  addModel(folder,manifests[type],e,key,type==='service'?0:2);
  }
  for(const {model,premium} of needs.cars){
-  const file=model+'-lod0-png.glb',e=modelRecord(manifests[premium?'premium':'vehicles'],file);
+  const manifest=manifests[premium?'premium':'vehicles'];
+  const e=modelRecord(manifest,model+'-lod1-png.glb')||modelRecord(manifest,model+'-lod0-png.glb');
   if(!e)throw Error('Fahrzeugmodell fehlt im Build: '+model);
-  add(PREFIX+(premium?'premium-vehicles/':'vehicles/')+file,e.bytes,model,1);
+  addModel(premium?'premium-vehicles':'vehicles',manifest,e,model,1);
  }
  const nature=manifests.nature;
  for(const key of ['grass','forest','rock','path','bark']){
@@ -92,7 +101,7 @@ function activityWatch(signal,milliseconds,label){
  return {signal:controller.signal,touch,stop(){clearTimeout(timer);signal?.removeEventListener('abort',cancel);},error(error){return timedOut&&!signal?.aborted?Error(label+': Kein Ladefortschritt. Bitte erneut versuchen.'):error;}};
 }
 export class WorldPreloader{
- constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000}={}){this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
+ constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false}={}){this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
  async plan(snapshot,{signal}={}){
   const needs=worldAssetNeeds(snapshot),kinds=['nature'];
   if(needs.service.length)kinds.push('service');if(needs.world.length)kinds.push('world');
@@ -106,7 +115,7 @@ export class WorldPreloader{
     if(!r.ok)throw Error('Asset-Verzeichnis nicht erreichbar: '+kind+' (HTTP '+r.status+')');manifests[kind]=await r.json();checkAbort(watch.signal);
    }catch(error){throw watch.error(error);}finally{watch.stop();}
   }
-  return buildWorldAssetPlan(snapshot,manifests);
+  return buildWorldAssetPlan(snapshot,manifests,{preferCompressed:this.preferCompressed()});
  }
  async download(plan,{signal,onProgress=()=>{},background=false}={}){
   checkAbort(signal);
@@ -123,7 +132,10 @@ export class WorldPreloader{
   };
   const worker=async()=>{
    while(cursor<plan.length){
-    checkAbort(controller.signal);const index=cursor++,asset=plan[index],p=progress[index];
+    checkAbort(controller.signal);const index=cursor++,p=progress[index];
+    let asset=plan[index];
+    // Optional compressed variants must never prevent loading a valid world.
+    for(;;){
     if(background&&!backgroundAllowed())throw abortError();
     // Completed URLs are merely hints for this tab, never an in-memory copy
     // of the asset. A foreground read still verifies the normal HTTP cache.
@@ -140,8 +152,15 @@ export class WorldPreloader{
      }else{const bytes=await r.arrayBuffer();checkAbort(watch.signal);p.loaded=bytes.byteLength;}
      if(asset.bytes&&p.loaded!==asset.bytes)throw Error(asset.label+': Dateigröße stimmt nicht mit dem Build überein.');
      p.total=p.loaded;p.done=true;this.completed.set(asset.url,p.loaded);report(true);
-    }catch(error){stopReader();throw watch.error(error);}
-    finally{watch.stop();watch.signal.removeEventListener('abort',stopReader);reader?.releaseLock();}
+    }catch(error){
+     stopReader();
+     if(!asset.fallback||controller.signal.aborted)throw watch.error(error);
+     if(background){p.done=true;p.loaded=p.total||0;report(true);break;}
+     asset=asset.fallback;p.loaded=0;p.total=asset.bytes;p.cached=false;
+     continue;
+    }finally{watch.stop();watch.signal.removeEventListener('abort',stopReader);reader?.releaseLock();}
+    break;
+    }
     // Bound bookkeeping as well as work; no model data is retained here.
     while(this.completed.size>96)this.completed.delete(this.completed.keys().next().value);
     if(background)await this.idle(controller.signal);
