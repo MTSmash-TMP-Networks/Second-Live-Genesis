@@ -48,6 +48,7 @@ jobs:
           node --check scripts/vehicle_prediction_view_smoke.mjs
       - name: Focused client worker parity and bundles (no assets)
         run: |
+          node scripts/world_preload_smoke.mjs
           BUILD="$RUNNER_TEMP/second-live-client"
           mkdir -p "$BUILD"
           cp web/engine/*.js web/engine/*.json scripts/client_parallel_smoke.mjs scripts/convert_door.mjs scripts/door_texture_smoke.mjs "$BUILD/"
