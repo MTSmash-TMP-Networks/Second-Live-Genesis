@@ -57,6 +57,45 @@ function premiumFiles(){
 }
 export function premiumModelSpec(model){return isPremium(model)?PREMIUM[model]:null;}
 const templates=new Map(),templateFailures=new Map();
+// GPU buffers/textures belong to the imported source, not individual cars.
+// Keep decoded sources in the template cache for fast reuse, but release GPU
+// allocations after the last live instance has been absent for 15 seconds.
+const templateResourceLists=new WeakMap(),templateResourceRefs=new Map(),idleTemplateResources=new Map();
+let resourceTimer=null;
+function retainVehicleSource(root){
+ if(typeof window==='undefined')return null;
+ let resources=templateResourceLists.get(root);
+ if(!resources){
+  const found=new Set();
+  root.traverse(o=>{
+   if(o.geometry)found.add(o.geometry);
+   for(const m of Array.isArray(o.material)?o.material:o.material?[o.material]:[]){
+    for(const v of Object.values(m))if(v?.isTexture)found.add(v);
+   }
+  });
+  resources=[...found];templateResourceLists.set(root,resources);
+ }
+ for(const v of resources){templateResourceRefs.set(v,(templateResourceRefs.get(v)||0)+1);idleTemplateResources.delete(v);}
+ return resources;
+}
+function sweepIdleVehicleSources(){
+ resourceTimer=null;const now=performance.now();
+ for(const [v,at] of idleTemplateResources){
+  if(now-at<15000)continue;
+  idleTemplateResources.delete(v);
+  if(!templateResourceRefs.has(v))v.dispose?.();
+ }
+ if(idleTemplateResources.size)resourceTimer=setTimeout(sweepIdleVehicleSources,15000);
+}
+function releaseVehicleSource(resources){
+ if(!resources)return;
+ for(const v of resources){
+  const count=templateResourceRefs.get(v)||0;
+  if(count>1)templateResourceRefs.set(v,count-1);
+  else if(count===1){templateResourceRefs.delete(v);idleTemplateResources.set(v,performance.now());}
+ }
+ if(idleTemplateResources.size&&resourceTimer===null)resourceTimer=setTimeout(sweepIdleVehicleSources,15000);
+}
 let manifestPromise,manifestAt=-Infinity;
 function availableModels(){
  if(!manifestPromise||performance.now()-manifestAt>=30000){manifestAt=performance.now();manifestPromise=fetch('/assets/polyhaven/vehicles/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('vehicle manifest unavailable');return r.json();}).then(m=>{
@@ -797,7 +836,7 @@ export function createImportedVehicle(templateRoot,row){
  // wheel positions so left/right cannot invert after model normalization.
  for(let i=0;i<wheels.length;i++)if(suspensionRig[i]){wheels[i].slot=suspensionRig[i].slot;wheels[i].front=wheels[i].slot<2;}
  root.userData.ownedMaterials=owned;
- return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,repairMarker,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator};
+ return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,repairMarker,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator,sourceResources:retainVehicleSource(templateRoot)};
 }
 // A failed tire is a different topology, not a smaller wheel. Keep the
 // authored metal hub, spokes, brake and rim at their original dimensions.
@@ -887,6 +926,7 @@ function releaseModel(model){
  model.root.userData.ownedPaint?.dispose();for(const m of model.root.userData.ownedMaterials||[])m.dispose();
  for(const texture of model.root.userData.ownedTextures||[])texture.dispose();
  model.root.traverse(o=>{if(o.userData.vehicleOwnedGeometry)o.geometry?.dispose();});
+ releaseVehicleSource(model.sourceResources);model.sourceResources=null;
 }
 function lamps(parent){
  const root=new THREE.Group();root.name='Local light lenses';parent.add(root);
@@ -1288,14 +1328,12 @@ export class VehicleFireEffects{
  }
 }
 
-// The world has eleven server-owned cars. Use their real, lighter imported
-// LOD independently of adaptive FPS; distance only schedules the first load.
-// Keep an already loaded LOD0 if the player leaves or drives away.
+// Use the original author's LOD1 for ordinary traffic. Only the occupied
+// car needs LOD0. Keep decoded assets cached, not every LOD0 draw mesh.
 export function residentVehicleLod(actor,distance,own){
  if(excavatorRow(actor.row))return 1;
  if(own)return 0;
  if(actor.requestedLod===0&&actor.pending)return 0;
- if(actor.model?.premium&&actor.lod===0)return 0;
  return distance<=105?1:2;
 }
 export function importedVehicleSatisfied(actor,lod){
@@ -2557,9 +2595,12 @@ export class TrafficView{
   }
  }
  load(a,lod){
-  // No real imported model is thrown away when a car becomes distant.
-  if(this.streaming&&importedVehicleSatisfied(a,lod))return;
   const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod,now=performance.now();
+  // Explicitly permit a same-author LOD0 -> LOD1 transition after exiting.
+  // Never discard the displayed original until the replacement is ready.
+  const downgrade=this.streaming&&isPremium(model)&&a.lod===0&&lod>0;
+  if(this.streaming&&importedVehicleSatisfied(a,lod)&&!downgrade)return;
+  if(downgrade&&now-(a.requestedSince??now)<3000)return;
   if(a.pending||typeof document==='undefined')return;
   if(this.streaming){
    if(this.loadPending>=1||now<this.nextLoadAt||a.retryKey===wanted&&now<(a.retryAt||0))return;
@@ -2584,7 +2625,10 @@ export class TrafficView{
     const key=(premium?'premium:':'legacy:')+kind+':'+level;
     // Keep an existing imported model while attempting a better one. In
     // particular, never replace an original premium model with a legacy GLB.
-    if(a.assetKey===key)break;
+    if(a.assetKey===key){
+     if(downgrade){a.retryKey=wanted;a.retryAt=performance.now()+30000;}
+     break;
+    }
     if(this.streaming&&a.model.premium&&!premium)break;
     const t=await template(kind,level,premium);
     if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
@@ -2601,7 +2645,7 @@ export class TrafficView{
     a.loadStatus=distanceOnly&&!this.originalOnly?'distance':'fallback';
     a.loadError=distanceOnly?'Entfernungsdarstellung (LOD1 fehlt)':'Originalmodell nicht verfügbar: '+(model||a.row.kind);
     a.retryKey=wanted;a.retryAt=performance.now()+30000;
-   }else{a.loadStatus='ready';a.retryKey=null;a.retryAt=0;}
+   }else{a.loadStatus='ready';if(!downgrade||a.lod!==0){a.retryKey=null;a.retryAt=0;}}
   })().catch(error=>{
    a.loadStatus='fallback';a.loadError=String(error?.message||error).slice(0,160);
    a.retryKey=wanted;a.retryAt=performance.now()+30000;
