@@ -82,26 +82,48 @@ export function vehicleBlocked(rows,x,y,z,height=1.6){
 }
 
 export class PredictionObstacles{
- constructor(rows=[]){
+ constructor(rows=[],spatial=null){
   this.bins=new Map();this.leafCount=0;this.queryCount=0;this.exactCount=0;
-  // Hospital and native building colliders frequently contain thousands of
-  // small pieces under one large AABB. Index the *leaves* once on scene
-  // changes: a car approaching a hospital wall should not recursively test
-  // every stair, floor and distant room for every 0.2m prediction probe.
-  const index=row=>{
-   if((row.hp??100)<=0||row.fallenFence)return;
-   if(Array.isArray(row.pieces)){for(const part of row.pieces)index(part);return;}
-   let bounds=row.bounds;
-   if(!bounds&&row.cell&&row.dims)bounds=[row.cell.map(v=>v*layout.grid),row.dims.map(v=>v*layout.grid)];
-   if(!bounds&&row.pose){const e=row.pose.extent,p=row.pose.p;bounds=[[p[0]-e/2,p[1],p[2]-e/2],[e,e,e]];}
-   if(!bounds)return;
-   const item={...row,bounds},[p,s]=bounds;this.leafCount++;
-   for(let x=Math.floor(p[0]/8);x<=Math.floor((p[0]+s[0])/8);x++)
-    for(let z=Math.floor(p[2]/8);z<=Math.floor((p[2]+s[2])/8);z++){
-     const key=x+':'+z,items=this.bins.get(key)||[];items.push(item);this.bins.set(key,items);
-    }
-  };
-  for(const row of rows)index(row);
+  // Reuse the authoritative coarse grid when available. Flatten only the
+  // nearby groups actually queried by the vehicle, not every hospital room
+  // on every unrelated NPC door transition.
+  this.rows=spatial?.version===1&&spatial.cellSize===8&&spatial.count===rows.length&&spatial.cells?rows:null;
+  this.cells=this.rows?spatial.cells:null;this.rowLeaves=new Map();
+  if(this.rows)return;
+  for(const row of rows){
+   const leaves=[];this.flatten(row,leaves);
+   for(const item of leaves){
+    const [p,s]=item.bounds;
+    for(let x=Math.floor(p[0]/8);x<=Math.floor((p[0]+s[0])/8);x++)
+     for(let z=Math.floor(p[2]/8);z<=Math.floor((p[2]+s[2])/8);z++){
+      const key=x+':'+z,items=this.bins.get(key)||[];items.push(item);this.bins.set(key,items);
+     }
+   }
+  }
+ }
+ flatten(row,out){
+  if(!row||row.collisionInactive||(row.hp??100)<=0||row.fallenFence)return;
+  if(Array.isArray(row.pieces)){for(const part of row.pieces)this.flatten(part,out);return;}
+  let bounds=row.bounds;
+  if(!bounds&&row.cell&&row.dims)bounds=[row.cell.map(v=>v*layout.grid),row.dims.map(v=>v*layout.grid)];
+  if(!bounds&&row.pose){const e=row.pose.extent,p=row.pose.p;bounds=[[p[0]-e/2,p[1],p[2]-e/2],[e,e,e]];}
+  if(!bounds)return;
+  out.push({...row,bounds});this.leafCount++;
+ }
+ cell(x,z){
+  const key=x+':'+z;
+  if(!this.cells)return this.bins.get(key)||[];
+  let items=this.bins.get(key);if(items)return items;
+  items=[];
+  for(const i of this.cells[key]||[]){
+   let leaves=this.rowLeaves.get(i);
+   if(!leaves){leaves=[];this.flatten(this.rows[i],leaves);this.rowLeaves.set(i,leaves);}
+   for(const part of leaves){
+    const [p,s]=part.bounds;
+    if(Math.floor(p[0]/8)<=x&&Math.floor((p[0]+s[0])/8)>=x&&Math.floor(p[2]/8)<=z&&Math.floor((p[2]+s[2])/8)>=z)items.push(part);
+   }
+  }
+  this.bins.set(key,items);return items;
  }
  blocked(row){
   this.queryCount++;
@@ -115,7 +137,7 @@ export class PredictionObstacles{
    this.exactCount++;
    return collisionOverlap(frame,box)&&(!part.poly||villagePrismOverlap(min,size,part));
   };
-  for(let x=Math.floor(min[0]/8);x<=Math.floor((min[0]+size[0])/8);x++)for(let z=Math.floor(min[2]/8);z<=Math.floor((min[2]+size[2])/8);z++)for(const item of this.bins.get(x+':'+z)||[]){
+  for(let x=Math.floor(min[0]/8);x<=Math.floor((min[0]+size[0])/8);x++)for(let z=Math.floor(min[2]/8);z<=Math.floor((min[2]+size[2])/8);z++)for(const item of this.cell(x,z)){
    if(seen.has(item))continue;seen.add(item);if(overlap(item))return true;
   }
   return false;
