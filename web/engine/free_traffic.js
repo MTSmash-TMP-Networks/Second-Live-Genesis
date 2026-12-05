@@ -18,6 +18,7 @@ import {terrainHeight,terrainWater} from './free_terrain.js';
 import {applyVehicleDamageProgressive,beginVehicleDamageFrame} from './vehicle_damage_progressive.js';
 import {fitConstructionPart} from './village.js';
 import {LocalVehiclePrediction,PredictionSurfaces} from './vehicle_prediction.js';
+import {VehiclePhysicsClient} from './vehicle_physics_client.js';
 import {excavatorRow,serviceRow,vehicleSize,vehicleBase,vehicleBlocked,PredictionObstacles,predictionCollisionGuard} from './vehicle_collision.js';
 export {vehicleBlocked} from './vehicle_collision.js';
 
@@ -2373,10 +2374,22 @@ export function nearestHeadlightCar(cars,own,player){
 }
 export class TrafficView{
  constructor(scene,{streaming=false,originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.brakeTrails=null;this.service=new VehicleServiceView(scene,false,{originalOnly:this.originalOnly});this.medical=new VehicleServiceView(scene,true,{originalOnly:this.originalOnly});this.signals=new TrafficSignalView(scene,{originalOnly:this.originalOnly});}
+ get usesPhysicsWorker(){return this.streaming&&typeof window!=='undefined';}
+ physicsClient(){return this.workerPhysics??=new VehiclePhysicsClient();}
  setPrediction(packet,received=performance.now()){
+  if(this.usesPhysicsWorker){
+   if(!packet&&!this.workerPhysics)return;
+   const client=this.physicsClient();
+   const rows=[...this.cars.values()].map(a=>a.row);
+   for(const service of [this.service,this.medical])if(service.row&&!this.cars.has(service.row.id))rows.push(service.row);
+   // Only the data required by collision queries crosses the thread boundary.
+   client.snapshot(packet,received,rows.map(({id,kind,assetModel,position,yaw,pitch,roll,bodyPhysics,collisionShape,width,height,length,towed})=>({id,kind,assetModel,position,yaw,pitch,roll,bodyPhysics,collisionShape,width,height,length,towed})));
+   return;
+  }
   this.prediction??=new LocalVehiclePrediction();this.prediction.push(packet,received);
  }
  setDriveInput(id,payload,now=performance.now()){
+  if(this.usesPhysicsWorker){if(id||this.workerPhysics)this.physicsClient().input(id,payload,now);return;}
   this.prediction??=new LocalVehiclePrediction();this.prediction.setInput(id,payload,now);
  }
  setPredictionObstacles(rows,roads=[]){
@@ -2386,9 +2399,13 @@ export class TrafficView{
   const geometryKey=rows.spatial||rows;
   this.predictionRows=rows;
   if(this.predictionGeometryKey!==geometryKey||!this.predictionObstacles){
-   this.predictionGeometryKey=geometryKey;this.predictionObstacles=new PredictionObstacles(rows);
+   this.predictionGeometryKey=geometryKey;
+   if(this.usesPhysicsWorker){
+    this.physicsClient().geometry(rows);
+    // Diagnostics only; the worker, not the browser UI, owns the real index.
+    this.predictionObstacles={leafCount:0,queryCount:0,exactCount:0};
+   }else{this.predictionObstacles=new PredictionObstacles(rows);this.prediction?.invalidateReplay();}
    this.predictionIndexBuilds=(this.predictionIndexBuilds||0)+1;
-   this.prediction?.invalidateReplay();
   }
   if(this.predictionRoadSource!==roads){
    this.predictionRoadSource=roads;const key=JSON.stringify(roads);
@@ -2396,8 +2413,10 @@ export class TrafficView{
   }
  }
  predictionFrame(now,id,role){
-  const prediction=this.prediction;
-  if(!id||role==='passenger'||!this.terrain||prediction?.packet?.vehicleId!==id||!this.predictionObstacles)return null;
+  const prediction=this.prediction,client=this.workerPhysics;
+  this.workerBlocked=false;
+  if(!id||role==='passenger'||!this.terrain||!this.predictionObstacles)return null;
+  if(this.usesPhysicsWorker?client?.packet?.vehicleId!==id:prediction?.packet?.vehicleId!==id)return null;
   if(this.predictionStation!==this.service.stationRow||this.predictionHospital!==this.medical.stationRow||!this.predictionForecourts){
    this.predictionStation=this.service.stationRow;this.predictionHospital=this.medical.stationRow;
    const courts=[];
@@ -2405,10 +2424,22 @@ export class TrafficView{
    const signature=JSON.stringify(courts);
    if(signature!==this.predictionCourtSignature){this.predictionCourtSignature=signature;this.predictionForecourts=courts;}
   }
-  if(!this.predictionSurfaces||this.predictionTerrain!==this.terrain||this.predictionRoadsKey!==this.predictionRoads||this.predictionParking!==this.parkingRow||this.predictionSurfaceCourts!==this.predictionForecourts){
-   this.predictionTerrain=this.terrain;this.predictionRoadsKey=this.predictionRoads;this.predictionParking=this.parkingRow;this.predictionSurfaceCourts=this.predictionForecourts;
-   this.predictionSurfaces=new PredictionSurfaces(this.terrain,this.predictionRoads,this.parkingRow);
-   for(const court of this.predictionForecourts)this.predictionSurfaces.rect(court,'yard');
+  if(!this.predictionSurfaces||this.predictionTerrain!==this.terrain||this.predictionTerrainRevision!==this.terrainRevision||this.predictionRoadsKey!==this.predictionRoads||this.predictionParking!==this.parkingRow||this.predictionSurfaceCourts!==this.predictionForecourts){
+   this.predictionTerrain=this.terrain;this.predictionTerrainRevision=this.terrainRevision;this.predictionRoadsKey=this.predictionRoads;this.predictionParking=this.parkingRow;this.predictionSurfaceCourts=this.predictionForecourts;
+   if(this.usesPhysicsWorker){
+    client.environment(this.terrain,this.predictionRoads,this.parkingRow,this.predictionForecourts);
+    this.predictionSurfaces=true;
+   }else{
+    this.predictionSurfaces=new PredictionSurfaces(this.terrain,this.predictionRoads,this.parkingRow);
+    for(const court of this.predictionForecourts)this.predictionSurfaces.rect(court,'yard');
+   }
+  }
+  if(this.usesPhysicsWorker){
+   const result=client.frame(now,id);
+   this.workerBlocked=!!result?.blocked;
+   const stats=client.stats;
+   if(stats){this.predictionObstacles.leafCount=stats.leaves;this.workerPhysicsMs=stats.ms;this.workerPhysicsQueries=stats.queries;this.workerPhysicsExact=stats.exact;this.workerContactReuses=stats.contactReuses;}
+   return result?.pose||null;
   }
   const rows=[...this.cars.values()].map(a=>a.row);
   for(const service of [this.service,this.medical])if(service.row&&!this.cars.has(service.row.id))rows.push(service.row);
@@ -2417,6 +2448,7 @@ export class TrafficView{
  }
  syncParking(parking){
   const key=parking?JSON.stringify(parking):null;if(key===this.parkingKey)return;
+  this.parkingRow=parking;
   if(this.parking){this.parking.userData.parkingMaterial.dispose();this.parking.userData.parkingGeometry.dispose();this.parking.removeFromParent();}
   this.parking=createTaxiParking(parking);this.parkingKey=key;
   if(this.parking)this.scene.add(this.parking);
@@ -2612,13 +2644,14 @@ export class TrafficView{
   this.predictionExact=(this.predictionObstacles?.exactCount??0)-exactCalls;
   // The prediction is presentation-only. If it rejects a probe, never freeze
   // the actual vehicle at the rejected local pose while the host is moving.
-  const latest=ownMotion?.samples.at(-1),usable=!!predicted&&!this.prediction?.blocked;
+  const blocked=this.usesPhysicsWorker?this.workerBlocked:this.prediction?.blocked;
+  const latest=ownMotion?.samples.at(-1),usable=!!predicted&&!blocked;
   // On a conservative local contact the earlier code displayed only the
   // *latest raw snapshot* (~10Hz), making the car appear frozen/teleported
   // just before a collision. Continue rendering the authoritative motion
   // timeline instead; never extrapolate through the blocker.
   const ownSample=role==='passenger'?confirmedSample:usable?predicted:confirmedSample||latest;
-  this.ownRenderMode=role==='passenger'?'Mitfahrt':usable?'lokal':'Server'+(this.prediction?.blocked?' (Kontakt)':this.predictionError?' (Fallback)':'');
+  this.ownRenderMode=role==='passenger'?'Mitfahrt':usable?(this.usesPhysicsWorker?'Physics-Worker':'lokal'):'Server'+(blocked?' (Kontakt)':this.predictionError||this.workerPhysics?.error?' (Fallback)':'');
   // Remote actors share a short confirmed interpolation clock. The local
   // driver alone gets bounded input prediction, never remote NPC authority.
   const sharedTime=usable&&Number.isFinite(ownMotion?.offset)?now-ownMotion.offset-160:confirmedSample&&Number.isFinite(ownMotion?.playhead)?ownMotion.playhead:null;
@@ -2815,5 +2848,5 @@ export class TrafficView{
   this.rebuildPedestrianVehicleIndex();
   return ownPose;
  }
- clear(){this.pedestrianCarBins?.clear();this.prediction?.clear();this.predictionRows=null;this.predictionGeometryKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.pedestrianCarBins?.clear();this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }
