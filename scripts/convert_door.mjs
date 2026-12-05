@@ -149,10 +149,38 @@ function verifiedOutput(file,record){
   return doc;
 }
 
+// Keep original Basis textures only after the compatibility conversion has
+// validated every embedded image. The primary file/hash stays unchanged.
+function existingCompressed(folder,manifest,allowed){
+ const entries=[];
+ for(const entry of manifest.compressed_files||[]){
+  if(typeof entry.file!=='string'||!entry.file.endsWith('-ktx2.glb')||!allowed(entry.file.replace(/-ktx2\.glb$/,'.glb')))continue;
+  try{
+   const raw=fs.readFileSync(path.join(folder,entry.file));
+   assert(raw.length===entry.bytes&&createHash('sha256').update(raw).digest('hex')===entry.sha256,'Compressed model checksum mismatch');
+   assert((readGLB(raw).doc.textures||[]).some(t=>t.extensions?.[BASISU]),'No Basis texture');
+   entries.push(entry);
+  }catch(e){console.warn('Optional compressed model:',entry.file,e.message);}
+ }
+ return entries;
+}
+function keepCompressed(folder,record,source,result,fallback,entries){
+ if(!result.converted||!(readGLB(source).doc.textures||[]).some(t=>t.extensions?.[BASISU]))return;
+ const file=fallback.replace(/-png\.glb$/,'-ktx2.glb'),out=path.join(folder,file);
+ try{
+  fs.writeFileSync(out+'.tmp',source);fs.renameSync(out+'.tmp',out);
+  entries.push({...record,file,fallback,bytes:source.length,sha256:record.sha256,texture_format:'ktx2'});
+ }catch(e){fs.rmSync(out+'.tmp',{force:true});console.warn('Optional compressed model:',file,e.message);}
+}
+function verifiedVariants(entries,records){
+ return [...new Map(entries.filter(c=>records.some(r=>r.file===c.fallback&&r.source_sha256===c.sha256)).map(c=>[c.file,c])).values()];
+}
+
 export async function normalizeDoors(root, decode) {
   const manifestPath = path.join(root, 'manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   const models = manifest.door_models || {}, output = {};
+  const compressed=existingCompressed(root,manifest,file=>/^door\/(?:1k|2k)\.glb$/.test(file));
   let records = manifest.files.filter(f => !f.file.startsWith('door/'));
   for (const quality of ['1k', '2k']) {
     const rel = `door/${quality}.glb`, target = `door/${quality}-png.glb`;
@@ -172,6 +200,7 @@ export async function normalizeDoors(root, decode) {
       fs.writeFileSync(dest, result.raw);
       records.push({ ...record, file: target, bytes: result.raw.length, source_sha256: record.sha256,
         sha256: createHash('sha256').update(result.raw).digest('hex'), md5: createHash('md5').update(result.raw).digest('hex'), texture_format: 'png' });
+      keepCompressed(root,record,source,result,target,compressed);
       output[quality] = `/assets/polyhaven/${target}`;
       console.log(`Door ${quality}: ${result.converted} Basis textures converted to PNG; ${result.raw.length} bytes`);
     } catch (error) {
@@ -182,7 +211,8 @@ export async function normalizeDoors(root, decode) {
   manifest.door_models = output;
   manifest.realism_status = { ...manifest.realism_status, door: Object.keys(output).length ? 'downloaded' : 'local' };
   manifest.files = records;
-  manifest.bytes = records.reduce((n, f) => n + f.bytes, 0);
+  manifest.compressed_files=verifiedVariants(compressed,records);
+  manifest.bytes = records.reduce((n, f) => n + f.bytes, 0)+manifest.compressed_files.reduce((n,f)=>n+f.bytes,0);
   fs.writeFileSync(manifestPath + '.tmp', JSON.stringify(manifest, null, 2));
   fs.renameSync(manifestPath + '.tmp', manifestPath);
   return manifest;
@@ -258,6 +288,7 @@ export async function normalizeServiceModels(root,decode,folderName='service-mod
   const folder=path.join(root,folderName),manifestPath=path.join(folder,'manifest.json');
   if(!fs.existsSync(manifestPath))return null;
   const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[],errors=Array.isArray(manifest.errors)?manifest.errors.slice():[];
+  const compressed=existingCompressed(folder,manifest,file=>pattern.test(file));
   for(const record of manifest.files||[]){
     if(typeof record.file==='string'&&record.file.endsWith('-png.glb')&&pattern.test(record.file.replace(/-png\.glb$/,'.glb'))){
       try{verifiedOutput(path.join(folder,record.file),record);records.push(record);}
@@ -277,11 +308,12 @@ export async function normalizeServiceModels(root,decode,folderName='service-mod
       fs.writeFileSync(dest+'.tmp',result.raw);fs.renameSync(dest+'.tmp',dest);
       records.push({...record,file:name,bytes:result.raw.length,source_sha256:record.sha256,
         sha256:createHash('sha256').update(result.raw).digest('hex')});
+      keepCompressed(folder,record,source,result,name,compressed);
       console.log('Service model ready:',name);
     }catch(e){fs.rmSync(dest,{force:true});fs.rmSync(dest+'.tmp',{force:true});errors.push({model:record.file.replace(/\.glb$/,''),stage:'conversion',error:String(e.message||e).slice(0,240)});console.warn('Optional service model:',record.file,e.message);}
     finally{fs.rmSync(original,{force:true});}
   }
-  manifest.files=records;manifest.errors=errors;manifest.ready=records.length;manifest.format=folderName+'-v1';
+  manifest.files=records;manifest.compressed_files=verifiedVariants(compressed,records);manifest.errors=errors;manifest.ready=records.length;manifest.format=folderName+'-v1';
   console.log(folderName+' ready:',records.length,'/',(manifest.expected||[]).length||(city?25:5));
   fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
   return manifest;
@@ -295,7 +327,7 @@ export async function normalizeVegetation(root,decode){
   const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
   const keys=['grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily'];
   assert(manifest.version===2&&Array.isArray(manifest.expected)&&manifest.expected.length===keys.length&&keys.every(k=>manifest.expected.includes(k)),'Missing pinned vegetation manifest');
-  const records=[],models={};
+  const records=[],models={},compressed=existingCompressed(folder,manifest,file=>keys.some(k=>file===k+'.glb'));
   for(const record of manifest.files||[]){
     if(!record.kind){records.push(record);continue;} // Poly Haven card records
     const kind=record.kind;
@@ -311,12 +343,13 @@ export async function normalizeVegetation(root,decode){
     assert(!(doc.extensionsUsed||[]).includes(BASISU)&&!(doc.extensionsRequired||[]).includes(BASISU)&&!(doc.images||[]).some(i=>i.mimeType==='image/ktx2'),'Unconverted plant texture');
     fs.writeFileSync(dest+'.tmp',result.raw);fs.renameSync(dest+'.tmp',dest);
     records.push({...record,file:name,bytes:result.raw.length,source_sha256:record.sha256,sha256:createHash('sha256').update(result.raw).digest('hex'),texture_format:'png'});
+    keepCompressed(folder,record,source,result,name,compressed);
     models[kind]='/assets/polyhaven/vegetation/'+name;
     fs.rmSync(sourcePath);
     console.log('Vegetation model ready:',kind,record.asset_id,result.converted,'converted textures',result.raw.length,'bytes');
   }
   assert(keys.every(k=>models[k]),'Missing prepared vegetation: '+keys.filter(k=>!models[k]).join(', '));
-  manifest.files=records;manifest.models=models;manifest.ready=keys.length;manifest.format='vegetation-meshopt-png-v2';
+  manifest.files=records;manifest.compressed_files=verifiedVariants(compressed,records);manifest.models=models;manifest.ready=keys.length;manifest.format='vegetation-meshopt-png-v2';
   fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
   console.log('All pinned vegetation GLBs ready:',manifest.ready+'/'+keys.length);
   return manifest;
