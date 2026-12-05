@@ -1,4 +1,4 @@
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile } from './engine/renderer.bundle.js';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
 import { WorldPreloader, WorldLoadingOverlay, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed } from './world-preload.js';
@@ -70,7 +70,7 @@ function updatePerformanceHud(now,jsMs){
     ' | Kollision-Cache '+(freeView.traffic.workerContactReuses||freeView.traffic.prediction?.contactReuses||0)+' | Geometrie-Teile '+(freeView.traffic.predictionObstacles?.leafCount||0)+' | Neuaufbau '+(freeView.traffic.predictionIndexBuilds||0)+
     ' | Zustand '+(freeView.traffic.ownRenderMode||'–'),
   'Physics-Worker: '+(freeView.traffic.workerPhysics?.error|| (freeView.traffic.workerPhysics?.ready?'bereit':'Start'))+' | Rechenzeit '+(freeView.traffic.workerPhysicsMs||0).toFixed(1)+' ms | Sweeps '+(freeView.traffic.workerPhysicsQueries||0)+' | Exakt '+(freeView.traffic.workerPhysicsExact||0),
-  'NPC-Worker: '+(freeView.npcGait?.error||(freeView.npcGait?.ready?'bereit':'Start / nicht benötigt'))+' | Posen '+(freeView.npcGait?.lastCount||0)+' | Rechenzeit '+(freeView.npcGait?.lastMs||0).toFixed(1)+' ms',
+  'NPC-Worker: '+(freeView.npcGait?.error||(freeView.npcGait?.ready?'bereit':'Start / nicht benötigt'))+' | Posen '+(freeView.npcGait?.lastCount||0)+' | komplex übernommen '+(freeView.npcGait?.complexApplied||0)+' | Fehler '+(freeView.npcGait?.poseErrors||0)+' | Rechenzeit '+(freeView.npcGait?.lastMs||0).toFixed(1)+' ms',
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
   // Distinguish the expensive physical collider pass from browser/GPU
@@ -89,7 +89,7 @@ function updatePerformanceHud(now,jsMs){
   'Distanz/Wartend: '+visiblePeers.filter(a=>!a.g.userData.realisticStatus).length+' | Ladefehler (alle): '+failed.length,
   ...(failed.length?['Avatarfehler: '+(failed[0].g.userData.realisticError||'Unbekannt')]:[]),
   'Fahrzeuge: '+activeCars+'/'+cars.length+' | Originalmodelle: '+cars.filter(a=>a.root.visible&&a.model.premium).length+' | Import: '+cars.filter(a=>a.root.visible&&a.model.nativeLights&&!a.model.premium).length+' | LOD0: '+cars.filter(a=>a.root.visible&&a.lod===0).length+' | LOD1: '+cars.filter(a=>a.root.visible&&a.lod===1).length,
-  'GPU-Texturen: KTX2 '+cars.filter(a=>a.model.textureMode==='KTX2').length+' | PNG '+cars.filter(a=>a.model.textureMode==='PNG').length,
+  'GPU-Texturen (Modellvorlagen): KTX2 '+modelTextureStats().compressed+' | PNG '+modelTextureStats().png+' | Fallbacks '+modelTextureStats().failures,
   'Auto-GLB lädt: '+cars.filter(a=>a.loadStatus==='loading').length+' | Distanzproxy: '+cars.filter(a=>a.loadStatus==='distance').length+' | Fehler: '+cars.filter(a=>a.loadStatus==='fallback').length,
   ...cars.filter(a=>a.root.visible&&a.loadError).map(a=>a.row.id+' '+a.row.assetModel+': '+a.loadError),
   'NPC-Quellen: Lizenzmodelle '+visiblePeers.filter(a=>a.g.userData.realisticSource==='licensed-custom').length+' | Rocketbox '+visiblePeers.filter(a=>a.g.userData.realisticSource==='Rocketbox').length,
