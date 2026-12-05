@@ -437,7 +437,7 @@ export function clearRoomAvatarProps(root){
  const props=root?.userData.roomAvatarProps;if(!props)return;
  for(const e of props.values())e.holder.removeFromParent();props.clear();
 }
-export function updateRoomAvatarProp(root,models,kind){
+export function updateRoomAvatarProp(root,models,kind,precomputed=null){
  const u=root.userData,props=u.roomAvatarProps??=new Map(),source=models?.[kind];
  for(const e of props.values())e.holder.visible=false;
  if(!source)return null;
@@ -457,6 +457,22 @@ export function updateRoomAvatarProp(root,models,kind){
   visual.position.sub(grips.right);root.add(holder);
   entry={source,holder,grips};props.set(kind,entry);
  }
+ if(precomputed){
+  const holder=entry.holder;
+  holder.position.fromArray(precomputed.position);holder.quaternion.fromArray(precomputed.quaternion);
+  holder.userData.supportError=precomputed.supportError;holder.visible=true;
+  const fit=precomputed.fit;
+  entry.gripFit=fit?{rig,relative:new THREE.Vector3(...fit.relative),reach:fit.reach,yaw:fit.yaw,pitch:fit.pitch}:null;
+  holder.updateWorldMatrix(true,false);return holder;
+ }
+ return solveAvatarPropPose(root,entry,kind,hand);
+}
+// The identical palm/finger and two-arm contact solver works on a transform-
+// only rig. The caller owns visible meshes and their measured grip points.
+export function solveAvatarPropPose(root,entry,kind,hand=null){
+ const u=root.userData,rig=roomRig(root);
+ hand??=rig?.RightHand?point(root,rig.RightHand):null;
+ if(!hand)return null;
  // Align the main grip to the actual right wrist, then solve the
  // supporting hand to a measured point on the *same* original mesh.
  // Keep the gun in front of the chest and within both arm lengths.
