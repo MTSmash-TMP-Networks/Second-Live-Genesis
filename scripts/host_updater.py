@@ -26,9 +26,8 @@ REPO = 'https://github.com/MTSmash-TMP-Networks/Second-Live-Genesis.git'
 REF = 'refs/heads/main'
 LABEL = 'org.opencontainers.image.revision'
 BUSY = {'checking', 'downloading', 'building', 'switching', 'rollback'}
-AGENT_VERSION = '0.8.0'
+AGENT_VERSION = '0.8.1'
 AUTO_INTERVAL = 300
-CI_API = 'https://api.github.com/repos/MTSmash-TMP-Networks/Second-Live-Genesis/actions/workflows/game-checks.yml/runs'
 HISTORY_LIMIT = 24
 REQUIRED = ('Dockerfile', 'server.py', 'updater_api.py', 'web/index.html', 'scripts/host_updater.py', 'UPDATE_PROTOCOL')
 
@@ -192,18 +191,6 @@ class HostUpdater:
         self.next_auto=0. if enabled else time.monotonic()+AUTO_INTERVAL
         self.auto_status('Automatische Updates aktiviert' if enabled else 'Automatische Updates deaktiviert',log=True,next_check=time.time() if enabled else None)
 
-    def ci_result(self,sha):
-        if not SHA.fullmatch(sha):raise UpdateError('Ungueltige CI-Revision')
-        url=CI_API+'?head_sha='+sha+'&event=push&branch=main&per_page=5'
-        request=Request(url,headers={'Accept':'application/vnd.github+json','User-Agent':'Second-Live-Host-Updater/'+AGENT_VERSION,'X-GitHub-Api-Version':'2022-11-28'})
-        with urlopen(request,timeout=15) as response:
-            data=json.loads(response.read(2*1024*1024))
-        runs=[r for r in data.get('workflow_runs',[]) if isinstance(r,dict) and r.get('head_sha')==sha and r.get('head_branch')=='main' and r.get('event')=='push' and type(r.get('id')) is int]
-        if not runs:return 'pending',None
-        run=max(runs,key=lambda r:r['id'])
-        if run.get('status')!='completed':return 'pending',run['id']
-        return ('success' if run.get('conclusion')=='success' else 'failed'),run['id']
-
     def auto_tick(self,now=None):
         # Called only by the host agent under the operation lock and never
         # while handling a manual request or recovering a transaction.
@@ -224,14 +211,10 @@ class HostUpdater:
             if latest==self.settings['blocked']:
                 self.auto_status('Revision nach fehlgeschlagenem oder unterbrochenem Versuch gesperrt; manuelle Wiederholung moeglich',revision=latest,log=True,last_check=stamp,next_check=stamp+AUTO_INTERVAL)
                 return
-            result,run=self.ci_result(latest)
-            fields={'last_check':stamp,'next_check':stamp+AUTO_INTERVAL,'ci_run':run}
-            if result!='success':
-                self.auto_status('GitHub-Tests noch nicht erfolgreich; kein automatischer Wechsel' if result=='pending' else 'GitHub-Tests fehlgeschlagen; Update nicht installiert',revision=latest,log=True,**fields)
-                return
+            fields={'last_check':stamp,'next_check':stamp+AUTO_INTERVAL,'ci_run':None}
             self.save_auto(blocked=latest)
-            self.auto_status('GitHub-Tests bestanden; automatisches Update startet',revision=latest,log=True,**fields)
-            self.publish(state='available',current=current,latest=latest,message='Gepruefter GitHub-Stand verfuegbar.')
+            self.auto_status('Neuer GitHub-Stand gefunden; automatisches Update startet ohne Testfreigabe',revision=latest,log=True,**fields)
+            self.publish(state='available',current=current,latest=latest,message='Neuer GitHub-Stand verfuegbar.')
             self.install(latest)
             if self.state.get('state')=='success' and self.state.get('current')==latest:
                 self.save_auto(blocked=None)
