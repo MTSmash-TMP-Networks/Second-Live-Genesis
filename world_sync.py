@@ -6,6 +6,7 @@ Only one baseline is retained; a missing/stale acknowledgement requests a full
 replacement instead of growing a resend queue. Use ``channel.hints`` when
 building the next world snapshot, never the client's independent HTTP hints.
 """
+import json
 import math
 import marshal
 import threading
@@ -108,6 +109,173 @@ def _typed_bytes(value):
         return None
 
 
+def _json_detach(value):
+    """C-backed JSON normalization; no Python recursive deepcopy."""
+    return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False,
+                                 separators=(',', ':')))
+
+
+class _StationSnapshot:
+    """Immutable copy-on-write view of a station's static geometry.
+
+    Station topology is installed once. Runtime building damage, repair and
+    door transitions explicitly mark the affected parts/modules. All untouched
+    floors, furnishings and their nested geometry keep their frozen identity.
+    """
+    def __init__(self):
+        self.source = None
+        self.value = None
+        self.topology = None
+        self.dirty_parts = set()
+        self.dirty_modules = set()
+
+    def invalidate(self, parts=(), module=None):
+        self.dirty_parts.update(parts)
+        if module is not None:
+            self.dirty_modules.add(module)
+
+    def capture(self, source):
+        topology = tuple((key, id(source.get(key)), len(source.get(key) or ()))
+                         for key in ('parts', 'interiorArchitecture', 'interior')) if source else ()
+        if self.source is not source or self.topology != topology or (source is not None and self.value is None):
+            self.source, self.topology = source, topology
+            self.value = _json_detach(source)
+            self.dirty_parts.clear()
+            self.dirty_modules.clear()
+            return self.value
+        if source is None or not (self.dirty_parts or self.dirty_modules):
+            return self.value
+        found_parts, found_modules = set(), set()
+
+        def patch_parts(live, previous):
+            if len(live) != len(previous):
+                raise LookupError('station layout changed')
+            rows = previous
+            for index, (part, old) in enumerate(zip(live, previous)):
+                ident = part.get('id')
+                if ident != old.get('id'):
+                    raise LookupError('station part identity changed')
+                if ident in self.dirty_parts:
+                    found_parts.add(ident)
+                    if rows is previous:
+                        rows = previous[:]
+                    rows[index] = _json_detach(part)
+            return rows
+
+        try:
+            updated = self.value.copy()
+            for key in ('parts', 'interiorArchitecture'):
+                if key in source:
+                    updated[key] = patch_parts(source[key], self.value[key])
+            if 'interior' in source:
+                old_modules = self.value['interior']
+                modules = old_modules
+                if len(source['interior']) != len(old_modules):
+                    raise LookupError('station module count changed')
+                for index, (module, old) in enumerate(zip(source['interior'], old_modules)):
+                    ident = module.get('id')
+                    if ident != old.get('id'):
+                        raise LookupError('station module identity changed')
+                    if ident in self.dirty_modules:
+                        found_modules.add(ident)
+                        for key in ('parts', 'structureParts'):
+                            found_parts.update(p.get('id') for p in module.get(key, ())
+                                               if p.get('id') in self.dirty_parts)
+                        value = _json_detach(module)
+                    else:
+                        value = old
+                        for key in ('parts', 'structureParts'):
+                            if key in module:
+                                rows = patch_parts(module[key], old[key])
+                                if rows is not old[key]:
+                                    if value is old:
+                                        value = old.copy()
+                                    value[key] = rows
+                    if value is not old:
+                        if modules is old_modules:
+                            modules = old_modules[:]
+                        modules[index] = value
+                updated['interior'] = modules
+            if self.dirty_parts - found_parts or self.dirty_modules - found_modules:
+                raise LookupError('unmapped station change')
+            self.value = updated
+        except (KeyError, LookupError):
+            # A replaced layout or previously unknown ID must never hide an
+            # authoritative change. Full capture is the conservative fallback.
+            self.value = _json_detach(source)
+        self.dirty_parts.clear()
+        self.dirty_modules.clear()
+        return self.value
+
+
+class WorldSnapshotCache:
+    """One detached sparse baseline per world, shared by every connection.
+
+    Capture is called under the authoritative world lock. No mutable game
+    dictionaries escape it. Large unchanged geometry is never copied again;
+    changed station rows and collision cells are copied on write. Consumers
+    must treat the returned JSON trees as read-only.
+    """
+    def __init__(self):
+        self.stations = {'hospital': _StationSnapshot(), 'serviceStation': _StationSnapshot()}
+        self.ordinary = {}
+        self.scene_epoch = None
+        self.scene_source = None
+        self.scene = None
+        self.scene_rows = {}
+
+    def invalidate_station(self, field, parts=(), module=None):
+        self.stations[field].invalidate(parts, module)
+
+    def capture_scene(self, source):
+        epoch = source.get('epoch')
+        if self.scene is not None and self.scene_source is source and self.scene_epoch == epoch:
+            return self.scene
+        rows, remembered = [], {}
+        for index, row in enumerate(source.get('buildings', ())):
+            ident = row.get('id')
+            key = ('id', ident) if isinstance(ident, (str, int)) else ('index', index)
+            encoded = _typed_bytes(row)
+            old = self.scene_rows.get(key)
+            frozen = old[1] if old is not None and encoded is not None and encoded == old[0] else _json_detach(row)
+            rows.append(frozen)
+            remembered[key] = (encoded, frozen)
+        previous_cells = (self.scene or {}).get('cells', {})
+        cells = {}
+        for key, indices in source.get('cells', {}).items():
+            old = previous_cells.get(key)
+            # Spatial bins contain integers only; list equality is exact.
+            cells[key] = old if old is not None and old == indices else list(indices)
+        result = _json_detach({k: v for k, v in source.items() if k not in ('buildings', 'cells')})
+        result['buildings'], result['cells'] = rows, cells
+        self.scene_epoch, self.scene_source, self.scene, self.scene_rows = epoch, source, result, remembered
+        return result
+
+    def capture(self, snapshot):
+        result = _json_detach({key: value for key, value in snapshot.items() if key not in SPARSE_FIELDS})
+        for key in SPARSE_FIELDS:
+            if key not in snapshot:
+                continue
+            value = snapshot[key]
+            if key in self.stations:
+                result[key] = self.stations[key].capture(value)
+            elif key == 'sceneCollision' and isinstance(value, dict):
+                result[key] = self.capture_scene(value)
+            else:
+                encoded = _typed_bytes(value)
+                old = self.ordinary.get(key)
+                if old is not None and encoded is not None and encoded == old[0]:
+                    result[key] = old[1]
+                else:
+                    frozen = _json_detach(value)
+                    result[key] = frozen
+                    if encoded is not None and len(encoded) <= MAX_SPARSE_CACHE_BYTES:
+                        self.ordinary[key] = (encoded, frozen)
+                    else:
+                        self.ordinary.pop(key, None)
+        return result
+
+
 def _identity(rows, key):
     result = {}
     for row in rows:
@@ -122,7 +290,7 @@ def _identity(rows, key):
     return result
 
 
-def _list_delta(before, after):
+def _list_delta(before, after, detached=False):
     if not before or not after:
         return None
     for key in ('id', 'slot'):
@@ -131,11 +299,11 @@ def _list_delta(before, after):
             continue
         patch = {'key': key}
         removed = [ident for ident in old if ident not in new]
-        added = [_clone(row) for ident, row in new.items() if ident not in old]
+        added = [row if detached else _clone(row) for ident, row in new.items() if ident not in old]
         updates = []
         for ident, row in new.items():
             if ident in old:
-                diff = _object_delta(old[ident], row)
+                diff = _object_delta(old[ident], row, detached)
                 if diff:
                     updates.append([ident, diff])
         if removed:
@@ -151,13 +319,13 @@ def _list_delta(before, after):
     return None
 
 
-def _object_delta(before, after):
+def _object_delta(before, after, detached=False):
     if before is after:
         return {}
     # A changed door/cell must not recursively compare all the unchanged
     # bounds, pieces and repair metadata of tens of thousands of other cells.
     # Whole buildings have bounds too; limit this check to health-bearing rows.
-    if 'bounds' in before and 'hp' in before and 'bounds' in after and 'hp' in after:
+    if not detached and 'bounds' in before and 'hp' in before and 'bounds' in after and 'hp' in after:
         encoded = _typed_bytes(after)
         if encoded is not None and encoded == _typed_bytes(before):
             return {}
@@ -166,7 +334,7 @@ def _object_delta(before, after):
     removed = [key for key in before if key not in after]
     for key, value in after.items():
         if key not in before:
-            sets[key] = _clone(value)
+            sets[key] = value if detached else _clone(value)
             continue
         previous = before[key]
         # Cached sparse components are our own detached baseline references,
@@ -175,21 +343,21 @@ def _object_delta(before, after):
         if previous is value:
             continue
         if isinstance(previous, dict) and isinstance(value, dict):
-            patch = _object_delta(previous, value)
+            patch = _object_delta(previous, value, detached)
             if patch:
                 if not previous or not value:
-                    sets[key] = _clone(value)
+                    sets[key] = value if detached else _clone(value)
                 else:
                     objects[key] = patch
         elif isinstance(previous, (list, tuple)) and isinstance(value, (list, tuple)):
-            patch = _list_delta(previous, value)
+            patch = _list_delta(previous, value, detached)
             if patch is not None:
                 if patch:
                     lists[key] = patch
             elif not _equal(previous, value):
-                sets[key] = _clone(value)
+                sets[key] = value if detached else _clone(value)
         elif not _equal(previous, value):
-            sets[key] = _clone(value)
+            sets[key] = value if detached else _clone(value)
     patch = {}
     if sets:
         patch['set'] = sets
@@ -362,7 +530,7 @@ class WorldSyncChannel:
             # Keep sequence monotonic on the same connection so late messages
             # cannot be mistaken for a newly initialized state.
 
-    def encode(self, snapshot, ack=None, force_full=False):
+    def encode(self, snapshot, ack=None, force_full=False, *, detached=False):
         if not isinstance(snapshot, dict):
             raise TypeError('A world snapshot must be an object')
         with self._lock:
@@ -375,28 +543,37 @@ class WorldSyncChannel:
             # Compare exact typed bytes instead of traversing that tree in
             # Python under the simulation lock. Re-encode the input every time:
             # a reused source object may have been mutated in place.
-            sparse_bytes = self._sparse_bytes.copy()
-            cached_size = sum(map(len, sparse_bytes.values()))
-            for key, value in snapshot.items():
-                if key not in SPARSE_FIELDS:
-                    continue
-                encoded = _typed_bytes(value)
-                previous = sparse_bytes.pop(key, None)
-                cached_size -= len(previous) if previous is not None else 0
-                if encoded is None:
-                    continue
-                if before is not None and key in before and encoded == previous:
-                    incoming[key] = before[key]
-                    encoded = previous
-                if cached_size + len(encoded) <= MAX_SPARSE_CACHE_BYTES:
-                    sparse_bytes[key] = encoded
-                    cached_size += len(encoded)
-            if before is None:
-                after = _clone(incoming)
-                delta = None
+            if detached:
+                # The shared cache has already normalized and detached every
+                # field. Preserve its copy-on-write references: do not marshal
+                # the same geometry per socket, clone it again, or apply a
+                # second reconstructed baseline.
+                sparse_bytes = {}
+                delta = None if before is None else _object_delta(before, incoming, True)
+                after = incoming
             else:
-                delta = _object_delta(before, incoming)
-                after = _apply(before, delta)
+                sparse_bytes = self._sparse_bytes.copy()
+                cached_size = sum(map(len, sparse_bytes.values()))
+                for key, value in snapshot.items():
+                    if key not in SPARSE_FIELDS:
+                        continue
+                    encoded = _typed_bytes(value)
+                    previous = sparse_bytes.pop(key, None)
+                    cached_size -= len(previous) if previous is not None else 0
+                    if encoded is None:
+                        continue
+                    if before is not None and key in before and encoded == previous:
+                        incoming[key] = before[key]
+                        encoded = previous
+                    if cached_size + len(encoded) <= MAX_SPARSE_CACHE_BYTES:
+                        sparse_bytes[key] = encoded
+                        cached_size += len(encoded)
+                if before is None:
+                    after = _clone(incoming)
+                    delta = None
+                else:
+                    delta = _object_delta(before, incoming)
+                    after = _apply(before, delta)
             previous_sequence = self._sequence
             self._sequence += 1
             self._state = after
