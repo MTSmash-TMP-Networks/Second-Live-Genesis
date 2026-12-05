@@ -345,9 +345,20 @@ def recover_pedestrian(world,npc,now):
                         abs(q[1]-n['position'][1])<1.1 and math.hypot(q[0]-n['position'][0],q[2]-n['position'][2])<.55
                         for n in world.village.npcs))
     if not world.blocked(p):
-        npc['navSafe']=p[:];return False
+        npc['navSafe']=p[:]
+        npc.pop('_recoverySearch',None);npc.pop('_recoveryCursor',None)
+        return False
+    realtime=getattr(world,'_simulation_active',False)
+    # A car occupying a pedestrian's position is not a broken building
+    # floor. The traffic solver already owns this recovery. Running the
+    # generic wall-recovery search as well is particularly expensive in
+    # traffic queues (112 height queries per NPC before testing a site).
+    traffic=getattr(world,'traffic',None)
+    if realtime and traffic is not None and traffic.walk_blocked(p):
+        npc.pop('_recoverySearch',None);npc.pop('_recoveryCursor',None)
+        return False
     if now<npc.get('recoverAt',-math.inf):return False
-    npc['recoverAt']=now+.5
+    npc['recoverAt']=now+(.15 if realtime else .5)
     def exits_overlap(q):
         # Starting inside the offending wall is allowed only for recovery.
         # After the first clear sample, no new obstacle may be crossed.
@@ -358,16 +369,33 @@ def recover_pedestrian(world,npc,now):
             if clear and blocked:return False
             if not blocked:clear=True
         return clear
-    candidates=[]
+    # Evaluate height lazily, not 112 times before checking the saved safe
+    # pose. A genuinely embedded NPC continues a bounded search on later
+    # ticks. Keep the precise collision/path validation for every candidate.
+    radii=(.18,.32,.50,.70,.90,1.15,1.4)
     safe=npc.get('navSafe')
-    if safe and math.dist(safe,p)<=1.25:candidates.append(safe[:])
-    for radius in (.18,.32,.50,.70,.90,1.15,1.4):
-        for i in range(16):
-            a=i*math.pi/8;x=p[0]+radius*math.cos(a);z=p[2]+radius*math.sin(a)
-            y=world.village.walk_height(x,z,p[1])
-            candidates.append([x,y,z])
-    q=next((q for q in candidates if dry_clear(q) and exits_overlap(q)),None)
-    if q is None:return False
+    if safe and math.dist(safe,p)>1.25:safe=None
+    key=(tuple(p),tuple(safe) if safe else None)
+    if npc.get('_recoverySearch')!=key:
+        npc['_recoverySearch']=key;npc['_recoveryCursor']=0
+    start=npc.get('_recoveryCursor',0) if realtime else 0
+    total=16*len(radii)+int(safe is not None)
+    stop=min(total,start+6) if realtime else total
+    q=None
+    for index in range(start,stop):
+        if safe is not None and index==0:
+            probe=safe[:]
+        else:
+            offset=index-int(safe is not None)
+            radius=radii[offset//16];a=(offset%16)*math.pi/8
+            x=p[0]+radius*math.cos(a);z=p[2]+radius*math.sin(a)
+            probe=[x,world.village.walk_height(x,z,p[1]),z]
+        if dry_clear(probe) and exits_overlap(probe):
+            q=probe;break
+    if q is None:
+        npc['_recoveryCursor']=stop if stop<total else 0
+        return False
+    npc.pop('_recoverySearch',None);npc.pop('_recoveryCursor',None)
     npc.update(position=q,velocity=[0.,0.,0.],moving=False,trail=[],activity=None,
                motionReset=npc.get('motionReset',0)+1,navSafe=q[:],navBlocked=0.,navFailures=0)
     npc.pop('navPlan',None);npc.pop('navRetry',None)

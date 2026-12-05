@@ -983,13 +983,21 @@ class Traffic:
         npc['vehicleEvadeUntil']=0.
         threats=[(danger,t) for t in corridors if (danger:=self.pedestrian_danger(p,t)) is not None]
         if not threats:
-            npc.pop('trafficNotice',None);return False
+            npc.pop('trafficNotice',None);npc.pop('_evadeRetry',None);return False
         # An approaching vehicle can trigger movement only after the
         # character has perceived it and had time to react.
         (_,across),threat=min(threats,key=lambda t:t[0][0])
         if not self.pedestrian_notice(world,npc,threat,now):return False
         # Actual contacts are still handled by the existing game solver.
         if self.walk_blocked(p):return False
+        # A blocked pedestrian may test two full 3.6m paths (56 exact
+        # floor/geometry checks) against the same three queued vehicles.
+        # Retry failed planning only after a short cooldown; ongoing escape
+        # movement and actual vehicle impacts still run at full tick rate.
+        realtime=getattr(world,'_simulation_active',False)
+        if realtime and now<npc.get('_evadeRetry',-math.inf):return wait()
+        if realtime and getattr(self,'_evadePlanBudget',2)<=0:return wait()
+        if realtime:self._evadePlanBudget=getattr(self,'_evadePlanBudget',2)-1
         _,_,_,_,side,_,_,_,left,right=threat
         offsets=sorted((left-.78-across,right+.78-across),key=abs)
         for offset in offsets:
@@ -1004,6 +1012,7 @@ class Traffic:
             return self.pedestrian_evade(world,npc,now,dt,corridors)
         # Nowhere safe to dodge: pause instead of walking through a wall.
         # The vehicle solver remains free to advance and resolves real contact.
+        if realtime:npc['_evadeRetry']=now+.25+(abs(int(npc.get('slot',0)))%5)*.035
         return wait()
 
     def pedestrian_contact(self,world,c,p,q,angle,speed,static,now):
@@ -1208,7 +1217,8 @@ class Traffic:
             # exact collision solver and are deliberately NOT throttled.
             if self.last<npc.get('vehicleSeparationAt',-math.inf):continue
             npc['vehicleSeparationAt']=self.last+.2
-            self.separate_pedestrian(world,npc,car_index=car_index)
+            self.separate_pedestrian(world,npc,car_index=car_index,
+                static=world.collision_solids() if hasattr(world,'collision_solids') else None)
 
     def build_blocked(self,b,s):
         return bool(self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s),c) for c in self.cars.values())

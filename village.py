@@ -739,6 +739,9 @@ class Village:
         world=getattr(getattr(self,'event',None),'world',None)
         evading=set()
         if world is not None:
+            # At most two new expensive avoidance plans per fixed NPC step;
+            # existing movement, perception and contacts are never skipped.
+            world.traffic._evadePlanBudget=2
             corridors=world.traffic.moving_vehicle_corridors()
             for n in self.npcs:
                 if (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
