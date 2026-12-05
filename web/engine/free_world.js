@@ -672,6 +672,11 @@ export class FreeWorldView{
   for(const {row,size} of this.models.physicsModels()){const a=row.rotation*Math.PI/360;this.models.drawBody(row.id,{p:[row.x,row.y+Math.max(.015,size[1]*row.extent)/2,row.z],q:[0,Math.sin(a),0,Math.cos(a)]},row.hp);}
   const now=performance.now(),t=1-Math.exp(-dt*12);this.preparePeerDetails(player,now);
   this.npcGait?.begin(now);
+  const sampleNpc=(root,elapsed,moving,overlay)=>{
+   if(!root.userData.realistic?.gaitPlan)return false;
+   if(!this.npcGait&&typeof Worker!=='undefined'&&typeof window!=='undefined')this.npcGait=new NpcGaitClient();
+   return !!this.npcGait?.sample(root,elapsed,moving,overlay,models);
+  };
   // Real players and local input never share an NPC animation budget.
   // Oldest waiting poses first; every position still advances each frame.
   const actors=[...this.peers.values()];
@@ -682,7 +687,6 @@ export class FreeWorldView{
   for(const a of actors){
    const g=a.g,p=a.target;let moving,animationDt=dt;
    if(p.dead){
-    this.npcGait?.invalidate(g);
     const age=Math.max(0,(now-a.deadSince)/1000),pose=villageDefeatPose(age,p.hitZone,p.slot%2===0?1:-1);
     g.position.x+=(p.position[0]-g.position.x)*t;g.position.z+=(p.position[2]-g.position.z)*t;
     g.position.y=p.position[1]+pose.lift;
@@ -698,7 +702,16 @@ export class FreeWorldView{
     a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+dt);
     if((p.slot>=0||now-a.poseAt>=1000/30-.5||a.deathPoseStatus!==status)&&poseAllowed(p)){
      const poseStart=performance.now(),elapsed=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;
-     if(!pose.fallen||!a.rested||a.deathPoseStatus!==status){resetRoomAvatarPose(g);animateCharacter(g,elapsed,false,'walk');applyVillageDefeatPose(g,pose);a.rested=pose.fallen;a.deathPoseStatus=status;}
+     if(!pose.fallen||!a.rested||a.deathPoseStatus!==status){
+      // Immediate first and exact final collapse pose. The animated middle
+      // uses the same native gait/defeat solver on a stripped worker rig.
+      const offloaded=p.slot<0&&!pose.fallen&&sampleNpc(g,elapsed,false,{key:'defeat|'+a.deadSince,defeat:pose});
+      if(!offloaded){
+       if(pose.fallen||p.slot>=0)this.npcGait?.invalidate(g);
+       resetRoomAvatarPose(g);animateCharacter(g,elapsed,false,'walk');applyVillageDefeatPose(g,pose);
+      }
+      a.rested=pose.fallen;a.deathPoseStatus=status;
+     }
      applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);syncAvatarWounds(g,p.wounds);
      recordPose(p,poseStart);
     }
@@ -767,20 +780,22 @@ export class FreeWorldView{
    if(!poseAllowed(p)){this.peerShadow(a,distance);continue;}
    const poseStart=performance.now();
    animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
-   resetRoomAvatarPose(g);
-   // Ordinary native idle/walk sampling is independent of the scene graph.
-   // Keep weapons, hit reactions, fall poses and IK overlays synchronous.
-   const workerEligible=p.slot<0&&!p.seat&&!p.weapon&&hitAge>=.55&&g.userData.realistic?.gaitPlan;
-   if(workerEligible&&!this.npcGait&&typeof Worker!=='undefined'&&typeof window!=='undefined')this.npcGait=new NpcGaitClient();
-   if(!workerEligible)this.npcGait?.invalidate(g);
-   if(!workerEligible||!this.npcGait?.sample(g,animationDt,moving))animateCharacter(g,animationDt,moving,p.stance);
-   if(p.seat||p.weapon)applyRoomAvatarPose(g,p.seat?{kind:'sit',hip:p.seat.hip}:null,p.seat?null:p.weapon,p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0);
-   applyVillageNpcReaction(g,{age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0});
-   if(p.slot<0){
-    applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
-    if(!p.weapon&&hitAge>=.55)applyVillageActivity(g,p.activity,moving,animationDt);
+   const reaction={age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0};
+   const seated=p.seat?{kind:'sit',hip:p.seat.hip}:null;
+   const lookYaw=p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0;
+   const doActivity=p.slot<0&&!p.weapon&&hitAge>=.55;
+   const overlay={key:JSON.stringify(['live',seated,p.weapon||null,hitAge<.55?a.hitAt:null,a.hitZone,reaction.legs,p.activity||null]),seat:seated,weapon:p.weapon||null,lookYaw,reaction,doActivity,activity:p.activity};
+   const offloaded=p.slot<0&&sampleNpc(g,animationDt,moving,overlay);
+   if(!offloaded){
+    if(p.slot>=0)this.npcGait?.invalidate(g);
+    resetRoomAvatarPose(g);animateCharacter(g,animationDt,moving,p.stance);
+    if(seated||p.weapon)applyRoomAvatarPose(g,seated,seated?null:p.weapon,lookYaw);
+    applyVillageNpcReaction(g,reaction);
+    if(doActivity)applyVillageActivity(g,p.activity,moving,animationDt);
+    if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
    }
-   if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
+   // Visible uniforms, wounds and prop meshes still belong to WebGL.
+   if(p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
    syncAvatarWounds(g,p.wounds);
    this.peerShadow(a,distance);
    recordPose(p,poseStart);
