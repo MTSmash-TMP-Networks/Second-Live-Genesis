@@ -25,17 +25,22 @@ export class VehiclePhysicsClient{
  environment(terrain,roads,parking,courts){this.invalidate();this.send({type:'environment',terrain,roads,parking,courts});}
  snapshot(packet,received,rows){
   const old=this.packet;
-  if(!old||!packet||old.vehicleId!==packet.vehicleId||old.state?.spawnSeq!==packet.state?.spawnSeq||old.state?.impactSeq!==packet.state?.impactSeq||packet.time-old.time>.5)this.invalidate();
+  if(old&&packet&&old.vehicleId===packet.vehicleId&&(packet.time<old.time||packet.time===old.time&&packet.ack<old.ack))return;
+  if(!old&& !packet)return;
+  const jump=old&&packet&&old.vehicleId===packet.vehicleId&&Math.hypot(...packet.state.position.map((v,i)=>v-old.state.position[i]))>12;
+  if(!old||!packet||old.vehicleId!==packet.vehicleId||old.state?.spawnSeq!==packet.state?.spawnSeq||old.state?.impactSeq!==packet.state?.impactSeq||packet.time-old.time>.5||jump)this.invalidate();
   this.packet=packet;
-  if(packet||old)this.send({type:'snapshot',packet,received,rows});
+  this.send({type:'snapshot',packet,received,rows});
  }
  input(vehicle,payload,now){
   // Identical render-frame input must not fill the worker message queue.
   const key=JSON.stringify([vehicle,payload?.drive,!!payload?.handbrake]),seq=payload?.driveSeq;
   const changed=key!==this.inputKey;
   if(!changed&&(!Number.isSafeInteger(seq)||seq===this.inputSeq))return;
-  if(changed)this.invalidate();
-  this.inputKey=key;this.inputSeq=seq;
+  // A past pose remains valid during a steering edge. Discarding it for
+  // one render would jump back to the delayed authoritative timeline.
+  if(this.inputVehicle!==vehicle)this.invalidate();
+  this.inputVehicle=vehicle;this.inputKey=key;this.inputSeq=seq;
   this.send({type:'input',vehicle,payload,now});
  }
  frame(now,vehicle){
