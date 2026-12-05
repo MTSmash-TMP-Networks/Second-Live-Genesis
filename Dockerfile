@@ -80,8 +80,13 @@ RUN python -u download_service_assets.py /build/polyhaven/service-models /build/
 
 FROM renderer AS door-converted
 COPY --from=traffic-assets /build/polyhaven /build/polyhaven
-COPY scripts/convert_door.mjs scripts/hospital_layout.mjs ./
+COPY scripts/convert_door.mjs scripts/building_model_smoke.mjs scripts/hospital_layout.mjs ./
 RUN node /build/convert_door.mjs /build/polyhaven /build/node_modules/three/examples/jsm/libs/basis
+# Build the native collision/interior profile bank as a production artifact.
+# SECOND_LIVE_PROFILE_ONLY disables all smoke assertions and skips visual/damage
+# vehicle checks; this is required runtime data, not an automated test gate.
+RUN ./node_modules/.bin/esbuild building_model_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --external:./convert_door.mjs --outfile=/build/native_profiles.bundle.mjs \
+    && SECOND_LIVE_PROFILE_ONLY=1 node /build/native_profiles.bundle.mjs /build/polyhaven
 
 # Normalize and validate real vehicle recordings in an isolated build stage.
 FROM python:3.13-slim-bookworm AS vehicle-audio

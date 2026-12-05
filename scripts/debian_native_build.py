@@ -136,6 +136,16 @@ def prepare_assets() -> None:
     run("node", "convert_door.mjs", assets,
         BUILD / "node_modules" / "three" / "examples" / "jsm" / "libs" / "basis",
         cwd=BUILD)
+    # Required runtime metadata. Assertions are disabled in PROFILE_ONLY mode;
+    # this generates native building/hospital/vehicle profiles without a test gate.
+    esbuild = BUILD / "node_modules" / ".bin" / "esbuild"
+    run(esbuild, "building_model_smoke.mjs", "--bundle", "--platform=node",
+        "--format=esm",
+        "--alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js",
+        "--external:./convert_door.mjs",
+        "--outfile=" + str(BUILD / "native_profiles.bundle.mjs"), cwd=BUILD)
+    run("node", BUILD / "native_profiles.bundle.mjs", assets, cwd=BUILD,
+        extra_env={"SECOND_LIVE_PROFILE_ONLY": "1"})
     step("download_vehicle_audio.py", BUILD / "vehicle-audio")
 
 
