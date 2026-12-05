@@ -555,21 +555,37 @@ export function measureFittedDriver(root,key,fallback=null){
 // Measure the visible posed vertices, including hair and skin deformation,
 // in the vehicle frame, not a tilted world-space bounding box. Cache this
 // once per seat/model/pose type so steering updates do not rescan the GLB.
-export function seatedDriverTop(root){
- // SkinnedMesh.updateMatrixWorld also refreshes the inverse bind matrix.
+// A seated character's exact skinned vertex height depends on the rig and
+// seat, not on the car's world position. Calculate it in short chunks so
+// three newly visible cars cannot all scan their avatars in the same frame.
+function* seatedDriverTopChunks(root){
  root.updateWorldMatrix(true,false);root.updateMatrixWorld(true);
- const inverse=root.matrixWorld.clone().invert(),matrix=new THREE.Matrix4(),v=new THREE.Vector3();
- let top=-Infinity;
+ const inverse=root.matrixWorld.clone().invert(),rotation=root.quaternion.clone(),v=new THREE.Vector3();
+ const meshes=[];
  root.traverseVisible(o=>{
-  if(!o.isMesh||!o.geometry?.attributes.position)return;
-  matrix.multiplyMatrices(inverse,o.matrixWorld);
+  if(o.isMesh&&o.geometry?.attributes.position)
+   meshes.push({o,matrix:new THREE.Matrix4().multiplyMatrices(inverse,o.matrixWorld)});
+ });
+ let top=-Infinity;
+ for(const {o,matrix} of meshes){
   const n=o.geometry.attributes.position.count;
   for(let i=0;i<n;i++){
-   o.getVertexPosition(i,v).applyMatrix4(matrix).applyQuaternion(root.quaternion);
+   o.getVertexPosition(i,v).applyMatrix4(matrix).applyQuaternion(rotation);
    top=Math.max(top,v.y);
+   if(i%256===255)yield;
   }
- });
+  yield;
+ }
  return top;
+}
+export function seatedDriverTop(root){
+ const scan=seatedDriverTopChunks(root);let step;
+ do{step=scan.next();}while(!step.done);
+ return step.value;
+}
+let seatFitFrame=null,seatFitBudget=Infinity;
+function beginSeatFitFrame(now){
+ if(typeof window!=='undefined'&&seatFitFrame!==now){seatFitFrame=now;seatFitBudget=2.5;}
 }
 export function taxiPassengerSeat(driver){
  const p=driver?.position||[-.43,.24,.10];
@@ -577,7 +593,7 @@ export function taxiPassengerSeat(driver){
  return {...driver,position:mirror(p),hip:mirror(driver?.hip),eye:mirror(driver?.eye),
          wheel:null,passenger:true};
 }
-export function applyVehicleDriverPose(root,seat,steer=0,defeated=false){
+export function applyVehicleDriverPose(root,seat,steer=0,defeated=false,defer=false){
  const nominal=seat?.scale||.82,origin=seat?.position||[-.43,.24,.10];
  const roof=seat?.cabinRoof??seat?.roof;
  const rig=root.userData.realistic||root.userData.body;
@@ -592,10 +608,29 @@ export function applyVehicleDriverPose(root,seat,steer=0,defeated=false){
   applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:!defeated&&!seat?.passenger,
     wheel:wheel?{center:wheel,radius:(seat.wheelRadius||.18)/scale,angle:-steer*2.2}:null},null);
  };
- pose();
+ if(!same&&Number.isFinite(roof)&&defer&&typeof window!=='undefined'){
+  // Keep the posed rig unchanged while the local height scan is in flight.
+  // Vehicle movement is only a parent transform and cancels in mesh space.
+  if(seatFitBudget<=0)return false;
+  const started=performance.now();
+  let pending=root.userData.vehicleSeatPending;
+  if(!pending||pending.seat!==seat||pending.rig!==rig||pending.defeated!==defeated){
+   pose();
+   pending=root.userData.vehicleSeatPending={seat,rig,defeated,scan:seatedDriverTopChunks(root)};
+  }
+  let result;
+  do{result=pending.scan.next();}while(!result.done&&performance.now()-started<seatFitBudget);
+  seatFitBudget=Math.max(0,seatFitBudget-(performance.now()-started));
+  if(!result.done)return false;
+  delete root.userData.vehicleSeatPending;
+  root.userData.vehicleSeatTop=result.value;
+ }else{
+  delete root.userData.vehicleSeatPending;pose();
+ }
  if(!same&&Number.isFinite(roof)){
   // Fit the actual sitting overlay, not an assumed hip-to-head distance.
-  const top=seatedDriverTop(root);
+  const top=Object.hasOwn(root.userData,'vehicleSeatTop')?root.userData.vehicleSeatTop:seatedDriverTop(root);
+  delete root.userData.vehicleSeatTop;
   if(Number.isFinite(top)){
    const rotatedHip=new THREE.Vector3(0,.49,0).applyQuaternion(root.quaternion);
    const hip=seat?.hip?new THREE.Vector3(...seat.hip):new THREE.Vector3(...origin).addScaledVector(rotatedHip,nominal);
@@ -606,11 +641,13 @@ export function applyVehicleDriverPose(root,seat,steer=0,defeated=false){
     hip.y-=Math.min(available,Math.max(0,hip.y+rise*nominal-limit));
     scale=Math.min(nominal,Math.max(.05,(limit-hip.y)/rise));
     position=hip.addScaledVector(rotatedHip,-scale).toArray();
-    pose();
    }
-   root.userData.vehicleSeatFit={seat,rig,defeated,scale,position};
   }
+  root.userData.vehicleSeatFit={seat,rig,defeated,scale,position};
+  // Reapply with current steering after a possibly multi-frame fit.
+  pose();
  }
+ return true;
 }
 function validVehicleProfile(p){
  return p&&[p.size,p.center,p.hip].every(v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite))
@@ -2051,7 +2088,11 @@ export class VehicleServiceView{
    this.driver.visible=!(own&&first);
    const steer=bounded(pose.steer||0,-1,1)*.52;
    const key=this.vehicleModel.root.uuid+':'+this.driver.userData.realisticStatus+':'+Math.round(steer*7);
-   if(this.driver.visible&&key!==this.driverPoseKey){this.driverPoseKey=key;applyVehicleDriverPose(this.driver,this.vehicleModel.driverSeat,Math.round(steer*7)/7);this.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});}
+   if(this.driver.visible&&key!==this.driverPoseKey){
+    if(applyVehicleDriverPose(this.driver,this.vehicleModel.driverSeat,Math.round(steer*7)/7,false,true)){
+     this.driverPoseKey=key;this.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
+    }else this.driver.visible=false;
+   }
   }
   const intensity=(this.row.hp??100)<=0?0:this.row.phase==='idle'?.08:Math.sin(time*12)>0?2.8:.08;
   for(const material of this.vehicleModel?this.vehicleModel.lighting.materials:[this.beacon])if(material)material.emissiveIntensity=intensity;
@@ -2686,7 +2727,7 @@ export class TrafficView{
   return out;
  }
  step(dt,player,own,first,night,now=performance.now(),scoped=false,role=null){
-  beginVehicleDamageFrame(now);
+  beginVehicleDamageFrame(now);beginSeatFitFrame(now);
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now,scoped);
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
   const confirmedSample=ownMotion?.frame(now,role!=='passenger')||null;
@@ -2846,8 +2887,9 @@ export class TrafficView{
     if(driverNear&&!(r.id===own&&first&&role!=='passenger'))promoteDriver(a.driver);
     const seat=a.model.driver,key=a.model.root.uuid+':'+a.driver.userData.realisticStatus+':'+!!r.driverDefeated+':'+Math.round(steer*7);
     if(a.driver.visible&&a.driverPoseKey!==key){
-     a.driverPoseKey=key;applyVehicleDriverPose(a.driver,seat,Math.round(steer*7)/7,!!r.driverDefeated);
-     a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
+     if(applyVehicleDriverPose(a.driver,seat,Math.round(steer*7)/7,!!r.driverDefeated,true)){
+      a.driverPoseKey=key;a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
+     }else a.driver.visible=false;
     }
     if(r.maintenanceService)applyVillageStaffUniform(a.driver,'maintenance');
    }
@@ -2866,8 +2908,9 @@ export class TrafficView{
      }
      const key=a.passengerSeatModel+':'+a.passenger.userData.realisticStatus;
      if(a.passengerPoseKey!==key){
-      a.passengerPoseKey=key;applyVehicleDriverPose(a.passenger,a.passengerSeat,0,false);
-      a.passenger.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
+      if(applyVehicleDriverPose(a.passenger,a.passengerSeat,0,false,true)){
+       a.passengerPoseKey=key;a.passenger.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
+      }else a.passenger.visible=false;
      }
      if(r.maintenanceService)applyVillageStaffUniform(a.passenger,'maintenance');
     }
