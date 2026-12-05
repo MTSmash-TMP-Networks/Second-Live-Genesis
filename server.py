@@ -37,7 +37,7 @@ from village_maintenance import NavigationWorkers, available_cpu_count, configur
 from village_assets import VillageAssetStore, MAX_ZIP as MAX_VILLAGE_ZIP
 from village_structure import load_native_buildings
 from world_socket import WorldSocket, SocketProtocolError, accept_key, MAX_MESSAGE as MAX_WORLD_MESSAGE
-from world_sync import WorldSyncChannel, WorldInterest
+from world_sync import SPARSE_FIELDS, WorldSyncChannel, WorldInterest
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -766,17 +766,41 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         # dictionaries may change during the next 20Hz tick.
                         # Each connection owns its own interest and delta state.
                         started = time.perf_counter()
+                        snapshot_revision = None
                         with free_world.lock:
                             lock_wait_ms=(time.perf_counter()-started)*1000.
                             result = free_world.request(player, {**data, **channel.hints})
                             lease = requested_lease
                             snapshot = 'revision' in result and 'position' in result
-                            if snapshot:result=copy.deepcopy(result)
+                            if snapshot:
+                                snapshot_revision = result.get('revision')
+                                # Freeze only the small/high-frequency state while
+                                # holding the authoritative lock. The old blanket
+                                # deepcopy also traversed terrain, hospital and
+                                # scene collision trees here and could block
+                                # steering for almost a full second.
+                                result = {key:(value if key in SPARSE_FIELDS else copy.deepcopy(value))
+                                          for key,value in result.items()}
                         world_ms = (time.perf_counter()-started)*1000.
                         if snapshot:
+                            # Sparse world components are revision cached and may
+                            # be large. Copy them outside the gameplay lock so
+                            # drive/walk/shot packets keep flowing. If a structural
+                            # revision landed while copying, an established delta
+                            # channel simply keeps its previous sparse baseline and
+                            # requests the new revision on the next observe.
+                            for key in SPARSE_FIELDS:
+                                if key in result:result[key]=copy.deepcopy(result[key])
+                            with free_world.lock:
+                                sparse_stable=free_world.revision==snapshot_revision
+                            if not sparse_stable and channel.sequence:
+                                for key in SPARSE_FIELDS:result.pop(key,None)
+                            frozen_ms=(time.perf_counter()-started)*1000.
                             result=interest.filter(result,now,scoped=data.get('view')=='scope')
                             value=channel.encode(result,message.get('ack'))
-                        else:value=result
+                        else:
+                            frozen_ms=world_ms
+                            value=result
                         compute_ms=(time.perf_counter()-started)*1000.
                         wire_bytes=wire.send_json({'id': ident, 'ok': True, 'result': value}, compress=snapshot)
                         total_ms=(time.perf_counter()-started)*1000.
@@ -793,7 +817,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                                 'snapshot':bool(snapshot),'bytes':wire_bytes,
                                 'totalMs':round(total_ms,1),'lockWaitMs':round(lock_wait_ms,1),
                                 'worldMs':round(world_ms-lock_wait_ms,1),
-                                'encodeMs':round(compute_ms-world_ms,1),
+                                'snapshotCopyMs':round(frozen_ms-world_ms,1),
+                                'encodeMs':round(compute_ms-frozen_ms,1),
                                 'wireMs':round(total_ms-compute_ms,1)
                             },separators=(',',':')),flush=True)
                     except CaptureError as exc:
