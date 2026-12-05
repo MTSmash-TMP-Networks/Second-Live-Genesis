@@ -2742,6 +2742,8 @@ export class TrafficView{
     continue;
    }
    if(visualDue){
+   if(a.contactShadow)a.contactShadow.mesh.visible=false;
+   if(a.waterRipple)a.waterRipple.visible=false;
    if(this.streaming&&this.terrain){
     this.brakeTrails??=new BrakeTrails(this.scene);
     if(a.lastBurstFlags&&r.wheelBurst&&r.tireBurstSeq!==(a.lastBurstSeq??r.tireBurstSeq)){
@@ -2749,7 +2751,7 @@ export class TrafficView{
      if(slots.length&&dist<65)this.brakeTrails.burst(r,a.root,this.terrain,slots);
     }
     a.lastBurstFlags=r.wheelBurst?.slice();a.lastBurstSeq=r.tireBurstSeq;
-    this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,dt);
+    this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,visualElapsed);
    }
    if(a.model.armRig){a.armAngles??=[0,0,0];for(let i=0;i<3;i++)a.armAngles[i]+=((r.armAngles?.[i]||0)-a.armAngles[i])*t;poseExcavator(a.model.armRig,a.armAngles);}
    a.wheelPhases??=[0,0,0,0];
