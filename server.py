@@ -535,6 +535,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             pass
         return {'ok':True}
 
+    # Always leave one marker in Docker stdout and the persistent file. If this
+    # line is visible, the diagnostic path itself is active before a browser joins.
+    record_client_performance({'kind':'logger-ready'})
+
     @contextmanager
     def world_preparation(player, lease=None):
         """Authorize a read-only preview without joining or renewing presence."""
