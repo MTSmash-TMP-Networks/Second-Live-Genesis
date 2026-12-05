@@ -1,6 +1,7 @@
 // Prepared, locally hosted Microsoft Rocketbox avatars. No browser mesh generation.
 import * as THREE from 'three';
 import {parseAvatar,releaseAvatarImages} from './avatar_images.js';
+import {prepareImportedWorldModel} from './model_texture_loader.js';
 import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
 import {advanceVillageGait} from './npc_gait_math.js';
@@ -282,7 +283,12 @@ export function prepareRealistic(root,a,options,studio=false){
    const offset=new THREE.Group();offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);
    const pivot=new THREE.Group();pivot.rotation.y=Math.PI;pivot.add(offset);
    const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template,gaitPlan};
-   applyAppearance(r,look);root.add(pivot);u.realistic=r;
+   applyAppearance(r,look);
+   if(u.villageNpc){
+    await prepareImportedWorldModel(pivot,root,()=>!u.disposed);
+    if(u.disposed){releaseAvatarScene(model,template?.resources);releaseVillageTemplate(template);return;}
+   }
+   root.add(pivot);u.realistic=r;
    // The old unconditional frustumCulled=false submits even off-camera
    // skinned geometry. Use a generous whole-avatar animated bound instead
    // of the bind-pose bound; no per-frame skinned vertex scan is required.

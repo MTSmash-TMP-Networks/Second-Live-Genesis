@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {configureModelTextureCompression,loadVerifiedModel} from './model_texture_loader.js';
+import {configureModelTextureCompression,loadVerifiedModel,prepareImportedWorldModel} from './model_texture_loader.js';
 export {configureModelTextureCompression as configureVehicleTextureCompression} from './model_texture_loader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
@@ -2430,13 +2430,14 @@ export class TrafficView{
    if(this.predictionRoadSignature!==key){this.predictionRoadSignature=key;this.predictionRoads=roads;}
   }
  }
- preparePredictionGeometry(){
+ preparePredictionGeometry(position=null){
   const rows=this.predictionRows;if(!rows)return false;
   const geometryKey=rows.spatial||rows;
-  if(this.predictionGeometryKey!==geometryKey||!this.predictionObstacles){
-   this.predictionGeometryKey=geometryKey;
+  const region=this.usesPhysicsWorker&&rows.spatial&&position?Math.floor(position[0]/16)+':'+Math.floor(position[2]/16):null;
+  if(this.predictionGeometryKey!==geometryKey||this.predictionRegionKey!==region||!this.predictionObstacles){
+   this.predictionGeometryKey=geometryKey;this.predictionRegionKey=region;
    if(this.usesPhysicsWorker){
-    this.physicsClient().geometry(rows);
+    this.physicsClient().geometry(rows,position);
     this.predictionObstacles={leafCount:0,queryCount:0,exactCount:0};
    }else{this.predictionObstacles=new PredictionObstacles(rows,rows.spatial);this.prediction?.invalidateReplay();}
    this.predictionIndexBuilds=(this.predictionIndexBuilds||0)+1;
@@ -2448,7 +2449,7 @@ export class TrafficView{
   this.workerBlocked=false;
   if(!id||role==='passenger'||!this.terrain)return null;
   if(this.usesPhysicsWorker?client?.packet?.vehicleId!==id:prediction?.packet?.vehicleId!==id)return null;
-  if(!this.preparePredictionGeometry())return null;
+  if(!this.preparePredictionGeometry(this.usesPhysicsWorker?client.packet.state.position:null))return null;
   if(this.predictionStation!==this.service.stationRow||this.predictionHospital!==this.medical.stationRow||!this.predictionForecourts){
    this.predictionStation=this.service.stationRow;this.predictionHospital=this.medical.stationRow;
    const courts=[];
@@ -2605,7 +2606,10 @@ export class TrafficView{
    if(excavatorRow(a.row)){
     const t=await excavatorTemplate(a.row);
     if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
-    const m=createImportedVehicle(t,a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=1;a.assetKey='excavator:'+a.row.assetHash;a.shadow=null;
+    const m=createImportedVehicle(t,a.row);
+    await prepareImportedWorldModel(m.root,this.scene,()=>this.cars.get(a.row.id)===a&&a.wanted===wanted);
+    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted){releaseModel(m);return;}
+    releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=1;a.assetKey='excavator:'+a.row.assetHash;a.shadow=null;
     a.loadStatus='ready';a.retryKey=null;a.retryAt=0;return;
    }
    const order=lod===0?[0,1,2]:lod===1?[1,0,2]:[2,1,0];
@@ -2630,7 +2634,11 @@ export class TrafficView{
     if(!t)continue;
     // The player may have entered this car while its lighter LOD loaded.
     if(downgrade&&a.requestedLod===0){a.loadStatus='ready';a.loadError=null;return;}
-    const m=createImportedVehicle(t,a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=level;a.assetKey=key;a.shadow=null;
+    const m=createImportedVehicle(t,a.row);
+    await prepareImportedWorldModel(m.root,this.scene,()=>this.cars.get(a.row.id)===a&&a.wanted===wanted&&!(downgrade&&a.requestedLod===0));
+    if(this.cars.get(a.row.id)!==a||a.wanted!==wanted){releaseModel(m);return;}
+    if(downgrade&&a.requestedLod===0){releaseModel(m);a.loadStatus='ready';a.loadError=null;return;}
+    releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=level;a.assetKey=key;a.shadow=null;
     if(a.lights)a.lights.root.visible=false;
     break;
    }
@@ -2898,5 +2906,5 @@ export class TrafficView{
   if(now-(this.pedestrianIndexAt??-Infinity)>=33){this.pedestrianIndexAt=now;this.rebuildPedestrianVehicleIndex();}
   return ownPose;
  }
- clear(){this.pedestrianCarBins?.clear();this.pedestrianIndexAt=-Infinity;this.headlightAt=-Infinity;this.fireAt=-Infinity;this.visualApplied=0;this.visualSkipped=0;this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.pedestrianCarBins?.clear();this.pedestrianIndexAt=-Infinity;this.headlightAt=-Infinity;this.fireAt=-Infinity;this.visualApplied=0;this.visualSkipped=0;this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionRegionKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }

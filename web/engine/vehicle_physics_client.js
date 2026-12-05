@@ -1,3 +1,45 @@
+// Keep the full exact collision scene in its existing owner. The prediction
+// worker needs only a conservative neighbourhood around the confirmed car.
+// Even at high speed the 200ms prediction horizon is covered by this grid;
+// the worker refuses prediction outside the supplied coverage.
+function localCollisionScene(rows,position){
+ const p=rows.spatial;
+ if(!p||p.version!==1||p.cellSize!==8||p.count!==rows.length||!p.cells||
+    !Array.isArray(position)||!position.every(Number.isFinite))return null;
+ const cx=Math.floor(position[0]/16)*2,cz=Math.floor(position[2]/16)*2;
+ const x0=cx-3,x1=cx+4,z0=cz-3,z1=cz+4;
+ const coverage=[x0*8,z0*8,(x1+1)*8,(z1+1)*8];
+ const inside=b=>!b||b[0][0]+b[1][0]>=coverage[0]&&b[0][0]<=coverage[2]&&b[0][2]+b[1][2]>=coverage[1]&&b[0][2]<=coverage[3];
+ const project=row=>{
+  if(!row||row.collisionInactive||(row.hp??100)<=0||row.fallenFence||!inside(row.bounds))return null;
+  if(Array.isArray(row.pieces)){
+   const pieces=row.pieces.map(project).filter(Boolean);
+   return pieces.length?{pieces}:null;
+  }
+  // These are the exact inputs used by PredictionObstacles and the prism
+  // intersection routine. Do not copy render/repair metadata or textures.
+  const out={};
+  if(row.bounds)out.bounds=row.bounds;
+  if(row.poly){out.poly=row.poly;out.axes=row.axes;}
+  if(row.cell&&row.dims){out.cell=row.cell;out.dims=row.dims;}
+  if(row.pose)out.pose={extent:row.pose.extent,p:row.pose.p};
+  return out;
+ };
+ const local=[],cells={},mapping=new Map();
+ for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
+  const key=x+':'+z,indices=[];
+  for(const i of p.cells[key]||[]){
+   if(!mapping.has(i)){
+    const row=project(rows[i]);
+    mapping.set(i,row?local.push(row)-1:-1);
+   }
+   const index=mapping.get(i);if(index>=0)indices.push(index);
+  }
+  if(indices.length)cells[key]=indices;
+ }
+ return {rows:local,spatial:{version:1,count:local.length,cellSize:8,cells,coverage}};
+}
+
 // The render loop never awaits a physics request. One outstanding request,
 // latest usable result only, no unbounded per-frame queue.
 export class VehiclePhysicsClient{
@@ -21,9 +63,12 @@ export class VehiclePhysicsClient{
  fail(message){this.close();this.error=String(message||'Physics-Worker Fehler');}
  close(){this.worker?.terminate();this.worker=null;this.ready=false;this.pending=null;this.result=null;}
  send(msg){if(!this.worker)return;try{this.worker.postMessage(msg);}catch(e){this.fail(e?.message||e);}}
- geometry(rows){
-  this.invalidate();const p=rows.spatial;
-  this.send({type:'geometry',rows:rows.slice(),spatial:p?{version:p.version,count:p.count,cellSize:p.cellSize,cells:p.cells}:null});
+ geometry(rows,position){
+  const local=localCollisionScene(rows,position),p=rows.spatial;
+  this.invalidate();
+  // Only the compact local rows cross postMessage. The original full-scene
+  // path remains available when the authoritative spatial packet is absent.
+  this.send({type:'geometry',...(local||{rows:rows.slice(),spatial:p?{version:p.version,count:p.count,cellSize:p.cellSize,cells:p.cells}:null})});
  }
  environment(terrain,roads,parking,courts){this.invalidate();this.send({type:'environment',terrain,roads,parking,courts});}
  snapshot(packet,received,rows){

@@ -65,6 +65,20 @@ export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalT
  if(gltf.scene)gltf.scene.userData.textureMode=textureMode;
  loaded.set(key,textureMode);return gltf;
 }
+// Models that arrive during gameplay must not upload every new texture
+// in the first visible frame. Initial world preparation uses its existing
+// loading screen; late assets use the live renderer's serialized queue.
+export async function prepareImportedWorldModel(model,owner,alive=()=>true){
+ if(typeof window==='undefined'||!model||!alive())return;
+ let scene=owner?.worldAssetOwner||owner;
+ while(scene&&!scene.isScene)scene=scene.parent;
+ const prepare=scene?.userData?.prepareImportedWorldModel;
+ if(typeof prepare!=='function')return;
+ try{await prepare(model,alive);}catch(error){
+  if(alive())console.warn('Late model GPU preparation:',error?.message||error);
+ }
+}
+
 export function modelTextureStats(){
  let compressed=0,png=0;
  for(const mode of loaded.values())if(mode==='KTX2')compressed++;else png++;
