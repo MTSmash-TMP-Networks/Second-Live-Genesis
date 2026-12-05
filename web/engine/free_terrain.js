@@ -4,18 +4,8 @@ import * as THREE from 'three';
 export function validTerrain(doc){
  return !!doc&&doc.version===1&&doc.half===150&&doc.step===2&&Array.isArray(doc.heights)&&doc.heights.length===151*151;
 }
-export function terrainHeight(doc,x,z){
- if(!doc)return 0;
- const {half:h,step:s,heights:a}=doc,n=Math.round(h*2/s)+1;
- const u=Math.max(0,Math.min(n-1,(x+h)/s)),v=Math.max(0,Math.min(n-1,(z+h)/s)),i=Math.min(n-2,Math.floor(u)),j=Math.min(n-2,Math.floor(v)),f=u-i,g=v-j,k=j*n+i;
- const A=a[k],B=a[k+1],C=a[k+n],D=a[k+n+1];
- return (f+g<=1?A+(B-A)*f+(C-A)*g:D+(C-D)*(1-f)+(B-D)*(1-g))/100;
-}
-export function terrainWater(doc,x,z){
- if(!doc)return 0;
- for(const l of doc.lakes||[])if(Math.hypot((x-l.x)/l.rx,(z-l.z)/l.rz)<1&&terrainHeight(doc,x,z)<l.level-.025)return l.level;
- return 0;
-}
+import {terrainHeight,terrainWater} from './world_collision_math.js';
+export {terrainHeight,terrainWater} from './world_collision_math.js';
 export function terrainMaxHeight(doc,b,s){
  if(!doc)return 0;
  const {half:h,step:d}=doc,n=Math.round(2*h/d)+1,xs=[b[0],b[0]+s[0]],zs=[b[2],b[2]+s[2]];
