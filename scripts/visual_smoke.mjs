@@ -1323,7 +1323,7 @@ console.log('Authoritative traffic lights, phase changes and scene cleanup verif
  traffic.step(.016,{x:0,y:0,z:0},null,false,0,2400);assert.equal(retained.model,originalModel);
  traffic.step(.016,{x:1000,y:0,z:1000},null,false,0,2800);assert.equal(retained.model,originalModel);assert.ok(!retained.root.visible);
  assert.equal(residentVehicleLod(retained,20,false),1);assert.equal(residentVehicleLod(retained,20,true),0);
- retained.lod=0;assert.equal(residentVehicleLod(retained,200,false),0);
+ retained.lod=0;assert.equal(residentVehicleLod(retained,200,false),2);assert.equal(residentVehicleLod(retained,20,false),1);assert.equal(residentVehicleLod(retained,20,true),0);
  assert.equal(residentVehicleLod({model:{coarse:true}},150,false),2);
  const farReal={row:{assetModel:'grand-tourer'},model:{nativeLights:{},premium:false},lod:2};
  assert.ok(!importedVehicleSatisfied(farReal,2));assert.ok(!importedVehicleSatisfied(farReal,1));
