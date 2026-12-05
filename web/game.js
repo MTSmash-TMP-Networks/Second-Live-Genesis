@@ -21,7 +21,65 @@ let lobbyEnabled=false,lobbyState=null,lobbyTransition=false;
 let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,freeShape='cube',freeTexture=null,freeModelSource=null,freeLibrary=[],freeHintUntil=0,freeNoticeUntil=0,freeLastNotice='';
 let roomWorld=null,roomWorldPending=null,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
 let roomWindowPending=null,roomWindowAt=-Infinity,roomViewEpoch=0,roomClockError='',roomWindowError='',roomStatusAt=-Infinity;
-let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0,freePeaks={};
+let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0,freePeaks={},freeLast={};
+const clientPerfSession=(globalThis.crypto?.randomUUID?.()||String(Date.now())+'-'+Math.random().toString(16).slice(2)).slice(0,48);
+let clientPerfSeq=0,clientPerfAt=-Infinity,clientPerfStallAt=-Infinity,clientPerfSending=0;
+function clientBrowserLabel(){
+ const ua=navigator.userAgent||'';
+ const m=ua.match(/Firefox\/\d+(?:\.\d+)?|Edg\/\d+(?:\.\d+)?|Chrome\/\d+(?:\.\d+)?|Version\/\d+(?:\.\d+)? Safari/);
+ return m?.[0]||'Browser';
+}
+function clientPerformanceSnapshot(kind,frameMs=0,extra={}){
+ const s=freeState,view=freeView,stats=renderer?.worldStats||{},own=s?.vehicles?.find?.(v=>v.id===s.vehicle);
+ const p=player||{x:0,z:0},cars=view?[...view.traffic.cars.values()]:[],peers=view?[...view.peers.values()]:[];
+ const nearCars=cars.filter(a=>Math.hypot(a.root.position.x-p.x,a.root.position.z-p.z)<45).length;
+ const nearNpcs=peers.filter(a=>Math.hypot(a.g.position.x-p.x,a.g.position.z-p.z)<45).length;
+ const input=s?.vehicle?freeDriveInput():[0,0],memory=performance.memory;
+ return {
+  session:clientPerfSession,seq:++clientPerfSeq,kind,clientAt:Date.now(),
+  frameMs:+frameMs.toFixed(2),rawMs:+(framePacer.rawMs||0).toFixed(2),
+  trafficMs:+(freeLast.traffic||0).toFixed(2),actorsMs:+(freeLast.actors||0).toFixed(2),
+  skyMs:+(freeLast.sky||0).toFixed(2),renderMs:+(freeLast.render||0).toFixed(2),mapMs:+(freeLast.map||0).toFixed(2),
+  fps:+(freePerf?.fps||0).toFixed(1),profile:freePerf?.profile?.name||'',
+  frameLimit,frameSkipped:framePacer.skipped,
+  vehicle:String(s?.vehicle||''),speedKph:+(Math.abs(own?.speed||0)*3.6).toFixed(1),
+  throttle:+(input[0]||0).toFixed(3),steer:+(input[1]||0).toFixed(3),handbrake:s?.vehicle?freeHandbrake():false,
+  hp:Number(own?.hp??0),condition:String(own?.condition||''),impactSeq:Number(own?.impactSeq??0),blocked:!!(own?.blocked||view?.traffic?.workerBlocked),
+  nearCars,nearNpcs,activeCars:cars.filter(a=>a.root.visible).length,activeNpcs:peers.filter(a=>a.g.visible).length,
+  drawCalls:Number(stats.calls??0),triangles:Number(stats.triangles??0),textures:Number(stats.textures??0),geometries:Number(stats.geometries??0),submitMs:+(stats.submitMs??0).toFixed(2),
+  physicsWorkerMs:+(view?.traffic?.workerPhysicsMs||0).toFixed(2),physicsSweeps:Number(view?.traffic?.workerPhysicsQueries||0),physicsExact:Number(view?.traffic?.workerPhysicsExact||0),
+  predictionMs:+(view?.traffic?.predictionLastMs||0).toFixed(2),predictionPeakMs:+(view?.traffic?.predictionPeakMs||0).toFixed(2),collisionLeaves:Number(view?.traffic?.predictionObstacles?.leafCount||0),
+  npcWorkerMs:+(view?.npcGait?.lastMs||0).toFixed(2),npcWorkerPoses:Number(view?.npcGait?.lastCount||0),
+  npcPoseApplyMs:+(view?.poseStats?.ms||0).toFixed(2),npcPoseBudget:+(view?.poseStats?.budget||0).toFixed(2),
+  visualApplied:Number(view?.traffic?.visualApplied||0),visualSkipped:Number(view?.traffic?.visualSkipped||0),
+  serverSimMs:Number(s?.simulationTiming?.totalMs??0),serverNpcMs:Number(s?.simulationTiming?.npcMs??0),
+  serverTrafficMs:Number(s?.simulationTiming?.trafficMs??0),serverSeparationMs:Number(s?.simulationTiming?.separationMs??0),snapshotMs:Number(s?.snapshotMs??0),
+  controlRtt:+(s?.controlRtt||0).toFixed(1),worldRequestMs:+(freeRequestMs||0).toFixed(1),decodeMs:+(worldTransport.decodeMs||0).toFixed(2),
+  snapshotKiB:worldTransport.snapshotBytes==null?0:+(worldTransport.snapshotBytes/1024).toFixed(1),
+  mainStalls:mainThreadStalls.count,mainPeakMs:+mainThreadStalls.peakMs.toFixed(1),mainLastMs:+mainThreadStalls.lastMs.toFixed(1),
+  heapUsedMiB:memory?+(memory.usedJSHeapSize/1048576).toFixed(1):0,heapTotalMiB:memory?+(memory.totalJSHeapSize/1048576).toFixed(1):0,
+  browser:clientBrowserLabel(),networkMode:worldTransport.mode,
+  socketTimeouts:Number(worldTransport.direct?.timeouts||0),socketFailures:Number(worldTransport.direct?.failures||0),
+  fastSocketTimeouts:Number(worldTransport.fastDirect?.timeouts||0),fastSocketFailures:Number(worldTransport.fastDirect?.failures||0),
+  pendingWorld:Number(worldTransport.pending?.size||0),queuedSnapshots:Number(worldTransport.direct?.queuedSnapshots||0),
+  transportError:String(worldTransport.lastError||''),...extra
+ };
+}
+function sendClientPerformance(kind,frameMs=0,extra={}){
+ if(clientPerfSending>=2)return;
+ const payload=clientPerformanceSnapshot(kind,frameMs,extra);
+ clientPerfSending++;
+ fetch('/api/client-performance',{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,
+  headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify(payload)})
+  .catch(()=>{}).finally(()=>{clientPerfSending=Math.max(0,clientPerfSending-1);});
+}
+function sampleClientPerformance(now,frameMs){
+ if(!freeState)return;
+ const recentLong=mainThreadStalls.lastAt>0&&now-mainThreadStalls.lastAt<500?mainThreadStalls.lastMs:0;
+ const stall=Math.max(frameMs,framePacer.rawMs||0,recentLong);
+ if(stall>=50&&now-clientPerfStallAt>=250){clientPerfStallAt=now;sendClientPerformance('stall',frameMs);}
+ if(freeState.vehicle&&now-clientPerfAt>=1000){clientPerfAt=now;sendClientPerformance('drive',frameMs);}
+}
 // Browser freezes may occur outside the rAF loop during asset import or
 // network snapshot delivery. Track real tasks >=50ms separately from FPS.
 const mainThreadStalls={supported:false,count:0,peakMs:0,lastMs:0,lastAt:-Infinity};
@@ -39,7 +97,7 @@ try{
   mainThreadStalls.supported=true;
  }
 }catch{ /* Unsupported on some browsers; frame peaks remain available. */ }
-function freePhasePeak(name,start){if(freePerf)freePeaks[name]=Math.max(freePeaks[name]||0,performance.now()-start);}
+function freePhasePeak(name,start){const ms=performance.now()-start;freeLast[name]=ms;if(freePerf)freePeaks[name]=Math.max(freePeaks[name]||0,ms);}
 function togglePerformanceHud(){
  performanceHudOn=!performanceHudOn;performanceHudAt=-Infinity;
  $('free-performance-toggle').setAttribute('aria-pressed',String(performanceHudOn));
@@ -1344,9 +1402,15 @@ async function freeRequest(data,keepalive=false){
  // Acknowledge cached collision geometry. Normal polls carry only an integer.
  if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1,view:scopeZoom?'scope':'normal'};
  const requestStart=performance.now();
- const j=await worldTransport.request(data,freeTextureHeaders(),keepalive);
- if(data.action==='update'||data.action==='observe'||data.action==='enter')freeRequestMs=performance.now()-requestStart;
- return j;
+ try{
+  const j=await worldTransport.request(data,freeTextureHeaders(),keepalive);
+  if(data.action==='update'||data.action==='observe'||data.action==='enter')freeRequestMs=performance.now()-requestStart;
+  return j;
+ }catch(error){
+  freeRequestMs=performance.now()-requestStart;
+  sendClientPerformance('world-error',0,{worldAction:String(data.action||''),worldError:String(error?.message||error||'Netzwerkfehler'),worldStatus:Number(error?.status||0)});
+  throw error;
+ }
 }
 async function loadFreeModel(id,signal){
  if(!id)throw Error('Modell nicht verfügbar');
@@ -2673,7 +2737,7 @@ function frame(now,xrFrame){
   const policy=presentationPolicy({hidden:document.hidden,focused:document.hasFocus(),playing:canPlay(),studio:studioOpen,vr:!!renderer.xrMode?.active,limit:frameLimit});
   const oldMode=framePacer.mode,oldRate=framePacer.limit;
   if(!framePacer.allow(now,policy.mode,policy.rate))return;
-  const frameStart=performance.now(),rawMs=framePacer.rawMs;
+  const frameStart=performance.now(),rawMs=framePacer.rawMs;if(freeState)freeLast={};
   // Menus still advance local fixed-step room physics. Hidden tabs do not
   // accumulate a giant time step; active walking/collision keeps its cap.
   let dt=Math.max(0,Math.min(policy.mode==='menu'?.10:.035,rawMs/1000));
@@ -2821,7 +2885,7 @@ function frame(now,xrFrame){
     if(canPlay()&&freeHeld)freeView.showPreview(freeCandidate(freeHeld),freeHeld,loadFreeHeldModel);else freeView.showPreview(null);
     const renderStart=performance.now();renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);freePhasePeak('render',renderStart);
     updateMinimap(now,vr);
-    if(now-lastInteractionHint>=100){lastInteractionHint=now;updateInteractionHint(vr);}updatePerformanceHud(now,performance.now()-frameStart);return;
+    if(now-lastInteractionHint>=100){lastInteractionHint=now;updateInteractionHint(vr);}const frameMs=performance.now()-frameStart;updatePerformanceHud(now,frameMs);sampleClientPerformance(now,frameMs);return;
   }
   if(lobbyState){
     renderer.setHotelOpenings(lobbyState.slot,{},true);
