@@ -13,7 +13,7 @@ COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-trans
 COPY web/world-sync.js web/world-socket.js web/asset-cache.js web/asset-cache-worker.js scripts/world_sync_smoke.mjs scripts/asset_cache_smoke.mjs ./
 COPY scripts/world_input_smoke.mjs ./
 COPY web/engine/npc_gait_math.js web/engine/npc_gait_client.js web/engine/npc_gait_worker.js ./
-COPY web/engine/vehicle_prediction.js web/engine/vehicle_collision.js web/engine/world_collision_math.js web/engine/vehicle_physics_client.js web/engine/vehicle_physics_worker.js scripts/vehicle_prediction_smoke.mjs scripts/vehicle_prediction_view_smoke.mjs ./
+COPY web/engine/vehicle_prediction.js web/engine/vehicle_collision.js web/engine/world_collision_math.js web/engine/vehicle_physics_client.js web/engine/vehicle_physics_worker.js scripts/vehicle_prediction_smoke.mjs scripts/vehicle_prediction_view_smoke.mjs scripts/client_parallel_smoke.mjs ./
 COPY tests/test_audio.mjs /build/tests/test_audio.mjs
 COPY web/audio.js /build/web/audio.js
 RUN node --check game.js && node --check updater.js && node --check free-world-transport.js && node --check free-world-worker.js && node --check world-preload.js && node game_only_smoke.mjs && node world_preload_smoke.mjs && node tests/test_audio.mjs
@@ -33,6 +33,7 @@ RUN ./node_modules/.bin/esbuild ambulance_pose_smoke.mjs --bundle --platform=nod
 RUN ./node_modules/.bin/esbuild vehicle_prediction_view_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/vehicle_prediction_view_smoke.bundle.mjs && node /build/vehicle_prediction_view_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --target=es2020 --minify --outfile=/build/renderer.bundle.js && cp node_modules/three/LICENSE /build/THREE-LICENSE.txt
 
+RUN ./node_modules/.bin/esbuild client_parallel_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/client_parallel_smoke.bundle.mjs && node /build/client_parallel_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild vehicle_physics_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=/build/vehicle-physics-worker.bundle.js
 
 RUN ./node_modules/.bin/esbuild npc_gait_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=/build/npc-gait-worker.bundle.js
