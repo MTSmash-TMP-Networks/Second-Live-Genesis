@@ -47,7 +47,10 @@ function premiumFiles(){
   if(!r.ok)throw Error('Premium manifest HTTP '+r.status);return r.json().then(m=>{
    if(m.format!=='second-live-premium-vehicles-v2')throw Error('Invalid primary vehicle manifest');
    premiumProfiles=new Map(Object.entries(m.profiles||{}).filter(([id,p])=>isPremium(id)&&validVehicleProfile(p)));
-   if(premiumProfiles.size!==Object.keys(PREMIUM).length)throw Error('Missing measured primary vehicle profiles');
+   // Production must not depend on a former smoke test to expose the GLBs.
+   // Missing measured profiles fall back to the authored dimensions and seat
+   // anchors already defined in PREMIUM for every supported model.
+   if(premiumProfiles.size!==Object.keys(PREMIUM).length)console.warn('Premium vehicle measured profiles incomplete; using built-in authored model specs');
    premiumManifestErrors=(m.errors||[]).map(e=>e.model+': '+e.error);
    vehicleManifests.premium=m;
    const files=new Set((m.files||[]).filter(f=>isPremium(f.model)&&[0,1].includes(f.lod)&&f.file===f.model+'-lod'+f.lod+'-png.glb').map(f=>f.file));
@@ -754,8 +757,7 @@ async function template(kind,lod,premium=false){
     gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await r.arrayBuffer(),'');
    }
    const textureMode=gltf.scene.userData.textureMode||'PNG';
-   const profile=premium?premiumProfiles.get(kind):null;
-   if(premium&&!profile)throw Error('Missing measured model profile: '+kind);
+   const profile=premium?(premiumProfiles.get(kind)||null):null;
    const result=normalizeVehicleTemplate(gltf.scene,premium?kind:null,profile);
    result.userData.textureMode=textureMode;console.info('Traffic model loaded:',name,textureMode);return result;
   })().catch(error=>{console.warn('Traffic model',key,error.message||error);return null;});
