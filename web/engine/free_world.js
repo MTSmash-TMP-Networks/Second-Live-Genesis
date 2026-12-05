@@ -52,10 +52,12 @@ export function validSceneIndex(packet,count){
 // snapshots: live HP/door edits still read the current geometry from rows.
 const candidateIndexCache=new WeakMap();
 export function sceneCandidates(rows,minX,minZ,maxX,maxZ){
- const p=rows.spatial;if(!p||![minX,minZ,maxX,maxZ].every(Number.isFinite))return rows;
+ const p=rows.spatial;
+ const activeRows=()=>{if(!rows.some(r=>r.collisionInactive))return rows;const active=rows.filter(r=>!r.collisionInactive);active.terrain=rows.terrain;return active;};
+ if(!p||![minX,minZ,maxX,maxZ].every(Number.isFinite))return activeRows();
  const x0=Math.floor(minX/p.cellSize),x1=Math.floor(maxX/p.cellSize),z0=Math.floor(minZ/p.cellSize),z1=Math.floor(maxZ/p.cellSize);
  // Preserve full-scene fallback, correct near-edge queries and source order.
- if(x1<x0||z1<z0||(x1-x0+1)*(z1-z0+1)>64)return rows;
+ if(x1<x0||z1<z0||(x1-x0+1)*(z1-z0+1)>64)return activeRows();
  let cache=candidateIndexCache.get(rows);
  if(!cache||cache.packet!==p||cache.cells!==p.cells||cache.epoch!==p.epoch||cache.count!==rows.length){
   cache={packet:p,cells:p.cells,epoch:p.epoch,count:rows.length,queries:new Map()};
@@ -78,7 +80,7 @@ export function sceneCandidates(rows,minX,minZ,maxX,maxZ){
   cache.queries.delete(key);
   cache.queries.set(key,indices);
  }
- const result=indices.map(i=>rows[i]);result.terrain=rows.terrain;return result;
+ const result=indices.map(i=>rows[i]).filter(r=>r&&!r.collisionInactive);result.terrain=rows.terrain;return result;
 }
 export function freeNearbyObstacles(rows,x,z,radius){return sceneCandidates(rows,x-radius,z-radius,x+radius,z+radius);}
 export function freeRay(origin,direction,blocks,limit=layout.reach,includeDestroyed=false,terrain=blocks.terrain){
