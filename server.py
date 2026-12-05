@@ -495,6 +495,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     client_perf_keys = {
         'session','seq','kind','clientAt','frameMs','rawMs','trafficMs','actorsMs',
         'skyMs','renderMs','mapMs','fps','profile','frameLimit','frameSkipped',
+        'frameMode','effectiveRate','focused','playing','hidden','previousFrameMs',
+        'previousSubmitMs','shadowPass','previousShadowPass','textureDelta','geometryDelta',
+        'clientSnapshotApplyMs','clientSnapshotApplyPeakMs','clientSnapshotApplyAgeMs',
+        'collisionIndexBuilds','collisionEpoch','vehicleLoads','longTaskSupported',
         'vehicle','speedKph','throttle','steer','handbrake','hp','condition',
         'impactSeq','blocked','nearCars','nearNpcs','activeCars','activeNpcs',
         'drawCalls','triangles','textures','geometries','submitMs','physicsWorkerMs',

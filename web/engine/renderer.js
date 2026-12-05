@@ -820,8 +820,13 @@ export class RoomRenderer {
      info.autoReset=false;info.reset();
      try{this.renderer.render(scene,this.camera);}
      finally{info.autoReset=autoReset;}
+     const previous=this.worldStats;
      this.worldStats={submitMs:performance.now()-start,calls:info.render.calls,triangles:info.render.triangles,
-      geometries:info.memory.geometries,textures:info.memory.textures,width:this.renderer.domElement.width,height:this.renderer.domElement.height};
+      geometries:info.memory.geometries,textures:info.memory.textures,width:this.renderer.domElement.width,height:this.renderer.domElement.height,
+      shadowPass:!!worldScene.userData.worldShadowPending,
+      textureDelta:previous?Math.max(0,info.memory.textures-previous.textures):0,
+      geometryDelta:previous?Math.max(0,info.memory.geometries-previous.geometries):0,
+      previousSubmitMs:previous?.submitMs||0,previousShadowPass:!!previous?.shadowPass};
     }else this.renderer.render(scene,this.camera);
   }
 }

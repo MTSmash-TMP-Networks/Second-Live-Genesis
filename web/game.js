@@ -22,6 +22,7 @@ let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,free
 let roomWorld=null,roomWorldPending=null,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
 let roomWindowPending=null,roomWindowAt=-Infinity,roomViewEpoch=0,roomClockError='',roomWindowError='',roomStatusAt=-Infinity;
 let freePerf=null,performanceHudOn=false,performanceHudAt=-Infinity,freeRequestMs=0,freePeaks={},freeLast={};
+let clientSnapshotApplyMs=0,clientSnapshotApplyPeakMs=0,clientSnapshotApplyAt=-Infinity,clientPreviousFrameMs=0;
 const clientPerfSession=(globalThis.crypto?.randomUUID?.()||String(Date.now())+'-'+Math.random().toString(16).slice(2)).slice(0,48);
 let clientPerfSeq=0,clientPerfAt=-Infinity,clientPerfStallAt=-Infinity,clientPerfSending=0;
 function clientBrowserLabel(){
@@ -41,7 +42,15 @@ function clientPerformanceSnapshot(kind,frameMs=0,extra={}){
   trafficMs:+(freeLast.traffic||0).toFixed(2),actorsMs:+(freeLast.actors||0).toFixed(2),
   skyMs:+(freeLast.sky||0).toFixed(2),renderMs:+(freeLast.render||0).toFixed(2),mapMs:+(freeLast.map||0).toFixed(2),
   fps:+(freePerf?.fps||0).toFixed(1),profile:freePerf?.profile?.name||'',
-  frameLimit,frameSkipped:framePacer.skipped,
+  frameLimit,frameSkipped:framePacer.skipped,frameMode:String(framePacer.mode||''),effectiveRate:Number(framePacer.effectiveRate||0),
+  focused:document.hasFocus(),playing:canPlay(),hidden:document.hidden,
+  previousFrameMs:+clientPreviousFrameMs.toFixed(2),previousSubmitMs:+(stats.previousSubmitMs||0).toFixed(2),
+  shadowPass:!!stats.shadowPass,previousShadowPass:!!stats.previousShadowPass,
+  textureDelta:Number(stats.textureDelta||0),geometryDelta:Number(stats.geometryDelta||0),
+  clientSnapshotApplyMs:+clientSnapshotApplyMs.toFixed(2),clientSnapshotApplyPeakMs:+clientSnapshotApplyPeakMs.toFixed(2),
+  clientSnapshotApplyAgeMs:Number.isFinite(clientSnapshotApplyAt)?Math.round(performance.now()-clientSnapshotApplyAt):0,
+  collisionIndexBuilds:Number(view?.traffic?.predictionIndexBuilds||0),collisionEpoch:Number(s?.collisionPacket?.epoch??-1),
+  vehicleLoads:Number(view?.traffic?.loadPending||0),longTaskSupported:mainThreadStalls.supported,
   vehicle:String(s?.vehicle||''),speedKph:+(Math.abs(own?.speed||0)*3.6).toFixed(1),
   throttle:+(input[0]||0).toFixed(3),steer:+(input[1]||0).toFixed(3),handbrake:s?.vehicle?freeHandbrake():false,
   hp:Number(own?.hp??0),condition:String(own?.condition||''),impactSeq:Number(own?.impactSeq??0),blocked:!!(own?.blocked||view?.traffic?.workerBlocked),
@@ -84,11 +93,21 @@ function sendClientPerformance(kind,frameMs=0,extra={}){
 }
 function sampleClientPerformance(now,frameMs){
  if(!freeState)return;
+ const active=framePacer.mode==='play'||framePacer.mode==='xr';
  const recentLong=mainThreadStalls.lastAt>0&&now-mainThreadStalls.lastAt<500?mainThreadStalls.lastMs:0;
  const stall=Math.max(frameMs,framePacer.rawMs||0,recentLong);
- if(stall>=50&&now-clientPerfStallAt>=250){clientPerfStallAt=now;sendClientPerformance('stall',frameMs);}
- const interval=freeState.vehicle?1000:5000;
- if(now-clientPerfAt>=interval){clientPerfAt=now;sendClientPerformance(freeState.vehicle?'drive':'world-heartbeat',frameMs);}
+ const interval=active&&freeState.vehicle?1000:5000;
+ // An intentionally paced 20 FPS background/menu frame is not a stall.
+ // Keep active driving measurements prominent instead of flooding Docker
+ // with four false-positive stall reports each second after tab blur.
+ if(stall>=(active?50:120)&&now-clientPerfStallAt>=250){
+  clientPerfStallAt=now;clientPerfAt=now;
+  sendClientPerformance(active?'active-stall':'idle-stall',frameMs);
+ }else if(now-clientPerfAt>=interval){
+  clientPerfAt=now;
+  sendClientPerformance(active?(freeState.vehicle?'drive':'world-heartbeat'):'paused-heartbeat',frameMs);
+ }
+ clientPreviousFrameMs=frameMs;
 }
 // Browser freezes may occur outside the rAF loop during asset import or
 // network snapshot delivery. Track real tasks >=50ms separately from FPS.
@@ -1550,7 +1569,12 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  freeView.traffic.setPrediction(result.drivePrediction||null,s.lastOK);
  if(result.notice)$('notice').textContent=result.notice;
  if(initial||vehicleChanged||seatChanged||snapshotStart-(s.hudAt??-Infinity)>=150){s.hudAt=snapshotStart;updateWorldStatus();updateFreeUI();}
- if(!initial)freePhasePeak('snapshot',snapshotStart);
+ if(!initial){
+  clientSnapshotApplyMs=performance.now()-snapshotStart;
+  clientSnapshotApplyPeakMs=Math.max(clientSnapshotApplyPeakMs,clientSnapshotApplyMs);
+  clientSnapshotApplyAt=performance.now();
+  freePhasePeak('snapshot',snapshotStart);
+ }
 }
 async function prepareWorldSnapshot(hall,signal){
  const controller=new AbortController(),cancel=()=>controller.abort(),timer=setTimeout(()=>controller.abort(),20000);
@@ -1651,7 +1675,7 @@ async function enterFreeWorld(){
   joined=true;
   lobbyState=null;resetHotelViews();renderer.lobby.clear();resetGreeting();chooseWeapon('none');
   resetRoomWindow(true);
-  freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;freePeaks={};
+  freePerf=new WorldPerformance(renderer.quality==='1k'||mobile?1:2);freeView.setPerformance(freePerf.profile);performanceHudAt=-Infinity;freePeaks={};clientSnapshotApplyMs=0;clientSnapshotApplyPeakMs=0;clientSnapshotApplyAt=-Infinity;clientPreviousFrameMs=0;clientPerfAt=-Infinity;clientPerfStallAt=-Infinity;
   freeState={lease:result.lease,life:0,blocks:[],peers:[],scenery:[],npcs:[],npcShots:new Map(),textures:[],revision:-1,online:1,hp:100,score:0,lastOK:performance.now(),pending:null,editing:false};
   freeHeld=null;freeSize=2;freeShape='cube';freeTexture=null;freeModelSource=null;freeLibrary=[];freeLibraryKey='';freeHintUntil=performance.now()+4000;freeNoticeUntil=0;freeLastNotice='';document.body.classList.remove('free-armed');
   document.body.classList.add('free-playing');$('free-hud').hidden=false;
