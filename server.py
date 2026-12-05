@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import copy
 import io
 import ipaddress
 import binascii
@@ -37,7 +36,7 @@ from village_maintenance import NavigationWorkers, available_cpu_count, configur
 from village_assets import VillageAssetStore, MAX_ZIP as MAX_VILLAGE_ZIP
 from village_structure import load_native_buildings
 from world_socket import WorldSocket, SocketProtocolError, accept_key, MAX_MESSAGE as MAX_WORLD_MESSAGE
-from world_sync import SPARSE_FIELDS, WorldSyncChannel, WorldInterest
+from world_sync import WorldSyncChannel, WorldInterest
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -770,40 +769,25 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         # dictionaries may change during the next 20Hz tick.
                         # Each connection owns its own interest and delta state.
                         started = time.perf_counter()
-                        snapshot_revision = None
                         with free_world.lock:
                             lock_wait_ms=(time.perf_counter()-started)*1000.
                             result = free_world.request(player, {**data, **channel.hints})
                             lease = requested_lease
                             snapshot = 'revision' in result and 'position' in result
+                            world_ms=(time.perf_counter()-started)*1000.
                             if snapshot:
-                                snapshot_revision = result.get('revision')
-                                # Freeze only the small/high-frequency state while
-                                # holding the authoritative lock. The old blanket
-                                # deepcopy also traversed terrain, hospital and
-                                # scene collision trees here and could block
-                                # steering for almost a full second.
-                                result = {key:(value if key in SPARSE_FIELDS else copy.deepcopy(value))
-                                          for key,value in result.items()}
-                        world_ms = (time.perf_counter()-started)*1000.
+                                # Capture one consistent immutable baseline.
+                                # Large unchanged station/collision data are
+                                # already frozen in the shared world cache;
+                                # only changed rows and compact live state
+                                # are detached here. No recursive full-world
+                                # deepcopy, race/retry or per-client clone.
+                                result=free_world.freeze_transport_snapshot(result)
+                        frozen_ms=(time.perf_counter()-started)*1000.
                         if snapshot:
-                            # Sparse world components are revision cached and may
-                            # be large. Copy them outside the gameplay lock so
-                            # drive/walk/shot packets keep flowing. If a structural
-                            # revision landed while copying, an established delta
-                            # channel simply keeps its previous sparse baseline and
-                            # requests the new revision on the next observe.
-                            for key in SPARSE_FIELDS:
-                                if key in result:result[key]=copy.deepcopy(result[key])
-                            with free_world.lock:
-                                sparse_stable=free_world.revision==snapshot_revision
-                            if not sparse_stable and channel.sequence:
-                                for key in SPARSE_FIELDS:result.pop(key,None)
-                            frozen_ms=(time.perf_counter()-started)*1000.
                             result=interest.filter(result,now,scoped=data.get('view')=='scope')
-                            value=channel.encode(result,message.get('ack'))
+                            value=channel.encode(result,message.get('ack'),detached=True)
                         else:
-                            frozen_ms=world_ms
                             value=result
                         compute_ms=(time.perf_counter()-started)*1000.
                         wire_bytes=wire.send_json({'id': ident, 'ok': True, 'result': value}, compress=snapshot)
@@ -1160,12 +1144,15 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             profile=accounts.profile(player)
                             if op=='enter':
                                 lobby.take_free(player,data.get('lease'))
-                                return free_world.enter(player,profile)
+                                with free_world.lock:
+                                    return free_world.freeze_transport_snapshot(free_world.enter(player,profile))
                             free_world.request(player,data)
                             result=lobby.return_free(player,profile,accounts.directory())
                             result['facades']=facades.snapshot()
                             return result
-                    return free_world.request(player,data)
+                    with free_world.lock:
+                        result=free_world.request(player,data)
+                        return free_world.freeze_transport_snapshot(result) if 'revision' in result and 'position' in result else result
                 http_started=time.perf_counter()
                 self.capture_reply(free_action)
                 http_ms=(time.perf_counter()-http_started)*1000.

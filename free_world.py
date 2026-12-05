@@ -3,6 +3,7 @@ import hashlib,json,math,secrets,sqlite3,threading,time,logging
 from contextlib import closing
 from collections import deque
 from world_impact_store import ImpactPersistence
+from world_sync import WorldSnapshotCache
 from pathlib import Path
 from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
@@ -288,6 +289,17 @@ class FreeWorld:
         self.village.event=VillageEvent(self)
         self.medical.install_interior_staff(self.clock())
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
+        self._transport_snapshots=WorldSnapshotCache()
+
+    def invalidate_station_snapshot(self,service,parts=(),module=None):
+        cache=getattr(self,'_transport_snapshots',None)
+        if cache is not None:
+            cache.invalidate_station('hospital' if service is self.medical else 'serviceStation',parts,module)
+
+    def freeze_transport_snapshot(self,snapshot):
+        # Called under the world lock. All clients share immutable sparse
+        # references; only dirty rows and compact live state are detached.
+        return self._transport_snapshots.capture(snapshot)
 
     def save_day_offset(self,offset):
         with closing(sqlite3.connect(self.path)) as db,db:
@@ -496,8 +508,11 @@ class FreeWorld:
         # If any unrelated structural change already made the packet stale,
         # do not advance its revision: the next snapshot must rebuild it.
         cached=self._scene_packet is not None and self._scene_revision==self.revision
+        solid_key=(self.revision,self.village.door_revision)
+        solid_cached=getattr(self,'_solid_key',None)==solid_key and getattr(self,'_solid_index',None) is not None
         self.revision+=1
         if cached:self._scene_revision=self.revision
+        if solid_cached:self._solid_key=(self.revision,self.village.door_revision)
 
     def _ensure_impact_writer(self):
         # Only production FreeWorld instances have the initialized ID counter.

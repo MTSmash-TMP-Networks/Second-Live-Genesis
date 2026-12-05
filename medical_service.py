@@ -360,6 +360,8 @@ class MedicalService:
         # Invalidate the shared ray/vehicle broad phase before the next hit.
         damage=getattr(self.world,'service_damage',None)
         if damage is not None:damage._hit_topology=None
+        invalidate=getattr(self.world,'invalidate_station_snapshot',None)
+        if invalidate:invalidate(self,(p['id'] for p in item.get('parts',())),item['id'])
         self.world.revision+=1
         return True
 

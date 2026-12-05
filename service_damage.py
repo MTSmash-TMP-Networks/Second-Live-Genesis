@@ -118,6 +118,8 @@ class ServiceDamage:
                             'strength':min(2.,max(.5,damage/40.))}
         else:part.pop('impact',None)
         self.repair_due[part['id']]=now+BUILDING_REPAIR_DELAY
+        invalidate=getattr(self.world,'invalidate_station_snapshot',None)
+        if invalidate:invalidate(service,(part['id'],))
         if persist:self.save(service,[part])
         if old_hp>0 and part['hp']>0:self.world.visual_revision()
         else:self.world.revision+=1
@@ -195,6 +197,8 @@ class ServiceDamage:
             p.update(hp=100,stage=0)
             p.pop('impact',None)
             self.repair_due.pop(p['id'],None)
+        invalidate=getattr(self.world,'invalidate_station_snapshot',None)
+        if invalidate:invalidate(service,(p['id'] for p in changed))
         self.save(service,changed)
         self.world.clear_impacts([p['id'] for p in changed]);self.world.revision+=1
         return True
