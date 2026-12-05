@@ -155,7 +155,8 @@ for(const [i,overlay] of [
  for(let j=0;j<rig.nodes.length;j++){
   const n=rig.nodes[j],p=expected[j];
   assert.ok(n.position.distanceTo(new THREE.Vector3(...p.slice(0,3)))<2e-5,'worker interaction position '+i+'/'+j);
-  assert.ok(n.quaternion.angleTo(new THREE.Quaternion(...p.slice(3)))<3e-4,'worker interaction rotation '+i+'/'+j);
+  const angle=n.quaternion.clone().normalize().angleTo(new THREE.Quaternion(...p.slice(3)).normalize());
+  assert.ok(angle<2e-5,'worker interaction rotation '+i+'/'+j+' '+n.name+' angle '+angle+' expected '+JSON.stringify(p.slice(3))+' actual '+JSON.stringify(n.quaternion.toArray()));
  }
  assert.ok(result.overlay.changed.length>0,'complex pose is not silently discarded');
 }
