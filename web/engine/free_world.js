@@ -784,18 +784,23 @@ export class FreeWorldView{
    const seated=p.seat?{kind:'sit',hip:p.seat.hip}:null;
    const lookYaw=p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0;
    const doActivity=p.slot<0&&!p.weapon&&hitAge>=.55;
-   const overlay={key:JSON.stringify(['live',seated,p.weapon||null,hitAge<.55?a.hitAt:null,a.hitZone,reaction.legs,p.activity||null]),seat:seated,weapon:p.weapon||null,lookYaw,reaction,doActivity,activity:p.activity};
+   const activeActivity=doActivity&&(!moving&&['visit','browse','cafe','talk','purchase','checkout','barista','repair'].includes(p.activity)||(g.userData.villageActivityWeight||0)>=.001);
+   // Ordinary walking stays on the much smaller gait-only worker packet.
+   // Send a skeleton hierarchy only for actual interactions or injuries.
+   const complex=!!(seated||p.weapon||hitAge<.55||reaction.legs.length||activeActivity);
+   const overlay=complex?{key:JSON.stringify(['live',seated,p.weapon||null,hitAge<.55?a.hitAt:null,a.hitZone,reaction.legs,p.activity||null]),seat:seated,weapon:p.weapon||null,lookYaw,reaction,doActivity,activity:p.activity}:null;
    const offloaded=p.slot<0&&sampleNpc(g,animationDt,moving,overlay);
    if(!offloaded){
     if(p.slot>=0)this.npcGait?.invalidate(g);
     resetRoomAvatarPose(g);animateCharacter(g,animationDt,moving,p.stance);
     if(seated||p.weapon)applyRoomAvatarPose(g,seated,seated?null:p.weapon,lookYaw);
     applyVillageNpcReaction(g,reaction);
+    if(p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
     if(doActivity)applyVillageActivity(g,p.activity,moving,animationDt);
     if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
    }
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
-   if(p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
+   if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
    syncAvatarWounds(g,p.wounds);
    this.peerShadow(a,distance);
    recordPose(p,poseStart);
