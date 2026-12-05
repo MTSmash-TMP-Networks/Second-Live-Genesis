@@ -19,7 +19,7 @@ function assetManifest(path){
  const first=path.slice(POLY.length).split('/')[0];return POLY+(POLY_FOLDERS.has(first)?first+'/':'')+'manifest.json';
 }
 function assetManifestEntries(path,doc){
- let records=doc?.files,base=path.slice(0,path.lastIndexOf('/')+1),git=false;
+ let records=Array.isArray(doc?.files)?[...doc.files,...(Array.isArray(doc.compressed_files)?doc.compressed_files:[])]:doc?.files,base=path.slice(0,path.lastIndexOf('/')+1),git=false;
  if(path===AVATAR_MANIFEST){records=[...(doc?.models||[]),doc?.lighting];base=AVATARS;git=true;}
  else if(path===AVATARS+'npc-overrides.json')records=doc?.models;
  else if(path===AUDIO+'manifest.json')records=Object.values(doc?.assets||{});
