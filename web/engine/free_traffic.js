@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
 import {fitBuildingShell,fitOriginalBuilding,alignFlatbed,visibleModelBounds,mountNativeDoors,poseNativeDoors,excavatorRig,poseExcavator} from './model_fit.js';
@@ -38,6 +39,26 @@ const PREMIUM=Object.freeze({
 const isPremium=model=>Object.hasOwn(PREMIUM,model);
 let premiumManifestPromise,premiumManifestAt=-Infinity;
 let premiumManifestErrors=[],premiumProfiles=new Map();
+const compressedVehicles={premium:new Map(),legacy:new Map()};
+let vehicleKtxLoader=null,vehicleKtxRenderer=null,vehicleKtxUnavailable=false;
+export function configureVehicleTextureCompression(renderer){
+ if(typeof window==='undefined'||vehicleKtxRenderer===renderer)return;
+ vehicleKtxLoader?.dispose();vehicleKtxLoader=null;vehicleKtxRenderer=renderer;vehicleKtxUnavailable=false;
+ if(typeof Worker==='undefined'||typeof WebAssembly==='undefined')return;
+ try{
+  const supported=['WEBGL_compressed_texture_astc','WEBGL_compressed_texture_etc','WEBGL_compressed_texture_s3tc','EXT_texture_compression_bptc'].some(key=>renderer.extensions.has(key));
+  if(supported)vehicleKtxLoader=new KTX2Loader().setTranscoderPath('/engine/basis/').setWorkerLimit(1).detectSupport(renderer);
+ }catch(error){console.warn('Vehicle GPU texture compression unavailable:',error.message||error);}
+}
+function noteCompressedVehicleFiles(manifest,premium){
+ const map=compressedVehicles[premium?'premium':'legacy'];map.clear();
+ const primary=new Map((manifest.files||[]).map(r=>[r.file,r]));
+ for(const row of manifest.compressed_files||[]){
+  const file=row.fallback,original=primary.get(file);
+  if(!original||typeof file!=='string'||!file.endsWith('-png.glb')||row.file!==file.replace(/-png\\.glb$/,'-ktx2.glb')||row.sha256!==original.source_sha256||!/^[a-f0-9]{64}$/.test(row.sha256)||!Number.isSafeInteger(row.bytes)||row.bytes<=0)continue;
+  map.set(file,row);
+ }
+}
 export function premiumModelDiagnostics(){return premiumManifestErrors.slice();}
 function premiumFiles(){
  if(!premiumManifestPromise||performance.now()-premiumManifestAt>=30000){premiumManifestAt=performance.now();premiumManifestPromise=fetch('/assets/polyhaven/premium-vehicles/manifest.json',{cache:'no-store'}).then(r=>{
@@ -46,6 +67,7 @@ function premiumFiles(){
    premiumProfiles=new Map(Object.entries(m.profiles||{}).filter(([id,p])=>isPremium(id)&&validVehicleProfile(p)));
    if(premiumProfiles.size!==Object.keys(PREMIUM).length)throw Error('Missing measured primary vehicle profiles');
    premiumManifestErrors=(m.errors||[]).map(e=>e.model+': '+e.error);
+   noteCompressedVehicleFiles(m,true);
    const files=new Set((m.files||[]).filter(f=>isPremium(f.model)&&[0,1].includes(f.lod)&&f.file===f.model+'-lod'+f.lod+'-png.glb').map(f=>f.file));
    console.info('Premium vehicles:',files.size,'/ 10 local assets');return files;
   });
@@ -96,6 +118,7 @@ function releaseVehicleSource(resources){
 let manifestPromise,manifestAt=-Infinity;
 function availableModels(){
  if(!manifestPromise||performance.now()-manifestAt>=30000){manifestAt=performance.now();manifestPromise=fetch('/assets/polyhaven/vehicles/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('vehicle manifest unavailable');return r.json();}).then(m=>{
+  noteCompressedVehicleFiles(m,false);
   const files=new Set((m.files||[]).filter(f=>/^(sedan|hatchback|suv|taxi)-lod[012]-png\.glb$/.test(f.file||'')).map(f=>f.file));
   console.info('Traffic source models ready:',files.size,'/ 12');return files;
  }).catch(e=>{console.warn('Traffic manifest:',e.message||e);return null;});}
@@ -739,13 +762,26 @@ async function template(kind,lod,premium=false){
    const name=kind+'-lod'+lod+'-png.glb';
    const available=await (premium?premiumFiles():availableModels());
    if(available&&!available.has(name))return null;
-   const r=await fetch('/assets/polyhaven/'+(premium?'premium-vehicles/':'vehicles/')+name);
-   if(!r.ok)throw Error('vehicle unavailable');
-   const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await r.arrayBuffer(),'');
+   const base='/assets/polyhaven/'+(premium?'premium-vehicles/':'vehicles/');
+   const compressed=compressedVehicles[premium?'premium':'legacy'].get(name);
+   let gltf=null,textureMode='PNG';
+   if(compressed&&vehicleKtxLoader&&!vehicleKtxUnavailable){
+    try{
+     const r=await fetch(base+compressed.file+'?v='+compressed.sha256.slice(0,12));
+     if(!r.ok)throw Error('Compressed vehicle HTTP '+r.status);
+     const raw=await r.arrayBuffer();if(raw.byteLength!==compressed.bytes)throw Error('Compressed vehicle length mismatch');
+     gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setKTX2Loader(vehicleKtxLoader).parseAsync(raw,'');
+     textureMode='KTX2';
+    }catch(error){vehicleKtxUnavailable=true;console.warn('Vehicle KTX2 fallback to PNG:',error.message||error);}
+   }
+   if(!gltf){
+    const r=await fetch(base+name);if(!r.ok)throw Error('vehicle unavailable');
+    gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await r.arrayBuffer(),'');
+   }
    const profile=premium?premiumProfiles.get(kind):null;
    if(premium&&!profile)throw Error('Missing measured model profile: '+kind);
    const result=normalizeVehicleTemplate(gltf.scene,premium?kind:null,profile);
-   console.info('Traffic model loaded:',name);return result;
+   result.userData.textureMode=textureMode;console.info('Traffic model loaded:',name,textureMode);return result;
   })().catch(error=>{console.warn('Traffic model',key,error.message||error);return null;});
   templates.set(key,job);
   job.then(result=>{if(!result&&templates.get(key)===job){templates.delete(key);templateFailures.set(key,performance.now()+30000);}else if(result)templateFailures.delete(key);});
@@ -870,7 +906,7 @@ export function createImportedVehicle(templateRoot,row){
  // wheel positions so left/right cannot invert after model normalization.
  for(let i=0;i<wheels.length;i++)if(suspensionRig[i]){wheels[i].slot=suspensionRig[i].slot;wheels[i].front=wheels[i].slot<2;}
  root.userData.ownedMaterials=owned;
- return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,repairMarker,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator,sourceResources:retainVehicleSource(templateRoot)};
+ return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,repairMarker,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator,sourceResources:retainVehicleSource(templateRoot),textureMode:templateRoot.userData.textureMode||'PNG'};
 }
 // A failed tire is a different topology, not a smaller wheel. Keep the
 // authored metal hub, spokes, brake and rim at their original dimensions.
