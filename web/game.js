@@ -67,8 +67,9 @@ function updatePerformanceHud(now,jsMs){
   'Spitzen seit Eintritt (ms): Verkehr '+(freePeaks.traffic||0).toFixed(1)+' | NPC/Welt '+(freePeaks.actors||0).toFixed(1)+' | Wetter/Licht '+(freePeaks.sky||0).toFixed(1),
   'Lokale Fahrzeugvorhersage: letzter Frame '+(freeView.traffic.predictionLastMs||0).toFixed(1)+' ms | Spitze '+(freeView.traffic.predictionPeakMs||0).toFixed(1)+
     ' ms | Geometriechecks '+(freeView.traffic.predictionExact||0)+' | Sweeps '+(freeView.traffic.predictionQueries||0)+
-    ' | Kollision-Cache '+(freeView.traffic.prediction?.contactReuses||0)+' | Geometrie-Teile '+(freeView.traffic.predictionObstacles?.leafCount||0)+' | Neuaufbau '+(freeView.traffic.predictionIndexBuilds||0)+
+    ' | Kollision-Cache '+(freeView.traffic.workerContactReuses||freeView.traffic.prediction?.contactReuses||0)+' | Geometrie-Teile '+(freeView.traffic.predictionObstacles?.leafCount||0)+' | Neuaufbau '+(freeView.traffic.predictionIndexBuilds||0)+
     ' | Zustand '+(freeView.traffic.ownRenderMode||'–'),
+  'Physics-Worker: '+(freeView.traffic.workerPhysics?.error|| (freeView.traffic.workerPhysics?.ready?'bereit':'Start'))+' | Rechenzeit '+(freeView.traffic.workerPhysicsMs||0).toFixed(1)+' ms | Sweeps '+(freeView.traffic.workerPhysicsQueries||0)+' | Exakt '+(freeView.traffic.workerPhysicsExact||0),
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
   // Distinguish the expensive physical collider pass from browser/GPU
@@ -87,6 +88,7 @@ function updatePerformanceHud(now,jsMs){
   'Distanz/Wartend: '+visiblePeers.filter(a=>!a.g.userData.realisticStatus).length+' | Ladefehler (alle): '+failed.length,
   ...(failed.length?['Avatarfehler: '+(failed[0].g.userData.realisticError||'Unbekannt')]:[]),
   'Fahrzeuge: '+activeCars+'/'+cars.length+' | Originalmodelle: '+cars.filter(a=>a.root.visible&&a.model.premium).length+' | Import: '+cars.filter(a=>a.root.visible&&a.model.nativeLights&&!a.model.premium).length+' | LOD0: '+cars.filter(a=>a.root.visible&&a.lod===0).length+' | LOD1: '+cars.filter(a=>a.root.visible&&a.lod===1).length,
+  'GPU-Texturen: KTX2 '+cars.filter(a=>a.model.textureMode==='KTX2').length+' | PNG '+cars.filter(a=>a.model.textureMode==='PNG').length,
   'Auto-GLB lädt: '+cars.filter(a=>a.loadStatus==='loading').length+' | Distanzproxy: '+cars.filter(a=>a.loadStatus==='distance').length+' | Fehler: '+cars.filter(a=>a.loadStatus==='fallback').length,
   ...cars.filter(a=>a.root.visible&&a.loadError).map(a=>a.row.id+' '+a.row.assetModel+': '+a.loadError),
   'NPC-Quellen: Lizenzmodelle '+visiblePeers.filter(a=>a.g.userData.realisticSource==='licensed-custom').length+' | Rocketbox '+visiblePeers.filter(a=>a.g.userData.realisticSource==='Rocketbox').length,
