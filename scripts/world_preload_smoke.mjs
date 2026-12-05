@@ -22,6 +22,19 @@ assert.ok(plan.some(a=>a.url.endsWith('workshop-png.glb?v='+ 'f'.repeat(12))));
 assert.ok(plan.some(a=>a.url==='/assets/polyhaven/vehicles/taxi-lod0-png.glb'));
 assert.ok(plan.some(a=>a.url==='/assets/polyhaven/nature/grass.jpg'&&a.bytes===17));
 assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away world assets must not block spawn');
+{
+ const hash='a'.repeat(64),record={file:'house-a-png.glb',bytes:24,sha256:'b'.repeat(64),source_sha256:hash},variant={file:'house-a-ktx2.glb',fallback:record.file,bytes:20,sha256:hash};
+ const extended={...manifests,world:{files:[record,...manifests.world.files.slice(1)],compressed_files:[variant]},vehicles:{files:[{file:'taxi-lod1-png.glb',bytes:21},...manifests.vehicles.files]}};
+ const selected=buildWorldAssetPlan(snapshot,extended,{preferCompressed:true});
+ const house=selected.find(a=>a.label==='house-a');
+ assert.match(house.url,/house-a-ktx2/);assert.match(house.fallback.url,/house-a-png/);
+ assert.ok(selected.some(a=>a.url.endsWith('taxi-lod1-png.glb')));
+ const requests=[],preloader=new WorldPreloader({fetcher:async url=>{
+  requests.push(url);return url===house.url?new Response('not available',{status:404}):new Response(new Uint8Array(house.fallback.bytes));
+ }});
+ await preloader.download([house]);assert.deepEqual(requests,[house.url,house.fallback.url]);
+ assert.equal(preloader.completed.get(house.fallback.url),24);
+}
 assert.throws(()=>buildWorldAssetPlan(snapshot,{...manifests,service:{files:[]}}),/Originalmodell fehlt/);
 for(const bad of ['https://outside.invalid/model.glb','/api/account','/assets/polyhaven/../private','/assets/polyhaven/%2e%2e/%2e%2e/private','//outside.invalid/a','/assets/polyhaven/a\\b'])assert.equal(localAssetURL(bad),null);
 const bounded=backgroundAssetPlan([{url:'large',bytes:33*1024*1024},{url:'one',bytes:20*1024*1024},{url:'two',bytes:12*1024*1024},{url:'overflow',bytes:1},{url:'unknown',bytes:null}]);
