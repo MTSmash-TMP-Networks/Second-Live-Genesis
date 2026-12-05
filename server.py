@@ -503,7 +503,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         'npcPoseBudget','visualApplied','visualSkipped','serverSimMs','serverNpcMs',
         'serverTrafficMs','serverSeparationMs','snapshotMs','controlRtt',
         'worldRequestMs','decodeMs','snapshotKiB','mainStalls','mainPeakMs',
-        'mainLastMs','heapUsedMiB','heapTotalMiB','browser'
+        'mainLastMs','heapUsedMiB','heapTotalMiB','browser','networkMode',
+        'socketTimeouts','socketFailures','fastSocketTimeouts','fastSocketFailures',
+        'pendingWorld','queuedSnapshots','transportError','worldAction',
+        'worldError','worldStatus'
     }
 
     def record_client_performance(data):
@@ -790,9 +793,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     except (OSError, sqlite3.Error):
                         wire.send_json({'id': ident, 'ok': False, 'status': 503, 'error': 'Lokaler Datenspeicher nicht verfuegbar'})
             except SocketProtocolError as exc:
+                print('SL-WORLD '+json.dumps({'transport':'websocket','event':'protocol-close','code':exc.code,'error':str(exc)[:160]},separators=(',',':')),flush=True)
                 if wire:wire.close(exc.code)
-            except (OSError, EOFError):
-                pass
+            except (OSError, EOFError) as exc:
+                print('SL-WORLD '+json.dumps({'transport':'websocket','event':'disconnect','error':type(exc).__name__},separators=(',',':')),flush=True)
             finally:
                 with world_sockets_lock:world_sockets.discard(self.connection)
                 world_socket_slots.release()
@@ -1122,7 +1126,12 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             result['facades']=facades.snapshot()
                             return result
                     return free_world.request(player,data)
-                self.capture_reply(free_action);return
+                http_started=time.perf_counter()
+                self.capture_reply(free_action)
+                http_ms=(time.perf_counter()-http_started)*1000.
+                if http_ms>=150.:
+                    print('SL-WORLD '+json.dumps({'transport':'http','ms':round(http_ms,1)},separators=(',',':')),flush=True)
+                return
             if path in ("/api/room-models","/api/room-models/upload"):
                 # Uploads and model mutations are authenticated, same-origin and private.
                 self.close_connection=True
