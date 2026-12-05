@@ -70,6 +70,7 @@ function updatePerformanceHud(now,jsMs){
     ' | Kollision-Cache '+(freeView.traffic.workerContactReuses||freeView.traffic.prediction?.contactReuses||0)+' | Geometrie-Teile '+(freeView.traffic.predictionObstacles?.leafCount||0)+' | Neuaufbau '+(freeView.traffic.predictionIndexBuilds||0)+
     ' | Zustand '+(freeView.traffic.ownRenderMode||'–'),
   'Physics-Worker: '+(freeView.traffic.workerPhysics?.error|| (freeView.traffic.workerPhysics?.ready?'bereit':'Start'))+' | Rechenzeit '+(freeView.traffic.workerPhysicsMs||0).toFixed(1)+' ms | Sweeps '+(freeView.traffic.workerPhysicsQueries||0)+' | Exakt '+(freeView.traffic.workerPhysicsExact||0),
+  'NPC-Worker: '+(freeView.npcGait?.error||(freeView.npcGait?.ready?'bereit':'Start / nicht benötigt'))+' | Posen '+(freeView.npcGait?.lastCount||0)+' | Rechenzeit '+(freeView.npcGait?.lastMs||0).toFixed(1)+' ms',
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
   // Distinguish the expensive physical collider pass from browser/GPU
