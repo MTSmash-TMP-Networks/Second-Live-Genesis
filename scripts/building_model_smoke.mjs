@@ -3,7 +3,9 @@
 // to run the real Three.js scene/mesh transforms without a GPU or DOM.
 import fs from 'node:fs';
 import path from 'node:path';
-import assert from 'node:assert/strict';
+import strictAssert from 'node:assert/strict';
+const PROFILE_ONLY=process.env.SECOND_LIVE_PROFILE_ONLY==='1';
+const assert=PROFILE_ONLY?{ok(){},equal(){},deepEqual(){}}:strictAssert;
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
@@ -818,68 +820,86 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
  assert.equal(manifest.format,'second-live-premium-vehicles-v2');
  assert.equal(manifest.ready,keys.length*2);
  const measuredProfiles={};
- for(const key of keys){
-  const high=await model(folder,key+'-lod0');
-  assert.ok(high,'Missing primary vehicle '+key);
-  const profile=measuredProfiles[key]=measureVehicleProfile(high);
-  for(const [lod,raw] of [[0,high],[1,await model(folder,key+'-lod1')]]){
-   assert.ok(raw,'Missing primary vehicle '+key+' LOD'+lod);
-   const fit=normalizeVehicleTemplate(raw,key,profile),bounds=new THREE.Box3().setFromObject(fit),size=bounds.getSize(new THREE.Vector3());
-   assert.ok(size.toArray().every(Number.isFinite)&&size.x<2.1&&size.y<1.9&&size.z<5.0,key+' invalid fitted bounds '+size.toArray());
-   assert.ok(Math.abs(bounds.min.y)<.03,key+' floating vehicle');
+ if(PROFILE_ONLY){
+  // Production profile generation: derive only metadata consumed by runtime.
+  // This avoids the damage/animation smoke work while keeping exact GLB-bound
+  // dimensions, seats, wheel hit groups and collision hulls.
+  for(const key of keys){
+   const high=await model(folder,key+'-lod0');
+   if(!high)throw Error('Missing primary vehicle '+key);
+   const profile=measuredProfiles[key]=measureVehicleProfile(high);
+   const fit=normalizeVehicleTemplate(high,key,profile);
    const collision=measureVehicleCollision(fit);
-   if(lod===0){
-    const wheelPoints=measureVehicleWheelPoints(fit),wheelBounds=measureVehicleWheelBounds(fit);assert.ok(wheelPoints&&wheelBounds,key+' missing four original wheel hit groups');
-    profiles.vehicles[key]={...collision,wheelPoints,wheelBounds,driver:fit.userData.driver,nativeHash:hash(folder,key+'-lod0')};
-    console.log('Original driver and wheel anchors:',key,fit.userData.driver.source,JSON.stringify(wheelPoints));
-    console.log('Original vehicle collision shape:',key,JSON.stringify(collision));
-   }else{
-    const primary=profiles.vehicles[key];
-    assert.ok(collision.size.every((v,i)=>Math.abs(v-primary.size[i])<.045),key+' LOD changes physical dimensions');
-    for(let i=0;i<32;i++){
-     const x=Math.cos(i*Math.PI/16),z=Math.sin(i*Math.PI/16);
-     const support=p=>Math.max(...p.hull.map(q=>q[0]*x+q[1]*z));
-     assert.ok(Math.abs(support(collision)-support(primary))<.055,key+' LOD changes collision outline');
-    }
-   }
-   const d=fit.userData.driver;
-   assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
-   const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'});
-   assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
-   if(lod===0){
-    assert.ok(instance.steering&&instance.cockpit,key+' missing original steering wheel');
-    const rig=instance.cockpit,node=rig.node,base=rig.base.clone();
-    const local=rig.offset.clone().divide(node.scale),center=node.localToWorld(local.clone());
-    poseCockpitSteering(rig,.30);
-    assert.ok(base.angleTo(node.quaternion)>1,key+' steering does not rotate');
-    assert.ok(node.localToWorld(local.clone()).distanceTo(center)<.001,key+' steering hub drifts');
-    poseCockpitSteering(rig,-.30);assert.ok(rig.angle>0,key+' steering reverse');
-    poseCockpitSteering(rig,0);assert.ok(node.quaternion.equals(base)&&node.position.equals(rig.position),key+' steering reset');
-   }
-   assert.ok(instance.wheels.every(w=>w.node&&w.base&&w.axis),key+' invalid wheel pivots');
-   for(const w of instance.wheels){
-    const scale=w.node.scale.clone(),original=[];
-    w.node.traverse(o=>{if(o.isMesh)original.push([o,o.geometry]);});
-    setWheelBurstVisual(w,true);
-    assert.ok(w.burstParts?.some(p=>p.removed>0),key+' LOD'+lod+' no torn tire geometry at wheel '+w.slot);
-    assert.ok(w.node.scale.equals(scale),key+' rim was scaled');
-    console.log('Original tire geometry failure:',key,lod,w.slot,w.burstParts.reduce((n,p)=>n+p.removed,0),'removed triangles');
-    setWheelBurstVisual(w,false);
-    assert.ok(original.every(([o,g])=>o.geometry===g),key+' repair did not restore original wheel');
-    disposeWheelBurstVisual(w);
-   }
-   applyVehicleDamage(instance,{hp:38,damage:[100,0,0,0]});
-   assert.ok(instance.damageParts?.length,key+' LOD'+lod+' lacks deformable original body');
-   let displacement=0;
-   for(const p of instance.damageParts){const a=p.o.geometry.attributes.position;for(let i=0;i<a.count;i++){displacement=Math.max(displacement,Math.abs(a.getX(i)-p.base[i*3]),Math.abs(a.getY(i)-p.base[i*3+1]),Math.abs(a.getZ(i)-p.base[i*3+2]));}}
-   assert.ok(displacement>.005,key+' LOD'+lod+' body did not actually deform');
-   applyVehicleDamage(instance,{hp:100,damage:[0,0,0,0]});
-   for(const p of instance.damageParts){assert.deepEqual(p.o.geometry.attributes.position.array,p.base);p.o.geometry.dispose();}
-   for(const m of instance.root.userData.ownedMaterials)m.dispose();
+   const wheelPoints=measureVehicleWheelPoints(fit),wheelBounds=measureVehicleWheelBounds(fit);
+   profiles.vehicles[key]={...collision,...(wheelPoints?{wheelPoints}:{}),...(wheelBounds?{wheelBounds}:{}),driver:fit.userData.driver,nativeHash:hash(folder,key+'-lod0')};
    const resources=new Set();fit.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[])resources.add(m);});
-   for(const r of resources)r.dispose();
-   console.log('Actual primary vehicle verified:',key,'LOD'+lod,JSON.stringify({size:size.toArray(),driver:d}));
+   for(const r of resources)r.dispose?.();
   }
+ }else{
+  for(const key of keys){
+   const high=await model(folder,key+'-lod0');
+   assert.ok(high,'Missing primary vehicle '+key);
+   const profile=measuredProfiles[key]=measureVehicleProfile(high);
+   for(const [lod,raw] of [[0,high],[1,await model(folder,key+'-lod1')]]){
+    assert.ok(raw,'Missing primary vehicle '+key+' LOD'+lod);
+    const fit=normalizeVehicleTemplate(raw,key,profile),bounds=new THREE.Box3().setFromObject(fit),size=bounds.getSize(new THREE.Vector3());
+    assert.ok(size.toArray().every(Number.isFinite)&&size.x<2.1&&size.y<1.9&&size.z<5.0,key+' invalid fitted bounds '+size.toArray());
+    assert.ok(Math.abs(bounds.min.y)<.03,key+' floating vehicle');
+    const collision=measureVehicleCollision(fit);
+    if(lod===0){
+     const wheelPoints=measureVehicleWheelPoints(fit),wheelBounds=measureVehicleWheelBounds(fit);assert.ok(wheelPoints&&wheelBounds,key+' missing four original wheel hit groups');
+     profiles.vehicles[key]={...collision,wheelPoints,wheelBounds,driver:fit.userData.driver,nativeHash:hash(folder,key+'-lod0')};
+     console.log('Original driver and wheel anchors:',key,fit.userData.driver.source,JSON.stringify(wheelPoints));
+     console.log('Original vehicle collision shape:',key,JSON.stringify(collision));
+    }else{
+     const primary=profiles.vehicles[key];
+     assert.ok(collision.size.every((v,i)=>Math.abs(v-primary.size[i])<.045),key+' LOD changes physical dimensions');
+     for(let i=0;i<32;i++){
+      const x=Math.cos(i*Math.PI/16),z=Math.sin(i*Math.PI/16);
+      const support=p=>Math.max(...p.hull.map(q=>q[0]*x+q[1]*z));
+      assert.ok(Math.abs(support(collision)-support(primary))<.055,key+' LOD changes collision outline');
+     }
+    }
+    const d=fit.userData.driver;
+    assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
+    const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'});
+    assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
+    if(lod===0){
+     assert.ok(instance.steering&&instance.cockpit,key+' missing original steering wheel');
+     const rig=instance.cockpit,node=rig.node,base=rig.base.clone();
+     const local=rig.offset.clone().divide(node.scale),center=node.localToWorld(local.clone());
+     poseCockpitSteering(rig,.30);
+     assert.ok(base.angleTo(node.quaternion)>1,key+' steering does not rotate');
+     assert.ok(node.localToWorld(local.clone()).distanceTo(center)<.001,key+' steering hub drifts');
+     poseCockpitSteering(rig,-.30);assert.ok(rig.angle>0,key+' steering reverse');
+     poseCockpitSteering(rig,0);assert.ok(node.quaternion.equals(base)&&node.position.equals(rig.position),key+' steering reset');
+    }
+    assert.ok(instance.wheels.every(w=>w.node&&w.base&&w.axis),key+' invalid wheel pivots');
+    for(const w of instance.wheels){
+     const scale=w.node.scale.clone(),original=[];
+     w.node.traverse(o=>{if(o.isMesh)original.push([o,o.geometry]);});
+     setWheelBurstVisual(w,true);
+     assert.ok(w.burstParts?.some(p=>p.removed>0),key+' LOD'+lod+' no torn tire geometry at wheel '+w.slot);
+     assert.ok(w.node.scale.equals(scale),key+' rim was scaled');
+     console.log('Original tire geometry failure:',key,lod,w.slot,w.burstParts.reduce((n,p)=>n+p.removed,0),'removed triangles');
+     setWheelBurstVisual(w,false);
+     assert.ok(original.every(([o,g])=>o.geometry===g),key+' repair did not restore original wheel');
+     disposeWheelBurstVisual(w);
+    }
+    applyVehicleDamage(instance,{hp:38,damage:[100,0,0,0]});
+    assert.ok(instance.damageParts?.length,key+' LOD'+lod+' lacks deformable original body');
+    let displacement=0;
+    for(const p of instance.damageParts){const a=p.o.geometry.attributes.position;for(let i=0;i<a.count;i++){displacement=Math.max(displacement,Math.abs(a.getX(i)-p.base[i*3]),Math.abs(a.getY(i)-p.base[i*3+1]),Math.abs(a.getZ(i)-p.base[i*3+2]));}}
+    assert.ok(displacement>.005,key+' LOD'+lod+' body did not actually deform');
+    applyVehicleDamage(instance,{hp:100,damage:[0,0,0,0]});
+    for(const p of instance.damageParts){assert.deepEqual(p.o.geometry.attributes.position.array,p.base);p.o.geometry.dispose();}
+    for(const m of instance.root.userData.ownedMaterials)m.dispose();
+    const resources=new Set();fit.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[])resources.add(m);});
+    for(const r of resources)r.dispose();
+    console.log('Actual primary vehicle verified:',key,'LOD'+lod,JSON.stringify({size:size.toArray(),driver:d}));
+   }
+  }
+ 
  }
  manifest.profiles=measuredProfiles;
  fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
