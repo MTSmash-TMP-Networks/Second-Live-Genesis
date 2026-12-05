@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { withAssetDeadline } from './optional_asset.js';
+import {loadVerifiedModel} from './model_texture_loader.js';
 import { hotelMaterials } from './hotel_room.js';
 // Existing 2 m scan portal retains its wall layout and legacy damage IDs.
 export const DOOR_WIDTH=1.12, DOOR_HEIGHT=2.2;
@@ -42,7 +43,11 @@ export async function buildPortalDoor(renderer,manifest,path,loader){
   }
   const {frame,pivot}=localDoor(renderer);renderer.staticGroup.add(frame);let original=null;
   const url=manifest.door_models?.[renderer.quality]||manifest.door_models?.['1k']||manifest.door_models?.['2k'];
-  if(url)try{const gltf=await withAssetDeadline(()=>loader.loadAsync(path(url)));original=fitDoor(gltf.scene);renderer.staticGroup.add(original);}catch(e){console.warn('Original door not usable; local panel door active',e);}
+  if(url)try{
+    const base='/assets/polyhaven/',record=manifest.files?.find(f=>base+f.file===url);
+    const gltf=await withAssetDeadline(()=>record?loadVerifiedModel(base,record,manifest.compressed_files,{loader,timeout:4000}):loader.loadAsync(path(url)));
+    original=fitDoor(gltf.scene);renderer.staticGroup.add(original);
+  }catch(e){console.warn('Original door not usable; local panel door active',e);}
   renderer.realismStatus.door=original?'ready':'local';
   let last=null;const setOpen=open=>{open=!!open;if(open===last)return;last=open;if(original)original.visible=!open;frame.visible=!original||open;pivot.rotation.y=open?-Math.PI/2:0;};
   setOpen(false);return {setOpen};

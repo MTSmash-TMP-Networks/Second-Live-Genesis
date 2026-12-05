@@ -1,8 +1,7 @@
 // Local CC0 street furniture, shared geometry and independently controlled
 // signal lenses. The server remains the sole authority for signal phases.
 import * as THREE from 'three';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
+import {loadVerifiedModel} from './model_texture_loader.js';
 
 const KEYS=new Set(['traffic-light','street-lamp']);
 let manifestJob=null,manifestAt=-Infinity;
@@ -33,11 +32,7 @@ export async function streetModel(key){
   try{
    const m=await manifest(),file=key+'-png.glb',e=m.files.find(f=>f.file===file);
    if(!e)throw Error(m.errors?.find(x=>x.model===key)?.error||'Modell fehlt im Build');
-   const res=await fetch('/assets/polyhaven/world-models/'+file+'?v='+encodeURIComponent(String(e.sha256||'').slice(0,12)));
-   if(!res.ok)throw Error('GLB HTTP '+res.status);
-   const data=await res.arrayBuffer();
-   if(data.byteLength!==e.bytes||data.byteLength<20||new DataView(data).getUint32(0,true)!==0x46546c67)throw Error('Invalid GLB');
-   raw=(await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(data,'')).scene;
+   raw=(await loadVerifiedModel('/assets/polyhaven/world-models/',e,m.compressed_files)).scene;
    return key==='traffic-light'?prepareTrafficSignal(raw):prepareStreetLamp(raw);
   }catch(e){disposeSource(raw);throw e;}
  })();

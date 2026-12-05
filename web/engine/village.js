@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {loadVerifiedModel} from './model_texture_loader.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_DOOR_INDEX} from './village_damage.js';
@@ -297,10 +298,7 @@ export class VillageView{
     try{
      let gltf;
      if(isCity){
-      const res=await fetch('/assets/polyhaven/world-models/'+file+'?v='+encodeURIComponent(String(record.sha256||'').slice(0,12)));
-      if(!res.ok)throw Error('HTTP '+res.status);
-      const data=await res.arrayBuffer();if(data.byteLength!==record.bytes)throw Error('Invalid GLB length');
-      gltf=await loader.parseAsync(data,'');
+      gltf=await loadVerifiedModel('/assets/polyhaven/world-models/',record,city.compressed_files,{loader});
      }else gltf=await loader.loadAsync('/assets/village/'+key+'.glb');
      const model=isCity?orientCityModel(prepareModernVillageKit(gltf.scene,record)):gltf.scene;
      const box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3());
@@ -363,10 +361,7 @@ export class VillageView{
     if(!r.ok)throw Error('Construction manifest HTTP '+r.status);
     const m=await r.json(),record=m.files?.find(f=>f.file===part.asset+'-png.glb'&&f.sha256===part.hash);
     if(!record||m.format!=='world-models-v1')throw Error('Construction model identity mismatch');
-    const res=await fetch('/assets/polyhaven/world-models/'+record.file+'?v='+part.hash.slice(0,12));
-    if(!res.ok)throw Error('Construction GLB HTTP '+res.status);
-    const raw=await res.arrayBuffer();if(raw.byteLength!==record.bytes)throw Error('Wrong construction GLB length');
-    return (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(raw,'')).scene;
+    return (await loadVerifiedModel('/assets/polyhaven/world-models/',record,m.compressed_files)).scene;
    })();
    this.constructionAssets.set(key,job);
    job.catch(()=>{if(this.constructionAssets.get(key)===job)this.constructionAssets.delete(key);});

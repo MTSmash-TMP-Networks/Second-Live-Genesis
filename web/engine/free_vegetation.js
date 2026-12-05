@@ -2,6 +2,7 @@
 // Imported plants are used in a bounded near-field budget; lightweight local
 // meshes cover the rest. The browser only loads assets from the game server.
 import * as THREE from 'three';
+import {loadVerifiedModel} from './model_texture_loader.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
@@ -261,7 +262,11 @@ export class VegetationView{
   }));
   await Promise.all(Object.entries(m.models||{}).map(async([kind,path])=>{
    if(!KINDS.includes(kind)||!localAsset(path)||!path.endsWith('.glb'))return;
-   try{const gltf=await loader.loadAsync(path);this.models.set(kind,importedPlant(gltf.scene,kind));this.invalidate();}
+   try{
+    const base='/assets/polyhaven/vegetation/',record=m.files?.find(f=>base+f.file===path);
+    const gltf=record?await loadVerifiedModel(base,record,m.compressed_files,{loader}):await loader.loadAsync(path);
+    this.models.set(kind,importedPlant(gltf.scene,kind));this.invalidate();
+   }
    catch(e){console.warn('Vegetation model',kind,e.message||e);}
   }));
   console.info('Vegetation assets ready:',this.models.size,'models;',this.cards.size,'texture sets');

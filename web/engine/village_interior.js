@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
+import {loadVerifiedModel} from './model_texture_loader.js';
 import {visibleModelBounds,hospitalModuleDoorRig,poseNativeDoors} from './model_fit.js';
 import {prepareHospitalStairs} from './hospital_shell.js';
 import {ServiceModelDamage,hospitalStructureDamageZones} from './service_model_damage.js';
@@ -16,11 +15,7 @@ async function originalProp(item){
    const manifest=await propManifest;
    const record=manifest.files?.find(f=>f.file===name&&f.sha256===item.hash);
    if(!record)throw Error('Furniture profile mismatch: '+name);
-   const response=await fetch('/assets/polyhaven/world-models/'+name+'?v='+item.hash.slice(0,12));
-   if(!response.ok)throw Error('Furniture HTTP '+response.status);
-   const data=await response.arrayBuffer();
-   if(data.byteLength!==record.bytes||data.byteLength<20||new DataView(data).getUint32(0,true)!==0x46546c67)throw Error('Invalid furniture GLB');
-   const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(data,'');
+   const gltf=await loadVerifiedModel('/assets/polyhaven/world-models/',record,manifest.compressed_files);
    const model=gltf.scene,b=visibleModelBounds(model),c=b.getCenter(new THREE.Vector3());
    if(b.isEmpty())throw Error('Empty furniture model');
    const template=new THREE.Group(),offset=new THREE.Group();

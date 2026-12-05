@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
+import {configureModelTextureCompression,loadVerifiedModel} from './model_texture_loader.js';
+export {configureModelTextureCompression as configureVehicleTextureCompression} from './model_texture_loader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
 import {fitBuildingShell,fitOriginalBuilding,alignFlatbed,visibleModelBounds,mountNativeDoors,poseNativeDoors,excavatorRig,poseExcavator} from './model_fit.js';
@@ -39,29 +40,7 @@ const PREMIUM=Object.freeze({
 const isPremium=model=>Object.hasOwn(PREMIUM,model);
 let premiumManifestPromise,premiumManifestAt=-Infinity;
 let premiumManifestErrors=[],premiumProfiles=new Map();
-const compressedVehicles={premium:new Map(),legacy:new Map()};
-let vehicleKtxLoader=null,vehicleKtxRenderer=null,vehicleKtxUnavailable=false;
-export function configureVehicleTextureCompression(renderer){
- if(typeof window==='undefined'||vehicleKtxRenderer===renderer)return;
- vehicleKtxLoader?.dispose();vehicleKtxLoader=null;vehicleKtxRenderer=renderer;vehicleKtxUnavailable=false;
- if(typeof Worker==='undefined'||typeof WebAssembly==='undefined')return;
- try{
-  const supported=['WEBGL_compressed_texture_astc','WEBGL_compressed_texture_etc','WEBGL_compressed_texture_s3tc','EXT_texture_compression_bptc'].some(key=>renderer.extensions.has(key));
-  if(supported)vehicleKtxLoader=new KTX2Loader().setTranscoderPath('/engine/basis/').setWorkerLimit(1).detectSupport(renderer);
- }catch(error){console.warn('Vehicle GPU texture compression unavailable:',error.message||error);}
-}
-async function withVehicleTextureDeadline(job){
- let timer;try{return await Promise.race([job,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('KTX2 transcoder timeout')),8000);})]);}finally{clearTimeout(timer);}
-}
-function noteCompressedVehicleFiles(manifest,premium){
- const map=compressedVehicles[premium?'premium':'legacy'];map.clear();
- const primary=new Map((manifest.files||[]).map(r=>[r.file,r]));
- for(const row of manifest.compressed_files||[]){
-  const file=row.fallback,original=primary.get(file);
-  if(!original||typeof file!=='string'||!file.endsWith('-png.glb')||row.file!==file.replace(/-png\.glb$/,'-ktx2.glb')||row.sha256!==original.source_sha256||!/^[a-f0-9]{64}$/.test(row.sha256)||!Number.isSafeInteger(row.bytes)||row.bytes<=0)continue;
-  map.set(file,row);
- }
-}
+const vehicleManifests={premium:null,legacy:null};
 export function premiumModelDiagnostics(){return premiumManifestErrors.slice();}
 function premiumFiles(){
  if(!premiumManifestPromise||performance.now()-premiumManifestAt>=30000){premiumManifestAt=performance.now();premiumManifestPromise=fetch('/assets/polyhaven/premium-vehicles/manifest.json',{cache:'no-store'}).then(r=>{
@@ -70,7 +49,7 @@ function premiumFiles(){
    premiumProfiles=new Map(Object.entries(m.profiles||{}).filter(([id,p])=>isPremium(id)&&validVehicleProfile(p)));
    if(premiumProfiles.size!==Object.keys(PREMIUM).length)throw Error('Missing measured primary vehicle profiles');
    premiumManifestErrors=(m.errors||[]).map(e=>e.model+': '+e.error);
-   noteCompressedVehicleFiles(m,true);
+   vehicleManifests.premium=m;
    const files=new Set((m.files||[]).filter(f=>isPremium(f.model)&&[0,1].includes(f.lod)&&f.file===f.model+'-lod'+f.lod+'-png.glb').map(f=>f.file));
    console.info('Premium vehicles:',files.size,'/ 10 local assets');return files;
   });
@@ -121,7 +100,7 @@ function releaseVehicleSource(resources){
 let manifestPromise,manifestAt=-Infinity;
 function availableModels(){
  if(!manifestPromise||performance.now()-manifestAt>=30000){manifestAt=performance.now();manifestPromise=fetch('/assets/polyhaven/vehicles/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('vehicle manifest unavailable');return r.json();}).then(m=>{
-  noteCompressedVehicleFiles(m,false);
+  vehicleManifests.legacy=m;
   const files=new Set((m.files||[]).filter(f=>/^(sedan|hatchback|suv|taxi)-lod[012]-png\.glb$/.test(f.file||'')).map(f=>f.file));
   console.info('Traffic source models ready:',files.size,'/ 12');return files;
  }).catch(e=>{console.warn('Traffic manifest:',e.message||e);return null;});}
@@ -766,21 +745,15 @@ async function template(kind,lod,premium=false){
    const available=await (premium?premiumFiles():availableModels());
    if(available&&!available.has(name))return null;
    const base='/assets/polyhaven/'+(premium?'premium-vehicles/':'vehicles/');
-   const compressed=compressedVehicles[premium?'premium':'legacy'].get(name);
-   let gltf=null,textureMode='PNG';
-   if(compressed&&vehicleKtxLoader&&!vehicleKtxUnavailable){
-    try{
-     const r=await fetch(base+compressed.file+'?v='+compressed.sha256.slice(0,12));
-     if(!r.ok)throw Error('Compressed vehicle HTTP '+r.status);
-     const raw=await r.arrayBuffer();if(raw.byteLength!==compressed.bytes)throw Error('Compressed vehicle length mismatch');
-     gltf=await withVehicleTextureDeadline(new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setKTX2Loader(vehicleKtxLoader).parseAsync(raw,''));
-     textureMode='KTX2';
-    }catch(error){vehicleKtxUnavailable=true;console.warn('Vehicle KTX2 fallback to PNG:',error.message||error);}
-   }
-   if(!gltf){
+   const manifest=vehicleManifests[premium?'premium':'legacy'];
+   const record=manifest?.files?.find(f=>f.file===name);
+   let gltf=null;
+   if(record)gltf=await loadVerifiedModel(base,record,manifest.compressed_files);
+   else{
     const r=await fetch(base+name);if(!r.ok)throw Error('vehicle unavailable');
     gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await r.arrayBuffer(),'');
    }
+   const textureMode=gltf.scene.userData.textureMode||'PNG';
    const profile=premium?premiumProfiles.get(kind):null;
    if(premium&&!profile)throw Error('Missing measured model profile: '+kind);
    const result=normalizeVehicleTemplate(gltf.scene,premium?kind:null,profile);
@@ -801,10 +774,7 @@ async function excavatorTemplate(row){
    if(!mr.ok)throw Error('Excavator manifest HTTP '+mr.status);
    const m=await mr.json(),record=m.files?.find(f=>f.file==='construction-excavator-png.glb'&&f.sha256===row.assetHash);
    if(m.format!=='world-models-v1'||!record||record.provider!=='Tevy'||record.license!=='CC0-1.0')throw Error('Original excavator model missing');
-   const res=await fetch(base+record.file+'?v='+row.assetHash.slice(0,12));
-   if(!res.ok)throw Error('Excavator GLB HTTP '+res.status);
-   const raw=await res.arrayBuffer();if(raw.byteLength!==record.bytes)throw Error('Invalid excavator GLB length');
-   const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(raw,'');
+   const gltf=await loadVerifiedModel(base,record,m.compressed_files);
    const root=fitConstructionPart(gltf.scene,{asset:'construction-excavator',scale:row.modelScale,position:[0,-.07,0],yaw:Math.PI});
    const size=new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3()).toArray();
    if(!size.every((v,i)=>Math.abs(v-vehicleSize(row)[i])<.025))throw Error('Excavator geometry differs from server collider');
@@ -1412,7 +1382,7 @@ async function serviceFiles(){
    const files=new Map(m.files.filter(f=>/^(fuel|workshop|hospital|ambulance|tow-truck)-png\.glb$/.test(f.file||'')).map(f=>[f.file,f]));
    const errors=new Map((m.errors||[]).map(e=>[e.model,e.stage+': '+e.error]));
    console.info('Second Live service GLBs:',files.size,'/ 5',m.errors||[]);
-   return {files,errors};
+   return {files,errors,compressed_files:m.compressed_files};
   });
   // Handle errors at each model loader, without hiding HTTP errors.
   serviceManifest.catch(()=>{});
@@ -1475,12 +1445,7 @@ async function loadServiceModel(key,size,center,bottom,onError,nativeScale=null,
   const manifest=await serviceFiles(),entry=manifest.files.get(name);
   if(!entry)throw Error(manifest.errors.get(key)||'Modell fehlt im Build');
   if(nativeHash&&entry.sha256!==nativeHash)throw Error('Originalmodell passt nicht zum physischen Profil');
-  const hash=typeof entry.sha256==='string'?entry.sha256.slice(0,12):'0.15.48';
-  const res=await fetch('/assets/polyhaven/service-models/'+name+'?v='+encodeURIComponent(hash),{cache:'no-cache'});
-  if(!res.ok)throw Error('GLB HTTP '+res.status);
-  const bytes=await res.arrayBuffer();
-  if(bytes.byteLength!==entry.bytes||bytes.byteLength<20||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('GLB-Groesse oder Header ungueltig');
-  const gltf=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(bytes,'');
+  const gltf=await loadVerifiedModel('/assets/polyhaven/service-models/',entry,manifest.compressed_files);
   raw=gltf.scene;const root=fitServiceModel(raw,key,size,center,bottom,nativeScale);
   if(key==='hospital'&&nativeShell)prepareHospitalShell(root,nativeShell);
   if(key==='tow-truck')alignFlatbed(root);

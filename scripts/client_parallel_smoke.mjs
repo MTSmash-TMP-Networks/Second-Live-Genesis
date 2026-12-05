@@ -5,7 +5,10 @@ import {PredictionObstacles,predictionCollisionGuard} from './vehicle_collision.
 import {terrainHeight,terrainWater} from './world_collision_math.js';
 import {VehiclePhysicsRuntime} from './vehicle_physics_worker.js';
 import {VehiclePhysicsClient} from './vehicle_physics_client.js';
-import {buildNpcGaitPlan,serializeNpcGaitPlan} from './npc_gait_client.js';
+import {buildNpcGaitPlan,serializeNpcGaitPlan,NpcGaitClient} from './npc_gait_client.js';
+import {buildNpcPoseRig,captureNpcPoseRig,applyNpcPoseResult} from './npc_pose_rig.js';
+import {resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageActivity,applyVillageDefeatPose,solveAvatarPropPose} from './avatar_room_pose.js';
+import {compressedModelVariant,loadVerifiedModel} from './model_texture_loader.js';
 import {NpcGaitRuntime} from './npc_gait_worker.js';
 import {advanceVillageGait,gaitClock} from './npc_gait_math.js';
 
@@ -82,3 +85,116 @@ for(let frame=0;frame<100;frame++)for(const [i,actor] of [a,b].entries()){
  assert.ok(Math.abs(gaitClock(actor.rig).walkTime-result.state.walkTime)<1e-8);
 }
 console.log('Parallel client: identical vehicle sweeps, bounded worker messaging, stale result rejection, independent exact native NPC gait passed.');
+
+
+// Compare the real interaction/weapon IK against a stripped worker rig.
+// Include rotated/scaled ancestors, fingers, mixed animation channels,
+// repeated overlay restoration and the final defeat pose.
+function complexFixture(){
+ const parent=new THREE.Group(),root=new THREE.Group(),pivot=new THREE.Group(),model=new THREE.Group();
+ parent.position.set(13,2,-7);parent.rotation.y=.27;parent.scale.setScalar(1.13);
+ root.position.set(1,.2,4);root.rotation.set(.03,-.9,.05);root.scale.setScalar(.91);
+ parent.add(root);root.add(pivot);pivot.rotation.y=Math.PI;pivot.add(model);
+ const bone=(p,name,pos)=>{const b=new THREE.Bone();b.name=name;b.position.set(...pos);p.add(b);return b;};
+ const hips=bone(model,'Hips',[0,.91,0]),spine=bone(hips,'Spine',[0,.16,0]),spine1=bone(spine,'Spine1',[0,.15,0]),spine2=bone(spine1,'Spine2',[0,.13,0]),head=bone(spine2,'Head',[0,.23,0]);
+ for(const [side,sign] of [['Left',-1],['Right',1]]){
+  const upper=bone(spine2,side+'Arm',[sign*.19,.07,0]),lower=bone(upper,side+'ForeArm',[sign*.28,-.04,0]),hand=bone(lower,side+'Hand',[sign*.25,0,0]);
+  for(const [i,finger] of ['Thumb','Index','Middle','Ring','Pinky'].entries()){
+   const f1=bone(hand,side+'Hand'+finger+'1',[sign*.055,0,(i-2)*.012]),f2=bone(f1,side+'Hand'+finger+'2',[sign*.028,0,0]);
+   bone(f2,side+'Hand'+finger+'3',[sign*.023,0,0]);
+  }
+  const leg=bone(hips,side+'UpLeg',[sign*.09,-.04,0]),knee=bone(leg,side+'Leg',[0,-.43,0]),foot=bone(knee,side+'Foot',[0,-.42,0]);
+  bone(foot,side+'ToeBase',[0,-.03,-.12]);
+ }
+ const q=angle=>new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0),angle).toArray();
+ const idle=new THREE.AnimationClip('idle',1,[new THREE.VectorKeyframeTrack('Hips.position',[0,.5,1],[0,.91,0,0,.92,0,0,.91,0]),new THREE.QuaternionKeyframeTrack('Spine.quaternion',[0,1],[...q(0),...q(.04)])]);
+ const walk=new THREE.AnimationClip('walk',1,[new THREE.QuaternionKeyframeTrack('LeftUpLeg.quaternion',[0,.5,1],[...q(-.25),...q(.25),...q(-.25)]),new THREE.QuaternionKeyframeTrack('RightUpLeg.quaternion',[0,.5,1],[...q(.25),...q(-.25),...q(.25)])]);
+ const plan=buildNpcGaitPlan(model,idle,walk);assert.ok(plan);
+ const mixer=new THREE.AnimationMixer(model),actions={idle:mixer.clipAction(idle).play(),walk:mixer.clipAction(walk).play()};
+ actions.idle.setEffectiveWeight(1);actions.walk.setEffectiveWeight(0).setEffectiveTimeScale(0);mixer.update(0);
+ const r={model,pivot,mixer,actions,time:0,height:1.75,look:{model:{file:'test-rig.glb'}},gaitPlan:plan};
+ root.userData={villageNpc:true,height:1,realistic:r};
+ const rig=buildNpcPoseRig(root,plan);assert.ok(rig);
+ return {root,plan,r,rig};
+}
+const poseActor=complexFixture(),poseWorker=new NpcGaitRuntime();
+poseWorker.register('complex',serializeNpcGaitPlan(poseActor.plan,poseActor.rig));
+for(const [i,overlay] of [
+ {doActivity:true,activity:'repair',moving:false},
+ {doActivity:true,activity:'talk',moving:false},
+ {reaction:{age:.19,zone:'body',legs:['left-leg'],moving:true},moving:true},
+ {seat:{kind:'sit',hip:.65},lookYaw:.28,moving:false},
+ {weapon:'rifle',grips:{right:[0,0,0],left:[.012,.045,-.32]},moving:true},
+ {weapon:'pistol',grips:{right:[0,0,0],left:null},moving:false},
+ {defeat:{kneel:.73,reach:.38},moving:false}
+].entries()){
+ const {root,plan,r,rig}=poseActor,dt=.033;
+ // Capture the base beneath the previous overlay without changing the
+ // currently visible pose. A new complete result replaces it atomically.
+ const params={...overlay,dt};
+ const poseJob=captureNpcPoseRig(root,rig,params);
+ const result=poseWorker.sample({index:i,key:'complex',state:gaitClock(r),dt,moving:params.moving,playback:1.1,poseJob});
+ resetRoomAvatarPose(root);advanceVillageGait(r,dt,params.moving,1.1);
+ if(params.defeat)applyVillageDefeatPose(root,params.defeat);
+ else{
+  if(params.seat||params.weapon)applyRoomAvatarPose(root,params.seat,params.seat?null:params.weapon,params.lookYaw||0);
+  applyVillageNpcReaction(root,params.reaction||{});
+  if(params.doActivity)applyVillageActivity(root,params.activity,params.moving,dt);
+  if(params.weapon){
+   const holder=new THREE.Object3D();root.add(holder);
+   solveAvatarPropPose(root,{holder,grips:{right:new THREE.Vector3(...params.grips.right),left:params.grips.left?new THREE.Vector3(...params.grips.left):null}},params.weapon);
+   assert.ok(holder.position.distanceTo(new THREE.Vector3(...result.overlay.prop.position))<2e-5,'worker grip translation matches original');
+   assert.ok(holder.quaternion.angleTo(new THREE.Quaternion(...result.overlay.prop.quaternion))<2e-5,'worker grip rotation matches original');
+   holder.removeFromParent();
+  }
+ }
+ const expected=rig.nodes.map(n=>[...n.position.toArray(),...n.quaternion.toArray()]);
+ resetRoomAvatarPose(root);
+ let offset=0;for(const channel of plan.channels){channel.node[channel.property].fromArray(result.pose,offset);offset+=channel.size;}
+ applyNpcPoseResult(root,rig,result.overlay);
+ for(let j=0;j<rig.nodes.length;j++){
+  const n=rig.nodes[j],p=expected[j];
+  assert.ok(n.position.distanceTo(new THREE.Vector3(...p.slice(0,3)))<2e-5,'worker interaction position '+i+'/'+j);
+  const angle=n.quaternion.clone().normalize().angleTo(new THREE.Quaternion(...p.slice(3)).normalize());
+  assert.ok(angle<2e-5,'worker interaction rotation '+i+'/'+j+' '+n.name+' angle '+angle+' expected '+JSON.stringify(p.slice(3))+' actual '+JSON.stringify(n.quaternion.toArray()));
+ }
+ assert.ok(result.overlay.changed.length>0,'complex pose is not silently discarded');
+}
+console.log('Exact NPC repair, conversation, hit/limp, seat, weapon palm/finger IK and defeat overlays passed.');
+
+// An interaction state edge never allows a queued old animation to undo
+// the newly applied synchronous first pose.
+{
+ const actor=complexFixture(),messages=[],fake={postMessage:m=>messages.push(m),terminate(){}},client=new NpcGaitClient(()=>fake);
+ fake.onmessage({data:{type:'ready'}});
+ const params={key:'repair',doActivity:true,activity:'repair'};
+ assert.equal(client.sample(actor.root,.033,false,params),false);
+ assert.equal(client.sample(actor.root,.033,false,params),true);
+ client.flush(performance.now());
+ const request=messages.at(-1),worker=new NpcGaitRuntime(),registration=messages.find(m=>m.type==='register');
+ worker.register(registration.key,registration.plan);
+ const reply=worker.sample(request.jobs[0]);
+ assert.equal(client.sample(actor.root,.033,false,{key:'hit',reaction:{age:.04,legs:[],moving:false}}),false);
+ fake.onmessage({data:{type:'samples',id:request.id,samples:[reply],ms:1}});
+ assert.equal(client.entries.get(actor.r).result,null,'late pose invalidated after hit');
+ client.close();
+}
+
+// Runtime selection validates the original identity and falls back without
+// touching collision metadata. No WebGL/GPU is required for this mock.
+{
+ const hash='a'.repeat(64),record={file:'house-a-png.glb',bytes:24,sha256:'b'.repeat(64),source_sha256:hash},variant={file:'house-a-ktx2.glb',fallback:record.file,bytes:24,sha256:hash};
+ assert.equal(compressedModelVariant(record,[variant]),variant);
+ assert.equal(compressedModelVariant(record,[{...variant,sha256:'c'.repeat(64)}]),null);
+ const raw=new ArrayBuffer(24);new DataView(raw).setUint32(0,0x46546c67,true);
+ const urls=[],fetcher=async url=>{urls.push(url);return {ok:true,arrayBuffer:async()=>raw};};
+ const parse=async()=>({scene:new THREE.Group()});
+ const compressed=await loadVerifiedModel('/assets/polyhaven/world-models/',record,[variant],{fetcher,loader:{parseAsync:parse},compressedLoader:{parseAsync:parse}});
+ assert.equal(compressed.scene.userData.textureMode,'KTX2');
+ assert.equal(urls.length,1);assert.match(urls[0],/house-a-ktx2/);
+ urls.length=0;
+ const fallback=await loadVerifiedModel('/assets/polyhaven/service-models/',record,[variant],{fetcher,loader:{parseAsync:parse},compressedLoader:{parseAsync:async()=>{throw Error('Unsupported texture');}}});
+ assert.equal(fallback.scene.userData.textureMode,'PNG');
+ assert.deepEqual(urls.map(url=>url.includes('-ktx2.glb')),[true,false]);
+}
+console.log('World model compressed selection, original identity and PNG fallback passed.');

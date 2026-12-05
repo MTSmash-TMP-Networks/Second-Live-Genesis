@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {gaitClock,applyGaitClock} from './npc_gait_math.js';
+import {avatarPropGrips,resetRoomAvatarPose,updateRoomAvatarProp} from './avatar_room_pose.js';
+import {buildNpcPoseRig,captureNpcPoseRig,applyNpcPoseResult} from './npc_pose_rig.js';
 
 // Inspect the original bind transforms before either mixer action starts.
 // A transform-only clip can run on a tiny proxy rig in the worker: the
@@ -19,16 +21,16 @@ export function buildNpcGaitPlan(model,idle,walk){
   return {channels,byName,clips:[idle,walk]};
  }catch{return null;}
 }
-export function serializeNpcGaitPlan(plan){
+export function serializeNpcGaitPlan(plan,rig=null){
  const channels=plan.channels.map(({property,size,base})=>({property,size,base}));
  const clips=plan.clips.map(clip=>({uuid:clip.uuid,name:clip.name,duration:clip.duration,blendMode:clip.blendMode,tracks:clip.tracks.map(track=>({
   ...THREE.KeyframeTrack.toJSON(track),name:'n'+plan.byName.get(track.name)+'.'+plan.channels[plan.byName.get(track.name)].property
  }))}));
- return {channels,clips};
+ return {channels,clips,poseRig:rig?.description||null};
 }
 export class NpcGaitClient{
  constructor(create=()=>new Worker('/engine/npc-gait-worker.bundle.js',{type:'module',name:'Second Live NPC animation'})){
-  this.entries=new WeakMap();this.templates=new Set();this.queue=[];this.pending=null;this.sequence=0;this.ready=false;this.error=null;this.lastRegistration=-Infinity;this.started=performance.now();
+  this.entries=new WeakMap();this.templates=new Map();this.queue=[];this.pending=null;this.sequence=0;this.ready=false;this.error=null;this.lastRegistration=-Infinity;this.started=performance.now();
   try{
    this.worker=create();
    this.worker.onmessage=({data})=>{
@@ -39,7 +41,9 @@ export class NpcGaitClient{
     for(const result of data.samples){
      const job=pending.jobs[result.index],e=job?.entry;
      if(!e||e.epoch!==job.epoch)continue;
-     e.pending=false;e.result=result;
+     e.pending=false;
+     if(result.error){e.unsupported=true;this.poseErrors=(this.poseErrors||0)+1;this.lastPoseError=result.error;}
+     else e.result=result;
     }
    };
    this.worker.onerror=()=>this.fail('NPC-Animationsworker nicht verfügbar');
@@ -54,36 +58,73 @@ export class NpcGaitClient{
  }
  invalidate(root){
   const r=root.userData.realistic,e=r&&this.entries.get(r);
-  if(e&&(e.pending||e.result||e.elapsed)){e.epoch++;e.pending=false;e.result=null;e.elapsed=0;}
+  if(e){e.epoch++;e.pending=false;e.result=null;e.elapsed=0;e.stateKey=null;}
  }
- sample(root,dt,moving){
+ sample(root,dt,moving,overlay=null,models=null){
   const r=root.userData.realistic,plan=r?.gaitPlan;
   if(!this.ready||!plan||!this.worker)return false;
-  const key=r.look?.model?.file;
-  if(!key)return false;
-  if(!this.templates.has(key)){
-   // At most one new clip serialization/upload per half second.
+  const file=r.look?.model?.file;
+  if(!file)return false;
+  let rig=null;
+  if(overlay){
+   if(r.npcPoseRig===undefined)r.npcPoseRig=buildNpcPoseRig(root,plan);
+   rig=r.npcPoseRig;
+   if(!rig)return false;
+  }
+  const signature=file+(rig?'|'+rig.signature:'|gait');
+  let key=this.templates.get(signature);
+  if(!key){
    if(performance.now()-this.lastRegistration<500)return false;
-   try{this.worker.postMessage({type:'register',key,plan:serializeNpcGaitPlan(plan)});}
+   key='npc-'+(this.templates.size+1);
+   try{this.worker.postMessage({type:'register',key,plan:serializeNpcGaitPlan(plan,rig)});}
    catch(e){this.fail(e?.message||e);return false;}
-   this.templates.add(key);this.lastRegistration=performance.now();
+   this.templates.set(signature,key);this.lastRegistration=performance.now();
   }
   let e=this.entries.get(r);
-  if(!e){e={epoch:0,pending:false,result:null,elapsed:0,applied:r.time};this.entries.set(r,e);}
-  // A hit/seat/other main-thread animation may have advanced this rig.
+  if(!e){e={epoch:0,pending:false,result:null,elapsed:0,applied:r.time,stateKey:null};this.entries.set(r,e);}
+  if(e.unsupported)return false;
+  // State edges (hit, weapon change, seat, fall, activity) show their exact
+  // synchronous first pose immediately. Old worker replies cannot undo it.
+  const source=overlay?.weapon?models?.[overlay.weapon]:null;
+  const stateKey=overlay?overlay.key+'|'+(source?.uuid||''):'gait';
+  if(e.stateKey!==stateKey){
+   this.invalidate(root);e.stateKey=stateKey;e.applied=r.time;return false;
+  }
   if(r.time!==e.applied){e.epoch++;e.pending=false;e.result=null;e.elapsed=0;e.applied=r.time;}
   if(e.result){
    const result=e.result;e.result=null;
-   if(result.pose?.length===plan.channels.reduce((sum,c)=>sum+c.size,0)){
+   if(result.pose?.length===plan.channels.reduce((sum,c)=>sum+c.size,0)&&(!overlay||result.overlay)){
+    resetRoomAvatarPose(root);
     let offset=0;
     for(const c of plan.channels){c.node[c.property].fromArray(result.pose,offset);offset+=c.size;}
     applyGaitClock(r,result.state);e.applied=r.time;
-   }
+    if(overlay){
+     applyNpcPoseResult(root,rig,result.overlay);
+     if(overlay.weapon&&source&&result.overlay.prop)updateRoomAvatarProp(root,models,overlay.weapon,result.overlay.prop);
+     else if(root.userData.roomAvatarProps?.size)updateRoomAvatarProp(root,null,null);
+     this.complexApplied=(this.complexApplied||0)+Number(result.overlay.changed.length>0);
+    }
+   }else{e.unsupported=true;return false;}
   }
+  // Until a fresh complete pose arrives keep the last rendered pose.
+  // Never reset the visible rig to its unposed walk animation while waiting.
   e.elapsed=Math.min(.25,e.elapsed+Math.max(0,dt));
   if(!e.pending&&!this.pending&&this.queue.length<48){
+   let poseJob=null;
+   if(overlay){
+    let grips=null,fit=null;
+    if(source){
+     const g=avatarPropGrips(source,overlay.weapon);
+     if(!g)return false;
+     grips={right:g.right.toArray(),left:g.left?.toArray()||null};
+     const f=root.userData.roomAvatarProps?.get(overlay.weapon)?.gripFit;
+     if(f)fit={relative:f.relative.toArray(),reach:f.reach,yaw:f.yaw,pitch:f.pitch};
+    }
+    const {key:_stateKey,...params}=overlay;
+    poseJob=captureNpcPoseRig(root,rig,{...params,dt:e.elapsed,moving:!!moving,grips,fit});
+   }
    e.pending=true;
-   this.queue.push({entry:e,epoch:e.epoch,key,state:gaitClock(r),dt:e.elapsed,moving:!!moving,playback:root.userData.villagePlayback||1});
+   this.queue.push({entry:e,epoch:e.epoch,key,state:gaitClock(r),dt:e.elapsed,moving:!!moving,playback:root.userData.villagePlayback||1,poseJob});
    e.elapsed=0;
   }
   if(root.userData.nameTag)root.userData.nameTag.position.y=r.height+.17;
@@ -92,7 +133,10 @@ export class NpcGaitClient{
  flush(now){
   if(!this.worker||this.pending||!this.queue.length)return;
   const jobs=this.queue;this.queue=[];const id=++this.sequence;this.pending={id,jobs,at:now};
-  try{this.worker.postMessage({type:'sample',id,jobs:jobs.map(({key,state,dt,moving,playback},index)=>({index,key,state,dt,moving,playback}))});}
+  try{
+   const payload=jobs.map(({key,state,dt,moving,playback,poseJob},index)=>({index,key,state,dt,moving,playback,poseJob}));
+   this.worker.postMessage({type:'sample',id,jobs:payload},payload.filter(j=>j.poseJob).map(j=>j.poseJob.transforms.buffer));
+  }
   catch(e){this.fail(e?.message||e);}
  }
 }
