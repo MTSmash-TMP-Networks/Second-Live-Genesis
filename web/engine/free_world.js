@@ -597,6 +597,9 @@ export class FreeWorldView{
  }
  avatar(profile,detail=true){
   const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,visibleDistanceBody:profile.slot>=0,legacyOnly:!detail,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
+  // A culled actor may be temporarily detached while its original loads.
+  // Keep the renderer owner outside userData (which Three clones as JSON).
+  g.worldAssetOwner=this.scene;
   if(profile.slot<0)applyVillageStaffUniform(g,profile.maintenanceRole?'maintenance':profile.staffRole);
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
   this.scene.add(g);return g;
