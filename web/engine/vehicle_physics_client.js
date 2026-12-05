@@ -24,6 +24,7 @@ export class VehiclePhysicsClient{
  geometry(rows){this.invalidate();this.send({type:'geometry',rows:rows.slice()});}
  environment(terrain,roads,parking,courts){this.invalidate();this.send({type:'environment',terrain,roads,parking,courts});}
  snapshot(packet,received,rows){
+  if(packet&&(!packet.state?.position?.every(Number.isFinite)||!Number.isFinite(packet.time)||packet.version!==1||packet.profile?.length!==6||!packet.handling))packet=null;
   const old=this.packet;
   if(old&&packet&&old.vehicleId===packet.vehicleId&&(packet.time<old.time||packet.time===old.time&&packet.ack<old.ack))return;
   if(!old&& !packet)return;
