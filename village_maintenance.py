@@ -4,6 +4,7 @@ import math
 import os
 import time
 import multiprocessing
+import pickle
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
 from pathlib import Path
@@ -23,6 +24,10 @@ def horizontal_distance(p,part):
 def navigation_solids(world):
     """Include parked vehicles in foot detours, not only in live step rejection."""
     yield from world.solid_rows()
+    yield from navigation_parked_solids(world)
+
+
+def navigation_parked_solids(world):
     traffic=getattr(world,'traffic',None)
     if traffic:
         from free_traffic import car_bounds,footprint
@@ -182,22 +187,38 @@ def configured_navigation_workers(value='auto',cpus=None):
 
 
 def navigation_snapshot(world):
-    # Copy only data. Never pickle the live FreeWorld, locks, HTTP request,
-    # player sessions, credentials, SQLite connections or mutable NPCs.
+    # The route process receives only trusted local serialized data, never a
+    # live world, lock, credential, database connection or player session.
+    # Cache the static scene once per authoritative revision. Each request
+    # adds only the current parked-vehicle obstacles. C-backed pickle freezes
+    # the graph directly into immutable bytes (including shared geometry)
+    # instead of recursively deepcopying tens of thousands of Python objects
+    # under the gameplay lock and then pickling them a second time.
     v=world.village
-    medical=getattr(world,'medical',None)
-    hospital=None
-    if medical and medical.station and getattr(medical,'interior',None):
-        hospital={'bounds':medical.station['bounds'],
-                  'supports':medical.interior_solids()+[p for p in medical.station['parts']
-                      if p.get('nativeShell') and p.get('hp',100)>0]}
-    return deepcopy({'terrain':world.terrain.doc,'rows':v.structure.rows,
-                     'colliders':v.structure.colliders,
-                     'construction':list(v.construction_solids()),
-                     'solids':list(navigation_solids(world)),'hospital':hospital})
+    key=(world.revision,getattr(v,'door_revision',0))
+    cached=getattr(world,'_navigation_snapshot_cache',None)
+    if cached is None or cached[0]!=key:
+        medical=getattr(world,'medical',None)
+        hospital=None
+        if medical and medical.station and getattr(medical,'interior',None):
+            hospital={'bounds':medical.station['bounds'],
+                      'supports':medical.interior_solids()+[p for p in medical.station['parts']
+                          if p.get('nativeShell') and p.get('hp',100)>0]}
+        static=pickle.dumps({'terrain':world.terrain.doc,'rows':v.structure.rows,
+                             'colliders':v.structure.colliders,
+                             'construction':list(v.construction_solids()),
+                             'solids':list(world.solid_rows()),'hospital':hospital},
+                            protocol=pickle.HIGHEST_PROTOCOL)
+        cached=world._navigation_snapshot_cache=(key,static)
+    return cached[1],pickle.dumps(list(navigation_parked_solids(world)),
+                                  protocol=pickle.HIGHEST_PROTOCOL)
 
 
 def solve_foot_snapshot(snapshot,start,options):
+    if isinstance(snapshot,tuple) and len(snapshot)==2:
+        static,parked=snapshot
+        snapshot=pickle.loads(static)
+        snapshot['solids'].extend(pickle.loads(parked))
     from free_terrain import Terrain
     from village import Village
     terrain=Terrain(snapshot['terrain'])
