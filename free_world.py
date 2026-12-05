@@ -760,32 +760,65 @@ class FreeWorld:
             self._impact_writer=None
 
     def _simulation_loop(self):
-        # Match the existing vehicle integration step (20 Hz). A missed
-        # deadline is not another independent simulation tick: the existing
-        # accumulators integrate elapsed time with their bounded catch-up.
+        # Match the existing vehicle integration step (20 Hz), but never hold
+        # the authoritative world lock across the complete NPC + traffic +
+        # hospital + pedestrian cycle. Each phase is still serialized and
+        # authoritative; releasing between phases lets steering/walk/shots run
+        # before a slow background phase can add a full second of input delay.
         period=.05
         deadline=time.monotonic()+period
         try:
             while not self._simulation_stop.wait(max(0.,deadline-time.monotonic())):
-                started=time.monotonic()
+                started=time.monotonic();phase_start=time.perf_counter()
+                active=False;now=None
                 with self.lock:
                     if self._simulation_stop.is_set():break
                     now=self.clock();self.prune(now)
-                    if self.players:
+                    active=bool(self.players)
+                    if active:
                         self._tick_late_ms=round(max(0.,time.monotonic()-deadline)*1000,2)
-                        self.tick_village(now)
+                        self._simulating=True
+                        self.regrow_village()
+                        self.service_damage.tick(now)
+                        self.maintenance.tick(now)
+                        before=self.village.door_revision
+                        self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
+                        if before!=self.village.door_revision:self.revision+=1
+                if active:
+                    npc_done=time.perf_counter();time.sleep(0)
+                    with self.lock:
+                        if self.players:self.traffic.tick(self,now)
+                    traffic_done=time.perf_counter();time.sleep(0)
+                    with self.lock:
+                        if self.players:self.medical.tick(now)
+                    medical_done=time.perf_counter();time.sleep(0)
+                    with self.lock:
+                        if self.players:self.traffic.separate_pedestrians(self)
+                        tick_done=time.perf_counter()
                         self._tick_count+=1
+                        self.simulation_timing={'totalMs':round((tick_done-phase_start)*1000,2),
+                            'npcMs':round((npc_done-phase_start)*1000,2),
+                            'trafficMs':round((traffic_done-npc_done)*1000,2),
+                            'medicalMs':round((medical_done-traffic_done)*1000,2),
+                            'separationMs':round((tick_done-medical_done)*1000,2),
+                            'clock':'fixed','tickHz':20,'lateMs':self._tick_late_ms,
+                            'overruns':self._tick_overruns,'ticks':self._tick_count}
+                        if tick_done-phase_start>.100 and now-getattr(self,'_last_slow_tick_log',-math.inf)>5.:
+                            self._last_slow_tick_log=now
+                            logging.warning('Slow world tick: total_ms=%.1f npc_ms=%.1f traffic_ms=%.1f medical_ms=%.1f pedestrian_ms=%.1f npcs=%d cars=%d',
+                                            (tick_done-phase_start)*1000,(npc_done-phase_start)*1000,
+                                            (traffic_done-npc_done)*1000,(medical_done-traffic_done)*1000,
+                                            (tick_done-medical_done)*1000,len(self.village.npcs),len(self.traffic.cars))
+                        self._simulating=False
                 finished=time.monotonic()
                 if finished>deadline+period:
                     self._tick_overruns+=1
-                    # Let queued steering/shots acquire the lock before the
-                    # next expensive NPC/vehicle cycle. The server already
-                    # dropped stale catch-up steps inside Village/Traffic.
                     deadline=finished+.005
                 else:deadline+=period
         except Exception:
             logging.exception('Free World scheduled simulation failed; reverting to request-driven ticks')
         finally:
+            with self.lock:self._simulating=False
             self._simulation_active=False
 
     def tick_village(self,now):
@@ -1011,7 +1044,7 @@ class FreeWorld:
         if abs(p[0])>L['half']-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
         b,s=self.body_box(p,height)
         if self.traffic.walk_blocked(p,height):return True
-        rows=solids if solids is not None else self.collision_solids() if getattr(self,'_simulating',False) else self.solid_rows()
+        rows=solids if solids is not None else self.collision_solids() if (getattr(self,'_simulation_active',False) or getattr(self,'_simulating',False)) else self.solid_rows()
         return any(walker_overlap(b,s,o) for o in nearby_solids(rows,b,s,.001))
     def walk_solids(self):
         return self.collision_solids()
