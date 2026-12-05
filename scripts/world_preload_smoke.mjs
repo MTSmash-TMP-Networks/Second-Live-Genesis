@@ -96,10 +96,10 @@ const prepareSource=between(source('engine/free_world.js'),' async prepareSpawn(
  const view={nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},traffic:{cars:new Map([[car.row.id,car]]),step(){},load(a,lod){loads.push(lod);a.wanted='premium-taxi:'+lod;a.lod=lod;a.loadStatus='ready';}},village:{updateRange(){}},peers:new Map(),models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map(),materials:new Map(),updateSky(){},step(){}};
  const prepare=new Function('freeBounds','return ('+prepareSource+');')(b=>({p:b.position,s:[1,1,1]}));
  await prepare.call(view,{position:[0,0,146],needs:{radius:55,cars:[{model:'premium-taxi'}]}});
- assert.deepEqual(loads,[0],'a failed preview LOD must still allow loading the existing full-quality model');
- car.loadStatus='fallback';car.loadError='Original LOD0 unavailable';
- await assert.rejects(prepare.call(view,{position:[0,0,146],needs:{radius:55,cars:[{model:'premium-taxi'}]}}),/Original LOD0 unavailable/);
- assert.deepEqual(loads,[0],'an actual failed full-quality load must remain an actionable error');
+ assert.deepEqual(loads,[1],'a failed distant LOD must still allow loading the existing traffic model');
+ car.loadStatus='fallback';car.loadError='Original LOD1 unavailable';
+ await assert.rejects(prepare.call(view,{position:[0,0,146],needs:{radius:55,cars:[{model:'premium-taxi'}]}}),/Original LOD1 unavailable/);
+ assert.deepEqual(loads,[1],'an actual failed traffic model load must remain an actionable error');
 }
 const entrySource=between(game,'async function enterFreeWorld(){','async function leaveFreeWorld(){');
 const recoverySource=between(game,'function recoverWorldTransition(','async function enterFreeWorld(){');
