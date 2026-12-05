@@ -2456,16 +2456,35 @@ export class TrafficView{
   this.prediction??=new LocalVehiclePrediction();this.prediction.setInput(id,payload,now);
  }
  setPredictionObstacles(rows,roads=[]){
-  if(this.predictionRows!==rows){this.predictionRows=rows;this.predictionObstacles=new PredictionObstacles(rows);this.prediction?.invalidateReplay();}
-  this.predictionRoads=roads;
+  // The validated server scene packet changes only with collision topology.
+  // Keep the latest HP/repair rows for raycasts, but do not flatten thousands
+  // of identical collider leaves again after a cosmetic impact snapshot.
+  const geometryKey=rows.spatial||rows;
+  this.predictionRows=rows;
+  if(this.predictionGeometryKey!==geometryKey||!this.predictionObstacles){
+   this.predictionGeometryKey=geometryKey;this.predictionObstacles=new PredictionObstacles(rows);
+   this.predictionIndexBuilds=(this.predictionIndexBuilds||0)+1;
+   this.prediction?.invalidateReplay();
+  }
+  if(this.predictionRoadSource!==roads){
+   this.predictionRoadSource=roads;const key=JSON.stringify(roads);
+   if(this.predictionRoadSignature!==key){this.predictionRoadSignature=key;this.predictionRoads=roads;}
+  }
  }
  predictionFrame(now,id,role){
   const prediction=this.prediction;
   if(!id||role==='passenger'||!this.terrain||prediction?.packet?.vehicleId!==id||!this.predictionObstacles)return null;
-  if(this.predictionTerrain!==this.terrain||this.predictionRoadsKey!==this.predictionRoads||this.predictionParking!==this.parkingRow||this.predictionStation!==this.service.stationRow||this.predictionHospital!==this.medical.stationRow){
-   this.predictionTerrain=this.terrain;this.predictionRoadsKey=this.predictionRoads;this.predictionParking=this.parkingRow;this.predictionStation=this.service.stationRow;this.predictionHospital=this.medical.stationRow;
+  if(this.predictionStation!==this.service.stationRow||this.predictionHospital!==this.medical.stationRow||!this.predictionForecourts){
+   this.predictionStation=this.service.stationRow;this.predictionHospital=this.medical.stationRow;
+   const courts=[];
+   for(const station of [this.service.stationRow,this.medical.stationRow])for(const part of station?.parts||[])if(part.id?.endsWith(':forecourt')){const [p,s]=part.bounds;courts.push([p[0],p[2],s[0],s[2]]);}
+   const signature=JSON.stringify(courts);
+   if(signature!==this.predictionCourtSignature){this.predictionCourtSignature=signature;this.predictionForecourts=courts;}
+  }
+  if(!this.predictionSurfaces||this.predictionTerrain!==this.terrain||this.predictionRoadsKey!==this.predictionRoads||this.predictionParking!==this.parkingRow||this.predictionSurfaceCourts!==this.predictionForecourts){
+   this.predictionTerrain=this.terrain;this.predictionRoadsKey=this.predictionRoads;this.predictionParking=this.parkingRow;this.predictionSurfaceCourts=this.predictionForecourts;
    this.predictionSurfaces=new PredictionSurfaces(this.terrain,this.predictionRoads,this.parkingRow);
-   for(const station of [this.service.stationRow,this.medical.stationRow])for(const part of station?.parts||[])if(part.id?.endsWith(':forecourt')){const [p,s]=part.bounds;this.predictionSurfaces.rect([p[0],p[2],s[0],s[2]],'yard');}
+   for(const court of this.predictionForecourts)this.predictionSurfaces.rect(court,'yard');
   }
   const blocked=row=>{
    if(this.predictionObstacles.blocked(row))return true;
@@ -2633,6 +2652,8 @@ export class TrafficView{
     const t=await template(kind,level,premium);
     if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
     if(!t)continue;
+    // The player may have entered this car while its lighter LOD loaded.
+    if(downgrade&&a.requestedLod===0)return;
     const m=createImportedVehicle(t,a.row);releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=level;a.assetKey=key;a.shadow=null;
     if(a.lights)a.lights.root.visible=false;
     break;
@@ -2879,5 +2900,5 @@ export class TrafficView{
   this.rebuildPedestrianVehicleIndex();
   return ownPose;
  }
- clear(){this.pedestrianCarBins?.clear();this.prediction?.clear();this.predictionRows=null;this.predictionObstacles=null;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.pedestrianCarBins?.clear();this.prediction?.clear();this.predictionRows=null;this.predictionGeometryKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }
