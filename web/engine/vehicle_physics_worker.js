@@ -9,7 +9,7 @@ export class VehiclePhysicsRuntime{
  receive(msg){
   switch(msg.type){
    case 'geometry':
-    this.obstacles=new PredictionObstacles(msg.rows);this.builds++;
+    this.obstacles=new PredictionObstacles(msg.rows,msg.spatial);this.builds++;
     this.guard=null;this.prediction.invalidateReplay();return;
    case 'environment':
     this.terrain=msg.terrain;this.surfaces=new PredictionSurfaces(this.terrain,msg.roads||[],msg.parking);
