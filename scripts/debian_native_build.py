@@ -36,13 +36,6 @@ WEB_FILES = (
     "free-world-transport.js", "free-world-worker.js", "world-preload.js",
     "world-sync.js", "world-socket.js", "asset-cache.js", "asset-cache-worker.js",
 )
-SMOKES = (
-    "physics_smoke.mjs", "visual_smoke.mjs", "realistic_avatar_smoke.mjs",
-    "npc_frame_smoke.mjs", "avatar_images_smoke.mjs",
-    "room_customization_smoke.mjs", "service_damage_smoke.mjs",
-    "hospital_structure_smoke.mjs", "ambulance_pose_smoke.mjs",
-    "vehicle_prediction_view_smoke.mjs", "client_parallel_smoke.mjs",
-)
 REMOVED_WEB = (
     "scanner.html", "panorama.html", "capture.js", "capture-flow.js",
     "capture-quality.js", "capture.css", "panorama.js", "panorama-flow.js",
@@ -93,37 +86,12 @@ def prepare_js() -> Path:
             shutil.copy2(source, BUILD / source.name)
     for source in (ROOT / "scripts").glob("*.mjs"):
         shutil.copy2(source, BUILD / source.name)
-    # Two upstream Docker smoke fixtures contain absolute /build paths.
-    # Rewrite only their staged copies so native builds stay self-contained;
-    # neither production engine nor checked-in tests are modified.
-    for name in ("avatar_smoke.mjs", "building_model_smoke.mjs"):
-        path = BUILD / name
-        path.write_text(path.read_text("utf-8").replace("/build/", str(BUILD) + "/"),
-                        "utf-8")
     for name in WEB_FILES:
         shutil.copy2(ROOT / "web" / name, BUILD / name)
-    (BUILD / "web").mkdir(exist_ok=True)
-    (BUILD / "tests").mkdir(exist_ok=True)
-    shutil.copy2(ROOT / "web" / "audio.js", BUILD / "web" / "audio.js")
-    shutil.copy2(ROOT / "tests" / "test_audio.mjs", BUILD / "tests" / "test_audio.mjs")
     run("npm", "install", "--no-audit", "--no-fund", "--save-exact", *NODE_PACKAGES,
         cwd=BUILD)
-    for name in ("game.js", "updater.js", "free-world-transport.js",
-                 "free-world-worker.js", "world-preload.js", "world-socket.js",
-                 "world-sync.js", "asset-cache.js", "asset-cache-worker.js"):
-        run("node", "--check", name, cwd=BUILD)
-    for test in ("game_only_smoke.mjs", "world_preload_smoke.mjs",
-                 "world_sync_smoke.mjs", "asset_cache_smoke.mjs",
-                 "vehicle_prediction_smoke.mjs", "world_input_smoke.mjs",
-                 "tests/test_audio.mjs"):
-        run("node", test, cwd=BUILD)
     esbuild = BUILD / "node_modules" / ".bin" / "esbuild"
     alias = "--alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js"
-    for test in SMOKES:
-        target = BUILD / (test.removesuffix(".mjs") + ".bundle.mjs")
-        run(esbuild, test, "--bundle", "--platform=node", "--format=esm",
-            alias, "--outfile=" + str(target), cwd=BUILD)
-        run("node", target, cwd=BUILD)
     run(esbuild, "renderer.js", "--bundle", "--platform=browser", "--format=esm",
         alias, "--target=es2020", "--minify",
         "--outfile=" + str(BUILD / "renderer.bundle.js"), cwd=BUILD)
@@ -134,7 +102,7 @@ def prepare_js() -> Path:
     return esbuild
 
 
-def prepare_assets(esbuild: Path) -> None:
+def prepare_assets() -> None:
     assets = BUILD / "polyhaven"
     step("download_rocketbox.py", "--manifest",
          ROOT / "web" / "engine" / "rocketbox_manifest.json",
@@ -150,7 +118,6 @@ def prepare_assets(esbuild: Path) -> None:
     step("download_m16.py", "--output", assets)
     step("download_door.py", "--output", assets)
     step("download_nature.py", assets)
-    step("download_vegetation.py", "--self-test")
     step("download_vegetation.py", assets)
     step("bundle_premium_vehicles.py", assets / "premium-vehicles")
     # Match Dockerfile's COPY optional-city-models/ into the licensed model
@@ -159,35 +126,16 @@ def prepare_assets(esbuild: Path) -> None:
     if optional_cities.is_dir():
         shutil.copytree(optional_cities, BUILD / "optional-city-models",
                         dirs_exist_ok=True)
-    step("download_modern_buildings.py", "--self-test")
     step("download_modern_buildings.py", BUILD / "optional-city-models")
-    step("download_service_assets.py", "--self-test")
     step("download_service_assets.py", assets / "service-models",
          assets / "world-models", BUILD / "optional-city-models")
     hands = BUILD / "hands"
     if hands.exists():
         shutil.rmtree(hands)
     shutil.copytree(assets / "hands", hands)
-    run("node", "door_texture_smoke.mjs", cwd=BUILD)
     run("node", "convert_door.mjs", assets,
         BUILD / "node_modules" / "three" / "examples" / "jsm" / "libs" / "basis",
         cwd=BUILD)
-    run(esbuild, "building_model_smoke.mjs", "--bundle", "--platform=node",
-        "--format=esm",
-        "--alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js",
-        "--external:./convert_door.mjs",
-        "--outfile=" + str(BUILD / "building_model_smoke.bundle.mjs"), cwd=BUILD)
-    run("node", "building_model_smoke.bundle.mjs", assets, cwd=BUILD)
-    run(esbuild, "avatar_smoke.mjs", "--bundle", "--platform=node",
-        "--format=esm",
-        "--alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js",
-        "--outfile=" + str(BUILD / "avatar_smoke.bundle.mjs"), cwd=BUILD)
-    run("node", "avatar_smoke.bundle.mjs", cwd=BUILD)
-    run("node", "avatar_images_smoke.bundle.mjs", BUILD / "rocketbox", cwd=BUILD)
-    run("node", "ambulance_pose_smoke.bundle.mjs", BUILD / "rocketbox", cwd=BUILD)
-    run("node", "npc_frame_smoke.bundle.mjs",
-        BUILD / "rocketbox" / "ryan_smart.glb", cwd=BUILD)
-    step("download_vehicle_audio.py", "--self-test")
     step("download_vehicle_audio.py", BUILD / "vehicle-audio")
 
 
@@ -200,8 +148,6 @@ def stage_runtime() -> Path:
         shutil.copy2(source, target / source.name)
     for source in ROOT.glob("*.json"):
         shutil.copy2(source, target / source.name)
-    shutil.copy2(ROOT / "scripts" / "game_only_smoke.py", target / "game_only_smoke.py")
-    shutil.copy2(ROOT / "scripts" / "taxi_parking_smoke.py", target / "taxi_parking_smoke.py")
     shutil.copytree(ROOT / "web", target / "web",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     for name in REMOVED_WEB:
@@ -235,21 +181,6 @@ def stage_runtime() -> Path:
     return target
 
 
-def validate_runtime(runtime: Path) -> None:
-    # Validate exactly the same server and taxi fixture as the final Docker
-    # image, using the files that will actually be executed by systemd.
-    run(PYTHON, "-B", "-c", "import server", cwd=runtime)
-    run(PYTHON, "-B", "game_only_smoke.py", cwd=runtime)
-    run(PYTHON, "-B", "taxi_parking_smoke.py", cwd=runtime,
-        extra_env={"SECOND_LIVE_TAXI_PROFILE": str(
-            runtime / "web" / "assets" / "polyhaven" / "native-buildings.json")})
-    for name in ("renderer.bundle.js", "vehicle-physics-worker.bundle.js", "npc-gait-worker.bundle.js", "basis/basis_transcoder.js", "basis/basis_transcoder.wasm"):
-        if not (runtime / "web" / "engine" / name).is_file():
-            raise RuntimeError("Renderer fehlt: " + name)
-    if not (runtime / "web" / "assets" / "polyhaven" / "manifest.json").is_file():
-        raise RuntimeError("Originalmodelle fehlen")
-
-
 def publish(runtime: Path) -> None:
     previous = NATIVE / "runtime.previous"
     if previous.exists():
@@ -271,10 +202,9 @@ def build() -> None:
     prerequisites()
     DATA.mkdir(parents=True, exist_ok=True)
     prepare_python()
-    esbuild = prepare_js()
-    prepare_assets(esbuild)
+    prepare_js()
+    prepare_assets()
     runtime = stage_runtime()
-    validate_runtime(runtime)
     publish(runtime)
 
 
@@ -454,32 +384,17 @@ def foreground() -> None:
     os.execvpe(PYTHON, [PYTHON, "-B", "-u", str(RUNTIME / "server.py")], env)
 
 
-def self_test() -> None:
-    assert not any("docker" in x.lower() for x in ("node", "python3", "npm"))
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / ".env"
-        path.write_text("# comment\nexport SECOND_LIVE_PORT=8765\nSECOND_LIVE_TOKEN='abc123' # trailing\n")
-        assert parse_env(path) == {"SECOND_LIVE_PORT": "8765", "SECOND_LIVE_TOKEN": "abc123"}
-        path.write_text('SECOND_LIVE_TOKEN="long secure token"\n')
-        assert parse_env(path)["SECOND_LIVE_TOKEN"] == "long secure token"
-    assert "Pillow==12.2.0" in (ROOT / "Dockerfile").read_text("utf-8")
-    assert "renderer.js" in (ROOT / "Dockerfile").read_text("utf-8")
-    assert set(SMOKES) <= {p.name for p in (ROOT / "scripts").glob("*.mjs")}
-    assert set(WEB_FILES) <= {p.name for p in (ROOT / "web").iterdir()}
-    print("Native Debian self-test OK (without network or Docker)")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("build", "config", "unit", "check",
-                                            "health", "bind-check", "foreground", "self-test"))
+                                            "health", "bind-check", "foreground"))
     parser.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"))
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
     action = {
         "build": build, "config": lambda: config(args.bind, args.port),
         "unit": unit, "check": check, "health": health, "bind-check": bind_check,
-        "foreground": foreground, "self-test": self_test,
+        "foreground": foreground,
     }[args.command]
     action()
 

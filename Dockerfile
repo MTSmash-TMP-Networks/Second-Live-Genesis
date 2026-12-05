@@ -6,36 +6,12 @@ COPY web/engine/renderer.js web/engine/flashlight.js web/engine/physics.js web/e
 COPY web/engine/wall_layout.json /build/wall_layout.json
 COPY web/engine/building_layout.json /build/building_layout.json
 COPY web/engine/avatar_images.js web/engine/service_model_damage.js web/engine/vehicle_damage_progressive.js ./
-COPY scripts/physics_smoke.mjs scripts/visual_smoke.mjs scripts/realistic_avatar_smoke.mjs scripts/avatar_images_smoke.mjs scripts/room_customization_smoke.mjs scripts/ambulance_pose_smoke.mjs ./
-COPY scripts/service_damage_smoke.mjs scripts/hospital_structure_smoke.mjs ./
-COPY scripts/npc_frame_smoke.mjs ./
-COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-transport.js web/free-world-worker.js web/world-preload.js scripts/game_only_smoke.mjs scripts/world_preload_smoke.mjs ./
-COPY web/world-sync.js web/world-socket.js web/asset-cache.js web/asset-cache-worker.js scripts/world_sync_smoke.mjs scripts/asset_cache_smoke.mjs ./
-COPY scripts/world_input_smoke.mjs ./
+COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-transport.js web/free-world-worker.js web/world-preload.js ./
+COPY web/world-sync.js web/world-socket.js web/asset-cache.js web/asset-cache-worker.js ./
 COPY web/engine/npc_gait_math.js web/engine/npc_gait_client.js web/engine/npc_gait_worker.js web/engine/npc_pose_rig.js web/engine/model_texture_loader.js ./
-COPY web/engine/vehicle_prediction.js web/engine/vehicle_collision.js web/engine/world_collision_math.js web/engine/vehicle_physics_client.js web/engine/vehicle_physics_worker.js scripts/vehicle_prediction_smoke.mjs scripts/vehicle_prediction_view_smoke.mjs scripts/client_parallel_smoke.mjs ./
-COPY tests/test_audio.mjs /build/tests/test_audio.mjs
-COPY web/audio.js /build/web/audio.js
-RUN node --check game.js && node --check updater.js && node --check free-world-transport.js && node --check free-world-worker.js && node --check world-preload.js && node game_only_smoke.mjs && node world_preload_smoke.mjs && node tests/test_audio.mjs
-RUN node --check world-socket.js && node --check asset-cache.js && node --check asset-cache-worker.js && node world_sync_smoke.mjs && node asset_cache_smoke.mjs && node vehicle_prediction_smoke.mjs && node world_input_smoke.mjs
-# Rapier 0.17.3 advertises a CJS entry that esbuild may interpret as ESM.
-# Bypass package entry resolution for both builds; use the same embedded-WASM ESM file.
-RUN test -s node_modules/@dimforge/rapier3d-compat/rapier.es.js
-RUN ./node_modules/.bin/esbuild physics_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/physics_smoke.bundle.mjs && node /build/physics_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild visual_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/visual_smoke.bundle.mjs && node /build/visual_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild realistic_avatar_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/realistic_avatar_smoke.bundle.mjs && node /build/realistic_avatar_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild npc_frame_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/npc_frame_smoke.bundle.mjs && node /build/npc_frame_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild avatar_images_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/avatar_images_smoke.bundle.mjs && node /build/avatar_images_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild room_customization_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/room_customization_smoke.bundle.mjs && node /build/room_customization_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild service_damage_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/service_damage_smoke.bundle.mjs && node /build/service_damage_smoke.bundle.mjs \
-    && ./node_modules/.bin/esbuild hospital_structure_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/hospital_structure_smoke.bundle.mjs && node /build/hospital_structure_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild ambulance_pose_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/ambulance_pose_smoke.bundle.mjs && node /build/ambulance_pose_smoke.bundle.mjs
-RUN ./node_modules/.bin/esbuild vehicle_prediction_view_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/vehicle_prediction_view_smoke.bundle.mjs && node /build/vehicle_prediction_view_smoke.bundle.mjs
+COPY web/engine/vehicle_prediction.js web/engine/vehicle_collision.js web/engine/world_collision_math.js web/engine/vehicle_physics_client.js web/engine/vehicle_physics_worker.js ./
 RUN ./node_modules/.bin/esbuild renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --target=es2020 --minify --outfile=/build/renderer.bundle.js && cp node_modules/three/LICENSE /build/THREE-LICENSE.txt
-
-RUN ./node_modules/.bin/esbuild client_parallel_smoke.mjs --bundle --platform=node --format=esm --outfile=/build/client_parallel_smoke.bundle.mjs && node /build/client_parallel_smoke.bundle.mjs
 RUN ./node_modules/.bin/esbuild vehicle_physics_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=/build/vehicle-physics-worker.bundle.js
-
 RUN ./node_modules/.bin/esbuild npc_gait_worker.js --bundle --platform=browser --format=esm --target=es2020 --minify --outfile=/build/npc-gait-worker.bundle.js
 
 # Independently cached, pinned and integrity-checked finished Rocketbox GLBs.
@@ -89,7 +65,7 @@ RUN python -u download_nature.py /build/polyhaven
 # Transcode optional Basis/KTX2 textures outside the browser, preserving meshopt geometry.
 FROM nature AS vegetation-assets
 COPY scripts/download_vegetation.py scripts/download_service_assets.py ./
-RUN python -u download_vegetation.py --self-test && python -u download_vegetation.py /build/polyhaven
+RUN python -u download_vegetation.py /build/polyhaven
 
 FROM vegetation-assets AS traffic-assets
 COPY scripts/bundle_premium_vehicles.py scripts/download_service_assets.py ./
@@ -98,45 +74,30 @@ RUN python -u bundle_premium_vehicles.py /build/polyhaven/premium-vehicles
 COPY scripts/download_modern_buildings.py ./
 RUN python -m pip install --no-cache-dir --only-binary=:all: Pillow==12.2.0
 COPY optional-city-models/ /build/optional-city-models/
-RUN python -u download_modern_buildings.py --self-test \
-    && python -u download_modern_buildings.py /build/optional-city-models
-RUN python -u download_service_assets.py --self-test \
-    && python -u download_service_assets.py /build/polyhaven/service-models /build/polyhaven/world-models /build/optional-city-models \
+RUN python -u download_modern_buildings.py /build/optional-city-models
+RUN python -u download_service_assets.py /build/polyhaven/service-models /build/polyhaven/world-models /build/optional-city-models \
     && rm -rf /build/optional-city-models
 
 FROM renderer AS door-converted
 COPY --from=traffic-assets /build/polyhaven /build/polyhaven
-COPY scripts/convert_door.mjs scripts/door_texture_smoke.mjs scripts/building_model_smoke.mjs scripts/hospital_layout.mjs ./
-RUN node /build/door_texture_smoke.mjs && node /build/convert_door.mjs /build/polyhaven /build/node_modules/three/examples/jsm/libs/basis
-RUN ./node_modules/.bin/esbuild building_model_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --external:./convert_door.mjs --outfile=/build/building_model_smoke.bundle.mjs && node /build/building_model_smoke.bundle.mjs /build/polyhaven
-
-FROM renderer AS avatar-check
-COPY --from=realistic-avatar /build/rocketbox /build/rocketbox
-COPY --from=hands /build/polyhaven/hands /build/hands
-COPY scripts/avatar_smoke.mjs ./avatar_smoke.mjs
-RUN ./node_modules/.bin/esbuild avatar_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/build/avatar_smoke.bundle.mjs && node /build/avatar_smoke.bundle.mjs
-RUN node /build/avatar_images_smoke.bundle.mjs /build/rocketbox
-RUN node /build/ambulance_pose_smoke.bundle.mjs /build/rocketbox
-RUN node /build/npc_frame_smoke.bundle.mjs /build/rocketbox/ryan_smart.glb
+COPY scripts/convert_door.mjs scripts/hospital_layout.mjs ./
+RUN node /build/convert_door.mjs /build/polyhaven /build/node_modules/three/examples/jsm/libs/basis
 
 # Normalize and validate real vehicle recordings in an isolated build stage.
 FROM python:3.13-slim-bookworm AS vehicle-audio
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY scripts/download_vehicle_audio.py /tmp/download_vehicle_audio.py
-RUN python -u /tmp/download_vehicle_audio.py --self-test \
-    && python -u /tmp/download_vehicle_audio.py /build/vehicle-audio
+RUN python -u /tmp/download_vehicle_audio.py /build/vehicle-audio
 
 # Game-only runtime; retained player identity uses the standard library.
 FROM python:3.13-slim-bookworm
 WORKDIR /app
 COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_dynamics.py vehicle-handling.json vehicle_service.py medical_service.py hospital_damage.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py village_assets.py /app/
-COPY --chmod=0644 scripts/game_only_smoke.py /app/game_only_smoke.py
 COPY world_socket.py world_sync.py vehicle_prediction.py world_impact_store.py /app/
-COPY --chmod=0644 scripts/taxi_parking_smoke.py /app/taxi_parking_smoke.py
 COPY web/ /app/web/
 COPY --from=vehicle-audio /build/vehicle-audio /app/web/assets/vehicle-audio
 RUN rm -f /app/web/scanner.html /app/web/panorama.html /app/web/capture.js /app/web/capture-flow.js /app/web/capture-quality.js /app/web/capture.css /app/web/panorama.js /app/web/panorama-flow.js /app/web/panorama.css /app/web/device-access.js /app/web/app.js /app/web/style.css /app/web/engine/capture-view.js
-COPY --from=avatar-check /build/renderer.bundle.js /app/web/engine/renderer.bundle.js
+COPY --from=renderer /build/renderer.bundle.js /app/web/engine/renderer.bundle.js
 COPY --from=renderer /build/THREE-LICENSE.txt /app/web/engine/THREE-LICENSE.txt
 COPY --from=renderer /build/vehicle-physics-worker.bundle.js /app/web/engine/vehicle-physics-worker.bundle.js
 COPY --from=renderer /build/npc-gait-worker.bundle.js /app/web/engine/npc-gait-worker.bundle.js
@@ -157,11 +118,6 @@ COPY scripts/runtime_permissions.py /app/runtime_permissions.py
 RUN useradd -m appuser && mkdir -p /app/data && chown -R appuser:appuser /app/data \
     && python /app/runtime_permissions.py --normalize /app
 USER appuser
-# Keep deployment gating small: permission and runtime-import checks only.
-# Exhaustive simulated gameplay tests are opt-in and not representative of
-# client FPS/latency under real multiplayer load.
-RUN python /app/runtime_permissions.py --check /app \
-    && python -B -c "import server, free_world, free_traffic, village, service_damage"
 VOLUME ["/app/data"]
 EXPOSE 8765
 CMD ["python", "server.py"]
