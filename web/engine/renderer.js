@@ -26,6 +26,7 @@ import { HotelLobbyView } from './hotel_lobby.js';
 export { villageParts, villageColliders } from './village_damage.js';
 export {terrainHeight,terrainWater} from './free_terrain.js';
 export {vehicleBlocked,nearestVehicle,vehicleCameraPose,vehicleOrbitPose} from './free_traffic.js';
+import {configureVehicleTextureCompression} from './free_traffic.js';
 import {worldPixelRatio,freeSkyState} from './free_world.js';
 export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile, WORLD_PERFORMANCE_PROFILES } from './free_world.js';
 import { NeighborRoomView, HallFacadeViews, hotelOpenings } from './hotel_connections.js';
@@ -47,6 +48,7 @@ export class RoomRenderer {
   constructor(canvas, quality, lighting, status){
     this.quality=quality; this.lighting=lighting; this.status=status;
     this.renderer=new THREE.WebGLRenderer({canvas,antialias:quality==='2k',powerPreference:'high-performance'});
+    configureVehicleTextureCompression(this.renderer);
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
     this.renderer.toneMapping=THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure=1.02;
