@@ -682,7 +682,10 @@ export class FreeWorldView{
   const actors=[...this.peers.values()];
   actors.sort((a,b)=>Number(b.target.slot>=0)-Number(a.target.slot>=0)||(a.poseAt??-Infinity)-(b.poseAt??-Infinity));
   let poseMs=0,poseCount=0,poseDeferred=0;
-  const poseAllowed=p=>{if(p.slot>=0||poseCount===0||poseMs<5)return true;poseDeferred++;return false;};
+  // Worker results still require main-thread capture/application. Bound that
+  // presentation work so a crowd cannot consume most of a display frame.
+  const poseBudget=this.performance?.name?.includes('Fahren')?1.5:2.5;
+  const poseAllowed=p=>{if(p.slot>=0||poseCount===0||poseMs<poseBudget)return true;poseDeferred++;return false;};
   const recordPose=(p,start)=>{if(p.slot<0){poseCount++;poseMs+=performance.now()-start;}};
   for(const a of actors){
    const g=a.g,p=a.target;let moving,animationDt=dt;
@@ -806,7 +809,7 @@ export class FreeWorldView{
    recordPose(p,poseStart);
   }
   this.npcGait?.flush(now);
-  this.poseStats={updated:poseCount,deferred:poseDeferred,ms:poseMs};
+  this.poseStats={updated:poseCount,deferred:poseDeferred,ms:poseMs,budget:poseBudget};
   if(third&&profile){
    if(!this.local)this.local=this.avatar(profile);
    this.local.visible=true;const moving=Math.hypot(this.local.position.x-player.x,this.local.position.z-player.z)>.005;

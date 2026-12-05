@@ -1306,6 +1306,16 @@ export function residentVehicleLod(actor,distance,own){
  if(actor.requestedLod===0&&actor.pending)return 0;
  return distance<=105?1:2;
 }
+// Position/yaw interpolation remains display-rate. Only expensive visual
+// presentation for remote traffic is rate limited.
+export function vehicleVisualInterval(distance,own=false,profile=null,scoped=false){
+ if(own)return 0;
+ if(scoped&&distance<140)return 1000/30;
+ const near=Math.max(8,Number(profile?.carHigh)||20),mid=Math.max(near+8,Number(profile?.carMid)||48);
+ if(distance<=near)return 1000/30;
+ if(distance<=mid)return 50;
+ return 100;
+}
 export function importedVehicleSatisfied(actor,lod){
  if(excavatorRow(actor.row))return !!actor.model?.excavator;
  const premium=isPremium(actor.row.assetModel);
@@ -2635,6 +2645,7 @@ export class TrafficView{
  }
  step(dt,player,own,first,night,now=performance.now(),scoped=false,role=null){
   beginVehicleDamageFrame(now);beginSeatFitFrame(now);
+  this.visualApplied=0;this.visualSkipped=0;
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now,scoped);
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
   const confirmedSample=ownMotion?.frame(now,role!=='passenger')||null;
@@ -2695,35 +2706,44 @@ export class TrafficView{
     a.root.rotation.set(attached.pitch||0,attached.yaw,attached.roll||0,'YXZ');
    }
    const dist=Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z);
-   const profile=this.performance;
+   const profile=this.performance,visualInterval=vehicleVisualInterval(dist,r.id===own,profile,scoped);
+   const visualModel=a.model.root?.uuid||a.assetKey||r.kind;
+   const visualDue=visualInterval===0||a.visualModel!==visualModel||now-(a.visualAt??-Infinity)>=visualInterval;
+   const visualElapsed=visualDue?Math.min(.15,Math.max(dt,(now-(a.visualAt??now))/1000)):0;
    a.root.visible=dist<(scoped?345:profile?.carRadius||190)||r.id===own;
+   if(!a.root.visible){
     if(a.contactShadow)a.contactShadow.mesh.visible=false;
     if(a.waterRipple)a.waterRipple.visible=false;
+   }
    if(a.root.visible){
+    if(visualDue){this.visualApplied++;a.visualAt=now;a.visualModel=visualModel;}else this.visualSkipped++;
     // Off-screen actors retain their timeline but need no wheel-plane
     // queries or visual suspension solve. On-screen poses remain exact.
-    if(!attached){
+    if(visualDue&&!attached){
      const physical=pose?.bodyPhysics??r.bodyPhysics;
      const ground=physical||r.towed||['sinking','submerged','flooded'].includes(r.condition)
       ?{pitch:0,roll:0}:vehicleTerrainAttitude(this.terrain,a.root.position.x,a.root.position.z,a.root.rotation.y,r);
      a.root.rotation.order='YXZ';
      if(physical){a.root.rotation.x=pose?.pitch??r.pitch??0;a.root.rotation.z=pose?.roll??r.roll??0;}
-     else{a.root.rotation.x+=(ground.pitch+(pose?.pitch??r.pitch??0)-a.root.rotation.x)*t;a.root.rotation.z+=(ground.roll+(pose?.roll??r.roll??0)-a.root.rotation.z)*t;}
+     else{const visualT=1-Math.exp(-visualElapsed*10);a.root.rotation.x+=(ground.pitch+(pose?.pitch??r.pitch??0)-a.root.rotation.x)*visualT;a.root.rotation.z+=(ground.roll+(pose?.roll??r.roll??0)-a.root.rotation.z)*visualT;}
     }
     if(a.root.parent!==this.scene)this.scene.add(a.root);
     const lod=r.id===own?0:this.streaming&&profile?Math.max(0,a.requestedLod):dist<38?0:dist<90?1:2;
     // Don't start GLB parsing/cloning for passing cars that only briefly enter the budget.
     if(!this.streaming||r.id===own||now-(a.requestedSince??now)>=1000)this.load(a,lod);
-    if(!this.originalOnly||a.model.nativeLights)applyVehicleDamage(a.model,r);
+    if(visualDue&&(!this.originalOnly||a.model.nativeLights))applyVehicleDamage(a.model,r);
    }else{
     if(this.streaming&&a.model.premium&&a.lod===0&&a.requestedLod>0)this.load(a,a.requestedLod);
     if(a.root.parent===this.scene)a.root.removeFromParent();
     // Keep vehicle resources resident; an off-screen car is not rendered.
     if(a.driver)a.driver.visible=false;
     if(a.passenger)a.passenger.visible=false;
-    this.brakeTrails?.forget(r.id);
+    this.brakeTrails?.forget(r.id);a.visualAt=-Infinity;
     continue;
    }
+   if(visualDue){
+   if(a.contactShadow)a.contactShadow.mesh.visible=false;
+   if(a.waterRipple)a.waterRipple.visible=false;
    if(this.streaming&&this.terrain){
     this.brakeTrails??=new BrakeTrails(this.scene);
     if(a.lastBurstFlags&&r.wheelBurst&&r.tireBurstSeq!==(a.lastBurstSeq??r.tireBurstSeq)){
@@ -2731,11 +2751,11 @@ export class TrafficView{
      if(slots.length&&dist<65)this.brakeTrails.burst(r,a.root,this.terrain,slots);
     }
     a.lastBurstFlags=r.wheelBurst?.slice();a.lastBurstSeq=r.tireBurstSeq;
-    this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,dt);
+    this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,visualElapsed);
    }
    if(a.model.armRig){a.armAngles??=[0,0,0];for(let i=0;i<3;i++)a.armAngles[i]+=((r.armAngles?.[i]||0)-a.armAngles[i])*t;poseExcavator(a.model.armRig,a.armAngles);}
    a.wheelPhases??=[0,0,0,0];
-   for(let i=0;i<4;i++)a.wheelPhases[i]=(a.wheelPhases[i]+(attached||r.towed?0:tireRollingSpeed(pose||r,i,pose?.speed??(Number(r.speed)||0)))*dt/(a.model.wheelRadius||.34))%(2*Math.PI);
+   for(let i=0;i<4;i++)a.wheelPhases[i]=(a.wheelPhases[i]+(attached||r.towed?0:tireRollingSpeed(pose||r,i,pose?.speed??(Number(r.speed)||0)))*visualElapsed/(a.model.wheelRadius||.34))%(2*Math.PI);
    const steer=-(pose?.steerAngle??r.steerAngle??((pose?.steer??(r.steer||0))*(.57/(1+(Math.abs(pose?.speed??r.speed??0)/12)**1.5)+.035)));
    for(const w of a.model.wheels){
     const slot=w.slot??(w.front?0:2),phase=a.wheelPhases[slot];
@@ -2824,6 +2844,7 @@ export class TrafficView{
      if(r.maintenanceService)applyVillageStaffUniform(a.passenger,'maintenance');
     }
    }else if(a.passenger)a.passenger.visible=false;
+   }
    if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:pose?.rpm??r.rpm,gear:pose?.gear??r.gear,engineLoad:pose?.engineLoad??r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,eye:role==='passenger'?(taxiPassengerSeat(a.model.driver).eye||[.43,1.23,0]):excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
   }
   for(const e of this.departed.values()){
@@ -2838,19 +2859,26 @@ export class TrafficView{
     }
    }
   }
-  if(this.headlights){
+  if(this.headlights&&now-(this.headlightAt??-Infinity)>=33){
+   this.headlightAt=now;
    const nearest=nearestHeadlightCar(this.cars,own,player);
    const on=!!nearest&&!excavatorRow(nearest.row)&&(!this.originalOnly||!!nearest.model.nativeLights)&&(nearest.row.hp??100)>0&&night>.10&&Math.hypot(nearest.root.position.x-player.x,nearest.root.position.z-player.z)<45;
+   if(on)nearest.root.updateWorldMatrix(true,false);
+   const from=this.headlightFrom??(this.headlightFrom=new THREE.Vector3()),to=this.headlightTo??(this.headlightTo=new THREE.Vector3());
    for(const [i,l] of this.headlights.lights.entries()){
     // Fixed spotlight count prevents scene-wide shader variants on approach.
     l.visible=this.streaming||on;l.intensity=on?140*night:0;
-    if(on){const a=nearest.root;a.updateWorldMatrix(true,false);l.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.68:.68,.73,-2.38)));l.target.position.copy(a.localToWorld(new THREE.Vector3(i===0?-.80:.80,.20,-25)));}
+    if(on){const a=nearest.root;l.position.copy(a.localToWorld(from.set(i===0?-.68:.68,.73,-2.38)));l.target.position.copy(a.localToWorld(to.set(i===0?-.80:.80,.20,-25)));}
    }
   }
-  if(this.fireFX){const actors=new Map(this.cars);for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});this.fireFX.step(actors,player,this.time,now,this.performance);}
+  if(this.fireFX&&now-(this.fireAt??-Infinity)>=33){
+   this.fireAt=now;const actors=new Map(this.cars);
+   for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});
+   this.fireFX.step(actors,player,this.time,now,this.performance);
+  }
   this.brakeTrails?.advance(dt);
-  this.rebuildPedestrianVehicleIndex();
+  if(now-(this.pedestrianIndexAt??-Infinity)>=33){this.pedestrianIndexAt=now;this.rebuildPedestrianVehicleIndex();}
   return ownPose;
  }
- clear(){this.pedestrianCarBins?.clear();this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.pedestrianCarBins?.clear();this.pedestrianIndexAt=-Infinity;this.headlightAt=-Infinity;this.fireAt=-Infinity;this.visualApplied=0;this.visualSkipped=0;this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }
