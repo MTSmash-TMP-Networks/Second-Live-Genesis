@@ -1654,7 +1654,7 @@ export class VehicleServiceView{
       // Exact square corners meet without stretched prop bevels. Local
       // repair cells share one draw per material, including all six floors.
       const mesh=new THREE.InstancedMesh(hospitalArchitectureBox,material,parts.length);
-      mesh.name='Hospital architecture '+color;mesh.castShadow=false;mesh.receiveShadow=true;
+      mesh.name='Hospital architecture '+color;mesh.castShadow=false;mesh.receiveShadow=true;mesh.visible=this.interiorVisible;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);root.add(mesh);this.owned.push(mesh);this.interiorArchitectureMeshes.add(mesh);
       for(const [index,part] of parts.entries()){
        const [b,s]=part.bounds,p=b.map((v,i)=>v+s[i]/2-station.origin[i]);
@@ -1665,7 +1665,7 @@ export class VehicleServiceView{
       }
       mesh.computeBoundingSphere();mesh.computeBoundingBox();
      }
-     for(const item of station.interior){const node=createHospitalModule(item,station.origin);root.add(node);this.interiorModules.set(item.id,node);this.interiorLightAnchors.push(item.position.map((v,i)=>v-station.origin[i]+(i===1?2.45:0)));}
+     for(const item of station.interior){const node=createHospitalModule(item,station.origin);node.visible=this.interiorVisible;root.add(node);this.interiorModules.set(item.id,node);this.interiorLightAnchors.push(item.position.map((v,i)=>v-station.origin[i]+(i===1?2.45:0)));}
      for(let i=0;i<4;i++){const light=new THREE.PointLight(0xfff5e5,0,9,2);light.castShadow=false;this.interiorLights.push(light);this.owned.push(light);}
     }
     // One complete hospital, from the ground floor to the roof.
