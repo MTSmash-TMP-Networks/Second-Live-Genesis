@@ -48,6 +48,7 @@ function clientPerformanceSnapshot(kind,frameMs=0,extra={}){
   shadowPass:!!stats.shadowPass,previousShadowPass:!!stats.previousShadowPass,
   drawSources:String(stats.drawSources||''),drawSourcesAgeMs:Number(stats.drawSourcesAgeMs||0),offscreenActors:Number(stats.offscreenActors||0),
   hospitalBatchedDraws:[...(view?.traffic?.medical?.interiorModules?.values()||[])].reduce((n,m)=>n+(m.userData.hospitalBatchedDraws||0),0),
+  villageBatchedDraws:[...(view?.village?.buildings?.values()||[])].reduce((n,e)=>n+(e.imported?.userData.villageBatchedDraws||0),0),
   textureDelta:Number(stats.textureDelta||0),geometryDelta:Number(stats.geometryDelta||0),
   clientSnapshotApplyMs:+clientSnapshotApplyMs.toFixed(2),clientSnapshotApplyPeakMs:+clientSnapshotApplyPeakMs.toFixed(2),
   clientSnapshotApplyAgeMs:Number.isFinite(clientSnapshotApplyAt)?Math.round(performance.now()-clientSnapshotApplyAt):0,
