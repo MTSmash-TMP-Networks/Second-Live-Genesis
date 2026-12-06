@@ -156,6 +156,41 @@ def scene_bins(bounds):
                 cells.setdefault(f'{x}:{z}',[]).append(i)
     return cells
 
+def update_scene_bins(bounds, previous_spans=(), previous_cells=None):
+    """Update only the X/Z cells whose index membership changed.
+
+    Bounds remain exact; index spans contain integers and old cell arrays
+    are never mutated after publication to another connection.
+    """
+    spans=tuple((math.floor(b[0]/SCENE_CELL),math.floor((b[0]+size[0])/SCENE_CELL),
+                 math.floor(b[2]/SCENE_CELL),math.floor((b[2]+size[2])/SCENE_CELL))
+                for b,size in bounds)
+    if previous_cells is None:
+        return spans,scene_bins(bounds)
+    if spans==previous_spans:
+        return spans,previous_cells
+    changed={}
+    def change(span,index,add):
+        x0,x1,z0,z1=span
+        for x in range(x0,x1+1):
+            for z in range(z0,z1+1):
+                key=f'{x}:{z}'
+                if key not in changed:changed[key]=set(previous_cells.get(key,()))
+                if add:changed[key].add(index)
+                else:changed[key].discard(index)
+    for i in range(max(len(spans),len(previous_spans))):
+        old=previous_spans[i] if i<len(previous_spans) else None
+        new=spans[i] if i<len(spans) else None
+        if old==new:continue
+        if old is not None:change(old,i,False)
+        if new is not None:change(new,i,True)
+    result=previous_cells.copy()
+    for key,indices in changed.items():
+        if indices:result[key]=sorted(indices)
+        else:result.pop(key,None)
+    return spans,result
+
+
 class SharedDay:
     """Server clock and one sleep vote per active authenticated account."""
     def __init__(self,clock=time.monotonic,wall=None,offset=0.,save=None):
@@ -517,8 +552,10 @@ class FreeWorld:
                 colliders=stable
             bounds=[block_bounds(b) for b in blocks]+[r['bounds'] for r in trees]+[r['bounds'] for r in colliders]
             self._scene_epoch+=1
+            previous_cells=(self._scene_packet or {}).get('cells')
+            self._scene_spans,cells=update_scene_bins(bounds,getattr(self,'_scene_spans',()),previous_cells)
             self._scene_packet={'version':1,'epoch':self._scene_epoch,'cellSize':SCENE_CELL,
-                                'count':len(bounds),'buildings':colliders,'cells':scene_bins(bounds)}
+                                'count':len(bounds),'buildings':colliders,'cells':cells}
             self._scene_key=key
         self._scene_revision=self.revision
         return self._scene_packet
