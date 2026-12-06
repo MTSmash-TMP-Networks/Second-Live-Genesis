@@ -590,6 +590,37 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
         npc['navRetry']=now+2.
     return False
 
+def solve_recovery_grid(payload,start,goals):
+    # The worker receives a detached, immutable collision snapshot, never the
+    # authoritative world. The live car still validates each movement step.
+    started=time.perf_counter()
+    grid=pickle.loads(payload)
+    search=grid.plan(start,goals)
+    while not search.done:search.advance(256)
+    return {'path':search.path,'expanded':search.expanded,
+            'pid':os.getpid(),'ms':round((time.perf_counter()-started)*1000,2)}
+
+
+class DeferredRecoverySearch:
+    def __init__(self,future,grid,start,goals):
+        self.future=future;self.grid=grid;self.start=start[:];self.goals=list(goals)
+        self.done=False;self.path=None;self.local=None
+
+    def advance(self,budget=80,*,time_budget=None):
+        if self.done:return
+        if self.local is None:
+            if not self.future.done():return
+            try:
+                result=self.future.result()
+                self.path=result['path'];self.done=True
+                return
+            except Exception:
+                # A failed worker cannot stall the service indefinitely.
+                self.local=self.grid.plan(self.start,self.goals)
+        self.local.advance(budget,time_budget=time_budget)
+        self.done=self.local.done;self.path=self.local.path
+
+
 class RepairTransport:
     """One real service car; crew identities exist either in its seats or on foot.
 
@@ -688,13 +719,14 @@ class RepairTransport:
         return p
 
     def exits(self,p=None,yaw=None):
-        from free_traffic import local_point,vehicle_dimensions,intersects
+        from free_traffic import local_point,vehicle_dimensions,intersects,nearby_solids
         w=self.world;c=self.car;p=c['position'] if p is None else p;yaw=c['yaw'] if yaw is None else yaw
         width,_,length=vehicle_dimensions(c);out=[]
         for x,z in ((-width/2-.72,.20),(width/2+.72,.20),(-width/2-.72,length*.22),(width/2+.72,length*.22),(0.,length/2+.8),(0.,-length/2-.8)):
             q=local_point(p,yaw,x,z);q[1]=w.village.walk_height(q[0],q[2])
             if abs(q[1]-p[1])>.4 or w.terrain.water(q[0],q[2])>q[1]+.05:continue
-            if any(walker_overlap(*w.body_box(q),o) for o in w.collision_solids()):continue
+            b,s=w.body_box(q)
+            if any(walker_overlap(b,s,o) for o in nearby_solids(w.collision_solids(),b,s,.001)):continue
             if any(o is not c and not o.get('towed') and intersects(o['position'],o['yaw'],w.body_box(q),o) for o in w.traffic.cars.values()):continue
             if any(r.get('hp',100)>0 and not r.get('vehicle') and not r.get('medicalInCar') and
                    abs(q[1]-r['position'][1])<1.1 and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.7
@@ -723,7 +755,16 @@ class RepairTransport:
             if not returning and len(self.exits(q,yaw))<2:continue
             goals.append(node)
             if len(goals)>=18:break
-        self.search=grid.plan(c['position'],goals);self.plan_at=now
+        # Production uses the existing bounded process pool for the expensive
+        # A* traversal. Snapshot once per plan, never once per simulation tick.
+        pool=getattr(w,'navigation_workers',None)
+        future=None
+        if getattr(w,'_simulation_active',False) and pool and pool.count and goals:
+            future=pool.submit(solve_recovery_grid,lambda:(
+                pickle.dumps(grid,protocol=pickle.HIGHEST_PROTOCOL),c['position'][:],list(goals)))
+        self.search=(DeferredRecoverySearch(future,grid,c['position'],goals)
+                     if future is not None else grid.plan(c['position'],goals))
+        self.plan_at=now
         self.seat_state()
 
     def dispatch(self,target,now):
@@ -849,7 +890,9 @@ class RepairTransport:
         if self.phase=='boarding':
             self.board(now);self.seat_state();return
         if self.search:
-            self.search.advance(80)
+            if getattr(self.world,'_simulation_active',False):
+                self.search.advance(80,time_budget=.006)
+            else:self.search.advance(80)
             if self.search.done:
                 path=self.search.path;self.search=None
                 if path is None:self.failed(now);return
