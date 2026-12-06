@@ -750,8 +750,17 @@ class Village:
         # encounter NPCs whose behaviour bypasses the normal patrol step.
         # Stagger the check across fixed ticks to bound server load.
         if world is not None:
-            for n in self.npcs:
-                if n['slot'] in evading or n['hp']<=0 or n.get('medicalInCar') or n.get('vehicleDownAt') is not None or now<n.get('navAuditAt',-math.inf):continue
+            eligible=[n for n in self.npcs
+                      if n['slot'] not in evading and n['hp']>0 and not n.get('medicalInCar')
+                      and n.get('vehicleDownAt') is None and now>=n.get('navAuditAt',-math.inf)]
+            # Oldest due first: do not let an entire crowd run expensive
+            # wall recovery in one authoritative tick. Deferred NPCs keep
+            # their deadline and are serviced fairly on later steps.
+            realtime=getattr(world,'_simulation_active',False)
+            if realtime:
+                eligible.sort(key=lambda n:(n.get('navAuditAt',-math.inf),n['slot']))
+                eligible=eligible[:2]
+            for n in eligible:
                 n['navAuditAt']=now+.35+(abs(n['slot'])%3)*.05
                 if recover_pedestrian(world,n,now) and getattr(self,'maintenance',None):
                     job=self.maintenance.job

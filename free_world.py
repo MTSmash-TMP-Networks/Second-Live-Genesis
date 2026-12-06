@@ -871,10 +871,17 @@ class FreeWorld:
                         self._tick_late_ms=round(max(0.,time.monotonic()-deadline)*1000,2)
                         self._simulating=True
                         self.regrow_village()
-                        self.service_damage.tick(now)
-                        self.maintenance.tick(now)
+                if active:
+                    time.sleep(0)
+                    with self.lock:
+                        if self.players:self.service_damage.tick(now)
+                    time.sleep(0)
+                    with self.lock:
+                        if self.players:self.maintenance.tick(now)
+                    time.sleep(0)
+                    with self.lock:
                         before=self.village.door_revision
-                        self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
+                        if self.players:self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
                         if before!=self.village.door_revision:self.revision+=1
                 if active:
                     npc_done=time.perf_counter();time.sleep(0)

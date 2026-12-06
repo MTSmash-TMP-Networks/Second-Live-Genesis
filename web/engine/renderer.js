@@ -233,6 +233,12 @@ export class RoomRenderer {
         await paint();if(!alive()||this.renderer.getContext().isContextLost())return;
         this.warmWorldTexture(texture);
       }
+      // Texture upload alone does not prepare a newly streamed model's
+      // shader variants. Compile detached originals against the actual
+      // world lighting before the caller attaches them to the live scene.
+      await paint();
+      if(!alive()||this.renderer.getContext().isContextLost())return;
+      await this.renderer.compileAsync(model,this.camera,scene);
     };
     const job=(this.worldAssetQueue||Promise.resolve()).catch(()=>{}).then(run);
     this.worldAssetQueue=job.catch(()=>{});
