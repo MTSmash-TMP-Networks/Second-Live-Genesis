@@ -870,19 +870,27 @@ class FreeWorld:
                     if active:
                         self._tick_late_ms=round(max(0.,time.monotonic()-deadline)*1000,2)
                         self._simulating=True
+                        phase=time.perf_counter()
                         self.regrow_village()
+                        npc_phases={'regrowMs':round((time.perf_counter()-phase)*1000,1)}
                 if active:
                     time.sleep(0)
                     with self.lock:
+                        phase=time.perf_counter()
                         if self.players:self.service_damage.tick(now)
+                        npc_phases['serviceDamageMs']=round((time.perf_counter()-phase)*1000,1)
                     time.sleep(0)
                     with self.lock:
+                        phase=time.perf_counter()
                         if self.players:self.maintenance.tick(now)
+                        npc_phases['maintenanceMs']=round((time.perf_counter()-phase)*1000,1)
                     time.sleep(0)
                     with self.lock:
+                        phase=time.perf_counter()
                         before=self.village.door_revision
                         if self.players:self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
                         if before!=self.village.door_revision:self.revision+=1
+                        npc_phases['villageMs']=round((time.perf_counter()-phase)*1000,1)
                 if active:
                     npc_done=time.perf_counter();time.sleep(0)
                     with self.lock:
@@ -908,6 +916,7 @@ class FreeWorld:
                                 'transport':'simulation','event':'slow-tick',
                                 'totalMs':round((tick_done-phase_start)*1000,1),
                                 'npcPhaseMs':round((npc_done-phase_start)*1000,1),
+                                'npcSubphasesMs':npc_phases,
                                 'trafficPhaseMs':round((traffic_done-npc_done)*1000,1),
                                 'medicalPhaseMs':round((medical_done-traffic_done)*1000,1),
                                 'separationPhaseMs':round((tick_done-medical_done)*1000,1),
