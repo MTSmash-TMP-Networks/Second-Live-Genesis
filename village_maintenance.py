@@ -236,7 +236,7 @@ def navigation_snapshot(world,start=None,options=None):
     fresh=(getattr(world,'_scene_packet',None) is not None
            and getattr(world,'_scene_revision',None)==revision)
     topology=('epoch',world._scene_epoch) if fresh else ('revision',revision)
-    earth=tuple(sorted(getattr(world,'earth_edits',{}).items()))
+    earth=repr(tuple(sorted(getattr(world,'earth_edits',{}).items())))
     key=(topology,getattr(v,'door_revision',0),earth,cx,cz,max_distance)
     cache=getattr(world,'_navigation_snapshot_cache',None)
     if not isinstance(cache,dict):
