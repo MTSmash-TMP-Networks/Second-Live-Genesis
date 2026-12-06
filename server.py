@@ -496,7 +496,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         'skyMs','renderMs','mapMs','fps','profile','frameLimit','frameSkipped',
         'frameMode','effectiveRate','focused','playing','hidden','previousFrameMs',
         'previousSubmitMs','shadowPass','previousShadowPass','textureDelta','geometryDelta',
-        'drawSources','drawSourcesAgeMs','hospitalBatchedDraws',
+        'drawSources','drawSourcesAgeMs','hospitalBatchedDraws','offscreenActors',
         'clientSnapshotApplyMs','clientSnapshotApplyPeakMs','clientSnapshotApplyAgeMs',
         'collisionIndexBuilds','collisionEpoch','vehicleLoads','longTaskSupported',
         'vehicle','speedKph','throttle','steer','handbrake','hp','condition',
