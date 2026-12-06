@@ -496,6 +496,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         'skyMs','renderMs','mapMs','fps','profile','frameLimit','frameSkipped',
         'frameMode','effectiveRate','focused','playing','hidden','previousFrameMs',
         'previousSubmitMs','shadowPass','previousShadowPass','textureDelta','geometryDelta',
+        'drawSources','drawSourcesAgeMs','hospitalBatchedDraws',
         'clientSnapshotApplyMs','clientSnapshotApplyPeakMs','clientSnapshotApplyAgeMs',
         'collisionIndexBuilds','collisionEpoch','vehicleLoads','longTaskSupported',
         'vehicle','speedKph','throttle','steer','handbrake','hp','condition',
@@ -783,6 +784,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                                 # are detached here. No recursive full-world
                                 # deepcopy, race/retry or per-client clone.
                                 result=free_world.freeze_transport_snapshot(result)
+                                snapshot_parts_ms=dict(free_world._transport_snapshots.capture_ms)
+                            else:
+                                snapshot_parts_ms={}
                         frozen_ms=(time.perf_counter()-started)*1000.
                         if snapshot:
                             result=interest.filter(result,now,scoped=data.get('view')=='scope')
@@ -806,6 +810,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                                 'totalMs':round(total_ms,1),'lockWaitMs':round(lock_wait_ms,1),
                                 'worldMs':round(world_ms-lock_wait_ms,1),
                                 'snapshotCopyMs':round(frozen_ms-world_ms,1),
+                                'snapshotPartsMs':snapshot_parts_ms,
                                 'encodeMs':round(compute_ms-frozen_ms,1),
                                 'wireMs':round(total_ms-compute_ms,1)
                             },separators=(',',':')),flush=True)
