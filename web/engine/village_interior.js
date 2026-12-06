@@ -41,6 +41,13 @@ export function createOriginalInterior(item,origin=[0,0,0]){
 // rooms with the same authored mesh layout. Never batch across a separately
 // destructible object, articulated door, transparent surface or room.
 const hospitalRenderBatches=new WeakMap();
+const hospitalPristineMaterials=new WeakMap();
+function pristineHospitalMaterial(material){
+ if(!material||material.side===THREE.DoubleSide)return material;
+ let copy=hospitalPristineMaterials.get(material);
+ if(!copy){copy=material.clone();copy.side=THREE.DoubleSide;copy.onBeforeCompile=material.onBeforeCompile;copy.customProgramCacheKey=()=>material.customProgramCacheKey();hospitalPristineMaterials.set(material,copy);}
+ return copy;
+}
 function batchHospitalMeshes(root,metric,template){
  const u=root.userData,owners=new Set([metric]),doors=new Set();
  for(const object of u.hospitalObjects.values())for(const node of object.nodes)owners.add(node);
@@ -181,7 +188,11 @@ function applyHospitalStructureStates(root){
   };
   // Authoritative pieces are in world coordinates. Resolve the real parent
   // transform before measuring the selected original structure.
-  if(!u.hospitalStructureMeshes.length)root.traverse(o=>{if(o.isMesh&&selectMesh(o))u.hospitalStructureMeshes.push(o);});
+  if(!u.hospitalStructureMeshes.length)root.traverse(o=>{
+   if(!o.isMesh||!selectMesh(o))return;
+   o.material=Array.isArray(o.material)?o.material.map(pristineHospitalMaterial):pristineHospitalMaterial(o.material);
+   u.hospitalStructureMeshes.push(o);
+  });
   // Pristine rooms need neither per-room material clones nor the two
   // damage-BVH GPU textures. Keep exact impact target meshes and install the
   // original damage shader immediately on the first actual damage event.
