@@ -710,7 +710,7 @@ class FreeWorld:
 
     def solid_rows(self):
         for b in self.blocks.values():
-            if b['hp']>0:yield {'bounds':block_bounds(b)}
+            if b['hp']>0:yield {'id':b['id'],'bounds':block_bounds(b)}
         yield from self.village.solids()
         yield from self.street_solids()
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
@@ -724,7 +724,19 @@ class FreeWorld:
             return SolidIndex(self.solid_rows())
         key=(self.revision,self.village.door_revision)
         if getattr(self,'_solid_key',None)!=key or getattr(self,'_solid_index',None) is None:
-            self._solid_index=SolidIndex(self.solid_rows());self._solid_key=key
+            began=time.perf_counter()
+            prior=getattr(self,'_solid_index',None)
+            self._solid_index=SolidIndex(self.solid_rows(),previous=prior)
+            self._solid_key=key
+            elapsed=(time.perf_counter()-began)*1000.
+            if elapsed>=75 and self.clock()-getattr(self,'_last_slow_index_log',-math.inf)>2.:
+                self._last_slow_index_log=self.clock()
+                print('SL-WORLD '+json.dumps({'transport':'simulation',
+                    'event':'slow-solid-index','ms':round(elapsed,1),
+                    'rows':len(self._solid_index),
+                    'stableIds':self._solid_index._stable,
+                    'changedCells':self._solid_index._changed_cells},
+                    separators=(',',':')),flush=True)
         return self._solid_index
     def solid_boxes(self):
         for b in self.solid_rows():yield b['bounds']
