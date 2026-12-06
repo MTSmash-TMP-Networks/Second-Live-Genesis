@@ -333,7 +333,7 @@ export class FreeWorldView{
   this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.textureJobs=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
   const box=(p,s,m)=>{const o=new THREE.Mesh(this.cube,m);o.position.set(...p);o.scale.set(...s);this.scene.add(o);return o;};
   this.impactMarks=new FreeWorldImpactMarks();this.impactProxies=new Map();this.impactProxyMaterial=new THREE.MeshBasicMaterial({visible:false});
-  this.terrainRoot=new THREE.Group();this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
+  this.terrainRoot=new THREE.Group();this.terrainRoot.worldRenderClass='Gelaende';this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
   const iceMap=terrainTexture(false),iceMaterial=new THREE.MeshStandardMaterial({map:iceMap,vertexColors:true,roughness:.84});
   for(let side=0;side<4;side++)this.terrainRoot.add(iceCliff(side,iceMaterial));
   iceGate(this.scene,box,iceMap);
@@ -599,7 +599,7 @@ export class FreeWorldView{
   const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,visibleDistanceBody:profile.slot>=0,legacyOnly:!detail,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
   // A culled actor may be temporarily detached while its original loads.
   // Keep the renderer owner outside userData (which Three clones as JSON).
-  g.worldAssetOwner=this.scene;
+  g.worldAssetOwner=this.scene;g.worldRenderClass=profile.slot<0?'NPC':'Spieler';g.worldActorCull=profile.slot<0;
   if(profile.slot<0)applyVillageStaffUniform(g,profile.maintenanceRole?'maintenance':profile.staffRole);
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
   this.scene.add(g);return g;
@@ -613,7 +613,7 @@ export class FreeWorldView{
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
    if(!a){
     const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar):null;
-    const g=transferred||this.avatar(p,false);if(transferred)this.scene.add(g);
+    const g=transferred||this.avatar(p,false);if(transferred){g.worldRenderClass=p.slot<0?'NPC':'Spieler';g.worldActorCull=p.slot<0;g.worldAssetOwner=this.scene;this.scene.add(g);}
     g.position.set(...p.position);g.rotation.set(0,p.yaw,0);
     a={g,signature,detail:!!g.userData.realisticStatus,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);
    }

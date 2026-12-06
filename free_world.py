@@ -364,7 +364,9 @@ class FreeWorld:
         if persist:self.persist_construction_damage([p])
         if p['asset']=='construction-fence' and getattr(self,'maintenance',None):
             self.maintenance.damaged('construction:'+identifier,self.clock())
-        self.revision+=1;return True
+        if p['hp']>0:self.visual_revision()
+        else:self.revision+=1
+        return True
 
     def construction_fence(self,identifier):
         site=self.village.construction
@@ -639,7 +641,8 @@ class FreeWorld:
         p['hp']=hp
         maintenance=getattr(self,'maintenance',None)
         if maintenance:maintenance.damaged('street:'+key,self.clock())
-        self.revision+=1
+        if hp>0:self.visual_revision()
+        else:self.revision+=1
         return True
 
     def repair_street_furniture(self,key):
@@ -731,8 +734,9 @@ class FreeWorld:
             if row['hp']==0:destroyed.append(row['id'])
         if changed:
             self.village.persist_tree_damage(changed)
-            if destroyed:self.clear_impacts(destroyed)
-            self.revision+=1
+            if destroyed:
+                self.clear_impacts(destroyed);self.revision+=1
+            else:self.visual_revision()
         return bool(changed)
     def vehicle_damage_structure(self,position,yaw,speed,vehicle=None):
         # Fictional arcade destruction: only the contacted wall/door/furniture

@@ -94,6 +94,7 @@ export class VillageView{
   this.treeRoot=new THREE.Group();this.buildingRoot=new THREE.Group();this.roadRoot=new THREE.Group();
   this.interiorRoot=new THREE.Group();this.interiorRoot.name='Village furnished interiors';
   this.constructionRoot=new THREE.Group();this.constructionRoot.name='Original construction site';
+  this.treeRoot.worldRenderClass='Baeume';this.buildingRoot.worldRenderClass='Haeuser';this.roadRoot.worldRenderClass='Strassen';this.interiorRoot.worldRenderClass='Ladeninterior';this.constructionRoot.worldRenderClass='Baustelle';
   this.root.add(this.treeRoot,this.buildingRoot,this.roadRoot,this.interiorRoot,this.constructionRoot);
   this.constructionAssets=new Map();this.constructionKey='';this.constructionRow=null;this.constructionOwned=[];
   this.interior=new VillageInterior(this.interiorRoot,{stableLighting});

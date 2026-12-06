@@ -149,6 +149,51 @@ export class RoomRenderer {
     });
   }
 
+  cullOffscreenWorldActors(scene){
+    // Imported skinned meshes intentionally have frustumCulled=false: a
+    // bind-pose bound is not valid for a running or fallen avatar. Cull their
+    // complete world-space actor instead, with a conservative 4m envelope.
+    // Keep all casters when a shadow map is being rendered.
+    if(scene.userData.worldShadowPending)return [];
+    this.camera.updateMatrixWorld(true);
+    const frustum=this.actorFrustum??=new THREE.Frustum();
+    const matrix=this.actorFrustumMatrix??=new THREE.Matrix4();
+    const sphere=this.actorFrustumSphere??=new THREE.Sphere();
+    frustum.setFromProjectionMatrix(matrix.multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
+    const hidden=[];
+    for(const root of scene.children){
+      if(!root.visible||!root.worldActorCull)continue;
+      sphere.center.copy(root.position);sphere.center.y+=1;
+      sphere.radius=4*Math.max(1,Math.abs(root.scale.x),Math.abs(root.scale.y),Math.abs(root.scale.z));
+      if(!frustum.intersectsSphere(sphere)){root.visible=false;hidden.push(root);}
+    }
+    return hidden;
+  }
+
+  sampleWorldDrawSources(scene,now){
+    if(this.worldDrawScene===scene&&now-(this.worldDrawAt??-Infinity)<1000)return;
+    this.worldDrawScene=scene;this.worldDrawAt=now;
+    // Inspect the renderer's existing draw list, not a second scene render
+    // or a full traversal every frame. Counts describe the primary passes;
+    // transparent double-sided objects can use two actual draw calls.
+    try{
+      const list=this.renderer.renderLists?.get(scene,0);
+      if(!list){this.worldDrawSources='';return;}
+      const totals=new Map(),classified=new Map();
+      const category=object=>{
+        if(classified.has(object))return classified.get(object);
+        const value=object.worldRenderClass||(object.parent&&object.parent!==scene?category(object.parent):'Sonstiges');
+        classified.set(object,value);return value;
+      };
+      for(const rows of [list.opaque,list.transmissive,list.transparent])for(const item of rows||[]){
+        const key=category(item.object);
+        const count=item.material?.transparent&&item.material.side===THREE.DoubleSide&&!item.material.forceSinglePass?2:1;
+        totals.set(key,(totals.get(key)||0)+count);
+      }
+      this.worldDrawSources=[...totals].sort((a,b)=>b[1]-a[1]).map(([k,v])=>k+':'+v).join(' ').slice(0,200);
+    }catch{this.worldDrawSources='';}
+  }
+
   warmWorldTexture(texture){
     this.worldWarmTextures??=new WeakMap();
     this.worldWarmObserved??=new WeakSet();
@@ -868,10 +913,14 @@ export class RoomRenderer {
      }
      const info=this.renderer.info,autoReset=info.autoReset,start=performance.now();
      info.autoReset=false;info.reset();
+     const hidden=this.cullOffscreenWorldActors(worldScene);
      try{this.renderer.render(scene,this.camera);}
-     finally{info.autoReset=autoReset;}
+     finally{for(const root of hidden)root.visible=true;info.autoReset=autoReset;}
+     const submitted=performance.now()-start,now=performance.now();
+     this.sampleWorldDrawSources(scene,now);
      const previous=this.worldStats;
-     this.worldStats={submitMs:performance.now()-start,calls:info.render.calls,triangles:info.render.triangles,
+     this.worldStats={submitMs:submitted,calls:info.render.calls,triangles:info.render.triangles,
+      drawSources:this.worldDrawSources||'',drawSourcesAgeMs:Math.round(now-(this.worldDrawAt??now)),offscreenActors:hidden.length,
       geometries:info.memory.geometries,textures:info.memory.textures,width:this.renderer.domElement.width,height:this.renderer.domElement.height,
       shadowPass:!!worldScene.userData.worldShadowPending,
       textureDelta:previous?Math.max(0,info.memory.textures-previous.textures):0,

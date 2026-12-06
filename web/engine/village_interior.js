@@ -37,6 +37,89 @@ export function createOriginalInterior(item,origin=[0,0,0]){
  if(typeof window!=='undefined')originalProp(item).then(template=>root.add(template.clone(true))).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
  return root;
 }
+// Shared render batches are built once per original asset and reused by all
+// rooms with the same authored mesh layout. Never batch across a separately
+// destructible object, articulated door, transparent surface or room.
+const hospitalRenderBatches=new WeakMap();
+const hospitalPristineMaterials=new WeakMap();
+function pristineHospitalMaterial(material){
+ if(!material||material.side===THREE.DoubleSide)return material;
+ let copy=hospitalPristineMaterials.get(material);
+ if(!copy){copy=material.clone();copy.side=THREE.DoubleSide;copy.onBeforeCompile=material.onBeforeCompile;copy.customProgramCacheKey=()=>material.customProgramCacheKey();hospitalPristineMaterials.set(material,copy);}
+ return copy;
+}
+function batchHospitalMeshes(root,metric,template){
+ const u=root.userData,owners=new Set([metric]),doors=new Set();
+ for(const object of u.hospitalObjects.values())for(const node of object.nodes)owners.add(node);
+ for(const door of u.hospitalDoors){doors.add(door.pivot);if(door.leaf)doors.add(door.leaf);}
+ let cached=hospitalRenderBatches.get(template);
+ if(!cached){cached=new Map();hospitalRenderBatches.set(template,cached);}
+ const groups=new Map();
+ metric.traverse(mesh=>{
+  const g=mesh.geometry,m=mesh.material;
+  if(!mesh.isMesh||mesh.isSkinnedMesh||mesh.isInstancedMesh||mesh.children.length||owners.has(mesh)||
+     !g?.attributes.position||!m||Array.isArray(m)||m.transparent||m.transmission>0||
+     mesh.customDepthMaterial||mesh.customDistanceMaterial||mesh.morphTargetInfluences||
+     mesh.onBeforeRender!==THREE.Object3D.prototype.onBeforeRender||
+     mesh.onAfterRender!==THREE.Object3D.prototype.onAfterRender||
+     Object.keys(g.morphAttributes||{}).length)return;
+  const count=g.index?.count??g.attributes.position.count;
+  if(g.drawRange.start!==0||g.drawRange.count<count)return;
+  const attrs=Object.entries(g.attributes).sort(([a],[b])=>a.localeCompare(b));
+  if(attrs.some(([name,a])=>a.isInterleavedBufferAttribute||!a.array||
+      (['position','normal','tangent'].includes(name)&&!(a.array instanceof Float32Array))))return;
+  let owner=null;
+  for(let n=mesh;n&&n!==root;n=n.parent){
+   if(doors.has(n))return;
+   if(owners.has(n)){owner=n;break;}
+   if(!n.visible)return;
+  }
+  if(!owner)return;
+  // Do not merge meshes under a door even if an independent object root was
+  // encountered before its articulation pivot.
+  for(let n=owner;n&&n!==root;n=n.parent)if(doors.has(n))return;
+  const matrix=new THREE.Matrix4();
+  for(let n=mesh;n!==owner;n=n.parent){
+   if(n.matrixAutoUpdate)n.updateMatrix();
+   matrix.premultiply(n.matrix);
+  }
+  if(matrix.determinant()<=0)return;
+  const signature=JSON.stringify([m.uuid,mesh.castShadow,mesh.receiveShadow,mesh.renderOrder,mesh.layers.mask,mesh.frustumCulled,!!g.index,
+      attrs.map(([name,a])=>[name,a.itemSize,a.normalized,a.array.constructor.name,a.gpuType])]);
+  let list=groups.get(owner);
+  if(!list){list=new Map();groups.set(owner,list);}
+  if(!list.has(signature))list.set(signature,[]);
+  list.get(signature).push({mesh,matrix});
+ });
+ let saved=0;
+ for(const [owner,buckets] of groups)for(const [signature,items] of buckets){
+  if(items.length<2)continue;
+  // Preserve vertex attributes and the original local-to-owner transforms.
+  // Cache by source geometry and transform, never by a world-space room ID.
+  const key=signature+'|'+items.map(({mesh,matrix})=>mesh.geometry.uuid+':'+matrix.elements.join(',')).join('|');
+  let geometry=cached.get(key);
+  if(!geometry){
+   const copies=[];
+   try{
+    for(const {mesh,matrix} of items)copies.push(mesh.geometry.clone().applyMatrix4(matrix));
+    geometry=mergeGeometries(copies,false);
+    if(geometry){geometry.computeBoundingSphere();geometry.computeBoundingBox();cached.set(key,geometry);}
+   }catch(error){console.warn('Hospital static render batch:',error?.message||error);}
+   finally{for(const g of copies)g.dispose();}
+  }
+  if(!geometry)continue;
+  const source=items[0].mesh,batch=new THREE.Mesh(geometry,source.material);
+  batch.name='Batched hospital original meshes';
+  batch.castShadow=source.castShadow;batch.receiveShadow=source.receiveShadow;
+  batch.renderOrder=source.renderOrder;batch.layers.mask=source.layers.mask;batch.frustumCulled=source.frustumCulled;
+  batch.updateMatrix();batch.matrixAutoUpdate=false;
+  owner.add(batch);
+  for(const {mesh} of items)mesh.removeFromParent();
+  saved+=items.length-1;
+ }
+ u.hospitalBatchedDraws=saved;
+}
+
 // A verified interior layout can instantiate original hospital modules
 // without per-frame GLB scanning, geometry cloning or extra shadow lights.
 export function createHospitalModule(item,origin){
@@ -59,6 +142,7 @@ export function createHospitalModule(item,origin){
   poseNativeDoors(doors,root.userData.hospitalOpen);
   root.userData.hospitalDoors=doors;root.add(metric);
   applyHospitalObjectStates(root);
+  batchHospitalMeshes(root,metric,template);
   applyHospitalStructureStates(root);
   return root;
  }).catch(e=>{if(!root.userData.hospitalDisposed){root.userData.modelError=String(e.message||e);console.warn(root.name,e);}}):Promise.resolve(root);
@@ -104,6 +188,15 @@ function applyHospitalStructureStates(root){
   };
   // Authoritative pieces are in world coordinates. Resolve the real parent
   // transform before measuring the selected original structure.
+  if(!u.hospitalStructureMeshes.length)root.traverse(o=>{
+   if(!o.isMesh||!selectMesh(o))return;
+   o.material=Array.isArray(o.material)?o.material.map(pristineHospitalMaterial):pristineHospitalMaterial(o.material);
+   u.hospitalStructureMeshes.push(o);
+  });
+  // Pristine rooms need neither per-room material clones nor the two
+  // damage-BVH GPU textures. Keep exact impact target meshes and install the
+  // original damage shader immediately on the first actual damage event.
+  if(!parts.some(part=>part.solid&&(part.hp??100)<100))return;
   root.updateWorldMatrix(true,true);
   u.hospitalStructureMask=new ServiceModelDamage(root,'hospital-module',[],{selectMesh,zoneBuilder:hospitalStructureDamageZones});
   u.hospitalStructureMeshes=u.hospitalStructureMask.meshes;

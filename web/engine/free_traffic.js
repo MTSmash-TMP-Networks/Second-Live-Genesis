@@ -1612,7 +1612,7 @@ export class VehicleServiceView{
   if(key!==this.stationKey){
    this.clear();this.stationKey=key;
    if(station&&Array.isArray(station.parts)){
-    const root=new THREE.Group();root.name=this.medical?'Krankenhaus':'Tankstelle und Werkstatt';root.position.set(...station.origin);
+    const root=new THREE.Group();root.name=this.medical?'Krankenhaus':'Tankstelle und Werkstatt';root.worldRenderClass=this.medical?'Klinik':'Werkstatt';root.position.set(...station.origin);
     for(const [index,entry] of station.parts.entries()){
      const part={...entry,id:entry.id||'service:'+index};
      // Shell colliders remain server-side; only original GLBs and independent
@@ -1665,7 +1665,7 @@ export class VehicleServiceView{
       }
       mesh.computeBoundingSphere();mesh.computeBoundingBox();
      }
-     for(const item of station.interior){const node=createHospitalModule(item,station.origin);node.visible=this.interiorVisible;root.add(node);this.interiorModules.set(item.id,node);this.interiorLightAnchors.push(item.position.map((v,i)=>v-station.origin[i]+(i===1?2.45:0)));}
+     for(const item of station.interior){const node=createHospitalModule(item,station.origin);node.worldRenderClass='Klinikinterior';node.visible=this.interiorVisible;root.add(node);this.interiorModules.set(item.id,node);this.interiorLightAnchors.push(item.position.map((v,i)=>v-station.origin[i]+(i===1?2.45:0)));}
      for(let i=0;i<4;i++){const light=new THREE.PointLight(0xfff5e5,0,9,2);light.castShadow=false;this.interiorLights.push(light);this.owned.push(light);}
     }
     // One complete hospital, from the ground floor to the roof.
@@ -2506,7 +2506,7 @@ export class TrafficView{
    if(!a){
     const root=new THREE.Group();root.name='Traffic '+r.id;root.position.set(...r.position);root.rotation.y=r.yaw;this.scene.add(root);
     const model=this.originalOnly||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
-    a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
+    root.worldRenderClass='Fahrzeuge';a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
    }
    a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':'')+(r.maintenanceService?'|maintenance':''):'';a.motion.push(r,trafficTime,received);
    const passengerKey=r.passengerAvatar?JSON.stringify([r.passengerSlot,r.passengerAvatar]):r.eventPassenger?JSON.stringify(r.eventPassenger):'';

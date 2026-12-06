@@ -176,21 +176,25 @@ class _StationSnapshot:
                     ident = module.get('id')
                     if ident != old.get('id'):
                         raise LookupError('station module identity changed')
+                    # A door transition changes module metadata and the
+                    # actual moving leaves, not its complete measured floor
+                    # and wall geometry. Keep both immutable part arrays and
+                    # patch just the explicitly invalidated rows.
+                    value = old
                     if ident in self.dirty_modules:
                         found_modules.add(ident)
+                        value = _json_detach({k: v for k, v in module.items()
+                                              if k not in ('parts', 'structureParts')})
                         for key in ('parts', 'structureParts'):
-                            found_parts.update(p.get('id') for p in module.get(key, ())
-                                               if p.get('id') in self.dirty_parts)
-                        value = _json_detach(module)
-                    else:
-                        value = old
-                        for key in ('parts', 'structureParts'):
-                            if key in module:
-                                rows = patch_parts(module[key], old[key])
-                                if rows is not old[key]:
-                                    if value is old:
-                                        value = old.copy()
-                                    value[key] = rows
+                            if key in old and key in module:
+                                value[key] = old[key]
+                    for key in ('parts', 'structureParts'):
+                        if key in module:
+                            rows = patch_parts(module[key], old[key])
+                            if rows is not old[key]:
+                                if value is old:
+                                    value = old.copy()
+                                value[key] = rows
                     if value is not old:
                         if modules is old_modules:
                             modules = old_modules[:]
@@ -223,9 +227,15 @@ class WorldSnapshotCache:
         self.scene_source = None
         self.scene = None
         self.scene_rows = {}
+        self.scene_dirty_parts = set()
+        self.sparse_rows = {}
+        self.sparse_lists = {}
+        self.capture_ms = {}
 
     def invalidate_station(self, field, parts=(), module=None):
+        parts = tuple(parts)
         self.stations[field].invalidate(parts, module)
+        self.scene_dirty_parts.update(parts)
 
     def capture_scene(self, source):
         epoch = source.get('epoch')
@@ -235,11 +245,36 @@ class WorldSnapshotCache:
         for index, row in enumerate(source.get('buildings', ())):
             ident = row.get('id')
             key = ('id', ident) if isinstance(ident, (str, int)) else ('index', index)
-            encoded = _typed_bytes(row)
             old = self.scene_rows.get(key)
-            frozen = old[1] if old is not None and encoded is not None and encoded == old[0] else _json_detach(row)
+            # Measured collision pieces are published as fixed shape arrays.
+            # Door/structure changes replace those arrays; health and
+            # metadata remain mutable. Avoid marshalling thousands of static
+            # vertices again on each street-furniture impact. Keep a strong
+            # reference (not a recyclable id) and compare all remaining
+            # fields by value. For a replacement shape, compare its exact
+            # bytes before reusing the detached geometry.
+            pieces = row.get('pieces')
+            fields = _typed_bytes({k: v for k, v in row.items() if k != 'pieces'})
+            measured = (row.get('nativeShell') or row.get('hospitalModule') is not None
+                        or row.get('hospitalDamage'))
+            same_shape = (measured and old is not None and pieces is old[2]
+                          and ident not in self.scene_dirty_parts)
+            if same_shape and fields is not None and fields == old[0]:
+                encoded_pieces, frozen = old[3], old[1]
+            else:
+                encoded_pieces = old[3] if same_shape else _typed_bytes(pieces)
+                if (old is not None and fields is not None and fields == old[0]
+                        and encoded_pieces is not None and encoded_pieces == old[3]):
+                    frozen = old[1]
+                else:
+                    frozen = _json_detach({k: v for k, v in row.items() if k != 'pieces'})
+                    if 'pieces' in row:
+                        if old is not None and encoded_pieces is not None and encoded_pieces == old[3] and 'pieces' in old[1]:
+                            frozen['pieces'] = old[1]['pieces']
+                        else:
+                            frozen['pieces'] = _json_detach(pieces)
             rows.append(frozen)
-            remembered[key] = (encoded, frozen)
+            remembered[key] = (fields, frozen, pieces, encoded_pieces)
         previous_cells = (self.scene or {}).get('cells', {})
         cells = {}
         for key, indices in source.get('cells', {}).items():
@@ -249,18 +284,54 @@ class WorldSnapshotCache:
         result = _json_detach({k: v for k, v in source.items() if k not in ('buildings', 'cells')})
         result['buildings'], result['cells'] = rows, cells
         self.scene_epoch, self.scene_source, self.scene, self.scene_rows = epoch, source, result, remembered
+        self.scene_dirty_parts.clear()
         return result
 
+    def capture_rows(self, key, source):
+        # Sparse scenery contains large construction collision arrays. A tree
+        # falling or a lamp breaking must not cause every unrelated row to be
+        # normalized again. Use exact typed comparisons, including mutable
+        # nested fields. No in-place changes can be hidden by this cache.
+        previous = self.sparse_rows.get(key, {})
+        remembered, rows = {}, []
+        for row in source:
+            ident = row['id']
+            old_fields, old_row = previous.get(ident, ({}, None))
+            fields, frozen = {}, {}
+            for name, value in row.items():
+                encoded = _typed_bytes(value)
+                if old_row is not None and name in old_row and encoded is not None and encoded == old_fields.get(name):
+                    frozen[name] = old_row[name]
+                else:
+                    frozen[name] = _json_detach(value)
+                fields[name] = encoded
+            if old_row is not None and frozen.keys() == old_row.keys() and all(v is old_row[k] for k, v in frozen.items()):
+                frozen = old_row
+            rows.append(frozen)
+            remembered[ident] = (fields, frozen)
+        self.sparse_rows[key] = remembered
+        previous_rows = self.sparse_lists.get(key)
+        if previous_rows is not None and len(previous_rows) == len(rows) and all(a is b for a,b in zip(previous_rows, rows)):
+            return previous_rows
+        self.sparse_lists[key] = rows
+        return rows
+
     def capture(self, snapshot):
+        from time import perf_counter
+        started = perf_counter()
         result = _json_detach({key: value for key, value in snapshot.items() if key not in SPARSE_FIELDS})
+        costs = {'live': round((perf_counter()-started)*1000, 1)}
         for key in SPARSE_FIELDS:
             if key not in snapshot:
                 continue
+            started = perf_counter()
             value = snapshot[key]
             if key in self.stations:
                 result[key] = self.stations[key].capture(value)
             elif key == 'sceneCollision' and isinstance(value, dict):
                 result[key] = self.capture_scene(value)
+            elif key in ('scenery', 'blocks', 'streetObjects') and isinstance(value, list) and all(isinstance(row, dict) and isinstance(row.get('id'), (str, int)) for row in value) and len({row['id'] for row in value}) == len(value):
+                result[key] = self.capture_rows(key, value)
             else:
                 encoded = _typed_bytes(value)
                 old = self.ordinary.get(key)
@@ -273,6 +344,8 @@ class WorldSnapshotCache:
                         self.ordinary[key] = (encoded, frozen)
                     else:
                         self.ordinary.pop(key, None)
+            costs[key] = round((perf_counter()-started)*1000, 1)
+        self.capture_ms = costs
         return result
 
 
