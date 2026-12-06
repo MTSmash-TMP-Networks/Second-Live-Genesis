@@ -354,14 +354,18 @@ class MedicalService:
         if any(self.world.traffic.build_blocked(*piece['bounds']) for p in candidate
                for piece in p.get('pieces',[{'bounds':p['bounds']}])):return False
         door['open']=opened
+        changed=[]
         if 'objects' in state:
-            for part in item['parts']:part.update(state['objects'][part['id']][key])
+            for part in item['parts']:
+                shape=state['objects'][part['id']][key]
+                if any(part.get(k)!=v for k,v in shape.items()):
+                    part.update(shape);changed.append(part['id'])
         # Moving door leaves can change the AABBs of indexed service parts.
         # Invalidate the shared ray/vehicle broad phase before the next hit.
         damage=getattr(self.world,'service_damage',None)
         if damage is not None:damage._hit_topology=None
         invalidate=getattr(self.world,'invalidate_station_snapshot',None)
-        if invalidate:invalidate(self,(p['id'] for p in item.get('parts',())),item['id'])
+        if invalidate:invalidate(self,changed,item['id'])
         self.world.revision+=1
         return True
 
