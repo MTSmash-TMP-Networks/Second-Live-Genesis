@@ -395,26 +395,26 @@ class DeferredFootRoute:
     def advance(self,budget=72):
         if self.done:return
         if self.local is None:
-            # Pool saturation is not a physics/navigation failure. Wait for
-            # an available process slot rather than constructing the entire
-            # 3D world A* grid synchronously under the 20 Hz simulation lock.
+            # Pool saturation is not a failure. Leave the existing NPC path
+            # pending until a worker is free; never build a complete route
+            # synchronously inside the authoritative gameplay tick.
             if self.future is None:
                 self.future=self.pool.foot(self.world,self.start,self.options)
                 if self.future is None:
                     if not self.pool.unavailable and not self.pool.closed:return
                     self.pool.fallbacks+=1
                     self.local=FootRoute(self.world,self.start,**self.options)
-            if self.local is None and not self.future.done():return
-            try:
-                result=self.future.result() if self.local is None else None
-                if result is None:raise RuntimeError('No navigation worker result')
-                self.path=result['path'];self.expanded=result['expanded'];self.done=True
-                # A path is only a suggestion; every movement and changed
-                # floor/door is still checked against the live world.
-                return
-            except Exception:
-                self.pool.fallbacks+=1
-                self.local=FootRoute(self.world,self.start,**self.options)
+            if self.local is None:
+                if not self.future.done():return
+                try:
+                    result=self.future.result()
+                    self.path=result['path'];self.expanded=result['expanded'];self.done=True
+                    # A process path is still validated against live doors,
+                    # floor levels and actors before movement is accepted.
+                    return
+                except Exception:
+                    self.pool.fallbacks+=1
+                    self.local=FootRoute(self.world,self.start,**self.options)
         self.local.advance(budget)
         self.done=self.local.done;self.path=self.local.path;self.expanded=self.local.expanded
 
