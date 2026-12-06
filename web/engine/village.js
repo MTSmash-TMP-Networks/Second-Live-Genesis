@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {loadVerifiedModel} from './model_texture_loader.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
@@ -17,6 +18,70 @@ const DOOR_RANGES={
  'shop-a':{'MI_Trim_MetalConcrete':[856,268,3960,184],'MI_Glass':[125,4,769,2]},
  'shop-b':{'MI_Trim_MetalConcrete':[0,268,268,184],'MI_Glass':[116,4,584,2]}
 };
+// Batch immutable, opaque native geometry within each building. Preserve
+// named interactive subtrees and the exact source material/vertex attributes.
+// Do not merge independent buildings: their world-space damage masks differ.
+function batchNativeBuilding(root,entry,asset,uniqueGeometries){
+ const protectedNodes=new Set();
+ const row=entry.row;
+ for(const name of [...(row.fit?.windows||[]).map(p=>p.node),...(row.windows||[]).map(p=>p.node),...(row.interior||[]).map(p=>p.nativeNode)].filter(Boolean)){
+  const node=entry.imported.getObjectByName(name);if(node)protectedNodes.add(node);
+ }
+ const groups=new Map();
+ root.traverse(mesh=>{
+  const g=mesh.geometry,m=mesh.material;
+  if(!mesh.isMesh||mesh.isSkinnedMesh||mesh.isInstancedMesh||mesh.children.length||
+     !g?.attributes.position||!m||Array.isArray(m)||m.transparent||m.transmission>0||
+     mesh.customDepthMaterial||mesh.customDistanceMaterial||mesh.morphTargetInfluences||
+     mesh.userData.villageWindow||mesh.onBeforeRender!==THREE.Object3D.prototype.onBeforeRender||
+     mesh.onAfterRender!==THREE.Object3D.prototype.onAfterRender||
+     Object.keys(g.morphAttributes||{}).length)return;
+  const count=g.index?.count??g.attributes.position.count;
+  if(g.drawRange.start!==0||g.drawRange.count<count)return;
+  const attrs=Object.entries(g.attributes).sort(([a],[b])=>a.localeCompare(b));
+  if(attrs.some(([name,a])=>a.isInterleavedBufferAttribute||!a.array||
+     (['position','normal','tangent'].includes(name)&&!(a.array instanceof Float32Array))))return;
+  const matrix=new THREE.Matrix4();
+  for(let n=mesh;n!==root;n=n.parent){
+   if(!n||!n.visible||protectedNodes.has(n))return;
+   if(n.matrixAutoUpdate)n.updateMatrix();
+   matrix.premultiply(n.matrix);
+  }
+  if(matrix.determinant()<=0)return;
+  const signature=JSON.stringify([m.uuid,mesh.castShadow,mesh.receiveShadow,mesh.layers.mask,mesh.renderOrder,mesh.frustumCulled,!!g.index,
+      attrs.map(([name,a])=>[name,a.itemSize,a.normalized,a.array.constructor.name,a.gpuType])]);
+  if(!groups.has(signature))groups.set(signature,[]);
+  groups.get(signature).push({mesh,matrix});
+ });
+ const owned=[],retained=[];
+ asset.renderBatches??=new Map();
+ let saved=0;
+ for(const [signature,items] of groups){
+  if(items.length<2)continue;
+  const share=items.every(({mesh})=>!uniqueGeometries.has(mesh.geometry));
+  const key=signature+'|'+items.map(({mesh,matrix})=>mesh.geometry.uuid+':'+matrix.elements.join(',')).join('|');
+  let geometry=share?asset.renderBatches.get(key):null;
+  if(!geometry){
+   const copies=[];
+   try{
+    for(const {mesh,matrix} of items)copies.push(mesh.geometry.clone().applyMatrix4(matrix));
+    geometry=mergeGeometries(copies,false);
+    if(geometry){geometry.computeBoundingSphere();geometry.computeBoundingBox();}
+   }catch(error){console.warn('Native building render batch:',error?.message||error);}
+   finally{for(const g of copies)g.dispose();}
+   if(!geometry)continue;
+   if(share&&asset.renderBatches.size<48)asset.renderBatches.set(key,geometry);else owned.push(geometry);
+  }
+  const first=items[0].mesh,batch=new THREE.Mesh(geometry,first.material);
+  batch.name='Batched original building surfaces';batch.castShadow=first.castShadow;batch.receiveShadow=first.receiveShadow;
+  batch.layers.mask=first.layers.mask;batch.renderOrder=first.renderOrder;batch.frustumCulled=first.frustumCulled;
+  batch.updateMatrix();batch.matrixAutoUpdate=false;root.add(batch);
+  for(const {mesh} of items){mesh.removeFromParent();}
+  retained.push(batch);saved+=items.length-1;
+ }
+ entry.imported.userData.villageBatchedDraws=saved;
+ return ()=>{for(const batch of retained)batch.removeFromParent();for(const geometry of owned)geometry.dispose();};
+}
 export function preparedDoorTriangles(key,name,geometry){
  const range=DOOR_RANGES[key]?.[name],p=geometry.attributes.position;
  if(!range||!p||!geometry.index||p.count!==range[2])return null;
@@ -334,8 +399,7 @@ export class VillageView{
   // No floor, facade, sign, window, furniture or replacement door meshes.
   // Keep the entire downloaded scene and the source material assignments.
   for(const pane of row.fit?.windows||[]){const node=fitted.getObjectByName(pane.node);if(!node?.isMesh)throw Error('Missing original glass '+pane.node);node.userData.villageWindow=true;}
-  const releaseNative=entry.mask.attach(wrapper,true);
-  entry.fallback?.removeFromParent();entry.release?.();entry.fallback=null;entry.release=()=>{releaseNative();for(const g of apertureGeometry)g.dispose();};
+  entry.fallback?.removeFromParent();entry.release?.();entry.fallback=null;
   entry.doorPivot?.removeFromParent();entry.doorPivot=null;
   for(const g of entry.doorGeometries||[])g.dispose();entry.doorGeometries=[];entry.slidingDoors=null;
   entry.nativeOnly=true;entry.nativeRoot=wrapper;entry.fittedRoot=null;entry.cityFit=!!asset.city;
@@ -349,6 +413,11 @@ export class VillageView{
    pivot.position.copy(placed.worldToLocal(new THREE.Vector3(...hinge)));placed.add(pivot);pivot.updateWorldMatrix(true,true);pivot.attach(node);
    entry.windowRigs.set(pane.index,{pivot,yaw});
   }
+  // Attach shader damage AFTER the native leaves/windows have been moved
+  // out of the static wrapper. Batch only the remaining opaque static meshes.
+  const releaseBatch=batchNativeBuilding(wrapper,entry,asset,new Set(apertureGeometry));
+  const releaseNative=entry.mask.attach(placed,true);
+  entry.release=()=>{releaseNative();releaseBatch();for(const g of apertureGeometry)g.dispose();};
   this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
   if(row.door?.usable===false)this.modelErrors[entry.key]='Originalmodell: kein begehbarer Eingang nachgewiesen';
   else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';
