@@ -195,7 +195,13 @@ def navigation_snapshot(world):
     # instead of recursively deepcopying tens of thousands of Python objects
     # under the gameplay lock and then pickling them a second time.
     v=world.village
-    key=(world.revision,getattr(v,'door_revision',0))
+    # A cosmetic hit/light toggle need not serialize the entire hospital
+    # for the next pathfinding job. Terrain edits are a separate dependency
+    # because they can change foot support without changing the solid grid.
+    packet=world.scene_packet() if hasattr(world,'scene_packet') else None
+    key=(packet['epoch'] if packet else world.revision,
+         getattr(v,'door_revision',0),
+         tuple(sorted(getattr(world,'earth_edits',{}).items())))
     cached=getattr(world,'_navigation_snapshot_cache',None)
     if cached is None or cached[0]!=key:
         medical=getattr(world,'medical',None)
@@ -204,7 +210,10 @@ def navigation_snapshot(world):
             hospital={'bounds':medical.station['bounds'],
                       'supports':medical.interior_solids()+[p for p in medical.station['parts']
                           if p.get('nativeShell') and p.get('hp',100)>0]}
-        static=pickle.dumps({'terrain':world.terrain.doc,'rows':v.structure.rows,
+        floor_rows={ident:{'id':row['id'],'bounds':row['bounds'],'door':{'floor':row['door']['floor']},
+                           'fit':{'nativeAccess':bool(row.get('fit',{}).get('nativeAccess'))}}
+                    for ident,row in v.structure.rows.items()}
+        static=pickle.dumps({'terrain':world.terrain.doc,'rows':floor_rows,
                              'colliders':v.structure.colliders,
                              'construction':list(v.construction_solids()),
                              'solids':list(world.solid_rows()),'hospital':hospital},
