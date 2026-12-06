@@ -1,5 +1,6 @@
 """Visible repair transport and bounded, collision-aware pedestrian jobs."""
 import heapq
+import json
 import math
 import os
 import time
@@ -186,40 +187,95 @@ def configured_navigation_workers(value='auto',cpus=None):
     return max(0,min(8,requested,max(0,cpus-1)))
 
 
-def navigation_snapshot(world):
-    # The route process receives only trusted local serialized data, never a
-    # live world, lock, credential, database connection or player session.
-    # Cache the static scene once per authoritative revision. Each request
-    # adds only the current parked-vehicle obstacles. C-backed pickle freezes
-    # the graph directly into immutable bytes (including shared geometry)
-    # instead of recursively deepcopying tens of thousands of Python objects
-    # under the gameplay lock and then pickling them a second time.
+# The route solver only reads these exact collision properties. The full
+# native model authoring metadata, furnishing, damage marks and GLB profiles
+# do not belong in a process-navigation request.
+_NAV_SHAPE_FIELDS=frozenset((
+    'id','bounds','pieces','poly','axes','kind','hp','doorLeaf',
+    'constructionTile','cabinTile','cabinTread','stairAxis','stairBase',
+    'stairLanding','nativeFloor','furniture','floorHeight','repairSurface',
+))
+
+
+def navigation_shape(row,remember=None):
+    if remember is None:remember={}
+    ident=id(row)
+    if ident in remember:return remember[ident]
+    out={k:value for k,value in row.items()
+         if k in _NAV_SHAPE_FIELDS and k!='pieces'}
+    remember[ident]=out
+    if 'pieces' in row:
+        out['pieces']=[navigation_shape(piece,remember) for piece in row['pieces']]
+    return out
+
+
+def navigation_snapshot(world,start=None,options=None):
+    # The FootRoute itself never explores beyond its (62..310m) configured
+    # distance from the target. Preserve its exact route search radius while
+    # excluding distant untouched geometry before building a process payload.
+    # An extra 24m covers the 16m quantized-cache region and body width.
     v=world.village
-    # A cosmetic hit/light toggle need not serialize the entire hospital
-    # for the next pathfinding job. Terrain edits are a separate dependency
-    # because they can change foot support without changing the solid grid.
-    packet=world.scene_packet() if hasattr(world,'scene_packet') else None
-    key=(packet['epoch'] if packet else world.revision,
-         getattr(v,'door_revision',0),
-         tuple(sorted(getattr(world,'earth_edits',{}).items())))
-    cached=getattr(world,'_navigation_snapshot_cache',None)
-    if cached is None or cached[0]!=key:
+    options=options or {}
+    target=options.get('destination')
+    if target is None and options.get('part') is not None:
+        p,size=options['part']['bounds']
+        target=[p[i]+size[i]/2 for i in range(3)]
+    if target is None:target=start
+    if target is None:target=(0.,0.,0.)
+    max_distance=min(310.,max(MAX_DISTANCE,float(options.get('max_distance',MAX_DISTANCE))))
+    cx=math.floor(target[0]/16)*16
+    cz=math.floor(target[2]/16)*16
+    extent=max_distance+24.
+    def relevant(row):
+        b,size=row['bounds']
+        return b[0]-extent<=cx<=b[0]+size[0]+extent and b[2]-extent<=cz<=b[2]+size[2]+extent
+    # A revision updated without building a scene packet remains distinct,
+    # but must not synchronously rebuild every collision grid just to create
+    # a pedestrian route. Visual-only hits preserve _scene_revision/epoch.
+    revision=world.revision
+    fresh=(getattr(world,'_scene_packet',None) is not None
+           and getattr(world,'_scene_revision',None)==revision)
+    topology=('epoch',world._scene_epoch) if fresh else ('revision',revision)
+    earth=repr(tuple(sorted(getattr(world,'earth_edits',{}).items())))
+    key=(topology,getattr(v,'door_revision',0),earth,cx,cz,max_distance)
+    cache=getattr(world,'_navigation_snapshot_cache',None)
+    if not isinstance(cache,dict):
+        cache={};world._navigation_snapshot_cache=cache
+    if key not in cache:
+        started=time.perf_counter()
+        memo={}
         medical=getattr(world,'medical',None)
         hospital=None
-        if medical and medical.station and getattr(medical,'interior',None):
-            hospital={'bounds':medical.station['bounds'],
-                      'supports':medical.interior_solids()+[p for p in medical.station['parts']
-                          if p.get('nativeShell') and p.get('hp',100)>0]}
-        floor_rows={ident:{'id':row['id'],'bounds':row['bounds'],'door':{'floor':row['door']['floor']},
-                           'fit':{'nativeAccess':bool(row.get('fit',{}).get('nativeAccess'))}}
-                    for ident,row in v.structure.rows.items()}
-        static=pickle.dumps({'terrain':world.terrain.doc,'rows':floor_rows,
-                             'colliders':v.structure.colliders,
-                             'construction':list(v.construction_solids()),
-                             'solids':list(world.solid_rows()),'hospital':hospital},
-                            protocol=pickle.HIGHEST_PROTOCOL)
-        cached=world._navigation_snapshot_cache=(key,static)
-    return cached[1],pickle.dumps(list(navigation_parked_solids(world)),
+        if medical and medical.station and getattr(medical,'interior',None) and relevant({'bounds':medical.station['bounds']}):
+            supports=[navigation_shape(p,memo) for p in
+                      (medical.interior_solids()+[p for p in medical.station['parts']
+                          if p.get('nativeShell') and p.get('hp',100)>0]) if relevant(p)]
+            hospital={'bounds':medical.station['bounds'],'supports':supports}
+        building_rows={ident:{'id':row['id'],'bounds':row['bounds'],
+                              'door':{'floor':row['door']['floor']},
+                              'fit':{'nativeAccess':bool(row.get('fit',{}).get('nativeAccess'))}}
+                       for ident,row in v.structure.rows.items() if relevant(row)}
+        colliders={ident:[navigation_shape(p,memo) for p in parts if relevant(p)]
+                   for ident,parts in v.structure.colliders.items() if ident in building_rows}
+        static=pickle.dumps({
+            'terrain':world.terrain.doc,'rows':building_rows,'colliders':colliders,
+            'construction':[navigation_shape(p,memo) for p in v.construction_solids() if relevant(p)],
+            'solids':[navigation_shape(p,memo) for p in world.solid_rows() if relevant(p)],
+            'hospital':hospital
+        },protocol=pickle.HIGHEST_PROTOCOL)
+        cache[key]=static
+        # Six bounded regions are enough for pedestrians/taxis/repairs; never
+        # accumulate a full copy for every waypoint visited on the map.
+        while len(cache)>6:cache.pop(next(iter(cache)))
+        world._navigation_snapshot_ms=round((time.perf_counter()-started)*1000,1)
+        world._navigation_snapshot_bytes=len(static)
+        if (world._navigation_snapshot_ms>=75 and time.monotonic()-getattr(world,'_navigation_slow_log_at',-math.inf)>2.):
+            world._navigation_slow_log_at=time.monotonic()
+            print('SL-WORLD '+json.dumps({'transport':'simulation',
+                'event':'slow-route-snapshot','ms':world._navigation_snapshot_ms,
+                'bytes':len(static),'solids':len(memo),'regions':len(cache)},
+                separators=(',',':')),flush=True)
+    return cache[key],pickle.dumps(list(navigation_parked_solids(world)),
                                   protocol=pickle.HIGHEST_PROTOCOL)
 
 
@@ -297,12 +353,28 @@ class NavigationWorkers:
         return future
 
     def foot(self,world,start,options):
-        return self.submit(solve_foot_snapshot,lambda:(navigation_snapshot(world),start[:],deepcopy(options)))
+        def inputs():
+            opts={**options}
+            part=opts.get('part')
+            if part is not None:
+                opts['part']={k:deepcopy(part[k]) for k in
+                              ('id','bounds','floorHeight','repairSurface','furniture')
+                              if k in part}
+            return navigation_snapshot(world,start,opts),start[:],opts
+        return self.submit(solve_foot_snapshot,inputs)
 
     def market(self,village,building,entry):
-        return self.submit(solve_market_snapshot,lambda:deepcopy((
-            building,entry,village.structure.colliders[building['id']],
-            [p for p in village.structure.by_building[building['id']] if p.get('furniture') and p['hp']>0])))
+        def inputs():
+            memo={}
+            b={'id':building['id'],'bounds':building['bounds'],
+               'door':{'floor':building['door']['floor']}}
+            parts=[{k:p[k] for k in ('id','bounds','type','staffTarget','hp','furniture')
+                    if k in p} for p in village.structure.by_building[building['id']]
+                   if p.get('furniture') and p['hp']>0]
+            colliders=[navigation_shape(p,memo) for p in
+                       village.structure.colliders[building['id']]]
+            return b,list(entry),colliders,parts
+        return self.submit(solve_market_snapshot,inputs)
 
     def stats(self):
         self.reap()
@@ -323,16 +395,26 @@ class DeferredFootRoute:
     def advance(self,budget=72):
         if self.done:return
         if self.local is None:
-            if not self.future.done():return
-            try:
-                result=self.future.result()
-                self.path=result['path'];self.expanded=result['expanded'];self.done=True
-                # A path is only a suggestion; every movement and changed
-                # floor/door is still checked against the live world.
-                return
-            except Exception:
-                self.pool.fallbacks+=1
-                self.local=FootRoute(self.world,self.start,**self.options)
+            # Pool saturation is not a failure. Leave the existing NPC path
+            # pending until a worker is free; never build a complete route
+            # synchronously inside the authoritative gameplay tick.
+            if self.future is None:
+                self.future=self.pool.foot(self.world,self.start,self.options)
+                if self.future is None:
+                    if not self.pool.unavailable and not self.pool.closed:return
+                    self.pool.fallbacks+=1
+                    self.local=FootRoute(self.world,self.start,**self.options)
+            if self.local is None:
+                if not self.future.done():return
+                try:
+                    result=self.future.result()
+                    self.path=result['path'];self.expanded=result['expanded'];self.done=True
+                    # A process path is still validated against live doors,
+                    # floor levels and actors before movement is accepted.
+                    return
+                except Exception:
+                    self.pool.fallbacks+=1
+                    self.local=FootRoute(self.world,self.start,**self.options)
         self.local.advance(budget)
         self.done=self.local.done;self.path=self.local.path;self.expanded=self.local.expanded
 
@@ -342,6 +424,8 @@ def navigation_route(world,start,**options):
     if pool and pool.count:
         future=pool.foot(world,start,options)
         if future is not None:return DeferredFootRoute(pool,world,start,options,future)
+        if not pool.unavailable and not pool.closed:
+            return DeferredFootRoute(pool,world,start,options,None)
         pool.fallbacks+=1
     return FootRoute(world,start,**options)
 

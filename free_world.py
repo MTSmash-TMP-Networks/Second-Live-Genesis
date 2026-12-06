@@ -255,6 +255,8 @@ class FreeWorld:
         self.lock=threading.RLock();self.players={};self.blocks={};self.revision=0
         self.shot_events=deque(maxlen=256);self.shot_sequence=0
         self._simulation_active=False;self._simulation_thread=None
+        self._simulation_requested=False;self._simulation_restart_after=0.
+        self._last_request_breakdown={}
         self._simulation_stop=threading.Event()
         self._tick_overruns=0;self._tick_late_ms=0.;self._tick_count=0
         self._texture_snapshot_cache={}
@@ -708,7 +710,7 @@ class FreeWorld:
 
     def solid_rows(self):
         for b in self.blocks.values():
-            if b['hp']>0:yield {'bounds':block_bounds(b)}
+            if b['hp']>0:yield {'id':b['id'],'bounds':block_bounds(b)}
         yield from self.village.solids()
         yield from self.street_solids()
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
@@ -722,7 +724,19 @@ class FreeWorld:
             return SolidIndex(self.solid_rows())
         key=(self.revision,self.village.door_revision)
         if getattr(self,'_solid_key',None)!=key or getattr(self,'_solid_index',None) is None:
-            self._solid_index=SolidIndex(self.solid_rows());self._solid_key=key
+            began=time.perf_counter()
+            prior=getattr(self,'_solid_index',None)
+            self._solid_index=SolidIndex(self.solid_rows(),previous=prior)
+            self._solid_key=key
+            elapsed=(time.perf_counter()-began)*1000.
+            if elapsed>=75 and self.clock()-getattr(self,'_last_slow_index_log',-math.inf)>2.:
+                self._last_slow_index_log=self.clock()
+                print('SL-WORLD '+json.dumps({'transport':'simulation',
+                    'event':'slow-solid-index','ms':round(elapsed,1),
+                    'rows':len(self._solid_index),
+                    'stableIds':self._solid_index._stable,
+                    'changedCells':self._solid_index._changed_cells},
+                    separators=(',',':')),flush=True)
         return self._solid_index
     def solid_boxes(self):
         for b in self.solid_rows():yield b['bounds']
@@ -817,6 +831,7 @@ class FreeWorld:
         with self.lock:
             if self._simulation_active:return
             self._solid_index=None;self._solid_key=None
+            self._simulation_requested=True
             self._simulation_stop.clear();self._simulation_active=True
             thread=threading.Thread(target=self._simulation_loop,name='second-live-world-tick',daemon=True)
             self._simulation_thread=thread
@@ -825,6 +840,7 @@ class FreeWorld:
                 self._simulation_active=False;self._simulation_thread=None;raise
 
     def stop_simulation(self):
+        self._simulation_requested=False
         self._simulation_stop.set()
         thread=self._simulation_thread
         if thread is not None and thread is not threading.current_thread():thread.join()
@@ -879,20 +895,29 @@ class FreeWorld:
                             'separationMs':round((tick_done-medical_done)*1000,2),
                             'clock':'fixed','tickHz':20,'lateMs':self._tick_late_ms,
                             'overruns':self._tick_overruns,'ticks':self._tick_count}
-                        if tick_done-phase_start>.100 and now-getattr(self,'_last_slow_tick_log',-math.inf)>5.:
+                        if tick_done-phase_start>.080 and now-getattr(self,'_last_slow_tick_log',-math.inf)>2.:
                             self._last_slow_tick_log=now
-                            logging.warning('Slow world tick: total_ms=%.1f npc_ms=%.1f traffic_ms=%.1f medical_ms=%.1f pedestrian_ms=%.1f npcs=%d cars=%d',
-                                            (tick_done-phase_start)*1000,(npc_done-phase_start)*1000,
-                                            (traffic_done-npc_done)*1000,(medical_done-traffic_done)*1000,
-                                            (tick_done-medical_done)*1000,len(self.village.npcs),len(self.traffic.cars))
+                            print('SL-WORLD '+json.dumps({
+                                'transport':'simulation','event':'slow-tick',
+                                'totalMs':round((tick_done-phase_start)*1000,1),
+                                'npcPhaseMs':round((npc_done-phase_start)*1000,1),
+                                'trafficPhaseMs':round((traffic_done-npc_done)*1000,1),
+                                'medicalPhaseMs':round((medical_done-traffic_done)*1000,1),
+                                'separationPhaseMs':round((tick_done-medical_done)*1000,1),
+                                'npcs':len(self.village.npcs),'cars':len(self.traffic.cars)
+                            },separators=(',',':')),flush=True)
                         self._simulating=False
                 finished=time.monotonic()
                 if finished>deadline+period:
                     self._tick_overruns+=1
                     deadline=finished+.005
                 else:deadline+=period
-        except Exception:
-            logging.exception('Free World scheduled simulation failed; reverting to request-driven ticks')
+        except Exception as exc:
+            # Never silently turn a failed background tick into a full
+            # synchronous simulation inside a driver's network request.
+            print('SL-WORLD '+json.dumps({'transport':'simulation','event':'simulation-crash',
+                'exception':type(exc).__name__},separators=(',',':')),flush=True)
+            logging.exception('Free World scheduled simulation failed')
         finally:
             with self.lock:self._simulating=False
             self._simulation_active=False
@@ -1677,9 +1702,22 @@ class FreeWorld:
     def request(self,player,data):
         with self.lock:
             now=self.clock();row=self.member(player,data.get('lease'));op=data.get('action')
-            # In production the scheduler, not HTTP polling, advances the
-            # world. A small input request never builds a full world snapshot.
-            if not self._simulation_active:self.tick_village(now)
+            # When the production scheduler crashes, repair it independently
+            # instead of doing a full (possibly 500ms+) world tick inside
+            # this very player's steering/observe/update request. Isolated
+            # explicit-clock worlds still use their original request ticks.
+            phases={}
+            self._last_request_breakdown=phases
+            if not self._simulation_active:
+                if self._simulation_requested:
+                    if now>=self._simulation_restart_after:
+                        self._simulation_restart_after=now+2.
+                        self.start_simulation()
+                    phases['schedulerRestart']=True
+                else:
+                    fallback_started=time.perf_counter()
+                    self.tick_village(now)
+                    phases['requestTickMs']=round((time.perf_counter()-fallback_started)*1000,1)
             if op=='drive_input':
                 need(type(data.get('driveSeq')) is int and 0<=data['driveSeq']<=9007199254740991,'Ungueltige Steuersequenz')
                 if (type(data.get('life')) is not int or data['life']!=row['life'] or
@@ -1712,10 +1750,16 @@ class FreeWorld:
                 # The fast walking lane is the only writer during multiplayer
                 # locomotion. A slow scenery reply must not apply an old input.
                 row['seen']=now
-                return self.snapshot(player,row,data.get('revision'),scene_epoch=data.get('sceneEpoch'))
+                result=self.snapshot(player,row,data.get('revision'),scene_epoch=data.get('sceneEpoch'))
+                phases['snapshotMs']=result.get('snapshotMs',0.)
+                return result
             if op=='update':
+                movement_started=time.perf_counter()
                 corrected=self.update(row,data,now);row['seen']=now
-                return self.snapshot(player,row,data.get('revision'),corrected,scene_epoch=data.get('sceneEpoch'))
+                phases['movementMs']=round((time.perf_counter()-movement_started)*1000,1)
+                result=self.snapshot(player,row,data.get('revision'),corrected,scene_epoch=data.get('sceneEpoch'))
+                phases['snapshotMs']=result.get('snapshotMs',0.)
+                return result
             need(type(data.get('life')) is int and data['life']==row['life'],'Spieler wurde neu gespawnt',409)
             if row.get('seat') and op!='stand':raise CaptureError('Bitte zuerst aufstehen',409)
             if row.get('vehicle') and op not in ('vehicle_exit','taxi_destination'):raise CaptureError('Bitte zuerst aussteigen',409)

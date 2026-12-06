@@ -22,27 +22,98 @@ SINK_RECYCLE_SECONDS=60.
 EXCAVATOR='construction-excavator'
 
 class SolidIndex(list):
-    """Stable X/Z broad phase. Exact collision shapes and ordering are unchanged."""
+    """Exact X/Z broad phase with incremental membership after scene edits.
+
+    The list remains in current authoritative source order, including for
+    direct iteration. Bin memberships are stable IDs when all rows provide
+    unique identifiers; otherwise the original positional implementation
+    remains available without relying on fabricated identities.
+    """
     CELL=8.
-    def __init__(self,rows):
-        super().__init__(rows);self.rebuild()
-    def rebuild(self):
-        self.bins={};self.bounds=[]
+    def __init__(self,rows,previous=None):
+        super().__init__(rows)
+        self.rebuild(previous)
+
+    @classmethod
+    def _span(cls,box):
+        x0,z0,x1,z1=box
+        return (math.floor(x0/cls.CELL),math.floor(x1/cls.CELL),
+                math.floor(z0/cls.CELL),math.floor(z1/cls.CELL))
+
+    @staticmethod
+    def _cells(span):
+        x0,x1,z0,z1=span
+        for x in range(x0,x1+1):
+            for z in range(z0,z1+1):
+                yield (x,z)
+
+    def rebuild(self,previous=None):
+        self.bounds=[]
+        identifiers=[]
         for i,row in enumerate(self):
             b,s=row['bounds'] if isinstance(row,dict) else row
             self.bounds.append((b[0],b[2],b[0]+s[0],b[2]+s[2]))
-            for x in range(math.floor(b[0]/self.CELL),math.floor((b[0]+s[0])/self.CELL)+1):
-                for z in range(math.floor(b[2]/self.CELL),math.floor((b[2]+s[2])/self.CELL)+1):
-                    self.bins.setdefault((x,z),[]).append(i)
+            identifiers.append(row.get('id') if isinstance(row,dict) else None)
+        self._stable=all(type(ident) in (str,int) for ident in identifiers) and len(set(identifiers))==len(identifiers)
+        self._changed_cells=0
+        if not self._stable:
+            self.bins={}
+            for i,box in enumerate(self.bounds):
+                for cell in self._cells(self._span(box)):
+                    self.bins.setdefault(cell,[]).append(i)
+            self._by_id={};self._order={};self._spans={}
+            return
+        self._by_id=dict(zip(identifiers,self))
+        self._order={ident:i for i,ident in enumerate(identifiers)}
+        self._spans={ident:self._span(box) for ident,box in zip(identifiers,self.bounds)}
+        if not isinstance(previous,SolidIndex) or not previous._stable:
+            self.bins={}
+            for ident,span in self._spans.items():
+                for cell in self._cells(span):
+                    self.bins.setdefault(cell,[]).append(ident)
+            return
+        # The previous index may already have been returned to other users;
+        # never mutate its bin arrays or old rows in place.
+        self.bins=previous.bins.copy()
+        changed=(set(previous._spans)^set(self._spans))
+        changed.update(ident for ident in previous._spans.keys()&self._spans.keys()
+                       if previous._spans[ident]!=self._spans[ident])
+        updates={}
+        for ident in changed:
+            old=previous._spans.get(ident)
+            new=self._spans.get(ident)
+            if old is not None:
+                for cell in self._cells(old):
+                    if cell not in updates:updates[cell]=set(self.bins.get(cell,()))
+                    updates[cell].discard(ident)
+            if new is not None:
+                for cell in self._cells(new):
+                    if cell not in updates:updates[cell]=set(self.bins.get(cell,()))
+                    updates[cell].add(ident)
+        for cell,ids in updates.items():
+            if ids:self.bins[cell]=tuple(sorted(ids,key=self._order.__getitem__))
+            else:self.bins.pop(cell,None)
+        self._changed_cells=len(updates)
+
     def __setitem__(self,key,value):
-        super().__setitem__(key,value);self.rebuild()
+        super().__setitem__(key,value)
+        self.rebuild()
+
     def nearby(self,x0,z0,x1,z1):
         ids=set()
         for x in range(math.floor(x0/self.CELL),math.floor(x1/self.CELL)+1):
             for z in range(math.floor(z0/self.CELL),math.floor(z1/self.CELL)+1):
                 ids.update(self.bins.get((x,z),()))
-        return [self[i] for i in sorted(ids) if self.bounds[i][0]<=x1 and self.bounds[i][2]>=x0 and
-                self.bounds[i][1]<=z1 and self.bounds[i][3]>=z0]
+        if self._stable:
+            return [self._by_id[ident] for ident in sorted(ids,key=self._order.__getitem__)
+                    if self._spans.get(ident) is not None
+                    and self.bounds[self._order[ident]][0]<=x1
+                    and self.bounds[self._order[ident]][2]>=x0
+                    and self.bounds[self._order[ident]][1]<=z1
+                    and self.bounds[self._order[ident]][3]>=z0]
+        return [self[i] for i in sorted(ids)
+                if self.bounds[i][0]<=x1 and self.bounds[i][2]>=x0
+                and self.bounds[i][1]<=z1 and self.bounds[i][3]>=z0]
 
 def nearby_solids(rows,b,s,pad=0.):
     if isinstance(rows,SolidIndex):

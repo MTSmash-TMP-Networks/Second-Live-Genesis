@@ -774,6 +774,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             lock_wait_ms=(time.perf_counter()-started)*1000.
                             result = free_world.request(player, {**data, **channel.hints})
                             lease = requested_lease
+                            request_phases=dict(free_world._last_request_breakdown)
+                            scheduler_active=bool(free_world._simulation_active)
                             snapshot = 'revision' in result and 'position' in result
                             world_ms=(time.perf_counter()-started)*1000.
                             if snapshot:
@@ -811,6 +813,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                                 'worldMs':round(world_ms-lock_wait_ms,1),
                                 'snapshotCopyMs':round(frozen_ms-world_ms,1),
                                 'snapshotPartsMs':snapshot_parts_ms,
+                                'requestPhasesMs':request_phases,'simulationActive':scheduler_active,
                                 'encodeMs':round(compute_ms-frozen_ms,1),
                                 'wireMs':round(total_ms-compute_ms,1)
                             },separators=(',',':')),flush=True)
