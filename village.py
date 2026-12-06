@@ -395,16 +395,16 @@ class Village:
             return all(clear(ground(a[0]+(b[0]-a[0])*i/count,a[2]+(b[2]-a[2])*i/count)) for i in range(count+1))
         inside=next((q for depth in (.85,.65,.45) if segment(outside,q:=ground(leaf-side*depth,z))),None)
         if inside is None:return []
-        candidates=[]
         b,s=building['bounds']
+        # The route always used only the first valid candidate. Stop here
+        # rather than tracing up to 19 unused paths under the world lock.
         for depth in (1.7,1.4,1.1,.85):
             for dz in (0.,.55,-.55,1.,-1.):
                 q=ground(leaf-side*depth,z+dz)
                 if b[0]+.35<=q[0]<=b[0]+s[0]-.35 and b[2]+.35<=q[2]<=b[2]+s[2]-.35 and segment(inside,q):
-                    candidates.append(q)
-        if not candidates:return []
-        at=ground(lane,z)
-        return [at,outside,inside,candidates[0],inside,outside,at]
+                    at=ground(lane,z)
+                    return [at,outside,inside,q,inside,outside,at]
+        return []
 
     def visit_route(self,npc):
         building=self.structure.rows.get(npc['visit_building'])
