@@ -227,11 +227,14 @@ class WorldSnapshotCache:
         self.scene_source = None
         self.scene = None
         self.scene_rows = {}
+        self.scene_dirty_parts = set()
         self.sparse_rows = {}
         self.capture_ms = {}
 
     def invalidate_station(self, field, parts=(), module=None):
+        parts = tuple(parts)
         self.stations[field].invalidate(parts, module)
+        self.scene_dirty_parts.update(parts)
 
     def capture_scene(self, source):
         epoch = source.get('epoch')
@@ -251,11 +254,14 @@ class WorldSnapshotCache:
             # bytes before reusing the detached geometry.
             pieces = row.get('pieces')
             fields = _typed_bytes({k: v for k, v in row.items() if k != 'pieces'})
-            if old is not None and fields is not None and fields == old[0] and pieces is old[2]:
+            measured = (row.get('nativeShell') or row.get('hospitalModule') is not None
+                        or row.get('hospitalDamage'))
+            same_shape = (measured and old is not None and pieces is old[2]
+                          and ident not in self.scene_dirty_parts)
+            if same_shape and fields is not None and fields == old[0]:
                 encoded_pieces, frozen = old[3], old[1]
             else:
-                encoded_pieces = (old[3] if old is not None and pieces is old[2]
-                                  else _typed_bytes(pieces))
+                encoded_pieces = old[3] if same_shape else _typed_bytes(pieces)
                 if (old is not None and fields is not None and fields == old[0]
                         and encoded_pieces is not None and encoded_pieces == old[3]):
                     frozen = old[1]
@@ -277,6 +283,7 @@ class WorldSnapshotCache:
         result = _json_detach({k: v for k, v in source.items() if k not in ('buildings', 'cells')})
         result['buildings'], result['cells'] = rows, cells
         self.scene_epoch, self.scene_source, self.scene, self.scene_rows = epoch, source, result, remembered
+        self.scene_dirty_parts.clear()
         return result
 
     def capture_rows(self, key, source):
