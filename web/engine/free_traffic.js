@@ -1966,7 +1966,15 @@ export class VehicleServiceView{
    // The exterior hospital remains visible at the normal world distance. The
    // six-floor interior is fully enclosed and contributes hundreds of draws,
    // so render it only when a player is close enough to actually see/use it.
-   const interiorVisible=this.station.visible&&stationDistance<(scoped?90:65);
+   const hospital=this.stationRow;
+   const spec=hospital?serviceBuildingSpec(hospital,'hospital'):null;
+   const localX=player.x-this.station.position.x,localZ=player.z-this.station.position.z;
+   // Measure distance to the actual exterior, not to the forecourt origin.
+   // Preserve the full interior at doors/windows and through a scoped view.
+   // Hysteresis avoids repeatedly activating every room while driving past.
+   const shellDistance=spec?Math.hypot(Math.max(0,Math.abs(localX-spec.center[0])-spec.size[0]/2),
+    Math.max(0,Math.abs(localZ-spec.center[2])-spec.size[2]/2)):stationDistance;
+   const interiorVisible=this.station.visible&&(scoped?stationDistance<90:shellDistance<(this.interiorVisible?22:18));
    if(interiorVisible!==this.interiorVisible){
     this.interiorVisible=interiorVisible;
     for(const node of this.interiorModules.values())node.visible=interiorVisible;

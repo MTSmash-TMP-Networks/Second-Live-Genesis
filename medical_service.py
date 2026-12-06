@@ -374,8 +374,12 @@ class MedicalService:
         eye=[p[0],p[1]+1.2,p[2]]
         for item in self.interior:
             door=item.get('door')
+            # Reject distant rooms and other floors before walking their
+            # detailed furniture and destructible part lists.
+            if not door or door['open'] or not any(abs(p[1]-b[0][1])<.85 and distance_to_box(eye,*b)<1.1 for b in door['triggers']):
+                continue
             leaves=[part for part in item.get('parts',[]) if part.get('doorLeaf')]
-            if door and not door['open'] and (not leaves or any(part['hp']>0 for part in leaves)) and any(distance_to_box(eye,*b)<1.1 and abs(p[1]-b[0][1])<.85 for b in door['triggers']):
+            if not leaves or any(part['hp']>0 for part in leaves):
                 self.set_interior_door(item,True)
 
     def install_interior_staff(self,now):
