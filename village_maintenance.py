@@ -1,5 +1,6 @@
 """Visible repair transport and bounded, collision-aware pedestrian jobs."""
 import heapq
+import json
 import math
 import os
 import time
@@ -268,6 +269,12 @@ def navigation_snapshot(world,start=None,options=None):
         while len(cache)>6:cache.pop(next(iter(cache)))
         world._navigation_snapshot_ms=round((time.perf_counter()-started)*1000,1)
         world._navigation_snapshot_bytes=len(static)
+        if (world._navigation_snapshot_ms>=75 and time.monotonic()-getattr(world,'_navigation_slow_log_at',-math.inf)>2.):
+            world._navigation_slow_log_at=time.monotonic()
+            print('SL-WORLD '+json.dumps({'transport':'simulation',
+                'event':'slow-route-snapshot','ms':world._navigation_snapshot_ms,
+                'bytes':len(static),'solids':len(memo),'regions':len(cache)},
+                separators=(',',':')),flush=True)
     return cache[key],pickle.dumps(list(navigation_parked_solids(world)),
                                   protocol=pickle.HIGHEST_PROTOCOL)
 
