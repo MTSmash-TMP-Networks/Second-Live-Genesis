@@ -395,9 +395,19 @@ class DeferredFootRoute:
     def advance(self,budget=72):
         if self.done:return
         if self.local is None:
-            if not self.future.done():return
+            # Pool saturation is not a physics/navigation failure. Wait for
+            # an available process slot rather than constructing the entire
+            # 3D world A* grid synchronously under the 20 Hz simulation lock.
+            if self.future is None:
+                self.future=self.pool.foot(self.world,self.start,self.options)
+                if self.future is None:
+                    if not self.pool.unavailable and not self.pool.closed:return
+                    self.pool.fallbacks+=1
+                    self.local=FootRoute(self.world,self.start,**self.options)
+            if self.local is None and not self.future.done():return
             try:
-                result=self.future.result()
+                result=self.future.result() if self.local is None else None
+                if result is None:raise RuntimeError('No navigation worker result')
                 self.path=result['path'];self.expanded=result['expanded'];self.done=True
                 # A path is only a suggestion; every movement and changed
                 # floor/door is still checked against the live world.
@@ -414,6 +424,8 @@ def navigation_route(world,start,**options):
     if pool and pool.count:
         future=pool.foot(world,start,options)
         if future is not None:return DeferredFootRoute(pool,world,start,options,future)
+        if not pool.unavailable and not pool.closed:
+            return DeferredFootRoute(pool,world,start,options,None)
         pool.fallbacks+=1
     return FootRoute(world,start,**options)
 
