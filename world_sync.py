@@ -229,6 +229,7 @@ class WorldSnapshotCache:
         self.scene_rows = {}
         self.scene_dirty_parts = set()
         self.sparse_rows = {}
+        self.sparse_lists = {}
         self.capture_ms = {}
 
     def invalidate_station(self, field, parts=(), module=None):
@@ -309,6 +310,10 @@ class WorldSnapshotCache:
             rows.append(frozen)
             remembered[ident] = (fields, frozen)
         self.sparse_rows[key] = remembered
+        previous_rows = self.sparse_lists.get(key)
+        if previous_rows is not None and len(previous_rows) == len(rows) and all(a is b for a,b in zip(previous_rows, rows)):
+            return previous_rows
+        self.sparse_lists[key] = rows
         return rows
 
     def capture(self, snapshot):
