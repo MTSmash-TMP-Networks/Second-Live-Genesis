@@ -254,9 +254,21 @@ class WorldSnapshotCache:
             # fields by value. For a replacement shape, compare its exact
             # bytes before reusing the detached geometry.
             pieces = row.get('pieces')
-            fields = _typed_bytes({k: v for k, v in row.items() if k != 'pieces'})
             measured = (row.get('nativeShell') or row.get('hospitalModule') is not None
                         or row.get('hospitalDamage'))
+            # VillageStructure.refresh replaces the affected building's
+            # collision rows, never edits them in place. Measured hospital
+            # parts publish explicit invalidations for HP and door shapes.
+            # Reuse the complete frozen row, not just its vertex arrays.
+            # Keep source references to prevent recyclable-id aliasing.
+            stable = measured or (row.get('building') is not None and
+                                  row.get('kind') == 'building-solid')
+            if (stable and old is not None and len(old) == 5 and row is old[4]
+                    and ident not in self.scene_dirty_parts):
+                rows.append(old[1])
+                remembered[key] = old
+                continue
+            fields = _typed_bytes({k: v for k, v in row.items() if k != 'pieces'})
             same_shape = (measured and old is not None and pieces is old[2]
                           and ident not in self.scene_dirty_parts)
             if same_shape and fields is not None and fields == old[0]:
@@ -274,7 +286,7 @@ class WorldSnapshotCache:
                         else:
                             frozen['pieces'] = _json_detach(pieces)
             rows.append(frozen)
-            remembered[key] = (fields, frozen, pieces, encoded_pieces)
+            remembered[key] = (fields, frozen, pieces, encoded_pieces, row)
         previous_cells = (self.scene or {}).get('cells', {})
         cells = {}
         for key, indices in source.get('cells', {}).items():
