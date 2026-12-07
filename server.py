@@ -778,6 +778,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             scheduler_active=bool(free_world._simulation_active)
                             snapshot = 'revision' in result and 'position' in result
                             world_ms=(time.perf_counter()-started)*1000.
+                            snapshot_cpu_start=time.thread_time()
                             if snapshot:
                                 # Capture one consistent immutable baseline.
                                 # Large unchanged station/collision data are
@@ -789,6 +790,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                                 snapshot_parts_ms=dict(free_world._transport_snapshots.capture_ms)
                             else:
                                 snapshot_parts_ms={}
+                            snapshot_cpu_ms=(time.thread_time()-snapshot_cpu_start)*1000.
                         frozen_ms=(time.perf_counter()-started)*1000.
                         if snapshot:
                             result=interest.filter(result,now,scoped=data.get('view')=='scope')
@@ -812,6 +814,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                                 'totalMs':round(total_ms,1),'lockWaitMs':round(lock_wait_ms,1),
                                 'worldMs':round(world_ms-lock_wait_ms,1),
                                 'snapshotCopyMs':round(frozen_ms-world_ms,1),
+                                'snapshotCopyCpuMs':round(snapshot_cpu_ms,1),
                                 'snapshotPartsMs':snapshot_parts_ms,
                                 'requestPhasesMs':request_phases,'simulationActive':scheduler_active,
                                 'encodeMs':round(compute_ms-frozen_ms,1),

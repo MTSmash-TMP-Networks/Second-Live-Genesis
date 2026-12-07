@@ -102,6 +102,25 @@ class MaintenanceSearchBudgetTests(unittest.TestCase):
         self.assertIsNone(search.path)
         self.assertEqual(search.error, 'RuntimeError')
 
+    def test_goal_only_matches_original_exact_bins_and_goal(self):
+        from free_traffic import SolidIndex
+        from village_maintenance import FootRoute
+        parts = [
+            {'id': 'wall', 'bounds': [[3.9, 0., -.2], [.2, 2., .4]]},
+            {'id': 'door', 'bounds': [[1.8, 0., 0.], [.2, 2., 1.]], 'doorLeaf': True},
+            {'id': 'far', 'bounds': [[90., 0., 90.], [1., 2., 1.]]},
+        ]
+        index = SolidIndex(parts)
+        world = SimpleNamespace(terrain=FlatTerrain(), solid_rows=lambda: iter(parts),
+                                collision_solids=lambda: index,
+                                body_box=lambda p: ([p[0]-.25, p[1]+.015, p[2]-.25], [.5, 1.585, .5]))
+        target = {'id': 'target', 'bounds': [[4.8, 0., 0.], [.3, 1., .3]], 'furniture': True}
+        old = FootRoute(world, [4., 0., 1.], part=target, allow_doors=False)
+        new = FootRoute(world, [4., 0., 1.], part=target, allow_doors=False, goal_only=True)
+        for p in ([3.9, 0., 0.], [4., 0., 1.], [4.1, 0., .1], [1.9, 0., .5]):
+            self.assertEqual(old.nearby(p), new.nearby(p))
+            self.assertEqual(old.goal(p), new.goal(p))
+
 
 if __name__ == '__main__':
     unittest.main()

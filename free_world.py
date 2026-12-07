@@ -1,5 +1,5 @@
 """Shared, bounded creative world. Account IDs and private room state never leave the server."""
-import hashlib,json,math,secrets,sqlite3,threading,time,logging
+import hashlib,json,math,secrets,sqlite3,threading,time,logging,traceback
 from contextlib import closing
 from collections import deque
 from world_impact_store import ImpactPersistence
@@ -859,10 +859,12 @@ class FreeWorld:
         # before a slow background phase can add a full second of input delay.
         period=.05
         deadline=time.monotonic()+period
+        phase_name='startup'
         try:
             while not self._simulation_stop.wait(max(0.,deadline-time.monotonic())):
                 started=time.monotonic();phase_start=time.perf_counter()
                 active=False;now=None
+                phase_name='regrow'
                 with self.lock:
                     if self._simulation_stop.is_set():break
                     now=self.clock();self.prune(now)
@@ -877,17 +879,20 @@ class FreeWorld:
                     time.sleep(0)
                     with self.lock:
                         phase=time.perf_counter()
+                        phase_name='serviceDamage'
                         if self.players:self.service_damage.tick(now)
                         npc_phases['serviceDamageMs']=round((time.perf_counter()-phase)*1000,1)
                     time.sleep(0)
                     with self.lock:
                         phase=time.perf_counter();cpu=time.thread_time()
+                        phase_name='maintenance'
                         if self.players:self.maintenance.tick(now)
                         npc_phases['maintenanceMs']=round((time.perf_counter()-phase)*1000,1)
                         npc_phases['maintenanceCpuMs']=round((time.thread_time()-cpu)*1000,1)
                     time.sleep(0)
                     with self.lock:
                         phase=time.perf_counter()
+                        phase_name='village'
                         before=self.village.door_revision
                         if self.players:self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
                         if before!=self.village.door_revision:self.revision+=1
@@ -895,12 +900,15 @@ class FreeWorld:
                 if active:
                     npc_done=time.perf_counter();time.sleep(0)
                     with self.lock:
+                        phase_name='traffic'
                         if self.players:self.traffic.tick(self,now)
                     traffic_done=time.perf_counter();time.sleep(0)
                     with self.lock:
+                        phase_name='medical'
                         if self.players:self.medical.tick(now)
                     medical_done=time.perf_counter();time.sleep(0)
                     with self.lock:
+                        phase_name='separation'
                         if self.players:self.traffic.separate_pedestrians(self)
                         tick_done=time.perf_counter()
                         self._tick_count+=1
@@ -936,7 +944,9 @@ class FreeWorld:
             # Never silently turn a failed background tick into a full
             # synchronous simulation inside a driver's network request.
             print('SL-WORLD '+json.dumps({'transport':'simulation','event':'simulation-crash',
-                'exception':type(exc).__name__},separators=(',',':')),flush=True)
+                'exception':type(exc).__name__,'phase':phase_name,
+                'frames':[{'file':Path(f.filename).name,'line':f.lineno,'function':f.name}
+                          for f in traceback.extract_tb(exc.__traceback__)[-8:]]},separators=(',',':')),flush=True)
             logging.exception('Free World scheduled simulation failed')
         finally:
             with self.lock:self._simulating=False
