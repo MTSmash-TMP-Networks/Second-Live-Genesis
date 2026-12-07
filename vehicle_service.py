@@ -1,6 +1,7 @@
 """Bounded fictional recovery service and roadside fuel station."""
 import heapq
 import math
+import time
 from service_damage import init_service_health, service_health, station_ready
 from village_structure import BUILDING_LAYOUT
 
@@ -189,7 +190,14 @@ class RecoveryGrid:
         if abs(x)+width/2>149.5 or abs(z)+length/2>149.5:return False
         if self.terrain.water(x,z)>y+.05:return False
         box=[x-width/2,y+.12,z-length/2];size=[width,self.height,length]
-        return not any(self.overlap(box,size,o) for o in self.bins.get((math.floor(x/SPATIAL_BIN),math.floor(z/SPATIAL_BIN)),()))
+        # Most candidates in a hospital bin are on other storeys or outside
+        # this hull. Cheap enclosing-box rejection before exact prism SAT.
+        ax,ay,az=box;ex,ey,ez=ax+width,ay+self.height,az+length
+        for o in self.bins.get((math.floor(x/SPATIAL_BIN),math.floor(z/SPATIAL_BIN)),()):
+            (bx,by,bz),(sx,sy,sz)=o['bounds']
+            if ex<=bx or ey<=by or ez<=bz or ax>=bx+sx or ay>=by+sy or az>=bz+sz:continue
+            if self.overlap(box,size,o):return False
+        return True
     def segment(self,a,b,yaw=None):
         d=math.hypot(a[0]-b[0],a[2]-b[2]);angle=yaw_to(a,b) if yaw is None else yaw
         n=max(1,math.ceil(d/.65))
@@ -225,9 +233,13 @@ class RecoverySearch:
         if not self.queue:self.done=True
     def heuristic(self,n):
         return min(math.hypot(n[0]-g[0],n[1]-g[1]) for g in self.goals)
-    def advance(self,budget=100):
+    def advance(self,budget=100,*,time_budget=None):
         if self.done:return
-        for _ in range(budget):
+        deadline=None if time_budget is None else time.perf_counter()+time_budget
+        for i in range(budget):
+            # Leave the queue intact and resume next tick. Never discard an
+            # unfinished path or change any edge's collision validation.
+            if i and deadline is not None and time.perf_counter()>=deadline:return
             if not self.queue or self.expanded>=6000:self.done=True;return
             _,cost,n=heapq.heappop(self.queue)
             if cost!=self.cost.get(n):continue

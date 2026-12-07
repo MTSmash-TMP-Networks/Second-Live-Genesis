@@ -917,6 +917,8 @@ class FreeWorld:
                                 'totalMs':round((tick_done-phase_start)*1000,1),
                                 'npcPhaseMs':round((npc_done-phase_start)*1000,1),
                                 'npcSubphasesMs':npc_phases,
+                                'maintenancePhase':self.maintenance.transport.phase,
+                                'maintenanceSearch':type(self.maintenance.transport.search).__name__ if self.maintenance.transport.search else None,
                                 'trafficPhaseMs':round((traffic_done-npc_done)*1000,1),
                                 'medicalPhaseMs':round((medical_done-traffic_done)*1000,1),
                                 'separationPhaseMs':round((tick_done-medical_done)*1000,1),
