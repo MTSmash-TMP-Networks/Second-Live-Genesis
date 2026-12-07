@@ -50,6 +50,12 @@ export class RoomRenderer {
     this.quality=quality; this.lighting=lighting; this.status=status;
     this.renderer=new THREE.WebGLRenderer({canvas,antialias:quality==='2k',powerPreference:'high-performance'});
     configureModelTextureCompression(this.renderer);
+    this.worldWarmGeometries=new WeakSet();
+    this.worldWarmGeometryObserved=new WeakSet();
+    canvas.addEventListener('webglcontextrestored',()=>{
+      this.worldWarmGeometries=new WeakSet();
+      this.worldWarmTextures=new WeakMap();
+    });
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
     this.renderer.toneMapping=THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure=1.02;
@@ -206,6 +212,49 @@ export class RoomRenderer {
     }
   }
 
+  warmWorldGeometryBatch(geometries){
+    // compileAsync prepares shader programs, not vertex/index buffer
+    // uploads. Render a tiny private target using the actual geometries.
+    // Upload their complete attributes but submit at most one triangle.
+    // The full authored draw ranges are restored synchronously before any
+    // gameplay frame can see them. Never modify or replace the GLB meshes.
+    const r=this.renderer;
+    if(r.xr?.isPresenting||r.getContext().isContextLost())return;
+    this.worldWarmGeometries??=new WeakSet();
+    this.worldWarmGeometryObserved??=new WeakSet();
+    if(!this.worldGeometryWarmup){
+      const scene=new THREE.Scene(),camera=new THREE.OrthographicCamera(-1,1,1,-1,.01,10);
+      camera.position.z=2;
+      const material=new THREE.MeshBasicMaterial({colorWrite:false,depthWrite:false,depthTest:false});
+      this.worldGeometryWarmup={scene,camera,material,target:new THREE.WebGLRenderTarget(1,1)};
+    }
+    const {scene,camera,material,target}=this.worldGeometryWarmup;
+    const previous=r.getRenderTarget(),face=r.getActiveCubeFace(),mip=r.getActiveMipmapLevel();
+    const shadows=r.shadowMap.enabled,restore=[];
+    try{
+      for(const geometry of geometries){
+        if(this.worldWarmGeometries.has(geometry)||geometry.isInstancedBufferGeometry)continue;
+        const {start,count}=geometry.drawRange;
+        restore.push([geometry,start,count]);
+        geometry.setDrawRange(start,Math.min(3,count));
+        const mesh=new THREE.Mesh(geometry,material);
+        mesh.frustumCulled=false;scene.add(mesh);
+      }
+      if(!restore.length)return;
+      r.shadowMap.enabled=false;r.setRenderTarget(target);r.render(scene,camera);
+      for(const [geometry] of restore){
+        this.worldWarmGeometries.add(geometry);
+        if(!this.worldWarmGeometryObserved.has(geometry)){
+          this.worldWarmGeometryObserved.add(geometry);
+          geometry.addEventListener('dispose',()=>this.worldWarmGeometries.delete(geometry));
+        }
+      }
+    }finally{
+      for(const [geometry,start,count] of restore)geometry.setDrawRange(start,count);
+      scene.clear();r.setRenderTarget(previous,face,mip);r.shadowMap.enabled=shadows;
+    }
+  }
+
   queueWorldModel(model,scene,alive){
     const paint=()=>new Promise(resolve=>{
       // Yield a complete frame before each potentially costly upload.
@@ -217,8 +266,10 @@ export class RoomRenderer {
     });
     const run=async()=>{
       if(!alive()||this.renderer.getContext().isContextLost())return;
-      const textures=new Set();
+      const textures=new Set(),geometries=new Set();
       model.traverseVisible(object=>{
+        if(object.isMesh&&object.geometry?.isBufferGeometry&&!object.isInstancedMesh)
+          geometries.add(object.geometry);
         for(const m of object.material?(Array.isArray(object.material)?object.material:[object.material]):[]){
           for(const value of Object.values(m))if(value?.isTexture)textures.add(value);
           for(const uniform of Object.values(m.uniforms||{}))if(uniform?.value?.isTexture)textures.add(uniform.value);
@@ -239,6 +290,22 @@ export class RoomRenderer {
       await paint();
       if(!alive()||this.renderer.getContext().isContextLost())return;
       await this.renderer.compileAsync(model,this.camera,scene);
+      let batch=[],bytes=0;
+      const flush=async()=>{
+        if(!batch.length)return;
+        await paint();
+        if(alive()&&!this.renderer.getContext().isContextLost())this.warmWorldGeometryBatch(batch);
+        batch=[];bytes=0;
+      };
+      for(const geometry of geometries){
+        if(!alive())return;
+        if(this.worldWarmGeometries?.has(geometry)||geometry.isInstancedBufferGeometry)continue;
+        const size=[geometry.index,...Object.values(geometry.attributes)].reduce((n,a)=>
+          n+(a?.array?.byteLength||a?.data?.array?.byteLength||0),0);
+        if(batch.length&&(batch.length>=4||bytes+size>2*1024*1024))await flush();
+        batch.push(geometry);bytes+=size;
+      }
+      await flush();
     };
     const job=(this.worldAssetQueue||Promise.resolve()).catch(()=>{}).then(run);
     this.worldAssetQueue=job.catch(()=>{});

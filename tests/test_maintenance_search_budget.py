@@ -157,6 +157,37 @@ class MaintenanceSearchBudgetTests(unittest.TestCase):
         self.assertFalse(prep.done)
         self.assertIsNone(prep.header)
 
+    def test_foot_snapshot_batches_rows_and_reuses_visual_only_epoch(self):
+        from village_maintenance import FootSnapshotPreparation
+        rows = [{'id': str(i), 'bounds': [[float(i)/10, 0., 0.], [1., 2., 1.]]}
+                for i in range(100)]
+        village = SimpleNamespace(structure=SimpleNamespace(rows={}, colliders={}),
+                                  door_revision=0, construction_solids=lambda: iter(()))
+        world = SimpleNamespace(village=village, revision=1, _scene_revision=1,
+                                _scene_epoch=4, _scene_packet={},
+                                terrain=SimpleNamespace(doc={'heights': [0]}),
+                                solid_rows=lambda: iter(rows))
+        opts = {'destination': [3., 0., 0.]}
+        def prepare():
+            prep = FootSnapshotPreparation(world, [0., 0., 0.], opts)
+            for _ in range(100):
+                prep.advance(.1)
+                if prep.done:
+                    break
+            self.assertTrue(prep.done)
+            return prep
+        first = prepare()
+        self.assertEqual(len(first.value[2]), 4)
+        self.assertEqual([row for _, _, data in first.value[2] for row in pickle.loads(data)], rows)
+        world.revision = world._scene_revision = 2
+        second = prepare()
+        self.assertIs(second.value, first.value)
+        world._scene_epoch = 5
+        rows[0]['bounds'][0][0] = 99.
+        third = prepare()
+        self.assertIsNot(third.value, first.value)
+        self.assertEqual(pickle.loads(first.value[2][0][2])[0]['bounds'][0][0], 0.)
+
 
 if __name__ == '__main__':
     unittest.main()

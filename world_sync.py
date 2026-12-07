@@ -230,6 +230,7 @@ class WorldSnapshotCache:
         self.scene_dirty_parts = set()
         self.sparse_rows = {}
         self.sparse_lists = {}
+        self.live_rows = {}
         self.capture_ms = {}
 
     def invalidate_station(self, field, parts=(), module=None):
@@ -328,10 +329,57 @@ class WorldSnapshotCache:
         self.sparse_lists[key] = rows
         return rows
 
+    def capture_live_rows(self, field, source, identity):
+        # The authoritative snapshot contains every actor, even if only
+        # a few fields survive the wire delta. Share unchanged detached
+        # arrays/dictionaries (avatar, wheels, trails, damage, etc.).
+        # Compare exact typed contents, never live mutable object identity.
+        previous = self.live_rows.get(field, {})
+        remembered, rows = {}, []
+        for row in source:
+            ident = row[identity]
+            old = previous.get(ident, {})
+            frozen, fields = {}, {}
+            for raw_name, value in row.items():
+                name = _key(raw_name)
+                if value is None or type(value) in (str, bool, int) or (type(value) is float and math.isfinite(value)):
+                    frozen[name] = value
+                    fields.pop(name, None)
+                    continue
+                signature = _typed_bytes(value)
+                cached = old.get(name)
+                if signature is not None and cached is not None and signature == cached[0]:
+                    detached = cached[1]
+                else:
+                    detached = _json_detach(value)
+                frozen[name] = detached
+                if signature is not None:
+                    fields[name] = (signature, detached)
+                else:
+                    fields.pop(name, None)
+            remembered[ident] = fields
+            rows.append(frozen)
+        self.live_rows[field] = remembered
+        return rows
+
     def capture(self, snapshot):
         from time import perf_counter
         started = perf_counter()
-        result = _json_detach({key: value for key, value in snapshot.items() if key not in SPARSE_FIELDS})
+        actor_fields = {'vehicles': 'id', 'npcs': 'slot', 'peers': 'slot'}
+        result = _json_detach({key: value for key, value in snapshot.items()
+                               if key not in SPARSE_FIELDS and key not in actor_fields})
+        for field, identity in actor_fields.items():
+            source = snapshot.get(field)
+            if field not in snapshot:
+                self.live_rows.pop(field, None)
+                continue
+            if (isinstance(source, list) and all(isinstance(row, dict) and
+                    type(row.get(identity)) in (str, int) for row in source)
+                    and len({row[identity] for row in source}) == len(source)):
+                result[field] = self.capture_live_rows(field, source, identity)
+            else:
+                self.live_rows.pop(field, None)
+                result[field] = _json_detach(source)
         costs = {'live': round((perf_counter()-started)*1000, 1)}
         for key in SPARSE_FIELDS:
             if key not in snapshot:

@@ -327,7 +327,13 @@ class FootSnapshotPreparation:
             b,s=row['bounds']
             return b[0]-extent<=cx<=b[0]+s[0]+extent and b[2]-extent<=cz<=b[2]+s[2]+extent
         def topology():
-            return (w.revision,getattr(v,'door_revision',0))
+            # Match the legacy navigation cache: visual-only revision
+            # updates must not force another geometry serialization.
+            fresh=(getattr(w,'_scene_packet',None) is not None
+                   and getattr(w,'_scene_revision',None)==w.revision)
+            scene=('epoch',w._scene_epoch) if fresh else ('revision',w.revision)
+            earth=tuple(sorted(getattr(w,'earth_edits',{}).items()))
+            return (scene,getattr(v,'door_revision',0),repr(earth))
         initial=topology()
         self.key=initial+(cx,cz,radius)
         cache=getattr(w,'_budgeted_foot_cache',None)
@@ -354,16 +360,26 @@ class FootSnapshotPreparation:
             'colliders':{ident:[] for ident in rows},'construction':[],'solids':[],
             'hospital':hospital},protocol=pickle.HIGHEST_PROTOCOL)
         yield
+        from itertools import islice
         for field,ident,parts in sources:
-            batch=[];memo={}
-            for part in parts:
-                if relevant(part):
-                    batch.append(navigation_shape(part,memo))
-                    # Serialize immediately before yielding: no mutable
-                    # nested geometry crosses a lock-release boundary.
-                    self.chunks.append((field,ident,pickle.dumps(batch,protocol=pickle.HIGHEST_PROTOCOL)))
-                    batch=[];memo={}
+            iterator=iter(parts)
+            while True:
+                # A pickle per collider produced 44,400 tracked tuples and
+                # byte strings per route. Preserve the same ordered rows
+                # but freeze 32 at a time in a single non-yielding operation.
+                # All references remain under the lock until serialized.
+                batch=list(islice(iterator,32))
+                if not batch:break
+                memo={}
+                selected=[navigation_shape(part,memo) for part in batch if relevant(part)]
+                if selected:
+                    self.chunks.append((field,ident,pickle.dumps(selected,protocol=pickle.HIGHEST_PROTOCOL)))
                 yield
+                # A concurrent route for the same unchanged region may
+                # have finished first. Reuse its exact detached payload
+                # instead of completing a duplicate preparation.
+                if self.key in cache and topology()==initial:
+                    self.value=cache[self.key];self.chunks.clear();return
         self.value=('foot-v2',self.header,tuple(self.chunks))
         if topology()==initial:
             cache[self.key]=self.value
@@ -383,7 +399,7 @@ class FootSnapshotPreparation:
         try:
             while time.perf_counter()<deadline:next(self.iterator)
         except StopIteration:
-            self.done=True
+            self.done=True;self.iterator=None
         finally:
             elapsed=time.perf_counter()-began;self.cpu+=time.thread_time()-cpu
             self.peak=max(self.peak,elapsed)
