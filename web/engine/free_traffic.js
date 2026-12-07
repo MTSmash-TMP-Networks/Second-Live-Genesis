@@ -970,7 +970,7 @@ export function disposeWheelBurstVisual(w){
  // Exclude animated pivots, glass, light lenses and named cockpit details.
 const batchExcluded=/wheel|tyre|tire|steer|seat|interior|glass|window|windshield|lamp|light|mirror|brake|disc|rim|gauge|dash|instrument|pedal|door.?hinge/i;
 function vehicleNeedsOriginal(row){
- return (Number.isFinite(row.hp)&&row.hp<100)||(row.damage||[]).some(v=>v>0)
+ return (Number.isFinite(row.hp)&&row.hp<100)||(Array.isArray(row.damage)&&row.damage.some(v=>v>0))
   ||(row.condition&&row.condition!=='normal');
 }
 export function restoreVehicleBatches(model){
@@ -991,7 +991,7 @@ export async function prepareVehicleBatches(model,row,alive=()=>true,pause=()=>n
  root.traverseVisible(o=>{
   const g=o.geometry,m=o.material;
   if(!o.isMesh||o.isSkinnedMesh||o.isInstancedMesh||o.children.length||!g?.attributes.position
-    ||Array.isArray(m)||!m||m.transparent||m.transmission>0||m.alphaTest>0
+    ||Array.isArray(m)||!m||(!m.isMeshStandardMaterial&&!m.isMeshBasicMaterial)||m.transparent||m.transmission>0||m.alphaTest>0
     ||o.userData.vehicleOwnedGeometry||g.isInstancedBufferGeometry||Object.keys(g.morphAttributes).length
     ||g.drawRange.start!==0||g.drawRange.count<(g.index?.count??g.attributes.position.count))return;
   if(batchExcluded.test(m.name||''))return;
@@ -999,6 +999,7 @@ export async function prepareVehicleBatches(model,row,alive=()=>true,pause=()=>n
    if(moving.has(n)||batchExcluded.test(n.name||''))return;
   const attrs=Object.entries(g.attributes).sort(([a],[b])=>a.localeCompare(b));
   if(attrs.some(([,a])=>a.isInterleavedBufferAttribute||a.isGLBufferAttribute||!a.array))return;
+  if(['position','normal','tangent'].some(n=>g.attributes[n]&&!(g.attributes[n].array instanceof Float32Array)))return;
   const matrix=new THREE.Matrix4().multiplyMatrices(inverse,o.matrixWorld);
   if(matrix.determinant()<=0)return;
   const key=[m.uuid,!!g.index,o.castShadow,o.receiveShadow,o.renderOrder,o.layers.mask,
@@ -2720,7 +2721,9 @@ export class TrafficView{
     if(downgrade&&a.requestedLod===0){a.loadStatus='ready';a.loadError=null;return;}
     const m=createImportedVehicle(t,a.row);
     const alive=()=>this.cars.get(a.row.id)===a&&a.wanted===wanted&&!(downgrade&&a.requestedLod===0);
-    if(this.streaming)await prepareVehicleBatches(m,a.row,alive);
+    if(this.streaming){
+     try{await prepareVehicleBatches(m,a.row,alive);}catch(error){restoreVehicleBatches(m);console.warn('Vehicle batching fallback:',error?.message||error);}
+    }
     await prepareImportedWorldModel(m.root,this.scene,alive);
     if(this.cars.get(a.row.id)!==a||a.wanted!==wanted){releaseModel(m);return;}
     if(downgrade&&a.requestedLod===0){releaseModel(m);a.loadStatus='ready';a.loadError=null;return;}
