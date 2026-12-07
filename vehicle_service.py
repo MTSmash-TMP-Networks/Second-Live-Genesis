@@ -158,6 +158,10 @@ class RecoveryGrid:
         self.width=width;self.length=length;self.height=height;self.margin=min(MARGIN,width/2+.05)
         from village_structure import prism_overlap
         self.overlap=prism_overlap
+        # A six-storey building can have thousands of parts covering the
+        # same road grid cell. The immutable heightfield is identical for
+        # every part at that cell, so sample it only once during construction.
+        ground={}
         for part in parts:
             b,s=part['bounds']
             # Keep exact obstacle geometry for directional segment checks.
@@ -168,7 +172,9 @@ class RecoveryGrid:
             # Floors and high canopy roofs are not obstacles to a truck.
             for i in range(max(-48,math.ceil((b[0]-self.margin)/CELL)),min(48,math.floor((b[0]+s[0]+self.margin)/CELL))+1):
                 for j in range(max(-48,math.ceil((b[2]-self.margin)/CELL)),min(48,math.floor((b[2]+s[2]+self.margin)/CELL))+1):
-                    y=self.terrain.height(i*CELL,j*CELL)
+                    cell=(i,j)
+                    if cell not in ground:ground[cell]=self.terrain.height(i*CELL,j*CELL)
+                    y=ground[cell]
                     if b[1]+s[1]>y+.205 and b[1]<y+.205+height:self.blocked.add((i,j))
     def point(self,n):
         x,z=n[0]*CELL,n[1]*CELL

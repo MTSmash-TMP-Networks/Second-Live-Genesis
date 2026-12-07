@@ -881,9 +881,10 @@ class FreeWorld:
                         npc_phases['serviceDamageMs']=round((time.perf_counter()-phase)*1000,1)
                     time.sleep(0)
                     with self.lock:
-                        phase=time.perf_counter()
+                        phase=time.perf_counter();cpu=time.thread_time()
                         if self.players:self.maintenance.tick(now)
                         npc_phases['maintenanceMs']=round((time.perf_counter()-phase)*1000,1)
+                        npc_phases['maintenanceCpuMs']=round((time.thread_time()-cpu)*1000,1)
                     time.sleep(0)
                     with self.lock:
                         phase=time.perf_counter()
@@ -919,6 +920,7 @@ class FreeWorld:
                                 'npcSubphasesMs':npc_phases,
                                 'maintenancePhase':self.maintenance.transport.phase,
                                 'maintenanceSearch':type(self.maintenance.transport.search).__name__ if self.maintenance.transport.search else None,
+                                'maintenanceSearchStage':getattr(self.maintenance.transport.search,'stage',None),
                                 'trafficPhaseMs':round((traffic_done-npc_done)*1000,1),
                                 'medicalPhaseMs':round((medical_done-traffic_done)*1000,1),
                                 'separationPhaseMs':round((tick_done-medical_done)*1000,1),
