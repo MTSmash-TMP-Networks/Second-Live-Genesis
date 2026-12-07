@@ -75,8 +75,22 @@ export async function verifyWorldPreparation(){
   require(expected.every((value,i)=>Math.abs(pixel[i]-value)<=3)&&pixel[3]===255,'The actual first frame must retain the original texture color: '+[...pixel]);
   require(corner[0]+corner[1]+corner[2]<3,'The rendered scene background must be visible outside the fixture meshes');
   require(gl.getError()===gl.NO_ERROR,'Warm-up produced a WebGL runtime error');
+  // Fresh geometry, never rendered by the real scene: the streaming
+  // preparation must allocate GPU buffers without touching its draw range.
+  const lateGeometry=new THREE.BoxGeometry(1,1,1);
+  geometry.push(lateGeometry);
+  lateGeometry.setDrawRange(3,30);
+  const countBefore=renderer.info.memory.geometries;
+  room.warmWorldGeometryBatch([lateGeometry]);
+  require(room.worldWarmGeometries.has(lateGeometry),'Late geometry was not marked as prepared');
+  require(renderer.info.memory.geometries===countBefore+1,'Actual WebGL geometry allocation must occur before attaching the mesh');
+  require(lateGeometry.drawRange.start===3&&lateGeometry.drawRange.count===30,'Original late geometry draw range must be restored');
+  require(renderer.getRenderTarget()===oldTarget&&renderer.shadowMap.enabled,'Private geometry warmup must restore target and shadow settings');
+  room.warmWorldGeometryBatch([lateGeometry]);
+  require(renderer.info.memory.geometries===countBefore+1,'Already warmed geometry must be reused');
+  require(gl.getError()===gl.NO_ERROR,'Late geometry warmup produced a WebGL runtime error');
   return {three:THREE.REVISION,webgl2:true,programs:renderer.info.programs.length,visibleTextures:uploaded.size,textureProgress:progress.filter(row=>Number.isFinite(row.ratio)).map(row=>({ratio:row.ratio,uploaded:row.uploaded})),pixel:[...pixel],expected,qualityUnchanged:true,identityUnchanged:true,targetRestored:true};
  }finally{
-  renderer.setRenderTarget(null);oldTarget.dispose();for(const item of geometry)item.dispose();for(const item of materials)item.dispose();for(const item of textures)item.dispose();sun.shadow.map?.dispose();renderer.dispose();renderer.domElement.remove();
+  renderer.setRenderTarget(null);room.worldGeometryWarmup?.material.dispose();room.worldGeometryWarmup?.target.dispose();oldTarget.dispose();for(const item of geometry)item.dispose();for(const item of materials)item.dispose();for(const item of textures)item.dispose();sun.shadow.map?.dispose();renderer.dispose();renderer.domElement.remove();
  }
 }
