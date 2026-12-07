@@ -220,6 +220,8 @@ export class RoomRenderer {
     // gameplay frame can see them. Never modify or replace the GLB meshes.
     const r=this.renderer;
     if(r.xr?.isPresenting||r.getContext().isContextLost())return;
+    this.worldWarmGeometries??=new WeakSet();
+    this.worldWarmGeometryObserved??=new WeakSet();
     if(!this.worldGeometryWarmup){
       const scene=new THREE.Scene(),camera=new THREE.OrthographicCamera(-1,1,1,-1,.01,10);
       camera.position.z=2;
@@ -297,7 +299,7 @@ export class RoomRenderer {
       };
       for(const geometry of geometries){
         if(!alive())return;
-        if(this.worldWarmGeometries.has(geometry)||geometry.isInstancedBufferGeometry)continue;
+        if(this.worldWarmGeometries?.has(geometry)||geometry.isInstancedBufferGeometry)continue;
         const size=[geometry.index,...Object.values(geometry.attributes)].reduce((n,a)=>
           n+(a?.array?.byteLength||a?.data?.array?.byteLength||0),0);
         if(batch.length&&(batch.length>=4||bytes+size>2*1024*1024))await flush();
