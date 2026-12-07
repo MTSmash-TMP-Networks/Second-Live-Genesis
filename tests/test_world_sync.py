@@ -121,6 +121,26 @@ class WorldInterestTest(unittest.TestCase):
 
 
 class WorldSyncTest(unittest.TestCase):
+    def test_live_capture_reuses_only_exact_detached_nested_values(self):
+        cache = world_sync.WorldSnapshotCache()
+        live = {'vehicles': [{'id': 'car-1', 'position': [1, 2, 3],
+                              'avatar': {'hair': 'black'}, 'damage': {1: True}}],
+                'npcs': [{'slot': -1, 'position': [0, 0, 0], 'avatar': {'hair': 'brown'}}]}
+        first = cache.capture(live)
+        self.assertEqual(first, wire(live))
+        live['vehicles'][0]['position'][0] = 9
+        live['vehicles'][0]['damage'][1] = 1
+        second = cache.capture(live)
+        self.assertEqual(second, wire(live))
+        self.assertIs(second['vehicles'][0]['avatar'], first['vehicles'][0]['avatar'])
+        self.assertIs(second['npcs'][0]['position'], first['npcs'][0]['position'])
+        self.assertEqual(first['vehicles'][0]['position'], [1, 2, 3])
+        self.assertIs(first['vehicles'][0]['damage']['1'], True)
+        self.assertIs(type(second['vehicles'][0]['damage']['1']), int)
+        live['vehicles'] = []
+        self.assertEqual(cache.capture(live)['vehicles'], [])
+        self.assertEqual(cache.live_rows['vehicles'], {})
+
     def test_unchanged_reemitted_sparse_geometry_reuses_the_detached_baseline(self):
         channel = WorldSyncChannel()
         hospital = {'parts': [{'id': 'wall', 'hp': 100, 'bounds': [[0, 0, 0], [1, 2, .2]],
