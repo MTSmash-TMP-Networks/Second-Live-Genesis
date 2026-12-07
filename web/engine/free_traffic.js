@@ -965,8 +965,83 @@ export function disposeWheelBurstVisual(w){
  for(const entry of w.burstParts||[]){entry.mesh.geometry=entry.original;entry.torn.dispose();}
  w.burstParts=null;w.burst=undefined;
 }
+// Batch exact original rigid geometry by material, not by a lower LOD.
+ // Retain every original mesh for independent deformation after an impact.
+ // Exclude animated pivots, glass, light lenses and named cockpit details.
+const batchExcluded=/wheel|tyre|tire|steer|seat|interior|glass|window|windshield|lamp|light|mirror|brake|disc|rim|gauge|dash|instrument|pedal|door.?hinge/i;
+function vehicleNeedsOriginal(row){
+ return (Number.isFinite(row.hp)&&row.hp<100)||(row.damage||[]).some(v=>v>0)
+  ||(row.condition&&row.condition!=='normal');
+}
+export function restoreVehicleBatches(model){
+ for(const batch of model.staticBatches||[]){
+  for(const mesh of batch.originals)mesh.visible=true;
+  batch.mesh.removeFromParent();batch.mesh.geometry.dispose();
+ }
+ model.staticBatches=[];
+}
+export async function prepareVehicleBatches(model,row,alive=()=>true,pause=()=>new Promise(resolve=>{
+ if(typeof requestAnimationFrame!=='function'||typeof document==='undefined'||document.hidden)setTimeout(resolve,0);
+ else requestAnimationFrame(()=>resolve());
+})){
+ if(!model||model.excavator||vehicleNeedsOriginal(row)||!alive())return 0;
+ const root=model.root,groups=new Map(),moving=new Set([model.steering,...(model.wheels||[]).map(w=>w.node)].filter(Boolean));
+ root.updateWorldMatrix(true,true);
+ const inverse=root.matrixWorld.clone().invert();
+ root.traverseVisible(o=>{
+  const g=o.geometry,m=o.material;
+  if(!o.isMesh||o.isSkinnedMesh||o.isInstancedMesh||o.children.length||!g?.attributes.position
+    ||Array.isArray(m)||!m||m.transparent||m.transmission>0||m.alphaTest>0
+    ||o.userData.vehicleOwnedGeometry||g.isInstancedBufferGeometry||Object.keys(g.morphAttributes).length
+    ||g.drawRange.start!==0||g.drawRange.count<(g.index?.count??g.attributes.position.count))return;
+  if(batchExcluded.test(m.name||''))return;
+  for(let n=o;n&&n!==root;n=n.parent)
+   if(moving.has(n)||batchExcluded.test(n.name||''))return;
+  const attrs=Object.entries(g.attributes).sort(([a],[b])=>a.localeCompare(b));
+  if(attrs.some(([,a])=>a.isInterleavedBufferAttribute||a.isGLBufferAttribute||!a.array))return;
+  const matrix=new THREE.Matrix4().multiplyMatrices(inverse,o.matrixWorld);
+  if(matrix.determinant()<=0)return;
+  const key=[m.uuid,!!g.index,o.castShadow,o.receiveShadow,o.renderOrder,o.layers.mask,
+   ...attrs.map(([n,a])=>[n,a.itemSize,a.normalized,a.array.constructor.name,a.gpuType].join(':'))].join('|');
+  let group=groups.get(key);
+  if(!group)groups.set(key,group={material:m,items:[]});
+  group.items.push({o,matrix});
+ });
+ model.staticBatches??=[];
+ let removed=0;
+ for(const {material,items} of groups.values()){
+  let batch=[],vertices=0;
+  const flush=async()=>{
+   if(batch.length<2){batch=[];vertices=0;return;}
+   await pause();
+   if(!alive()){batch=[];vertices=0;return;}
+   const geos=batch.map(({o,matrix})=>o.geometry.clone().applyMatrix4(matrix));
+   let merged;
+   try{merged=mergeGeometries(geos,false);}finally{for(const g of geos)g.dispose();}
+   if(merged){
+    const first=batch[0].o,mesh=new THREE.Mesh(merged,material);
+    mesh.name='Exact rigid vehicle batch';mesh.castShadow=first.castShadow;mesh.receiveShadow=first.receiveShadow;
+    mesh.renderOrder=first.renderOrder;mesh.layers.mask=first.layers.mask;mesh.userData.vehicleOwnedGeometry=true;
+    merged.computeBoundingBox();merged.computeBoundingSphere();
+    const originals=batch.map(({o})=>o);
+    root.add(mesh);for(const original of originals)original.visible=false;
+    model.staticBatches.push({mesh,originals});removed+=originals.length-1;
+   }
+   batch=[];vertices=0;
+  };
+  for(const item of items){
+   if(!alive())return removed;
+   const count=item.o.geometry.attributes.position.count;
+   if(count>40000)continue;
+   if(vertices+count>40000||batch.length>=24)await flush();
+   batch.push(item);vertices+=count;
+  }
+  await flush();
+ }
+ return removed;
+}
 function releaseModel(model){
- if(!model)return;disposeCockpit(model.cockpit);model.root.removeFromParent();
+ if(!model)return;restoreVehicleBatches(model);disposeCockpit(model.cockpit);model.root.removeFromParent();
  for(const w of model.wheels||[])disposeWheelBurstVisual(w);
  model.root.userData.ownedPaint?.dispose();for(const m of model.root.userData.ownedMaterials||[])m.dispose();
  for(const texture of model.root.userData.ownedTextures||[])texture.dispose();
@@ -1101,6 +1176,7 @@ export function vehicleDent(x,y,z,damage){
  return [x+(left-right)*.52*wave+.075*Math.sin(z*12)*crush,y-crush*.23*wave+.11*Math.sin(z*8+x*5)*crush,z+(front-rear)*1.02*wave];
 }
 export function applyVehicleDamage(model,row){
+ if(model.staticBatches?.length&&vehicleNeedsOriginal(row))restoreVehicleBatches(model);
  // The original test/build path stays synchronous. In a real browser, an
  // authoritative crash queues its detailed mesh deformation across frames,
  // so driving, shooting and camera motion never wait for 360k vertices.
@@ -2643,7 +2719,9 @@ export class TrafficView{
     // The player may have entered this car while its lighter LOD loaded.
     if(downgrade&&a.requestedLod===0){a.loadStatus='ready';a.loadError=null;return;}
     const m=createImportedVehicle(t,a.row);
-    await prepareImportedWorldModel(m.root,this.scene,()=>this.cars.get(a.row.id)===a&&a.wanted===wanted&&!(downgrade&&a.requestedLod===0));
+    const alive=()=>this.cars.get(a.row.id)===a&&a.wanted===wanted&&!(downgrade&&a.requestedLod===0);
+    if(this.streaming)await prepareVehicleBatches(m,a.row,alive);
+    await prepareImportedWorldModel(m.root,this.scene,alive);
     if(this.cars.get(a.row.id)!==a||a.wanted!==wanted){releaseModel(m);return;}
     if(downgrade&&a.requestedLod===0){releaseModel(m);a.loadStatus='ready';a.loadError=null;return;}
     releaseModel(a.model);a.model=m;a.root.add(m.root);a.lod=level;a.assetKey=key;a.shadow=null;
