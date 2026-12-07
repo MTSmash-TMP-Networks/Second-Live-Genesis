@@ -1,0 +1,33 @@
+import unittest
+from unittest.mock import Mock, patch
+from server import RealtimeGC
+
+
+class RealtimeGCTest(unittest.TestCase):
+    def test_idle_only_full_collection_and_pressure_escape(self):
+        time = [0.]
+        blocks = [1000]
+        collector = Mock()
+        collector.get_threshold.return_value = (700, 10, 10)
+        collector.collect.return_value = 0
+        with patch('builtins.print'):
+            policy = RealtimeGC(lambda: time[0], lambda: blocks[0], collector)
+            collector.set_threshold.assert_called_once_with(700, 10, 1_000_000_000)
+            time[0] = 100.
+            self.assertIsNone(policy.maybe_collect(False))
+            collector.collect.assert_not_called()
+            time[0] = 106.
+            self.assertEqual(policy.maybe_collect(True), 'idle')
+            collector.collect.assert_called_once_with(2)
+            time[0] = 110.
+            self.assertIsNone(policy.maybe_collect(True))
+            time[0] = 170.
+            blocks[0] += 1_000_000
+            self.assertEqual(policy.maybe_collect(False), 'allocation-pressure')
+            self.assertEqual(collector.collect.call_count, 2)
+            policy.close()
+            collector.set_threshold.assert_called_with(700, 10, 10)
+
+
+if __name__ == '__main__':
+    unittest.main()
