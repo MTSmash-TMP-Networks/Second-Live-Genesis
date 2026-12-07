@@ -473,8 +473,16 @@ class Village:
                 if not 1.05<d<2.6 or abs(a['position'][1]-b['position'][1])>.30:continue
                 origin=[a['position'][0],a['position'][1]+1.3,a['position'][2]]
                 direction=[(b['position'][j]-a['position'][j])/d for j in range(3)]
-                if solids is None:solids=list(solid_rows())
-                if any(prism_ray(origin,direction,o,d)<d-.15 for o in solids):continue
+                world=getattr(getattr(self,'event',None),'world',None)
+                if solids is None:
+                    solids=world.collision_solids() if world is not None else list(solid_rows())
+                # Short conversations only need solids along the sight ray,
+                # not every room, building and floor in the world.
+                end=[origin[k]+direction[k]*d for k in range(3)]
+                candidates=(solids.nearby(min(origin[0],end[0])-.001,min(origin[2],end[2])-.001,
+                                          max(origin[0],end[0])+.001,max(origin[2],end[2])+.001)
+                            if hasattr(solids,'nearby') else solids)
+                if any(prism_ray(origin,direction,o,d)<d-.15 for o in candidates):continue
                 a.update(socialPartner=b['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=True)
                 b.update(socialPartner=a['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=False)
                 break
