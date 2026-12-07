@@ -521,19 +521,20 @@ class FreeWorld:
         blocks=list(self.blocks.values())
         trees=[r for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0]
         buildings=self.village.structure.rows.values()
+        scheduled=getattr(self,'_simulation_active',False)
         key=(tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
              tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open'],tuple(sorted(r.get('openWindows',{}).items()))) for r in buildings),
              tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
              tuple((k,bool(d.get('open'))) for k,d in sorted((getattr(self.village,'construction',None) or {}).get('doors',{}).items())),
              bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
-             self.service_damage.scene_key(exclude_hospital=True) if self._simulation_active else self.service_damage.scene_key(),
-             getattr(self,'_hospital_collision_epoch',0) if self._simulation_active else self.medical.interior_scene_key(),
+             self.service_damage.scene_key(exclude_hospital=True) if scheduled else self.service_damage.scene_key(),
+             getattr(self,'_hospital_collision_epoch',0) if scheduled else self.medical.interior_scene_key(),
              tuple(p['id'] for p in self.street_solids()))
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
             # The client still applies its own includeDestroyed/hp policy.
-            colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+list(self.hospital_collision_index() if self._simulation_active else self.medical.solids())
+            colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+list(self.hospital_collision_index() if scheduled else self.medical.solids())
             if self.traffic.service:colliders+=self.traffic.service.solids()
             colliders+=list(self.street_solids())
             # Native collision IDs are stable. Keep their slot numbers stable
