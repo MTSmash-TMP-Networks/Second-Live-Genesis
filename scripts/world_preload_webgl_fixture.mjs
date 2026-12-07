@@ -2,6 +2,7 @@
 // constructing a hotel or downloading its asset bank. No production API shim.
 import * as THREE from 'three';
 import {RoomRenderer} from '../web/engine/renderer.js';
+import {prepareVehicleBatches,restoreVehicleBatches} from '../web/engine/free_traffic.js';
 
 const require=(ok,message)=>{if(!ok)throw Error(message);};
 export async function verifyWorldPreparation(){
@@ -89,6 +90,26 @@ export async function verifyWorldPreparation(){
   room.warmWorldGeometryBatch([lateGeometry]);
   require(renderer.info.memory.geometries===countBefore+1,'Already warmed geometry must be reused');
   require(gl.getError()===gl.NO_ERROR,'Late geometry warmup produced a WebGL runtime error');
+  // Actual GPU draw count, triangle count and restoration of originals.
+  const trafficScene=new THREE.Scene(),car=new THREE.Group(),paint=new THREE.MeshBasicMaterial({color:0x2266aa});
+  const bodyGeometry=new THREE.BoxGeometry(.4,.4,.4);
+  geometry.push(bodyGeometry);materials.push(paint);
+  const a=new THREE.Mesh(bodyGeometry,paint),b=new THREE.Mesh(bodyGeometry,paint),wheel=new THREE.Mesh(bodyGeometry,paint);
+  a.name='body panel a';b.name='body panel b';wheel.name='wheel_FL';
+  a.position.x=-.5;b.position.x=.5;wheel.position.y=-.5;car.add(a,b,wheel);trafficScene.add(car);
+  const vehicle={root:car,wheels:[{node:wheel}]};
+  const trafficCamera=new THREE.PerspectiveCamera(60,1,.1,10);trafficCamera.position.z=3;
+  renderer.render(trafficScene,trafficCamera);
+  const beforeCalls=renderer.info.render.calls,beforeTriangles=renderer.info.render.triangles;
+  const removed=await prepareVehicleBatches(vehicle,{hp:100,condition:'normal'},()=>true,async()=>{});
+  renderer.render(trafficScene,trafficCamera);
+  require(removed===1&&renderer.info.render.calls===beforeCalls-1,'Rigid batching must reduce actual draw calls');
+  require(renderer.info.render.triangles===beforeTriangles,'Rigid batching must preserve all original triangles');
+  require(!a.visible&&!b.visible&&wheel.visible,'Animated wheel must remain independent');
+  restoreVehicleBatches(vehicle);
+  renderer.render(trafficScene,trafficCamera);
+  require(a.visible&&b.visible&&a.geometry===bodyGeometry&&b.geometry===bodyGeometry,'Damage fallback must restore original geometry');
+  require(renderer.info.render.calls===beforeCalls&&renderer.info.render.triangles===beforeTriangles,'Restored originals must render identically');
   return {three:THREE.REVISION,webgl2:true,programs:renderer.info.programs.length,visibleTextures:uploaded.size,textureProgress:progress.filter(row=>Number.isFinite(row.ratio)).map(row=>({ratio:row.ratio,uploaded:row.uploaded})),pixel:[...pixel],expected,qualityUnchanged:true,identityUnchanged:true,targetRestored:true};
  }finally{
   renderer.setRenderTarget(null);room.worldGeometryWarmup?.material.dispose();room.worldGeometryWarmup?.target.dispose();oldTarget.dispose();for(const item of geometry)item.dispose();for(const item of materials)item.dispose();for(const item of textures)item.dispose();sun.shadow.map?.dispose();renderer.dispose();renderer.domElement.remove();
