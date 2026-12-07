@@ -72,7 +72,12 @@ class ServiceDamage:
     def save(self,service,parts):
         self.save_many((service,p) for p in parts)
 
-    def scene_key(self):
+    def scene_key(self,exclude_hospital=False):
+        if exclude_hospital:
+            # Do not even enumerate the hospital's thousands of parts
+            # when a street fixture changes the exterior scene.
+            service=self.world.traffic.service
+            return tuple((p['id'],p['hp']>0) for p in (service.station or {}).get('parts',()) if p.get('solid')) if service else ()
         return tuple((p['id'],p['hp']>0) for _,p in self.parts())
 
     def hit_test(self,origin,direction,limit,ray_box):
