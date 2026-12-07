@@ -255,6 +255,13 @@ export class RoomRenderer {
     }
   }
 
+  registerWorldAssetScene(scene){
+    this.worldAssetScenes??=new WeakSet();
+    if(this.worldAssetScenes.has(scene))return;
+    this.worldAssetScenes.add(scene);
+    scene.userData.prepareImportedWorldModel=(model,alive)=>this.queueWorldModel(model,scene,alive);
+  }
+
   queueWorldModel(model,scene,alive){
     const paint=()=>new Promise(resolve=>{
       // Yield a complete frame before each potentially costly upload.
@@ -325,9 +332,19 @@ export class RoomRenderer {
     await this.waitForWorldPreparation(signal);check();
     const camera=this.camera.clone(false);camera.position.set(...position);camera.lookAt(...target);
     camera.far=scene.userData.worldViewFar??this.camera.far;camera.updateProjectionMatrix();camera.updateMatrixWorld(true);scene.updateMatrixWorld(true);
-    const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    this.registerWorldAssetScene(scene);
+    // Warm the already-resident entry scene in all horizontal directions.
+    // Previously turning away from the initial camera could trigger first
+    // use of dozens of vertex buffers, textures and shaders during play.
+    const originalDirection=new THREE.Vector3().subVectors(new THREE.Vector3(...target),camera.position);
+    const directions=Array.from({length:6},(_,i)=>originalDirection.clone().applyAxisAngle(new THREE.Vector3(0,1,0),(i+1)*Math.PI/3));
+    const frusta=directions.map(direction=>{
+      camera.lookAt(camera.position.clone().add(direction));camera.updateMatrixWorld(true);
+      return new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    });
+    camera.lookAt(...target);camera.updateMatrixWorld(true);
     const visible=[];
-    scene.traverseVisible(object=>{if((object.isMesh||object.isPoints||object.isLine||object.isSprite)&&(!object.frustumCulled||object.isSprite||frustum.intersectsObject(object)))visible.push(object);});
+    scene.traverseVisible(object=>{if((object.isMesh||object.isPoints||object.isLine||object.isSprite)&&(!object.frustumCulled||object.isSprite||frusta.some(frustum=>frustum.intersectsObject(object))))visible.push(object);});
     // Three 0.170 compileAsync accepts an Object3D plus the target scene.
     // Its compile traversal otherwise includes invisible far-away meshes.
     // This temporary traversal shares the real meshes/materials without
@@ -354,8 +371,17 @@ export class RoomRenderer {
     check();onProgress({phase:'Startbereich wird gerendert',detail:'Geometrie und Schatten vorbereiten',ratio:null});
     await paint();check();
     const oldTarget=this.renderer.getRenderTarget();
-    try{this.renderer.setRenderTarget(null);this.renderer.render(scene,camera);}
-    finally{this.renderer.setRenderTarget(oldTarget);}
+    try{
+      this.renderer.setRenderTarget(null);
+      // Actual draws also prepare skinning/bone textures and shader variants
+      // that a generic geometry-only upload cannot initialize.
+      for(let i=0;i<directions.length;i++){
+        check();camera.lookAt(camera.position.clone().add(directions[i]));camera.updateMatrixWorld(true);
+        this.renderer.render(scene,camera);
+        onProgress({phase:'Startbereich wird gerendert',detail:'Blickrichtungen '+(i+1)+' / '+directions.length,ratio:(i+1)/directions.length});
+        if(i+1<directions.length)await paint();
+      }
+    }finally{this.renderer.setRenderTarget(oldTarget);}
     check();
   }
 
@@ -979,11 +1005,7 @@ export class RoomRenderer {
     this.camera.position.set(...eye);this.camera.lookAt(...target);
     if(!worldScene&&!inLobby)this.drawWindowWorld(eye,mobile);
     if(worldScene){
-     this.worldAssetScenes??=new WeakSet();
-     if(!this.worldAssetScenes.has(worldScene)){
-      this.worldAssetScenes.add(worldScene);
-      worldScene.userData.prepareImportedWorldModel=(model,alive)=>this.queueWorldModel(model,worldScene,alive);
-     }
+     this.registerWorldAssetScene(worldScene);
      const info=this.renderer.info,autoReset=info.autoReset,start=performance.now();
      info.autoReset=false;info.reset();
      const hidden=this.cullOffscreenWorldActors(worldScene);

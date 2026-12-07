@@ -31,6 +31,9 @@ export async function verifyWorldPreparation(){
   vertexShader:'varying vec2 vUv; void main(){vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
   fragmentShader:'uniform sampler2D detailMap; varying vec2 vUv; void main(){gl_FragColor=texture2D(detailMap,vUv);}',
  }),[-1.6,0,0]);
+ const rearMap=texture('Rear-facing entry map',[61,83,159,255]);
+ const rear=mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({map:rearMap}),[0,0,9]);
+ rear.rotation.y=Math.PI;
  const hiddenMap=texture('Hidden map',[255,0,255,255]),farMap=texture('Offscreen map',[0,255,0,255]);
  const hidden=mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:hiddenMap}),[0,0,1]);hidden.visible=false;
  mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:farMap}),[10000,0,0]);
@@ -46,9 +49,9 @@ export async function verifyWorldPreparation(){
   require(room.prepareWorld===RoomRenderer.prototype.prepareWorld&&room.waitForWorldPreparation===RoomRenderer.prototype.waitForWorldPreparation,'Production preparation methods must be used directly');
   await room.prepareWorld(scene,{position:[0,0,5],target:[0,0,0],onProgress:row=>{
    const count=uploaded.size,programs=renderer.info.programs.length;
-   if(Number.isFinite(row.ratio)){
+   if(row.phase==='Texturen werden an die Grafikkarte übertragen'&&Number.isFinite(row.ratio)){
     require(count>0,'Texture progress was reported before a real texture upload');
-    require(Math.abs(row.ratio-count/3)<1e-6,'Texture progress must match the actual completed uploads');
+    require(Math.abs(row.ratio-count/4)<1e-6,'Texture progress must match the actual completed uploads');
     require(programs>programsBefore,'Texture preparation must follow actual shader compilation');
    }
    progress.push({...row,uploaded:count,programs});
@@ -61,10 +64,11 @@ export async function verifyWorldPreparation(){
   for(const entry of objects)require(entry.object.parent===entry.parent&&entry.object.geometry===entry.geometry&&entry.object.material===entry.material&&entry.geometry.attributes.position.array===entry.positions,'Original mesh, material or geometry identity changed');
   require(center.material.map===map&&box.material.map===pbrMap,'Original texture assignments must remain unchanged');
   for(const entry of textureState)require(entry.value.image===entry.image&&entry.image.data===entry.data&&entry.bytes.every((byte,i)=>entry.data[i]===byte),'Texture pixels or source identity changed');
-  require(uploaded.has(map)&&uploaded.has(pbrMap)&&uploaded.has(uniformMap),'Visible material and shader-uniform textures must reach the GPU');
+  require(uploaded.has(map)&&uploaded.has(pbrMap)&&uploaded.has(uniformMap)&&uploaded.has(rearMap),'Entry assets in front and behind the first camera must reach the GPU');
   require(!uploaded.has(hiddenMap)&&!uploaded.has(farMap),'Hidden and distant textures must not be warmed');
-  require(progress.filter(row=>Number.isFinite(row.ratio)).length===3,'Each unique visible texture must contribute one measured progress update');
-  require(progress.at(-1).ratio===null,'The final rendering stage has no fabricated percentage');
+  require(progress.filter(row=>row.phase==='Texturen werden an die Grafikkarte übertragen'&&Number.isFinite(row.ratio)).length===4,'Each unique resident texture must contribute one measured progress update');
+  require(progress.at(-1).ratio===1&&progress.at(-1).detail==='Blickrichtungen 6 / 6','All six actual preparation draws must finish');
+  require(typeof scene.userData.prepareImportedWorldModel==='function','The GPU preparation hook must be installed before gameplay');
   require(renderer.getRenderTarget()===oldTarget,'Preparation must restore an existing render target');
   require(renderer.info.programs.length>programsBefore,'The real renderer must create shader programs');
   require(renderer.info.programs.every(program=>gl.isProgram(program.program)&&gl.getProgramParameter(program.program,gl.LINK_STATUS)),'All created WebGL shader programs must link successfully');
@@ -110,7 +114,7 @@ export async function verifyWorldPreparation(){
   renderer.render(trafficScene,trafficCamera);
   require(a.visible&&b.visible&&a.geometry===bodyGeometry&&b.geometry===bodyGeometry,'Damage fallback must restore original geometry');
   require(renderer.info.render.calls===beforeCalls&&renderer.info.render.triangles===beforeTriangles,'Restored originals must render identically');
-  return {three:THREE.REVISION,webgl2:true,programs:renderer.info.programs.length,visibleTextures:uploaded.size,textureProgress:progress.filter(row=>Number.isFinite(row.ratio)).map(row=>({ratio:row.ratio,uploaded:row.uploaded})),pixel:[...pixel],expected,qualityUnchanged:true,identityUnchanged:true,targetRestored:true};
+  return {three:THREE.REVISION,webgl2:true,programs:renderer.info.programs.length,visibleTextures:uploaded.size,textureProgress:progress.filter(row=>row.phase==='Texturen werden an die Grafikkarte übertragen'&&Number.isFinite(row.ratio)).map(row=>({ratio:row.ratio,uploaded:row.uploaded})),pixel:[...pixel],expected,qualityUnchanged:true,identityUnchanged:true,targetRestored:true};
  }finally{
   renderer.setRenderTarget(null);room.worldGeometryWarmup?.material.dispose();room.worldGeometryWarmup?.target.dispose();oldTarget.dispose();for(const item of geometry)item.dispose();for(const item of materials)item.dispose();for(const item of textures)item.dispose();sun.shadow.map?.dispose();renderer.dispose();renderer.domElement.remove();
  }

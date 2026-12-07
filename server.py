@@ -1381,6 +1381,23 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     return Handler
 
 
+def realtime_rss_bytes():
+    """Current resident memory, not ru_maxrss (the lifetime high-water mark)."""
+    try:
+        return int(Path('/proc/self/statm').read_text().split()[1])*os.sysconf('SC_PAGE_SIZE')
+    except (OSError,ValueError,IndexError,AttributeError):
+        return None
+
+
+def realtime_memory_limit_pressure():
+    try:
+        limit=Path('/sys/fs/cgroup/memory.max').read_text().strip()
+        if limit=='max':return False
+        return int(Path('/sys/fs/cgroup/memory.current').read_text())>=int(limit)*.85
+    except (OSError,ValueError):
+        return False
+
+
 class RealtimeGC:
     """Keep automatic young-generation GC, defer expensive old-heap scans.
 
@@ -1389,11 +1406,14 @@ class RealtimeGC:
     with an allocation-pressure escape hatch for continuously busy servers.
     Never disable reference counting or permanently freeze mutable world state.
     """
-    def __init__(self, clock=time.monotonic, blocks=sys.getallocatedblocks, collector=gc):
+    def __init__(self, clock=time.monotonic, blocks=sys.getallocatedblocks, collector=gc,
+                 rss=realtime_rss_bytes, limit_pressure=realtime_memory_limit_pressure):
         self.clock=clock;self.blocks=blocks;self.gc=collector
+        self.rss=rss;self.limit_pressure=limit_pressure;self.pressure_samples=0
+        self.last_collected=None
         self.original=collector.get_threshold()
         self.last_full=self.last_check=clock()
-        self.baseline=blocks()
+        self.baseline=blocks();self.rss_baseline=rss()
         collector.set_threshold(max(1,self.original[0]),max(1,self.original[1]),1_000_000_000)
 
     def maybe_collect(self,idle):
@@ -1401,15 +1421,26 @@ class RealtimeGC:
         if now-self.last_check<5:return None
         self.last_check=now
         if now-self.last_full<60:return None
-        # The block counter is a conservative pressure heuristic, not a
-        # precise byte limit. Bound the risk of deferring cyclic collection
-        # indefinitely on a permanently occupied public server.
-        pressure=self.blocks()-self.baseline>=1_000_000
+        # Cached collision packets and model metadata are live objects:
+        # allocating them is not evidence that cyclic garbage exists.
+        # Require sustained RSS and allocation growth, or actual cgroup
+        # pressure. A failed full collection backs off until more growth.
+        block_growth=self.blocks()-self.baseline
+        current_rss=self.rss()
+        rss_growth=(current_rss-self.rss_baseline
+                    if current_rss is not None and self.rss_baseline is not None else None)
+        threshold=384*1024*1024 if self.last_collected==0 else 256*1024*1024
+        growth=(block_growth>=1_000_000 and rss_growth>=threshold
+                if rss_growth is not None else block_growth>=3_000_000)
+        self.pressure_samples=self.pressure_samples+1 if growth else 0
+        emergency=self.limit_pressure()
+        pressure=emergency or (self.pressure_samples>=3 and now-self.last_full>=120)
         if not idle and not pressure:return None
         reason='idle' if idle else 'allocation-pressure'
         started=time.perf_counter()
         collected=self.gc.collect(2)
-        self.last_full=self.clock();self.baseline=self.blocks()
+        self.last_full=self.clock();self.baseline=self.blocks();self.rss_baseline=self.rss()
+        self.last_collected=collected;self.pressure_samples=0
         print('SL-WORLD '+json.dumps({'event':'scheduled-gc','reason':reason,
             'ms':round((time.perf_counter()-started)*1000,1),'collected':collected,
             'allocatedBlocks':self.baseline},separators=(',',':')),flush=True)
@@ -1514,6 +1545,19 @@ def main():
     except BaseException:
         pool.close();raise
     if personal and os.getenv('SECOND_LIVE_REALTIME_GC','1')=='1':
+        # The full map is immutable until a player joins. Build shared
+        # collision and transport caches before the HTTP loop accepts play,
+        # collect once, then establish the actual resident-memory baseline.
+        world=srv.RequestHandlerClass.free_world_simulation
+        if world is not None:
+            with world.lock:
+                world.collision_solids()
+                world.freeze_transport_snapshot({
+                    'sceneCollision':world.scene_packet(),
+                    'hospital':world.medical.station,
+                    'serviceStation':world.traffic.service.station if world.traffic.service else None,
+                })
+        gc.collect(2)
         srv.realtime_gc=RealtimeGC()
     print(f"CPU availability: {cpus}; navigation process workers: {pool.count} (world state stays authoritative)",flush=True)
     import signal

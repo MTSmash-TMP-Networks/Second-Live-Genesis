@@ -1600,6 +1600,9 @@ async function preloadWorldInHotel(){
 }
 function prepareWorldView(snapshot,needs){
  freeView??=new FreeWorldView({deferModels:true});
+ // Model loaders must see the GPU preparation hook BEFORE sync starts
+ // loading detached vehicle, building and actor originals.
+ renderer.registerWorldAssetScene(freeView.scene);
  freeView.setPerformance(new WorldPerformance(renderer.quality==='1k'||mobile?1:2).profile);
  void freeView.village.loadModels(needs.world);
  const near=block=>{const {p,s}=freeBounds(block);return boundsDistance([p.map((v,i)=>v-s[i]/2),s],snapshot.spawn)<=needs.radius;};
