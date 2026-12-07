@@ -343,10 +343,19 @@ class FootSnapshotPreparation:
         medical=getattr(w,'medical',None)
         hospital=None
         sources=[]
+        zoned=medical is not None and hasattr(w,'hospital_collision_index') and hasattr(w,'exterior_solid_rows')
+        hospital_epoch=getattr(w,'_hospital_collision_epoch',0)
+        if zoned and getattr(w,'_hospital_nav_epoch',None)!=hospital_epoch:
+            w._hospital_nav_epoch=hospital_epoch
+            w._hospital_nav_chunks={}
+            w._hospital_nav_supports=None
         if medical and medical.station and getattr(medical,'interior',None) and relevant({'bounds':medical.station['bounds']}):
             hospital={'bounds':medical.station['bounds'],'supports':[]}
-            supports=medical.interior_solids()+[p for p in medical.station['parts']
-                      if p.get('nativeShell') and p.get('hp',100)>0]
+            supports=getattr(w,'_hospital_nav_supports',None) if zoned else None
+            if supports is None:
+                supports=medical.interior_solids()+[p for p in medical.station['parts']
+                          if p.get('nativeShell') and p.get('hp',100)>0]
+                if zoned:w._hospital_nav_supports=supports
             sources.append(('hospital',None,supports))
         rows={ident:{'id':row['id'],'bounds':row['bounds'],'door':{'floor':row['door']['floor']},
                       'fit':{'nativeAccess':bool(row.get('fit',{}).get('nativeAccess'))}}
@@ -355,7 +364,15 @@ class FootSnapshotPreparation:
         sources.append(('construction',None,list(v.construction_solids())))
         # Snapshot list membership in one step; never retain an iterator over
         # a live mutable dictionary across ticks.
-        sources.append(('solids',None,list(w.solid_rows())))
+        if zoned:
+            sources.append(('solids',None,list(w.exterior_solid_rows())))
+            # Keep source order; omit an unrelated hospital without copying
+            # any of its room geometry. For overlapping regions reuse the
+            # independent hospital index instead of enumerating all parts.
+            hospital_rows=w.hospital_collision_index()
+            if hospital_rows:
+                sources.append(('hospital-solids',None,hospital_rows))
+        else:sources.append(('solids',None,list(w.solid_rows())))
         self.header=pickle.dumps({'terrain':w.terrain.doc,'rows':rows,
             'colliders':{ident:[] for ident in rows},'construction':[],'solids':[],
             'hospital':hospital},protocol=pickle.HIGHEST_PROTOCOL)
@@ -370,10 +387,18 @@ class FootSnapshotPreparation:
                 # All references remain under the lock until serialized.
                 batch=list(islice(iterator,32))
                 if not batch:break
-                memo={}
-                selected=[navigation_shape(part,memo) for part in batch if relevant(part)]
+                selected=[part for part in batch if relevant(part)]
                 if selected:
-                    self.chunks.append((field,ident,pickle.dumps(selected,protocol=pickle.HIGHEST_PROTOCOL)))
+                    zone_cache=(w._hospital_nav_chunks if zoned and field in ('hospital','hospital-solids')
+                                and getattr(w,'_hospital_collision_epoch',0)==hospital_epoch
+                                and w._hospital_nav_epoch==hospital_epoch else None)
+                    chunk_key=tuple(id(part) for part in selected) if zone_cache is not None else None
+                    data=zone_cache.get(chunk_key) if zone_cache is not None else None
+                    if data is None:
+                        memo={}
+                        data=pickle.dumps([navigation_shape(part,memo) for part in selected],protocol=pickle.HIGHEST_PROTOCOL)
+                        if zone_cache is not None and len(zone_cache)<4096:zone_cache[chunk_key]=data
+                    self.chunks.append(('solids' if field=='hospital-solids' else field,ident,data))
                 yield
                 # A concurrent route for the same unchanged region may
                 # have finished first. Reuse its exact detached payload
