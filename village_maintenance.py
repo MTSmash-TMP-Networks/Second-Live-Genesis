@@ -354,15 +354,20 @@ class FootSnapshotPreparation:
             'colliders':{ident:[] for ident in rows},'construction':[],'solids':[],
             'hospital':hospital},protocol=pickle.HIGHEST_PROTOCOL)
         yield
+        from itertools import islice
         for field,ident,parts in sources:
-            batch=[];memo={}
-            for part in parts:
-                if relevant(part):
-                    batch.append(navigation_shape(part,memo))
-                    # Serialize immediately before yielding: no mutable
-                    # nested geometry crosses a lock-release boundary.
-                    self.chunks.append((field,ident,pickle.dumps(batch,protocol=pickle.HIGHEST_PROTOCOL)))
-                    batch=[];memo={}
+            iterator=iter(parts)
+            while True:
+                # A pickle per collider produced 44,400 tracked tuples and
+                # byte strings per route. Preserve the same ordered rows
+                # but freeze 32 at a time in a single non-yielding operation.
+                # All references remain under the lock until serialized.
+                batch=list(islice(iterator,32))
+                if not batch:break
+                memo={}
+                selected=[navigation_shape(part,memo) for part in batch if relevant(part)]
+                if selected:
+                    self.chunks.append((field,ident,pickle.dumps(selected,protocol=pickle.HIGHEST_PROTOCOL)))
                 yield
         self.value=('foot-v2',self.header,tuple(self.chunks))
         if topology()==initial:
@@ -383,7 +388,7 @@ class FootSnapshotPreparation:
         try:
             while time.perf_counter()<deadline:next(self.iterator)
         except StopIteration:
-            self.done=True
+            self.done=True;self.iterator=None
         finally:
             elapsed=time.perf_counter()-began;self.cpu+=time.thread_time()-cpu
             self.peak=max(self.peak,elapsed)
