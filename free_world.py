@@ -11,7 +11,7 @@ from village import Village, ROADS
 from village_event import VillageEvent
 from village_structure import prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
-from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, nearby_solids, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
+from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, HospitalSolidIndex, nearby_solids, nearby_collision_volume, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from service_damage import ServiceDamage
@@ -725,7 +725,7 @@ class FreeWorld:
     def hospital_collision_index(self):
         key=getattr(self,'_hospital_collision_epoch',0)
         if getattr(self,'_hospital_index_key',None)!=key or getattr(self,'_hospital_index',None) is None:
-            self._hospital_index=SolidIndex(self.medical.solids(),previous=getattr(self,'_hospital_index',None))
+            self._hospital_index=HospitalSolidIndex(self.medical.solids(),previous=getattr(self,'_hospital_index',None))
             self._hospital_index_key=key
         return self._hospital_index
 
@@ -1191,7 +1191,7 @@ class FreeWorld:
         b,s=self.body_box(p,height)
         if self.traffic.walk_blocked(p,height):return True
         rows=solids if solids is not None else self.collision_solids() if (getattr(self,'_simulation_active',False) or getattr(self,'_simulating',False)) else self.solid_rows()
-        return any(walker_overlap(b,s,o) for o in nearby_solids(rows,b,s,.001))
+        return any(walker_overlap(b,s,o) for o in nearby_collision_volume(rows,b,s,.001))
     def walk_solids(self):
         return self.collision_solids()
 
