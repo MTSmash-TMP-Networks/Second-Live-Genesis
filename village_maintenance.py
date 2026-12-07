@@ -369,7 +369,7 @@ class FootSnapshotPreparation:
             # Keep source order; omit an unrelated hospital without copying
             # any of its room geometry. For overlapping regions reuse the
             # independent hospital index instead of enumerating all parts.
-            hospital_rows=w.hospital_collision_index()
+            hospital_rows=w.hospital_collision_index().nearby(cx-extent,cz-extent,cx+extent,cz+extent)
             if hospital_rows:
                 sources.append(('hospital-solids',None,hospital_rows))
         else:sources.append(('solids',None,list(w.solid_rows())))
