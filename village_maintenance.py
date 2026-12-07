@@ -301,10 +301,112 @@ def navigation_snapshot(world,start=None,options=None):
                                   protocol=pickle.HIGHEST_PROTOCOL)
 
 
+class FootSnapshotPreparation:
+    """Incrementally freeze advisory geometry while holding the world lock.
+
+    Each batch contains detached bytes, never live references in a worker.
+    If topology changes during preparation, do not cache the mixed revision.
+    The live movement code still checks every step against current geometry.
+    """
+    def __init__(self,world,start,options):
+        self.world=world;self.start=start[:];self.options=options
+        self.done=False;self.value=None;self.chunks=[];self.header=None
+        self.rows=None;self.key=None;self.started=time.monotonic();self.cpu=0.;self.peak=0.
+        self.iterator=self.prepare()
+
+    def prepare(self):
+        w=self.world;v=w.village;opts=self.options
+        target=opts.get('destination')
+        if target is None and opts.get('part') is not None:
+            b,s=opts['part']['bounds'];target=[b[i]+s[i]/2 for i in range(3)]
+        if target is None:target=self.start
+        radius=min(310.,max(MAX_DISTANCE,float(opts.get('max_distance',MAX_DISTANCE))))
+        cx,cz=math.floor(target[0]/16)*16,math.floor(target[2]/16)*16
+        extent=radius+24.
+        def relevant(row):
+            b,s=row['bounds']
+            return b[0]-extent<=cx<=b[0]+s[0]+extent and b[2]-extent<=cz<=b[2]+s[2]+extent
+        def topology():
+            return (w.revision,getattr(v,'door_revision',0))
+        initial=topology()
+        self.key=initial+(cx,cz,radius)
+        cache=getattr(w,'_budgeted_foot_cache',None)
+        if cache is None:cache={};w._budgeted_foot_cache=cache
+        if self.key in cache:
+            self.value=cache[self.key];return
+        medical=getattr(w,'medical',None)
+        hospital=None
+        sources=[]
+        if medical and medical.station and getattr(medical,'interior',None) and relevant({'bounds':medical.station['bounds']}):
+            hospital={'bounds':medical.station['bounds'],'supports':[]}
+            supports=medical.interior_solids()+[p for p in medical.station['parts']
+                      if p.get('nativeShell') and p.get('hp',100)>0]
+            sources.append(('hospital',None,supports))
+        rows={ident:{'id':row['id'],'bounds':row['bounds'],'door':{'floor':row['door']['floor']},
+                      'fit':{'nativeAccess':bool(row.get('fit',{}).get('nativeAccess'))}}
+              for ident,row in v.structure.rows.items() if relevant(row)}
+        sources.extend(('colliders',ident,list(parts)) for ident,parts in v.structure.colliders.items() if ident in rows)
+        sources.append(('construction',None,list(v.construction_solids())))
+        # Snapshot list membership in one step; never retain an iterator over
+        # a live mutable dictionary across ticks.
+        sources.append(('solids',None,list(w.solid_rows())))
+        self.header=pickle.dumps({'terrain':w.terrain.doc,'rows':rows,
+            'colliders':{ident:[] for ident in rows},'construction':[],'solids':[],
+            'hospital':hospital},protocol=pickle.HIGHEST_PROTOCOL)
+        yield
+        for field,ident,parts in sources:
+            batch=[];memo={}
+            for part in parts:
+                if relevant(part):
+                    batch.append(navigation_shape(part,memo))
+                    # Serialize immediately before yielding: no mutable
+                    # nested geometry crosses a lock-release boundary.
+                    self.chunks.append((field,ident,pickle.dumps(batch,protocol=pickle.HIGHEST_PROTOCOL)))
+                    batch=[];memo={}
+                yield
+        self.value=('foot-v2',self.header,tuple(self.chunks))
+        if topology()==initial:
+            cache[self.key]=self.value
+            while len(cache)>3:cache.pop(next(iter(cache)))
+
+    def advance(self,seconds=.005):
+        if self.done:return
+        # All active foot jobs share a single per-tick preparation budget.
+        # The first queued job can finish; others get later ticks.
+        w=self.world;tick=getattr(w,'_tick_count',None)
+        if tick is not None:
+            if getattr(w,'_foot_budget_tick',None)!=tick:
+                w._foot_budget_tick=tick;w._foot_budget_used=0.
+            seconds=min(seconds,max(0.,.005-w._foot_budget_used))
+        if seconds<=0:return
+        began=time.perf_counter();cpu=time.thread_time();deadline=began+seconds
+        try:
+            while time.perf_counter()<deadline:next(self.iterator)
+        except StopIteration:
+            self.done=True
+        finally:
+            elapsed=time.perf_counter()-began;self.cpu+=time.thread_time()-cpu
+            self.peak=max(self.peak,elapsed)
+            if tick is not None:w._foot_budget_used+=elapsed
+        if self.done:
+            print('SL-WORLD '+json.dumps({'transport':'simulation','event':'route-snapshot-prepared',
+                'cpuMs':round(self.cpu*1000,1),'peakSliceMs':round(self.peak*1000,1),
+                'elapsedMs':round((time.monotonic()-self.started)*1000,1),
+                'chunks':len(self.chunks)},separators=(',',':')),flush=True)
+
+
 def solve_foot_snapshot(snapshot,start,options):
     if isinstance(snapshot,tuple) and len(snapshot)==2:
         static,parked=snapshot
-        snapshot=pickle.loads(static)
+        if isinstance(static,tuple) and static[0]=='foot-v2':
+            _,header,chunks=static
+            snapshot=pickle.loads(header)
+            for field,ident,chunk in chunks:
+                rows=pickle.loads(chunk)
+                if field=='colliders':snapshot[field][ident].extend(rows)
+                elif field=='hospital':snapshot[field]['supports'].extend(rows)
+                else:snapshot[field].extend(rows)
+        else:snapshot=pickle.loads(static)
         snapshot['solids'].extend(pickle.loads(parked))
     from free_terrain import Terrain
     from village import Village
@@ -380,7 +482,7 @@ class NavigationWorkers:
         self.pending.add(future)
         return future
 
-    def foot(self,world,start,options):
+    def foot(self,world,start,options,prepared=None):
         def inputs():
             opts={**options}
             part=opts.get('part')
@@ -388,7 +490,8 @@ class NavigationWorkers:
                 opts['part']={k:deepcopy(part[k]) for k in
                               ('id','bounds','floorHeight','repairSurface','furniture')
                               if k in part}
-            return navigation_snapshot(world,start,opts),start[:],opts
+            snapshot=(prepared,pickle.dumps(list(navigation_parked_solids(world)),protocol=pickle.HIGHEST_PROTOCOL)) if prepared is not None else navigation_snapshot(world,start,opts)
+            return snapshot,start[:],opts
         return self.submit(solve_foot_snapshot,inputs)
 
     def market(self,village,building,entry):
@@ -419,6 +522,7 @@ class DeferredFootRoute:
     def __init__(self,pool,world,start,options,future):
         self.pool=pool;self.world=world;self.start=start[:];self.options=options
         self.future=future;self.done=False;self.path=None;self.expanded=0;self.local=None
+        self.preparation=None
 
     def advance(self,budget=72):
         if self.done:return
@@ -427,9 +531,19 @@ class DeferredFootRoute:
             # pending until a worker is free; never build a complete route
             # synchronously inside the authoritative gameplay tick.
             if self.future is None:
-                self.future=self.pool.foot(self.world,self.start,self.options)
+                realtime=getattr(self.world,'_simulation_active',False)
+                if realtime:
+                    if self.pool.unavailable or self.pool.closed:
+                        self.done=True;return
+                    if self.preparation is None:
+                        self.preparation=FootSnapshotPreparation(self.world,self.start,self.options)
+                    self.preparation.advance()
+                    if not self.preparation.done:return
+                    self.future=self.pool.foot(self.world,self.start,self.options,prepared=self.preparation.value)
+                else:self.future=self.pool.foot(self.world,self.start,self.options)
                 if self.future is None:
                     if not self.pool.unavailable and not self.pool.closed:return
+                    if realtime:self.done=True;return
                     self.pool.fallbacks+=1
                     self.local=FootRoute(self.world,self.start,**self.options)
             if self.local is None:
@@ -441,6 +555,8 @@ class DeferredFootRoute:
                     # floor levels and actors before movement is accepted.
                     return
                 except Exception:
+                    if getattr(self.world,'_simulation_active',False):
+                        self.done=True;return
                     self.pool.fallbacks+=1
                     self.local=FootRoute(self.world,self.start,**self.options)
         self.local.advance(budget)
@@ -450,6 +566,8 @@ class DeferredFootRoute:
 def navigation_route(world,start,**options):
     pool=getattr(world,'navigation_workers',None)
     if pool and pool.count:
+        if getattr(world,'_simulation_active',False):
+            return DeferredFootRoute(pool,world,start,options,None)
         future=pool.foot(world,start,options)
         if future is not None:return DeferredFootRoute(pool,world,start,options,future)
         if not pool.unavailable and not pool.closed:
@@ -580,7 +698,14 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     if math.hypot(goal[0]-p[0],goal[2]-p[2])<=stop+.035 and abs(goal[1]-p[1])<.40:
         eye=[p[0],p[1]+1.2,p[2]];aim=[goal[0],goal[1]+1.2,goal[2]]
         delta=[a-b for a,b in zip(aim,eye)];length=math.sqrt(sum(v*v for v in delta))
-        visible=stop<=.05 or length<=.05 or not any(prism_ray(eye,[v/length for v in delta],o,length)<length-.1 for o in world.solid_rows())
+        visible=stop<=.05 or length<=.05
+        if not visible:
+            solids=world.collision_solids() if hasattr(world,'collision_solids') else world.solid_rows()
+            candidates=(solids.nearby(min(eye[0],aim[0])-.001,min(eye[2],aim[2])-.001,
+                                      max(eye[0],aim[0])+.001,max(eye[2],aim[2])+.001)
+                        if hasattr(solids,'nearby') else solids)
+            ray=[v/length for v in delta]
+            visible=not any(prism_ray(eye,ray,o,length)<length-.1 for o in candidates)
         if visible:
             npc.pop('navPlan',None);npc['navBlocked']=0.;return False
     plan=npc.get('navPlan')
