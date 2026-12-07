@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import sys
 import sqlite3
 import threading
 from urllib.parse import unquote, urlsplit, parse_qs
@@ -1380,7 +1381,78 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     return Handler
 
 
+class RealtimeGC:
+    """Keep automatic young-generation GC, defer expensive old-heap scans.
+
+    CPython 3.13's generation-2 collector holds the GIL for the full scan,
+    even when called from a background thread. Run it at idle boundaries,
+    with an allocation-pressure escape hatch for continuously busy servers.
+    Never disable reference counting or permanently freeze mutable world state.
+    """
+    def __init__(self, clock=time.monotonic, blocks=sys.getallocatedblocks, collector=gc):
+        self.clock=clock;self.blocks=blocks;self.gc=collector
+        self.original=collector.get_threshold()
+        self.last_full=self.last_check=clock()
+        self.baseline=blocks()
+        collector.set_threshold(max(1,self.original[0]),max(1,self.original[1]),1_000_000_000)
+
+    def maybe_collect(self,idle):
+        now=self.clock()
+        if now-self.last_check<5:return None
+        self.last_check=now
+        if now-self.last_full<60:return None
+        # The block counter is a conservative pressure heuristic, not a
+        # precise byte limit. Bound the risk of deferring cyclic collection
+        # indefinitely on a permanently occupied public server.
+        pressure=self.blocks()-self.baseline>=1_000_000
+        if not idle and not pressure:return None
+        reason='idle' if idle else 'allocation-pressure'
+        started=time.perf_counter()
+        collected=self.gc.collect(2)
+        self.last_full=self.clock();self.baseline=self.blocks()
+        print('SL-WORLD '+json.dumps({'event':'scheduled-gc','reason':reason,
+            'ms':round((time.perf_counter()-started)*1000,1),'collected':collected,
+            'allocatedBlocks':self.baseline},separators=(',',':')),flush=True)
+        return reason
+
+    def close(self):
+        self.gc.set_threshold(*self.original)
+
+
 class GameHTTPServer(ThreadingHTTPServer):
+    def __init__(self,*args,**kwargs):
+        self.realtime_gc=None
+        self._request_activity_lock=threading.Lock()
+        self._active_requests=0
+        self._last_request=time.monotonic()
+        super().__init__(*args,**kwargs)
+
+    def process_request(self,request,client_address):
+        with self._request_activity_lock:
+            self._active_requests+=1;self._last_request=time.monotonic()
+        try:super().process_request(request,client_address)
+        except BaseException:
+            with self._request_activity_lock:self._active_requests-=1
+            raise
+
+    def process_request_thread(self,request,client_address):
+        try:super().process_request_thread(request,client_address)
+        finally:
+            with self._request_activity_lock:
+                self._active_requests-=1;self._last_request=time.monotonic()
+
+    def service_actions(self):
+        policy=self.realtime_gc
+        if policy is None:return
+        with self._request_activity_lock:
+            idle=self._active_requests==0 and time.monotonic()-self._last_request>=30
+        world=getattr(self.RequestHandlerClass,'free_world_simulation',None)
+        if idle and world is not None:
+            with world.lock:idle=not world.players
+        # Do not hold the world lock during a collection. The GIL still
+        # prevents simultaneous execution, hence the idle gate above.
+        policy.maybe_collect(idle)
+
     def server_close(self):
         with self.RequestHandlerClass.world_sockets_lock:
             for connection in tuple(self.RequestHandlerClass.world_sockets):
@@ -1441,6 +1513,8 @@ def main():
         srv = create_server(bind, port, data_dir, token, UpdateBridge(os.getenv("SECOND_LIVE_UPDATE_BRIDGE"), os.getenv("SECOND_LIVE_UPDATE_ADMIN_TOKEN")), guest_game=os.getenv("SECOND_LIVE_GUEST_GAME", "1") == "1",world_capture=personal,navigation_workers=pool,scheduled_simulation=True)
     except BaseException:
         pool.close();raise
+    if personal and os.getenv('SECOND_LIVE_REALTIME_GC','1')=='1':
+        srv.realtime_gc=RealtimeGC()
     print(f"CPU availability: {cpus}; navigation process workers: {pool.count} (world state stays authoritative)",flush=True)
     import signal
     def terminate(_sig,_frame):raise KeyboardInterrupt
@@ -1453,6 +1527,7 @@ def main():
     finally:
         srv.server_close()
         pool.close()
+        if srv.realtime_gc is not None:srv.realtime_gc.close()
         gc.callbacks.remove(gc_callback)
 
 
