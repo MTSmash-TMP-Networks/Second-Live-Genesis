@@ -658,12 +658,12 @@ class MedicalService:
         return parts,parked
 
     def clear(self,p,yaw,parts,walkers=True,body=None):
-        from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects,car_bounds,nearby_solids
+        from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects,car_bounds,nearby_collision_volume
         shape={**self.collision_shape,**(self.bodyState if body is None else body)}
         b,s=car_bounds(p,yaw,shape)
         world=self.world
         if max(abs(p[0]),abs(p[2]))>146. or world.terrain.water(p[0],p[2])>p[1]+.05:return False
-        if any(vehicle_solid_intersects(p,yaw,o,shape) for o in nearby_solids(parts,b,s,.001)):return False
+        if any(vehicle_solid_intersects(p,yaw,o,shape) for o in nearby_collision_volume(parts,b,s,.001)):return False
         if any(not c.get('towed') and car_intersects(p,yaw,c['position'],c['yaw'],shape,c)
                for c in world.traffic.cars.values()):return False
         if service_contact(shape,p,yaw,world.traffic.service):return False

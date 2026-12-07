@@ -11,7 +11,7 @@ from village import Village, ROADS
 from village_event import VillageEvent
 from village_structure import prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
-from free_traffic import Traffic, SolidIndex, nearby_solids, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
+from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, HospitalSolidIndex, nearby_solids, nearby_collision_volume, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from service_damage import ServiceDamage
@@ -328,7 +328,9 @@ class FreeWorld:
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
         self._transport_snapshots=WorldSnapshotCache()
 
-    def invalidate_station_snapshot(self,service,parts=(),module=None):
+    def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
+        if collision and service is self.medical:
+            self._hospital_collision_epoch=getattr(self,'_hospital_collision_epoch',0)+1
         cache=getattr(self,'_transport_snapshots',None)
         if cache is not None:
             cache.invalidate_station('hospital' if service is self.medical else 'serviceStation',parts,module)
@@ -519,17 +521,20 @@ class FreeWorld:
         blocks=list(self.blocks.values())
         trees=[r for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0]
         buildings=self.village.structure.rows.values()
+        scheduled=getattr(self,'_simulation_active',False)
         key=(tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
              tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open'],tuple(sorted(r.get('openWindows',{}).items()))) for r in buildings),
              tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
              tuple((k,bool(d.get('open'))) for k,d in sorted((getattr(self.village,'construction',None) or {}).get('doors',{}).items())),
              bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
-             self.service_damage.scene_key(),self.medical.interior_scene_key(),tuple(p['id'] for p in self.street_solids()))
+             self.service_damage.scene_key(exclude_hospital=True) if scheduled else self.service_damage.scene_key(),
+             getattr(self,'_hospital_collision_epoch',0) if scheduled else self.medical.interior_scene_key(),
+             tuple(p['id'] for p in self.street_solids()))
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
             # The client still applies its own includeDestroyed/hp policy.
-            colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+self.medical.solids()
+            colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+list(self.hospital_collision_index() if scheduled else self.medical.solids())
             if self.traffic.service:colliders+=self.traffic.service.solids()
             colliders+=list(self.street_solids())
             # Native collision IDs are stable. Keep their slot numbers stable
@@ -708,13 +713,23 @@ class FreeWorld:
         if changed:self.persist_street_damage(changed)
         return bool(changed)
 
-    def solid_rows(self):
+    def exterior_solid_rows(self):
         for b in self.blocks.values():
             if b['hp']>0:yield {'id':b['id'],'bounds':block_bounds(b)}
         yield from self.village.solids()
         yield from self.street_solids()
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
+    def solid_rows(self):
+        yield from self.exterior_solid_rows()
         if getattr(self,'medical',None):yield from self.medical.solids()
+
+    def hospital_collision_index(self):
+        key=getattr(self,'_hospital_collision_epoch',0)
+        if getattr(self,'_hospital_index_key',None)!=key or getattr(self,'_hospital_index',None) is None:
+            self._hospital_index=HospitalSolidIndex(self.medical.solids(),previous=getattr(self,'_hospital_index',None))
+            self._hospital_index_key=key
+        return self._hospital_index
+
     def collision_solids(self):
         # Scheduled ticks and walking packets share the unchanged static
         # scene. Doors and geometry edits invalidate it by revision; live
@@ -726,7 +741,8 @@ class FreeWorld:
         if getattr(self,'_solid_key',None)!=key or getattr(self,'_solid_index',None) is None:
             began=time.perf_counter()
             prior=getattr(self,'_solid_index',None)
-            self._solid_index=SolidIndex(self.solid_rows(),previous=prior)
+            exterior=SolidIndex(self.exterior_solid_rows(),previous=prior.zones[0] if isinstance(prior,ZonedSolidIndex) else None)
+            self._solid_index=ZonedSolidIndex(exterior,self.hospital_collision_index())
             self._solid_key=key
             elapsed=(time.perf_counter()-began)*1000.
             if elapsed>=75 and self.clock()-getattr(self,'_last_slow_index_log',-math.inf)>2.:
@@ -1176,7 +1192,7 @@ class FreeWorld:
         b,s=self.body_box(p,height)
         if self.traffic.walk_blocked(p,height):return True
         rows=solids if solids is not None else self.collision_solids() if (getattr(self,'_simulation_active',False) or getattr(self,'_simulating',False)) else self.solid_rows()
-        return any(walker_overlap(b,s,o) for o in nearby_solids(rows,b,s,.001))
+        return any(walker_overlap(b,s,o) for o in nearby_collision_volume(rows,b,s,.001))
     def walk_solids(self):
         return self.collision_solids()
 

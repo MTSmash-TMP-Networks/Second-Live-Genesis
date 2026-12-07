@@ -72,7 +72,12 @@ class ServiceDamage:
     def save(self,service,parts):
         self.save_many((service,p) for p in parts)
 
-    def scene_key(self):
+    def scene_key(self,exclude_hospital=False):
+        if exclude_hospital:
+            # Do not even enumerate the hospital's thousands of parts
+            # when a street fixture changes the exterior scene.
+            service=self.world.traffic.service
+            return tuple((p['id'],p['hp']>0) for p in (service.station or {}).get('parts',()) if p.get('solid')) if service else ()
         return tuple((p['id'],p['hp']>0) for _,p in self.parts())
 
     def hit_test(self,origin,direction,limit,ray_box):
@@ -119,7 +124,7 @@ class ServiceDamage:
         else:part.pop('impact',None)
         self.repair_due[part['id']]=now+BUILDING_REPAIR_DELAY
         invalidate=getattr(self.world,'invalidate_station_snapshot',None)
-        if invalidate:invalidate(service,(part['id'],))
+        if invalidate:invalidate(service,(part['id'],),collision=part['hp']<=0)
         if persist:self.save(service,[part])
         if old_hp>0 and part['hp']>0:self.world.visual_revision()
         else:self.world.revision+=1
@@ -193,12 +198,13 @@ class ServiceDamage:
     def repair_parts(self,service,parts):
         changed=[p for p in parts if p.get('hp',100)<100]
         if not changed or not self.clear_for_repair(changed):return False
+        restored=any(p.get('hp',100)<=0 for p in changed)
         for p in changed:
             p.update(hp=100,stage=0)
             p.pop('impact',None)
             self.repair_due.pop(p['id'],None)
         invalidate=getattr(self.world,'invalidate_station_snapshot',None)
-        if invalidate:invalidate(service,(p['id'] for p in changed))
+        if invalidate:invalidate(service,(p['id'] for p in changed),collision=restored)
         self.save(service,changed)
         self.world.clear_impacts([p['id'] for p in changed]);self.world.revision+=1
         return True

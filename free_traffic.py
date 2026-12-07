@@ -115,10 +115,86 @@ class SolidIndex(list):
                 if self.bounds[i][0]<=x1 and self.bounds[i][2]>=x0
                 and self.bounds[i][1]<=z1 and self.bounds[i][3]>=z0]
 
+class HospitalSolidIndex(SolidIndex):
+    """Conservative 3D broad phase. Multi-floor parts occupy every touched band."""
+    FLOOR_BAND=4.
+    def __init__(self,rows,previous=None):
+        super().__init__(rows,previous)
+        self.volume_bins={}
+        for i,row in enumerate(self):
+            b,d=row['bounds'] if isinstance(row,dict) else row
+            span=self._span((b[0],b[2],b[0]+d[0],b[2]+d[2]))
+            for x,z in self._cells(span):
+                for y in range(math.floor(b[1]/self.FLOOR_BAND),math.floor((b[1]+d[1])/self.FLOOR_BAND)+1):
+                    self.volume_bins.setdefault((x,y,z),[]).append(i)
+
+    def nearby_volume(self,b,d,pad=0.):
+        lo=[v-pad for v in b];hi=[v+t+pad for v,t in zip(b,d)]
+        ids=set()
+        for x,z in self._cells(self._span((lo[0],lo[2],hi[0],hi[2]))):
+            for y in range(math.floor(lo[1]/self.FLOOR_BAND),math.floor(hi[1]/self.FLOOR_BAND)+1):
+                ids.update(self.volume_bins.get((x,y,z),()))
+        result=[]
+        for i in sorted(ids):
+            row=self[i];a,s=row['bounds'] if isinstance(row,dict) else row
+            if all(a[k]<=hi[k] and a[k]+s[k]>=lo[k] for k in range(3)):result.append(row)
+        return result
+
+
+class ZonedSolidIndex(SolidIndex):
+    """Compatibility list over independent exterior and hospital broad phases.
+
+    Exact source ordering, geometry and X/Z overlap semantics are preserved.
+    A query outside the hospital never scans its floor/room bins. The list
+    view remains available for legacy full-world operations.
+    """
+    def __init__(self,exterior,hospital):
+        self.zones=(exterior,hospital)
+        list.__init__(self,exterior)
+        list.extend(self,hospital)
+        self._stable=all(z._stable for z in self.zones)
+        self._changed_cells=sum(z._changed_cells for z in self.zones)
+
+    def nearby(self,x0,z0,x1,z1):
+        exterior,hospital=self.zones
+        result=exterior.nearby(x0,z0,x1,z1)
+        if hospital:
+            result.extend(hospital.nearby(x0,z0,x1,z1))
+        return result
+
+    def nearby_volume(self,b,d,pad=0.):
+        exterior,hospital=self.zones
+        result=exterior.nearby(b[0]-pad,b[2]-pad,b[0]+d[0]+pad,b[2]+d[2]+pad)
+        if hasattr(hospital,'nearby_volume'):
+            result.extend(hospital.nearby_volume(b,d,pad))
+        else:
+            result.extend(hospital.nearby(b[0]-pad,b[2]-pad,b[0]+d[0]+pad,b[2]+d[2]+pad))
+        return result
+
+    def replace_from(self,other):
+        list.__setitem__(self,slice(None),other)
+        self.zones=other.zones
+        self._stable=other._stable
+        self._changed_cells=other._changed_cells
+
+    def __setitem__(self,key,value):
+        # Legacy explicit mutation must never leave the zone indices stale.
+        list.__setitem__(self,key,value)
+        self.zones=(SolidIndex(self),SolidIndex(()))
+        self._stable=self.zones[0]._stable
+        self._changed_cells=self.zones[0]._changed_cells
+
+
 def nearby_solids(rows,b,s,pad=0.):
     if isinstance(rows,SolidIndex):
         return rows.nearby(b[0]-pad,b[2]-pad,b[0]+s[0]+pad,b[2]+s[2]+pad)
     return rows
+
+def nearby_collision_volume(rows,b,s,pad=0.):
+    # Only use this for exact body overlap, not terrain support or proximity.
+    if hasattr(rows,'nearby_volume'):return rows.nearby_volume(b,s,pad)
+    return nearby_solids(rows,b,s,pad)
+
 
 def vehicle_dimensions(c=None):
     if c and c.get('collisionShape'):return tuple(c['collisionShape']['size'])
@@ -711,7 +787,7 @@ class Traffic:
                 n=contact_normal(q,angle,service.position,service.yaw,(sw,sl),c,shape)
                 if n is not None:return n,None,{'kind':'service-vehicle'},v,(0.,0.)
         b,s=car_bounds(q,angle,c)
-        hit=next((o for o in nearby_solids(static,b,s,.001) if vehicle_solid_intersects(q,angle,o,c)),None)
+        hit=next((o for o in nearby_collision_volume(static,b,s,.001) if vehicle_solid_intersects(q,angle,o,c)),None)
         if hit is not None:
             pieces=hit.get('pieces',[hit]) if isinstance(hit,dict) else [hit]
             for part in pieces:
@@ -1140,14 +1216,13 @@ class Traffic:
         if changed:
             refreshed=self.static(world)
             if refreshed is not static:
-                if isinstance(static,SolidIndex) and isinstance(refreshed,SolidIndex):
-                    # A collision can destroy a street lamp or wall while
-                    # the same 20Hz traffic tick still holds the old index.
-                    # __setitem__ would rebuild all six hospital floors a
-                    # *second* time after collision_solids already did it.
+                if isinstance(static,ZonedSolidIndex) and isinstance(refreshed,ZonedSolidIndex):
+                    static.replace_from(refreshed)
+                elif isinstance(static,SolidIndex) and isinstance(refreshed,SolidIndex) and not isinstance(refreshed,ZonedSolidIndex):
+                    # Transfer all ID lookup tables as well as bins: the
+                    # former partial refresh left stale row indices.
                     list.__setitem__(static,slice(None),refreshed)
-                    static.bins=refreshed.bins
-                    static.bounds=refreshed.bounds
+                    static.__dict__.update(refreshed.__dict__)
                 else:static[:]=refreshed
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
         speed=self.pedestrian_contact(world,c,None,q,angle,speed,static,now)
@@ -1192,7 +1267,7 @@ class Traffic:
         grade,cross,rough,wheels=vehicle_ground(self.terrain,p,yaw,c)
         wet=allow_water and (self.water_depth(p[0],p[2])>.025 or any(self.water_depth(q[0],q[2])>.025 for q in wheels))
         if not wet and (abs(grade)>MAX_DRIVE_GRADE or abs(cross)>MAX_DRIVE_CROSS_GRADE or rough>MAX_DRIVE_ROUGHNESS) and not above_terrain(c,self.terrain,p,yaw):return True
-        for box in nearby_solids(static,b,s,.001):
+        for box in nearby_collision_volume(static,b,s,.001):
             if vehicle_solid_intersects(p,yaw,box,c):return True
         if service_contact(c,p,yaw,self.service) or service_contact(c,p,yaw,getattr(self,'medical',None)):return True
         for o in self.cars.values():
