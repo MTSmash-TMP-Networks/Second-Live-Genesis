@@ -459,6 +459,7 @@ export class VillageView{
   surface.name='Construction dirt surface';surface.position.set(b[0]+s[0]/2,b[1]+.010,b[2]+s[2]/2);
   surface.receiveShadow=true;this.constructionRoot.add(surface);this.constructionOwned.push(g);this.constructionSurface=surface;this.updateConstructionSurface();
   if(typeof window==='undefined')return;
+  this.modelStatus.construction='loading';delete this.modelErrors.construction;
   (async()=>{
    const groups=new Map();
    for(const p of row.parts||[]){
