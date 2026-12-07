@@ -327,7 +327,13 @@ class FootSnapshotPreparation:
             b,s=row['bounds']
             return b[0]-extent<=cx<=b[0]+s[0]+extent and b[2]-extent<=cz<=b[2]+s[2]+extent
         def topology():
-            return (w.revision,getattr(v,'door_revision',0))
+            # Match the legacy navigation cache: visual-only revision
+            # updates must not force another geometry serialization.
+            fresh=(getattr(w,'_scene_packet',None) is not None
+                   and getattr(w,'_scene_revision',None)==w.revision)
+            scene=('epoch',w._scene_epoch) if fresh else ('revision',w.revision)
+            earth=tuple(sorted(getattr(w,'earth_edits',{}).items()))
+            return (scene,getattr(v,'door_revision',0),repr(earth))
         initial=topology()
         self.key=initial+(cx,cz,radius)
         cache=getattr(w,'_budgeted_foot_cache',None)
@@ -369,6 +375,11 @@ class FootSnapshotPreparation:
                 if selected:
                     self.chunks.append((field,ident,pickle.dumps(selected,protocol=pickle.HIGHEST_PROTOCOL)))
                 yield
+                # A concurrent route for the same unchanged region may
+                # have finished first. Reuse its exact detached payload
+                # instead of completing a duplicate preparation.
+                if self.key in cache and topology()==initial:
+                    self.value=cache[self.key];self.chunks.clear();return
         self.value=('foot-v2',self.header,tuple(self.chunks))
         if topology()==initial:
             cache[self.key]=self.value
