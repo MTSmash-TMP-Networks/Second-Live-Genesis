@@ -340,9 +340,11 @@ class WorldSnapshotCache:
             ident = row[identity]
             old = previous.get(ident, {})
             frozen, fields = {}, {}
-            for name, value in row.items():
+            for raw_name, value in row.items():
+                name = _key(raw_name)
                 if value is None or type(value) in (str, bool, int) or (type(value) is float and math.isfinite(value)):
                     frozen[name] = value
+                    fields.pop(name, None)
                     continue
                 signature = _typed_bytes(value)
                 cached = old.get(name)
@@ -353,6 +355,8 @@ class WorldSnapshotCache:
                 frozen[name] = detached
                 if signature is not None:
                     fields[name] = (signature, detached)
+                else:
+                    fields.pop(name, None)
             remembered[ident] = fields
             rows.append(frozen)
         self.live_rows[field] = remembered
