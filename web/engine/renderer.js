@@ -319,7 +319,7 @@ export class RoomRenderer {
     return job;
   }
 
-  async prepareWorld(scene,{position,target,signal,onProgress=()=>{}}={}){
+  async prepareWorld(scene,{position,target,signal,fullWorld=false,onProgress=()=>{}}={}){
     const check=()=>{if(signal?.aborted)throw new DOMException('Laden abgebrochen','AbortError');};
     const paint=()=>new Promise((resolve,reject)=>{
       let id,timer;const stop=()=>{cancelAnimationFrame(id);clearTimeout(timer);signal?.removeEventListener('abort',cancel);document.removeEventListener('visibilitychange',hidden);};
@@ -331,7 +331,12 @@ export class RoomRenderer {
     check();
     await this.waitForWorldPreparation(signal);check();
     const camera=this.camera.clone(false);camera.position.set(...position);camera.lookAt(...target);
-    camera.far=scene.userData.worldViewFar??this.camera.far;camera.updateProjectionMatrix();camera.updateMatrixWorld(true);scene.updateMatrixWorld(true);
+    camera.far=scene.userData.worldViewFar??this.camera.far;
+    const gameplayProjection={far:camera.far,fov:camera.fov,aspect:camera.aspect};
+    // The full world spans 300x300m. Only the private preparation camera
+    // sees that distance; the actual gameplay camera and fog never change.
+    if(fullWorld){camera.far=450;camera.fov=90;camera.aspect=Math.max(1,camera.aspect);}
+    camera.updateProjectionMatrix();camera.updateMatrixWorld(true);scene.updateMatrixWorld(true);
     this.registerWorldAssetScene(scene);
     // Warm the already-resident entry scene in all horizontal directions.
     // Previously turning away from the initial camera could trigger first
@@ -380,6 +385,10 @@ export class RoomRenderer {
         this.renderer.render(scene,camera);
         onProgress({phase:'Startbereich wird gerendert',detail:'Blickrichtungen '+(i+1)+' / '+directions.length,ratio:(i+1)/directions.length});
         if(i+1<directions.length)await paint();
+      }
+      if(fullWorld){
+        Object.assign(camera,gameplayProjection);camera.updateProjectionMatrix();
+        camera.lookAt(...target);camera.updateMatrixWorld(true);
       }
     }finally{this.renderer.setRenderTarget(oldTarget);}
     check();
