@@ -44,7 +44,7 @@ def navigation_parked_solids(world):
 
 class FootRoute:
     """Incremental local A*: never run an entire search in a frame/poll."""
-    def __init__(self,world,start,part=None,destination=None,allow_doors=True,precision=STEP,exact=False,stop=0.,max_distance=MAX_DISTANCE):
+    def __init__(self,world,start,part=None,destination=None,allow_doors=True,precision=STEP,exact=False,stop=0.,max_distance=MAX_DISTANCE,goal_only=False):
         self.world=world;self.origin=start[:];self.part=part;self.destination=destination
         self.step=precision;self.exact=exact;self.stop=stop;self.endpoint=None
         self.max_distance=min(310.,max(MAX_DISTANCE,float(max_distance)))
@@ -52,7 +52,12 @@ class FootRoute:
         # Closed door leaves are traversable by a maintenance worker: the
         # walking step opens them through the ordinary authoritative door API.
         self.bins={};self.points={};self.levels={}
-        for o in navigation_solids(world):
+        self.live_index=None
+        if goal_only and hasattr(world,'collision_solids'):
+            self.live_index=world.collision_solids()
+            self.live_parked=list(navigation_parked_solids(world))
+            self.live_allow_doors=allow_doors
+        for o in (() if self.live_index is not None else navigation_solids(world)):
             if allow_doors and o.get('doorLeaf'):continue
             b,s=o['bounds']
             if not all(b[i]-self.max_distance<=self.center[i]<=b[i]+s[i]+self.max_distance for i in (0,2)):continue
@@ -83,7 +88,24 @@ class FootRoute:
             if abs(pos[1]-previous[1])>.301 or self.world.terrain.water(x,z)>pos[1]+.05 or not self.clear(pos):return False
             previous=pos
         return abs(previous[1]-q[1])<.035
-    def nearby(self,p):return self.bins.get((math.floor(p[0]/BIN),math.floor(p[2]/BIN)),())
+    def nearby(self,p):
+        ix,iz=math.floor(p[0]/BIN),math.floor(p[2]/BIN)
+        if self.live_index is None:return self.bins.get((ix,iz),())
+        # Reproduce the original 4m bins and .30m padding lazily, using the
+        # shared authoritative broad phase. Exact goal/visibility tests below
+        # are unchanged; no full-world FootRoute is built for a repair check.
+        x,z=ix*BIN,iz*BIN
+        rows=self.live_index.nearby(x-.30,z-.30,x+BIN+.30,z+BIN+.30)
+        rows.extend(self.live_parked)
+        out=[]
+        for o in rows:
+            if self.live_allow_doors and o.get('doorLeaf'):continue
+            b,s=o['bounds']
+            if not all(b[i]-self.max_distance<=self.center[i]<=b[i]+s[i]+self.max_distance for i in (0,2)):continue
+            if (math.floor((b[0]-.30)/BIN)<=ix<=math.floor((b[0]+s[0]+.30)/BIN)
+                    and math.floor((b[2]-.30)/BIN)<=iz<=math.floor((b[2]+s[2]+.30)/BIN)):
+                out.append(o)
+        return out
     def clear(self,p):
         b,s=self.world.body_box(p)
         return not any(walker_overlap(b,s,o) for o in self.nearby(p))
@@ -293,10 +315,16 @@ def solve_foot_snapshot(snapshot,start,options):
     hospital=snapshot.get('hospital')
     if hospital:
         from village_structure import construction_support
+        support_bins={}
+        for part in hospital['supports']:
+            b,s=part['bounds']
+            for ix in range(math.floor((b[0]-.008)/BIN),math.floor((b[0]+s[0]+.008)/BIN)+1):
+                for iz in range(math.floor((b[2]-.008)/BIN),math.floor((b[2]+s[2]+.008)/BIN)+1):
+                    support_bins.setdefault((ix,iz),[]).append(part)
         def hospital_support(x,z,reference):
             b,s=hospital['bounds']
             if not b[0]<=x<=b[0]+s[0] or not b[2]<=z<=b[2]+s[2]:return -math.inf
-            return max((construction_support(p,x,z,reference) for p in hospital['supports']),default=-math.inf)
+            return max((construction_support(p,x,z,reference) for p in support_bins.get((math.floor(x/BIN),math.floor(z/BIN)),())),default=-math.inf)
         village.medical=SimpleNamespace(interior_support=hospital_support)
     village.walk_height=MethodType(Village.walk_height,village)
     world=SimpleNamespace(terrain=terrain,village=village,
@@ -1277,7 +1305,7 @@ class RepairCrew:
     def can_work(self,n,target):
         # Recheck visibility and the exact floor against live geometry at the
         # beginning and end of work; a newly built wall cannot be bypassed.
-        return FootRoute(self.world,n['position'],part=self.navigation_part(target),allow_doors=False).goal(n['position'])
+        return FootRoute(self.world,n['position'],part=self.navigation_part(target),allow_doors=False,goal_only=True).goal(n['position'])
 
     def step(self,n,now,dt):
         if self.transport.actor_step(n,now,dt):return True
