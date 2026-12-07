@@ -23,6 +23,20 @@ assert.ok(plan.some(a=>a.url==='/assets/polyhaven/vehicles/taxi-lod0-png.glb'));
 assert.ok(plan.some(a=>a.url==='/assets/polyhaven/nature/grass.jpg'&&a.bytes===17));
 assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away world assets must not block spawn');
 {
+ const full={...manifests,service:{files:[...manifests.service.files,...records(['hospital','ambulance'])]},
+  world:{files:[...manifests.world.files,...records(['shop-b'])]},
+  vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod1-png.glb',bytes:18},{file:'hatchback-lod1-png.glb',bytes:19}]}};
+ const whole={...snapshot,vehicles:[...snapshot.vehicles,{kind:'hatchback',position:[-140,0,-140]}]};
+ const all=worldAssetNeeds(whole,{fullWorld:true}),assets=buildWorldAssetPlan(whole,full,{fullWorld:true});
+ assert.equal(all.fullWorld,true);assert.equal(all.cars.length,4);
+ for(const key of ['hospital','ambulance','shop-b','suv','hatchback'])assert.ok(assets.some(a=>a.label===key),'full foreground missing '+key);
+ assert.ok(!worldAssetNeeds(whole).cars.some(c=>c.model==='hatchback'),'hotel background stays local');
+ const byPath={'service-models':full.service,'world-models':full.world,vehicles:full.vehicles,'premium-vehicles':full.premium,nature:full.nature};
+ const loader=new WorldPreloader({fetcher:async url=>new Response(JSON.stringify(byPath[url.split('/').at(-2)]))});
+ assert.deepEqual(await loader.plan(whole,{fullWorld:true}),assets);
+}
+
+{
  const hash='a'.repeat(64),record={file:'house-a-png.glb',bytes:24,sha256:'b'.repeat(64),source_sha256:hash},variant={file:'house-a-ktx2.glb',fallback:record.file,bytes:20,sha256:hash};
  const extended={...manifests,world:{files:[record,...manifests.world.files.slice(1)],compressed_files:[variant]},vehicles:{files:[{file:'taxi-lod1-png.glb',bytes:21},...manifests.vehicles.files]}};
  const selected=buildWorldAssetPlan(snapshot,extended,{preferCompressed:true});
