@@ -621,6 +621,92 @@ class DeferredRecoverySearch:
         self.done=self.local.done;self.path=self.local.path
 
 
+def solve_repair_plan(terrain_bytes,chunks,dimensions,start,destination,candidates):
+    """Build the grid AND search in a process, not in the world tick."""
+    from free_terrain import Terrain
+    from vehicle_service import RecoveryGrid,yaw_to
+    started=time.perf_counter()
+    terrain=Terrain(pickle.loads(terrain_bytes))
+    parts=(part for chunk in chunks for part in pickle.loads(chunk))
+    width,height,length=dimensions
+    grid=RecoveryGrid(SimpleNamespace(terrain=terrain),parts,width,length,height)
+    goals=[]
+    for node in candidates:
+        if not grid.open(node):continue
+        point=grid.point(node)
+        if not grid.clear(point,yaw_to(point,destination)):continue
+        goals.append(node)
+        if len(goals)>=18:break
+    search=grid.plan(start,goals)
+    while not search.done:search.advance(256)
+    return {'path':search.path,'expanded':search.expanded,
+            'pid':os.getpid(),'ms':round((time.perf_counter()-started)*1000,2)}
+
+
+class DeferredRepairPlan:
+    """Budget live goal checks and snapshot preparation; never solve inline.
+
+    Geometry is detached in small batches under the authoritative lock.
+    An edited scene can invalidate an advisory route, but the normal live
+    movement and disembark checks remain authoritative.
+    """
+    def __init__(self,transport,pool,dest,dimensions,returning):
+        from vehicle_service import CELL
+        self.transport=transport;self.pool=pool;self.dest=dest[:]
+        self.start=transport.car['position'][:];self.dimensions=dimensions
+        self.done=False;self.path=None;self.future=None;self.error=None
+        self.stage='goals';self.chunks=[];self.rows=None;self.terrain_bytes=None
+        i,j=round(dest[0]/CELL),round(dest[2]/CELL);r=0 if returning else 6
+        nodes=[(i+a,j+b) for a in range(-r,r+1) for b in range(-r,r+1)]
+        nodes.sort(key=lambda n:math.hypot(n[0]*CELL-dest[0],n[1]*CELL-dest[2]))
+        self.nodes=iter(n for n in nodes if max(abs(n[0]),abs(n[1]))<=48
+                        and (math.hypot(n[0]*CELL-dest[0],n[1]*CELL-dest[2])<=3.1 if returning else
+                             4.<=math.hypot(n[0]*CELL-dest[0],n[1]*CELL-dest[2])<=18.
+                             and n not in transport.parking_reject))
+        self.candidates=[];self.returning=returning
+
+    def advance(self,budget=80,*,time_budget=None):
+        from itertools import islice
+        from vehicle_service import CELL,yaw_to
+        if self.done:return
+        deadline=time.perf_counter()+(time_budget if time_budget is not None else .006)
+        t=self.transport;w=t.world;c=t.car
+        while time.perf_counter()<deadline:
+            if self.stage=='goals':
+                node=next(self.nodes,None)
+                if node is None:
+                    if not self.candidates:self.done=True;return
+                    self.stage='snapshot';continue
+                x,z=node[0]*CELL,node[1]*CELL
+                q=[x,w.terrain.height(x,z)+.085,z];yaw=yaw_to(q,self.dest)
+                if w.traffic.occupied(w,c,q,yaw,w.traffic.static(w),walkers=False):continue
+                if not self.returning and len(t.exits(q,yaw))<2:continue
+                self.candidates.append(node)
+            elif self.stage=='snapshot':
+                if self.rows is None:
+                    self.terrain_bytes=pickle.dumps(w.terrain.doc,protocol=pickle.HIGHEST_PROTOCOL)
+                    self.rows=iter(t.obstacles())
+                    return
+                batch=list(islice(self.rows,64))
+                if batch:
+                    memo={}
+                    self.chunks.append(pickle.dumps([navigation_shape(row,memo) for row in batch],
+                                                   protocol=pickle.HIGHEST_PROTOCOL))
+                else:self.rows=None;self.stage='submit'
+            elif self.stage=='submit':
+                if self.pool.unavailable or self.pool.closed:
+                    self.error='pool unavailable';self.done=True;return
+                self.future=self.pool.submit(solve_repair_plan,lambda:(
+                    self.terrain_bytes,tuple(self.chunks),self.dimensions,self.start,self.dest,self.candidates))
+                if self.future is None:return
+                self.stage='worker';return
+            elif self.stage=='worker':
+                if not self.future.done():return
+                try:self.path=self.future.result()['path']
+                except Exception as exc:self.error=type(exc).__name__
+                self.done=True;return
+
+
 class RepairTransport:
     """One real service car; crew identities exist either in its seats or on foot.
 
@@ -742,8 +828,14 @@ class RepairTransport:
         c=self.car;w=self.world;self.returning=returning
         self.phase='returning' if returning else 'planning';self.path=[];self.blocked=0.;c['speed']=0.
         width,height,length=vehicle_dimensions(c)
-        grid=RecoveryGrid(w,self.obstacles(),width,length,height)
         dest=self.home if returning else self.destination(self.target)
+        pool=getattr(w,'navigation_workers',None)
+        if getattr(w,'_simulation_active',False) and pool and pool.count and not pool.unavailable and not pool.closed:
+            self.search=DeferredRepairPlan(self,pool,dest,(width,height,length),returning)
+            self.plan_at=now
+            self.seat_state()
+            return
+        grid=RecoveryGrid(w,self.obstacles(),width,length,height)
         goals=[]
         for node in grid.nodes(dest,0 if returning else 6):
             q=grid.point(node);distance=math.hypot(q[0]-dest[0],q[2]-dest[2])
@@ -755,15 +847,7 @@ class RepairTransport:
             if not returning and len(self.exits(q,yaw))<2:continue
             goals.append(node)
             if len(goals)>=18:break
-        # Production uses the existing bounded process pool for the expensive
-        # A* traversal. Snapshot once per plan, never once per simulation tick.
-        pool=getattr(w,'navigation_workers',None)
-        future=None
-        if getattr(w,'_simulation_active',False) and pool and pool.count and goals:
-            future=pool.submit(solve_recovery_grid,lambda:(
-                pickle.dumps(grid,protocol=pickle.HIGHEST_PROTOCOL),c['position'][:],list(goals)))
-        self.search=(DeferredRecoverySearch(future,grid,c['position'],goals)
-                     if future is not None else grid.plan(c['position'],goals))
+        self.search=grid.plan(c['position'],goals)
         self.plan_at=now
         self.seat_state()
 
@@ -894,7 +978,10 @@ class RepairTransport:
                 self.search.advance(80,time_budget=.006)
             else:self.search.advance(80)
             if self.search.done:
-                path=self.search.path;self.search=None
+                path=self.search.path;error=getattr(self.search,'error',None);self.search=None
+                if error:
+                    print('SL-WORLD '+json.dumps({'transport':'simulation','event':'repair-plan-failure',
+                        'error':error},separators=(',',':')),flush=True)
                 if path is None:self.failed(now);return
                 self.path=list(path);self.phase='returning' if self.returning else 'driving';self.seat_state()
             elif now-self.plan_at>20.:self.failed(now)
