@@ -121,6 +121,42 @@ class MaintenanceSearchBudgetTests(unittest.TestCase):
             self.assertEqual(old.nearby(p), new.nearby(p))
             self.assertEqual(old.goal(p), new.goal(p))
 
+    def test_budgeted_foot_snapshot_matches_original_and_detaches(self):
+        from village_maintenance import FootSnapshotPreparation, navigation_snapshot
+        part = {'id': 'wall', 'bounds': [[2., 0., 0.], [1., 2., 1.]],
+                'pieces': [{'bounds': [[2., 0., 0.], [1., 2., 1.]]}]}
+        structure = SimpleNamespace(rows={}, colliders={})
+        village = SimpleNamespace(structure=structure, door_revision=0,
+                                  construction_solids=lambda: iter(()))
+        world = SimpleNamespace(village=village, revision=1,
+                                terrain=SimpleNamespace(doc={'heights': [0]}),
+                                solid_rows=lambda: iter([part]), _tick_count=1)
+        opts = {'destination': [3., 0., 0.]}
+        expected = pickle.loads(navigation_snapshot(world, [0., 0., 0.], opts)[0])
+        prep = FootSnapshotPreparation(world, [0., 0., 0.], opts)
+        for i in range(100):
+            world._tick_count += 1
+            prep.advance()
+            if prep.done:
+                break
+        self.assertTrue(prep.done)
+        marker, header, chunks = prep.value
+        self.assertEqual(marker, 'foot-v2')
+        result = pickle.loads(header)
+        for field, ident, data in chunks:
+            result[field].extend(pickle.loads(data))
+        self.assertEqual(result, expected)
+        part['pieces'][0]['bounds'][0][0] = 99.
+        self.assertEqual(pickle.loads(chunks[-1][2])[0]['pieces'][0]['bounds'][0][0], 2.)
+
+    def test_foot_snapshot_budget_shared_per_tick(self):
+        from village_maintenance import FootSnapshotPreparation
+        world = SimpleNamespace(_tick_count=7, _foot_budget_tick=7, _foot_budget_used=.005)
+        prep = FootSnapshotPreparation(world, [0., 0., 0.], {})
+        prep.advance()
+        self.assertFalse(prep.done)
+        self.assertIsNone(prep.header)
+
 
 if __name__ == '__main__':
     unittest.main()
