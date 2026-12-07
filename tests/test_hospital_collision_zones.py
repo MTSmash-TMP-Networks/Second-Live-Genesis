@@ -69,6 +69,35 @@ class HospitalCollisionZoneTest(unittest.TestCase):
         self.assertEqual(third.nearby(29., -1., 34., 3.), [])
         self.assertEqual(world.medical.solids.call_count, 2)
 
+    def test_navigation_reuses_hospital_bytes_after_exterior_change(self):
+        from village_maintenance import FootSnapshotPreparation
+        part = row('hospital:floor', 30., 0., 0.)
+        index = HospitalSolidIndex([part])
+        medical = SimpleNamespace(station={'bounds': part['bounds'], 'parts': []},
+                                  interior=[{}], interior_solids=Mock(return_value=[part]))
+        world = SimpleNamespace(medical=medical, revision=1,
+            hospital_collision_index=lambda: index, exterior_solid_rows=lambda: iter(()),
+            village=SimpleNamespace(door_revision=0, structure=SimpleNamespace(rows={}, colliders={}),
+                                    construction_solids=lambda: iter(())),
+            terrain=SimpleNamespace(doc={'heights': [0]}))
+        def prepare(destination):
+            prep = FootSnapshotPreparation(world, destination, {'destination': destination})
+            for _ in range(100):
+                prep.advance(.1)
+                if prep.done:
+                    break
+            self.assertTrue(prep.done)
+            return prep.value
+        first = prepare([30., 0., 0.])
+        world.revision += 1
+        second = prepare([30., 0., 0.])
+        self.assertEqual(len(first[2]), 2)
+        self.assertIs(first[2][0][2], second[2][0][2])
+        self.assertIs(first[2][1][2], second[2][1][2])
+        self.assertEqual(medical.interior_solids.call_count, 1)
+        distant = prepare([-140., 0., 0.])
+        self.assertEqual(distant[2], ())
+
     def test_refresh_updates_current_ids_and_preserves_old_zone(self):
         clinic = SolidIndex([row('hospital:door', 30., 0., 0.)])
         current = ZonedSolidIndex(SolidIndex([row('lamp', 0., 0., 0.)]), clinic)
