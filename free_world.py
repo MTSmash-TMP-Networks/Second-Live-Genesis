@@ -11,7 +11,7 @@ from village import Village, ROADS
 from village_event import VillageEvent
 from village_structure import prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
-from free_traffic import Traffic, SolidIndex, nearby_solids, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
+from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, nearby_solids, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from service_damage import ServiceDamage
@@ -328,7 +328,9 @@ class FreeWorld:
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
         self._transport_snapshots=WorldSnapshotCache()
 
-    def invalidate_station_snapshot(self,service,parts=(),module=None):
+    def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
+        if collision and service is self.medical:
+            self._hospital_collision_epoch=getattr(self,'_hospital_collision_epoch',0)+1
         cache=getattr(self,'_transport_snapshots',None)
         if cache is not None:
             cache.invalidate_station('hospital' if service is self.medical else 'serviceStation',parts,module)
@@ -708,13 +710,23 @@ class FreeWorld:
         if changed:self.persist_street_damage(changed)
         return bool(changed)
 
-    def solid_rows(self):
+    def exterior_solid_rows(self):
         for b in self.blocks.values():
             if b['hp']>0:yield {'id':b['id'],'bounds':block_bounds(b)}
         yield from self.village.solids()
         yield from self.street_solids()
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
+    def solid_rows(self):
+        yield from self.exterior_solid_rows()
         if getattr(self,'medical',None):yield from self.medical.solids()
+
+    def hospital_collision_index(self):
+        key=getattr(self,'_hospital_collision_epoch',0)
+        if getattr(self,'_hospital_index_key',None)!=key or getattr(self,'_hospital_index',None) is None:
+            self._hospital_index=SolidIndex(self.medical.solids(),previous=getattr(self,'_hospital_index',None))
+            self._hospital_index_key=key
+        return self._hospital_index
+
     def collision_solids(self):
         # Scheduled ticks and walking packets share the unchanged static
         # scene. Doors and geometry edits invalidate it by revision; live
@@ -726,7 +738,8 @@ class FreeWorld:
         if getattr(self,'_solid_key',None)!=key or getattr(self,'_solid_index',None) is None:
             began=time.perf_counter()
             prior=getattr(self,'_solid_index',None)
-            self._solid_index=SolidIndex(self.solid_rows(),previous=prior)
+            exterior=SolidIndex(self.exterior_solid_rows(),previous=prior.zones[0] if isinstance(prior,ZonedSolidIndex) else None)
+            self._solid_index=ZonedSolidIndex(exterior,self.hospital_collision_index())
             self._solid_key=key
             elapsed=(time.perf_counter()-began)*1000.
             if elapsed>=75 and self.clock()-getattr(self,'_last_slow_index_log',-math.inf)>2.:
