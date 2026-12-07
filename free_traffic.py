@@ -115,6 +115,41 @@ class SolidIndex(list):
                 if self.bounds[i][0]<=x1 and self.bounds[i][2]>=x0
                 and self.bounds[i][1]<=z1 and self.bounds[i][3]>=z0]
 
+class ZonedSolidIndex(SolidIndex):
+    """Compatibility list over independent exterior and hospital broad phases.
+
+    Exact source ordering, geometry and X/Z overlap semantics are preserved.
+    A query outside the hospital never scans its floor/room bins. The list
+    view remains available for legacy full-world operations.
+    """
+    def __init__(self,exterior,hospital):
+        self.zones=(exterior,hospital)
+        list.__init__(self,exterior)
+        list.extend(self,hospital)
+        self._stable=all(z._stable for z in self.zones)
+        self._changed_cells=sum(z._changed_cells for z in self.zones)
+
+    def nearby(self,x0,z0,x1,z1):
+        exterior,hospital=self.zones
+        result=exterior.nearby(x0,z0,x1,z1)
+        if hospital:
+            result.extend(hospital.nearby(x0,z0,x1,z1))
+        return result
+
+    def replace_from(self,other):
+        list.__setitem__(self,slice(None),other)
+        self.zones=other.zones
+        self._stable=other._stable
+        self._changed_cells=other._changed_cells
+
+    def __setitem__(self,key,value):
+        # Legacy explicit mutation must never leave the zone indices stale.
+        list.__setitem__(self,key,value)
+        self.zones=(SolidIndex(self),SolidIndex(()))
+        self._stable=self.zones[0]._stable
+        self._changed_cells=self.zones[0]._changed_cells
+
+
 def nearby_solids(rows,b,s,pad=0.):
     if isinstance(rows,SolidIndex):
         return rows.nearby(b[0]-pad,b[2]-pad,b[0]+s[0]+pad,b[2]+s[2]+pad)
@@ -1140,14 +1175,13 @@ class Traffic:
         if changed:
             refreshed=self.static(world)
             if refreshed is not static:
-                if isinstance(static,SolidIndex) and isinstance(refreshed,SolidIndex):
-                    # A collision can destroy a street lamp or wall while
-                    # the same 20Hz traffic tick still holds the old index.
-                    # __setitem__ would rebuild all six hospital floors a
-                    # *second* time after collision_solids already did it.
+                if isinstance(static,ZonedSolidIndex) and isinstance(refreshed,ZonedSolidIndex):
+                    static.replace_from(refreshed)
+                elif isinstance(static,SolidIndex) and isinstance(refreshed,SolidIndex) and not isinstance(refreshed,ZonedSolidIndex):
+                    # Transfer all ID lookup tables as well as bins: the
+                    # former partial refresh left stale row indices.
                     list.__setitem__(static,slice(None),refreshed)
-                    static.bins=refreshed.bins
-                    static.bounds=refreshed.bounds
+                    static.__dict__.update(refreshed.__dict__)
                 else:static[:]=refreshed
         if c['hp']<=0 or self.occupied(world,c,q,angle,static,walkers=False):return False,0.
         speed=self.pedestrian_contact(world,c,None,q,angle,speed,static,now)
