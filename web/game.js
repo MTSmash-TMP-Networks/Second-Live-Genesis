@@ -1633,17 +1633,19 @@ async function prepareFreeWorld(hall){
    await nextPaint(controller.signal);
    const snapshot=await prepareWorldSnapshot(hall,controller.signal);
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
-   const needs=worldAssetNeeds(snapshot,{fullWorld:true}),plan=await worldPreloader.plan(snapshot,{signal:controller.signal,fullWorld:true});
+   const fullWorld=!mobile;
+   const needs=worldAssetNeeds(snapshot,{fullWorld}),plan=await worldPreloader.plan(snapshot,{signal:controller.signal,fullWorld});
    await worldPreloader.download(plan,{signal:controller.signal,onProgress:p=>worldLoading.download(p)});
    checkAbort(controller.signal);worldPreparation.phase='graphics';
-   worldLoading.update({phase:'Free World wird aufgebaut',detail:'Originalmodelle der gesamten Welt vorbereiten'});
+   worldLoading.update({phase:fullWorld?'Free World wird aufgebaut':'Startbereich wird aufgebaut',detail:fullWorld?'Originalmodelle der gesamten Welt vorbereiten':'Originalmodelle und Spielwelt vorbereiten'});
    await nextPaint(controller.signal);
    await renderer.waitForWorldPreparation(controller.signal);
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
    prepareWorldView(snapshot,needs);
    await freeView.prepareSpawn({position:snapshot.spawn,needs,blocks:snapshot.blocks,signal:controller.signal,onProgress:p=>worldLoading.update(p)});
    const position=snapshot.spawn.map((v,i)=>v+(i===1?1.65:0)),yaw=snapshot.yaw||0;
-   await freeView.prepareResidentGraphics(snapshot.spawn,()=>renderer.prepareWorld(freeView.scene,{position,target:[position[0]-Math.sin(yaw),position[1],position[2]-Math.cos(yaw)],signal:controller.signal,fullWorld:true,onProgress:p=>worldLoading.update(p)}));
+   const prepareGraphics=()=>renderer.prepareWorld(freeView.scene,{position,target:[position[0]-Math.sin(yaw),position[1],position[2]-Math.cos(yaw)],signal:controller.signal,fullWorld,onProgress:p=>worldLoading.update(p)});
+   if(fullWorld)await freeView.prepareResidentGraphics(snapshot.spawn,prepareGraphics);else await prepareGraphics();
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();checkAbort(controller.signal);return;
   }catch(e){
    if(e.name==='AbortError'||lobbyState!==hall||accountProfile!==profile)throw abortError();
