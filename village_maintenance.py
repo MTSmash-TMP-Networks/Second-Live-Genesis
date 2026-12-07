@@ -311,7 +311,7 @@ class FootSnapshotPreparation:
     def __init__(self,world,start,options):
         self.world=world;self.start=start[:];self.options=options
         self.done=False;self.value=None;self.chunks=[];self.header=None
-        self.rows=None;self.key=None;self.started=time.monotonic();self.cpu=0.
+        self.rows=None;self.key=None;self.started=time.monotonic();self.cpu=0.;self.peak=0.
         self.iterator=self.prepare()
 
     def prepare(self):
@@ -379,17 +379,19 @@ class FootSnapshotPreparation:
                 w._foot_budget_tick=tick;w._foot_budget_used=0.
             seconds=min(seconds,max(0.,.005-w._foot_budget_used))
         if seconds<=0:return
-        began=time.perf_counter();deadline=began+seconds
+        began=time.perf_counter();cpu=time.thread_time();deadline=began+seconds
         try:
             while time.perf_counter()<deadline:next(self.iterator)
         except StopIteration:
             self.done=True
         finally:
-            elapsed=time.perf_counter()-began;self.cpu+=elapsed
+            elapsed=time.perf_counter()-began;self.cpu+=time.thread_time()-cpu
+            self.peak=max(self.peak,elapsed)
             if tick is not None:w._foot_budget_used+=elapsed
         if self.done:
             print('SL-WORLD '+json.dumps({'transport':'simulation','event':'route-snapshot-prepared',
-                'workMs':round(self.cpu*1000,1),'elapsedMs':round((time.monotonic()-self.started)*1000,1),
+                'cpuMs':round(self.cpu*1000,1),'peakSliceMs':round(self.peak*1000,1),
+                'elapsedMs':round((time.monotonic()-self.started)*1000,1),
                 'chunks':len(self.chunks)},separators=(',',':')),flush=True)
 
 
