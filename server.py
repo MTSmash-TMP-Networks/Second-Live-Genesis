@@ -8,6 +8,7 @@ import ipaddress
 import binascii
 import hashlib
 import gzip
+import gc
 import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -1403,7 +1404,32 @@ def create_server(bind="127.0.0.1", port=8765, data_dir=None, token="", updater=
     return server
 
 
+def report_slow_gc():
+    """Observe cyclic GC in the production process, without disabling it."""
+    started = {}
+    def callback(phase, info):
+        generation = info.get('generation', -1)
+        if phase == 'start':
+            started[generation] = time.perf_counter()
+        elif phase == 'stop':
+            begin = started.pop(generation, None)
+            if begin is None:
+                return
+            elapsed = (time.perf_counter() - begin) * 1000
+            if elapsed >= 20:
+                print('SL-WORLD ' + json.dumps({
+                    'event': 'slow-gc', 'generation': generation,
+                    'ms': round(elapsed, 1),
+                    'collected': info.get('collected', 0),
+                    'uncollectable': info.get('uncollectable', 0),
+                    'thread': threading.current_thread().name,
+                }, separators=(',', ':')), flush=True)
+    return callback
+
+
 def main():
+    gc_callback = report_slow_gc()
+    gc.callbacks.append(gc_callback)
     bind = os.getenv("SECOND_LIVE_BIND", "127.0.0.1")
     port = int(os.getenv("SECOND_LIVE_PORT", "8765"))
     token = os.getenv("SECOND_LIVE_TOKEN", "")
@@ -1427,6 +1453,7 @@ def main():
     finally:
         srv.server_close()
         pool.close()
+        gc.callbacks.remove(gc_callback)
 
 
 if __name__ == "__main__":
