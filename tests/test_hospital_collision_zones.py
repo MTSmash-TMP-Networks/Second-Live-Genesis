@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from free_traffic import SolidIndex, ZonedSolidIndex, nearby_solids
+from free_traffic import SolidIndex, ZonedSolidIndex, HospitalSolidIndex, nearby_solids, nearby_collision_volume
 from free_world import FreeWorld
 
 
@@ -22,6 +22,21 @@ class HospitalCollisionZoneTest(unittest.TestCase):
             self.assertEqual(zones.nearby(*query), reference.nearby(*query))
         self.assertEqual(nearby_solids(zones, [29., 0., -1.], [4., 1., 4.]),
                          nearby_solids(reference, [29., 0., -1.], [4., 1., 4.]))
+
+    def test_height_bands_keep_cross_floor_parts_and_exact_contacts(self):
+        from village_structure import walker_overlap
+        outside = [row('street', 30., 0., 0.)]
+        clinic = [row('ground', 30., 0., 0.), row('upper', 30., 9., 0.),
+                  row('stairs', 30., 2., 0., (2., 8., 2.))]
+        ref = SolidIndex(outside + clinic)
+        zones = ZonedSolidIndex(SolidIndex(outside), HospitalSolidIndex(clinic))
+        for y in (0., 2., 3.9, 4., 7., 9., 12.):
+            b, d = [30.5, y, .5], [.5, 1.6, .5]
+            expected = [p for p in nearby_solids(ref, b, d, .001) if walker_overlap(b, d, p)]
+            candidates = nearby_collision_volume(zones, b, d, .001)
+            self.assertEqual([p for p in candidates if walker_overlap(b, d, p)], expected)
+        self.assertNotIn(clinic[1], nearby_collision_volume(zones, [30., 0., 0.], [2., 2., 2.]))
+        self.assertIn(clinic[2], nearby_collision_volume(zones, [30., 7., 0.], [2., 2., 2.]))
 
     def test_hospital_index_not_rebuilt_by_exterior_revision(self):
         world = FreeWorld.__new__(FreeWorld)
