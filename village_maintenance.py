@@ -696,7 +696,14 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     if math.hypot(goal[0]-p[0],goal[2]-p[2])<=stop+.035 and abs(goal[1]-p[1])<.40:
         eye=[p[0],p[1]+1.2,p[2]];aim=[goal[0],goal[1]+1.2,goal[2]]
         delta=[a-b for a,b in zip(aim,eye)];length=math.sqrt(sum(v*v for v in delta))
-        visible=stop<=.05 or length<=.05 or not any(prism_ray(eye,[v/length for v in delta],o,length)<length-.1 for o in world.solid_rows())
+        visible=stop<=.05 or length<=.05
+        if not visible:
+            solids=world.collision_solids() if hasattr(world,'collision_solids') else world.solid_rows()
+            candidates=(solids.nearby(min(eye[0],aim[0])-.001,min(eye[2],aim[2])-.001,
+                                      max(eye[0],aim[0])+.001,max(eye[2],aim[2])+.001)
+                        if hasattr(solids,'nearby') else solids)
+            ray=[v/length for v in delta]
+            visible=not any(prism_ray(eye,ray,o,length)<length-.1 for o in candidates)
         if visible:
             npc.pop('navPlan',None);npc['navBlocked']=0.;return False
     plan=npc.get('navPlan')
