@@ -321,6 +321,21 @@ console.log('Unified phone navigation and heading-up minimap projection passed')
   assert.ok(intervals.every(dt=>Math.abs(dt-1000/rate)<.3),
    'AUTO uneven at '+hz+' Hz: '+JSON.stringify(intervals.slice(0,14)));
  }
+ for(const hz of [60,90,120,144,165,240]){
+  const sync=new FramePacer(),ticks=[],divisor=Math.max(1,Math.round(hz/75));
+  let last=0;
+  for(let i=0;i<500;i++){
+   const now=i*1000/hz+Math.sin(i*1.1)*.84;
+   if(!sync.allow(now,'play',-1))continue;
+   if(i>100){
+    ticks.push(i);
+    assert.ok(Math.abs(sync.rawMs-(now-last))<1e-6,'AUTO keeps elapsed time through a refresh estimate change');
+   }
+   last=now;
+  }
+  assert.ok(ticks.length>100&&ticks.slice(1).every((n,i)=>n-ticks[i]===divisor),'rAF jitter at '+hz+' Hz');
+  assert.ok(sync.allow(last+100,'play',-1),'render immediately after a dropped frame');
+ }
  const p=new FramePacer();
  assert.ok(p.allow(0,'play',60));assert.equal(p.allow(5,'play',60),false);
  assert.ok(p.allow(5000,'play',60));assert.equal(p.allow(5001,'play',60),false,'no catch-up burst');

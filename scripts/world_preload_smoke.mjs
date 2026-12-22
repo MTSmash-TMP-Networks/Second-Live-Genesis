@@ -17,6 +17,11 @@ const snapshot={spawn:[0,0,146],serviceStation:{origin:[12,0,135],parts:[{bounds
 const records=keys=>keys.map((key,i)=>({file:key+'-png.glb',bytes:10+i,sha256:'f'.repeat(64)}));
 const manifests={service:{files:records(['fuel','workshop','tow-truck'])},world:{files:records(['house-a','street-lamp','traffic-light'])},vehicles:{files:[{file:'taxi-lod0-png.glb',bytes:15}]},premium:{files:[{file:'luxury-sedan-lod0-png.glb',bytes:16}]},nature:{textures:{grass:{color:'/assets/polyhaven/nature/grass.jpg'}},files:[{file:'nature/grass.jpg',bytes:17}]}};
 const needs=worldAssetNeeds(snapshot),plan=buildWorldAssetPlan(snapshot,manifests);
+const outer={...snapshot,hospital:{origin:[0,0,45]},ambulance:{position:[0,0,44]}};
+const desktop=worldAssetNeeds(outer,{publicRadius:125});
+assert.ok(desktop.service.includes('hospital')&&desktop.service.includes('ambulance'));
+assert.equal(desktop.radius,55,'Private block budget must remain bounded');
+assert.ok(!worldAssetNeeds(outer).service.includes('hospital'),'Background plan stays small');
 assert.deepEqual(needs.service,['fuel','workshop','tow-truck']);assert.ok(needs.world.includes('traffic-light'));assert.ok(!needs.world.includes('shop-b'));
 assert.ok(plan.some(a=>a.url.endsWith('workshop-png.glb?v='+ 'f'.repeat(12))));
 assert.ok(plan.some(a=>a.url==='/assets/polyhaven/vehicles/taxi-lod0-png.glb'));

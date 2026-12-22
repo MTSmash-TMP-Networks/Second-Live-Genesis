@@ -195,7 +195,8 @@ class SocketHostTest(unittest.TestCase):
         observed = []
         lamp = next(iter(self.world.street_furniture.values()))
 
-        def observe(channel, snapshot, ack=None, force_full=False):
+        def observe(channel, snapshot, ack=None, force_full=False, *, detached=False):
+            self.assertTrue(detached, 'Only detached snapshots can be encoded outside the lock')
             acquired = threading.Event()
             def probe():
                 if self.world.lock.acquire(timeout=.25):
@@ -209,7 +210,7 @@ class SocketHostTest(unittest.TestCase):
             thread = threading.Thread(target=probe)
             thread.start();thread.join(timeout=1.)
             observed.append(acquired.is_set())
-            return original(channel, snapshot, ack, force_full)
+            return original(channel, snapshot, ack, force_full, detached=detached)
 
         with patch.object(server.WorldSyncChannel, 'encode', observe):
             first, _ = self.send(connection, source, {'id': 1, 'ack': 0, 'data': self.move()})

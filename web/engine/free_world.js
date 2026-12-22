@@ -371,7 +371,7 @@ export class FreeWorldView{
   }
   const distance=a=>Math.hypot(a.row.position[0]-player.x,a.row.position[2]-player.z);
   const carNames=new Set((needs?.cars||[]).map(c=>c.model));
-  const cars=[...this.traffic.cars.values()].filter(a=>distance(a)<=radius&&carNames.has(a.row.assetModel||a.row.kind)).sort((a,b)=>distance(a)-distance(b)).slice(0,3);
+  const cars=[...this.traffic.cars.values()].filter(a=>distance(a)<=(needs?.publicRadius??radius)&&carNames.has(a.row.assetModel||a.row.kind)).sort((a,b)=>distance(a)-distance(b)).slice(0,3);
   // Entry is not a cockpit inspection: preload the same original LOD1
   // used by normal traffic, not three unnecessarily heavyweight LOD0s.
   const carReady=a=>a.loadStatus==='ready'&&a.lod>=0&&a.lod<=1;
@@ -409,7 +409,7 @@ export class FreeWorldView{
    onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+' Komponenten im Startbereich',ratio:tasks.length?ready/tasks.length:1});
    if(ready===tasks.length)break;
    if(now-started>120000)throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
-   const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1);
+   const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1,true);
    if(!actors.some(a=>a.g.userData.realisticStatus==='loading')){const a=actors.find(a=>a.g.userData.realisticStatus!=='ready');if(a)this.replacePeerDetail(a,true);}
    // Preserve the full renderer profile. These calls prepare visibility and
    // shader state around the spawn; they do not advance a player session.

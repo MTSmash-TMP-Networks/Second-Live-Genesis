@@ -174,12 +174,14 @@ class FootRoute:
                 self.done=True;return
             for dx,dz in ((1,0),(-1,0),(0,1),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)):
                 q=self.node(n[0]+dx,n[1]+dz,p[1])
-                if not self.open(q):continue
-                if dx and dz and not (self.open(self.node(n[0]+dx,n[1],p[1])) and self.open(self.node(n[0],n[1]+dz,p[1]))):continue
                 pos=self.point(q)
-                if abs(pos[1]-p[1])>.301 or not self.segment(p,pos):continue
-                new=cost+math.hypot(dx,dz)*self.step+.35*abs(pos[1]-p[1])
-                if new>=self.cost.get(q,math.inf):continue
+                rise=abs(pos[1]-p[1])
+                new=cost+math.hypot(dx,dz)*self.step+.35*rise
+                # Back edges and more expensive approaches to the same floor
+                # cannot improve the path. Don't resample their entire segment.
+                if new>=self.cost.get(q,math.inf) or rise>.301 or not self.open(q):continue
+                if dx and dz and not (self.open(self.node(n[0]+dx,n[1],p[1])) and self.open(self.node(n[0],n[1]+dz,p[1]))):continue
+                if not self.segment(p,pos):continue
                 self.cost[q]=new;self.prev[q]=n
                 heapq.heappush(self.queue,(new+self.heuristic(pos)+(.4*abs(pos[1]-self.center[1]) if self.exact else 0.),new,q))
 
@@ -454,7 +456,7 @@ def solve_foot_snapshot(snapshot,start,options):
     terrain=Terrain(snapshot['terrain'])
     village=SimpleNamespace(terrain=terrain,structure=SimpleNamespace(
         rows=snapshot['rows'],colliders=snapshot['colliders']))
-    village.construction_solids=lambda:iter(snapshot['construction'])
+    village.construction={'colliders':snapshot['construction']}
     hospital=snapshot.get('hospital')
     if hospital:
         from village_structure import construction_support

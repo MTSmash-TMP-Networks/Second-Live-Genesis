@@ -3,6 +3,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -34,6 +35,7 @@ class FastShotHotPathTests(unittest.TestCase):
         world._impact_marks=[]
         world._impact_next_id=500
         world.revision=1
+        world.village=SimpleNamespace(door_revision=0)
         world._scene_packet=None
         world._scene_revision=-1
         class MemoryWriter:

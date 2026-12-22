@@ -14,6 +14,7 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.now = 100.
         self.world = FreeWorld(self.directory.name, lambda: self.now)
+        self.addCleanup(self.world.stop_simulation)
 
     def test_npc_vehicle_snapshots_read_only_ram(self):
         # NPC and vehicle transient state must not depend on database latency.
@@ -164,7 +165,7 @@ class SimulationBroadphaseTests(unittest.TestCase):
     def test_scheduled_ticks_and_walk_share_static_index(self):
         world = self.world
         world._simulation_active = True
-        with patch.object(world, 'solid_rows', wraps=world.solid_rows) as rows:
+        with patch.object(world, 'exterior_solid_rows', wraps=world.exterior_solid_rows) as rows:
             first = world.collision_solids()
             for _ in range(3):
                 self.now += .05
@@ -203,9 +204,9 @@ class SimulationBroadphaseTests(unittest.TestCase):
         count = [0]
         original_rebuild = SolidIndex.rebuild
 
-        def counted(index):
+        def counted(index,previous=None):
             count[0] += 1
-            return original_rebuild(index)
+            return original_rebuild(index,previous)
 
         def knock(*_args):
             return world.damage_street_furniture(lamp['id'], 100)
@@ -224,7 +225,10 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.assertGreater(speed, 0)
         self.assertEqual(count[0], 1, 'A broken lamp must not rebuild the hospital index twice')
         self.assertNotIn(lamp, static, 'The same simulation tick must see fallen furniture collision removed')
-        self.assertEqual(static.bounds, world.collision_solids().bounds)
+        self.assertEqual(static.zones, world.collision_solids().zones)
+        for zone,expected in zip(static.zones,world.collision_solids().zones):
+            self.assertIs(zone,expected)
+            self.assertEqual(zone.bounds,expected.bounds)
 
     def test_manual_world_edits_stay_fresh(self):
         world = self.world

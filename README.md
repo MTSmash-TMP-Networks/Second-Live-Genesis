@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**v0.15.94 · Weltverbindung, Laufbewegung und NPC-Ladeaufwand**
+**v0.15.95 · Flüssigere Fahrten, schnellere Treffer und weniger Grafikarbeit**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,13 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.15.95
+
+- Fahrzeuge behalten ihre vermessenen Kollisionskörper. Der Server prüft häufig trennende Achsen zuerst und nutzt identische Ergebnisse erneut. NPCs prüfen bei der Wegsuche weniger Hindernisse.
+- Das Spiel lädt auf Desktop-Systemen sichtbare Straßenmodelle im Umkreis von 125 m vor. Der Bereich für private Modelle, Mobilgeräte und Hintergrunddownloads bleibt bei 55 m.
+- Getöntes Glas, abschnittsweise dargestellte Straßen und eine kleinere Projektionsfläche für Einschusslöcher entlasten WebGL. Der Texturdecoder funktioniert mit der bestehenden Sicherheitsrichtlinie.
+- [Messwerte, Testaufbau und Grenzen](docs/PERFORMANCE-01595.md)
 
 ## Neu in 0.15.94
 
@@ -192,11 +199,9 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 - Echte Mitspieler werden bei sicherer Ausweichposition verschoben, ohne neue PvP-Schadensregel. Serverkorrektur verhindert Rücksprünge in den Fahrzeugkörper.
 - Neue gezielte Offline-Regressionen in den schnellen GitHub-Pflichtprüfungen.
 
-## GitHub-Prüfungen (ab 0.15.68)
+## GitHub-Prüfungen und automatische Updates
 
-- **Automatisch bei Pull Requests und Push auf main:** schnelle Pflichtprüfungen in `game-checks.yml`: Python-Syntax, Host-Updater, die vollständige Offline-Spielregressionssuite (einschließlich expliziter Asset-Skips ohne heruntergeladene Modelle/Audio) sowie der Docker-Renderer-Target-Build mit den bestehenden JavaScript-, Physik-, Geometrie-, Avatar- und Audio-Tests. Keine externen Spielasset-Downloads oder vollständige Spielcontainer. Der kleine GLB-Pixeltest nutzt den auf dem Ubuntu-Runner vorhandenen Chrome-Browser.
-- **Vollständiger Build und echte Browserprüfung:** `game-full-checks.yml` läuft automatisch bei Pull Requests, die die dort aufgeführten Modell-, Krankenhaus-, Renderer- oder Laufzeitdateien ändern. Der Workflow ist zusätzlich unter Actions → Full game integration checks → Run workflow manuell startbar. Er baut den vollständigen Spielcontainer, prüft Original-GLB-/WAV-Auslieferung und führt angemeldete Chromium-WebGL-Tests für Hotelfenster, Avatare/Waffen sowie Krankenhauswege und Türen mit Screenshots aus.
-- **Lokale Installation und Updates:** Der vollständige Dockerfile-Build einschließlich Asset-Prüfung und Serverregressionen sowie der isolierte Starttest und Rollback bleiben unverändert. Die automatische Freigabe wartet weiterhin auf erfolgreiche `game-checks.yml`-Push-Checks der exakten main-Revision; diese sind nun die schnellen Pflichtprüfungen. Ein grüner Standard-Check ersetzt nicht die vollständige Browser-/Originalmodellprüfung.
+Die Workflows im Repository sind deaktiviert. Der Host-Agent 0.8.1 prüft bei aktivierter Automatik alle fünf Minuten den Stand von `main` und benötigt keine GitHub-Testfreigabe. Ein Merge kann daher einen automatischen Build und bei Erfolg einen kurzen Neustart auslösen. Der Agent prüft die Revision vor dem Build erneut und behält seine lokalen Start- und Rollback-Prüfungen. Ältere Abschnitte beschreiben das damalige Verhalten früherer Agenten.
 
 ## Neu in 0.15.68
 

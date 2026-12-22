@@ -1633,7 +1633,11 @@ async function prepareFreeWorld(hall){
    await nextPaint(controller.signal);
    const snapshot=await prepareWorldSnapshot(hall,controller.signal);
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
-   const needs=worldAssetNeeds(snapshot),plan=await worldPreloader.plan(snapshot,{signal:controller.signal});
+   // The normal world camera sees out to 125 m on entry. Prepare the
+   // street models in that range before joining, keeping private uploads,
+   // mobile traffic and background downloads on the smaller budget.
+   const publicRadius=mobile?undefined:125;
+   const needs=worldAssetNeeds(snapshot,{publicRadius}),plan=await worldPreloader.plan(snapshot,{signal:controller.signal,publicRadius});
    await worldPreloader.download(plan,{signal:controller.signal,onProgress:p=>worldLoading.download(p)});
    checkAbort(controller.signal);worldPreparation.phase='graphics';
    worldLoading.update({phase:'Startbereich wird aufgebaut',detail:'Originalmodelle und Spielwelt vorbereiten'});
@@ -2719,7 +2723,7 @@ function updateMinimap(now,vr=false){
 class FramePacer{
  constructor(){
   this.mode=null;this.limit=null;this.nextAt=0;this.last=null;this.rawMs=0;this.rendered=0;this.skipped=0;
-  this.lastTick=null;this.displaySamples=[];this.displayHz=60;this.displayRate=60;this.effectiveRate=60;
+  this.lastTick=null;this.displaySamples=[];this.displayHz=60;this.displayRate=60;this.displayDivisor=1;this.effectiveRate=60;
  }
  observeDisplay(now){
   const delta=this.lastTick===null?null:now-this.lastTick;this.lastTick=now;
@@ -2735,18 +2739,23 @@ class FramePacer{
   this.displayHz=hz;
   // Use an integer display refresh divisor: e.g. 144 -> 72 fps, 120 -> 60,
   // 165 -> 82.5. A strict 60 fps gate on 144 Hz alternates 13.9/20.8 ms.
-  const rate=hz/Math.max(1,Math.round(hz/75));
-  if(Math.abs(rate-this.displayRate)>.75)this.displayRate=rate;
+  const divisor=Math.max(1,Math.round(hz/75));
+  // Avoid hopping between two divisors near a rounding boundary.
+  if(Math.abs(hz/75-this.displayDivisor)>.53)this.displayDivisor=divisor;
+  this.displayRate=hz/this.displayDivisor;
  }
  allow(now,mode,limit){
   this.observeDisplay(now);
   const rate=limit===-1?this.displayRate:limit;
-  const changed=mode!==this.mode||limit!==this.limit||Math.abs(rate-this.effectiveRate)>.75;
-  if(changed){this.mode=mode;this.limit=limit;this.effectiveRate=rate;this.nextAt=now;this.last=null;}
+  if(mode!==this.mode||limit!==this.limit){this.mode=mode;this.limit=limit;this.nextAt=now;this.last=null;}
+  this.effectiveRate=rate;
   if(mode==='hidden'){this.skipped++;return false;}
-  // In display-sync mode the browser already paces a normal-refresh
-  // monitor. A second software deadline can skip a legitimate callback.
-  const paced=rate>0&&(limit!==-1||this.displayHz>75);
+  // AUTO counts actual refresh intervals since presentation. A slightly
+  // early rAF is still the correct tick. A dropped callback counts too,
+  // so a late frame never incurs another wait or a catch-up burst.
+  if(limit===-1&&this.displayDivisor>1&&this.last!==null&&
+     Math.round((now-this.last)*this.displayHz/1000)<this.displayDivisor){this.skipped++;return false;}
+  const paced=rate>0&&limit!==-1;
   if(paced&&now+.5<this.nextAt){this.skipped++;return false;}
   this.rawMs=this.last===null?Math.min(1000/(rate||60),1000/60):Math.max(0,now-this.last);
   this.last=now;this.rendered++;

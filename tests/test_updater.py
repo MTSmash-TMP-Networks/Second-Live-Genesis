@@ -138,15 +138,24 @@ class HostTests(unittest.TestCase):
         self.source=self.agent.work/'releases'/NEW;self.source.mkdir()
         self.agent.checkout=lambda sha:self.source
         self.agent.check()
-    def test_auto_requires_successful_main_ci_and_installs_once(self):
-        self.agent.ci_result=lambda sha:('pending',1)
-        self.agent.auto_tick(now=1.)
+    def test_auto_rechecks_main_before_checkout_and_blocks_interrupted_attempt(self):
+        # Agent 0.8.1 derives eligibility from the current main ref. Check
+        # cancellation before building and both reads of the remote head.
+        with patch.object(self.agent, 'remote_head', side_effect=[NEW, OLD, OLD]) as head:
+            self.agent.auto_tick(now=1.)
+            self.assertEqual(head.call_count,3)
         self.assertFalse(any('build' in c for c in self.fake.calls))
-        self.agent.ci_result=lambda sha:('failed',1)
-        self.agent.auto_tick(now=302.)
         self.assertEqual(self.fake.revision,OLD)
-        self.agent.ci_result=lambda sha:('success',2)
-        self.agent.auto_tick(now=603.)
+        self.assertEqual(self.agent.settings['blocked'],NEW)
+        self.agent.auto_tick(now=302.)
+        self.assertFalse(any('build' in c for c in self.fake.calls))
+
+    def test_auto_requires_enabled_and_installs_once(self):
+        self.agent.toggle_auto(False)
+        self.agent.auto_tick(now=self.agent.next_auto+1.)
+        self.assertFalse(any('build' in c for c in self.fake.calls))
+        self.agent.toggle_auto(True)
+        self.agent.auto_tick(now=1.)
         self.assertEqual(self.fake.revision,NEW)
         self.assertEqual(self.agent.state['state'],'success')
         builds=sum('build' in c for c in self.fake.calls)
@@ -156,7 +165,7 @@ class HostTests(unittest.TestCase):
         self.assertTrue(any(e['phase']=='success' and e['source']=='automatic' for e in self.agent.history))
 
     def test_auto_failure_is_quarantined_and_history_persists(self):
-        self.fake.fail_build=True;self.agent.ci_result=lambda sha:('success',2)
+        self.fake.fail_build=True
         self.agent.auto_tick(now=1.)
         self.assertEqual(self.fake.revision,OLD)
         self.assertEqual(self.agent.settings['blocked'],NEW)
@@ -167,20 +176,24 @@ class HostTests(unittest.TestCase):
         other=HostUpdater(self.root,'genesis',self.fake)
         self.assertEqual(other.settings['blocked'],NEW)
         self.assertTrue(any(e['phase']=='error' for e in other.history))
-        other.ci_result=lambda sha:('success',2);other.auto_tick(now=1.)
+        other.auto_tick(now=1.)
         self.assertEqual(sum('build' in c for c in self.fake.calls),builds)
         other.toggle_auto(False)
         self.assertFalse(HostUpdater(self.root,'genesis',self.fake).settings['enabled'])
 
-    def test_auto_ci_ignores_pr_success_and_wrong_revision(self):
-        import io
-        runs={'workflow_runs':[{'id':7,'head_sha':NEW,'head_branch':'main','event':'pull_request','status':'completed','conclusion':'success'},
-              {'id':8,'head_sha':OLD,'head_branch':'main','event':'push','status':'completed','conclusion':'success'}]}
-        with patch('host_updater.urlopen',return_value=io.BytesIO(json.dumps(runs).encode())):
-            self.assertEqual(self.agent.ci_result(NEW),('pending',None))
-        runs['workflow_runs'].append({'id':9,'head_sha':NEW,'head_branch':'main','event':'push','status':'completed','conclusion':'success'})
-        with patch('host_updater.urlopen',return_value=io.BytesIO(json.dumps(runs).encode())):
-            self.assertEqual(self.agent.ci_result(NEW),('success',9))
+    def test_auto_rejects_pull_request_and_ambiguous_remote_heads(self):
+        for output in (NEW+'\trefs/pull/42/head', NEW+'\trefs/heads/feature',
+                       NEW+'\trefs/heads/main\n'+OLD+'\trefs/heads/main',
+                       'invalid\trefs/heads/main'):
+            with self.subTest(output=output):
+                def run(args,**kw):
+                    if args[:2]==['git','ls-remote']:return output
+                    return self.fake(args,**kw)
+                with patch.object(self.agent,'run',side_effect=run):
+                    with self.assertRaises(UpdateError):self.agent.remote_head()
+                    self.agent.auto_tick(now=self.agent.next_auto+1.)
+                self.assertEqual(self.fake.revision,OLD)
+                self.assertFalse(any('build' in c for c in self.fake.calls))
 
     def test_history_does_not_expose_raw_logs(self):
         (self.agent.work/'build.log').write_text('PASSWORD=example-secret\\nAssertionError [ERR_ASSERTION]: house-a no verified open original door corridor\\n')
@@ -297,7 +310,8 @@ class ProbeTest(unittest.TestCase):
             engine=fixture/'web/engine';engine.mkdir(parents=True,exist_ok=True)
             for source in (ROOT/'web/engine').glob('*.json'):
                 shutil.copy2(source,engine/source.name)
-            for rel in ('web/assets/polyhaven/manifest.json','web/engine/renderer.bundle.js'):
+            for rel in ('web/assets/polyhaven/manifest.json','web/engine/renderer.bundle.js',
+                        'web/engine/vehicle-physics-worker.bundle.js','web/engine/npc-gait-worker.bundle.js'):
                 path=fixture/rel;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('{}')
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]

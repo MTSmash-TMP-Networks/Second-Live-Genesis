@@ -90,6 +90,7 @@ def prepare_js() -> Path:
         shutil.copy2(ROOT / "web" / name, BUILD / name)
     run("npm", "install", "--no-audit", "--no-fund", "--save-exact", *NODE_PACKAGES,
         cwd=BUILD)
+    run("node", "build_browser_basis.mjs", cwd=BUILD)
     esbuild = BUILD / "node_modules" / ".bin" / "esbuild"
     alias = "--alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js"
     run(esbuild, "renderer.js", "--bundle", "--platform=browser", "--format=esm",
@@ -169,7 +170,7 @@ def stage_runtime() -> Path:
     basis = engine / "basis"
     basis.mkdir(exist_ok=True)
     for name in ("basis_transcoder.js", "basis_transcoder.wasm"):
-        shutil.copy2(BUILD / "node_modules" / "three" / "examples" / "jsm" / "libs" / "basis" / name, basis / name)
+        shutil.copy2(BUILD / "browser-basis" / name, basis / name)
     shutil.copy2(BUILD / "node_modules" / "three" / "LICENSE",
                  engine / "THREE-LICENSE.txt")
     assets = target / "web" / "assets"

@@ -316,10 +316,12 @@ def box_frame(box):
 
 def chassis_span(frame,n):
     p,axes,hull,base,h=frame
-    nx,ny,nz=(dot3(n,a) for a in axes);offset=dot3(p,n)
+    nx,ny,nz=dot3(n,axes[0]),dot3(n,axes[1]),dot3(n,axes[2]);offset=dot3(p,n)
     lo=math.inf;hi=-math.inf
     for x,z in hull:
-        v=nx*x+nz*z;lo=min(lo,v);hi=max(hi,v)
+        v=nx*x+nz*z
+        if v<lo:lo=v
+        if v>hi:hi=v
     u=ny*base;v=ny*(base+h)
     return offset+lo+min(u,v),offset+hi+max(u,v)
 
@@ -344,7 +346,74 @@ def _frame_edges(axes,hull):
         if not any(abs(dot3(edge,e))>1.-1e-9 for e in edges):edges.append(edge)
     return tuple(edges)
 
+def _frame_key(frame):
+    p,axes,hull,base,h=frame
+    return tuple(p),axes,tuple(map(tuple,hull)),base,h
+
 def chassis_overlap(a,b):
+    # Steering, collision response and pedestrian checks often probe the
+    # same pair. Snapshot mutable positions and hulls, down to the last bit.
+    return _chassis_overlap(_frame_key(a),_frame_key(b))
+
+@lru_cache(maxsize=256)
+def _interior_planes(hull):
+    """Inward unit normals in the measured convex outline's local XZ plane."""
+    area=sum(hull[i-1][0]*z-hull[i-1][1]*x for i,(x,z) in enumerate(hull))
+    if abs(area)<1e-8:return ()
+    planes=[]
+    for i,(x,z) in enumerate(hull):
+        dx,dz=x-hull[i-1][0],z-hull[i-1][1]
+        length=math.hypot(dx,dz)
+        if length<1e-12:continue
+        scale=math.copysign(1./length,area)
+        u,v=-dz*scale,dx*scale
+        planes.append((u,v,u*x+v*z))
+    return tuple(planes) if len(planes)>=3 else ()
+
+def _edge_inside(a,b):
+    """Can an edge of A be clipped to the strict interior of B?
+
+    A point of A with a ball of radius 1e-6 inside B proves overlap
+    along *every* unit axis, including the remaining edge cross products.
+    For grazing or ambiguous contact, fall back to the full SAT below.
+    """
+    p,(right,up,forward),outline,base,h=a
+    q,axes,hull,floor,height=b
+    planes=_interior_planes(hull)
+    if not planes or height<=2e-6 or h<=0:return False
+    delta=tuple(p[i]-q[i] for i in range(3))
+    # Transform the parallel edges once into the other prism's coordinates.
+    origin=[dot3(delta,n) for n in axes]
+    rx,ry,rz=(dot3(right,n) for n in axes)
+    ux,uy,uz=(dot3(up,n) for n in axes)
+    fx,fy,fz=(dot3(forward,n) for n in axes)
+    constraints=[(u,v,c,u*ux+v*uz) for u,v,c in planes]
+    eps=1e-6
+    for x,z in outline:
+        y0=origin[1]+ry*x+fy*z
+        lo,hi=base,base+h
+        if abs(uy)<1e-12:
+            if not floor+eps<y0<floor+height-eps:continue
+        else:
+            t0,t1=(floor+eps-y0)/uy,(floor+height-eps-y0)/uy
+            if t0>t1:t0,t1=t1,t0
+            lo,hi=max(lo,t0),min(hi,t1)
+            if lo>=hi:continue
+        x0=origin[0]+rx*x+fx*z
+        z0=origin[2]+rz*x+fz*z
+        for u,v,c,slope in constraints:
+            gap=c+eps-u*x0-v*z0
+            if slope>1e-12:
+                if gap>lo*slope:lo=gap/slope
+            elif slope< -1e-12:
+                if gap>hi*slope:hi=gap/slope
+            elif gap>=0:break
+            if lo>=hi:break
+        else:return True
+    return False
+
+@lru_cache(maxsize=1024)
+def _chassis_overlap(a,b):
     def separated(n):
         length=math.sqrt(dot3(n,n))
         if length<1e-8:return False
@@ -354,7 +423,12 @@ def chassis_overlap(a,b):
     ae,be=frame_edges(a),frame_edges(b)
     for edges in (ae,be):
         if separated(edges[0]) or any(separated(cross3(edges[0],edge)) for edge in edges[1:]):return False
-    return not any(separated(cross3(u,v)) for u in ae for v in be)
+    # Nearly upright neighbours usually separate along a side edge crossed
+    # with the other car's vertical edge. Keep every axis, try those first.
+    if any(separated(cross3(ae[0],v)) for v in be):return False
+    if any(separated(cross3(u,be[0])) for u in ae[1:]):return False
+    if len(ae)*len(be)>64 and (_edge_inside(a,b) or _edge_inside(b,a)):return True
+    return not any(separated(cross3(u,v)) for u in ae[1:] for v in be[1:])
 
 def car_bounds(position,yaw,vehicle=None):
     if tilted(vehicle):return frame_bounds(chassis_frame(position,yaw,vehicle))

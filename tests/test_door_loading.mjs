@@ -11,7 +11,10 @@ const renderer=fs.readFileSync(new URL('../web/engine/renderer.js',import.meta.u
 const server=fs.readFileSync(new URL('../server.py',import.meta.url),'utf8');
 const docker=fs.readFileSync(new URL('../Dockerfile',import.meta.url),'utf8');
 assert(!renderer.includes('KTX2Loader'));assert(!renderer.includes('setKTX2Loader'));
-assert(server.includes("script-src 'self' 'wasm-unsafe-eval'"));assert(!server.includes("'unsafe-eval'"));assert(!server.includes('basis_transcoder'));
+assert(server.includes("script-src 'self' 'wasm-unsafe-eval'"));assert(!server.includes("'unsafe-eval'"));
+assert(server.includes("'engine/basis/basis_transcoder.js', 'engine/basis/basis_transcoder.wasm'"));
+assert(docker.includes('RUN node build_browser_basis.mjs'));
+assert(docker.includes('COPY --from=renderer /build/browser-basis/ /app/web/engine/basis/'));
 assert(docker.includes('COPY --from=door-converted /build/polyhaven /app/web/assets/polyhaven/'));
 assert(!docker.includes('/app/web/assets/decoders/basis_transcoder'));
 assert(renderer.includes('new GLTFLoader(new THREE.LoadingManager()).setMeshoptDecoder(MeshoptDecoder)'));

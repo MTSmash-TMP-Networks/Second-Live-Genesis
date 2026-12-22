@@ -5,6 +5,8 @@ The source fixture has eight NPCs, twelve vehicles and two players: one walks
 near the village NPCs, one drives. No assets, browser, network or GPU are timed.
 Times are observations, not CI thresholds. --fresh-solids disables cross-tick
 reuse for a deterministic state comparison; it does not change physics steps.
+Use --assets PATH to include the generated building, vehicle and hospital
+profiles from a runtime's web/assets/polyhaven directory.
 """
 import argparse
 import cProfile
@@ -22,6 +24,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from free_world import FreeWorld
 from game_accounts import DEFAULT_AVATAR
+from village_structure import load_native_buildings
 
 
 def timings(values):
@@ -75,12 +78,15 @@ def cluster_traffic(world,car,driver):
     return [v['id'] for v in selected]
 
 
-def run(frames=120, fresh_solids=False, profile=False, clustered=False):
+def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=None):
     if not 2 <= frames <= 600:
         raise ValueError('frames must be between 2 and 600')
     with tempfile.TemporaryDirectory(prefix='second-live-simulation-') as tmp:
         now = [100.]
-        world = FreeWorld(tmp, lambda: now[0])
+        native=load_native_buildings(assets) if assets else None
+        if assets and not (native.get('village') and native.get('service',{}).get('hospital')):
+            raise ValueError('Missing native village or hospital profiles')
+        world = FreeWorld(tmp, lambda: now[0],native_buildings=native)
         for slot, player in enumerate(('walker', 'driver')):
             world.enter(player, {'slot': slot, 'nickname': player, 'avatar': DEFAULT_AVATAR})
         walker, driver = world.players['walker'], world.players['driver']
@@ -122,7 +128,8 @@ def run(frames=120, fresh_solids=False, profile=False, clustered=False):
         encoded = json.dumps(state, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
         result = {'fixture': {'frames': frames, 'stepSeconds': .05, 'npcs': len(world.village.npcs),
                              'vehicles': len(world.traffic.cars), 'players': 2,
-                             'persistentStaticIndex': not fresh_solids,'clusteredCars':cluster},
+                             'persistentStaticIndex': not fresh_solids,'clusteredCars':cluster,
+                             'nativeProfiles': bool(native)},
                   'tick': timings(ticks), 'walkInput': timings(walks), 'driveInput': timings(controls),
                   'walkCorrections': corrections,
                   'vehicleDisplacementMeters': round(math.dist(start, car['position']), 3),
@@ -140,10 +147,11 @@ if __name__ == '__main__':
     parser.add_argument('--frames', type=int, default=120)
     parser.add_argument('--fresh-solids', action='store_true')
     parser.add_argument('--profile', action='store_true')
+    parser.add_argument('--assets',type=Path,help='Directory containing native-buildings.json')
     parser.add_argument('--clustered', action='store_true',help='Three cars queued near NPCs using the real server road geometry')
     args = parser.parse_args()
     if not 2 <= args.frames <= 600:parser.error('--frames must be between 2 and 600')
-    result = run(args.frames, args.fresh_solids, args.profile, args.clustered)
+    result = run(args.frames, args.fresh_solids, args.profile, args.clustered, args.assets)
     profile_text = result.pop('profile', None)
     print(json.dumps(result, indent=2))
     if profile_text:print(profile_text)

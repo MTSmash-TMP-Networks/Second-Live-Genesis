@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.95
+
+- Reuse exact vehicle poses, check contacts on inclines with a conservative interior test, and restrict NPC obstacle queries to nearby fixtures.
+- Prepare original street assets across the initial desktop view, keep display pacing stable under callback jitter and enable the local Basis worker with the existing CSP.
+- Render tinted street glass in one pass, cull offscreen road sections and clip impact decals from local triangles.
+- Fix the native layout path and the measured suburban door check. Retry temporary recording download failures.
+- Align the update notice and tests with host agent 0.8.1. The installer and the GitHub workflows are unchanged.
+
 ## 0.15.94
 
 - Preserve bounded server-clock movement allowance across delayed ordered walking samples, avoiding false speed corrections when observations stall. Keep collision, lease, respawn, maximum burst and existing fall checks; verify actual two-client walking under a 400-ms observation delay.
