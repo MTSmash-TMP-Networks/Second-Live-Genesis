@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {AvatarImagePool,parseAvatar,releaseAvatarImages} from './avatar_images.js';
+import {AvatarImagePool,configureAvatarQuality,parseAvatar,releaseAvatarImages} from './avatar_images.js';
 import {cloneVillageTemplate,releaseAvatarScene} from './realistic_character.js';
 import catalog from './rocketbox_manifest.json';
 
@@ -151,4 +151,26 @@ if(process.argv[2]){
  for(const scene of scenes)releaseAvatarScene(scene);
  assert.equal(pool.entries.size,0);for(const image of decoded.values())assert.equal(image.closes,1);
  console.log('Original hospital avatars: 7 identities / 148 embedded images / 83 exact shared sources; every owner released');
+ const widths=[],profiles=new AvatarImagePool(async(data,mime,opts)=>{
+  assert.ok(expected.has(hash(data)));assert.equal(mime,'image/webp');
+  widths.push(opts.resizeWidth);assert.equal(opts.resizeHeight,undefined);
+  return bitmap();
+ });
+ const decode=async options=>(await parseAvatar(assets[0].slice(0),profiles,options)).scene;
+ configureAvatarQuality('2k');
+ const player=await decode(),count=widths.length;
+ assert.ok(count>0&&widths.every(w=>w===undefined),'Desktop player retains native texture sizes');
+ const resident=await decode({compact:true});
+ assert.equal(widths.length,2*count);
+ assert.ok(widths.slice(count).every(w=>w===1024),'Resident NPCs use the 1K decode path');
+ configureAvatarQuality('1k');
+ const compactPlayer=await decode(),external=await decode({compact:false});
+ assert.equal(widths.length,2*count,'Identical texture sizes share the same sources');
+ const sourcesOf=scene=>new Set([...resources(scene).textures].map(t=>t.source));
+ assert.ok([...sourcesOf(player)].every(s=>!sourcesOf(resident).has(s)));
+ assert.deepEqual(sourcesOf(compactPlayer),sourcesOf(resident));
+ assert.deepEqual(sourcesOf(external),sourcesOf(player));
+ for(const scene of [player,resident,compactPlayer,external])releaseAvatarScene(scene);
+ configureAvatarQuality('2k');assert.equal(profiles.entries.size,0);
+ console.log('Real avatar sources verified for 1K, 2K, shared resident NPCs and native custom uploads');
 }

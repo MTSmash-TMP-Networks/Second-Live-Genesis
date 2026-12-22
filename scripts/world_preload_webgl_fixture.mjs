@@ -2,6 +2,7 @@
 // constructing a hotel or downloading its asset bank. No production API shim.
 import * as THREE from 'three';
 import {RoomRenderer} from '../web/engine/renderer.js';
+import {FreeWorldView} from '../web/engine/free_world.js';
 import {prepareVehicleBatches,restoreVehicleBatches} from '../web/engine/free_traffic.js';
 import {loadVerifiedModel} from '../web/engine/model_texture_loader.js';
 import {roadTiles} from '../web/engine/free_nature.js';
@@ -39,6 +40,8 @@ export async function verifyWorldPreparation(){
  const hiddenMap=texture('Hidden map',[255,0,255,255]),farMap=texture('Offscreen map',[0,255,0,255]);
  const hidden=mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:hiddenMap}),[0,0,1]);hidden.visible=false;
  mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:farMap}),[10000,0,0]);
+ const residentMap=texture('Distant resident map',[29,97,53,255]);
+ mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:residentMap}),[0,0,-240]);
  scene.add(new THREE.AmbientLight(0xffffff,.5));
  const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(2,4,3);sun.castShadow=true;sun.shadow.mapSize.set(128,128);scene.add(sun);
  const room=Object.create(RoomRenderer.prototype);Object.assign(room,{renderer,camera,scene,quality:'2k',worldWarmupPending:null});
@@ -82,6 +85,31 @@ export async function verifyWorldPreparation(){
   require(expected.every((value,i)=>Math.abs(pixel[i]-value)<=3)&&pixel[3]===255,'The actual first frame must retain the original texture color: '+[...pixel]);
   require(corner[0]+corner[1]+corner[2]<3,'The rendered scene background must be visible outside the fixture meshes');
   require(gl.getError()===gl.NO_ERROR,'Warm-up produced a WebGL runtime error');
+  require(!uploaded.has(residentMap),'Local preload must leave distant originals alone');
+  const resident=new THREE.Group(),parked=new THREE.Group(),ranges=[];
+  resident.visible=false;parked.visible=false;scene.add(parked);
+  const view=Object.assign(Object.create(FreeWorldView.prototype),{
+   scene,viewRange:{radius:80},village:{updateRange(_player,radius){ranges.push(radius);}},
+   traffic:{cars:new Map([[1,{root:parked}]])},peers:new Map([[-1,{target:{dead:false},g:resident}]])
+  });
+  const restored=()=>!parked.visible&&parked.parent===scene&&!resident.visible&&!resident.parent&&
+   ranges.slice(-2).join(',')==='430,80'&&renderer.getRenderTarget()===oldTarget&&settings()===before;
+  const fullProgress=[];
+  await view.prepareResidentGraphics([0,0,5],async()=>{
+   require(parked.visible&&resident.visible&&resident.parent===scene,'Whole-map warm-up must include detached NPCs and cars');
+   await room.prepareWorld(scene,{position:[0,0,5],target:[0,0,0],fullWorld:true,onProgress:row=>fullProgress.push(row)});
+  });
+  require(uploaded.has(residentMap)&&!uploaded.has(hiddenMap)&&!uploaded.has(farMap),'Whole-map mode must warm distant world models only');
+  require(fullProgress.at(-1).detail==='Blickrichtungen 6 / 6'&&restored(),'World preparation must restore gameplay visibility, projection and target');
+  const controller=new AbortController();let cancelled=false;
+  try{
+   await view.prepareResidentGraphics([0,0,5],()=>room.prepareWorld(scene,{
+    position:[0,0,5],target:[0,0,0],fullWorld:true,signal:controller.signal,
+    onProgress:row=>{if(row.detail==='Blickrichtungen 1 / 6')controller.abort();}
+   }));
+  }catch(error){if(error.name!=='AbortError')throw error;cancelled=true;}
+  require(cancelled&&restored()&&gl.getError()===gl.NO_ERROR,'Cancellation must also restore the scene and release the target');
+  scene.remove(parked);
   // Fresh geometry, never rendered by the real scene: the streaming
   // preparation must allocate GPU buffers without touching its draw range.
   const lateGeometry=new THREE.BoxGeometry(1,1,1);

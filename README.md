@@ -17,7 +17,9 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 ## Neu in 0.15.95
 
 - Fahrzeuge behalten ihre vermessenen Kollisionskörper. Der Server prüft häufig trennende Achsen zuerst und nutzt identische Ergebnisse erneut. NPCs prüfen bei der Wegsuche weniger Hindernisse.
-- Das Spiel lädt auf Desktop-Systemen sichtbare Straßenmodelle im Umkreis von 125 m vor. Der Bereich für private Modelle, Mobilgeräte und Hintergrunddownloads bleibt bei 55 m.
+- Auf dem Desktop bereitet das Spiel beim Eintritt die öffentlichen Gebäude, Fahrzeuge und bis zu 43 Figuren der aktuellen Karte vor. Die Grafikkarte verarbeitet die Szene in sechs Blickrichtungen. Das kann die erste Ladezeit und den Speicherbedarf erhöhen. Später eintreffende Figuren und verdeckte Innenräume lädt das Spiel weiterhin bei Bedarf.
+- Meldet der Desktop-Browser höchstens 4 GB Arbeitsspeicher oder steht die GPU-Texturkompression beim Einstieg nicht zur Verfügung, lädt das Spiel öffentliche Modelle im Umkreis von 125 m vor. Für private Modelle, Mobilgeräte, den Datensparmodus und Hintergrunddownloads bleibt der Bereich bei 55 m.
+- Die mitgelieferten NPCs der Free World verwenden 1K-Texturen. Spielerfiguren folgen dem gewählten 1K- oder 2K-Profil. Eigene NPC-Modelle behalten ihre Texturauflösung.
 - Getöntes Glas, abschnittsweise dargestellte Straßen und eine kleinere Projektionsfläche für Einschusslöcher entlasten WebGL. Der Texturdecoder funktioniert mit der bestehenden Sicherheitsrichtlinie.
 - [Messwerte, Testaufbau und Grenzen](docs/PERFORMANCE-01595.md)
 

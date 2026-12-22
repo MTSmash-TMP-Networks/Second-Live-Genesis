@@ -212,6 +212,16 @@ console.log('Exact NPC repair, conversation, hit/limp, seat, weapon palm/finger 
  assert.equal(parsed,false);
  release();
  for(const model of await Promise.all([first,second]))assert.equal(model.scene.userData.textureMode,'KTX2');
+ // A worker response may be queued while a WebGL call blocks the UI.
+ // The nominal timer runs first after the stall. It must leave the
+ // already-finished response an opportunity to reach the application.
+ const delayed=await loadVerifiedModel('/assets/polyhaven/stall/',record,[variant],{
+  fetcher,loader:{parseAsync:parse},timeout:80,compressedLoader:{parseAsync:()=>new Promise(resolve=>{
+   setTimeout(()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,110),0);
+   setTimeout(()=>resolve(parse()),90);
+  })}
+ });
+ assert.equal(delayed.scene.userData.textureMode,'KTX2');
  const hung=await loadVerifiedModel('/assets/polyhaven/c/',record,[variant],{
   fetcher,loader:{parseAsync:parse},timeout:25,compressedLoader:{parseAsync:()=>new Promise(()=>{})}
  });

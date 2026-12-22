@@ -6,7 +6,7 @@ const source=name=>{
  throw Error('Missing fixture source '+name);
 };
 const moduleSource=source('world-preload.js');
-const {WorldPreloader,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
+const {WorldPreloader,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -18,7 +18,15 @@ const records=keys=>keys.map((key,i)=>({file:key+'-png.glb',bytes:10+i,sha256:'f
 const manifests={service:{files:records(['fuel','workshop','tow-truck'])},world:{files:records(['house-a','street-lamp','traffic-light'])},vehicles:{files:[{file:'taxi-lod0-png.glb',bytes:15}]},premium:{files:[{file:'luxury-sedan-lod0-png.glb',bytes:16}]},nature:{textures:{grass:{color:'/assets/polyhaven/nature/grass.jpg'}},files:[{file:'nature/grass.jpg',bytes:17}]}};
 const needs=worldAssetNeeds(snapshot),plan=buildWorldAssetPlan(snapshot,manifests);
 const outer={...snapshot,hospital:{origin:[0,0,45]},ambulance:{position:[0,0,44]}};
-const desktop=worldAssetNeeds(outer,{publicRadius:125});
+const boundedDesktop=foregroundPreloadOptions(false,{deviceMemory:4});
+const desktop=worldAssetNeeds(outer,boundedDesktop);
+assert.deepEqual(boundedDesktop,{publicRadius:125});
+assert.deepEqual(foregroundPreloadOptions(false,{deviceMemory:8},false),boundedDesktop,'Unsupported GPU compression keeps a smaller foreground budget');
+for(const plan of [foregroundPreloadOptions(true,{deviceMemory:8}),foregroundPreloadOptions(false,{connection:{saveData:true}})]){
+ const local=worldAssetNeeds(outer,plan);
+ assert.equal(local.publicRadius,55);assert.equal(local.fullWorld,false);
+}
+assert.deepEqual(foregroundPreloadOptions(false,{}),{fullWorld:true});
 assert.ok(desktop.service.includes('hospital')&&desktop.service.includes('ambulance'));
 assert.equal(desktop.radius,55,'Private block budget must remain bounded');
 assert.ok(!worldAssetNeeds(outer).service.includes('hospital'),'Background plan stays small');
@@ -27,6 +35,22 @@ assert.ok(plan.some(a=>a.url.endsWith('workshop-png.glb?v='+ 'f'.repeat(12))));
 assert.ok(plan.some(a=>a.url==='/assets/polyhaven/vehicles/taxi-lod0-png.glb'));
 assert.ok(plan.some(a=>a.url==='/assets/polyhaven/nature/grass.jpg'&&a.bytes===17));
 assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away world assets must not block spawn');
+{
+ const full={...manifests,service:{files:[...manifests.service.files,...records(['hospital','ambulance'])]},
+  world:{files:[...manifests.world.files,...records(['shop-b'])]},
+  vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod1-png.glb',bytes:18},{file:'hatchback-lod1-png.glb',bytes:19}]}};
+ const whole={...snapshot,vehicles:[...snapshot.vehicles,{kind:'hatchback',position:[-140,0,-140]}]};
+ const selection=foregroundPreloadOptions(false,{deviceMemory:8});
+ const all=worldAssetNeeds(whole,selection),assets=buildWorldAssetPlan(whole,full,selection);
+ assert.equal(all.publicRadius,430);assert.equal(all.radius,55,'Private uploads stay local even in full-map mode');
+ assert.equal(all.fullWorld,true);assert.equal(all.cars.length,4);
+ for(const key of ['hospital','ambulance','shop-b','suv','hatchback'])assert.ok(assets.some(a=>a.label===key),'full foreground missing '+key);
+ assert.ok(!worldAssetNeeds(whole).cars.some(c=>c.model==='hatchback'),'hotel background stays local');
+ const byPath={'service-models':full.service,'world-models':full.world,vehicles:full.vehicles,'premium-vehicles':full.premium,nature:full.nature};
+ const loader=new WorldPreloader({fetcher:async url=>new Response(JSON.stringify(byPath[url.split('/').at(-2)]))});
+ assert.deepEqual(await loader.plan(whole,{fullWorld:true}),assets);
+}
+
 {
  const hash='a'.repeat(64),record={file:'house-a-png.glb',bytes:24,sha256:'b'.repeat(64),source_sha256:hash},variant={file:'house-a-ktx2.glb',fallback:record.file,bytes:20,sha256:hash};
  const extended={...manifests,world:{files:[record,...manifests.world.files.slice(1)],compressed_files:[variant]},vehicles:{files:[{file:'taxi-lod1-png.glb',bytes:21},...manifests.vehicles.files]}};
@@ -100,7 +124,7 @@ if(oldRAF)globalThis.requestAnimationFrame=oldRAF;else delete globalThis.request
 // if a cancelled transition mutates authority, or an uncertain join retries.
 const game=source('game.js');
 const between=(text,start,end)=>{const a=text.indexOf(start),b=text.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return text.slice(a,b);};
-const prepareSource=between(source('engine/free_world.js'),' async prepareSpawn(',' syncClock(').trim().replace(/^async prepareSpawn\(/,'async function prepareSpawn(');
+const prepareSource=between(source('engine/free_world.js'),' async prepareSpawn(',' async prepareResidentGraphics(').trim().replace(/^async prepareSpawn\(/,'async function prepareSpawn(');
 {
  const texture=deferred(),job={promise:texture.promise,status:'loading',controller:new AbortController()},progress=[];
  const view={nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},traffic:{cars:new Map(),step(){}},village:{updateRange(){}},peers:new Map(),models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map([['near:100',job]]),materials:new Map(),updateSky(){},step(){}};
@@ -118,6 +142,26 @@ const prepareSource=between(source('engine/free_world.js'),' async prepareSpawn(
  car.loadStatus='fallback';car.loadError='Original LOD1 unavailable';
  await assert.rejects(prepare.call(view,{position:[0,0,146],needs:{radius:55,cars:[{model:'premium-taxi'}]}}),/Original LOD1 unavailable/);
  assert.deepEqual(loads,[1],'an actual failed traffic model load must remain an actionable error');
+}
+{
+ const position=[0,0,146],vehicles=['taxi','sedan','suv','hatchback','excavator'].map((kind,i)=>({kind,position:[i,0,-140]}));
+ const needs=worldAssetNeeds({spawn:position,vehicles},{fullWorld:true});
+ const cars=new Map(vehicles.map(row=>[row.kind,{row,lod:-1}]));
+ const peers=new Map([-1,-2,-3,1].map(slot=>[slot,{target:{slot},g:{position:{x:0,z:-100},userData:{}}}]));
+ const loads=[],actors=[];
+ const view={nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},
+  traffic:{cars,step(){},load(a,lod,preparing){loads.push([a.row.kind,lod,preparing]);a.lod=lod;a.loadStatus='ready';}},
+  village:{constructionRow:{},modelStatus:{construction:'loading'},modelErrors:{},updateRange(){}},
+  peers,replacePeerDetail(a){actors.push(a.target.slot);a.g.userData.realisticStatus='ready';},
+  models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map(),updateSky(){},step(){}};
+ const prepare=new Function('freeBounds','return ('+prepareSource+');')(b=>({p:b.position,s:[1,1,1]}));
+ const pending=prepare.call(view,{position,needs,blocks:[{texture:'private',position:[0,0,-140]}]});
+ await pause(5);view.village.modelStatus.construction='ready';
+ await pending;
+ assert.deepEqual(loads,vehicles.map(row=>[row.kind,1,true]),'All current vehicles use the serialized preparation path');
+ assert.deepEqual(actors,[-1,-2,-3],'Resident NPCs are promoted while a distant player stays streamed');
+ view.village.modelStatus.construction='error';view.village.modelErrors.construction='Construction unavailable';
+ await assert.rejects(prepare.call(view,{position,needs}),/Construction unavailable/);
 }
 const entrySource=between(game,'async function enterFreeWorld(){','async function leaveFreeWorld(){');
 const recoverySource=between(game,'function recoverWorldTransition(','async function enterFreeWorld(){');

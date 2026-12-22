@@ -26,6 +26,7 @@ import { HotelLobbyView } from './hotel_lobby.js';
 export { villageParts, villageColliders } from './village_damage.js';
 export {terrainHeight,terrainWater} from './free_terrain.js';
 export {vehicleBlocked,nearestVehicle,vehicleCameraPose,vehicleOrbitPose} from './free_traffic.js';
+import {configureAvatarQuality} from './avatar_images.js';
 import {configureModelTextureCompression} from './model_texture_loader.js';
 export {modelTextureStats} from './model_texture_loader.js';
 import {worldPixelRatio,freeSkyState} from './free_world.js';
@@ -49,6 +50,7 @@ export class RoomRenderer {
   constructor(canvas, quality, lighting, status){
     this.quality=quality; this.lighting=lighting; this.status=status;
     this.renderer=new THREE.WebGLRenderer({canvas,antialias:quality==='2k',powerPreference:'high-performance'});
+    configureAvatarQuality(quality);
     configureModelTextureCompression(this.renderer);
     this.worldWarmGeometries=new WeakSet();
     this.worldWarmGeometryObserved=new WeakSet();
@@ -203,13 +205,14 @@ export class RoomRenderer {
   warmWorldTexture(texture){
     this.worldWarmTextures??=new WeakMap();
     this.worldWarmObserved??=new WeakSet();
-    if(this.worldWarmTextures.get(texture)===texture.version)return;
+    if(this.worldWarmTextures.get(texture)===texture.version)return false;
     this.renderer.initTexture(texture);
     this.worldWarmTextures.set(texture,texture.version);
     if(!this.worldWarmObserved.has(texture)){
       this.worldWarmObserved.add(texture);
       texture.addEventListener('dispose',()=>this.worldWarmTextures.delete(texture));
     }
+    return true;
   }
 
   warmWorldGeometryBatch(geometries){
@@ -319,7 +322,7 @@ export class RoomRenderer {
     return job;
   }
 
-  async prepareWorld(scene,{position,target,signal,onProgress=()=>{}}={}){
+  async prepareWorld(scene,{position,target,signal,fullWorld=false,onProgress=()=>{}}={}){
     const check=()=>{if(signal?.aborted)throw new DOMException('Laden abgebrochen','AbortError');};
     const paint=()=>new Promise((resolve,reject)=>{
       let id,timer;const stop=()=>{cancelAnimationFrame(id);clearTimeout(timer);signal?.removeEventListener('abort',cancel);document.removeEventListener('visibilitychange',hidden);};
@@ -331,7 +334,12 @@ export class RoomRenderer {
     check();
     await this.waitForWorldPreparation(signal);check();
     const camera=this.camera.clone(false);camera.position.set(...position);camera.lookAt(...target);
-    camera.far=scene.userData.worldViewFar??this.camera.far;camera.updateProjectionMatrix();camera.updateMatrixWorld(true);scene.updateMatrixWorld(true);
+    camera.far=scene.userData.worldViewFar??this.camera.far;
+    const gameplayProjection={far:camera.far,fov:camera.fov,aspect:camera.aspect};
+    // The full world spans 300x300m. Only the private preparation camera
+    // sees that distance; the actual gameplay camera and fog never change.
+    if(fullWorld){camera.far=450;camera.fov=90;camera.aspect=Math.max(1,camera.aspect);}
+    camera.updateProjectionMatrix();camera.updateMatrixWorld(true);scene.updateMatrixWorld(true);
     this.registerWorldAssetScene(scene);
     // Warm the already-resident entry scene in all horizontal directions.
     // Previously turning away from the initial camera could trigger first
@@ -350,7 +358,7 @@ export class RoomRenderer {
     // This temporary traversal shares the real meshes/materials without
     // cloning a GLB, reparenting it or retaining another scene/texture cache.
     const objects=new THREE.Group();objects.traverse=visit=>{for(const object of visible)visit(object);};
-    onProgress({phase:'Shader werden vorbereitet',detail:'Materialien des Startbereichs',ratio:null});
+    onProgress({phase:'Shader werden vorbereitet',detail:fullWorld?'Materialien der Spielwelt':'Materialien des Startbereichs',ratio:null});
     const compilation=this.renderer.compileAsync(objects,camera,scene);this.worldWarmupPending=compilation;
     compilation.finally(()=>{if(this.worldWarmupPending===compilation)this.worldWarmupPending=null;}).catch(()=>{});
     // Three's in-flight shader check cannot be cancelled. UI cancellation
@@ -362,13 +370,17 @@ export class RoomRenderer {
       for(const value of Object.values(material))if(value?.isTexture)textures.add(value);
       for(const uniform of Object.values(material.uniforms||{}))if(uniform?.value?.isTexture)textures.add(uniform.value);
     }
-    let done=0;
+    // The model queue has already uploaded much of the resident map.
+    // Count those textures for progress without waiting two frames per pair.
+    let done=0,uploads=0;
     for(const texture of textures){
-      check();this.warmWorldTexture(texture);done++;
+      check();if(this.warmWorldTexture(texture))uploads++;
+      done++;
       onProgress({phase:'Texturen werden an die Grafikkarte übertragen',detail:done+' / '+textures.size+' Texturen',ratio:done/textures.size});
-      if(done%2===0)await paint();
+      if(uploads>=2||done%64===0){await paint();uploads=0;}
     }
-    check();onProgress({phase:'Startbereich wird gerendert',detail:'Geometrie und Schatten vorbereiten',ratio:null});
+    const renderPhase=fullWorld?'Spielwelt wird gerendert':'Startbereich wird gerendert';
+    check();onProgress({phase:renderPhase,detail:'Geometrie und Schatten vorbereiten',ratio:null});
     await paint();check();
     const oldTarget=this.renderer.getRenderTarget();
     try{
@@ -378,8 +390,12 @@ export class RoomRenderer {
       for(let i=0;i<directions.length;i++){
         check();camera.lookAt(camera.position.clone().add(directions[i]));camera.updateMatrixWorld(true);
         this.renderer.render(scene,camera);
-        onProgress({phase:'Startbereich wird gerendert',detail:'Blickrichtungen '+(i+1)+' / '+directions.length,ratio:(i+1)/directions.length});
+        onProgress({phase:renderPhase,detail:'Blickrichtungen '+(i+1)+' / '+directions.length,ratio:(i+1)/directions.length});
         if(i+1<directions.length)await paint();
+      }
+      if(fullWorld){
+        Object.assign(camera,gameplayProjection);camera.updateProjectionMatrix();
+        camera.lookAt(...target);camera.updateMatrixWorld(true);
       }
     }finally{this.renderer.setRenderTarget(oldTarget);}
     check();

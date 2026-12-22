@@ -20,9 +20,24 @@ export function compressedModelVariant(record,variants=[]){
  const file=record.file.replace(/-png\.glb$/,'-ktx2.glb');
  return variants.find(row=>row?.file===file&&row.fallback===record.file&&row.sha256===record.source_sha256&&/^[a-f0-9]{64}$/.test(row.sha256)&&Number.isSafeInteger(row.bytes)&&row.bytes>0&&row.bytes<=80*1024*1024)||null;
 }
-function deadline(job,ms,message){
+function deadline(job,ms,message,worker=false){
  let timer;
- return Promise.race([job,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),ms);})]).finally(()=>clearTimeout(timer));
+ const timeout=new Promise((_,reject)=>{
+  const fail=()=>reject(Error(message));
+  if(!worker){timer=setTimeout(fail,ms);return;}
+  // A blocking WebGL compile can prevent delivery of an already finished
+  // worker message. Count responsive time and bound even repeated stalls.
+  const start=performance.now(),interval=Math.min(1000,Math.max(1,ms/4));
+  let last=start,remaining=ms;
+  const tick=()=>{
+   const now=performance.now();
+   remaining-=Math.min(now-last,interval*1.5);last=now;
+   if(remaining<=0||now-start>=ms*3){fail();return;}
+   timer=setTimeout(tick,Math.min(interval,remaining));
+  };
+  timer=setTimeout(tick,interval);
+ });
+ return Promise.race([job,timeout]).finally(()=>clearTimeout(timer));
 }
 async function verifiedBytes(base,record,fetcher,signal){
  if(typeof record.file!=='string'||!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.glb$/.test(record.file)||!Number.isSafeInteger(record.bytes)||record.bytes<20)throw Error('Invalid model manifest record');
@@ -75,7 +90,7 @@ export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalT
      if(expired){disposeLateModel(parsed);throw Error('Late compressed model');}
      return parsed;
     });
-    try{return await deadline(job,timeout,'KTX2 decoder timeout');}
+    try{return await deadline(job,timeout,'KTX2 decoder timeout',true);}
     catch(error){
      expired=true;
      if(!compressedLoader&&active===decoder&&error.message==='KTX2 decoder timeout')disabled=true;

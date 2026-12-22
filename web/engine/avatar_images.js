@@ -57,11 +57,17 @@ export class AvatarImagePool{
  }
 }
 const avatarImages=new AvatarImagePool(),sceneOwners=new WeakMap();
+// The original Rocketbox WebPs are 1024 or 2048 px wide. Setting only
+// resizeWidth keeps the aspect ratio, including the non-square clothing map.
+// The pool key includes the decode settings, so a full-size player texture
+// cannot be replaced by a resident NPC's lower-resolution source.
+let compactAvatars=false;
+export function configureAvatarQuality(quality){compactAvatars=quality==='1k';}
 
 // Keep GLTFLoader's material, sampler, color-space and UV-transform handling.
 // Only its embedded ImageBitmap source loader is replaced for this parse.
 // Other image formats/loaders keep their existing supported fallback path.
-export async function parseAvatar(bytes,pool=avatarImages){
+export async function parseAvatar(bytes,pool=avatarImages,{compact=compactAvatars}={}){
  const owner=pool.owner(),loader=new GLTFLoader();
  loader.register(parser=>{
   const original=parser.loadImageSource.bind(parser);
@@ -71,6 +77,7 @@ export async function parseAvatar(bytes,pool=avatarImages){
       !/^image\/(?:png|jpeg|webp)$/.test(definition.mimeType||''))return original(index,imageLoader);
    if(parser.sourceCache[index])return parser.sourceCache[index].then(texture=>texture.clone());
    const options={...imageLoader.options,colorSpaceConversion:'none'};
+   if(compact&&definition.mimeType==='image/webp')options.resizeWidth=1024;
    const pending=parser.getDependency('bufferView',definition.bufferView)
     .then(buffer=>owner.acquire(buffer,definition.mimeType,options)).then(source=>{
      const texture=new Texture();texture.source=source;texture.needsUpdate=true;

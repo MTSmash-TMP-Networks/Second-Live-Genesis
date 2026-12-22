@@ -1,7 +1,7 @@
 import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
-import { WorldPreloader, WorldLoadingOverlay, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed } from './world-preload.js';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed } from './world-preload.js';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -1609,7 +1609,7 @@ function prepareWorldView(snapshot,needs){
  // Private uploaded models outside the entry area are left to the existing
  // live-world stream after joining. Already loaded originals stay resident.
  const blocks=snapshot.blocks.filter(b=>!b.model&&!b.texture||near(b)||freeView.models.entries.get('block-'+b.id)?.status==='ready');
- const scenery=snapshot.scenery.filter(r=>r.kind!=='construction-site'||boundsDistance(r.bounds,snapshot.spawn)<=needs.radius||freeView.village.constructionRow);
+ const scenery=snapshot.scenery.filter(r=>r.kind!=='construction-site'||boundsDistance(r.bounds,snapshot.spawn)<=needs.publicRadius||freeView.village.constructionRow);
  freeView.setBlocks(blocks,snapshot.revision,loadFreeTexture,loadFreeModel);freeView.village.set(scenery,snapshot.villageRoads||[]);
  const obstacles=blocks.concat(scenery,snapshot.serviceStation?[snapshot.serviceStation]:[],snapshot.hospital?[snapshot.hospital]:[],snapshot.serviceStation?.taxiParking?[snapshot.serviceStation.taxiParking]:[]);
  freeView.setVegetationObstacles(obstacles,snapshot.villageRoads||[]);freeView.setWeatherObstacles([]);
@@ -1633,21 +1633,20 @@ async function prepareFreeWorld(hall){
    await nextPaint(controller.signal);
    const snapshot=await prepareWorldSnapshot(hall,controller.signal);
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
-   // The normal world camera sees out to 125 m on entry. Prepare the
-   // street models in that range before joining, keeping private uploads,
-   // mobile traffic and background downloads on the smaller budget.
-   const publicRadius=mobile?undefined:125;
-   const needs=worldAssetNeeds(snapshot,{publicRadius}),plan=await worldPreloader.plan(snapshot,{signal:controller.signal,publicRadius});
+   const selection=foregroundPreloadOptions(mobile,navigator,modelTextureStats().enabled);
+   const needs=worldAssetNeeds(snapshot,selection),fullWorld=needs.fullWorld;
+   const plan=await worldPreloader.plan(snapshot,{signal:controller.signal,...selection});
    await worldPreloader.download(plan,{signal:controller.signal,onProgress:p=>worldLoading.download(p)});
    checkAbort(controller.signal);worldPreparation.phase='graphics';
-   worldLoading.update({phase:'Startbereich wird aufgebaut',detail:'Originalmodelle und Spielwelt vorbereiten'});
+   worldLoading.update({phase:fullWorld?'Free World wird aufgebaut':'Startbereich wird aufgebaut',detail:fullWorld?'Originalmodelle der gesamten Welt vorbereiten':'Originalmodelle und Spielwelt vorbereiten'});
    await nextPaint(controller.signal);
    await renderer.waitForWorldPreparation(controller.signal);
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
    prepareWorldView(snapshot,needs);
    await freeView.prepareSpawn({position:snapshot.spawn,needs,blocks:snapshot.blocks,signal:controller.signal,onProgress:p=>worldLoading.update(p)});
    const position=snapshot.spawn.map((v,i)=>v+(i===1?1.65:0)),yaw=snapshot.yaw||0;
-   await renderer.prepareWorld(freeView.scene,{position,target:[position[0]-Math.sin(yaw),position[1],position[2]-Math.cos(yaw)],signal:controller.signal,onProgress:p=>worldLoading.update(p)});
+   const prepareGraphics=()=>renderer.prepareWorld(freeView.scene,{position,target:[position[0]-Math.sin(yaw),position[1],position[2]-Math.cos(yaw)],signal:controller.signal,fullWorld,onProgress:p=>worldLoading.update(p)});
+   if(fullWorld)await freeView.prepareResidentGraphics(snapshot.spawn,prepareGraphics);else await prepareGraphics();
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();checkAbort(controller.signal);return;
   }catch(e){
    if(e.name==='AbortError'||lobbyState!==hall||accountProfile!==profile)throw abortError();
@@ -1676,7 +1675,7 @@ async function enterFreeWorld(){
  let joined=false;
  try{
   await prepareFreeWorld(hall);
-  worldPreparation.phase='joining';worldLoading.setCancel(null);worldLoading.update({phase:'Mit der Welt verbinden',detail:'Startbereich bereit · Spielsitzung wird geöffnet'});
+  worldPreparation.phase='joining';worldLoading.setCancel(null);worldLoading.update({phase:'Mit der Welt verbinden',detail:'Welt vorbereitet · Spielsitzung wird geöffnet'});
   // Stop renewals before the authoritative cross-world mutation. A late
   // corridor response must never move a successfully joined player back.
   while(hall.sending)await nextPaint(worldPreparation.controller.signal);
