@@ -1,7 +1,7 @@
 import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
-import { WorldPreloader, WorldLoadingOverlay, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed } from './world-preload.js';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed } from './world-preload.js';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -1609,7 +1609,7 @@ function prepareWorldView(snapshot,needs){
  // Private uploaded models outside the entry area are left to the existing
  // live-world stream after joining. Already loaded originals stay resident.
  const blocks=snapshot.blocks.filter(b=>!b.model&&!b.texture||near(b)||freeView.models.entries.get('block-'+b.id)?.status==='ready');
- const scenery=snapshot.scenery.filter(r=>r.kind!=='construction-site'||boundsDistance(r.bounds,snapshot.spawn)<=needs.radius||freeView.village.constructionRow);
+ const scenery=snapshot.scenery.filter(r=>r.kind!=='construction-site'||boundsDistance(r.bounds,snapshot.spawn)<=needs.publicRadius||freeView.village.constructionRow);
  freeView.setBlocks(blocks,snapshot.revision,loadFreeTexture,loadFreeModel);freeView.village.set(scenery,snapshot.villageRoads||[]);
  const obstacles=blocks.concat(scenery,snapshot.serviceStation?[snapshot.serviceStation]:[],snapshot.hospital?[snapshot.hospital]:[],snapshot.serviceStation?.taxiParking?[snapshot.serviceStation.taxiParking]:[]);
  freeView.setVegetationObstacles(obstacles,snapshot.villageRoads||[]);freeView.setWeatherObstacles([]);
@@ -1633,17 +1633,20 @@ async function prepareFreeWorld(hall){
    await nextPaint(controller.signal);
    const snapshot=await prepareWorldSnapshot(hall,controller.signal);
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
-   const needs=worldAssetNeeds(snapshot),plan=await worldPreloader.plan(snapshot,{signal:controller.signal});
+   const selection=foregroundPreloadOptions(mobile,navigator,modelTextureStats().enabled);
+   const needs=worldAssetNeeds(snapshot,selection),fullWorld=needs.fullWorld;
+   const plan=await worldPreloader.plan(snapshot,{signal:controller.signal,...selection});
    await worldPreloader.download(plan,{signal:controller.signal,onProgress:p=>worldLoading.download(p)});
    checkAbort(controller.signal);worldPreparation.phase='graphics';
-   worldLoading.update({phase:'Startbereich wird aufgebaut',detail:'Originalmodelle und Spielwelt vorbereiten'});
+   worldLoading.update({phase:fullWorld?'Free World wird aufgebaut':'Startbereich wird aufgebaut',detail:fullWorld?'Originalmodelle der gesamten Welt vorbereiten':'Originalmodelle und Spielwelt vorbereiten'});
    await nextPaint(controller.signal);
    await renderer.waitForWorldPreparation(controller.signal);
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
    prepareWorldView(snapshot,needs);
    await freeView.prepareSpawn({position:snapshot.spawn,needs,blocks:snapshot.blocks,signal:controller.signal,onProgress:p=>worldLoading.update(p)});
    const position=snapshot.spawn.map((v,i)=>v+(i===1?1.65:0)),yaw=snapshot.yaw||0;
-   await renderer.prepareWorld(freeView.scene,{position,target:[position[0]-Math.sin(yaw),position[1],position[2]-Math.cos(yaw)],signal:controller.signal,onProgress:p=>worldLoading.update(p)});
+   const prepareGraphics=()=>renderer.prepareWorld(freeView.scene,{position,target:[position[0]-Math.sin(yaw),position[1],position[2]-Math.cos(yaw)],signal:controller.signal,fullWorld,onProgress:p=>worldLoading.update(p)});
+   if(fullWorld)await freeView.prepareResidentGraphics(snapshot.spawn,prepareGraphics);else await prepareGraphics();
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();checkAbort(controller.signal);return;
   }catch(e){
    if(e.name==='AbortError'||lobbyState!==hall||accountProfile!==profile)throw abortError();
@@ -1672,7 +1675,7 @@ async function enterFreeWorld(){
  let joined=false;
  try{
   await prepareFreeWorld(hall);
-  worldPreparation.phase='joining';worldLoading.setCancel(null);worldLoading.update({phase:'Mit der Welt verbinden',detail:'Startbereich bereit · Spielsitzung wird geöffnet'});
+  worldPreparation.phase='joining';worldLoading.setCancel(null);worldLoading.update({phase:'Mit der Welt verbinden',detail:'Welt vorbereitet · Spielsitzung wird geöffnet'});
   // Stop renewals before the authoritative cross-world mutation. A late
   // corridor response must never move a successfully joined player back.
   while(hall.sending)await nextPaint(worldPreparation.controller.signal);
@@ -2719,7 +2722,7 @@ function updateMinimap(now,vr=false){
 class FramePacer{
  constructor(){
   this.mode=null;this.limit=null;this.nextAt=0;this.last=null;this.rawMs=0;this.rendered=0;this.skipped=0;
-  this.lastTick=null;this.displaySamples=[];this.displayHz=60;this.displayRate=60;this.effectiveRate=60;
+  this.lastTick=null;this.displaySamples=[];this.displayHz=60;this.displayRate=60;this.displayDivisor=1;this.effectiveRate=60;
  }
  observeDisplay(now){
   const delta=this.lastTick===null?null:now-this.lastTick;this.lastTick=now;
@@ -2735,18 +2738,23 @@ class FramePacer{
   this.displayHz=hz;
   // Use an integer display refresh divisor: e.g. 144 -> 72 fps, 120 -> 60,
   // 165 -> 82.5. A strict 60 fps gate on 144 Hz alternates 13.9/20.8 ms.
-  const rate=hz/Math.max(1,Math.round(hz/75));
-  if(Math.abs(rate-this.displayRate)>.75)this.displayRate=rate;
+  const divisor=Math.max(1,Math.round(hz/75));
+  // Avoid hopping between two divisors near a rounding boundary.
+  if(Math.abs(hz/75-this.displayDivisor)>.53)this.displayDivisor=divisor;
+  this.displayRate=hz/this.displayDivisor;
  }
  allow(now,mode,limit){
   this.observeDisplay(now);
   const rate=limit===-1?this.displayRate:limit;
-  const changed=mode!==this.mode||limit!==this.limit||Math.abs(rate-this.effectiveRate)>.75;
-  if(changed){this.mode=mode;this.limit=limit;this.effectiveRate=rate;this.nextAt=now;this.last=null;}
+  if(mode!==this.mode||limit!==this.limit){this.mode=mode;this.limit=limit;this.nextAt=now;this.last=null;}
+  this.effectiveRate=rate;
   if(mode==='hidden'){this.skipped++;return false;}
-  // In display-sync mode the browser already paces a normal-refresh
-  // monitor. A second software deadline can skip a legitimate callback.
-  const paced=rate>0&&(limit!==-1||this.displayHz>75);
+  // AUTO counts actual refresh intervals since presentation. A slightly
+  // early rAF is still the correct tick. A dropped callback counts too,
+  // so a late frame never incurs another wait or a catch-up burst.
+  if(limit===-1&&this.displayDivisor>1&&this.last!==null&&
+     Math.round((now-this.last)*this.displayHz/1000)<this.displayDivisor){this.skipped++;return false;}
+  const paced=rate>0&&limit!==-1;
   if(paced&&now+.5<this.nextAt){this.skipped++;return false;}
   this.rawMs=this.last===null?Math.min(1000/(rate||60),1000/60):Math.max(0,now-this.last);
   this.last=now;this.rendered++;

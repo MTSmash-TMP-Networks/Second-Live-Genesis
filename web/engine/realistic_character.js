@@ -130,9 +130,11 @@ async function acquireVillageTemplate(entry){
  if(!item){
   item={file:entry.file,users:0,used:++templateClock,gltf:null,resources:null};
   villageTemplates.set(entry.file,item);
-  // One decoded GLB per identity, including simultaneous subscribers.
+  // Keep the resident crowd at 1K even on desktop. Decoding the complete
+  // 2K wardrobe for each identity can exhaust the tab during map warm-up.
+  // Custom models retain their authored dimensions.
   item.promise=requestModel(entry,{disposed:false})
-   .then(bytes=>parseAvatar(bytes.slice(0)))
+   .then(bytes=>parseAvatar(bytes.slice(0),undefined,{compact:!entry.customNpc}))
    .then(gltf=>{item.gltf=gltf;item.resources=sceneResources(gltf.scene);return gltf;})
    .catch(error=>{if(villageTemplates.get(entry.file)===item)villageTemplates.delete(entry.file);throw error;});
  }

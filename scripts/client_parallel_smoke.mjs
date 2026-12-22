@@ -196,5 +196,39 @@ console.log('Exact NPC repair, conversation, hit/limp, seat, weapon palm/finger 
  const fallback=await loadVerifiedModel('/assets/polyhaven/service-models/',record,[variant],{fetcher,loader:{parseAsync:parse},compressedLoader:{parseAsync:async()=>{throw Error('Unsupported texture');}}});
  assert.equal(fallback.scene.userData.textureMode,'PNG');
  assert.deepEqual(urls.map(url=>url.includes('-ktx2.glb')),[true,false]);
+ // Downloads can finish concurrently. A queued file must not start a
+ // second decode or inherit time already spent decoding the first one.
+ let release,started;
+ const hold=new Promise(resolve=>release=resolve),busy=new Promise(resolve=>started=resolve);
+ const first=loadVerifiedModel('/assets/polyhaven/a/',record,[variant],{
+  fetcher,loader:{parseAsync:parse},compressedLoader:{parseAsync:async()=>{started();await hold;return parse();}}
+ });
+ await busy;
+ let parsed=false;
+ const second=loadVerifiedModel('/assets/polyhaven/b/',record,[variant],{
+  fetcher,loader:{parseAsync:parse},timeout:25,compressedLoader:{parseAsync:async()=>{parsed=true;return parse();}}
+ });
+ await new Promise(resolve=>setTimeout(resolve,50));
+ assert.equal(parsed,false);
+ release();
+ for(const model of await Promise.all([first,second]))assert.equal(model.scene.userData.textureMode,'KTX2');
+ // A worker response may be queued while a WebGL call blocks the UI.
+ // The nominal timer runs first after the stall. It must leave the
+ // already-finished response an opportunity to reach the application.
+ const delayed=await loadVerifiedModel('/assets/polyhaven/stall/',record,[variant],{
+  fetcher,loader:{parseAsync:parse},timeout:80,compressedLoader:{parseAsync:()=>new Promise(resolve=>{
+   setTimeout(()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,110),0);
+   setTimeout(()=>resolve(parse()),90);
+  })}
+ });
+ assert.equal(delayed.scene.userData.textureMode,'KTX2');
+ const hung=await loadVerifiedModel('/assets/polyhaven/c/',record,[variant],{
+  fetcher,loader:{parseAsync:parse},timeout:25,compressedLoader:{parseAsync:()=>new Promise(()=>{})}
+ });
+ assert.equal(hung.scene.userData.textureMode,'PNG');
+ const resumed=await loadVerifiedModel('/assets/polyhaven/d/',record,[variant],{
+  fetcher,loader:{parseAsync:parse},compressedLoader:{parseAsync:parse}
+ });
+ assert.equal(resumed.scene.userData.textureMode,'KTX2');
 }
 console.log('World model compressed selection, original identity and PNG fallback passed.');

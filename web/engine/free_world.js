@@ -351,10 +351,9 @@ export class FreeWorldView{
   this.detailAt=-Infinity;this.lastSunShadow=-Infinity;
  }
  async prepareSpawn({position=layout.spawn,needs,blocks=[],signal,onProgress=()=>{}}={}){
-  // Use the live view and its existing GLB/template owners. Await only
-  // shared surface assets and the immediate entry area, never every town
-  // building, resident or moving vehicle in the 300 m world.
-  const player={x:position[0],y:position[1],z:position[2]},radius=needs?.radius??55;
+  // Both entry modes share the live scene and existing template owners.
+  // Private models and textures always use the local radius.
+  const player={x:position[0],y:position[1],z:position[2]},radius=needs?.radius??55,fullWorld=!!needs?.fullWorld;
   const aborted=()=>{if(signal?.aborted)throw new DOMException('Laden abgebrochen','AbortError');};
   const tasks=[],observe=(label,status,error,retryable=false)=>tasks.push({label,status,error,retryable});
   const promise=(label,job)=>{const entry={value:'loading',error:null};Promise.resolve(job).then(()=>entry.value='ready',e=>{entry.value='error';entry.error=e;});observe(label,()=>entry.value,()=>entry.error);};
@@ -371,9 +370,11 @@ export class FreeWorldView{
   }
   const distance=a=>Math.hypot(a.row.position[0]-player.x,a.row.position[2]-player.z);
   const carNames=new Set((needs?.cars||[]).map(c=>c.model));
-  const cars=[...this.traffic.cars.values()].filter(a=>distance(a)<=radius&&carNames.has(a.row.assetModel||a.row.kind)).sort((a,b)=>distance(a)-distance(b)).slice(0,3);
-  // Entry is not a cockpit inspection: preload the same original LOD1
-  // used by normal traffic, not three unnecessarily heavyweight LOD0s.
+  const publicRadius=needs?.publicRadius??radius;
+  const cars=[...this.traffic.cars.values()].filter(a=>distance(a)<=publicRadius&&
+   (carNames.has(a.row.assetModel||a.row.kind)||(fullWorld&&a.row.kind==='excavator')))
+   .sort((a,b)=>distance(a)-distance(b)).slice(0,fullWorld?Infinity:3);
+  // Normal traffic uses LOD1. Keep a better original when it is resident.
   const carReady=a=>a.loadStatus==='ready'&&a.lod>=0&&a.lod<=1;
   for(const a of cars){
    const wanted=(a.row.assetModel||a.row.kind)+':1';
@@ -381,8 +382,12 @@ export class FreeWorldView{
   }
   // Existing shared avatars are promoted in place. The normal distance
   // scheduler retains all other actors and continues streaming after entry.
-  const actors=[...this.peers.values()].filter(a=>!a.target.dead&&Math.hypot(a.g.position.x-player.x,a.g.position.z-player.z)<=24).sort((a,b)=>a.g.position.distanceToSquared(new THREE.Vector3(player.x,player.y,player.z))-b.g.position.distanceToSquared(new THREE.Vector3(player.x,player.y,player.z))).slice(0,2);
-  for(const a of actors)observe('Person im Startbereich',()=>a.g.userData.realisticStatus==='ready'?'ready':a.g.userData.realisticStatus==='fallback'?'error':'loading',()=>a.g.userData.realisticError);
+  const actorDistance=a=>Math.hypot(a.g.position.x-player.x,a.g.position.z-player.z);
+  const actors=[...this.peers.values()].filter(a=>!a.target.dead&&
+   ((fullWorld&&a.target.slot<0)||actorDistance(a)<=24))
+   .sort((a,b)=>actorDistance(a)-actorDistance(b)).slice(0,fullWorld?43:2);
+  if(fullWorld&&this.village.constructionRow)observe('Baustelle',()=>this.village.modelStatus.construction,()=>this.village.modelErrors.construction);
+  for(const a of actors)observe(fullWorld?'Person in der Welt':'Person im Startbereich',()=>a.g.userData.realisticStatus==='ready'?'ready':a.g.userData.realisticStatus==='fallback'?'error':'loading',()=>a.g.userData.realisticError);
   for(const [id,e] of this.models.entries){
    const block=this.modelRefs.get(id);if(!block)continue;const {p,s}=freeBounds(block);
    if(Math.hypot(Math.max(0,Math.abs(p[0]-player.x)-s[0]/2),Math.max(0,Math.abs(p[2]-player.z)-s[2]/2))<=radius){
@@ -406,10 +411,10 @@ export class FreeWorldView{
    const failed=tasks.find(t=>['fallback','error','profile-mismatch','degraded'].some(v=>String(t.status()).startsWith(v)));
    if(failed){const error=Error(failed.label+': '+(failed.error()||'Originalmodell konnte nicht vorbereitet werden.'));error.preloadRetryable=failed.retryable;throw error;}
    const ready=tasks.filter(t=>String(t.status()).startsWith('ready')||t.status()==='legacy').length;
-   onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+' Komponenten im Startbereich',ratio:tasks.length?ready/tasks.length:1});
+   onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+(fullWorld?' Komponenten in der Welt':' Komponenten im Startbereich'),ratio:tasks.length?ready/tasks.length:1});
    if(ready===tasks.length)break;
-   if(now-started>120000)throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
-   const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1);
+   if(now-started>(fullWorld?300000:120000))throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
+   const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1,true);
    if(!actors.some(a=>a.g.userData.realisticStatus==='loading')){const a=actors.find(a=>a.g.userData.realisticStatus!=='ready');if(a)this.replacePeerDetail(a,true);}
    // Preserve the full renderer profile. These calls prepare visibility and
    // shader state around the spawn; they do not advance a player session.
@@ -420,6 +425,27 @@ export class FreeWorldView{
    });
   }
   aborted();this.updateSky(performance.now(),player,false);this.traffic.step(0,player,null,true,this.trafficNight,performance.now(),false);this.step(0,player,null,false);
+ }
+ async prepareResidentGraphics(position,prepare){
+  // World membership and actor identity are not changed by warm-up. Temporarily
+  // expose only resident actors/buildings, not hidden damage pieces or props.
+  const player={x:position[0],y:position[1],z:position[2]},restore=[];
+  const expose=root=>{
+   if(!root)return;
+   const parent=root.parent,visible=root.visible;
+   restore.push(()=>{root.visible=visible;if(parent!==root.parent){root.removeFromParent();parent?.add(root);}});
+   if(!parent)this.scene.add(root);
+   root.visible=true;
+  };
+  try{
+   this.village.updateRange(player,430);
+   for(const a of this.traffic.cars.values())expose(a.root);
+   for(const a of this.peers.values())if(!a.target.dead)expose(a.g);
+   await prepare();
+  }finally{
+   for(let i=restore.length-1;i>=0;i--)restore[i]();
+   this.village.updateRange(player,this.viewRange?.radius||125);
+  }
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
  setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.terrain=doc;this.traffic.terrain=doc;this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.nature.set(doc,visual);this.weather.terrain=doc;this.village.setTerrain(doc);}

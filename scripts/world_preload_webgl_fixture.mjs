@@ -2,7 +2,10 @@
 // constructing a hotel or downloading its asset bank. No production API shim.
 import * as THREE from 'three';
 import {RoomRenderer} from '../web/engine/renderer.js';
+import {FreeWorldView} from '../web/engine/free_world.js';
 import {prepareVehicleBatches,restoreVehicleBatches} from '../web/engine/free_traffic.js';
+import {loadVerifiedModel} from '../web/engine/model_texture_loader.js';
+import {roadTiles} from '../web/engine/free_nature.js';
 
 const require=(ok,message)=>{if(!ok)throw Error(message);};
 export async function verifyWorldPreparation(){
@@ -37,6 +40,8 @@ export async function verifyWorldPreparation(){
  const hiddenMap=texture('Hidden map',[255,0,255,255]),farMap=texture('Offscreen map',[0,255,0,255]);
  const hidden=mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:hiddenMap}),[0,0,1]);hidden.visible=false;
  mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:farMap}),[10000,0,0]);
+ const residentMap=texture('Distant resident map',[29,97,53,255]);
+ mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:residentMap}),[0,0,-240]);
  scene.add(new THREE.AmbientLight(0xffffff,.5));
  const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(2,4,3);sun.castShadow=true;sun.shadow.mapSize.set(128,128);scene.add(sun);
  const room=Object.create(RoomRenderer.prototype);Object.assign(room,{renderer,camera,scene,quality:'2k',worldWarmupPending:null});
@@ -80,6 +85,31 @@ export async function verifyWorldPreparation(){
   require(expected.every((value,i)=>Math.abs(pixel[i]-value)<=3)&&pixel[3]===255,'The actual first frame must retain the original texture color: '+[...pixel]);
   require(corner[0]+corner[1]+corner[2]<3,'The rendered scene background must be visible outside the fixture meshes');
   require(gl.getError()===gl.NO_ERROR,'Warm-up produced a WebGL runtime error');
+  require(!uploaded.has(residentMap),'Local preload must leave distant originals alone');
+  const resident=new THREE.Group(),parked=new THREE.Group(),ranges=[];
+  resident.visible=false;parked.visible=false;scene.add(parked);
+  const view=Object.assign(Object.create(FreeWorldView.prototype),{
+   scene,viewRange:{radius:80},village:{updateRange(_player,radius){ranges.push(radius);}},
+   traffic:{cars:new Map([[1,{root:parked}]])},peers:new Map([[-1,{target:{dead:false},g:resident}]])
+  });
+  const restored=()=>!parked.visible&&parked.parent===scene&&!resident.visible&&!resident.parent&&
+   ranges.slice(-2).join(',')==='430,80'&&renderer.getRenderTarget()===oldTarget&&settings()===before;
+  const fullProgress=[];
+  await view.prepareResidentGraphics([0,0,5],async()=>{
+   require(parked.visible&&resident.visible&&resident.parent===scene,'Whole-map warm-up must include detached NPCs and cars');
+   await room.prepareWorld(scene,{position:[0,0,5],target:[0,0,0],fullWorld:true,onProgress:row=>fullProgress.push(row)});
+  });
+  require(uploaded.has(residentMap)&&!uploaded.has(hiddenMap)&&!uploaded.has(farMap),'Whole-map mode must warm distant world models only');
+  require(fullProgress.at(-1).detail==='Blickrichtungen 6 / 6'&&restored(),'World preparation must restore gameplay visibility, projection and target');
+  const controller=new AbortController();let cancelled=false;
+  try{
+   await view.prepareResidentGraphics([0,0,5],()=>room.prepareWorld(scene,{
+    position:[0,0,5],target:[0,0,0],fullWorld:true,signal:controller.signal,
+    onProgress:row=>{if(row.detail==='Blickrichtungen 1 / 6')controller.abort();}
+   }));
+  }catch(error){if(error.name!=='AbortError')throw error;cancelled=true;}
+  require(cancelled&&restored()&&gl.getError()===gl.NO_ERROR,'Cancellation must also restore the scene and release the target');
+  scene.remove(parked);
   // Fresh geometry, never rendered by the real scene: the streaming
   // preparation must allocate GPU buffers without touching its draw range.
   const lateGeometry=new THREE.BoxGeometry(1,1,1);
@@ -114,6 +144,38 @@ export async function verifyWorldPreparation(){
   renderer.render(trafficScene,trafficCamera);
   require(a.visible&&b.visible&&a.geometry===bodyGeometry&&b.geometry===bodyGeometry,'Damage fallback must restore original geometry');
   require(renderer.info.render.calls===beforeCalls&&renderer.info.render.triangles===beforeTriangles,'Restored originals must render identically');
+  // A single pane of transmissive glass used to redraw all three opaque
+  // vehicle meshes. Use a real renderer, including Three's transmission pass.
+  const glass=new THREE.MeshPhysicalMaterial({color:0x335566,transmission:1,roughness:.16});
+  materials.push(glass);
+  const pane=new THREE.Mesh(bodyGeometry,glass);pane.position.y=.6;trafficScene.add(pane);
+  renderer.render(trafficScene,trafficCamera);
+  require(renderer.info.render.calls>beforeCalls+1,'Reference pane must trigger extra draws');
+  const raw=new ArrayBuffer(24);new DataView(raw).setUint32(0,0x46546c67,true);
+  const options={fetcher:async()=>new Response(raw),loader:{parseAsync:async()=>({scene:trafficScene})}};
+  const record={file:'test-png.glb',bytes:24};
+  await loadVerifiedModel('/assets/polyhaven/door/',record,[],options);
+  require(glass.transmission===1,'Room materials must remain unchanged');
+  await loadVerifiedModel('/assets/polyhaven/premium-vehicles/',record,[],options);
+  renderer.render(trafficScene,trafficCamera);
+  require(glass.transparent&&!glass.depthWrite&&glass.opacity>0&&glass.opacity<1&&glass.roughness===.16,'Street glass must retain a visible tint and finish');
+  require(renderer.info.render.calls===beforeCalls+1,'Street glass must add only its own draw');
+  require(renderer.info.render.triangles===beforeTriangles+bodyGeometry.index.count/3,'No vehicle geometry was removed');
+  const road=new THREE.PlaneGeometry(300,8,600,6).rotateX(-Math.PI/2);
+  const tiles=roadTiles(road);geometry.push(road,...tiles);
+  require(tiles.length>1,'Long roads must be individually culled');
+  const actual=[],vertex=new THREE.Vector3();
+  for(const tile of tiles){
+   require(tile.attributes.normal===road.attributes.normal&&tile.attributes.uv===road.attributes.uv,'Unbroken shading across boundaries');
+   const ids=tile.index.array;
+   for(let i=0;i<ids.length;i+=3){
+    actual.push(ids[i]+','+ids[i+1]+','+ids[i+2]);
+    for(let k=i;k<i+3;k++)require(tile.boundingBox.containsPoint(vertex.fromBufferAttribute(tile.attributes.position,ids[k])),'Conservative bounds');
+   }
+  }
+  const original=[];
+  for(let i=0;i<road.index.count;i+=3)original.push(road.index.array.slice(i,i+3).join(','));
+  require(actual.sort().join('|')===original.sort().join('|'),'Tiling must keep every triangle, winding and multiplicity');
   return {three:THREE.REVISION,webgl2:true,programs:renderer.info.programs.length,visibleTextures:uploaded.size,textureProgress:progress.filter(row=>row.phase==='Texturen werden an die Grafikkarte übertragen'&&Number.isFinite(row.ratio)).map(row=>({ratio:row.ratio,uploaded:row.uploaded})),pixel:[...pixel],expected,qualityUnchanged:true,identityUnchanged:true,targetRestored:true};
  }finally{
   renderer.setRenderTarget(null);room.worldGeometryWarmup?.material.dispose();room.worldGeometryWarmup?.target.dispose();oldTarget.dispose();for(const item of geometry)item.dispose();for(const item of materials)item.dispose();for(const item of textures)item.dispose();sun.shadow.map?.dispose();renderer.dispose();renderer.domElement.remove();

@@ -170,11 +170,17 @@ def pinned(out,name,spec):
 
 def optional(out,name,author,sid):
     error='No public preview'
-    try:
-        for url in preview_urls(author,sid):
-            try:return store(out,name,author,sid,fetch(url),url)
-            except Exception as e:error=str(e)[:160]
-    except Exception as e:error=str(e)[:160]
+    # A transient CDN timeout on an impact otherwise aborts the whole
+    # installation, even when both mandatory engine sounds are available.
+    for attempt in range(3 if name in IMPACTS else 1):
+        try:
+            for url in preview_urls(author,sid):
+                try:return store(out,name,author,sid,fetch(url),url)
+                except Exception as e:error=str(e)[:160]
+        except ValueError as e:
+            error=str(e)[:160]
+            break
+        except Exception as e:error=str(e)[:160]
     print('Recorded source unavailable:',name,error,flush=True)
     return None
 

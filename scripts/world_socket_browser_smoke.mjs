@@ -26,7 +26,7 @@ export async function createHarness(config){
  const request=worldTransport.request.bind(worldTransport);
  worldTransport.request=async(data,...args)=>{
   const record={at:performance.now(),action:data.action,position:data.position,trailFirst:data.walkTrail?.[0]};events.push(record);
-  try{const result=await request(data,...args);Object.assign(record,{end:performance.now(),corrected:result.corrected,reason:result.correctionReason,accepted:result.position,sync:result.positionSyncTime});return result;}
+  try{const result=await request(data,...args);Object.assign(record,{end:performance.now(),mode:worldTransport.mode,corrected:result.corrected,reason:result.correctionReason,accepted:result.position,sync:result.positionSyncTime});return result;}
   catch(error){errors.push({at:performance.now(),message:error.message});throw error;}
  };
  const freeState={lease:config.lease,life:config.life,vehicle:null,vehicleRole:null,seat:null,revision:-1,blocks:[],scenery:[],peers:[],vehicles:[],lastOK:performance.now(),editing:false};
@@ -136,7 +136,7 @@ try{
   const duplicate=await transport.request({...data,driveSeq:9,drive:[-1,-1]},headers);
   return {applied,duplicate};
  },drive);
- assert.deepEqual(input.applied,{applied:true,driveAck:10});assert.deepEqual(input.duplicate,{applied:false,driveAck:10});
+ assert.deepEqual(input.applied,{applied:true,driveAck:10,shotEvents:[],shotCursor:0});assert.deepEqual(input.duplicate,{applied:false,driveAck:10,shotEvents:[],shotCursor:0});
  stats=await command('stats');assert.equal(stats.frames.filter(r=>r.kind==='control').length,2);assert.ok(stats.frames.filter(r=>r.kind==='control').every(r=>r.bytes<160),'steering acknowledgements contain no world snapshot');assert.equal(stats.http,0);
  await command('walk');await page.evaluate(()=>globalThis.fixtureUpdate());
  await command('drop',{action:'pulse'});
@@ -273,17 +273,21 @@ try{
  await command('simulation',{enabled:false});
  for(const [label,runs] of [['ordinary',ordinaryWalk],['delayed',delayedWalk]])for(const run of runs){
   assert.equal(run.online,2,label+' walk has two real members');
-  assert.equal(run.mode,'Worker · WebSocket Δ');
+  // The last request can finish on either socket. Check both channels.
+  assert.ok(run.events.some(e=>e.action==='walk_sync'&&e.mode==='Schnellkanal · WebSocket Δ'));
+  assert.ok(run.events.some(e=>e.action==='observe'&&e.mode==='Worker · WebSocket Δ'));
   assert.deepEqual(run.errors,[],label+' walk has no transport errors');
   assert.equal(run.corrections,0,label+' physically valid walk has no false authoritative corrections: '+JSON.stringify(run.events.filter(row=>row.corrected)));
   assert.ok(run.distance>2,label+' browser actually moves');
   assert.ok(Math.abs(run.progress-run.distance)<.001,label+' authoritative replies do not undo valid local movement');
  }
  for(const run of delayedWalk){
-  assert.ok(run.events.some(row=>row.action==='walk_sync'&&row.end-row.at>=300),'a walking sample really waits behind a slow observe');
+  const slow=run.events.filter(e=>e.action==='observe'&&e.end-e.at>=300);
+  assert.ok(slow.some(snapshot=>run.events.some(e=>e.action==='walk_sync'&&e.at>=snapshot.at&&e.end<snapshot.end)),
+   'movement acknowledgements overtake a delayed world snapshot');
   assert.ok(run.events.filter(row=>row.action==='observe').length>=2,'multiple delayed snapshots exercise sustained walking');
  }
- assert.deepEqual(walkingSockets,[{opened:1,closed:0},{opened:1,closed:0}],'walking retains both connections without a hidden reconnect loop');
+ assert.deepEqual(walkingSockets,[{opened:2,closed:0},{opened:2,closed:0}],'both players retain their snapshot and control sockets without reconnecting');
  for(const walker of walkers)await walker.page.evaluate(()=>globalThis.walkHarness.close());
  await peerContext.close();await command('walk_peer_stop');
  console.log('Two-client walking: normal 3.4 m/s motion, delayed 400 ms observe replies, zero false corrections or disconnects and no lost local progress passed.');

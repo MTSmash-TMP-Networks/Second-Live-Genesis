@@ -4,11 +4,11 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
 
-let decoder=null,rendererRef=null,disabled=false;
+let decoder=null,rendererRef=null,disabled=false,decodeQueue=Promise.resolve();
 const failures=new Map(),loaded=new Map();
 export function configureModelTextureCompression(renderer){
  if(typeof window==='undefined'||rendererRef===renderer)return;
- decoder?.dispose();decoder=null;rendererRef=renderer;disabled=false;failures.clear();loaded.clear();
+ decoder?.dispose();decoder=null;rendererRef=renderer;disabled=false;decodeQueue=Promise.resolve();failures.clear();loaded.clear();
  if(typeof Worker==='undefined'||typeof WebAssembly==='undefined')return;
  try{
   const supported=['WEBGL_compressed_texture_astc','WEBGL_compressed_texture_etc','WEBGL_compressed_texture_s3tc','EXT_texture_compression_bptc'].some(key=>renderer.extensions.has(key));
@@ -20,9 +20,24 @@ export function compressedModelVariant(record,variants=[]){
  const file=record.file.replace(/-png\.glb$/,'-ktx2.glb');
  return variants.find(row=>row?.file===file&&row.fallback===record.file&&row.sha256===record.source_sha256&&/^[a-f0-9]{64}$/.test(row.sha256)&&Number.isSafeInteger(row.bytes)&&row.bytes>0&&row.bytes<=80*1024*1024)||null;
 }
-function deadline(job,ms){
+function deadline(job,ms,message,worker=false){
  let timer;
- return Promise.race([job,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('KTX2 decoder timeout')),ms);})]).finally(()=>clearTimeout(timer));
+ const timeout=new Promise((_,reject)=>{
+  const fail=()=>reject(Error(message));
+  if(!worker){timer=setTimeout(fail,ms);return;}
+  // A blocking WebGL compile can prevent delivery of an already finished
+  // worker message. Count responsive time and bound even repeated stalls.
+  const start=performance.now(),interval=Math.min(1000,Math.max(1,ms/4));
+  let last=start,remaining=ms;
+  const tick=()=>{
+   const now=performance.now();
+   remaining-=Math.min(now-last,interval*1.5);last=now;
+   if(remaining<=0||now-start>=ms*3){fail();return;}
+   timer=setTimeout(tick,Math.min(interval,remaining));
+  };
+  timer=setTimeout(tick,interval);
+ });
+ return Promise.race([job,timeout]).finally(()=>clearTimeout(timer));
 }
 async function verifiedBytes(base,record,fetcher,signal){
  if(typeof record.file!=='string'||!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.glb$/.test(record.file)||!Number.isSafeInteger(record.bytes)||record.bytes<20)throw Error('Invalid model manifest record');
@@ -37,6 +52,26 @@ function disposeLateModel(gltf){
  gltf?.scene?.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of o.material?(Array.isArray(o.material)?o.material:[o.material]):[]){resources.add(m);for(const v of Object.values(m))if(v?.isTexture)resources.add(v);}});
  for(const item of resources)item.dispose?.();
 }
+// In Three.js a single visible transmissive pane renders the entire opaque
+// scene into a second framebuffer. Use tinted, reflective alpha glass for
+// the thin panes and light lenses in the original street models. Do this
+// before cloning or batching, for both texture formats. Room assets retain
+// their authored refraction.
+function prepareStreetGlass(scene){
+ scene?.traverse?.(node=>{
+  if(!node.isMesh)return;
+  for(const m of Array.isArray(node.material)?node.material:[node.material]){
+   if(!m?.isMeshPhysicalMaterial||!(m.transmission>0))continue;
+   const tint=Math.max(m.color.r,m.color.g,m.color.b);
+   m.opacity*=1-m.transmission*(.62+.23*tint);
+   m.transmission=0;
+   m.transparent=true;
+   m.depthWrite=false;
+   m.forceSinglePass=true;
+   m.needsUpdate=true;
+  }
+ });
+}
 export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalThis.fetch,loader=null,compressedLoader=null,timeout=12000}={}){
  const variant=compressedModelVariant(record,variants),key=base+record.file;
  let gltf=null,textureMode='PNG';
@@ -44,17 +79,29 @@ export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalT
  if(variant&&active&&!failures.has(base+variant.file)){
   const controller=new AbortController();let expired=false;
   try{
-   const job=(async()=>{
-    const bytes=await verifiedBytes(base,variant,fetcher,controller.signal);
-    const parsed=await (compressedLoader?compressedLoader.parseAsync(bytes,''):new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setKTX2Loader(active).parseAsync(bytes,''));
-    if(expired){disposeLateModel(parsed);throw Error('Late compressed model');}
-    return parsed;
-   })();
-   gltf=await deadline(job,timeout);textureMode='KTX2';
+   // Fetch in parallel. There is only one Basis worker, so time each
+   // decode from the moment it starts, not from the start of the entire
+   // hospital download. A network timeout must not disable the decoder.
+   const bytes=await deadline(verifiedBytes(base,variant,fetcher,controller.signal),timeout,'KTX2 download timeout');
+   const decode=async()=>{
+    if(!compressedLoader&&(active!==decoder||disabled))throw Error('KTX2 worker unavailable');
+    const parser=compressedLoader||new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setKTX2Loader(active);
+    const job=parser.parseAsync(bytes,'').then(parsed=>{
+     if(expired){disposeLateModel(parsed);throw Error('Late compressed model');}
+     return parsed;
+    });
+    try{return await deadline(job,timeout,'KTX2 decoder timeout',true);}
+    catch(error){
+     expired=true;
+     if(!compressedLoader&&active===decoder&&error.message==='KTX2 decoder timeout')disabled=true;
+     throw error;
+    }
+   };
+   const pending=decodeQueue.then(decode);
+   decodeQueue=pending.then(()=>{},()=>{});
+   gltf=await pending;textureMode='KTX2';
   }catch(error){
    expired=true;controller.abort();failures.set(base+variant.file,String(error?.message||error));
-   // A hung worker cannot block the rest of the world-loading queue.
-   if(!compressedLoader&&String(error?.message||error).includes('decoder timeout'))disabled=true;
    console.warn('Model KTX2 fallback:',variant.file,error.message||error);
   }
  }
@@ -62,6 +109,7 @@ export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalT
   const bytes=await verifiedBytes(base,record,fetcher);
   gltf=await (loader||new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)).parseAsync(bytes,'');
  }
+ if(/^\/assets\/polyhaven\/(?:premium-vehicles|vehicles|service-models|world-models)\/$/.test(base))prepareStreetGlass(gltf.scene);
  if(gltf.scene)gltf.scene.userData.textureMode=textureMode;
  loaded.set(key,textureMode);return gltf;
 }

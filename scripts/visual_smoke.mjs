@@ -1182,11 +1182,13 @@ import {roadStations,roadGeometry,NatureSurface,roadTrailMask} from './free_natu
  const flat=new THREE.PlaneGeometry(300,300),ground=new THREE.Mesh(flat,new THREE.MeshStandardMaterial({map:tex}));root.add(ground);
  const nature=new NatureSurface(root,ground,{});
  nature.set(doc);
- assert.equal(nature.details.children.filter(m=>m.name.startsWith('Country roads /')).length,3);
+ const tiles=nature.details.children.filter(m=>m.name.startsWith('Country roads /'));
+ assert.deepEqual(new Set(tiles.map(m=>m.name)),new Set(['Country roads / shoulder','Country roads / asphalt','Country roads / paint']));
+ assert.ok(tiles.length>3&&tiles.every(m=>m.geometry.boundingSphere?.radius>0),'Road tiles have local culling bounds');
  nature.update(1000,1,{rain:1,storm:.5},new THREE.Color(0xabccee),new THREE.Vector3(0,1,0));
  assert.ok(nature.roadMaterials.asphalt.roughness<.6);
  nature.clear();assert.equal(nature.details.children.length,0);assert.equal(ground.geometry,flat);
- nature.set(doc);assert.equal(nature.details.children.length,3);nature.clear();
+ nature.set(doc);assert.equal(nature.details.children.length,tiles.length);nature.clear();
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 

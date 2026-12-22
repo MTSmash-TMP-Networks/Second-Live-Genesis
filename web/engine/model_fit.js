@@ -455,7 +455,9 @@ export function prepareModernVillageKit(raw,record){
  const leaf=raw.getObjectByName(spec.door),floor=raw.getObjectByName(spec.floor);
  if(!leaf?.isMesh||!floor?.isMesh)throw Error('Original entrance/floor missing: '+id);
  const b=visibleModelBounds(leaf),size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
- if(size.x<.75||size.x>2.2||size.y<1.8||size.y>2.6||size.z>.16)throw Error('Unexpected modern original door envelope: '+id);
+ // HouseEntry_Door includes the raised outer panel (165 mm overall).
+ const maxDepth=id==='house-suburban-a-kit'?.166:.16;
+ if(size.x<.75||size.x>2.2||size.y<1.8||size.y>2.6||size.z>maxDepth)throw Error('Unexpected modern original door envelope: '+id);
  if(shop){
   const frames=splitOriginalDoorMesh(raw,'CVS_DoorLeaves',center.x);
   const glass=splitOriginalDoorMesh(raw,'CVS_DoorGlass',center.x);

@@ -16,6 +16,34 @@ function sizeFor(kind,stage){
   const growth=kind==='wall'?0.36:kind==='glass'?0.20:0.26;
   return base*(1+(level-1)*growth);
 }
+// DecalGeometry expands the entire hit mesh to temporary vertices before
+// clipping. For large facades and the terrain, pass it the triangles whose
+// local bounds can reach the projector. Keep full, ordered source triangles
+// and their normals so Three still performs the exact clipping and UV work.
+export function projectImpactGeometry(mesh,point,orientation,size){
+  const {geometry,matrixWorld}=mesh,{position,normal}=geometry.attributes;
+  const index=geometry.index,count=index?.count??position.count;
+  if(count<1500||Math.abs(matrixWorld.determinant())<1e-12)
+    return new DecalGeometry(mesh,point,orientation,size);
+  const projector=new THREE.Matrix4().makeRotationFromEuler(orientation).setPosition(point);
+  const local=matrixWorld.clone().invert().multiply(projector);
+  const half=size.clone().multiplyScalar(.5);
+  const {min,max}=new THREE.Box3(half.clone().negate(),half).applyMatrix4(local).expandByScalar(1e-6);
+  const ids=[];
+  for(let i=0;i<count;i+=3){
+    const a=index?index.getX(i):i,b=index?index.getX(i+1):i+1,c=index?index.getX(i+2):i+2;
+    const ax=position.getX(a),bx=position.getX(b),cx=position.getX(c);
+    if((ax<min.x&&bx<min.x&&cx<min.x)||(ax>max.x&&bx>max.x&&cx>max.x))continue;
+    const az=position.getZ(a),bz=position.getZ(b),cz=position.getZ(c);
+    if((az<min.z&&bz<min.z&&cz<min.z)||(az>max.z&&bz>max.z&&cz>max.z))continue;
+    const ay=position.getY(a),by=position.getY(b),cy=position.getY(c);
+    if((ay<min.y&&by<min.y&&cy<min.y)||(ay>max.y&&by>max.y&&cy>max.y))continue;
+    ids.push(a,b,c);
+  }
+  const subset=new THREE.BufferGeometry().setAttribute('position',position).setIndex(ids);
+  if(normal)subset.setAttribute('normal',normal);
+  return new DecalGeometry({geometry:subset,matrixWorld},point,orientation,size);
+}
 function texture(kind,stage=1){
   const level=clampStage(stage),n=96,data=new Uint8Array(n*n*4);
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
@@ -89,7 +117,7 @@ export class ImpactMarks {
     const {root,kind}=target;
     const orient=new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1),n));
     const size=sizeFor(kind,stage);
-    const geo=new DecalGeometry(hit.object,hit.point,orient,new THREE.Vector3(size,size,.018+.003*stage));
+    const geo=projectImpactGeometry(hit.object,hit.point,orient,new THREE.Vector3(size,size,.018+.003*stage));
     if(!geo.attributes.position?.count){geo.dispose();return null;}
     geo.applyMatrix4(root.matrixWorld.clone().invert());
     const decal=new THREE.Mesh(geo,this.material(kind,stage));

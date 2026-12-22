@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.95
+
+- Reuse exact vehicle poses, check contacts on inclines with a conservative interior test, and restrict NPC obstacle queries to nearby fixtures.
+- Prepare public buildings, traffic and resident characters across the desktop map in six directions. Keep a smaller entry area for constrained devices, private uploads and background downloads.
+- Decode built-in resident NPC maps at 1K. Keep the selected texture profile for players and native dimensions for custom NPCs. Handle delayed decoder replies during shader compilation.
+- Stabilize display pacing under callback jitter and enable the local Basis worker with the existing CSP.
+- Render tinted street glass in one pass, cull offscreen road sections and clip impact decals from local triangles.
+- Fix the native layout path and the measured suburban door check. Retry temporary recording download failures.
+- Align the update notice and tests with host agent 0.8.1. The installer and the GitHub workflows are unchanged.
+
 ## 0.15.94
 
 - Preserve bounded server-clock movement allowance across delayed ordered walking samples, avoiding false speed corrections when observations stall. Keep collision, lease, respawn, maximum burst and existing fall checks; verify actual two-client walking under a 400-ms observation delay.

@@ -254,6 +254,36 @@ export function roadGeometry(doc){
  return {shoulder:shoulder.finish(),asphalt:asphalt.finish(),paint:paint.finish()};
 }
 
+// One map-wide bounding sphere used to submit all 130k road triangles
+// even when looking out at the ice. Keep the original vertex buffers and
+// normals (including seams), partition only the indices. Every tile of a
+// layer shares one lifetime in NatureSurface.clear().
+export function roadTiles(geometry){
+ const {position}=geometry.attributes,indices=geometry.index.array;
+ if(indices.length<12000)return [geometry];
+ const cells=new Map(),point=new THREE.Vector3(),size=56;
+ for(let i=0;i<indices.length;i+=3){
+  const first=indices[i],key=Math.floor(position.getX(first)/size)+','+Math.floor(position.getZ(first)/size);
+  let cell=cells.get(key);
+  if(!cell){cell={box:new THREE.Box3(),indices:[]};cells.set(key,cell);}
+  // Include all three vertices, even across a tile boundary.
+  for(let k=i;k<i+3;k++){
+   cell.indices.push(indices[k]);
+   cell.box.expandByPoint(point.fromBufferAttribute(position,indices[k]));
+  }
+ }
+ const tiles=[];
+ for(const cell of cells.values()){
+  const tile=new THREE.BufferGeometry();
+  for(const [name,attr] of Object.entries(geometry.attributes))tile.setAttribute(name,attr);
+  tile.setIndex(cell.indices);
+  tile.boundingBox=cell.box;
+  tile.boundingSphere=cell.box.getBoundingSphere(new THREE.Sphere());
+  tiles.push(tile);
+ }
+ return tiles;
+}
+
 export class NatureSurface{
  constructor(root,ground,forest){
   this.root=root;this.ground=ground;this.forest=forest;this.flat=ground.geometry;this.flatMaterial=ground.material;
@@ -317,8 +347,10 @@ export class NatureSurface{
    const geometries=roadGeometry(doc);
    for(const [kind,geo] of Object.entries(geometries)){
     if(!geo.attributes.position.count){geo.dispose();continue;}
-    const mesh=new THREE.Mesh(geo,this.roadMaterials[kind]);mesh.name='Country roads / '+kind;
-    mesh.receiveShadow=true;if(kind==='paint')noImpact(mesh);this.details.add(mesh);
+    for(const tile of roadTiles(geo)){
+     const mesh=new THREE.Mesh(tile,this.roadMaterials[kind]);mesh.name='Country roads / '+kind;
+     mesh.receiveShadow=true;if(kind==='paint')noImpact(mesh);this.details.add(mesh);
+    }
    }
   }
   const reflectionBudget={last:-Infinity};

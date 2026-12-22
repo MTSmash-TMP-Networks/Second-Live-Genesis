@@ -2675,7 +2675,7 @@ export class TrafficView{
    if(a.requestedLod!==lod){a.requestedLod=lod;a.requestedSince=now;}
   }
  }
- load(a,lod){
+ load(a,lod,preparing=false){
   const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod,now=performance.now();
   // Explicitly permit a same-author LOD0 -> LOD1 transition after exiting.
   // Never discard the displayed original until the replacement is ready.
@@ -2684,7 +2684,8 @@ export class TrafficView{
   if(downgrade&&now-(a.requestedSince??now)<3000)return;
   if(a.pending||typeof document==='undefined')return;
   if(this.streaming){
-   if(this.loadPending>=1||now<this.nextLoadAt||a.retryKey===wanted&&now<(a.retryAt||0))return;
+   // The loading screen still serializes jobs, without the in-game 1.8 s pause.
+   if(this.loadPending>=1||(!preparing&&now<this.nextLoadAt)||a.retryKey===wanted&&now<(a.retryAt||0))return;
   }else if(a.wanted===wanted)return;
   a.wanted=wanted;a.pending=true;a.loadStatus='loading';a.loadError='';this.loadPending++;
   (async()=>{

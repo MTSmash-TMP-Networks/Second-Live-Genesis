@@ -92,7 +92,7 @@ for(const button of openers)button.addEventListener('click',open);
 $('update-close').addEventListener('click',close);
 check.addEventListener('click',()=>submit({action:'check'}));
 install.addEventListener('click',()=>{if(latest&&confirm('Server-Update installieren? Das Spiel wird nach dem Build kurz neu gestartet.'))submit({action:'install',revision:latest});});
-autoToggle.addEventListener('click',()=>{if(autoEnabled!==null&&!autoToggle.disabled){if(!autoEnabled&&!confirm('Automatische Updates aktivieren? Nach erfolgreichen GitHub-Tests kann der Server kurz neu starten.'))return;submit({action:autoEnabled?'auto_disable':'auto_enable'});}});
+autoToggle.addEventListener('click',()=>{if(autoEnabled!==null&&!autoToggle.disabled){if(!autoEnabled&&!confirm('Automatische Updates aktivieren? Der Host-Agent 0.8.1 installiert neue main-Stände ohne GitHub-Testfreigabe. Der Server kann dabei kurz neu starten.'))return;submit({action:autoEnabled?'auto_disable':'auto_enable'});}});
 reload.addEventListener('click',()=>location.reload());
 window.addEventListener('sl-account-change',()=>{accessEpoch++;setAccess(false);refreshAccess();});
 window.addEventListener('focus',refreshAccess);

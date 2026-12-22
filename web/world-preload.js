@@ -34,25 +34,31 @@ export function localAssetURL(value){
 }
 function modelRecord(manifest,file){return (manifest?.files||[]).find(e=>e.file===file);}
 function stationNear(station,spawn,radius){return (station?.parts||[]).some(p=>boundsDistance(p.bounds,spawn)<=radius)||positionDistance(station?.origin,spawn)<=radius;}
-export function worldAssetNeeds(snapshot,{radius=WORLD_PRELOAD_LIMITS.radius}={}){
+// The full map covers all current public originals, including the opposite
+// corner. This never expands the radius for user uploads or hotel prefetch.
+export function foregroundPreloadOptions(mobile,device=globalThis.navigator,compressed=true){
+ if(mobile||device?.connection?.saveData)return {};
+ if(!compressed||(device?.deviceMemory>0&&device.deviceMemory<=4))return {publicRadius:125};
+ return {fullWorld:true};
+}
+export function worldAssetNeeds(snapshot,{fullWorld=false,radius=WORLD_PRELOAD_LIMITS.radius,publicRadius=fullWorld?430:radius}={}){
  const spawn=finitePosition(snapshot?.spawn)?snapshot.spawn:[0,0,146],service=new Set(),world=new Set(),cars=[];
- if(stationNear(snapshot?.serviceStation,spawn,radius)){service.add('fuel');service.add('workshop');}
- if(stationNear(snapshot?.hospital,spawn,radius))service.add('hospital');
- if(positionDistance(snapshot?.towTruck?.position,spawn)<=radius)service.add('tow-truck');
- if(positionDistance(snapshot?.ambulance?.position,spawn)<=radius)service.add('ambulance');
- for(const row of snapshot?.scenery||[])if(boundsDistance(row.bounds,spawn)<=radius&&/^(house-[ab]|shop-[ab])$/.test(row.modelKey||''))world.add(row.modelKey);
+ if(stationNear(snapshot?.serviceStation,spawn,publicRadius)){service.add('fuel');service.add('workshop');}
+ if(stationNear(snapshot?.hospital,spawn,publicRadius))service.add('hospital');
+ if(positionDistance(snapshot?.towTruck?.position,spawn)<=publicRadius)service.add('tow-truck');
+ if(positionDistance(snapshot?.ambulance?.position,spawn)<=publicRadius)service.add('ambulance');
+ for(const row of snapshot?.scenery||[])if(boundsDistance(row.bounds,spawn)<=publicRadius&&/^(house-[ab]|shop-[ab])$/.test(row.modelKey||''))world.add(row.modelKey);
  if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
- if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>positionDistance(a.position,spawn)<=radius)||positionDistance(r.position,spawn)<=radius))world.add('traffic-light');
+ if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>positionDistance(a.position,spawn)<=publicRadius)||positionDistance(r.position,spawn)<=publicRadius))world.add('traffic-light');
  for(const row of [...(snapshot?.vehicles||[])].sort((a,b)=>positionDistance(a.position,spawn)-positionDistance(b.position,spawn))){
-  if(positionDistance(row.position,spawn)>radius||row.kind==='excavator')continue;
+  if(positionDistance(row.position,spawn)>publicRadius||row.kind==='excavator')continue;
   const model=row.assetModel||row.kind;
   if(!/^[a-z][a-z-]+$/.test(model)||cars.some(r=>r.model===model))continue;
   cars.push({model,premium:!['sedan','hatchback','suv','taxi'].includes(model)});
-  // Nearest original traffic identities first; normal distance streaming owns
-  // the remainder of the map and every other moving traffic actor.
-  if(cars.length>=3)break;
+  // Bounded plans stream the remaining cars after entry.
+  if(!fullWorld&&cars.length>=3)break;
  }
- return {spawn,radius,service:[...service],world:[...world],cars};
+ return {spawn,radius,publicRadius,fullWorld,service:[...service],world:[...world],cars};
 }
 export function buildWorldAssetPlan(snapshot,manifests,options={}){
  const needs=worldAssetNeeds(snapshot,options),assets=[],seen=new Set();
@@ -102,8 +108,9 @@ function activityWatch(signal,milliseconds,label){
 }
 export class WorldPreloader{
  constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false}={}){this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
- async plan(snapshot,{signal}={}){
-  const needs=worldAssetNeeds(snapshot),kinds=['nature'];
+ async plan(snapshot,{signal,fullWorld=false,publicRadius}={}){
+  const selection={fullWorld,publicRadius};
+  const needs=worldAssetNeeds(snapshot,selection),kinds=['nature'];
   if(needs.service.length)kinds.push('service');if(needs.world.length)kinds.push('world');
   if(needs.cars.some(c=>c.premium))kinds.push('premium');if(needs.cars.some(c=>!c.premium))kinds.push('vehicles');
   const manifests={};
@@ -115,7 +122,7 @@ export class WorldPreloader{
     if(!r.ok)throw Error('Asset-Verzeichnis nicht erreichbar: '+kind+' (HTTP '+r.status+')');manifests[kind]=await r.json();checkAbort(watch.signal);
    }catch(error){throw watch.error(error);}finally{watch.stop();}
   }
-  return buildWorldAssetPlan(snapshot,manifests,{preferCompressed:this.preferCompressed()});
+  return buildWorldAssetPlan(snapshot,manifests,{...selection,preferCompressed:this.preferCompressed()});
  }
  async download(plan,{signal,onProgress=()=>{},background=false}={}){
   checkAbort(signal);

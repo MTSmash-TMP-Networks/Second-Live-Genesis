@@ -20,7 +20,8 @@ import {buildHospitalInterior} from './hospital_layout.mjs';
 import {measureHospitalShell,measureHospitalFloorSeals,prepareHospitalStairs,measureHospitalModuleFloor,hospitalModuleColliders} from './hospital_shell.js';
 import {fitOriginalHotelFurniture,findHotelTVScreen} from './room_decor.js';
 import {HOTEL_LAYOUT} from './hotel_room.js';
-const bank=process.argv[2]||'/build/polyhaven',layout=JSON.parse(fs.readFileSync('/build/building_layout.json','utf8'));
+const bank=process.argv[2]||'/build/polyhaven';
+const layout=JSON.parse(fs.readFileSync(new URL('./building_layout.json',import.meta.url),'utf8'));
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 async function model(folder,key){
  const file=path.join(bank,folder,key+'-png.glb');

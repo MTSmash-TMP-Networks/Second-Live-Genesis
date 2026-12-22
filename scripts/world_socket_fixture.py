@@ -4,6 +4,7 @@ Only test setup/fault injection lives here; authentication, HTTP/WS parsing,
 world requests, compression and delta encoding are the production code paths.
 """
 import copy
+from contextlib import redirect_stdout
 import json
 import os
 from pathlib import Path
@@ -264,7 +265,10 @@ def main():
 
 
 def emit(value):
-    print(json.dumps(value, separators=(',', ':'), allow_nan=False), flush=True)
+    print(json.dumps(value, separators=(',', ':'), allow_nan=False), file=sys.__stdout__, flush=True)
 
 
-if __name__ == '__main__':main()
+if __name__ == '__main__':
+    # Performance diagnostics from the real host must not enter the JSON pipe.
+    with redirect_stdout(sys.stderr):
+        main()

@@ -78,8 +78,31 @@ def staff_anchor(building,counter,solids=(),blocks=()):
     z=p[2]+d[2]*(.5-.28*side)
     return [x,p[1],z],-side*math.pi/2
 
+_WALKS=tuple((r['x'],r['z'],r['w']/2,r['d']/2) for r in ROADS if r['kind']=='walk')
+
 def sidewalk_height(x,z):
-    return SIDEWALK_Y if any(r['kind']=='walk' and abs(x-r['x'])<=r['w']/2 and abs(z-r['z'])<=r['d']/2 for r in ROADS) else 0.
+    for cx,cz,rx,rz in _WALKS:
+        if abs(x-cx)<=rx and abs(z-cz)<=rz:return SIDEWALK_Y
+    return 0.
+
+def construction_tiles_at(village,x,z):
+    """Keep live references so a destroyed or repaired tile is effective immediately."""
+    site=getattr(village,'construction',None)
+    if not site:return ()
+    rows=site.get('colliders',())
+    cache=getattr(village,'_walk_tiles',None)
+    # Cabin door motion replaces the list, a fallen fence appends to it.
+    # Store its identity, not just id(), and retain authored order in each bin.
+    if cache is None or rows is not cache[0] or len(rows)!=cache[1]:
+        cells={}
+        for part in rows:
+            if not part.get('constructionTile'):continue
+            b,s=part['bounds']
+            for i in range(math.floor((b[0]-.008)/4),math.floor((b[0]+s[0]+.008)/4)+1):
+                for j in range(math.floor((b[2]-.008)/4),math.floor((b[2]+s[2]+.008)/4)+1):
+                    cells.setdefault((i,j),[]).append(part)
+        village._walk_tiles=cache=(rows,len(rows),cells)
+    return cache[2].get((math.floor(x/4),math.floor(z/4)),())
 
 def overlap(a,s,b,t):
     return all(x<y+v and x+u>y for x,u,y,v in zip(a,s,b,t))
@@ -299,16 +322,17 @@ class Village:
     def walk_height(self,x,z,reference=None):
         height=max(sidewalk_height(x,z),self.terrain.height(x,z) if self.terrain is not None else 0.)
         for row in self.structure.rows.values():
-            b,s=row['bounds'];top=row['door']['floor'] if row.get('fit',{}).get('nativeAccess') else b[1]+s[1]*.025
+            b,s=row['bounds']
             if not b[0]-.25<=x<=b[0]+s[0]+.25 or not b[2]-.25<=z<=b[2]+s[2]+.25:continue
+            top=row['door']['floor'] if row.get('fit',{}).get('nativeAccess') else b[1]+s[1]*.025
             for p in self.structure.colliders[row['id']]:
                 if p['bounds'][0][1]+p['bounds'][1][1]<=top+1e-7 and prism_overlap([x-.25,0.,z-.25],[.5,top,.5],p):
                     height=max(height,top);break
             if reference is not None:
                 for p in self.structure.colliders[row['id']]:
                     height=max(height,native_support(p,x,z,reference+.30))
-        for p in self.construction_solids():
-            if p.get('constructionTile'):
+        for p in construction_tiles_at(self,x,z):
+            if p.get('hp',100)>0:
                 height=max(height,construction_support(p,x,z,(reference if reference is not None else height)+.30))
         medical=getattr(self,'medical',None)
         if medical and reference is not None:
@@ -319,10 +343,22 @@ class Village:
         # and then stand on the CUSTOMER side of the real cashier station.
         floor=building['door']['floor'];b,size=building['bounds']
         colliders=self.structure.colliders[building['id']]
+        # A single search samples thousands of positions at one floor.
+        # Bin the measured fixtures by XZ and expand by the walker's half
+        # width. Only this plan owns the bins, so edits cannot leave stale
+        # shelves or door positions in a later route.
+        cells={}
+        for part in colliders:
+            p,d=part['bounds']
+            if p[1]>=floor+1.6+1e-8 or p[1]+d[1]<=floor+.015-1e-8:continue
+            for i in range(math.floor(p[0]-.25),math.floor(p[0]+d[0]+.25)+1):
+                for j in range(math.floor(p[2]-.25),math.floor(p[2]+d[2]+.25)+1):
+                    cells.setdefault((i,j),[]).append(part)
         def clear(p):
             x,z=p
             if not b[0]+.36<x<b[0]+size[0]-.36 or not b[2]+.36<z<b[2]+size[2]-.36:return False
-            return not any(prism_overlap([x-.25,floor+.015,z-.25],[.5,1.585,.5],o) for o in colliders)
+            parts=cells.get((math.floor(x),math.floor(z)),())
+            return not any(prism_overlap([x-.25,floor+.015,z-.25],[.5,1.585,.5],o) for o in parts)
         def segment(a,c):
             n=max(1,math.ceil(math.dist(a,c)/.14))
             return all(clear((a[0]+(c[0]-a[0])*i/n,a[1]+(c[1]-a[1])*i/n)) for i in range(n+1))
@@ -806,7 +842,9 @@ class Village:
                 if now<npc.get('vehicleDownUntil',0.):
                     npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
                 if blocked(npc['position']) and world is not None and world.traffic.walk_blocked(npc['position']):
-                    world.traffic.separate_pedestrian(world,npc,static=list(solid_rows()))
+                    # The normal contact path already owns this index. Do
+                    # not rebuild every hospital floor for one fallen NPC.
+                    world.traffic.separate_pedestrian(world,npc,static=world.collision_solids())
                 if blocked(npc['position']):
                     npc['vehicleDownUntil']=now+.3
                     npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue

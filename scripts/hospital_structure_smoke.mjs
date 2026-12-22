@@ -28,7 +28,17 @@ const structure=(id,object,hp=100)=>({id,hp,stage:hp===0?4:0,solid:true,hospital
   updateHospitalModule(root,item);
   return {root,item,wall:ownWall,floor:root.getObjectByName('floor'),chair:root.getObjectByName('chair'),seat:root.getObjectByName('unnamed-furniture-child'),leaf:root.getObjectByName('door-leaf')};
  };
- const a=create('hospital-module:ward-a',0),b=create('hospital-module:ward-b',6),maskA=a.root.userData.hospitalStructureMask,maskB=b.root.userData.hospitalStructureMask;
+ const a=create('hospital-module:ward-a',0),b=create('hospital-module:ward-b',6);
+ const pristine=a.wall.material;
+ assert.equal(pristine,b.wall.material,'Pristine modules share the double-sided material');
+ assert.equal(pristine.side,THREE.DoubleSide);
+ for(const room of [a,b]){
+  assert.equal(room.root.userData.hospitalStructureMask,null,'No per-room GPU damage textures before first hit');
+  assert.deepEqual(new Set(room.root.userData.hospitalStructureMeshes),new Set([room.wall,room.floor]));
+  updateHospitalModule(room.root,{...room.item,structureParts:room.item.structureParts.map(p=>({...p,hp:0,stage:4}))});
+  updateHospitalModule(room.root,room.item);
+ }
+ const maskA=a.root.userData.hospitalStructureMask,maskB=b.root.userData.hospitalStructureMask;
  assert.ok(maskA&&maskB&&maskA!==maskB);
  assert.deepEqual(new Set(maskA.meshes),new Set([a.wall,a.floor]),'Furniture descendants and articulated original door leaves must be excluded');
  assert.equal(a.seat.material,original);assert.equal(a.leaf.children[0].material,original);
@@ -58,7 +68,7 @@ const structure=(id,object,hp=100)=>({id,hp,stage:hp===0?4:0,solid:true,hospital
  materialA.addEventListener('dispose',()=>cloneDisposals++);
  const siblingTree=maskB.tree;
  disposeHospitalModule(a.root);disposeHospitalModule(a.root);
- assert.equal(a.wall.material,original,'Disposal must restore each original material binding before detaching the clone');
+ assert.equal(a.wall.material,pristine,'Disposal must restore each original material binding before detaching the clone');
  assert.equal(cloneDisposals,1);assert.equal(sourceDisposals,0,'Shared original resources must survive a module disposal');
  assert.equal(a.root.parent,null);assert.equal(a.root.children.length,0);assert.equal(a.root.userData.hospitalStructureMask,null);
  assert.equal(maskB.tree,siblingTree);assert.equal(maskB.intact(worldB),true);assert.notEqual(b.wall.material,original);
@@ -95,7 +105,8 @@ const structure=(id,object,hp=100)=>({id,hp,stage:hp===0?4:0,solid:true,hospital
   assert.equal(gone.children.length,0);assert.equal(gone.userData.hospitalStructureMask,null);assert.equal(gone.userData.modelError,undefined);
   assert.ok(live.children.length>0&&sibling.children.length>0);assert.equal(live.userData.modelError,undefined);assert.equal(sibling.userData.modelError,undefined);
   assert.equal(live.userData.hospitalStructureMask.intact(new THREE.Vector3(10,.5,0)),false,'Late completion must honor the latest snapshot damage');
-  assert.equal(sibling.userData.hospitalStructureMask.intact(new THREE.Vector3(20,.5,0)),true);
+  assert.equal(sibling.userData.hospitalStructureMask,null,'No damage shader on the intact sibling');
+  assert.ok(sibling.userData.hospitalStructureMeshes.length>0&&sibling.userData.hospitalStructureMeshes.every(m=>m.visible));
  }finally{
   finish();for(const root of [gone,live,sibling])if(root)disposeHospitalModule(root);
   globalThis.fetch=oldFetch;if(oldWindow===undefined)delete globalThis.window;else globalThis.window=oldWindow;
