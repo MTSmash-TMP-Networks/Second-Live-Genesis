@@ -1093,7 +1093,7 @@ export function vehicleCameraPose(pose,lookYaw=0,lookPitch=0){
 }
 // GTA-style orbit, relative to the car but independent of steering.
 export function vehicleOrbitPose(pose,yaw=pose.yaw||0,pitch=0){
- const tracked=pose.kind==='excavator',v=Math.min(1,Math.abs(pose.speed||0)/25);
+ const tracked=pose.kind==='excavator',v=Math.min(1,(pose.orbitSpeed??Math.abs(pose.speed||0))/25);
  const back=tracked?(pose.length||9)+3.5:Math.max(6.6,(pose.length||4.5)*.8+2.8)+v*1.1;
  const up=tracked?(pose.height||5)+2.4:Math.max(2.8,(pose.height||1.7)+1.0)+v*.35;
  const height=tracked?(pose.height||5)*.40:Math.max(1.05,(pose.height||1.7)*.44);
@@ -1110,6 +1110,7 @@ export class VehicleMotion{
   if(last&&time<last.time)return;
   if(!last||time-last.time>1500||identity!==this.identity||Math.hypot(...row.position.map((v,i)=>v-last.position[i]))>12){
    this.samples=[];this.offset=received-time;this.playhead=-Infinity;this.cadence=100;this.jitter=0;this.lastFrame=null;this.arrivalHigh=100;this.lastReceived=null;this.starved=false;this.primed=false;
+   this.orbitAt=null;this.wasPredicted=false;this.driverContact=null;
   }else{
    // Duplicate simulation timestamps cannot teach us packet cadence.
    if(time>last.time){
@@ -1126,7 +1127,50 @@ export class VehicleMotion{
   if(this.samples.at(-1)?.time===time)this.samples[this.samples.length-1]=sample;else this.samples.push(sample);
   while(this.samples.length>24||this.samples.length>2&&time-this.samples[0].time>2400)this.samples.shift();
  }
- frame(now,own=false,sharedTime=null){
+ orbitSpeed(speed,now){
+  // Only the chase camera's extra distance eases out when speed drops
+  // instantly on impact. The vehicle, cockpit and wall ray stay exact.
+  const target=Math.min(25,Math.abs(speed||0));
+  const elapsed=now-this.orbitAt;
+  this.orbit=this.orbitAt==null||elapsed<0||elapsed>250?target:target+(this.orbit-target)*Math.exp(-elapsed/120);
+  this.orbitAt=now;
+  return this.orbit;
+ }
+ driverFrame(now,predicted,blocked){
+  const latest=this.samples.at(-1);
+  if(!latest)return predicted;
+  // The sweep stops at the last verified pose. A moving car ahead can
+  // trigger the guard repeatedly between snapshots. Start the confirmed
+  // timeline here once, so it neither replays the approach nor steps at 10 Hz.
+  const contact=predicted&&blocked;
+  const entering=contact&&!this.driverContact;
+  const handoff=this.wasPredicted&&!predicted&&!this.driverContact;
+  this.wasPredicted=!!predicted;
+  if(entering)this.driverContact={...latest,...predicted,time:latest.time};
+  if(contact)this.lastContactAt=now;
+  const confirmed=this.frame(now,true,entering||handoff?latest.time:null,this.driverContact);
+  if(!this.driverContact)return predicted||confirmed;
+  // Wait one packet for sustained contact, then ease back to the checked
+  // local trajectory. These samples never feed the simulation or controls.
+  const clearFor=now-this.lastContactAt;
+  const hold=bounded(this.cadence+this.jitter,80,200);
+  if(clearFor<=hold)return confirmed;
+  if(!predicted){
+   // An impulse can omit the seed for several ticks. Dropping the anchor
+   // mid-segment would bring back the position from before the collision.
+   if(this.samples[0].time>this.driverContact.time)this.driverContact=null;
+   return confirmed;
+  }
+  if(clearFor>=hold+200){
+   this.driverContact=null;
+   return predicted;
+  }
+  const t=(clearFor-hold)/200;
+  return {...predicted,position:confirmed.position.map((v,i)=>v+(predicted.position[i]-v)*t),
+   yaw:confirmed.yaw+angleDelta(confirmed.yaw,predicted.yaw)*t,
+   speed:confirmed.speed+(predicted.speed-confirmed.speed)*t};
+ }
+ frame(now,own=false,sharedTime=null,anchor=null){
   if(!this.samples.length)return null;
   const last=this.samples.at(-1);
   // Use a continuous playback clock. Increasing the jitter buffer should
@@ -1153,7 +1197,9 @@ export class VehicleMotion{
   }else this.playhead=Math.min(last.time,Math.max(this.playhead,target));
   this.bufferMs=Math.max(0,last.time-this.playhead);this.lastFrame=now;
   while(this.samples.length>2&&this.samples[1].time<=this.playhead)this.samples.shift();
-  const a=this.samples[0],b=this.samples[1]||a,t=b.time>a.time?bounded((this.playhead-a.time)/(b.time-a.time),0,1):0;
+  const firstSample=this.samples[0],nextSample=this.samples[1]||firstSample;
+  const a=firstSample.time===anchor?.time?anchor:firstSample,b=nextSample.time===anchor?.time?anchor:nextSample;
+  const t=b.time>a.time?bounded((this.playhead-a.time)/(b.time-a.time),0,1):0;
   return {position:a.position.map((v,i)=>v+(b.position[i]-v)*t),yaw:a.yaw+angleDelta(a.yaw,b.yaw)*t,
    speed:a.speed+(b.speed-a.speed)*t,steer:a.steer+(b.steer-a.steer)*t,pitch:a.pitch+(b.pitch-a.pitch)*t,roll:a.roll+(b.roll-a.roll)*t,
    bodyPhysics:(t>=1?b:a).bodyPhysics,verticalSpeed:a.verticalSpeed+(b.verticalSpeed-a.verticalSpeed)*t,airborne:(t>=1?b:a).airborne,
@@ -2764,7 +2810,6 @@ export class TrafficView{
   this.visualApplied=0;this.visualSkipped=0;
   this.time+=dt;const t=1-Math.exp(-dt*10);let ownPose=null;this.planDetails(player,own,now,scoped);
   const ownMotion=this.cars.get(own)?.motion||(own==='tow-service'?this.service.motion:own==='ambulance'?this.medical.motion:null);
-  const confirmedSample=ownMotion?.frame(now,role!=='passenger')||null;
   let predicted=null;
   const predictionStart=performance.now();
   const obstacleCalls=this.predictionObstacles?.queryCount??0,exactCalls=this.predictionObstacles?.exactCount??0;
@@ -2773,19 +2818,13 @@ export class TrafficView{
   this.predictionPeakMs=Math.max(this.predictionPeakMs||0,this.predictionLastMs);
   this.predictionQueries=(this.predictionObstacles?.queryCount??0)-obstacleCalls;
   this.predictionExact=(this.predictionObstacles?.exactCount??0)-exactCalls;
-  // The prediction is presentation-only. If it rejects a probe, never freeze
-  // the actual vehicle at the rejected local pose while the host is moving.
+  const driver=role!=='passenger';
   const blocked=this.usesPhysicsWorker?this.workerBlocked:this.prediction?.blocked;
-  const latest=ownMotion?.samples.at(-1),usable=!!predicted&&!blocked;
-  // On a conservative local contact the earlier code displayed only the
-  // *latest raw snapshot* (~10Hz), making the car appear frozen/teleported
-  // just before a collision. Continue rendering the authoritative motion
-  // timeline instead; never extrapolate through the blocker.
-  const ownSample=role==='passenger'?confirmedSample:usable?predicted:confirmedSample||latest;
-  this.ownRenderMode=role==='passenger'?'Mitfahrt':usable?(this.usesPhysicsWorker?'Physics-Worker':'lokal'):'Server'+(blocked?' (Kontakt)':this.predictionError||this.workerPhysics?.error?' (Fallback)':'');
+  const ownSample=driver?ownMotion?.driverFrame(now,predicted,blocked):ownMotion?.frame(now);
+  this.ownRenderMode=!driver?'Mitfahrt':ownMotion?.driverContact?'Kontakt':predicted?(this.usesPhysicsWorker?'Physics-Worker':'lokal'):'Server'+(this.predictionError||this.workerPhysics?.error?' (Fallback)':'');
   // Remote actors share a short confirmed interpolation clock. The local
   // driver alone gets bounded input prediction, never remote NPC authority.
-  const sharedTime=usable&&Number.isFinite(ownMotion?.offset)?now-ownMotion.offset-160:confirmedSample&&Number.isFinite(ownMotion?.playhead)?ownMotion.playhead:null;
+  const sharedTime=driver&&Number.isFinite(ownMotion?.offset)?now-ownMotion.offset-160:ownSample&&Number.isFinite(ownMotion?.playhead)?ownMotion.playhead:null;
   this.presentationTime=Number.isFinite(sharedTime)?sharedTime/1000:null;
   // Prioritize the occupied vehicle, then the nearest upcoming real model.
   const ordered=this.streaming?this.orderedCars(player,own):this.cars.values();
@@ -2994,6 +3033,7 @@ export class TrafficView{
   }
   this.brakeTrails?.advance(dt);
   if(now-(this.pedestrianIndexAt??-Infinity)>=33){this.pedestrianIndexAt=now;this.rebuildPedestrianVehicleIndex();}
+  if(ownPose&&ownMotion)ownPose.orbitSpeed=ownMotion.orbitSpeed(ownPose.speed,now);
   return ownPose;
  }
  clear(){this.pedestrianCarBins?.clear();this.pedestrianIndexAt=-Infinity;this.headlightAt=-Infinity;this.fireAt=-Infinity;this.visualApplied=0;this.visualSkipped=0;this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionRegionKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}

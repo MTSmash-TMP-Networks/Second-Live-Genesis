@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.96
+
+- Align the driver's visual correction to packet receipt time. Retain the checked worker pose when its local window moves within the same collision scene.
+- Display the last safe sweep on contact and resume from the current host sample when local prediction stops. Ease only the chase camera's speed-dependent distance.
+- Exercise the final vehicle and camera positions at 60 and 120 Hz, including reverse travel, uneven packet arrival, grid changes, wall impacts and both stopped and moving vehicle contact.
+
 ## 0.15.95
 
 - Reuse exact vehicle poses, check contacts on inclines with a conservative interior test, and restrict NPC obstacle queries to nearby fixtures.

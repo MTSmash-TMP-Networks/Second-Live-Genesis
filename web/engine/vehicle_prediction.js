@@ -227,8 +227,8 @@ export class PredictionSurfaces{
 }
 export class LocalVehiclePrediction{
  constructor(){this.clear();}
- clear(){this.packet=null;this.state=null;this.render=null;this.input=null;this.inputHistory=[];this.correction=[0,0,0];this.angleCorrection=0;this.correctionAt=0;this.predictedMs=0;this.lastFrame=null;this.blocked=false;this.replay=null;this.replaySteps=0;this.contactUntil=0;this.contactPose=null;this.contactReuses=0;}
- invalidateReplay(){this.replay=null;this.contactUntil=0;this.contactPose=null;}
+ clear(){this.packet=null;this.state=null;this.render=null;this.input=null;this.inputHistory=[];this.correction=[0,0,0];this.angleCorrection=0;this.correctionAt=0;this.predictedMs=0;this.lastFrame=null;this.blocked=false;this.replaySteps=0;this.contactReuses=0;this.invalidateReplay();}
+ invalidateReplay(){this.replay=null;this.lastSafe=null;this.contactUntil=0;this.contactPose=null;}
  setInput(id,payload,now){
   if(!id){this.input=null;this.inputHistory=[];this.invalidateReplay();return;}
   const drive=payload?.drive;if(!Array.isArray(drive)||drive.length!==2||!drive.every(Number.isFinite))return;
@@ -253,15 +253,27 @@ export class LocalVehiclePrediction{
    this.packet.ack=packet.ack;this.packet.input=packet.input.slice();this.packet.handbrake=packet.handbrake;return;
   }
   const old=this.packet,discontinuity=!old||old.vehicleId!==packet.vehicleId||old.state.spawnSeq!==packet.state.spawnSeq||old.state.impactSeq!==packet.state.impactSeq||packet.time-old.time>.5||Math.hypot(...packet.state.position.map((v,i)=>v-old.state.position[i]))>12;
+  const previous=this.blocked?null:this.render;
   this.packet=clone(packet);this.received=received;this.state=clone(packet.state);this.integrated=0;this.blocked=false;this.invalidateReplay();
   if(old?.vehicleId===packet.vehicleId&&old.state.spawnSeq!==packet.state.spawnSeq){this.input=null;this.inputHistory=[];}
   this.inputHistory=this.inputHistory.filter(p=>p.id===packet.vehicleId&&received-p.at<500&&(p.seq===null||p.seq>packet.ack));
-  if(discontinuity){this.render=null;this.correction=[0,0,0];this.angleCorrection=0;this.lastFrame=null;}
-  else if(this.render){
-   const delta=this.render.position.map((v,i)=>v-packet.state.position[i]),yaw=angle(this.render.yaw-packet.state.yaw);
-   // Large authoritative corrections/impacts must never be smoothed through
-   // a wall. Small errors decay on presentation only, never on replay state.
-   this.correction=Math.hypot(...delta)<1.2&&Math.abs(yaw)<.35?delta:[0,0,0];this.angleCorrection=this.correction.some(Boolean)?yaw:0;this.correctionAt=received;
+  this.correction=[0,0,0];this.angleCorrection=0;
+  if(discontinuity||!previous){this.render=null;this.lastFrame=null;}
+  else if(received-this.lastFrame<=90){
+   // Compare at the same instant. Subtracting the previous frame from a
+   // fresh seed cancels a whole frame of travel at every server tick.
+   // Only the visual offset advances, within the original replay horizon.
+   const dt=clamp(received-this.lastFrame,0,Math.max(0,200-this.predictedMs))/1000;
+   const turn=(previous.yawRate||0)*dt,mid=previous.yaw+turn*.5;
+   const forward=previous.speed*dt,side=(previous.sideSpeed||0)*dt;
+   const delta=previous.position.map((v,i)=>v-packet.state.position[i]);
+   delta[0]+=Math.cos(mid)*side-Math.sin(mid)*forward;
+   delta[1]+=(previous.verticalSpeed||0)*dt;
+   delta[2]-=Math.cos(mid)*forward+Math.sin(mid)*side;
+   const yaw=angle(previous.yaw+turn-packet.state.yaw);
+   if(Math.hypot(...delta)<1.2&&Math.abs(yaw)<.35){
+    this.correction=delta;this.angleCorrection=yaw;this.correctionAt=received;
+   }
   }
  }
  frame(now,{terrain,water=()=>0,surfaces=null,blocked=()=>false}={}){
@@ -283,7 +295,7 @@ export class LocalVehiclePrediction{
   // disposable, so render FPS cannot change the fixed simulation state.
   const cached=this.replay&&this.replay.at<=target+1e-8?this.replay:null;
   const c=clone(cached?.state||packet.state),h=packet.handling;
-  let at=cached?.at||0,hit=false;this.replaySteps=0;
+  let at=cached?.at||0,hit=false,stopPose=null;this.replaySteps=0;
   while(at<target-1e-8){
    this.replaySteps++;
    const when=this.received+at*1000;
@@ -313,19 +325,31 @@ export class LocalVehiclePrediction{
     const fl=hh(-a,-b),fr=hh(a,-b),rl=hh(-a,b),rr=hh(a,b),center=terrain(probe[0],probe[2]);
     const steep=Math.abs((fl+fr-rl-rr)/(4*b))>1.15||Math.abs((fr+rr-fl-rl)/(4*a))>.85||Math.max(Math.abs(fl-fr-rl+rr)/4,Math.abs(center-(fl+fr+rl+rr)/4))>.72;
     const above=body.airborne&&probe[1]>=Math.max(fl,fr,rl,rr,center)+RIDE-.01;
-    if(blocked(trial)||steep&&!above||water(probe[0],probe[2])>center+.30){hit=true;break;}
+    if(blocked(trial)||steep&&!above||water(probe[0],probe[2])>center+.30){
+     // Fractional frames subdivide the last 50 ms differently. The prior
+     // checked pose can lie farther along this same final sweep than q.
+     // Keep it only for display and only within this seed and scene.
+     const safe=this.lastSafe;
+     if(safe){
+      const x=probe[0]-q[0],z=probe[2]-q[2],sx=safe.position[0]-q[0],sz=safe.position[2]-q[2];
+      const along=sx*x+sz*z;
+      if(along>0&&along<=x*x+z*z&&sx*sx+sz*sz<=.2*.2&&!blocked(safe))stopPose=safe;
+     }
+     hit=true;break;
+    }
     Object.assign(c,body);q=probe;actual=nextYaw;
    }
    Object.assign(c,{position:q,yaw:actual,speed:hit?0:speed,brake:hit||brake});if(hit){this.invalidateReplay();break;}at=end;
    if(Math.abs(at/.05-Math.round(at/.05))<1e-7)this.replay={at,state:clone(c)};
   }
   this.state=c;this.blocked=hit;this.predictedMs=target*1000;
-  const rendered={...c,position:c.position.slice()},decay=Math.exp(-Math.max(0,now-this.correctionAt)/70);
-  if(!hit&&elapsed<300){
+  const rendered=stopPose?{...stopPose,speed:0,brake:true}:{...c,position:c.position.slice()};
+  const decay=Math.exp(-Math.max(0,now-this.correctionAt)/70);
+  if(!hit&&elapsed<300&&(this.angleCorrection||this.correction.some(Boolean))){
    const pos=rendered.position.map((v,i)=>v+this.correction[i]*decay),yaw=rendered.yaw+this.angleCorrection*decay;
    if(!blocked({...rendered,position:pos,yaw})){rendered.position=pos;rendered.yaw=yaw;}
   }
-  this.render=rendered;this.lastFrame=now;
+  this.render=rendered;this.lastFrame=now;this.lastSafe=target>0?rendered:null;
   if(hit){this.contactPose=rendered;this.contactUntil=now+100;}
   else{this.contactPose=null;this.contactUntil=0;}
   return rendered;
