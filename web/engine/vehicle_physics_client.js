@@ -65,7 +65,10 @@ export class VehiclePhysicsClient{
  send(msg){if(!this.worker)return;try{this.worker.postMessage(msg);}catch(e){this.fail(e?.message||e);}}
  geometry(rows,position){
   const local=localCollisionScene(rows,position),p=rows.spatial;
-  this.invalidate();
+  // Recentring the window of the same validated scene leaves the previous
+  // swept pose valid. A different collision packet still retires all replies.
+  if(!local||p!==this.geometrySource)this.invalidate();
+  this.geometrySource=local?p:null;
   // Only the compact local rows cross postMessage. The original full-scene
   // path remains available when the authoritative spatial packet is absent.
   this.send({type:'geometry',...(local||{rows:rows.slice(),spatial:p?{version:p.version,count:p.count,cellSize:p.cellSize,cells:p.cells}:null})});

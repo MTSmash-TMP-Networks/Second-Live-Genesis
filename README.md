@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**v0.15.95 · Flüssigere Fahrten, schnellere Treffer und weniger Grafikarbeit**
+**v0.15.96 · Gleichmäßigere Autofahrten und ruhigere Kamera bei Kollisionen**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,11 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.15.96
+
+- Bei gleichmäßiger Fahrt gleicht der Browser Fahrzeugpositionen zum selben Zeitpunkt ab. Beim Wechsel in den nächsten Kartenabschnitt bleibt das letzte geprüfte Bild gültig, solange sich die Hindernisse nicht ändern.
+- Bei einer Kollision zeigt das Spiel den letzten sicheren Stand des Autos, bis der Server den Aufprall bestätigt. Schieben sich die Autos weiter, folgt die Anzeige den bestätigten Positionen. Die Außenkamera passt ihren Abstand sanfter an. Bremsen, Schaden und die Kollisionskörper bleiben unverändert.
 
 ## Neu in 0.15.95
 

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {TrafficView,nearestHeadlightCar} from './free_traffic.js';
+import {TrafficView,nearestHeadlightCar,vehicleOrbitPose} from './free_traffic.js';
+import {VehiclePhysicsClient} from './vehicle_physics_client.js';
+import {VehiclePhysicsRuntime} from './vehicle_physics_worker.js';
 const view=new TrafficView(new THREE.Scene(),{originalOnly:true});
 view.terrain={version:1,half:150,step:2,heights:Array(151*151).fill(0),lakes:[],roads:[{width:7,points:[[0,-50],[0,50]]}]};
 const profile=[25,6,1,6500,850,2.65],handling={mass:1560,comHeight:.49,frequency:2.1,damping:.73,compression:.12,droop:.15,drive:'rear',frontWeight:.52,wheelbase:2.65,steeringLock:34,tractionLoss:.82,tractionBias:.53,brakeBias:.63,brakeDeceleration:10.4};
@@ -71,3 +73,90 @@ assert.equal(nearestHeadlightCar(headCars,'one',{x:0,z:0}),headCars.get('one'));
 assert.equal(nearestHeadlightCar(new Map(),null,{x:0,z:0}),null);
 headCars.delete('two');assert.equal(nearestHeadlightCar(headCars,null,{x:0,z:0}),headCars.get('three'));
 console.log('Traffic prediction integration: thin walls, damage geometry update, other cars, passenger and ownership guard passed');
+
+// Exercise the final car and camera pose. Deliver a real physics runtime
+// reply one display frame later, including a 16 m collision window change.
+function driveSequence({hz=60,speed=12,jitter=false,contact=null,worker=true}={}){
+ const traffic=new TrafficView(new THREE.Scene(),{streaming:true,originalOnly:true});
+ traffic.terrain=view.terrain;
+ const runtime=new VehiclePhysicsRuntime(),replies=[];
+ const port={postMessage(message){
+  const result=runtime.receive(structuredClone(message));
+  if(result)replies.push(result);
+ },terminate(){}};
+ if(worker){
+  Object.defineProperty(traffic,'usesPhysicsWorker',{value:true});
+  traffic.workerPhysics=new VehiclePhysicsClient(()=>port);
+  port.onmessage({data:{type:'ready'}});
+ }
+ const rows=contact==='wall'?[{id:'wall',bounds:[[-5,0,4],[10,4,.1]]}]:[];
+ rows.spatial={version:1,cellSize:8,count:rows.length,cells:rows.length?{'-1:0':[0],'0:0':[0]}:{}};
+ traffic.setPredictionObstacles(rows);
+ const start=25,stop=6.56,dt=1000/hz,pushing=contact==='pushing';
+ const delays=jitter?[0,14,2,24,7,9,3,14]:[0];
+ const input={drive:[speed<0?-.2:.2,0],handbrake:false,driveSeq:1};
+ let player={x:0,y:.085,z:start},tick=0,last=null,lastEye=null,sawContact=false;
+ let maxBack=0,maxCameraBack=0,maxCameraStep=0,steps=0,stalls=0;
+ for(let i=0;i*dt<=(pushing?2800:2200);i++){
+  const t=i*dt,now=1000+t;
+  if(replies.length)port.onmessage({data:replies.shift()});
+  while(tick*100+delays[tick%delays.length]<=t+1e-6){
+   const ms=tick*100,received=1000+ms+delays[tick%delays.length];
+   const z=start-ms*speed/1000,hit=contact&&z<=stop;
+   const pushed=pushing?Math.max(0,ms-1600)*.002:0;
+   const car={...state,kind:'sedan',driverSlot:0,npc:false,position:[0,.085,hit?stop-pushed:z],speed:hit?(pushing?2:0):speed,impactSeq:hit?1:0};
+   const nearby=contact==='car'||(pushing&&ms<2200);
+   const others=nearby?[1.7,-5,-11].map((z,n)=>({...car,id:'npc-'+n,driverSlot:null,npc:true,position:[0,.085,z-pushed],speed:pushed?2:0})):[];
+   const snapshot={...seed,time:10+ms/1000,state:car,input:hit?[0,0]:input.drive,ack:1};
+   traffic.sync([car,...others],[],snapshot.time,received);
+   // The server omits the driver's prediction seed while applying an impulse.
+   traffic.setPrediction(hit&&contact==='car'?null:snapshot,received);
+   tick++;
+  }
+  traffic.setDriveInput(state.id,input,now);
+  const pose=traffic.step(dt/1000,player,state.id,false,0,now,false,'driver');
+  assert.equal(traffic.predictionError,null);
+  assert.ok(Number.isFinite(pose.z));
+  const eye=vehicleOrbitPose(pose).eye[2];
+  if(contact){
+   const limit=6.5-(pushing?Math.max(0,t-1600)*.002:0);
+   assert.ok(pose.z>=limit-1e-6,'swept pose stays clear of the obstacle');
+   sawContact||=worker?traffic.workerBlocked:traffic.prediction.blocked;
+  }
+  if(last){
+   const advance=(last.z-pose.z)*Math.sign(speed);
+   maxBack=Math.max(maxBack,-advance);
+   maxCameraBack=Math.max(maxCameraBack,(eye-lastEye)*Math.sign(speed));
+   maxCameraStep=Math.max(maxCameraStep,Math.abs(eye-lastEye));
+   if(pushing&&t>1800)assert.ok(advance>.005&&advance<.10,'continuous motion through contact and release');
+   if(t>300&&(!contact||t<1400)){
+    steps++;
+    const ratio=advance/(Math.abs(speed)/hz);
+    if(ratio<.2)stalls++;
+    assert.ok(Math.abs(1-ratio)<(jitter ? .4 : .06),'uneven travel at '+t+' ms, ratio '+ratio);
+   }
+  }
+  last=pose;lastEye=eye;player=pose;
+ }
+ assert.equal(stalls,0);
+ assert.ok(steps>50);
+ assert.ok(maxBack<.065&&maxCameraBack<.065,'driver or camera rewound to buffered traffic');
+ if(contact){
+  assert.ok(sawContact,'test must reach a locally blocked sweep');
+  if(pushing)assert.ok(Math.abs(last.z-(stop-2.4))<.08&&!traffic.cars.get(state.id).motion.driverContact,'control returns after separation');
+  else assert.ok(Math.abs(last.z-stop)<1e-6&&last.speed===0,'host stop wins');
+  assert.ok(maxCameraStep<1.6*speed/hz,'chase distance snaps at impact');
+ }
+ if(worker)assert.ok(runtime.builds>=2,'crossed a collision grid boundary');
+ traffic.clear();
+}
+driveSequence();
+driveSequence({hz:120});
+driveSequence({speed:20});
+driveSequence({speed:-6});
+driveSequence({contact:'wall'});
+driveSequence({contact:'wall',worker:false});
+driveSequence({contact:'car',jitter:true});
+driveSequence({contact:'pushing'});
+driveSequence({contact:'wall',jitter:true,hz:120});
+console.log('Driver and orbit camera motion verified at 60/120 Hz across packets, grid changes and contacts');
