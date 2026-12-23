@@ -48,6 +48,7 @@ class SolidIndex(list):
                 yield (x,z)
 
     def rebuild(self,previous=None):
+        self._candidate_cache={}
         self.bounds=[]
         identifiers=[]
         for i,row in enumerate(self):
@@ -100,45 +101,111 @@ class SolidIndex(list):
         self.rebuild()
 
     def nearby(self,x0,z0,x1,z1):
-        ids=set()
-        for x in range(math.floor(x0/self.CELL),math.floor(x1/self.CELL)+1):
-            for z in range(math.floor(z0/self.CELL),math.floor(z1/self.CELL)+1):
-                ids.update(self.bins.get((x,z),()))
-        if self._stable:
-            return [self._by_id[ident] for ident in sorted(ids,key=self._order.__getitem__)
-                    if self._spans.get(ident) is not None
-                    and self.bounds[self._order[ident]][0]<=x1
-                    and self.bounds[self._order[ident]][2]>=x0
-                    and self.bounds[self._order[ident]][1]<=z1
-                    and self.bounds[self._order[ident]][3]>=z0]
-        return [self[i] for i in sorted(ids)
-                if self.bounds[i][0]<=x1 and self.bounds[i][2]>=x0
-                and self.bounds[i][1]<=z1 and self.bounds[i][3]>=z0]
+        span=self._span((x0,z0,x1,z1))
+        candidates=self._candidate_cache.get(span)
+        if candidates is None:
+            # Consecutive suspension probes and NPC steps share grid cells,
+            # never exact contacts. Keep indices in the original source order.
+            ids=set()
+            for cell in self._cells(span):
+                ids.update(self.bins.get(cell,()))
+            candidates=tuple(sorted(self._order[k] for k in ids)) if self._stable else tuple(sorted(ids))
+            if len(candidates)<=512:
+                if len(self._candidate_cache)>=96:self._candidate_cache.clear()
+                self._candidate_cache[span]=candidates
+        bounds=self.bounds
+        return [self[i] for i in candidates if bounds[i][0]<=x1 and bounds[i][2]>=x0
+                and bounds[i][1]<=z1 and bounds[i][3]>=z0]
 
 class HospitalSolidIndex(SolidIndex):
     """Conservative 3D broad phase. Multi-floor parts occupy every touched band."""
     FLOOR_BAND=4.
-    def __init__(self,rows,previous=None):
-        super().__init__(rows,previous)
+    def rebuild(self,previous=None):
+        super().rebuild(previous)
         self.volume_bins={}
+        self._volume_cache={}
+        self.heights=[]
         for i,row in enumerate(self):
             b,d=row['bounds'] if isinstance(row,dict) else row
-            span=self._span((b[0],b[2],b[0]+d[0],b[2]+d[2]))
-            for x,z in self._cells(span):
+            self.heights.append((b[1],b[1]+d[1]))
+            for x,z in self._cells(self._span(self.bounds[i])):
                 for y in range(math.floor(b[1]/self.FLOOR_BAND),math.floor((b[1]+d[1])/self.FLOOR_BAND)+1):
                     self.volume_bins.setdefault((x,y,z),[]).append(i)
+        self.extent=(min(v[0] for v in self.bounds),min(v[1] for v in self.bounds),
+                     max(v[2] for v in self.bounds),max(v[3] for v in self.bounds)) if self.bounds else None
+
+    def moved_doors(self,ids):
+        """Copy only affected memberships for in-place native leaf motion.
+
+        Layout replacements and destroyed or restored parts still use a full
+        rebuild. A door animation never adds, deletes or reorders live rows.
+        """
+        if not self._stable or not ids or any(
+                ident not in self._order or not self._by_id[ident].get('doorLeaf')
+                or self._by_id[ident].get('hp',100)<=0 for ident in ids):
+            return None
+        new=HospitalSolidIndex.__new__(HospitalSolidIndex)
+        list.__init__(new,self)
+        new._stable=True
+        new._order=self._order
+        new._by_id=self._by_id
+        new.bounds=self.bounds.copy()
+        new.heights=self.heights.copy()
+        new._spans=self._spans.copy()
+        new.bins=self.bins.copy()
+        new.volume_bins=self.volume_bins.copy()
+        new._candidate_cache={}
+        new._volume_cache={}
+        new.extent=self.extent
+        new._changed_cells=0
+        def volume(span,heights):
+            low,high=(math.floor(v/self.FLOOR_BAND) for v in heights)
+            return {(x,y,z) for x,z in self._cells(span) for y in range(low,high+1)}
+        def move(bins,before,after,key):
+            for cell in before-after:
+                updated=[k for k in bins[cell] if k!=key]
+                if updated:bins[cell]=updated
+                else:del bins[cell]
+            for cell in after-before:bins[cell]=[*bins.get(cell,()),key]
+        for ident in ids:
+            i=self._order[ident]
+            b,d=self[i]['bounds']
+            rect=(b[0],b[2],b[0]+d[0],b[2]+d[2])
+            span=self._span(rect)
+            heights=(b[1],b[1]+d[1])
+            before=self._spans[ident]
+            move(new.bins,set(self._cells(before)),set(self._cells(span)),ident)
+            move(new.volume_bins,volume(before,self.heights[i]),volume(span,heights),i)
+            new._changed_cells+=len(set(self._cells(before))^set(self._cells(span)))
+            new.bounds[i]=rect
+            new.heights[i]=heights
+            new._spans[ident]=span
+            # This quick rejection box may safely be conservative.
+            x,z,x1,z1=new.extent
+            new.extent=(min(x,rect[0]),min(z,rect[1]),max(x1,rect[2]),max(z1,rect[3]))
+        return new
 
     def nearby_volume(self,b,d,pad=0.):
-        lo=[v-pad for v in b];hi=[v+t+pad for v,t in zip(b,d)]
-        ids=set()
-        for x,z in self._cells(self._span((lo[0],lo[2],hi[0],hi[2]))):
-            for y in range(math.floor(lo[1]/self.FLOOR_BAND),math.floor(hi[1]/self.FLOOR_BAND)+1):
-                ids.update(self.volume_bins.get((x,y,z),()))
-        result=[]
-        for i in sorted(ids):
-            row=self[i];a,s=row['bounds'] if isinstance(row,dict) else row
-            if all(a[k]<=hi[k] and a[k]+s[k]>=lo[k] for k in range(3)):result.append(row)
-        return result
+        x0,z0,x1,z1=b[0]-pad,b[2]-pad,b[0]+d[0]+pad,b[2]+d[2]+pad
+        box=self.extent
+        if not box or x1<box[0] or z1<box[1] or x0>box[2] or z0>box[3]:return []
+        y0,y1=b[1]-pad,b[1]+d[1]+pad
+        span=self._span((x0,z0,x1,z1))
+        low,high=math.floor(y0/self.FLOOR_BAND),math.floor(y1/self.FLOOR_BAND)
+        key=(span,low,high)
+        candidates=self._volume_cache.get(key)
+        if candidates is None:
+            ids=set()
+            for x,z in self._cells(span):
+                for y in range(low,high+1):
+                    ids.update(self.volume_bins.get((x,y,z),()))
+            candidates=tuple(sorted(ids))
+            if len(candidates)<=1024:
+                if len(self._volume_cache)>=64:self._volume_cache.clear()
+                self._volume_cache[key]=candidates
+        bounds,heights=self.bounds,self.heights
+        return [self[i] for i in candidates if bounds[i][0]<=x1 and bounds[i][2]>=x0
+                and bounds[i][1]<=z1 and bounds[i][3]>=z0 and heights[i][0]<=y1 and heights[i][1]>=y0]
 
 
 class ZonedSolidIndex(SolidIndex):
@@ -1262,6 +1329,10 @@ class Traffic:
             # with a modest low-speed reaction rather than a hard stop.
             damage=min(100,max(1,round(abs(speed)*12)))
             npc.pop('vehicleEvadeGoal',None);npc.pop('vehicleEvadeAt',None);npc.pop('trafficNotice',None);npc['vehicleEvadeUntil']=0.
+            # A survivor must not remain embedded for the entire fall.
+            # At speed allow only one short, verified exit, never a search.
+            if abs(speed)>=.7 and npc['hp']>damage:
+                self.separate_pedestrian(world,npc,proposed=(q,angle,c),static=static,impact=True)
             defeated=world.village.hit_by_vehicle(npc,c.get('owner'),damage,now)
             owner=world.players.get(c.get('owner'))
             if defeated and not npc.get('staffRole') and owner is not None:owner['score']+=1
@@ -1366,7 +1437,7 @@ class Traffic:
         cars=(row['car'] for row in nearby_solids(car_index,*box,pad=1e-6)) if car_index is not None else self.cars.values()
         return any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box,c) for c in cars)
 
-    def separate_pedestrian(self,world,npc,proposed=None,static=None,car_index=None):
+    def separate_pedestrian(self,world,npc,proposed=None,static=None,car_index=None,*,impact=False):
         """Correct exceptional overlaps on nearby unoccupied ground."""
         p=npc['position']
         def vehicle_blocked(q):
@@ -1381,43 +1452,75 @@ class Traffic:
         # and geometry samples. That stalls *the car* before contact resolves.
         # Search a few safe sites per simulation tick; every chosen path is
         # still validated exactly, never teleported through walls or water.
+        # Try the closest exits from the actual body before the radial
+        # fallback. Four 35 cm offsets can all be *inside* the same car.
+        # Project a standing 50 cm box on the horizontal chassis axes.
+        def exits():
+            contact=proposed
+            if contact is None and car_index is not None:
+                box=world.body_box(p)
+                for entry in nearby_solids(car_index,*box,pad=.001):
+                    car=entry['car']
+                    if intersects(car['position'],car['yaw'],box,car):
+                        contact=(car['position'],car['yaw'],car)
+                        break
+            if contact is not None:
+                center,yaw=contact[:2]
+                frame=chassis_frame(center,yaw,contact[2] if len(contact)>2 else None)
+                a,b=math.cos(yaw),math.sin(yaw)
+                choices=[]
+                for nx,nz in ((a,-b),(b,a)):
+                    lo,hi=chassis_span(frame,(nx,0.,nz))
+                    at=p[0]*nx+p[2]*nz
+                    margin=.25*(abs(nx)+abs(nz))+.035
+                    for shift in (lo-at-margin,hi-at+margin):
+                        if abs(shift)<=radii[-1]:choices.append((abs(shift),nx*shift,nz*shift))
+                yield from sorted(choices)
+            for radius in radii:
+                for i in range(16):
+                    angle=i*math.pi/8
+                    yield radius,radius*math.cos(angle),radius*math.sin(angle)
+
         search_key=(round(p[0],2),round(p[2],2),proposed is not None)
         if npc.get('_vehicleSepKey')!=search_key:
             npc['_vehicleSepKey']=search_key;npc['_vehicleSepCursor']=0
-        start=npc.get('_vehicleSepCursor',0);candidate=0;checked=0
-        parts=[o if isinstance(o,dict) else {'bounds':o} for o in nearby_solids(static or [],p,[0.,0.,0.],8.)]
-        nearby=[o for o in parts if all(o['bounds'][0][i]-4.<=p[i]<=o['bounds'][0][i]+o['bounds'][1][i]+4. for i in (0,2))]
-        for radius in radii:
-            for i in range(16):
-                if candidate<start:candidate+=1;continue
-                if checked>=4:
-                    npc['_vehicleSepCursor']=candidate
-                    return False
-                candidate+=1;checked+=1
-                a=i*math.pi/8
-                x,z=p[0]+radius*math.cos(a),p[2]+radius*math.sin(a)
-                q=[x,world.village.walk_height(x,z,p[1]),z]
-                if abs(q[1]-p[1])>.35 or vehicle_blocked(q):continue
-                if self.terrain.water(x,z)>q[1]+.05 or world.blocked(q):continue
-                if any(r is not npc and not r.get('vehicle') and math.dist(q,r['position'])<.65 for r in world.players.values()):continue
-                if any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
-                       math.dist(q,n['position'])<.60 for n in world.village.npcs):continue
-                if proposed is not None or static is not None:
-                    # No emergency shove through a real wall, floor edge or
-                    # water. The initially intersecting vehicle is ignored
-                    # only along the brief displacement out of its shell.
-                    count=max(1,math.ceil(radius/.13));valid=True;last=p
-                    for j in range(1,count+1):
-                        px=p[0]+(q[0]-p[0])*j/count;pz=p[2]+(q[2]-p[2])*j/count
-                        pos=[px,world.village.walk_height(px,pz,last[1]),pz]
-                        if abs(pos[1]-last[1])>.301 or self.terrain.water(px,pz)>pos[1]+.05 or any(walker_overlap(*world.body_box(pos),o) for o in nearby):
-                            valid=False;break
-                        last=pos
-                    if not valid:continue
-                npc.update(position=q,velocity=[0.,0.,0.],moving=False,activity=None,trail=[],
-                           motionReset=npc.get('motionReset',0)+1)
-                npc.pop('_vehicleSepCursor',None);npc.pop('_vehicleSepKey',None)
-                return True
+        start=0 if impact else npc.get('_vehicleSepCursor',0)
+        for candidate,(radius,dx,dz) in enumerate(exits()):
+            if candidate<start:continue
+            if impact and (candidate or radius>1.5):return False
+            if candidate>=start+4:
+                npc['_vehicleSepCursor']=candidate
+                return False
+            x,z=p[0]+dx,p[2]+dz
+            q=[x,world.village.walk_height(x,z,p[1]),z]
+            if abs(q[1]-p[1])>.35 or vehicle_blocked(q):continue
+            if self.terrain.water(x,z)>q[1]+.05 or world.blocked(q):continue
+            if any(r is not npc and not r.get('vehicle') and math.dist(q,r['position'])<.65 for r in world.players.values()):continue
+            if any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
+                   math.dist(q,n['position'])<.60 for n in world.village.npcs):continue
+            if proposed is not None or static is not None:
+                # Query only the swept path after the endpoint passes.
+                # Avoid walking all six hospital floors for a short nudge.
+                low=[min(x,p[0])-.25,p[1],min(z,p[2])-.25]
+                size=[abs(dx)+.5,1.6,abs(dz)+.5]
+                nearby=[]
+                for item in nearby_solids(static or [],low,size):
+                    part=item if isinstance(item,dict) else {'bounds':item}
+                    b,d=part['bounds']
+                    if b[0]<=low[0]+size[0] and b[0]+d[0]>=low[0] and b[2]<=low[2]+size[2] and b[2]+d[2]>=low[2]:
+                        nearby.append(part)
+                count=max(1,math.ceil(radius/.13));valid=True;last=p
+                for j in range(1,count+1):
+                    px=p[0]+dx*j/count;pz=p[2]+dz*j/count
+                    pos=[px,world.village.walk_height(px,pz,last[1]),pz]
+                    if abs(pos[1]-last[1])>.301 or self.terrain.water(px,pz)>pos[1]+.05 or any(walker_overlap(*world.body_box(pos),o) for o in nearby):
+                        valid=False;break
+                    last=pos
+                if not valid:continue
+            npc.update(position=q,velocity=[0.,0.,0.],moving=False,activity=None,trail=[],
+                       motionReset=npc.get('motionReset',0)+1)
+            npc.pop('_vehicleSepCursor',None);npc.pop('_vehicleSepKey',None)
+            return True
         npc['_vehicleSepCursor']=0
         return False
 

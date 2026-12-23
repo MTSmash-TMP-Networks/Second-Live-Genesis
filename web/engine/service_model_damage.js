@@ -16,6 +16,14 @@ export function hospitalFracture(part){
  if(!(part?.damageCell||part?.id?.startsWith('hospital-interior:'))||!part?.bounds)return null;
  const [b,s]=part.bounds;
  if(s.some(v=>!Number.isFinite(v)||v<.005))return null;
+ // Use exactly the polygon tested by the host. A compound corner, trim
+ // or doorway has no single cut plane. Extruding its enclosing box would
+ // produce a solid panel in front of the real wall.
+ if(part.nativeShell||part.hospitalStructure){
+  const face=part.pieces?.length===1?part.pieces[0]:null;
+  if(!face?.poly)return null;
+  return {axes:face.axes,poly:face.poly,min:b,max:b.map((n,i)=>n+s[i])};
+ }
  const piece=part.pieces?.length?part.pieces.reduce((a,p)=>Math.min(...p.bounds[1])<Math.min(...a.bounds[1])?p:a):part;
  const extent=piece.bounds[1],axis=extent[1]===Math.min(...extent)?1:extent[0]<=extent[2]?0:2;
  const u=axis===0?2:0,v=axis===1?2:1,center=b.map((n,i)=>n+s[i]/2);
@@ -35,6 +43,20 @@ export function hospitalFracture(part){
 // module, not thousands of independent draw calls or per-frame CSG.
 export function hospitalCutGeometry(parts,model){
  const positions=[],normals=[],uv=[],inverse=model.matrixWorld.clone().invert();
+ const shared=new Set(),edges=new WeakMap();
+ // Two adjacent openings have no fracture face between them.
+ for(const part of parts){
+  if((part.hp??100)>0||!part.pieces?.[0]?.poly)continue;
+  const f=hospitalFracture(part);if(!f)continue;
+  const axis=f.axes[2];
+  const keys=f.poly.map(([x,y])=>x.toFixed(5)+','+y.toFixed(5));
+  const ids=keys.map((a,i)=>{
+   const b=keys[(i+1)%keys.length];
+   return [axis,f.min[axis].toFixed(5),f.max[axis].toFixed(5),a,b].join(':');
+  });
+  for(const id of ids)shared.add(id);
+  edges.set(part,keys.map((a,i)=>[axis,f.min[axis].toFixed(5),f.max[axis].toFixed(5),keys[(i+1)%keys.length],a].join(':')));
+ }
  const point=(xy,axis,thin,u,v)=>{
   const p=[0,0,0];p[u]=xy[0];p[v]=xy[1];p[axis]=thin;
   return new THREE.Vector3(...p).applyMatrix4(inverse);
@@ -47,6 +69,7 @@ export function hospitalCutGeometry(parts,model){
   const low=fracture.min[axis],high=fracture.max[axis];
   if(high-low<.005)continue;
   for(let j=0;j<poly.length;j++){
+   if(shared.has(edges.get(part)?.[j]))continue;
    const a=poly[j],b=poly[(j+1)%poly.length],length=Math.hypot(b[0]-a[0],b[1]-a[1]);
    if(length<.0001)continue;
    const corners=[point(a,axis,low,u,v),point(b,axis,low,u,v),
@@ -122,7 +145,9 @@ export function hospitalStructureDamageZones(parts){
  const zones=[];
  for(const part of parts){
   const hp=part.hp??100;
-  if(!part.solid||hp>=100)continue;
+  // Like village walls, keep the original material until breakthrough.
+  // Partial hits already have projected individual marks and small chips.
+  if(!part.solid||hp>0)continue;
   const wear=1-Math.max(0,Math.min(100,hp))/100,fracture=hospitalFracture(part);
   // Use measured pieces, not the enclosing tile: an AABB can contain an
   // intact neighbouring floor, stair opening or separate wall.
@@ -188,12 +213,22 @@ export function buildServiceDamageTree(zones){
  return {data,width,height,count:nodes.length,shapeData,shapeWidth,shapeHeight};
 }
 
+function insideFracture(tree,index,p){
+ const data=tree.shapeData,base=index*28,count=data[base+3];
+ if(count<3)return true;
+ const u=p[data[base]],v=p[data[base+1]];
+ for(let i=0;i<count;i++){
+  const j=base+4+i*2,k=base+4+((i+1)%count)*2;
+  if((data[k]-data[j])*(v-data[j+1])-(data[k+1]-data[j+1])*(u-data[j])<-.00002)return false;
+ }
+ return true;
+}
 export function serviceDamageTreeWear(tree,point,stats=null){
  const p=Array.isArray(point)?point:[point.x,point.y,point.z],data=tree.data;let wear=0,index=0,visits=0;
  while(index<tree.count){
   const at=index*8;visits++;
   const inside=p.every((v,a)=>v>=data[at+a]&&v<=data[at+4+a]);
-  if(inside&&data[at+3]>=0)wear=Math.max(wear,data[at+3]);
+  if(inside&&data[at+3]>=0&&insideFracture(tree,index,p))wear=Math.max(wear,data[at+3]);
   if(wear>=.999)break;
   index=inside&&data[at+3]<0?index+1:data[at+7];
  }
@@ -279,7 +314,7 @@ export class ServiceModelDamage{
  update(parts){
   if(this.disposed)return;
   const zones=[...this.clearances,...(this.zoneBuilder?this.zoneBuilder(parts):serviceDamageZones(this.name,parts,this.box))];
-  const key=JSON.stringify(zones.map(z=>[z.min,z.max,z.wear]));if(key===this.key)return;this.key=key;this.zones=zones;this.version=(this.version||0)+1;
+  const key=JSON.stringify(zones.map(z=>[z.min,z.max,z.wear,z.fracture?.poly]));if(key===this.key)return;this.key=key;this.zones=zones;this.version=(this.version||0)+1;
   const tree=buildServiceDamageTree(zones),old=this.uniforms.serviceDamageTree.value;
   let texture=old;
   if(!texture||texture.image.width!==tree.width||texture.image.height!==tree.height){

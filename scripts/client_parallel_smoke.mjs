@@ -39,6 +39,32 @@ assert.equal(runtime.builds,1);
 runtime.receive({type:'geometry',rows:[]});
 assert.equal(runtime.builds,2);
 
+// Exercise the actual transferable worker packet. Include an oblique native
+// wall, a thin slab, a destroyed neighbor and an unreachable upper storey.
+{
+ const prism={bounds:[[-1,0,-.08],[2,2,.16]],axes:[0,1,2],poly:[[-1,0],[1,0],[-1,2]]};
+ const rows=[{bounds:prism.bounds,pieces:[prism]},wall,{...wall,collisionInactive:true},
+  {bounds:[[-2,13,-2],[4,.3,4]]},{bounds:[[-1,-1,7],[2,.08,1]]}];
+ rows.spatial={version:1,cellSize:8,count:rows.length,cells:{'0:0':[0,2,3,4],'-1:-1':[0,1,2,3],'0:-1':[0,1]}};
+ const full=new PredictionObstacles(rows),worker=new VehiclePhysicsRuntime();
+ const connection=new VehiclePhysicsClient(()=>({postMessage(msg,transfer){
+  const copy=structuredClone(msg,{transfer});assert.equal(msg.packed.buffer.byteLength,0);
+  worker.receive(copy);
+ },terminate(){}}));
+ connection.geometry(rows,[0,.085,0]);
+ assert.equal(worker.obstacles.leafCount,3,'A floor outside the height window must not cross the thread boundary');
+ for(const x of [-.85,-.35,.35,.85])for(const y of [.05,.6,1.1,1.7])for(const z of [-2.8,0,3]){
+  const probe={...state,position:[x,y,z],collisionShape:{base:0,size:[.1,.1,.1]}};
+  assert.equal(worker.obstacles.blocked(probe),full.blocked(probe),'packed box and prism parity');
+ }
+ assert.ok(worker.obstacles.blocked({...state,position:[0,15,0]}),'guard outside supplied floors');
+ assert.ok(worker.obstacles.blocked({...state,position:[24,.085,0]}),'guard outside supplied grid');
+ connection.geometry(rows,[0,13,0]);
+ assert.ok(worker.obstacles.blocked({...state,position:[0,13,0]}),'recentered geometry retains upper floor contact');
+ assert.ok(!worker.obstacles.blocked({...state,position:[0,14,0]}));
+ connection.close();
+}
+
 // No backlog or late-result resurrection across geometry/vehicle changes.
 const sent=[],fake={postMessage:m=>sent.push(m),terminate(){}};
 const client=new VehiclePhysicsClient(()=>fake);fake.onmessage({data:{type:'ready'}});

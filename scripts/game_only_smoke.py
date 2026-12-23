@@ -250,7 +250,7 @@ class GameOnlyTest(unittest.TestCase):
                 return world.request('a',{'action':action,'lease':a['lease'],'life':row['life'],**extra})
             req('vehicle_enter',id=car['id'])
             result=req('drive_input',vehicleId=car['id'],driveSeq=3,drive=[1.,1.],handbrake=False)
-            self.assertEqual(result,{'applied':True,'driveAck':3})
+            self.assertEqual(result,{'applied':True,'driveAck':3,'shotEvents':[],'shotCursor':0})
             self.assertEqual(car['input'],[1.,1.])
             # Full state requests can finish after a more recent command.
             req('update',vehicleId=car['id'],driveSeq=2,drive=[-1.,-1.],handbrake=True)
@@ -1538,6 +1538,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertTrue(med.set_interior_door(item,True))
             _,opened=world.pulse('shooter',row,{'weapon':'pistol','direction':[1.,0.,0.]},101.)
             self.assertIn('npcHit',opened);self.assertLess(npc['hp'],100)
+            world.stop_simulation()
 
     def test_hospital_ambulance_lifecycle(self):
         from free_world import FreeWorld, L
@@ -1820,7 +1821,7 @@ class GameOnlyTest(unittest.TestCase):
         barrier={'bounds':[[6.,0.,4.],[.5,2.,2.]]}
         village=SimpleNamespace(walk_height=lambda x,z,reference=None:terrain.height(x,z),
             structure=SimpleNamespace(rows={},colliders={}),construction_solids=lambda:iter([]))
-        world=SimpleNamespace(terrain=terrain,village=village,solid_rows=lambda:iter([barrier]),
+        world=SimpleNamespace(terrain=terrain,village=village,revision=1,solid_rows=lambda:iter([barrier]),
             body_box=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5]))
         self.assertEqual(configured_navigation_workers('auto',16),4)
         self.assertEqual(configured_navigation_workers('auto',1),0)
@@ -1844,10 +1845,26 @@ class GameOnlyTest(unittest.TestCase):
             stats=pool.stats();self.assertEqual(stats['completed'],1)
             self.assertEqual(stats['activeProcesses'],1)
             self.assertEqual(stats['failed'],0)
-            # Disabled or saturated pools retain the deterministic original.
+            # A busy pool defers the work until a slot opens. No local
+            # search should run on the gameplay thread while waiting.
             pool.limit=0
+            waiting=navigation_route(world,start,**options)
+            self.assertIsInstance(waiting,DeferredFootRoute)
+            waiting.advance()
+            self.assertFalse(waiting.done);self.assertIsNone(waiting.local)
+            self.assertIsNone(waiting.future);self.assertEqual(pool.stats()['fallbacks'],0)
+            pool.limit=1
+            waiting.advance()
+            waiting.future.result(timeout=30)
+            waiting.advance()
+            self.assertTrue(waiting.done);self.assertEqual(waiting.path,expected.path)
+            self.assertEqual(waiting.expanded,expected.expanded)
+            # A failed pool outside a scheduled tick still uses the local solver.
+            pool.unavailable=True
             local=navigation_route(world,start,**options)
             self.assertIsInstance(local,FootRoute)
+            while not local.done:local.advance()
+            self.assertEqual(local.path,expected.path)
             self.assertEqual(pool.stats()['fallbacks'],1)
         finally:pool.close()
 
@@ -2111,7 +2128,9 @@ class GameOnlyTest(unittest.TestCase):
         self.assertEqual(index.nearby(99.,99.,102.,102.)[0]['id'],'new')
         world=FreeWorld.__new__(FreeWorld)
         world.revision=1;world.village=SimpleNamespace(door_revision=0);world._simulating=True
-        world.solid_rows=lambda:iter(rows)
+        world.exterior_solid_rows=lambda:iter(rows)
+        world.medical=SimpleNamespace(solids=lambda:[])
+        world.clock=lambda:0.
         first=world.collision_solids();self.assertIs(first,world.collision_solids())
         world.village.door_revision+=1
         self.assertIsNot(first,world.collision_solids())
@@ -5094,8 +5113,18 @@ class HospitalDamageRegression(unittest.TestCase):
             packet=world.snapshot('tester',actor,revision=0)
             state=next(p for r in packet['hospital']['interior'] for p in r.get('parts',[]) if p['id']==bed['id'])
             self.assertEqual(state['hp'],0)
-            self.assertFalse(any(p['id']==bed['id'] for p in world.scene_packet()['buildings']))
+            # Wire IDs keep a stable slot so a single repair cannot invalidate
+            # every subsequent spatial bin. Only the live collider disappears.
+            slots=world.scene_packet()['buildings']
+            index=next(i for i,p in enumerate(slots) if p['id']==bed['id'])
+            self.assertTrue(slots[index].get('collisionInactive'))
+            self.assertEqual(slots[index]['hp'],0)
+            self.assertFalse(any(p['id']==bed['id'] for p in world.collision_solids()))
             self.assertTrue(world.service_damage.repair_parts(medical,[bed]))
+            restored=world.scene_packet()['buildings'][index]
+            self.assertEqual(restored['id'],bed['id'])
+            self.assertFalse(restored.get('collisionInactive'))
+            self.assertTrue(any(p['id']==bed['id'] for p in world.collision_solids()))
             # The original room wall still occludes the bed, and now owns
             # the visible local damage instead of swallowing the shot.
             actor['position']=[110.,18.12,114.5]
@@ -5109,6 +5138,7 @@ class HospitalDamageRegression(unittest.TestCase):
             self.assertEqual(wall['impact']['point'],[round(v+d*shot['distance'],5) for v,d in zip(shot['origin'],direction)])
             self.assertTrue(all(p['hp']==100 for p in row['structureParts'] if p is not wall),'Adjacent original cells remain intact')
             self.assertEqual(bed['hp'],100)
+            world.stop_simulation()
 
     def test_original_hospital_structure_damage_persists_and_restores_exact_pieces(self):
         from free_world import FreeWorld, ray_box

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {resetRoomAvatarPose,applyJumpPose} from './avatar_room_pose.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LOBBY_LAYOUT as L, LOBBY_CAPACITY, lobbyDoor, roomHallTransform, patrolPose, advancePatrolClock } from './lobby_layout.js';
@@ -323,7 +324,11 @@ export class HotelLobbyView{
    animateCharacter(g,dt,d>.035,a.stance);
   }
   this.stepNpc(dt,player);
-  if(third&&this.own!==null){if(!this.local){this.local=avatar(this.own,this.profile);this.guestRoot.add(this.local);}this.local.visible=true;const moving=Math.hypot(this.local.position.x-player.x,this.local.position.z-player.z)>.005;this.local.position.set(player.x,player.y,player.z);this.local.rotation.y=player.yaw;animateCharacter(this.local,dt,moving,player.stance);}
+  if(third&&this.own!==null){if(!this.local){this.local=avatar(this.own,this.profile);this.guestRoot.add(this.local);}this.local.visible=true;const moving=Math.hypot(this.local.position.x-player.x,this.local.position.z-player.z)>.005;this.local.position.set(player.x,player.y,player.z);this.local.rotation.y=player.yaw;
+   resetRoomAvatarPose(this.local);
+   animateCharacter(this.local,dt,moving,player.stance);
+   applyJumpPose(this.local,player.jumpTime);
+  }
   else if(this.local)this.local.visible=false;
  }
  // Share the exact corridor geometry and avatars between both scenes, not

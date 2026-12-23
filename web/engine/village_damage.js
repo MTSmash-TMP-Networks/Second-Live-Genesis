@@ -157,6 +157,10 @@ export function stairSurface(part,x,z,limit=Infinity){
 export function constructionSupport(part,x,z,limit){
  const [b,d]=part.bounds;
  if(x<b[0]-.008||x>b[0]+d[0]+.008||z<b[2]-.008||z>b[2]+d[2]+.008)return -Infinity;
+ if(part.pieces.length===1&&part.pieces[0].poly){
+  const top=b[1]+d[1]+.01,hit=villagePrismRay([x,top,z],[0,-1,0],part.pieces[0],d[1]+.02);
+  return hit&&top-hit.dist<=limit+.025?top-hit.dist:-Infinity;
+ }
  return stairSurface(part,x,z,limit);
 }
 export function walkerPrismOverlap(a,s,part){
@@ -172,7 +176,7 @@ export function walkerPrismOverlap(a,s,part){
    if(part.cabinTile){
     if(a[1]>=top-1e-8||a[1]+s[1]<=p[1]+1e-8)return false;
     const dx=Math.max(p[0]-cx,0,cx-p[0]-t[0]),dz=Math.max(p[2]-cz,0,cz-p[2]-t[2]);
-    return dx*dx+dz*dz<radius*radius-1e-8;
+    return dx*dx+dz*dz<radius*radius-1e-8&&(!q.poly||villagePrismOverlap(a,s,q));
    }
    return villagePrismOverlap(a,s,q);
   });

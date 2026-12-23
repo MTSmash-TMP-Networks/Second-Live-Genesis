@@ -42,6 +42,31 @@ class RealtimeNpcTrafficTests(unittest.TestCase):
         self.assertFalse(traffic.separate_pedestrian(world,npc,static=[]))
         self.assertEqual(npc['_vehicleSepCursor'],8)
 
+    def test_impact_tries_only_one_clear_short_exit_and_never_crosses_a_wall(self):
+        traffic=Traffic.__new__(Traffic)
+        traffic.service=None
+        car={'id':'car','position':[0.,.085,0.],'yaw':0.}
+        traffic.cars={'car':car}
+        traffic.terrain=SimpleNamespace(water=lambda x,z:0.)
+        queries=[]
+        npc={'position':[0.,0.,-1.9],'hp':100}
+        def height(x,z,y):
+            queries.append((x,z))
+            return 0.
+        world=SimpleNamespace(village=SimpleNamespace(npcs=[npc],walk_height=height),
+            players={},blocked=lambda q:False,
+            body_box=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5]))
+        proposed=(car['position'],0.,car)
+        wall=SolidIndex([{'id':'wall','bounds':[[-1.,0.,-2.37],[2.,2.,.05]]}])
+        self.assertFalse(traffic.separate_pedestrian(world,npc,proposed,wall,impact=True))
+        self.assertEqual(npc['position'],[0.,0.,-1.9])
+        self.assertLessEqual(len(queries),13)
+        queries.clear()
+        self.assertTrue(traffic.separate_pedestrian(world,npc,proposed,[],impact=True))
+        self.assertFalse(traffic.walk_blocked(npc['position']))
+        self.assertLessEqual(len(queries),13)
+        self.assertEqual(npc['motionReset'],1)
+
     def test_car_overlap_does_not_repeat_generic_wall_recovery(self):
         def height(*args):
             raise AssertionError('Vehicle contact must not run generic wall recovery')

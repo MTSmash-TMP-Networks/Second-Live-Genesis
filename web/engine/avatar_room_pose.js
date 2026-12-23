@@ -25,7 +25,7 @@ export function resetRoomAvatarPose(root){
  saved.clear();
 }
 function point(root,node){return root.worldToLocal(node.getWorldPosition(new THREE.Vector3()));}
-function aimBone(root,bone,child,dir){
+function aimBone(root,bone,child,dir,weight=1){
  if(!bone||!child||!bone.parent)return;
  const a=bone.getWorldPosition(new THREE.Vector3()),b=child.getWorldPosition(new THREE.Vector3());
  const from=b.sub(a);if(from.lengthSq()<1e-10)return;
@@ -33,7 +33,7 @@ function aimBone(root,bone,child,dir){
  const delta=new THREE.Quaternion().setFromUnitVectors(from.normalize(),target);
  const world=delta.multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
  const parent=bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
- remember(root,bone);bone.quaternion.copy(parent.multiply(world)).normalize();bone.updateWorldMatrix(true,true);
+ remember(root,bone);bone.quaternion.slerp(parent.multiply(world),weight).normalize();bone.updateWorldMatrix(true,true);
 }
 function bend(root,rig,side,upper,lower,end,d1,d2){
  aimBone(root,rig[side+upper],rig[side+lower],d1);
@@ -128,6 +128,11 @@ function fitStretcherReach(root,rig,goals){
   if(horizontal<reach*reach)drop=Math.max(drop,a.y-goal.y-Math.sqrt(reach*reach-horizontal));
  }
  if(drop<=.001)return;
+ lowerWithPlantedFeet(root,rig,drop);
+}
+function lowerWithPlantedFeet(root,rig,drop){
+ const u=root.userData,r=u.realistic,body=r?.pivot||u.body;
+ if(!body)return;
  let legs;
  if(r&&rig)legs=['Left','Right'].map(side=>({upper:rig[side+'UpLeg'],lower:rig[side+'Leg'],foot:rig[side+'Foot']}));
  else{
@@ -145,6 +150,46 @@ function fitStretcherReach(root,rig,goals){
   limbTo(root,leg.upper,leg.lower,leg.foot,leg.goal.toArray(),new THREE.Vector3(0,0,-1));
   remember(root,leg.foot);leg.foot.quaternion.copy(leg.foot.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(leg.rotation));
   leg.foot.updateWorldMatrix(true,true);
+ }
+}
+// Positive time follows the physical jump. Negative time counts down the
+// landing recovery. The root and therefore the hit capsule never move here.
+export function applyJumpPose(root,time,weapon=null){
+ if(!time||time<=-.24)return;
+ const u=root.userData,rig=roomRig(root);
+ const smooth=x=>{x=Math.max(0,Math.min(x,1));return x*x*(3-2*x);};
+ const air=time>0?smooth(time/.115)*(1-smooth((time-.66)/.18)):0;
+ const tuck=air*Math.sin(Math.PI*Math.min(time/.84,1));
+ const land=time<0?smooth((time+.24)/.08)*smooth(-time/.16):0;
+ if(!air&&!land)return;
+ if(land)lowerWithPlantedFeet(root,rig,.145*land);
+ const lean=.12*air+.13*tuck+.30*land;
+ // In the native rigs Spine is also the parent of both thighs.
+ if(rig)aimBone(root,rig.Spine1,rig.Spine2,[0,1,-lean],air+land);
+ else if(u.body&&air){remember(root,u.body);u.body.rotation.x-=lean*.45;}
+ for(const [i,side] of ['Left','Right'].entries()){
+  // Lead knee and opposite arm move forward. The trailing heel folds
+  // toward the hips and the legs extend again before ground contact.
+  const thigh=i?-.22*air+.40*tuck:.42*air+.76*tuck;
+  const shin=i?.47*air+.80*tuck:.20*air+.48*tuck;
+  const arm=i?.50*air+.55*tuck+.44*land:-.38*air-.20*tuck+.44*land;
+  const elbow=i?.88*air+.25*tuck+.35*land:.52*air+.35*land;
+  if(rig){
+   const sign=rigSide(root,rig,side);
+   if(air){
+    aimBone(root,rig[side+'UpLeg'],rig[side+'Leg'],[sign*.09,-Math.cos(thigh),-Math.sin(thigh)],air);
+    aimBone(root,rig[side+'Leg'],rig[side+'Foot'],[0,-Math.cos(shin),Math.sin(shin)],air);
+    aimBone(root,rig[side+'Foot'],rig[side+'ToeBase'],[0,-.3-.45*tuck,-1],air);
+   }
+   if(!weapon){
+    aimBone(root,rig[side+'Arm'],rig[side+'ForeArm'],[sign*.28,-Math.cos(arm),-Math.sin(arm)],air+land);
+    aimBone(root,rig[side+'ForeArm'],rig[side+'Hand'],[-sign*.12,-Math.cos(arm+elbow),-Math.sin(arm+elbow)],air+land);
+   }
+  }else{
+   const turn=(joint,angle,w)=>{if(joint&&w){remember(root,joint);joint.rotation.x+=(angle-joint.rotation.x)*w;}};
+   turn(u.legs?.[i],thigh,air);turn(u.knees?.[i],-shin-thigh,air);
+   if(!weapon){turn(u.arms?.[i],arm,air+land);turn(u.elbows?.[i],elbow,air+land);}
+  }
  }
 }
 export function applyStretcherCrewPose(root,handleA,handleB){

@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {roomRig,resetRoomAvatarPose,applyRoomAvatarPose,applyStretcherCrewPose} from './avatar_room_pose.js';
+import {roomRig,applyJumpPose,resetRoomAvatarPose,applyRoomAvatarPose,applyStretcherCrewPose} from './avatar_room_pose.js';
 import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,disposeCharacter} from './character.js';
 import {stabilizePatrolClip} from './realistic_character.js';
 import {resolveRocketboxLook} from './rocketbox_look.js';
@@ -51,6 +51,29 @@ function checkCrew(root,label){
  root.position.copy(position);root.quaternion.copy(rotation);
  return {label,contacts,maxError};
 }
+function checkJump(root,label){
+ const rig=roomRig(root),saved=saveBones(root),feet=names.map(side=>local(root,rig[side+'Foot']));
+ const hips=local(root,rig.Hips),knee=local(root,rig.LeftLeg),hand=local(root,rig.RightHand);
+ const position=root.position.clone();
+ for(const time of [.08,.42,.76,-.16,0]){
+  applyJumpPose(root,time);
+  assert.ok(root.position.equals(position),label+' jump must leave physics root alone');
+  if(time===.42){
+   assert.ok(local(root,rig.LeftLeg).z<knee.z-.16,label+' lead knee');
+   assert.ok(local(root,rig.RightFoot).y>feet[1].y+.12,label+' trailing foot');
+   assert.ok(local(root,rig.RightHand).z<hand.z-.15,label+' counter swing');
+  }else if(time===-.16){
+   assert.ok(local(root,rig.Hips).y<hips.y-.10,label+' landing absorption');
+   for(const [i,side] of names.entries())assert.ok(local(root,rig[side+'Foot']).distanceTo(feet[i])<.015,label+' planted landing');
+  }else if(time===0)assert.ok(local(root,rig.LeftLeg).distanceTo(knee)<1e-6);
+  restored(root,saved);
+ }
+ applyJumpPose(root,.42,'rifle');
+ assert.ok(local(root,rig.LeftLeg).z<knee.z-.16,label+' armed jump');
+ assert.ok(rig.RightArm.quaternion.angleTo(saved.find(([b])=>b===rig.RightArm)[2])<1e-3,label+' reserve arms for weapon grip');
+ applyRoomAvatarPose(root,null,'rifle');
+ restored(root,saved);
+}
 function fixture(reversed){
  const root=new THREE.Group(),pivot=new THREE.Group(),model=new THREE.Group();root.add(pivot);pivot.add(model);
  pivot.rotation.y=reversed?Math.PI:0;
@@ -65,6 +88,7 @@ function fixture(reversed){
 }
 for(const reversed of [false,true]){
  const root=fixture(reversed),rig=roomRig(root);
+ checkJump(root,"fixture");
  console.log('Stretcher pose:',checkCrew(root,reversed?'reversed bone convention':'native bone convention'));
  for(const angle of [-1.1,0,1.1]){
   applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:true,wheel:{center:[0,.9,-.35],radius:.18,angle}});
@@ -92,6 +116,7 @@ if(process.argv[2]){
   offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);pivot.rotation.y=Math.PI;pivot.scale.setScalar(look.height/nativeHeight);pivot.add(offset);root.add(pivot);
   root.userData.realistic={model,pivot,mixer,actions,current:actions.idle,parts:[],morphMeshes:[],look,height:look.height,nativeHeight,time:0};root.userData.body.visible=false;
   actions.walk.setEffectiveWeight(0).setEffectiveTimeScale(0).play();root.updateMatrixWorld(true);
+  checkJump(root,id);
   console.log('Original ambulance crew:',checkCrew(root,id));
   const rig=roomRig(root),seat={position:[-.43,.2782,0],hip:[-.43,.68,0],scale:.82,wheel:[-.43,1.05,-.36],wheelRadius:.18};
   for(const steer of [-.5,0,.5]){

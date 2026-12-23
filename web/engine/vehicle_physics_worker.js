@@ -4,12 +4,30 @@ import {LocalVehiclePrediction,PredictionSurfaces} from './vehicle_prediction.js
 import {PredictionObstacles,predictionCollisionGuard} from './vehicle_collision.js';
 import {terrainHeight,terrainWater} from './world_collision_math.js';
 
+// Decode on the worker, off the animation thread. Player blocks without
+// explicit bounds still use the standard cell/pose conversion.
+function collisionScene({rows,spatial,packed,coverage}){
+ if(!packed)return new PredictionObstacles(rows,spatial);
+ for(let i=0;i<packed.length;){
+  const part={bounds:[[packed[i],packed[i+1],packed[i+2]],[packed[i+3],packed[i+4],packed[i+5]]]};
+  const size=packed[i+6];i+=7;
+  if(size){
+   part.axes=[packed[i],packed[i+1],packed[i+2]];i+=3;part.poly=[];
+   for(let j=0;j<size;j++,i+=2)part.poly.push([packed[i],packed[i+1]]);
+  }
+  rows.push(part);
+ }
+ const scene=new PredictionObstacles(rows);
+ scene.coverage=coverage;
+ return scene;
+}
+
 export class VehiclePhysicsRuntime{
  constructor(){this.prediction=new LocalVehiclePrediction();this.obstacles=null;this.terrain=null;this.surfaces=null;this.rows=[];this.guard=null;this.builds=0;}
  receive(msg){
   switch(msg.type){
    case 'geometry':
-    this.obstacles=new PredictionObstacles(msg.rows,msg.spatial);this.builds++;
+    this.obstacles=collisionScene(msg);this.builds++;
     this.guard=null;this.prediction.invalidateReplay();return;
    case 'environment':
     this.terrain=msg.terrain;this.surfaces=new PredictionSurfaces(this.terrain,msg.roads||[],msg.parking);

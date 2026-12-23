@@ -65,6 +65,16 @@ async function run(){
  require(equal(pixel(3,1.9),baseline)&&equal(pixel(3,4.1),baseline),'Native exterior mask crossed its storey seam');
  exterior.update([{...section,id:'hospital:shell-0:storey-1',nativeShell:true,hp:100}]);render();
  require(equal(pixel(3,3),baseline)&&equal(pixel(9,3),baseline),'Native exterior repair lost its original texture');
+ // Native shot paths, decals and the fragment shader must agree inside
+ // and outside the exact same measured wall piece.
+ const bounds=[[5,5,-.05],[2,2,.1]],face={id:'hospital:shell-1:cell-0-0-0',nativeShell:true,damageCell:true,solid:true,
+  bounds,pieces:[{bounds,axes:[0,1,2],poly:[[5,5],[7,5],[5,7]]}]};
+ for(const hp of [75,50,25,0,100]){
+  exterior.update([{...face,hp}]);render();
+  require(equal(pixel(5.5,5.5),hp?baseline:background),'Partial damage painted a wall patch or the opening failed, HP '+hp);
+  require(equal(pixel(6.5,6.5),baseline),'Neighboring surface changed outside the shot polygon');
+  require(exterior.intact([5.5,5.5,0])===(hp>0)&&exterior.intact([6.5,6.5,0]),'Decal target disagrees with WebGL');
+ }
  exterior.dispose();
  // Physical materials use a different fragment program than unlit GLBs.
  const pbr=new THREE.MeshStandardMaterial({color:0xc8bdad,roughness:.7});model.material=pbr;scene.add(new THREE.AmbientLight(0xffffff,3));

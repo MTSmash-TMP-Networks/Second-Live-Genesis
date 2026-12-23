@@ -1785,6 +1785,16 @@ console.log('Hospital switches to the original imported model without duplicate 
  part.hp=0;view.updateStationDamage();assert.equal(view.damageDebris.items.length,5,'Original-only module damage must emit visible fragments too');
  view.updateStationDamage();assert.equal(view.damageDebris.items.length,5,'A repeated snapshot cannot replay an impact');
  part.hp=100;view.updateStationDamage();assert.equal(view.damageDebris.items.length,0,'A completed repair clears matching fragments');
+ const version=view.stationDamageKey;
+ assert.ok(view.applyPartDamage(part.id,75,1));
+ assert.equal(view.stationDamageKey,version,'A single partial hit leaves all wall masks intact');
+ assert.equal(view.damageDebris.items.length,3,'A partial hit still emits chips');
+ const replica={...part};view.stationRow={parts:[],interior:[{structureParts:[replica]}]};
+ view.updateStationDamage();
+ assert.equal(view.damageDebris.items.length,3,'Matching authoritative snapshot does not replay the hit');
+ assert.ok(view.applyPartDamage(part.id,0,4));assert.equal(replica.hp,0);assert.equal(part.hp,75);
+ assert.ok(view.stationDamageKey>version,'Breakthrough updates the loaded model');
+ assert.ok(view.applyPartDamage(part.id,100,0));assert.equal(view.damageDebris.items.length,0);
  view.clear();assert.equal(scene.children.length,0);
  view.stationRow={parts:[{...part,id:'hospital:shell-old:storey-2',hp:0}],interior:[]};view.updateStationDamage();
  assert.equal(view.damageDebris,null,'Joining an already damaged world must not replay old destruction');

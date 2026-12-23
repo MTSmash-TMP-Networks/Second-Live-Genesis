@@ -121,6 +121,37 @@ class MaintenanceSearchBudgetTests(unittest.TestCase):
             self.assertEqual(old.nearby(p), new.nearby(p))
             self.assertEqual(old.goal(p), new.goal(p))
 
+    def test_scheduled_local_detour_visits_each_bin_once_without_full_world_scan(self):
+        from free_traffic import HospitalSolidIndex, SolidIndex, ZonedSolidIndex
+        from village_maintenance import FootRoute
+        wall = {'id': 'wall', 'bounds': [[-.65, 0., -.1], [1.3, 2., .2]]}
+        door = {'id': 'door', 'bounds': [[-2., 0., 1.], [4., 2., .1]], 'doorLeaf': True}
+        distant = {'id': 'room', 'bounds': [[95., 0., 95.], [1., 3., 1.]]}
+        index = ZonedSolidIndex(SolidIndex([wall]), HospitalSolidIndex([door, distant]))
+        world = SimpleNamespace(terrain=FlatTerrain(), solid_rows=lambda: iter(index),
+                                collision_solids=lambda: index,
+                                village=SimpleNamespace(walk_height=lambda x,z,y: 0.),
+                                body_box=lambda p: ([p[0]-.25, .015, p[2]-.25], [.5, 1.585, .5]))
+        def detour():
+            route = FootRoute(world, [.25, 0., -2.5], destination=[.25, 0., 2.5], exact=True)
+            while not route.done:
+                route.advance(8)
+            return route
+
+        reference = detour()
+        self.assertTrue(reference.path)
+        world._simulation_active = True
+        with patch.object(world, 'solid_rows', side_effect=AssertionError('full scan')), \
+                patch.object(index, 'nearby', wraps=index.nearby) as nearby:
+            local = detour()
+            self.assertEqual(local.path, reference.path)
+            self.assertEqual(local.expanded, reference.expanded)
+            for point in local.path:
+                self.assertEqual(local.nearby(point), reference.nearby(point))
+            self.assertGreater(nearby.call_count, 0)
+            self.assertEqual(nearby.call_count, len(local.bins))
+            self.assertLess(nearby.call_count, local.expanded)
+
     def test_budgeted_foot_snapshot_matches_original_and_detaches(self):
         from village_maintenance import FootSnapshotPreparation, navigation_snapshot
         part = {'id': 'wall', 'bounds': [[2., 0., 0.], [1., 2., 1.]],
