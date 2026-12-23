@@ -62,7 +62,7 @@ export class WorldSocketClient{
      if(!message.ok){pending.reject(errorWithStatus(message.error||'Weltauftrag fehlgeschlagen',message.status));return;}
      try{
       const start=performance.now(),wire=message.result;
-      const value=wire?.worldSync===1?this.decoder.apply(wire):wire;
+      const value=wire?.worldSync===1?this.decoder.apply(wire,pending.view):wire;
       if(value===null)throw Error('Veraltete Weltantwort');
       pending.resolve({value,decodeMs:parsed.decodeMs+performance.now()-start,encodedBytes:parsed.bytes,
        transport:'WebSocket Δ',syncMode:wire?.worldSync===1?(wire.full?'full':'delta'):null});
@@ -111,7 +111,9 @@ export class WorldSocketClient{
     entry.reject(errorWithStatus('Weltantwort ausgeblieben; Aktion nicht automatisch wiederholt',504));
     if(++this.timeouts>=3)this.disconnect('Weltverbindung mehrfach ohne Antwort',true);
    },data.action==='observe'||data.action==='update'?10000:6000);
-   this.pending.set(id,{resolve,reject,timer});
+   const view=data.viewUpdates===true&&Number.isSafeInteger(data.revision)&&Number.isSafeInteger(data.sceneEpoch)?
+    {revision:data.revision,sceneEpoch:data.sceneEpoch}:null;
+   this.pending.set(id,{resolve,reject,timer,view});
    try{socket.send(JSON.stringify({id,ack:this.decoder.sequence,data}));}
    catch(error){this.pending.delete(id);clearTimeout(timer);reject(error);this.disconnect('Weltverbindung unterbrochen',true);}
   });

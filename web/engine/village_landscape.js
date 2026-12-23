@@ -275,61 +275,89 @@ export class VillageForest{
   if(leaf){this.material.leafA.map?.dispose();for(const key of ['leafA','leafB']){this.material[key].map=leaf;this.material[key].needsUpdate=true;}}
   if(pine){this.material.pine.map?.dispose();this.material.pine.map=pine;this.material.pine.needsUpdate=true;}
  }
+ tileKey(row){
+  const [b,s]=row.bounds;
+  return Math.floor((b[0]+s[0]/2)/32)+':'+Math.floor((b[2]+s[2]/2)/32);
+ }
+ transition(row){
+  const old=this.rows.get(row.id),recent=Number.isFinite(row.fallAge)&&row.fallAge<22;
+  // A fast shot confirmation precedes the authoritative fall timestamp.
+  // Don't restart the animation when that timestamp arrives.
+  const fell=!old||old.hp>0||(Number.isFinite(old.fallAt)&&old.fallAt!==row.fallAt);
+  if(row.hp<=0&&Number.isFinite(row.fallYaw)&&fell&&(recent||old?.hp>0&&!Number.isFinite(row.fallAge))){
+   this.fall({...row,hp:100},row.fallYaw,recent?Math.max(0,row.fallAge):0);
+  }
+  if(row.hp>0&&this.falls.has(row.id))this.removeFall(row.id);
+ }
+ patch(changes){
+  const dirty=new Set();
+  for(const row of changes){
+   const old=this.rows.get(row.id);
+   this.transition(row);
+   this.rows.set(row.id,row);
+   if(old?.hp!==row.hp)dirty.add(this.tileKey(row));
+  }
+  this.key=null;
+  for(const key of dirty){
+   const tile=this.tiles.get(key);
+   if(tile)this.setTile(key,tile.ids.map(id=>this.rows.get(id)));
+  }
+ }
  set(rows){
   const key=rows.map(r=>r.id+':'+r.hp+':'+r.variant+':'+r.height+':'+r.bounds.flat().join(',')+':'+(r.fallAt??r.fallYaw??'')).join('|');if(key===this.key)return;this.key=key;
   const tiles=new Map(),next=new Map();
   for(const row of rows){
-   const old=this.rows.get(row.id);
-   const recent=Number.isFinite(row.fallAge)&&row.fallAge<22;
-   if(row.hp<=0&&Number.isFinite(row.fallYaw)&&(!old||old.hp>0||old.fallAt!==row.fallAt)&& (recent||old?.hp>0&&!Number.isFinite(row.fallAge))){
-    this.fall({...row,hp:100},row.fallYaw,recent?Math.max(0,row.fallAge):0);
-   }
-   if(row.hp>0&&this.falls.has(row.id))this.removeFall(row.id);
-   next.set(row.id,row);const [b,s]=row.bounds,k=Math.floor((b[0]+s[0]/2)/32)+':'+Math.floor((b[2]+s[2]/2)/32);
+   this.transition(row);
+   next.set(row.id,row);const k=this.tileKey(row);
    if(!tiles.has(k))tiles.set(k,[]);tiles.get(k).push(row);
   }
   for(const id of this.falls.keys())if(!next.has(id))this.removeFall(id);
   this.rows=next;
-  // Rebuild only the affected 32 m tile, not the entire forest on one hit.
-  for(const [k,old] of this.tiles)if(!tiles.has(k)){for(const m of old.meshes){m.removeFromParent();m.dispose?.();}this.tiles.delete(k);}
-  const dummy=new THREE.Object3D(),up=new THREE.Vector3(0,1,0),axis=new THREE.Vector3();
-  for(const [k,rows] of tiles){
-   const tileKey=rows.map(r=>JSON.stringify([r.id,r.hp,r.variant,r.height,r.bounds])).join('|'),old=this.tiles.get(k);
-   if(old?.key===tileKey)continue;
-   if(old)for(const m of old.meshes){m.removeFromParent();m.dispose?.();}
-   const groups=new Map(),meshes=[];
-   for(const row of rows)for(const part of villageTreeParts(row)){
-    if(!groups.has(part.type))groups.set(part.type,[]);groups.get(part.type).push(part);
-   }
-   for(const [type,parts] of groups){
-    const m=new THREE.InstancedMesh(this.geometry[type],this.material[type],parts.length);
-    for(let i=0;i<parts.length;i++){
-     const p=parts[i];dummy.position.set(...p.p);dummy.scale.set(...p.s);dummy.rotation.set(0,p.a,0);
-     if(p.axis)dummy.quaternion.setFromUnitVectors(up,axis.set(...p.axis).normalize());
-     dummy.updateMatrix();m.setMatrixAt(i,dummy.matrix);m.setColorAt(i,new THREE.Color().setScalar(p.tint));
-    }
-    m.instanceMatrix.needsUpdate=true;m.instanceColor.needsUpdate=true;m.castShadow=true;m.receiveShadow=true;m.computeBoundingSphere();this.root.add(m);meshes.push(m);
-   }
-   this.tiles.set(k,{key:tileKey,meshes});
-  }
+  for(const [k,old] of this.tiles)if(!tiles.has(k)){for(const m of old.meshes){m.removeFromParent();m.dispose();}this.tiles.delete(k);}
+  for(const [k,group] of tiles)this.setTile(k,group);
+ }
+ setTile(k,rows){
+  const tileKey=rows.map(r=>JSON.stringify([r.id,r.hp,r.variant,r.height,r.bounds])).join('|'),old=this.tiles.get(k);
+  if(old?.key===tileKey)return;
+  if(old)for(const m of old.meshes){m.removeFromParent();m.dispose();}
+  const meshes=this.instances(rows,this.root);
+  this.tiles.set(k,{key:tileKey,meshes,ids:rows.map(r=>r.id)});
   this.rangeAt=-Infinity;
+ }
+ // Falling branches share the same instanced shader and materials as
+ // standing trees. The whole batch pivots about the cut in local space.
+ instances(rows,parent,origin=null){
+  const dummy=new THREE.Object3D(),up=new THREE.Vector3(0,1,0),axis=new THREE.Vector3(),color=new THREE.Color();
+  const groups=new Map(),meshes=[];
+  for(const row of rows)for(const part of villageTreeParts(row)){
+   if(!groups.has(part.type))groups.set(part.type,[]);groups.get(part.type).push(part);
+  }
+  for(const [type,parts] of groups){
+   const m=new THREE.InstancedMesh(this.geometry[type],this.material[type],parts.length);
+   for(let i=0;i<parts.length;i++){
+    const p=parts[i];dummy.position.set(...p.p);if(origin)dummy.position.sub(origin);
+    dummy.scale.set(...p.s);dummy.rotation.set(0,p.a,0);
+    if(p.axis)dummy.quaternion.setFromUnitVectors(up,axis.set(...p.axis).normalize());
+    dummy.updateMatrix();m.setMatrixAt(i,dummy.matrix);m.setColorAt(i,color.setScalar(p.tint));
+   }
+   m.instanceMatrix.needsUpdate=true;m.instanceColor.needsUpdate=true;m.castShadow=!origin;m.receiveShadow=true;m.computeBoundingSphere();parent.add(m);meshes.push(m);
+  }
+  return meshes;
  }
  fall(row,yaw,age=0){
   if(this.falls.has(row.id))this.removeFall(row.id);
   if(this.falls.size>=6)this.removeFall(this.falls.keys().next().value);
-  const [b,s]=row.bounds,pivot=new THREE.Group(),origin=[b[0]+s[0]/2,b[1]+.28,b[2]+s[2]/2];
-  pivot.position.set(...origin);
-  const up=new THREE.Vector3(0,1,0);
-  for(const p of villageTreeParts(row)){
-   const m=new THREE.Mesh(this.geometry[p.type],this.material[p.type]);m.position.set(p.p[0]-origin[0],p.p[1]-origin[1],p.p[2]-origin[2]);
-   m.scale.set(...p.s);m.rotation.y=p.a;if(p.axis)m.quaternion.setFromUnitVectors(up,new THREE.Vector3(...p.axis).normalize());
-   m.castShadow=false;m.receiveShadow=true;pivot.add(m);
-  }
+  const [b,s]=row.bounds,pivot=new THREE.Group();
+  pivot.position.set(b[0]+s[0]/2,b[1]+.28,b[2]+s[2]/2);
+  this.instances([row],pivot,pivot.position);
   this.root.add(pivot);const axis=new THREE.Vector3(-Math.cos(yaw),0,Math.sin(yaw));
   pivot.quaternion.setFromAxisAngle(axis,Math.min(1,age/1.35)**2*Math.PI*.48);
   this.falls.set(row.id,{root:pivot,axis,age});
  }
- removeFall(id){const f=this.falls.get(id);if(f){f.root.removeFromParent();this.falls.delete(id);}}
+ removeFall(id){
+  const f=this.falls.get(id);if(!f)return;
+  f.root.removeFromParent();for(const mesh of f.root.children)mesh.dispose();this.falls.delete(id);
+ }
  step(dt){
   for(const [id,f] of this.falls){
    f.age+=Math.min(.1,Math.max(0,dt));

@@ -238,6 +238,24 @@ class WorldSnapshotCache:
         self.stations[field].invalidate(parts, module)
         self.scene_dirty_parts.update(parts)
 
+    def patch_scene(self, previous, source, slots, changes):
+        # A client may still hold the previous detached packet. Copy its
+        # reference list once, preserving immutable, unchanged rows and bins.
+        if (previous is not self.scene_source or self.scene is None or
+                not self.scene_dirty_parts.issubset(changes)):
+            return
+        rows = self.scene['buildings'][:]
+        for ident, part in changes.items():
+            rows[slots[ident]] = _json_detach(part)
+            self.scene_rows.pop(('id', ident), None)
+        cells = self.scene['cells']
+        if source['cells'] is not previous['cells']:
+            cells = {key: cells[key] if previous['cells'].get(key) is indices else list(indices)
+                     for key, indices in source['cells'].items()}
+        self.scene = {**self.scene, 'epoch': source['epoch'], 'buildings': rows, 'cells': cells}
+        self.scene_epoch, self.scene_source = source['epoch'], source
+        self.scene_dirty_parts.clear()
+
     def capture_scene(self, source):
         epoch = source.get('epoch')
         if self.scene is not None and self.scene_source is source and self.scene_epoch == epoch:
@@ -310,6 +328,19 @@ class WorldSnapshotCache:
         for row in source:
             ident = row['id']
             old_fields, old_row = previous.get(ident, ({}, None))
+            # Hundreds of small tree rows are re-emitted on a single hit.
+            # Compare each complete row once, including nested bounds and
+            # regrowth. Larger construction rows still reuse individual fields.
+            if key == 'scenery' and row.get('kind') == 'tree':
+                signature = _typed_bytes(row)
+                if signature is not None and signature == old_fields.get(None):
+                    rows.append(old_row)
+                    remembered[ident] = previous[ident]
+                    continue
+                frozen = _json_detach(row)
+                rows.append(frozen)
+                remembered[ident] = ({None: signature}, frozen)
+                continue
             fields, frozen = {}, {}
             for name, value in row.items():
                 encoded = _typed_bytes(value)
@@ -426,6 +457,18 @@ def _identity(rows, key):
 def _list_delta(before, after, detached=False):
     if not before or not after:
         return None
+    # Most large detached lists keep their order and change a handful of
+    # objects. Check stable IDs before skipping the general reorder logic.
+    if (detached and len(before) == len(after) and len(before) >= 128 and
+            isinstance(before[0], dict) and 'id' in before[0]):
+        pairs = [(a, b) for a, b in zip(before, after) if a is not b]
+        if not pairs:
+            return {}
+        if (len(pairs) <= 64 and _identity(before, 'id') is not None and
+                all(isinstance(b, dict) and type(a['id']) is type(b.get('id')) and
+                    a['id'] == b.get('id') for a, b in pairs)):
+            patches = [[a['id'], change] for a, b in pairs if (change := _object_delta(a, b, True))]
+            return {'key': 'id', 'patch': patches} if patches else {}
     for key in ('id', 'slot'):
         old, new = _identity(before, key), _identity(after, key)
         if old is None or new is None:

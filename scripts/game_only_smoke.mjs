@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {bindSceneIndex} from './free_world.js';
 const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
 const game=readFileSync(new URL('./game.js',import.meta.url),'utf8');
 const updater=readFileSync(new URL('./updater.js',import.meta.url),'utf8');
@@ -589,9 +590,9 @@ assert.ok(game.includes('s.structureParts=s.structureGroups.flatMap(group=>group
 assert.ok(game.includes('buildings.flatMap(villageColliders)'));
 {
  let parts=0,colliders=0;
- const rebuild=new Function('villageParts','villageColliders','validSceneIndex',
+ const rebuild=new Function('villageParts','villageColliders','bindSceneIndex',
   getPart('function rebuildFreeObstacles(','function freeHeldExtent(')+'return rebuildFreeObstacles;')(
-  row=>{parts++;return [{id:row.id+':1',stage:0}];},row=>{colliders++;return [{id:row.id+':solid'}];},()=>true);
+  row=>{parts++;return [{id:row.id+':1',stage:0}];},row=>{colliders++;return [{id:row.id+':solid'}];},bindSceneIndex);
  const house={id:'house',kind:'house',bounds:[[0,0,0],[4,4,4]],damage:{},door:{open:false}};
  const s={blocks:[{id:1}],scenery:[house],terrain:{}};
  const packet={version:1,cellSize:8,epoch:1,count:2,buildings:[{id:'house:solid'}],cells:{'0:0':[0,1]}};

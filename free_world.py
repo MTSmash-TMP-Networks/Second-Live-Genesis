@@ -9,7 +9,7 @@ from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
 from village_event import VillageEvent
-from village_structure import prism_overlap, prism_ray, walker_overlap
+from village_structure import door_part, prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
 from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, HospitalSolidIndex, nearby_solids, nearby_collision_volume, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
 from village_maintenance import RepairCrew
@@ -156,19 +156,26 @@ def scene_bins(bounds):
                 cells.setdefault(f'{x}:{z}',[]).append(i)
     return cells
 
+def scene_span(bounds):
+    b,size=bounds
+    return (math.floor(b[0]/SCENE_CELL),math.floor((b[0]+size[0])/SCENE_CELL),
+            math.floor(b[2]/SCENE_CELL),math.floor((b[2]+size[2])/SCENE_CELL))
+
 def update_scene_bins(bounds, previous_spans=(), previous_cells=None):
     """Update only the X/Z cells whose index membership changed.
 
     Bounds remain exact; index spans contain integers and old cell arrays
     are never mutated after publication to another connection.
     """
-    spans=tuple((math.floor(b[0]/SCENE_CELL),math.floor((b[0]+size[0])/SCENE_CELL),
-                 math.floor(b[2]/SCENE_CELL),math.floor((b[2]+size[2])/SCENE_CELL))
-                for b,size in bounds)
+    spans=tuple(map(scene_span,bounds))
     if previous_cells is None:
         return spans,scene_bins(bounds)
     if spans==previous_spans:
         return spans,previous_cells
+    indices=range(max(len(spans),len(previous_spans)))
+    return spans,patch_scene_cells(previous_cells,previous_spans,spans,indices)
+
+def patch_scene_cells(previous_cells,previous_spans,spans,indices):
     changed={}
     def change(span,index,add):
         x0,x1,z0,z1=span
@@ -178,17 +185,18 @@ def update_scene_bins(bounds, previous_spans=(), previous_cells=None):
                 if key not in changed:changed[key]=set(previous_cells.get(key,()))
                 if add:changed[key].add(index)
                 else:changed[key].discard(index)
-    for i in range(max(len(spans),len(previous_spans))):
+    for i in indices:
         old=previous_spans[i] if i<len(previous_spans) else None
         new=spans[i] if i<len(spans) else None
         if old==new:continue
         if old is not None:change(old,i,False)
         if new is not None:change(new,i,True)
+    if not changed:return previous_cells
     result=previous_cells.copy()
     for key,indices in changed.items():
         if indices:result[key]=sorted(indices)
         else:result.pop(key,None)
-    return spans,result
+    return result
 
 
 class SharedDay:
@@ -326,12 +334,15 @@ class FreeWorld:
         self.village.event=VillageEvent(self)
         self.medical.install_interior_staff(self.clock())
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
+        self._scene_slots=None
+        self._moved_leaves=None
         self._transport_snapshots=WorldSnapshotCache()
 
     def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
         if collision and service is self.medical:
             previous=getattr(self,'_hospital_collision_epoch',0)
             self._hospital_collision_epoch=previous+1
+            moved=None
             if module and getattr(self,'_hospital_index_key',None)==previous:
                 # A native door changes only the bounds of its live leaves.
                 # Other edits retain normal invalidation and full rebuilding.
@@ -340,6 +351,9 @@ class FreeWorld:
                 if updated is not None:
                     self._hospital_index=updated
                     self._hospital_index_key=self._hospital_collision_epoch
+                    moved=parts
+            if moved is None:self._moved_leaves=None
+            elif getattr(self,'_moved_leaves',None) is not None:self._moved_leaves.update(moved)
         cache=getattr(self,'_transport_snapshots',None)
         if cache is not None:
             cache.invalidate_station('hospital' if service is self.medical else 'serviceStation',parts,module)
@@ -523,23 +537,58 @@ class FreeWorld:
         self.day.prune(self.clock())
         return player in self.day.rooms and any(b.get(kind)==identifier and b.get('hp',0)>0 for b in self.blocks.values())
 
+    def patch_scene_doors(self,doors):
+        """Publish only changed door rows when every other slot is stable."""
+        if self._scene_slots is None or self._moved_leaves is None:return False
+        previous=self._scene_packet
+        changes={ident:self._hospital_index._by_id[ident] for ident in self._moved_leaves}
+        for ident,opened in doors.items():
+            if self._scene_key[1][ident]==opened:continue
+            part=door_part(self.village.structure.rows[ident])
+            if opened or part['hp']<=0:
+                part={'id':part['id'],'bounds':part['bounds'],'hp':0,'collisionInactive':True}
+            changes[part['id']]=part
+        if not changes or not changes.keys()<=self._scene_slots.keys():return False
+        rows=previous['buildings'][:]
+        offset=previous['count']-len(rows)
+        spans=list(self._scene_spans)
+        indices=[]
+        for ident,part in changes.items():
+            index=self._scene_slots[ident]
+            rows[index]=part
+            spans[offset+index]=scene_span(part['bounds'])
+            indices.append(offset+index)
+        cells=patch_scene_cells(previous['cells'],self._scene_spans,spans,indices)
+        self._scene_spans=tuple(spans)
+        self._scene_epoch+=1
+        self._scene_packet={**previous,'epoch':self._scene_epoch,'buildings':rows,'cells':cells}
+        self._transport_snapshots.patch_scene(previous,self._scene_packet,self._scene_slots,changes)
+        return True
+
     def scene_packet(self):
         # The server already has exact Voronoi/prism colliders. Reuse them
         # and build the spatial index once for all connected browsers.
         if self._scene_revision==self.revision and self._scene_packet is not None:return self._scene_packet
         blocks=list(self.blocks.values())
-        trees=[r for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0]
+        # A tree and its stump share a permanent slot. Only the scenery row
+        # changes on impact or regrowth. The browser excludes inactive trunks
+        # from exact tests, so no building or hospital cell needs renumbering.
+        trees=[r for r in self.village.rows.values() if r['kind']=='tree']
         buildings=self.village.structure.rows.values()
         scheduled=getattr(self,'_simulation_active',False)
-        key=(tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
+        doors={r['id']:r['door']['open'] for r in buildings}
+        layout=(scheduled,tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
-             tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),r['door']['open'],tuple(sorted(r.get('openWindows',{}).items()))) for r in buildings),
+             tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),tuple(sorted(r.get('openWindows',{}).items()))) for r in buildings),
              tuple((p['id'],tuple(map(tuple,p['bounds']))) for p in self.village.construction_solids()),
              tuple((k,bool(d.get('open'))) for k,d in sorted((getattr(self.village,'construction',None) or {}).get('doors',{}).items())),
              bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
              self.service_damage.scene_key(exclude_hospital=True) if scheduled else self.service_damage.scene_key(),
-             getattr(self,'_hospital_collision_epoch',0) if scheduled else self.medical.interior_scene_key(),
              tuple(p['id'] for p in self.street_solids()))
+        key=(layout,doors,getattr(self,'_hospital_collision_epoch',0) if scheduled else self.medical.interior_scene_key())
+        if (scheduled and self._scene_packet is not None and self._scene_key is not None and
+                key!=self._scene_key and self._scene_key[0]==layout and self.patch_scene_doors(doors)):
+            self._scene_key=key
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
             # The client still applies its own includeDestroyed/hp policy.
@@ -552,6 +601,7 @@ class FreeWorld:
             # Inactive slots carry no physical geometry and can be reactivated
             # in place when a door closes or a repair restores a part.
             ids=[p.get('id') for p in colliders]
+            self._scene_slots=None
             previous=(self._scene_packet or {}).get('buildings',())
             old_ids=[p.get('id') for p in previous]
             if (all(isinstance(i,str) for i in ids+old_ids)
@@ -566,13 +616,15 @@ class FreeWorld:
                     else:stable.append({'id':ident,'bounds':part['bounds'],'hp':0,'collisionInactive':True})
                 stable.extend(active.values())
                 colliders=stable
+                if scheduled:self._scene_slots={p['id']:i for i,p in enumerate(colliders)}
             bounds=[block_bounds(b) for b in blocks]+[r['bounds'] for r in trees]+[r['bounds'] for r in colliders]
             self._scene_epoch+=1
             previous_cells=(self._scene_packet or {}).get('cells')
             self._scene_spans,cells=update_scene_bins(bounds,getattr(self,'_scene_spans',()),previous_cells)
             self._scene_packet={'version':1,'epoch':self._scene_epoch,'cellSize':SCENE_CELL,
-                                'count':len(bounds),'buildings':colliders,'cells':cells}
+                                'count':len(bounds),'treeSlots':len(trees),'buildings':colliders,'cells':cells}
             self._scene_key=key
+        self._moved_leaves=set()
         self._scene_revision=self.revision
         return self._scene_packet
 
@@ -800,8 +852,16 @@ class FreeWorld:
     def vehicle_damage_trees(self,position,yaw,speed,vehicle=None):
         if abs(speed)<3.2:return False
         changed=[];destroyed=[]
-        for row in self.village.rows.values():
-            if row['kind']!='tree' or row['hp']<=0 or not vehicle_solid_intersects(position,yaw,row,vehicle):continue
+        # Reuse the same exterior candidates as the contact solver when
+        # available. An earlier hit during this sweep may have edited them.
+        index=getattr(self,'_solid_index',None)
+        if isinstance(index,ZonedSolidIndex) and self._solid_key==(self.revision,self.village.door_revision):
+            from free_traffic import car_bounds
+            b,d=car_bounds(position,yaw,vehicle)
+            rows=index.zones[0].nearby(b[0]-.001,b[2]-.001,b[0]+d[0]+.001,b[2]+d[2]+.001)
+        else:rows=self.village.rows.values()
+        for row in rows:
+            if row.get('kind')!='tree' or row['hp']<=0 or not vehicle_solid_intersects(position,yaw,row,vehicle):continue
             # Keep live HP, falling and regrowth clocks in server RAM.
             # Persist all trees struck by this vehicle in one transaction.
             damage=min(100,max(12,round(abs(speed)*15)))

@@ -1,10 +1,13 @@
 """Static broad-phase reuse must preserve edits and moving vehicle collisions."""
+import pickle
 import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from free_world import FreeWorld
+from village_maintenance import navigation_snapshot
+from village_structure import door_part
 from scripts.world_tick_benchmark import run
 
 
@@ -24,6 +27,60 @@ class SimulationBroadphaseTests(unittest.TestCase):
             cars=world.traffic.snapshot(world.players)
         self.assertIsInstance(npcs,list)
         self.assertIsInstance(cars,list)
+
+    def test_car_fells_tree_without_renumbering_buildings_or_stale_walking_obstacles(self):
+        world=self.world
+        world._simulation_active=True
+        tree=next(p for p in world.village.rows.values() if p['kind']=='tree' and p['hp']==100)
+        b,s=tree['bounds']
+        pos=[b[0]+s[0]/2,b[1]+.085,b[2]+s[2]/2]
+        scene=world.scene_packet()
+        self.assertEqual(scene['treeSlots'],sum(p['kind']=='tree' for p in world.village.rows.values()))
+
+        def check(live):
+            self.assertIs(world.scene_packet(),scene)
+            self.assertEqual(any(p.get('id')==tree['id'] for p in world.collision_solids()),live)
+            static,_=navigation_snapshot(world,pos)
+            self.assertEqual(any(p['bounds']==tree['bounds'] for p in pickle.loads(static)['solids']),live)
+
+        check(True)
+        self.assertTrue(world.vehicle_damage_trees(pos,0.,10.))
+        self.assertEqual(tree['hp'],0)
+        check(False)
+        world.village.regrow_at[tree['id']]=0
+        world.village.next_regrow_check=0
+        self.assertTrue(world.village.regrow([]))
+        world.revision+=1
+        check(True)
+
+    def test_moving_doors_match_full_grid_and_preserve_old_transport_packet(self):
+        world=self.world
+        world._simulation_active=True
+        leaf={'id':'synthetic-door','doorLeaf':True,'bounds':[[1.,0.,1.],[.25,2.,1.]],'hp':100}
+        door=next(row for row in world.village.structure.rows.values()
+                  if not row['door']['open'] and row['door'].get('enabled',True))
+        with patch.object(world.medical,'solids',return_value=[leaf]):
+            scene=world.scene_packet()
+            old=world.freeze_transport_snapshot({'sceneCollision':scene})['sceneCollision']
+            slot=world._scene_slots[leaf['id']]
+            village_slot=world._scene_slots[door_part(door)['id']]
+            self.assertTrue(world.village.set_door(door,True,self.now,world.players,world.solid_rows,world.body_box))
+            leaf['bounds']=[[16.1,0.,1.],[.25,2.,1.]]
+            world.invalidate_station_snapshot(world.medical,[leaf['id']],'ward')
+            world.revision+=1
+            with patch.object(world.village.structure,'solids',side_effect=AssertionError('full rebuild')):
+                current=world.scene_packet()
+                frozen=world.freeze_transport_snapshot({'sceneCollision':current})['sceneCollision']
+            self.assertEqual(old['buildings'][slot]['bounds'][0][0],1.)
+            self.assertEqual(old['buildings'][village_slot]['hp'],100)
+            self.assertTrue(frozen['buildings'][village_slot]['collisionInactive'])
+            self.assertEqual(frozen['buildings'][slot]['bounds'],leaf['bounds'])
+            self.assertNotEqual(old['cells'],frozen['cells'])
+            world._scene_key=None
+            world.revision+=1
+            rebuilt=world.scene_packet()
+            self.assertEqual(frozen['buildings'],rebuilt['buildings'])
+            self.assertEqual(frozen['cells'],rebuilt['cells'])
 
     def test_vehicle_contacts_batch_tree_and_street_damage_durably(self):
         world=self.world
