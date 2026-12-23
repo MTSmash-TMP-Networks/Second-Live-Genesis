@@ -30,7 +30,7 @@ import {configureAvatarQuality} from './avatar_images.js';
 import {configureModelTextureCompression} from './model_texture_loader.js';
 export {modelTextureStats} from './model_texture_loader.js';
 import {worldPixelRatio,freeSkyState} from './free_world.js';
-export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile, WORLD_PERFORMANCE_PROFILES } from './free_world.js';
+export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, WORLD_PERFORMANCE_PROFILES } from './free_world.js';
 import { NeighborRoomView, HallFacadeViews, hotelOpenings } from './hotel_connections.js';
 export { hotelOpenings } from './hotel_connections.js';
 import { CharacterStudio, createCharacter, animateCharacter, disposeCharacter } from './character.js';

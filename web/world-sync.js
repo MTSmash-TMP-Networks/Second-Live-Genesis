@@ -96,10 +96,41 @@ function objectPatch(before,patch,depth=0){
  return result;
 }
 
+// The worker already owns the complete reconstructed baseline. When only
+// tree health and fall times changed, avoid cloning the whole construction
+// site and every house back onto the browser's rendering thread.
+function changedTrees(before,after,changed){
+ if(after.sceneEpoch!==before.sceneEpoch||!Number.isSafeInteger(after.sceneCollision?.treeSlots)||
+    changed.has('sceneCollision')||changed.has('blocks')||changed.has('villageRoads')||
+    !Array.isArray(before.scenery)||!Array.isArray(after.scenery)||before.scenery.length!==after.scenery.length)return null;
+ const trees=[];
+ for(let i=0;i<after.scenery.length;i++){
+  const a=before.scenery[i],b=after.scenery[i];
+  if(a===b)continue;
+  if(a?.kind!=='tree'||b?.kind!=='tree'||a.id!==b.id||!Number.isFinite(b.hp))return null;
+  for(const key of new Set([...Object.keys(a),...Object.keys(b)])){
+   if(a[key]!==b[key]&&!['hp','fallAt','fallAge','fallYaw'].includes(key))return null;
+  }
+  trees.push(b);
+ }
+ return trees.length?trees:null;
+}
+
+// Only send the validated door/part delta across the worker boundary. Apply
+// it against the renderer's matching baseline without modifying the old one.
+export function restoreWorldGeometry(view,snapshot){
+ const patch=snapshot.geometryUpdate;
+ if(!patch)return;
+ if(view?.revision!==patch.revision||view.collisionPacket?.epoch!==patch.sceneEpoch)invalid('geometry baseline changed');
+ if(patch.sceneCollision)snapshot.sceneCollision=objectPatch(view.collisionPacket,patch.sceneCollision);
+ if(patch.hospital)snapshot.hospital=objectPatch(view.hospital,patch.hospital);
+ delete snapshot.geometryUpdate;
+}
+
 export class WorldSyncDecoder{
  constructor(){this.reset();}
  reset(){this.sequence=0;this.state=null;this.changedKeys=new Set();}
- apply(envelope){
+ apply(envelope,view=null){
   if(!object(envelope)||envelope.worldSync!==WORLD_SYNC_VERSION||!Number.isSafeInteger(envelope.seq)||envelope.seq<1)invalid('unsupported envelope');
   // A delayed duplicate does not roll back a later authoritative snapshot.
   if(envelope.seq<=this.sequence)return null;
@@ -119,12 +150,29 @@ export class WorldSyncDecoder{
   }
   // Publish only after the entire patch validated. A malformed message keeps
   // the previous baseline and acknowledgement intact for an explicit resync.
+  const previous=this.state;
+  const aligned=!full&&view&&view.revision===previous.revision&&view.sceneEpoch===previous.sceneEpoch;
+  const trees=aligned&&changed.has('scenery')?changedTrees(previous,state,changed):null;
   this.state=state;this.sequence=envelope.seq;this.changedKeys=changed;
   const snapshot={...state};
   if(!full)for(const key of WORLD_SYNC_SPARSE_FIELDS)if(!changed.has(key))delete snapshot[key];
+  if(aligned){
+   for(const key of ['sceneCollision','hospital']){
+    const patch=envelope.delta.objects?.[key];
+    if(!patch)continue;
+    snapshot.geometryUpdate??={revision:view.revision,sceneEpoch:view.sceneEpoch};
+    snapshot.geometryUpdate[key]=patch;
+    delete snapshot[key];
+   }
+  }else if(view&&!full){
+   // A previous reply may have been discarded after a faster shot ACK.
+   // Resupply the worker's current baseline before sending local edits again.
+   for(const key of WORLD_SYNC_SPARSE_FIELDS)if(key!=='terrain'&&key!=='terrainVisual'&&own(state,key))snapshot[key]=state[key];
+  }
   // These renderer APIs consume a pair from one authoritative revision. Supply
   // the cached companion locally; it did not need to cross the network again.
-  if(own(snapshot,'scenery')&&own(state,'villageRoads'))snapshot.villageRoads=state.villageRoads;
+  if(trees){delete snapshot.scenery;snapshot.treeUpdates=trees;}
+  else if(own(snapshot,'scenery')&&own(state,'villageRoads'))snapshot.villageRoads=state.villageRoads;
   if(own(snapshot,'terrain')&&own(state,'terrainVisual'))snapshot.terrainVisual=state.terrainVisual;
   return snapshot;
  }

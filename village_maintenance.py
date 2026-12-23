@@ -267,7 +267,9 @@ def navigation_snapshot(world,start=None,options=None):
            and getattr(world,'_scene_revision',None)==revision)
     topology=('epoch',world._scene_epoch) if fresh else ('revision',revision)
     earth=repr(tuple(sorted(getattr(world,'earth_edits',{}).items())))
-    key=(topology,getattr(v,'door_revision',0),earth,cx,cz,max_distance)
+    # Tree slots stay in the browser's static grid after a trunk falls.
+    # A worker's walking obstacles must still track live trunks.
+    key=(topology,getattr(v,'door_revision',0),getattr(v,'tree_revision',0),earth,cx,cz,max_distance)
     cache=getattr(world,'_navigation_snapshot_cache',None)
     if not isinstance(cache,dict):
         cache={};world._navigation_snapshot_cache=cache
@@ -341,7 +343,7 @@ class FootSnapshotPreparation:
                    and getattr(w,'_scene_revision',None)==w.revision)
             scene=('epoch',w._scene_epoch) if fresh else ('revision',w.revision)
             earth=tuple(sorted(getattr(w,'earth_edits',{}).items()))
-            return (scene,getattr(v,'door_revision',0),repr(earth))
+            return (scene,getattr(v,'door_revision',0),getattr(v,'tree_revision',0),repr(earth))
         initial=topology()
         self.key=initial+(cx,cz,radius)
         cache=getattr(w,'_budgeted_foot_cache',None)

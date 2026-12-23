@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**v0.15.97 · Schnelle Fahrten, Treffer am Krankenhaus und Sprunganimation**
+**v0.15.98 · Flüssigere Baumkollisionen und Türbewegungen**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,13 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.15.98
+
+- Bei hohem Tempo verteilt die Fahrzeugansicht die letzten Zentimeter bis zum Hindernis auf die verbleibenden Bilder vor der erwarteten Serverantwort. Die Kollisionsgrenze bleibt unverändert.
+- Beim Rammen eines Baums behalten die umliegenden Gebäude ihre Plätze im Kollisionsraster. Die Fahrphysik und die Wegplanung berücksichtigen umgefallene und nachgewachsene Bäume sofort.
+- Der Browser aktualisiert beim Aufprall nur den betroffenen Waldabschnitt. Die Äste eines fallenden Baums werden in wenigen Gruppen gezeichnet.
+- Wenn Spieler oder NPCs eine Tür im Dorf oder Krankenhaus öffnen, aktualisiert der Server die betroffenen Türteile und Rasterzellen. Bei abweichendem Datenstand erhält der Browser die vollständigen Geometriedaten.
 
 ## Neu in 0.15.97
 

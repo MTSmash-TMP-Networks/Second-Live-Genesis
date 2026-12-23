@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.98
+
+- Ease the last checked approach to contact over the expected time to the next snapshot, bounded to 90 ms. Keep simulation and input timing unchanged.
+- Keep fixed trunk slots in the browser collision grid. Reuse nearby vehicle candidates and invalidate walking routes on felling and regrowth.
+- Send only changed trees to an aligned renderer, refresh affected forest tiles and instance the moving branches. Keep rain cover and driver prediction in sync.
+- Patch moving village and hospital doors in their existing slots, preserving previous snapshots. Restore compact geometry updates only against matching revisions and fall back to complete data on resync.
+- Exercise tree life cycles, door grid parity, stale snapshots and duplicate fall acknowledgements in regression tests.
+
 ## 0.15.97
 
 - Interpolate checked high-speed worker poses, ease the last segment before contact and reuse local collision candidates. Keep the final obstacle tests authoritative.

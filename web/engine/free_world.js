@@ -47,6 +47,51 @@ export function validSceneIndex(packet,count){
  }
  return seen.size===count;
 }
+// Slots in a validated grid are blocks, then trunks, then building parts.
+// Retain the trunk object for rain queries even when the tree is a stump.
+export function bindSceneIndex(state){
+ const packet=state.collisionPacket;
+ const previous=packet&&state.validCollisionPacket===packet?state.obstacles:null;
+ state.treeSlots=null;
+ if(!packet||!Array.isArray(packet.buildings))return false;
+ const slots=new Map(),rows=state.blocks.slice(),fixed=Number.isSafeInteger(packet.treeSlots);
+ for(const [index,row] of (state.scenery||[]).entries()){
+  if(row.kind!=='tree')continue;
+  if(fixed){
+   slots.set(row.id,{index,slot:rows.length});
+   const old=previous?.[rows.length];
+   if(old?.id===row.id&&old.collisionInactive===(row.hp<=0)){
+    old.hp=row.hp;rows.push(old);
+   }else rows.push({...row,collisionInactive:row.hp<=0});
+  }else if(row.hp>0)rows.push(row);
+ }
+ if(fixed&&slots.size!==packet.treeSlots)return false;
+ const count=rows.length+packet.buildings.length;
+ if(packet.count!==count||state.validCollisionPacket!==packet&&!validSceneIndex(packet,count))return false;
+ // A mixed scenery edit or an HTTP resync can include a tree change
+ // without a new grid. In that case also refresh rain and prediction.
+ const rebound=previous&&fixed&&rows.some((row,i)=>i>=state.blocks.length&&row!==previous[i]);
+ state.validCollisionPacket=packet;
+ state.obstacles=rows.concat(packet.buildings);
+ state.obstacles.spatial=rebound?{...packet}:previous?.spatial||packet;
+ if(rebound)state.weatherCollisionPacket=null;
+ if(fixed)state.treeSlots=slots;
+ return true;
+}
+
+export function updateTreeSlots(state,trees){
+ let changed=false;
+ for(const row of trees){
+  const {index,slot}=state.treeSlots.get(row.id),trunk=state.obstacles[slot];
+  state.scenery[index]=row;
+  if(trunk.collisionInactive!==(row.hp<=0))changed=true;
+  trunk.hp=row.hp;trunk.collisionInactive=row.hp<=0;
+ }
+ // Retire stale prediction replies and local contact caches, sharing the
+ // unchanged grid arrays. Cosmetic damage retains the current replay.
+ if(changed)state.obstacles.spatial={...state.collisionPacket};
+ return changed;
+}
 // Most walking, vehicle camera and ray queries stay inside the same 8m
 // spatial cells for dozens of frames. Cache immutable *indices*, not object
 // snapshots: live HP/door edits still read the current geometry from rows.
@@ -462,7 +507,9 @@ export class FreeWorldView{
  updateEarth(edits){if(!this.terrain)return;const a=this.nature.ground.geometry.attributes.position;let changed=false;for(const entry of edits){if(!Array.isArray(entry)||entry.length!==2)continue;const [i,h]=entry;if(!Number.isInteger(i)||i<0||i>=this.terrain.heights.length||!Number.isInteger(h)||Math.abs(h)>80||this.terrain.heights[i]===h)continue;this.terrain.heights[i]=h;a.setY(i,h/100);changed=true;}if(changed){this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.sunlight.shadow.needsUpdate=true;a.needsUpdate=true;this.nature.ground.geometry.computeVertexNormals();this.nature.ground.geometry.computeBoundingSphere();this.village.updateConstructionSurface();}}
  setWeatherObstacles(rows){this.weather.setObstacles(rows);}
  setVegetationObstacles(rows,roads){
-  const boxes=rows.filter(r=>(r.hp??100)>0).map(freeBox);
+  // Stumps keep the same planting clearance as live trees. Do not start
+  // a new vegetation pass over the entire map for a fallen trunk.
+  const boxes=rows.filter(r=>r.kind==='tree'||(r.hp??100)>0).map(freeBox);
   const key=JSON.stringify([boxes,roads||[]]);
   // Falling streetlights and colliding cars do not move houses, trees or
   // roads. Don't restart the 300m vegetation clearance generator because an

@@ -1,12 +1,27 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {TrafficView,nearestHeadlightCar,vehicleOrbitPose} from './free_traffic.js';
+import {TrafficView,VehicleMotion,nearestHeadlightCar,vehicleOrbitPose} from './free_traffic.js';
 import {VehiclePhysicsClient} from './vehicle_physics_client.js';
 import {VehiclePhysicsRuntime} from './vehicle_physics_worker.js';
 const view=new TrafficView(new THREE.Scene(),{originalOnly:true});
 view.terrain={version:1,half:150,step:2,heights:Array(151*151).fill(0),lakes:[],roads:[{width:7,points:[[0,-50],[0,50]]}]};
 const profile=[25,6,1,6500,850,2.65],handling={mass:1560,comHeight:.49,frequency:2.1,damping:.73,compression:.12,droop:.15,drive:'rear',frontWeight:.52,wheelbase:2.65,steeringLock:34,tractionLoss:.82,tractionBias:.53,brakeBias:.63,brakeDeceleration:10.4};
 const state={id:'car-1',assetModel:'grand-tourer',position:[0,.085,0],yaw:0,speed:18,steer:0,hp:100,spawnSeq:0,impactSeq:0};
+// A fast car reaches a trunk one display step ahead of the sweep. The
+// remaining checked distance should cover the wait for the next snapshot.
+for(const hz of [60,120]){
+ const motion=new VehicleMotion(),dt=1000/hz;
+ const stop={...state,position:[0,.085,10],speed:0};
+ motion.push({...stop,speed:20},10,1000);
+ let z=10+20/hz;
+ motion.driverFrame(1000+dt,{...state,speed:20,position:[0,.085,z]},false);
+ for(let i=2;i*dt<100-.001;i++){
+  const pose=motion.driverFrame(1000+i*dt,stop,true);
+  assert.ok(pose.position[2]<z&&pose.position[2]>=10,'continued approach within checked segment');
+  z=pose.position[2];
+ }
+ assert.equal(motion.driverFrame(1110,stop,true).position[2],10,'missing reply stops at trunk');
+}
 const seed={version:1,vehicleId:'car-1',time:10,ack:0,input:[1,0],handbrake:false,profile,handling,state};
 const wall={id:'thin-wall',hp:100,bounds:[[-5,0,-2.85],[10,4,.1]]};
 view.setPredictionObstacles([wall]);view.setPrediction(seed,1000);view.setDriveInput('car-1',{drive:[1,0],handbrake:false},1000);

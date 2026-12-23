@@ -4085,7 +4085,8 @@ class GameOnlyTest(unittest.TestCase):
             session=world.enter('a',{'slot':0,'nickname':'Guest','avatar':DEFAULT_AVATAR})
             scene=session['sceneCollision']
             self.assertEqual(scene['epoch'],session['sceneEpoch'])
-            self.assertEqual(scene['count'],len(session['blocks'])+sum(r['kind']=='tree' and r['hp']>0 for r in session['scenery'])+len(scene['buildings']))
+            self.assertEqual(scene['treeSlots'],sum(r['kind']=='tree' for r in session['scenery']))
+            self.assertEqual(scene['count'],len(session['blocks'])+scene['treeSlots']+len(scene['buildings']))
             self.assertEqual(set(i for cell in scene['cells'].values() for i in cell),set(range(scene['count'])))
             self.assertTrue(all('bounds' in p for p in scene['buildings']))
             self.assertEqual(len(base64.b64decode(session['terrainVisual']['data'],validate=True)),N*N*5)

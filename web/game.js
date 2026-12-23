@@ -1,6 +1,7 @@
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, validSceneIndex, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
+import { restoreWorldGeometry } from './world-sync.js';
 import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed } from './world-preload.js';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
@@ -1371,11 +1372,8 @@ function rebuildFreeObstacles(s){
   cache.set(row.id,group);return group;
  });
  s.structureCache=cache;s.structureParts=s.structureGroups.flatMap(group=>group.parts);
- const base=s.blocks.concat(scenery.filter(b=>b.kind==='tree'&&b.hp>0)),packet=s.collisionPacket;
- const count=base.length+(Array.isArray(packet?.buildings)?packet.buildings.length:0);
- if(packet&&packet.count===count&&(s.validCollisionPacket===packet||validSceneIndex(packet,count))){
-  s.validCollisionPacket=packet;s.obstacles=base.concat(packet.buildings);s.obstacles.spatial=packet;
- }else{
+ if(!bindSceneIndex(s)){
+  const base=s.blocks.concat(scenery.filter(b=>b.kind==='tree'&&b.hp>0));
   s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),scenery.filter(r=>r.kind==='construction-site').flatMap(r=>(r.colliders||[]).filter(p=>(p.hp??100)>0)),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
  }
  s.obstacles.terrain=s.terrain;
@@ -1432,10 +1430,11 @@ function freeTextureHeaders(){return protectedGame?{'X-SecondLive-Token':token}:
 function freePrepareHeaders(){return {...freeTextureHeaders(),...(worldPreparation?.hall&&worldPreparation.phase!=='joining'?{'X-SecondLive-World-Prepare-Lease':worldPreparation.hall.lease}:{})};}
 async function freeRequest(data,keepalive=false){
  // Acknowledge cached collision geometry. Normal polls carry only an integer.
- if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1,view:scopeZoom?'scope':'normal'};
+ if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1,viewUpdates:!!freeState.treeSlots,view:scopeZoom?'scope':'normal'};
  const requestStart=performance.now();
  try{
   const j=await worldTransport.request(data,freeTextureHeaders(),keepalive);
+  if(j.geometryUpdate)restoreWorldGeometry(freeState,j);
   if(data.action==='update'||data.action==='observe'||data.action==='enter')freeRequestMs=performance.now()-requestStart;
   return j;
  }catch(error){
@@ -1452,6 +1451,14 @@ async function loadFreeModel(id,signal){
 async function loadFreeTexture(id,signal){
  const r=await fetch('/api/free-world/texture/'+encodeURIComponent(id),{headers:freePrepareHeaders(),credentials:'same-origin',cache:'no-store',signal});
  if(!r.ok)throw Error('Textur nicht verfügbar');return r.blob();
+}
+function applyTreeUpdates(s,trees){
+ const changed=updateTreeSlots(s,trees);
+ freeView.village.forest.patch(trees);
+ if(changed){
+  freeView.weather.shelter.cache.clear();
+  freeView.traffic.setPredictionObstacles(s.obstacles,s.villageRoads||[]);
+ }
 }
 function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(freeState!==s)return;
@@ -1522,6 +1529,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;s.revision=result.revision;freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);if(freeHeld?.id){const b=s.blocks.find(b=>b.id===freeHeld.id);if(!b||!b.hp||b.version!==freeHeld.version){freeHeld=null;$('notice').textContent='Objekt wurde verändert. Bitte erneut aufnehmen.';}}}
  if(Number.isSafeInteger(result.revision))s.revision=result.revision;
  if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
+ if(result.treeUpdates)applyTreeUpdates(s,result.treeUpdates);
  if(Array.isArray(result.scenery))s.scenery=result.scenery;
  if(Array.isArray(result.scenery)||Array.isArray(result.villageRoads))freeView.village.set(s.scenery,s.villageRoads||[]);
  if(result.streetFurniture)s.streetDamage=result.streetFurniture;
@@ -1965,7 +1973,11 @@ function applyFreeConfirmedShot(s,shot){
    }
   }else if(d.kind==='tree'){
    const row=s.scenery?.find(r=>r.id===d.id);
-   if(row){const fell=row.hp>0&&d.hp<=0;row.hp=d.hp;
+   if(row&&s.treeSlots?.has(d.id)){
+    const tree={...row,hp:d.hp};
+    if(d.hp<=0){tree.fallYaw=d.fallYaw;tree.fallAge=d.fallAge;}
+    applyTreeUpdates(s,[tree]);
+   }else if(row){const fell=row.hp>0&&d.hp<=0;row.hp=d.hp;
     if(fell){row.fallYaw=d.fallYaw;row.fallAge=d.fallAge;
      freeView.village.forest.set(s.scenery.filter(r=>r.kind==='tree'));}
    }

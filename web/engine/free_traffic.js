@@ -1157,7 +1157,13 @@ export class VehicleMotion{
     const distance=Math.hypot(dx,dz),speed=Math.abs(from.speed);
     const forward=-(Math.sin(from.yaw)*dx+Math.cos(from.yaw)*dz)*Math.sign(from.speed);
     if(distance<1.2&&forward>distance*.9&&distance>speed*dt/2000){
-     this.braking={from,at:this.approachAt,duration:Math.min(60,2000*distance/speed)};
+     // A short final step can finish several frames before the next
+     // authoritative sample. Use the remaining packet interval, bounded
+     // to 90 ms. Never extend the segment past the checked contact point.
+     const stopMs=2000*distance/speed;
+     const untilReply=this.lastReceived+this.cadence-this.approachAt;
+     const duration=Math.max(Math.min(60,stopMs),Math.min(90,untilReply));
+     this.braking={from,at:this.approachAt,duration,speed:from.speed*Math.min(1,stopMs/duration)};
     }
    }
   }
@@ -1168,11 +1174,11 @@ export class VehicleMotion{
    return predicted||confirmed;
   }
   if(this.braking){
-   const {from,at,duration}=this.braking,t=(now-at)/duration;
+   const {from,at,duration,speed}=this.braking,t=(now-at)/duration;
    if(t>=0&&t<1&&latest.time===this.driverContact.time){
     const f=t*(2-t);
     return {...confirmed,position:from.position.map((v,i)=>v+(confirmed.position[i]-v)*f),
-     yaw:from.yaw+angleDelta(from.yaw,confirmed.yaw)*f,speed:from.speed*(1-t)};
+     yaw:from.yaw+angleDelta(from.yaw,confirmed.yaw)*f,speed:speed*(1-t)};
    }
    this.braking=null;
   }

@@ -392,7 +392,7 @@ import {advanceVillageGait,stabilizePatrolClip} from './realistic_character.js';
 }
 console.log('Hotel patrol: steady route clock, stationary turns and horizontal root-motion removal verified');
 
-import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,WorldPerformance,WORLD_PERFORMANCE_PROFILES,drivingWorldProfile,selectDetailedActors,worldPixelRatio,worldViewRange} from './free_world.js';
+import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,bindSceneIndex,updateTreeSlots,WorldPerformance,WORLD_PERFORMANCE_PROFILES,drivingWorldProfile,selectDetailedActors,worldPixelRatio,worldViewRange} from './free_world.js';
 import {freeWorldDoorAt} from './lobby_layout.js';
 {
  const perf=new WorldPerformance(2);
@@ -674,6 +674,31 @@ import {villageTreeParts,VillageForest,VillageRoads} from './village_landscape.j
  assert.equal(villageTreeParts(pine).filter(p=>p.type==='pine').length,7);
  const forest=new VillageForest(trees);forest.set([oak,pine]);
  assert.ok(trees.children.length>=4&&trees.children.every(m=>m.isInstancedMesh));
+ const packet={version:1,epoch:1,cellSize:8,count:2,treeSlots:2,buildings:[],cells:{'0:0':[0,1]}};
+ const grid={blocks:[],scenery:[oak,pine],collisionPacket:packet};
+ assert.ok(bindSceneIndex(grid));
+ const rain=new RainShelter(r=>r.bounds,freeRay);
+ rain.set(grid.obstacles);
+ assert.ok(freeBlocked(grid.obstacles,.5,.1,.5));
+ assert.equal(updateTreeSlots(grid,[{...oak,hp:70}]),false);
+ assert.equal(grid.obstacles.spatial,packet);
+ const stump={...oak,hp:0,fallYaw:0};
+ assert.ok(updateTreeSlots(grid,[stump]));
+ assert.notEqual(grid.obstacles.spatial,packet);
+ assert.equal(grid.obstacles.spatial.cells,packet.cells);
+ assert.equal(freeBlocked(grid.obstacles,.5,.1,.5),false);
+ assert.equal(rain.height(.5,.5,true),0);
+ assert.ok(freeBlocked(grid.obstacles,5.5,.1,.5));
+ forest.patch([stump]);
+ const fall=forest.falls.get('oak').root;
+ assert.ok(fall.children.length>0&&fall.children.every(m=>m.isInstancedMesh));
+ forest.patch([{...stump,fallAt:10,fallAge:.08}]);
+ assert.equal(forest.falls.get('oak').root,fall);
+ forest.patch([oak]);
+ assert.equal(forest.falls.size,0);
+ assert.ok(updateTreeSlots(grid,[oak]));
+ assert.ok(freeBlocked(grid.obstacles,.5,.1,.5));
+ assert.ok(rain.height(.5,.5,true)>6);
  forest.set([{...oak,hp:0}]);assert.equal(trees.children.length,1);
  assert.equal(villageTreeParts({...oak,hp:0})[0].type,'stump');
  forest.set([oak]);assert.ok(trees.children.length>1);

@@ -174,6 +174,7 @@ class Village:
         self.clock=clock
         self.last_tick=clock();self.motion_time=self.last_tick;self.motion_accumulator=0.
         self.wall_clock=wall_clock;self.next_regrow_check=0.
+        self.tree_revision=0
         self.regrow_at={}
         with closing(sqlite3.connect(path)) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS village_state(id TEXT PRIMARY KEY,hp INTEGER NOT NULL)')
@@ -710,6 +711,7 @@ class Village:
                 db.execute('UPDATE village_state SET hp=?,regrow_at=? WHERE id=?',(hp,due,row['id']))
         if hp==0 and row['hp']>0:
             # Both shots and vehicle impacts share the same falling event.
+            self.tree_revision+=1
             row['fallYaw']=math.remainder(fall_yaw,2*math.pi) if isinstance(fall_yaw,(int,float)) and math.isfinite(fall_yaw) else 0.
             row['fallAt']=self.clock()
         row['hp']=hp
@@ -731,6 +733,7 @@ class Village:
         for key in ready:
             self.rows[key]['hp']=100;self.rows[key].pop('fallYaw',None);self.rows[key].pop('fallAt',None)
             del self.regrow_at[key]
+        self.tree_revision+=1
         return True
     def damage_npc(self,npc,player,damage,now,zone='torso'):
         # Gameplay-only damage states and animation triggers.

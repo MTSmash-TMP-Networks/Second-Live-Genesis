@@ -47,7 +47,9 @@ export class RainShelter{
  set(rows){
   this.bins.clear();this.cache.clear();
   for(const row of rows||[]){
-   if((row.hp??100)<=0)continue;
+   // Fixed tree slots can be reactivated after regrowth. The ray test
+   // itself skips inactive slots and always reads the current health.
+   if((row.hp??100)<=0&&row.kind!=='tree')continue;
    const [p,s]=this.bounds(row);if(p[1]+s[1]<.20)continue;
    for(let ix=Math.floor(p[0]/6);ix<=Math.floor((p[0]+s[0])/6);ix++)for(let iz=Math.floor(p[2]/6);iz<=Math.floor((p[2]+s[2])/6);iz++){
     const k=ix+':'+iz;if(!this.bins.has(k))this.bins.set(k,[]);this.bins.get(k).push(row);
