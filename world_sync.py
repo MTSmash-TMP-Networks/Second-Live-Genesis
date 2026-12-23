@@ -27,7 +27,7 @@ MAX_SPARSE_CACHE_BYTES = 64 * 1024 * 1024
 # Only presentation samples are coalesced. Health, ownership, interaction state,
 # object identity and every other field retain the current authoritative value.
 ACTOR_POSE_FIELDS = frozenset((
-    'position', 'yaw', 'velocity', 'moving', 'motionTime', 'serverTime', 'motionTrail',
+    'position', 'yaw', 'velocity', 'moving', 'motionTime', 'serverTime', 'motionTrail', 'jumpTime',
 ))
 VEHICLE_POSE_FIELDS = frozenset((
     'position', 'yaw', 'speed', 'steer', 'steerAngle', 'pitch', 'roll', 'verticalSpeed',

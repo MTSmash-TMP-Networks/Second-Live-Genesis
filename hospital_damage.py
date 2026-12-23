@@ -107,6 +107,75 @@ def split_structure_cells(parts, size=1.):
     return result
 
 
+def partition_facade(parts):
+    """Give adjoining flat hospital walls the same shot prisms as village houses.
+
+    Retain the saved cell IDs. Only repartition coplanar rectangles completely
+    covered by measured solids. Corners, thin trim, stairs and openings keep
+    their precise piece geometry. The client receives these same polygons.
+    """
+    from village_structure import clip
+    from wall_damage import site
+
+    planes={}
+    for part in parts:
+        if not part.get('nativeShell') or not part.get('damageCell'):continue
+        b,d=part['bounds']
+        axis=0 if d[0]<d[2] else 2
+        u=2-axis
+        if d[axis]>.45 or min(d[u],d[1])<.35:continue
+        pieces=part['pieces']
+        # The native voxelizer emits a disjoint cover. Never bridge a gap.
+        if any(q.get('poly') for q in pieces) or abs(sum(math.prod(q['bounds'][1]) for q in pieces)-math.prod(d))>1.e-7:continue
+        key=(part['legacyDamageId'],axis,b[axis],d[axis])
+        planes.setdefault(key,{})[(b[u],b[1])]=part
+
+    for (_,axis,_,_),tiles in planes.items():
+        u=2-axis
+        # Find rectangular patches without crossing a storey or a window.
+        for x,y in sorted(tiles,key=lambda point:point[::-1]):
+            if (x,y) not in tiles:continue
+            columns=[]
+            right=x
+            height=tiles[x,y]['bounds'][1][1]
+            while (right,y) in tiles:
+                d=tiles[right,y]['bounds'][1]
+                if d[1]!=height:break
+                columns.append((right,d[u]))
+                right=round(right+d[u],5)
+            top=y
+            rows=[]
+            while (x,top) in tiles:
+                h=tiles[x,top]['bounds'][1][1]
+                if not all((a,top) in tiles and tiles[a,top]['bounds'][1][u]==w and
+                           tiles[a,top]['bounds'][1][1]==h for a,w in columns):break
+                rows.append((top,h))
+                top=round(top+h,5)
+            patch=[]
+            nx,ny=len(columns),len(rows)
+            wall={'axis':0,'s':[nx,ny,1],'cols':nx,'rows':ny}
+            for j,(b,h) in enumerate(rows):
+                for i,(a,w) in enumerate(columns):
+                    part=tiles.pop((a,b))
+                    # Use the same deterministic jitter as village walls,
+                    # scaled to the local width of partial edge tiles.
+                    sx,sy=site(wall,i,j)
+                    patch.append((part,(a+(sx-i+nx/2)*w,b+(sy-j+ny/2)*h)))
+            if len(patch)<2:continue
+            for part,(px,py) in patch:
+                poly=[(x,y),(right,y),(right,top),(x,top)]
+                for _,(qx,qy) in patch:
+                    if (px,py)!=(qx,qy):
+                        poly=clip(poly,(qx-px,qy-py),(qx*qx+qy*qy-px*px-py*py)/2)
+                poly=[[round(a,6),round(b,6)] for a,b in poly]
+                low,size=(v[:] for v in part['bounds'])
+                for idx,dim in enumerate((u,1)):
+                    low[dim]=min(p[idx] for p in poly)
+                    size[dim]=max(p[idx] for p in poly)-low[dim]
+                part['bounds']=[low,size]
+                part['pieces']=[{'bounds':part['bounds'],'axes':[u,1,axis],'poly':poly}]
+
+
 def split_shell_storeys(station, profile):
     """Give each measured exterior storey its own HP without changing solids.
 

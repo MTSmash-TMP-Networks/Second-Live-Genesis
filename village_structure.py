@@ -728,6 +728,10 @@ def construction_support(part,x,z,limit):
     # select a new level; the next tread must be within normal step height.
     b,d=part['bounds']
     if not b[0]-.008<=x<=b[0]+d[0]+.008 or not b[2]-.008<=z<=b[2]+d[2]+.008:return -math.inf
+    if len(part['pieces'])==1 and part['pieces'][0].get('poly'):
+        top=b[1]+d[1]+.01
+        surface=top-prism_ray([x,top,z],[0,-1,0],part['pieces'][0],d[1]+.02)
+        return surface if surface<=limit+.025 else -math.inf
     return max((q['bounds'][0][1]+q['bounds'][1][1] for q in part['pieces']
                 if q['bounds'][0][1]+q['bounds'][1][1]<=limit+.025
                 and q['bounds'][0][0]-.008<=x<=q['bounds'][0][0]+q['bounds'][1][0]+.008
@@ -755,7 +759,7 @@ def walker_overlap(a,s,part):
                 # corners of a box. Keep actual vertical walls solid.
                 if a[1]>=top-1e-8 or a[1]+s[1]<=p[1]+1e-8:continue
                 dx=max(p[0]-cx,0.,cx-p[0]-t[0]);dz=max(p[2]-cz,0.,cz-p[2]-t[2])
-                if dx*dx+dz*dz<radius*radius-1e-8:return True
+                if dx*dx+dz*dz<radius*radius-1e-8 and (not q.get('poly') or prism_overlap(a,s,q)):return True
             elif prism_overlap(a,s,q):return True
         return False
     if 'stairAxis' not in part:

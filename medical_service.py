@@ -222,9 +222,11 @@ class MedicalService:
         init_service_health(self)
         self.station=choose_hospital(world)
         self.interior_profile=getattr(world,'native_buildings',{}).get('hospitalInterior')
-        from hospital_damage import split_shell_storeys,split_structure_cells
+        from hospital_damage import split_shell_storeys,split_structure_cells,partition_facade
         split_shell_storeys(self.station,self.interior_profile)
-        if self.station:self.station['parts']=split_structure_cells(self.station['parts'])
+        if self.station:
+            self.station['parts']=split_structure_cells(self.station['parts'])
+            partition_facade(self.station['parts'])
         self.interior,self.interior_states=hospital_module_layout(self.station,self.interior_profile)
         self.interior_architecture=split_structure_cells(hospital_interior_architecture(self.station,self.interior_profile))
         from hospital_damage import repair_metadata

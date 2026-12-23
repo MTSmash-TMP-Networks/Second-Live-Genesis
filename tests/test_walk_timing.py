@@ -27,6 +27,19 @@ class WalkTimingTests(unittest.TestCase):
         if trail is not None:data['walkTrail'] = trail
         return self.world.update(row, data, now)
 
+    def test_jump_animation_never_grants_movement_or_survives_rejection(self):
+        row = dict(self.row(), slot=1)
+        self.world.players = {'peer': row}
+        self.world.clock = lambda: 100.1
+        data = dict(life=1, position=[0., .18, 0.], yaw=0., stance='walk', jumpTime=.05)
+        self.assertFalse(self.world.update(row, data, 100.05))
+        self.assertEqual(self.world.peer_snapshot('viewer', compact=True)[0]['jumpTime'], .05)
+        self.assertTrue(self.world.update(row, dict(data, position=[0., 10., 0.]), 100.10))
+        self.assertEqual(row['position'], data['position'])
+        self.assertEqual(self.world.peer_snapshot('viewer', compact=True)[0]['jumpTime'], 0.)
+        self.assertFalse(self.world.update(row, dict(data, jumpTime=70.), 100.15))
+        self.assertNotIn('jumpTime', row)
+
     def test_late_old_sample_keeps_time_for_next_current_sample(self):
         row = self.row()
         # 3.4 m/s movement. A scenery reply delays the first 50 ms sample by

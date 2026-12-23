@@ -133,7 +133,8 @@ export class PredictionObstacles{
   // A partial local scene is conservative: never extrapolate a car through
   // an area whose exact obstacle rows have not yet been supplied.
   const c=this.coverage;
-  if(c&&(min[0]<c[0]||min[2]<c[1]||min[0]+size[0]>c[2]||min[2]+size[2]>c[3]))return true;
+  if(c&&(min[0]<c[0]||min[2]<c[1]||min[0]+size[0]>c[2]||min[2]+size[2]>c[3]||
+         c.length===6&&(min[1]<c[4]||min[1]+size[1]>c[5])))return true;
   const seen=new Set(),overlap=part=>{
    const [p,s]=part.bounds;
    if(!min.every((v,i)=>v<p[i]+s[i]-1e-8&&v+size[i]>p[i]+1e-8))return false;

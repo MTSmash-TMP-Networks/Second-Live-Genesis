@@ -1518,7 +1518,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   document.body.classList.toggle('free-driving',!!s.vehicle);
  }
  if(result.terrain)s.terrain=result.terrain;
- s.hp=result.hp;s.life=result.life;s.wounds=result.wounds||[];s.score=result.score;s.online=result.online;const oldPeers=new Map((s.peers||[]).map(p=>[p.slot,p]));s.peers=(result.peers||[]).map(p=>{const old=oldPeers.get(p.slot);return old?.life===p.life&&(old.motionTime>p.motionTime||old.motionTime===p.motionTime&&old.serverTime>p.serverTime)?{...p,position:old.position,yaw:old.yaw,stance:old.stance,seat:old.seat,vehicle:old.vehicle,motionTime:old.motionTime,serverTime:old.serverTime}:p;});s.textures=result.textures||[];
+ s.hp=result.hp;s.life=result.life;s.wounds=result.wounds||[];s.score=result.score;s.online=result.online;const oldPeers=new Map((s.peers||[]).map(p=>[p.slot,p]));s.peers=(result.peers||[]).map(p=>{const old=oldPeers.get(p.slot);return old?.life===p.life&&(old.motionTime>p.motionTime||old.motionTime===p.motionTime&&old.serverTime>p.serverTime)?{...p,position:old.position,yaw:old.yaw,stance:old.stance,jumpTime:old.jumpTime,seat:old.seat,vehicle:old.vehicle,motionTime:old.motionTime,serverTime:old.serverTime}:p;});s.textures=result.textures||[];
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;s.revision=result.revision;freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);if(freeHeld?.id){const b=s.blocks.find(b=>b.id===freeHeld.id);if(!b||!b.hp||b.version!==freeHeld.version){freeHeld=null;$('notice').textContent='Objekt wurde verändert. Bitte erneut aufnehmen.';}}}
  if(Number.isSafeInteger(result.revision))s.revision=result.revision;
  if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
@@ -1763,7 +1763,7 @@ function freeMove(s){
   if(s.walkTrail?.length>1)walkTrail=s.walkTrail;
   s.walkTrail=[position];
  }else s.walkTrail=null;
- return {action:'update',lease:s.lease,revision:s.revision,life:s.life,position,yaw:player.yaw,stance:player.stance,weapon:s.vehicle?null:equipped,...(walkTrail?{walkTrail}:{}),...(s.vehicle&&s.vehicleRole!=='passenger'?freeDriveCommand(s):{})};
+ return {action:'update',lease:s.lease,revision:s.revision,life:s.life,position,yaw:player.yaw,stance:player.stance,weapon:s.vehicle?null:equipped,...(player.jumpTime&&!s.vehicle&&!s.seat?{jumpTime:player.jumpTime}:{}),...(walkTrail?{walkTrail}:{}),...(s.vehicle&&s.vehicleRole!=='passenger'?freeDriveCommand(s):{})};
 }
 function freeControlPoll(s,now){
  // A slow full snapshot must not hold the next steering or brake command.
@@ -1822,7 +1822,7 @@ function freeWalkPoll(s,now){
    s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';
    const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]],old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);
    s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];
-   Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});s.walkTrail=null;$('notice').textContent='Position korrigiert';
+   Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0,jumpTime:0});s.walkTrail=null;$('notice').textContent='Position korrigiert';
   }
   if(Number.isInteger(result.online))s.online=result.online;
   const poses=new Map((result.peers||[]).map(p=>[p.slot,p]));
@@ -2037,7 +2037,7 @@ async function freePulse(weapon){
    s.correctionCount=(s.correctionCount||0)+1;s.correctionReason=result.correctionReason||'authoritative-state';
    const delta=[player.x-result.position[0],player.y-result.position[1],player.z-result.position[2]],old=s.presentationOffset||[0,0,0],offset=delta.map((v,i)=>v+old[i]);
    s.presentationOffset=Math.hypot(...offset)<.65?offset:[0,0,0];
-   Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0});s.walkTrail=null;
+   Object.assign(player,{x:result.position[0],y:result.position[1],z:result.position[2],vy:0,jumpTime:0});s.walkTrail=null;
    $('notice').textContent='Position korrigiert';
   }
   if(Number.isFinite(result.score))s.score=result.score;
@@ -2833,12 +2833,18 @@ function frame(now,xrFrame){
      if(!coll(player.x,player.z+dz))player.z+=dz;
     }
     const ground=groundAt(player.x,player.z);
-    if(!vr&&player.stance!=='crouch'&&keys.has('Space')&&Math.abs(player.y-ground)<1e-5)player.vy=4.2;
+    if(!vr&&player.stance!=='crouch'&&keys.has('Space')&&Math.abs(player.y-ground)<1e-5){
+     player.vy=4.2;player.jumpTime=0;
+    }
+    const jumping=player.vy>0||player.jumpTime>0;
     player.vy-=9.81*dt;const nextY=Math.max(ground,player.y+player.vy*dt);
     if(freeState&&player.vy>0&&freeWalkBlocked(freeState,player.x,nextY,player.z,player.stance==='crouch'?1.12:1.6))player.vy=0;
     else{player.y=nextY;if(player.y===ground)player.vy=0;}
+    if(jumping&&player.y>ground+.001)player.jumpTime=Math.min(.84,Math.max(0,player.jumpTime||0)+dt);
+    else if(player.jumpTime>0)player.jumpTime=-.24;
+    else if(player.jumpTime<0)player.jumpTime=Math.min(0,player.jumpTime+dt);
     if(freeState)recordWalkPoint(freeState);
-  }
+  }else if(posture||freeState?.seat||freeState?.vehicle||lobbyTransition||!canPlay())player.jumpTime=0;
   if(policy.mode==='menu'||!canPlay()||posture||lobbyTransition){if(player.stance==='sprint')player.stance='walk';}
   const eyeTarget=player.stance==='crouch'?1.10:1.65;
   player.eyeHeight+=(eyeTarget-player.eyeHeight)*Math.min(1,dt*13);

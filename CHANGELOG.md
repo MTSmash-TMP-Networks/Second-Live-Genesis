@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.97
+
+- Interpolate checked high-speed worker poses, ease the last segment before contact and reuse local collision candidates. Keep the final obstacle tests authoritative.
+- Transfer nearby boxes and prisms to the worker in a single double-precision buffer. Guard the full three-dimensional coverage and update hospital door bins without rebuilding the other storeys.
+- Test the nearest clear exit from a vehicle hull first when a pedestrian overlaps it. Bound impact work to one short swept route for a surviving NPC at speed.
+- Match hospital shell openings to the same polygons used by shot and walk tests. Preserve measured gaps, original materials on partial hits and saved damage IDs.
+- Blend the player's takeoff, knee lift and planted landing with the equipped weapon pose and send the cosmetic jump phase to other Free World players.
+
 ## 0.15.96
 
 - Align the driver's visual correction to packet receipt time. Retain the checked worker pose when its local window moves within the same collision scene.

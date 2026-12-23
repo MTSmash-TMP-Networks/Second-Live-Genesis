@@ -20,7 +20,7 @@ import {terrainHeight,terrainWater} from './free_terrain.js';
 import {applyVehicleDamageProgressive,beginVehicleDamageFrame} from './vehicle_damage_progressive.js';
 import {fitConstructionPart} from './village.js';
 import {LocalVehiclePrediction,PredictionSurfaces} from './vehicle_prediction.js';
-import {VehiclePhysicsClient} from './vehicle_physics_client.js';
+import {VehiclePhysicsClient,predictionRegion} from './vehicle_physics_client.js';
 import {excavatorRow,serviceRow,vehicleSize,vehicleBase,vehicleBlocked,PredictionObstacles,predictionCollisionGuard} from './vehicle_collision.js';
 export {vehicleBlocked} from './vehicle_collision.js';
 
@@ -1110,7 +1110,7 @@ export class VehicleMotion{
   if(last&&time<last.time)return;
   if(!last||time-last.time>1500||identity!==this.identity||Math.hypot(...row.position.map((v,i)=>v-last.position[i]))>12){
    this.samples=[];this.offset=received-time;this.playhead=-Infinity;this.cadence=100;this.jitter=0;this.lastFrame=null;this.arrivalHigh=100;this.lastReceived=null;this.starved=false;this.primed=false;
-   this.orbitAt=null;this.wasPredicted=false;this.driverContact=null;
+   this.orbitAt=null;this.wasPredicted=false;this.driverContact=null;this.lastApproach=null;this.braking=null;
   }else{
    // Duplicate simulation timestamps cannot teach us packet cadence.
    if(time>last.time){
@@ -1146,10 +1146,36 @@ export class VehicleMotion{
   const entering=contact&&!this.driverContact;
   const handoff=this.wasPredicted&&!predicted&&!this.driverContact;
   this.wasPredicted=!!predicted;
-  if(entering)this.driverContact={...latest,...predicted,time:latest.time};
+  if(entering){
+   this.driverContact={...latest,...predicted,time:latest.time};
+   // A sweep may report contact while the display is one sample behind.
+   // Decelerate over that final checked segment instead of jumping to the
+   // stop and repeating it while waiting for the server impulse.
+   const from=this.lastApproach,dt=now-this.approachAt;
+   if(from&&dt>0&&dt<45&&Math.abs(from.speed)>8){
+    const dx=predicted.position[0]-from.position[0],dz=predicted.position[2]-from.position[2];
+    const distance=Math.hypot(dx,dz),speed=Math.abs(from.speed);
+    const forward=-(Math.sin(from.yaw)*dx+Math.cos(from.yaw)*dz)*Math.sign(from.speed);
+    if(distance<1.2&&forward>distance*.9&&distance>speed*dt/2000){
+     this.braking={from,at:this.approachAt,duration:Math.min(60,2000*distance/speed)};
+    }
+   }
+  }
   if(contact)this.lastContactAt=now;
   const confirmed=this.frame(now,true,entering||handoff?latest.time:null,this.driverContact);
-  if(!this.driverContact)return predicted||confirmed;
+  if(!this.driverContact){
+   this.lastApproach=predicted;this.approachAt=now;
+   return predicted||confirmed;
+  }
+  if(this.braking){
+   const {from,at,duration}=this.braking,t=(now-at)/duration;
+   if(t>=0&&t<1&&latest.time===this.driverContact.time){
+    const f=t*(2-t);
+    return {...confirmed,position:from.position.map((v,i)=>v+(confirmed.position[i]-v)*f),
+     yaw:from.yaw+angleDelta(from.yaw,confirmed.yaw)*f,speed:from.speed*(1-t)};
+   }
+   this.braking=null;
+  }
   // Wait one packet for sustained contact, then ease back to the checked
   // local trajectory. These samples never feed the simulation or controls.
   const clearFor=now-this.lastContactAt;
@@ -1858,24 +1884,38 @@ export class VehicleServiceView{
  // only recompute damage for the affected station's current cached state.
  applyPartDamage(id,hp,stage,impact=null){
   if(!this.stationRow||!Number.isFinite(hp))return false;
-  const station=this.stationRow;
-  const part=[...(station.parts||[]),...(station.interiorArchitecture||[]),
-   ...(station.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])])].find(p=>p.id===id);
+  const part=this.damagePartsById?.get(id);
   if(!part)return false;
   if(part.hp===hp&&part.stage===stage)return true;
+  const old=part.hp??100;
   part.hp=hp;
   if(Number.isFinite(stage))part.stage=stage;
   if(impact)part.impact=impact;
+  // A new decal and chips do not move a single wall. Avoid serializing and
+  // rebuilding the full six-storey station on every automatic-fire pulse.
+  if(part.solid&&(part.nativeShell||part.hospitalStructure)&&hp>0&&hp<old){
+   this.damageHealth.set(id,hp);
+   this.damageDebris??=new ServiceDamageDebris(this.scene);
+   this.damageDebris.spawn(part,this.damageParts,part.impact,true);
+   return true;
+  }
   this.updateStationDamage();
   return true;
  }
  updateStationDamage(){
   if(!this.stationRow)return;
-  const parts=[...this.stationRow.parts,...(this.stationRow.interiorArchitecture||[]),
-   ...(this.stationRow.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])])];
-  const key=JSON.stringify([parts.map(p=>[p.id,p.hp]),[...this.stationModels.keys()]]);
-  if(this.stationDamageKey===key)return;this.stationDamageKey=key;
+  if(this.damageSource!==this.stationRow){
+   this.damageSource=this.stationRow;
+   this.damageParts=[...this.stationRow.parts,...(this.stationRow.interiorArchitecture||[]),
+    ...(this.stationRow.interior||[]).flatMap(row=>[...(row.parts||[]),...(row.structureParts||[])])];
+   this.damagePartsById=new Map();
+   for(const part of this.damageParts)this.damagePartsById.set(part.id,part);
+  }
+  const parts=this.damageParts,models=JSON.stringify([...this.stationModels.keys()]);
   const previous=this.damageHealth||new Map();
+  if(this.stationDamageKey!=null&&models===this.damageModels&&previous.size===parts.length&&
+     parts.every(p=>previous.get(p.id)===(p.hp??100)))return;
+  this.damageModels=models;this.stationDamageKey=(this.stationDamageKey??0)+1;
   // Partial bullets (100 -> 75 -> 50 -> 25 HP) do not change supporting
   // geometry. A fresh array arrives with each network delta, so its
   // identity cannot tell us whether the collision topology changed.
@@ -1890,7 +1930,8 @@ export class VehicleServiceView{
    if(part.solid&&old!==undefined&&hp<old){this.damageDebris??=new ServiceDamageDebris(this.scene);this.damageDebris.spawn(part,parts,part.impact,true);}
    else if(hp>old)this.damageDebris?.repair(part.id);
   }
-  this.damageHealth=new Map(parts.map(p=>[p.id,p.hp??100]));
+  this.damageHealth=new Map();
+  for(const p of parts)this.damageHealth.set(p.id,p.hp??100);
   for(const [name,model] of this.stationModels){
    model.visible=true;this.stationMasks.get(name)?.update(this.stationRow.parts.filter(p=>!p.asset));
   }
@@ -1965,7 +2006,7 @@ export class VehicleServiceView{
     return (module.userData.hospitalStructureMeshes||[]).filter(root=>root.visible).map(root=>({root,kind:'wall',accept:p=>!mask||mask.intact(p),version:mask?.version??structure.hp}));
    }
   }
-  const e=this.partMeshes.get(id),part=this.stationRow?.parts.find(p=>p.id===id);
+  const e=this.partMeshes.get(id),part=this.damagePartsById?.get(id);
   if(!part||(part.hp??100)<=0)return [];
   if(e?.mesh.visible)return [{root:e.mesh,kind:'wall'}];
   const name=servicePartGroup(part),root=this.stationModels.get(name),mask=this.stationMasks.get(name);
@@ -2225,6 +2266,7 @@ export class VehicleServiceView{
   this.station?.removeFromParent();this.truck?.removeFromParent();this.interiorModules.clear();this.interiorArchitecture.clear();this.interiorArchitectureMeshes.clear();this.interiorVisible=false;this.interiorLights=[];this.interiorLightAnchors=[];this.interiorLightingActive=false;this.interiorLightAt=-Infinity;
   for(const mask of this.stationMasks.values())mask.dispose();
   disposeCockpit(this.vehicleModel?.cockpit);this.vehicleModel?.mixer.stopAllAction();for(const root of this.assetRoots)disposeServiceModel(root);this.assetRoots.clear();this.stationModels.clear();this.stationMasks.clear();this.stationSigns.clear();this.partMeshes.clear();this.modelStatus={};this.modelErrors={};this.retryModels.clear();this.vehicleModel=null;this.stationRow=null;this.stationDamageKey=null;
+  this.damageSource=null;this.damageParts=null;this.damagePartsById=null;
   for(const r of this.owned)r.dispose?.();
   this.station=null;this.stationKey=null;this.truck=null;this.row=null;this.motion=new VehicleMotion();this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;
  }
@@ -2564,7 +2606,7 @@ export class TrafficView{
  preparePredictionGeometry(position=null){
   const rows=this.predictionRows;if(!rows)return false;
   const geometryKey=rows.spatial||rows;
-  const region=this.usesPhysicsWorker&&rows.spatial&&position?Math.floor(position[0]/16)+':'+Math.floor(position[2]/16):null;
+  const region=this.usesPhysicsWorker&&rows.spatial&&position?predictionRegion(position):null;
   if(this.predictionGeometryKey!==geometryKey||this.predictionRegionKey!==region||!this.predictionObstacles){
    this.predictionGeometryKey=geometryKey;this.predictionRegionKey=region;
    if(this.usesPhysicsWorker){

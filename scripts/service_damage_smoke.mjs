@@ -85,6 +85,22 @@ assert.equal(serviceDamageTreeWear(shellTree,[.5,13.65,.5]),0,'Native exterior m
  model.geometry.dispose();model.material.dispose();
 }
 
+{
+ const bounds=[[0,0,0],[1,1,.2]];
+ const face=(id,poly)=>({id:'hospital:shell-'+id,nativeShell:true,damageCell:true,hp:0,solid:true,
+  bounds,pieces:[{bounds,axes:[0,1,2],poly}]});
+ const a=face(1,[[0,0],[1,0],[0,1]]),b=face(2,[[1,0],[1,1],[0,1]]);
+ for(const hp of [100,75,50,25])assert.deepEqual(hospitalStructureDamageZones([{...a,hp}]),[]);
+ const tree=buildServiceDamageTree(hospitalStructureDamageZones([a]));
+ assert.equal(serviceDamageTreeWear(tree,[.25,.25,.1]),1);
+ assert.equal(serviceDamageTreeWear(tree,[.75,.75,.1]),0);
+ const model=new THREE.Group(),rim=hospitalCutGeometry([a,b],model);
+ assert.equal(rim.attributes.position.count,4*6,'No internal panel between adjoining holes');
+ rim.dispose();
+ const compound={...a,pieces:[{bounds},{bounds}]};
+ assert.equal(hospitalFracture(compound),null,'No invented face spanning unrelated pieces');
+}
+
 const debrisScene=new THREE.Scene(),debris=new ServiceDamageDebris(debrisScene),part={id:'hospital:local-cell',hp:0,solid:true,bounds:[[2,12,2],[1,1,1]]};
 const floor={hp:100,solid:true,bounds:[[0,10,0],[6,.1,6]]};
 await debris.ready;

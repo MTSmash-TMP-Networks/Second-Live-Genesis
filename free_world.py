@@ -330,7 +330,16 @@ class FreeWorld:
 
     def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
         if collision and service is self.medical:
-            self._hospital_collision_epoch=getattr(self,'_hospital_collision_epoch',0)+1
+            previous=getattr(self,'_hospital_collision_epoch',0)
+            self._hospital_collision_epoch=previous+1
+            if module and getattr(self,'_hospital_index_key',None)==previous:
+                # A native door changes only the bounds of its live leaves.
+                # Other edits retain normal invalidation and full rebuilding.
+                parts=tuple(parts)
+                updated=self._hospital_index.moved_doors(parts)
+                if updated is not None:
+                    self._hospital_index=updated
+                    self._hospital_index_key=self._hospital_collision_epoch
         cache=getattr(self,'_transport_snapshots',None)
         if cache is not None:
             cache.invalidate_station('hospital' if service is self.medical else 'serviceStation',parts,module)
@@ -1048,10 +1057,10 @@ class FreeWorld:
         if compact:
             return [{**{k:r[k] for k in ('slot','position','yaw','stance','life')},
                      'seat':r.get('seat'),'vehicle':r.get('vehicle'),
-                     'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
+                     'jumpTime':r.get('jumpTime',0.),'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
                  **self.peer_hit_fields(r,now),'seat':r.get('seat'),'vehicle':r.get('vehicle'),
-                 'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
+                 'jumpTime':r.get('jumpTime',0.),'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
 
     def snapshot(self,player,row,revision=-1,corrected=False,notice='',scene_epoch=None):
         snapshot_start=time.perf_counter()
@@ -1218,6 +1227,7 @@ class FreeWorld:
         def reject(reason):
             row['correctionReason']=reason
             return True
+        row.pop('jumpTime',None)
         if row.pop('vehiclePushed',False):return reject('vehicle-contact')
         if type(data.get('life')) is not int or data['life']!=row['life']:return reject('life')
         if row.get('vehicle'):
@@ -1264,6 +1274,10 @@ class FreeWorld:
             spent=(max(math.hypot(position[0]-old[0],position[2]-old[2]),path_horizontal/math.sqrt(2)),
                    max(abs(position[1]-old[1]),path_vertical/2))
             row.update(position=[round(x,4) for x in position],yaw=math.remainder(yaw,2*math.pi),stance=stance,move_at=now)
+            # Cosmetic phase only. Never grant movement credit or bypass
+            # a collision on the basis of an animation supplied by a peer.
+            jump=data.get('jumpTime')
+            if position==p and numeric(jump) and -.24<=jump<=.84:row['jumpTime']=round(jump,3)
             row['_walk_budget']={'at':now,'life':row['life'],'position':tuple(row['position']),
                                  'remaining':tuple(max(0.,limit-distance) for limit,distance in zip(limits,spent))}
         height=1.12 if stance=='crouch' else 1.6

@@ -76,7 +76,7 @@ console.log('Traffic prediction integration: thin walls, damage geometry update,
 
 // Exercise the final car and camera pose. Deliver a real physics runtime
 // reply one display frame later, including a 16 m collision window change.
-function driveSequence({hz=60,speed=12,jitter=false,contact=null,worker=true}={}){
+function driveSequence({hz=60,speed=12,jitter=false,delayed=false,contact=null,worker=true}={}){
  const traffic=new TrafficView(new THREE.Scene(),{streaming:true,originalOnly:true});
  traffic.terrain=view.terrain;
  const runtime=new VehiclePhysicsRuntime(),replies=[];
@@ -92,14 +92,14 @@ function driveSequence({hz=60,speed=12,jitter=false,contact=null,worker=true}={}
  const rows=contact==='wall'?[{id:'wall',bounds:[[-5,0,4],[10,4,.1]]}]:[];
  rows.spatial={version:1,cellSize:8,count:rows.length,cells:rows.length?{'-1:0':[0],'0:0':[0]}:{}};
  traffic.setPredictionObstacles(rows);
- const start=25,stop=6.56,dt=1000/hz,pushing=contact==='pushing';
+ const start=contact&&speed>18?42:25,stop=6.56,dt=1000/hz,pushing=contact==='pushing';
  const delays=jitter?[0,14,2,24,7,9,3,14]:[0];
  const input={drive:[speed<0?-.2:.2,0],handbrake:false,driveSeq:1};
  let player={x:0,y:.085,z:start},tick=0,last=null,lastEye=null,sawContact=false;
  let maxBack=0,maxCameraBack=0,maxCameraStep=0,steps=0,stalls=0;
  for(let i=0;i*dt<=(pushing?2800:2200);i++){
   const t=i*dt,now=1000+t;
-  if(replies.length)port.onmessage({data:replies.shift()});
+  if(replies.length&&(!delayed||i%13!==5))port.onmessage({data:replies.shift()});
   while(tick*100+delays[tick%delays.length]<=t+1e-6){
    const ms=tick*100,received=1000+ms+delays[tick%delays.length];
    const z=start-ms*speed/1000,hit=contact&&z<=stop;
@@ -107,6 +107,7 @@ function driveSequence({hz=60,speed=12,jitter=false,contact=null,worker=true}={}
    const car={...state,kind:'sedan',driverSlot:0,npc:false,position:[0,.085,hit?stop-pushed:z],speed:hit?(pushing?2:0):speed,impactSeq:hit?1:0};
    const nearby=contact==='car'||(pushing&&ms<2200);
    const others=nearby?[1.7,-5,-11].map((z,n)=>({...car,id:'npc-'+n,driverSlot:null,npc:true,position:[0,.085,z-pushed],speed:pushed?2:0})):[];
+   if(delayed)others.push({...car,id:'npc-side',driverSlot:null,npc:true,position:[4,.085,10],speed:0});
    const snapshot={...seed,time:10+ms/1000,state:car,input:hit?[0,0]:input.drive,ack:1};
    traffic.sync([car,...others],[],snapshot.time,received);
    // The server omits the driver's prediction seed while applying an impulse.
@@ -153,8 +154,11 @@ function driveSequence({hz=60,speed=12,jitter=false,contact=null,worker=true}={}
 driveSequence();
 driveSequence({hz:120});
 driveSequence({speed:20});
+// One missed worker deadline must not repeat and then double the distance.
+for(const hz of [60,120])driveSequence({speed:22,delayed:true,hz});
 driveSequence({speed:-6});
 driveSequence({contact:'wall'});
+driveSequence({speed:22,contact:'car',delayed:true});
 driveSequence({contact:'wall',worker:false});
 driveSequence({contact:'car',jitter:true});
 driveSequence({contact:'pushing'});

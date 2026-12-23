@@ -13,7 +13,7 @@ import {ShotEffects} from './shotfx.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
 import {NpcGaitClient} from './npc_gait_client.js';
-import {resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
+import {resetRoomAvatarPose,applyJumpPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 const H=layout.half,Y=layout.height,G=layout.grid;
 const ICE_GATE={x:48,width:2,height:2.65};
@@ -88,7 +88,17 @@ export function freeRay(origin,direction,blocks,limit=layout.reach,includeDestro
  const consider=(hit,id=null)=>{if(hit&&hit.dist>=0&&(!best||hit.dist<best.dist))best={...hit,id};};
  const end=origin.map((v,i)=>v+direction[i]*limit);
  const candidates=sceneCandidates(blocks,Math.min(origin[0],end[0])-.001,Math.min(origin[2],end[2])-.001,Math.max(origin[0],end[0])+.001,Math.max(origin[2],end[2])+.001);
- for(const block of candidates){if(!includeDestroyed&&(block.hp??100)<=0)continue;consider((block.poly||block.pieces)?villagePrismRay(origin,direction,block,limit):freeRayBox(origin,direction,...freeBox(block),limit),block.id);}
+ const lo=origin.map((v,i)=>Math.min(v,end[i])-.001),hi=origin.map((v,i)=>Math.max(v,end[i])+.001);
+ for(const block of candidates){
+  if(!includeDestroyed&&(block.hp??100)<=0)continue;
+  // A grid column can contain every floor of a building. Reject entire
+  // groups away from this camera or shot segment before testing pieces.
+  if(block.bounds){
+   const [b,s]=block.bounds;
+   if(b[1]>hi[1]||b[1]+s[1]<lo[1]||b[0]>hi[0]||b[0]+s[0]<lo[0]||b[2]>hi[2]||b[2]+s[2]<lo[2])continue;
+  }
+  consider((block.poly||block.pieces)?villagePrismRay(origin,direction,block,limit):freeRayBox(origin,direction,...freeBox(block),limit),block.id);
+ }
  const groundHit=terrainRay(terrain,origin,direction,Math.min(limit,best?.dist??limit));
  consider(groundHit);
  // The six interior faces accept blocks (not an invisible room shell).
@@ -845,6 +855,7 @@ export class FreeWorldView{
    if(!offloaded){
     if(p.slot>=0)this.npcGait?.invalidate(g);
     resetRoomAvatarPose(g);animateCharacter(g,animationDt,moving,p.stance);
+    if(p.slot>=0&&!seated)applyJumpPose(g,p.jumpTime,p.weapon);
     if(seated||p.weapon)applyRoomAvatarPose(g,seated,seated?null:p.weapon,lookYaw);
     applyVillageNpcReaction(g,reaction);
     if(p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
@@ -863,7 +874,9 @@ export class FreeWorldView{
    if(!this.local)this.local=this.avatar(profile);
    this.local.visible=true;const moving=Math.hypot(this.local.position.x-player.x,this.local.position.z-player.z)>.005;
    this.local.position.set(player.x,player.y,player.z);this.local.rotation.y=seat?.yaw??player.yaw;
-   resetRoomAvatarPose(this.local);animateCharacter(this.local,dt,!seat&&moving,player.stance);applyRoomAvatarPose(this.local,seat?{kind:'sit',hip:seat.hip}:null,seat?null:weapon,seat?Math.atan2(Math.sin(player.yaw-seat.yaw),Math.cos(player.yaw-seat.yaw)):0);updateRoomAvatarProp(this.local,models,seat?null:weapon);syncAvatarWounds(this.local,wounds);
+   resetRoomAvatarPose(this.local);animateCharacter(this.local,dt,!seat&&moving,player.stance);
+   if(!seat)applyJumpPose(this.local,player.jumpTime,weapon);
+   applyRoomAvatarPose(this.local,seat?{kind:'sit',hip:seat.hip}:null,seat?null:weapon,seat?Math.atan2(Math.sin(player.yaw-seat.yaw),Math.cos(player.yaw-seat.yaw)):0);updateRoomAvatarProp(this.local,models,seat?null:weapon);syncAvatarWounds(this.local,wounds);
   }else if(this.local)this.local.visible=false;
  }
  clear(){
