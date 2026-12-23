@@ -53,7 +53,11 @@ class FootRoute:
         # walking step opens them through the ordinary authoritative door API.
         self.bins={};self.points={};self.levels={}
         self.live_index=None
-        if goal_only and hasattr(world,'collision_solids'):
+        # A local search during a scheduled tick already has a spatial
+        # index. Keep a route-local view of the parked vehicles and build
+        # just the bins the search visits. Detached worker snapshots still
+        # supply their own rows.
+        if (goal_only or getattr(world,'_simulation_active',False)) and hasattr(world,'collision_solids'):
             self.live_index=world.collision_solids()
             self.live_parked=list(navigation_parked_solids(world))
             self.live_allow_doors=allow_doors
@@ -90,12 +94,13 @@ class FootRoute:
         return abs(previous[1]-q[1])<.035
     def nearby(self,p):
         ix,iz=math.floor(p[0]/BIN),math.floor(p[2]/BIN)
-        if self.live_index is None:return self.bins.get((ix,iz),())
-        # Reproduce the original 4m bins and .30m padding lazily, using the
-        # shared authoritative broad phase. Exact goal/visibility tests below
-        # are unchanged; no full-world FootRoute is built for a repair check.
+        key=(ix,iz)
+        if self.live_index is None or key in self.bins:return self.bins.get(key,())
+        # Apply the original 4m cell and .30m padding rules after the query.
+        # Include both sides of any floating-point boundary in the broad phase.
         x,z=ix*BIN,iz*BIN
-        rows=self.live_index.nearby(x-.30,z-.30,x+BIN+.30,z+BIN+.30)
+        margin=.30+1e-8
+        rows=self.live_index.nearby(x-margin,z-margin,x+BIN+margin,z+BIN+margin)
         rows.extend(self.live_parked)
         out=[]
         for o in rows:
@@ -105,6 +110,7 @@ class FootRoute:
             if (math.floor((b[0]-.30)/BIN)<=ix<=math.floor((b[0]+s[0]+.30)/BIN)
                     and math.floor((b[2]-.30)/BIN)<=iz<=math.floor((b[2]+s[2]+.30)/BIN)):
                 out.append(o)
+        self.bins[key]=out
         return out
     def clear(self,p):
         b,s=self.world.body_box(p)
