@@ -1821,7 +1821,7 @@ class GameOnlyTest(unittest.TestCase):
         barrier={'bounds':[[6.,0.,4.],[.5,2.,2.]]}
         village=SimpleNamespace(walk_height=lambda x,z,reference=None:terrain.height(x,z),
             structure=SimpleNamespace(rows={},colliders={}),construction_solids=lambda:iter([]))
-        world=SimpleNamespace(terrain=terrain,village=village,solid_rows=lambda:iter([barrier]),
+        world=SimpleNamespace(terrain=terrain,village=village,revision=1,solid_rows=lambda:iter([barrier]),
             body_box=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5]))
         self.assertEqual(configured_navigation_workers('auto',16),4)
         self.assertEqual(configured_navigation_workers('auto',1),0)
@@ -1845,10 +1845,26 @@ class GameOnlyTest(unittest.TestCase):
             stats=pool.stats();self.assertEqual(stats['completed'],1)
             self.assertEqual(stats['activeProcesses'],1)
             self.assertEqual(stats['failed'],0)
-            # Disabled or saturated pools retain the deterministic original.
+            # A busy pool defers the work until a slot opens. No local
+            # search should run on the gameplay thread while waiting.
             pool.limit=0
+            waiting=navigation_route(world,start,**options)
+            self.assertIsInstance(waiting,DeferredFootRoute)
+            waiting.advance()
+            self.assertFalse(waiting.done);self.assertIsNone(waiting.local)
+            self.assertIsNone(waiting.future);self.assertEqual(pool.stats()['fallbacks'],0)
+            pool.limit=1
+            waiting.advance()
+            waiting.future.result(timeout=30)
+            waiting.advance()
+            self.assertTrue(waiting.done);self.assertEqual(waiting.path,expected.path)
+            self.assertEqual(waiting.expanded,expected.expanded)
+            # A failed pool outside a scheduled tick still uses the local solver.
+            pool.unavailable=True
             local=navigation_route(world,start,**options)
             self.assertIsInstance(local,FootRoute)
+            while not local.done:local.advance()
+            self.assertEqual(local.path,expected.path)
             self.assertEqual(pool.stats()['fallbacks'],1)
         finally:pool.close()
 
