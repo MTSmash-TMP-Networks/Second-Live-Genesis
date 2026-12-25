@@ -52,7 +52,11 @@ try{
   const t=performance.now(),sleep=n=>new Promise(r=>setTimeout(r,n)),snap=await (await fetch('/snapshot.json')).json();
   const canvas=document.querySelector('canvas'),room=new RoomRenderer(canvas,'1k','lebombo',()=>{}),gl=room.renderer;
   const v=new FreeWorldView({deferModels:true});v.setPerformance(WORLD_PERFORMANCE_PROFILES[0]);v.setTerrain(snap.terrain,snap.terrainVisual);
-  v.village.set(snap.scenery,snap.villageRoads);v.setVegetationObstacles(snap.scenery.concat(snap.hospital,snap.serviceStation),snap.villageRoads);
+  const parking=snap.serviceStation?.taxiParking;
+  if(!parking)throw Error('Missing workshop taxi bay in world snapshot');
+  v.traffic.syncParking(parking);
+  if(!v.traffic.parking)throw Error('Missing workshop taxi bay in renderer');
+  v.village.set(snap.scenery,snap.villageRoads);v.setVegetationObstacles(snap.scenery.concat(snap.hospital,snap.serviceStation,parking),snap.villageRoads);
   const models=v.village.loadModels();
   v.traffic.signals.sync(snap.trafficSignals);v.traffic.service.sync(snap.serviceStation,snap.towTruck,snap.trafficTime,performance.now());
   v.traffic.medical.sync(snap.hospital,snap.ambulance,snap.trafficTime,performance.now());

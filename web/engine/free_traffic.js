@@ -1,7 +1,7 @@
 // Server-owned traffic presentation. Cars remain playable without optional GLBs.
 import * as THREE from 'three';
 import {streetReflection,noiseField} from './street_finish.js';
-import {finishVehicleMaterial,vehicleLampRole,taxiRoofSign} from './vehicle_finish.js';
+import {finishVehicleMaterial,vehicleLampRole,taxiLabelMaterial,taxiRoofSign} from './vehicle_finish.js';
 import {addSuvDetails} from './suv_detail.js';
 import {VehicleDebris,poseBlastWreck} from './vehicle_crash.js';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';

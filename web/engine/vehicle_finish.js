@@ -95,11 +95,11 @@ export function finishVehicleMaterial(m,row,spec,part,lod){
  m.userData.automotiveReflection=reflection;
 }
 
-// One shared lightbox and texture for all taxis. The base follows the roof
-// skin rather than the highest point of the luggage rails.
-let taxiSign;
-export function taxiRoofSign(root,roof){
- if(!taxiSign){
+// The workshop stand can load before any taxi. Both signs share this
+// material, independently of vehicle loading and parking mesh disposal.
+let taxiLabel;
+export function taxiLabelMaterial(){
+ if(!taxiLabel){
   const w=256,h=64,pixels=new Uint8Array(w*h*4);
   const glyphs=['11111/00100/00100/00100/00100/00100/00100','01110/10001/10001/11111/10001/10001/10001','10001/10001/01010/00100/01010/10001/10001','11111/00100/00100/00100/00100/00100/11111'].map(c=>c.split('/'));
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
@@ -110,9 +110,18 @@ export function taxiRoofSign(root,roof){
   }
   const map=new THREE.DataTexture(pixels,w,h);map.colorSpace=THREE.SRGBColorSpace;
   map.magFilter=THREE.LinearFilter;map.minFilter=THREE.LinearMipmapLinearFilter;map.generateMipmaps=true;map.needsUpdate=true;
+  taxiLabel=new THREE.MeshStandardMaterial({map,emissiveMap:map,emissive:0xffdd9b,emissiveIntensity:.22,roughness:.38});
+ }
+ return taxiLabel;
+}
+
+// The base follows the roof skin rather than the luggage rails.
+let taxiSign;
+export function taxiRoofSign(root,roof){
+ if(!taxiSign){
   const housing=new THREE.MeshStandardMaterial({color:0x14191c,roughness:.36,metalness:.27});
   const amber=new THREE.MeshStandardMaterial({color:0xffc937,emissive:0xc38a20,emissiveIntensity:.19,roughness:.46});
-  const face=new THREE.MeshStandardMaterial({map,emissiveMap:map,emissive:0xffdd9b,emissiveIntensity:.22,roughness:.38});
+  const face=taxiLabelMaterial();
   const group=new THREE.Group();group.name='Premium taxi roof sign';
   const base=new THREE.Mesh(new RoundedBoxGeometry(.50,.042,.195,2,.014),housing);
   base.position.y=.008;group.add(base);

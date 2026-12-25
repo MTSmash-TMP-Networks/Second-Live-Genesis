@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.2 · Dichter Verkehr und Fahrzeugdetails**
+**V0.16.3 · Korrektur am Taxistand**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,10 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.3
+
+Das Schild am Taxistand der Werkstatt kann wieder vor dem ersten Fahrzeug geladen werden. Damit entfällt der Fehler `taxiLabelMaterial is not defined` beim Öffnen der Free World.
 
 ## Neu in 0.16.2
 
