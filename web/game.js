@@ -1461,7 +1461,7 @@ function applyTreeUpdates(s,trees){
  const changed=updateTreeSlots(s,trees);
  freeView.village.forest.patch(trees);
  if(changed){
-  freeView.weather.shelter.cache.clear();
+  freeView.weather.shelter.invalidate();
   freeView.traffic.setPredictionObstacles(s.obstacles,s.villageRoads||[]);
  }
 }
@@ -2860,7 +2860,8 @@ function frame(now,xrFrame){
     const canStand=player.stance!=='crouch'||!coll(player.x,player.z,1.6);
     player.stance=movementStance(!vr&&wantsCrouch(),!vr&&wantsSprint(),Math.hypot(f,s)>.03,canStand,!!held||scopeZoom);
     const inWater=freeState&&terrainWater(freeState.terrain,player.x,player.z)>player.y+.12;
-    const m=movementSpeed(player.stance,vr)*(inWater?.55:1)*dt/Math.max(1,Math.hypot(f,s)),dx=(-Math.sin(a)*f+Math.cos(a)*s)*m,dz=(-Math.cos(a)*f-Math.sin(a)*s)*m;
+    const footing=freeState&&!vr?freeView.weather.footing(player.stance):1;
+    const m=movementSpeed(player.stance,vr)*(inWater?.55:footing)*dt/Math.max(1,Math.hypot(f,s)),dx=(-Math.sin(a)*f+Math.cos(a)*s)*m,dz=(-Math.cos(a)*f-Math.sin(a)*s)*m;
     if(freeState){
      // Walk over continuous terrain and shallow floor edges without a jump.
      const obstacles=freeObstacles(freeState),height=player.stance==='crouch'?1.12:1.6;
@@ -2984,11 +2985,12 @@ function frame(now,xrFrame){
      view.focus=chaseFocus;view.eye=eye;view.target=target;
     }else freeState.chaseView=null;
     $('npc-greeting').hidden=true;renderer.equip(equipped,first&&!scopeZoom);
-    const skyStart=performance.now(),phase=freeView.updateSky(now,player,scopeZoom),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
+    const skyStart=performance.now(),phase=freeView.updateSky(now,player,scopeZoom,!!carPose&&first),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
     const timeLabel=String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
     if($('free-time').textContent!==timeLabel)$('free-time').textContent=timeLabel;
-    const weather=freeView.weather.state;if($('free-weather').textContent!==weather.label)$('free-weather').textContent=weather.label;
-    if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered,weather.thunder);
+    const weather=freeView.weather.state,forecast=weather.label+' · '+Math.round(weather.temperature)+' °C';
+    if($('free-weather').textContent!==forecast)$('free-weather').textContent=forecast;
+    if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered||!!carPose&&first,weather.thunder,weather.snow,weather.wind);
     freePhasePeak('sky',skyStart);const actorStart=performance.now();
     freeView.step(dt,presentedPlayer,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer);
     freePhasePeak('actors',actorStart);

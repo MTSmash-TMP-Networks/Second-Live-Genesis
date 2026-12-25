@@ -9,7 +9,10 @@ import assert from 'node:assert/strict';
 
 const repo=fileURLToPath(new URL('../',import.meta.url));
 const drive=process.argv.includes('--drive');
-const web=path.resolve(process.argv.slice(2).find(arg=>arg!=='--drive')||path.join(repo,'.sl-native/runtime/web'));
+const weather=process.argv.find(arg=>arg.startsWith('--weather='))?.slice(10)||'clear';
+const weatherTime={clear:0,rain:200,snow:650}[weather];
+assert.ok(Number.isFinite(weatherTime),'Choose --weather=clear, rain or snow');
+const web=path.resolve(process.argv.slice(2).find(arg=>!arg.startsWith('--'))||path.join(repo,'.sl-native/runtime/web'));
 const bank=path.join(web,'assets/polyhaven');
 assert.ok(fs.existsSync(path.join(bank,'native-buildings.json'))&&fs.existsSync(path.join(web,'engine/renderer.bundle.js')),
  'Build the browser bundle and original models before measuring');
@@ -19,12 +22,12 @@ from pathlib import Path
 from free_world import FreeWorld, SPAWN
 from village_structure import load_native_buildings
 with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(sys.stderr):
-    world=FreeWorld(tmp,lambda:100.,native_buildings=load_native_buildings(Path(sys.argv[1])))
+    world=FreeWorld(tmp,lambda:100.,native_buildings=load_native_buildings(Path(sys.argv[1])),wall=lambda:float(sys.argv[2]))
     state=world.window_snapshot()
-    state.update(spawn=SPAWN,yaw=0,dayPhase=.5,weatherTime=0)
+    state.update(spawn=SPAWN,yaw=0,dayPhase=.5,weatherTime=world.day.wall())
     world.stop_simulation()
 json.dump(state,sys.stdout,separators=(',',':'),allow_nan=False)
-`,bank],{cwd:repo,maxBuffer:64*1024*1024});
+`,bank,String(weatherTime)],{cwd:repo,maxBuffer:64*1024*1024});
 const origin='http://127.0.0.1:8765';
 const browser=await chromium.launch({executablePath:process.env.SECOND_LIVE_CHROMIUM||undefined,
  headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage']});
@@ -53,7 +56,7 @@ try{
   const models=v.village.loadModels();
   v.traffic.signals.sync(snap.trafficSignals);v.traffic.service.sync(snap.serviceStation,snap.towTruck,snap.trafficTime,performance.now());
   v.traffic.medical.sync(snap.hospital,snap.ambulance,snap.trafficTime,performance.now());
-  v.traffic.sync(snap.vehicles,[],snap.trafficTime,performance.now());v.syncClock(.5,performance.now(),0);
+  v.traffic.sync(snap.vehicles,[],snap.trafficTime,performance.now());v.syncClock(.5,performance.now(),snap.weatherTime);
 
   await Promise.all([models,v.nature.assetReady,v.nature.vegetation.assetReady]);
   while(v.traffic.loadPending||[...v.traffic.cars.values()].some(a=>!['ready','fallback'].includes(a.loadStatus))){
@@ -85,11 +88,11 @@ try{
    // Use the same six-direction WebGL preparation as the join flow.
    // Otherwise turning around the wreck also measures first-time building
    // shader compilation and buffer uploads for the opposite side of town.
-   v.syncClock(.39,performance.now(),0);
+   v.syncClock(.39,performance.now(),snap.weatherTime);
    v.updateSky(performance.now(),{x:-63.3,y:.085,z:-17},false);
    await room.prepareWorld(v.scene,{position:[-63.3,1.7,-17],target:[-63.3,1.7,-18]});
    const frames=[],anchor=performance.now()+1000,ctx=gl.getContext();
-   v.syncClock(.39,anchor,0);
+   v.weather.clock.reset();v.syncClock(.39,anchor,snap.weatherTime);
    for(let i=-5;i<37;i++){
     const now=anchor+i*50,hit=i>=14,burning=i>=20,blast=i>=27;
     const phase=blast?'blast':burning?'fire':hit?'hit':'drive';
@@ -112,6 +115,11 @@ try{
     const {eye,target}=vehicleOrbitPose({...player,speed:hero.speed},hit?Math.min(2.34,(i-14)*.23):0,.035);
     room.begin();room.render(canvas,eye,target,false,.05,null,false,false,v.scene);
     const submit=performance.now()-start;
+    if(i===8&&snap.weatherTime){
+     const layer=v.weather.state.snow>0?v.weather.snow:v.weather.rain;
+     if(!layer.visible||!layer.geometry.drawRange.count)throw Error('Missing precipitation');
+     if(!v.traffic.brakeTrails.sprayPool.some(p=>p&&p.life>0))throw Error('Missing wheel plume');
+    }
     if(i>=0)frames.push({i,phase,submit,programs:gl.info.programs.length,calls:room.worldStats.calls,triangles:room.worldStats.triangles});
     await new Promise(resolve=>requestAnimationFrame(resolve));
    }

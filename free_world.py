@@ -16,6 +16,7 @@ from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from service_damage import ServiceDamage
 from vehicle_prediction import prediction_packet
+from world_weather import weather_conditions
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
@@ -258,7 +259,7 @@ class SharedDay:
 
 
 class FreeWorld:
-    def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None,native_buildings=None):
+    def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None,native_buildings=None,*,wall=None):
         self.path=Path(path)/'free_world.sqlite3';self.clock=clock
         self.lock=threading.RLock();self.players={};self.blocks={};self.revision=0
         self.shot_events=deque(maxlen=256);self.shot_sequence=0
@@ -279,7 +280,7 @@ class FreeWorld:
             db.execute('CREATE TABLE IF NOT EXISTS world_clock(id INTEGER PRIMARY KEY CHECK(id=1),day_offset REAL NOT NULL)')
             row=db.execute('SELECT day_offset FROM world_clock WHERE id=1').fetchone()
             offset=float(row[0]) if row and math.isfinite(row[0]) else 0.
-            self.day=SharedDay(clock=clock,offset=offset,save=self.save_day_offset)
+            self.day=SharedDay(clock=clock,wall=wall,offset=offset,save=self.save_day_offset)
             self.preview_tick_at=-float('inf')
             db.execute('CREATE TABLE IF NOT EXISTS blocks(id INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,slot INTEGER NOT NULL,cell TEXT NOT NULL,dims TEXT NOT NULL,texture TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS textures(id TEXT PRIMARY KEY,owner TEXT NOT NULL,name TEXT NOT NULL,data BLOB NOT NULL)')
@@ -308,6 +309,7 @@ class FreeWorld:
             self.terrain=load_terrain(db,legacy_boxes)
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
         self.traffic=Traffic(self.terrain,self.clock,self.native_buildings.get('vehicles'))
+        self.update_weather()
         self.init_street_furniture()
         from vehicle_handling import TireSurface
         self.traffic.tire_surfaces=TireSurface(self.terrain.doc,ROADS)
@@ -958,6 +960,7 @@ class FreeWorld:
                         self._tick_late_ms=round(max(0.,time.monotonic()-deadline)*1000,2)
                         self._simulating=True
                         phase=time.perf_counter()
+                        self.update_weather()
                         self.regrow_village()
                         npc_phases={'regrowMs':round((time.perf_counter()-phase)*1000,1)}
                 if active:
@@ -1037,10 +1040,16 @@ class FreeWorld:
             with self.lock:self._simulating=False
             self._simulation_active=False
 
+    def update_weather(self):
+        # Keep the scheduled simulation and synchronous previews on the same
+        # server clock as weatherTime. Daylight offsets never skip weather.
+        self.village.weather=self.traffic.weather=weather_conditions(self.day.wall())
+
     def tick_village(self,now):
         start=time.perf_counter();self._simulating=True
         if not self._simulation_active:self._solid_index=None;self._solid_key=None
         try:
+            self.update_weather()
             self.regrow_village()
             self.service_damage.tick(now)
             self.maintenance.tick(now)

@@ -110,5 +110,17 @@ for(const at of [17,40,60,117]){
  p.push({...seed(moving,10,0),input:[1,1]},1110);
  assert.equal(p.packet.ack,1,'late older ACK cannot revive a confirmed turn');
 }
+// A change of road conditions can arrive before another physics step.
+{
+ const p=new LocalVehiclePrediction(),moving={...state,speed:14};
+ const driving={...seed(moving),input:[-1,0]};
+ p.push(driving,1000);
+ const dry=p.frame(1100,env).speed;
+ const snow=profile.slice();snow[2]*=.48;
+ p.push({...driving,profile:snow},1100);
+ assert.equal(p.received,1000,'new grip cannot renew the prediction window');
+ assert.equal(p.replay,null,'steps using old grip are discarded');
+ assert.ok(p.frame(1100,env).speed>dry,'snow reduces braking on the same seed');
+}
 const atlas=new PredictionSurfaces({roads:[{width:6,points:[[0,0],[0,30]]}],paths:[[[10,0],[10,30]]]},[{kind:'walk',x:4,z:10,w:2,d:20}]);assert.equal(atlas.at(0,10),'asphalt');assert.equal(atlas.at(3.4,10),'paving');assert.equal(atlas.at(10,10),'dirt');assert.equal(atlas.at(20,10),'grass');
 console.log('Vehicle prediction: causal input edges, bounded outage, FPS independence, collision stop, delayed release, authoritative controls and lifetime resets passed');

@@ -1067,13 +1067,14 @@ class RepairTransport:
     def move(self,now,dt):
         from vehicle_service import yaw_to
         from vehicle_dynamics import suspension_step
-        w=self.world;c=self.car;static=w.traffic.static(w);remaining=dt*5.5;c['speed']=0.
+        w=self.world;c=self.car;static=w.traffic.static(w);pace=5.5*w.traffic.travel_pace
+        remaining=dt*pace;c['speed']=0.
         while self.path and remaining>.001:
             goal=self.path[0];p=c['position'];dist=math.hypot(goal[0]-p[0],goal[2]-p[2])
             if dist<.035:self.path.pop(0);continue
             amount=min(dist,remaining,.22);yaw=yaw_to(p,goal)
             q,body=suspension_step(c,w.terrain,p,p[0]+(goal[0]-p[0])*amount/dist,
-                                   p[2]+(goal[2]-p[2])*amount/dist,yaw,amount/5.5)
+                                   p[2]+(goal[2]-p[2])*amount/dist,yaw,amount/pace)
             # Check the proposed native hull without treating its old pose as
             # another car. Normal traffic and people remain real obstacles.
             saved={k:c.get(k) for k in body};c.update(body)
@@ -1085,7 +1086,7 @@ class RepairTransport:
                 self.blocked+=dt
                 if self.blocked>2.:self.plan(now,self.returning)
                 return
-            c.update(position=q,yaw=yaw,speed=5.5,brake=False,rpm=1450.,gear=1,engineLoad=.35)
+            c.update(position=q,yaw=yaw,speed=pace,brake=False,rpm=1450.,gear=1,engineLoad=.35)
             remaining-=amount;self.blocked=0.
         if not self.path:
             c.update(speed=0.,brake=True,rpm=700.,engineLoad=.0)

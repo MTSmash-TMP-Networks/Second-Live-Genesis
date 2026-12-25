@@ -20,9 +20,74 @@ function remember(root,node){
  if(!saved.has(node))saved.set(node,{position:node.position.clone(),quaternion:node.quaternion.clone()});
 }
 export function resetRoomAvatarPose(root){
+ clearHumanPose(root);
  const saved=root.userData.roomPoseSaved;if(!saved)return;
  for(const [node,value] of saved){node.position.copy(value.position);node.quaternion.copy(value.quaternion);}
  saved.clear();
+}
+
+// Keep this final layer separate from room/weapon IK. A gait worker can
+// leave its previous sample on screen for several frames. Always remove
+// *only* our offsets before capturing or blending the next sample.
+const humanPoses=new WeakMap();
+const parentQ=new THREE.Quaternion(),offsetQ=new THREE.Quaternion(),angles=new THREE.Euler();
+export function clearHumanPose(root){
+ const s=humanPoses.get(root);
+ if(!s)return;
+ while(s.count){
+  const saved=s.bones[--s.count];
+  saved.node.quaternion.copy(saved.base);
+ }
+}
+function humanBend(root,s,node,x,y=0,z=0){
+ if(!node)return;
+ const saved=s.bones[s.count++]??={base:new THREE.Quaternion()};
+ saved.node=node;saved.base.copy(node.quaternion);
+ // Imported rigs have different local axes. Apply the rotation in avatar
+ // space, without updating matrices on the whole skeleton for each joint.
+ parentQ.identity();
+ for(let p=node.parent;p&&p!==root;p=p.parent)parentQ.premultiply(p.quaternion);
+ offsetQ.setFromEuler(angles.set(x,y,z,'YXZ')).multiply(parentQ);
+ node.quaternion.premultiply(offsetQ.premultiply(parentQ.invert())).normalize();
+}
+export function applyHumanPose(root,dt,moving,slot,player=null){
+ let s=humanPoses.get(root);
+ if(!s){
+  const seed=Math.abs(slot||0)*.61803398875%1;
+  s={seed,time:seed*11,count:0,bones:[],pace:0,look:0,rain:0,chill:0,wind:0};
+  humanPoses.set(root,s);
+ }else if(s.count)clearHumanPose(root);
+ const u=root.userData,rig=roomRig(root),weather=u.outdoorWeather;
+ const elapsed=Math.max(0,Math.min(.25,dt)),ease=1-Math.exp(-elapsed*4);
+ const t=s.time+=elapsed;
+ s.pace+=((moving?1:0)-s.pace)*ease;
+ s.rain+=((weather?.rain||0)-s.rain)*ease;
+ const cold=Math.min(1,Math.max(0,(6-(weather?.temperature??18))/10));
+ s.chill+=(Math.max(cold,weather?.snow||0)-s.chill)*ease;
+ s.wind+=((weather?.wind||0)-s.wind)*ease;
+ // Brief glances, each actor on its own rhythm. Never turn around or
+ // change the character's authoritative heading to follow the camera.
+ const phase=t%(5.1+s.seed*2.7),glance=Math.max(0,Math.min(1,phase*3,(1.8-phase)*3));
+ let look=.16*Math.sin(.82*t)*(1-.55*s.pace);
+ if(slot<0&&player){
+  const dx=player.x-root.position.x,dz=player.z-root.position.z,d2=dx*dx+dz*dz;
+  if(d2>.36&&d2<20&&Math.abs(player.y-root.position.y)<1.4){
+   const angle=Math.atan2(-dx,-dz)-root.rotation.y;
+   const yaw=Math.atan2(Math.sin(angle),Math.cos(angle));
+   if(Math.abs(yaw)<1.25)look=Math.max(-.57,Math.min(.57,yaw));
+  }
+ }
+ s.look+=(glance*look-s.look)*(1-Math.exp(-elapsed*7));
+ const breath=Math.sin(t*(1.4+s.seed*.55))*(1-.45*s.pace);
+ const sway=Math.sin(.94*t)*(1-.72*s.pace);
+ const hunch=.105*s.rain+.073*s.chill+.035*s.wind;
+ // Spine also parents the thighs on Rocketbox. Bending above that joint
+ // preserves stride, foot placement and the root used for collisions.
+ humanBend(root,s,rig?.Spine1||rig?.Spine2,.012*breath-hunch,.18*s.look,.017*sway);
+ humanBend(root,s,rig?.Head||u.head,-.56*hunch-.022*breath+.023*Math.sin(1.7*t),.82*s.look+.024*sway,.026*Math.sin(.67*t));
+ const flex=.15*s.rain+.27*s.chill+.02*breath;
+ humanBend(root,s,rig?.LeftForeArm||u.elbows?.[0],flex);
+ humanBend(root,s,rig?.RightForeArm||u.elbows?.[1],flex*.87);
 }
 function point(root,node){return root.worldToLocal(node.getWorldPosition(new THREE.Vector3()));}
 function aimBone(root,bone,child,dir,weight=1){

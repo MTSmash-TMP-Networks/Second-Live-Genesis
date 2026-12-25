@@ -111,7 +111,7 @@ class TrafficFlow:
             j['holder']=c['id'];j['lastProgress']=now;j['holderD']=distance;return desired,None
         # Exact gate cap is applied after acceleration as well, so the car
         # cannot coast across a red light during a delayed simulation step.
-        cap=min(math.sqrt(2*4.5*remaining),remaining/max(.001,dt))
+        cap=min(math.sqrt(2*4.5*self.traffic.adhesion*remaining),remaining/max(.001,dt))
         return min(desired,cap),cap
     def snapshot(self):
         furniture=getattr(self,'street_furniture',{})
@@ -284,7 +284,7 @@ class TrafficFlow:
             if not path:
                 c.pop('passPath',None);c.pop('passTrail',None);c.pop('taxiDeparture',None);c['indicator']=0
             return True
-        v=min(distance,(2.3 if reverse else 4.5)*step)
+        v=min(distance,(2.3 if reverse else 4.5)*self.traffic.travel_pace*step)
         next_p=[p[i]+(q[i]-p[i])*v/distance for i in range(3)]
         from vehicle_dynamics import suspension_step,save_body,restore_body
         before=save_body(c)
@@ -296,6 +296,32 @@ class TrafficFlow:
         c.update(position=next_p,yaw=yaw,speed=speed,steer=angle_delta(yaw,c['yaw']),brake=False,
                  indicator=-1 if c.get('passSide',0)<0 else 1,passBlocked=0.)
         return True
+    def follow_speed(self,c,target):
+        """Ease into a queue with a time gap, before the exact obstacle probes."""
+        from free_traffic import vehicle_dimensions
+        x,y,z=c['position'];yaw=c['yaw'];fx,fz=-math.sin(yaw),-math.cos(yaw)
+        width,_,length=vehicle_dimensions(c)
+        loss=1.-self.traffic.adhesion
+        # A driver's existing cruise preference gives a stable, modest
+        # difference in following distance without frame-to-frame jitter.
+        headway=1.15+max(-.15,min(.15,(6.25-c['cruise'])*.2))+2.*loss
+        for other in self.traffic.cars.values():
+            if other is c or other.get('towed'):continue
+            ox,oy,oz=other['position'];dx,dz=ox-x,oz-z
+            if dx*dx+dz*dz>=28.*28.:continue
+            ahead=fx*dx+fz*dz
+            if ahead<=0.:continue
+            heading=abs(angle_delta(yaw,other['yaw']))
+            # The opposing lane is reserved for a checked detour.
+            if other.get('passPath') and heading>1.9:return 0.
+            if heading>.48 or abs(oy-y)>2.5:continue
+            w,_,l=vehicle_dimensions(other)
+            if abs(fz*dx-fx*dz)>(width+w)*.42:continue
+            room=ahead-(length+l)*.5-(1.4+1.6*loss)
+            if room<=.20:return 0.
+            target=min(target,room/headway)
+        return target
+
     def npc_step(self,world,c,step,parts,now):
         from free_traffic import approach,wrap,clamp,transmission
         from vehicle_dynamics import suspension_step,save_body,restore_body
@@ -305,7 +331,8 @@ class TrafficFlow:
             transmission(c,c['speed'],.45,step);return
         _,_,ahead=route.sample(c['d']+4.5)
         turn=wrap(ahead-yaw)
-        target=c['cruise']*max(.38,1-abs(turn)*.7)*(.35+.65*c['hp']/100)
+        grip=self.traffic.adhesion
+        target=c['cruise']*self.traffic.travel_pace*max(.38,1-abs(turn)*.7)*(.35+.65*c['hp']/100)
         burning=c.get('fireAt') is not None and c.get('explodedAt') is None
         taxi_hold=c.get('taxiWait') or now<c.get('taxiHailUntil',0.)
         if burning or c.get('driverFlee') or c.get('eventStop') or taxi_hold:target=0.
@@ -316,28 +343,23 @@ class TrafficFlow:
             remaining=(drop-c['d'])%route.length if taxi_drop is not None else max(0.,signed_distance(route,c['d'],drop))
             if taxi_drop is not None and (remaining<.025 or remaining>route.length-.025):
                 remaining=0.;c.pop('taxiDropoffD',None);c['taxiWait']=True
-            target=min(target,math.sqrt(9.*remaining))
+            target=min(target,math.sqrt(9.*grip*remaining))
             stop_cap=remaining/max(.001,step)
             gate=stop_cap if gate is None else min(gate,stop_cap)
-        # The opposing lane is reserved while a checked detour is in
-        # progress. Do not stop a car behind the overtaking vehicle.
-        for o in self.traffic.cars.values():
-            if o is c or not o.get('passPath'):continue
-            dx=o['position'][0]-p[0];dz=o['position'][2]-p[2]
-            if gap(p,o['position'])<28. and -math.sin(yaw)*dx-math.cos(yaw)*dz>0. and abs(angle_delta(yaw,o['yaw']))>1.9:target=0.;break
+        if target>0.:target=self.follow_speed(c,target)
         # Detect a traffic obstruction early, not only after touching it.
         if not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
             if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
         pending=getattr(self,'_pass_plan',None)
         if pending and pending['car'] is c:target=0.
-        look=max(4.,old*.9+2.,old*old/8.+2.)
-        for dist in (1.,3.,5.,8.,12.):
+        look=max(4.,old*.9+2.,old*old/(8.*grip)+2.)
+        for dist in (1.,3.,5.,8.,12.,16.):
             if dist>look+2.:break
             x,z,a=route.sample(c['d']+dist);q=[x,self.traffic.terrain.height(x,z)+.085,z]
             if self.traffic.occupied(world,c,q,a,local,walkers=False):
-                target=min(target,math.sqrt(8.*max(0.,dist-1.1)));break
+                target=min(target,math.sqrt(8.*grip*max(0.,dist-1.1)));break
         target=self.traffic.pedestrian_caution(world,c,target)
-        speed=approach(old,target,(9. if target<old else 2.8)*step)
+        speed=approach(old,target,(9.*grip if target<old else 2.8*self.traffic.travel_pace)*step)
         if gate is not None:speed=min(speed,gate)
         nd=(c['d']+speed*step)%route.length;x,z,a=route.sample(nd)
         before=save_body(c)

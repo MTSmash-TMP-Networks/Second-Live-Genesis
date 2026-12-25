@@ -354,7 +354,8 @@ class TowService:
         return True
     def move(self,world,dt,parts):
         self.speed=0.
-        remaining=dt*7.
+        pace=7.*self.traffic.travel_pace
+        remaining=dt*pace
         while self.path and remaining>.001:
             goal=self.path[0];distance=math.hypot(goal[0]-self.position[0],goal[2]-self.position[2])
             if distance<.08:self.path.pop(0);continue
@@ -362,10 +363,10 @@ class TowService:
             q=[self.position[k]+(goal[k]-self.position[k])*step/distance for k in range(3)]
             from vehicle_dynamics import suspension_step
             c={**self.collision_shape,**self.bodyState,'position':self.position,'yaw':self.yaw}
-            q,body=suspension_step(c,self.traffic.terrain,self.position,q[0],q[2],yaw,step/7.)
+            q,body=suspension_step(c,self.traffic.terrain,self.position,q[0],q[2],yaw,step/pace)
             if not self.dynamic_clear(world,q,yaw,self.target if self.phase=='haul' else None,parts,walkers=False,body=body):self.speed=0.;return False
             self.bodyState=body;c.update(body)
-            self.speed=self.traffic.pedestrian_contact(world,c,self.position,q,yaw,7.,parts,world.clock())
+            self.speed=self.traffic.pedestrian_contact(world,c,self.position,q,yaw,pace,parts,world.clock())
             self.position=q;self.yaw=yaw;remaining-=step
         return True
     def bed(self):
@@ -629,11 +630,11 @@ class TowService:
             self.departures.pop(key,None);return
         p=c['position'];goal=path[0];distance=math.hypot(goal[0]-p[0],goal[2]-p[2])
         if distance<.025:path.pop(0);c['speed']=0.;return
-        yaw=yaw_to(p,goal);amount=min(distance,4.5*step)
+        yaw=yaw_to(p,goal);pace=4.5*self.traffic.travel_pace;amount=min(distance,pace*step)
         q=[p[k]+(goal[k]-p[k])*amount/distance for k in range(3)];q[1]=world.terrain.height(q[0],q[2])+.085
         if self.traffic.occupied(world,c,q,yaw,parts,walkers=False):
             c['speed']=0.;state['blocked']+=step
             if state['blocked']>2.:self.departures.pop(key,None)
             return
-        speed=self.traffic.pedestrian_contact(world,c,p,q,yaw,4.5,parts,now)
+        speed=self.traffic.pedestrian_contact(world,c,p,q,yaw,pace,parts,now)
         state['blocked']=0.;c.update(position=q,yaw=yaw,speed=speed,brake=False)

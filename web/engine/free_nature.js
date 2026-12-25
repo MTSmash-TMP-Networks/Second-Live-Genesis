@@ -1,7 +1,7 @@
 // Natural landscape presentation. All source imagery is packaged locally at
 // image build time; deterministic fallback materials work without any downloads.
 import * as THREE from 'three';
-import {streetMaterial,wetStreet,roadPaint} from './street_finish.js';
+import {streetMaterial,wetStreet,roadPaint,snowSurface} from './street_finish.js';
 import {Reflector} from 'three/addons/objects/Reflector.js';
 import {VegetationView} from './free_vegetation.js';
 import {terrainHeight,terrainGeometry,trailGeometry,lakeGeometry,decodeTerrainVisual,makeTrailMask} from './free_terrain.js';
@@ -317,6 +317,9 @@ export class NatureSurface{
    asphalt:streetMaterial(),
    paint:roadPaint()
   };
+  this.snowCover={value:0};
+  snowSurface(this.roadMaterials.asphalt,this.snowCover,'street');
+  for(const mat of [this.groundMaterial,this.pathMaterial,this.roadMaterials.shoulder,this.roadMaterials.paint])snowSurface(mat,this.snowCover);
   this.doc=null;
   this.assetReady=typeof document!=='undefined'?this.loadAssets():Promise.resolve();
   this.assetReady.catch(e=>console.warn('Optional nature textures:',e.message));
@@ -374,7 +377,8 @@ export class NatureSurface{
  update(now,day,weather,horizon,lightDir,player){
   for(const lake of this.lakes){lake.userData.reflectionsEnabled=this.performance?.reflections!==false;const u=lake.material.uniforms;u.clock.value=(now/1000)%3600;u.daylight.value=day;u.storm.value=weather.storm||0;u.rain.value=weather.rain||0;u.skyColor.value.copy(horizon);u.lightDir.value.copy(lightDir);}
   this.vegetation.update(now,player,weather,this.performance?.vegetation??1);
-  const wet=Math.max(0,Math.min(1,weather.rain||0));
+  this.snowCover.value=weather.cover||0;
+  const wet=Math.max(0,Math.min(1,weather.wetness??weather.rain??0));
   wetStreet(this.roadMaterials.asphalt,wet);
   this.roadMaterials.shoulder.color.setScalar(1-.20*wet);
  }

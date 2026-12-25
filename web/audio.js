@@ -136,22 +136,26 @@ export class GameAudio {
     }if(this.ctx.state!=='running')await this.ctx.resume();if(this.ctx.state==='running'&&this.enabled&&!this.recordingReady)void this.loadEngineRecordings();return this.ctx.state==='running';}catch(error){this.audioError=String(error?.message||error).slice(0,120);return false;}}
   listener(eye,dir){const l=this.ctx?.listener;if(!l)return;try{if(l.positionX){l.positionX.value=eye[0];l.positionY.value=eye[1];l.positionZ.value=eye[2];l.forwardX.value=dir[0];l.forwardY.value=dir[1];l.forwardZ.value=dir[2];l.upX.value=0;l.upY.value=1;l.upZ.value=0;}else{l.setPosition(...eye);l.setOrientation(...dir,0,1,0);}}catch{}}
   play(kind,position=null,variant=null,gain=1){const c=this.ctx;if(!this.enabled||!c||c.state!=='running'||this.sources.size>=28)return false;try{const v=kind==='greeting'?0:(variant??this.variant++%4),key=kind+':'+v;let buffer=(kind==='crash-metal'&&gain>.65?this.impactRecordings?.get('crash-metal-heavy'):null)||this.impactRecordings?.get(kind)||this.buffers.get(key);if(kind==='greeting'&&!buffer)return false;if(!buffer){const wave=soundWave(kind,c.sampleRate,v);buffer=c.createBuffer(1,wave.length,c.sampleRate);buffer.copyToChannel(wave,0);this.buffers.set(key,buffer);}const source=c.createBufferSource(),level=c.createGain();source.buffer=buffer;if(kind.startsWith('crash-'))source.playbackRate.value=.88+.08*v+.07*(1-clamp(gain));level.gain.value=(kind==='greeting'?1.5:kind==='shot'?.82:kind==='impact'?.48:kind==='thunder'?.82:kind==='explosion'?1.1:.55)*clamp(gain);source.connect(level);let node=level,panner=null;if(position&&position.every(Number.isFinite)&&c.createPanner){panner=c.createPanner();panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=kind==='shot'?8:kind==='explosion'?7:kind.startsWith('crash-')?4:1.2;panner.maxDistance=kind==='shot'?150:kind==='explosion'?100:kind.startsWith('crash-')?85:20;panner.rolloffFactor=.8;if(panner.positionX){panner.positionX.value=position[0];panner.positionY.value=position[1];panner.positionZ.value=position[2];}else panner.setPosition(...position);level.connect(panner);node=panner;}node.connect(this.master);if(kind==='shot'||kind==='impact'||kind==='door'||kind==='explosion'||kind.startsWith('crash-'))node.connect(this.reverb);this.sources.add(source);source.onended=()=>{this.sources.delete(source);source.disconnect();level.disconnect();panner?.disconnect();};source.start();return true;}catch{return false;}}
-  weather(rain,sheltered=false,thunder=false){
+  weather(rain,sheltered=false,thunder=false,snow=0,wind=0){
     const c=this.ctx;if(!this.enabled||!c||c.state!=='running'){this.stopWeather();return;}
-    const intensity=clamp(rain);if(thunder)this.play('thunder',null,null,sheltered?.46:.85);
+    // Use the existing noise loop for soft wind. Blend the filter through
+    // sleet without starting a second audio source or replaying thunder.
+    const breeze=clamp(snow)*(.18+.34*clamp(wind));
+    const intensity=clamp(rain+breeze),cutoff=sheltered?520:5800-4950*breeze/Math.max(.001,rain+breeze);
+    if(thunder)this.play('thunder',null,null,sheltered?.46:.85);
     if(intensity<.008){this.stopWeather();return;}
     try{
       if(!this.rainNodes){
         const key='weather:rain';let buffer=this.buffers.get(key);
         if(!buffer){const wave=rainLoopWave(c.sampleRate);buffer=c.createBuffer(1,wave.length,c.sampleRate);buffer.copyToChannel(wave,0);this.buffers.set(key,buffer);}
         const source=c.createBufferSource(),filter=c.createBiquadFilter(),level=c.createGain();
-        source.buffer=buffer;source.loop=true;filter.type='lowpass';filter.frequency.value=sheltered?720:5800;level.gain.value=0;
+        source.buffer=buffer;source.loop=true;filter.type='lowpass';filter.frequency.value=cutoff;level.gain.value=0;
         source.connect(filter);filter.connect(level);level.connect(this.master);
         this.rainNodes={source,filter,level};source.start();
       }
       const {filter,level}=this.rainNodes;
       level.gain.setTargetAtTime(intensity*(sheltered?.16:.68),c.currentTime,.25);
-      filter.frequency.setTargetAtTime(sheltered?720:5800,c.currentTime,.25);
+      filter.frequency.setTargetAtTime(cutoff,c.currentTime,.25);
     }catch{this.stopWeather();}
   }
   stopWeather(){const nodes=this.rainNodes;if(!nodes)return;this.rainNodes=null;try{nodes.source.stop();}catch{}for(const node of Object.values(nodes))try{node.disconnect();}catch{}}

@@ -720,7 +720,8 @@ class MedicalService:
             self.retry=now+2.;self.reason='return-route-blocked'
 
     def move(self,dt,parts):
-        remaining=dt*7.;self.speed=0.
+        pace=7.*self.world.traffic.travel_pace
+        remaining=dt*pace;self.speed=0.
         while self.path and remaining>.001:
             p=self.position;goal=self.path[0]
             dist=math.hypot(goal[0]-p[0],goal[2]-p[2])
@@ -729,10 +730,10 @@ class MedicalService:
             q=[p[k]+(goal[k]-p[k])*amount/dist for k in range(3)]
             from vehicle_dynamics import suspension_step
             c={**self.collision_shape,**self.bodyState,'position':p,'yaw':self.yaw}
-            q,body=suspension_step(c,self.world.terrain,p,q[0],q[2],yaw,amount/7.)
+            q,body=suspension_step(c,self.world.terrain,p,q[0],q[2],yaw,amount/pace)
             if not self.clear(q,yaw,parts,walkers=False,body=body):self.speed=0.;return False
             self.bodyState=body;c.update(body)
-            self.speed=self.world.traffic.pedestrian_contact(self.world,c,p,q,yaw,7.,parts,self.world.clock())
+            self.speed=self.world.traffic.pedestrian_contact(self.world,c,p,q,yaw,pace,parts,self.world.clock())
             self.position=q;self.yaw=yaw;remaining-=amount
         return True
 

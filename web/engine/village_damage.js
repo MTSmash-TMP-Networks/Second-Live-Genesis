@@ -420,6 +420,13 @@ export function patchVillageShader(shader,uniforms){
  // Baked contact falloff near the footing. Reuse the damage mask's
  // existing world coordinate, with no extra texture or shadow pass.
  if(shader.fragmentShader.includes('#include <aomap_fragment>')){
+  // Only upward-facing surfaces above the occupied storey collect snow.
+  shader.fragmentShader='uniform float villageSnow;\n'+shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+   if(villageSnow>.001){
+    float roofHeight=(vVillageWorld.y-villageOrigin.y)/max(.1,villageSize.y);
+    float snow=villageSnow*smoothstep(.59,.78,roofHeight)*smoothstep(.12,.78,dot(normal,viewMatrix[1].xyz));
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.69,.77,.87),.91*snow);
+   }`);
   shader.fragmentShader=shader.fragmentShader.replace('#include <aomap_fragment>',`#include <aomap_fragment>
    reflectedLight.indirectDiffuse *= .65+.35*smoothstep(0.,.68,abs(vVillageWorld.y-villageOrigin.y));`);
  }
@@ -480,12 +487,12 @@ function cutTexture(){
  const map=new THREE.DataTexture(data,n,n,THREE.RGBAFormat);map.colorSpace=THREE.SRGBColorSpace;map.wrapS=map.wrapT=THREE.RepeatWrapping;map.needsUpdate=true;return map;
 }
 export class VillageDamageMask{
- constructor(row,{nativeOnly=false}={}){
+ constructor(row,{nativeOnly=false,snowCover={value:0}}={}){
   this.nativeOnly=nativeOnly;
   this.data=new Float32Array(65*6*4);this.texture=new THREE.DataTexture(this.data,65,6,THREE.RGBAFormat,THREE.FloatType);
   this.texture.minFilter=this.texture.magFilter=THREE.NearestFilter;this.texture.generateMipmaps=false;this.texture.flipY=false;
   const [doorMin,doorMax]=villageDoorClearance(row);
-  this.uniforms={villageOrigin:{value:new THREE.Vector3(...row.bounds[0])},villageSize:{value:new THREE.Vector3(...row.bounds[1])},villageSites:{value:this.texture},villageChanged:{value:0},
+  this.uniforms={villageSnow:snowCover,villageOrigin:{value:new THREE.Vector3(...row.bounds[0])},villageSize:{value:new THREE.Vector3(...row.bounds[1])},villageSites:{value:this.texture},villageChanged:{value:0},
    villageInteriorClear:{value:0},villageInteriorMin:{value:new THREE.Vector3()},villageInteriorMax:{value:new THREE.Vector3()},
    villageFacadeClear:{value:0},villageFacadeMin:{value:new THREE.Vector3()},villageFacadeMax:{value:new THREE.Vector3()},
    villageHasDoor:{value:row.door?1:0},villageDoorMin:{value:doorMin},villageDoorMax:{value:doorMax}};

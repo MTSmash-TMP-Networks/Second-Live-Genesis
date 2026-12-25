@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.1
+
+- Synchronize rain, thunder, sleet, snowfall, thaw and drying through the shared world clock. Show temperature, light snow-covered surfaces, vary wind and visibility, and reuse the ambient audio loop for winter wind.
+- Render speed-dependent mist, droplets, powder and compressed tracks for occupied cars and nearby traffic. Reuse the bounded vehicle particle batch and cache roof heights on a rolling grid.
+- Adjust tire grip, braking and acceleration in the authoritative simulation and driver prediction. Slow down service vehicles and increase traffic headway and crossing anticipation in poor conditions.
+- Vary glances, breathing, posture, greetings, turns and indoor visits. Match player strides to the reduced speed on wet and snowy ground.
+- Add deterministic weather options to both driving benchmarks and regressions for shared weather, braking, shelter, tire effects and avatar poses.
+
 ## 0.16.0
 
 - Report local collision points, coolant and oil damage to all clients. Share the reduced engine response with driver prediction, apply wear under load and reset leaks during repair.

@@ -248,7 +248,10 @@ export class LocalVehiclePrediction{
   if(this.packet&&packet.vehicleId===this.packet.vehicleId&&packet.time===this.packet.time&&JSON.stringify(packet.state)===JSON.stringify(this.packet.state)){
    // An action can acknowledge controls between two simulation ticks. It
    // must not restart the prediction horizon on an unchanged physical seed.
-   if(this.packet.ack!==packet.ack||this.packet.handbrake!==packet.handbrake||this.packet.input.some((v,i)=>v!==packet.input[i]))this.invalidateReplay();
+   // Weather can change adhesion between two samples of the same pose.
+   const profileChanged=packet.profile.some((v,i)=>v!==this.packet.profile[i]);
+   if(profileChanged||this.packet.ack!==packet.ack||this.packet.handbrake!==packet.handbrake||this.packet.input.some((v,i)=>v!==packet.input[i]))this.invalidateReplay();
+   if(profileChanged)this.packet.profile=packet.profile.slice();
    this.inputHistory=this.inputHistory.filter(p=>p.seq===null||p.seq>packet.ack);
    this.packet.ack=packet.ack;this.packet.input=packet.input.slice();this.packet.handbrake=packet.handbrake;return;
   }

@@ -6,7 +6,7 @@ from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
 from traffic_flow import TrafficFlow
-from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface, cool_tires
+from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface, cool_tires, weather_grip
 from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body, wheel_points, RIDE
 
 STEP=.05
@@ -794,6 +794,20 @@ def routes(doc):
     return [Route(east),Route(east[::-1]),Route(west),Route(west[::-1])]
 
 class Traffic:
+    _weather=None
+    adhesion=travel_pace=1.
+
+    @property
+    def weather(self):
+        return self._weather
+
+    @weather.setter
+    def weather(self,value):
+        # One set of conditions per world tick for cars and dispatchers.
+        self._weather=value
+        self.adhesion=weather_grip(value)
+        self.travel_pace=.30+.70*self.adhesion
+
     def __init__(self,terrain,clock,vehicle_profiles=None):
         self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None;self.road_segments=road_segments(terrain.doc);self.tire_surfaces=TireSurface(terrain.doc)
         self.flow=TrafficFlow(self,terrain.doc)
@@ -1286,25 +1300,35 @@ class Traffic:
     def pedestrian_caution(self,world,c,target):
         # AI drivers ease off when a person is in their path. This is a
         # moving yield, not an indefinite rigid collision stop.
-        if target<=2.4:return target
+        crawl=2.4*self.travel_pace
+        if target<=crawl:return target
+        horizon=.85+1.55*(1.-self.adhesion)
         p=c['position'];yaw=c['yaw'];f=(-math.sin(yaw),-math.cos(yaw));side=(-f[1],f[0]);w,h,l=vehicle_dimensions(c)
         corridor=(p,yaw,c,f,side,max(target,abs(c.get('speed',0.))),-l/2,l/2,-w/2,w/2)
-        if any(self.pedestrian_danger(r['position'],corridor,.75) is not None for r in world.village.npcs
-               if r['hp']>0 and not r.get('medicalInCar') and r.get('vehicleDownAt') is None):return 2.4
-        if any(not r.get('vehicle') and self.pedestrian_danger(r['position'],corridor,.75) is not None for r in world.players.values()):return 2.4
+        if any(self.pedestrian_danger(r['position'],corridor,horizon,r.get('velocity')) is not None for r in world.village.npcs
+               if r['hp']>0 and not r.get('medicalInCar') and r.get('vehicleDownAt') is None):return crawl
+        if any(not r.get('vehicle') and self.pedestrian_danger(r['position'],corridor,horizon) is not None for r in world.players.values()):return crawl
         return target
 
-    def pedestrian_danger(self,p,corridor,horizon=1.15):
+    def pedestrian_danger(self,p,corridor,horizon=1.15,velocity=None):
         origin,yaw,c,f,side,speed,back,front,left,right=corridor
         base=origin[1]+vehicle_base(c);height=vehicle_dimensions(c)[1]
         if p[1]+1.6<=base or p[1]+.015>=base+height:return None
         dx,dz=p[0]-origin[0],p[2]-origin[2]
         if abs(dx)>speed*horizon+8. or abs(dz)>speed*horizon+8.:return None
         along=dx*f[0]+dz*f[1];across=dx*side[0]+dz*side[1]
-        if along<back-.36 or not left-.38<=across<=right+.38:return None
+        if along<back-.36:return None
         gap=max(0.,along-front-.36)
         if gap>speed*horizon+.30:return None
-        return gap/max(speed,.45),across
+        eta=gap/max(speed,.45)
+        if not left-.38<=across<=right+.38:
+            # A driver can anticipate a walker stepping off the curb.
+            # Only the warning uses this short projection. Impacts and
+            # pedestrian escape routes still use the real positions.
+            if not velocity or not eta:return None
+            lateral=velocity[0]*side[0]+velocity[2]*side[1]
+            if not left-.38<=across+clamp(lateral,-3.,3.)*min(.9,eta)<=right+.38:return None
+        return eta,across
 
     def pedestrian_notice(self,world,npc,threat,now):
         # Fictional character perception. A prediction alone is not
@@ -1840,7 +1864,7 @@ class Traffic:
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
         for k in ('eventTaxi','eventPassenger','eventDropoffD'):c.pop(k,None)
-        c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None)
+        c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None,weatherGrip=self.adhesion)
         reset_motion(c,preserve_body=True)
         if c.get('serviceMachine'):
             self.cars[key]=c;service.manualCar=c;service.reason='player-driving';service.speed=0.
@@ -1958,6 +1982,7 @@ class Traffic:
         if not self.cars:return
         for c in self.cars.values():
             owner=world.players.get(c['owner'])
+            if owner:c['weatherGrip']=self.adhesion
             if c['owner'] is not None and (not owner or owner.get('vehicle')!=c['id'] or owner['life']!=c['ownerLife']):
                 if owner and owner.get('vehicle')==c['id']:owner['vehicle']=None
                 c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,speed=0.,steer=0.,input=[0.,0.],brake=True,abandoned=now);reset_motion(c)

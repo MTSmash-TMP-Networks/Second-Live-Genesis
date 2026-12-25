@@ -370,7 +370,7 @@ export class VegetationView{
   }
  }
  update(now,player,weather,distanceScale=1){
-  this.uniforms.plantTime.value=(now/1000)%3600;this.uniforms.plantWind.value=.45+(weather.rain||0)*.6+(weather.storm||0)*1.7;
+  this.uniforms.plantTime.value=(now/1000)%3600;this.uniforms.plantWind.value=.26+(weather.wind??(.14+.42*(weather.rain||0)))*1.4+(weather.storm||0)*.95;
   if(!this.doc||!player)return;
   const x=player.x,z=player.z;
   if(this.distanceScale!==distanceScale){this.distanceScale=distanceScale;this.invalidate();}

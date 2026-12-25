@@ -661,7 +661,7 @@ assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
 assert.ok(ids.includes('free-weather'));
 assert.ok(game.includes('freeView.syncClock(result.dayPhase,s.lastOK,result.weatherTime)'));
 assert.ok(game.includes('freeView.setWeatherObstacles(s.obstacles)'));
-assert.ok(game.includes('audio.weather(weather.rain,weather.sheltered,weather.thunder)'));
+assert.ok(game.includes('audio.weather(weather.rain,weather.sheltered||!!carPose&&first,weather.thunder,weather.snow,weather.wind)'));
 assert.ok(game.includes('freeState=null;audio.stopWeather()'));
 
 const driveTest=new Function('assert',`

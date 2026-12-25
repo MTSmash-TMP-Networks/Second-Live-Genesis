@@ -1100,9 +1100,17 @@ import {rainLoopWave,soundWave} from './audio.js';
  assert.equal(freeWeatherState(base+200).label,'Regen');
  assert.equal(freeWeatherState(base+300).label,'Gewitter');
  assert.equal(freeWeatherState(base+470).rain,0);
+ assert.ok(freeWeatherState(base+420).wetness>.6);
+ assert.equal(freeWeatherState(base+527).label,'Schneeregen');
+ assert.equal(freeWeatherState(base+650).label,'Starker Schneefall');
+ const thaw=freeWeatherState(base+835);
+ assert.ok(thaw.cover>0&&thaw.wetness>.5&&thaw.temperature>0&&thaw.label==='Tauwetter');
+ assert.equal(freeWeatherState(base+943).wetness,0);
  for(let t=0;t<period;t+=.1){
   const s=freeWeatherState(base+t),next=freeWeatherState(base+t+.1);
-  assert.ok([s.cloud,s.rain,s.storm,s.flash].every(v=>Number.isFinite(v)&&v>=0&&v<=1));
+  assert.ok([s.cloud,s.rain,s.storm,s.flash,s.snow,s.cover,s.wetness,s.wind].every(v=>Number.isFinite(v)&&v>=0&&v<=1));
+  assert.ok(Math.abs(next.snow-s.snow)<.01&&Math.abs(next.cover-s.cover)<.01&&Math.abs(next.wetness-s.wetness)<.01);
+  assert.ok(Math.abs(next.drift-s.drift)<.11&&! (s.storm&&s.snow));
   assert.ok(Math.abs(next.cloud-s.cloud)<.01&&Math.abs(next.rain-s.rain)<.01&&Math.abs(next.storm-s.storm)<.015);
  }
  assert.ok(Math.abs(freeWeatherState(base+period-.001).cloud-freeWeatherState(base+period).cloud)<1e-6);
@@ -1117,6 +1125,7 @@ import {rainLoopWave,soundWave} from './audio.js';
  const roof={id:'roof',bounds:[[-25,6,-25],[50,.5,50]],hp:100};
  const shelter=new RainShelter(b=>b.bounds,freeRay);
  shelter.set([roof]);assert.equal(shelter.height(0,0),6.5);assert.equal(shelter.height(0,0,true),6.5);assert.equal(shelter.height(40,0),0);
+ assert.equal(shelter.height(64,0),0);assert.equal(shelter.height(0,0),6.5); // rolling cache wrap
  roof.hp=0;shelter.set([roof]);assert.equal(shelter.height(0,0),0);roof.hp=100;
  const scene=new THREE.Scene(),sky=new THREE.Group(),weather=new FreeWeather(scene,sky,b=>b.bounds,freeRay);scene.add(sky);
  weather.setObstacles([roof]);weather.sync(base+300,1000);
@@ -1134,7 +1143,28 @@ import {rainLoopWave,soundWave} from './audio.js';
  assert.ok([...weather.boltPositions].every(Number.isFinite));
  let thunder=0;for(let i=1;i<=180;i++){state=weather.update(2000+i*1000/60,{x:event.x,y:0,z:event.z},{day:0,twilight:0});if(state.thunder)thunder++;}
  assert.equal(thunder,1);
- weather.clear();assert.ok(!weather.rain.visible&&!weather.bolt.visible);assert.equal(weather.rainGeometry.drawRange.count,0);
+ weather.clear();roof.hp=100;weather.setObstacles([roof]);weather.sync(base+650,0);
+ const snowBuffer=weather.snowPositions;
+ state=weather.update(0,{x:0,y:0,z:0},{day:1,twilight:0});
+ assert.ok(state.sheltered&&state.cover>.75&&weather.snow.visible&&!weather.rain.visible&&!weather.bolt.visible);
+ assert.equal(weather.footing('sprint'),1);
+ assert.ok(weather.footing('sprint',state)<weather.footing('walk',state)&&weather.footing('walk',state)<1);
+ const n=weather.snowGeometry.drawRange.count;
+ assert.ok(n>350&&n<=weather.count);
+ for(let i=0;i<n;i++)assert.ok(snowBuffer[i*3+1]>=6.5);
+ weather.performance={rain:.45};weather.update(50,{x:0,y:0,z:0},{day:1,twilight:0});
+ assert.equal(weather.snowPositions,snowBuffer);assert.ok(weather.snowGeometry.drawRange.count<n);
+ weather.setObstacles([]);
+ for(let j=1;j<=6;j++){
+  weather.update(50+j*5,{x:0,y:0,z:0},{day:1,twilight:0},true);
+  for(let i=0;i<weather.snowGeometry.drawRange.count*3;i+=3)
+   assert.ok(snowBuffer[i+1]>=1.95||Math.hypot(snowBuffer[i],snowBuffer[i+2])>=1.6);
+ }
+ weather.sync(base+763,100);
+ state=weather.update(100,{x:0,y:0,z:0},{day:1,twilight:0});
+ assert.ok(!weather.snow.visible&&state.cover>.8&&state.snow===0);
+ weather.clear();assert.equal(weather.snowGeometry.drawRange.count,0);
+ assert.ok(!weather.rain.visible&&!weather.bolt.visible);assert.equal(weather.rainGeometry.drawRange.count,0);
 }
 {
  for(const rate of [16000,44100,48000]){
