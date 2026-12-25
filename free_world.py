@@ -339,6 +339,10 @@ class FreeWorld:
         self._scene_slots=None
         self._moved_leaves=None
         self._transport_snapshots=WorldSnapshotCache()
+        # Prepare the multi-storey broad phase during world loading. Building
+        # it under the first driver's simulation lock can take several ticks.
+        if self.native_buildings.get('service') and self.medical.station:
+            self.hospital_collision_index()
 
     def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
         if collision and service is self.medical:
@@ -359,6 +363,18 @@ class FreeWorld:
         cache=getattr(self,'_transport_snapshots',None)
         if cache is not None:
             cache.invalidate_station('hospital' if service is self.medical else 'serviceStation',parts,module)
+
+    def hospital_door_revision(self):
+        """Keep the outdoor index across a change confined to hospital doors."""
+        previous=getattr(self,'_solid_index',None)
+        current=getattr(self,'_solid_key',None)==(self.revision,self.village.door_revision)
+        self.revision+=1
+        # Layout edits, broken leaves and unindexed fixtures must take the
+        # full rebuild path. Never make an already-stale exterior look fresh.
+        if (current and isinstance(previous,ZonedSolidIndex)
+            and getattr(self,'_hospital_index_key',None)==getattr(self,'_hospital_collision_epoch',0)):
+            self._solid_index=ZonedSolidIndex(previous.zones[0],self._hospital_index)
+            self._solid_key=(self.revision,self.village.door_revision)
 
     def freeze_transport_snapshot(self,snapshot):
         # Called under the world lock. All clients share immutable sparse
@@ -922,7 +938,13 @@ class FreeWorld:
             self._simulation_stop.clear();self._simulation_active=True
             thread=threading.Thread(target=self._simulation_loop,name='second-live-world-tick',daemon=True)
             self._simulation_thread=thread
-            try:thread.start()
+            try:
+                # Prepare the immutable collision packet before accepting
+                # controls. Restarts with players keep the normal lazy path.
+                if not self.players:
+                    self.collision_solids()
+                    self.scene_packet()
+                thread.start()
             except BaseException:
                 self._simulation_active=False;self._simulation_thread=None;raise
 
@@ -1202,13 +1224,14 @@ class FreeWorld:
     def enter(self,player,profile):
         with self.lock:
             now=self.clock();self.prune(now);self.day.forget(player)
+            first=not self.players
             if player in self.players:self.traffic.release(player,self.players[player],now)
             row={'slot':profile['slot'],'nickname':profile['nickname'],'avatar':profile['avatar'],'lease':secrets.token_urlsafe(24),'seen':now,'move_at':now,'edit_at':-100.,'pulse_at':-100.,'position':list(SPAWN),'yaw':0.,'stance':'walk','weapon':None,'seat':None,'seat_return':None,'vehicle':None,'hp':100,'life':1,'score':0,'shield':now+3}
             self.players[player]=row
             self._texture_snapshot_cache.pop(player,None)
-            # Initial NPC snapshots must use the current simulation timeline,
-            # even after the world has been idle for a long time.
-            self.tick_village(now)
+            # Catch up once after idle. A new client joining a live world
+            # must not run a second full tick inside the scheduler's phases.
+            if first or not self._simulation_active:self.tick_village(now)
             return {**self.snapshot(player,row),'lease':row['lease']}
     def body_box(self,p,height=1.6):
         return [p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5]

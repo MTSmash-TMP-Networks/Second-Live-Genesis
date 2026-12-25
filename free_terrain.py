@@ -120,8 +120,14 @@ class Terrain:
         if doc.get('version')!=CONFIG['version'] or len(self.heights)!=N*N:
             raise ValueError('Invalid persisted terrain')
     def height(self,x,z):
-        u=max(0.,min(N-1.,(x+H)/STEP));v=max(0.,min(N-1.,(z+H)/STEP))
-        i=min(N-2,int(u));j=min(N-2,int(v));a=u-i;b=v-j;k=j*N+i
+        # Most wheel probes lie inside the grid. Clamp only boundary
+        # samples, keeping the final row/column on the last triangle.
+        u=(x+H)/STEP;v=(z+H)/STEP
+        if not 0.<=u<N-1:u=max(0.,min(N-1.,u))
+        if not 0.<=v<N-1:v=max(0.,min(N-1.,v))
+        i=int(u) if u<N-1 else N-2
+        j=int(v) if v<N-1 else N-2
+        a=u-i;b=v-j;k=j*N+i
         h00,h10,h01,h11=(self.heights[k],self.heights[k+1],self.heights[k+N],self.heights[k+N+1])
         return ((h00+(h10-h00)*a+(h01-h00)*b) if a+b<=1 else (h11+(h01-h11)*(1-a)+(h10-h11)*(1-b)))/100
     def visual_packet(self):

@@ -2252,12 +2252,19 @@ class GameOnlyTest(unittest.TestCase):
             x,y,z=car['position']
             points.extend([[x+dx,y-.085,z+dz] for dx in (-2.,0.,2.) for dz in (-2.,0.,2.)])
         with patch.object(traffic_module,'intersects',wraps=traffic_module.intersects) as exact:
-            old=[traffic.walk_blocked(p) for p in points]
-            original_count=exact.call_count;exact.reset_mock()
-            new=[traffic.walk_blocked(p,car_index=index) for p in points]
-            self.assertEqual(new,old)
-            self.assertGreater(sum(new),0)
-            self.assertLess(exact.call_count,original_count/4)
+            # Compare both broad phases against an independent full scan.
+            # The live path now filters far cars even without a frozen index.
+            reference=[]
+            for x,y,z in points:
+                body=([x-.25,y+.015,z-.25],[.5,1.6-.015,.5])
+                reference.append(any(not c.get('towed') and exact(c['position'],c['yaw'],body,c)
+                                     for c in traffic.cars.values()))
+            original_count=exact.call_count
+            self.assertGreater(sum(reference),0)
+            for car_index in (None,index):
+                exact.reset_mock()
+                self.assertEqual([traffic.walk_blocked(p,car_index=car_index) for p in points],reference)
+                self.assertLess(exact.call_count,original_count/4)
         for car in traffic.cars.values():
             p=car['position']
             self.assertEqual(traffic.walk_blocked(p,ignore=car['id']),traffic.walk_blocked(p,ignore=car['id'],car_index=index))
@@ -3755,12 +3762,14 @@ class GameOnlyTest(unittest.TestCase):
         self.assertGreater(fit['openingHeight'],3.2)
 
     def test_village_structural_damage_repair_persistence(self):
+        from contextlib import ExitStack
         from free_world import FreeWorld
         from village_structure import parts_for, part_index, prism_overlap, prism_ray
         now=[100.]
         profile={'slot':0,'nickname':'Builder','avatar':DEFAULT_AVATAR}
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             world=FreeWorld(tmp,lambda:now[0])
+            cleanup.callback(world.stop_simulation)
             session=world.enter('builder',profile);player=world.players['builder']
             row=world.village.rows['building-0-0']
             structure=world.village.structure

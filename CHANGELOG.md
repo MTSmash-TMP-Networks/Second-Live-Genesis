@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.2
+
+- Filter traffic and pedestrian contacts by current position, reuse exact chassis projections, and avoid repeated obstacle tests. Reuse suspension coefficients and wheel rotation terms while retaining the existing substeps, road grip and collision response.
+- Preload hospital collision data and prepare the initial scene before live play. Reuse the exterior index when hospital doors move. Keep scheduled ticks independent of additional player joins and limit the initial maintenance parking search to its actual footprint.
+- Index local walking surfaces and door triggers. Schedule interior route searches shortly before visits and share repeated visibility checks within each search.
+- Prioritize one nearby vehicle for inspection on foot and the occupied car while driving. Separate paint, glass, wheel finishes and lamp materials on all five passenger models. Fit the SUV with grille blades, headlamp optics, intakes, wipers, rear trim and number plates. Seat the taxi sign on the roof and add side markings.
+- Add regression coverage for contact filtering, navigation, scene startup, streamed vehicle detail, damage and repair. Report p99 tick time and 50 ms overruns, and keep the live simulation mode enabled for uncached benchmark replays.
+
 ## 0.16.1
 
 - Synchronize rain, thunder, sleet, snowfall, thaw and drying through the shared world clock. Show temperature, light snow-covered surfaces, vary wind and visibility, and reuse the ambient audio loop for winter wind.

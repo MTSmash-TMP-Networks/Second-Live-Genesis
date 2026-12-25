@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.1 · Wetter, Fahrbahn und Figurenverhalten**
+**V0.16.2 · Dichter Verkehr und Fahrzeugdetails**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,20 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.2
+
+- Beim Fahren mit mehreren NPCs prüft der Server zuerst, welche Fahrzeuge sich tatsächlich berühren können. Für diese Fahrzeuge bleiben die vollständigen Kollisionsformen, alle vier Radkontakte und die wetterabhängige Haftung aktiv.
+- Fußgänger prüfen Türen und begehbare Flächen in ihrer Umgebung. Der Server verteilt die Routenplanung für Gebäudebesuche über die Zeit und bereitet die Kollisionsdaten des Krankenhauses schon beim Laden vor. Der Werkstattwagen sucht seinen ersten Stellplatz nur im Umfeld der Werkstatt.
+- Zu Fuß erscheint ein nahes, stehendes oder langsam rollendes Auto ab 6,5 Metern mit seinen feinen Details. Die Ansicht bleibt beim Zurücktreten bis 10 Meter erhalten. Beim Fahren hat das eigene Auto Vorrang. Die fünf Pkw-Modelle zeigen überarbeiteten Lack, Glas, Reifen und Metallfelgen.
+- Der SUV hat unter anderem einen gerippten Kühlergrill, Scheinwerferlinsen, Scheibenwischer und Kennzeichen. Das Taxi trägt zusätzlich Türbeschriftungen und ein auf dem Dach befestigtes Schild.
+
+Der Server-Benchmark meldet jetzt auch das 99. Perzentil und die Anzahl der Simulationsschritte über 50 ms. Mit `--fresh-solids` wird bei gleichem Fahrverhalten vor jedem Schritt der statische Kollisionsindex verworfen. Für den Vergleich mit Originalmodellen im gebauten nativen Spiel eignen sich diese Aufrufe.
+
+```sh
+python3 scripts/world_tick_benchmark.py --assets .sl-native/runtime/web/assets/polyhaven --frames 450 --clustered --weather=rain
+python3 scripts/world_tick_benchmark.py --assets .sl-native/runtime/web/assets/polyhaven --frames 450 --clustered --weather=snow
+```
 
 ## Neu in 0.16.1
 

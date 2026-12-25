@@ -355,9 +355,14 @@ class TrafficFlow:
         look=max(4.,old*.9+2.,old*old/(8.*grip)+2.)
         for dist in (1.,3.,5.,8.,12.,16.):
             if dist>look+2.:break
+            # The braking cap increases monotonically with probe distance.
+            # Once the existing queue/light/turn limit is lower, no farther
+            # probe can change the target. Still test the actual sprung pose.
+            cap=math.sqrt(8.*grip*max(0.,dist-1.1))
+            if target<=cap:break
             x,z,a=route.sample(c['d']+dist);q=[x,self.traffic.terrain.height(x,z)+.085,z]
             if self.traffic.occupied(world,c,q,a,local,walkers=False):
-                target=min(target,math.sqrt(8.*grip*max(0.,dist-1.1)));break
+                target=cap;break
         target=self.traffic.pedestrian_caution(world,c,target)
         speed=approach(old,target,(9.*grip if target<old else 2.8*self.traffic.travel_pace)*step)
         if gate is not None:speed=min(speed,gate)
@@ -366,7 +371,7 @@ class TrafficFlow:
         q,body=suspension_step(c,self.traffic.terrain,p,x,z,a,step,(speed-old)/step,-speed*wrap(a-yaw)/step)
         c.update(body)
         if self.traffic.occupied(world,c,q,a,local,walkers=False):
-            self.traffic.collision(world,c,q,a,speed,local,now);restore_body(c,before)
+            self.traffic.collision(world,c,q,a,speed,local,now,blocked=True);restore_body(c,before)
             speed=0.;nd=c['d'];q=self.traffic.settle_body(world,c,p,yaw,step,local);a=yaw
         else:speed=self.traffic.pedestrian_contact(world,c,p,q,a,speed,local,now)
         c.update(d=nd,position=q,yaw=a,speed=speed,steer=approach(c['steer'],clamp(-turn*1.5,-1.,1.),3.4*step),

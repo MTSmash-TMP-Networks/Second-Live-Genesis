@@ -308,6 +308,15 @@ class SimulationBroadphaseTests(unittest.TestCase):
             self.assertIs(world.collision_solids(), first)
             service.position = position
 
+    def test_clustered_traffic_keeps_live_behaviour_with_fresh_index(self):
+        for weather in ('rain', 'snow'):
+            with self.subTest(weather=weather):
+                args = dict(frames=40, clustered=True, weather=weather)
+                cached, fresh = run(**args), run(fresh_solids=True, **args)
+                self.assertEqual(cached['stateSha256'], fresh['stateSha256'])
+                self.assertLessEqual(cached['tick']['p95Ms'], cached['tick']['p99Ms'])
+                self.assertLessEqual(cached['tick']['p99Ms'], cached['tick']['maxMs'])
+
     def test_cached_and_fresh_movement_have_identical_result(self):
         cached, fresh = run(40), run(40, fresh_solids=True)
         self.assertEqual(cached['stateSha256'], fresh['stateSha256'])

@@ -1,6 +1,8 @@
 // Server-owned traffic presentation. Cars remain playable without optional GLBs.
 import * as THREE from 'three';
 import {streetReflection,noiseField} from './street_finish.js';
+import {finishVehicleMaterial,vehicleLampRole,taxiRoofSign} from './vehicle_finish.js';
+import {addSuvDetails} from './suv_detail.js';
 import {VehicleDebris,poseBlastWreck} from './vehicle_crash.js';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
@@ -778,27 +780,6 @@ async function excavatorTemplate(row){
  }
  return templates.get(key);
 }
-// Readable taxi lightbox, without a canvas or an external texture.
-let taxiLabel;
-function taxiLabelMaterial(){
- if(taxiLabel)return taxiLabel;
- const chars=['11111/00100/00100/00100/00100/00100/00100','01110/10001/10001/11111/10001/10001/10001','10001/10001/01010/00100/01010/10001/10001','11111/00100/00100/00100/00100/00100/11111'].map(c=>c.split('/'));
- const w=64,h=24,pixels=new Uint8Array(w*h*4);
- for(let i=0;i<w*h;i++)pixels.set([255,211,59,255],i*4);
- for(let c=0;c<4;c++)for(let y=0;y<7;y++)for(let x=0;x<5;x++)if(chars[c][y][x]==='1')for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
-  const xx=9+c*12+x*2+dx,yy=h-1-(5+y*2+dy);pixels.set([31,29,24,255],(yy*w+xx)*4);
- }
- const tex=new THREE.DataTexture(pixels,w,h);tex.colorSpace=THREE.SRGBColorSpace;tex.magFilter=THREE.LinearFilter;tex.minFilter=THREE.LinearFilter;tex.needsUpdate=true;
- taxiLabel=new THREE.MeshStandardMaterial({map:tex,color:0xffffff,emissive:0xffdf72,emissiveIntensity:.14,roughness:.62});
- return taxiLabel;
-}
-function premiumTaxiSign(root,y){
- const sign=new THREE.Group();sign.name='Premium taxi roof sign';root.add(sign);sign.position.set(0,y+.04,.06);
- solid(sign,colors.black,[0,-.025,0],[.49,.025,.19]);
- solid(sign,colors.taxi,[0,.044,0],[.46,.123,.18]);
- solid(sign,taxiLabelMaterial(),[0,.043,-.091],[.409,.101,.004]);
- solid(sign,taxiLabelMaterial(),[0,.043,.091],[.409,.101,.004]);
-}
 function repairVehicleMarker(root,owned){
  // The original SUV remains the vehicle. Fit its small service sign and
  // warning lamps to the actual imported roof before it joins the scene.
@@ -824,7 +805,7 @@ function repairVehicleMarker(root,owned){
  }
  return {root:sign,amber};
 }
-export function createImportedVehicle(templateRoot,row){
+export function createImportedVehicle(templateRoot,row,lod=0){
  const model=templateRoot.clone(true),root=new THREE.Group(),wheels=[],owned=new Set(),nativeLights={head:new Set(),rear:new Set(),blink:new Set()};
  root.add(model);root.updateMatrixWorld(true);
  const spec=premiumModelSpec(model.userData.premium),driver=model.userData.driver||null;
@@ -837,21 +818,20 @@ export function createImportedVehicle(templateRoot,row){
    // A shared atlas material may cover both a lamp mesh and bodywork.
    // Separate clones by role so only the named lens can become emissive.
    const matName=m.name||'';
-   const role=/^LED$/i.test(matName)||/head.?light|head.?lamp|front.?light/i.test(label)?'head':
-    /^LED_Red$/i.test(matName)||/tail.?light|rear.?light|brake.?light|stop.?lamp/i.test(label)?'rear':
-    /^Lamp_Amber$/i.test(matName)||/indicator|turn.?signal|blinker/i.test(label)?'blink':'body';
+   const role=vehicleLampRole(matName,label);
+   const part=spec&&/windshield|windscreen/i.test(o.name)?'windshield':role;
    if(!materials.has(m))materials.set(m,new Map());
    const roles=materials.get(m);
-   if(!roles.has(role)){
+   if(!roles.has(part)){
     const n=m.clone();
     if(role==='body'&&n.color&&!excavatorRow(row)){
-     if(spec&&(matName===spec.paint||/paint|body.?color|bodywork|car.?body|exterior.?body/i.test(matName)))n.color.set(row.kind==='taxi'?'#efbd28':row.color);
-     else if(!spec&&row.kind!=='taxi'&&/(paint|body.?color|bodywork|car.?body|exterior.?body)/i.test(matName))n.color.set(row.color);
+     if(spec)finishVehicleMaterial(n,row,spec,part,lod);
+     else if(row.kind!=='taxi'&&/(paint|body.?color|bodywork|car.?body|exterior.?body)/i.test(matName))n.color.set(row.color);
     }
-    if(n.isMeshStandardMaterial){n.envMap=carEnvironment;n.envMapIntensity=.65;}
-    roles.set(role,n);owned.add(n);
+    if(n.isMeshStandardMaterial){n.envMap=carEnvironment;n.envMapIntensity=.65*(n.userData.automotiveReflection??1);}
+    roles.set(part,n);owned.add(n);
    }
-   const n=roles.get(role);if(role!=='body'&&n.emissive)nativeLights[role].add(n);return n;
+   const n=roles.get(part);if(role!=='body'&&n.emissive)nativeLights[role].add(n);return n;
   };
   o.material=Array.isArray(o.material)?o.material.map(repaint):repaint(o.material);
   const transparent=Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent;
@@ -864,7 +844,7 @@ export function createImportedVehicle(templateRoot,row){
  }
  const steering=namedSteering(root),cockpit=excavatorRow(row)?null:createCockpitRig(root,driver,steering);
  collectCockpitInstruments(cockpit,owned);
- if(spec&&row.kind==='taxi')premiumTaxiSign(root,driver.roof);
+ if(spec&&row.kind==='taxi')taxiRoofSign(root,driver.roof);
  const repairMarker=row.maintenanceService?repairVehicleMarker(root,owned):null;
  const armRig=model.userData.excavator?excavatorRig(root):null;
  const suspensionRig=wheelSuspensionRig(root,wheels.map(w=>w.node));
@@ -872,7 +852,9 @@ export function createImportedVehicle(templateRoot,row){
  // wheel positions so left/right cannot invert after model normalization.
  for(let i=0;i<wheels.length;i++)if(suspensionRig[i]){wheels[i].slot=suspensionRig[i].slot;wheels[i].front=wheels[i].slot<2;}
  root.userData.ownedMaterials=owned;
- return {root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,repairMarker,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator,sourceResources:retainVehicleSource(templateRoot),textureMode:templateRoot.userData.textureMode||'PNG'};
+ const imported={root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,repairMarker,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator,sourceResources:retainVehicleSource(templateRoot),textureMode:templateRoot.userData.textureMode||'PNG'};
+ if(lod===0&&model.userData.premium==='luxury-suv')imported.exterior=addSuvDetails(imported,row,carEnvironment);
+ return imported;
 }
 // A failed tire is a different topology, not a smaller wheel. Keep the
 // authored metal hub, spokes, brake and rim at their original dimensions.
@@ -1259,6 +1241,7 @@ export function vehicleDent(x,y,z,damage,hit=null){
  return [x+dx,y+dy,z+dz];
 }
 export function applyVehicleDamage(model,row){
+ if(model.exterior)model.exterior.visible=(row.hp??100)>30&&row.condition!=='exploded'&&!row.damage?.some(v=>v>=75);
  if(model.staticBatches?.length&&vehicleNeedsOriginal(row))restoreVehicleBatches(model);
  // The original test/build path stays synchronous. In a real browser, an
  // authoritative crash queues its detailed mesh deformation across frames,
@@ -1532,12 +1515,14 @@ export class VehicleFireEffects{
  }
 }
 
-// Use the original author's LOD1 for ordinary traffic. Only the occupied
-// car needs LOD0. Keep decoded assets cached, not every LOD0 draw mesh.
-export function residentVehicleLod(actor,distance,own){
+// Inspect a parked original on foot without loading LOD0 for every car
+// passing the player. A wider exit radius avoids swapping on a door step.
+export function residentVehicleLod(actor,distance,own,inspect=false){
  if(excavatorRow(actor.row))return 1;
  if(own)return 0;
  if(actor.requestedLod===0&&actor.pending)return 0;
+ if(inspect&&isPremium(actor.row?.assetModel)&&Math.abs(actor.row.speed||0)<2.5&&
+    distance<(actor.requestedLod===0?10:6.5))return 0;
  return distance<=105?1:2;
 }
 // Position/yaw interpolation remains display-rate. Only expensive visual
@@ -2921,8 +2906,10 @@ export class TrafficView{
   this.planAt=now;this.planProfile=profile;this.planOwn=own;this.planScoped=scoped;
   const ranked=[...this.cars.values()].map(a=>({a,d:Math.hypot(a.root.position.x-player.x,a.root.position.z-player.z)}))
    .sort((a,b)=>(a.a.row.id===own?-1000:a.d-(a.a.requestedLod===0?3:0))-(b.a.row.id===own?-1000:b.d-(b.a.requestedLod===0?3:0)));
+  let inspect=!own;
   for(const {a,d} of ranked){
-   const lod=residentVehicleLod(a,scoped&&d<320?Math.min(d,105):d,a.row.id===own);
+   const lod=residentVehicleLod(a,scoped&&d<320?Math.min(d,105):d,a.row.id===own,inspect);
+   if(lod===0)inspect=false;
    if(a.requestedLod!==lod){a.requestedLod=lod;a.requestedSince=now;}
   }
  }
@@ -2971,7 +2958,7 @@ export class TrafficView{
     if(!t)continue;
     // The player may have entered this car while its lighter LOD loaded.
     if(downgrade&&a.requestedLod===0){a.loadStatus='ready';a.loadError=null;return;}
-    const m=createImportedVehicle(t,a.row);
+    const m=createImportedVehicle(t,a.row,level);
     const alive=()=>this.cars.get(a.row.id)===a&&a.wanted===wanted&&!(downgrade&&a.requestedLod===0);
     if(this.streaming){
      try{await prepareVehicleBatches(m,a.row,alive);}catch(error){restoreVehicleBatches(m);console.warn('Vehicle batching fallback:',error?.message||error);}
@@ -3094,7 +3081,7 @@ export class TrafficView{
     if(a.root.parent!==this.scene)this.scene.add(a.root);
     const lod=r.id===own?0:this.streaming&&profile?Math.max(0,a.requestedLod):dist<38?0:dist<90?1:2;
     // Don't start GLB parsing/cloning for passing cars that only briefly enter the budget.
-    if(!this.streaming||r.id===own||now-(a.requestedSince??now)>=1000)this.load(a,lod);
+    if(!this.streaming||r.id===own||now-(a.requestedSince??now)>=(lod===0?300:1000))this.load(a,lod);
     if(visualDue&&(!this.originalOnly||a.model.nativeLights))applyVehicleDamage(a.model,r);
     if(r.condition==='exploded'||a.model.blastPose){
      const [w,h]=vehicleSize(r);
@@ -3167,7 +3154,7 @@ export class TrafficView{
     set(a.model.nativeLights.head,0xffeed0,powered?.04+night*2.5:0);
     set(a.model.nativeLights.rear,0xff2414,powered?(r.brake?2.6:.12+night*.6):0);
     set(a.model.nativeLights.blink,0xff9911,powered?(r.indicator&&Math.sin(this.time*8)>0?1.8:.03):0);
-    for(const m of a.model.root.userData.ownedMaterials||[])if(m.envMap)m.envMapIntensity=.19+.68*(1-night);
+    for(const m of a.model.root.userData.ownedMaterials||[])if(m.envMap)m.envMapIntensity=(.19+.68*(1-night))*(m.userData.automotiveReflection??1);
    }else if(a.model.root.userData.ownedPaint)a.model.root.userData.ownedPaint.envMapIntensity=.22+.50*(1-night);
    // Drivers in a distant cabin are not separate animated NPCs. Even a
    // nearby driver needs only one seated pose, not a full rig solve per frame.

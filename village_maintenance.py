@@ -924,10 +924,10 @@ class RepairTransport:
         self.last=self.world.clock();self.retry=0.;self.blocked=0.;self.plan_at=0.
         self.members=[];self.follow=[];self.returning=False;self.parking_reject=set();self.scan_at=0.
 
-    def obstacles(self):
+    def obstacles(self,static=None):
         from free_traffic import car_bounds
         w=self.world
-        parts=list(w.solid_rows())
+        parts=list(w.solid_rows() if static is None else static)
         parts.extend({'bounds':car_bounds(c['position'],c['yaw'],c)} for c in w.traffic.cars.values()
                      if c is not self.car and not c.get('towed') and
                      (not c.get('npc') or c.get('parked') or c['hp']<=0))
@@ -939,7 +939,7 @@ class RepairTransport:
         from game_accounts import DEFAULT_AVATAR
         from free_traffic import vehicle_dimensions
         from vehicle_handling import reset_motion
-        from vehicle_service import RecoveryGrid
+        from vehicle_service import RecoveryGrid, CELL, MARGIN
         w=self.world;traffic=w.traffic
         if not traffic.routes:return False
         avatars=[{**DEFAULT_AVATAR,'model':model,'top':2,'topColor':4,'trousers':1,'trousersColor':3}
@@ -956,11 +956,18 @@ class RepairTransport:
         if shape:c['collisionShape']=shape
         self.car=c;reset_motion(c)
         width,height,length=vehicle_dimensions(c)
-        grid=RecoveryGrid(w,self.obstacles(),width,length,height)
         station=(traffic.service.station or {}) if traffic.service else {}
         depot=station.get('driveway',[0.,.085,60.])
         static=traffic.static(w)
-        for node in grid.nodes(depot,6):
+        # Install only checks parking nodes, never a path across the map.
+        # Cover the rounded grid centre, every candidate and all orientations
+        # of its chassis. Route planning still receives the full world.
+        radius=6
+        pad=(radius+.5)*CELL+max(MARGIN,math.hypot(width,length)/2+.2)
+        x,_,z=depot
+        local=static.nearby(x-pad,z-pad,x+pad,z+pad)
+        grid=RecoveryGrid(w,self.obstacles(local),width,length,height)
+        for node in grid.nodes(depot,radius):
             q=grid.point(node)
             # Keep the workshop drive and the main lane open while waiting.
             if math.hypot(q[0]-depot[0],q[2]-depot[2])<5.5:continue

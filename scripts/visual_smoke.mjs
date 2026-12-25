@@ -1384,6 +1384,19 @@ console.log('Authoritative traffic lights, phase changes and scene cleanup verif
  assert.equal(residentVehicleLod(retained,20,false),1);assert.equal(residentVehicleLod(retained,20,true),0);
  retained.lod=0;assert.equal(residentVehicleLod(retained,200,false),2);assert.equal(residentVehicleLod(retained,20,false),1);assert.equal(residentVehicleLod(retained,20,true),0);
  assert.equal(residentVehicleLod({model:{coarse:true}},150,false),2);
+ const second=traffic.cars.get(rows[1].id);
+ second.row.assetModel='luxury-suv';second.row.speed=0;
+ retained.row.speed=7;
+ assert.equal(residentVehicleLod(retained,2,false,true),1,'passing traffic stays on the lighter model');
+ retained.row.speed=0;
+ assert.equal(residentVehicleLod(retained,8,false,true),1);
+ traffic.planDetails({x:0,z:0},null,3200);
+ assert.equal(retained.requestedLod,0);
+ assert.equal(second.requestedLod,1,'only one parked vehicle in inspection detail');
+ assert.equal(residentVehicleLod(retained,8,false,true),0,'do not swap on a doorstep');
+ assert.equal(residentVehicleLod(retained,11,false,true),1);
+ traffic.planDetails({x:0,z:0},second.row.id,3300);
+ assert.equal(retained.requestedLod,1);assert.equal(second.requestedLod,0,'driver takes priority');
  const farReal={row:{assetModel:'grand-tourer'},model:{nativeLights:{},premium:false},lod:2};
  assert.ok(!importedVehicleSatisfied(farReal,2));assert.ok(!importedVehicleSatisfied(farReal,1));
  const sample=traffic.cars.get(rows[0].id);let tris=0;sample.model.root.traverse(o=>{if(o.isMesh)tris+=(o.geometry.index?.count||o.geometry.attributes.position.count)/3;});
@@ -1486,7 +1499,7 @@ import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureF
   const taxi=name==='luxury-suv';
   const instance=createImportedVehicle(model,{kind:taxi?'taxi':'sedan',color:'#336699'});
   assert.equal(instance.wheels.length,4);assert.ok(instance.steering&&instance.steeringBase&&instance.premium);
-  assert.equal(instance.root.getObjectByName('Body').material.color.getHex(),taxi?0xefbd28:0x336699);
+  assert.equal(instance.root.getObjectByName('Body').material.color.getHex(),taxi?0xf6bd31:0x336699);
   assert.equal(paint.color.getHex(),0x992222);
   assert.equal(!!instance.root.getObjectByName('Premium taxi roof sign'),taxi);
   for(const m of instance.root.userData.ownedMaterials)m.dispose();
