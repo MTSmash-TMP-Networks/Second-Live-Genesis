@@ -1,5 +1,7 @@
 // Server-owned traffic presentation. Cars remain playable without optional GLBs.
 import * as THREE from 'three';
+import {streetReflection,noiseField} from './street_finish.js';
+import {VehicleDebris,poseBlastWreck} from './vehicle_crash.js';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {configureModelTextureCompression,loadVerifiedModel,prepareImportedWorldModel} from './model_texture_loader.js';
@@ -122,18 +124,7 @@ const spokes=(()=>{
   const g=new THREE.BoxGeometry(.025,.142,.036);g.translate(0,.136,off);g.rotateX(i*Math.PI*2/5+off*.85);geos.push(g);
  }const g=mergeGeometries(geos);geos.forEach(v=>v.dispose());return g;
 })();
-function reflectionMap(){
- const w=128,h=64,rgba=new Uint8Array(w*h*4);
- for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-  const t=1-y/(h-1),above=Math.max(0,(t-.5)*2),band=Math.exp(-Math.pow((t-.58)*5.5,2)),cloud=Math.max(0,Math.sin(x*.11+y*.12)+Math.cos(x*.067-y*.24)-.65);
-  const k=(y*w+x)*4;
-  rgba[k]=Math.round(22+63*above+103*band+cloud*12);
-  rgba[k+1]=Math.round(25+81*above+107*band+cloud*12);
-  rgba[k+2]=Math.round(25+116*above+109*band+cloud*12);rgba[k+3]=255;
- }
- const t=new THREE.DataTexture(rgba,w,h);t.mapping=THREE.EquirectangularReflectionMapping;t.colorSpace=THREE.SRGBColorSpace;t.needsUpdate=true;return t;
-}
-const carEnvironment=reflectionMap();
+const carEnvironment=streetReflection();
 const colors={
  black:new THREE.MeshStandardMaterial({color:0x212426,roughness:.92}),
  chrome:new THREE.MeshStandardMaterial({color:0xaab4ba,metalness:.72,roughness:.29,envMap:carEnvironment,envMapIntensity:.65}),
@@ -968,7 +959,7 @@ export function disposeWheelBurstVisual(w){
 // Batch exact original rigid geometry by material, not by a lower LOD.
  // Retain every original mesh for independent deformation after an impact.
  // Exclude animated pivots, glass, light lenses and named cockpit details.
-const batchExcluded=/wheel|tyre|tire|steer|seat|interior|glass|window|windshield|lamp|light|mirror|brake|disc|rim|gauge|dash|instrument|pedal|door.?hinge/i;
+const batchExcluded=/^door_[LR]$|wheel|tyre|tire|steer|seat|interior|glass|window|windshield|lamp|light|mirror|brake|disc|rim|gauge|dash|instrument|pedal|door.?hinge/i;
 function vehicleNeedsOriginal(row){
  return (Number.isFinite(row.hp)&&row.hp<100)||(Array.isArray(row.damage)&&row.damage.some(v=>v>0))
   ||(row.condition&&row.condition!=='normal');
@@ -1246,20 +1237,33 @@ export class VehicleMotion{
 
 // Regional crush in vehicle-local coordinates. The original geometry is
 // retained per damaged car, not modified in the shared GLB/template cache.
-export function vehicleDent(x,y,z,damage){
+export function vehicleDent(x,y,z,damage,hit=null){
  const front=bounded((-z-1.0)/1.4,0,1)**1.5*(damage[0]||0)/100;
  const rear=bounded((z-1.0)/1.4,0,1)**1.5*(damage[1]||0)/100;
  const left=bounded((-x-.40)/.575,0,1)**1.4*(damage[2]||0)/100;
  const right=bounded((x-.40)/.575,0,1)**1.4*(damage[3]||0)/100;
  const wave=.76+.24*Math.cos(x*8+y*5+z*3),crush=front+rear+left+right;
- return [x+(left-right)*.52*wave+.075*Math.sin(z*12)*crush,y-crush*.23*wave+.11*Math.sin(z*8+x*5)*crush,z+(front-rear)*1.02*wave];
+ let dx=(left-right)*.52*wave+.075*Math.sin(z*12)*crush;
+ let dy=-crush*.23*wave+.11*Math.sin(z*8+x*5)*crush,dz=(front-rear)*1.02*wave;
+ if(hit&&crush){
+  // A narrow post crushes the struck corner and buckles the sheet nearby.
+  // Leave the far headlight relatively straight even at equal regional HP.
+  const cross=hit.side?z-hit.z:x-hit.x,along=hit.side?x-hit.x:z-hit.z;
+  const r2=cross*cross*1.65+along*along*.78+(y-.68)**2;
+  const weight=Math.max(0,1-r2*.68),inset=weight*weight*hit.strength;
+  const fold=inset*(.14+.16*Math.sin(cross*12+y*9));
+  if(hit.side&&x*hit.sign>0)dx=dx*(.55+inset)-hit.sign*.12*inset;
+  if(!hit.side&&z*hit.sign>0)dz=dz*(.46+inset*.87)-hit.sign*.18*inset;
+  dy+=fold;
+ }
+ return [x+dx,y+dy,z+dz];
 }
 export function applyVehicleDamage(model,row){
  if(model.staticBatches?.length&&vehicleNeedsOriginal(row))restoreVehicleBatches(model);
  // The original test/build path stays synchronous. In a real browser, an
  // authoritative crash queues its detailed mesh deformation across frames,
  // so driving, shooting and camera motion never wait for 360k vertices.
- if(typeof window!=='undefined'&&!model.excavator)return applyVehicleDamageProgressive(model,row,vehicleDent);
+ if(!model.excavator&&(typeof window!=='undefined'||row.crash||model.damagePrepared))return applyVehicleDamageProgressive(model,row,vehicleDent,typeof window==='undefined'?Infinity:2.5);
  if(model.excavator){
   // Preserve the rigid crawler and original arm geometry.
   const hp=Number.isFinite(row.hp)?bounded(row.hp,0,100):100,wet=['sinking','submerged','flooded'].includes(row.condition),shade=wet?1:row.condition==='exploded'?.25:.45+.55*hp/100;
@@ -1359,19 +1363,26 @@ const vehicleParticleFragment=`
  varying float vSeed;
  varying vec3 vTint;
  uniform float fiery;
+ uniform float rise;
+ uniform sampler2D turbulence;
  #include <fog_pars_fragment>
  void main(){
   vec2 p=gl_PointCoord*2.0-1.0;
+  vec2 uv=gl_PointCoord*vec2(.78,.68)+vec2(vSeed*.107,vSeed*.017+rise);
+  float wave=texture2D(turbulence,uv).r-.5;
+  float outer=1.0-smoothstep(.70,1.0,dot(p,p));
+  p.x+=fiery*wave*.52;
+  p.x*=1.0+fiery*(.68-.45*p.y);
   float d=length(p);
-  float wave=sin(p.x*8.0+p.y*5.0+vSeed)*cos(p.y*9.0-p.x*4.0+vSeed*1.7);
-  float edge=1.0-smoothstep(0.10,1.0,d+0.12*wave);
-  float a=vOpacity*edge*(0.78+0.22*wave);
+  float edge=1.0-smoothstep(.12,1.06,d+.58*wave);
+  float a=vOpacity*outer*edge*(.86-.48*wave);
   if(a<0.008)discard;
-  vec3 tint=vTint*(1.0+fiery*0.7*exp(-d*d*6.0));
+  vec3 tint=vTint*(1.0-.36*wave-.22*p.y);
+  tint+=vec3(.86,.64,.31)*fiery*(1.0-smoothstep(.01,.58,d+wave*.3));
   gl_FragColor=vec4(tint,a);
   #include <fog_fragment>
  }`;
-function vehicleParticleBatch(root,fiery){
+function vehicleParticleBatch(root,fiery,turbulence){
  const geometry=new THREE.BufferGeometry(),attrs={};
  for(const [name,size] of [['position',3],['color',3],['particleSize',1],['particleOpacity',1],['particleSeed',1]]){
   const attr=new THREE.BufferAttribute(new Float32Array(VEHICLE_PARTICLES*size),size).setUsage(THREE.DynamicDrawUsage);
@@ -1379,7 +1390,7 @@ function vehicleParticleBatch(root,fiery){
  }
  geometry.setDrawRange(0,0);
  const material=new THREE.ShaderMaterial({
-  uniforms:THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{viewportHeight:{value:720},fiery:{value:fiery?1:0}}]),
+  uniforms:{...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),viewportHeight:{value:720},fiery:{value:fiery?1:0},turbulence:{value:turbulence},rise:{value:0}},
   vertexShader:vehicleParticleVertex,fragmentShader:vehicleParticleFragment,vertexColors:true,
   fog:true,transparent:true,depthWrite:false,blending:fiery?THREE.AdditiveBlending:THREE.NormalBlending,toneMapped:false
  });
@@ -1404,36 +1415,94 @@ export function vehicleVisualState(row,elapsed=0){
 export class VehicleFireEffects{
  constructor(scene){
   this.root=new THREE.Group();this.root.name='Traffic fire particle pools';scene.add(this.root);
-  this.smoke=vehicleParticleBatch(this.root,false);this.fire=vehicleParticleBatch(this.root,true);
+  // A single 16 KiB noise tile for both passes. Advecting UVs provide fine
+  // curling smoke and flame detail without per-pixel trigonometry.
+  const noise=noiseField(128,[[6,.73],[12,.55],[26,.35],[58,.18]],9263);
+  const texture=this.turbulence=new THREE.DataTexture(Uint8Array.from(noise,v=>bounded((v+.5)*255,0,255)),128,128,THREE.RedFormat);
+  texture.wrapS=texture.wrapT=THREE.RepeatWrapping;
+  texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.needsUpdate=true;
+  this.smoke=vehicleParticleBatch(this.root,false,texture);this.fire=vehicleParticleBatch(this.root,true,texture);
+  this.debris=new VehicleDebris(this.root);
+  // RoomRenderer.prepareWorld traverses visible objects only. Include the
+  // empty draw ranges in its loading pass so the first impact does not
+  // compile the glass, smoke and fire shaders or upload their buffers.
+  if(typeof window!=='undefined'){
+   this.warming=true;
+   this.smoke.points.visible=this.fire.points.visible=this.debris.mesh.visible=true;
+   this.smoke.points.onAfterRender=()=>{this.warming=false;};
+  }
   this.light=new THREE.PointLight(0xff782e,0,18,2);this.root.add(this.light);
   this.light.castShadow=false;this.light.visible=true;
  }
  step(cars,player,time,now,performance){
   this.smoke.count=this.fire.count=0;this.light.intensity=0;
   let nearest=Infinity;
+  const low=performance?.reflections===false;
+  this.smoke.material.uniforms.rise.value=time*.15%1;
+  this.fire.material.uniforms.rise.value=time*.68%1;
   for(const a of cars.values()){
-   if(!a.root.visible)continue;
+   if(!a.row.crash&&a.row.condition==='normal'&&!a.model?.pendingPanels)continue;
    const p=a.root.position,dist=Math.hypot(p.x-player.x,p.z-player.z);
-   if(dist>100)continue;
+   if(a.model)this.debris.observe(a,dist,now,low);
+   if(!a.root.visible||dist>100)continue;
    const fx=vehicleVisualState(a.row,Math.max(0,(now-(a.receivedAt??now))/1000));
-   if(!fx.smoke&&!fx.fire&&fx.blast<0)continue;
-   const scale=dist<35?1:.5,seed=(a.fxSeed||1)*37.9,back=a.row.assetModel==='mid-engine-supercar'?1.25:-1.45;
-   const sx=p.x+Math.sin(a.root.rotation.y)*back,sz=p.z+Math.cos(a.root.rotation.y)*back,sy=p.y+.94;
+   const leak=a.row.crash,wet=a.row.condition==='sinking'||a.row.condition==='submerged'||a.row.condition==='flooded';
+   const steam=!fx.fire&&!wet&&a.row.condition!=='exploded'?leak?.coolant||0:0;
+   if(!fx.smoke&&!fx.fire&&fx.blast<0&&!steam)continue;
+   const scale=(low?.64:1)*(dist<35?1:dist<60?.52:.28),seed=(a.fxSeed||1)*37.9;
+   const back=a.row.assetModel==='mid-engine-supercar'?1.25:-1.45;
+   const sin=Math.sin(a.root.rotation.y),cos=Math.cos(a.root.rotation.y);
+   const sx=p.x+sin*back,sz=p.z+cos*back,sy=p.y+.94;
    // Deterministic looping billboards: particles do not accumulate on stalls.
-   for(let i=0,n=Math.ceil(16*scale*fx.smoke);i<n;i++){
-    const v=(time*.43+i/n+fxNoise(seed+i)*.15)%1,k=seed+i*3;
-    const spread=.20+v*.85,ang=fxNoise(k+2)*Math.PI*2;
-    const gray=fx.fire?.095:.20;
-    fxParticle(this.smoke,sx+Math.cos(ang)*spread+v*.65,sy+v*5.2,sz+Math.sin(ang)*spread,.65+v*2.8,fx.smoke*.48*Math.sin(Math.PI*v),gray,gray*.96,gray*.93,k);
+   for(let i=0,n=Math.ceil(10*scale*steam);i<n;i++){
+    const v=(time*.89+i/n)%1,k=seed+i*7;
+    const dx=(leak.x||0)*.4+(fxNoise(k+1)-.5)*(.48+v);
+    const dz=-1.85+v*Math.min(2.4,Math.max(-1.2,(a.row.speed||0)*.14));
+    fxParticle(this.smoke,p.x+dx*cos+dz*sin,sy+v*1.9,p.z-dx*sin+dz*cos,.46+v*1.2,
+     steam*.52*Math.sin(Math.PI*v),.82,.88,.92,k);
    }
-   for(let i=0,n=Math.ceil(13*scale*fx.fire);i<n;i++){
-    const v=(time*1.55+i/n+fxNoise(seed+i+77)*.12)%1,k=seed+i*5+70;
-    const ang=fxNoise(k)*Math.PI*2;
-    fxParticle(this.fire,sx+Math.cos(ang)*(.72-v*.35),sy+v*1.85,sz+Math.sin(ang)*(.72-v*.35),.45+v*.55,fx.fire*(1-v)*.88,1,.60-v*.43,.08,k);
+   // A punctured radiator throws a brief fan of drops, then just steam.
+   // Use the smoke buffer and a ballistic arc. Never replay a spray on
+   // joining an old accident or when hitting a different panel later.
+   const sinceImpact=(now-a.lastImpactAt)*.001;
+   if(steam&&leak.z<-.68&&dist<24&&sinceImpact>=0&&sinceImpact<1.6){
+    const pressure=steam*(1-sinceImpact/1.6);
+    for(let i=0,n=Math.ceil(30*scale*pressure);i<n;i++){
+     const k=seed+11*i,t=(sinceImpact+fxNoise(k)*.47)%.47;
+     const height=.53+(.68+fxNoise(k+3)*1.12)*t-4.905*t*t;
+     if(height<.02)continue;
+     const dx=leak.x*.56+(fxNoise(k+1)-.5)*t*2.7;
+     const dz=-2.18-t*(.9+fxNoise(k+2)*2.1)*(.5+pressure);
+     fxParticle(this.smoke,p.x+dx*cos+dz*sin,p.y+height,p.z-dx*sin+dz*cos,
+      .038+fxNoise(k+4)*.045,pressure*.95,.67,.87,.94,k);
+    }
+   }
+   const spread=fx.fire*(a.row.condition==='burning'?bounded(1-(a.row.fireRemaining??0)/6,.12,1):1);
+   const plumeX=sx-sin*back*spread,plumeZ=sz-cos*back*spread;
+   for(let i=0,n=Math.ceil((fx.fire?26:15)*scale*fx.smoke);i<n;i++){
+    const v=(time*.37+i/n+fxNoise(seed+i)*.15)%1,k=seed+i*3;
+    const radius=.20+v*.83,ang=fxNoise(k+2)*Math.PI*2;
+    const gray=(fx.fire?.069:.28)+.12*v;
+    fxParticle(this.smoke,plumeX+Math.cos(ang)*radius+v*v*1.6,sy+v*(4.4+4.4*spread),
+     plumeZ+Math.sin(ang)*radius,.71+v*(2.2+1.6*spread),fx.smoke*.72*Math.sin(Math.PI*v),gray,gray*.96,gray*.93,k);
+   }
+   for(let i=0,n=Math.ceil(24*scale*fx.fire);i<n;i++){
+    const v=(time*1.28+i/n+fxNoise(seed+i+77)*.12)%1,k=seed+i*5+70;
+    const dx=(fxNoise(k)-.5)*1.7,travel=fxNoise(k+1)*1.88*spread;
+    const x=sx+cos*dx-sin*back*travel,z=sz-sin*dx-cos*back*travel;
+    fxParticle(this.fire,x+v*.24,sy-.32+v*(1.42+1.7*spread),z,
+     (.78+spread*.65)*(1.13-v*.32),fx.fire*(1-v)*.96,1,.46-v*.35,.035,k);
+   }
+   if(!low&&spread>.45&&dist<35){
+    for(let i=0;i<8;i++){
+     const v=(time*.46+i/8)%1,k=seed+i*9;
+     fxParticle(this.fire,plumeX+fxNoise(k)*1.6-.75+v*v,sy+.6+v*4.8,plumeZ+fxNoise(k+1)*2-1,
+      .026+.066*fxNoise(k+2),(1-v)*.92,1,.44,.03,k);
+    }
    }
    if(fx.blast>=0){
     const t=fx.blast,v=t/1.6;
-    for(let i=0;i<24;i++){
+    for(let i=0;i<(low?14:24);i++){
      const k=seed+i*9,angle=fxNoise(k)*Math.PI*2,speed=1.5+fxNoise(k+1)*3.5;
      fxParticle(this.fire,p.x+Math.cos(angle)*speed*t,p.y+.9+(2+fxNoise(k+2)*3)*t-1.45*t*t,p.z+Math.sin(angle)*speed*t,.35+(1-v)*1.2,(1-v)**2,1,.43+.45*fxNoise(k+2),.12,k);
     }
@@ -1444,14 +1513,20 @@ export class VehicleFireEffects{
     this.light.intensity=fx.blast>=0?90*(1-fx.blast/1.6)+25*fx.fire:fx.fire*(22+7*Math.sin(time*17+seed));
    }
   }
+  this.debris.step(now,player);
+  if(this.warming)this.debris.mesh.visible=true;
   for(const b of [this.smoke,this.fire]){
-   b.geometry.setDrawRange(0,b.count);b.points.visible=b.count>0;
-   if(b.count)for(const attr of Object.values(b.attrs))attr.needsUpdate=true;
+   b.geometry.setDrawRange(0,b.count);b.points.visible=b.count>0||!!this.warming;
+   if(b.count)for(const attr of Object.values(b.attrs)){
+    // Only the occupied prefix changed. Replace pending writes if the
+    // renderer skipped a frame while a model was being loaded.
+    attr.clearUpdateRanges();attr.addUpdateRange(0,b.count*attr.itemSize);attr.needsUpdate=true;
+   }
   }
  }
  dispose(){
   for(const b of [this.smoke,this.fire]){b.geometry.dispose();b.material.dispose();}
-  this.light.dispose?.();this.root.removeFromParent();
+  this.turbulence.dispose();this.debris.dispose();this.light.dispose?.();this.root.removeFromParent();
  }
 }
 
@@ -2337,7 +2412,9 @@ export function makeVehicleContactShadow(width=1.95,length=4.8){
  for(let j=0;j<n;j++)for(let i=0;i<n;i++){
   const x=Math.abs((i+.5)/n*2-1),z=Math.abs((j+.5)/n*2-1);
   const d=Math.hypot(Math.max(0,x-.53)/.47,Math.max(0,z-.72)/.28);
-  const v=Math.max(0,1-d),a=v*v*(3-2*v);
+  // Soft penumbra under the floor pan, sharper contact at each tyre.
+  const v=Math.max(0,1-d),tire=Math.max(0,1-((x-.59)/.19)**2-((z-.47)/.16)**2);
+  const a=Math.min(1,.82*v*v*(3-2*v)+.48*tire*tire);
   const k=(j*n+i)*4;pixels[k]=pixels[k+1]=pixels[k+2]=255;pixels[k+3]=Math.round(230*a);
  }
  const texture=new THREE.DataTexture(pixels,n,n,THREE.RGBAFormat);
@@ -2375,7 +2452,7 @@ export function updateVehicleContactShadow(shadow,root,terrain,night=0,terrainRe
   sample.projected=true;
  }
  // Suspension height and day/night opacity remain live at display cadence.
- mesh.material.opacity=(.52-.32*bounded(night,0,1))*Math.exp(-Math.max(0,root.position.y-sample.ground-.085)*.48);
+ mesh.material.opacity=(.78-.55*bounded(night,0,1))*Math.exp(-Math.max(0,root.position.y-sample.ground-.085)*.48);
 }
 function removeVehicleContactShadow(shadow){
  if(!shadow)return;shadow.mesh.removeFromParent();shadow.mesh.geometry.dispose();shadow.mesh.material.dispose();shadow.texture.dispose();
@@ -2418,8 +2495,8 @@ export function tireRollingSpeed(row,i,fallback=0){
  return Number.isFinite(row?.wheelRoll?.[i])?row.wheelRoll[i]:fallback;
 }
 export class BrakeTrails{
- constructor(scene,capacity=2048){
-  this.scene=scene;this.capacity=capacity;this.cursor=0;this.count=0;this.samples=new Map();
+ constructor(scene,capacity=2048,turbulence=null){
+  this.turbulence=turbulence;this.scene=scene;this.capacity=capacity;this.cursor=0;this.count=0;this.samples=new Map();
   this.positions=new Float32Array(capacity*18);this.colors=new Float32Array(capacity*24);
   this.uvs=new Float32Array(capacity*12);this.birth=new Float32Array(capacity*6);this.clock={value:0};
   this.geometry=new THREE.BufferGeometry();
@@ -2457,7 +2534,7 @@ export class BrakeTrails{
   return true;
  }
  particle(point,terrain,surface,strength,root,speed,spark=false,rubber=false){
-  this.particles??=vehicleParticleBatch(this.scene,false);
+  this.particles??=vehicleParticleBatch(this.scene,false,this.turbulence);
   const seed=this.particleCursor++,p=this.particlePool[seed%this.particlePool.length],dust=TIRE_LOOSE.has(surface);
   p.age=0;p.life=rubber?.35+fxNoise(seed+3)*.32:spark?.16+fxNoise(seed+3)*.20:(dust?1.1:1.55)+fxNoise(seed+3)*.65;p.seed=seed;p.dust=dust;p.spark=spark;p.rubber=rubber;
   p.x=point[0];p.z=point[1];p.y=terrainHeight(terrain,p.x,p.z)+.13;
@@ -2477,6 +2554,7 @@ export class BrakeTrails{
   dt=bounded(dt,0,.1);this.clock.value+=dt;
   if(!this.particles)return;
   const batch=this.particles,prior=batch.count;batch.count=0;
+  batch.material.uniforms.rise.value=this.clock.value*.18%1;
   for(const p of this.particlePool){
    if(p.age>=p.life)continue;
    p.age+=dt;if(p.age>=p.life)continue;
@@ -2687,6 +2765,9 @@ export class TrafficView{
     const model=this.originalOnly||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
     root.worldRenderClass='Fahrzeuge';a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
    }
+   if(r.crash&&r.crash.seq!==a.row.crash?.seq&&r.spawnSeq===a.row.spawnSeq){
+    a.hitAt=a.lastImpactAt=received;
+   }
    a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':'')+(r.maintenanceService?'|maintenance':''):'';a.motion.push(r,trafficTime,received);
    const passengerKey=r.passengerAvatar?JSON.stringify([r.passengerSlot,r.passengerAvatar]):r.eventPassenger?JSON.stringify(r.eventPassenger):'';
    if(passengerKey!==a.passengerKey){if(a.passenger)disposeCharacter(a.passenger);a.passenger=null;a.passengerKey=passengerKey;a.passengerPoseKey=null;}
@@ -2894,7 +2975,7 @@ export class TrafficView{
     if(!v.contactShadow){v.contactShadow=makeVehicleContactShadow(v.row.width||2.5,v.row.length||6.6);this.scene.add(v.contactShadow.mesh);}
     updateVehicleContactShadow(v.contactShadow,v.truck,this.terrain,night,this.terrainRevision);
     if(v.row.id===own&&v.row.phase==='manual'){const p=v.renderPose,r=v.row;ownPose={...r,x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw,speed:p.speed,rpm:p.rpm??r.rpm,gear:p.gear??r.gear,engineLoad:p.engineLoad??r.engineLoad,slip:p.slip??r.slip,wheelSurface:p.wheelSurface??r.wheelSurface,wheelSkid:p.wheelSkid??r.wheelSkid,wheelSpin:p.wheelSpin??r.wheelSpin,wheelLock:p.wheelLock??r.wheelLock,wheelRoll:p.wheelRoll??r.wheelRoll,eye:v.vehicleModel?.driverSeat?.eye||[-.58,1.95,-r.length*.22],pitch:p.pitch||0,roll:p.roll||0,airborne:!!p.airborne,verticalSpeed:p.verticalSpeed||0};}
-    if(this.streaming&&this.terrain&&v.row.phase==='manual'){this.brakeTrails??=new BrakeTrails(this.scene);this.brakeTrails.step({...v.row,...v.renderPose},v.truck,this.terrain,v.renderPose.speed||0,dt);}
+    if(this.streaming&&this.terrain&&v.row.phase==='manual'){this.brakeTrails??=new BrakeTrails(this.scene,2048,this.fireFX?.turbulence);this.brakeTrails.step({...v.row,...v.renderPose},v.truck,this.terrain,v.renderPose.speed||0,dt);}
    }
   this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){
@@ -2935,6 +3016,11 @@ export class TrafficView{
     // Don't start GLB parsing/cloning for passing cars that only briefly enter the budget.
     if(!this.streaming||r.id===own||now-(a.requestedSince??now)>=1000)this.load(a,lod);
     if(visualDue&&(!this.originalOnly||a.model.nativeLights))applyVehicleDamage(a.model,r);
+    if(r.condition==='exploded'||a.model.blastPose){
+     const [w,h]=vehicleSize(r);
+     const age=Number.isFinite(r.explosionAge)?r.explosionAge+Math.max(0,now-a.receivedAt)/1000:Infinity;
+     poseBlastWreck(a.model,r,age,w,a.model.driver?.roof??h);
+    }
    }else{
     if(this.streaming&&a.model.premium&&a.lod===0&&a.requestedLod>0)this.load(a,a.requestedLod);
     if(a.root.parent===this.scene)a.root.removeFromParent();
@@ -2948,7 +3034,7 @@ export class TrafficView{
    if(a.contactShadow)a.contactShadow.mesh.visible=false;
    if(a.waterRipple)a.waterRipple.visible=false;
    if(this.streaming&&this.terrain){
-    this.brakeTrails??=new BrakeTrails(this.scene);
+    this.brakeTrails??=new BrakeTrails(this.scene,2048,this.fireFX?.turbulence);
     if(a.lastBurstFlags&&r.wheelBurst&&r.tireBurstSeq!==(a.lastBurstSeq??r.tireBurstSeq)){
      const slots=[0,1,2,3].filter(i=>r.wheelBurst[i]&&!a.lastBurstFlags[i]);
      if(slots.length&&dist<65)this.brakeTrails.burst(r,a.root,this.terrain,slots);
@@ -2999,7 +3085,7 @@ export class TrafficView{
     set(a.model.nativeLights.head,0xffeed0,powered?.04+night*2.5:0);
     set(a.model.nativeLights.rear,0xff2414,powered?(r.brake?2.6:.12+night*.6):0);
     set(a.model.nativeLights.blink,0xff9911,powered?(r.indicator&&Math.sin(this.time*8)>0?1.8:.03):0);
-    for(const m of a.model.root.userData.ownedMaterials||[])if(m.envMap)m.envMapIntensity=.24+.42*(1-night);
+    for(const m of a.model.root.userData.ownedMaterials||[])if(m.envMap)m.envMapIntensity=.19+.68*(1-night);
    }else if(a.model.root.userData.ownedPaint)a.model.root.userData.ownedPaint.envMapIntensity=.22+.50*(1-night);
    // Drivers in a distant cabin are not separate animated NPCs. Even a
    // nearby driver needs only one seated pose, not a full rig solve per frame.

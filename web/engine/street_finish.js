@@ -1,0 +1,142 @@
+import * as THREE from 'three';
+
+// Generated once per browser, shared by every world (including the hotel
+// window). No network requests, render targets or per-frame texture uploads.
+let panorama, pavement;
+const clamp=v=>Math.min(1,Math.max(0,v));
+function random(seed){
+ return ()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)>>>8)/16777216;
+}
+function tile(data,w,h=w,srgb=true){
+ const tex=new THREE.DataTexture(data,w,h);
+ if(srgb)tex.colorSpace=THREE.SRGBColorSpace;
+ tex.wrapS=tex.wrapT=THREE.RepeatWrapping;
+ tex.magFilter=THREE.LinearFilter;tex.minFilter=THREE.LinearMipmapLinearFilter;
+ tex.generateMipmaps=true;tex.anisotropy=4;tex.needsUpdate=true;
+ return tex;
+}
+
+// Low-frequency reflection probe, deliberately independent of the visible
+// scene. Rooflines and bright gaps read as distinct highlights on curved paint.
+export function streetReflection(){
+ if(panorama)return panorama;
+ const w=256,h=128,data=new Uint8Array(4*w*h),r=random(8214);
+ for(let x=0;x<w;x++){
+  const block=x>>4,side=x%16,roof=5+((block*37)%15);
+  for(let y=0;y<h;y++){
+   const k=4*(y*w+x),e=y-h/2,zenith=clamp(e/60),gap=block%4===0||side===15;
+   let red=237-114*zenith,green=241-77*zenith,blue=246-35*zenith;
+   if(e<0){
+    const road=52+35*Math.exp(e*.24);
+    red=road;green=road+1;blue=road+4;
+   }else if(!gap&&e<roof){
+    const window=side%4<2&&e%4!==0,skyFacing=block%3===0;
+    const wall=skyFacing?166:75,shade=window?35+r()*74:wall+5*r();
+    red=shade+(window?0:12);green=shade;blue=shade+(window?14:-9);
+   }
+   data[k]=red;data[k+1]=green;data[k+2]=blue;data[k+3]=255;
+  }
+ }
+ panorama=tile(data,w,h);panorama.wrapT=THREE.ClampToEdgeWrapping;
+ panorama.mapping=THREE.EquirectangularReflectionMapping;
+ return panorama;
+}
+
+// Periodic value noise. Frequencies are integers, including on the last texel.
+export function noiseField(size,frequencies,seed){
+ const rand=random(seed),field=new Float32Array(size*size);
+ for(const [cells,gain] of frequencies){
+  const grid=Float32Array.from({length:cells*cells},()=>rand()-.5);
+  for(let y=0;y<size;y++){
+   const v=y*cells/size,iy=Math.floor(v),a=iy*cells,b=(iy+1)%cells*cells;
+   const fy=v-iy,ty=fy*fy*(3-2*fy);
+   for(let x=0;x<size;x++){
+    const u=x*cells/size,ix=Math.floor(u),j=(ix+1)%cells;
+    const fx=u-ix,tx=fx*fx*(3-2*fx);
+    const top=grid[a+ix]+(grid[a+j]-grid[a+ix])*tx;
+    const bottom=grid[b+ix]+(grid[b+j]-grid[b+ix])*tx;
+    field[y*size+x]+=(top+(bottom-top)*ty)*gain;
+   }
+  }
+ }
+ return field;
+}
+
+function asphalt(){
+ if(pavement)return pavement;
+ const n=512,rand=random(0x516ad),grain=new Float32Array(n*n);
+ const wear=noiseField(n,[[3,.85],[8,.42],[21,.28],[58,.17]],43817);
+ const color=new Uint8Array(n*n*4),normal=new Uint8Array(n*n*4);
+ // Fine broken seams, drawn into the same height and colour tile as the
+ // aggregate. A fixed seed keeps damage and tyre marks stable across reloads.
+ const seam=new Float32Array(n*n),wrap=(x,y)=>(y&511)*n+(x&511);
+ function split(x,y,angle,length,branch){
+  for(let t=0;t<length;t++){
+   const a=angle+(rand()-.5)*1.25;
+   x+=Math.cos(a);y+=Math.sin(a);angle+=(rand()-.5)*.24;
+   const ix=Math.floor(x),iy=Math.floor(y);
+   for(let j=iy;j<=iy+1;j++)for(let i=ix;i<=ix+1;i++){
+    const k=wrap(i,j);
+    seam[k]=Math.max(seam[k],clamp(1.2-Math.hypot(i-x,j-y))*(branch?.7:1));
+   }
+   if(!branch&&rand()<.024)split(x,y,angle+(rand()<.5?1:-1),12+rand()*35,true);
+  }
+ }
+ split(21,120,.58,205,false);split(370,488,-1.23,97,false);
+ for(let i=0;i<grain.length;i++){
+  const stone=rand()-.5,chip=rand()<.056?rand()-.47:0;
+  const c=Math.max(9,80+stone*41+wear[i]*35+chip*66-seam[i]*48);
+  color[i*4]=c*.96;color[i*4+1]=c;color[i*4+2]=c*1.065;
+  color[i*4+3]=255*clamp(.50+wear[i]*1.24+stone*.13);
+  grain[i]=stone*.19+chip*.52-seam[i]*.56;
+ }
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+  const k=4*(y*n+x);
+  const a=grain[wrap(x-1,y)]-grain[wrap(x+1,y)],b=grain[wrap(x,y-1)]-grain[wrap(x,y+1)];
+  const scale=127/Math.sqrt(1+a*a+b*b);
+  normal[k]=128+a*scale;normal[k+1]=128+b*scale;normal[k+2]=128+scale;normal[k+3]=255;
+ }
+ pavement={map:tile(color,n),normalMap:tile(normal,n,n,false)};
+ return pavement;
+}
+
+export function streetMaterial(){
+ const m=new THREE.MeshStandardMaterial({...asphalt(),roughness:.92});
+ // The albedo alpha carries wear. Reuse its existing sample for roughness
+ // and thin wet patches. Never allocate a full-resolution mirror pass.
+ m.onBeforeCompile=shader=>{
+  shader.fragmentShader=shader.fragmentShader
+   .replace('#include <map_fragment>',`#include <map_fragment>
+    float roadWet = clamp((.92-roughness)*2.0,0.,1.);
+    float film = roadWet*smoothstep(.22,.74,sampledDiffuseColor.a);
+    diffuseColor.a = opacity;
+    diffuseColor.rgb *= 1.0-.25*film;`)
+   .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+    roughnessFactor = clamp(roughnessFactor+.09*(.5-sampledDiffuseColor.a)-film*.28,.14,1.);`)
+   .replace('#include <opaque_fragment>',`
+    float grazing = 1.0-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+    outgoingLight += (0.008 + .18*film)*grazing*grazing*reflectedLight.indirectDiffuse*vec3(.86,1.,1.22)*6.;
+    #include <opaque_fragment>`);
+ };
+ m.customProgramCacheKey=()=> 'asphalt-016';
+ return m;
+}
+export function wetStreet(m,rain){
+ const wet=clamp(rain||0);
+ m.color.setScalar(1-.24*wet);m.roughness=.92-.50*wet;
+ m.normalScale.setScalar(.78-wet*.51);
+}
+
+let markings;
+export function roadPaint(){
+ if(!markings){
+  const n=128,r=random(6501),data=new Uint8Array(4*n*n);
+  const wear=noiseField(n,[[5,.66],[29,.4]],7854);
+  for(let i=0;i<n*n;i++){
+   const c=r()<.04-wear[i]*.29?111:206+wear[i]*48+r()*25;
+   data[4*i]=c;data[4*i+1]=c;data[4*i+2]=c*.955;data[4*i+3]=255;
+  }
+  markings=tile(data,n);
+ }
+ return new THREE.MeshStandardMaterial({map:markings,roughness:.83});
+}

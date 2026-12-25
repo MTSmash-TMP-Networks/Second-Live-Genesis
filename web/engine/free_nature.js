@@ -1,6 +1,7 @@
 // Natural landscape presentation. All source imagery is packaged locally at
 // image build time; deterministic fallback materials work without any downloads.
 import * as THREE from 'three';
+import {streetMaterial,wetStreet,roadPaint} from './street_finish.js';
 import {Reflector} from 'three/addons/objects/Reflector.js';
 import {VegetationView} from './free_vegetation.js';
 import {terrainHeight,terrainGeometry,trailGeometry,lakeGeometry,decodeTerrainVisual,makeTrailMask} from './free_terrain.js';
@@ -190,7 +191,7 @@ function roadBuilder(doc){
  const position=[],uv=[],index=[];
  const vertex=(x,z,lift)=>{
   const i=position.length/3;
-  position.push(x,terrainHeight(doc,x,z)+lift,z);uv.push(x/2.4,z/2.4);return i;
+  position.push(x,terrainHeight(doc,x,z)+lift,z);uv.push(x/6,-z/6);return i;
  };
  const strip=(stations,left,right,lift)=>{
   if(stations.length<2)return;
@@ -225,6 +226,8 @@ export function roadGeometry(doc){
  for(const road of roads){
   const stations=roadStations(road.points);if(stations.length<2)continue;
   const length=stations.at(-1).d,w=road.width/2;
+  const start=junctions.some(p=>Math.hypot(stations[0].x-p[0],stations[0].z-p[1])<.01);
+  const end=junctions.some(p=>Math.hypot(stations.at(-1).x-p[0],stations.at(-1).z-p[1])<.01);
   // Taper into the old village pavement without moving the road or sidewalks.
   const lift=(kind,s)=>{
    const distance=road.id==='village-south'?s.d:road.id==='village-north'?length-s.d:2;
@@ -240,7 +243,15 @@ export function roadGeometry(doc){
    for(const side of [-1,1]){
     const off=side*(w-.24);paint.strip([a,b],off-.05,off+.05,l);
    }
-   if(d%7.5<3)paint.strip([a,b],-.06,.06,l);
+   // The server stops approaching cars 10 m from each signal. Reserve
+   // the preceding 2.45 m for a crossing, including the short hotel link.
+   const near=Math.min(start?d:Infinity,end?length-d:Infinity);
+   if(near>=5.75&&near<8.2){
+    for(let o=-w+.52;o+.34<w-.32;o+=.62)paint.strip([a,b],o,o+.34,l);
+   }else if(near>=8.2&&near<8.65){
+    if(start&&(!end||d<length/2))paint.strip([a,b],-w+.32,-.1,l);
+    else paint.strip([a,b],.1,w-.32,l);
+   }else if(near>=8.65&&d%7.5<3)paint.strip([a,b],-.06,.06,l);
   }
  }
  // Cover the common endpoints with tessellated pavement, not stacked boxes.
@@ -303,8 +314,8 @@ export class NatureSurface{
   this.lakes=[];this.vegetation=new VegetationView(root);
   this.roadMaterials={
    shoulder:new THREE.MeshStandardMaterial({map:materialTexture(1471,[127,119,105]),roughness:1}),
-   asphalt:new THREE.MeshStandardMaterial({map:materialTexture(5632,[76,78,79]),roughness:.96}),
-   paint:new THREE.MeshStandardMaterial({map:materialTexture(1992,[214,212,199]),roughness:.88})
+   asphalt:streetMaterial(),
+   paint:roadPaint()
   };
   this.doc=null;
   this.assetReady=typeof document!=='undefined'?this.loadAssets():Promise.resolve();
@@ -364,7 +375,7 @@ export class NatureSurface{
   for(const lake of this.lakes){lake.userData.reflectionsEnabled=this.performance?.reflections!==false;const u=lake.material.uniforms;u.clock.value=(now/1000)%3600;u.daylight.value=day;u.storm.value=weather.storm||0;u.rain.value=weather.rain||0;u.skyColor.value.copy(horizon);u.lightDir.value.copy(lightDir);}
   this.vegetation.update(now,player,weather,this.performance?.vegetation??1);
   const wet=Math.max(0,Math.min(1,weather.rain||0));
-  this.roadMaterials.asphalt.color.setScalar(1-.32*wet);this.roadMaterials.asphalt.roughness=.96-.40*wet;
+  wetStreet(this.roadMaterials.asphalt,wet);
   this.roadMaterials.shoulder.color.setScalar(1-.20*wet);
  }
  clear(){

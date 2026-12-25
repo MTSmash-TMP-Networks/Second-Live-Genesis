@@ -219,6 +219,83 @@ export function stabilizePatrolClip(source,model){
  return clip;
 }
 
+// Bake one in-place running stride from the player's own idle skeleton.
+// Coordinates are measured after the avatar's facing correction, before
+// world placement. No IK, geometry scans or extra mixer run during play.
+export function buildSprintClip(model){
+ const bones={};
+ model.updateWorldMatrix(true,true);
+ model.traverse(b=>{if(b.isBone)bones[b.name.replace(/^mixamorig:?/i,'')]=b;});
+ const sides=['Left','Right'];
+ if(!bones.Hips||!bones.Spine1||!bones.Spine2||
+    sides.some(s=>['UpLeg','Leg','Foot','ToeBase','Arm','ForeArm','Hand'].some(k=>!bones[s+k])))return null;
+ const pos=b=>new THREE.Vector3().setFromMatrixPosition(b.matrixWorld);
+ const rotation=b=>new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(b.matrixWorld));
+ const duration=.57,frames=20,times=Array.from({length:frames+1},(_,i)=>duration*i/frames);
+ const tracks=[],animated=new Set();
+ function turn(bone,sample){
+  const values=[];
+  for(let i=0;i<frames;i++)sample(i).toArray(values,4*i);
+  values.push(...values.slice(0,4));animated.add(bone);
+  tracks.push(new THREE.QuaternionKeyframeTrack(bone.name+'.quaternion',times,values));
+ }
+ // Aim the *authored* segment, including any nonstandard bone axes.
+ function segment(bone,child){
+  const from=pos(child).sub(pos(bone)).normalize(),q=rotation(bone);
+  return (x,y,z)=>new THREE.Quaternion().setFromUnitVectors(from,new THREE.Vector3(x,y,z).normalize()).multiply(q);
+ }
+ const hip=bones.Hips,spine=bones.Spine1;
+ const up=new THREE.Vector3(0,1,0),right=new THREE.Vector3(1,0,0);
+ const core=Array.from({length:frames},(_,i)=>new THREE.Quaternion().setFromAxisAngle(up,.12*Math.cos(i*Math.PI/10))
+  .multiply(new THREE.Quaternion().setFromAxisAngle(right,-.20)));
+ const spineParent=rotation(spine.parent).invert(),upright=rotation(spine);
+ turn(spine,i=>spineParent.clone().multiply(core[i]).multiply(upright));
+ if(bones.Head){
+  const neck=rotation(bones.Head.parent),head=rotation(bones.Head);
+  turn(bones.Head,i=>neck.clone().invert().multiply(core[i].clone().invert().slerp(new THREE.Quaternion(),.25)).multiply(head));
+ }
+ // A stride covers 3.3 m at the Free World sprint speed. During ground
+ // contact the foot travels backwards at 5.8 m/s, followed by toe-off,
+ // heel recovery, knee drive and contact on the opposite leg.
+ const travel=[-.28,-.115,.05,.215,.38,.50,.57,.56,.47,.35,.21,.08,-.05,-.16,-.26,-.34,-.40,-.45,-.46,-.405];
+ const lift=[0,0,0,.023,.070,.145,.265,.37,.45,.50,.51,.49,.45,.40,.34,.27,.20,.14,.088,.035];
+ const toe=[.45,.58,.62,.83,1.08,1.25,1.37,1.4,1.34,1.26,1.14,1.04,.94,.86,.75,.63,.49,.37,.30,.34];
+ const bob=[-.069,-.101,-.104,-.076,-.026,.018,.036,.034,.01,-.025];
+ const toHip=new THREE.Matrix3().setFromMatrix4(hip.parent.matrixWorld).invert(),heights=[];
+ for(let i=0;i<=frames;i++)new THREE.Vector3(0,bob[i%10],0).applyMatrix3(toHip).add(hip.position).toArray(heights,i*3);
+ tracks.push(new THREE.VectorKeyframeTrack(hip.name+'.position',times,heights));
+ for(const [index,s] of sides.entries()){
+  const thigh=bones[s+'UpLeg'],shin=bones[s+'Leg'],foot=bones[s+'Foot'],arm=bones[s+'Arm'],fore=bones[s+'ForeArm'];
+  const thighQ=segment(thigh,shin),shinQ=segment(shin,foot),footQ=segment(foot,bones[s+'ToeBase']);
+  const upperQ=segment(arm,fore),lowerQ=segment(fore,bones[s+'Hand']);
+  const a=pos(thigh).distanceTo(pos(shin)),b=pos(shin).distanceTo(pos(foot));
+  if(a<.1||b<.1)return null;
+  const h=pos(thigh).y-pos(foot).y,side=Math.sign(pos(thigh).x-pos(hip).x)||1;
+  const high=[],low=[],ankle=[],elbow=[],hand=[];
+  for(let i=0;i<frames;i++){
+   const j=(i+10*index)%frames,z=travel[j],y=h+bob[j%10]-lift[j];
+   const reach=Math.min(a+b-.002,Math.hypot(y,z)),angle=Math.atan2(-z,y);
+   const upper=angle+Math.acos(THREE.MathUtils.clamp((a*a+reach*reach-b*b)/(2*a*reach),-1,1));
+   const lower=angle-Math.acos(THREE.MathUtils.clamp((b*b+reach*reach-a*a)/(2*b*reach),-1,1));
+   high.push(thighQ(-side*.04,-Math.cos(upper),-Math.sin(upper)));
+   low.push(shinQ(side*.02,-Math.cos(lower),-Math.sin(lower)));
+   ankle.push(footQ(side*.08,-Math.sin(toe[j]),-Math.cos(toe[j])));
+   const swing=-.25-.71*Math.cos((j+2)*Math.PI/10),bend=swing+1.37+.20*Math.sin(j*Math.PI/10);
+   elbow.push(upperQ(side*.14,-Math.cos(swing),-Math.sin(swing)));
+   hand.push(lowerQ(-side*.21,-Math.cos(bend),-Math.sin(bend)));
+  }
+  const pelvis=rotation(thigh.parent).invert(),shoulder=rotation(arm.parent).invert();
+  turn(thigh,i=>pelvis.clone().multiply(high[i]));
+  turn(shin,i=>high[i].clone().invert().multiply(low[i]));
+  turn(foot,i=>low[i].clone().invert().multiply(ankle[i]));
+  turn(arm,i=>shoulder.clone().multiply(core[i].clone().invert()).multiply(elbow[i]));
+  turn(fore,i=>elbow[i].clone().invert().multiply(hand[i]));
+ }
+ // Keep the posed shoulders, hands and fingers while the walk fades out.
+ for(const b of Object.values(bones))if(!animated.has(b))tracks.push(new THREE.QuaternionKeyframeTrack(b.name+'.quaternion',[0],b.quaternion.toArray()));
+ return new THREE.AnimationClip('FreeWorldSprint',duration,tracks);
+}
+
 const uModel=root=>root.userData.character?.model;
 export function updateRealistic(root,a,options){
  const r=root?.userData?.realistic;if(!r)return false;
@@ -284,6 +361,10 @@ export function prepareRealistic(root,a,options,studio=false){
    const center=bounds.getCenter(new THREE.Vector3());
    const offset=new THREE.Group();offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);
    const pivot=new THREE.Group();pivot.rotation.y=Math.PI;pivot.add(offset);
+   if(!studio&&!u.hotelNpc&&!u.villageNpc&&!actions.run){
+    const run=buildSprintClip(model);
+    if(run)actions.run=mixer.clipAction(run);
+   }
    const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template,gaitPlan};
    applyAppearance(r,look);
    if(u.villageNpc){
@@ -332,8 +413,7 @@ export function prepareRealistic(root,a,options,studio=false){
 // Keep both loops alive; a short stop does not reset the walk phase or stack fades.
 export function animateRealistic(root,dt,moving,stance){
  const u=root.userData,r=u.realistic;if(!r)return false;
- // The shipped GLBs provide native idle/walk. Use native run/crouch if present;
- // otherwise adapt walk playback speed without inventing a distorted body shape.
+ // Native run takes precedence over the fitted sprint. Use a faster walk only for incompatible rigs.
  const crouch=stance==='crouch',sprint=stance==='sprint'&&moving;
  const delta=Math.max(0,Math.min(dt,.1));
  if(u.villageNpc){
@@ -342,7 +422,16 @@ export function animateRealistic(root,dt,moving,stance){
   return true;
  }
  const action=crouch?(moving?(r.actions.crouchwalk||r.actions.crouch||r.actions.walk):(r.actions.crouch||r.actions.idle)):moving?(sprint?(r.actions.run||r.actions.walk):r.actions.walk):r.actions.idle;
- if(action!==r.current){action.reset().setEffectiveWeight(1).play().crossFadeFrom(r.current,.22,false);r.current=action;}
+ if(action!==r.current){
+  const last=r.current;
+  action.reset();
+  // Walk starts at passing, sprint starts just before that same support.
+  if((action===r.actions.run&&last===r.actions.walk)||(action===r.actions.walk&&last===r.actions.run)){
+   const shift=action===r.actions.run?.09:-.09;
+   action.time=((last.time/last.getClip().duration+shift+1)%1)*action.getClip().duration;
+  }
+  action.setEffectiveWeight(1).play().crossFadeFrom(last,action===r.actions.run||last===r.actions.run?.15:.22,false);r.current=action;
+ }
  action.setEffectiveTimeScale(action===r.actions.walk?(u.hotelNpc?(u.patrolPlayback||1):u.villageNpc?(u.villagePlayback||1):sprint?1.6:crouch?.65:1):1);
  // A separately weighted upper-body wave leaves the native walk cycle running.
  const greeting=r.actions.greeting,remaining=u.hotelGreeting||0;

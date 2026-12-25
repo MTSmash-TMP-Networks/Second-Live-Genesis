@@ -1020,6 +1020,7 @@ export class RoomRenderer {
     if(w!==this.width||h!==this.height||dpr!==this.dpr){this.width=w;this.height=h;this.dpr=dpr;this.renderer.setPixelRatio(dpr);this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
     const fov=scopeZoom?28:65;if(this.camera.fov!==fov){this.camera.fov=fov;this.camera.updateProjectionMatrix();}
     this.camera.position.set(...eye);this.camera.lookAt(...target);
+    worldScene?.worldSky?.position.copy(this.camera.position);
     if(!worldScene&&!inLobby)this.drawWindowWorld(eye,mobile);
     if(worldScene){
      this.registerWorldAssetScene(worldScene);

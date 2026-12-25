@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**v0.15.98 · Flüssigere Baumkollisionen und Türbewegungen**
+**V0.16.0 · Fahrzeugschäden, Straßenbild und Bewegung**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,22 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.0
+
+- Der perlweiße Mittelmotor-Sportwagen und die übrigen Autos bekommen Dellen dort, wo sie getroffen wurden. Bei schweren Treffern können Scheiben brechen und einzelne Bauteile abreißen, sofern das Modell sie getrennt enthält.
+- Schäden an Kühler und Motor beeinträchtigen die Fahrleistung. Bei einem undichten Kühler steigt Dampf auf. Unter Last können sich Motorschäden verschärfen. Die Werkstatt behebt auch Lecks.
+- Eine Explosion versetzt Autos in der Nähe einen Stoß. Der Server prüft dabei Kollisionen. Der Browser animiert Trümmer und den Überschlag des Wracks, dessen Kollisionsfläche am Boden bleibt.
+- Asphalt zeigt Körnung, Risse, Fahrspuren und bei Regen feuchte Stellen. Neue Übergänge vor Ampeln, Licht auf Lack und Fenstern sowie Kontaktschatten unter Fahrzeugen ergänzen das Straßenbild.
+- Die eigene Figur sprintet mit einem eigenen Bewegungsablauf und springt aus dem aktuellen Laufschritt ab. In der Außenansicht gehen Figur und Kamera beim Ein- und Aussteigen gemeinsam in die neue Position über. Bei Sportwagen und Muscle-Coupé bewegen sich auch die Türen, wenn das geladene Modell die Gelenke enthält.
+- Der Browser bereitet die Grafikprogramme für den ersten Unfall vor. Die Kamera blendet Geometrie hinter vollständig dichtem Nebel aus. Die Sicht beim Zielen, die Physik und die Reichweite der Simulation bleiben erhalten.
+
+Die beiden reproduzierbaren Grafiktests laufen nach dem nativen Build mit Playwright und Chromium. Der erste vergleicht acht Kamerapositionen. Der zweite spielt eine feste Abfolge mit drei Fahrzeugen, zwei Fußgängern, Aufprall, Feuer und Explosion ab. Die Abfolge ist ein Test der Darstellung. Sie misst keine Bildrate auf dem eigenen Gerät.
+
+```sh
+node scripts/world_render_benchmark.mjs
+node scripts/world_render_benchmark.mjs --drive
+```
 
 ## Neu in 0.15.98
 

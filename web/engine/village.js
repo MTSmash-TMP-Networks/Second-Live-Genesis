@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {streetReflection} from './street_finish.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {loadVerifiedModel} from './model_texture_loader.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
@@ -73,6 +74,9 @@ function batchNativeBuilding(root,entry,asset,uniqueGeometries){
    if(share&&asset.renderBatches.size<48)asset.renderBatches.set(key,geometry);else owned.push(geometry);
   }
   const first=items[0].mesh,batch=new THREE.Mesh(geometry,first.material);
+  // Preserve provenance for offline asset checks, without retaining any
+  // extra geometry in a browser or touching the live scene graph.
+  if(asset.recordBatch)asset.recordBatch(batch,items);
   batch.name='Batched original building surfaces';batch.castShadow=first.castShadow;batch.receiveShadow=first.receiveShadow;
   batch.layers.mask=first.layers.mask;batch.renderOrder=first.renderOrder;batch.frustumCulled=first.frustumCulled;
   batch.updateMatrix();batch.matrixAutoUpdate=false;root.add(batch);
@@ -176,6 +180,7 @@ export class VillageView{
   this.entryWood=new THREE.MeshStandardMaterial({color:0x826b50,roughness:.78});
   this.signMat=new THREE.MeshStandardMaterial({color:0x375567,roughness:.85});
 
+  this.windowGlass=new Set();
   this.buildings=new Map();this.assetBank=new Map();this.modelStatus={};this.modelErrors={};this.roadKey='';this.treeKey='';
   this.rubble=new VillageRubble(scene);this.modelQueue=Promise.resolve();this.modelRequested=new Set();this.assetReady=deferModels?Promise.resolve():this.loadModels();
  }
@@ -369,6 +374,14 @@ export class VillageView{
      const model=isCity?orientCityModel(prepareModernVillageKit(gltf.scene,record)):gltf.scene;
      const box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3());
      if(![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.001))throw Error('Invalid bounds');
+     // Only native architectural glazing shares the vehicle probe.
+     // Keep every authored material, texture, window hinge and aperture.
+     model.traverse(o=>{
+      const m=o.material;
+      if(!m?.isMeshStandardMaterial||!m.transparent||!/(glass|glaz|window)/i.test(m.name)||m.envMap)return;
+      m.envMap=streetReflection();m.envMapIntensity=.54;
+      this.windowGlass.add(m);
+     });
      const measured=measureBuildingEnvelope(model);
      this.assetBank.set(key,{model,box,size,city:isCity,measured,hash:isCity?record.sha256:null});this.modelStatus[key]=isCity?'ready'+(record.provider==='local-licensed'?' (lokal)':''):'legacy';
      if(isCity)delete this.modelErrors[key];else if(error)this.modelErrors[key]=error;

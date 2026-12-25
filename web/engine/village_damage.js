@@ -417,6 +417,12 @@ export function patchVillageShader(shader,uniforms){
  Object.assign(shader.uniforms,uniforms);
  shader.vertexShader='varying vec3 vVillageWorld;\n'+shader.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\nvVillageWorld=(modelMatrix*vec4(transformed,1.0)).xyz;');
  shader.fragmentShader=fragmentHeader+shader.fragmentShader.replace('#include <clipping_planes_fragment>','#include <clipping_planes_fragment>\nif(villageDoorHole(vVillageWorld)||villageInteriorHole(vVillageWorld)||villageFacadeHole(vVillageWorld))discard;float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;');
+ // Baked contact falloff near the footing. Reuse the damage mask's
+ // existing world coordinate, with no extra texture or shadow pass.
+ if(shader.fragmentShader.includes('#include <aomap_fragment>')){
+  shader.fragmentShader=shader.fragmentShader.replace('#include <aomap_fragment>',`#include <aomap_fragment>
+   reflectedLight.indirectDiffuse *= .65+.35*smoothstep(0.,.68,abs(vVillageWorld.y-villageOrigin.y));`);
+ }
  // Only fully destroyed cells change the surface silhouette. Intact fragments
  // retain their original texture; local impact decals show individual hits.
 }

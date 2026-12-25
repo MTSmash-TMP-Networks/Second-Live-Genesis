@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.0
+
+- Report local collision points, coolant and oil damage to all clients. Share the reduced engine response with driver prediction, apply wear under load and reset leaks during repair.
+- Animate localized body damage, detached original parts, radiator steam, fire and a rolling wreck. Nearby vehicles receive a server-side impulse. Fragments and the roll animation remain visual effects.
+- Give the mid-engine car a pearl-white finish. Update the speedometer, tyre contact shadows, reflections, road markings, wet pavement, glazing, sky and cloud lighting.
+- Add a stride-aware sprint and jump, a local third-person seat transition with camera collision checks and articulated doors on compatible cars.
+- Prepare collision effects during loading, reuse bounded particle buffers and clip geometry beyond fully opaque fog in normal view.
+- Add a reproducible WebGL driving replay and regression checks for impact damage, repair, movement and native asset batching.
+
 ## 0.15.98
 
 - Ease the last checked approach to contact over the expected time to the next snapshot, bounded to 90 ms. Keep simulation and input timing unchanged.

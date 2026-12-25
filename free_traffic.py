@@ -613,6 +613,91 @@ def vehicle_zone(c,point):
     if abs(z)/(l/2)>=abs(x)/(w/2):return 0 if z<0 else 1
     return 2 if x<0 else 3
 
+def crash_point(c,q,yaw,n,other,part):
+    """Midpoint of the common cross section at the collision plane (XZ).
+
+    Called only for damaging events. A pole near one headlight and a wall
+    across both headlights can have identical collision normals.
+    """
+    nx,nz=n
+    if other:
+        obstacle=footprint(other['position'],other['yaw'],other)
+    elif part:
+        bounds=part.get('bounds') if isinstance(part,dict) else part
+        if bounds:
+            p,s=bounds
+            obstacle=[(p[0]+x,p[2]+z) for x,z in ((0,0),(s[0],0),(s[0],s[2]),(0,s[2]))]
+        else:
+            obstacle=part.get('outline')
+    else:
+        obstacle=None
+    if obstacle:
+        body=footprint(q,yaw,c)
+        # A sweep step may completely cover a narrow sign post. Clip the
+        # plane to the overlap so that it still cuts both footprints.
+        a=[x*nx+z*nz for x,z in body]
+        b=[x*nx+z*nz for x,z in obstacle]
+        plane=(max(min(a),min(b))+min(max(a),max(b)))*.5
+        def cross_section(polygon):
+            start=polygon[-1]
+            d0=start[0]*nx+start[1]*nz-plane
+            cuts=[]
+            for end in polygon:
+                d1=end[0]*nx+end[1]*nz-plane
+                if (d0<0)!=(d1<0):
+                    t=d0/(d0-d1)
+                    x=start[0]+t*(end[0]-start[0])
+                    z=start[1]+t*(end[1]-start[1])
+                    cuts.append(z*nx-x*nz)
+                start,d0=end,d1
+            return (min(cuts),max(cuts)) if cuts else None
+        a,b=cross_section(body),cross_section(obstacle)
+        if a and b:
+            along=(max(a[0],b[0])+min(a[1],b[1]))*.5
+            return [nx*plane-nz*along,q[1],nz*plane+nx*along]
+    # Terrain limits and tilted chassis can lack overlapping ground outlines.
+    return [q[0]-nx*2.2,q[1],q[2]-nz*2.2]
+
+def record_crash(c,p,yaw,point,amount):
+    """A fixed-size, vehicle-local hit plus accumulated leak severity."""
+    dx,dz=point[0]-p[0],point[2]-p[2]
+    a,b=math.cos(yaw),math.sin(yaw)
+    w,_,l=vehicle_dimensions(c)
+    x,z=2*(a*dx-b*dz)/w,2*(b*dx+a*dz)/l
+    # Project an external blast onto the facing panel without losing its angle.
+    scale=max(1.,abs(x),abs(z))
+    x,z=x/scale,z/scale
+    zone=(0 if z<0 else 1) if abs(z)>=abs(x) else (2 if x<0 else 3)
+    if c['hp']<=0 or c.get('constructionMachine'):return zone
+    previous=c.get('crash',{})
+    coolant,oil=previous.get('coolant',0.),previous.get('oil',0.)
+    # A glancing scrape may dent a panel but misses the central engine bay.
+    # The radiator stays at the nose even for a mid-engined model.
+    central=clamp((.97-abs(x))/.48,0.,1.)
+    if z<-.68:coolant+=central*max(0.,amount-14)/50.
+    engine_z=z if c.get('assetModel')=='mid-engine-supercar' else -z
+    if engine_z>.58:oil+=central*max(0.,amount-32)/48.
+    c['crashSeq']=c.get('crashSeq',0)+1
+    c['crash']={'x':round(x,3),'z':round(z,3),'seq':c['crashSeq'],
+                'power':round(min(1.,amount/70.),3),
+                'coolant':round(min(1.,coolant),3),'oil':round(min(1.,oil),3)}
+    return zone
+
+def engine_wear(c,step,now):
+    # Fixed simulation time, never elapsed wall time. Coasting or parking
+    # suspends wear. Coolant alone can derate a motor but cannot ignite it.
+    leak=c.get('crash')
+    if not leak or c.get('fireAt') is not None:return
+    load=max(0.,c.get('engineLoad',0.)-.25)
+    severity=max(0.,leak['coolant']-.25)+leak['oil']
+    if not load or not severity:return
+    wear=c.get('engineWear',0.)+load*severity*step
+    c['engineWear']=wear%1.
+    if wear>=1. and c['hp']>FIRE_HP:
+        if c['hp']==FIRE_HP+1 and not leak['oil']:return
+        c['hp']-=1
+        if c['hp']==FIRE_HP:c['fireAt']=now
+
 def vehicle_ray(c,origin,direction,limit,ray_box):
     local=vehicle_local(c,origin)
     a,b=math.cos(c['yaw']),math.sin(c['yaw'])
@@ -714,7 +799,7 @@ class Traffic:
         self.flow=TrafficFlow(self,terrain.doc)
         if not self.routes:return
         kinds=['sedan','hatchback','suv','sedan','hatchback','suv','sedan','hatchback','taxi','taxi','taxi']
-        colors=['#667785','#a03236','#3e454a','#d78c25','#31574d','#4a5e80','#b49c7b','#535764','#efbd28','#efbd28','#efbd28']
+        colors=['#667785','#a03236','#3e454a','#eeeff2','#31574d','#4a5e80','#b49c7b','#535764','#efbd28','#efbd28','#efbd28']
         # All five supplied models are used; the three taxis use the four-door SUV.
         models=['grand-tourer','muscle-coupe','luxury-suv','mid-engine-supercar','boxy-off-roader','luxury-suv','grand-tourer','muscle-coupe','luxury-suv','luxury-suv','luxury-suv']
         for i,(kind,color) in enumerate(zip(kinds,colors)):
@@ -799,6 +884,7 @@ class Traffic:
         for c in self.cars.values():
             owner=players.get(c['owner']);passenger=players.get(c.get('passenger'))
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
+                         **({'crash':c['crash'].copy()} if 'crash' in c else {}),
                          **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver','armAngles','bucketSoil')} if c.get('constructionMachine') else {}),
                          **({k:c[k] for k in ('width','height','length','serviceMachine')} if c.get('serviceMachine') else {}),
                          **({'collisionShape':c['collisionShape'],'width':vehicle_dimensions(c)[0],'height':vehicle_dimensions(c)[1],'length':vehicle_dimensions(c)[2]} if c.get('collisionShape') else {}),
@@ -844,6 +930,7 @@ class Traffic:
         for key in ('sinkingAt','sunkAt','sinkElapsed','sinkStart','sinkTarget','sinkLevel','sinkDepth','sinkDirection'):c.pop(key,None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.update(hp=100,damage=[0,0,0,0],wreckedAt=None,impactAt=-math.inf,fireAt=None,explodedAt=None)
+        c.pop('crash',None);c.pop('engineWear',None)
         c.pop('wheelBurst',None);c.pop('wheelHeat',None)
         reset_motion(c);c.pop('towRetryAt',None)
         # explosionSeq is monotonic even across repair and respawn.
@@ -869,10 +956,25 @@ class Traffic:
         c.update(hp=0,damage=[100,100,100,100],speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],
                  owner=None,ownerLife=None,seatSlot=None,npc=False,wreckedAt=now,explodedAt=now,explosionSeq=c.get('explosionSeq',0)+1)
         reset_motion(c)
-        # Bounded arcade splash to other cars only, never persistent buildings.
+        # Send one radial kick through the ordinary swept contact solver.
+        # No teleports and no per-fragment physics or networking.
         for other in self.cars.values():
-            if other is not c and other['hp']>0 and math.dist(c['position'],other['position'])<5.5:
-                self.hurt(other,vehicle_zone(other,c['position']),25,now)
+            if other is c or other['hp']<=0 or other.get('towed') or other.get('serviceState'):continue
+            p=other['position'];origin=c['position']
+            distance=math.dist(origin,p)
+            if distance>=5.5:continue
+            dx,dz=p[0]-origin[0],p[2]-origin[2]
+            radius=math.hypot(dx,dz)
+            vx,vz=other.get('contactVelocity') or planar_velocity(other['yaw'],other['speed'],other.get('sideSpeed',0.))
+            zone=record_crash(other,p,other['yaw'],origin,25)
+            self.hurt(other,zone,25,now)
+            if radius<.01 or other.get('constructionMachine'):continue
+            impulse=min(8.,(5.5-distance)*2.4/vehicle_mass(other))
+            if impulse<.2:continue
+            vx+=dx*impulse/radius;vz+=dz*impulse/radius
+            scale=min(1.,MAX_SPEED/max(.01,math.hypot(vx,vz)))
+            other['contactVelocity']=[vx*scale,vz*scale]
+            self.impact_sound(other,p,'metal',impulse,now)
 
     def hit_driver(self,world,c,damage,now):
         if not c.get('npc') or c.get('owner') is not None or c.get('towed') or c.get('driverDefeatedAt') is not None:return False
@@ -926,7 +1028,7 @@ class Traffic:
             if service_contact(c,q,angle,service):
                 shape=service.collision_shape;sw,_,sl=vehicle_dimensions(shape)
                 n=contact_normal(q,angle,service.position,service.yaw,(sw,sl),c,shape)
-                if n is not None:return n,None,{'kind':'service-vehicle'},v,(0.,0.)
+                if n is not None:return n,None,{'kind':'service-vehicle','outline':footprint(service.position,service.yaw,shape)},v,(0.,0.)
         b,s=car_bounds(q,angle,c)
         hit=next((o for o in nearby_collision_volume(static,b,s,.001) if vehicle_solid_intersects(q,angle,o,c)),None)
         if hit is not None:
@@ -949,16 +1051,21 @@ class Traffic:
         material='metal' if other else 'stone'
         if isinstance(hit,dict):
             material='fence' if hit.get('asset')=='construction-fence' else 'metal' if hit.get('kind') in ('service-vehicle','street-furniture') else 'wood' if hit.get('kind')=='tree' or hit.get('doorLeaf') or hit.get('furniture') else 'glass' if hit.get('windowPane') or hit.get('type') in ('glass','window') else 'stone'
-        self.impact_sound(c,q,material,strength,now)
-        if strength<2.8 or now-c['impactAt']<.45:return
+        if strength<2.8 or now-c['impactAt']<.45:
+            self.impact_sound(c,q,material,strength,now)
+            return
         amount=max(1,min(85,round((strength-2.5)*2.1+(strength-2.5)**2*.12)))
         c['impactAt']=now
-        point=[c['position'][0]-n[0]*2.2,c['position'][1]+.7,c['position'][2]-n[1]*2.2]
-        self.hurt(c,vehicle_zone(c,point),amount,now)
+        point=crash_point(c,q,angle,n,other,hit)
+        self.impact_sound(c,point,material,strength,now)
+        zone=record_crash(c,q,angle,point,amount)
+        self.hurt(c,zone,amount,now)
         if other and now-other['impactAt']>=.45:
             other['impactAt']=now
-            self.impact_sound(other,q,'metal',strength,now)
-            self.hurt(other,vehicle_zone(other,c['position']),max(1,round(amount*min(1.25,vehicle_mass(c)/vehicle_mass(other))*.80)),now)
+            self.impact_sound(other,point,'metal',strength,now)
+            received_damage=max(1,round(amount*min(1.25,vehicle_mass(c)/vehicle_mass(other))*.80))
+            zone=record_crash(other,other['position'],other['yaw'],point,received_damage)
+            self.hurt(other,zone,received_damage,now)
         if other and other.get('serviceState') not in ('repairing','departing') and not other.get('towed'):
             # Preserve the impulse calculated from pre-damage velocities,
             # even if hurt() just disabled the recipient's drivetrain.
@@ -1895,6 +2002,8 @@ class Traffic:
                         self.service.depart(world,c,step,static);continue
                 p=c['position'];yaw=c['yaw'];old=c['speed']
                 if self.passive_contact(world,c,step,static,sim_now):continue
+                if 'crash' in c and (c['owner'] is not None or (c['npc'] and not c['parked'])):
+                    engine_wear(c,step,sim_now)
                 if c.get('npc') and c.get('driverFlee') and now>=c.get('driverFleeAt',0.) and not c.get('passPath') and abs(old)<=2.2:
                     exit_p=self.safe_exit(world,c)
                     if exit_p is not None:

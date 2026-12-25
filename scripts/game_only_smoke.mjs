@@ -655,7 +655,7 @@ assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
  assert.ok(game.includes("if(freeState.seat)await freeEdit('stand')"));
  assert.ok(game.includes("else if(freeChairTarget(freeState))await freeEdit('sit')"));
  assert.ok(game.includes('!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition'));
- assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[])'));
+ assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer)'));
 }
 
 assert.ok(ids.includes('free-weather'));
@@ -720,6 +720,31 @@ const independentLookTest=new Function('assert',`
  changeView();assert.equal(first,true);assert.equal(footCameraMode,0);
  `);
 independentLookTest(assert);
+{
+ let wall=null;
+ const orbit=new Function('freeRay',getPart('function cabinCamera(','function freeWalkPoll(')+'return cabinCamera;')(()=>wall);
+ const from={eye:[.1,2,-3],focus:[0,1.5,0],target:[0,1.5,12]};
+ for(const t of [0,.5,1]){
+  const eye=[-.1,3,-7],target=[0,1.5,0];
+  orbit({t,from},[0,1.5,0],eye,target,[],null);
+  assert.ok(eye[2]<-2.9&&target[2]>eye[2],'Seat handoff takes short arc through yaw seam');
+  if(t===0)assert.ok(Math.abs(eye[0]-.1)<1e-6&&Math.abs(eye[1]-2)<1e-6);
+  if(t===1)assert.ok(Math.abs(eye[0]+.1)<1e-6&&Math.abs(eye[1]-3)<1e-6);
+ }
+ const flip={t:.5,from};
+ const prior=[];
+ for(const x of [-.12,.12]){
+  const eye=[x,3,7],target=[0,1.5,0];
+  orbit(flip,[0,1.5,0],eye,target,[],null);
+  assert.ok((target[0]-eye[0])*eye[0]<-3,'Look direction still faces subject in opposite camera handoff');
+  prior.push(eye);
+ }
+ assert.ok(Math.abs(prior[0][0]-prior[1][0])<.1,'No spin when the destination crosses 180 degrees');
+ wall={dist:1.5};
+ const eye=[0,3,-7];
+ orbit({t:.5,from},[0,1.5,0],eye,[0,1.5,0],[],null);
+ assert.ok(Math.hypot(eye[0],eye[1]-1.5,eye[2])<1.4,'Interpolated camera clipped to wall');
+}
 console.log('Vehicle mouse/touch look never modifies steering heading; view switch and pitch clamp verified');
 assert.ok(html.includes('Vinish.dev')&&html.includes('creativecommons.org/licenses/by/4.0/'));
 console.log('Premium vehicle camera anchor and attribution checks passed');

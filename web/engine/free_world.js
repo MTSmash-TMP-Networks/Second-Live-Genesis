@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import layout from './free_world_layout.json';
 import {RoomModels} from './room_customization.js';
 import {VillageView} from './village.js';
+import {wetStreet} from './street_finish.js';
 import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
 import {NatureSurface} from './free_nature.js';
@@ -13,8 +14,54 @@ import {ShotEffects} from './shotfx.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
 import {NpcGaitClient} from './npc_gait_client.js';
-import {resetRoomAvatarPose,applyJumpPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
+import {resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
+// Display-only seat transfer. The multiplayer capsule has already changed
+// ownership. Use the actual seat plus the existing local figure until the
+// separate in-car occupant takes over, never two visible player bodies.
+const transferEase=t=>{t=Math.max(0,Math.min(1,t));return t*t*(3-2*t);};
+export function cabinPose(car,transfer,player){
+ const seat=car?.model?.driver;
+ if(!seat?.position||!car.root.visible||car.model.excavator)return null;
+ const {entering,passenger,outside,t}=transfer,phase=entering?t:1-t;
+ const p=entering?outside:player,base=car.root;
+ const yaw=base.rotation.y,c=Math.cos(yaw),s=Math.sin(yaw);
+ const dx=p.x-base.position.x,dz=p.z-base.position.z;
+ if(Math.hypot(dx,dz)>4.4||Math.abs(p.y-base.position.y)>1.1)return null;
+ const side=Math.sign(dx*c-dz*s)||(passenger?1:-1),approach=transferEase(phase/.40);
+ const seated=transferEase((phase-.35)/.48),through=transferEase((phase-.43)/.44);
+ const actor=passenger?car.passenger:car.driver;
+ const slot=entering&&actor?.userData.vehicleSeatFit;
+ const [x,y,z]=slot?.position||seat.position;
+ const sx=passenger&&!slot?-x:x;
+ const edge=(car.row.width||1.95)*.5+.34;
+ const localX=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*c-dz*s,side*edge,approach),sx,through);
+ const localZ=THREE.MathUtils.lerp(dx*s+dz*c,z,approach);
+ const point=new THREE.Vector3(localX,THREE.MathUtils.lerp(p.y-base.position.y,y,seated),localZ);
+ const incline=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),yaw).slerp(base.quaternion,seated);
+ point.applyQuaternion(incline).add(base.position);
+ const turn=Math.atan2(Math.sin(p.yaw-yaw),Math.cos(p.yaw-yaw))*(1-approach);
+ const reach=transferEase(phase/.3)*(1-transferEase((phase-.55)/.43));
+ if(entering&&actor)actor.visible=false;
+ return {point,yaw:yaw+turn+side*.52*reach,side,seated,reach,passenger,
+  scale:THREE.MathUtils.lerp(1,slot?.scale||seat.scale||.82,seated)};
+}
+// Only LODs with separate authored hinges can be opened. Keep merged
+// shells intact. Reset the rotation after drawing, before collision/damage
+// sampling, and rediscover the hinge only when the streamed model changes.
+export function showCabinDoor(car,transfer,pose){
+ const model=car.model,side=pose.side;
+ if(transfer.model!==model||transfer.side!==side){
+  transfer.side=side;transfer.model=model;
+  transfer.hinge=model.root.getObjectByName(side<0?'door_L':'door_R')||null;
+  transfer.closed=transfer.hinge?.quaternion.clone();
+ }
+ if(transfer.hinge){
+  transfer.hinge.quaternion.copy(transfer.closed);
+  transfer.hinge.rotateY(side*1.04*pose.reach);
+ }
+}
+
 const H=layout.half,Y=layout.height,G=layout.grid;
 const ICE_GATE={x:48,width:2,height:2.65};
 export function freeBounds(block){if(block.bounds){const [b,s]=block.bounds;return {p:b.map((v,i)=>v+s[i]/2),s};}if(block.pose){const {p,extent:e}=block.pose;return {p:[p[0],p[1]+e/2,p[2]],s:[e,e,e]};}return {p:block.cell.map((v,i)=>(v+block.dims[i]/2)*G),s:block.dims.map(v=>v*G)};}
@@ -221,14 +268,14 @@ function textSprite(value,width=1.5,height=.4){
 // Constant palettes and per-view scratch keep sky/weather updates from
 // allocating many THREE.Color/Vector3 objects at 60/120 display fps.
 const SKY_PALETTE={
- topNight:new THREE.Color(0x08142f),topDay:new THREE.Color(0x4e99d5),
- horizonNight:new THREE.Color(0x15233c),horizonDay:new THREE.Color(0xcadfec),
+ topNight:new THREE.Color(0x08142f),topDay:new THREE.Color(0x6691c0),
+ horizonNight:new THREE.Color(0x15233c),horizonDay:new THREE.Color(0xd3dfeb),
  dusk:new THREE.Color(0xf5a06b),
  overcastNight:new THREE.Color(0x142338),overcastDay:new THREE.Color(0x7b8999),
  overcastHorizonNight:new THREE.Color(0x1c2636),overcastHorizonDay:new THREE.Color(0x9da9b3),
  flash:new THREE.Color(0xd5e7ff),horizonFlash:new THREE.Color(0xe0ecff),
  sunDay:new THREE.Color(0xfff4dc),sunDusk:new THREE.Color(0xffa76b),
- hemiNight:new THREE.Color(0x99b3ec),hemiDay:new THREE.Color(0xffffff)
+ hemiNight:new THREE.Color(0x99b3ec),hemiDay:new THREE.Color(0xdce9ff)
 };
 export function freeSkyState(phase){
  const angle=(phase-.25)*Math.PI*2,elevation=Math.sin(angle);
@@ -303,6 +350,12 @@ export function worldViewRange(profile,rain=0,scoped=false){
  if(scoped)return {far:330,fogNear:150-100*wet,fogFar:310-195*wet,radius:345,skyScale:.75,scoped:true};
  return {far:130,fogNear:(profile.fogNear??45)*(1-.42*wet),fogFar:(profile.fogFar??85)*(1-.32*wet),radius:125,skyScale:.27,scoped:false};
 }
+// Three's fog uses view-space depth, just like the camera far plane.
+// Leave a buffer behind the opaque haze. Streaming, shadows, simulation
+// and scoped visibility keep their existing ranges.
+export function worldRenderFar(view){
+ return view.scoped?view.far:Math.min(view.far,Math.ceil(view.fogFar)+6);
+}
 // Stable driving profiles bound expensive visual work without unloading
 // original models, changing world geometry or weakening physics.
 const DRIVING_PROFILES=new WeakMap();
@@ -371,14 +424,25 @@ export class FreeWorldView{
   // otherwise marks it dirty on every render and forces all descendant
   // world matrices (including static buildings) to be multiplied again.
   this.scene.updateMatrix();this.scene.matrixAutoUpdate=false;
-  this.hemi=new THREE.HemisphereLight(0xffffff,0x77876a,1.0);this.sunlight=new THREE.DirectionalLight(0xffffff,2.1);this.moonlight=new THREE.DirectionalLight(0x9bb9ec,.18);
+  this.hemi=new THREE.HemisphereLight(0xffffff,0xa39990,1.0);this.sunlight=new THREE.DirectionalLight(0xffffff,2.1);this.moonlight=new THREE.DirectionalLight(0x9bb9ec,.18);
   this.scene.add(this.hemi,this.sunlight,this.moonlight,this.sunlight.target);
   // A bounded, local sun shadow map instead of shadowing all 300 x 300 m.
   this.sunlight.castShadow=true;this.sunlight.shadow.mapSize.set(1024,1024);this.sunlight.shadow.autoUpdate=false;this.sunlight.shadow.needsUpdate=true;this.lastSunShadow=-Infinity;this.sunShadowCenter=null;this.sunShadowDirection=null;
   Object.assign(this.sunlight.shadow.camera,{left:-38,right:38,top:38,bottom:-38,near:5,far:180});
   this.sunlight.shadow.camera.updateProjectionMatrix();this.sunlight.shadow.normalBias=.06;this.sunlight.shadow.bias=-.0002;
-  this.sky=new THREE.Group();this.scene.add(this.sky);
-  const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,toneMapped:false,uniforms:{top:{value:new THREE.Color(0x448cca)},horizon:{value:new THREE.Color(0xd8e9f5)}},vertexShader:'varying vec3 vDir; void main(){vDir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',fragmentShader:'varying vec3 vDir;uniform vec3 top;uniform vec3 horizon;void main(){float t=pow(clamp(normalize(vDir).y,0.,1.),0.45);gl_FragColor=vec4(mix(horizon,top,t),1.);}' });
+  this.sky=new THREE.Group();this.scene.add(this.sky);this.scene.worldSky=this.sky;
+  const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,toneMapped:false,uniforms:{solar:{value:new THREE.Vector3()},glow:{value:0},top:{value:new THREE.Color(0x448cca)},horizon:{value:new THREE.Color(0xd8e9f5)}},vertexShader:'varying vec3 vDir; void main(){vDir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',fragmentShader:`
+   varying vec3 vDir;
+   uniform vec3 top,horizon,solar;
+   uniform float glow;
+   void main(){
+    vec3 ray=normalize(vDir);
+    float t=pow(clamp(ray.y,0.,1.),.58)*smoothstep(.085,.42,ray.y);
+    float halo=max(dot(ray,solar),0.);
+    vec3 sky=mix(horizon,top,t)+vec3(1.,.79,.57)*glow*(.21*pow(halo,12.)+.56*pow(halo,350.));
+    gl_FragColor=vec4(sky,1.);
+    #include <colorspace_fragment>
+   }` });
   const dome=new THREE.Mesh(new THREE.SphereGeometry(420,32,20),skyMat);dome.renderOrder=-10;this.sky.add(dome);this.skyMat=skyMat;
   this.sun=new THREE.Mesh(new THREE.SphereGeometry(7,24,16),new THREE.MeshBasicMaterial({color:0xffdf99,toneMapped:false,fog:false,depthWrite:false}));
   this.moon=new THREE.Mesh(new THREE.SphereGeometry(4.5,24,16),new THREE.MeshBasicMaterial({color:0xe3eaff,toneMapped:false,fog:false,depthWrite:false}));this.sun.renderOrder=this.moon.renderOrder=-9;this.sky.add(this.sun,this.moon);
@@ -479,7 +543,39 @@ export class FreeWorldView{
     const timer=setTimeout(()=>{signal?.removeEventListener('abort',cancel);resolve();},80);signal?.addEventListener('abort',cancel,{once:true});
    });
   }
-  aborted();this.updateSky(performance.now(),player,false);this.traffic.step(0,player,null,true,this.trafficNight,performance.now(),false);this.step(0,player,null,false);
+  aborted();this.updateSky(performance.now(),player,false);
+  this.traffic.step(0,player,null,true,this.trafficNight,performance.now(),false);
+  // A cabin is a separate skinned actor. Let the closest occupants join
+  // the existing shader warm-up, instead of compiling their hair, skin and
+  // clothing together during the first turn in traffic. Keep loading bounded
+  // and cancellable. Distant or slow actors keep the normal streaming path.
+  const cabins=[...this.traffic.cars.values()].filter(a=>a.driver||a.passenger)
+   .filter(a=>distance(a)<=30).sort((a,b)=>distance(a)-distance(b))
+   .flatMap(a=>[a.driver,a.passenger]).filter(Boolean).slice(0,3);
+  if(cabins.length){
+   const until=performance.now()+6000;
+   for(const [i,g] of cabins.entries()){
+    if(performance.now()>=until)break;
+    aborted();
+    const u=g.userData;
+    if(u.disposed||u.realistic||u.realisticStatus==='fallback')continue;
+    onProgress({phase:'Fahrzeuginsassen werden vorbereitet',detail:(i+1)+' / '+cabins.length,ratio:i/cabins.length});
+    if(u.realisticStatus!=='loading')prepareRealistic(g,u.character,CHARACTER_OPTIONS);
+    while(u.realisticStatus==='loading'&&!u.disposed&&performance.now()<until){
+     await new Promise(resolve=>setTimeout(resolve,30));aborted();
+    }
+   }
+   // Seat fitting is sliced over frames. A partially fitted driver is
+   // invisible to the six-direction shader pass, even with its GLB ready.
+   const fitUntil=Math.min(until,performance.now()+500);
+   do{
+    for(const a of this.traffic.cars.values())if(a.driver||a.passenger)a.visualAt=-Infinity;
+    this.traffic.step(0,player,null,true,this.trafficNight,performance.now(),false);
+    if(!cabins.some(({userData:u})=>u.realistic?.pivot&&u.vehicleSeatFit?.rig!==u.realistic))break;
+    await new Promise(resolve=>setTimeout(resolve,10));aborted();
+   }while(performance.now()<fitUntil);
+  }
+  this.step(0,player,null,false);
  }
  async prepareResidentGraphics(position,prepare){
   // World membership and actor identity are not changed by warm-up. Temporarily
@@ -532,11 +628,13 @@ export class FreeWorldView{
   top.lerp(cloudTop,overcast).lerp(SKY_PALETTE.flash,weather.flash*.21);
   horizon.lerp(cloudHorizon,overcast).lerp(SKY_PALETTE.horizonFlash,weather.flash*.18);
   const view=worldViewRange(this.performance,weather.rain,scoped);
-  this.viewRange=view;this.scene.userData.worldViewFar=view.far;
+  const renderFar=worldRenderFar(view);
+  this.viewRange=view;this.scene.userData.worldViewFar=renderFar;
   this.scene.fog.near=view.fogNear;this.scene.fog.far=view.fogFar;
   // Scale the sky as a unit so the sun, moon and cloud angular sizes stay
   // unchanged and inside the shorter camera far plane.
-  this.sky.scale.setScalar(view.skyScale);
+  this.sky.scale.setScalar(Math.min(view.skyScale,(renderFar-8)/420));
+  this.skyMat.uniforms.solar.value.copy(d);this.skyMat.uniforms.glow.value=s.day*(1-overcast);
   this.skyMat.uniforms.top.value.copy(top);this.skyMat.uniforms.horizon.value.copy(horizon);this.scene.background.copy(horizon);this.scene.fog.color.copy(horizon);
   // Keep the sun's shader layout stable: toggling castShadow invalidates
   // material programs across the whole visible town. Fade shadow strength
@@ -559,14 +657,16 @@ export class FreeWorldView{
    (this.sunShadowDirection??=new THREE.Vector3()).copy(d);
   }
   this.scene.userData.worldShadowPending=!!shadow.needsUpdate;
-  this.sunlight.position.copy(this.sunlight.target.position).addScaledVector(d,95);this.sunlight.color.copy(SKY_PALETTE.sunDay).lerp(SKY_PALETTE.sunDusk,s.twilight*.75);this.sunlight.intensity=2.1*Math.max(0,d.y)**.45*(1-.78*weather.cloud)*(1-.25*weather.storm);
+  this.sunlight.position.copy(this.sunlight.target.position).addScaledVector(d,95);this.sunlight.color.copy(SKY_PALETTE.sunDay).lerp(SKY_PALETTE.sunDusk,s.twilight*.75);this.sunlight.intensity=2.48*Math.max(0,d.y)**.45*(1-.78*weather.cloud)*(1-.25*weather.storm);
   this.moonlight.position.copy(d).multiplyScalar(-150);this.moonlight.intensity=.22*s.night*(1-.7*weather.cloud);
-  this.hemi.color.copy(SKY_PALETTE.hemiNight).lerp(SKY_PALETTE.hemiDay,s.day);this.hemi.intensity=(.20+1.6*s.day)*(1-.38*weather.cloud-.20*weather.storm)+weather.flash*.9;
+  this.hemi.color.copy(SKY_PALETTE.hemiNight).lerp(SKY_PALETTE.hemiDay,s.day);this.hemi.intensity=(.20+1.68*s.day)*(1-.38*weather.cloud-.20*weather.storm)+weather.flash*.9;
   const darkness=Math.max(s.night,weather.storm*.72);
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;
   this.village.forest.update(player,this.performance,now,view.radius);
   this.village.updateRange(player,view.radius);
+  wetStreet(this.village.roads.materials.street,weather.rain);
+  for(const glass of this.village.windowGlass)glass.envMapIntensity=.06+.48*s.day*(1-overcast);
   this.village.roads.setNight(darkness,player,8);
   this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),6);
   return phase;
@@ -773,7 +873,7 @@ export class FreeWorldView{
   if(key===a.shadowKey)return;
   a.shadowKey=key;g.traverse(o=>{if(o.isMesh){o.castShadow=shadow&&!(Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent);o.receiveShadow=shadow;}});
  }
- step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[]){
+ step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[],transfer=null){
   this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
   for(const {row,size} of this.models.physicsModels()){const a=row.rotation*Math.PI/360;this.models.drawBody(row.id,{p:[row.x,row.y+Math.max(.015,size[1]*row.extent)/2,row.z],q:[0,Math.sin(a),0,Math.cos(a)]},row.hp);}
   const now=performance.now(),t=1-Math.exp(-dt*12);this.preparePeerDetails(player,now);
@@ -917,8 +1017,18 @@ export class FreeWorldView{
   }
   this.npcGait?.flush(now);
   this.poseStats={updated:poseCount,deferred:poseDeferred,ms:poseMs,budget:poseBudget};
-  if(third&&profile){
+  const car=transfer&&profile&&this.traffic.cars.get(transfer.id);
+  const cabin=car&&cabinPose(car,transfer,player);
+  if(cabin){
    if(!this.local)this.local=this.avatar(profile);
+   const g=this.local;
+   g.visible=true;g.position.copy(cabin.point);g.rotation.y=cabin.yaw;g.scale.setScalar(cabin.scale);
+   resetRoomAvatarPose(g);animateCharacter(g,dt,cabin.reach>0&&cabin.seated<.12,'walk');
+   applyCabinPose(g,cabin);updateRoomAvatarProp(g,models,null);syncAvatarWounds(g,wounds);
+   showCabinDoor(car,transfer,cabin);
+  }else if(third&&profile){
+   if(!this.local)this.local=this.avatar(profile);
+   this.local.scale.setScalar(1);
    this.local.visible=true;const moving=Math.hypot(this.local.position.x-player.x,this.local.position.z-player.z)>.005;
    this.local.position.set(player.x,player.y,player.z);this.local.rotation.y=seat?.yaw??player.yaw;
    resetRoomAvatarPose(this.local);animateCharacter(this.local,dt,!seat&&moving,player.stance);
