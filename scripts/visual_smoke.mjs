@@ -1252,6 +1252,14 @@ console.log('Country roads, terrain-following meshes, junction markings and wet 
 import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,hospitalShellPart,serviceClearances,serviceDamageZones,towedVehiclePose,TrafficSignalView,servicePartReplaced} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
+ // World entry builds the taxi stand before loading the vehicle models.
+ const parking={position:[8,.085,6],yaw:Math.PI/2,ground:0,size:[4,.074,6],bounds:[[4,0,4],[7,.074,4]]};
+ traffic.syncParking(parking);
+ const labels=traffic.parking.getObjectByName('Taxi parking markings').children.filter(o=>o.material.map);
+ assert.equal(labels.length,2,'both faces of the taxi stand must be labelled');
+ assert.equal(labels[0].material,labels[1].material);
+ traffic.syncParking(null);traffic.syncParking(parking);
+ assert.ok(traffic.parking.getObjectByName('Taxi parking markings').children.some(o=>o.material===labels[0].material));
  const row={id:'car-test',kind:'taxi',color:'#efbd28',position:[0,0,0],yaw:0,speed:4,steer:.5,brake:true,indicator:1,npc:true,driverSlot:null,avatar:null};
  assert.ok(vehicleBlocked([row],0,0,0));assert.ok(!vehicleBlocked([row],4,0,0));
  assert.equal(nearestVehicle([row],{x:2,y:0,z:0}).id,row.id);

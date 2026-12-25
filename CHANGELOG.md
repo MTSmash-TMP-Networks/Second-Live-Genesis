@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.3
+
+- Fix the `taxiLabelMaterial is not defined` error when the workshop taxi stand loads before the first vehicle. The roof and parking signs share one lazily initialized label material.
+- Exercise the parking sign during world loading and verify both sign faces survive parking removal and recreation.
+
 ## 0.16.2
 
 - Filter traffic and pedestrian contacts by current position, reuse exact chassis projections, and avoid repeated obstacle tests. Reuse suspension coefficients and wheel rotation terms while retaining the existing substeps, road grip and collision response.
