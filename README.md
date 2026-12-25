@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.0 · Fahrzeugschäden, Straßenbild und Bewegung**
+**V0.16.1 · Wetter, Fahrbahn und Figurenverhalten**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,22 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.1
+
+Die Free World wechselt innerhalb von **16 echten Minuten** von heiterem Wetter über Regen und Gewitter zu einer Kaltfront mit Schneeregen und Schnee. Danach taut der Schnee und die Fahrbahn trocknet. Die Schneemenge variiert von Durchlauf zu Durchlauf. Die Temperatur steht neben dem Wetter. Alle Spieler erleben dieselbe Wetterlage, auch nach einem späten Beitritt oder einer gemeinsamen Schlafabstimmung.
+
+- Bei Regen werfen die Reifen Wasser auf. Der Sprühnebel nimmt mit Geschwindigkeit und Nässe zu und bleibt nach dem Schauer noch kurz sichtbar. Auf Schnee wirbeln die Räder Pulver auf und hinterlassen verdichtete Spuren.
+- Bei Nässe und Schnee verlieren die Reifen Haftung. Plane mehr Bremsweg ein. Der Verkehr fährt langsamer, hält mehr Abstand und achtet früher auf querende Fußgänger.
+- Fußgänger suchen früher Schutz, bleiben länger im Gebäude und gehen bei Schnee vorsichtiger. In der Nähe sieht man kurze Blicke, ruhige Atembewegungen und eine andere Haltung bei Kälte und Regen. Die eigene Figur passt Schritttempo und Haltung ebenfalls an.
+- Die Schneedecke ist eine optische Schicht auf dem Gelände, auf Straßen, Wegen, Baumkronen und geeigneten Dorfdächern. Die Bodenzustände gelten für die gesamte Welt. Einzelne Verwehungen und lokale Schneehöhen werden nicht simuliert.
+
+Für reproduzierbare Fahrten akzeptieren die vorhandenen Testprogramme die Optionen `--weather=clear`, `--weather=rain` und `--weather=snow`. Beispiel für eine Installation mit gebautem Browserpaket und Originalmodellen
+
+```sh
+python3 scripts/world_tick_benchmark.py --frames 300 --clustered --weather=snow
+node scripts/world_render_benchmark.mjs --drive --weather=rain
+```
 
 ## Neu in 0.16.0
 

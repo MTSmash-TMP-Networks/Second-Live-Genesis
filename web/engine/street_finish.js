@@ -140,3 +140,32 @@ export function roadPaint(){
  }
  return new THREE.MeshStandardMaterial({map:markings,roughness:.83});
 }
+
+// Keep the existing map, shadows, damage masks and draw batches. Snow is
+// part of the lit albedo, never a second transparent plane above the road.
+export function snowSurface(material,cover,kind='ground'){
+ const before=material.onBeforeCompile,key=material.customProgramCacheKey();
+ const distribution=kind==='street'?`
+   float tirePack=.72+.25*(sampledDiffuseColor.a-.5);
+   #ifdef USE_COLOR
+    tirePack*=.57+.43*smoothstep(.84,1.,vColor.g);
+   #endif
+   snowLayer*=tirePack;`:kind==='leaf'?`
+   snowLayer*=.34+.42*abs(snowUp);`:`
+   snowLayer*=smoothstep(.15,.83,snowUp);`;
+ material.onBeforeCompile=function(shader,renderer){
+  before.call(this,shader,renderer);
+  shader.uniforms.surfaceSnow=cover;
+  shader.fragmentShader='uniform float surfaceSnow;\n'+shader.fragmentShader
+   .replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+   if(surfaceSnow>.001){
+    float snowUp=dot(normal,viewMatrix[1].xyz);
+    float grain=clamp(dot(diffuseColor.rgb,vec3(.75,1.5,.75)),0.,1.);
+    float snowLayer=smoothstep(.0,.97,surfaceSnow*(.87+.28*grain));
+    ${distribution}
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.75,.83,.91)*(.82+.18*grain),snowLayer);
+    roughnessFactor=mix(roughnessFactor,.88,snowLayer);
+   }`);
+ };
+ material.customProgramCacheKey=()=>key+'-snow-'+kind;
+}

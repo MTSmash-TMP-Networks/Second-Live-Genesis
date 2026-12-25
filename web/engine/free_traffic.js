@@ -1376,6 +1376,8 @@ const vehicleParticleFragment=`
   float d=length(p);
   float edge=1.0-smoothstep(.12,1.06,d+.58*wave);
   float a=vOpacity*outer*edge*(.86-.48*wave);
+  // Only wheel mist intersects the pavement along its lower edge.
+  if(vSeed<0.0)a*=1.0-smoothstep(.32,.68,p.y);
   if(a<0.008)discard;
   vec3 tint=vTint*(1.0-.36*wave-.22*p.y);
   tint+=vec3(.86,.64,.31)*fiery*(1.0-smoothstep(.01,.58,d+wave*.3));
@@ -2462,6 +2464,10 @@ function removeVehicleContactShadow(shadow){
 // never infers a skid from steering keys or brake lamps.
 const TIRE_HARD=new Set(['asphalt','street','paving','yard','parking']);
 const TIRE_LOOSE=new Set(['grass','dirt','gravel','path']);
+const PACKED_SNOW=new THREE.Color(0x536579);
+// Share the existing tire particle draw call. Traffic cannot displace the
+// player's wake, even if a whole queue starts moving at once.
+const DRY_SLOTS=256,DRIVER_SPRAY=160,TRAFFIC_SPRAY=VEHICLE_PARTICLES-DRY_SLOTS-DRIVER_SPRAY;
 const TRACK_LIFT={asphalt:.106,street:.032,paving:.086,yard:.066,parking:.096,gravel:.089,dirt:.080,path:.024,grass:.018};
 const TRACK_TINT={
  asphalt:new THREE.Color(0x191918),street:new THREE.Color(0x191918),
@@ -2498,34 +2504,44 @@ export class BrakeTrails{
  constructor(scene,capacity=2048,turbulence=null){
   this.turbulence=turbulence;this.scene=scene;this.capacity=capacity;this.cursor=0;this.count=0;this.samples=new Map();
   this.positions=new Float32Array(capacity*18);this.colors=new Float32Array(capacity*24);
-  this.uvs=new Float32Array(capacity*12);this.birth=new Float32Array(capacity*6);this.clock={value:0};
+  this.uvs=new Float32Array(capacity*12);this.birth=new Float32Array(capacity*6);this.clock={value:0};this.snowCover={value:0};
   this.geometry=new THREE.BufferGeometry();
   for(const [name,arr,size] of [['position',this.positions,3],['color',this.colors,4],['uv',this.uvs,2],['trackBirth',this.birth,1]])this.geometry.setAttribute(name,new THREE.BufferAttribute(arr,size).setUsage(THREE.DynamicDrawUsage));
   this.geometry.setDrawRange(0,0);this.texture=trackTexture();
   this.material=new THREE.MeshBasicMaterial({color:0xffffff,map:this.texture,vertexColors:true,transparent:true,opacity:.76,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3});
   this.material.onBeforeCompile=shader=>{
-   shader.uniforms.trackClock=this.clock;
+   shader.uniforms.trackClock=this.clock;shader.uniforms.trackSnow=this.snowCover;
    shader.vertexShader='attribute float trackBirth; varying float vTrackBirth;\n'+shader.vertexShader;
    shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvTrackBirth=trackBirth;');
-   shader.fragmentShader='uniform float trackClock; varying float vTrackBirth;\n'+shader.fragmentShader;
-   shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>','#include <color_fragment>\ndiffuseColor.a *= 1.0-smoothstep(24.0,45.0,trackClock-vTrackBirth); if(diffuseColor.a<0.008)discard;');
+   shader.fragmentShader='uniform float trackClock,trackSnow; varying float vTrackBirth;\n'+shader.fragmentShader;
+   // Negative birth times tag packed snow, which fills in more quickly
+   // than rubber marks and disappears with the ground cover.
+   shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+    bool snowMark=vTrackBirth<0.0;
+    float age=trackClock-(snowMark?-1.0-vTrackBirth:vTrackBirth);
+    diffuseColor.a*=snowMark?smoothstep(0.0,.22,trackSnow)*(1.0-smoothstep(8.0,22.0,age)):1.0-smoothstep(24.0,45.0,age);
+    if(diffuseColor.a<0.008)discard;`);
   };
   this.mesh=new THREE.Mesh(this.geometry,this.material);this.mesh.name='Pooled textured tire tracks';this.mesh.frustumCulled=false;this.mesh.renderOrder=2;this.mesh.userData.noImpact=true;scene.add(this.mesh);
-  this.particles=null;this.particleCursor=0;this.particlePool=Array.from({length:256},()=>({age:99,life:0}));
+  this.particles=null;this.particleCursor=0;this.particlePool=Array.from({length:DRY_SLOTS},()=>({age:99,life:0}));
+  this.sprayPool=[];this.driverCursor=0;this.trafficCursor=0;this.sprayUntil=0;
  }
- emit(a,b,terrain,width,strength,surface='asphalt'){
+ emit(a,b,terrain,width,strength,surface='asphalt',snow=false){
   const dx=b[0]-a[0],dz=b[1]-a[1],length=Math.hypot(dx,dz);
   if(length<.025||length>3.5||!TRACK_TINT[surface])return false;
   const nx=-dz/length*width/2,nz=dx/length*width/2;
   const corners=[[a[0]+nx,a[1]+nz],[a[0]-nx,a[1]-nz],[b[0]+nx,b[1]+nz],[b[0]-nx,b[1]-nz]];
-  if(corners.some(([x,z])=>terrainWater(terrain,x,z)>terrainHeight(terrain,x,z)+.025))return false;
+  for(const p of corners){
+   p[2]=terrainHeight(terrain,p[0],p[1]);
+   if(terrainWater(terrain,p[0],p[1])>p[2]+.025)return false;
+  }
   const slot=this.cursor++%this.capacity;let offset=slot*18,rgba=slot*24,uv=slot*12,birth=slot*6;
-  const alpha=bounded(strength,.04,1.),tint=TRACK_TINT[surface],soil=TIRE_LOOSE.has(surface),u0=soil?.52:.02,u1=soil?.98:.48;
+  const alpha=bounded(strength,.04,1.),tint=snow?PACKED_SNOW:TRACK_TINT[surface],soil=snow||TIRE_LOOSE.has(surface),u0=soil?.52:.02,u1=soil?.98:.48;
   const v0=(a[0]*.37+a[1]*.29)%1,v1=v0+length/.55;
   for(const i of [0,1,2,2,1,3]){
-   const [x,z]=corners[i];this.positions[offset++]=x;this.positions[offset++]=terrainHeight(terrain,x,z)+TRACK_LIFT[surface];this.positions[offset++]=z;
+   const [x,z,y]=corners[i];this.positions[offset++]=x;this.positions[offset++]=y+TRACK_LIFT[surface];this.positions[offset++]=z;
    this.colors[rgba++]=tint.r;this.colors[rgba++]=tint.g;this.colors[rgba++]=tint.b;this.colors[rgba++]=alpha;
-   this.uvs[uv++]=i%2?u1:u0;this.uvs[uv++]=i<2?v0:v1;this.birth[birth++]=this.clock.value;
+   this.uvs[uv++]=i%2?u1:u0;this.uvs[uv++]=i<2?v0:v1;this.birth[birth++]=snow?-1-this.clock.value:this.clock.value;
   }
   this.count=Math.min(this.capacity,this.count+1);this.geometry.setDrawRange(0,this.count*6);
   for(const [name,size] of [['position',18],['color',24],['uv',12],['trackBirth',6]]){
@@ -2550,8 +2566,34 @@ export class BrakeTrails{
   const points=tireContactPoints(row,root);
   for(const slot of slots)for(let i=0;i<8;i++)this.particle(points[slot],terrain,'asphalt',1.,root,row.speed||0,false,true);
  }
- advance(dt){
-  dt=bounded(dt,0,.1);this.clock.value+=dt;
+ spray(point,ground,yaw,wheel,speed,lag,force,amount,powder,wind,night,own,drops){
+  this.particles??=vehicleParticleBatch(this.scene,false,this.turbulence);
+  const c=Math.cos(yaw),s=Math.sin(yaw),side=wheel%2?1:-1,dir=speed<0?-1:1;
+  // Emit along the distance travelled since the last visual update. Once
+  // released the wake stays in world space, including through turns.
+  const trail=speed*lag+dir*.08,light=1-.56*night;
+  drops=drops&&fxNoise((own?this.driverCursor:this.trafficCursor)+71)<.52;
+  for(let j=0;j<(drops?2:1);j++){
+   const seq=own?this.driverCursor++:this.trafficCursor++;
+   const slot=own?seq%DRIVER_SPRAY:DRIVER_SPRAY+seq%TRAFFIC_SPRAY;
+   const p=this.sprayPool[slot]??={},seed=seq*11+wheel;
+   const drop=j===1,spread=side*(.35+fxNoise(seed)*(drop?2.15:1.15))*(.45+force);
+   const back=dir*(.55+fxNoise(seed+1)*2.1)*(.5+force)*(drop?1.55:1);
+   p.born=this.clock.value;p.seed=(drop?1:-1)*(1+seed%8192);p.drop=drop;p.powder=powder;
+   p.x=point[0]+s*trail+c*side*.05;p.z=point[1]+c*trail-s*side*.05;
+   p.size=drop?(powder?.046:.022)+fxNoise(seed+4)*.022:(.58+.27*fxNoise(seed+4))*(.64+.42*force);
+   p.y=ground+(drop?.16:.085+.32*p.size);
+   p.vx=s*back+c*spread+wind*(drop?.12:.72);p.vz=c*back-s*spread;
+   p.vy=(drop?1.3+fxNoise(seed+2)*2:.78+fxNoise(seed+2)*.67)*(.45+.65*force);
+   p.life=drop?2*p.vy/9.81:(powder?.49:.38)+fxNoise(seed+3)*.28;
+   p.expand=(powder?1.05:1.35)*(.45+.65*force);
+   // Less dense performance profiles retain a visible mist behind the tires.
+   p.alpha=amount*(drop?.67:powder?.36:.30);p.light=light*(drop?1:powder?.94:.89);
+   this.sprayUntil=Math.max(this.sprayUntil,this.clock.value+p.life);
+  }
+ }
+ advance(dt,weather=null){
+  dt=bounded(dt,0,.1);this.clock.value+=dt;this.snowCover.value=weather?.cover||0;
   if(!this.particles)return;
   const batch=this.particles,prior=batch.count;batch.count=0;
   batch.material.uniforms.rise.value=this.clock.value*.18%1;
@@ -2563,50 +2605,84 @@ export class BrakeTrails{
    const alpha=(p.rubber?.95:p.spark?.95:p.dust?.30:.40)*p.strength*(1-f)**1.55;
    fxParticle(batch,p.x,p.y,p.z,p.spark||p.rubber?p.size:p.size+f*(p.dust?1.05:1.35),alpha,...p.tint,p.seed);
   }
+  if(this.clock.value<this.sprayUntil)for(const p of this.sprayPool){
+   if(!p)continue;
+   const t=this.clock.value-p.born;if(t>=p.life)continue;
+   const f=t/p.life,k=p.light;
+   const y=p.y+t*(p.vy-(p.drop?4.905*t:0)),size=p.drop?p.size:p.size+p.expand*f;
+   const alpha=p.alpha*(1-f)*(p.drop?1+f:1-.56*f);
+   fxParticle(batch,p.x+p.vx*t,y,p.z+p.vz*t,size,alpha,k*(p.powder?.93:.79),k*(p.powder?.97:.91),k,p.seed);
+  }
   if(!batch.count&&!prior)return;
   batch.geometry.setDrawRange(0,batch.count);batch.points.visible=batch.count>0;
   if(batch.count)for(const attr of Object.values(batch.attrs)){attr.clearUpdateRanges();attr.addUpdateRange(0,batch.count*attr.itemSize);attr.needsUpdate=true;}
  }
- step(row,root,terrain,speed,dt=0){
-  if(excavatorRow(row)||row.towed||row.airborne||!Array.isArray(row.wheelSkid)||row.wheelSkid.length!==4||
+ step(row,root,terrain,speed,dt=0,view=null,distance=0,own=false,night=0){
+  if(excavatorRow(row)||row.towed||row.airborne||
      ['sinking','submerged','flooded','exploded'].includes(row.condition)||row.hp===0){this.samples.delete(row.id);return;}
-  const v=Math.abs(speed),surfaces=row.wheelSurface||Array(4).fill(row.skidRoad===true?'asphalt':null);
-  if(!surfaces.some((surface,i)=>TIRE_HARD.has(surface)&&row.wheelBurst?.[i]&&v>2.||TIRE_LOOSE.has(surface)&&v>1.2||
-     (TIRE_HARD.has(surface)||TIRE_LOOSE.has(surface))&&Math.max(row.wheelSkid[i]||0,row.wheelSpin?.[i]||0)>.10)){
+  const v=Math.abs(speed),weather=view?.weather,low=view?.performance?.reflections===false;
+  const radius=low?32:52,near=own?1:bounded((radius-distance)/(.70*radius),0,1);
+  const cover=weather?.cover||0,frost=Math.max(cover,.22*(weather?.snow||0));
+  const wet=Math.max(weather?.wetness||0,.62*(weather?.rain||0))*(1-cover);
+  const moisture=bounded(wet+frost,0,1),rolling=v>.55&&moisture>.025&&near>0;
+  // AI cars may omit the detailed wheel simulation. Only their weather
+  // wake may default to pavement. Never infer a skid from speed.
+  const detailed=Array.isArray(row.wheelSkid)&&row.wheelSkid.length===4;
+  if(!detailed&&!rolling){this.samples.delete(row.id);return;}
+  const sheltered=rolling&&view?.weatherShelter?.height(root.position.x,root.position.z)>root.position.y+1.35;
+  const exposed=rolling&&!sheltered,packed=exposed&&cover>.1;
+  const surfaces=row.wheelSurface||Array(4).fill(row.skidRoad===true||exposed?'asphalt':null);
+  if(!exposed&&(!detailed||!surfaces.some((surface,i)=>TIRE_HARD.has(surface)&&row.wheelBurst?.[i]&&v>2.||TIRE_LOOSE.has(surface)&&v>1.2||
+     (TIRE_HARD.has(surface)||TIRE_LOOSE.has(surface))&&Math.max(row.wheelSkid[i]||0,row.wheelSpin?.[i]||0)>.10))){
    this.samples.delete(row.id);return;
   }
   const points=tireContactPoints(row,root),[w]=vehicleSize(row),width=bounded(w*.105,.16,.28);
   const old=this.samples.get(row.id),same=old&&old.spawn===row.spawnSeq;
-  const active=[],strength=[],stamped=[],emission=[];
+  const active=[],strength=[],stamped=[],emission=[],sprayCarry=exposed?[]:null;
   for(let i=0;i<4;i++){
    const surface=surfaces[i],hard=TIRE_HARD.has(surface),loose=TIRE_LOOSE.has(surface);
-   const p=points[i],contact=row.wheelContact?.[i]!==false&&(hard||loose)&&terrainWater(terrain,p[0],p[1])<=terrainHeight(terrain,p[0],p[1])+.025;
-   const skid=contact?bounded(Number(row.wheelSkid[i])||0,0,1):0,spin=contact?bounded(Number(row.wheelSpin?.[i])||0,0,1):0;
+   const p=points[i],ground=terrainHeight(terrain,p[0],p[1]);
+   const contact=row.wheelContact?.[i]!==false&&(hard||loose)&&terrainWater(terrain,p[0],p[1])<=ground+.025;
+   const skid=contact?bounded(Number(row.wheelSkid?.[i])||0,0,1):0,spin=contact?bounded(Number(row.wheelSpin?.[i])||0,0,1):0;
+   const trailing=(i>=2)===(speed>=0);
+   if(exposed&&contact&&dt>0&&v>1.4){
+    const force=bounded((v-1.4)/19+.31*Math.max(skid,spin),0,1);
+    const amount=near*Math.sqrt(moisture*force)*(loose&&!packed?.63:1);
+    const rate=(trailing?58:21)*amount*(low?(own?.79:.58):1)*(own?1:.57);
+    const carry=(same?old.sprayCarry?.[i]:null)??(i*.37%1);
+    const n=carry+dt*rate;sprayCarry[i]=n%1;
+    for(let j=0;j<Math.min(4,Math.floor(n));j++){
+     this.spray(p,ground,root.rotation.y,i,speed,(sprayCarry[i]+j)/rate,force,amount*(low?1.38:1),
+      frost>wet,weather.wind||0,night,own,!low&&(own||distance<19));
+    }
+   }
    // Soft ground receives a light rolling impression, not black rubber.
    const imprint=loose&&v>1.2?bounded(v/18,.10,surface==='grass'?.24:.38):0;
    const bare=!!row.wheelBurst?.[i],power=bare?0:Math.max(skid,spin);
-   strength[i]=hard?power:Math.max(imprint,power*.85);
+   // Stamp one pair of grooves on snow, avoiding double-darkening when
+   // the rear tires follow the fronts. Locked wheels dig a darker track.
+   strength[i]=packed?(trailing?.62*cover+.38*power:.35*power):hard?power:Math.max(imprint,power*.85);
    active[i]=contact&&strength[i]>=.10;
    stamped[i]=false;emission[i]=0;
-   const continuous=same&&old.active[i]&&old.surfaces[i]===surface;
+   const continuous=same&&old.packed===packed&&old.active[i]&&old.surfaces[i]===surface;
    if(active[i]&&continuous){
     const from=old.points[i],distance=Math.hypot(p[0]-from[0],p[1]-from[1]);
     stamped[i]=old.stamped[i]&&distance<.28;
-    if(distance<.20)points[i]=from;
-    else if(distance<=3.5)this.emit(from,p,terrain,width,(old.strength[i]+strength[i])*.5,surface);
+    if(distance<(packed?(own?.28:.78):.20))points[i]=from;
+    else if(distance<=3.5)this.emit(from,p,terrain,width,(old.strength[i]+strength[i])*.5,surface,packed);
    }
    // A stationary driven wheel can leave a small burnout patch, once
    // per contact episode. Never stack a new black rectangle each frame.
    if(active[i]&&spin>.18&&v<1.2&&!stamped[i]){
     const yaw=root.rotation.y,dx=Math.sin(yaw)*.16,dz=Math.cos(yaw)*.16;
-    stamped[i]=this.emit([p[0]+dx,p[1]+dz],[p[0]-dx,p[1]-dz],terrain,width,power,surface);
+    stamped[i]=this.emit([p[0]+dx,p[1]+dz],[p[0]-dx,p[1]-dz],terrain,width,power,surface,packed);
    }
    if(dt>0&&contact&&bare&&hard&&v>2.){
     const n=(same?old.emission[i]:0)+dt*12*bounded(v/10,.25,1.);
     emission[i]=n-Math.floor(n);
     for(let j=0;j<Math.min(2,Math.floor(n));j++)this.particle(p,terrain,surface,.85,root,speed,true);
    }else if(dt>0&&contact){
-    const intensity=hard?power:Math.max(power,Math.min(.48,v/25));
+    const intensity=(hard?power:Math.max(power,Math.min(.48,v/25)))*(sheltered?1:1-.96*moisture);
     if(intensity>.12){
      const n=(same?old.emission[i]:0)+dt*(hard?14:18)*intensity;
      const count=Math.min(3,Math.floor(n));emission[i]=n-Math.floor(n);
@@ -2614,7 +2690,7 @@ export class BrakeTrails{
     }
    }
   }
-  if(active.some(Boolean)||emission.some(Boolean))this.samples.set(row.id,{points,active,strength,surfaces,stamped,emission,spawn:row.spawnSeq});
+  if(active.some(Boolean)||emission.some(Boolean)||sprayCarry?.length)this.samples.set(row.id,{points,active,strength,surfaces,stamped,emission,packed,sprayCarry,spawn:row.spawnSeq});
   else this.samples.delete(row.id);
  }
  forget(id){this.samples.delete(id);}
@@ -2975,7 +3051,11 @@ export class TrafficView{
     if(!v.contactShadow){v.contactShadow=makeVehicleContactShadow(v.row.width||2.5,v.row.length||6.6);this.scene.add(v.contactShadow.mesh);}
     updateVehicleContactShadow(v.contactShadow,v.truck,this.terrain,night,this.terrainRevision);
     if(v.row.id===own&&v.row.phase==='manual'){const p=v.renderPose,r=v.row;ownPose={...r,x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw,speed:p.speed,rpm:p.rpm??r.rpm,gear:p.gear??r.gear,engineLoad:p.engineLoad??r.engineLoad,slip:p.slip??r.slip,wheelSurface:p.wheelSurface??r.wheelSurface,wheelSkid:p.wheelSkid??r.wheelSkid,wheelSpin:p.wheelSpin??r.wheelSpin,wheelLock:p.wheelLock??r.wheelLock,wheelRoll:p.wheelRoll??r.wheelRoll,eye:v.vehicleModel?.driverSeat?.eye||[-.58,1.95,-r.length*.22],pitch:p.pitch||0,roll:p.roll||0,airborne:!!p.airborne,verticalSpeed:p.verticalSpeed||0};}
-    if(this.streaming&&this.terrain&&v.row.phase==='manual'){this.brakeTrails??=new BrakeTrails(this.scene,2048,this.fireFX?.turbulence);this.brakeTrails.step({...v.row,...v.renderPose},v.truck,this.terrain,v.renderPose.speed||0,dt);}
+    if(this.streaming&&this.terrain){
+     const distance=Math.hypot(v.truck.position.x-player.x,v.truck.position.z-player.z);
+     this.brakeTrails??=new BrakeTrails(this.scene,2048,this.fireFX?.turbulence);
+     this.brakeTrails.step({...v.row,...v.renderPose},v.truck,this.terrain,v.renderPose.speed||0,dt,this,distance,v.row.id===own,night);
+    }
    }
   this.signals.step(player,scoped?345:this.performance?.carRadius||190);
   for(const a of ordered){
@@ -3040,7 +3120,9 @@ export class TrafficView{
      if(slots.length&&dist<65)this.brakeTrails.burst(r,a.root,this.terrain,slots);
     }
     a.lastBurstFlags=r.wheelBurst?.slice();a.lastBurstSeq=r.tireBurstSeq;
-    this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,visualElapsed);
+    if(!attached&&(!this.originalOnly||a.model.nativeLights)){
+     this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,visualElapsed,this,dist,r.id===own,night);
+    }else this.brakeTrails.forget(r.id);
    }
    if(a.model.armRig){a.armAngles??=[0,0,0];for(let i=0;i<3;i++)a.armAngles[i]+=((r.armAngles?.[i]||0)-a.armAngles[i])*t;poseExcavator(a.model.armRig,a.armAngles);}
    a.wheelPhases??=[0,0,0,0];
@@ -3165,7 +3247,7 @@ export class TrafficView{
    for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});
    this.fireFX.step(actors,player,this.time,now,this.performance);
   }
-  this.brakeTrails?.advance(dt);
+  this.brakeTrails?.advance(dt,this.weather);
   if(now-(this.pedestrianIndexAt??-Infinity)>=33){this.pedestrianIndexAt=now;this.rebuildPedestrianVehicleIndex();}
   if(ownPose&&ownMotion)ownPose.orbitSpeed=ownMotion.orbitSpeed(ownPose.speed,now);
   return ownPose;

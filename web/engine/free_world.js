@@ -14,7 +14,7 @@ import {ShotEffects} from './shotfx.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
 import {NpcGaitClient} from './npc_gait_client.js';
-import {resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
+import {applyHumanPose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 // Display-only seat transfer. The multiplayer capsule has already changed
 // ownership. Use the actual seat plus the existing local figure until the
@@ -614,20 +614,21 @@ export class FreeWorldView{
   this.vegetationObstacleKey=key;
   this.nature.setObstacles(boxes,roads||[]);
  }
- updateSky(now,player,scoped=false){
+ updateSky(now,player,scoped=false,cockpit=false){
   const phase=(this.phase+Math.max(0,now-this.phaseTime)/1000/layout.daySeconds)%1,s=freeSkyState(phase),d=(this.skyDirectionScratch??=new THREE.Vector3()).set(...s.direction).normalize();
   this.sky.position.set(player.x,player.y,player.z);this.sun.position.copy(d).multiplyScalar(395);this.moon.position.copy(d).multiplyScalar(-395);
-  const weather=this.weather.update(now,player,s);
+  const weather=this.weather.update(now,player,s,cockpit);
+  this.traffic.weather=weather;this.traffic.weatherShelter=this.weather.shelter;
   this.sun.visible=d.y>-.04;this.moon.visible=d.y<.04;
   const top=this.skyTopScratch??=new THREE.Color(),horizon=this.skyHorizonScratch??=new THREE.Color(),cloudTop=this.skyCloudTopScratch??=new THREE.Color(),cloudHorizon=this.skyCloudHorizonScratch??=new THREE.Color();
   top.copy(SKY_PALETTE.topNight).lerp(SKY_PALETTE.topDay,s.day);
   horizon.copy(SKY_PALETTE.horizonNight).lerp(SKY_PALETTE.horizonDay,s.day).lerp(SKY_PALETTE.dusk,s.twilight*.72);
-  const overcast=weather.cloud*.42+weather.storm*.35;
+  const overcast=weather.cloud*.42+weather.storm*.35+weather.snow*.37;
   cloudTop.copy(SKY_PALETTE.overcastNight).lerp(SKY_PALETTE.overcastDay,s.day);
   cloudHorizon.copy(SKY_PALETTE.overcastHorizonNight).lerp(SKY_PALETTE.overcastHorizonDay,s.day);
   top.lerp(cloudTop,overcast).lerp(SKY_PALETTE.flash,weather.flash*.21);
   horizon.lerp(cloudHorizon,overcast).lerp(SKY_PALETTE.horizonFlash,weather.flash*.18);
-  const view=worldViewRange(this.performance,weather.rain,scoped);
+  const view=worldViewRange(this.performance,Math.max(weather.rain,weather.snow),scoped);
   const renderFar=worldRenderFar(view);
   this.viewRange=view;this.scene.userData.worldViewFar=renderFar;
   this.scene.fog.near=view.fogNear;this.scene.fog.far=view.fogFar;
@@ -660,12 +661,13 @@ export class FreeWorldView{
   this.sunlight.position.copy(this.sunlight.target.position).addScaledVector(d,95);this.sunlight.color.copy(SKY_PALETTE.sunDay).lerp(SKY_PALETTE.sunDusk,s.twilight*.75);this.sunlight.intensity=2.48*Math.max(0,d.y)**.45*(1-.78*weather.cloud)*(1-.25*weather.storm);
   this.moonlight.position.copy(d).multiplyScalar(-150);this.moonlight.intensity=.22*s.night*(1-.7*weather.cloud);
   this.hemi.color.copy(SKY_PALETTE.hemiNight).lerp(SKY_PALETTE.hemiDay,s.day);this.hemi.intensity=(.20+1.68*s.day)*(1-.38*weather.cloud-.20*weather.storm)+weather.flash*.9;
-  const darkness=Math.max(s.night,weather.storm*.72);
+  const darkness=Math.max(s.night,weather.storm*.72,weather.rain*.48,weather.snow*.59);
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;
   this.village.forest.update(player,this.performance,now,view.radius);
   this.village.updateRange(player,view.radius);
-  wetStreet(this.village.roads.materials.street,weather.rain);
+  wetStreet(this.village.roads.materials.street,weather.wetness);
+  this.village.roads.snowCover.value=this.village.forest.snowCover.value=weather.cover;
   for(const glass of this.village.windowGlass)glass.envMapIntensity=.06+.48*s.day*(1-overcast);
   this.village.roads.setNight(darkness,player,8);
   this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),6);
@@ -783,6 +785,7 @@ export class FreeWorldView{
   // A culled actor may be temporarily detached while its original loads.
   // Keep the renderer owner outside userData (which Three clones as JSON).
   g.worldAssetOwner=this.scene;g.worldRenderClass=profile.slot<0?'NPC':'Spieler';g.worldActorCull=profile.slot<0;
+  if(profile.slot<0)g.userData.villageActivityPhase=(Math.abs(profile.slot)*.61803398875%1)*5;
   if(profile.slot<0)applyVillageStaffUniform(g,profile.maintenanceRole?'maintenance':profile.staffRole);
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
   this.scene.add(g);return g;
@@ -998,10 +1001,18 @@ export class FreeWorldView{
    // Send a skeleton hierarchy only for actual interactions or injuries.
    const complex=!!(seated||p.weapon||hitAge<.55||reaction.legs.length||activeActivity);
    const overlay=complex?{key:JSON.stringify(['live',seated,p.weapon||null,hitAge<.55?a.hitAt:null,a.hitZone,reaction.legs,p.activity||null]),seat:seated,weapon:p.weapon||null,lookYaw,reaction,doActivity,activity:p.activity}:null;
+   const ambient=!complex&&!p.jumpTime&&p.activity!=='evade'&&distance<35;
+   const playerStride=p.slot>=0&&moving&&!p.jumpTime&&!seated;
+   if(ambient||playerStride){
+    const pos=g.position;
+    g.userData.outdoorWeather=this.weather&&this.weather.shelter.height(pos.x,pos.z)<=pos.y+1.73?this.weather.state:null;
+   }
+   const stride=playerStride&&this.weather?this.weather.footing(p.stance,g.userData.outdoorWeather):1;
+   clearHumanPose(g);
    const offloaded=p.slot<0&&sampleNpc(g,animationDt,moving,overlay);
    if(!offloaded){
     if(p.slot>=0)this.npcGait?.invalidate(g);
-    resetRoomAvatarPose(g);animateCharacter(g,animationDt,moving,p.stance);
+    resetRoomAvatarPose(g);animateCharacter(g,animationDt*stride,moving,p.stance);
     if(p.slot>=0&&!seated)applyJumpPose(g,p.jumpTime,p.weapon);
     if(seated||p.weapon)applyRoomAvatarPose(g,seated,seated?null:p.weapon,lookYaw);
     applyVillageNpcReaction(g,reaction);
@@ -1011,6 +1022,7 @@ export class FreeWorldView{
    }
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
    if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
+   if(ambient)applyHumanPose(g,animationDt,moving,p.slot,player);
    syncAvatarWounds(g,p.wounds);
    this.peerShadow(a,distance);
    recordPose(p,poseStart);
@@ -1031,16 +1043,22 @@ export class FreeWorldView{
    this.local.scale.setScalar(1);
    this.local.visible=true;const moving=Math.hypot(this.local.position.x-player.x,this.local.position.z-player.z)>.005;
    this.local.position.set(player.x,player.y,player.z);this.local.rotation.y=seat?.yaw??player.yaw;
-   resetRoomAvatarPose(this.local);animateCharacter(this.local,dt,!seat&&moving,player.stance);
+   const stride=!seat&&moving&&!player.jumpTime&&this.weather?this.weather.footing(player.stance):1;
+   resetRoomAvatarPose(this.local);animateCharacter(this.local,dt*stride,!seat&&moving,player.stance);
    if(!seat)applyJumpPose(this.local,player.jumpTime,weapon);
-   applyRoomAvatarPose(this.local,seat?{kind:'sit',hip:seat.hip}:null,seat?null:weapon,seat?Math.atan2(Math.sin(player.yaw-seat.yaw),Math.cos(player.yaw-seat.yaw)):0);updateRoomAvatarProp(this.local,models,seat?null:weapon);syncAvatarWounds(this.local,wounds);
+   applyRoomAvatarPose(this.local,seat?{kind:'sit',hip:seat.hip}:null,seat?null:weapon,seat?Math.atan2(Math.sin(player.yaw-seat.yaw),Math.cos(player.yaw-seat.yaw)):0);
+   if(!seat&&!weapon&&!player.jumpTime){
+    this.local.userData.outdoorWeather=this.weather&&!this.weather.state.sheltered?this.weather.state:null;
+    applyHumanPose(this.local,dt,moving,profile.slot);
+   }
+   updateRoomAvatarProp(this.local,models,seat?null:weapon);syncAvatarWounds(this.local,wounds);
   }else if(this.local)this.local.visible=false;
  }
  clear(){
   this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();
   this.vegetationObstacleKey=null;
-  this.weather.clear();this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
+  this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
   while(this.effects.items.length)this.effects.remove(0);this.effects.light.intensity=0;

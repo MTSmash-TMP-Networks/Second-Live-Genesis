@@ -19,17 +19,30 @@ REVERSE=6.
 
 def clamp(v,lo,hi):return max(lo,min(hi,v))
 def approach(v,target,delta):return v+clamp(target-v,-delta,delta)
+
+def weather_grip(weather):
+    """Arcade grip multiplier for the current road film, including the thaw."""
+    if not weather:return 1.
+    # Precipitation affects bare roads immediately. The accumulated film
+    # keeps them slippery after it stops. Avoid counting slush twice.
+    wet=clamp(max(weather.get('wetness',0.),.8*weather.get('rain',0.)),0.,1.)
+    snow=clamp(max(weather.get('cover',0.),.7*weather.get('snow',0.)),0.,1.)
+    freeze=clamp((2.-weather.get('temperature',10.))/4.,0.,1.)
+    return 1.-max(wet*(.26+.13*freeze),.52*snow)
+
 def profile(c):
     if c.get('assetModel')=='construction-excavator':return (2.4,2.1,1.15,2500.,800.,2.8)
     base=PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
     leak=c.get('crash')
-    if not leak or not (leak['coolant'] or leak['oil']):return base
-    # Prediction receives the exact same six values as the authoritative
-    # drivetrain. A leak affects torque and top speed, not braking power.
+    adhesion=c.get('weatherGrip',1.)
+    if adhesion==1. and (not leak or not (leak['coolant'] or leak['oil'])):return base
+    # The same six numbers seed browser prediction. Grip limits combined
+    # braking and cornering at each tire, on top of its own surface material.
     top,launch,grip,red,idle,wheelbase=base
-    cooling,oil=leak['coolant'],leak['oil']
-    return (top*(1.-.18*cooling-.12*oil),launch*(1.-.12*cooling-.24*oil),
-            grip,red,idle,wheelbase)
+    if leak:
+        top*=1.-.18*leak['coolant']-.12*leak['oil']
+        launch*=1.-.12*leak['coolant']-.24*leak['oil']
+    return top,launch*(.65+.35*adhesion),grip*adhesion,red,idle,wheelbase
 def clear_tire_state(c):
     for key in ('wheelSkid','wheelSpin','wheelLock','wheelRoll','wheelSurface','skidRoad','steerAngle'):c.pop(key,None)
 
@@ -196,7 +209,7 @@ def tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade):
     gravity=1.1*grade/math.sqrt(1.+grade*grade)
     acceleration=2.1*condition*(.85+.15*surface)
     rate=4.8 if stop or old*target<0 else max(.8,acceleration-max(0.,math.copysign(1.,target)*gravity))
-    speed=approach(old,target,dt*rate)
+    speed=approach(old,target,dt*rate*(.5+.5*c.get('weatherGrip',1.)))
     steer=approach(c.get('steer',0.),0. if stop else turn,dt*3.8)
     desired=0. if stop else -.68*steer*condition*(.85+.15*surface)*(1.-.24*min(1.,abs(speed)/2.4))
     yaw_rate=c.get('yawRate',0.)+(desired-c.get('yawRate',0.))*(1.-math.exp(-dt*12.))

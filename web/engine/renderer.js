@@ -353,6 +353,9 @@ export class RoomRenderer {
     camera.lookAt(...target);camera.updateMatrixWorld(true);
     const visible=[];
     scene.traverseVisible(object=>{if((object.isMesh||object.isPoints||object.isLine||object.isSprite)&&(!object.frustumCulled||object.isSprite||frusta.some(frustum=>frustum.intersectsObject(object))))visible.push(object);});
+    // Prepare the three small precipitation/lightning programs on entry,
+    // including dry starts. No precipitation is drawn for this preload.
+    for(const object of scene.children)if(!object.visible&&object.userData.prepareWeather)visible.push(object);
     // Three 0.170 compileAsync accepts an Object3D plus the target scene.
     // Its compile traversal otherwise includes invisible far-away meshes.
     // This temporary traversal shares the real meshes/materials without

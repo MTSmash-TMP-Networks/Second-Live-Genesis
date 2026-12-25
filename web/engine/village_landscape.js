@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {streetMaterial,roadPaint} from './street_finish.js';
+import {streetMaterial,roadPaint,snowSurface} from './street_finish.js';
 import {foliageCardTexture,foliageCluster} from './free_nature.js';
 import {streetModel,batchStreetLamps,setStreetLampNight,setStreetLampInstance} from './street_models.js';
 
@@ -38,6 +38,9 @@ export class VillageRoads{
   this.curb=new THREE.MeshStandardMaterial({color:0xaaa498,roughness:.91});
   this.edge=new THREE.MeshStandardMaterial({color:0x655a42,roughness:1});
   this.paint=roadPaint();
+  this.snowCover={value:0};
+  snowSurface(this.materials.street,this.snowCover,'street');
+  for(const mat of [this.curb,this.edge,this.paint,this.materials.walk,this.materials.path])snowSurface(mat,this.snowCover);
   this.metal=new THREE.MeshStandardMaterial({color:0x414747,roughness:.82,metalness:.24});
   this.wood=new THREE.MeshStandardMaterial({color:0x80624a,roughness:.91});
   this.lamp=new THREE.MeshStandardMaterial({color:0xf7e4ae,emissive:0xffdfac,emissiveIntensity:.12,roughness:.4});
@@ -297,6 +300,8 @@ export class VillageForest{
   const leaves=foliageCardTexture(false),needles=foliageCardTexture(true);
   const foliage=(map,color)=>new THREE.MeshStandardMaterial({map,color,vertexColors:true,alphaTest:.36,roughness:.95,side:THREE.DoubleSide});
   this.material={trunk:bark,branch:bark,leafA:foliage(leaves,0xffffff),leafB:foliage(leaves,0xe4edce),pine:foliage(needles,0xdbe6d4),stump:[bark,new THREE.MeshStandardMaterial({color:0xbda178,roughness:1}),bark]};
+  this.snowCover={value:0};
+  for(const key of ['leafA','leafB','pine'])snowSurface(this.material[key],this.snowCover,'leaf');
  }
  setNatureTextures({bark,barkNormal,leaf,pine}){
   if(bark){this.material.trunk.map?.dispose();this.material.trunk.map=bark;this.material.trunk.needsUpdate=true;}

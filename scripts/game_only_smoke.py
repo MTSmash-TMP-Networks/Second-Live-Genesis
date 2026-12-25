@@ -1358,7 +1358,7 @@ class GameOnlyTest(unittest.TestCase):
         def pedestrian_contact(world,car,start,end,yaw,speed,parts,now):
             contacts.append(end[:])
             return speed
-        traffic=SimpleNamespace(routes=[SimpleNamespace(length=100.)],last=0.,
+        traffic=SimpleNamespace(routes=[SimpleNamespace(length=100.)],last=0.,travel_pace=1.,
                                 terrain=SimpleNamespace(height=lambda x,z:0.),
                                 occupied=lambda world,car,q,yaw,parts,**kw:q[2]>=0.,
                                 pedestrian_contact=pedestrian_contact)

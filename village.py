@@ -15,6 +15,19 @@ NPC_CHASE_SPEED=2.2
 NPC_TRAIL_LENGTH=32
 NPC_TURN_SECONDS=.65
 NPC_CORPSE_SECONDS=10.
+GREETINGS=(('Hallo! Wie geht es dir?', 'Gut, danke! Bis später.'),
+           ('Kommst du nachher ins Café?', 'Ja, bis gleich!'),
+           ('Schön, dich zu sehen!', 'Dich auch! Mach’s gut.'))
+
+def face_pedestrian_goal(npc,dx,dz,dt):
+    """Turn on the spot at a bounded speed, independent of the client frame rate."""
+    if abs(dx)+abs(dz)<.001:return
+    yaw=npc['yaw'];delta=math.atan2(-dx,-dz)-yaw
+    delta=math.atan2(math.sin(delta),math.cos(delta))
+    limit=dt*(5.3+.23*(abs(npc['slot'])%5))
+    yaw+=max(-limit,min(limit,delta))
+    npc['yaw']=math.atan2(math.sin(yaw),math.cos(yaw))
+
 CENTER=(-65.,-30.)
 FOREST_ROADS=[
     {'x':-65,'z':-30,'w':7,'d':57,'kind':'street'},
@@ -169,6 +182,7 @@ def make_scenery(terrain=None,native_profiles=None):
 class Village:
     def __init__(self,path,blocks,clock,wall_clock=time.time,terrain=None,native_profiles=None):
         self.terrain=terrain
+        self.weather={}
         self.path=path
         self.rows={}
         self.clock=clock
@@ -260,6 +274,31 @@ class Village:
         self.npcs.append(npc)
         return npc
 
+    def sheltered(self,position):
+        # A cheap floor-to-roof check for village visits. No raycasts or
+        # per-actor collider rebuilds in the 20 Hz simulation.
+        x,y,z=position
+        for building in self.structure.rows.values():
+            b,s=building['bounds']
+            if b[0]<=x<=b[0]+s[0] and b[2]<=z<=b[2]+s[2] and b[1]<=y+1.5<b[1]+s[1]:return True
+        return False
+
+    def walking_pace(self,npc,chasing=False):
+        legs=npc['injured_legs']
+        pace=NPC_CHASE_SPEED if chasing else NPC_WALK_SPEED
+        # Preserve combat timing and the existing injury-specific gait.
+        if legs:return pace*(.65 if len(legs)==1 else .48)
+        if chasing:return pace
+        w=self.weather
+        rain=w.get('rain',0.)
+        slick=max(w.get('cover',0.),w.get('snow',0.)*.65)
+        wet=w.get('wetness',0.)
+        if not (rain or slick or wet) or self.sheltered(npc['position']):return pace
+        # Individuals hurry to shelter in rain but take smaller, more
+        # careful steps on slippery paths. Injuries always take priority.
+        hurry=(.12+.02*(abs(npc['slot'])%5))*rain*(1-slick)
+        return pace*(1+hurry-.21*slick-.035*wet)
+
     def roam_driver(self,npc,now,dt,players,blocked):
         p=npc['position'];npc.update(target=None,weapon=None,stance='walk',activity=None,velocity=[0.,0.,0.],moving=False)
         if now<npc['stagger_until']:return
@@ -270,7 +309,7 @@ class Village:
             n=npc['roamTurns']+1;npc['roamTurns']=n
             npc['roamYaw']+=math.sin(n*2.39+abs(npc['slot']))*.85
             npc['roamTurnAt']=now+8.+(n%5)
-        pace=NPC_WALK_SPEED*(.65 if len(npc['injured_legs'])==1 else .48 if npc['injured_legs'] else 1.)
+        pace=self.walking_pace(npc)
         heading=npc['roamYaw']
         # Forward movement, local obstacle avoidance, no teleporting or
         # oscillation from alternating failed forward/backward steps.
@@ -500,7 +539,11 @@ class Village:
             mate=by_slot.get(n.get('socialPartner'))
             if n.get('socialPartner') is not None and (n['slot'] not in by_slot or not mate or mate.get('socialPartner')!=n['slot'] or now>=n.get('socialUntil',0.) or math.dist(n['position'],mate['position'])>3.):
                 n.update(socialPartner=None,socialUntil=0.,socialNext=now+28.+abs(n['slot'])%11,dialogue=None)
-        available=[n for n in civilians if n.get('socialPartner') is None and now>=n.get('socialNext',0.)]
+        # Finish a conversation already in progress, but in heavy weather
+        # people keep walking rather than stopping out in the open.
+        showers=max(self.weather.get('rain',0.),self.weather.get('snow',0.))
+        available=[n for n in civilians if n.get('socialPartner') is None and now>=n.get('socialNext',0.)
+                   and (showers<.55 or self.sheltered(n['position']))]
         solids=None
         for i,a in enumerate(available):
             if a.get('socialPartner') is not None:continue
@@ -520,8 +563,9 @@ class Village:
                                           max(origin[0],end[0])+.001,max(origin[2],end[2])+.001)
                             if hasattr(solids,'nearby') else solids)
                 if any(prism_ray(origin,direction,o,d)<d-.15 for o in candidates):continue
-                a.update(socialPartner=b['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=True)
-                b.update(socialPartner=a['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=False)
+                lines=GREETINGS[(int(now//11)+a['slot']+b['slot'])%len(GREETINGS)]
+                a.update(socialPartner=b['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=True,socialLine=lines[0])
+                b.update(socialPartner=a['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=False,socialLine=lines[1])
                 break
     def install_construction(self,profiles,occupied=()):
         """Choose a flat roadside parcel without modifying user builds or terrain."""
@@ -784,6 +828,7 @@ class Village:
             count+=1
     def _step(self,now,dt,players,blocked,ray_box,solid_rows,body_box,spawn):
         world=getattr(getattr(self,'event',None),'world',None)
+        showers=max(self.weather.get('rain',0.),self.weather.get('snow',0.))
         evading=set()
         if world is not None:
             # At most two new expensive avoidance plans per fixed NPC step;
@@ -872,10 +917,9 @@ class Village:
             mate=next((n for n in self.npcs if n['slot']==npc.get('socialPartner') and n['hp']>0),None)
             if mate and now<npc.get('socialUntil',0.) and not npc.get('target'):
                 dx,dz=mate['position'][0]-p[0],mate['position'][2]-p[2]
-                npc['yaw']=math.atan2(-dx,-dz);npc['activity']='talk'
+                face_pedestrian_goal(npc,dx,dz,dt);npc['activity']='talk'
                 age=now-npc['socialStart'];leader=npc.get('socialLeader')
-                if leader and age<2.6:npc['dialogue']='Hallo! Wie geht es dir?'
-                elif not leader and age>=2.6:npc['dialogue']='Gut, danke! Bis später.'
+                if (leader and age<2.6) or (not leader and age>=2.6):npc['dialogue']=npc.get('socialLine')
                 continue
             near=any(math.hypot(r['position'][0]-home[0],r['position'][2]-home[2])<38 for r in players.values())
             if not near:
@@ -887,7 +931,10 @@ class Village:
                 npc.update(target=None,weapon=None,stance='walk')
                 building,path=self.visit_route(npc)
                 if npc['visit_index']<0:
-                    npc['visit_elapsed']+=dt
+                    # Prefer the usual reachable destination sooner. Keep
+                    # the original visit path, door checks and retry logic.
+                    urgency=showers*(1.3+.25*(abs(npc['slot'])%5)) if showers and not self.sheltered(p) else 0.
+                    npc['visit_elapsed']+=dt*(1+urgency)
                     if path and npc['visit_elapsed']>=npc['visit_after']:
                         npc.update(visit_index=0,visit_wait=0.)
                 if path and 0<=npc['visit_index']<len(path):
@@ -904,19 +951,23 @@ class Village:
                 i=npc['visit_index']
                 action=npc.get('visitActions',{3:('visit',None)}).get(i)
                 if action:
-                    if npc['visit_wait']==0.:npc['visit_wait']=now+(4.5 if action[0]=='purchase' else 8.+(abs(npc['slot'])%3)*2.)
+                    if npc['visit_wait']==0.:
+                        linger=showers*9 if showers and self.sheltered(p) else 0.
+                        npc['visit_wait']=now+(4.5 if action[0]=='purchase' else 8.+(abs(npc['slot'])%3)*2.+linger)
                     # Face a nearby intact fixture while browsing/visiting.
-                    choices=[p for p in self.structure.by_building[building['id']] if p.get('furniture') and p['hp']>0 and p['type'] in ('sofa','bookcase','shelf','chiller','cafe-table')]
+                    choices=[] if action[1] else [part for part in self.structure.by_building[building['id']] if part.get('furniture') and part['hp']>0 and part['type'] in ('sofa','bookcase','shelf','chiller','cafe-table')]
                     if choices:
                         item=min(choices,key=lambda q:math.hypot(q['bounds'][0][0]+q['bounds'][1][0]/2-p[0],q['bounds'][0][2]+q['bounds'][1][2]/2-p[2]))
-                        b,size=item['bounds'];npc['yaw']=math.atan2(p[0]-b[0]-size[0]/2,p[2]-b[2]-size[2]/2)
+                        b,size=item['bounds'];face_pedestrian_goal(npc,b[0]+size[0]/2-p[0],b[2]+size[2]/2-p[2],dt)
                         npc['activity']='browse' if item['theme']=='market' else 'cafe' if item['theme']=='cafe' else 'visit'
                     if action[1]:
-                        x,z=action[1];npc['yaw']=math.atan2(p[0]-x,p[2]-z);npc['activity']=action[0]
+                        x,z=action[1];face_pedestrian_goal(npc,x-p[0],z-p[2],dt);npc['activity']=action[0]
                     if action[0]=='purchase':npc.update(activity='purchase',dialogue='Das ist alles, danke!')
                 if now>=npc['visit_wait']:
                     if i+1<len(path):
-                        npc['visit_index']=i+1
+                        # Each stop owns its wait. An expired browsing timer
+                        # must not skip the exchange at the register.
+                        npc.update(visit_index=i+1,visit_wait=0.)
                         if i+1 in npc.get('visitDoors',(2,5)):self.set_door(building,True,now,players,solid_rows,body_box)
                     else:
                         npc.update(visit_index=-1,visit_elapsed=0.,visit_after=22.+(abs(npc['slot'])%6)*3.,visit_wait=0.);npc.pop('marketPlan',None);npc.pop('nativeVisitPlan',None)
@@ -924,14 +975,14 @@ class Village:
                 continue
             if not target and dist<=.06:
                 npc['route']=1-npc['route']
-                npc['patrol_turn_until']=now+NPC_TURN_SECONDS
+                npc['patrol_turn_until']=now+NPC_TURN_SECONDS+.05*((abs(npc['slot'])%4)-1)
                 goal=[home[0],home[1],home[2]+(5 if npc['route']==0 else -5)]
                 dx,dz=goal[0]-p[0],goal[2]-p[2];dist=math.hypot(dx,dz)
             if dist>.06:
-                if not npc.get('navPlan'):npc['yaw']=math.atan2(-dx,-dz)
+                if not target and now<npc['patrol_turn_until']:face_pedestrian_goal(npc,dx,dz,dt)
+                elif not npc.get('navPlan'):npc['yaw']=math.atan2(-dx,-dz)
                 if now>=npc['stagger_until'] and (target and dist>4. or not target and now>=npc['patrol_turn_until']):
-                    pace=NPC_CHASE_SPEED if target else NPC_WALK_SPEED
-                    if npc['injured_legs']:pace*=.65 if len(npc['injured_legs'])==1 else .48
+                    pace=self.walking_pace(npc,bool(target))
                     world=getattr(getattr(self,'event',None),'world',None)
                     if world is not None:
                         pedestrian_step(world,npc,goal,dt,now,pace,4. if target else 0.)

@@ -559,7 +559,7 @@ export class VillageView{
     }
     current.row=row;current.mask.update(row);this.updateDoor(current);continue;
    }
-   const entry={row,key:row.modelKey||row.kind+'-'+(row.variant<3?'a':'b'),cityFit:!!row.fit,fallback:this.originalOnly?null:this.fallbackBuilding(row),imported:null,mask:new VillageDamageMask(row,{nativeOnly:this.originalOnly})};
+   const entry={row,key:row.modelKey||row.kind+'-'+(row.variant<3?'a':'b'),cityFit:!!row.fit,fallback:this.originalOnly?null:this.fallbackBuilding(row),imported:null,mask:new VillageDamageMask(row,{nativeOnly:this.originalOnly,snowCover:this.roads.snowCover})};
    if(entry.fallback)entry.release=entry.mask.attach(entry.fallback);
    this.buildings.set(row.id,entry);
    if(entry.fallback&&!row.fit?.nativeOnly){this.buildingRoot.add(entry.fallback,entry.mask.cuts);this.installDoor(entry);}

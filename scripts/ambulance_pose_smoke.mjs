@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {roomRig,applyCabinPose,applyJumpPose,resetRoomAvatarPose,applyRoomAvatarPose,applyStretcherCrewPose} from './avatar_room_pose.js';
+import {roomRig,applyCabinPose,applyJumpPose,resetRoomAvatarPose,applyRoomAvatarPose,applyStretcherCrewPose,applyHumanPose,clearHumanPose} from './avatar_room_pose.js';
 import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,disposeCharacter} from './character.js';
 import {stabilizePatrolClip,buildSprintClip} from './realistic_character.js';
 import {resolveRocketboxLook} from './rocketbox_look.js';
@@ -88,6 +88,26 @@ function checkSprint(root,label){
  r.current=actions.idle;
  mixer.setTime(0);run.stop();actions.idle.reset().play();mixer.update(0);restored(root,saved);
 }
+function checkHumanPose(root,label){
+ const rig=roomRig(root),saved=saveBones(root),foot=local(root,rig.LeftFoot),head=local(root,rig.Head);
+ const position=root.position.clone(),base=rig.Head.quaternion.clone(),elbow=rig.LeftForeArm.quaternion.clone();
+ root.userData.outdoorWeather={rain:1,temperature:9,wind:.4};
+ // Simulate a delayed worker frame. Reusing the base must not accumulate rotations.
+ for(let i=0;i<120;i++)applyHumanPose(root,1/30,true,-101);
+ assert.ok(root.position.equals(position)&&local(root,rig.LeftFoot).distanceTo(foot)<1e-6,label+' gait and feet unchanged');
+ const tuck=base.angleTo(rig.Head.quaternion);
+ assert.ok(tuck>.025&&tuck<.32,label+' bounded rain response');
+ if(rig.Spine1)assert.ok(local(root,rig.Head).z<head.z-.025,label+' rain leans forward');
+ clearHumanPose(root);
+ assert.ok(rig.Head.quaternion.equals(base),label+' exact gait restore');
+ root.userData.outdoorWeather={snow:1,temperature:-5};
+ for(let i=0;i<60;i++)applyHumanPose(root,1/30,false,1);
+ assert.ok(elbow.angleTo(rig.LeftForeArm.quaternion)>.19,label+' arms flex in snow');
+ root.userData.outdoorWeather=null;
+ for(let i=0;i<60;i++)applyHumanPose(root,1/30,false,1);
+ assert.ok(elbow.angleTo(rig.LeftForeArm.quaternion)<.04,label+' relax indoors');
+ restored(root,saved);
+}
 function checkJump(root,label){
  const rig=roomRig(root),saved=saveBones(root),feet=names.map(side=>local(root,rig[side+'Foot']));
  const hips=local(root,rig.Hips),knee=local(root,rig.LeftLeg),hand=local(root,rig.RightHand);
@@ -123,8 +143,24 @@ function fixture(reversed){
  }
  root.userData.realistic={model,pivot,morphMeshes:[]};root.updateMatrixWorld(true);return root;
 }
+{
+ const front=fixture(false),behind=fixture(false),alone=fixture(false);
+ const passer={x:-1.6,y:0,z:-2},outOfView={x:-1.6,y:0,z:2};
+ let glanced=false,lookedAway=false;
+ for(let i=0;i<300;i++){
+  applyHumanPose(front,1/30,false,-101,passer);
+  applyHumanPose(behind,1/30,false,-101,outOfView);
+  applyHumanPose(alone,1/30,false,-101);
+  const idle=roomRig(alone).Head.quaternion,angle=roomRig(front).Head.quaternion.angleTo(idle);
+  assert.ok(roomRig(behind).Head.quaternion.equals(idle),'No tracking through the back of the head');
+  if(angle>.28)glanced=true;
+  if(glanced&&angle<.03)lookedAway=true;
+ }
+ assert.ok(glanced&&lookedAway,'Brief glance towards a passing player');
+}
 for(const reversed of [false,true]){
  const root=fixture(reversed),rig=roomRig(root);
+ checkHumanPose(root,'fixture');
  checkJump(root,"fixture");
  console.log('Stretcher pose:',checkCrew(root,reversed?'reversed bone convention':'native bone convention'));
  for(const angle of [-1.1,0,1.1]){
@@ -177,6 +213,7 @@ if(process.argv[2]){
   offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);pivot.rotation.y=Math.PI;pivot.scale.setScalar(look.height/nativeHeight);pivot.add(offset);root.add(pivot);
   root.userData.realistic={model,pivot,mixer,actions,current:actions.idle,parts:[],morphMeshes:[],look,height:look.height,nativeHeight,time:0};root.userData.body.visible=false;
   actions.walk.setEffectiveWeight(0).setEffectiveTimeScale(0).play();root.updateMatrixWorld(true);
+  checkHumanPose(root,id);
   checkSprint(root,id);
   const saved=saveBones(root),pelvis=roomRig(root).Hips;
   for(const seated of [.25,.5,.75,1]){
