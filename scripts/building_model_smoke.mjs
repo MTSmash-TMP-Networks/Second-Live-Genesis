@@ -883,7 +883,13 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
     }
     const d=fit.userData.driver;
     assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
-    const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'});
+    const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'},lod);
+    const paint=key==='luxury-suv'?0xf6bd31:0x336699;
+    for(const material of instance.root.userData.ownedMaterials){
+     if(/^rim_paint(?:_body)?$/i.test(material.name))assert.notEqual(material.color.getHex(),paint,key+' rim follows body paint');
+     if(/^glass(?:_clear)?$/i.test(material.name))assert.ok(material.transparent&&!material.depthWrite,key+' opaque glass');
+    }
+    assert.equal(!!instance.exterior,lod===0&&key==='luxury-suv');
     assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
     if(lod===0){
      assert.ok(instance.steering&&instance.cockpit,key+' missing original steering wheel');

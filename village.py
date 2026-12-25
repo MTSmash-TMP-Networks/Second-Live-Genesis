@@ -5,6 +5,7 @@ import sqlite3
 import time
 from contextlib import closing
 from collections import deque
+from functools import cache
 from village_structure import VillageStructure, prism_ray, prism_overlap, walker_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
 from village_maintenance import pedestrian_step, recover_pedestrian
 
@@ -116,6 +117,32 @@ def construction_tiles_at(village,x,z):
                     cells.setdefault((i,j),[]).append(part)
         village._walk_tiles=cache=(rows,len(rows),cells)
     return cache[2].get((math.floor(x/4),math.floor(z/4)),())
+
+def building_walk_cell(village,row,x,z):
+    """Shared by live pedestrians and the isolated navigation worker."""
+    key=row['id'];rows=village.structure.colliders[key]
+    index=getattr(village,'_walk_buildings',None)
+    if index is None:index=village._walk_buildings={}
+    cached=index.get(key)
+    # VillageStructure.refresh replaces a building's collider list after
+    # damage or repair. Keep other buildings and both sidewalk lanes hot.
+    if cached is None or cached[0] is not rows or cached[1]!=len(rows):
+        cells={}
+        for part in rows:
+            b,s=part['bounds']
+            # Include the full foot rectangle, including across bin edges.
+            for i in range(math.floor((b[0]-.25)/2),math.floor((b[0]+s[0]+.25)/2)+1):
+                for j in range(math.floor((b[2]-.25)/2),math.floor((b[2]+s[2]+.25)/2)+1):
+                    cells.setdefault((i,j),[]).append(part)
+        index[key]=cached=(rows,len(rows),cells)
+    return cached[2].get((math.floor(x/2),math.floor(z/2)),())
+
+def local_solids(solid_rows,x0,z0,x1,z1):
+    """Use the current simulation index for local doors and sight rays."""
+    world=getattr(solid_rows,'__self__',None)
+    if getattr(world,'_simulating',False) and solid_rows==getattr(world,'solid_rows',None):
+        return world.collision_solids().nearby(x0-.001,z0-.001,x1+.001,z1+.001)
+    return solid_rows()
 
 def overlap(a,s,b,t):
     return all(x<y+v and x+u>y for x,u,y,v in zip(a,s,b,t))
@@ -341,7 +368,8 @@ class Village:
         b,s=row['door']['bounds'];b=[b[0]-.25,b[1],b[2]];s=[s[0]+.5,s[1],s[2]]
         if getattr(self,'vehicle_blocked',lambda *_:False)(b,s):return False
         if any(overlap(b,s,*body_box(p['position'])) for p in [*players.values(),*(n for n in self.npcs if n['hp']>0)]):return False
-        return not any(not obj.get('kind') and overlap(b,s,*obj['bounds']) for obj in solid_rows())
+        candidates=local_solids(solid_rows,b[0],b[2],b[0]+s[0],b[2]+s[2])
+        return not any(not obj.get('kind') and overlap(b,s,*obj['bounds']) for obj in candidates)
     def set_door(self,row,opened,now,players,solid_rows,body_box):
         if row['door'].get('enabled') is False:
             return bool(opened and row['door'].get('openOnly'))
@@ -365,12 +393,14 @@ class Village:
             b,s=row['bounds']
             if not b[0]-.25<=x<=b[0]+s[0]+.25 or not b[2]-.25<=z<=b[2]+s[2]+.25:continue
             top=row['door']['floor'] if row.get('fit',{}).get('nativeAccess') else b[1]+s[1]*.025
-            for p in self.structure.colliders[row['id']]:
+            candidates=building_walk_cell(self,row,x,z)
+            for p in candidates:
                 if p['bounds'][0][1]+p['bounds'][1][1]<=top+1e-7 and prism_overlap([x-.25,0.,z-.25],[.5,top,.5],p):
                     height=max(height,top);break
             if reference is not None:
-                for p in self.structure.colliders[row['id']]:
-                    height=max(height,native_support(p,x,z,reference+.30))
+                for p in candidates:
+                    if p.get('nativeFloor') or 'stairAxis' in p:
+                        height=max(height,native_support(p,x,z,reference+.30))
         for p in construction_tiles_at(self,x,z):
             if p.get('hp',100)>0:
                 height=max(height,construction_support(p,x,z,(reference if reference is not None else height)+.30))
@@ -394,16 +424,29 @@ class Village:
             for i in range(math.floor(p[0]-.25),math.floor(p[0]+d[0]+.25)+1):
                 for j in range(math.floor(p[2]-.25),math.floor(p[2]+d[2]+.25)+1):
                     cells.setdefault((i,j),[]).append(part)
+        # Cache only for this search. Revisited edge samples and shelf
+        # and register searches share the exact same fixed floor layout.
+        @cache
         def clear(p):
             x,z=p
             if not b[0]+.36<x<b[0]+size[0]-.36 or not b[2]+.36<z<b[2]+size[2]-.36:return False
             parts=cells.get((math.floor(x),math.floor(z)),())
-            return not any(prism_overlap([x-.25,floor+.015,z-.25],[.5,1.585,.5],o) for o in parts)
+            for part in parts:
+                lo,d=part['bounds']
+                if x+.25<lo[0] or x-.25>lo[0]+d[0] or z+.25<lo[2] or z-.25>lo[2]+d[2]:continue
+                if prism_overlap((x-.25,floor+.015,z-.25),(.5,1.585,.5),part):return False
+            return True
+        @cache
         def segment(a,c):
+            # The source is reachable. Reject a blocked endpoint before
+            # sampling the edge, including repeated approaches to shelves.
+            if not clear(c):return False
             n=max(1,math.ceil(math.dist(a,c)/.14))
-            return all(clear((a[0]+(c[0]-a[0])*i/n,a[1]+(c[1]-a[1])*i/n)) for i in range(n+1))
+            for i in range(1,n):
+                if not clear((a[0]+(c[0]-a[0])*i/n,a[1]+(c[1]-a[1])*i/n)):return False
+            return True
         step=.45
-        def grid(p):return (round((p[0]-entry[0])/step),round((p[1]-entry[2])/step))
+        @cache
         def point(q):return (entry[0]+q[0]*step,entry[2]+q[1]*step)
         start=(0,0);prev={start:None};queue=deque([start])
         if not clear(point(start)):return None
@@ -431,13 +474,14 @@ class Village:
             for q in route[1:]:
                 v=point(q);out.append([v[0],floor,v[1]])
             return out
+        reachable=[(node,*point(node)) for node in prev]
         def target(parts,customer=False):
             choices=[]
             for part in parts:
                 p,d=part['bounds'];center=(p[0]+d[0]/2,p[2]+d[2]/2)
                 staff=part.get('staffTarget')
-                for node in prev:
-                    x,z=point(node)
+                for node,x,z in reachable:
+                    if x<p[0]-1 or x>p[0]+d[0]+1 or z<p[2]-1 or z>p[2]+d[2]+1:continue
                     gap=math.hypot(max(p[0]-x,0.,x-p[0]-d[0]),max(p[2]-z,0.,z-p[2]-d[2]))
                     if not .40<=gap<=.95:continue
                     if customer and staff and (x-center[0])*(staff[0]-center[0])+(z-center[1])*(staff[2]-center[1])>=0:continue
@@ -462,10 +506,15 @@ class Village:
         outside=[front+side*1.1,0.,z]
         def ground(x,z):return [x,self.walk_height(x,z,d['floor']),z]
         outside=ground(outside[0],z)
-        solids=self.structure.colliders[building['id']]
         def clear(p):
             x,y,z=p
-            return abs(y-d['floor'])<.30 and not any(walker_overlap([x-.25,y+.015,z-.25],[.5,1.585,.5],o) for o in solids)
+            if abs(y-d['floor'])>=.30:return False
+            body=[x-.25,y+.015,z-.25]
+            for part in building_walk_cell(self,building,x,z):
+                b,s=part['bounds']
+                if x+.25<b[0] or x-.25>b[0]+s[0] or z+.25<b[2] or z-.25>b[2]+s[2]:continue
+                if walker_overlap(body,(.5,1.585,.5),part):return False
+            return True
         def segment(a,b):
             count=max(1,math.ceil(math.hypot(a[0]-b[0],a[2]-b[2])/.10))
             return all(clear(ground(a[0]+(b[0]-a[0])*i/count,a[2]+(b[2]-a[2])*i/count)) for i in range(count+1))
@@ -929,13 +978,16 @@ class Village:
             visiting=False
             if not target:
                 npc.update(target=None,weapon=None,stance='walk')
-                building,path=self.visit_route(npc)
                 if npc['visit_index']<0:
-                    # Prefer the usual reachable destination sooner. Keep
-                    # the original visit path, door checks and retry logic.
                     urgency=showers*(1.3+.25*(abs(npc['slot'])%5)) if showers and not self.sheltered(p) else 0.
                     npc['visit_elapsed']+=dt*(1+urgency)
-                    if path and npc['visit_elapsed']>=npc['visit_after']:
+                # The visit timers already differ per pedestrian. Prepare
+                # each route shortly before it is needed instead of solving
+                # all six interiors in the driver's first village frame.
+                path=None
+                if npc['visit_index']>=0 or npc['visit_elapsed']+3.>=npc['visit_after']:
+                    building,path=self.visit_route(npc)
+                    if path and npc['visit_index']<0 and npc['visit_elapsed']>=npc['visit_after']:
                         npc.update(visit_index=0,visit_wait=0.)
                 if path and 0<=npc['visit_index']<len(path):
                     visiting=True;goal=path[npc['visit_index']]
@@ -1007,7 +1059,9 @@ class Village:
             delta=[b-a for a,b in zip(origin,aim)];distance=math.sqrt(sum(v*v for v in delta))
             if not .3<distance<=8:continue
             direction=[v/distance for v in delta]
-            if any(prism_ray(origin,direction,o,distance)<distance-.05 for o in solid_rows()):continue
+            occluders=local_solids(solid_rows,min(origin[0],aim[0]),min(origin[2],aim[2]),
+                                   max(origin[0],aim[0]),max(origin[2],aim[2]))
+            if any(prism_ray(origin,direction,o,distance)<distance-.05 for o in occluders):continue
             if any(ray_box(origin,direction,*body_box(r['position']),distance)<distance-.35 for r in players.values() if r is not target):continue
             npc['shot_seq']+=1;npc['shot']={'origin':origin,'direction':direction,'distance':distance,'impact':True}
             # Use the same bounded cosmetic hit records as PvP. The NPC

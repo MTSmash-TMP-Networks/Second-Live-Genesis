@@ -31,6 +31,7 @@ def timings(values):
     ordered = sorted(values)
     return {'meanMs': round(statistics.mean(values), 3),
             'p95Ms': round(ordered[math.ceil(.95 * len(ordered)) - 1], 3),
+            'p99Ms': round(ordered[math.ceil(.99 * len(ordered)) - 1], 3),
             'maxMs': round(max(values), 3)}
 
 
@@ -102,7 +103,7 @@ def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=N
         start = car['position'][:]
         # Exercise scheduled-world cache ownership with a controlled clock;
         # do not start a competing real-time thread in this measurement.
-        world._simulation_active = not fresh_solids
+        world._simulation_active = True
         ticks, walks, controls, corrections = [], [], [], 0
         profiler = cProfile.Profile() if profile else None
         if profiler:profiler.enable()
@@ -114,6 +115,10 @@ def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=N
                 'vehicleId': car['id'], 'driveSeq': index}, now[0])
             controls.append((time.perf_counter() - started) * 1000)
             started = time.perf_counter()
+            # Request-driven mode also changes evasive driving. Invalidate
+            # just the index so both runs exercise the live traffic code.
+            if fresh_solids:
+                world._solid_index = world._solid_key = None
             world.tick_village(now[0])
             ticks.append((time.perf_counter() - started) * 1000)
             old = walker['position'][:]
@@ -134,7 +139,7 @@ def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=N
                              'persistentStaticIndex': not fresh_solids,'clusteredCars':cluster,
                              'nativeProfiles': bool(native), 'weather': weather},
                   'tick': timings(ticks), 'walkInput': timings(walks), 'driveInput': timings(controls),
-                  'walkCorrections': corrections,
+                  'ticksOver50Ms': sum(ms > 50 for ms in ticks), 'walkCorrections': corrections,
                   'vehicleDisplacementMeters': round(math.dist(start, car['position']), 3),
                   'stateSha256': hashlib.sha256(encoded).hexdigest()}
         if profiler:

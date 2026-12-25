@@ -339,7 +339,9 @@ MAX_DRIVE_ROUGHNESS=.72
 
 def vehicle_ground(terrain,p,yaw,vehicle=None):
     w,_,l=vehicle_dimensions(vehicle);a=w*.82/WIDTH;b=min(2.4,l*1.8/LENGTH)
-    points=[local_point(p,yaw,x,z) for x,z in ((-a,-b),(a,-b),(-a,b),(a,b))]
+    # All four contacts share the same rotation, even in a swept probe.
+    c,s=math.cos(yaw),math.sin(yaw)
+    points=[[p[0]+c*x+s*z,p[1],p[2]-s*x+c*z] for x,z in ((-a,-b),(a,-b),(-a,b),(a,b))]
     fl,fr,rl,rr=(terrain.height(q[0],q[2]) for q in points)
     front=(fl+fr)/2;rear=(rl+rr)/2;left=(fl+rl)/2;right=(fr+rr)/2
     grade=(front-rear)/(2*b);cross=(right-left)/(2*a)
@@ -383,7 +385,9 @@ def box_frame(box):
 
 def chassis_span(frame,n):
     p,axes,hull,base,h=frame
-    nx,ny,nz=dot3(n,axes[0]),dot3(n,axes[1]),dot3(n,axes[2]);offset=dot3(p,n)
+    return _hull_span(hull,base,h,dot3(p,n),dot3(n,axes[0]),dot3(n,axes[1]),dot3(n,axes[2]))
+
+def _hull_span(hull,base,h,offset,nx,ny,nz):
     lo=math.inf;hi=-math.inf
     for x,z in hull:
         v=nx*x+nz*z
@@ -392,26 +396,41 @@ def chassis_span(frame,n):
     u=ny*base;v=ny*(base+h)
     return offset+lo+min(u,v),offset+hi+max(u,v)
 
+@lru_cache(maxsize=512)
+def _world_spans(frame):
+    # The broad phase, pedestrian sweep and several SAT pairs can all
+    # inspect the very same pose. Keys include the unrounded transform and
+    # every hull vertex. The returned intervals are immutable.
+    p,(right,up,forward),hull,base,h=frame
+    return tuple(_hull_span(hull,base,h,p[i],right[i],up[i],forward[i]) for i in range(3))
+
 def frame_bounds(frame):
-    spans=[chassis_span(frame,n) for n in WORLD_AXES]
+    spans=_world_spans(_frame_key(frame))
     return [[a for a,b in spans],[b-a for a,b in spans]]
 
 def frame_edges(frame):
     _,axes,hull,_,_=frame
     return _frame_edges(axes,tuple(tuple(p) for p in hull))
 
-@lru_cache(maxsize=4096)
-def _frame_edges(axes,hull):
-    # Collision geometry is keyed by its actual vertices and rotation.
-    # No stale pose, simplified hull or rounded angle can enter this cache.
-    x,y,z=axes;edges=[y]
+@lru_cache(maxsize=256)
+def _outline_edges(hull):
+    # A rigid rotation preserves angles. Identify parallel edges in model
+    # space once, not quadratically for every pitch/roll of the same model.
+    edges=[]
     for i,a in enumerate(hull):
         b=hull[(i+1)%len(hull)];dx,dz=b[0]-a[0],b[1]-a[1]
         length=math.hypot(dx,dz)
         if length<1e-8:continue
-        edge=tuple((dx*u+dz*v)/length for u,v in zip(x,z))
-        if not any(abs(dot3(edge,e))>1.-1e-9 for e in edges):edges.append(edge)
+        if not any(abs(dx*u+dz*v)>(1.-1e-9)*length*size for u,v,size in edges):
+            edges.append((dx,dz,length))
     return tuple(edges)
+
+@lru_cache(maxsize=4096)
+def _frame_edges(axes,hull):
+    # Rotate the measured edges at the exact orientation of the probe.
+    x,y,z=axes
+    return (y,)+tuple(tuple((dx*u+dz*v)/length for u,v in zip(x,z))
+                      for dx,dz,length in _outline_edges(hull))
 
 def _frame_key(frame):
     p,axes,hull,base,h=frame
@@ -486,7 +505,8 @@ def _chassis_overlap(a,b):
         if length<1e-8:return False
         amin,amax=chassis_span(a,n);bmin,bmax=chassis_span(b,n)
         return min(amax-bmin,bmax-amin)<=1e-8*length
-    if any(separated(n) for n in WORLD_AXES):return False
+    for (lo,hi),(b_lo,b_hi) in zip(_world_spans(a),_world_spans(b)):
+        if hi-b_lo<=1e-8 or b_hi-lo<=1e-8:return False
     ae,be=frame_edges(a),frame_edges(b)
     for edges in (ae,be):
         if separated(edges[0]) or any(separated(cross3(edges[0],edge)) for edge in edges[1:]):return False
@@ -1031,7 +1051,8 @@ class Traffic:
                  impactPower=min(1.,.15+strength/17.),impactPosition=[position[0],position[1]+.65,position[2]])
 
     def contact(self,c,q,angle,static,speed):
-        other=next((o for o in self.cars.values() if o is not c and not o.get('towed') and car_intersects(q,angle,o['position'],o['yaw'],c,o)),None)
+        other=next((o for o in self.nearby_cars(q,_chassis_reach(*vehicle_dimensions(c))+.12,c)
+                    if car_intersects(q,angle,o['position'],o['yaw'],c,o)),None)
         v=planar_velocity(angle,speed,c.get('sideSpeed',0.))
         if other:
             ow,_,ol=vehicle_dimensions(other)
@@ -1057,8 +1078,8 @@ class Traffic:
         l=math.hypot(*v);n=(-v[0]/l,-v[1]/l) if l>.001 else (0.,0.)
         return n,None,hit,v,(0.,0.)
 
-    def collision(self,world,c,q,angle,speed,static,now):
-        if not self.occupied(world,c,q,angle,static,walkers=False):return
+    def collision(self,world,c,q,angle,speed,static,now,*,blocked=False):
+        if not blocked and not self.occupied(world,c,q,angle,static,walkers=False):return
         n,other,hit,v,ov=self.contact(c,q,angle,static,speed)
         if n is None:return
         strength=max(0.,-((v[0]-ov[0])*n[0]+(v[1]-ov[1])*n[1]))
@@ -1312,10 +1333,10 @@ class Traffic:
 
     def pedestrian_danger(self,p,corridor,horizon=1.15,velocity=None):
         origin,yaw,c,f,side,speed,back,front,left,right=corridor
-        base=origin[1]+vehicle_base(c);height=vehicle_dimensions(c)[1]
-        if p[1]+1.6<=base or p[1]+.015>=base+height:return None
         dx,dz=p[0]-origin[0],p[2]-origin[2]
         if abs(dx)>speed*horizon+8. or abs(dz)>speed*horizon+8.:return None
+        base=origin[1]+vehicle_base(c);height=vehicle_dimensions(c)[1]
+        if p[1]+1.6<=base or p[1]+.015>=base+height:return None
         along=dx*f[0]+dz*f[1];across=dx*side[0]+dz*side[1]
         if along<back-.36:return None
         gap=max(0.,along-front-.36)
@@ -1478,8 +1499,8 @@ class Traffic:
         # cannot pin a multi-ton vehicle in place.
         return speed*max(.72,1.-.09*struck) if struck else speed
 
-    def player_impact(self,world,c,q,angle,speed,static,now):
-        amount=self.collision(world,c,q,angle,speed,static,now)
+    def player_impact(self,world,c,q,angle,speed,static,now,*,blocked=False):
+        amount=self.collision(world,c,q,angle,speed,static,now,blocked=blocked)
         if abs(speed)<2.8:return False,0.
         changed=False
         if amount and c['owner'] is not None:
@@ -1533,6 +1554,18 @@ class Traffic:
     def static(self,world):
         if hasattr(world,'collision_solids'):return world.collision_solids()
         return SolidIndex(world.solid_rows())
+    def nearby_cars(self,p,pad,exclude=None):
+        # A vehicle can move several times within a tick due to a shove,
+        # service or suspension step. Filter by the live center and full
+        # chassis diagonal, retaining the exact hull test for every candidate.
+        x,z=p[0],p[2]
+        for other in self.cars.values():
+            if other is exclude or other.get('towed'):continue
+            pos=other['position']
+            shape=other.get('collisionShape')
+            size=shape['size'] if shape else vehicle_dimensions(other)
+            reach=pad+_chassis_reach(*size)
+            if abs(pos[0]-x)<=reach and abs(pos[2]-z)<=reach:yield other
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False):
         b,s=car_bounds(p,yaw,c)
         if any(b[i]<-149.6 or b[i]+s[i]>149.6 for i in (0,2)):return True
@@ -1546,8 +1579,7 @@ class Traffic:
         for box in nearby_collision_volume(static,b,s,.001):
             if vehicle_solid_intersects(p,yaw,box,c):return True
         if service_contact(c,p,yaw,self.service) or service_contact(c,p,yaw,getattr(self,'medical',None)):return True
-        for o in self.cars.values():
-            if o is c or o.get('towed'):continue
+        for o in self.nearby_cars(p,_chassis_reach(*vehicle_dimensions(c))+.12,c):
             if car_intersects(p,yaw,o['position'],o['yaw'],c,o):return True
         if walkers:
             for key,row in world.players.items():
@@ -1565,7 +1597,7 @@ class Traffic:
     def walk_blocked(self,p,height=1.6,ignore=None,car_index=None):
         box=([p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5])
         if self.service and self.service.blocks(*box) or getattr(self,'medical',None) and self.medical.blocks(*box):return True
-        cars=(row['car'] for row in nearby_solids(car_index,*box,pad=1e-6)) if car_index is not None else self.cars.values()
+        cars=(row['car'] for row in nearby_solids(car_index,*box,pad=1e-6)) if car_index is not None else self.nearby_cars(p,.250001)
         return any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box,c) for c in cars)
 
     def separate_pedestrian(self,world,npc,proposed=None,static=None,car_index=None,*,impact=False):
@@ -2078,10 +2110,13 @@ class Traffic:
                         if blocked:
                             advanced=False
                             incoming=speed
-                            allowed,speed=self.player_impact(world,c,probe,a,incoming,static,sim_now)
+                            allowed,speed=self.player_impact(world,c,probe,a,incoming,static,sim_now,blocked=True)
                             if allowed:
                                 q=probe;actual=a;c.update(sideSpeed=c.get('sideSpeed',0.)*.65,yawRate=c.get('yawRate',0.)*.55)
-                            elif c['hp']>0 and self.occupied(world,c,probe,a,static,walkers=False):
+                            elif c['hp']>0:
+                                # A rejected low-speed probe cannot damage the
+                                # scenery. Higher-speed impacts already checked
+                                # the refreshed solids inside player_impact.
                                 # A car is movable even below the damage
                                 # threshold. Static obstacles still use the
                                 # original impulse/rebound resolution.

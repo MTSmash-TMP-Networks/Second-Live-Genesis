@@ -240,6 +240,8 @@ class MedicalService:
             self.interior_static.append(part)
         self.interior_parts=self.interior_static+[p for row in self.interior
             for p in (*row.get('parts',()),*row.get('structureParts',()))]
+        # Prepare before the simulation starts, never during the first footstep.
+        if self.interior:self.prepare_walking_index()
         self.prepare_shot_occluders()
         if self.station:
             for part in self.station['parts']:
@@ -311,32 +313,68 @@ class MedicalService:
         from hospital_damage import measured_repair_route
         return measured_repair_route(part,self.station,self.interior_profile)
 
+    def prepare_walking_index(self):
+        # The authored trigger volumes are fixed. Index each door once per
+        # cell, keeping module order and a live reference to its state.
+        triggers={};supports={}
+        def add(part,door=None,opened=None,alternate=None):
+            # A moving part may occupy completely different cells after the
+            # door opens. Register both footprints, then check its live shape.
+            def keys(bounds):
+                b,d=bounds
+                for cx in range(math.floor((b[0]-.008)/2),math.floor((b[0]+d[0]+.008)/2)+1):
+                    for cz in range(math.floor((b[2]-.008)/2),math.floor((b[2]+d[2]+.008)/2)+1):
+                        yield cx,cz
+            cells=keys(part['bounds'])
+            if alternate is not None:
+                cells=set(keys(alternate['closed']['bounds']))|set(keys(alternate['open']['bounds']))
+            entry=(part,door,opened)
+            for cell in cells:supports.setdefault(cell,[]).append(entry)
+        for part in self.interior_static:add(part)
+        for row in self.interior:
+            door=row.get('door')
+            if door:
+                cells=set()
+                for b,d in door.get('triggers',()):
+                    for ix in range(math.floor((b[0]-1.1)/4),math.floor((b[0]+d[0]+1.1)/4)+1):
+                        for iz in range(math.floor((b[2]-1.1)/4),math.floor((b[2]+d[2]+1.1)/4)+1):
+                            cells.add((ix,iz))
+                for cell in cells:triggers.setdefault(cell,[]).append(row)
+            state=self.interior_states[row['id']]
+            if 'static' in state:
+                for part in state['static']:add(part)
+                for part in row['parts']:add(part,alternate=state['objects'][part['id']])
+            else:
+                # Legacy banks have separate lists instead of moving pieces.
+                for part in state['closed']:add(part,door,False)
+                if door:
+                    for part in state['open'] or ():add(part,door,True)
+        for part in self.station['parts']:
+            if part.get('nativeShell'):add(part)
+        self._door_cells=triggers
+        self._support_cells=supports
+        self._walking_layout=(self.interior,self.interior_static,self.station['parts'],self.interior_states)
+
+    def walking_index(self):
+        # Loading a new layout replaces the source lists. Damage, repair and
+        # door movement mutate records in place and never rebuild six floors.
+        layout=getattr(self,'_walking_layout',None)
+        if (not layout or self.interior is not layout[0] or self.interior_static is not layout[1]
+                or self.station['parts'] is not layout[2] or self.interior_states is not layout[3]):
+            self.prepare_walking_index()
+
     def interior_support(self,x,z,reference):
         from village_structure import construction_support
         if not self.interior:return -math.inf
         b,d=self.station['bounds']
         if not b[0]<=x<=b[0]+d[0] or not b[2]<=z<=b[2]+d[2]:return -math.inf
-        # Metre damage cells must not turn every NPC footstep into a scan of
-        # the whole six-storey hospital. Keep references, including damaged
-        # cells, so damage/repair changes are visible without rebuilding.
-        key=(id(self.interior_static),id(self.station['parts']),
-             tuple((id(row),row.get('door',{}).get('open')) for row in self.interior))
-        if key!=getattr(self,'_support_key',None):
-            parts=list(self.interior_static)
-            for row in self.interior:
-                state=self.interior_states[row['id']]
-                parts.extend([*state['static'],*row['parts']] if 'static' in state else
-                             state['open' if row.get('door',{}).get('open') else 'closed'])
-            parts.extend(p for p in self.station['parts'] if p.get('nativeShell'))
-            cells={}
-            for part in parts:
-                a,s=part['bounds']
-                for cx in range(math.floor((a[0]-.008)/4),math.floor((a[0]+s[0]+.008)/4)+1):
-                    for cz in range(math.floor((a[2]-.008)/4),math.floor((a[2]+s[2]+.008)/4)+1):
-                        cells.setdefault((cx,cz),[]).append(part)
-            self._support_cells=cells;self._support_key=key
-        supports=self._support_cells.get((math.floor(x/4),math.floor(z/4)),())
-        return max((construction_support(p,x,z,reference) for p in supports if p.get('hp',100)>0),default=-math.inf)
+        self.walking_index()
+        height=-math.inf
+        for part,door,opened in self._support_cells.get((math.floor(x/2),math.floor(z/2)),()):
+            if door is not None and door['open']!=opened:continue
+            if part.get('hp',100)<=0:continue
+            height=max(height,construction_support(part,x,z,reference))
+        return height
 
     def set_interior_door(self,item,opened):
         from village_structure import walker_overlap
@@ -368,17 +406,21 @@ class MedicalService:
         if damage is not None:damage._hit_topology=None
         invalidate=getattr(self.world,'invalidate_station_snapshot',None)
         if invalidate:invalidate(self,changed,item['id'])
-        self.world.revision+=1
+        advance=getattr(self.world,'hospital_door_revision',None)
+        if advance:advance()
+        else:self.world.revision+=1
         return True
 
     def open_interior_near(self,p):
         from free_world import distance_to_box
+        if not self.interior:return
+        self.walking_index()
+        doors=self._door_cells.get((math.floor(p[0]/4),math.floor(p[2]/4)))
+        if not doors:return
         eye=[p[0],p[1]+1.2,p[2]]
-        for item in self.interior:
-            door=item.get('door')
-            # Reject distant rooms and other floors before walking their
-            # detailed furniture and destructible part lists.
-            if not door or door['open'] or not any(abs(p[1]-b[0][1])<.85 and distance_to_box(eye,*b)<1.1 for b in door['triggers']):
+        for item in doors:
+            door=item['door']
+            if door['open'] or not any(abs(p[1]-b[0][1])<.85 and distance_to_box(eye,*b)<1.1 for b in door['triggers']):
                 continue
             leaves=[part for part in item.get('parts',[]) if part.get('doorLeaf')]
             if not leaves or any(part['hp']>0 for part in leaves):
