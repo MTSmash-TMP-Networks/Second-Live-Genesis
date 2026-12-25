@@ -1244,7 +1244,12 @@ function vehicleNeedsRepair(v){return !!v&&((v.hp??100)<100||tireDamageCount(v)>
 function vehicleConditionLabel(v){
  if(v?.condition==='sinking')return 'SINKT – AUSSTEIGEN';
  if(v?.condition==='submerged'||v?.condition==='flooded')return 'Wasserschaden';
- return v?.condition==='burning'?'BRENNT – AUSSTEIGEN':v?.condition==='exploded'?(vehicleFireActive(v)?'Brennendes Wrack':'Ausgebrannt'):v?.condition==='heavy-smoke'?'Schwer beschädigt':v?.condition==='smoke'?'Motor raucht':v?.condition==='damaged'?'Beschädigt':tireDamageCount(v)?tireDamageCount(v)+' Reifen geplatzt':'';
+ if(v?.condition==='burning')return 'BRENNT – AUSSTEIGEN';
+ if(v?.condition==='exploded')return vehicleFireActive(v)?'Brennendes Wrack':'Ausgebrannt';
+ if(v?.crash?.oil>0&&v.crash.coolant>0)return 'Öl- und Kühlmittelverlust';
+ if(v?.crash?.oil>0)return 'Ölverlust';
+ if(v?.crash?.coolant>0)return 'Kühler undicht';
+ return v?.condition==='heavy-smoke'?'Schwer beschädigt':v?.condition==='smoke'?'Motor raucht':v?.condition==='damaged'?'Beschädigt':tireDamageCount(v)?tireDamageCount(v)+' Reifen geplatzt':'';
 }
 function freeTarget(includeBroken=false){
  if(!freeState)return null;
@@ -1806,11 +1811,46 @@ async function freeVehicleAction(action){
   const life=s.life;applyFreeSnapshot(s,await freeRequest(freeMove(s)));
   if(freeState!==s||s.life!==life||!canPlay())return;
   if(entering&&!s.vehicles.concat(s.serviceVehicles||[]).some(v=>v.id===target.id))return; // Preserve the selected vehicle; the server validates current reach and occupancy.
-  applyFreeSnapshot(s,await freeRequest({action,lease:s.lease,revision:s.revision,life:s.life,...(target?{id:target.id}:{})}));
+  const id=entering?target.id:s.vehicle,passenger=entering?action==='vehicle_ride':s.vehicleRole==='passenger';
+  const reply=await freeRequest({action,lease:s.lease,revision:s.revision,life:s.life,...(target?{id:target.id}:{})});
+  if(freeState!==s||s.life!==life)return;
+  const from=first||!s.chaseView?null:{...s.chaseView},outside=entering?{x:player.x,y:player.y,z:player.z,yaw:player.yaw}:null;
+  applyFreeSnapshot(s,reply);
+  const car=freeView.traffic.cars.get(id);
+  if(!first&&s.life===life&&s.vehicle===(entering?id:null)&&car?.model?.driver&&!car.model.excavator){
+   s.transfer={id,passenger,entering,outside,from,life,start:performance.now()};
+  }
   if(s.vehicle||action==='vehicle_exit')audio.play('door');
   if(action==='vehicle_ride'&&ridingTaxi(s))openTaxiMap();
  }catch(e){$('notice').textContent=e.message;if(e.status===401)location.reload();}
  finally{s.editing=false;}
+}
+// Follow the short arc around the actor, rather than flying through the
+// car if the original camera faced backwards. Limit the interpolated boom
+// against the same walls and terrain as the normal third-person cameras.
+function cabinCamera(transfer,focus,eye,target,obstacles,terrain){
+ const from=transfer.from,t=transfer.t,w=t*t*(3-2*t);
+ const mix=(a,b)=>a+(b-a)*w;
+ const a=from.eye.map((v,i)=>v-from.focus[i]),b=eye.map((v,i)=>v-focus[i]);
+ const start=Math.atan2(a[0],a[2]),delta=Math.atan2(b[0],b[2])-start;
+ // Keep the side of the arc stable if the car turns across +/-pi.
+ const last=transfer.turn??0;
+ transfer.turn=last+Math.atan2(Math.sin(delta-last),Math.cos(delta-last));
+ const azimuth=start+w*transfer.turn;
+ const radius=mix(Math.hypot(a[0],a[2]),Math.hypot(b[0],b[2]));
+ const pivot=focus.map((v,i)=>mix(from.focus[i],v));
+ const boom=[Math.sin(azimuth)*radius,mix(a[1],b[1]),Math.cos(azimuth)*radius],len=Math.hypot(...boom);
+ if(len<.1)return;
+ const ray=boom.map(v=>v/len),hit=freeRay(pivot,ray,obstacles,len,false,terrain);
+ const allowed=hit?Math.max(.1,hit.dist-.18):len;
+ // Interpolate the look vector in angular space as well. A foot-camera
+ // look target is 12m away and cannot be blended as a world position.
+ const direction=(e,p)=>{const x=p[0]-e[0],y=p[1]-e[1],z=p[2]-e[2];return [Math.atan2(x,z),Math.atan2(y,Math.hypot(x,z))];};
+ const [u,v]=direction(from.eye,from.target),[r,s]=direction(eye,target);
+ const residual=r-u-transfer.turn;
+ const angle=u+w*(transfer.turn+Math.atan2(Math.sin(residual),Math.cos(residual))),pitch=mix(v,s);
+ for(let i=0;i<3;i++)eye[i]=pivot[i]+ray[i]*allowed;
+ target[0]=eye[0]+Math.sin(angle)*Math.cos(pitch);target[1]=eye[1]+Math.sin(pitch);target[2]=eye[2]+Math.cos(angle)*Math.cos(pitch);
 }
 function freeWalkPoll(s,now){
  const interval=s.online>1||(s.walkTrail?.length??0)>1?50:250;
@@ -2892,7 +2932,7 @@ function frame(now,xrFrame){
     if(Math.hypot(...offset)>.001)presentedPlayer={...player,x:player.x+offset[0],y:player.y+offset[1],z:player.z+offset[2]};
    }
   }
-  let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]);
+  let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]),chaseFocus=null;
   if(presentedPlayer!==player){const offset=freeState.presentationOffset;eye=eye.map((v,i)=>v+offset[i]);target=eye.map((v,i)=>v+d[i]);}
   const torch=started&&flashlightOn&&!vr&&!posture?.sleeping?{origin:eye,direction:d}:null;
   if(carPose){
@@ -2900,6 +2940,7 @@ function frame(now,xrFrame){
    if(first){({eye,target}=vehicleCameraPose(carPose,freeState.lookYaw||0,freeState.lookPitch||0));}
    else{const old=freeState.cameraYaw??a;const delta=Math.atan2(Math.sin(a-old),Math.cos(a-old));const camYaw=freeState.cameraYaw=old+delta*(1-Math.exp(-dt*9));
     ({eye,target}=vehicleOrbitPose(carPose,camYaw+(freeState.lookYaw||0),freeState.lookPitch||0));
+    chaseFocus=target;
     const ray=eye.map((v,i)=>v-target[i]),len=Math.hypot(...ray);const hit=freeRay(target,ray.map(v=>v/len),freeObstacles(freeState),len,false,freeState.terrain);
     const allowed=hit&&hit.dist<len-.15?Math.max(.35,hit.dist-.2):len;
     // Pull in instantly at a wall, but extend the chase camera smoothly.
@@ -2911,7 +2952,7 @@ function frame(now,xrFrame){
    const v=target.map((x,i)=>x-eye[i]),l=Math.hypot(...v);d=v.map(x=>x/l);
   }else if(!first&&!vr&&!posture){
    if(freeState&&!freeState.seat){
-    const focus=eye.slice(),range=footCameraMode===2?5.2:3.2,shoulder=footCameraMode===2?0:.32;
+    const focus=chaseFocus=eye.slice(),range=footCameraMode===2?5.2:3.2,shoulder=footCameraMode===2?0:.32;
     const back=[-d[0]*range+Math.cos(player.yaw)*shoulder,.46+(footCameraMode===2?.35:0)-d[1]*range,-d[2]*range-Math.sin(player.yaw)*shoulder],len=Math.hypot(...back);
     const ray=back.map(v=>v/len),hit=freeRay(focus,ray,freeObstacles(freeState),len,false,freeState.terrain);
     const allowed=hit?Math.max(.15,Math.min(len,hit.dist-.18)):len,previous=footCameraDistance??allowed;
@@ -2927,6 +2968,21 @@ function frame(now,xrFrame){
   }
   renderer.begin();
   if(freeState){
+    const transfer=freeState.transfer;
+    if(transfer){
+     transfer.t=Math.max(0,(now-transfer.start)/760);
+     if(transfer.t>=1||!chaseFocus||first||vr||equipped||freeState.seat||freeState.life!==transfer.life||
+        freeState.vehicle!==(transfer.entering?transfer.id:null)||!freeView.traffic.cars.has(transfer.id))freeState.transfer=null;
+     else if(transfer.from){
+      if(chaseFocus===target)chaseFocus=target.slice();
+      cabinCamera(transfer,chaseFocus,eye,target,freeObstacles(freeState),freeState.terrain);
+      const look=target.map((v,i)=>v-eye[i]),len=Math.hypot(...look);d=look.map(v=>v/len);
+     }
+    }
+    if(chaseFocus){
+     const view=freeState.chaseView??={};
+     view.focus=chaseFocus;view.eye=eye;view.target=target;
+    }else freeState.chaseView=null;
     $('npc-greeting').hidden=true;renderer.equip(equipped,first&&!scopeZoom);
     const skyStart=performance.now(),phase=freeView.updateSky(now,player,scopeZoom),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
     const timeLabel=String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
@@ -2934,7 +2990,7 @@ function frame(now,xrFrame){
     const weather=freeView.weather.state;if($('free-weather').textContent!==weather.label)$('free-weather').textContent=weather.label;
     if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered,weather.thunder);
     freePhasePeak('sky',skyStart);const actorStart=performance.now();
-    freeView.step(dt,presentedPlayer,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[]);
+    freeView.step(dt,presentedPlayer,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer);
     freePhasePeak('actors',actorStart);
     if(canPlay()&&!document.hidden&&document.hasFocus()&&$('phone').hidden){
      audio.listener(eye,d);
@@ -2953,7 +3009,10 @@ function frame(now,xrFrame){
      }
     }else{if(freeState)freeState.trafficAudioAt=-Infinity;audio.stopEngine();audio.stopTraffic();}
     if(canPlay()&&freeHeld)freeView.showPreview(freeCandidate(freeHeld),freeHeld,loadFreeHeldModel);else freeView.showPreview(null);
-    const renderStart=performance.now();renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);freePhasePeak('render',renderStart);
+    const renderStart=performance.now();
+    try{renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);}
+    finally{if(transfer?.hinge)transfer.hinge.quaternion.copy(transfer.closed);}
+    freePhasePeak('render',renderStart);
     updateMinimap(now,vr);
     if(now-lastInteractionHint>=100){lastInteractionHint=now;updateInteractionHint(vr);}const frameMs=performance.now()-frameStart;updatePerformanceHud(now,frameMs);sampleClientPerformance(now,frameMs);return;
   }

@@ -250,12 +250,31 @@ body:has(#phone:not([hidden])) #free-hud{display:none!important}
 #hotel-world-status{max-width:340px;font-size:12px;color:var(--sl-silver);font-variant-numeric:tabular-nums;margin:5px 0 0;overflow-wrap:anywhere}.mobile #hotel-world-status{font-size:10px;max-width:100%}
 
 /* Compact analogue/digital speedometer, bottom left only while driving. */
-#vehicle-gauge{--speed-angle:0deg;position:absolute;z-index:2;left:max(20px,env(safe-area-inset-left));bottom:max(18px,env(safe-area-inset-bottom));width:146px;padding:8px 10px 10px;border:1px solid #ffffff30;border-radius:20px;background:var(--sl-hud);color:var(--sl-text);pointer-events:none;text-align:center;box-shadow:0 6px 24px #0005;font-variant-numeric:tabular-nums}
+#vehicle-gauge{
+ --speed-angle:0deg;position:absolute;z-index:2;left:max(20px,env(safe-area-inset-left));bottom:max(18px,env(safe-area-inset-bottom));
+ width:152px;color:var(--sl-text);pointer-events:none;text-align:center;font-variant-numeric:tabular-nums
+}
 #vehicle-gauge[hidden],body:has(#phone:not([hidden])) #vehicle-gauge,.xr-playing #vehicle-gauge{display:none!important}
-.vehicle-gauge-dial{position:relative;width:124px;height:124px;margin:auto;border-radius:50%;background:conic-gradient(from 225deg,var(--sl-accent) 0deg var(--speed-angle),var(--sl-panel-raised) var(--speed-angle) 270deg,transparent 270deg);display:grid;place-items:center}
-.vehicle-gauge-readout{width:106px;height:106px;display:grid;align-content:center;justify-items:center;border-radius:50%;background:var(--sl-panel)}
-#vehicle-gauge-speed{font-size:38px;line-height:1;font-weight:650;letter-spacing:-.06em}.vehicle-gauge-readout small{font-size:11px;color:var(--sl-muted);margin-top:3px}
-#vehicle-gauge-info{font-size:12px;color:var(--sl-silver);margin-top:-3px}
+.vehicle-gauge-dial{
+ position:relative;width:136px;height:136px;margin:auto;border-radius:50%;display:grid;place-items:center;
+ background:radial-gradient(circle at 50% 35%,rgb(56 45 51 / .84),rgb(16 14 16 / .94) 75%);box-shadow:0 6px 16px #0005,inset 0 0 0 1px #ffffff38
+}
+.vehicle-gauge-dial::before,.vehicle-gauge-dial::after{content:"";position:absolute;inset:5px;border-radius:50%}
+.vehicle-gauge-dial::before{
+ background:conic-gradient(from 225deg,var(--sl-accent) 0deg var(--speed-angle),#ffffff36 var(--speed-angle) 270deg,transparent 270deg);
+ mask:radial-gradient(circle,transparent 56px,#000 57px)
+}
+.vehicle-gauge-dial::after{
+ inset:15px;background:repeating-conic-gradient(from 225deg,#ffffffb3 0deg 1.4deg,transparent 1.4deg 9deg);
+ mask:radial-gradient(circle,transparent 47px,#000 48px);clip-path:polygon(0 0,100% 0,100% 100%,50% 50%,0 100%)
+}
+.vehicle-gauge-readout{display:grid;justify-items:center;transform:translateY(-2px)}
+#vehicle-gauge-speed{font-size:41px;line-height:1;font-weight:700;letter-spacing:-.055em}
+.vehicle-gauge-readout small{font-size:11px;letter-spacing:.14em;color:var(--sl-silver);margin-top:4px}
+#vehicle-gauge-info{
+ position:relative;display:inline-block;min-width:110px;margin-top:-22px;padding:5px 10px;
+ background:var(--sl-panel-low);border:1px solid #ffffff36;border-radius:18px;color:var(--sl-silver);font-size:12px;line-height:1.35;vertical-align:top
+}
 .mobile #vehicle-gauge{left:10px;bottom:max(202px,calc(env(safe-area-inset-bottom) + 175px));transform:scale(.72);transform-origin:bottom left}
 @media(max-height:500px){.mobile #vehicle-gauge{bottom:145px;transform:scale(.58)}}
 

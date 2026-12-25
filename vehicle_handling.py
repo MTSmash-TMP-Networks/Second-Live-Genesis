@@ -19,7 +19,17 @@ REVERSE=6.
 
 def clamp(v,lo,hi):return max(lo,min(hi,v))
 def approach(v,target,delta):return v+clamp(target-v,-delta,delta)
-def profile(c):return (2.4,2.1,1.15,2500.,800.,2.8) if c.get('assetModel')=='construction-excavator' else PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
+def profile(c):
+    if c.get('assetModel')=='construction-excavator':return (2.4,2.1,1.15,2500.,800.,2.8)
+    base=PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
+    leak=c.get('crash')
+    if not leak or not (leak['coolant'] or leak['oil']):return base
+    # Prediction receives the exact same six values as the authoritative
+    # drivetrain. A leak affects torque and top speed, not braking power.
+    top,launch,grip,red,idle,wheelbase=base
+    cooling,oil=leak['coolant'],leak['oil']
+    return (top*(1.-.18*cooling-.12*oil),launch*(1.-.12*cooling-.24*oil),
+            grip,red,idle,wheelbase)
 def clear_tire_state(c):
     for key in ('wheelSkid','wheelSpin','wheelLock','wheelRoll','wheelSurface','skidRoad','steerAngle'):c.pop(key,None)
 

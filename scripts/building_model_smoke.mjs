@@ -237,7 +237,14 @@ for(const [key,base] of Object.entries(layout.village)){
  assert.deepEqual(geometryList(native),source,key+' source geometry changed during orientation');
  assert.equal(visibleCount(native),sourceVisible,key+' source node hidden');
  const scene=new THREE.Scene(),view=new VillageView(scene),box=visibleModelBounds(native);
- view.assetBank.set(key,{model:native,box,size:box.getSize(new THREE.Vector3()),city:true,measured,hash:fit.nativeHash});
+ const batches=new WeakMap();
+ const visibleSources=root=>{
+  let count=0;
+  root.traverseVisible(o=>{if(o.isMesh)count+=batches.get(o)?.length??1;});
+  return count;
+ };
+ view.assetBank.set(key,{model:native,box,size:box.getSize(new THREE.Vector3()),city:true,measured,hash:fit.nativeHash,
+  recordBatch:PROFILE_ONLY?null:(batch,items)=>batches.set(batch,items.map(item=>item.mesh))});
  for(const side of [-1,1]){
   const x=side===1?-75:-55,z=-30,doorZ=z-side*entrance.x,dh=entrance.height,w=entrance.width;
   const row={id:'geometry-'+key+'-'+side,kind:shop?'shop':'house',variant:side===1?0:3,fit,modelKey:key,
@@ -252,17 +259,30 @@ for(const [key,base] of Object.entries(layout.village)){
   // Source geometry can differ only for the specifically measured
   // obstructing mesh. No walls, props or replacement doors are generated.
   const sourceMeshes=new Map();native.traverse(o=>{if(o.isMesh)sourceMeshes.set(o.name,o.geometry.uuid);});
-  let adjusted=0;
-  entry.imported.traverse(o=>{
-   if(!o.isMesh)return;
+  let adjusted=0,logicalCount=0;
+  const checkSource=o=>{
+   logicalCount++;
    assert.ok(sourceMeshes.has(o.name),key+' synthetic building mesh '+o.name);
    if(o.geometry.uuid!==sourceMeshes.get(o.name)){
     assert.equal(o.name,apertureRepair?.node,key+' unrelated source geometry changed');
     assert.ok(o.geometry.userData.nativeAperture);
     adjusted++;
    }
+  };
+  entry.imported.traverse(o=>{
+   if(!o.isMesh)return;
+   const originals=batches.get(o);
+   if(!originals)return checkSource(o);
+   let points=0,indices=0;
+   for(const mesh of originals){
+    checkSource(mesh);
+    points+=mesh.geometry.attributes.position.count;
+    indices+=mesh.geometry.index?.count||0;
+   }
+   assert.equal(o.geometry.attributes.position.count,points,key+' lost vertices during batching');
+   assert.equal(o.geometry.index?.count||0,indices,key+' changed topology during batching');
   });
-  assert.equal(geometryList(entry.imported).length,source.length,key+' mesh count');
+  assert.equal(logicalCount,source.length,key+' mesh count');
   assert.equal(adjusted,repaired.length,key+' aperture geometry count');
   // Exercise the actual installed and rotated building as well, not only
   // the canonical probe. Test closed leaf, open passage and wall next to it.
@@ -281,7 +301,7 @@ for(const [key,base] of Object.entries(layout.village)){
    assert.ok(!trace(dz,y),key+' installed open doorway is obstructed at '+side+'/'+dz+'/'+y);
   poseNativeDoors(entry.nativeDoors,false);entry.imported.updateWorldMatrix(true,true);
   for(const [m,v] of materials)m.side=v;
-  assert.equal(visibleCount(entry.imported),sourceVisible,key+' hidden native geometry');
+  assert.equal(visibleSources(entry.imported),sourceVisible,key+' hidden native geometry');
   if(fit.windows?.length){
    const pane=fit.windows[0],other=fit.windows[1],node=entry.imported.getObjectByName(pane.node),neighbour=entry.imported.getObjectByName(other.node);
    assert.ok(node?.isMesh&&neighbour?.isMesh&&node.visible&&neighbour.visible);
@@ -297,9 +317,9 @@ for(const [key,base] of Object.entries(layout.village)){
    row.damage[pane.index]=4;view.updateDoor(entry);
    assert.equal(node.visible,false,'Only the struck original glass may disappear');
    assert.equal(neighbour.visible,true,'Adjacent glass must remain intact');
-   assert.equal(visibleCount(entry.imported),sourceVisible-1,'No frame or wall may disappear with a pane');
+   assert.equal(visibleSources(entry.imported),sourceVisible-1,'No frame or wall may disappear with a pane');
    delete row.damage[pane.index];view.updateDoor(entry);
-   assert.equal(visibleCount(entry.imported),sourceVisible,'Glass repair must restore original mesh');
+   assert.equal(visibleSources(entry.imported),sourceVisible,'Glass repair must restore original mesh');
   }
   assert.deepEqual(entry.imported.userData.buildingFit.scale,[scale,scale,scale]);
   assert.equal(entry.mask.nativeUniforms.villageHasDoor.value,0);

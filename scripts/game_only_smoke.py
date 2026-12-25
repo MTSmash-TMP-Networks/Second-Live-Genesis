@@ -1590,10 +1590,12 @@ class GameOnlyTest(unittest.TestCase):
             self.assertLess(math.dist(npc['position'],npc['home']),.2)
 
     def test_combined_free_world_move_and_pulse(self):
+        from contextlib import ExitStack
         from free_world import FreeWorld
         now=[100.]
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             world=FreeWorld(tmp,lambda:now[0]);session=world.enter('a',{'slot':0,'nickname':'Guest','avatar':DEFAULT_AVATAR})
+            cleanup.callback(world.stop_simulation)
             row=world.players['a'];row['shield']=0.;now[0]+=1.
             data={'action':'pulse','syncMove':True,'lease':session['lease'],'life':row['life'],
                   'weapon':'m16','position':row['position'][:],'yaw':row['yaw'],'stance':'walk','direction':[0.,0.,-1.]}
@@ -1601,7 +1603,15 @@ class GameOnlyTest(unittest.TestCase):
             self.assertIn('shot',result)
             self.assertEqual(row['weapon'],'m16')
             self.assertEqual(result['shot']['origin'][0],row['position'][0])
-            with self.assertRaises(CaptureError):world.request('a',data)
+            # The server accepts two coalesced packets after idle, then
+            # rejects any excess without publishing another shot event.
+            second=world.request('a',data)
+            self.assertEqual(second['shot']['eventSequence'],result['shot']['eventSequence']+1)
+            with self.assertRaises(CaptureError) as err:world.request('a',data)
+            self.assertEqual(err.exception.status,429)
+            self.assertEqual(world.shot_sequence,second['shot']['eventSequence'])
+            now[0]+=.081
+            self.assertEqual(world.request('a',data)['shot']['eventSequence'],second['shot']['eventSequence']+1)
 
     def test_traffic_signal_arbitration(self):
         from free_world import FreeWorld
@@ -2767,11 +2777,13 @@ class GameOnlyTest(unittest.TestCase):
                 self.assertAlmostEqual(math.hypot(npc['velocity'][0],npc['velocity'][2]),NPC_WALK_SPEED*.65)
 
     def test_free_world_shared_impact_marks_persistence_and_repair(self):
+        from contextlib import ExitStack
         from free_world import FreeWorld
         now=[100.]
         profile={'slot':0,'nickname':'Builder','avatar':DEFAULT_AVATAR}
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             world=FreeWorld(tmp,lambda:now[0]);world.enter('a',profile)
+            cleanup.callback(world.stop_simulation)
             row=world.players['a'];row.update(position=[0.,0.,.5],shield=0.,weapon='pistol')
             with patch.object(world.village,'solids',return_value=[]):
                 world.build('a',row,{'cell':[8,0,0],'dims':[2,4,2]},now[0])
@@ -2785,9 +2797,14 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(marks[0]['object'],block['id'])
             self.assertEqual(marks[0]['distance'],4.)
             self.assertEqual(world.snapshot('a',row)['impacts'],marks)
+            # Decals are coalesced by a background writer. Verify both the
+            # immediate world state and the committed state after each change.
+            self.assertTrue(world._impact_writer.flush())
             self.assertEqual(FreeWorld(tmp,lambda:now[0]).impact_snapshot(),marks)
             world.repair('a',row,{'id':block['id']},now[0]+1.)
             self.assertEqual(world.impact_snapshot(),[])
+            self.assertTrue(world._impact_writer.flush())
+            self.assertEqual(FreeWorld(tmp,lambda:now[0]).impact_snapshot(),[])
             row['position']=[0.,0.,0.]
             now[0]+=2.
             with patch.object(world.village,'targets',return_value=[]):
@@ -2799,7 +2816,8 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(len(world.impact_snapshot()),12)
             for i in range(400):world.record_impact('fixture:'+str(i),'terrain','terrain',ground,1)
             self.assertEqual(len(world.impact_snapshot()),384)
-            self.assertEqual(len(FreeWorld(tmp,lambda:now[0]).impact_snapshot()),384)
+            self.assertTrue(world._impact_writer.flush())
+            self.assertEqual(FreeWorld(tmp,lambda:now[0]).impact_snapshot(),world.impact_snapshot())
 
     def test_free_world_shared_build_pvp_and_persistence(self):
         from free_world import FreeWorld, grid_box, SPAWN, HALF

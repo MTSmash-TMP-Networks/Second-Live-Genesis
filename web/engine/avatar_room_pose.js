@@ -152,11 +152,39 @@ function lowerWithPlantedFeet(root,rig,drop){
   leg.foot.updateWorldMatrix(true,true);
  }
 }
+// Blend into the existing fitted sitting pose. Only transient transforms
+// are written and resetRoomAvatarPose restores the mixer on the next step.
+export function applyCabinPose(root,pose){
+ const {seated,reach,passenger}=pose;
+ if(seated<=0&&!reach)return;
+ if(seated>0){
+  applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:!passenger});
+  for(const [bone,base] of root.userData.roomPoseSaved||[]){
+   bone.position.lerp(base.position,1-seated);
+   bone.quaternion.slerp(base.quaternion,1-seated);
+  }
+ }
+ const rig=roomRig(root);
+ if(rig&&reach){
+  const duck=reach*(1-seated*.75);
+  aimBone(root,rig.Spine1,rig.Spine2,[-pose.side*.4,1,-.60],duck);
+  const arm=rigSide(root,rig,'Left')===pose.side?'Left':'Right';
+  aimBone(root,rig[arm+'Arm'],rig[arm+'ForeArm'],[pose.side*.65,-.66,-.48],reach);
+  aimBone(root,rig[arm+'ForeArm'],rig[arm+'Hand'],[pose.side*.10,.27,-1],reach);
+ }
+}
+
 // Positive time follows the physical jump. Negative time counts down the
 // landing recovery. The root and therefore the hit capsule never move here.
 export function applyJumpPose(root,time,weapon=null){
- if(!time||time<=-.24)return;
- const u=root.userData,rig=roomRig(root);
+ if(!time||time<=-.24){root.userData.lastJumpTime=0;return;}
+ const u=root.userData,rig=roomRig(root),r=u.realistic;
+ if(time>0&&(u.lastJumpTime==null||u.lastJumpTime<=0||time<u.lastJumpTime)){
+  // Carry the current leading stride into takeoff instead of swapping knees.
+  const run=r?.actions?.run;
+  u.jumpRightLead=!!run&&r.current===run&&((run.time/run.getClip().duration+.1)%1)<.5;
+ }
+ u.lastJumpTime=time;
  const smooth=x=>{x=Math.max(0,Math.min(x,1));return x*x*(3-2*x);};
  const air=time>0?smooth(time/.115)*(1-smooth((time-.66)/.18)):0;
  const tuck=air*Math.sin(Math.PI*Math.min(time/.84,1));
@@ -170,10 +198,11 @@ export function applyJumpPose(root,time,weapon=null){
  for(const [i,side] of ['Left','Right'].entries()){
   // Lead knee and opposite arm move forward. The trailing heel folds
   // toward the hips and the legs extend again before ground contact.
-  const thigh=i?-.22*air+.40*tuck:.42*air+.76*tuck;
-  const shin=i?.47*air+.80*tuck:.20*air+.48*tuck;
-  const arm=i?.50*air+.55*tuck+.44*land:-.38*air-.20*tuck+.44*land;
-  const elbow=i?.88*air+.25*tuck+.35*land:.52*air+.35*land;
+  const trailing=u.jumpRightLead?i===0:i===1;
+  const thigh=trailing?-.22*air+.40*tuck:.42*air+.76*tuck;
+  const shin=trailing?.47*air+.80*tuck:.20*air+.48*tuck;
+  const arm=trailing?.50*air+.55*tuck+.44*land:-.38*air-.20*tuck+.44*land;
+  const elbow=trailing?.88*air+.25*tuck+.35*land:.52*air+.35*land;
   if(rig){
    const sign=rigSide(root,rig,side);
    if(air){

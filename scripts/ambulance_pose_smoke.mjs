@@ -6,10 +6,11 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {roomRig,applyJumpPose,resetRoomAvatarPose,applyRoomAvatarPose,applyStretcherCrewPose} from './avatar_room_pose.js';
+import {roomRig,applyCabinPose,applyJumpPose,resetRoomAvatarPose,applyRoomAvatarPose,applyStretcherCrewPose} from './avatar_room_pose.js';
 import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,disposeCharacter} from './character.js';
-import {stabilizePatrolClip} from './realistic_character.js';
+import {stabilizePatrolClip,buildSprintClip} from './realistic_character.js';
 import {resolveRocketboxLook} from './rocketbox_look.js';
+import {cabinPose,showCabinDoor} from './free_world.js';
 import {applyVehicleDriverPose} from './free_traffic.js';
 import catalog from './rocketbox_manifest.json';
 
@@ -50,6 +51,42 @@ function checkCrew(root,label){
  }
  root.position.copy(position);root.quaternion.copy(rotation);
  return {label,contacts,maxError};
+}
+function checkSprint(root,label){
+ const {model,pivot,mixer,actions}=root.userData.realistic,rig=roomRig(root);
+ const clip=buildSprintClip(model);
+ assert.ok(clip&&clip.duration<.65,label+' has distinct running cycle');
+ const saved=saveBones(root),run=mixer.clipAction(clip);
+ actions.idle.stop();run.play();
+ const origin=root.position.clone(),stride=[];
+ for(let i=0;i<20;i++){
+  mixer.setTime(i/20*clip.duration);
+  const marker=end=>names.map(side=>local(root,rig[side+end]));
+  const feet=marker('Foot'),knees=marker('Leg'),hands=marker('Hand'),toes=marker('ToeBase');
+  stride.push({feet,knees,hands,toes});
+  assert.ok(root.position.equals(origin)&&pivot.position.length()<1e-6,'No displacement of simulation or model');
+ }
+ for(const [side,start] of [[0,0],[1,10]]){
+  const at=i=>stride[(i+start)%20];
+  assert.ok(at(0).feet[side].y<.18&&at(10).feet[side].y>.45,label+' heel recovery');
+  assert.ok(at(2).toes[side].y<.08&&at(2).toes[side].y>-.03,label+' planted toe at contact');
+  assert.ok(Math.abs(at(2).feet[side].z-at(0).feet[side].z-5.8*clip.duration/10)<.055,label+' ground speed matching');
+  assert.ok(at(14).knees[side].z<at(6).knees[side].z-.3,label+' knee drive');
+  assert.ok(at(0).hands[side].z>at(10).hands[side].z+.26,label+' arm counter-swing');
+ }
+ assert.ok(stride.some(frame=>frame.feet.every(foot=>foot.y>.21)),label+' airborne stride');
+ const r=root.userData.realistic;
+ actions.run=run;r.current=run;
+ for(const [phase,lead] of [[.15,'Right'],[.65,'Left']]){
+  mixer.setTime(phase*clip.duration);
+  applyJumpPose(root,.05);
+  resetRoomAvatarPose(root);applyJumpPose(root,.42);
+  const trail=lead==='Right'?'Left':'Right';
+  assert.ok(local(root,rig[lead+'Leg']).z<local(root,rig[trail+'Leg']).z-.18,label+' jump follows supporting stride');
+  resetRoomAvatarPose(root);applyJumpPose(root,0);
+ }
+ r.current=actions.idle;
+ mixer.setTime(0);run.stop();actions.idle.reset().play();mixer.update(0);restored(root,saved);
 }
 function checkJump(root,label){
  const rig=roomRig(root),saved=saveBones(root),feet=names.map(side=>local(root,rig[side+'Foot']));
@@ -98,6 +135,30 @@ for(const reversed of [false,true]){
  }
 }
 
+for(const passenger of [false,true])for(const entering of [false,true]){
+ const root=new THREE.Group(),model=new THREE.Group(),hinge=new THREE.Group();
+ const side=passenger?1:-1;hinge.name=passenger?'door_R':'door_L';model.add(hinge);root.add(model);
+ const seat={position:[-.44,.22,.1],scale:.85};
+ const car={root,driver:new THREE.Group(),passenger:new THREE.Group(),row:{width:1.9},model:{root:model,driver:seat}};
+ root.rotation.y=Math.PI/2;root.position.set(1,0,2);
+ const outside={x:1,y:0,z:2-side*2,yaw:-Math.PI+.01};
+ const transfer={outside,entering,passenger};
+ let prior;
+ for(let i=0;i<=60;i++){
+  transfer.t=i/60;
+  const pose=cabinPose(car,transfer,outside),phase=entering?transfer.t:1-transfer.t;
+  showCabinDoor(car,transfer,pose);
+  if(phase===0)assert.ok(pose.point.distanceTo(new THREE.Vector3(1,0,2-side*2))<.001);
+  if(phase===1)assert.ok(pose.point.distanceTo(new THREE.Vector3(1.1,.22,2-side*.44))<.001);
+  if(phase===.5)assert.ok(hinge.rotation.y*side>.9);
+  if(phase===0||phase===1)assert.ok(Math.abs(hinge.rotation.y)<.001);
+  if(prior)assert.ok(prior.distanceTo(pose.point)<.12,'No handover teleport');
+  prior=pose.point;
+ }
+ assert.equal((passenger?car.passenger:car.driver).visible,!entering,'No duplicate occupants');
+ assert.equal((passenger?car.driver:car.passenger).visible,true);
+}
+
 if(process.argv[2]){
  globalThis.self=globalThis;
  globalThis.createImageBitmap=async()=>({width:1,height:1,close(){}});
@@ -116,6 +177,14 @@ if(process.argv[2]){
   offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);pivot.rotation.y=Math.PI;pivot.scale.setScalar(look.height/nativeHeight);pivot.add(offset);root.add(pivot);
   root.userData.realistic={model,pivot,mixer,actions,current:actions.idle,parts:[],morphMeshes:[],look,height:look.height,nativeHeight,time:0};root.userData.body.visible=false;
   actions.walk.setEffectiveWeight(0).setEffectiveTimeScale(0).play();root.updateMatrixWorld(true);
+  checkSprint(root,id);
+  const saved=saveBones(root),pelvis=roomRig(root).Hips;
+  for(const seated of [.25,.5,.75,1]){
+   const y=local(root,pelvis).y;
+   applyCabinPose(root,{seated,side:-1,reach:Math.sin(Math.PI*seated),passenger:false});
+   assert.ok(Math.abs(local(root,pelvis).y-(y*(1-seated)+.49*seated))<.005,id+' cabin hip blend');
+   restored(root,saved);
+  }
   checkJump(root,id);
   console.log('Original ambulance crew:',checkCrew(root,id));
   const rig=roomRig(root),seat={position:[-.43,.2782,0],hip:[-.43,.68,0],scale:.82,wheel:[-.43,1.05,-.36],wheelRadius:.18};

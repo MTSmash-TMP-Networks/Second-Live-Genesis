@@ -392,7 +392,7 @@ import {advanceVillageGait,stabilizePatrolClip} from './realistic_character.js';
 }
 console.log('Hotel patrol: steady route clock, stationary turns and horizontal root-motion removal verified');
 
-import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,bindSceneIndex,updateTreeSlots,WorldPerformance,WORLD_PERFORMANCE_PROFILES,drivingWorldProfile,selectDetailedActors,worldPixelRatio,worldViewRange} from './free_world.js';
+import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,bindSceneIndex,updateTreeSlots,WorldPerformance,WORLD_PERFORMANCE_PROFILES,drivingWorldProfile,selectDetailedActors,worldPixelRatio,worldRenderFar,worldViewRange} from './free_world.js';
 import {freeWorldDoorAt} from './lobby_layout.js';
 {
  const perf=new WorldPerformance(2);
@@ -438,6 +438,8 @@ import {freeWorldDoorAt} from './lobby_layout.js';
   assert.equal(dry.far,130);assert.ok(dry.fogNear<dry.fogFar&&dry.fogFar<=95);
   assert.ok(wet.fogNear<wet.fogFar&&wet.fogFar<dry.fogFar);
   assert.ok(dry.skyScale*420+8<dry.far,'sky remains in camera range');
+  for(const view of [dry,wet])assert.ok(worldRenderFar(view)>view.fogFar&&worldRenderFar(view)<view.far);
+  assert.equal(worldRenderFar(zoom),zoom.far);
   assert.equal(zoom.far,330);assert.ok(zoom.fogFar>=300);
   assert.ok(zoom.skyScale*420+8<zoom.far);
  }

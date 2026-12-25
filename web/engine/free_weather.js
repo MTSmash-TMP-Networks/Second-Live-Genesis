@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {noiseField} from './street_finish.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
 
 export const WEATHER_SECONDS=480;
@@ -76,17 +77,18 @@ uniform float storm;
 uniform float daylight;
 uniform float twilight;
 uniform float flash;
-float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-float noise2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}
-float fbm(vec2 p){float a=0.52,v=0.0;mat2 turn=mat2(0.8,-0.6,0.6,0.8);for(int i=0;i<5;i++){v+=a*noise2(p);p=turn*p*2.05+vec2(3.1,1.7);a*=0.49;}return v;}
+uniform sampler2D cloudField;
 void main(){
  vec3 d=normalize(vDir);
- if(d.y<0.015)discard;
+ if(d.y<0.10)discard;
  vec2 p=d.xz/(d.y+0.22)*2.4+vec2(clock*0.006,-clock*0.0025);
- float n=fbm(p),detail=fbm(p*2.2+vec2(4.,8.));
+ // Two filtered reads replace forty sine hashes per visible fragment.
+ vec2 q=p*(1./12.);
+ float n=texture2D(cloudField,q).r;
+ float detail=texture2D(cloudField,vec2(q.y,-q.x)*2.2+vec2(.31,.67)).r;
  float threshold=mix(0.69,0.25,cover);
  float alpha=smoothstep(threshold-0.075,threshold+0.085,n+0.07*detail);
- alpha*=smoothstep(0.015,0.14,d.y);
+ alpha*=smoothstep(.10,.34,d.y);
  float shade=clamp(0.54+0.65*(n-detail*0.45),0.0,1.0);
  vec3 night=mix(vec3(0.045,0.061,0.09),vec3(0.17,0.22,0.30),shade);
  vec3 day=mix(vec3(0.59,0.67,0.75),vec3(0.98,0.97,0.94),shade);
@@ -96,10 +98,21 @@ void main(){
  color+=vec3(0.24,0.30,0.38)*flash;
  gl_FragColor=vec4(color,alpha*mix(0.88,0.99,cover));
 }`;
+let cloudTile;
+export function cloudDensity(){
+ if(cloudTile)return cloudTile;
+ const n=256,field=noiseField(n,[[12,.53],[25,.27],[51,.13],[103,.066],[207,.031]],18421);
+ const pixels=Uint8Array.from(field,x=>Math.round(clamp(.51+x)*255));
+ cloudTile=new THREE.DataTexture(pixels,n,n,THREE.RedFormat);
+ cloudTile.wrapS=cloudTile.wrapT=THREE.RepeatWrapping;
+ cloudTile.magFilter=THREE.LinearFilter;cloudTile.minFilter=THREE.LinearMipmapLinearFilter;
+ cloudTile.generateMipmaps=true;cloudTile.needsUpdate=true;
+ return cloudTile;
+}
 export class FreeWeather{
  constructor(scene,sky,bounds,ray){
   this.clock=new WeatherClock();this.shelter=new RainShelter(bounds,ray);this.state=freeWeatherState(0);
-  const uniforms={clock:{value:0},cover:{value:.19},storm:{value:0},daylight:{value:1},twilight:{value:0},flash:{value:0}};
+  const uniforms={cloudField:{value:cloudDensity()},clock:{value:0},cover:{value:.19},storm:{value:0},daylight:{value:1},twilight:{value:0},flash:{value:0}};
   this.clouds=new THREE.Mesh(new THREE.SphereGeometry(380,32,24),new THREE.ShaderMaterial({side:THREE.BackSide,transparent:true,depthWrite:false,toneMapped:false,uniforms,vertexShader:cloudVertex,fragmentShader:cloudFragment}));
   this.clouds.name='Procedural cloud layer';this.clouds.renderOrder=-8;sky.add(this.clouds);
   this.count=1400;this.drops=Array.from({length:this.count},(_,i)=>[hash(i*7+1),hash(i*7+2),hash(i*7+3),hash(i*7+4)]);

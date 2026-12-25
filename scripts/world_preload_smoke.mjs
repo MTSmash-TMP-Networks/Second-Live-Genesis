@@ -126,6 +126,28 @@ const game=source('game.js');
 const between=(text,start,end)=>{const a=text.indexOf(start),b=text.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return text.slice(a,b);};
 const prepareSource=between(source('engine/free_world.js'),' async prepareSpawn(',' async prepareResidentGraphics(').trim().replace(/^async prepareSpawn\(/,'async function prepareSpawn(');
 {
+ // Bring the nearest seated actors into the shader pass before driving.
+ // A distant car must not lengthen the join, and Cancel must still work.
+ const cars=new Map([60,13,3,7,18].map(x=>[x,{row:{position:[x,0,0]},driver:{userData:{character:x}}}]));
+ let fitting=0;
+ const calls=[],view={nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},
+  traffic:{cars,step(){
+   const u=cars.get(3).driver.userData;
+   if(u.realistic&&++fitting===3)u.vehicleSeatFit={rig:u.realistic};
+  }},village:{updateRange(){}},peers:new Map(),models:{entries:new Map()},
+  modelRefs:new Map(),textureJobs:new Map(),updateSky(){},step(){}};
+ const prepare=new Function('prepareRealistic','CHARACTER_OPTIONS','return ('+prepareSource+');')(
+  (g,id)=>{calls.push(id);g.userData.realistic=id===3?{pivot:{}}:{};},{});
+ await prepare.call(view,{position:[0,0,0],needs:{}});
+ assert.deepEqual(calls,[3,7,13]);
+ assert.equal(fitting,3,'Complete incremental seat fit before the shader pass');
+ cars.get(3).driver.userData={character:3,realisticStatus:'loading'};
+ const controller=new AbortController();
+ const pending=prepare.call(view,{position:[0,0,0],needs:{},signal:controller.signal});
+ controller.abort();await assert.rejects(pending,e=>e.name==='AbortError');
+ assert.deepEqual(calls,[3,7,13]);
+}
+{
  const texture=deferred(),job={promise:texture.promise,status:'loading',controller:new AbortController()},progress=[];
  const view={nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},traffic:{cars:new Map(),step(){}},village:{updateRange(){}},peers:new Map(),models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map([['near:100',job]]),materials:new Map(),updateSky(){},step(){}};
  const prepare=new Function('freeBounds','return ('+prepareSource+');')(b=>({p:b.position,s:[1,1,1]}));

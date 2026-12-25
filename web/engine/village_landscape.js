@@ -1,16 +1,16 @@
 import * as THREE from 'three';
+import {streetMaterial,roadPaint} from './street_finish.js';
 import {foliageCardTexture,foliageCluster} from './free_nature.js';
 import {streetModel,batchStreetLamps,setStreetLampNight,setStreetLampInstance} from './street_models.js';
 
 function seeded(seed){let s=seed>>>0;return ()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};}
 function hash(s){let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;}
 function surfaceTexture(kind){
- const n=256,data=new Uint8Array(n*n*4),r=seeded(hash(kind)),base={street:[83,85,84],walk:[157,150,137],path:[112,92,58],bark:[91,68,48]}[kind];
+ const n=256,data=new Uint8Array(n*n*4),r=seeded(hash(kind)),base={walk:[153,149,141],path:[112,92,58],bark:[91,68,48]}[kind];
  const grain=new Float32Array(n*n);for(let i=0;i<grain.length;i++)grain[i]=r();
  const wrap=(x,y)=>grain[((y+n)%n)*n+(x+n)%n];
  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
   let g=(wrap(x,y)-.5)*(kind==='street'?37:29),v=0;
-  if(kind==='street')v=5*Math.sin(x*.13+y*.16)+5*Math.cos(x*.07-y*.11)-(wrap(x,y)<.055?23:0);
   if(kind==='walk'){
    const row=Math.floor(y/64),u=(x+(row%2)*64)%128,w=y%64,seam=Math.min(u,128-u,w,64-w);
    v=seam<2?-38:seam<4?10:8*Math.sin(row*2.4+Math.floor((x+(row%2)*64)/128)*4.3);
@@ -26,7 +26,10 @@ function surfaceTexture(kind){
  const tex=new THREE.DataTexture(data,n,n,THREE.RGBAFormat);tex.colorSpace=THREE.SRGBColorSpace;tex.wrapS=tex.wrapT=THREE.RepeatWrapping;tex.magFilter=THREE.LinearFilter;tex.minFilter=THREE.LinearMipmapLinearFilter;tex.generateMipmaps=true;tex.anisotropy=4;tex.needsUpdate=true;return tex;
 }
 export function villageRoadMaterials(){
- return Object.fromEntries(['street','walk','path'].map(k=>[k,new THREE.MeshStandardMaterial({map:surfaceTexture(k),roughness:k==='street'?.96:1})]));
+ const street=streetMaterial();street.vertexColors=true;
+ const paving=surfaceTexture('walk');
+ return {street,walk:new THREE.MeshStandardMaterial({map:paving,bumpMap:paving,bumpScale:.012,roughness:.91}),
+  path:new THREE.MeshStandardMaterial({map:surfaceTexture('path'),roughness:1})};
 }
 export class VillageRoads{
  constructor(root,box,{stableLighting=false,originalOnly=false}={}){
@@ -34,7 +37,7 @@ export class VillageRoads{
   this.root=root;this.box=box;this.materials=villageRoadMaterials();
   this.curb=new THREE.MeshStandardMaterial({color:0xaaa498,roughness:.91});
   this.edge=new THREE.MeshStandardMaterial({color:0x655a42,roughness:1});
-  this.paint=new THREE.MeshStandardMaterial({color:0xd6d4c3,roughness:.94});
+  this.paint=roadPaint();
   this.metal=new THREE.MeshStandardMaterial({color:0x414747,roughness:.82,metalness:.24});
   this.wood=new THREE.MeshStandardMaterial({color:0x80624a,roughness:.91});
   this.lamp=new THREE.MeshStandardMaterial({color:0xf7e4ae,emissive:0xffdfac,emissiveIntensity:.12,roughness:.4});
@@ -98,11 +101,23 @@ export class VillageRoads{
    .finally(()=>{this.lampLoading=false;});
  }
  setNight(night,player=null,maxLights=8){
-  this.lastLampPlayer=player?{x:player.x,z:player.z}:null;this.lastMaxLights=maxLights;
+  if(player){this.lastLampPlayer??={};this.lastLampPlayer.x=player.x;this.lastLampPlayer.z=player.z;}
+  else this.lastLampPlayer=null;
+  this.lastMaxLights=maxLights;
   this.night=Number.isFinite(night)?Math.max(0,Math.min(1,night)):0;
   const t=Math.max(0,Math.min(1,(this.night-.10)/.75)),level=t*t*(3-2*t);
   this.lamp.emissiveIntensity=.12+2.4*level;
   if(this.lampTemplate)setStreetLampNight(this.lampTemplate,level);else this.ensureLampModel();
+  // With a full pool each lamp has a permanent slot. Ranking every
+  // animation frame allocated arrays even in daylight and moved the lights.
+  if(this.lightPool.length&&this.lights.length<=this.lightPool.length){
+   for(let i=0;i<this.lightPool.length;i++){
+    const slot=this.lightPool[i],source=this.lights[i];
+    if(source)slot.position.copy(source.position);
+    slot.intensity=source&&level>.005&&this.damage[this.lampSites[i].id]!==0?115*level:0;
+   }
+   return;
+  }
   const intact=this.lights.filter((_,i)=>this.damage[this.lampSites[i]?.id]!==0);
   // All eight current village lamps remain physically illuminated, even
   // when viewed from the hotel. Only future larger layouts need selection.
@@ -119,9 +134,23 @@ export class VillageRoads{
   for(const light of this.lights){const visible=level>.005&&near.has(light);light.intensity=visible?115*level:0;light.visible=visible;}
  }
  surface(r,y){
-  const g=new THREE.PlaneGeometry(r.w,r.d);g.rotateX(-Math.PI/2);
-  const uv=g.attributes.uv;const meters=r.kind==='street'?3:r.kind==='walk'?2:3.5;
-  for(let i=0;i<uv.count;i++)uv.setXY(i,(uv.getX(i)*r.w+r.x)/meters,(uv.getY(i)*r.d-r.z)/meters);
+  const road=r.kind==='street';
+  const g=new THREE.PlaneGeometry(r.w,r.d,road?48:1,road?Math.ceil(r.d/2):1);g.rotateX(-Math.PI/2);
+  const uv=g.attributes.uv,position=g.attributes.position,meters=road?6:r.kind==='walk'?2:3.5;
+  const colors=road?new Float32Array(uv.count*3):null;
+  for(let i=0;i<uv.count;i++){
+   const x=position.getX(i),z=position.getZ(i)+r.z;
+   uv.setXY(i,(x+r.x)/meters,-z/meters);
+   if(road){
+    // Bake tyre wear and gutter occlusion into vertices once. No decals
+    // or draw calls accumulate along busy traffic lanes.
+    const inset=r.w/2-Math.abs(x),track=Math.abs(Math.abs(x)-r.w/4)-.78;
+    const wear=Math.exp(-track*track*16)*(.12+.035*Math.sin(z*.7+x));
+    const shade=1-wear-.53*Math.exp(-inset*5);
+    colors.fill(shade,3*i,3*i+3);
+   }
+  }
+  if(colors)g.setAttribute('color',new THREE.BufferAttribute(colors,3));
   this.dynamic.push(g);
   const m=new THREE.Mesh(g,this.materials[r.kind]);m.position.set(r.x,y,r.z);m.receiveShadow=true;this.root.add(m);return m;
  }
