@@ -5,6 +5,7 @@ import {runInNewContext} from 'node:vm';
 import * as THREE from 'three';
 import { DECOR, pillowGeometry, quiltGeometry, hotelDrape, fitDecor, buildRoomDecor } from './room_decor.js';
 import { ShotEffects } from './shotfx.js';
+import {buildCombatProp,createMeleeView,stepMeleeView,meleePhase} from './combat_visual.js';
 import { HOTEL_LAYOUT, createHotelModel, hotelMaterials, upholsteredGeometry, REFERENCE_TEXTURES } from './hotel_room.js';
 for(const geo of [pillowGeometry(.62,.47,.17),quiltGeometry(1.56,1.62,.65,true),quiltGeometry(1.56,1.62,.65,false),hotelDrape(1.56,2.14,.70,.15,.45,.012,true)]){
   assert.ok(geo.index.count>100);assert.ok([...geo.attributes.position.array].every(Number.isFinite));
@@ -44,6 +45,33 @@ assert.equal(fx.items.length,3);const shell=fx.items.find(i=>i.kind==='case');as
 assert.ok(shell.mesh.position.y>=.022);assert.ok(fx.items.every(i=>i.kind!=='trail'));for(let i=0;i<320;i++)fx.update(1/60);assert.equal(fx.items.length,0);
 for(let i=0;i<80;i++)fx.fire({origin:[0,1,0],direction:[0,0,-1],distance:3,impact:false});assert.ok(fx.items.length<=32);
 console.log('Three.js geometry, optional furniture replacement, bounded world-space VFX OK');
+{
+ const scene=new THREE.Scene(),effects=new ShotEffects(scene,110);
+ const shot={origin:[0,1,0],direction:[0,0,-1],distance:21,impact:false};
+ effects.contact('shotgun',{...shot,pellets:Array(8).fill(shot),victims:[{point:[.6,1,-7]}]});
+ assert.equal(effects.items.filter(e=>e.kind==='trail').length,5);
+ assert.ok(effects.items.some(e=>e.kind==='cloud'&&e.mesh.position.x===.6));
+ effects.contact('punch',{...shot,impact:true,target:'avatar',distance:.8});
+ assert.ok(effects.items.some(e=>!e.mesh.visible&&e.age<0));
+ for(let i=0;i<30;i++)effects.update(1/60);
+ assert.equal(effects.items.length,0);
+ const rocket={...shot,flight:.7,explosion:{point:[0,1,-21],radius:5}};
+ effects.contact('launcher',{...rocket,age:.18});
+ for(let i=0;i<42;i++)effects.contact('rifle',{...shot,impact:true,target:'avatar'});
+ assert.equal(effects.items.length,32);assert.ok(!effects.items.some(e=>e.kind==='spark'));
+ for(let i=0;i<30;i++)effects.update(1/60);
+ assert.ok(effects.items.some(e=>e.kind==='rocket'&&e.mesh.position.z<-20));
+ assert.ok(!effects.items.some(e=>e.hot));
+ effects.update(.04);
+ assert.ok(!effects.items.some(e=>e.kind==='rocket'));
+ assert.ok(effects.items.some(e=>e.hot&&e.mesh.position.z===-21));
+ assert.ok(effects.items.length<=32);
+ for(let i=0;i<180;i++)effects.update(1/60);
+ assert.equal(effects.items.length,0);assert.equal(scene.children.length,1);
+ effects.contact('launcher',{...rocket,age:.83});
+ assert.ok(effects.items.some(e=>e.hot));assert.ok(!effects.items.some(e=>e.kind==='rocket'));
+ console.log('Bounded contact VFX, pellet hit location, delayed and late launcher events verified');
+}
 
 // Imported display scenes must not show a second separated copy or loose art props.
 import { isolateDisplayProp } from './display_prop.js';
@@ -871,7 +899,7 @@ console.log('Village streetlights: day/night, staggered coverage and scene rebui
 console.log('Village NPC cold start, stale simulation timestamps and initial display pose verified');
 
 
-import {villageReactionPose,applyVillageNpcReaction,resetRoomAvatarPose,applyRoomAvatarPose,applyVillageStaffUniform,applyVillageActivity,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds,clearAvatarWounds,avatarPropGrips} from './avatar_room_pose.js';
+import {applyMeleePose,villageReactionPose,applyVillageNpcReaction,resetRoomAvatarPose,applyRoomAvatarPose,applyVillageStaffUniform,applyVillageActivity,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds,clearAvatarWounds,avatarPropGrips} from './avatar_room_pose.js';
 {
  
 for(let frame=0;frame<=360;frame++){
@@ -1196,6 +1224,47 @@ import {rainLoopWave,soundWave} from './audio.js';
  assert.ok(!weather.snow.visible&&state.cover>.8&&state.snow===0);
  weather.clear();assert.equal(weather.snowGeometry.drawRange.count,0);
  assert.ok(!weather.rain.visible&&!weather.bolt.visible);assert.equal(weather.rainGeometry.drawRange.count,0);
+}
+{
+ // Force a known tip through the asphalt during one 16 ms interval. With
+ // wind the contact occurs *between* the two sampled drop positions.
+ const scene=new THREE.Scene(),weather=new FreeWeather(scene,new THREE.Group(),r=>r.bounds,freeRay);
+ const eye={x:0,y:0,z:0},sky={day:1,twilight:0},time=300,w=freeWeatherState(time);
+ const wrap=x=>x-Math.floor(x);
+ weather.setRoads([{kind:'street',x:0,z:0,w:8,d:50},{kind:'walk',x:5,z:0,w:2,d:50}]);
+ assert.equal(weather.surfaceHeight(0,-2),.014);assert.equal(weather.surfaceHeight(4.5,-2),.075);
+ weather.drops[0]=[wrap((17-.65*time-3.1*w.drift)/34),wrap((15+.55*time)/34),wrap((time*14+.18)/21),.5];
+ weather.sync(time,0);weather.update(0,eye,sky);
+ const mesh=weather.splashes,g=mesh.geometry,hits=g.attributes.hit.array;
+ assert.equal(mesh.visible,false);assert.equal(g.instanceCount,0);
+ weather.update(16,eye,sky);
+ assert.ok(mesh.visible&&g.instanceCount>0);
+ const travel=(.18-.014-.035)/14;
+ assert.ok(Math.abs(hits[0]-(.65+3.1*w.wind)*travel)<.001);
+ assert.ok(Math.abs(hits[1]-.023)<.001&&Math.abs(hits[2]+2+.55*travel)<.001);
+ const first=hits[3];weather.update(32,eye,sky);
+ assert.ok(hits[3]>first&&hits[3]<1);
+ for(let i=3;i<40;i++)weather.update(i*16,eye,sky);
+ assert.ok(g.instanceCount>0&&g.instanceCount<=g.attributes.hit.count);
+ weather.performance={rain:.45};weather.update(640,eye,sky,true);
+ assert.ok(g.instanceCount<=Math.round(g.attributes.hit.count*.45));
+ for(let k=0;k<4*g.instanceCount;k+=4)assert.ok(hits[k]**2+hits[k+2]**2>=2.56);
+ // A repaired roof removes already active contacts as well as future ones.
+ weather.setObstacles([{id:'roof',bounds:[[-20,4,-20],[40,.5,40]],hp:100}]);
+ for(let i=41;i<57;i++)weather.update(i*16,eye,sky);
+ assert.equal(g.instanceCount,0);assert.equal(mesh.visible,false);
+ weather.setObstacles([]);weather.setRoads([]);
+ weather.terrain={version:1,half:150,step:2,heights:Array(151*151).fill(200),
+  roads:[{width:6,points:[[0,-50],[0,50]]}],paths:[[[6,-20],[6,20]]],lakes:[{x:-7,z:0,rx:2,rz:2,level:2.4}]};
+ assert.equal(weather.surfaceHeight(0,0),2.085);assert.equal(weather.surfaceHeight(3.4,0),2.074);
+ assert.equal(weather.surfaceHeight(6,0),2.065);assert.equal(weather.surfaceHeight(-7,0),2.4);
+ for(let i=57;i<85;i++)weather.update(i*16,eye,sky);
+ assert.ok(g.instanceCount>0);assert.equal(g.attributes.hit.array,hits);
+ for(let k=0;k<4*g.instanceCount;k+=4)assert.ok(Math.abs(hits[k+1]-weather.surfaceHeight(hits[k],hits[k+2])-.009)<.001);
+ weather.sync(650,1400);weather.update(1400,eye,sky);
+ assert.equal(mesh.visible,false);assert.equal(g.instanceCount,0);
+ weather.clear();assert.equal(g.instanceCount,0);
+ console.log('Rain contacts follow falling tips, reuse bounded buffers and respect pavement, water, roofs and cockpit');
 }
 {
  for(const rate of [16000,44100,48000]){
@@ -2169,7 +2238,7 @@ console.log('Native warning lights preferred; measured cab roof fixture never fl
 import {configureHotelWindowCamera,applyRoomDaylight,hotelWindowCoverage,hotelWindowCovers,hotelWindowTextureTransform,hotelWindowNeedsRender,hotelWindowWorldPoint,HOTEL_WINDOW_DISPLAY,HOTEL_WINDOW_APERTURE_X,HOTEL_WINDOW_PLANE_X,HOTEL_WINDOW_WORLD} from './architecture.js';
 import {RoomRenderer} from './renderer.js';
 {
- const renderer=Object.create(RoomRenderer.prototype),models={pistol:renderer.buildPistol(),rifle:renderer.buildRifle(),m16:renderer.buildM16()};
+ const renderer=Object.create(RoomRenderer.prototype),models={pistol:renderer.buildPistol(),rifle:renderer.buildRifle(),m16:renderer.buildM16(),shotgun:buildCombatProp('shotgun'),launcher:buildCombatProp('launcher')};
  for(const kind of Object.keys(models)){
   const avatar=createCharacter(DEFAULT_CHARACTER,{legacyOnly:true,visibleDistanceBody:true,lowDetail:true});
   animateCharacter(avatar,.03,false,'walk');
@@ -2182,12 +2251,56 @@ import {RoomRenderer} from './renderer.js';
   const old=holder;resetRoomAvatarPose(avatar);animateCharacter(avatar,.03,true,'walk');assert.equal(updateRoomAvatarProp(avatar,models,kind),old);
   const wounds=Array.from({length:8},(_,i)=>({id:i+1,zone:'torso',point:[0,1.3,-.13],direction:[0,0,1]}));
   syncAvatarWounds(avatar,wounds);assert.equal(avatar.userData.avatarWounds.size,6);
+  const patches=avatar.userData.avatarWounds;
+  assert.equal(new Set([3,4,5].map(i=>patches.get(i).material)).size,3);
   const mark=avatar.userData.avatarWounds.get(8);assert.ok(mark?.parent&&mark.name.includes('8'));
   syncAvatarWounds(avatar,wounds);assert.equal(avatar.userData.avatarWounds.get(8),mark);
-  syncAvatarWounds(avatar,[]);assert.equal(mark.parent,null);assert.equal(avatar.userData.avatarWounds.size,0);
+  wounds[7]={...wounds[7],kind:'bruise',weapon:'kick'};syncAvatarWounds(avatar,wounds);
+  const bruise=avatar.userData.avatarWounds.get(8);assert.notEqual(bruise.material,mark.material);assert.equal(mark.parent,null);
+  syncAvatarWounds(avatar,[]);assert.equal(bruise.parent,null);assert.equal(avatar.userData.avatarWounds.size,0);
   clearRoomAvatarProps(avatar);disposeCharacter(avatar);
  }
- console.log('Avatar prop grip contact: pistol one hand; rifle/M16 two hands, stable reused holder; bounded impact stains');
+ const view=createMeleeView();
+ for(const [kind,peak,duration] of [['punch',.14,.38],['kick',.31,.72]]){
+  const phase=meleePhase(kind,peak);assert.ok(phase.strike>.99);
+  assert.equal(meleePhase(kind,duration),null);
+  const avatar=createCharacter(DEFAULT_CHARACTER,{legacyOnly:true,visibleDistanceBody:true,lowDetail:true});
+  animateCharacter(avatar,.03,false,'walk');
+  const limb=kind==='punch'?avatar.userData.arms[1]:avatar.userData.legs[1],rest=limb.quaternion.clone();
+  applyMeleePose(avatar,phase);assert.ok(limb.quaternion.angleTo(rest)>.9);
+  resetRoomAvatarPose(avatar);assert.ok(limb.quaternion.angleTo(rest)<1e-6);
+  stepMeleeView(view,kind,peak,false);assert.equal(view.group.visible,false);
+  stepMeleeView(view,kind,peak,true);assert.equal(view.group.visible,true);
+  assert.equal(view.boot.visible,kind==='kick');
+  assert.ok((kind==='kick'?view.boot:view.fists[1].fist).position.z<-.6);
+  stepMeleeView(view,kind,duration,true);assert.equal(view.group.visible,false);
+  disposeCharacter(avatar);
+ }
+ // Use a real weighted mesh with disabled gameplay raycasts. The stain
+ // must follow its clothing bones and release only its own geometry.
+ const root=new THREE.Group(),panel=new THREE.PlaneGeometry(.5,.6,8,8);
+ panel.rotateY(Math.PI);panel.translate(0,1.25,-.11);
+ const n=panel.attributes.position.count;
+ panel.setAttribute('skinIndex',new THREE.Uint16BufferAttribute(new Uint16Array(n*4),4));
+ panel.setAttribute('skinWeight',new THREE.Float32BufferAttribute(Array.from({length:n*4},(_,i)=>+(i%4===0)),4));
+ const garment=new THREE.SkinnedMesh(panel,new THREE.MeshStandardMaterial()),bone=new THREE.Bone();
+ root.add(garment);garment.add(bone);garment.bind(new THREE.Skeleton([bone]));
+ garment.raycast=()=>{throw Error('disabled raycast used for skin projection');};
+ root.userData.realistic={parts:[{label:'Top_shirt',mesh:garment}],roomRig:{Spine1:bone}};
+ const contact={id:2,zone:'torso',point:[.02,1.24,-.12],direction:[0,0,1],kind:'shot'};
+ syncAvatarWounds(root,[contact],0);
+ const patch=root.userData.avatarWounds.get(2);assert.ok(patch.isSkinnedMesh);assert.equal(patch.skeleton,garment.skeleton);
+ assert.ok(patch.geometry.attributes.position.count<n);
+ const fresh=patch.geometry.attributes.uv.array.slice();
+ syncAvatarWounds(root,[contact],.65);
+ assert.notDeepEqual(patch.geometry.attributes.uv.array,fresh);assert.equal(root.userData.wicking,null);
+ assert.equal(root.userData.avatarWounds.get(2),patch);
+ const x=patch.getVertexPosition(0,new THREE.Vector3()).x;
+ bone.position.x=.13;root.updateMatrixWorld(true);
+ assert.ok(Math.abs(patch.getVertexPosition(0,new THREE.Vector3()).x-x-.13)<1e-5);
+ let removed=false;patch.geometry.addEventListener('dispose',()=>removed=true);
+ clearAvatarWounds(root);assert.ok(removed);assert.equal(garment.parent,root);
+ console.log('Five held props, contact with both hands, melee poses and recovery, bounded impact stains verified');
 }
 
 {
@@ -2291,7 +2404,25 @@ console.log('Fixed window geometry, exact landmark reprojection and movement-fra
 }
 console.log('Pedestrian collision correction resets interpolation without stale samples');
 
-import {selectVillageNpcOverride} from './realistic_character.js';
+import {fitShirtLining,selectVillageNpcOverride} from './realistic_character.js';
+import {ROCKETBOX_CATALOG} from './rocketbox_look.js';
+{
+ const asset=ROCKETBOX_CATALOG.models.find(a=>a.file==='emma_casual.glb');
+ const p=new THREE.Float32BufferAttribute(new Float32Array(1154*3),3);
+ const uv=new THREE.Float32BufferAttribute(new Float32Array(1154*2),2);
+ const n=new THREE.Float32BufferAttribute(new Float32Array(1154*3),3);
+ for(let i=0;i<1154;i++){
+  p.setXYZ(i,.1,.98,-.12);n.setXYZ(i,0,.6,-.8);uv.setXY(i,.48,i<29?.055:i<98?.54:.17);
+ }
+ const mesh={geometry:{attributes:{position:p,normal:n,uv}}},parts=[{label:'Top_shirt',mesh}];
+ fitShirtLining({...asset,customNpc:true},parts);fitShirtLining(asset,[{label:'Body',mesh}]);
+ assert.equal(p.version,0);
+ fitShirtLining(asset,parts);fitShirtLining(asset,parts);
+ assert.equal(p.version,1);assert.equal(n.version,1);
+ assert.ok(p.getX(0)<p.getX(98)&&p.getX(97)<p.getX(0));assert.equal(p.getX(98),Math.fround(.1));
+ assert.ok(Math.abs(new THREE.Vector3().fromBufferAttribute(n,0).length()-1)<1e-6);
+ console.log('White shirt lining fitted once, outside cloth, other models and custom skins preserved');
+}
 {
  const entry={model:9,file:'npc-09-abcdef123456.glb',scope:'village-event'};
  const bank=new Map([[9,entry]]);
@@ -2766,7 +2897,7 @@ console.log('Hiking paths are clipped to the actual road/shoulder and village pa
  const helper=source.indexOf('function applyFreeConfirmedShot(s,shot){');
  assert.ok(helper>0&&helper<start&&end>start,'Real free-world fire handler and confirmed-shot helper must exist');
  const pending=[],s={life:1,editing:false,seat:null,vehicle:null,shotsInFlight:0};
- const ammo={m16:40},effects={bursts:[],burst(point){this.bursts.push(point);}},tracers=[],sounds=[];
+ const ammo={m16:40},effects={bursts:[],contact(weapon,shot){if(shot.impact)this.bursts.push(shot);}},tracers=[],sounds=[];
  const cross={classList:{add(){},remove(){}}},notice={textContent:''};
  let reloads=0;
  const sandbox={
@@ -2804,3 +2935,52 @@ console.log('Hiking paths are clipped to the actual road/shoulder and village pa
  assert.equal(ammo.m16,32,'Only an explicitly rejected 429 restores the locally reserved round');
 }
 console.log('Real M16 handler: independent bounded trigger cadence, immediate tracer, authoritative impact and exact ammo accounting passed');
+
+// The same pooled snow trail is used in first person, third person and for
+// nearby actors. Check real mesh data, including stationary and interrupted walks.
+import {SnowFootprints} from './free_world.js';
+{
+ const scene=new THREE.Scene(),prints=new SnowFootprints(scene,12);
+ const weather={cover:.8,snow:.2},road={surfaceHeight:(x,z)=>.075+x*.18};
+ const ceiling={height:()=>0},pos={x:0,y:0,z:0};
+ function move(z,grounded=true,stance='walk',key='local'){
+  prints.begin(.05,weather,null,ceiling,road);
+  pos.z=z;prints.walk(key,pos,0,stance,grounded);prints.end();
+ }
+ for(let i=0;i<60;i++)move(0);
+ assert.equal(prints.count,0,'Standing still must not print');
+ for(let i=1;i<=16;i++)move(-.1*i);
+ assert.equal(prints.count,3);
+ assert.ok(prints.birth[0]>0&&prints.birth[4]<0&&prints.birth[8]>0,'Alternating soles');
+ for(let i=0;i<3;i++){
+  const p=prints.positions,k=i*12;
+  assert.equal(Math.sign(p[k]+p[k+3]+p[k+6]+p[k+9]),i%2?-1:1);
+  assert.ok(p[k+8]<p[k+2],'Toes point forward');
+  for(let n=k;n<k+12;n+=3)assert.ok(Math.abs(p[n+1]-road.surfaceHeight(p[n],p[n+2])-.009)<1e-6,'Slope follows the raised pavement');
+ }
+ const version=prints.geometry.attributes.position.version;
+ for(let i=0;i<20;i++)move(-1.6);
+ assert.equal(prints.geometry.attributes.position.version,version,'Fading does not upload vertex data');
+ move(-30);move(-30.1);move(-30.45,false);move(-30.75);
+ assert.equal(prints.count,3,'A teleport or jump breaks the stride');
+ ceiling.height=()=>4;
+ for(let i=0;i<20;i++)move(-30.75-i*.1);
+ assert.equal(prints.count,3,'Roofed ground remains clean');
+ ceiling.height=()=>0;
+ for(let i=0;i<15;i++)move(i*.1,true,'crouch','npc');
+ assert.ok(prints.count>4,'Nearby pedestrians have independent strides');
+ for(let i=0;i<100;i++)move(i*.2,true,'sprint');
+ assert.equal(prints.count,12);assert.equal(scene.children.length,1);assert.equal(prints.geometry.drawRange.count,72);
+ prints.begin(26,weather,null);prints.end();
+ assert.equal(prints.mesh.visible,false);assert.equal(prints.count,0);
+ const lake={half:5,step:5,heights:Array(9).fill(0),lakes:[{x:0,z:0,rx:4,rz:4,level:1}]};
+ for(let i=0;i<16;i++){
+  prints.begin(.05,weather,lake);pos.z=i*.1;prints.walk('local',pos,0);prints.end();
+ }
+ assert.equal(prints.count,0,'No boots printed on lake water');
+ for(let i=0;i<10;i++)move(i*.1);
+ assert.ok(prints.count>0);
+ prints.begin(.05,{cover:0,snow:1},null);prints.end();
+ assert.equal(prints.count,0);assert.equal(prints.samples.size,0,'A thaw removes the trail');
+}
+console.log('Pooled snow footprints follow walking distance, raised slopes and shelter without ghost trails.');

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.16.5
+
+- Accept the latest ordinary steering and braking input during world lock contention. Revalidate the driver, seat, vehicle generation, sequence and input age before applying and acknowledging a command.
+- Look up damaged service parts directly, update individual hospital door entries and narrow shot queries by height and distance. Retain the local physics worker state and rain or snow shelter samples when an edit leaves their cells unchanged.
+- Mount two illuminated gauges below the windshield, clear the duplicate cockpit HUD and keep the two existing headlights aligned with the occupied vehicle on wet roads and at night. Test the five original car interiors with steering at different angles.
+- Render alternating boot treads in snow and brief rain splashes on exposed surfaces. Reuse bounded buffers and a shared surface index for the terrain, rural roads, streets and sidewalks.
+- Separate ground-level hospital paving from columns and bollards in mixed collision cells. Match tire surfaces and spring contact heights on the server and in prediction.
+- Add unarmed punches and kicks, NPC responses, a shotgun and a launcher to Free World. Resolve spread, cover, cooldowns and delayed area damage on the host. Include first- and third-person poses, touch controls and remote effects.
+- Attach localized fabric marks to skinned clothing and distinguish blunt impacts, projectiles and blast reactions. Keep wound history and particle pools bounded.
+- Simulate eligible wreck rolls on the server with a clearance check, ground contact and an upright recovery path. Let visual debris settle on the local slope.
+- Test busy input delivery, sparse repair, moving door indexes, the native hospital parking entrance, combat, vehicle recovery, browser prediction and animated effects.
+
 ## 0.16.4
 
 - Reuse the world collision index for ambulance and tow planning, time-slice live path searches, and recheck blocked reversing paths against current traffic. Cache exact projected vehicle contacts.

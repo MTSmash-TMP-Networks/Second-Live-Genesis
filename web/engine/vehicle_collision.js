@@ -105,6 +105,9 @@ export class PredictionObstacles{
  flatten(row,out){
   if(!row||row.collisionInactive||(row.hp??100)<=0||row.fallenFence)return;
   if(Array.isArray(row.pieces)){for(const part of row.pieces)this.flatten(part,out);return;}
+  // The same hospital damage cell can contain both paving and a post.
+  // Omit only the marked surface from vehicle queries, never its siblings.
+  if(row.vehicleSurface===true)return;
   let bounds=row.bounds;
   if(!bounds&&row.cell&&row.dims)bounds=[row.cell.map(v=>v*layout.grid),row.dims.map(v=>v*layout.grid)];
   if(!bounds&&row.pose){const e=row.pose.extent,p=row.pose.p;bounds=[[p[0]-e/2,p[1],p[2]-e/2],[e,e,e]];}

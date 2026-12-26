@@ -11,6 +11,8 @@ export { curtainBounds } from './architecture.js';
 import { XRMode } from './xr.js';
 import { createFlashlight, updateFlashlight } from './flashlight.js';
 import { ShotEffects } from './shotfx.js';
+import {buildCombatProp,createMeleeView,stepMeleeView} from './combat_visual.js';
+import {impactStainMaterial} from './wound_detail.js';
 import { ImpactMarks } from './impact_marks.js';
 import { WallMeshes } from './wall_mesh.js';
 import { WALLS, floorSupported } from './wall_layout.js';
@@ -78,7 +80,8 @@ export class RoomRenderer {
     this.camera.add(this.weaponRoot);
     this.weaponRoot.position.set(.24,-.25,-.44);
     this.weaponRoot.rotation.set(.02,.16,0);
-    this.weaponModels={pistol:this.buildPistol(),rifle:this.buildRifle(),m16:this.buildM16()};
+    this.weaponModels={pistol:this.buildPistol(),rifle:this.buildRifle(),m16:this.buildM16(),
+      shotgun:buildCombatProp('shotgun'),launcher:buildCombatProp('launcher')};
     for(const model of Object.values(this.weaponModels)){ model.visible=false; this.weaponRoot.add(model); }
     this.weaponRoot.visible=false;
     this.viewHands={};
@@ -353,7 +356,7 @@ export class RoomRenderer {
     camera.lookAt(...target);camera.updateMatrixWorld(true);
     const visible=[];
     scene.traverseVisible(object=>{if((object.isMesh||object.isPoints||object.isLine||object.isSprite)&&(!object.frustumCulled||object.isSprite||frusta.some(frustum=>frustum.intersectsObject(object))))visible.push(object);});
-    // Prepare the three small precipitation/lightning programs on entry,
+    // Prepare the weather programs on entry,
     // including dry starts. No precipitation is drawn for this preload.
     for(const object of scene.children)if(!object.visible&&object.userData.prepareWeather)visible.push(object);
     // Three 0.170 compileAsync accepts an Object3D plus the target scene.
@@ -520,8 +523,9 @@ export class RoomRenderer {
       const model=poseContactHand(this.handModels[side],side,anchor,forward,normal,curl),a=new THREE.Vector3(...model.userData.wrist),b=new THREE.Vector3(...elbow);
       capsule(a.toArray(),b.toArray(),.034,sleeve);capsule(a.toArray(),a.clone().lerp(b,.16).toArray(),.035,cuff);g.add(model);g.userData.importedHands++;
     }catch(e){console.warn('Handpose nicht verfuegbar',side,e);}};
-    hand('right',contact(kind==='pistol'?.76:.69,.12,'side'),[-.50,.40,-.76],[-1,.05,0],[.95,1.0,.65],[.182,-.265,.342]);
-    if(kind!=='pistol')hand('left',contact(.38,.11,'under'),[.90,.10,-.35],[0,1,0],[.74,.97,.57],[-.224,-.248,.176]);
+    const grips=prop.userData.grips;
+    hand('right',grips?.right||contact(kind==='pistol'?.76:.69,.12,'side'),[-.50,.40,-.76],[-1,.05,0],[.95,1.0,.65],[.182,-.265,.342]);
+    if(kind!=='pistol')hand('left',grips?.left||contact(.38,.11,'under'),[.90,.10,-.35],[0,1,0],[.74,.97,.57],[-.224,-.248,.176]);
     return g;
   }
 
@@ -549,7 +553,7 @@ export class RoomRenderer {
   }
   ensureInventoryPreviews(){
     this.previewPaths={};
-    for(const id of ['pistol','rifle','m16']){
+    for(const id of Object.keys(this.weaponModels)){
       try{const uri=this.createWeaponPreview(id);if(uri)this.previewPaths[id]=uri;}
       catch(e){console.warn('Lokale Inventarvorschau fehlgeschlagen',id,e);}
     }
@@ -638,14 +642,23 @@ export class RoomRenderer {
 
     const loader=new GLTFLoader(manager);
     loader.setMeshoptDecoder(MeshoptDecoder);
+    // Prepare contact textures between load tasks, away from the first hit.
+    impactStainMaterial('bruise');
+    impactStainMaterial('shot',1);
     await this.loadRealism(manifest,path,loader,manager);
+    impactStainMaterial('shot');
     await this.loadM16(manifest,path,manager);
+    impactStainMaterial('blast');
+    impactStainMaterial('shot',2);
     this.ensureInventoryPreviews();
     this.status('Originale WebXR-Handmodelle werden geladen');
     this.handModels={};
     for(const side of ['left','right']){const url=manifest.hands?.[side];if(!url)continue;try{const gltf=await loader.loadAsync(path(url));inspectHand(gltf.scene);this.handModels[side]=gltf.scene;}catch(e){console.warn('Originalhand nicht verfuegbar',side,e);}}
     this.realismStatus.hands='partial';
-    for(const id of ['pistol','rifle','m16']){try{this.viewHands[id]=this.buildGloves(id);this.viewHands[id].visible=false;this.weaponRoot.add(this.viewHands[id]);}catch(e){console.warn('Optionales Handmesh nicht verfügbar',id,e);}}
+    for(const id of Object.keys(this.weaponModels)){try{this.viewHands[id]=this.buildGloves(id);this.viewHands[id].visible=false;this.weaponRoot.add(this.viewHands[id]);}catch(e){console.warn('Optionales Handmesh nicht verfügbar',id,e);}}
+    try{this.meleeView=createMeleeView(this.handModels);}
+    catch(e){console.warn('Handpose nicht verfügbar',e);this.meleeView=createMeleeView();}
+    this.camera.add(this.meleeView.group);
     if(this.viewHands.pistol?.userData.importedHands===1&&this.viewHands.rifle?.userData.importedHands===2&&this.viewHands.m16?.userData.importedHands===2)this.realismStatus.hands='ready';
     // Required local original assets. No procedural or photo substitute.
     const hotelOriginalManifestResponse=await fetch(BASE+'world-models/manifest.json',{cache:'no-store'});
@@ -936,21 +949,27 @@ export class RoomRenderer {
     for(const [id,target] of this.impacts.targets){if(!id.startsWith('surface_')||this.walls.entries.has(id))continue;const visible=(decor[id]||0)<4;if(target.root.visible!==visible){target.root.visible=visible;this.impacts.invalidateTarget(id);}}
   }
   syncMarks(marks){this.impacts.sync(marks);}
-  equip(id,first){this.currentWeapon=id||null;this.weaponRoot.visible=!!id&&first&&!this.xrMode.active;for(const [key,g] of Object.entries(this.weaponModels))g.visible=key===id;for(const [key,g] of Object.entries(this.viewHands))g.visible=key===id;this.xrMode.equip(this.xrMode.active?id:null);}
+  equip(id,first){this.currentWeapon=id||null;this.firstPerson=first;this.weaponRoot.visible=!!id&&first&&!this.xrMode.active;for(const [key,g] of Object.entries(this.weaponModels))g.visible=key===id;for(const [key,g] of Object.entries(this.viewHands))g.visible=key===id;this.xrMode.equip(this.xrMode.active?id:null);}
   setLoop(fn){this.renderer.setAnimationLoop(fn);}
-  shot(kind,ray,effects=this.effects){
+  melee(kind){
+    if(kind==='punch')this.rightPunch=!this.rightPunch;
+    this.swing={kind,at:performance.now()};
+  }
+  shot(kind,ray,effects=this.effects,remote=false){
+    if(kind==='punch'||kind==='kick'){if(ray)effects.contact(kind,ray);return;}
     // Distinct fictional viewmodel feedback, independent of real ballistics.
-    this.kick=({pistol:.060,m16:.078,rifle:.13})[kind]??.060;
+    if(!remote)this.kick=({pistol:.060,m16:.078,rifle:.13,shotgun:.136,launcher:.084})[kind]??.060;
     if(ray){
       let source=null,caseSource=null;
-      if(this.weaponRoot.visible&&!this.xrMode.active){
+      if(!remote&&this.weaponRoot.visible&&!this.xrMode.active){
         this.camera.updateMatrixWorld(true);
         const anchor=this.weaponModels[kind]?.userData.front||[0,.035,kind!=='pistol'?-.79:-.20];
         const front=this.weaponRoot.localToWorld(new THREE.Vector3(...anchor));
         if(front.distanceTo(new THREE.Vector3(...ray.origin))<ray.distance)source=front.toArray();
         caseSource=this.weaponRoot.localToWorld(new THREE.Vector3(.055,.025,0)).toArray();
       }
-      effects.fire({...ray,source,caseSource});
+      if(!remote||!(ray.age>.24))effects.fire({...ray,weapon:kind,source,caseSource,impact:!remote&&ray.impact});
+      if(remote)effects.contact(kind,ray);
     }
   }
   reload(progress){this.reloadProgress=Math.max(0,Math.min(1,progress||0));}
@@ -997,7 +1016,7 @@ export class RoomRenderer {
       preview.getContext('2d')?.drawImage(canvas,0,0);
     }
   }
-  render(canvas,eye,target,mobile,dt=1/60,player=null,scopeZoom=false,inLobby=false,worldScene=null,flashlight=null){
+  render(canvas,eye,target,mobile,dt=1/60,player=null,scopeZoom=false,inLobby=false,worldScene=null,flashlight=null,dashboard=false){
     const scene=worldScene||(inLobby?this.lobby.scene:this.scene);
     updateFlashlight(this.flashlight,scene,this.xrMode.active?null:flashlight);
     // Camera-attached inventory models must belong to the scene being rendered.
@@ -1012,6 +1031,14 @@ export class RoomRenderer {
     this.weaponRoot.position.z=-.44+this.kick;
     this.weaponRoot.rotation.x=.02+this.kick*1.6-lower*.38;
     this.weaponRoot.rotation.y=.16+idle*1.6;
+    if(this.currentWeapon==='launcher'){
+      this.weaponRoot.position.x+=.048;this.weaponRoot.position.y+=.046;this.weaponRoot.position.z-=.072;
+    }
+    if(this.swing&&this.meleeView){
+      const age=(performance.now()-this.swing.at)/1000;
+      stepMeleeView(this.meleeView,this.swing.kind,age,worldScene&&this.firstPerson&&!this.currentWeapon&&!this.xrMode.active,this.rightPunch);
+      if(age>.72||!worldScene||this.currentWeapon)this.swing=null;
+    }
     this.kick*=Math.exp(-dt*19);
     this.effects.update(dt);
     for(let i=this.cursor;i<this.pool.length;i++)this.pool[i].visible=false;
@@ -1021,7 +1048,7 @@ export class RoomRenderer {
     const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight),baseDpr=Math.min(devicePixelRatio||1,worldScene?(this.quality==='1k'||mobile?1:1.25):(this.quality==='1k'||mobile?1.25:1.75));
     const profile=worldScene?.userData.worldPerformance,dpr=profile?Math.round(worldPixelRatio(w,h,baseDpr,profile)*100)/100:baseDpr;
     if(w!==this.width||h!==this.height||dpr!==this.dpr){this.width=w;this.height=h;this.dpr=dpr;this.renderer.setPixelRatio(dpr);this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
-    const fov=scopeZoom?28:65;if(this.camera.fov!==fov){this.camera.fov=fov;this.camera.updateProjectionMatrix();}
+    const fov=scopeZoom?28:dashboard&&w>h?55:65;if(this.camera.fov!==fov){this.camera.fov=fov;this.camera.updateProjectionMatrix();}
     this.camera.position.set(...eye);this.camera.lookAt(...target);
     worldScene?.worldSky?.position.copy(this.camera.position);
     if(!worldScene&&!inLobby)this.drawWindowWorld(eye,mobile);

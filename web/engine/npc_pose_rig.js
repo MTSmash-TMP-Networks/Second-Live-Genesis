@@ -2,7 +2,7 @@
 // remain in the renderer; the worker uses the same authored skeleton paths
 // and exact reversible overlay/hand-contact functions as the main thread.
 import * as THREE from 'three';
-import {roomRig,resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageActivity,applyVillageDefeatPose,solveAvatarPropPose} from './avatar_room_pose.js';
+import {roomRig,resetRoomAvatarPose,applyRoomAvatarPose,applyMeleePose,applyVillageNpcReaction,applyVillageActivity,applyVillageDefeatPose,solveAvatarPropPose} from './avatar_room_pose.js';
 
 export function buildNpcPoseRig(root,plan){
  const r=root.userData.realistic,bones=roomRig(root);
@@ -70,6 +70,7 @@ export function solveNpcPoseProxy(proxy,job,channels,pose,state,walkDuration){
  const overlay=job.overlay;let prop=null;
  if(overlay.defeat)applyVillageDefeatPose(root,overlay.defeat);
  else{
+  if(overlay.swing)applyMeleePose(root,overlay.swing,overlay.rightPunch);
   if(overlay.seat||overlay.weapon)applyRoomAvatarPose(root,overlay.seat,overlay.seat?null:overlay.weapon,overlay.lookYaw||0);
   applyVillageNpcReaction(root,overlay.reaction||{});
   if(overlay.doActivity)applyVillageActivity(root,overlay.activity,overlay.moving,overlay.dt);

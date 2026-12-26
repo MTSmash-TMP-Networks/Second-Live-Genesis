@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {terrainHeight} from './world_collision_math.js';
 
 // Server contact in the normalized vehicle footprint. In the fitted body
 // frame the front is -Z. Cache the kernel once per hit, not once per vertex.
@@ -9,12 +10,11 @@ export function contactKernel(crash){
  return {x:x*.975,z:z*2.4,side,sign:Math.sign(side?x:z),strength};
 }
 
-// The authoritative actor stays on its collision footprint. Tumble only its
-// visible wreck about the longitudinal centre, using the snapshot clock so
-// a late observer sees the same pose. The tow truck needs an upright load.
+// Compatibility for older servers. Current snapshots already contain
+// the same roll and vertical position used by gameplay collisions.
 export function poseBlastWreck(model,row,age,width,height){
  const root=model.root;
- if(row.condition!=='exploded'||row.towed||row.serviceState==='repairing'||model.excavator||!Number.isFinite(age)){
+ if(row.wreckPhysics||row.condition!=='exploded'||row.towed||row.serviceState==='repairing'||model.excavator||!Number.isFinite(age)){
   if(model.blastPose){root.position.copy(model.blastPose.origin);root.rotation.z=model.blastPose.roll;model.blastPose=null;}
   return;
  }
@@ -49,16 +49,26 @@ const random=n=>{const x=Math.sin(n*17.134)*439.781;return x-Math.floor(x);};
 
 // Closed-form flight, one damped bounce and a short slide. No physics
 // bodies, scene queries or per-piece time stepping on the simulation thread.
-function trajectory(o,x,y,z,floor,vx,vy,vz,spin,now){
+function trajectory(o,x,y,z,floor,vx,vy,vz,spin,now,terrain,pad){
  o.x=x;o.y=y;o.z=z;o.floor=floor;o.vx=vx;o.vy=vy;o.vz=vz;o.spin=spin;o.at=now;
  o.land=(vy+Math.sqrt(vy*vy+19.62*Math.max(0,y-floor)))/9.81;
+ // Refine the time of ground contact at emission, not for each shard
+ // every frame. Sample the end of the short slide separately on slopes.
+ if(terrain){
+  for(let n=0;n<3;n++){
+   o.floor=terrainHeight(terrain,x+vx*o.land,z+vz*o.land)+pad;
+   o.land=(vy+Math.sqrt(vy*vy+19.62*Math.max(0,y-o.floor)))/9.81;
+  }
+  o.slide=terrainHeight(terrain,x+vx*(o.land+.2),z+vz*(o.land+.2))+pad-o.floor;
+ }else o.slide=0;
  o.rebound=(9.81*o.land-vy)*.24;
  return o;
 }
 function sample(o,t,target){
  const after=Math.max(0,t-o.land),air=Math.min(t,o.land);
- const h=after?o.floor+Math.max(0,after*(o.rebound-4.905*after)):o.y+air*(o.vy-4.905*air);
- const drift=air+.20*(1-Math.exp(-3.2*after));
+ const slide=1-Math.exp(-3.2*after);
+ const h=after?o.floor+o.slide*slide+Math.max(0,after*(o.rebound-4.905*after)):o.y+air*(o.vy-4.905*air);
+ const drift=air+.20*slide;
  target.set(o.x+o.vx*drift,h,o.z+o.vz*drift);
  return drift*o.spin;
 }
@@ -91,7 +101,7 @@ export class VehicleDebris{
    const k=seed+11*i,a=random(k)*Math.PI*2;
    const speed=(.8+random(k+1)*3.3)*power,fly=blast?2:1;
    const slot=trajectory(this.slots[this.cursor++%MAX_SHARDS],x,p.y+.74,z,p.y+.042,
-    Math.cos(a)*speed,fly*(1.15+random(k+2)*2.8)*power,Math.sin(a)*speed,(random(k+3)-.5)*30,now);
+    Math.cos(a)*speed,fly*(1.15+random(k+2)*2.8)*power,Math.sin(a)*speed,(random(k+3)-.5)*30,now,this.terrain,.042);
    slot.size=(i%3===0?.34:.105)*(.52+random(k+4))*power;
    slot.tint=i%3===0?0x393736:i%2?0xa9bbc0:0x566268;
   }
@@ -111,7 +121,7 @@ export class VehicleDebris{
   const rest=new THREE.Quaternion().setFromEuler(new THREE.Euler(thin===d.z?Math.PI/2:0,
    angle,thin===d.x?Math.PI/2:0,'YXZ')).multiply(body.getWorldQuaternion(new THREE.Quaternion()).invert());
   this.panels.push(trajectory({actor,part,mesh,offset,rest,model:actor.model},
-   centre.x,centre.y,centre.z,p.y+thin*.5+.035,Math.cos(angle)*2.4,2.6,Math.sin(angle)*2.4,5.9,now));
+   centre.x,centre.y,centre.z,p.y+thin*.5+.035,Math.cos(angle)*2.4,2.6,Math.sin(angle)*2.4,5.9,now,this.terrain,thin*.5+.035));
   this.root.add(mesh);
  }
  observe(actor,distance,now,low){

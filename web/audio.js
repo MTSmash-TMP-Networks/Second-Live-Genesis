@@ -19,11 +19,23 @@ export function rainLoopWave(rate){
   return wave;
 }
 export function soundWave(kind,rate,variant=0){
-  const duration={shot:.32,click:.07,reload:.15,impact:.19,phone:.10,sms:.74,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'crash-air':1.25,'repair-hammer':.23}[kind]||.1;
+  const duration={shot:variant===4?.54:.32,swing:variant?.38:.21,'body-hit':.24,click:.07,reload:.15,impact:.19,phone:.10,sms:.74,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'crash-air':1.25,'repair-hammer':.23}[kind]||.1;
   const out=new Float32Array(Math.ceil(rate*duration)),noise=rand(7641+variant*7919+kind.length*71);let low=0,rumble=0,bass=0;
   for(let i=0;i<out.length;i++){
     const t=i/rate,n=noise();low=.86*low+.14*n;let v;
-    if(kind==='shot')v=(.56*n*Math.exp(-t*72)+.61*low*Math.exp(-t*18)+.25*Math.sin(2*Math.PI*(85+variant*8)*t)*Math.exp(-t*32));
+    if(kind==='swing'){
+      const peak=variant?.255:.105,swish=(t-peak)/(variant?.075:.047);
+      rumble+=(low-rumble)*.032;
+      v=.56*(low-rumble)*Math.exp(-swish*swish);
+    }else if(kind==='body-hit'){
+      const body=variant?72:105;
+      v=.54*low*Math.exp(-t*26)+.44*Math.sin(2*Math.PI*(body-95*t)*t)*Math.exp(-t*28)+.26*n*Math.exp(-t*146);
+    }else if(kind==='shot'&&variant===3){
+      v=.67*n*Math.exp(-t*49)+.84*low*Math.exp(-t*15)+.37*Math.sin(2*Math.PI*(92-105*t)*t)*Math.exp(-t*24);
+    }else if(kind==='shot'&&variant===4){
+      rumble+=(n-rumble)*.038;
+      v=.4*n*Math.exp(-t*93)+1.2*rumble*Math.exp(-t*5)+.52*(low-rumble)*Math.exp(-Math.abs(t-.09)*11);
+    }else if(kind==='shot')v=(.56*n*Math.exp(-t*72)+.61*low*Math.exp(-t*18)+.25*Math.sin(2*Math.PI*(85+variant*8)*t)*Math.exp(-t*32));
     else if(kind==='explosion'){
       rumble+=(n-rumble)*.025;bass+=(n-bass)*.004;
       v=.67*n*Math.exp(-t*48)+.82*low*Math.exp(-t*12)+1.6*rumble*Math.exp(-t*3.1)+1.8*bass*Math.exp(-t*1.9)+.36*Math.sin(2*Math.PI*46*t)*Math.exp(-t*8);

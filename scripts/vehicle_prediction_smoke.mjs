@@ -16,6 +16,17 @@ if(fixture){
 }
 const profile=fixture?.profile||[25,6,1,6500,850,2.65],handling=fixture?.handling||{mass:1560,comHeight:.49,frequency:2.1,damping:.73,compression:.12,droop:.15,drive:'rear',frontWeight:.52,wheelbase:2.65,steeringLock:34,tractionLoss:.82,tractionBias:.53,brakeBias:.63,brakeDeceleration:10.4};
 const state={id:'car-1',assetModel:'grand-tourer',position:[0,.085,0],yaw:0,speed:0,steer:0,hp:100,spawnSeq:0,impactSeq:0};
+{
+ const surfaces=new PredictionSurfaces({drivePaving:[[-3,-4,6,8]]});
+ assert.equal(surfaces.at(0,0),'yard');
+ assert.equal(surfaces.at(4,0),'grass');
+ const car=structuredClone(state);
+ for(let i=0;i<35;i++){
+  const [pose,body]=predictionSuspensionStep(car,()=>0,car.position,0,0,0,.05,0,0,0,handling,surfaces);
+  Object.assign(car,body,{position:pose});
+ }
+ assert.ok(Math.abs(car.position[1]-.12)<.002,'Wheels rest on the hospital asphalt instead of hitting its collision voxel');
+}
 const seed=(s=state,t=10,ack=0)=>({version:1,vehicleId:'car-1',time:t,ack,input:[0,0],handbrake:false,profile,handling,state:structuredClone(s)});
 const env={terrain:()=>0,water:()=>0,surfaces:new PredictionSurfaces({roads:[{width:7,points:[[0,-50],[0,50]]}]})};
 const predictor=new LocalVehiclePrediction();predictor.push(seed(),1000);predictor.setInput('car-1',{drive:[1,0],handbrake:false,driveSeq:1},1000);

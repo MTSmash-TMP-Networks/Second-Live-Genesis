@@ -150,6 +150,31 @@ function meshLabel(o){
  }
  return o.name||'';
 }
+// Two inside hem strips in this revision of Emma's white shirt intersect
+// the outer cloth during idle and turns. Fit just those UV islands inward
+// once per shared geometry. Leave skin indices, weights and exterior intact.
+const fittedShirts=new WeakSet();
+export function fitShirtLining(asset,parts){
+ if(asset.file!=='emma_casual.glb'||asset.sha!=='17f922a84643c38dee8771f9613d6c883672f539'||asset.customNpc)return;
+ const geometry=parts.find(p=>p.label==='Top_shirt')?.mesh.geometry;
+ if(!geometry||fittedShirts.has(geometry))return;
+ const {position,normal,uv}=geometry.attributes;
+ if(position?.count!==1154||normal?.count!==1154||uv?.count!==1154)return;
+ const lining=[];
+ for(let i=0;i<position.count;i++){
+  const v=uv.getY(i);
+  if(position.getY(i)<1.05&&(v<.058||v>.512&&v<.559))lining.push(i);
+ }
+ if(lining.length!==98)return;
+ const n=new THREE.Vector3();
+ for(const i of lining){
+  const scale=uv.getY(i)<.058?.946:.86;
+  position.setXYZ(i,position.getX(i)*scale,position.getY(i),position.getZ(i)*scale);
+  n.fromBufferAttribute(normal,i);n.y*=scale;n.normalize();
+  normal.setXYZ(i,n.x,n.y,n.z);
+ }
+ position.needsUpdate=normal.needsUpdate=true;fittedShirts.add(geometry);
+}
 function prepareMaterials(model,shared=false){
  const parts=[],originals=new Set(),morphMeshes=[];
  let skins=0;
@@ -325,6 +350,7 @@ export function prepareRealistic(root,a,options,studio=false){
    }
    if(u.disposed){releaseAvatarScene(model,template?.resources);releaseVillageTemplate(template);return;}
    const {parts,morphMeshes}=prepareMaterials(model,!!template);
+   fitShirtLining(look.model,parts);
    let idle=findClip(animations,'idle'),walk=findClip(animations,'walk');
    if(!idle||!walk)throw Error('Bewegungsanimationen fehlen');
    // All world-driven avatars (including players) use in-place gait.

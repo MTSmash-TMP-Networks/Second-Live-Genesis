@@ -1,5 +1,6 @@
 // Local avatar presentation only; no camera, movement or weapon simulation changes.
 import * as THREE from 'three';
+import {skinnedWound,impactStainMaterial,woundAppearance} from './wound_detail.js';
 const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0);
 const keys=['Hips','Spine','Spine1','Spine2','Head','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand',
  'LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','RightUpLeg','RightLeg','RightFoot','RightToeBase',
@@ -157,19 +158,34 @@ function palmLength(root,rig,side){
  const wrist=rig?.[side+'Hand'],middle=rig?.[side+'HandMiddle1'];
  return wrist&&middle?Math.min(.075,point(root,wrist).distanceTo(point(root,middle))*.65):0;
 }
-function posePropPalm(root,rig,side,contact,forward,normal){
+function posePropPalm(root,rig,side,contact,forward,normal,clench=0){
  const palm=palmLength(root,rig,side),goal=contact.clone().addScaledVector(forward,-palm);
  const wrist=cosmeticArmTo(root,side,goal);
  if(!wrist)return null;
  const hand=rig?.[side+'Hand'],middle=rig?.[side+'HandMiddle1'];
  if(hand&&middle){
   aimBone(root,hand,middle,forward.toArray());
+  const index=rig[side+'HandIndex1'],pinky=rig[side+'HandPinky1'];
+  if(clench&&index&&pinky){
+   // Roll the knuckles from a vertical guard to a horizontal fist.
+   const width=point(root,pinky).sub(point(root,index));
+   width.addScaledVector(forward,-width.dot(forward)).normalize();
+   const target=normal.clone().cross(forward).multiplyScalar(rigSide(root,rig,side)).normalize();
+   const roll=Math.atan2(width.clone().cross(target).dot(forward),width.dot(target));
+   avatarBoneOffset(root,hand,forward,roll);
+   const thumb=rig[side+'HandThumb1'],tip=rig[side+'HandThumb3'];
+   if(thumb&&tip){
+    const goal=point(root,index).addScaledVector(normal,.042).addScaledVector(target,.01);
+    aimBone(root,thumb,tip,goal.sub(point(root,thumb)).toArray(),.72);
+   }
+  }
   for(const finger of ['Index','Middle','Ring','Pinky']){
    const a=rig[side+'Hand'+finger+1],b=rig[side+'Hand'+finger+2],c=rig[side+'Hand'+finger+3];
    if(!a||!b)continue;
-   const bend=point(root,b).sub(point(root,a)).normalize().multiplyScalar(.65).addScaledVector(normal,.75);
+   const bend=clench?normal.clone().addScaledVector(forward,.14):
+    point(root,b).sub(point(root,a)).normalize().multiplyScalar(.65).addScaledVector(normal,.75);
    aimBone(root,a,b,bend.toArray());
-   if(c)aimBone(root,b,c,forward.clone().multiplyScalar(-.25).addScaledVector(normal,.9).toArray());
+   if(c)aimBone(root,b,c,forward.clone().multiplyScalar(clench?-.94:-.25).addScaledVector(normal,clench?.23:.9).toArray());
   }
   return point(root,hand).lerp(point(root,middle),.65);
  }
@@ -302,6 +318,11 @@ const gripCache=new WeakMap();
 export function avatarPropGrips(source,kind){
  let map=gripCache.get(source);if(!map){map=new Map();gripCache.set(source,map);}
  if(map.has(kind))return map.get(kind);
+ if(source.userData?.grips){
+  const {left,right}=source.userData.grips;
+  const grips={right:new THREE.Vector3(...right),left:new THREE.Vector3(...left)};
+  map.set(kind,grips);return grips;
+ }
  const prop=source.clone(true);prop.visible=true;prop.updateWorldMatrix(true,true);
  const bounds=new THREE.Box3().setFromObject(prop,true),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),verts=[];
  if(bounds.isEmpty()||!Number.isFinite(size.length())||size.length()<1e-5)return null;
@@ -398,6 +419,51 @@ function avatarBoneOffset(root,node,axis,angle){
  remember(root,node);node.quaternion.copy(node.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(world)).normalize();
  node.updateWorldMatrix(true,true);
 }
+// Use the avatar's own shoulder, hip and ankle transforms. Save each changed
+// joint once, so a swing can be interrupted without contaminating the gait.
+export function applyMeleePose(root,phase,right=true){
+ if(!phase?.lift)return;
+ const {lift,strike,kick}=phase,u=root.userData,rig=roomRig(root);
+ const side=right?'Right':'Left',sign=rigSide(root,rig,side);
+ const body=rig?.Spine1||rig?.Spine2||u.body;
+ const h=u.height||1;
+ avatarBoneOffset(root,body,X,kick?lift*.23:-strike*.14);
+ avatarBoneOffset(root,body,Y,kick?-.22*lift:sign*(.43*strike-.1*lift));
+ avatarBoneOffset(root,rig?.Head||u.head,Y,kick?.18*lift:-sign*(.31*strike-.08*lift));
+ for(const [i,name] of ['Left','Right'].entries()){
+  const upper=rig?.[name+'Arm']||u.arms?.[i];if(!upper)continue;
+  const hand=rig?.[name+'Hand'],elbow=u.elbows?.[i];
+  if(!hand&&!elbow)continue;
+  const start=hand?point(root,hand):root.worldToLocal(elbow.localToWorld(new THREE.Vector3(0,-.32,0)));
+  const direction=rigSide(root,rig,name),extend=(!kick&&name===side)?strike:0;
+  const shoulder=point(root,upper);
+  const goal=new THREE.Vector3(direction*(.18-.15*extend)*h,shoulder.y+(.01+.025*extend)*h,(-.23-.45*extend)*h);
+  const forward=new THREE.Vector3(0,.82*(1-extend),-1).normalize();
+  const roll=extend*1.38,normal=new THREE.Vector3(-direction*Math.cos(roll),-Math.sin(roll),0);
+  normal.addScaledVector(forward,-normal.dot(forward)).normalize();
+  start.addScaledVector(forward,palmLength(root,rig,name)).lerp(goal,lift);
+  posePropPalm(root,rig,name,start,forward,normal,lift);
+  if(lift<1&&hand){
+   const saved=u.roomPoseSaved;
+   // The transform-only NPC worker uses unnamed proxies.
+   hand.traverse(joint=>{
+    const base=saved.get(joint);
+    if(base)joint.quaternion.slerp(base.quaternion,1-lift);
+   });
+  }
+ }
+ if(!kick)return;
+ if(rig?.RightUpLeg&&rig.RightLeg&&rig.RightFoot){
+  const hip=point(root,rig.RightUpLeg),foot=point(root,rig.RightFoot);
+  const target=new THREE.Vector3(hip.x*.82,hip.y+(.07-.57*(1-strike))*h,hip.z-(.28+.58*strike)*h);
+  foot.lerp(target,lift);
+  limbTo(root,rig.RightUpLeg,rig.RightLeg,rig.RightFoot,foot.toArray(),new THREE.Vector3(.13,1,-1));
+  aimBone(root,rig.RightFoot,rig.RightToeBase,[.04,.97,-.24],strike);
+ }else{
+  avatarBoneOffset(root,u.legs?.[1],X,1.44*lift+.23*strike);
+  avatarBoneOffset(root,u.knees?.[1],X,-1.56*lift+1.40*strike);
+ }
+}
 export function applyVillageDefeatPose(root,pose){
  const u=root.userData,r=u.realistic;
  if(r){
@@ -415,7 +481,7 @@ export function applyVillageDefeatPose(root,pose){
   for(const node of u.arms||[]){remember(root,node);node.rotation.x-=pose.reach;}
  }
 }
-export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],moving=false,remotePlayer=false}={}){
+export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],moving=false,remotePlayer=false,wound=null}={}){
  if(!root.userData.villageNpc&&!remotePlayer)return;
  if(!(age>=0&&age<.55)&&!legs.length)return;
  const u=root.userData,r=u.realistic,action=r?.actions?.walk;
@@ -423,6 +489,19 @@ export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],mov
  const pose=villageReactionPose(age,zone,legs,phase,moving);
  const body=r?.pivot||u.body;
  if(!body)return;
+ // Respond along the recorded local hit vector. A quick impulse leads a
+ // slower weight transfer, with a small counter-turn during recovery.
+ let twist=0,stagger=0;
+ if(pose.flinch&&Array.isArray(wound?.direction)){
+  const [dx,,dz]=wound.direction;
+  const intensity=wound.kind==='blast'?1.34:wound.weapon==='kick'?1.15:wound.kind==='bruise'?.76:1;
+  stagger=intensity*(1-Math.exp(-age*48))*Math.exp(-age*5.7)*(1-age/.55);
+  const side=Math.sign(wound.point?.[0]||dx||1);
+  twist=side*(stagger*.42-pose.flinch*.09);
+  pose.roll=pose.roll*.43-dx*.29*stagger;
+  pose.pitch=pose.pitch*.18+dz*.21*stagger;
+  pose.dip+=stagger*(pose.legHit?.062:.026);
+ }
  // Store the mixer-produced pose and undo the overlay before the next frame.
  remember(root,body);body.quaternion.premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.pitch,0,pose.roll,'XYZ')));
  body.position.y-=pose.dip;body.updateWorldMatrix(true,true);
@@ -438,6 +517,10 @@ export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],mov
    avatarBoneOffset(root,rig[name+'Leg'],X,bend);
   }
   if(pose.flinch){
+   avatarBoneOffset(root,rig.Spine1||rig.Spine,Y,twist);
+   avatarBoneOffset(root,rig.Head,Y,zone==='head'?twist*1.14:-twist*.42);
+   avatarBoneOffset(root,rig.LeftForeArm,X,stagger*.53);
+   avatarBoneOffset(root,rig.RightForeArm,X,stagger*.62);
    avatarBoneOffset(root,rig.Spine2||rig.Spine1||rig.Spine,X,pose.flinch*(pose.legHit?.12:.20));
    avatarBoneOffset(root,rig.Head,X,-pose.flinch*.13);
    avatarBoneOffset(root,rig.LeftArm,X,-pose.flinch*.44);
@@ -663,40 +746,60 @@ export function solveAvatarPropPose(root,entry,kind,hand=null){
 }
 
 
-// Small non-graphic blood/clothing impact stains. Geometry and texture are
-// shared, each mark follows the relevant animated avatar bone. At most six
-// marks per life, no per-frame ray casts or mesh duplication.
-const woundGeometry=new THREE.PlaneGeometry(1,1);
-let woundMaterial=null;
-function impactStainMaterial(){
- if(woundMaterial)return woundMaterial;
- const n=48,data=new Uint8Array(n*n*4);
- for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-  const dx=(x+.5)/n*2-1,dy=(y+.5)/n*2-1,angle=Math.atan2(dy,dx),r=Math.hypot(dx,dy);
-  const edge=.63+.12*Math.sin(angle*5)+.07*Math.cos(angle*9),i=(y*n+x)*4;
-  const opacity=Math.max(0,Math.min(1,(edge-r)*8)),center=Math.max(0,1-r*2.8);
-  data[i]=Math.round(104-55*center);data[i+1]=Math.round(21-12*center);data[i+2]=Math.round(22-13*center);data[i+3]=Math.round(opacity*225);
- }
- const map=new THREE.DataTexture(data,n,n,THREE.RGBAFormat);map.colorSpace=THREE.SRGBColorSpace;map.needsUpdate=true;
- return woundMaterial=new THREE.MeshBasicMaterial({map,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-3,side:THREE.DoubleSide});
+// A small curved fallback follows the nearest joint while a rig streams in.
+const woundGeometry=new THREE.PlaneGeometry(1,1,8,1);
+for(let i=0;i<woundGeometry.attributes.position.count;i++){
+ const a=woundGeometry.attributes.position;
+ a.setZ(i,-(a.getX(i)**2)*.52);
+}
+function removeWound(mark){
+ mark.removeFromParent();
+ if(mark.userData.ownedGeometry)mark.geometry.dispose();
+}
+function tagWound(mark,w){
+ mark.userData.wound=w;
+ mark.name='Avatar impact stain '+w.id;mark.raycast=()=>{};mark.renderOrder=5;
 }
 export function clearAvatarWounds(root){
  const marks=root?.userData.avatarWounds;
- if(marks)for(const m of marks.values())m.removeFromParent();
- if(root?.userData){root.userData.avatarWounds=null;root.userData.avatarWoundKey=null;root.userData.avatarWoundRig=null;}
+ if(marks)for(const m of marks.values())removeWound(m);
+ if(root?.userData){root.userData.avatarWounds=null;root.userData.avatarWoundRig=null;root.userData.wicking=null;}
 }
-export function syncAvatarWounds(root,wounds=[]){
- const u=root.userData,rig=roomRig(root),valid=Array.isArray(wounds)?wounds.slice(-6).filter(w=>Number.isSafeInteger(w.id)&&Array.isArray(w.point)&&w.point.length===3&&w.point.every(Number.isFinite)&&Array.isArray(w.direction)&&w.direction.length===3&&w.direction.every(Number.isFinite)):[];
- const key=valid.map(w=>w.id).join(',');
- if(u.avatarWoundRig===rig&&u.avatarWoundKey===key)return;
+function sameWound(mark,w){
+ const old=mark?.userData.wound;
+ return old&&(old===w||old.kind===w.kind&&old.zone===w.zone&&old.weapon===w.weapon&&
+  old.point.every((v,i)=>v===w.point?.[i])&&old.direction.every((v,i)=>v===w.direction?.[i]));
+}
+// The latest wet fabric patch spreads along the weave in the first
+// half-second. Only its own small UV buffer changes, never the garment.
+function wickFabric(u,age){
+ const {uv,base}=u.wicking;
+ const remaining=Math.max(0,1-age/.58)**2;
+ if(!remaining){uv.array.set(base);u.wicking=null;}
+ else for(let i=0;i<base.length;i+=2){
+  uv.array[i]=.5+(base[i]-.5)*(1+.29*remaining);
+  uv.array[i+1]=.5+(base[i+1]-.5)*(1+.68*remaining);
+ }
+ uv.needsUpdate=true;
+}
+export function syncAvatarWounds(root,wounds=[],age=Infinity){
+ const u=root.userData;
+ if(u.wicking)wickFabric(u,u.wicking.id===wounds?.at?.(-1)?.id?age:Infinity);
+ if(!wounds?.length&&!u.avatarWounds?.size)return;
+ const rig=roomRig(root);
+ if(u.avatarWoundRig===rig&&Array.isArray(wounds)&&u.avatarWounds?.size===wounds.length&&
+  wounds.every(w=>w&&sameWound(u.avatarWounds.get(w.id),w)))return;
+ const valid=Array.isArray(wounds)?wounds.slice(-6).filter(w=>Number.isSafeInteger(w?.id)&&Array.isArray(w.point)&&w.point.length===3&&w.point.every(Number.isFinite)&&Array.isArray(w.direction)&&w.direction.length===3&&w.direction.every(Number.isFinite)):[];
  if(u.avatarWoundRig!==rig)clearAvatarWounds(root);
  const marks=u.avatarWounds??=new Map(),ids=new Set(valid.map(w=>w.id));
- for(const [id,m] of marks)if(!ids.has(id)){m.removeFromParent();marks.delete(id);}
- u.avatarWoundRig=rig;u.avatarWoundKey=key;
+ for(const [id,m] of marks)if(!ids.has(id)){removeWound(m);marks.delete(id);}
+ u.avatarWoundRig=rig;
  if(!valid.length)return;
  root.updateWorldMatrix(true,true);
  for(const w of valid){
-  if(marks.has(w.id))continue;
+  const previous=marks.get(w.id);
+  if(sameWound(previous,w))continue;
+  if(previous){removeWound(previous);marks.delete(w.id);}
   const left=w.zone==='left-leg',leg=left||w.zone==='right-leg';
   // The host uses root-local game coordinates; choose the leg whose
   // actual authored joint is closest to the reported hit.
@@ -710,14 +813,16 @@ export function syncAvatarWounds(root,wounds=[]){
   const rayDirection=new THREE.Vector3(...w.direction).normalize();if(rayDirection.lengthSq()<.5)rayDirection.set(0,0,-1);
   const local=new THREE.Vector3(...w.point),normal=rayDirection.clone().negate();
   let worldPoint=null,worldNormal=null;
-  if(u.realistic?.model){
-   const start=root.localToWorld(local.clone().addScaledVector(rayDirection,-.55)),direction=rayDirection.clone().transformDirection(root.matrixWorld);
-   const ray=new THREE.Raycaster(start,direction,0,1.15),meshes=[];
-   u.realistic.model.traverseVisible(o=>{if(o.isMesh)meshes.push(o);});
-   const hit=ray.intersectObjects(meshes,false)[0];
-   if(hit){worldPoint=hit.point;worldNormal=(hit.normal||hit.face?.normal)?.clone().transformDirection(hit.object.matrixWorld);if(worldNormal&&worldNormal.dot(direction)>0)worldNormal.negate();}
+  const skinned=skinnedWound(root,w,rayDirection);
+  if(skinned){
+   tagWound(skinned,w);marks.set(w.id,skinned);
+   if(w.kind==='shot'&&w.zone!=='head'&&w===valid.at(-1)&&age>=0&&age<.58){
+    const uv=skinned.geometry.attributes.uv;
+    u.wicking={uv,base:uv.array.slice(),id:w.id};wickFabric(u,age);
+   }
+   continue;
   }
-  if(!worldPoint){
+  {
    const center=point(root,parent),h=u.height||1;
    if(w.zone==='head'){local.copy(center);local.y+=.035*h;}
    else if(leg){local.x=center.x;local.y=Math.max(.12,Math.min(.83,local.y));}
@@ -726,9 +831,8 @@ export function syncAvatarWounds(root,wounds=[]){
    normal.normalize();local.z=center.z;local.addScaledVector(normal,(w.zone==='head'?.112:leg?.10:.135)*h);
    worldPoint=root.localToWorld(local);worldNormal=normal.transformDirection(root.matrixWorld);
   }
-  worldNormal??=normal.transformDirection(root.matrixWorld);
-  const mesh=new THREE.Mesh(woundGeometry,impactStainMaterial());mesh.name='Avatar impact stain '+w.id;mesh.raycast=()=>{};mesh.renderOrder=5;
-  mesh.scale.setScalar(w.zone==='head'?.115:.165);
+  const {kind,size,variant}=woundAppearance(w),mesh=new THREE.Mesh(woundGeometry,impactStainMaterial(kind,variant));tagWound(mesh,w);
+  mesh.scale.setScalar(size);
   root.add(mesh);mesh.position.copy(root.worldToLocal(worldPoint.clone().addScaledVector(worldNormal,.007)));
   const localNormal=worldNormal.clone().applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion()).invert());
   mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),localNormal.normalize());mesh.updateWorldMatrix(true,true);parent.attach(mesh);

@@ -1,7 +1,9 @@
 """Persistent service building damage and recoverable service fleet state."""
 import math
 import sqlite3
+from bisect import insort
 from contextlib import closing
+from itertools import chain
 
 BUILDING_REPAIR_DELAY=45.
 VEHICLE_REPAIR_DELAY=30.
@@ -42,6 +44,10 @@ class ServiceDamage:
         self._hit_index=SolidIndex({'bounds':part['bounds'],'service':service,'part':part}
                                    for service,part in self.parts())
         self._hit_topology=self.hit_topology()
+        # A busy town still has relatively few damaged fixtures. Remember
+        # their source order, including inherited damage from old saves.
+        self._repair_topology=self._hit_topology
+        self._repair_slots={r['part']['id']:i for i,r in enumerate(self._hit_index)}
 
     def hit_topology(self):
         # O(services) topology check: damage/repair changes HP in-place, while
@@ -50,13 +56,64 @@ class ServiceDamage:
                       id(getattr(s,'interior_parts',None)),len(getattr(s,'interior_parts',())))
                      for s in self.services())
 
+    def move_door_parts(self,service,parts):
+        """Relocate native leaves in the private hit grid under the world lock.
+
+        Its entries have numeric slots in source order. The repair queue
+        references those same slots, including temporarily destroyed leaves.
+        Validate the entire move before changing any membership.
+        """
+        index=self._hit_index
+        if (not parts or service is not self.world.medical or index._stable
+                or self._hit_topology!=self._repair_topology or self.hit_topology()!=self._hit_topology
+                or len(self._repair_slots)!=len(index)):
+            return False
+        moves={}
+        for part in parts:
+            i=self._repair_slots.get(part['id'])
+            if (i is None or i in moves or index[i]['part'] is not part or index[i]['service'] is not service
+                    or not part.get('solid') or not part.get('doorLeaf') or not part.get('hospitalDamage')):
+                return False
+            b,s=part['bounds']
+            rect=(b[0],b[2],b[0]+s[0],b[2]+s[2])
+            before=set(index._cells(index._span(index.bounds[i])))
+            after=set(index._cells(index._span(rect)))
+            moves[i]=(rect,before-after,after-before)
+        for i,(rect,remove,add) in moves.items():
+            index[i]['bounds']=index[i]['part']['bounds']
+            index.bounds[i]=rect
+            for cell in remove:
+                index.bins[cell].remove(i)
+                if not index.bins[cell]:del index.bins[cell]
+            for cell in add:
+                insort(index.bins.setdefault(cell,[]),i)
+            # Cached candidate slots remain valid within a cell. nearby()
+            # still tests the new exact rectangle on every query.
+            if remove or add:index._candidate_cache.clear()
+        return True
+
     def services(self):
         return [s for s in (self.world.traffic.service,self.world.medical) if s and s.station]
 
     def parts(self):
         for service in self.services():
-            for part in (*service.station['parts'],*getattr(service,'interior_parts',())):
+            for part in chain(service.station['parts'],getattr(service,'interior_parts',())):
                 if part.get('solid'):yield service,part
+
+    def repair_candidates(self):
+        # Every authoritative hit schedules an entry, and only a successful
+        # repair removes it. Replacements and manual fixture worlds retain
+        # the general scan. Never let a rebuilt station reuse stale indices.
+        if (not getattr(self.world,'_simulation_active',False)
+                or self.hit_topology()!=self._repair_topology
+                or self._hit_topology!=self._repair_topology
+                or len(self._repair_slots)!=len(self._hit_index)
+                or any(k not in self._repair_slots for k in self.repair_due)):
+            yield from self.parts()
+            return
+        for i in sorted(self._repair_slots[k] for k in self.repair_due):
+            entry=self._hit_index[i]
+            yield entry['service'],entry['part']
 
     def key(self,service,part):
         return part['id']+'@'+','.join(str(v) for v in service.station['origin'])
@@ -89,21 +146,31 @@ class ServiceDamage:
             self._hit_index=SolidIndex({'bounds':part['bounds'],'service':service,'part':part}
                                        for service,part in self.parts())
             self._hit_topology=topology
-        # Broad-phase X/Z boxes can reject almost the whole hospital
-        # without altering exact piece-level ray geometry or damage rules.
-        # Unbounded callers retain the original full-scan semantics.
-        if math.isfinite(limit):
-            end=[a+b*limit for a,b in zip(origin,direction)]
-            candidates=self._hit_index.nearby(min(origin[0],end[0]),min(origin[2],end[2]),
-                                                max(origin[0],end[0]),max(origin[2],end[2]))
-        else:
-            candidates=self._hit_index
-        for candidate in candidates:
-            service,part=candidate['service'],candidate['part']
-            if part.get('hp',100)<=0:continue
-            # Grouped native surfaces remain exact; index is broad-phase only.
-            t=prism_ray(origin,direction,part,limit) if part.get('pieces') else ray_box(origin,direction,*part['bounds'],limit)
-            if t<best[0]:best=(t,'part',service,part)
+        # A long diagonal used to fetch the entire six-storey hospital.
+        # Walk the existing grid one cell length at a time, retaining source
+        # order at each distance and exact authored piece tests. A grouped
+        # surface may contain gaps, so an AABB alone never ends the search.
+        indexed=0.<=limit<=1024.
+        steps=max(1,math.ceil(limit/self._hit_index.CELL)) if indexed else 1
+        start=origin
+        for step in range(1,steps+1):
+            if indexed:
+                end_t=min(limit,step*self._hit_index.CELL)
+                end=[a+b*end_t for a,b in zip(origin,direction)]
+                candidates=self._hit_index.nearby(min(start[0],end[0])-.00001,min(start[2],end[2])-.00001,
+                                                  max(start[0],end[0])+.00001,max(start[2],end[2])+.00001)
+                low,high=min(start[1],end[1])-.00001,max(start[1],end[1])+.00001
+            else:
+                end,candidates=start,self._hit_index
+                low,high,end_t=-math.inf,math.inf,limit
+            for candidate in candidates:
+                service,part=candidate['service'],candidate['part']
+                b,s=part['bounds']
+                if b[1]>high or b[1]+s[1]<low or part.get('hp',100)<=0:continue
+                t=prism_ray(origin,direction,part,end_t) if part.get('pieces') else ray_box(origin,direction,b,s,end_t)
+                if t<best[0]:best=(t,'part',service,part)
+            if best[0]<=end_t:break
+            start=end
         for service in self.services():
             if getattr(service,'manualCar',None):continue
             t=ray_box(origin,direction,*service.bounds(),limit)

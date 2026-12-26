@@ -8,6 +8,7 @@ from collections import deque
 from functools import cache
 from village_structure import VillageStructure, prism_ray, prism_overlap, walker_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
 from village_maintenance import pedestrian_step, recover_pedestrian
+from free_combat import MELEE, melee_pose
 
 TREE_REGROW_SECONDS=24*60*60
 NPC_STEP=.05
@@ -793,7 +794,7 @@ class Village:
     def snapshot(self):
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole'),
-                 'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
+                 **melee_pose(r,server_time),'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
@@ -846,14 +847,16 @@ class Village:
             del self.regrow_at[key]
         self.tree_revision+=1
         return True
-    def damage_npc(self,npc,player,damage,now,zone='torso'):
+    def damage_npc(self,npc,player,damage,now,zone='torso',*,weapon=None):
         # Gameplay-only damage states and animation triggers.
         if npc['hp']<=0:return False
         npc['hit_seq']+=1;npc['hit_zone']=zone;npc['hit_at']=now
-        npc['hp']=0 if zone=='head' else max(0,npc['hp']-damage)
-        if zone in ('left-leg','right-leg') and zone not in npc['injured_legs']:
+        unarmed=weapon in MELEE
+        critical=zone=='head' and not unarmed and weapon!='shotgun'
+        npc['hp']=0 if critical else max(0,npc['hp']-damage)
+        if not unarmed and zone in ('left-leg','right-leg') and zone not in npc['injured_legs']:
             npc['injured_legs'].append(zone)
-        npc['stagger_until']=now+.24
+        npc['stagger_until']=now+(.43 if weapon=='kick' else .24)
         if not npc['hp']:
             npc.update(target=None,weapon=None,respawn=now+15,dead_at=now,shot=None,velocity=[0.,0.,0.],moving=False)
             medical=getattr(self,'medical',None)
@@ -863,7 +866,13 @@ class Village:
         # Civilian employees stay unarmed and do not become training opponents.
         if npc.get('staffRole') or npc.get('hospitalRole') or npc.get('driverCar') or npc.get('eventRole') or npc.get('maintenanceRole') or zone=='vehicle':return False
         if npc['target']!=player:npc['next_action']=now+1.0
-        npc.update(target=player,weapon='pistol')
+        # An unarmed exchange should not conjure a firearm. Civilians above
+        # stay out of combat, others disengage after a short chase.
+        if unarmed and not npc.get('weapon'):
+            npc.update(target=player,weapon=None,retaliateUntil=now+7.)
+        else:
+            npc.pop('retaliateUntil',None)
+            npc.update(target=player,weapon='pistol')
         return False
     def tick(self,now,players,blocked,ray_box,solid_rows,body_box,spawn):
         # Requests may arrive in bursts; advance NPC simulation at a stable 20 Hz.
@@ -992,7 +1001,11 @@ class Village:
             if not near:
                 npc.update(target=None,weapon=None,stance='walk');continue
             target=players.get(npc['target'])
+            unarmed=npc.get('retaliateUntil') is not None
+            if unarmed and (not target or now>=npc['retaliateUntil'] or target.get('vehicle')):
+                npc.pop('retaliateUntil',None);target=None
             if target and math.hypot(target['position'][0]-home[0],target['position'][2]-home[2])>25:target=None
+            stop_at=1.10 if unarmed else 4.
             visiting=False
             if not target:
                 npc.update(target=None,weapon=None,stance='walk')
@@ -1013,7 +1026,7 @@ class Village:
                         self.set_door(building,True,now,players,solid_rows,body_box)
                 else:goal=[home[0],home[1],home[2]+(5 if npc['route']==0 else -5)]
             else:
-                goal=target['position'];npc['stance']='walk';npc['weapon']='pistol'
+                goal=target['position'];npc['stance']='walk';npc['weapon']=None if unarmed else 'pistol'
             dx,dz=goal[0]-p[0],goal[2]-p[2];dist=math.hypot(dx,dz)
             # A blocked patrol pauses rather than switching direction each tick.
             # Reverse only at a reached waypoint, with a stationary turning phase.
@@ -1051,11 +1064,11 @@ class Village:
             if dist>.06:
                 if not target and now<npc['patrol_turn_until']:face_pedestrian_goal(npc,dx,dz,dt)
                 elif not npc.get('navPlan'):npc['yaw']=math.atan2(-dx,-dz)
-                if now>=npc['stagger_until'] and (target and dist>4. or not target and now>=npc['patrol_turn_until']):
+                if now>=npc['stagger_until'] and (target and dist>stop_at or not target and now>=npc['patrol_turn_until']):
                     pace=self.walking_pace(npc,bool(target))
                     world=getattr(getattr(self,'event',None),'world',None)
                     if world is not None:
-                        pedestrian_step(world,npc,goal,dt,now,pace,4. if target else 0.)
+                        pedestrian_step(world,npc,goal,dt,now,pace,stop_at if target else 0.)
                         p=npc['position']
                         # If an edited scene makes an old visit waypoint
                         # unreachable, return to patrol instead of idling at a wall.
@@ -1064,24 +1077,32 @@ class Village:
                             npc.pop('marketPlan',None);npc.pop('nativeVisitPlan',None)
                             npc.update(navFailures=0,navRetry=now+.8)
                     else:
-                        step=min(max(0.,dist-(4. if target else 0.)),dt*pace)
+                        step=min(max(0.,dist-(stop_at if target else 0.)),dt*pace)
                         x=p[0]+dx/dist*step;z=p[2]+dz/dist*step
                         q=[x,self.walk_height(x,z,p[1]),z]
                         if abs(q[1]-p[1])<=.301 and not blocked(q):npc['position']=q;p=q
             velocity=[(p[i]-before[i])/dt for i in range(3)]
             npc.update(velocity=velocity,moving=math.hypot(velocity[0],velocity[2])>.04)
-            if not target or now<npc['next_action']:continue
+            if not target or now<npc['next_action'] or (unarmed and now<npc['stagger_until']):continue
             npc['next_action']=now+1.0
             if now<target['shield']:continue
             origin=[p[0],p[1]+1.4,p[2]];aim=[target['position'][0],target['position'][1]+1.,target['position'][2]]
             delta=[b-a for a,b in zip(origin,aim)];distance=math.sqrt(sum(v*v for v in delta))
-            if not .3<distance<=8:continue
+            if not .3<distance<=(1.68 if unarmed else 8.):continue
             direction=[v/distance for v in delta]
             occluders=local_solids(solid_rows,min(origin[0],aim[0]),min(origin[2],aim[2]),
                                    max(origin[0],aim[0]),max(origin[2],aim[2]))
             if any(prism_ray(origin,direction,o,distance)<distance-.05 for o in occluders):continue
             if any(ray_box(origin,direction,*body_box(r['position']),distance)<distance-.35 for r in players.values() if r is not target):continue
-            npc['shot_seq']+=1;npc['shot']={'origin':origin,'direction':direction,'distance':distance,'impact':True}
+            if unarmed:
+                if world is not None:
+                    from free_traffic import vehicle_ray
+                    if any(vehicle_ray(c,origin,direction,distance,ray_box)<distance
+                           for c in world.traffic.nearby_cars(p,2.)):continue
+                npc.update(melee='punch',meleeAt=now,meleeSeq=npc.get('meleeSeq',0)+1)
+            else:
+                npc['shot_seq']+=1;npc['shot']={'origin':origin,'direction':direction,'distance':distance,
+                                                'impact':True,'target':'avatar','hitZone':'torso'}
             # Use the same bounded cosmetic hit records as PvP. The NPC
             # already aims at the torso; place the mark on the hit volume.
             from free_world import FreeWorld
@@ -1089,7 +1110,7 @@ class Village:
             contact=contact if math.isfinite(contact) and 0<=contact<=distance else distance
             point=[o+d*contact for o,d in zip(origin,direction)]
             target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone='torso')
-            FreeWorld.record_avatar_wound(target,point,direction,'torso',target['hitSeq'])
+            FreeWorld.record_avatar_wound(target,point,direction,'torso',target['hitSeq'],'punch' if unarmed else 'pistol')
             target['hp']=max(0,target['hp']-12)
             if not target['hp']:
                 target.update(hp=100,life=target['life']+1,position=list(spawn),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])

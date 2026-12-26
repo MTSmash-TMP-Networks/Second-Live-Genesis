@@ -87,6 +87,30 @@ assert.equal(nearestHeadlightCar(headCars,null,{x:0,z:0}),headCars.get('two'));
 assert.equal(nearestHeadlightCar(headCars,'one',{x:0,z:0}),headCars.get('one'));
 assert.equal(nearestHeadlightCar(new Map(),null,{x:0,z:0}),null);
 headCars.delete('two');assert.equal(nearestHeadlightCar(headCars,null,{x:0,z:0}),headCars.get('three'));
+headCars.get('three').row={hp:0};
+assert.equal(nearestHeadlightCar(headCars,null,{x:0,z:0}),headCars.get('one'));
+{
+ const traffic=new TrafficView(new THREE.Scene()),player={x:0,y:0,z:0};
+ const row={...state,kind:'sedan',yaw:Math.PI/2,speed:0,color:'#aaccee'};
+ traffic.sync([row],[],1,1000);
+ traffic.step(.016,player,row.id,true,1,1000);
+ const lights=traffic.headlights.lights;
+ assert.equal(lights.length,2);
+ for(const l of lights){
+  assert.ok(l.visible&&!l.castShadow&&l.position.x<-2&&l.target.position.x<-20);
+  assert.ok(l.target.position.y<l.position.y&&l.distance>=45);
+  assert.ok(l.intensity/Math.pow(25,l.decay)>4,'Light reaches the road beyond the hood');
+ }
+ traffic.step(.016,player,row.id,true,0,1016);
+ assert.ok(lights.every(l=>l.intensity===0),'Daylight disables headlights on the next driver frame');
+ traffic.step(.016,player,row.id,true,.48,1032);
+ assert.ok(lights.every(l=>l.intensity>0),'Heavy rain switches on headlights');
+ traffic.cars.get(row.id).row.hp=0;
+ traffic.step(.016,player,row.id,true,1,1048);
+ assert.ok(lights.every(l=>l.intensity===0),'A wreck has no power');
+ traffic.clear();
+}
+
 console.log('Traffic prediction integration: thin walls, damage geometry update, other cars, passenger and ownership guard passed');
 
 // Exercise the final car and camera pose. Deliver a real physics runtime

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {bindSceneIndex} from './free_world.js';
+import {soundWave} from './audio.js';
 const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
 const game=readFileSync(new URL('./game.js',import.meta.url),'utf8');
 const updater=readFileSync(new URL('./updater.js',import.meta.url),'utf8');
@@ -376,6 +377,7 @@ assert.ok(!game.includes('freeTool')&&!html.includes('free-pvp-mode'));
 assert.ok(game.includes("if(freeState){phone('inventory');return;}"));
 const freeKeyTest=new Function('assert',`
 let blocks=0,removals=0,freeState=null;
+const selected=[],attacks=[],chooseWeapon=id=>selected.push(id),freeStrike=kind=>attacks.push(kind);
 const ridingTaxi=()=>freeState?.vehicleRole==='passenger',freeVehicleTarget=()=>null;let maps=0;const openTaxiMap=()=>maps++;
 const performance={now:()=>1000};
 const freeTakeBlock=()=>{blocks++;},freeEdit=op=>{if(op==='remove')removals++;};
@@ -384,7 +386,10 @@ for(const key of ['Digit0','Digit1','Digit2','Digit3','KeyI','KeyT','KeyE','KeyB
 assert.equal(freeKey('Digit4'),true);assert.equal(blocks,1);
 assert.equal(freeKey('Delete'),true);assert.equal(removals,1);
 freeState={vehicle:null};assert.equal(freeKey('Digit4'),true);assert.equal(blocks,2);
+for(const key of ['Digit5','Digit6','KeyJ','KeyK'])assert.equal(freeKey(key),true);
 freeState.vehicle='car-1';
+for(const key of ['Digit5','Digit6','KeyJ','KeyK'])assert.equal(freeKey(key),true);
+assert.deepEqual(selected,['shotgun','launcher']);assert.deepEqual(attacks,['punch','kick']);
 for(const key of ['Digit0','Digit1','Digit2','Digit3','Digit4','Delete','KeyT','KeyB','KeyQ','KeyF','KeyG','KeyR','KeyW','Space'])assert.equal(freeKey(key),true);
 for(const key of ['KeyE','KeyV','KeyP','KeyI'])assert.equal(freeKey(key),false);
 assert.equal(freeKey('KeyH'),true);assert.equal(freeState.vehicleHintUntil,5000);
@@ -408,8 +413,8 @@ assert.ok(ids.includes('free-model-select')&&ids.includes('free-model-upload')&&
 assert.ok(game.includes("extra.sourceModel=h.source")&&game.includes("freeView.syncClock(result.dayPhase"));
 assert.ok(game.includes("renderer.shot(weapon,{origin,direction:command.direction,"),
  'A free-world shot must play its tracer immediately, without awaiting the damage response');
-assert.ok(game.includes("freeView.effects.burst({x:point[0],y:point[1],z:point[2]})"),
- 'Only an authoritative impact may create hit sparks');
+assert.ok(game.includes('if(local)freeView.effects.contact(weapon,shot)'),
+ 'Only confirmed local contact creates an impact');
 assert.ok(!game.includes("renderer.shot(weapon,result.shot,freeView.effects)"),
  'Delayed server ACKs must not replay the shot animation');
 assert.ok(game.includes("now>=freeHintUntil")&&game.includes("freeNoticeUntil=now+3500"));
@@ -451,14 +456,83 @@ const combinedPulse=new Function('assert',`
 `);await combinedPulse(assert);
 console.log('Single validated movement-and-shot request verified');
 
+// Exercise the actual trigger path, including transient actions that are
+// never equipped, remote effects, stale events, and delayed launcher audio.
+for(const id of ['shotgun','launcher']){
+ for(const prefix of ['equip','photo','fallback','model'])assert.ok(ids.includes(prefix+'-'+id));
+}
+const testCombatInput=new Function('assert',`
+ return (async()=>{
+ let freeState={life:1,lease:'test',revision:0,editing:false,pending:null},freeHeld=null,lobbyTransition=false;
+ let held=null,posture=null,lobbyState=null,equipped=null,busy=false,playing=true,now=0;
+ const requests=[],motion=[],traces=[],contacts=[],sounds=[],timers=[],flashes=[],points=[],player={x:0,z:0};
+ const FREE_LAYOUT={weaponReach:{}},canPlay=()=>playing,dir=()=>[0,0,-1],freeMove=()=>({position:[0,0,0],stance:'walk',life:1,weapon:equipped});
+ const renderer={melee:id=>motion.push('local-'+id),shot:(id,shot,fx,remote)=>traces.push([id,!!remote]),reload(){}};
+ const npc={slot:-1,hitSeq:5,hitAge:3},reactions=[];
+ freeState.npcs=[npc];
+ const freeView={melee:id=>motion.push('body-'+id),effects:{contact:(id,shot)=>contacts.push(id)},
+  sync:rows=>reactions.push([rows[0].hitSeq,rows[0].hitAge])};
+ const $=()=>({textContent:'',classList:{add:id=>flashes.push(id),remove(){}}}),setScopeZoom=()=>{},updateFreeUI=()=>{};
+ const setTimeout=(fn,ms)=>timers.push({fn,ms}),clearTimeout=()=>{},performance={now:()=>now},audio={play:(id,p)=>{sounds.push(id);points.push(p);}};
+ const freeRequest=async data=>{
+  requests.push(data);
+  const shot={origin:[0,1.58,0],direction:[0,0,-1],distance:1.2,impact:true,target:'avatar'};
+  if(data.weapon==='shotgun'){
+   now+=80;shot.worldRevision=0;shot.npcHit={slot:-1,hitSeq:6,zone:'torso',hp:50};
+   shot.victims=[{point:[.4,1,-2]}];
+  }
+  if(data.weapon==='launcher')Object.assign(shot,{flight:.5,explosion:{point:[0,0,-8]}});
+  return {shot};
+ };
+ `+getPart('const weaponIds=','const rgb=')+getPart('function chooseWeapon(','function arsenal(')+
+ getPart('function applyFreeRemoteShotEvents(','function vehicleHintVisible(')+`
+ const settle=()=>Promise.resolve();
+ freePrimary();freeSecondary();await settle();
+ assert.equal(requests.length,1);assert.equal(requests[0].weapon,'punch');assert.equal(requests[0].fast,true);
+ assert.equal(requests[0].syncMove,true);assert.equal(equipped,null);
+ assert.deepEqual(motion,['local-punch','body-punch']);assert.deepEqual(contacts,['punch']);assert.deepEqual(traces,[]);
+ assert.equal(sounds.at(-1),'swing');timers.find(t=>t.ms===140).fn();assert.equal(sounds.at(-1),'body-hit');
+ assert.equal(fireCooldown,.38);stepTrigger(.39);freeSecondary();await settle();
+ assert.equal(requests[1].weapon,'kick');assert.equal(fireCooldown,.72);assert.deepEqual(ammo,clipSize);
+ assert.deepEqual(motion.slice(-2),['local-kick','body-kick']);
+ stepTrigger(1);
+ for(const key of ['seat','editing','vehicle']){freeState[key]=true;freeStrike('kick');freeState[key]=null;}
+ freeHeld={kind:'model'};freeStrike('kick');freeHeld=null;playing=false;freeStrike('punch');playing=true;
+ chooseWeapon('shotgun');freeStrike('kick');assert.equal(requests.length,2);
+ assert.equal(await freePulse('shotgun'),true);assert.equal(ammo.shotgun,5);assert.equal(fireCooldown,.72);
+ assert.deepEqual(reactions,[[6,.04]],'The local reaction uses half the RTT, not the previous hit age');
+ assert.deepEqual(points.at(-1),[.4,1,-2]);
+ stepTrigger(1);chooseWeapon('launcher');assert.equal(await freePulse('launcher'),true);
+ assert.deepEqual(traces,[['shotgun',false],['launcher',false]]);
+ assert.equal(ammo.launcher,0);assert.equal(reloadId,'launcher');stepReload(2.5);assert.equal(ammo.launcher,1);
+ assert.equal(sounds.includes('explosion'),false);timers.find(t=>t.ms===500).fn();assert.equal(sounds.at(-1),'explosion');
+ assert.equal(flashes.filter(id=>id==='hit-confirmed').length,2,'A projectile in flight is not a confirmed hit');
+ assert.equal(freeState.shotErrors,undefined);assert.equal(freeState.shotsInFlight,0);
+ const event={seq:1,age:.05,weapon:'punch',shot:{origin:[0,1,1],impact:false}};
+ event.damage={worldRevision:0,eventSequence:1,npcHit:{slot:-1,hitSeq:7,zone:'torso',hp:34}};
+ const remote={shotCursor:1,shotEvents:[event]};applyFreeRemoteShotEvents(freeState,remote);applyFreeRemoteShotEvents(freeState,remote);
+ assert.deepEqual(traces.slice(2),[['punch',true]]);assert.equal(motion.length,4);
+ assert.deepEqual(reactions,[[6,.04],[7,.05]],'A remote reaction uses the actual event age exactly once');
+ chooseWeapon('none');freeState=null;chooseWeapon('launcher');chooseWeapon('shotgun');assert.equal(equipped,null);
+ })();
+`);
+await testCombatInput(assert);
+for(const [id,variant] of [['swing',0],['swing',1],['body-hit',1],['shot',3],['shot',4]]){
+ const samples=soundWave(id,16000,variant);
+ assert.ok(samples.every(v=>Number.isFinite(v)&&Math.abs(v)<1));assert.ok(samples.some(v=>Math.abs(v)>.04));
+}
+console.log('Free World unarmed and ranged input, cooldown, synchronized impacts and audio verified');
+
 for(const id of ['phone-app-flashlight','phone-page-flashlight','flashlight-toggle','flashlight-status'])assert.ok(ids.includes(id));
 assert.equal(nav('flashlight',true,false),'flashlight');assert.equal(nav('flashlight',false,false),'welcome');assert.equal(nav('flashlight',true,true),'character');
 const wheelSlot=new Function(getPart('const weaponIds=','const clipSize=')+'return wheelInventorySlot;')();
 const blockPreset={kind:'block',dims:[2,2,2]},heldModel={kind:'model',source:'model'},existingBlock={...blockPreset,id:3};
 assert.equal(wheelSlot('m16',null,true,1),'block');
-assert.equal(wheelSlot(null,blockPreset,true,1),'none');
+assert.equal(wheelSlot(null,blockPreset,true,1),'shotgun');
+assert.equal(wheelSlot('shotgun',null,true,1),'launcher');
+assert.equal(wheelSlot('launcher',null,true,1),'none');
 assert.equal(wheelSlot(null,blockPreset,true,-1),'m16');
-assert.equal(wheelSlot(null,null,true,-1),'block');
+assert.equal(wheelSlot(null,null,true,-1),'launcher');
 assert.equal(wheelSlot('m16',null,false,1),'none');
 assert.equal(wheelSlot(null,null,false,-1),'m16');
 assert.equal(wheelSlot(null,heldModel,true,1),null);assert.equal(wheelSlot(null,existingBlock,true,-1),null);
@@ -518,7 +592,7 @@ assert.ok(game.includes('freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.np
 assert.ok(game.includes('s.npcs=result.npcs||[];'));
 assert.ok(game.includes('freeWalkBlocked(freeState,x,player.y,z,height)'));
 assert.ok(game.includes('vehicleBlocked(s.vehicles,x,y,z,height)'));
-assert.ok(game.includes('renderer.shot(\'pistol\',npc.shot,freeView.effects)'));
+assert.ok(game.includes('renderer.shot(\'pistol\',npc.shot,freeView.effects,true)'));
 console.log('Hidden village client scenery, dead tree collision and NPC snapshot checks passed');
 
 for(const id of ['village-asset-file','village-asset-upload','village-asset-status','village-asset-reload'])assert.ok(!ids.includes(id));
@@ -657,7 +731,7 @@ assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
  assert.ok(game.includes("if(freeState.seat)await freeEdit('stand')"));
  assert.ok(game.includes("else if(freeChairTarget(freeState))await freeEdit('sit')"));
  assert.ok(game.includes('!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition'));
- assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer)'));
+ assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer,!!freeState.vehicle)'));
 }
 
 assert.ok(ids.includes('free-weather'));
@@ -703,6 +777,41 @@ assert.ok(game.includes("hidden=!playing||(!vehicleHintVisible(s,now)&&s.vehicle
 assert.ok(game.includes("s.vehicleHintUntil=performance.now()+4000"));
 assert.ok(game.includes("s.vehicleHintUntil=0"));
 console.log('Vehicle control introduction expires and can be recalled without resetting on polling');
+
+// Exercise the real HUD functions, including view changes within one update
+// interval and the gap before the native cockpit has finished loading.
+const gaugeTest=new Function('assert',getPart('function vehicleFireActive(','function freeTarget(')+
+ getPart('function updateFreeStatus(','function updateFreeUI(')+`
+ let first=true,studioOpen=false,playing=true;
+ const canPlay=()=>playing,flags=new Set(),elements={};
+ const $=id=>elements[id]??={textContent:'',hidden:true,style:{setProperty(){}},
+  classList:{toggle:(key,on)=>on?flags.add(key):flags.delete(key)}};
+ const car={id:'gt',kind:'sedan',hp:65,speed:15,gear:3,rpm:2480};
+ const freeState={vehicle:'gt',vehicleRole:'driver',vehicles:[car],hp:83,score:4};
+ const gauge=$('vehicle-gauge'),detail=$('free-hud-detail');
+ updateVehicleGauge(null,1000);
+ assert.equal(gauge.hidden,false);assert.equal($('vehicle-gauge-speed').textContent,'54');
+ assert.ok(detail.textContent.includes('54 km/h · D3 · 2500 U/min'));
+ const ready={...car,dashboardActive:true};
+ updateVehicleGauge(ready,1001);
+ assert.equal(gauge.hidden,true);assert.ok(flags.has('has-dashboard'));
+ assert.equal(detail.textContent,'Auto 65% · 83 HP');
+ car.condition='burning';updateFreeStatus(freeState);
+ assert.equal(detail.textContent,'Auto 65% · 83 HP\\nBRENNT – AUSSTEIGEN');assert.ok(flags.has('vehicle-warning'));
+ first=false;updateVehicleGauge(ready,1002);
+ assert.equal(gauge.hidden,false);assert.ok(detail.textContent.includes('2500 U/min'));
+ first=true;updateVehicleGauge(ready,1003);updateVehicleGauge(car,1004);
+ assert.equal(gauge.hidden,false,'Cockpit unavailable');
+ freeState.vehicleRole='passenger';updateVehicleGauge(ready,1100);
+ assert.equal(gauge.hidden,false,'The driver display is not a passenger gauge');
+ freeState.vehicleRole='driver';car.kind='excavator';car.bucketSoil=24;
+ updateVehicleGauge({...car,dashboardActive:true},1200);
+ assert.equal(gauge.hidden,false);assert.match($('vehicle-gauge-info').textContent,/Schaufel 50%/);
+ freeState.vehicle=null;updateVehicleGauge(null,1201);updateFreeStatus(freeState);
+ assert.equal(gauge.hidden,true);assert.equal(flags.size,0);assert.equal(detail.textContent,'83 HP · 4 Punkte');
+ `);
+gaugeTest(assert);
+console.log('Live cockpit, vehicle warnings, external HUD and control fallback verified');
 
 // The actual cockpit transform is verified against the rendered chassis in
 // visual_smoke.mjs, including the original flat-road anchor.

@@ -569,7 +569,7 @@ def intersects(position,yaw,box,vehicle=None):
 
 def vehicle_solid_intersects(position,yaw,part,vehicle=None):
     if not isinstance(part,dict):return intersects(position,yaw,part,vehicle)
-    if part.get('fallenFence'):return False
+    if part.get('fallenFence') or part.get('vehicleSurface') is True:return False
     if not intersects(position,yaw,part['bounds'],vehicle):return False
     if 'pieces' in part:return any(vehicle_solid_intersects(position,yaw,p,vehicle) for p in part['pieces'])
     return not part.get('poly') or prism_overlap(*car_bounds(position,yaw,vehicle),part)
@@ -963,6 +963,7 @@ class Traffic:
                          'condition':vehicle_condition(c),'sinkAge':c.get('sinkElapsed') if c.get('sinkingAt') is not None else None,
                           'waterLevel':c.get('sinkLevel'),'explosionSeq':c.get('explosionSeq',0),'towed':bool(c.get('towed')),'serviceState':c.get('serviceState'),
                          'fireRemaining':max(0.,FIRE_SECONDS-(now-c['fireAt'])) if c.get('fireAt') is not None and c.get('explodedAt') is None else None,
+                         **({'wreckPhysics':True} if c.get('explodedAt') is not None else {}),
                          'explosionAge':max(0.,now-c['explodedAt']) if c.get('explodedAt') is not None else None})
         return rows
     def simulation_time(self):
@@ -979,6 +980,7 @@ class Traffic:
             c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.]);reset_motion(c,preserve_body=True)
 
     def reset_damage(self,c):
+        self.restore_wreck(c)
         if getattr(self,'medical',None):self.medical.detach_driver(c)
         c.pop('passPath',None);c.pop('passTrail',None)
         c.pop('eventAvatar',None)
@@ -1012,6 +1014,7 @@ class Traffic:
         c.update(hp=0,damage=[100,100,100,100],speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],
                  owner=None,ownerLife=None,seatSlot=None,npc=False,wreckedAt=now,explodedAt=now,explosionSeq=c.get('explosionSeq',0)+1)
         reset_motion(c)
+        c['_wreckLaunch']=True
         # Send one radial kick through the ordinary swept contact solver.
         # No teleports and no per-fragment physics or networking.
         for other in self.cars.values():
@@ -1031,6 +1034,75 @@ class Traffic:
             scale=min(1.,MAX_SPEED/max(.01,math.hypot(vx,vz)))
             other['contactVelocity']=[vx*scale,vz*scale]
             self.impact_sound(other,p,'metal',impulse,now)
+
+    def restore_wreck(self,c):
+        c.pop('_wreckLaunch',None)
+        roll=c.pop('_wreckRoll',None)
+        if roll:
+            c['position']=roll['origin'][:]
+            reset_motion(c)
+
+    def start_roll(self,world,c,static):
+        # Restrict the impulse to road cars on open, approximately level
+        # ground. Sweep a conservative bound for the whole turn, including
+        # the apex, so even thin rafters can veto the launch.
+        if (not body_enabled(c) or c.get('constructionMachine') or c.get('serviceMachine')
+                or c.get('maintenanceService') or c.get('serviceState')):return
+        p=c['position'];yaw=c['yaw'];w,h,length=vehicle_dimensions(c)
+        ground=self.terrain.height(p[0],p[2])
+        if abs(p[1]-ground-RIDE)>.22:return
+        a,b=math.cos(yaw),math.sin(yaw)
+        radius=math.hypot(w,h)/2+.05
+        dx=abs(a)*radius+abs(b)*length/2
+        dz=abs(b)*radius+abs(a)*length/2
+        heights=[self.terrain.height(p[0]+a*x+b*z,p[2]-b*x+a*z)
+                 for x in (-radius,radius) for z in (-length/2,length/2)]
+        if any(abs(y-ground)>.18 for y in heights):return
+        floor=max(ground,*heights)+.025
+        pivot=vehicle_base(c)+h/2
+        speed=5.45
+        low=min(floor,p[1]+vehicle_base(c))
+        top=p[1]+pivot+speed*speed/19.62+radius
+        box=([p[0]-dx,low,p[2]-dz],[2*dx,top-low,2*dz])
+        if any(prism_overlap(*box,r) for r in nearby_collision_volume(static,*box,.001)):return
+        c['_wreckRoll']=dict(origin=p[:],floor=floor,pivot=pivot,velocity=speed,
+                             center=p[1]+pivot,angle=0.,rate=math.pi*9.81/(2*speed),
+                             sign=-1 if c.get('crash',{}).get('x',0)>0 else 1)
+
+    def step_roll(self,world,c,step,static):
+        roll=c['_wreckRoll']
+        if roll.get('rest'):return
+        # Rotate about the centre, not the model's wheel datum. Both the
+        # server SAT hull and interpolated browser mesh use this same pose.
+        w,h,_=vehicle_dimensions(c);a,b=math.cos(c['yaw']),math.sin(c['yaw'])
+        x,_,z=roll['origin'];pivot=roll['pivot']
+        for _ in range(2):
+            dt=step/2
+            angle=min(math.pi,roll['angle']+dt*roll['rate'])
+            theta=roll['sign']*angle
+            sn,cs=math.sin(theta),math.cos(theta)
+            support=roll['floor']+(abs(sn)*w+abs(cs)*h)/2
+            v=roll['velocity']-9.81*dt
+            center=roll['center']+dt*(v+4.905*dt)
+            if center<=support:
+                center=support
+                v=-.21*v if v<-.95 else 0.
+            p=[x+a*sn*pivot,center-cs*pivot,z-b*sn*pivot]
+            saved=save_body(c)
+            c.update(roll=theta,pitch=0.,bodyPhysics=True,airborne=center>support,
+                     verticalSpeed=v,wheelContact=[False]*4,traction=0.)
+            if self.occupied(world,c,p,c['yaw'],static):
+                # Stop angular motion at a new contact. Continue falling
+                # onto the obstacle, then resume gravity when it moves off.
+                restore_body(c,saved)
+                roll.update(rate=0.,velocity=0.)
+                if not roll['angle']:self.restore_wreck(c)
+                return
+            c['position']=p
+            roll.update(center=center,velocity=v,angle=angle)
+            if center==support and not v and (angle==math.pi or not roll['rate']):
+                roll['rest']=True
+                return
 
     def hit_driver(self,world,c,damage,now):
         if not c.get('npc') or c.get('owner') is not None or c.get('towed') or c.get('driverDefeatedAt') is not None:return False
@@ -1567,6 +1639,11 @@ class Traffic:
             q[1]=self.terrain.height(q[0],q[2])
             b,s=world.body_box(q)
             need(not any(prism_overlap(b,s,part) for part in static),'Zugang zum Fahrzeug blockiert')
+        if '_wreckRoll' in c:
+            upright={**c,'roll':0.,'pitch':0.,'bodyPhysics':False}
+            origin=c['_wreckRoll']['origin']
+            need(not self.occupied(world,upright,origin,c['yaw'],static),
+                 'Zum Aufrichten wird mehr Platz benötigt')
         self.reset_damage(c)
         return 'Fahrzeug repariert'
 
@@ -1602,7 +1679,7 @@ class Traffic:
             if vehicle_solid_intersects(p,yaw,box,c):return True
         if service_contact(c,p,yaw,self.service) or service_contact(c,p,yaw,getattr(self,'medical',None)):return True
         for o in self.nearby_cars(p,_chassis_reach(*vehicle_dimensions(c))+.12,c):
-            if car_intersects(p,yaw,o['position'],o['yaw'],c,o):return True
+            if o['id']!=c['id'] and car_intersects(p,yaw,o['position'],o['yaw'],c,o):return True
         if walkers:
             for key,row in world.players.items():
                 if key in (c['owner'],ignore) or row.get('vehicle'):continue
@@ -2079,6 +2156,10 @@ class Traffic:
                         if self.service:self.service.departures.pop(c['id'],None)
                     elif self.service:
                         self.service.depart(world,c,step,static);continue
+                if c.pop('_wreckLaunch',False):self.start_roll(world,c,static)
+                if '_wreckRoll' in c:
+                    self.step_roll(world,c,step,static)
+                    continue
                 p=c['position'];yaw=c['yaw'];old=c['speed']
                 if self.passive_contact(world,c,step,static,sim_now):continue
                 if 'crash' in c and (c['owner'] is not None or (c['npc'] and not c['parked'])):

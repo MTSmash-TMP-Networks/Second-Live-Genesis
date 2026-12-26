@@ -170,7 +170,7 @@ try{
  const driving=await page.evaluate(async car=>{
   const transport=globalThis.fixtureTransport,headers=globalThis.fixtureHeaders;
   let seq=30;
-  const control=(drive,handbrake)=>transport.request({action:'drive_input',lease:globalThis.fixtureInput.lease,
+  const control=(drive,handbrake)=>transport.request({action:'drive_input',queueDrive:true,lease:globalThis.fixtureInput.lease,
    life:globalThis.fixtureInput.life,vehicleId:car.id,driveSeq:++seq,drive,handbrake},headers);
   const observe=()=>transport.request({action:'observe',lease:globalThis.fixtureInput.lease,
    life:globalThis.fixtureInput.life},headers);
@@ -196,15 +196,22 @@ try{
    if(Math.abs(vehicle.speed)<.01)break;
    await new Promise(resolve=>setTimeout(resolve,100));
   }
-  return {samples,stop,stopped};
+  return {samples,stop,stopped,stopSeq:seq};
  },scheduled);
  await command('simulation',{enabled:false});
  assert.ok(driving.samples.slice(3).every(s=>s.clock==='fixed'),'browser uses independently scheduled host physics after its first tick');
  assert.ok(driving.samples.at(-1).position[2]<driving.samples[0].position[2]-.5,'held throttle actually moves the car');
  assert.ok(driving.samples.slice(3).every(s=>s.speed>.1),'read-only snapshots do not stop the driver');
  assert.ok(driving.samples.every((s,i)=>i===0||s.position[2]<=driving.samples[i-1].position[2]+.001),'authoritative driving does not reverse between updates');
- assert.equal(driving.stop.applied,true);
- assert.ok(driving.stopped.every(s=>s.ack===driving.stop.driveAck),'read-only snapshots preserve the latest release');
+ if(driving.stop.queued){
+  assert.equal(driving.stop.applied,false);
+  assert.equal(driving.stop.driveAck,undefined);
+  assert.equal(driving.stop.queuedSeq,driving.stopSeq);
+ }else{
+  assert.equal(driving.stop.applied,true);
+  assert.equal(driving.stop.driveAck,driving.stopSeq);
+ }
+ assert.ok(driving.stopped.every(s=>s.ack===driving.stopSeq),'read-only snapshots preserve the latest release');
  assert.ok(driving.stopped.every(s=>s.handbrake===true&&s.input?.[0]===0&&s.input?.[1]===0),'the authoritative car retains zero throttle and the applied handbrake');
  assert.ok(driving.stopped.at(-1).time>driving.samples.at(-1).time,'scheduled physics advances after the release');
  assert.ok(driving.stopped.every((s,i)=>i===0||Math.abs(s.speed)<=Math.abs(driving.stopped[i-1].speed)+.02),'braking speed decreases across subsequent simulation steps: '+JSON.stringify(driving.stopped));

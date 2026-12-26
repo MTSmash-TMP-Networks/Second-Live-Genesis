@@ -4,6 +4,7 @@ from contextlib import closing
 from collections import deque
 from world_impact_store import ImpactPersistence
 from world_sync import WorldSnapshotCache
+from drive_input import DriveBuffer
 from pathlib import Path
 from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
@@ -17,12 +18,14 @@ from medical_service import MedicalService
 from service_damage import ServiceDamage
 from vehicle_prediction import prediction_packet
 from world_weather import weather_conditions
+import free_combat as combat
+from free_combat import Contact
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
 SIZES=tuple(L['sizes'])
 SPAWN=L['spawn']
-GAME_PROPS=frozenset(('pistol','rifle','m16'))
+GAME_PROPS=frozenset(('pistol','rifle','m16',*combat.MAGAZINES))
 WALK_SPEED_LIMIT=6.4
 WALK_HEIGHT_LIMIT=9.
 WALK_BURST_SECONDS=1.5
@@ -262,6 +265,7 @@ class FreeWorld:
     def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None,native_buildings=None,*,wall=None):
         self.path=Path(path)/'free_world.sqlite3';self.clock=clock
         self.lock=threading.RLock();self.players={};self.blocks={};self.revision=0
+        self.drive_buffer=DriveBuffer()
         self.shot_events=deque(maxlen=256);self.shot_sequence=0
         self._simulation_active=False;self._simulation_thread=None
         self._simulation_requested=False;self._simulation_restart_after=0.
@@ -269,7 +273,8 @@ class FreeWorld:
         self._simulation_stop=threading.Event()
         self._tick_overruns=0;self._tick_late_ms=0.;self._tick_count=0
         self._texture_snapshot_cache={}
-        self.damage_profiles=damage_profiles or {'pistol':(25,1,1),'m16':(40,2,2),'rifle':(90,4,4)}
+        self.damage_profiles={'pistol':(25,1,1),'m16':(40,2,2),'rifle':(90,4,4),**(damage_profiles or {}),**combat.DAMAGE}
+        self.pending_blasts={}
         self.model_library=model_library;self.models={}
         self.native_buildings=native_buildings or {}
         self.upload_slots=threading.BoundedSemaphore(2)
@@ -317,6 +322,12 @@ class FreeWorld:
         self.traffic.place_initial(self)
         self.medical=MedicalService(self)
         self.traffic.medical=self.medical;self.village.medical=self.medical
+        paving=(self.medical.station or {}).get('drivePaving',[])
+        if paving:
+            self.terrain.doc['drivePaving']=paving
+            self.terrain.paving_bounds=(min(r[0] for r in paving),min(r[1] for r in paving),
+                                        max(r[0]+r[2] for r in paving),max(r[1]+r[3] for r in paving))
+            for rect in paving:self.traffic.tire_surfaces.add_rect(*rect,'yard')
         for service in (self.traffic.service,self.medical):
             for part in (service.station or {}).get('parts',[]) if service else ():
                 if part.get('id','').endswith(':forecourt'):
@@ -379,7 +390,11 @@ class FreeWorld:
     def freeze_transport_snapshot(self,snapshot):
         # Called under the world lock. All clients share immutable sparse
         # references; only dirty rows and compact live state are detached.
-        return self._transport_snapshots.capture(snapshot)
+        frozen=self._transport_snapshots.capture(snapshot)
+        # Input posted during capture can be applied before releasing the
+        # world lock. Its acknowledgement belongs to the next snapshot.
+        self.drive_buffer.consume(self,self.clock())
+        return frozen
 
     def save_day_offset(self,offset):
         with closing(sqlite3.connect(self.path)) as db,db:
@@ -510,15 +525,16 @@ class FreeWorld:
         return True
 
     @staticmethod
-    def record_avatar_wound(target,point,direction,zone,sequence):
+    def record_avatar_wound(target,point,direction,zone,sequence,weapon='pistol'):
         x,y,z=(point[i]-target['position'][i] for i in range(3));c=math.cos(target['yaw']);s=math.sin(target['yaw'])
         dx,dy,dz=direction
-        wound={'id':sequence,'zone':zone,'point':[round(c*x-s*z,3),round(y,3),round(s*x+c*z,3)],
+        kind='bruise' if weapon in combat.MELEE else 'blast' if weapon=='launcher' else 'shot'
+        wound={'id':sequence,'zone':zone,'kind':kind,'weapon':weapon,'point':[round(c*x-s*z,3),round(y,3),round(s*x+c*z,3)],
                'direction':[round(c*dx-s*dz,4),round(dy,4),round(s*dx+c*dz,4)]}
         target['wounds']=(target.get('wounds',[])+[wound])[-6:]
 
     def peer_hit_fields(self,row,now):
-        return {'hitSeq':row.get('hitSeq',0),'hitZone':row.get('hitZone'),'wounds':list(row.get('wounds',[])),
+        return {**combat.melee_pose(row,now),'hitSeq':row.get('hitSeq',0),'hitZone':row.get('hitZone'),'wounds':list(row.get('wounds',[])),
                 'hitAge':max(0.,now-row['hitAt']) if row.get('hitAt') is not None else None}
 
     def player_defeats(self,now):
@@ -987,6 +1003,7 @@ class FreeWorld:
                         self._simulating=True
                         phase=time.perf_counter()
                         self.update_weather()
+                        if getattr(self,'pending_blasts',None):combat.settle_blasts(self,now)
                         self.regrow_village()
                         npc_phases={'regrowMs':round((time.perf_counter()-phase)*1000,1)}
                 if active:
@@ -1015,7 +1032,10 @@ class FreeWorld:
                     npc_done=time.perf_counter();time.sleep(0)
                     with self.lock:
                         phase_name='traffic'
-                        if self.players:self.traffic.tick(self,now)
+                        if self.players:
+                            self.drive_buffer.consume(self,self.clock())
+                            self.traffic.tick(self,now)
+                            self.drive_buffer.consume(self,self.clock())
                     traffic_done=time.perf_counter();time.sleep(0)
                     with self.lock:
                         phase_name='medical'
@@ -1076,6 +1096,7 @@ class FreeWorld:
         if not self._simulation_active:self._solid_index=None;self._solid_key=None
         try:
             self.update_weather()
+            if getattr(self,'pending_blasts',None):combat.settle_blasts(self,now)
             self.regrow_village()
             self.service_damage.tick(now)
             self.maintenance.tick(now)
@@ -1083,6 +1104,7 @@ class FreeWorld:
             self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
             if before!=self.village.door_revision:self.revision+=1
             npc_done=time.perf_counter()
+            self.drive_buffer.consume(self,now)
             self.traffic.tick(self,now)
             traffic_done=time.perf_counter()
             self.medical.tick(now)
@@ -1110,12 +1132,14 @@ class FreeWorld:
         for player,row in list(self.players.items()):
             if now-row['seen']>=L['leaseSeconds']:
                 self.traffic.release(player,row,now);self.players.pop(player,None)
+                self.drive_buffer.forget(player)
                 self._texture_snapshot_cache.pop(player,None)
     def disconnect(self,player):
         with self.lock:
             row=self.players.get(player)
             if row:self.traffic.release(player,row,self.clock())
             self.players.pop(player,None)
+            self.drive_buffer.forget(player)
             self._texture_snapshot_cache.pop(player,None)
             self.day.forget(player)
     def member(self,player,lease=None,require_lease=True):
@@ -1151,6 +1175,7 @@ class FreeWorld:
         now=self.clock()
         if compact:
             return [{**{k:r[k] for k in ('slot','position','yaw','stance','life')},
+                     **combat.melee_pose(r,now),
                      'seat':r.get('seat'),'vehicle':r.get('vehicle'),
                      'jumpTime':r.get('jumpTime',0.),'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
@@ -1189,6 +1214,8 @@ class FreeWorld:
         out['vehicle']=row.get('vehicle')
         out['vehicleRole']=row.get('vehicleRole','driver') if row.get('vehicle') else None
         out['driveAck']=row.get('driveSeq',-1)
+        if self._simulation_active:
+            self.drive_buffer.bind(player,row,self.traffic.get(row))
         out['drivePrediction']=(prediction_packet(self.traffic.get(row),out['driveAck'],self.traffic.simulation_time())
                                 if row.get('vehicle') and row.get('vehicleRole','driver')!='passenger' else None)
         out['vehicles']=self.traffic.snapshot(self.players)
@@ -1228,6 +1255,7 @@ class FreeWorld:
     def enter(self,player,profile):
         with self.lock:
             now=self.clock();self.prune(now);self.day.forget(player)
+            self.drive_buffer.forget(player)
             first=not self.players
             if player in self.players:self.traffic.release(player,self.players[player],now)
             row={'slot':profile['slot'],'nickname':profile['nickname'],'avatar':profile['avatar'],'lease':secrets.token_urlsafe(24),'seen':now,'move_at':now,'edit_at':-100.,'pulse_at':-100.,'position':list(SPAWN),'yaw':0.,'stance':'walk','weapon':None,'seat':None,'seat_return':None,'vehicle':None,'hp':100,'life':1,'score':0,'shield':now+3}
@@ -1673,15 +1701,33 @@ class FreeWorld:
         return notice,shot
 
     def _pulse_target(self,player,row,data,now):
-        # Reuse the hotel game's fictional damage classes; the host validates all hits.
-        ray_started=time.perf_counter()
         weapon=data.get('weapon')
-        need(isinstance(weapon,str) and weapon in GAME_PROPS and weapon==row['weapon'],'Bitte eine Spielwaffe auswaehlen')
-        spend_fire_credit(row,weapon,now)
+        need(isinstance(weapon,str),'Unbekannte Aktion')
+        melee=weapon in combat.MELEE
+        need(row['weapon'] is None if melee else weapon in GAME_PROPS and weapon==row['weapon'],
+             'Bitte zuerst die Waffe weglegen' if melee else 'Bitte eine Spielwaffe auswaehlen')
         direction=vec(data.get('direction'));norm=math.sqrt(sum(x*x for x in direction))
         need(.99<=norm<=1.01,'Ungueltige Blickrichtung')
+        combat.accept_attack(row,weapon,now)
+        if not melee and weapon not in combat.MAGAZINES:spend_fire_credit(row,weapon,now)
         direction=[x/norm for x in direction];row['pulse_at']=now
-        p=row['position'];origin=[p[0],p[1]+(1.02 if row['stance']=='crouch' else 1.58),p[2]]
+        p=row['position'];height=1.02 if row['stance']=='crouch' else 1.58
+        if melee:height=min(height,1.28 if weapon=='punch' else .74)
+        origin=[p[0],p[1]+height,p[2]]
+        if melee:direction=combat.melee_direction(self,row,origin,direction,L['weaponReach'][weapon])
+        shot,contact=self._trace_shot(player,weapon,origin,direction)
+        if melee:shot['melee']=weapon
+        if now<row['shield']:
+            shot.pop('target',None)
+            return 'Spawn-Schutz aktiv',shot
+        if melee and contact.kind not in ('npc','player'):return 'Kein Spieltreffer',shot
+        if weapon=='launcher':return combat.launch(self,player,row,shot,contact,now)
+        if weapon=='shotgun':return combat.shotgun(self,player,row,shot,contact,now)
+        return self._apply_contact(player,row,weapon,shot,contact,now)
+
+    def _trace_shot(self,player,weapon,origin,direction):
+        """Read-only trace shared by the trigger, spread and delayed contacts."""
+        ray_started=time.perf_counter()
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
         construction_hit=None
@@ -1697,6 +1743,14 @@ class FreeWorld:
             for part in self.medical.shot_occluders():
                 t=prism_ray(origin,direction,part,stop)
                 if t<stop:stop=t;boundary_hit=True
+        # Partition walls, swinging leaves and the upper floor are measured
+        # collision shapes separate from the destructible exterior surfaces.
+        for key,building in self.village.structure.rows.items():
+            if not building.get('roomDoors') or not math.isfinite(ray_box(origin,direction,*building['bounds'],stop)):continue
+            for part in self.village.structure.colliders[key]:
+                if not (part.get('nativeInterior') or part.get('nativeFloor') or 'stairAxis' in part):continue
+                t=prism_ray(origin,direction,part,stop)
+                if t<stop:stop=t;boundary_hit=True
         service_hit=self.service_damage.hit_test(origin,direction,stop,ray_box)
         if service_hit[0]<stop:stop=service_hit[0];boundary_hit=True
         target_block=None
@@ -1709,14 +1763,14 @@ class FreeWorld:
             t=prism_ray(origin,direction,b,reach)
             if t<stop:stop=t;target_block=None;target_scenery=b
         for npc in self.village.npcs:
-            if npc['hp']<=0:continue
+            if npc['hp']<=0 or npc.get('medicalInCar'):continue
             t,zone=npc_game_hit(origin,direction,npc,stop)
             if t<stop:stop=t;target_block=None;target_scenery=None;target_npc=npc;target_zone=zone
         target_vehicle=None;target_driver=None;tire_slot=None;vehicle_entry=math.inf;scene_limit=stop
         for car in self.traffic.cars.values():
             if car.get('towed'):continue
             body_t=vehicle_ray(car,origin,direction,stop,ray_box)
-            tire_t,slot=vehicle_tire_ray(car,origin,direction,stop,ray_box)
+            tire_t,slot=(math.inf,None) if weapon in combat.MELEE or weapon=='launcher' else vehicle_tire_ray(car,origin,direction,stop,ray_box)
             # Permit recessed original wheels behind the conservative body
             # envelope, but never a hit through a closer scene obstruction.
             wheel_hit=slot is not None and tire_t<=body_t+.30
@@ -1730,7 +1784,7 @@ class FreeWorld:
             box,size=self.body_box(other['position'],1.12 if other['stance']=='crouch' else 1.6)
             t=ray_box(origin,direction,box,size,reach)
             if t<stop:stop=t;target=other;target_block=None;target_scenery=None;target_npc=None;target_vehicle=None
-        if target_vehicle is not None and tire_slot is None:
+        if target_vehicle is not None and tire_slot is None and weapon not in combat.MELEE and weapon!='launcher':
             # Cabin targeting is an arcade rule, not a penetration model.
             # Do not let a target behind the nearest car absorb the shot.
             t=driver_game_ray(target_vehicle,origin,direction,min(scene_limit,reach,vehicle_entry+2.6),ray_box)
@@ -1742,23 +1796,42 @@ class FreeWorld:
         shot={'origin':origin,'direction':direction,'distance':stop,
               'rayMs':round((time.perf_counter()-ray_started)*1000,2),
               'impact':street_hit is not None or boundary_hit or any(x is not None for x in (target,target_block,target_scenery,target_npc,target_vehicle))}
-        if now<row['shield']:return 'Spawn-Schutz aktiv',shot
-        damage=self.damage_profiles[weapon][0]
-        if street_hit is not None:
+        if street_hit is not None:contact=Contact('street',street_hit)
+        elif target is not None:contact=Contact('player',target)
+        elif target_npc is not None:contact=Contact('npc',target_npc,target_zone)
+        elif target_driver is not None:contact=Contact('driver',target_driver)
+        elif target_vehicle is not None:contact=Contact('vehicle',target_vehicle,tire_slot)
+        elif target_block is not None:contact=Contact('block',target_block)
+        elif target_scenery is not None:contact=Contact('scenery',target_scenery)
+        elif construction_hit and construction_hit[0]==stop:contact=Contact('construction',construction_hit[1])
+        elif service_hit[0]==stop:
+            _,kind,service,part=service_hit
+            contact=Contact('service' if kind=='part' else 'serviceVehicle',part,service)
+        else:contact=Contact('world' if boundary_hit else 'air')
+        if contact.kind in ('npc','player','driver'):shot['target']='avatar'
+        elif contact.kind in ('vehicle','serviceVehicle'):shot['target']='vehicle'
+        elif shot['impact']:shot['target']='world'
+        return shot,contact
+
+    def _apply_contact(self,player,row,weapon,shot,contact,now,damage=None):
+        origin,direction,stop=shot['origin'],shot['direction'],shot['distance']
+        if damage is None:damage=self.damage_profiles[weapon][0]
+        if contact.kind=='street':
+            street_hit=contact.entity
             self.damage_street_furniture(street_hit['id'],damage)
             shot['streetHit']={'id':street_hit['id'],'hp':street_hit['hp']}
             shot['worldDamage']={'kind':'street','id':street_hit['id'],'hp':street_hit['hp']}
             return ('Strassenobjekt zerstoert' if not street_hit['hp'] else 'Strassenobjekt beschaedigt'),shot
-        if construction_hit and construction_hit[0]==stop and all(x is None for x in (target,target_block,target_scenery,target_npc,target_vehicle)):
-            part=construction_hit[1]
+        if contact.kind=='construction':
+            part=contact.entity
             if self.damage_construction(part['id'],damage):
                 shot['constructionHit']={'id':part['id'],'hp':part['hp']}
                 shot['worldDamage']={'kind':'construction','id':part['id'],'hp':part['hp'],'fallSign':part.get('fallSign',0)}
                 return ('Baustellenteil zerstoert' if not part['hp'] else 'Baustellenteil beschaedigt'),shot
-        if math.isfinite(service_hit[0]) and service_hit[0]==stop and all(x is None for x in (target,target_block,target_scenery,target_npc,target_vehicle)):
-            _,kind,service,part=service_hit
+        if contact.kind in ('service','serviceVehicle'):
+            service,part=contact.detail,contact.entity
             point=[v+d*stop for v,d in zip(origin,direction)]
-            if kind=='part':
+            if contact.kind=='service':
                 # The hotel uses fracture steps 1/2/4 for pistol/M16/rifle.
                 # Apply those same steps to a local hospital surface cell;
                 # authored furniture and doors retain their ordinary HP.
@@ -1776,12 +1849,14 @@ class FreeWorld:
             shot['serviceHit']={'id':'ambulance' if service is self.medical else 'tow-service','hp':service.hp}
             shot['worldDamage']={'kind':'serviceVehicle','id':shot['serviceHit']['id'],'hp':service.hp}
             return ('Einsatzfahrzeug ausgefallen' if not service.hp else 'Einsatzfahrzeug beschaedigt'),shot
-        if target_driver is not None:
+        if contact.kind=='driver':
+            target_driver=contact.entity
             defeated=self.traffic.hit_driver(self,target_driver,damage,now)
             if defeated:row['score']+=1
             shot['driverHit']={'id':target_driver['id'],'hp':target_driver.get('driverHp',100),'defeated':defeated}
             return ('Fahrer besiegt' if defeated else 'Fahrer getroffen'),shot
-        if target_vehicle is not None:
+        if contact.kind=='vehicle':
+            target_vehicle,tire_slot=contact.entity,contact.detail
             if tire_slot is not None:
                 burst=target_vehicle.setdefault('wheelBurst',[False]*4)
                 fresh=not burst[tire_slot]
@@ -1795,7 +1870,8 @@ class FreeWorld:
             shot['vehicleHit']={'id':target_vehicle['id'],'zone':zone,'hp':target_vehicle['hp']}
             shot['worldDamage']={'kind':'vehicle','id':target_vehicle['id'],'hp':target_vehicle['hp'],'damage':target_vehicle['damage'][:]}
             return ('Fahrzeug brennt!' if target_vehicle.get('fireAt') is not None and target_vehicle.get('explodedAt') is None else 'Fahrzeug fahruntuechtig' if target_vehicle['hp']==0 else 'Fahrzeug beschaedigt'),shot
-        if target_block is not None:
+        if contact.kind=='block':
+            target_block=contact.entity
             before=block_bounds(target_block);notice=self.damage_block(target_block,direction,damage)
             key='block:'+str(target_block['id'])
             if target_block['hp']<=0 or block_bounds(target_block)!=before:
@@ -1805,7 +1881,8 @@ class FreeWorld:
                                  'cell':target_block['cell'][:],'dims':target_block['dims'][:],
                                  'pose':target_block.get('pose'),'version':target_block['version']}
             return notice,shot
-        if target_scenery is not None:
+        if contact.kind=='scenery':
+            target_scenery=contact.entity
             key=target_scenery['id']
             if target_scenery['kind']=='building-part':
                 notice=self.village.structure.damage(target_scenery,self.damage_profiles[weapon][1])
@@ -1825,23 +1902,29 @@ class FreeWorld:
                                      'fallYaw':target_scenery.get('fallYaw'),'fallAge':0. if target_scenery['hp']<=0 else None}
             self.revision+=1
             return notice,shot
-        if target_npc is not None:
+        if contact.kind=='npc':
+            target_npc,target_zone=contact.entity,contact.detail
+            shot['hitZone']=target_zone
             point=[o+d*stop for o,d in zip(origin,direction)]
-            self.record_avatar_wound(target_npc,point,direction,target_zone,target_npc['hit_seq']+1)
-            defeated=self.village.damage_npc(target_npc,player,damage,now,target_zone)
+            self.record_avatar_wound(target_npc,point,direction,target_zone,target_npc['hit_seq']+1,weapon)
+            defeated=self.village.damage_npc(target_npc,player,damage,now,target_zone,weapon=weapon)
             staff=target_npc.get('staffRole') or target_npc.get('hospitalRole')
             if defeated and not staff:row['score']+=1
             shot['npcHit']={'slot':target_npc['slot'],'zone':target_zone,'defeated':defeated,'hp':target_npc['hp'],
+                             'kind':target_npc['wounds'][-1]['kind'],
                              'hitSeq':target_npc['hit_seq'],'wounds':list(target_npc.get('wounds',[]))}
             label='Krankenhaus-NPC' if target_npc.get('hospitalRole') else 'Mitarbeiter' if staff else 'Trainings-NPC'
             notice=label+(' besiegt' if defeated else ' verletzt')
             return ('Kopftreffer - '+notice if target_zone=='head' else notice),shot
-        if target is None:
-            if boundary_hit:
+        if contact.kind!='player':
+            if contact.kind=='world':
                 shot['impactMark']=self.record_impact('terrain','terrain','terrain',shot,self.damage_profiles[weapon][2])
                 return 'Oberflaechentreffer',shot
             return 'Kein Spieltreffer',shot
-        if now<target['shield']:return 'Spawn-Schutz aktiv',shot
+        target=contact.entity
+        if now<target['shield']:
+            shot.pop('target',None)
+            return 'Spawn-Schutz aktiv',shot
         # Replicate a short arcade animation event on the existing hit
         # volume. Keep health, spawn protection and scoring unchanged.
         point=[o+d*stop for o,d in zip(origin,direction)]
@@ -1850,9 +1933,10 @@ class FreeWorld:
         local_x=math.cos(target['yaw'])*(point[0]-target['position'][0])-math.sin(target['yaw'])*(point[2]-target['position'][2])
         zone='head' if rel>.82 else ('left-leg' if local_x<0 else 'right-leg') if rel<.48 else 'torso'
         target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone=zone)
-        self.record_avatar_wound(target,point,direction,zone,target['hitSeq'])
+        self.record_avatar_wound(target,point,direction,zone,target['hitSeq'],weapon)
+        shot['target']='avatar';shot['hitZone']=zone
         target['hp']=max(0,target['hp']-damage)
-        shot['playerHit']={'slot':target['slot'],'zone':zone,'defeated':target['hp']==0}
+        shot['playerHit']={'slot':target['slot'],'zone':zone,'defeated':target['hp']==0,'hp':target['hp']}
         if target['hp']==0:
             # Separate cosmetic collapse at the old location, never another
             # targetable player. The actual player respawns as before.
@@ -1863,12 +1947,25 @@ class FreeWorld:
                 owner=next((key for key,r in self.players.items() if r is target),None)
                 self.traffic.release(owner,target,now)
             target.update(hp=100,life=target['life']+1,position=list(SPAWN),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
+            if row is target:return 'Eigener Explosionstreffer',shot
             row['score']+=1
             return 'Spielpunkt +1',shot
         return 'Spieltreffer',shot
+    def drive_request(self,player,data):
+        """Fast socket/HTTP path for ordinary cars, with an explicit queued reply."""
+        if (self._simulation_active and data.get('action')=='drive_input' and
+                data.get('queueDrive') is True):
+            if self.lock.acquire(blocking=False):
+                try:return self.request(player,data)
+                finally:self.lock.release()
+            queued=self.drive_buffer.post(player,data,self.clock())
+            if queued is not None:return queued
+        return self.request(player,data)
+
     def request(self,player,data):
         with self.lock:
             now=self.clock();row=self.member(player,data.get('lease'));op=data.get('action')
+            if getattr(self,"drive_buffer",None):self.drive_buffer.consume(self,now)
             # When the production scheduler crashes, repair it independently
             # instead of doing a full (possibly 500ms+) world tick inside
             # this very player's steering/observe/update request. Isolated
@@ -1892,11 +1989,13 @@ class FreeWorld:
                     return {'applied':False,'driveAck':row.get('driveSeq',-1),
                             **self.compact_shot_events(row,data.get('shotCursor'),now)}
                 applied=self.traffic.control(player,row,data,now)
+                if self._simulation_active:self.drive_buffer.bind(player,row,self.traffic.get(row))
                 row['seen']=now
                 return {'applied':bool(applied),'driveAck':row.get('driveSeq',-1),
                         **self.compact_shot_events(row,data.get('shotCursor'),now)}
             if op in ('leave','abandon'):
                 self.traffic.release(player,row,now)
+                self.drive_buffer.forget(player)
                 self._texture_snapshot_cache.pop(player,None)
                 del self.players[player];return {'left':True}
             if op=='texture_delete':
@@ -1946,7 +2045,8 @@ class FreeWorld:
             elif op=='window':notice=self.toggle_village_window(row,data,now)
             elif op=='pulse':
                 # Movement and game action in one validated request.
-                corrected=self.update(row,data,now) if data.get('syncMove') is True else False
+                movement={**data,'weapon':None} if data.get('weapon') in ('punch','kick') else data
+                corrected=self.update(row,movement,now) if data.get('syncMove') is True else False
                 notice,shot=self.pulse(player,row,data,now);row['seen']=now
                 # The fast lane carries the server-confirmed visual change.
                 # Rendering must not wait for the next heavy scenery snapshot.
@@ -1955,7 +2055,8 @@ class FreeWorld:
                 self.shot_sequence+=1
                 shot['eventSequence']=self.shot_sequence
                 self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':data['weapon'],
-                                         'shot':{k:shot[k] for k in ('origin','direction','distance','impact')},
+                                         'shot':{k:shot[k] for k in ('origin','direction','distance','impact','melee',
+                                                'target','hitZone','flight','explosion','pellets','victims') if k in shot},
                                          'damage':{k:shot[k] for k in ('worldDamage','impactMark','clearImpactTarget','npcHit','worldRevision','eventSequence') if k in shot},
                                          'at':now})
                 # High-frequency input uses a compact acknowledgement. All
