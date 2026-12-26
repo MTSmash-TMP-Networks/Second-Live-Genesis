@@ -140,7 +140,8 @@ function markings(row){
  c.fillStyle='#164484';c.fillRect(0,0,38,80);
  c.textAlign='center';c.font='bold 20px sans-serif';c.fillStyle='#fff';c.fillText('SL',19,65);
  c.fillStyle='#ffc53e';c.beginPath();c.arc(19,23,9,0,2*Math.PI);c.fill();
- c.fillStyle='#11151c';c.font='bold 66px sans-serif';c.fillText(row.kind==='taxi'?'SL  TX '+number:'SL  GS '+number,210,64,321);
+ const plate=row.police?'SL  P '+(row.patrol?'2':'1')+number.slice(-2):(row.kind==='taxi'?'SL  TX ':'SL  GS ')+number;
+ c.fillStyle='#11151c';c.font='bold 66px sans-serif';c.fillText(plate,210,64,321);
  if(row.kind==='taxi'){
   c.font='italic 900 68px sans-serif';c.fillText('TAXI',192,144,171);
   for(const x0 of [0,294])for(let i=0;i<6;i++)c.fillRect(x0+i*15,104+(i%2)*15,15,15);
@@ -168,4 +169,124 @@ export function addSuvDetails(model,row,environment){
   root.userData.ownedMaterials.add(material);group.add(mesh);
  });
  root.add(group);return group;
+}
+
+// Both original SUV levels have a single paint_body primitive. Project
+// one shared wrap in fitted vehicle coordinates, leaving the cut-outs,
+// handles, windows and lamps to the original model. No floating decals.
+let patrolAtlas;
+function policeWrap(){
+ if(patrolAtlas)return patrolAtlas;
+ const canvas=typeof document!=='undefined'&&document.createElement?.('canvas'),c=canvas?.getContext?.('2d');
+ if(!c?.fillText||!c.clip)return null;
+ canvas.width=1024;canvas.height=512;
+ const blue='#095bb5',lime='#e5ff36',white='#ffffff',ink='#153853';
+ function polygon(color,...points){
+  c.fillStyle=color;c.beginPath();for(const [x,y] of points)c.lineTo(x,y);c.closePath();c.fill();
+ }
+ function label(x,y,size,width){
+  c.textAlign='center';c.fillStyle=white;c.font='italic 900 '+size+'px Arial, sans-serif';c.fillText('POLIZEI',x,y,width);
+ }
+ // Upper strip spans both flanks. Reflectors and spacing are identical
+ // on both sides, while the lettering stays readable from either curb.
+ c.fillStyle=blue;c.fillRect(0,27,1024,94);
+ c.fillStyle=lime;c.fillRect(0,29,1024,8);c.fillRect(0,110,1024,8);
+ c.fillStyle=ink;c.fillRect(0,160,1024,10);
+ c.fillStyle=lime;c.fillRect(0,160,1024,4);
+ label(512,98,67,301);
+ for(const side of [-1,1]){
+  const dir=x=>512+side*x;
+  for(let i=0;i<7;i++){
+   const x=201+i*45;
+   polygon(lime,[dir(x),103],[dir(x+33),103],[dir(x+56),44],[dir(x+23),44]);
+  }
+ }
+ // Lower left covers the bonnet, lower right the tailgate.
+ polygon(lime,[27,503],[69,201],[443,201],[485,503]);
+ polygon(blue,[34,503],[76,201],[436,201],[478,503]);
+ label(256,416,84,345);
+ c.save();c.beginPath();c.rect(517,207,502,298);c.clip();
+ c.fillStyle=blue;c.fillRect(516,210,504,190);
+ c.fillStyle=lime;c.fillRect(516,210,504,9);c.fillRect(516,393,504,111);
+ for(const side of [-1,1])for(let i=0;i<4;i++){
+  const x=768+side*94*i;
+  polygon('#e34632',[x,400],[x+side*46,400],[x+side*130,504],[x+side*84,504]);
+ }
+ label(768,265,54,243);
+ c.restore();
+ const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;map.anisotropy=4;
+ return patrolAtlas=map;
+}
+function wrapPaint(mesh,atlas){
+ const paint=mesh.material,basis=mesh.matrixWorld.clone();
+ paint.onBeforeCompile=shader=>{
+  shader.uniforms.patrolBasis={value:basis};shader.uniforms.patrolWrap={value:atlas};
+  shader.vertexShader='uniform mat4 patrolBasis; varying vec3 vPatrol;\n'+shader.vertexShader
+   .replace('#include <begin_vertex>','#include <begin_vertex>\nvPatrol=(patrolBasis*vec4(position,1.)).xyz;');
+  shader.fragmentShader='uniform sampler2D patrolWrap; varying vec3 vPatrol;\n'+shader.fragmentShader
+   .replace('#include <map_fragment>',`#include <map_fragment>
+    vec3 car=vPatrol;
+    vec2 uvWrap=vec2(0.);
+    if(abs(car.x)>.736 && car.y>.31 && car.y<1.06){
+     float doorZ=car.z+.113*(1.-car.z*car.z*.225);
+     uvWrap=vec2(.5-sign(car.x)*doorZ/4.30,1.-(1.06-car.y)*.5);
+    }else if(car.z<-.75 && car.z>-2.09 && car.y>.87){
+     uvWrap=vec2(.25-car.x/3.,(car.z+2.09)*.465);
+    }else if(car.z>1.92 && car.y>.42 && car.y<1.12){
+     uvWrap=vec2(.75+car.x/3.,(car.y-.42)*.89);
+    }
+    vec4 wrapColor=texture2D(patrolWrap,uvWrap);
+    diffuseColor.rgb=mix(diffuseColor.rgb,wrapColor.rgb*diffuse*1.72,gl_FrontFacing?wrapColor.a:0.);`);
+ };
+ paint.customProgramCacheKey=()=> 'police-suv-wrap-v1';
+}
+
+// A permanently mounted low-profile LED bar, with the grille repeaters
+// and rear modules in the same two flashing groups. No extra scene lights.
+let patrolHardware;
+function policeHardware(){
+ const panels=[[],[],[]];
+ function part(index,color,x,y,z,w,h,d){
+  const g=new THREE.BoxGeometry(w,h,d).toNonIndexed(),p=g.attributes.position;
+  const rgb=new THREE.Color(color);
+  for(let i=0;i<p.count;i++)panels[index].push(x+p.getX(i),y+p.getY(i),z+p.getZ(i),rgb.r,rgb.g,rgb.b);
+ }
+ const black=0x171f2b,metal=0xaac0d2;
+ part(0,black,0,1.569,.29,1.17,.029,.21);
+ part(0,metal,0,1.649,.29,1.15,.016,.205);
+ part(0,metal,0,1.612,.29,.455,.059,.19);
+ for(const sign of [-1,1]){
+  part(0,black,sign*.418,1.530,.29,.096,.065,.167);
+  const channel=sign<0?1:2;
+  for(let i=0;i<4;i++)part(channel,0xffffff,sign*(.278+.086*i),1.612,.29,.082,.057,.193);
+  part(channel,0xffffff,sign*.198,.720,-2.131,.109,.032,.024);
+  part(channel,0xffffff,sign*.528,.908,2.090,.112,.033,.024);
+ }
+ return panels.map(values=>{
+  const geometry=new THREE.BufferGeometry(),buffer=new THREE.InterleavedBuffer(new Float32Array(values),6);
+  geometry.setAttribute('position',new THREE.InterleavedBufferAttribute(buffer,3,0));
+  geometry.setAttribute('color',new THREE.InterleavedBufferAttribute(buffer,3,3));
+  geometry.computeVertexNormals();return geometry;
+ });
+}
+export function addPoliceKit(model){
+ const root=model.root,atlas=policeWrap(),lights=[];
+ if(atlas)root.traverse(o=>{if(o.isMesh&&o.material?.name==='paint_body')wrapPaint(o,atlas);});
+ const bar=new THREE.Group();bar.name='Polizei · Lichtbalken';
+ patrolHardware??=policeHardware();
+ for(const [i,g] of patrolHardware.entries()){
+  const m=new THREE.MeshStandardMaterial({vertexColors:true,roughness:i?.22:.39,metalness:i?.10:.35,color:i?0x0b469e:0xffffff});
+  if(i){m.emissive.setHex(0x1862ff);m.emissiveIntensity=.04;lights.push(m);}
+  root.userData.ownedMaterials.add(m);
+  const mesh=new THREE.Mesh(g,m);mesh.name=i?'Police LED lights':'Police lightbar mount';mesh.userData.noImpact=true;bar.add(mesh);
+ }
+ root.add(bar);return lights;
+}
+export function updatePoliceLights(lights,row,time){
+ const on=row.blueLight&&(row.hp??100)>0&&!row.towed&&row.condition!=='exploded';
+ const phase=(time*1.65)%1;
+ for(let i=0;i<2;i++){
+  const t=phase-i*.5;
+  lights[i].emissiveIntensity=on&&((t>=0&&t<.12)||(t>.19&&t<.31))?4.5:.04;
+ }
 }

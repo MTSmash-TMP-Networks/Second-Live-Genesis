@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.11 · Taxifahrten, Baggerketten und Einsatzsignale**
+**V0.16.12 · Polizeiwache und Streifenwagen**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,13 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.12
+
+- **Polizeiwache** – Folge in der Free World dem blauen Schild mit dem **P**. Die Wache steht normalerweise gegenüber der Werkstatt an der Straße zum Hotel. Der Weg zwischen den Stellplätzen führt durch eine automatische Glastür zum Empfang, zum Wartebereich und zu zwei Büros. Als Taxigast kannst du mit **M → Polizeiwache → Zum Ziel fahren** den nächsten erreichbaren Halt auf der Taxiroute wählen.
+- **Streifenfahrten** – Zwei Polizeikräfte fahren auf unterschiedlichen Routen im normalen Straßenverkehr. Sie beachten Ampeln, andere Verkehrsteilnehmer und die Witterung. Fahndung und Verfolgungsfahrten sind in dieser Version nicht enthalten.
+- **Selbst fahren** – Vor der Wache stehen zwei zusätzliche Streifenwagen bereit. Mit **E** steigst du ein und aus. Als Fahrer schaltest du mit **B** das Blaulicht und mit **N** die Sirene unabhängig voneinander. **V** wechselt die Ansicht, **H** zeigt die Hilfe. Im Touch-Modus gibt es eigene Tasten für beide Signale. Andere Spieler sehen und hören jeweils den richtigen Wagen.
+- Bei bestehenden Spielständen sucht die Wache ein freies Grundstück entlang der Hotelstraße. Sind alle vorgesehenen Flächen belegt, bleiben die Spielerbauten erhalten und die Streifen fahren ohne Wache und Stellplätze.
 
 ## Neu in 0.16.11
 

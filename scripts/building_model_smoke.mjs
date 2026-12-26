@@ -914,6 +914,7 @@ function hospitalDoorVisibility(root,leaves){
 // Validate and measure the actual new primary vehicle meshes, not a synthetic
 // stand-in. Persist one authored LOD0 profile for both runtime detail levels.
 import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,applyVehicleDamage,setWheelBurstVisual,disposeWheelBurstVisual,poseCockpitSteering} from './free_traffic.js';
+import {updatePoliceLights} from './suv_detail.js';
 {
  const folder='premium-vehicles',manifestPath=path.join(bank,folder,'manifest.json');
  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
@@ -964,6 +965,29 @@ import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,app
     const d=fit.userData.driver;
     assert.ok(d.eye.every(Number.isFinite)&&d.position.every(Number.isFinite)&&d.eye[1]>0&&d.eye[1]<d.roof,key+' invalid driver position');
     const instance=createImportedVehicle(fit,{kind:key==='luxury-suv'?'taxi':'sedan',color:'#336699'},lod);
+    if(key==='luxury-suv'){
+     const row={kind:'suv',assetModel:key,color:'#bfc6c9',police:true,hp:100,blueLight:true};
+     const patrol=createImportedVehicle(fit,row,lod),lights=patrol.policeLights;
+     assert.ok(!instance.policeLights&&!patrol.root.getObjectByName('Premium taxi roof sign'));
+     assert.equal(lights.length,2);
+     assert.equal(patrol.wheels.length,4);assert.deepEqual(patrol.driver.eye,d.eye);
+     if(lod===0)assert.ok(patrol.cockpit&&patrol.steering);
+     const kit=patrol.root.getObjectByName('Polizei · Lichtbalken');
+     assert.equal(kit.children.length,3,'Only three additional draws per car');
+     const bar=kit.children[0].geometry.attributes.position;
+     let bottom=Infinity;for(let i=0;i<bar.count;i++)bottom=Math.min(bottom,bar.getY(i));
+     assert.ok(bottom<d.roof&&bottom>d.cabinRoof-.01,'Lightbar must meet the real roof above the driver');
+     for(const [at,index] of [[.02,0],[.325,1]]){
+      updatePoliceLights(lights,row,at);
+      assert.ok(lights[index].emissiveIntensity>2&&lights[1-index].emissiveIntensity<.1);
+     }
+     for(const state of [{blueLight:false},{hp:0},{towed:true},{condition:'exploded'}]){
+      updatePoliceLights(lights,{...row,...state},.02);
+      assert.ok(lights.every(m=>m.emissiveIntensity<.1));
+     }
+     for(const m of patrol.root.userData.ownedMaterials)m.dispose();
+     console.log('Police SUV lightbar, independent controls, cockpit and original wheels verified, LOD',lod);
+    }
     const paint=key==='luxury-suv'?0xf6bd31:0x336699;
     for(const material of instance.root.userData.ownedMaterials){
      if(/^rim_paint(?:_body)?$/i.test(material.name))assert.notEqual(material.color.getHex(),paint,key+' rim follows body paint');

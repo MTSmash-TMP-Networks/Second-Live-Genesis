@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import {streetReflection,noiseField} from './street_finish.js';
 import {finishVehicleMaterial,vehicleLampRole,taxiLabelMaterial,taxiRoofSign} from './vehicle_finish.js';
-import {addSuvDetails} from './suv_detail.js';
+import {addSuvDetails,addPoliceKit,updatePoliceLights} from './suv_detail.js';
 import {VehicleDebris,poseBlastWreck} from './vehicle_crash.js';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
@@ -990,6 +990,10 @@ export function createImportedVehicle(templateRoot,row,lod=0){
  root.userData.ownedMaterials=owned;
  const imported={root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,repairMarker,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator,sourceResources:retainVehicleSource(templateRoot),textureMode:templateRoot.userData.textureMode||'PNG'};
  if(lod===0&&model.userData.premium==='luxury-suv')imported.exterior=addSuvDetails(imported,row,carEnvironment);
+ if(row.police&&model.userData.premium==='luxury-suv'){
+  imported.policeLights=addPoliceKit(imported);
+  updatePoliceLights(imported.policeLights,row,0);
+ }
  return imported;
 }
 // A failed tire is a different topology, not a smaller wheel. Keep the
@@ -2999,7 +3003,7 @@ export class TrafficView{
    if(r.crash&&r.crash.seq!==a.row.crash?.seq&&r.spawnSeq===a.row.spawnSeq){
     a.hitAt=a.lastImpactAt=received;
    }
-   a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':'')+(r.maintenanceService?'|maintenance':''):'';a.motion.push(r,trafficTime,received);
+   a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':'')+(r.maintenanceService?'|maintenance':'')+(r.police&&r.driverSlot!=null?'|player':''):'';a.motion.push(r,trafficTime,received);
    const passengerKey=r.passengerAvatar?JSON.stringify([r.passengerSlot,r.passengerAvatar]):r.eventPassenger?JSON.stringify(r.eventPassenger):'';
    if(passengerKey!==a.passengerKey){if(a.passenger)disposeCharacter(a.passenger);a.passenger=null;a.passengerKey=passengerKey;a.passengerPoseKey=null;}
   }
@@ -3334,6 +3338,7 @@ export class TrafficView{
    if(a.model.repairMarker)a.model.repairMarker.amber.emissiveIntensity=powered&&r.maintenancePhase!=='idle'&&r.maintenancePhase!=='unavailable'?(Math.sin(this.time*9)>0?2.8:.12):.04;
    if(a.lights){a.lights.head.emissiveIntensity=powered?.08+night*2.5:0;a.lights.rear.emissiveIntensity=powered?(r.brake?2.6:.12+night*.6):0;
    for(let i=0;i<2;i++)a.lights.blink[i].emissiveIntensity=powered&&r.indicator===(i===0?-1:1)&&Math.sin(this.time*8)>0?2.3:powered?.04:0;}
+   if(a.model.policeLights)updatePoliceLights(a.model.policeLights,r,this.time);
    if(a.model.nativeLights){
     const set=(materials,color,intensity)=>{for(const m of materials){if(!m.emissiveMap)m.emissive.setHex(color);else m.emissive.setHex(0xffffff);m.emissiveIntensity=intensity;}};
     set(a.model.nativeLights.head,0xffeed0,powered?.04+night*2.5:0);
@@ -3351,7 +3356,7 @@ export class TrafficView{
    const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver)&&(r.id!==own||!first||role==='passenger'||a.driver)?a.avatarKey:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
-    if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!(r.specialDriver||r.maintenanceService)}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
+    if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!(r.specialDriver||r.maintenanceService||r.police&&r.driverSlot==null)}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
     else if(signature)a.signature='';
    }
    if(a.driver){
@@ -3364,6 +3369,7 @@ export class TrafficView{
      }else a.driver.visible=false;
     }
     if(r.maintenanceService)applyVillageStaffUniform(a.driver,'maintenance');
+    else if(r.police&&r.driverSlot==null)applyVillageStaffUniform(a.driver,'police');
    }
    // Passenger profiles also cover the repair crew while they travel.
    // Reuse the measured mirrored seat, never simulate a second driver.

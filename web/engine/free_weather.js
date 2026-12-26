@@ -366,6 +366,12 @@ export class FreeWeather{
    }
   };
   for(const r of this.terrain?.roads||[])path(r.points,r.width/2,r.id);
+  const apron=this.terrain?.policeStation?.apron;
+  if(apron){
+   const [[x,y,z],[w,h,d]]=apron;
+   const r={x0:x,x1:x+w,z0:z,z1:z+d,level:y+h};
+   add(r,r.x0,r.z0,r.x1,r.z1);
+  }
   for(const points of this.terrain?.paths||[])path(points,0);
  }
  roadHeight(x,z,ground=terrainHeight(this.terrain,x,z)){

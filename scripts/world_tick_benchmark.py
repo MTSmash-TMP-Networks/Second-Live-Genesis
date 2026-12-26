@@ -1,7 +1,7 @@
 """Bounded server CPU benchmark using real simulation and input handlers.
 
 Run: python scripts/world_tick_benchmark.py --frames 120 --profile
-The source fixture has eight NPCs, twelve vehicles and two players: one walks
+The source fixture has eight pedestrians, sixteen vehicles and two players: one walks
 near the village NPCs, one drives. No assets, browser, network or GPU are timed.
 Times are observations, not CI thresholds. --fresh-solids disables cross-tick
 reuse for a deterministic state comparison; it does not change physics steps.
@@ -136,6 +136,7 @@ def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=N
         encoded = json.dumps(state, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
         result = {'fixture': {'frames': frames, 'stepSeconds': .05, 'npcs': len(world.village.npcs),
                              'vehicles': len(world.traffic.cars), 'players': 2,
+                             'policeVehicles': sum(bool(c.get('police')) for c in world.traffic.cars.values()),
                              'persistentStaticIndex': not fresh_solids,'clusteredCars':cluster,
                              'nativeProfiles': bool(native), 'weather': weather},
                   'tick': timings(ticks), 'walkInput': timings(walks), 'driveInput': timings(controls),

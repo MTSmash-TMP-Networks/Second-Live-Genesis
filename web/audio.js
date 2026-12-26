@@ -20,9 +20,9 @@ export function rainLoopWave(rate){
 }
 // Procedural two-tone warning horn. Ramp the pressure at both ends of
 // each tone so switches and the loop seam do not introduce a click.
-export function sirenLoopWave(rate,medical){
- const half=Math.round(rate*(medical?.48:.61)),wave=new Float32Array(2*half);
- const low=medical?435:360;
+export function sirenLoopWave(rate,medical,police=false){
+ const half=Math.round(rate*(police?.38:medical?.48:.61)),wave=new Float32Array(2*half);
+ const low=police?495:medical?435:360;
  for(let i=0;i<wave.length;i++){
   const t=(i%half)/rate,f=i<half?low:low*4/3;
   const envelope=Math.min(1,t/.016,(half-1-i%half)/(rate*.032));
@@ -327,22 +327,29 @@ export class GameAudio {
   // source even when the vehicle is outside the engine sound budget.
   serviceSirens(rows,eye,own){
     const c=this.ctx,voices=this.sirenNodes??=new Map();
-    for(const id of ['ambulance','tow-service']){
-      const row=rows.find(v=>v.id===id&&v.phase==='manual'&&v.siren&&(v.hp??100)>0);
-      const p=row?.position,spatial=id!==own;
+    const active=new Map();
+    for(const v of rows){
+      if(!v.siren||(v.hp??100)<=0||!v.position)continue;
+      if(v.police||v.phase==='manual'&&(v.id==='ambulance'||v.id==='tow-service'))active.set(v.id,v);
+    }
+    for(const [id,voice] of voices){
+      if(!active.has(id)){this.disposeEngineVoice(voice);voices.delete(id);}
+    }
+    for(const [id,row] of active){
+      const p=row.position,spatial=id!==own;
       let voice=voices.get(id);
-      const distance=p?Math.hypot(p[0]-eye[0],p[1]-eye[1],p[2]-eye[2]):Infinity;
-      const audible=row&&(!spatial||distance<(voice?125:120));
+      const distance=Math.hypot(p[0]-eye[0],p[1]-eye[1],p[2]-eye[2]);
+      const audible=!spatial||distance<(voice?125:120);
       if(voice&&(!audible||voice.spatial!==spatial)){
         this.disposeEngineVoice(voice);voices.delete(id);voice=null;
       }
       if(!audible)continue;
       try{
         if(!voice){
-          const key='siren:'+id;
+          const key='siren:'+(row.police?'police':id);
           let buffer=this.buffers.get(key);
           if(!buffer){
-            const samples=sirenLoopWave(c.sampleRate,id==='ambulance');
+            const samples=sirenLoopWave(c.sampleRate,id==='ambulance',row.police);
             buffer=c.createBuffer(1,samples.length,c.sampleRate);
             buffer.copyToChannel(samples,0);this.buffers.set(key,buffer);
           }

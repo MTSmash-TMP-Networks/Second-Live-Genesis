@@ -661,8 +661,53 @@ function fittedStaffRows(root,r,scale){
  for(let j=0;j<rows.length;j++)if(Number.isFinite(depths[j]))rows[j][2]=depths[j]-.025*scale;
  return rows;
 }
+// Attach a navy vest, reflective piping and the identification patch
+// directly to the existing uniform shirt. Its bind coordinates are stable
+// through the seated, walking and fallen skeleton poses.
+let policePatch;
+function fitPoliceUniform(root){
+ const u=root.userData,r=u.realistic;
+ if(!r||r.look?.model?.customNpc)return null;
+ if(u.policeShirt)return u.policeShirt;
+ const top=r.parts?.find(part=>part.label==='Top_shirt'&&part.mesh.visible);
+ if(!top)return null;
+ const g=top.mesh.geometry;if(!g.boundingBox)g.computeBoundingBox();
+ if(!policePatch){
+  const canvas=typeof document!=='undefined'&&document.createElement?.('canvas'),c=canvas?.getContext?.('2d');
+  if(!c?.fillText)return null;
+  canvas.width=256;canvas.height=64;
+  c.fillStyle='#101e32';c.fillRect(0,0,256,64);
+  c.fillStyle='#f9fbff';c.font='900 57px sans-serif';c.textAlign='center';c.fillText('POLIZEI',128,53,242);
+  policePatch=new THREE.CanvasTexture(canvas);policePatch.colorSpace=THREE.SRGBColorSpace;
+ }
+ // The second shirt has a lower neckline and a separately modelled
+ // inner hem. Cull its reverse faces to keep them below the outer cloth.
+ const lined=r.look?.model?.file==='mia_smart.glb';
+ const chest=g.boundingBox.max.y-(lined?.224:.174);
+ for(const m of top.materials){
+  if(lined)m.side=THREE.FrontSide;
+  m.onBeforeCompile=shader=>{
+   shader.uniforms.badgeMap={value:policePatch};shader.uniforms.chestHeight={value:chest};
+   shader.vertexShader='varying vec3 vest; uniform float chestHeight;\n'+shader.vertexShader
+    .replace('#include <begin_vertex>','#include <begin_vertex>\nvest=position-vec3(0.,chestHeight,0.);');
+   shader.fragmentShader='varying vec3 vest; uniform sampler2D badgeMap;\n'+shader.fragmentShader
+    .replace('#include <map_fragment>',`#include <map_fragment>
+     float torso=(1.-smoothstep(.162,.183,abs(vest.x)))*step(-.295,vest.y)*step(vest.y,.081);
+     diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.012,.024,.049)+diffuseColor.rgb*.24,torso);
+     float band=1.-smoothstep(.007,.010,abs(vest.y+.052));
+     diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.60,.71,.75),band*torso);
+     vec2 st=vec2(vest.x*sign(vest.z),vest.y)/vec2(.208,.052);
+     vec3 badge=texture2D(badgeMap,st+.5).rgb;
+     if(abs(st.x)<.5&&abs(st.y)<.5)diffuseColor.rgb=badge;`);
+  };
+  m.customProgramCacheKey=()=> 'police-uniform-v1';m.needsUpdate=true;
+ }
+ u.policeShirt=top.mesh;return u.policeShirt;
+}
 export function applyVillageStaffUniform(root,role){
- const u=root.userData;if(!u.villageNpc||!['market','cafe','maintenance'].includes(role))return null;
+ const u=root.userData;if(!u.villageNpc)return null;
+ if(role==='police')return fitPoliceUniform(root);
+ if(!['market','cafe','maintenance'].includes(role))return null;
  if(!u.originalOnly&&!u.staffApronFallback){
   u.staffApronFallback=staffApron(role,staffApronShape.map(([y,w,z])=>[y,w,z,0]),1);
   u.body.add(u.staffApronFallback);

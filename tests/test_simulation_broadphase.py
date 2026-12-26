@@ -323,7 +323,8 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.assertEqual(cached['walkCorrections'], 0)
         self.assertGreater(cached['vehicleDisplacementMeters'], 1.)
         self.assertEqual(cached['fixture']['npcs'], 8)
-        self.assertEqual(cached['fixture']['vehicles'], 12)
+        self.assertEqual(cached['fixture']['vehicles'], 16)
+        self.assertEqual(cached['fixture']['policeVehicles'], 4)
 
 
 if __name__ == '__main__':unittest.main()

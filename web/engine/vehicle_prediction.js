@@ -251,6 +251,12 @@ export class PredictionSurfaces{
     }
    }
   }
+  // The station uses a low, flush forecourt. Match server tyre grip
+  // without applying the raised hospital deck's suspension offset.
+  if(doc?.policeStation?.apron){
+   const [[x,,z],[w,,d]]=doc.policeStation.apron;
+   this.rect([x,z,w,d],'yard');
+  }
   if(parking?.bounds){const [p,s]=parking.bounds;this.rect([p[0],p[2],s[0],s[2]],'parking',8);}
  }
  add(bounds,row){for(let x=Math.floor(bounds[0]/8);x<=Math.floor(bounds[2]/8);x++)for(let z=Math.floor(bounds[1]/8);z<=Math.floor(bounds[3]/8);z++){const key=x+':'+z,items=this.bins.get(key)||[];items.push(row);this.bins.set(key,items);}}

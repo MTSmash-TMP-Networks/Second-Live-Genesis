@@ -373,6 +373,10 @@ button:disabled{opacity:.55}
 #taxi-map header button,#hotel-tv header button{flex:none;width:auto;margin:0;background:var(--sl-panel-raised);color:var(--sl-silver)}
 #taxi-map p,#hotel-tv p{font-size:13px;color:var(--sl-muted)}
 #taxi-map-canvas{border:1px solid var(--sl-border);border-radius:8px;margin:12px auto}
+.taxi-actions{display:flex;flex-wrap:wrap;gap:8px}
+.taxi-actions button{flex:1 0 auto;margin:0;width:auto}
+#taxi-map-police{background:#12478a;color:#fff;border:1px solid #6cacef}
+#taxi-map-police:enabled:hover{background:#1b5ca3}
 #taxi-map::backdrop,#hotel-tv::backdrop{background:rgb(16 14 16 / .84)}
 
 /* Loading is driven by actual preparation work. No timer invents progress. */
