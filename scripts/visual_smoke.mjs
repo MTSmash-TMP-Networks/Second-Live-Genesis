@@ -3382,3 +3382,34 @@ console.log('Village crossings, road paint, shoulders, junctions and trails foll
  view.set([]);
 }
 console.log('Active home details, shared mesh isolation, kitchen serving, switched lights and cleanup verified');
+
+// Both halves of the automatic entrance must move out of the walking path.
+// Keep identical placement on either side of the door and across resyncs.
+import {PoliceStationView,policeStationSolids} from './police_station.js';
+{
+ const doc=globalThis.document,scene=new THREE.Scene();
+ const site={origin:[-20,0,85],entrance:[-15,.06,85],parts:[
+  ['apron',0,0,5.6,20,.06,21.2],['roof',0,3.55,0,18.5,.4,10.5],
+  ['glass',4.4,.06,4.9,6.4,2.74,.1],['counter',0,.06,.75,4.35,1.05,.85]
+ ]};
+ const ctx={save(){},restore(){},translate(){},fillRect(){},beginPath(){},lineTo(){},arc(){},fillText(){},fill(){}};
+ globalThis.document={createElement:()=>({getContext:()=>ctx})};
+ const view=new PoliceStationView(scene),far={x:-3,y:0,z:85},near={x:-13,y:.06,z:85};
+ try{
+  const parts=policeStationSolids(site);
+  assert.ok(parts[0].vehicleSurface);assert.equal(parts[0].bounds[0][0],-25);
+  assert.ok(Math.abs(freeGround(parts,-13,.25,85)-.06)<1e-5);
+  view.set(site);const root=view.root;
+  view.set(site);assert.equal(view.root,root);
+  view.update(0,far,null,90,0);assert.equal(view.open,0);
+  view.update(300,near,null,90,0);assert.equal(view.open,1);
+  assert.deepEqual(view.model.doors.map(d=>d.leaf.position.x),[-1.21,1.21]);
+  view.update(1800,far,new Map([[1,{g:{position:near}}]]),90,1);assert.equal(view.open,1);
+  view.update(2500,far,null,90,1);assert.equal(view.open,1);
+  view.update(3500,far,null,90,1);assert.equal(view.open,0);
+  view.update(3800,{...near,x:-17},null,90,0);assert.equal(view.open,1);
+  view.update(4000,{...far,x:145},null,40,0);assert.equal(root.visible,false);
+  view.clear();assert.equal(scene.children.length,0);
+ }finally{if(doc===undefined)delete globalThis.document;else globalThis.document=doc;}
+ console.log('Police station entry, apron, two-way sliding leaves, remote occupants, distance and cleanup verified');
+}

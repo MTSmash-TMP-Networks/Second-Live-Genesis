@@ -35,7 +35,11 @@ if(fixture){
 const profile=fixture?.profile||[25,6,1,6500,850,2.65],handling=fixture?.handling||{mass:1560,comHeight:.49,frequency:2.1,damping:.73,compression:.12,droop:.15,drive:'rear',frontWeight:.52,wheelbase:2.65,steeringLock:34,tractionLoss:.82,tractionBias:.53,brakeBias:.63,brakeDeceleration:10.4};
 const state={id:'car-1',assetModel:'grand-tourer',position:[0,.085,0],yaw:0,speed:0,steer:0,hp:100,spawnSeq:0,impactSeq:0};
 {
- const surfaces=new PredictionSurfaces({drivePaving:[[-3,-4,6,8]]});
+ const surfaces=new PredictionSurfaces({drivePaving:[[-3,-4,6,8]],policeStation:{apron:[[-25,0,75],[21.2,.06,20]]}});
+ assert.equal(surfaces.at(-9,80),'yard');
+ assert.equal(surfaces.at(-9,90),'yard');
+ assert.equal(surfaces.at(-9,96),'grass');
+ assert.deepEqual(surfaces.pavingBounds,[-3,-4,3,4]);
  assert.equal(surfaces.at(0,0),'yard');
  assert.equal(surfaces.at(4,0),'grass');
  const car=structuredClone(state);

@@ -80,6 +80,7 @@ export function finishVehicleMaterial(m,row,spec,part,lod){
   reflection=1.13;
  }else if(slot==='glass'||slot==='glass_clear'){
   tintedGlass(m,part==='windshield');reflection=1.22;
+  if(row.police)m.opacity=part==='windshield'?.23:.31;
  }else if(slot==='rim_paint'||slot==='rim_paint_body'){
   m.color.setHex(slot==='rim_paint'?0x959ea8:0xb1b8c0);m.metalness=.87;m.roughness=.31;reflection=1.38;
  }else if(slot==='rim_machined'||slot==='chrome'||slot==='chrome_body'||slot==='mirror_glass'){

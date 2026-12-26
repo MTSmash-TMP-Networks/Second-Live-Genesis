@@ -15,6 +15,20 @@ UNLOAD_SECONDS=3.
 REPAIR_SECONDS=8.
 MAX_DRIVER_GENERATION=2
 
+def driver_index(c):
+    return c['driverIndex'] if 'driverIndex' in c else int(c['id'].rsplit('-',1)[1])
+
+def assign_replacement_driver(village,c):
+    """Keep retired drivers on foot and allocate from a bounded reserve."""
+    index=driver_index(c)
+    used={c.get('driverGeneration',0)}
+    used.update((-n['slot']-200-index)//11 for n in village.npcs if n.get('driverCar')==c['id'])
+    generation=next((g for g in range(MAX_DRIVER_GENERATION+1) if g not in used),None)
+    if generation is not None:
+        roster=(1,14,5,18,3,13,4,16,2,15,6)
+        c.update(driverGeneration=generation,driverAway=False,
+                 avatar={**c['avatar'],'model':roster[(index-1+generation*4)%len(roster)]})
+
 def overlap_box(a,s,b,t):
     return all(x<y+v and x+u>y for x,u,y,v in zip(a,s,b,t))
 
@@ -576,31 +590,22 @@ class TowService:
         self.traffic.reset_damage(c)
         # Replacements have distinct stable identities; original drivers stay
         # on foot. Keep the roster finite across repeated destruction cycles.
-        if c.get('driverAway'):
-            index=int(c['id'].rsplit('-',1)[1])
-            used={c.get('driverGeneration',0)}
-            used.update((-n['slot']-200-index)//11 for n in world.village.npcs if n.get('driverCar')==c['id'])
-            generation=next((g for g in range(MAX_DRIVER_GENERATION+1) if g not in used),None)
-            if generation is not None:
-                c['driverGeneration']=generation
-                roster=(1,14,5,18,3,13,4,16,2,15,6)
-                c['avatar']={**c['avatar'],'model':roster[(index-1+generation*4)%len(roster)]}
-                c['driverAway']=False
-        if c.get('driverAway'):
+        station_car=c.get('police') and not c.get('patrol')
+        if c.get('driverAway') and not station_car:assign_replacement_driver(world.village,c)
+        if c.get('driverAway') and not station_car:
             # Reuse a nearby former driver if the bounded reserve is exhausted.
             # A distant pedestrian must never be silently deleted or teleported.
             old=next((n for n in world.village.npcs if n.get('driverCar')==c['id'] and
                       n['hp']>0 and now>=n.get('vehicleDownUntil',0.) and
                       math.dist(n['position'],c['position'])<3.6),None)
             if old:
-                serial=-old['slot']-200-int(c['id'].rsplit('-',1)[1])
+                serial=-old['slot']-200-driver_index(c)
                 c.update(avatar=old['avatar'].copy(),driverGeneration=serial//11,driverAway=False)
                 world.village.npcs.remove(old)
-            else:
-                # The finite roster is exhausted. A workshop valet moves the
-                # car out of the bay into a free roadside parking spot.
-                # Never leave a repaired, driverless car blocking the workshop.
-                c['serviceAvatar']={**c['avatar'],'model':3}
+        if c.get('driverAway'):
+            # A workshop valet returns station cars to parking. The same
+            # fallback clears the bay if the driver's reserve is exhausted.
+            c['serviceAvatar']={**c['avatar'],'model':3}
         # Use the same obstacle-aware route search for workshop departures.
         c.update(serviceState='departing',npc=True,parked=False,abandoned=None,
                  parkAfterService=bool(c.get('driverAway')),speed=0.)
@@ -613,7 +618,8 @@ class TowService:
         # Choose several genuinely reachable joins on the road network, not
         # a fixed point at (0,62) which may be occupied or off the road.
         driveway=self.station['driveway'];samples=[]
-        for index in (2,3):
+        routes=(c['route'],) if c.get('patrol') else (2,3)
+        for index in routes:
             if index>=len(self.traffic.routes):continue
             route=self.traffic.routes[index]
             for d in range(0,math.ceil(route.length),4):
@@ -621,6 +627,14 @@ class TowService:
                 p=[x,world.terrain.height(x,z)+.085,z]
                 samples.append((math.hypot(x-driveway[0],z-driveway[2]),index,d,p,yaw))
         goals={}
+        if c.get('police') and not c.get('patrol'):
+            q,yaw=c['home'],c['homeYaw']
+            if grid.clear(q,yaw) and not self.traffic.occupied(world,c,q,yaw,parts):
+                for n in grid.nodes(q,1):
+                    if grid.segment(grid.point(n),q):goals[n]=(c['route'],c['d'],q,yaw)
+        # Don't occupy the workshop indefinitely when the assigned parking
+        # bay is blocked. Use the existing checked roadside fallback.
+        if goals:samples=[]
         for _,index,d,p,yaw in sorted(samples,key=lambda v:v[0])[:48]:
             points=[p]
             if c.get('parkAfterService'):
@@ -666,6 +680,7 @@ class TowService:
             self.traffic.pedestrian_contact(world,c,c['position'],q,yaw,c.get('speed',0.),parts,now)
             parked=c.pop('parkAfterService',False);c.pop('serviceAvatar',None)
             c.update(serviceState=None,route=index,d=d,position=q[:],yaw=yaw,speed=0.,npc=not parked,parked=parked,abandoned=None)
+            if parked and c.get('police') and not c.get('patrol') and q!=c['home']:c['abandoned']=now
             self.departures.pop(key,None);return
         p=c['position'];goal=path[0];distance=math.hypot(goal[0]-p[0],goal[2]-p[2])
         if distance<.025:path.pop(0);c['speed']=0.;return

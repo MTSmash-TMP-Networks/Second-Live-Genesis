@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.12
+
+- Add a walk-in police station with automatic sliding doors, a furnished reception, a waiting area and two offices. Preserve existing player builds by checking the plot and alternatives during world setup.
+- Show a blue police shield on both maps. Add a taxi shortcut that selects the entrance and keeps the existing route and safe-stop checks.
+- Put two uniformed NPC patrols on separate traffic loops. Park two additional drivable police SUVs by the entrance. Keep patrol and station assignments through handover, damage and recovery.
+- Add marked paint, a roof light bar and grille flashers at both levels of detail. Replicate independent driver-only blue lights and spatial two-tone sirens per car with keyboard and touch control.
+- Use the actual walking surface for vehicle access checks on raised forecourts. Match tyre grip between prediction and the server. Cover walkability, both patrol routes, vehicle recovery, multiplayer switch isolation, audio and mobile controls in regression tests.
+
 ## 0.16.11
 
 - Follow the taxi stand exit by continuous distance, including the signal on the southern approach and adjacent junction. Allow occupied taxis with a destination to cruise at up to 45 km/h on a dry, clear straight. Synchronize passenger cameras and nearby traffic with the buffered server timeline.

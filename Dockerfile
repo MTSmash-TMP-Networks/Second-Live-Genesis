@@ -7,7 +7,7 @@ RUN node build_browser_basis.mjs
 COPY web/engine/renderer.js web/engine/flashlight.js web/engine/physics.js web/engine/architecture.js web/engine/xr.js web/engine/room_decor.js web/engine/hotel_room.js web/engine/hotel_layout.json web/engine/hotel_reference.json web/engine/shotfx.js web/engine/impact_marks.js web/engine/display_prop.js web/engine/wall_layout.js web/engine/wall_mesh.js web/engine/hand_mesh.js web/engine/avatar_hands.js web/engine/portal_door.js web/engine/optional_asset.js web/engine/hotel_lobby.js web/engine/lobby_layout.js web/engine/lobby_layout.json web/engine/hotel_connections.js web/engine/character.js web/engine/character_options.json web/engine/realistic_character.js web/engine/rocketbox_look.js web/engine/rocketbox_manifest.json web/engine/room_customization.js web/engine/avatar_room_pose.js web/engine/free_world.js web/engine/village.js web/engine/village_damage.js web/engine/village_landscape.js web/engine/village_interior.js web/engine/house_finish.js web/engine/combat_visual.js web/engine/wound_detail.js web/engine/free_weather.js web/engine/free_terrain.js web/engine/free_nature.js web/engine/free_vegetation.js web/engine/free_traffic.js web/engine/street_models.js web/engine/model_fit.js web/engine/hospital_shell.js web/engine/free_world_layout.json ./
 COPY web/engine/wall_layout.json /build/wall_layout.json
 COPY web/engine/building_layout.json /build/building_layout.json
-COPY web/engine/street_finish.js web/engine/vehicle_finish.js web/engine/suv_detail.js web/engine/weather_cycle.json web/engine/vehicle_crash.js ./
+COPY web/engine/street_finish.js web/engine/vehicle_finish.js web/engine/police_station.js web/engine/suv_detail.js web/engine/weather_cycle.json web/engine/vehicle_crash.js ./
 COPY web/engine/avatar_images.js web/engine/service_model_damage.js web/engine/vehicle_damage_progressive.js ./
 COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-transport.js web/free-world-worker.js web/world-preload.js ./
 COPY web/world-sync.js web/world-socket.js web/asset-cache.js web/asset-cache-worker.js ./
@@ -100,7 +100,7 @@ RUN python -u /tmp/download_vehicle_audio.py /build/vehicle-audio
 # Game-only runtime; retained player identity uses the standard library.
 FROM python:3.13-slim-bookworm
 WORKDIR /app
-COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py world_weather.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_dynamics.py vehicle-handling.json vehicle_service.py medical_service.py hospital_damage.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py house_furnishings.py house_routes.py house_routines.py village_assets.py /app/
+COPY server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py police_station.py world_weather.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_dynamics.py vehicle-handling.json vehicle_service.py medical_service.py hospital_damage.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py house_furnishings.py house_routes.py house_routines.py village_assets.py /app/
 COPY world_socket.py world_sync.py drive_input.py free_combat.py vehicle_prediction.py world_impact_store.py /app/
 COPY web/ /app/web/
 COPY --from=vehicle-audio /build/vehicle-audio /app/web/assets/vehicle-audio

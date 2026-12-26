@@ -3,7 +3,7 @@
 Run: python scripts/world_sync_benchmark.py
 Optional: --frames 40 --scoped --assets-dir web/assets/polyhaven
 Uses a temporary world and controlled simulation/day clocks. The default source
-world has eight NPCs and twelve vehicles; original native profiles are optional.
+world has eight pedestrians and sixteen vehicles. Native profiles are optional.
 First synchronization is reported separately. Rate figures multiply measured
 steady payload sizes by 20/10 Hz and exclude HTTP/WebSocket/TLS framing, assets,
 inputs and retransmissions. They are modeled payload rates, not measured NIC IO.

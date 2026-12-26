@@ -289,8 +289,9 @@ class Village:
             self.npcs.append(npc)
     def add_driver(self,car,position,yaw,now):
         # Each original or reserve driver has a stable walking identity.
-        # Eleven cars with three driver slots each bound the population.
-        slot=-200-int(car['id'].rsplit('-',1)[1])-11*car.get('driverGeneration',0)
+        # Police and civilian vehicle numbers overlap, their slots do not.
+        from vehicle_service import driver_index
+        slot=-200-driver_index(car)-11*car.get('driverGeneration',0)
         existing=next((n for n in self.npcs if n['slot']==slot),None)
         if existing is not None:return existing
         npc={'slot':slot,'nickname':'Fahrer','avatar':dict(car['avatar']),'driverCar':car['id'],
@@ -300,6 +301,7 @@ class Village:
              'hit_seq':0,'hit_zone':None,'hit_at':None,'injured_legs':[],'stagger_until':0.,
              'visit_building':None,'visit_elapsed':0.,'visit_after':math.inf,'visit_index':-1,'visit_wait':0.,'activity':None,
              'roamYaw':yaw,'roamTurnAt':now+5.,'roamTurns':0}
+        if car.get('police'):npc.update(police=True,nickname='Polizei')
         self.npcs.append(npc)
         return npc
 
@@ -413,6 +415,10 @@ class Village:
                 if not self.set_door(row,False,now,players,solid_rows,body_box):self.door_hold[key]=now+1.
     def walk_height(self,x,z,reference=None):
         height=self.terrain.height(x,z) if self.terrain is not None else 0.
+        if getattr(self,'police_apron',None):
+            b,s=self.police_apron
+            if b[0]-.25<x<b[0]+s[0]+.25 and b[2]-.25<z<b[2]+s[2]+.25:
+                height=max(height,b[1]+s[1])
         walk=sidewalk_height(x,z)
         if walk:height=max(walk,height)
         for row in self.structure.rows.values():
@@ -803,7 +809,7 @@ class Village:
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole'),
                  **melee_pose(r,server_time),**hit_fields(r,server_time),'wounds':list(r.get('wounds',[])),
                  **({'seat':r['seat']} if r.get('seat') else {}),
-                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
+                 'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
                  'vehicleDownRemaining':max(0.,r.get('vehicleDownUntil',0.)-server_time)} for r in self.npcs if r['hp']>0]
@@ -812,7 +818,7 @@ class Village:
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
                  'position':medical.carry_pose(r,now) or r['position'] if medical else r['position'],
                  'yaw':medical.load_yaw if medical and medical.carry_pose(r,now) is not None else r['yaw'],
-                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),**hit_fields(r,now),'wounds':list(r.get('wounds',[])),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole')}
+                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),**hit_fields(r,now),'wounds':list(r.get('wounds',[])),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole')}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and not r.get('medicalInCar') and (r.get('medicalState') in ('waiting','loading','onsite') or not r.get('medicalState') and now-r['dead_at']<NPC_CORPSE_SECONDS)]
     def persist_tree_damage(self,rows):
         # Vehicle contact can damage several trees in a single simulation

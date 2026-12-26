@@ -150,7 +150,10 @@ class GameOnlyTest(unittest.TestCase):
             world=FreeWorld(tmp,lambda:now[0])
             a=world.enter('a',{'slot':0,'nickname':'Driver A','avatar':DEFAULT_AVATAR})
             b=world.enter('b',{'slot':1,'nickname':'Driver B','avatar':DEFAULT_AVATAR})
-            ordinary=[c for c in a['vehicles'] if not c.get('maintenanceService')]
+            ordinary=[c for c in a['vehicles'] if not c.get('maintenanceService') and not c.get('police')]
+            police=[c for c in a['vehicles'] if c.get('police')]
+            self.assertEqual({c['id'] for c in police},{'police-station-1','police-station-2','police-patrol-1','police-patrol-2'})
+            self.assertEqual(sum(c['npc'] and c['patrol'] for c in police),2)
             repairs=[c for c in a['vehicles'] if c.get('maintenanceService')]
             self.assertEqual(len(ordinary),11)
             self.assertEqual({c['id'] for c in ordinary},{'car-'+str(i) for i in range(1,12)})
