@@ -897,6 +897,15 @@ import {villageTreeParts,VillageForest,VillageRoads} from './village_landscape.j
  assert.ok(rain.height(.5,.5,true)>6);
  forest.set([{...oak,hp:0}]);assert.equal(trees.children.length,1);
  assert.equal(villageTreeParts({...oak,hp:0})[0].type,'stump');
+ const cleared={...oak,hp:0,clearStump:true};
+ forest.set([cleared]);
+ assert.equal(trees.children.length,0);
+ assert.ok(forest.rows.has(oak.id));
+ forest.patch([{...oak,hp:0}]);assert.equal(trees.children.length,1);
+ forest.patch([cleared]);assert.equal(trees.children.length,0);
+ forest.set([oak]);forest.patch([{...cleared,fallYaw:0}]);
+ assert.ok(forest.falls.get('oak').root.children.length);
+ forest.clearFalls();assert.equal(trees.children.length,0);
  forest.set([oak]);assert.ok(trees.children.length>1);
  forest.set([{...oak,hp:0,fallYaw:0}]);assert.equal(forest.falls.size,1);
  const fallen=forest.falls.get(oak.id).root;for(let i=0;i<20;i++)forest.step(.1);
@@ -3437,6 +3446,13 @@ console.log('Shared craters, grounded marks, stale packet rejection and terrain 
  assert.equal(works.cones.count,10);
  assert.equal(works.fill.visible,false);
  const version=works.cones.instanceMatrix.version,reads=samples;
+ works.sync({...job,phase:'excavating',aggregate:.36},1);
+ assert.equal(works.cones.count,10);
+ assert.equal(works.fill.count,Math.floor(.36*works.fill.instanceMatrix.count));
+ for(const phase of ['waiting','planning','walking']){
+  works.sync({...job,phase,aggregate:.6},1);
+  assert.equal(works.fill.count,Math.floor(.6*works.fill.instanceMatrix.count));
+ }
  for(const progress of [.05,.4,.9])works.sync({...job,phase:'repairing',progress},1);
  assert.equal(samples,reads,'Progress must not trigger terrain projections');
  assert.equal(works.cones.instanceMatrix.version,version);

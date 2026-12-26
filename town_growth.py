@@ -8,7 +8,7 @@ import json
 import math
 import sqlite3
 
-from village import TREE_REGROW_SECONDS, face_pedestrian_goal, overlap
+from village import ROADS, TREE_REGROW_SECONDS, face_pedestrian_goal, overlap
 from village_maintenance import pedestrian_step
 from village_structure import BUILDING_LAYOUT, VillageStructure, door_definition
 
@@ -106,6 +106,38 @@ class TownGrowth:
             if row['phase'] != 'done':
                 self.active = row
         self.refresh()
+        self.cleared_ids = set()
+        self.mark_clearing([road_box(r) for r in ROADS] + self.clearance)
+        if world.blocks:
+            self.update_build_sites()
+
+    def mark_clearing(self, areas):
+        # Keep each permanent tree slot for collision deltas and falling trunks.
+        # Reconstruct the cleared plots from the town plan on legacy saves too.
+        for tree in self.world.village.rows.values():
+            if tree['kind']=='tree' and any(intersects_area(tree['bounds'], box) for box in areas):
+                self.cleared_ids.add(tree['id'])
+                tree['clearStump'] = True
+
+    def update_build_sites(self, *changed):
+        # Player blocks can move. Only test fallen trees at placement/removal,
+        # never scan the build list on each frame or regrowth tick.
+        village = self.world.village
+        boxes = None
+        for key in village.regrow_at:
+            if key in self.cleared_ids:
+                continue
+            tree = village.rows[key]
+            b,s = tree['bounds']
+            stump = (b, [s[0],.42,s[2]])
+            if changed and not any(overlap(*stump,*box) for box in changed):
+                continue
+            if boxes is None:
+                boxes = [self.block_bounds(b) for b in self.world.blocks.values()]
+            if any(overlap(*stump,*box) for box in boxes):
+                tree['clearStump'] = True
+            else:
+                tree.pop('clearStump',None)
 
     def plan(self, key):
         shell = house(self.world, key)
@@ -206,6 +238,7 @@ class TownGrowth:
             self.save(p)
             self.active = self.projects[key] = p
             self.refresh()
+            self.mark_clearing(self.clearance)
             w.visual_revision()
             return
         self.remaining = 60.

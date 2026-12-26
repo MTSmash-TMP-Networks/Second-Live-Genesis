@@ -426,7 +426,7 @@ export class RoadWorks{
  }
  sync(job,serial){
   const site=job?.crater;
-  if(!site||!['planning','walking','waiting','repairing'].includes(job.phase)){
+  if(!site||!['planning','walking','waiting','repairing','excavating'].includes(job.phase)){
    if(this.site)this.clear();
    return;
   }
@@ -473,7 +473,7 @@ export class RoadWorks{
   }
   // Progress packets only change a draw count. No per-frame terrain
   // queries, allocations or geometry uploads during the repair.
-  this.fill.count=Math.floor(this.grains*clamp(job.progress||0));
+  this.fill.count=Math.floor(this.grains*clamp(job.aggregate??job.progress??0));
   this.fill.visible=this.fill.count>0;
  }
 }

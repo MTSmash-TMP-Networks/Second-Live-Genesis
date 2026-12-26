@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.21 · Die Dorfbewohner bauen weiter**
+**V0.16.22 · Polizeieinsätze, Hochbau, Straßendienst und Fallschirmsprünge**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,21 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.22
+
+- Die Streifen messen auf Asphalt und Dorfstraßen bis zu 65 Meter weit. Als Spielregel gilt Tempo 50 mit 5 km/h Toleranz. Bei mehr als 55 km/h über mindestens 0,6 Sekunden und freier Sicht fordert dich eine verfügbare Streife zum Anhalten auf. Halte an und warte auf die Freigabe. Die Kontrolle dauert vier Sekunden, sobald die Polizei nahe genug ist. Beim Losfahren beginnt die Prüfung erneut. Kontrollierte NPC-Fahrer bremsen selbst.
+- Bei bestätigten Gewalttaten und schweren Fahrzeugtreffern verfolgt die Streife den Verursacher. Ein zweiter Polizist steigt aus und nähert sich zu Fuß. Eine Festnahme erfordert Sichtkontakt und Nähe. Halte an und bleib stehen. Der Gewahrsam dauert zwölf Sekunden. Wenn ein Platz auf der Wache frei ist, wirst du dorthin versetzt. Auch der bewaffnete Angreifer im Dorf kann festgenommen werden.
+- Die Polizei vergibt Verwarnungen ohne Geldabzug. Die Einsatzanzeige erscheint nur bei Betroffenen. Einsatzakten gelten für die laufende Spielfigur und werden nicht dauerhaft gespeichert.
+- Auf der großen Baustelle arbeiten Jana und Tom am bestehenden Rohbau. Sie holen Material, mauern und verglasen die Südfassade über fünf Geschosse und ergänzen eine Dachplatte. Der Eingang im Erdgeschoss und das Treppenhaus bleiben offen. Die elf abgeschlossenen Bauabschnitte werden einzeln gespeichert.
+- Betonmischer und Mobilkran arbeiten vor dem Gebäude. Die beiden Maschinen gehören zum Baustellenteam. Den Kettenbagger kannst du weiter selbst fahren. Bei Feuer oder einem belegten Montagebereich pausieren die Arbeiten. Die Baustelle benötigt die Originalmodelle aus dem regulären Spielbuild.
+- Auf den Bauplätzen, in den Gärten und auf den neuen Dorfstraßen verschwinden Baumstümpfe auch bei älteren Spielständen. Eigene Bauobjekte verdrängen Stümpfe, solange sie die Stelle belegen. Im Wald bleiben die Stümpfe bis zum Nachwachsen sichtbar.
+- Die Reparaturkolonne fährt mit einem orangefarbenen Werkstatt-Lkw mit gelben Warnleuchten und einer Ladefläche voller Schotter. Lass nach einem Einschlag mindestens 15 Sekunden Ruhe und halte die Straße sowie den Seitenstreifen frei. Die Anfahrt dauert je nach Strecke und Verkehr länger.
+- Bei Asphaltkratern ab 35 cm Tiefe sucht die Crew einen Stellplatz für den hydraulischen Heckbagger. Ist der Rand erreichbar und der Schwenkbereich frei, fährt der Lkw die Stützen aus und füllt Schotter ein. Wer zwischen Lkw und Baugrube tritt, unterbricht die Arbeit. Die Leitkegel bleiben währenddessen stehen.
+- Nach dem Einklappen steigen die Mechaniker aus und bearbeiten den Belag mit Schaufel und Handstampfer. Kleine Schäden und enge Einsatzorte erledigen sie von Hand. Der Kettenbagger an der Baustelle bleibt verfügbar.
+- Folge an der Hotelstraße dem Wegweiser **Militärbasis** und fahre durch das breite Westtor bis auf den Hof. Werkstatt und Taxistand halten die Zufahrt frei. Blockiert ein älterer Spielerbau den Weg, kann die Zufahrt mit dem Tor nach Süden ausweichen, sofern diese Strecke frei ist.
+- Helikopter und Kleinflugzeug haben eigene Fluggeräusche. Beim Starten, Steigen und Vorbeifliegen ändern sich Klang, Lautstärke und Richtung. Im Cockpit klingt der Motor gedämpft.
+- Drücke im Flug **E** oder tippe auf **Abspringen**. Der Fallschirm öffnet sich automatisch. Mit **A/D** lenkst du, mit **W/S** gleitest du schneller oder langsamer. Auf dem Touchscreen verwendest du den Stick. Nach dem Aufsetzen kehrst du zur vorherigen Fußkamera zurück. Die verlassene Maschine steht wieder am Flugplatz.
 
 ## Neu in 0.16.21
 

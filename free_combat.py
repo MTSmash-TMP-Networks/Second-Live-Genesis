@@ -157,6 +157,20 @@ def hit_result(target,zone,now):
     return result
 
 
+def report_injury(world, attacker, victim, before, after, now, *, vehicle=False):
+    """Only resolved damage is evidence. Use the hit HP before a PvP respawn."""
+    law=getattr(world,'law',None)
+    if law is None or attacker is None or attacker is victim or after>=before:return
+    # Intervening against the armed visitor during their attack is allowed.
+    # Arrival alone is not hostility. The server increments shot_seq only
+    # once the visitor actually fires, and keeps it even on a lethal hit.
+    if victim.get('eventRole') and victim.get('shot_seq',0)>0:
+        event=getattr(getattr(world,'village',None),'event',None)
+        if getattr(event,'actor',None) is victim and getattr(event,'phase',None)=='approach':return
+    reason='Tötungsdelikt' if after==0 else 'Körperverletzung'
+    law.report(attacker,'Gefährlicher Unfall' if vehicle else reason,now)
+
+
 def hurt_player(world, target, point, direction, zone, weapon, damage, now, spawn):
     """Share the same response for direct attacks, NPCs and delayed blasts."""
     from free_world import FreeWorld
@@ -181,7 +195,7 @@ def hurt_player(world, target, point, direction, zone, weapon, damage, now, spaw
             world.traffic.release(key,target,now)
     target.update(hp=100,life=target['life']+1,position=list(spawn),yaw=0.,move_at=now,
                   shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
-    for transient in ('_impact','_push','_pushPending','jumpTime','_walk_budget','_fireUntil'):
+    for transient in ('_impact','_push','_pushPending','jumpTime','_walk_budget','_fireUntil','parachute'):
         target.pop(transient,None)
     return result
 

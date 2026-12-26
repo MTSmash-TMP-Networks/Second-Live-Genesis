@@ -244,6 +244,11 @@ export class PredictionSurfaces{
    const s=r.town?'asphalt':{street:'street',crosswalk:'street',walk:'paving',path:'path'}[r.kind];
    if(s)this.rect([r.x-r.w/2,r.z-r.d/2,r.w,r.d],s,s==='paving'?7:HARD.has(s)?5:2);
   }
+  const base=doc?.frontier?.sites?.base;
+  if(base){
+   const [[x,,z],[w,,d]]=base.bounds;
+   this.rect([x,z,w,d],'yard',5);
+  }
   this.paving=doc?.drivePaving||[];
   if(this.paving.length){
    this.pavingBounds=[Infinity,Infinity,-Infinity,-Infinity];

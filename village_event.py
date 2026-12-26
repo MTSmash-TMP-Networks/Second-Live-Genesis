@@ -5,6 +5,7 @@ import random
 from game_accounts import DEFAULT_AVATAR
 from village import CENTER, NPC_SIDEWALKS
 from village_structure import prism_ray
+from free_combat import report_injury
 from free_traffic import local_point, vehicle_ray
 from vehicle_handling import reset_motion
 from village_maintenance import pedestrian_step
@@ -183,8 +184,10 @@ class VillageEvent:
         shot.update(target='avatar',hitZone='torso')
         point=[v+d*max(0.,shot['distance']-.22) for v,d in zip(shot['origin'],shot['direction'])]
         w.record_avatar_wound(target,point,shot['direction'],'torso',target['hit_seq']+1,'pistol')
-        if w.village.damage_npc(target,None,34,now,'torso',weapon='pistol',direction=shot['direction']):
-            self.begin_theft(now)
+        before=target['hp']
+        defeated=w.village.damage_npc(target,None,34,now,'torso',weapon='pistol',direction=shot['direction'])
+        report_injury(w,n,target,before,target['hp'],now)
+        if defeated:self.begin_theft(now)
 
     def reserve_generation(self,c):
         from vehicle_service import MAX_DRIVER_GENERATION
@@ -278,6 +281,7 @@ class VillageEvent:
 
     def step(self,now,dt):
         w=self.world;n=self.actor
+        if n and n.get('detained'):return
         if n is None:
             if now>=self.next_at:
                 if not self.spawn(now):self.next_at=now+10.

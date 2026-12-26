@@ -849,6 +849,7 @@ class Village:
     def snapshot(self):
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole'),**({'builderRole':r['builderRole']} if r.get('builderRole') else {}),
+                 **({'roadRepair':True} if r.get('roadRepair') and r.get('activity')=='repair' else {}),
                  **melee_pose(r,server_time),**hit_fields(r,server_time),'wounds':list(r.get('wounds',[])),
                  **({'seat':r['seat']} if r.get('seat') else {}),
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
@@ -891,7 +892,7 @@ class Village:
         now=self.wall_clock()
         if now<self.next_regrow_check:return False
         self.next_regrow_check=now+1
-        due=[key for key,when in self.regrow_at.items() if when<=now]
+        due=[key for key,when in self.regrow_at.items() if when<=now and not self.rows[key].get('clearStump')]
         if not due:return False
         boxes=list(occupied)
         ready=[key for key in due if not any(overlap(*self.rows[key]['bounds'],*box) for box in boxes)]
@@ -1004,6 +1005,8 @@ class Village:
                     job=self.maintenance.job
                     if job and job['slot']==n['slot']:self.maintenance.cancel(now)
         if getattr(self,'growth',None):self.growth.tick(now,dt)
+        if getattr(self,'site_work',None):self.site_work.tick(now,dt)
+        if getattr(world,'law',None):world.law.tick(now,dt,evading)
         if getattr(self,'event',None):self.event.step(now,dt)
         if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()):self.social_step(now,players,solid_rows)
         for npc in self.npcs:
@@ -1051,8 +1054,10 @@ class Village:
                 continue
             if medical and medical.walk_step(npc,now,dt,blocked,players):continue
             if medical and medical.staff_step(npc,now,dt,players):continue
+            if npc.get('patrolOfficer'):continue
             if npc.get('builderRole'):
-                self.growth.step(npc,now,dt);continue
+                crew=self.site_work if npc.get('siteWorker') else self.growth
+                crew.step(npc,now,dt);continue
             if getattr(self,'maintenance',None) and self.maintenance.step(npc,now,dt):continue
             if npc.get('driverCar'):
                 self.roam_driver(npc,now,dt,players,blocked);continue

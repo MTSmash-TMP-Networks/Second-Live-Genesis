@@ -55,7 +55,7 @@ const HORNS={
  ambulance:[328,416,.58],truck:[268,340,.92],excavator:[312,320,.82]
 };
 function hornType(row){
- if(row.id==='tow-service'||row.kind==='tow-service'||row.assetModel==='tow-truck')return 'truck';
+ if(row.assetModel==='road-truck'||row.id==='tow-service'||row.kind==='tow-service'||row.assetModel==='tow-truck')return 'truck';
  if(row.id==='ambulance'||row.kind==='ambulance')return 'ambulance';
  if(row.fireEngine)return 'fire';
  if(row.police)return 'police';
@@ -149,6 +149,7 @@ export function soundWave(kind,rate,variant=0){
 // Original procedural engine timbres, not recordings or claimed specifications
 // of the real cars. The server supplies gearbox RPM, load and tire slip.
 const ENGINE_VOICES={
+ 'road-truck':{pulses:3,body:1,edge:.18,idle:700,red:2900},
  'construction-excavator':{pulses:2,body:1,edge:.18,idle:800,red:2500},
  'grand-tourer':{pulses:3,body:.68,edge:.42,idle:850,red:6500},
  'muscle-coupe':{pulses:4,body:1,edge:.26,idle:780,red:6200},
@@ -210,9 +211,47 @@ export function engineNoiseWave(rate){
  for(let i=0;i<fade;i++){const t=i/fade,v=wave[i]*t+wave[n-fade+i]*(1-t);wave[i]=v;wave[n-fade+i]=v;}
  return wave;
 }
+// Aircraft are independent of the optional road recordings. Synthesize one
+// full-speed loop pair per airframe on first use, then vary playback in the
+// audio graph. Match the three main blades, two tail blades at 4x shaft speed
+// and two propeller blades at 3.8x from frontier_sites.js.
+function flightBank(c,heli){
+ const rate=12000,turns=heli?3:12,tau=2*Math.PI;
+ const n=Math.round(rate*tau*turns/(28*(heli?1:3.8))),fade=270;
+ const blades=new Float32Array(n+fade),engine=new Float32Array(n+fade);
+ const noise=rand(heli?7407:5961),sin=Math.sin;
+ let wash=0,air=0,exhaust=0;
+ for(let i=0;i<blades.length;i++){
+  const t=tau*i/n,shaft=t*turns,pass=shaft*(heli?3:2);
+  const a=noise(),b=noise();
+  wash+=(a-wash)*.105;air+=(a-air)*.39;exhaust+=(b-exhaust)*.23;
+  // Pressure rises sharply under the leading edge and decays between
+  // passes. Slightly different weights make each blade identifiable.
+  const x=(i*turns*(heli?3:2)%n)/n*11,pulse=x*Math.exp(1-x)*(1+.11*sin(shaft+.42));
+  if(heli){
+   const tail=shaft*8,flutter=.09*sin(t*2)+.034*sin(t*8);
+   blades[i]=(.29+.71*pulse)*(.32*sin(4*pass)+.21*sin(7*pass+.4)+.38*wash+.13*air)
+     +.055*sin(3*tail+.3)+.069*sin(2*pass);
+   engine[i]=.16*exhaust+.065*(b-exhaust)+.087*sin(86*t+flutter)
+     +.043*sin(494*t+4*flutter)+.021*sin(934*t+7*flutter);
+  }else{
+   blades[i]=(.56+.44*pulse)*(.24*sin(pass)+.19*sin(2*pass+.7)+.42*wash+.18*air);
+   // Piston firing pulses, intake rasp and a quieter gearbox harmonic.
+   const crank=pass*2+.065*sin(shaft)+.04*sin(3*t);
+   engine[i]=.265*sin(crank)+.151*sin(2*crank+.4)+.09*sin(3*crank+1.4)
+     +.052*sin(5*crank)+.028*sin(11*crank)+(.22+.39*pulse)*exhaust;
+  }
+ }
+ const buffers=[blades,engine].map(wave=>{
+  for(let i=0;i<fade;i++)wave[n+i]+=(wave[i]-wave[n+i])*i/fade;
+  const buffer=c.createBuffer(1,n,rate);buffer.copyToChannel(wave.subarray(fade),0);return buffer;
+ });
+ return {flight:true,buffers};
+}
+
 export class GameAudio {
   constructor(){this.ctx=null;this.buffers=new Map();this.sources=new Set();this.enabled=true;this.volume=.55;this.variant=0;try{const saved=JSON.parse(localStorage.getItem('sl_audio_v1')||'null');if(saved){this.enabled=saved.enabled!==false;if(Number.isFinite(saved.volume))this.volume=clamp(saved.volume);}}catch{}}
-  configure(enabled,volume){this.enabled=!!enabled;this.volume=clamp(volume);try{localStorage.setItem('sl_audio_v1',JSON.stringify({enabled:this.enabled,volume:this.volume}));}catch{}this.applyVolume();if(!this.enabled)this.stopAll();}
+  configure(enabled,volume){this.enabled=!!enabled;this.volume=clamp(volume);try{localStorage.setItem('sl_audio_v1',JSON.stringify({enabled:this.enabled,volume:this.volume}));}catch{}this.applyVolume();if(!this.enabled)this.stopAll();else if(!this.volume)this.stopAircraft(false);}
   applyVolume(){if(this.master)this.master.gain.setTargetAtTime(this.enabled?this.volume*.55:0,this.ctx.currentTime,.02);}
   async unlock(){try{if(!this.ctx){const C=globalThis.AudioContext||globalThis.webkitAudioContext;if(!C)return false;this.ctx=new C();const c=this.ctx;this.master=c.createGain();this.master.gain.value=this.enabled?this.volume*.55:0;const limiter=c.createDynamicsCompressor();limiter.threshold.value=-19;limiter.knee.value=14;limiter.ratio.value=12;limiter.attack.value=.003;limiter.release.value=.18;this.master.connect(limiter).connect(c.destination);this.reverb=c.createConvolver();const ir=c.createBuffer(2,Math.ceil(c.sampleRate*.37),c.sampleRate);for(let ch=0;ch<2;ch++){const a=ir.getChannelData(ch),r=rand(1105+ch*71);for(let i=0;i<a.length;i++)a[i]=r()*Math.pow(1-i/a.length,3)*.21;}this.reverb.buffer=ir;const wet=c.createGain();wet.gain.value=.18;this.reverb.connect(wet).connect(this.master);
       const bytes=Uint8Array.from(atob(HELLO_MP3),v=>v.charCodeAt(0));
@@ -293,7 +332,7 @@ export class GameAudio {
   }
   engineBank(row,inside){
     const banks=this.engineBanks;if(!banks)return null;
-    if((row.fireEngine||row.assetModel==='fire-engine'||row.assetModel==='service-truck'||row.assetModel==='boxy-off-roader'||row.assetModel==='construction-excavator')&&banks.truck)return banks.truck;
+    if((row.fireEngine||row.assetModel==='fire-engine'||row.assetModel==='service-truck'||row.assetModel==='road-truck'||row.assetModel==='boxy-off-roader'||row.assetModel==='construction-excavator')&&banks.truck)return banks.truck;
     if(row.assetModel==='muscle-coupe'&&banks.muscle)return banks.muscle;
     return (inside?(banks.inside||banks.outside||banks.driving):(banks.outside||banks.inside||banks.driving))||banks.muscle||banks.truck;
   }
@@ -302,7 +341,8 @@ export class GameAudio {
     filter.type='lowpass';filter.frequency.value=inside?2900:8500;filter.Q.value=.4;level.gain.value=0;
     filter.connect(level);
     if(panner){
-      panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=5;panner.maxDistance=75;panner.rolloffFactor=.8;
+      if(bank.flight){panner.panningModel='equalpower';panner.rolloffFactor=0;}
+      else{panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=5;panner.maxDistance=75;panner.rolloffFactor=.8;}
       level.connect(panner);panner.connect(this.master);
     }else level.connect(this.master);
     const voice={bank,spatial,inside,filter,level,panner,nodes:[filter,level,...(panner?[panner]:[])],recordings:[],sources:[],last:-Infinity};
@@ -310,11 +350,11 @@ export class GameAudio {
       const source=c.createBufferSource(),gain=c.createGain();source.buffer=buffer;source.loop=true;gain.gain.value=0;
       source.connect(gain);gain.connect(output);voice.nodes.push(source,gain);voice.sources.push(source);
       // Different phase for neighbouring cars sharing the decoded buffer.
-      source.start(0,spatial?(buffer.duration*.17*(this.variant++%5))%buffer.duration:0);return {source,gain};
+      source.start(0,spatial&&!bank.flight?(buffer.duration*.17*(this.variant++%5))%buffer.duration:0);return {source,gain};
     };
     try{
       voice.recordings=bank.buffers.map(buffer=>loop(buffer,filter));
-      if(this.tyreRecording)voice.tyre=loop(this.tyreRecording,filter);
+      if(this.tyreRecording&&!bank.flight)voice.tyre=loop(this.tyreRecording,filter);
       return voice;
     }catch(error){this.disposeEngineVoice(voice,false);throw error;}
   }
@@ -381,6 +421,81 @@ export class GameAudio {
       if(!this.engineNodes){this.engineNodes=this.createEngineVoice(bank,false,inside);this.engineNodes.identity=identity;}
       this.updateEngineVoice(this.engineNodes,row,throttle);
     }catch(error){this.audioError=String(error?.message||error).slice(0,120);this.stopEngine();}
+  }
+  // Aircraft carry their own two-layer voices. Car LOD, tyre recordings
+  // and a busy intersection must never silence the pilot or a fly-by.
+  aircraft(rows,eye,own=null,first=false){
+    const c=this.ctx;
+    if(!this.enabled||!this.volume||!c||c.state!=='running'){this.stopAircraft(false);return;}
+    if(!rows?.length||!eye?.every(Number.isFinite)){this.stopAircraft();return;}
+    const voices=this.aircraftNodes??=new Map();
+    for(const kind of ['helicopter','plane']){
+      const row=rows.find(v=>v?.kind===kind&&v.driverSlot!=null&&v.position?.length===3&&
+        v.position.every(Number.isFinite)&&Number.isFinite(v.power));
+      const heli=kind==='helicopter',range=heli?155:130,local=row?.id===own;
+      const p=row?.position,dx=p?p[0]-eye[0]:0,dy=p?p[1]+(heli?2.7:1.2)-eye[1]:0,dz=p?p[2]-eye[2]:0;
+      const distance=local?0:Math.hypot(dx,dy,dz);
+      let voice=voices.get(kind);
+      const audible=row&&distance<range+(voice?5:0);
+      if(voice&&(!audible||voice.spatial===local)){
+        this.disposeEngineVoice(voice,!audible);voices.delete(kind);voice=null;
+      }
+      if(!audible)continue;
+      try{
+        if(!voice){
+          const banks=this.flightBanks??=new Map();
+          if(!banks.has(kind))banks.set(kind,flightBank(c,heli));
+          voice=this.createEngineVoice(banks.get(kind),!local,local&&first);
+          voices.set(kind,voice);
+        }
+        const now=c.currentTime,dt=now-voice.last,inside=local&&first;
+        const smooth=(param,value,time=.07)=>param.setTargetAtTime(value,now,time);
+        const speed=row.speed||0,climb=row.climb||0,power=clamp(row.power);
+        const load=heli?clamp(.14+(!row.grounded?.33:0)+Math.abs(speed)/55+climb/17):
+          clamp((power-.39)/.59+climb/24);
+        let doppler=1;
+        if(!local){
+          const pan=voice.panner,y=eye[1]+dy;
+          if(pan?.positionX){
+            if(voice.last===-Infinity){pan.positionX.value=p[0];pan.positionY.value=y;pan.positionZ.value=p[2];}
+            else{smooth(pan.positionX,p[0],.035);smooth(pan.positionY,y,.035);smooth(pan.positionZ,p[2],.035);}
+          }else pan?.setPosition(p[0],y,p[2]);
+          // Project server velocity onto the listener ray to avoid pitch
+          // wobble when position snapshots arrive at uneven intervals.
+          const yaw=row.yaw||0;
+          let radial=climb*dy-speed*(Math.sin(yaw)*dx+Math.cos(yaw)*dz);
+          if(dt>.02&&dt<.5){
+            const vx=eye[0]-voice.x,vy=eye[1]-voice.y,vz=eye[2]-voice.z;
+            if(Math.hypot(vx,vy,vz)<55*dt)radial-=(vx*dx+vy*dy+vz*dz)/dt;
+          }
+          voice.x=eye[0];voice.y=eye[1];voice.z=eye[2];
+          doppler=343/(343+Math.max(-55,Math.min(55,radial/Math.max(1,distance))));
+        }
+        const [rotor,motor]=voice.recordings;
+        const rpm=Math.max(.16,power),drive=heli?.41+.48*power+.12*load:rpm;
+        if(voice.last===-Infinity){
+          rotor.source.playbackRate.value=rpm*doppler;
+          motor.source.playbackRate.value=drive*doppler;
+        }else{
+          smooth(rotor.source.playbackRate,rpm*doppler,.085);
+          smooth(motor.source.playbackRate,drive*doppler,.085);
+        }
+        smooth(rotor.gain.gain,(.11+.69*power)*(.61+.51*load));
+        smooth(motor.gain.gain,heli?.43+.39*load:.32+.47*load);
+        smooth(voice.filter.frequency,inside?1360+load*950:6100-4200*clamp(distance/range),.11);
+        const gain=local?(inside?.82:1):1.24*clamp((range-distance)/30)/(1+distance/26);
+        smooth(voice.level.gain,gain,.042);
+        voice.last=now;
+      }catch(error){
+        this.disposeEngineVoice(voice,false);voices.delete(kind);
+        this.audioError=String(error?.message||error).slice(0,120);
+      }
+    }
+  }
+  stopAircraft(fade=true){
+    if(!this.aircraftNodes?.size)return;
+    for(const voice of this.aircraftNodes.values())this.disposeEngineVoice(voice,fade);
+    this.aircraftNodes.clear();
   }
   // Sirens and ordinary horns have independent sources. Both stay
   // audible when a car is outside the engine mixing budget.
@@ -521,7 +636,7 @@ export class GameAudio {
   }
   stopEngine(fade=true){const voice=this.engineNodes;this.engineNodes=null;this.disposeEngineVoice(voice,fade);}
   stopTraffic(fade=true){
-    this.stopTrafficEngines(fade);
+    this.stopAircraft(fade);this.stopTrafficEngines(fade);
     for(const voice of this.sirenNodes?.values()||[])this.disposeEngineVoice(voice,fade);
     this.sirenNodes?.clear();
     for(const voice of this.pumpNodes?.values()||[])this.disposeEngineVoice(voice,fade);

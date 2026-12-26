@@ -294,7 +294,10 @@ function pineSkirt(){
 export function villageTreeParts(row){
  const [b,s]=row.bounds,x=b[0]+s[0]/2,z=b[2]+s[2]/2,h=row.height,rad=s[0]/2,r=seeded(hash(row.id)),parts=[];
  const add=(type,p,size,angle=0,tint=1,axis=null)=>parts.push({type,p:[p[0],p[1]+b[1],p[2]],s:size,a:angle,tint,axis});
- if(row.hp<=0){add('stump',[x,.21,z],[rad,.42,rad]);return parts;}
+ if(row.hp<=0){
+  if(!row.clearStump)add('stump',[x,.21,z],[rad,.42,rad]);
+  return parts;
+ }
  const tint=.77+.22*r(),leafTint=tint*(.76+.24*row.hp/100),lean=(r()-.5)*.38;
  add('trunk',[x,h*.355,z],[rad,h*.71,rad],r()*6.28,.86+.14*r());
  for(let j=0;j<4;j++){
@@ -358,7 +361,7 @@ export class VillageForest{
    const old=this.rows.get(row.id);
    this.transition(row);
    this.rows.set(row.id,row);
-   if(old?.hp!==row.hp)dirty.add(this.tileKey(row));
+   if(old?.hp!==row.hp||old?.clearStump!==row.clearStump)dirty.add(this.tileKey(row));
   }
   this.key=null;
   for(const key of dirty){
@@ -367,7 +370,7 @@ export class VillageForest{
   }
  }
  set(rows){
-  const key=rows.map(r=>r.id+':'+r.hp+':'+r.variant+':'+r.height+':'+r.bounds.flat().join(',')+':'+(r.fallAt??r.fallYaw??'')).join('|');if(key===this.key)return;this.key=key;
+  const key=rows.map(r=>r.id+':'+r.hp+':'+Number(!!r.clearStump)+':'+r.variant+':'+r.height+':'+r.bounds.flat().join(',')+':'+(r.fallAt??r.fallYaw??'')).join('|');if(key===this.key)return;this.key=key;
   const tiles=new Map(),next=new Map();
   for(const row of rows){
    this.transition(row);
@@ -380,7 +383,7 @@ export class VillageForest{
   for(const [k,group] of tiles)this.setTile(k,group);
  }
  setTile(k,rows){
-  const tileKey=rows.map(r=>JSON.stringify([r.id,r.hp,r.variant,r.height,r.bounds])).join('|'),old=this.tiles.get(k);
+  const tileKey=rows.map(r=>JSON.stringify([r.id,r.hp,!!r.clearStump,r.variant,r.height,r.bounds])).join('|'),old=this.tiles.get(k);
   if(old?.key===tileKey)return;
   if(old)for(const m of old.meshes){m.removeFromParent();m.dispose();}
   const meshes=this.instances(rows,this.root);

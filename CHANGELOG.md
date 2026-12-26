@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.22
+
+- Dispatch the existing patrols for measured speeding and confirmed violent incidents. Add NPC traffic stops, an officer on foot, temporary custody at the station and an individual status display with touch support.
+- Continue construction at the original multi-storey site. Two NPCs supply the south facade and roof in eleven saved stages, supported by an animated concrete mixer and mobile crane. Keep the entrance, stair tower and player excavator accessible.
+- Clear tree stumps from town plots, access roads and player foundations, including existing saves. Preserve tree slots, falling animations and normal woodland regrowth.
+- Replace the maintenance SUV with a two-axle orange road truck. Add suspension, rotating wheels, cab seats, amber beacons, a gravel bed and a folding hydraulic backhoe. Keep the existing crew, cones, traffic stops and recovery lifecycle.
+- Stage deep asphalt repairs from a reachable verge. Check stabilizers, the arm sweep and the occupied crater, then stow the boom before the mechanics leave the cab. Show shovel and tamper work, including at sites that only allow manual repairs.
+- Connect the military gate and yard to Hotel Road with a wider, signed approach. Reserve the driving lanes against workshop, taxi and new player placement and provide an alternate southern alignment for older saves.
+- Add spatial rotor, turbine and propeller audio. Support an automatic, steerable parachute when a pilot exits in flight, with shared motion, inflated canopy, harness, landing checks and camera restoration.
+- Exercise service routing, equipment clearance, saved roads, both aircraft, multi-client descent, Web Audio and WebGL rendering in regression tests.
+
 ## 0.16.21
 
 - Two autonomous villagers expand the southern edge of the village. They fell trees, carry timber, pave connected streets, build homes and tend vegetable and flower beds. Work requires a builder on site.

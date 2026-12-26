@@ -1,4 +1,5 @@
 import {TownGrowthView} from './town_growth.js';
+import {ConstructionWorkView} from './construction_work.js';
 import {TownStreets,withTownStreets} from './town_streets.js';
 import {CoastView} from './flight.js';
 import * as THREE from 'three';
@@ -23,6 +24,7 @@ import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHA
 import {prepareRealistic} from './realistic_character.js';
 import {NpcGaitClient} from './npc_gait_client.js';
 import {builderAction,applyBuilderPose,stowBuilderTool} from './builder_pose.js';
+import {applyParachute,clearParachute} from './parachute.js';
 import {applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 // Display-only seat transfer. The multiplayer capsule has already changed
@@ -679,6 +681,7 @@ export class FreeWorldView{
   this.footprints=new SnowFootprints(this.scene);
   this.blastMarks=new BlastMarks(this.scene);
   this.townGrowth=new TownGrowthView(this.scene);this.townStreets=new TownStreets(this.scene);
+  this.constructionWork=new ConstructionWorkView(this.scene);
   this.roadWorks=new RoadWorks(this.scene,this.blastMarks,(x,z)=>this.weather.surfaceHeight(x,z));
   this.houseFires=new HouseFires(this.scene);
   this.buildingRuins=new Map();
@@ -887,6 +890,13 @@ export class FreeWorldView{
    model.exterior.count=collapsed?model.apronCount:model.exterior.instanceMatrix.count;
   }
  }
+ syncConstructionWork(state=this.constructionWork.state){
+  const site=this.village.constructionRow;
+  if(!state||!site?.workParts||!site.equipment){this.constructionWork.clear();return;}
+  const intact=site.parts.find(p=>p.asset==='construction-frame')?.hp>0;
+  this.constructionWork.sync({...state,origin:site.bounds[0],bounds:site.bounds,
+   parts:intact?site.workParts:[],equipment:site.equipment,active:intact&&state.active});
+ }
  syncTownGrowth(rows,roads){
   this.nature.updateTrails(rows);
   this.townGrowth.sync(rows);
@@ -1012,6 +1022,7 @@ export class FreeWorldView{
    this.coast.sites.userData.animate(now/1000);
   }
   this.townGrowth.update(player,now,view.radius,weather);
+  this.constructionWork.update(player,now,view.radius,weather);
   this.townStreets.update(player,now,view.radius,weather);
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;
@@ -1165,10 +1176,17 @@ export class FreeWorldView{
    const now=performance.now();
    if(a.hitSeq>0&&Number.isInteger(p.hitSeq)&&p.hitSeq<a.hitSeq&&!p.dead)continue;
    if(p.seat?.id!==a.target?.seat?.id||p.seat?.slot!==a.target?.seat?.slot)a.poseAt=-Infinity;
+   if(p.slot>=0&&!!p.parachute!==!!a.target?.parachute){
+    a.poseAt=-Infinity;
+    if(!p.parachute)clearParachute(a.g);
+   }
    if(p.slot<0){
     npcSeatChange(a,p,now);
-    if(p.builderRole&&p.activity!==a.target?.activity)a.poseAt=-Infinity;
-    if(p.builderRole&&(p.dead||p.medicalState||p.vehicleDownRemaining>0||p.hitSeq>(a.hitSeq||0)))stowBuilderTool(a.g);
+    if(p.builderRole||p.maintenanceRole){
+     const changed=p.activity!==a.target?.activity||p.roadRepair!==a.target?.roadRepair;
+     if(changed)a.poseAt=-Infinity;
+     if(changed||p.dead||p.medicalState||p.vehicleDownRemaining>0||p.hitSeq>(a.hitSeq||0))stowBuilderTool(a.g);
+    }
     if(p.activity!==a.target?.activity&&(homeActivity(p.activity)||homeActivity(a.target?.activity)))a.poseAt=-Infinity;
    }
    if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){
@@ -1183,7 +1201,7 @@ export class FreeWorldView{
     a.swing={kind:p.melee,seq:p.meleeSeq,at:now-p.meleeAge*1000};a.poseAt=-Infinity;
    }
    if(p.dead){
-    if(a.deadSince===undefined){syncHomeDetails(a.g,null);clearRoomAvatarProps(a.g);resetRoomAvatarPose(a.g);}
+    if(a.deadSince===undefined){syncHomeDetails(a.g,null);clearParachute(a.g);clearRoomAvatarProps(a.g);resetRoomAvatarPose(a.g);}
     a.deadSince=Math.min(a.deadSince??Infinity,now-Math.max(0,p.deadAge||0)*1000);
     a.target=p;continue;
    }
@@ -1252,7 +1270,7 @@ export class FreeWorldView{
  peerVisible(a,visible){
   const g=a.g;g.visible=visible;
   if(visible){if(g.parent!==this.scene){this.scene.add(g);a.poseAt=-Infinity;}}
-  else if(g.parent===this.scene){g.removeFromParent();a.poseElapsed=0;}
+  else if(g.parent===this.scene){stowBuilderTool(g);g.removeFromParent();a.poseElapsed=0;}
  }
  peerShadow(a,distance){
   const g=a.g,shadow=distance<this.performance.shadowActorRadius,
@@ -1264,7 +1282,7 @@ export class FreeWorldView{
   if(kind==='punch')this.rightPunch=!this.rightPunch;
   this.swing={kind,at:performance.now()};
  }
- step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[],transfer=null,inVehicle=false){
+ step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[],transfer=null,inVehicle=false,parachute=null){
   this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
   this.bloodPools?.step(dt,this.terrain);
   this.blastFires?.step(player);
@@ -1277,7 +1295,7 @@ export class FreeWorldView{
   const prints=this.footprints;
   if(prints?.begin(dt,this.weather.state,this.terrain,this.weather.shelter,this.weather)){
    prints.mesh.material.color.setScalar(.06+.94*(1-(this.trafficNight||0)));
-   if(profile&&!seat&&!transfer&&!inVehicle&&!player.jumpTime&&!this.weather.state.sheltered)
+   if(profile&&!seat&&!transfer&&!inVehicle&&!parachute&&!player.jumpTime&&!this.weather.state.sheltered)
     prints.walk('local',player,player.yaw,player.stance);
   }
   for(const {row,size} of this.models.physicsModels()){const a=row.rotation*Math.PI/360;this.models.drawBody(row.id,{p:[row.x,row.y+Math.max(.015,size[1]*row.extent)/2,row.z],q:[0,Math.sin(a),0,Math.cos(a)]},row.hp);}
@@ -1396,7 +1414,7 @@ export class FreeWorldView{
    }
    const seatBlend=a.seatTransfer?npcSeatBlend(a,now):null;
    if(seatBlend!==null)moving=false;
-   if(prints?.active&&!pushed&&seatBlend===null&&distance<22&&!p.vehicle&&!p.seat&&!p.jumpTime&&!p.medicalInCar&&p.activity!=='evade')
+   if(prints?.active&&!pushed&&seatBlend===null&&distance<22&&!p.vehicle&&!p.seat&&!p.parachute&&!p.jumpTime&&!p.medicalInCar&&p.activity!=='evade')
     prints.walk(a,g.position,g.rotation.y,p.stance);
    const hitAge=a.hitAt===undefined||a.hitAt>now?Infinity:(now-a.hitAt)/1000;
    const interval=hitAge<.55&&distance<65?1/30:distance<12?(p.slot<0?Math.max(1/30,this.performance.nearPose):this.performance.nearPose):distance<this.performance.npcHighRadius?1/30:.10;
@@ -1406,6 +1424,13 @@ export class FreeWorldView{
    if(!poseAllowed(p)){this.peerShadow(a,distance);continue;}
    const poseStart=performance.now();
    animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
+   if(p.slot>=0&&p.parachute){
+    resetRoomAvatarPose(g);animateCharacter(g,animationDt,false,'walk');
+    applyParachute(g,p.parachute,now);
+    if(g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,null);
+    syncAvatarWounds(g,p.wounds);this.peerShadow(a,distance);
+    continue;
+   }
    const reaction={age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0,
     strength:p.hitStrength,wound:hitAge<.55?hitReaction(p):null};
    const seated=furniturePose(p.seat||a.seatTransfer?.anchor);
@@ -1413,8 +1438,8 @@ export class FreeWorldView{
    const lookYaw=p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0;
    const atHome=p.slot<0&&homeActivity(p.activity);
    const doActivity=p.slot<0&&seatBlend===null&&(!seated||atHome)&&!p.weapon&&!swing&&hitAge>=.55;
-   const work=p.builderRole&&builderAction(p,moving,doActivity&&!pushed,distance);
-   const activeActivity=doActivity&&(!moving&&(atHome||['visit','browse','cafe','talk','purchase','checkout','barista','repair'].includes(p.activity))||(g.userData.villageActivityWeight||0)>=.001);
+   const work=(p.builderRole||p.maintenanceRole)&&builderAction(p,moving,doActivity&&!pushed,distance);
+   const activeActivity=!work&&doActivity&&(!moving&&(atHome||['visit','browse','cafe','talk','purchase','checkout','barista','repair'].includes(p.activity))||(g.userData.villageActivityWeight||0)>=.001);
    // Ordinary walking stays on the much smaller gait-only worker packet.
    // Send a skeleton hierarchy only for actual interactions or injuries.
    const complex=!!(swing||seated||p.weapon||hitAge<.55||reaction.legs.length||activeActivity);
@@ -1439,12 +1464,12 @@ export class FreeWorldView{
     if(seated||p.weapon)applyRoomAvatarPose(g,seated,seated?null:p.weapon,lookYaw);
     applyVillageNpcReaction(g,reaction);
     if(p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
-    if(doActivity)applyVillageActivity(g,p.activity,moving,animationDt,seated);
+    if(doActivity&&!work)applyVillageActivity(g,p.activity,moving,animationDt,seated);
     if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
    }
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
    if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
-   if(p.builderRole)applyBuilderPose(g,work,now*.001+Math.abs(p.slot)*.417);
+   if(p.builderRole||p.maintenanceRole)applyBuilderPose(g,work,now*.001+Math.abs(p.slot)*.417,!!p.maintenanceRole);
    if(atHome||g.userData.spoon?.visible||g.userData.homeFace)syncHomeDetails(g,doActivity&&!moving?p.activity:null,seated);
    if(seated&&g.userData.nameTag)g.userData.nameTag.position.y=seated.kind==='lie'?1.22:(p.seat?.eye??1.20)+.54;
    if(ambient)applyHumanPose(g,animationDt,moving,p.slot,player);
@@ -1457,6 +1482,7 @@ export class FreeWorldView{
   this.poseStats={updated:poseCount,deferred:poseDeferred,ms:poseMs,budget:poseBudget};
   const car=transfer&&profile&&this.traffic.cars.get(transfer.id);
   const cabin=car&&cabinPose(car,transfer,player);
+  if(this.local&&(!third||!profile||!parachute||cabin))clearParachute(this.local);
   if(cabin){
    if(!this.local)this.local=this.avatar(profile);
    const g=this.local;
@@ -1471,6 +1497,13 @@ export class FreeWorldView{
    if(seat?.position)this.local.position.fromArray(seat.position);
    else this.local.position.set(player.x,player.y,player.z);
    this.local.rotation.y=seat?.yaw??player.yaw;
+   if(parachute){
+    resetRoomAvatarPose(this.local);animateCharacter(this.local,dt,false,'walk');
+    applyParachute(this.local,parachute,now);
+    if(this.local.userData.roomAvatarProps?.size)updateRoomAvatarProp(this.local,models,null);
+    syncAvatarWounds(this.local,wounds);
+    return;
+   }
    const stride=!seat&&moving&&!player.jumpTime&&this.weather?this.weather.footing(player.stance):1;
    resetRoomAvatarPose(this.local);animateCharacter(this.local,dt*stride,!seat&&moving,player.stance);
    if(!seat)applyJumpPose(this.local,player.jumpTime,weapon);
@@ -1502,6 +1535,7 @@ export class FreeWorldView{
   this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
   this.policeStation?.clear();
   this.townGrowth.clear();this.townStreets.clear();this.nature.townLots=null;
+  this.constructionWork.clear();
   this.coast?.dispose();this.coast=null;
   this.fireStation?.clear();
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();

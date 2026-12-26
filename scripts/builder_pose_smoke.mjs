@@ -9,7 +9,7 @@ import {createCharacter,DEFAULT_CHARACTER,disposeCharacter} from '../web/engine/
 import {point,resetRoomAvatarPose,roomRig} from '../web/engine/avatar_room_pose.js';
 import {stabilizePatrolClip} from '../web/engine/realistic_character.js';
 import {builderAction,applyBuilderPose,stowBuilderTool} from '../web/engine/builder_pose.js';
-import {selectDetailedActors,WORLD_PERFORMANCE_PROFILES} from '../web/engine/free_world.js';
+import {FreeWorldView,selectDetailedActors,WORLD_PERFORMANCE_PROFILES} from '../web/engine/free_world.js';
 
 const chopping={slot:-101,builderRole:'builder',activity:'chop'};
 assert.equal(builderAction(chopping,false,true,8),'chop');
@@ -19,6 +19,14 @@ assert.equal(builderAction(chopping,false,false,8),null,'hit reaction takes prec
 assert.equal(builderAction(chopping,false,true,75),null);
 for(const field of [{dead:true},{medicalState:'loading'},{seat:{}},{weapon:'rifle'},{builderRole:null},{activity:'buildWalk'}])
  assert.equal(builderAction({...chopping,...field},false,true,8),null);
+const lead={slot:-620,maintenanceRole:'lead',activity:'repair',roadRepair:true};
+assert.equal(builderAction(lead,false,true,8),'shovel');
+assert.equal(builderAction({...lead,maintenanceRole:'helper'},false,true,8),'pave');
+for(const field of [{roadRepair:false},{activity:'evade'},{dead:true},{vehicle:'car-12'},{medicalState:'loading'},{maintenanceRole:null}])
+ assert.equal(builderAction({...lead,...field},false,true,8),null);
+assert.equal(builderAction(lead,true,true,8),null);
+assert.equal(builderAction(lead,false,false,8),null);
+assert.equal(builderAction(lead,false,true,46),null);
 
 const residents=Array.from({length:41},(_,i)=>({target:{slot:-100-i,position:[i,0,0]}}));
 const crew=['maintenanceRole','maintenanceRole','builderRole','builderRole'].map((role,i)=>({
@@ -31,7 +39,7 @@ for(const profile of WORLD_PERFORMANCE_PROFILES){
 }
 console.log('Builder tasks, injury priority and separate bounded crew visibility passed');
 
-async function checkRig(file){
+async function checkRig(file,mechanic=null){
  const bytes=readFileSync(join(process.argv[2],file));
  const {scene:model,animations}=await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length),'');
  const mixer=new THREE.AnimationMixer(model);
@@ -48,12 +56,13 @@ async function checkRig(file){
  root.userData.realistic={model,pivot,mixer,height:1.77};
  const rig=roomRig(root),feet=[rig.LeftFoot,rig.RightFoot].map(foot=>point(root,foot));
  const base=Object.values(rig).map(node=>[node,node.position.clone(),node.quaternion.clone()]);
- for(const activity of ['chop','hammer','plant','pave','haul']){
+ const actions=mechanic?[builderAction(mechanic,false,true,8)]:['chop','hammer','plant','pave','haul'];
+ for(const activity of actions){
   const grips=activity==='chop'?[[0,-.085],[0,.089]]:activity==='pave'?[[-.173,0],[.173,0]]:
-   activity==='haul'?[[-.237,-.064],[.237,-.064]]:[null,[0,0]];
+   activity==='haul'?[[-.237,-.064],[.237,-.064]]:activity==='shovel'?[[0,-.307],[0,0]]:[null,[0,0]];
   let low=Infinity,high=-Infinity;
   for(let i=0;i<36;i++){
-   applyBuilderPose(root,activity,i/19);
+   applyBuilderPose(root,activity,i/19,!!mechanic);
    const tool=root.getObjectByName('builder-'+activity);
    assert.ok(tool.visible);
    const y=new THREE.Box3().setFromObject(tool,true).min.y-root.position.y;
@@ -68,18 +77,32 @@ async function checkRig(file){
    resetRoomAvatarPose(root);
    for(const [node,p,q] of base){assert.ok(node.position.equals(p));assert.ok(node.quaternion.equals(q));}
   }
-  if(activity==='plant'||activity==='pave')assert.ok(Math.abs(low)<.015,activity+' reaches the soil');
+  if(['plant','pave','shovel'].includes(activity))assert.ok(Math.abs(low)<.015,activity+' reaches the soil '+low);
   if(activity!=='haul')assert.ok(high-low>.09,activity+' stroke');
  }
  const props=[];root.traverse(o=>{if(o.name.startsWith('builder-'))props.push(o);});
- assert.equal(props.length,6,'one helmet and one mesh per cached tool');
+ assert.equal(props.length,actions.length+1,'one helmet and one mesh per cached tool');
  assert.equal(props.filter(p=>p.visible).length,2);
  stowBuilderTool(root);
- assert.deepEqual(props.filter(p=>p.visible).map(p=>p.name),['builder-helmet']);
+ assert.deepEqual(props.filter(p=>p.visible).map(p=>p.name),mechanic?[]:['builder-helmet']);
+ if(mechanic){
+  applyBuilderPose(root,actions[0],0,true);
+  assert.equal(props.filter(p=>p.visible).length,2,'resume after an interruption');
+  const scene=new THREE.Scene(),actor={g:root};
+  scene.add(root);
+  FreeWorldView.prototype.peerVisible.call({scene},actor,false);
+  assert.ok(props.every(p=>!p.visible),'culling stows the entire road kit');
+  FreeWorldView.prototype.peerVisible.call({scene},actor,true);
+  resetRoomAvatarPose(root);
+  applyBuilderPose(root,actions[0],.7,true);
+  assert.equal(props.filter(p=>p.visible).length,2,'re-entering view reuses the kit');
+  applyBuilderPose(root,null,0,true);
+  assert.ok(props.every(p=>!p.visible),'no road tools after returning to the cab');
+ }
  let released=0;
  for(const p of props)p.geometry.addEventListener('dispose',()=>released++);
  disposeCharacter(root);
- assert.equal(released,6,'helmet and all tools released with the actor');
+ assert.equal(released,props.length,'helmet and all tools released with the actor');
  console.log(file,'grip, stance, stroke, restoration and cleanup passed');
 }
 
@@ -88,4 +111,6 @@ if(process.argv[2]){
  globalThis.createImageBitmap=async()=>({width:1,height:1,close(){}});
  globalThis.Image=class{set src(value){this.height=1;queueMicrotask(()=>this.onload?.());}};
  for(const file of ['leo_smart.glb','emma_casual.glb'])await checkRig(file);
+ await checkRig('noah_smart.glb',lead);
+ await checkRig('luca_smart.glb',{...lead,slot:-621,maintenanceRole:'helper'});
 }

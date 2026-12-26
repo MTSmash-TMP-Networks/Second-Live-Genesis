@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from free_world import FreeWorld, CRATER_QUIET
+from free_traffic import local_point, vehicle_dimensions
 from game_accounts import DEFAULT_AVATAR
 from village_maintenance import WORK_SECONDS, FootSnapshotPreparation, navigation_snapshot, solve_foot_snapshot
 
@@ -29,6 +30,94 @@ class CraterCrewTests(unittest.TestCase):
         for n in self.van.members:
             if n in self.world.village.npcs:
                 self.crew.step(n,self.now,.1)
+
+    def digging(self):
+        self.world.blast_ground([0.,0.,106.])
+        self.now+=CRATER_QUIET
+        for _ in range(250):
+            self.step()
+            if self.van.car.get('maintenanceDig',{}).get('progress',0.)>.32:return
+        self.fail(self.crew.snapshot())
+
+    def test_truck_excavates_then_folds_before_finishing_by_hand(self):
+        w=self.world;c=self.van.car
+        crawler=next((v for v in w.traffic.cars.values() if v.get('constructionMachine')),None)
+        if crawler:parked=crawler['position'][:]
+        self.digging()
+        self.assertEqual(vehicle_dimensions(c),(2.2,2.85,5.6))
+        self.assertTrue(self.van.aboard())
+        self.assertEqual(self.crew.snapshot()['phase'],'excavating')
+        site=self.crew.road_work(self.now)
+        self.assertEqual(site['surface'],'asphalt')
+        self.assertTrue(c['parked'] and c['brake'] and not c['speed'])
+        row=next(r for r in w.traffic.snapshot(w.players) if r['id']==c['id'])
+        dig=row['maintenanceDig']
+        self.assertEqual(row['passengerSlot'],-621)
+        self.assertTrue(4.5<=dig['z']<=6.4)
+        x,_,z=local_point(c['position'],c['yaw'],dig['x'],dig['z'])
+        self.assertLess(math.hypot(x-site['x'],z-site['z']),site['radius'])
+        self.assertAlmostEqual(dig['y']+c['position'][1],w.terrain.height(x,z),places=2)
+        # Stand between the tailgate and the crater but outside the old
+        # roadwork radius. The arm must stop even when the hole is empty.
+        self.witness['position']=local_point(c['position'],c['yaw'],0.,3.55)
+        self.assertTrue(w.crater_clear(site['id']))
+        for _ in range(15):self.step()
+        self.assertEqual(self.crew.snapshot()['phase'],'waiting')
+        self.assertEqual(c['maintenanceDig'],dig)
+        self.witness['position']=[90.,0.,90.]
+        last=0.;roles=set()
+        for _ in range(700):
+            self.step()
+            status=self.crew.snapshot()
+            if status.get('crater'):
+                self.assertGreaterEqual(status['aggregate'],last)
+                last=status['aggregate']
+            if not self.van.aboard():
+                self.assertNotIn('maintenanceDig',c)
+                if any(n.get('roadRepair') for n in self.van.members):
+                    roles.update(r['maintenanceRole'] for r in w.village.snapshot() if r.get('roadRepair'))
+            if self.van.phase=='idle':break
+        self.assertEqual(roles,{'lead','helper'})
+        self.assertGreater(last,.95)
+        self.assertEqual(self.van.phase,'idle')
+        self.assertTrue(self.van.aboard())
+        self.assertFalse(w.ground_blasts['marks'])
+        if crawler:self.assertEqual(crawler['position'],parked)
+
+    def test_shallow_patch_skips_digger_but_keeps_closure(self):
+        w=self.world
+        w.blast_ground([0.,1.15,106.])
+        site,=w.crater_jobs()
+        self.assertTrue(0<site['depth']<35)
+        self.now+=CRATER_QUIET
+        closed=False
+        for _ in range(500):
+            self.step()
+            self.assertNotIn('maintenanceDig',self.van.car)
+            self.assertNotEqual(self.van.phase,'excavating')
+            closed|=self.crew.road_work(self.now)==site
+            if not list(w.crater_jobs()):break
+        self.assertTrue(closed)
+        self.assertFalse(list(w.crater_jobs()))
+
+    def test_blast_and_disablement_clear_live_boom(self):
+        self.digging()
+        w=self.world
+        w.blast_ground([0.,w.terrain.height(0.,106.),106.])
+        self.step()
+        self.assertNotIn('maintenanceDig',self.van.car)
+        self.assertIsNone(self.crew.road_work(self.now))
+        self.assertTrue(all(j['ready']>self.now for j in w.crater_jobs()))
+        self.assertTrue(self.van.aboard())
+        for _ in range(500):
+            self.step()
+            if self.van.car.get('maintenanceDig'):break
+        self.assertIn('maintenanceDig',self.van.car)
+        self.van.car.update(hp=0)
+        self.step()
+        self.assertNotIn('maintenanceDig',self.van.car)
+        self.assertEqual(self.van.phase,'recovery')
+        self.assertTrue(w.ground_blasts['marks'])
 
     def test_asphalt_crew_drives_walks_repairs_and_returns(self):
         w=self.world

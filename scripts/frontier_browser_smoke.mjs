@@ -20,6 +20,7 @@ assert.equal(fixture.status,0,fixture.stderr);
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
  import {FreeWorldView} from './web/engine/free_world.js';
+ import {PredictionSurfaces} from './web/engine/vehicle_prediction.js';
  import {frontierSolids,aircraftBlocks} from './web/engine/flight.js';
  import {terrainHeight,terrainWater} from './web/engine/world_collision_math.js';
  window.start=({doc,visual,points,aircraft,obstacles})=>{
@@ -29,6 +30,12 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
    check(terrainWater(doc,x,z)===water,'water '+x+' '+z);
   }
   check(JSON.stringify(frontierSolids(doc.frontier))===JSON.stringify(obstacles),'collider mismatch');
+  const pavement=new PredictionSurfaces(doc);
+  const gate=doc.frontier.sites.base.parts.find(p=>p[0]==='gate-top');
+  for(const dz of [-1.75,1.75])for(let x=0;x<=41;x+=.5){
+   check(pavement.at(x,gate[3]+dz)==='asphalt','paved base approach');
+  }
+  check(pavement.at(51,122)==='yard','paved military apron');
   const view=new FreeWorldView({deferModels:true});
   view.setTerrain(doc,visual);
   view.coast.sync(aircraft,100);
@@ -74,6 +81,7 @@ try{
  for(const [name,...args] of [
   ['airport',[8,18,-84],[-19,2,-120]],['helicopter',[4,3.8,-111],[12,1.1,-117]],
   ['plane',[-58,3.4,-130],[-66,1.4,-136]],['base',[23,4,121],[48,2,122]],
+  ['turnoff',[.3,2.1,136],[8,1.64,122]],
   ['waterfall',[-124,3,-80],[-148,11,-82]],['bridge',[-14,4,-78],[1,.35,-90]],
   ['estuary',[161,18,-31],[130,1,-65]],['sea',[184,2,25],[269,3,14]]
  ]){
@@ -82,5 +90,5 @@ try{
  }
  await page.evaluate(()=>window.finish());
  assert.deepEqual(errors,[]);
- console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 8 views / both pilots / cleanup');
+ console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 9 views / both pilots / cleanup');
 }finally{await browser.close();}

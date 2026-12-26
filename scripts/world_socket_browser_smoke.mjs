@@ -32,14 +32,16 @@ export async function createHarness(config){
  };
  const freeState={lease:config.lease,life:config.life,vehicle:null,vehicleRole:null,seat:null,revision:-1,blocks:[],scenery:[],peers:[],vehicles:[],lastOK:performance.now(),editing:false};
  const player={x:config.position[0],y:config.position[1],z:config.position[2],yaw:0,pitch:0,vy:0,stance:'walk',eyeHeight:1.65};
- const freeView={syncTownGrowth:(lots,roads)=>roads,traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
+ const freeView={syncConstructionWork:noop,syncTownGrowth:(lots,roads)=>roads,traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
  const document={hidden:false,hasFocus:()=>true,body:{classList:{toggle:noop}}},canPlay=()=>true,lobbyTransition=false,studioOpen=false,scopeZoom=false,worldPreparation=null;
  const FREE_LAYOUT={pollMilliseconds:250,leaseSeconds:20},freeTextureHeaders=()=>({'X-SecondLive-Token':config.token}),freeObstacles=s=>s.obstacles||[],rebuildFreeObstacles=s=>{s.obstacles=[];};
- let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0,equipped=null,footCameraDistance=null;
+ let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0,equipped=null,footCameraDistance=null,stickId=null;
  let clientSnapshotApplyMs=0,clientSnapshotApplyPeakMs=0,clientSnapshotApplyAt=-Infinity;
  const clearControls=noop,updateAmmo=noop,updateWorldStatus=noop,updateFreeUI=noop,freePhasePeak=noop,loadFreeTexture=noop,loadFreeModel=noop,audio={play:noop,stopEngine:noop},keys=new Set(),touchMove=[0,0];
  const weaponIds=['pistol','launcher'],renderer={shot:(weapon,ray)=>remote.push({weapon,ray})};
- const notice={set textContent(value){notices.push({at:performance.now(),value});}},$=()=>notice,location={reload(){errors.push({at:performance.now(),message:'Unexpected session reload'});}};
+ const notice={set textContent(value){notices.push({at:performance.now(),value});}},policeHud={};
+ const $=id=>id.startsWith('police-')?(policeHud[id]??={dataset:{},hidden:true,textContent:''}):notice;
+ const location={reload(){errors.push({at:performance.now(),message:'Unexpected session reload'});}};
  ${walkingFunctions}
  applyFreeSnapshot(freeState,await freeRequest({action:'observe',lease:config.lease,life:config.life,revision:-1}),true);
  return {
@@ -48,9 +50,14 @@ export async function createHarness(config){
    applyFreeSnapshot(freeState,snapshot,reset,true);
    if(reset)remote.length=0;
    return {fires:snapshot.blastFires,ground:freeView.ground,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
-    ack:freeState.hitAck,position:[player.x,player.y,player.z],remote,
+    ack:freeState.hitAck,position:[player.x,player.y,player.z],remote,parachute:freeState.parachute,first,
     peers:freeState.peers,hitWeapon:snapshot.hitWeapon,corrected:snapshot.corrected,
     seat:freeState.seat,houseActions:freeState.houseActions,resident:freeState.npcs.find(n=>n.slot===-100)};
+  },
+  async glide(exit){
+   const command=exit?{action:'vehicle_exit',lease:config.lease,life:freeState.life,revision:freeState.revision}:freeMove(freeState);
+   applyFreeSnapshot(freeState,await freeRequest(command));
+   return {parachute:freeState.parachute,y:player.y,first};
   },
   async furniture(action,id,screen){
    const data={action,id,lease:config.lease,life:freeState.life,revision:freeState.revision};
@@ -452,6 +459,31 @@ try{
  await furniture(1,'furniture',home.tv,home.screen);
  await furniture(1,'stand');
  console.log('Two clients saw the same seated resident, free sofa slot, shared TV and departure.');
+ const pilot=await command('hover');
+ const beforeJump=await observeBoth(true);
+ const flyer=pair=>pair[1].peers.find(p=>p.slot===pilot.slot);
+ assert.equal(flyer(beforeJump).vehicle,'helicopter');
+ const jumped=await page.evaluate(()=>globalThis.walkHarness.glide(true));
+ assert.equal(jumped.y,6);
+ assert.equal(jumped.first,false);
+ assert.equal(jumped.parachute.age,0);
+ for(let i=0;i<14;i++){
+  await command('fire_step',{seconds:.2});
+  const sample=await page.evaluate(()=>globalThis.walkHarness.glide(false));
+  if(i===3){
+   const remote=flyer(await observeBoth(false));
+   assert.ok(sample.parachute.age>.7&&sample.y<6);
+   assert.equal(remote.parachute.age,sample.parachute.age);
+   assert.equal(remote.vehicle,null);
+  }
+  if(!sample.parachute)break;
+ }
+ const landing=await observeBoth(false);
+ assert.equal(landing[0].parachute,null);
+ assert.equal(landing[0].first,true);
+ assert.equal(flyer(landing).parachute,null);
+ assert.ok(landing[0].position[1]<.2);
+ console.log('Both clients saw the in-flight exit, automatic parachute, descent and landing.');
  for(const walker of walkers)await walker.page.evaluate(()=>globalThis.walkHarness.close());
  await peerContext.close();await command('walk_peer_stop');
  console.log('Two-client walking: normal 3.4 m/s motion, delayed 400 ms observe replies, zero false corrections or disconnects and no lost local progress passed.');
