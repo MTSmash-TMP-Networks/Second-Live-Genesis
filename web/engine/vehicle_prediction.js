@@ -162,22 +162,29 @@ function heights(terrain,x,z,yaw,points,pitch=0,roll=0){
  const a=Math.cos(yaw),b=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),cr=Math.cos(roll),sr=Math.sin(roll);
  return points.map(([u,v])=>terrain(x+a*cr*u+b*(sp*sr*u+cp*v),z-b*cr*u+a*(sp*sr*u+cp*v)));
 }
-export function predictionSuspensionStep(c,terrain,p,x,z,yaw,dt,longAcc,latAcc,startYaw,h){
+export function predictionSuspensionStep(c,terrain,p,x,z,yaw,dt,longAcc,latAcc,startYaw,h,surfaces=null){
+ const deck=surfaces?.pavingBounds;
+ const wheelGround=deck&&x>deck[0]-4&&x<deck[2]+4&&z>deck[1]-4&&z<deck[3]+4?
+  (px,pz)=>{
+   const base=terrain(px,pz);
+   for(const [a,b,w,d] of surfaces.paving)if(px>=a&&px<=a+w&&pz>=b&&pz<=b+d)return Math.max(base,.12-RIDE);
+   return base;
+  }:terrain;
  const pts=predictionWheelPoints(c,h),mass=h.mass;
  let pitch=c.pitch||0,roll=c.roll||0;
  if(!c.bodyPhysics){
-  const hh=heights(terrain,p[0],p[2],startYaw,pts),wb=Math.max(.6,(pts[2][1]+pts[3][1]-pts[0][1]-pts[1][1])/2),track=Math.max(.6,(pts[1][0]+pts[3][0]-pts[0][0])/2);
+  const hh=heights(wheelGround,p[0],p[2],startYaw,pts),wb=Math.max(.6,(pts[2][1]+pts[3][1]-pts[0][1]-pts[1][1])/2),track=Math.max(.6,(pts[1][0]+pts[3][0]-pts[0][0])/2);
   pitch=clamp(Math.atan((hh[0]+hh[1]-hh[2]-hh[3])/(2*wb)),-.88,.88);roll=clamp(Math.atan((hh[1]+hh[3]-hh[0]-hh[2])/(2*track)),-.88,.88);
  }
  let vy=c.verticalSpeed||0,pr=c.pitchRate||0,rr=c.rollRate||0,y=p[1],land=0;
- const oldGround=heights(terrain,p[0],p[2],startYaw,pts,pitch,roll),ground=heights(terrain,x,z,yaw,pts,pitch,roll),center=terrain(x,z),oldCenter=terrain(p[0],p[2]);
+ const oldGround=heights(wheelGround,p[0],p[2],startYaw,pts,pitch,roll),ground=heights(wheelGround,x,z,yaw,pts,pitch,roll),center=terrain(x,z),oldCenter=terrain(p[0],p[2]);
  const compression=h.compression,droop=h.droop,omega=2*Math.PI*h.frequency,weights=[h.frontWeight/2,h.frontWeight/2,(1-h.frontWeight)/2,(1-h.frontWeight)/2];
  const zcom=pts.reduce((s,q,i)=>s+weights[i]*q[1],0),xcom=pts.reduce((s,q,i)=>s+weights[i]*q[0],0),[w,bodyH,l]=dimensions(c),ix=mass*(l*l+bodyH*bodyH)/12,iz=mass*(w*w+bodyH*bodyH)/12;
  const count=Math.max(1,Math.ceil(dt/.0125)),step=dt/count,travel=[0,0,0,0],contacts=[false,false,false,false];
  for(let i=0;i<count;i++){
   const t=(i+1)/count;
   let groundNow=oldGround.map((a,j)=>a+(ground[j]-a)*t);
-  if(Math.abs(pitch)+Math.abs(roll)>.12)groundNow=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,startYaw+angle(yaw-startYaw)*t,pts,pitch,roll);
+  if(Math.abs(pitch)+Math.abs(roll)>.12)groundNow=heights(wheelGround,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,startYaw+angle(yaw-startYaw)*t,pts,pitch,roll);
   let fy=-mass*G,tx=0,tz=0,support=0;
   const sp=Math.sin(pitch),cp=Math.cos(pitch),sr=Math.sin(roll),up=Math.max(.35,cp*Math.cos(roll));
   for(let j=0;j<4;j++){
@@ -196,13 +203,13 @@ export function predictionSuspensionStep(c,terrain,p,x,z,yaw,dt,longAcc,latAcc,s
   vy=clamp(vy+fy/mass*step,-22,12);const previousY=y;y+=vy*step;
   pitch=clamp(pitch+pr*step,-.88,.88);roll=clamp(roll+rr*step,-.88,.88);
   if(Math.abs(pitch)>=.88&&pitch*pr>0)pr=0;if(Math.abs(roll)>=.88&&roll*rr>0)rr=0;
-  if(Math.abs(pitch)+Math.abs(roll)>.12)groundNow=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,startYaw+angle(yaw-startYaw)*t,pts,pitch,roll);
+  if(Math.abs(pitch)+Math.abs(roll)>.12)groundNow=heights(wheelGround,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,startYaw+angle(yaw-startYaw)*t,pts,pitch,roll);
   const up2=Math.max(.35,Math.cos(pitch)*Math.cos(roll));
   let floor=Math.max(...pts.map(([wx,wz],j)=>groundNow[j]+(RIDE-compression)*up2-(Math.cos(pitch)*Math.sin(roll)*wx-Math.sin(pitch)*wz)-.035));
   floor=Math.max(floor,oldCenter*(1-t)+center*t+RIDE-.12);
   if(y<floor){land=Math.max(land,Math.max(0,-vy));y=floor;vy=Math.max(0,vy,clamp((floor-previousY)/Math.max(step,1e-6),0,5.5));}
  }
- const finalGround=heights(terrain,x,z,yaw,pts,pitch,roll),up=Math.max(.35,Math.cos(pitch)*Math.cos(roll));
+ const finalGround=heights(wheelGround,x,z,yaw,pts,pitch,roll),up=Math.max(.35,Math.cos(pitch)*Math.cos(roll));
  for(let j=0;j<4;j++){
   const [wx,wz]=pts[j],delta=RIDE+(finalGround[j]-y-(Math.cos(pitch)*Math.sin(roll)*wx-Math.sin(pitch)*wz))/up;
   travel[j]=clamp(delta,-droop,compression);contacts[j]=delta>=-droop&&(contacts[j]||delta>=0);
@@ -218,6 +225,17 @@ export class PredictionSurfaces{
   for(const road of doc?.roads||[]){const width=(road.width||6)/2;for(let i=1;i<road.points.length;i++){segment(road.points[i-1],road.points[i],width+.65,'gravel',1);segment(road.points[i-1],road.points[i],width,'asphalt',6);}}
   for(const path of doc?.paths||[])for(let i=1;i<path.length;i++)segment(path[i-1],path[i],.85,'dirt',2);
   for(const r of rects){const s={street:'street',crosswalk:'street',walk:'paving',path:'path'}[r.kind];if(s)this.rect([r.x-r.w/2,r.z-r.d/2,r.w,r.d],s,s==='paving'?7:HARD.has(s)?5:2);}
+  this.paving=doc?.drivePaving||[];
+  if(this.paving.length){
+   this.pavingBounds=[Infinity,Infinity,-Infinity,-Infinity];
+   for(const rect of this.paving){
+    this.rect(rect,'yard');
+    for(let i=0;i<2;i++){
+     this.pavingBounds[i]=Math.min(this.pavingBounds[i],rect[i]);
+     this.pavingBounds[i+2]=Math.max(this.pavingBounds[i+2],rect[i]+rect[i+2]);
+    }
+   }
+  }
   if(parking?.bounds){const [p,s]=parking.bounds;this.rect([p[0],p[2],s[0],s[2]],'parking',8);}
  }
  add(bounds,row){for(let x=Math.floor(bounds[0]/8);x<=Math.floor(bounds[2]/8);x++)for(let z=Math.floor(bounds[1]/8);z<=Math.floor(bounds[3]/8);z++){const key=x+':'+z,items=this.bins.get(key)||[];items.push(row);this.bins.set(key,items);}}
@@ -322,7 +340,7 @@ export class LocalVehiclePrediction{
    let q=p,actual=yaw;
    for(let i=1;i<=count;i++){
     const fraction=i/count,nextYaw=angle(yaw+angle(angleNext-yaw)*fraction);
-    const [probe,body]=predictionSuspensionStep(c,terrain,q,p[0]+dx*fraction,p[2]+dz*fraction,nextYaw,dt/count,long,lat,actual,h);
+    const [probe,body]=predictionSuspensionStep(c,terrain,q,p[0]+dx*fraction,p[2]+dz*fraction,nextYaw,dt/count,long,lat,actual,h,surfaces);
     const trial={...c,...body,position:probe,yaw:nextYaw};
     const ca=Math.cos(nextYaw),sa=Math.sin(nextYaw),hh=(x,z)=>terrain(probe[0]+ca*x+sa*z,probe[2]-sa*x+ca*z);
     const fl=hh(-a,-b),fr=hh(a,-b),rl=hh(-a,b),rr=hh(a,b),center=terrain(probe[0],probe[2]);

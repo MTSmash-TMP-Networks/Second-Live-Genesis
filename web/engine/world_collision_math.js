@@ -1,4 +1,20 @@
 // Shared exact terrain and prism collision queries; safe in workers.
+// The decoder structurally shares unchanged rows and cell lists. A new
+// packet alone does not imply a different roof or driving corridor.
+export function sameCollisionCell(before,after,key){
+ const old=before.spatial.cells[key],indices=after.spatial.cells[key];
+ if(old!==indices)return false;
+ if(!indices)return true;
+ for(const i of indices){
+  const a=before[i],b=after[i];
+  if(a===b)continue;
+  // bindSceneIndex wraps fixed tree slots anew even on door-only edits.
+  if(a?.kind!=='tree'||b?.kind!=='tree'||a.id!==b.id||a.bounds!==b.bounds||
+     a.collisionInactive!==b.collisionInactive||a.hp!==b.hp)return false;
+ }
+ return true;
+}
+
 export function terrainHeight(doc,x,z){
  if(!doc)return 0;
  const {half:h,step:s,heights:a}=doc,n=Math.round(h*2/s)+1;

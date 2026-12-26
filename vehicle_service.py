@@ -414,12 +414,13 @@ class TowService:
     def load_clear(self,world,c,yaw,parts):
         from free_traffic import local_point,car_bounds,vehicle_solid_intersects,nearby_collision_volume
         to=local_point(self.position,yaw,0,1.12);to[1]=self.position[1]+.86
-        origin=c['position']
+        origin=c.get('_wreckRoll',{}).get('origin',c['position'])
+        upright={**c,'roll':0.,'pitch':0.,'bodyPhysics':False}
         for t in (0.,.20,.40,.60,.80,1.):
             p=[a+(b-a)*t for a,b in zip(origin,to)];p[1]+=math.sin(math.pi*t)*.35
             a=c['yaw']+math.remainder(yaw-c['yaw'],2*math.pi)*t
-            box=car_bounds(p,a)
-            if any(vehicle_solid_intersects(p,a,o) for o in nearby_collision_volume(parts,*box,.001)):return False
+            box=car_bounds(p,a,upright)
+            if any(vehicle_solid_intersects(p,a,o,upright) for o in nearby_collision_volume(parts,*box,.001)):return False
             if any(o is not c and not o.get('towed') and overlap_box(*box,*car_bounds(o['position'],o['yaw'],o)) for o in self.traffic.cars.values()):return False
             if any(not r.get('vehicle') and r.get('hp',100)>0 and overlap_box(*box,*world.body_box(r['position'])) for r in [*world.players.values(),*world.village.npcs]):return False
         return True
@@ -490,6 +491,7 @@ class TowService:
                 self.reason='loading-area-blocked'
                 if now-self.waitSince>6.:self.cancel(world,now)
                 return
+            if '_wreckRoll' in c:self.traffic.restore_wreck(c)
             self.yaw=yaw;self.loadFrom=c['position'][:];self.loadYaw=c['yaw'];self.reason='loading'
             medical=getattr(world,'medical',None)
             if medical:medical.detach_driver(c)

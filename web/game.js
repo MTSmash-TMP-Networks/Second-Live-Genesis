@@ -217,16 +217,17 @@ function updatePerformanceHud(now,jsMs){
 }
 let hotelHallPending=false,hotelNeighborPending=false,hotelViewEpoch=0,hotelViewMask='',hotelNeighborAt=0;
 let accountsEnabled=false,accountProfile=null,authMode='login',studioOpen=false,editingFromGame=false,characterDraft=null,accountBusy=false;
-const weaponIds=['pistol','rifle','m16'];
-const weaponCycle=['none',...weaponIds];
-const freeInventoryCycle=[...weaponCycle,'block'];
+const weaponIds=['pistol','rifle','m16','shotgun','launcher'];
+const weaponCycle=['none','pistol','rifle','m16'];
+const freeInventoryCycle=[...weaponCycle,'block','shotgun','launcher'];
+const weaponNames={pistol:'Pistole',rifle:'Scharfschützengewehr',m16:'M16',shotgun:'Schrotflinte',launcher:'Panzerfaust'};
 function nextWeapon(current,direction,includeBlock=false){const cycle=includeBlock?freeInventoryCycle:weaponCycle,i=Math.max(0,cycle.indexOf(current||'none'));return cycle[(i+(direction>0?1:-1)+cycle.length)%cycle.length];}
 function wheelInventorySlot(weapon,heldObject,inFreeWorld,direction){if(inFreeWorld&&heldObject&&(heldObject.kind!=='block'||heldObject.id))return null;return nextWeapon(inFreeWorld&&heldObject?'block':weapon,direction,inFreeWorld);}
 // Abstract, tunable game parameters, not real firearm specifications.
-const clipSize={pistol:12,rifle:1,m16:40};
+const clipSize={pistol:12,rifle:1,m16:40,shotgun:6,launcher:1};
 const ammo={...clipSize};let reloadLeft=0,reloadId=null;
-const RELOAD_TIME={pistol:1.05,rifle:1.65,m16:1.35};
-const FIRE_INTERVAL={pistol:.24,rifle:.45,m16:.08};
+const RELOAD_TIME={pistol:1.05,rifle:1.65,m16:1.35,shotgun:2,launcher:2.5};
+const FIRE_INTERVAL={pistol:.24,rifle:.45,m16:.08,shotgun:.72,launcher:1.8,punch:.38,kick:.72};
 // Bounded pipeline. The server independently validates every shot and hit;
 // a slow wall-damage acknowledgement must not gate the next trigger edge.
 const MAX_PENDING_SHOTS=8;
@@ -417,7 +418,16 @@ function setScopeZoom(on){
  document.body.classList.toggle('scope-zoom',scopeZoom);
 }
 function toggleScope(){if(equipped!=='rifle'||held||posture||reloadId||!canPlay()||renderer?.xrMode?.active)return;if(!first)first=true;setScopeZoom(!scopeZoom);}
-function chooseWeapon(id){if(freeState?.editing)return;if((held||posture||freeState?.seat||freeState?.vehicle||lobbyState||lobbyTransition)&&id!=='none')return;if(![...weaponIds,'none'].includes(id))return;setScopeZoom(false);releaseTrigger();if(reloadId){reloadId=null;reloadLeft=0;renderer?.reload?.(0);}equipped=id==='none'?null:id;if(freeState){freeHeld=null;updateFreeUI();}updateAmmo();$('weaponstatus').textContent=equipped==='pistol'?'Pistole · Einzelfeuer':equipped==='rifle'?'Scharfschützengewehr · Einzelschuss · Rechtsklick: Zoom':equipped==='m16'?'M16 · Dauerfeuer':'Unbewaffnet';}
+function chooseWeapon(id){
+ if(freeState?.editing||(!freeState&&!weaponCycle.includes(id)))return;
+ if(id!=='none'&&(!weaponIds.includes(id)||held||posture||freeState?.seat||freeState?.vehicle||lobbyState||lobbyTransition))return;
+ setScopeZoom(false);releaseTrigger();
+ if(reloadId){reloadId=null;reloadLeft=0;renderer?.reload?.(0);}
+ equipped=id==='none'?null:id;
+ if(freeState){freeHeld=null;updateFreeUI();}
+ updateAmmo();
+ $('weaponstatus').textContent=equipped==='pistol'?'Pistole · Einzelfeuer':equipped==='rifle'?'Scharfschützengewehr · Einzelschuss · Rechtsklick: Zoom':equipped==='m16'?'M16 · Dauerfeuer':weaponNames[id]||'Unbewaffnet';
+}
 function arsenal(){if(freeState){phone('inventory');return;}if(!started||studioOpen||lobbyState||lobbyTransition){$('notice').textContent='Das Inventar ist in deinem Hotelzimmer verfügbar.';return;}phone('inventory');}
 $('closearsenal').onclick=()=>showPhonePage('home');
 for(const id of [...weaponIds,'none'])$('equip-'+id).onclick=()=>{if(!started||studioOpen||lobbyState||lobbyTransition||freeState?.editing)return;chooseWeapon(id);$('closephone').onclick();};
@@ -1128,6 +1138,16 @@ function allowedPhonePage(page,playing,editing){
 }
 function showPhonePage(page){
  page=allowedPhonePage(page,started,studioOpen);
+ if(page==='inventory'){
+  $('unarmed-help').textContent=mobile?'Mit freien Händen kannst du Schlag und Tritt antippen.':'Schlag mit Linksklick oder J · Tritt mit Rechtsklick oder K';
+  $('equip-none').textContent=freeState?'Unbewaffnet · 0':'Ablegen / Auswahl abbrechen · 0';
+  for(const id of ['none',...weaponIds]){
+   const button=$('equip-'+id);
+   button.hidden=!freeState&&!weaponCycle.includes(id);
+   button.disabled=id!=='none'&&!!(freeState?.vehicle||freeState?.seat||posture||held);
+   button.setAttribute('aria-pressed',String(!freeHeld&&(equipped||'none')===id));
+  }
+ }
  for(const [key,id] of Object.entries(phonePages))$(id).hidden=key!==page;
  $('phone').hidden=false;$('phone').dataset.page=page;$('phone-nav-title').textContent=({welcome:'',character:'',home:'',world:'Welt',settings:'Einstellungen',models:'3D-Modelle',inventory:'Inventar',free:'Free World',flashlight:'Licht',sms:'SMS'})[page]||'';
  $('closephone').hidden=!started||studioOpen;$('phone-home').hidden=!started||studioOpen;
@@ -1576,13 +1596,12 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   }
   const sequence=npc.shot_seq||0;nextShots.set(npc.slot,sequence);
   if(!initial&&s.npcShots?.has(npc.slot)&&sequence>s.npcShots.get(npc.slot)&&npc.shot&&Math.hypot(npc.position[0]-player.x,npc.position[2]-player.z)<150){
-   renderer.shot('pistol',npc.shot,freeView.effects);audio.play('shot',npc.shot.origin||npc.position,0);
+   renderer.shot('pistol',npc.shot,freeView.effects,true);audio.play('shot',npc.shot.origin||npc.position,0);
   }
  }
  s.npcShots=nextShots;
  if(!initial&&Number.isSafeInteger(s.shotCursor))for(const event of result.shotEvents||[]){
-  if(!Number.isSafeInteger(event.seq)||event.seq<=s.shotCursor||event.age>1.5||!weaponIds.includes(event.weapon)||!event.shot?.origin)continue;
-  if(Math.hypot(event.shot.origin[0]-player.x,event.shot.origin[2]-player.z)<150){renderer.shot(event.weapon,event.shot,freeView.effects);audio.play('shot',event.shot.origin,weaponIds.indexOf(event.weapon));}
+  if(Number.isSafeInteger(event.seq)&&event.seq>s.shotCursor)playRemoteAttack(s,event);
  }
  s.shotCursor=Math.max(s.shotCursor||0,result.shotCursor||0);
  freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...(result.corpses||[])]);s.lastOK=performance.now();freeView.syncClock(result.dayPhase,s.lastOK,result.weatherTime);
@@ -1799,7 +1818,7 @@ function freeControlPoll(s,now){
  const stop=payload.handbrake&&!s.controlHandbrake||payload.drive[0]===0&&s.controlThrottle!==0;
  if(!stop&&now-(s.controlSentAt??-Infinity)<50)return;
  s.controlKey=key;s.controlSentAt=now;
- const started=performance.now(),p=freeRequest({action:'drive_input',lease:s.lease,life:s.life,shotCursor:s.shotCursor??0,...freeDriveCommand(s,payload)})
+ const started=performance.now(),p=freeRequest({action:'drive_input',queueDrive:true,lease:s.lease,life:s.life,shotCursor:s.shotCursor??0,...freeDriveCommand(s,payload)})
   .then(result=>{if(freeState===s){s.driveAck=Math.max(s.driveAck??-1,result.driveAck??-1);s.controlRtt=performance.now()-started;applyFreeRemoteShotEvents(s,result);}})
   .catch(()=>{if(freeState===s)s.controlErrors=(s.controlErrors||0)+1;})
   .finally(()=>{if(s.controlPending===p)s.controlPending=null;});
@@ -1976,12 +1995,8 @@ function applyFreeRemoteShotEvents(s,result){
  const cursor=s.shotCursor??0;
  for(const event of result?.shotEvents||[]){
   if(!Number.isSafeInteger(event.seq)||event.seq<=cursor)continue;
-  if(event.damage)applyFreeConfirmedShot(s,event.damage);
-  if(event.age<=1.5&&event.shot?.origin&&weaponIds.includes(event.weapon)&&
-     Math.hypot(event.shot.origin[0]-player.x,event.shot.origin[2]-player.z)<150){
-   renderer.shot(event.weapon,event.shot,freeView.effects);
-   audio.play('shot',event.shot.origin,weaponIds.indexOf(event.weapon));
-  }
+  if(event.damage)applyFreeConfirmedShot(s,{...event.damage,age:event.age});
+  playRemoteAttack(s,event);
  }
  if(Number.isSafeInteger(result?.shotCursor))s.shotCursor=Math.max(s.shotCursor??0,result.shotCursor);
 }
@@ -2043,6 +2058,9 @@ function applyFreeConfirmedShot(s,shot){
  if(!stale&&shot.npcHit){
   const hit=shot.npcHit,npc=s.npcs?.find(n=>n.slot===hit.slot);
   if(npc&&(hit.hitSeq??0)>=(npc.hitSeq??0)){
+   // The view starts a reaction once per sequence. Never pair a fresh hit
+   // with the previous snapshot's expired age, or rewind a duplicate.
+   if(hit.hitSeq>(npc.hitSeq??0))npc.hitAge=Math.max(0,shot.age||0);
    npc.hp=hit.hp;npc.hitSeq=hit.hitSeq;npc.hitZone=hit.zone;npc.wounds=hit.wounds||[];
    freeView.sync([...(s.peers||[]).filter(p=>!p.vehicle),...s.npcs]);
   }
@@ -2062,10 +2080,47 @@ function applyFreeConfirmedShot(s,shot){
  }
  if(changed)freeView.syncImpactMarks(s.impacts||[],s.blocks||[],s.scenery||[]);
 }
+function meleeAttack(weapon){return weapon==='punch'||weapon==='kick';}
+function playRemoteAttack(s,event){
+ const {weapon,age=0,shot}=event;
+ if(!shot?.origin||age>1.5||(!weaponIds.includes(weapon)&&!meleeAttack(weapon)))return;
+ const origin=shot.origin,melee=meleeAttack(weapon);
+ if(Math.hypot(origin[0]-player.x,origin[2]-player.z)>=(melee?22:150))return;
+ const ray={...shot,age};
+ renderer.shot(weapon,ray,freeView.effects,true);
+ if(melee){if(age<.2)audio.play('swing',origin,weapon==='kick'?1:0);}
+ else audio.play('shot',origin,weaponIds.indexOf(weapon));
+ combatContact(s,weapon,ray,false);
+}
+function combatContact(s,weapon,shot,local){
+ if(!shot.impact&&!shot.explosion&&!shot.pellets)return;
+ if(local)freeView.effects.contact(weapon,shot);
+ // A launcher ray only predicts the destination. Damage is decided at arrival.
+ const blast=shot.explosion?.point;
+ const avatar=!blast&&(shot.target==='avatar'||shot.npcHit||shot.playerHit||shot.victims?.length);
+ if(!blast&&!shot.impact&&!avatar)return;
+ const point=blast||shot.victims?.[0]?.point||shot.origin.map((v,i)=>v+shot.direction[i]*shot.distance);
+ // Time a confirmed impact to the swing or projectile already in flight.
+ // Never replay the attack or affect HP on the rendering client.
+ const delay=(blast?shot.flight||0:weapon==='kick'?.31:weapon==='punch'?.14:0)-(shot.age||0);
+ const impact=()=>{
+  if(freeState!==s||lobbyTransition)return;
+  if(blast)audio.play('explosion',point,0);
+  else if(avatar)audio.play('body-hit',point,weapon==='kick'?1:0);
+  else audio.play('impact',point);
+  if(local&&avatar){
+   const cross=$('cross');
+   cross.classList.add('hit-confirmed');
+   clearTimeout(s.hitFlash);
+   s.hitFlash=setTimeout(()=>cross.classList.remove('hit-confirmed'),145);
+  }
+ };
+ if(delay>0)setTimeout(impact,1000*delay);else impact();
+}
 async function freePulse(weapon){
- const s=freeState;
+ const s=freeState,melee=meleeAttack(weapon);
  if(!s||(s.shotsInFlight||0)>=MAX_PENDING_SHOTS||s.editing||lobbyTransition||!canPlay()||s.vehicle||s.seat||freeHeld||
-    !weapon||weapon!==equipped||ammo[weapon]<=0)return false;
+    !weapon||(melee?equipped||fireCooldown>0:weapon!==equipped||ammo[weapon]<=0))return false;
  const life=s.life;
  // Every edge captures its own authoritative direction and walking pose.
  // Keep the accepted M16 fire rate independent of the preceding impact's
@@ -2074,15 +2129,20 @@ async function freePulse(weapon){
  s.shotsInFlight=(s.shotsInFlight||0)+1;
  s.shotsPeak=Math.max(s.shotsPeak||0,s.shotsInFlight);
  const started=performance.now();
- ammo[weapon]--;fireCooldown=Math.max(fireCooldown,FIRE_INTERVAL[weapon]);updateAmmo();
- // Show the real trigger immediately. The visual tracer is deliberately
- // non-authoritative; contact sparks and surface damage await the server.
- const origin=[command.position[0],command.position[1]+(command.stance==='crouch'?1.02:1.58),command.position[2]];
- renderer.shot(weapon,{origin,direction:command.direction,
-  distance:Math.min(FREE_LAYOUT.weaponReach?.[weapon]||80,80),impact:false},freeView.effects);
- audio.play('shot',null,weaponIds.indexOf(weapon));
- $('cross').classList.add('pulse');setTimeout(()=>$('cross').classList.remove('pulse'),100);
  try{
+  fireCooldown=Math.max(fireCooldown,FIRE_INTERVAL[weapon]);
+  if(melee){
+   renderer.melee(weapon);freeView.melee(weapon);
+   audio.play('swing',null,weapon==='kick'?1:0);
+  }else{
+   // Local recoil starts now. Contacts and trajectories await confirmation.
+   const origin=[command.position[0],command.position[1]+(command.stance==='crouch'?1.02:1.58),command.position[2]];
+   renderer.shot(weapon,{origin,direction:command.direction,
+    distance:Math.min(FREE_LAYOUT.weaponReach?.[weapon]||80,80),impact:false},freeView.effects);
+   audio.play('shot',null,weaponIds.indexOf(weapon));
+   ammo[weapon]--;updateAmmo();
+  }
+  $('cross').classList.add('pulse');setTimeout(()=>$('cross').classList.remove('pulse'),100);
   const result=await freeRequest(command);
   if(freeState!==s||lobbyTransition||s.life!==life)return true;
   s.shotRtt=performance.now()-started;
@@ -2098,21 +2158,17 @@ async function freePulse(weapon){
    $('notice').textContent='Position korrigiert';
   }
   if(Number.isFinite(result.score))s.score=result.score;
-  const visualStart=performance.now();
-  applyFreeConfirmedShot(s,result.shot);
+  const visualStart=performance.now(),shot=result.shot&&{...result.shot,age:s.shotRtt/2000};
+  applyFreeConfirmedShot(s,shot);
   s.shotApplyMs=performance.now()-visualStart;
   if(result.shot?.worldDamage||result.shot?.impactMark)s.shotVisibleMs=performance.now()-started;
-  if(result.shot?.impact){
-   const point=result.shot.origin.map((v,i)=>v+result.shot.direction[i]*result.shot.distance);
-   freeView.effects.burst({x:point[0],y:point[1],z:point[2]});
-   audio.play('impact',point);
-  }
+  if(shot)combatContact(s,weapon,shot,true);
   if(result.notice)$('notice').textContent=result.notice;
  }catch(e){
   if(freeState===s){
    // A definite 429/400 means the server did not fire. An unknown socket
    // timeout may have committed the shot: never blindly resend or refund it.
-   if((e.status===429||e.status===400)&&!reloadId){ammo[weapon]=Math.min(clipSize[weapon],ammo[weapon]+1);updateAmmo();}
+   if(!melee&&(e.status===429||e.status===400)&&!reloadId){ammo[weapon]=Math.min(clipSize[weapon],ammo[weapon]+1);updateAmmo();}
    // A rate cap is not a loading failure. Keep the HUD counter without
    // flashing the old misleading message during sustained automatic fire.
    if(e.status===429)s.shotRateLimited=(s.shotRateLimited||0)+1;
@@ -2123,19 +2179,25 @@ async function freePulse(weapon){
   }
  }finally{
   s.shotsInFlight=Math.max(0,(s.shotsInFlight||1)-1);
-  if(freeState===s&&equipped===weapon&&ammo[weapon]===0&&s.shotsInFlight===0)startReload(true);
+  if(!melee&&freeState===s&&equipped===weapon&&ammo[weapon]===0&&s.shotsInFlight===0)startReload(true);
  }
  return true;
+}
+function freeStrike(kind){
+ if(!freeState||!meleeAttack(kind)||equipped||freeHeld||held||posture||lobbyState||busy||reloadId)return;
+ void freePulse(kind);
 }
 function freePrimary(){
  if(freeState?.vehicle)return;
  if(freeHeld?.kind==='block')void freeEdit('place');
  else if(!freeHeld&&equipped)pressTrigger();
+ else if(!freeHeld)freeStrike('punch');
 }
 function freeSecondary(){
  if(freeState?.vehicle)return;
  if(freeHeld?.kind==='block'&&!freeHeld.id)void freeEdit('remove');
  else if(freeHeld)void freeEdit('place');
+ else if(!equipped)freeStrike('kick');
  else toggleScope();
 }
 function vehicleHintVisible(s,now){return !!s?.vehicle&&Number.isFinite(s.vehicleHintUntil)&&now<s.vehicleHintUntil;}
@@ -2149,7 +2211,10 @@ function changeLook(dx,dy,sensitivity){
  if(s?.vehicle){const yaw=(s.lookYaw||0)-dx*sensitivity;s.lookYaw=Math.atan2(Math.sin(yaw),Math.cos(yaw));s.lookPitch=Math.max(first?-1.25:-.3,Math.min(first?1.25:1,(s.lookPitch||0)+dy*sensitivity));}
  else{player.yaw-=dx*sensitivity;player.pitch=Math.max(-1.5,Math.min(1.5,player.pitch+dy*sensitivity));}
 }
-function freeKey(code){if(code==='KeyM'&&ridingTaxi()){openTaxiMap();return true;}if(code==='KeyG'&&!freeState?.vehicle&&freeVehicleTarget(freeState)?.taxiAvailable){void freeVehicleAction('vehicle_enter');return true;}if(freeState?.vehicle){if(code==='KeyC'){freeState.lookYaw=freeState.lookPitch=0;freeState.cameraDistance=null;return true;}if(code==='KeyH'){freeState.vehicleHintUntil=performance.now()+4000;return true;}if(!['KeyE','KeyV','KeyP','KeyI'].includes(code))return true;}if(code==='Digit4'){freeTakeBlock();return true;}if(code==='Delete'){void freeEdit('remove');return true;}return false;}
+function freeKey(code){if(code==='KeyM'&&ridingTaxi()){openTaxiMap();return true;}if(code==='KeyG'&&!freeState?.vehicle&&freeVehicleTarget(freeState)?.taxiAvailable){void freeVehicleAction('vehicle_enter');return true;}if(freeState?.vehicle){if(code==='KeyC'){freeState.lookYaw=freeState.lookPitch=0;freeState.cameraDistance=null;return true;}if(code==='KeyH'){freeState.vehicleHintUntil=performance.now()+4000;return true;}if(!['KeyE','KeyV','KeyP','KeyI'].includes(code))return true;}if(code==='Digit4'){freeTakeBlock();return true;}
+ if(code==='Digit5'||code==='Digit6'){chooseWeapon(code==='Digit5'?'shotgun':'launcher');return true;}
+ if(code==='KeyJ'||code==='KeyK'){freeStrike(code==='KeyJ'?'punch':'kick');return true;}
+ if(code==='Delete'){void freeEdit('remove');return true;}return false;}
 let freeTextureKey='',freeLibraryKey='',freeModelUploading=false;
 async function freeRefreshModelLibrary(){
  const s=freeState;if(!s)return;
@@ -2188,7 +2253,7 @@ function updateFreeUI(){
  $('free-online').textContent=s.online+' Spieler';$('free-health-bar').style.width=Math.max(0,Math.min(100,s.hp))+'%';
  const car=s.vehicle?s.vehicles.find(v=>v.id===s.vehicle):null;
  $('free-hud-detail').textContent=s.vehicle?Math.round(Math.abs(car?.speed||0)*3.6)+' km/h · '+(car?.gear===-1?'R':car?.gear>0?'D'+car.gear:'N')+' · '+Math.round((car?.rpm||0)/100)*100+' U/min · '+(car?.kind==='excavator'?'Bagger':car?.kind==='ambulance'?'Krankenwagen':car?.kind==='tow-service'?'Abschleppwagen':'Auto')+' '+(car?.hp??100)+'%'+(vehicleConditionLabel(car)?' · '+vehicleConditionLabel(car):'')+' · '+s.hp+' HP':s.hp+' HP · '+s.score+' Punkte';document.body.classList.toggle('free-armed',!!equipped);
- $('free-hud-size').textContent=freeHeld?freeHeld.name+' · '+freeHeldExtent().toFixed(2).replace('.',',')+' m':(({pistol:'Pistole',rifle:'Scharfschützengewehr',m16:'M16'})[equipped]||'Unbewaffnet')+(equipped?' · '+ammo[equipped]+' / '+clipSize[equipped]:'');
+ $('free-hud-size').textContent=freeHeld?freeHeld.name+' · '+freeHeldExtent().toFixed(2).replace('.',',')+' m':equipped?weaponNames[equipped]+' · '+(reloadId?'Lädt …':ammo[equipped]+' / '+clipSize[equipped]):'Unbewaffnet';
  $('free-size').value=String(freeSize);$('free-shape').value=freeShape;$('free-model-select').value=freeModelSource||'';
  $('free-model-take').disabled=!freeModelSource||s.editing||!!s.seat||!!s.vehicle||freeModelUploading;$('free-block-take').disabled=s.editing||!!s.seat||!!s.vehicle;
  const key=JSON.stringify(s.textures);if(key!==freeTextureKey){
@@ -2239,9 +2304,11 @@ function updateFreeHint(vr=false){
  if(h){$('held-model-extent').textContent=freeHeldExtent().toFixed(2).replace('.',',')+' m';$('held-size-minus').disabled=s.editing||freeHeldExtent()<=(h.kind==='model'?.1:.5);$('held-size-plus').disabled=s.editing||freeHeldExtent()>=4;}
  $('touchRotateLeft').hidden=$('touchRotateRight').hidden=!h;
  $('touchZoom').hidden=equipped!=='rifle';$('touchZoom').disabled=!!reloadId;
- $('touchSecondary').hidden=!h;$('touchSecondary').textContent=building?'Entfernen':'Ablegen';
- $('touchSecondary').disabled=!playing||s.editing||(building?!canRemove:!candidate);
- $('touchFire').disabled=!playing||s.editing||(h?.kind==='block'?!candidate:!equipped||!!h||!!reloadId);$('touchFire').textContent=h?.kind==='block'?'Setzen':'Feuer';
+ const bareHands=!h&&!equipped;
+ $('touchSecondary').hidden=!h&&!bareHands;$('touchSecondary').textContent=bareHands?'Tritt':building?'Entfernen':'Ablegen';
+ $('touchSecondary').disabled=!playing||s.editing||(!bareHands&&(building?!canRemove:!candidate));
+ $('touchFire').disabled=!playing||s.editing||(h?.kind==='block'?!candidate:!!h||!!reloadId);
+ $('touchFire').textContent=bareHands?'Schlag':h?.kind==='block'?'Setzen':'Feuer';
  $('touchInteract').disabled=!playing||(!exit&&!gate&&!light&&!door&&!pane&&!chair&&!candidate&&!vehicle&&!(own&&target.hp>0))||s.editing;$('touchInteract').textContent=exit?'Hotel':vehicle?(rideTarget(vehicle)?'Mitfahren':vehicle.npc?'Übernehmen':'Einsteigen'):gate?'Untersuchen':light?(light.on?'Licht aus':'Licht an'):door?(door.door.open?'Schließen':'Öffnen'):pane?(pane.open?'Schließen':'Öffnen'):chair?'Hinsetzen':h?'Abstellen':'Aufheben';
  $('touchRepair').disabled=!playing||s.editing||(!fix&&!carFix&&!serviceFix);$('touchReload').disabled=!equipped||!!reloadId;$('touchArsenal').disabled=false;$('touchArsenal').textContent='Inventar';
  $('touchJump').disabled=player.stance==='crouch';$('touchSprint').disabled=$('touchCrouch').disabled=!playing;
@@ -2601,7 +2668,7 @@ function repair(ray=null){if(freeState){void freeEdit('repair',null,keys.has('Sh
 $('mode').onclick=()=>setMode(!mobile);setMode(mobile);
 const stick=$('stick');let stickId=null;function moveStick(e){let r=stick.getBoundingClientRect(),x=(e.clientX-r.left-r.width/2)/(r.width*.36),y=(e.clientY-r.top-r.height/2)/(r.height*.36),l=Math.max(1,Math.hypot(x,y));touchMove=[x/l,-y/l];stick.style.setProperty('--jx',`${x/l*33}px`);stick.style.setProperty('--jy',`${y/l*33}px`);}stick.addEventListener('pointerdown',e=>{if(!canPlay()||stickId!==null)return;e.preventDefault();stickId=e.pointerId;stick.setPointerCapture(e.pointerId);moveStick(e);});stick.addEventListener('pointermove',e=>{if(e.pointerId===stickId&&canPlay())moveStick(e);});for(const n of ['pointerup','pointercancel','lostpointercapture'])stick.addEventListener(n,e=>{if(e.pointerId===stickId){stickId=null;touchMove=[0,0];stick.style.setProperty('--jx','0px');stick.style.setProperty('--jy','0px');}});
 canvas.addEventListener('pointerdown',e=>{if(!canPlay()||posture?.sleeping||(!mobile&&document.pointerLockElement===canvas))return;if(look)return;look={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);});canvas.addEventListener('pointermove',e=>{if(!look||look.id!==e.pointerId||!canPlay()||posture?.sleeping)return;const sensitivity=scopeZoom ? .002 : .005;changeLook(e.clientX-look.x,e.clientY-look.y,sensitivity);look.x=e.clientX;look.y=e.clientY;});for(const n of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(n,e=>{if(look?.id===e.pointerId)look=null;});
-for(const [id,fn] of [['touchInteract',interact],['touchSecondary',()=>{if(ridingTaxi())openTaxiMap();else if(freeState&&freeHeld)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(!posture&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});const fireButton=$('touchFire');fireButton.addEventListener('pointerdown',e=>{e.preventDefault();if(!canPlay()||triggerPointer!==null)return;void audio.unlock();if(freeState)freePrimary();else pressTrigger();if(triggerHeld){triggerPointer=e.pointerId;fireButton.setPointerCapture?.(e.pointerId);}});
+for(const [id,fn] of [['touchInteract',interact],['touchSecondary',()=>{if(ridingTaxi())openTaxiMap();else if(freeState)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(!posture&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});const fireButton=$('touchFire');fireButton.addEventListener('pointerdown',e=>{e.preventDefault();if(!canPlay()||triggerPointer!==null)return;void audio.unlock();if(freeState)freePrimary();else pressTrigger();if(triggerHeld){triggerPointer=e.pointerId;fireButton.setPointerCapture?.(e.pointerId);}});
 for(const event of ['pointerup','pointercancel','lostpointercapture'])fireButton.addEventListener(event,e=>{if(triggerPointer===e.pointerId)releaseTrigger();});
 function refreshPresentationActivity(){
  framePacer.reset();
@@ -3103,7 +3170,9 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
       if(url){let alternate=renderer.photoPaths?.[id];if(alternate===url)alternate=null;img.onerror=()=>{if(alternate){img.src=alternate;alternate=null;return;}img.hidden=true;fallback.hidden=false;};img.onload=()=>{img.hidden=false;fallback.hidden=true;};img.src=url;}
     }
     $('m16-credit').textContent=renderer.m16Credit||'Lokale Spielrequisite';
-    for(const id of weaponIds){ $('model-'+id).textContent=renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell'; }
+    for(const id of weaponIds){
+      $('model-'+id).textContent=!weaponCycle.includes(id)?'Free World · 3D-Spielmodell':renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell';
+    }
     $('realismstatus').textContent=(freeEnabled?'Live-Fensterausblick auf die Free World':'Fensterausblick: neutraler Himmel')+' · Hotelzimmer: modellierte Stoffe und Möbel'+' · Tür: '+(renderer.realismStatus?.door==='ready'?'Originalmodell':'Lokale Kassettentür')+' · Hände: '+(renderer.realismStatus?.hands==='ready'?'WebXR-Originalmodelle':'Modell nicht vollständig verfügbar');
     status.textContent='Rapier-Physik wird geladen …';bootPhase(3,'Physik und Sitzung werden vorbereitet');
     physicsWorld=await RoomPhysics.create(room.filter(o=>!movableDecor(o.surfaceId)),spec);

@@ -1,3 +1,5 @@
+import {sameCollisionCell} from './world_collision_math.js';
+
 // The 200 ms replay covers at most 6 m of forward travel at 30 m/s.
 // Keep additional space for the vehicle body, turning and suspension.
 // The worker also rejects any sweep leaving this exact 3D window.
@@ -21,6 +23,8 @@ function localCollisionScene(rows,position){
   const b=row.bounds?.[0],s=row.bounds?.[1];
   if(b&&(b[1]>y1||b[1]+s[1]<y0||b[0]>x1||b[0]+s[0]<x0||b[2]>z1||b[2]+s[2]<z0))return;
   if(Array.isArray(row.pieces)){for(const piece of row.pieces)project(piece);return;}
+  // Match PredictionObstacles.flatten before the packed format drops flags.
+  if(row.vehicleSurface===true)return;
   if(!b){
    if(row.cell&&row.dims)local.push({cell:row.cell,dims:row.dims});
    else if(row.pose)local.push({pose:{extent:row.pose.extent,p:row.pose.p}});
@@ -69,10 +73,27 @@ export class VehiclePhysicsClient{
  close(){this.worker?.terminate();this.worker=null;this.ready=false;this.pending=null;this.invalidate();}
  send(msg,transfer=[]){if(!this.worker)return;try{this.worker.postMessage(msg,transfer);}catch(e){this.fail(e?.message||e);}}
  geometry(rows,position){
-  const local=localCollisionScene(rows,position),p=rows.spatial;
-  // Recentring the window of the same validated scene leaves the previous
-  // swept pose valid. A different collision packet still retires all replies.
-  if(!local||p!==this.geometrySource)this.invalidate();
+  const p=rows.spatial,previous=this.localRows;
+  // Rebuilding the worker invalidates both checked poses for at least one
+  // frame. Keep them if the entire local window is unchanged. In-place
+  // changes (tree fall or regrowth) deliberately take the full path.
+  if(previous&&previous!==rows&&p?.version===1&&p.cellSize===8&&p.count===rows.length&&
+     p.cells&&position&&predictionRegion(position)===this.localRegion){
+   const ix=Math.floor(position[0]/8),iz=Math.floor(position[2]/8);
+   let same=true;
+   for(let x=ix-2;x<=ix+2&&same;x++)for(let z=iz-2;z<=iz+2;z++){
+    if(!sameCollisionCell(previous,rows,x+':'+z)){same=false;break;}
+   }
+   if(same){this.localRows=rows;this.geometrySource=p;return;}
+  }
+  const local=localCollisionScene(rows,position),region=local?predictionRegion(position):null;
+  // Only moving the window of the same validated scene keeps checked poses.
+  // A refresh in the same window can mean a mutable tree slot changed, even
+  // when the index still has the same identity. Retire pending replies too.
+  const recentered=local&&previous===rows&&p===this.geometrySource&&region!==this.localRegion;
+  if(!recentered)this.invalidate();
+  this.localRows=local?rows:null;
+  this.localRegion=region;
   this.geometrySource=local?p:null;
   // Only the compact local rows cross postMessage. The original full-scene
   // path remains available when the authoritative spatial packet is absent.

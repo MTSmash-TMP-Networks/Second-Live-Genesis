@@ -1715,6 +1715,52 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(traffic.service.eligible(now[0]+PICKUP_WAIT+.1)[0]['id'],c['id'])
             self.assertTrue(math.isinf(driver_game_ray(c,[-4.,1.58,120.],[1.,0.,0.],8.,ray_box)))
 
+    def test_native_hospital_parking_keeps_columns_but_accepts_driveway(self):
+        from free_world import FreeWorld
+        from village_structure import load_native_buildings
+        from vehicle_handling import reset_motion
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        profiles=load_native_buildings(assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            now=[100.]
+            world=FreeWorld(tmp,lambda:now[0],native_buildings=profiles)
+            world._simulation_active=True
+            self.addCleanup(world.stop_simulation)
+            world.enter('driver',dict(slot=1,nickname='Driver',avatar=DEFAULT_AVATAR))
+            row=world.players['driver']
+            t=world.traffic
+            car=t.cars['car-1']
+            x,_,z=world.medical.station['origin']
+            self.assertTrue(world.terrain.doc['drivePaving'])
+            # Cross the east edge of the ambulance bay, parallel to the
+            # canopy. Real shell geometry, wheel hulls and steering loop.
+            car.update(owner='driver',ownerLife=row['life'],seatSlot=1,npc=False,parked=False)
+            row.update(vehicle=car['id'],vehicleRole='driver')
+            static=t.static(world)
+            for name in ('grand-tourer','muscle-coupe'):
+                for weather in (200.,650.):
+                    now[0]+=.05
+                    t.last=now[0]
+                    car.update(assetModel=name,collisionShape=profiles['vehicles'][name],yaw=math.pi/2,
+                               position=[x+32.,.085,z+5.9],speed=6.,hp=100)
+                    reset_motion(car)
+                    world.day.wall=lambda:weather
+                    world.update_weather()
+                    for i in range(40):
+                        now[0]+=.05
+                        t.control('driver',row,dict(drive=[.24,0.]),now[0])
+                        t.tick(world,now[0])
+                        self.assertEqual(car['hp'],100)
+                        self.assertFalse(car.get('crash'))
+                        if car['position'][0]<x+23.:break
+                    self.assertLess(car['position'][0],x+23.)
+                    self.assertEqual(car.get('wheelSurface'),['yard']*4)
+                    self.assertLess(abs(car['position'][1]-.12),.04)
+                    self.assertTrue(t.occupied(world,car,[x+25.,.12,z+7.5],car['yaw'],static,walkers=False))
+                    self.assertTrue(t.occupied(world,car,[x+20.,.12,z+1.9],car['yaw'],static,walkers=False))
+            self.assertEqual(row['hp'],100)
+
     def test_vehicle_damage_collision_and_repair(self):
         from free_world import FreeWorld, ray_box
         from free_traffic import vehicle_ray, vehicle_zone, vehicle_dimensions, local_point, vehicle_condition, FIRE_SECONDS, WRECK_FIRE_SECONDS

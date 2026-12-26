@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {noiseField} from './street_finish.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
+import {sameCollisionCell} from './world_collision_math.js';
 import cycleData from './weather_cycle.json';
 const weatherKeys=cycleData.frames;
 export const WEATHER_SECONDS=weatherKeys[weatherKeys.length-1][0];
@@ -52,6 +53,43 @@ export class WeatherClock{
  }
  time(now){if(this.epoch===null)return 0;const seconds=this.epoch+Math.max(0,now-this.received)/1000;this.last=Math.max(this.last,seconds);return this.last;}
 }
+// Vertical specialization of villagePrismRay. A drop needs just a height,
+// never an allocated ray, candidate list, impact point or face normal.
+// Clip against the same planes, including the tolerance for parallel edges.
+function shelterTop(row,x,z){
+ if(row.pieces){
+  let top=0;
+  for(const piece of row.pieces)top=Math.max(top,shelterTop(piece,x,z));
+  return top;
+ }
+ const b=row.bounds[0],s=row.bounds[1];
+ if(!row.poly){
+  const top=b[1]+s[1];
+  return top<=36&&top>=0&&x>=b[0]&&x<=b[0]+s[0]&&z>=b[2]&&z<=b[2]+s[2]?36-(36-top):0;
+ }
+ const [u,v,axis]=row.axes,poly=row.poly;
+ let lo=0,hi=36,entered=false;
+ if(axis===1){
+  const t=36-(b[1]+s[1]);
+  if(t>=0){lo=t;entered=true;}
+  hi=Math.min(hi,36-b[1]);
+  if(lo>hi+1e-9)return 0;
+ }else{
+  const c=axis===0?x:z;
+  if(c-b[axis]<-1e-8||b[axis]+s[axis]-c< -1e-8)return 0;
+ }
+ const a=u===0?x:u===1?36:z,d=v===0?x:v===1?36:z;
+ for(let i=0;i<poly.length;i++){
+  const p=poly[i],q=poly[(i+1)%poly.length],dx=q[0]-p[0],dy=q[1]-p[1];
+  if(Math.abs(dx)+Math.abs(dy)<2e-10&&Math.hypot(dx,dy)<1e-10)continue;
+  const value=dx*(d-p[1])-dy*(a-p[0]),slope=u===1?dy:v===1?-dx:0;
+  if(Math.abs(slope)<1e-10){if(value< -1e-8)return 0;continue;}
+  const t=-value/slope;
+  if(slope>0){if(t>=lo){lo=t;entered=true;}}else hi=Math.min(hi,t);
+  if(lo>hi+1e-9)return 0;
+ }
+ return entered&&lo<=36?36-lo:0;
+}
 // Spatially indexed vertical shelter tests use the same solid prisms as the
 // rest of the world, including repaired/destroyed roofs and custom blocks.
 export class RainShelter{
@@ -63,11 +101,24 @@ export class RainShelter{
  }
  invalidate(){this.tags.fill(0);}
  set(rows){
-  this.bins.clear();this.invalidate();
+  const previous=this.indexed;
   // bindSceneIndex already checked the packet against this exact row order.
   // Door movement changes only a few rows. Build shelter columns on demand
   // instead of re-binning the whole map on every new scene epoch.
   this.indexed=rows?.spatial?.cellSize===8&&rows.spatial.count===rows.length&&rows.spatial.cells?rows:null;
+  if(previous&&previous!==rows&&this.indexed&&rows.spatial.version===1&&previous.spatial.version===1){
+   for(const [key,column] of this.bins){
+    const {ix,iz}=column;
+    if(sameCollisionCell(previous,rows,ix+':'+iz))continue;
+    this.bins.delete(key);
+    // Each 8 m column owns 16 x 16 half-metre samples. Aliases in the
+    // rolling cache may be evicted too, never mistaken for a valid hit.
+    const start=((ix*16)&127)*128+((iz*16)&127);
+    for(let i=start;i<start+16*128;i+=128)this.tags.fill(0,i,i+16);
+   }
+   return;
+  }
+  this.bins.clear();this.invalidate();
   if(this.indexed)return;
   for(const row of rows||[]){
    // Fixed tree slots can be reactivated after regrowth. The ray test
@@ -86,23 +137,22 @@ export class RainShelter{
    column=[];
    for(const index of this.indexed.spatial.cells[ix+':'+iz]||[]){
     const row=this.indexed[index],[p,s]=this.bounds(row),top=p[1]+s[1];
-    if(top>=.20)column.push({row,top,x0:p[0],x1:p[0]+s[0],z0:p[2],z1:p[2]+s[2]});
+    if(top>=.20)column.push({index,top,x0:p[0],x1:p[0]+s[0],z0:p[2],z1:p[2]+s[2]});
    }
    column.sort((a,b)=>b.top-a.top);
+   column.ix=ix;column.iz=iz;
    this.bins.set(key,column);
   }
   // Once a roof has been hit, lower floors cannot change the result.
   // A bounding box is only a rejection test for measured/rotated shapes.
   let height=0;
-  for(const {row,top,x0,x1,z0,z1} of column){
+  for(const {index,top,x0,x1,z0,z1} of column){
    if(top+.001<height)break;
+   const row=this.indexed[index];
    if(row.collisionInactive||(row.hp??100)<=0||x<x0-.001||x>x1+.001||z<z0-.001||z>z1+.001)continue;
    if(!row.poly&&!row.pieces){
     if(top<=36&&x>=x0&&x<=x1&&z>=z0&&z<=z1)height=Math.max(height,36-(36-top));
-   }else{
-    const hit=this.ray([x,36,z],[0,-1,0],[row],36);
-    if(hit)height=Math.max(height,36-hit.dist);
-   }
+   }else height=Math.max(height,shelterTop(row,x,z));
   }
   return height;
  }

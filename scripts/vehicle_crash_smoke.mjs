@@ -48,6 +48,14 @@ assert.equal(debris.mesh.count,first,'Crash sequence only fires once');
 for(let i=0;i<60;i++)debris.emit(actor,true,false,184);
 debris.step(200,{x:0,z:0});assert.equal(debris.mesh.count,72);
 debris.step(7800,{x:0,z:0});assert.equal(debris.mesh.visible,false);assert.equal(debris.panels.length,0);
+debris.terrain={half:16,step:32,heights:[-160,160,-160,160]};
+debris.emit(actor,true,false,8000);debris.step(12200,{x:0,z:0});
+assert.equal(debris.mesh.count,26);
+for(let i=0;i<debris.mesh.count;i++){
+ const m=new THREE.Matrix4();debris.mesh.getMatrixAt(i,m);
+ const p=new THREE.Vector3().setFromMatrixPosition(m);
+ assert.ok(Math.abs(p.y-.042-p.x*.1)<.001,'Fragments settle on local sloped terrain');
+}
 debris.dispose();
 const blast={...row,condition:'exploded',hp:0,explosionSeq:1,explosionAge:0};
 poseBlastWreck(model,blast,.58,1.95,1.5);
@@ -55,6 +63,9 @@ assert.ok(car.position.y>1.5);assert.ok(Math.abs(car.rotation.z)>1.4);
 assert.deepEqual(root.position.toArray(),[0,0,0]);
 poseBlastWreck(model,blast,5,1.95,1.5);
 assert.ok(Math.abs(car.position.y-1.5)<.001);assert.ok(Math.abs(Math.cos(car.rotation.z)+1)<.001);
+poseBlastWreck(model,{...blast,wreckPhysics:true},.58,1.95,1.5);
+assert.deepEqual(car.position.toArray(),[0,0,0]);assert.equal(car.rotation.z,0,'No second visual roll');
+poseBlastWreck(model,blast,.58,1.95,1.5);
 poseBlastWreck(model,{...blast,towed:true},5,1.95,1.5);
 assert.deepEqual(car.position.toArray(),[0,0,0]);assert.equal(car.rotation.z,0);
 applyVehicleDamageProgressive(model,{hp:100,condition:'normal',damage:[0,0,0,0]},vehicleDent,Infinity);

@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {LocalVehiclePrediction,PredictionSurfaces} from './vehicle_prediction.js';
 import {PredictionObstacles,predictionCollisionGuard} from './vehicle_collision.js';
-import {terrainHeight,terrainWater} from './world_collision_math.js';
+import {terrainHeight,terrainWater,sameCollisionCell} from './world_collision_math.js';
+import {RainShelter} from './free_weather.js';
+import {constructionSupport,villagePrismRay} from './village_damage.js';
 import {VehiclePhysicsRuntime} from './vehicle_physics_worker.js';
 import {VehiclePhysicsClient} from './vehicle_physics_client.js';
 import {buildNpcGaitPlan,serializeNpcGaitPlan,NpcGaitClient} from './npc_gait_client.js';
@@ -11,6 +13,28 @@ import {resetRoomAvatarPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVil
 import {compressedModelVariant,loadVerifiedModel} from './model_texture_loader.js';
 import {NpcGaitRuntime} from './npc_gait_worker.js';
 import {advanceVillageGait,gaitClock} from './npc_gait_math.js';
+
+// Weather only needs a height. Compare the specialized downward query
+// against the full geometry ray for walls, roof slopes and grouped gaps.
+{
+ const pieces=[
+  {bounds:[[-1,4,-1],[2,1.8,2]],axes:[0,1,2],poly:[[-1,4],[1,4],[.4,5.8],[-1,4.2]]},
+  {bounds:[[-1,3,-1],[2,3,2]],axes:[1,2,0],poly:[[3,-1],[6,-.6],[3,1]]},
+  {bounds:[[-1,2,-1],[2,1,2]],axes:[0,2,1],poly:[[-1,-1],[1,-1],[-1,1]]},
+  {bounds:[[.45,7,.13],[.3,.16,.66]]}
+ ];
+ const group={bounds:[[-1,2,-1],[2,5.16,2]],pieces};
+ const shelter=new RainShelter(r=>r.bounds,()=>{throw Error('Indexed shelter allocated a full scene ray');});
+ for(const shape of [...pieces,group]){
+  const rows=[shape];
+  rows.spatial={version:1,count:1,cellSize:8,cells:{'-1:-1':[0],'-1:0':[0],'0:-1':[0],'0:0':[0]}};
+  shelter.set(rows);
+  for(let i=-11;i<=11;i++)for(let j=-11;j<=11;j++){
+   const x=i*.1,z=j*.1,hit=villagePrismRay([x,36,z],[0,-1,0],shape,36);
+   assert.equal(shelter.height(x,z,true),hit?36-hit.dist:0);
+  }
+ }
+}
 
 // Compare the actual worker runtime against the original synchronous path.
 const terrain={version:1,half:150,step:2,heights:Array(151*151).fill(0),lakes:[],roads:[{width:7,points:[[0,-50],[0,50]]}]};
@@ -64,6 +88,123 @@ assert.equal(runtime.builds,2);
  assert.ok(!worker.obstacles.blocked({...state,position:[0,14,0]}));
  connection.close();
 }
+
+// The original eastern hospital canopy tile contains a 12 cm paving slab
+// and a structural post. The low grand tourer's body overlaps the slab's
+// vertical span while entering from the grass. Only the post should stop it.
+{
+ const slab={bounds:[[23.73045,.12,5.12614],[4.6,.12,4.8]],vehicleSurface:true};
+ const post={bounds:[[24.73045,.24,7.32614],[.6,3.72,.4]]};
+ const tile={id:'hospital:shell-63',constructionTile:true,bounds:[[23.73045,.12,5.12614],[4.6,3.84,4.8]],pieces:[slab,post]};
+ const lowObstacle={bounds:[[27.5,.12,9],[.5,.12,.5]]};
+ const rows=[tile,lowObstacle];
+ rows.spatial={version:1,cellSize:8,count:2,cells:{'2:0':[0],'3:0':[0],'2:1':[0],'3:1':[0,1]}};
+ const car=(x,z)=>({...state,position:[x,.085,z],yaw:Math.PI/2,collisionShape:{base:0,size:[1.95,1.17896,4.26024]}});
+ const worker=new VehiclePhysicsRuntime();
+ const link=new VehiclePhysicsClient(()=>({postMessage(msg,transfer){worker.receive(structuredClone(msg,{transfer}));},terminate(){}}));
+ link.geometry(rows,car(31,5.9).position);
+ const packed=worker.obstacles;
+ assert.equal(packed.leafCount,2,'Only the paving is removed from the packed worker scene');
+ link.geometry(rows.slice());
+ for(const scene of [packed,worker.obstacles,new PredictionObstacles(rows),new PredictionObstacles(rows,rows.spatial)]){
+  for(let x=31;x>=24;x-=.25)assert.equal(scene.blocked(car(x,5.9)),false,'The asphalt edge is traversable');
+  assert.equal(scene.blocked(car(26.5,7.5)),true,'The canopy support in the same tile remains solid');
+  assert.equal(scene.blocked(car(27.5,9.25)),true,'Unmarked obstacles of the same height remain solid');
+ }
+ assert.equal(constructionSupport(tile,27,5.9,.3),.24,'The shared pavement still supports walkers');
+ assert.equal(villagePrismRay([27,1,5.9],[0,-1,0],tile,2).dist,.76,'Pavement still intercepts shots');
+ assert.equal(link.error,null);link.close();
+}
+
+// Match the scene decoder's sharing rules: changed rows get new objects,
+// unchanged cells keep their index lists, and fixed tree slots are rewrapped.
+{
+ const door={id:'door',bounds:[[-4,0,-4],[1,2.5,1]]};
+ const roof={id:'roof',bounds:[[81,5,1],[2,1,2]]};
+ const tree={id:'tree',kind:'tree',bounds:[[3,0,3],[1,7,1]],hp:100};
+ const cells={'-1:-1':[0],'10:0':[1],'0:0':[2]};
+ const packet=(d,r,t,indices=cells)=>{
+  const rows=[d,r,t];
+  rows.spatial={version:1,cellSize:8,count:rows.length,cells:{...indices}};
+  return rows;
+ };
+ const worker=new VehiclePhysicsRuntime();
+ const port={postMessage(msg,transfer){
+  const frame=worker.receive(structuredClone(msg,{transfer}));
+  if(frame){if(this.defer)this.delayed=frame;else this.onmessage({data:frame});}
+ },terminate(){}};
+ const connection=new VehiclePhysicsClient(()=>port);
+ port.onmessage({data:{type:'ready'}});
+ connection.environment(terrain,[],null,[]);
+ connection.snapshot(seed,1000,[]);
+ const shelter=new RainShelter(row=>row.bounds,()=>assert.fail('Only box geometry in this fixture'));
+ const update=rows=>{shelter.set(rows);connection.geometry(rows,state.position);};
+ const blocked=(x,z)=>worker.obstacles.blocked({...state,position:[x,.1,z],collisionShape:{base:0,size:[.1,.1,.1]}});
+ let samples=0;
+ const height=shelter.columnHeight.bind(shelter);
+ shelter.columnHeight=(x,z)=>{samples++;return height(x,z);};
+
+ const first=packet(door,roof,tree);
+ update(first);
+ assert.equal(shelter.height(-3.75,-3.75),2.5);
+ assert.equal(shelter.height(81.25,1.25),6);
+ assert.equal(shelter.height(3.25,3.25),7);
+ assert.ok(blocked(-3.75,-3.75)&&blocked(3.25,3.25));
+ connection.frame(1000,state.id);connection.frame(1016,state.id);
+ const {previous,result}=connection;
+ assert.ok(previous?.pose&&result?.pose);
+
+ const destroyed={...roof,hp:0};
+ const remote=packet(door,destroyed,{...tree});
+ assert.equal(sameCollisionCell(first,remote,'10:0'),false);
+ assert.equal(sameCollisionCell(first,remote,'-1:-1'),true);
+ assert.equal(sameCollisionCell(first,remote,'0:0'),true);
+ update(remote);
+ assert.equal(worker.builds,1,'A distant roof change must not interrupt driving');
+ assert.equal(connection.previous,previous);assert.equal(connection.result,result);
+ assert.equal(shelter.height(-3.75,-3.75),2.5);
+ assert.equal(shelter.height(3.25,3.25),7);
+ assert.equal(samples,3,'Near roof samples survive distant edits');
+ assert.equal(shelter.height(81.25,1.25),0);
+ assert.equal(samples,4,'The distant damaged roof is recomputed');
+
+ const moved={...door,bounds:[[-6,0,-4],[1,2.5,1]]};
+ const opened=packet(moved,destroyed,{...tree});
+ update(opened);
+ assert.equal(worker.builds,2,'A moving door in the same grid cell must resend geometry');
+ assert.equal(connection.previous,null);assert.equal(connection.result,null);
+ assert.equal(blocked(-3.75,-3.75),false);assert.equal(blocked(-5.75,-3.75),true);
+ assert.equal(shelter.height(-3.75,-3.75),0);assert.equal(shelter.height(-5.75,-3.75),2.5);
+ assert.equal(shelter.height(3.25,3.25),7);assert.equal(samples,6);
+
+ const fallen=packet(moved,destroyed,{...tree,collisionInactive:true});
+ update(fallen);
+ assert.equal(worker.builds,3);assert.equal(blocked(3.25,3.25),false);
+ assert.equal(shelter.height(3.25,3.25),0);
+ connection.frame(1032,state.id);connection.frame(1048,state.id);
+ assert.ok(connection.previous?.pose&&connection.result?.pose);
+ port.defer=true;connection.frame(1064,state.id);
+ assert.ok(port.delayed?.pose);
+ fallen[2].collisionInactive=false;
+ update(fallen);
+ assert.equal(worker.builds,4,'An in-place tree update cannot use reference equality');
+ assert.equal(connection.previous,null);assert.equal(connection.result,null);
+ port.defer=false;port.onmessage({data:port.delayed});
+ assert.equal(connection.result,null,'A late free pose from before regrowth must stay discarded');
+ assert.equal(blocked(3.25,3.25),true);assert.equal(shelter.height(3.25,3.25),7);
+ const removed=packet(moved,destroyed,{...tree},{...cells,'-1:-1':[]});
+ update(removed);
+ assert.equal(worker.builds,5,'A changed cell list must invalidate even shared rows');
+ assert.equal(blocked(-5.75,-3.75),false);assert.equal(shelter.height(-5.75,-3.75),0);
+ connection.frame(1080,state.id);connection.frame(1096,state.id);
+ const a=connection.previous,b=connection.result;
+ assert.ok(a?.pose&&b?.pose);
+ connection.geometry(removed,[8,.085,0]);
+ assert.equal(worker.builds,6,'Crossing a grid seam moves the checked window');
+ assert.equal(connection.previous,a);assert.equal(connection.result,b,'Recentring alone keeps valid driving poses');
+ assert.equal(connection.error,null);connection.close();
+}
+console.log('Shared scene updates preserve driving poses and shelter samples, while nearby edits refresh exact contacts.');
 
 // No backlog or late-result resurrection across geometry/vehicle changes.
 const sent=[],fake={postMessage:m=>sent.push(m),terminate(){}};

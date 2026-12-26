@@ -140,6 +140,25 @@ body:not(.playing) header,body:not(.playing) footer,body:not(.playing) #cross,bo
 #phone #arsenal .weaponcards button{padding:7px;margin-top:4px;text-align:left}
 #phone #arsenal .weaponcards img{height:95px}
 #phone #arsenal p,#phone #arsenal .phonehead{font-size:12px;margin:10px 0}
+body:not(.free-playing) #unarmed-help{display:none}
+.free-playing #phone #arsenal #unarmed-help{display:block;color:var(--sl-silver);line-height:1.55;font-size:11px}
+.free-playing #phone #arsenal .weaponcards button:not([hidden]){
+ display:grid;grid-template-columns:32% minmax(0,1fr);grid-template-rows:auto auto;gap:4px 10px;
+ align-items:center;min-height:70px;margin:0;padding:7px;line-height:1.25
+}
+.free-playing #phone #arsenal .weaponcards :is(img,.photo-fallback){
+ grid-area:1/1/3/2;height:57px;min-height:0;margin:0;padding:3px;overflow-wrap:anywhere
+}
+.free-playing #phone #arsenal .weaponcards span{grid-area:1/2;padding:0;align-self:end;font-size:12px;overflow-wrap:anywhere}
+.free-playing #phone #arsenal .weaponcards button>small:last-child{grid-area:2/2;margin:0;padding:0;align-self:start;color:var(--sl-silver);font-size:11px}
+.free-playing #phone #arsenal .weaponcards [id^="model-"]{display:none}
+.free-playing #phone #arsenal button[aria-pressed="true"]{box-shadow:inset 0 0 0 2px var(--sl-amber)}
+.free-playing #cross.hit-confirmed::after{
+ content:"";position:absolute;top:50%;left:50%;width:25px;height:25px;transform:translate(-50%,-50%) rotate(45deg);
+ background:linear-gradient(to right,#fff 22%,transparent 22% 78%,#fff 78%) center/100% 2px no-repeat,
+            linear-gradient(to top,#fff 22%,transparent 22% 78%,#fff 78%) center/2px 100% no-repeat;
+ filter:drop-shadow(0 1px 1px #000b)
+}
 #phone #updater{position:absolute;inset:83px 0 58px;display:block;z-index:20;padding:8px 18px 14px;overflow:auto;background:var(--sl-panel)}
 #phone #updater .update-card{width:100%;padding:0;max-height:none;overflow:visible;background:none;border:0;border-radius:0;box-shadow:none}
 #phone #updater h2{font-size:26px}

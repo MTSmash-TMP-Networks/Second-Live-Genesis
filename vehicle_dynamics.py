@@ -42,7 +42,17 @@ def heights(terrain,x,z,yaw,points,pitch=0.,roll=0.):
     # the rear axle. The default unrotated plane remains useful for seeding.
     a,b=math.cos(yaw),math.sin(yaw)
     cp,sp,cr,sr=math.cos(pitch),math.sin(pitch),math.cos(roll),math.sin(roll)
-    return [terrain.height(x+a*cr*u+b*(sp*sr*u+cp*v),z-b*cr*u+a*(sp*sr*u+cp*v)) for u,v in points]
+    # The asphalt is visually at 0.12 m. Its collision voxels reach
+    # 0.24 m, which is not the driving height. Only sample nearby slabs.
+    bounds=getattr(terrain,'paving_bounds',None)
+    sample=terrain.height
+    if bounds and bounds[0]-4<x<bounds[2]+4 and bounds[1]-4<z<bounds[3]+4:
+        def sample(px,pz):
+            h=terrain.height(px,pz)
+            for x0,z0,w,d in terrain.doc['drivePaving']:
+                if x0<=px<=x0+w and z0<=pz<=z0+d:return max(h,.12-RIDE)
+            return h
+    return [sample(x+a*cr*u+b*(sp*sr*u+cp*v),z-b*cr*u+a*(sp*sr*u+cp*v)) for u,v in points]
 
 def body_angles(terrain,p,yaw,c):
     pts=wheel_points(c);h=heights(terrain,p[0],p[2],yaw,pts)

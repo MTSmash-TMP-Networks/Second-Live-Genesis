@@ -1262,7 +1262,7 @@ class RepairCrew:
                 if part.get('stage',0):yield {'source':'village','part':part,'building':part['building']}
         service_damage=getattr(w,'service_damage',None)
         if service_damage:
-            for service,part in service_damage.parts():
+            for service,part in service_damage.repair_candidates():
                 if part.get('hp',100)<100:
                     yield {'source':'service','part':part,'building':'service:'+part['building'],'service':service}
         for part in getattr(w,'street_furniture',{}).values():

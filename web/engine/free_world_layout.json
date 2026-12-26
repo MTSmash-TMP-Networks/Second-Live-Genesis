@@ -15,7 +15,7 @@
   ],
   "hallEnd": -66,
   "reach": 8,
-  "weaponReach": {"pistol": 8, "m16": 80, "rifle": 300},
+  "weaponReach": {"pistol": 8, "m16": 80, "rifle": 300, "shotgun": 28, "launcher": 110, "punch": 1.65, "kick": 2.0},
   "maxBlocks": 1200,
   "maxOwned": 240,
   "maxTextures": 64,

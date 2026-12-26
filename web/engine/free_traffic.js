@@ -3232,6 +3232,7 @@ export class TrafficView{
   if(this.fireFX&&now-(this.fireAt??-Infinity)>=33){
    this.fireAt=now;const actors=new Map(this.cars);
    for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});
+   this.fireFX.debris.terrain=this.terrain;
    this.fireFX.step(actors,player,this.time,now,this.performance);
   }
   this.brakeTrails?.advance(dt,this.weather);

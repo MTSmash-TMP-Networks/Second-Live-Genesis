@@ -573,7 +573,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.16.4"
+        server_version = "SecondLive/0.16.5"
 
         def log_message(self, fmt, *args):
             if urlsplit(self.path).path == '/api/client-performance':
@@ -767,6 +767,11 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                                 or not 1 <= len(requested_lease) <= 64
                                 or lease is not None and not secrets.compare_digest(lease, requested_lease)):
                             raise CaptureError('Weltsitzung abgelaufen; bitte erneut betreten', 409)
+                        if data.get('action')=='drive_input' and data.get('queueDrive') is True:
+                            result = free_world.drive_request(player, data)
+                            lease = requested_lease
+                            wire.send_json({'id': ident, 'ok': True, 'result': result})
+                            continue
                         # Keep authoritative world changes under the simulation
                         # lock, but NEVER marshal/diff a six-floor hospital while
                         # holding it. Freeze the response first: the live source
@@ -1030,7 +1035,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.16.4", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.16.5", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -1153,6 +1158,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     # commands as WebSocket, including a 64-point walk trail.
                     data=self.read_capture_body(MAX_WORLD_MESSAGE)
                     op=data.get('action')
+                    if op=='drive_input' and data.get('queueDrive') is True:
+                        return free_world.drive_request(player,data)
                     if op in ('enter','leave'):
                         with world_transition:
                             profile=accounts.profile(player)

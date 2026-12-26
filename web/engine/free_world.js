@@ -10,11 +10,12 @@ import {TrafficView} from './free_traffic.js';
 import {VillageNpcMotion,RemotePlayerMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,constructionSupport,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
-import {ShotEffects} from './shotfx.js';
+import {ShotEffects,meleeContactTime} from './shotfx.js';
+import {meleePhase} from './combat_visual.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
 import {NpcGaitClient} from './npc_gait_client.js';
-import {applyHumanPose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
+import {applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 // Display-only seat transfer. The multiplayer capsule has already changed
 // ownership. Use the actual seat plus the existing local figure until the
@@ -806,7 +807,16 @@ export class FreeWorldView{
     a={g,signature,detail:!!g.userData.realisticStatus,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);
    }
    const now=performance.now();
-   if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){a.hitSeq=p.hitSeq;a.hitAt=now-Math.max(0,p.hitAge??1e6)*1000;a.hitZone=p.hitZone;a.poseAt=-Infinity;}
+   if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){
+    // The host resolves a swing immediately. Let the fist/foot reach the
+    // target before its visual reaction, accounting for packet age.
+    const delay=meleeContactTime(p.wounds?.at(-1)?.weapon);
+    a.hitSeq=p.hitSeq;a.hitAt=now+(delay-Math.max(0,p.hitAge??1e6))*1000;
+    a.hitZone=p.hitZone;a.poseAt=-Infinity;
+   }
+   if(p.melee&&p.meleeSeq!==a.swing?.seq&&Number.isFinite(p.meleeAge)){
+    a.swing={kind:p.melee,seq:p.meleeSeq,at:now-p.meleeAge*1000};a.poseAt=-Infinity;
+   }
    if(p.dead&&a.deadSince===undefined){a.deadSince=now-Math.max(0,p.deadAge||0)*1000;clearRoomAvatarProps(a.g);resetRoomAvatarPose(a.g);}
    if(p.slot<0){
     if(p.dead){
@@ -877,6 +887,10 @@ export class FreeWorldView{
    key=[shadow,g.userData.realisticStatus,g.userData.staffApronRealistic?.uuid,a.target.weapon||''].join(':');
   if(key===a.shadowKey)return;
   a.shadowKey=key;g.traverse(o=>{if(o.isMesh){o.castShadow=shadow&&!(Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent);o.receiveShadow=shadow;}});
+ }
+ melee(kind){
+  if(kind==='punch')this.rightPunch=!this.rightPunch;
+  this.swing={kind,at:performance.now()};
  }
  step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[],transfer=null){
   this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
@@ -986,7 +1000,7 @@ export class FreeWorldView{
      g.position.y+=Math.sin(hop*Math.PI)*.17;g.rotation.x=-Math.sin(hop*Math.PI)*.13;
     }
    }
-   const hitAge=a.hitAt===undefined?Infinity:Math.max(0,(now-a.hitAt)/1000);
+   const hitAge=a.hitAt===undefined||a.hitAt>now?Infinity:(now-a.hitAt)/1000;
    const interval=hitAge<.55&&distance<65?1/30:distance<12?(p.slot<0?Math.max(1/30,this.performance.nearPose):this.performance.nearPose):distance<this.performance.npcHighRadius?1/30:.10;
    a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+animationDt);
    const status=g.userData.realisticStatus;
@@ -994,15 +1008,18 @@ export class FreeWorldView{
    if(!poseAllowed(p)){this.peerShadow(a,distance);continue;}
    const poseStart=performance.now();
    animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
-   const reaction={age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0};
+   const reaction={age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0,
+    wound:hitAge<.55?p.wounds?.at(-1):null};
    const seated=p.seat?{kind:'sit',hip:p.seat.hip}:null;
+   const swing=a.swing&&!seated&&!p.weapon&&meleePhase(a.swing.kind,(now-a.swing.at)/1000);
    const lookYaw=p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0;
-   const doActivity=p.slot<0&&!p.weapon&&hitAge>=.55;
+   const doActivity=p.slot<0&&!p.weapon&&!swing&&hitAge>=.55;
    const activeActivity=doActivity&&(!moving&&['visit','browse','cafe','talk','purchase','checkout','barista','repair'].includes(p.activity)||(g.userData.villageActivityWeight||0)>=.001);
    // Ordinary walking stays on the much smaller gait-only worker packet.
    // Send a skeleton hierarchy only for actual interactions or injuries.
-   const complex=!!(seated||p.weapon||hitAge<.55||reaction.legs.length||activeActivity);
-   const overlay=complex?{key:JSON.stringify(['live',seated,p.weapon||null,hitAge<.55?a.hitAt:null,a.hitZone,reaction.legs,p.activity||null]),seat:seated,weapon:p.weapon||null,lookYaw,reaction,doActivity,activity:p.activity}:null;
+   const complex=!!(swing||seated||p.weapon||hitAge<.55||reaction.legs.length||activeActivity);
+   const overlay=complex?{key:JSON.stringify(['live',seated,p.weapon||null,swing?a.swing.seq:null,hitAge<.55?a.hitAt:null,a.hitZone,reaction.legs,p.activity||null]),
+    seat:seated,weapon:p.weapon||null,swing,rightPunch:a.swing?.seq%2===1,lookYaw,reaction,doActivity,activity:p.activity}:null;
    const ambient=!complex&&!p.jumpTime&&p.activity!=='evade'&&distance<35;
    const playerStride=p.slot>=0&&moving&&!p.jumpTime&&!seated;
    if(ambient||playerStride){
@@ -1016,6 +1033,7 @@ export class FreeWorldView{
     if(p.slot>=0)this.npcGait?.invalidate(g);
     resetRoomAvatarPose(g);animateCharacter(g,animationDt*stride,moving,p.stance);
     if(p.slot>=0&&!seated)applyJumpPose(g,p.jumpTime,p.weapon);
+    if(swing)applyMeleePose(g,swing,a.swing.seq%2===1);
     if(seated||p.weapon)applyRoomAvatarPose(g,seated,seated?null:p.weapon,lookYaw);
     applyVillageNpcReaction(g,reaction);
     if(p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
@@ -1025,7 +1043,7 @@ export class FreeWorldView{
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
    if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
    if(ambient)applyHumanPose(g,animationDt,moving,p.slot,player);
-   syncAvatarWounds(g,p.wounds);
+   if(a.hitAt===undefined||a.hitAt<=now)syncAvatarWounds(g,p.wounds,hitAge);
    this.peerShadow(a,distance);
    recordPose(p,poseStart);
   }
@@ -1049,7 +1067,9 @@ export class FreeWorldView{
    resetRoomAvatarPose(this.local);animateCharacter(this.local,dt*stride,!seat&&moving,player.stance);
    if(!seat)applyJumpPose(this.local,player.jumpTime,weapon);
    applyRoomAvatarPose(this.local,seat?{kind:'sit',hip:seat.hip}:null,seat?null:weapon,seat?Math.atan2(Math.sin(player.yaw-seat.yaw),Math.cos(player.yaw-seat.yaw)):0);
-   if(!seat&&!weapon&&!player.jumpTime){
+   const swing=this.swing&&!seat&&!weapon&&meleePhase(this.swing.kind,(now-this.swing.at)/1000);
+   if(swing)applyMeleePose(this.local,swing,this.rightPunch);
+   else if(!seat&&!weapon&&!player.jumpTime){
     this.local.userData.outdoorWeather=this.weather&&!this.weather.state.sheltered?this.weather.state:null;
     applyHumanPose(this.local,dt,moving,profile.slot);
    }
@@ -1057,6 +1077,7 @@ export class FreeWorldView{
   }else if(this.local)this.local.visible=false;
  }
  clear(){
+  this.swing=null;
   this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();
   this.vegetationObstacleKey=null;

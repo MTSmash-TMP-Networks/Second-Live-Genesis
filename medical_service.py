@@ -23,10 +23,25 @@ def hospital_at(x, z, native_profiles=None):
         def world_box(box):
             b,s=box
             return [[round(b[0]+x,5),b[1],round(b[2]+z,5)],s[:]]
+        # The lowest exterior layer of the measured forecourt shares
+        # collision groups with posts and canopy columns. Keep the slabs
+        # for walking, shots and damage, marking only individual paving
+        # leaves before storey and damage-cell subdivision.
+        paving=[]
+        def shell_piece(piece):
+            b,d=piece['bounds']
+            leaf={**piece,'bounds':world_box(piece['bounds'])}
+            if (b[2]>=shell['entrance']['center'][2] and
+                    abs(b[1]-shell.get('floor',.12))<.001 and
+                    d[1]<=.121 and min(d[0],d[2])>=.55 and not piece.get('poly')):
+                leaf['vehicleSurface']=True
+                a=leaf['bounds'][0]
+                paving.append([a[0],a[2],d[0],d[2]])
+            return leaf
         for i,group in enumerate(shell['colliders']):
             parts.append({'id':'hospital:shell-'+str(i),'kind':'hospital-part','nativeShell':True,
                           'bounds':world_box(group['bounds']),
-                          'pieces':[{**p,'bounds':world_box(p['bounds'])} for p in group['pieces']],
+                          'pieces':[shell_piece(p) for p in group['pieces']],
                           'constructionTile':True,'cabinTile':True,'hp':100,'color':'#e8e9e5','solid':True})
         b,s=shell['envelope'];entry=shell['entrance']['center']
         # Park beyond the real canopy/forecourt, with room for the ambulance
@@ -44,7 +59,7 @@ def hospital_at(x, z, native_profiles=None):
         hi=[max(b[0]+s[0]+.5,entry[0]+6.5),max(b[1]+s[1],spec['size'][1]),max(b[2]+s[2]+.5,apron_front+.5)]
         return {'id':'medical-hospital','origin':[x,0.,z],
                 'bounds':[[x+lo[0],lo[1],z+lo[2]],[hi[i]-lo[i] for i in range(3)]],
-                'parts':parts,'home':home,'exit':[x+entry[0],.12,z+shell['entrance']['max'][2]+.8],
+                'parts':parts,'home':home,'drivePaving':paving,'exit':[x+entry[0],.12,z+shell['entrance']['max'][2]+.8],
                 'modelFit':{'hospital':spec}}
     add('forecourt',[0,.025,0],[22,.05,22],'#a7adaf',False)
     add('floor',[0,.06,-5],[16,.12,9],'#d2d7d9',False)
@@ -394,18 +409,18 @@ class MedicalService:
         if any(self.world.traffic.build_blocked(*piece['bounds']) for p in candidate
                for piece in p.get('pieces',[{'bounds':p['bounds']}])):return False
         door['open']=opened
-        changed=[]
+        moved=[]
         if 'objects' in state:
             for part in item['parts']:
                 shape=state['objects'][part['id']][key]
                 if any(part.get(k)!=v for k,v in shape.items()):
-                    part.update(shape);changed.append(part['id'])
-        # Moving door leaves can change the AABBs of indexed service parts.
-        # Invalidate the shared ray/vehicle broad phase before the next hit.
+                    part.update(shape);moved.append(part)
+        # Older shape banks and changed layouts still need a full rebuild.
         damage=getattr(self.world,'service_damage',None)
-        if damage is not None:damage._hit_topology=None
+        move=getattr(damage,'move_door_parts',None)
+        if damage is not None and not (move and move(self,moved)):damage._hit_topology=None
         invalidate=getattr(self.world,'invalidate_station_snapshot',None)
-        if invalidate:invalidate(self,changed,item['id'])
+        if invalidate:invalidate(self,[part['id'] for part in moved],item['id'])
         advance=getattr(self.world,'hospital_door_revision',None)
         if advance:advance()
         else:self.world.revision+=1
