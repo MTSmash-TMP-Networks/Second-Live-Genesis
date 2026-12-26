@@ -1875,9 +1875,10 @@ export function serviceClearances(name,station,modelBox=null){
 // Imported building architecture is the GLB alone. Procedural collision
 // parts are never rendered over it; roads and external parking markings
 // remain independent world infrastructure.
+const servicePaving=part=>/(?:^fuel:forecourt$|^hospital:forecourt$|bay-line-|parking-line-)/.test(part.id||'');
 export function servicePartReplaced(name,part,model){
  if(!model||part.asset)return false;
- return !/(?:^fuel:forecourt$|^hospital:forecourt$|bay-line-|parking-line-)/.test(part.id||'');
+ return !servicePaving(part);
 }
 // Fit emergency lighting in the unparented, metre-scale vehicle frame.
 // A visible native light always wins over a generated lightbar.
@@ -2177,18 +2178,7 @@ export class VehicleServiceView{
   }
   this.damageHealth=new Map();
   for(const p of parts)this.damageHealth.set(p.id,p.hp??100);
-  for(const [name,model] of this.stationModels){
-   model.visible=true;this.stationMasks.get(name)?.update(this.stationRow.parts.filter(p=>!p.asset));
-  }
-  for(const [index,part] of (this.stationRow.parts||[]).entries()){
-   const e=this.partMeshes.get(part.id||'service:'+index);if(!e)continue;
-   const name=servicePartGroup(part),model=this.stationModels.get(name),hp=part.hp??100;
-   const replaced=servicePartReplaced(name,part,model);
-   const nativeExpected=this.stationRow.modelFit?.[name]?.nativeOnly;
-   e.mesh.visible=hp>0&&!replaced&&(part.asset?!!model:(!nativeExpected||!!model||/forecourt|bay-line-|parking-line-/.test(part.id)));
-   e.debris.visible=!!part.solid&&!part.asset&&hp<=0;
-   e.material.color.copy(e.original).multiplyScalar(.50+.50*hp/100);
-  }
+  for(const mask of this.stationMasks.values())mask.update(this.stationRow.parts.filter(p=>!p.asset));
   for(const part of this.stationRow.interiorArchitecture||[]){
    const entry=this.interiorArchitecture.get(part.id);if(!entry)continue;
    const intact=(part.hp??100)>0,wasIntact=entry.intact;entry.part=part;entry.intact=intact;
@@ -2216,8 +2206,32 @@ export class VehicleServiceView{
    this.interiorArchitectureCuts.material.map.dispose();this.interiorArchitectureCuts.material.dispose();
    this.interiorArchitectureCuts=null;
   }
+  this.updateStationVisibility();
+ }
+ // Keep the GLBs resident. The workshop and pumps share a scene node, but
+ // each can burn down independently, and the tow truck is never a ruin.
+ setBuildingRuins(ruins){
+  const names=this.medical?['hospital']:['workshop','fuel'];
+  if(!names.some(k=>ruins.has(k)!==!!this.burnedBuildings?.has(k)))return;
+  this.burnedBuildings=new Set(names.filter(k=>ruins.has(k)));
+  this.interiorLightAt=-Infinity;
+  if(this.stationRow)this.updateStationVisibility();
+ }
+ updateStationVisibility(){
+  for(const [name,model] of this.stationModels)model.visible=!this.burnedBuildings?.has(name);
+  for(const [index,part] of (this.stationRow.parts||[]).entries()){
+   const e=this.partMeshes.get(part.id||'service:'+index);if(!e)continue;
+   const name=servicePartGroup(part),model=this.stationModels.get(name),hp=part.hp??100;
+   const replaced=servicePartReplaced(name,part,model);
+   const nativeExpected=this.stationRow.modelFit?.[name]?.nativeOnly;
+   const standing=!this.burnedBuildings?.has(name)||servicePaving(part);
+   e.mesh.visible=standing&&hp>0&&!replaced&&(part.asset?!!model:(!nativeExpected||!!model||/forecourt|bay-line-|parking-line-/.test(part.id)));
+   e.debris.visible=standing&&!!part.solid&&!part.asset&&hp<=0;
+   e.material.color.copy(e.original).multiplyScalar(.50+.50*hp/100);
+  }
   for(const [name,sign] of this.stationSigns){
-   const hp=this.stationRow.parts.find(p=>p.id===sign.part)?.hp??100;
+   const hidden=this.burnedBuildings?.has(name==='price'?'fuel':name);
+   const hp=hidden?0:this.stationRow.parts.find(p=>p.id===sign.part)?.hp??100;
    const replaced=name==='price'?this.stationModels.has('fuel'):this.stationModels.has(name);
    const nativeExpected=this.stationRow.modelFit?.[name==='price'?'fuel':name]?.nativeOnly;
    if(sign.fallback)sign.fallback.visible=hp>0&&!replaced&&!nativeExpected;
@@ -2229,6 +2243,7 @@ export class VehicleServiceView{
   }
  }
  partTarget(id){
+  if(this.burnedBuildings?.has(servicePartGroup({id})))return null;
   const architecture=this.interiorArchitecture.get(id);if(architecture&&(architecture.part.hp??100)>0)return this.architectureTarget(architecture);
   for(const module of this.interiorModules.values()){
    const object=module.userData.hospitalObjects?.get(id);if(object&&(object.part.hp??100)>0)return object.nodes.find(n=>n.visible)||null;
@@ -2239,6 +2254,7 @@ export class VehicleServiceView{
   return e.mesh;
  }
  impactTarget(id){
+  if(this.burnedBuildings?.has(servicePartGroup({id})))return [];
   const architecture=this.interiorArchitecture.get(id);
   if(architecture)return (architecture.part.hp??100)>0?[{root:this.architectureTarget(architecture),kind:'wall',version:architecture.part.hp}]:[];
   for(const module of this.interiorModules.values()){
@@ -2383,7 +2399,8 @@ export class VehicleServiceView{
    // Hysteresis avoids repeatedly activating every room while driving past.
    const shellDistance=spec?Math.hypot(Math.max(0,Math.abs(localX-spec.center[0])-spec.size[0]/2),
     Math.max(0,Math.abs(localZ-spec.center[2])-spec.size[2]/2)):stationDistance;
-   const interiorVisible=this.station.visible&&(scoped?stationDistance<90:shellDistance<(this.interiorVisible?22:18));
+   const standing=!this.burnedBuildings?.has('hospital');
+   const interiorVisible=standing&&this.station.visible&&(scoped?stationDistance<90:shellDistance<(this.interiorVisible?22:18));
    if(interiorVisible!==this.interiorVisible){
     this.interiorVisible=interiorVisible;
     for(const node of this.interiorModules.values())node.visible=interiorVisible;
@@ -2399,7 +2416,7 @@ export class VehicleServiceView{
     // Zero-intensity PointLights still increase the global shader light
     // count. Mount the pool only near the rooms, with hysteresis so camera
     // movement at the boundary cannot trigger repeated shader compilation.
-    const active=this.station.visible&&nearest<(this.interiorLightingActive?21:17);
+    const active=standing&&this.station.visible&&nearest<(this.interiorLightingActive?21:17);
     if(active!==this.interiorLightingActive){
      this.interiorLightingActive=active;
      for(const light of this.interiorLights){if(active)this.station.add(light);else light.removeFromParent();}

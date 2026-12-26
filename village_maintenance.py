@@ -1159,6 +1159,8 @@ class RepairTransport:
             c.pop('serviceAvatar',None);c.pop('maintenancePassenger',None)
 
     def destination(self,target):
+        if target['source']=='ruin' and 'gate' in target['part']:
+            return target['part']['gate'][:]
         medical=getattr(self.world,'medical',None)
         route=medical.repair_route(target['part']) if target['source']=='service' and medical and hasattr(medical,'repair_route') else []
         if route:return route[0][:]
@@ -1176,6 +1178,14 @@ class RepairTransport:
                 # missing shell would block the crew's own rebuild.
                 d=row['door']
                 return (q[0]-d['front'])*d['side']>=4.
+        if self.target['source']=='ruin':
+            part=self.target['part']
+            footprints=[part['footprint']]
+            if 'gate' in part:
+                # The frame and cabin share a fenced parcel. Do not park
+                # in the sister building's future footprint either.
+                footprints=[s['bounds'] for s in self.world.fire_sites.values() if s['kind']=='construction']
+            return all(any(q[i]<b[i]-3.2 or q[i]>b[i]+s[i]+3.2 for i in (0,2)) for b,s in footprints)
         if self.target['source']!='crater':return True
         if math.hypot(q[0]-dest[0],q[2]-dest[2])<self.target['part']['craterRadius']+4.:return False
         surfaces=self.world.traffic.tire_surfaces
@@ -1359,7 +1369,8 @@ class RepairTransport:
             self.seat_state();return
         if self.phase=='boarding':
             self.board(now);self.seat_state();return
-        if self.target and self.target['building'] in getattr(self.world,'house_fires',()):
+        if self.target and (self.target['building'] in getattr(self.world,'house_fires',()) or
+                self.target['source']=='service' and self.world.service_damage.closed(self.target['part'])):
             self.target=None;self.search=None;self.plan(now,True)
             return
         if self.search:
@@ -1429,6 +1440,30 @@ class RepairCrew:
                 continue
             for part in w.village.structure.by_building[row['id']]:
                 if part.get('stage',0):yield {'source':'village','part':part,'building':part['building']}
+        for group in (getattr(w,'building_ruins',{}),getattr(w,'building_scars',{})):
+            for key,site in group.items():
+                if site.get('kind')=='blocks' or key in w.house_fires:continue
+                # Meet the team at the side facing the nearest road. Stay
+                # outside the future footprint, even with a large hospital.
+                # The hospital drive paving is part of the restoration
+                # clearance, even though it cannot transfer fire.
+                footprint=site.get('plot',site['bounds'])
+                b,s=footprint
+                part={'id':'ruin:'+key,'footprint':footprint,'hp':0}
+                if key in ('construction','cabin'):
+                    # The north gate serves the frame, the east one the
+                    # cabin. Park near that opening and walk to the corner
+                    # facing it, instead of approaching a closed fence.
+                    gate=part['gate']=w.village.construction['gates'][0 if key=='construction' else 1]
+                    x,z=(min(max(b[i]-2.,gate[i]),b[i]+s[i]+2.) for i in (0,2))
+                else:
+                    x,z=b[0]+s[0]/2,b[2]+s[2]/2
+                    sides=((x,b[2]-1.7),(x,b[2]+s[2]+1.7),(b[0]-1.7,z),(b[0]+s[0]+1.7,z))
+                    roads=w.terrain.doc.get('roads',())
+                    x,z=min(sides,key=lambda q:min(((q[0]-r[0])**2+(q[1]-r[-1])**2
+                        for road in roads for r in road.get('points',())),default=0.))
+                part['bounds']=[[x,w.terrain.height(x,z),z],[.01,.5,.01]]
+                yield {'source':'ruin','part':part,'building':key}
         service_damage=getattr(w,'service_damage',None)
         if service_damage:
             for service,part in service_damage.repair_candidates():
@@ -1464,6 +1499,11 @@ class RepairCrew:
         j=self.job if j is None else j
         if not j or not j.get('part'):return None
         target=j['target'];part=target['part'];source=target['source']
+        if source=='service' and self.world.service_damage.closed(part):return None
+        if source=='ruin':
+            key=target['building']
+            if key in self.world.house_fires:return None
+            if key not in self.world.building_ruins and key not in self.world.building_scars:return None
         if source=='village':
             if target['building'] in getattr(self.world,'house_fires',()):return None
             part=self.world.village.structure.parts.get(j['part'])
@@ -1682,6 +1722,9 @@ class RepairCrew:
 
     def repair(self,target):
         w=self.world;part=target['part']
+        if target['source']=='ruin':
+            from fire_sites import rebuild
+            return rebuild(w,target['building'],w.clock())
         if target['source']=='service':return w.service_damage.repair_parts(target['service'],[part])
         if target['source']=='street':return w.repair_street_furniture(part['id'])
         if target['source']=='construction':return w.repair_construction_fence(part['id'])

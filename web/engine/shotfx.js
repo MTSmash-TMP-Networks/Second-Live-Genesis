@@ -459,8 +459,29 @@ export class BlastFires{
 
 // A building fire survives its impact effect. Cache world-space emitters at
 // ignition, including real window sills, so snapshots never rebuild geometry.
-const burningHouses=4,houseRoots=40;
-function houseEmitters({point,bounds,fronts},building){
+const burningHouses=32,houseRoots=40;
+// The unfinished frame's bounding box includes protruding rebar and a
+// partial roof. At ignition snap flames to actual slabs, never the box top.
+function anchorFrameFire(roots,site){
+ const slabs=[];
+ for(const tile of site?.colliders||[]){
+  if(!tile.constructionTile||tile.cabinTile)continue;
+  for(const piece of tile.pieces||[]){
+   const [[x,y,z],[w,h,d]]=piece.bounds;
+   if(h<=.65&&Math.min(w,d)>.4)slabs.push({x,y:y+h,z,x1:x+w,z1:z+d});
+  }
+ }
+ for(const root of roots){
+  const {x,y,z}=root;
+  let best=Infinity;
+  for(const slab of slabs){
+   const u=Math.max(slab.x,Math.min(x,slab.x1)),v=Math.max(slab.z,Math.min(z,slab.z1));
+   const dist=(x-u)**2+(y-slab.y)**2+(z-v)**2;
+   if(dist<best){best=dist;root.x=u;root.y=slab.y;root.z=v;}
+  }
+ }
+}
+function houseEmitters({id,point,bounds,fronts,spreadFrom},building,construction){
  const [[x,y,z],[w,h,d]]=bounds,cx=x+w/2,cz=z+d/2,roots=[];
  const base=y+(building?.door?.floor??.1),upper=y+(building?.fit?.nativeWalk?.upper??h*.42);
  const side=([a,,b])=>Math.abs(a-cx)/w>=Math.abs(b-cz)/d?(a>=cx?0:1):(b>=cz?2:3);
@@ -472,7 +493,8 @@ function houseEmitters({point,bounds,fronts},building){
  const dx=face<2?0:1,dz=1-dx;
  // Anchor fire in a breached wall to the floor below the actual strike.
  // Roof hits still start above the upper floor.
- const strike=b>y+h*.8?b-.9:b>=upper?upper:base;
+ const shell=!id.startsWith('building-');
+ const strike=shell?Math.max(base,b-.72):b>y+h*.8?b-.9:b>=upper?upper:base;
  add(a,strike,c,0,1.26);
  for(const sign of [-1,1])add(a+.38*sign*dx,strike,c+.38*sign*dz,0,.81);
  const [fx,,fz]=fronts[face];
@@ -485,14 +507,35 @@ function houseEmitters({point,bounds,fronts},building){
   if(i!==face)add(u,base,v,stage,1.25);
   add(cx+(u-cx)*.34,base,cz+(v-cz)*.34,Math.min(3,stage),1.43);
  }
- add(cx,upper,cz,3,1.86);
+ if(!shell)add(cx,upper,cz,3,1.86);
  for(const pane of building?.windows||[]){
   const [[u,l,v],[sw,,sd]]=pane.bounds,p=[u+sw/2,l,v+sd/2],i=side(p);
   add(p[0]+(i<2?offset(i):0),l,p[2]+(i<2?0:offset(i)),
    i===face?(l<y+h*.37?1:2):i===(face^1)?4:3,.9,pane.index);
  }
- const columns=[point,[.5*(fx+cx),upper+1,.5*(fz+cz)],[cx,upper,cz]];
- return {roots,cx,cz,base,upper,columns};
+ // Service buildings keep their outer shell until collapse. Use the real
+ // height of each facade instead of projecting all fires onto two floors.
+ const roof=y+h;
+ if(shell){
+  for(let i=0;i<4;i++){
+   const [u,,v]=fronts[i],start=i===face?1:i===(face^1)?3:2;
+   const lateral=Math.min(5,(i<2?d:w)*.27);
+   for(const sign of [-1,1]){
+    const px=u+(i<2?0:sign*lateral),pz=v+(i<2?sign*lateral:0);
+    add(px,base,pz,start,1.08);
+    add(px,y+h*.63,pz,start+1,1.32);
+   }
+   add(u,roof-.18,v,start+1,1.56);
+  }
+  add(cx,roof,cz,4,1.9);
+ }
+ const columns=[point,[.5*(fx+cx),shell?roof:upper+1,.5*(fz+cz)],[cx,shell?roof:upper,cz]];
+ if(id==='construction'){
+  anchorFrameFire(roots,construction);
+  const highest=roots.reduce((a,b)=>a.y>b.y?a:b);
+  columns[1][1]=columns[2][1]=highest.y;
+ }
+ return {roots,cx,cz,base,upper,columns,shell,spreadFrom:validPoint(spreadFrom)?spreadFrom:null};
 }
 export class HouseFires{
  constructor(scene,clock=()=>performance.now()){
@@ -505,7 +548,7 @@ export class HouseFires{
   this.sites.clear();this.time=-Infinity;
   this.mesh.visible=false;this.mesh.geometry.instanceCount=0;
  }
- sync(rows,time,buildings){
+ sync(rows,time,buildings,construction){
   if(!Array.isArray(rows)||time<this.time)return false;
   const newer=Number.isFinite(time)&&time>this.time;
   if(newer)this.time=time;
@@ -514,15 +557,20 @@ export class HouseFires{
   for(const row of rows){
    const {id,age,stage,point,bounds,fronts}=row;
    if(!Number.isFinite(age)||age<0||!Number.isInteger(stage)||stage<0||stage>4||
-      !validPoint(point)||bounds?.length!==2||!bounds.every(validPoint)||
+      typeof id!=='string'||!validPoint(point)||bounds?.length!==2||!bounds.every(validPoint)||
       fronts?.length!==4||!fronts.every(validPoint))continue;
    const building=buildings?.get(id)?.row;
    let site=this.sites.get(id);
    // A slow observer may miss the empty snapshot between two different
    // fires at the same address. Age only resets after a new ignition.
    if(!site||site.off!=null||(newer&&age<site.age)){
-    if(!site&&this.sites.size>=burningHouses)continue;
-    site={...houseEmitters(row,building),start:now-age*1000,stage,since:-Infinity};
+    if(!site&&this.sites.size>=burningHouses){
+     // A new fire takes precedence over a few seconds of fading smoke.
+     const cooling=[...this.sites].find(([,s])=>s.off!=null);
+     if(!cooling)continue;
+     this.sites.delete(cooling[0]);
+    }
+    site={...houseEmitters(row,building,construction),start:now-age*1000,stage,since:-Infinity};
     this.sites.set(id,site);
    }
    site.damage=building?.damage;
@@ -545,7 +593,7 @@ export class HouseFires{
    const spread=clamp((now-site.since)/1600),heat=range*clamp(1-cooling*1.65);
    // Charcoal smoke rolls above the seat of the fire, turning light
    // grey and drifting apart briefly when the water succeeds.
-   const collapse=stage===4?spread:0;
+   const collapse=stage===4&&!site.shell?spread:0;
    // Reduce overlapping transparent layers on mobile and distant views.
    const coarse=resolution<.8||distance>42;
    const columns=stage<2?1:stage<4||coarse?2:3;
@@ -563,6 +611,20 @@ export class HouseFires{
     }
    }
    if(!heat)continue;
+   // Animate just the first windborne sparks. Late joiners see the current
+   // stage, never a delayed replay of the jump between the two facades.
+   if(site.spreadFrom&&age<3){
+    const from=site.spreadFrom,to=site.columns[0];
+    for(let i=0;i<18;i+=coarse?3:1){
+     const u=(age-i*.087)*.78;
+     if(u<=0||u>=1)continue;
+     const lift=Math.sin(u*Math.PI);
+     particle(mesh,from[0]+u*(to[0]-from[0])+lift*Math.sin(i*9)*.39,
+       from[1]+u*(to[1]-from[1])+lift*(.9+fract(i*.61)*1.5),
+       from[2]+u*(to[2]-from[2])+lift*Math.cos(i*11)*.39,
+       .039,1,.59,.08,heat*lift,.01,.071,0,2);
+    }
+   }
    for(const root of roots){
     if(root.stage>stage)continue;
     const {x,z,seed}=root,phase=age*(.85+.22*seed)+seed*31;
@@ -583,6 +645,11 @@ export class HouseFires{
       1,.58,.06,strength*(1-u),.018,.072,0,2);
     }
    }
+  }
+  // Only upload visible instances, even when the host tracks many plots.
+  const g=mesh.geometry;
+  if(g.instanceCount)for(const attr of [g.attributes.centerSize,g.attributes.tint,g.attributes.motion]){
+   attr.clearUpdateRanges();attr.addUpdateRange(0,g.instanceCount*4);
   }
   uploadBatch(mesh);
  }

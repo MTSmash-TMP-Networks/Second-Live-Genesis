@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.16
+
+- Extend persistent fires to shops, hospital, workshop, fuel station, police and fire stations, both construction buildings and connected player builds. Recheck direct hits when rockets arrive.
+- Spread fire between facing building bounds across clear gaps up to 4, 7 and 10 metres at 35, 60 and 85 seconds. Give neighbours independent clocks, damage, suppression and collapse. Preserve incident ancestry across restarts.
+- Route crews to each fire, evacuate staff and restore cleared plots. Synchronize burn marks, embers, ruins and collision changes for active and reconnecting players. Keep private builds under owner control.
+- Cover native meshes, multiple fires, obstructed paths, controlled repairs, old saves, joins and rebuilds with server and renderer tests.
+
 ## 0.16.15
 
 - Ignite one persistent fire per village home on a server-confirmed rocket impact. Spread heat and damage through five stages, interrupt resident routines and synchronize flames, smoke and minimap markers.

@@ -8,7 +8,7 @@ from free_traffic import (WRECK_FIRE_SECONDS, approach, car_bounds, chassis_axes
                           signal_powered, wrap)
 from game_accounts import DEFAULT_AVATAR
 from vehicle_handling import transmission
-from vehicle_service import RecoveryGrid, yaw_to
+from vehicle_service import CELL as GRID_CELL, RecoveryGrid, yaw_to
 from village_structure import prism_ray
 
 JET_RANGE=26.
@@ -19,9 +19,18 @@ SHAPE={'size':[2.5,3.15,7.15],'base':.12,
 def targets(world,now):
     # Route to the street side even when the initial blast was indoors
     # or hit the rear of a building. The jet can reach any exposed face.
+    truck=world.traffic.cars.get('fire-engine-1')
     for key,fire in getattr(world,'house_fires',{}).items():
-        side=world.village.structure.rows[key]['door']['side']
-        yield key,max(fire['fronts'],key=lambda p:p[0]*side)
+        row=world.village.structure.rows.get(key)
+        if row:
+            side=row['door']['side']
+            yield key,max(fire['fronts'],key=lambda p:p[0]*side)
+        else:
+            # Municipal stations, service buildings and player builds have
+            # no village door. Pick the near side for dispatch only. The
+            # monitor and final approach both check every exposed facade.
+            origin=truck['position'] if truck else fire['point']
+            yield key,min(fire['fronts'],key=lambda p:math.dist(origin,p))
     # A mobile burning car remains the same incident after it explodes.
     for car in world.traffic.cars.values():
         blast=car.get('explodedAt')
@@ -72,7 +81,9 @@ def spray(world,c,fires,now,dt,parts,*,manual=False):
     candidates=((k,p) for k,target in fires.items() if k!=c['id']
                 for p in (houses[k]['fronts'] if k in houses else (target,))
                 if math.dist(origin,p)<=JET_RANGE)
-    for key,point in sorted(candidates,key=lambda item:math.dist(origin,item[1])):
+    # Finish a continuous jet even if a closer neighbouring roof catches
+    # fire. Still recheck the player's aim and sight line on every tick.
+    for key,point in sorted(candidates,key=lambda item:(item[0]!=c.get('soaking'),math.dist(origin,item[1]))):
         if manual and abs(wrap(yaw_to(origin,point)-c['yaw']))>math.radians(65):continue
         if obstruction(origin,point,parts)<.998:continue
         if c.get('soaking')!=key:c.update(soaking=key,soakTime=0.)
@@ -100,6 +111,7 @@ class FireService:
     def __init__(self,traffic,world,bays):
         self.traffic=traffic
         self.job=None
+        self.deferred={}
         self.trail=[]
         self.home_lane={}
         self.departed=traffic.last
@@ -119,14 +131,15 @@ class FireService:
             if i==1:car['fireCrew']={**driver,'model':14}
             traffic.cars[car['id']]=car
 
-    def clear_path(self):
+    def clear_path(self,*,keep_track=False):
         self.search=None
         self.path=[]
+        self.bad_turns=deque(maxlen=3)
         self.retry=0.
         self.blocked=0.
         self.back_until=0.
         self.detour=False
-        self.track=deque(maxlen=24)
+        if not keep_track:self.track=deque(maxlen=24)
         self.backing=False
 
     def road_path(self,c,goal,returning,house=False):
@@ -143,8 +156,8 @@ class FireService:
             if abs(z-home[2])<.3 and home[0]<x<0.:return [goal]
             if not self.trail:return []
             return [self.home_lane.get(tuple(p),p) for p in reversed(self.trail)]+[goal]
-        if math.dist(c['position'],home)>1.:return []
-        if math.dist(goal,home)<26.:
+        departing=math.dist(c['position'],home)<=1.
+        if departing and math.dist(goal,home)<JET_RANGE:
             # Never close the distance to a fire that's already on the apron.
             return [point(home[0]+3.,home[2])]
         # All available plots face east. Use the existing intersections
@@ -164,18 +177,29 @@ class FireService:
                 offset=1.55/(math.hypot(dx,dz) or 1.)
                 path.append(point(x-dz*offset,z+dx*offset))
                 self.home_lane[tuple(path[-1])]=point(x+dz*offset,z-dx*offset)
-            return path
+            if departing:return path
+            # Continue along the same road between neighbouring incidents.
+            # A fresh grid search here would cut across the sidewalk and
+            # swing a long vehicle into the lamps at the village entrance.
+            x,_,z=c['position']
+            if abs(x)<3. and z>=junction[1]:return path[2:]
+            if z<=approach[-1][1] and abs(x-approach[-1][0])<4.:return path[-1:]
+            i=min(range(2,len(path)),key=lambda i:math.dist(c['position'],path[i]))
+            return path[i:] if math.dist(c['position'],path[i])<4. else []
+        if not departing and (abs(x)>3. or z<junction[1]):return []
         paths=[[junction], [junction,link]]
         for name,reverse in (('west-country',True),('village-south',True),('east-country',False)):
             branch=self.routes.get(name,[])
             if reverse:branch=branch[::-1]
             paths.append(([junction] if name=='west-country' else [junction,link])+branch[1:])
         x,z=goal[0],goal[2]
-        if abs(x)<20. and junction[1]<z<home[2]:route=[[0.,z]]
+        if abs(x)<JET_RANGE and junction[1]<z<150.:route=[[0.,z]]
+        elif abs(x)<JET_RANGE and abs(z)<junction[1]:route=[junction,link]
         else:
             _,n,i=min((math.hypot(x-a,z-b),n,i) for n,path in enumerate(paths) for i,(a,b) in enumerate(path))
             route=paths[n][:i+1]
-        return [point(-3.6,home[2]),point(0.,home[2]-3.6)]+[point(a,b) for a,b in route]
+        exit_lane=[point(-3.6,home[2]),point(0.,home[2]-3.6)] if departing else []
+        return exit_lane+[point(a,b) for a,b in route]
 
     def plan(self,world,c,goal,parts,returning):
         parked=[{'bounds':car_bounds(v['position'],v['yaw'],v)}
@@ -189,6 +213,7 @@ class FireService:
                       for r in (*world.players.values(),*world.village.npcs)
                       if r['hp']>0 and not r.get('vehicle') and not r.get('medicalInCar'))
         grid=RecoveryGrid(world,parts,2.50,7.15,3.15,extra=parked)
+        grid.blocked.update(self.bad_turns)
         start=c['position']
         if returning:
             # Approach from the road and reverse into the original bay.
@@ -197,14 +222,25 @@ class FireService:
             goals=[n for n in grid.nodes(entry,1) if grid.segment(grid.point(n),entry)]
             goals=goals[:1]
         else:
-            # Reach an unobstructed jet position, not the burning object.
+            # Approach exposed sides. A neighbour can obstruct the nearest
+            # facade completely. Keep the candidate count independent of
+            # building size or the number of damaged parts.
             goals=[]
-            toward=yaw_to(goal,start)
-            for offset in (0.,.65,-.65,1.35,-1.35,2.2,-2.2,math.pi):
-                node=grid.nodes(local_point(goal,toward+offset,0.,-17.),0)
+            building=getattr(world,'house_fires',{}).get(self.job)
+            # Village addresses have a known street approach. Routing to
+            # their back walls would send the engine through dense woods.
+            if building and self.job not in world.village.structure.rows:
+                fronts=building['fronts']
+                center=[sum(axis)/len(fronts) for axis in zip(*fronts)]
+                attempts=((p,yaw_to(center,p)+offset) for p in fronts for offset in (0.,.85,-.85))
+            else:
+                toward=yaw_to(goal,start)
+                attempts=((goal,toward+angle) for angle in (0.,.65,-.65,1.35,-1.35,2.2,-2.2,math.pi))
+            for target,angle in attempts:
+                node=grid.nodes(local_point(target,angle,0.,-17.),0)
                 if not node:continue
                 q=grid.point(node[0])
-                if obstruction([q[0],q[1]+2.95,q[2]],goal,parts)>=.998:goals.extend(node)
+                if obstruction([q[0],q[1]+2.95,q[2]],target,parts)>=.998:goals.extend(node)
         self.search=grid.plan(start,goals)
 
     def advance(self,world,c,now,dt,parts,goal,returning):
@@ -215,6 +251,7 @@ class FireService:
             budget=dt*3.
             while self.track and budget>0.:
                 p,a=self.track[-1]
+                if math.dist(p,c['position'])>.33:break
                 if self.traffic.occupied(world,c,p,a,parts):
                     c.update(speed=0.,brake=True)
                     break
@@ -227,7 +264,7 @@ class FireService:
             c.update(speed=0.,brake=True)
             return
         if not self.path and not self.detour and self.search is None:
-            self.path=self.road_path(c,goal,returning,self.job in getattr(world,'house_fires',{}))
+            self.path=self.road_path(c,goal,returning,self.job in world.village.structure.rows)
             self.detour=True
         if not self.path:
             if self.search is None:self.plan(world,c,goal,parts,returning)
@@ -237,6 +274,7 @@ class FireService:
             path=self.search.path
             self.search=None
             if not path:
+                self.bad_turns.clear()
                 self.retry=now+1.
                 return
             self.path=path
@@ -255,8 +293,8 @@ class FireService:
         # Back clear of narrow intersections before attempting a U-turn.
         # At a kerb, rotating a seven-metre body can hit a traffic light
         # even when the previous straight run was completely unobstructed.
-        reverse=docking or (returning and abs(wrap(yaw-c['yaw']))>2.6 and
-                            (distance<8. or now<self.back_until))
+        reverse=docking or (abs(wrap(yaw-c['yaw']))>2.6 and
+                            (returning and distance<8. or now<self.back_until))
         if docking:yaw=c['homeYaw']
         elif reverse:yaw=wrap(yaw+math.pi)
         turn=wrap(yaw-c['yaw'])
@@ -282,6 +320,11 @@ class FireService:
                     self.blocked=0.
                     self.detour=True
                     self.backing=bool(self.track)
+                    self.back_until=now+3.
+                    # The segment test does not model the long rear end
+                    # swinging out in a turn. Avoid repeating that turn.
+                    if distance<7.:
+                        self.bad_turns.append((round(target[0]/GRID_CELL),round(target[2]/GRID_CELL)))
                     self.path=[]
                 return
             passed.append((q,a))
@@ -321,11 +364,26 @@ class FireService:
             self.home_lane.clear()
             self.departed=now
             c.update(fireDuty='responding',blueLight=True,siren=True)
+        # A player-built wall or a blocked access road must not pin the
+        # only engine to one job while the next building burns. Retry a
+        # stalled approach once another incident has had a chance.
+        if self.job in fires:
+            if c.get('soaking') is not None or math.dist(c['position'],self.checkpoint)>5.:
+                self.checkpoint=c['position'][:]
+                self.progress=now
+            elif len(fires)>1 and now-self.progress>8.:
+                self.deferred[self.job]=now+15.
+                self.job=None
         if self.job not in fires:
-            key=min(fires,key=lambda k:math.dist(c['position'],fires[k]),default=None)
+            self.deferred={k:t for k,t in self.deferred.items() if k in fires and t>now}
+            key=min(fires,key=lambda k:(self.deferred.get(k,0.),math.dist(c['position'],fires[k])),default=None)
             if self.job!=key:
-                self.clear_path()
+                # Keep the last few swept poses so we can reverse out of
+                # a tight spray position on the way to the next building.
+                self.clear_path(keep_track=True)
                 self.job=key
+                self.checkpoint=c['position'][:]
+                self.progress=now
         if self.job is not None:
             point=fires[self.job]
             c.update(parked=False,blueLight=True)
@@ -334,7 +392,7 @@ class FireService:
             # when the truck itself would otherwise drive into the flames.
             if (now-self.departed>1.3 or math.dist(point,c['home'])<10.) and spray(world,c,fires,now,dt,parts):
                 c.update(fireDuty='spraying',speed=0.,brake=True,siren=False)
-                self.clear_path()
+                self.clear_path(keep_track=True)
                 return
             c.update(fireDuty='responding',siren=True)
             self.advance(world,c,now,dt,parts,point,False)

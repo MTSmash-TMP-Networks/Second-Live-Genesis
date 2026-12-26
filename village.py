@@ -369,6 +369,42 @@ class Village:
                    vehicleDownAt=now,vehicleDownUntil=now+3.)
         return defeated
 
+    def leave_shop(self,world,npc,now,dt):
+        # Alarm overrides checkout, shopping and social routines. Keep the
+        # employees at the assembly point until their workplace is usable.
+        staff=npc.get('staffRole')
+        workplace=npc.get('visit_building')
+        if not getattr(world,'house_fires',None) and not npc.get('shopExit'):return False
+        key=npc.get('shopExit') or workplace
+        row=self.structure.rows.get(key)
+        if not row or row['kind']!='shop':return False
+        if key not in world.house_fires and (not npc.get('shopExit') or not staff or self.staff_station_open(npc)):
+            npc.pop('shopExit',None)
+            return False
+        if not npc['hp']:return bool(staff and key in world.house_fires)
+        door=row['door']
+        x,y,z=npc['position']
+        b,s=row['bounds']
+        inside=b[0]-.25<=x<=b[0]+s[0]+.25 and b[2]-.25<=z<=b[2]+s[2]+.25
+        if not staff and not inside and not npc.get('shopExit'):return False
+        if staff:
+            npc['vehicleEvadeReturn']=True
+        npc.update(shopExit=key,visit_index=-1,visit_elapsed=0.,activity=None,dialogue=None,
+                   socialUntil=0.,moving=False,velocity=[0.,0.,0.])
+        side=door['side']
+        if inside and row['hp']:
+            self.set_door(row,True,now,world.players,world.solid_rows,world.body_box)
+            goal=[door['front']+side*.85,0.,door['z']]
+        else:
+            lane=-69.7 if side==1 else -60.3
+            goal=[lane,SIDEWALK_Y,door['z']+(3. if staff else -3.)]
+            if not staff and math.hypot(x-lane,z-goal[2])<.7:
+                npc.pop('shopExit',None)
+                return False
+        goal[1]=self.walk_height(goal[0],goal[2],y)
+        pedestrian_step(world,npc,goal,dt,now,2.2,stop=.12,avoid_npcs=True)
+        return True
+
     def staff_station_open(self,npc):
         counter=self.structure.parts.get(npc['staffStation'])
         x,y,z=npc['home']
@@ -974,6 +1010,8 @@ class Village:
             medical=getattr(self,'medical',None)
             if npc['hp']<=0 and npc.get('medicalState'):continue
             staff=npc.get('staffRole')
+            if (world is not None and not npc.get('medicalState') and not npc.get('seat')
+                    and self.leave_shop(world,npc,now,dt)):continue
             if staff and not self.staff_station_open(npc):
                 if npc['hp']>0:
                     npc.update(hp=0,dead_at=None,respawn=now,trail=[],activity=None,velocity=[0.,0.,0.],moving=False)

@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.15 · Hausbrände**
+**V0.16.16 · Gebäudebrände und Feuerüberschlag**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,12 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.16
+
+- **Gebäudebrände** – In der Free World können jetzt auch Markt, Café, Krankenhaus, Werkstatt, Tankstelle, Polizei- und Feuerwache sowie Rohbau und Baustellencontainer durch direkte Raketentreffer in Brand geraten. Das gilt auch für eigene Bauten aus mindestens zwei flächig verbundenen Blöcken desselben Spielers, die zusammen in jeder Richtung mindestens zwei Meter messen. Einzelne Gegenstände und separat geladene Hotelzimmer sind ausgenommen.
+- **Feuerüberschlag** – Der Abstand zwischen den Fassaden entscheidet. Nach 35 Sekunden kann der Brand bis zu 4 Meter übergreifen, nach 60 Sekunden bis zu 7 Meter und nach 85 Sekunden bis zu 10 Meter. Ein Gebäude dazwischen schirmt die dahinterliegende Fassade ab. Jedes neu entzündete Gebäude hat ab diesem Moment seine eigenen 110 Sekunden bis zum Einsturz.
+- **Einsatz und Reparatur** – Frühzeitiges Löschen schützt die Nachbarn. Brennen mehrere Gebäude, muss die Feuerwehr jedes einzeln löschen. Du kannst im Löschfahrzeug mit **F** oder **Löschen** helfen. Das Reparaturteam kümmert sich nach dem Brand um öffentliche Gebäude, sobald der Bauplatz frei ist. Eigene Blockbauten stellst du selbst wieder her.
 
 ## Neu in 0.16.15
 

@@ -1,7 +1,10 @@
-"""One authoritative incident per residential building, shared by all viewers."""
+"""One authoritative incident per building, shared by all viewers."""
 from contextlib import closing
+import json
 import math
 import sqlite3
+
+import fire_sites
 
 # Simulated seconds, independent of the player's day/night clock.
 STAGES = (0., 15., 35., 60., 85.)
@@ -18,63 +21,185 @@ def _incident(row, point, started, stage):
     return dict(point=list(point), fronts=fronts, started=started, stage=stage)
 
 
+def _context(site):
+    meta = {'bounds':site['bounds']}
+    if site['kind'] == 'blocks':
+        meta.update(blocks=[p['id'] for p in site['parts']], ownerSlot=site['parts'][0]['ownerSlot'])
+    return meta
+
+
+def _load_site(world, key, meta):
+    ids = meta.get('blocks')
+    if ids and all(i in world.blocks for i in ids):
+        fire_sites.block_site(world,ids)
+    site = world.fire_sites.get(key)
+    if not site or not site.get('hp',100):
+        return None
+    # A new asset pack or a player build can relocate a service station.
+    # Never replay an incident on an unrelated plot.
+    if 'bounds' in meta and site['kind'] not in ('house','shop') and site['bounds'] != meta['bounds']:
+        return None
+    return site
+
+
 def restore(world):
     # Checkpoint only at phase transitions. A server restart resumes the last
-    # phase, so downtime alone cannot destroy a saved home.
+    # phase, so downtime alone cannot destroy a saved building.
     fires = {}
     now = world.clock()
     with closing(sqlite3.connect(world.path)) as db, db:
-        db.execute('''CREATE TABLE IF NOT EXISTS house_fires (
-                      building TEXT PRIMARY KEY, x REAL, y REAL, z REAL, stage INTEGER)''')
-        for key, x, y, z, stage in db.execute('SELECT building,x,y,z,stage FROM house_fires'):
-            row = world.village.structure.rows.get(key)
-            if not row or row['kind'] != 'house' or row['hp'] == 0:
-                db.execute('DELETE FROM house_fires WHERE building=?', (key,))
+        db.execute("""CREATE TABLE IF NOT EXISTS house_fires (
+                      building TEXT PRIMARY KEY, x REAL, y REAL, z REAL, stage INTEGER)""")
+        if 'context' not in (r[1] for r in db.execute('PRAGMA table_info(house_fires)')):
+            db.execute("ALTER TABLE house_fires ADD COLUMN context TEXT NOT NULL DEFAULT '{}'")
+        db.execute('CREATE TABLE IF NOT EXISTS building_ruins(building TEXT PRIMARY KEY, context TEXT)')
+        db.execute('CREATE TABLE IF NOT EXISTS building_scars(building TEXT PRIMARY KEY, context TEXT)')
+        world.building_scars = {}
+        for key, raw in list(db.execute('SELECT building,context FROM building_scars')):
+            meta = json.loads(raw)
+            if _load_site(world,key,meta):
+                world.building_scars[key] = meta
+            else:
+                db.execute('DELETE FROM building_scars WHERE building=?',(key,))
+        ruins = list(db.execute('SELECT building,context FROM building_ruins'))
+    for key,raw in ruins:
+        if _load_site(world,key,json.loads(raw)):
+            if key not in world.building_ruins:
+                fire_sites.collapse(world,key,now)
+        else:
+            with closing(sqlite3.connect(world.path)) as db, db:
+                db.execute('DELETE FROM building_ruins WHERE building=?',(key,))
+    with closing(sqlite3.connect(world.path)) as db, db:
+        for key,x,y,z,stage,raw in db.execute('SELECT building,x,y,z,stage,context FROM house_fires'):
+            meta = json.loads(raw)
+            row = _load_site(world,key,meta)
+            if not row or key in world.building_ruins or stage not in range(len(STAGES)):
+                db.execute('DELETE FROM house_fires WHERE building=?',(key,))
                 continue
-            fires[key] = _incident(row, [x, y, z], now - STAGES[stage], stage)
+            fire = _incident(row,[x,y,z],now-STAGES[stage],stage)
+            fire['ancestors'] = meta.get('ancestors',[])
+            fires[key] = fire
     return fires
 
 
-def ignite(world, key, point, now):
-    row = world.village.structure.rows.get(key)
-    if not row or row['kind'] != 'house' or row['hp'] == 0:
+def ignite(world, key, point, now, *, source=None, ancestors=()):
+    row = world.fire_sites.get(key)
+    if not row or key in world.building_ruins or not row.get('hp',100):
         return False
     if key in world.house_fires:
-        # A second rocket still deals its normal blast damage, but it cannot
-        # reset the first ignition or generate a competing dispatch target.
         return True
-    fire = _incident(row, point, now, 0)
+    if row['kind'] == 'blocks':
+        if sum(k.startswith('block-') for k in world.house_fires) >= 16:
+            return False
+    fire = _incident(row,point,now,0)
+    fire['ancestors'] = list(ancestors)
+    if source is not None:
+        fire['spreadFrom'] = source
+    meta = dict(_context(row),ancestors=fire['ancestors'])
     with closing(sqlite3.connect(world.path)) as db, db:
-        db.execute('INSERT INTO house_fires VALUES (?,?,?,?,0)', (key, *point))
+        db.execute('INSERT INTO house_fires VALUES (?,?,?,?,0,?)',(key,*point,json.dumps(meta)))
     world.house_fires[key] = fire
     world._active_fires = None
     world.maintenance.damaged(key, now)
     return True
 
 
-def extinguish(world, key, now):
+def extinguish(world, key, now, *, collapsed=False):
     if key not in world.house_fires:
         return
+    row,fire = world.fire_sites[key],world.house_fires[key]
     with closing(sqlite3.connect(world.path)) as db, db:
         db.execute('DELETE FROM house_fires WHERE building=?', (key,))
+        if collapsed and key not in world.village.structure.rows:
+            db.execute('INSERT OR REPLACE INTO building_ruins VALUES (?,?)',(key,json.dumps(_context(row))))
+            db.execute('DELETE FROM building_scars WHERE building=?',(key,))
+            world.building_scars.pop(key,None)
+        elif row['kind'] in ('station','construction'):
+            old = world.building_scars.get(key)
+            if not old or old['stage'] <= fire['stage']:
+                scar = dict(id=key,bounds=row['bounds'],point=fire['point'],stage=fire['stage'])
+                world.building_scars[key] = scar
+                db.execute('INSERT OR REPLACE INTO building_scars VALUES (?,?)',(key,json.dumps(scar)))
     del world.house_fires[key]
+    if row['kind'] == 'blocks':
+        world.block_groups_dirty = True
     world._active_fires = None
-    # Water stops spread. Repairs are still a separate, delayed job.
-    world.maintenance.damaged(key, now)
+    world.maintenance.damaged(key,now)
+    if row['kind'] == 'service':
+        world.maintenance.damaged('service:'+key,now)
 
 
 def snapshot(world, now):
-    return [dict(id=key, point=fire['point'], bounds=world.village.structure.rows[key]['bounds'],
-                 fronts=fire['fronts'], age=round(max(0., now-fire['started']), 2), stage=fire['stage'])
-            for key, fire in world.house_fires.items()]
+    return [dict(_context(world.fire_sites[key]),id=key,point=fire['point'],fronts=fire['fronts'],
+                 age=round(max(0.,now-fire['started']),2),stage=fire['stage'],
+                 **({'spreadFrom':fire['spreadFrom']} if 'spreadFrom' in fire else {}))
+            for key,fire in world.house_fires.items()]
+
+
+def ruins(world):
+    return [dict(_context(site),id=key) for key,site in world.building_ruins.items()]
+
+
+# Heat reaches short gaps first, longer ones only during a sustained full fire.
+# Evaluate each band once per incident, never 20 times per second per building.
+REACH = (0.,0.,4.,7.,10.)
+
+
+def facing_points(first, second):
+    a,s = first
+    b,t = second
+    source, target = [], []
+    for i in range(3):
+        lo,hi = max(a[i],b[i]),min(a[i]+s[i],b[i]+t[i])
+        if lo <= hi:
+            # Embers cross at window height, including when a high wall
+            # faces a low roof. Aim midway along the overlapping frontage.
+            x = y = lo+min(2.4,(hi-lo)*.7) if i == 1 else (lo+hi)*.5
+        elif a[i] < b[i]:
+            x,y = a[i]+s[i],b[i]
+        else:
+            x,y = a[i],b[i]+t[i]
+        source.append(x)
+        target.append(y)
+    return source,target
+
+
+def _transfer(world, key, fire, stage, now):
+    from free_world import ray_box
+    if stage < 2:
+        return
+    fire_sites.refresh_blocks(world)
+    sites = world.fire_sites
+    standing = {k:site for k,site in sites.items() if k not in world.building_ruins
+                and site.get('hp',100) and (site['kind'] != 'blocks' or k in world.house_fires
+                                            or any(p['hp'] for p in site['parts']))}
+    ancestors = [*fire['ancestors'],key]
+    for other,row in standing.items():
+        if other in ancestors or other in world.house_fires:
+            continue
+        a,b = facing_points(sites[key]['bounds'],row['bounds'])
+        gap = math.dist(a,b)
+        if gap > REACH[stage] or (fire['stage'] >= 2 and gap <= REACH[fire['stage']]):
+            continue
+        delta = [y-x for x,y in zip(a,b)]
+        # A third building in the way has to catch first. A newly lit site
+        # gets its own full clock; no chain reaction within a single tick.
+        if gap > .01 and any(k not in (key,other) and ray_box(a,delta,*site['bounds'],1.) < 1.
+                              for k,site in standing.items()):
+            continue
+        ignite(world,other,b,now,source=a,ancestors=ancestors)
 
 
 def _spread(structure, key, fire, stage):
     # A growing front across the facade and contents. Heat travels up faster
     # than down. Keep the ground floor walkable until the actual collapse.
     source = fire['point']
-    (_, y, _), (w, _, d) = structure.rows[key]['bounds']
-    radius = math.hypot(w, d) * (0., .26, .44, .63, .82)[stage]
+    row = structure.rows[key]
+    (_, y, _), (w, _, d) = row['bounds']
+    # The long, single-storey shops would lose their entire shell halfway
+    # through a fire at the entrance if scaled like the two-storey homes.
+    reach = (0., .15, .235, .315, .405) if row['kind'] == 'shop' else (0., .26, .44, .63, .82)
+    radius = math.hypot(w, d) * reach[stage]
     hot = []
     for part in structure.by_building[key]:
         if not part['hp']:
@@ -94,28 +219,59 @@ def tick(world, now):
     if not world.house_fires:
         return
     structure = world.village.structure
-    for key, fire in tuple(world.house_fires.items()):
-        age = now - fire['started']
+    for key,fire in tuple(world.house_fires.items()):
+        age = now-fire['started']+1e-8  # avoid losing a tick to clock cancellation
+        stage = fire['stage']
+        while stage+1 < len(STAGES) and age >= STAGES[stage+1]:
+            stage += 1
+        if stage == fire['stage'] and age < COLLAPSE:
+            continue
+        if stage > fire['stage']:
+            _transfer(world,key,fire,stage,now)
+        changed = []
         if age >= COLLAPSE:
-            changed = structure.burn_down(key)
-            extinguish(world, key, now)
+            if key in structure.rows:
+                changed = structure.burn_down(key)
+            else:
+                fire_sites.collapse(world,key,now)
+            extinguish(world,key,now,collapsed=True)
         else:
-            stage = fire['stage']
-            if stage + 1 == len(STAGES) or age < STAGES[stage+1]:
-                continue
-            while stage + 1 < len(STAGES) and age >= STAGES[stage+1]:
-                stage += 1
-            changed = _spread(structure, key, fire, stage)
-            with closing(sqlite3.connect(world.path)) as db, db:
-                db.execute('UPDATE house_fires SET stage=? WHERE building=?', (stage, key))
+            if key in structure.rows:
+                changed = _spread(structure,key,fire,stage)
+            else:
+                fire_sites.spread(world,key,fire,stage,now)
+            with closing(sqlite3.connect(world.path)) as db,db:
+                db.execute('UPDATE house_fires SET stage=? WHERE building=?',(stage,key))
             fire['stage'] = stage
             world._active_fires = None
         if changed or age >= COLLAPSE:
-            world.revision += 1
+            if key in structure.rows:
+                world.revision += 1
             world.clear_impacts(p['id'] for p in changed)
             world.release_invalid_seats(now)
+            if age >= COLLAPSE:
+                _lost_support(world,key,now)
             for p in changed:
-                world.house_actions.pop(p['id'], None)
+                world.house_actions.pop(p['id'],None)
+
+
+def _lost_support(world, key, now):
+    # The local player falls with client gravity. Detached NPCs have no
+    # gravity integrator, so invalidate obsolete upstairs paths on collapse.
+    b,s = world.fire_sites[key]['bounds']
+    for npc in world.village.npcs:
+        if npc.get('medicalInCar') or npc.get('vehicle') or npc.get('hospitalRole'):
+            continue
+        x,y,z = npc['position']
+        if not (b[0] <= x <= b[0]+s[0] and b[2] <= z <= b[2]+s[2] and
+                b[1] <= y <= b[1]+s[1]+.3):
+            continue
+        npc.pop('navPlan',None)
+        floor = world.village.walk_height(x,z,y)
+        if y > floor+.03:
+            q = [x,floor,z]
+            npc.update(position=q,navSafe=q[:],velocity=[0.,0.,0.],moving=False,
+                       trail=[],motionReset=npc.get('motionReset',0)+1,navAuditAt=now)
 
 
 def heat_sources(world, now, area):
@@ -128,13 +284,13 @@ def heat_sources(world, now, area):
         yield area(key, *fire['point'], 1.15 + .35*stage, False)
         if not stage:
             continue
-        row = world.village.structure.rows[key]
+        row = world.fire_sites[key]
         (x, y, z), (w, _, d) = row['bounds']
         fronts = sorted(fire['fronts'], key=lambda p: math.dist(p, fire['point']))
         for i, (px, _, pz) in enumerate(fronts[:stage]):
             yield area(key, px, y+1., pz, 1.2 + stage*.36, False)
         if stage >= 2:
-            reach = min(w, d)*(.23+.10*stage)
+            reach = min(7.,min(w,d)*(.23+.10*stage))
             yield area(key, x+w/2, y+1., z+d/2, reach, False)
             upper = row.get('fit', {}).get('nativeWalk', {}).get('upper')
             if upper:

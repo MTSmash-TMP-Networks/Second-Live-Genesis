@@ -2,7 +2,7 @@
 import math
 
 from vehicle_service import RecoveryGrid, CELL, overlap_box, yaw_to
-from service_damage import init_service_health, service_health, station_ready
+from service_damage import init_service_health, service_health, station_ready, closed_for_fire
 from village_structure import BUILDING_LAYOUT
 
 WIDTH, LENGTH, HEIGHT = 2.25, 4.8, 2.65
@@ -333,6 +333,7 @@ class MedicalService:
         """Only native undamageable doors/surfaces obstruct this prepass.
         Destructible hospital surfaces are raycast by ServiceDamage's BVH.
         """
+        if self.collapsed():return
         for p in self._shot_occluder_architecture:
             if p.get('hp',100)>0:yield p
         for row,unindexed,state in self._shot_occluder_rows:
@@ -398,7 +399,7 @@ class MedicalService:
 
     def interior_support(self,x,z,reference):
         from village_structure import construction_support
-        if not self.interior:return -math.inf
+        if not self.interior or self.collapsed():return -math.inf
         b,d=self.station['bounds']
         if not b[0]<=x<=b[0]+d[0] or not b[2]<=z<=b[2]+d[2]:return -math.inf
         self.walking_index()
@@ -411,6 +412,7 @@ class MedicalService:
 
     def set_interior_door(self,item,opened):
         from village_structure import walker_overlap
+        if self.collapsed():return False
         door=item['door']
         if opened==door['open']:return True
         state=self.interior_states[item['id']];key='open' if opened else 'closed'
@@ -446,7 +448,7 @@ class MedicalService:
 
     def open_interior_near(self,p):
         from free_world import distance_to_box
-        if not self.interior:return
+        if not self.interior or self.collapsed():return
         self.walking_index()
         doors=self._door_cells.get((math.floor(p[0]/4),math.floor(p[2]/4)))
         if not doors:return
@@ -506,6 +508,7 @@ class MedicalService:
     def toggle_interior_door(self,player,key,now):
         from free_world import need, distance_to_box
         from village_structure import walker_overlap
+        need(not self.collapsed(),'Krankenhaus eingestürzt',409)
         item=next((r for r in self.interior if r['id']==key and r.get('door')),None)
         need(item is not None,'Krankenhaustuer nicht vorhanden',404)
         leaves=[part for part in item.get('parts',[]) if part.get('doorLeaf')]
@@ -519,7 +522,17 @@ class MedicalService:
         player['edit_at']=now
         return 'Tuer geoeffnet' if opened else 'Tuer geschlossen'
 
-    def solids(self):
+    def collapsed(self):
+        return 'hospital' in getattr(getattr(self,'world',None),'building_ruins',())
+
+    def scene_solids(self,scheduled):
+        # The transport keeps stable slots even in ruins. inactiveServices
+        # masks them in the browser, while live server queries use solids().
+        if scheduled and not self.collapsed():return list(self.world.hospital_collision_index())
+        return self.solids(include_ruins=True)
+
+    def solids(self,*,include_ruins=False):
+        if not include_ruins and self.collapsed():return []
         return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0]+self.interior_solids() if self.station else []
 
     def bounds(self,p=None,yaw=None):
@@ -635,6 +648,7 @@ class MedicalService:
 
     def enqueue(self,npc,now):
         if not self.station:return
+        npc.pop('hospitalEvacuation',None)
         onsite=self.inside_hospital(npc['position'])
         npc.update(medicalState='onsite' if onsite else 'waiting',medicalRetry=now+PICKUP_DELAY+(TREAT_TIME if onsite else 0.),
                    medicalPath=None,medicalBlocked=0.)
@@ -642,7 +656,7 @@ class MedicalService:
         if self.walk_patient is npc:self.walk_patient=None;self.walk_search=None
 
     def inside_hospital(self,p):
-        if not self.station or not self.interior:return False
+        if not self.station or not self.interior or self.collapsed():return False
         shell=self.station['modelFit']['hospital'].get('shell')
         if not shell:return False
         b,s=shell['interiorBounds'];origin=self.station['origin']
@@ -663,6 +677,7 @@ class MedicalService:
         # An ambulance cannot collect a casualty upstairs in its own hospital.
         # The same identity is treated on that floor, using the verified routes
         # and live collision/occupancy checks before it can stand up again.
+        if closed_for_fire(self.world,'hospital'):return
         for npc in self.world.village.npcs:
             if npc.get('medicalState')!='onsite' or now<npc.get('medicalRetry',0.):continue
             npc['medicalRetry']=now+.5
@@ -875,6 +890,41 @@ class MedicalService:
         path=[[round(v+origin[i],5) for i,v in enumerate(p)] for p in route]
         return self.entrance_path(path,False)
 
+    def evacuate_ruins(self,now):
+        # A saved ruin can load after the clinic roster has been created.
+        # Remove stale stair routes and upper-floor support in that case too.
+        b,s=self.world.fire_sites['hospital']['plot']
+        self.walk_search=None;self.walk_patient=None
+        for npc in self.world.village.npcs:
+            p=npc['position']
+            if (npc.get('medicalInCar') or npc.get('vehicle') or
+                    not all(b[i]<=p[i]<=b[i]+s[i] for i in (0,2))):continue
+            x,_,z=p
+            q=[x,self.world.village.walk_height(x,z,p[1]),z]
+            npc.pop('navPlan',None)
+            npc.update(position=q,navSafe=q[:],trail=[],velocity=[0.,0.,0.],moving=False,
+                       motionReset=npc.get('motionReset',0)+1,navAuditAt=now)
+            npc.pop('hospitalEvacuation',None)
+            if npc.get('medicalState')=='returning':
+                npc.update(medicalPath=None,medicalRetry=now,medicalWingExit=False)
+
+    def evacuation_route(self,npc):
+        # Walk the measured ward/stair route backwards. A floor-agnostic
+        # outdoor search from an upper storey could cut through a ceiling.
+        p=npc['position']
+        path=[]
+        if self.inside_hospital(p):
+            route=self.ward_path(npc)
+            index=min(range(len(route)),key=lambda i:math.dist(p,route[i]))
+            path=self.entrance_path(route[:index+1][::-1],True)
+        # Keep the entrance, ambulance lane and rebuild area clear.
+        b,s=self.world.fire_sites['hospital']['plot']
+        slot=abs(npc['slot'])
+        x=self.station['exit'][0]+(-1 if slot%2 else 1)*(3.+slot//2%10)
+        z=b[2]+s[2]+2.
+        path.append([x,self.world.terrain.height(x,z),z])
+        return path
+
     def entrance_busy(self,npc,p,q):
         if not self.crossing:return False
         x,y,z,end=self.crossing
@@ -930,13 +980,39 @@ class MedicalService:
         else:npc['medicalRetry']=now+3.
 
     def walk_step(self,npc,now,dt,blocked,players):
+        if npc.get('hospitalRole') and closed_for_fire(self.world,'hospital'):
+            if not npc.get('hospitalEvacuation'):
+                if self.walk_patient is npc:self.walk_patient=None;self.walk_search=None
+                npc.update(hospitalEvacuation=True,medicalState='returning',
+                           medicalPath=self.evacuation_route(npc),medicalWingExit=False)
+        elif npc.pop('hospitalEvacuation',False):
+            # Resume the same floor route if the incident ended early, or
+            # rejoin the regular return planner from the assembly area.
+            path=None
+            p=npc['position']
+            if self.inside_hospital(p) or (self.crossing and abs(p[0]-self.crossing[0])<.7
+                    and abs(p[1]-self.crossing[1])<.3 and self.crossing[2]-4.1<=p[2]<=self.crossing[3]):
+                route=self.ward_path(npc)
+                index=min(range(len(route)),key=lambda i:math.dist(p,route[i]))
+                path=route[index:]
+            npc.update(medicalState='returning',medicalPath=path,medicalRetry=now,medicalBlocked=0.)
         if npc.get('medicalState')!='returning':return False
         npc.update(target=None,weapon=None,stance='walk',activity=None,velocity=[0.,0.,0.],moving=False)
         path=npc.get('medicalPath')
         if path is None:return True
         p=npc['position']
         self.open_interior_near(p)
+        # Approaching from opposite sides, two staff can mutually block if
+        # both must step on the exact same point before turning into the lane.
+        if self.crossing and len(path)>1 and npc.get('hospitalRole') and not npc.get('hospitalEvacuation'):
+            x,_,_,end=self.crossing
+            if path[0][0]==x+.30 and path[0][2]==end and math.dist(p,path[0])<.43:path.pop(0)
         while path and math.hypot(p[0]-path[0][0],p[2]-path[0][2])<.07:path.pop(0)
+        if npc.get('hospitalEvacuation') and len(path)<=1:
+            if path:
+                from village_maintenance import pedestrian_step
+                pedestrian_step(self.world,npc,path[0],dt,now,2.2,stop=.20)
+            return True
         if not path:
             if npc.pop('medicalWingExit',False):
                 npc.update(medicalPath=None,medicalRetry=now,medicalBlocked=0.)
@@ -945,8 +1021,15 @@ class MedicalService:
         goal=path[0];dx,dz=goal[0]-p[0],goal[2]-p[2]
         from village_maintenance import fire_step
         if fire_step(self.world,npc,now,dt,goal,fixed=True) is not None:return True
-        dist=math.hypot(dx,dz);step=min(dist,dt*1.35)
+        dist=math.hypot(dx,dz);step=min(dist,dt*(2.2 if npc.get('hospitalEvacuation') else 1.35))
         q=[p[0]+dx/dist*step,0.,p[2]+dz/dist*step]
+        # A reversal between waypoints can leave the actor a fraction of
+        # a centimetre off the surveyed stair centreline. Align the short
+        # axis on a straight run before checking support and collisions.
+        if npc.get('hospitalRole') and len(path)>1:
+            for axis in (0,2):
+                if goal[axis]==path[1][axis] and abs(p[axis]-goal[axis])<.01:
+                    q[axis]=goal[axis]
         q[1]=self.world.village.walk_height(q[0],q[2],p[1])
         if self.entrance_busy(npc,p,q):return True
         if (blocked(q) or abs(q[1]-p[1])>.301 or self.world.terrain.water(q[0],q[2])>max(0.,q[1]+.05)
@@ -957,7 +1040,7 @@ class MedicalService:
                 # Preserve a verified indoor route while another actor or a
                 # door occupies it. A terrain-only replanner cannot leave an
                 # upper storey and must never replace the stair sequence.
-                if self.inside_hospital(p) or npc.get('medicalWingExit'):
+                if self.inside_hospital(p) or npc.get('medicalWingExit') or npc.get('hospitalEvacuation'):
                     npc['medicalBlocked']=0.
                 else:npc.update(medicalPath=None,medicalRetry=now+1.,medicalBlocked=0.)
             return True
@@ -1023,7 +1106,7 @@ class MedicalService:
             self.load_from=None;self.load_to=None;self.load_duration=None
             self.retry=now;self.plan(now);return
         if self.phase=='treating' and now>=self.until:
-            if not station_ready(self.station,'hospital'):
+            if closed_for_fire(self.world,'hospital') or not station_ready(self.station,'hospital'):
                 self.reason='hospital-damaged';return
             if not self.discharge(self.patient,now):
                 self.reason='exit-blocked';return
