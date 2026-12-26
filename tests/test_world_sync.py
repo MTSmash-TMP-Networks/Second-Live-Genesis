@@ -61,6 +61,16 @@ class WorldInterestTest(unittest.TestCase):
         self.assertEqual(interest.stats, {'near': 5, 'far': 2, 'held': 2})
         self.assertEqual(interest.filter(current, 11.)['npcs'][1], current['npcs'][1])
 
+    def test_distant_car_flight_and_landing_follow_each_snapshot(self):
+        interest, scene = WorldInterest(), self.scene()
+        interest.filter(scene, 10.)
+        for i, height in enumerate((.5, 1.7, 2., 1., .085), 1):
+            car = scene['vehicles'][0]
+            car.update(position=[300-i, height, 0], airborne=i<5)
+            self.assertEqual(interest.filter(scene, 10.+i*.1)['vehicles'][0], car)
+        car['position'] = [294, .085, 0]
+        self.assertEqual(interest.filter(scene, 10.6)['vehicles'][0]['position'][0], 295)
+
     def test_important_changes_refresh_pose_without_waiting(self):
         for change in ({'hp': 50}, {'life': 2}, {'hitSeq': 4}, {'activity': 'repair'}, {'motionReset': 1}):
             with self.subTest(change=change):

@@ -23,6 +23,36 @@ for(const hz of [60,120]){
  assert.equal(motion.driverFrame(1110,stop,true).position[2],10,'missing reply stops at trunk');
 }
 const seed={version:1,vehicleId:'car-1',time:10,ack:0,input:[1,0],handbrake:false,profile,handling,state};
+// A rocket can take control of a car already pinned by a blocked local
+// sweep. The first launch packet can replace the very same simulation tick.
+{
+ const motion=new VehicleMotion(),remote=new VehicleMotion();
+ const car={...state,bodyPhysics:true,speed:0},launch={...car,position:[0,.085,0],verticalSpeed:5,
+  wheelContact:[false,false,false,false],airborne:true,impactSeq:1,condition:'burning'};
+ motion.push(car,10,1000);
+ motion.driverFrame(1000,car,true);
+ assert.ok(motion.driverContact);
+ // Host writes vertical velocity first. Airborne follows at the next
+ // suspension tick when all four tires have separated from the road.
+ motion.push({...launch,airborne:false},10,1001);
+ const first=motion.driverFrame(1001,null,false);
+ assert.ok(first.verticalSpeed===5&&!motion.driverContact);
+ remote.push(launch,10,1001);
+ const sample=t=>({...launch,position:[4*t,.085+5*t-4.905*t*t,0],pitch:t*.4,roll:-t*.18,verticalSpeed:5-9.81*t});
+ for(let i=1;i<=5;i++){
+  const t=i*.2;
+  remote.push(sample(t),10+t,1001+i*200);
+  motion.push(sample(t),10+t,1001+i*200);
+  const pose=remote.frame(901+i*200,false,9900+i*200);
+  assert.ok(Math.abs(pose.position[1]-sample(t-.1).position[1])<1e-6,'apex between sparse flight samples');
+  const driver=motion.driverFrame(1001+i*200,null,false);
+  assert.ok((i<3||driver.airborne)&&driver.position[1]>.085&&driver.pitch>0&&driver.roll<0);
+ }
+ const landing={...car,position:[4.1,.085,0],airborne:false,impactSeq:1};
+ remote.push(landing,11.1,2101);
+ assert.deepEqual(remote.frame(2800).position,landing.position,'land at confirmed height');
+ assert.deepEqual(motion.driverFrame(2101,landing,false).position,landing.position,'return to prediction');
+}
 const wall={id:'thin-wall',hp:100,bounds:[[-5,0,-2.85],[10,4,.1]]};
 view.setPredictionObstacles([wall]);view.setPrediction(seed,1000);view.setDriveInput('car-1',{drive:[1,0],handbrake:false},1000);
 const blocked=view.predictionFrame(1200,'car-1','driver');assert.ok(blocked.position[2]>=-.45);assert.equal(blocked.speed,0);assert.equal(view.prediction.blocked,true,'cached thin wall stops the swept local car');

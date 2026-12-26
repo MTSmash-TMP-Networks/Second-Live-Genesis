@@ -2,8 +2,8 @@
 import math
 from typing import NamedTuple
 
-from free_traffic import car_bounds, nearby_collision_volume, vehicle_ray, vehicle_zone
-from village_structure import prism_ray
+from free_traffic import car_bounds, nearby_collision_volume, vehicle_ray
+from village_structure import prism_overlap, prism_ray
 from world_capture import CaptureError
 
 MELEE = {'punch': .38, 'kick': .72}
@@ -11,6 +11,7 @@ MELEE = {'punch': .38, 'kick': .72}
 MAGAZINES = {'shotgun': (6, .72, 2.), 'launcher': (1, 1.8, 2.5)}
 DAMAGE = {'punch': (16, 0, 0), 'kick': (27, 0, 0), 'shotgun': (55, 2, 2), 'launcher': (130, 4, 4)}
 RADIUS = 5.
+FIRE_LIFETIME = 12.
 # Arcade reaction amplitude and maximum grounded travel, in world units.
 IMPULSES = {'pistol': (.24,.16), 'm16': (.37,.24), 'rifle': (.65,.52),
             'shotgun': (.76,.67), 'launcher': (1.,2.15)}
@@ -345,7 +346,7 @@ def launch(world, player, row, shot, contact, now):
     if contact.kind in ('scenery', 'construction', 'street', 'block', 'service'):
         surface = (contact.kind, contact.entity['id'])
     world.pending_blasts[player] = (now+flight, row['lease'], row['life'], tuple(point),
-                                    tuple(shot['origin']), tuple(shot['direction']), surface)
+                                    tuple(shot['origin']), tuple(shot['direction']), surface, contact.kind)
     return 'Projektil unterwegs', shot
 
 
@@ -353,17 +354,41 @@ def settle_blasts(world, now):
     # Keep crowd bursts bounded; all work runs under the existing world lock.
     served = 0
     for player, event in tuple(world.pending_blasts.items()):
-        due, lease, life, point, origin, ray, surface = event
+        due, lease, life, point, origin, ray, surface, kind = event
         if now < due:
             continue
         del world.pending_blasts[player]
         owner = world.players.get(player)
         if not owner or owner['lease'] != lease or owner['life'] != life:
             continue
-        _blast(world, player, owner, point, origin, ray, surface, now)
+        direct = _blast(world, player, owner, point, origin, ray, surface, now)
+        if now-due<FIRE_LIFETIME and kind!='air' and (not surface or direct):
+            _residual_fire(world,point,kind,due)
         served += 1
         if served == 4:
             break
+
+
+def _residual_fire(world,point,kind,due):
+    """Only real rocket arrivals leave a short-lived, visual-only fire."""
+    from free_world import L
+    x,y,z=point
+    if max(abs(x),abs(z))>=L['half']-.001 or world.terrain.water(x,z)>0:return
+    # Resolve support after terrain deformation, including upstairs floors.
+    floor=world.village.walk_height(x,z,y)
+    mobile=kind in ('vehicle','serviceVehicle','player','npc','driver')
+    ground=-.3<=y-floor<=(2.1 if mobile else .9)
+    if ground:
+        point=(x,floor,z)
+    else:
+        # A destroyed panel, a moving vehicle or a miss cannot support
+        # flames in mid-air. Only accept geometry still at the impact.
+        if mobile:return
+        b=[a-.035 for a in point];s=[.07]*3
+        if not any(prism_overlap(b,s,p) for p in nearby_collision_volume(world.collision_solids(),b,s)):
+            return
+    world.blast_fire_sequence+=1
+    world.blast_fires.append((world.blast_fire_sequence,due,point,ground))
 
 
 def _surface_point(source, part):
@@ -529,19 +554,22 @@ def _blast(world, player, owner, point, origin, ray, surface, now):
         result = exposed(dest,vehicle)
         if result:
             if car:
-                world.traffic.hurt(vehicle,vehicle_zone(vehicle,point),result[0],now)
+                world.traffic.blast_car(vehicle,point,ray,result[0],1.-result[2]/RADIUS,now)
             else:
                 world.service_damage.hit_vehicle(vehicle,result[0],now,list(point))
     hospital=[c.entity for c,*_ in hits if c.kind=='service' and c.detail is world.medical]
+    direct=False
     if surface:
         # A door or a moved block can change during flight. Never corrupt
         # stale geometry or transfer damage to a newly exposed object.
         shot, contact = world._trace_shot(player,'launcher',list(origin),list(ray))
         if (contact.kind == surface[0] and contact.entity['id'] == surface[1] and
                 abs(shot['distance']-math.dist(origin,point)) <= .02):
+            direct=True
             world._apply_contact(player,owner,'launcher',shot,contact,now)
             if contact.kind=='service' and contact.detail is world.medical:
                 hospital.append(contact.entity)
     _damage_surroundings(world,player,owner,source,hits,now)
     if hospital:world.prune_hospital_collision_index([p for p in hospital if p['hp']<=0])
     world.blast_ground(point)
+    return direct

@@ -4,7 +4,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import * as THREE from 'three';
 import { DECOR, pillowGeometry, quiltGeometry, hotelDrape, fitDecor, buildRoomDecor } from './room_decor.js';
-import { ShotEffects,BlastMarks } from './shotfx.js';
+import { ShotEffects,BlastMarks,BlastFires } from './shotfx.js';
 import {buildCombatProp,createMeleeView,stepMeleeView,meleePhase} from './combat_visual.js';
 import { HOTEL_LAYOUT, createHotelModel, hotelMaterials, upholsteredGeometry, REFERENCE_TEXTURES } from './hotel_room.js';
 for(const geo of [pillowGeometry(.62,.47,.17),quiltGeometry(1.56,1.62,.65,true),quiltGeometry(1.56,1.62,.65,false),hotelDrape(1.56,2.14,.70,.15,.45,.012,true)]){
@@ -45,6 +45,40 @@ assert.equal(fx.items.length,3);const shell=fx.items.find(i=>i.kind==='case');as
 assert.ok(shell.mesh.position.y>=.022);assert.ok(fx.items.every(i=>i.kind!=='trail'));for(let i=0;i<320;i++)fx.update(1/60);assert.equal(fx.items.length,0);
 for(let i=0;i<80;i++)fx.fire({origin:[0,1,0],direction:[0,0,-1],distance:3,impact:false});assert.ok(fx.items.length<=32);
 console.log('Three.js geometry, optional furniture replacement, bounded world-space VFX OK');
+{
+ let clock=1000,height=-.60,samples=0;
+ const scene=new THREE.Scene(),player={x:0,z:5};
+ const fires=new BlastFires(scene,(x,z)=>{samples++;return height+.12*(x*x+z*z);},()=>clock);
+ const row={id:1,point:[0,-.6,0],age:2,ground:true};
+ const g=fires.mesh.geometry,{motion,centerSize}=g.attributes;
+ const indices=kind=>Array.from({length:g.instanceCount},(_,i)=>i).filter(i=>motion.getW(i)===kind);
+ const flameHeight=()=>Math.max(...indices(5).map(i=>motion.getY(i)));
+ fires.sync([row],1);fires.step(player);
+ assert.equal(indices(5).length,10);
+ assert.ok(Math.abs(centerSize.getY(indices(5)[0])+.625)<1e-5);
+ const firstHeight=flameHeight(),firstSamples=samples;
+ clock+=6000;fires.sync([row],1);fires.step(player);
+ assert.equal(samples,firstSamples,'steady snapshots do not resample terrain');
+ assert.ok(flameHeight()>0&&flameHeight()<firstHeight*.45,'older packets cannot restart a fire');
+ const late=new BlastFires(new THREE.Scene(),()=>height,()=>clock);
+ late.sync([{...row,age:8}],1);late.step(player);
+ const other=late.mesh.geometry.attributes.motion;
+ for(const i of indices(5))assert.equal(other.getY(i),motion.getY(i),'late arrivals see the same phase');
+ height=-.78;fires.sync([{...row,age:8}],2);fires.step(player);
+ assert.ok(Math.abs(centerSize.getY(indices(5)[0])+.805)<1e-5);
+ clock+=1100;fires.step(player);
+ assert.equal(indices(5).length,0);assert.ok(indices(3).length,'embers outlive the flames');
+ clock+=1800;fires.step(player);
+ assert.ok(g.instanceCount>0);assert.equal(g.instanceCount,indices(0).length,'only thin smoke remains');
+ clock+=1100;fires.step(player);
+ assert.equal(fires.sites.size,0);assert.equal(fires.mesh.visible,false);
+ fires.sync(Array.from({length:7},(_,id)=>({...row,id:id+2})),3);
+ fires.step({x:100,z:0});assert.equal(fires.mesh.visible,false);
+ fires.step(player);assert.equal(scene.children.length,1);assert.equal(fires.sites.size,6);
+ assert.equal(indices(5).length,60);assert.ok(g.instanceCount<=240);
+ fires.sync([]);assert.equal(g.instanceCount,0);assert.equal(fires.mesh.visible,false);
+ console.log('Shared residual fires follow crater depth, age through embers and smoke, and expire in one bounded batch');
+}
 {
  let clock=100;
  const scene=new THREE.Scene(),effects=new ShotEffects(scene,110,()=>clock);
@@ -3093,3 +3127,53 @@ console.log('Fatal wound pools respect pose, surface, water, lifetime and the pr
  view.updateEarth([],{serial:3,marks:[],vertices:[]});assert.equal(blastMarks.mesh.visible,false);
 }
 console.log('Shared craters, grounded marks, stale packet rejection and terrain restoration verified');
+
+// Check every independent pavement layer. Include a junction, a tiled
+// country road, a trail and a late-loading village crossing.
+{
+ const scene=new THREE.Scene(),ground=new THREE.Mesh(new THREE.PlaneGeometry(300,300),new THREE.MeshStandardMaterial({map:new THREE.Texture()}));
+ const nature=new NatureSurface(scene,ground,{}),weather=new FreeWeather(scene,new THREE.Group(),r=>r.bounds,freeRay);
+ const cube=new THREE.BoxGeometry(),root=new THREE.Group(),roads=new VillageRoads(root,(r,p,s,m)=>{
+  const o=new THREE.Mesh(cube,m);o.position.set(...p);o.scale.set(...s);r.add(o);return o;
+ },{originalOnly:true});
+ const terrain={half:150,step:2,heights:Array(151*151).fill(0),lakes:[],version:1,
+  roads:[{id:'a',width:6,points:[[-42,0],[0,0]]},{id:'b',width:6,points:[[0,0],[64,0]]}],
+  roadJunctions:[[0,0]],paths:[[[0,-42],[0,-18]]]};
+ const plan=[{kind:'street',x:-65,z:-30,w:7,d:57},{kind:'crosswalk',x:-65,z:-28,w:7,d:3.1}];
+ const view=Object.assign(Object.create(FreeWorldView.prototype),{
+  weather,nature,blastMarks:new BlastMarks(scene),traffic:{},sunlight:{shadow:{}},
+  village:{roads,setTerrain(){},updateConstructionSurface(){}}
+ });
+ weather.setRoads(plan);view.setTerrain(terrain);
+ const cell=(x,z)=>(z+150)/2*151+(x+150)/2;
+ const sites=[[0,0],[16,0],[-64,-28],[0,-30]],packet={serial:1,
+  marks:sites.map(([x,z])=>[x,z,3.65,60,'asphalt']),vertices:sites.map(([x,z])=>[cell(x,z),0,-60])};
+ const buffers=nature.grades.map(g=>g.position),tiles=nature.details.children.slice();
+ view.updateEarth([],packet);
+ const checkNormals=()=>{
+  const reference=terrainGeometry(terrain);
+  const actual=nature.ground.geometry.attributes.normal.array,expected=reference.attributes.normal.array;
+  assert.ok(actual.every((v,i)=>Math.abs(v-expected[i])<1e-6),'Local grade normals match a full rebuild');
+  reference.dispose();
+ };
+ checkNormals();
+ assert.equal(terrain.blastVertices,packet.vertices);
+ assert.ok(Math.abs(weather.surfaceHeight(16,0)+.515)<1e-6);
+ assert.ok(Math.abs(weather.surfaceHeight(-64,-28)+.5735)<1e-6);
+ const markY=view.blastMarks.points.getY(60),roadY=weather.surfaceHeight(0,0);
+ assert.ok(markY>roadY&&markY<roadY+.13,'Scorch clears the folded junction and stays inside the crater');
+ roads.set(plan);
+ const low=g=>{let y=Infinity;for(let i=0;i<g.position.count;i++)y=Math.min(y,g.position.getY(i));return y;};
+ for(const grade of nature.grades)assert.ok(low(grade)<-.34,'No trail, shoulder, marking or asphalt bridges the dip');
+ assert.ok(low(roads.grades[0])<-.58&&low(roads.grades[1])<-.53,'Road and crossing load at the current depth');
+ const versions=nature.grades.map(g=>g.position.version);
+ view.updateEarth([],packet);assert.deepEqual(nature.grades.map(g=>g.position.version),versions);
+ view.updateEarth([],{serial:2,marks:[],vertices:[]});
+ checkNormals();
+ for(const grade of [...nature.grades,...roads.grades])assert.ok(low(grade)>.01,'Backfilling restores every overlay');
+ assert.equal(weather.surfaceHeight(16,0),.085);assert.equal(view.blastMarks.mesh.visible,false);
+ assert.ok(buffers.every((b,i)=>b===nature.grades[i].position)&&tiles.every((m,i)=>m===nature.details.children[i]));
+ view.updateEarth([],{...packet,serial:3});assert.ok(low(roads.grades[0])<-.58);
+ roads.clear();nature.clear();assert.equal(nature.grades.length+roads.grades.length,0);
+}
+console.log('Village crossings, road paint, shoulders, junctions and trails follow crater deformation and backfill');

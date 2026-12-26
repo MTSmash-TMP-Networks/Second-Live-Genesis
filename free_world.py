@@ -25,6 +25,8 @@ L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
 SIZES=tuple(L['sizes'])
 SPAWN=L['spawn']
+CRATER_QUIET=45.
+MAX_GROUND_BLASTS=32
 GAME_PROPS=frozenset(('pistol','rifle','m16',*combat.MAGAZINES))
 WALK_SPEED_LIMIT=6.4
 WALK_HEIGHT_LIMIT=9.
@@ -275,6 +277,8 @@ class FreeWorld:
         self._texture_snapshot_cache={}
         self.damage_profiles={'pistol':(25,1,1),'m16':(40,2,2),'rifle':(90,4,4),**(damage_profiles or {}),**combat.DAMAGE}
         self.pending_blasts={}
+        self.blast_fires=deque(maxlen=6)
+        self.blast_fire_sequence=0
         self.model_library=model_library;self.models={}
         self.native_buildings=native_buildings or {}
         self.upload_slots=threading.BoundedSemaphore(2)
@@ -422,22 +426,34 @@ class FreeWorld:
             return self.window_snapshot(revision)
 
     def load_blasts(self):
-        # Keep a bounded overlay independent of the excavator's saved soil.
-        # Old saves have no rows. The baseline terrain itself is never rewritten.
+        # The overlay is independent of excavator edits and the persisted
+        # baseline. Only the repair deadline crosses clock domains on restart.
         with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('CREATE TABLE IF NOT EXISTS ground_blasts (id INTEGER PRIMARY KEY,x REAL,z REAL,r REAL,depth REAL,changes TEXT)')
-            self._blasts=[([x,z,r,d],json.loads(changes)) for x,z,r,d,changes in db.execute(
-                'SELECT x,z,r,depth,changes FROM ground_blasts ORDER BY id')]
+            db.execute('CREATE TABLE IF NOT EXISTS ground_blasts (id INTEGER PRIMARY KEY,x REAL,z REAL,r REAL,depth REAL,changes TEXT,surface TEXT,ready_at REAL)')
+            columns={r[1] for r in db.execute('PRAGMA table_info(ground_blasts)')}
+            if 'surface' not in columns:db.execute('ALTER TABLE ground_blasts ADD COLUMN surface TEXT')
+            if 'ready_at' not in columns:db.execute('ALTER TABLE ground_blasts ADD COLUMN ready_at REAL')
+            now=self.clock();wall=self.day.wall()
+            self._blasts={}
+            for ident,x,z,r,d,changes,surface,deadline in db.execute(
+                    'SELECT id,x,z,r,depth,changes,surface,ready_at FROM ground_blasts ORDER BY id'):
+                # Legacy rows already contain their original deformation.
+                # Never turn an old scorch mark into a hole during migration.
+                surface=surface or self._blast_surface(x,z)
+                delay=min(CRATER_QUIET,max(0.,(deadline or wall)-wall))
+                self._blasts[ident]=([x,z,r,d,surface],json.loads(changes),now+delay)
+        self._next_blast=max(self._blasts,default=0)+1
         self.ground_blasts={'serial':0,'marks':[],'vertices':[]}
+        self.terrain.set_blast_vertices([])
         if self._blasts:self._install_blasts()
 
     def _install_blasts(self):
         terrain=self.terrain
-        # Apply the deepest cut in overlaps. Do not accumulate an unbounded
-        # shaft or leave holes behind when the oldest crater is retired.
+        # Apply the deepest cut in overlaps. A crew repairing one site
+        # must preserve the newer, intersecting hole and the original slope.
         for k,base,_ in self.ground_blasts['vertices']:terrain.heights[k]=base
         vertices={}
-        for _,changes in self._blasts:
+        for _,changes,_ in self._blasts.values():
             for k,drop in changes:
                 if not 0<=k<len(terrain.heights) or not 1<=drop<=78:continue
                 vertices[k]=max(drop,vertices.get(k,0))
@@ -446,54 +462,14 @@ class FreeWorld:
             base=terrain.heights[k]
             terrain.heights[k]=base-drop
             edits.append([k,base,base-drop])
-        self.ground_blasts={'serial':self.ground_blasts['serial']+1,'marks':[mark for mark,_ in self._blasts],'vertices':edits}
-        # Preserve the cached biome colors. Blast shading is a local overlay,
-        # so a join does not have to rebake the entire terrain under the lock.
+        self.ground_blasts={'serial':self.ground_blasts['serial']+1,
+                            'marks':[mark for mark,_,_ in self._blasts.values()],'vertices':edits}
+        terrain.set_blast_vertices(edits)
 
-    def blast_ground(self,point):
-        x,y,z=point
+    def _refresh_blasts(self):
+        # Preserve grounded figures on the old surface when an overlay is
+        # replaced. Live human players descend via the normal gravity path.
         terrain=self.terrain
-        height=terrain.height(x,z)
-        if abs(y-height)>1.35 or max(abs(x),abs(z))>TERRAIN_HALF-2 or terrain.water(x,z)>0:return
-        if math.hypot(x-SPAWN[0],z-SPAWN[2])<5:return
-        # Never lower the foundations, paved lanes, walkways or lake beds.
-        # Each changed vertex influences the four neighbouring 2 m cells.
-        surfaces=self.traffic.tire_surfaces
-        fixed=[r['bounds'] for r in self.village.structure.rows.values()]
-        fixed.extend(r['bounds'] for r in (self.medical.station,self.traffic.service.station if self.traffic.service else None,
-                                            self.village.construction) if r)
-        fixed.extend(block_bounds(b) for b in self.blocks.values())
-        fixed.extend(r['bounds'] for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0 and
-                     abs(r['bounds'][0][0]-x)<8 and abs(r['bounds'][0][2]-z)<8)
-        def protected(px,pz,margin):
-            return any(b[0]-margin<=px<=b[0]+s[0]+margin and b[2]-margin<=pz<=b[2]+s[2]+margin for b,s in fixed)
-        def soil(px,pz):
-            return (surfaces.at(px,pz)=='grass' and
-                    all(math.hypot((px-l['x'])/l['rx'],(pz-l['z'])/l['rz'])>1.03 for l in terrain.doc['lakes']))
-        strength=1.-.52*max(0.,y-height)
-        radius=3.65
-        changes=[]
-        if soil(x,z) and not protected(x,z,0):
-            ci,cj=round((x+TERRAIN_HALF)/TERRAIN_STEP),round((z+TERRAIN_HALF)/TERRAIN_STEP)
-            for i in range(max(1,ci-2),min(TERRAIN_N-1,ci+3)):
-                for j in range(max(1,cj-2),min(TERRAIN_N-1,cj+3)):
-                    px,pz=i*TERRAIN_STEP-TERRAIN_HALF,j*TERRAIN_STEP-TERRAIN_HALF
-                    t=math.hypot(px-x,pz-z)/radius
-                    if t>=1 or protected(px,pz,TERRAIN_STEP+.05):continue
-                    if math.hypot(px-SPAWN[0],pz-SPAWN[2])<5:continue
-                    if not all(soil(px+a,pz+b) for a in (-2,0,2) for b in (-2,0,2)):continue
-                    drop=round(78*strength*(1-t*t)**2)
-                    if drop>0:changes.append([j*TERRAIN_N+i,drop])
-        # Each entry is one server-confirmed mark. Rigid pavement receives
-        # scorching without changing the rigid collision floor.
-        mark=[round(x,3),round(z,3),radius if changes else 2.45,max((v for _,v in changes),default=0)]
-        with closing(sqlite3.connect(self.path)) as db,db:
-            seq=db.execute('INSERT INTO ground_blasts(x,z,r,depth,changes) VALUES(?,?,?,?,?)',
-                           (*mark,json.dumps(changes,separators=(',',':')))).lastrowid
-            db.execute('DELETE FROM ground_blasts WHERE id<=?',(seq-32,))
-        self._blasts=self._blasts[-31:]+[(mark,changes)]
-        # Re-seat grounded figures, including the body represented by the
-        # previous player life. A human player's next step uses normal gravity.
         anchors=[]
         for a in (*self.village.npcs,*getattr(self,'_player_defeats',{}).values()):
             px,py,pz=a['position']
@@ -506,6 +482,110 @@ class FreeWorld:
             if 'hit_seq' in a:
                 a.update(trail=[],motionReset=a.get('motionReset',0)+1)
         self.visual_revision()
+
+    def _blast_surface(self,x,z):
+        return 'asphalt' if self.traffic.tire_surfaces.at(x,z) in ('street','asphalt') else 'grass'
+
+    def crater_jobs(self):
+        for ident,(mark,_,ready) in self._blasts.items():
+            x,z,r,depth,surface=mark
+            yield {'id':ident,'x':x,'z':z,'radius':r,'surface':surface,'ready':ready}
+
+    def crater_clear(self,ident):
+        site=self._blasts.get(ident)
+        if not site:return False
+        x,z,r,_,_=site[0]
+        # Check the whole vehicle, including a bumper already over the lip.
+        # Avoid live mesh work for distant vehicles.
+        def overlaps(bounds):
+            b,s=bounds
+            return math.hypot(max(0.,b[0]-x,x-b[0]-s[0]),max(0.,b[2]-z,z-b[2]-s[2]))<=r+.25
+        from free_traffic import car_bounds
+        for c in self.traffic.cars.values():
+            if c.get('towed'):continue
+            p=c['position']
+            if abs(x-p[0])<r+10 and abs(z-p[2])<r+10 and overlaps(car_bounds(p,c['yaw'],c)):return False
+        if any(not getattr(s,'manualCar',None) and overlaps(s.bounds()) for s in self.service_damage.services()):return False
+        for actor in (*self.players.values(),*self.village.npcs):
+            if actor.get('vehicle') or actor.get('medicalInCar') or actor.get('maintenanceRole'):continue
+            px,_,pz=actor['position']
+            if math.hypot(px-x,pz-z)<r+.3:return False
+        return True
+
+    def repair_crater(self,ident):
+        # Revalidate at completion, not just when dispatching the truck.
+        site=self._blasts.get(ident)
+        if not site or self.clock()<site[2] or not self.crater_clear(ident):return False
+        # Repeated shots down the same hole are a single job. Only remove
+        # matching centres and radii, never a neighbouring overlapping cut.
+        completed=[key for key,(mark,_,_) in self._blasts.items() if mark[:3]==site[0][:3]]
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.executemany('DELETE FROM ground_blasts WHERE id=?',((key,) for key in completed))
+        for key in completed:del self._blasts[key]
+        self._refresh_blasts()
+        return True
+
+    def blast_ground(self,point):
+        x,y,z=point
+        terrain=self.terrain
+        height=terrain.height(x,z)
+        if abs(y-height)>1.35 or max(abs(x),abs(z))>TERRAIN_HALF-2 or terrain.water(x,z)>0:return
+        if math.hypot(x-SPAWN[0],z-SPAWN[2])<5:return
+        surfaces=self.traffic.tire_surfaces
+        surface=self._blast_surface(x,z)
+        fixed=[r['bounds'] for r in self.village.structure.rows.values()]
+        fixed.extend(r['bounds'] for r in (self.medical.station,self.traffic.service.station if self.traffic.service else None,
+                                            self.village.construction) if r)
+        fixed.extend(block_bounds(b) for b in self.blocks.values())
+        fixed.extend(r['bounds'] for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0 and
+                     abs(r['bounds'][0][0]-x)<8 and abs(r['bounds'][0][2]-z)<8)
+        # Each vertex affects the four neighbouring 2 m cells. Protect even
+        # narrow sidewalks which could fall between discrete ground samples.
+        fixed.extend(([r['x']-r['w']/2,0,r['z']-r['d']/2],[r['w'],0,r['d']])
+                     for r in ROADS if r['kind']=='walk')
+        def protected(px,pz,margin):
+            return any(b[0]-margin<=px<=b[0]+s[0]+margin and b[2]-margin<=pz<=b[2]+s[2]+margin for b,s in fixed)
+        def deformable(px,pz):
+            return (surfaces.at(px,pz) in ('grass','asphalt','street','gravel','dirt') and
+                    all(math.hypot((px-l['x'])/l['rx'],(pz-l['z'])/l['rz'])>1.03 for l in terrain.doc['lakes']))
+        strength=1.-.52*max(0.,y-height)
+        radius=3.65
+        depth=60 if surface=='asphalt' else 78
+        changes=[]
+        if deformable(x,z) and not protected(x,z,0):
+            ci,cj=round((x+TERRAIN_HALF)/TERRAIN_STEP),round((z+TERRAIN_HALF)/TERRAIN_STEP)
+            for i in range(max(1,ci-2),min(TERRAIN_N-1,ci+3)):
+                for j in range(max(1,cj-2),min(TERRAIN_N-1,cj+3)):
+                    px,pz=i*TERRAIN_STEP-TERRAIN_HALF,j*TERRAIN_STEP-TERRAIN_HALF
+                    t=math.hypot(px-x,pz-z)/radius
+                    if t>=1 or protected(px,pz,TERRAIN_STEP+.05):continue
+                    if math.hypot(px-SPAWN[0],pz-SPAWN[2])<5:continue
+                    if not all(deformable(px+a,pz+b) for a in (-2,0,2) for b in (-2,0,2)):continue
+                    drop=round(depth*strength*(1-t*t)**2)
+                    if drop>0:changes.append([j*TERRAIN_N+i,drop])
+        mark=[round(x,3),round(z,3),radius if changes else 2.45,max((v for _,v in changes),default=0),surface]
+        ident=self._next_blast
+        # Use stable job IDs, even if a repair removed the last row. A
+        # subsequent hit resets the quiet time at overlapping work sites.
+        nearby=[key for key,([px,pz,r,*_],_,_) in self._blasts.items() if math.hypot(px-x,pz-z)<r+mark[2]]
+        ready=self.clock()+CRATER_QUIET
+        deadline=self.day.wall()+CRATER_QUIET
+        oldest=None
+        if len(self._blasts)>=MAX_GROUND_BLASTS:
+            # At the history limit avoid lifting the ground under a car.
+            oldest=next((key for key in self._blasts if self.crater_clear(key)),next(iter(self._blasts)))
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute('INSERT INTO ground_blasts(id,x,z,r,depth,surface,changes,ready_at) VALUES(?,?,?,?,?,?,?,?)',
+                       (ident,*mark,json.dumps(changes,separators=(',',':')),deadline))
+            db.executemany('UPDATE ground_blasts SET ready_at=? WHERE id=?',((deadline,key) for key in nearby))
+            if oldest is not None:db.execute('DELETE FROM ground_blasts WHERE id=?',(oldest,))
+        self._next_blast+=1
+        for key in nearby:
+            old,edits,_=self._blasts[key]
+            self._blasts[key]=(old,edits,ready)
+        if oldest is not None:del self._blasts[oldest]
+        self._blasts[ident]=(mark,changes,ready)
+        self._refresh_blasts()
 
     def load_construction_edits(self):
         self.earth_edits={};self.construction_key=None
@@ -630,6 +710,10 @@ class FreeWorld:
         return [{**{k:v for k,v in body.items() if k!='deadAt'},'deadAge':max(0.,now-body['deadAt']),'hitAge':max(0.,now-body['deadAt'])}
                 for body in rows.values()]
 
+    def blast_fire_snapshot(self,now):
+        return [{'id':ident,'point':list(point),'ground':ground,'age':now-due}
+                for ident,due,point,ground in self.blast_fires if 0<=now-due<combat.FIRE_LIFETIME]
+
     def window_snapshot(self,revision=-1):
         # Read-only public geometry and actors, without a Free World lease.
         if type(revision) is not int:revision=-1
@@ -651,6 +735,7 @@ class FreeWorld:
                 blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
         result['terrainEdits']=list(self.earth_edits.items())
         result['groundBlasts']=self.ground_blasts
+        result['blastFires']=self.blast_fire_snapshot(self.clock())
         if revision<0:result.update(terrain=self.terrain.doc,terrainVisual=self.terrain.visual_packet())
         return result
 
@@ -1315,6 +1400,7 @@ class FreeWorld:
         out['wounds']=list(row.get('wounds',[]))
         out['terrainEdits']=list(self.earth_edits.items())
         out['groundBlasts']=self.ground_blasts
+        out['blastFires']=self.blast_fire_snapshot(event_now)
         out['vehicle']=row.get('vehicle')
         out['vehicleRole']=row.get('vehicleRole','driver') if row.get('vehicle') else None
         out['driveAck']=row.get('driveSeq',-1)

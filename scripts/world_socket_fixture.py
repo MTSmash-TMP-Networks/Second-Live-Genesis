@@ -21,7 +21,7 @@ import server
 
 
 TOKEN = 'world-socket-browser-fixture-key'
-SPARSE = frozenset(('terrain', 'terrainVisual', 'sceneCollision', 'streetObjects',
+SPARSE = frozenset(('terrain', 'terrainVisual', 'groundBlasts', 'sceneCollision', 'streetObjects',
     'serviceStation', 'hospital', 'impacts', 'scenery', 'villageRoads', 'blocks'))
 
 
@@ -203,6 +203,20 @@ def main():
                         if walk_peer:world.disconnect(walk_peer)
                         walk_peer = None
                         value = {}
+                    elif op == 'road_impact':
+                        with world.lock:
+                            world.blast_ground([0.,world.terrain.height(0.,106.),106.])
+                            site=next(j for j in world.crater_jobs() if j['z']==106.)
+                            value={'id':site['id'],'height':world.terrain.height(0.,106.)}
+                    elif op == 'road_repair':
+                        # Advance only the repair deadline. The live clients
+                        # retain their leases and keep their original baseline.
+                        from unittest.mock import patch
+                        with world.lock:
+                            site=next(j for j in world.crater_jobs() if j['id']==command['site'])
+                            with patch.object(world,'clock',return_value=site['ready']+1.):
+                                assert world.repair_crater(site['id'])
+                            value={'height':world.terrain.height(0.,106.)}
                     elif op == 'drive':
                         with world.lock:
                             row = world.players[player]

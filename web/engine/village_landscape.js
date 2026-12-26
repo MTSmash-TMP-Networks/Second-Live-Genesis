@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {streetMaterial,roadPaint,snowSurface} from './street_finish.js';
-import {foliageCardTexture,foliageCluster} from './free_nature.js';
+import {foliageCardTexture,foliageCluster,RoadGrade} from './free_nature.js';
 import {streetModel,batchStreetLamps,setStreetLampNight,setStreetLampInstance} from './street_models.js';
 
 function seeded(seed){let s=seed>>>0;return ()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};}
@@ -50,9 +51,10 @@ export class VillageRoads{
   // as position markers; changing intensity/position does not recompile shaders.
   this.lightPool=stableLighting?Array.from({length:8},()=>new THREE.PointLight(0xffe5bd,0,17,2)):[];
   for(const light of this.lightPool)this.root.add(light);
-  this.cap=new THREE.CylinderGeometry(.5,.5,1,20);this.dynamic=[];this.key='';
+  this.cap=new THREE.CylinderGeometry(.5,.5,1,20);this.dynamic=[];this.grades=[];this.key='';
  }
  clear(){
+  this.grades.length=0;
   this.root.traverse(m=>{if(m.isInstancedMesh)m.dispose();});for(const g of this.dynamic)g.dispose();this.dynamic=[];
   for(const light of this.lights)light.dispose?.();this.lights=[];this.lampSites=[];this.lampBatches=[];
   this.lampFallbackRoot.clear();this.lampModelRoot.clear();this.root.clear();
@@ -138,7 +140,9 @@ export class VillageRoads{
  }
  surface(r,y){
   const road=r.kind==='street';
-  const g=new THREE.PlaneGeometry(r.w,r.d,road?48:1,road?Math.ceil(r.d/2):1);g.rotateX(-Math.PI/2);
+  // Quarter-metre subdivisions of the village street share the diagonal
+  // and grid lines of the 2 m collision triangles.
+  const g=new THREE.PlaneGeometry(r.w,r.d,road?Math.ceil(r.w*4):1,road?Math.ceil(r.d*4):1);g.rotateX(-Math.PI/2);
   const uv=g.attributes.uv,position=g.attributes.position,meters=road?6:r.kind==='walk'?2:3.5;
   const colors=road?new Float32Array(uv.count*3):null;
   for(let i=0;i<uv.count;i++){
@@ -154,8 +158,19 @@ export class VillageRoads{
    }
   }
   if(colors)g.setAttribute('color',new THREE.BufferAttribute(colors,3));
+  if(road){g.translate(r.x,y,r.z);return this.gradedMesh(g,this.materials.street);}
   this.dynamic.push(g);
   const m=new THREE.Mesh(g,this.materials[r.kind]);m.position.set(r.x,y,r.z);m.receiveShadow=true;this.root.add(m);return m;
+ }
+ gradedMesh(g,material){
+  this.dynamic.push(g);this.grades.push(new RoadGrade(g));
+  g.computeBoundingSphere();g.boundingSphere.radius+=1;
+  const mesh=new THREE.Mesh(g,material);mesh.receiveShadow=true;mesh.userData.noImpact=material!==this.materials.street;
+  this.root.add(mesh);return mesh;
+ }
+ setTerrain(doc){
+  this.terrain=doc;
+  for(const grade of this.grades)grade.update(doc);
  }
  cylinder(x,y,z,r,h,mat){
   const o=new THREE.Mesh(this.cap,mat);o.scale.set(2*r,h,2*r);o.position.set(x,y,z);o.castShadow=true;o.receiveShadow=true;this.root.add(o);return o;
@@ -163,6 +178,13 @@ export class VillageRoads{
  set(roads){
   const key=JSON.stringify(roads);if(key===this.key)return;this.key=key;this.clear();
   const box=(p,s,m,shadow=false)=>{const o=this.box(this.root,p,s,m);o.castShadow=shadow;return o;};
+  // A single rigid box would bridge a crater. Merge flexible strips into
+  // one mesh per material, keeping the paint and drain covers on the road.
+  const lines=[],covers=[],slots=[];
+  const strip=(list,x,y,z,w,d)=>{
+   const g=new THREE.PlaneGeometry(w,d,Math.ceil(w*8),Math.ceil(d*8));
+   g.rotateX(-Math.PI/2);g.translate(x,y,z);list.push(g);
+  };
   for(const r of roads){
    if(r.kind==='crosswalk')continue;
    // Higher sidewalk surface never overwrites the road; all intersections are planned server-side.
@@ -181,15 +203,16 @@ export class VillageRoads{
      box([edgeX,.053,r.z],[.14,.106,r.d],this.curb);
      // Fine joints in individual curb stones.
      for(let z=start+.5;z<end;z+=1.0)box([edgeX,.108,z],[.142,.003,.025],this.edge);
-     box([r.x+side*(r.w/2-.22),.017,r.z],[.075,.004,r.d-.5],this.paint);
+     strip(lines,r.x+side*(r.w/2-.22),.019,r.z,.075,r.d-.5);
     }
     for(let z=start+3;z<end-2;z+=6){
      if(roads.some(c=>c.kind==='crosswalk'&&Math.abs(c.z-z)<c.d/2+1.3))continue;
-     box([r.x,.020,z],[.10,.004,2.35],this.paint);
+     strip(lines,r.x,.022,z,.10,2.35);
     }
     for(const z of [start+8,end-7]){
-     this.cylinder(r.x+1.9,.023,z,.35,.018,this.metal);
-     for(let j=-2;j<=2;j++)box([r.x+1.9,.035,z+j*.09],[.38,.003,.022],this.edge);
+     const disk=new THREE.CircleGeometry(.35,20);
+     disk.rotateX(-Math.PI/2);disk.translate(r.x+1.9,.032,z);covers.push(disk);
+     for(let j=-2;j<=2;j++)strip(slots,r.x+1.9,.0365,z+j*.09,.38,.022);
     }
     // Staggered lamps on both sidewalks: real local lighting, not only glowing meshes.
     // No extra shadow maps, so the eight lights stay relatively inexpensive.
@@ -218,9 +241,15 @@ export class VillageRoads{
   }
   for(const r of roads.filter(r=>r.kind==='crosswalk')){
    for(let x=r.x-r.w/2+.38;x<r.x+r.w/2-.12;x+=.58)
-    box([x,.024,r.z],[.32,.005,r.d-.25],this.paint);
+    strip(lines,x,.0265,r.z,.32,r.d-.25);
   }
-  // Repeated curb joints, paint and lamp components share geometry/material.
+  for(const [parts,material] of [[lines,this.paint],[covers,this.metal],[slots,this.edge]]){
+   if(!parts.length)continue;
+   this.gradedMesh(mergeGeometries(parts),material);
+   for(const part of parts)part.dispose();
+  }
+  if(this.terrain)this.setTerrain(this.terrain);
+  // Repeated curb joints and lamp components share geometry/material.
   // Batch them once instead of issuing hundreds of individual draw calls.
   for(const parent of [this.root,this.lampFallbackRoot]){
   const groups=new Map();

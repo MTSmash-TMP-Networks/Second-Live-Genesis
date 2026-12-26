@@ -17,7 +17,7 @@ VERSION = 1
 # Every other field is ordinary snapshot state: omission deletes it, so events
 # and one-shot correction flags cannot accidentally survive a partial update.
 SPARSE_FIELDS = frozenset((
-    'terrain', 'terrainVisual', 'sceneCollision', 'streetObjects',
+    'terrain', 'terrainVisual', 'groundBlasts', 'sceneCollision', 'streetObjects',
     'serviceStation', 'hospital', 'impacts', 'scenery', 'villageRoads', 'blocks',
 ))
 # Only signatures of the current sparse baseline are retained. The bound is
@@ -744,7 +744,11 @@ class WorldInterest:
                         row.get('maintenanceRole') or row.get('hospitalRole') or row.get('medicalState')
                         or row.get('staffRole') or row.get('activity') == 'repair')
                     distance = math.hypot(position[0] - origin[0], position[2] - origin[2])
-                    nearby = group == 'peers' or own or service or distance <= (exit_radius if previous and previous['near'] else enter_radius)
+                    # A distant vehicle can complete most of a rocket-induced
+                    # arc in a single far update interval. Keep the apex and
+                    # landing visible, then resume normal distance filtering.
+                    airborne = group == 'vehicles' and row.get('airborne')
+                    nearby = group == 'peers' or own or service or airborne or distance <= (exit_radius if previous and previous['near'] else enter_radius)
                     if nearby:
                         # No need to retain near actor profiles/poses. A move
                         # outside the range captures a fresh sample that frame.

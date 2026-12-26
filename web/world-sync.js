@@ -2,7 +2,7 @@
 // Reconstructed values are immutable application data, as with HTTP snapshots.
 export const WORLD_SYNC_VERSION=1;
 export const WORLD_SYNC_SPARSE_FIELDS=new Set([
- 'terrain','terrainVisual','sceneCollision','streetObjects','serviceStation',
+ 'terrain','terrainVisual','groundBlasts','sceneCollision','streetObjects','serviceStation',
  'hospital','impacts','scenery','villageRoads','blocks',
 ]);
 const own=(value,key)=>Object.hasOwn(value,key);
@@ -206,7 +206,10 @@ export class WorldSyncDecoder{
   // the cached companion locally; it did not need to cross the network again.
   if(trees){delete snapshot.scenery;snapshot.treeUpdates=trees;}
   else if(own(snapshot,'scenery')&&own(state,'villageRoads'))snapshot.villageRoads=state.villageRoads;
-  if(own(snapshot,'terrain')&&own(state,'terrainVisual'))snapshot.terrainVisual=state.terrainVisual;
+  if(own(snapshot,'terrain')){
+   if(own(state,'terrainVisual'))snapshot.terrainVisual=state.terrainVisual;
+   if(own(state,'groundBlasts'))snapshot.groundBlasts=state.groundBlasts;
+  }
   return snapshot;
  }
 }

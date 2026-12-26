@@ -5,13 +5,13 @@ import {VillageView} from './village.js';
 import {wetStreet} from './street_finish.js';
 import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
-import {NatureSurface} from './free_nature.js';
+import {NatureSurface,updateGroundGrade} from './free_nature.js';
 import {TrafficView} from './free_traffic.js';
 import {VillageNpcMotion,RemotePlayerMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,constructionSupport,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {GroundBloodPools} from './wound_detail.js';
-import {ShotEffects,BlastMarks,meleeContactTime} from './shotfx.js';
+import {ShotEffects,BlastMarks,BlastFires,meleeContactTime} from './shotfx.js';
 import {meleePhase} from './combat_visual.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
@@ -617,6 +617,7 @@ export class FreeWorldView{
   this.weather=new FreeWeather(this.scene,this.sky,freeBox,freeRay);
   this.footprints=new SnowFootprints(this.scene);
   this.blastMarks=new BlastMarks(this.scene);
+  this.blastFires=new BlastFires(this.scene,(x,z)=>this.weather.surfaceHeight(x,z));
   this.bloodPools=new GroundBloodPools(this.scene,(x,y,z)=>{
    const surface=this.weather.surfaceHeight(x,z);
    return this.groundRows?.length?Math.max(surface,freeGround(this.groundRows,x,y,z)):surface;
@@ -773,14 +774,16 @@ export class FreeWorldView{
   }
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
- setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.blastSerial=null;this.blastVertices=null;this.blastMarks.mesh.visible=false;this.terrain=doc;this.traffic.terrain=doc;this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.nature.set(doc,visual);this.weather.terrain=doc;this.village.setTerrain(doc);}
+ setTerrain(doc,visual=null){if(!validTerrain(doc))return;this.blastSerial=null;this.blastVertices=null;this.blastMarks.mesh.visible=false;this.terrain=doc;this.traffic.terrain=doc;this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.nature.set(doc,visual);this.weather.terrain=doc;this.village.setTerrain(doc);this.village.roads.setTerrain(doc);}
  updateEarth(edits,blasts){
   if(!this.terrain)return;
   const doc=this.terrain,geometry=this.nature.ground.geometry;
-  let changed=false;
+  let changed=null;
   const write=(i,h)=>{
    if(!Number.isInteger(i)||i<0||i>=doc.heights.length||!Number.isInteger(h)||h< -300||h>2150||doc.heights[i]===h)return;
-   doc.heights[i]=h;geometry.attributes.position.setY(i,h/100);changed=true;
+   doc.heights[i]=h;geometry.attributes.position.setY(i,h/100);
+   changed??=new Set();
+   changed.add(i).add(i-1).add(i-151).add(i-152);
   };
   for(const entry of edits){
    if(Array.isArray(entry)&&entry.length===2&&Math.abs(entry[1])<=80)write(...entry);
@@ -791,13 +794,15 @@ export class FreeWorldView{
    for(const [i,base] of this.blastVertices||[])if(!next.has(i))write(i,base);
    for(const [i,,height] of blasts.vertices)write(i,height);
    this.blastVertices=blasts.vertices;this.blastSerial=blasts.serial;
+   doc.blastVertices=blasts.vertices;
    this.blastMarks.project(blasts.marks,(x,z)=>this.weather.surfaceHeight(x,z));
   }
   if(!changed)return;
+  for(const grade of this.nature.grades||[])grade.update(doc,changed);
+  for(const grade of this.village.roads?.grades||[])grade.update(doc,changed);
   this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;
   this.sunlight.shadow.needsUpdate=true;
-  geometry.attributes.position.needsUpdate=true;
-  geometry.computeVertexNormals();geometry.computeBoundingSphere();
+  updateGroundGrade(geometry,doc,changed);
   this.village.updateConstructionSurface();
   this.nature.vegetation.rebuildSites();
  }
@@ -1102,6 +1107,7 @@ export class FreeWorldView{
  step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[],transfer=null,inVehicle=false){
   this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
   this.bloodPools?.step(dt,this.terrain);
+  this.blastFires?.step(player);
   const prints=this.footprints;
   if(prints?.begin(dt,this.weather.state,this.terrain,this.weather.shelter,this.weather)){
    prints.mesh.material.color.setScalar(.06+.94*(1-(this.trafficNight||0)));
@@ -1307,6 +1313,7 @@ export class FreeWorldView{
  }
  clear(){
   this.swing=null;
+  this.blastFires?.clear();
   this.footprints?.clear();this.bloodPools?.clear();this.blastMarks.mesh.visible=false;this.blastVertices=null;this.blastSerial=null;this.groundRows=null;this.localImpact=null;
   this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();

@@ -295,6 +295,80 @@ export function roadTiles(geometry){
  return tiles;
 }
 
+// Preserve pending uploads when culling hid a tile between two changes.
+function uploadGrade(position,normal,first,last){
+ if(last<0)return;
+ for(const attr of [position,normal]){
+  let start=3*first,end=3*(last+1);
+  for(const range of attr.updateRanges){start=Math.min(start,range.start);end=Math.max(end,range.start+range.count);}
+  attr.clearUpdateRanges();attr.addUpdateRange(start,end-start);attr.needsUpdate=true;
+ }
+}
+
+// Sum the incident triangle normals on the same diagonal used by
+// terrainGeometry. A crater need not rescan all 45,000 terrain faces.
+export function updateGroundGrade(geometry,doc,changed){
+ const {position,normal}=geometry.attributes,n=doc.half*2/doc.step+1,dirty=new Set();
+ for(const c of changed)dirty.add(c).add(c+1).add(c+n).add(c+n+1);
+ let first=position.count,last=-1;
+ for(const i of dirty){
+  if(i<0||i>=position.count)continue;
+  const col=i%n,row=Math.floor(i/n);
+  let dx=0,dy=0,dz=0;
+  for(let z=Math.max(0,row-1);z<=Math.min(n-2,row);z++)for(let x=Math.max(0,col-1);x<=Math.min(n-2,col);x++){
+   const a=z*n+x,b=a+1,c=a+n,d=c+1;
+   if(i!==d){dx+=position.getY(a)-position.getY(b);dy+=doc.step;dz+=position.getY(a)-position.getY(c);}
+   if(i!==a){dx+=position.getY(c)-position.getY(d);dy+=doc.step;dz+=position.getY(b)-position.getY(d);}
+  }
+  const length=Math.sqrt(dx*dx+dy*dy+dz*dz);
+  normal.setXYZ(i,dx/length,dy/length,dz/length);
+  first=Math.min(first,i);last=Math.max(last,i);
+ }
+ uploadGrade(position,normal,first,last);
+ // Heightfield updates are clamped to [-3, 21.5] metres.
+ geometry.boundingSphere.center.set(0,0,0);
+ geometry.boundingSphere.radius=Math.hypot(doc.half,doc.half,22);
+}
+
+// Tile meshes share one position/normal buffer per road layer. Index those
+// vertices once, by the heightfield cell under them. A blast or repair only
+// touches the four adjacent cells of each modified terrain vertex.
+export class RoadGrade{
+ constructor(geometry,doc=null){
+  const {position,normal}=geometry.attributes;
+  this.position=position;this.normal=normal;
+  this.cells=new Map();this.lifts=new Float32Array(position.count);
+  for(let i=0;i<position.count;i++){
+   const x=position.getX(i),z=position.getZ(i);
+   const key=Math.floor((z+150)/2)*151+Math.floor((x+150)/2);
+   if(!this.cells.has(key))this.cells.set(key,[]);
+   this.cells.get(key).push(i);
+   // Keep the original offsets, including tapered shoulders and crossings.
+   this.lifts[i]=position.getY(i)-terrainHeight(doc,x,z);
+  }
+ }
+ update(doc,changed){
+  const {position,normal}=this;
+  let first=position.count,last=-1;
+  const apply=indices=>{
+   if(!indices)return;
+   for(const i of indices){
+    const x=position.getX(i),z=position.getZ(i);
+    position.setY(i,terrainHeight(doc,x,z)+this.lifts[i]);
+    const dx=terrainHeight(doc,x-.2,z)-terrainHeight(doc,x+.2,z);
+    const dz=terrainHeight(doc,x,z-.2)-terrainHeight(doc,x,z+.2);
+    const length=Math.sqrt(dx*dx+.16+dz*dz);
+    normal.setXYZ(i,dx/length,.4/length,dz/length);
+    first=Math.min(first,i);last=Math.max(last,i);
+   }
+  };
+  if(changed){
+   for(const cell of changed)apply(this.cells.get(cell));
+  }else for(const indices of this.cells.values())apply(indices);
+  uploadGrade(position,normal,first,last);
+ }
+}
+
 export class NatureSurface{
  constructor(root,ground,forest){
   this.root=root;this.ground=ground;this.forest=forest;this.flat=ground.geometry;this.flatMaterial=ground.material;
@@ -311,7 +385,7 @@ export class NatureSurface{
   };
   this.groundMaterial.customProgramCacheKey=()=> 'free-nature-terrain-v1';
   this.pathMaterial=new THREE.MeshStandardMaterial({map:materialTexture(923,[127,108,78]),alphaMap:edgeTexture(),transparent:true,alphaTest:.06,depthWrite:false,roughness:1,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2});
-  this.lakes=[];this.vegetation=new VegetationView(root);
+  this.lakes=[];this.grades=[];this.vegetation=new VegetationView(root);
   this.roadMaterials={
    shoulder:new THREE.MeshStandardMaterial({map:materialTexture(1471,[127,119,105]),roughness:1}),
    asphalt:streetMaterial(),
@@ -356,12 +430,21 @@ export class NatureSurface{
   g.setAttribute('natureBlend',new THREE.Float32BufferAttribute(visual?visual.blend:blend,2));
   this.ground.geometry=g;this.ground.material=this.groundMaterial;this.ground.receiveShadow=true;
   const trailMask=roadTrailMask(doc,roads);
-  for(const path of doc.paths||[]){const geo=trailGeometry(doc,path,trailMask);if(!geo.attributes.position.count){geo.dispose();continue;}const mesh=new THREE.Mesh(geo,this.pathMaterial);mesh.name='Hiking trail';mesh.receiveShadow=true;mesh.renderOrder=1;this.details.add(mesh);}
+  for(const path of doc.paths||[]){
+   const geo=trailGeometry(doc,path,trailMask);
+   if(!geo.attributes.position.count){geo.dispose();continue;}
+   this.grades.push(new RoadGrade(geo,doc));geo.boundingSphere.radius+=1;
+   const mesh=new THREE.Mesh(geo,this.pathMaterial);mesh.name='Hiking trail';mesh.receiveShadow=true;mesh.renderOrder=1;this.details.add(mesh);
+  }
   if(doc.roads?.length){
    const geometries=roadGeometry(doc);
    for(const [kind,geo] of Object.entries(geometries)){
     if(!geo.attributes.position.count){geo.dispose();continue;}
+    this.grades.push(new RoadGrade(geo,doc));
     for(const tile of roadTiles(geo)){
+     // Keep local culling and ray bounds valid through a cut or backfill.
+     tile.boundingSphere.radius+=1;
+     if(tile.boundingBox){tile.boundingBox.min.y-=1;tile.boundingBox.max.y+=1;}
      const mesh=new THREE.Mesh(tile,this.roadMaterials[kind]);mesh.name='Country roads / '+kind;
      mesh.receiveShadow=true;if(kind==='paint')noImpact(mesh);this.details.add(mesh);
     }
@@ -386,7 +469,7 @@ export class NatureSurface{
   if(this.ground.geometry!==this.flat)this.ground.geometry.dispose();
   this.ground.geometry=this.flat;this.ground.material=this.flatMaterial;
   for(const mesh of [...this.details.children]){mesh.geometry.dispose();mesh.removeFromParent();mesh.dispose?.();}
-  this.lakes.length=0;this.vegetation.clear();this.doc=null;
+  this.lakes.length=0;this.grades.length=0;this.vegetation.clear();this.doc=null;
  }
 }
 

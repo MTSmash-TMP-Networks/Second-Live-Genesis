@@ -1210,12 +1210,19 @@ export class VehicleMotion{
  driverFrame(now,predicted,blocked){
   const latest=this.samples.at(-1);
   if(!latest)return predicted;
+  // An external launch disables driver prediction. Its first authoritative
+  // packet can replace the same tick that previously anchored a grounded
+  // sweep. Never pin a rising car to that obsolete contact or brake pose.
+  const flight=latest.airborne||latest.bodyPhysics&&latest.verticalSpeed>2;
+  const launched=!predicted&&flight&&!!this.driverContact;
+  if(launched){this.driverContact=null;this.braking=null;}
   // The sweep stops at the last verified pose. A moving car ahead can
   // trigger the guard repeatedly between snapshots. Start the confirmed
   // timeline here once, so it neither replays the approach nor steps at 10 Hz.
   const contact=predicted&&blocked;
   const entering=contact&&!this.driverContact;
-  const handoff=this.wasPredicted&&!predicted&&!this.driverContact;
+  const handoff=launched||this.wasPredicted&&!predicted&&!this.driverContact;
+  if(handoff&&flight)this.primed=true;
   this.wasPredicted=!!predicted;
   if(entering){
    this.driverContact={...latest,...predicted,time:latest.time};
@@ -1303,7 +1310,14 @@ export class VehicleMotion{
   const firstSample=this.samples[0],nextSample=this.samples[1]||firstSample;
   const a=firstSample.time===anchor?.time?anchor:firstSample,b=nextSample.time===anchor?.time?anchor:nextSample;
   const t=b.time>a.time?bounded((this.playhead-a.time)/(b.time-a.time),0,1):0;
-  return {position:a.position.map((v,i)=>v+(b.position[i]-v)*t),yaw:a.yaw+angleDelta(a.yaw,b.yaw)*t,
+  const position=a.position.map((v,i)=>v+(b.position[i]-v)*t);
+  if(a.airborne&&b.airborne&&b.time-a.time<=250){
+   // Follow the measured arc between confirmed flight samples. Bound the
+   // curvature by gravity and never extrapolate past a collision/landing.
+   const span=(b.time-a.time)/1000;
+   position[1]+=.5*span*t*(1-t)*bounded(a.verticalSpeed-b.verticalSpeed,0,9.81*span);
+  }
+  return {position,yaw:a.yaw+angleDelta(a.yaw,b.yaw)*t,
    speed:a.speed+(b.speed-a.speed)*t,steer:a.steer+(b.steer-a.steer)*t,pitch:a.pitch+(b.pitch-a.pitch)*t,roll:a.roll+(b.roll-a.roll)*t,
    bodyPhysics:(t>=1?b:a).bodyPhysics,verticalSpeed:a.verticalSpeed+(b.verticalSpeed-a.verticalSpeed)*t,airborne:(t>=1?b:a).airborne,
    wheelTravel:a.wheelTravel&&b.wheelTravel?a.wheelTravel.map((v,i)=>v+(b.wheelTravel[i]-v)*t):(t>=1?b:a).wheelTravel,
@@ -2880,6 +2894,7 @@ export class TrafficView{
     client.environment(this.terrain,this.predictionRoads,this.parkingRow,this.predictionForecourts);
     this.predictionSurfaces=true;
    }else{
+    prediction.invalidateReplay();
     this.predictionSurfaces=new PredictionSurfaces(this.terrain,this.predictionRoads,this.parkingRow);
     for(const court of this.predictionForecourts)this.predictionSurfaces.rect(court,'yard');
    }

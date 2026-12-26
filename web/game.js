@@ -743,6 +743,7 @@ function applyRoomPreview(result){
  }
  if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
+ freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
  if(!freeView.terrain)throw Error('Ungültiges Weltgelände');
  freeView.traffic.sync(result.vehicles||[],[],result.trafficTime,now);
  freeView.traffic.signals.sync(result.trafficSignals||[]);
@@ -1576,6 +1577,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   else freeView.setTerrain(s.terrain,result.terrainVisual);
  }
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
+ freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
  if(Array.isArray(result.impacts))s.impacts=result.impacts;
  // Static decals require raycasts only on geometry/mark changes; late
  // imported models still get a retry so their marks eventually appear.

@@ -92,6 +92,11 @@ function flightAssets(){
                             +.06*sin(dot(position,vec3(6.,-3.,6.))+motion.y*6.);
           mv+=modelViewMatrix*vec4(position*centerSize.w*radius,0.);
           facing=clamp(dot(normalize(mat3(modelViewMatrix)*position),normalize(-mv.xyz)),0.,1.);
+        }else if(motion.w==5.){
+          // Root the flame at its world-space contact, even from a low
+          // cockpit camera. Only its width faces the observer.
+          mv.xyz+=mat3(modelViewMatrix)*vec3(0.,(position.y+1.)*.5*motion.y,0.);
+          mv.x+=centerSize.w*position.x;
         }else if(motion.w==2.){
           vec2 dir=(modelViewMatrix*vec4(motion.xyz,0.)).xy;
           vec2 side=normalize(vec2(dir.y,-dir.x)+vec2(.00001));
@@ -125,6 +130,16 @@ function flightAssets(){
         }else if(data.w>1.5&&data.w<2.5){
           alpha*=(1.-smoothstep(.10,1.,r2))*(.68+.46*local.y);
           rgb.gb*=.93+local.y*.60;
+        }else if(data.w>4.5){
+          float h=local.y*.5+.5;
+          vec2 uv=vec2(local.x*.36+data.z,h*.66-data.x);
+          float curl=texture2D(turbulence,uv).r-.5;
+          float detail=texture2D(turbulence,uv*vec2(1.7,2.3)+curl*.32).r-.5;
+          float x=local.x+(.10+.58*h)*curl-.15*h*h;
+          float core=1.-abs(x)*1.20-h*(.96+.48*abs(x))+curl*.69+detail*.36;
+          rgb=mix(vec3(.94,.105,.008),vec3(1.,.51,.035),smoothstep(.05,.46,core));
+          rgb=mix(rgb,vec3(1.,.95,.57),smoothstep(.44,.9,core));
+          alpha*=smoothstep(.015,.22,core)*smoothstep(0.,.07,h)*(1.-smoothstep(.75,1.,h));
         }else if(data.w>3.5){
           float rim=abs(local.x+.21*local.y)+.71*abs(local.y-.12*local.x);
           if(rim>.83 || local.x-local.y>.96)discard;
@@ -273,7 +288,7 @@ function sampleFlight(e){
 // triangle diagonal, including on slopes, so even a grazing view stays flush.
 export class BlastMarks{
  constructor(scene){
-  const n=192,rgba=new Uint8Array(n*n*4);
+  const n=192,rgba=new Uint8Array(n*n*8);
   const field=noiseField(n,[[6,.37],[18,.25],[43,.23],[96,.16],[175,.13]],1256);
   for(let i=0;i<field.length;i++){
    const x=(i%n+.5)*2/n-1,z=(Math.floor(i/n)+.5)*2/n-1,a=Math.atan2(z,x);
@@ -285,8 +300,18 @@ export class BlastMarks{
    const k=i*4;
    rgba[k]=22+ash*105;rgba[k+1]=20+ash*78;rgba[k+2]=20+ash*55;
    rgba[k+3]=255*fade*clamp((.85-r+ray*.09)*4)*clamp(.96-.12*r+v*.38+edge*.08);
+   // The upper atlas half contains an irregular broken aggregate rim.
+   // A narrow inner shadow and fractured facets expose the cut through
+   // the asphalt without adding meshes, draw calls or texture lookups.
+   const j=k+n*n*4,rim=Math.hypot(x,z)+v*.21+.029*Math.sin(13*a)+.02*Math.cos(23*a);
+   const sector=fract((a+.08*v)*5.7),slab=fract(Math.sin(Math.floor((a+.08*v)*5.7))*962.4);
+   const lip=clamp(1-Math.abs(rim-.61)*11)*clamp(sector*12);
+   const shade=clamp(1-Math.abs(rim-.5)*18);
+   const gravel=(38+ash*95)*(1-.68*shade)+lip*(85+90*slab+grit*35);
+   rgba[j]=Math.min(255,gravel);rgba[j+1]=Math.min(255,gravel*.91);rgba[j+2]=Math.min(255,gravel*.78);
+   rgba[j+3]=255*fade*clamp((.86-r+ray*.09)*4)*clamp(.95-.1*r+v*.38+lip+.5*clamp((.56-rim)*8));
   }
-  const map=new THREE.DataTexture(rgba,n,n);map.colorSpace=THREE.SRGBColorSpace;
+  const map=new THREE.DataTexture(rgba,n,n*2);map.colorSpace=THREE.SRGBColorSpace;
   map.generateMipmaps=true;map.minFilter=THREE.LinearMipmapLinearFilter;map.magFilter=THREE.LinearFilter;map.needsUpdate=true;
   const geometry=new THREE.BufferGeometry(),cap=32*121;
   this.points=new THREE.BufferAttribute(new Float32Array(3*cap),3);
@@ -315,30 +340,117 @@ export class BlastMarks{
   if(!n)return;
   let index=0;const stone=new THREE.Object3D(),color=new THREE.Color();
   for(let k=0;k<n;k++){
-   const [x,z,r,depth]=marks[k],c=Math.cos(x*7+z),s=Math.sin(x*7+z);
+   const [x,z,r,depth,kind]=marks[k],c=Math.cos(x*7+z),s=Math.sin(x*7+z);
+   const asphalt=kind==='asphalt',earth=depth&&!asphalt;
    // Seed the resting clods from the contact, so clients and reloads agree.
    for(let i=0;i<28;i++){
     const az=c*7+i*2.4,grain=fract(Math.sin(x+z+i*17.17)*537.72);
-    const dist=r*(.43+.58*fract(grain*4.78));
+    const dist=r*((asphalt?.51:.43)+.58*fract(grain*4.78));
     const px=x+Math.sin(az)*dist,pz=z+Math.cos(az)*dist;
-    const size=(depth?.08:.04)+grain*grain*(depth?.21:.12);
+    const size=(depth?.08:.04)+grain*grain*(depth?(asphalt?.29:.21):.12);
     stone.position.set(px,surface(px,pz)+size*.046,pz);
     stone.rotation.set(.16*grain,az*4,grain*.47);
-    stone.scale.set(size,.48*size,size*(.55+grain*.29));
+    stone.scale.set(size,(asphalt?.26:.48)*size,size*(.55+grain*.29));
     stone.updateMatrix();
     this.rubble.setMatrixAt(this.rubble.count,stone.matrix);
-    this.rubble.setColorAt(this.rubble.count++,color.setHex(depth?0x664635:0x444243).multiplyScalar(.39+grain*.82));
+    this.rubble.setColorAt(this.rubble.count++,color.setHex(earth?0x664635:0x444347).multiplyScalar(.39+grain*.82));
    }
    for(let j=-5;j<=5;j++)for(let i=-5;i<=5;i++){
     const X=Math.round(x)+i,Z=Math.round(z)+j,dx=(X-x)/(r*2.35),dz=(Z-z)/(r*2.35);
-    this.points.setXYZ(index,X,surface(X,Z)+.007,Z);
-    this.uv.setXY(index,.5+c*dx-s*dz,.5+c*dz+s*dx);
-    this.tint.setXYZ(index,depth?1:.27,depth?.88:.36,depth?.81:.51);index++;
+    this.points.setXYZ(index,X,surface(X,Z)+(asphalt?.019:.007),Z);
+    this.uv.setXY(index,.5+c*dx-s*dz,.5*(clamp(.5+c*dz+s*dx)+(asphalt&&depth?1:0)));
+    this.tint.setXYZ(index,earth?1:.27,earth?.88:.36,earth?.81:.51);index++;
+   }
+   if(asphalt){
+    // The rural strips have 45 cm spans that bridge a sharp fold in the
+    // heightfield. Compensate only for concave folds, so the scorch does
+    // not intersect exposed paint or hover above the flat edges.
+    const base=index-121,p=this.points;
+    for(let j=1;j<10;j++)for(let i=1;i<10;i++){
+     const v=base+11*j+i,y=p.getY(v);
+     const fold=Math.max(0,p.getY(v-1)+p.getY(v+1)-2*y,p.getY(v-11)+p.getY(v+11)-2*y);
+     if(fold>0)p.setY(v,y+Math.min(.11,fold*.27));
+    }
    }
   }
   this.rubble.instanceMatrix.needsUpdate=this.rubble.instanceColor.needsUpdate=true;
   this.points.needsUpdate=this.tint.needsUpdate=this.uv.needsUpdate=true;
   this.mesh.geometry.computeVertexNormals();
+ }
+}
+
+// All residual fires share one draw call. A late snapshot supplies the age
+// of the fire, never another launch, explosion, dynamic light or damage tick.
+export class BlastFires{
+ constructor(scene,surfaceHeight,clock=()=>performance.now()){
+  this.surfaceHeight=surfaceHeight;this.clock=clock;this.sites=new Map();
+  this.mesh=particleBatch(new THREE.PlaneGeometry(2,2),6*40,'Residual impact fire');
+  this.mesh.renderOrder=6;this.mesh.visible=false;scene.add(this.mesh);
+ }
+ clear(){this.sites.clear();this.mesh.visible=false;this.mesh.geometry.instanceCount=0;}
+ sync(rows,revision=0){
+  if(!Array.isArray(rows))return;
+  if(!rows.length){if(this.sites.size)this.clear();return;}
+  const now=this.clock();
+  for(const id of this.sites.keys())if(!rows.some(r=>r.id===id))this.sites.delete(id);
+  for(const row of rows){
+   const {id,point,age,ground}=row;
+   if(!Number.isSafeInteger(id)||!validPoint(point)||!Number.isFinite(age)||age<0||age>=12)continue;
+   let site=this.sites.get(id);
+   if(!site){
+    if(this.sites.size>=6)break;
+    site={start:now-age*1000,point,roots:[]};this.sites.set(id,site);
+   }
+   site.start=Math.min(site.start,now-age*1000);
+   if(site.revision===revision)continue;
+   site.revision=revision;site.roots.length=0;
+   const [x,y,z]=point,base=this.surfaceHeight(x,z);
+   // Follow a newly lowered crater. A floor several metres above the
+   // terrain keeps its own support instead of dropping down to the road.
+   const onTerrain=ground&&Math.abs(base-y)<1.;
+   for(let i=0;i<10;i++){
+    const seed=fract(id*.341+i*.618),a=i*2.4+id;
+    const r=(ground?1.42:.29)*Math.sqrt(i/10);
+    const px=x+r*Math.cos(a),pz=z+r*Math.sin(a);
+    const py=onTerrain?this.surfaceHeight(px,pz):y;
+    if(Math.abs(py-(onTerrain?base:y))>.95)continue;
+    site.roots.push({x:px,y:py-.025,z:pz,seed,scale:(.9+seed*.5)*(1-i*.044)});
+   }
+  }
+ }
+ step(player){
+  if(!this.sites.size)return;
+  const now=this.clock(),mesh=this.mesh;
+  mesh.geometry.instanceCount=0;
+  for(const [id,site] of this.sites){
+   const age=(now-site.start)*.001;
+   if(age>=12){this.sites.delete(id);continue;}
+   const [x,y,z]=site.point;
+   const range=clamp((98-Math.hypot(player.x-x,player.z-z))/24);
+   if(!range||age<.32)continue;
+   const start=clamp((age-.32)*1.5)*range;
+   const flame=clamp((9-age)/6),ember=clamp((10.7-age)/5),haze=clamp((12-age)/4);
+   for(const root of site.roots){
+    const {x,y,z,seed,scale}=root;
+    const phase=age*(.91+.3*seed)+seed*31;
+    const pulse=.85+.10*Math.sin(phase*8)+.08*Math.sin(phase*15);
+    // Warm updrafts rise, thin and drift. Emit the transparent layers
+    // before the bright core to avoid a grey veil in front of the flame.
+    const u=fract(age*.43+seed),drift=u*(.4+seed*.45);
+    particle(mesh,x+drift,y+.34+u*3.1,z+.23*u,.32+u*.88,
+      .16+.18*(1-flame),.15+.18*(1-flame),.145+.18*(1-flame),
+      start*haze*.42*Math.sin(Math.PI*u),phase*.36,1.18,seed+u*.53);
+    particle(mesh,x,y+.095,z,.65*scale,1,.20,.014,start*ember*pulse*.51,0,.47,0,3);
+    if(flame>0){
+     particle(mesh,x,y,z,.47*scale*(.44+.56*flame),1,.49,.06,start*clamp(flame*2)*.94,
+       phase*.69,(.16+1.30*flame)*scale*pulse,seed,5);
+    }
+    const v=fract(phase*.75);
+    particle(mesh,x+.30*v+Math.sin(phase*5)*.10,y+.07+v*(.47+seed)*ember,z+.13*v,
+      .012,1,.41,.035,start*ember*(1-v),.005,.034,0,2);
+   }
+  }
+  uploadBatch(mesh);
  }
 }
 

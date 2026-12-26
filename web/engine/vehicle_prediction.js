@@ -1,6 +1,7 @@
 // Bounded client prediction of the server's arcade drivetrain and suspension.
 // This port consumes authoritative tuning/state. It never grants damage,
 // ownership or accepted positions, and never predicts more than 200 ms.
+import {terrainHeight} from './world_collision_math.js';
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const approach=(v,t,d)=>v+clamp(t-v,-d,d);
 const sign=v=>v<0?-1:1;
@@ -112,7 +113,7 @@ function tires(c,old,candidate,steerAngle,brake,handbrake,gas,dt,surface,basegri
  Object.assign(c,{wheelSkid:skids,wheelSpin:spins,wheelLock:locks,wheelRoll:rolling,wheelSurface:surfaces.slice(),skidRoad:skids.some((x,i)=>x>.08&&HARD.has(surfaces[i])),steerAngle,slip:Math.max(...skids),sideSpeed:side,yawRate:rate});
  return [speed,side,rate,delta];
 }
-export function predictionDriveStep(c,throttle,turn,handbrake,dt,p,h,{surface=1,emergency=false,grade=0,surfaces=null}={}){
+export function predictionDriveStep(c,throttle,turn,handbrake,dt,p,h,{surface=1,emergency=false,grade=0,surfaces=null,crater=0}={}){
  const [top,launch,grip,red,idle,wheelbase]=p;
  if(surfaces)surface=surfaces.reduce((s,v)=>s+SURFACES[v],0)/4;
  const old=c.speed,yaw=c.yaw,v=Math.abs(old);
@@ -150,6 +151,7 @@ export function predictionDriveStep(c,throttle,turn,handbrake,dt,p,h,{surface=1,
   speed=approach(old,0,(1.45+.003*v*v)*dt);
   if(Math.abs(old)>.25&&old*gravity<0)speed=sign(old)*Math.min(old>0?limit:REVERSE*condition,Math.abs(speed)+Math.abs(gravity)*.45*dt);
  }
+ if(crater)speed=approach(speed,0,crater*Math.min(4,v*.31)*dt);
  const steer=approach(c.steer||0,turn,(Math.abs(turn)>.01?3.8:5.2)*dt),steerAngle=steering(steer,v,h);
  const [nextSpeed,side,rate,delta]=tires(c,old,speed,steerAngle,brake,handbrake,gas,dt,surface,grip,wheelbase,emergency,surfaces,requestedDrive,heldSpin,h);speed=nextSpeed;
  if(Math.max(...c.wheelSpin)>.05&&gas>.15)c.rpm=approach(c.rpm,Math.max(c.rpm,idle+(red-idle)*(.28+.55*Math.max(...c.wheelSpin))*gas),dt*6500);
@@ -161,6 +163,10 @@ export function predictionDriveStep(c,throttle,turn,handbrake,dt,p,h,{surface=1,
 function heights(terrain,x,z,yaw,points,pitch=0,roll=0){
  const a=Math.cos(yaw),b=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),cr=Math.cos(roll),sr=Math.sin(roll);
  return points.map(([u,v])=>terrain(x+a*cr*u+b*(sp*sr*u+cp*v),z-b*cr*u+a*(sp*sr*u+cp*v)));
+}
+function craterResistance(c,h,craters){
+ const depths=heights(craters,c.position[0],c.position[2],c.yaw,predictionWheelPoints(c,h),c.pitch||0,c.roll||0);
+ return depths.reduce((sum,d,i)=>sum+(c.wheelContact?.[i]===false?0:Math.min(1,d/.32)),0)*.25;
 }
 export function predictionSuspensionStep(c,terrain,p,x,z,yaw,dt,longAcc,latAcc,startYaw,h,surfaces=null){
  const deck=surfaces?.pavingBounds;
@@ -207,7 +213,11 @@ export function predictionSuspensionStep(c,terrain,p,x,z,yaw,dt,longAcc,latAcc,s
   const up2=Math.max(.35,Math.cos(pitch)*Math.cos(roll));
   let floor=Math.max(...pts.map(([wx,wz],j)=>groundNow[j]+(RIDE-compression)*up2-(Math.cos(pitch)*Math.sin(roll)*wx-Math.sin(pitch)*wz)-.035));
   floor=Math.max(floor,oldCenter*(1-t)+center*t+RIDE-.12);
-  if(y<floor){land=Math.max(land,Math.max(0,-vy));y=floor;vy=Math.max(0,vy,clamp((floor-previousY)/Math.max(step,1e-6),0,5.5));}
+  if(y<floor){
+   land=Math.max(land,Math.max(0,-vy));y=floor;
+   const cap=surfaces?.craters?.(x,z)>.01?1.15:5.5;
+   vy=Math.max(0,vy,clamp((floor-previousY)/Math.max(step,1e-6),0,cap));
+  }
  }
  const finalGround=heights(wheelGround,x,z,yaw,pts,pitch,roll),up=Math.max(.35,Math.cos(pitch)*Math.cos(roll));
  for(let j=0;j<4;j++){
@@ -221,6 +231,11 @@ export function predictionSuspensionStep(c,terrain,p,x,z,yaw,dt,longAcc,latAcc,s
 // Bucket the static map once; each wheel probes only the surrounding 8m cell.
 export class PredictionSurfaces{
  constructor(doc,rects=[],parking=null){
+  if(doc?.blastVertices?.length){
+   const field={half:doc.half,step:doc.step,heights:new Uint8Array(doc.heights.length)};
+   for(const [i,base,height] of doc.blastVertices)field.heights[i]=base-height;
+   this.craters=(x,z)=>terrainHeight(field,x,z);
+  }
   this.bins=new Map();const segment=(a,b,r,s,p)=>{const dx=b[0]-a[0],dz=b[1]-a[1],ll=dx*dx+dz*dz;if(ll<=1e-8)return;this.add([Math.min(a[0],b[0])-r,Math.min(a[1],b[1])-r,Math.max(a[0],b[0])+r,Math.max(a[1],b[1])+r],{p,s,line:[...a,dx,dz,ll,r*r]});};
   for(const road of doc?.roads||[]){const width=(road.width||6)/2;for(let i=1;i<road.points.length;i++){segment(road.points[i-1],road.points[i],width+.65,'gravel',1);segment(road.points[i-1],road.points[i],width,'asphalt',6);}}
   for(const path of doc?.paths||[])for(let i=1;i<path.length;i++)segment(path[i-1],path[i],.85,'dirt',2);
@@ -334,7 +349,8 @@ export class LocalVehiclePrediction{
    const height=(x,z)=>terrain(c.position[0]+co*x+si*z,c.position[2]-si*x+co*z);
    const grade=(height(-a,-b)+height(a,-b)-height(-a,b)-height(a,b))/(4*b),old=c.speed,oldSide=c.sideSpeed||0,p=c.position.slice(),yaw=c.yaw;
    const surfaceRows=surfaces?surfaces.wheels(c,h,terrain,water):c.wheelSurface;
-   const [speed,angleNext,dx,dz,brake]=predictionDriveStep(c,input[0],input[1],handbrake,dt,packet.profile,h,{grade,surfaces:surfaceRows});
+   const crater=surfaces?.craters?craterResistance(c,h,surfaces.craters):0;
+   const [speed,angleNext,dx,dz,brake]=predictionDriveStep(c,input[0],input[1],handbrake,dt,packet.profile,h,{grade,surfaces:surfaceRows,crater});
    const long=(speed-old)/dt,lat=-speed*(c.yawRate||0)+((c.sideSpeed||0)-oldSide)/dt;
    const count=Math.max(1,Math.ceil((Math.hypot(dx,dz)+Math.abs(angle(angleNext-yaw))*Math.hypot(w,l)/2+Math.abs(c.verticalSpeed||0)*dt)/.2));
    let q=p,actual=yaw;
