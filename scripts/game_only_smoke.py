@@ -204,9 +204,10 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(taxi['owner'],'a')
             self.assertEqual(next(x for x in boarded['vehicles'] if x['id']==taxi['id'])['passengerSlot'],1)
             previous=list(taxi['input'])
-            rejected=req('b',b,'drive_input',vehicleId=taxi['id'],driveSeq=99,drive=[1,1])
+            rejected=req('b',b,'drive_input',vehicleId=taxi['id'],driveSeq=99,drive=[1,1],horn=True)
             self.assertFalse(rejected['applied']);self.assertEqual(taxi['input'],previous)
-            req('b',b,'update',drive=[1.,1.])
+            passenger=req('b',b,'update',drive=[1.,1.],horn=True)
+            self.assertFalse(next(x for x in passenger['vehicles'] if x['id']==taxi['id'])['horn'])
             self.assertEqual(taxi['input'],previous)
             with self.assertRaises(CaptureError):req('b',b,'taxi_destination',destination=[0,0])
             self.assertIsNone(req('b',b,'vehicle_exit')['vehicle'])
@@ -1276,7 +1277,12 @@ class GameOnlyTest(unittest.TestCase):
                 for _ in range(round(seconds/.20)):
                     now[0]+=.20
                     req('a',a,'update',drive=[throttle,turn],handbrake=brake)
+            horn=req('a',a,'drive_input',vehicleId=c['id'],driveSeq=1,drive=[0.,0.],horn=True,arm=[0.,.25,0.])
+            self.assertTrue(horn['applied'])
+            self.assertEqual(c['armInput'],[0.,.25,0.])
+            self.assertTrue(next(x for x in req('b',b,'observe')['vehicles'] if x['id']==c['id'])['horn'])
             drive(0.,1.,.8)
+            self.assertFalse(next(x for x in req('b',b,'observe')['vehicles'] if x['id']==c['id'])['horn'])
             self.assertLess(c['yaw'],-.18);self.assertLess(math.dist(c['position'],home),.03)
             drive(0.,0.,.6,True)
             # Restore the original heading between separate control tests.

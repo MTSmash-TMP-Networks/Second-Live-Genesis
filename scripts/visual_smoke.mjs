@@ -2449,22 +2449,36 @@ import {attachServiceBeacons,updateServiceBeacons} from './free_traffic.js';
  const lighting=attachServiceBeacons(root,metric,true);assert.equal(lighting.mode,'native');assert.equal(lighting.materials.length,1);assert.equal(metric.children.length,1);
  assert.equal(cab.material.emissive.getHex(),0);assert.notEqual(lamp.material.emissive.getHex(),0);
  const manual={phase:'manual',hp:100,blueLight:false,siren:true};
- const amber=new THREE.MeshStandardMaterial({color:0xff9826,emissive:0xff9a26});
+ // Use the very same source lens on the recovery cab to ensure even a
+ // blue imported material is fitted as amber, with no shared state.
+ const towRoot=root.clone(),tow=attachServiceBeacons(towRoot,new THREE.Group(),false);
+ const [amber]=tow.materials;
+ assert.equal(tow.mode,'native');assert.notEqual(amber,lamp.material);
+ const assertAmber=m=>{for(const tint of [m.color,m.emissive])assert.ok(tint.r>tint.g*2&&tint.g>tint.b*2&&tint.g>.03);};
+ assertAmber(amber);
  updateServiceBeacons(lighting.materials,manual,true,.1);
  assert.equal(lamp.material.emissiveIntensity,.08,'A manual siren alone must not flash');
- updateServiceBeacons([amber],{...manual,blueLight:true},false,.1);
- assert.equal(amber.emissive.getHex(),0x187dff);
- assert.ok(amber.emissiveIntensity>2&&lamp.material.emissiveIntensity<1);
- updateServiceBeacons([amber],{...manual,blueLight:true},false,.35);
- assert.equal(amber.emissiveIntensity,.08);
- updateServiceBeacons([amber],{phase:'loading'},false,.1);
- assert.ok(amber.emissiveIntensity>2);
- assert.equal(amber.color.getHex(),0xff9826);assert.equal(amber.emissive.getHex(),0xff9a26);
+ updateServiceBeacons(lighting.materials,{...manual,amberLight:true},true,.1);
+ assert.equal(lamp.material.emissiveIntensity,.08,'Ambulance ignores amber commands');
+ updateServiceBeacons(lighting.materials,{...manual,blueLight:true},true,.1);
+ assert.ok(lamp.material.emissiveIntensity>2&&lamp.material.emissive.b>lamp.material.emissive.r);
+ for(const [row,time,want] of [
+  [{...manual,blueLight:true},.1,.08],
+  [{...manual,amberLight:true,blueLight:true},.1,3.5],
+  [{...manual,amberLight:true},.35,.08],
+  [{...manual,amberLight:true,hp:0},.1,0],
+  [{phase:'idle'},.1,.08],[{phase:'loading'},.1,3.5],[{phase:'loading'},.35,.08],
+ ]){
+  updateServiceBeacons(tow.materials,row,false,time);
+  assertAmber(amber);assert.equal(amber.emissiveIntensity,want);
+ }
  updateServiceBeacons(lighting.materials,{...manual,blueLight:true,hp:0},true,.1);
  assert.equal(lamp.material.emissiveIntensity,0);
  amber.dispose();
  lamp.removeFromParent();const fallback=attachServiceBeacons(root,metric,true);
  assert.equal(fallback.mode,'roof');assert.ok(Math.abs(fallback.anchors[0][1]-2)<.01);assert.ok(fallback.anchors[0][2]<-.2);
+ const towFallback=attachServiceBeacons(root,new THREE.Group(),false);
+ assert.equal(towFallback.mode,'roof');assertAmber(towFallback.materials[0]);
  assert.ok(Math.abs(fallback.fixture.position.y-.085/2-2)<.01);
 }
 console.log('Native warning lights preferred; measured cab roof fixture never floats or duplicates original lights');

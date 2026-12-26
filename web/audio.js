@@ -18,11 +18,11 @@ export function rainLoopWave(rate){
   }
   return wave;
 }
-// Procedural two-tone warning horn. Ramp the pressure at both ends of
-// each tone so switches and the loop seam do not introduce a click.
+// Two alternating emergency tones, reserved for police and ambulance.
 export function sirenLoopWave(rate,medical,police=false){
- const half=Math.round(rate*(police?.38:medical?.48:.61)),wave=new Float32Array(2*half);
- const low=police?495:medical?435:360;
+ if(!medical&&!police)return new Float32Array(0);
+ const half=Math.round(rate*(police?.38:.48)),wave=new Float32Array(2*half);
+ const low=police?495:435;
  for(let i=0;i<wave.length;i++){
   const t=(i%half)/rate,f=i<half?low:low*4/3;
   const envelope=Math.min(1,t/.016,(half-1-i%half)/(rate*.032));
@@ -30,6 +30,49 @@ export function sirenLoopWave(rate,medical,police=false){
   wave[i]=envelope*(.56*Math.sin(phase)+.25*Math.sin(2*phase)+.12*Math.sin(3*phase)+.05*Math.sin(5*phase));
  }
  return wave;
+}
+// A pair of vibrating diaphragms sounds together for as long as the
+// driver presses the horn. Frequencies are multiples of 4 Hz for a
+// seamless quarter-second loop. Larger trumpets have a stronger rasp.
+const HORNS={
+ car:[412,512,.38],taxi:[452,560,.55],suv:[364,452,.47],
+ sport:[440,544,.31],muscle:[344,428,.64],police:[400,492,.49],
+ ambulance:[328,416,.58],truck:[268,340,.92],excavator:[312,320,.82]
+};
+function hornType(row){
+ if(row.id==='tow-service'||row.kind==='tow-service'||row.assetModel==='tow-truck')return 'truck';
+ if(row.id==='ambulance'||row.kind==='ambulance')return 'ambulance';
+ if(row.police)return 'police';
+ if(row.kind==='taxi')return 'taxi';
+ if(row.kind==='excavator'||row.assetModel==='construction-excavator')return 'excavator';
+ if(row.kind==='suv'||row.assetModel==='boxy-off-roader'||row.assetModel==='luxury-suv')return 'suv';
+ if(row.assetModel==='mid-engine-supercar')return 'sport';
+ if(row.assetModel==='muscle-coupe')return 'muscle';
+ return 'car';
+}
+export function hornLoopWave(rate,row={}){
+ const [a,b,edge]=HORNS[hornType(row)],n=Math.round(rate/4),wave=new Float32Array(n);
+ // Tabulate the harmonics once, so the first press stays inexpensive.
+ const noise=rand(a*31+b),table=new Float32Array(257);
+ for(let i=0;i<=256;i++){
+  const p=2*Math.PI*i/256;
+  table[i]=.34*Math.sin(p)+.20*Math.sin(2*p+.3)+edge*(.22*Math.sin(3*p-.6)+
+   .13*Math.sin(4*p)+.09*Math.sin(5*p+.5)+.055*Math.sin(7*p));
+ }
+ function reed(phase){
+  const j=Math.floor(phase),k=j&255;
+  return table[k]+(table[k+1]-table[k])*(phase-j);
+ }
+ for(let i=0;i<n;i++){
+  const t=i/n,wobble=1.6*Math.sin(2*Math.PI*t);
+  const v=reed(t*64*a+wobble)+.86*reed(t*64*b-wobble+21);
+  wave[i]=.87*Math.tanh(v*1.35)+edge*.018*noise()*Math.sin(Math.PI*t);
+ }
+ return wave;
+}
+function hornPowered(row){
+ return row?.id&&(row.hp??100)>0&&!row.towed&&row.fireRemaining==null&&
+  !['burning','sinking','submerged','flooded','exploded'].includes(row.condition);
 }
 export function soundWave(kind,rate,variant=0){
   const duration={shot:variant===4?.54:.32,swing:variant?.38:.21,'body-hit':.24,click:.07,reload:.15,impact:.19,phone:.10,sms:.74,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'crash-air':1.25,'repair-hammer':.23}[kind]||.1;
@@ -323,65 +366,115 @@ export class GameAudio {
       this.updateEngineVoice(this.engineNodes,row,throttle);
     }catch(error){this.audioError=String(error?.message||error).slice(0,120);this.stopEngine();}
   }
-  // The driver hears a centred horn. Other listeners hear its moving
-  // source even when the vehicle is outside the engine sound budget.
+  // Sirens and ordinary horns have independent sources. Both stay
+  // audible when a car is outside the engine mixing budget.
+  updateSignal(voices,row,eye,spatial,siren){
+    const c=this.ctx,id=row.id,p=row.position;
+    let voice=voices.get(id);
+    const range=siren?120:82,distance=spatial?Math.hypot(p[0]-eye[0],p[1]-eye[1],p[2]-eye[2]):0;
+    const audible=distance<range+(voice?5:0);
+    if(voice&&(!audible||voice.spatial!==spatial)){
+      this.disposeEngineVoice(voice);voices.delete(id);voice=null;
+    }
+    if(!audible)return;
+    try{
+      if(!voice){
+        const key=siren?'siren:'+(row.police?'police':id):'horn:'+hornType(row);
+        let buffer=this.buffers.get(key);
+        if(!buffer){
+          // All horn partials are below 4 kHz. Keep a small reusable
+          // 16 kHz sample per vehicle type, even on high-rate devices.
+          const rate=siren?c.sampleRate:16000;
+          const samples=siren?sirenLoopWave(rate,id==='ambulance',row.police):hornLoopWave(rate,row);
+          buffer=c.createBuffer(1,samples.length,rate);
+          buffer.copyToChannel(samples,0);this.buffers.set(key,buffer);
+        }
+        const source=c.createBufferSource(),level=c.createGain(),panner=spatial&&c.createPanner?c.createPanner():null;
+        voice={spatial,level,panner,sources:[source],nodes:[source,level,...(panner?[panner]:[])]};
+        source.buffer=buffer;source.loop=true;level.gain.value=0;
+        source.connect(level);
+        if(panner){
+          panner.panningModel='equalpower';panner.rolloffFactor=0;
+          level.connect(panner);panner.connect(this.master);
+        }else level.connect(this.master);
+        if(!siren){
+          // Brief pressure build-up when the horn relay closes.
+          source.playbackRate.value=.945;
+          source.playbackRate.setTargetAtTime(1,c.currentTime,.009);
+        }
+        source.start();voices.set(id,voice);
+      }
+      const {panner,level}=voice;
+      if(panner){
+        const y=p[1]+(siren?1.6:.8);
+        if(!panner.positionX)panner.setPosition(p[0],y,p[2]);
+        else if(!voice.positioned){
+          // Start short taps at the current vehicle position immediately.
+          panner.positionX.value=p[0];panner.positionY.value=y;panner.positionZ.value=p[2];
+          voice.positioned=true;
+        }else{
+          panner.positionX.setTargetAtTime(p[0],c.currentTime,.04);
+          panner.positionY.setTargetAtTime(y,c.currentTime,.04);
+          panner.positionZ.setTargetAtTime(p[2],c.currentTime,.04);
+        }
+      }
+      const gain=spatial?.48*clamp((range-distance)/24)/(1+distance/16):.29;
+      level.gain.setTargetAtTime(gain,c.currentTime,siren?.035:.008);
+    }catch(error){
+      this.disposeEngineVoice(voice,false);voices.delete(id);
+      this.audioError=String(error?.message||error).slice(0,120);
+    }
+  }
   serviceSirens(rows,eye,own){
-    const c=this.ctx,voices=this.sirenNodes??=new Map();
-    const active=new Map();
+    const voices=this.sirenNodes??=new Map(),active=new Map();
     for(const v of rows){
-      if(!v.siren||(v.hp??100)<=0||!v.position)continue;
-      if(v.police||v.phase==='manual'&&(v.id==='ambulance'||v.id==='tow-service'))active.set(v.id,v);
+      if(!v.siren||!hornPowered(v)||!v.position||hornType(v)==='truck')continue;
+      if(v.police||v.phase==='manual'&&v.id==='ambulance')active.set(v.id,v);
     }
     for(const [id,voice] of voices){
       if(!active.has(id)){this.disposeEngineVoice(voice);voices.delete(id);}
     }
-    for(const [id,row] of active){
-      const p=row.position,spatial=id!==own;
-      let voice=voices.get(id);
-      const distance=Math.hypot(p[0]-eye[0],p[1]-eye[1],p[2]-eye[2]);
-      const audible=!spatial||distance<(voice?125:120);
-      if(voice&&(!audible||voice.spatial!==spatial)){
-        this.disposeEngineVoice(voice);voices.delete(id);voice=null;
-      }
-      if(!audible)continue;
-      try{
-        if(!voice){
-          const key='siren:'+(row.police?'police':id);
-          let buffer=this.buffers.get(key);
-          if(!buffer){
-            const samples=sirenLoopWave(c.sampleRate,id==='ambulance',row.police);
-            buffer=c.createBuffer(1,samples.length,c.sampleRate);
-            buffer.copyToChannel(samples,0);this.buffers.set(key,buffer);
-          }
-          const horn=c.createBufferSource(),level=c.createGain(),panner=spatial&&c.createPanner?c.createPanner():null;
-          voice={spatial,level,panner,sources:[horn],nodes:[horn,level,...(panner?[panner]:[])]};
-          horn.buffer=buffer;horn.loop=true;level.gain.value=0;
-          horn.connect(level);
-          if(panner){
-            panner.panningModel='equalpower';panner.rolloffFactor=0;
-            level.connect(panner);panner.connect(this.master);
-          }else level.connect(this.master);
-          horn.start();voices.set(id,voice);
-        }
-        const {panner,level}=voice;
-        if(panner?.positionX){
-          panner.positionX.setTargetAtTime(p[0],c.currentTime,.04);
-          panner.positionY.setTargetAtTime(p[1]+1.6,c.currentTime,.04);
-          panner.positionZ.setTargetAtTime(p[2],c.currentTime,.04);
-        }else panner?.setPosition(p[0],p[1]+1.6,p[2]);
-        const gain=spatial?.48*clamp((120-distance)/24)/(1+distance/16):.29;
-        level.gain.setTargetAtTime(gain,c.currentTime,.035);
-      }catch(error){
-        this.disposeEngineVoice(voice,false);voices.delete(id);
-        this.audioError=String(error?.message||error).slice(0,120);
-      }
-    }
+    for(const row of active.values())this.updateSignal(voices,row,eye,row.id!==own,true);
   }
-  traffic(rows,eye,own=null,limit=4){
+  setLocalHorn(row){
+    const id=this.enabled&&hornPowered(row)?row.id:null;
+    if(this.localHornId===id)return;
+    const voices=this.hornNodes??=new Map();
+    if(this.localHornId!=null){
+      this.disposeEngineVoice(voices.get(this.localHornId));voices.delete(this.localHornId);
+    }
+    this.localHornId=id;
+    if(id==null)return;
+    // May run on the key edge before the first sound or traffic snapshot.
+    // Scheduling on a suspended context also handles the unlock gesture.
+    if(!this.ctx)void this.unlock();
+    if(this.ctx)this.updateSignal(voices,row,null,false,false);
+  }
+  vehicleHorns(rows,eye,own,isDriver=true){
+    const voices=this.hornNodes??=new Map(),driver=isDriver?own:null;
+    if(this.localHornId!=null&&this.localHornId!==driver)this.setLocalHorn(null);
+    const active=new Map();
+    for(const v of rows){
+      if(v.id===driver){
+        // Driver input is immediate. Suppress stale echoes of a released
+        // horn, but keep the same vehicle audible to a passenger.
+        if(!hornPowered(v))this.setLocalHorn(null);
+      }else if(v.horn&&v.position&&hornPowered(v))active.set(v.id,v);
+    }
+    for(const [id,voice] of voices){
+      if(id!==this.localHornId&&!active.has(id)){this.disposeEngineVoice(voice);voices.delete(id);}
+    }
+    for(const row of active.values())this.updateSignal(voices,row,eye,row.id!==own,false);
+  }
+  traffic(rows,eye,own=null,limit=4,isDriver=true){
     const c=this.ctx;
+    // A user gesture can start a horn while resume() is still settling.
+    // The queued source plays when the context resumes, unless released.
+    if(this.enabled&&c?.state==='suspended'&&isDriver&&own!=null&&own===this.localHornId)return;
     if(!this.enabled||!c||c.state!=='running'){this.stopTraffic();return;}
     if(!this.recordingReady)this.loadEngineRecordings();
     this.serviceSirens(rows,eye,own);
+    this.vehicleHorns(rows,eye,own,isDriver);
     if(!this.engineBanks){this.stopTrafficEngines();return;}
     const voices=this.trafficNodes??=new Map();
     const candidates=engineAudioCandidates(rows,eye,own,limit,new Set(voices.keys()));
@@ -402,6 +495,8 @@ export class GameAudio {
     this.stopTrafficEngines(fade);
     for(const voice of this.sirenNodes?.values()||[])this.disposeEngineVoice(voice,fade);
     this.sirenNodes?.clear();
+    for(const voice of this.hornNodes?.values()||[])this.disposeEngineVoice(voice,fade);
+    this.hornNodes?.clear();this.localHornId=null;
   }
   stopTrafficEngines(fade=true){for(const voice of this.trafficNodes?.values()||[])this.disposeEngineVoice(voice,fade);this.trafficNodes?.clear();}
   stopAll(){this.stopWeather();this.stopEngine(false);this.stopTraffic(false);for(const s of [...this.sources]){try{s.stop();}catch{}}}

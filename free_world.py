@@ -792,10 +792,11 @@ class FreeWorld:
         if type(revision) is not int:revision=-1
         service=self.traffic.service
         wall_time=self.day.wall()
+        event_now=self.clock()
         result={'revision':self.revision,'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time,
-                'vehicles':self.traffic.snapshot(self.players),'trafficTime':self.traffic.simulation_time(),
-                'trafficSignals':self.traffic.flow.snapshot(),'streetFurniture':self.street_damage_snapshot(),'towTruck':service.snapshot() if service else None,
-                'ambulance':self.medical.snapshot(),'npcs':self.village.snapshot(),
+                'vehicles':self.traffic.snapshot(self.players,event_now),'trafficTime':self.traffic.simulation_time(),
+                'trafficSignals':self.traffic.flow.snapshot(),'streetFurniture':self.street_damage_snapshot(),'towTruck':service.snapshot(event_now) if service else None,
+                'ambulance':self.medical.snapshot(event_now),'npcs':self.village.snapshot(),
                 'corpses':self.village.corpses(self.clock())+self.player_defeats(self.clock()),
                 'peers':[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},**self.peer_hit_fields(r,self.clock()),
                           'seat':r.get('seat'),'vehicle':r.get('vehicle')} for r in self.players.values()]}
@@ -1487,7 +1488,7 @@ class FreeWorld:
             self.drive_buffer.bind(player,row,self.traffic.get(row))
         out['drivePrediction']=(prediction_packet(self.traffic.get(row),out['driveAck'],self.traffic.simulation_time())
                                 if row.get('vehicle') and row.get('vehicleRole','driver')!='passenger' else None)
-        out['vehicles']=self.traffic.snapshot(self.players)
+        out['vehicles']=self.traffic.snapshot(self.players,event_now)
         out['trafficTime']=self.traffic.simulation_time()
         out['simulationTiming']=getattr(self,'simulation_timing',{})
         workers=getattr(self,'navigation_workers',None)
@@ -1498,10 +1499,10 @@ class FreeWorld:
         # Former drivers now arrive in npcs/corpses, not a second render list.
         out['departedDrivers']=[]
         service=self.traffic.service
-        out['towTruck']=service.snapshot() if service else None
+        out['towTruck']=service.snapshot(event_now) if service else None
         if revision!=self.revision:out['serviceStation']=service.station if service else None
         if revision!=self.revision:out['hospital']=self.medical.station
-        out['ambulance']=self.medical.snapshot()
+        out['ambulance']=self.medical.snapshot(event_now)
         out['maintenance']=self.maintenance.snapshot()
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())+self.player_defeats(self.clock())

@@ -49,13 +49,38 @@ class DriveQueueTests(unittest.TestCase):
         self.assertFalse(w.drive_request('p',self.packet)['applied'])
         self.assertTrue(self.car['handbrake'])
 
+    def test_coalesced_tap_is_a_single_short_pulse_with_freshest_controls(self):
+        w=self.world
+        def horn():
+            snap=w.request('p',dict(action='observe',lease=self.row['lease']))
+            return next(c['horn'] for c in snap['vehicles'] if c['id']==self.car['id'])
+        with ThreadPoolExecutor(1) as pool, w.lock:
+            for seq,sounding in ((2,True),(3,False),(4,False)):
+                data=dict(self.packet,driveSeq=seq,horn=sounding,handbrake=seq==4)
+                self.assertTrue(pool.submit(w.drive_request,'p',data).result(timeout=1)['queued'])
+            self.assertEqual(len(w.drive_buffer.pending),1)
+        self.now+=.05
+        self.assertTrue(horn())
+        self.assertEqual(self.row['driveSeq'],4)
+        self.assertTrue(self.car['handbrake'])
+        self.now+=.1
+        self.assertTrue(horn())
+        self.now+=.06
+        self.assertFalse(horn())
+        # A stale press overtaken before the fast queue may not sound
+        # again when coalesced with a newer, unrelated steering update.
+        w.drive_buffer.post('p',dict(self.packet,driveSeq=3,horn=True),self.now)
+        w.drive_buffer.post('p',dict(self.packet,driveSeq=5,horn=False),self.now)
+        self.assertFalse(horn())
+        self.assertEqual(self.row['driveSeq'],5)
+
     def test_reject_stale_seats_old_commands_and_malformed_input(self):
         w=self.world
         buff=w.drive_buffer
         sample=dict(self.packet,driveSeq=2,handbrake=True)
         for override in (dict(lease='invalid'),dict(life=55),dict(vehicleId='another'),
                          dict(drive=[0,float('nan')]),dict(arm=[0,0,0]),dict(driveSeq=True),
-                         dict(bucketAction='dig'),dict(handbrake=1)):
+                         dict(bucketAction='dig'),dict(handbrake=1),dict(horn=1)):
             self.assertIsNone(buff.post('p',{**sample,**override},self.now))
         for obj,key,value in ((self.car,'owner','other'),(self.row,'life',3),(self.car,'spawnSeq',5),
                               (self.row,'vehicleRole','passenger'),(self.row,'lease','new')):

@@ -36,12 +36,13 @@ class DriveBuffer:
         seq, move = data.get('driveSeq'), data.get('drive')
         lease, life, vehicle = data.get('lease'), data.get('life'), data.get('vehicleId')
         brake = data.get('handbrake', False)
+        horn = data.get('horn', False)
         # Anything except valid continuous steering goes through the normal
         # handler, including all dig/dump commands, errors and old clients.
         if (type(seq) is not int or not 0 <= seq <= 9007199254740991 or
                 not isinstance(move, list) or len(move) != 2 or
                 not all(type(v) in (float, int) and abs(v) <= 1.001 and math.isfinite(v) for v in move)
-                or type(brake) is not bool or type(life) is not int or
+                or type(brake) is not bool or type(horn) is not bool or type(life) is not int or
                 not isinstance(lease, str) or not lease.isascii() or not isinstance(vehicle, str)
                 or 'arm' in data or 'bucketAction' in data):
             return None
@@ -53,8 +54,11 @@ class DriveBuffer:
             previous = self.pending.get(player)
             if previous and seq <= previous[2]['driveSeq']:
                 return {'applied': False, 'queued': False}
+            # Keep one press when an entire tap lands between ticks. A
+            # later release must still replace steering and the held state.
+            press = (seq, now) if horn else (previous[3] if previous else None)
             self.pending[player] = (seat, now, dict(driveSeq=seq, drive=move[:], handbrake=brake,
-                                                     vehicleId=vehicle))
+                                                     vehicleId=vehicle, horn=horn), press)
         return {'applied': False, 'queued': True, 'queuedSeq': seq}
 
     def consume(self, world, now):
@@ -62,7 +66,7 @@ class DriveBuffer:
             if not self.pending:
                 return
             batch, self.pending = self.pending, {}
-        for player, (seat, arrived, data) in batch.items():
+        for player, (seat, arrived, data, press) in batch.items():
             row = world.players.get(player)
             if not row or row.get('vehicleRole') == 'passenger':
                 continue
@@ -72,5 +76,6 @@ class DriveBuffer:
                     or data['driveSeq'] <= row.get('driveSeq', -1) or now-arrived >= .8):
                 continue
             # Preserve the original input expiry even across a delayed tick.
-            if world.traffic.control(player, row, data, arrived):
+            fresh_press = press and press[0] > row.get('driveSeq', -1) and now - press[1] < .8
+            if world.traffic.control(player, row, data, arrived, horn_edge=now if fresh_press else None):
                 row['seen'] = max(row['seen'], arrived)
