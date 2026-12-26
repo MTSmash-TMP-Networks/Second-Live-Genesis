@@ -310,6 +310,7 @@ class Village:
         # per-actor collider rebuilds in the 20 Hz simulation.
         x,y,z=position
         for building in self.structure.rows.values():
+            if not building['hp']:continue
             b,s=building['bounds']
             if b[0]<=x<=b[0]+s[0] and b[2]<=z<=b[2]+s[2] and b[1]<=y+1.5<b[1]+s[1]:return True
         return False
@@ -352,7 +353,7 @@ class Village:
             if self.terrain is not None and self.terrain.water(x,z)>max(0.,q[1]+.05):continue
             if any(not r.get('vehicle') and math.hypot(x-r['position'][0],z-r['position'][2])<.65 for r in players.values()):continue
             if blocked(q):continue
-            if getattr(world,'blast_fires',None):
+            if getattr(world,'blast_fires',None) or getattr(world,'house_fires',None):
                 goal=[p[0]-math.sin(yaw)*6.,p[1],p[2]-math.cos(yaw)*6.]
                 if fire_step(world,npc,now,dt,goal,pace) is not None:return
             npc.update(position=q,yaw=math.atan2(math.sin(yaw),math.cos(yaw)),roamYaw=yaw,
@@ -567,6 +568,10 @@ class Village:
     def visit_route(self,npc):
         building=self.structure.rows.get(npc['visit_building'])
         if not building or building['door'].get('usable') is False:return None,[]
+        world=getattr(getattr(self,'event',None),'world',None)
+        if not building['hp'] or building['id'] in getattr(world,'house_fires',()):
+            npc.update(visit_index=-1,visit_elapsed=0.,visit_wait=0.)
+            return None,[]
         d=building['door'];x,z,side=d['front'],d['z'],d['side'];lane=npc['home'][0]
         basic=[[lane,0.,z],[x+side*1.8,0.,z],[x-side*2.,0.,z],[x-side*2.8,0.,z+1.2],[x-side*2.,0.,z],[x+side*1.8,0.,z],[lane,0.,z]]
         if building.get('fit',{}).get('nativeAccess'):
@@ -938,7 +943,7 @@ class Village:
                 if n.get('seat'):continue
                 if (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
                     evading.add(n['slot'])
-                elif getattr(world,'blast_fires',None) and fire_step(world,n,now,dt) is not None:
+                elif (getattr(world,'blast_fires',None) or getattr(world,'house_fires',None)) and fire_step(world,n,now,dt) is not None:
                     evading.add(n['slot'])
                 if n['slot'] in evading:
                     resident=self.residents.get(n['slot'])

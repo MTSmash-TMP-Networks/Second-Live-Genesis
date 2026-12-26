@@ -92,7 +92,7 @@ function flightAssets(){
                             +.06*sin(dot(position,vec3(6.,-3.,6.))+motion.y*6.);
           mv+=modelViewMatrix*vec4(position*centerSize.w*radius,0.);
           facing=clamp(dot(normalize(mat3(modelViewMatrix)*position),normalize(-mv.xyz)),0.,1.);
-        }else if(motion.w==5.){
+        }else if(motion.w>=5.){
           // Root the flame at its world-space contact, even from a low
           // cockpit camera. Only its width faces the observer.
           mv.xyz+=mat3(modelViewMatrix)*vec3(0.,(position.y+1.)*.5*motion.y,0.);
@@ -139,7 +139,10 @@ function flightAssets(){
           float core=1.-abs(x)*1.20-h*(.96+.48*abs(x))+curl*.69+detail*.36;
           rgb=mix(vec3(.94,.105,.008),vec3(1.,.51,.035),smoothstep(.05,.46,core));
           rgb=mix(rgb,vec3(1.,.95,.57),smoothstep(.44,.9,core));
-          alpha*=smoothstep(.015,.22,core)*smoothstep(0.,.07,h)*(1.-smoothstep(.75,1.,h));
+          // Broken facades expose flame bases from the side. Feather the
+          // underside with the same rising turbulence as the flame edge.
+          float foot=data.w>5.5?smoothstep(0.,.24,h+curl*.13):smoothstep(0.,.07,h);
+          alpha*=smoothstep(.015,.22,core)*foot*(1.-smoothstep(.75,1.,h));
         }else if(data.w>3.5){
           float rim=abs(local.x+.21*local.y)+.71*abs(local.y-.12*local.x);
           if(rim>.83 || local.x-local.y>.96)discard;
@@ -448,6 +451,137 @@ export class BlastFires{
     const v=fract(phase*.75);
     particle(mesh,x+.30*v+Math.sin(phase*5)*.10,y+.07+v*(.47+seed)*ember,z+.13*v,
       .012,1,.41,.035,start*ember*(1-v),.005,.034,0,2);
+   }
+  }
+  uploadBatch(mesh);
+ }
+}
+
+// A building fire survives its impact effect. Cache world-space emitters at
+// ignition, including real window sills, so snapshots never rebuild geometry.
+const burningHouses=4,houseRoots=40;
+function houseEmitters({point,bounds,fronts},building){
+ const [[x,y,z],[w,h,d]]=bounds,cx=x+w/2,cz=z+d/2,roots=[];
+ const base=y+(building?.door?.floor??.1),upper=y+(building?.fit?.nativeWalk?.upper??h*.42);
+ const side=([a,,b])=>Math.abs(a-cx)/w>=Math.abs(b-cz)/d?(a>=cx?0:1):(b>=cz?2:3);
+ const face=side(point),offset=i=>i%2?-.18:.18;
+ const add=(a,b,c,stage,scale,pane=null)=>{
+  if(roots.length<houseRoots)roots.push({x:a,y:b,z:c,stage,scale,pane,seed:fract(.618*roots.length+Math.abs(cx+cz)*.37)});
+ };
+ const [a,b,c]=point;
+ const dx=face<2?0:1,dz=1-dx;
+ // Anchor fire in a breached wall to the floor below the actual strike.
+ // Roof hits still start above the upper floor.
+ const strike=b>y+h*.8?b-.9:b>=upper?upper:base;
+ add(a,strike,c,0,1.26);
+ for(const sign of [-1,1])add(a+.38*sign*dx,strike,c+.38*sign*dz,0,.81);
+ const [fx,,fz]=fronts[face];
+ for(const sign of [-1,0,1])add(fx+sign*dx*1.17,base,fz+sign*dz*1.17,1,1.18);
+ for(const sign of [-1,1])add(fx+sign*dx*.95,upper,fz+sign*dz*.95,2,1.3);
+ for(let i=0;i<4;i++){
+  const [u,,v]=fronts[i],stage=i===face?2:i===(face^1)?4:3;
+  // Whole-storey runs of fire still work for older houses without panes.
+  add(cx+(u-cx)*.58,upper,cz+(v-cz)*.58,stage,1.52);
+  if(i!==face)add(u,base,v,stage,1.25);
+  add(cx+(u-cx)*.34,base,cz+(v-cz)*.34,Math.min(3,stage),1.43);
+ }
+ add(cx,upper,cz,3,1.86);
+ for(const pane of building?.windows||[]){
+  const [[u,l,v],[sw,,sd]]=pane.bounds,p=[u+sw/2,l,v+sd/2],i=side(p);
+  add(p[0]+(i<2?offset(i):0),l,p[2]+(i<2?0:offset(i)),
+   i===face?(l<y+h*.37?1:2):i===(face^1)?4:3,.9,pane.index);
+ }
+ const columns=[point,[.5*(fx+cx),upper+1,.5*(fz+cz)],[cx,upper,cz]];
+ return {roots,cx,cz,base,upper,columns};
+}
+export class HouseFires{
+ constructor(scene,clock=()=>performance.now()){
+  this.clock=clock;this.sites=new Map();
+  // One draw for all plumes, flames, reflected glow and flying embers.
+  this.mesh=particleBatch(new THREE.PlaneGeometry(2,2),burningHouses*(houseRoots*3+32),'House fires');
+  this.mesh.renderOrder=6;scene.add(this.mesh);this.clear();
+ }
+ clear(){
+  this.sites.clear();this.time=-Infinity;
+  this.mesh.visible=false;this.mesh.geometry.instanceCount=0;
+ }
+ sync(rows,time,buildings){
+  if(!Array.isArray(rows)||time<this.time)return false;
+  const newer=Number.isFinite(time)&&time>this.time;
+  if(newer)this.time=time;
+  const now=this.clock();
+  for(const [id,site] of this.sites)if(!rows.some(r=>r.id===id))site.off??=now;
+  for(const row of rows){
+   const {id,age,stage,point,bounds,fronts}=row;
+   if(!Number.isFinite(age)||age<0||!Number.isInteger(stage)||stage<0||stage>4||
+      !validPoint(point)||bounds?.length!==2||!bounds.every(validPoint)||
+      fronts?.length!==4||!fronts.every(validPoint))continue;
+   const building=buildings?.get(id)?.row;
+   let site=this.sites.get(id);
+   // A slow observer may miss the empty snapshot between two different
+   // fires at the same address. Age only resets after a new ignition.
+   if(!site||site.off!=null||(newer&&age<site.age)){
+    if(!site&&this.sites.size>=burningHouses)continue;
+    site={...houseEmitters(row,building),start:now-age*1000,stage,since:-Infinity};
+    this.sites.set(id,site);
+   }
+   site.damage=building?.damage;
+   site.age=age;site.start=Math.min(site.start,now-age*1000);
+   if(stage>site.stage){site.stage=stage;site.since=now;}
+  }
+  return true;
+ }
+ step(player,far=90,resolution=1){
+  if(!this.sites.size)return;
+  const now=this.clock(),mesh=this.mesh;
+  mesh.geometry.instanceCount=0;
+  for(const [id,site] of this.sites){
+   const {cx,cz,base,upper,stage,roots}=site;
+   const cooling=site.off==null?0:(now-site.off)*.001;
+   if(cooling>=4){this.sites.delete(id);continue;}
+   const distance=Math.hypot(player.x-cx,player.z-cz);
+   const age=(now-site.start)*.001,range=clamp((far-distance)/24)*clamp((age-.18)*1.25);
+   if(!range)continue;
+   const spread=clamp((now-site.since)/1600),heat=range*clamp(1-cooling*1.65);
+   // Charcoal smoke rolls above the seat of the fire, turning light
+   // grey and drifting apart briefly when the water succeeds.
+   const collapse=stage===4?spread:0;
+   // Reduce overlapping transparent layers on mobile and distant views.
+   const coarse=resolution<.8||distance>42;
+   const columns=stage<2?1:stage<4||coarse?2:3;
+   for(let j=0;j<columns;j++){
+    const [x,y,z]=site.columns[j];
+    for(let i=0;i<10;i+=coarse?2:1){
+     const seed=fract(i*.618+j*.424),u=fract(age/(4.8+stage*.43)+i*.1+j*.21);
+     const phase=u*8+seed*6,wind=u*u*(3.2+stage*1.1),swirl=.28+u*.88;
+     const height=u*(8+stage*2.15),lift=cooling*1.6;
+     const shade=.097+.10*u+.055*seed+.24*clamp(cooling);
+     const haze=range*(1-cooling*.25)*Math.sin(Math.PI*u)*(.61+stage*.06)*clamp((age-u*5)*.8);
+     particle(mesh,x+wind+Math.sin(phase)*swirl,y+.6+height+lift,z+wind*.31+Math.cos(phase)*swirl,
+      (.76+stage*.21+u*(2.1+stage*.32))*(.87+.28*seed),shade+.19*(1-u)**5,shade,shade*.91,
+      haze*(coarse?1.28:1),phase*.53+age*.18,1.09,seed+u*.36);
+    }
+   }
+   if(!heat)continue;
+   for(const root of roots){
+    if(root.stage>stage)continue;
+    const {x,z,seed}=root,phase=age*(.85+.22*seed)+seed*31;
+    const strength=heat*(root.stage===stage?spread:1);
+    const pulse=.94+.13*Math.sin(phase*6)+.10*Math.sin(phase*13);
+    // When the floor gives way, carry its fire down into the debris
+    // rather than leaving floating rows of flames in the missing facade.
+    const broken=root.pane!=null&&site.damage?.[root.pane]===4;
+    const level=broken?(root.y>=upper?upper:base):root.y;
+    const y=level+(base-level)*collapse;
+    const scale=root.scale*(1+stage*.095)*(.92+seed*.19)+(root.y-y)*.19;
+    if(!coarse||seed<.36)particle(mesh,x,y+.55,z,1.26*scale,1,.22,.025,strength*pulse*.60,0,1.1,0,3);
+    particle(mesh,x,y,z,.77*scale,1,.45,.06,strength*.98,
+     phase*.6,2.38*scale*pulse,seed,6);
+    if(!coarse){
+     const u=fract(phase*.55);
+     particle(mesh,x+.98*u+.16*Math.sin(phase*4),y+.5+u*scale*3,z+.39*u,.023,
+      1,.58,.06,strength*(1-u),.018,.072,0,2);
+    }
    }
   }
   uploadBatch(mesh);

@@ -4,7 +4,7 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {loadVerifiedModel} from './model_texture_loader.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
-import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_DOOR_INDEX} from './village_damage.js';
+import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_DOOR_INDEX,burnedOut,burnedPlot} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
 import {fitHouseEntrance} from './house_finish.js';
@@ -301,6 +301,7 @@ export class VillageView{
   this.buildingRoot.add(pivot);this.updateDoor(entry);
  }
  updateDoor(entry){
+  if(entry.ruin)return;
   const p=entry.doorPivot,d=entry.row.door;if(!d)return;
   if(entry.nativeOnly){
     entry.nativeDoorOpen=!!d.open;entry.nativeDoorDestroyed=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)>=4;
@@ -326,6 +327,7 @@ export class VillageView{
   // door leaves, without touching authoritative colliders or damage state.
   for(const e of this.buildings.values()){
    const visible=villageBoundsDistance(e.row.bounds,player)<radius;
+   if(e.ruin){e.ruin.root.visible=visible;continue;}
    const root=e.imported||e.fallback;
    if(root)root.visible=visible&&(!e.row.fit?.nativeOnly||!!e.imported);
    if(e.doorPivot)e.doorPivot.visible=visible&&(e.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
@@ -342,6 +344,7 @@ export class VillageView{
   }
   const t=1-Math.exp(-Math.max(0,dt)*10);
   for(const e of this.buildings.values()){
+   if(e.ruin){e.ruin.step(dt);continue;}
    if(e.nativeOnly){
     poseNativeDoors(e.nativeDoors,e.nativeDoorOpen,t,e.nativeDoorDestroyed);
     if(e.movingDoors?.size)for(const [pivot,target] of e.movingDoors){
@@ -407,7 +410,7 @@ export class VillageView{
   }
  }
  installModel(entry){
-  const asset=this.assetBank.get(entry.key);if(!asset||entry.imported)return;
+  const asset=this.assetBank.get(entry.key);if(!asset||entry.imported||entry.ruin)return;
   const row=entry.row,[min,s]=row.bounds,front=row.door?.side??(min[0]+s[0]/2<-65?1:-1);
   if(row.fit?.nativeHash&&row.fit.nativeHash!==asset.hash){
    this.modelErrors[entry.key]='Originalmodell stimmt nicht mit dem physischen Profil ueberein';
@@ -460,7 +463,16 @@ export class VillageView{
   this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
   if(row.door?.usable===false)this.modelErrors[entry.key]='Originalmodell: kein begehbarer Eingang nachgewiesen';
   else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';
-  this.interior.set([...this.buildings.values()].filter(e=>!!e.imported||!this.originalOnly&&!e.row.fit?.nativeOnly).map(e=>e.row));
+  this.syncInteriors();
+ }
+ syncInteriors(){
+  this.interior.set([...this.buildings.values()].filter(e=>!e.ruin&&(e.imported||!this.originalOnly&&!e.row.fit?.nativeOnly)).map(e=>e.row));
+ }
+ collapse(entry,animate){
+  if(entry.ruin)return;
+  entry.ruin=burnedPlot(entry.row,animate);
+  this.buildingRoot.add(entry.ruin.root);
+  for(const node of [entry.imported,entry.fallback,entry.doorPivot,entry.mask.cuts])if(node)node.visible=false;
  }
  async constructionAsset(part){
   const key=part.asset+':'+part.hash;
@@ -565,7 +577,7 @@ export class VillageView{
   }
   entry.mask.update(row);
   this.updateDoor(entry);
-  if(index>=512)this.interior.set([...this.buildings.values()].filter(e=>e.imported||!this.originalOnly&&!e.row.fit?.nativeOnly).map(e=>e.row));
+  if(index>=512)this.syncInteriors();
   return true;
  }
  setRoads(roads){this.roads.set(roads);}
@@ -582,11 +594,21 @@ export class VillageView{
   this.setConstruction(rows.find(r=>r.kind==='construction-site')||null);
   const buildings=rows.filter(r=>r.kind==='house'||r.kind==='shop'),active=new Set(buildings.map(r=>r.id));
   for(const [id,entry] of this.buildings)if(!active.has(id)){
+   entry.ruin?.dispose();
    (entry.imported||entry.fallback)?.removeFromParent();entry.doorPivot?.removeFromParent();for(const g of entry.doorGeometries||[])g.dispose();entry.release?.();entry.mask.dispose();this.buildings.delete(id);
   }
   for(const row of buildings){
    const current=this.buildings.get(row.id);
    if(current){
+    if(burnedOut(row)){
+     current.row=row;this.collapse(current,true);continue;
+    }
+    if(current.ruin){
+     current.ruin.dispose();current.ruin=null;
+     current.row=row;this.installModel(current);
+     const root=current.imported||current.fallback;
+     if(root)root.visible=!!current.imported||!row.fit?.nativeOnly;
+    }
     const old=current.row.damage||{};
     if(JSON.stringify(old)!==JSON.stringify(row.damage||{})){
      for(const part of villageParts(row))if(part.stage===4&&(old[part.index]||0)<4)this.rubble.spawn(part);
@@ -597,9 +619,10 @@ export class VillageView{
    if(entry.fallback)entry.release=entry.mask.attach(entry.fallback);
    this.buildings.set(row.id,entry);
    if(entry.fallback&&!row.fit?.nativeOnly){this.buildingRoot.add(entry.fallback,entry.mask.cuts);this.installDoor(entry);}
-   this.installModel(entry);
+   if(burnedOut(row))this.collapse(entry,false);
+   else this.installModel(entry);
   }
-  this.interior.set(buildings.filter(r=>!!this.buildings.get(r.id)?.imported||!this.originalOnly&&!r.fit?.nativeOnly));
+  this.syncInteriors();
   this.forest.set(rows.filter(r=>r.kind==='tree'));
  }
 }

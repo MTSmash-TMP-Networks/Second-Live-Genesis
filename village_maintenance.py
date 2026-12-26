@@ -1169,6 +1169,13 @@ class RepairTransport:
     def parking_clear(self,q,dest):
         # Leave the damaged footprint, both exits and the travelling lanes
         # free. The same test applies to live and detached route planning.
+        if self.target['source']=='village':
+            row=self.world.village.structure.rows[self.target['building']]
+            if not row['hp']:
+                # Approach the entry from the street. Parking inside the
+                # missing shell would block the crew's own rebuild.
+                d=row['door']
+                return (q[0]-d['front'])*d['side']>=4.
         if self.target['source']!='crater':return True
         if math.hypot(q[0]-dest[0],q[2]-dest[2])<self.target['part']['craterRadius']+4.:return False
         surfaces=self.world.traffic.tire_surfaces
@@ -1352,6 +1359,9 @@ class RepairTransport:
             self.seat_state();return
         if self.phase=='boarding':
             self.board(now);self.seat_state();return
+        if self.target and self.target['building'] in getattr(self.world,'house_fires',()):
+            self.target=None;self.search=None;self.plan(now,True)
+            return
         if self.search:
             if getattr(self.world,'_simulation_active',False):
                 self.search.advance(80,time_budget=.006)
@@ -1410,7 +1420,13 @@ class RepairCrew:
     def targets(self):
         w=self.world
         for row in w.village.structure.rows.values():
-            if not row['damage']:continue
+            if not row['damage'] or row['id'] in getattr(w,'house_fires',()):continue
+            if not row['hp']:
+                # One rebuild job at the entrance, not hundreds of individual
+                # requests to patch a structure that no longer exists.
+                part=next(p for p in w.village.structure.by_building[row['id']] if p.get('doorLeaf'))
+                yield {'source':'village','part':part,'building':row['id']}
+                continue
             for part in w.village.structure.by_building[row['id']]:
                 if part.get('stage',0):yield {'source':'village','part':part,'building':part['building']}
         service_damage=getattr(w,'service_damage',None)
@@ -1448,7 +1464,9 @@ class RepairCrew:
         j=self.job if j is None else j
         if not j or not j.get('part'):return None
         target=j['target'];part=target['part'];source=target['source']
-        if source=='village':part=self.world.village.structure.parts.get(j['part'])
+        if source=='village':
+            if target['building'] in getattr(self.world,'house_fires',()):return None
+            part=self.world.village.structure.parts.get(j['part'])
         elif source=='street':part=self.world.street_furniture.get(j['part'])
         elif source=='construction':part=self.world.construction_fence(j['part'])
         elif source=='crater':
@@ -1668,6 +1686,10 @@ class RepairCrew:
         if target['source']=='street':return w.repair_street_furniture(part['id'])
         if target['source']=='construction':return w.repair_construction_fence(part['id'])
         if target['source']=='crater':return w.repair_crater(target['job']['id'])
+        if target['building'] in getattr(w,'house_fires',()):return False
+        if not w.village.structure.rows[target['building']]['hp']:
+            from house_fire import rebuild
+            return rebuild(w,target['building'])
         # The ordinary village shares the same safe-rebuild rule as manual R.
         from free_world import block_bounds
         boxes=[block_bounds(b) for b in w.blocks.values() if b.get('hp',100)>0]

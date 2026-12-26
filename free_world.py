@@ -22,6 +22,7 @@ from service_damage import ServiceDamage
 from vehicle_prediction import prediction_packet
 from world_weather import weather_conditions
 import free_combat as combat
+import house_fire
 from free_combat import Contact
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
@@ -359,6 +360,7 @@ class FreeWorld:
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
             self.terrain=load_terrain(db,legacy_boxes)
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
+        self.house_fires=house_fire.restore(self)
         self.traffic=Traffic(self.terrain,self.clock,self.native_buildings.get('vehicles'))
         self.update_weather()
         self.init_street_furniture()
@@ -820,7 +822,8 @@ class FreeWorld:
                 blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
         result['terrainEdits']=list(self.earth_edits.items())
         result['groundBlasts']=self.ground_blasts
-        result['blastFires']=self.blast_fire_snapshot(self.clock())
+        result['blastFires']=self.blast_fire_snapshot(event_now)
+        result['houseFires']=house_fire.snapshot(self,event_now)
         result['houseActions']=self.furniture_snapshot(self.clock())
         if revision<0:result.update(terrain=self.terrain.doc,terrainVisual=self.terrain.visual_packet())
         return result
@@ -1493,6 +1496,7 @@ class FreeWorld:
         out['terrainEdits']=list(self.earth_edits.items())
         out['groundBlasts']=self.ground_blasts
         out['blastFires']=self.blast_fire_snapshot(event_now)
+        out['houseFires']=house_fire.snapshot(self,event_now)
         out['houseActions']=self.furniture_snapshot(event_now)
         out['vehicle']=row.get('vehicle')
         out['vehicleRole']=row.get('vehicleRole','driver') if row.get('vehicle') else None
@@ -1790,7 +1794,7 @@ class FreeWorld:
             if position==p and numeric(jump) and -.24<=jump<=.84:row['jumpTime']=round(jump,3)
             row['_walk_budget']={'at':now,'life':row['life'],'position':tuple(row['position']),
                                  'remaining':tuple(max(0.,limit-distance) for limit,distance in zip(limits,spent))}
-            if getattr(self,'blast_fires',None):
+            if getattr(self,'blast_fires',None) or getattr(self,'house_fires',None):
                 combat.burn_on_walk(self,row,now,old,path if path is not None else (position,),solids)
         height=1.12 if stance=='crouch' else 1.6
         if math.hypot(p[0]-old[0],p[2]-old[2])>limits[0] or abs(p[1]-old[1])>limits[1]:return reject('movement-limit')
@@ -2101,7 +2105,14 @@ class FreeWorld:
             structure=self.village.structure
             need(distance_to_box([row['position'][0],row['position'][1]+1.4,row['position'][2]],*part['bounds'])<=L['reach'],'Gebaeudeteil ausser Reichweite')
             need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
-            repairs=structure.by_building[part['building']] if whole else [part]
+            key=part['building']
+            need(key not in self.house_fires,'Das Haus brennt noch. Erst löschen!',409)
+            if structure.rows[key]['hp']==0:
+                need(whole,'Die Ruine muss vollständig wiederaufgebaut werden',409)
+                need(house_fire.rebuild(self,key),'Wiederaufbau blockiert. Grundstück freihalten.',409)
+                row['edit_at']=now
+                return 'Gebäude wiederaufgebaut'
+            repairs=structure.by_building[key] if whole else [part]
             need(any(p['stage']>0 for p in repairs),'Gebaeudeteil bereits intakt',409)
             occupied=[block_bounds(b) for b in self.blocks.values()]
             occupied += [self.body_box(r['position'],1.12 if r.get('stance')=='crouch' else 1.6) for r in [*self.players.values(),*self.village.snapshot()]]
@@ -2205,6 +2216,7 @@ class FreeWorld:
             for part in self.medical.shot_occluders():
                 t=prism_ray(origin,direction,part,stop)
                 if t<stop:stop=t;boundary_hit=True
+        partition_hit=None
         # Partition walls, swinging leaves and the upper floor are measured
         # collision shapes separate from the destructible exterior surfaces.
         for key,building in self.village.structure.rows.items():
@@ -2212,7 +2224,9 @@ class FreeWorld:
             for part in self.village.structure.colliders[key]:
                 if not (part.get('nativeInterior') or part.get('nativeFloor') or 'stairAxis' in part):continue
                 t=prism_ray(origin,direction,part,stop)
-                if t<stop:stop=t;boundary_hit=True
+                if t<stop:
+                    stop=t;boundary_hit=True
+                    if weapon=='launcher':partition_hit=(t,part)
         service_hit=self.service_damage.hit_test(origin,direction,stop,ray_box)
         if service_hit[0]<stop:stop=service_hit[0];boundary_hit=True
         target_block=None
@@ -2265,6 +2279,7 @@ class FreeWorld:
         elif target_vehicle is not None:contact=Contact('vehicle',target_vehicle,tire_slot)
         elif target_block is not None:contact=Contact('block',target_block)
         elif target_scenery is not None:contact=Contact('scenery',target_scenery)
+        elif partition_hit and partition_hit[0]==stop:contact=Contact('partition',partition_hit[1])
         elif construction_hit and construction_hit[0]==stop:contact=Contact('construction',construction_hit[1])
         elif service_hit[0]==stop:
             _,kind,service,part=service_hit

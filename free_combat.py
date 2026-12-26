@@ -1,5 +1,6 @@
 """Server-owned Free World attacks. Positions and damage are never client claims."""
 import math
+import house_fire
 from typing import NamedTuple
 
 from free_traffic import car_bounds, nearby_collision_volume, vehicle_ray
@@ -365,7 +366,7 @@ def launch(world, player, row, shot, contact, now):
     # Only a single pending entry per player is possible before reloading.
     # Retain neither live actors nor mutable scene objects during flight.
     surface = None
-    if contact.kind in ('scenery', 'construction', 'street', 'block', 'service'):
+    if contact.kind in ('scenery', 'construction', 'street', 'block', 'service', 'partition'):
         surface = (contact.kind, contact.entity['id'])
     world.pending_blasts[player] = (now+flight, row['lease'], row['life'], tuple(point),
                                     tuple(shot['origin']), tuple(shot['direction']), surface, contact.kind)
@@ -384,7 +385,11 @@ def settle_blasts(world, now):
         if not owner or owner['lease'] != lease or owner['life'] != life:
             continue
         direct = _blast(world, player, owner, point, origin, ray, surface, now)
-        if now-due<FIRE_LIFETIME and kind!='air' and (not surface or direct):
+        # A confirmed home hit owns one long-running incident. Do not also
+        # issue a short-lived target that would keep drawing the water jet.
+        residential = direct and kind in ('scenery', 'partition') and house_fire.ignite(
+            world, surface[1].partition(':')[0], point, now)
+        if not residential and now-due<FIRE_LIFETIME and kind!='air' and (not surface or direct):
             _residual_fire(world,point,kind,due)
         served += 1
         if served == 4:
@@ -414,7 +419,7 @@ def _residual_fire(world,point,kind,due):
 
 
 class FireArea(NamedTuple):
-    id: int
+    id: int | str
     x: float
     y: float
     z: float
@@ -424,13 +429,15 @@ class FireArea(NamedTuple):
 
 def active_fires(world,now):
     """Share one bounded hazard list across damage and pedestrian decisions."""
-    sites=getattr(world,'blast_fires',None)
-    if not sites:return ()
+    sites=getattr(world,'blast_fires',())
+    houses=getattr(world,'house_fires',None)
+    if not sites and not houses:return ()
     cached=getattr(world,'_active_fires',None)
-    key=(now,len(sites),sites[-1][0])
+    key=(now,len(sites),sites[-1][0] if sites else None)
     if cached and cached[0]==key:return cached[1]
     fires=tuple(FireArea(i,x,y,z,1.55 if ground else .52,ground)
                 for i,due,(x,y,z),ground in sites if due+FIRE_START<=now<due+FIRE_END)
+    if houses:fires+=tuple(house_fire.heat_sources(world,now,FireArea))
     world._active_fires=(key,fires)
     return fires
 
@@ -477,10 +484,11 @@ def _protected(actor,now):
 
 def tick_fires(world,now):
     sites=getattr(world,'blast_fires',None)
-    if not sites:return
-    if all(now>=s[1]+FIRE_LIFETIME for s in sites):
+    if getattr(world,'house_fires',None):
+        house_fire.tick(world,now)
+    elif not sites:return
+    if sites and all(now>=s[1]+FIRE_LIFETIME for s in sites):
         sites.clear();world._active_fires=None
-        return
     fires=active_fires(world,now)
     if not fires:return
     for npc,actors in ((False,world.players.values()),(True,world.village.npcs)):
@@ -702,7 +710,8 @@ def _blast(world, player, owner, point, origin, ray, surface, now):
         if (contact.kind == surface[0] and contact.entity['id'] == surface[1] and
                 abs(shot['distance']-math.dist(origin,point)) <= .02):
             direct=True
-            world._apply_contact(player,owner,'launcher',shot,contact,now)
+            if contact.kind!='partition':
+                world._apply_contact(player,owner,'launcher',shot,contact,now)
             if contact.kind=='service' and contact.detail is world.medical:
                 hospital.append(contact.entity)
     _damage_surroundings(world,player,owner,source,hits,now)

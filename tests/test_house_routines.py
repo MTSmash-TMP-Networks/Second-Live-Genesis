@@ -7,6 +7,7 @@ from unittest.mock import patch
 from free_world import FreeWorld, HouseAction, SPAWN, ray_box
 from game_accounts import DEFAULT_AVATAR
 from house_routines import timetable
+from house_fire import ignite
 from test_house_routes import route_houses
 
 
@@ -47,6 +48,22 @@ class HouseRoutines(unittest.TestCase):
         n=self.v.npcs[0]
         self.v.npcs=[n]
         return n,self.v.residents[n['slot']]
+
+    def test_fire_wakes_resident_and_suspends_visits(self):
+        npc, resident = self.first()
+        self.hour = 23.
+        self.advance(28.)
+        self.assertEqual(npc['activity'],'sleeping')
+        house = resident.building
+        b, size = house['bounds']
+        self.assertTrue(ignite(self.w,house['id'],[b[0],b[1]+1.,b[2]+size[2]/2],self.now))
+        self.advance(.1)
+        self.assertFalse(npc.get('seat'))
+        self.assertNotEqual(npc['activity'],'sleeping')
+        self.advance(26.)
+        self.assertFalse(self.v.sheltered(npc['position']))
+        self.assertFalse(npc['homeRoutine'])
+        self.assertFalse(npc.get('seat'))
 
     def test_timetable_stagger_and_midnight(self):
         self.assertEqual(timetable(21.6,0),('sleep',0))
