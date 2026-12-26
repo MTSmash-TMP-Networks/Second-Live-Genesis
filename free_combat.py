@@ -11,6 +11,166 @@ MELEE = {'punch': .38, 'kick': .72}
 MAGAZINES = {'shotgun': (6, .72, 2.), 'launcher': (1, 1.8, 2.5)}
 DAMAGE = {'punch': (16, 0, 0), 'kick': (27, 0, 0), 'shotgun': (55, 2, 2), 'launcher': (130, 4, 4)}
 RADIUS = 5.
+# Arcade reaction amplitude and maximum grounded travel, in world units.
+IMPULSES = {'pistol': (.24,.16), 'm16': (.37,.24), 'rifle': (.65,.52),
+            'shotgun': (.76,.67), 'launcher': (1.,2.15)}
+
+
+def hit_fields(actor, now):
+    """Only expose the impact belonging to this life and this exact hit.
+
+    Vehicle damage, respawns and scripted NPC removal must not inherit
+    a previous firearm reaction, even while older wound decals are visible.
+    """
+    sequence = actor.get('hit_seq',actor.get('hitSeq',0))
+    when = actor.get('hit_at',actor.get('hitAt'))
+    fields = {'hitSeq':sequence,'hitZone':actor.get('hit_zone',actor.get('hitZone')),
+              'hitAge':max(0.,now-when) if when is not None else None}
+    impact = actor.get('_impact')
+    if impact and impact[0]==actor['life'] and impact[1]==sequence:
+        fields.update(impact[2])
+    return fields
+
+
+def _sweep(world, actor, direction, travel):
+    """Sweep the normal walking capsule over supported ground only."""
+    origin = actor['position']
+    dx,_,dz = direction
+    horizontal = math.hypot(dx,dz)
+    if (horizontal < .001 or travel < .01 or actor.get('vehicle') or actor.get('seat')
+            or actor.get('medicalInCar') or actor.get('vehicleDownAt') is not None):
+        return origin
+    height = 1.12 if actor.get('stance')=='crouch' else 1.6
+    # Never snap an airborne player down, or move someone off a raised
+    # platform whose support isn't represented in the walking height map.
+    x,y,z = origin
+    if abs(world.village.walk_height(x,z,y)-y)>.12:
+        return origin
+    rows = world.walk_solids()
+    nearby = [a['position'] for a in (*world.village.npcs,*world.players.values())
+              if a is not actor and a['hp']>0 and not a.get('vehicle') and not a.get('medicalInCar')
+              and math.hypot(a['position'][0]-x,a['position'][2]-z)<travel+.75]
+    steps = math.ceil(travel/.10)
+    last = origin
+    for i in range(1,steps+1):
+        scale = i*travel/(steps*horizontal)
+        px,pz = x+dx*scale,z+dz*scale
+        py = world.village.walk_height(px,pz,last[1])
+        dest = [px,py,pz]
+        if (abs(py-last[1])>.12 or world.terrain.water(px,pz)>max(0.,py+.025) or
+                world.blocked(dest,height,rows) or
+                any(abs(px-a)<.5 and abs(pz-c)<.5 and abs(py-b)<1.6 for a,b,c in nearby)):
+            break
+        last = dest
+    return last
+
+
+def apply_impact(world, actor, weapon, direction, damage, now):
+    """Use only the resolved server contact and actual damage falloff."""
+    actor.pop('_impact',None)
+    if not direction or not weapon:
+        return
+    dead = actor['hp']==0
+    power,travel = IMPULSES.get(weapon,(.12 if weapon=='punch' else .2,0.))
+    if weapon in MAGAZINES:
+        # Launcher damage already includes distance/cover. The shotgun
+        # delivers one combined event per victim, scaled by pellet hits.
+        factor = min(1.,damage/(DAMAGE['launcher'][0] if weapon=='launcher' else 98.))
+        power *= factor
+        travel *= factor
+    origin = actor['position']
+    if world is not None and travel:
+        actor['position'] = _sweep(world,actor,direction,travel*(1.18 if dead else 1.))
+    delta = [v-u for u,v in zip(origin,actor['position'])]
+    seq = actor['hit_seq'] if 'hit_seq' in actor else actor['hitSeq']
+    fields = {'hitWeapon':weapon,'hitStrength':round(power,4),
+              'hitDirection':list(direction),'hitDisplacement':delta}
+    if dead and weapon in IMPULSES:
+        fields['fatalHit'] = True
+    actor['_impact'] = (actor['life'],seq,fields)
+    if not any(delta):
+        return
+    if 'hit_seq' in actor:
+        actor.update(trail=[],motionReset=actor.get('motionReset',0)+1,
+                     navSafe=actor['position'][:],velocity=[0.,0.,0.],moving=False,activity=None)
+        actor.pop('navPlan',None)
+        if actor.get('staffRole'):actor['vehicleEvadeReturn']=True
+    elif not dead:
+        actor.update(move_at=now,_push=(actor['life'],seq,now),_pushPending=True)
+        actor.pop('_walk_budget',None)
+        actor.pop('jumpTime',None)
+
+
+def correction_pending(row, data=None, now=None):
+    """A late walk/pulse packet must not undo an authoritative impact.
+
+    The sequence acknowledges the new origin only. It never grants any
+    extra travel or bypasses normal movement and geometry validation.
+    """
+    push = row.get('_push')
+    if not push:
+        return False
+    life,seq,when = push
+    if life!=row['life'] or row.get('seat') or row.get('vehicle'):
+        row.pop('_push',None)
+        row.pop('_pushPending',None)
+        return False
+    pending = row.get('_pushPending',False)
+    if data is None:
+        return pending
+    if 'hitAck' in data:
+        ack = data['hitAck']
+        if type(ack) is not int or not seq<=ack<=row['hitSeq']:
+            return True
+    elif pending:
+        # Older clients lack sequence echoes. Correct their first packet
+        # and drain concurrent samples briefly before accepting motion.
+        if pending is True:
+            row['_pushPending']='sent'
+            return True
+        if now-when<.30:
+            return True
+    row.pop('_pushPending',None)
+    return False
+
+
+def hit_result(target,zone,now):
+    dead = target['hp']==0
+    result = {'slot':target['slot'],'life':target['life'],'zone':zone,'hp':target['hp'],
+              'dead':dead,'defeated':dead,'position':target['position'][:],
+              **hit_fields(target,now)}
+    if 'hit_seq' in target:
+        result['motionReset']=target.get('motionReset',0)
+    if dead:result['deadAge']=0.
+    return result
+
+
+def hurt_player(world, target, point, direction, zone, weapon, damage, now, spawn):
+    """Share the same response for direct attacks, NPCs and delayed blasts."""
+    from free_world import FreeWorld
+    target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone=zone)
+    FreeWorld.record_avatar_wound(target,point,direction,zone,target['hitSeq'],weapon)
+    target['hp']=max(0,target['hp']-damage)
+    apply_impact(world,target,weapon,direction,damage,now)
+    result=hit_result(target,zone,now)
+    if target['hp']>0:
+        return result
+    if world is not None:
+        # A detached body, never another target. Capture the old life,
+        # after displacement, before respawning the controlling player.
+        if not hasattr(world,'_player_defeats'):world._player_defeats={}
+        world._player_defeats[target['slot']]={
+            **{k:target[k] for k in ('nickname','avatar','yaw','stance','life')},
+            **hit_fields(target,now),'slot':10000+target['slot'],'position':target['position'][:],
+            'hp':0,'weapon':None,'dead':True,'deadAt':now,'wounds':list(target['wounds'])}
+        if target.get('vehicle'):
+            key=next((k for k,r in world.players.items() if r is target),None)
+            world.traffic.release(key,target,now)
+    target.update(hp=100,life=target['life']+1,position=list(spawn),yaw=0.,move_at=now,
+                  shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
+    for transient in ('_impact','_push','_pushPending','jumpTime','_walk_budget'):
+        target.pop(transient,None)
+    return result
 
 
 class Contact(NamedTuple):
@@ -164,7 +324,7 @@ def shotgun(world, player, row, shot, center, now):
             shot.setdefault(key, hit)
             point = [a+b*sample['distance'] for a,b in zip(sample['origin'],sample['direction'])]
             victims.append({'kind':contact.kind,'point':point,
-                            **{name: hit[name] for name in ('slot','zone','hp','defeated')}})
+                            **{name:value for name,value in hit.items() if name not in ('kind','wounds')}})
         elif not victims:
             notice = reply
     if victims:
@@ -177,7 +337,7 @@ def launch(world, player, row, shot, contact, now):
     # The client's tracer and the simulation use the same host-selected
     # destination and arrival time. No client timer or claimed radius is used.
     point = [a+b*shot['distance'] for a,b in zip(shot['origin'], shot['direction'])]
-    flight = min(1.25, max(.08, shot['distance']/88.))
+    flight = min(1.25, .16 + shot['distance']/78.)
     shot.update(flight=flight, explosion={'point':point,'radius':RADIUS}, impact=True)
     # Only a single pending entry per player is possible before reloading.
     # Retain neither live actors nor mutable scene objects during flight.
@@ -204,6 +364,121 @@ def settle_blasts(world, now):
         served += 1
         if served == 4:
             break
+
+
+def _surface_point(source, part):
+    """Closest point on a solid piece, including the clipped wall polygons."""
+    if 'pieces' in part:
+        return min((v for p in part['pieces'] if (v := _surface_point(source,p)) is not None),
+                   key=lambda v:math.dist(source,v),default=None)
+    b,s = part['bounds']
+    point = [min(x+d,max(x,v)) for x,d,v in zip(b,s,source)]
+    poly = part.get('poly')
+    if not poly:
+        return point
+    u,v,_ = part['axes']
+    x,y = source[u],source[v]
+    best,outside = math.inf,False
+    for i,(a,c) in enumerate(poly):
+        j,k = poly[(i+1)%len(poly)]
+        dx,dy = j-a,k-c
+        length2 = dx*dx+dy*dy
+        if length2 < 1e-14:
+            continue
+        if (x-a)*dy > (y-c)*dx:
+            outside = True
+        t = min(1.,max(0.,((x-a)*dx+(y-c)*dy)/length2))
+        p,q = a+dx*t,c+dy*t
+        d = (p-x)**2+(q-y)**2
+        if d < best:
+            best,point[u],point[v] = d,p,q
+    if not outside:
+        point[u],point[v] = x,y
+    return point
+
+
+def _blast_contacts(world, static, source, surface, exposed):
+    """Resolve cover against the intact scene before removing any pieces."""
+    from free_world import distance_to_box
+    candidates = []
+    def consider(part,contact):
+        if surface == (contact.kind,part['id']):
+            return  # the original direct hit is revalidated separately
+        distance = distance_to_box(source,*part['bounds'])
+        if distance < RADIUS:
+            candidates.append((distance,part,contact))
+
+    # Undamaged houses use merged collision walls. Enumerate their actual
+    # breakable cells, then use the same local solid index as the actor rays.
+    for part in world.village.structure.targets(source,RADIUS):
+        consider(part,Contact('scenery',part))
+    for part in nearby_collision_volume(static,[v-RADIUS for v in source],[2*RADIUS]*3):
+        kind = part.get('kind')
+        if kind == 'tree':
+            consider(part,Contact('scenery',part))
+        elif kind == 'street-furniture':
+            consider(part,Contact('street',part))
+        elif kind == 'construction-part' and not part.get('constructionTile'):
+            consider(part,Contact('construction',part))
+        elif kind in ('hospital-part','service-station') or part.get('hospitalDamage'):
+            service = world.traffic.service if kind=='service-station' else world.medical
+            consider(part,Contact('service',part,service))
+        elif part['id'] in world.blocks:
+            consider(part,Contact('block',world.blocks[part['id']]))
+
+    # Cap exact geometry checks and writes even on a dense hospital floor.
+    # Player-built models have their own placement/transaction per impact.
+    hits,seen,blocks = [],set(),0
+    candidates.sort(key=lambda c:c[0])
+    for _,part,contact in candidates[:48]:
+        if part['id'] in seen or (contact.kind=='block' and blocks>=4):
+            continue
+        dest = _surface_point(source,part)
+        result = exposed(dest) if dest is not None else None
+        if result:
+            seen.add(part['id'])
+            blocks += contact.kind=='block'
+            hits.append((contact,dest,*result))
+            if len(hits)>=24:
+                break
+    return hits
+
+
+def _damage_surroundings(world, player, owner, source, hits, now):
+    # Use the normal breakage, persistence and repair paths. Group large
+    # sets of cells so each hit does not reopen SQLite and rebuild a facade.
+    broken,services,trees,street = [],[],[],[]
+    walls = {4:[],2:[],1:[]}
+    for contact,dest,amount,direction,distance in hits:
+        part = contact.entity
+        if contact.kind=='service':
+            if world.service_damage.hit_part(contact.detail,part,amount,now,dest,direction,
+                                             persist=False,clear_marks=False):
+                services.append((contact.detail,part))
+                if not part['hp']:broken.append(part['id'])
+        elif contact.kind=='scenery' and part['kind']=='building-part':
+            walls[4 if amount>=75 else 2 if amount>=35 else 1].append(part)
+        elif contact.kind=='scenery':
+            yaw = math.atan2(-direction[0],-direction[2])
+            world.village.damage_tree(part,amount,yaw,persist=False)
+            trees.append(part)
+            if not part['hp']:broken.append(part['id'])
+        elif contact.kind=='street':
+            if world.damage_street_furniture(part['id'],amount,persist=False):
+                street.append(part)
+        else:
+            shot = {'origin':source,'direction':direction,'distance':distance,'impact':True}
+            world._apply_contact(player,owner,'launcher',shot,contact,now,amount)
+    if services:world.service_damage.save_many(services)
+    if street:world.persist_street_damage(street)
+    if trees:world.village.persist_tree_damage(trees)
+    changed = [p for step,parts in walls.items() if parts
+               for p in world.village.structure.damage_many(parts,step)]
+    for building in {p['building'] for p in changed}:
+        world.maintenance.damaged(building,now)
+    broken.extend(p['id'] for p in changed if not p['hp'])
+    if broken:world.clear_impacts(broken)
+    if changed or trees:world.revision+=1
 
 
 def _blast(world, player, owner, point, origin, ray, surface, now):
@@ -234,6 +509,7 @@ def _blast(world, player, owner, point, origin, ray, surface, now):
         amount = max(1, round(DAMAGE['launcher'][0]*(1-distance/RADIUS)))
         return amount, direction, distance
 
+    hits = _blast_contacts(world,static,source,surface,exposed)
     for kind, actors in (('npc',world.village.npcs), ('player',world.players.values())):
         for actor in actors:
             if actor['hp'] <= 0 or actor.get('vehicle') or actor.get('medicalInCar') or now < actor.get('shield',0.):
@@ -256,6 +532,7 @@ def _blast(world, player, owner, point, origin, ray, surface, now):
                 world.traffic.hurt(vehicle,vehicle_zone(vehicle,point),result[0],now)
             else:
                 world.service_damage.hit_vehicle(vehicle,result[0],now,list(point))
+    hospital=[c.entity for c,*_ in hits if c.kind=='service' and c.detail is world.medical]
     if surface:
         # A door or a moved block can change during flight. Never corrupt
         # stale geometry or transfer damage to a newly exposed object.
@@ -263,3 +540,8 @@ def _blast(world, player, owner, point, origin, ray, surface, now):
         if (contact.kind == surface[0] and contact.entity['id'] == surface[1] and
                 abs(shot['distance']-math.dist(origin,point)) <= .02):
             world._apply_contact(player,owner,'launcher',shot,contact,now)
+            if contact.kind=='service' and contact.detail is world.medical:
+                hospital.append(contact.entity)
+    _damage_surroundings(world,player,owner,source,hits,now)
+    if hospital:world.prune_hospital_collision_index([p for p in hospital if p['hp']<=0])
+    world.blast_ground(point)

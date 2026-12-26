@@ -121,8 +121,8 @@ def shot_boundary(origin,direction,limit):
             plane=L['half'] if direction[i]>0 else -L['half']
             distance=(plane-origin[i])/direction[i]
             if distance>=0:limit=min(limit,distance)
-    if direction[1]<-1e-9:
-        limit=min(limit,max(0.,-origin[1]/direction[1]))
+    # The terrain ray below resolves the actual floor, including excavation
+    # and crater bottoms below the original zero plane.
     return limit
 
 def npc_game_hit(origin,direction,npc,limit):
@@ -342,6 +342,7 @@ class FreeWorld:
         self.service_damage=ServiceDamage(self)
         self.traffic.install_excavator(self)
         self.load_construction_edits()
+        self.load_blasts()
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self.village.event=VillageEvent(self)
@@ -419,6 +420,92 @@ class FreeWorld:
             if not self.players and now-self.preview_tick_at>=.5:
                 self.tick_village(now);self.preview_tick_at=now
             return self.window_snapshot(revision)
+
+    def load_blasts(self):
+        # Keep a bounded overlay independent of the excavator's saved soil.
+        # Old saves have no rows. The baseline terrain itself is never rewritten.
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute('CREATE TABLE IF NOT EXISTS ground_blasts (id INTEGER PRIMARY KEY,x REAL,z REAL,r REAL,depth REAL,changes TEXT)')
+            self._blasts=[([x,z,r,d],json.loads(changes)) for x,z,r,d,changes in db.execute(
+                'SELECT x,z,r,depth,changes FROM ground_blasts ORDER BY id')]
+        self.ground_blasts={'serial':0,'marks':[],'vertices':[]}
+        if self._blasts:self._install_blasts()
+
+    def _install_blasts(self):
+        terrain=self.terrain
+        # Apply the deepest cut in overlaps. Do not accumulate an unbounded
+        # shaft or leave holes behind when the oldest crater is retired.
+        for k,base,_ in self.ground_blasts['vertices']:terrain.heights[k]=base
+        vertices={}
+        for _,changes in self._blasts:
+            for k,drop in changes:
+                if not 0<=k<len(terrain.heights) or not 1<=drop<=78:continue
+                vertices[k]=max(drop,vertices.get(k,0))
+        edits=[]
+        for k,drop in vertices.items():
+            base=terrain.heights[k]
+            terrain.heights[k]=base-drop
+            edits.append([k,base,base-drop])
+        self.ground_blasts={'serial':self.ground_blasts['serial']+1,'marks':[mark for mark,_ in self._blasts],'vertices':edits}
+        # Preserve the cached biome colors. Blast shading is a local overlay,
+        # so a join does not have to rebake the entire terrain under the lock.
+
+    def blast_ground(self,point):
+        x,y,z=point
+        terrain=self.terrain
+        height=terrain.height(x,z)
+        if abs(y-height)>1.35 or max(abs(x),abs(z))>TERRAIN_HALF-2 or terrain.water(x,z)>0:return
+        if math.hypot(x-SPAWN[0],z-SPAWN[2])<5:return
+        # Never lower the foundations, paved lanes, walkways or lake beds.
+        # Each changed vertex influences the four neighbouring 2 m cells.
+        surfaces=self.traffic.tire_surfaces
+        fixed=[r['bounds'] for r in self.village.structure.rows.values()]
+        fixed.extend(r['bounds'] for r in (self.medical.station,self.traffic.service.station if self.traffic.service else None,
+                                            self.village.construction) if r)
+        fixed.extend(block_bounds(b) for b in self.blocks.values())
+        fixed.extend(r['bounds'] for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0 and
+                     abs(r['bounds'][0][0]-x)<8 and abs(r['bounds'][0][2]-z)<8)
+        def protected(px,pz,margin):
+            return any(b[0]-margin<=px<=b[0]+s[0]+margin and b[2]-margin<=pz<=b[2]+s[2]+margin for b,s in fixed)
+        def soil(px,pz):
+            return (surfaces.at(px,pz)=='grass' and
+                    all(math.hypot((px-l['x'])/l['rx'],(pz-l['z'])/l['rz'])>1.03 for l in terrain.doc['lakes']))
+        strength=1.-.52*max(0.,y-height)
+        radius=3.65
+        changes=[]
+        if soil(x,z) and not protected(x,z,0):
+            ci,cj=round((x+TERRAIN_HALF)/TERRAIN_STEP),round((z+TERRAIN_HALF)/TERRAIN_STEP)
+            for i in range(max(1,ci-2),min(TERRAIN_N-1,ci+3)):
+                for j in range(max(1,cj-2),min(TERRAIN_N-1,cj+3)):
+                    px,pz=i*TERRAIN_STEP-TERRAIN_HALF,j*TERRAIN_STEP-TERRAIN_HALF
+                    t=math.hypot(px-x,pz-z)/radius
+                    if t>=1 or protected(px,pz,TERRAIN_STEP+.05):continue
+                    if math.hypot(px-SPAWN[0],pz-SPAWN[2])<5:continue
+                    if not all(soil(px+a,pz+b) for a in (-2,0,2) for b in (-2,0,2)):continue
+                    drop=round(78*strength*(1-t*t)**2)
+                    if drop>0:changes.append([j*TERRAIN_N+i,drop])
+        # Each entry is one server-confirmed mark. Rigid pavement receives
+        # scorching without changing the rigid collision floor.
+        mark=[round(x,3),round(z,3),radius if changes else 2.45,max((v for _,v in changes),default=0)]
+        with closing(sqlite3.connect(self.path)) as db,db:
+            seq=db.execute('INSERT INTO ground_blasts(x,z,r,depth,changes) VALUES(?,?,?,?,?)',
+                           (*mark,json.dumps(changes,separators=(',',':')))).lastrowid
+            db.execute('DELETE FROM ground_blasts WHERE id<=?',(seq-32,))
+        self._blasts=self._blasts[-31:]+[(mark,changes)]
+        # Re-seat grounded figures, including the body represented by the
+        # previous player life. A human player's next step uses normal gravity.
+        anchors=[]
+        for a in (*self.village.npcs,*getattr(self,'_player_defeats',{}).values()):
+            px,py,pz=a['position']
+            if abs(py-terrain.height(px,pz))<.035:anchors.append((a,px,pz))
+        self._install_blasts()
+        for a,px,pz in anchors:
+            h=terrain.height(px,pz)
+            if abs(a['position'][1]-h)<.001:continue
+            a['position']=[px,h,pz]
+            if 'hit_seq' in a:
+                a.update(trail=[],motionReset=a.get('motionReset',0)+1)
+        self.visual_revision()
 
     def load_construction_edits(self):
         self.earth_edits={};self.construction_key=None
@@ -534,14 +621,13 @@ class FreeWorld:
         target['wounds']=(target.get('wounds',[])+[wound])[-6:]
 
     def peer_hit_fields(self,row,now):
-        return {**combat.melee_pose(row,now),'hitSeq':row.get('hitSeq',0),'hitZone':row.get('hitZone'),'wounds':list(row.get('wounds',[])),
-                'hitAge':max(0.,now-row['hitAt']) if row.get('hitAt') is not None else None}
+        return {**combat.melee_pose(row,now),**combat.hit_fields(row,now),'wounds':list(row.get('wounds',[]))}
 
     def player_defeats(self,now):
         rows=getattr(self,'_player_defeats',{})
         for slot,body in list(rows.items()):
             if now-body['deadAt']>=2.8:rows.pop(slot,None)
-        return [{**{k:v for k,v in body.items() if k!='deadAt'},'deadAge':max(0.,now-body['deadAt'])}
+        return [{**{k:v for k,v in body.items() if k!='deadAt'},'deadAge':max(0.,now-body['deadAt']),'hitAge':max(0.,now-body['deadAt'])}
                 for body in rows.values()]
 
     def window_snapshot(self,revision=-1):
@@ -564,6 +650,7 @@ class FreeWorld:
                 villageRoads=ROADS,
                 blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
         result['terrainEdits']=list(self.earth_edits.items())
+        result['groundBlasts']=self.ground_blasts
         if revision<0:result.update(terrain=self.terrain.doc,terrainVisual=self.terrain.visual_packet())
         return result
 
@@ -828,6 +915,17 @@ class FreeWorld:
             self._hospital_index=HospitalSolidIndex(self.medical.solids(),previous=getattr(self,'_hospital_index',None))
             self._hospital_index_key=key
         return self._hospital_index
+
+    def prune_hospital_collision_index(self,parts):
+        # Under the world lock each destroyed part advances the epoch once.
+        # Any additional change (repair, layout, door) requires a fresh build.
+        epoch=getattr(self,'_hospital_collision_epoch',0)
+        if not parts or getattr(self,'_hospital_index_key',None)!=epoch-len(parts):
+            return
+        updated=self._hospital_index.without_destroyed(parts)
+        if updated is not None:
+            self._hospital_index=updated
+            self._hospital_index_key=epoch
 
     def collision_solids(self):
         # Scheduled ticks and walking packets share the unchanged static
@@ -1176,6 +1274,7 @@ class FreeWorld:
         if compact:
             return [{**{k:r[k] for k in ('slot','position','yaw','stance','life')},
                      **combat.melee_pose(r,now),
+                     **(combat.hit_fields(r,now) if r.get('hitAt') is not None and now-r['hitAt']<1.5 else {}),
                      'seat':r.get('seat'),'vehicle':r.get('vehicle'),
                      'jumpTime':r.get('jumpTime',0.),'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
@@ -1195,6 +1294,9 @@ class FreeWorld:
         wall_time=self.day.wall()
         peers=self.peer_snapshot(player)
         corrected=corrected or bool(row.pop('vehiclePushed',False))
+        if combat.correction_pending(row):
+            corrected=True
+            row['correctionReason']='hit-impulse'
         out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.snapshot_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
         out['positionSyncTime']=self.clock()
         if corrected:out['correctionReason']=row.get('correctionReason','authoritative-state')
@@ -1209,8 +1311,10 @@ class FreeWorld:
                            for event in self.shot_events
                            if event_now-event['at']<=1.5 and event['slot']!=row['slot']
                            and math.dist(event['shot']['origin'],row['position'])<=180.]
+        out.update(combat.hit_fields(row,event_now))
         out['wounds']=list(row.get('wounds',[]))
         out['terrainEdits']=list(self.earth_edits.items())
+        out['groundBlasts']=self.ground_blasts
         out['vehicle']=row.get('vehicle')
         out['vehicleRole']=row.get('vehicleRole','driver') if row.get('vehicle') else None
         out['driveAck']=row.get('driveSeq',-1)
@@ -1371,6 +1475,7 @@ class FreeWorld:
             row.update(yaw=math.remainder(yaw,2*math.pi),weapon=None,stance='walk',move_at=now)
             return math.dist(p,row['position'])>.005
         row['weapon']=weapon
+        if combat.correction_pending(row,data,now):return reject('hit-impulse')
         elapsed=min(WALK_BURST_SECONDS,max(.05,now-row['move_at']));old=row['position']
         budget=row.get('_walk_budget')
         # A late, old sample must not consume the whole elapsed-time window:
@@ -1907,12 +2012,11 @@ class FreeWorld:
             shot['hitZone']=target_zone
             point=[o+d*stop for o,d in zip(origin,direction)]
             self.record_avatar_wound(target_npc,point,direction,target_zone,target_npc['hit_seq']+1,weapon)
-            defeated=self.village.damage_npc(target_npc,player,damage,now,target_zone,weapon=weapon)
+            defeated=self.village.damage_npc(target_npc,player,damage,now,target_zone,weapon=weapon,direction=direction)
             staff=target_npc.get('staffRole') or target_npc.get('hospitalRole')
             if defeated and not staff:row['score']+=1
-            shot['npcHit']={'slot':target_npc['slot'],'zone':target_zone,'defeated':defeated,'hp':target_npc['hp'],
-                             'kind':target_npc['wounds'][-1]['kind'],
-                             'hitSeq':target_npc['hit_seq'],'wounds':list(target_npc.get('wounds',[]))}
+            shot['npcHit']={**combat.hit_result(target_npc,target_zone,now),
+                             'kind':target_npc['wounds'][-1]['kind'],'wounds':list(target_npc['wounds'])}
             label='Krankenhaus-NPC' if target_npc.get('hospitalRole') else 'Mitarbeiter' if staff else 'Trainings-NPC'
             notice=label+(' besiegt' if defeated else ' verletzt')
             return ('Kopftreffer - '+notice if target_zone=='head' else notice),shot
@@ -1932,21 +2036,9 @@ class FreeWorld:
         rel=(point[1]-target['position'][1])/height
         local_x=math.cos(target['yaw'])*(point[0]-target['position'][0])-math.sin(target['yaw'])*(point[2]-target['position'][2])
         zone='head' if rel>.82 else ('left-leg' if local_x<0 else 'right-leg') if rel<.48 else 'torso'
-        target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone=zone)
-        self.record_avatar_wound(target,point,direction,zone,target['hitSeq'],weapon)
         shot['target']='avatar';shot['hitZone']=zone
-        target['hp']=max(0,target['hp']-damage)
-        shot['playerHit']={'slot':target['slot'],'zone':zone,'defeated':target['hp']==0,'hp':target['hp']}
-        if target['hp']==0:
-            # Separate cosmetic collapse at the old location, never another
-            # targetable player. The actual player respawns as before.
-            if not hasattr(self,'_player_defeats'):self._player_defeats={}
-            self._player_defeats[target['slot']]={**{k:target[k] for k in ('nickname','avatar','yaw','stance','life')},
-                'slot':10000+target['slot'],'position':list(target['position']),'hp':0,'weapon':None,'dead':True,'deadAt':now,'hitZone':zone,'wounds':list(target.get('wounds',[]))}
-            if target.get('vehicle'):
-                owner=next((key for key,r in self.players.items() if r is target),None)
-                self.traffic.release(owner,target,now)
-            target.update(hp=100,life=target['life']+1,position=list(SPAWN),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
+        shot['playerHit']=combat.hurt_player(self,target,point,direction,zone,weapon,damage,now,SPAWN)
+        if shot['playerHit']['defeated']:
             if row is target:return 'Eigener Explosionstreffer',shot
             row['score']+=1
             return 'Spielpunkt +1',shot
@@ -2011,6 +2103,7 @@ class FreeWorld:
                 return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,
                         'positionSyncTime':now,'correctionReason':row.get('correctionReason') if corrected else None,
                         'online':len(self.players),'peers':self.peer_snapshot(player,compact=True),
+                        **combat.hit_fields(row,now),
                         **self.compact_shot_events(row,data.get('shotCursor'),now)}
             if op=='observe':
                 # The fast walking lane is the only writer during multiplayer
@@ -2064,7 +2157,7 @@ class FreeWorld:
                 # observe carries any changed world revision and visual deltas.
                 if data.get('fast') is True:
                     return {'shot':shot,'position':row['position'][:],
-                            'positionSyncTime':now,'life':row['life'],
+                            'positionSyncTime':now,'life':row['life'],**combat.hit_fields(row,now),
                             'corrected':corrected,
                             'correctionReason':row.get('correctionReason') if corrected else None,
                             'score':row['score'],'notice':notice}

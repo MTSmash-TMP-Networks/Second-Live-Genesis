@@ -387,7 +387,7 @@ export class FreeWeather{
  }
  surfaceHeight(x,z){
   const ground=terrainHeight(this.terrain,x,z);
-  return Math.max(ground,terrainWater(this.terrain,x,z),this.roadHeight(x,z,ground));
+  return Math.max(ground,terrainWater(this.terrain,x,z)||ground,this.roadHeight(x,z,ground)||ground);
  }
  resetSplashes(){
   this.splashes.visible=false;this.splashes.geometry.instanceCount=0;
@@ -463,7 +463,7 @@ export class FreeWeather{
    if(cockpit&&y<player.y+1.95&&(x-player.x)**2+(z-player.z)**2<2.56)continue;
    if(y<.035&&!previous)continue;
    const land=terrainHeight(this.terrain,x,z);
-   const floor=Math.max(land,terrainWater(this.terrain,x,z),y<land+.14?this.roadHeight(x,z,land):0);
+   const floor=Math.max(land,terrainWater(this.terrain,x,z)||land,y<land+.14?this.roadHeight(x,z,land)||land:land);
    const gap=y-floor-.035;
    if(gap<0){
     // Crossing of the actual streak tip, not random marks near the player.

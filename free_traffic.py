@@ -134,6 +134,50 @@ class HospitalSolidIndex(SolidIndex):
         self.extent=(min(v[0] for v in self.bounds),min(v[1] for v in self.bounds),
                      max(v[2] for v in self.bounds),max(v[3] for v in self.bounds)) if self.bounds else None
 
+    def without_destroyed(self,parts):
+        """Compact an existing index after a batch of confirmed removals.
+
+        X/Z cells store stable IDs. Floor cells store list offsets, so
+        compact their offsets with the same mapping as the geometry lists.
+        No earlier query or cached index can see its memberships change.
+        """
+        if not self._stable or not parts or len(parts)>=len(self):
+            return None
+        removed = {p['id'] for p in parts}
+        if len(removed)!=len(parts) or any(
+                self._by_id.get(p['id']) is not p or p.get('hp',100)>0 for p in parts):
+            return None
+        new=HospitalSolidIndex.__new__(HospitalSolidIndex)
+        list.__init__(new,self)
+        new.bounds=self.bounds.copy()
+        new.heights=self.heights.copy()
+        new._stable=True
+        new._by_id=self._by_id.copy()
+        new._spans=self._spans.copy()
+        new.extent=self.extent  # Conservative after removals.
+        new._candidate_cache={}
+        new._volume_cache={}
+        changed=set()
+        for ident in removed:
+            del new._by_id[ident]
+            changed.update(self._cells(new._spans.pop(ident)))
+        # _by_id follows original insertion order, including door updates.
+        new._order={ident:i for i,ident in enumerate(new._by_id)}
+        new._changed_cells=len(changed)
+        new.bins=self.bins.copy()
+        for cell in changed:
+            ids=[key for key in self.bins[cell] if key not in removed]
+            if ids:new.bins[cell]=ids
+            else:del new.bins[cell]
+        remap=[new._order.get(ident) for ident in self._by_id]
+        for i in sorted((self._order[ident] for ident in removed),reverse=True):
+            del new[i],new.bounds[i],new.heights[i]
+        new.volume_bins={}
+        for cell,indices in self.volume_bins.items():
+            kept=[remap[i] for i in indices if remap[i] is not None]
+            if kept:new.volume_bins[cell]=kept
+        return new
+
     def moved_doors(self,ids):
         """Copy only affected memberships for in-place native leaf motion.
 
@@ -1485,7 +1529,7 @@ class Traffic:
         p=npc['position'];goal=npc.get('vehicleEvadeGoal')
         def clear(q):
             return (abs(q[1]-p[1])<=.301 and max(abs(q[0]),abs(q[2]))<=148.5 and
-                    self.terrain.water(q[0],q[2])<=q[1]+.05 and not world.blocked(q) and
+                    self.terrain.water(q[0],q[2])<=max(0.,q[1]+.05) and not world.blocked(q) and
                     not any(not r.get('vehicle') and math.dist(q,r['position'])<.60 for r in world.players.values()) and
                     not any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
                             math.dist(q,n['position'])<.53 for n in world.village.npcs))
@@ -1669,7 +1713,7 @@ class Traffic:
         b,s=car_bounds(p,yaw,c)
         if any(b[i]<-149.6 or b[i]+s[i]>149.6 for i in (0,2)):return True
         if c.get('serviceMachine'):allow_water=False
-        if not allow_water and self.terrain.water(p[0],p[2])>p[1]+.1:return True
+        if not allow_water and self.terrain.water(p[0],p[2])>max(0.,p[1]+.1):return True
         # A slope is evaluated from its local contact plane, not from four
         # absolute height differences. Keep the existing water entry path.
         grade,cross,rough,wheels=vehicle_ground(self.terrain,p,yaw,c)
@@ -1756,7 +1800,7 @@ class Traffic:
             x,z=p[0]+dx,p[2]+dz
             q=[x,world.village.walk_height(x,z,p[1]),z]
             if abs(q[1]-p[1])>.35 or vehicle_blocked(q):continue
-            if self.terrain.water(x,z)>q[1]+.05 or world.blocked(q):continue
+            if self.terrain.water(x,z)>max(0.,q[1]+.05) or world.blocked(q):continue
             if any(r is not npc and not r.get('vehicle') and math.dist(q,r['position'])<.65 for r in world.players.values()):continue
             if any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
                    math.dist(q,n['position'])<.60 for n in world.village.npcs):continue
@@ -1775,7 +1819,7 @@ class Traffic:
                 for j in range(1,count+1):
                     px=p[0]+dx*j/count;pz=p[2]+dz*j/count
                     pos=[px,world.village.walk_height(px,pz,last[1]),pz]
-                    if abs(pos[1]-last[1])>.301 or self.terrain.water(px,pz)>pos[1]+.05 or any(walker_overlap(*world.body_box(pos),o) for o in nearby):
+                    if abs(pos[1]-last[1])>.301 or self.terrain.water(px,pz)>max(0.,pos[1]+.05) or any(walker_overlap(*world.body_box(pos),o) for o in nearby):
                         valid=False;break
                     last=pos
                 if not valid:continue
@@ -1814,7 +1858,7 @@ class Traffic:
             points=[(x,z) for x in (-side,side) for z in (0.,-l*.22,l*.22)]+[(0.,end),(0.,-end),(-side-.5,0.),(side+.5,0.)]
         for x,z in points:
             p=local_point(c['position'],c['yaw'],x,z);p[1]=world.village.walk_height(p[0],p[2])
-            if world.blocked(p) or self.walk_blocked(p,ignore=c['id']) or self.terrain.water(p[0],p[2])>p[1]+.1:continue
+            if world.blocked(p) or self.walk_blocked(p,ignore=c['id']) or self.terrain.water(p[0],p[2])>max(0.,p[1]+.1):continue
             if any(key!=player and not row.get('vehicle') and math.dist(row['position'],p)<.8 for key,row in world.players.items()):continue
             if any(n['hp']>0 and math.dist(n['position'],p)<.65 for n in world.village.npcs):continue
             return p

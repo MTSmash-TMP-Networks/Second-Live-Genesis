@@ -330,12 +330,14 @@ export class RemotePlayerMotion{
   const prev=this.sample;
   if(prev&&(stamp<prev.stamp||stamp===prev.stamp&&server<prev.server))return;
   if(prev&&stamp===prev.stamp&&p.position.every((v,i)=>v===prev.position[i])&&p.yaw===prev.yaw)return;
-  const dt=prev?stamp-prev.stamp:0,dx=prev?p.position[0]-prev.position[0]:0,dz=prev?p.position[2]-prev.position[2]:0,dist=Math.hypot(dx,dz);
+  // A displacement is a single contact, not a velocity to extrapolate.
+  const pushed=p.hitDisplacement?.some(Boolean)&&p.hitSeq!==prev?.hitSeq;
+  const dt=prev&&!pushed?stamp-prev.stamp:0,dx=prev?p.position[0]-prev.position[0]:0,dz=prev?p.position[2]-prev.position[2]:0,dist=Math.hypot(dx,dz);
   const old=prev?this.frame(received):null;
   this.velocity=dt>=.015&&dt<=.35&&dist<=dt*6.4+.12&&dist>.008?[dx/dt,dz/dt]:[0,0];
   const speed=Math.hypot(...this.velocity);if(speed>6.4)this.velocity=this.velocity.map(v=>v*6.4/speed);
   if(Math.abs(p.position[1]-(prev?.position[1]??p.position[1]))>.12)this.velocity=[0,0];
-  this.sample={stamp,server,position:p.position.slice(),yaw:p.yaw,received,age:clamp(server-stamp,0,.075)};
+  this.sample={stamp,server,hitSeq:p.hitSeq,position:p.position.slice(),yaw:p.yaw,received,age:clamp(server-stamp,0,.075)};
   // Only soften a small prediction overshoot. Never hold a newer confirmed
   // pose back behind the old rendered pose, and never smooth teleport/reset.
   const projected=this.frame(received,null,true);
@@ -357,7 +359,32 @@ export function villageFallPose(age,side=1,duration=.78){
  return {tilt:side*Math.PI/2*e,lift:.19*e+bounce,fallen:t===1};
 }
 // A game avatar reacts, loses balance, bends its knees and settles.
-export function villageDefeatPose(age,zone,side=1){
+export function villageDefeatPose(age,zone,side=1,impact=null){
+ // A fatal impact tips the body around the horizontal axis perpendicular
+ // to the shot. Preserve yaw, including oblique falls, without spinning the
+ // avatar to face a compass direction before it can react.
+ if(impact?.fatalHit&&Array.isArray(impact.hitDirection)){
+  const [dx,,dz]=impact.hitDirection,len=Math.hypot(dx,dz);
+  if(len>.001){
+   const f=clamp(impact.hitStrength||0,0,1),blast=impact.hitWeapon==='launcher';
+   const yaw=impact.yaw||0,c=Math.cos(yaw),s=Math.sin(yaw);
+   const x=(dx*c-dz*s)/len,z=(dx*s+dz*c)/len;
+   const duration=blast?.71:zone==='head'?.59:zone?.endsWith('-leg')?.94:.84;
+   const t=clamp(age/duration,0,1),start=clamp(t/.27,0,1);
+   const contact=clamp((t-.05)/.77,0,1),settle=clamp((t-.82)/.18,0,1);
+   const kick=Math.sin(Math.PI*start),drop=contact*contact*(2-contact);
+   const rebound=Math.sin(Math.PI*settle);
+   const knee=Math.sin(Math.PI*clamp((t-.04)/.76,0,1));
+   const lift=blast?.34*f*Math.sin(Math.PI*clamp(t/.77,0,1)):0;
+   // Roll around the spine while falling so the lower arm doesn't end up
+   // below the ground. The bent legs need a small extra pitch when prone.
+   const prone=z<0,twist=Math.atan2(prone?-x:x,Math.abs(z))*drop;
+   return {axisX:z,axisZ:-x,tilt:drop*(Math.PI*.5+(prone?.075:0))+kick*(.072+.18*f)-rebound*.052,
+    roll:0,twist,lift:(prone?.185:.195)*drop+lift+.037*rebound,fallen:t===1,
+    kneel:knee*(blast?.29:.56)+.19*drop,reach:(.72+.35*f)*kick-.11*knee+.18*drop,
+    brace:(.27+.38*f)*knee+.21*drop,side:Math.sign(x||side)};
+  }
+ }
  const duration=zone==='head' ? .55 : zone==='left-leg'||zone==='right-leg' ? 1.06 : .86;
  const t=clamp(age/duration,0,1),recoil=Math.sin(Math.PI*clamp(t/.31,0,1));
  const kneel=Math.sin(Math.PI*clamp((t-.12)/.65,0,1));

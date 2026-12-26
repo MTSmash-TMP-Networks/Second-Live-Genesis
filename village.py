@@ -8,7 +8,7 @@ from collections import deque
 from functools import cache
 from village_structure import VillageStructure, prism_ray, prism_overlap, walker_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
 from village_maintenance import pedestrian_step, recover_pedestrian
-from free_combat import MELEE, melee_pose
+from free_combat import MELEE, melee_pose, apply_impact, hit_fields, hurt_player
 
 TREE_REGROW_SECONDS=24*60*60
 NPC_STEP=.05
@@ -345,7 +345,7 @@ class Village:
             yaw=heading+offset;x=p[0]-math.sin(yaw)*pace*dt;z=p[2]-math.cos(yaw)*pace*dt
             q=[x,self.walk_height(x,z,p[1]),z]
             if abs(q[1]-p[1])>.301 or max(abs(x),abs(z))>148.5:continue
-            if self.terrain is not None and self.terrain.water(x,z)>q[1]+.05:continue
+            if self.terrain is not None and self.terrain.water(x,z)>max(0.,q[1]+.05):continue
             if any(not r.get('vehicle') and math.hypot(x-r['position'][0],z-r['position'][2])<.65 for r in players.values()):continue
             if blocked(q):continue
             npc.update(position=q,yaw=math.atan2(math.sin(yaw),math.cos(yaw)),roamYaw=yaw,
@@ -407,7 +407,9 @@ class Village:
             if now>=due:
                 if not self.set_door(row,False,now,players,solid_rows,body_box):self.door_hold[key]=now+1.
     def walk_height(self,x,z,reference=None):
-        height=max(sidewalk_height(x,z),self.terrain.height(x,z) if self.terrain is not None else 0.)
+        height=self.terrain.height(x,z) if self.terrain is not None else 0.
+        walk=sidewalk_height(x,z)
+        if walk:height=max(walk,height)
         for row in self.structure.rows.values():
             b,s=row['bounds']
             if not b[0]-.25<=x<=b[0]+s[0]+.25 or not b[2]-.25<=z<=b[2]+s[2]+.25:continue
@@ -794,7 +796,7 @@ class Village:
     def snapshot(self):
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole'),
-                 **melee_pose(r,server_time),'hitSeq':r['hit_seq'],'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'hitAge':max(0.,server_time-r['hit_at']) if r['hit_at'] is not None else None,
+                 **melee_pose(r,server_time),**hit_fields(r,server_time),'wounds':list(r.get('wounds',[])),
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
@@ -804,7 +806,7 @@ class Village:
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
                  'position':medical.carry_pose(r,now) or r['position'] if medical else r['position'],
                  'yaw':medical.load_yaw if medical and medical.carry_pose(r,now) is not None else r['yaw'],
-                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),'hitZone':r['hit_zone'],'wounds':list(r.get('wounds',[])),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole')}
+                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),**hit_fields(r,now),'wounds':list(r.get('wounds',[])),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole')}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and not r.get('medicalInCar') and (r.get('medicalState') in ('waiting','loading','onsite') or not r.get('medicalState') and now-r['dead_at']<NPC_CORPSE_SECONDS)]
     def persist_tree_damage(self,rows):
         # Vehicle contact can damage several trees in a single simulation
@@ -847,7 +849,7 @@ class Village:
             del self.regrow_at[key]
         self.tree_revision+=1
         return True
-    def damage_npc(self,npc,player,damage,now,zone='torso',*,weapon=None):
+    def damage_npc(self,npc,player,damage,now,zone='torso',*,weapon=None,direction=None):
         # Gameplay-only damage states and animation triggers.
         if npc['hp']<=0:return False
         npc['hit_seq']+=1;npc['hit_zone']=zone;npc['hit_at']=now
@@ -857,6 +859,8 @@ class Village:
         if not unarmed and zone in ('left-leg','right-leg') and zone not in npc['injured_legs']:
             npc['injured_legs'].append(zone)
         npc['stagger_until']=now+(.43 if weapon=='kick' else .24)
+        world=getattr(getattr(self,'event',None),'world',None)
+        apply_impact(world,npc,weapon,direction,damage,now)
         if not npc['hp']:
             npc.update(target=None,weapon=None,respawn=now+15,dead_at=now,shot=None,velocity=[0.,0.,0.],moving=False)
             medical=getattr(self,'medical',None)
@@ -953,7 +957,7 @@ class Village:
                         for i in range(8):
                             a=i*math.pi/4;x=home[0]+radius*math.cos(a);z=home[2]+radius*math.sin(a)
                             q=[x,self.walk_height(x,z),z]
-                            if not blocked(q) and (self.terrain is None or self.terrain.water(x,z)<=q[1]+.05):free=q;break
+                            if not blocked(q) and (self.terrain is None or self.terrain.water(x,z)<=max(0.,q[1]+.05)):free=q;break
                         if free is not None:break
                     if free is not None:npc['home']=free
                 if staff and now>=npc['respawn'] and (blocked(npc['home']) or any(overlap(*body_box(npc['home']),*body_box(p['position'])) for p in players.values())):
@@ -973,6 +977,9 @@ class Village:
                     npc['vehicleDownUntil']=now+.3
                     npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
                 npc.update(vehicleDownAt=None,vehicleDownUntil=0.)
+            if now<npc['stagger_until'] and npc.get('_impact'):
+                npc.update(velocity=[0.,0.,0.],moving=False,activity=None)
+                continue
             if medical and medical.walk_step(npc,now,dt,blocked,players):continue
             if medical and medical.staff_step(npc,now,dt,players):continue
             if getattr(self,'maintenance',None) and self.maintenance.step(npc,now,dt):continue
@@ -1105,13 +1112,9 @@ class Village:
                                                 'impact':True,'target':'avatar','hitZone':'torso'}
             # Use the same bounded cosmetic hit records as PvP. The NPC
             # already aims at the torso; place the mark on the hit volume.
-            from free_world import FreeWorld
             contact=ray_box(origin,direction,*body_box(target['position']),distance)
             contact=contact if math.isfinite(contact) and 0<=contact<=distance else distance
             point=[o+d*contact for o,d in zip(origin,direction)]
-            target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone='torso')
-            FreeWorld.record_avatar_wound(target,point,direction,'torso',target['hitSeq'],'punch' if unarmed else 'pistol')
-            target['hp']=max(0,target['hp']-12)
-            if not target['hp']:
-                target.update(hp=100,life=target['life']+1,position=list(spawn),yaw=0.,move_at=now,shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
+            hit=hurt_player(world,target,point,direction,'torso','punch' if unarmed else 'pistol',12,now,spawn)
+            if hit['defeated']:
                 npc.update(target=None,weapon=None)

@@ -19,13 +19,14 @@ const walkingFunctions=[between('async function freeRequest(','async function lo
  between('function applyFreeSnapshot(','async function prepareWorldSnapshot('),
  between('function freeDriveInput(){','async function freeVehicleAction('),
  between('function freeWalkPoll(','async function freeEdit('),
+ between('function applyFreeRemoteShotEvents(','async function freePulse('),
  between('function freeControlInterval(','const framePacer=')].join('\n');
 const walkingHarness=`import {WorldTransport} from '/free-world-transport.js';
 export async function createHarness(config){
- const noop=()=>{},worldTransport=new WorldTransport(),events=[],errors=[],notices=[];
+ const noop=()=>{},worldTransport=new WorldTransport(),events=[],errors=[],notices=[],remote=[];
  const request=worldTransport.request.bind(worldTransport);
  worldTransport.request=async(data,...args)=>{
-  const record={at:performance.now(),action:data.action,position:data.position,trailFirst:data.walkTrail?.[0]};events.push(record);
+  const record={at:performance.now(),action:data.action,position:data.position,trailFirst:data.walkTrail?.[0],hitAck:data.hitAck};events.push(record);
   try{const result=await request(data,...args);Object.assign(record,{end:performance.now(),mode:worldTransport.mode,corrected:result.corrected,reason:result.correctionReason,accepted:result.position,sync:result.positionSyncTime});return result;}
   catch(error){errors.push({at:performance.now(),message:error.message});throw error;}
  };
@@ -35,18 +36,38 @@ export async function createHarness(config){
  const document={hidden:false,hasFocus:()=>true,body:{classList:{toggle:noop}}},canPlay=()=>true,lobbyTransition=false,studioOpen=false,equipped=null,scopeZoom=false,worldPreparation=null;
  const FREE_LAYOUT={pollMilliseconds:250,leaseSeconds:20},freeTextureHeaders=()=>({'X-SecondLive-Token':config.token}),freeObstacles=s=>s.obstacles||[],rebuildFreeObstacles=s=>{s.obstacles=[];};
  let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0;
- const clearControls=noop,updateAmmo=noop,updateWorldStatus=noop,updateFreeUI=noop,freePhasePeak=noop,loadFreeTexture=noop,loadFreeModel=noop,audio={play:noop,stopEngine:noop},renderer={shot:noop},weaponIds=[],keys=new Set(),touchMove=[0,0];
+ let clientSnapshotApplyMs=0,clientSnapshotApplyPeakMs=0,clientSnapshotApplyAt=-Infinity;
+ const clearControls=noop,updateAmmo=noop,updateWorldStatus=noop,updateFreeUI=noop,freePhasePeak=noop,loadFreeTexture=noop,loadFreeModel=noop,audio={play:noop,stopEngine:noop},keys=new Set(),touchMove=[0,0];
+ const weaponIds=['pistol','launcher'],renderer={shot:(weapon,ray)=>remote.push({weapon,ray})};
  const notice={set textContent(value){notices.push({at:performance.now(),value});}},$=()=>notice,location={reload(){errors.push({at:performance.now(),message:'Unexpected session reload'});}};
  ${walkingFunctions}
  applyFreeSnapshot(freeState,await freeRequest({action:'observe',lease:config.lease,life:config.life,revision:-1}),true);
  return {
+  async observe(reset=false){
+   const snapshot=await freeRequest({action:'observe',lease:config.lease,life:freeState.life,revision:freeState.revision});
+   applyFreeSnapshot(freeState,snapshot,reset,true);
+   if(reset)remote.length=0;
+   return {ground:snapshot.groundBlasts,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
+    ack:freeState.hitAck,position:[player.x,player.y,player.z],remote};
+  },
+  async fireAt(weapon,position){
+   const d=[position[0]-player.x,position[1]+1-(player.y+1.58),position[2]-player.z],length=Math.hypot(...d);
+   const result=await freeRequest({...freeMove(freeState),action:'pulse',fast:true,syncMove:true,weapon,direction:d.map(v=>v/length)});
+   return result.shot;
+  },
+  async walkOnce(){
+   freeState.lastWalkAt=-Infinity;
+   freeWalkPoll(freeState,performance.now());
+   await freeState.walkPending;
+   return {record:events.at(-1),ack:freeState.hitAck,position:[player.x,player.y,player.z],remote};
+  },
   async run(milliseconds){
    const before={corrections:freeState.correctionCount||0,event:events.length,error:errors.length,notice:notices.length,z:player.z};let previous=performance.now(),distance=0;
    const move=setInterval(()=>{const now=performance.now(),dt=Math.min(.035,(now-previous)/1000);previous=now;recordWalkPoint(freeState);player.z-=3.4*dt;distance+=3.4*dt;recordWalkPoint(freeState);},16);
    const poll=setInterval(freePoll,25);freePoll();
    await new Promise(resolve=>setTimeout(resolve,milliseconds));clearInterval(move);clearInterval(poll);
    await Promise.all([freeState.pending,freeState.walkPending]);
-   return {distance,progress:before.z-player.z,corrections:(freeState.correctionCount||0)-before.corrections,reason:freeState.correctionReason,errors:errors.slice(before.error),notices:notices.slice(before.notice),events:events.slice(before.event),online:freeState.online,mode:worldTransport.mode};
+   return {samples:freeState.walkSamples,distance,progress:before.z-player.z,corrections:(freeState.correctionCount||0)-before.corrections,reason:freeState.correctionReason,errors:errors.slice(before.error),notices:notices.slice(before.notice),events:events.slice(before.event),online:freeState.online,mode:worldTransport.mode};
   },close(){worldTransport.close();}
  };
 }`;
@@ -281,6 +302,7 @@ try{
  for(const [label,runs] of [['ordinary',ordinaryWalk],['delayed',delayedWalk]])for(const run of runs){
   assert.equal(run.online,2,label+' walk has two real members');
   // The last request can finish on either socket. Check both channels.
+  assert.ok(run.samples>0,'Game processed the walk acknowledgements');
   assert.ok(run.events.some(e=>e.action==='walk_sync'&&e.mode==='Schnellkanal · WebSocket Δ'));
   assert.ok(run.events.some(e=>e.action==='observe'&&e.mode==='Worker · WebSocket Δ'));
   assert.deepEqual(run.errors,[],label+' walk has no transport errors');
@@ -295,6 +317,38 @@ try{
   assert.ok(run.events.filter(row=>row.action==='observe').length>=2,'multiple delayed snapshots exercise sustained walking');
  }
  assert.deepEqual(walkingSockets,[{opened:2,closed:0},{opened:2,closed:0}],'both players retain their snapshot and control sockets without reconnecting');
+ const target=await command('impact_pair');
+ const observeBoth=reset=>Promise.all(walkers.map(({page})=>page.evaluate(initial=>globalThis.walkHarness.observe(initial),reset)));
+ const [,before]=await observeBoth(true);
+ const pistol=await page.evaluate(position=>globalThis.walkHarness.fireAt('pistol',position),before.position);
+ assert.equal(pistol.playerHit.slot,target.slot);assert.equal(pistol.playerHit.dead,false);
+ const recoil=await peerPage.evaluate(()=>globalThis.walkHarness.walkOnce());
+ assert.equal(recoil.record.reason,'hit-impulse');assert.equal(recoil.record.hitAck,0);
+ assert.equal(recoil.ack,pistol.playerHit.hitSeq);assert.deepEqual(recoil.position,pistol.playerHit.position);
+ assert.ok(recoil.position[0]>before.position[0]);
+ const ack=await peerPage.evaluate(()=>globalThis.walkHarness.walkOnce());
+ assert.equal(ack.record.hitAck,recoil.ack);assert.equal(ack.record.corrected,false);
+ assert.deepEqual(ack.position,recoil.position,'a second walking packet cannot replay the displacement');
+ const rocket=await page.evaluate(position=>globalThis.walkHarness.fireAt('launcher',position),ack.position);
+ assert.ok(rocket.flight>.16&&rocket.flight<1.25);
+ const inFlight=await peerPage.evaluate(()=>globalThis.walkHarness.walkOnce());
+ // On a slow host a full flight can elapse before the peer reads the
+ // event. The following snapshot also carries any missed launch events.
+ await new Promise(resolve=>setTimeout(resolve,rocket.flight*1000+100));
+ const [shooter,respawn]=await observeBoth(false);
+ const flights=respawn.remote.filter(r=>r.weapon==='launcher');
+ assert.equal(flights.length,1);assert.equal(flights[0].ray.flight,rocket.flight);
+ assert.deepEqual(flights[0].ray.explosion.point,rocket.explosion.point);
+ if(inFlight.remote.some(r=>r.weapon==='launcher'))assert.equal(inFlight.ack,recoil.ack);
+ const body=s=>s.bodies.find(p=>p.slot===10000+target.slot&&p.life===before.life);
+ const corpse=body(shooter);assert.equal(corpse.fatalHit,true);assert.equal(corpse.hitWeapon,'launcher');
+ assert.ok(corpse.hitDisplacement[0]>1&&corpse.position[0]>recoil.position[0]);
+ assert.deepEqual(body(respawn).position,corpse.position);
+ assert.ok(shooter.ground.vertices.some(([,base,height])=>height<base),'actual impact deforms the fixture terrain');
+ assert.deepEqual(respawn.ground,shooter.ground,'the shooter and the respawned client see the same crater');
+ assert.equal(respawn.life,before.life+1);assert.equal(respawn.hp,100);
+ assert.equal(respawn.ack,0);assert.equal(respawn.localImpact,null);
+ console.log('Two-client combat: confirmed displacement, movement ACK, timed rocket, shared body and clean respawn passed.');
  for(const walker of walkers)await walker.page.evaluate(()=>globalThis.walkHarness.close());
  await peerContext.close();await command('walk_peer_stop');
  console.log('Two-client walking: normal 3.4 m/s motion, delayed 400 ms observe replies, zero false corrections or disconnects and no lost local progress passed.');

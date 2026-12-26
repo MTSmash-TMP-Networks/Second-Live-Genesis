@@ -1,7 +1,7 @@
 // Local avatar presentation only; no camera, movement or weapon simulation changes.
 import * as THREE from 'three';
 import {skinnedWound,impactStainMaterial,woundAppearance} from './wound_detail.js';
-const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0);
+const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0),Z=new THREE.Vector3(0,0,1);
 const keys=['Hips','Spine','Spine1','Spine2','Head','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand',
  'LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','RightUpLeg','RightLeg','RightFoot','RightToeBase',
  ...['Left','Right'].flatMap(side=>['Thumb','Index','Middle','Ring','Pinky'].flatMap(f=>[1,2,3].map(i=>side+'Hand'+f+i)))];
@@ -473,6 +473,11 @@ export function applyVillageDefeatPose(root,pose){
    avatarBoneOffset(root,rig[name+'Leg'],X,pose.kneel);
    avatarBoneOffset(root,rig[name+'Arm'],X,-pose.reach);
    avatarBoneOffset(root,rig[name+'ForeArm'],X,-pose.reach*.5);
+   if(pose.brace){
+    const sign=name==='Left'?-1:1;
+    avatarBoneOffset(root,rig[name+'Arm'],Z,sign*pose.brace*(sign===pose.side?1.38:.68));
+    avatarBoneOffset(root,rig[name+'UpLeg'],Z,sign*pose.brace*.3);
+   }
   }
   avatarBoneOffset(root,rig.Spine1||rig.Spine,X,pose.kneel*.22);
  }else{
@@ -481,7 +486,7 @@ export function applyVillageDefeatPose(root,pose){
   for(const node of u.arms||[]){remember(root,node);node.rotation.x-=pose.reach;}
  }
 }
-export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],moving=false,remotePlayer=false,wound=null}={}){
+export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],moving=false,remotePlayer=false,wound=null,strength=0}={}){
  if(!root.userData.villageNpc&&!remotePlayer)return;
  if(!(age>=0&&age<.55)&&!legs.length)return;
  const u=root.userData,r=u.realistic,action=r?.actions?.walk;
@@ -494,13 +499,21 @@ export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],mov
  let twist=0,stagger=0;
  if(pose.flinch&&Array.isArray(wound?.direction)){
   const [dx,,dz]=wound.direction;
-  const intensity=wound.kind==='blast'?1.34:wound.weapon==='kick'?1.15:wound.kind==='bruise'?.76:1;
+  const intensity=wound.kind==='bruise'?(wound.weapon==='kick'?1.15:.76):1+Math.min(1,strength)*1.3;
   stagger=intensity*(1-Math.exp(-age*48))*Math.exp(-age*5.7)*(1-age/.55);
   const side=Math.sign(wound.point?.[0]||dx||1);
   twist=side*(stagger*.42-pose.flinch*.09);
   pose.roll=pose.roll*.43-dx*.29*stagger;
   pose.pitch=pose.pitch*.18+dz*.21*stagger;
   pose.dip+=stagger*(pose.legHit?.062:.026);
+  if(strength>0&&wound.kind!=='bruise'){
+   // After the initial torso response, bend the loaded knee and catch
+   // the weight on the opposite leg before returning to the gait.
+   const catchStep=Math.sin(Math.PI*Math.min(1,Math.max(0,(age-.045)/.44)))*(.17+.37*strength);
+   pose.leftBend+=catchStep*(side<0?1:.52);
+   pose.rightBend+=catchStep*(side>0?1:.52);
+   pose.dip+=catchStep*.067;
+  }
  }
  // Store the mixer-produced pose and undo the overlay before the next frame.
  remember(root,body);body.quaternion.premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.pitch,0,pose.roll,'XYZ')));

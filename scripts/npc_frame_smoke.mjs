@@ -51,6 +51,52 @@ function fixture(){
  assert.equal(cancelYields,1,'disposed actors stop at the next slice without completing the scan');
 }
 
+// A blast moves the foot anchor once. A duplicate snapshot must not
+// replay the impulse. Check both player-body transfer and NPC fall axes.
+{
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'performance');let clock=1200;
+ Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>clock}});
+ try{
+  const view=Object.create(FreeWorldView.prototype),floorContacts=new Set();
+  Object.assign(view,{scene:new THREE.Scene(),peers:new Map(),effects:{update(){}},village:{rubble:{step(){}},step(){}},
+   models:{physicsModels:()=>[]},traffic:{pedestrianBlocked:()=>false,presentationTime:null},performance:WORLD_PERFORMANCE_PROFILES[1],
+   preparePeerDetails(){},peerShadow(){},avatar(){const g=new THREE.Group();g.userData.originalOnly=true;return g;},bloodPools:{step(){},observe(p){floorContacts.add(p.slot);}}});
+  const step=()=>view.step(.016,{x:0,y:0,z:0},null,false);
+  const person={slot:3,life:5,yaw:.7,position:[0,0,0],stance:'walk'};
+  view.sync([person]);const previous=view.peers.get(3);
+  const bodies=[[1,0,0],[0,0,-1],[0,0,1],[-.8,0,.6]].map((d,i)=>({
+   ...person,slot:i===0?10003:-i,yaw:.7+i,dead:true,deadAge:0,fatalHit:true,hitZone:'torso',
+   hitWeapon:'launcher',hitAge:0,hitSeq:1,hitStrength:1,hitDirection:d,
+   hitDisplacement:d.map(x=>2*x),position:d.map(x=>2*x)
+  }));
+  view.sync(bodies);assert.equal(view.peers.get(10003),previous);
+  view.syncRemotePlayers([]);assert.equal(view.peers.size,4);
+  step();assert.ok(previous.g.position.length()<1e-6);
+  clock+=100;step();assert.ok(previous.g.position.x>0&&previous.g.position.x<2);
+  assert.equal(floorContacts.size,0);
+  const push=previous.push;view.sync(bodies);assert.equal(previous.push,push);
+  clock+=950;step();
+  for(const p of bodies){
+   const a=view.peers.get(p.slot),axis=new THREE.Vector3(0,1,0).applyQuaternion(a.g.quaternion);
+   const shoulders=new THREE.Vector3(1,0,0).applyQuaternion(a.g.quaternion);
+   assert.ok(Math.abs(shoulders.y)<1e-6,'both shoulders settle at the same height');
+   assert.ok(Math.abs(axis.y)<.08,'body settles on the ground');
+   axis.y=0;
+   assert.ok(axis.normalize().distanceTo(new THREE.Vector3(...p.hitDirection))<1e-6,'fall axis follows world hit direction at any yaw');
+   assert.equal(a.push,null);assert.ok(floorContacts.has(p.slot));
+   assert.equal(a.g.position.x,p.position[0]);assert.equal(a.g.position.z,p.position[2]);
+  }
+  view.sync(bodies);step();assert.equal(previous.g.position.x,2);
+  const alive={...person,life:6,hitSeq:2,hitAge:0,hitWeapon:'m16',hitDisplacement:[.24,0,0],
+   position:[.24,0,0],hitStrength:.37,hitDirection:[1,0,0]};
+  view.sync([alive]);step();const next=view.peers.get(3);
+  assert.notEqual(next,previous);assert.ok(next.g.position.x<.01);
+  view.sync([{...alive,position:[0,0,0],hitSeq:1}]);assert.equal(next.target,alive);
+  clock+=300;step();assert.equal(next.g.position.x,.24);
+ }finally{Object.defineProperty(globalThis,'performance',descriptor);}
+}
+console.log('Directional collapse, stagger, player respawn and duplicate impact checks passed');
+
 // Exercise the real world step with deterministic expensive mixers. This
 // verifies the budget’s behavior, not a string or copy of its implementation.
 {

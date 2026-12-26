@@ -4,7 +4,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import * as THREE from 'three';
 import { DECOR, pillowGeometry, quiltGeometry, hotelDrape, fitDecor, buildRoomDecor } from './room_decor.js';
-import { ShotEffects } from './shotfx.js';
+import { ShotEffects,BlastMarks } from './shotfx.js';
 import {buildCombatProp,createMeleeView,stepMeleeView,meleePhase} from './combat_visual.js';
 import { HOTEL_LAYOUT, createHotelModel, hotelMaterials, upholsteredGeometry, REFERENCE_TEXTURES } from './hotel_room.js';
 for(const geo of [pillowGeometry(.62,.47,.17),quiltGeometry(1.56,1.62,.65,true),quiltGeometry(1.56,1.62,.65,false),hotelDrape(1.56,2.14,.70,.15,.45,.012,true)]){
@@ -46,7 +46,8 @@ assert.ok(shell.mesh.position.y>=.022);assert.ok(fx.items.every(i=>i.kind!=='tra
 for(let i=0;i<80;i++)fx.fire({origin:[0,1,0],direction:[0,0,-1],distance:3,impact:false});assert.ok(fx.items.length<=32);
 console.log('Three.js geometry, optional furniture replacement, bounded world-space VFX OK');
 {
- const scene=new THREE.Scene(),effects=new ShotEffects(scene,110);
+ let clock=100;
+ const scene=new THREE.Scene(),effects=new ShotEffects(scene,110,()=>clock);
  const shot={origin:[0,1,0],direction:[0,0,-1],distance:21,impact:false};
  effects.contact('shotgun',{...shot,pellets:Array(8).fill(shot),victims:[{point:[.6,1,-7]}]});
  assert.equal(effects.items.filter(e=>e.kind==='trail').length,5);
@@ -57,6 +58,10 @@ console.log('Three.js geometry, optional furniture replacement, bounded world-sp
  assert.equal(effects.items.length,0);
  const rocket={...shot,flight:.7,explosion:{point:[0,1,-21],radius:5}};
  effects.contact('launcher',{...rocket,age:.18});
+ const flight=effects.items[0].fx;
+ assert.deepEqual(scene.prepareShots,[flight.body,flight.flame,flight.fire,flight.clouds]);
+ assert.ok(flight.body.visible&&flight.flame.scale.z>.5&&flight.clouds.visible&&!flight.fire.visible);
+ assert.ok(flight.clouds.geometry.instanceCount>4&&flight.clouds.geometry.isInstancedBufferGeometry);
  for(let i=0;i<42;i++)effects.contact('rifle',{...shot,impact:true,target:'avatar'});
  assert.equal(effects.items.length,32);assert.ok(!effects.items.some(e=>e.kind==='spark'));
  for(let i=0;i<30;i++)effects.update(1/60);
@@ -65,12 +70,43 @@ console.log('Three.js geometry, optional furniture replacement, bounded world-sp
  effects.update(.04);
  assert.ok(!effects.items.some(e=>e.kind==='rocket'));
  assert.ok(effects.items.some(e=>e.hot&&e.mesh.position.z===-21));
+ assert.ok(!flight.body.visible&&flight.fire.visible&&flight.clouds.visible);
+ assert.ok(flight.clouds.geometry.instanceCount>=45&&effects.light.intensity>40);
  assert.ok(effects.items.length<=32);
  for(let i=0;i<180;i++)effects.update(1/60);
  assert.equal(effects.items.length,0);assert.equal(scene.children.length,1);
  effects.contact('launcher',{...rocket,age:.83});
  assert.ok(effects.items.some(e=>e.hot));assert.ok(!effects.items.some(e=>e.kind==='rocket'));
- console.log('Bounded contact VFX, pellet hit location, delayed and late launcher events verified');
+ assert.equal(effects.items[0].fx,flight);assert.ok(flight.fire.geometry.instanceCount>5);
+ assert.ok(effects.light.intensity<10);
+ effects.update(.9);
+ assert.ok(!effects.items[0].hot&&!flight.fire.visible&&flight.clouds.visible);
+ effects.update(2.4);assert.equal(effects.items.length,0);
+ effects.contact('launcher',{...rocket,age:4});assert.equal(effects.items.length,0);
+ const source=[.24,1.1,-.8];
+ effects.contact('launcher',{...rocket,source});
+ assert.deepEqual(flight.mesh.position.toArray(),source);
+ effects.update(.35);assert.ok(Math.abs(flight.mesh.position.z+10.9)<1e-5);
+ effects.contact('launcher',{...rocket,source,explosion:{point:[0,1,-.2]}});
+ assert.deepEqual(effects.items[1].mesh.position.toArray(),rocket.origin);
+ for(let i=0;i<20;i++)effects.contact('launcher',{...rocket,age:i*.02});
+ assert.equal(effects.flightCount,6);assert.equal(scene.children.length,7);
+ assert.equal(scene.children.filter(o=>o.isLight).length,1);
+ effects.update(.77);
+ for(const {fx} of effects.items)for(const mesh of [fx.clouds,fx.fire]){
+   const g=mesh.geometry;
+   assert.ok(g.instanceCount>0&&g.instanceCount<=g.attributes.centerSize.count);
+   assert.ok(g.attributes.centerSize.array.every(Number.isFinite));
+ }
+ while(effects.items.length)effects.remove(0);
+ assert.equal(effects.flightCount,0);assert.equal(effects.freeFlights.length,6);
+ clock+=500;effects.update(.03);assert.equal(effects.light.intensity,0);
+ effects.contact('launcher',{...rocket,age:.14});
+ clock+=920;effects.update(.03); // Frame time capped by the world after a long pause.
+ assert.equal(effects.items[0].kind,'blast');assert.equal(effects.light.intensity,0);
+ assert.ok(Math.abs(effects.items[0].age-1.06)<1e-5);
+ clock+=3000;effects.update(.03);assert.equal(effects.items.length,0);
+ console.log('Bounded pellet VFX, muzzle alignment, pooled rocket flight, staged blasts and late events verified');
 }
 
 // Imported display scenes must not show a second separated copy or loose art props.
@@ -420,7 +456,7 @@ import {advanceVillageGait,stabilizePatrolClip} from './realistic_character.js';
 }
 console.log('Hotel patrol: steady route clock, stationary turns and horizontal root-motion removal verified');
 
-import {freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,bindSceneIndex,updateTreeSlots,WorldPerformance,WORLD_PERFORMANCE_PROFILES,drivingWorldProfile,selectDetailedActors,worldPixelRatio,worldRenderFar,worldViewRange} from './free_world.js';
+import {FreeWorldView,freeBounds,freeRay,freePlacement,freeBlocked,freeGround,freeExitAt,freeSecretDoorAt,freeIceCliffData,validFreeGrid,freeSkyState,freeModelPlacement,validSceneIndex,freeNearbyObstacles,bindSceneIndex,updateTreeSlots,WorldPerformance,WORLD_PERFORMANCE_PROFILES,drivingWorldProfile,selectDetailedActors,worldPixelRatio,worldRenderFar,worldViewRange} from './free_world.js';
 import {freeWorldDoorAt} from './lobby_layout.js';
 {
  const perf=new WorldPerformance(2);
@@ -2984,3 +3020,76 @@ import {SnowFootprints} from './free_world.js';
  assert.equal(prints.count,0);assert.equal(prints.samples.size,0,'A thaw removes the trail');
 }
 console.log('Pooled snow footprints follow walking distance, raised slopes and shelter without ghost trails.');
+
+// Ground pool projection uses the settled pose, not the pre-impact yaw.
+{
+ const {GroundBloodPools}=await import('./wound_detail.js');
+ const scene=new THREE.Scene(),g=new THREE.Group();
+ g.position.set(1,2.185,3);g.rotation.set(0,0,-Math.PI/2);
+ let floor=2;
+ const surface=(x,y,z)=>floor+.16*(z-3);
+ const pools=new GroundBloodPools(scene,surface,3);
+ const p={slot:-21,life:1,hitSeq:3,hitWeapon:'m16',fatalHit:true,dead:true,position:[1,2,3]};
+ pools.step(.016,null);
+ for(const patch of [{dead:false},{fatalHit:false},{hitWeapon:'kick'},{hitWeapon:'punch'},{hitWeapon:'vehicle'}])
+  pools.observe({...p,...patch},1,g);
+ assert.equal(pools.count,0,'Only server-confirmed fatal firearm or launcher hits leave pools');
+ pools.observe(p,1,g);
+ assert.equal(pools.count,1);
+ const pos=pools.geometry.attributes.position,vertices=pos.count/pools.capacity;
+ assert.ok(Math.abs(pos.getX(vertices>>1)-2.22)<1e-5,'Ground patch rests beside the fallen torso');
+ for(let i=0;i<vertices;i++)
+  assert.ok(Math.abs(pos.getY(i)-surface(pos.getX(i),2,pos.getZ(i))-.005)<1e-5,'Follow the sloping raised floor');
+ const version=pos.version;
+ for(let i=0;i<10;i++){pools.step(.02,null);pools.observe({...p},1+i*.02,g.clone());}
+ assert.equal(pools.count,1,'LOD replacement and repeated corpse snapshots do not duplicate pools');
+ assert.equal(pos.version,version,'Growth and drying do not re-upload vertex data');
+ pools.observe({...p,slot:5,hitWeapon:'shotgun'},2,g);
+ pools.observe({...p,life:2,hitWeapon:'launcher'},1,g);
+ assert.equal(pools.count,3,'Another player and a new life have separate impressions');
+ const again={...p,slot:8};
+ pools.observe(again,1,g);assert.equal(pools.cursor,0,'Bound new projections per display frame');
+ pools.step(.02,null);pools.observe(again,1,g);
+ assert.equal(pools.cursor,1);assert.equal(pools.count,3);assert.equal(scene.children.length,1);
+ assert.equal(pools.geometry.drawRange.count,pools.indices.count,'Fixed ring uses one bounded mesh');
+ floor=0;
+ for(let i=0;i<3;i++)pools.step(.1,null);
+ assert.ok(pools.indices.array.every(k=>k===0),'Destroying a supporting floor removes the decals');
+ pools.step(56,null);assert.equal(pools.mesh.visible,false);assert.equal(pools.count,0);
+ pools.clear();
+ const lake={half:6,step:6,heights:Array(9).fill(0),lakes:[{x:2,z:3,rx:5,rz:5,level:.9}]};
+ pools.step(.02,lake);pools.observe({...p,position:[1,0,3]},1,g);
+ assert.equal(pools.count,0,'No pools on or below water');
+ pools.clear();pools.step(.02,null);pools.observe(p,1,g);
+ assert.equal(pools.count,0,'No floating stain when no floor exists at corpse height');
+ pools.clear();floor=2;pools.step(.02,null);pools.observe(p,1,g);
+ assert.equal(pools.count,1,'World reset also clears the per-life deduplication history');
+}
+console.log('Fatal wound pools respect pose, surface, water, lifetime and the projection budget.');
+
+// Use the real terrain mesh, collision sampler and renderer update path.
+{
+ const scene=new THREE.Scene(),blastMarks=new BlastMarks(scene),center=75*151+75;
+ const terrain={half:150,step:2,heights:Array(151*151).fill(0),lakes:[],version:1};
+ const geometry=terrainGeometry(terrain),surfaceHeight=(x,z)=>terrainHeight(terrain,x,z);
+ const view=Object.assign(Object.create(FreeWorldView.prototype),{
+  terrain,weather:{surfaceHeight},nature:{ground:{geometry},vegetation:{rebuildSites(){}}},
+  blastMarks,traffic:{},sunlight:{shadow:{}},village:{updateConstructionSurface(){}}
+ });
+ const packet={serial:1,marks:[[0,0,3.65,78]],vertices:[[center,0,-78]]};
+ view.updateEarth([],packet);
+ const rows=Object.assign([],{terrain});
+ assert.equal(freeGround(rows,0,0,0),-.78);assert.ok(!freeBlocked(rows,0,-.78,0));
+ assert.ok(Math.abs(geometry.attributes.position.getY(center)+.78)<1e-5);
+ assert.equal(blastMarks.rubble.count,28);
+ assert.equal(blastMarks.mesh.geometry.drawRange.count,600);
+ assert.ok(Math.abs(blastMarks.points.getY(60)+.773)<1e-5,'scorch follows lowered ground');
+ const version=blastMarks.points.version;
+ view.updateEarth([],packet);assert.equal(view.traffic.terrainRevision,1);
+ assert.equal(blastMarks.points.version,version,'an ordinary snapshot cannot reproject a crater');
+ view.updateEarth([],{serial:2,marks:[[0,0,2.45,0]],vertices:[]});
+ assert.equal(terrainHeight(terrain,0,0),0);
+ view.updateEarth([],packet);assert.equal(terrainHeight(terrain,0,0),0,'discard stale impacts');
+ view.updateEarth([],{serial:3,marks:[],vertices:[]});assert.equal(blastMarks.mesh.visible,false);
+}
+console.log('Shared craters, grounded marks, stale packet rejection and terrain restoration verified');

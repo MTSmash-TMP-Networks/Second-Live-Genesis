@@ -215,17 +215,17 @@ class RecoveryGrid:
                     b[1]+s[1]>y+.205 and b[1]<y+.205+self.height):
                     self.blocked.add(n)
                     return False
-        good=self.terrain.water(x,z)<=y+.04
+        good=self.terrain.water(x,z)<=max(0.,y+.04)
         if good:
             for a,b in ((2,0),(-2,0),(0,2),(0,-2)):
-                if abs(self.terrain.height(x+a,z+b)-y)>.66 or self.terrain.water(x+a,z+b)>y+.06:good=False;break
+                if abs(self.terrain.height(x+a,z+b)-y)>.66 or self.terrain.water(x+a,z+b)>max(0.,y+.06):good=False;break
         self.cache[n]=good;return good
     def clear(self,p,yaw):
         a,b=abs(math.cos(yaw)),abs(math.sin(yaw))
         width=self.width*a+self.length*b;length=self.width*b+self.length*a
         x,y,z=p
         if abs(x)+width/2>149.5 or abs(z)+length/2>149.5:return False
-        if self.terrain.water(x,z)>y+.05:return False
+        if self.terrain.water(x,z)>max(0.,y+.05):return False
         box=[x-width/2,y+.12,z-length/2];size=[width,self.height,length]
         # Most candidates in a hospital bin are on other storeys or outside
         # this hull. Cheap enclosing-box rejection before exact prism SAT.
@@ -372,7 +372,7 @@ class TowService:
         from free_traffic import car_bounds,nearby_collision_volume
         shape={**self.collision_shape,**(self.bodyState if body is None else body)}
         b,s=car_bounds(p,yaw,shape)
-        if max(abs(p[0]),abs(p[2]))>146. or self.traffic.terrain.water(p[0],p[2])>p[1]+.05:return False
+        if max(abs(p[0]),abs(p[2]))>146. or self.traffic.terrain.water(p[0],p[2])>max(0.,p[1]+.05):return False
         from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects
         for part in nearby_collision_volume(world.solid_rows() if parts is None else parts,b,s,.001):
             if vehicle_solid_intersects(p,yaw,part,shape):return False

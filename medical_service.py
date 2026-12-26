@@ -39,9 +39,26 @@ def hospital_at(x, z, native_profiles=None):
                 paving.append([a[0],a[2],d[0],d[2]])
             return leaf
         for i,group in enumerate(shell['colliders']):
+            pieces=[shell_piece(p) for p in group['pieces']]
+            # The original building_2 curb rises 12.543 cm above the fitted
+            # shell floor. Rounding up to a second 12 cm voxel creates a
+            # 36 cm wall in front of the 30 cm walking step. Trim only the
+            # narrow upper strips supported by a measured paving leaf. Keep
+            # the saved cell IDs and leave posts, walls and doors untouched.
+            slabs=[p['bounds'] for p in pieces if p.get('vehicleSurface')]
+            if slabs and shell.get('nativeScale')==.885:
+                floor=shell['floor']
+                for piece in pieces:
+                    b,d=piece['bounds']
+                    if (not piece.get('poly') and abs(b[1]-floor-.12)<.001 and
+                            abs(d[1]-.12)<.001 and min(d[0],d[2])<=.401 and max(d[0],d[2])>=.55 and
+                            any(all(a[j]-.001<=b[j] and b[j]+d[j]<=a[j]+s[j]+.001 for j in (0,2))
+                                for a,s in slabs)):
+                        d[1]=round(floor+.12543-b[1],5)
+                        piece['vehicleSurface']=True
             parts.append({'id':'hospital:shell-'+str(i),'kind':'hospital-part','nativeShell':True,
                           'bounds':world_box(group['bounds']),
-                          'pieces':[shell_piece(p) for p in group['pieces']],
+                          'pieces':pieces,
                           'constructionTile':True,'cabinTile':True,'hp':100,'color':'#e8e9e5','solid':True})
         b,s=shell['envelope'];entry=shell['entrance']['center']
         # Park beyond the real canopy/forecourt, with room for the ambulance
@@ -243,6 +260,7 @@ class MedicalService:
             self.station['parts']=split_structure_cells(self.station['parts'])
             partition_facade(self.station['parts'])
         self.interior,self.interior_states=hospital_module_layout(self.station,self.interior_profile)
+        self.crossing=self.entrance_crossing()
         self.interior_architecture=split_structure_cells(hospital_interior_architecture(self.station,self.interior_profile))
         from hospital_damage import repair_metadata
         self.interior_static=[]
@@ -679,7 +697,7 @@ class MedicalService:
                     self.restore_patient(npc,q,now,remaining)
                     npc.update(medicalWingExit=False,hospitalIndex=len(patrol)-1,hospitalDirection=-1,hospitalWait=now+2.)
                 else:
-                    self.restore_patient(npc,q,now,path[:index+1][::-1])
+                    self.restore_patient(npc,q,now,self.entrance_path(path[:index+1][::-1],True))
                 break
 
     def queue_driver(self,car,now):
@@ -721,7 +739,7 @@ class MedicalService:
         shape={**self.collision_shape,**(self.bodyState if body is None else body)}
         b,s=car_bounds(p,yaw,shape)
         world=self.world
-        if max(abs(p[0]),abs(p[2]))>146. or world.terrain.water(p[0],p[2])>p[1]+.05:return False
+        if max(abs(p[0]),abs(p[2]))>146. or world.terrain.water(p[0],p[2])>max(0.,p[1]+.05):return False
         if any(vehicle_solid_intersects(p,yaw,o,shape) for o in nearby_collision_volume(parts,b,s,.001)):return False
         if any(not c.get('towed') and car_intersects(p,yaw,c['position'],c['yaw'],shape,c)
                for c in world.traffic.cars.values()):return False
@@ -816,13 +834,62 @@ class MedicalService:
             q[1]=world.village.walk_height(q[0],q[2],q[1] if wing_path else None)
             if world.blocked(q) or any(r.get('hp',100)>0 and not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.8 for r in [*world.players.values(),*world.village.npcs]):
                 continue
-            self.restore_patient(npc,q,now,wing_path)
+            self.restore_patient(npc,q,now,self.entrance_path(wing_path,True))
             if npc.get('driverCar'):npc['home']=[-60.43,.075,-8.]
             return True
         return False
 
+    def entrance_crossing(self):
+        # The authored indoor paths end just beyond the hinged leaves,
+        # still on the raised forecourt. The outdoor grid samples terrain
+        # only and cannot connect through that slab. Join it beyond the
+        # measured paving, on the same centreline as the entrance.
+        if not self.interior or not self.station.get('drivePaving'):return None
+        routes=self.interior_profile['layout']['routes']
+        if not routes.get('ward-0'):return None
+        start=routes['ward-0'][0];origin=self.station['origin']
+        x,y,z=[a+b for a,b in zip(start,origin)]
+        end=max((b+d for a,b,w,d in self.station['drivePaving'] if a<=x<=a+w),default=z)
+        if end<=z:return None
+        return x,y,z,end+.75
+
+    def entrance_path(self,path,outbound):
+        if not self.crossing or not path:return path
+        x,y,z,end=self.crossing
+        lane=x+(-.30 if outbound else .30)
+        # Keep the two flows apart through the double doors. Preserve the
+        # waypoints on the other side of the lobby, stairs and other rooms.
+        points=path[::-1] if outbound else path
+        for i,p in enumerate(points):
+            if p[2]<z-4.1 or abs(p[0]-x)>.7 or abs(p[1]-y)>.3:break
+            points[i]=[lane,p[1],p[2]]
+        if outbound:return points[::-1]+[[lane,self.world.terrain.height(lane,end),end]]
+        return points
+
+    def ward_path(self,npc):
+        route=self.interior_profile['layout']['routes'][npc['hospitalRole']]
+        origin=self.station['origin']
+        path=[[round(v+origin[i],5) for i,v in enumerate(p)] for p in route]
+        return self.entrance_path(path,False)
+
+    def entrance_busy(self,npc,p,q):
+        if not self.crossing:return False
+        x,y,z,end=self.crossing
+        if abs(q[0]-x)>1. or abs(q[1]-y)>.5 or not z-3.<q[2]<end+.65:return False
+        for other in self.world.village.npcs:
+            if other is npc or other.get('medicalState')!='returning' or other['hp']<=0:continue
+            a,b,c=other['position']
+            if abs(q[1]-b)>.6:continue
+            distance=math.hypot(q[0]-a,q[2]-c)
+            # Let the leading actor pull away even after a crowded pickup.
+            if distance<.55 and distance<math.hypot(p[0]-a,p[2]-c):return True
+        return False
+
     def return_goal(self,npc):
         if npc.get('hospitalRole') and self.interior:
+            if self.crossing:
+                x,_,_,end=self.crossing
+                return [x+.30,self.world.terrain.height(x+.30,end),end]
             origin=self.station['origin'];p=self.interior_profile['layout']['routes'][npc['hospitalRole']][0]
             return [round(v+origin[i],5) for i,v in enumerate(p)]
         if npc.get('staffRole'):
@@ -843,8 +910,7 @@ class MedicalService:
             if npc is None:return
             goal=self.return_goal(npc)
             if npc.get('hospitalRole') and self.interior and math.dist(npc['position'],goal)<.8:
-                origin=self.station['origin']
-                npc['medicalPath']=[[round(v+origin[i],5) for i,v in enumerate(p)] for p in self.interior_profile['layout']['routes'][npc['hospitalRole']]]
+                npc['medicalPath']=self.ward_path(npc)
                 return
             grid=RecoveryGrid(self.world,self.world.collision_solids(),.55,.55,1.6)
             nodes=[n for n in grid.nodes(goal,2) if math.hypot(grid.point(n)[0]-goal[0],grid.point(n)[2]-goal[2])<4.
@@ -857,8 +923,7 @@ class MedicalService:
         if path:
             npc['medicalPath']=path+[self.return_goal(npc)]
             if npc.get('hospitalRole') and self.interior:
-                origin=self.station['origin']
-                npc['medicalPath']+=[[round(v+origin[i],5) for i,v in enumerate(p)] for p in self.interior_profile['layout']['routes'][npc['hospitalRole']]]
+                npc['medicalPath']+=self.ward_path(npc)
         else:npc['medicalRetry']=now+3.
 
     def walk_step(self,npc,now,dt,blocked,players):
@@ -878,7 +943,10 @@ class MedicalService:
         dist=math.hypot(dx,dz);step=min(dist,dt*1.35)
         q=[p[0]+dx/dist*step,0.,p[2]+dz/dist*step]
         q[1]=self.world.village.walk_height(q[0],q[2],p[1])
-        if blocked(q) or abs(q[1]-p[1])>.301 or self.world.terrain.water(q[0],q[2])>q[1]+.05 or any(abs(q[1]-r['position'][1])<1.1 and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.65 for r in players.values() if not r.get('vehicle')):
+        if self.entrance_busy(npc,p,q):return True
+        if (blocked(q) or abs(q[1]-p[1])>.301 or self.world.terrain.water(q[0],q[2])>max(0.,q[1]+.05)
+                or any(abs(q[1]-r['position'][1])<1.1 and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.65
+                       for r in players.values() if not r.get('vehicle'))):
             npc['medicalBlocked']=npc.get('medicalBlocked',0.)+dt
             if npc['medicalBlocked']>2.:
                 # Preserve a verified indoor route while another actor or a

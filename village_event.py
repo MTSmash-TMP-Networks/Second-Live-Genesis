@@ -39,7 +39,7 @@ class VillageEvent:
         w=self.world
         q=[x,w.village.walk_height(x,z,origin[1] if origin is not None else None),z]
         if origin is not None and abs(q[1]-origin[1])>.301:return None
-        if w.blocked(q) or w.terrain.water(x,z)>q[1]+.05:return None
+        if w.blocked(q) or w.terrain.water(x,z)>max(0.,q[1]+.05):return None
         if any(not r.get('vehicle') and distance(q,r['position'])<.7 for r in w.players.values()):return None
         if any(n is not self.actor and n['hp']>0 and distance(q,n['position'])<.65 for n in w.village.npcs):return None
         return q
@@ -180,7 +180,10 @@ class VillageEvent:
         if now<n['next_action'] or now<n['stagger_until']:return
         n['next_action']=now+1.15
         n['shot_seq']+=1;n['shot']=shot
-        if w.village.damage_npc(target,None,34,now,'torso'):
+        shot.update(target='avatar',hitZone='torso')
+        point=[v+d*max(0.,shot['distance']-.22) for v,d in zip(shot['origin'],shot['direction'])]
+        w.record_avatar_wound(target,point,shot['direction'],'torso',target['hit_seq']+1,'pistol')
+        if w.village.damage_npc(target,None,34,now,'torso',weapon='pistol',direction=shot['direction']):
             self.begin_theft(now)
 
     def reserve_generation(self,c):
