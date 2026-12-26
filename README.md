@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.17 · Straßenreparaturen**
+**V0.16.18 · Flüssigeres Fahren im NPC-Verkehr**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,12 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.18
+
+- Die Fahrzeugphysik verwendet die gemessenen Konturen der Modelle mehrfach. Für die Vorausberechnung von Kollisionen und für ausweichende Fußgänger berechnet der Server die benötigten Grenzen direkt. Alte Fahrzeugpositionen bleiben kürzer im Speicher.
+- Bei der Wegsuche lesen NPCs die Raumgeometrie des Krankenhauses in kleinen Gruppen. Abgebrochene Suchaufträge geben die dafür reservierten Daten sofort frei.
+- Die Simulation läuft weiterhin mit 20 Schritten pro Sekunde. Der Fahrtest verwendet dieselbe Startvorbereitung wie der Server und zählt die Schritte, die länger als 50 ms dauern.
 
 ## Neu in 0.16.17
 
@@ -129,7 +135,7 @@ Die neuen Waffen sind auch über das Mausrad und das Telefon verfügbar. Im Touc
 - **Mehrspielerbetrieb**. Der Server überträgt neue Bewegungspunkte der NPCs, sobald der Browser den vorherigen Stand bestätigt hat. Bei einer fehlenden Bestätigung erhält der Browser wieder den vollständigen Verlauf. Für geänderte Türen bleiben die übrigen Kollisionsobjekte im Speicher.
 - **Wohnhäuser**. Beide Haustypen haben durchgehende Eingangsflächen und eingerichtete Räume auf beiden Etagen. Zum Öffnen oder Schließen die Zimmertür anvisieren und **E** drücken oder auf dem Touchscreen die angezeigte Aktion wählen. Bei blockierten Türen zuerst den Schwenkbereich freimachen. Spieler und NPCs teilen sich denselben Türzustand bis zum Neustart der Welt.
 
-Der folgende Test fährt mit zwei Spielern durch eine Verkehrsschlange aus drei Fahrzeugen. Er simuliert 20 Schritte und zehn Weltabfragen pro Sekunde. Eine Haustür wechselt jede Sekunde ihren Zustand. Die CPU-Zeiten für Simulation und Antworten sowie die komprimierte Nachrichtengröße erscheinen getrennt. Netzwerk und Bildrate sind in dieser Messung nicht enthalten.
+Der folgende Test fährt mit zwei Spielern durch eine Verkehrsschlange aus drei Fahrzeugen. Er simuliert 20 Schritte und zehn Weltabfragen pro Sekunde. Eine Haustür wechselt jede Sekunde ihren Zustand. Neben den CPU-Zeiten und der komprimierten Nachrichtengröße zeigt `tickWall` die tatsächlich verstrichene Zeit pro Simulationsschritt. `ticksOver50Ms` zählt Überschreitungen des Zeitfensters. Netzwerk und Bildrate sind in dieser Messung nicht enthalten.
 
 ```sh
 python3 scripts/world_drive_benchmark.py --assets .sl-native/runtime/web/assets/polyhaven --weather rain

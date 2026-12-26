@@ -181,6 +181,33 @@ class HospitalCollisionZoneTest(unittest.TestCase):
         distant = prepare([-140., 0., 0.])
         self.assertEqual(distant[2], ())
 
+    def test_route_reads_cached_membership_in_order_without_a_full_hospital_query(self):
+        import pickle
+        from village_maintenance import FootSnapshotPreparation
+        parts = [row('ward'+str(i), float(i), 0., 0.) for i in range(120)]
+        hospital = HospitalSolidIndex(parts)
+        hospital.nearby = Mock(side_effect=AssertionError('unbounded room sort'))
+        exterior = SolidIndex([row('lamp', 4., 0., 2.)])
+        world = SimpleNamespace(medical=SimpleNamespace(station=None), revision=1,
+            hospital_collision_index=lambda: hospital,
+            exterior_solid_rows=Mock(return_value=[row('replacement', 4., 0., 2.)]),
+            _solid_key=(1, 0), _solid_index=ZonedSolidIndex(exterior, hospital),
+            village=SimpleNamespace(door_revision=0, structure=SimpleNamespace(rows={}, colliders={}),
+                                    construction_solids=lambda: iter(())),
+            terrain=SimpleNamespace(doc={'heights': [0]}))
+        def ids():
+            prep=FootSnapshotPreparation(world,[0.,0.,0.],{})
+            while not prep.done:prep.advance(.1)
+            batches=[pickle.loads(data) for _,_,data in prep.value[2]]
+            self.assertLessEqual(max(map(len,batches)),32)
+            return [r['id'] for batch in batches for r in batch]
+        selected=[p['id'] for p in parts[:87]]
+        self.assertEqual(ids(),['lamp',*selected])
+        world.exterior_solid_rows.assert_not_called()
+        world.village.door_revision += 1
+        self.assertEqual(ids(),['replacement',*selected])
+        world.exterior_solid_rows.assert_called_once()
+
     def test_refresh_updates_current_ids_and_preserves_old_zone(self):
         clinic = SolidIndex([row('hospital:door', 30., 0., 0.)])
         current = ZonedSolidIndex(SolidIndex([row('lamp', 0., 0., 0.)]), clinic)

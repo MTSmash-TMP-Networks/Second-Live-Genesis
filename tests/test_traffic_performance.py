@@ -1,4 +1,5 @@
 """Regression tests for the vehicle broad phase and bounded NPC look-ahead."""
+import json
 import math
 from types import SimpleNamespace
 import unittest
@@ -25,6 +26,51 @@ def make_car(i, x, z):
 
 
 class TrafficPerformanceTests(unittest.TestCase):
+    def test_warning_corridor_matches_projected_hull_during_a_slide(self):
+        sim = flat_world().traffic
+        c = make_car(1, -24.23, 18.001)
+        c.update(yaw=1.36, contactVelocity=(3.1,-.8),
+                 collisionShape=dict(size=[2.,1.7,4.], hull=((-1.,-2.),(.9,-2.),(.8,2.),(-1.,1.7))))
+        sim.cars={1:c}
+        for heading in (0., .87, -2.57):
+            c['yaw']=heading
+            p, _, _, f, side, _, *limits = sim.moving_vehicle_corridors()[0]
+            poly=traffic.footprint(p,heading,c)
+            expected=[]
+            for dx,dz in (f,side):
+                projected=[(x-p[0])*dx+(z-p[2])*dz for x,z in poly]
+                expected.extend([min(projected),max(projected)])
+            self.assertEqual(limits,expected)
+
+    def test_native_hull_is_shared_without_projecting_a_polygon_for_bounds(self):
+        hull = tuple((math.cos(i*math.pi/16), 2.*math.sin(i*math.pi/16)) for i in range(32))
+        c = dict(collisionShape=dict(size=[2., 1.7, 4.], base=.08, hull=hull))
+        p = [-12.5, .15, 11.]
+        for yaw in (0., .45, math.pi/2, -2.72):
+            frame = traffic.chassis_frame(p, yaw, c)
+            self.assertIs(traffic._frame_key(frame)[2], hull)
+            poly = traffic.footprint(p, yaw, c)
+            xs, zs = zip(*poly)
+            exact = [[min(xs), p[1]+.08, min(zs)], [max(xs)-min(xs), 1.7, max(zs)-min(zs)]]
+            with patch.object(traffic, '_project_outline', side_effect=AssertionError):
+                result = traffic.car_bounds(p, yaw, c)
+                self.assertEqual(result, exact)
+                result[0][0] = 100.
+                self.assertEqual(traffic.car_bounds(p, yaw, c), exact)
+            # A wire round trip restores mutable arrays with identical physics.
+            self.assertEqual(traffic.car_bounds(p, yaw, json.loads(json.dumps(c))), exact)
+
+    def test_upright_bounds_follow_edits_to_mutable_points_and_position(self):
+        for container in (list, tuple):
+            hull = container([[-1., -2.], [1., -2.], [1., 2.], [-1., 2.]])
+            shape = dict(size=[2., 1.7, 4.], base=.08, hull=hull)
+            c, p = dict(collisionShape=shape), [0., 0., 0.]
+            self.assertEqual(traffic.car_bounds(p, 0., c), [[-1., .08, -2.], [2., 1.7, 4.]])
+            hull[1][0] = 1.25
+            self.assertEqual(traffic.car_bounds(p, 0., c)[1][0], 2.25)
+            p[0], p[1], shape['base'] = 1., 2., .125
+            self.assertEqual(traffic.car_bounds(p, 0., c)[0], [0., 2.125, -2.])
+
     def test_traffic_stops_at_road_crew_then_resumes_even_in_snow(self):
         for weather in (None,{'rain':1.},{'cover':1.}):
             world=flat_world()

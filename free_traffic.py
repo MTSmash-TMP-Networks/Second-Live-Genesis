@@ -354,20 +354,48 @@ def vehicle_signals(c,key,now):
         return {'horn':horn,'blueLight':powered and c.get('blueLight',False),'siren':powered and c.get('siren',False)}
     return {'horn':horn}
 
+def _hull_key(hull):
+    # Native models already own immutable points. Other callers can edit
+    # their hulls in place, even when a tuple contains mutable point lists.
+    if type(hull) is tuple:
+        for point in hull:
+            if type(point) is not tuple:break
+        else:return hull
+    return tuple(map(tuple,hull))
+
+def _outline(vehicle,size=None):
+    hull=(vehicle.get('collisionShape') or {}).get('hull') if vehicle else None
+    if hull:return _hull_key(hull)
+    if size is None:w,_,l=vehicle_dimensions(vehicle)
+    else:w,l=size
+    return ((-w/2,-l/2),(w/2,-l/2),(w/2,l/2),(-w/2,l/2))
+
 def footprint(position,yaw,vehicle=None,size=None):
-    w,_,l=vehicle_dimensions(vehicle)
-    if size is not None:w,l=size
-    hull=vehicle.get('collisionShape',{}).get('hull') if vehicle else None
-    if not hull:hull=((-w/2,-l/2),(w/2,-l/2),(w/2,l/2),(-w/2,l/2))
-    else:hull=tuple(map(tuple,hull))
+    hull=_outline(vehicle,size)
     return list(_project_outline(position[0],position[2],yaw,hull))
 
-@lru_cache(maxsize=512)
+# Poses change on every physics step. Keep enough for repeated probes of
+# the current fleet, not thousands of old orientations and their vertices.
+@lru_cache(maxsize=128)
 def _project_outline(px,pz,yaw,hull):
     # Static traffic and repeated bumper probes share exact world contours.
     # Keep mutable input rows and the public result list outside the cache.
     c,s=math.cos(yaw),math.sin(yaw)
     return tuple((px+x*c+z*s,pz-x*s+z*c) for x,z in hull)
+
+@lru_cache(maxsize=256)
+def _outline_bounds(px,pz,yaw,hull):
+    # The broad phase needs only the extents. Avoid allocating and retaining
+    # a polygon per look-ahead probe. Keep the exact footprint arithmetic.
+    c,s=math.cos(yaw),math.sin(yaw)
+    x0=z0=math.inf;x1=z1=-math.inf
+    for x,z in hull:
+        u=px+x*c+z*s;v=pz-x*s+z*c
+        if u<x0:x0=u
+        if u>x1:x1=u
+        if v<z0:z0=v
+        if v>z1:z1=v
+    return x0,z0,x1-x0,z1-z0
 
 def planar_manifold(a,b):
     # Collision detection, damage and pushing ask for the same contact.
@@ -383,7 +411,7 @@ def _planar_span(points,nx,nz):
         if v>hi:hi=v
     return lo,hi
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=128)
 def _planar_manifold(a,b):
     # Separating-axis contact from the actual convex outlines. An empty
     # gap, however small, cannot transfer momentum. Return the shortest
@@ -461,7 +489,7 @@ def chassis_axes(yaw,c=None):
     tilt=tilted(c)
     return _chassis_axes(yaw,c.get('pitch',0.) if tilt else 0.,c.get('roll',0.) if tilt else 0.)
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=256)
 def _chassis_axes(yaw,pitch,roll):
     # Reuse the exact (not quantized) rotation of a probed chassis across
     # every broad phase, wall, pedestrian and vehicle SAT test.
@@ -493,7 +521,7 @@ def _hull_span(hull,base,h,offset,nx,ny,nz):
     u=ny*base;v=ny*(base+h)
     return offset+lo+min(u,v),offset+hi+max(u,v)
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=256)
 def _world_spans(frame):
     # The broad phase, pedestrian sweep and several SAT pairs can all
     # inspect the very same pose. Keys include the unrounded transform and
@@ -507,7 +535,7 @@ def frame_bounds(frame):
 
 def frame_edges(frame):
     _,axes,hull,_,_=frame
-    return _frame_edges(axes,tuple(tuple(p) for p in hull))
+    return _frame_edges(axes,_hull_key(hull))
 
 @lru_cache(maxsize=256)
 def _outline_edges(hull):
@@ -522,7 +550,7 @@ def _outline_edges(hull):
             edges.append((dx,dz,length))
     return tuple(edges)
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=128)
 def _frame_edges(axes,hull):
     # Rotate the measured edges at the exact orientation of the probe.
     x,y,z=axes
@@ -531,7 +559,7 @@ def _frame_edges(axes,hull):
 
 def _frame_key(frame):
     p,axes,hull,base,h=frame
-    return tuple(p),axes,tuple(map(tuple,hull)),base,h
+    return tuple(p),axes,_hull_key(hull),base,h
 
 def chassis_overlap(a,b):
     # Steering, collision response and pedestrian checks often probe the
@@ -595,7 +623,7 @@ def _edge_inside(a,b):
         else:return True
     return False
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=256)
 def _chassis_overlap(a,b):
     def separated(n):
         length=math.sqrt(dot3(n,n))
@@ -618,8 +646,8 @@ def car_bounds(position,yaw,vehicle=None):
     if tilted(vehicle):return frame_bounds(chassis_frame(position,yaw,vehicle))
     w,h,l=vehicle_dimensions(vehicle)
     if vehicle and vehicle.get('collisionShape'):
-        poly=footprint(position,yaw,vehicle);x=min(p[0] for p in poly);z=min(p[1] for p in poly)
-        return [[x,position[1]+vehicle_base(vehicle),z],[max(p[0] for p in poly)-x,h,max(p[1] for p in poly)-z]]
+        x,z,width,length=_outline_bounds(position[0],position[2],yaw,_outline(vehicle))
+        return [[x,position[1]+vehicle_base(vehicle),z],[width,h,length]]
     c,s=abs(math.cos(yaw)),abs(math.sin(yaw));x=c*w+s*l;z=s*w+c*l
     return [[position[0]-x/2,position[1]+vehicle_base(vehicle),position[2]-z/2],[x,h,z]]
 
@@ -1658,10 +1686,19 @@ class Traffic:
             speed=math.hypot(vx,vz)
             if speed<.45:continue
             f=(vx/speed,vz/speed);side=(-f[1],f[0]);p=c['position']
-            poly=footprint(p,c['yaw'],c)
-            longitudinal=[(x-p[0])*f[0]+(z-p[2])*f[1] for x,z in poly]
-            lateral=[(x-p[0])*side[0]+(z-p[2])*side[1] for x,z in poly]
-            corridors.append((p,c['yaw'],c,f,side,speed,min(longitudinal),max(longitudinal),min(lateral),max(lateral)))
+            # Only the four limits are used. Avoid a polygon and two
+            # transient arrays per moving vehicle per pedestrian step.
+            a,b=math.cos(c['yaw']),math.sin(c['yaw'])
+            px,pz=p[0],p[2]
+            back=left=math.inf;front=right=-math.inf
+            for x,z in _outline(c):
+                dx=px+x*a+z*b-px;dz=pz-x*b+z*a-pz
+                u=dx*f[0]+dz*f[1];v=dx*side[0]+dz*side[1]
+                if u<back:back=u
+                if u>front:front=u
+                if v<left:left=v
+                if v>right:right=v
+            corridors.append((p,c['yaw'],c,f,side,speed,back,front,left,right))
         return corridors
 
     def pedestrian_caution(self,world,c,target):

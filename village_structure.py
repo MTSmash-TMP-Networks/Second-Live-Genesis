@@ -321,6 +321,9 @@ def load_native_buildings(asset_root):
             if driver is not None:
                 if not isinstance(driver,dict) or not all(isinstance(driver.get(k),list) and len(driver[k])==3 and all(finite(v) and abs(v)<=8 for v in driver[k]) for k in ('position','hip','eye','wheel')) or not finite(driver.get('scale')) or not .42<=driver['scale']<=1. or not isinstance(driver.get('source'),str):
                     raise ValueError('Invalid original cabin profile: '+key)
+            # Share the exact immutable outline between physics cache keys.
+            # Plain tuples remain serializable as the same JSON arrays.
+            spec['hull']=tuple(map(tuple,hull))
             result['vehicles'][key]=spec
     # Only an explicitly connected, build-verified hospital layout may be
     # published. The measured module bank alone never authorizes gameplay.

@@ -573,7 +573,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.16.17"
+        server_version = "SecondLive/0.16.18"
 
         def log_message(self, fmt, *args):
             if urlsplit(self.path).path == '/api/client-performance':
@@ -1035,7 +1035,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.16.17", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.16.18", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -1414,6 +1414,20 @@ class RealtimeGC:
     with an allocation-pressure escape hatch for continuously busy servers.
     Never disable reference counting or permanently freeze mutable world state.
     """
+    @classmethod
+    def for_world(cls,world):
+        """Use the same warmed heap for real sessions and driving benchmarks."""
+        if world is not None:
+            with world.lock:
+                world.collision_solids()
+                world.freeze_transport_snapshot({
+                    'sceneCollision':world.scene_packet(),
+                    'hospital':world.medical.station,
+                    'serviceStation':world.traffic.service.station if world.traffic.service else None,
+                })
+        gc.collect(2)
+        return cls()
+
     def __init__(self, clock=time.monotonic, blocks=sys.getallocatedblocks, collector=gc,
                  rss=realtime_rss_bytes, limit_pressure=realtime_memory_limit_pressure):
         self.clock=clock;self.blocks=blocks;self.gc=collector
@@ -1556,17 +1570,7 @@ def main():
         # The full map is immutable until a player joins. Build shared
         # collision and transport caches before the HTTP loop accepts play,
         # collect once, then establish the actual resident-memory baseline.
-        world=srv.RequestHandlerClass.free_world_simulation
-        if world is not None:
-            with world.lock:
-                world.collision_solids()
-                world.freeze_transport_snapshot({
-                    'sceneCollision':world.scene_packet(),
-                    'hospital':world.medical.station,
-                    'serviceStation':world.traffic.service.station if world.traffic.service else None,
-                })
-        gc.collect(2)
-        srv.realtime_gc=RealtimeGC()
+        srv.realtime_gc=RealtimeGC.for_world(srv.RequestHandlerClass.free_world_simulation)
     print(f"CPU availability: {cpus}; navigation process workers: {pool.count} (world state stays authoritative)",flush=True)
     import signal
     def terminate(_sig,_frame):raise KeyboardInterrupt
