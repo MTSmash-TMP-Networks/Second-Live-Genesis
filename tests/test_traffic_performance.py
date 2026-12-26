@@ -25,6 +25,31 @@ def make_car(i, x, z):
 
 
 class TrafficPerformanceTests(unittest.TestCase):
+    def test_traffic_stops_at_road_crew_then_resumes_even_in_snow(self):
+        for weather in (None,{'rain':1.},{'cover':1.}):
+            world=flat_world()
+            sim=world.traffic
+            sim.weather=weather
+            car=make_car('approaching',0.,0.)
+            car.update(speed=6.,passRetry=100.)
+            sim.cars={car['id']:car}
+            zone=dict(x=0.,z=-24.,radius=3.65)
+            world.maintenance=SimpleNamespace(road_work=lambda now:zone)
+            sim.flow.begin_tick(world)
+            for i in range(120):
+                sim.flow.npc_step(world,car,.05,[],i*.05)
+            self.assertTrue(car['brake'])
+            self.assertEqual(car['speed'],0.)
+            self.assertTrue(8.<car['position'][2]-zone['z']<10.)
+            inside=make_car('leaving',0.,-23.)
+            self.assertIsNone(sim.flow.work_limit(inside,.05,inside['yaw']))
+            self.assertIsNone(sim.flow.work_limit(car,.05,math.pi))
+            self.assertIsNone(sim.flow.work_limit(make_car('other',16.,-15.),.05,0.))
+            zone=None
+            sim.flow.begin_tick(world)
+            for i in range(120):sim.flow.npc_step(world,car,.05,[],6.+i*.05)
+            self.assertLess(car['position'][2],-24.)
+
     def test_far_cars_do_not_run_hull_tests_and_shoves_are_immediately_visible(self):
         world = flat_world()
         sim = world.traffic

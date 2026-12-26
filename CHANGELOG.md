@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.17
+
+- Dispatch the workshop team to open asphalt craters first after 15 seconds without another impact. Let mechanics walk directly to nearby jobs and route the van around obstacles on its return.
+- Include raised station aprons in worker navigation. Resume road repairs after a brief obstruction or evasive step and cancel stale work on a fresh impact.
+- Stop approaching NPC traffic short of the work site while allowing vehicles already inside to leave. Show shared cones and progressive fill until the server restores the road.
+- Cover dispatch, detours, traffic, interrupted repairs, terrain restoration and the work-site visuals in server and renderer tests.
+
 ## 0.16.16
 
 - Extend persistent fires to shops, hospital, workshop, fuel station, police and fire stations, both construction buildings and connected player builds. Recheck direct hits when rockets arrive.

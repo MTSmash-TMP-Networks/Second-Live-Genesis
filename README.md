@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.16 · Gebäudebrände und Feuerüberschlag**
+**V0.16.17 · Straßenreparaturen**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,12 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.17
+
+- Das Werkstattteam übernimmt offene Asphaltkrater bevorzugt, sobald die Stelle frei ist und der letzte Einschlag dort mindestens 15 Sekunden zurückliegt. Anfahrt und Fußweg kommen dazu. In der Nähe der Werkstatt gehen die Mechaniker direkt zu Fuß.
+- Leitkegel markieren die Baustelle. Der NPC-Verkehr hält mit Abstand an, Fahrzeuge in der Baustelle können noch herausfahren. Während der Arbeit füllt sich der Krater sichtbar. Sobald das Team fertig ist, ist die Straße wieder eben und befahrbar.
+- Halte den Krater frei. Bei einer kurzen Unterbrechung setzen die Mechaniker die Arbeit fort. Ein neuer Einschlag an derselben Stelle bricht die Reparatur ab und startet die Wartezeit von vorn.
 
 ## Neu in 0.16.16
 
@@ -80,7 +86,7 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 - Wähle die Panzerfaust mit **6** und schieße auf eine freie Stelle der Landstraße. Die Fahrbahn bricht bis zu 60 cm tief auf. Markierungen und Zebrastreifen folgen der Vertiefung. Auf Wiesen sind bis zu 78 cm möglich. Direkt an Gebäuden, festen Vorplätzen und Gehwegen fällt der Krater flacher aus oder bleibt eine Brandspur.
 - Beim Durchfahren federt jedes Rad einzeln ein und aus. Die Karosserie neigt sich und das Auto verliert Tempo. Auch aus dem Stand kannst du wieder herausfahren.
-- Nach 45 Sekunden ohne neuen Einschlag am selben Ort kann das Reparaturteam den Auftrag übernehmen. Die beiden Mechaniker fahren zum Schaden und arbeiten am Kraterrand. Halte die Fläche frei, damit sie den Belag wiederherstellen können. Anfahrt und andere Aufträge kosten zusätzliche Zeit.
+- Das Reparaturteam kann Krater am Straßenrand und im Gelände beseitigen. Seit V0.16.17 beträgt die Wartezeit nach dem letzten Einschlag am selben Ort 15 Sekunden. Anfahrt und andere Aufträge kosten zusätzliche Zeit.
 - Bis zu 32 Einschläge bleiben über Neustarts erhalten. Am Speicherlimit weicht bevorzugt der älteste freie Einsatzort. Bei einer Reparatur bleiben benachbarte Krater bestehen.
 - Ein Raketentreffer schleudert Autos sofort vom Einschlag weg. Gewicht, Fahrtrichtung, Deckung und Entfernung bestimmen die Bewegung. Eine spätere Fahrzeugexplosion bleibt ein eigenes Ereignis.
 - Nach dem Feuerball brennt die Einschlagstelle noch etwa neun Sekunden. Die Flammen werden kleiner, dann vergehen Glut und Rauch. Nach zwölf Sekunden ist das Feuer ganz aus. Es breitet sich nicht aus.

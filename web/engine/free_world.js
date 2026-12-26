@@ -14,7 +14,7 @@ import {burnedPlot,buildingScorch,VillageNpcMotion,RemotePlayerMotion,villageFal
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {GroundBloodPools} from './wound_detail.js';
-import {ShotEffects,BlastMarks,BlastFires,HouseFires,meleeContactTime} from './shotfx.js';
+import {ShotEffects,BlastMarks,BlastFires,HouseFires,RoadWorks,meleeContactTime} from './shotfx.js';
 import {meleePhase} from './combat_visual.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
@@ -667,6 +667,7 @@ export class FreeWorldView{
   this.fireStation=new FireStationView(this.scene);
   this.footprints=new SnowFootprints(this.scene);
   this.blastMarks=new BlastMarks(this.scene);
+  this.roadWorks=new RoadWorks(this.scene,this.blastMarks,(x,z)=>this.weather.surfaceHeight(x,z));
   this.houseFires=new HouseFires(this.scene);
   this.buildingRuins=new Map();
   this.ruinTime=-Infinity;
@@ -876,6 +877,7 @@ export class FreeWorldView{
  }
  setTerrain(doc,visual=null){
   if(!validTerrain(doc))return;
+  this.roadWorks?.clear();
   this.policeStation?.set(doc.policeStation);
   this.fireStation?.set(doc.fireStation);
   this.syncStationRuins();
@@ -1451,6 +1453,7 @@ export class FreeWorldView{
  clear(){
   this.swing=null;
   this.blastFires?.clear();this.houseFires?.clear();
+  this.roadWorks?.clear();
   for(const plot of this.buildingRuins.values())plot.dispose();
   this.buildingRuins.clear();this.ruinTime=-Infinity;this.village.siteScars?.clear();
   this.footprints?.clear();this.bloodPools?.clear();this.blastMarks.mesh.visible=false;this.blastVertices=null;this.blastSerial=null;this.groundRows=null;this.localImpact=null;
