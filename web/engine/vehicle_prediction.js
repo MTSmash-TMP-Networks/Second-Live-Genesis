@@ -239,7 +239,11 @@ export class PredictionSurfaces{
   this.bins=new Map();const segment=(a,b,r,s,p)=>{const dx=b[0]-a[0],dz=b[1]-a[1],ll=dx*dx+dz*dz;if(ll<=1e-8)return;this.add([Math.min(a[0],b[0])-r,Math.min(a[1],b[1])-r,Math.max(a[0],b[0])+r,Math.max(a[1],b[1])+r],{p,s,line:[...a,dx,dz,ll,r*r]});};
   for(const road of doc?.roads||[]){const width=(road.width||6)/2;for(let i=1;i<road.points.length;i++){segment(road.points[i-1],road.points[i],width+.65,'gravel',1);segment(road.points[i-1],road.points[i],width,'asphalt',6);}}
   for(const path of doc?.paths||[])for(let i=1;i<path.length;i++)segment(path[i-1],path[i],.85,'dirt',2);
-  for(const r of rects){const s={street:'street',crosswalk:'street',walk:'paving',path:'path'}[r.kind];if(s)this.rect([r.x-r.w/2,r.z-r.d/2,r.w,r.d],s,s==='paving'?7:HARD.has(s)?5:2);}
+  for(const r of rects){
+   // New residential spurs sit on the higher country asphalt grade.
+   const s=r.town?'asphalt':{street:'street',crosswalk:'street',walk:'paving',path:'path'}[r.kind];
+   if(s)this.rect([r.x-r.w/2,r.z-r.d/2,r.w,r.d],s,s==='paving'?7:HARD.has(s)?5:2);
+  }
   this.paving=doc?.drivePaving||[];
   if(this.paving.length){
    this.pavingBounds=[Infinity,Infinity,-Infinity,-Infinity];

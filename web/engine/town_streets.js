@@ -1,0 +1,166 @@
+import * as THREE from 'three';
+import {RoadGrade} from './free_nature.js';
+import {streetMaterial,wetStreet,snowSurface,roadPaint} from './street_finish.js';
+
+// Keep the existing village atlas and worker environment stable while the
+// builders walk, carry timber or change the completion of their current job.
+const EMPTY=[],combined=new WeakMap();
+export function withTownStreets(base,townGrowth){
+ base=base||EMPTY;
+ if(!townGrowth?.length)return base;
+ const last=combined.get(base),prior=last?.rows;
+ let count=0,same=!!prior;
+ for(const site of townGrowth)for(let i=0;i<site.roadCount;i++){
+  const r=site.roads[i],p=prior?.[base.length+count];
+  count++;
+  if(!p||r.x!==p.x||r.z!==p.z||r.w!==p.w||r.d!==p.d)same=false;
+ }
+ if(!count)return base;
+ if(same&&prior.length===base.length+count)return prior;
+ const rows=base.slice();
+ for(const site of townGrowth)for(let i=0;i<site.roadCount;i++){
+  const {x,z,w,d}=site.roads[i];
+  rows.push({x,z,w,d,kind:'street',town:true});
+ }
+ combined.set(base,{rows});
+ return rows;
+}
+
+// The spur crosses the gravel shoulder of the village-south road. Ease
+// down to the country asphalt height above existing hiking trails (.065).
+const MAIN_X=-65;
+function lift(x,z){
+ const t=THREE.MathUtils.clamp((4.8-Math.abs(x-MAIN_X))/1.1,0,1);
+ return .085+.018*t*Math.max(0,Math.min(1,(13-z)/4));
+}
+
+// One indexed mesh per finish. A quarter-metre grid lets new streets sink
+// into the existing terrain cuts and rise back up when a crater is repaired.
+class Panels{
+ constructor(){this.pos=[];this.colors=[];this.uv=[];this.indices=[];}
+ panel(x0,x1,z0,z1,y,tint){
+  const n=Math.max(1,Math.ceil((x1-x0)*4)),m=Math.max(1,Math.ceil((z1-z0)*4));
+  for(let j=0;j<=m;j++)for(let i=0;i<=n;i++){
+   const x=x0+(x1-x0)*i/n,z=z0+(z1-z0)*j/m,k=this.pos.length/3;
+   const shade=typeof tint==='number'?tint:tint(x,z);
+   this.pos.push(x,lift(x,z)+y,z);this.uv.push(x/5,-z/5);
+   this.colors.push(shade,shade,shade);
+   if(i<n&&j<m)this.indices.push(k,k+n+1,k+1,k+1,k+n+1,k+n+2);
+  }
+ }
+ finish(){
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(this.pos,3));
+  g.setAttribute('color',new THREE.Float32BufferAttribute(this.colors,3));
+  g.setAttribute('uv',new THREE.Float32BufferAttribute(this.uv,2));
+  g.setIndex(this.indices);g.computeVertexNormals();g.computeBoundingSphere();
+  g.boundingSphere.radius+=2;
+  return g;
+ }
+}
+
+function edge(trim,paint,horizontal,a,b,line,sign){
+ const strip=(batch,start,end,inside,outside,height,tint)=>{
+  const p=line+inside*sign,q=line+outside*sign,lo=Math.min(p,q),hi=Math.max(p,q);
+  if(horizontal)batch.panel(start,end,lo,hi,height,tint);
+  else batch.panel(lo,hi,start,end,height,tint);
+ };
+ // Narrow cast channels, concrete stones and occasional grated drains.
+ // The curb is flush enough for drivers to roll into a front yard.
+ strip(trim,a,b,-.12,.16,.002,.10);
+ for(let start=a;start<b-.04;start+=1){
+  const end=Math.min(start+1,b);
+  strip(trim,start+.01,end-.01,0,.16,.028,.37+.04*Math.sin(13*start));
+ }
+ strip(paint,a,b,-.25,-.19,.006,.84);
+ for(let t=Math.ceil((a+.3)/9)*9;t<b-.3;t+=9){
+  strip(trim,t-.24,t+.24,-.17,-.01,.006,.035);
+  for(let slot=-3;slot<=3;slot++)strip(trim,t+slot*.06-.013,t+slot*.06+.013,-.16,-.02,.010,.20);
+ }
+}
+
+function streetBatches(roads){
+ const asphalt=new Panels(),trim=new Panels(),paint=new Panels();
+ // Split at property lines so elbow overlaps are drawn only once and a
+ // connected segment never leaves a stripe or curb across the carriageway.
+ const rects=roads.map(({x,z,w,d})=>[x-w/2,z-d/2,x+w/2,z+d/2]);
+ const cuts=(axis,extra=[])=>Array.from(new Set(rects.flatMap(r=>[r[axis],r[axis+2]]).concat(extra)
+  .map(v=>Math.round(v*1000)/1000))).sort((a,b)=>a-b);
+ const xs=cuts(0,[MAIN_X-3,MAIN_X+3]),zs=cuts(1);
+ const at=(x,z)=>rects.findIndex(r=>x>r[0]&&x<r[2]&&z>r[1]&&z<r[3]);
+ for(let i=1;i<xs.length;i++)for(let j=1;j<zs.length;j++){
+  const x0=xs[i-1],x1=xs[i],z0=zs[j-1],z1=zs[j],x=(x0+x1)/2,z=(z0+z1)/2;
+  const r=roads[at(x,z)];
+  if(!r||(Math.abs(x-MAIN_X)<3&&z<9))continue;
+  const horizontal=r.w>=r.d;
+  asphalt.panel(x0,x1,z0,z1,0,(px,pz)=>{
+   const cross=Math.abs(horizontal?pz-r.z:px-r.x),track=Math.abs(cross-1.26)-.75;
+   return 1-.17*Math.exp(-track*track*23)-.3*Math.exp(-Math.abs(cross-2.6)*7);
+  });
+  for(const sign of [-1,1]){
+   const X=sign<0?x0:x1,Z=sign<0?z0:z1;
+   if(at(x,Z+sign*.001)<0)edge(trim,paint,true,x0,x1,Z,sign);
+   if(Math.abs(X-MAIN_X)===3&&z<9){
+    // Give way at the main road, marking only the outgoing lane.
+    const u=X-sign*.42,v=X-sign*.70;
+    paint.panel(Math.min(u,v),Math.max(u,v),sign>0?z+.06:z0+.34,sign>0?z1-.34:z-.06,.005,.99);
+   }else if(at(X+sign*.001,z)<0)edge(trim,paint,false,z0,z1,X,sign);
+  }
+ }
+ return [asphalt,trim,paint];
+}
+
+export class TownStreets{
+ constructor(scene){
+  this.scene=scene;this.base=[];this.rows=this.base;this.grades=[];this.snow={value:0};
+ }
+ sync(townGrowth){
+  const rows=withTownStreets(this.base,townGrowth);
+  if(this.rows===rows)return;
+  this.release();this.rows=rows;
+  if(!rows.length)return;
+  const root=this.root=new THREE.Group();
+  root.name='Residential streets';
+  const finishes=[this.asphalt=streetMaterial(),new THREE.MeshStandardMaterial({roughness:.89}),roadPaint()];
+  const panels=streetBatches(rows);
+  for(let i=0;i<panels.length;i++){
+   const material=finishes[i],batch=panels[i];
+   if(!batch.indices.length){material.dispose();continue;}
+   material.vertexColors=true;snowSurface(material,this.snow,i===0?'street':'ground');
+   const geometry=batch.finish(),mesh=new THREE.Mesh(geometry,material);
+   mesh.receiveShadow=true;mesh.userData.noImpact=i!==0;
+   root.add(mesh);this.grades.push(new RoadGrade(geometry));
+  }
+  // The chosen sites are flat. On a stage change sample only pre-existing
+  // edits under the new meshes, preserving damage during construction.
+  if(this.doc){
+   const heights=this.doc.heights,n=2*this.doc.half/this.doc.step+1;
+   const changed=new Set();
+   for(const grade of this.grades)for(const k of grade.cells.keys()){
+    if(heights[k]||heights[k+1]||heights[k+n]||heights[k+n+1])changed.add(k);
+   }
+   if(changed.size)this.setTerrain(this.doc,changed);
+  }
+  this.scene.add(root);
+ }
+ setTerrain(doc,changed=null){
+  this.doc=doc;
+  if(doc)for(const grade of this.grades)grade.update(doc,changed);
+ }
+ update(player,now,radius,weather){
+  if(!this.root)return;
+  if(player&&Number.isFinite(radius)){
+   this.root.visible=this.rows.some(r=>Math.abs(player.x-r.x)<radius+r.w/2&&Math.abs(player.z-r.z)<radius+r.d/2);
+  }
+  if(!this.root.visible)return;
+  this.snow.value=weather?.cover||0;
+  wetStreet(this.asphalt,weather?.wetness);
+ }
+ release(){
+  if(!this.root)return;
+  this.root.removeFromParent();
+  for(const mesh of this.root.children){mesh.geometry.dispose();mesh.material.dispose();}
+  this.grades.length=0;this.root=null;this.asphalt=null;
+ }
+ clear(){this.release();this.rows=this.base;this.doc=null;}
+}

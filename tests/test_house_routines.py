@@ -32,12 +32,15 @@ class HouseRoutines(unittest.TestCase):
 
     def advance(self,seconds):
         w=self.w
-        seen={n['slot']:set() for n in self.v.npcs}
+        # A construction crew can join while the household is eating.
+        # Track the same residents for this entire observation window.
+        household=[n for n in self.v.npcs if n['slot'] in self.v.residents]
+        seen={n['slot']:set() for n in household}
         for i in range(round(20*seconds)):
             self.now+=.05
             self.v.tick(self.now,w.players,w.blocked,ray_box,w.solid_rows,w.body_box,SPAWN)
             if not i%5:w.furniture_snapshot(self.now)
-            for n in self.v.npcs:
+            for n in household:
                 seen[n['slot']].add(n.get('activity'))
                 if n.get('seat'):
                     self.assertFalse(n['moving'])
@@ -76,21 +79,27 @@ class HouseRoutines(unittest.TestCase):
 
     def test_supper_to_morning_all_homes_and_stairs(self):
         self.advance(25)
-        snap=self.v.snapshot()
+        def household_snapshot():
+            rows=self.v.snapshot()
+            self.assertEqual(sum(bool(n.get('builderRole')) for n in rows),2)
+            residents=[n for n in rows if n['slot'] in self.v.residents]
+            self.assertEqual(len(residents),4)
+            return residents
+        snap=household_snapshot()
         self.assertEqual({n['activity'] for n in snap},{'watchingTV'})
         self.assertEqual({n['seat']['type'] for n in snap},{'sofa'})
         self.assertEqual(len(self.w.furniture_snapshot(self.now)),4)
         self.hour=23.
         self.advance(24)
         self.assertFalse(self.w.house_actions)
-        beds=self.v.snapshot()
+        beds=household_snapshot()
         self.assertEqual({n['activity'] for n in beds},{'sleeping'})
         self.assertTrue(all(n['seat']['kind']=='lie' and n['position'][1]>2. for n in beds))
         self.assertEqual(len({n['seat']['id'] for n in beds}),4)
         self.hour=26.
         with patch.object(self.w,'seat_resident',side_effect=AssertionError('repeated reservation')):
             self.advance(1.)
-        self.assertEqual([n['seat'] for n in beds],[n['seat'] for n in self.v.snapshot()])
+        self.assertEqual([n['seat'] for n in beds],[n['seat'] for n in household_snapshot()])
         # A vote can advance the shared clock, including while the village
         # is out of sight. All residents must wake up without a client event.
         self.w.day.offset=5.5*50.

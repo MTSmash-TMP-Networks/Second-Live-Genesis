@@ -1046,3 +1046,6 @@ export function syncAvatarWounds(root,wounds=[],age=Infinity){
   marks.set(w.id,mesh);
  }
 }
+
+// Builder tools share the same reversible hand and planted-foot IK as stretchers.
+export {point, avatarBoneOffset, lowerWithPlantedFeet, posePropPalm};

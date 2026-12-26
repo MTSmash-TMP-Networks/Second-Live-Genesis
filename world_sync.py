@@ -18,7 +18,7 @@ VERSION = 1
 # and one-shot correction flags cannot accidentally survive a partial update.
 SPARSE_FIELDS = frozenset((
     'terrain', 'terrainVisual', 'groundBlasts', 'sceneCollision', 'streetObjects',
-    'serviceStation', 'hospital', 'impacts', 'scenery', 'villageRoads', 'blocks',
+    'serviceStation', 'hospital', 'impacts', 'scenery', 'villageRoads','townGrowth', 'blocks',
 ))
 # Only signatures of the current sparse baseline are retained. The bound is
 # independent of the wire format; a component which does not fit still diffs.

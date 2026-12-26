@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.21
+
+- Two autonomous villagers expand the southern edge of the village. They fell trees, carry timber, pave connected streets, build homes and tend vegetable and flower beds. Work requires a builder on site.
+- Check three planned plots against existing structures, reserve the chosen garden and access road, and wait for parked vehicles, people and crater repairs. Keep tree regrowth away from new streets and homes.
+- Persist harvests and construction milestones in SQLite. Synchronize growth through the existing world snapshots, hotel view, minimap and vehicle prediction. Finished houses use the existing village models, interiors, doors, fire and repair systems.
+- Add tests for a complete expansion, restart during hauling, missing timber, blocked plots, crew injuries, crater repairs, matching tire surfaces, animated tools, weather and browser rendering.
+
 ## 0.16.20
 
 - Add a northern airfield with a runway, helipad, tower and hangar, and a separate military base with a west gate and rotating radar.

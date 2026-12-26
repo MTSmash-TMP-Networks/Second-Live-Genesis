@@ -655,7 +655,7 @@ class Village:
     def social_step(self,now,players,solid_rows):
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
-        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt'))
+        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt'))
                    and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('fireEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
         for n in self.npcs:
@@ -848,7 +848,7 @@ class Village:
         yield from self.structure.targets(origin,reach)
     def snapshot(self):
         server_time=max(self.motion_time,self.clock())
-        return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole'),
+        return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole'),**({'builderRole':r['builderRole']} if r.get('builderRole') else {}),
                  **melee_pose(r,server_time),**hit_fields(r,server_time),'wounds':list(r.get('wounds',[])),
                  **({'seat':r['seat']} if r.get('seat') else {}),
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
@@ -860,7 +860,7 @@ class Village:
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life')},
                  'position':medical.carry_pose(r,now) or r['position'] if medical else r['position'],
                  'yaw':medical.load_yaw if medical and medical.carry_pose(r,now) is not None else r['yaw'],
-                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),**hit_fields(r,now),'wounds':list(r.get('wounds',[])),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole')}
+                 'weapon':None,'dead':True,'deadAge':max(0.,now-r['dead_at']),**hit_fields(r,now),'wounds':list(r.get('wounds',[])),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole'),**({'builderRole':r['builderRole']} if r.get('builderRole') else {})}
                 for r in self.npcs if r['hp']<=0 and r['dead_at'] is not None and not r.get('medicalInCar') and (r.get('medicalState') in ('waiting','loading','onsite') or not r.get('medicalState') and now-r['dead_at']<NPC_CORPSE_SECONDS)]
     def persist_tree_damage(self,rows):
         # Vehicle contact can damage several trees in a single simulation
@@ -927,7 +927,7 @@ class Village:
         # A burn must not arm a bystander or interrupt escape with a stagger.
         if weapon=='fire':return False
         # Civilian employees stay unarmed and do not become training opponents.
-        if npc.get('staffRole') or npc.get('hospitalRole') or npc.get('driverCar') or npc.get('eventRole') or npc.get('maintenanceRole') or zone=='vehicle':return False
+        if npc.get('builderRole') or npc.get('staffRole') or npc.get('hospitalRole') or npc.get('driverCar') or npc.get('eventRole') or npc.get('maintenanceRole') or zone=='vehicle':return False
         if npc['target']!=player:npc['next_action']=now+1.0
         # An unarmed exchange should not conjure a firearm. Civilians above
         # stay out of combat, others disengage after a short chase.
@@ -1003,6 +1003,7 @@ class Village:
                 if recover_pedestrian(world,n,now) and getattr(self,'maintenance',None):
                     job=self.maintenance.job
                     if job and job['slot']==n['slot']:self.maintenance.cancel(now)
+        if getattr(self,'growth',None):self.growth.tick(now,dt)
         if getattr(self,'event',None):self.event.step(now,dt)
         if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()):self.social_step(now,players,solid_rows)
         for npc in self.npcs:
@@ -1050,6 +1051,8 @@ class Village:
                 continue
             if medical and medical.walk_step(npc,now,dt,blocked,players):continue
             if medical and medical.staff_step(npc,now,dt,players):continue
+            if npc.get('builderRole'):
+                self.growth.step(npc,now,dt);continue
             if getattr(self,'maintenance',None) and self.maintenance.step(npc,now,dt):continue
             if npc.get('driverCar'):
                 self.roam_driver(npc,now,dt,players,blocked);continue
