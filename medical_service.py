@@ -535,14 +535,15 @@ class MedicalService:
     def reserved(self,b,s):
         return bool(self.station and overlap_box(b,s,*self.station['bounds']))
 
-    def snapshot(self):
-        from free_traffic import service_signals
+    def snapshot(self,signal_time=None):
+        from free_traffic import vehicle_signals
         from vehicle_dynamics import snapshot_body
         from vehicle_handling import tire_snapshot
         if not self.station:return None
+        if signal_time is None:signal_time=self.world.clock()
         rescue=self.rescue_pose(self.world.clock())
         return {'id':'ambulance',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,
-                **service_signals(getattr(self,'manualCar',None)),
+                **vehicle_signals(getattr(self,'manualCar',None),'ambulance',signal_time),
                 'speed':self.speed,**({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
                 'driverSlot':self.manualCar.get('seatSlot') if getattr(self,'manualCar',None) else None,
                 'avatar':self.world.players.get(self.manualCar.get('owner'),{}).get('avatar') if getattr(self,'manualCar',None) else None,

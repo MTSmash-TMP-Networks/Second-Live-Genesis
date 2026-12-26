@@ -323,13 +323,14 @@ class TowService:
         self.until=0.;self.retry=0.;self.blockedFor=0.;self.loadFrom=None;self.loadYaw=0.;self.job=0;self.attempts=0;self.returnPending=False;self.reason='idle';self.haulPath=[];self.waitSince=None;self.departures={}
     def solids(self):
         return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0] if self.station else []
-    def snapshot(self):
-        from free_traffic import recovery_at, service_signals
+    def snapshot(self,signal_time=None):
+        from free_traffic import recovery_at, vehicle_signals
         from vehicle_dynamics import snapshot_body
         from vehicle_handling import tire_snapshot
         if not self.station:return None
+        if signal_time is None:signal_time=self.world.clock()
         return {'id':'tow-service',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,'speed':self.speed,
-                **service_signals(getattr(self,'manualCar',None)),
+                **vehicle_signals(getattr(self,'manualCar',None),'tow-service',signal_time),
                 **({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
                 'driverSlot':self.manualCar.get('seatSlot') if getattr(self,'manualCar',None) else None,
                 'avatar':self.world.players.get(self.manualCar.get('owner'),{}).get('avatar') if getattr(self,'manualCar',None) else None,

@@ -324,14 +324,27 @@ def service_vehicle_shape(world,key):
             **({'collisionShape':shape} if shape else {})}
 
 def signal_powered(c):
-    return bool(c and c.get('owner') is not None and c['hp']>0 and
-                c.get('fireAt') is None and c.get('sinkingAt') is None)
+    return bool(c and c.get('owner') is not None and c['hp']>0 and not c.get('towed') and
+                c.get('fireAt') is None and c.get('sinkingAt') is None and c.get('explodedAt') is None)
 
-def service_signals(c):
-    # Manual switches belong to a specific driver's turn. Automatic
-    # dispatch lights continue to follow the service's own phase.
+def reset_signals(c):
+    c.pop('hornHeld',None)
+    c.pop('hornPulseUntil',None)
+    if c.get('police') or c.get('serviceMachine'):c.update(blueLight=False,siren=False)
+    if c['id']=='tow-service':c['amberLight']=False
+
+def vehicle_signals(c,key,now):
+    # Manual switches belong to one driver's turn. Automatic service
+    # lights continue to follow the dispatch phase in the renderer.
     powered=signal_powered(c)
-    return {'blueLight':powered and c.get('blueLight',False),'siren':powered and c.get('siren',False)}
+    horn=powered and now-c.get('inputAt',-math.inf)<.8 and (
+        c.get('hornHeld',False) or now<c.get('hornPulseUntil',-math.inf))
+    if key=='tow-service':
+        return {'horn':horn,'amberLight':powered and c.get('amberLight',False),
+                'blueLight':False,'siren':False}
+    if key=='ambulance' or c.get('police'):
+        return {'horn':horn,'blueLight':powered and c.get('blueLight',False),'siren':powered and c.get('siren',False)}
+    return {'horn':horn}
 
 def footprint(position,yaw,vehicle=None,size=None):
     w,_,l=vehicle_dimensions(vehicle)
@@ -1028,8 +1041,9 @@ class Traffic:
             raise ValueError('Original excavator spawn is obstructed')
         self.cars[c['id']]=c
 
-    def snapshot(self,players):
+    def snapshot(self,players,signal_time=None):
         self.sync_manual_services()
+        if signal_time is None:signal_time=self.last
         rows=[];now=self.last
         for c in self.cars.values():
             owner=players.get(c['owner']);passenger=players.get(c.get('passenger'))
@@ -1038,7 +1052,7 @@ class Traffic:
                          **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver','armAngles','bucketSoil')} if c.get('constructionMachine') else {}),
                          **({'width':c['width'],'height':c['height'],'length':c['length'],'serviceMachine':True} if c.get('serviceMachine') else {}),
                          **({'police':True,'patrol':c['patrol']} if c.get('police') else {}),
-                         **(service_signals(c) if c.get('serviceMachine') or c.get('police') else {}),
+                         **vehicle_signals(c,c['id'],signal_time),
                          **({'collisionShape':c['collisionShape'],'width':vehicle_dimensions(c)[0],'height':vehicle_dimensions(c)[1],'length':vehicle_dimensions(c)[2]} if c.get('collisionShape') else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
@@ -1124,7 +1138,7 @@ class Traffic:
 
     def reset_damage(self,c):
         self.restore_wreck(c)
-        if c.get('police'):c.update(blueLight=False,siren=False)
+        reset_signals(c)
         if getattr(self,'medical',None):self.medical.detach_driver(c)
         c.pop('passPath',None);c.pop('passTrail',None)
         c.pop('eventAvatar',None)
@@ -2059,10 +2073,11 @@ class Traffic:
              and c['owner']==player and c['ownerLife']==row['life'],'Nur der Fahrer kann die Einsatzsignale bedienen')
         need(signal_powered(c),'Einsatzfahrzeug ist defekt')
         signal=data.get('signal');enabled=data.get('enabled')
-        need(signal in ('blueLight','siren') and type(enabled) is bool,'Ungültiges Einsatzsignal',400)
+        labels={'amberLight':'Warnlicht'} if key=='tow-service' else {'blueLight':'Blaulicht','siren':'Sirene'}
+        need(isinstance(signal,str) and signal in labels and type(enabled) is bool,'Ungültiges Einsatzsignal',400)
         # Assign rather than invert so a retried request stays idempotent.
         c[signal]=enabled
-        return ('Blaulicht' if signal=='blueLight' else 'Sirene')+(' eingeschaltet' if enabled else ' ausgeschaltet')
+        return labels[signal]+(' eingeschaltet' if enabled else ' ausgeschaltet')
     def manual_service_car(self,key,service,now):
         need(service is not None and service.station,'Einsatzfahrzeug nicht vorhanden')
         need(not getattr(service,'manualCar',None) and service.phase=='idle' and abs(service.speed)<.5 and
@@ -2225,7 +2240,7 @@ class Traffic:
         c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
         for k in ('eventTaxi','eventPassenger','eventDropoffD'):c.pop(k,None)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None,weatherGrip=self.adhesion)
-        if c.get('police'):c.update(blueLight=False,siren=False)
+        reset_signals(c)
         reset_motion(c,preserve_body=True)
         if c.get('serviceMachine'):
             self.cars[key]=c;service.manualCar=c;service.reason='player-driving';service.speed=0.
@@ -2243,10 +2258,10 @@ class Traffic:
         if c and c.get('passenger')==player:
             for k in ('passenger','taxiDropoffD','taxiDestination','taxiWait','taxiHailUntil'):c.pop(k,None)
         elif c and c['owner']==player:
-            if c.get('police'):c.update(blueLight=False,siren=False)
+            reset_signals(c)
             c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now);reset_motion(c,preserve_body=True)
         row['vehicle']=None;row.pop('vehicleRole',None)
-    def control(self,player,row,data,now):
+    def control(self,player,row,data,now,*,horn_edge=None):
         c=self.get(row)
         need(c is not None and c['owner']==player,'Fahrzeug nicht verfuegbar')
         seq=data.get('driveSeq')
@@ -2258,11 +2273,20 @@ class Traffic:
         value=data.get('drive',[0.,0.])
         need(isinstance(value,list) and len(value)==2 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in value),'Ungueltige Fahrzeugsteuerung',400)
         brake=data.get('handbrake',False);need(type(brake) is bool,'Ungueltige Fahrzeugbremse',400)
+        horn=data.get('horn',False);need(type(horn) is bool,'Ungültige Hupe',400)
         if c.get('constructionMachine'):
             arm=data.get('arm',[0,0,0]);action=data.get('bucketAction')
             need(isinstance(arm,list) and len(arm)==3 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in arm),'Ungueltige Baggersteuerung',400)
             need(action in (None,'dig','dump','interact'),'Ungueltige Schaufelaktion',400)
             c.update(armInput=arm[:],bucketAction=action)
+        # Keep a tap visible for one 10 Hz observer update, but do not
+        # restart the pulse on heartbeats or extend a held note on release.
+        if (horn or horn_edge is not None) and signal_powered(c):
+            if not c.get('hornHeld') or now-c['inputAt']>=.8:
+                c['hornPulseUntil']=(now if horn_edge is None else horn_edge)+.15
+            c['hornHeld']=horn
+        else:
+            c['hornHeld']=False
         c.update(input=[0.,0.] if c.get('sinkingAt') is not None else [clamp(x,-1.,1.) for x in value],inputAt=now,handbrake=brake)
         row.update(position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
         if seq is not None:row['driveSeq']=seq
@@ -2360,7 +2384,7 @@ class Traffic:
             if owner:c['weatherGrip']=self.adhesion
             if c['owner'] is not None and (not owner or owner.get('vehicle')!=c['id'] or owner['life']!=c['ownerLife']):
                 if owner and owner.get('vehicle')==c['id']:owner['vehicle']=None
-                if c.get('police'):c.update(blueLight=False,siren=False)
+                reset_signals(c)
                 c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,speed=0.,steer=0.,input=[0.,0.],brake=True,abandoned=now);reset_motion(c)
         self.sync_manual_services()
         # Fire deadlines use server time, not the capped movement step. Even

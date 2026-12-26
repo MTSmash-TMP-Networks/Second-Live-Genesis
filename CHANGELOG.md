@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.13
+
+- Give the tow truck flashing amber lights in both manual and automatic service. Reject blue lights and sirens on that vehicle, including stale controls from older clients.
+- Add a hold-to-sound horn to every drivable vehicle on X and touch. Use nine sound profiles, immediate driver feedback and spatial playback for nearby players. Keep ambulance and police sirens independent.
+- Carry the horn with steering input, preserve short taps across buffered updates and stop playback on release, exit, damage or lost input. Cover driver permissions, multiplayer snapshots, lighting, touch and Web Audio in regression tests.
+
 ## 0.16.12
 
 - Add a walk-in police station with automatic sliding doors, a furnished reception, a waiting area and two offices. Preserve existing player builds by checking the plot and alternatives during world setup.

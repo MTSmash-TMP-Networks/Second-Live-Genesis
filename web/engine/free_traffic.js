@@ -1929,10 +1929,14 @@ function materialBox(mesh,slot){
  }
  return b;
 }
+// Keep the lens tied to the vehicle model. A stale service snapshot must
+// never turn a recovery vehicle into an emergency vehicle.
+// Bypass filmic highlight desaturation on these small orange lenses.
+const TOW_LENS=0xa23d05,TOW_EMISSION=0xff4a03;
 export function attachServiceBeacons(model,metric,medical){
  model.updateWorldMatrix(true,true);
  const b=visibleModelBounds(model),s=b.getSize(new THREE.Vector3()),slots=[];
- const color=new THREE.Color(medical?0x187dff:0xff9a26);
+ const color=new THREE.Color(medical?0x187dff:TOW_EMISSION);
  model.traverseVisible(o=>{
   if(!o.isMesh||!o.geometry)return;
   const names=[];for(let n=o;n&&n!==model;n=n.parent)names.push(n.name||'');
@@ -1968,6 +1972,7 @@ export function attachServiceBeacons(model,metric,medical){
  for(const e of slots){
   const m=e.material.clone();originals.add(e.material);
   m.name='Native emergency light '+(m.name||'');m.emissive.copy(color);m.emissiveIntensity=.08;
+  if(!medical){m.color.setHex(TOW_LENS);m.toneMapped=false;}
   // A cloned slot avoids flashing other materials shared elsewhere in GLB.
   if(Array.isArray(e.mesh.material)){const a=e.mesh.material.slice();a[e.slot]=m;e.mesh.material=a;}
   else e.mesh.material=m;
@@ -1982,29 +1987,16 @@ export function attachServiceBeacons(model,metric,medical){
  if(!anchor)return {mode:'unavailable',materials:[],anchors:[]};
  // Only a verified roof surface can receive a new small fixture. No
  // absolute Y offset, no rear duplicate, and no hovering lightbar.
- const m=new THREE.MeshStandardMaterial({color,emissive:color,emissiveIntensity:.08,roughness:.32,metalness:.1});
+ const m=new THREE.MeshStandardMaterial({color:medical?color:TOW_LENS,toneMapped:medical,emissive:color,emissiveIntensity:.08,roughness:.32,metalness:.1});
  const h=.085,mesh=new THREE.Mesh(new RoundedBoxGeometry(anchor.width,h,.20,2,.03),m);
  mesh.name='Roof-mounted emergency light';mesh.position.set(anchor.position[0],anchor.position[1]+h/2-.003,anchor.position[2]);
  metric.add(mesh);
  return {mode:'roof',materials:[m],anchors:[anchor.position],fixture:mesh};
 }
 export function updateServiceBeacons(materials,row,medical,time){
- const manual=row.phase==='manual',blue=manual?!!row.blueLight:medical;
- const flashing=manual?blue:row.phase!=='idle';
+ const flashing=row.phase==='manual'?(medical?row.blueLight:row.amberLight):row.phase!=='idle';
  const intensity=(row.hp??100)<=0?0:flashing&&Math.sin(time*12)>0?3.5:.08;
- for(const material of materials){
-  if(!material)continue;
-  // Manual blue light uses the existing fitted lamp. Restore the tow
-  // truck's amber lens when switching off or handing it back to dispatch.
-  if(!medical&&!!material.userData.blueLens!==blue){
-   if(blue)material.userData.originalLens=material.color.clone();
-   if(blue)material.color.setHex(0x187dff);
-   else material.color.copy(material.userData.originalLens);
-   material.emissive.setHex(blue?0x187dff:0xff9a26);
-   material.userData.blueLens=blue;
-  }
-  material.emissiveIntensity=intensity;
- }
+ for(const material of materials)if(material)material.emissiveIntensity=intensity;
 }
 export class VehicleServiceView{
  constructor(scene,medical=false,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.medical=medical;this.station=null;this.stationKey=null;this.truck=null;this.motion=new VehicleMotion();this.row=null;this.owned=[];this.wheels=[];this.beacon=null;this.ramp=null;this.renderPose=null;this.wheelPhase=0;this.partMeshes=new Map();this.stationModels=new Map();this.stationMasks=new Map();this.stationSigns=new Map();this.assetRoots=new Set();this.modelStatus={};this.modelErrors={};this.retryModels=new Map();this.vehicleModel=null;this.stationRow=null;this.receivedAt=0;this.rescueCrew=[];this.interiorModules=new Map();this.interiorArchitecture=new Map();this.interiorArchitectureMeshes=new Set();this.interiorArchitectureCuts=null;this.interiorVisible=false;this.interiorLights=[];this.interiorLightAnchors=[];this.interiorLightingActive=false;this.interiorLightAt=-Infinity;}
@@ -2337,7 +2329,7 @@ export class VehicleServiceView{
    solid(ramp,deck,[0,0,1.10],[2.36,.10,2.20],coarseBox);ramp.visible=false;root.visible=false;return;
   }
   const m=(color,extra={})=>{const out=new THREE.MeshStandardMaterial({color,roughness:.49,...extra});this.owned.push(out);return out;};
-  const paint=m(0xe4b42b,{metalness:.25}),steel=m(0x535b60,{metalness:.57}),deck=m(0x333a3e,{metalness:.48}),glass=m(0x435f73,{roughness:.23,metalness:.28}),white=m(0xe9ecea),amber=m(0xff9826,{emissive:0xff9a26,emissiveIntensity:.3}),red=m(0x972d2b,{emissive:0xe32d19,emissiveIntensity:.24});
+  const paint=m(0xe4b42b,{metalness:.25}),steel=m(0x535b60,{metalness:.57}),deck=m(0x333a3e,{metalness:.48}),glass=m(0x435f73,{roughness:.23,metalness:.28}),white=m(0xe9ecea),amber=m(TOW_LENS,{emissive:TOW_EMISSION,toneMapped:false,emissiveIntensity:.08}),red=m(0x972d2b,{emissive:0xe32d19,emissiveIntensity:.24});
   this.beacon=amber;
   const body=(mat,p,s)=>solid(root,mat,p,s,coarseBox);
   body(steel,[0,.48,0],[2.12,.34,6.35]);

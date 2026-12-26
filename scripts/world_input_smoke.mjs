@@ -147,6 +147,19 @@ for(const edge of ['brake','release','release-turning','brake-coasting','blur','
  assert.equal(f.sent.filter(row=>row.action==='drive_input').length,2,'stale steering-only command is never replayed');
 }
 
+// A tap that ends behind an in-flight turn is coalesced once. The horn
+// never renews an old steering vector and cannot replay after a long stall.
+for(const delay of [220,800]){
+ const f=fixture({stallInputs:true});await f.step(0);
+ f.state.hornInput={};f.state.hornTapUntil=355;await f.step(5);
+ f.keys.add('KeyA');f.state.hornInput=null;await f.step(150);
+ await f.resolveInputs();await f.step(delay);
+ const last=f.sent.filter(row=>row.action==='drive_input').at(-1);
+ assert.equal(last.horn,delay<355);assert.deepEqual(last.drive,[1,-1]);
+ await f.resolveInputs();await f.step(delay+200);
+ assert.equal(f.sent.filter(row=>row.action==='drive_input').at(-1).horn,false);
+}
+
 // Passengers never command the driver. A new vehicle/lifetime uses a fresh
 // command even when the keys are identical; its globally monotonic sequence
 // cannot be confused with an in-flight reply for the previous vehicle.

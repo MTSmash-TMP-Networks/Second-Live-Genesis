@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.12 · Polizeiwache und Streifenwagen**
+**V0.16.13 · Oranges Warnlicht und Fahrzeughupen**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -14,6 +14,12 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
+## Neu in 0.16.13
+
+- **Abschleppwagen** – Mit **B** schaltest du das orange blinkende Warnlicht ein und aus. Auch der automatische Abschleppdienst blinkt orange. Der Abschleppwagen hat weder Blaulicht noch Sirene.
+- **Hupe** – Drücke am Steuer **X** oder tippe im Touch-Modus auf **Hupe**. Halte die Taste für einen längeren Ton gedrückt. Das funktioniert in allen fahrbaren Fahrzeugen, auch im Taxi und im Bagger. Je nach Fahrzeug klingt die Hupe anders. Mitfahrer hören sie im Fahrzeug, andere Spieler aus der Richtung des Fahrzeugs.
+- **Polizei und Krankenwagen** – **B** schaltet das Blaulicht, **N** die Sirene. Mit **X** kannst du auch bei laufender Sirene hupen.
+
 ## Neu in 0.16.12
 
 - **Polizeiwache** – Folge in der Free World dem blauen Schild mit dem **P**. Die Wache steht normalerweise gegenüber der Werkstatt an der Straße zum Hotel. Der Weg zwischen den Stellplätzen führt durch eine automatische Glastür zum Empfang, zum Wartebereich und zu zwei Büros. Als Taxigast kannst du mit **M → Polizeiwache → Zum Ziel fahren** den nächsten erreichbaren Halt auf der Taxiroute wählen.
@@ -25,8 +31,8 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 - **Taxi** – Als Fahrgast wählst du mit **M** das Ziel. Bei freier, trockener Strecke fährt das Taxi mit Fahrgast und Ziel bis zu **45 km/h**. Es fährt durchgehend aus dem Stellplatz, bremst vor Kurven und Ampeln und passt das Tempo an Verkehr, Regen und Schnee an. Die Kamera und die Fahrzeuge in der Nähe folgen demselben Zeitverlauf.
 - **Bagger** – Die Kettenglieder und die großen Räder laufen beim Vorwärts- und Rückwärtsfahren mit. Beim Drehen auf der Stelle laufen die beiden Ketten gegeneinander.
-- **Krankenwagen und Abschleppwagen** – Die Räder rollen entsprechend ihrem Radius und die Vorderräder lenken mit. Am Steuer schaltest du mit **B** das Blaulicht und mit **N** die Sirene unabhängig voneinander. Im Touch-Modus gibt es dafür zwei Tasten. **H** blendet die Hilfe wieder ein.
-- Die Schalter gelten nur für dein Fahrzeug. Andere Spieler sehen das Licht und hören die Sirene aus der Richtung des Fahrzeugs. Beim Aussteigen, bei Verbindungsverlust, Brand oder Zerstörung gehen die Signale aus. Der automatische Abschleppdienst behält sein gelbes Warnlicht.
+- **Krankenwagen und Abschleppwagen** – Die Räder rollen entsprechend ihrem Radius und die Vorderräder lenken mit. Die Signale am Steuer und die Touch-Tasten richten sich seit Version 0.16.13 nach dem Fahrzeugtyp. **H** blendet die Hilfe wieder ein.
+- Die Schalter gelten nur für dein Fahrzeug. Andere Spieler sehen das Licht und hören die Sirene aus der Richtung des Fahrzeugs. Beim Aussteigen, bei Verbindungsverlust, Brand oder Zerstörung gehen die Signale aus. Der automatische Abschleppdienst schaltet das Warnlicht selbst ein.
 - Die aktualisierte Variante des zweiten Wohnhauses wird beim Installieren wieder erkannt. Eingang, Stockwerke und die 14 Fenster bleiben benutzbar.
 
 ## Neu in 0.16.10
