@@ -284,10 +284,32 @@ def footprint(position,yaw,vehicle=None,size=None):
     if size is not None:w,l=size
     hull=vehicle.get('collisionShape',{}).get('hull') if vehicle else None
     if not hull:hull=((-w/2,-l/2),(w/2,-l/2),(w/2,l/2),(-w/2,l/2))
+    else:hull=tuple(map(tuple,hull))
+    return list(_project_outline(position[0],position[2],yaw,hull))
+
+@lru_cache(maxsize=512)
+def _project_outline(px,pz,yaw,hull):
+    # Static traffic and repeated bumper probes share exact world contours.
+    # Keep mutable input rows and the public result list outside the cache.
     c,s=math.cos(yaw),math.sin(yaw)
-    return [(position[0]+x*c+z*s,position[2]-x*s+z*c) for x,z in hull]
+    return tuple((px+x*c+z*s,pz-x*s+z*c) for x,z in hull)
 
 def planar_manifold(a,b):
+    # Collision detection, damage and pushing ask for the same contact.
+    # The complete transformed polygons include every change in the hull,
+    # orientation and position. Argument order determines the normal.
+    return _planar_manifold(tuple(map(tuple,a)),tuple(map(tuple,b)))
+
+def _planar_span(points,nx,nz):
+    lo=math.inf;hi=-math.inf
+    for x,z in points:
+        v=nx*x+nz*z
+        if v<lo:lo=v
+        if v>hi:hi=v
+    return lo,hi
+
+@lru_cache(maxsize=512)
+def _planar_manifold(a,b):
     # Separating-axis contact from the actual convex outlines. An empty
     # gap, however small, cannot transfer momentum. Return the shortest
     # translation out of the contacted body, including containment.
@@ -298,9 +320,9 @@ def planar_manifold(a,b):
             nx,nz=zz-z,x-xx;length=math.hypot(nx,nz)
             if length<1e-8:continue
             nx/=length;nz/=length
-            pa=[nx*u+nz*v for u,v in a];pb=[nx*u+nz*v for u,v in b]
-            left=max(pa)-min(pb);right=max(pb)-min(pa)
-            if min(left,right)<=1e-8:return None
+            amin,amax=_planar_span(a,nx,nz);bmin,bmax=_planar_span(b,nx,nz)
+            left=amax-bmin;right=bmax-amin
+            if left<=1e-8 or right<=1e-8:return None
             hit=(left,(-nx,-nz)) if left<right else (right,(nx,nz))
             if best is None or hit[0]<best[0]:best=hit
     return best

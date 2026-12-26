@@ -21,6 +21,36 @@ if(process.argv.includes('--fixtures')){
  console.log(`World sync Python/JS interoperability: ${frames.length} snapshots reconstructed exactly`);
 }else{
  {
+  const decoder=new WorldSyncDecoder(),view={revision:1,sceneEpoch:3};
+  const initial=decoder.apply({worldSync:1,seq:1,base:0,full:{...view,
+   scenery:[{id:'home',kind:'house',roomDoors:{A:{open:false}}},{id:'tree',kind:'tree',hp:100}],
+   sceneCollision:{epoch:3,buildings:[{id:'A',hp:100}]}}});
+  const door=decoder.apply({worldSync:1,seq:2,base:1,delta:{set:{revision:2,sceneEpoch:4},
+   objects:{sceneCollision:{set:{epoch:4}}},lists:{scenery:{key:'id',patch:[
+    ['home',{objects:{roomDoors:{objects:{A:{set:{open:true}}}}}}]
+   ]}}}},view);
+  assert.ok(door.geometryUpdate.scenery&&!door.scenery);
+  restoreWorldGeometry({...view,scenery:initial.scenery,collisionPacket:initial.sceneCollision},door);
+  assert.deepEqual(door.scenery,decoder.state.scenery);assert.deepEqual(door.doorUpdates,['home']);
+  assert.equal(door.scenery[1],initial.scenery[1]);assert.equal(initial.scenery[0].roomDoors.A.open,false);
+ }
+ {
+  const decoder=new WorldSyncDecoder(),rows=Array.from({length:256},(_,id)=>({id,hp:100}));
+  const full=decoder.apply({worldSync:1,seq:1,base:0,full:{rows,npcs:[{slot:-1,motionTrail:[[1,0,0,0,0,0],[2,0,0,0,0,0]]}]}});
+  const update=patch=>decoder.apply({worldSync:1,seq:decoder.sequence+1,base:decoder.sequence,delta:{lists:{rows:{key:'id',patch}}}});
+  const changed=update([[220,{set:{hp:0}}]]);
+  const restored=update([[220,{set:{hp:100}}]]);
+  assert.equal(full.rows[220].hp,100);assert.equal(changed.rows[220].hp,0);assert.equal(restored.rows[220].hp,100);
+  assert.equal(restored.rows[43],full.rows[43]);
+  for(const patch of [[[220,{set:{id:5}}]],[[999,{}]],[[1,{}],[1,{}]]]){
+   assert.throws(()=>update(patch),error=>error.resync);
+  }
+  for(const change of [{trail:[-1,[]]},{trail:[0,[[1,2]]]},{trail:[3,[]]},{trail:[0,[]],set:{motionTrail:[]}}]){
+   assert.throws(()=>decoder.apply({worldSync:1,seq:4,base:3,delta:{lists:{npcs:{key:'slot',patch:[[-1,change]]}}}}),error=>error.resync);
+   assert.equal(decoder.sequence,3);
+  }
+ }
+ {
   const client=new WorldSyncDecoder(),view={revision:1,sceneEpoch:2};
   const initial=client.apply({worldSync:1,seq:1,base:0,full:{...view,
    scenery:[{id:'oak',kind:'tree',hp:100},{id:'house',hp:100}],villageRoads:[],

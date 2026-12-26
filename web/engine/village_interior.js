@@ -222,6 +222,12 @@ export function disposeHospitalModule(root){
  root.clear();root.removeFromParent();
 }
 function releaseInterior(root){
+ if(root.houseTemplate){
+  const {cache,key}=root.houseTemplate;
+  root.removeFromParent();
+  if(--root.houseTemplate.instances)return;
+  cache.delete(key);
+ }
  if(!root.userData.nativeInterior)root.traverse(o=>{if(o.isMesh)o.geometry.dispose();if(o.isPointLight)o.dispose?.();});
  root.removeFromParent();
 }
@@ -250,15 +256,39 @@ export function interiorMaterials(){
   screen:m(0x17232c,.34),paper:m(0xf4e9d5,.95),red:m(0xb74d42),yellow:m(0xe1b452),orange:m(0xd48a3e),white:m(0xf3f0e7,.56),
   brown:m(0x69523c),glass:m(0x50757b,.32),shade:m(0xf1dfb9,.77,null,{emissive:0xffdb9a,emissiveIntensity:.38})};
 }
-function maker(root,mats){
+// Bake the existing wood, weave and plain finishes into a single draw per
+// destructible home prop. The two copies of each house share the meshes.
+const homeMaterials=new WeakMap();
+function homeFinish(mats){
+ if(homeMaterials.has(mats))return homeMaterials.get(mats);
+ const wood=mats.wood.map.image,fabric=mats.teal.map.image;
+ const pixels=new Uint8Array(wood.data.length*3);
+ pixels.set(wood.data);pixels.set(fabric.data,wood.data.length);pixels.fill(255,2*wood.data.length);
+ const map=new THREE.DataTexture(pixels,wood.width,wood.height*3);
+ map.colorSpace=THREE.SRGBColorSpace;map.magFilter=THREE.LinearFilter;
+ map.minFilter=THREE.LinearMipmapLinearFilter;map.generateMipmaps=true;map.needsUpdate=true;
+ const home={material:new THREE.MeshStandardMaterial({map,vertexColors:true,roughness:.82}),templates:new Map()};
+ homeMaterials.set(mats,home);return home;
+}
+function maker(root,mats,home){
  const groups=new Map(),dummy=new THREE.Object3D();
  function add(geo,p,s,mat,ry=0,rz=0){
   dummy.position.set(...p);dummy.scale.set(...s);dummy.rotation.set(0,ry,rz);dummy.updateMatrix();
   const g=geo.index?geo.toNonIndexed():geo;g.applyMatrix4(dummy.matrix);
   if(g!==geo)geo.dispose();
-  const m=mats[mat]||mats.wood;if(!groups.has(m))groups.set(m,[]);groups.get(m).push(g);
+  let m=mats[mat]||mats.wood;
+  if(home){
+   const uv=g.attributes.uv,tint=new THREE.Float32BufferAttribute(new Float32Array(uv.count*3),3);
+   const strip=m.map===mats.wood.map?0:m.map===mats.teal.map?1:2;
+   for(let i=0;i<uv.count;i++){
+    tint.setXYZ(i,m.color.r,m.color.g,m.color.b);
+    uv.setY(i,(strip+.04+.92*uv.getY(i))/3);
+   }
+   g.setAttribute('color',tint);m=home.material;
+  }
+  if(!groups.has(m))groups.set(m,[]);groups.get(m).push(g);
  }
- const box=(p,s,m,soft=false,ry=0)=>add(soft?new RoundedBoxGeometry(1,1,1,2,.08):new THREE.BoxGeometry(1,1,1),p,s,m,ry);
+ const box=(p,s,m,soft=false,ry=0,rz=0)=>add(soft?new RoundedBoxGeometry(1,1,1,home?1:2,typeof soft==='number'?soft:.08):new THREE.BoxGeometry(1,1,1),p,s,m,ry,rz);
  const cyl=(p,s,m,top=1,bottom=1)=>add(new THREE.CylinderGeometry(top/2,bottom/2,1,16),p,s,m);
  const ball=(p,s,m,rz=0)=>add(new THREE.SphereGeometry(.5,12,8),p,s,m,0,rz);
  function finish(){
@@ -266,7 +296,7 @@ function maker(root,mats){
    const merged=mergeGeometries(geos,false);
    for(const geo of geos)geo.dispose();
    if(!merged)throw new Error('Village furniture geometry merge failed');
-   const mesh=new THREE.Mesh(merged,m);mesh.castShadow=true;mesh.receiveShadow=true;root.add(mesh);
+   const mesh=new THREE.Mesh(merged,m);mesh.castShadow=!home;mesh.receiveShadow=true;root.add(mesh);
   }
  }
  return {box,cyl,ball,finish};
@@ -275,17 +305,38 @@ export function makeInteriorProp(item,mats){
  const root=new THREE.Group(),[p,s]=item.bounds,[d,h,w]=s;
  root.name=item.type+' '+item.index;root.position.set(p[0]+d/2,p[1],p[2]+w/2);
  root.rotation.y=(item.side===1?Math.PI:0)+(item.flip?Math.PI:0);
- const {box,cyl,ball,finish}=maker(root,mats),accent=item.theme==='cafe'?'rust':item.index%2?'blue':'teal';
+ const home=item.houseRoom!=null?homeFinish(mats):null;
+ const accent=item.theme==='cafe'?'rust':item.index%2?'blue':'teal';
+ const key=home&&[item.type,d,h,w,accent].join(':');
+ const cached=home?.templates.get(key);
+ if(cached){
+  root.add(cached.mesh.clone(false));root.houseTemplate=cached;cached.instances++;
+  return root;
+ }
+ const {box,cyl,ball,finish}=maker(root,mats,home);
  const legs=(top,dx=d,dz=w,mat='darkWood')=>{for(const x of [-1,1])for(const z of [-1,1])box([x*(dx/2-.07),top/2,z*(dz/2-.07)],[.055,top,.055],mat);};
  const cup=(x,y,z)=>{cyl([x,y+.048,z],[.085,.096,.085],'white',1,.76);cyl([x,y+.099,z],[.065,.009,.065],'brown');};
+ const succulent=(x,y,z)=>{
+  cyl([x,y+.055,z],[.14,.11,.14],'pot',1,.74);
+  cyl([x,y+.112,z],[.12,.01,.12],'soil');
+  for(let i=0;i<5;i++){
+   const a=i*2.4;
+   ball([x+.043*Math.cos(a),y+.15+i*.009,z+.043*Math.sin(a)],[.061,.125,.061],i%2?'leaf':'green',-.52*Math.cos(a));
+  }
+ };
  const books=(x,y,z,width,count=7)=>{for(let j=0;j<count;j++){const thick=width/count*.8,bh=.15+(j%3)*.045;box([x,y+bh/2,z-width/2+(j+.5)*width/count],[.19,bh,thick],['blue','red','cream','green','brown','yellow'][j%6]);}};
  const cabinet=(height,mat='wood')=>{box([0,height/2,0],[d*.98,height,w*.98],mat);box([0,height-.025,0],[d,.05,w],'lightWood');};
  switch(item.type){
  case 'sofa':
   legs(.13);box([0,.23,0],[d,.23,w],'darkWood',true);box([d*.35,.58,0],[d*.24,.64,w*.95],accent,true);
   for(const z of [-1,1])box([0,.48,z*w*.435],[d*.98,.42,w*.13],accent,true);
-  for(let j=0;j<3;j++){const z=(j-1)*w*.265;box([-d*.10,.43,z],[d*.62,.18,w*.25],accent,true);box([d*.18,.69,z],[d*.20,.38,w*.25],accent,true);}
-  box([d*.01,.60,-w*.29],[.22,.28,.28],'linen',true,.18);box([d*.01,.60,w*.30],[.23,.27,.27],'rust',true,-.12);break;
+  for(let j=0;j<3;j++){
+   const z=(j-1)*w*.265;
+   box([-d*.10,.43,z],[d*.62,.18,w*.26],accent,.17);
+   box([d*.18,.70,z],[d*.20,.42,w*.26],accent,.20,0,-.17);
+  }
+  box([-.04,.67,-w*.29],[.17,.34,.33],'linen',.28,.32,-.35);
+  box([-.055,.66,w*.30],[.16,.33,.32],'rust',.28,-.38,-.29);break;
  case 'coffee':
   legs(h-.07);box([0,h-.035,0],[d,.07,w],'lightWood',true);box([.06,h+.02,.16],[.20,.04,.28],'blue');box([.06,h+.045,.16],[.18,.01,.25],'paper');cup(-.12,h,-.23);break;
  case 'media':
@@ -293,9 +344,24 @@ export function makeInteriorProp(item,mats){
  case 'bed':
   legs(.16);box([0,.26,0],[d,.21,w],'wood',true);box([d*.45,.48,0],[d*.10,.80,w],'lightWood',true);box([-d*.04,.43,0],[d*.89,.22,w*.94],'linen',true);
   box([-d*.23,.56,0],[d*.54,.13,w*.99],accent,true);
-  for(const z of [-1,1])box([d*.28,.60,z*w*.23],[d*.25,.13,w*.42],'white',true);break;
+  box([-d*.30,.63,0],[d*.17,.025,w*.94],'linen',true);
+  for(const z of [-1,1])box([d*.28,.608,z*w*.23],[d*.25,.16,w*.43],'white',.24,0,-.13);break;
  case 'dresser':
   cabinet(h);for(let j=0;j<3;j++){const y=(j+.5)*h/3;box([-d*.49,y,0],[.045,h*.29,w*.89],'lightWood');box([-d*.53,y,0],[.05,.035,.21],'metal',true);}break;
+ case 'desk':
+  legs(.73);box([0,.76,0],[d,.06,w],'lightWood',true);
+  box([.13,.81,0],[.20,.04,.30],'black');box([.14,.90,0],[.04,.18,.06],'metal');
+  box([.14,1.05,0],[.05,.34,.57],'black',true);box([.112,1.05,0],[.012,.29,.52],'screen');
+  box([-.13,.805,0],[.15,.03,.43],'metal',true);cup(-.09,.79,w*.34);succulent(.12,.79,-w*.38);break;
+ case 'basin':
+  cabinet(.78,'wood');box([-d*.49,.44,0],[.035,.62,w*.90],'lightWood');
+  box([-d*.53,.66,0],[.04,.025,.22],'chrome');
+  box([0,.83,0],[d,.11,w],'white',true);box([-.03,.89,0],[d*.63,.025,w*.73],'chrome',true);
+  cyl([d*.36,.965,0],[.037,.19,.037],'chrome');box([.12,1.05,0],[.16,.037,.036],'chrome',true);break;
+ case 'toilet':
+  cyl([-.01,.16,0],[.33,.32,.26],'white',1,.83);
+  ball([-.065,.32,0],[.43,.25,.38],'white');cyl([-.065,.439,0],[.42,.04,.38],'cream');
+  box([.197,.48,0],[.155,.63,.40],'white',true);cyl([.19,.8,0],[.055,.009,.055],'chrome');break;
  case 'kitchen':
   cabinet(.86,'cream');box([0,.89,0],[d,.09,w],'darkWood');for(let j=0;j<3;j++){const z=(j-1)*w/3;box([-d*.49,.44,z],[.035,.72,w*.30],'wood');box([-d*.53,.68,z],[.055,.028,.16],'chrome');}
   box([.03,.943,-w*.29],[d*.72,.015,w*.30],'chrome');box([.03,.954,-w*.29],[d*.52,.012,w*.22],'metal');cyl([d*.25,1.01,-w*.29],[.033,.14,.033],'chrome');
@@ -354,6 +420,10 @@ export function makeInteriorProp(item,mats){
   const scale=new THREE.Vector3(Math.min(1,d/Math.max(.001,size.x)),Math.min(1,h/Math.max(.001,size.y)),Math.min(1,w/Math.max(.001,size.z)));
   for(const mesh of root.children)if(mesh.isMesh){mesh.scale.copy(scale);mesh.position.set(-c.x*scale.x,-actual.min.y*scale.y,-c.z*scale.z);}
  }
+ if(home){
+  root.houseTemplate={cache:home.templates,key,instances:1,mesh:root.children[0]};
+  home.templates.set(key,root.houseTemplate);
+ }
  if(item.type==='lamp'){
   const light=new THREE.PointLight(0xffe6c2,0,8.5,2);light.position.set(0,h-.26,0);light.visible=false;light.castShadow=false;root.add(light);root.userData.interiorLight=light;
  }
@@ -390,7 +460,7 @@ export class VillageInterior{
     if(item.nativeNode)continue; // already included in the original GLB
    const id=row.id+':'+item.index;wanted.add(id);
    let e=this.entries.get(id);
-   const layout=JSON.stringify([item.type,item.bounds,item.side,item.flip,item.theme,item.asset,item.hash,item.yaw]);
+   const layout=JSON.stringify([item.type,item.bounds,item.side,item.flip,item.theme,item.asset,item.hash,item.yaw,item.houseRoom]);
    if(e&&e.layout!==layout){releaseInterior(e.root);this.entries.delete(id);e=null;}
    if(!e){const root=item.asset?createOriginalInterior(item):makeInteriorProp(item,this.materials);this.root.add(root);e={root,item,layout};this.entries.set(id,e);}
    e.intact=(row.damage?.[item.index]||0)<4;e.root.visible=e.intact&&e.inRange!==false;
@@ -418,6 +488,12 @@ export class VillageInterior{
  get(id){return this.entries.get(id);}
  setNight(night,player,radius=Infinity,maxLights=4){
   const lights=[];for(const e of this.entries.values()){
+   if(e.item.houseRoom!=null){
+    const p=e.root.position,dx=p.x-player.x,dz=p.z-player.z,limit=Math.min(radius,10)+(e.inRange?2:0);
+    e.inRange=dx*dx+dz*dz<limit*limit&&Math.abs((player.y??0)-p.y)<2.6;
+    e.root.visible=e.intact&&e.inRange;
+    continue;
+   }
    const distance=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z);
    e.inRange=distance<radius+(e.inRange?4:0);e.root.visible=e.intact&&e.inRange;
    const light=e.root.userData.interiorLight;if(!light)continue;

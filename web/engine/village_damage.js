@@ -119,10 +119,13 @@ export function nativeInteriorColliders(row){
  if(!row.door||![-1,1].includes(row.door.side))throw Error('Missing native interior orientation '+row.id);
  const [b,s]=row.bounds,cx=b[0]+s[0]/2,cz=b[2]+s[2]/2,side=row.door.side;
  return (row.fit?.nativeObstacles||[]).map((part,i)=>{
+  const id=row.id+':native-interior:'+i;
+  if(row.roomDoors?.[id])return row.roomDoors[id];
+  if(row.roomDoors&&part.node.endsWith('_Lever'))return null;
   const [lo,sz]=part.bounds,[x,y,z]=lo.map((v,j)=>v+sz[j]/2);
   const center=[cx+side*z,b[1]+y,cz-side*x],size=[sz[2],sz[1],sz[0]];
-  return {id:row.id+':native-interior:'+i,building:row.id,kind:'building-solid',nativeInterior:true,node:part.node,hp:100,bounds:[center.map((v,j)=>v-size[j]/2),size]};
- });
+  return {id,building:row.id,kind:'building-solid',nativeInterior:true,node:part.node,hp:100,bounds:[center.map((v,j)=>v-size[j]/2),size]};
+ }).filter(Boolean);
 }
 export function nativeWalkColliders(row){
  const p=row.fit?.nativeWalk;if(!p)return [];

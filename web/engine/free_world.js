@@ -87,12 +87,14 @@ export function validSceneIndex(packet,count){
  if(!packet||packet.version!==1||packet.cellSize!==8||packet.count!==count||
     !Number.isSafeInteger(packet.epoch)||!Array.isArray(packet.buildings)||
     !packet.cells||typeof packet.cells!=='object'||Array.isArray(packet.cells))return false;
- const seen=new Set();
+ if(!Number.isSafeInteger(count)||count<0)return false;
+ const seen=new Uint8Array(count);
+ let total=0;
  for(const [key,indices] of Object.entries(packet.cells)){
   if(!/^-?\d+:-?\d+$/.test(key)||!Array.isArray(indices))return false;
-  for(const i of indices){if(!Number.isInteger(i)||i<0||i>=count)return false;seen.add(i);}
+  for(const i of indices){if(!Number.isInteger(i)||i<0||i>=count)return false;if(!seen[i]){seen[i]=1;total++;}}
  }
- return seen.size===count;
+ return total===count;
 }
 // Slots in a validated grid are blocks, then trunks, then building parts.
 // Retain the trunk object for rain queries even when the tree is a stump.

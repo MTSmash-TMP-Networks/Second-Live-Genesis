@@ -24,19 +24,26 @@ function copy(value,depth=0){
 function keysOnly(value,allowed){
  if(!object(value)||Object.keys(value).some(key=>!allowed.includes(key)))invalid('invalid patch shape');
 }
-function indexed(rows,key){
+function indexed(rows,key,positions=false){
  if(!Array.isArray(rows))invalid('list target is absent');
  const result=new Map();
  for(const row of rows){
   if(!object(row)||!own(row,key)||!identity(row[key])||result.has(row[key]))invalid('invalid entity identity');
-  result.set(row[key],row);
+  result.set(row[key],positions?result.size:row);
  }
  return result;
 }
+// A geometry-only patch keeps every entity ID and slot. The decoder and
+// the rendering thread each own immutable baselines, possibly of different
+// ages. Share only the position map, never mutable rows across those lists.
+const stableSlots=new WeakMap();
 function listPatch(before,patch,depth){
  keysOnly(patch,['key','set','patch','remove','order']);
  if(patch.key!=='id'&&patch.key!=='slot')invalid('invalid entity key');
- const rows=indexed(before,patch.key),touched=new Set();
+ const sparse=Array.isArray(before)&&before.length>=128&&patch.key==='id'&&own(patch,'patch')&&
+  !own(patch,'order')&&!own(patch,'set')&&!own(patch,'remove');
+ const rows=sparse?stableSlots.get(before)||indexed(before,patch.key,true):indexed(before,patch.key);
+ const touched=new Set(),updated=sparse?before.slice():null;
  const touch=id=>{if(!identity(id)||touched.has(id))invalid('duplicate entity operation');touched.add(id);};
  if(own(patch,'remove')){
   if(!Array.isArray(patch.remove))invalid('invalid entity removals');
@@ -47,9 +54,11 @@ function listPatch(before,patch,depth){
   for(const pair of patch.patch){
    if(!Array.isArray(pair)||pair.length!==2)invalid('invalid entity update');
    const [id,delta]=pair;touch(id);if(!rows.has(id))invalid('missing updated entity');
-   const row=objectPatch(rows.get(id),delta,depth+1);
-   if(row[patch.key]!==id)invalid('entity identity changed');rows.set(id,row);
+   const target=rows.get(id),row=objectPatch(sparse?before[target]:target,delta,depth+1);
+   if(row[patch.key]!==id)invalid('entity identity changed');
+   if(sparse)updated[target]=row;else rows.set(id,row);
   }
+  if(sparse){stableSlots.set(updated,rows);return updated;}
  }
  if(own(patch,'set')){
   if(!Array.isArray(patch.set))invalid('invalid entity additions');
@@ -70,9 +79,19 @@ function listPatch(before,patch,depth){
 function objectPatch(before,patch,depth=0){
  if(depth>64)invalid('patch nesting exceeds limit');
  if(!object(before))invalid('object target is absent');
- keysOnly(patch,['set','remove','objects','lists']);
+ keysOnly(patch,['set','remove','objects','lists','trail']);
  const result={...before},touched=new Set();
  const touch=key=>{if(typeof key!=='string'||touched.has(key))invalid('duplicate field operation');touched.add(key);};
+ if(own(patch,'trail')){
+  touch('motionTrail');
+  if(!Array.isArray(patch.trail)||patch.trail.length!==2)invalid('invalid motion update');
+  const [drop,added]=patch.trail,old=before.motionTrail;
+  if(!Array.isArray(old)||old.length>32||!Number.isInteger(drop)||drop<0||drop>old.length-2||
+     !Array.isArray(added)||old.length-drop+added.length>32)invalid('invalid motion window');
+  const next=old.slice(drop).concat(added);
+  if(!next.every(row=>Array.isArray(row)&&row.length===6&&row.every(Number.isFinite)))invalid('invalid motion sample');
+  result.motionTrail=old.slice(drop).concat(copy(added,depth+1));
+ }
  if(own(patch,'remove')){
   if(!Array.isArray(patch.remove))invalid('invalid field removals');
   for(const key of patch.remove){touch(key);if(!own(result,key))invalid('missing removed field');delete result[key];}
@@ -124,6 +143,10 @@ export function restoreWorldGeometry(view,snapshot){
  if(view?.revision!==patch.revision||view.collisionPacket?.epoch!==patch.sceneEpoch)invalid('geometry baseline changed');
  if(patch.sceneCollision)snapshot.sceneCollision=objectPatch(view.collisionPacket,patch.sceneCollision);
  if(patch.hospital)snapshot.hospital=objectPatch(view.hospital,patch.hospital);
+ if(patch.scenery){
+  snapshot.scenery=listPatch(view.scenery,patch.scenery,1);
+  snapshot.doorUpdates=patch.scenery.patch.map(([id])=>id);
+ }
  delete snapshot.geometryUpdate;
 }
 
@@ -157,6 +180,16 @@ export class WorldSyncDecoder{
   const snapshot={...state};
   if(!full)for(const key of WORLD_SYNC_SPARSE_FIELDS)if(!changed.has(key))delete snapshot[key];
   if(aligned){
+   // A moving door must not clone the construction site and every house
+   // profile onto the main thread. Mixed edits use the complete snapshot.
+   const scenery=envelope.delta.lists?.scenery;
+   if(scenery?.key==='id'&&scenery.patch?.length&&Object.keys(scenery).length===2&&
+      !changed.has('villageRoads')&&scenery.patch.every(([id,change])=>
+       Object.keys(change).length===1&&change.objects&&Object.keys(change.objects).every(k=>k==='door'||k==='roomDoors')&&
+       state.scenery.some(row=>row.id===id&&(row.kind==='house'||row.kind==='shop')))){
+    snapshot.geometryUpdate={revision:view.revision,sceneEpoch:view.sceneEpoch,scenery};
+    delete snapshot.scenery;
+   }
    for(const key of ['sceneCollision','hospital']){
     const patch=envelope.delta.objects?.[key];
     if(!patch)continue;

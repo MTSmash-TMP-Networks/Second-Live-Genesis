@@ -1,5 +1,6 @@
 """Bounded fictional recovery service and roadside fuel station."""
 import heapq
+from itertools import chain
 import math
 import time
 from service_damage import init_service_health, service_health, station_ready
@@ -153,19 +154,27 @@ def choose_taxi_parking(world,station,occupied):
 
 class RecoveryGrid:
     """Lazy, incremental A* with bounded work per server poll."""
-    def __init__(self,world,parts,width=2.5,length=6.6,height=2.65):
+    def __init__(self,world,parts,width=2.5,length=6.6,height=2.65,*,extra=()):
         self.terrain=world.terrain;self.blocked=set();self.cache={};self.edges={};self.bins={}
         self.width=width;self.length=length;self.height=height;self.margin=min(MARGIN,width/2+.05)
         from village_structure import prism_overlap
+        from free_traffic import SolidIndex
         self.overlap=prism_overlap
+        # A service vehicle needs a route through a small part of the world.
+        # Keep the existing spatial index and bin only the parked vehicles.
+        # Requests running in the worker still accept a standalone row list.
+        self.static=parts if isinstance(parts,SolidIndex) else None
+        self.live=getattr(world,'_simulation_active',False)
+        self.static_bins={}
+        self.extent=math.hypot(width,length)/2+.2
         # A six-storey building can have thousands of parts covering the
         # same road grid cell. The immutable heightfield is identical for
         # every part at that cell, so sample it only once during construction.
         ground={}
-        for part in parts:
+        for part in (extra if self.static is not None else chain(parts,extra)):
             b,s=part['bounds']
             # Keep exact obstacle geometry for directional segment checks.
-            extent=math.hypot(width,length)/2+.2
+            extent=self.extent
             for i in range(math.floor((b[0]-extent)/SPATIAL_BIN),math.floor((b[0]+s[0]+extent)/SPATIAL_BIN)+1):
                 for j in range(math.floor((b[2]-extent)/SPATIAL_BIN),math.floor((b[2]+s[2]+extent)/SPATIAL_BIN)+1):
                     self.bins.setdefault((i,j),[]).append(part)
@@ -176,6 +185,20 @@ class RecoveryGrid:
                     if cell not in ground:ground[cell]=self.terrain.height(i*CELL,j*CELL)
                     y=ground[cell]
                     if b[1]+s[1]>y+.205 and b[1]<y+.205+height:self.blocked.add((i,j))
+    def static_parts(self,x,y,z):
+        # Cache only the cells touched by A*. Include the complete rotated
+        # chassis at both extremes of each elevation band. Order and exact
+        # prism checks are preserved, even at grid and storey boundaries.
+        from free_traffic import nearby_collision_volume
+        i,j,k=math.floor(x/SPATIAL_BIN),math.floor(z/SPATIAL_BIN),math.floor(y/4.)
+        key=(i,j,k)
+        rows=self.static_bins.get(key)
+        if rows is None:
+            r=self.extent;span=SPATIAL_BIN+2*r
+            rows=nearby_collision_volume(self.static,[i*SPATIAL_BIN-r,k*4.,j*SPATIAL_BIN-r],
+                                         [span,4.+self.height,span],.001)
+            self.static_bins[key]=rows
+        return rows
     def point(self,n):
         x,z=n[0]*CELL,n[1]*CELL
         return [x,self.terrain.height(x,z)+.085,z]
@@ -184,6 +207,14 @@ class RecoveryGrid:
         i,j=n
         if n in self.blocked or max(abs(i),abs(j))>48:return False
         x,z=i*CELL,j*CELL;y=self.terrain.height(x,z)
+        if self.static is not None:
+            for part in self.static_parts(x,y+.205,z):
+                b,s=part['bounds']
+                if (b[0]-self.margin<=x<=b[0]+s[0]+self.margin and
+                    b[2]-self.margin<=z<=b[2]+s[2]+self.margin and
+                    b[1]+s[1]>y+.205 and b[1]<y+.205+self.height):
+                    self.blocked.add(n)
+                    return False
         good=self.terrain.water(x,z)<=y+.04
         if good:
             for a,b in ((2,0),(-2,0),(0,2),(0,-2)):
@@ -199,7 +230,9 @@ class RecoveryGrid:
         # Most candidates in a hospital bin are on other storeys or outside
         # this hull. Cheap enclosing-box rejection before exact prism SAT.
         ax,ay,az=box;ex,ey,ez=ax+width,ay+self.height,az+length
-        for o in self.bins.get((math.floor(x/SPATIAL_BIN),math.floor(z/SPATIAL_BIN)),()):
+        nearby=self.bins.get((math.floor(x/SPATIAL_BIN),math.floor(z/SPATIAL_BIN)),())
+        if self.static is not None:nearby=chain(nearby,self.static_parts(x,ay,z))
+        for o in nearby:
             (bx,by,bz),(sx,sy,sz)=o['bounds']
             if ex<=bx or ey<=by or ez<=bz or ax>=bx+sx or ay>=by+sy or az>=bz+sz:continue
             if self.overlap(box,size,o):return False
@@ -241,6 +274,7 @@ class RecoverySearch:
         return min(math.hypot(n[0]-g[0],n[1]-g[1]) for g in self.goals)
     def advance(self,budget=100,*,time_budget=None):
         if self.done:return
+        if time_budget is None and getattr(self.grid,'live',False):time_budget=.004
         deadline=None if time_budget is None else time.perf_counter()+time_budget
         for i in range(budget):
             # Leave the queue intact and resume next tick. Never discard an
@@ -300,24 +334,23 @@ class TowService:
                     self.station.get('taxiParking') and overlap_box(b,s,*self.station['taxiParking']['bounds'])))
     def start_plan(self,world,destination,now,phase):
         self.phase=phase;self.search=None;self.path=[];self.speed=0.;self.blockedFor=0.;self.reason='planning'
-        parts=list(world.solid_rows())
-        from free_traffic import car_bounds
+        parts=self.traffic.static(world)
+        from free_traffic import car_bounds,nearby_collision_volume
         parked=[{'bounds':car_bounds(c['position'],c['yaw'],c)} for c in self.traffic.cars.values()
                 if c['id']!=self.target and not c.get('towed') and abs(c['speed'])<.2 and
                 (not c.get('npc') or c.get('parked') or c['hp']<=0 or self.attempts>0)]
         # The wreck is an obstacle for driving, but not for its own winch corridor.
-        obstacles=parts+parked
+        obstacles=parked[:]
         medical=getattr(self.traffic,'medical',None)
         if medical and medical.station:obstacles.append({'bounds':medical.bounds()})
         if phase=='pickup' and self.target in self.traffic.cars:
             wreck=self.traffic.cars[self.target];obstacles=obstacles+[{'bounds':car_bounds(wreck['position'],wreck['yaw'])}]
-        grid=RecoveryGrid(world,obstacles)
+        grid=RecoveryGrid(world,parts,extra=obstacles)
         if phase=='pickup':
             from free_traffic import vehicle_solid_intersects
             wreck=self.traffic.cars.get(self.target)
             if not wreck:return
             goals=[]
-            nearby=[o for o in parts+parked if all(o['bounds'][0][i]-13.<=destination[i]<=o['bounds'][0][i]+o['bounds'][1][i]+13. for i in (0,2))]
             for n in grid.nodes(destination,4):
                 p=grid.point(n);distance=math.hypot(p[0]-destination[0],p[2]-destination[2])
                 if not 5.8<=distance<=10.5:continue
@@ -325,7 +358,8 @@ class TowService:
                 # The winch's short fictional transfer must have an open
                 # approach; a wreck inside an inaccessible room waits.
                 samples=[[destination[k]+(p[k]-destination[k])*t for k in range(3)] for t in (.20,.4,.6,.8)]
-                if any(vehicle_solid_intersects(q,yaw,o) for o in nearby for q in samples):continue
+                if any(vehicle_solid_intersects(q,yaw,o) for q in samples
+                       for o in chain(parked,nearby_collision_volume(parts,*car_bounds(q,yaw),.001))):continue
                 if not grid.clear(p,yaw):continue
                 if not self.dynamic_clear(world,p,yaw,None,parts):continue
                 goals.append(n)
@@ -335,12 +369,12 @@ class TowService:
                 goals=[n for n in goals if grid.clear(grid.point(n),math.pi/2)]
         self.search=grid.plan(self.position,goals);self.revision=world.revision
     def dynamic_clear(self,world,p,yaw,ignore=None,parts=None,walkers=True,body=None):
-        from free_traffic import car_bounds,nearby_solids
+        from free_traffic import car_bounds,nearby_collision_volume
         shape={**self.collision_shape,**(self.bodyState if body is None else body)}
         b,s=car_bounds(p,yaw,shape)
         if max(abs(p[0]),abs(p[2]))>146. or self.traffic.terrain.water(p[0],p[2])>p[1]+.05:return False
         from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects
-        for part in nearby_solids(world.solid_rows() if parts is None else parts,b,s,.001):
+        for part in nearby_collision_volume(world.solid_rows() if parts is None else parts,b,s,.001):
             if vehicle_solid_intersects(p,yaw,part,shape):return False
         if service_contact(shape,p,yaw,getattr(self.traffic,'medical',None)):return False
         for c in self.traffic.cars.values():
@@ -378,15 +412,14 @@ class TowService:
         clear_body(c)
         c.update(position=self.bed(),yaw=self.yaw,pitch=self.bodyState.get('pitch',0.),roll=self.bodyState.get('roll',0.),speed=self.speed,towed=True,serviceState='towing')
     def load_clear(self,world,c,yaw,parts):
-        from free_traffic import local_point,car_bounds,vehicle_solid_intersects
+        from free_traffic import local_point,car_bounds,vehicle_solid_intersects,nearby_collision_volume
         to=local_point(self.position,yaw,0,1.12);to[1]=self.position[1]+.86
         origin=c['position']
-        nearby=[o for o in parts if all(o['bounds'][0][i]-13<=origin[i]<=o['bounds'][0][i]+o['bounds'][1][i]+13 for i in (0,2))]
         for t in (0.,.20,.40,.60,.80,1.):
             p=[a+(b-a)*t for a,b in zip(origin,to)];p[1]+=math.sin(math.pi*t)*.35
             a=c['yaw']+math.remainder(yaw-c['yaw'],2*math.pi)*t
-            if any(vehicle_solid_intersects(p,a,o) for o in nearby):return False
             box=car_bounds(p,a)
+            if any(vehicle_solid_intersects(p,a,o) for o in nearby_collision_volume(parts,*box,.001)):return False
             if any(o is not c and not o.get('towed') and overlap_box(*box,*car_bounds(o['position'],o['yaw'],o)) for o in self.traffic.cars.values()):return False
             if any(not r.get('vehicle') and r.get('hp',100)>0 and overlap_box(*box,*world.body_box(r['position'])) for r in [*world.players.values(),*world.village.npcs]):return False
         return True
@@ -396,9 +429,12 @@ class TowService:
         from free_traffic import car_bounds,recovery_at
         bay=self.station['bay'];drop=self.station['drop']
         lane=([drop[0]-2.,bay[1],bay[2]-3.2],[bay[0]-drop[0]+5.,3.,6.4])
+        center=[lane[0][i]+lane[1][i]/2 for i in range(3)]
         blocked=[]
-        for c in self.traffic.cars.values():
-            if not c.get('towed') and overlap_box(*car_bounds(c['position'],c['yaw'],c),*lane):blocked.append(c)
+        # Idle dispatch runs every tick. Only project a vehicle's full hull
+        # if its chassis can reach the workshop lane in the first place.
+        for c in self.traffic.nearby_cars(center,max(lane[1][0],lane[1][2])/2):
+            if overlap_box(*car_bounds(c['position'],c['yaw'],c),*lane):blocked.append(c)
         # A wreck in the loading lane is itself an urgent recovery job.
         # Healthy vehicles or a workshop job must clear it first.
         if any(recovery_at(c) is None or c.get('serviceState') for c in blocked):
@@ -570,7 +606,7 @@ class TowService:
         from free_traffic import car_bounds,local_point,WIDTH,LENGTH,HEIGHT
         parked=[{'bounds':car_bounds(o['position'],o['yaw'],o)} for o in self.traffic.cars.values()
                 if o is not c and not o.get('towed') and abs(o['speed'])<.2]
-        grid=RecoveryGrid(world,[*parts,*parked,{'bounds':self.bounds()}],WIDTH,LENGTH,HEIGHT)
+        grid=RecoveryGrid(world,parts,WIDTH,LENGTH,HEIGHT,extra=[*parked,{'bounds':self.bounds()}])
         # Choose several genuinely reachable joins on the road network, not
         # a fixed point at (0,62) which may be occupied or off the road.
         driveway=self.station['driveway'];samples=[]

@@ -261,8 +261,20 @@ class TrafficFlow:
             if gap(prev,rp)<.025:continue
             dx=rp[0]-prev[0];dz=rp[2]-prev[2]
             reverse=math.sin(ra)*dx+math.cos(ra)*dz>0
-            if self.traffic.occupied(world,c,rp,ra,parts,walkers=False):return True
             retreat.append((rd,rp,ra,reverse));prev=rp
+        # A vehicle trapped in a queue can spend hundreds of ticks testing
+        # the same retreat. Probe the last obstruction first, then recheck
+        # every other point against the live world before starting to reverse.
+        failed=c.pop('_blockedRetreat',None)
+        if failed is not None and failed<len(retreat):
+            _,rp,ra,_=retreat[failed]
+            if self.traffic.occupied(world,c,rp,ra,parts,walkers=False):
+                c['_blockedRetreat']=failed
+                return True
+        for i,(_,rp,ra,_) in enumerate(retreat):
+            if i!=failed and self.traffic.occupied(world,c,rp,ra,parts,walkers=False):
+                c['_blockedRetreat']=i
+                return True
         if retreat:c.update(passPath=retreat,passRetreat=True,passBlocked=0.)
         return True
 

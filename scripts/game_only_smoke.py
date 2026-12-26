@@ -1935,6 +1935,24 @@ class GameOnlyTest(unittest.TestCase):
                     self.assertLess(math.hypot(npc['position'][0]-target[0],npc['position'][2]-target[2]),.06,(row['id'],target))
                 self.assertTrue(d['open'])
 
+            # Walk both ways through each real doorway, including upstairs.
+            world._simulation_active=True
+            self.assertEqual(len(village.structure.room_doors),32)
+            for key,(leaf,_) in village.structure.room_doors.items():
+                b,s=leaf['bounds'];axis=0 if s[0]<s[2] else 2
+                center=[b[0]+s[0]/2,b[1]-.01,b[2]+s[2]/2]
+                for sign in (-1,1):
+                    start=center[:];start[axis]+=.4*sign
+                    target=center[:];target[axis]-=.4*sign
+                    npc={'position':start,'trail':[],'hp':100};village.npcs=[npc]
+                    self.assertTrue(world.blocked(center),key)
+                    for i in range(18):
+                        pedestrian_step(world,npc,target,.05,110.+i*.05,1.35)
+                        self.assertFalse(world.blocked(npc['position']),key)
+                        if math.dist(npc['position'],target)<.06:break
+                    self.assertLess(math.dist(npc['position'],target),.06,key)
+                    self.assertTrue(village.set_room_door(key,False,112.,world.players,world.solid_rows,world.body_box),key)
+
     def test_special_npc_taxi_arrival_keeps_driver_and_releases_lane(self):
         from free_world import FreeWorld
         from village_event import EVENT_AVATAR

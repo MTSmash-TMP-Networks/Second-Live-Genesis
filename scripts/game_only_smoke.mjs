@@ -632,8 +632,10 @@ assert.ok(game.includes('freeView.syncImpactMarks(s.impacts||[],s.blocks,s.scene
 
 assert.ok(game.includes("else if(freeDoorTarget(freeState))await freeEdit('door')"));
 assert.ok(game.includes("else if(op==='door')"));
-const targetDoor=new Function('freeObstacles','freeRay','playerEye','dir',getPart('function freeDoorTarget(','function freeRepairTarget(')+'return freeDoorTarget;')(
- s=>s.obstacles,(o,d,rows)=>({id:rows.at(-1)?.id}),()=>[0,1,0],()=>[1,0,0]);
+const targetDoor=new Function('freeObstacles','freeRay','playerEye','dir','freeNearbyObstacles','player',getPart('function freeDoorTarget(','function freeRepairTarget(')+'return freeDoorTarget;')(
+ s=>s.obstacles,(o,d,rows)=>({id:rows.at(-1)?.id}),()=>[0,1,0],()=>[1,0,0],rows=>rows,{x:0,z:0});
+const leaf='house:native-interior:17';
+assert.equal(targetDoor({scenery:[{roomDoors:{[leaf]:{open:false}}}],obstacles:[{id:leaf}]}).id,leaf);
 const demoDoor={id:'house',door:{bounds:[[1,0,0],[.85,2.4,1.06]]},damage:{}};
 assert.equal(targetDoor({scenery:[demoDoor],obstacles:[]}),demoDoor);
 demoDoor.damage[448]=4;assert.equal(targetDoor({scenery:[demoDoor],obstacles:[]}),null);

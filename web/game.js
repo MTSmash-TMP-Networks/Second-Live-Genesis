@@ -1287,7 +1287,11 @@ function freeDoorTarget(s){
  if(!s)return null;
  const rows=[...(s.scenery||[]),...(s.hospital?.interior||[])].flatMap(r=>r.doors?Object.entries(r.doors).map(([key,door])=>({...r,id:key==='lower'?r.id:r.id+':'+key,door})): [r]).filter(r=>r.door&&r.door.enabled!==false&&(r.damage?.[448]||0)<4&&(!r.parts?.some(p=>p.doorLeaf)||r.parts.some(p=>p.doorLeaf&&(p.hp??100)>0)));
  const triggers=rows.flatMap(r=>(r.door.triggers||[r.door.bounds]).map(bounds=>({id:r.id+':448',bounds,hp:100})));
- const hit=freeRay(playerEye(),dir(),freeObstacles(s).concat(triggers),3.2,false,s.terrain);
+ const hit=freeRay(playerEye(),dir(),freeNearbyObstacles(freeObstacles(s),player.x,player.z,3.2).concat(triggers),3.2,false,s.terrain);
+ if(typeof hit?.id==='string'&&hit.id.includes(':native-interior:')){
+  const door=(s.scenery||[]).find(r=>r.roomDoors?.[hit.id])?.roomDoors[hit.id];
+  if(door)return {id:hit.id,door:{...door,label:'Zimmertür'}};
+ }
  return hit?rows.find(r=>r.id+':448'===hit.id||r.parts?.some(p=>p.doorLeaf&&(p.hp??100)>0&&p.id===hit.id))||null:null;
 }
 function freeChairTarget(s){
@@ -1536,7 +1540,8 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
  if(result.treeUpdates)applyTreeUpdates(s,result.treeUpdates);
  if(Array.isArray(result.scenery))s.scenery=result.scenery;
- if(Array.isArray(result.scenery)||Array.isArray(result.villageRoads))freeView.village.set(s.scenery,s.villageRoads||[]);
+ const updatedDoors=result.doorUpdates&&freeView.village.syncDoors(s.scenery,result.doorUpdates);
+ if(!updatedDoors&&(Array.isArray(result.scenery)||Array.isArray(result.villageRoads)))freeView.village.set(s.scenery,s.villageRoads||[]);
  if(result.streetFurniture)s.streetDamage=result.streetFurniture;
  freeView.village.roads.setDamage(s.streetDamage||{});
  if(Array.isArray(result.streetObjects))s.streetObjects=result.streetObjects;

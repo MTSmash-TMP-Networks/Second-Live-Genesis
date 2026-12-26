@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.4
+
+- Reuse the world collision index for ambulance and tow planning, time-slice live path searches, and recheck blocked reversing paths against current traffic. Cache exact projected vehicle contacts.
+- Send acknowledged NPC trail increments to compatible browsers and keep a full recovery path. Patch moving collision slots and house doors without rebuilding every building. Query local roof columns for rain and snow.
+- Fit the existing entrance slabs and sills to the terrain in both house kits. Animate 32 interior doors with synchronized collisions and NPC passage. Furnish both storeys, share furniture geometry and preserve the floor when getting up from chairs.
+- Exercise real weather obstacles in the rendering benchmark and measure server work for a congested drive, including snapshots, door updates and compression.
+
 ## 0.16.3
 
 - Fix the `taxiLabelMaterial is not defined` error when the workshop taxi stand loads before the first vehicle. The roof and parking signs share one lazily initialized label material.

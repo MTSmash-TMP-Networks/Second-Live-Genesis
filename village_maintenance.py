@@ -633,6 +633,7 @@ def open_navigation_doors(world,p,q,now):
     if medical and getattr(medical,'interior',None):
         medical.open_interior_near(p)
     if structure is None:return
+    before=village.door_revision
     for row in structure.rows.values():
         d=row['door'];b,s=d['bounds'];leaf=b[0]+s[0]/2
         # The real leaf can be recessed behind the facade. Open it only
@@ -641,6 +642,19 @@ def open_navigation_doors(world,p,q,now):
             min(abs(v[2]-d['z']) for v in (p,q))<=d['width']/2+.25 and
             abs(p[1]-d['floor'])<=.40):
             village.set_door(row,True,now,world.players,world.solid_rows,world.body_box)
+        if not row.get('roomDoors'):continue
+        b,s=row['bounds']
+        if not (b[0]<=p[0]<=b[0]+s[0] and b[2]<=p[2]<=b[2]+s[2]):continue
+        for key,part in row['roomDoors'].items():
+            if part['open']:continue
+            b,s=part['bounds']
+            axis=0 if s[0]<s[2] else 2
+            across=2-axis;plane=b[axis]+s[axis]/2
+            if (abs(p[1]-b[1])<=.4 and b[across]+.15<=p[across]<=b[across]+s[across]-.15 and
+                    abs(q[axis]-plane)<abs(p[axis]-plane)<=1.):
+                village.set_room_door(key,True,now,world.players,world.solid_rows,world.body_box,automatic=True)
+    # Maintenance routes may run before the usual village tick.
+    if village.door_revision!=before:world.revision+=1
 
 def recover_pedestrian(world,npc,now):
     """Repair actual penetrations, not ordinary pauses or shopping activity.

@@ -115,6 +115,47 @@ def _json_detach(value):
                                  separators=(',', ':')))
 
 
+class _MotionTrail(list):
+    """Finite detached six-component samples, validated once for all sockets."""
+    __slots__ = ()
+
+
+def _motion_samples(trail):
+    if isinstance(trail, _MotionTrail):
+        return True
+    return (isinstance(trail, list) and len(trail) <= 32 and
+            all(isinstance(row, list) and len(row) == 6 and
+                all(type(n) is int or (type(n) is float and math.isfinite(n)) for n in row)
+                for row in trail))
+
+
+def _motion_overlap(old, current):
+    """Reuse only an exact, type-preserving match of a previous suffix."""
+    if not old or not current or not isinstance(current[0], list) or not current[0]:
+        return 0
+    drop = next((i for i, row in enumerate(old) if row[0] == current[0][0]), len(old))
+    keep = len(old) - drop
+    if keep < 2 or keep > len(current):
+        return 0
+    if all(old[drop+i] is current[i] for i in range(keep)):
+        return keep
+    encoded = _typed_bytes(old[drop:])
+    return keep if encoded is not None and encoded == _typed_bytes(current[:keep]) else 0
+
+
+def _detach_trail(value, cached):
+    if isinstance(value, list) and len(value) <= 32:
+        old = cached[1] if cached and isinstance(cached[1], _MotionTrail) else ()
+        keep = _motion_overlap(old, value)
+        if _motion_samples(value[keep:]):
+            # At 10 Hz only two of 32 points are typically new. Share the
+            # immutable prefix rather than allocating every point per poll.
+            result = _MotionTrail(old[len(old)-keep:])
+            result.extend(sample[:] for sample in value[keep:])
+            return result
+    return _clone(value)
+
+
 class _StationSnapshot:
     """Immutable copy-on-write view of a station's static geometry.
 
@@ -212,6 +253,19 @@ class _StationSnapshot:
         return self.value
 
 
+class _SceneRows(list):
+    """Detached stable-ID list. Tokens identify exactly one transition.
+
+    A quiet socket may skip epochs. It must compare with its own baseline
+    in that case. No reference back to an old packet is retained here.
+    """
+    __slots__ = ('token', 'parent_token', 'changed')
+
+    def __init__(self, rows, parent_token=None, changed=()):
+        super().__init__(rows)
+        self.token, self.parent_token, self.changed = object(), parent_token, changed
+
+
 class WorldSnapshotCache:
     """One detached sparse baseline per world, shared by every connection.
 
@@ -244,7 +298,13 @@ class WorldSnapshotCache:
         if (previous is not self.scene_source or self.scene is None or
                 not self.scene_dirty_parts.issubset(changes)):
             return
-        rows = self.scene['buildings'][:]
+        old = self.scene['buildings']
+        if isinstance(old, _SceneRows) and all(
+                type(ident) is type(part.get('id')) is type(old[slots[ident]]['id'])
+                and part['id'] == ident == old[slots[ident]]['id'] for ident, part in changes.items()):
+            rows = _SceneRows(old, old.token, tuple(slots[key] for key in changes))
+        else:
+            rows = old[:]
         for ident, part in changes.items():
             rows[slots[ident]] = _json_detach(part)
             self.scene_rows.pop(('id', ident), None)
@@ -313,6 +373,8 @@ class WorldSnapshotCache:
             # Spatial bins contain integers only; list equality is exact.
             cells[key] = old if old is not None and old == indices else list(indices)
         result = _json_detach({k: v for k, v in source.items() if k not in ('buildings', 'cells')})
+        if len(rows) >= 128 and _identity(rows, 'id') is not None:
+            rows = _SceneRows(rows)
         result['buildings'], result['cells'] = rows, cells
         self.scene_epoch, self.scene_source, self.scene, self.scene_rows = epoch, source, result, remembered
         self.scene_dirty_parts.clear()
@@ -382,7 +444,13 @@ class WorldSnapshotCache:
                 if signature is not None and cached is not None and signature == cached[0]:
                     detached = cached[1]
                 else:
-                    detached = _json_detach(value)
+                    # Most live fields are short vectors or motion samples.
+                    # Encoding all their floats as decimal JSON and parsing
+                    # them again here blocks every queued driving input.
+                    if name == 'motionTrail':
+                        detached = _detach_trail(value, cached)
+                    else:
+                        detached = _clone(value)
                 frozen[name] = detached
                 if signature is not None:
                     fields[name] = (signature, detached)
@@ -457,6 +525,11 @@ def _identity(rows, key):
 def _list_delta(before, after, detached=False):
     if not before or not after:
         return None
+    if (detached and isinstance(before, _SceneRows) and isinstance(after, _SceneRows)
+            and after.parent_token is before.token):
+        patches = [[before[i]['id'], change] for i in after.changed
+                   if (change := _object_delta(before[i], after[i], True))]
+        return {'key': 'id', 'patch': patches} if patches else {}
     # Most large detached lists keep their order and change a handful of
     # objects. Check stable IDs before skipping the general reorder logic.
     if (detached and len(before) == len(after) and len(before) >= 128 and
@@ -546,12 +619,39 @@ def _object_delta(before, after, detached=False):
     return patch
 
 
+def _compact_trails(before, delta):
+    """Keep the exact common suffix of an acknowledged NPC trajectory."""
+    updates = delta.get('lists', {}).get('npcs', {})
+    if updates.get('key') != 'slot' or 'patch' not in updates:
+        return
+    previous = {row['slot']: row for row in before['npcs']}
+    for slot, change in updates['patch']:
+        fields = change.get('set', {})
+        current = fields.get('motionTrail')
+        old = previous[slot].get('motionTrail')
+        if (not current or not old or 'motionReset' in fields or 'motionReset' in change.get('remove', ())
+                or not _motion_samples(old) or not _motion_samples(current)):
+            continue
+        # A long pause or teleport may leave no shared samples. The original
+        # replacement stays in the packet unless every retained value matches.
+        keep = _motion_overlap(old, current)
+        if not keep:
+            continue
+        change['trail'] = [len(old)-keep, current[keep:]]
+        del fields['motionTrail']
+        if not fields:
+            del change['set']
+
+
 def _apply(before, patch):
     """Copy-on-write internal application; patch values are already detached."""
     result = before.copy()
     for key in patch.get('remove', ()):
         result.pop(key, None)
     result.update(patch.get('set', {}))
+    if 'trail' in patch:
+        drop, appended = patch['trail']
+        result['motionTrail'] = before['motionTrail'][drop:] + appended
     for key, delta in patch.get('objects', {}).items():
         result[key] = _apply(result[key], delta)
     for key, delta in patch.get('lists', {}).items():
@@ -681,7 +781,8 @@ class WorldInterest:
 class WorldSyncChannel:
     """One connection's bounded state baseline. Public methods are serialized."""
 
-    def __init__(self):
+    def __init__(self, *, trail_deltas=False):
+        self.trail_deltas = trail_deltas
         self._lock = threading.RLock()
         self._state = None
         self._sequence = 0
@@ -759,5 +860,7 @@ class WorldSyncChannel:
                 envelope['full'] = after
             else:
                 envelope['base'] = previous_sequence
+                if self.trail_deltas:
+                    _compact_trails(before, delta)
                 envelope['delta'] = delta
             return envelope

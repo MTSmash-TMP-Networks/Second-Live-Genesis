@@ -544,10 +544,10 @@ export function nativeInteriorObstacles(root,id){
  if(!house&&!market)return [];
  root.updateWorldMatrix(true,true);
  const result=[];
- const add=(name,lo,hi)=>{
+ const add=(name,lo,hi,hinge=null)=>{
   const size=hi.map((v,i)=>v-lo[i]);
   if(size.some(v=>!Number.isFinite(v)||v<.012))return;
-  result.push({node:name,bounds:[lo,size]});
+  result.push({node:name,bounds:[lo,size],...(hinge?{hinge}:{})});
  };
  root.traverseVisible(o=>{
   if(!o.isMesh)return;
@@ -556,7 +556,13 @@ export function nativeInteriorObstacles(root,id){
    if(!['CVS_Partition','CVS_WalkInCooler'].includes(name))return;
    const box=visibleModelBounds(o);add(name,box.min.toArray(),box.max.toArray());return;
   }
-  if(/^P[12]_W\d+_(?:End|S\d+)_Wall$/.test(name)||/^P[12]_W\d+_D\d+_(?:Leaf|Lever)$/.test(name)){
+  if(/^P[12]_W\d+_D\d+_Leaf$/.test(name)){
+   // The handle is a child. Measure both as one moving obstacle, leaving
+   // the original frame and hinge barrels in the static building batch.
+   const box=visibleModelBounds(o),hinge=o.getWorldPosition(new THREE.Vector3());
+   add(name,box.min.toArray(),box.max.toArray(),[hinge.x,hinge.z]);return;
+  }
+  if(/^P[12]_W\d+_(?:End|S\d+)_Wall$/.test(name)||/^P[12]_W\d+_D\d+_Lever$/.test(name)){
    const box=visibleModelBounds(o);add(name,box.min.toArray(),box.max.toArray());return;
   }
   if(!/^P[12]_W\d+_D\d+_Wall$/.test(name))return;
