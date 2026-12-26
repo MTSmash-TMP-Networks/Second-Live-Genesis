@@ -51,8 +51,8 @@ export function worldAssetNeeds(snapshot,{fullWorld=false,radius=WORLD_PRELOAD_L
  if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
  if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>positionDistance(a.position,spawn)<=publicRadius)||positionDistance(r.position,spawn)<=publicRadius))world.add('traffic-light');
  for(const row of [...(snapshot?.vehicles||[])].sort((a,b)=>positionDistance(a.position,spawn)-positionDistance(b.position,spawn))){
-  // The pumper is built into the renderer. It has no GLB manifest entry.
-  if(positionDistance(row.position,spawn)>publicRadius||row.kind==='excavator'||row.fireEngine)continue;
+  // Both trucks are built into the renderer and have no GLB manifest entries.
+  if(positionDistance(row.position,spawn)>publicRadius||row.kind==='excavator'||row.fireEngine||row.kind==='road-truck')continue;
   const model=row.assetModel||row.kind;
   if(!/^[a-z][a-z-]+$/.test(model)||cars.some(r=>r.model===model))continue;
   cars.push({model,premium:!['sedan','hatchback','suv','taxi'].includes(model)});

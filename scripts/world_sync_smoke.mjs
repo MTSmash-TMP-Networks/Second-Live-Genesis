@@ -56,8 +56,8 @@ if(process.argv.includes('--fixtures')){
    scenery:[{id:'oak',kind:'tree',hp:100},{id:'house',hp:100}],villageRoads:[],
    sceneCollision:{epoch:2,treeSlots:1,buildings:[{id:'leaf',hp:100}]},hospital:{open:false}}});
   const hit=client.apply({worldSync:1,seq:2,base:1,delta:{set:{revision:2},
-   lists:{scenery:{key:'id',patch:[['oak',{set:{hp:0,fallYaw:0}}]]}}}},view);
-  assert.deepEqual(hit.treeUpdates,[{id:'oak',kind:'tree',hp:0,fallYaw:0}]);
+   lists:{scenery:{key:'id',patch:[['oak',{set:{hp:0,fallYaw:0,clearStump:true}}]]}}}},view);
+  assert.deepEqual(hit.treeUpdates,[{id:'oak',kind:'tree',hp:0,fallYaw:0,clearStump:true}]);
   assert.equal(hit.scenery,undefined);
   assert.equal(initial.scenery[0].hp,100);
   const current={revision:2,sceneEpoch:2,collisionPacket:initial.sceneCollision,hospital:initial.hospital};

@@ -219,12 +219,16 @@ function pavement(root,site,airport){
   for(let i=21;i<=31;i+=2.5)rect(i,-115.99,.1,6,white);
  }else{
   pavement(34,107,38,36);
-  rect(34,119,30,6,'#545a5d');
-  for(const z of [119.15,124.7])rect(34,z,27,.12,white);
-  for(let j=35;j<59;j+=4)rect(j,121.95,2.1,.1,yellow);
+  // The actual road mesh now continues under the portal to x=42.
+  // Align the control lane and stop line to the saved entrance.
+  const gate=site.parts.find(p=>p[0]==='gate-top')[3];
+  rect(34,118.25,27,7.5,'#545a5d');
+  if(gate!==122)rect(36,121.8,7.5,gate-118,'#545a5d');
+  for(const z of [118.46,125.44])rect(43,z,17.4,.1,white);
+  for(let j=44;j<59;j+=4)rect(j,121.95,2.1,.1,yellow);
   for(let j=0;j<12;j++)rect(60.2,125.5+j,.26,.56,yellow);
-  text(39,120.56,'HALT',1.14,white,HALF);
-  rect(41,119.24,.19,2.67,white);
+  text(45.4,123.74,'HALT',1.14,white,HALF);
+  rect(47.7,122.11,.19,3.31,white);
  }
  const pixels=ctx.getImageData(0,0,canvas.width,canvas.height),data=pixels.data;
  let seed=671;
@@ -237,7 +241,7 @@ function pavement(root,site,airport){
  const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;map.anisotropy=4;
  const m=new THREE.Mesh(new THREE.PlaneGeometry(w,d).rotateX(-HALF),
   new THREE.MeshStandardMaterial({map,alphaTest:.42,roughness:.92}));
- m.name=airport?'Startbahn 09 / 27':'Kasernenhof';m.position.set(x+w/2,.016,z+d/2);
+ m.name=airport?'Startbahn 09 / 27':'Kasernenhof';m.position.set(x+w/2,airport?.016:.078,z+d/2);
  m.receiveShadow=true;root.add(m);
 }
 
@@ -384,7 +388,15 @@ function base(root,site){
     break;
    case 'gate-top':
     block(ARMY);
-    signs.push(['MILITÄRBASIS',x-.29,4.27,z,6.12,.8,-HALF,'#303a28']);
+    signs.push(['MILITÄRBASIS',x-.29,y+h/2,z,7.48,.8,-HALF,'#303a28']);
+    signs.push(['AUSFAHRT',x+.29,y+h/2,z,5.25,.78,HALF,'#303a28']);
+    for(const side of [-1,1])b.box(x-.04,y-.026,z+side*2.15,.42,.056,1.14,ICE);
+    break;
+   case 'sign-post':block(STEEL);break;
+   case 'direction':
+    block(ICE);
+    signs.push(['MILITÄRBASIS  →',x,y+h/2,z+d/2+.006,w-.088,h-.09,0,'#303a28']);
+    signs.push(['←  MILITÄRBASIS',x,y+h/2,z-d/2-.006,w-.088,h-.09,PI,'#303a28']);
     break;
    case 'guard':
     block(KHAKI);b.box(x,2.15,z,w+.06,1.16,d+.06,GLASS);

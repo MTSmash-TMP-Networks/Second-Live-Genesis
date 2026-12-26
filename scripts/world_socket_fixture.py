@@ -200,6 +200,16 @@ def main():
                                 row.update(position=[x,0.,66.],yaw=0.,move_at=world.clock(),
                                            hp=100,shield=0.,stance='walk',weapon=None)
                             value = {'slot':world.players[walk_peer]['slot']}
+                    elif op == 'hover':
+                        with world.lock:
+                            c = world.airfield.fleet['helicopter']
+                            row = world.players[player]
+                            row.update(position=c['position'][:], move_at=world.clock())
+                            row['position'][2] += 2.
+                            world.airfield.board(world,row,'helicopter',world.clock())
+                            c.update(position=[12.,6.,-117.],grounded=False,power=1.)
+                            row['position'] = c['position'][:]
+                            value = {'slot':row['slot']}
                     elif op == 'walk_peer_stop':
                         world.clock = realtime
                         if walk_peer:world.disconnect(walk_peer)

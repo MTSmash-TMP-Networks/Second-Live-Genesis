@@ -17,13 +17,15 @@ from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, HospitalSolidInde
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from police_station import choose_police_station, police_solids
+from police_duty import PoliceDuty
 from fire_station import choose_fire_station, fire_solids
 from service_damage import ServiceDamage
 from vehicle_prediction import prediction_packet
 from world_weather import weather_conditions
 import frontier
-from flight import Airfield
+from flight import Airfield, glide_controls, parachute_pose
 from town_growth import TownGrowth
+from construction_work import ConstructionWork
 import free_combat as combat
 import house_fire
 import fire_sites
@@ -423,7 +425,9 @@ class FreeWorld:
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self.village.event=VillageEvent(self)
+        self.law=PoliceDuty(self)
         self.growth=self.village.growth=TownGrowth(self,block_bounds)
+        self.site_work=self.village.site_work=ConstructionWork(self)
         self.village.residents=residents(self)
         self.village.day_seconds=L['daySeconds']
         self.medical.install_interior_staff(self.clock())
@@ -837,7 +841,7 @@ class FreeWorld:
                 'ambulance':self.medical.snapshot(event_now),'npcs':self.village.snapshot(),
                 'corpses':self.village.corpses(self.clock())+self.player_defeats(self.clock()),
                 'peers':[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},**self.peer_hit_fields(r,self.clock()),
-                          'seat':r.get('seat'),'vehicle':r.get('vehicle')} for r in self.players.values()]}
+                          'seat':r.get('seat'),'vehicle':r.get('vehicle'),'parachute':parachute_pose(r)} for r in self.players.values()]}
         if revision!=self.revision:
             result.update(serviceStation=service.station if service else None,hospital=self.medical.station,
                 streetObjects=list(self.street_furniture.values()),
@@ -848,6 +852,7 @@ class FreeWorld:
         result['terrainEdits']=list(self.earth_edits.items())
         result['groundBlasts']=self.ground_blasts
         result['maintenance']=self.maintenance.snapshot()
+        if self.site_work.site:result['constructionWork']=self.site_work.public
         result['blastFires']=self.blast_fire_snapshot(event_now)
         result['houseFires']=house_fire.snapshot(self,event_now)
         result['buildingRuins']=house_fire.ruins(self)
@@ -1387,7 +1392,7 @@ class FreeWorld:
                         if self.players:
                             self.drive_buffer.consume(self,self.clock())
                             self.traffic.tick(self,now)
-                            if self.airfield.pilots:self.airfield.tick(self,now)
+                            self.airfield.tick(self,now)
                             self.drive_buffer.consume(self,self.clock())
                     traffic_done=time.perf_counter();time.sleep(0)
                     with self.lock:
@@ -1460,7 +1465,7 @@ class FreeWorld:
             npc_done=time.perf_counter()
             self.drive_buffer.consume(self,now)
             self.traffic.tick(self,now)
-            if self.airfield.pilots:self.airfield.tick(self,now)
+            self.airfield.tick(self,now)
             traffic_done=time.perf_counter()
             self.medical.tick(now)
             medical_done=time.perf_counter()
@@ -1532,10 +1537,10 @@ class FreeWorld:
             return [{**{k:r[k] for k in ('slot','position','yaw','stance','life')},
                      **combat.melee_pose(r,now),
                      **(combat.hit_fields(r,now) if r.get('hitAt') is not None and now-r['hitAt']<1.5 else {}),
-                     'seat':r.get('seat'),'vehicle':r.get('vehicle'),
+                     'seat':r.get('seat'),'vehicle':r.get('vehicle'),'parachute':parachute_pose(r),
                      'jumpTime':r.get('jumpTime',0.),'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
-                 **self.peer_hit_fields(r,now),'seat':r.get('seat'),'vehicle':r.get('vehicle'),
+                 **self.peer_hit_fields(r,now),'seat':r.get('seat'),'vehicle':r.get('vehicle'),'parachute':parachute_pose(r),
                  'jumpTime':r.get('jumpTime',0.),'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
 
     def snapshot(self,player,row,revision=-1,corrected=False,notice='',scene_epoch=None):
@@ -1556,6 +1561,8 @@ class FreeWorld:
             row['correctionReason']='hit-impulse'
         out={'slot':row['slot'],'hp':row['hp'],'life':row['life'],'score':row['score'],'position':row['position'],'yaw':row['yaw'],'corrected':corrected,'peers':peers,'online':len(self.players),'revision':self.revision,'notice':notice,'seat':row.get('seat'),'textures':self.snapshot_textures(player),'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time}
         out['positionSyncTime']=self.clock()
+        out['policeCase']=self.law.public(row,out['positionSyncTime'])
+        if row.get('detained'):out['corrected']=True
         if corrected:out['correctionReason']=row.get('correctionReason','authoritative-state')
         if revision<0:
             out['terrain']=self.terrain.doc
@@ -1585,6 +1592,7 @@ class FreeWorld:
         out['drivePrediction']=(prediction_packet(self.traffic.get(row),out['driveAck'],self.traffic.simulation_time())
                                 if row.get('vehicle') and row.get('vehicleRole','driver')=='driver' else None)
         out['aircraft']=self.airfield.snapshot()
+        out['parachute']=parachute_pose(row)
         out['vehicles']=self.traffic.snapshot(self.players,event_now)
         out['trafficTime']=self.traffic.simulation_time()
         out['simulationTiming']=getattr(self,'simulation_timing',{})
@@ -1601,6 +1609,7 @@ class FreeWorld:
         if revision!=self.revision:out['hospital']=self.medical.station
         out['ambulance']=self.medical.snapshot(event_now)
         out['maintenance']=self.maintenance.snapshot()
+        if self.site_work.site:out['constructionWork']=self.site_work.public
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())+self.player_defeats(self.clock())
         # A client can request a lost index even when its world revision is
@@ -1790,8 +1799,9 @@ class FreeWorld:
             p=self.village.structure.parts.get(seat['id']);x,y,z=seat['position']
             if not p or p['hp']<=0 or abs(self.village.walk_height(x,z,y)-y)>.005:
                 self.stand_resident(npc,now,forced=True)
-    def blocked(self,p,height=1.6,solids=None):
-        if not -L['half']+.28<=p[0]<=EAST-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
+    def blocked(self,p,height=1.6,solids=None,*,airborne=False):
+        if not -L['half']+.28<=p[0]<=EAST-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025:return True
+        if not airborne and p[1]+height>L['height']+.001:return True
         b,s=self.body_box(p,height)
         if self.traffic.walk_blocked(p,height):return True
         if getattr(self,'airfield',None) and self.airfield.blocks(p,height):return True
@@ -1825,6 +1835,11 @@ class FreeWorld:
         row.pop('jumpTime',None)
         if row.pop('vehiclePushed',False):return reject('vehicle-contact')
         if type(data.get('life')) is not int or data['life']!=row['life']:return reject('life')
+        if row.get('detained'):return reject('police')
+        if row.get('parachute'):
+            glide_controls(row,data,now)
+            return False
+        if 'glide' in data:return reject('landed')
         if row.get('vehicle'):
             player=next((key for key,r in self.players.items() if r is row),None)
             if row.get('vehicleRole')=='passenger':
@@ -1922,6 +1937,8 @@ class FreeWorld:
         need(not self.fire_station or not overlap(b,s,*self.fire_station['bounds']),'Gelände der Feuerwehr reserviert',409)
         need(not any(overlap(b,s,*site['bounds']) for site in self.terrain.doc['frontier']['sites'].values()),
              'Flugplatz und Militärbasis bleiben frei',409)
+        approach=self.terrain.doc['frontier']['sites'].get('base',{}).get('approach')
+        need(not approach or not overlap(b,s,*approach),'Zufahrt zur Militärbasis freihalten',409)
         need(not any(overlap(b,s,*part['bounds']) for part in self.frontier_parts),'Bauwerk im Stellplatz',409)
         need(not any(overlap(b,s,*box) for box in self.growth.reserved),'Bauplatz oder Zufahrt der Stadt reserviert',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
@@ -1953,6 +1970,7 @@ class FreeWorld:
         if asset:self.models[model]=asset
         self.block_groups_dirty=True
         self.blocks[i]={'id':i,'owner':player,'ownerSlot':row['slot'],'cell':cell,'dims':dims,'texture':texture,'model':model,'hp':100,'pose':pose,'version':0}
+        self.growth.update_build_sites(block_bounds(self.blocks[i]))
         self.revision+=1;row['edit_at']=now
         return 'Modell freigegeben und platziert' if model else 'Block gesetzt'
     def relocate(self,player,row,data,now):
@@ -1972,7 +1990,9 @@ class FreeWorld:
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('UPDATE blocks SET cell=?,dims=?,pose=?,texture=?,version=version+1 WHERE id=? AND owner=?',(json.dumps(cell),json.dumps(dims),json.dumps(pose) if pose else None,texture,i,player))
         self.block_groups_dirty=True
+        previous=block_bounds(old)
         old.update(cell=cell,dims=dims,pose=pose,texture=texture,version=old['version']+1)
+        self.growth.update_build_sites(previous,block_bounds(old))
         self.clear_impacts(['block:'+str(i)])
         self.revision+=1;row['edit_at']=now
         return 'Objekt abgestellt und gespeichert'
@@ -1993,6 +2013,7 @@ class FreeWorld:
         self.clear_impacts(['block:'+str(i)])
         self.block_groups_dirty=True
         del self.blocks[i];self.revision+=1;row['edit_at']=now
+        self.growth.update_build_sites(block_bounds(block))
         return 'Block entfernt'
     def require_asset_reader(self,player,identifier,kind,preparing=False):
         # preparing is set only by the HTTP handler after validating the
@@ -2263,7 +2284,9 @@ class FreeWorld:
                     if not occupied and supported and pos[1]+.002>=terrain_top and not any(prism_overlap(pos,size,o) for o in self.village.solids()) and not any(overlap(pos,size,*self.body_box(r['position'])) for r in [*self.players.values(),*self.village.snapshot()]):cell,dims,pose=tc,td,tp
                 except CaptureError:pass
         with closing(sqlite3.connect(self.path)) as db,db:db.execute('UPDATE blocks SET hp=?,cell=?,dims=?,pose=?,version=version+1 WHERE id=?',(hp,json.dumps(cell),json.dumps(dims),json.dumps(pose) if pose else None,b['id']))
+        previous=block_bounds(b)
         b.update(hp=hp,cell=cell,dims=dims,pose=pose,version=b['version']+1);self.revision+=1
+        if previous!=block_bounds(b):self.growth.update_build_sites(previous,block_bounds(b))
         return 'Objekt zerstoert' if not hp else 'Objekt beschaedigt'
 
     def pulse(self,player,row,data,now):
@@ -2441,7 +2464,9 @@ class FreeWorld:
             return ('Einsatzfahrzeug ausgefallen' if not service.hp else 'Einsatzfahrzeug beschaedigt'),shot
         if contact.kind=='driver':
             target_driver=contact.entity
+            before=target_driver.get('driverHp',100)
             defeated=self.traffic.hit_driver(self,target_driver,damage,now)
+            combat.report_injury(self,row,target_driver,before,target_driver.get('driverHp',100),now)
             if defeated:row['score']+=1
             shot['driverHit']={'id':target_driver['id'],'hp':target_driver.get('driverHp',100),'defeated':defeated}
             return ('Fahrer besiegt' if defeated else 'Fahrer getroffen'),shot
@@ -2497,7 +2522,9 @@ class FreeWorld:
             shot['hitZone']=target_zone
             point=[o+d*stop for o,d in zip(origin,direction)]
             self.record_avatar_wound(target_npc,point,direction,target_zone,target_npc['hit_seq']+1,weapon)
+            before=target_npc['hp']
             defeated=self.village.damage_npc(target_npc,player,damage,now,target_zone,weapon=weapon,direction=direction)
+            combat.report_injury(self,row,target_npc,before,target_npc['hp'],now)
             staff=target_npc.get('staffRole') or target_npc.get('hospitalRole')
             if defeated and not staff:row['score']+=1
             shot['npcHit']={**combat.hit_result(target_npc,target_zone,now),
@@ -2526,7 +2553,9 @@ class FreeWorld:
         local_x=math.cos(target['yaw'])*(point[0]-target['position'][0])-math.sin(target['yaw'])*(point[2]-target['position'][2])
         zone='head' if rel>.82 else ('left-leg' if local_x<0 else 'right-leg') if rel<.48 else 'torso'
         shot['target']='avatar';shot['hitZone']=zone
+        before=target['hp']
         shot['playerHit']=combat.hurt_player(self,target,point,direction,zone,weapon,damage,now,SPAWN)
+        combat.report_injury(self,row,target,before,shot['playerHit']['hp'],now)
         if shot['playerHit']['defeated']:
             if row is target:return 'Eigener Explosionstreffer',shot
             row['score']+=1
@@ -2579,6 +2608,9 @@ class FreeWorld:
                 self.drive_buffer.forget(player)
                 self._texture_snapshot_cache.pop(player,None)
                 del self.players[player];return {'left':True}
+            if row.get('detained'):
+                if op=='walk_sync':return {'resync':True}
+                need(op in ('update','observe'),'In Polizeigewahrsam',409)
             if op=='texture_delete':
                 i=data.get('id');need(isinstance(i,str),'Ungueltige Textur')
                 need(not any(x['texture']==i for x in self.blocks.values()),'Textur wird noch verwendet',409)
@@ -2587,7 +2619,7 @@ class FreeWorld:
                 self._texture_snapshot_cache.pop(player,None)
                 row['seen']=now;return self.snapshot(player,row,data.get('revision'),scene_epoch=data.get('sceneEpoch'))
             if op=='walk_sync':
-                if row.get('vehicle') or row.get('seat'):return {'resync':True}
+                if row.get('vehicle') or row.get('seat') or row.get('parachute'):return {'resync':True}
                 corrected=self.update(row,data,now);row['seen']=now
                 return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,
                         'positionSyncTime':now,'correctionReason':row.get('correctionReason') if corrected else None,
@@ -2610,7 +2642,8 @@ class FreeWorld:
                 return result
             need(type(data.get('life')) is int and data['life']==row['life'],'Spieler wurde neu gespawnt',409)
             if row.get('seat') and op not in ('stand','furniture'):raise CaptureError('Bitte zuerst aufstehen',409)
-            if row.get('vehicleRole')=='pilot' and op!='vehicle_exit':raise CaptureError('Bitte zuerst landen und aussteigen',409)
+            if row.get('parachute'):raise CaptureError('Bitte zuerst mit dem Fallschirm landen',409)
+            if row.get('vehicleRole')=='pilot' and op!='vehicle_exit':raise CaptureError('Bitte zuerst aussteigen',409)
             if row.get('vehicle') and op not in ('vehicle_exit','taxi_destination','vehicle_signal'):raise CaptureError('Bitte zuerst aussteigen',409)
             if op=='vehicle_enter':notice=self.traffic.enter(self,player,row,data,now)
             elif op=='vehicle_exit':notice=self.traffic.exit(self,player,row,now)

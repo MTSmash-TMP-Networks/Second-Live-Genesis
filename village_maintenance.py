@@ -16,6 +16,9 @@ import free_combat as combat
 
 QUIET_SECONDS=8.
 WORK_SECONDS=3.
+DIG_SECONDS=14.
+DIG_DEPTH_CM=35
+DIG_MAX_REACH=6.4
 STEP=.4
 BIN=4.
 MAX_DISTANCE=62.
@@ -759,12 +762,12 @@ def recover_pedestrian(world,npc,now):
     if npc.get('medicalState')=='returning':npc.update(medicalPath=None,medicalRetry=now)
     return True
 
-def crew_detours(world,npc):
+def crew_detours(world,npc,*,boarding=False):
     # Freeze nearby bystanders only for this route, outside the long-lived
     # terrain/structure cache. Live collision checks still decide every step.
     p=npc['position']
     return [tuple(n['position']) for n in (*world.players.values(),*world.village.npcs)
-            if n is not npc and not n.get('maintenanceRole') and n.get('hp',100)>0 and not n.get('vehicle') and not n.get('medicalInCar')
+            if n is not npc and (boarding or not n.get('maintenanceRole')) and n.get('hp',100)>0 and not n.get('vehicle') and not n.get('medicalInCar')
             and .62<=math.hypot(n['position'][0]-p[0],n['position'][2]-p[2])<25.]
 
 # A full ring for a trapped pedestrian, a narrower fan while following a route.
@@ -876,7 +879,7 @@ def fire_step(world,npc,now,dt,goal=None,pace=3.5,*,fixed=False):
     npc['fireRetry']=now+.2
     return False
 
-def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
+def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boarding=False):
     """Bounded detours for village pedestrians. A path is a proposal, never
     permission to ignore live collision, changed floors or moving vehicles."""
     p=npc['position']
@@ -956,7 +959,7 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     # shortcut between stacked floor cells is ever added to the graph.
     if npc['navBlocked']>=.30 and now>=npc.get('navRetry',0.):
         npc['navPlan']={'goal':list(goal),'route':navigation_route(world,p,destination=goal,allow_doors=True,precision=.25,exact=True,stop=stop,
-                                                   people=crew_detours(world,npc) if npc.get('maintenanceRole') else (),
+                                                   people=crew_detours(world,npc,boarding=boarding) if npc.get('maintenanceRole') else (),
                                                    max_distance=max(MAX_DISTANCE,math.hypot(goal[0]-p[0],goal[2]-p[2])+3.)),
                         'path':None,'blocked':0.}
         npc['navRetry']=now+2.
@@ -1081,7 +1084,7 @@ class DeferredRepairPlan:
 
 
 class RepairTransport:
-    """One real service car; crew identities exist either in its seats or on foot.
+    """One service truck; crew identities exist either in its seats or on foot.
 
     Driving uses the recovery service's bounded search and the normal measured
     car collision/suspension. The existing RepairCrew remains responsible for
@@ -1093,6 +1096,7 @@ class RepairTransport:
         self.last=self.world.clock();self.retry=0.;self.blocked=0.;self.plan_at=0.
         self.members=[];self.follow=[];self.returning=False;self.parking_reject=set();self.scan_at=0.
         self.track=[];self.backing=False
+        self.seek_dig=False;self.dig_time=0.;self.dig_wait=0.;self.parking_gear=0
 
     def obstacles(self,static=None):
         from free_traffic import car_bounds
@@ -1123,7 +1127,9 @@ class RepairTransport:
         if not traffic.routes:return False
         avatars=[{**DEFAULT_AVATAR,'model':model,'top':2,'topColor':4,'trousers':1,'trousersColor':3}
                  for model in (3,5)]
-        c={'id':'car-12','kind':'suv','assetModel':'luxury-suv','color':'#d88722',
+        c={'id':'car-12','kind':'road-truck','assetModel':'road-truck','color':'#e87a1d',
+           'collisionShape':{'size':[2.2,2.85,5.6],'base':.12,
+                             'wheelPoints':[[-.9,-1.59],[.9,-1.59],[-.9,1.43],[.9,1.43]]},
            'maintenanceService':True,'maintenancePhase':'idle','maintenanceCrew':[-620,-621],
            'position':[0.,.085,0.],'yaw':math.pi/2,'speed':0.,'steer':0.,'brake':True,'indicator':0,
            'route':0,'d':0.,'cruise':5.5,'owner':None,'ownerLife':None,'npc':True,'avatar':avatars[0],
@@ -1131,8 +1137,6 @@ class RepairTransport:
            'inputAt':now,'abandoned':None,'seatSlot':None,'hp':100,'damage':[0,0,0,0],
            'impactAt':-math.inf,'wreckedAt':None,'spawnSeq':0,'fireAt':None,'explodedAt':None,
            'explosionSeq':0,'driverAway':True,'driverGeneration':0,'serviceState':'maintenance','towed':False}
-        shape=getattr(w,'native_buildings',{}).get('vehicles',{}).get('luxury-suv')
-        if shape:c['collisionShape']=shape
         self.car=c;reset_motion(c)
         width,height,length=vehicle_dimensions(c)
         station=(traffic.service.station or {}) if traffic.service else {}
@@ -1215,7 +1219,8 @@ class RepairTransport:
                 footprints=[s['bounds'] for s in self.world.fire_sites.values() if s['kind']=='construction']
             return all(any(q[i]<b[i]-3.2 or q[i]>b[i]+s[i]+3.2 for i in (0,2)) for b,s in footprints)
         if self.target['source']!='crater':return True
-        if math.hypot(q[0]-dest[0],q[2]-dest[2])<self.target['part']['craterRadius']+4.:return False
+        gap=math.hypot(q[0]-dest[0],q[2]-dest[2])-self.target['part']['craterRadius']
+        if gap<4. or self.seek_dig and gap>DIG_MAX_REACH-.55:return False
         surfaces=self.world.traffic.tire_surfaces
         return all(surfaces.at(q[0]+x,q[2]+z) not in ('street','asphalt')
                    for x,z in ((0,0),(-2.5,0),(2.5,0),(0,2.5),(0,-2.5)))
@@ -1224,7 +1229,7 @@ class RepairTransport:
         from free_traffic import local_point,vehicle_dimensions,intersects,nearby_solids
         w=self.world;c=self.car;p=c['position'] if p is None else p;yaw=c['yaw'] if yaw is None else yaw
         width,_,length=vehicle_dimensions(c);out=[]
-        for x,z in ((-width/2-.72,.20),(width/2+.72,.20),(-width/2-.72,length*.22),(width/2+.72,length*.22),(0.,length/2+.8),(0.,-length/2-.8)):
+        for x,z in ((-width/2-.72,-1.52),(width/2+.72,-1.52),(-width/2-.72,.20),(width/2+.72,.20),(0.,length/2+.8),(0.,-length/2-.8)):
             q=local_point(p,yaw,x,z);q[1]=w.village.walk_height(q[0],q[2])
             if abs(q[1]-p[1])>.4 or w.terrain.water(q[0],q[2])>max(0.,q[1]+.05):continue
             b,s=w.body_box(q)
@@ -1242,8 +1247,10 @@ class RepairTransport:
         from free_traffic import vehicle_dimensions
         from vehicle_service import RecoveryGrid,yaw_to
         c=self.car;w=self.world;self.returning=returning
+        if returning:self.seek_dig=False
+        c.pop('maintenanceDig',None)
         self.phase='returning' if returning else 'planning';self.path=[];self.blocked=0.;c['speed']=0.
-        self.track.clear();self.backing=False
+        self.track.clear();self.backing=False;self.parking_gear=0
         width,height,length=vehicle_dimensions(c)
         dest=self.home if returning else self.destination(self.target)
         # A nearby crater can be reached from the existing parking spot.
@@ -1282,6 +1289,7 @@ class RepairTransport:
         self.seat_state()
 
     def dispatch(self,target,now):
+        self.seek_dig=self.crew.heavy_patch(target)
         self.target=target;self.parking_reject.clear();self.plan(now)
 
     def failed(self,now):
@@ -1290,16 +1298,36 @@ class RepairTransport:
         self.phase='blocked'
         self.seat_state()
 
+    def parking_curve(self,p,goal,dist):
+        # Ease into the final heading along a short quadratic arc. Reverse
+        # if the approach leads towards the hole. Each sample still passes
+        # through the normal live chassis, suspension and pedestrian checks.
+        from vehicle_service import yaw_to
+        from free_traffic import local_point
+        yaw=yaw_to(self.destination(self.target),goal)
+        self.parking_gear=1 if math.cos(yaw-yaw_to(p,goal))>=0 else -1
+        control=local_point(goal,yaw,0.,self.parking_gear*.45*dist)
+        count=math.ceil(dist/.25)
+        for i in range(1,count):
+            t=i/count
+            yield [(1.-t)**2*a+2.*t*(1.-t)*b+t*t*c for a,b,c in zip(p,control,goal)]
+        yield goal
+
     def move(self,now,dt):
         from vehicle_service import yaw_to
         from vehicle_dynamics import suspension_step
         w=self.world;c=self.car;static=w.traffic.static(w)
-        pace=(2.25 if self.backing else 5.5)*w.traffic.travel_pace
+        pace=(2.25 if self.backing or self.parking_gear else 5.5)*w.traffic.travel_pace
         remaining=dt*pace;c['speed']=0.
         while self.path and remaining>.001:
             goal=self.path[0];p=c['position'];dist=math.hypot(goal[0]-p[0],goal[2]-p[2])
             if dist<.035:self.path.pop(0);continue
-            amount=min(dist,remaining,.22);yaw=yaw_to(goal,p) if self.backing else yaw_to(p,goal)
+            if self.seek_dig and not self.backing and not self.parking_gear and len(self.path)==1 and dist>.6:
+                self.path=list(self.parking_curve(p,goal,dist))
+                remaining*=2.25/5.5;pace=2.25*w.traffic.travel_pace
+                continue
+            reverse=self.backing or self.parking_gear<0
+            amount=min(dist,remaining,.22);yaw=yaw_to(goal,p) if reverse else yaw_to(p,goal)
             q,body=suspension_step(c,w.terrain,p,p[0]+(goal[0]-p[0])*amount/dist,
                                    p[2]+(goal[2]-p[2])*amount/dist,yaw,amount/pace)
             # Check the proposed native hull without treating its old pose as
@@ -1313,6 +1341,8 @@ class RepairTransport:
                 self.blocked+=dt;c.update(speed=0.,brake=True)
                 if self.backing:
                     self.plan(now,self.returning)
+                elif self.parking_gear and self.blocked>2.:
+                    self.seek_dig=False;self.plan(now)
                 elif self.blocked>2.:
                     # The exact hull can pull up closer to a stopped car than
                     # the planner's conservative boxes allow. Back along the
@@ -1327,25 +1357,93 @@ class RepairTransport:
                 if abs(yaw-c['yaw'])>.1:self.track.clear()
                 self.track.append(p)
                 if len(self.track)>32:self.track.pop(0)
-            c.update(position=q,yaw=yaw,speed=-pace if self.backing else pace,brake=False,
-                     rpm=1450.,gear=-1 if self.backing else 1,engineLoad=.35)
+            c.update(position=q,yaw=yaw,speed=-pace if reverse else pace,brake=False,
+                     rpm=1450.,gear=-1 if reverse else 1,engineLoad=.35)
             remaining-=amount;self.blocked=0.
         if not self.path:
-            c.update(speed=0.,brake=True,rpm=700.,engineLoad=.0)
+            c.update(speed=0.,gear=0,brake=True,rpm=700.,engineLoad=.0)
             if self.backing:
                 self.plan(now,self.returning)
             elif self.returning:
                 self.phase='idle';self.target=None;self.returning=False;self.retry=now+.5;self.seat_state()
+            elif self.seek_dig:
+                self.phase='positioning';self.dig_time=self.dig_wait=0.
             else:self.disembark(now)
+
+    def position_digger(self,now,dt):
+        """Park rear first. Check each turning increment against live traffic."""
+        from vehicle_service import yaw_to
+        w=self.world;c=self.car;p=c['position']
+        dest=self.destination(self.target);yaw=yaw_to(dest,p)
+        delta=math.remainder(yaw-c['yaw'],2*math.pi)
+        turn=max(-dt,min(dt,delta))
+        if w.traffic.occupied(w,c,p,c['yaw']+turn,w.traffic.static(w)):
+            self.seek_dig=False;self.disembark(now);return
+        c['yaw']+=turn
+        if abs(delta)>dt:return
+        gap=math.hypot(dest[0]-p[0],dest[2]-p[2])-self.target['job']['radius']
+        # Aim inside the near lip, not at an unreachable crater centre.
+        self.reach=min(DIG_MAX_REACH,gap+1.35)
+        if (gap<3.95 or self.reach-gap<.48 or len(self.exits())<2 or not self.boom_clear()):
+            self.seek_dig=False;self.disembark(now);return
+        self.phase='excavating'
+
+    def boom_clear(self):
+        """One local swept envelope for the outriggers, boom and bucket."""
+        from free_traffic import (local_point,car_bounds,nearby_collision_volume,
+                                  vehicle_solid_intersects,intersects,car_intersects)
+        c=self.car;w=self.world;p=c['position'];yaw=c['yaw']
+        if abs(c.get('roll',0.))>.09 or abs(c.get('pitch',0.))>.09:return False
+        for side in (-1.6,1.6):
+            x,_,z=local_point(p,yaw,side,2.26)
+            y=w.terrain.height(x,z)
+            if abs(y+.085-p[1])>.18 or w.terrain.water(x,z)>max(0.,y+.04):return False
+        end=self.reach+.75
+        box={'collisionShape':{'size':[3.6,4.6,end-1.6],'base':.12}}
+        mid=local_point(p,yaw,0.,(end+1.6)/2)
+        b,s=car_bounds(mid,yaw,box)
+        if any(vehicle_solid_intersects(mid,yaw,o,box) for o in
+               nearby_collision_volume(w.traffic.static(w),b,s,.001)):return False
+        if any(car_intersects(mid,yaw,o['position'],o['yaw'],box,o) for o in
+               w.traffic.nearby_cars(mid,4.,c)):return False
+        if any(not getattr(svc,'manualCar',None) and intersects(mid,yaw,svc.bounds(),box)
+               for svc in w.service_damage.services()):return False
+        return not any(actor.get('hp',100)>0 and not actor.get('vehicle') and not actor.get('medicalInCar')
+                       and intersects(mid,yaw,w.body_box(actor['position']),box)
+                       for actor in (*w.players.values(),*w.village.npcs))
+
+    def excavate(self,now,dt):
+        from free_traffic import local_point,vehicle_local
+        c=self.car;w=self.world;site=self.target['job'];live=w.crater_job(site['id'])
+        if not live or live['ready']!=site['ready'] or now<live['ready']:
+            self.target=None;self.plan(now,True);return
+        if not w.crater_clear(site['id']) or not self.boom_clear():
+            # Freeze the pose immediately. Do not repair under an observer
+            # or let an obstructed shoulder monopolise the only truck.
+            self.dig_wait+=dt
+            if self.dig_wait>=12.:
+                self.crew.retry[self.target['part']['id']]=now+15.
+                self.target=None;self.plan(now,True)
+            return
+        self.dig_wait=0.;self.dig_time+=dt
+        if self.dig_time>=DIG_SECONDS:
+            c.pop('maintenanceDig',None)
+            self.disembark(now);return
+        point=local_point(c['position'],c['yaw'],0.,self.reach)
+        point[1]=w.terrain.height(point[0],point[2])
+        x,y,z=vehicle_local(c,point)
+        c['maintenanceDig']={'x':round(x,3),'y':round(y,3),'z':round(z,3),
+                             'progress':round(self.dig_time/DIG_SECONDS,4)}
 
     def disembark(self,now):
         from vehicle_service import yaw_to
         c=self.car;w=self.world;dest=self.destination(self.target);yaw=yaw_to(c['position'],dest)
-        if not w.traffic.occupied(w,c,c['position'],yaw,w.traffic.static(w),walkers=True):c['yaw']=yaw
+        if self.phase not in ('excavating','positioning') and not w.traffic.occupied(w,c,c['position'],yaw,w.traffic.static(w),walkers=True):c['yaw']=yaw
         points=self.exits()
         if len(points)<2:
             self.parking_reject.add((round(c['position'][0]/3.),round(c['position'][2]/3.)))
             self.plan(now);return
+        excavated=self.phase=='excavating'
         self.phase='working';self.follow=[]
         for n,p in zip(self.members,points):
             n.update(position=p[:],home=p[:],navSafe=p[:],trail=[],velocity=[0.,0.,0.],moving=False,
@@ -1355,6 +1453,7 @@ class RepairTransport:
         n=self.members[0]
         self.crew.job={'slot':n['slot'],'life':n['life'],'walked':[n['position'][:]],'completed':0}
         self.crew.plan_target(self.crew.job,n,self.target,now)
+        if excavated:self.crew.job['excavated']=self.target['part']['id']
         self.seat_state()
 
     def board(self,now):
@@ -1373,10 +1472,10 @@ class RepairTransport:
         if n not in self.members:return False
         if n.get('medicalState') or n['hp']<=0:return False
         lead=self.members[0]
-        n.update(activity=None,velocity=[0.,0.,0.],moving=False,stance='walk',target=None,weapon=None)
+        n.update(activity=None,roadRepair=False,velocity=[0.,0.,0.],moving=False,stance='walk',target=None,weapon=None)
         if self.crew.job and n is lead:return False
         if not self.crew.job or self.crew.job['phase']=='return':
-            pedestrian_step(self.world,n,n['home'],dt,now,1.35,avoid_npcs=True)
+            pedestrian_step(self.world,n,n['home'],dt,now,1.35,avoid_npcs=True,boarding=True)
             return True
         p=lead['position']
         if not self.follow or math.dist(self.follow[-1],p)>.18:self.follow.append(p[:])
@@ -1389,7 +1488,7 @@ class RepairTransport:
             if target and distance<2.6 and abs(n['position'][1]-p[1])<.3:
                 # The second mechanic assists the working lead; only the
                 # lead's safe restoration check applies structural changes.
-                n.update(activity='repair',yaw=lead['yaw'])
+                n.update(activity='repair',roadRepair=lead.get('roadRepair',False),yaw=lead['yaw'])
         return True
 
     def tick(self,now):
@@ -1400,10 +1499,11 @@ class RepairTransport:
         disabled=c['hp']<=0 or c.get('fireAt') is not None or c.get('driverDefeatedAt') is not None
         if disabled and c.get('serviceState')=='maintenance':c['serviceState']=None
         if disabled or c.get('towed') or c.get('serviceState') not in (None,'maintenance'):
+            c.pop('maintenanceDig',None)
             # Hand a disabled car to the ordinary tow lifecycle. Never reset
             # its loading/towing/repair/departure state or move it ourselves.
             if disabled and not c.get('towed'):c['speed']=0.
-            self.phase='recovery';self.search=None;self.path=[]
+            self.phase='recovery';c['maintenancePhase']=self.phase;self.search=None;self.path=[]
             if self.crew.job:self.crew.schedule(now)
             return
         if c.get('owner') is not None:return
@@ -1411,6 +1511,7 @@ class RepairTransport:
         if c.get('contactVelocity'):
             # Traffic owns this body until it has landed and stopped sliding.
             # Plan again from its new position instead of snapping to a route.
+            c.pop('maintenanceDig',None)
             self.phase='recovery';self.search=None;self.path=[]
             self.seat_state()
             return
@@ -1421,6 +1522,10 @@ class RepairTransport:
                 if len(points)<2:return
                 for n,p in zip(self.members,points):n['home']=p
                 self.phase='working'
+        if self.phase in ('positioning','excavating'):
+            if self.phase=='positioning':self.position_digger(now,dt)
+            else:self.excavate(now,dt)
+            self.seat_state();return
         if self.phase=='working':
             if self.crew.job:self.crew.schedule(now)
             else:
@@ -1441,7 +1546,13 @@ class RepairTransport:
                 if error:
                     print('SL-WORLD '+json.dumps({'transport':'simulation','event':'repair-plan-failure',
                         'error':error},separators=(',',':')),flush=True)
-                if path is None:self.failed(now);return
+                if path is None:
+                    if self.seek_dig and not error:
+                        # No reachable verge within bucket range. Retry with
+                        # the full walking radius, still off the live lanes.
+                        self.seek_dig=False;self.plan(now)
+                    else:self.failed(now)
+                    return
                 self.path=list(path);self.phase='returning' if self.returning else 'driving';self.seat_state()
             elif now-self.plan_at>20.:self.failed(now)
             return
@@ -1554,8 +1665,13 @@ class RepairCrew:
         return (target['source']=='crater' and target['job']['surface']=='asphalt'
                 and target['job']['depth']>0)
 
+    @classmethod
+    def heavy_patch(cls,target):
+        return cls.road_hole(target) and target['job']['depth']>=DIG_DEPTH_CM
+
     def road_work(self,now):
-        """One short stop for route traffic while the mechanics are on foot."""
+        """Stop traffic for both excavation and the hand finishing pass."""
+        if self.transport.phase=='excavating':return self.transport.target['job']
         j=self.job
         if j and j.get('target') and self.road_hole(j['target']) and self.transport.phase=='working':
             return j['target']['job']
@@ -1640,8 +1756,13 @@ class RepairCrew:
         transport=self.transport;target=transport.target
         if not j and transport.phase!='idle':phase=transport.phase
         site={}
-        if j and j.get('target') and j['target']['source']=='crater':
+        if transport.phase=='excavating':
+            site['crater']={k:target['job'][k] for k in ('x','z','radius','surface')}
+            site['aggregate']=.6*max(0.,min(1.,(transport.dig_time/DIG_SECONDS-.28)/.56))
+            if transport.dig_wait:phase='waiting'
+        elif j and j.get('target') and j['target']['source']=='crater':
             site['crater']={k:j['target']['job'][k] for k in ('x','z','radius','surface')}
+            if j.get('excavated')==j['part']:site['aggregate']=.6+.4*min(1.,j['work']/WORK_SECONDS)
             if j.get('quiet_since') is not None or j.get('evading'):phase='waiting'
         return {'phase':phase,'worker':j['slot'] if j else None,'building':j['building'] if j else target['building'] if target else None,
                 'part':j['part'] if j else target['part']['id'] if target else None,'pending':self.pending,
@@ -1660,7 +1781,7 @@ class RepairCrew:
         # The six residents live in the west village. Distant lamps and the
         # workshop must remain eligible, with the same bounded A* node budget.
         options['max_distance']=max(MAX_DISTANCE,math.hypot(center[0]-p[0],center[2]-p[2])+3.)
-        if n.get('maintenanceRole'):options['people']=crew_detours(self.world,n)
+        if n.get('maintenanceRole'):options['people']=crew_detours(self.world,n,boarding=j['phase']=='return')
         j.update(search=navigation_route(self.world,p,**options),search_at=now,path=[])
         return True
 
@@ -1744,6 +1865,7 @@ class RepairCrew:
         for target in self.targets():
             part=target['part']
             if target['source']!=previous['source']:continue
+            if self.heavy_patch(target) and n in self.transport.members:continue
             if target['source'] not in ('street','construction','crater') and target['building']!=previous['building']:continue
             if not self.ready(target,now):continue
             if now<self.worker_retry.get((part['id'],n['slot']),0.):continue
@@ -1872,7 +1994,7 @@ class RepairCrew:
             self.open_doors(p,q,now)
             occupied=[r for r in [*w.players.values(),*w.village.npcs] if r is not n and r.get('hp',100)>0 and not r.get('vehicle')]
             blocked=any(abs(v[1]-p[1])>.301 or w.terrain.water(v[0],v[2])>max(0.,v[1]+.05) or w.blocked(v) or
-                        any(abs(v[1]-r['position'][1])<1.1 and math.hypot(v[0]-r['position'][0],v[2]-r['position'][2])<.58 for r in occupied)
+                        any(abs(v[1]-r['position'][1])<1.1 and math.hypot(v[0]-r['position'][0],v[2]-r['position'][2])<.62 for r in occupied)
                         for v in (mid,q))
             if blocked:
                 j['blocked']+=dt
@@ -1919,7 +2041,7 @@ class RepairCrew:
         part=target['part'];b,s=part['bounds']
         if w.blocked(p) or (part.get('floorHeight') is not None and abs(p[1]-part['floorHeight'])>.45):self.fail(n,now);return True
         n['yaw']=math.atan2(p[0]-b[0]-s[0]/2,p[2]-b[2]-s[2]/2)
-        n['activity']='repair';j['work']+=dt
+        n['activity']='repair';n['roadRepair']=self.road_hole(target);j['work']+=dt
         if j['work']<WORK_SECONDS:return True
         if not self.can_work(n,target) or not self.repair(target):self.fail(n,now);return True
         if self.road_hole(target):self.clearing=(target['job'],now+5.)

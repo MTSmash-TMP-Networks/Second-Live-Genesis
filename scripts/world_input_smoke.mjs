@@ -174,3 +174,20 @@ for(const delay of [220,800]){
 }
 
 console.log('World input scheduling: read-only 10 Hz snapshots, independent 200ms controls, bounded queues, immediate local input and safe release/ownership passed');
+
+// Mid-air steering takes the regular update lane. No stale walk origin or
+// aircraft throttle can move a pilot after leaving the seat.
+{
+ const f=fixture();
+ Object.assign(f.state,{vehicle:null,vehicleRole:null,parachute:{age:.2,turn:0}});
+ f.keys.add('KeyD');
+ await f.step(0);await f.step(50);await f.step(100);
+ assert.deepEqual(f.sent.map(m=>m.action),['update','update']);
+ assert.deepEqual(f.sent[0].glide,[1,1]);
+ assert.ok(f.sent.every(m=>!('position' in m||'drive' in m||'walkTrail' in m)));
+ f.keys.clear();f.touch[0]=-.5;f.touch[1]=.7;
+ await f.step(200);assert.deepEqual(f.sent.at(-1).glide,[.7,-.5]);
+ f.flags.focused=false;
+ await f.step(700);assert.deepEqual(f.sent.at(-1).glide,[0,0]);
+}
+console.log('Parachute keyboard and touch axes, 10 Hz updates and focus loss passed.');

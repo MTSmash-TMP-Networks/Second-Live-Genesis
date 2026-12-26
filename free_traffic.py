@@ -351,6 +351,8 @@ def vehicle_signals(c,key,now):
                 'blueLight':bool((powered or crew) and c['blueLight']),
                 'siren':bool((powered or crew) and c['siren'])}
     if key=='ambulance' or c.get('police'):
+        powered=powered or bool(c and c.get('patrol') and c.get('patrolTarget') and c.get('npc')
+                                and c['hp']>0 and not c.get('towed') and c.get('fireAt') is None)
         return {'horn':horn,'blueLight':powered and c.get('blueLight',False),'siren':powered and c.get('siren',False)}
     return {'horn':horn}
 
@@ -879,6 +881,7 @@ def driver_game_ray(c,origin,direction,limit,ray_box):
     local=vehicle_local(c,origin);a,b=math.cos(c['yaw']),math.sin(c['yaw'])
     d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
     if c.get('fireEngine'):return ray_box(local,d,[-.93,1.3,-2.91],[.74,1.12,1.12],limit)
+    if c.get('maintenanceService'):return ray_box(local,d,[-.93,1.12,-2.1],[.8,1.1,1.12],limit)
     # Broad arcade cabin target for the five visual vehicle profiles.
     low=c.get('assetModel') in ('grand-tourer','muscle-coupe','mid-engine-supercar')
     return ray_box(local,d,[-.76,.54 if low else .72,-.78],[.72,.80 if low else .94,1.18],limit)
@@ -952,6 +955,123 @@ def road_car(key,kind,model,color,p,yaw,route,d,cruise,driver,now,shape):
     reset_motion(c)
     return c
 
+@lru_cache(maxsize=4)
+def _patrol_stations(route):
+    # Fixed loops, lazily sampled on first dispatch. No whole-map scan in
+    # ordinary traffic, and never cache a reference to a world or vehicle.
+    return tuple((d,*route.sample(d)[:2]) for d in range(0,int(route.length),3))
+
+
+def patrol_lane(route,p):
+    x,_,z=p
+    d,a,b=min(_patrol_stations(route),key=lambda q:(q[1]-x)**2+(q[2]-z)**2)
+    return d,math.hypot(a-x,b-z)
+
+
+class PatrolDrive:
+    """Temporary detour to an incident away from this patrol's forward lane."""
+    def __init__(self):
+        self.path=[]
+        self.search=None
+        self.join=None
+        self.blocked=0.
+        self.retry=0.
+
+    def plan(self,traffic,world,c,goal,parts):
+        from vehicle_service import RecoveryGrid
+        # The recovery planner shares the world's static spatial index.
+        # Moving vehicles and pedestrians are tested again at each probe.
+        obstacles=[{'bounds':car_bounds(v['position'],v['yaw'],v)}
+                   for v in traffic.cars.values() if v is not c and not v.get('towed') and abs(v['speed'])<.4]
+        site=traffic.flow.road_work
+        if site:
+            r=site['radius']+3.
+            obstacles.append({'bounds':[[site['x']-r,-1.,site['z']-r],[2*r,5.,2*r]]})
+        w,h,l=vehicle_dimensions(c)
+        grid=RecoveryGrid(world,parts,w,l,h,extra=obstacles)
+        goals=grid.nodes(goal,2)
+        if self.join is not None:goals=goals[:1]
+        else:goals=[n for n in goals if math.dist(grid.point(n),goal)>=4.5]
+        self.planned=tuple(goal)
+        self.search=grid.plan(c['position'],goals)
+
+    def advance(self,traffic,world,c,target,dt,parts,now):
+        from vehicle_service import yaw_to
+        p=c['position'];route=traffic.routes[c['route']]
+        returning=target is None
+        if returning!=(self.join is not None):
+            self.path=[];self.search=None;self.retry=0.;self.blocked=0.
+            self.join=None
+            if returning:
+                d,_=patrol_lane(route,p)
+                self.join=(d+8.)%route.length
+        if returning:
+            x,z,a=route.sample(self.join)
+            goal=[x,traffic.terrain.height(x,z)+.085,z]
+        else:goal=target
+        distance=math.hypot(p[0]-goal[0],p[2]-goal[2])
+        room=max(0.,distance-(0. if returning else 6.2))
+        if not returning and room<.08:
+            self.path=[];self.search=None
+            c.update(speed=0.,brake=True,steer=0.)
+            transmission(c,0.,0.,dt)
+            return False
+        if now<self.retry:
+            c.update(speed=0.,brake=True)
+            return False
+        # A runner turning back should not send a patrol all the way to
+        # the previous endpoint. Follow the common first leg while it lasts.
+        if self.path and not returning and math.dist(goal,self.planned)>10.:
+            old=yaw_to(p,self.planned)
+            if distance<10. or abs(wrap(old-yaw_to(p,goal)))>.44:self.path=[]
+        if self.search or (not self.path and (distance>10. or self.blocked>.65)):
+            if not self.search:self.plan(traffic,world,c,goal,parts)
+            self.search.advance(14,time_budget=.0012)
+            if self.search.done:
+                self.path=self.search.path or []
+                if not self.path:self.retry=now+1.
+                self.search=None;self.blocked=0.
+            c.update(speed=0.,brake=True)
+            transmission(c,0.,0.,dt)
+            return False
+        while self.path and math.hypot(p[0]-self.path[0][0],p[2]-self.path[0][2])<.45:
+            self.path.pop(0)
+        q=self.path[0] if self.path else goal
+        remaining=math.hypot(q[0]-p[0],q[2]-p[2])
+        yaw=c['yaw']
+        wanted=a if returning and not self.path and remaining<.4 else yaw_to(p,q)
+        turn=wrap(wanted-yaw)
+        angle=clamp(turn,-1.85*dt,1.85*dt)
+        pace=(9. if returning else 15.)*traffic.travel_pace
+        if abs(turn)>.43:pace=min(pace,3.8)
+        speed=approach(c['speed'],min(pace,math.sqrt(11.*room*traffic.adhesion)),dt*6.5)
+        step=min(remaining,room,max(0.,speed*dt)*max(0.,math.cos(turn)))
+        if traffic.flow.road_work:
+            limit=traffic.flow.work_limit(c,dt,wanted)
+            if limit is not None:step=min(step,limit*dt)
+        # Collision-sweep corners as well as centre, including the final
+        # alignment with the patrol lane. Never teleport back after a check.
+        count=max(1,math.ceil((step+3.*abs(angle))/.31))
+        for i in range(1,count+1):
+            t=i/count;f=t*step/max(.001,remaining)
+            x=p[0]+(q[0]-p[0])*f;z=p[2]+(q[2]-p[2])*f
+            probe=[x,traffic.terrain.height(x,z)+.085,z];heading=wrap(yaw+angle*t)
+            if traffic.occupied(world,c,probe,heading,parts):
+                self.blocked+=dt
+                if self.blocked>.65:self.path=[]
+                c.update(speed=0.,brake=True)
+                transmission(c,0.,0.,dt)
+                return False
+        self.blocked=0.
+        c.update(position=probe,yaw=heading,speed=step/dt,steer=-angle/(1.85*dt),
+                 brake=step/dt<c['speed']-.015 or room<.1,indicator=0)
+        transmission(c,c['speed'],.55 if step else 0.,dt)
+        if returning and not self.path and distance<.01 and abs(turn)<.03:
+            c['d']=self.join
+            return True
+        return False
+
+
 class Traffic:
     airfield=None
     _weather=None
@@ -972,6 +1092,7 @@ class Traffic:
     def __init__(self,terrain,clock,vehicle_profiles=None):
         self._east_edge=terrain.doc.get('frontier',{}).get('east',150.)-.4
         self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None;self.road_segments=road_segments(terrain.doc);self.tire_surfaces=TireSurface(terrain.doc)
+        self._patrol_drives={}
         self.flow=TrafficFlow(self,terrain.doc)
         if not self.routes:return
         kinds=['sedan','hatchback','suv','sedan','hatchback','suv','sedan','hatchback','taxi','taxi','taxi']
@@ -1103,9 +1224,10 @@ class Traffic:
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
                          **({k:c[k] for k in ('maintenanceService','maintenancePhase','maintenanceCrew')} if c.get('maintenanceService') else {}),
+                         **({'maintenanceDig':c['maintenanceDig']} if c.get('maintenanceDig') else {}),
                          'eventPassenger':c.get('eventPassenger') if owner is None and c.get('eventTaxi') else None,
-                         'passengerSlot':passenger['slot'] if passenger else -640 if crew else -621 if c.get('maintenancePassenger') else None,
-                         'passengerAvatar':passenger['avatar'] if passenger else crew or c.get('maintenancePassenger'),
+                         'passengerSlot':passenger['slot'] if passenger else -640 if crew else -621 if c.get('maintenancePassenger') else -710-int(c['id'].rsplit('-',1)[1]) if c.get('patrolPartner') else None,
+                         'passengerAvatar':passenger['avatar'] if passenger else crew or c.get('maintenancePassenger') or c.get('patrolPartner'),
                          'taxiAvailable':self.taxi_available(c),
                          'taxiDestination':c.get('taxiDestination') if passenger else None,
                          'taxiWaiting':bool(c.get('taxiWait')),
@@ -1470,7 +1592,7 @@ class Traffic:
             other['position']=start
             if idle_service:idle_service.position=start[:]
             return None
-        self.pedestrian_contact(world,other,start,target,other['yaw'],min(3.2,distance/max(step,1e-6)),static,now)
+        self.pedestrian_contact(world,other,start,target,other['yaw'],min(3.2,distance/max(step,1e-6)),static,now,passive=True)
         if idle_service:
             idle_service.speed=0.
             return q,speed*clamp(.84+.055*math.log(max(.3,ratio)),.70,.94)*(.72 if abs(speed)>2.8 else 1.)
@@ -1643,7 +1765,7 @@ class Traffic:
                     spin=0.;break
                 next_yaw=actual;spin=0.
             before_speed=math.hypot(vx,vz)
-            after=self.pedestrian_contact(world,c,q,candidate,next_yaw,before_speed,static,now)
+            after=self.pedestrian_contact(world,c,q,candidate,next_yaw,before_speed,static,now,passive=True)
             if before_speed>1e-6:vx*=after/before_speed;vz*=after/before_speed
             q=candidate;actual=next_yaw
             if self.water_depth(tx,tz)>=.35:
@@ -1841,7 +1963,7 @@ class Traffic:
         if realtime:npc['_evadeRetry']=now+.25+(abs(int(npc.get('slot',0)))%5)*.035
         return wait()
 
-    def pedestrian_contact(self,world,c,p,q,angle,speed,static,now):
+    def pedestrian_contact(self,world,c,p,q,angle,speed,static,now,*,passive=False):
         """Resolve people as movable game actors, never as rigid car stops."""
         if p is not None and math.hypot(q[0]-p[0],q[2]-p[2])<1e-6 and abs(wrap(angle-c.get('yaw',angle)))<1e-5:return speed
         struck=0
@@ -1871,8 +1993,16 @@ class Traffic:
             # At speed allow only one short, verified exit, never a search.
             if abs(speed)>=.7 and npc['hp']>damage:
                 self.separate_pedestrian(world,npc,proposed=(q,angle,c),static=static,impact=True)
+            before=npc['hp']
             defeated=world.village.hit_by_vehicle(npc,c.get('owner'),damage,now)
             owner=world.players.get(c.get('owner'))
+            # Use the same threshold as damaging a structure. Ignore parking
+            # nudges, unoccupied cars and motion forced by another impact.
+            if (not passive and abs(speed)>=2.8 and owner is not None and owner.get('vehicleRole')=='driver'
+                    and owner.get('vehicle') and owner['vehicle']==c.get('id') and c.get('ownerLife') is not None
+                    and owner.get('life')==c['ownerLife']):
+                from free_combat import report_injury
+                report_injury(world,owner,npc,before,npc['hp'],now,vehicle=True)
             if defeated and not npc.get('staffRole') and owner is not None:owner['score']+=1
             struck+=1
         for key,row in world.players.items():
@@ -2284,6 +2414,7 @@ class Traffic:
         if c is None and service is not None:c=self.manual_service_car(key,service,now)
         need(c is not None,'Fahrzeug nicht vorhanden')
         need(not c.get('fireDuty'),'Dieses Löschfahrzeug ist für die Feuerwehrbesatzung reserviert')
+        need(not c.get('patrolTarget'),'Streifenwagen im Einsatz')
         need(c.get('sinkingAt') is None,'Fahrzeug ist im Wasser versunken')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
         need(c['owner'] is None and not c.get('passenger'),'Fahrzeug ist bereits besetzt')
@@ -2460,11 +2591,61 @@ class Traffic:
             c['position'][1]=self.terrain.height(c['position'][0],c['position'][2])+.085
             c.update(sunkAt=now,sinkDepth=self.water_depth(c['position'][0],c['position'][2]),pitch=0.,roll=0.,rpm=0.)
 
+    def _checked_stop(self,world,c,step,parts,now):
+        # Use the normal stopping distance, grip, brake lamps and signals.
+        # Preserve event/taxi state for when the officer clears the driver.
+        if abs(c['speed'])<.01 or overtaking(c):
+            # Never discard the checked detour or snap back to its old lane.
+            c.update(speed=0.,brake=True)
+            transmission(c,0.,0.,step)
+            return
+        previous=c.get('eventStop')
+        c['eventStop']=True
+        try:self.flow.npc_step(world,c,step,parts,now)
+        finally:
+            if previous is None:c.pop('eventStop',None)
+            else:c['eventStop']=previous
+
+    def _patrol_step(self,world,c,step,parts,now):
+        target=c.get('patrolTarget')
+        drive=self._patrol_drives.get(c['id'])
+        if c.get('patrolHalt'):
+            if drive:
+                c.update(speed=0.,brake=True)
+                transmission(c,0.,0.,step)
+            else:self._checked_stop(world,c,step,parts,now)
+            return
+        route=self.routes[c['route']]
+        if not drive:
+            if not target or c.get('passPath'):
+                self.flow.npc_step(world,c,step,parts,now)
+                return
+            x,_,z=c['position']
+            distance=math.hypot(target[0]-x,target[2]-z)
+            if distance<=6.3:
+                self._checked_stop(world,c,step,parts,now)
+                return
+            # A suspect on the current forward lane is a normal traffic
+            # destination. Keep the junction, following and roadwork rules.
+            d,gap=patrol_lane(route,target)
+            ahead=(d-c['d'])%route.length
+            if gap<8. and ahead<distance*1.65+9.:
+                cruise=c['cruise']
+                c['cruise']=min(16.,math.sqrt(10.*max(0.,distance-6.2)))
+                try:self.flow.npc_step(world,c,step,parts,now)
+                finally:c['cruise']=cruise
+                return
+            drive=self._patrol_drives[c['id']]=PatrolDrive()
+        if drive.advance(self,world,c,target,step,parts,now):
+            self._patrol_drives.pop(c['id'],None)
+
     def tick(self,world,now):
         dt=clamp(now-self.last,0.,.5);self.last=now
         self.sync_manual_services()
         if not self.cars:return
         for c in self.cars.values():
+            if c.get('patrol') and (not c['npc'] or c.get('towed') or c.get('owner') is not None or c['hp']<=0):
+                self._patrol_drives.pop(c['id'],None)
             owner=world.players.get(c['owner'])
             if owner:c['weatherGrip']=self.adhesion
             if c['owner'] is not None and (not owner or owner.get('vehicle')!=c['id'] or owner['life']!=c['ownerLife']):
@@ -2627,7 +2808,11 @@ class Traffic:
                     if c.get('bodyPhysics') and (abs(c.get('verticalSpeed',0.))>.025 or abs(c.get('pitchRate',0.))>.025 or abs(c.get('rollRate',0.))>.025 or c.get('airborne')):
                         c['position']=self.settle_body(world,c,p,yaw,step,static)
                     continue
-                self.flow.npc_step(world,c,step,static,sim_now)
+                if c.get('trafficStop'):
+                    self._checked_stop(world,c,step,static,sim_now)
+                elif c.get('patrol') and (c.get('patrolTarget') or c.get('patrolHalt') or c['id'] in self._patrol_drives):
+                    self._patrol_step(world,c,step,static,sim_now)
+                else:self.flow.npc_step(world,c,step,static,sim_now)
                 atlas=getattr(self,'tire_surfaces',None)
                 if atlas and abs(c['speed'])>1.2:
                     c['wheelSurface']=atlas.wheels(c,self.terrain,c['position'],c['yaw'])

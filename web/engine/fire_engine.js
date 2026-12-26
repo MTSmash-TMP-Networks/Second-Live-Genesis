@@ -2,6 +2,7 @@
 // Bake the fittings into indexed, vertex-coloured batches. Only wheels,
 // steering, roof monitor, lamps and a pair of spray buffers move at runtime.
 import * as THREE from 'three';
+import {vehicleBatch} from './vehicle_batch.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const red=0xe5221a,scarlet=0xff3624,dark=0x20272b,black=0x101419,steel=0x9ea9b1,
@@ -46,41 +47,6 @@ function markings(){
  return texture;
 }
 
-function builder(){
- const batches=new Map(),q=new THREE.Quaternion(),e=new THREE.Euler(),t=new THREE.Matrix4(),n=new THREE.Matrix3();
- const v=new THREE.Vector3(),p=new THREE.Vector3(),s=new THREE.Vector3(),color=new THREE.Color();
- function part(group,material,shape,tint,position,size,rotation=[0,0,0],uv=null){
-  let map=batches.get(group);
-  if(!map)batches.set(group,map=new Map());
-  let batch=map.get(material);
-  if(!batch)map.set(material,batch={positions:[],normals:[],colors:[],uvs:[],indices:[]});
-  const {positions,normals,colors,uvs,indices}=batch,offset=positions.length/3,attr=shape.attributes;
-  t.compose(p.set(...position),q.setFromEuler(e.set(...rotation)),s.set(...size));n.getNormalMatrix(t);
-  color.setHex(tint);
-  for(let i=0;i<attr.position.count;i++){
-   v.fromBufferAttribute(attr.position,i).applyMatrix4(t);positions.push(v.x,v.y,v.z);
-   v.fromBufferAttribute(attr.normal,i).applyMatrix3(n).normalize();normals.push(v.x,v.y,v.z);
-   colors.push(color.r,color.g,color.b);
-   if(uv)uvs.push((uv[0]+uv[2]*attr.uv.getX(i))/1024,1-(uv[1]+uv[3]*(1-attr.uv.getY(i)))/512);
-  }
-  if(shape.index)for(const i of shape.index.array)indices.push(offset+i);
-  else for(let i=0;i<attr.position.count;i++)indices.push(offset+i);
- }
- function finish(){
-  for(const [group,items] of batches)for(const [material,b] of items){
-   const g=new THREE.BufferGeometry();
-   for(const [key,data] of [['position',b.positions],['normal',b.normals],['color',b.colors],['uv',b.uvs]]){
-    if(data.length)g.setAttribute(key,new THREE.Float32BufferAttribute(data,key==='uv'?2:3));
-   }
-   g.setIndex(b.indices);g.computeBoundingSphere();g.computeBoundingBox();
-   const mesh=new THREE.Mesh(g,material);mesh.name=material.name;
-   mesh.userData.vehicleOwnedGeometry=true;mesh.receiveShadow=!material.transparent;
-   group.add(mesh);
-  }
- }
- return {part,finish};
-}
-
 export function createFireEngine(lod=0,environment=null){
  const root=new THREE.Group(),detail=new THREE.Group(),steering=new THREE.Group(),monitor=new THREE.Group();
  root.name='Feuerwehr · HLF 20';detail.name='Pump fittings';steering.name='Steering';monitor.name='Dachwerfer';
@@ -98,7 +64,7 @@ export function createFireEngine(lod=0,environment=null){
  const strobes=[0,1].map(i=>material('Blau light '+i,{emissive:0x016aff,toneMapped:false,roughness:.23}));
  const atlas=markings(),print=atlas&&material('Body markings',{map:atlas,roughness:.51});
  if(atlas)textures.add(atlas);
- const {part,finish}=builder();
+ const {part,finish}=vehicleBatch();
  const box=(tint,pos,size,rot,shape=cube,mat=body,group=root)=>part(group,mat,shape,tint,pos,size,rot);
  const add=(tint,pos,size,rot,shape=cube,group=detail)=>part(group,fittings,shape,tint,pos,size,rot);
  const decal=(pos,w,h,angle,uv)=>{if(print)part(root,print,panel,0xffffff,pos,[w,h,1],[0,angle,0],uv);};

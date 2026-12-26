@@ -128,7 +128,7 @@ function changedTrees(before,after,changed){
   if(a===b)continue;
   if(a?.kind!=='tree'||b?.kind!=='tree'||a.id!==b.id||!Number.isFinite(b.hp))return null;
   for(const key of new Set([...Object.keys(a),...Object.keys(b)])){
-   if(a[key]!==b[key]&&!['hp','fallAt','fallAge','fallYaw'].includes(key))return null;
+   if(a[key]!==b[key]&&!['hp','fallAt','fallAge','fallYaw','clearStump'].includes(key))return null;
   }
   trees.push(b);
  }

@@ -126,8 +126,6 @@ class AircraftTests(unittest.TestCase):
         self.assertFalse(plane['grounded'])
         self.assertGreater(plane['position'][1], 2.)
         self.assertGreater(plane['position'][0], self.field.home['plane']['position'][0]+15)
-        with self.assertRaises(CaptureError):
-            self.request('vehicle_exit')
         self.fly(40, lift=-1.)
         self.assertTrue(plane['grounded'])
         self.fly(40, throttle=-1.)
@@ -145,8 +143,6 @@ class AircraftTests(unittest.TestCase):
         c = self.board('helicopter')
         self.fly(30, lift=1.)
         self.assertGreater(c['position'][1], 5.)
-        with self.assertRaises(CaptureError):
-            self.request('vehicle_exit')
         self.fly(20, throttle=.7, turn=.32)
         self.assertGreater(abs(c['bank']), .01)
         self.assertLess(c['position'][0], self.field.home['helicopter']['position'][0]-3)
@@ -159,6 +155,67 @@ class AircraftTests(unittest.TestCase):
         self.request('vehicle_exit')
         self.assertIsNone(c['driverSlot'])
         self.assertNotEqual(c['position'], self.field.home['helicopter']['position'])
+
+    def test_in_flight_exit_deploys_for_pilot_and_peer_then_returns_to_walking(self):
+        self.enter('observer', 2)
+        for kind in ('plane','helicopter'):
+            with self.subTest(kind=kind):
+                craft = self.board(kind)
+                self.fly(64, throttle=1 if kind=='plane' else 0, lift=1)
+                altitude = craft['position'][1]
+                self.assertGreater(altitude, 5.)
+                state = self.request('vehicle_exit')
+                self.assertIsNone(state['vehicle'])
+                self.assertIsNone(state['vehicleRole'])
+                self.assertEqual(state['position'][1], altitude)
+                self.assertEqual(state['parachute'], {'age':0.,'turn':0.})
+                self.assertNotIn(kind, self.field.pilots)
+                self.assertTrue(self.field.fleet[kind]['grounded'])
+                self.assertIsNone(self.field.fleet[kind]['driverSlot'])
+                self.assertEqual(self.request('observe','observer')['peers'][0]['parachute'],state['parachute'])
+                self.assertTrue(self.request('walk_sync',position=[0,0,0])['resync'])
+                with self.assertRaises(CaptureError):
+                    self.request('vehicle_enter',id=kind)
+                with self.assertRaises(CaptureError):
+                    self.request('update',glide=[0.,math.nan])
+                with self.assertRaises(CaptureError):
+                    self.request('update',glide=[True,0.])
+                self.request('update',glide=[-1.,1.],position=[120.,0.,120.])
+                self.assertEqual(state['position'],self.pilot['position'])
+                for _ in range(10):
+                    self.now += STEP
+                    self.field.tick(self.world,self.now)
+                self.assertGreater(self.pilot['parachute']['turn'],.5)
+                self.assertLess(self.pilot['position'][1],altitude)
+                self.assertGreater(self.pilot['position'][1],altitude-3.)
+                for _ in range(180):
+                    self.now += STEP
+                    self.field.tick(self.world,self.now)
+                    if not self.pilot.get('parachute'):break
+                self.assertNotIn('parachute',self.pilot)
+                self.assertIsNone(self.request('observe','observer')['peers'][0]['parachute'])
+                self.assertFalse(self.world.blocked(self.pilot['position']))
+                self.assertFalse(self.request('walk_sync',position=self.pilot['position'],yaw=0.)['corrected'])
+
+    def test_high_jump_water_roof_and_low_exit(self):
+        for x,y,z in [(185.,MAX_ALTITUDE,0.),(-42.,7.,-116.),(4.,.25,-136.)]:
+            with self.subTest(origin=[x,y,z]):
+                heli=self.board('helicopter')
+                heli.update(position=[x,y,z],yaw=0.,grounded=False)
+                self.assertIsNotNone(self.request('vehicle_exit')['parachute'])
+                for i in range(500):
+                    if i%5==0:self.request('update',glide=[-1.,0.])
+                    self.now+=STEP
+                    self.field.tick(self.world,self.now)
+                    if not self.pilot.get('parachute'):break
+                self.assertNotIn('parachute',self.pilot)
+                a,h,b=self.pilot['position']
+                if x==185.:
+                    self.assertGreater(i,200)
+                    self.assertAlmostEqual(h,self.world.terrain.water(a,b)-.62)
+                elif x==-42.:
+                    self.assertAlmostEqual(h,6.03,delta=.03)
+                self.assertFalse(self.world.blocked(self.pilot['position']))
 
     def test_dropped_input_expires_and_disconnect_returns_craft(self):
         c = self.board('helicopter')

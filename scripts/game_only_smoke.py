@@ -163,7 +163,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual({c['id'] for c in ordinary},{'car-'+str(i) for i in range(1,12)})
             self.assertEqual(len(repairs),1)
             repair=repairs[0];transport=world.maintenance.transport
-            self.assertEqual((repair['id'],repair['kind'],repair['assetModel']),('car-12','suv','luxury-suv'))
+            self.assertEqual((repair['id'],repair['kind'],repair['assetModel']),('car-12','road-truck','road-truck'))
             self.assertEqual(repair['maintenancePhase'],'idle')
             self.assertEqual(repair['maintenanceCrew'],[-620,-621])
             self.assertEqual(repair['passengerSlot'],-621)
@@ -175,7 +175,7 @@ class GameOnlyTest(unittest.TestCase):
             # or duplicate on-foot identities beside its seated occupants.
             self.assertEqual([c['id'] for c in b['vehicles'] if c.get('maintenanceService')],[repair['id']])
             self.assertEqual(sum(c['kind']=='taxi' for c in a['vehicles']),3)
-            self.assertEqual({c['assetModel'] for c in a['vehicles']},{'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','fire-engine'})
+            self.assertEqual({c['assetModel'] for c in a['vehicles']},{'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','fire-engine','road-truck'})
             self.assertTrue(all(c['assetModel']=='luxury-suv' for c in a['vehicles'] if c['kind']=='taxi'))
             self.assertEqual(len(world.traffic.routes),4)
             self.assertTrue(all(r.length>300 for r in world.traffic.routes))
@@ -978,7 +978,8 @@ class GameOnlyTest(unittest.TestCase):
             def height(self,x,z):return 0.
         class Crest:
             def height(self,x,z):return 1.6*max(0.,math.cos(z*math.pi/12))**2 if abs(z)<6 else 0.
-        self.assertEqual(len(HANDLING),8)
+        self.assertEqual(len(HANDLING),9)
+        self.assertIn('road-truck',HANDLING)
         self.assertIn('fire-engine',HANDLING)
         for key in HANDLING:
             c={'assetModel':key,'yaw':0.,'speed':12.,'hp':100};reset_motion(c)

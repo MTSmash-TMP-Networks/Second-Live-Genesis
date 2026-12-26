@@ -49,6 +49,7 @@ class TownGrowthTests(unittest.TestCase):
 
     def test_complete_neighbourhood_and_restart(self):
         w = self.w
+        clearance = {t['id'] for key in LOTS for t in self.g.standing(self.g.plan(key))}
         phases, actions = set(), set()
         seen, remarks = set(), set()
         epoch = w.scene_packet()['epoch']
@@ -89,11 +90,15 @@ class TownGrowthTests(unittest.TestCase):
                 self.assertTrue(c['collisionInactive'])
                 self.assertEqual(c['hp'],0)
         self.assertGreater(len(w.village.regrow_at),5)
+        self.assertEqual({t['id'] for t in snap['scenery'] if t.get('clearStump') and t['hp']==0},clearance)
         self.load()
         w=self.w
         self.assertEqual(saved, self.g.public)
         w.village.wall_clock=lambda:10**11+TREE_REGROW_SECONDS
         w.regrow_village()
+        for key in clearance:
+            self.assertTrue(w.village.rows[key]['clearStump'])
+            self.assertEqual(w.village.rows[key]['hp'],0)
         for p in self.g.public:
             row=w.village.structure.rows[p['id']]
             self.assertTrue(row['interior'])
@@ -104,6 +109,34 @@ class TownGrowthTests(unittest.TestCase):
             for r in p['roads']:
                 self.assertIn(w.traffic.tire_surfaces.at(r['x'],r['z']), ('asphalt','street'))
         self.assertEqual(len(w.village.structure.rows),9)
+
+    def test_existing_stumps_cleared_on_reservation_but_forest_regrows(self):
+        on_plot = self.g.standing(self.g.plan(FIRST))[0]
+        forest = self.w.village.rows['tree-008']
+        for tree in (on_plot,forest):
+            self.w.village.damage_tree(tree,100)
+            self.assertFalse(tree.get('clearStump'))
+        self.g.choose()
+        self.assertTrue(on_plot['clearStump'])
+        self.assertFalse(forest.get('clearStump'))
+        self.load()
+        self.w.village.wall_clock=lambda:10**11
+        self.w.regrow_village()
+        self.assertEqual(self.w.village.rows[forest['id']]['hp'],100)
+        self.assertEqual(self.w.village.rows[on_plot['id']]['hp'],0)
+
+    def test_player_foundation_hides_stump_only_while_occupied(self):
+        tree=self.w.village.rows['tree-008']
+        self.w.village.damage_tree(tree,100)
+        self.actor['position']=[-111.5,0.,-64.3]
+        self.w.build('visitor',self.actor,dict(cell=[-223,0,-133],dims=[2,1,2]),self.now)
+        self.assertTrue(tree['clearStump'])
+        self.load()
+        self.actor['position']=[-111.5,0.,-64.3]
+        tree=self.w.village.rows['tree-008']
+        self.assertTrue(tree['clearStump'])
+        self.w.remove('visitor',self.actor,dict(id=next(iter(self.w.blocks))),self.now+1)
+        self.assertFalse(tree.get('clearStump'))
 
     def test_existing_build_overrides_site_or_access_and_new_build_cannot_block_it(self):
         self.w.blocks['shed']={'id':'shed','cell':[-168,0,36],'dims':[2,2,2],'hp':100}

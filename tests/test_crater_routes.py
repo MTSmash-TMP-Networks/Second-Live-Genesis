@@ -3,7 +3,7 @@ import math
 import tempfile
 import unittest
 
-from free_traffic import intersects
+from free_traffic import intersects, vehicle_dimensions
 from free_world import FreeWorld
 from game_accounts import DEFAULT_AVATAR
 
@@ -60,7 +60,11 @@ class RepairVanRoutes(unittest.TestCase):
             self.step()
             if self.van.backing:break
         self.assertTrue(self.van.backing)
-        self.player['position'] = [0.,0.,self.car['position'][2]+3.]
+        # Start just beyond the rear bumper of the actual service vehicle.
+        rear = self.car['position'][2]+vehicle_dimensions(self.car)[2]/2
+        self.player['position'] = [0.,0.,rear+.45]
+        self.assertFalse(intersects(self.car['position'],self.car['yaw'],
+                                    self.w.body_box(self.player['position']),self.car))
         for _ in range(20):
             self.step()
             if not self.van.backing:break
@@ -70,8 +74,11 @@ class RepairVanRoutes(unittest.TestCase):
 
     def test_short_walk_from_depot_needs_no_vehicle_plan_in_either_direction(self):
         w = self.w
-        w.blast_ground([0.,0.,106.])
+        # A shallow patch can be reached on foot. A deep crater needs
+        # the truck to reposition within reach of its rear attachment.
+        w.blast_ground([0.,1.15,106.])
         site, = w.crater_jobs()
+        self.assertFalse(w.maintenance.heavy_patch({'source':'crater','job':site}))
         self.now = site['ready']
         phases = set()
         for _ in range(750):

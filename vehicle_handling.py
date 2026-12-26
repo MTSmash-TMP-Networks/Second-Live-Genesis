@@ -8,6 +8,7 @@ PROFILES={
     'grand-tourer':(25.,6.0,1.00,6500.,850.,2.65),
     'ambulance':(22.,3.8,.85,4500.,800.,3.1),
     'tow-truck':(18.,2.7,.78,3500.,700.,3.9),
+    'road-truck':(17.,2.6,.78,2900.,700.,3.02),
     'fire-engine':(21.,3.5,.80,3900.,725.,3.96),
     'muscle-coupe':(27.,7.1,.90,6200.,780.,2.72),
     'luxury-suv':(22.,5.1,.91,5700.,750.,2.90),
@@ -128,6 +129,10 @@ class TireSurface:
             for a,b in zip(road['points'],road['points'][1:]):
                 self.add_segment(a,b,width+.65,'gravel',1)
                 self.add_segment(a,b,width,'asphalt',6)
+        base=doc.get('frontier',{}).get('sites',{}).get('base')
+        if base:
+            b,s=base['bounds']
+            self.add_rect(b[0],b[2],s[0],s[2],'yard',5)
         for path in doc.get('paths',()):
             for a,b in zip(path,path[1:]):self.add_segment(a,b,.85,'dirt',2)
         for road in rects:

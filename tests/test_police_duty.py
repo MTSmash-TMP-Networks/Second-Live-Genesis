@@ -1,0 +1,143 @@
+"""Integration with the fixed-step village, patrol fleet and authoritative requests."""
+import math
+import tempfile
+import unittest
+
+from free_world import FreeWorld, SPAWN, ray_box
+from game_accounts import DEFAULT_AVATAR
+from world_capture import CaptureError
+
+
+class PoliceDutyTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now=100.
+        self.w=w=FreeWorld(tmp.name,lambda:self.now)
+        self.addCleanup(w.stop_simulation)
+        w._simulation_active=True
+        for i,k in enumerate(('driver','witness'),1):
+            w.enter(k,dict(slot=i,nickname=k,avatar=DEFAULT_AVATAR))
+        self.actor=w.players['driver']
+        self.law=w.law
+        self.c=self.law.patrols[0]
+        self.route=w.traffic.routes[self.c['route']]
+
+    def position(self,offset):
+        x,z,_=self.route.sample(self.c['d']+offset)
+        return [x,0.,z]
+
+    def drive(self,offset=30):
+        car=self.w.traffic.cars['car-1']
+        p=self.position(offset)
+        car.update(owner='driver',npc=False,ownerLife=1,position=p[:],yaw=self.c['yaw'],speed=20.)
+        self.actor.update(vehicle='car-1',vehicleRole='driver',position=p)
+        return car
+
+    def phase(self):
+        return (self.law.public(self.actor,self.now) or {}).get('phase')
+
+    def request(self,action,**kw):
+        return self.w.request('driver',dict(action=action,life=self.actor['life'],
+                              lease=self.actor['lease'],revision=self.w.revision,**kw))
+
+    def advance(self,n,traffic=False,until=''):
+        w=self.w
+        for _ in range(n):
+            self.now+=.05
+            for actor in w.players.values():actor['seen']=self.now
+            if traffic:
+                w.village._step(self.now,.05,w.players,w.blocked,ray_box,w.solid_rows,w.body_box,SPAWN)
+                w.traffic.tick(w,self.now)
+            else:self.law.tick(self.now,.05,set())
+            if self.phase()==until:break
+
+    def test_measurement_control_and_warning_only_for_driver(self):
+        car=self.drive()
+        self.advance(5)
+        self.assertIsNone(self.phase(),'a short speed spike')
+        car['speed']=54/3.6
+        self.advance(24)
+        self.assertIsNone(self.phase())
+        car['speed']=20.
+        self.advance(24)
+        state=self.request('observe')['policeCase']
+        self.assertEqual((state['phase'],state['speed'],state['limit']),('stop',72,50))
+        self.assertIsNone(self.law.public(self.w.players['witness'],self.now))
+        patrol=next(r for r in self.w.traffic.snapshot(self.w.players,self.now) if r['id']==self.c['id'])
+        self.assertTrue(patrol['siren'] and patrol['blueLight'])
+        car['speed']=0.
+        self.advance(220,True,'checking')
+        self.assertEqual(self.phase(),'checking')
+        self.assertLess(math.dist(self.c['position'],car['position']),18.)
+        car['speed']=2.
+        self.advance(1)
+        self.assertEqual(self.phase(),'stop')
+        car['speed']=0.
+        self.advance(130,True,'released')
+        self.assertEqual(self.phase(),'released')
+        self.assertFalse(self.c['blueLight'] or self.c['siren'])
+        self.assertEqual(self.actor['vehicle'],'car-1')
+        self.advance(65)
+        self.assertIsNone(self.phase())
+
+    def test_station_custody_and_release(self):
+        car=self.drive(9)
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.advance(15,True)
+        self.assertEqual(self.phase(),'wanted','no arrest at speed')
+        car['speed']=0.
+        self.advance(280,True,'arrest')
+        self.assertEqual(self.phase(),'arrest')
+        self.assertTrue(any(n.get('patrolOfficer') for n in self.w.village.npcs))
+        self.assertIsNone(self.actor['vehicle'])
+        self.assertIsNone(car['owner'])
+        with self.assertRaisesRegex(CaptureError,'Polizeigewahrsam'):self.request('pulse')
+        before=self.actor['position'][:]
+        self.assertTrue(self.request('update',position=[0,0,0])['corrected'])
+        self.assertEqual(before,self.actor['position'])
+        self.assertTrue(self.request('walk_sync')['resync'])
+        self.advance(52,True)
+        self.assertLess(math.dist(self.actor['position'],self.w.police_station['origin']),4.)
+        self.assertFalse(self.w.blocked(self.actor['position']))
+        self.advance(225,True,'released')
+        self.assertEqual(self.phase(),'released')
+        self.assertFalse(self.actor.get('detained'))
+        self.assertNotIn('patrolTarget',self.c)
+        self.assertIsNone(self.actor['weapon'])
+
+    def test_speeding_npc_brakes_then_continues(self):
+        car=self.w.traffic.cars['car-2']
+        car['speed']=18.
+        self.advance(26)
+        self.assertTrue(car.get('trafficStop'))
+        car['speed']=0.
+        self.advance(340,True)
+        self.assertFalse(car.get('trafficStop'))
+        self.assertGreater(car['speed'],0.)
+
+    def test_hostile_visitor_arrest_and_removal(self):
+        event=self.w.village.event
+        self.assertTrue(event.start(self.position(8),self.now))
+        actor=event.actor
+        self.law.report(actor,'Körperverletzung',self.now)
+        for _ in range(160):
+            self.advance(1)
+            self.w.traffic.tick(self.w,self.now)
+            if actor.get('detained'):break
+        self.assertTrue(actor.get('detained'))
+        self.advance(65)
+        self.assertIsNone(event.actor)
+        self.assertNotIn(actor,self.w.village.npcs)
+
+    def test_lost_target_and_occupied_patrol(self):
+        self.c.update(npc=False,owner='witness',blueLight=True)
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.advance(1)
+        self.assertNotIn('patrolTarget',self.c)
+        self.assertTrue(self.law.patrols[1]['siren'])
+        self.w.disconnect('driver')
+        self.advance(1)
+        self.assertFalse(self.law.cases)
+        self.assertTrue(self.c['blueLight'])
+        self.assertFalse(self.law.patrols[1]['siren'])

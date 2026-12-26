@@ -111,6 +111,22 @@
     "brakeBias": 0.66,
     "brakeDeceleration": 8.6
   },
+  "road-truck": {
+    "mass": 4800,
+    "comHeight": 0.96,
+    "frequency": 1.68,
+    "damping": 0.82,
+    "compression": 0.19,
+    "droop": 0.2,
+    "drive": "rear",
+    "frontWeight": 0.44,
+    "wheelbase": 3.02,
+    "steeringLock": 33,
+    "tractionLoss": 0.78,
+    "tractionBias": 0.47,
+    "brakeBias": 0.64,
+    "brakeDeceleration": 8.6
+  },
   "tow-truck": {
     "mass": 5500,
     "comHeight": 1.02,

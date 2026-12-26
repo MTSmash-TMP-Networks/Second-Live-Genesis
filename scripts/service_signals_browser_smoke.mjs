@@ -139,6 +139,12 @@ try{
    freeState.vehicle=id;freeState.vehicleRole='pilot';freeState.controlSentAt=-Infinity;
    freeState.vehicleHintUntil=performance.now()+4000;updateFreeHint();
   },kind);
+  const interact=page.locator('#touchInteract');
+  assert.equal(await interact.textContent(),'Aussteigen');
+  await page.evaluate(id=>{freeState.aircraft=[{id,grounded:false}];updateFreeHint();},kind);
+  assert.equal(await interact.textContent(),'Abspringen');
+  await page.evaluate(()=>{freeState.aircraft[0].grounded=true;updateFreeHint();});
+  assert.equal(await interact.textContent(),'Aussteigen');
   assert.ok(await water.isHidden());
   assert.ok(await page.locator('#touchHorn').isHidden());
   for(const [button,sign] of [['#touchClimb',1],['#touchDescend',-1]]){

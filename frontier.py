@@ -1,4 +1,5 @@
 """Coastal landforms. Coordinates are shared with the browser in the terrain packet."""
+from copy import deepcopy
 import json
 from pathlib import Path
 
@@ -60,9 +61,38 @@ def shape(x, z, height, river, width, shore):
     return height
 
 
+def base_access(doc, blocks):
+    """Align the gate, sign, reservation and road once per saved parcel."""
+    sites = doc['frontier']['sites']
+    if 'base' not in sites or 'approach' in sites['base']:
+        return False
+    site = sites['base'] = deepcopy(SITES['base'])
+    # Earlier saves allowed player builds in the approach. Prefer the
+    # original alignment. The second runs south of it on the same flat pad.
+    def blocked(z):
+        return any(b[0] < 34 and b[0]+s[0] > 0 and b[1] < 5.5 and
+                   b[2] < z+5 and b[2]+s[2] > z-4.5 for b, s in blocks)
+
+    gate = 131.5 if blocked(122) and not blocked(131.5) else 122
+    site['approach'] = [[0, 0, gate-4.5], [34, 5.5, 9.5]]
+    if gate != 122:
+        for part in site['parts']:
+            name, x, _, z, w, _, d = part
+            if name in ('gate', 'gate-top', 'direction', 'sign-post'):
+                part[3] += gate-122
+            elif name == 'fence' and x < 35 and w < d:
+                low, high = (107.2, gate-4.4) if z < 122 else (gate+4.4, 142.8)
+                part[3], part[6] = (low+high)/2, high-low
+        for road in doc.get('roads', []):
+            if road['id'] == 'base-link':
+                road['points'] = [[x, gate] for x, _ in road['points']]
+        doc['roadJunctions'] = [[0, gate] if p == [0, 122] else p for p in doc.get('roadJunctions', [])]
+    return True
+
+
 def ensure_frontier(doc, blocks):
     if 'frontier' in doc:
-        return False
+        return base_access(doc, blocks)
     # Never evict a saved building. Keep terrain pads under legacy builds and
     # leave a conflicting parcel unallocated, including its parking spaces.
     sites = {}
@@ -78,6 +108,7 @@ def ensure_frontier(doc, blocks):
         if not any(all(b[k] < a[k]+t[k] and b[k]+s[k] > a[k] for k in (0, 2)) for b, s in blocks):
             sites[name] = site
     doc['frontier'] = dict(COAST, sites=sites)
+    base_access(doc, blocks)
     river, coast = COAST['river'], COAST['shore']
     shores = [interpolate(coast, j*step-h) for j in range(n)]
     for i in range(n):

@@ -781,8 +781,8 @@ assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
  assert.equal(hint(s,find(s)).disabled,true);s.houseActions[0].ready=true;assert.equal(hint(s,find(s)).label,'Essen');
  assert.ok(game.includes("if(freeState.seat)await freeEdit('stand')"));
  assert.ok(game.includes("freeEdit(freeChairTarget(freeState,item)?'sit':'furniture')"));
- assert.ok(game.includes('!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition'));
- assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer,!!freeState.vehicle)'));
+ assert.ok(game.includes('!posture&&!freeState?.seat&&!freeState?.vehicle&&!freeState?.parachute&&!lobbyTransition'));
+ assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer,!!freeState.vehicle,freeState.parachute)'));
 }
 
 assert.ok(ids.includes('free-weather'));

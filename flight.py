@@ -18,6 +18,68 @@ def approach(current, goal, step):
     return current + max(-step, min(step, goal-current))
 
 
+def parachute_pose(row):
+    chute = row.get('parachute')
+    if not chute:
+        return None
+    return {'age': round(chute['age'], 3), 'turn': round(chute['turn'], 3)}
+
+
+def glide_controls(row, data, now):
+    # Never accept a position, deployment height or elapsed time from a client.
+    axes = data.get('glide', [0., 0.])
+    need(isinstance(axes, list) and len(axes) == 2 and
+         all(type(v) in (float, int) and -1 <= v <= 1 for v in axes), 'Ungültige Schirmsteuerung', 400)
+    row['parachute'].update(controls=tuple(axes), inputAt=now)
+
+
+def descend(world, row, now):
+    chute = row['parachute']
+    if chute['life'] != row['life']:
+        row.pop('parachute', None)
+        return
+    elapsed = min(.25, max(0., now-chute['tickAt']))
+    chute['tickAt'] = now
+    thrust, turn = chute['controls'] if now-chute['inputAt'] < .55 else (0., 0.)
+    while elapsed > 1e-8:
+        dt = min(.025, elapsed)
+        elapsed -= dt
+        chute['age'] += dt
+        opened = min(1., chute['age']/.6)
+        chute['turn'] = approach(chute['turn'], turn, dt*3.)
+        row['yaw'] = math.remainder(row['yaw']-chute['turn']*dt*1.65*opened, math.tau)
+        chute['speed'] = approach(chute['speed'], 2.8+2.5*thrust, dt*7.)
+        # A brief drop loads the lines, then the inflated wing brakes the fall.
+        chute['sink'] = approach(chute['sink'], 5.2-(2.5-.55*thrust)*opened, dt*9.81)
+        x, y, z = row['position']
+        d = chute['speed']*dt
+        nx, nz = x-math.sin(row['yaw'])*d, z-math.cos(row['yaw'])*d
+        if world.blocked([nx,y,nz], airborne=True):
+            nx, nz = x, z
+        floor = world.terrain.height(nx, nz)
+        water = world.terrain.water(nx, nz)
+        if water > 0:
+            floor = max(floor, water-.62)
+        ny = max(floor, y-chute['sink']*dt)
+        landed = ny <= floor
+        if world.blocked([nx,ny,nz], airborne=True):
+            # Stop on the first supporting roof, paving or terrain contact.
+            # Keep the last clear side of the sweep, including on thin roofs.
+            low, high = ny, y
+            for _ in range(7):
+                mid = (low+high)*.5
+                if world.blocked([nx,mid,nz], airborne=True):
+                    low = mid
+                else:
+                    high = mid
+            ny, landed = high, True
+        row.update(position=[nx,ny,nz], move_at=now)
+        if landed:
+            row.pop('parachute')
+            row['vehicleNotice'] = 'Sicher gelandet'
+            return
+
+
 def flight_controls(row, plane, data, now):
     seq = data.get('driveSeq')
     if (type(seq) is not int or not 0 <= seq <= 9007199254740991 or seq <= row.get('driveSeq', -1)
@@ -102,8 +164,23 @@ class Airfield:
 
     def exit(self, world, row, now):
         c = self.fleet[row['vehicle']]
-        need(c['grounded'] and abs(c['speed']) < .5, 'Erst landen und anhalten')
         x, y, z = c['position']
+        if not c['grounded']:
+            # Release the seat once, using the existing recovery path for
+            # unattended aircraft. The pilot stays at the actual jump height.
+            self.release(row)
+            for side in (2., -2., 0.):
+                p = [x+side*math.cos(c['yaw']), y, z-side*math.sin(c['yaw'])]
+                if not world.blocked(p, airborne=True):
+                    break
+            row.pop('_walk_budget', None)
+            row.pop('jumpTime', None)
+            row.update(position=p, move_at=now, yaw=c['yaw'], weapon=None, stance='walk',
+                       parachute=dict(tickAt=now, age=0., life=row['life'], turn=0.,
+                                      speed=min(8., max(0., c['speed'])), sink=max(0., -c['climb']),
+                                      inputAt=now, controls=(0.,0.)))
+            return 'Fallschirm geöffnet'
+        need(abs(c['speed']) < .5, 'Erst anhalten')
         for offset in (2., -2., 2.8, -2.8):
             a, b = x + offset*math.cos(c['yaw']), z - offset*math.sin(c['yaw'])
             p = [a, world.terrain.height(a,b), b]
@@ -116,6 +193,9 @@ class Airfield:
         need(False, 'Kein freier Platz zum Aussteigen')
 
     def tick(self, world, now):
+        for row in world.players.values():
+            if row.get('parachute'):
+                descend(world, row, now)
         for kind, row in self.pilots.items():
             c = self.fleet[kind]
             elapsed = min(.25, max(0., now-c['tickAt']))

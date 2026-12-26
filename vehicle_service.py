@@ -95,6 +95,9 @@ def choose_station(world):
     occupied.extend(r['bounds'] for r in getattr(world,'street_furniture',{}).values())
     from free_world import block_bounds
     occupied.extend(block_bounds(b) for b in world.blocks.values())
+    # Dynamic workshop and taxi parcels must both clear the military road.
+    approach=world.terrain.doc.get('frontier',{}).get('sites',{}).get('base',{}).get('approach')
+    if approach:occupied.append(approach)
     preferred=(78.,60.,96.,114.,45.)
     # Original GLB footprints and the new traffic poles can rule out all
     # five legacy plots. Search additional bounded positions alongside the
