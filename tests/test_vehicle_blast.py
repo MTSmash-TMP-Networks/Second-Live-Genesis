@@ -6,10 +6,11 @@ import unittest
 from unittest.mock import patch
 
 import free_combat
-from free_traffic import FIRE_SECONDS, SolidIndex, car_bounds, car_intersects
+from free_traffic import FIRE_SECONDS, SolidIndex, car_bounds, car_intersects, recovery_at
 from free_world import FreeWorld
 from game_accounts import DEFAULT_AVATAR
 from vehicle_prediction import prediction_packet
+from world_capture import CaptureError
 
 
 class VehicleBlastTest(unittest.TestCase):
@@ -85,6 +86,104 @@ class VehicleBlastTest(unittest.TestCase):
         self.assertEqual(driver['position'],c['position'])
         self.assertEqual(rider['position'],c['position'])
         self.assertIsNone(prediction_packet(c,1,self.now))
+
+    def test_launcher_rehits_an_overturned_wreck_then_repair_rights_it_at_landing(self):
+        t,c=self.traffic,self.car
+        t.explode(self.world,c,self.now)
+        exploded=c['explodedAt']
+        self.step(60)
+        self.assertTrue(c['_wreckRoll']['rest'])
+        self.now+=14.
+        _,shot=self.world.pulse('shooter',self.actor,dict(weapon='launcher',direction=[1.,0.,0.]),self.now)
+        self.assertEqual(shot['target'],'vehicle')
+        self.now+=shot['flight']
+        free_combat.settle_blasts(self.world,self.now)
+        t.last=self.now
+        self.assertIsNone(recovery_at(c))
+        with self.assertRaises(CaptureError):
+            t.repair(self.world,dict(position=[2.,0.,106.]),dict(id=c['id']))
+        self.step(10)
+        state=t.snapshot({})[0]
+        self.assertTrue(state['wreckPhysics'] and state['airborne'])
+        self.assertEqual(state['condition'],'exploded')
+        self.assertGreater(state['position'][0],3.)
+        self.assertGreater(state['position'][1],3.)
+        self.step(100)
+        self.assertFalse(c['airborne'])
+        self.assertNotIn('contactVelocity',c)
+        self.assertEqual(recovery_at(c),exploded)
+        self.assertEqual(c['explosionSeq'],1)
+        self.assertEqual(c['damage'],[100]*4)
+        self.assertAlmostEqual(abs(c['roll']),math.pi)
+        self.assertAlmostEqual(car_bounds(c['position'],c['yaw'],c)[0][1],.025)
+        x,_,z=c['position']
+        self.assertGreater(x,6.)
+        t.repair(self.world,dict(position=[x+2.,0.,z]),dict(id=c['id']))
+        self.assertAlmostEqual(math.dist(c['position'],[x,.085,z]),0.)
+        self.assertEqual(c['hp'],100)
+        self.assertNotIn('_wreckRoll',c)
+
+    def test_repeated_hits_during_flip_and_descent_keep_momentum_and_settle(self):
+        t,c=self.traffic,self.car
+        t.explode(self.world,c,self.now)
+        self.step(6)
+        angle=abs(c['roll'])
+        self.assertTrue(0<angle<math.pi and c['airborne'])
+        t.blast_car(c,[-1.,2.,106.],[1.,0.,0.],130,1.,self.now)
+        self.step(1)
+        self.assertTrue(angle<abs(c['roll'])<angle+.25)
+        self.step(21)
+        self.assertLess(c['verticalSpeed'],0.)
+        vx=c['contactVelocity'][0];x,y,z=c['position']
+        t.blast_car(c,[x-1.,y-.8,z],[1.,0.,0.],130,1.,self.now)
+        self.assertGreater(c['contactVelocity'][0],vx)
+        self.assertGreater(c['verticalSpeed'],4.)
+        self.step(5)
+        self.assertGreater(c['position'][1],y)
+        self.step(120)
+        self.assertNotIn('contactVelocity',c)
+        self.assertFalse(c['airborne'])
+        self.assertEqual((c['hp'],c['explosionSeq']),(0,1))
+
+    def test_fuel_explosion_during_new_launch_does_not_stop_flight(self):
+        t,c=self.traffic,self.car
+        driver=self.world.players['driver']
+        driver.update(position=c['position'][:],vehicle=c['id'],vehicleRole='driver')
+        c.update(owner='driver',ownerLife=driver['life'],parked=False)
+        t.hurt(c,0,100,self.now)
+        self.now+=FIRE_SECONDS-.18;t.last=self.now
+        t.blast_car(c,[-1.,.8,106.],[1.,0.,0.],130,1.,self.now)
+        self.step(3)
+        self.assertIsNone(c['explodedAt'])
+        x,y,_=c['position']
+        self.step(2)
+        self.assertEqual(c['explosionSeq'],1)
+        self.assertIsNone(driver['vehicle'])
+        self.assertGreater(c['position'][0],x+.5)
+        self.assertGreater(c['position'][1],y+.2)
+        self.step(95)
+        self.assertFalse(c['airborne'])
+        self.assertNotIn('contactVelocity',c)
+
+    def test_overturned_launch_respects_canopy_and_excludes_recovery_states(self):
+        t,c=self.traffic,self.car
+        t.explode(self.world,c,self.now)
+        self.step(60)
+        for state in (dict(towed=True),dict(sinkingAt=self.now),dict(serviceState='repairing')):
+            other={**c,**state}
+            t.blast_car(other,[-1.,.8,106.],[1.,0.,0.],130,1.,self.now)
+            self.assertNotIn('contactVelocity',other)
+        static=SolidIndex([dict(bounds=[[-3.,2.25,101.],[10.,.02,10.]]),
+                           dict(bounds=[[2.,0.,101.],[.02,5.,10.]])])
+        t.blast_car(c,[-1.,.8,106.],[1.,0.,0.],130,1.,self.now)
+        with patch.object(t,'static',return_value=static):
+            for _ in range(60):
+                self.step(1)
+                b,d=car_bounds(c['position'],c['yaw'],c)
+                self.assertLessEqual(b[1]+d[1],2.251)
+                self.assertLessEqual(b[0]+d[0],2.001)
+        self.assertFalse(c['airborne'])
+        self.assertNotIn('contactVelocity',c)
 
     def test_exposed_surviving_car_lifts_and_heavy_car_moves_less(self):
         c=self.car

@@ -497,7 +497,15 @@ export function applyVillageNpcReaction(root,{age=Infinity,zone=null,legs=[],mov
  // Respond along the recorded local hit vector. A quick impulse leads a
  // slower weight transfer, with a small counter-turn during recovery.
  let twist=0,stagger=0;
- if(pose.flinch&&Array.isArray(wound?.direction)){
+ if(pose.flinch&&zone==='fire'){
+  // Alternate a high step with the gait and raise both forearms while
+  // getting clear. Never kick the actor away from an escape route.
+  const heat=pose.flinch,step=moving?Math.sin(phase):1;
+  pose.roll*=step*.46;pose.pitch*=.46;pose.dip*=.28;
+  pose.leftBend+=heat*.49*Math.max(0,-step);
+  pose.rightBend+=heat*.49*Math.max(0,step);
+  stagger=heat*1.1;
+ }else if(pose.flinch&&Array.isArray(wound?.direction)){
   const [dx,,dz]=wound.direction;
   const intensity=wound.kind==='bruise'?(wound.weapon==='kick'?1.15:.76):1+Math.min(1,strength)*1.3;
   stagger=intensity*(1-Math.exp(-age*48))*Math.exp(-age*5.7)*(1-age/.55);

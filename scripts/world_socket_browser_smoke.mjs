@@ -23,7 +23,7 @@ const walkingFunctions=[between('async function freeRequest(','async function lo
  between('function freeControlInterval(','const framePacer=')].join('\n');
 const walkingHarness=`import {WorldTransport} from '/free-world-transport.js';
 export async function createHarness(config){
- const noop=()=>{},worldTransport=new WorldTransport(),events=[],errors=[],notices=[],remote=[];
+ const noop=()=>{},sendClientPerformance=noop,worldTransport=new WorldTransport(),events=[],errors=[],notices=[],remote=[];
  const request=worldTransport.request.bind(worldTransport);
  worldTransport.request=async(data,...args)=>{
   const record={at:performance.now(),action:data.action,position:data.position,trailFirst:data.walkTrail?.[0],hitAck:data.hitAck};events.push(record);
@@ -48,14 +48,16 @@ export async function createHarness(config){
    applyFreeSnapshot(freeState,snapshot,reset,true);
    if(reset)remote.length=0;
    return {fires:snapshot.blastFires,ground:freeView.ground,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
-    ack:freeState.hitAck,position:[player.x,player.y,player.z],remote};
+    ack:freeState.hitAck,position:[player.x,player.y,player.z],remote,
+    peers:freeState.peers,hitWeapon:snapshot.hitWeapon,corrected:snapshot.corrected};
   },
   async fireAt(weapon,position){
    const d=[position[0]-player.x,position[1]+1-(player.y+1.58),position[2]-player.z],length=Math.hypot(...d);
    const result=await freeRequest({...freeMove(freeState),action:'pulse',fast:true,syncMove:true,weapon,direction:d.map(v=>v/length)});
    return result.shot;
   },
-  async walkOnce(){
+  async walkOnce(path=[]){
+   for(const [x,y,z] of path){Object.assign(player,{x,y,z});recordWalkPoint(freeState);}
    freeState.lastWalkAt=-Infinity;
    freeWalkPoll(freeState,performance.now());
    await freeState.walkPending;
@@ -369,6 +371,32 @@ try{
  assert.deepEqual(fixed.ground.vertices,shooter.ground.vertices,'restore asphalt without touching the grass crater');
  assert.deepEqual(fixed.ground.marks,shooter.ground.marks);
  console.log('Both clients received the asphalt crater and selective repair over the original sockets.');
+ const path=await command('fire_walk');
+ const [,edge]=await observeBoth(true);
+ assert.equal(edge.hp,100);
+ const walkFire=trail=>peerPage.evaluate(points=>globalThis.walkHarness.walkOnce(points),trail);
+ const entry=await walkFire(path);
+ assert.equal(entry.record.corrected,false);
+ await command('fire_step',{seconds:.05});
+ const checkBurn=async(hp,seq)=>{
+  const [viewer,walker]=await observeBoth(false),peer=viewer.peers.find(p=>p.slot===target.slot);
+  assert.equal(walker.corrected,false);
+  assert.equal(walker.hp,hp);assert.equal(walker.ack,seq);
+  assert.equal(walker.hitWeapon,'fire');assert.equal(walker.localImpact?.zone,'fire');
+  assert.equal(peer.hp,hp);assert.equal(peer.hitSeq,seq);assert.equal(peer.hitWeapon,'fire');
+  assert.equal(viewer.hp,shooter.hp);
+ };
+ await checkBurn(92,1);
+ assert.equal((await walkFire([])).record.corrected,false,'a burn must not trigger movement correction');
+ await checkBurn(92,1); // More walking and snapshot requests at the same instant.
+ await command('fire_step',{seconds:.5});
+ await checkBurn(84,2);
+ assert.equal((await walkFire(path.slice().reverse())).record.corrected,false);
+ await command('fire_step',{seconds:.55});
+ const [watching,clear]=await observeBoth(false);
+ assert.equal(clear.hp,84);assert.equal(clear.ack,2);
+ assert.equal(watching.peers.find(p=>p.slot===target.slot).hp,84);
+ console.log('Two-client fire damage follows the active crater, movement and server cooldown without correction or request stacking.');
  for(const walker of walkers)await walker.page.evaluate(()=>globalThis.walkHarness.close());
  await peerContext.close();await command('walk_peer_stop');
  console.log('Two-client walking: normal 3.4 m/s motion, delayed 400 ms observe replies, zero false corrections or disconnects and no lost local progress passed.');

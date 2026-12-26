@@ -40,6 +40,7 @@ def main():
         expected = {}
         fault = {'action': None, 'observe_delay': 0., 'plain_worker': False}
         walk_peer = None
+        realtime = world.clock
         large_sparse = None
         original_get, original_post, original_request = handler.do_GET, handler.do_POST, world.request
         original_send, original_send_json = server.WorldSocket.send, server.WorldSocket.send_json
@@ -200,9 +201,27 @@ def main():
                                            hp=100,shield=0.,stance='walk',weapon=None)
                             value = {'slot':world.players[walk_peer]['slot']}
                     elif op == 'walk_peer_stop':
+                        world.clock = realtime
                         if walk_peer:world.disconnect(walk_peer)
                         walk_peer = None
                         value = {}
+                    elif op == 'fire_walk':
+                        # Reuse the actual fire from the two-client rocket hit.
+                        # Step only the request clock so a slow browser cannot
+                        # advance a damage interval between the two snapshots.
+                        with world.lock:
+                            assert not world._simulation_active
+                            fire, = world.blast_fire_snapshot(world.clock())
+                            fire_now = world.clock() + max(0., 1. - fire['age'])
+                            world.clock = lambda: fire_now
+                            x, _, z = fire['point']
+                            path = [[x+i*.2,world.terrain.height(x+i*.2,z),z] for i in range(12,-1,-1)]
+                            world.players[walk_peer].update(position=path[0],move_at=fire_now-.7,shield=0.)
+                            value = path
+                    elif op == 'fire_step':
+                        with world.lock:
+                            fire_now += command['seconds']
+                            value = {}
                     elif op == 'road_impact':
                         with world.lock:
                             world.blast_ground([0.,world.terrain.height(0.,106.),106.])

@@ -992,6 +992,16 @@ assert.ok(villageFallPose(.36,1,.36).fallen);assert.ok(!villageFallPose(.36).fal
  applyVillageNpcReaction(avatar,{age:.275,zone:'left-leg',legs:['left-leg'],moving:true});
  assert.ok(body.quaternion.angleTo(before)>.05);assert.ok(body.position.y<height);assert.ok(knee.quaternion.angleTo(kneeBefore)>.05);
  resetRoomAvatarPose(avatar);assert.ok(body.quaternion.angleTo(before)<1e-6);assert.ok(Math.abs(body.position.y-height)<1e-6);assert.ok(knee.quaternion.angleTo(kneeBefore)<1e-6);
+ const rightKnee=avatar.userData.knees[1],rightBefore=rightKnee.quaternion.clone();
+ for(const sign of [-1,1]){
+  avatar.userData.phase=sign*Math.PI/2;
+  applyVillageNpcReaction(avatar,{age:.275,zone:'fire',moving:true});
+  assert.ok(body.quaternion.angleTo(before)>.04);
+  assert.equal(knee.quaternion.angleTo(kneeBefore)>.2,sign===-1);
+  assert.equal(rightKnee.quaternion.angleTo(rightBefore)>.2,sign===1);
+  resetRoomAvatarPose(avatar);
+  assert.ok(body.quaternion.angleTo(before)<1e-6&&rightKnee.quaternion.angleTo(rightBefore)<1e-6);
+ }
  disposeCharacter(avatar);
  // The browser used to create an invisible transform-only carrier for
  // distant peers. Assert a mesh-bearing body even under browser policy.
@@ -3065,7 +3075,7 @@ console.log('Pooled snow footprints follow walking distance, raised slopes and s
  const pools=new GroundBloodPools(scene,surface,3);
  const p={slot:-21,life:1,hitSeq:3,hitWeapon:'m16',fatalHit:true,dead:true,position:[1,2,3]};
  pools.step(.016,null);
- for(const patch of [{dead:false},{fatalHit:false},{hitWeapon:'kick'},{hitWeapon:'punch'},{hitWeapon:'vehicle'}])
+ for(const patch of [{dead:false},{fatalHit:false},{hitWeapon:'kick'},{hitWeapon:'punch'},{hitWeapon:'vehicle'},{hitWeapon:'fire'}])
   pools.observe({...p,...patch},1,g);
  assert.equal(pools.count,0,'Only server-confirmed fatal firearm or launcher hits leave pools');
  pools.observe(p,1,g);

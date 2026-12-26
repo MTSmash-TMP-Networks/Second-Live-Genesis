@@ -1187,6 +1187,7 @@ class FreeWorld:
                         phase=time.perf_counter()
                         self.update_weather()
                         if getattr(self,'pending_blasts',None):combat.settle_blasts(self,now)
+                        combat.tick_fires(self,now)
                         self.regrow_village()
                         npc_phases={'regrowMs':round((time.perf_counter()-phase)*1000,1)}
                 if active:
@@ -1280,6 +1281,7 @@ class FreeWorld:
         try:
             self.update_weather()
             if getattr(self,'pending_blasts',None):combat.settle_blasts(self,now)
+            combat.tick_fires(self,now)
             self.regrow_village()
             self.service_damage.tick(now)
             self.maintenance.tick(now)
@@ -1583,7 +1585,7 @@ class FreeWorld:
             # Spawn, seats, vehicles and other authoritative repositioning
             # establish a new origin. Retain the previous initial tolerance.
             limits=tuple(rate*elapsed+margin for rate,margin in zip(rates,WALK_MARGIN))
-        def accept(position,path_horizontal=0.,path_vertical=0.):
+        def accept(position,path_horizontal=0.,path_vertical=0.,path=None):
             # Client X/Z stepping can represent a diagonal as two short axis
             # steps; use the same sqrt(2)/2 bounds as trail validation.
             spent=(max(math.hypot(position[0]-old[0],position[2]-old[2]),path_horizontal/math.sqrt(2)),
@@ -1595,6 +1597,8 @@ class FreeWorld:
             if position==p and numeric(jump) and -.24<=jump<=.84:row['jumpTime']=round(jump,3)
             row['_walk_budget']={'at':now,'life':row['life'],'position':tuple(row['position']),
                                  'remaining':tuple(max(0.,limit-distance) for limit,distance in zip(limits,spent))}
+            if getattr(self,'blast_fires',None):
+                combat.burn_on_walk(self,row,now,old,path if path is not None else (position,),solids)
         height=1.12 if stance=='crouch' else 1.6
         if math.hypot(p[0]-old[0],p[2]-old[2])>limits[0] or abs(p[1]-old[1])>limits[1]:return reject('movement-limit')
         # Reuse the same solid list for the endpoint and swept path, rather
@@ -1603,16 +1607,16 @@ class FreeWorld:
         trail=self.validated_walk_trail(old,p,data.get('walkTrail'),elapsed,limits)
         if trail is not None:
             accepted=old;path_horizontal=path_vertical=0.
-            for q in trail:
+            for index,q in enumerate(trail):
                 if self.blocked(q,height,solids):
                     # Retain all verified progress before the actual contact.
                     # Never move through the rejected sample.
-                    accept(accepted,path_horizontal,path_vertical)
+                    accept(accepted,path_horizontal,path_vertical,trail[:index])
                     return reject('walk-contact')
                 path_horizontal+=math.hypot(q[0]-accepted[0],q[2]-accepted[2]);path_vertical+=abs(q[1]-accepted[1])
                 accepted=q
-            accept(p,path_horizontal,path_vertical)
-            return False
+            accept(p,path_horizontal,path_vertical,trail)
+            return reject('life') if data['life']!=row['life'] else False
         # Older clients or a lost trail retain the conservative legacy check.
         if self.blocked(p,height,solids):return reject('endpoint-collision')
         # Client locomotion, bounded on the host; sample the swept path as well.
@@ -1625,7 +1629,7 @@ class FreeWorld:
                 q[1]=max(q[1],ground)
                 if self.blocked(q,height,solids):return reject('path-collision')
         accept(p)
-        return False
+        return reject('life') if data['life']!=row['life'] else False
     def validate_placement(self,row,cell,dims,pose,exclude=None):
         b,s=block_bounds({'cell':cell,'dims':dims,'pose':pose})
         need(distance_to_box([row['position'][0],row['position'][1]+1.4,row['position'][2]],b,s)<=L['reach'],'Objekt ausser Reichweite')
@@ -2226,6 +2230,7 @@ class FreeWorld:
                 # Movement and game action in one validated request.
                 movement={**data,'weapon':None} if data.get('weapon') in ('punch','kick') else data
                 corrected=self.update(row,movement,now) if data.get('syncMove') is True else False
+                need(data['life']==row['life'],'Spieler wurde neu gespawnt',409)
                 notice,shot=self.pulse(player,row,data,now);row['seen']=now
                 # The fast lane carries the server-confirmed visual change.
                 # Rendering must not wait for the next heavy scenery snapshot.

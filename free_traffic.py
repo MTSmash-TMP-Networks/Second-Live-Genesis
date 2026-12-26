@@ -826,6 +826,7 @@ def driver_game_ray(c,origin,direction,limit,ray_box):
 def recovery_at(c):
     # The passenger-car flatbed cannot recover a crawler safely.
     if c.get('constructionMachine') or c.get('serviceMachine') or c.get('sinkingAt') is not None:return None
+    if not c.get('towed') and c.get('contactVelocity'):return None
     value=c.get('explodedAt')
     return value if value is not None else c.get('driverDisabledAt')
 
@@ -1032,11 +1033,15 @@ class Traffic:
         spin=c.get('contactSpin',c.get('yawRate',0.))
         zone=record_crash(c,p,yaw,point,damage)
         self.hurt(c,zone,damage,now)
-        if (not body_enabled(c) or c.get('explodedAt') is not None or
-                c.get('serviceState')=='repairing' or c.get('constructionMachine')):return
+        if (not body_enabled(c) or c.get('serviceState')=='repairing' or
+                c.get('constructionMachine')):return
         strength=clamp(exposure,0.,1.)/math.sqrt(vehicle_mass(c))
         if strength<.065:return
         dx,dz=p[0]-point[0],p[2]-point[2]
+        if '_wreckRoll' in c:
+            # During a flip the wheel datum is offset from the mass centre.
+            up=chassis_axes(yaw,c)[1];pivot=c['_wreckRoll']['pivot']
+            dx+=up[0]*pivot;dz+=up[2]*pivot
         distance=math.hypot(dx,dz)
         # At a centred roof/underbody hit there may be no horizontal
         # separation. Use the incoming direction, or lift vertically.
@@ -1058,8 +1063,10 @@ class Traffic:
         if (c.get('npc') and not c.get('driverAway') and not c.get('parked')
                 and not c.get('eventDriver') and c.get('fireAt') is None):
             c.update(driverFlee=True,driverFleeAt=now)
+        vy=c.get('verticalSpeed',0.)
+        if c.get('airborne') and vy<0:vy*=1.-.8*min(1.,strength)
         c.update(contactVelocity=[vx*scale,vz*scale],contactSpin=clamp(spin+twist*strength,-1.7,1.7),
-                 bodyPhysics=True,verticalSpeed=clamp(c.get('verticalSpeed',0.)+6.6*strength,-10.,8.5),
+                 bodyPhysics=True,verticalSpeed=clamp(vy+6.6*strength,-10.,8.5),
                  rollRate=clamp(c.get('rollRate',0.)+side*strength*1.35,-2.,2.),
                  pitchRate=clamp(c.get('pitchRate',0.)-end*strength*.85,-1.5,1.5))
         self.impact_sound(c,point,'metal',16.*strength,now)
@@ -1080,6 +1087,8 @@ class Traffic:
 
     def explode(self,world,c,now):
         if c.get('explodedAt') is not None:return
+        # Detaching the driver resets control inputs and planar velocity.
+        motion=c.get('contactVelocity');spin=c.get('contactSpin',0.)
         c.pop('passPath',None);c.pop('passTrail',None)
         owner=c.get('owner');row=world.players.get(owner)
         if row and row.get('vehicle')==c['id']:
@@ -1098,8 +1107,11 @@ class Traffic:
             if p is None:world.village.damage_npc(driver,None,100,now,'vehicle')
         c.update(hp=0,damage=[100,100,100,100],speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],
                  owner=None,ownerLife=None,seatSlot=None,npc=False,wreckedAt=now,explodedAt=now,explosionSeq=c.get('explosionSeq',0)+1)
-        reset_motion(c)
-        c['_wreckLaunch']=True
+        # If the fuel ignites during a second launch, cutting the drivetrain
+        # must not halt the flight or begin a stationary roll in midair.
+        reset_motion(c,preserve_body=bool(motion))
+        if motion:c.update(contactVelocity=motion,contactSpin=spin)
+        else:c['_wreckLaunch']=True
         # Send one radial kick through the ordinary swept contact solver.
         # No teleports and no per-fragment physics or networking.
         for other in self.cars.values():
@@ -1421,14 +1433,43 @@ class Traffic:
         c['sideSpeed']=0.
         return p,0. if closing>.15 else out
 
+    def contact_step(self,c,p,x,z,yaw,dt,start_yaw):
+        wreck=c.get('_wreckRoll')
+        if not wreck:return suspension_step(c,self.terrain,p,x,z,yaw,dt,start_yaw=start_yaw)
+        # Inverted wrecks have no suspension support. Sweep the original
+        # centre of mass while finishing the roll, then land on the roof.
+        # Return a trial pose without mutating the last accepted one.
+        w,h,length=vehicle_dimensions(c);pivot=wreck['pivot']
+        angle=min(math.pi,abs(c['roll'])+dt*wreck['rate'])*wreck['sign']
+        sn,cs=math.sin(angle),math.cos(angle)
+        a,b=math.cos(yaw),math.sin(yaw)
+        half=(abs(cs)*w+abs(sn)*h)*.5
+        ground=max(self.terrain.height(x,z),*(self.terrain.height(x+a*i+b*j,z-b*i+a*j)
+                    for i in (-half,half) for j in (-length/2,length/2)))
+        support=ground+.025+(abs(sn)*w+abs(cs)*h)*.5
+        velocity=c.get('verticalSpeed',0.)-9.81*dt
+        center=p[1]+math.cos(c['roll'])*pivot+(velocity+4.905*dt)*dt
+        if center<=support:
+            center=support
+            velocity=-.21*velocity if velocity<-.95 else 0.
+        q=[x+a*sn*pivot,center-cs*pivot,z-b*sn*pivot]
+        return q,dict(roll=angle,pitch=0.,verticalSpeed=velocity,airborne=center>support or velocity>0,
+                      bodyPhysics=True,rollRate=0.,pitchRate=0.,wheelContact=[False]*4,traction=0.)
+
     def settle_body(self,world,c,p,yaw,dt,static):
         if not body_enabled(c) or dt<=1e-9:return p
         before=save_body(c)
-        q,state=suspension_step(c,self.terrain,p,p[0],p[2],yaw,dt,start_yaw=yaw)
+        x,z=p[0],p[2]
+        if '_wreckRoll' in c:
+            up=chassis_axes(yaw,c)[1];pivot=c['_wreckRoll']['pivot']
+            x+=up[0]*pivot;z+=up[2]*pivot
+            c['_wreckRoll']['rate']=0.
+        q,state=self.contact_step(c,p,x,z,yaw,dt,yaw)
         c.update(state)
         # When underneath real geometry never move the chassis into it.
         if self.occupied(world,c,q,yaw,static,walkers=False,allow_water=True):
             restore_body(c,before)
+            if '_wreckRoll' in c and c.get('verticalSpeed',0.)<=0:c['airborne']=False
             # Contact constrains the blocked degree of freedom, not the
             # accepted hillside orientation. Dampen repeated blocked impulses.
             c['verticalSpeed']=0.
@@ -1447,16 +1488,21 @@ class Traffic:
         # travel, including a nearly vertical blast under a thin canopy.
         radius=math.hypot(*vehicle_dimensions(c)[::2])/2
         angular=abs(spin)+abs(c.get('pitchRate',0.))+abs(c.get('rollRate',0.))
+        x,z=p[0],p[2];wreck=c.get('_wreckRoll')
+        if wreck:
+            up=chassis_axes(yaw,c)[1];x+=up[0]*wreck['pivot'];z+=up[2]*wreck['pivot']
+            if abs(c['roll'])<math.pi:angular+=wreck['rate']
         count=max(1,math.ceil((math.hypot(vx,vz,c.get('verticalSpeed',0.))+angular*radius)*step/.20))
         q=p;actual=yaw
         for i in range(1,count+1):
             t=i/count;next_yaw=wrap(yaw+wrap(angle-yaw)*t)
             before=save_body(c)
-            candidate,body=suspension_step(c,self.terrain,q,p[0]+vx*step*t,p[2]+vz*step*t,next_yaw,step/count,start_yaw=actual)
+            tx,tz=x+vx*step*t,z+vz*step*t
+            candidate,body=self.contact_step(c,q,tx,tz,next_yaw,step/count,actual)
             c.update(body)
             if self.occupied(world,c,candidate,next_yaw,static,walkers=False,allow_water=True):
                 restore_body(c,before)
-                candidate,body=suspension_step(c,self.terrain,q,candidate[0],candidate[2],actual,step/count,start_yaw=actual);c.update(body)
+                candidate,body=self.contact_step(c,q,tx,tz,actual,step/count,actual);c.update(body)
                 if self.occupied(world,c,candidate,actual,static,walkers=False,allow_water=True):
                     rebound=None
                     if c.get('airborne') or before.get('airborne'):
@@ -1485,8 +1531,11 @@ class Traffic:
             after=self.pedestrian_contact(world,c,q,candidate,next_yaw,before_speed,static,now)
             if before_speed>1e-6:vx*=after/before_speed;vz*=after/before_speed
             q=candidate;actual=next_yaw
-            if self.water_depth(q[0],q[2])>=.35 and q[1]+vehicle_base(c)<=self.terrain.water(q[0],q[2])+.18:
-                self.begin_sink(world,c,q,actual,math.hypot(vx,vz),now,static);return True
+            if self.water_depth(tx,tz)>=.35:
+                bottom=car_bounds(q,actual,c)[0][1] if wreck else q[1]+vehicle_base(c)
+                if bottom<=self.terrain.water(tx,tz)+.18:
+                    c.pop('_wreckRoll',None)
+                    self.begin_sink(world,c,[tx,bottom if wreck else q[1],tz],actual,math.hypot(vx,vz),now,static);return True
         c.update(position=q,yaw=actual)
         decay=math.exp(-step*(.025 if c.get('airborne') else 2.15));vx*=decay;vz*=decay;spin*=math.exp(-step*(.40 if c.get('airborne') else 3.4))
         c['speed']=-math.sin(actual)*vx-math.cos(actual)*vz
@@ -1498,6 +1547,14 @@ class Traffic:
             if (c.get('npc') and not c.get('parked') and c.get('fireAt') is None
                     and not c.get('driverFlee') and not c.get('maintenanceService')):
                 c.update(npc=False,abandoned=now,passPath=None,passTrail=None)
+        if wreck:
+            # Repair and loading must right the car where it actually landed.
+            up=chassis_axes(actual,c)[1]
+            x=q[0]+up[0]*wreck['pivot'];z=q[2]+up[2]*wreck['pivot']
+            ground=self.terrain.height(x,z)
+            wreck.update(origin=[x,ground+RIDE,z],rest='contactVelocity' not in c,
+                         center=q[1]+up[1]*wreck['pivot'],floor=ground+.025,
+                         velocity=c['verticalSpeed'],angle=abs(c['roll']))
         owner=world.players.get(c.get('owner'))
         if owner and owner.get('vehicle')==c['id']:owner.update(position=q[:],yaw=actual,weapon=None)
         return True
@@ -1738,7 +1795,8 @@ class Traffic:
         c=self.cars[key]
         need(c.get('sinkingAt') is None,'Fahrzeug hat Wasserschaden - keine Reparatur im Wasser')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
-        need(c['owner'] is None and not c.get('passenger') and not c.get('eventDriver') and abs(c['speed'])<.5,'Fahrzeug muss unbesetzt und angehalten sein')
+        need(c['owner'] is None and not c.get('passenger') and not c.get('eventDriver') and abs(c['speed'])<.5
+             and not c.get('contactVelocity'),'Fahrzeug muss unbesetzt und angehalten sein')
         now=self.last
         need(c.get('fireAt') is None or c.get('explodedAt') is not None and now-c['explodedAt']>=WRECK_FIRE_SECONDS,'Fahrzeug brennt - Abstand halten')
         need(self.in_reach(c,row['position']),'Fahrzeug ausser Reichweite')
@@ -2266,8 +2324,8 @@ class Traffic:
                         if self.service:self.service.departures.pop(c['id'],None)
                     elif self.service:
                         self.service.depart(world,c,step,static);continue
-                if c.pop('_wreckLaunch',False):self.start_roll(world,c,static)
-                if '_wreckRoll' in c:
+                if c.pop('_wreckLaunch',False) and not c.get('contactVelocity'):self.start_roll(world,c,static)
+                if '_wreckRoll' in c and not c.get('contactVelocity'):
                     self.step_roll(world,c,step,static)
                     continue
                 p=c['position'];yaw=c['yaw'];old=c['speed']

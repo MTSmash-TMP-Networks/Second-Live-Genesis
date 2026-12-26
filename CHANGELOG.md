@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.8
+
+- Apply 8 HP of server-side damage on contact with a rocket fire and every half second while exposed. Check accepted walking paths, walls, height, spawn protection and vehicle occupants. Only open flames cause damage.
+- Let pedestrians steer around fires, leave burning ground and resume their routines. Hold at unsafe waypoints on narrow routes.
+- Show a brief heat reaction and a warning beside the health bar. Burns use the existing defeat and medical flows without adding bullet wounds.
+- Let new rocket impacts move destroyed cars, including overturned wrecks, without replaying the fuel explosion.
+
 ## 0.16.7
 
 - Cut vehicle and pedestrian collision terrain on asphalt and soil. Reshape road markings, junctions and shoulders, update local normals and distinguish broken pavement from loose earth. Keep sidewalks, service aprons, foundations and water protected.

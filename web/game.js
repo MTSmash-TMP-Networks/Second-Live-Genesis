@@ -1633,9 +1633,19 @@ function applyFreePosition(s,r,smooth){
 // Acknowledge only observed, same-life server contacts. ACKs for an old
 // pose must never authorize walking from a pre-impact position.
 function receivePlayerImpact(s,r,initial=false){
- if(initial||r.life!==s.life){s.hitAck=r.hitSeq||0;s.cameraImpact=null;freeView.localImpact=null;return;}
+ if(initial||r.life!==s.life){s.hitAck=r.hitSeq||0;s.cameraImpact=null;s.fireDamageUntil=0;freeView.localImpact=null;return;}
  if(!Number.isInteger(r.hitSeq)||r.hitSeq<=(s.hitAck||0))return;
  s.hitAck=r.hitSeq;
+ // A burn has no ballistic impulse. Date the warning from the contact so
+ // delayed or repeated packets never replay a flinch or a camera kick.
+ if(r.hitZone==='fire'){
+  if(Number.isFinite(r.hitAge)&&r.hitAge>=0&&r.hitAge<1.2){
+   const at=performance.now()-r.hitAge*1000;
+   s.fireDamageUntil=at+1200;
+   if(r.hitAge<.55)freeView.localImpact={at,zone:'fire'};
+  }
+  return;
+ }
  if(!(r.hitAge>=0&&r.hitAge<.55&&r.hitStrength>0&&Array.isArray(r.hitDirection)))return;
  const [x,y,z]=r.hitDirection,c=Math.cos(player.yaw),sn=Math.sin(player.yaw);
  const impact=freeView.localImpact={at:performance.now()-r.hitAge*1000,strength:r.hitStrength,zone:r.hitZone,
@@ -2292,7 +2302,9 @@ function updateFreeStatus(s){
  const condition=car?vehicleConditionLabel(car):'';
  panel.classList.toggle('has-dashboard',dashboard);
  panel.classList.toggle('vehicle-warning',!!condition);
- if(!s.vehicle){detail.textContent=s.hp+' HP · '+s.score+' Punkte';return;}
+ const burned=!!s.fireDamageUntil&&!s.vehicle&&performance.now()<s.fireDamageUntil;
+ panel.classList.toggle('fire-damage',burned);
+ if(!s.vehicle){detail.textContent=s.hp+' HP · '+(burned?'Feuerschaden':s.score+' Punkte');return;}
  const kind=car?.kind==='excavator'?'Bagger':car?.kind==='ambulance'?'Krankenwagen':car?.kind==='tow-service'?'Abschleppwagen':'Auto';
  const status=kind+' '+(car?.hp??100)+'%',health=s.hp+' HP';
  if(dashboard){detail.textContent=status+' · '+health+(condition?'\n'+condition:'');return;}
