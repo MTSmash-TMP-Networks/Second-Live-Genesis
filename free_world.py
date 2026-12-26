@@ -14,7 +14,7 @@ from house_routines import residents
 from village_structure import door_part, prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
 from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, HospitalSolidIndex, nearby_solids, nearby_collision_volume, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
-from village_maintenance import RepairCrew
+from village_maintenance import RepairCrew, simulation_affinity
 from medical_service import MedicalService
 from police_station import choose_police_station, police_solids
 from fire_station import choose_fire_station, fire_solids
@@ -306,10 +306,48 @@ class SharedDay:
                 'online':len(active),'sleepGeneration':self.generation,'skipped':skipped}
 
 
+class WorldLock:
+    """Let queued requests run between phases without sleeping on an idle lock."""
+    def __init__(self):
+        self._lock=threading.RLock()
+        self._waiting=set()
+
+    def acquire(self,blocking=True,timeout=-1):
+        if not blocking or timeout==0:
+            return self._lock.acquire(blocking,timeout)
+        if self._lock.acquire(False):return True
+        ident=threading.get_ident()
+        self._waiting.add(ident)
+        try:return self._lock.acquire(timeout=timeout)
+        finally:self._waiting.discard(ident)
+
+    def release(self):
+        self._lock.release()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self,*exc):
+        self.release()
+
+    def yield_to_requests(self):
+        if self._waiting:time.sleep(0)
+
+
+def motion_interval(previous,now,period):
+    # A scheduler wake-up a millisecond early must not turn a single step
+    # into zero steps followed by two. Keep the error against the original
+    # cadence so a sustained delay is accounted for, never rounded away.
+    if previous is None:return now,None
+    expected=previous+period
+    if abs(now-expected)<period*.4:return expected,period
+    return now,max(0.,now-previous)
+
+
 class FreeWorld:
     def __init__(self,path,clock=time.monotonic,damage_profiles=None,model_library=None,native_buildings=None,*,wall=None):
         self.path=Path(path)/'free_world.sqlite3';self.clock=clock
-        self.lock=threading.RLock();self.players={};self.blocks={};self.revision=0
+        self.lock=WorldLock();self.players={};self.blocks={};self.revision=0
         self.drive_buffer=DriveBuffer()
         self.shot_events=deque(maxlen=256);self.shot_sequence=0
         self._simulation_active=False;self._simulation_thread=None
@@ -680,7 +718,7 @@ class FreeWorld:
             falls=dict(db.execute('SELECT id,sign FROM construction_fall WHERE site=?',(self.construction_key,)))
             for i,height in db.execute('SELECT idx,height FROM construction_earth WHERE site=?',(self.construction_key,)):
                 if 0<=i<len(self.terrain.heights) and -80<=height<=80:
-                    self.terrain.heights[i]=height;self.earth_edits[i]=height
+                    self.terrain.set_height(i,height);self.earth_edits[i]=height
             damage=dict(db.execute('SELECT id,hp FROM construction_damage WHERE site=?',(self.construction_key,)))
         for p in site['parts']+site['colliders']:
             if p['id'] in damage and not p.get('constructionTile'):p['hp']=max(0,min(100,damage[p['id']]))
@@ -768,7 +806,7 @@ class FreeWorld:
         if amount<=0:return False
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('INSERT OR REPLACE INTO construction_earth VALUES(?,?,?)',(self.construction_key,k,new))
-        self.terrain.heights[k]=new;self.earth_edits[k]=new;c['bucketSoil']=load
+        self.terrain.set_height(k,new);self.earth_edits[k]=new;c['bucketSoil']=load
         self.terrain._visual_packet=None
         return True
 
@@ -1316,25 +1354,40 @@ class FreeWorld:
             writer.close()
             self._impact_writer=None
 
+    def _publish_village_doors(self,before):
+        doors=self.village.door_revision
+        if before==doors:return
+        # A later walker may already have rebuilt the index for this exact
+        # door state. Retain it when publishing the revision to clients.
+        fresh=getattr(self,'_solid_key',None)==(self.revision,doors) and getattr(self,'_solid_index',None) is not None
+        self.revision+=1
+        if fresh:self._solid_key=(self.revision,doors)
+
     def _simulation_loop(self):
+        with simulation_affinity(getattr(self,'navigation_workers',None)) as cpu:
+            self._run_simulation(cpu)
+
+    def _run_simulation(self,cpu_id):
         # Match the existing vehicle integration step (20 Hz), but never hold
         # the authoritative world lock across the complete NPC + traffic +
         # hospital + pedestrian cycle. Each phase is still serialized and
         # authoritative; releasing between phases lets steering/walk/shots run
         # before a slow background phase can add a full second of input delay.
-        period=.05
+        period=.05;motion_time=None
         deadline=time.monotonic()+period
         phase_name='startup'
         try:
             while not self._simulation_stop.wait(max(0.,deadline-time.monotonic())):
-                started=time.monotonic();phase_start=time.perf_counter()
+                phase_start=time.perf_counter();cpu_start=time.thread_time()
                 active=False;now=None
                 phase_name='regrow'
                 with self.lock:
                     if self._simulation_stop.is_set():break
                     now=self.clock();self.prune(now)
                     active=bool(self.players)
+                    if not active:motion_time=None
                     if active:
+                        motion_time,motion_dt=motion_interval(motion_time,now,period)
                         self._tick_late_ms=round(max(0.,time.monotonic()-deadline)*1000,2)
                         self._simulating=True
                         phase=time.perf_counter()
@@ -1344,40 +1397,44 @@ class FreeWorld:
                         self.regrow_village()
                         npc_phases={'regrowMs':round((time.perf_counter()-phase)*1000,1)}
                 if active:
-                    time.sleep(0)
+                    self.lock.yield_to_requests()
                     with self.lock:
                         phase=time.perf_counter()
                         phase_name='serviceDamage'
                         if self.players:self.service_damage.tick(now)
                         npc_phases['serviceDamageMs']=round((time.perf_counter()-phase)*1000,1)
-                    time.sleep(0)
+                    self.lock.yield_to_requests()
                     with self.lock:
                         phase=time.perf_counter();cpu=time.thread_time()
                         phase_name='maintenance'
                         if self.players:self.maintenance.tick(now)
                         npc_phases['maintenanceMs']=round((time.perf_counter()-phase)*1000,1)
                         npc_phases['maintenanceCpuMs']=round((time.thread_time()-cpu)*1000,1)
-                    time.sleep(0)
+                    self.lock.yield_to_requests()
                     with self.lock:
                         phase=time.perf_counter()
                         phase_name='village'
                         before=self.village.door_revision
-                        if self.players:self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
-                        if before!=self.village.door_revision:self.revision+=1
+                        if self.players:
+                            with self.traffic.chassis_queries():
+                                self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN,motion_dt=motion_dt)
+                        self._publish_village_doors(before)
                         npc_phases['villageMs']=round((time.perf_counter()-phase)*1000,1)
                 if active:
-                    npc_done=time.perf_counter();time.sleep(0)
+                    npc_done=time.perf_counter();self.lock.yield_to_requests()
                     with self.lock:
                         phase_name='traffic'
                         if self.players:
                             self.drive_buffer.consume(self,self.clock())
-                            self.traffic.tick(self,now)
+                            # Only the real scheduler owns a wall-clock budget.
+                            # Replays and synchronous previews must be deterministic.
+                            self.traffic.tick(self,now,motion_dt=motion_dt,background_deadline=phase_start+.014)
                             self.drive_buffer.consume(self,self.clock())
-                    traffic_done=time.perf_counter();time.sleep(0)
+                    traffic_done=time.perf_counter();self.lock.yield_to_requests()
                     with self.lock:
                         phase_name='medical'
                         if self.players:self.medical.tick(now)
-                    medical_done=time.perf_counter();time.sleep(0)
+                    medical_done=time.perf_counter();self.lock.yield_to_requests()
                     with self.lock:
                         phase_name='separation'
                         if self.players:self.traffic.separate_pedestrians(self)
@@ -1388,13 +1445,17 @@ class FreeWorld:
                             'trafficMs':round((traffic_done-npc_done)*1000,2),
                             'medicalMs':round((medical_done-traffic_done)*1000,2),
                             'separationMs':round((tick_done-medical_done)*1000,2),
+                            'cpuMs':round((time.thread_time()-cpu_start)*1000,2),
+                            'deferredDrives':getattr(self.traffic,'deferred_drives',0),
+                            'simulationCpu':cpu_id,
                             'clock':'fixed','tickHz':20,'lateMs':self._tick_late_ms,
                             'overruns':self._tick_overruns,'ticks':self._tick_count}
-                        if tick_done-phase_start>.080 and now-getattr(self,'_last_slow_tick_log',-math.inf)>2.:
+                        if tick_done-phase_start>=period and now-getattr(self,'_last_slow_tick_log',-math.inf)>2.:
                             self._last_slow_tick_log=now
                             print('SL-WORLD '+json.dumps({
                                 'transport':'simulation','event':'slow-tick',
                                 'totalMs':round((tick_done-phase_start)*1000,1),
+                                'cpuMs':self.simulation_timing['cpuMs'],
                                 'npcPhaseMs':round((npc_done-phase_start)*1000,1),
                                 'npcSubphasesMs':npc_phases,
                                 'maintenancePhase':self.maintenance.transport.phase,
@@ -1420,7 +1481,8 @@ class FreeWorld:
                           for f in traceback.extract_tb(exc.__traceback__)[-8:]]},separators=(',',':')),flush=True)
             logging.exception('Free World scheduled simulation failed')
         finally:
-            with self.lock:self._simulating=False
+            with self.lock:
+                self._simulating=False
             self._simulation_active=False
 
     def update_weather(self):
@@ -1439,8 +1501,9 @@ class FreeWorld:
             self.service_damage.tick(now)
             self.maintenance.tick(now)
             before=self.village.door_revision
-            self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
-            if before!=self.village.door_revision:self.revision+=1
+            with self.traffic.chassis_queries():
+                self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
+            self._publish_village_doors(before)
             npc_done=time.perf_counter()
             self.drive_buffer.consume(self,now)
             self.traffic.tick(self,now)

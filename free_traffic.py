@@ -1,6 +1,11 @@
 """Authoritative, arcade-style fictional vehicle traffic for Free World."""
 import math
+import time
 from bisect import bisect_left
+from collections.abc import Sequence
+from contextlib import contextmanager
+from itertools import chain
+from operator import index as integer_index
 from functools import lru_cache
 from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
@@ -66,8 +71,8 @@ class SolidIndex(list):
             return
         self._by_id=dict(zip(identifiers,self))
         self._order={ident:i for i,ident in enumerate(identifiers)}
-        self._spans={ident:self._span(box) for ident,box in zip(identifiers,self.bounds)}
         if not isinstance(previous,SolidIndex) or not previous._stable:
+            self._spans={ident:self._span(box) for ident,box in zip(identifiers,self.bounds)}
             self.bins={}
             for ident,span in self._spans.items():
                 for cell in self._cells(span):
@@ -76,9 +81,20 @@ class SolidIndex(list):
         # The previous index may already have been returned to other users;
         # never mutate its bin arrays or old rows in place.
         self.bins=previous.bins.copy()
-        changed=(set(previous._spans)^set(self._spans))
-        changed.update(ident for ident in previous._spans.keys()&self._spans.keys()
-                       if previous._spans[ident]!=self._spans[ident])
+        # A door often moves just one row among thousands. Compare the
+        # previous numeric bounds even for rows mutated in place. Recompute
+        # grid coordinates only for new or moved footprints.
+        order=previous._order
+        changed=order.keys()-self._order.keys()
+        self._spans=previous._spans.copy()
+        for ident in changed:del self._spans[ident]
+        for ident,box in zip(identifiers,self.bounds):
+            prior=order.get(ident)
+            if prior is not None and previous.bounds[prior]==box:continue
+            span=self._span(box)
+            if self._spans.get(ident)!=span:
+                self._spans[ident]=span
+                changed.add(ident)
         updates={}
         for ident in changed:
             old=previous._spans.get(ident)
@@ -252,19 +268,28 @@ class HospitalSolidIndex(SolidIndex):
                 and bounds[i][1]<=z1 and bounds[i][3]>=z0 and heights[i][0]<=y1 and heights[i][1]>=y0]
 
 
-class ZonedSolidIndex(SolidIndex):
-    """Compatibility list over independent exterior and hospital broad phases.
-
-    Exact source ordering, geometry and X/Z overlap semantics are preserved.
-    A query outside the hospital never scans its floor/room bins. The list
-    view remains available for legacy full-world operations.
-    """
+class ZonedSolidIndex(Sequence):
+    """Ordered view of exterior and hospital solids without copying either zone."""
     def __init__(self,exterior,hospital):
         self.zones=(exterior,hospital)
-        list.__init__(self,exterior)
-        list.extend(self,hospital)
+        self._clear_road={}
         self._stable=all(z._stable for z in self.zones)
         self._changed_cells=sum(z._changed_cells for z in self.zones)
+
+    def __len__(self):
+        return len(self.zones[0])+len(self.zones[1])
+
+    def __iter__(self):
+        return chain(*self.zones)
+
+    def __getitem__(self,key):
+        if isinstance(key,slice):
+            return [self[i] for i in range(*key.indices(len(self)))]
+        i=integer_index(key)
+        if i<0:i+=len(self)
+        if i<0:raise IndexError(key)
+        outside,inside=self.zones
+        return outside[i] if i<len(outside) else inside[i-len(outside)]
 
     def nearby(self,x0,z0,x1,z1):
         exterior,hospital=self.zones
@@ -282,22 +307,49 @@ class ZonedSolidIndex(SolidIndex):
             result.extend(hospital.nearby(b[0]-pad,b[2]-pad,b[0]+d[0]+pad,b[2]+d[2]+pad))
         return result
 
+    def clear_road(self,x,z):
+        # A two-metre tile expanded by the entire rotating chassis and
+        # collision padding. Even a single candidate requires exact checks.
+        i,j=math.floor(x*.5),math.floor(z*.5)
+        key=(i,j)
+        clear=self._clear_road.get(key)
+        if clear is None:
+            clear=not self.nearby(2*i-4.01,2*j-4.01,2*i+6.01,2*j+6.01)
+            if len(self._clear_road)>=4096:self._clear_road.clear()
+            self._clear_road[key]=clear
+        return clear
+
     def replace_from(self,other):
-        list.__setitem__(self,slice(None),other)
+        self._clear_road={}
         self.zones=other.zones
         self._stable=other._stable
         self._changed_cells=other._changed_cells
 
     def __setitem__(self,key,value):
         # Legacy explicit mutation must never leave the zone indices stale.
-        list.__setitem__(self,key,value)
-        self.zones=(SolidIndex(self),SolidIndex(()))
+        self._clear_road={}
+        rows=list(self)
+        rows[key]=value
+        self.zones=(SolidIndex(rows),SolidIndex(()))
         self._stable=self.zones[0]._stable
         self._changed_cells=self.zones[0]._changed_cells
 
 
+class VehicleBounds:
+    """Short-lived X/Z snapshot for the pedestrian pass, in vehicle order."""
+    def __init__(self,cars):
+        self.rows=[]
+        for c in cars:
+            if c.get('towed'):continue
+            b,d=car_bounds(c['position'],c['yaw'],c)
+            self.rows.append((b[0],b[2],b[0]+d[0],b[2]+d[2],{'bounds':(b,d),'car':c}))
+
+    def nearby(self,x0,z0,x1,z1):
+        return [row for x,z,u,v,row in self.rows if x<=x1 and u>=x0 and z<=z1 and v>=z0]
+
+
 def nearby_solids(rows,b,s,pad=0.):
-    if isinstance(rows,SolidIndex):
+    if isinstance(rows,(SolidIndex,ZonedSolidIndex,VehicleBounds)):
         return rows.nearby(b[0]-pad,b[2]-pad,b[0]+s[0]+pad,b[2]+s[2]+pad)
     return rows
 
@@ -431,8 +483,11 @@ def _planar_manifold(a,b):
     return best
 
 def service_contact(first,p,yaw,service):
-    return bool(service and service.station and not getattr(service,'manualCar',None) and
-                (not first or first.get('id')!=service.collision_shape['id']) and car_intersects(p,yaw,service.position,service.yaw,first,{**service.collision_shape,**getattr(service,'bodyState',{})}))
+    if not service or not service.station or getattr(service,'manualCar',None):return False
+    shape=service.collision_shape
+    if first and first.get('id')==shape['id']:return False
+    body=getattr(service,'bodyState',None)
+    return car_intersects(p,yaw,service.position,service.yaw,first,{**shape,**body} if body else shape)
 
 def vehicle_condition(c):
     if c.get('sinkingAt') is not None:
@@ -462,12 +517,26 @@ MAX_DRIVE_GRADE=1.15
 MAX_DRIVE_CROSS_GRADE=.85
 MAX_DRIVE_ROUGHNESS=.72
 
+@lru_cache(maxsize=64)
+def _road_envelope(size,base,hull):
+    # Bound every vertex of the extruded outline in any rotation, including
+    # pitch and roll. Bound the four ground probes separately. Half-tracks
+    # of at least .5 m make a .60 m terrain range safe for every threshold.
+    w,h,l=size
+    a=w*.82/WIDTH;b=min(2.4,l*1.8/LENGTH)
+    return (min(a,b)>=.5 and math.hypot(a,b)<3.9 and
+            max(x*x+z*z for x,z in hull)+max(base*base,(base+h)**2)<16.)
+
 def vehicle_ground(terrain,p,yaw,vehicle=None):
     w,_,l=vehicle_dimensions(vehicle);a=w*.82/WIDTH;b=min(2.4,l*1.8/LENGTH)
     # All four contacts share the same rotation, even in a swept probe.
     c,s=math.cos(yaw),math.sin(yaw)
-    points=[[p[0]+c*x+s*z,p[1],p[2]-s*x+c*z] for x,z in ((-a,-b),(a,-b),(-a,b),(a,b))]
-    fl,fr,rl,rr=(terrain.height(q[0],q[2]) for q in points)
+    x,y,z=p;ca,sa,cb,sb=c*a,s*a,c*b,s*b
+    points=[[x-ca-sb,y,z+sa-cb],[x+ca-sb,y,z-sa-cb],
+            [x-ca+sb,y,z+sa+cb],[x+ca+sb,y,z-sa+cb]]
+    height=terrain.height
+    fl=height(points[0][0],points[0][2]);fr=height(points[1][0],points[1][2])
+    rl=height(points[2][0],points[2][2]);rr=height(points[3][0],points[3][2])
     front=(fl+fr)/2;rear=(rl+rr)/2;left=(fl+rl)/2;right=(fr+rr)/2
     grade=(front-rear)/(2*b);cross=(right-left)/(2*a)
     center=terrain.height(p[0],p[2]);plane=(front+rear)/2
@@ -922,9 +991,9 @@ class Route:
             self.length+=length;self.ends.append(self.length)
     def center(self,d):
         d%=self.length
-        i=min(len(self.sections)-1,bisect_left(self.ends,d))
-        start,a,b,length=self.sections[i];t=(d-start)/length
-        return [a[j]+(b[j]-a[j])*t for j in range(2)]
+        # The last end is exactly self.length, so the wrapped distance fits.
+        start,a,b,length=self.sections[bisect_left(self.ends,d)];t=(d-start)/length
+        return [a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]
     def sample(self,d):
         p=self.center(d);a=self.center(d-.7);b=self.center(d+.7)
         dx,dz=b[0]-a[0],b[1]-a[1];norm=math.hypot(dx,dz) or 1.
@@ -1709,8 +1778,12 @@ class Traffic:
         horizon=.85+1.55*(1.-self.adhesion)
         p=c['position'];yaw=c['yaw'];f=(-math.sin(yaw),-math.cos(yaw));side=(-f[1],f[0]);w,h,l=vehicle_dimensions(c)
         corridor=(p,yaw,c,f,side,max(target,abs(c.get('speed',0.))),-l/2,l/2,-w/2,w/2)
-        if any(self.pedestrian_danger(r['position'],corridor,horizon,r.get('velocity')) is not None for r in world.village.npcs
-               if r['hp']>0 and not r.get('medicalInCar') and r.get('vehicleDownAt') is None):return crawl
+        reach=corridor[5]*horizon+8.
+        for r in world.village.npcs:
+            q=r['position']
+            if abs(q[0]-p[0])>reach or abs(q[2]-p[2])>reach:continue
+            if r['hp']<=0 or r.get('medicalInCar') or r.get('vehicleDownAt') is not None:continue
+            if self.pedestrian_danger(q,corridor,horizon,r.get('velocity')) is not None:return crawl
         if any(not r.get('vehicle') and self.pedestrian_danger(r['position'],corridor,horizon) is not None for r in world.players.values()):return crawl
         return target
 
@@ -1757,7 +1830,8 @@ class Traffic:
         delta=[a-b for a,b in zip(aim,eye)];length=math.sqrt(sum(v*v for v in delta))
         b=[min(a,v) for a,v in zip(eye,aim)];s=[abs(a-v) for a,v in zip(eye,aim)]
         parts=self.static(world)
-        if length>.1 and any(prism_ray(eye,[v/length for v in delta],o if isinstance(o,dict) else {'bounds':o},length)<length-.1
+        direction=[v/length for v in delta] if length>.1 else None
+        if direction and any(prism_ray(eye,direction,o if isinstance(o,dict) else {'bounds':o},length)<length-.1
                             for o in nearby_solids(parts,b,s,.01)):
             npc.pop('trafficNotice',None);return False
         if not seen or seen['id']!=key or now-seen['last']>=.35:
@@ -1898,7 +1972,7 @@ class Traffic:
             if refreshed is not static:
                 if isinstance(static,ZonedSolidIndex) and isinstance(refreshed,ZonedSolidIndex):
                     static.replace_from(refreshed)
-                elif isinstance(static,SolidIndex) and isinstance(refreshed,SolidIndex) and not isinstance(refreshed,ZonedSolidIndex):
+                elif isinstance(static,SolidIndex) and isinstance(refreshed,SolidIndex):
                     # Transfer all ID lookup tables as well as bins: the
                     # former partial refresh left stale row indices.
                     list.__setitem__(static,slice(None),refreshed)
@@ -1951,11 +2025,27 @@ class Traffic:
     def static(self,world):
         if hasattr(world,'collision_solids'):return world.collision_solids()
         return SolidIndex(world.solid_rows())
+    @contextmanager
+    def chassis_queries(self):
+        # The world lock protects the fleet for one phase. Always re-read
+        # positions and towing flags, including after a same-step shove.
+        previous=getattr(self,'_step_chassis',None)
+        self._step_chassis=[(c,_chassis_reach(*vehicle_dimensions(c))) for c in self.cars.values()]
+        try:yield
+        finally:self._step_chassis=previous
+
     def nearby_cars(self,p,pad,exclude=None):
         # A vehicle can move several times within a tick due to a shove,
         # service or suspension step. Filter by the live center and full
         # chassis diagonal, retaining the exact hull test for every candidate.
         x,z=p[0],p[2]
+        chassis=getattr(self,'_step_chassis',None)
+        if chassis is not None and len(chassis)==len(self.cars):
+            for other,radius in chassis:
+                pos=other['position'];reach=pad+radius
+                if (abs(pos[0]-x)<=reach and abs(pos[2]-z)<=reach and
+                        other is not exclude and not other.get('towed')):yield other
+            return
         for other in self.cars.values():
             if other is exclude or other.get('towed'):continue
             pos=other['position']
@@ -1964,17 +2054,20 @@ class Traffic:
             reach=pad+_chassis_reach(*size)
             if abs(pos[0]-x)<=reach and abs(pos[2]-z)<=reach:yield other
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False):
-        b,s=car_bounds(p,yaw,c)
-        if any(b[i]<-149.6 or b[i]+s[i]>149.6 for i in (0,2)):return True
+        x,z=p[0],p[2]
         if c.get('serviceMachine'):allow_water=False
-        if not allow_water and self.terrain.water(p[0],p[2])>max(0.,p[1]+.1):return True
-        # A slope is evaluated from its local contact plane, not from four
-        # absolute height differences. Keep the existing water entry path.
-        grade,cross,rough,wheels=vehicle_ground(self.terrain,p,yaw,c)
-        wet=allow_water and (self.water_depth(p[0],p[2])>.025 or any(self.water_depth(q[0],q[2])>.025 for q in wheels))
-        if not wet and (abs(grade)>MAX_DRIVE_GRADE or abs(cross)>MAX_DRIVE_CROSS_GRADE or rough>MAX_DRIVE_ROUGHNESS) and not above_terrain(c,self.terrain,p,yaw):return True
-        for box in nearby_collision_volume(static,b,s,.001):
-            if vehicle_solid_intersects(p,yaw,box,c):return True
+        if not allow_water and self.terrain.water(x,z)>max(0.,p[1]+.1):return True
+        small=id(c) in getattr(self,'_road_cars',())
+        if not (small and abs(x)<145.5 and abs(z)<145.5 and
+                isinstance(static,ZonedSolidIndex) and static.clear_road(x,z)):
+            b,s=car_bounds(p,yaw,c)
+            if b[0]<-149.6 or b[0]+s[0]>149.6 or b[2]<-149.6 or b[2]+s[2]>149.6:return True
+            for box in nearby_collision_volume(static,b,s,.001):
+                if vehicle_solid_intersects(p,yaw,box,c):return True
+        if not (small and self.terrain.gentle_road(x,z)):
+            grade,cross,rough,wheels=vehicle_ground(self.terrain,p,yaw,c)
+            wet=allow_water and (self.water_depth(x,z)>.025 or any(self.water_depth(q[0],q[2])>.025 for q in wheels))
+            if not wet and (abs(grade)>MAX_DRIVE_GRADE or abs(cross)>MAX_DRIVE_CROSS_GRADE or rough>MAX_DRIVE_ROUGHNESS) and not above_terrain(c,self.terrain,p,yaw):return True
         if service_contact(c,p,yaw,self.service) or service_contact(c,p,yaw,getattr(self,'medical',None)):return True
         for o in self.nearby_cars(p,_chassis_reach(*vehicle_dimensions(c))+.12,c):
             if o['id']!=c['id'] and car_intersects(p,yaw,o['position'],o['yaw'],c,o):return True
@@ -1988,8 +2081,7 @@ class Traffic:
     def pedestrian_vehicle_index(self):
         # The post-traffic pedestrian recovery phase does not move cars.
         # One exact AABB per car can therefore serve every walker query.
-        return SolidIndex({'bounds':car_bounds(c['position'],c['yaw'],c),'car':c}
-                          for c in self.cars.values() if not c.get('towed'))
+        return VehicleBounds(self.cars.values())
 
     def walk_blocked(self,p,height=1.6,ignore=None,car_index=None):
         box=([p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5])
@@ -2439,8 +2531,9 @@ class Traffic:
             c['position'][1]=self.terrain.height(c['position'][0],c['position'][2])+.085
             c.update(sunkAt=now,sinkDepth=self.water_depth(c['position'][0],c['position'][2]),pitch=0.,roll=0.,rpm=0.)
 
-    def tick(self,world,now):
-        dt=clamp(now-self.last,0.,.5);self.last=now
+    def tick(self,world,now,*,motion_dt=None,background_deadline=None):
+        self.deferred_drives=0
+        dt=clamp(now-self.last if motion_dt is None else motion_dt,0.,.5);self.last=now
         self.sync_manual_services()
         if not self.cars:return
         for c in self.cars.values():
@@ -2472,6 +2565,53 @@ class Traffic:
             for c in self.cars.values():self.service.repair_tick(world,c,now)
         if getattr(self,'fire_service',None):self.fire_service.tick(world,now,count*step,static)
         self.flow.begin_tick(world)
+        with self.chassis_queries():
+            if hasattr(self.terrain,'gentle_road'):
+                self._road_cars={id(c) for c in self.cars.values() if c.get('npc') and
+                                 _road_envelope(vehicle_dimensions(c),vehicle_base(c),_outline(c))}
+            try:self._integrate(world,now,static,count,step,background_deadline)
+            finally:self._road_cars=()
+        self.sync_manual_services()
+
+    def _background_car(self,world,c):
+        # Only isolated ambient traffic can borrow one step. Include the
+        # whole area a fast player can enter before the next update.
+        if (not c.get('npc') or c.get('owner') is not None or c['hp']<100 or c.get('parked')
+                or c.get('passenger') or c.get('serviceState') or c.get('driverFlee')
+                or c.get('police') or c.get('fireEngine') or c.get('maintenanceService')
+                or c.get('eventTaxi') or c.get('eventDriver') or c.get('passPath')
+                or c.get('fireAt') is not None or c.get('sinkingAt') is not None
+                or c.get('contactVelocity') or c.get('airborne') or self.flow.info(c)):
+            return False
+        p=c['position']
+        if not world.players or any(math.dist(p,r['position'])<55. for r in world.players.values()):return False
+        for service in (self.service,getattr(self,'medical',None)):
+            if service and service.station and math.dist(p,service.position)<20.:return False
+        if any(math.dist(p,r['position'])<14. for r in world.village.npcs):return False
+        return not any(self.nearby_cars(p,10.,c))
+
+    def _drive_ambient(self,world,c,static,step,now,deadline):
+        # Reserve time for player controls, actual contacts, medical services
+        # and pedestrian separation. Never globally slow the simulation.
+        pending=c.pop('_deferredDrive',None)
+        if pending is not None:
+            # Consecutive steps only. A changed pose, contact, passenger or
+            # nearby player cancels obsolete debt before movement.
+            if (deadline and abs(now-pending[0]-step)<.02 and pending[1:]==(tuple(c['position']),c['yaw'],c['d'])
+                    and self._background_car(world,c)):
+                self.flow.npc_step(world,c,step,static,now-step)
+                if c['hp']<=0 or not c.get('npc') or c.get('contactVelocity'):return
+        elif deadline and time.perf_counter()>=deadline and self._background_car(world,c):
+            c['_deferredDrive']=(now,tuple(c['position']),c['yaw'],c['d'])
+            self.deferred_drives+=1
+            return
+        self.flow.npc_step(world,c,step,static,now)
+        atlas=getattr(self,'tire_surfaces',None)
+        if atlas and abs(c['speed'])>1.2:
+            c['wheelSurface']=atlas.wheels(c,self.terrain,c['position'],c['yaw'])
+
+    def _integrate(self,world,now,static,count,step,deadline):
+        if count!=1:deadline=None
         for i in range(count):
             sim_now=now-(count-i-1)*step
             self.flow.advance(sim_now)
@@ -2606,10 +2746,7 @@ class Traffic:
                     if c.get('bodyPhysics') and (abs(c.get('verticalSpeed',0.))>.025 or abs(c.get('pitchRate',0.))>.025 or abs(c.get('rollRate',0.))>.025 or c.get('airborne')):
                         c['position']=self.settle_body(world,c,p,yaw,step,static)
                     continue
-                self.flow.npc_step(world,c,step,static,sim_now)
-                atlas=getattr(self,'tire_surfaces',None)
-                if atlas and abs(c['speed'])>1.2:
-                    c['wheelSurface']=atlas.wheels(c,self.terrain,c['position'],c['yaw'])
+                self._drive_ambient(world,c,static,step,sim_now,deadline)
         # One authoritative vehicle position for both seats. Invalid or
         # disconnected occupants are removed; no stale passenger reservation.
         for c in self.cars.values():
@@ -2623,4 +2760,3 @@ class Traffic:
             if c.get('sinkingAt') is not None and c.get('sinkElapsed',0)>=3.2:
                 p=self.safe_exit(world,c,key) or world.vehicle_explosion_spawn()
                 self.release(key,r,now);r.update(position=p,life=r['life']+1,hp=100,shield=now+3,move_at=now,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
-        self.sync_manual_services()

@@ -17,6 +17,7 @@ services:
       SECOND_LIVE_TV_SCREEN: ${SECOND_LIVE_TV_SCREEN:-}
       # Independent CPU pathfinding processes, auto reserves a core for the host.
       SECOND_LIVE_NAV_WORKERS: ${SECOND_LIVE_NAV_WORKERS:-auto}
+      SECOND_LIVE_SIMULATION_CPU: ${SECOND_LIVE_SIMULATION_CPU:-auto}
       SECOND_LIVE_TOKEN: ${SECOND_LIVE_TOKEN:?Set a strong token in .env}
       # Host-only account authorization; old token retained only for rollback.
       SECOND_LIVE_UPDATE_ADMIN_EMAIL: ${SECOND_LIVE_UPDATE_ADMIN_EMAIL:-}

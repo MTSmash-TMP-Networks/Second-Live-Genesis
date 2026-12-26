@@ -191,10 +191,10 @@ class TrafficFlow:
                 abs(angle_delta(car['yaw'],plan['yaw']))>.05 or abs(car['speed'])>.1):
                 self._pass_plan=None
     def local_static(self,world,c,parts):
-        from free_traffic import SolidIndex
+        from free_traffic import SolidIndex, ZonedSolidIndex
         # The shared broad phase already selects nearby candidates at each
         # swept probe. Avoid constructing redundant per-car spatial indices.
-        if isinstance(parts,SolidIndex):return parts
+        if isinstance(parts,(SolidIndex,ZonedSolidIndex)):return parts
         if self.local_revision!=world.revision:self.begin_tick(world)
         x,_,z=c['position'];key=(math.floor(x/12.),math.floor(z/12.))
         if key not in self.local_cache:

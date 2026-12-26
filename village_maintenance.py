@@ -1,5 +1,7 @@
 """Visible repair transport and bounded, collision-aware pedestrian jobs."""
 import heapq
+import logging
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -530,6 +532,42 @@ def solve_market_snapshot(building,entry,colliders,parts):
     return {'path':plan,'pid':os.getpid(),'ms':round((time.perf_counter()-started)*1000,2)}
 
 
+def simulation_cpu(allowed,capacity,setting):
+    """Choose inside the host mask. Leave small and quota-limited hosts alone."""
+    if len(allowed)<2 or setting=='off':return None
+    if setting=='auto':return max(allowed) if min(len(allowed),capacity)>=4 else None
+    try:cpu=int(setting)
+    except ValueError:return None
+    return cpu if cpu in allowed else None
+
+
+def _worker_affinity(cpus):
+    # A worker may have been spawned lazily by the pinned simulation thread.
+    # Give it the remaining cores from the original server mask.
+    if cpus:
+        try:os.sched_setaffinity(0,cpus)
+        except OSError:logging.warning('Could not set navigation worker CPU affinity')
+
+
+@contextmanager
+def simulation_affinity(pool):
+    """Bind the calling simulation thread only, restoring its mask on exit."""
+    cpu=getattr(pool,'simulation_cpu',None)
+    original=None
+    if cpu is not None:
+        try:
+            allowed=os.sched_getaffinity(0)
+            if cpu in allowed and len(allowed)>1:
+                os.sched_setaffinity(0,{cpu})
+                original=allowed
+        except OSError:logging.warning('Could not set simulation thread CPU affinity')
+    try:yield cpu if original else None
+    finally:
+        if original:
+            try:os.sched_setaffinity(0,original)
+            except OSError:logging.warning('Could not restore simulation thread CPU affinity')
+
+
 class NavigationWorkers:
     """Bounded, spawn-based process pool; no game state is owned by a worker.
 
@@ -540,8 +578,18 @@ class NavigationWorkers:
     def __init__(self,count):
         self.count=max(0,min(8,int(count)));self.limit=self.count*2
         self.executor=None;self.unavailable=False
+        self.simulation_cpu=None
+        workers=None
+        if hasattr(os,'sched_setaffinity') and hasattr(os,'sched_getaffinity'):
+            try:
+                allowed=os.sched_getaffinity(0)
+                setting=os.getenv('SECOND_LIVE_SIMULATION_CPU','auto').strip().lower()
+                self.simulation_cpu=simulation_cpu(allowed,available_cpu_count(),setting)
+                if self.simulation_cpu is not None:workers=allowed-{self.simulation_cpu}
+            except OSError:pass
         if self.count:
-            try:self.executor=ProcessPoolExecutor(max_workers=self.count,mp_context=multiprocessing.get_context('spawn'))
+            try:self.executor=ProcessPoolExecutor(max_workers=self.count,mp_context=multiprocessing.get_context('spawn'),
+                                                  initializer=_worker_affinity,initargs=(workers,))
             except (OSError,RuntimeError):self.unavailable=True
         self.pending=set();self.pids=set();self.completed=0;self.failed=int(self.unavailable);self.fallbacks=0
         self.last_ms=0.;self.closed=False
@@ -670,8 +718,8 @@ def open_navigation_doors(world,p,q,now):
         d=row['door'];b,s=d['bounds'];leaf=b[0]+s[0]/2
         # The real leaf can be recessed behind the facade. Open it only
         # when moving at its aperture, not when standing beside a wall.
-        if (min(abs(v[0]-leaf) for v in (p,q))<=1.15 and
-            min(abs(v[2]-d['z']) for v in (p,q))<=d['width']/2+.25 and
+        if ((abs(p[0]-leaf)<=1.15 or abs(q[0]-leaf)<=1.15) and
+            min(abs(p[2]-d['z']),abs(q[2]-d['z']))<=d['width']/2+.25 and
             abs(p[1]-d['floor'])<=.40):
             village.set_door(row,True,now,world.players,world.solid_rows,world.body_box)
         if not row.get('roomDoors'):continue
@@ -688,7 +736,31 @@ def open_navigation_doors(world,p,q,now):
     # Maintenance routes may run before the usual village tick.
     if village.door_revision!=before:world.revision+=1
 
-def recover_pedestrian(world,npc,now):
+def pedestrian_blocked(world,npc,p):
+    """Share only nearby static geometry between successive short foot probes."""
+    if not getattr(world,'_simulation_active',False) or not hasattr(world,'collision_solids'):
+        return world.blocked(p)
+    rows=world.collision_solids()
+    zones=getattr(rows,'zones',None)
+    if zones is None:return world.blocked(p)
+    # A door, a repair or a layout replacement can change the index between
+    # two probes, including a replacement in the same ZonedSolidIndex object.
+    cache=getattr(world,'_pedestrian_probes',None)
+    if cache is None or cache[0] is not zones:
+        world._pedestrian_probes=cache=(zones,{})
+    probes=cache[1]
+    slot=npc.get('slot')
+    probe=probes.get(slot)
+    x,y,z=p
+    if (probe is None or abs(x-probe[0])>.15 or abs(y-probe[1])>.15 or abs(z-probe[2])>.15):
+        # Cover the start, midpoint and end of a 12 cm step. Also reuse this
+        # neighbourhood for stationary staff on dense hospital floors.
+        if len(probes)>=128:probes.clear()
+        probes[slot]=probe=(x,y,z,rows.nearby_volume(*world.body_box(p),.151))
+    # Terrain, moving vehicles and the exact standing body always remain live.
+    return world.blocked(p,solids=probe[3])
+
+def recover_pedestrian(world,npc,now,*,known_blocked=False):
     """Repair actual penetrations, not ordinary pauses or shopping activity.
     Prefer the last valid position; search a small same-level neighbourhood
     only if the saved position is gone or has become obstructed."""
@@ -701,7 +773,7 @@ def recover_pedestrian(world,npc,now):
                 not any(n is not npc and n.get('hp',0)>0 and not n.get('medicalInCar') and
                         abs(q[1]-n['position'][1])<1.1 and math.hypot(q[0]-n['position'][0],q[2]-n['position'][2])<.55
                         for n in world.village.npcs))
-    if not world.blocked(p):
+    if not known_blocked and not pedestrian_blocked(world,npc,p):
         npc['navSafe']=p[:]
         npc.pop('_recoverySearch',None);npc.pop('_recoveryCursor',None)
         return False
@@ -880,14 +952,10 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     """Bounded detours for village pedestrians. A path is a proposal, never
     permission to ignore live collision, changed floors or moving vehicles."""
     p=npc['position']
-    def clear(q,reference):
-        if abs(q[1]-reference[1])>.301 or max(abs(q[0]),abs(q[2]))>148.5:
+    def clear(q):
+        if abs(q[1]-p[1])>.301 or max(abs(q[0]),abs(q[2]))>148.5:
             return False
-        if world.terrain.water(q[0],q[2])>max(0.,q[1]+.05) or world.blocked(q):return False
-        others=list(world.players.values())
-        if avoid_npcs:others.extend(n for n in world.village.npcs if n is not npc and n['hp']>0)
-        return not any(not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and
-                       math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.62 for r in others)
+        return world.terrain.water(q[0],q[2])<=max(0.,q[1]+.05) and not pedestrian_blocked(world,npc,q)
     def toward(destination,buffer=0.):
         dx,dz=destination[0]-p[0],destination[2]-p[2]
         distance=math.hypot(dx,dz)
@@ -898,15 +966,25 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
         mid=[(a+b)/2 for a,b in zip(p,q)]
         mid[1]=world.village.walk_height(mid[0],mid[2],p[1])
         open_navigation_doors(world,p,q,now)
-        return q if clear(mid,p) and clear(q,p) else None
+        if not clear(mid) or not clear(q):return None
+        # Check both samples in one pass. Keep the two distinct heights on
+        # stairs and the exact circular clearance around each bystander.
+        for is_npc,group in ((False,world.players.values()),(True,world.village.npcs if avoid_npcs else ())):
+            for other in group:
+                if is_npc and (other is npc or other['hp']<=0):continue
+                if other.get('vehicle'):continue
+                ox,oy,oz=other['position']
+                if abs(ox-mid[0])<.62 and abs(oy-mid[1])<1.1 and math.hypot(ox-mid[0],oz-mid[2])<.62:return None
+                if abs(ox-q[0])<.62 and abs(oy-q[1])<1.1 and math.hypot(ox-q[0],oz-q[2])<.62:return None
+        return q
     def move(q):
         npc.update(position=q,yaw=math.atan2(p[0]-q[0],p[2]-q[2]),
                    velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True,
                    navSafe=q[:],navBlocked=0.,navFailures=0)
         return True
     if dt<=0 or pace<=0:return False
-    if world.blocked(p):
-        if not recover_pedestrian(world,npc,now):npc['navBlocked']=npc.get('navBlocked',0.)+dt
+    if pedestrian_blocked(world,npc,p):
+        if not recover_pedestrian(world,npc,now,known_blocked=True):npc['navBlocked']=npc.get('navBlocked',0.)+dt
         return False
     npc['navSafe']=p[:]
     if math.hypot(goal[0]-p[0],goal[2]-p[2])<=stop+.035 and abs(goal[1]-p[1])<.40:
