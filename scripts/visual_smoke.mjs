@@ -615,6 +615,15 @@ console.log('Village avatar templates: independent skeletons, UUID bindings, saf
 }
 console.log('Server-indexed collision and rays match unindexed exact geometry');
 {
+ const sofa={id:'sofa',bounds:[[0,0,-1],[.89,.91,2]]};
+ const table={id:'coffee',bounds:[[1.38,0,-.6],[.57,.51,1.2]]};
+ const eye=[.57,1.17,0],down=[.77,-.638,0];
+ assert.equal(freeRay(eye,down,[sofa,table],2.5).id,'sofa');
+ assert.equal(freeRay(eye,down,[sofa,table],2.5,false,undefined,sofa.id).id,'coffee');
+ const wall={id:'wall',bounds:[[1.1,0,-2],[.1,2.4,4]]};
+ assert.equal(freeRay(eye,down,[sofa,table,wall],2.5,false,undefined,sofa.id).id,'wall');
+}
+{
  const hit=freeRay([0,1.5,0],[0,-1,0],[]);
  assert.equal(hit.normal[1],1);
  const floor=freePlacement(hit,[2,2,2],[]);
@@ -1198,6 +1207,58 @@ console.log('Village furniture meshes, collision, repair and interior lighting v
  disposeCharacter(avatar);
 }
 console.log('Free World chair pose and standing restoration verified');
+{
+ // Production player and peer paths share the floor and pillow anchor
+ // supplied by the host. Exercise each placement in the actual prop frame.
+ const scene=new THREE.Scene(),mats=interiorMaterials(),noop=()=>{};
+ const view=Object.assign(Object.create(FreeWorldView.prototype),{
+  scene,effects:{update:noop},village:{rubble:{step:noop},step:noop},models:{physicsModels:()=>[]},
+  traffic:{},peers:new Map(),preparePeerDetails:noop,performance:{nearPose:.05,npcHighRadius:25,shadowActorRadius:10},
+  avatar:()=>{const g=createCharacter(DEFAULT_CHARACTER,{legacyOnly:true,lowDetail:true});scene.add(g);return g;}
+ });
+ const local=view.avatar(),peer=view.avatar(),actor={g:peer,poseElapsed:0};
+ view.local=local;view.peers.set(3,actor);
+ for(const side of [-1,1])for(const flip of [false,true])for(const slot of [0,1]){
+  const forward=side*(flip?-1:1),yaw=-forward*Math.PI/2,depth=2.02,width=1.56;
+  const bed=makeInteriorProp({type:'bed',side,flip,index:628,houseRoom:2,bounds:[[4-depth/2,2.9,-3-width/2],[depth,.88,width]]},mats);
+  const position=[4-forward*depth*.28,2.9,-3+(slot?1:-1)*width*.23];
+  const seat={id:'bed',type:'bed',kind:'lie',hip:.76,eye:.94,position,yaw,slot};
+  const player={x:position[0],y:position[1],z:position[2],yaw:yaw+.25,stance:'walk'};
+  actor.target={slot:3,yaw:player.yaw,stance:'walk',position,seat};actor.poseAt=-Infinity;
+  view.step(1/30,player,{slot:1},true,null,null,seat);
+  for(const g of [local,peer]){
+   const head=bed.worldToLocal(g.userData.head.getWorldPosition(new THREE.Vector3()));
+   const knee=bed.worldToLocal(g.userData.knees[0].getWorldPosition(new THREE.Vector3()));
+   assert.ok(Math.abs(head.x-depth*.28)<.06&&Math.abs(head.y-.805)<.002,'Head rests on pillow');
+   assert.ok(Math.abs(head.z-(position[2]+3)*Math.cos(bed.rotation.y))<1e-5,'Pillow slot follows furniture flip');
+   assert.ok(knee.x<head.x-.90&&knee.y>.62,'Legs point toward the foot of the bed');
+  }
+  view.step(1/30,player,{slot:1},false,null,null,seat);
+  assert.ok(!local.visible&&peer.visible,'Only the first-person body hides');
+ }
+ for(const [type,hip] of [['chair',.69],['toilet',.60],['sofa',.66]]){
+  const position=[4,2.9,-3],seat={id:type,type,kind:'sit',hip,eye:hip+.51,position,yaw:Math.PI/2};
+  actor.target={slot:3,stance:'walk',position,seat,yaw:seat.yaw};actor.poseAt=-Infinity;
+  view.step(1/30,{x:4,y:2.9,z:-3,yaw:seat.yaw,stance:'walk'},{slot:1},true,null,null,seat);
+  for(const g of [local,peer]){
+   const hipPoint=g.userData.legs[0].getWorldPosition(new THREE.Vector3());
+   assert.ok(Math.abs(hipPoint.y-2.9-hip)<.001);
+   assert.ok(g.userData.knees[0].getWorldPosition(new THREE.Vector3()).x<hipPoint.x-.3);
+  }
+ }
+ for(const g of [local,peer]){resetRoomAvatarPose(g);assert.ok(Math.abs(g.userData.body.rotation.x)<1e-5);disposeCharacter(g);}
+ for(const height of [0,1,2]){
+  const g=createCharacter({...DEFAULT_CHARACTER,height},{legacyOnly:true,lowDetail:true});
+  for(const [type,hip] of [['bed',.76],['chair',.69],['toilet',.60],['sofa',.66]]){
+   resetRoomAvatarPose(g);applyRoomAvatarPose(g,{kind:type==='bed'?'lie':'sit',type,hip});
+   const bounds=new THREE.Box3().setFromObject(g,true);
+   if(type==='bed')assert.ok(bounds.min.z>=-1.48&&bounds.max.z<=.23&&bounds.min.y>.54,'Short single bed fits all heights');
+   else assert.ok(Math.abs(bounds.min.y)<.005,'Soles rest on floor');
+  }
+  disposeCharacter(g);
+ }
+}
+console.log('First and third person furniture poses, flipped double-bed pillows and seated peers verified');
 
 {
  for(const [role,model,topColor] of [['market',14,3],['cafe',5,0]]){
@@ -3187,3 +3248,44 @@ console.log('Shared craters, grounded marks, stale packet rejection and terrain 
  roads.clear();nature.clear();assert.equal(nature.grades.length+roads.grades.length,0);
 }
 console.log('Village crossings, road paint, shoulders, junctions and trails follow crater deformation and backfill');
+
+{
+ const view=new VillageInterior(new THREE.Group(),{stableLighting:true});
+ const sizes={media:[.42,1.22,1.58],desk:[.67,1.22,1.54],dresser:[.49,.94,.88],basin:[.49,1.07,.86],
+  kitchen:[.64,1.09,1.98],dining:[.78,.87,1.14],bookcase:[.39,1.81,1.08],coffee:[.57,.51,1.19],plant:[.42,.98,.42],lamp:[.40,1.82,.4]};
+ const home={id:'flat',damage:{},interior:Object.entries(sizes).map(([type,size],i)=>({
+  index:528+i,type,houseRoom:type==='lamp'?null:2,theme:'home',side:1,flip:i%2===1,bounds:[[i,0,0],size]}))};
+ const twin={...home,id:'twin',damage:{}};
+ const states=home.interior.map(item=>({id:'flat:'+item.index,type:item.type,age:1}));
+ view.syncFurniture(states); // Network state arrives before the GLB.
+ view.set([home,twin]);view.setNight(.5,{x:4,y:0,z:0});
+ const action=i=>view.furniture.get(states[i].id).effect.root;
+ const panel=action(0).children[0],flow=action(3).children[0],water=flow.instanceMatrix.version;
+ const tv=view.get('flat:528').root.children[0],other=view.get('twin:528').root;
+ assert.equal(tv.geometry,other.children[0].geometry);assert.equal(other.children.length,1);
+ for(const [i,state] of states.entries()){
+  const layer=action(i),item=view.get(state.id).root;
+  assert.equal(layer.parent,item);
+  assert.ok(layer.children.length>=1&&layer.children.length<=2,'one or two extra draws per active home prop');
+  assert.ok(layer.scale.equals(item.children[0].scale));
+  assert.ok(layer.position.equals(item.children[0].position),'active detail follows the original fit');
+ }
+ assert.equal(view.lightPool.filter(l=>l.intensity>0).length,1);
+ view.syncFurniture(undefined);view.syncFurniture(states);view.stepFurniture(.125);
+ assert.equal(panel,action(0).children[0]);assert.equal(panel.material.uniforms.time.value,1.125);
+ assert.ok(flow.instanceMatrix.version>water);
+ const dining=action(5),twoPlates=dining.children[0].geometry.attributes.position.count;
+ view.syncFurniture(states.map(s=>s.type==='dining'?{...s,portions:1}:s));
+ assert.equal(dining.parent,null);assert.ok(action(5).children[0].geometry.attributes.position.count<twoPlates);
+ const cooking=action(4);
+ view.syncFurniture(states.map(s=>s.type==='kitchen'?{...s,ready:true}:s));
+ assert.equal(cooking.parent,null);assert.equal(action(4).children.length,1,'served meal replaces steaming pan');
+ let released=0;panel.material.addEventListener('dispose',()=>released++);
+ home.damage[528]=4;view.set([home,twin]);assert.equal(released,1);
+ assert.equal(tv.parent.visible,false);assert.equal(other.visible,true);
+ view.syncFurniture([]);view.setNight(1,{x:4,y:0,z:0});
+ assert.equal(view.furniture.size,0);assert.ok(view.lightPool.every(l=>l.intensity===0));
+ for(const item of home.interior.slice(0,-1))assert.equal(view.get('flat:'+item.index).root.children.length,1);
+ view.set([]);
+}
+console.log('Active home details, shared mesh isolation, kitchen serving, switched lights and cleanup verified');

@@ -334,6 +334,7 @@ export class VillageView{
  }
  step(dt){
   this.forest.step(dt);
+  this.interior?.stepFurniture(dt);
   const falls=this.constructionFalls;
   if(falls?.length){
    for(const f of falls){f.age=Math.min(.65,f.age+Math.max(0,dt));poseFallenFence(f.root,f.part,Math.sin(f.age/.65*Math.PI/2));}

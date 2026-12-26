@@ -179,13 +179,14 @@ export function sceneCandidates(rows,minX,minZ,maxX,maxZ){
  const result=indices.map(i=>rows[i]).filter(r=>r&&!r.collisionInactive);result.terrain=rows.terrain;return result;
 }
 export function freeNearbyObstacles(rows,x,z,radius){return sceneCandidates(rows,x-radius,z-radius,x+radius,z+radius);}
-export function freeRay(origin,direction,blocks,limit=layout.reach,includeDestroyed=false,terrain=blocks.terrain){
+export function freeRay(origin,direction,blocks,limit=layout.reach,includeDestroyed=false,terrain=blocks.terrain,ignoreId=null){
  let best=null;
  const consider=(hit,id=null)=>{if(hit&&hit.dist>=0&&(!best||hit.dist<best.dist))best={...hit,id};};
  const end=origin.map((v,i)=>v+direction[i]*limit);
  const candidates=sceneCandidates(blocks,Math.min(origin[0],end[0])-.001,Math.min(origin[2],end[2])-.001,Math.max(origin[0],end[0])+.001,Math.max(origin[2],end[2])+.001);
  const lo=origin.map((v,i)=>Math.min(v,end[i])-.001),hi=origin.map((v,i)=>Math.max(v,end[i])+.001);
  for(const block of candidates){
+  if(ignoreId!==null&&block.id===ignoreId)continue;
   if(!includeDestroyed&&(block.hp??100)<=0)continue;
   // A grid column can contain every floor of a building. Reject entire
   // groups away from this camera or shot segment before testing pieces.
@@ -584,6 +585,12 @@ function poseFallenBody(g,pose,yaw){
  g.rotation.set(0,yaw,0,'YXZ');
  g.quaternion.multiply(fallAxisRotation.set(pose.axisX*s,0,pose.axisZ*s,Math.cos(pose.tilt*.5)));
  g.rotateY(pose.twist);
+}
+
+// Keep the same compact, serializable pose on the local, peer and worker
+// rigs. Older snapshots only supplied a chair's hip height.
+function furniturePose(seat){
+ return seat?{kind:seat.kind==='lie'?'lie':'sit',type:seat.type,hip:seat.hip}:null;
 }
 
 export class FreeWorldView{
@@ -1019,6 +1026,7 @@ export class FreeWorldView{
     a={g,signature,detail:!!g.userData.realisticStatus,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);
    }
    const now=performance.now();
+   if(p.seat?.id!==a.target?.seat?.id||p.seat?.slot!==a.target?.seat?.slot)a.poseAt=-Infinity;
    if(a.hitSeq>0&&Number.isInteger(p.hitSeq)&&p.hitSeq<a.hitSeq&&!p.dead)continue;
    if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){
     a.push=beginHitMotion(a,p,now);
@@ -1173,7 +1181,9 @@ export class FreeWorldView{
     this.peerShadow(a,distance);
     continue;
    }
-   if(p.slot<0){
+   if(p.seat){
+    g.position.set(...p.seat.position);g.rotation.set(0,p.seat.yaw,0,'YXZ');moving=false;
+   }else if(p.slot<0){
     const radius=this.viewRange?.scoped?this.viewRange.radius:this.performance.npcRadius;
     // Outside the existing visibility range, no vehicle-contact queries
     // or skeletal work are needed. Keep the latest network timeline.
@@ -1192,8 +1202,6 @@ export class FreeWorldView{
     g.rotation.y+=Math.atan2(Math.sin(pose.yaw-g.rotation.y),Math.cos(pose.yaw-g.rotation.y))*(1-Math.exp(-animationDt*12));
     moving=pose.moving;
     g.userData.villagePlayback=pose.playback;
-   }else if(p.seat){
-    g.position.set(...p.seat.position);g.rotation.y=p.seat.yaw;moving=false;
    }else{
     const rows=this.traffic.predictionRows,height=p.stance==='crouch'?1.12:1.6;
     const pose=a.playerMotion?.frame(now,q=>!!rows&&freeBlocked(rows,...q,height)||this.traffic.pedestrianBlocked(q,height));if(pose){g.position.set(...pose.position);g.rotation.y=pose.yaw;moving=pose.moving;}
@@ -1240,10 +1248,10 @@ export class FreeWorldView{
    animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
    const reaction={age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0,
     strength:p.hitStrength,wound:hitAge<.55?hitReaction(p):null};
-   const seated=p.seat?{kind:'sit',hip:p.seat.hip}:null;
+   const seated=furniturePose(p.seat);
    const swing=a.swing&&!seated&&!p.weapon&&meleePhase(a.swing.kind,(now-a.swing.at)/1000);
    const lookYaw=p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0;
-   const doActivity=p.slot<0&&!p.weapon&&!swing&&hitAge>=.55;
+   const doActivity=p.slot<0&&!seated&&!p.weapon&&!swing&&hitAge>=.55;
    const activeActivity=doActivity&&(!moving&&['visit','browse','cafe','talk','purchase','checkout','barista','repair'].includes(p.activity)||(g.userData.villageActivityWeight||0)>=.001);
    // Ordinary walking stays on the much smaller gait-only worker packet.
    // Send a skeleton hierarchy only for actual interactions or injuries.
@@ -1272,6 +1280,7 @@ export class FreeWorldView{
    }
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
    if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
+   if(seated&&g.userData.nameTag)g.userData.nameTag.position.y=seated.kind==='lie'?1.22:(p.seat.eye??1.20)+.54;
    if(ambient)applyHumanPose(g,animationDt,moving,p.slot,player);
    if(a.hitAt===undefined||a.hitAt<=now)syncAvatarWounds(g,p.wounds,a.hitZone==='fire'?Infinity:hitAge);
    this.peerShadow(a,distance);
@@ -1293,11 +1302,13 @@ export class FreeWorldView{
    if(!this.local)this.local=this.avatar(profile);
    this.local.scale.setScalar(1);
    this.local.visible=true;const moving=Math.hypot(this.local.position.x-player.x,this.local.position.z-player.z)>.005;
-   this.local.position.set(player.x,player.y,player.z);this.local.rotation.y=seat?.yaw??player.yaw;
+   if(seat?.position)this.local.position.fromArray(seat.position);
+   else this.local.position.set(player.x,player.y,player.z);
+   this.local.rotation.y=seat?.yaw??player.yaw;
    const stride=!seat&&moving&&!player.jumpTime&&this.weather?this.weather.footing(player.stance):1;
    resetRoomAvatarPose(this.local);animateCharacter(this.local,dt*stride,!seat&&moving,player.stance);
    if(!seat)applyJumpPose(this.local,player.jumpTime,weapon);
-   applyRoomAvatarPose(this.local,seat?{kind:'sit',hip:seat.hip}:null,seat?null:weapon,seat?Math.atan2(Math.sin(player.yaw-seat.yaw),Math.cos(player.yaw-seat.yaw)):0);
+   applyRoomAvatarPose(this.local,furniturePose(seat),seat?null:weapon,seat?Math.atan2(Math.sin(player.yaw-seat.yaw),Math.cos(player.yaw-seat.yaw)):0);
    const swing=this.swing&&!seat&&!weapon&&meleePhase(this.swing.kind,(now-this.swing.at)/1000);
    if(swing)applyMeleePose(this.local,swing,this.rightPunch);
    else if(!seat&&!weapon&&!player.jumpTime){

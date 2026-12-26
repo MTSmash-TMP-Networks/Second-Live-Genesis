@@ -270,7 +270,7 @@ def scatter_contacts(world, player, shot):
     static = world.collision_solids()
     npcs = [n for n in world.village.npcs if n['hp']>0 and not n.get('medicalInCar')
             and math.dist(n['position'],origin)<reach+3.]
-    peers = [(p,world.body_box(p['position'],1.12 if p['stance']=='crouch' else 1.6))
+    peers = [(p,world.player_hit_box(p))
              for key,p in world.players.items() if key!=player and not p.get('vehicle')]
     cars = [c for c in world.traffic.cars.values() if not c.get('towed')
             and math.dist(c['position'],origin)<reach+9.]

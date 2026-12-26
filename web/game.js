@@ -744,6 +744,10 @@ function applyRoomPreview(result){
  if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
  freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
+ if(Array.isArray(result.houseActions)){
+  s.houseActions=result.houseActions;
+  freeView.village?.interior?.syncFurniture?.(s.houseActions);
+ }
  if(!freeView.terrain)throw Error('Ungültiges Weltgelände');
  freeView.traffic.sync(result.vehicles||[],[],result.trafficTime,now);
  freeView.traffic.signals.sync(result.trafficSignals||[]);
@@ -949,7 +953,7 @@ function placementPoint(id){
   if(id!=='surface_rug'&&Object.entries(bodies).some(([k,b])=>k!==id&&k!=='surface_rug'&&state.objects[k]>0&&overlap(b.p,boundsSize(spec[k].s,b.q))))return null;
   return p.map(v=>Math.round(v*10000)/10000);
 }
-async function interact(ray=null){if(!canPlay()||busy||lobbyTransition)return;if(freeState){if(freeState.vehicle)await freeVehicleAction('vehicle_exit');else if(freeState.seat)await freeEdit('stand');else if(freeHeld)await freeEdit('place');else if(freeExitAt(playerEye(),dir()))await leaveFreeWorld();else if(freeVehicleTarget(freeState))await freeVehicleAction(rideTarget(freeVehicleTarget(freeState))?'vehicle_ride':'vehicle_enter');else if(freeSecretDoorAt(playerEye(),dir(),freeObstacles(freeState)))$('notice').textContent='Die Tür ist verschlossen.';else if(freeLightTarget(freeState))await freeEdit('light');else if(freeDoorTarget(freeState))await freeEdit('door');else if(freeWindowTarget(freeState))await freeEdit('window');else if(freeChairTarget(freeState))await freeEdit('sit');else freeGrab();return;}if(lobbyState){const door=lobbyInteraction(ray);if(door?.free){await enterFreeWorld();return;}if(door?.slot===lobbyState.slot)returnToRoom();else if(door)$('notice').textContent='Dieses Gästezimmer ist privat.';return;}if(posture){if(posture.sleeping)setSleeping(false);else leavePosture();return;}if(held){const id=held,p=placementPoint(id);if(!p){$('notice').textContent='Kein freier Stellplatz – weiter bewegen';return;}const angle=heldAngle;if(await action('place_object',id,null,{position:p,rotation:angle})){held=null;bodies[id]={p:[...p],v:[0,0,0],q:yawQuat(angle)};}return;}
+async function interact(ray=null){if(!canPlay()||busy||lobbyTransition)return;if(freeState){if(freeState.vehicle)await freeVehicleAction('vehicle_exit');else if(freeState.seat)await freeEdit('stand');else if(freeHeld)await freeEdit('place');else if(freeExitAt(playerEye(),dir()))await leaveFreeWorld();else if(freeVehicleTarget(freeState))await freeVehicleAction(rideTarget(freeVehicleTarget(freeState))?'vehicle_ride':'vehicle_enter');else if(freeSecretDoorAt(playerEye(),dir(),freeObstacles(freeState)))$('notice').textContent='Die Tür ist verschlossen.';else if(freeLightTarget(freeState))await freeEdit('light');else if(freeDoorTarget(freeState))await freeEdit('door');else if(freeWindowTarget(freeState))await freeEdit('window');else{const item=freeFurnitureTarget(freeState);if(item)await freeEdit(freeChairTarget(freeState,item)?'sit':'furniture');else freeGrab();}return;}if(lobbyState){const door=lobbyInteraction(ray);if(door?.free){await enterFreeWorld();return;}if(door?.slot===lobbyState.slot)returnToRoom();else if(door)$('notice').textContent='Dieses Gästezimmer ist privat.';return;}if(posture){if(posture.sleeping)setSleeping(false);else leavePosture();return;}if(held){const id=held,p=placementPoint(id);if(!p){$('notice').textContent='Kein freier Stellplatz – weiter bewegen';return;}const angle=heldAngle;if(await action('place_object',id,null,{position:p,rotation:angle})){held=null;bodies[id]={p:[...p],v:[0,0,0],q:yawQuat(angle)};}return;}
   const hit=interactionTarget(ray),primary=primaryInteraction(hit,ray);
   if(primary?.op==='hotel_tv'){void openHotelTv();return;}
   if(primary?.op==='toggle_light'){audio.play('click');await action(primary.op,primary.id);return;}
@@ -1315,10 +1319,46 @@ function freeDoorTarget(s){
  }
  return hit?rows.find(r=>r.id+':448'===hit.id||r.parts?.some(p=>p.doorLeaf&&(p.hp??100)>0&&p.id===hit.id))||null:null;
 }
-function freeChairTarget(s){
- if(!s||s.seat||freeHeld)return null;
- const hit=freeRay(playerEye(),dir(),freeObstacles(s),2.5);
- return (s.structureParts||[]).find(p=>p.id===hit?.id&&p.furniture&&p.type==='chair'&&p.hp>0)||null;
+function freeChairTarget(s,item=freeFurnitureTarget(s)){
+ if(s?.seat||!item)return null;
+ return ['chair','bed','sofa','toilet'].includes(item.type)?item:null;
+}
+const homeUses={
+ chair:['Stuhl','Hinsetzen'],sofa:['Sofa','Hinsetzen'],toilet:['Toilette','Hinsetzen'],bed:['Bett','Hinlegen'],
+ media:['Fernseher','Einschalten','Ausschalten'],desk:['Computer','Einschalten','Ausschalten'],
+ dresser:['Kommode','Schublade öffnen','Schublade schließen'],lamp:['Stehlampe','Einschalten','Ausschalten'],
+ bookcase:['Bücherregal','Lesen','Buch schließen'],kitchen:['Küche','Essen kochen','Kocht …'],
+ dining:['Esstisch','Essen zubereiten in der Küche','Essen'],basin:['Waschbecken','Hände waschen','Wasser abstellen'],
+ plant:['Zimmerpflanze','Gießen','Gießen beenden'],coffee:['Couchtisch','Kaffee einschenken','Kaffee trinken']
+};
+function freeFurnitureTarget(s){
+ if(!s||s.vehicle||freeHeld||s.seat&&!['chair','sofa'].includes(s.seat.type))return null;
+ // The sofa collider extends to backrest height even in front of our
+ // knees. Ignore only our own seat when reaching out in front.
+ const ray=dir(),seat=s.seat;
+ const ignore=seat&&-Math.sin(seat.yaw)*ray[0]>0?seat.id:null;
+ const hit=freeRay(playerEye(),ray,freeObstacles(s),seat?4.5:2.5,false,undefined,ignore);
+ if(typeof hit?.id!=='string')return null;
+ const item=s.furnitureById?.get(hit.id)??(!s.furnitureById&&(s.structureParts||[]).find(p=>p.id===hit.id));
+ if(!item?.furniture||!(item.hp>0)||!Object.hasOwn(homeUses,item.type))return null;
+ if(item.type!=='chair'&&item.theme!=='home')return null;
+ if(s.seat&&(!['media','desk','coffee','dining','lamp'].includes(item.type)||item.type!=='media'&&hit.dist>2.5))return null;
+ return item;
+}
+function furnitureHint(s,item){
+ if(!item)return null;
+ const [name,off,on]=homeUses[item.type];
+ const state=s.houseActions?.find(a=>a.id===item.id);
+ if(freeChairTarget(s,item)){
+  const used=(s.peers||[]).filter(p=>p.seat?.id===item.id),capacity=used[0]?.seat.capacity||1;
+  return {name:used.length?name+' · '+used.length+'/'+capacity:name,label:used.length>=capacity?'Besetzt':off,disabled:used.length>=capacity};
+ }
+ if(item.type==='kitchen'&&state)return {name,label:state.ready?'Essen':'Kocht …',disabled:!state.ready};
+ if(item.type==='dining'){
+  if(!state)return {name,label:off,disabled:true};
+  return {name:name+(state.portions===2?' · 2 Portionen':' · 1 Portion'),label:on};
+ }
+ return {name,label:state?on:off};
 }
 function freeRepairTarget(s,whole=false){
  if(!s)return null;
@@ -1402,6 +1442,7 @@ function rebuildFreeObstacles(s){
   cache.set(row.id,group);return group;
  });
  s.structureCache=cache;s.structureParts=s.structureGroups.flatMap(group=>group.parts);
+ s.furnitureById=new Map(s.structureParts.filter(p=>p.furniture).map(p=>[p.id,p]));
  if(!bindSceneIndex(s)){
   const base=s.blocks.concat(scenery.filter(b=>b.kind==='tree'&&b.hp>0));
   s.collisionPacket=null;s.validCollisionPacket=null;s.obstacles=base.concat(buildings.flatMap(villageColliders),scenery.filter(r=>r.kind==='construction-site').flatMap(r=>(r.colliders||[]).filter(p=>(p.hp??100)>0)),(s.serviceStation?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0),(s.hospital?.parts||[]).filter(p=>p.solid&&(p.hp??100)>0));
@@ -1528,7 +1569,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  freeView.traffic.medical?.sync(s.hospital||null,s.ambulance,result.trafficTime,performance.now());
  freeView.traffic.service.sync(s.serviceStation||null,s.towTruck,result.trafficTime,performance.now());
  freeView.traffic.syncParking(s.serviceStation?.taxiParking||null);
- const previousSeat=s.seat?.id||null,nextSeat=result.seat?.id||null,seatChanged=previousSeat!==nextSeat;
+ const seatChanged=s.seat?.id!==result.seat?.id||s.seat?.slot!==result.seat?.slot;
  s.seat=result.seat||null;
  if(initial||result.life!==s.life||corrected||seatChanged||vehicleChanged){
   const small=!initial&&result.life===s.life&&corrected&&!seatChanged&&!vehicleChanged;
@@ -1540,8 +1581,11 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   clearControls();freeHeld=null;
   if(s.seat){
    equipped=null;reloadId=null;reloadLeft=0;renderer?.reload?.(0);updateAmmo();
-   $('weaponstatus').textContent='Unbewaffnet';first=true;player.pitch=-.12;
-  }else if(!result.notice&&!initial)$('notice').textContent='Aufgestanden';
+   $('weaponstatus').textContent='Unbewaffnet';s.beforeSeatFirst=first;first=true;footCameraDistance=null;player.pitch=s.seat.kind==='lie'?-.92:.10;
+  }else{
+   first=s.beforeSeatFirst??first;footCameraDistance=null;
+   if(!result.notice&&!initial)$('notice').textContent='Aufgestanden';
+  }
  }
  if(vehicleChanged){
   s.dashboardActive=false;s.gaugeAt=-Infinity;
@@ -1578,6 +1622,10 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  }
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
  freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
+ if(Array.isArray(result.houseActions)){
+  s.houseActions=result.houseActions;
+  freeView.village?.interior?.syncFurniture?.(s.houseActions);
+ }
  if(Array.isArray(result.impacts))s.impacts=result.impacts;
  // Static decals require raycasts only on geometry/mark changes; late
  // imported models still get a retry so their marks eventually appear.
@@ -1980,7 +2028,7 @@ function freePoll(){
  s.pending=p;
 }
 async function freeEdit(op,weapon=null,mode='place'){
- const s=freeState,h=freeHeld;if(!s||!canPlay()||s.editing||lobbyTransition||s.vehicle||s.seat&&op!=='stand')return;
+ const s=freeState,h=freeHeld;if(!s||!canPlay()||s.editing||lobbyTransition||s.vehicle||s.seat&&op!=='stand'&&op!=='furniture')return;
  if(op==='pulse'&&(!weapon||weapon!==equipped||h)||op==='place'&&!h||op==='repair'&&h)return;
  // A shot must not be held behind a heavy world snapshot or freeze walking.
  if(op==='pulse')return freePulse(weapon);
@@ -1988,8 +2036,8 @@ async function freeEdit(op,weapon=null,mode='place'){
  // Capture the aimed block before awaiting a poll so a later mouse movement cannot delete another block.
  const buildingRemove=op==='remove'&&h?.kind==='block'&&!h.id;
  if(op==='remove'&&h&&!h.id&&!buildingRemove)return;
- const aimed=buildingRemove?freeTarget(true):null,aimedDoor=op==='door'&&!h?freeDoorTarget(s):null,aimedChair=op==='sit'&&!h?freeChairTarget(s):null,aimedLight=op==='light'&&!h?freeLightTarget(s):null,aimedWindow=op==='window'&&!h?freeWindowTarget(s):null;
- if(op==='door'&&!aimedDoor||op==='sit'&&!aimedChair||op==='stand'&&!s.seat||op==='light'&&!aimedLight||op==='window'&&!aimedWindow)return;
+ const aimed=buildingRemove?freeTarget(true):null,aimedDoor=op==='door'&&!h?freeDoorTarget(s):null,aimedItem=(op==='sit'||op==='furniture')&&!h?freeFurnitureTarget(s):null,aimedLight=op==='light'&&!h?freeLightTarget(s):null,aimedWindow=op==='window'&&!h?freeWindowTarget(s):null;
+ if(op==='door'&&!aimedDoor||(op==='sit'||op==='furniture')&&!aimedItem||op==='stand'&&!s.seat||op==='light'&&!aimedLight||op==='window'&&!aimedWindow)return;
  if(buildingRemove&&(!freeOwn(aimed)||aimed.model)){if(aimed)$('notice').textContent='Nur eigene Baublöcke können so entfernt werden.';return;}
  s.editing=true;
  try{
@@ -2003,8 +2051,10 @@ async function freeEdit(op,weapon=null,mode='place'){
    const c=freeCandidate(h,mode);if(!c){$('notice').textContent='Kein freier Stellplatz';return;}
    extra={...c,texture:h.kind==='block'?h.texture||null:null};
    if(h.id){action='relocate';extra.id=h.id;extra.version=h.version;}else if(h.kind==='model')extra.sourceModel=h.source;
-  }else if(op==='sit'){
-   const chair=freeChairTarget(s);if(!chair||chair.id!==aimedChair.id)return;extra={id:chair.id};
+  }else if(op==='sit'||op==='furniture'){
+   const item=freeFurnitureTarget(s);
+   if(!item||item.id!==aimedItem.id||!!freeChairTarget(s,item)!==(op==='sit'))return;
+   extra=op==='sit'?{id:item.id}:{id:item.id,direction:dir()};
   }else if(op==='stand'){
    if(!s.seat)return;
   }else if(op==='light'){
@@ -2254,6 +2304,7 @@ function freePrimary(){
 }
 function freeSecondary(){
  if(freeState?.vehicle)return;
+ if(freeState?.seat){void freeEdit('furniture');return;}
  if(freeHeld?.kind==='block'&&!freeHeld.id)void freeEdit('remove');
  else if(freeHeld)void freeEdit('place');
  else if(!equipped)freeStrike('kick');
@@ -2371,19 +2422,27 @@ function updateFreeHint(vr=false){
   $('cross').classList.toggle('actionable',false);$('hint').textContent=s.vehicleRole==='passenger'?'Mitfahren · V: Ansicht · E: Aussteigen'+(ridingTaxi(s)?' · M: Taxiziel':''):'Fahren · V: Innen-/GTA-Ansicht · Maus/Touch: Rundumblick · C: Zentrieren · E: Aussteigen';updateFreeUI();return;
  }
  if(s.seat){
-  $('interaction-prompt').hidden=!playing;$('interaction-name').textContent='Stuhl · sitzend';$('interaction-actions').textContent='E · Aufstehen';
+  const item=freeFurnitureTarget(s),use=furnitureHint(s,item);
+  const title=homeUses[s.seat.type]?.[0]||'Stuhl';
+  $('interaction-prompt').hidden=!playing;
+  $('interaction-name').textContent=title+(s.seat.kind==='lie'?' · liegend':' · sitzend');
+  $('interaction-actions').textContent='E · Aufstehen'+(use?' · '+(use.disabled?'':'F · ')+use.name+' · '+use.label:'');
   $('touchInteract').textContent='Aufstehen';$('touchInteract').disabled=!playing||s.editing;
   for(const id of ['touchRepair','touchFire','touchReload','touchJump','touchSprint','touchCrouch','touchSecondary'])$(id).disabled=true;
   $('touchSecondary').hidden=$('touchZoom').hidden=$('held-model-size').hidden=$('touchRotateLeft').hidden=$('touchRotateRight').hidden=true;
+  if(use&&!use.disabled){
+   $('touchSecondary').hidden=false;$('touchSecondary').disabled=!playing||s.editing;
+   $('touchSecondary').textContent=use.label;
+  }
   $('cross').classList.toggle('actionable',playing);$('hint').textContent='Free World · E: Aufstehen';updateFreeUI();return;
  }
  const vehicle=freeVehicleTarget(s),carFix=vehicleNeedsRepair(vehicle)&&!vehicleFireActive(vehicle)&&Math.abs(vehicle.speed)<.5;
- const h=freeHeld,exit=!h&&freeExitAt(playerEye(),dir()),gate=!h&&!exit&&freeSecretDoorAt(playerEye(),dir(),freeObstacles(s)),light=!h&&!exit&&!gate?freeLightTarget(s):null,door=!h&&!exit&&!gate&&!light?freeDoorTarget(s):null,pane=!h&&!exit&&!gate&&!light&&!door?freeWindowTarget(s):null,chair=!h&&!exit&&!gate&&!light&&!door&&!pane?freeChairTarget(s):null,target=!h&&!exit&&!gate&&!light&&!door&&!pane&&!chair?freeTarget(true):null,own=freeOwn(target),candidate=playing&&h?freeCandidate(h):null;
+ const h=freeHeld,exit=!h&&freeExitAt(playerEye(),dir()),gate=!h&&!exit&&freeSecretDoorAt(playerEye(),dir(),freeObstacles(s)),light=!h&&!exit&&!gate?freeLightTarget(s):null,door=!h&&!exit&&!gate&&!light?freeDoorTarget(s):null,pane=!h&&!exit&&!gate&&!light&&!door?freeWindowTarget(s):null,item=!h&&!exit&&!gate&&!light&&!door&&!pane?freeFurnitureTarget(s):null,use=furnitureHint(s,item),target=!h&&!exit&&!gate&&!light&&!door&&!pane&&!item?freeTarget(true):null,own=freeOwn(target),candidate=playing&&h?freeCandidate(h):null;
  const building=h?.kind==='block'&&!h.id,removeTarget=building?freeTarget(true):null,canRemove=building&&freeOwn(removeTarget)&&!removeTarget.model;
  const wholeFix=!h&&!exit&&!gate?freeRepairTarget(s,true):null,fix=['building-part','service-part'].includes(wholeFix?.kind)&&wholeFix.stage===0?null:wholeFix;
  const serviceFix=(s.serviceVehicles||[]).find(v=>(v.hp??100)<100&&Math.abs(v.speed||0)<.5&&Math.hypot(v.position[0]-player.x,v.position[2]-player.z)<3.2);
  const structureFix=['building-part','service-part'].includes(wholeFix?.kind)?wholeFix:null,streetFix=wholeFix?.kind==='street-furniture'?wholeFix:null;
- const panel=$('interaction-prompt');panel.hidden=!playing||(!h&&!exit&&!gate&&!light&&!door&&!pane&&!chair&&!own&&!structureFix&&!streetFix&&!vehicle&&!serviceFix&&now>=freeHintUntil);
+ const panel=$('interaction-prompt');panel.hidden=!playing||(!h&&!exit&&!gate&&!light&&!door&&!pane&&!item&&!own&&!structureFix&&!streetFix&&!vehicle&&!serviceFix&&now>=freeHintUntil);
  $('held-model-size').hidden=!playing||!h;
  $('held-mount').hidden=h?.kind!=='model';$('held-mount').disabled=s.editing||h?.kind!=='model'||!freeCandidate(h,'wall');
  if(h){$('held-model-extent').textContent=freeHeldExtent().toFixed(2).replace('.',',')+' m';$('held-size-minus').disabled=s.editing||freeHeldExtent()<=(h.kind==='model'?.1:.5);$('held-size-plus').disabled=s.editing||freeHeldExtent()>=4;}
@@ -2394,13 +2453,13 @@ function updateFreeHint(vr=false){
  $('touchSecondary').disabled=!playing||s.editing||(!bareHands&&(building?!canRemove:!candidate));
  $('touchFire').disabled=!playing||s.editing||(h?.kind==='block'?!candidate:!!h||!!reloadId);
  $('touchFire').textContent=bareHands?'Schlag':h?.kind==='block'?'Setzen':'Feuer';
- $('touchInteract').disabled=!playing||(!exit&&!gate&&!light&&!door&&!pane&&!chair&&!candidate&&!vehicle&&!(own&&target.hp>0))||s.editing;$('touchInteract').textContent=exit?'Hotel':vehicle?(rideTarget(vehicle)?'Mitfahren':vehicle.npc?'Übernehmen':'Einsteigen'):gate?'Untersuchen':light?(light.on?'Licht aus':'Licht an'):door?(door.door.open?'Schließen':'Öffnen'):pane?(pane.open?'Schließen':'Öffnen'):chair?'Hinsetzen':h?'Abstellen':'Aufheben';
+ $('touchInteract').disabled=!playing||(!exit&&!gate&&!light&&!door&&!pane&&!item&&!candidate&&!vehicle&&!(own&&target.hp>0))||s.editing||!!use?.disabled;$('touchInteract').textContent=exit?'Hotel':vehicle?(rideTarget(vehicle)?'Mitfahren':vehicle.npc?'Übernehmen':'Einsteigen'):gate?'Untersuchen':light?(light.on?'Licht aus':'Licht an'):door?(door.door.open?'Schließen':'Öffnen'):pane?(pane.open?'Schließen':'Öffnen'):item?use.label:h?'Abstellen':'Aufheben';
  $('touchRepair').disabled=!playing||s.editing||(!fix&&!carFix&&!serviceFix);$('touchReload').disabled=!equipped||!!reloadId;$('touchArsenal').disabled=false;$('touchArsenal').textContent='Inventar';
  $('touchJump').disabled=player.stance==='crouch';$('touchSprint').disabled=$('touchCrouch').disabled=!playing;
  $('touchSprint').setAttribute('aria-pressed',String(player.stance==='sprint'||touchSprint));$('touchCrouch').setAttribute('aria-pressed',String(player.stance==='crouch'||touchCrouch));
- $('interaction-name').textContent=exit?'HOTEL · Ausgang':vehicle?((vehicle.kind==='excavator'?'Bagger':vehicle.kind==='ambulance'?'Krankenwagen':vehicle.kind==='tow-service'?'Abschleppwagen':vehicle.kind==='taxi'?'Taxi':'Auto')+' · '+(vehicle.hp??100)+'%'+(vehicleConditionLabel(vehicle)?' · '+vehicleConditionLabel(vehicle):'')):gate?'Eingefrorene Tür':light?'Lichtschalter':door?(door.door.label||'Gebäudetür'):pane?'Fenster':chair?'Stuhl':h?(candidate?'Objekt abstellen':canRemove?'Eigenen Block entfernen':'Stellplatz blockiert'):streetFix?((streetFix.asset==='street-lamp'?'Laterne':'Ampel')+' · '+streetFix.hp+'%'):structureFix?(structureFix.windowPane?'Fensterscheibe zerbrochen':structureFix.stage===4?'Gebäudeteil zerstört':structureFix.stage>0?'Gebäudeteil beschädigt':'Gebäude beschädigt'):own?(target.hp?'Eigenes Objekt':'Objekt zerstört'):'Free World';
- $('interaction-actions').textContent=exit?'E · Zum Hotel':vehicle?(vehicleFireActive(vehicle)?'Fahrzeug brennt – Abstand halten':(vehicle.hp??100)<=0?'Fahrzeug defekt · R: Reparieren':(rideTarget(vehicle)?(vehicle.taxiAvailable?'E · Taxi rufen / mitfahren · G · Übernehmen':'E · Mitfahren (bei Stillstand)'):Math.abs(vehicle.speed)>2.2?'Fahrzeug hält an …':vehicle.npc?'E · Fahrzeug übernehmen':'E · Einsteigen')+(carFix?' · R: Reparieren':'')):gate?'E · Untersuchen':light?(light.on?'E · Licht ausschalten':'E · Licht einschalten'):door?('E · '+(door.door.open?'Schließen':'Öffnen')+((door.damage?.[448]||0)>0||door.parts?.some(p=>p.doorLeaf&&p.id===fix?.id)?' · R: Reparieren':'')):pane?('E · '+(pane.open?'Fenster schließen':'Fenster öffnen')):chair?(s.peers.some(p=>p.seat?.id===chair.id)?'Besetzt':'E · Hinsetzen')+(chair.stage?' · R: Reparieren':''):h?(building?'Linksklick: setzen · Rechtsklick: entfernen · +/−: Größe · Q/F: drehen · 0: abbrechen':(h.kind==='block'?'Linksklick/E: abstellen':'E: abstellen · B: Wand')+' · Q/F: drehen · +/−: Größe · 0: abbrechen'):streetFix?'R · Reparieren':structureFix?(structureFix.windowPane?'R: Fensterscheibe reparieren · Shift+R: Gebäude wiederaufbauen':'R: Teil reparieren · Shift+R: Gebäude wiederaufbauen'):serviceFix?'R: Einsatzfahrzeug reparieren':own?(target.hp?'E · Aufheben · Entf · Entfernen'+(target.hp<100?' · R: Reparieren':''):'R · Reparieren · Entf · Entfernen'):'I · Inventar · 1–3 · Spielwaffen · 4 · Baublock';
- $('cross').classList.toggle('actionable',playing&&(exit||!!vehicle||gate||!!light||!!door||!!pane||!!chair||!!candidate||own||canRemove||!!structureFix||!!streetFix||!!serviceFix));
+ $('interaction-name').textContent=exit?'HOTEL · Ausgang':vehicle?((vehicle.kind==='excavator'?'Bagger':vehicle.kind==='ambulance'?'Krankenwagen':vehicle.kind==='tow-service'?'Abschleppwagen':vehicle.kind==='taxi'?'Taxi':'Auto')+' · '+(vehicle.hp??100)+'%'+(vehicleConditionLabel(vehicle)?' · '+vehicleConditionLabel(vehicle):'')):gate?'Eingefrorene Tür':light?'Lichtschalter':door?(door.door.label||'Gebäudetür'):pane?'Fenster':item?use.name:h?(candidate?'Objekt abstellen':canRemove?'Eigenen Block entfernen':'Stellplatz blockiert'):streetFix?((streetFix.asset==='street-lamp'?'Laterne':'Ampel')+' · '+streetFix.hp+'%'):structureFix?(structureFix.windowPane?'Fensterscheibe zerbrochen':structureFix.stage===4?'Gebäudeteil zerstört':structureFix.stage>0?'Gebäudeteil beschädigt':'Gebäude beschädigt'):own?(target.hp?'Eigenes Objekt':'Objekt zerstört'):'Free World';
+ $('interaction-actions').textContent=exit?'E · Zum Hotel':vehicle?(vehicleFireActive(vehicle)?'Fahrzeug brennt – Abstand halten':(vehicle.hp??100)<=0?'Fahrzeug defekt · R: Reparieren':(rideTarget(vehicle)?(vehicle.taxiAvailable?'E · Taxi rufen / mitfahren · G · Übernehmen':'E · Mitfahren (bei Stillstand)'):Math.abs(vehicle.speed)>2.2?'Fahrzeug hält an …':vehicle.npc?'E · Fahrzeug übernehmen':'E · Einsteigen')+(carFix?' · R: Reparieren':'')):gate?'E · Untersuchen':light?(light.on?'E · Licht ausschalten':'E · Licht einschalten'):door?('E · '+(door.door.open?'Schließen':'Öffnen')+((door.damage?.[448]||0)>0||door.parts?.some(p=>p.doorLeaf&&p.id===fix?.id)?' · R: Reparieren':'')):pane?('E · '+(pane.open?'Fenster schließen':'Fenster öffnen')):item?((use.disabled?'':'E · ')+use.label)+(item.stage?' · R: Reparieren':''):h?(building?'Linksklick: setzen · Rechtsklick: entfernen · +/−: Größe · Q/F: drehen · 0: abbrechen':(h.kind==='block'?'Linksklick/E: abstellen':'E: abstellen · B: Wand')+' · Q/F: drehen · +/−: Größe · 0: abbrechen'):streetFix?'R · Reparieren':structureFix?(structureFix.windowPane?'R: Fensterscheibe reparieren · Shift+R: Gebäude wiederaufbauen':'R: Teil reparieren · Shift+R: Gebäude wiederaufbauen'):serviceFix?'R: Einsatzfahrzeug reparieren':own?(target.hp?'E · Aufheben · Entf · Entfernen'+(target.hp<100?' · R: Reparieren':''):'R · Reparieren · Entf · Entfernen'):'I · Inventar · 1–3 · Spielwaffen · 4 · Baublock';
+ $('cross').classList.toggle('actionable',playing&&(exit||!!vehicle||gate||!!light||!!door||!!pane||!!item||!!candidate||own||canRemove||!!structureFix||!!streetFix||!!serviceFix));
  $('hint').textContent='Free World · I: Inventar';updateFreeUI();
 }
 $('free-model-select').onchange=()=>{freeModelSource=$('free-model-select').value||null;freeHintUntil=performance.now()+4000;updateFreeUI();};
@@ -2706,7 +2765,7 @@ window.addEventListener('wheel',e=>{
 window.addEventListener('pointerup',e=>{if(triggerPointer===null||triggerPointer===e.pointerId)releaseTrigger();});
 window.addEventListener('pointercancel',releaseTrigger);
 $('free-performance-toggle').onclick=togglePerformanceHud;
-window.addEventListener('keydown',e=>{if(e.code==='F3'&&freeState){e.preventDefault();if(!e.repeat)togglePerformanceHud();return;}if(!canPlay())return;if(canPlay()&&(freeHeld||held&&spec[held]?.imported)&&(e.key==='+'||e.key==='-'||e.code==='NumpadAdd'||e.code==='NumpadSubtract')){e.preventDefault();if(!e.repeat)resizeHeld(e.key==='-'||e.code==='NumpadSubtract'?-1:1);return;}if(['Space','KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyC'].includes(e.code))e.preventDefault();keys.add(e.code);if(e.repeat)return;if(freeState?.vehicle&&['KeyW','KeyA','KeyS','KeyD','Space','KeyR','KeyF','KeyT','KeyG','KeyY','KeyH','KeyJ','KeyK','KeyL'].includes(e.code))freeControlPoll(freeState,performance.now());if(freeState&&freeKey(e.code))return;if(e.code==='KeyE')interact();if(e.code==='KeyB')void mountHeld();if(e.code==='KeyQ')turnHeld(-90);if(e.code==='KeyF'){if(posture?.kind==='lie')secondaryInteraction();else turnHeld(90);}if(e.code==='KeyG'&&!posture)secondaryInteraction();if(e.code==='KeyV')changeView();if(e.code==='KeyP')phone();if(e.code==='KeyI')arsenal();if(e.code==='Digit1')chooseWeapon('pistol');if(e.code==='Digit2')chooseWeapon('rifle');if(e.code==='Digit3')chooseWeapon('m16');if(e.code==='Digit0')chooseWeapon('none');if(e.code==='KeyT')startReload();if(e.code==='KeyR')repair();});
+window.addEventListener('keydown',e=>{if(e.code==='F3'&&freeState){e.preventDefault();if(!e.repeat)togglePerformanceHud();return;}if(!canPlay())return;if(canPlay()&&(freeHeld||held&&spec[held]?.imported)&&(e.key==='+'||e.key==='-'||e.code==='NumpadAdd'||e.code==='NumpadSubtract')){e.preventDefault();if(!e.repeat)resizeHeld(e.key==='-'||e.code==='NumpadSubtract'?-1:1);return;}if(['Space','KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyC'].includes(e.code))e.preventDefault();keys.add(e.code);if(e.repeat)return;if(freeState?.vehicle&&['KeyW','KeyA','KeyS','KeyD','Space','KeyR','KeyF','KeyT','KeyG','KeyY','KeyH','KeyJ','KeyK','KeyL'].includes(e.code))freeControlPoll(freeState,performance.now());if(freeState&&freeKey(e.code))return;if(e.code==='KeyE')interact();if(e.code==='KeyB')void mountHeld();if(e.code==='KeyQ')turnHeld(-90);if(e.code==='KeyF'){if(freeState?.seat)freeSecondary();else if(posture?.kind==='lie')secondaryInteraction();else turnHeld(90);}if(e.code==='KeyG'&&!posture)secondaryInteraction();if(e.code==='KeyV')changeView();if(e.code==='KeyP')phone();if(e.code==='KeyI')arsenal();if(e.code==='Digit1')chooseWeapon('pistol');if(e.code==='Digit2')chooseWeapon('rifle');if(e.code==='Digit3')chooseWeapon('m16');if(e.code==='Digit0')chooseWeapon('none');if(e.code==='KeyT')startReload();if(e.code==='KeyR')repair();});
 for(const [id,delta] of [['held-size-minus',-1],['held-size-plus',1]])$(id).addEventListener('click',e=>{e.stopPropagation();resizeHeld(delta);});
 $('held-mount').addEventListener('click',e=>{e.stopPropagation();void mountHeld();});
 window.addEventListener('keyup',e=>{keys.delete(e.code);if(freeState?.vehicle&&['KeyW','KeyA','KeyS','KeyD','Space','KeyR','KeyF','KeyT','KeyG','KeyY','KeyH','KeyJ','KeyK','KeyL'].includes(e.code))freeControlPoll(freeState,performance.now());});window.addEventListener('blur',()=>keys.clear());document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement!==canvas)clearControls();});document.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas&&canPlay()&&!posture?.sleeping){const sensitivity=scopeZoom ? .0012 : .003;changeLook(e.movementX,e.movementY,sensitivity);}});
@@ -3109,7 +3168,17 @@ function frame(now,xrFrame){
    }
    const v=target.map((x,i)=>x-eye[i]),l=Math.hypot(...v);d=v.map(x=>x/l);
   }else if(!first&&!vr&&!posture){
-   if(freeState&&!freeState.seat){
+   if(freeState?.seat){
+    const seat=freeState.seat,lying=seat.kind==='lie',ahead=lying?.68:0.;
+    const focus=[player.x-ahead*Math.sin(seat.yaw),player.y+(lying?1.00:1.12),player.z-ahead*Math.cos(seat.yaw)];
+    // Look back from the open side. Stop at the first wall or ceiling.
+    const tilt=lying?1.12:.45,range=footCameraMode===2?3.2:2.15;
+    const ray=[-Math.sin(player.yaw)*Math.cos(tilt),Math.sin(tilt),-Math.cos(player.yaw)*Math.cos(tilt)];
+    const hit=freeRay(focus,ray,freeObstacles(freeState),range,false,freeState.terrain);
+    const allowed=hit?Math.max(.15,hit.dist-.15):range,previous=footCameraDistance??allowed;
+    const distance=footCameraDistance=Math.min(allowed,previous+(allowed-previous)*(1-Math.exp(-dt*7)));
+    eye=focus.map((v,i)=>v+ray[i]*distance);target=focus;
+   }else if(freeState){
     const focus=chaseFocus=eye.slice(),range=footCameraMode===2?5.2:3.2,shoulder=footCameraMode===2?0:.32;
     const back=[-d[0]*range+Math.cos(player.yaw)*shoulder,.46+(footCameraMode===2?.35:0)-d[1]*range,-d[2]*range-Math.sin(player.yaw)*shoulder],len=Math.hypot(...back);
     const ray=back.map(v=>v/len),hit=freeRay(focus,ray,freeObstacles(freeState),len,false,freeState.terrain);

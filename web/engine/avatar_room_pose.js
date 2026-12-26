@@ -341,26 +341,60 @@ function offsetTo(root,body,joint,target){
  remember(root,body);body.position.add(new THREE.Vector3(...target).sub(point(root,joint)));
  body.updateWorldMatrix(true,true);
 }
-function tiltForBed(root,body,head){
+function tiltForBed(root,body,head,bed){
  remember(root,body);
- body.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(X,Math.PI/2));
+ body.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(X,Math.PI/2-(bed ? .105 : 0)));
  body.updateWorldMatrix(true,true);
  // The camera anchor is at the head end, not the standing feet.
- offsetTo(root,body,head,[0,.86,0]);
+ offsetTo(root,body,head,bed?[0,.805,-.045]:[0,.86,0]);
+}
+function fitBed(root,rig,lookYaw){
+ // In village beds the pillow is raised above the duvet. Fold the knees
+ // just enough for the heels to rest on the covers of a 1.93 m bed.
+ if(rig){
+  for(const side of ['Left','Right']){
+   const sign=rigSide(root,rig,side,'UpLeg');
+   limbTo(root,rig[side+'UpLeg'],rig[side+'Leg'],rig[side+'Foot'],[sign*.115,.688,-1.335],Y);
+   aimBone(root,rig[side+'Foot'],rig[side+'ToeBase'],[sign*.13,1,-.28]);
+   bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.18,-.045,-1],[-sign*.08,.31,-1]);
+  }
+  avatarBoneOffset(root,rig.Head,Z,Math.max(-.55,Math.min(.55,lookYaw)));
+ }else{
+  const u=root.userData;
+  const flex=.85+(u.height-.925)*2.12;
+  for(let i=0;i<2;i++){
+   for(const node of [u.legs[i],u.knees[i],u.arms[i],u.elbows[i]])remember(root,node);
+   u.legs[i].rotation.x=flex;u.knees[i].rotation.x=.16-2*flex;
+   u.arms[i].rotation.x=.03;u.elbows[i].rotation.x=.34;
+  }
+ }
 }
 export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
  const u=root.userData,r=u.realistic,rig=roomRig(root);
  if(pose?.kind==='sit'){
   const hip=Number.isFinite(pose.hip)?pose.hip:.69;
+  const furniture=pose.type==='chair'||pose.type==='sofa'||pose.type==='toilet';
   if(r&&rig?.Hips){
+   if(furniture)offsetTo(root,r.pivot,rig.Hips,[0,hip,0]);
    for(const side of ['Left','Right']){
     const sign=rigSide(root,rig,side);
-    bend(root,rig,side,'UpLeg','Leg','Foot',[rigSide(root,rig,side,'UpLeg')*.08,-.26,-1],[0,-1,.1]);
+    if(furniture){
+     // Keep the seat height fixed and solve each shin to its own sole,
+     // including the lower toilet rim and the deeper sofa cushions.
+     limbTo(root,rig[side+'UpLeg'],rig[side+'Leg'],rig[side+'Foot'],
+      [rigSide(root,rig,side,'UpLeg')*.125,.122,pose.type==='sofa'?-.413:-.36],new THREE.Vector3(0,0,-1));
+    }else bend(root,rig,side,'UpLeg','Leg','Foot',[rigSide(root,rig,side,'UpLeg')*.08,-.26,-1],[0,-1,.1]);
     aimBone(root,rig[side+'Foot'],rig[side+'ToeBase'],[0,-.10,-1]);
     if(pose.driving)bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.16,-.56,-.84],[sign*.10,.27,-1]);
-    else bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.18,-1,-.12],[0,-.38,-1]);
+    else if(furniture){
+     // Rest palms on the thighs. The knee sits closer to hip height on the toilet.
+     const hand=rig[side+'Hand'],rest=hip+(pose.type==='toilet'?.085:.05);
+     limbTo(root,rig[side+'Arm'],rig[side+'ForeArm'],hand,[sign*.136,rest,-.212],new THREE.Vector3(sign*.32,0,1));
+     aimBone(root,hand,rig[side+'HandMiddle1'],[-sign*.35,-.3,-1]);
+     avatarBoneOffset(root,hand,Z,sign*1.04);
+    }else bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.18,-1,-.12],[0,-.38,-1]);
    }
-   offsetTo(root,r.pivot,rig.Hips,[0,hip,0]);
+   if(!furniture)offsetTo(root,r.pivot,rig.Hips,[0,hip,0]);
    if(pose.driving&&Array.isArray(pose.wheel?.center)){
     const {center,radius,angle=0}=pose.wheel;
     for(const side of ['Left','Right']){
@@ -375,15 +409,20 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
    }
   }else if(!r){
    remember(root,u.body);u.body.position.y=hip-.925*u.height;
+   // The distance body scales in Y. Solve its .425 m thigh above the
+   // vertical .435 m shin and .057 m sole using that scale.
+   const thigh=furniture?Math.acos(THREE.MathUtils.clamp((hip/u.height-.492)/.425,-1,1)):1.30;
    for(let i=0;i<2;i++){
     for(const part of [u.legs[i],u.knees[i],u.arms[i],u.elbows[i]])remember(root,part);
-    u.legs[i].rotation.x=1.30;u.knees[i].rotation.x=-1.40;
+    u.legs[i].rotation.x=thigh;u.knees[i].rotation.x=furniture?-thigh:-1.40;
     u.arms[i].rotation.x=pose.driving?.88:.22;u.elbows[i].rotation.x=pose.driving?.72:1.05;
    }
   }
  }else if(pose?.kind==='lie'){
-  if(r&&rig?.Head)tiltForBed(root,r.pivot,rig.Head);
-  else if(!r)tiltForBed(root,u.body,u.head);
+  const bed=pose.type==='bed';
+  if(r&&rig?.Head)tiltForBed(root,r.pivot,rig.Head,bed);
+  else if(!r)tiltForBed(root,u.body,u.head,bed);
+  if(bed)fitBed(root,rig,lookYaw);
   if(r&&pose.sleeping)for(const m of r.morphMeshes||[])for(const key of ['eyeBlinkLeft','eyeBlinkRight']){
    const i=m.morphTargetDictionary[key];if(i!==undefined)m.morphTargetInfluences[i]=1;
   }

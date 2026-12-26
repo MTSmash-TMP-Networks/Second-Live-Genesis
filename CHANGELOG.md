@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.9
+
+- Add shared sofa and bed slots, seated and reclining avatar poses, posture-aware game hit volumes and safe exits on both floors of the village houses.
+- Let players use furniture with E or touch and operate nearby devices and tables with F while seated. Synchronize switches, running water, books, coffee, plants, shared meals and the animated displays through the existing world snapshots.
+- Check use distance, visibility, storey and occupancy on the server. Cover real house layouts, simultaneous seats, shared screens and timed actions in regression tests.
+
 ## 0.16.8
 
 - Apply 8 HP of server-side damage on contact with a rocket fire and every half second while exposed. Check accepted walking paths, walls, height, spawn protection and vehicle occupants. Only open flames cause damage.

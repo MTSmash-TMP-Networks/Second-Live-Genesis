@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.8 · Feuerschaden, Fluchtwege und Fahrzeugwracks**
+**V0.16.9 · Nutzbare Möbel in Wohnhäusern**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,14 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.9
+
+- Schau in der Free World auf ein Möbelstück und drücke **E** oder tippe auf die eingeblendete Aktion. Auf Stühlen, Sofas und Toiletten kannst du sitzen, auf Betten liegen. Sofas und Doppelbetten haben je zwei Plätze. Die Weltzeit läuft beim Liegen weiter.
+- Mit **E** stehst du auf. **V** wechselt die Ansicht. Zum Bedienen im Sitzen schau zum Fernseher, Computer oder Tisch und drücke **F** oder nutze die zweite Touch-Taste.
+- Der Fernseher zeigt eine animierte Landschaft ohne Ton, der Computer einen beleuchteten Desktop. Öffne eine Schublade, lies in der Dorfchronik, gieße eine Pflanze, wasche die Hände oder schenke am Couchtisch Kaffee ein.
+- Starte in der Küche eine Mahlzeit. Nach fünf Sekunden stehen zwei Portionen am Esstisch bereit. In Häusern ohne Esstisch gibt es eine Portion direkt in der Küche. Das Essen bleibt 45 Sekunden verfügbar und gibt pro Portion bis zu 10 HP. Pro Person gilt eine Minute Pause zwischen zwei Mahlzeiten.
+- Alle Spieler sehen denselben Belegungs- und Gerätezustand. Beim Serverneustart werden die laufenden Möbelaktionen zurückgesetzt.
 
 ## Neu in 0.16.8
 

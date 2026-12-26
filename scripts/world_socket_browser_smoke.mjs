@@ -33,9 +33,9 @@ export async function createHarness(config){
  const freeState={lease:config.lease,life:config.life,vehicle:null,vehicleRole:null,seat:null,revision:-1,blocks:[],scenery:[],peers:[],vehicles:[],lastOK:performance.now(),editing:false};
  const player={x:config.position[0],y:config.position[1],z:config.position[2],yaw:0,pitch:0,vy:0,stance:'walk',eyeHeight:1.65};
  const freeView={traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
- const document={hidden:false,hasFocus:()=>true,body:{classList:{toggle:noop}}},canPlay=()=>true,lobbyTransition=false,studioOpen=false,equipped=null,scopeZoom=false,worldPreparation=null;
+ const document={hidden:false,hasFocus:()=>true,body:{classList:{toggle:noop}}},canPlay=()=>true,lobbyTransition=false,studioOpen=false,scopeZoom=false,worldPreparation=null;
  const FREE_LAYOUT={pollMilliseconds:250,leaseSeconds:20},freeTextureHeaders=()=>({'X-SecondLive-Token':config.token}),freeObstacles=s=>s.obstacles||[],rebuildFreeObstacles=s=>{s.obstacles=[];};
- let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0;
+ let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0,equipped=null,footCameraDistance=null;
  let clientSnapshotApplyMs=0,clientSnapshotApplyPeakMs=0,clientSnapshotApplyAt=-Infinity;
  const clearControls=noop,updateAmmo=noop,updateWorldStatus=noop,updateFreeUI=noop,freePhasePeak=noop,loadFreeTexture=noop,loadFreeModel=noop,audio={play:noop,stopEngine:noop},keys=new Set(),touchMove=[0,0];
  const weaponIds=['pistol','launcher'],renderer={shot:(weapon,ray)=>remote.push({weapon,ray})};
@@ -49,7 +49,17 @@ export async function createHarness(config){
    if(reset)remote.length=0;
    return {fires:snapshot.blastFires,ground:freeView.ground,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
     ack:freeState.hitAck,position:[player.x,player.y,player.z],remote,
-    peers:freeState.peers,hitWeapon:snapshot.hitWeapon,corrected:snapshot.corrected};
+    peers:freeState.peers,hitWeapon:snapshot.hitWeapon,corrected:snapshot.corrected,
+    seat:freeState.seat,houseActions:freeState.houseActions};
+  },
+  async furniture(action,id,screen){
+   const data={action,id,lease:config.lease,life:freeState.life,revision:freeState.revision};
+   if(screen){
+    const d=[screen[0]-player.x,screen[1]-player.y-freeState.seat.eye,screen[2]-player.z];
+    data.direction=d.map(v=>v/Math.hypot(...d));
+   }
+   applyFreeSnapshot(freeState,await freeRequest(data));
+   return worldTransport.mode;
   },
   async fireAt(weapon,position){
    const d=[position[0]-player.x,position[1]+1-(player.y+1.58),position[2]-player.z],length=Math.hypot(...d);
@@ -397,6 +407,33 @@ try{
  assert.equal(clear.hp,84);assert.equal(clear.ack,2);
  assert.equal(watching.peers.find(p=>p.slot===target.slot).hp,84);
  console.log('Two-client fire damage follows the active crater, movement and server cooldown without correction or request stacking.');
+ const home=await command('sofa_pair');
+ const standing=await observeBoth(true);
+ const furniture=async(index,action,id,screen)=>{
+  const mode=await walkers[index].page.evaluate(args=>globalThis.walkHarness.furniture(...args),[action,id,screen]);
+  assert.match(mode,/WebSocket/);
+ };
+ await Promise.all([furniture(0,'sit',home.sofa),furniture(1,'sit',home.sofa)]);
+ const seated=await observeBoth(false);
+ for(const [index,s] of seated.entries()){
+  assert.equal(s.seat.id,home.sofa);assert.equal(s.seat.kind,'sit');assert.equal(s.seat.type,'sofa');
+  assert.equal(s.seat.slot,index);assert.equal(s.seat.capacity,2);
+  assert.deepEqual(s.position,s.seat.position);
+  assert.deepEqual(s.peers[0].seat,seated[1-index].seat);
+ }
+ for(const i of [0,1]){
+  await furniture(i,'furniture',home.tv,home.screen);
+  for(const s of await observeBoth(false)){
+   assert.equal(s.seat.id,home.sofa);
+   assert.equal(s.houseActions.some(p=>p.id===home.tv&&p.type==='media'),i===0);
+  }
+ }
+ await Promise.all([furniture(0,'stand'),furniture(1,'stand')]);
+ for(const [index,s] of (await observeBoth(false)).entries()){
+  assert.equal(s.seat,null);assert.equal(s.peers[0].seat,null);
+  assert.deepEqual(s.position,standing[index].position);
+ }
+ console.log('Two-client sofa reservations, shared TV on/off and safe stand through production sockets passed.');
  for(const walker of walkers)await walker.page.evaluate(()=>globalThis.walkHarness.close());
  await peerContext.close();await command('walk_peer_stop');
  console.log('Two-client walking: normal 3.4 m/s motion, delayed 400 ms observe replies, zero false corrections or disconnects and no lost local progress passed.');
