@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.14
+
+- Add a walk-in fire station with a furnished dispatch room, automatic entrance, equipment bays, a minimap flame and a taxi destination. Select a free roadside plot without overwriting existing builds.
+- Dispatch a two-person NPC crew to burning vehicles, wrecks and ground fires. Check traffic, route obstructions and line of sight. Return the appliance to its bay once the incident ends.
+- Provide a second, player-drivable fire engine with a working cockpit, lights, horn and a separate siren. Hold F or the touch control to use the roof monitor. Replicate the water target, spray and pump sound for nearby players.
+- Validate driver permissions, input expiry, fire suppression, independent switches, routes, collision geometry, uniforms, mobile controls and asset loading.
+
 ## 0.16.13
 
 - Give the tow truck flashing amber lights in both manual and automatic service. Reject blue lights and sirens on that vehicle, including stale controls from older clients.

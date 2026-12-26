@@ -27,6 +27,7 @@ import { buildPortalDoor, PORTAL_SIDES } from './portal_door.js';
 import { HotelLobbyView } from './hotel_lobby.js';
 export { villageParts, villageColliders } from './village_damage.js';
 export { policeStationSolids } from './police_station.js';
+export { fireStationSolids } from './fire_station.js';
 export {terrainHeight,terrainWater} from './free_terrain.js';
 export {vehicleBlocked,nearestVehicle,vehicleCameraPose,vehicleOrbitPose} from './free_traffic.js';
 import {configureAvatarQuality} from './avatar_images.js';

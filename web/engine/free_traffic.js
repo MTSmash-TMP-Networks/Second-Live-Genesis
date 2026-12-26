@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import {streetReflection,noiseField} from './street_finish.js';
 import {finishVehicleMaterial,vehicleLampRole,taxiLabelMaterial,taxiRoofSign} from './vehicle_finish.js';
+import {createFireEngine,updateFireEngine} from './fire_engine.js';
 import {addSuvDetails,addPoliceKit,updatePoliceLights} from './suv_detail.js';
 import {VehicleDebris,poseBlastWreck} from './vehicle_crash.js';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
@@ -29,7 +30,7 @@ import {excavatorRow,serviceRow,vehicleSize,vehicleBase,vehicleBlocked,Predictio
 export {vehicleBlocked} from './vehicle_collision.js';
 
 const WIDTH=1.95,LENGTH=4.8,HALF_W=WIDTH/2,HALF_L=LENGTH/2;
-const KINDS=new Set(['sedan','hatchback','suv','taxi','excavator']);
+const KINDS=new Set(['sedan','hatchback','suv','taxi','excavator','fire-engine']);
 const wheelNames=['wheel_FL','wheel_FR','wheel_RL','wheel_RR'];
 // Bounds and seat coordinates are measured from the five uploaded LOD0
 // originals, in metres. Both LODs share the same transform, so the vehicle
@@ -1175,13 +1176,13 @@ function lamps(parent){
  return {head,rear,blink,root};
 }
 function vehicleReach(c,p){
- if(!excavatorRow(c)&&!serviceRow(c))return Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z);
+ if(!excavatorRow(c)&&!serviceRow(c)&&!c.fireEngine)return Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z);
  if(Math.abs(p.y-c.position[1])>=2)return Infinity;
  const dx=p.x-c.position[0],dz=p.z-c.position[2],a=Math.cos(c.yaw),b=Math.sin(c.yaw),[w,,l]=vehicleSize(c);
  return Math.hypot(Math.max(0,Math.abs(dx*a-dz*b)-w/2),Math.max(0,Math.abs(dx*b+dz*a)-l/2));
 }
 export function nearestVehicle(rows,p){
- return (rows||[]).filter(c=>c.driverSlot==null&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&(!serviceRow(c)||c.phase==='idle'&&c.hp>0)&&Array.isArray(c.position)&&vehicleReach(c,p)<=((excavatorRow(c)||serviceRow(c))?1.5:3.6))
+ return (rows||[]).filter(c=>c.driverSlot==null&&!c.fireDuty&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&(!serviceRow(c)||c.phase==='idle'&&c.hp>0)&&Array.isArray(c.position)&&vehicleReach(c,p)<=((excavatorRow(c)||serviceRow(c)||c.fireEngine)?1.5:3.6))
   .sort((a,b)=>vehicleReach(a,p)-vehicleReach(b,p))[0]||null;
 }
 const bounded=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -1548,7 +1549,7 @@ export function vehicleVisualState(row,elapsed=0){
  const condition=row.condition||((row.hp??100)<=30?'heavy-smoke':(row.hp??100)<=55?'smoke':'normal');
  const age=Number.isFinite(row.explosionAge)?Math.max(0,row.explosionAge+elapsed):Infinity;
  return {smoke:condition==='smoke'?0.45:condition==='heavy-smoke'?0.85:condition==='burning'?1:condition==='exploded'&&age<20?Math.max(.15,1-age/20):0,
-  fire:condition==='burning'?1:condition==='exploded'&&age<12?Math.max(0,1-age/12):0,
+  fire:row.extinguished?0:condition==='burning'?1:condition==='exploded'&&age<12?Math.max(0,1-age/12):0,
   blast:condition==='exploded'&&age<1.6?age:-1};
 }
 export class VehicleFireEffects{
@@ -1690,6 +1691,7 @@ export function vehicleVisualInterval(distance,own=false,profile=null,scoped=fal
  return 100;
 }
 export function importedVehicleSatisfied(actor,lod){
+ if(actor.row.fireEngine)return !!actor.model?.fireEngine;
  if(excavatorRow(actor.row))return !!actor.model?.excavator;
  const premium=isPremium(actor.row.assetModel);
  if(!actor.model?.nativeLights)return false;
@@ -2882,6 +2884,15 @@ export function nearestHeadlightCar(cars,own,player,originalOnly=false){
  }
  return nearest;
 }
+function fireEngineModel(){
+ const model=createFireEngine(0,carEnvironment);
+ model.suspensionRig=wheelSuspensionRig(model.root,model.wheels.map(w=>w.node));
+ model.cockpit=createCockpitRig(model.root,model.driver,model.steering);
+ // The truck has an inclined column. Lower its steering rim in first
+ // person so it cannot hide the central speed display.
+ model.cockpit.column.y-=.086;
+ return model;
+}
 export class TrafficView{
  constructor(scene,{streaming=false,originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.cars=new Map();this.departed=new Map();this.time=0;this.parking=null;this.headlights=null;this.streaming=streaming;this.performance=null;this.loadPending=0;this.nextLoadAt=0;this.planAt=-Infinity;this.planProfile=null;this.planOwn=null;this.driverLoadAt=-Infinity;this.fireFX=null;this.brakeTrails=null;this.service=new VehicleServiceView(scene,false,{originalOnly:this.originalOnly});this.medical=new VehicleServiceView(scene,true,{originalOnly:this.originalOnly});this.signals=new TrafficSignalView(scene,{originalOnly:this.originalOnly});}
  get usesPhysicsWorker(){return this.streaming&&typeof window!=='undefined';}
@@ -2989,13 +3000,15 @@ export class TrafficView{
    seen.add(r.id);let a=this.cars.get(r.id);
    if(!a){
     const root=new THREE.Group();root.name='Traffic '+r.id;root.position.set(...r.position);root.rotation.y=r.yaw;this.scene.add(root);
-    const model=this.originalOnly||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
-    root.worldRenderClass='Fahrzeuge';a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};this.cars.set(r.id,a);
+    const model=r.fireEngine?fireEngineModel():this.originalOnly||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
+    root.worldRenderClass='Fahrzeuge';a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)||r.fireEngine?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};
+    if(r.fireEngine)Object.assign(a,{assetKey:'fire-engine',loadStatus:'ready',lod:0});
+    this.cars.set(r.id,a);
    }
    if(r.crash&&r.crash.seq!==a.row.crash?.seq&&r.spawnSeq===a.row.spawnSeq){
     a.hitAt=a.lastImpactAt=received;
    }
-   a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':'')+(r.maintenanceService?'|maintenance':'')+(r.police&&r.driverSlot!=null?'|player':''):'';a.motion.push(r,trafficTime,received);
+   a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':'')+(r.maintenanceService?'|maintenance':'')+((r.police||r.fireEngine)&&r.driverSlot!=null?'|player':''):'';a.motion.push(r,trafficTime,received);
    const passengerKey=r.passengerAvatar?JSON.stringify([r.passengerSlot,r.passengerAvatar]):r.eventPassenger?JSON.stringify(r.eventPassenger):'';
    if(passengerKey!==a.passengerKey){if(a.passenger)disposeCharacter(a.passenger);a.passenger=null;a.passengerKey=passengerKey;a.passengerPoseKey=null;}
   }
@@ -3080,6 +3093,7 @@ export class TrafficView{
   }
  }
  load(a,lod,preparing=false){
+  if(a.model.fireEngine)return;
   const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod,now=performance.now();
   // Explicitly permit a same-author LOD0 -> LOD1 transition after exiting.
   // Never discard the displayed original until the replacement is ready.
@@ -3331,6 +3345,12 @@ export class TrafficView{
    if(a.lights){a.lights.head.emissiveIntensity=powered?.08+night*2.5:0;a.lights.rear.emissiveIntensity=powered?(r.brake?2.6:.12+night*.6):0;
    for(let i=0;i<2;i++)a.lights.blink[i].emissiveIntensity=powered&&r.indicator===(i===0?-1:1)&&Math.sin(this.time*8)>0?2.3:powered?.04:0;}
    if(a.model.policeLights)updatePoliceLights(a.model.policeLights,r,this.time);
+   if(a.model.fireEngine){
+    // Retain the silhouette, strobes and jet at range. Skip the cab
+    // furniture, couplings and ladder rather than rebuilding the truck.
+    a.model.detail.visible=r.id===own||scoped||dist<(a.model.detail.visible?68:58);
+    updateFireEngine(a.model,r,this.time);
+   }
    if(a.model.nativeLights){
     const set=(materials,color,intensity)=>{for(const m of materials){if(!m.emissiveMap)m.emissive.setHex(color);else m.emissive.setHex(0xffffff);m.emissiveIntensity=intensity;}};
     set(a.model.nativeLights.head,0xffeed0,powered?.04+night*2.5:0);
@@ -3348,7 +3368,7 @@ export class TrafficView{
    const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver)&&(r.id!==own||!first||role==='passenger'||a.driver)?a.avatarKey:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
-    if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!(r.specialDriver||r.maintenanceService||r.police&&r.driverSlot==null)}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
+    if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!(r.specialDriver||r.maintenanceService||(r.police||r.fireEngine)&&r.driverSlot==null)}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
     else if(signature)a.signature='';
    }
    if(a.driver){
@@ -3362,6 +3382,7 @@ export class TrafficView{
     }
     if(r.maintenanceService)applyVillageStaffUniform(a.driver,'maintenance');
     else if(r.police&&r.driverSlot==null)applyVillageStaffUniform(a.driver,'police');
+    else if(r.fireDuty)applyVillageStaffUniform(a.driver,'firefighter');
    }
    // Passenger profiles also cover the repair crew while they travel.
    // Reuse the measured mirrored seat, never simulate a second driver.
@@ -3383,6 +3404,7 @@ export class TrafficView{
       }else a.passenger.visible=false;
      }
      if(r.maintenanceService)applyVillageStaffUniform(a.passenger,'maintenance');
+     else if(r.fireDuty)applyVillageStaffUniform(a.passenger,'firefighter');
     }
    }else if(a.passenger)a.passenger.visible=false;
    }

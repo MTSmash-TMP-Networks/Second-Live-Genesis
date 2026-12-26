@@ -194,7 +194,7 @@ class VillageEvent:
         return next((g for g in range(MAX_DRIVER_GENERATION+1) if g not in used),None)
 
     def eligible_car(self,c):
-        if not (c and c['npc'] and not c.get('police') and not c.get('owner') and not c.get('driverAway') and not c.get('parked') and
+        if not (c and c['npc'] and not c.get('police') and not c.get('fireEngine') and not c.get('owner') and not c.get('driverAway') and not c.get('parked') and
                 c['hp']>65 and not c.get('towed') and not c.get('serviceState') and not c.get('passPath') and
                 c.get('fireAt') is None and not c.get('driverFlee') and not c.get('eventDriver') and not c.get('eventTaxi') and not c.get('passenger') and not c.get('taxiHailUntil',0)>self.world.clock()):return False
         if self.reserve_generation(c) is None:return False

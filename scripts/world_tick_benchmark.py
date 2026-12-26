@@ -136,6 +136,7 @@ def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=N
         encoded = json.dumps(state, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
         result = {'fixture': {'frames': frames, 'stepSeconds': .05, 'npcs': len(world.village.npcs),
                              'vehicles': len(world.traffic.cars), 'players': 2,
+                             'fireEngines': sum(bool(c.get('fireEngine')) for c in world.traffic.cars.values()),
                              'policeVehicles': sum(bool(c.get('police')) for c in world.traffic.cars.values()),
                              'persistentStaticIndex': not fresh_solids,'clusteredCars':cluster,
                              'nativeProfiles': bool(native), 'weather': weather},

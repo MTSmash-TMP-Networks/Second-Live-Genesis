@@ -95,6 +95,22 @@
     "brakeBias": 0.7,
     "brakeDeceleration": 9.1
   },
+  "fire-engine": {
+    "mass": 7400,
+    "comHeight": 1.07,
+    "frequency": 1.66,
+    "damping": 0.84,
+    "compression": 0.21,
+    "droop": 0.22,
+    "drive": "all",
+    "frontWeight": 0.49,
+    "wheelbase": 3.96,
+    "steeringLock": 33,
+    "tractionLoss": 0.78,
+    "tractionBias": 0.49,
+    "brakeBias": 0.66,
+    "brakeDeceleration": 8.6
+  },
   "tow-truck": {
     "mass": 5500,
     "comHeight": 1.02,

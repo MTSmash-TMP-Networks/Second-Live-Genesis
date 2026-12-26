@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.13 · Oranges Warnlicht und Fahrzeughupen**
+**V0.16.14 · Feuerwehr**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,13 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.14
+
+- **Feuerwache** – Folge dem roten Flammensymbol auf der Minikarte oder wähle im Taxi mit **M** das Ziel **Feuerwache**. Durch die automatische Glastür gelangst du zur Leitstelle und weiter in die Fahrzeughalle. Die beiden Fahrzeuge stehen auf dem Vorplatz.
+- **Selbst löschen** – Vor Tor **02** steigst du mit **E** ins Löschfahrzeug. **B** schaltet das Blaulicht, **N** die Sirene und **X** betätigt die Hupe. Orange Punkte auf der Minikarte markieren Brände. Richte das Fahrzeug grob zum Feuer aus und halte **F** oder die Touch-Taste **Löschen** gedrückt. Der Dachwerfer erfasst erreichbare Brände vor dir automatisch bis 26 Meter Entfernung. Ohne Ziel spritzt er geradeaus.
+- **Einsätze** – Die zweiköpfige Besatzung vor Tor **01** rückt automatisch zu brennenden Fahrzeugen, Wracks und Brandstellen nach Raketeneinschlägen aus. Am Ziel löscht sie mit dem Dachwerfer und fährt anschließend zur Wache zurück. Bei langen Anfahrten kann ein Feuer vorher ausgehen. Gelöschte Fahrzeuge behalten ihre Schäden.
+- **Bestehende Welten** – Die Wache nutzt ein freies Grundstück an der Hotelstraße. Sind alle vorgesehenen Grundstücke belegt, bleiben vorhandene Bauten erhalten und die Wache samt Löschfahrzeugen entfällt in dieser Welt.
 
 ## Neu in 0.16.13
 

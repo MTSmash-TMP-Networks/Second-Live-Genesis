@@ -150,7 +150,11 @@ class GameOnlyTest(unittest.TestCase):
             world=FreeWorld(tmp,lambda:now[0])
             a=world.enter('a',{'slot':0,'nickname':'Driver A','avatar':DEFAULT_AVATAR})
             b=world.enter('b',{'slot':1,'nickname':'Driver B','avatar':DEFAULT_AVATAR})
-            ordinary=[c for c in a['vehicles'] if not c.get('maintenanceService') and not c.get('police')]
+            ordinary=[c for c in a['vehicles'] if not c.get('maintenanceService') and not c.get('police') and not c.get('fireEngine')]
+            engines=[c for c in a['vehicles'] if c.get('fireEngine')]
+            self.assertEqual({c['id'] for c in engines},{'fire-engine-1','fire-engine-2'})
+            self.assertEqual(sum(bool(c['fireDuty']) for c in engines),1)
+            self.assertEqual([c['id'] for c in b['vehicles'] if c.get('fireEngine')],[c['id'] for c in engines])
             police=[c for c in a['vehicles'] if c.get('police')]
             self.assertEqual({c['id'] for c in police},{'police-station-1','police-station-2','police-patrol-1','police-patrol-2'})
             self.assertEqual(sum(c['npc'] and c['patrol'] for c in police),2)
@@ -171,7 +175,7 @@ class GameOnlyTest(unittest.TestCase):
             # or duplicate on-foot identities beside its seated occupants.
             self.assertEqual([c['id'] for c in b['vehicles'] if c.get('maintenanceService')],[repair['id']])
             self.assertEqual(sum(c['kind']=='taxi' for c in a['vehicles']),3)
-            self.assertEqual({c['assetModel'] for c in a['vehicles']},{'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'})
+            self.assertEqual({c['assetModel'] for c in a['vehicles']},{'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','fire-engine'})
             self.assertTrue(all(c['assetModel']=='luxury-suv' for c in a['vehicles'] if c['kind']=='taxi'))
             self.assertEqual(len(world.traffic.routes),4)
             self.assertTrue(all(r.length>300 for r in world.traffic.routes))
@@ -974,7 +978,8 @@ class GameOnlyTest(unittest.TestCase):
             def height(self,x,z):return 0.
         class Crest:
             def height(self,x,z):return 1.6*max(0.,math.cos(z*math.pi/12))**2 if abs(z)<6 else 0.
-        self.assertEqual(len(HANDLING),7)
+        self.assertEqual(len(HANDLING),8)
+        self.assertIn('fire-engine',HANDLING)
         for key in HANDLING:
             c={'assetModel':key,'yaw':0.,'speed':12.,'hp':100};reset_motion(c)
             p=[0.,RIDE,8.]

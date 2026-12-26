@@ -3427,3 +3427,76 @@ import {PoliceStationView,policeStationSolids} from './police_station.js';
  }finally{if(doc===undefined)delete globalThis.document;else globalThis.document=doc;}
  console.log('Police station entry, apron, two-way sliding leaves, remote occupants, distance and cleanup verified');
 }
+
+// Both appliance lanes remain open. The glass entrance beside them must
+// react on both sides, including to a remote visitor, and release buffers.
+import {FireStationView,fireStationSolids} from './fire_station.js';
+{
+ const doc=globalThis.document,scene=new THREE.Scene();
+ const site={origin:[-20.5,0,132],entrance:[-15,.06,126],parts:[
+  ['apron',0,0,5.35,21,.06,22.7],['roof',0,4.88,0,20,.56,11.6],
+  ['glass',3.5,.06,5.4,2.6,2.79,.1],['lockers',-3,.06,-4.86,7.2,2.2,.78],
+  ['bay',-6,4.17,5.36,6,.71,.28],['bay',0,4.17,5.36,6,.71,.28]
+ ]};
+ globalThis.document={createElement:()=>({getContext:()=>({fillRect(){},fillText(){}})})};
+ const view=new FireStationView(scene),far={x:-3,y:0,z:126},near={x:-13,y:.06,z:126};
+ try{
+  const parts=fireStationSolids(site);
+  assert.ok(parts[0].vehicleSurface);
+  assert.equal(parts[0].bounds[0][0],-26.5);
+  assert.equal(parts[2].bounds[0][2],127.2);
+  assert.ok(Math.abs(freeGround(parts,-13,.25,126)-.06)<1e-5);
+  view.set(site);const root=view.root;
+  view.set(site);assert.equal(view.root,root);
+  view.update(0,far,null,90,0);assert.equal(view.open,0);
+  view.update(300,near,null,90,0);
+  assert.deepEqual(view.model.doors.map(d=>d.leaf.position.x),[-1.21,1.21]);
+  view.update(1800,far,new Map([[1,{g:{position:{...near,x:-17}}}]]),90,1);
+  assert.equal(view.open,1);
+  view.update(3500,far,null,90,1);assert.equal(view.open,0);
+  view.update(3800,{...far,x:145},null,40,0);assert.equal(root.visible,false);
+  let disposed=0;
+  view.model.gear.addEventListener('dispose',()=>disposed++);
+  view.clear();assert.equal(scene.children.length,0);assert.equal(disposed,1);
+ }finally{if(doc===undefined)delete globalThis.document;else globalThis.document=doc;}
+ console.log('Fire station apron, vehicle bays, automatic doors and cleanup verified');
+}
+
+// Both native fire appliances must survive the streaming/original-only path
+// without a vehicle manifest. Exercise the actual traffic actor and signals.
+{
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true,originalOnly:true});
+ const source={kind:'fire-engine',assetModel:'fire-engine',fireEngine:true,hp:100,condition:'normal',
+  yaw:.51,speed:5,steer:.17,collisionShape:{size:[2.5,3.15,7.15],base:.12},blueLight:true};
+ const crew={...source,id:'fire-engine-1',fireDuty:'spraying',position:[8,.08,4],waterTarget:[4,.1,-12]};
+ const manual={...source,id:'fire-engine-2',blueLight:false,yaw:0,position:[0,.08,0]};
+ assert.equal(nearestVehicle([crew],{x:8,y:0,z:4}),null);
+ assert.equal(nearestVehicle([manual],{x:0,y:0,z:-4.6}),manual);
+ assert.equal(nearestVehicle([manual],{x:0,y:0,z:-5.2}),null);
+ traffic.sync([crew,manual],[],100,1000);
+ const actor=traffic.cars.get(crew.id),reserve=traffic.cars.get(manual.id);
+ const truck=actor.model,player={x:0,y:0,z:0};
+ assert.ok(truck.fireEngine&&truck.nativeLights&&truck.cockpit&&truck.wheels.length===4);
+ assert.equal(actor.loadStatus,'ready');assert.equal(traffic.loadPending,0);
+ const pose=traffic.step(.036,player,manual.id,true,.9,1036);
+ assert.deepEqual(pose.eye,reserve.model.driver.eye);
+ assert.ok(truck.wheels.every(w=>Math.abs(w.node.quaternion.x)>.05));
+ assert.ok(truck.wheels.every(w=>!!w.front===(Math.abs(w.node.quaternion.y)>.001)));
+ assert.ok(truck.strobes.some(m=>m.emissiveIntensity>2));
+ assert.ok(reserve.model.strobes.every(m=>m.emissiveIntensity<.1));
+ assert.ok(truck.water.flow.visible&&!reserve.model.water);
+ const attr=truck.water.position,end=new THREE.Vector3();
+ for(let i=attr.count-6;i<attr.count;i++)end.add(new THREE.Vector3().fromBufferAttribute(attr,i));
+ truck.root.localToWorld(end.multiplyScalar(1/6));
+ assert.ok(end.distanceTo(new THREE.Vector3(...crew.waterTarget))<.001);
+ const cooled=vehicleVisualState({condition:'exploded',explosionAge:4,extinguished:true});
+ assert.equal(cooled.fire,0);
+ traffic.sync([{...crew,waterTarget:null,blueLight:false},manual],[],100.2,1200);
+ traffic.step(.036,{x:85,y:0,z:0},null,false,1,1250);
+ assert.ok(!truck.water.flow.visible&&!truck.detail.visible);
+ assert.ok(truck.strobes.every(m=>m.emissiveIntensity<.1));
+ let disposed=0;
+ truck.water.spray.geometry.addEventListener('dispose',()=>disposed++);
+ traffic.clear();assert.equal(disposed,1);assert.equal(scene.children.length,0);
+ console.log('Native fire engines, restricted crew, wheel and steering rigs, directed water, strobes, shadows and cleanup verified');
+}
