@@ -6,6 +6,7 @@ import os
 import time
 import multiprocessing
 import pickle
+import weakref
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
 from pathlib import Path
@@ -336,7 +337,9 @@ class FootSnapshotPreparation:
         self.world=world;self.start=start[:];self.options=options
         self.done=False;self.value=None;self.chunks=[];self.header=None
         self.rows=None;self.key=None;self.started=time.monotonic();self.cpu=0.;self.peak=0.
-        self.iterator=self.prepare()
+        # A cancelled search must release its partially frozen geometry
+        # immediately. The suspended generator must not own this job.
+        self.iterator=type(self).prepare(weakref.proxy(self))
 
     def prepare(self):
         w=self.world;v=w.village;opts=self.options
@@ -365,6 +368,7 @@ class FootSnapshotPreparation:
         if cache is None:cache={};w._budgeted_foot_cache=cache
         if self.key in cache:
             self.value=cache[self.key];return
+        yield
         medical=getattr(w,'medical',None)
         hospital=None
         sources=[]
@@ -382,6 +386,7 @@ class FootSnapshotPreparation:
                           if p.get('nativeShell') and p.get('hp',100)>0]
                 if zoned:w._hospital_nav_supports=supports
             sources.append(('hospital',None,supports))
+            yield
         rows={ident:{'id':row['id'],'bounds':row['bounds'],'door':{'floor':row['door']['floor']},
                       'fit':{'nativeAccess':bool(row.get('fit',{}).get('nativeAccess'))}}
               for ident,row in v.structure.rows.items() if relevant(row)}
@@ -390,12 +395,18 @@ class FootSnapshotPreparation:
         # Snapshot list membership in one step; never retain an iterator over
         # a live mutable dictionary across ticks.
         if zoned:
-            sources.append(('solids',None,list(w.exterior_solid_rows())))
-            # Keep source order; omit an unrelated hospital without copying
-            # any of its room geometry. For overlapping regions reuse the
-            # independent hospital index instead of enumerating all parts.
-            hospital_rows=w.hospital_collision_index().nearby(cx-extent,cz-extent,cx+extent,cz+extent)
-            if hospital_rows:
+            zones=getattr(getattr(w,'_solid_index',None),'zones',None)
+            current=getattr(w,'_solid_key',None)==(w.revision,v.door_revision)
+            exterior=zones[0] if zones and current else list(w.exterior_solid_rows())
+            sources.append(('solids',None,exterior))
+            yield
+            # A broad "nearby" query here sorted every hospital room before
+            # the first yield. The index is already in source order. Reject
+            # distant sites in O(1), then filter in the same bounded batches
+            # as the other sources, retaining this exact index generation.
+            hospital_rows=w.hospital_collision_index()
+            box=hospital_rows.extent
+            if box and cx+extent>=box[0] and cz+extent>=box[1] and cx-extent<=box[2] and cz-extent<=box[3]:
                 sources.append(('hospital-solids',None,hospital_rows))
         else:sources.append(('solids',None,list(w.solid_rows())))
         self.header=pickle.dumps({'terrain':w.terrain.doc,'rows':rows,
@@ -499,10 +510,15 @@ def solve_foot_snapshot(snapshot,start,options):
         solid_rows=lambda:iter(snapshot['solids']),
         body_box=lambda p:([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5]))
     started=time.perf_counter()
-    route=FootRoute(world,start,**options)
-    while not route.done:route.advance(128)
-    return {'path':route.path,'expanded':route.expanded,
-            'pid':os.getpid(),'ms':round((time.perf_counter()-started)*1000,2)}
+    try:
+        route=FootRoute(world,start,**options)
+        while not route.done:route.advance(128)
+        return {'path':route.path,'expanded':route.expanded,
+                'pid':os.getpid(),'ms':round((time.perf_counter()-started)*1000,2)}
+    finally:
+        # The bound method otherwise holds the worker's entire terrain,
+        # support bins and building colliders until cyclic collection.
+        del village.walk_height
 
 
 def solve_market_snapshot(building,entry,colliders,parts):
@@ -606,6 +622,7 @@ class DeferredFootRoute:
                     self.preparation.advance()
                     if not self.preparation.done:return
                     self.future=self.pool.foot(self.world,self.start,self.options,prepared=self.preparation.value)
+                    if self.future is not None:self.preparation=None
                 else:self.future=self.pool.foot(self.world,self.start,self.options)
                 if self.future is None:
                     if not self.pool.unavailable and not self.pool.closed:return
@@ -1080,7 +1097,10 @@ class RepairTransport:
     def obstacles(self,static=None):
         from free_traffic import car_bounds
         w=self.world
-        parts=list(w.solid_rows() if static is None else static)
+        if static is None:
+            current=getattr(w,'_solid_key',None)==(w.revision,w.village.door_revision)
+            static=w._solid_index if current and getattr(w,'_solid_index',None) is not None else w.solid_rows()
+        parts=list(static)
         parts.extend({'bounds':car_bounds(c['position'],c['yaw'],c)} for c in w.traffic.cars.values()
                      if c is not self.car and not c.get('towed') and
                      (not c.get('npc') or c.get('parked') or c['hp']<=0 or abs(c.get('speed',0.))<.2))

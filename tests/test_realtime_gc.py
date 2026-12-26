@@ -1,9 +1,25 @@
 import unittest
+from threading import RLock
 from unittest.mock import Mock, patch
 from server import RealtimeGC
 
 
 class RealtimeGCTest(unittest.TestCase):
+    def test_world_warmup_precedes_full_collection_and_policy_baseline(self):
+        events = []
+        world = Mock(lock=RLock())
+        world.collision_solids.side_effect = lambda: events.append('collision')
+        world.scene_packet.return_value = b'scene'
+        world.freeze_transport_snapshot.side_effect = lambda data: events.append('snapshot')
+        with patch('server.gc.collect', side_effect=lambda gen: events.append(gen)), \
+                patch.object(RealtimeGC, '__init__', side_effect=lambda: events.append('policy')):
+            RealtimeGC.for_world(world)
+        self.assertEqual(events, ['collision', 'snapshot', 2, 'policy'])
+        world.freeze_transport_snapshot.assert_called_once_with({
+            'sceneCollision': b'scene', 'hospital': world.medical.station,
+            'serviceStation': world.traffic.service.station,
+        })
+
     def test_idle_only_full_collection_and_pressure_escape(self):
         time = [0.]
         blocks = [1000]

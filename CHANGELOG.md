@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.18
+
+- Reuse validated vehicle outlines, compute upright bounds and pedestrian warning corridors without allocating temporary polygons, and retain fewer historical poses. Keep exact hull and suspension checks.
+- Stream hospital collision rows into pathfinding snapshots in source order without sorting the entire region first. Reuse matching exterior indices and release cancelled route data and completed worker geometry promptly.
+- Warm the driving benchmark using the server startup path and report wall-clock percentiles and steps over 50 ms alongside CPU times.
+- Test mutable hulls, sliding vehicles, room order, door revisions, navigation memory lifetime and warmup ordering.
+
 ## 0.16.17
 
 - Dispatch the workshop team to open asphalt craters first after 15 seconds without another impact. Let mechanics walk directly to nearby jobs and route the van around obstacles on its return.

@@ -24,11 +24,9 @@ def run(assets, weather, frames):
     start = {'clear': 0., 'rain': 200., 'snow': 650.}[weather]
     with tempfile.TemporaryDirectory(prefix='second-live-drive-') as tmp:
         world = FreeWorld(tmp, lambda: now[0], native_buildings=native, wall=lambda: start + (now[0]-100.))
-        policy = RealtimeGC()
+        world._simulation_active = True
+        policy = RealtimeGC.for_world(world)
         try:
-            world._simulation_active = True
-            world.collision_solids()
-            world.scene_packet()
             for slot, uid in enumerate(('walker', 'driver')):
                 world.enter(uid, dict(slot=slot, nickname=uid, avatar=DEFAULT_AVATAR))
             walker, driver = world.players['walker'], world.players['driver']
@@ -41,7 +39,7 @@ def run(assets, weather, frames):
             home = next(r for r in world.village.structure.rows.values() if r['kind'] == 'house')
             channel, interest = WorldSyncChannel(trail_deltas=True), WorldInterest()
             cpu = time.thread_time
-            ticks, polls, holds, sizes, geometry = [], [], [], [], []
+            ticks, elapsed, polls, holds, sizes, geometry = [], [], [], [], [], []
             for i in range(frames+1):
                 now[0] += .05
                 walker['seen'] = now[0]
@@ -49,10 +47,14 @@ def run(assets, weather, frames):
                     life=driver['life'], drive=[1., 0.], handbrake=False, vehicleId=car['id'], driveSeq=i))
                 if not reply['applied']:
                     raise RuntimeError('Drive rejected')
+                started = time.perf_counter()
                 t = cpu()
                 world.tick_village(now[0])
                 if i:
                     ticks.append((cpu()-t)*1000)
+                    elapsed.append((time.perf_counter()-started)*1000)
+                if i % 10 == 0:
+                    policy.maybe_collect(False)
                 if i % 2:
                     continue
                 if i and i % 20 == 0:
@@ -76,6 +78,7 @@ def run(assets, weather, frames):
                         geometry.append((encoded-released)*1000)
             return dict(weather=weather, frames=frames, players=len(world.players), npcs=len(world.village.npcs),
                         vehicles=len(world.traffic.cars), cluster=cluster, tick=timings(ticks),
+                        tickWall=timings(elapsed), ticksOver50Ms=sum(ms > 50 for ms in elapsed),
                         responses=len(polls), responseCpu=timings(polls), lockedCpu=timings(holds),
                         geometryChanges=len(geometry), geometryDeltaCpu=timings(geometry) if geometry else None,
                         meanGzipBytes=round(sum(sizes)/len(sizes)))
