@@ -222,6 +222,25 @@ def main():
                         with world.lock:
                             fire_now += command['seconds']
                             value = {}
+                    elif op == 'sofa_pair':
+                        # Stage only the walkable approaches. The real socket
+                        # actions must allocate seats and change the TV state.
+                        from free_world import chair_pose
+                        with world.lock:
+                            props=world.village.structure.by_building['building-0-0']
+                            sofa=next(p for p in props if p.get('type')=='sofa')
+                            tv=next(p for p in props if p.get('type')=='media')
+                            b,s=tv['bounds']
+                            for slot,key in enumerate((player,walk_peer)):
+                                x,y,z=chair_pose(sofa,slot)['position']
+                                # The original house and the source-only kit
+                                # have different gaps beside the coffee table.
+                                forward=sofa['side']*(-1 if sofa.get('flip') else 1)
+                                start=next(p for dx,dz in ((.60,.60),(.70,0.)) if not
+                                           world.blocked(p:=[x+forward*dx,y,z+(2*slot-1)*dz]))
+                                world.players[key].update(position=start,yaw=0.,move_at=world.clock())
+                            value={'sofa':sofa['id'],'tv':tv['id'],
+                                   'screen':[b[0]+s[0]/2,b[1]+s[1]*.74,b[2]+s[2]/2]}
                     elif op == 'road_impact':
                         with world.lock:
                             world.blast_ground([0.,world.terrain.height(0.,106.),106.])

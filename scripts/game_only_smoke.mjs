@@ -732,14 +732,30 @@ assert.ok(!html.includes('Eigenes Modellpaket importieren (optional)'));
 assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
 
 {
- const chair={id:'house:519',furniture:true,type:'chair',hp:100},table={id:'house:518',furniture:true,type:'dining',hp:100},s={structureParts:[chair,table]};
- let target=chair.id,reach=0;
- const select=new Function('freeHeld','freeRay','playerEye','dir','freeObstacles',getPart('function freeChairTarget(','function freeRepairTarget(')+'return freeChairTarget;')(null,(o,d,rows,max)=>{reach=max;return {id:target};},()=>[0,1,0],()=>[1,0,0],()=>[]);
+ const chair={id:'house:519',furniture:true,type:'chair',hp:100},s={structureParts:[chair]};
+ let target=chair.id,reach=0,dist=2;
+ const {select,find,hint}=new Function('freeHeld','freeRay','playerEye','dir','freeObstacles',getPart('function freeChairTarget(','function freeRepairTarget(')+'return {select:freeChairTarget,find:freeFurnitureTarget,hint:furnitureHint};')(null,(o,d,rows,max)=>{reach=max;return {id:target,dist};},()=>[0,1,0],()=>[1,0,0],()=>[]);
  assert.equal(select(s),chair);assert.equal(reach,2.5);
- target=table.id;assert.equal(select(s),null);target=chair.id;chair.hp=0;assert.equal(select(s),null);
- chair.hp=100;s.seat={id:chair.id};assert.equal(select(s),null);
+ target='wall';assert.equal(find(s),null);target=chair.id;chair.hp=0;assert.equal(select(s),null);
+ chair.hp=100;s.seat={id:chair.id,type:'chair'};assert.equal(select(s),null);s.seat=null;
+ const items=['chair','bed','sofa','toilet','media','desk','dresser','lamp','bookcase','kitchen','dining','basin','plant','coffee'];
+ s.furnitureById=new Map(items.map(type=>[type,{...chair,id:type,theme:'home',type}]));
+ for(target of items){
+  const item=s.furnitureById.get(target);
+  assert.equal(find(s),item);assert.equal(Boolean(select(s)),items.indexOf(target)<4);
+  assert.equal(!!hint(s,item).disabled,target==='dining');
+ }
+ target='sofa';s.peers=[{seat:{id:target,capacity:2}}];
+ assert.equal(hint(s,find(s)).label,'Hinsetzen');s.peers.push(s.peers[0]);
+ assert.equal(hint(s,find(s)).label,'Besetzt');
+ s.seat={id:target,type:target};dist=3.5;target='desk';assert.equal(find(s),null);
+ target='media';assert.equal(hint(s,find(s)).label,'Einschalten');assert.equal(reach,4.5);
+ s.houseActions=[{id:target}];assert.equal(hint(s,find(s)).label,'Ausschalten');
+ s.seat={type:'bed'};assert.equal(find(s),null);
+ s.seat=null;dist=1;target='kitchen';s.houseActions=[{id:target,ready:false}];
+ assert.equal(hint(s,find(s)).disabled,true);s.houseActions[0].ready=true;assert.equal(hint(s,find(s)).label,'Essen');
  assert.ok(game.includes("if(freeState.seat)await freeEdit('stand')"));
- assert.ok(game.includes("else if(freeChairTarget(freeState))await freeEdit('sit')"));
+ assert.ok(game.includes("freeEdit(freeChairTarget(freeState,item)?'sit':'furniture')"));
  assert.ok(game.includes('!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition'));
  assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer,!!freeState.vehicle)'));
 }

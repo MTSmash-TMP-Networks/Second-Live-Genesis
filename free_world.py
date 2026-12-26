@@ -1,7 +1,7 @@
 """Shared, bounded creative world. Account IDs and private room state never leave the server."""
 import hashlib,json,math,secrets,sqlite3,threading,time,logging,traceback
 from contextlib import closing
-from collections import deque
+from collections import deque, namedtuple
 from world_impact_store import ImpactPersistence
 from world_sync import WorldSnapshotCache
 from drive_input import DriveBuffer
@@ -27,6 +27,19 @@ SIZES=tuple(L['sizes'])
 SPAWN=L['spawn']
 CRATER_QUIET=45.
 MAX_GROUND_BLASTS=32
+# Session-local appliance switches and brief, shared household activities.
+# The client sends a target, never a duration, action type or health value.
+HouseAction=namedtuple('HouseAction','kind start portions',defaults=(0,))
+HOUSE_SWITCHES={'media':('Fernseher eingeschaltet','Fernseher ausgeschaltet'),
+                'desk':('Computer eingeschaltet','Computer ausgeschaltet'),
+                'dresser':('Schublade geöffnet','Schublade geschlossen'),
+                'lamp':('Stehlampe eingeschaltet','Stehlampe ausgeschaltet')}
+HOUSE_ACTIVITIES={'bookcase':(18.,'Dorfchronik · Als der See zufror, kamen die ersten Gäste zu Fuß übers Eis.'),
+                  'basin':(4.,'Hände gewaschen'),
+                  'coffee':(12.,'Kaffee eingeschenkt'),
+                  'plant':(4.,'Pflanze gegossen'),
+                  'kitchen':(5.,'Essen wird zubereitet'),
+                  'dining':(45.,'Essen steht bereit')}
 GAME_PROPS=frozenset(('pistol','rifle','m16',*combat.MAGAZINES))
 WALK_SPEED_LIMIT=6.4
 WALK_HEIGHT_LIMIT=9.
@@ -110,11 +123,21 @@ def ray_box(origin,direction,b,s,limit):
             if lo>hi:return math.inf
     return lo
 
-def chair_pose(part):
+def chair_pose(part,slot=0):
+    """Anchor a seated pelvis or a reclining head on the authored cushions.
+    All kits face along world X. Slot zero is always the lower world Z."""
     b,s=part['bounds']
     forward=part['side']*(-1 if part.get('flip') else 1)
-    return {'id':part['id'],'position':[b[0]+s[0]/2,b[1],b[2]+s[2]/2],
-            'yaw':-forward*math.pi/2,'eye':1.20,'hip':.69}
+    kind=part.get('type','chair')
+    offset,spacing,eye,hip={
+        'chair':(0.,0.,1.20,.69),
+        'sofa':(.14*s[0],.19*s[2],1.17,.66),
+        'toilet':(.065,0.,1.11,.60),
+        'bed':(-.28*s[0],.23*s[2] if s[2]>=1.30 else 0.,.94,.76),
+    }[kind]
+    return {'id':part['id'],'type':kind,'kind':'lie' if kind=='bed' else 'sit','slot':slot,'capacity':2 if spacing else 1,
+            'position':[b[0]+s[0]/2+forward*offset,b[1],b[2]+s[2]/2+(2*slot-1)*spacing],
+            'yaw':-forward*math.pi/2,'eye':eye,'hip':hip}
 
 def shot_boundary(origin,direction,limit):
     """Stop the fictional ray at the playable terrain or ice border."""
@@ -279,6 +302,7 @@ class FreeWorld:
         self.pending_blasts={}
         self.blast_fires=deque(maxlen=6)
         self.blast_fire_sequence=0
+        self.house_actions={}
         self.model_library=model_library;self.models={}
         self.native_buildings=native_buildings or {}
         self.upload_slots=threading.BoundedSemaphore(2)
@@ -714,6 +738,26 @@ class FreeWorld:
         return [{'id':ident,'point':list(point),'ground':ground,'age':now-due}
                 for ident,due,point,ground in self.blast_fires if 0<=now-due<combat.FIRE_LIFETIME]
 
+    def furniture_snapshot(self,now):
+        # A late join sees the same open drawers, screens and remaining time.
+        # Removed items cannot retain a state when eventually repaired.
+        if not self.house_actions:return []
+        items=[]
+        for key,(kind,start,portions) in tuple(self.house_actions.items()):
+            part=self.village.structure.parts.get(key)
+            ttl=HOUSE_ACTIVITIES.get(kind)
+            counter=kind=='dining' and part and part.get('type')=='kitchen'
+            if not part or part['hp']<=0 or (ttl and now>=start+ttl[0]):
+                del self.house_actions[key]
+            elif counter:
+                items.append({'id':key,'type':'kitchen','ready':now>=start,
+                              'age':round(now-start+HOUSE_ACTIVITIES['kitchen'][0],2)})
+            elif now>=start:
+                event={'id':key,'type':kind,'age':round(now-start,2)}
+                if portions:event['portions']=portions
+                items.append(event)
+        return items
+
     def window_snapshot(self,revision=-1):
         # Read-only public geometry and actors, without a Free World lease.
         if type(revision) is not int:revision=-1
@@ -736,6 +780,7 @@ class FreeWorld:
         result['terrainEdits']=list(self.earth_edits.items())
         result['groundBlasts']=self.ground_blasts
         result['blastFires']=self.blast_fire_snapshot(self.clock())
+        result['houseActions']=self.furniture_snapshot(self.clock())
         if revision<0:result.update(terrain=self.terrain.doc,terrainVisual=self.terrain.visual_packet())
         return result
 
@@ -1403,6 +1448,7 @@ class FreeWorld:
         out['terrainEdits']=list(self.earth_edits.items())
         out['groundBlasts']=self.ground_blasts
         out['blastFires']=self.blast_fire_snapshot(event_now)
+        out['houseActions']=self.furniture_snapshot(event_now)
         out['vehicle']=row.get('vehicle')
         out['vehicleRole']=row.get('vehicleRole','driver') if row.get('vehicle') else None
         out['driveAck']=row.get('driveSeq',-1)
@@ -1459,46 +1505,82 @@ class FreeWorld:
             return {**self.snapshot(player,row),'lease':row['lease']}
     def body_box(self,p,height=1.6):
         return [p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5]
-    def seat_space_clear(self,row,position,ignore=None,height=1.6):
+    def player_hit_box(self,row):
+        # A reclining player is anchored at the pillow. The old standing
+        # box otherwise occupied empty space above the headboard.
+        seat=row.get('seat')
+        if seat and seat.get('kind')=='lie':
+            x,y,z=row['position']
+            feet=-1.35*math.sin(seat['yaw'])
+            return [x+min(0.,feet)-.18,y+.63,z-.23],[1.71,.42,.46]
+        height=seat['eye']+.12 if seat else 1.12 if row['stance']=='crouch' else 1.6
+        return self.body_box(row['position'],height)
+    def seat_space_clear(self,row,position,ignore=None,height=1.6,solids=None):
         if abs(position[0])>L['half']-.28 or abs(position[2])>L['half']-.28 or position[1]<0 or position[1]+height>L['height']:return False
+        if self.traffic.walk_blocked(position,height):return False
         box=self.body_box(position,height)
-        if any((ignore is None or o.get('id')!=ignore) and prism_overlap(*box,o) for o in self.solid_rows()):return False
-        return not any(other is not row and other.get('hp',100)>0 and
-                       overlap(*box,*self.body_box(other['position'],1.6))
-                       for other in [*self.players.values(),*self.village.npcs])
-    def seat_path_clear(self,row,origin,position,ignore):
+        if solids is None:solids=self.collision_solids()
+        if any((ignore is None or o.get('id')!=ignore) and prism_overlap(*box,o)
+               for o in nearby_collision_volume(solids,*box,.001)):return False
+        for other in (*self.players.values(),*self.village.npcs):
+            if other is row or other.get('hp',100)<=0 or other.get('medicalInCar'):continue
+            b,s=self.body_box(other['position'])
+            seat=other.get('seat')
+            if seat and seat.get('kind')=='lie':
+                # The network position follows the pillow. Occupy the rest
+                # of the sleeper too when another person enters or leaves.
+                b[0]+=min(0.,-1.30*math.sin(seat['yaw']));s[0]+=1.30
+            if overlap(*box,b,s):return False
+        return True
+    def seat_path_clear(self,row,origin,position,ignore,solids=None):
+        if solids is None:solids=self.collision_solids()
         n=max(1,math.ceil(math.dist(origin,position)/.10))
         for i in range(1,n+1):
             p=[a+(b-a)*i/n for a,b in zip(origin,position)]
-            if not self.seat_space_clear(row,p,ignore):return False
+            if abs(self.village.walk_height(p[0],p[2],p[1])-p[1])>.22:return False
+            if not self.seat_space_clear(row,p,ignore,solids=solids):return False
         return True
     def sit(self,row,data,now):
-        need(not row.get('seat'),'Du sitzt bereits',409)
+        need(not row.get('seat'),'Bitte zuerst aufstehen',409)
         key=data.get('id');need(isinstance(key,str),'Ungueltiger Sitzplatz')
         part=self.village.structure.parts.get(key)
-        need(part and part.get('furniture') and part.get('type')=='chair' and part['hp']>0,'Stuhl nicht verfuegbar',409)
-        need(not any(p.get('seat',{}).get('id')==key for p in self.players.values() if p.get('seat')),'Stuhl ist besetzt',409)
-        seat=chair_pose(part);position=seat['position'];old=row['position']
-        need(distance_to_box([old[0],old[1]+1.4,old[2]],*part['bounds'])<=2.5 and abs(old[1]-position[1])<=.22,'Stuhl ausser Reichweite',409)
-        need(self.village.walk_height(position[0],position[2],position[1])>=position[1]-.005,'Stuhl hat keinen sicheren Boden',409)
-        need(self.seat_path_clear(row,old,position,key),'Sitzplatz nicht frei erreichbar',409)
-        row.update(seat=seat,seat_return={'position':old[:],'yaw':row['yaw']},position=position[:],
-                   yaw=seat['yaw'],stance='walk',weapon=None,move_at=now)
-        return 'Hinsetzen'
+        need(part and part.get('furniture') and part['hp']>0 and part['type'] in ('chair','sofa','bed','toilet'),
+             'Platz nicht verfügbar',409)
+        old=row['position'];b,s=part['bounds']
+        need(distance_to_box([old[0],old[1]+1.4,old[2]],b,s)<=2.5 and abs(old[1]-b[1])<=.22,
+             'Platz außer Reichweite',409)
+        # A player requests the furniture, never a trusted pose or slot.
+        used={p['seat'].get('slot',0) for p in self.players.values() if p.get('seat') and p['seat']['id']==key}
+        first=chair_pose(part)
+        choices=[(first if not i else chair_pose(part,i)) for i in range(first['capacity']) if i not in used]
+        need(choices,'Platz ist besetzt',409)
+        solids=self.collision_solids()
+        for seat in sorted(choices,key=lambda pose:math.dist(old,pose['position'])):
+            x,y,z=position=seat['position']
+            if abs(self.village.walk_height(x,z,y)-y)>.005:continue
+            if not self.seat_path_clear(row,old,position,key,solids):continue
+            if seat['kind']=='lie':
+                feet=[x-1.30*math.sin(seat['yaw']),y,z]
+                if not self.seat_path_clear(row,position,feet,key,solids):continue
+            row.update(seat=seat,seat_return={'position':old[:],'yaw':row['yaw']},position=position[:],
+                       yaw=seat['yaw'],stance='walk',weapon=None,move_at=now)
+            return 'Hinlegen' if seat['kind']=='lie' else 'Hinsetzen'
+        raise CaptureError('Platz nicht frei erreichbar',409)
     def stand(self,row,now,forced=False):
         seat=row.get('seat')
-        need(seat is not None,'Du sitzt nicht',409)
+        need(seat is not None,'Du stehst bereits',409)
         x,y,z=seat['position'];origin=row['position'];key=seat['id']
         back=row.get('seat_return') or {}
-        candidates=[back['position']] if back.get('position') else []
-        for radius in (.65,.85,1.1,1.4,1.8):
-            for i in range(16):
-                angle=i*math.pi/8
-                px=x+radius*math.cos(angle);pz=z+radius*math.sin(angle)
-                ground=self.village.walk_height(px,pz,y)
-                if abs(ground-y)<=.22:candidates.append([px,ground,pz])
-        place=next((p for p in candidates if abs(p[1]-y)<=.22 and self.seat_space_clear(row,p) and
-                    self.village.walk_height(p[0],p[2],y)>=p[1]-.005 and self.seat_path_clear(row,origin,p,key)),None)
+        def candidates():
+            if back.get('position'):yield back['position']
+            for radius in (.65,.85,1.1,1.4,1.8,2.1):
+                for i in range(16):
+                    angle=i*math.pi/8
+                    px=x+radius*math.cos(angle);pz=z+radius*math.sin(angle)
+                    yield [px,self.village.walk_height(px,pz,y),pz]
+        solids=self.collision_solids()
+        place=next((p for p in candidates() if abs(p[1]-y)<=.22 and self.seat_space_clear(row,p,solids=solids) and
+                    abs(self.village.walk_height(p[0],p[2],y)-p[1])<=.005 and self.seat_path_clear(row,origin,p,key,solids)),None)
         if place is None:
             need(forced,'Kein freier Platz zum Aufstehen',409)
             # Destroyed support must never trap a player inside invalid geometry.
@@ -1510,7 +1592,7 @@ class FreeWorld:
             seat=row.get('seat')
             if not seat:continue
             p=self.village.structure.parts.get(seat['id']);x,y,z=seat['position']
-            if not p or p['hp']<=0 or self.village.walk_height(x,z,y)<y-.005:
+            if not p or p['hp']<=0 or abs(self.village.walk_height(x,z,y)-y)>.005:
                 self.stand(row,now,True)
     def blocked(self,p,height=1.6,solids=None):
         if abs(p[0])>L['half']-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
@@ -1721,6 +1803,73 @@ class FreeWorld:
                 row=db.execute('SELECT data FROM shared_models WHERE id=?',(identifier,)).fetchone()
             need(row is not None,'Modell nicht gefunden',404)
             return row[0]
+
+    def use_house_item(self,row,data,now):
+        key=data.get('id')
+        part=self.village.structure.parts.get(key) if isinstance(key,str) else None
+        need(part and part.get('furniture') and part.get('theme')=='home' and part['hp']>0,
+             'Möbelstück nicht verfügbar',409)
+        kind=part['type']
+        need(kind in HOUSE_SWITCHES or kind in HOUSE_ACTIVITIES,'Hier ist eine andere Aktion nötig')
+        need(now-row['edit_at']>=.18,'Bitte kurz warten',429)
+        seat=row.get('seat')
+        if seat:
+            need(seat.get('type') in ('chair','sofa') and kind in ('media','desk','coffee','dining','lamp'),
+                 'Bitte zuerst aufstehen',409)
+        need(not row.get('vehicle'),'Bitte zuerst aussteigen',409)
+        # Check the aimed face, not the centre of an adjacent cabinet behind
+        # a wall. Only a TV can be controlled from the sofa across the room.
+        ray=vec(data.get('direction'))
+        length=math.hypot(*ray)
+        need(.99<=length<=1.01,'Ungültige Blickrichtung')
+        ray=[d/length for d in ray]
+        x,y,z=row['position']
+        eye=[x,y+(seat['eye'] if seat else 1.1 if row['stance']=='crouch' else 1.65),z]
+        reach=4.5 if seat and kind=='media' else 2.5
+        distance=prism_ray(eye,ray,part,reach)
+        need(abs(y-part['bounds'][0][1])<=.32 and math.isfinite(distance),
+             'Möbelstück außer Reichweite',409)
+        delta=[d*distance for d in ray]
+        lo=[a+min(0.,d) for a,d in zip(eye,delta)]
+        nearby=nearby_collision_volume(self.collision_solids(),lo,list(map(abs,delta)),.001)
+        # The full-height sofa box also covers the open space above the
+        # cushions. The backrest still occludes targets behind the sitter.
+        ignore=seat['id'] if seat and -math.sin(seat['yaw'])*ray[0]>0 else key
+        need(not any(o.get('id') not in (key,ignore) and prism_ray(eye,ray,o,distance)<distance-.01 for o in nearby),
+             'Möbelstück verdeckt',409)
+        self.furniture_snapshot(now)
+        actions=self.house_actions
+        row['edit_at']=now
+        if kind in HOUSE_SWITCHES:
+            if actions.pop(key,None):return HOUSE_SWITCHES[kind][1]
+            actions[key]=HouseAction(kind,now)
+            return HOUSE_SWITCHES[kind][0]
+        if kind in ('kitchen','dining'):
+            # One meal per kitchen. Use the table if the house has one.
+            table=next((p for p in self.village.structure.by_building[part['building']]
+                        if p.get('type')=='dining' and p['hp']>0),None)
+            place=table['id'] if table else key
+            ready=actions.get(place)
+            if ready and ready.kind=='dining':
+                if now<ready.start:return 'Das Essen ist gleich fertig'
+                if place!=key:return 'Das Essen steht auf dem Esstisch'
+                need(now>=row.get('nextMeal',0.),'Du bist noch satt',409)
+                if ready.portions>1:actions[place]=ready._replace(portions=ready.portions-1)
+                else:del actions[place]
+                restored=min(10,100-row['hp'])
+                row['hp']+=restored
+                row['nextMeal']=now+60.
+                return 'Gegessen'+(' · +%d HP'%restored if restored else '')
+            need(kind=='kitchen','Bereite erst in der Küche Essen zu',409)
+            if table:actions[key]=HouseAction('kitchen',now)
+            actions[place]=HouseAction('dining',now+HOUSE_ACTIVITIES['kitchen'][0],2 if table else 1)
+            return 'Essen wird zubereitet · in 5 s '+('am Esstisch' if table else 'in der Küche')
+        if key in actions:
+            del actions[key]
+            return {'basin':'Wasser abgestellt','bookcase':'Buch geschlossen',
+                    'coffee':'Kaffee getrunken','plant':'Gießen beendet'}[kind]
+        actions[key]=HouseAction(kind,now)
+        return HOUSE_ACTIVITIES[kind][1]
 
     def toggle_village_light(self,row,data,now):
         identifier=data.get('id')
@@ -1976,7 +2125,7 @@ class FreeWorld:
                 stop=t;vehicle_entry=t;target_vehicle=car;target_driver=None;tire_slot=slot if wheel_hit else None;target_block=None;target_scenery=None;target_npc=None
         for key,other in self.players.items():
             if key==player or other.get('vehicle'):continue
-            box,size=self.body_box(other['position'],1.12 if other['stance']=='crouch' else 1.6)
+            box,size=self.player_hit_box(other)
             t=ray_box(origin,direction,box,size,reach)
             if t<stop:stop=t;target=other;target_block=None;target_scenery=None;target_npc=None;target_vehicle=None
         if target_vehicle is not None and tire_slot is None and weapon not in combat.MELEE and weapon!='launcher':
@@ -2122,8 +2271,12 @@ class FreeWorld:
         # Replicate a short arcade animation event on the existing hit
         # volume. Keep health, spawn protection and scoring unchanged.
         point=[o+d*stop for o,d in zip(origin,direction)]
-        height=1.12 if target['stance']=='crouch' else 1.6
-        rel=(point[1]-target['position'][1])/height
+        seat=target.get('seat')
+        if seat and seat.get('kind')=='lie':
+            rel=1.+(point[0]-target['position'][0])*math.sin(seat['yaw'])/1.6
+        else:
+            height=seat['eye']+.12 if seat else 1.12 if target['stance']=='crouch' else 1.6
+            rel=(point[1]-target['position'][1])/height
         local_x=math.cos(target['yaw'])*(point[0]-target['position'][0])-math.sin(target['yaw'])*(point[2]-target['position'][2])
         zone='head' if rel>.82 else ('left-leg' if local_x<0 else 'right-leg') if rel<.48 else 'torso'
         shot['target']='avatar';shot['hitZone']=zone
@@ -2210,7 +2363,7 @@ class FreeWorld:
                 phases['snapshotMs']=result.get('snapshotMs',0.)
                 return result
             need(type(data.get('life')) is int and data['life']==row['life'],'Spieler wurde neu gespawnt',409)
-            if row.get('seat') and op!='stand':raise CaptureError('Bitte zuerst aufstehen',409)
+            if row.get('seat') and op not in ('stand','furniture'):raise CaptureError('Bitte zuerst aufstehen',409)
             if row.get('vehicle') and op not in ('vehicle_exit','taxi_destination'):raise CaptureError('Bitte zuerst aussteigen',409)
             if op=='vehicle_enter':notice=self.traffic.enter(self,player,row,data,now)
             elif op=='vehicle_exit':notice=self.traffic.exit(self,player,row,now)
@@ -2218,6 +2371,7 @@ class FreeWorld:
             elif op=='taxi_destination':notice=self.traffic.taxi_destination(self,player,row,data,now)
             elif op=='vehicle_repair':notice=self.traffic.repair(self,row,data)
             elif op=='sit':notice=self.sit(row,data,now)
+            elif op=='furniture':notice=self.use_house_item(row,data,now)
             elif op=='stand':notice=self.stand(row,now)
             elif op=='place':notice=self.build(player,row,data,now)
             elif op=='relocate':notice=self.relocate(player,row,data,now)
