@@ -11,6 +11,7 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace, MethodType
 from village_structure import prism_overlap, prism_ray, walker_overlap
+import free_combat as combat
 
 QUIET_SECONDS=8.
 WORK_SECONDS=3.
@@ -742,6 +743,115 @@ def crew_detours(world,npc):
             if n is not npc and not n.get('maintenanceRole') and n.get('hp',100)>0 and not n.get('vehicle') and not n.get('medicalInCar')
             and .62<=math.hypot(n['position'][0]-p[0],n['position'][2]-p[2])<25.]
 
+# A full ring for a trapped pedestrian, a narrower fan while following a route.
+_ESCAPE_TURNS=tuple(i*math.pi/4 for i in range(8))
+_DETOUR_TURNS=tuple(i*math.pi/12 for i in range(-6,7) if i)
+
+
+def _fire_exit_distance(ux,uz,circles):
+    """First clear point along a heading through up to six overlapping fires.
+
+    Merely maximizing distance to the nearest flame traps pedestrians between
+    two burning rows. Merge the hot intervals starting at the pedestrian.
+    """
+    spans=[]
+    for x,z,r in circles:
+        width2=(r+.24)**2-(ux*z-uz*x)**2
+        if width2<=0:continue
+        along=ux*x+uz*z
+        half=math.sqrt(width2)
+        if along+half>0:spans.append((along-half,along+half))
+    end=0.
+    for enter,leave in sorted(spans):
+        if enter>end:break
+        end=max(end,leave)
+    return end
+
+
+def fire_step(world,npc,now,dt,goal=None,pace=3.5,*,fixed=False):
+    """Local steering only. None leaves the ordinary route in charge.
+    With no goal, evacuate even a stationary pedestrian in the flames."""
+    fires=combat.active_fires(world,now)
+    if not fires or dt<=0 or npc['hp']<=0 or npc.get('medicalInCar'):return None
+    p=npc['position']
+    if goal is None:
+        if (npc.get('medicalState') in ('onboard','treating')
+                or npc.get('vehicleDownAt') is not None or now<npc.get('stagger_until',0.)):return None
+        dx=dz=reach=0.
+    else:
+        dx,dz=goal[0]-p[0],goal[2]-p[2]
+        distance=math.hypot(dx,dz)
+        if distance<.001:return None
+        dx/=distance;dz/=distance;reach=min(1.35,distance)
+    # Test the nearest point of the intended step plus a short lookahead.
+    # Use the same height and wall rules as the authoritative contact test.
+    near=[]
+    for f in fires:
+        x,z=f.x-p[0],f.z-p[2]
+        if x*x+z*z>(f.radius+reach+.32)**2 or not combat.fire_reaches(f,p):continue
+        ahead=max(0.,min(reach,x*dx+z*dz))
+        if goal is None:
+            if x*x+z*z>(f.radius+.12)**2:continue
+        elif not ahead or (x-dx*ahead)**2+(z-dz*ahead)**2>(f.radius+.32)**2:continue
+        if combat.fire_exposed(world,f,p):near.append(f)
+    if not near:return None
+    if goal is None and world.blocked(p):return None  # Let wall and vehicle recovery take priority.
+    npc.update(velocity=[0.,0.,0.],moving=False,stance='walk',activity=None,dialogue=None)
+    # Stairs and narrow hospital exits have measured, ordered waypoints.
+    # Wait on the safe side instead of cutting across their support.
+    if fixed:return False
+    if goal is None:
+        continuing=now-npc.get('fireEvadingAt',-math.inf)<.3
+        npc.update(socialUntil=0.,socialPartner=None,fireEvadingAt=now)
+        if npc.get('staffRole'):npc['vehicleEvadeReturn']=True
+        npc.pop('navPlan',None)
+        closest=min(near,key=lambda f:math.hypot(f.x-p[0],f.z-p[2])-f.radius)
+        dx,dz=p[0]-closest.x,p[2]-closest.z
+        if abs(dx)+abs(dz)<.001:dx,dz=-math.sin(npc['yaw']),-math.cos(npc['yaw'])
+    elif any(math.hypot(goal[0]-f.x,goal[2]-f.z)<f.radius+.32 for f in near):
+        return False
+    if now<npc.get('fireRetry',0.):return False
+    # Score directions with circle arithmetic first. Limit expensive live
+    # floor/obstacle probes, never queue a full path search for a brief fire.
+    circles=[(f.x-p[0],f.z-p[2],f.radius)
+             for f in fires if combat.fire_reaches(f,p)]
+    heading=math.atan2(dz,dx)
+    choices=[]
+    for offset in (_ESCAPE_TURNS if goal is None else _DETOUR_TURNS):
+        ux,uz=math.cos(heading+offset),math.sin(heading+offset)
+        if goal is None:
+            # Prefer the last viable heading when two exits are nearly tied.
+            alignment=-ux*math.sin(npc['yaw'])-uz*math.cos(npc['yaw']) if continuing else 0.
+            choices.append((.32*alignment-_fire_exit_distance(ux,uz,circles),ux,uz))
+            continue
+        for x,z,r in circles:
+            t=max(0.,min(reach,ux*x+uz*z))
+            if math.hypot(x-ux*t,z-uz*t)<min(math.hypot(x,z),r+.25)-1e-5:break
+        else:choices.append((-abs(offset),ux,uz))
+    step=min(.18,dt*pace)
+    def clear(q):
+        if (abs(q[1]-p[1])>.301 or max(abs(q[0]),abs(q[2]))>148.5 or
+                world.terrain.water(q[0],q[2])>max(0.,q[1]+.05) or world.blocked(q)):return False
+        for actor in (*world.players.values(),*world.village.npcs):
+            if actor is npc or actor.get('vehicle') or actor.get('medicalInCar') or actor.get('hp',100)<=0:continue
+            a=actor['position']
+            if (abs(a[1]-q[1])<1.1 and math.hypot(a[0]-q[0],a[2]-q[2])<
+                    min(.60,math.hypot(a[0]-p[0],a[2]-p[2]))):return False
+        return True
+    for _,ux,uz in sorted(choices,reverse=True)[:5]:
+        for t in (step*.5,step):
+            x,z=p[0]+t*ux,p[2]+t*uz
+            q=[x,world.village.walk_height(x,z,p[1]),z]
+            if not clear(q):break
+        else:
+            npc.update(position=q,yaw=math.atan2(-ux,-uz),moving=True,navSafe=q[:],
+                       velocity=[(q[i]-p[i])/dt for i in range(3)],navBlocked=0.,navFailures=0)
+            if goal is None:npc.update(stance='sprint',activity='evade')
+            if npc.get('driverCar'):npc.update(roamYaw=npc['yaw'],roamTurnAt=now+4.)
+            return True
+    npc['fireRetry']=now+.2
+    return False
+
 def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     """Bounded detours for village pedestrians. A path is a proposal, never
     permission to ignore live collision, changed floors or moving vehicles."""
@@ -801,6 +911,8 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
         path=plan['path']
         while path and math.hypot(path[0][0]-p[0],path[0][2]-p[2])<.055 and abs(path[0][1]-p[1])<.06:path.pop(0)
         if path:
+            steer=fire_step(world,npc,now,dt,path[0],pace)
+            if steer is not None:return steer
             q=toward(path[0])
             if q is not None:
                 plan['blocked']=0.;return move(q)
@@ -811,6 +923,8 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
         if not route.path or plan['blocked']>=.7:
             npc['navFailures']=npc.get('navFailures',0)+1
             npc['navBlocked']=max(2.,npc.get('navBlocked',0.))
+    steer=fire_step(world,npc,now,dt,goal,pace)
+    if steer is not None:return steer
     q=toward(goal,stop)
     if q is not None:return move(q)
     npc['navBlocked']=npc.get('navBlocked',0.)+dt
@@ -1583,6 +1697,7 @@ class RepairCrew:
                 if j['phase']!='return' and math.dist(j['walked'][-1],p)>.025:j['walked'].append(p[:])
                 return True
             if dist<1e-6:self.fail(n,now);return True
+            if fire_step(w,n,now,dt,goal,fixed=True) is not None:return True
             amount=min(dist,dt*1.35,.10);q=[p[0]+dx*amount/dist,0.,p[2]+dz*amount/dist]
             q[1]=w.village.walk_height(q[0],q[2],p[1])
             mid=[(a+b)/2 for a,b in zip(p,q)];mid[1]=w.village.walk_height(mid[0],mid[2],p[1])

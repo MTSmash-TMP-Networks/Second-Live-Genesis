@@ -12,6 +12,9 @@ MAGAZINES = {'shotgun': (6, .72, 2.), 'launcher': (1, 1.8, 2.5)}
 DAMAGE = {'punch': (16, 0, 0), 'kick': (27, 0, 0), 'shotgun': (55, 2, 2), 'launcher': (130, 4, 4)}
 RADIUS = 5.
 FIRE_LIFETIME = 12.
+# Matches the visible flame phase in BlastFires. Embers and smoke are harmless.
+FIRE_START, FIRE_END = .32, 9.
+FIRE_INTERVAL, FIRE_DAMAGE = .5, 8
 # Arcade reaction amplitude and maximum grounded travel, in world units.
 IMPULSES = {'pistol': (.24,.16), 'm16': (.37,.24), 'rifle': (.65,.52),
             'shotgun': (.76,.67), 'launcher': (1.,2.15)}
@@ -69,6 +72,12 @@ def _sweep(world, actor, direction, travel):
 def apply_impact(world, actor, weapon, direction, damage, now):
     """Use only the resolved server contact and actual damage falloff."""
     actor.pop('_impact',None)
+    if weapon=='fire':
+        seq=actor['hit_seq'] if 'hit_seq' in actor else actor['hitSeq']
+        fields={'hitWeapon':'fire'}
+        if not actor['hp']:fields['fatalHit']=True
+        actor['_impact']=(actor['life'],seq,fields)
+        return
     if not direction or not weapon:
         return
     dead = actor['hp']==0
@@ -150,7 +159,8 @@ def hurt_player(world, target, point, direction, zone, weapon, damage, now, spaw
     """Share the same response for direct attacks, NPCs and delayed blasts."""
     from free_world import FreeWorld
     target.update(hitSeq=target.get('hitSeq',0)+1,hitAt=now,hitZone=zone)
-    FreeWorld.record_avatar_wound(target,point,direction,zone,target['hitSeq'],weapon)
+    if weapon!='fire':
+        FreeWorld.record_avatar_wound(target,point,direction,zone,target['hitSeq'],weapon)
     target['hp']=max(0,target['hp']-damage)
     apply_impact(world,target,weapon,direction,damage,now)
     result=hit_result(target,zone,now)
@@ -163,13 +173,13 @@ def hurt_player(world, target, point, direction, zone, weapon, damage, now, spaw
         world._player_defeats[target['slot']]={
             **{k:target[k] for k in ('nickname','avatar','yaw','stance','life')},
             **hit_fields(target,now),'slot':10000+target['slot'],'position':target['position'][:],
-            'hp':0,'weapon':None,'dead':True,'deadAt':now,'wounds':list(target['wounds'])}
+            'hp':0,'weapon':None,'dead':True,'deadAt':now,'wounds':list(target.get('wounds',()))}
         if target.get('vehicle'):
             key=next((k for k,r in world.players.items() if r is target),None)
             world.traffic.release(key,target,now)
     target.update(hp=100,life=target['life']+1,position=list(spawn),yaw=0.,move_at=now,
                   shield=now+3,seat=None,seat_return=None,hitSeq=0,hitAt=None,hitZone=None,wounds=[])
-    for transient in ('_impact','_push','_pushPending','jumpTime','_walk_budget'):
+    for transient in ('_impact','_push','_pushPending','jumpTime','_walk_budget','_fireUntil'):
         target.pop(transient,None)
     return result
 
@@ -370,7 +380,7 @@ def settle_blasts(world, now):
 
 
 def _residual_fire(world,point,kind,due):
-    """Only real rocket arrivals leave a short-lived, visual-only fire."""
+    """Only real rocket arrivals leave a short-lived fire."""
     from free_world import L
     x,y,z=point
     if max(abs(x),abs(z))>=L['half']-.001 or world.terrain.water(x,z)>0:return
@@ -389,6 +399,111 @@ def _residual_fire(world,point,kind,due):
             return
     world.blast_fire_sequence+=1
     world.blast_fires.append((world.blast_fire_sequence,due,point,ground))
+
+
+class FireArea(NamedTuple):
+    id: int
+    x: float
+    y: float
+    z: float
+    radius: float
+    ground: bool
+
+
+def active_fires(world,now):
+    """Share one bounded hazard list across damage and pedestrian decisions."""
+    sites=getattr(world,'blast_fires',None)
+    if not sites:return ()
+    cached=getattr(world,'_active_fires',None)
+    key=(now,len(sites),sites[-1][0])
+    if cached and cached[0]==key:return cached[1]
+    fires=tuple(FireArea(i,x,y,z,1.55 if ground else .52,ground)
+                for i,due,(x,y,z),ground in sites if due+FIRE_START<=now<due+FIRE_END)
+    world._active_fires=(key,fires)
+    return fires
+
+
+def fire_reaches(fire,position):
+    # Ground flames rise from the crater floor up over the lip. For a flame
+    # on a wall also check for contact at torso height.
+    dy=position[1]-fire.y
+    return (-.65 if fire.ground else -1.60)<=dy<=(1.15 if fire.ground else .85)
+
+
+def fire_exposed(world,fire,position,solids=None):
+    """Short ray from the pedestrian towards the flame, ending at its face."""
+    x,y,z=position
+    source=(x,y+.55,z)
+    delta=(fire.x-x,fire.y+(.45 if fire.ground else 0.)-source[1],fire.z-z)
+    distance=math.hypot(*delta)
+    if distance<=.025:return True
+    ray=[d/distance for d in delta]
+    lo=[a+min(0.,d) for a,d in zip(source,delta)]
+    if solids is None:solids=world.collision_solids()
+    limit=distance-.02
+    return not any(prism_ray(source,ray,p,limit)<limit
+                   for p in nearby_collision_volume(solids,lo,list(map(abs,delta)),.001))
+
+
+def _burn(world,actor,now,npc):
+    # One cooldown per actor even in overlapping fires. Never replay missed
+    # damage after a slow tick, a network burst or a trip through the menu.
+    actor['_fireUntil']=now+FIRE_INTERVAL
+    if npc:
+        world.village.damage_npc(actor,None,FIRE_DAMAGE,now,'fire',weapon='fire')
+    else:
+        from free_world import SPAWN
+        hurt_player(world,actor,None,None,'fire','fire',FIRE_DAMAGE,now,SPAWN)
+
+
+def _protected(actor,now):
+    return (actor['hp']<=0 or actor.get('vehicle') or actor.get('medicalInCar')
+            or now<actor.get('shield',0.) or now<actor.get('_fireUntil',0.))
+
+
+def tick_fires(world,now):
+    sites=getattr(world,'blast_fires',None)
+    if not sites:return
+    if all(now>=s[1]+FIRE_LIFETIME for s in sites):
+        sites.clear();world._active_fires=None
+        return
+    fires=active_fires(world,now)
+    if not fires:return
+    for npc,actors in ((False,world.players.values()),(True,world.village.npcs)):
+        for actor in actors:
+            if _protected(actor,now):continue
+            p=actor['position']
+            for f in fires:
+                dx,dz=p[0]-f.x,p[2]-f.z
+                if (dx*dx+dz*dz<=f.radius*f.radius and fire_reaches(f,p)
+                        and fire_exposed(world,f,p)):
+                    _burn(world,actor,now,npc)
+                    break
+
+
+def burn_on_walk(world,row,now,origin,path,solids):
+    """A delayed walking packet may cross an entire fire between two ticks.
+
+    Only inspect the accepted polyline. A rejected suffix or the straight
+    chord across a validated detour cannot hurt the player.
+    """
+    if _protected(row,now):return
+    fires=active_fires(world,now)
+    if not fires:return
+    a=origin
+    for b in path:
+        dx,dz=b[0]-a[0],b[2]-a[2]
+        length2=dx*dx+dz*dz
+        for f in fires:
+            t=max(0.,min(1.,((f.x-a[0])*dx+(f.z-a[2])*dz)/length2)) if length2 else 1.
+            x,z=a[0]+t*dx,a[2]+t*dz
+            if (x-f.x)**2+(z-f.z)**2>f.radius*f.radius:continue
+            p=[x,a[1]+t*(b[1]-a[1]),z]
+            if fire_reaches(f,p) and fire_exposed(world,f,p,solids):
+                if row['hp']<=FIRE_DAMAGE:row['position']=p
+                _burn(world,row,now,False)
+                return
+        a=b
 
 
 def _surface_point(source, part):

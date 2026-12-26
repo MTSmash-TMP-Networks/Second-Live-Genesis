@@ -7,7 +7,7 @@ from contextlib import closing
 from collections import deque
 from functools import cache
 from village_structure import VillageStructure, prism_ray, prism_overlap, walker_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
-from village_maintenance import pedestrian_step, recover_pedestrian
+from village_maintenance import pedestrian_step, recover_pedestrian, fire_step
 from free_combat import MELEE, melee_pose, apply_impact, hit_fields, hurt_player
 
 TREE_REGROW_SECONDS=24*60*60
@@ -339,6 +339,7 @@ class Village:
             npc['roamTurnAt']=now+8.+(n%5)
         pace=self.walking_pace(npc)
         heading=npc['roamYaw']
+        world=getattr(getattr(self,'event',None),'world',None)
         # Forward movement, local obstacle avoidance, no teleporting or
         # oscillation from alternating failed forward/backward steps.
         for offset in (0.,.75,-.75,1.55,-1.55,2.4,-2.4,math.pi):
@@ -348,6 +349,9 @@ class Village:
             if self.terrain is not None and self.terrain.water(x,z)>max(0.,q[1]+.05):continue
             if any(not r.get('vehicle') and math.hypot(x-r['position'][0],z-r['position'][2])<.65 for r in players.values()):continue
             if blocked(q):continue
+            if getattr(world,'blast_fires',None):
+                goal=[p[0]-math.sin(yaw)*6.,p[1],p[2]-math.cos(yaw)*6.]
+                if fire_step(world,npc,now,dt,goal,pace) is not None:return
             npc.update(position=q,yaw=math.atan2(math.sin(yaw),math.cos(yaw)),roamYaw=yaw,
                        velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True)
             if offset:npc['roamTurnAt']=now+4.
@@ -603,7 +607,7 @@ class Village:
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
         civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt'))
-                   and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
+                   and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('fireEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
         for n in self.npcs:
             mate=by_slot.get(n.get('socialPartner'))
@@ -858,7 +862,7 @@ class Village:
         npc['hp']=0 if critical else max(0,npc['hp']-damage)
         if not unarmed and zone in ('left-leg','right-leg') and zone not in npc['injured_legs']:
             npc['injured_legs'].append(zone)
-        npc['stagger_until']=now+(.43 if weapon=='kick' else .24)
+        if weapon!='fire':npc['stagger_until']=now+(.43 if weapon=='kick' else .24)
         world=getattr(getattr(self,'event',None),'world',None)
         apply_impact(world,npc,weapon,direction,damage,now)
         if not npc['hp']:
@@ -867,6 +871,8 @@ class Village:
             if npc.get('eventRole'):npc['respawn']=math.inf
             elif medical:medical.enqueue(npc,now)
             return True
+        # A burn must not arm a bystander or interrupt escape with a stagger.
+        if weapon=='fire':return False
         # Civilian employees stay unarmed and do not become training opponents.
         if npc.get('staffRole') or npc.get('hospitalRole') or npc.get('driverCar') or npc.get('eventRole') or npc.get('maintenanceRole') or zone=='vehicle':return False
         if npc['target']!=player:npc['next_action']=now+1.0
@@ -917,6 +923,8 @@ class Village:
             corridors=world.traffic.moving_vehicle_corridors()
             for n in self.npcs:
                 if (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
+                    evading.add(n['slot'])
+                elif getattr(world,'blast_fires',None) and fire_step(world,n,now,dt) is not None:
                     evading.add(n['slot'])
         # Audit all live pedestrians, even stationary staff, patients and
         # encounter NPCs whose behaviour bypasses the normal patrol step.

@@ -940,6 +940,8 @@ class MedicalService:
             else:npc.update(medicalState=None,medicalPath=None,medicalBlocked=0.)
             return True
         goal=path[0];dx,dz=goal[0]-p[0],goal[2]-p[2]
+        from village_maintenance import fire_step
+        if fire_step(self.world,npc,now,dt,goal,fixed=True) is not None:return True
         dist=math.hypot(dx,dz);step=min(dist,dt*1.35)
         q=[p[0]+dx/dist*step,0.,p[2]+dz/dist*step]
         q[1]=self.world.village.walk_height(q[0],q[2],p[1])

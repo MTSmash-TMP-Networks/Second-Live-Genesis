@@ -570,6 +570,7 @@ function stepHitMotion(a,now){
 // Compact walk packets and secondary shotgun hits can arrive before
 // clothing marks. Never borrow the direction of a previous wound.
 function hitReaction(p){
+ if(p.hitZone==='fire')return null;
  const last=p.wounds?.at(-1);
  if(last?.id===p.hitSeq||!p.hitDirection)return last;
  const [x,y,z]=p.hitDirection,c=Math.cos(p.yaw),s=Math.sin(p.yaw);
@@ -1272,7 +1273,7 @@ export class FreeWorldView{
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
    if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
    if(ambient)applyHumanPose(g,animationDt,moving,p.slot,player);
-   if(a.hitAt===undefined||a.hitAt<=now)syncAvatarWounds(g,p.wounds,hitAge);
+   if(a.hitAt===undefined||a.hitAt<=now)syncAvatarWounds(g,p.wounds,a.hitZone==='fire'?Infinity:hitAge);
    this.peerShadow(a,distance);
    recordPose(p,poseStart);
   }

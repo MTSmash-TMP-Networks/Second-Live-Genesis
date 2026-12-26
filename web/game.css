@@ -188,6 +188,8 @@ body:has(#phone:not([hidden])) #minimap,body.character-editing #minimap,.xr-play
 .fw-hud-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}.fw-hud-top strong{letter-spacing:.12em;color:var(--sl-amber)}.fw-hud-top span{font-size:10px;color:var(--sl-silver)}
 .fw-health{height:6px;border-radius:5px;background:var(--sl-panel-raised);overflow:hidden}.fw-health>div{width:100%;height:100%;background:var(--sl-success);transition:width .15s}
 #free-hud-detail,#free-hud-size{margin-top:6px;font-variant-numeric:tabular-nums}
+#free-hud.fire-damage #free-hud-detail{color:var(--sl-warning);font-weight:600}
+#free-hud.fire-damage #free-health-bar{background:var(--sl-amber)}
 #phone .free{background:linear-gradient(145deg,var(--sl-icon-red-light),var(--sl-icon-red-dark))}
 #phone #free-tools select,#phone #free-texture-file{display:block;width:100%;padding:9px;border:1px solid #ffffff30;border-radius:8px;background:var(--sl-panel-low);color:var(--sl-text);font:12px system-ui;min-width:0}
 #phone #free-texture-file{font-size:10px;padding:7px}#phone #free-texture-message{overflow-wrap:anywhere}

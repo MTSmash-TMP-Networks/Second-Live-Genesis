@@ -779,7 +779,17 @@ const driveTest=new Function('assert',`
  applyHitCamera(state,[0,0,0],target,first.at+40);assert.notEqual(target[1],0);assert.equal(player.yaw,0);
  applyHitCamera(state,[0,0,0],target,first.at+560);assert.equal(state.cameraImpact,null);
  receivePlayerImpact(state,{...hit,hitSeq:2,hitAge:2});assert.equal(state.cameraImpact,null);
+ const burn={life:1,hitAge:.05,hitWeapon:'fire',hitZone:'fire',hitSeq:3};
+ receivePlayerImpact(state,burn);
+ const until=state.fireDamageUntil;
+ assert.equal(freeMove(state).hitAck,3);assert.equal(state.cameraImpact,null);
+ assert.equal(freeView.localImpact.zone,'fire');assert.equal(freeView.localImpact.wound,undefined);
+ assert.ok(until>performance.now());assert.equal(until,freeView.localImpact.at+1200);
+ receivePlayerImpact(state,{...burn,hitAge:0});
+ receivePlayerImpact(state,{...burn,hitSeq:4,hitAge:2});
+ assert.equal(state.fireDamageUntil,until,'Duplicate or expired burns cannot restart the warning');
  receivePlayerImpact(state,{life:2,hitSeq:0});assert.equal(freeMove(state).hitAck,0);assert.equal(freeView.localImpact,null);
+ assert.equal(state.fireDamageUntil,0);
  `);
 driveTest(assert);
 console.log('Vehicle driving input, braking, focus loss and weapon restoration checks passed');
@@ -830,6 +840,10 @@ const gaugeTest=new Function('assert',getPart('function vehicleFireActive(','fun
  assert.equal(gauge.hidden,false);assert.match($('vehicle-gauge-info').textContent,/Schaufel 50%/);
  freeState.vehicle=null;updateVehicleGauge(null,1201);updateFreeStatus(freeState);
  assert.equal(gauge.hidden,true);assert.equal(flags.size,0);assert.equal(detail.textContent,'83 HP · 4 Punkte');
+ freeState.fireDamageUntil=performance.now()+1200;updateFreeStatus(freeState);
+ assert.equal(detail.textContent,'83 HP · Feuerschaden');assert.ok(flags.has('fire-damage'));
+ freeState.fireDamageUntil=performance.now()-1;updateFreeStatus(freeState);
+ assert.equal(detail.textContent,'83 HP · 4 Punkte');assert.equal(flags.size,0);
  `);
 gaugeTest(assert);
 console.log('Live cockpit, vehicle warnings, external HUD and control fallback verified');

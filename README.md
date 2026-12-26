@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.7 · Asphaltkrater, Reparatureinsätze und Fahrzeugtreffer**
+**V0.16.8 · Feuerschaden, Fluchtwege und Fahrzeugwracks**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -14,6 +14,13 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
+## Neu in 0.16.8
+
+- Wer in die offenen Flammen eines Raketeneinschlags läuft, verliert sofort 8 HP und danach alle 0,5 Sekunden weitere 8 HP. Das gilt auch für den Schützen. Mehrere Feuer an einer Stelle erhöhen den Schaden nicht. Die Anzeige neben den HP meldet kurz „Feuerschaden“.
+- Sobald du die Flammen verlässt, endet der Schaden. Glut und Rauch sind ungefährlich. Der Schutz nach dem Spawnen gilt auch im Feuer. Insassen von Fahrzeugen bleiben vor den Flammen am Boden geschützt.
+- NPCs weichen dem Feuer aus. Wer bereits darin steht, versucht einen freien Weg nach draußen zu finden. An engen Durchgängen warten NPCs, bis sie weitergehen können. Anschließend kehren sie zu ihrem Weg oder Arbeitsplatz zurück.
+- Ein weiterer Treffer mit der Panzerfaust schleudert auch ein ausgebranntes Auto weiter. Das Wrack bleibt zerstört. Der Tank explodiert dabei kein zweites Mal.
+
 ## Neu in 0.16.7
 
 - Wähle die Panzerfaust mit **6** und schieße auf eine freie Stelle der Landstraße. Die Fahrbahn bricht bis zu 60 cm tief auf. Markierungen und Zebrastreifen folgen der Vertiefung. Auf Wiesen sind bis zu 78 cm möglich. Direkt an Gebäuden, festen Vorplätzen und Gehwegen fällt der Krater flacher aus oder bleibt eine Brandspur.
@@ -21,7 +28,7 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 - Nach 45 Sekunden ohne neuen Einschlag am selben Ort kann das Reparaturteam den Auftrag übernehmen. Die beiden Mechaniker fahren zum Schaden und arbeiten am Kraterrand. Halte die Fläche frei, damit sie den Belag wiederherstellen können. Anfahrt und andere Aufträge kosten zusätzliche Zeit.
 - Bis zu 32 Einschläge bleiben über Neustarts erhalten. Am Speicherlimit weicht bevorzugt der älteste freie Einsatzort. Bei einer Reparatur bleiben benachbarte Krater bestehen.
 - Ein Raketentreffer schleudert Autos sofort vom Einschlag weg. Gewicht, Fahrtrichtung, Deckung und Entfernung bestimmen die Bewegung. Eine spätere Fahrzeugexplosion bleibt ein eigenes Ereignis.
-- Nach dem Feuerball brennt die Einschlagstelle noch etwa neun Sekunden. Die Flammen werden kleiner, dann vergehen Glut und Rauch. Nach zwölf Sekunden ist das Feuer ganz aus. Es breitet sich nicht aus und verursacht keinen zusätzlichen Schaden.
+- Nach dem Feuerball brennt die Einschlagstelle noch etwa neun Sekunden. Die Flammen werden kleiner, dann vergehen Glut und Rauch. Nach zwölf Sekunden ist das Feuer ganz aus. Es breitet sich nicht aus.
 
 ## Neu in 0.16.6
 
