@@ -11,7 +11,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
-import {VillageDamageMask,villageWindowSwing,nativeInteriorColliders} from './village_damage.js';
+import {VillageDamageMask,villageWindowSwing,nativeInteriorColliders,villageColliders,villageParts} from './village_damage.js';
 import {freeBlocked,freeGround} from './free_world.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver,serviceWheelRig,advanceServiceWheels} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,hospitalModuleDoorRig,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator,excavatorTracks,advanceExcavatorTracks} from './model_fit.js';
@@ -356,6 +356,31 @@ for(const [key,base] of Object.entries(layout.village)){
   assert.equal(entry.mask.nativeUniforms.villageHasDoor.value,0);
   assert.equal(entry.mask.nativeUniforms.villageInteriorClear.value,0);
   assert.equal(entry.mask.nativeUniforms.villageFacadeClear.value,0);
+  if(!shop){
+   view.buildings.set(row.id,entry);
+   const collapse={...row,hp:0,rooms:[],roomDoors:{},damage:{'-1':4,...Object.fromEntries(villageParts(row).map(p=>[p.index,4]))}};
+   view.set([collapse],[]);view.updateRange({x,z},50);
+   const ruin=entry.ruin.root;
+   assert.ok(!entry.imported.visible&&ruin.visible,'Native house replaced by ruins');
+   assert.ok(!villageColliders(collapse).length&&villageParts(collapse).every(p=>!p.hp),'Only repair targets remain');
+   view.step(10);view.set([collapse],[]);
+   assert.equal(entry.ruin.root,ruin,'Resync cannot replay collapse');
+   assert.equal(ruin.children.length,2,'Only masonry and rubble batches remain');
+   assert.ok(ruin.children.every(m=>m.isInstancedMesh&&m.instanceMatrix.array.every(Number.isFinite)));
+   view.updateRange({x:110,z},20);assert.ok(!ruin.visible&&!entry.imported.visible);
+   view.set([row],[]);view.updateRange({x,z},50);
+   assert.ok(!ruin.parent&&!ruin.children.length&&entry.imported.visible,'Rebuild releases debris');
+   assert.equal(visibleSources(entry.imported),sourceVisible,'Original meshes return');
+   view.buildings.delete(row.id);
+   const late=new VillageView(new THREE.Scene(),{originalOnly:true,deferModels:true});
+   late.assetBank=view.assetBank;
+   late.set([collapse],[]);
+   const plot=late.buildings.get(row.id);
+   assert.ok(!plot.imported&&plot.ruin.root.children.length===2,'Joining a destroyed street cannot remount the house or replay embers');
+   late.set([row],[]);
+   assert.ok(plot.imported&&plot.roomDoorRigs.size===leaves.length&&!plot.ruin,'Rebuild after rejoin restores all door hinges');
+   late.set([],[]);
+  }
   console.log('Original city model:',key,side,'source',fmt([d.x,height,d.z]),'target',fmt(s),'uniform scale',scale.toFixed(3),'native entrance',entrance.usable,entrance.enabled);
   entry.release();entry.mask.dispose();entry.imported.removeFromParent();
  }

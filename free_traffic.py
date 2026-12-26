@@ -1628,8 +1628,10 @@ class Traffic:
             c['contactVelocity']=[vx,vz];c['contactSpin']=spin
         else:
             c.pop('contactVelocity',None);c.pop('contactSpin',None);c['speed']=0.;c['slip']=0.
+            # Service dispatchers can replan from the new pose after a
+            # bump. Do not strand their crew as an abandoned civilian car.
             if (c.get('npc') and not c.get('parked') and c.get('fireAt') is None
-                    and not c.get('driverFlee') and not c.get('maintenanceService')):
+                    and not c.get('driverFlee') and not c.get('maintenanceService') and not c.get('fireDuty')):
                 c.update(npc=False,abandoned=now,passPath=None,passTrail=None)
         if wreck:
             # Repair and loading must right the car where it actually landed.

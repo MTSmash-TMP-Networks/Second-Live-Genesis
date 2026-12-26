@@ -15,6 +15,9 @@ Y=(0,.025,.20,.375,.55,.725,.86,1)
 NX=len(XZ)-1
 NY=len(Y)-1
 DOOR_INDEX=448
+# Negative cell IDs never overlap authored parts. This marks the loss of
+# non-cell geometry (stairs, partitions and the upper floor) in the same save.
+BURNED_OUT=-1
 BUILDING_LAYOUT=json.loads((Path(__file__).parent/'web/engine/building_layout.json').read_text('utf8'))
 
 def load_native_buildings(asset_root):
@@ -853,6 +856,7 @@ def native_support(part,x,z,limit):
 
 def colliders_for(row):
     damage=row.get('damage',{})
+    if damage.get(str(BURNED_OUT))==REMOVED:return
     for face,(bounds,parts) in enumerate(physical_faces(row)):
         if not any(damage.get(str(p['index']),0)>=REMOVED for p in parts):
             yield cut_building_openings({'id':row['id']+':solid:'+str(face),'kind':'building-solid','hp':100,'bounds':bounds},row,face)
@@ -941,7 +945,44 @@ class VillageStructure:
                         db.execute('INSERT INTO village_parts VALUES (?,?,4) ON CONFLICT(building,cell) DO UPDATE SET stage=4',(row['id'],p['index']))
                         row['damage'][str(p['index'])]=4
                 if row['damage'].get(str(DOOR_INDEX),0)>=REMOVED:row['door']['open']=True
+                if row['damage'].get(str(BURNED_OUT))==REMOVED:
+                    # A newer model bank can add furniture to a saved plot.
+                    self._collapse(row,{str(p['index']):REMOVED for p in parts_for(row)})
                 self.refresh(row)
+
+    def _collapse(self,row,damage):
+        # Keep the original bounds and part IDs for repair selection, but no
+        # usable switches or door poses. Replace nested objects so previously
+        # issued snapshots and collision packets remain unchanged.
+        for key in row.get('roomDoors',{}):self.room_doors.pop(key,None)
+        row.update(damage={**damage,str(BURNED_OUT):REMOVED},hp=0,
+                   door={**row['door'],'open':True},rooms=[],roomDoors={},roomLights={},openWindows={})
+
+    def burn_down(self,building_id):
+        row=self.rows[building_id]
+        if row['damage'].get(str(BURNED_OUT))==REMOVED:return []
+        parts=self.by_building[building_id]
+        changed=[p['id'] for p in parts if p['stage']<REMOVED]
+        damage={str(p['index']):REMOVED for p in parts}
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.executemany('INSERT OR REPLACE INTO village_parts VALUES (?,?,?)',
+                           ((building_id,i,REMOVED) for i in [BURNED_OUT,*(p['index'] for p in parts)]))
+            db.execute('DELETE FROM village_open_windows WHERE building=?',(building_id,))
+            db.execute('DELETE FROM village_lights WHERE building=?',(building_id,))
+        self._collapse(row,damage)
+        self.refresh(row)
+        return [self.parts[key] for key in changed]
+
+    def rebuild_colliders(self,building_id):
+        """Check the complete restored footprint before applying a rebuild."""
+        row=self.rows[building_id]
+        restored={**row,'damage':{},'door':door_definition(row),
+                  'roomDoors':{key:poses[0] for key,poses in room_door_poses(row)}}
+        parts=list(colliders_for(restored))
+        door=door_part(restored)
+        if door['hp']>0 and not restored['door']['open']:parts.append(door)
+        return parts
+
     def refresh(self,row):
         key=row['id'];parts=list(parts_for(row))
         self.by_building[key]=parts;self.parts.update((p['id'],p) for p in parts)
@@ -1016,7 +1057,13 @@ class VillageStructure:
         with closing(sqlite3.connect(self.path)) as db,db:
             if whole:db.execute('DELETE FROM village_parts WHERE building=?',(row['id'],))
             else:db.execute('DELETE FROM village_parts WHERE building=? AND cell=?',(row['id'],part['index']))
-        if whole:row['damage'].clear()
+        if whole:
+            if row['damage'].get(str(BURNED_OUT))==REMOVED:
+                doors=dict(room_door_poses(row))
+                self.room_doors.update(doors)
+                row.update(hp=100,door=door_definition(row),rooms=room_layout(row),
+                           roomDoors={key:poses[0] for key,poses in doors.items()})
+            row['damage']={}
         else:row['damage'].pop(str(part['index']),None)
         self.refresh(row)
         return 'Gebaeude wiederaufgebaut' if whole else 'Fensterscheibe repariert' if part.get('windowPane') else 'Gebaeudeteil repariert'

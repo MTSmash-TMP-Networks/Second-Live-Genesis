@@ -667,6 +667,14 @@ const villageRepairRouting=new Function('assert',`
  assert.equal(freeRepairTarget(freeState).id,fence.id);
  await freeEdit('repair');assert.equal(calls[9].id,fence.id);assert.equal(calls[9].whole,undefined);
  fence.hp=100;delete fence.fallSign;assert.equal(freeRepairTarget(freeState),null);
+ picked=damaged;freeState.houseFires=[{id:damaged.building}];
+ assert.equal(freeRepairTarget(freeState).burning,true);
+ await freeEdit('repair');await freeEdit('repair',null,'whole');assert.equal(calls.length,10);
+ freeState.houseFires=[];assert.equal(freeRepairTarget(freeState),damaged);
+ freeState.scenery[0].damage[-1]=4;
+ assert.equal(freeRepairTarget(freeState).collapsed,true);
+ // Touch and ordinary R both invoke the default action without Shift.
+ await freeEdit('repair');assert.equal(calls[10].id,damaged.id);assert.equal(calls[10].whole,true);
  assert.equal(freeState.editing,false);
  })();
  `);await villageRepairRouting(assert);
@@ -720,6 +728,7 @@ const targetDoor=new Function('freeObstacles','freeRay','playerEye','dir','freeN
  s=>s.obstacles,(o,d,rows)=>({id:rows.at(-1)?.id}),()=>[0,1,0],()=>[1,0,0],rows=>rows,{x:0,z:0});
 const leaf='house:native-interior:17';
 assert.equal(targetDoor({scenery:[{roomDoors:{[leaf]:{open:false}}}],obstacles:[{id:leaf}]}).id,leaf);
+assert.equal(targetDoor({scenery:[{damage:{'-1':4},roomDoors:{[leaf]:{open:false}}}],obstacles:[{id:leaf}]}),null);
 const demoDoor={id:'house',door:{bounds:[[1,0,0],[.85,2.4,1.06]]},damage:{}};
 assert.equal(targetDoor({scenery:[demoDoor],obstacles:[]}),demoDoor);
 demoDoor.damage[448]=4;assert.equal(targetDoor({scenery:[demoDoor],obstacles:[]}),null);

@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.14 · Feuerwehr**
+**V0.16.15 · Hausbrände**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,12 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.15
+
+- **Hausbrände** – Ein direkter Raketentreffer setzt eines der vier Wohnhäuser im Dorf in Brand. Das Feuer breitet sich vom Einschlag über die Fassade und das Inventar bis zum Dach aus. Es verletzt Personen in Reichweite. Bewohner unterbrechen ihren Tagesablauf und versuchen, das Haus zu verlassen.
+- **Löscheinsatz** – Die Feuerwehr rückt automatisch aus. Du kannst auch das Löschfahrzeug vor Tor 02 nehmen. Richte es aus höchstens 26 Metern Entfernung auf eine freie Hausseite und halte **F** oder die Touch-Taste **Löschen** gedrückt. Der Wasserwerfer braucht je nach Brandstufe 3 bis 7 Sekunden ununterbrochenen Kontakt. Bereits entstandene Schäden bleiben bestehen.
+- **Einsturz und Wiederaufbau** – Ohne Löscherfolg stürzt das Haus nach rund 110 Sekunden ein. Die Ruine bleibt bis zum Wiederaufbau gespeichert. Bei einem Neustart läuft ein aktiver Brand ab der zuletzt erreichten Stufe weiter. Erst nach Ende des Brandes darf das Reparaturteam anrücken. Du kannst die Ruine auch selbst mit **R** oder **Aufbauen** wiederherstellen, sobald das Grundstück frei ist.
 
 ## Neu in 0.16.14
 

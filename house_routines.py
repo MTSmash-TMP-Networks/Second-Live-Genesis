@@ -264,6 +264,22 @@ class Resident:
         npc['activity'] = None
 
     def step(self, npc, now, dt, hours, near, showers):
+        if not self.building['hp']:
+            if self.state:
+                self.interrupt(npc, now)
+            return False
+        if self.building['id'] in self.world.house_fires:
+            # Leave the chair/bed and retrace the known stairs and corridors.
+            # Do not let a visitor or bedtime schedule draw us back inside.
+            if not self.state:
+                return False
+            if self.destination:
+                self.stop_tv(npc)
+                if npc.get('seat'):
+                    self.world.stand_resident(npc, now, forced=True)
+                self.go(npc, None, now)
+            self.walk(npc, now, dt)
+            return True
         due = timetable(hours, self.index)
         if self.state is None:
             if now < self.retry or not near and not (due and due[0]=='sleep'):

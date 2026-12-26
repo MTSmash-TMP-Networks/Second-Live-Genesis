@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.15
+
+- Ignite one persistent fire per village home on a server-confirmed rocket impact. Spread heat and damage through five stages, interrupt resident routines and synchronize flames, smoke and minimap markers.
+- Route the NPC crew to the village road, keep it assigned after minor bumps and allow either engine to put out a house fire with 3–7 seconds of sustained water. Suppression preserves impact and fire damage.
+- Collapse an unsaved house into a persistent burned plot after 110 seconds. Remove physical and visual floors, fittings, doors and switches. Block repairs during fires and validate the full restored footprint for both the crew and manual rebuilds.
+- Exercise rocket validation, simultaneous fires, restart, evacuation, routes, nozzle occlusion, late joins, rendering and safe repair on both house models.
+
 ## 0.16.14
 
 - Add a walk-in fire station with a furnished dispatch room, automatic entrance, equipment bays, a minimap flame and a taxi destination. Select a free roadside plot without overwriting existing builds.

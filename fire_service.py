@@ -17,6 +17,11 @@ SHAPE={'size':[2.5,3.15,7.15],'base':.12,
 
 
 def targets(world,now):
+    # Route to the street side even when the initial blast was indoors
+    # or hit the rear of a building. The jet can reach any exposed face.
+    for key,fire in getattr(world,'house_fires',{}).items():
+        side=world.village.structure.rows[key]['door']['side']
+        yield key,max(fire['fronts'],key=lambda p:p[0]*side)
     # A mobile burning car remains the same incident after it explodes.
     for car in world.traffic.cars.values():
         blast=car.get('explodedAt')
@@ -44,7 +49,10 @@ def obstruction(origin,target,parts):
 
 
 def extinguish(world,key,now):
-    if isinstance(key,int):
+    if key in getattr(world,'house_fires',{}):
+        from house_fire import extinguish as extinguish_house
+        extinguish_house(world,key,now)
+    elif isinstance(key,int):
         for fire in world.blast_fires:
             if fire[0]==key:
                 world.blast_fires.remove(fire)
@@ -60,14 +68,20 @@ def extinguish(world,key,now):
 
 def spray(world,c,fires,now,dt,parts,*,manual=False):
     origin=nozzle(c)
-    for key,point in sorted(fires.items(),key=lambda item:math.dist(origin,item[1])):
-        if key==c['id'] or math.dist(origin,point)>JET_RANGE:continue
+    houses=getattr(world,'house_fires',{})
+    candidates=((k,p) for k,target in fires.items() if k!=c['id']
+                for p in (houses[k]['fronts'] if k in houses else (target,))
+                if math.dist(origin,p)<=JET_RANGE)
+    for key,point in sorted(candidates,key=lambda item:math.dist(origin,item[1])):
         if manual and abs(wrap(yaw_to(origin,point)-c['yaw']))>math.radians(65):continue
         if obstruction(origin,point,parts)<.998:continue
         if c.get('soaking')!=key:c.update(soaking=key,soakTime=0.)
         c['waterTarget']=point
         c['soakTime']+=min(.1,dt)
-        if c['soakTime']>=.85:
+        # A growing house fire takes progressively longer to put out.
+        # Time counts only while this incident is actually being sprayed.
+        required=3.+houses[key]['stage'] if key in houses else .85
+        if c['soakTime']+1e-8>=required:
             extinguish(world,key,now)
             del fires[key]
             c['soaking']=None
@@ -87,6 +101,7 @@ class FireService:
         self.traffic=traffic
         self.job=None
         self.trail=[]
+        self.home_lane={}
         self.departed=traffic.last
         self.clear_path()
         self.routes={r['id']:r['points'] for r in world.terrain.doc.get('roads',())}
@@ -114,7 +129,7 @@ class FireService:
         self.track=deque(maxlen=24)
         self.backing=False
 
-    def road_path(self,c,goal,returning):
+    def road_path(self,c,goal,returning,house=False):
         # Leave the apron before turning, then stay on the hotel road
         # and its real branches wherever they reach the incident. Dynamic
         # collision probes still check each substep, including edited saves.
@@ -127,7 +142,7 @@ class FireService:
             # Grid planning is only needed when the way back is blocked.
             if abs(z-home[2])<.3 and home[0]<x<0.:return [goal]
             if not self.trail:return []
-            return list(reversed(self.trail))+[goal]
+            return [self.home_lane.get(tuple(p),p) for p in reversed(self.trail)]+[goal]
         if math.dist(c['position'],home)>1.:return []
         if math.dist(goal,home)<26.:
             # Never close the distance to a fire that's already on the apron.
@@ -136,6 +151,20 @@ class FireService:
         # rather than cutting across the police yard or a player building.
         junction=self.routes['hotel-south'][-1]
         link=self.routes['hotel-link'][-1]
+        if house and 'village-south' in self.routes:
+            # The west/east country loops come close to the back walls of
+            # the northern houses, but lead around the entire map. Take the
+            # village approach instead and keep to its right-hand lane.
+            approach=self.routes['village-south'][::-1]
+            road=[junction,*approach,[approach[-1][0],goal[2]]]
+            path=[point(-3.6,home[2]),point(1.55,home[2]-3.6)]
+            for i,(x,z) in enumerate(road):
+                a,b=road[max(i-1,0)],road[min(i+1,len(road)-1)]
+                dx,dz=b[0]-a[0],b[1]-a[1]
+                offset=1.55/(math.hypot(dx,dz) or 1.)
+                path.append(point(x-dz*offset,z+dx*offset))
+                self.home_lane[tuple(path[-1])]=point(x+dz*offset,z-dx*offset)
+            return path
         paths=[[junction], [junction,link]]
         for name,reverse in (('west-country',True),('village-south',True),('east-country',False)):
             branch=self.routes.get(name,[])
@@ -154,6 +183,11 @@ class FireService:
                 not v.get('towed') and abs(v['speed'])<.2]
         for service in (self.traffic.service,self.traffic.medical):
             if service and service.station:parked.append({'bounds':service.bounds()})
+        # A walker can be waiting at a crossing or watching the fire.
+        # Replanning through that same spot would trap the truck there.
+        parked.extend({'bounds':world.body_box(r['position'])}
+                      for r in (*world.players.values(),*world.village.npcs)
+                      if r['hp']>0 and not r.get('vehicle') and not r.get('medicalInCar'))
         grid=RecoveryGrid(world,parts,2.50,7.15,3.15,extra=parked)
         start=c['position']
         if returning:
@@ -193,7 +227,7 @@ class FireService:
             c.update(speed=0.,brake=True)
             return
         if not self.path and not self.detour and self.search is None:
-            self.path=self.road_path(c,goal,returning)
+            self.path=self.road_path(c,goal,returning,self.job in getattr(world,'house_fires',{}))
             self.detour=True
         if not self.path:
             if self.search is None:self.plan(world,c,goal,parts,returning)
@@ -284,6 +318,7 @@ class FireService:
         if c['fireDuty']=='standby' and not fires:return
         if c['fireDuty']=='standby':
             self.trail=[]
+            self.home_lane.clear()
             self.departed=now
             c.update(fireDuty='responding',blueLight=True,siren=True)
         if self.job not in fires:

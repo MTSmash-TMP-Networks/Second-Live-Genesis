@@ -34,6 +34,8 @@ export function villageFaces(row){
  faceCache.set(key,result);return result;
 }
 export const VILLAGE_DOOR_INDEX=448;
+// This reserved cell also removes non-fracturable GLB partitions and stairs.
+export const burnedOut=row=>row.damage?.[-1]===4;
 export function villageDoorPart(row){
  if(!row.door)return null;
  const stage=row.damage?.[VILLAGE_DOOR_INDEX]||0;
@@ -115,7 +117,7 @@ export function villageParts(row){
 }
 export function nativeInteriorColliders(row){
  // Legacy shells and synthetic regression rows need no native-door transform.
- if(!row.fit?.nativeObstacles?.length)return [];
+ if(burnedOut(row)||!row.fit?.nativeObstacles?.length)return [];
  if(!row.door||![-1,1].includes(row.door.side))throw Error('Missing native interior orientation '+row.id);
  const [b,s]=row.bounds,cx=b[0]+s[0]/2,cz=b[2]+s[2]/2,side=row.door.side;
  return (row.fit?.nativeObstacles||[]).map((part,i)=>{
@@ -128,7 +130,7 @@ export function nativeInteriorColliders(row){
  }).filter(Boolean);
 }
 export function nativeWalkColliders(row){
- const p=row.fit?.nativeWalk;if(!p)return [];
+ const p=row.fit?.nativeWalk;if(burnedOut(row)||!p)return [];
  const [b,s]=row.bounds,cx=b[0]+s[0]/2,cz=b[2]+s[2]/2,side=row.door.side;
  const point=(x,z)=>[cx+side*z,cz-side*x];
  const extent=pieces=>{
@@ -211,6 +213,7 @@ export function walkerPrismOverlap(a,s,part){
  return villagePrismOverlap(a,s,part);
 }
 export function villageColliders(row){
+ if(burnedOut(row))return [];
  const parts=villageFaces(row).flatMap((f,i)=>f.parts.some(p=>(row.damage?.[p.index]||0)>=4)?
   f.parts.filter(p=>(row.damage?.[p.index]||0)<4).map(p=>cutBuildingOpenings({...p,id:row.id+':'+p.index,kind:'building-solid',hp:100},row,i)):
   [cutBuildingOpenings({id:row.id+':solid:'+i,kind:'building-solid',hp:100,bounds:f.bounds},row,i)]);
@@ -485,6 +488,7 @@ export function villageMaskAccept(u,p){
 }
 // Mirror the shader's face selection when raycasting a visual surface for a decal.
 export function villageSurfaceIntact(row,point){
+ if(burnedOut(row))return false;
  if(row.door){const [lo,hi]=villageDoorClearance(row);if(new THREE.Box3(lo,hi).containsPoint(point))return false;}
  const [origin,size]=row.bounds,p=point.toArray(),q=p.map((x,j)=>clamp((x-origin[j])/size[j],0,.999999));
  let face;
@@ -546,7 +550,9 @@ export class VillageDamageMask{
  }
  update(row){
   const key=JSON.stringify(row.damage||{});if(key===this.key)return;
-  this.key=key;this.data.fill(0);let changed=false;
+  this.key=key;
+  if(burnedOut(row)){this.cuts.visible=false;return;}
+  this.data.fill(0);let changed=false;
   for(const [face,f] of villageFaces(row).entries()){
    const offset=face*65*4;
    this.data[offset]=f.parts.length;
@@ -603,4 +609,82 @@ export class VillageRubble{
   }
  }
  clear(){for(const e of this.items)e.mesh.removeFromParent();this.items=[];}
+}
+
+// Two static batches per burned plot. Only witnesses of the collapse see the
+// falling timbers and cooling embers. A rejoin gets the identical settled ruin.
+export function burnedPlot(row,falling){
+ const [[x,y,z],[w,h,d]]=row.bounds;
+ let seed=0;
+ for(const ch of row.id)seed=(Math.imul(seed,31)+ch.charCodeAt(0))>>>0;
+ const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+ const root=new THREE.Group(),pose=new THREE.Object3D(),color=new THREE.Color();
+ root.name='Burned foundation '+row.id;root.position.set(x+w/2,y,z+d/2);
+ const boxes=[],stones=[],embers=[],drops=[];
+ function add(batch,rgb,x,y,z,a,b,c,yaw=0,tilt=0,roll=0,drop=0){
+  pose.position.set(x,y,z);pose.scale.set(a,b,c);pose.rotation.set(tilt,yaw,roll,'YXZ');
+  pose.updateMatrix();
+  batch.push({matrix:pose.matrix.clone(),tint:color.setHex(rgb).multiplyScalar(.62+rand()*.65).clone(),drop});
+ }
+ // Soot-stained footprint and interrupted courses of masonry at the corners.
+ add(boxes,0x262221,0,.013,0,w,.04,d);
+ for(const side of [-1,1])for(const axis of [0,1]){
+  const length=axis?d:w,offset=side*((axis?w:d)/2-.17);
+  for(let i=0;i<5;i++)for(let j=0;j<Math.floor(length/.42);j++){
+   const u=(j+.5+(i%2)*.5)*.42-length/2;
+   if(i+.45>5.6*(2*Math.abs(u)/length)**3)continue;
+   add(boxes,rand()>.42?0x645347:0x484441,axis?offset:u,.085+i*.166,axis?u:offset,
+       .40,.156,.29,(axis?Math.PI/2:0)+rand()*.12-.06,0,rand()*.06-.03);
+  }
+ }
+ // Cracked slate sheets slump inward, still attached to scorched rafters.
+ for(const side of [-1,1]){
+  const cx=side*w*.21,cz=-side*d*.18,angle=side*(.35+rand()*.5),slope=.27+rand()*.18;
+  for(let i=-5;i<=5;i++){
+   const u=i*.235,v=(rand()-.5)*.23,depth=1.3+rand()*.85;
+   add(boxes,i%4?0x5c595a:0x3e3024,cx+u*Math.cos(angle)+v*Math.sin(angle),.46-v*slope,cz-u*Math.sin(angle)+v*Math.cos(angle),
+       .238,i%4?.08:.19,depth,angle,slope,rand()*.15,h*.66);
+  }
+ }
+ for(let i=0;i<32;i++){
+  const length=.45+rand()*2.9,roll=rand()*.68-.34;
+  add(boxes,i%5?0x392d25:0x765741,(rand()-.5)*(w-length),.12+Math.abs(roll)*length*.5,(rand()-.5)*(d-length),
+      length,.12,.16,rand()*Math.PI,0,roll,h*(.3+rand()*.55));
+ }
+ for(let i=0;i<300;i++){
+  const u=(rand()-.5)*(w+.65),v=(rand()-.5)*(d+.65);
+  const mound=Math.max(0,1-1.6*Math.hypot(u/w,v/d)),r=.065+rand()**2*(.22+mound*.43);
+  add(stones,[0x312c29,0x514b44,0x73655a,0x403936,0x857a72][i%5],u,r*.34,v,r*1.35,r*.77,r,rand()*6,rand(),rand(),rand()*h*.55);
+  if(i%5===0)add(embers,0xff4711,u,r*1.06,v,r*.37,.016,.018,rand()*6);
+ }
+ function batch(items,geometry,material){
+  const mesh=new THREE.InstancedMesh(geometry,material,items.length);
+  mesh.receiveShadow=true;mesh.userData.noImpact=true;
+  items.forEach(({matrix,tint,drop},i)=>{
+   mesh.setMatrixAt(i,matrix);mesh.setColorAt(i,tint);
+   if(falling&&drop)drops.push({mesh,index:16*i+13,y:matrix.elements[13],drop});
+  });
+  root.add(mesh);
+  return mesh;
+ }
+ batch(boxes,new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({roughness:1,map:cutTexture()}));
+ batch(stones,new THREE.IcosahedronGeometry(1),new THREE.MeshStandardMaterial({roughness:1}));
+ let glow=null,age=0;
+ if(falling)glow=batch(embers,new THREE.BoxGeometry(),new THREE.MeshBasicMaterial({transparent:true,opacity:0,depthWrite:false}));
+ function release(mesh){mesh.removeFromParent();mesh.dispose();mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
+ function step(dt){
+  if(!glow)return;
+  age+=dt;
+  if(drops.length){
+   // Instance matrices are column-major. Only the vertical offset changes.
+   const distance=4.905*age*age;
+   for(const {mesh,index,y,drop} of drops)mesh.instanceMatrix.array[index]=y+Math.max(0,drop-distance);
+   for(const mesh of root.children)if(mesh!==glow)mesh.instanceMatrix.needsUpdate=true;
+   if(distance>=h){drops.length=0;for(const mesh of root.children)mesh.computeBoundingSphere();}
+  }
+  glow.material.opacity=clamp((age-1)*3,0,1)*clamp(1-age/9,0,1)*(.84+.13*Math.sin(age*12));
+  if(age>=9){release(glow);glow=null;}
+ }
+ step(0);
+ return {root,step,dispose(){root.removeFromParent();for(const mesh of [...root.children])release(mesh);}};
 }

@@ -4,7 +4,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import * as THREE from 'three';
 import { DECOR, pillowGeometry, quiltGeometry, hotelDrape, fitDecor, buildRoomDecor } from './room_decor.js';
-import { ShotEffects,BlastMarks,BlastFires } from './shotfx.js';
+import { ShotEffects,BlastMarks,BlastFires,HouseFires } from './shotfx.js';
 import {buildCombatProp,createMeleeView,stepMeleeView,meleePhase} from './combat_visual.js';
 import { HOTEL_LAYOUT, createHotelModel, hotelMaterials, upholsteredGeometry, REFERENCE_TEXTURES } from './hotel_room.js';
 for(const geo of [pillowGeometry(.62,.47,.17),quiltGeometry(1.56,1.62,.65,true),quiltGeometry(1.56,1.62,.65,false),hotelDrape(1.56,2.14,.70,.15,.45,.012,true)]){
@@ -78,6 +78,48 @@ console.log('Three.js geometry, optional furniture replacement, bounded world-sp
  assert.equal(indices(5).length,60);assert.ok(g.instanceCount<=240);
  fires.sync([]);assert.equal(g.instanceCount,0);assert.equal(fires.mesh.visible,false);
  console.log('Shared residual fires follow crater depth, age through embers and smoke, and expire in one bounded batch');
+}
+{
+ let time=0;
+ const scene=new THREE.Scene(),fires=new HouseFires(scene,()=>time),eye={x:4,z:0};
+ const row={id:'building-0-0',age:4,stage:0,point:[4,1,-1],bounds:[[-4,0,-3],[8,7,6]],
+  fronts:[[4.3,2,0],[-4.3,2,0],[0,2,3.3],[0,2,-3.3]]};
+ const buildings=new Map([[row.id,{row:{windows:[{index:581,bounds:[[4,3.72,-1],[.05,1,1]]}]}}]]);
+ const g=fires.mesh.geometry,{centerSize,motion}=g.attributes;
+ const ids=k=>Array.from({length:g.instanceCount},(_,i)=>i).filter(i=>motion.getW(i)===k);
+ assert.ok(fires.sync([row],1,buildings));fires.step(eye);
+ assert.equal(ids(6).length,3);assert.equal(centerSize.getX(ids(6)[0]),4);
+ const initial=fires.sites.get(row.id).roots;
+ assert.ok(fires.sync([{...row,stage:2,age:40}],2,buildings));
+ assert.equal(fires.sites.get(row.id).roots,initial);
+ time+=1800;fires.step(eye);
+ assert.ok(ids(6).some(i=>Math.abs(centerSize.getY(i)-3.72)<.01),'flames climb to original window sills');
+ assert.ok(ids(0).some(i=>centerSize.getY(i)>8),'smoke rises above roof');
+ buildings.get(row.id).row.damage={'581':4};
+ fires.sync([{...row,stage:2,age:42}],2.5,buildings);fires.step(eye);
+ assert.ok(ids(6).every(i=>centerSize.getY(i)<3),'broken sills release their flame onto the upper floor');
+ assert.equal(fires.sync([],1),false,'out-of-order snapshots cannot put the fire out');
+ const full={...row,stage:4,age:95};
+ const late=new HouseFires(new THREE.Scene(),()=>time);
+ late.sync([full],3,buildings);late.step(eye);
+ assert.ok(late.mesh.geometry.instanceCount>g.instanceCount,'late join sees the advanced fire immediately');
+ late.sync([row],4,buildings);late.step(eye);
+ assert.equal(late.sites.get(row.id).stage,0,'new ignition after a missed suppression packet');
+ fires.sync([],4);time+=710;fires.step(eye);
+ assert.ok(g.instanceCount>0);assert.equal(ids(0).length,g.instanceCount,'smoke dissipates after suppression');
+ assert.equal(fires.sync([full],3),false,'stale snapshots cannot rekindle a fire');
+ time+=4000;fires.step(eye);
+ assert.equal(fires.mesh.visible,false);assert.equal(fires.sites.size,0);
+ fires.sync(Array.from({length:5},(_,i)=>({...full,id:'building-'+i})),5);
+ fires.step({x:100,z:0},80);assert.equal(g.instanceCount,0);
+ fires.step(eye);
+ assert.equal(fires.sites.size,4);assert.equal(scene.children.length,1);
+ assert.ok(g.instanceCount>250&&g.instanceCount<=centerSize.count);
+ const all=g.instanceCount,flames=ids(6).length;
+ fires.step(eye,80,.72);
+ assert.ok(g.instanceCount<all*.6);assert.equal(ids(6).length,flames,'mobile retains each flame front');
+ fires.clear();assert.equal(fires.mesh.visible,false);assert.equal(fires.sites.size,0);
+ console.log('House fires grow from impact to windows and roof, then cool in one distance-limited batch');
 }
 {
  let clock=100;
