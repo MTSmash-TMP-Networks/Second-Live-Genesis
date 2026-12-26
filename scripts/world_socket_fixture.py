@@ -210,6 +210,36 @@ def main():
                             c.update(position=[12.,6.,-117.],grounded=False,power=1.)
                             row['position'] = c['position'][:]
                             value = {'slot':row['slot']}
+                    elif op == 'swim_pair':
+                        with world.lock:
+                            for key,x in ((player,201.),(walk_peer,203.)):
+                                row=world.players[key]
+                                row.update(position=[x,world.swim_floor(x,0.),0.],move_at=fire_now)
+                            value={}
+                    elif op == 'custody_pair':
+                        # Stage a roadside arrest on the approach to the
+                        # station. Only the server can change any seat or lock.
+                        with world.lock:
+                            law=world.law
+                            x,_,z=world.police_station['origin']
+                            row=world.players[player]
+                            if command.get('begin'):
+                                law.forget(row,fire_now)
+                                patrol=law.available()[0]
+                                patrol.update(position=[x+24.,.085,z],speed=0.,yaw=1.5708)
+                                row.update(position=[x+25.35,0.,z+2.4],move_at=fire_now)
+                                world.players[walk_peer].update(position=[x+15.,.06,z-2.],move_at=fire_now)
+                                law.report(row,'Körperverletzung',fire_now)
+                                law.assign(law.cases[id(row)],patrol,row)
+                            # Let slower hosts advance this scenario in short
+                            # batches without extending any socket deadlines.
+                            for _ in range(65):
+                                for r in world.players.values():r['seen']=fire_now
+                                state=law.public(row,fire_now) or {}
+                                if state.get('stage',state.get('phase'))==command['stage']:break
+                                fire_now+=.05
+                                world.tick_village(fire_now)
+                            value=law.public(row,fire_now) or {}
                     elif op == 'walk_peer_stop':
                         world.clock = realtime
                         if walk_peer:world.disconnect(walk_peer)

@@ -5,6 +5,7 @@ import unittest
 
 from free_world import FreeWorld, SPAWN, ray_box
 from game_accounts import DEFAULT_AVATAR
+from police_station import cell_route
 from world_capture import CaptureError
 
 
@@ -13,7 +14,7 @@ class PoliceDutyTests(unittest.TestCase):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.now=100.
-        self.w=w=FreeWorld(tmp.name,lambda:self.now)
+        self.w=w=FreeWorld(tmp.name,lambda:self.now,wall=lambda:0.)
         self.addCleanup(w.stop_simulation)
         w._simulation_active=True
         for i,k in enumerate(('driver','witness'),1):
@@ -97,10 +98,46 @@ class PoliceDutyTests(unittest.TestCase):
         self.assertTrue(self.request('update',position=[0,0,0])['corrected'])
         self.assertEqual(before,self.actor['position'])
         self.assertTrue(self.request('walk_sync')['resync'])
-        self.advance(52,True)
-        self.assertLess(math.dist(self.actor['position'],self.w.police_station['origin']),4.)
+        stages=[]
+        origin=self.c['position'][:]
+        previous=self.actor['position'][:]
+        for _ in range(1600):
+            self.advance(1,True)
+            status=self.law.public(self.actor,self.now)
+            stage=status['stage']
+            self.assertLess(math.dist(previous,self.actor['position']),2.8,'no teleport to the station')
+            previous=self.actor['position'][:]
+            if stage not in stages:
+                stages.append(stage)
+                if stage=='boarding':
+                    self.assertLess(math.dist(previous,origin),.12)
+                    self.assertEqual(self.actor['vehicleRole'],'passenger')
+                    self.assertEqual(self.c['passenger'],'driver')
+                    self.assertIn(self.c['custodySide'],(-1,1))
+                    with self.assertRaisesRegex(CaptureError,'Polizeigewahrsam'):self.request('vehicle_exit')
+                if stage=='drive':
+                    packet=self.request('observe')
+                    seat=next(c for c in packet['vehicles'] if c['id']==self.c['id'])
+                    self.assertEqual(seat['passengerSlot'],self.actor['slot'])
+                    self.assertTrue(seat['escortAvatar'])
+                    self.assertNotIn('remaining',status)
+                if stage=='intake':
+                    self.assertIsNone(self.actor['vehicle'])
+                    self.assertNotIn('passenger',self.c)
+                    self.assertGreater(math.dist(origin,self.c['position']),40)
+                    self.assertTrue(any(n.get('patrolOfficer') for n in self.w.village.npcs))
+            if stage=='drive':
+                self.assertEqual(previous,self.c['position'])
+            if stage=='cell':break
+        self.assertEqual(stages,['escort','boarding','drive','arrival','intake','booking','cell'])
+        self.assertLess(math.dist(previous,cell_route(self.w.police_station,0)[-1]),.2)
+        self.assertEqual(self.w.cell_locks,1)
         self.assertFalse(self.w.blocked(self.actor['position']))
-        self.advance(225,True,'released')
+        self.assertEqual(status['remaining'],12)
+        self.advance(200,True)
+        self.assertEqual(self.phase(),'arrest')
+        self.advance(45,True,'released')
+        self.assertEqual(self.w.cell_locks,0)
         self.assertEqual(self.phase(),'released')
         self.assertFalse(self.actor.get('detained'))
         self.assertNotIn('patrolTarget',self.c)
@@ -126,9 +163,42 @@ class PoliceDutyTests(unittest.TestCase):
             self.w.traffic.tick(self.w,self.now)
             if actor.get('detained'):break
         self.assertTrue(actor.get('detained'))
-        self.advance(65)
+        # A visitor is transported too. Leave the first cell to a bystander.
+        self.w.players['witness']['position']=cell_route(self.w.police_station,0)[-1]
+        stages=[]
+        for _ in range(1650):
+            self.advance(1)
+            self.w.traffic.tick(self.w,self.now)
+            if event.actor is None:break
+            stage=self.law.public(actor,self.now)['stage']
+            if stage not in stages:stages.append(stage)
+            if stage=='drive':
+                self.assertNotIn(actor,self.w.village.npcs)
+                self.assertEqual(self.c['custodySlot'],actor['slot'])
+            if stage=='cell':
+                self.assertIn(actor,self.w.village.npcs)
+                self.assertEqual(self.w.cell_locks,2)
+        self.assertEqual(stages,['escort','boarding','drive','arrival','intake','booking','cell'])
+        self.assertEqual(self.w.cell_locks,0)
         self.assertIsNone(event.actor)
         self.assertNotIn(actor,self.w.village.npcs)
+
+    def test_abort_transport_without_ghosts_or_teleport(self):
+        self.actor['position']=self.position(7.)
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        for _ in range(450):
+            self.advance(1)
+            self.w.traffic.tick(self.w,self.now)
+            if self.c.get('custodySide'):break
+        self.assertEqual(self.actor['vehicle'],self.c['id'])
+        self.c['hp']=0
+        self.advance(1)
+        self.assertFalse(self.actor.get('detained'))
+        self.assertFalse(self.actor.get('vehicle'))
+        self.assertLess(math.dist(self.actor['position'],self.c['position']),4)
+        self.assertFalse(self.w.blocked(self.actor['position']))
+        for k in ('patrolPartner','passenger','custodySide','patrolTarget'):
+            self.assertNotIn(k,self.c)
 
     def test_lost_target_and_occupied_patrol(self):
         self.c.update(npc=False,owner='witness',blueLight=True)

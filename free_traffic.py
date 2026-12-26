@@ -983,6 +983,12 @@ class PatrolDrive:
         # Moving vehicles and pedestrians are tested again at each probe.
         obstacles=[{'bounds':car_bounds(v['position'],v['yaw'],v)}
                    for v in traffic.cars.values() if v is not c and not v.get('towed') and abs(v['speed'])<.4]
+        if c.get('custodySide'):
+            # A foot passenger watching the arrival can occupy a grid edge
+            # while the centre of the real approach is still clear.
+            obstacles.extend({'bounds':world.body_box(a['position'])}
+                             for a in (*world.players.values(),*world.village.npcs)
+                             if not a.get('vehicle') and a['hp']>0)
         site=traffic.flow.road_work
         if site:
             r=site['radius']+3.
@@ -990,7 +996,7 @@ class PatrolDrive:
         w,h,l=vehicle_dimensions(c)
         grid=RecoveryGrid(world,parts,w,l,h,extra=obstacles)
         goals=grid.nodes(goal,2)
-        if self.join is not None:goals=goals[:1]
+        if self.join is not None or c.get('custodySide'):goals=goals[:1]
         else:goals=[n for n in goals if math.dist(grid.point(n),goal)>=4.5]
         self.planned=tuple(goal)
         self.search=grid.plan(c['position'],goals)
@@ -1010,7 +1016,7 @@ class PatrolDrive:
             goal=[x,traffic.terrain.height(x,z)+.085,z]
         else:goal=target
         distance=math.hypot(p[0]-goal[0],p[2]-goal[2])
-        room=max(0.,distance-(0. if returning else 6.2))
+        room=max(0.,distance-(0. if returning or c.get('custodySide') else 6.2))
         if not returning and room<.08:
             self.path=[];self.search=None
             c.update(speed=0.,brake=True,steer=0.)
@@ -1024,7 +1030,10 @@ class PatrolDrive:
         if self.path and not returning and math.dist(goal,self.planned)>10.:
             old=yaw_to(p,self.planned)
             if distance<10. or abs(wrap(old-yaw_to(p,goal)))>.44:self.path=[]
-        if self.search or (not self.path and (distance>10. or self.blocked>.65)):
+        # On the last few metres, aim at the actual drop-off instead of
+        # snapping to a grid line. All probes still sweep the moving car.
+        direct_range=15. if c.get('custodySide') else 10.
+        if self.search or (not self.path and (distance>direct_range or self.blocked>.65)):
             if not self.search:self.plan(traffic,world,c,goal,parts)
             self.search.advance(14,time_budget=.0012)
             if self.search.done:
@@ -1226,8 +1235,9 @@ class Traffic:
                          **({k:c[k] for k in ('maintenanceService','maintenancePhase','maintenanceCrew')} if c.get('maintenanceService') else {}),
                          **({'maintenanceDig':c['maintenanceDig']} if c.get('maintenanceDig') else {}),
                          'eventPassenger':c.get('eventPassenger') if owner is None and c.get('eventTaxi') else None,
-                         'passengerSlot':passenger['slot'] if passenger else -640 if crew else -621 if c.get('maintenancePassenger') else -710-int(c['id'].rsplit('-',1)[1]) if c.get('patrolPartner') else None,
-                         'passengerAvatar':passenger['avatar'] if passenger else crew or c.get('maintenancePassenger') or c.get('patrolPartner'),
+                         **({'custodySide':c['custodySide'],'escortAvatar':c.get('patrolPartner')} if c.get('custodySide') else {}),
+                         'passengerSlot':passenger['slot'] if passenger else c['custodySlot'] if c.get('custodyNpc') else -640 if crew else -621 if c.get('maintenancePassenger') else -710-int(c['id'].rsplit('-',1)[1]) if c.get('patrolPartner') else None,
+                         'passengerAvatar':passenger['avatar'] if passenger else c.get('custodyNpc') or crew or c.get('maintenancePassenger') or c.get('patrolPartner'),
                          'taxiAvailable':self.taxi_available(c),
                          'taxiDestination':c.get('taxiDestination') if passenger else None,
                          'taxiWaiting':bool(c.get('taxiWait')),
@@ -2616,6 +2626,10 @@ class Traffic:
             else:self._checked_stop(world,c,step,parts,now)
             return
         route=self.routes[c['route']]
+        if not drive and c.get('custodySide') and target:
+            # Drive all the way onto the station apron. Incident stops keep
+            # a much wider gap, and are allowed to remain on the patrol lane.
+            drive=self._patrol_drives[c['id']]=PatrolDrive()
         if not drive:
             if not target or c.get('passPath'):
                 self.flow.npc_step(world,c,step,parts,now)

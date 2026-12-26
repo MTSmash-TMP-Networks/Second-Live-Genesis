@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.22 · Polizeieinsätze, Hochbau, Straßendienst und Fallschirmsprünge**
+**V0.16.23 · Polizeitransporte, Haftzellen, Schwimmen und Fahrzeugtüren**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -14,10 +14,17 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
+## Neu in 0.16.23
+
+- Nach einer Festnahme begleitet dich ein Polizist zum Streifenwagen. Du steigst hinten ein, fährst zur Wache und gehst unter Begleitung in eine freie Zelle. Auch der bewaffnete Angreifer im Dorf kann so zur Wache gebracht werden. Eine normale Geschwindigkeitskontrolle bleibt eine Verwarnung.
+- Die Wache hat zwei Zellen mit Pritsche, Waschbecken, Toilette und verschiebbarem Gitter. Sobald die Tür verriegelt ist, beginnt der zwölfsekündige Gewahrsam. Danach öffnet sich die Tür und du kannst selbst hinausgehen. Bei einem zerstörten Streifenwagen, einer brennenden Wache oder dauerhaft versperrtem Weg endet der Einsatz vorzeitig.
+- Im Fluss, im Meer und in den beiden Teichen wechselst du mit zunehmender Wassertiefe vom Waten zum Schwimmen. Steuere mit **WASD** oder dem Touch-Stick. Mit **Umschalt** oder Sprint schwimmst du schneller. Ohne Eingabe hältst du dich an der Oberfläche. Die Hände sind beim Schwimmen für die Schwimmzüge frei.
+- Beim Ein- und Aussteigen mit **E** oder der Touch-Aktion schwenkt die passende Autotür auf und schließt sich wieder. Andere Spieler sehen den Wechsel ebenfalls, auch bei einer Taxifahrt oder einem Polizeitransport.
+
 ## Neu in 0.16.22
 
 - Die Streifen messen auf Asphalt und Dorfstraßen bis zu 65 Meter weit. Als Spielregel gilt Tempo 50 mit 5 km/h Toleranz. Bei mehr als 55 km/h über mindestens 0,6 Sekunden und freier Sicht fordert dich eine verfügbare Streife zum Anhalten auf. Halte an und warte auf die Freigabe. Die Kontrolle dauert vier Sekunden, sobald die Polizei nahe genug ist. Beim Losfahren beginnt die Prüfung erneut. Kontrollierte NPC-Fahrer bremsen selbst.
-- Bei bestätigten Gewalttaten und schweren Fahrzeugtreffern verfolgt die Streife den Verursacher. Ein zweiter Polizist steigt aus und nähert sich zu Fuß. Eine Festnahme erfordert Sichtkontakt und Nähe. Halte an und bleib stehen. Der Gewahrsam dauert zwölf Sekunden. Wenn ein Platz auf der Wache frei ist, wirst du dorthin versetzt. Auch der bewaffnete Angreifer im Dorf kann festgenommen werden.
+- Bei bestätigten Gewalttaten und schweren Fahrzeugtreffern verfolgt die Streife den Verursacher. Ein zweiter Polizist steigt aus und nähert sich zu Fuß. Eine Festnahme erfordert Sichtkontakt und Nähe. Halte an und bleib stehen. Auch der bewaffnete Angreifer im Dorf kann festgenommen werden.
 - Die Polizei vergibt Verwarnungen ohne Geldabzug. Die Einsatzanzeige erscheint nur bei Betroffenen. Einsatzakten gelten für die laufende Spielfigur und werden nicht dauerhaft gespeichert.
 - Auf der großen Baustelle arbeiten Jana und Tom am bestehenden Rohbau. Sie holen Material, mauern und verglasen die Südfassade über fünf Geschosse und ergänzen eine Dachplatte. Der Eingang im Erdgeschoss und das Treppenhaus bleiben offen. Die elf abgeschlossenen Bauabschnitte werden einzeln gespeichert.
 - Betonmischer und Mobilkran arbeiten vor dem Gebäude. Die beiden Maschinen gehören zum Baustellenteam. Den Kettenbagger kannst du weiter selbst fahren. Bei Feuer oder einem belegten Montagebereich pausieren die Arbeiten. Die Baustelle benötigt die Originalmodelle aus dem regulären Spielbuild.

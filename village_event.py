@@ -258,7 +258,7 @@ class VillageEvent:
             if (n.get('navBlocked',0.)>3. or n.get('navFailures',0)>=2) and not n.get('navPlan'):
                 self.release_reservation();n['navBlocked']=0.
 
-    def finish(self,now):
+    def leave_car(self,now):
         w=self.world;c=w.traffic.cars.get(self.car_id)
         if c:
             for k in ('eventStop','eventTaxi','eventPassenger','eventDropoffD'):c.pop(k,None)
@@ -275,6 +275,11 @@ class VillageEvent:
                     else:c.update(npc=False,abandoned=now,speed=0.,brake=True)
                 elif c.get('owner') is None and (c['hp']<=0 or c.get('fireAt') is not None):
                     c.update(npc=False,speed=0.,brake=True)
+        self.car_id=None
+
+    def finish(self,now):
+        w=self.world
+        self.leave_car(now)
         if self.actor is not None and self.actor in w.village.npcs:w.village.npcs.remove(self.actor)
         self.actor=None;self.car_id=None;self.target_slot=None;self.phase='idle'
         self.next_at=now+self.rng.uniform(300.,600.)

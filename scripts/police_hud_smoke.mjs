@@ -69,6 +69,12 @@ try{
  assert.deepEqual(await page.evaluate(async()=>{freePoll();await freeState.pending;return calls;}),['observe']);
  await page.evaluate(()=>sample(null,3.8));
  assert.ok(await panel.isVisible(),'discard late observations');
+ for(const [stage,text] of [['escort','Streifenwagen'],['boarding','Rückbank'],['drive','Polizeitransport'],['arrival','Polizeiwache'],['intake','aus'],['booking','Zelle'],['cell','Zelle 2']]){
+  await page.evaluate(stage=>sample({phase:'arrest',stage,cell:2,...(stage==='cell'?{remaining:11.2}:{})},4.5),stage);
+  assert.ok((await panel.innerText()).toLowerCase().includes(text.toLowerCase()),stage);
+  assert.equal(await page.locator('#police-time').textContent(),stage==='cell'?'12 s':'');
+  assert.ok(await page.evaluate(()=>!canPlay()));
+ }
  await page.evaluate(()=>sample({phase:'released'},5));
  assert.ok(await page.evaluate(()=>canPlay()));
  assert.match(await panel.innerText(),/Freigegeben/);

@@ -54,6 +54,7 @@ HOUSE_ACTIVITIES={'bookcase':(18.,'Dorfchronik · Als der See zufror, kamen die 
                   'kitchen':(5.,'Essen wird zubereitet'),
                   'dining':(45.,'Essen steht bereit')}
 GAME_PROPS=frozenset(('pistol','rifle','m16',*combat.MAGAZINES))
+SWIM=L['swim']
 WALK_SPEED_LIMIT=6.4
 WALK_HEIGHT_LIMIT=9.
 WALK_BURST_SECONDS=1.5
@@ -404,6 +405,7 @@ class FreeWorld:
         self.load_blasts()
         self.police_station=choose_police_station(self,occupied)
         self.police_parts=list(police_solids(self.police_station))
+        self.cell_locks=0
         if self.police_station:
             self.terrain.doc['policeStation']=self.police_station
             apron=self.police_parts[0]['bounds']
@@ -853,6 +855,7 @@ class FreeWorld:
         result['groundBlasts']=self.ground_blasts
         result['maintenance']=self.maintenance.snapshot()
         if self.site_work.site:result['constructionWork']=self.site_work.public
+        result['cellLocks']=self.cell_locks
         result['blastFires']=self.blast_fire_snapshot(event_now)
         result['houseFires']=house_fire.snapshot(self,event_now)
         result['buildingRuins']=house_fire.ruins(self)
@@ -872,6 +875,9 @@ class FreeWorld:
         changes={ident:self._hospital_index._by_id[ident] for ident in self._moved_leaves}
         for ident,opened in doors.items():
             if self._scene_key[1][ident]==opened:continue
+            if ident.startswith('police:cellGate:'):
+                changes[ident]=self.police_parts[int(ident.rsplit(':',1)[1])]
+                continue
             if ident in self.village.structure.room_doors:
                 changes[ident]=self.village.structure.room_doors[ident][opened]
                 continue
@@ -909,6 +915,9 @@ class FreeWorld:
         scheduled=getattr(self,'_simulation_active',False)
         doors={r['id']:r['door']['open'] for r in buildings}
         doors.update((key,leaf['open']) for r in buildings for key,leaf in r.get('roomDoors',{}).items())
+        if self.police_station and 'police' not in self.building_ruins:
+            for index,i in enumerate(self.police_station['cells']):
+                doors[self.police_parts[i]['id']]=not self.cell_locks & (1<<index)
         layout=(scheduled,tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
              tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),tuple(sorted(r.get('openWindows',{}).items()))) for r in buildings),
@@ -1491,13 +1500,17 @@ class FreeWorld:
     def prune(self,now):
         for player,row in list(self.players.items()):
             if now-row['seen']>=L['leaseSeconds']:
+                self.law.forget(row,now)
                 self.traffic.release(player,row,now);self.players.pop(player,None)
                 self.drive_buffer.forget(player)
                 self._texture_snapshot_cache.pop(player,None)
     def disconnect(self,player):
         with self.lock:
             row=self.players.get(player)
-            if row:self.traffic.release(player,row,self.clock())
+            if row:
+                now=self.clock()
+                self.law.forget(row,now)
+                self.traffic.release(player,row,now)
             self.players.pop(player,None)
             self.drive_buffer.forget(player)
             self._texture_snapshot_cache.pop(player,None)
@@ -1537,10 +1550,10 @@ class FreeWorld:
             return [{**{k:r[k] for k in ('slot','position','yaw','stance','life')},
                      **combat.melee_pose(r,now),
                      **(combat.hit_fields(r,now) if r.get('hitAt') is not None and now-r['hitAt']<1.5 else {}),
-                     'seat':r.get('seat'),'vehicle':r.get('vehicle'),'parachute':parachute_pose(r),
+                     'seat':r.get('seat'),'vehicle':r.get('vehicle'),'parachute':parachute_pose(r),'swimming':self.swimming(r),
                      'jumpTime':r.get('jumpTime',0.),'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},
-                 **self.peer_hit_fields(r,now),'seat':r.get('seat'),'vehicle':r.get('vehicle'),'parachute':parachute_pose(r),
+                 **self.peer_hit_fields(r,now),'seat':r.get('seat'),'vehicle':r.get('vehicle'),'parachute':parachute_pose(r),'swimming':self.swimming(r),
                  'jumpTime':r.get('jumpTime',0.),'motionTime':r['move_at'],'serverTime':now} for key,r in self.players.items() if key!=player]
 
     def snapshot(self,player,row,revision=-1,corrected=False,notice='',scene_epoch=None):
@@ -1593,6 +1606,7 @@ class FreeWorld:
                                 if row.get('vehicle') and row.get('vehicleRole','driver')=='driver' else None)
         out['aircraft']=self.airfield.snapshot()
         out['parachute']=parachute_pose(row)
+        out['swimming']=self.swimming(row)
         out['vehicles']=self.traffic.snapshot(self.players,event_now)
         out['trafficTime']=self.traffic.simulation_time()
         out['simulationTiming']=getattr(self,'simulation_timing',{})
@@ -1610,6 +1624,7 @@ class FreeWorld:
         out['ambulance']=self.medical.snapshot(event_now)
         out['maintenance']=self.maintenance.snapshot()
         if self.site_work.site:out['constructionWork']=self.site_work.public
+        out['cellLocks']=self.cell_locks
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())+self.player_defeats(self.clock())
         # A client can request a lost index even when its world revision is
@@ -1634,7 +1649,9 @@ class FreeWorld:
             now=self.clock();self.prune(now);self.day.forget(player)
             self.drive_buffer.forget(player)
             first=not self.players
-            if player in self.players:self.traffic.release(player,self.players[player],now)
+            if player in self.players:
+                self.law.forget(self.players[player],now)
+                self.traffic.release(player,self.players[player],now)
             row={'slot':profile['slot'],'nickname':profile['nickname'],'avatar':profile['avatar'],'lease':secrets.token_urlsafe(24),'seen':now,'move_at':now,'edit_at':-100.,'pulse_at':-100.,'position':list(SPAWN),'yaw':0.,'stance':'walk','weapon':None,'seat':None,'seat_return':None,'vehicle':None,'hp':100,'life':1,'score':0,'shield':now+3}
             self.players[player]=row
             self._texture_snapshot_cache.pop(player,None)
@@ -1807,6 +1824,19 @@ class FreeWorld:
         if getattr(self,'airfield',None) and self.airfield.blocks(p,height):return True
         rows=solids if solids is not None else self.collision_solids() if (getattr(self,'_simulation_active',False) or getattr(self,'_simulating',False)) else self.solid_rows()
         return any(walker_overlap(b,s,o) for o in nearby_collision_volume(rows,b,s,.001))
+    def swim_floor(self,x,z):
+        bed=self.terrain.height(x,z)
+        level=self.terrain.water(x,z)
+        return max(bed,level-SWIM['draft']) if level else bed
+
+    def swimming(self,row):
+        # Foot origin shared by camera, collisions and remote avatars. A deck,
+        # seat or a jump above a deep basin must not start a swimming pose.
+        x,y,z=row['position']
+        if y>=0 or row.get('vehicle') or row.get('seat') or row.get('parachute'):return False
+        level=self.terrain.water(x,z)
+        return bool(level and level-y>=SWIM['threshold']-.0001)
+
     def walk_solids(self):
         return self.collision_solids()
 
@@ -1856,7 +1886,8 @@ class FreeWorld:
             # A client cannot walk, jump or equip an item while seated.
             row.update(yaw=math.remainder(yaw,2*math.pi),weapon=None,stance='walk',move_at=now)
             return math.dist(p,row['position'])>.005
-        row['weapon']=weapon
+        afloat=self.swimming(row)
+        row['weapon']=None if afloat else weapon
         if combat.correction_pending(row,data,now):return reject('hit-impulse')
         elapsed=min(WALK_BURST_SECONDS,max(.05,now-row['move_at']));old=row['position']
         budget=row.get('_walk_budget')
@@ -1865,7 +1896,18 @@ class FreeWorld:
         # a scenery reply held the connection/world lock. Accrue allowance on
         # the server clock and spend only accepted travel. Never trust a client
         # timestamp or refresh horizontal tolerance for every packet.
-        rates=(WALK_SPEED_LIMIT,WALK_HEIGHT_LIMIT)
+        # Restrict sustained travel in deep water on the same host clock
+        # and jitter budget as walking. Keep a shore transition free to
+        # include both the last stroke and the first running step.
+        water=self.terrain.water(p[0],p[2]) if p[1]<0 or afloat else 0.
+        afloat_end=bool(water and water-p[1]>=SWIM['threshold']-.0001)
+        if water:
+            floor=max(self.terrain.height(p[0],p[2]),water-SWIM['draft'])
+            if p[1]<floor-.002 or afloat and p[1]>max(old[1],floor)+.002:
+                return reject('swim-height')
+        if afloat_end and stance=='crouch':stance='walk'
+        speed=SWIM['fast']+.1 if afloat and afloat_end else WALK_SPEED_LIMIT
+        rates=(speed,WALK_HEIGHT_LIMIT)
         if (budget and budget['at']==row['move_at'] and budget['life']==row['life']
                 and budget['position']==tuple(old)):
             delta=max(0.,now-budget['at'])
@@ -1888,7 +1930,10 @@ class FreeWorld:
             # Cosmetic phase only. Never grant movement credit or bypass
             # a collision on the basis of an animation supplied by a peer.
             jump=data.get('jumpTime')
-            if position==p and numeric(jump) and -.24<=jump<=.84:row['jumpTime']=round(jump,3)
+            if self.swimming(row):
+                row['weapon']=None
+                if row['stance']=='crouch':row['stance']='walk'
+            elif position==p and numeric(jump) and -.24<=jump<=.84:row['jumpTime']=round(jump,3)
             row['_walk_budget']={'at':now,'life':row['life'],'position':tuple(row['position']),
                                  'remaining':tuple(max(0.,limit-distance) for limit,distance in zip(limits,spent))}
             if getattr(self,'blast_fires',None) or getattr(self,'house_fires',None):
@@ -2297,6 +2342,7 @@ class FreeWorld:
         return notice,shot
 
     def _pulse_target(self,player,row,data,now):
+        need(not self.swimming(row),'Beim Schwimmen sind beide Hände beschäftigt',409)
         weapon=data.get('weapon')
         need(isinstance(weapon,str),'Unbekannte Aktion')
         melee=weapon in combat.MELEE
@@ -2604,6 +2650,7 @@ class FreeWorld:
                 return {'applied':bool(applied),'driveAck':row.get('driveSeq',-1),
                         **self.compact_shot_events(row,data.get('shotCursor'),now)}
             if op in ('leave','abandon'):
+                self.law.forget(row,now)
                 self.traffic.release(player,row,now)
                 self.drive_buffer.forget(player)
                 self._texture_snapshot_cache.pop(player,None)
@@ -2622,7 +2669,7 @@ class FreeWorld:
                 if row.get('vehicle') or row.get('seat') or row.get('parachute'):return {'resync':True}
                 corrected=self.update(row,data,now);row['seen']=now
                 return {'position':row['position'][:],'yaw':row['yaw'],'life':row['life'],'corrected':corrected,
-                        'positionSyncTime':now,'correctionReason':row.get('correctionReason') if corrected else None,
+                        'swimming':self.swimming(row),'positionSyncTime':now,'correctionReason':row.get('correctionReason') if corrected else None,
                         'online':len(self.players),'peers':self.peer_snapshot(player,compact=True),
                         **combat.hit_fields(row,now),
                         **self.compact_shot_events(row,data.get('shotCursor'),now)}

@@ -147,6 +147,8 @@ def collapse(world, key, now):
         service_fire.collapse(world,key,now)
     elif site['kind'] == 'station':
         field = 'fire_parts' if key == 'firehouse' else 'police_parts'
+        # A rebuilt police station always starts with its holding cells open.
+        if key == 'police':world.cell_locks = 0
         setattr(world,field,[p for p in getattr(world,field) if p.get('vehicleSurface')])
     elif site['kind'] == 'construction':
         _construction(world,site,True)

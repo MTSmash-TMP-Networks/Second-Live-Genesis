@@ -3,20 +3,21 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Station coordinates are metres relative to the lobby, with +Z pointing
 // to the road. Keep the legacy browser fallback identical to police_solids.
-export function policeStationSolids(station){
+export function policeStationSolids(station,locks=0){
  if(!station)return [];
  const [x,,z]=station.origin;
- return station.parts.map(([name,u,y,v,w,h,d],i)=>({
-  id:'police:'+name+':'+i,kind:'police-station',hp:100,
-  bounds:[[x+v-d/2,y,z-u-w/2],[d,h,w]],...(name==='apron'?{vehicleSurface:true}:{})
- }));
+ return station.parts.map(([name,u,y,v,w,h,d],i)=>{
+  if(name==='cellGate'&&!(locks&(1<<station.cells.indexOf(i))))u+=Math.sign(u)*station.gateTravel;
+  return {id:'police:'+name+':'+i,kind:'police-station',hp:100,
+   bounds:[[x+v-d/2,y,z-u-w/2],[d,h,w]],...(name==='apron'?{vehicleSurface:true}:{})};
+ });
 }
 
 const navy=0x143457,blue=0x0957ab,metal=0x354858,white=0xe6edf2,oak=0xba8655;
-const titles=['POLIZEI','WACHE  01','EMPFANG','BÜRO  01','BÜRO  02','NOTRUF   110','WARTEBEREICH','LEITSTELLE'];
+const titles=['POLIZEI','WACHE  01','EMPFANG','BÜRO  01','BÜRO  02','NOTRUF   110','WARTEBEREICH','LEITSTELLE','ZELLE  01','ZELLE  02'];
 // One lit sign atlas for the facade, canopy, room signs and reception.
 function signage(planes){
- const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=1024;
+ const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=128*titles.length;
  const ctx=canvas.getContext('2d');
  for(const [i,title] of titles.entries()){
   ctx.save();ctx.translate(0,i*128);
@@ -38,7 +39,7 @@ function signage(planes){
  const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=4;
  const geometry=mergeGeometries(planes.map(([index,x,y,z,w,h,angle=0])=>{
   const g=new THREE.PlaneGeometry(w,h),uv=g.attributes.uv;
-  for(let i=0;i<uv.count;i++)uv.setY(i,1-(index+.98-.96*uv.getY(i))/8);
+  for(let i=0;i<uv.count;i++)uv.setY(i,1-(index+.98-.96*uv.getY(i))/titles.length);
   return g.rotateY(angle).translate(x,y,z);
  }));
  return new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({map:texture,toneMapped:false}));
@@ -47,11 +48,19 @@ function signage(planes){
 // The whole static station is instanced by finish. Interior surfaces use
 // baked directional shading, keeping the town's shader light count fixed.
 function architecture(root,station){
- const shell=[],inside=[],glass=[],lit=[],signs=[],doors=[];
+ const shell=[],inside=[],glass=[],lit=[],signs=[],doors=[],gates=[];
  const frame=(list,x,y,z,w,h,d,c)=>list.push([x,y,z,w,h,d,c]);
  const wall=(...args)=>frame(shell,...args),room=(...args)=>frame(inside,...args);
  const strip=(...args)=>frame(lit,...args),pane=(...args)=>frame(glass,...args);
  const mullion=(x,y,z,w,h,d)=>room(x,y,z,w,h,d,metal);
+ function grille(list,x,y,z,w,h,d){
+  const gaps=Math.ceil(w/.135);
+  for(let i=0;i<=gaps;i++){
+   const post=i===0||i===gaps;
+   frame(list,x+(i/gaps-.5)*(w-.055),y,z,post?.055:.027,h,post?d:.034,post?0x243447:metal);
+  }
+  for(const height of [0,.83,1.96,h-.06])frame(list,x,y+height,z,w,.06,d*.88,0x26374a);
+ }
  function monitor(x,y,z){
   room(x,y,z,.37,.025,.21,metal);room(x,y,z,.06,.22,.05,metal);
   room(x,y+.13,z,.59,.35,.052,0x151f2a);room(x,y+.145,z-.027,.56,.317,.005,0x1b4776);
@@ -103,14 +112,88 @@ function architecture(root,station){
    case 'office':
     piece(navy);
     signs.push([0,0,2.07,z+d/2+.004,3.54,.56]);
-    for(const side of [-1,1])signs.push([side<0?3:4,side*4.5,2.63,.19,1.57,.28]);
+    for(const side of [-1,1]){
+     room(side*4.5,2.46,.12,1.76,1.09,.12,navy);
+     signs.push([side<0?3:4,side*4.5,2.63,.19,1.57,.28]);
+    }
     break;
    case 'screen':case 'partition':
     room(x,y,z,w,1.07,d,0xc0cfd6);
     pane(x,1.13,z,w,2.42,d,0x7bbdd2);
     for(let i=-1;i<=1;i++)mullion(x+i*(w-.075)/2,1.13,z+i*(d-.075)/2,.12,2.42,.12);
     room(x,1.13,z,w+.01,.055,d+.01,metal);
-    if(role==='screen')room(Math.sign(x)*4.5,2.46,.12,1.76,1.09,.12,navy);
+    break;
+   case 'cellWall':
+    piece(0xd0d5d3);
+    room(x,y,z,w+.014,.16,d+.008,metal);room(x,1.22,z,w+.012,.14,d+.008,blue);
+    break;
+   case 'cellHeader':{
+    piece(navy);
+    room(x,y,z,w,.12,d+.12,metal);
+    room(x,y+.13,z,w,.034,d+.04,0xf3bd45);
+    for(const side of [-1,1])signs.push([x<0?8:9,x,2.97,z+side*.104,2.52,.39,side<0?Math.PI:0]);
+    // Inside the cell, a steel air grille and wall-mounted reading light
+    // sit above a continuous painted dado and a scuff-resistant kick plate.
+    const side=Math.sign(x),outer=side*8.75,back=-4.747;
+    for(const [level,height,color] of [[.06,.16,metal],[1.22,.14,blue]]){
+     room(x,level,back,w,height,.025,color);
+     room(outer,level,-2.3,.025,height,4.9,color);
+    }
+    room(x,2.77,back,1.31,.38,.07,metal);
+    for(let i=0;i<6;i++)room(x,2.81+i*.052,back+.04,1.23,.021,.028,0x899daa);
+    room(outer,1.72,-3.04,.18,.27,1.08,metal);
+    strip(outer-side*.097,1.76,-3.04,.025,.18,1.,0xfff6cf);
+    for(let i=-2;i<=2;i++)room(outer-side*.12,1.74,-3.04+i*.19,.027,.23,.016,metal);
+    room(side*5.45,1.05,-.62,.08,.42,.24,metal);
+    for(let i=0;i<5;i++)room(side*5.493,1.29+i*.028,-.62,.01,.01,.15,0x0d1d2c);
+    room(side*5.505,1.13,-.62,.04,.083,.09,0xe29d3f);
+    break;
+   }
+   case 'cellBars':
+    grille(inside,x,y,z,w,h,d);
+    break;
+   case 'cellGate':{
+    const side=Math.sign(x),leaf=new THREE.Group(),slats=[];
+    grille(slats,x,y,z,w,h,d);
+    const latch=x-side*(w/2-.105);
+    frame(slats,latch,1,z,.21,.31,.145,0x26374a);
+    frame(slats,latch,1.06,z+.075,.16,.13,.025,0x8c989d);
+    frame(slats,latch,1.096,z+.089,.025,.053,.012,0x172638);
+    frame(slats,x+side*.26,1.04,z+.04,.05,.32,.052,0xb7c4c9);
+    leaf.name=x<0?'Zellentür 01':'Zellentür 02';
+    gates.push({leaf,slats,side,lamp:lit.length,open:1});
+    strip(latch,2.89,.23,.22,.11,.08,0x56f0b2);
+    leaf.position.x=side*station.gateTravel;
+    root.add(leaf);
+    break;
+   }
+   case 'cellBunk':
+    room(x,.069,z,w+.14,.003,d+.14,0xaab3b7);
+    room(x,.073,z,w,.003,d,0x97a4ab);
+    for(const end of [-1,1])room(x,y,z+.88*end,.81,.31,.09,metal);
+    room(x,y+.29,z,w,.08,d,metal);
+    room(x,y+.37,z,w-.06,.16,d-.06,0xe5e4d7);
+    room(x,y+.53,z-.78,.69,.10,.39,white);
+    room(x,y+.44,z+.32,w-.02,.11,1.34,0x58788e);
+    room(x,y+.53,z-.32,w,.04,.18,0x7797a7);
+    for(let i=0;i<3;i++)room(x,y+.55,z+.61+i*.075,w-.02,.008,.03,0xb6cbd2);
+    break;
+   case 'cellToilet':
+    room(x,.069,z,w,.003,d+.05,0x9caab0);
+    room(x,y,z-.32,w,h,.25,0xbbc5c6);
+    room(x,y,z+.09,.38,.32,.48,white);
+    room(x,y+.29,z+.12,.49,.12,.62,white);
+    room(x,y+.41,z+.12,.32,.008,.43,0x566976);
+    room(x,y+h,z-.32,.11,.02,.055,metal);
+    break;
+   case 'cellBasin':
+    room(x,y,z-.06,.13,.74,.15,metal);
+    room(x,y+.73,z,w,.105,d,0xcacfcf);
+    room(x,y+.835,z+.035,.45,.008,.31,0x77919a);
+    room(x,y+.835,z-.185,.056,.17,.052,metal);
+    room(x,y+.975,z-.106,.056,.043,.19,metal);
+    room(x,1.28,z-.22,.5,.68,.054,metal);
+    room(x,1.31,z-.188,.44,.62,.014,0x93afbb);
     break;
    case 'bench':
     room(x,.46,z,w,.11,.58,metal);
@@ -122,19 +205,19 @@ function architecture(root,station){
     break;
    case 'desk':
     room(x,y+h-.062,z,w,.062,d,oak);
-    for(const side of [-1,1])room(x+side*1.24,y,z,.17,h-.06,.82,metal);
-    room(x+.74,y,z,.56,.65,.76,0xbbc5c6);
-    monitor(x-.35,y+h,z);monitor(x+.29,y+h,z);
+    for(const side of [-1,1])room(x+side*(w/2-.12),y,z,.17,h-.06,d-.06,metal);
+    monitor(x-.31,y+h,z);monitor(x+.31,y+h,z);
     break;
    case 'chair':
     room(x,y,z,.1,.45,.1,metal);room(x,y,z,.64,.06,.12,metal);
     room(x,y+.45,z,w,.14,.56,navy);room(x,y+.58,z-.24,w,.56,.12,navy);
     break;
-   case 'files':case 'lockers':
+   case 'files':case 'lockers':{
     piece(0x697f92);
-    for(let j=-4;j<=4;j++){
-     const cx=x+.58*j;
-     room(cx,.13,z+d/2,.552,h-.13,.035,role==='files'?0xc1cccd:0x36678e);
+    const count=Math.round(w/.58);
+    for(let j=0;j<count;j++){
+     const cx=x+w*((j+.5)/count-.5);
+     room(cx,.13,z+d/2,w/count-.025,h-.13,.035,role==='files'?0xc1cccd:0x36678e);
      if(role==='files'){
       for(let shelf=0;shelf<4;shelf++)room(cx,.5+shelf*.43,z+d/2+.03,.18,.036,.035,metal);
      }else{
@@ -143,6 +226,7 @@ function architecture(root,station){
      }
     }
     break;
+   }
    case 'bollard':
     wall(x,y,z,w,h,d,metal);strip(x,.77,z,w+.005,.05,d+.005,white);break;
    case 'planter':
@@ -204,10 +288,12 @@ function architecture(root,station){
   mesh.castShadow=mesh.receiveShadow=material===solid;
   parent.add(mesh);return mesh;
  }
- const exterior=batch(root,shell,solid);batch(root,inside,furniture);batch(root,glass,lens);batch(root,lit,lamp);
+ const exterior=batch(root,shell,solid);batch(root,inside,furniture);batch(root,glass,lens);
+ const lights=batch(root,lit,lamp);
  for(const {leaf,slats,clear} of doors){batch(leaf,slats,furniture);batch(leaf,clear,lens);}
+ for(const {leaf,slats} of gates)batch(leaf,slats,furniture);
  root.add(signage(signs));
- return {exterior,apronCount,doors,furniture};
+ return {exterior,apronCount,doors,furniture,gates,lights};
 }
 
 function nearDoor(p,x,z){
@@ -224,7 +310,17 @@ export class PoliceStationView{
   root.name='Polizeiwache';root.worldRenderClass='Polizeiwache';
   root.position.set(...station.origin);root.rotation.y=Math.PI/2;
   this.model=architecture(root,station);
-  this.scene.add(root);this.open=0;this.hold=0;this.last=null;
+  this.scene.add(root);this.open=0;this.hold=0;this.last=null;this.locks=0;
+ }
+ syncLocks(mask=0){
+  if(!this.model||mask===this.locks)return;
+  this.locks=mask;
+  const {lights,gates}=this.model;
+  for(const [index,gate] of gates.entries()){
+   gate.locked=!!(mask&(1<<index));
+   lights.setColorAt(gate.lamp,new THREE.Color(gate.locked?0xff5338:0x56f0b2));
+   lights.instanceColor.needsUpdate=true;
+  }
  }
  update(now,player,actors,radius,darkness){
   if(!this.root)return;
@@ -243,6 +339,11 @@ export class PoliceStationView{
   // Open before the leading edge of a sprinting player reaches the sill.
   this.open=now<this.hold?Math.min(1,this.open+dt*3.9):Math.max(0,this.open-dt*1.75);
   for(const {side,leaf} of this.model.doors)leaf.position.x=side*1.21*this.open;
+  for(const gate of this.model.gates){
+   gate.open=gate.locked?Math.max(0,gate.open-dt*2.35):Math.min(1,gate.open+dt*2.35);
+   const ease=gate.open*gate.open*(3-2*gate.open);
+   gate.leaf.position.x=gate.side*this.station.gateTravel*ease;
+  }
  }
  clear(){
   if(!this.root)return;

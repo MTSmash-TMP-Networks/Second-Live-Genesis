@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import math
 
+from police_transport import Transport, available_station
 from town_growth import worker
 from village import face_pedestrian_goal
 from village_maintenance import pedestrian_step
@@ -10,7 +11,6 @@ from village_structure import prism_ray
 LIMIT = 50
 GRACE = 5
 CHECK_TIME = 4.
-CUSTODY = 12.
 
 
 @dataclass
@@ -28,6 +28,7 @@ class Case:
     check_until: float = 0.
     next_exit: float = 0.
     contact: float = 0.
+    transport: Transport = None
 
 
 def distance(a,b):
@@ -55,7 +56,11 @@ class PoliceDuty:
         if not case or row['life']!=case.life:return None
         state=dict(phase=case.phase,reason=case.reason,serious=not case.speed,vehicle=bool(row.get('vehicle')))
         if case.speed:state.update(speed=case.speed,limit=LIMIT)
-        if case.phase in ('checking','arrest','released'):
+        if case.transport:
+            t=case.transport
+            state.update(stage=t.stage,walking=bool(row.get('moving')))
+            if t.stage=='cell':state['cell']=t.cell+1
+        if case.phase in ('checking','released') or state.get('stage')=='cell':
             end=case.check_until if case.phase=='checking' else case.expires
             state['remaining']=max(0,math.ceil(end-now))
         return state
@@ -94,7 +99,7 @@ class PoliceDuty:
         return not any(prism_ray(start,ray,s,length)<length-.1 for s in nearby)
 
     def available(self):
-        return [c for c in self.patrols if operational(c) and not c.get('passPath')
+        return [c for c in self.patrols if operational(c) and not c.get('passPath') and c.get('passenger') is None
                 and not c.get('patrolTarget') and c['id'] not in self.returning]
 
     def radar(self,now):
@@ -156,6 +161,9 @@ class PoliceDuty:
         case.patrol=None
 
     def finish(self,case,now,announce=False):
+        if case.transport:
+            case.transport.cleanup(self.world,case,now)
+            case.transport=None
         self.detach(case,now)
         case.actor.pop('detained',None)
         if announce and case.player is not None:
@@ -163,6 +171,12 @@ class PoliceDuty:
             case.expires=now+3.
         else:
             self.cases.pop(id(case.actor),None)
+
+    def forget(self,row,now):
+        # Drop a reserved seat or unlock immediately, including when the
+        # last player leaves and the simulation goes idle.
+        case=self.cases.get(id(row))
+        if case:self.finish(case,now)
 
     def recall(self,now,dt,evading):
         for key,(n,c,end) in list(self.returning.items()):
@@ -183,6 +197,9 @@ class PoliceDuty:
     def arrest(self,case,now):
         w=self.world
         row=case.actor
+        if not available_station(w):
+            self.finish(case,now,True)
+            return
         if case.player is not None:
             if row.get('seat'):w.stand(row,now,forced=True)
             if row.get('vehicle'):
@@ -196,33 +213,25 @@ class PoliceDuty:
             row.update(weapon=None,stance='walk',move_at=now,vehiclePushed=True)
             row.pop('_walk_budget',None)
         else:
+            event=w.village.event
+            if event.phase=='escape':
+                car=w.traffic.cars.get(event.car_id)
+                if not car:return
+                p=w.traffic.safe_exit(w,car)
+                if p is None:return
+                event.leave_car(now)
+                row.update(position=p,navSafe=p[:],trail=[],motionReset=row.get('motionReset',0)+1)
+                w.village.npcs.append(row)
+            else:event.release_reservation()
+            event.phase='custody'
             row.update(weapon=None,moving=False,activity=None,velocity=[0.,0.,0.])
+        self.stop_car(case,None)
+        row.pop('navPlan',None)
         row['detained']=True
         case.phase='arrest'
-        case.expires=now+CUSTODY
+        case.transport=Transport()
+        case.expires=now+120.
         case.officer.update(dialogue='Sie sind festgenommen.',activity='talk')
-
-    def custody(self,case,now):
-        w=self.world
-        row=case.actor
-        if case.player is None:
-            if now>=case.expires-CUSTODY+3.:
-                w.village.event.finish(now)
-                self.finish(case,now)
-            return
-        if case.patrol and now>=case.expires-CUSTODY+2:
-            station=w.police_station
-            if station and 'police' not in w.building_ruins and 'police' not in w.house_fires:
-                x,_,z=station['origin']
-                for dx,dz in ((2.5,0.),(2.5,2.),(2.5,-2.),(6.6,0.)):
-                    p=[x+dx,w.village.walk_height(x+dx,z+dz),z+dz]
-                    if w.blocked(p) or w.growth.occupied(w.body_box(p)):continue
-                    row.update(position=p,move_at=now,vehiclePushed=True,yaw=-math.pi/2)
-                    break
-            self.detach(case,now)
-        if now>=case.expires:
-            row.update(move_at=now,vehiclePushed=True)
-            self.finish(case,now,True)
 
     def tick(self,now,dt,evading):
         if not self.patrols:return
@@ -237,13 +246,18 @@ class PoliceDuty:
                 self.finish(case,now)
                 continue
             if case.phase=='arrest':
-                self.custody(case,now)
+                c,n=case.patrol,case.officer
+                if ((c and not operational(c)) or (n and (n['hp']<=0 or n.get('medicalState'))) or
+                    (case.transport.stage in ('boarding','drive','arrival') and a.get('vehicle')!=c['id'])):
+                    self.finish(case,now,True)
+                elif not n or n['slot'] not in evading or now>=case.expires:
+                    case.transport.step(self,case,now,dt)
                 continue
             if now>=case.expires:
                 self.finish(case,now)
                 continue
             if case.phase=='released':continue
-            if a.get('parachute') or a.get('vehicleRole')=='pilot':
+            if a.get('parachute') or (case.player is not None and w.swimming(a)) or a.get('vehicleRole')=='pilot':
                 self.detach(case,now)
                 continue
             if case.player is not None:
