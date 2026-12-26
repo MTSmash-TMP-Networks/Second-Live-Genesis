@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import {noiseField} from './street_finish.js';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+import {noiseField,streetMaterial} from './street_finish.js';
 
 // Presentation-only effects. No simulation of real ammunition or ballistics.
 const MAX_EFFECTS=32;
@@ -338,6 +339,7 @@ export class BlastMarks{
   mesh.add(this.rubble);(scene.prepareBlastMarks??=[]).push(this.rubble);
  }
  project(marks,surface){
+  this.marks=marks;
   const n=Math.min(32,marks.length);
   this.mesh.visible=n>0;this.mesh.geometry.setDrawRange(0,n*600);this.rubble.count=0;
   if(!n)return;
@@ -379,6 +381,100 @@ export class BlastMarks{
   this.rubble.instanceMatrix.needsUpdate=this.rubble.instanceColor.needsUpdate=true;
   this.points.needsUpdate=this.tint.needsUpdate=this.uv.needsUpdate=true;
   this.mesh.geometry.computeVertexNormals();
+ }
+}
+
+// One pooled work zone for the workshop crew. All cones share one draw,
+// including their rubber feet and both reflective bands.
+function roadCone(){
+ const parts=[];
+ function add(geometry,hex){
+  const c=new THREE.Color(hex),n=geometry.attributes.position.count;
+  const colors=new THREE.BufferAttribute(new Float32Array(3*n),3);
+  for(let i=0;i<n;i++)colors.setXYZ(i,c.r,c.g,c.b);
+  geometry.setAttribute('color',colors);parts.push(geometry);
+ }
+ add(new THREE.BoxGeometry(.4,.055,.4).translate(0,.026,0),0x212327);
+ const radius=y=>.165-y*.205;
+ let low=0;
+ for(const [high,color] of [[.18,0xff5605],[.29,0xfafbf8],[.42,0xff5605],[.53,0xfafbf8],[.66,0xff5605]]){
+  add(new THREE.CylinderGeometry(radius(high),radius(low),high-low,12,1,true)
+   .translate(0,.053+(low+high)/2,0),color);
+  low=high;
+ }
+ const geometry=mergeGeometries(parts);
+ for(const part of parts)part.dispose();
+ return geometry;
+}
+
+export class RoadWorks{
+ constructor(scene,blasts,surface){
+  this.blasts=blasts;this.surface=surface;
+  this.cones=new THREE.InstancedMesh(roadCone(),new THREE.MeshStandardMaterial({vertexColors:true,roughness:.65}),10);
+  this.fill=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0),streetMaterial(),144);
+  this.cones.name='Werkstatt · Leitkegel';this.fill.name='Werkstatt · Füllmaterial';
+  for(const mesh of [this.cones,this.fill]){
+   mesh.userData.noImpact=mesh.userData.prepareWeather=true;
+   mesh.receiveShadow=true;scene.add(mesh);
+  }
+  this.fill.setColorAt(0,new THREE.Color());
+  this.clear();
+ }
+ clear(){
+  this.cones.visible=this.fill.visible=false;
+  this.cones.count=this.fill.count=0;this.site=null;
+ }
+ sync(job,serial){
+  const site=job?.crater;
+  if(!site||!['planning','walking','waiting','repairing'].includes(job.phase)){
+   if(this.site)this.clear();
+   return;
+  }
+  const {x,z,radius:r,surface}=site;
+  if(!this.site||this.serial!==serial||this.site.x!==x||this.site.z!==z||this.site.radius!==r){
+   this.clear();
+   const marks=this.blasts.marks;
+   const here=([px,pz,radius])=>px===x&&pz===z&&radius===r;
+   if(!marks?.some(here))return;
+   this.site=site;this.serial=serial;
+   const neighbours=marks.filter(m=>!here(m));
+   const free=(u,v,pad)=>Math.max(Math.abs(u),Math.abs(v))<150-pad&&
+    !neighbours.some(([px,pz,radius])=>(px-u)**2+(pz-v)**2<(radius+pad)**2);
+   const obj=new THREE.Object3D(),color=new THREE.Color();
+   for(let i=0;i<10;i++){
+    const a=2*Math.PI*(i+.25)/10,u=x+Math.sin(a)*(r+.65),v=z+Math.cos(a)*(r+.65);
+    if(!free(u,v,.29))continue;
+    obj.position.set(u,this.surface(u,v),v);obj.rotation.y=a;obj.updateMatrix();
+    this.cones.setMatrixAt(this.cones.count++,obj.matrix);
+   }
+   this.cones.visible=this.cones.count>0;
+   // Lay aggregate on the actual crater bed, without altering wheel or
+   // character height. Only the server can lift the completed road.
+   this.grains=0;
+   const capacity=this.fill.instanceMatrix.count;
+   for(let i=0;i<capacity;i++){
+    const a=i*2.39996,d=r*.69*Math.sqrt(i/capacity),u=x+Math.sin(a)*d,v=z+Math.cos(a)*d;
+    const seed=fract(Math.sin(i*9.31)*134.7),size=r*(.06+.033*seed);
+    if(!free(u,v,size))continue;
+    const y=this.surface(u,v);
+    // BlastMarks lifts the centre texture over concave road folds.
+    // Keep loose fill above that layer and embedded in the ground.
+    obj.position.set(u,y+.076,v);
+    obj.rotation.set(-Math.atan2(this.surface(u,v+.1)-y,.1),0,Math.atan2(this.surface(u+.1,v)-y,.1));
+    obj.scale.set(size,.098+seed*.035,size*(.85+.22*seed));obj.updateMatrix();
+    this.fill.setMatrixAt(this.grains,obj.matrix);
+    this.fill.setColorAt(this.grains++,color.setHex(surface==='asphalt'?0xc5c5c5:0xffb473).multiplyScalar(.7+seed*.55));
+   }
+   this.fill.count=this.grains;
+   for(const mesh of [this.cones,this.fill]){
+    mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();
+   }
+   this.fill.instanceColor.needsUpdate=true;
+  }
+  // Progress packets only change a draw count. No per-frame terrain
+  // queries, allocations or geometry uploads during the repair.
+  this.fill.count=Math.floor(this.grains*clamp(job.progress||0));
+  this.fill.visible=this.fill.count>0;
  }
 }
 

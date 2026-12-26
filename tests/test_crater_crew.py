@@ -5,7 +5,7 @@ import unittest
 
 from free_world import FreeWorld, CRATER_QUIET
 from game_accounts import DEFAULT_AVATAR
-from village_maintenance import WORK_SECONDS, FootSnapshotPreparation, navigation_snapshot
+from village_maintenance import WORK_SECONDS, FootSnapshotPreparation, navigation_snapshot, solve_foot_snapshot
 
 
 class CraterCrewTests(unittest.TestCase):
@@ -94,6 +94,88 @@ class CraterCrewTests(unittest.TestCase):
         self.step()
         self.assertEqual(self.van.target['job']['id'],field['id'])
         self.assertFalse(w.crater_clear(road['id']))
+
+    def test_passing_car_allows_dispatch_but_blocks_restoration(self):
+        w=self.world
+        w.blast_ground([38.,0.,66.])
+        w.blast_ground([0.,0.,106.])
+        field,road=w.crater_jobs()
+        self.witness['position']=[42.8,0.,66.]
+        car=w.traffic.cars['car-1']
+        car.update(position=[0.,.085,106.],speed=4.,npc=True,parked=False)
+        self.now+=CRATER_QUIET
+        self.step()
+        self.assertEqual(self.van.target['job']['id'],road['id'])
+        self.assertFalse(w.repair_crater(road['id']))
+        self.assertEqual(w.terrain.height(0.,106.),-.6)
+        car['speed']=0.
+        self.assertFalse(self.crew.ready(self.van.target,self.now,dispatch=True))
+
+    def active_site(self):
+        self.world.blast_ground([0.,0.,106.])
+        self.now+=CRATER_QUIET
+        for _ in range(600):
+            self.step()
+            if self.crew.snapshot()['progress']>.4:return self.crew.snapshot()
+        self.fail(self.crew.snapshot())
+
+    def test_road_patch_pauses_for_player_then_finishes_in_place(self):
+        w=self.world
+        active=self.active_site()
+        self.assertEqual(active['crater'],dict(x=0.,z=106.,radius=3.65,surface='asphalt'))
+        self.assertEqual(w.window_snapshot()['maintenance'],w.snapshot('witness',self.witness)['maintenance'])
+        self.witness['position']=[0.,-.6,106.]
+        for _ in range(36):self.step()
+        paused=self.crew.snapshot()
+        self.assertEqual(paused['phase'],'waiting')
+        self.assertEqual(paused['progress'],active['progress'])
+        self.assertEqual(w.terrain.height(0.,106.),-.6)
+        self.witness['position']=[90.,0.,90.]
+        for _ in range(20):self.step()
+        self.assertFalse(w.ground_blasts['marks'])
+        self.assertNotIn('crater',self.crew.snapshot())
+        self.assertEqual(w.terrain.height(0.,106.),0.)
+        self.assertIsNone(self.crew.road_work(self.now+6.))
+
+    def test_new_impact_invalidates_active_road_patch(self):
+        w=self.world
+        self.active_site()
+        w.blast_ground([0.,w.terrain.height(0.,106.),106.])
+        self.step()
+        self.assertNotIn('crater',self.crew.snapshot())
+        self.assertEqual(self.crew.snapshot()['progress'],0.)
+        self.assertTrue(all(j['ready']>self.now for j in w.crater_jobs()))
+        self.assertLess(w.terrain.height(0.,106.),0.)
+
+    def test_worker_rejoins_the_same_job_after_dodging_a_car(self):
+        active=self.active_site()
+        lead=self.van.members[0]
+        lead.update(activity='evade',vehicleEvadeUntil=self.now+.45)
+        for _ in range(4):self.step()
+        self.assertEqual(self.crew.snapshot()['phase'],'waiting')
+        self.assertEqual(self.crew.snapshot()['part'],active['part'])
+        for _ in range(26):self.step()
+        self.assertEqual(self.world.terrain.height(0.,106.),0.)
+        self.assertFalse(self.world.ground_blasts['marks'])
+
+    def test_both_worker_snapshots_can_walk_off_the_raised_station_aprons(self):
+        w=self.world
+        for apron in (w.village.police_apron,w.village.fire_apron):
+            (x,y,z),(width,height,depth)=apron
+            start=[x+width-1.,y+height,z+2.]
+            opts=dict(destination=[x+width+1.,0.,z+2.],exact=True)
+            static,parked=navigation_snapshot(w,start,opts)
+            prep=FootSnapshotPreparation(w,start,opts)
+            for _ in range(100):
+                w._tick_count+=1
+                prep.advance()
+                if prep.done:break
+            self.assertTrue(prep.done)
+            for snapshot in (static,prep.value):
+                path=solve_foot_snapshot((snapshot,parked),start,opts)['path']
+                self.assertTrue(path)
+                self.assertEqual(path[-1],opts['destination'])
+                self.assertEqual(path[0][1],start[1])
 
     def test_foot_navigation_refreshes_after_impact_and_restoration(self):
         w=self.world

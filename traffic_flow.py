@@ -56,6 +56,7 @@ def arm_for(point,arms):
 class TrafficFlow:
     def __init__(self,traffic,doc):
         self.traffic=traffic;self.junctions=[];self.routes=[[] for _ in traffic.routes]
+        self.road_work=None
         self.local_cache={};self.local_revision=None;self.next_plan=traffic.last
         for index,(x,z) in enumerate(doc.get('roadJunctions',[])):
             arms=[]
@@ -171,6 +172,8 @@ class TrafficFlow:
                  for i,a in enumerate(j['arms'])]} for j in self.junctions]
     def begin_tick(self,world):
         self.local_cache.clear();self.local_revision=world.revision
+        crew=getattr(world,'maintenance',None)
+        self.road_work=crew.road_work(self.traffic.last) if crew else None
         # Traffic AI planning is background work, not vehicle integration.
         # Share a finite probe budget across the entire real-time world tick.
         self._pass_probe_budget=12
@@ -328,10 +331,37 @@ class TrafficFlow:
         if retreat:c.update(passPath=retreat,passRetreat=True,passBlocked=0.)
         return True
 
+    def work_limit(self,c,step,yaw,reverse=False):
+        """Stop approaching NPC traffic clear of the crew and the crater.
+
+        A vehicle inside the work area when the crew arrives has to leave
+        first. Keep player controls and the physical collision model intact.
+        """
+        from free_traffic import vehicle_dimensions
+        site=self.road_work
+        x,_,z=c['position']
+        dx,dz=site['x']-x,site['z']-z
+        if abs(dx)>42. or abs(dz)>42.:return None
+        fx,fz=-math.sin(yaw),-math.cos(yaw)
+        if reverse:fx,fz=-fx,-fz
+        width,_,length=vehicle_dimensions(c)
+        # Leave room to approach the cones on foot even when the van is
+        # parked behind the queue. Include the longest corner of the car.
+        stop=site['radius']+3.5+math.hypot(width,length)/2
+        if fx*dx+fz*dz<=0. or abs(fz*dx-fx*dz)>stop:return None
+        room=math.hypot(dx,dz)-stop
+        if room<-.25:return None
+        room=max(0.,room)
+        return min(math.sqrt(8.*self.traffic.adhesion*room),room/max(.001,step))
+
     def pass_step(self,world,c,step,parts,now=None):
         path=c.get('passPath')
         if not path or isinstance(path,TaxiApproach):return False
         d,q,yaw,reverse=path[0];p=c['position'];distance=gap(p,q)
+        cap=self.work_limit(c,step,yaw,reverse) if self.road_work else None
+        if cap is not None and cap*step<min(.025,distance):
+            c.update(speed=0.,brake=True)
+            return True
 
         if distance<.025:
             from vehicle_dynamics import suspension_step,save_body,restore_body
@@ -347,6 +377,7 @@ class TrafficFlow:
                 c.pop('passPath',None);c.pop('passTrail',None);c.pop('taxiDeparture',None);c['indicator']=0
             return True
         v=min(distance,(2.3 if reverse else 4.5)*self.traffic.travel_pace*step)
+        if cap is not None:v=min(v,cap*step)
         next_p=[p[i]+(q[i]-p[i])*v/distance for i in range(3)]
         from vehicle_dynamics import suspension_step,save_body,restore_body
         before=save_body(c)
@@ -411,6 +442,10 @@ class TrafficFlow:
         taxi_hold=c.get('taxiWait') or now<c.get('taxiHailUntil',0.)
         if burning or c.get('driverFlee') or c.get('eventStop') or taxi_hold:target=0.
         desired,gate=self.limit(c,target,step,now);target=desired
+        work_cap=self.work_limit(c,step,yaw) if self.road_work else None
+        if work_cap is not None:
+            target=min(target,work_cap)
+            gate=work_cap if gate is None else min(gate,work_cap)
         drop=taxi_drop if taxi_drop is not None else c.get('eventDropoffD')
         if drop is not None:
             remaining=(drop-c['d'])%route.length if taxi_drop is not None else max(0.,signed_distance(route,c['d'],drop))
@@ -424,7 +459,7 @@ class TrafficFlow:
             gate=stop_cap if gate is None else min(gate,stop_cap)
         if target>0.:target=self.follow_speed(c,target)
         # Detect a traffic obstruction early, not only after touching it.
-        if not access and not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
+        if work_cap is None and not access and not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
             if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
         pending=getattr(self,'_pass_plan',None)
         if pending and pending['car'] is c:target=0.

@@ -30,7 +30,7 @@ L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
 SIZES=tuple(L['sizes'])
 SPAWN=L['spawn']
-CRATER_QUIET=45.
+CRATER_QUIET=15.  # Allow the 12 s impact fire to die down before dispatch.
 MAX_GROUND_BLASTS=32
 # Session-local appliance switches and brief, shared household activities.
 # The client sends a target, never a duration, action type or health value.
@@ -555,15 +555,22 @@ class FreeWorld:
     def _blast_surface(self,x,z):
         return 'asphalt' if self.traffic.tire_surfaces.at(x,z) in ('street','asphalt') else 'grass'
 
-    def crater_jobs(self):
-        for ident,(mark,_,ready) in self._blasts.items():
-            x,z,r,depth,surface=mark
-            yield {'id':ident,'x':x,'z':z,'radius':r,'surface':surface,'ready':ready}
+    def crater_job(self,ident):
+        site=self._blasts.get(ident)
+        if not site:return None
+        (x,z,r,depth,surface),_,ready=site
+        return {'id':ident,'x':x,'z':z,'radius':r,'surface':surface,'depth':depth,'ready':ready}
 
-    def crater_clear(self,ident):
+    def crater_jobs(self):
+        for ident in self._blasts:
+            yield self.crater_job(ident)
+
+    def crater_clear(self,ident,*,dispatch=False):
         site=self._blasts.get(ident)
         if not site:return False
         x,z,r,_,_=site[0]
+        if any(math.hypot(f.x-x,f.z-z)<=r+f.radius and combat.fire_reaches(f,[x,self.terrain.height(x,z),z])
+               for f in combat.active_fires(self,self.clock())):return False
         # Check the whole vehicle, including a bumper already over the lip.
         # Avoid live mesh work for distant vehicles.
         def overlaps(bounds):
@@ -572,6 +579,11 @@ class FreeWorld:
         from free_traffic import car_bounds
         for c in self.traffic.cars.values():
             if c.get('towed'):continue
+            # A passing NPC will have cleared the road by the time the crew
+            # arrives. Never waive the live check while actually working.
+            if dispatch and (c is self.maintenance.transport.car or
+                    (c.get('npc') and c.get('owner') is None and not c.get('parked')
+                     and c.get('hp',0)>0 and abs(c.get('speed',0.))>1.)):continue
             p=c['position']
             if abs(x-p[0])<r+10 and abs(z-p[2])<r+10 and overlaps(car_bounds(p,c['yaw'],c)):return False
         if any(not getattr(s,'manualCar',None) and overlaps(s.bounds()) for s in self.service_damage.services()):return False
@@ -825,6 +837,7 @@ class FreeWorld:
                 blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
         result['terrainEdits']=list(self.earth_edits.items())
         result['groundBlasts']=self.ground_blasts
+        result['maintenance']=self.maintenance.snapshot()
         result['blastFires']=self.blast_fire_snapshot(event_now)
         result['houseFires']=house_fire.snapshot(self,event_now)
         result['buildingRuins']=house_fire.ruins(self)

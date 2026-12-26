@@ -744,6 +744,7 @@ function applyRoomPreview(result){
  }
  if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
+ freeView.roadWorks?.sync(result.maintenance,freeView.blastSerial);
  freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
  if(result.blastFires)s.incidents=result.blastFires;
  if(freeView.houseFires?.sync(result.houseFires,result.trafficTime,freeView.village.buildings,freeView.village.constructionRow))s.houseFires=result.houseFires;
@@ -1665,6 +1666,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   else freeView.setTerrain(s.terrain,result.terrainVisual);
  }
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
+ freeView.roadWorks?.sync(result.maintenance,freeView.blastSerial);
  freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
  if(result.blastFires)s.incidents=result.blastFires;
  if(freeView.houseFires?.sync(result.houseFires,result.trafficTime,freeView.village.buildings,freeView.village.constructionRow))s.houseFires=result.houseFires;
@@ -1796,6 +1798,7 @@ function prepareWorldView(snapshot,needs){
  freeView.setVegetationObstacles(obstacles,snapshot.villageRoads||[]);freeView.setWeatherObstacles([]);
  worldPreparation.terrainKey=JSON.stringify(snapshot.terrain);worldPreparation.earthKey=JSON.stringify(snapshot.terrainEdits||[]);
  freeView.setTerrain(snapshot.terrain,snapshot.terrainVisual);freeView.updateEarth(snapshot.terrainEdits||[],snapshot.groundBlasts);
+ freeView.roadWorks?.sync(snapshot.maintenance,freeView.blastSerial);
  const now=performance.now();
  freeView.traffic.sync(snapshot.vehicles||[],[],snapshot.trafficTime,now);freeView.traffic.signals.sync(snapshot.trafficSignals||[]);freeView.village.roads.setDamage(snapshot.streetFurniture||{});
  if(needs.service.some(k=>['fuel','workshop','tow-truck'].includes(k))||freeView.traffic.service.station)freeView.traffic.service.sync(snapshot.serviceStation,snapshot.towTruck,snapshot.trafficTime,now);

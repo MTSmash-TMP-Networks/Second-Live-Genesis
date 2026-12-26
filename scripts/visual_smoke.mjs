@@ -4,7 +4,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import * as THREE from 'three';
 import { DECOR, pillowGeometry, quiltGeometry, hotelDrape, fitDecor, buildRoomDecor } from './room_decor.js';
-import { ShotEffects,BlastMarks,BlastFires,HouseFires } from './shotfx.js';
+import { ShotEffects,BlastMarks,BlastFires,HouseFires,RoadWorks } from './shotfx.js';
 import {buildCombatProp,createMeleeView,stepMeleeView,meleePhase} from './combat_visual.js';
 import { HOTEL_LAYOUT, createHotelModel, hotelMaterials, upholsteredGeometry, REFERENCE_TEXTURES } from './hotel_room.js';
 for(const geo of [pillowGeometry(.62,.47,.17),quiltGeometry(1.56,1.62,.65,true),quiltGeometry(1.56,1.62,.65,false),hotelDrape(1.56,2.14,.70,.15,.45,.012,true)]){
@@ -3396,6 +3396,47 @@ console.log('Fatal wound pools respect pose, surface, water, lifetime and the pr
  view.updateEarth([],{serial:3,marks:[],vertices:[]});assert.equal(blastMarks.mesh.visible,false);
 }
 console.log('Shared craters, grounded marks, stale packet rejection and terrain restoration verified');
+
+{
+ const scene=new THREE.Scene(),marks=new BlastMarks(scene),matrix=new THREE.Matrix4();
+ let samples=0;
+ const surface=(x,z)=>{samples++;return .08+.03*z-.6*Math.max(0,1-(x*x+z*z)/13);};
+ const works=new RoadWorks(scene,marks,surface);
+ const crater={x:0,z:0,radius:3.65,surface:'asphalt'},job={phase:'walking',crater,progress:0};
+ const first=[0,0,3.65,60,'asphalt'];
+ marks.project([first],surface);
+ works.sync(job,1);
+ assert.equal(works.cones.count,10);
+ assert.equal(works.fill.visible,false);
+ const version=works.cones.instanceMatrix.version,reads=samples;
+ for(const progress of [.05,.4,.9])works.sync({...job,phase:'repairing',progress},1);
+ assert.equal(samples,reads,'Progress must not trigger terrain projections');
+ assert.equal(works.cones.instanceMatrix.version,version);
+ assert.equal(works.fill.count,Math.floor(.9*works.fill.instanceMatrix.count));
+ works.fill.getMatrixAt(0,matrix);
+ assert.ok(matrix.elements[13]<-.4,'Aggregate follows the crater bed until the server restores it');
+ const paused=works.fill.count;
+ works.sync({...job,phase:'waiting',progress:.9},1);
+ assert.equal(works.fill.count,paused,'Waiting for traffic preserves completed work');
+ works.sync({...job,phase:'waiting'},1);
+ assert.equal(works.cones.visible,true);assert.equal(works.fill.visible,false);
+ marks.project([first,[4,0,3.65,60,'asphalt']],surface);
+ works.sync({...job,phase:'repairing',progress:.98},2);
+ assert.ok(works.cones.count>0&&works.cones.count<10);
+ for(const mesh of [works.cones,works.fill])for(let i=0;i<mesh.count;i++){
+  mesh.getMatrixAt(i,matrix);
+  const [x,y,z]=matrix.elements.slice(12,15);
+  assert.ok(Math.hypot(x-4,z)>3.65,'Adjacent open crater stays clear');
+  if(mesh===works.cones)assert.ok(Math.abs(y-surface(x,z))<1e-5);
+ }
+ marks.project([],surface);
+ works.sync(job,3);assert.ok(!works.cones.visible&&!works.fill.visible,'Restored road clears stale work orders');
+ marks.project([[148,0,3.65,60,'asphalt']],surface);
+ works.sync({...job,crater:{...crater,x:148}},4);
+ assert.ok(works.cones.count>0&&works.cones.count<10,'No equipment outside the map');
+ works.sync(null,4);assert.ok(!works.cones.visible&&!works.fill.visible);
+}
+console.log('Pooled roadwork cones, progress, overlapping craters and cleanup verified');
 
 // Check every independent pavement layer. Include a junction, a tiled
 // country road, a trail and a late-loading village crossing.
