@@ -40,7 +40,7 @@ export class WorldSocketClient{
    timer=setTimeout(()=>{if(!settled){failed();finish(false);}},1500);
    socket.onopen=()=>{
     if(this.socket!==socket||this.generation!==generation){finish(false);return;}
-    try{socket.send(JSON.stringify({protocol:1,token:headers['X-SecondLive-Token']||'',gzip:typeof DecompressionStream!=='undefined'}));}
+    try{socket.send(JSON.stringify({protocol:1,token:headers['X-SecondLive-Token']||'',trailDeltas:true,gzip:typeof DecompressionStream!=='undefined'}));}
     catch{failed();}
    };
    socket.onerror=failed;

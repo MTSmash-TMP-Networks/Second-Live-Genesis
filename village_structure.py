@@ -190,6 +190,12 @@ def load_native_buildings(asset_root):
                 names.add(name)
                 if len(bounds)!=2 or any(len(v)!=3 for v in bounds) or not all(finite(v) and abs(v)<=60 for v in bounds[0]) or not all(finite(v) and .011<=v<=60 for v in bounds[1]):
                     raise ValueError('Invalid native obstacle dimensions: '+key)
+                if 'hinge' in item:
+                    hinge=item['hinge']
+                    if (not name.endswith('_Leaf') or not isinstance(hinge,list) or len(hinge)!=2 or
+                            any(not finite(v) or not bounds[0][i]-.05<=v<=bounds[0][i]+bounds[1][i]+.05
+                                for i,v in zip((0,2),hinge))):
+                        raise ValueError('Invalid room door hinge: '+key)
             furniture=spec.get('furniture',[])
             if not isinstance(furniture,list) or len(furniture)>32:raise ValueError('Invalid native furniture list: '+key)
             seen=set()
@@ -553,6 +559,9 @@ def interior_layout(row):
     theme='home' if row['kind']=='house' else 'market' if row['label']=='MARKT' else 'cafe'
     result=[]
     if row.get('fit',{}).get('nativeOnly'):
+        if row['kind']=='house' and row['fit'].get('nativeWalk') and not row['fit'].get('furniture'):
+            from house_furnishings import furnish_house
+            return furnish_house(row,interior_box)
         b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2
         for item in row['fit'].get('furniture',[]):
             x,y,z=item['center'];w,h,depth=item['size']
@@ -674,16 +683,54 @@ def parts_for(row):
     yield from furniture_parts(row)
     yield from window_parts(row)
 
+def interior_box(row,bounds):
+    b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2;side=row['door']['side']
+    lo,sz=bounds;x,y,z=(lo[j]+sz[j]/2 for j in range(3))
+    center=[cx+side*z,b[1]+y,cz-side*x];size=[sz[2],sz[1],sz[0]]
+    return [[v-w/2 for v,w in zip(center,size)],size]
+
+def room_door_poses(row):
+    """Precompute the two immutable states of each original partition leaf."""
+    if row['kind']!='house':return
+    obstacles=row.get('fit',{}).get('nativeObstacles',[])
+    by_name={p['node']:p for p in obstacles}
+    for i,part in enumerate(obstacles):
+        if not part['node'].endswith('_Leaf'):continue
+        b,s=part['bounds']
+        hinge=part.get('hinge')
+        if hinge is None:
+            # Existing banks describe the same two kits without hinge origins.
+            # Their handles sit at the free end. The stop is 3 mm beyond
+            # the leaf edge and the hinge pin is offset by half its thickness.
+            lever=by_name.get(part['node'][:-5]+'_Lever')
+            if not lever:continue
+            axis=0 if s[0]>s[2] else 2
+            sign=1 if lever['bounds'][0][axis]>b[axis]+s[axis]/2 else -1
+            hinge=[b[j]+s[j]/2 for j in (0,2)]
+            hinge[axis//2]-=sign*(s[axis]/2+.003)
+            hinge[1-axis//2]+=sign*(.018 if axis==0 else -.018)
+        # Both authored kits swing clockwise by 90 degrees about local Y.
+        # Rotate before transforming the house into street coordinates.
+        x,z=hinge
+        opened=[[x+z-b[2]-s[2],b[1],z+b[0]-x],[s[2],s[1],s[0]]]
+        key=row['id']+':native-interior:'+str(i)
+        common={'id':key,'building':row['id'],'kind':'building-solid','nativeInterior':True,
+                'node':part['node'],'hp':100}
+        yield key,({**common,'bounds':interior_box(row,part['bounds']),'open':False,'doorLeaf':True},
+                   {**common,'bounds':interior_box(row,opened),'open':True})
+
 def native_interior_colliders(row):
     if not row.get('fit',{}).get('nativeObstacles'):return
     if row.get('door',{}).get('side') not in (-1,1):raise ValueError('Missing native interior orientation '+row['id'])
-    b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2;side=row['door']['side']
+    doors=row.get('roomDoors',{})
     for i,part in enumerate(row.get('fit',{}).get('nativeObstacles',[])):
-        lo,sz=part['bounds'];x,y,z=(lo[j]+sz[j]/2 for j in range(3))
-        center=[cx+side*z,b[1]+y,cz-side*x];size=[sz[2],sz[1],sz[0]]
-        yield {'id':row['id']+':native-interior:'+str(i),'building':row['id'],'kind':'building-solid',
-               'nativeInterior':True,'node':part['node'],'hp':100,
-               'bounds':[[v-w/2 for v,w in zip(center,size)],size]}
+        key=row['id']+':native-interior:'+str(i)
+        if key in doors:
+            yield doors[key]
+        elif not (doors and part['node'].endswith('_Lever')):
+            # The measured leaf already includes its child lever.
+            yield {'id':key,'building':row['id'],'kind':'building-solid',
+                   'nativeInterior':True,'node':part['node'],'hp':100,'bounds':interior_box(row,part['bounds'])}
 
 def native_walk_colliders(row):
     """Stair treads and real upper slab footprint, in either street orientation."""
@@ -858,7 +905,7 @@ def prism_ray(origin,direction,part,limit):
 class VillageStructure:
     def __init__(self,path,rows,blocks=()):
         self.path=path;self.rows={r['id']:r for r in rows if r['kind']!='tree'}
-        self.parts={};self.by_building={};self.colliders={}
+        self.parts={};self.by_building={};self.colliders={};self.room_doors={}
         with closing(sqlite3.connect(path)) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS village_parts (building TEXT NOT NULL, cell INTEGER NOT NULL, stage INTEGER NOT NULL CHECK(stage BETWEEN 1 AND 4), PRIMARY KEY(building,cell))')
             db.execute('CREATE TABLE IF NOT EXISTS village_lights (building TEXT NOT NULL, room INTEGER NOT NULL, PRIMARY KEY(building,room))')
@@ -866,6 +913,10 @@ class VillageStructure:
             for row in self.rows.values():
                 row['damage']={str(i):s for i,s in db.execute('SELECT cell,stage FROM village_parts WHERE building=?',(row['id'],))}
                 row['door']=door_definition(row)
+                doors=dict(room_door_poses(row))
+                if doors:
+                    self.room_doors.update(doors)
+                    row['roomDoors']={key:poses[0] for key,poses in doors.items()}
                 row['windows']=window_layout(row)
                 valid_windows={p['index'] for p in row['windows']}
                 row['openWindows']={str(i):True for (i,) in db.execute('SELECT pane FROM village_open_windows WHERE building=?',(row['id'],)) if i in valid_windows}
@@ -887,6 +938,13 @@ class VillageStructure:
         key=row['id'];parts=list(parts_for(row))
         self.by_building[key]=parts;self.parts.update((p['id'],p) for p in parts)
         self.colliders[key]=list(colliders_for(row))
+    def pose_room_door(self,key,opened):
+        # Leave older snapshots and the spatial index untouched. The new
+        # collider list also invalidates the house's cached walking cells.
+        leaf=self.room_doors[key][opened]
+        building=leaf['building'];row=self.rows[building]
+        row['roomDoors']={**row['roomDoors'],key:leaf}
+        self.colliders[building]=[leaf if p['id']==key else p for p in self.colliders[building]]
     def solids(self):
         for rows in self.colliders.values():yield from rows
         for row in self.rows.values():

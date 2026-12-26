@@ -64,6 +64,11 @@ export class RainShelter{
  invalidate(){this.tags.fill(0);}
  set(rows){
   this.bins.clear();this.invalidate();
+  // bindSceneIndex already checked the packet against this exact row order.
+  // Door movement changes only a few rows. Build shelter columns on demand
+  // instead of re-binning the whole map on every new scene epoch.
+  this.indexed=rows?.spatial?.cellSize===8&&rows.spatial.count===rows.length&&rows.spatial.cells?rows:null;
+  if(this.indexed)return;
   for(const row of rows||[]){
    // Fixed tree slots can be reactivated after regrowth. The ray test
    // itself skips inactive slots and always reads the current health.
@@ -74,15 +79,42 @@ export class RainShelter{
    }
   }
  }
+ columnHeight(x,z){
+  const ix=Math.floor(x/8),iz=Math.floor(z/8),key=ix*1024+iz;
+  let column=this.bins.get(key);
+  if(!column){
+   column=[];
+   for(const index of this.indexed.spatial.cells[ix+':'+iz]||[]){
+    const row=this.indexed[index],[p,s]=this.bounds(row),top=p[1]+s[1];
+    if(top>=.20)column.push({row,top,x0:p[0],x1:p[0]+s[0],z0:p[2],z1:p[2]+s[2]});
+   }
+   column.sort((a,b)=>b.top-a.top);
+   this.bins.set(key,column);
+  }
+  // Once a roof has been hit, lower floors cannot change the result.
+  // A bounding box is only a rejection test for measured/rotated shapes.
+  let height=0;
+  for(const {row,top,x0,x1,z0,z1} of column){
+   if(top+.001<height)break;
+   if(row.collisionInactive||(row.hp??100)<=0||x<x0-.001||x>x1+.001||z<z0-.001||z>z1+.001)continue;
+   if(!row.poly&&!row.pieces){
+    if(top<=36&&x>=x0&&x<=x1&&z>=z0&&z<=z1)height=Math.max(height,36-(36-top));
+   }else{
+    const hit=this.ray([x,36,z],[0,-1,0],[row],36);
+    if(hit)height=Math.max(height,36-hit.dist);
+   }
+  }
+  return height;
+ }
  height(x,z,exact=false){
   const ix=Math.floor(x*2),iz=Math.floor(z*2);
   const slot=(ix&127)*128+(iz&127),key=(ix+512)*1024+iz+512;
   if(!exact){x=ix/2+.25;z=iz/2+.25;}
   if(Math.abs(x)>this.half||Math.abs(z)>this.half)return 0;
   if(!exact&&this.tags[slot]===key)return this.heights[slot];
-  const rows=this.bins.get(Math.floor(x/6)*1024+Math.floor(z/6));
+  const rows=!this.indexed&&this.bins.get(Math.floor(x/6)*1024+Math.floor(z/6));
   const hit=rows?.length?this.ray([x,36,z],[0,-1,0],rows,36):null;
-  const h=hit?Math.max(0,36-hit.dist):0;
+  const h=this.indexed?this.columnHeight(x,z):hit?Math.max(0,36-hit.dist):0;
   if(!exact){this.tags[slot]=key;this.heights[slot]=h;}
   return h;
  }

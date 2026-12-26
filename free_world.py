@@ -562,6 +562,9 @@ class FreeWorld:
         changes={ident:self._hospital_index._by_id[ident] for ident in self._moved_leaves}
         for ident,opened in doors.items():
             if self._scene_key[1][ident]==opened:continue
+            if ident in self.village.structure.room_doors:
+                changes[ident]=self.village.structure.room_doors[ident][opened]
+                continue
             part=door_part(self.village.structure.rows[ident])
             if opened or part['hp']<=0:
                 part={'id':part['id'],'bounds':part['bounds'],'hp':0,'collisionInactive':True}
@@ -595,6 +598,7 @@ class FreeWorld:
         buildings=self.village.structure.rows.values()
         scheduled=getattr(self,'_simulation_active',False)
         doors={r['id']:r['door']['open'] for r in buildings}
+        doors.update((key,leaf['open']) for r in buildings for key,leaf in r.get('roomDoors',{}).items())
         layout=(scheduled,tuple((b['id'],b['hp']>0,tuple(map(tuple,block_bounds(b)))) for b in blocks),
              tuple((r['id'],tuple(map(tuple,r['bounds']))) for r in trees),
              tuple((r['id'],tuple(sorted(r.get('damage',{}).items())),tuple(sorted(r.get('openWindows',{}).items()))) for r in buildings),
@@ -1256,7 +1260,7 @@ class FreeWorld:
         need(not any(p.get('seat',{}).get('id')==key for p in self.players.values() if p.get('seat')),'Stuhl ist besetzt',409)
         seat=chair_pose(part);position=seat['position'];old=row['position']
         need(distance_to_box([old[0],old[1]+1.4,old[2]],*part['bounds'])<=2.5 and abs(old[1]-position[1])<=.22,'Stuhl ausser Reichweite',409)
-        need(self.village.walk_height(position[0],position[2])>=position[1]-.005,'Stuhl hat keinen sicheren Boden',409)
+        need(self.village.walk_height(position[0],position[2],position[1])>=position[1]-.005,'Stuhl hat keinen sicheren Boden',409)
         need(self.seat_path_clear(row,old,position,key),'Sitzplatz nicht frei erreichbar',409)
         row.update(seat=seat,seat_return={'position':old[:],'yaw':row['yaw']},position=position[:],
                    yaw=seat['yaw'],stance='walk',weapon=None,move_at=now)
@@ -1271,10 +1275,10 @@ class FreeWorld:
             for i in range(16):
                 angle=i*math.pi/8
                 px=x+radius*math.cos(angle);pz=z+radius*math.sin(angle)
-                ground=self.village.walk_height(px,pz)
+                ground=self.village.walk_height(px,pz,y)
                 if abs(ground-y)<=.22:candidates.append([px,ground,pz])
         place=next((p for p in candidates if abs(p[1]-y)<=.22 and self.seat_space_clear(row,p) and
-                    self.village.walk_height(p[0],p[2])>=p[1]-.005 and self.seat_path_clear(row,origin,p,key)),None)
+                    self.village.walk_height(p[0],p[2],y)>=p[1]-.005 and self.seat_path_clear(row,origin,p,key)),None)
         if place is None:
             need(forced,'Kein freier Platz zum Aufstehen',409)
             # Destroyed support must never trap a player inside invalid geometry.
@@ -1286,7 +1290,7 @@ class FreeWorld:
             seat=row.get('seat')
             if not seat:continue
             p=self.village.structure.parts.get(seat['id']);x,y,z=seat['position']
-            if not p or p['hp']<=0 or self.village.walk_height(x,z)<y-.005:
+            if not p or p['hp']<=0 or self.village.walk_height(x,z,y)<y-.005:
                 self.stand(row,now,True)
     def blocked(self,p,height=1.6,solids=None):
         if abs(p[0])>L['half']-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
@@ -1535,6 +1539,17 @@ class FreeWorld:
         key=data.get('id')
         if isinstance(key,str) and key.startswith('hospital-module:'):
             return self.medical.toggle_interior_door(row,key,now)
+        if isinstance(key,str) and key in self.village.structure.room_doors:
+            owner=self.village.structure.room_doors[key][0]['building']
+            leaf=self.village.structure.rows[owner]['roomDoors'][key]
+            need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+            eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+            need(abs(row['position'][1]-leaf['bounds'][0][1])<=.55,'Bitte auf der richtigen Etage zur Tuer gehen')
+            need(distance_to_box(eye,*leaf['bounds'])<=3.2,'Tuer ausser Reichweite')
+            opened=not leaf['open']
+            need(self.village.set_room_door(key,opened,now,self.players,self.solid_rows,self.body_box),'Tuerdurchgang blockiert',409)
+            self.revision+=1;row['edit_at']=now
+            return 'Zimmertuer geoeffnet' if opened else 'Zimmertuer geschlossen'
         site=self.village.construction
         if site and isinstance(key,str) and key in (site['id'],site['id']+':upper') and site.get('door'):
             which='upper' if key.endswith(':upper') else 'lower'

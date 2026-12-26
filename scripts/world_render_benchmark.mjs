@@ -24,6 +24,7 @@ from village_structure import load_native_buildings
 with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(sys.stderr):
     world=FreeWorld(tmp,lambda:100.,native_buildings=load_native_buildings(Path(sys.argv[1])),wall=lambda:float(sys.argv[2]))
     state=world.window_snapshot()
+    state['sceneCollision']=world.scene_packet()
     state.update(spawn=SPAWN,yaw=0,dayPhase=.5,weatherTime=world.day.wall())
     world.stop_simulation()
 json.dump(state,sys.stdout,separators=(',',':'),allow_nan=False)
@@ -57,6 +58,10 @@ try{
   v.traffic.syncParking(parking);
   if(!v.traffic.parking)throw Error('Missing workshop taxi bay in renderer');
   v.village.set(snap.scenery,snap.villageRoads);v.setVegetationObstacles(snap.scenery.concat(snap.hospital,snap.serviceStation,parking),snap.villageRoads);
+  const obstacles=snap.blocks.concat(snap.scenery.filter(r=>r.kind==='tree'),snap.sceneCollision.buildings);
+  if(obstacles.length!==snap.sceneCollision.count)throw Error('Weather collision grid out of sync');
+  obstacles.spatial=snap.sceneCollision;
+  v.setWeatherObstacles(obstacles);
   const models=v.village.loadModels();
   v.traffic.signals.sync(snap.trafficSignals);v.traffic.service.sync(snap.serviceStation,snap.towTruck,snap.trafficTime,performance.now());
   v.traffic.medical.sync(snap.hospital,snap.ambulance,snap.trafficTime,performance.now());

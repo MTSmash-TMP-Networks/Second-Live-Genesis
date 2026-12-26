@@ -11,7 +11,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
-import {VillageDamageMask,villageWindowSwing} from './village_damage.js';
+import {VillageDamageMask,villageWindowSwing,nativeInteriorColliders} from './village_damage.js';
 import {freeBlocked,freeGround} from './free_world.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,hospitalModuleDoorRig,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
@@ -251,6 +251,9 @@ for(const [key,base] of Object.entries(layout.village)){
    bounds:[[side===1?x-s[0]:x,0,z-s[2]/2],s],damage:{},
    door:{side,front:x,z:doorZ,width:w,height:dh,floor,open:!!entrance.openOnly,usable:entrance.usable,enabled:entrance.enabled,bounds:[[side===1?x-s[0]*.085:x,0,doorZ-w/2],[s[0]*.085,dh,w]]}};
   const [base,dims]=row.bounds,cx=base[0]+dims[0]/2,cz=base[2]+dims[2]/2;
+  const leaves=nativeInteriorColliders(row).filter(p=>p.node.endsWith('_Leaf'));
+  if(fit.nativeWalk)assert.equal(leaves.length,8,key+' should have eight interactive room doors');
+  if(leaves.length)row.roomDoors=Object.fromEntries(leaves.map(p=>[p.id,{...p,open:false}]));
   row.windows=(fit.windows||[]).map(p=>{const [lo,sz]=p.bounds,[x,y,z]=lo.map((v,i)=>v+sz[i]/2),size=[sz[2],sz[1],sz[0]],center=[cx+side*z,base[1]+y,cz-side*x],face=Math.abs(p.face)===2?(side*p.face>0?3:2):(-side*p.face>0?5:4);return {...p,face,bounds:[center.map((v,i)=>v-size[i]/2),size]};});row.openWindows={};
   const entry={row,key,fallback:view.fallbackBuilding(row),mask:new VillageDamageMask(row)};
   entry.release=entry.mask.attach(entry.fallback);
@@ -297,11 +300,39 @@ for(const [key,base] of Object.entries(layout.village)){
   };
   assert.ok(trace(0,.8),key+' closed installed door must obstruct passage');
   poseNativeDoors(entry.nativeDoors,true);entry.imported.updateWorldMatrix(true,true);
+  if(fit.nativeWalk)for(const dz of [-.24,0,.24])for(let i=-65;i<=15;i++){
+   // Probe the installed vestibule from the wood floor across the sill.
+   // A negative hit would be hidden under the original terrain.
+   const offset=i*.02;
+   ray.set(new THREE.Vector3(actualX+side*offset,floor+.16,doorZ+dz),new THREE.Vector3(0,-1,0));
+   ray.near=0;ray.far=.24;
+   const hit=ray.intersectObjects(meshes,false)[0];
+   assert.ok(hit&&hit.point.y<=floor+.01&&hit.point.y>=(offset<-.10?floor-.01:.05),
+    key+' unwalkable entry surface '+side+'/'+dz+'/'+offset+' height '+hit?.point.y);
+  }
   for(const dz of [-.25,0,.25])for(const y of [.22,.80,1.52])
    assert.ok(!trace(dz,y),key+' installed open doorway is obstructed at '+side+'/'+dz+'/'+y);
   poseNativeDoors(entry.nativeDoors,false);entry.imported.updateWorldMatrix(true,true);
   for(const [m,v] of materials)m.side=v;
   assert.equal(visibleSources(entry.imported),sourceVisible,key+' hidden native geometry');
+  if(leaves.length){
+   view.buildings.set(row.id,entry);
+   const checkPose=({node,id,bounds:[b,s]},open)=>{
+    const leaf=entry.imported.getObjectByName(node),[x,z]=fit.nativeObstacles.find(o=>o.node===node).hinge;
+    const actual=visibleModelBounds(leaf),pivot=new THREE.Vector3(cx+side*z,0,cz-side*x);
+    const expected=new THREE.Box3().setFromArray([...b,...b.map((v,i)=>v+s[i])]);
+    if(open)expected.applyMatrix4(new THREE.Matrix4().makeTranslation(pivot)
+     .multiply(new THREE.Matrix4().makeRotationY(-Math.PI/2)).multiply(new THREE.Matrix4().makeTranslation(pivot.clone().negate())));
+    assert.ok(actual.min.distanceTo(expected.min)<.002&&actual.max.distanceTo(expected.max)<.002,id+' door pose and handle');
+   };
+   for(const p of leaves){checkPose(p,false);row.roomDoors[p.id].open=true;}
+   view.updateDoor(entry);view.step(1);entry.imported.updateWorldMatrix(true,true);
+   for(const p of leaves){checkPose(p,true);row.roomDoors[p.id].open=false;}
+   view.updateDoor(entry);view.step(1);entry.imported.updateWorldMatrix(true,true);
+   for(const p of leaves)checkPose(p,false);
+   assert.ok(!nativeInteriorColliders(row).some(p=>p.node.endsWith('_Lever')),'No stale handle collision');
+   view.buildings.delete(row.id);
+  }
   if(fit.windows?.length){
    const pane=fit.windows[0],other=fit.windows[1],node=entry.imported.getObjectByName(pane.node),neighbour=entry.imported.getObjectByName(other.node);
    assert.ok(node?.isMesh&&neighbour?.isMesh&&node.visible&&neighbour.visible);

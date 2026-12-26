@@ -7,6 +7,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_DOOR_INDEX} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
+import {fitHouseEntrance} from './house_finish.js';
 import {terrainHeight} from './free_terrain.js';
 import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNativeDoors,poseNativeDoors,applyNativeAperture,nativeDoorName,prepareModernVillageKit} from './model_fit.js';
 
@@ -303,6 +304,11 @@ export class VillageView{
   const p=entry.doorPivot,d=entry.row.door;if(!d)return;
   if(entry.nativeOnly){
     entry.nativeDoorOpen=!!d.open;entry.nativeDoorDestroyed=(entry.row.damage?.[VILLAGE_DOOR_INDEX]||0)>=4;
+    for(const [id,pivot] of entry.roomDoorRigs||[]){
+     const target=entry.row.roomDoors[id].open?-Math.PI/2:0;
+     if(pivot.rotation.y!==target)(entry.movingDoors??=new Map()).set(pivot,target);
+     else entry.movingDoors?.delete(pivot);
+    }
     for(const pane of entry.row.fit?.windows||[]){const node=entry.imported?.getObjectByName(pane.node);if(node)node.visible=(entry.row.damage?.[pane.index]||0)<4;const rig=entry.windowRigs?.get(pane.index);if(rig)rig.pivot.rotation.y=entry.row.openWindows?.[pane.index]?rig.yaw:0;}
     for(const item of entry.row.interior||[])if(item.nativeNode){
      const node=entry.imported?.getObjectByName(item.nativeNode);if(node)node.visible=(entry.row.damage?.[item.index]||0)<4;
@@ -335,7 +341,14 @@ export class VillageView{
   }
   const t=1-Math.exp(-Math.max(0,dt)*10);
   for(const e of this.buildings.values()){
-   if(e.nativeOnly){poseNativeDoors(e.nativeDoors,e.nativeDoorOpen,t,e.nativeDoorDestroyed);continue;}
+   if(e.nativeOnly){
+    poseNativeDoors(e.nativeDoors,e.nativeDoorOpen,t,e.nativeDoorDestroyed);
+    if(e.movingDoors?.size)for(const [pivot,target] of e.movingDoors){
+     pivot.rotation.y+=(target-pivot.rotation.y)*t;
+     if(Math.abs(target-pivot.rotation.y)<.001){pivot.rotation.y=target;e.movingDoors.delete(pivot);}
+    }
+    continue;
+   }
    if(e.doorPivot){
     if(e.slidingDoors)for(const {leaf,z,side} of e.slidingDoors)leaf.position.z+=(z+side*e.doorSlide-leaf.position.z)*t;
     else e.doorPivot.rotation.y+=(e.doorAngle-e.doorPivot.rotation.y)*t;
@@ -408,6 +421,7 @@ export class VillageView{
   // The cut is performed in the fitted canonical coordinate system,
   // before the entire building is rotated and placed on its street plot.
   const apertureGeometry=applyNativeAperture(fitted,row.fit?.apertureRepair);
+  if(row.kind==='house'&&row.fit?.nativeWalk)fitHouseEntrance(fitted,floor);
   wrapper.add(fitted);placed.add(wrapper);placed.userData.buildingFit=fitted.userData.buildingFit;
   // No floor, facade, sign, window, furniture or replacement door meshes.
   // Keep the entire downloaded scene and the source material assignments.
@@ -419,6 +433,17 @@ export class VillageView{
   entry.mask.cuts.removeFromParent();entry.mask.cuts.visible=false;
   this.buildingRoot.add(placed);entry.imported=placed;
   entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind,motion:row.fit?.entrance?.motion??1});
+  // The GLB leaf origin sits on the hinge pin. Keep its child handle
+  // attached and the jamb static when partitioning the batch.
+  entry.roomDoorRigs=new Map();
+  for(const [id,part] of Object.entries(row.roomDoors||{})){
+   const node=placed.getObjectByName(part.node);
+   if(!node?.isMesh)throw Error('Missing original room door '+part.node);
+   const pivot=new THREE.Group();pivot.name='Room hinge '+part.node;
+   pivot.position.copy(placed.worldToLocal(node.getWorldPosition(new THREE.Vector3())));
+   placed.add(pivot);pivot.attach(node);pivot.rotation.y=part.open?-Math.PI/2:0;
+   entry.roomDoorRigs.set(id,pivot);
+  }
   entry.windowRigs=new Map();placed.updateWorldMatrix(true,true);
   for(const pane of row.windows||[]){
    const node=placed.getObjectByName(pane.node);if(!node?.isMesh)continue;
@@ -543,6 +568,14 @@ export class VillageView{
   return true;
  }
  setRoads(roads){this.roads.set(roads);}
+ syncDoors(rows,ids){
+  for(const id of ids){
+   const entry=this.buildings.get(id),row=rows.find(r=>r.id===id);
+   if(!entry||!row)return false;
+   entry.row=row;this.updateDoor(entry);
+  }
+  return true;
+ }
  set(rows,roads){
   this.setRoads(roads||[]);
   this.setConstruction(rows.find(r=>r.kind==='construction-site')||null);

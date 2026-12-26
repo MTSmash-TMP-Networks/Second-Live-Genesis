@@ -140,7 +140,7 @@ def building_walk_cell(village,row,x,z):
 def local_solids(solid_rows,x0,z0,x1,z1):
     """Use the current simulation index for local doors and sight rays."""
     world=getattr(solid_rows,'__self__',None)
-    if getattr(world,'_simulating',False) and solid_rows==getattr(world,'solid_rows',None):
+    if (getattr(world,'_simulating',False) or getattr(world,'_simulation_active',False)) and solid_rows==getattr(world,'solid_rows',None):
         return world.collision_solids().nearby(x0-.001,z0-.001,x1+.001,z1+.001)
     return solid_rows()
 
@@ -380,8 +380,26 @@ class Village:
         if opened:self.door_hold[row['id']]=now+7.
         else:self.door_hold.pop(row['id'],None)
         return True
+    def set_room_door(self,key,opened,now,players,solid_rows,body_box,*,automatic=False):
+        part=self.structure.room_doors[key][opened]
+        if self.structure.rows[part['building']]['roomDoors'][key] is part:return True
+        b,s=part['bounds']
+        if any(overlap(b,s,*body_box(a['position'])) for a in (*players.values(),*self.npcs)
+               if not a.get('vehicle') and a.get('hp',100)>0):return False
+        candidates=local_solids(solid_rows,b[0],b[2],b[0]+s[0],b[2]+s[2])
+        if any((not obj.get('kind') or obj.get('furniture')) and overlap(b,s,*obj['bounds']) for obj in candidates):return False
+        self.structure.pose_room_door(key,opened)
+        self.door_revision+=1
+        # A player can leave a room open. Only NPCs close behind themselves.
+        if automatic and opened:self.door_hold[key]=now+7.
+        else:self.door_hold.pop(key,None)
+        return True
     def close_doors(self,now,players,solid_rows,body_box):
         for key,due in list(self.door_hold.items()):
+            if key in self.structure.room_doors:
+                if now>=due and not self.set_room_door(key,False,now,players,solid_rows,body_box):
+                    self.door_hold[key]=now+1.
+                continue
             row=self.structure.rows.get(key)
             if not row or row['damage'].get(str(DOOR_INDEX),0)>=4:
                 self.door_hold.pop(key,None);continue

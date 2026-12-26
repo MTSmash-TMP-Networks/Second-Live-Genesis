@@ -1061,6 +1061,26 @@ console.log('Independent switched room fixtures, floor-aware local light budget 
 console.log('Village furniture meshes, collision, repair and interior lighting verified');
 
 {
+ const interior=new VillageInterior(new THREE.Group());
+ const home=(id,x)=>({id,interior:['desk','toilet','basin','sofa'].map((type,i)=>({
+  index:528+i,type,houseRoom:i,theme:'home',side:1,bounds:[[x+i*2,2.87,0],[.67,1.22,1.54]]
+ }))});
+ const a=home('a',0),b=home('b',22);
+ interior.set([a,b]);
+ const first=interior.get('a:528').root,second=interior.get('b:528').root;
+ assert.equal(first.children[0].geometry,second.children[0].geometry);
+ for(const {root} of interior.entries.values()){
+  assert.equal(root.children.length,1,'One draw per independent residential prop');
+  assert.ok(root.children[0].geometry.attributes.color);
+ }
+ interior.setNight(0,{x:0,y:.12,z:0});assert.ok(!first.visible);
+ interior.setNight(0,{x:0,y:2.87,z:0});assert.ok(first.visible&&!second.visible);
+ let releases=0;first.children[0].geometry.addEventListener('dispose',()=>releases++);
+ interior.set([b]);assert.equal(releases,0);
+ interior.set([]);assert.equal(releases,1);
+}
+
+{
  const avatar=createCharacter(DEFAULT_CHARACTER,{legacyOnly:true});
  animateCharacter(avatar,1/60,false,'walk');const body=avatar.userData.body,original=body.position.y;
  applyRoomAvatarPose(avatar,{kind:'sit',hip:.69},null);
@@ -1127,6 +1147,17 @@ import {rainLoopWave,soundWave} from './audio.js';
  shelter.set([roof]);assert.equal(shelter.height(0,0),6.5);assert.equal(shelter.height(0,0,true),6.5);assert.equal(shelter.height(40,0),0);
  assert.equal(shelter.height(64,0),0);assert.equal(shelter.height(0,0),6.5); // rolling cache wrap
  roof.hp=0;shelter.set([roof]);assert.equal(shelter.height(0,0),0);roof.hp=100;
+ // Ignore remote cells, consult the full solid shape where a roof has a
+ // gap, and always honour the current state of a fixed tree slot.
+ const roofParts={id:'pitched',bounds:[[0,8,0],[5,1,5]],pieces:[{bounds:[[1,8,1],[2,1,2]]}]};
+ const trunk={id:'tree',kind:'tree',collisionInactive:true,bounds:[[0,0,0],[1,11,1]]};
+ const local=[roof,trunk,roofParts,{get bounds(){throw Error('untouched remote column');}}];
+ local.spatial={cellSize:8,count:4,cells:{'0:0':[0,1,2],'5:5':[3]}};
+ shelter.set(local);assert.equal(shelter.bins.size,0);
+ assert.equal(shelter.height(0,0),6.5);assert.equal(shelter.height(1,1,true),9);
+ trunk.collisionInactive=false;shelter.invalidate();assert.equal(shelter.height(0,0),11);
+ trunk.hp=0;shelter.invalidate();assert.equal(shelter.height(0,0),6.5);
+ roofParts.hp=0;shelter.set(local);assert.equal(shelter.height(1,1,true),6.5);
  const scene=new THREE.Scene(),sky=new THREE.Group(),weather=new FreeWeather(scene,sky,b=>b.bounds,freeRay);scene.add(sky);
  weather.setObstacles([roof]);weather.sync(base+300,1000);
  let state=weather.update(1000,{x:0,y:0,z:0},{day:1,twilight:0});

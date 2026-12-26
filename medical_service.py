@@ -734,7 +734,7 @@ class MedicalService:
         self.search=None;self.path=[];self.speed=0.;self.blocked_for=0.
         if self.phase=='pickup':self.open_patient_door(self.patient,now)
         parts,parked=self.obstacles()
-        grid=RecoveryGrid(self.world,parts+parked,WIDTH,LENGTH,HEIGHT)
+        grid=RecoveryGrid(self.world,parts,WIDTH,LENGTH,HEIGHT,extra=parked)
         if self.phase=='pickup':
             dest=self.patient_position(self.patient)
             foot=RecoveryGrid(self.world,parts,.55,.55,1.6)
