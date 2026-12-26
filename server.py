@@ -573,7 +573,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.16.18"
+        server_version = "SecondLive/0.16.20"
 
         def log_message(self, fmt, *args):
             if urlsplit(self.path).path == '/api/client-performance':
@@ -1035,7 +1035,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.16.18", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.16.20", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -1522,8 +1522,20 @@ def create_server(bind="127.0.0.1", port=8765, data_dir=None, token="", updater=
     store = ScanStore(Path(data_dir) if data_dir else ROOT / "data")
     handler=make_handler(store, token, updater, guest_game, world_capture, legacy_capture, navigation_workers)
     server=GameHTTPServer((bind, int(port)),handler)
-    if scheduled_simulation and handler.free_world_simulation is not None:
-        try:handler.free_world_simulation.start_simulation()
+    world=handler.free_world_simulation
+    if world is not None:
+        try:
+            if scheduled_simulation:world.start_simulation()
+            # Prepare the shared map once, in the selected simulation mode,
+            # before the first player enters. Never create a player or lease.
+            if world.native_buildings:
+                with world.lock:
+                    world.terrain.visual_packet()
+                    world.freeze_transport_snapshot({
+                        'sceneCollision':world.scene_packet(),
+                        'hospital':world.medical.station,
+                        'serviceStation':world.traffic.service.station if world.traffic.service else None,
+                    })
         except BaseException:
             server.server_close();raise
     return server

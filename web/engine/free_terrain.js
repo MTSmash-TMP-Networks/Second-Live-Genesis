@@ -31,7 +31,7 @@ export function terrainRay(doc,origin,direction,limit){
  for(let i=1;i<=n;i++){
   const t=limit*i/n;if(gap(t)<=0){
    let lo=prev,hi=t;for(let j=0;j<12;j++){const mid=(lo+hi)*.5;if(gap(mid)>0)lo=mid;else hi=mid;}
-   const p=point(hi);if(Math.abs(p[0])>doc.half+.001||Math.abs(p[2])>doc.half+.001)return null;
+   const p=point(hi);if(p[0]<-doc.half-.001||p[0]>(doc.frontier?.east??doc.half)+.001||Math.abs(p[2])>doc.half+.001)return null;
    p[1]=terrainHeight(doc,p[0],p[2]);
    return {dist:hi,point:p,normal:[0,1,0],terrain:true};
   }prev=t;

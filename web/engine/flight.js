@@ -1,0 +1,81 @@
+import {createAircraft,createFrontierSites} from './frontier_sites.js';
+import {createFrontierWater} from './frontier_water.js';
+
+export function frontierSolids(coast){
+ if(!coast)return [];
+ return Object.entries({...coast.sites,bridge:coast.bridge}).flatMap(([kind,site])=>
+  site.parts.map(([name,x,y,z,w,h,d],i)=>({id:kind+':'+name+':'+i,kind,hp:100,bounds:[[x-w/2,y,z-d/2],[w,h,d]]})));
+}
+
+export function aircraftBlocks(rows,x,y,z,h){
+ if(!rows)return false;
+ for(const {position:[px,py,pz],yaw,kind} of rows){
+  if(y+h<py||y>py+2.35||Math.abs(px-x)>8||Math.abs(pz-z)>8)continue;
+  const c=Math.cos(yaw),s=Math.sin(yaw);
+  const u=Math.abs((x-px)*c-(z-pz)*s),v=(x-px)*s+(z-pz)*c;
+  if(kind==='plane'?u<.94&&Math.abs(v)<3.65:
+    u<1.22&&Math.abs(v)<2.7||u<.49&&v>=2.7&&v<7.8&&y+h>py+1.38)return true;
+ }
+ return false;
+}
+
+function disposeTree(group){
+ group.removeFromParent();
+ group.traverse(object=>{
+  object.geometry?.dispose();
+  object.material?.map?.dispose();
+  object.material?.dispose();
+ });
+}
+
+export class CoastView{
+ constructor(scene,doc){
+  this.water=createFrontierWater(doc);
+  this.sites=createFrontierSites(doc.frontier.sites);
+  scene.add(this.water,this.sites);
+  this.aircraft=new Map();
+  for(const home of doc.frontier.sites.airport?.aircraft||[]){
+   const mesh=createAircraft(home.kind);
+   mesh.position.fromArray(home.position);
+   mesh.rotation.set(0,home.yaw,0,'YXZ');
+   scene.add(mesh);
+   this.aircraft.set(home.kind,{mesh,row:home});
+  }
+ }
+ sync(rows,now){
+  for(const row of rows||[]){
+   const entry=this.aircraft.get(row.id);
+   if(!entry)continue;
+   const {mesh}=entry;
+   if(entry.row.driverSlot!==row.driverSlot||mesh.position.distanceToSquared({x:row.position[0],y:row.position[1],z:row.position[2]})>100){
+    mesh.position.fromArray(row.position);
+    mesh.rotation.set(row.pitch,row.yaw,row.bank,'YXZ');
+   }
+   entry.row=row;entry.at=now;
+  }
+ }
+ step(dt,now,vehicle){
+  let own=null;
+  for(const {mesh,row,at} of this.aircraft.values()){
+   if(!at)continue;
+   const [x,y,z]=row.position,p=mesh.position,r=mesh.rotation;
+   // Bound extrapolation when a packet is late. Smooth yaw across ±π.
+   const t=Math.max(0,Math.min(.105,(now-at)/1000));
+   const a=1-Math.exp(-dt*20);
+   p.x+=(x-t*row.speed*Math.sin(row.yaw)-p.x)*a;
+   p.y+=(y+t*row.climb-p.y)*a;
+   p.z+=(z-t*row.speed*Math.cos(row.yaw)-p.z)*a;
+   r.y+=Math.atan2(Math.sin(row.yaw-r.y),Math.cos(row.yaw-r.y))*a;
+   r.x+=(row.pitch-r.x)*a;r.z+=(row.bank-r.z)*a;
+   mesh.userData.animate(now/1000,row.power);
+   if(row.id===vehicle)own={...row,x:p.x,y:p.y,z:p.z,yaw:r.y,aircraft:true};
+  }
+  return own;
+ }
+ dispose(){
+  this.water.removeFromParent();this.water.dispose();
+  disposeTree(this.sites);
+  for(const {mesh} of this.aircraft.values())disposeTree(mesh);
+  this.aircraft.clear();
+ }
+}

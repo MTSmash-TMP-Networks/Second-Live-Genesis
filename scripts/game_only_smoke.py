@@ -2627,11 +2627,16 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(terrain.doc['roads'],road_layout())
             self.assertEqual(load_terrain(db,[]).doc,terrain.doc)
         roads=terrain.doc['roads']
-        self.assertEqual(len(roads),6)
+        self.assertEqual(len(roads),8)
         nodes={}
         for r in roads:
             a,b=tuple(r['points'][0]),tuple(r['points'][-1])
             nodes.setdefault(a,set()).add(b);nodes.setdefault(b,set()).add(a)
+        # The two new spurs connect to the interior of existing road segments.
+        for point,road_id in [((0,-73.727273),'east-country'),((0,122),'hotel-south')]:
+            trunk=next(r for r in roads if r['id']==road_id)['points']
+            self.assertTrue(any(math.dist(a,point)+math.dist(point,b)-math.dist(a,b)<.01 for a,b in zip(trunk,trunk[1:])))
+            a=tuple(trunk[0]);nodes[a].add(point);nodes[point].add(a)
         # The existing main village street completes the loop.
         a,b=(-65,-58.5),(-65,-1.5)
         nodes[a].add(b);nodes[b].add(a)
@@ -2655,11 +2660,11 @@ class GameOnlyTest(unittest.TestCase):
                     for hx in (-80,-50):
                         for hz in (-49,-30,-11):
                             self.assertGreater(math.hypot(max(0,abs(x-hx)-5),max(0,abs(z-hz)-5)),r['width']/2+.65)
-        self.assertGreater(total,750);self.assertLess(total,850)
+        self.assertGreater(total,860);self.assertLess(total,880)
         trees=[r for r in make_scenery(terrain) if r['kind']=='tree']
         suppressed=[r for r in trees if clear_road_tree(terrain.doc,r)]
         self.assertTrue(suppressed);self.assertGreater(len(trees)-len(suppressed),150)
-        tree=suppressed[0]
+        tree=next(r for r in suppressed if not clear_road_tree(old,r))
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'roads.sqlite3'
             legacy=Village(path,[],lambda:10.,terrain=Terrain(old))
@@ -4510,6 +4515,12 @@ class GameOnlyTest(unittest.TestCase):
                 request=urllib.request.Request(base+path,data=None if data is None else json.dumps(data).encode(),headers={'Content-Type':'application/json'})
                 with client.open(request,timeout=5) as res:return json.load(res)
             try:
+                simulation=srv.RequestHandlerClass.free_world_simulation
+                self.assertFalse(simulation.players)
+                if simulation.native_buildings:
+                    self.assertIsNotNone(simulation.terrain._visual_packet)
+                    self.assertIsNotNone(simulation._transport_snapshots.scene)
+                    self.assertIs(simulation._transport_snapshots.scene_source,simulation.scene_packet())
                 self.assertTrue(req('/api/health')['free_world'])
                 with self.assertRaises(urllib.error.HTTPError) as err:req('/api/free-world',{'action':'enter','lease':'invalid'},urllib.request.build_opener())
                 self.assertEqual(err.exception.code,401)

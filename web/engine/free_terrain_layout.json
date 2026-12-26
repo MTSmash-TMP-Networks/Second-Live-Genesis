@@ -197,6 +197,8 @@
     ]
   ],
   "roads": [
+    {"id":"airport-link","width":7,"points":[[0,-73.727273],[0,-90],[0,-106]]},
+    {"id":"base-link","width":6,"points":[[0,122],[34,122]]},
     {
       "id": "hotel-south",
       "width": 6.5,

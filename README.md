@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.18 · Flüssigeres Fahren im NPC-Verkehr**
+**V0.16.20 · Flugplatz, Militärbasis und Küste**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,14 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.20
+
+- Folge der Straße über die Flussbrücke nach Norden zum Flugplatz. Dort stehen ein Helikopter auf dem Landeplatz und ein Kleinflugzeug auf der Startbahn bereit. Die Militärbasis liegt südöstlich vom Hotel. Die Zufahrt führt durchs Westtor.
+- An der westlichen Eiswand stürzt ein Wasserfall in den Fluss. Folge ihm nach Osten bis zum Sandstrand an der Mündung. Die östliche Eiswand steht 120 Meter weiter draußen im Meer. Der Baubereich bleibt unverändert.
+- Geh zur Kabine und drücke **E**. Im Helikopter mit **R** abheben und mit **W** vorwärts fliegen. Im Flugzeug mit **W** beschleunigen und ab etwa **40 km/h** zusätzlich **R** halten. Mit **A/D** lenken, mit **R/F** steigen oder sinken und mit **V** die Kamera wechseln. Auf dem Touchscreen gibt es eigene Tasten für Steigen und Sinken.
+- Zum Landen über einer freien Fläche mit **F** sinken. Beim Flugzeug nach dem Aufsetzen mit **S** bremsen. Im Stand mit **E** aussteigen. Bei einem Absturz ins Wasser bringt die Notbergung Pilot und Maschine zum Flugplatz zurück.
+- Gespeicherte Bauwerke haben Vorrang. Belegt ein Bauwerk das Gelände des Flugplatzes oder der Basis, lässt das Update den betroffenen Standort in dieser Welt aus.
 
 ## Neu in 0.16.18
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.20
+
+- Add a northern airfield with a runway, helipad, tower and hangar, and a separate military base with a west gate and rotating radar.
+- Let two pilots fly the helicopter and light aircraft simultaneously with server-side takeoff, flight, landing and recovery. Add keyboard and touch controls, instruments and two camera views.
+- Connect the western ice wall waterfall to the eastern sea through a river, a road bridge and a sandy estuary. Extend the playable eastern boundary by 120 metres while preserving the original building grid and occupied plots.
+- Cover saved worlds, bridge and gate access, the new coast, aircraft ownership and controls, and agreement between the rendered terrain and server physics.
+
 ## 0.16.18
 
 - Reuse validated vehicle outlines, compute upright bounds and pedestrian warning corridors without allocating temporary polygons, and retain fewer historical poses. Keep exact hull and suspension checks.

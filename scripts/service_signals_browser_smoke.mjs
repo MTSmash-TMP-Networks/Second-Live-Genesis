@@ -30,7 +30,7 @@ try{
  const freeState={vehicle:'ambulance',vehicleRole:'driver',vehicles:[],life:1,lease:'test',revision:1,
   ambulance:{id:'ambulance',phase:'manual',hp:100},towTruck:{id:'tow-service',phase:'manual',hp:100}};
  let freeLastNotice='',freeNoticeUntil=0;
- const noop=()=>{},canPlay=()=>true,updateFreeUI=noop,ridingTaxi=()=>false,
+ const mobile=true,noop=()=>{},canPlay=()=>true,updateFreeUI=noop,ridingTaxi=()=>false,
   lobbyTransition=false,freeHeld=null,held=null,audio={unlock:noop,setLocalHorn:row=>hornEvents.push(row?.id??null)},keys=new Set(),
   interact=noop,toggleScope=noop,startReload=noop,phone=noop,arsenal=noop,changeView=noop;
  const requests=[],hornEvents=[],driving=[],touchMove=[0,0],studioOpen=false,applyFreeRemoteShotEvents=noop;
@@ -133,6 +133,32 @@ try{
  await page.evaluate(()=>{freeState.vehicleRole='passenger';updateFreeHint();});
  assert.ok(await water.isHidden());
  console.log('Keyboard, captured touch control, independent fire engine lights and siren passed');
+ // The same ordered input lane carries signed lift for either aircraft.
+ for(const kind of ['plane','helicopter']){
+  await page.evaluate(id=>{
+   freeState.vehicle=id;freeState.vehicleRole='pilot';freeState.controlSentAt=-Infinity;
+   freeState.vehicleHintUntil=performance.now()+4000;updateFreeHint();
+  },kind);
+  assert.ok(await water.isHidden());
+  assert.ok(await page.locator('#touchHorn').isHidden());
+  for(const [button,sign] of [['#touchClimb',1],['#touchDescend',-1]]){
+   const b=await page.locator(button).boundingBox();
+   assert.ok(b,button);
+   await page.evaluate(()=>{freeState.controlSentAt=-Infinity;});
+   await page.mouse.move(b.x+b.width/2,b.y+b.height/2);
+   await page.mouse.down();
+   await page.waitForFunction(v=>driving.at(-1)?.lift===v&&!freeState.controlPending,sign,{timeout:3000});
+   await page.mouse.move(3,3);await page.mouse.up();
+   await page.waitForFunction(()=>driving.at(-1)?.lift===0&&!freeState.controlPending,null,{timeout:3000});
+  }
+  await page.evaluate(()=>{freeState.controlSentAt=-Infinity;});
+  await page.keyboard.down('r');
+  await page.waitForFunction(()=>driving.at(-1)?.lift===1&&!freeState.controlPending,null,{timeout:3000});
+  await page.keyboard.up('r');
+  await page.waitForFunction(()=>driving.at(-1)?.lift===0&&!freeState.controlPending,null,{timeout:3000});
+  assert.deepEqual(await page.evaluate(()=>driving.slice(-6).map(c=>c.lift)),[1,0,-1,0,1,0]);
+ }
+ console.log('Both aircraft support signed lift and release on touch and keyboard');
  // A tap works just like a brief key press, even on a taxi or excavator.
  for(const [id,kind] of [['car-1','sedan'],['car-11','taxi'],['construction-excavator','excavator'],
                         ['fire-engine-2','fire-engine'],['police-station-1','suv'],['ambulance','ambulance'],['tow-service','tow-service']]){

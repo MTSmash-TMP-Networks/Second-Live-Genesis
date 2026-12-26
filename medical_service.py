@@ -202,13 +202,14 @@ def choose_hospital(world):
     occupied = [p['bounds'] for p in world.solid_rows() if p.get('kind')!='street-furniture']
     occupied.extend(p['bounds'] for p in getattr(world,'street_furniture',{}).values())
     occupied.extend(block_bounds(b) for b in world.blocks.values())
+    occupied.extend(site['bounds'] for site in world.terrain.doc.get('frontier',{}).get('sites',{}).values())
     service = world.traffic.service
     if service and service.station:
         occupied.append(service.station['bounds'])
         if service.station.get('taxiParking'):occupied.append(service.station['taxiParking']['bounds'])
     # Reserve an unused, level site near a road without replacing scenery.
     preferred=((-33.,-93.),(-9.,-93.),(15.,-93.),(-30.,18.),
-               (-24.,84.),(-24.,108.),(27.,15.),(42.,18.),(18.,-30.))
+               (27.,15.),(42.,18.),(18.,-30.),(-24.,84.),(-24.,108.))
     # Keep the old sites first, then test nearby alternatives without
     # overlapping roads, persistent builds, poles or the workshop.
     candidates=list(preferred)

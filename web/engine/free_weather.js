@@ -464,7 +464,7 @@ export class FreeWeather{
    const x=player.x+mod(a*range+tx-player.x,range)-range/2,z=player.z+mod(b*range-tz-player.z,range)-range/2;
    const previous=snow||i>=this.priorRain?0:this.clearance[i];
    if(!snow)this.clearance[i]=0;
-   if(Math.abs(x)>150||Math.abs(z)>150)continue;
+   if(x< -150||x>(this.terrain?.frontier?.east??150)||Math.abs(z)>150)continue;
    const y=player.y-2+mod(c*high-time*speed-player.y+2,high);
    if(cockpit&&y<player.y+1.95&&(x-player.x)**2+(z-player.z)**2<2.56)continue;
    if(y<.035&&!previous)continue;

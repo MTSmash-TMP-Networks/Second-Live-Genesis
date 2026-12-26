@@ -1,5 +1,6 @@
 {
   "half": 150,
+  "east": 270,
   "height": 24,
   "grid": 0.5,
   "sizes": [
