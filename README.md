@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.10 · Alltag in den Wohnhäusern**
+**V0.16.11 · Taxifahrten, Baggerketten und Einsatzsignale**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,14 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.11
+
+- **Taxi** – Als Fahrgast wählst du mit **M** das Ziel. Bei freier, trockener Strecke fährt das Taxi mit Fahrgast und Ziel bis zu **45 km/h**. Es fährt durchgehend aus dem Stellplatz, bremst vor Kurven und Ampeln und passt das Tempo an Verkehr, Regen und Schnee an. Die Kamera und die Fahrzeuge in der Nähe folgen demselben Zeitverlauf.
+- **Bagger** – Die Kettenglieder und die großen Räder laufen beim Vorwärts- und Rückwärtsfahren mit. Beim Drehen auf der Stelle laufen die beiden Ketten gegeneinander.
+- **Krankenwagen und Abschleppwagen** – Die Räder rollen entsprechend ihrem Radius und die Vorderräder lenken mit. Am Steuer schaltest du mit **B** das Blaulicht und mit **N** die Sirene unabhängig voneinander. Im Touch-Modus gibt es dafür zwei Tasten. **H** blendet die Hilfe wieder ein.
+- Die Schalter gelten nur für dein Fahrzeug. Andere Spieler sehen das Licht und hören die Sirene aus der Richtung des Fahrzeugs. Beim Aussteigen, bei Verbindungsverlust, Brand oder Zerstörung gehen die Signale aus. Der automatische Abschleppdienst behält sein gelbes Warnlicht.
+- Die aktualisierte Variante des zweiten Wohnhauses wird beim Installieren wieder erkannt. Eingang, Stockwerke und die 14 Fenster bleiben benutzbar.
 
 ## Neu in 0.16.10
 

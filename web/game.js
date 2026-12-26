@@ -2321,10 +2321,45 @@ function changeLook(dx,dy,sensitivity){
  if(s?.vehicle){const yaw=(s.lookYaw||0)-dx*sensitivity;s.lookYaw=Math.atan2(Math.sin(yaw),Math.cos(yaw));s.lookPitch=Math.max(first?-1.25:-.3,Math.min(first?1.25:1,(s.lookPitch||0)+dy*sensitivity));}
  else{player.yaw-=dx*sensitivity;player.pitch=Math.max(-1.5,Math.min(1.5,player.pitch+dy*sensitivity));}
 }
-function freeKey(code){if(code==='KeyM'&&ridingTaxi()){openTaxiMap();return true;}if(code==='KeyG'&&!freeState?.vehicle&&freeVehicleTarget(freeState)?.taxiAvailable){void freeVehicleAction('vehicle_enter');return true;}if(freeState?.vehicle){if(code==='KeyC'){freeState.lookYaw=freeState.lookPitch=0;freeState.cameraDistance=null;return true;}if(code==='KeyH'){freeState.vehicleHintUntil=performance.now()+4000;return true;}if(!['KeyE','KeyV','KeyP','KeyI'].includes(code))return true;}if(code==='Digit4'){freeTakeBlock();return true;}
+function freeKey(code){
+ if(code==='KeyM'&&ridingTaxi()){openTaxiMap();return true;}
+ if(code==='KeyG'&&!freeState?.vehicle&&freeVehicleTarget(freeState)?.taxiAvailable){void freeVehicleAction('vehicle_enter');return true;}
+ if(freeState?.vehicle){
+  if(code==='KeyC'){freeState.lookYaw=freeState.lookPitch=0;freeState.cameraDistance=null;return true;}
+  if(code==='KeyH'){freeState.vehicleHintUntil=performance.now()+4000;return true;}
+  if(code==='KeyB'||code==='KeyN'){toggleVehicleSignal(code==='KeyB'?'blueLight':'siren');return true;}
+  if(!['KeyE','KeyV','KeyP','KeyI'].includes(code))return true;
+ }
+ if(code==='Digit4'){freeTakeBlock();return true;}
  if(code==='Digit5'||code==='Digit6'){chooseWeapon(code==='Digit5'?'shotgun':'launcher');return true;}
  if(code==='KeyJ'||code==='KeyK'){freeStrike(code==='KeyJ'?'punch':'kick');return true;}
  if(code==='Delete'){void freeEdit('remove');return true;}return false;}
+function signalVehicle(s){
+ if(s?.vehicleRole!=='driver')return null;
+ const row=s.vehicle==='ambulance'?s.ambulance:s.vehicle==='tow-service'?s.towTruck:null;
+ return row?.phase==='manual'&&row.id===s.vehicle&&(row.hp??100)>0?row:null;
+}
+function toggleVehicleSignal(signal){
+ const s=freeState;
+ if(!signalVehicle(s)||s.editing||lobbyTransition||!canPlay())return;
+ const {vehicle,life}=s;
+ if(signal==='siren')void audio.unlock();
+ // Serialize full snapshots with the previous poll and any other switch.
+ // Steering still uses its own independent, high-priority input channel.
+ const p=Promise.resolve(s.pending).then(async()=>{
+  if(freeState!==s||s.vehicle!==vehicle||s.life!==life||lobbyTransition)return;
+  const row=signalVehicle(s);if(!row)return;
+  const reply=await freeRequest({action:'vehicle_signal',lease:s.lease,revision:s.revision,life,vehicle,signal,enabled:!row[signal]});
+  if(freeState!==s||s.life!==life||s.vehicle!==vehicle)return;
+  applyFreeSnapshot(s,reply,false,true);
+  s.trafficAudioAt=-Infinity;
+ }).catch(e=>{
+  if(freeState!==s)return;
+  $('notice').textContent=e.message;
+  if(e.status===401)location.reload();
+ }).finally(()=>{if(s.pending===p)s.pending=null;});
+ s.pending=p;
+}
 let freeTextureKey='',freeLibraryKey='',freeModelUploading=false;
 async function freeRefreshModelLibrary(){
  const s=freeState;if(!s)return;
@@ -2357,7 +2392,7 @@ function updateFreeStatus(s){
  panel.classList.toggle('fire-damage',burned);
  if(!s.vehicle){detail.textContent=s.hp+' HP · '+(burned?'Feuerschaden':s.score+' Punkte');return;}
  const kind=car?.kind==='excavator'?'Bagger':car?.kind==='ambulance'?'Krankenwagen':car?.kind==='tow-service'?'Abschleppwagen':'Auto';
- const status=kind+' '+(car?.hp??100)+'%',health=s.hp+' HP';
+ const status=kind+' '+(car?.hp??100)+'%'+(car?.blueLight?' · Blaulicht':'')+(car?.siren?' · Sirene':''),health=s.hp+' HP';
  if(dashboard){detail.textContent=status+' · '+health+(condition?'\n'+condition:'');return;}
  const gear=car?.gear===-1?'R':car?.gear>0?'D'+car.gear:'N';
  detail.textContent=Math.round(Math.abs(car?.speed||0)*3.6)+' km/h · '+gear+' · '+Math.round((car?.rpm||0)/100)*100+' U/min · '+
@@ -2406,11 +2441,20 @@ function updateFreeUI(){
 function updateFreeHint(vr=false){
  const s=freeState;if(!s)return;
  const playing=canPlay()&&!vr,now=performance.now();
+ const service=signalVehicle(s);
+ const blueButton=$('touchBlueLight'),sirenButton=$('touchSiren');
+ blueButton.hidden=sirenButton.hidden=!service;
+ if(service){
+  blueButton.disabled=sirenButton.disabled=!playing||s.editing;
+  blueButton.setAttribute('aria-pressed',String(!!service.blueLight));
+  sirenButton.setAttribute('aria-pressed',String(!!service.siren));
+ }
  const msg=$('notice').textContent;if(msg!==freeLastNotice){freeLastNotice=msg;freeNoticeUntil=now+3500;}
  document.body.classList.toggle('free-notice',playing&&!!msg&&now<freeNoticeUntil);
  if(s.vehicle){
   $('interaction-prompt').hidden=!playing||(!vehicleHintVisible(s,now)&&s.vehicleRole!=='passenger');$('interaction-name').textContent=s.dashboardActive?'Fahrzeug · Cockpit':'Fahrzeug · '+Math.round(Math.abs(s.vehicles.find(v=>v.id===s.vehicle)?.speed||0)*3.6)+' km/h';
   $('interaction-actions').textContent=s.vehicles.find(v=>v.id===s.vehicle)?.kind==='excavator'?'W/S: Fahren · A/D: Drehen · R/F: Arm · T/G: Stiel · Y/H: Schaufel · J: Graben · K: Abladen · L: Objekt bewegen · E: Aussteigen':'W: Gas · S: Bremsen / Rückwärts · A/D: Lenken · Leertaste: Handbremse · W + Leertaste: Burnout im Stand · V: Innen-/GTA-Ansicht · Maus: Rundumblick · C: Zentrieren · E: Aussteigen';
+  if(service)$('interaction-actions').textContent='B · Blaulicht   N · Sirene   W/S · Fahren   A/D · Lenken   V · Ansicht   E · Aussteigen';
   $('touchInteract').textContent='Aussteigen';$('touchInteract').disabled=!playing||s.editing;
   for(const id of ['touchRepair','touchFire','touchReload','touchJump','touchSprint','touchCrouch','touchSecondary'])$(id).disabled=true;
   $('touchSecondary').hidden=$('touchZoom').hidden=$('held-model-size').hidden=$('touchRotateLeft').hidden=$('touchRotateRight').hidden=true;
@@ -2812,7 +2856,7 @@ function repair(ray=null){if(freeState){void freeEdit('repair',null,keys.has('Sh
 $('mode').onclick=()=>setMode(!mobile);setMode(mobile);
 const stick=$('stick');let stickId=null;function moveStick(e){let r=stick.getBoundingClientRect(),x=(e.clientX-r.left-r.width/2)/(r.width*.36),y=(e.clientY-r.top-r.height/2)/(r.height*.36),l=Math.max(1,Math.hypot(x,y));touchMove=[x/l,-y/l];stick.style.setProperty('--jx',`${x/l*33}px`);stick.style.setProperty('--jy',`${y/l*33}px`);}stick.addEventListener('pointerdown',e=>{if(!canPlay()||stickId!==null)return;e.preventDefault();stickId=e.pointerId;stick.setPointerCapture(e.pointerId);moveStick(e);});stick.addEventListener('pointermove',e=>{if(e.pointerId===stickId&&canPlay())moveStick(e);});for(const n of ['pointerup','pointercancel','lostpointercapture'])stick.addEventListener(n,e=>{if(e.pointerId===stickId){stickId=null;touchMove=[0,0];stick.style.setProperty('--jx','0px');stick.style.setProperty('--jy','0px');}});
 canvas.addEventListener('pointerdown',e=>{if(!canPlay()||posture?.sleeping||(!mobile&&document.pointerLockElement===canvas))return;if(look)return;look={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);});canvas.addEventListener('pointermove',e=>{if(!look||look.id!==e.pointerId||!canPlay()||posture?.sleeping)return;const sensitivity=scopeZoom ? .002 : .005;changeLook(e.clientX-look.x,e.clientY-look.y,sensitivity);look.x=e.clientX;look.y=e.clientY;});for(const n of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(n,e=>{if(look?.id===e.pointerId)look=null;});
-for(const [id,fn] of [['touchInteract',interact],['touchSecondary',()=>{if(ridingTaxi())openTaxiMap();else if(freeState)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(!posture&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});const fireButton=$('touchFire');fireButton.addEventListener('pointerdown',e=>{e.preventDefault();if(!canPlay()||triggerPointer!==null)return;void audio.unlock();if(freeState)freePrimary();else pressTrigger();if(triggerHeld){triggerPointer=e.pointerId;fireButton.setPointerCapture?.(e.pointerId);}});
+for(const [id,fn] of [['touchInteract',interact],['touchBlueLight',()=>toggleVehicleSignal('blueLight')],['touchSiren',()=>toggleVehicleSignal('siren')],['touchSecondary',()=>{if(ridingTaxi())openTaxiMap();else if(freeState)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(!posture&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});const fireButton=$('touchFire');fireButton.addEventListener('pointerdown',e=>{e.preventDefault();if(!canPlay()||triggerPointer!==null)return;void audio.unlock();if(freeState)freePrimary();else pressTrigger();if(triggerHeld){triggerPointer=e.pointerId;fireButton.setPointerCapture?.(e.pointerId);}});
 for(const event of ['pointerup','pointercancel','lostpointercapture'])fireButton.addEventListener(event,e=>{if(triggerPointer===e.pointerId)releaseTrigger();});
 function refreshPresentationActivity(){
  framePacer.reset();

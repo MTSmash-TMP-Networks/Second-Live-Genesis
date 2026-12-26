@@ -1,5 +1,6 @@
 // Fit physical building faces, not decorative roofs, plinths or canopies.
 import * as THREE from 'three';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 const normalMatrix=new THREE.Matrix3(),ray=new THREE.Raycaster();
 function visibleMeshes(root){
  const meshes=[];
@@ -64,7 +65,7 @@ export function measureBuildingEnvelope(root){
   }
   if(box.max[axis]-box.min[axis]<extent*.55){box.min[axis]=outer.min[axis];box.max[axis]=outer.max[axis];}
  }
- const kit=root.userData.modernVillageKit,modern=modernSources[kit];
+ const kit=root.userData.modernVillageKit,modern=modernSpec(root,kit);
  if(modern){
   const sourceFloor=root.getObjectByName(modern.floor);
   if(!sourceFloor)throw Error('Prepared modern floor missing');
@@ -406,6 +407,14 @@ const modernSources={
  'house-tokyo-box-b-kit':{door:'BoxB_EntryDoor_Leaf',moving:/^BoxB_EntryDoor_(?:Leaf|Handle)$/,hinge:-1,floor:'S1_FloorBlock_1',repair:['BoxB_EntryDoor_Frame','BoxH_RecessWalls','S1_Wall_NotchBack','S1_OpeningFrames','BoxB_Siding_Front_1F','BoxH_WallSkin_Front','BoxB_BaseFlashing'],depth:[.38,.95]},
  'tokyo-convenience-store-kit':{door:'CVS_DoorLeaves',floor:'CVS_FloorSlab',repair:['CVS_KickWall','CVS_StorefrontFrame','CVS_StorefrontGlass','CVS_Walls','CVS_BaseCourse'],depth:[.28,.22]}
 };
+// The re-export has a separate finished wood layer above the structural
+// slab. Use the finished height as the terrain anchor and keep the slab
+// for the full room footprint. Its entrance already clears the facade.
+const packedBoxB={door:'HouseEntry_Door',moving:/^HouseEntry_(?:Door|Pull)$/,hinge:-1,
+ floor:'S1_FloorWood',repair:[],depth:[.38,.95]};
+function modernSpec(root,id){
+ return id==='house-tokyo-box-b-kit'&&root.getObjectByName('HouseEntry_Pull')?packedBoxB:modernSources[id];
+}
 export function modernVillageSource(record){
  const id=record?.asset_id;
  return Object.hasOwn(modernSources,id)&&record.source==='https://3d.freegameui.net/en/models/'+id?id:null;
@@ -431,10 +440,60 @@ function splitOriginalDoorMesh(root,name,mid){
  for(const part of [left,right])if(part.geometry.attributes.position.count<3)throw Error('Empty original sliding door half');
  return [left,right];
 }
+// The newer Box B GLB packs its glass by facade and finish. Keep the 14
+// existing window IDs. Each original pane contains 12 indexed triangles;
+// the front picture window has three panes, and six windows have a second
+// sliding pane in a separate local frame. Preserve all UVs and materials.
+function preparePackedBoxB(raw){
+ const requireMesh=name=>{
+  const node=raw.getObjectByName(name);
+  if(!node?.isMesh)throw Error('Missing Box B part: '+name);
+  return node;
+ };
+ for(const [facade,panes,groups] of [
+  ['Back','Glass',[[1,1],[2,1],[3,1],[4,1]]],
+  ['Front','Frost',[[1,1],[2,1]]],['Front','Glass',[[3,3],[4,1]]],
+  ['Left','Glass',[[1,1],[3,1],[4,1]]],['Left','Frost',[[2,1]]],
+  ['Right','Glass',[[1,1],[2,1]]]
+ ]){
+  const source=requireMesh('HouseWindows'+facade+'Panes'+panes);
+  const vertices=groups.reduce((sum,[,count])=>sum+count*36,0);
+  if(source.geometry.index?.count!==vertices)throw Error('Unexpected Box B glazing: '+source.name);
+  const geo=source.geometry.toNonIndexed();
+  let start=0;
+  for(const [slot,count] of groups){
+   const id=facade[0]+slot,end=start+count*36;
+   const part=new THREE.BufferGeometry();
+   for(const [key,a] of Object.entries(geo.attributes)){
+    const size=a.itemSize;
+    part.setAttribute(key,new THREE.BufferAttribute(a.array.slice(start*size,end*size),size,a.normalized));
+   }
+   const node=source.clone(false);node.name='BoxB_Win_'+id+'_Glass';node.geometry=part;
+   if(['B1','B3','F2','L1','L3','R2'].includes(id)){
+    const inner=requireMesh('HouseWindow_'+id+'_InnerPane');
+    if(inner.material!==source.material||inner.geometry.index?.count!==36)throw Error('Unexpected Box B window '+id);
+    const half=inner.geometry.toNonIndexed().applyMatrix4(source.matrixWorld.clone().invert().multiply(inner.matrixWorld));
+    node.geometry=mergeGeometries([part,half]);
+    if(!node.geometry)throw Error('Incompatible Box B panes: '+id);
+    inner.removeFromParent();
+   }
+   source.parent.add(node);
+   start=end;
+  }
+  source.removeFromParent();
+ }
+ requireMesh('HousePorch').attach(requireMesh('HousePorchNosing'));
+ for(const [name,alias] of Object.entries({
+  S1_FloorBlock:'S1_FloorBlock_1',S2_FloorSlab:'S2_FloorSlab_1',
+  S1_WallRecessSide:'S1_Wall_NotchSide',S1_WallRecessBack:'S1_Wall_NotchBack',
+  S1_DomaTile:'S1_Doma',S1_DomaSkirting:'S1_DomaBaseboard',HousePorch:'BoxB_EntryPorch'
+ }))requireMesh(name).name=alias;
+}
 export function prepareModernVillageKit(raw,record){
  const id=modernVillageSource(record);if(!id||raw.userData.modernVillageKit===id)return raw;
- const spec=modernSources[id],shop=id==='tokyo-convenience-store-kit';
+ const spec=modernSpec(raw,id),shop=id==='tokyo-convenience-store-kit';
  raw.updateWorldMatrix(true,true);
+ if(spec===packedBoxB)preparePackedBoxB(raw);
  if(shop){
   // The downloaded scene contains both the standard CVS store and compact CVT
   // store. Only the standard building belongs on the market parcel.
@@ -455,8 +514,8 @@ export function prepareModernVillageKit(raw,record){
  const leaf=raw.getObjectByName(spec.door),floor=raw.getObjectByName(spec.floor);
  if(!leaf?.isMesh||!floor?.isMesh)throw Error('Original entrance/floor missing: '+id);
  const b=visibleModelBounds(leaf),size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
- // HouseEntry_Door includes the raised outer panel (165 mm overall).
- const maxDepth=id==='house-suburban-a-kit'?.166:.16;
+ // HouseEntry_Door includes the raised outer panel (up to 166 mm overall).
+ const maxDepth=spec.door==='HouseEntry_Door'?.166:.16;
  if(size.x<.75||size.x>2.2||size.y<1.8||size.y>2.6||size.z>maxDepth)throw Error('Unexpected modern original door envelope: '+id);
  if(shop){
   const frames=splitOriginalDoorMesh(raw,'CVS_DoorLeaves',center.x);
@@ -1016,4 +1075,111 @@ export function excavatorRig(root){
 export function poseExcavator(rig,angles){
  for(let i=0;i<3;i++)rig.joints[i].rotation.x=angles[i]||0;
  rig.joints[0].updateWorldMatrix(true,true);
+}
+
+// The pinned Tevy LOD1 has two unanimated atlas meshes. Each contains
+// 52 shoes on a 3.66 m straight run and 0.40 m pitch-radius sprockets.
+// Keep the original triangles, normals and UVs. One rigid bone per shoe
+// lets the GPU carry them around the loop in the existing two draw calls.
+const SHOE_COUNT=52,HALF_RUN=1.83,PITCH_RADIUS=.40;
+const TRACK_LOOP=4*HALF_RUN+2*Math.PI*PITCH_RADIUS,SHOE_STEP=TRACK_LOOP/SHOE_COUNT;
+function poseTrack(track){
+ for(let i=0;i<SHOE_COUNT;i++){
+  const joint=track.bones[i],s=(i*SHOE_STEP+track.phase)%TRACK_LOOP;
+  const lower=s>=TRACK_LOOP/2,run=lower?s-TRACK_LOOP/2:s,side=lower?-1:1;
+  const arc=Math.max(0,run-2*HALF_RUN)/PITCH_RADIUS;
+  const z=Math.min(HALF_RUN,run-HALF_RUN)+Math.sin(arc)*PITCH_RADIUS;
+  joint.position.set(0,side*Math.cos(arc)*PITCH_RADIUS/track.unit,side*z/track.unit);
+  joint.rotation.x=(lower?Math.PI:0)+arc;
+ }
+}
+function shoeIndex(x,y,z){
+ const a=HALF_RUN,r=PITCH_RADIUS;
+ const s=z<-a?4*a+Math.PI*r+r*Math.atan2(-z-a,-y):
+         z>a?2*a+r*Math.atan2(z-a,y):y>=0?z+a:3*a+Math.PI*r-z;
+ return Math.round(s/SHOE_STEP)%SHOE_COUNT;
+}
+function bindCrawlerMesh(source,bones,slotForPart){
+ const unit=source.scale.z,g=source.geometry,p=g.attributes.position,index=g.index;
+ // Weld duplicate face corners by their exact signed 16-bit positions.
+ // Use the centre of each disconnected part so edges rounding a tight
+ // bend always remain on their own shoe. The three fields fit in 48 bits.
+ const parents=new Uint32Array(p.count),corners=new Map();
+ const find=i=>{while(parents[i]!==i)i=parents[i];return i;};
+ for(let i=0;i<p.count;i++){
+  const key=Math.round(p.getX(i)*32767)*4294967296+Math.round(p.getY(i)*32767)*65536+Math.round(p.getZ(i)*32767);
+  parents[i]=corners.get(key)??i;corners.set(key,parents[i]);
+ }
+ for(let i=0;i<index.count;i+=3){
+  const first=find(index.getX(i));
+  parents[find(index.getX(i+1))]=first;
+  parents[find(index.getX(i+2))]=first;
+ }
+ const parts=new Map(),ids=new Uint8Array(4*p.count),weights=new Uint8Array(4*p.count);
+ for(let i=0;i<p.count;i++){
+  const id=find(i);
+  if(!parts.has(id))parts.set(id,{x:0,y:0,z:0,count:0});
+  const part=parts.get(id);part.x+=p.getX(i);part.y+=p.getY(i);part.z+=p.getZ(i);part.count++;
+ }
+ for(const part of parts.values()){
+  const scale=unit/part.count;
+  part.slot=slotForPart(part.x*scale,part.y*scale,part.z*scale);
+ }
+ for(let i=0;i<p.count;i++){ids[4*i]=parts.get(find(i)).slot;weights[4*i]=255;}
+ const geometry=g.clone();
+ geometry.setAttribute('skinIndex',new THREE.Uint8BufferAttribute(ids,4));
+ geometry.setAttribute('skinWeight',new THREE.Uint8BufferAttribute(weights,4,true));
+ const mesh=new THREE.SkinnedMesh(geometry,source.material);
+ mesh.name=source.name;mesh.position.copy(source.position);mesh.quaternion.copy(source.quaternion);mesh.scale.copy(source.scale);
+ mesh.receiveShadow=source.receiveShadow;mesh.castShadow=source.castShadow;mesh.userData.vehicleOwnedGeometry=true;
+ mesh.boundingBox=geometry.boundingBox.clone().expandByScalar(.012);
+ mesh.boundingSphere=mesh.boundingBox.getBoundingSphere(new THREE.Sphere());
+ source.parent.add(mesh);source.removeFromParent();
+ mesh.add(...bones);
+ mesh.updateWorldMatrix(true,true);
+ mesh.bind(new THREE.Skeleton(bones));
+ return mesh;
+}
+function crawlerSource(m){
+ return m?.geometry?.index&&m.geometry.boundingBox&&m.geometry.attributes.position.normalized;
+}
+export function excavatorTracks(root){
+ const meshes=['track_L_mesh','track_R_mesh'].map(name=>root.getObjectByName(name));
+ if(!meshes.every(crawlerSource))return [];
+ const tracks=meshes.map(source=>{
+  const bones=Array.from({length:SHOE_COUNT},()=>new THREE.Bone());
+  const track={bones,unit:source.scale.z,phase:0,wheels:[],
+               scale:source.getWorldScale(new THREE.Vector3()).z/source.scale.z,
+               x:root.worldToLocal(source.getWorldPosition(new THREE.Vector3())).x};
+  poseTrack(track);
+  track.mesh=bindCrawlerMesh(source,bones,shoeIndex);
+  return track;
+ });
+ // The same LOD merges sprockets, idlers and their bolts into "body".
+ // The stationary frame, tensioners and axle supports stay on bone zero.
+ const body=root.getObjectByName('body');
+ if(crawlerSource(body)){
+  const bones=[new THREE.Bone()];
+  for(const track of tracks)for(const z of [-HALF_RUN,HALF_RUN]){
+   const wheel=new THREE.Bone();
+   wheel.position.set(0,.46,z).sub(body.position).divide(body.scale);
+   track.wheels.push(wheel);bones.push(wheel);
+  }
+  bindCrawlerMesh(body,bones,(x,y,z)=>{
+   z+=body.position.z;
+   if(Math.abs(x)<1.05||z>=-1.43&&z<1.75)return 0;
+   return (x>0?1:3)+(z>0?1:0);
+  });
+ }
+ return tracks;
+}
+export function advanceExcavatorTracks(tracks,distance,turn){
+ for(const track of tracks){
+  // A pivot turn advances the outside run and reverses the inside run.
+  const travel=(distance+turn*track.x)/track.scale;
+  if(Math.abs(travel)<1e-8)continue;
+  track.phase=(track.phase+travel%TRACK_LOOP+TRACK_LOOP)%TRACK_LOOP;
+  for(const wheel of track.wheels)wheel.rotation.x=(wheel.rotation.x+travel/PITCH_RADIUS)%(2*Math.PI);
+  poseTrack(track);
+ }
 }

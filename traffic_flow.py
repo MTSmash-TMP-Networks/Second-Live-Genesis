@@ -1,5 +1,6 @@
 """Traffic signal arbitration and local detours for the fictional game world."""
 import math
+from bisect import bisect_left
 
 STOP=10.
 CLEAR=8.
@@ -8,6 +9,7 @@ GREEN_MIN=4.
 GREEN_MAX=12.
 YELLOW=1.6
 ALL_RED=.8
+TAXI_CRUISE=12.5  # 45 km/h on a dry, clear straight with a passenger
 
 def angle_delta(a,b):
     return math.atan2(math.sin(a-b),math.cos(a-b))
@@ -17,6 +19,34 @@ def signed_distance(route,a,b):
 
 def gap(a,b):
     return math.hypot(a[0]-b[0],a[2]-b[2])
+
+class TaxiApproach:
+    """Checked workshop driveway as a continuous extension of the traffic loop."""
+    def __init__(self,car,path,route,join):
+        self.route=route;self.join=join
+        self.points=[(car['position'][:],car['yaw'])]
+        stations=[0.]
+        for _,p,yaw,_ in path:
+            length=gap(self.points[-1][0],p)
+            if length<1e-6:continue
+            stations.append(stations[-1]+length)
+            self.points.append((p,yaw))
+        # Keep the car's loop coordinate at the merge for destination changes.
+        # Negative offsets are legal, even if the merge is near route zero.
+        self.stations=[join-(stations[-1]-s) for s in stations]
+        self.d=self.stations[0]
+
+    def sample(self,d):
+        if d>=self.join:return self.route.sample(d)
+        i=bisect_left(self.stations,d,1)
+        p,a=self.points[i-1];q,b=self.points[i]
+        t=(d-self.stations[i-1])/(self.stations[i]-self.stations[i-1])
+        return p[0]+(q[0]-p[0])*t,p[2]+(q[2]-p[2])*t,a+angle_delta(b,a)*t
+
+def overtaking(c):
+    # A taxi approaching on its own lane is not an overtaking vehicle.
+    path=c.get('passPath')
+    return bool(path) and not isinstance(path,TaxiApproach)
 
 def arm_for(point,arms):
     x,z=point
@@ -51,8 +81,17 @@ class TrafficFlow:
                 arm=arm_for([before[0]-x,before[1]-z],arms)
                 self.routes[i].append({'junction':j,'d':d,'arm':arm})
     def info(self,c):
-        if not c.get('npc') or c.get('parked') or c.get('taxiDeparture') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
+        if not c.get('npc') or c.get('parked') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
         index=c['route'];route=self.traffic.routes[index]
+        if isinstance(c.get('passPath'),TaxiApproach):
+            # The stand joins from the south. The loop itself approaches
+            # this signal from the west, so use the actual incoming arm.
+            for entry in self.routes[index]:
+                j=entry['junction']
+                distance=c['position'][2]-j['center'][1]
+                if -CLEAR<=distance<=APPROACH and any(a['id']=='hotel-south' for a in j['arms']):
+                    return distance,{'junction':j,'arm':'hotel-south'}
+            return None
         rows=[(signed_distance(route,c['d'],r['d']),r) for r in self.routes[index]]
         rows=[(d,r) for d,r in rows if -CLEAR<=d<=APPROACH]
         return min(rows,key=lambda a:abs(a[0]),default=None)
@@ -72,7 +111,7 @@ class TrafficFlow:
                     j['holder']=None;j['holderD']=None
                 elif j['holderD'] is None or abs(v[0]-j['holderD'])>.4:
                     j['holderD']=v[0];j['lastProgress']=now
-                elif now-j['lastProgress']>6. and (not holder.get('passPath') or holder.get('passBlocked',0.)>4.):
+                elif now-j['lastProgress']>6. and (not overtaking(holder) or holder.get('passBlocked',0.)>4.):
                     # Do not let a stopped car hold all approaches red forever.
                     j['blocked'][holder['id']]=now+4.
                     j['holder']=None;j['holderD']=None
@@ -104,6 +143,17 @@ class TrafficFlow:
         v=self.info(c)
         if not v:return desired,None
         distance,r=v;j=r['junction']
+        if c.get('taxiDropoffD') is not None:
+            # At the hotel the next stop line starts at the end of the
+            # current crossing. Brake ahead of it while still holding this
+            # signal; only the primary gate may claim/release a junction.
+            path=c.get('passPath')
+            d=path.d if isinstance(path,TaxiApproach) else c['d']
+            for entry in self.routes[c['route']]:
+                if entry['junction'] is j:continue
+                ahead=signed_distance(self.traffic.routes[c['route']],d,entry['d'])
+                if distance<ahead<=APPROACH:
+                    desired=min(desired,max(.5,math.sqrt(8.*self.traffic.adhesion*max(0.,ahead-STOP))))
         if j['holder']==c['id']:return desired,None
         green=j['phase']=='green' and j['arms'][j['active']]['id']==r['arm']
         remaining=max(0.,distance-STOP)
@@ -206,7 +256,7 @@ class TrafficFlow:
         blocked=self.obstruction(c,route,17.)
         conflict=bool(info and info[0]<STOP and info[1]['junction']['holder']!=c['id'])
         conflict=conflict or blocked is None
-        conflict=conflict or any(o is not c and o.get('passPath') and gap(c['position'],o['position'])<45 for o in self.traffic.cars.values())
+        conflict=conflict or any(o is not c and overtaking(o) and gap(c['position'],o['position'])<45 for o in self.traffic.cars.values())
         # Preserve oncoming traffic priority even while a plan is in progress.
         conflict=conflict or any(o is not c and not o.get('towed') and o['hp']>0 and
             abs(angle_delta(c['yaw'],o['yaw']))>2.25 and o.get('npc') and
@@ -255,7 +305,7 @@ class TrafficFlow:
 
     def blocked_pass(self,world,c,step,parts):
         c.update(speed=0.,brake=True,passBlocked=c.get('passBlocked',0.)+step)
-        if c.get('taxiDeparture') or c['passBlocked']<=4. or c.get('passRetreat'):return True
+        if c['passBlocked']<=4. or c.get('passRetreat'):return True
         retreat=[];prev=c['position']
         for rd,rp,ra in reversed(c.get('passTrail',[])):
             if gap(prev,rp)<.025:continue
@@ -280,7 +330,7 @@ class TrafficFlow:
 
     def pass_step(self,world,c,step,parts,now=None):
         path=c.get('passPath')
-        if not path:return False
+        if not path or isinstance(path,TaxiApproach):return False
         d,q,yaw,reverse=path[0];p=c['position'];distance=gap(p,q)
 
         if distance<.025:
@@ -325,7 +375,7 @@ class TrafficFlow:
             if ahead<=0.:continue
             heading=abs(angle_delta(yaw,other['yaw']))
             # The opposing lane is reserved for a checked detour.
-            if other.get('passPath') and heading>1.9:return 0.
+            if heading>1.9 and overtaking(other):return 0.
             if heading>.48 or abs(oy-y)>2.5:continue
             w,_,l=vehicle_dimensions(other)
             if abs(fz*dx-fx*dz)>(width+w)*.42:continue
@@ -339,53 +389,71 @@ class TrafficFlow:
         from vehicle_dynamics import suspension_step,save_body,restore_body
         route=self.traffic.routes[c['route']];p=c['position'];yaw=c['yaw'];old=max(0.,c['speed'])
         local=self.local_static(world,c,parts)
-        if self.pass_step(world,c,step,local,now):
+        access=c.get('passPath') if isinstance(c.get('passPath'),TaxiApproach) else None
+        if not access and self.pass_step(world,c,step,local,now):
             transmission(c,c['speed'],.45,step);return
-        _,_,ahead=route.sample(c['d']+4.5)
+        # Spend a complete tick's distance, even across several tiny Bézier
+        # segments. Run the same traffic and contact checks on both roads.
+        sample=access.sample if access else route.sample
+        d=access.d if access else c['d']
+        _,_,ahead=sample(d+4.5)
         turn=wrap(ahead-yaw)
         grip=self.traffic.adhesion
-        target=c['cruise']*self.traffic.travel_pace*max(.38,1-abs(turn)*.7)*(.35+.65*c['hp']/100)
+        taxi_drop=c.get('taxiDropoffD')
+        cruise=c['cruise']*max(.38,1-abs(turn)*.7)
+        if taxi_drop is not None and c.get('passenger'):
+            # Preview bends before a faster taxi reaches the turn. Limit
+            # lateral acceleration using the heading change per metre.
+            curve=max(abs(turn)/4.5,abs(wrap(sample(d+12.)[2]-yaw))/12.)
+            cruise=min(TAXI_CRUISE,math.sqrt(3./max(.001,curve)))
+        target=cruise*self.traffic.travel_pace*(.35+.65*c['hp']/100)
         burning=c.get('fireAt') is not None and c.get('explodedAt') is None
         taxi_hold=c.get('taxiWait') or now<c.get('taxiHailUntil',0.)
         if burning or c.get('driverFlee') or c.get('eventStop') or taxi_hold:target=0.
         desired,gate=self.limit(c,target,step,now);target=desired
-        taxi_drop=c.get('taxiDropoffD')
         drop=taxi_drop if taxi_drop is not None else c.get('eventDropoffD')
         if drop is not None:
             remaining=(drop-c['d'])%route.length if taxi_drop is not None else max(0.,signed_distance(route,c['d'],drop))
-            if taxi_drop is not None and (remaining<.025 or remaining>route.length-.025):
+            if access:remaining+=access.join-d
+            elif taxi_drop is not None and (remaining<.001 or remaining>route.length-.001):
                 remaining=0.;c.pop('taxiDropoffD',None);c['taxiWait']=True
-            target=min(target,math.sqrt(9.*grip*remaining))
+            # The next step already consumes speed * step of braking room.
+            loss=4.5*grip*step if taxi_drop is not None else 0.
+            target=min(target,math.sqrt(9.*grip*remaining+loss*loss)-loss)
             stop_cap=remaining/max(.001,step)
             gate=stop_cap if gate is None else min(gate,stop_cap)
         if target>0.:target=self.follow_speed(c,target)
         # Detect a traffic obstruction early, not only after touching it.
-        if not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
+        if not access and not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
             if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
         pending=getattr(self,'_pass_plan',None)
         if pending and pending['car'] is c:target=0.
         look=max(4.,old*.9+2.,old*old/(8.*grip)+2.)
-        for dist in (1.,3.,5.,8.,12.,16.):
+        for dist in (1.,3.,5.,8.,12.,16.,20.,24.):
             if dist>look+2.:break
             # The braking cap increases monotonically with probe distance.
             # Once the existing queue/light/turn limit is lower, no farther
             # probe can change the target. Still test the actual sprung pose.
             cap=math.sqrt(8.*grip*max(0.,dist-1.1))
             if target<=cap:break
-            x,z,a=route.sample(c['d']+dist);q=[x,self.traffic.terrain.height(x,z)+.085,z]
+            x,z,a=sample(d+dist);q=[x,self.traffic.terrain.height(x,z)+.085,z]
             if self.traffic.occupied(world,c,q,a,local,walkers=False):
                 target=cap;break
         target=self.traffic.pedestrian_caution(world,c,target)
         speed=approach(old,target,(9.*grip if target<old else 2.8*self.traffic.travel_pace)*step)
         if gate is not None:speed=min(speed,gate)
-        nd=(c['d']+speed*step)%route.length;x,z,a=route.sample(nd)
+        nd=d+speed*step;x,z,a=sample(nd)
         before=save_body(c)
         q,body=suspension_step(c,self.traffic.terrain,p,x,z,a,step,(speed-old)/step,-speed*wrap(a-yaw)/step)
         c.update(body)
         if self.traffic.occupied(world,c,q,a,local,walkers=False):
             self.traffic.collision(world,c,q,a,speed,local,now,blocked=True);restore_body(c,before)
-            speed=0.;nd=c['d'];q=self.traffic.settle_body(world,c,p,yaw,step,local);a=yaw
+            speed=0.;nd=d;q=self.traffic.settle_body(world,c,p,yaw,step,local);a=yaw
         else:speed=self.traffic.pedestrian_contact(world,c,p,q,a,speed,local,now)
-        c.update(d=nd,position=q,yaw=a,speed=speed,steer=approach(c['steer'],clamp(-turn*1.5,-1.,1.),3.4*step),
+        if access and nd<access.join:access.d=nd
+        else:
+            c['d']=nd%route.length
+            if access:c.pop('passPath');c.pop('taxiDeparture')
+        c.update(position=q,yaw=a,speed=speed,steer=approach(c['steer'],clamp(-turn*1.5,-1.,1.),3.4*step),
                  brake=speed<old-.015 or target==0.,indicator=1 if turn<-.24 else -1 if turn>.24 else 0)
         transmission(c,speed,clamp((target-speed)*.25+.25,0.,1.) if target>0 else 0.,step)

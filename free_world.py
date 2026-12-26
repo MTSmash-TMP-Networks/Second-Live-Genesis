@@ -2448,9 +2448,10 @@ class FreeWorld:
                 return result
             need(type(data.get('life')) is int and data['life']==row['life'],'Spieler wurde neu gespawnt',409)
             if row.get('seat') and op not in ('stand','furniture'):raise CaptureError('Bitte zuerst aufstehen',409)
-            if row.get('vehicle') and op not in ('vehicle_exit','taxi_destination'):raise CaptureError('Bitte zuerst aussteigen',409)
+            if row.get('vehicle') and op not in ('vehicle_exit','taxi_destination','vehicle_signal'):raise CaptureError('Bitte zuerst aussteigen',409)
             if op=='vehicle_enter':notice=self.traffic.enter(self,player,row,data,now)
             elif op=='vehicle_exit':notice=self.traffic.exit(self,player,row,now)
+            elif op=='vehicle_signal':notice=self.traffic.set_service_signal(player,row,data)
             elif op=='vehicle_ride':notice=self.traffic.ride(self,player,row,data,now)
             elif op=='taxi_destination':notice=self.traffic.taxi_destination(self,player,row,data,now)
             elif op=='vehicle_repair':notice=self.traffic.repair(self,row,data)

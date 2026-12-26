@@ -5,7 +5,7 @@ from functools import lru_cache
 from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
 from village_structure import prism_overlap, walker_overlap, prism_ray
-from traffic_flow import TrafficFlow
+from traffic_flow import TrafficFlow, TaxiApproach, overtaking
 from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface, cool_tires, weather_grip
 from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body, wheel_points, RIDE, crater_resistance
 
@@ -322,6 +322,16 @@ def service_vehicle_shape(world,key):
     if shape:w,h,l=shape['size']
     return {'id':key,'assetModel':model,'serviceMachine':True,'width':w,'height':h,'length':l,
             **({'collisionShape':shape} if shape else {})}
+
+def signal_powered(c):
+    return bool(c and c.get('owner') is not None and c['hp']>0 and
+                c.get('fireAt') is None and c.get('sinkingAt') is None)
+
+def service_signals(c):
+    # The manual car exists only during this driver's turn. Automatic
+    # dispatch lights continue to follow the service's own phase.
+    powered=signal_powered(c)
+    return {'blueLight':powered and c.get('blueLight',False),'siren':powered and c.get('siren',False)}
 
 def footprint(position,yaw,vehicle=None,size=None):
     w,_,l=vehicle_dimensions(vehicle)
@@ -987,7 +997,8 @@ class Traffic:
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
                          **({'crash':c['crash'].copy()} if 'crash' in c else {}),
                          **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver','armAngles','bucketSoil')} if c.get('constructionMachine') else {}),
-                         **({k:c[k] for k in ('width','height','length','serviceMachine')} if c.get('serviceMachine') else {}),
+                         **({'width':c['width'],'height':c['height'],'length':c['length'],'serviceMachine':True,
+                             **service_signals(c)} if c.get('serviceMachine') else {}),
                          **({'collisionShape':c['collisionShape'],'width':vehicle_dimensions(c)[0],'height':vehicle_dimensions(c)[1],'length':vehicle_dimensions(c)[2]} if c.get('collisionShape') else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
@@ -999,7 +1010,7 @@ class Traffic:
                          'taxiDestination':c.get('taxiDestination') if passenger else None,
                          'taxiWaiting':bool(c.get('taxiWait')),
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
-                         'passing':bool(c.get('passPath')),'disabled':recovery_at(c) is not None,
+                         'passing':overtaking(c),'disabled':recovery_at(c) is not None,
                          'gear':c.get('gear',0),'rpm':c.get('rpm',0.) if c['hp']>0 and not c.get('towed') and ((c.get('npc') and not c.get('parked')) or c.get('owner') is not None) else 0.,
                          'engineLoad':c.get('engineLoad',0.),'shiftSeq':c.get('shiftSeq',0),'shiftLeft':c.get('shiftLeft',0.),
                          'slip':c.get('slip',0.),'pitch':c.get('pitch',0.),'roll':c.get('roll',0.),**snapshot_body(c),**tire_snapshot(c),
@@ -1990,6 +2001,19 @@ class Traffic:
         if key=='tow-service':return self.service
         if key=='ambulance':return getattr(self,'medical',None)
         return None
+    def set_service_signal(self,player,row,data):
+        key=row.get('vehicle')
+        service=self.manual_service(key)
+        c=self.cars.get(key)
+        need(service is not None and key==data.get('vehicle') and row.get('vehicleRole')=='driver'
+             and c is not None and getattr(service,'manualCar',None) is c
+             and c['owner']==player and c['ownerLife']==row['life'],'Nur der Fahrer kann die Einsatzsignale bedienen')
+        need(signal_powered(c),'Einsatzfahrzeug ist defekt')
+        signal=data.get('signal');enabled=data.get('enabled')
+        need(signal in ('blueLight','siren') and type(enabled) is bool,'Ungültiges Einsatzsignal',400)
+        # Assign rather than invert so a retried request stays idempotent.
+        c[signal]=enabled
+        return ('Blaulicht' if signal=='blueLight' else 'Sirene')+(' eingeschaltet' if enabled else ' ausgeschaltet')
     def manual_service_car(self,key,service,now):
         need(service is not None and service.station,'Einsatzfahrzeug nicht vorhanden')
         need(not getattr(service,'manualCar',None) and service.phase=='idle' and abs(service.speed)<.5 and
@@ -2125,7 +2149,8 @@ class Traffic:
         need(best is not None and best[4]<=55.,'Kein erreichbarer Haltepunkt auf dieser Taxiroute')
         if departure:
             index,d,path=departure
-            c.update(route=index,d=d,parked=False,taxiDeparture=True,passPath=path,passSide=0,passSince=now,passBlocked=0.,passRetreat=False,passTrail=[(d,c['position'][:],c['yaw'])])
+            approach=TaxiApproach(c,path,route,d)
+            c.update(route=index,d=d,parked=False,taxiDeparture=True,passPath=approach,passBlocked=0.)
         c.update(taxiDropoffD=best[1],taxiDestination=[best[2],best[3]],taxiWait=False)
         return 'Taxiziel gesetzt'
 

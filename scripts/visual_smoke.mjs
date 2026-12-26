@@ -1578,6 +1578,28 @@ import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,appl
 }
 console.log('Traffic fallback models, rotating wheels, vehicle targeting and cleanup verified');
 {
+ // The passenger camera and nearby traffic must stay on the same timeline
+ // through irregular network arrivals. Never use local driver prediction.
+ const view=new TrafficView(new THREE.Scene()),player={x:0,y:0,z:0};
+ const row={id:'ride',kind:'taxi',color:'#efbd28',yaw:0,speed:10,steer:0,npc:true,passengerSlot:0};
+ let previous=0,latest=0;
+ for(let ms=0;ms<2200;ms+=10){
+  if([0,60,130,200,260,350,400,480,590].includes(ms%600)){
+   const stamp=Math.floor(ms/50)*50;
+   latest=-stamp*.01;
+   view.sync([{...row,position:[0,0,latest]},{...row,id:'nearby',passengerSlot:null,position:[5,0,latest]}],[],100+stamp/1000,1000+ms);
+  }
+  const pose=view.step(.01,player,row.id,false,0,1000+ms,false,'passenger');
+  assert.ok(pose.z>=latest-1e-8,'passenger cannot extrapolate through the last confirmed position');
+  assert.ok(Math.abs(view.cars.get('nearby').root.position.z-pose.z)<1e-6);
+  if(ms>400)assert.ok(previous-pose.z>.04&&previous-pose.z<.14,'taxi should move continuously at render rate');
+  previous=pose.z;
+ }
+ assert.ok(view.cars.get(row.id).motion.delayMs<250,'responsive passenger view on a local connection');
+ view.clear();
+}
+console.log('Taxi passenger camera and nearby traffic stay synchronized between snapshots');
+{
  const shape={size:[1.8,1.1,3.8],base:0,hull:[[-.65,-1.9],[.65,-1.9],[.9,-1.5],[.9,1.5],[.65,1.9],[-.65,1.9],[-.9,1.5],[-.9,-1.5]]};
  for(const id of ['car-test','ambulance','tow-service']){
   const row={id,position:[0,.085,0],yaw:0,collisionShape:shape};
@@ -2418,7 +2440,7 @@ import {applyNativeAperture} from './model_fit.js';
 }
 console.log('Native source aperture removes only the obstructing portion, preserves UVs, surrounding walls and shared original geometry');
 
-import {attachServiceBeacons} from './free_traffic.js';
+import {attachServiceBeacons,updateServiceBeacons} from './free_traffic.js';
 {
  const root=new THREE.Group(),metric=new THREE.Group();metric.add(root);
  const cab=new THREE.Mesh(new THREE.BoxGeometry(2,2,2),new THREE.MeshStandardMaterial({color:0xffffff}));cab.position.set(0,1,-1.2);root.add(cab);
@@ -2426,6 +2448,21 @@ import {attachServiceBeacons} from './free_traffic.js';
  const lamp=new THREE.Mesh(new THREE.BoxGeometry(1.2,.12,.25),new THREE.MeshStandardMaterial({color:0x287eff}));lamp.name='lightbar';lamp.position.set(0,2.06,-1.2);root.add(lamp);
  const lighting=attachServiceBeacons(root,metric,true);assert.equal(lighting.mode,'native');assert.equal(lighting.materials.length,1);assert.equal(metric.children.length,1);
  assert.equal(cab.material.emissive.getHex(),0);assert.notEqual(lamp.material.emissive.getHex(),0);
+ const manual={phase:'manual',hp:100,blueLight:false,siren:true};
+ const amber=new THREE.MeshStandardMaterial({color:0xff9826,emissive:0xff9a26});
+ updateServiceBeacons(lighting.materials,manual,true,.1);
+ assert.equal(lamp.material.emissiveIntensity,.08,'A manual siren alone must not flash');
+ updateServiceBeacons([amber],{...manual,blueLight:true},false,.1);
+ assert.equal(amber.emissive.getHex(),0x187dff);
+ assert.ok(amber.emissiveIntensity>2&&lamp.material.emissiveIntensity<1);
+ updateServiceBeacons([amber],{...manual,blueLight:true},false,.35);
+ assert.equal(amber.emissiveIntensity,.08);
+ updateServiceBeacons([amber],{phase:'loading'},false,.1);
+ assert.ok(amber.emissiveIntensity>2);
+ assert.equal(amber.color.getHex(),0xff9826);assert.equal(amber.emissive.getHex(),0xff9a26);
+ updateServiceBeacons(lighting.materials,{...manual,blueLight:true,hp:0},true,.1);
+ assert.equal(lamp.material.emissiveIntensity,0);
+ amber.dispose();
  lamp.removeFromParent();const fallback=attachServiceBeacons(root,metric,true);
  assert.equal(fallback.mode,'roof');assert.ok(Math.abs(fallback.anchors[0][1]-2)<.01);assert.ok(fallback.anchors[0][2]<-.2);
  assert.ok(Math.abs(fallback.fixture.position.y-.085/2-2)<.01);
