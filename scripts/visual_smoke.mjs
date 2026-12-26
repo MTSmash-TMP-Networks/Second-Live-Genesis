@@ -4,7 +4,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import * as THREE from 'three';
 import { DECOR, pillowGeometry, quiltGeometry, hotelDrape, fitDecor, buildRoomDecor } from './room_decor.js';
-import { ShotEffects,BlastMarks } from './shotfx.js';
+import { ShotEffects,BlastMarks,BlastFires } from './shotfx.js';
 import {buildCombatProp,createMeleeView,stepMeleeView,meleePhase} from './combat_visual.js';
 import { HOTEL_LAYOUT, createHotelModel, hotelMaterials, upholsteredGeometry, REFERENCE_TEXTURES } from './hotel_room.js';
 for(const geo of [pillowGeometry(.62,.47,.17),quiltGeometry(1.56,1.62,.65,true),quiltGeometry(1.56,1.62,.65,false),hotelDrape(1.56,2.14,.70,.15,.45,.012,true)]){
@@ -45,6 +45,40 @@ assert.equal(fx.items.length,3);const shell=fx.items.find(i=>i.kind==='case');as
 assert.ok(shell.mesh.position.y>=.022);assert.ok(fx.items.every(i=>i.kind!=='trail'));for(let i=0;i<320;i++)fx.update(1/60);assert.equal(fx.items.length,0);
 for(let i=0;i<80;i++)fx.fire({origin:[0,1,0],direction:[0,0,-1],distance:3,impact:false});assert.ok(fx.items.length<=32);
 console.log('Three.js geometry, optional furniture replacement, bounded world-space VFX OK');
+{
+ let clock=1000,height=-.60,samples=0;
+ const scene=new THREE.Scene(),player={x:0,z:5};
+ const fires=new BlastFires(scene,(x,z)=>{samples++;return height+.12*(x*x+z*z);},()=>clock);
+ const row={id:1,point:[0,-.6,0],age:2,ground:true};
+ const g=fires.mesh.geometry,{motion,centerSize}=g.attributes;
+ const indices=kind=>Array.from({length:g.instanceCount},(_,i)=>i).filter(i=>motion.getW(i)===kind);
+ const flameHeight=()=>Math.max(...indices(5).map(i=>motion.getY(i)));
+ fires.sync([row],1);fires.step(player);
+ assert.equal(indices(5).length,10);
+ assert.ok(Math.abs(centerSize.getY(indices(5)[0])+.625)<1e-5);
+ const firstHeight=flameHeight(),firstSamples=samples;
+ clock+=6000;fires.sync([row],1);fires.step(player);
+ assert.equal(samples,firstSamples,'steady snapshots do not resample terrain');
+ assert.ok(flameHeight()>0&&flameHeight()<firstHeight*.45,'older packets cannot restart a fire');
+ const late=new BlastFires(new THREE.Scene(),()=>height,()=>clock);
+ late.sync([{...row,age:8}],1);late.step(player);
+ const other=late.mesh.geometry.attributes.motion;
+ for(const i of indices(5))assert.equal(other.getY(i),motion.getY(i),'late arrivals see the same phase');
+ height=-.78;fires.sync([{...row,age:8}],2);fires.step(player);
+ assert.ok(Math.abs(centerSize.getY(indices(5)[0])+.805)<1e-5);
+ clock+=1100;fires.step(player);
+ assert.equal(indices(5).length,0);assert.ok(indices(3).length,'embers outlive the flames');
+ clock+=1800;fires.step(player);
+ assert.ok(g.instanceCount>0);assert.equal(g.instanceCount,indices(0).length,'only thin smoke remains');
+ clock+=1100;fires.step(player);
+ assert.equal(fires.sites.size,0);assert.equal(fires.mesh.visible,false);
+ fires.sync(Array.from({length:7},(_,id)=>({...row,id:id+2})),3);
+ fires.step({x:100,z:0});assert.equal(fires.mesh.visible,false);
+ fires.step(player);assert.equal(scene.children.length,1);assert.equal(fires.sites.size,6);
+ assert.equal(indices(5).length,60);assert.ok(g.instanceCount<=240);
+ fires.sync([]);assert.equal(g.instanceCount,0);assert.equal(fires.mesh.visible,false);
+ console.log('Shared residual fires follow crater depth, age through embers and smoke, and expire in one bounded batch');
+}
 {
  let clock=100;
  const scene=new THREE.Scene(),effects=new ShotEffects(scene,110,()=>clock);

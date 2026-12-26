@@ -277,6 +277,8 @@ class FreeWorld:
         self._texture_snapshot_cache={}
         self.damage_profiles={'pistol':(25,1,1),'m16':(40,2,2),'rifle':(90,4,4),**(damage_profiles or {}),**combat.DAMAGE}
         self.pending_blasts={}
+        self.blast_fires=deque(maxlen=6)
+        self.blast_fire_sequence=0
         self.model_library=model_library;self.models={}
         self.native_buildings=native_buildings or {}
         self.upload_slots=threading.BoundedSemaphore(2)
@@ -708,6 +710,10 @@ class FreeWorld:
         return [{**{k:v for k,v in body.items() if k!='deadAt'},'deadAge':max(0.,now-body['deadAt']),'hitAge':max(0.,now-body['deadAt'])}
                 for body in rows.values()]
 
+    def blast_fire_snapshot(self,now):
+        return [{'id':ident,'point':list(point),'ground':ground,'age':now-due}
+                for ident,due,point,ground in self.blast_fires if 0<=now-due<combat.FIRE_LIFETIME]
+
     def window_snapshot(self,revision=-1):
         # Read-only public geometry and actors, without a Free World lease.
         if type(revision) is not int:revision=-1
@@ -729,6 +735,7 @@ class FreeWorld:
                 blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
         result['terrainEdits']=list(self.earth_edits.items())
         result['groundBlasts']=self.ground_blasts
+        result['blastFires']=self.blast_fire_snapshot(self.clock())
         if revision<0:result.update(terrain=self.terrain.doc,terrainVisual=self.terrain.visual_packet())
         return result
 
@@ -1393,6 +1400,7 @@ class FreeWorld:
         out['wounds']=list(row.get('wounds',[]))
         out['terrainEdits']=list(self.earth_edits.items())
         out['groundBlasts']=self.ground_blasts
+        out['blastFires']=self.blast_fire_snapshot(event_now)
         out['vehicle']=row.get('vehicle')
         out['vehicleRole']=row.get('vehicleRole','driver') if row.get('vehicle') else None
         out['driveAck']=row.get('driveSeq',-1)

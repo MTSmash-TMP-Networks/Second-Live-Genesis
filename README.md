@@ -21,6 +21,7 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 - Nach 45 Sekunden ohne neuen Einschlag am selben Ort kann das Reparaturteam den Auftrag übernehmen. Die beiden Mechaniker fahren zum Schaden und arbeiten am Kraterrand. Halte die Fläche frei, damit sie den Belag wiederherstellen können. Anfahrt und andere Aufträge kosten zusätzliche Zeit.
 - Bis zu 32 Einschläge bleiben über Neustarts erhalten. Am Speicherlimit weicht bevorzugt der älteste freie Einsatzort. Bei einer Reparatur bleiben benachbarte Krater bestehen.
 - Ein Raketentreffer schleudert Autos sofort vom Einschlag weg. Gewicht, Fahrtrichtung, Deckung und Entfernung bestimmen die Bewegung. Eine spätere Fahrzeugexplosion bleibt ein eigenes Ereignis.
+- Nach dem Feuerball brennt die Einschlagstelle noch etwa neun Sekunden. Die Flammen werden kleiner, dann vergehen Glut und Rauch. Nach zwölf Sekunden ist das Feuer ganz aus. Es breitet sich nicht aus und verursacht keinen zusätzlichen Schaden.
 
 ## Neu in 0.16.6
 

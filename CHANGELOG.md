@@ -6,6 +6,7 @@
 - Sample the crater at each tire in the host and browser. Apply rolling losses and damp the exit lip. Replicate terrain changes and repairs over the existing world channel.
 - Dispatch the two mechanics after a 45-second quiet period. Recheck occupancy before restoring the ground. Preserve overlapping cuts, migrate old saves and retain pending jobs across restarts.
 - Apply an immediate, mass-dependent impulse on rocket impact using the pre-hit velocity. Sweep the airborne chassis, transfer momentum to other cars, keep occupants on board through landing and synchronize the flight independently of subsequent fuel fires.
+- Synchronize up to six short-lived fires at supported rocket impacts. Flames shrink into glowing embers and drifting smoke, fading completely after twelve seconds. Render all sites in one batch without extra damage or persistent writes.
 - Cover native vehicle motion, two-client updates, repair trips, collisions, saved worlds, road geometry and restoration in the regression suite.
 
 ## 0.16.6

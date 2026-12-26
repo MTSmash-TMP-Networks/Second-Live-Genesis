@@ -47,7 +47,7 @@ export async function createHarness(config){
    const snapshot=await freeRequest({action:'observe',lease:config.lease,life:freeState.life,revision:freeState.revision});
    applyFreeSnapshot(freeState,snapshot,reset,true);
    if(reset)remote.length=0;
-   return {ground:freeView.ground,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
+   return {fires:snapshot.blastFires,ground:freeView.ground,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
     ack:freeState.hitAck,position:[player.x,player.y,player.z],remote};
   },
   async fireAt(weapon,position){
@@ -346,6 +346,13 @@ try{
  assert.deepEqual(body(respawn).position,corpse.position);
  assert.ok(shooter.ground.vertices.some(([,base,height])=>height<base),'actual impact deforms the fixture terrain');
  assert.deepEqual(respawn.ground,shooter.ground,'the shooter and the respawned client see the same crater');
+ assert.equal(shooter.fires.length,1);
+ for(const s of [shooter,respawn]){
+  assert.equal(s.fires.length,1);
+  const fire=s.fires[0];
+  assert.equal(fire.id,shooter.fires[0].id);assert.deepEqual(fire.point,shooter.fires[0].point);
+  assert.ok(fire.ground&&fire.age>=0&&fire.age<12,'both clients receive the active fire at ground level');
+ }
  assert.equal(respawn.life,before.life+1);assert.equal(respawn.hp,100);
  assert.equal(respawn.ack,0);assert.equal(respawn.localImpact,null);
  console.log('Two-client combat: confirmed displacement, movement ACK, timed rocket, shared body and clean respawn passed.');

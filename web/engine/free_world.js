@@ -11,7 +11,7 @@ import {VillageNpcMotion,RemotePlayerMotion,villageFallPose,villageDefeatPose,vi
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {GroundBloodPools} from './wound_detail.js';
-import {ShotEffects,BlastMarks,meleeContactTime} from './shotfx.js';
+import {ShotEffects,BlastMarks,BlastFires,meleeContactTime} from './shotfx.js';
 import {meleePhase} from './combat_visual.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
@@ -617,6 +617,7 @@ export class FreeWorldView{
   this.weather=new FreeWeather(this.scene,this.sky,freeBox,freeRay);
   this.footprints=new SnowFootprints(this.scene);
   this.blastMarks=new BlastMarks(this.scene);
+  this.blastFires=new BlastFires(this.scene,(x,z)=>this.weather.surfaceHeight(x,z));
   this.bloodPools=new GroundBloodPools(this.scene,(x,y,z)=>{
    const surface=this.weather.surfaceHeight(x,z);
    return this.groundRows?.length?Math.max(surface,freeGround(this.groundRows,x,y,z)):surface;
@@ -1106,6 +1107,7 @@ export class FreeWorldView{
  step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[],transfer=null,inVehicle=false){
   this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
   this.bloodPools?.step(dt,this.terrain);
+  this.blastFires?.step(player);
   const prints=this.footprints;
   if(prints?.begin(dt,this.weather.state,this.terrain,this.weather.shelter,this.weather)){
    prints.mesh.material.color.setScalar(.06+.94*(1-(this.trafficNight||0)));
@@ -1311,6 +1313,7 @@ export class FreeWorldView{
  }
  clear(){
   this.swing=null;
+  this.blastFires?.clear();
   this.footprints?.clear();this.bloodPools?.clear();this.blastMarks.mesh.visible=false;this.blastVertices=null;this.blastSerial=null;this.groundRows=null;this.localImpact=null;
   this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();
