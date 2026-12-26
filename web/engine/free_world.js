@@ -9,7 +9,8 @@ import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
 import {NatureSurface,updateGroundGrade} from './free_nature.js';
 import {TrafficView} from './free_traffic.js';
-import {VillageNpcMotion,RemotePlayerMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,constructionSupport,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
+import {servicePartGroup} from './service_model_damage.js';
+import {burnedPlot,buildingScorch,VillageNpcMotion,RemotePlayerMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,constructionSupport,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
 import {villageTreeParts} from './village_landscape.js';
 import {GroundBloodPools} from './wound_detail.js';
@@ -126,6 +127,19 @@ export function bindSceneIndex(state){
  const rebound=previous&&fixed&&rows.some((row,i)=>i>=state.blocks.length&&row!==previous[i]);
  state.validCollisionPacket=packet;
  state.obstacles=rows.concat(packet.buildings);
+ // Slot positions remain stable when an entire service building collapses.
+ // Keep the worker's immutable baseline intact for both deltas and rebuilds.
+ if(packet.inactiveServices?.length){
+  for(let i=rows.length;i<count;i++){
+   const part=state.obstacles[i];
+   if(part.collisionInactive||!/^(hospital:|hospital-module:|hospital-interior:|fuel:)/.test(part.id))continue;
+   if(packet.inactiveServices.includes(servicePartGroup(part))){
+    const old=previous?.[i];
+    state.obstacles[i]=old?.id===part.id&&old.collisionInactive?old:
+     {id:part.id,bounds:part.bounds,hp:0,collisionInactive:true};
+   }
+  }
+ }
  state.obstacles.spatial=rebound?{...packet}:previous?.spatial||packet;
  if(rebound)state.weatherCollisionPacket=null;
  if(fixed)state.treeSlots=slots;
@@ -654,6 +668,8 @@ export class FreeWorldView{
   this.footprints=new SnowFootprints(this.scene);
   this.blastMarks=new BlastMarks(this.scene);
   this.houseFires=new HouseFires(this.scene);
+  this.buildingRuins=new Map();
+  this.ruinTime=-Infinity;
   this.blastFires=new BlastFires(this.scene,(x,z)=>this.weather.surfaceHeight(x,z));
   this.bloodPools=new GroundBloodPools(this.scene,(x,y,z)=>{
    const surface=this.weather.surfaceHeight(x,z);
@@ -811,10 +827,58 @@ export class FreeWorldView{
   }
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
+ syncBuildingRuins(rows,time,scars=[],fires=[]){
+  if(!Array.isArray(rows)||!Number.isFinite(time)||time<this.ruinTime)return false;
+  const plots=this.buildingRuins,animate=Number.isFinite(this.ruinTime);
+  this.ruinTime=time;
+  const affected=scars.length||fires.length||this.village.siteScars?.size;
+  if(affected){
+   const marks=this.village.siteScars??=new Map();
+   marks.clear();
+   for(const r of scars)marks.set(r.id,r);
+   for(const r of fires)if(['construction','cabin','firehouse','police'].includes(r.id))marks.set(r.id,r);
+   for(const child of this.village.constructionRoot.children){
+    const id=child.userData.fireSite;
+    if(id)buildingScorch(child,marks.get(id));
+   }
+   this.syncStationRuins();
+  }
+  if(animate&&rows.length===plots.size&&rows.every(r=>plots.has(r.id)))return true;
+  const next=new Set(rows.map(r=>r.id));
+  for(const [id,plot] of plots){
+   if(next.has(id))continue;
+   plot.dispose();plots.delete(id);
+  }
+  for(const row of rows){
+   if(plots.has(row.id))continue;
+   const plot=burnedPlot(row,animate);
+   plots.set(row.id,plot);
+   this.scene.add(plot.root);
+  }
+  this.traffic.service.setBuildingRuins(plots);
+  this.traffic.medical.setBuildingRuins(plots);
+  this.syncStationRuins();
+  return true;
+ }
+ syncStationRuins(){
+  // Both stations batch their aprons and lane markings first. Keep those
+  // instances and the parking spaces while hiding the shell and contents.
+  for(const [station,id] of [[this.policeStation,'police'],[this.fireStation,'firehouse']]){
+   const model=station?.model;
+   if(!model)continue;
+   buildingScorch(station.root,this.village.siteScars?.get(id));
+   const collapsed=this.buildingRuins.has(id);
+   if(collapsed===!!model.collapsed)continue;
+   model.collapsed=collapsed;
+   for(const node of station.root.children)node.visible=!collapsed||node===model.exterior;
+   model.exterior.count=collapsed?model.apronCount:model.exterior.instanceMatrix.count;
+  }
+ }
  setTerrain(doc,visual=null){
   if(!validTerrain(doc))return;
   this.policeStation?.set(doc.policeStation);
   this.fireStation?.set(doc.fireStation);
+  this.syncStationRuins();
   this.blastSerial=null;this.blastVertices=null;this.blastMarks.mesh.visible=false;this.terrain=doc;this.traffic.terrain=doc;this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.nature.set(doc,visual);this.weather.terrain=doc;this.village.setTerrain(doc);this.village.roads.setTerrain(doc);
  }
  updateEarth(edits,blasts){
@@ -991,7 +1055,7 @@ export class FreeWorldView{
    }
    if(mark.kind==='building'){
     const entry=this.village.buildings.get(mark.object),row=entry?.row,part=mark.target.slice(mark.object.length+1);
-    if(!entry||(row.damage?.[part]||0)>=4)return [];
+    if(!entry||entry.ruin||(row.damage?.[part]||0)>=4)return [];
     if(Number(part)>=512){
      const e=this.village.interior.get(mark.target);if(!e?.root.visible)return [];
      return [{root:e.root,kind:['sofa','bed','chair'].includes(e.item.type)?'fabric':e.item.type==='lamp'?'glass':'wood'}];
@@ -1166,6 +1230,11 @@ export class FreeWorldView{
   this.bloodPools?.step(dt,this.terrain);
   this.blastFires?.step(player);
   this.houseFires?.step(player,this.viewRange?.fogFar,this.performance?.resolution);
+  if(this.buildingRuins?.size)for(const plot of this.buildingRuins.values()){
+   const p=plot.root.position;
+   plot.root.visible=Math.hypot(player.x-p.x,player.z-p.z)<(this.viewRange?.radius??125)+20;
+   plot.step(dt);
+  }
   const prints=this.footprints;
   if(prints?.begin(dt,this.weather.state,this.terrain,this.weather.shelter,this.weather)){
    prints.mesh.material.color.setScalar(.06+.94*(1-(this.trafficNight||0)));
@@ -1382,6 +1451,8 @@ export class FreeWorldView{
  clear(){
   this.swing=null;
   this.blastFires?.clear();this.houseFires?.clear();
+  for(const plot of this.buildingRuins.values())plot.dispose();
+  this.buildingRuins.clear();this.ruinTime=-Infinity;this.village.siteScars?.clear();
   this.footprints?.clear();this.bloodPools?.clear();this.blastMarks.mesh.visible=false;this.blastVertices=null;this.blastSerial=null;this.groundRows=null;this.localImpact=null;
   this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();

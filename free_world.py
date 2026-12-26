@@ -23,6 +23,7 @@ from vehicle_prediction import prediction_packet
 from world_weather import weather_conditions
 import free_combat as combat
 import house_fire
+import fire_sites
 from free_combat import Contact
 
 L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json').read_text('utf8'))
@@ -360,7 +361,7 @@ class FreeWorld:
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
             self.terrain=load_terrain(db,legacy_boxes)
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
-        self.house_fires=house_fire.restore(self)
+        self.house_fires={};self.building_ruins={}
         self.traffic=Traffic(self.terrain,self.clock,self.native_buildings.get('vehicles'))
         self.update_weather()
         self.init_street_furniture()
@@ -421,10 +422,12 @@ class FreeWorld:
         self._scene_slots=None
         self._moved_leaves=None
         self._transport_snapshots=WorldSnapshotCache()
+        fire_sites.register(self)
+        self.house_fires=house_fire.restore(self)
         # Prepare the multi-storey broad phase during world loading. Building
         # it under the first driver's simulation lock can take several ticks.
         if self.native_buildings.get('service') and self.medical.station:
-            self.hospital_collision_index()
+            self._hospital_layout = self.hospital_collision_index()
 
     def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
         if collision and service is self.medical:
@@ -824,6 +827,8 @@ class FreeWorld:
         result['groundBlasts']=self.ground_blasts
         result['blastFires']=self.blast_fire_snapshot(event_now)
         result['houseFires']=house_fire.snapshot(self,event_now)
+        result['buildingRuins']=house_fire.ruins(self)
+        result['buildingScars']=list(self.building_scars.values())
         result['houseActions']=self.furniture_snapshot(self.clock())
         if revision<0:result.update(terrain=self.terrain.doc,terrainVisual=self.terrain.visual_packet())
         return result
@@ -883,16 +888,29 @@ class FreeWorld:
              tuple((k,bool(d.get('open'))) for k,d in sorted((getattr(self.village,'construction',None) or {}).get('doors',{}).items())),
              bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
              self.service_damage.scene_key(exclude_hospital=True) if scheduled else self.service_damage.scene_key(),
-             tuple(p['id'] for p in self.street_solids()))
-        key=(layout,doors,getattr(self,'_hospital_collision_epoch',0) if scheduled else self.medical.interior_scene_key())
-        if (scheduled and self._scene_packet is not None and self._scene_key is not None and
-                key!=self._scene_key and self._scene_key[0]==layout and self.patch_scene_doors(doors)):
-            self._scene_key=key
+             tuple(p['id'] for p in self.street_solids()),
+             tuple(k for k in ('police','firehouse') if k in self.building_ruins))
+        inactive=self.service_damage.inactive_groups()
+        key=(layout,doors,getattr(self,'_hospital_collision_epoch',0) if scheduled else self.medical.interior_scene_key(),
+             tuple(inactive))
+        if scheduled and self._scene_packet is not None and self._scene_key is not None and key!=self._scene_key:
+            if self._scene_key[:3]==key[:3] and self._scene_slots is not None:
+                # Only a service mask changed. Reuse all hospital cells and
+                # the original static index, including on a delayed client.
+                previous=self._scene_packet
+                self._scene_epoch+=1
+                self._scene_packet={**previous,'epoch':self._scene_epoch}
+                if inactive:self._scene_packet['inactiveServices']=inactive
+                else:self._scene_packet.pop('inactiveServices',None)
+                self._transport_snapshots.patch_scene(previous,self._scene_packet,self._scene_slots,{})
+                self._scene_key=key
+            elif self._scene_key[0]==layout and self._scene_key[3]==key[3] and self.patch_scene_doors(doors):
+                self._scene_key=key
         if key!=self._scene_key or self._scene_packet is None:
             # Keep destroyed player blocks in the index for repair selection.
             # The client still applies its own includeDestroyed/hp policy.
-            colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+list(self.hospital_collision_index() if scheduled else self.medical.solids())
-            if self.traffic.service:colliders+=self.traffic.service.solids()
+            colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+self.medical.scene_solids(scheduled)
+            if self.traffic.service:colliders+=self.traffic.service.solids(include_ruins=True)
             colliders+=self.police_parts
             colliders+=self.fire_parts
             colliders+=list(self.street_solids())
@@ -924,6 +942,7 @@ class FreeWorld:
             self._scene_spans,cells=update_scene_bins(bounds,getattr(self,'_scene_spans',()),previous_cells)
             self._scene_packet={'version':1,'epoch':self._scene_epoch,'cellSize':SCENE_CELL,
                                 'count':len(bounds),'treeSlots':len(trees),'buildings':colliders,'cells':cells}
+            if inactive:self._scene_packet['inactiveServices']=inactive
             self._scene_key=key
         self._moved_leaves=set()
         self._scene_revision=self.revision
@@ -1088,11 +1107,39 @@ class FreeWorld:
         if getattr(self,'medical',None):yield from self.medical.solids()
 
     def hospital_collision_index(self):
+        if 'hospital' in getattr(self,'building_ruins',()):
+            # Do not delete and re-bin every hospital floor for a global
+            # mask. The dormant index still tracks its exact damage epoch.
+            if not hasattr(self,'_empty_hospital'):self._empty_hospital=HospitalSolidIndex([])
+            return self._empty_hospital
         key=getattr(self,'_hospital_collision_epoch',0)
         if getattr(self,'_hospital_index_key',None)!=key or getattr(self,'_hospital_index',None) is None:
             self._hospital_index=HospitalSolidIndex(self.medical.solids(),previous=getattr(self,'_hospital_index',None))
             self._hospital_index_key=key
         return self._hospital_index
+
+    def restore_hospital_layout(self):
+        """Reuse the prebuilt floor bins on a complete hospital rebuild.
+
+        Damage removes cells from the live index. The load-time layout is
+        safe only when exactly the same geometry has returned in order.
+        Native door leaves may have moved during evacuation.
+        """
+        template = getattr(self,'_hospital_layout',None)
+        if not template:return
+        rows = self.medical.solids(include_ruins=True)
+        if len(rows) != len(template):return
+        moved = []
+        for i,row in enumerate(rows):
+            if row is not template[i]:return
+            (x,y,z),(w,h,d) = row['bounds']
+            if (x,z,x+w,z+d) != template.bounds[i] or (y,y+h) != template.heights[i]:
+                if not row.get('doorLeaf'):return
+                moved.append(row['id'])
+        updated = template.moved_doors(moved) if moved else template
+        if updated is not None:
+            self._hospital_index = updated
+            self._hospital_index_key = getattr(self,'_hospital_collision_epoch',0)
 
     def prune_hospital_collision_index(self,parts):
         # Under the world lock each destroyed part advances the epoch once.
@@ -1497,6 +1544,8 @@ class FreeWorld:
         out['groundBlasts']=self.ground_blasts
         out['blastFires']=self.blast_fire_snapshot(event_now)
         out['houseFires']=house_fire.snapshot(self,event_now)
+        out['buildingRuins']=house_fire.ruins(self)
+        out['buildingScars']=list(self.building_scars.values())
         out['houseActions']=self.furniture_snapshot(event_now)
         out['vehicle']=row.get('vehicle')
         out['vehicleRole']=row.get('vehicleRole','driver') if row.get('vehicle') else None
@@ -1865,6 +1914,7 @@ class FreeWorld:
             if asset:db.execute('INSERT INTO shared_models(id,owner,name,bytes,data) VALUES(?,?,?,?,?)',(model,player,asset['name'],asset['bytes'],blob))
             i=db.execute('INSERT INTO blocks(owner,slot,cell,dims,texture,model,hp,pose,version) VALUES(?,?,?,?,?,?,100,?,0)',(player,row['slot'],json.dumps(cell),json.dumps(dims),texture,model,json.dumps(pose) if pose else None)).lastrowid
         if asset:self.models[model]=asset
+        self.block_groups_dirty=True
         self.blocks[i]={'id':i,'owner':player,'ownerSlot':row['slot'],'cell':cell,'dims':dims,'texture':texture,'model':model,'hp':100,'pose':pose,'version':0}
         self.revision+=1;row['edit_at']=now
         return 'Modell freigegeben und platziert' if model else 'Block gesetzt'
@@ -1872,6 +1922,7 @@ class FreeWorld:
         need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
         i=data.get('id');need(type(i) is int and i in self.blocks,'Objekt nicht vorhanden',404)
         old=self.blocks[i]
+        need(not fire_sites.locked(self,i),'Erst den Brand löschen oder die Ruine wiederaufbauen',409)
         need(old['owner']==player,'Nur eigene Objekte aufnehmen',403)
         need(type(data.get('version')) is int and data['version']==old['version'] and old['hp']>0,'Objekt inzwischen veraendert',409)
         need(distance_to_box([row['position'][0],row['position'][1]+1.4,row['position'][2]],*block_bounds(old))<=L['reach'],'Objekt ausser Reichweite')
@@ -1883,6 +1934,7 @@ class FreeWorld:
         else:need(texture is None or isinstance(texture,str) and len(texture)==32 and any(t['id']==texture for t in self.own_textures(player)),'Textur nicht verfuegbar')
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('UPDATE blocks SET cell=?,dims=?,pose=?,texture=?,version=version+1 WHERE id=? AND owner=?',(json.dumps(cell),json.dumps(dims),json.dumps(pose) if pose else None,texture,i,player))
+        self.block_groups_dirty=True
         old.update(cell=cell,dims=dims,pose=pose,texture=texture,version=old['version']+1)
         self.clear_impacts(['block:'+str(i)])
         self.revision+=1;row['edit_at']=now
@@ -1892,6 +1944,7 @@ class FreeWorld:
         need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
         i=data.get('id');need(type(i) is int and i in self.blocks,'Block nicht vorhanden',404)
         block=self.blocks[i]
+        need(not fire_sites.locked(self,i),'Erst den Brand löschen oder die Ruine wiederaufbauen',409)
         need(block['owner']==player,'Nur eigene Bloecke koennen entfernt werden',403)
         need(distance_to_box([row['position'][0],row['position'][1]+1.4,row['position'][2]],*block_bounds(block))<=L['reach'],'Block ausser Reichweite')
         if 'version' in data:need(type(data['version']) is int and data['version']==block['version'],'Objekt inzwischen veraendert',409)
@@ -1901,6 +1954,7 @@ class FreeWorld:
             if last:db.execute('DELETE FROM shared_models WHERE id=?',(model,))
         if last:self.models.pop(model,None)
         self.clear_impacts(['block:'+str(i)])
+        self.block_groups_dirty=True
         del self.blocks[i];self.revision+=1;row['edit_at']=now
         return 'Block entfernt'
     def require_asset_reader(self,player,identifier,kind,preparing=False):
@@ -2041,6 +2095,7 @@ class FreeWorld:
             return 'Zimmertuer geoeffnet' if opened else 'Zimmertuer geschlossen'
         site=self.village.construction
         if site and isinstance(key,str) and key in (site['id'],site['id']+':upper') and site.get('door'):
+            need('cabin' not in self.building_ruins,'Container abgebrannt',409)
             which='upper' if key.endswith(':upper') else 'lower'
             door=site.get('doors',{'lower':site['door']}).get(which)
             need(door is not None,'Containertuer nicht vorhanden',404)
@@ -2076,6 +2131,18 @@ class FreeWorld:
     def repair(self,player,row,data,now):
         i=data.get('id')
         if isinstance(i,str):
+            if i.startswith('ruin:'):
+                key=i[5:]
+                site=self.building_ruins.get(key) or self.building_scars.get(key)
+                need(site is not None,'Ruine nicht vorhanden',404)
+                need(data.get('whole') is True,'Ruine vollständig wiederaufbauen',409)
+                need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+                need(distance_to_box(row['position'],*site['bounds'])<=L['reach'],'Ruine außer Reichweite')
+                if site.get('kind')=='blocks':
+                    need(site['parts'][0]['owner']==player,'Nur eigene Gebäude wiederaufbauen',403)
+                need(fire_sites.rebuild(self,key,now,player),'Wiederaufbau blockiert. Grundstück freihalten.',409)
+                row['edit_at']=now
+                return 'Gebäude wiederaufgebaut'
             fence=self.construction_fence(i)
             if fence is not None:
                 eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
@@ -2124,6 +2191,7 @@ class FreeWorld:
             return notice
         need(type(i) is int and i in self.blocks,'Objekt nicht vorhanden',404)
         b=self.blocks[i];need(b['owner']==player,'Nur eigene Objekte reparieren',403)
+        need(not fire_sites.locked(self,i),'Erst den Brand löschen oder die Ruine wiederaufbauen',409)
         p,s=block_bounds(b)
         need(distance_to_box(row['position'],p,s)<=L['reach'],'Objekt ausser Reichweite')
         need(not any(overlap(p,s,*self.body_box(r['position'])) for r in self.players.values()),'Spieler im Bauplatz',409)
@@ -2198,12 +2266,14 @@ class FreeWorld:
         ray_started=time.perf_counter()
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
-        construction_hit=None
+        construction_hit=station_hit=None
         for station,parts in ((self.police_station,self.police_parts),(self.fire_station,self.fire_parts)):
             if not station or not math.isfinite(ray_box(origin,direction,*station['bounds'],stop)):continue
             for part in parts:
                 t=ray_box(origin,direction,*part['bounds'],stop)
-                if t<stop:stop=t;boundary_hit=True
+                if t<stop:
+                    stop=t;boundary_hit=True
+                    if weapon=='launcher' and not part.get('vehicleSurface'):station_hit=(t,'station',part)
         for part in self.village.construction_solids():
             t=prism_ray(origin,direction,part,stop)
             if t<stop:stop=t;boundary_hit=True;construction_hit=(t,part)
@@ -2215,7 +2285,9 @@ class FreeWorld:
         if occluder_bounds and math.isfinite(ray_box(origin,direction,*occluder_bounds,stop)):
             for part in self.medical.shot_occluders():
                 t=prism_ray(origin,direction,part,stop)
-                if t<stop:stop=t;boundary_hit=True
+                if t<stop:
+                    stop=t;boundary_hit=True
+                    if weapon=='launcher':station_hit=(t,'hospitalShell',part)
         partition_hit=None
         # Partition walls, swinging leaves and the upper floor are measured
         # collision shapes separate from the destructible exterior surfaces.
@@ -2280,6 +2352,7 @@ class FreeWorld:
         elif target_block is not None:contact=Contact('block',target_block)
         elif target_scenery is not None:contact=Contact('scenery',target_scenery)
         elif partition_hit and partition_hit[0]==stop:contact=Contact('partition',partition_hit[1])
+        elif station_hit and station_hit[0]==stop:contact=Contact(*station_hit[1:])
         elif construction_hit and construction_hit[0]==stop:contact=Contact('construction',construction_hit[1])
         elif service_hit[0]==stop:
             _,kind,service,part=service_hit

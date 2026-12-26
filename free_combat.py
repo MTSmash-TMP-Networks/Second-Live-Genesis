@@ -1,6 +1,7 @@
 """Server-owned Free World attacks. Positions and damage are never client claims."""
 import math
 import house_fire
+import fire_sites
 from typing import NamedTuple
 
 from free_traffic import car_bounds, nearby_collision_volume, vehicle_ray
@@ -366,7 +367,7 @@ def launch(world, player, row, shot, contact, now):
     # Only a single pending entry per player is possible before reloading.
     # Retain neither live actors nor mutable scene objects during flight.
     surface = None
-    if contact.kind in ('scenery', 'construction', 'street', 'block', 'service', 'partition'):
+    if contact.kind in ('scenery', 'construction', 'street', 'block', 'service', 'partition', 'station', 'hospitalShell'):
         surface = (contact.kind, contact.entity['id'])
     world.pending_blasts[player] = (now+flight, row['lease'], row['life'], tuple(point),
                                     tuple(shot['origin']), tuple(shot['direction']), surface, contact.kind)
@@ -385,11 +386,10 @@ def settle_blasts(world, now):
         if not owner or owner['lease'] != lease or owner['life'] != life:
             continue
         direct = _blast(world, player, owner, point, origin, ray, surface, now)
-        # A confirmed home hit owns one long-running incident. Do not also
-        # issue a short-lived target that would keep drawing the water jet.
-        residential = direct and kind in ('scenery', 'partition') and house_fire.ignite(
-            world, surface[1].partition(':')[0], point, now)
-        if not residential and now-due<FIRE_LIFETIME and kind!='air' and (not surface or direct):
+        # Revalidated building hits own a single persistent incident. A
+        # secondary ground fire here would draw the nozzle away from it.
+        building = direct and house_fire.ignite(world, fire_sites.owner(world,surface), point, now)
+        if not building and now-due<FIRE_LIFETIME and kind!='air' and (not surface or direct):
             _residual_fire(world,point,kind,due)
         served += 1
         if served == 4:
@@ -710,7 +710,10 @@ def _blast(world, player, owner, point, origin, ray, surface, now):
         if (contact.kind == surface[0] and contact.entity['id'] == surface[1] and
                 abs(shot['distance']-math.dist(origin,point)) <= .02):
             direct=True
-            if contact.kind!='partition':
+            # These shapes have no individual damage model. Whole-building
+            # fire still applies, including cabin door and frame collision tiles.
+            if contact.kind not in ('partition','station','hospitalShell') and not (
+                    contact.kind=='construction' and fire_sites.owner(world,surface)):
                 world._apply_contact(player,owner,'launcher',shot,contact,now)
             if contact.kind=='service' and contact.detail is world.medical:
                 hospital.append(contact.entity)

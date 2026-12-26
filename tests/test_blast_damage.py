@@ -3,6 +3,7 @@ import tempfile
 import unittest
 
 import free_combat
+import house_fire
 from free_traffic import HospitalSolidIndex
 from free_world import FreeWorld
 from game_accounts import DEFAULT_AVATAR
@@ -79,6 +80,9 @@ class BlastDamageTests(unittest.TestCase):
         self.assertNotIn('hospital:back',after._order)
         saved = next(p for p in self.world().medical.station['parts'] if p['id']==roof['id'])
         self.assertEqual(saved['hp'],roof['hp'])
+        self.assertIn('hospital',self.w.house_fires)
+        self.assertFalse(self.w.service_damage.repair_parts(self.w.medical,[parts['hospital:back']]))
+        house_fire.extinguish(self.w,'hospital',113.)
         self.assertTrue(self.w.service_damage.repair_parts(self.w.medical,[parts['hospital:back']]))
         self.assertIn('hospital:back',self.w.hospital_collision_index()._order)
         self.assertNotIn('hospital:back',after._order)

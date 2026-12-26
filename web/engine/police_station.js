@@ -58,6 +58,7 @@ function architecture(root,station){
   room(x,y+.012,z-.29,.46,.025,.15,0x263344);
   for(let i=0;i<4;i++)room(x-.1,y+.22+.045*i,z-.032,.25+i*.03,.011,.003,0x5c99c5);
  }
+ let apronCount=0;
  for(const [role,x,y,z,w,h,d] of station.parts){
   const piece=(c)=>room(x,y,z,w,h,d,c);
   switch(role){
@@ -71,6 +72,7 @@ function architecture(root,station){
     // A continuous pedestrian route separates the patrol bays.
     wall(0,h,10.6,2.88,.008,11.2,0xaab3b8);
     for(let i=0;i<10;i++)wall(0,h+.008,5.15+i*1.12,2.88,.002,.013,0x667178);
+    apronCount=shell.length;
     break;
    case 'roof':case 'canopy':
     wall(x,y,z,w,h,d,0xced5db);
@@ -200,12 +202,12 @@ function architecture(root,station){
    mesh.setMatrixAt(i,transform.matrix);mesh.setColorAt(i,color.setHex(c));
   }
   mesh.castShadow=mesh.receiveShadow=material===solid;
-  parent.add(mesh);
+  parent.add(mesh);return mesh;
  }
- batch(root,shell,solid);batch(root,inside,furniture);batch(root,glass,lens);batch(root,lit,lamp);
+ const exterior=batch(root,shell,solid);batch(root,inside,furniture);batch(root,glass,lens);batch(root,lit,lamp);
  for(const {leaf,slats,clear} of doors){batch(leaf,slats,furniture);batch(leaf,clear,lens);}
  root.add(signage(signs));
- return {doors,furniture};
+ return {exterior,apronCount,doors,furniture};
 }
 
 function nearDoor(p,x,z){
@@ -228,7 +230,7 @@ export class PoliceStationView{
   if(!this.root)return;
   const dx=player.x-this.root.position.x,dz=player.z-this.root.position.z;
   this.root.visible=dx*dx+dz*dz<(radius+18)**2;
-  if(!this.root.visible)return;
+  if(!this.root.visible||this.model.collapsed)return;
   this.model.furniture.color.setScalar(.96-.27*darkness);
   const [x,,z]=this.station.entrance;
   let active=nearDoor(player,x,z);

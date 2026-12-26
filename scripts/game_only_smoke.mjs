@@ -675,6 +675,22 @@ const villageRepairRouting=new Function('assert',`
  assert.equal(freeRepairTarget(freeState).collapsed,true);
  // Touch and ordinary R both invoke the default action without Shift.
  await freeEdit('repair');assert.equal(calls[10].id,damaged.id);assert.equal(calls[10].whole,true);
+ picked=hospitalWall;freeState.houseFires=[{id:'hospital'}];
+ assert.equal(freeRepairTarget(freeState).burning,true);
+ await freeEdit('repair');assert.equal(calls.length,11);
+ freeState.houseFires=[];freeState.buildingRuins=[{id:'hospital',bounds:hospitalWall.bounds}];
+ assert.equal(freeRepairTarget(freeState),null,'No repair ray on a collapsed hospital module');
+ picked={id:'ruin:hospital'};
+ await freeEdit('repair');assert.equal(calls[11].id,picked.id);assert.equal(calls[11].whole,true);
+ const office={id:'police:wall:1',kind:'police-station',bounds:damaged.bounds};
+ picked=office;freeState.obstacles=[office];freeState.buildingScars=[{id:'police',bounds:office.bounds}];
+ assert.ok(freeRepairTarget(freeState).scorched);
+ await freeEdit('repair');assert.equal(calls[12].id,'ruin:police');assert.equal(calls[12].whole,true);
+ picked=freeState.blocks[0];freeState.buildingRuins=[{id:'block-4',blocks:[4,5],bounds:damaged.bounds,ownerSlot:2}];
+ assert.equal(freeRepairTarget(freeState),null,'Cannot rebuild another player’s structure');
+ freeState.buildingRuins[0].ownerSlot=1;
+ await freeEdit('repair');assert.equal(calls[13].id,'ruin:block-4');assert.equal(calls[13].whole,true);
+
  assert.equal(freeState.editing,false);
  })();
  `);await villageRepairRouting(assert);

@@ -295,11 +295,18 @@ class WorldSnapshotCache:
     def patch_scene(self, previous, source, slots, changes):
         # A client may still hold the previous detached packet. Copy its
         # reference list once, preserving immutable, unchanged rows and bins.
-        if (previous is not self.scene_source or self.scene is None or
-                not self.scene_dirty_parts.issubset(changes)):
+        if previous is not self.scene_source or self.scene is None:
             return
+        if source['buildings'] is previous['buildings'] and self.scene_dirty_parts:
+            # A service mask may follow several cosmetic hits, which do
+            # not invalidate the collision grid. Freeze those rows too.
+            if not self.scene_dirty_parts.issubset(slots):return
+            changes={ident:source['buildings'][slots[ident]] for ident in self.scene_dirty_parts}
+        if not self.scene_dirty_parts.issubset(changes):return
         old = self.scene['buildings']
-        if isinstance(old, _SceneRows) and all(
+        if not changes:
+            rows = old
+        elif isinstance(old, _SceneRows) and all(
                 type(ident) is type(part.get('id')) is type(old[slots[ident]]['id'])
                 and part['id'] == ident == old[slots[ident]]['id'] for ident, part in changes.items()):
             rows = _SceneRows(old, old.token, tuple(slots[key] for key in changes))
@@ -313,6 +320,10 @@ class WorldSnapshotCache:
             cells = {key: cells[key] if previous['cells'].get(key) is indices else list(indices)
                      for key, indices in source['cells'].items()}
         self.scene = {**self.scene, 'epoch': source['epoch'], 'buildings': rows, 'cells': cells}
+        if 'inactiveServices' in source:
+            self.scene['inactiveServices']=list(source['inactiveServices'])
+        else:
+            self.scene.pop('inactiveServices',None)
         self.scene_epoch, self.scene_source = source['epoch'], source
         self.scene_dirty_parts.clear()
 

@@ -3,7 +3,7 @@ import heapq
 from itertools import chain
 import math
 import time
-from service_damage import init_service_health, service_health, station_ready
+from service_damage import init_service_health, service_health, station_ready, part_group, closed_for_fire
 from village_structure import BUILDING_LAYOUT
 
 CELL=3.
@@ -321,8 +321,10 @@ class TowService:
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
         self.yaw=math.pi/2;self.speed=0.;self.search=None;self.path=[];self.revision=-1
         self.until=0.;self.retry=0.;self.blockedFor=0.;self.loadFrom=None;self.loadYaw=0.;self.job=0;self.attempts=0;self.returnPending=False;self.reason='idle';self.haulPath=[];self.waitSince=None;self.departures={}
-    def solids(self):
-        return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0] if self.station else []
+    def solids(self,*,include_ruins=False):
+        ruins=() if include_ruins else getattr(getattr(self,'world',None),'building_ruins',())
+        return [p for p in self.station['parts'] if p['solid'] and p.get('hp',100)>0
+                and (not ruins or part_group(p) not in ruins)] if self.station else []
     def snapshot(self,signal_time=None):
         from free_traffic import recovery_at, vehicle_signals
         from vehicle_dynamics import snapshot_body
@@ -463,6 +465,7 @@ class TowService:
             ids={c['id'] for c in blocked};jobs=[c for c in jobs if c['id'] in ids]
         return sorted(jobs,key=lambda c:(math.dist(self.position,c['position']),recovery_at(c),c['id']))
     def dispatch(self,world,now):
+        if closed_for_fire(world,'workshop'):return False
         jobs=self.eligible(now)
         if not jobs:return False
         c=jobs[0];self.target=c['id'];self.job+=1;self.attempts=0;self.retry=now
@@ -569,6 +572,8 @@ class TowService:
                 self.attach(c);self.phase='haul';self.reason='driving';self.path=self.haulPath;self.haulPath=[];self.search=None;self.attempts=0;self.retry=now;self.blockedFor=0.
             return
         if self.phase=='unloading' and c:
+            if closed_for_fire(world,'workshop'):
+                self.reason='workshop-blocked';self.until+=dt;return
             bay=self.station['bay'];from free_traffic import car_bounds
             b,s=car_bounds(bay,math.pi/2)
             busy=any(o is not c and overlap_box(b,s,*car_bounds(o['position'],o['yaw'],o)) for o in self.traffic.cars.values())
@@ -587,7 +592,7 @@ class TowService:
             return
     def repair_tick(self,world,c,now):
         if c.get('serviceState')!='repairing' or now<c['serviceUntil']:return
-        if not station_ready(self.station,'workshop'):return
+        if closed_for_fire(world,'workshop') or not station_ready(self.station,'workshop'):return
         self.traffic.reset_damage(c)
         # Replacements have distinct stable identities; original drivers stay
         # on foot. Keep the roster finite across repeated destruction cycles.

@@ -106,14 +106,14 @@ class HouseFireTests(unittest.TestCase):
         self.assertTrue(self.row['hp'])
         self.assertTrue(list(self.w.maintenance.targets()))
 
-    def test_stale_surface_and_other_buildings_cannot_ignite_a_home(self):
+    def test_stale_surface_is_rejected_and_confirmed_shop_hit_ignites(self):
         part = self.launch()
         self.w.village.structure.damage(part,4)
         combat.settle_blasts(self.w,self.now)
         self.assertFalse(self.w.house_fires)
         self.assertEqual(self.launch(-30.)['building'],'building-0-1')
         combat.settle_blasts(self.w,self.now)
-        self.assertFalse(self.w.house_fires)
+        self.assertEqual(list(self.w.house_fires), ['building-0-1'])
 
     def test_concurrent_houses_have_independent_deadlines(self):
         self.start()

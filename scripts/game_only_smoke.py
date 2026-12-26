@@ -1208,6 +1208,57 @@ class GameOnlyTest(unittest.TestCase):
             world.village.install_construction(profiles['construction'],[old])
             if world.village.construction:self.assertFalse(overlap(*world.village.construction['bounds'],*old))
 
+    def test_native_building_fire_transfer_and_reconstruction(self):
+        import house_fire, fire_sites, free_combat
+        from free_world import FreeWorld
+        from village_structure import load_native_buildings
+        assets=Path(__file__).resolve().parent/'web/assets/polyhaven'
+        if not (assets/'native-buildings.json').is_file():self.skipTest('Original GLB profiles available in Docker build')
+        with tempfile.TemporaryDirectory() as tmp:
+            world=FreeWorld(tmp,lambda:100.,native_buildings=load_native_buildings(assets))
+            world._simulation_active=True
+            try:
+                world.enter('a',{'slot':0,'nickname':'Builder','avatar':DEFAULT_AVATAR})
+                world.traffic.cars.clear()
+                clerk=next(n for n in world.village.npcs if n.get('staffRole') and n['visit_building']=='building-0-1')
+                shop=world.fire_sites[clerk['visit_building']]
+                house_fire.ignite(world,shop['id'],shop['bounds'][0],100.)
+                for step in range(250):
+                    world.village.leave_shop(world,clerk,100.+step*.05,.05)
+                self.assertGreater(clerk['position'][0],shop['door']['front'])
+                self.assertIsNone(clerk['activity'])
+                house_fire.extinguish(world,shop['id'],112.5)
+                world.village.npcs.clear()
+                actor=world.players['a']
+                actor.update(position=[0.,0.,146.],weapon='launcher',shield=0.)
+                # Authentic multi-piece collision tiles, not a ray against a
+                # solid box filling the construction frame's open levels.
+                now=113.
+                for key,other in (('construction','cabin'),('cabin','construction')):
+                    site=world.fire_sites[key]
+                    (x,y,z),(w,h,d)=site['bounds']
+                    origin=[x+w/2,y+h+3.,z+d/2]
+                    shot,hit=world._trace_shot('a','launcher',origin,[0.,-1.,0.])
+                    self.assertEqual(hit.kind,'construction')
+                    self.assertTrue(hit.entity.get('constructionTile'))
+                    free_combat.launch(world,'a',actor,shot,hit,now)
+                    now+=shot['flight']
+                    free_combat.settle_blasts(world,now)
+                    self.assertIn(key,world.house_fires)
+                    house_fire.tick(world,now+35.)
+                    self.assertIn(other,world.house_fires)
+                    house_fire.extinguish(world,other,now+40.)
+                    now+=110.
+                    house_fire.tick(world,now)
+                    self.assertIn(key,world.building_ruins)
+                    self.assertFalse(site['parts'][0]['hp'])
+                    prefix=site['parts'][0]['id']+':'
+                    self.assertFalse(any(p['id'].startswith(prefix) for p in world.village.construction_solids()))
+                    self.assertTrue(fire_sites.rebuild(world,key,now))
+                    self.assertTrue(any(p['id'].startswith(prefix) for p in world.village.construction_solids()))
+            finally:
+                world.stop_simulation()
+
     def test_construction_treads_and_upper_floor_support(self):
         from village_structure import construction_support, walker_overlap
         from village import Village

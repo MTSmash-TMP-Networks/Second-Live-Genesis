@@ -110,15 +110,33 @@ console.log('Three.js geometry, optional furniture replacement, bounded world-sp
  assert.equal(fires.sync([full],3),false,'stale snapshots cannot rekindle a fire');
  time+=4000;fires.step(eye);
  assert.equal(fires.mesh.visible,false);assert.equal(fires.sites.size,0);
- fires.sync(Array.from({length:5},(_,i)=>({...full,id:'building-'+i})),5);
+ fires.sync(Array.from({length:6},(_,i)=>({...full,id:'building-'+i})),5);
  fires.step({x:100,z:0},80);assert.equal(g.instanceCount,0);
  fires.step(eye);
- assert.equal(fires.sites.size,4);assert.equal(scene.children.length,1);
+ assert.equal(fires.sites.size,6);assert.equal(scene.children.length,1);
  assert.ok(g.instanceCount>250&&g.instanceCount<=centerSize.count);
  const all=g.instanceCount,flames=ids(6).length;
  fires.step(eye,80,.72);
  assert.ok(g.instanceCount<all*.6);assert.equal(ids(6).length,flames,'mobile retains each flame front');
  fires.clear();assert.equal(fires.mesh.visible,false);assert.equal(fires.sites.size,0);
+ const hospital={...full,id:'hospital',bounds:[[-4,0,-3],[8,21,6]]};
+ fires.sync([hospital],6);fires.step(eye);
+ assert.ok(ids(6).some(i=>centerSize.getY(i)>20),'high-rise fire reaches the upper floors');
+ const frame={colliders:[{constructionTile:true,pieces:[
+  {bounds:[[-3,0,-2],[6,.25,4]]},{bounds:[[-3,14,-2],[6,.25,4]]},
+  {bounds:[[0,14,-1],[.12,7,.12]]}]}]};
+ fires.clear();fires.sync([{...hospital,id:'construction'}],6.5,null,frame);fires.step(eye);
+ assert.ok(ids(6).every(i=>centerSize.getY(i)<=14.25&&Math.abs(centerSize.getX(i))<=3),'fire stays on actual slabs below protruding rebar');
+ const spread={...row,id:'firehouse',age:1,spreadFrom:[10,2,-1]};
+ fires.sync([spread],7);fires.step(eye);
+ assert.ok(ids(2).some(i=>centerSize.getX(i)>7),'embers travel from the other facade');
+ time+=3200;fires.step(eye);
+ assert.ok(ids(2).every(i=>centerSize.getX(i)<7),'no repeated ember jump');
+ const clusters=Array.from({length:32},(_,i)=>({...full,id:'block-'+i}));
+ fires.sync(clusters,8);fires.step(eye);
+ assert.equal(fires.sites.size,32);assert.ok(g.instanceCount>2000&&g.instanceCount<=centerSize.count);
+ fires.sync([{...full,id:'new-site'}],9);assert.ok(fires.sites.has('new-site'),'a full cooling pool cannot starve the next incident');
+ fires.clear();
  console.log('House fires grow from impact to windows and roof, then cool in one distance-limited batch');
 }
 {
@@ -691,6 +709,24 @@ console.log('Server-indexed collision and rays match unindexed exact geometry');
  assert.ok(!freeBlocked([],149,0,149));assert.ok(freeBlocked([],150,0,150));
 }
 console.log('Free World raster, wall/floor placement, stacking, collision and portal tests passed');
+
+{
+ const ids=['hospital:shell-1','hospital-module:bed','hospital-interior:wall','fuel:shop-side-0','fuel:pump-0','building-0-0:1'];
+ const buildings=ids.map((id,i)=>Object.freeze({id,bounds:[[i,0,0],[1,3,1]],hp:100}));
+ const packet={version:1,epoch:1,cellSize:8,count:6,treeSlots:0,buildings,cells:{'0:0':[0,1,2,3,4,5]}};
+ const grid={blocks:[],scenery:[],collisionPacket:packet},rain=new RainShelter(r=>r.bounds,freeRay);
+ assert.ok(bindSceneIndex(grid));rain.set(grid.obstacles);
+ assert.equal(rain.height(.5,.5,true),3);assert.ok(freeBlocked(grid.obstacles,.5,.1,.5));
+ grid.collisionPacket={...packet,epoch:2,inactiveServices:['hospital','workshop']};
+ assert.ok(bindSceneIndex(grid));rain.set(grid.obstacles);
+ assert.equal(rain.height(.5,.5,true),0);assert.ok(!freeBlocked(grid.obstacles,.5,.1,.5));
+ assert.equal(freeRay([-.5,1,.5],[1,0,0],grid.obstacles,8,true).id,'fuel:pump-0');
+ assert.deepEqual(grid.obstacles.map(p=>p.hp),[0,0,0,0,100,100]);
+ assert.ok(buildings.every(p=>p.hp===100&&!p.collisionInactive),'immutable collision baseline');
+ grid.collisionPacket={...packet,epoch:3};assert.ok(bindSceneIndex(grid));rain.set(grid.obstacles);
+ assert.equal(rain.height(.5,.5,true),3);assert.ok(freeBlocked(grid.obstacles,.5,.1,.5));
+}
+
 
 {
  assert.ok(freeSkyState(.5).day>.99);assert.equal(freeSkyState(0).day,0);
@@ -1709,6 +1745,13 @@ console.log('Seated NPC identity transfers to pedestrian without allocating a ne
  const shader={uniforms:{},vertexShader:'#include <project_vertex>',fragmentShader:'#include <clipping_planes_fragment>\n#include <color_fragment>'};
  patchServiceDamageShader(shader,mask.uniforms);assert.ok(shader.fragmentShader.includes('discard')&&shader.fragmentShader.includes('serviceWearAt'));
  service.sync(station,{...tow,hp:100},105,2700);assert.equal(service.stationModels.get('fuel'),imported);assert.equal(mask.uniforms.serviceZoneCount.value,0);
+ const garage=new THREE.Group();service.stationModels.set('workshop',garage);
+ service.setBuildingRuins(new Set(['workshop']));assert.ok(!garage.visible&&imported.visible&&truck.visible);
+ service.setBuildingRuins(new Set(['fuel']));assert.ok(garage.visible&&!imported.visible&&truck.visible);
+ assert.ok(service.partMeshes.get('fuel:forecourt').mesh.visible,'the parking apron remains intact');
+ service.updateStationDamage();assert.ok(!imported.visible,'async model updates cannot restore a burned station');
+ service.setBuildingRuins(new Set());assert.ok(garage.visible&&imported.visible);
+
  assert.equal(service.partMeshes.get('fuel:canopy').mesh.visible,false);
  service.clear();assert.equal(scene.children.length,0);
  const model=new THREE.Group(),geo=new THREE.BoxGeometry(3,3,8),mat=new THREE.MeshBasicMaterial();model.add(new THREE.Mesh(geo,mat));
@@ -2290,6 +2333,12 @@ console.log('Original hospital destruction emits bounded fragments once and clea
  assert.equal(impact.length,1);assert.equal(impact[0].root.material.visible,false,'Per-cell decal proxy adds no render draw');
  assert.equal(impact[0].root.geometry,first.mesh.geometry,'Architecture impact proxy uses the same square twelve-triangle box');
  assert.equal(first.mesh.count,2);assert.equal(second.mesh.count,2);
+ view.setBuildingRuins(new Set(['hospital']));view.step({x:7,y:0,z:9},.03,1600,1);
+ assert.ok(!first.mesh.visible&&!view.interiorVisible&&!view.interiorLightingActive);
+ assert.deepEqual(view.impactTarget(architecture[0].id),[]);
+ view.setBuildingRuins(new Set());view.step({x:7,y:0,z:9},.03,1650,1);
+ assert.ok(first.mesh.visible&&view.interiorVisible);
+
  view.clear();assert.equal(scene.children.length,0);
 }
 {
@@ -3497,6 +3546,29 @@ import {FireStationView,fireStationSolids} from './fire_station.js';
   assert.equal(view.open,1);
   view.update(3500,far,null,90,1);assert.equal(view.open,0);
   view.update(3800,{...far,x:145},null,40,0);assert.equal(root.visible,false);
+  const city=Object.assign(Object.create(FreeWorldView.prototype),{
+   traffic:{service:new VehicleServiceView(scene),medical:new VehicleServiceView(scene,true)},
+   fireStation:view,scene,village:{constructionRoot:new THREE.Group()},buildingRuins:new Map(),ruinTime:-Infinity
+  });
+  const lot={id:'firehouse',bounds:[[-26,0,122],[11,5.4,19.6]]},scar={...lot,point:[-15,2,126],stage:2};
+  city.syncBuildingRuins([lot],1);view.update(3900,near,null,90,0);
+  assert.ok(view.model.collapsed&&view.model.exterior.visible);
+  assert.equal(view.model.exterior.count,view.model.apronCount);
+  assert.equal(root.children.filter(c=>c.visible).length,1);
+  const old=city.buildingRuins.get(lot.id).root;
+  assert.equal(old.children.length,2,'already settled when joining');
+  assert.equal(city.syncBuildingRuins([],0),false);
+  assert.equal(city.buildingRuins.get(lot.id).root,old);
+  city.syncBuildingRuins([],2,[scar]);view.update(4100,near,null,90,0);
+  assert.equal(old.parent,null);assert.ok(!view.model.collapsed&&view.model.gear.visible);
+  assert.equal(view.model.exterior.count,view.model.exterior.instanceMatrix.count);
+  const shader={uniforms:{},vertexShader:'#include <project_vertex>',fragmentShader:'#include <color_fragment>'};
+  view.model.exterior.material.onBeforeCompile(shader);
+  assert.ok(shader.vertexShader.includes('instanceMatrix')&&shader.uniforms.fireScar.value.w>2);
+  city.syncBuildingRuins([],3);assert.equal(shader.uniforms.fireScar.value.w,0);
+  city.syncBuildingRuins([lot],4);const fresh=city.buildingRuins.get(lot.id);
+  assert.equal(fresh.root.children.length,3,'witnesses see red-hot debris');
+  fresh.step(10);assert.equal(fresh.root.children.length,2);city.syncBuildingRuins([],5);
   let disposed=0;
   view.model.gear.addEventListener('dispose',()=>disposed++);
   view.clear();assert.equal(scene.children.length,0);assert.equal(disposed,1);

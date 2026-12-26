@@ -4,7 +4,7 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {loadVerifiedModel} from './model_texture_loader.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
-import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_DOOR_INDEX,burnedOut,burnedPlot} from './village_damage.js';
+import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_DOOR_INDEX,burnedOut,burnedPlot,buildingScorch} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {VillageInterior} from './village_interior.js';
 import {fitHouseEntrance} from './house_finish.js';
@@ -532,6 +532,11 @@ export class VillageView{
     if(!roots.length)continue;
     if(roots.length===1){
      this.constructionRoot.add(roots[0]);
+     if(parts[0].asset!=='construction-fence'){
+      const id=parts[0].asset==='construction-cabin'?'cabin':'construction';
+      roots[0].userData.fireSite=id;
+      buildingScorch(roots[0],this.siteScars?.get(id));
+     }
      if(parts[0].asset==='construction-cabin'&&this.constructionRow?.door){
       const doors=this.constructionRow.doors||{lower:this.constructionRow.door};
       const root=roots[0],position=root.position.clone();

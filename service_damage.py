@@ -7,6 +7,10 @@ from itertools import chain
 
 BUILDING_REPAIR_DELAY=45.
 VEHICLE_REPAIR_DELAY=30.
+SERVICE_GROUPS=('fuel','workshop','hospital')
+
+def closed_for_fire(world,group):
+    return group in getattr(world,'house_fires',()) or group in getattr(world,'building_ruins',())
 
 def part_stage(hp):
     return 4 if hp<=0 else min(3,math.ceil((100-hp)/25.))
@@ -95,6 +99,13 @@ class ServiceDamage:
     def services(self):
         return [s for s in (self.world.traffic.service,self.world.medical) if s and s.station]
 
+    def inactive_groups(self):
+        ruins=getattr(self.world,'building_ruins',())
+        return [key for key in SERVICE_GROUPS if key in ruins]
+
+    def closed(self,part):
+        return closed_for_fire(self.world,part_group(part))
+
     def parts(self):
         for service in self.services():
             for part in chain(service.station['parts'],getattr(service,'interior_parts',())):
@@ -109,11 +120,12 @@ class ServiceDamage:
                 or self._hit_topology!=self._repair_topology
                 or len(self._repair_slots)!=len(self._hit_index)
                 or any(k not in self._repair_slots for k in self.repair_due)):
-            yield from self.parts()
+            for service,part in self.parts():
+                if not self.closed(part):yield service,part
             return
         for i in sorted(self._repair_slots[k] for k in self.repair_due):
             entry=self._hit_index[i]
-            yield entry['service'],entry['part']
+            if not self.closed(entry['part']):yield entry['service'],entry['part']
 
     def key(self,service,part):
         return part['id']+'@'+','.join(str(v) for v in service.station['origin'])
@@ -151,6 +163,7 @@ class ServiceDamage:
         # order at each distance and exact authored piece tests. A grouped
         # surface may contain gaps, so an AABB alone never ends the search.
         indexed=0.<=limit<=1024.
+        ruins=getattr(self.world,'building_ruins',())
         steps=max(1,math.ceil(limit/self._hit_index.CELL)) if indexed else 1
         start=origin
         for step in range(1,steps+1):
@@ -167,6 +180,7 @@ class ServiceDamage:
                 service,part=candidate['service'],candidate['part']
                 b,s=part['bounds']
                 if b[1]>high or b[1]+s[1]<low or part.get('hp',100)<=0:continue
+                if ruins and part_group(part) in ruins:continue
                 t=prism_ray(origin,direction,part,end_t) if part.get('pieces') else ray_box(origin,direction,b,s,end_t)
                 if t<best[0]:best=(t,'part',service,part)
             if best[0]<=end_t:break
@@ -178,7 +192,7 @@ class ServiceDamage:
         return best
 
     def hit_part(self,service,part,damage,now,point=None,direction=None,*,persist=True,clear_marks=True):
-        if part.get('hp',100)<=0:return False
+        if part.get('hp',100)<=0 or part_group(part) in getattr(self.world,'building_ruins',()):return False
         old_hp=part.get('hp',100)
         part['hp']=max(0,old_hp-max(1,int(damage)))
         part['stage']=part_stage(part['hp'])
@@ -228,8 +242,10 @@ class ServiceDamage:
             self._hit_topology=topology
         box,size=car_bounds(position,yaw,vehicle)
         candidates=self._hit_index.nearby(box[0],box[2],box[0]+size[0],box[2]+size[2])
+        ruins=getattr(self.world,'building_ruins',())
         for entry in candidates:
             service,part=entry['service'],entry['part']
+            if ruins and part_group(part) in ruins:continue
             if part.get('hp',100)>0 and vehicle_solid_intersects(position,yaw,part,vehicle):
                 if self.hit_part(service,part,amount,now,persist=False,clear_marks=False):
                     touched.append((service,part))
@@ -264,7 +280,12 @@ class ServiceDamage:
 
     def repair_parts(self,service,parts):
         changed=[p for p in parts if p.get('hp',100)<100]
-        if not changed or not self.clear_for_repair(changed):return False
+        if not changed or any(self.closed(p) for p in changed) or not self.clear_for_repair(changed):return False
+        self.restore_parts(service,changed)
+        return True
+
+    def restore_parts(self,service,changed):
+        """Commit a repair after the caller has reserved a safe footprint."""
         restored=any(p.get('hp',100)<=0 for p in changed)
         for p in changed:
             p.update(hp=100,stage=0)
@@ -274,7 +295,6 @@ class ServiceDamage:
         if invalidate:invalidate(service,(p['id'] for p in changed),collision=restored)
         self.save(service,changed)
         self.world.clear_impacts([p['id'] for p in changed]);self.world.revision+=1
-        return True
 
     def repair_request(self,row,ident,whole,now,reach,distance_to_box,need):
         for service,part in self.parts():
@@ -283,6 +303,7 @@ class ServiceDamage:
             distance=min(distance_to_box(origin,*p['bounds']) for p in part.get('pieces',[{'bounds':part['bounds']}]))
             need(distance<=reach,'Serviceteil ausser Reichweite')
             need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+            need(not self.closed(part),'Gebäude brennt oder ist eingestürzt',409)
             parts=[p for s,p in self.parts() if s is service and part_group(p)==part_group(part)] if whole else [part]
             need(any(p.get('hp',100)<100 for p in parts),'Serviceteil bereits intakt',409)
             need(self.repair_parts(service,parts),'Wiederaufbau blockiert',409)

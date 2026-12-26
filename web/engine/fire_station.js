@@ -56,6 +56,7 @@ function build(root,site){
   room(x,y+.005,z+side*.29,.43,.028,.14,BEAM);
  }
 
+ let apronCount=0;
  for(const [role,x,y,z,w,h,d] of site.parts){
   const block=c=>room(x,y,z,w,h,d,c);
   switch(role){
@@ -71,6 +72,7 @@ function build(root,site){
      }
      wall(lane,h,16,4.32,.012,.16,WHITE);
     }
+    apronCount=shell.length;
     break;
    case 'roof':
     wall(x,y,z,w,h,d,BEAM);
@@ -253,7 +255,7 @@ function build(root,site){
   parent.add(mesh);
   return mesh;
  }
- batch(root,shell,cube,shellFinish);
+ const exterior=batch(root,shell,cube,shellFinish);
  batch(root,inside,bake(faced),interior);
  const reels=batch(root,drums,bake(new THREE.CylinderGeometry(.5,.5,1,14)),interior);
  const gear=batch(root,helmets,bake(new THREE.SphereGeometry(.5,12,8)),interior);
@@ -262,7 +264,7 @@ function build(root,site){
   batch(leaf,slats,faced,interior);batch(leaf,clear,cube,windowFinish);
  }
  root.add(signs(placards));
- return {doors,interior,reels,gear};
+ return {exterior,apronCount,doors,interior,reels,gear};
 }
 
 function near(p,x,z){
@@ -288,7 +290,7 @@ export class FireStationView{
   const dx=player.x-this.root.position.x,dz=player.z-this.root.position.z;
   const dist2=dx*dx+dz*dz;
   this.root.visible=dist2<(radius+18)**2;
-  if(!this.root.visible)return;
+  if(!this.root.visible||this.model.collapsed)return;
   this.model.interior.color.setScalar(.96-.22*darkness);
   this.model.reels.visible=this.model.gear.visible=dist2<55**2;
   const [x,,z]=this.station.entrance;

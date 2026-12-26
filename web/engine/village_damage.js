@@ -614,12 +614,17 @@ export class VillageRubble{
 // Two static batches per burned plot. Only witnesses of the collapse see the
 // falling timbers and cooling embers. A rejoin gets the identical settled ruin.
 export function burnedPlot(row,falling){
- const [[x,y,z],[w,h,d]]=row.bounds;
+ const [[x,y,z],[width,h,depth]]=row.bounds;
+ // Scale broken beams to fit small cabins and player-built structures.
+ const w=Math.max(5,width),d=Math.max(5,depth);
  let seed=0;
  for(const ch of row.id)seed=(Math.imul(seed,31)+ch.charCodeAt(0))>>>0;
  const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
  const root=new THREE.Group(),pose=new THREE.Object3D(),color=new THREE.Color();
- root.name='Burned foundation '+row.id;root.position.set(x+w/2,y,z+d/2);
+ root.name='Burned foundation '+row.id;
+ const apron=['police','firehouse','fuel','workshop','hospital'].includes(row.id);
+ root.position.set(x+width/2,apron?Math.max(y,.06):y,z+depth/2);
+ root.scale.set(width/w,1,depth/d);
  const boxes=[],stones=[],embers=[],drops=[];
  function add(batch,rgb,x,y,z,a,b,c,yaw=0,tilt=0,roll=0,drop=0){
   pose.position.set(x,y,z);pose.scale.set(a,b,c);pose.rotation.set(tilt,yaw,roll,'YXZ');
@@ -687,4 +692,48 @@ export function burnedPlot(row,falling){
  }
  step(0);
  return {root,step,dispose(){root.removeFromParent();for(const mesh of [...root.children])release(mesh);}};
+}
+
+// Municipal halls and site buildings have no interchangeable damage panels.
+// Darken the actual meshes at the point of origin, including instanced walls.
+// Loaded construction templates share material instances across rebuilds.
+const scorchUniforms=new WeakMap();
+export function buildingScorch(root,scar){
+ if(!root)return;
+ const key=scar?scar.point.join(',')+':'+scar.stage:'';
+ if(root.userData.scorchKey===key)return;
+ root.userData.scorchKey=key;
+ root.traverse(node=>{
+  if(!node.isMesh)return;
+  for(const material of Array.isArray(node.material)?node.material:[node.material]){
+   let uniform=scorchUniforms.get(material);
+   if(!scar){if(uniform)uniform.value.w=0;continue;}
+   if(!uniform){
+    uniform={value:new THREE.Vector4()};
+    scorchUniforms.set(material,uniform);
+    const before=material.onBeforeCompile,prior=material.customProgramCacheKey();
+    material.onBeforeCompile=function(shader,renderer){
+     before.call(this,shader,renderer);
+     shader.uniforms.fireScar=uniform;
+     shader.vertexShader='varying vec3 vSoot;\n'+shader.vertexShader.replace('#include <project_vertex>',`#include <project_vertex>
+      vec4 sootPosition=vec4(transformed,1.);
+      #ifdef USE_INSTANCING
+       sootPosition=instanceMatrix*sootPosition;
+      #endif
+      vSoot=(modelMatrix*sootPosition).xyz;`);
+     shader.fragmentShader='varying vec3 vSoot;uniform vec4 fireScar;\n'+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+      if(fireScar.w>0.){
+       vec3 v=vSoot-fireScar.xyz;
+       float n=sin((v.x+v.z)*8.2+sin(v.y*3.1))*.13+sin((v.x-v.z)*17.2-v.y)*.048;
+       if(v.y>0.)v.y*=.54;
+       float soot=1.-smoothstep(.20,1.,length(v)/fireScar.w+n);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.11,.072,.054),soot);
+      }`);
+    };
+    material.customProgramCacheKey=()=>prior+'|building-scorch-v1';
+    material.needsUpdate=true;
+   }
+   uniform.value.set(...scar.point,1.8+scar.stage*1.35);
+  }
+ });
 }
