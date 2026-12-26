@@ -17,6 +17,7 @@ from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, HospitalSolidInde
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from police_station import choose_police_station, police_solids
+from fire_station import choose_fire_station, fire_solids
 from service_damage import ServiceDamage
 from vehicle_prediction import prediction_packet
 from world_weather import weather_conditions
@@ -397,7 +398,17 @@ class FreeWorld:
             self.village.police_apron=apron
             b,s=apron
             self.traffic.tire_surfaces.add_rect(b[0],b[2],s[0],s[2],'yard')
+        self.fire_station=choose_fire_station(self,occupied)
+        self.fire_parts=list(fire_solids(self.fire_station))
+        if self.fire_station:
+            self.terrain.doc['fireStation']=self.fire_station
+            apron=self.fire_parts[0]['bounds']
+            self.fire_station['apron']=apron
+            self.village.fire_apron=apron
+            b,s=apron
+            self.traffic.tire_surfaces.add_rect(b[0],b[2],s[0],s[2],'yard')
         self.traffic.install_police(self)
+        self.traffic.install_fire_service(self)
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self.village.event=VillageEvent(self)
@@ -588,7 +599,7 @@ class FreeWorld:
         surface=self._blast_surface(x,z)
         fixed=[r['bounds'] for r in self.village.structure.rows.values()]
         fixed.extend(r['bounds'] for r in (self.medical.station,self.traffic.service.station if self.traffic.service else None,
-                                            self.village.construction,self.police_station) if r)
+                                            self.village.construction,self.police_station,self.fire_station) if r)
         fixed.extend(block_bounds(b) for b in self.blocks.values())
         fixed.extend(r['bounds'] for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0 and
                      abs(r['bounds'][0][0]-x)<8 and abs(r['bounds'][0][2]-z)<8)
@@ -880,6 +891,7 @@ class FreeWorld:
             colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+list(self.hospital_collision_index() if scheduled else self.medical.solids())
             if self.traffic.service:colliders+=self.traffic.service.solids()
             colliders+=self.police_parts
+            colliders+=self.fire_parts
             colliders+=list(self.street_solids())
             # Native collision IDs are stable. Keep their slot numbers stable
             # too: opening one door must not shift thousands of subsequent
@@ -1066,6 +1078,7 @@ class FreeWorld:
         yield from self.village.solids()
         yield from self.street_solids()
         yield from getattr(self,'police_parts',())
+        yield from getattr(self,'fire_parts',())
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
     def solid_rows(self):
         yield from self.exterior_solid_rows()
@@ -1820,6 +1833,7 @@ class FreeWorld:
         need(not self.traffic.service or not self.traffic.service.reserved(b,s),'Stellplatz der Tankstelle reserviert',409)
         need(not self.medical.reserved(b,s),'Stellplatz des Krankenhauses reserviert',409)
         need(not self.police_station or not overlap(b,s,*self.police_station['bounds']),'Gelände der Polizei reserviert',409)
+        need(not self.fire_station or not overlap(b,s,*self.fire_station['bounds']),'Gelände der Feuerwehr reserviert',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
         for other in [*self.players.values(),*self.village.snapshot()]:
             need(not overlap(b,s,*self.body_box(other['position'],1.6)),'Spieler im Stellplatz',409)
@@ -2174,8 +2188,9 @@ class FreeWorld:
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
         construction_hit=None
-        if self.police_station and math.isfinite(ray_box(origin,direction,*self.police_station['bounds'],stop)):
-            for part in self.police_parts:
+        for station,parts in ((self.police_station,self.police_parts),(self.fire_station,self.fire_parts)):
+            if not station or not math.isfinite(ray_box(origin,direction,*station['bounds'],stop)):continue
+            for part in parts:
                 t=ray_box(origin,direction,*part['bounds'],stop)
                 if t<stop:stop=t;boundary_hit=True
         for part in self.village.construction_solids():

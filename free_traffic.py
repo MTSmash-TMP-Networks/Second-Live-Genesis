@@ -330,7 +330,8 @@ def signal_powered(c):
 def reset_signals(c):
     c.pop('hornHeld',None)
     c.pop('hornPulseUntil',None)
-    if c.get('police') or c.get('serviceMachine'):c.update(blueLight=False,siren=False)
+    if c.get('fireEngine'):c.update(water=False,waterTarget=None,soaking=None)
+    if c.get('police') or c.get('serviceMachine') or c.get('fireEngine'):c.update(blueLight=False,siren=False)
     if c['id']=='tow-service':c['amberLight']=False
 
 def vehicle_signals(c,key,now):
@@ -342,6 +343,13 @@ def vehicle_signals(c,key,now):
     if key=='tow-service':
         return {'horn':horn,'amberLight':powered and c.get('amberLight',False),
                 'blueLight':False,'siren':False}
+    if c and c.get('fireEngine'):
+        crew=c.get('fireDuty') and c.get('npc') and c['hp']>0 and c.get('fireAt') is None
+        spraying=crew or (powered and c.get('water') and now-c['inputAt']<.8)
+        return {'horn':horn,'fireEngine':True,'fireDuty':c['fireDuty'],
+                'waterTarget':c.get('waterTarget') if spraying else None,
+                'blueLight':bool((powered or crew) and c['blueLight']),
+                'siren':bool((powered or crew) and c['siren'])}
     if key=='ambulance' or c.get('police'):
         return {'horn':horn,'blueLight':powered and c.get('blueLight',False),'siren':powered and c.get('siren',False)}
     return {'horn':horn}
@@ -842,13 +850,14 @@ def driver_game_ray(c,origin,direction,limit,ray_box):
         return math.inf
     local=vehicle_local(c,origin);a,b=math.cos(c['yaw']),math.sin(c['yaw'])
     d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
+    if c.get('fireEngine'):return ray_box(local,d,[-.93,1.3,-2.91],[.74,1.12,1.12],limit)
     # Broad arcade cabin target for the five visual vehicle profiles.
     low=c.get('assetModel') in ('grand-tourer','muscle-coupe','mid-engine-supercar')
     return ray_box(local,d,[-.76,.54 if low else .72,-.78],[.72,.80 if low else .94,1.18],limit)
 
 def recovery_at(c):
     # The passenger-car flatbed cannot recover a crawler safely.
-    if c.get('constructionMachine') or c.get('serviceMachine') or c.get('sinkingAt') is not None:return None
+    if c.get('constructionMachine') or c.get('serviceMachine') or c.get('fireEngine') or c.get('sinkingAt') is not None:return None
     if not c.get('towed') and c.get('contactVelocity'):return None
     value=c.get('explodedAt')
     return value if value is not None else c.get('driverDisabledAt')
@@ -977,6 +986,11 @@ class Traffic:
                 if any(math.hypot(x-c['position'][0],z-c['position'][2])<10. for c in self.cars.values()):continue
                 if place(i,True,[x,self.terrain.height(x,z)+.085,z],yaw,index,d):break
 
+    def install_fire_service(self,world):
+        from fire_service import FireService
+        bays=(world.fire_station or {}).get('parking',[])
+        if bays:self.fire_service=FireService(self,world,bays)
+
     def place_initial(self,world):
         from vehicle_service import TowService
         self.service=TowService(self,world)
@@ -1047,6 +1061,7 @@ class Traffic:
         rows=[];now=self.last
         for c in self.cars.values():
             owner=players.get(c['owner']);passenger=players.get(c.get('passenger'))
+            crew=c.get('fireCrew') if c.get('npc') else None
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
                          **({'crash':c['crash'].copy()} if 'crash' in c else {}),
                          **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver','armAngles','bucketSoil')} if c.get('constructionMachine') else {}),
@@ -1058,8 +1073,8 @@ class Traffic:
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
                          **({k:c[k] for k in ('maintenanceService','maintenancePhase','maintenanceCrew')} if c.get('maintenanceService') else {}),
                          'eventPassenger':c.get('eventPassenger') if owner is None and c.get('eventTaxi') else None,
-                         'passengerSlot':passenger['slot'] if passenger else -621 if c.get('maintenancePassenger') else None,
-                         'passengerAvatar':passenger['avatar'] if passenger else c.get('maintenancePassenger'),
+                         'passengerSlot':passenger['slot'] if passenger else -640 if crew else -621 if c.get('maintenancePassenger') else None,
+                         'passengerAvatar':passenger['avatar'] if passenger else crew or c.get('maintenancePassenger'),
                          'taxiAvailable':self.taxi_available(c),
                          'taxiDestination':c.get('taxiDestination') if passenger else None,
                          'taxiWaiting':bool(c.get('taxiWait')),
@@ -1073,6 +1088,7 @@ class Traffic:
                          'condition':vehicle_condition(c),'sinkAge':c.get('sinkElapsed') if c.get('sinkingAt') is not None else None,
                           'waterLevel':c.get('sinkLevel'),'explosionSeq':c.get('explosionSeq',0),'towed':bool(c.get('towed')),'serviceState':c.get('serviceState'),
                          'fireRemaining':max(0.,FIRE_SECONDS-(now-c['fireAt'])) if c.get('fireAt') is not None and c.get('explodedAt') is None else None,
+                         **({'extinguished':True} if c.get('extinguished') else {}),
                          **({'wreckPhysics':True} if c.get('explodedAt') is not None else {}),
                          'explosionAge':max(0.,now-c['explodedAt']) if c.get('explodedAt') is not None else None})
         return rows
@@ -1084,7 +1100,8 @@ class Traffic:
         amount=max(1,min(100,int(amount)))
         c['hp']=max(0,c['hp']-amount)
         c['damage'][zone]=min(100,c['damage'][zone]+amount*2)
-        if c['hp']<=FIRE_HP and c.get('fireAt') is None:c['fireAt']=now
+        if c['hp']<=FIRE_HP and c.get('fireAt') is None:
+            c.pop('extinguished',None);c['fireAt']=now
         if c['hp']==0:
             c.pop('passPath',None);c.pop('passTrail',None)
             c.update(speed=0.,steer=0.,brake=True,wreckedAt=now,input=[0.,0.]);reset_motion(c,preserve_body=True)
@@ -1138,6 +1155,7 @@ class Traffic:
 
     def reset_damage(self,c):
         self.restore_wreck(c)
+        c.pop('extinguished',None)
         reset_signals(c)
         if getattr(self,'medical',None):self.medical.detach_driver(c)
         c.pop('passPath',None);c.pop('passTrail',None)
@@ -1852,7 +1870,7 @@ class Traffic:
         return True,speed*(.60 if changed else 1.)
 
     def in_reach(self,c,p):
-        if not (c.get('constructionMachine') or c.get('serviceMachine')):return math.dist(p,c['position'])<=3.6
+        if not (c.get('constructionMachine') or c.get('serviceMachine') or c.get('fireEngine')):return math.dist(p,c['position'])<=3.6
         x,y,z=vehicle_local(c,p);w,_,l=vehicle_dimensions(c)
         return abs(y)<2. and math.hypot(max(0.,abs(x)-w/2),max(0.,abs(z)-l/2))<=1.5
 
@@ -2050,7 +2068,7 @@ class Traffic:
         return bool(self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s),c) for c in self.cars.values())
     def safe_exit(self,world,c,player=None):
         points=[(-2.,.15),(2.,.15),(-2.2,1.5),(2.2,1.5),(0.,3.2),(0.,-3.2),(-3.2,0.),(3.2,0.)]
-        if c.get('constructionMachine') or c.get('serviceMachine'):
+        if c.get('constructionMachine') or c.get('serviceMachine') or c.get('fireEngine'):
             w,_,l=vehicle_dimensions(c);side=w/2+.72;end=l/2+.72
             points=[(x,z) for x in (-side,side) for z in (0.,-l*.22,l*.22)]+[(0.,end),(0.,-end),(-side-.5,0.),(side+.5,0.)]
         for x,z in points:
@@ -2069,7 +2087,7 @@ class Traffic:
         service=self.manual_service(key)
         c=self.cars.get(key)
         need(c is not None and key==data.get('vehicle') and row.get('vehicleRole')=='driver'
-             and (c.get('police') or getattr(service,'manualCar',None) is c)
+             and (c.get('police') or c.get('fireEngine') or getattr(service,'manualCar',None) is c)
              and c['owner']==player and c['ownerLife']==row['life'],'Nur der Fahrer kann die Einsatzsignale bedienen')
         need(signal_powered(c),'Einsatzfahrzeug ist defekt')
         signal=data.get('signal');enabled=data.get('enabled')
@@ -2221,6 +2239,7 @@ class Traffic:
         c=self.cars.get(key)
         if c is None and service is not None:c=self.manual_service_car(key,service,now)
         need(c is not None,'Fahrzeug nicht vorhanden')
+        need(not c.get('fireDuty'),'Dieses Löschfahrzeug ist für die Feuerwehrbesatzung reserviert')
         need(c.get('sinkingAt') is None,'Fahrzeug ist im Wasser versunken')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
         need(c['owner'] is None and not c.get('passenger'),'Fahrzeug ist bereits besetzt')
@@ -2274,6 +2293,11 @@ class Traffic:
         need(isinstance(value,list) and len(value)==2 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in value),'Ungueltige Fahrzeugsteuerung',400)
         brake=data.get('handbrake',False);need(type(brake) is bool,'Ungueltige Fahrzeugbremse',400)
         horn=data.get('horn',False);need(type(horn) is bool,'Ungültige Hupe',400)
+        water=data.get('water',False)
+        need(type(water) is bool and (not water or c.get('fireEngine')),'Ungültige Wasserwerfersteuerung',400)
+        if c.get('fireEngine'):
+            c['water']=water and signal_powered(c)
+            if not c['water']:c.update(waterTarget=None,soaking=None)
         if c.get('constructionMachine'):
             arm=data.get('arm',[0,0,0]);action=data.get('bucketAction')
             need(isinstance(arm,list) and len(arm)==3 and all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.001 for x in arm),'Ungueltige Baggersteuerung',400)
@@ -2329,19 +2353,20 @@ class Traffic:
     def restore_unseen(self,world,c,static,clearance):
         # Preserve the traffic loop for a patrol and the actual reserved
         # bay for a fleet car. Check both ends, including other occupants.
-        parked=c.get('constructionMachine') or (c.get('police') and not c.get('patrol'))
+        parked=c.get('constructionMachine') or c.get('fireEngine') or (c.get('police') and not c.get('patrol'))
         if parked:q=c['home'][:];yaw=c['homeYaw']
         else:
             x,z,yaw=self.routes[c['route']].sample(c['d'])
             q=[x,self.terrain.height(x,z)+.085,z]
         if any(math.dist(r['position'],q)<=clearance for r in world.players.values()):return
         if self.occupied(world,c,q,yaw,static):return
-        if c.get('patrol') and c.get('driverAway'):
+        if (c.get('patrol') or c.get('fireDuty')) and c.get('driverAway'):
             from vehicle_service import assign_replacement_driver
             assign_replacement_driver(world.village,c)
             if c.get('driverAway'):return
         self.reset_damage(c)
-        c.update(position=q,yaw=yaw,npc=not parked and not c.get('driverAway',False),
+        if c.get('fireDuty'):c.update(fireDuty='standby')
+        c.update(position=q,yaw=yaw,npc=bool(c.get('fireDuty')) or not parked and not c.get('driverAway',False),
                  speed=0.,parked=bool(parked),abandoned=None,spawnSeq=c['spawnSeq']+1)
 
     def sink_step(self,world,c,step,now,static):
@@ -2406,6 +2431,7 @@ class Traffic:
         if self.service:
             self.service.tick(world,now,dt,static)
             for c in self.cars.values():self.service.repair_tick(world,c,now)
+        if getattr(self,'fire_service',None):self.fire_service.tick(world,now,count*step,static)
         self.flow.begin_tick(world)
         for i in range(count):
             sim_now=now-(count-i-1)*step
@@ -2450,6 +2476,7 @@ class Traffic:
                     # Burned wrecks stay until the recovery truck actually collects
                     # them (or a player repairs them after the fire is out).
                     continue
+                if c.get('fireDuty'):continue  # FireService owns the dispatch route.
                 if c['owner'] is not None:
                     stale=now-c['inputAt']>=.8
                     if c.get('constructionMachine'):self.step_arm(world,c,step,sim_now,stale)

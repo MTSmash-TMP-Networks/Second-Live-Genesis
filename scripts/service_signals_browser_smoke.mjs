@@ -106,12 +106,39 @@ try{
  await page.keyboard.press('n');assert.equal((await state())[2].length,8);
  await page.evaluate(()=>{freeState.vehicles[1].condition=null;freeState.vehicleRole='passenger';updateFreeHint();});
  await page.keyboard.press('b');assert.equal((await state())[2].length,8);
+ const water=page.locator('#touchWater');
+ assert.ok(await water.isHidden());
+ await page.evaluate(()=>{
+  freeState.vehicles=[{id:'fire-engine-2',fireEngine:true,hp:100}];
+  freeState.vehicle='fire-engine-2';freeState.vehicleRole='driver';freeState.controlSentAt=-Infinity;
+  freeState.vehicleHintUntil=performance.now()+4000;updateFreeHint();
+ });
+ assert.ok(await water.isVisible());assert.match(await page.locator('#interaction-actions').textContent(),/Wasserwerfer/);
+ await page.keyboard.press('b');await state();
+ await page.locator('#touchSiren').tap({timeout:3000});await state();
+ assert.deepEqual(await page.evaluate(()=>requests.slice(-2).map(c=>[c.vehicle,c.signal])),
+  [['fire-engine-2','blueLight'],['fire-engine-2','siren']]);
+ await page.keyboard.down('f');
+ await page.waitForFunction(()=>driving.at(-1)?.water&&!freeState.controlPending);
+ await page.keyboard.up('f');
+ await page.waitForFunction(()=>!driving.at(-1)?.water&&!freeState.controlPending);
+ await page.evaluate(()=>{freeState.controlSentAt=-Infinity;});
+ const box=await water.boundingBox();
+ await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+ await page.mouse.down();
+ await page.waitForFunction(()=>driving.at(-1)?.water&&!freeState.controlPending);
+ await page.mouse.move(3,3);await page.mouse.up();
+ await page.waitForFunction(()=>!driving.at(-1)?.water&&!freeState.controlPending);
+ assert.deepEqual(await page.evaluate(()=>driving.slice(-4).map(c=>!!c.water)),[true,false,true,false]);
+ await page.evaluate(()=>{freeState.vehicleRole='passenger';updateFreeHint();});
+ assert.ok(await water.isHidden());
+ console.log('Keyboard, captured touch control, independent fire engine lights and siren passed');
  // A tap works just like a brief key press, even on a taxi or excavator.
  for(const [id,kind] of [['car-1','sedan'],['car-11','taxi'],['construction-excavator','excavator'],
-                        ['police-station-1','suv'],['ambulance','ambulance'],['tow-service','tow-service']]){
+                        ['fire-engine-2','fire-engine'],['police-station-1','suv'],['ambulance','ambulance'],['tow-service','tow-service']]){
   await page.evaluate(({id,kind})=>{
    freeState.vehicle=id;freeState.vehicleRole='driver';freeState.controlSentAt=-Infinity;
-   freeState.vehicles=[{id,kind,hp:100,police:id.startsWith('police-')}];updateFreeHint();
+   freeState.vehicles=[{id,kind,hp:100,fireEngine:kind==='fire-engine',police:id.startsWith('police-')}];updateFreeHint();
   },{id,kind});
   assert.ok(await horn.isVisible(),id);
   await horn.tap({timeout:3000});
@@ -194,7 +221,7 @@ try{
   g.setLocalHorn(a);g.vehicleHorns([],[0,0,0],a.id);test(g.hornNodes.size===1,'driver with no snapshot');
   g.vehicleHorns([],[0,0,0],null);test(g.hornNodes.size===0,'exit');
   g.setLocalHorn(b);g.configure(false,0);g.setLocalHorn(a);test(g.hornNodes.size===0,'muted');
-  const profiles=[{kind:'sedan'},{assetModel:'muscle-coupe'},{assetModel:'mid-engine-supercar'},{kind:'suv'},{kind:'taxi'},{kind:'excavator'},{police:true},a,b];
+  const profiles=[{fireEngine:true},{kind:'sedan'},{assetModel:'muscle-coupe'},{assetModel:'mid-engine-supercar'},{kind:'suv'},{kind:'taxi'},{kind:'excavator'},{police:true},a,b];
   const waves=profiles.map(r=>hornLoopWave(16000,r));
   test(new Set(waves.map(w=>w[2])).size===profiles.length,'all timbres distinct');
   for(const w of waves)test(w.length===4000&&w.every(x=>Number.isFinite(x)&&Math.abs(x)<.90),'wave bounds');
@@ -203,14 +230,14 @@ try{
  console.log('Offline Chromium: paired vehicles, stale independent sirens, driver echo filtering, passenger, distance, mute and cleanup',horns);
  const live=await page.evaluate(async()=>{
   const {GameAudio}=await import('/audio.js');const g=new GameAudio();
-  const a={id:'ambulance',horn:true,position:[4,0,0],phase:'manual',siren:true};
+  const a={id:'fire-engine-2',fireEngine:true,horn:true,position:[4,0,0],siren:true,waterTarget:[0,0,8]};
   g.configure(true,0.5);g.recordingReady=Promise.resolve([]);await g.unlock();g.traffic([a],[0,0,0],null,0);
-  const active=g.hornNodes.size===1&&g.sirenNodes.size===1&&!g.trafficNodes?.size;
+  const active=g.hornNodes.size===1&&g.sirenNodes.size===1&&g.pumpNodes.size===1&&!g.trafficNodes?.size;
   const source=g.hornNodes.get(a.id).sources[0];
   const closed=new Promise(resolve=>source.addEventListener('ended',()=>resolve(true)));
-  g.traffic([{...a,horn:false}],[0,0,0],null,0);
+  g.traffic([{...a,horn:false,waterTarget:null}],[0,0,0],null,0);
   const stopped=await Promise.race([closed,new Promise(r=>setTimeout(()=>r(false),1000))]);
-  const independent=!g.hornNodes.size&&g.sirenNodes.size===1;
+  const independent=!g.hornNodes.size&&g.sirenNodes.size===1&&!g.pumpNodes.size;
   g.stopAll();await g.ctx.close();return {active,stopped,independent};
  });
  assert.ok(live.active&&live.stopped&&live.independent);
@@ -223,7 +250,7 @@ try{
   const clearControls=noop,ridingTaxi=()=>true,freeBounds=({bounds:[base,s]})=>({p:base.map((v,i)=>v+s[i]/2),s});
   const site={origin:[-20,0,85],entrance:[-15,.06,85],bounds:[[-30,0,75],[26.2,5,20]],building:[[-25,0,76],[10,3.95,18]],apron:[[-25,0,75],[21.2,.06,20]]};
   const freeState={vehicle:'car-11',vehicles:[{id:'car-11',position:[-10,0,85]},{id:'police-station-1',police:true,position:[-9,0,80]}],
-   blocks:[],villageRoads:[],terrain:{lakes:[],paths:[],policeStation:site}};
+   blocks:[],villageRoads:[],terrain:{lakes:[],paths:[],policeStation:site,fireStation:{...site,origin:[-20,0,132],bounds:[[-30,0,122],[26.2,5,20]],entrance:[-15,.06,126]}}};
   let active=true;
   const applyFreeSnapshot=noop;
   ${section('function minimapProject(','function minimapRoomShapes(')}
@@ -235,10 +262,12 @@ try{
  assert.ok(await page.locator('#taxi-map-go').isDisabled());
  await page.locator('#taxi-map-police').tap({timeout:3000});
  assert.ok(await page.locator('#taxi-map-go').isEnabled());
- assert.equal(await page.evaluate(()=>requests.length),8);
+ assert.equal(await page.evaluate(()=>requests.length),10);
+ await page.locator('#taxi-map-fire').tap({timeout:3000});
+ assert.match(await page.locator('#taxi-map-status').textContent(),/Feuerwache/);
  await page.locator('#taxi-map-go').tap({timeout:3000});
  await page.locator('#taxi-map').waitFor({state:'hidden',timeout:3000});
- assert.deepEqual(await page.evaluate(()=>requests.at(-1).destination),[-15,85]);
+ assert.deepEqual(await page.evaluate(()=>requests.at(-1).destination),[-15,126]);
  console.log('Station marker, mobile taxi shortcut and confirmed destination passed');
  assert.deepEqual(errors,[]);
  console.log('Service switches, repeated key suppression, touch controls and two-channel siren playback passed',sound);

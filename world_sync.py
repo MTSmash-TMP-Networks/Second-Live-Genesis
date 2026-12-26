@@ -739,6 +739,7 @@ class WorldInterest:
                     own = (group == 'vehicles' and (row[key] == own_vehicle
                            or type(viewer) is int and viewer in (row.get('driverSlot'), row.get('passengerSlot'))))
                     service = group == 'vehicles' and (row.get('serviceMachine') or row.get('maintenanceService')
+                              or (row.get('fireEngine') and (row.get('waterTarget') or row.get('siren')))
                               or row[key] in ('tow-service', 'ambulance', 'car-12'))
                     service = service or group in ('npcs', 'peers') and (
                         row.get('maintenanceRole') or row.get('hospitalRole') or row.get('medicalState')

@@ -3,6 +3,7 @@ import layout from './free_world_layout.json';
 import {RoomModels} from './room_customization.js';
 import {VillageView} from './village.js';
 import {PoliceStationView} from './police_station.js';
+import {FireStationView} from './fire_station.js';
 import {wetStreet} from './street_finish.js';
 import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
@@ -649,6 +650,7 @@ export class FreeWorldView{
   this.moon=new THREE.Mesh(new THREE.SphereGeometry(4.5,24,16),new THREE.MeshBasicMaterial({color:0xe3eaff,toneMapped:false,fog:false,depthWrite:false}));this.sun.renderOrder=this.moon.renderOrder=-9;this.sky.add(this.sun,this.moon);
   this.weather=new FreeWeather(this.scene,this.sky,freeBox,freeRay);
   this.policeStation=new PoliceStationView(this.scene);
+  this.fireStation=new FireStationView(this.scene);
   this.footprints=new SnowFootprints(this.scene);
   this.blastMarks=new BlastMarks(this.scene);
   this.blastFires=new BlastFires(this.scene,(x,z)=>this.weather.surfaceHeight(x,z));
@@ -811,6 +813,7 @@ export class FreeWorldView{
  setTerrain(doc,visual=null){
   if(!validTerrain(doc))return;
   this.policeStation?.set(doc.policeStation);
+  this.fireStation?.set(doc.fireStation);
   this.blastSerial=null;this.blastVertices=null;this.blastMarks.mesh.visible=false;this.terrain=doc;this.traffic.terrain=doc;this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.nature.set(doc,visual);this.weather.terrain=doc;this.village.setTerrain(doc);this.village.roads.setTerrain(doc);
  }
  updateEarth(edits,blasts){
@@ -907,6 +910,7 @@ export class FreeWorldView{
   this.hemi.color.copy(SKY_PALETTE.hemiNight).lerp(SKY_PALETTE.hemiDay,s.day);this.hemi.intensity=(.20+1.68*s.day)*(1-.38*weather.cloud-.20*weather.storm)+weather.flash*.9;
   const darkness=Math.max(s.night,weather.storm*.72,weather.rain*.48,weather.snow*.59);
   this.policeStation?.update(now,player,this.peers,view.radius,darkness);
+  this.fireStation?.update(now,player,this.peers,view.radius,darkness);
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;
   this.village.forest.update(player,this.performance,now,view.radius);
@@ -1382,6 +1386,7 @@ export class FreeWorldView{
   this.vegetationObstacleKey=null;
   this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
   this.policeStation?.clear();
+  this.fireStation?.clear();
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
   while(this.effects.items.length)this.effects.remove(0);this.effects.light.intensity=0;

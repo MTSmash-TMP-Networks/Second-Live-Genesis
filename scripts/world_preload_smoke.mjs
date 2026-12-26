@@ -13,10 +13,11 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const snapshot={spawn:[0,0,146],serviceStation:{origin:[12,0,135],parts:[{bounds:[[10,0,130],[14,6,16]]}]},hospital:{origin:[100,0,0],parts:[]},
  towTruck:{position:[14,0,138]},ambulance:{position:[100,0,0]},villageRoads:[{}],trafficSignals:[{arms:[{position:[0,0,125]}]}],
  scenery:[{modelKey:'house-a',bounds:[[10,0,120],[12,8,12]]},{modelKey:'shop-b',bounds:[[100,0,-100],[12,8,12]]}],
- vehicles:[{kind:'taxi',position:[8,0,135]},{kind:'sedan',assetModel:'luxury-sedan',position:[-10,0,126]},{kind:'suv',position:[120,0,-100]}]};
+ vehicles:[{kind:'fire-engine',assetModel:'fire-engine',fireEngine:true,position:[1,0,145]},{kind:'taxi',position:[8,0,135]},{kind:'sedan',assetModel:'luxury-sedan',position:[-10,0,126]},{kind:'suv',position:[120,0,-100]}]};
 const records=keys=>keys.map((key,i)=>({file:key+'-png.glb',bytes:10+i,sha256:'f'.repeat(64)}));
 const manifests={service:{files:records(['fuel','workshop','tow-truck'])},world:{files:records(['house-a','street-lamp','traffic-light'])},vehicles:{files:[{file:'taxi-lod0-png.glb',bytes:15}]},premium:{files:[{file:'luxury-sedan-lod0-png.glb',bytes:16}]},nature:{textures:{grass:{color:'/assets/polyhaven/nature/grass.jpg'}},files:[{file:'nature/grass.jpg',bytes:17}]}};
 const needs=worldAssetNeeds(snapshot),plan=buildWorldAssetPlan(snapshot,manifests);
+assert.ok(!needs.cars.some(c=>c.model==='fire-engine'),'native fire truck needs no external model');
 const outer={...snapshot,hospital:{origin:[0,0,45]},ambulance:{position:[0,0,44]}};
 const boundedDesktop=foregroundPreloadOptions(false,{deviceMemory:4});
 const desktop=worldAssetNeeds(outer,boundedDesktop);

@@ -86,7 +86,7 @@ class PredictionPacketTests(unittest.TestCase):
                                 cwd=ROOT, input=json.dumps(parity_fixture()), text=True,
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout+'\n'+result.stderr)
-        self.assertIn('84 drivetrain cases and 35 suspension cases', result.stdout)
+        self.assertIn(f'{len(PROFILES)*12} drivetrain cases and {len(PROFILES)*5} suspension cases', result.stdout)
 
 
 if __name__ == '__main__': unittest.main()

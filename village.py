@@ -415,8 +415,9 @@ class Village:
                 if not self.set_door(row,False,now,players,solid_rows,body_box):self.door_hold[key]=now+1.
     def walk_height(self,x,z,reference=None):
         height=self.terrain.height(x,z) if self.terrain is not None else 0.
-        if getattr(self,'police_apron',None):
-            b,s=self.police_apron
+        for apron in (getattr(self,'police_apron',None),getattr(self,'fire_apron',None)):
+            if not apron:continue
+            b,s=apron
             if b[0]-.25<x<b[0]+s[0]+.25 and b[2]-.25<z<b[2]+s[2]+.25:
                 height=max(height,b[1]+s[1])
         walk=sidewalk_height(x,z)

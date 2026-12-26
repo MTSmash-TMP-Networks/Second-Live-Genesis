@@ -27,6 +27,27 @@ class DriveQueueTests(unittest.TestCase):
                          driveSeq=1,drive=[1.,0.],handbrake=False,queueDrive=True)
         self.assertTrue(w.drive_request('p',self.packet)['applied'])
 
+    def test_water_monitor_is_bound_to_the_fire_engine_driver(self):
+        w=self.world
+        buffer=w.drive_buffer
+        # A forged monitor request must not reach tick-time validation.
+        self.assertIsNone(buffer.post('p',dict(self.packet,driveSeq=2,water=True),self.now))
+        self.assertFalse(buffer.pending)
+        truck=w.traffic.cars['fire-engine-2']
+        truck.update(owner='p',ownerLife=self.row['life'],seatSlot=0,parked=False)
+        self.row.update(vehicle=truck['id'],position=truck['position'][:])
+        buffer.bind('p',self.row,truck)
+        control=dict(self.packet,driveSeq=2,vehicleId=truck['id'],water=True,horn=True)
+        self.assertIsNone(buffer.post('p',dict(control,water=1),self.now))
+        self.assertTrue(buffer.post('p',control,self.now)['queued'])
+        buffer.consume(w,self.now)
+        self.assertTrue(truck['water'])
+        self.assertTrue(truck['hornHeld'])
+        self.assertTrue(buffer.post('p',dict(control,driveSeq=3,water=False),self.now)['queued'])
+        buffer.consume(w,self.now)
+        self.assertFalse(truck['water'])
+        self.assertTrue(truck['hornHeld'])
+
     def test_busy_world_ack_after_application_only(self):
         w=self.world
         with ThreadPoolExecutor(1) as pool, w.lock:
