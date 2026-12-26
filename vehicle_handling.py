@@ -112,7 +112,7 @@ def road_grip(segments,x,z):
     return .69
 
 class TireSurface:
-    """Static metric broad phase for the four wheel contacts.
+    """Metric broad phase for the four wheel contacts.
 
     The authored road centerlines and pavement rectangles are indexed once,
     rather than searching every road for every wheel each simulation step.
@@ -121,6 +121,8 @@ class TireSurface:
     CELL=8.
     def __init__(self,doc,rects=()):
         self.bins={}
+        self._town_roads=()
+        self._town_entries=set()
         for road in doc.get('roads',()):
             width=road.get('width',6.)/2
             for a,b in zip(road['points'],road['points'][1:]):
@@ -147,6 +149,24 @@ class TireSurface:
     def add_rect(self,x,z,w,d,surface='yard',priority=7):
         rect=(x,z,x+w,z+d)
         self.add(rect,(priority,surface,None,rect))
+
+    def set_town_roads(self,roads):
+        """Replace only the streets actually paved by this world's builders."""
+        rects=tuple((r['x']-r['w']/2,r['z']-r['d']/2,r['x']+r['w']/2,r['z']+r['d']/2)
+                    for r in roads if r.get('kind')=='street')
+        if rects==self._town_roads:return
+        # Edit the index at a construction milestone, keeping wheel queries
+        # unchanged. An authored street might occupy the exact same rectangle.
+        if self._town_entries:
+            for key,rows in list(self.bins.items()):
+                rows[:]=[entry for entry in rows if id(entry) not in self._town_entries]
+                if not rows:del self.bins[key]
+            self._town_entries.clear()
+        for rect in rects:
+            entry=(5,'asphalt',None,rect)
+            self.add(rect,entry)
+            self._town_entries.add(id(entry))
+        self._town_roads=rects
 
     def at(self,x,z):
         result='grass';best=0

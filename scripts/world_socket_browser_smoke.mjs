@@ -32,7 +32,7 @@ export async function createHarness(config){
  };
  const freeState={lease:config.lease,life:config.life,vehicle:null,vehicleRole:null,seat:null,revision:-1,blocks:[],scenery:[],peers:[],vehicles:[],lastOK:performance.now(),editing:false};
  const player={x:config.position[0],y:config.position[1],z:config.position[2],yaw:0,pitch:0,vy:0,stance:'walk',eyeHeight:1.65};
- const freeView={traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
+ const freeView={syncTownGrowth:(lots,roads)=>roads,traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
  const document={hidden:false,hasFocus:()=>true,body:{classList:{toggle:noop}}},canPlay=()=>true,lobbyTransition=false,studioOpen=false,scopeZoom=false,worldPreparation=null;
  const FREE_LAYOUT={pollMilliseconds:250,leaseSeconds:20},freeTextureHeaders=()=>({'X-SecondLive-Token':config.token}),freeObstacles=s=>s.obstacles||[],rebuildFreeObstacles=s=>{s.obstacles=[];};
  let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0,equipped=null,footCameraDistance=null;

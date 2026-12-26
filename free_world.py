@@ -23,6 +23,7 @@ from vehicle_prediction import prediction_packet
 from world_weather import weather_conditions
 import frontier
 from flight import Airfield
+from town_growth import TownGrowth
 import free_combat as combat
 import house_fire
 import fire_sites
@@ -422,6 +423,7 @@ class FreeWorld:
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self.village.event=VillageEvent(self)
+        self.growth=self.village.growth=TownGrowth(self,block_bounds)
         self.village.residents=residents(self)
         self.village.day_seconds=L['daySeconds']
         self.medical.install_interior_staff(self.clock())
@@ -841,7 +843,7 @@ class FreeWorld:
                 streetObjects=list(self.street_furniture.values()),
                 scenery=[{**r,**({'damage':dict(r['damage']),'door':dict(r['door'])} if 'damage' in r else {}),
                           **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()],
-                villageRoads=ROADS,
+                villageRoads=ROADS,townGrowth=self.growth.public,
                 blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
         result['terrainEdits']=list(self.earth_edits.items())
         result['groundBlasts']=self.ground_blasts
@@ -909,6 +911,7 @@ class FreeWorld:
              tuple((k,bool(d.get('open'))) for k,d in sorted((getattr(self.village,'construction',None) or {}).get('doors',{}).items())),
              bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
              self.service_damage.scene_key(exclude_hospital=True) if scheduled else self.service_damage.scene_key(),
+             tuple((p['id'],p['bounds'][1][1]) for p in self.growth.colliders),
              tuple(p['id'] for p in self.street_solids()),
              tuple(k for k in ('police','firehouse') if k in self.building_ruins))
         inactive=self.service_damage.inactive_groups()
@@ -934,7 +937,7 @@ class FreeWorld:
             if self.traffic.service:colliders+=self.traffic.service.solids(include_ruins=True)
             colliders+=self.police_parts
             colliders+=self.fire_parts
-            colliders+=self.frontier_parts
+            colliders+=self.frontier_parts+self.growth.colliders
             colliders+=list(self.street_solids())
             # Native collision IDs are stable. Keep their slot numbers stable
             # too: opening one door must not shift thousands of subsequent
@@ -1124,6 +1127,7 @@ class FreeWorld:
         yield from getattr(self,'police_parts',())
         yield from getattr(self,'fire_parts',())
         yield from getattr(self,'frontier_parts',())
+        if hasattr(self,'growth'):yield from self.growth.colliders
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
     def solid_rows(self):
         yield from self.exterior_solid_rows()
@@ -1206,6 +1210,7 @@ class FreeWorld:
             for b in self.blocks.values():yield block_bounds(b)
             for r in [*self.players.values(),*self.village.snapshot()]:
                 yield self.body_box(r['position'])
+            yield from self.growth.clearance
             for b in self.village.structure.solids():yield b['bounds']
             from free_traffic import car_bounds
             for c in self.traffic.cars.values():
@@ -1611,6 +1616,7 @@ class FreeWorld:
             out['scenery']=[{**r,**({'damage':dict(r['damage']),'door':dict(r['door'])} if 'damage' in r else {}),
                             **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()]
             out['villageRoads']=ROADS
+            out['townGrowth']=self.growth.public
             out['blocks']=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()]
         out['snapshotMs']=round((time.perf_counter()-snapshot_start)*1000,2)
         return out
@@ -1917,6 +1923,7 @@ class FreeWorld:
         need(not any(overlap(b,s,*site['bounds']) for site in self.terrain.doc['frontier']['sites'].values()),
              'Flugplatz und Militärbasis bleiben frei',409)
         need(not any(overlap(b,s,*part['bounds']) for part in self.frontier_parts),'Bauwerk im Stellplatz',409)
+        need(not any(overlap(b,s,*box) for box in self.growth.reserved),'Bauplatz oder Zufahrt der Stadt reserviert',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
         for other in [*self.players.values(),*self.village.snapshot()]:
             need(not overlap(b,s,*self.body_box(other['position'],1.6)),'Spieler im Stellplatz',409)
@@ -2296,7 +2303,7 @@ class FreeWorld:
         ray_started=time.perf_counter()
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
-        for part in self.frontier_parts:
+        for part in self.frontier_parts+self.growth.colliders:
             t=ray_box(origin,direction,*part['bounds'],stop)
             if t<stop:stop=t;boundary_hit=True
         construction_hit=station_hit=None

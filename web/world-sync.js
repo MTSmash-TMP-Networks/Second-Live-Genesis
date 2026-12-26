@@ -3,7 +3,7 @@
 export const WORLD_SYNC_VERSION=1;
 export const WORLD_SYNC_SPARSE_FIELDS=new Set([
  'terrain','terrainVisual','groundBlasts','sceneCollision','streetObjects','serviceStation',
- 'hospital','impacts','scenery','villageRoads','blocks',
+ 'hospital','impacts','scenery','villageRoads','townGrowth','blocks',
 ]);
 const own=(value,key)=>Object.hasOwn(value,key);
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);

@@ -429,13 +429,8 @@ export class NatureSurface{
   }
   g.setAttribute('natureBlend',new THREE.Float32BufferAttribute(visual?visual.blend:blend,2));
   this.ground.geometry=g;this.ground.material=this.groundMaterial;this.ground.receiveShadow=true;
-  const trailMask=roadTrailMask(doc,roads);
-  for(const path of doc.paths||[]){
-   const geo=trailGeometry(doc,path,trailMask);
-   if(!geo.attributes.position.count){geo.dispose();continue;}
-   this.grades.push(new RoadGrade(geo,doc));geo.boundingSphere.radius+=1;
-   const mesh=new THREE.Mesh(geo,this.pathMaterial);mesh.name='Hiking trail';mesh.receiveShadow=true;mesh.renderOrder=1;this.details.add(mesh);
-  }
+  this.trailMask=roadTrailMask(doc,roads.filter(r=>!r.town));
+  this.updateTrails(this.townLots||[]);
   if(doc.roads?.length){
    const geometries=roadGeometry(doc);
    for(const [kind,geo] of Object.entries(geometries)){
@@ -456,6 +451,44 @@ export class NatureSurface{
    const mesh=lakeReflector(geo,lake,this.lakes,reflectionBudget,this.vegetation.root);this.lakes.push(mesh);this.details.add(mesh);
   }
  }
+ // Clip hiking paths against newly paved lanes and gardens, including
+ // mid-session changes. Reuse the large country road index and rebuild
+ // just the affected trail ribbons, never the whole landscape.
+ updateTrails(lots){
+  this.townLots=lots;
+  if(!this.doc)return;
+  const rects=[];
+  for(const lot of lots){
+   const [[x,,z],[w,,d]]=lot.bounds;
+   rects.push({kind:'walk',x:x+w/2+lot.side*2.7,z:z+d/2,w:w+5.4,d});
+   rects.push(...lot.roads.slice(0,lot.roadCount));
+  }
+  const key=JSON.stringify(rects);
+  if(this.trailKey===key)return;
+  this.trailKey=key;
+  const mask=this.trailMask;
+  const added=roadTrailMask({},rects);
+  const merged=added.entries.length?{entries:added.entries,cell:mask.cell,cells:{
+   get(k){const extra=added.cells.get(k);return extra?(mask.cells.get(k)||[]).concat(extra):mask.cells.get(k);}
+  }}:mask;
+  this.trails??=new Map();
+  for(const path of this.doc.paths||[]){
+   const state=this.trails.get(path),area=state?.area||new THREE.Box2().setFromPoints(path.map(p=>new THREE.Vector2(...p))).expandByScalar(3);
+   const nearby=JSON.stringify(rects.filter(r=>r.x+r.w/2>=area.min.x&&r.x-r.w/2<=area.max.x&&r.z+r.d/2>=area.min.y&&r.z-r.d/2<=area.max.y));
+   if(state?.nearby===nearby)continue;
+   if(state?.mesh){
+    state.mesh.removeFromParent();state.mesh.geometry.dispose();
+    this.grades.splice(this.grades.indexOf(state.grade),1);
+   }
+   const record={area,nearby};this.trails.set(path,record);
+   const geo=trailGeometry(this.doc,path,merged);
+   if(!geo.attributes.position.count){geo.dispose();continue;}
+   record.grade=new RoadGrade(geo,this.doc);
+   this.grades.push(record.grade);geo.boundingSphere.radius+=1;
+   const mesh=record.mesh=new THREE.Mesh(geo,this.pathMaterial);
+   mesh.name='Hiking trail';mesh.receiveShadow=true;mesh.renderOrder=1;this.details.add(mesh);
+  }
+ }
  setObstacles(boxes,roads){this.vegetation.setObstacles(boxes,roads);}
  update(now,day,weather,horizon,lightDir,player){
   for(const lake of this.lakes){lake.userData.reflectionsEnabled=this.performance?.reflections!==false;const u=lake.material.uniforms;u.clock.value=(now/1000)%3600;u.daylight.value=day;u.storm.value=weather.storm||0;u.rain.value=weather.rain||0;u.skyColor.value.copy(horizon);u.lightDir.value.copy(lightDir);}
@@ -469,6 +502,7 @@ export class NatureSurface{
   if(this.ground.geometry!==this.flat)this.ground.geometry.dispose();
   this.ground.geometry=this.flat;this.ground.material=this.flatMaterial;
   for(const mesh of [...this.details.children]){mesh.geometry.dispose();mesh.removeFromParent();mesh.dispose?.();}
+  this.trailKey=null;this.trails?.clear();this.trailMask=null;
   this.lakes.length=0;this.grades.length=0;this.vegetation.clear();this.doc=null;
  }
 }

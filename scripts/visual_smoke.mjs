@@ -1604,6 +1604,7 @@ import {foliageCardTexture,foliageCluster} from './free_nature.js';
 }
 console.log('Natural terrain, lake geometry and foliage checks passed');
 
+import {TownStreets} from './town_streets.js';
 import {roadStations,roadGeometry,NatureSurface,roadTrailMask} from './free_nature.js';
 {
  const heights=new Array(151*151).fill(0);
@@ -3239,6 +3240,14 @@ console.log('Native shop measured ceiling lighting uses existing bounded light p
  nature.setObstacles([],village);nature.set(doc);
  const trails=nature.details.children.filter(m=>m.name==='Hiking trail');
  assert.ok(trails.length&&trails.every(m=>polygons(m.geometry).every(p=>Math.abs(area(p)-total(clipTrailTriangle(p,exclusions)))<2e-5)));
+ const spur={kind:'street',x:10,z:7.5,w:4,d:5};
+ const planned={bounds:[[34,0,38],[10,7,9]],side:1,roads:[spur],roadCount:1};
+ nature.updateTrails([planned]);
+ const ribbon=nature.details.children.find(m=>m.name==='Hiking trail'),newMask=roadTrailMask({},[spur]);
+ assert.ok(ribbon&&total(polygons(ribbon.geometry))<after-.5,'A newly paved lane clips the existing trail');
+ for(const face of polygons(ribbon.geometry))assert.ok(Math.abs(area(face)-total(clipTrailTriangle(face,newMask)))<2e-5);
+ nature.updateTrails([{...planned,wood:3}]);
+ assert.ok(ribbon.parent,'Delivering wood does not rebuild the paths');
  nature.update(1000,1,{rain:1,storm:.5},new THREE.Color(0xabccee),new THREE.Vector3(0,1,0));
  assert.ok(nature.roadMaterials.asphalt.roughness<.6,'Wet asphalt remains unchanged');
  nature.clear();
@@ -3395,7 +3404,7 @@ console.log('Fatal wound pools respect pose, surface, water, lifetime and the pr
  const terrain={half:150,step:2,heights:Array(151*151).fill(0),lakes:[],version:1};
  const geometry=terrainGeometry(terrain),surfaceHeight=(x,z)=>terrainHeight(terrain,x,z);
  const view=Object.assign(Object.create(FreeWorldView.prototype),{
-  terrain,weather:{surfaceHeight},nature:{ground:{geometry},vegetation:{rebuildSites(){}}},
+  terrain,townStreets:new TownStreets(scene),weather:{surfaceHeight},nature:{ground:{geometry},vegetation:{rebuildSites(){}}},
   blastMarks,traffic:{},sunlight:{shadow:{}},village:{updateConstructionSurface(){}}
  });
  const packet={serial:1,marks:[[0,0,3.65,78]],vertices:[[center,0,-78]]};
@@ -3470,7 +3479,7 @@ console.log('Pooled roadwork cones, progress, overlapping craters and cleanup ve
   roadJunctions:[[0,0]],paths:[[[0,-42],[0,-18]]]};
  const plan=[{kind:'street',x:-65,z:-30,w:7,d:57},{kind:'crosswalk',x:-65,z:-28,w:7,d:3.1}];
  const view=Object.assign(Object.create(FreeWorldView.prototype),{
-  weather,nature,blastMarks:new BlastMarks(scene),traffic:{},sunlight:{shadow:{}},
+  weather,nature,townStreets:new TownStreets(scene),blastMarks:new BlastMarks(scene),traffic:{},sunlight:{shadow:{}},
   village:{roads,setTerrain(){},updateConstructionSurface(){}}
  });
  weather.setRoads(plan);view.setTerrain(terrain);

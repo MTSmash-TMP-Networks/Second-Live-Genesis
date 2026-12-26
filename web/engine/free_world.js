@@ -1,3 +1,5 @@
+import {TownGrowthView} from './town_growth.js';
+import {TownStreets,withTownStreets} from './town_streets.js';
 import {CoastView} from './flight.js';
 import * as THREE from 'three';
 import layout from './free_world_layout.json';
@@ -20,6 +22,7 @@ import {meleePhase} from './combat_visual.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
 import {NpcGaitClient} from './npc_gait_client.js';
+import {builderAction,applyBuilderPose,stowBuilderTool} from './builder_pose.js';
 import {applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 // Display-only seat transfer. The multiplayer capsule has already changed
@@ -433,12 +436,15 @@ export function selectDetailedActors(actors,player,profile){
  // Keep those original models resident and reserve two bounded crew slots.
  const crew=actors.filter(a=>mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
   .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,2);
- const residents=actors.filter(a=>resident(a)&&!mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
+ // Keep a separate bounded pair available while both mechanics are on duty.
+ const builders=actors.filter(a=>resident(a)&&a.target.builderRole&&!mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
+  .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,2);
+ const residents=actors.filter(a=>resident(a)&&!mechanic(a)&&!a.target.builderRole&&(retained(a)||!a.target.dead&&distance(a)<=65))
   .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,41);
  const peers=actors.filter(a=>!resident(a)&&!a.target.dead&&distance(a)<=Math.max(65,profile.npcHighRadius)+(a.detail?8:0))
   .map(a=>({a,score:distance(a)-(a.detail?5:0)})).sort((a,b)=>a.score-b.score)
   .slice(0,profile.npcHighCount).map(({a})=>a);
- return [...crew,...residents,...peers];
+ return [...crew,...builders,...residents,...peers];
 }
 export function worldPixelRatio(width,height,base,profile){
  return Math.max(.45,Math.min(base*profile.resolution,Math.sqrt(profile.maxPixels/Math.max(1,width*height))));
@@ -672,6 +678,7 @@ export class FreeWorldView{
   this.fireStation=new FireStationView(this.scene);
   this.footprints=new SnowFootprints(this.scene);
   this.blastMarks=new BlastMarks(this.scene);
+  this.townGrowth=new TownGrowthView(this.scene);this.townStreets=new TownStreets(this.scene);
   this.roadWorks=new RoadWorks(this.scene,this.blastMarks,(x,z)=>this.weather.surfaceHeight(x,z));
   this.houseFires=new HouseFires(this.scene);
   this.buildingRuins=new Map();
@@ -880,6 +887,12 @@ export class FreeWorldView{
    model.exterior.count=collapsed?model.apronCount:model.exterior.instanceMatrix.count;
   }
  }
+ syncTownGrowth(rows,roads){
+  this.nature.updateTrails(rows);
+  this.townGrowth.sync(rows);
+  this.townStreets.sync(rows);
+  return withTownStreets(roads,rows);
+ }
  setTerrain(doc,visual=null){
   if(!validTerrain(doc))return;
   this.roadWorks?.clear();
@@ -887,6 +900,7 @@ export class FreeWorldView{
    this.coast?.dispose();
    this.coast=doc.frontier?new CoastView(this.scene,doc):null;
   }
+  this.townStreets.setTerrain(doc);
   this.policeStation?.set(doc.policeStation);
   this.fireStation?.set(doc.fireStation);
   this.syncStationRuins();
@@ -920,6 +934,7 @@ export class FreeWorldView{
   this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;
   this.sunlight.shadow.needsUpdate=true;
   updateGroundGrade(geometry,doc,changed);
+  this.townStreets.setTerrain(doc,changed);
   this.coast?.water.userData.update(doc,changed);
   this.village.updateConstructionSurface();
   this.nature.vegetation.rebuildSites();
@@ -930,6 +945,10 @@ export class FreeWorldView{
   // Stumps keep the same planting clearance as live trees. Do not start
   // a new vegetation pass over the entire map for a fallen trunk.
   const boxes=rows.filter(r=>r.kind==='tree'||(r.hp??100)>0).map(freeBox);
+  for(const lot of rows)if(lot.roads&&lot.side&&lot.bounds){
+   const [[x,y,z],[w,h,d]]=lot.bounds;
+   boxes.push([[lot.side>0?x+w:x-5.4,y,z],[5.4,h,d]]);
+  }
   const key=JSON.stringify([boxes,roads||[]]);
   // Falling streetlights and colliding cars do not move houses, trees or
   // roads. Don't restart the 300m vegetation clearance generator because an
@@ -992,6 +1011,8 @@ export class FreeWorldView{
    this.coast.water.userData.animate(now/1000,s.day,weather.storm,d,horizon,player,view);
    this.coast.sites.userData.animate(now/1000);
   }
+  this.townGrowth.update(player,now,view.radius,weather);
+  this.townStreets.update(player,now,view.radius,weather);
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;
   this.village.forest.update(player,this.performance,now,view.radius);
@@ -1133,7 +1154,7 @@ export class FreeWorldView{
   }
   for(const p of peers){
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
-   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null]);let a=this.peers.get(p.slot);
+   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);let a=this.peers.get(p.slot);
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
    if(!a){
     const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar):null;
@@ -1146,6 +1167,8 @@ export class FreeWorldView{
    if(p.seat?.id!==a.target?.seat?.id||p.seat?.slot!==a.target?.seat?.slot)a.poseAt=-Infinity;
    if(p.slot<0){
     npcSeatChange(a,p,now);
+    if(p.builderRole&&p.activity!==a.target?.activity)a.poseAt=-Infinity;
+    if(p.builderRole&&(p.dead||p.medicalState||p.vehicleDownRemaining>0||p.hitSeq>(a.hitSeq||0)))stowBuilderTool(a.g);
     if(p.activity!==a.target?.activity&&(homeActivity(p.activity)||homeActivity(a.target?.activity)))a.poseAt=-Infinity;
    }
    if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){
@@ -1390,6 +1413,7 @@ export class FreeWorldView{
    const lookYaw=p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0;
    const atHome=p.slot<0&&homeActivity(p.activity);
    const doActivity=p.slot<0&&seatBlend===null&&(!seated||atHome)&&!p.weapon&&!swing&&hitAge>=.55;
+   const work=p.builderRole&&builderAction(p,moving,doActivity&&!pushed,distance);
    const activeActivity=doActivity&&(!moving&&(atHome||['visit','browse','cafe','talk','purchase','checkout','barista','repair'].includes(p.activity))||(g.userData.villageActivityWeight||0)>=.001);
    // Ordinary walking stays on the much smaller gait-only worker packet.
    // Send a skeleton hierarchy only for actual interactions or injuries.
@@ -1398,7 +1422,7 @@ export class FreeWorldView{
     seat:seated,weapon:p.weapon||null,swing,rightPunch:a.swing?.seq%2===1,lookYaw,reaction,doActivity,activity:p.activity}:null;
    // The blend amount changes each frame, never the worker's state key.
    if(seatBlend!==null)seated.blend=seatBlend;
-   const ambient=!complex&&!p.jumpTime&&p.activity!=='evade'&&distance<35;
+   const ambient=!work&&!complex&&!p.jumpTime&&p.activity!=='evade'&&distance<35;
    const playerStride=p.slot>=0&&moving&&!p.jumpTime&&!seated;
    if(ambient||playerStride){
     const pos=g.position;
@@ -1406,9 +1430,9 @@ export class FreeWorldView{
    }
    const stride=playerStride&&this.weather?this.weather.footing(p.stance,g.userData.outdoorWeather):1;
    clearHumanPose(g);
-   const offloaded=p.slot<0&&sampleNpc(g,animationDt,moving,overlay);
+   const offloaded=!work&&p.slot<0&&sampleNpc(g,animationDt,moving,overlay);
    if(!offloaded){
-    if(p.slot>=0)this.npcGait?.invalidate(g);
+    if(p.slot>=0||work)this.npcGait?.invalidate(g);
     resetRoomAvatarPose(g);animateCharacter(g,animationDt*stride,moving,p.stance);
     if(p.slot>=0&&!seated)applyJumpPose(g,p.jumpTime,p.weapon);
     if(swing)applyMeleePose(g,swing,a.swing.seq%2===1);
@@ -1420,6 +1444,7 @@ export class FreeWorldView{
    }
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
    if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
+   if(p.builderRole)applyBuilderPose(g,work,now*.001+Math.abs(p.slot)*.417);
    if(atHome||g.userData.spoon?.visible||g.userData.homeFace)syncHomeDetails(g,doActivity&&!moving?p.activity:null,seated);
    if(seated&&g.userData.nameTag)g.userData.nameTag.position.y=seated.kind==='lie'?1.22:(p.seat?.eye??1.20)+.54;
    if(ambient)applyHumanPose(g,animationDt,moving,p.slot,player);
@@ -1476,6 +1501,7 @@ export class FreeWorldView{
   this.vegetationObstacleKey=null;
   this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
   this.policeStation?.clear();
+  this.townGrowth.clear();this.townStreets.clear();this.nature.townLots=null;
   this.coast?.dispose();this.coast=null;
   this.fireStation?.clear();
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();

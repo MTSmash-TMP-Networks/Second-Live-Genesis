@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.20 · Flugplatz, Militärbasis und Küste**
+**V0.16.21 · Die Dorfbewohner bauen weiter**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,14 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.21
+
+- Folge der Dorfstraße nach Süden bis hinter die letzten Wohnhäuser. Sobald Spieler in der Free World sind, suchen zwei Bauleute nach etwa 15 Sekunden einen freien Bauplatz. Du erkennst sie an den gelben Schutzhelmen. Wenn du in der Nähe bist, siehst du ihre Hinweise als kurze Texteinblendungen.
+- Die beiden fällen Bäume und tragen das Holz zum Bauplatz. Sie asphaltieren die Zufahrt abschnittsweise, gießen das Fundament, stellen den Holzrahmen auf und decken das Dach. Danach legen sie einen Garten mit Beeten und einem Weg zur Haustür an. Auf der Karte sind Baustellen orange und fertige Häuser hell markiert.
+- Der Ausbau ist auf drei geplante Grundstücke begrenzt. Bestehende Spielerbauten haben Vorrang. Bleibt ein Fahrzeug oder eine Figur auf der Grundfläche stehen, wartet der Bautrupp vor dem nächsten Bauschritt. Krater im Weg muss erst die Werkstatt reparieren.
+- Alle Spieler sehen denselben Ausbau. Der Server speichert gefällte Bäume, Holzlieferungen, fertige Straßenabschnitte und Bauphasen. Nach einem Neustart kann der zuletzt angefangene Arbeitsschritt erneut beginnen. Ohne Spieler in der Free World pausiert der Bau.
+- Die Häuser verwenden die vorhandenen Türen, Möbel und Schadensregeln. Sind die Arbeiten abgeschlossen, wechseln die Bauleute zur Gartenpflege.
 
 ## Neu in 0.16.20
 
