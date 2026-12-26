@@ -155,6 +155,12 @@ export function stairSurface(part,x,z,limit=Infinity){
   const h=b[1]+s[1];
   if(h<=limit+.025&&x>=b[0]-.008&&x<=b[0]+s[0]+.008&&z>=b[2]-.008&&z<=b[2]+s[2]+.008)top=Math.max(top,h);
  }
+ // Keep the 25 mm landing seam in sync with village_structure.stair_surface.
+ if(!Number.isFinite(top)&&part.stairAxis!==undefined){
+  const axis=part.stairAxis,lateral=2-axis,[b,s]=part.pieces.at(-1).bounds,p=[x,0,z];
+  if(b[1]+s[1]<=limit+.025&&p[lateral]>=b[lateral]-.008&&p[lateral]<=b[lateral]+s[lateral]+.008&&
+     p[axis]>=b[axis]-.025&&p[axis]<=b[axis]+s[axis]+.025)return b[1]+s[1];
+ }
  return top;
 }
 export function constructionSupport(part,x,z,limit){

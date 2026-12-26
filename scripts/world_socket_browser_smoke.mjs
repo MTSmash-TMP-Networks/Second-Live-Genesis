@@ -50,7 +50,7 @@ export async function createHarness(config){
    return {fires:snapshot.blastFires,ground:freeView.ground,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
     ack:freeState.hitAck,position:[player.x,player.y,player.z],remote,
     peers:freeState.peers,hitWeapon:snapshot.hitWeapon,corrected:snapshot.corrected,
-    seat:freeState.seat,houseActions:freeState.houseActions};
+    seat:freeState.seat,houseActions:freeState.houseActions,resident:freeState.npcs.find(n=>n.slot===-100)};
   },
   async furniture(action,id,screen){
    const data={action,id,lease:config.lease,life:freeState.life,revision:freeState.revision};
@@ -434,6 +434,24 @@ try{
   assert.deepEqual(s.position,standing[index].position);
  }
  console.log('Two-client sofa reservations, shared TV on/off and safe stand through production sockets passed.');
+ await furniture(1,'sit',home.sofa);
+ const guest=await command('resident_sofa');
+ for(const s of await observeBoth(false)){
+  assert.equal(s.resident.slot,guest.slot);
+  assert.equal(s.resident.activity,'watchingTV');
+  assert.equal(s.resident.seat.id,home.sofa);
+  assert.notEqual(s.resident.seat.slot,(s.seat||s.peers[0].seat).slot);
+  assert.ok(s.houseActions.some(p=>p.id===home.tv));
+ }
+ await command('resident_leave');
+ for(const s of await observeBoth(false)){
+  assert.ok(!s.resident.seat);
+  assert.ok(s.houseActions.some(p=>p.id===home.tv),'TV stays on for the seated player');
+ }
+ await command('fire_step',{seconds:.25});
+ await furniture(1,'furniture',home.tv,home.screen);
+ await furniture(1,'stand');
+ console.log('Two clients saw the same seated resident, free sofa slot, shared TV and departure.');
  for(const walker of walkers)await walker.page.evaluate(()=>globalThis.walkHarness.close());
  await peerContext.close();await command('walk_peer_stop');
  console.log('Two-client walking: normal 3.4 m/s motion, delayed 400 ms observe replies, zero false corrections or disconnects and no lost local progress passed.');

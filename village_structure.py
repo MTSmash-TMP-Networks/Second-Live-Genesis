@@ -767,6 +767,14 @@ def stair_surface(part,x,z,limit=math.inf):
         b,s=p['bounds'];h=b[1]+s[1]
         if h<=limit+.025 and b[0]-.008<=x<=b[0]+s[0]+.008 and b[2]-.008<=z<=b[2]+s[2]+.008:
             top=max(top,h)
+    # The upper slab starts 25 mm beyond the final tread. Support the
+    # centre of the foot across that seam only, keeping side edges exact.
+    if not math.isfinite(top) and 'stairAxis' in part:
+        axis=part['stairAxis'];lateral=2-axis
+        b,s=part['pieces'][-1]['bounds'];p=(x,0.,z)
+        if (b[1]+s[1]<=limit+.025 and b[lateral]-.008<=p[lateral]<=b[lateral]+s[lateral]+.008
+                and b[axis]-.025<=p[axis]<=b[axis]+s[axis]+.025):
+            return b[1]+s[1]
     return top
 
 

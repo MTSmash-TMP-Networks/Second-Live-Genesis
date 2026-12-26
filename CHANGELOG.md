@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.10
+
+- Give the four village residents staggered meals, sofa breaks, television time and overnight sleep based on the shared game clock. Reuse the existing actors, physical furniture and multiplayer reservations. Respect meals and appliances operated by players.
+- Follow measured corridors through doors and up real stairs. Support the narrow seam at the top tread on both client and server. Keep seated residents out of pedestrian recovery and release them on damage.
+- Animate cooking, eating, resting, watching television, sleeping and getting up. Keep poses consistent across main thread and worker. Show shared seat occupancy and clear old walking samples on departure.
+- Cover complete routines, blocked paths, shared furniture, interrupted sleep, stair landings and two-client socket updates.
+
 ## 0.16.9
 
 - Add shared sofa and bed slots, seated and reclining avatar poses, posture-aware game hit volumes and safe exits on both floors of the village houses.

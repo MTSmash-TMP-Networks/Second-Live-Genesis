@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.9 · Nutzbare Möbel in Wohnhäusern**
+**V0.16.10 · Alltag in den Wohnhäusern**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,13 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.10
+
+- In den vier eingerichteten Wohnhäusern der Free World hat je ein Dorfbewohner seinen eigenen Tagesablauf. Die Bewohner gehen durch die Türen, benutzen das Treppenhaus und suchen sich einen freien Platz. Personal und Einsatzkräfte bleiben bei ihren Aufgaben.
+- Die Bewohner kochen morgens, mittags und abends. Sie essen am Tisch oder in der Küche. Bei zwei Portionen bleibt eine für dich übrig. Eine von dir vorbereitete Mahlzeit lassen sie stehen.
+- Bei Regen und Schnee gehen sie früher nach Hause. Sie entspannen auf dem Sofa und sehen abends fern. Du kannst dich dazusetzen und den Fernseher mit **F** bedienen. Wenn du sitzen bleibst, lassen sie den Fernseher für dich an.
+- Je nach Bewohner beginnt die Nachtruhe zwischen **21:30 und 22:47 Uhr**. Sie stehen zwischen **06:00 und 07:17 Uhr** auf. Das sind Zeiten der gemeinsamen Spieluhr. Der Weg zum Bett kommt hinzu. Ein belegtes Bett führt zur Suche nach einem anderen Platz. Die Bewohner überspringen keine Spielzeit.
 
 ## Neu in 0.16.9
 

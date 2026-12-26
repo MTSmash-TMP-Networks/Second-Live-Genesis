@@ -978,7 +978,7 @@ console.log('Village streetlights: day/night, staggered coverage and scene rebui
 console.log('Village NPC cold start, stale simulation timestamps and initial display pose verified');
 
 
-import {applyMeleePose,villageReactionPose,applyVillageNpcReaction,resetRoomAvatarPose,applyRoomAvatarPose,applyVillageStaffUniform,applyVillageActivity,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds,clearAvatarWounds,avatarPropGrips} from './avatar_room_pose.js';
+import {applyMeleePose,villageReactionPose,applyVillageNpcReaction,resetRoomAvatarPose,applyRoomAvatarPose,applyVillageStaffUniform,applyVillageActivity,syncHomeDetails,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds,clearAvatarWounds,avatarPropGrips} from './avatar_room_pose.js';
 {
  
 for(let frame=0;frame<=360;frame++){
@@ -1259,6 +1259,62 @@ console.log('Free World chair pose and standing restoration verified');
  }
 }
 console.log('First and third person furniture poses, flipped double-bed pillows and seated peers verified');
+
+{
+ // A resident is rendered where the server places the cushion. Discard
+ // buffered gait samples when leaving, even after a long simulated night.
+ const scene=new THREE.Scene(),noop=()=>{},player={x:1,y:0,z:0};
+ const view=Object.assign(Object.create(FreeWorldView.prototype),{
+  scene,effects:{update:noop},village:{rubble:{step:noop},step:noop},models:{physicsModels:()=>[]},
+  traffic:{pedestrianBlocked:()=>false},peers:new Map(),preparePeerDetails:noop,
+  performance:{nearPose:.05,npcHighRadius:25,npcRadius:44,shadowActorRadius:10},
+  avatar:()=>{const g=createCharacter(DEFAULT_CHARACTER,{legacyOnly:true,lowDetail:true,villageNpc:true});scene.add(g);return g;}
+ });
+ const resident={slot:-10,avatar:DEFAULT_CHARACTER,yaw:0,stance:'walk',life:1,position:[0,0,0],motionTime:2};
+ const chair={id:'chair',type:'chair',kind:'sit',hip:.69,position:[0,0,0],yaw:0,slot:0};
+ const sofa={...chair,id:'sofa',type:'sofa',hip:.66};
+ const bed={...chair,id:'bed',type:'bed',kind:'lie',hip:.76};
+ view.sync([{...resident,seat:chair,activity:'eating'}]);
+ const a=view.peers.get(-10),g=a.g,u=g.userData;
+ function sample(phase=0){
+  a.poseAt=-Infinity;u.villageActivityPhase=phase;
+  view.step(1/30,player,null,false);
+ }
+ sample();
+ const spoon=u.spoon,table=spoon.position.clone();
+ assert.ok(spoon.visible&&table.y<1.10&&table.z<-.30);
+ sample(1.48);
+ assert.ok(spoon.visible&&spoon.position.y>table.y+.22);
+ assert.ok(Math.abs(u.legs[0].getWorldPosition(new THREE.Vector3()).y-chair.hip)<.002);
+ view.sync([{...resident,seat:sofa,activity:'watchingTV'}]);
+ sample();
+ assert.equal(spoon.visible,false);
+ const yaw=u.head.rotation.y;
+ sample(1.6);assert.notEqual(u.head.rotation.y,yaw);
+ view.sync([{...resident,seat:bed,activity:'sleeping'}]);
+ sample();
+ assert.equal(a.motion,null);
+ assert.ok(Math.abs(u.head.getWorldPosition(new THREE.Vector3()).y-.805)<.002);
+ const position=[0,0,1.1];
+ view.sync([{...resident,position,motionTime:2200,motionTrail:[[2199.8,0,0,0,0,2.1]]}]);
+ assert.equal(a.motion.samples.length,1);
+ assert.equal(a.seatTransfer.ms,680);
+ a.seatTransfer.ms=100000;a.seatTransfer.at=performance.now()-50000;sample();
+ assert.ok(g.position.z>.32&&g.position.z<.80&&u.body.rotation.x>.4&&u.body.rotation.x<1.25);
+ a.seatTransfer.at-=100001;sample();
+ assert.equal(a.motion.walking,false);assert.deepEqual(g.position.toArray(),position);
+ assert.ok(Math.abs(u.body.rotation.x)<1e-6);
+ view.sync([{...resident,position,motionTime:2201,activity:'cooking'}]);
+ sample();assert.ok(spoon.visible&&spoon.position.y>1.10);
+ view.sync([{...resident,position,motionTime:2202,activity:'evade'}]);
+ sample();assert.equal(spoon.visible,false);
+ const face={morphTargetDictionary:{eyeBlinkLeft:0,eyeBlinkRight:1,jawOpen:2},morphTargetInfluences:[0,0,0]};
+ const actor={userData:{realistic:{morphMeshes:[face]}}};
+ syncHomeDetails(actor,'sleeping');assert.deepEqual(face.morphTargetInfluences,[1,1,0]);
+ syncHomeDetails(actor,null);assert.deepEqual(face.morphTargetInfluences,[0,0,0]);
+ disposeCharacter(g);
+}
+console.log('NPC meal, sofa, sleep, exit, motion history and cooking poses verified');
 
 {
  for(const [role,model,topColor] of [['market',14,3],['cafe',5,0]]){

@@ -746,7 +746,7 @@ assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
   assert.equal(!!hint(s,item).disabled,target==='dining');
  }
  target='sofa';s.peers=[{seat:{id:target,capacity:2}}];
- assert.equal(hint(s,find(s)).label,'Hinsetzen');s.peers.push(s.peers[0]);
+ assert.equal(hint(s,find(s)).label,'Hinsetzen');s.npcs=[{seat:{id:target,capacity:2}}];
  assert.equal(hint(s,find(s)).label,'Besetzt');
  s.seat={id:target,type:target};dist=3.5;target='desk';assert.equal(find(s),null);
  target='media';assert.equal(hint(s,find(s)).label,'Einschalten');assert.equal(reach,4.5);

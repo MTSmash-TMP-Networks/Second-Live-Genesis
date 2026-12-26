@@ -16,7 +16,7 @@ import {meleePhase} from './combat_visual.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {prepareRealistic} from './realistic_character.js';
 import {NpcGaitClient} from './npc_gait_client.js';
-import {applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
+import {applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 // Display-only seat transfer. The multiplayer capsule has already changed
 // ownership. Use the actual seat plus the existing local figure until the
@@ -593,6 +593,30 @@ function furniturePose(seat){
  return seat?{kind:seat.kind==='lie'?'lie':'sit',type:seat.type,hip:seat.hip}:null;
 }
 
+// Only short, visible NPC transfers are blended. A hit, evacuation or
+// respawn must use the authoritative location without crossing a wall.
+function npcSeatChange(a,p,now){
+ const old=a.target?.seat,seat=p.seat;
+ if(p.dead||p.hitSeq>0&&p.hitSeq!==a.hitSeq||p.activity==='evade'||p.activity==='flee'||p.vehicleDownRemaining>0){
+  a.seatTransfer=null;return;
+ }
+ if(!!old===!!seat)return;
+ const g=a.g,anchor=seat||old;
+ if(!a.target||!g.visible||Math.abs(g.position.y-p.position[1])>.25||
+    Math.hypot(g.position.x-p.position[0],g.position.z-p.position[2])>2.3)return;
+ a.seatTransfer={anchor,from:g.position.clone(),yaw:g.rotation.y,at:now,ms:anchor.kind==='lie'?680:420};
+}
+function npcSeatBlend(a,now){
+ const transfer=a.seatTransfer;
+ if(!transfer)return null;
+ const {g,target:p}=a,progress=THREE.MathUtils.smoothstep(now-transfer.at,0,transfer.ms);
+ if(progress>=1){a.seatTransfer=null;return null;}
+ g.position.lerp(transfer.from,1-progress);
+ const delta=transfer.yaw-g.rotation.y;
+ g.rotation.y+=Math.atan2(Math.sin(delta),Math.cos(delta))*(1-progress);
+ return p.seat?progress:1-progress;
+}
+
 export class FreeWorldView{
  constructor({deferModels=false}={}){
   this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,45,85);
@@ -1026,8 +1050,12 @@ export class FreeWorldView{
     a={g,signature,detail:!!g.userData.realisticStatus,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);
    }
    const now=performance.now();
-   if(p.seat?.id!==a.target?.seat?.id||p.seat?.slot!==a.target?.seat?.slot)a.poseAt=-Infinity;
    if(a.hitSeq>0&&Number.isInteger(p.hitSeq)&&p.hitSeq<a.hitSeq&&!p.dead)continue;
+   if(p.seat?.id!==a.target?.seat?.id||p.seat?.slot!==a.target?.seat?.slot)a.poseAt=-Infinity;
+   if(p.slot<0){
+    npcSeatChange(a,p,now);
+    if(p.activity!==a.target?.activity&&(homeActivity(p.activity)||homeActivity(a.target?.activity)))a.poseAt=-Infinity;
+   }
    if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){
     a.push=beginHitMotion(a,p,now);
     // The host resolves a swing immediately. Let the fist/foot reach the
@@ -1040,12 +1068,20 @@ export class FreeWorldView{
     a.swing={kind:p.melee,seq:p.meleeSeq,at:now-p.meleeAge*1000};a.poseAt=-Infinity;
    }
    if(p.dead){
-    if(a.deadSince===undefined){clearRoomAvatarProps(a.g);resetRoomAvatarPose(a.g);}
+    if(a.deadSince===undefined){syncHomeDetails(a.g,null);clearRoomAvatarProps(a.g);resetRoomAvatarPose(a.g);}
     a.deadSince=Math.min(a.deadSince??Infinity,now-Math.max(0,p.deadAge||0)*1000);
     a.target=p;continue;
    }
    if(p.slot<0){
-    const first=!a.motion;a.motion??=new VillageNpcMotion();a.motion.push(p,now);
+    // Never replay a walk from before a meal or a night's sleep. The
+    // first sample on release is the clear spot selected by the server.
+    const first=!a.motion;
+    if(p.seat){
+     a.motion=null;a.lastClearPosition=null;a.g.userData.villagePlayback=1;
+    }else{
+     a.motion??=new VillageNpcMotion();
+     a.motion.push(a.target?.seat?{...p,motionTrail:[]}:p,now);
+    }
     if(Number.isFinite(p.vehicleEvadeAge)&&p.activity==='evade'){
      const at=now-Math.max(0,p.vehicleEvadeAge)*1000;
      if(a.evadeSince===undefined||Math.abs(at-a.evadeSince)>700)a.evadeSince=at;
@@ -1059,7 +1095,7 @@ export class FreeWorldView{
     }
     // Initial appearance and respawn start at the same delayed pose, not
     // at the newest packet followed by a backward jump into its history.
-    if(first&&!a.push){const pose=a.motion.frame(now,0);if(pose){a.g.position.set(...pose.position);a.g.rotation.y=pose.yaw;}}
+    if(first&&a.motion&&!a.push){const pose=a.motion.frame(now,0);if(pose){a.g.position.set(...pose.position);a.g.rotation.y=pose.yaw;}}
    }
    if(p.slot>=0){if(p.seat)a.playerMotion=null;else{a.playerMotion??=new RemotePlayerMotion();a.playerMotion.push(p,now);}}
    a.target=p;
@@ -1199,7 +1235,8 @@ export class FreeWorldView{
     }
     a.lastClearPosition=[...position];
     g.position.set(...position);animationDt=pose.delta;
-    g.rotation.y+=Math.atan2(Math.sin(pose.yaw-g.rotation.y),Math.cos(pose.yaw-g.rotation.y))*(1-Math.exp(-animationDt*12));
+    if(a.seatTransfer)g.rotation.y=pose.yaw;
+    else g.rotation.y+=Math.atan2(Math.sin(pose.yaw-g.rotation.y),Math.cos(pose.yaw-g.rotation.y))*(1-Math.exp(-animationDt*12));
     moving=pose.moving;
     g.userData.villagePlayback=pose.playback;
    }else{
@@ -1236,7 +1273,9 @@ export class FreeWorldView{
      g.position.y+=Math.sin(hop*Math.PI)*.17;g.rotation.x=-Math.sin(hop*Math.PI)*.13;
     }
    }
-   if(prints?.active&&!pushed&&distance<22&&!p.vehicle&&!p.seat&&!p.jumpTime&&!p.medicalInCar&&p.activity!=='evade')
+   const seatBlend=a.seatTransfer?npcSeatBlend(a,now):null;
+   if(seatBlend!==null)moving=false;
+   if(prints?.active&&!pushed&&seatBlend===null&&distance<22&&!p.vehicle&&!p.seat&&!p.jumpTime&&!p.medicalInCar&&p.activity!=='evade')
     prints.walk(a,g.position,g.rotation.y,p.stance);
    const hitAge=a.hitAt===undefined||a.hitAt>now?Infinity:(now-a.hitAt)/1000;
    const interval=hitAge<.55&&distance<65?1/30:distance<12?(p.slot<0?Math.max(1/30,this.performance.nearPose):this.performance.nearPose):distance<this.performance.npcHighRadius?1/30:.10;
@@ -1248,16 +1287,19 @@ export class FreeWorldView{
    animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
    const reaction={age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0,
     strength:p.hitStrength,wound:hitAge<.55?hitReaction(p):null};
-   const seated=furniturePose(p.seat);
+   const seated=furniturePose(p.seat||a.seatTransfer?.anchor);
    const swing=a.swing&&!seated&&!p.weapon&&meleePhase(a.swing.kind,(now-a.swing.at)/1000);
    const lookYaw=p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0;
-   const doActivity=p.slot<0&&!seated&&!p.weapon&&!swing&&hitAge>=.55;
-   const activeActivity=doActivity&&(!moving&&['visit','browse','cafe','talk','purchase','checkout','barista','repair'].includes(p.activity)||(g.userData.villageActivityWeight||0)>=.001);
+   const atHome=p.slot<0&&homeActivity(p.activity);
+   const doActivity=p.slot<0&&seatBlend===null&&(!seated||atHome)&&!p.weapon&&!swing&&hitAge>=.55;
+   const activeActivity=doActivity&&(!moving&&(atHome||['visit','browse','cafe','talk','purchase','checkout','barista','repair'].includes(p.activity))||(g.userData.villageActivityWeight||0)>=.001);
    // Ordinary walking stays on the much smaller gait-only worker packet.
    // Send a skeleton hierarchy only for actual interactions or injuries.
    const complex=!!(swing||seated||p.weapon||hitAge<.55||reaction.legs.length||activeActivity);
-   const overlay=complex?{key:JSON.stringify(['live',seated,p.weapon||null,swing?a.swing.seq:null,hitAge<.55?a.hitAt:null,a.hitZone,reaction.legs,p.activity||null]),
+   const overlay=complex?{key:JSON.stringify(['live',seated,p.weapon||null,swing?a.swing.seq:null,hitAge<.55?a.hitAt:null,a.hitZone,reaction.legs,p.activity||null,seatBlend!==null]),
     seat:seated,weapon:p.weapon||null,swing,rightPunch:a.swing?.seq%2===1,lookYaw,reaction,doActivity,activity:p.activity}:null;
+   // The blend amount changes each frame, never the worker's state key.
+   if(seatBlend!==null)seated.blend=seatBlend;
    const ambient=!complex&&!p.jumpTime&&p.activity!=='evade'&&distance<35;
    const playerStride=p.slot>=0&&moving&&!p.jumpTime&&!seated;
    if(ambient||playerStride){
@@ -1275,12 +1317,13 @@ export class FreeWorldView{
     if(seated||p.weapon)applyRoomAvatarPose(g,seated,seated?null:p.weapon,lookYaw);
     applyVillageNpcReaction(g,reaction);
     if(p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
-    if(doActivity)applyVillageActivity(g,p.activity,moving,animationDt);
+    if(doActivity)applyVillageActivity(g,p.activity,moving,animationDt,seated);
     if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
    }
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
    if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
-   if(seated&&g.userData.nameTag)g.userData.nameTag.position.y=seated.kind==='lie'?1.22:(p.seat.eye??1.20)+.54;
+   if(atHome||g.userData.spoon?.visible||g.userData.homeFace)syncHomeDetails(g,doActivity&&!moving?p.activity:null,seated);
+   if(seated&&g.userData.nameTag)g.userData.nameTag.position.y=seated.kind==='lie'?1.22:(p.seat?.eye??1.20)+.54;
    if(ambient)applyHumanPose(g,animationDt,moving,p.slot,player);
    if(a.hitAt===undefined||a.hitAt<=now)syncAvatarWounds(g,p.wounds,a.hitZone==='fire'?Infinity:hitAge);
    this.peerShadow(a,distance);

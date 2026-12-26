@@ -1350,7 +1350,7 @@ function furnitureHint(s,item){
  const [name,off,on]=homeUses[item.type];
  const state=s.houseActions?.find(a=>a.id===item.id);
  if(freeChairTarget(s,item)){
-  const used=(s.peers||[]).filter(p=>p.seat?.id===item.id),capacity=used[0]?.seat.capacity||1;
+  const used=[...(s.peers||[]),...(s.npcs||[])].filter(p=>p.seat?.id===item.id),capacity=used[0]?.seat.capacity||1;
   return {name:used.length?name+' · '+used.length+'/'+capacity:name,label:used.length>=capacity?'Besetzt':off,disabled:used.length>=capacity};
  }
  if(item.type==='kitchen'&&state)return {name,label:state.ready?'Essen':'Kocht …',disabled:!state.ready};
