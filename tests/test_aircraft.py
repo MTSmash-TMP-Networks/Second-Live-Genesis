@@ -212,7 +212,8 @@ class AircraftTests(unittest.TestCase):
                 a,h,b=self.pilot['position']
                 if x==185.:
                     self.assertGreater(i,200)
-                    self.assertAlmostEqual(h,self.world.terrain.water(a,b)-.62)
+                    self.assertAlmostEqual(h,self.world.terrain.water(a,b)-1.37)
+                    self.assertTrue(self.request('observe')['swimming'])
                 elif x==-42.:
                     self.assertAlmostEqual(h,6.03,delta=.03)
                 self.assertFalse(self.world.blocked(self.pilot['position']))

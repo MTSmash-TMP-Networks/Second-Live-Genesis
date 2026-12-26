@@ -26,7 +26,7 @@ class EasternSeaTests(unittest.TestCase):
         for start, end, dx in ((131., EAST-.4, .2), (EAST-.4, 131., -.2)):
             for step in range(1, round((end-start)/dx)+1):
                 x = round(start+step*dx, 3)
-                y = max(w.terrain.height(x, 0.), w.terrain.water(x, 0.)-.62)
+                y = max(w.terrain.height(x, 0.), w.terrain.water(x, 0.)-1.37)
                 command = dict(position=[x, y, 0.], yaw=0., life=row['life'])
                 self.assertFalse(w.update(row, command, row['move_at']+.1), command)
             self.assertEqual(row['position'][0], end)

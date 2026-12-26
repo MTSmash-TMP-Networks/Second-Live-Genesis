@@ -91,11 +91,17 @@ function hornPowered(row){
   !['burning','sinking','submerged','flooded','exploded'].includes(row.condition);
 }
 export function soundWave(kind,rate,variant=0){
-  const duration={shot:variant===4?.54:.32,swing:variant?.38:.21,'body-hit':.24,click:.07,reload:.15,impact:.19,phone:.10,sms:.74,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'crash-air':1.25,'repair-hammer':.23}[kind]||.1;
+  const duration={swim:.62,shot:variant===4?.54:.32,swing:variant?.38:.21,'body-hit':.24,click:.07,reload:.15,impact:.19,phone:.10,sms:.74,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'crash-air':1.25,'repair-hammer':.23}[kind]||.1;
   const out=new Float32Array(Math.ceil(rate*duration)),noise=rand(7641+variant*7919+kind.length*71);let low=0,rumble=0,bass=0;
   for(let i=0;i<out.length;i++){
     const t=i/rate,n=noise();low=.86*low+.14*n;let v;
-    if(kind==='swing'){
+    if(kind==='swim'){
+      // Hand entry, airy pull and a short low wash on the recovery.
+      rumble+=(low-rumble)*.043;
+      const pull=.14+.018*variant;
+      v=.61*low*Math.exp(-t*18)+(.62*rumble+.35*low+.04*n)*Math.exp(-((t-pull)**2)*44)
+        +.28*rumble*Math.exp(-((t-.36)**2)*71);
+    }else if(kind==='swing'){
       const peak=variant?.255:.105,swish=(t-peak)/(variant?.075:.047);
       rumble+=(low-rumble)*.032;
       v=.56*(low-rumble)*Math.exp(-swish*swish);

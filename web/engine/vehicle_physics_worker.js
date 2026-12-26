@@ -1,5 +1,6 @@
 // Dedicated client physics lane. It owns no WebGL/DOM resources and never
 // grants gameplay authority. All timestamps come from the browser main thread.
+import {splitGeometry} from './cabin_cut.js';
 import {LocalVehiclePrediction,PredictionSurfaces} from './vehicle_prediction.js';
 import {PredictionObstacles,predictionCollisionGuard} from './vehicle_collision.js';
 import {terrainHeight,terrainWater} from './world_collision_math.js';
@@ -56,7 +57,14 @@ export class VehiclePhysicsRuntime{
 if(typeof self!=='undefined'&&typeof self.postMessage==='function'&&typeof window==='undefined'){
  const runtime=new VehiclePhysicsRuntime();
  self.onmessage=({data})=>{
-  try{const response=runtime.receive(data);if(response)self.postMessage(response);}
+  try{
+   if(data.type==='cabin'){
+    const doors=data.items.map(splitGeometry),buffers=[];
+    for(const d of doors)if(d)buffers.push(d.moving.buffer,d.fixed.buffer,...Object.values(d.attributes).map(a=>a.buffer));
+    self.postMessage({type:'cabin',doors},buffers);return;
+   }
+   const response=runtime.receive(data);if(response)self.postMessage(response);
+  }
   catch(error){self.postMessage({type:'error',message:String(error?.message||error)});}
  };
  self.postMessage({type:'ready'});

@@ -32,7 +32,7 @@ export async function createHarness(config){
  };
  const freeState={lease:config.lease,life:config.life,vehicle:null,vehicleRole:null,seat:null,revision:-1,blocks:[],scenery:[],peers:[],vehicles:[],lastOK:performance.now(),editing:false};
  const player={x:config.position[0],y:config.position[1],z:config.position[2],yaw:0,pitch:0,vy:0,stance:'walk',eyeHeight:1.65};
- const freeView={syncConstructionWork:noop,syncTownGrowth:(lots,roads)=>roads,traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
+ const freeView={syncCabins:noop,syncConstructionWork:noop,syncTownGrowth:(lots,roads)=>roads,traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
  const document={hidden:false,hasFocus:()=>true,body:{classList:{toggle:noop}}},canPlay=()=>true,lobbyTransition=false,studioOpen=false,scopeZoom=false,worldPreparation=null;
  const FREE_LAYOUT={pollMilliseconds:250,leaseSeconds:20},freeTextureHeaders=()=>({'X-SecondLive-Token':config.token}),freeObstacles=s=>s.obstacles||[],rebuildFreeObstacles=s=>{s.obstacles=[];};
  let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0,equipped=null,footCameraDistance=null,stickId=null;
@@ -51,6 +51,8 @@ export async function createHarness(config){
    if(reset)remote.length=0;
    return {fires:snapshot.blastFires,ground:freeView.ground,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
     ack:freeState.hitAck,position:[player.x,player.y,player.z],remote,parachute:freeState.parachute,first,
+    swimming:snapshot.swimming,custody:freeState.policeCase,locks:freeState.cellLocks,
+    carrier:freeState.vehicles.find(v=>v.custodySide),rear:freeState.transfer?.custodySide,
     peers:freeState.peers,hitWeapon:snapshot.hitWeapon,corrected:snapshot.corrected,
     seat:freeState.seat,houseActions:freeState.houseActions,resident:freeState.npcs.find(n=>n.slot===-100)};
   },
@@ -484,6 +486,34 @@ try{
  assert.equal(flyer(landing).parachute,null);
  assert.ok(landing[0].position[1]<.2);
  console.log('Both clients saw the in-flight exit, automatic parachute, descent and landing.');
+ await command('swim_pair');
+ for(const s of await observeBoth(true)){
+  assert.ok(s.swimming&&s.peers[0].swimming&&s.position[1]<0&&s.peers[0].position[1]<0);
+ }
+ for(const stage of ['escort','boarding','drive','intake','cell','released']){
+  let observed;
+  for(let i=0;i<8;i++){
+   const current=await command('custody_pair',{stage,begin:stage==='escort'&&!i});
+   observed=current.stage||current.phase;
+   if(observed===stage)break;
+  }
+  assert.equal(observed,stage,'station fixture must reach '+stage);
+  const [subject,witness]=await observeBoth(false);
+  assert.equal(subject.custody.stage||subject.custody.phase,stage);
+  assert.ok(!witness.custody,'private charge');
+  if(stage==='boarding'||stage==='drive'){
+   assert.equal(subject.carrier.passengerSlot,pilot.slot);
+   assert.equal(subject.carrier.custodySide,subject.rear);
+   assert.equal(witness.carrier.passengerSlot,pilot.slot);
+   assert.equal(witness.peers[0].vehicle,witness.carrier.id);
+   assert.ok(witness.carrier.escortAvatar);
+  }else if(stage==='intake'){
+   assert.ok(subject.rear&&!witness.carrier&&!witness.peers[0].vehicle);
+  }
+  assert.equal(subject.locks,witness.locks);
+  assert.equal(witness.locks,stage==='cell'?1:0);
+ }
+ console.log('Both clients saw swimming, the occupied patrol back seat and the cell locking and unlocking.');
  for(const walker of walkers)await walker.page.evaluate(()=>globalThis.walkHarness.close());
  await peerContext.close();await command('walk_peer_stop');
  console.log('Two-client walking: normal 3.4 m/s motion, delayed 400 ms observe replies, zero false corrections or disconnects and no lost local progress passed.');

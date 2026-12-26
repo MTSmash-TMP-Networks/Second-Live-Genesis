@@ -2,6 +2,7 @@
   "half": 150,
   "east": 270,
   "height": 24,
+  "swim": {"threshold": 1.16, "draft": 1.37, "pace": 1.55, "fast": 2.45},
   "grid": 0.5,
   "sizes": [
     1,

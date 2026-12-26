@@ -887,7 +887,7 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boardi
         if abs(q[1]-reference[1])>.301 or max(abs(q[0]),abs(q[2]))>148.5:
             return False
         if world.terrain.water(q[0],q[2])>max(0.,q[1]+.05) or world.blocked(q):return False
-        others=list(world.players.values())
+        others=[a for a in world.players.values() if a is not npc]
         if avoid_npcs:others.extend(n for n in world.village.npcs if n is not npc and n['hp']>0)
         return not any(not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and
                        math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.62 for r in others)
@@ -959,7 +959,7 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boardi
     # shortcut between stacked floor cells is ever added to the graph.
     if npc['navBlocked']>=.30 and now>=npc.get('navRetry',0.):
         npc['navPlan']={'goal':list(goal),'route':navigation_route(world,p,destination=goal,allow_doors=True,precision=.25,exact=True,stop=stop,
-                                                   people=crew_detours(world,npc,boarding=boarding) if npc.get('maintenanceRole') else (),
+                                                   people=crew_detours(world,npc,boarding=boarding) if npc.get('maintenanceRole') or boarding else (),
                                                    max_distance=max(MAX_DISTANCE,math.hypot(goal[0]-p[0],goal[2]-p[2])+3.)),
                         'path':None,'blocked':0.}
         npc['navRetry']=now+2.

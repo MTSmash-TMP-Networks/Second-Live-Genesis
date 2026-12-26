@@ -722,9 +722,10 @@ let seatFitFrame=null,seatFitBudget=Infinity;
 function beginSeatFitFrame(now){
  if(typeof window!=='undefined'&&seatFitFrame!==now){seatFitFrame=now;seatFitBudget=2.5;}
 }
-export function taxiPassengerSeat(driver){
+export function taxiPassengerSeat(driver,custodySide=0){
  const p=driver?.position||[-.43,.24,.10];
- const mirror=v=>Array.isArray(v)?[-v[0],v[1],v[2]]:undefined;
+ // The police SUV's second row sits 70 cm behind its front seats.
+ const mirror=v=>Array.isArray(v)?(custodySide?[custodySide*Math.abs(v[0]),v[1],v[2]+.70]:[-v[0],v[1],v[2]]):undefined;
  return {...driver,position:mirror(p),hip:mirror(driver?.hip),eye:mirror(driver?.eye),
          wheel:null,passenger:true};
 }
@@ -3072,7 +3073,7 @@ export class TrafficView{
   root.rotation.set(0,0,0);root.visible=true;root.userData.villageNpc=true;
   return root;
  }
- remove(a){removeVehicleContactShadow(a.contactShadow);if(a.waterRipple){a.waterRipple.removeFromParent();a.waterRipple.geometry.dispose();a.waterRipple.material.dispose();}if(a.driver)disposeCharacter(a.driver);if(a.passenger)disposeCharacter(a.passenger);releaseModel(a.model);a.root.removeFromParent();if(a.lights){a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}}
+ remove(a){removeVehicleContactShadow(a.contactShadow);if(a.waterRipple){a.waterRipple.removeFromParent();a.waterRipple.geometry.dispose();a.waterRipple.material.dispose();}if(a.driver)disposeCharacter(a.driver);if(a.escort)disposeCharacter(a.escort);if(a.passenger)disposeCharacter(a.passenger);releaseModel(a.model);a.root.removeFromParent();if(a.lights){a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}}
  planDetails(player,own,now,scoped=false){
   const profile=this.performance;
   if(!this.streaming||!profile)return;
@@ -3271,6 +3272,7 @@ export class TrafficView{
     // Keep vehicle resources resident; an off-screen car is not rendered.
     if(a.driver)a.driver.visible=false;
     if(a.passenger)a.passenger.visible=false;
+    if(a.escort)a.escort.visible=false;
     this.brakeTrails?.forget(r.id);a.visualAt=-Infinity;
     continue;
    }
@@ -3381,6 +3383,27 @@ export class TrafficView{
      }else a.driver.visible=false;
     }
    }
+   // The arresting officer rides up front, leaving the rear seat for
+   // the detainee. Reuse the passenger fit while the model LOD is stable.
+   if(!r.escortAvatar&&a.escort){disposeCharacter(a.escort);a.escort=null;}
+   if(r.escortAvatar&&driverNear&&!a.model.coarse&&a.model.driver&&(!this.originalOnly||a.model.nativeLights)){
+    if(!a.escort){
+     a.escort=createCharacter(r.escortAvatar,{lowDetail:true,legacyOnly:this.streaming,villageNpc:true});
+     a.root.add(a.escort);a.escortPoseKey=null;
+    }
+    const g=a.escort;
+    g.visible=driverVisible;
+    if(g.visible){
+     promoteDriver(g);
+     applyVillageStaffUniform(g,'police');
+     const key=a.model.root.uuid+':'+g.userData.realisticStatus;
+     if(a.escortPoseKey!==key){
+      if(applyVehicleDriverPose(g,taxiPassengerSeat(a.model.driver),0,false,true)){
+       a.escortPoseKey=key;g.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
+      }else g.visible=false;
+     }
+    }
+   }else if(a.escort)a.escort.visible=false;
    // Passenger profiles also cover the repair crew while they travel.
    // Reuse the measured mirrored seat, never simulate a second driver.
    if(a.passengerKey&&driverNear&&!a.model.coarse&&a.model.driver&&(!this.originalOnly||a.model.nativeLights)){
@@ -3393,8 +3416,10 @@ export class TrafficView{
      promoteDriver(a.passenger);
      if(r.maintenanceService)applyVillageStaffUniform(a.passenger,'maintenance');
      else if(r.fireDuty)applyVillageStaffUniform(a.passenger,'firefighter');
-     if(a.passengerSeatModel!==a.model.root.uuid){
-      a.passengerSeatModel=a.model.root.uuid;a.passengerSeat=taxiPassengerSeat(a.model.driver);
+     else if(r.police&&r.passengerSlot<=-710&&!r.custodySide)applyVillageStaffUniform(a.passenger,'police');
+     if(a.passengerSeatModel!==a.model.root.uuid||a.custodySide!==r.custodySide){
+      a.passengerPoseKey=null;a.custodySide=r.custodySide;
+      a.passengerSeatModel=a.model.root.uuid;a.passengerSeat=taxiPassengerSeat(a.model.driver,r.custodySide);
      }
      const key=a.passengerSeatModel+':'+a.passenger.userData.realisticStatus;
      if(a.passengerPoseKey!==key){
@@ -3405,7 +3430,7 @@ export class TrafficView{
     }
    }else if(a.passenger)a.passenger.visible=false;
    }
-   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:pose?.rpm??r.rpm,gear:pose?.gear??r.gear,engineLoad:pose?.engineLoad??r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,dashboardActive:!!a.model.cockpit?.display?.mesh.visible,eye:role==='passenger'?(taxiPassengerSeat(a.model.driver).eye||[.43,1.23,0]):excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
+   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:pose?.rpm??r.rpm,gear:pose?.gear??r.gear,engineLoad:pose?.engineLoad??r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,dashboardActive:!!a.model.cockpit?.display?.mesh.visible,eye:role==='passenger'?(taxiPassengerSeat(a.model.driver,r.custodySide).eye||[.43,1.23,0]):excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp((this.targetScratch??(this.targetScratch=new THREE.Vector3())).set(...e.row.position),t);e.root.rotation.y=e.row.yaw;

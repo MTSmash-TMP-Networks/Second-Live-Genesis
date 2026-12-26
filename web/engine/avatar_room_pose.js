@@ -1049,3 +1049,41 @@ export function syncAvatarWounds(root,wounds=[],age=Infinity){
 
 // Builder tools share the same reversible hand and planted-foot IK as stretchers.
 export {point, avatarBoneOffset, lowerWithPlantedFeet, posePropPalm};
+
+// Work in avatar space for both imported rigs and the low-detail body.
+// Lift the head to the waterline after tilting the torso. The animation never
+// moves the collision root or rotates the player's camera/name tag.
+export function applySwimPose(root,{phase,stroke,depth,turn=0}){
+ const u=root.userData,rig=roomRig(root);
+ const body=rig?u.realistic.pivot:u.body,head=rig?rig.Head:u.head;
+ if(!head||!body)return;
+ const pull=Math.sin(phase),reach=.5+.5*Math.cos(phase);
+ const glide=stroke*(.87+.13*reach);
+ const lean=.22+1.09*glide;
+ const water=Math.max(1.16,Math.min(1.5,depth));
+ const neck=water+(rig ? .105 : .205)+.042*pull;
+ avatarBoneOffset(root,body,X,-lean);
+ avatarBoneOffset(root,rig?.Spine1,X,glide*.21);
+ avatarBoneOffset(root,head,X,lean-(rig?.Spine1 ? .44 : .21)*glide);
+ offsetTo(root,body,head,[0,neck,-.16*glide]);
+ for(const [i,side] of ['Left','Right'].entries()){
+  const sign=rigSide(root,rig,side);
+  // Sculling at rest, then reach, broad outsweep, catch and recovery.
+  const span=THREE.MathUtils.lerp(.47+.15*pull,.11+.56*Math.max(0,pull)+.07*(1-reach),stroke);
+  const ahead=THREE.MathUtils.lerp(.25+.16*Math.cos(phase),.15+.61*reach,stroke);
+  const hand=new THREE.Vector3(sign*span,water-.072+.095*(reach+Math.max(0,pull)-.7),-ahead);
+  cosmeticArmTo(root,side,hand);
+  if(rig)aimBone(root,rig[side+'Hand'],rig[side+'HandMiddle1'],[sign*.24,-.2,-1]);
+  // Fold the knees as the hands return, then drive the legs out and back.
+  const fold=THREE.MathUtils.lerp(.5+sign*pull*.38,.5-.5*Math.cos(phase-.54),stroke);
+  const thigh=rig?.[side+'UpLeg']||u.legs?.[i],shin=rig?.[side+'Leg']||u.knees?.[i];
+  avatarBoneOffset(root,thigh,X,.19+.63*fold);
+  avatarBoneOffset(root,thigh,Z,sign*(.09+.35*fold));
+  avatarBoneOffset(root,shin,X,-.28-1.11*fold);
+  avatarBoneOffset(root,rig?.[side+'Foot'],X,-.94+.95*fold);
+ }
+ if(turn){
+  avatarBoneOffset(root,body,Y,turn);
+  offsetTo(root,body,head,[-Math.sin(turn)*.16*glide,neck,-Math.cos(turn)*.16*glide]);
+ }
+}

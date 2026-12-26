@@ -56,10 +56,7 @@ def descend(world, row, now):
         nx, nz = x-math.sin(row['yaw'])*d, z-math.cos(row['yaw'])*d
         if world.blocked([nx,y,nz], airborne=True):
             nx, nz = x, z
-        floor = world.terrain.height(nx, nz)
-        water = world.terrain.water(nx, nz)
-        if water > 0:
-            floor = max(floor, water-.62)
+        floor = world.swim_floor(nx, nz)
         ny = max(floor, y-chute['sink']*dt)
         landed = ny <= floor
         if world.blocked([nx,ny,nz], airborne=True):

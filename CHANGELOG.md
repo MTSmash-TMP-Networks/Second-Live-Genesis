@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.23
+
+- Escort arrested players and the village attacker to a patrol vehicle, reserve its rear seat and drive them to the police station. Walk through reception to a free cell and start the custody timer when the gate locks. Release reservations on interruption or disconnect.
+- Add two furnished cells with sliding gates. Synchronize their collision volumes, occupancy checks and visible locks for all clients.
+- Support wading, surface swimming, treading water and shore transitions in the sea, river and ponds. Add synchronized swimming strokes, wakes and splash sounds while preserving bridges and parachute landings.
+- Animate hinged car doors and entry and exit for drivers and passengers, including the rear of the police car. Prepare doors for single-piece vehicle bodies in a worker.
+- Exercise transport and swimming in a two-client browser session and test door motion against the native vehicle models.
+
 ## 0.16.22
 
 - Dispatch the existing patrols for measured speeding and confirmed violent incidents. Add NPC traffic stops, an officer on foot, temporary custody at the station and an individual status display with touch support.

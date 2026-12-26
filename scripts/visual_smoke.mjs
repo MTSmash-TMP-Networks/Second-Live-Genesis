@@ -3599,6 +3599,21 @@ import {PoliceStationView,policeStationSolids} from './police_station.js';
   view.update(3500,far,null,90,1);assert.equal(view.open,0);
   view.update(3800,{...near,x:-17},null,90,0);assert.equal(view.open,1);
   view.update(4000,{...far,x:145},null,40,0);assert.equal(root.visible,false);
+  const cells={...site,cells:[4,5],gateTravel:1.44,parts:[...site.parts,
+    ['cellGate',-6.5,.06,0,1.36,2.49,.09],['cellGate',6.5,.06,0,1.36,2.49,.09]]};
+  view.set(cells);
+  const [a,b]=view.model.gates;
+  assert.equal(a.leaf.position.x,-1.44);assert.equal(b.leaf.position.x,1.44);
+  view.update(4100,near,null,90,0);
+  view.syncLocks(1);view.update(4300,near,null,90,0);
+  assert.ok(a.leaf.position.x>-1.44&&a.leaf.position.x<0,'sliding gate in motion');
+  view.update(4600,near,null,90,0);
+  assert.ok(a.leaf.position.x===0);assert.equal(b.leaf.position.x,1.44);
+  const shut=policeStationSolids(cells,1);
+  assert.equal(shut[4].bounds[0][2],85+6.5-.68);
+  assert.equal(shut[5].bounds[0][2],85-(6.5+1.44)-.68);
+  view.syncLocks(2);view.update(5100,near,null,90,0);
+  assert.equal(a.leaf.position.x,-1.44);assert.equal(b.leaf.position.x,0);
   view.clear();assert.equal(scene.children.length,0);
  }finally{if(doc===undefined)delete globalThis.document;else globalThis.document=doc;}
  console.log('Police station entry, apron, two-way sliding leaves, remote occupants, distance and cleanup verified');

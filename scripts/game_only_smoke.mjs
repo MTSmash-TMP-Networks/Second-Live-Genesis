@@ -782,7 +782,7 @@ assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
  assert.ok(game.includes("if(freeState.seat)await freeEdit('stand')"));
  assert.ok(game.includes("freeEdit(freeChairTarget(freeState,item)?'sit':'furniture')"));
  assert.ok(game.includes('!posture&&!freeState?.seat&&!freeState?.vehicle&&!freeState?.parachute&&!lobbyTransition'));
- assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer,!!freeState.vehicle,freeState.parachute)'));
+ assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer,!!freeState.vehicle,freeState.parachute,freeState.swimming)'));
 }
 
 assert.ok(ids.includes('free-weather'));
@@ -911,26 +911,34 @@ independentLookTest(assert);
  let wall=null;
  const orbit=new Function('freeRay',getPart('function cabinCamera(','function freeWalkPoll(')+'return cabinCamera;')(()=>wall);
  const from={eye:[.1,2,-3],focus:[0,1.5,0],target:[0,1.5,12]};
- for(const t of [0,.5,1]){
-  const eye=[-.1,3,-7],target=[0,1.5,0];
-  orbit({t,from},[0,1.5,0],eye,target,[],null);
-  assert.ok(eye[2]<-2.9&&target[2]>eye[2],'Seat handoff takes short arc through yaw seam');
-  if(t===0)assert.ok(Math.abs(eye[0]-.1)<1e-6&&Math.abs(eye[1]-2)<1e-6);
-  if(t===1)assert.ok(Math.abs(eye[0]+.1)<1e-6&&Math.abs(eye[1]-3)<1e-6);
+ for(const side of [-1,1]){
+  const transfer={from,anchor:[0,0,0],side,yaw:0,long:0};
+  let prior;
+  for(let i=0;i<=100;i++){
+   const t=i/100,eye=[-.1,3,-7],target=[0,1.5,0];
+   orbit({...transfer,t},[0,1.5,0],eye,target,[],null);
+   assert.ok([...eye,...target].every(Number.isFinite));
+   assert.ok(Math.hypot(eye[0],eye[2])>2.8,'Stay outside the cabin through the yaw seam');
+   if(t===0)assert.ok(Math.abs(eye[0]-.1)<1e-6&&Math.abs(eye[1]-2)<1e-6);
+   if(t===1)assert.ok(Math.abs(eye[0]+.1)<1e-6&&Math.abs(eye[1]-3)<1e-6);
+   if(t===.5)assert.ok(eye[0]*side>3&&(target[0]-eye[0])*side<-.6,'Look toward the active door');
+   if(prior)assert.ok(Math.hypot(...eye.map((v,k)=>v-prior[k]))<.65,'Continuity through the door-side orbit');
+   prior=eye;
+  }
+  const flip={...transfer,t:.5},views=[];
+  for(const x of [-.12,.12]){
+   const eye=[x,3,7],target=[0,1.5,0];
+   orbit(flip,[0,1.5,0],eye,target,[],null);
+   assert.ok((target[0]-eye[0])*eye[0]<-3,'Look direction still faces subject in opposite camera handoff');
+   views.push(eye);
+  }
+  assert.ok(Math.abs(views[0][0]-views[1][0])<.1,'No spin when the destination crosses 180 degrees');
+  wall={dist:1.5};
+  const eye=[0,3,-7];
+  orbit(flip,[0,1.5,0],eye,[0,1.5,0],[],null);
+  assert.ok(Math.hypot(eye[0]-.8*side,eye[1]-1.03,eye[2])<1.4,'Door camera clipped to wall');
+  wall=null;
  }
- const flip={t:.5,from};
- const prior=[];
- for(const x of [-.12,.12]){
-  const eye=[x,3,7],target=[0,1.5,0];
-  orbit(flip,[0,1.5,0],eye,target,[],null);
-  assert.ok((target[0]-eye[0])*eye[0]<-3,'Look direction still faces subject in opposite camera handoff');
-  prior.push(eye);
- }
- assert.ok(Math.abs(prior[0][0]-prior[1][0])<.1,'No spin when the destination crosses 180 degrees');
- wall={dist:1.5};
- const eye=[0,3,-7];
- orbit({t:.5,from},[0,1.5,0],eye,[0,1.5,0],[],null);
- assert.ok(Math.hypot(eye[0],eye[1]-1.5,eye[2])<1.4,'Interpolated camera clipped to wall');
 }
 console.log('Vehicle mouse/touch look never modifies steering heading; view switch and pitch clamp verified');
 assert.ok(html.includes('Vinish.dev')&&html.includes('creativecommons.org/licenses/by/4.0/'));
