@@ -359,6 +359,8 @@ export class RoomRenderer {
     // Prepare the weather programs on entry,
     // including dry starts. No precipitation is drawn for this preload.
     for(const object of scene.children)if(!object.visible&&object.userData.prepareWeather)visible.push(object);
+    if(scene.prepareShots)visible.push(...scene.prepareShots);
+    if(scene.prepareBlastMarks)visible.push(...scene.prepareBlastMarks);
     // Three 0.170 compileAsync accepts an Object3D plus the target scene.
     // Its compile traversal otherwise includes invisible far-away meshes.
     // This temporary traversal shares the real meshes/materials without
@@ -970,6 +972,7 @@ export class RoomRenderer {
       }
       if(!remote||!(ray.age>.24))effects.fire({...ray,weapon:kind,source,caseSource,impact:!remote&&ray.impact});
       if(remote)effects.contact(kind,ray);
+      return source;
     }
   }
   reload(progress){this.reloadProgress=Math.max(0,Math.min(1,progress||0));}

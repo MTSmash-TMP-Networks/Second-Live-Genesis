@@ -89,7 +89,7 @@ class FootRoute:
         for i in range(1,count+1):
             t=i/count;x=p[0]+(q[0]-p[0])*t;z=p[2]+(q[2]-p[2])*t
             pos=[x,self.world.village.walk_height(x,z,previous[1]),z]
-            if abs(pos[1]-previous[1])>.301 or self.world.terrain.water(x,z)>pos[1]+.05 or not self.clear(pos):return False
+            if abs(pos[1]-previous[1])>.301 or self.world.terrain.water(x,z)>max(0.,pos[1]+.05) or not self.clear(pos):return False
             previous=pos
         return abs(previous[1]-q[1])<.035
     def nearby(self,p):
@@ -118,7 +118,7 @@ class FootRoute:
     def open(self,n):
         if n in self.cache:return self.cache[n]
         p=self.point(n);x,y,z=p
-        ok=max(abs(x),abs(z))<148. and math.hypot(x-self.center[0],z-self.center[2])<self.max_distance and self.world.terrain.water(x,z)<=y+.04
+        ok=max(abs(x),abs(z))<148. and math.hypot(x-self.center[0],z-self.center[2])<self.max_distance and self.world.terrain.water(x,z)<=max(0.,y+.04)
         if ok:
             ok=self.clear(p)
         self.cache[n]=ok;return ok
@@ -663,7 +663,7 @@ def recover_pedestrian(world,npc,now):
     p=npc['position']
     def dry_clear(q):
         return (abs(q[1]-p[1])<=.301 and max(abs(q[0]),abs(q[2]))<=148.5 and
-                world.terrain.water(q[0],q[2])<=q[1]+.05 and not world.blocked(q) and
+                world.terrain.water(q[0],q[2])<=max(0.,q[1]+.05) and not world.blocked(q) and
                 not any(not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and
                         math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.62 for r in world.players.values()) and
                 not any(n is not npc and n.get('hp',0)>0 and not n.get('medicalInCar') and
@@ -734,7 +734,7 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     def clear(q,reference):
         if abs(q[1]-reference[1])>.301 or max(abs(q[0]),abs(q[2]))>148.5:
             return False
-        if world.terrain.water(q[0],q[2])>q[1]+.05 or world.blocked(q):return False
+        if world.terrain.water(q[0],q[2])>max(0.,q[1]+.05) or world.blocked(q):return False
         others=list(world.players.values())
         if avoid_npcs:others.extend(n for n in world.village.npcs if n is not npc and n['hp']>0)
         return not any(not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and
@@ -1035,7 +1035,7 @@ class RepairTransport:
         width,_,length=vehicle_dimensions(c);out=[]
         for x,z in ((-width/2-.72,.20),(width/2+.72,.20),(-width/2-.72,length*.22),(width/2+.72,length*.22),(0.,length/2+.8),(0.,-length/2-.8)):
             q=local_point(p,yaw,x,z);q[1]=w.village.walk_height(q[0],q[2])
-            if abs(q[1]-p[1])>.4 or w.terrain.water(q[0],q[2])>q[1]+.05:continue
+            if abs(q[1]-p[1])>.4 or w.terrain.water(q[0],q[2])>max(0.,q[1]+.05):continue
             b,s=w.body_box(q)
             if any(walker_overlap(b,s,o) for o in nearby_solids(w.collision_solids(),b,s,.001)):continue
             if any(o is not c and not o.get('towed') and intersects(o['position'],o['yaw'],w.body_box(q),o) for o in w.traffic.cars.values()):continue
@@ -1525,7 +1525,7 @@ class RepairCrew:
             mid=[(a+b)/2 for a,b in zip(p,q)];mid[1]=w.village.walk_height(mid[0],mid[2],p[1])
             self.open_doors(p,q,now)
             occupied=[r for r in [*w.players.values(),*w.village.npcs] if r is not n and r.get('hp',100)>0 and not r.get('vehicle')]
-            blocked=any(abs(v[1]-p[1])>.301 or w.terrain.water(v[0],v[2])>v[1]+.05 or w.blocked(v) or
+            blocked=any(abs(v[1]-p[1])>.301 or w.terrain.water(v[0],v[2])>max(0.,v[1]+.05) or w.blocked(v) or
                         any(abs(v[1]-r['position'][1])<1.1 and math.hypot(v[0]-r['position'][0],v[2]-r['position'][2])<.58 for r in occupied)
                         for v in (mid,q))
             if blocked:

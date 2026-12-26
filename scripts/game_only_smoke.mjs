@@ -467,10 +467,11 @@ const testCombatInput=new Function('assert',`
  let held=null,posture=null,lobbyState=null,equipped=null,busy=false,playing=true,now=0;
  const requests=[],motion=[],traces=[],contacts=[],sounds=[],timers=[],flashes=[],points=[],player={x:0,z:0};
  const FREE_LAYOUT={weaponReach:{}},canPlay=()=>playing,dir=()=>[0,0,-1],freeMove=()=>({position:[0,0,0],stance:'walk',life:1,weapon:equipped});
- const renderer={melee:id=>motion.push('local-'+id),shot:(id,shot,fx,remote)=>traces.push([id,!!remote]),reload(){}};
+ const muzzle=[.21,1.42,-.8];
+ const renderer={melee:id=>motion.push('local-'+id),shot:(id,shot,fx,remote)=>{traces.push([id,!!remote]);return muzzle;},reload(){}};
  const npc={slot:-1,hitSeq:5,hitAge:3},reactions=[];
  freeState.npcs=[npc];
- const freeView={melee:id=>motion.push('body-'+id),effects:{contact:(id,shot)=>contacts.push(id)},
+ const freeView={melee:id=>motion.push('body-'+id),effects:{contact:(id,shot)=>{if(id==='launcher')assert.deepEqual(shot.source,muzzle);contacts.push(id);}},
   sync:rows=>reactions.push([rows[0].hitSeq,rows[0].hitAge])};
  const $=()=>({textContent:'',classList:{add:id=>flashes.push(id),remove(){}}}),setScopeZoom=()=>{},updateFreeUI=()=>{};
  const setTimeout=(fn,ms)=>timers.push({fn,ms}),clearTimeout=()=>{},performance={now:()=>now},audio={play:(id,p)=>{sounds.push(id);points.push(p);}};
@@ -504,7 +505,7 @@ const testCombatInput=new Function('assert',`
  assert.deepEqual(points.at(-1),[.4,1,-2]);
  stepTrigger(1);chooseWeapon('launcher');assert.equal(await freePulse('launcher'),true);
  assert.deepEqual(traces,[['shotgun',false],['launcher',false]]);
- assert.equal(ammo.launcher,0);assert.equal(reloadId,'launcher');stepReload(2.5);assert.equal(ammo.launcher,1);
+ assert.equal(contacts.at(-1),'launcher');assert.equal(ammo.launcher,0);assert.equal(reloadId,'launcher');stepReload(2.5);assert.equal(ammo.launcher,1);
  assert.equal(sounds.includes('explosion'),false);timers.find(t=>t.ms===500).fn();assert.equal(sounds.at(-1),'explosion');
  assert.equal(flashes.filter(id=>id==='hit-confirmed').length,2,'A projectile in flight is not a confirmed hit');
  assert.equal(freeState.shotErrors,undefined);assert.equal(freeState.shotsInFlight,0);
@@ -513,6 +514,15 @@ const testCombatInput=new Function('assert',`
  const remote={shotCursor:1,shotEvents:[event]};applyFreeRemoteShotEvents(freeState,remote);applyFreeRemoteShotEvents(freeState,remote);
  assert.deepEqual(traces.slice(2),[['punch',true]]);assert.equal(motion.length,4);
  assert.deepEqual(reactions,[[6,.04],[7,.05]],'A remote reaction uses the actual event age exactly once');
+ const other={slot:-2,hitSeq:0,life:3};
+ freeState.npcs.push(other);
+ const hit={slot:-2,kind:'npc',life:3,hitSeq:1,zone:'torso',hp:0,position:[2,0,1],
+  dead:true,fatalHit:true,hitWeapon:'shotgun',hitDisplacement:[.32,0,0],motionReset:4};
+ applyFreeConfirmedShot(freeState,{worldRevision:0,age:.1,victims:[{...hit,life:2}]});
+ assert.equal(other.hitSeq,0);
+ applyFreeConfirmedShot(freeState,{worldRevision:0,age:.1,victims:[hit]});
+ assert.equal(other.deadAge,.1);assert.equal(other.fatalHit,true);assert.equal(other.motionReset,4);
+ assert.deepEqual(other.position,[2,0,1]);
  chooseWeapon('none');freeState=null;chooseWeapon('launcher');chooseWeapon('shotgun');assert.equal(equipped,null);
  })();
 `);
@@ -588,7 +598,7 @@ const placed={id:1,hp:100},aliveTree={id:'tree-1',hp:100},deadTree={id:'tree-2',
 assert.deepEqual(obstacles({blocks:[placed],scenery:[aliveTree,deadTree,building]}),[placed,aliveTree,building]);
 assert.deepEqual(obstacles({blocks:[placed]}),[placed]);
 assert.ok(game.includes('freeView.village.set(s.scenery,s.villageRoads||[])'));
-assert.ok(game.includes('freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...(result.corpses||[])])'));
+assert.ok(game.includes('freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...s.corpses])'));
 assert.ok(game.includes('s.npcs=result.npcs||[];'));
 assert.ok(game.includes('freeWalkBlocked(freeState,x,player.y,z,height)'));
 assert.ok(game.includes('vehicleBlocked(s.vehicles,x,y,z,height)'));
@@ -745,7 +755,7 @@ const driveTest=new Function('assert',`
  let document={hidden:false,hasFocus:()=>true},player={x:1,y:2,z:3,yaw:0,stance:'walk'},equipped='rifle';
  const freeView={traffic:{setDriveInput(){}}};
  const canPlay=()=>playing;
- `+getPart('function freeDriveInput(){','async function freeVehicleAction(')+`
+ `+getPart('function applyFreePosition(','async function prepareWorldSnapshot(')+getPart('function freeDriveInput(){','async function freeVehicleAction(')+`
  const state={vehicle:'car-1',lease:'test',revision:4,life:1};
  keys.add('KeyW');keys.add('KeyD');assert.deepEqual(freeDriveInput(),[1,1]);
  let data=freeMove(state);assert.deepEqual(data.drive,[1,1]);assert.equal(data.weapon,null);assert.equal(data.handbrake,false);assert.equal(data.driveSeq,1);assert.equal(data.vehicleId,'car-1');
@@ -759,6 +769,17 @@ const driveTest=new Function('assert',`
  freeState.editing=false;state.vehicleRole='passenger';data=freeMove(state);assert.ok(!Object.hasOwn(data,'drive'));assert.equal(data.weapon,null);
  state.vehicleRole=null;state.vehicle=null;data=freeMove(state);
  assert.equal(data.weapon,'rifle');assert.ok(!Object.hasOwn(data,'drive'));
+ const hit={life:1,hitAge:.05,hitWeapon:'rifle',hitStrength:.65,hitDirection:[1,0,0],hitSeq:1,
+  corrected:true,correctionReason:'hit-impulse',position:[2.2,2,3]};
+ receivePlayerImpact(state,hit);applyFreePosition(state,hit,true);
+ assert.equal(state.correctionCount,undefined);assert.equal(freeMove(state).hitAck,1);
+ assert.ok(Math.abs(state.presentationOffset[0]+1.2)<1e-6);assert.equal(player.x,2.2);
+ const first=state.cameraImpact,target=[1,0,-1];
+ receivePlayerImpact(state,hit);assert.equal(state.cameraImpact,first);
+ applyHitCamera(state,[0,0,0],target,first.at+40);assert.notEqual(target[1],0);assert.equal(player.yaw,0);
+ applyHitCamera(state,[0,0,0],target,first.at+560);assert.equal(state.cameraImpact,null);
+ receivePlayerImpact(state,{...hit,hitSeq:2,hitAge:2});assert.equal(state.cameraImpact,null);
+ receivePlayerImpact(state,{life:2,hitSeq:0});assert.equal(freeMove(state).hitAck,0);assert.equal(freeView.localImpact,null);
  `);
 driveTest(assert);
 console.log('Vehicle driving input, braking, focus loss and weapon restoration checks passed');

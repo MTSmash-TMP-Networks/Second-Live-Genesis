@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.6
+
+- Sweep weapon impulses over supported ground on the host. Scale shotgun hits by damage and launcher knockback by distance, respecting cover and obstacles. Reject old movement samples until the affected player acknowledges the displacement.
+- Propagate direction, strength, displacement and fatal hit state to nearby clients. Animate a stagger or directional fall once per hit and preserve player bodies through respawn. Keep camera jolts separate from aim and skip them in VR and reduced-motion mode.
+- Render a finned rocket, exhaust and smoke trail on the server flight timeline. Synchronize the impact flash, fireball, sparks, dust, smoke and local sound. Reuse up to six effect groups.
+- Project temporary blood pools onto supported surfaces under fallen NPCs and players. Bound projection work per frame and fade the marks independently of body removal.
+- Persist the last 32 near-ground blast sites. Deform exposed soil on the shared heightfield, resample vehicle contacts, project scorch marks and scatter debris. Protect pavement, foundations, water and the spawn area. Keep negative dry heights distinct from water.
+- Apply bounded area damage to nearby exposed destructible parts, batch saves and reuse the hospital collision index after confirmed removals. Check coverage against an independent rebuild.
+- Correct the hospital curb to match the measured model. Extend pedestrian paths to level ground, separate incoming and outgoing traffic at the entrance and test simultaneous arrivals and departures through a reclosed door.
+- Test collision clearance, damage falloff, movement acknowledgements, shot replication, fall direction, respawn, effect timing and surface projection.
+
 ## 0.16.5
 
 - Accept the latest ordinary steering and braking input during world lock contention. Revalidate the driver, seat, vehicle generation, sequence and input age before applying and acknowledging a command.

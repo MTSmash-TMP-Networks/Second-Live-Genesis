@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {terrainWater} from './world_collision_math.js';
 
 // A stable weave, uneven absorption and a small split across the grain.
 // Generate these limited-size maps once, never during an animation frame.
@@ -173,4 +174,169 @@ export function skinnedWound(root,w,dir){
  result.bind(source.skeleton,source.bindMatrix);
  result.userData.ownedGeometry=true;
  source.add(result);return result;
+}
+
+// R stores the local arrival time of the spreading liquid, G the smaller
+// detached drops. They stay at fixed locations as the main patch grows.
+let groundPattern;
+function poolPattern(){
+ if(groundPattern)return groundPattern;
+ const n=192,data=new Uint8Array(n*n*4);
+ let seed=34161;
+ const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+ const noise=noiseField(rand);
+ for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+  const u=(i+.5)*2/n-1,v=(j+.5)*2/n-1,k=4*(i+n*j);
+  const patch=noise(i*.052,j*.052),wick=noise(i*.162,j*.162),grain=rand()-.5;
+  const x=u+.21*noise(i*.026,j*.031),y=v+.24*noise(j*.025,i*.022+12);
+  const r=Math.min(Math.hypot(x,y*1.12),.34+.84*Math.hypot(x-.45,y+.22),
+   .41+.98*Math.hypot(x+.38,y-.36),.45+1.23*Math.hypot(x+.52,y+.23));
+  data[k]=255*clamp(r+.075*patch+.045*wick+.021*grain);
+  data[k+2]=255*clamp(.5+.75*patch+.35*wick+.23*grain);
+  data[k+3]=255*clamp((.98-Math.max(Math.abs(u),Math.abs(v)))*22);
+ }
+ for(let d=0;d<32;d++){
+  const a=rand()*Math.PI*2,c=Math.cos(a),s=Math.sin(a),r=.62+.29*rand();
+  const x=(1+c*r)*n/2,y=(1+s*r)*n/2,w=.84+2.55*rand()**3,len=w*(1+rand()*.78);
+  for(let j=Math.floor(y)-7;j<=y+7;j++)for(let i=Math.floor(x)-7;i<=x+7;i++){
+   const dx=i-x,dy=j-y,k=4*(i+n*j)+1;
+   const distance=Math.hypot((c*dx+s*dy)/len,(s*dx-c*dy)/w);
+   data[k]=Math.max(data[k],255*clamp((1.1-distance)*3.2));
+  }
+ }
+ const map=new THREE.DataTexture(data,n,n);
+ map.generateMipmaps=true;map.minFilter=THREE.LinearMipmapLinearFilter;map.magFilter=THREE.LinearFilter;
+ map.needsUpdate=true;return groundPattern=map;
+}
+const POOL_TIME=55;
+function poolMaterial(clock){
+ const material=new THREE.MeshStandardMaterial({map:poolPattern(),transparent:true,flatShading:true,
+  depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2,envMapIntensity:.5});
+ material.onBeforeCompile=shader=>{
+  shader.uniforms.poolClock=clock;
+  shader.vertexShader='uniform float poolClock; attribute float poolBirth; varying float poolAge;\n'+
+   shader.vertexShader.replace('#include <uv_vertex>','#include <uv_vertex>\npoolAge=max(0.,poolClock-poolBirth);');
+  shader.fragmentShader='varying float poolAge;\n'+shader.fragmentShader.replace('#include <map_fragment>',`
+   vec4 field=texture2D(map,vMapUv);
+   float depth=.68-.55*exp(-.65*poolAge)-field.r;
+   float front=smoothstep(-.046,.028,depth);
+   float body=smoothstep(.006,.078,depth);
+   float dry=smoothstep(5.,33.,poolAge);
+   float wet=max(body,field.g*.8)*(1.-dry);
+   float rim=smoothstep(-.01,.018,depth)*(1.-smoothstep(.018,.049,depth));
+   vec3 tint=mix(vec3(.086,.004,.006),vec3(.195,.006,.009),max(body,field.g));
+   tint=mix(tint,vec3(.058,.008,.005),dry)*(.67+field.b*.52);
+   diffuseColor.rgb=tint;
+   diffuseColor.a=max(front*(.67+.29*body),field.g*.89)*field.a*smoothstep(0.,.26,poolAge)*
+    (1.-smoothstep(36.,${POOL_TIME}.,poolAge));
+   if(diffuseColor.a<.012)discard;`)
+   .replace('#include <roughnessmap_fragment>','float roughnessFactor=mix(.93,.21+.12*field.b,wet);')
+   .replace('#include <normal_fragment_maps>',`
+    // A small raised meniscus catches directional light on the wet edge.
+    float height=(body*.0016+rim*.001+field.g*.001+field.b*.0005)*(1.-dry);
+    vec3 dp=-dFdx(vViewPosition),dq=-dFdy(vViewPosition);
+    vec3 p=cross(dq,normal),q=cross(normal,dp);
+    normal=normalize(normal-(p*dFdx(height)+q*dFdy(height))/max(dot(dp,p),1.e-10));`);
+ };
+ return material;
+}
+
+// Keep one indexed, reusable draw for all victims. Project once per life,
+// sampling the same walkable floor as the player, never the roof above it.
+const GRID=6,ROW=GRID+1,VERTICES=ROW*ROW,CENTER=VERTICES>>1,INDICES=GRID*GRID*6;
+const bleedingWeapons=new Set(['pistol','rifle','m16','shotgun','launcher']);
+export class GroundBloodPools{
+ constructor(scene,surfaceHeight,capacity=24){
+  this.surfaceHeight=surfaceHeight;this.capacity=capacity;this.clock={value:0};
+  this.seen=new Set();this.axis=new THREE.Vector3();this.valid=new Uint8Array(VERTICES);
+  this.floorY=new Float64Array(capacity);
+  const geometry=this.geometry=new THREE.BufferGeometry(),n=capacity*VERTICES;
+  this.position=new THREE.BufferAttribute(new Float32Array(n*3),3).setUsage(THREE.DynamicDrawUsage);
+  this.birth=new THREE.BufferAttribute(new Float32Array(n),1).setUsage(THREE.DynamicDrawUsage);
+  this.indices=new THREE.BufferAttribute(new Uint16Array(capacity*INDICES),1).setUsage(THREE.DynamicDrawUsage);
+  const uv=new THREE.BufferAttribute(new Float32Array(n*2),2);
+  for(let i=0;i<n;i++)uv.setXY(i,i%ROW/GRID,Math.floor(i/ROW)%ROW/GRID);
+  geometry.setAttribute('uv',uv);geometry.setAttribute('position',this.position);
+  geometry.setAttribute('poolBirth',this.birth);geometry.setIndex(this.indices);
+  const mesh=this.mesh=new THREE.Mesh(geometry,poolMaterial(this.clock));
+  mesh.name='Ground blood pools';mesh.frustumCulled=false;mesh.renderOrder=4;mesh.receiveShadow=true;
+  mesh.userData.noImpact=true;mesh.userData.prepareWeather=true;
+  scene.add(mesh);this.clear();
+ }
+ clear(){
+  this.clock.value=0;this.terrain=null;this.seen.clear();this.count=this.cursor=this.projected=0;
+  this.checkIndex=this.nextCheck=0;
+  this.geometry.setDrawRange(0,0);this.mesh.visible=false;
+ }
+ step(dt,terrain){
+  this.terrain=terrain;this.clock.value+=dt;this.projected=0;
+  if(this.count&&this.clock.value-this.latest>=POOL_TIME){
+   this.count=this.cursor=0;this.geometry.setDrawRange(0,0);this.mesh.visible=false;
+  }
+  // Floors can be destroyed or excavated. Recheck one support at a time,
+  // without reprojecting every patch in a crowd.
+  if(this.count&&this.clock.value>=this.nextCheck){
+   this.nextCheck=this.clock.value+.05;
+   const slot=this.checkIndex++%this.count,i=slot*VERTICES+CENTER;
+   if(!Number.isFinite(this.floorY[slot])||this.clock.value-this.birth.getX(i)>=POOL_TIME)return;
+   const x=this.position.getX(i),z=this.position.getZ(i),y=this.floorY[slot];
+   const h=this.surfaceHeight(x,y+.3,z);
+   if(!this.supported(x,z,h,y)||Math.abs(h+.005-this.position.getY(i))>.035){
+    this.indices.array.fill(0,slot*INDICES,(slot+1)*INDICES);
+    this.indices.needsUpdate=true;
+    this.floorY[slot]=NaN;
+   }
+  }
+ }
+ observe(p,age,g){
+  if(!p.dead||p.fatalHit!==true||!bleedingWeapons.has(p.hitWeapon)||!Number.isFinite(age)||age>=POOL_TIME)return;
+  const key=p.slot+'|'+p.life+'|'+p.hitSeq;
+  if(this.seen.has(key)||this.projected>=2)return;
+  this.projected++;
+  if(this.seen.size>=256)this.seen.delete(this.seen.values().next().value);
+  this.seen.add(key);
+  // The actual settled root may point away from the original facing after
+  // knockback. Its local up-axis runs from feet towards the fallen shoulders.
+  const axis=this.axis.set(0,1,0).applyQuaternion(g.quaternion);
+  axis.y=0;axis.normalize();
+  const seed=Math.imul(p.slot^Math.imul(p.life||0,371)^Math.imul(p.hitSeq||0,149),0x9e3779b1)>>>0;
+  const side=(seed&1?1:-1)*(.13+.07*((seed>>1)&255)/255);
+  const x=g.position.x+1.22*axis.x+side*axis.z,z=g.position.z+1.22*axis.z-side*axis.x;
+  const y=p.position[1],center=this.surfaceHeight(x,y+.3,z);
+  if(!this.supported(x,z,center,y))return;
+  const angle=seed/4294967296*2*Math.PI,c=Math.cos(angle),s=Math.sin(angle);
+  const size=.61+.12*clamp(p.hitStrength??.5)+.055*((seed>>9)&255)/255;
+  const base=this.cursor*VERTICES,birth=this.clock.value-Math.max(.09,age-.55);
+  for(let i=0;i<VERTICES;i++){
+   const u=(i%ROW*2/GRID-1)*size,v=(Math.floor(i/ROW)*2/GRID-1)*size*.87;
+   const X=x+c*u-s*v,Z=z+s*u+c*v,Y=i===CENTER?center:this.surfaceHeight(X,y+.3,Z);
+   this.valid[i]=this.supported(X,Z,Y,y);
+   this.position.setXYZ(base+i,X,(this.valid[i]?Y:center)+.005,Z);
+   this.birth.setX(base+i,birth);
+  }
+  // Discard triangles straddling a high step or a water edge instead of
+  // bridging across unsupported air. Unused triangles are degenerate.
+  let k=this.cursor*INDICES;
+  const triangle=(a,b,c)=>{
+   if(!this.valid[a]||!this.valid[b]||!this.valid[c])return;
+   const A=this.position.getY(base+a),B=this.position.getY(base+b),C=this.position.getY(base+c);
+   if(Math.max(A,B,C)-Math.min(A,B,C)>.115)return;
+   this.indices.array[k++]=base+a;this.indices.array[k++]=base+b;this.indices.array[k++]=base+c;
+  };
+  for(let j=0;j<GRID;j++)for(let i=0;i<GRID;i++){
+   const a=j*ROW+i;
+   triangle(a,a+ROW,a+1);triangle(a+ROW,a+ROW+1,a+1);
+  }
+  this.indices.array.fill(base,k,(this.cursor+1)*INDICES);
+  this.floorY[this.cursor]=y;
+  this.position.needsUpdate=this.birth.needsUpdate=this.indices.needsUpdate=true;
+  this.cursor=(this.cursor+1)%this.capacity;this.count=Math.min(this.count+1,this.capacity);
+  this.latest=this.count===1?birth:Math.max(this.latest,birth);
+  this.geometry.setDrawRange(0,this.count*INDICES);this.mesh.visible=true;
+ }
+ supported(x,z,h,y){
+  if(!Number.isFinite(h)||Math.abs(h-y)>.3)return false;
+  const water=terrainWater(this.terrain,x,z);
+  return !water||h>water+.015;
+ }
 }

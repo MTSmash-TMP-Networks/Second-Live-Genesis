@@ -1733,6 +1733,28 @@ class GameOnlyTest(unittest.TestCase):
             car=t.cars['car-1']
             x,_,z=world.medical.station['origin']
             self.assertTrue(world.terrain.doc['drivePaving'])
+            # Walk from the parking apron into the lobby and back with a
+            # regular 20 Hz walk trail. Start well before the first verified
+            # indoor waypoint, where the old padded curb blocked our toes.
+            door=next(r for r in world.medical.interior if r['id']=='hospital-module:entry')
+            self.assertTrue(world.blocked([x,.24,z]))
+            self.assertTrue(world.medical.set_interior_door(door,True))
+            self.assertTrue(world.blocked([x-3.27,.24,z+2.9]),'Canopy post must stay solid')
+            for offset in (-.3,0.,.3):
+                row.update(position=[x+offset,0.,z+6.],move_at=now[0])
+                peak=0.
+                for i in [*range(1,81),*range(79,-1,-1)]:
+                    a=row['position']
+                    p=[x+offset,0.,z+6.-i*.1]
+                    p[1]=world.village.walk_height(p[0],p[2],a[1])
+                    self.assertLessEqual(abs(p[1]-a[1]),.301,(a,p))
+                    peak=max(peak,p[1])
+                    now[0]+=.05
+                    move=dict(life=row['life'],position=p,yaw=0.,walkTrail=[a,p])
+                    self.assertFalse(world.update(row,move,now[0]),(a,p,row.get('correctionReason')))
+                self.assertAlmostEqual(peak,.24543,delta=.001)
+            self.assertTrue(world.medical.set_interior_door(door,False))
+            self.assertTrue(world.blocked([x,.24,z]))
             # Cross the east edge of the ambulance bay, parallel to the
             # canopy. Real shell geometry, wheel hulls and steering loop.
             car.update(owner='driver',ownerLife=row['life'],seatSlot=1,npc=False,parked=False)
@@ -3352,6 +3374,47 @@ class GameOnlyTest(unittest.TestCase):
             self.assertIsNone(patient['medicalState'],'Recovered staff did not complete the original stairs')
             self.assertLess(math.dist(patient['position'],patient['home']),.075)
             self.assertEqual(med.phase,'idle');self.assertIsNone(med.patient)
+
+            # The measured route ends on the raised apron. A terrain-only
+            # grid starting there used to leave every patient at the door.
+            # Exercise the actual handoff to outdoor navigation in both
+            # directions while three discharges overlap a staff arrival.
+            door=next(r for r in med.interior if r['id']=='hospital-module:entry')
+            visitors=world.village.npcs[:3]
+            incoming=next(n for n in staff if n['hospitalRole']=='ward-0')
+            for n in visitors:n.update(hp=0,medicalState='waiting')
+            actors=visitors+[incoming]
+            passed=set();shared=False
+            for tick in range(3000):
+                now[0]+=.05
+                if tick in (0,25,50):
+                    self.assertTrue(med.discharge(visitors[tick//25],now[0]))
+                if tick==60:self.assertTrue(med.set_interior_door(door,False))
+                if tick==105:
+                    arrival=[origin[0]+.30,0.,origin[2]+5.4]
+                    self.assertFalse(world.blocked(arrival))
+                    med.restore_patient(incoming,arrival,now[0])
+                med.plan_walks(now[0])
+                crossing=[]
+                for n in actors:
+                    if n.get('medicalState')!='returning':continue
+                    p=n['position'][:]
+                    med.walk_step(n,now[0],.05,world.blocked,{})
+                    q=n['position']
+                    self.assertLessEqual(math.hypot(q[0]-p[0],q[2]-p[2]),.068)
+                    self.assertLessEqual(abs(q[1]-p[1]),.301)
+                    if abs(q[0]-origin[0])<1. and abs(q[2]-origin[2])<1.2:
+                        self.assertTrue(door['door']['open'])
+                        self.assertFalse(world.blocked(q))
+                        self.assertTrue(all(math.dist(q,r)>.54 for r in crossing))
+                        crossing.append(q);passed.add(n['slot'])
+                shared|=len(crossing)>=2
+                if tick>105 and not any(n.get('medicalState') for n in actors):break
+            self.assertTrue(shared,'No simultaneous doorway crossing exercised')
+            self.assertEqual(passed,{n['slot'] for n in actors})
+            for n in actors:
+                self.assertIsNone(n['medicalState'],('Hospital return stalled',n['slot'],n['position']))
+                self.assertLess(math.dist(n['position'],n['home']),.075)
 
     def test_native_hospital_crew_repairs_top_floor_and_walks_home(self):
         from village_structure import load_native_buildings

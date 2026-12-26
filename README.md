@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.5 · Fahrverhalten, Cockpit, Wetterspuren und Nahkampf in der Free World**
+**V0.16.6 · Trefferreaktionen, Explosionen, Krater und Krankenhauseingang**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,16 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.6
+
+- Schüsse versetzen NPCs und Spieler in Trefferrichtung. Je nach Waffe und Trefferzone reagieren Oberkörper, Kopf und Beine unterschiedlich. Der Server prüft den Weg auf Hindernisse und Abgründe. Bei tödlichen Treffern folgt auch die Fallrichtung dem Einschlag.
+- Mit der **6** wählst du die Panzerfaust. Beim Schuss siehst du die Rakete, ihren Antrieb und die Rauchspur. Beim Einschlag folgen Lichtblitz, Feuerball, Funken, Staub und Rauch. Die Druckwelle wirkt vom Einschlag nach außen. Deckung und Entfernung bestimmen die Wirkung.
+- Auf offener Erde hinterlassen bodennahe Explosionen einen begehbaren Krater von bis zu 78 cm Tiefe. Fahrzeuge und weitere Schüsse berücksichtigen die geänderte Bodenhöhe. Auf festen Fahrbahnen bleiben Brandspuren und Splitter. Straßen und Gebäudefundamente behalten ihre Form.
+- Die Welt speichert die letzten 32 Einschläge am Boden. Wenn ein älterer Krater entfällt, bleiben überlappende neuere Krater bestehen. Alle Spieler sehen dieselbe Geländeform. Ein Einschlag kann neben dem direkten Ziel bis zu 24 weitere sichtbare Teile im Umkreis beschädigen.
+- Vor der Doppeltür am Krankenhaus lässt sich die Bordsteinkante ohne Sprung überqueren. Entlassene Patienten laufen über den Gehweg zurück nach Hause. Entgegenkommendes Personal nutzt die andere Seite des Eingangs.
+- Nach einem tödlichen Schuss oder Raketentreffer breitet sich unter der gefallenen Figur eine Blutspur aus. Sie bleibt auch nach dem Abtransport oder Wiedereinstieg am Boden. Jeder Browser stellt bis zu 24 solcher Spuren dar und blendet sie innerhalb von 55 Sekunden aus.
+- Bei aktivierter Systemeinstellung für reduzierte Bewegung und in VR entfällt das kurze Kamerawackeln. Die Zielrichtung bleibt in allen Ansichten unverändert.
 
 ## Neu in 0.16.5
 

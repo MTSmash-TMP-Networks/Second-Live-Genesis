@@ -2520,7 +2520,7 @@ export function updateVehicleContactShadow(shadow,root,terrain,night=0,terrainRe
  if(!sample||sample.x!==x||sample.z!==z||sample.yaw!==yaw||sample.terrain!==terrain||sample.revision!==terrainRevision){
   const ground=terrainHeight(terrain,x,z);
   sample=shadow.sample={x,z,yaw,terrain,revision:terrainRevision,ground,
-   wet:terrainWater(terrain,x,z)>ground+.03,projected:false};
+   wet:terrainWater(terrain,x,z)>Math.max(0,ground+.03),projected:false};
  }
  mesh.visible=root.visible&&!sample.wet&&root.position.y-sample.ground<8.;
  if(!mesh.visible)return;
@@ -2616,7 +2616,7 @@ export class BrakeTrails{
   const corners=[[a[0]+nx,a[1]+nz],[a[0]-nx,a[1]-nz],[b[0]+nx,b[1]+nz],[b[0]-nx,b[1]-nz]];
   for(const p of corners){
    p[2]=terrainHeight(terrain,p[0],p[1]);
-   if(terrainWater(terrain,p[0],p[1])>p[2]+.025)return false;
+   if(terrainWater(terrain,p[0],p[1])>Math.max(0,p[2]+.025))return false;
   }
   const slot=this.cursor++%this.capacity;let offset=slot*18,rgba=slot*24,uv=slot*12,birth=slot*6;
   const alpha=bounded(strength,.04,1.),tint=snow?PACKED_SNOW:TRACK_TINT[surface],soil=snow||TIRE_LOOSE.has(surface),u0=soil?.52:.02,u1=soil?.98:.48;
@@ -2725,7 +2725,7 @@ export class BrakeTrails{
   for(let i=0;i<4;i++){
    const surface=surfaces[i],hard=TIRE_HARD.has(surface),loose=TIRE_LOOSE.has(surface);
    const p=points[i],ground=terrainHeight(terrain,p[0],p[1]);
-   const contact=row.wheelContact?.[i]!==false&&(hard||loose)&&terrainWater(terrain,p[0],p[1])<=ground+.025;
+   const contact=row.wheelContact?.[i]!==false&&(hard||loose)&&terrainWater(terrain,p[0],p[1])<=Math.max(0,ground+.025);
    const skid=contact?bounded(Number(row.wheelSkid?.[i])||0,0,1):0,spin=contact?bounded(Number(row.wheelSpin?.[i])||0,0,1):0;
    const trailing=(i>=2)===(speed>=0);
    if(exposed&&contact&&dt>0&&v>1.4){

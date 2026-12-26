@@ -190,6 +190,15 @@ def main():
                         value = {'cookie': cookie, 'lease': peer_entered['lease'],
                                  'position': peer_entered['position'], 'life': peer_entered['life']}
                         cookie = saved_cookie
+                    elif op == 'impact_pair':
+                        # The earlier drive uses z=120. Stage two walkers in an
+                        # open area, then let normal client requests do all hits.
+                        with world.lock:
+                            for key,x in ((player,31.5),(walk_peer,38.)):
+                                row = world.players[key]
+                                row.update(position=[x,0.,66.],yaw=0.,move_at=world.clock(),
+                                           hp=100,shield=0.,stance='walk',weapon=None)
+                            value = {'slot':world.players[walk_peer]['slot']}
                     elif op == 'walk_peer_stop':
                         if walk_peer:world.disconnect(walk_peer)
                         walk_peer = None

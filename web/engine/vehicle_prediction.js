@@ -346,7 +346,7 @@ export class LocalVehiclePrediction{
     const fl=hh(-a,-b),fr=hh(a,-b),rl=hh(-a,b),rr=hh(a,b),center=terrain(probe[0],probe[2]);
     const steep=Math.abs((fl+fr-rl-rr)/(4*b))>1.15||Math.abs((fr+rr-fl-rl)/(4*a))>.85||Math.max(Math.abs(fl-fr-rl+rr)/4,Math.abs(center-(fl+fr+rl+rr)/4))>.72;
     const above=body.airborne&&probe[1]>=Math.max(fl,fr,rl,rr,center)+RIDE-.01;
-    if(blocked(trial)||steep&&!above||water(probe[0],probe[2])>center+.30){
+    if(blocked(trial)||steep&&!above||water(probe[0],probe[2])>Math.max(0,center+.30)){
      // Fractional frames subdivide the last 50 ms differently. The prior
      // checked pose can lie farther along this same final sweep than q.
      // Keep it only for display and only within this seed and scene.
