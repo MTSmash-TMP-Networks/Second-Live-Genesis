@@ -60,6 +60,14 @@ def body_angles(terrain,p,yaw,c):
     track=max(.6,(pts[1][0]+pts[3][0]-pts[0][0]-pts[2][0])/2)
     return clamp(math.atan((h[0]+h[1]-h[2]-h[3])/(2*wb)),-ANGLE_LIMIT,ANGLE_LIMIT),clamp(math.atan((h[1]+h[3]-h[0]-h[2])/(2*track)),-ANGLE_LIMIT,ANGLE_LIMIT)
 
+def crater_resistance(c,craters):
+    # Broken pavement or loose soil dissipates energy at grounded tires.
+    # Keep a rolling car steerable and let a stopped car climb out on gas.
+    x,_,z=c['position']
+    depths=heights(craters,x,z,c['yaw'],wheel_points(c),c.get('pitch',0.),c.get('roll',0.))
+    contacts=c.get('wheelContact',(True,)*4)
+    return sum(min(1.,depth/.32) for depth,touch in zip(depths,contacts) if touch)*.25
+
 def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None):
     """Return a tentative position and independent body state; commit only
     after the existing authoritative collision sweep accepts the pose."""
@@ -138,7 +146,11 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
         floor=max(floor,center_now+RIDE-.12)
         if y<floor:
             land=max(land,max(0.,-vy));y=floor
-            vy=max(0.,vy,clamp((floor-previous_y)/max(step,1e-6),0.,5.5))
+            # A sharp lip compresses the suspension. Resolve penetration
+            # fully, without converting all of it into a launch impulse.
+            craters=getattr(terrain,'craters',None)
+            cap=1.15 if craters and craters.height(x,z)>.01 else 5.5
+            vy=max(0.,vy,clamp((floor-previous_y)/max(step,1e-6),0.,cap))
     # Re-evaluate the visual wheel positions at the accepted end pose.
     # Their rest model is calibrated to the historical .085 m datum.
     ground=heights(terrain,x,z,yaw,pts,pitch,roll)

@@ -114,11 +114,10 @@ def build_terrain(blocks=()):
     ensure_roads(doc);ensure_lake_depth(doc,blocks)
     return doc
 
-class Terrain:
-    def __init__(self,doc):
-        self.doc=doc;self.heights=doc['heights'];self._visual_packet=None
-        if doc.get('version')!=CONFIG['version'] or len(self.heights)!=N*N:
-            raise ValueError('Invalid persisted terrain')
+class HeightField:
+    def __init__(self,heights):
+        self.heights=heights
+
     def height(self,x,z):
         # Most wheel probes lie inside the grid. Clamp only boundary
         # samples, keeping the final row/column on the last triangle.
@@ -130,6 +129,23 @@ class Terrain:
         a=u-i;b=v-j;k=j*N+i
         h00,h10,h01,h11=(self.heights[k],self.heights[k+1],self.heights[k+N],self.heights[k+N+1])
         return ((h00+(h10-h00)*a+(h01-h00)*b) if a+b<=1 else (h11+(h01-h11)*(1-a)+(h10-h11)*(1-b)))/100
+
+class Terrain(HeightField):
+    def __init__(self,doc):
+        super().__init__(doc['heights'])
+        self.doc=doc;self._visual_packet=None;self.craters=None
+        if doc.get('version')!=CONFIG['version'] or len(self.heights)!=N*N:
+            raise ValueError('Invalid persisted terrain')
+
+    def set_blast_vertices(self,vertices):
+        # Depth alone follows exactly the same triangles as the road. A
+        # single byte per vertex avoids searching every blast for every tire.
+        self.craters=None
+        if vertices:
+            depths=bytearray(N*N)
+            for i,base,height in vertices:depths[i]=base-height
+            self.craters=HeightField(depths)
+
     def visual_packet(self):
         """Bake the five terrain material channels once, without changing geometry."""
         if self._visual_packet is not None:return self._visual_packet

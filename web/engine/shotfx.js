@@ -273,7 +273,7 @@ function sampleFlight(e){
 // triangle diagonal, including on slopes, so even a grazing view stays flush.
 export class BlastMarks{
  constructor(scene){
-  const n=192,rgba=new Uint8Array(n*n*4);
+  const n=192,rgba=new Uint8Array(n*n*8);
   const field=noiseField(n,[[6,.37],[18,.25],[43,.23],[96,.16],[175,.13]],1256);
   for(let i=0;i<field.length;i++){
    const x=(i%n+.5)*2/n-1,z=(Math.floor(i/n)+.5)*2/n-1,a=Math.atan2(z,x);
@@ -285,8 +285,18 @@ export class BlastMarks{
    const k=i*4;
    rgba[k]=22+ash*105;rgba[k+1]=20+ash*78;rgba[k+2]=20+ash*55;
    rgba[k+3]=255*fade*clamp((.85-r+ray*.09)*4)*clamp(.96-.12*r+v*.38+edge*.08);
+   // The upper atlas half contains an irregular broken aggregate rim.
+   // A narrow inner shadow and fractured facets expose the cut through
+   // the asphalt without adding meshes, draw calls or texture lookups.
+   const j=k+n*n*4,rim=Math.hypot(x,z)+v*.21+.029*Math.sin(13*a)+.02*Math.cos(23*a);
+   const sector=fract((a+.08*v)*5.7),slab=fract(Math.sin(Math.floor((a+.08*v)*5.7))*962.4);
+   const lip=clamp(1-Math.abs(rim-.61)*11)*clamp(sector*12);
+   const shade=clamp(1-Math.abs(rim-.5)*18);
+   const gravel=(38+ash*95)*(1-.68*shade)+lip*(85+90*slab+grit*35);
+   rgba[j]=Math.min(255,gravel);rgba[j+1]=Math.min(255,gravel*.91);rgba[j+2]=Math.min(255,gravel*.78);
+   rgba[j+3]=255*fade*clamp((.86-r+ray*.09)*4)*clamp(.95-.1*r+v*.38+lip+.5*clamp((.56-rim)*8));
   }
-  const map=new THREE.DataTexture(rgba,n,n);map.colorSpace=THREE.SRGBColorSpace;
+  const map=new THREE.DataTexture(rgba,n,n*2);map.colorSpace=THREE.SRGBColorSpace;
   map.generateMipmaps=true;map.minFilter=THREE.LinearMipmapLinearFilter;map.magFilter=THREE.LinearFilter;map.needsUpdate=true;
   const geometry=new THREE.BufferGeometry(),cap=32*121;
   this.points=new THREE.BufferAttribute(new Float32Array(3*cap),3);
@@ -315,25 +325,37 @@ export class BlastMarks{
   if(!n)return;
   let index=0;const stone=new THREE.Object3D(),color=new THREE.Color();
   for(let k=0;k<n;k++){
-   const [x,z,r,depth]=marks[k],c=Math.cos(x*7+z),s=Math.sin(x*7+z);
+   const [x,z,r,depth,kind]=marks[k],c=Math.cos(x*7+z),s=Math.sin(x*7+z);
+   const asphalt=kind==='asphalt',earth=depth&&!asphalt;
    // Seed the resting clods from the contact, so clients and reloads agree.
    for(let i=0;i<28;i++){
     const az=c*7+i*2.4,grain=fract(Math.sin(x+z+i*17.17)*537.72);
-    const dist=r*(.43+.58*fract(grain*4.78));
+    const dist=r*((asphalt?.51:.43)+.58*fract(grain*4.78));
     const px=x+Math.sin(az)*dist,pz=z+Math.cos(az)*dist;
-    const size=(depth?.08:.04)+grain*grain*(depth?.21:.12);
+    const size=(depth?.08:.04)+grain*grain*(depth?(asphalt?.29:.21):.12);
     stone.position.set(px,surface(px,pz)+size*.046,pz);
     stone.rotation.set(.16*grain,az*4,grain*.47);
-    stone.scale.set(size,.48*size,size*(.55+grain*.29));
+    stone.scale.set(size,(asphalt?.26:.48)*size,size*(.55+grain*.29));
     stone.updateMatrix();
     this.rubble.setMatrixAt(this.rubble.count,stone.matrix);
-    this.rubble.setColorAt(this.rubble.count++,color.setHex(depth?0x664635:0x444243).multiplyScalar(.39+grain*.82));
+    this.rubble.setColorAt(this.rubble.count++,color.setHex(earth?0x664635:0x444347).multiplyScalar(.39+grain*.82));
    }
    for(let j=-5;j<=5;j++)for(let i=-5;i<=5;i++){
     const X=Math.round(x)+i,Z=Math.round(z)+j,dx=(X-x)/(r*2.35),dz=(Z-z)/(r*2.35);
-    this.points.setXYZ(index,X,surface(X,Z)+.007,Z);
-    this.uv.setXY(index,.5+c*dx-s*dz,.5+c*dz+s*dx);
-    this.tint.setXYZ(index,depth?1:.27,depth?.88:.36,depth?.81:.51);index++;
+    this.points.setXYZ(index,X,surface(X,Z)+(asphalt?.019:.007),Z);
+    this.uv.setXY(index,.5+c*dx-s*dz,.5*(clamp(.5+c*dz+s*dx)+(asphalt&&depth?1:0)));
+    this.tint.setXYZ(index,earth?1:.27,earth?.88:.36,earth?.81:.51);index++;
+   }
+   if(asphalt){
+    // The rural strips have 45 cm spans that bridge a sharp fold in the
+    // heightfield. Compensate only for concave folds, so the scorch does
+    // not intersect exposed paint or hover above the flat edges.
+    const base=index-121,p=this.points;
+    for(let j=1;j<10;j++)for(let i=1;i<10;i++){
+     const v=base+11*j+i,y=p.getY(v);
+     const fold=Math.max(0,p.getY(v-1)+p.getY(v+1)-2*y,p.getY(v-11)+p.getY(v+11)-2*y);
+     if(fold>0)p.setY(v,y+Math.min(.11,fold*.27));
+    }
    }
   }
   this.rubble.instanceMatrix.needsUpdate=this.rubble.instanceColor.needsUpdate=true;

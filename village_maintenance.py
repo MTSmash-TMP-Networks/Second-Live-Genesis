@@ -20,6 +20,8 @@ MAX_DISTANCE=62.
 
 def horizontal_distance(p,part):
     b,s=part['bounds']
+    if 'craterRadius' in part:
+        return max(0.,math.hypot(p[0]-b[0],p[2]-b[2])-part['craterRadius'])
     return math.hypot(max(b[0]-p[0],0.,p[0]-b[0]-s[0]),max(b[2]-p[2],0.,p[2]-b[2]-s[2]))
 
 def navigation_solids(world):
@@ -44,8 +46,9 @@ def navigation_parked_solids(world):
 
 class FootRoute:
     """Incremental local A*: never run an entire search in a frame/poll."""
-    def __init__(self,world,start,part=None,destination=None,allow_doors=True,precision=STEP,exact=False,stop=0.,max_distance=MAX_DISTANCE,goal_only=False):
+    def __init__(self,world,start,part=None,destination=None,allow_doors=True,precision=STEP,exact=False,stop=0.,max_distance=MAX_DISTANCE,goal_only=False,people=()):
         self.world=world;self.origin=start[:];self.part=part;self.destination=destination
+        self.people=people
         self.step=precision;self.exact=exact;self.stop=stop;self.endpoint=None
         self.max_distance=min(310.,max(MAX_DISTANCE,float(max_distance)))
         self.center=destination or [part['bounds'][0][i]+part['bounds'][1][i]/2 for i in range(3)]
@@ -113,6 +116,7 @@ class FootRoute:
         self.bins[key]=out
         return out
     def clear(self,p):
+        if self.people and any(abs(p[1]-y)<1.1 and math.hypot(p[0]-x,p[2]-z)<.62 for x,y,z in self.people):return False
         b,s=self.world.body_box(p)
         return not any(walker_overlap(b,s,o) for o in self.nearby(p))
     def open(self,n):
@@ -128,6 +132,7 @@ class FootRoute:
         if self.part:
             distance=self.heuristic(p)
             if distance>1.45:return False
+            if 'craterRadius' in self.part and abs(p[1]-self.world.terrain.height(p[0],p[2]))>.3:return False
             floor=self.part.get('floorHeight')
             if floor is not None and abs(p[1]-floor)>.45:return False
             b,s=self.part['bounds']
@@ -269,7 +274,8 @@ def navigation_snapshot(world,start=None,options=None):
     earth=repr(tuple(sorted(getattr(world,'earth_edits',{}).items())))
     # Tree slots stay in the browser's static grid after a trunk falls.
     # A worker's walking obstacles must still track live trunks.
-    key=(topology,getattr(v,'door_revision',0),getattr(v,'tree_revision',0),earth,cx,cz,max_distance)
+    key=(topology,getattr(v,'door_revision',0),getattr(v,'tree_revision',0),earth,
+         getattr(world,'ground_blasts',{}).get('serial'),cx,cz,max_distance)
     cache=getattr(world,'_navigation_snapshot_cache',None)
     if not isinstance(cache,dict):
         cache={};world._navigation_snapshot_cache=cache
@@ -343,7 +349,8 @@ class FootSnapshotPreparation:
                    and getattr(w,'_scene_revision',None)==w.revision)
             scene=('epoch',w._scene_epoch) if fresh else ('revision',w.revision)
             earth=tuple(sorted(getattr(w,'earth_edits',{}).items()))
-            return (scene,getattr(v,'door_revision',0),getattr(v,'tree_revision',0),repr(earth))
+            return (scene,getattr(v,'door_revision',0),getattr(v,'tree_revision',0),repr(earth),
+                    getattr(w,'ground_blasts',{}).get('serial'))
         initial=topology()
         self.key=initial+(cx,cz,radius)
         cache=getattr(w,'_budgeted_foot_cache',None)
@@ -539,7 +546,7 @@ class NavigationWorkers:
             part=opts.get('part')
             if part is not None:
                 opts['part']={k:deepcopy(part[k]) for k in
-                              ('id','bounds','floorHeight','repairSurface','furniture')
+                              ('id','bounds','floorHeight','repairSurface','furniture','craterRadius')
                               if k in part}
             snapshot=(prepared,pickle.dumps(list(navigation_parked_solids(world)),protocol=pickle.HIGHEST_PROTOCOL)) if prepared is not None else navigation_snapshot(world,start,opts)
             return snapshot,start[:],opts
@@ -727,6 +734,14 @@ def recover_pedestrian(world,npc,now):
     if npc.get('medicalState')=='returning':npc.update(medicalPath=None,medicalRetry=now)
     return True
 
+def crew_detours(world,npc):
+    # Freeze nearby bystanders only for this route, outside the long-lived
+    # terrain/structure cache. Live collision checks still decide every step.
+    p=npc['position']
+    return [tuple(n['position']) for n in (*world.players.values(),*world.village.npcs)
+            if n is not npc and not n.get('maintenanceRole') and n.get('hp',100)>0 and not n.get('vehicle') and not n.get('medicalInCar')
+            and .62<=math.hypot(n['position'][0]-p[0],n['position'][2]-p[2])<25.]
+
 def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     """Bounded detours for village pedestrians. A path is a proposal, never
     permission to ignore live collision, changed floors or moving vehicles."""
@@ -803,6 +818,7 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False):
     # shortcut between stacked floor cells is ever added to the graph.
     if npc['navBlocked']>=.30 and now>=npc.get('navRetry',0.):
         npc['navPlan']={'goal':list(goal),'route':navigation_route(world,p,destination=goal,allow_doors=True,precision=.25,exact=True,stop=stop,
+                                                   people=crew_detours(world,npc) if npc.get('maintenanceRole') else (),
                                                    max_distance=max(MAX_DISTANCE,math.hypot(goal[0]-p[0],goal[2]-p[2])+3.)),
                         'path':None,'blocked':0.}
         npc['navRetry']=now+2.
@@ -897,6 +913,7 @@ class DeferredRepairPlan:
                     self.stage='snapshot';continue
                 x,z=node[0]*CELL,node[1]*CELL
                 q=[x,w.terrain.height(x,z)+.085,z];yaw=yaw_to(q,self.dest)
+                if not self.returning and not t.parking_clear(q,self.dest):continue
                 if w.traffic.occupied(w,c,q,yaw,w.traffic.static(w),walkers=False):continue
                 if not self.returning and len(t.exits(q,yaw))<2:continue
                 self.candidates.append(node)
@@ -944,7 +961,13 @@ class RepairTransport:
         parts=list(w.solid_rows() if static is None else static)
         parts.extend({'bounds':car_bounds(c['position'],c['yaw'],c)} for c in w.traffic.cars.values()
                      if c is not self.car and not c.get('towed') and
-                     (not c.get('npc') or c.get('parked') or c['hp']<=0))
+                     (not c.get('npc') or c.get('parked') or c['hp']<=0 or abs(c.get('speed',0.))<.2))
+        if self.car and self.phase in ('planning','returning'):
+            # A stationary pedestrian may be watching the works. Detour
+            # rather than retrying the same blocked segment indefinitely.
+            parts.extend({'bounds':w.body_box(p['position'])} for p in (*w.players.values(),*w.village.npcs)
+                         if p.get('hp',100)>0 and not p.get('vehicle') and not p.get('medicalInCar')
+                         and not p.get('moving'))
         for service in (w.traffic.service,getattr(w,'medical',None)):
             if service and service.station:parts.append({'bounds':service.bounds()})
         return parts
@@ -1029,6 +1052,15 @@ class RepairTransport:
         p[1]=self.world.village.walk_height(p[0],p[2])
         return p
 
+    def parking_clear(self,q,dest):
+        # Leave the damaged footprint, both exits and the travelling lanes
+        # free. The same test applies to live and detached route planning.
+        if self.target['source']!='crater':return True
+        if math.hypot(q[0]-dest[0],q[2]-dest[2])<self.target['part']['craterRadius']+4.:return False
+        surfaces=self.world.traffic.tire_surfaces
+        return all(surfaces.at(q[0]+x,q[2]+z) not in ('street','asphalt')
+                   for x,z in ((0,0),(-2.5,0),(2.5,0),(0,2.5),(0,-2.5)))
+
     def exits(self,p=None,yaw=None):
         from free_traffic import local_point,vehicle_dimensions,intersects,nearby_solids
         w=self.world;c=self.car;p=c['position'] if p is None else p;yaw=c['yaw'] if yaw is None else yaw
@@ -1067,6 +1099,7 @@ class RepairTransport:
             if returning:
                 if distance>3.1:continue
             elif not 4.<=distance<=18. or node in self.parking_reject:continue
+            elif not self.parking_clear(q,dest):continue
             yaw=yaw_to(q,dest)
             if not grid.clear(q,yaw) or w.traffic.occupied(w,c,q,yaw,w.traffic.static(w),walkers=False):continue
             if not returning and len(self.exits(q,yaw))<2:continue
@@ -1152,7 +1185,7 @@ class RepairTransport:
         lead=self.members[0]
         n.update(activity=None,velocity=[0.,0.,0.],moving=False,stance='walk',target=None,weapon=None)
         if self.crew.job and n is lead:return False
-        if not self.crew.job:
+        if not self.crew.job or self.crew.job['phase']=='return':
             pedestrian_step(self.world,n,n['home'],dt,now,1.35,avoid_npcs=True)
             return True
         p=lead['position']
@@ -1185,6 +1218,12 @@ class RepairTransport:
             return
         if c.get('owner') is not None:return
         c['serviceState']='maintenance'
+        if c.get('contactVelocity'):
+            # Traffic owns this body until it has landed and stopped sliding.
+            # Plan again from its new position instead of snapping to a route.
+            self.phase='recovery';self.search=None;self.path=[]
+            self.seat_state()
+            return
         if self.phase=='recovery':
             if self.aboard():self.plan(now,True)
             else:
@@ -1222,8 +1261,8 @@ class RepairTransport:
             return
         if now<self.retry or now<self.scan_at:return
         self.scan_at=now+1.
-        targets=[t for t in self.crew.targets() if now>=self.crew.quiet.get(t['building'],0.) and
-                 now>=self.crew.retry.get(t['part']['id'],0.)]
+        self.crew.expire_retries(now)
+        targets=[t for t in self.crew.targets() if self.crew.ready(t,now)]
         if targets:
             players=list(self.world.players.values())
             target=min(targets,key=lambda t:(min((horizontal_distance(r['position'],t['part']) for r in players),default=0.)+
@@ -1270,6 +1309,26 @@ class RepairCrew:
         for part in (getattr(w.village,'construction',None) or {}).get('parts',()):
             if part.get('asset')=='construction-fence' and part.get('hp',100)<100:
                 yield {'source':'construction','part':part,'building':'construction:'+part['id']}
+        for job in w.crater_jobs():
+            # Use a circular work site. The normal part goal then approaches
+            # its rim, keeping the workers off the section being raised.
+            x,z=job['x'],job['z']
+            key='crater:'+str(job['id'])
+            part={'id':key,'bounds':[[x,w.terrain.height(x,z),z],[0.,.1,0.]],
+                  'craterRadius':job['radius'],'furniture':True}
+            yield {'source':'crater','part':part,'building':key,'job':job}
+
+    def expire_retries(self,now):
+        self.retry={key:due for key,due in self.retry.items() if due>now}
+        self.worker_retry={key:due for key,due in self.worker_retry.items() if due>now}
+        self.quiet={key:due for key,due in self.quiet.items() if due>now}
+
+    def ready(self,target,now):
+        if now<self.quiet.get(target['building'],0.) or now<self.retry.get(target['part']['id'],0.):return False
+        if target['source']!='crater':return True
+        # A player parked in the nearest hole must not monopolize the team.
+        job=target['job']
+        return now>=job['ready'] and self.world.crater_clear(job['id'])
 
     def target(self,j=None):
         j=self.job if j is None else j
@@ -1278,6 +1337,10 @@ class RepairCrew:
         if source=='village':part=self.world.village.structure.parts.get(j['part'])
         elif source=='street':part=self.world.street_furniture.get(j['part'])
         elif source=='construction':part=self.world.construction_fence(j['part'])
+        elif source=='crater':
+            # A more recent blast may have retired this site while driving.
+            live=next((site for site in self.world.crater_jobs() if site['id']==target['job']['id']),None)
+            return {**target,'job':live} if live else None
         if not part or part.get('hp',100)>=100:return None
         return {**target,'part':part}
 
@@ -1342,6 +1405,7 @@ class RepairCrew:
         # The six residents live in the west village. Distant lamps and the
         # workshop must remain eligible, with the same bounded A* node budget.
         options['max_distance']=max(MAX_DISTANCE,math.hypot(center[0]-p[0],center[2]-p[2])+3.)
+        if n.get('maintenanceRole'):options['people']=crew_detours(self.world,n)
         j.update(search=navigation_route(self.world,p,**options),search_at=now,path=[])
         return True
 
@@ -1420,8 +1484,8 @@ class RepairCrew:
         for target in self.targets():
             part=target['part']
             if target['source']!=previous['source']:continue
-            if target['source'] not in ('street','construction') and target['building']!=previous['building']:continue
-            if now<self.retry.get(part['id'],0.) or now<self.quiet.get(target['building'],0.):continue
+            if target['source'] not in ('street','construction','crater') and target['building']!=previous['building']:continue
+            if not self.ready(target,now):continue
             if now<self.worker_retry.get((part['id'],n['slot']),0.):continue
             if part.get('floorHeight') is not None and abs(part['floorHeight']-p[1])>.45:continue
             distance=horizontal_distance(p,part)
@@ -1456,9 +1520,7 @@ class RepairCrew:
         if now<self.next_scan:return
         self.next_scan=now+1.
         if not w.players:self.reason='idle';return
-        self.retry={key:due for key,due in self.retry.items() if due>now}
-        self.worker_retry={key:due for key,due in self.worker_retry.items() if due>now}
-        self.quiet={key:due for key,due in self.quiet.items() if due>now}
+        self.expire_retries(now)
         targets=list(self.targets());self.pending=len(targets);self.pending_at=now+1.
         workers=[n for n in w.village.npcs if self.available(n,now)]
         if not workers:self.reason='no-worker';return
@@ -1469,7 +1531,7 @@ class RepairCrew:
         choices=[]
         for target in targets:
             part=target['part']
-            if now<self.quiet.get(target['building'],0.) or now<self.retry.get(part['id'],0.):continue
+            if not self.ready(target,now):continue
             for n in workers:
                 if now<self.worker_retry.get((part['id'],n['slot']),0.):continue
                 distance=horizontal_distance(n['position'],part)
@@ -1491,6 +1553,7 @@ class RepairCrew:
         if target['source']=='service':return w.service_damage.repair_parts(target['service'],[part])
         if target['source']=='street':return w.repair_street_furniture(part['id'])
         if target['source']=='construction':return w.repair_construction_fence(part['id'])
+        if target['source']=='crater':return w.repair_crater(target['job']['id'])
         # The ordinary village shares the same safe-rebuild rule as manual R.
         from free_world import block_bounds
         boxes=[block_bounds(b) for b in w.blocks.values() if b.get('hp',100)>0]
@@ -1546,7 +1609,8 @@ class RepairCrew:
         if j['phase']=='return':self.cancel(now,False);return True
         target=self.target(j)
         if target is None:self.return_home(n,now);return True
-        if now<self.quiet.get(j['building'],0.):
+        if (now<self.quiet.get(j['building'],0.) or
+                target['source']=='crater' and (now<target['job']['ready'] or not w.crater_clear(target['job']['id']))):
             j['work']=0.
             if j['quiet_since'] is None:j['quiet_since']=now
             # Repeated gunfire in one large building must not hold the only

@@ -377,7 +377,7 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
 
     return speed,side,rate,delta
 
-def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.,surfaces=None):
+def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.,surfaces=None,crater=0.):
     """Advance power, tires and yaw once; caller sweeps the existing colliders."""
     if c.get('assetModel')=='construction-excavator':return tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade)
     top,launch,grip,red,idle,wheelbase=profile(c)
@@ -444,6 +444,7 @@ def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.,
         speed=approach(old,0.,(1.45+.003*v*v)*dt)
         # Engine braking and hill hold prevent a parked car rolling away.
         if abs(old)>.25 and old*gravity<0:speed=math.copysign(min(limit if old>0 else REVERSE*condition,abs(speed)+abs(gravity)*.45*dt),old)
+    if crater:speed=approach(speed,0.,crater*min(4.,v*.31)*dt)
     steer=approach(c.get('steer',0.),turn,(3.8 if abs(turn)>.01 else 5.2)*dt)
     steer_angle=steering_angle(steer,v,p)
     speed,side,yaw_rate,delta=tire_forces(c,old,speed,steer_angle,brake,handbrake,gas,dt,surface,grip,wheelbase,emergency,surfaces,requested_drive,held_spin)

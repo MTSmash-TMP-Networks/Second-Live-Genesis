@@ -343,14 +343,14 @@ export class FreeWeather{
      this.roadBins.get(key).push(r);
     }
   };
-  // Match the static planes in VillageRoads, including sidewalks above
+  // Match the surfaces in VillageRoads, including sidewalks above
   // asphalt. Only near-ground drops need to consult these short lists.
   for(const row of rows||[]){
    const {x,z,w,d,kind}=row;
    if(![x,z,w,d].every(Number.isFinite)||w<=0||d<=0)continue;
    const level=kind==='walk'?.075:kind==='street'?.014:kind==='path'?.009:kind==='crosswalk'?.0265:0;
    if(!level)continue;
-   const r={x0:x-w/2,x1:x+w/2,z0:z-d/2,z1:z+d/2,level};
+   const r={x0:x-w/2,x1:x+w/2,z0:z-d/2,z1:z+d/2,level,graded:kind==='street'||kind==='crosswalk'};
    add(r,r.x0,r.z0,r.x1,r.z1);
   }
   // Rural roads and trails follow the heightfield. Use the same centreline
@@ -370,11 +370,11 @@ export class FreeWeather{
  }
  roadHeight(x,z,ground=terrainHeight(this.terrain,x,z)){
   const rows=this.roadBins.get(Math.floor(x/8)*1024+Math.floor(z/8));
-  let h=0;
+  let h=-Infinity;
   if(rows)for(let i=0;i<rows.length;i++){
    const r=rows[i];
    if(r.level){
-    if(x>=r.x0&&x<=r.x1&&z>=r.z0&&z<=r.z1)h=Math.max(h,r.level);
+    if(x>=r.x0&&x<=r.x1&&z>=r.z0&&z<=r.z1)h=Math.max(h,r.level+(r.graded?ground:0));
    }else{
     const dx=x-r.x,dz=z-r.z,t=clamp((dx*r.dx+dz*r.dz)/r.ll);
     const d=(dx-t*r.dx)**2+(dz-t*r.dz)**2;
@@ -383,11 +383,11 @@ export class FreeWeather{
     h=Math.max(h,ground+(r.lane===0?.065:d<=r.lane?.085:.074)-taper);
    }
   }
-  return h;
+  return h===-Infinity?null:h;
  }
  surfaceHeight(x,z){
   const ground=terrainHeight(this.terrain,x,z);
-  return Math.max(ground,terrainWater(this.terrain,x,z)||ground,this.roadHeight(x,z,ground)||ground);
+  return Math.max(ground,terrainWater(this.terrain,x,z)||ground,this.roadHeight(x,z,ground)??ground);
  }
  resetSplashes(){
   this.splashes.visible=false;this.splashes.geometry.instanceCount=0;
@@ -415,7 +415,7 @@ export class FreeWeather{
   const dz=this.surfaceHeight(x,z+.08)-this.surfaceHeight(x,z-.08);
   if(Math.abs(dx)>.12||Math.abs(dz)>.12)return;
   const g=this.splashes.geometry,k=g.instanceCount++;
-  const wet=terrainWater(this.terrain,x,z)>0||this.roadHeight(x,z)>0;
+  const wet=terrainWater(this.terrain,x,z)>0||this.roadHeight(x,z)!==null;
   g.attributes.hit.setXYZW(k,x,y+.009,z,elapsed/(.28+.12*seed));
   g.attributes.surface.setXYZW(k,dx/.16,dz/.16,(wet?.118:.074)+.066*seed,seed);
  }
@@ -463,7 +463,7 @@ export class FreeWeather{
    if(cockpit&&y<player.y+1.95&&(x-player.x)**2+(z-player.z)**2<2.56)continue;
    if(y<.035&&!previous)continue;
    const land=terrainHeight(this.terrain,x,z);
-   const floor=Math.max(land,terrainWater(this.terrain,x,z)||land,y<land+.14?this.roadHeight(x,z,land)||land:land);
+   const floor=Math.max(land,terrainWater(this.terrain,x,z)||land,y<land+.14?this.roadHeight(x,z,land)??land:land);
    const gap=y-floor-.035;
    if(gap<0){
     // Crossing of the actual streak tip, not random marks near the player.

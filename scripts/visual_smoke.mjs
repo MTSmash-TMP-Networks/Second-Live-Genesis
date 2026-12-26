@@ -3093,3 +3093,53 @@ console.log('Fatal wound pools respect pose, surface, water, lifetime and the pr
  view.updateEarth([],{serial:3,marks:[],vertices:[]});assert.equal(blastMarks.mesh.visible,false);
 }
 console.log('Shared craters, grounded marks, stale packet rejection and terrain restoration verified');
+
+// Check every independent pavement layer. Include a junction, a tiled
+// country road, a trail and a late-loading village crossing.
+{
+ const scene=new THREE.Scene(),ground=new THREE.Mesh(new THREE.PlaneGeometry(300,300),new THREE.MeshStandardMaterial({map:new THREE.Texture()}));
+ const nature=new NatureSurface(scene,ground,{}),weather=new FreeWeather(scene,new THREE.Group(),r=>r.bounds,freeRay);
+ const cube=new THREE.BoxGeometry(),root=new THREE.Group(),roads=new VillageRoads(root,(r,p,s,m)=>{
+  const o=new THREE.Mesh(cube,m);o.position.set(...p);o.scale.set(...s);r.add(o);return o;
+ },{originalOnly:true});
+ const terrain={half:150,step:2,heights:Array(151*151).fill(0),lakes:[],version:1,
+  roads:[{id:'a',width:6,points:[[-42,0],[0,0]]},{id:'b',width:6,points:[[0,0],[64,0]]}],
+  roadJunctions:[[0,0]],paths:[[[0,-42],[0,-18]]]};
+ const plan=[{kind:'street',x:-65,z:-30,w:7,d:57},{kind:'crosswalk',x:-65,z:-28,w:7,d:3.1}];
+ const view=Object.assign(Object.create(FreeWorldView.prototype),{
+  weather,nature,blastMarks:new BlastMarks(scene),traffic:{},sunlight:{shadow:{}},
+  village:{roads,setTerrain(){},updateConstructionSurface(){}}
+ });
+ weather.setRoads(plan);view.setTerrain(terrain);
+ const cell=(x,z)=>(z+150)/2*151+(x+150)/2;
+ const sites=[[0,0],[16,0],[-64,-28],[0,-30]],packet={serial:1,
+  marks:sites.map(([x,z])=>[x,z,3.65,60,'asphalt']),vertices:sites.map(([x,z])=>[cell(x,z),0,-60])};
+ const buffers=nature.grades.map(g=>g.position),tiles=nature.details.children.slice();
+ view.updateEarth([],packet);
+ const checkNormals=()=>{
+  const reference=terrainGeometry(terrain);
+  const actual=nature.ground.geometry.attributes.normal.array,expected=reference.attributes.normal.array;
+  assert.ok(actual.every((v,i)=>Math.abs(v-expected[i])<1e-6),'Local grade normals match a full rebuild');
+  reference.dispose();
+ };
+ checkNormals();
+ assert.equal(terrain.blastVertices,packet.vertices);
+ assert.ok(Math.abs(weather.surfaceHeight(16,0)+.515)<1e-6);
+ assert.ok(Math.abs(weather.surfaceHeight(-64,-28)+.5735)<1e-6);
+ const markY=view.blastMarks.points.getY(60),roadY=weather.surfaceHeight(0,0);
+ assert.ok(markY>roadY&&markY<roadY+.13,'Scorch clears the folded junction and stays inside the crater');
+ roads.set(plan);
+ const low=g=>{let y=Infinity;for(let i=0;i<g.position.count;i++)y=Math.min(y,g.position.getY(i));return y;};
+ for(const grade of nature.grades)assert.ok(low(grade)<-.34,'No trail, shoulder, marking or asphalt bridges the dip');
+ assert.ok(low(roads.grades[0])<-.58&&low(roads.grades[1])<-.53,'Road and crossing load at the current depth');
+ const versions=nature.grades.map(g=>g.position.version);
+ view.updateEarth([],packet);assert.deepEqual(nature.grades.map(g=>g.position.version),versions);
+ view.updateEarth([],{serial:2,marks:[],vertices:[]});
+ checkNormals();
+ for(const grade of [...nature.grades,...roads.grades])assert.ok(low(grade)>.01,'Backfilling restores every overlay');
+ assert.equal(weather.surfaceHeight(16,0),.085);assert.equal(view.blastMarks.mesh.visible,false);
+ assert.ok(buffers.every((b,i)=>b===nature.grades[i].position)&&tiles.every((m,i)=>m===nature.details.children[i]));
+ view.updateEarth([],{...packet,serial:3});assert.ok(low(roads.grades[0])<-.58);
+ roads.clear();nature.clear();assert.equal(nature.grades.length+roads.grades.length,0);
+}
+console.log('Village crossings, road paint, shoulders, junctions and trails follow crater deformation and backfill');

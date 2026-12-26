@@ -2,7 +2,7 @@
 import math
 from typing import NamedTuple
 
-from free_traffic import car_bounds, nearby_collision_volume, vehicle_ray, vehicle_zone
+from free_traffic import car_bounds, nearby_collision_volume, vehicle_ray
 from village_structure import prism_ray
 from world_capture import CaptureError
 
@@ -529,7 +529,7 @@ def _blast(world, player, owner, point, origin, ray, surface, now):
         result = exposed(dest,vehicle)
         if result:
             if car:
-                world.traffic.hurt(vehicle,vehicle_zone(vehicle,point),result[0],now)
+                world.traffic.blast_car(vehicle,point,ray,result[0],1.-result[2]/RADIUS,now)
             else:
                 world.service_damage.hit_vehicle(vehicle,result[0],now,list(point))
     hospital=[c.entity for c,*_ in hits if c.kind=='service' and c.detail is world.medical]

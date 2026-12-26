@@ -8,6 +8,24 @@ function near(a,b,path=''){
  else if(a&&typeof a==='object'){for(const k of Object.keys(a))near(a[k],b[k],path+'.'+k);}
  else assert.equal(a,b,path);
 }
+if(process.argv.includes('--craters')){
+ const [doc,samples]=JSON.parse(readFileSync(0,'utf8'));
+ const {terrainHeight}=await import(new URL('./world_collision_math.js',modulePath));
+ const env={terrain:(x,z)=>terrainHeight(doc,x,z),surfaces:new PredictionSurfaces(doc)};
+ // Prediction uses narrower collision sweeps (.20 m vs .28 m on the host).
+ // Suspension integration should nevertheless agree within millimetres.
+ const tolerance={position:.006,speed:1e-8,pitch:.005,roll:.005,wheelTravel:.008};
+ for(const [seed,expected] of samples){
+  const p=new LocalVehiclePrediction();p.push(seed,1000);
+  const pose=p.frame(1050,env);assert.ok(!p.blocked);
+  for(const [key,limit] of Object.entries(tolerance)){
+   const actual=[pose[key]].flat(),host=[expected[key]].flat();
+   assert.equal(actual.length,host.length);
+   assert.ok(actual.every((v,i)=>Math.abs(v-host[i])<limit),key+' diverged while crossing crater at '+seed.time);
+  }
+ }
+ console.log('Crater replay passed',samples.length,'driver packets');
+}
 const fixture=process.argv.includes('--parity')?JSON.parse(readFileSync(0,'utf8')):null;
 if(fixture){
  for(const row of fixture.drive){const c=structuredClone(row.state);const result=predictionDriveStep(c,...row.args,row.profile,row.handling,row.options);near(result,row.result,row.name+'.drive');near(row.expected,c,row.name+'.state');}

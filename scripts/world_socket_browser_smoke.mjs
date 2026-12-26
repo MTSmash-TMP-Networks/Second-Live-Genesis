@@ -32,7 +32,7 @@ export async function createHarness(config){
  };
  const freeState={lease:config.lease,life:config.life,vehicle:null,vehicleRole:null,seat:null,revision:-1,blocks:[],scenery:[],peers:[],vehicles:[],lastOK:performance.now(),editing:false};
  const player={x:config.position[0],y:config.position[1],z:config.position[2],yaw:0,pitch:0,vy:0,stance:'walk',eyeHeight:1.65};
- const freeView={traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth:noop,syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
+ const freeView={traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
  const document={hidden:false,hasFocus:()=>true,body:{classList:{toggle:noop}}},canPlay=()=>true,lobbyTransition=false,studioOpen=false,equipped=null,scopeZoom=false,worldPreparation=null;
  const FREE_LAYOUT={pollMilliseconds:250,leaseSeconds:20},freeTextureHeaders=()=>({'X-SecondLive-Token':config.token}),freeObstacles=s=>s.obstacles||[],rebuildFreeObstacles=s=>{s.obstacles=[];};
  let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0;
@@ -47,7 +47,7 @@ export async function createHarness(config){
    const snapshot=await freeRequest({action:'observe',lease:config.lease,life:freeState.life,revision:freeState.revision});
    applyFreeSnapshot(freeState,snapshot,reset,true);
    if(reset)remote.length=0;
-   return {ground:snapshot.groundBlasts,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
+   return {ground:freeView.ground,bodies:freeState.corpses,life:freeState.life,hp:freeState.hp,localImpact:freeView.localImpact,
     ack:freeState.hitAck,position:[player.x,player.y,player.z],remote};
   },
   async fireAt(weapon,position){
@@ -127,7 +127,7 @@ try{
   globalThis.fixtureInput={action:'update',lease:config.lease,position:config.position,yaw:0,life:config.life,stance:'walk',weapon:'pistol',view:'normal',revision:-1,sceneEpoch:-1};
   globalThis.fixtureUpdate=async()=>{
    const value=await transport.request(globalThis.fixtureInput,globalThis.fixtureHeaders);
-   const sparse=['terrain','terrainVisual','sceneCollision','streetObjects','serviceStation','hospital','impacts','scenery','villageRoads','blocks'];
+   const sparse=['terrain','terrainVisual','groundBlasts','sceneCollision','streetObjects','serviceStation','hospital','impacts','scenery','villageRoads','blocks'];
    const retained=Object.fromEntries(Object.entries(globalThis.fixtureSnapshot||{}).filter(([key])=>sparse.includes(key)));
    globalThis.fixtureIncoming=value;globalThis.fixtureSnapshot={...retained,...value};
    Object.assign(globalThis.fixtureInput,{position:value.position,yaw:value.yaw,life:value.life,revision:value.revision,sceneEpoch:value.sceneEpoch});
@@ -349,6 +349,19 @@ try{
  assert.equal(respawn.life,before.life+1);assert.equal(respawn.hp,100);
  assert.equal(respawn.ack,0);assert.equal(respawn.localImpact,null);
  console.log('Two-client combat: confirmed displacement, movement ACK, timed rocket, shared body and clean respawn passed.');
+ const roadSite=await command('road_impact');
+ assert.equal(roadSite.height,-.60);
+ const [hole,otherHole]=await observeBoth(false);
+ assert.deepEqual(hole.ground,otherHole.ground);
+ assert.equal(hole.ground.marks.at(-1)[4],'asphalt');
+ assert.equal(hole.ground.vertices.find(([i])=>i===128*151+75)[2],-60);
+ assert.equal((await command('road_repair',{site:roadSite.id})).height,0);
+ const [fixed,otherFixed]=await observeBoth(false);
+ assert.deepEqual(fixed.ground,otherFixed.ground);
+ assert.ok(fixed.ground.serial>hole.ground.serial);
+ assert.deepEqual(fixed.ground.vertices,shooter.ground.vertices,'restore asphalt without touching the grass crater');
+ assert.deepEqual(fixed.ground.marks,shooter.ground.marks);
+ console.log('Both clients received the asphalt crater and selective repair over the original sockets.');
  for(const walker of walkers)await walker.page.evaluate(()=>globalThis.walkHarness.close());
  await peerContext.close();await command('walk_peer_stop');
  console.log('Two-client walking: normal 3.4 m/s motion, delayed 400 ms observe replies, zero false corrections or disconnects and no lost local progress passed.');
