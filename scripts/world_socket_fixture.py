@@ -241,6 +241,28 @@ def main():
                                 world.players[key].update(position=start,yaw=0.,move_at=world.clock())
                             value={'sofa':sofa['id'],'tv':tv['id'],
                                    'screen':[b[0]+s[0]/2,b[1]+s[1]*.74,b[2]+s[2]/2]}
+                    elif op == 'resident_sofa':
+                        # Keep the existing browser clients. Move one actor to
+                        # the exit just vacated by player 0, then use the real
+                        # resident arrival code, shared reservation and screen.
+                        from house_routines import Resident
+                        with world.lock:
+                            village=world.village
+                            actor=next(n for n in village.npcs if n['slot']==-100)
+                            approach=world.players[player]['position'][:]
+                            world.players[player]['position']=position[:]
+                            actor['position']=approach
+                            trip=Resident(world,actor,village.structure.rows[sofa['building']],
+                                          {sofa['id']:[approach]},0)
+                            trip.destination=sofa['id']
+                            trip.job=('evening',0)
+                            trip.arrive(actor,world.clock())
+                            assert actor['activity']=='watchingTV'
+                            value={'slot':actor['slot']}
+                    elif op == 'resident_leave':
+                        with world.lock:
+                            trip.interrupt(actor,world.clock())
+                            value={}
                     elif op == 'road_impact':
                         with world.lock:
                             world.blast_ground([0.,world.terrain.height(0.,106.),106.])

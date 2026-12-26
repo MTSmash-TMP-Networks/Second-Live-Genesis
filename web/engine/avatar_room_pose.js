@@ -436,6 +436,15 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
    if(weapon!=='pistol'){remember(root,u.arms[0]);remember(root,u.elbows[0]);u.arms[0].rotation.x=.20;u.elbows[0].rotation.x=.95;}
   }
  }
+ // During a short transfer blend against this frame's gait sample. The
+ // source rig is restored before the next solve, including on a worker.
+ if(pose?.blend!=null){
+  for(const [bone,base] of u.roomPoseSaved||[]){
+   bone.position.lerp(base.position,1-pose.blend);
+   bone.quaternion.slerp(base.quaternion,1-pose.blend);
+  }
+  if(pose.kind==='lie')(r?.pivot||u.body).position.y+=Math.sin(Math.PI*pose.blend)*.18;
+ }
  root.updateWorldMatrix(true,true);
 }
 // Local, reversible game-pose overlay. No new animation assets or blood effects.
@@ -667,10 +676,95 @@ export function applyVillageStaffUniform(root,role){
  }
  return u.staffApronRealistic;
 }
+const homeActivities=new Set(['sleeping','relaxing','watchingTV','eating','cooking']);
+export function homeActivity(activity){return homeActivities.has(activity);}
+function mealLift(phase){
+ const t=phase%3.6;
+ return THREE.MathUtils.smoothstep(t,.45,1.35)*(1-THREE.MathUtils.smoothstep(t,1.72,2.52));
+}
+function spoonAxis(cooking,lift,side){
+ if(cooking)return new THREE.Vector3(.06,-1,-.73).normalize();
+ const start=side>0?new THREE.Vector3(-.49,-.40,-.94):new THREE.Vector3(-.16,-.84,-.94);
+ return start.lerp(new THREE.Vector3(-.49*side,.25,.78),lift).normalize();
+}
+// The native and worker rigs share the same wrist goal. The shoulder
+// lengths bound the reach for shorter residents at a fixed-height table.
+function homeGesture(root,activity,phase,seat){
+ const u=root.userData,rig=roomRig(root),head=rig?.Head||u.head;
+ const breath=Math.sin(phase*1.35);
+ if(activity==='sleeping'){
+  avatarBoneOffset(root,rig?.Spine1,X,breath*.009);
+  avatarBoneOffset(root,head,Z,.14+.03*Math.sin(phase*.38));
+  return;
+ }
+ if(activity==='watchingTV'||activity==='relaxing'){
+  const watching=activity==='watchingTV';
+  avatarBoneOffset(root,rig?.Spine1,X,(watching?0:.05)+.012*breath);
+  avatarBoneOffset(root,head,Y,(watching?.044:.16)*Math.sin(phase*.72));
+  avatarBoneOffset(root,head,X,(watching?-.065:-.11)+.017*breath);
+  return;
+ }
+ const cooking=activity==='cooking',lift=cooking?0:mealLift(phase);
+ avatarBoneOffset(root,rig?.Spine1,X,cooking?-.22:seat?-.16+.09*lift:-.51+.44*lift);
+ avatarBoneOffset(root,head,X,-.32+.17*lift);
+ if(!head)return;
+ // At the stove the pan is on the right, the serving plate on
+ // the left. At the table each diner uses the plate on their right.
+ const side=cooking||seat?1:-1;
+ const bowl=cooking?new THREE.Vector3(.255+.043*Math.cos(phase*4),1.074,-.615+.039*Math.sin(phase*4)):
+  new THREE.Vector3(seat?.22:-.26,seat?.93:1.,seat?-.61:-.66).lerp(point(root,head).add(new THREE.Vector3(.012*side,-.015,-.123)),lift);
+ bowl.y+=.078*Math.sin(Math.PI*lift);
+ const grip=bowl.addScaledVector(spoonAxis(cooking,lift,side),-.15);
+ posePropPalm(root,rig,side>0?'Right':'Left',grip,new THREE.Vector3(-.18*side,.15,-1).normalize(),new THREE.Vector3(-side,-.24,.14).normalize(),.75);
+}
+let spoonGeometry;
+function makeSpoon(){
+ if(!spoonGeometry){
+  // Shape the handle and shallow bowl in one tiny, shared mesh.
+  const geo=new THREE.SphereGeometry(1,12,24),p=geo.attributes.position;
+  for(let i=0;i<p.count;i++){
+   const t=(p.getY(i)+1)*.5,bowl=THREE.MathUtils.smoothstep(t,.68,.86);
+   const x=p.getX(i),y=p.getZ(i);
+   p.setXYZ(i,x*(.006+bowl*.044),-y*.003+.012*bowl*x*x,-.05+t*.232);
+  }
+  geo.computeVertexNormals();spoonGeometry=geo;
+ }
+ const m=new THREE.Mesh(spoonGeometry,new THREE.MeshStandardMaterial({color:0xe7eaf0,metalness:.45,roughness:.27}));
+ m.name='Dining spoon';m.raycast=()=>{};return m;
+}
+// Mesh and face morphs belong to the visible actor, never the pose worker.
+export function syncHomeDetails(root,activity,seat=null){
+ const u=root.userData,r=u.realistic,sleep=activity==='sleeping',eating=activity==='eating',cooking=activity==='cooking';
+ const phase=u.villageActivityPhase||0,lift=eating?mealLift(phase):0;
+ if(r&&(sleep||eating||u.homeFace)){
+  for(const m of r.morphMeshes||[]){
+   const d=m.morphTargetDictionary;
+   for(const k of ['eyeBlinkLeft','eyeBlinkRight','jawOpen'])if(d?.[k]!=null)
+    m.morphTargetInfluences[d[k]]=k==='jawOpen'?lift*.29:Number(sleep);
+  }
+  u.homeFace=sleep||eating;
+ }
+ if(u.spoon)u.spoon.visible=false;
+ if(!(eating||cooking)||u.originalOnly&&!r)return;
+ const side=cooking||seat?1:-1,rig=roomRig(root),wrist=side>0?rig?.RightHand:rig?.LeftHand,elbow=u.elbows?.[side>0?1:0];
+ if(!wrist&&!elbow)return;
+ const hand=wrist?point(root,wrist):root.worldToLocal(elbow.localToWorld(new THREE.Vector3(0,-.32,0)));
+ const knuckle=side>0?rig?.RightHandMiddle1:rig?.LeftHandMiddle1;
+ if(wrist&&knuckle)hand.lerp(point(root,knuckle),.65);
+ if(!u.spoon){u.spoon=makeSpoon();root.add(u.spoon);}
+ u.spoon.visible=true;u.spoon.position.copy(hand);
+ u.spoon.quaternion.setFromUnitVectors(Z,spoonAxis(cooking,lift,side));
+}
 // Subtle idle activity overlays while a village visitor is stopped near a
 // fixture. No root translation or locomotion phase reset.
-export function applyVillageActivity(root,activity,moving,dt){
+export function applyVillageActivity(root,activity,moving,dt,seat=null){
  const u=root.userData;if(!u.villageNpc)return;
+ if(!moving&&homeActivity(activity)){
+  u.villageActivityWeight=0;
+  u.villageActivityPhase=(u.villageActivityPhase||0)+Math.max(0,Math.min(.25,dt));
+  homeGesture(root,activity,u.villageActivityPhase,seat);
+  root.updateWorldMatrix(true,true);return;
+ }
  const staff=activity==='checkout'||activity==='barista';
  const work=activity==='repair';
  const active=!moving&&(['visit','browse','cafe','talk','purchase'].includes(activity)||staff||work);

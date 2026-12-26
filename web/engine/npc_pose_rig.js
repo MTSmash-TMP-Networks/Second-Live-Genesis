@@ -73,7 +73,7 @@ export function solveNpcPoseProxy(proxy,job,channels,pose,state,walkDuration){
   if(overlay.swing)applyMeleePose(root,overlay.swing,overlay.rightPunch);
   if(overlay.seat||overlay.weapon)applyRoomAvatarPose(root,overlay.seat,overlay.seat?null:overlay.weapon,overlay.lookYaw||0);
   applyVillageNpcReaction(root,overlay.reaction||{});
-  if(overlay.doActivity)applyVillageActivity(root,overlay.activity,overlay.moving,overlay.dt);
+  if(overlay.doActivity)applyVillageActivity(root,overlay.activity,overlay.moving,overlay.dt,overlay.seat);
   if(overlay.weapon&&overlay.grips){
    const holder=new THREE.Object3D();root.add(holder);
    const fit=overlay.fit,entry={holder,grips:{right:new THREE.Vector3(...overlay.grips.right),left:overlay.grips.left?new THREE.Vector3(...overlay.grips.left):null},

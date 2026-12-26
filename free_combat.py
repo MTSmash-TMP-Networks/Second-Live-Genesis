@@ -219,6 +219,17 @@ def melee_pose(row, now):
     return {'melee': attack, 'meleeAge': age, 'meleeSeq': row['meleeSeq']}
 
 
+def _actor_center(actor,standing_height):
+    """Aim at the occupied part of a cushion or mattress, not above it."""
+    x,y,z=actor['position']
+    seat=actor.get('seat')
+    if isinstance(seat,dict) and seat.get('kind')=='lie':
+        return [x-.48*math.sin(seat['yaw']),y+.94,z]
+    if isinstance(seat,dict) and seat.get('kind')=='sit':
+        return [x,y+seat['hip']+.38,z]
+    return [x,y+standing_height,z]
+
+
 def melee_direction(world, row, origin, facing, reach):
     """Aim a narrow forward swing at one nearby torso. The subsequent
     authoritative scene ray still has to clear every intervening obstacle.
@@ -232,7 +243,8 @@ def melee_direction(world, row, origin, facing, reach):
         if abs(row['position'][1]-y) > .65:
             continue
         height = min(origin[1]-row['position'][1], .85 if actor.get('stance') == 'crouch' else 1.28)
-        delta = (x-origin[0], y+height-origin[1], z-origin[2])
+        center = _actor_center(actor,height)
+        delta = (center[0]-origin[0], center[1]-origin[1], center[2]-origin[2])
         distance = math.hypot(*delta)
         if not .01 < distance <= reach+.24:
             continue
@@ -430,7 +442,7 @@ def fire_reaches(fire,position):
     return (-.65 if fire.ground else -1.60)<=dy<=(1.15 if fire.ground else .85)
 
 
-def fire_exposed(world,fire,position,solids=None):
+def fire_exposed(world,fire,position,solids=None,*,seat=None):
     """Short ray from the pedestrian towards the flame, ending at its face."""
     x,y,z=position
     source=(x,y+.55,z)
@@ -441,7 +453,9 @@ def fire_exposed(world,fire,position,solids=None):
     lo=[a+min(0.,d) for a,d in zip(source,delta)]
     if solids is None:solids=world.collision_solids()
     limit=distance-.02
-    return not any(prism_ray(source,ray,p,limit)<limit
+    # A seated contact starts inside the furniture's broad collision box.
+    # Only skip that support. All other walls and props still block heat.
+    return not any((not seat or p.get('id')!=seat.get('id')) and prism_ray(source,ray,p,limit)<limit
                    for p in nearby_collision_volume(solids,lo,list(map(abs,delta)),.001))
 
 
@@ -473,10 +487,18 @@ def tick_fires(world,now):
         for actor in actors:
             if _protected(actor,now):continue
             p=actor['position']
+            seat=actor.get('seat')
+            if not isinstance(seat,dict):seat=None
             for f in fires:
+                if seat and seat.get('kind')=='lie':
+                    # The network anchor is the pillow. Flames at the other
+                    # end of a mattress can also reach the sleeper.
+                    x,y,z=actor['position']
+                    feet=x-1.30*math.sin(seat['yaw'])
+                    p=[min(max(x,feet),max(min(x,feet),f.x)),y,z]
                 dx,dz=p[0]-f.x,p[2]-f.z
                 if (dx*dx+dz*dz<=f.radius*f.radius and fire_reaches(f,p)
-                        and fire_exposed(world,f,p)):
+                        and fire_exposed(world,f,p,seat=seat)):
                     _burn(world,actor,now,npc)
                     break
 
@@ -654,8 +676,7 @@ def _blast(world, player, owner, point, origin, ray, surface, now):
         for actor in actors:
             if actor['hp'] <= 0 or actor.get('vehicle') or actor.get('medicalInCar') or now < actor.get('shield',0.):
                 continue
-            x,y,z = actor['position']
-            result = exposed([x,y+(.7 if actor.get('stance')=='crouch' else 1.),z])
+            result = exposed(_actor_center(actor,.7 if actor.get('stance')=='crouch' else 1.))
             if not result:
                 continue
             damage, direction, distance = result

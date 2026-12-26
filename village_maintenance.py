@@ -1474,7 +1474,7 @@ class RepairCrew:
         return (n.get('hp',0)>0 and not any(n.get(k) for k in
                 ('staffRole','hospitalRole','driverCar','eventRole','medicalState','medicalInCar',
                  'target','weapon','vehicle','seat','injured_legs')) and
-                n.get('vehicleDownAt') is None and now>=n.get('stagger_until',0.) and
+                not n.get('homeRoutine') and n.get('vehicleDownAt') is None and now>=n.get('stagger_until',0.) and
                 now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now)
 
     def worker(self):

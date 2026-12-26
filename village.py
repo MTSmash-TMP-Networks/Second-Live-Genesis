@@ -254,6 +254,7 @@ class Village:
                         self.regrow_at[key]=due
         self.structure=VillageStructure(path,self.rows.values(),blocks)
         self.door_revision=0;self.door_hold={}
+        self.residents={}
         self.npcs=[]
         for i,(side,z) in enumerate(NPC_PATROL_SEEDS):
             lane=NPC_SIDEWALKS[side];x=lane['x']
@@ -801,6 +802,7 @@ class Village:
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole'),
                  **melee_pose(r,server_time),**hit_fields(r,server_time),'wounds':list(r.get('wounds',[])),
+                 **({'seat':r['seat']} if r.get('seat') else {}),
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
@@ -856,6 +858,10 @@ class Village:
     def damage_npc(self,npc,player,damage,now,zone='torso',*,weapon=None,direction=None):
         # Gameplay-only damage states and animation triggers.
         if npc['hp']<=0:return False
+        world=getattr(getattr(self,'event',None),'world',None)
+        resident=self.residents.get(npc['slot'])
+        if resident and resident.state:resident.interrupt(npc,now)
+        elif world is not None and npc.get('seat'):world.stand_resident(npc,now,forced=True)
         npc['hit_seq']+=1;npc['hit_zone']=zone;npc['hit_at']=now
         unarmed=weapon in MELEE
         critical=zone=='head' and not unarmed and weapon!='shotgun'
@@ -863,7 +869,6 @@ class Village:
         if not unarmed and zone in ('left-leg','right-leg') and zone not in npc['injured_legs']:
             npc['injured_legs'].append(zone)
         if weapon!='fire':npc['stagger_until']=now+(.43 if weapon=='kick' else .24)
-        world=getattr(getattr(self,'event',None),'world',None)
         apply_impact(world,npc,weapon,direction,damage,now)
         if not npc['hp']:
             npc.update(target=None,weapon=None,respawn=now+15,dead_at=now,shot=None,velocity=[0.,0.,0.],moving=False)
@@ -916,22 +921,27 @@ class Village:
         world=getattr(getattr(self,'event',None),'world',None)
         showers=max(self.weather.get('rain',0.),self.weather.get('snow',0.))
         evading=set()
+        hours=(world.day.wall()+world.day.offset)*24/self.day_seconds if self.residents else 0.
         if world is not None:
             # At most two new expensive avoidance plans per fixed NPC step;
             # existing movement, perception and contacts are never skipped.
             world.traffic._evadePlanBudget=2
             corridors=world.traffic.moving_vehicle_corridors()
             for n in self.npcs:
+                if n.get('seat'):continue
                 if (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
                     evading.add(n['slot'])
                 elif getattr(world,'blast_fires',None) and fire_step(world,n,now,dt) is not None:
                     evading.add(n['slot'])
+                if n['slot'] in evading:
+                    resident=self.residents.get(n['slot'])
+                    if resident and resident.state:resident.interrupt(n,now)
         # Audit all live pedestrians, even stationary staff, patients and
         # encounter NPCs whose behaviour bypasses the normal patrol step.
         # Stagger the check across fixed ticks to bound server load.
         if world is not None:
             eligible=[n for n in self.npcs
-                      if n['slot'] not in evading and n['hp']>0 and not n.get('medicalInCar')
+                      if n['slot'] not in evading and n['hp']>0 and not n.get('medicalInCar') and not n.get('seat')
                       and n.get('vehicleDownAt') is None and now>=n.get('navAuditAt',-math.inf)]
             # Oldest due first: do not let an entire crowd run expensive
             # wall recovery in one authoritative tick. Deferred NPCs keep
@@ -1013,7 +1023,8 @@ class Village:
                 if (leader and age<2.6) or (not leader and age>=2.6):npc['dialogue']=npc.get('socialLine')
                 continue
             near=any(math.hypot(r['position'][0]-home[0],r['position'][2]-home[2])<38 for r in players.values())
-            if not near:
+            resident=self.residents.get(npc['slot'])
+            if not near and not resident:
                 npc.update(target=None,weapon=None,stance='walk');continue
             target=players.get(npc['target'])
             unarmed=npc.get('retaliateUntil') is not None
@@ -1024,14 +1035,16 @@ class Village:
             visiting=False
             if not target:
                 npc.update(target=None,weapon=None,stance='walk')
-                if npc['visit_index']<0:
+                if resident:
+                    if resident.step(npc,now,dt,hours,near,showers) or not near:continue
+                elif npc['visit_index']<0:
                     urgency=showers*(1.3+.25*(abs(npc['slot'])%5)) if showers and not self.sheltered(p) else 0.
                     npc['visit_elapsed']+=dt*(1+urgency)
                 # The visit timers already differ per pedestrian. Prepare
                 # each route shortly before it is needed instead of solving
                 # all six interiors in the driver's first village frame.
                 path=None
-                if npc['visit_index']>=0 or npc['visit_elapsed']+3.>=npc['visit_after']:
+                if not resident and (npc['visit_index']>=0 or npc['visit_elapsed']+3.>=npc['visit_after']):
                     building,path=self.visit_route(npc)
                     if path and npc['visit_index']<0 and npc['visit_elapsed']>=npc['visit_after']:
                         npc.update(visit_index=0,visit_wait=0.)

@@ -10,6 +10,7 @@ from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
 from village_event import VillageEvent
+from house_routines import residents
 from village_structure import door_part, prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
 from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, HospitalSolidIndex, nearby_solids, nearby_collision_volume, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
@@ -153,7 +154,9 @@ def shot_boundary(origin,direction,limit):
 def npc_game_hit(origin,direction,npc,limit):
     """Arcade hit volumes, aligned to the avatar's facing direction.
     These are fictional animation triggers, not anatomical or physical models."""
-    x,y,z=npc['position'];c=math.cos(npc['yaw']);s=math.sin(npc['yaw'])
+    seat=npc.get('seat')
+    yaw=seat['yaw'] if seat else npc['yaw']
+    x,y,z=npc['position'];c=math.cos(yaw);s=math.sin(yaw)
     ox,oy,oz=origin[0]-x,origin[1]-y,origin[2]-z
     local=[c*ox-s*oz,oy,s*ox+c*oz]
     ray=[c*direction[0]-s*direction[2],direction[1],s*direction[0]+c*direction[2]]
@@ -163,11 +166,24 @@ def npc_game_hit(origin,direction,npc,limit):
         low_z=0. if side>0 else -1.8
         t=ray_box(local,ray,[-.32,.015,low_z],[.64,.52,1.8],limit)
         return t,'torso' if math.isfinite(t) else None
-    # All village figures use the same medium-size 1.77 m avatar profile.
-    zones=(('head',[-.17,1.52,-.17],[.34,.30,.34]),
-           ('torso',[-.30,.85,-.22],[.60,.67,.44]),
-           ('left-leg',[-.25,0.,-.18],[.25,.85,.36]),
-           ('right-leg',[0.,0.,-.18],[.25,.85,.36]))
+    # Local -Z points towards the feet on a bed or the knees on a chair.
+    # Keep hits on a reclining resident below the empty air over the pillow.
+    if seat and seat['kind']=='lie':
+        zones=(('head',[-.17,.65,-.18],[.34,.34,.36]),
+               ('torso',[-.30,.61,-.77],[.60,.36,.59]),
+               ('left-leg',[-.25,.61,-1.47],[.25,.42,.70]),
+               ('right-leg',[0.,.61,-1.47],[.25,.42,.70]))
+    elif seat:
+        hip=seat['hip']
+        zones=(('head',[-.17,hip+.55,-.17],[.34,.33,.34]),
+               ('torso',[-.30,hip-.08,-.22],[.60,.63,.44]),
+               ('left-leg',[-.25,0.,-.57],[.25,hip,.36]),
+               ('right-leg',[0.,0.,-.57],[.25,hip,.36]))
+    else:
+        zones=(('head',[-.17,1.52,-.17],[.34,.30,.34]),
+               ('torso',[-.30,.85,-.22],[.60,.67,.44]),
+               ('left-leg',[-.25,0.,-.18],[.25,.85,.36]),
+               ('right-leg',[0.,0.,-.18],[.25,.85,.36]))
     nearest,zone=math.inf,None
     for name,bounds,size in zones:
         t=ray_box(local,ray,bounds,size,limit)
@@ -374,6 +390,8 @@ class FreeWorld:
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self.village.event=VillageEvent(self)
+        self.village.residents=residents(self)
+        self.village.day_seconds=L['daySeconds']
         self.medical.install_interior_staff(self.clock())
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
         self._scene_slots=None
@@ -1524,6 +1542,10 @@ class FreeWorld:
                for o in nearby_collision_volume(solids,*box,.001)):return False
         for other in (*self.players.values(),*self.village.npcs):
             if other is row or other.get('hp',100)<=0 or other.get('medicalInCar'):continue
+            # A seat path is sampled every 10 cm. Skip other storeys and
+            # distant actors before building a box for each sample.
+            x,y,z=other['position']
+            if abs(position[2]-z)>.50 or abs(position[1]-y)>1.60 or abs(position[0]-x)>1.81:continue
             b,s=self.body_box(other['position'])
             seat=other.get('seat')
             if seat and seat.get('kind')=='lie':
@@ -1549,8 +1571,10 @@ class FreeWorld:
         old=row['position'];b,s=part['bounds']
         need(distance_to_box([old[0],old[1]+1.4,old[2]],b,s)<=2.5 and abs(old[1]-b[1])<=.22,
              'Platz außer Reichweite',409)
-        # A player requests the furniture, never a trusted pose or slot.
-        used={p['seat'].get('slot',0) for p in self.players.values() if p.get('seat') and p['seat']['id']==key}
+        # A reservation exists only as long as a live occupant holds the
+        # seat. Players and residents claim a free slot under the same lock.
+        used={p['seat'].get('slot',0) for p in (*self.players.values(),*self.village.npcs)
+              if p.get('seat') and p.get('hp',100)>0 and p['seat']['id']==key}
         first=chair_pose(part)
         choices=[(first if not i else chair_pose(part,i)) for i in range(first['capacity']) if i not in used]
         need(choices,'Platz ist besetzt',409)
@@ -1566,25 +1590,75 @@ class FreeWorld:
                        yaw=seat['yaw'],stance='walk',weapon=None,move_at=now)
             return 'Hinlegen' if seat['kind']=='lie' else 'Hinsetzen'
         raise CaptureError('Platz nicht frei erreichbar',409)
-    def stand(self,row,now,forced=False):
+    @staticmethod
+    def reset_resident_motion(npc):
+        # Do not let an old navigation path or network trail move a sitter
+        # back to the aisle, or a newly standing pedestrian to the cushion.
+        npc.update(velocity=[0.,0.,0.],moving=False,trail=[],motionReset=npc.get('motionReset',0)+1,
+                   navBlocked=0.,navFailures=0)
+        for field in ('navPlan','navRetry','_recoverySearch','_recoveryCursor','_standRetry','_standCursor'):
+            npc.pop(field,None)
+    def seat_resident(self,npc,part,now):
+        if (npc.get('seat') or npc['hp']<=0 or npc.get('vehicle') or npc.get('medicalInCar')
+                or npc.get('vehicleDownAt') is not None or npc.get('target') or npc.get('weapon')):
+            return False
+        # Save only a walkable approach, never an overlapping stair, a
+        # newly closed door or a point now occupied by the player.
+        x,y,z=npc['position']
+        if (abs(self.village.walk_height(x,z,y)-y)>.005 or
+                not self.seat_space_clear(npc,npc['position'])):return False
+        try:self.sit(npc,{'id':part['id']},now)
+        except CaptureError:return False
+        npc['navSafe']=npc['seat_return']['position'][:]
+        self.reset_resident_motion(npc)
+        return True
+    def stand_resident(self,npc,now,forced=False,*,departure=None):
+        if not npc.get('seat'):return True
+        if not forced and now<npc.get('_standRetry',0.):return False
+        try:self.stand(npc,now,forced,resident=True,departure=departure)
+        except CaptureError:
+            npc['_standRetry']=now+.25
+            return False
+        self.reset_resident_motion(npc)
+        npc['activity']=None
+        npc['navAuditAt']=now
+        return True
+    def stand(self,row,now,forced=False,*,resident=False,departure=None):
         seat=row.get('seat')
         need(seat is not None,'Du stehst bereits',409)
         x,y,z=seat['position'];origin=row['position'];key=seat['id']
         back=row.get('seat_return') or {}
         def candidates():
             if back.get('position'):yield back['position']
-            for radius in (.65,.85,1.1,1.4,1.8,2.1):
-                for i in range(16):
-                    angle=i*math.pi/8
-                    px=x+radius*math.cos(angle);pz=z+radius*math.sin(angle)
-                    yield [px,self.village.walk_height(px,pz,y),pz]
+            radii=(.65,.85,1.1,1.4,1.8,2.1)
+            # A blocked resident waits for a gap. Bound alternate exits per
+            # attempt and check the original way out first on every retry.
+            total=len(radii)*16
+            start=row.get('_standCursor',0) if resident else 0
+            count=(16 if forced else 8) if resident else total
+            if resident:row['_standCursor']=(start+count)%total
+            for i in range(start,start+count):
+                radius=radii[(i%total)//16]
+                angle=(i*(5 if resident else 1)%16)*math.pi/8
+                px=x+radius*math.cos(angle);pz=z+radius*math.sin(angle)
+                yield [px,self.village.walk_height(px,pz,y),pz]
         solids=self.collision_solids()
-        place=next((p for p in candidates() if abs(p[1]-y)<=.22 and self.seat_space_clear(row,p,solids=solids) and
-                    abs(self.village.walk_height(p[0],p[2],y)-p[1])<=.005 and self.seat_path_clear(row,origin,p,key,solids)),None)
+        def reachable(p):
+            if (abs(p[1]-y)>.22 or not self.seat_space_clear(row,p,solids=solids) or
+                    abs(self.village.walk_height(p[0],p[2],y)-p[1])>.005 or
+                    not self.seat_path_clear(row,origin,p,key,solids)):return False
+            # Do not strand a resident on the far side of the table or bed
+            # if a visitor currently blocks the saved approach.
+            return (departure is None or p is back.get('position') or
+                    self.seat_path_clear(row,p,departure,None,solids))
+        place=next((p for p in candidates() if reachable(p)),None)
         if place is None:
             need(forced,'Kein freier Platz zum Aufstehen',409)
-            # Destroyed support must never trap a player inside invalid geometry.
-            place=list(SPAWN)
+            # An interrupted resident boxed in on all sides is released
+            # in place. The normal bounded recovery audit has navSafe and
+            # will try again when there is room, never warp to the hotel.
+            place=origin if resident else list(SPAWN)
+        elif resident:row['navSafe']=place[:]
         row.update(seat=None,seat_return=None,position=place[:],stance='walk',weapon=None,move_at=now)
         return 'Aufgestanden'
     def release_invalid_seats(self,now):
@@ -1594,6 +1668,16 @@ class FreeWorld:
             p=self.village.structure.parts.get(seat['id']);x,y,z=seat['position']
             if not p or p['hp']<=0 or abs(self.village.walk_height(x,z,y)-y)>.005:
                 self.stand(row,now,True)
+        # Snapshots are per connection. Only recheck resident support on
+        # geometry changes, not for each client's movement update.
+        if getattr(self,'_resident_support_revision',None)==self.revision:return
+        self._resident_support_revision=self.revision
+        for npc in self.village.npcs:
+            seat=npc.get('seat')
+            if not seat:continue
+            p=self.village.structure.parts.get(seat['id']);x,y,z=seat['position']
+            if not p or p['hp']<=0 or abs(self.village.walk_height(x,z,y)-y)>.005:
+                self.stand_resident(npc,now,forced=True)
     def blocked(self,p,height=1.6,solids=None):
         if abs(p[0])>L['half']-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
         b,s=self.body_box(p,height)
