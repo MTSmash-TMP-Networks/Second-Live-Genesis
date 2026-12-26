@@ -13,8 +13,8 @@ import {readGLB,writeGLB} from './convert_door.mjs';
 import {VillageView,orientCityModel,fitConstructionPart} from './village.js';
 import {VillageDamageMask,villageWindowSwing,nativeInteriorColliders} from './village_damage.js';
 import {freeBlocked,freeGround} from './free_world.js';
-import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver} from './free_traffic.js';
-import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,hospitalModuleDoorRig,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator} from './model_fit.js';
+import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver,serviceWheelRig,advanceServiceWheels} from './free_traffic.js';
+import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,hospitalModuleDoorRig,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator,excavatorTracks,advanceExcavatorTracks} from './model_fit.js';
 import {createHash} from 'node:crypto';
 import {buildHospitalInterior} from './hospital_layout.mjs';
 import {measureHospitalShell,measureHospitalFloorSeals,prepareHospitalStairs,measureHospitalModuleFloor,hospitalModuleColliders} from './hospital_shell.js';
@@ -544,6 +544,34 @@ for(const [key,catalogue,cap,triangleBudget] of [
   assert.ok(rig.profile.pivots.every((p,i)=>i===0||Math.hypot(...p.map((v,j)=>v-rig.profile.pivots[i-1][j]))>.10),'Original excavator joints must be distinct');
   for(let i=0;i<3;i++){const a=[0,0,0];a[i]=.22;poseExcavator(rig,a);assert.ok(rig.tooth.getWorldPosition(new THREE.Vector3()).distanceTo(rest)>.025,'Original excavator joint does not move bucket '+i);}
   poseExcavator(rig,[0,0,0]);assert.ok(rig.tooth.getWorldPosition(new THREE.Vector3()).distanceTo(rest)<.001);
+  if(!PROFILE_ONLY){
+   const tracks=excavatorTracks(metric);assert.equal(tracks.length,2);
+   const frame=metric.getObjectByName('body');
+   assert.ok(frame.isSkinnedMesh&&tracks.every(t=>t.wheels.length===2),'Missing original sprockets');
+   assert.equal(new Set(frame.geometry.attributes.skinIndex.array).size,5,'Stationary frame and four rotating wheels');
+   const contacts=tracks.map(({mesh})=>{
+    const {index,attributes:{skinIndex,position}}=mesh.geometry;
+    assert.equal(new Set(skinIndex.array).size,52);
+    for(let i=0;i<index.count;i+=3){
+     const shoe=skinIndex.getX(index.getX(i));
+     assert.ok([1,2].every(k=>skinIndex.getX(index.getX(i+k))===shoe),'Crawler face split across shoes');
+    }
+    let id=0;while(id<position.count&&(position.getY(id)>-.18||Math.abs(position.getZ(id))>.10))id++;
+    assert.ok(id<position.count);
+    const point=()=>mesh.getVertexPosition(id,new THREE.Vector3()).applyMatrix4(mesh.matrixWorld);
+    const initial=point();return ()=>point().sub(initial);
+   });
+   const step=(d,turn)=>{advanceExcavatorTracks(tracks,d,turn);metric.updateMatrixWorld(true);};
+   step(.12,0);step(0,0);
+   assert.ok(contacts.every(delta=>Math.abs(delta().z-.12)<.001),'Ground links must move opposite travel');
+   step(-.12,0);assert.ok(contacts.every(delta=>delta().length()<.001),'Crawler reversing');
+   step(0,.1);assert.ok(contacts[0]().z<-.10&&contacts[1]().z>.10,'Opposing crawler pivot');
+   assert.ok(tracks[0].wheels.every(w=>w.rotation.x<0)&&tracks[1].wheels.every(w=>w.rotation.x>0),'Sprocket pivot direction');
+   step(0,-.1);step(4.9,0);
+   assert.ok(contacts.every(delta=>delta().y>.75),'Original shoe did not circulate to upper run');
+   assert.ok(rig.tooth.getWorldPosition(new THREE.Vector3()).distanceTo(rest)<.001);
+   console.log('Both original crawler tracks verified: 52 rigid shoes per side, reverse and pivot');
+  }
   profiles.construction[key].armProfile=rig.profile;
   console.log('Original excavator articulation:',JSON.stringify(rig.profile));
   const cabins=[];
@@ -602,6 +630,27 @@ for(const [key,medical,size] of [['ambulance',true,[2.25,2.65,4.8]],['tow-truck'
  }
  if(lighting.fixture)assert.ok(Math.abs(lighting.fixture.position.y-.085/2-lighting.anchors[0][1])<.01,key+' hovering roof fixture');
  console.log('Actual service beacon:',key,lighting.mode,JSON.stringify(lighting.anchors));
+ if(!PROFILE_ONLY){
+  if(medical&&fitted.getObjectByName('fittings_5')?.material?.name?.endsWith('blue')){
+   assert.equal(lighting.mode,'native','Do not duplicate the original ambulance lightbar');
+   assert.ok(lighting.materials.includes(fitted.getObjectByName('fittings_5').material),'All blue lenses must switch together');
+  }
+  const wheels=serviceWheelRig(metric);
+  assert.equal(new Set(wheels.map(w=>w.slot)).size,4,key+' missing wheel pivots');
+  const contact=wheels.map(({node,radius})=>{
+   const centre=node.getWorldPosition(new THREE.Vector3());
+   const bottom=node.worldToLocal(centre.clone().add(new THREE.Vector3(0,-radius,0)));
+   return ()=>node.localToWorld(bottom.clone()).sub(centre);
+  });
+  const roll=(speed,extra)=>{advanceServiceWheels(wheels,{speed,...extra},.1);metric.updateMatrixWorld(true);};
+  roll(1);roll(0);
+  assert.ok(contact.every(point=>point().z>.05),key+' wrong roll axis or idle reset');
+  roll(-1);assert.ok(contact.every(point=>Math.abs(point().z)<.001),key+' wrong reverse');
+  roll(1,{wheelRoll:[0,1.8,1,1],steerAngle:-.25});
+  assert.ok(wheels.every(({slot},i)=>slot===0?Math.abs(contact[i]().z)<.001:
+   slot===1?contact[i]().x>.015:Math.abs(contact[i]().x)<.001),key+' independent lock and front steering');
+  console.log('Original service wheel travel verified:',key,wheels.map(w=>w.radius.toFixed(3)));
+ }
 }
 
 

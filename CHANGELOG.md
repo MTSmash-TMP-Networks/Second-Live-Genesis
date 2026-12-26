@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.11
+
+- Follow the taxi stand exit by continuous distance, including the signal on the southern approach and adjacent junction. Allow occupied taxis with a destination to cruise at up to 45 km/h on a dry, clear straight. Synchronize passenger cameras and nearby traffic with the buffered server timeline.
+- Animate both original 52-link excavator tracks and their drive and idler wheels. Use measured wheel radii, signed rolling speeds and steering pivots on the ambulance and recovery truck.
+- Let the driver of each service vehicle independently switch blue lights (B) and a two-tone siren (N) via keyboard or touch. Replicate each state, render the original lights and spatialize nearby sirens independently of the engine audio budget. Reset both switches on release or disablement.
+- Support the updated Box B source model in native builds, including its changed door, finished floor and packed glazing. Preserve the existing window identifiers and the previous asset layout.
+- Cover workshop departures, passenger interpolation, weather, native wheel and track movement, service permissions, multiplayer deltas, touch controls and Web Audio playback.
+
 ## 0.16.10
 
 - Give the four village residents staggered meals, sofa breaks, television time and overnight sleep based on the shared game clock. Reuse the existing actors, physical furniture and multiplayer reservations. Respect meals and appliances operated by players.

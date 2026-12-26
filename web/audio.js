@@ -18,6 +18,19 @@ export function rainLoopWave(rate){
   }
   return wave;
 }
+// Procedural two-tone warning horn. Ramp the pressure at both ends of
+// each tone so switches and the loop seam do not introduce a click.
+export function sirenLoopWave(rate,medical){
+ const half=Math.round(rate*(medical?.48:.61)),wave=new Float32Array(2*half);
+ const low=medical?435:360;
+ for(let i=0;i<wave.length;i++){
+  const t=(i%half)/rate,f=i<half?low:low*4/3;
+  const envelope=Math.min(1,t/.016,(half-1-i%half)/(rate*.032));
+  const phase=2*Math.PI*f*t;
+  wave[i]=envelope*(.56*Math.sin(phase)+.25*Math.sin(2*phase)+.12*Math.sin(3*phase)+.05*Math.sin(5*phase));
+ }
+ return wave;
+}
 export function soundWave(kind,rate,variant=0){
   const duration={shot:variant===4?.54:.32,swing:variant?.38:.21,'body-hit':.24,click:.07,reload:.15,impact:.19,phone:.10,sms:.74,door:.44,thunder:3.2,explosion:1.75,gearshift:.19,'crash-metal':.92,'crash-stone':.76,'crash-wood':1.10,'crash-glass':.70,'crash-fence':.72,'crash-tire':.55,'crash-air':1.25,'repair-hammer':.23}[kind]||.1;
   const out=new Float32Array(Math.ceil(rate*duration)),noise=rand(7641+variant*7919+kind.length*71);let low=0,rumble=0,bass=0;
@@ -310,11 +323,59 @@ export class GameAudio {
       this.updateEngineVoice(this.engineNodes,row,throttle);
     }catch(error){this.audioError=String(error?.message||error).slice(0,120);this.stopEngine();}
   }
+  // The driver hears a centred horn. Other listeners hear its moving
+  // source even when the vehicle is outside the engine sound budget.
+  serviceSirens(rows,eye,own){
+    const c=this.ctx,voices=this.sirenNodes??=new Map();
+    for(const id of ['ambulance','tow-service']){
+      const row=rows.find(v=>v.id===id&&v.phase==='manual'&&v.siren&&(v.hp??100)>0);
+      const p=row?.position,spatial=id!==own;
+      let voice=voices.get(id);
+      const distance=p?Math.hypot(p[0]-eye[0],p[1]-eye[1],p[2]-eye[2]):Infinity;
+      const audible=row&&(!spatial||distance<(voice?125:120));
+      if(voice&&(!audible||voice.spatial!==spatial)){
+        this.disposeEngineVoice(voice);voices.delete(id);voice=null;
+      }
+      if(!audible)continue;
+      try{
+        if(!voice){
+          const key='siren:'+id;
+          let buffer=this.buffers.get(key);
+          if(!buffer){
+            const samples=sirenLoopWave(c.sampleRate,id==='ambulance');
+            buffer=c.createBuffer(1,samples.length,c.sampleRate);
+            buffer.copyToChannel(samples,0);this.buffers.set(key,buffer);
+          }
+          const horn=c.createBufferSource(),level=c.createGain(),panner=spatial&&c.createPanner?c.createPanner():null;
+          voice={spatial,level,panner,sources:[horn],nodes:[horn,level,...(panner?[panner]:[])]};
+          horn.buffer=buffer;horn.loop=true;level.gain.value=0;
+          horn.connect(level);
+          if(panner){
+            panner.panningModel='equalpower';panner.rolloffFactor=0;
+            level.connect(panner);panner.connect(this.master);
+          }else level.connect(this.master);
+          horn.start();voices.set(id,voice);
+        }
+        const {panner,level}=voice;
+        if(panner?.positionX){
+          panner.positionX.setTargetAtTime(p[0],c.currentTime,.04);
+          panner.positionY.setTargetAtTime(p[1]+1.6,c.currentTime,.04);
+          panner.positionZ.setTargetAtTime(p[2],c.currentTime,.04);
+        }else panner?.setPosition(p[0],p[1]+1.6,p[2]);
+        const gain=spatial?.48*clamp((120-distance)/24)/(1+distance/16):.29;
+        level.gain.setTargetAtTime(gain,c.currentTime,.035);
+      }catch(error){
+        this.disposeEngineVoice(voice,false);voices.delete(id);
+        this.audioError=String(error?.message||error).slice(0,120);
+      }
+    }
+  }
   traffic(rows,eye,own=null,limit=4){
     const c=this.ctx;
     if(!this.enabled||!c||c.state!=='running'){this.stopTraffic();return;}
     if(!this.recordingReady)this.loadEngineRecordings();
-    if(!this.engineBanks){this.stopTraffic();return;}
+    this.serviceSirens(rows,eye,own);
+    if(!this.engineBanks){this.stopTrafficEngines();return;}
     const voices=this.trafficNodes??=new Map();
     const candidates=engineAudioCandidates(rows,eye,own,limit,new Set(voices.keys()));
     const wanted=new Set(candidates.map(a=>a.row.id));
@@ -330,6 +391,11 @@ export class GameAudio {
     }
   }
   stopEngine(fade=true){const voice=this.engineNodes;this.engineNodes=null;this.disposeEngineVoice(voice,fade);}
-  stopTraffic(fade=true){for(const voice of this.trafficNodes?.values()||[])this.disposeEngineVoice(voice,fade);this.trafficNodes?.clear();}
+  stopTraffic(fade=true){
+    this.stopTrafficEngines(fade);
+    for(const voice of this.sirenNodes?.values()||[])this.disposeEngineVoice(voice,fade);
+    this.sirenNodes?.clear();
+  }
+  stopTrafficEngines(fade=true){for(const voice of this.trafficNodes?.values()||[])this.disposeEngineVoice(voice,fade);this.trafficNodes?.clear();}
   stopAll(){this.stopWeather();this.stopEngine(false);this.stopTraffic(false);for(const s of [...this.sources]){try{s.stop();}catch{}}}
 }
