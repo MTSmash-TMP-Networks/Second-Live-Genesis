@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.16.19
+
+- On Linux hosts with at least four available CPUs, keep the simulation on one allowed CPU and run navigation workers on the others. Support an explicit CPU number or `off` via `SECOND_LIVE_SIMULATION_CPU`.
+- Divide the workerless supermarket route search into bounded slices and restart when the layout changes.
+- Keep the 20 Hz motion clock stable across wake-up jitter. Yield between simulation phases when a request is waiting. Log thread CPU time alongside elapsed time for slow steps starting at 50 ms.
+- During peak load, allow isolated ambient cars at least 55 m from all players to defer at most one step. Recheck proximity and the original pose before catching up. Keep nearby vehicles and occupied taxis on the regular schedule.
+- Reuse vehicle dimensions during integration, cache fixed suspension coefficients and filter tire and pedestrian contacts earlier. Keep live positions, surface heights and exact contact tests.
+- Share local pedestrian collision candidates across short steps. Publish a new exterior index without copying the hospital floors or rebinding unchanged cells.
+- Add a paced driving benchmark with rain and snow, native geometry, nearby NPCs, input acknowledgement and an optional strict wall-time limit for every individual step.
+
 ## 0.16.18
 
 - Reuse validated vehicle outlines, compute upright bounds and pedestrian warning corridors without allocating temporary polygons, and retain fewer historical poses. Keep exact hull and suspension checks.

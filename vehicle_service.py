@@ -172,12 +172,12 @@ class RecoveryGrid:
         self.terrain=world.terrain;self.blocked=set();self.cache={};self.edges={};self.bins={}
         self.width=width;self.length=length;self.height=height;self.margin=min(MARGIN,width/2+.05)
         from village_structure import prism_overlap
-        from free_traffic import SolidIndex
+        from free_traffic import SolidIndex, ZonedSolidIndex
         self.overlap=prism_overlap
         # A service vehicle needs a route through a small part of the world.
         # Keep the existing spatial index and bin only the parked vehicles.
         # Requests running in the worker still accept a standalone row list.
-        self.static=parts if isinstance(parts,SolidIndex) else None
+        self.static=parts if isinstance(parts,(SolidIndex,ZonedSolidIndex)) else None
         self.live=getattr(world,'_simulation_active',False)
         self.static_bins={}
         self.extent=math.hypot(width,length)/2+.2

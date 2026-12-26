@@ -7,6 +7,7 @@ solver. No proprietary game code and no external physics process.
 """
 import json
 import math
+from functools import lru_cache
 from pathlib import Path
 
 G=9.81
@@ -27,11 +28,15 @@ def handling(c):
 def clear_body(c):
     for k in DYNAMIC_KEYS:c.pop(k,None)
 
+def _body_size(c,shape):
+    if 'size' in shape:return shape['size']
+    return c.get('width',1.95),c.get('height',1.65),c.get('length',4.8)
+
 def wheel_points(c):
     shape=c.get('collisionShape') or {}
     points=shape.get('wheelPoints')
     if isinstance(points,list) and len(points)==4:return points
-    w,_,l=shape.get('size',[c.get('width',1.95),c.get('height',1.65),c.get('length',4.8)])
+    w,_,l=_body_size(c,shape)
     half_track=w*.40;half_base=min(l*.39,handling(c)['wheelbase']/2)
     return [[-half_track,-half_base],[half_track,-half_base],[-half_track,half_base],[half_track,half_base]]
 
@@ -52,7 +57,12 @@ def heights(terrain,x,z,yaw,points,pitch=0.,roll=0.):
             for x0,z0,w,d in terrain.doc['drivePaving']:
                 if x0<=px<=x0+w and z0<=pz<=z0+d:return max(h,.12-RIDE)
             return h
-    return [sample(x+a*cr*u+b*(sp*sr*u+cp*v),z-b*cr*u+a*(sp*sr*u+cp*v)) for u,v in points]
+    ac,bc,ss=a*cr,b*cr,sp*sr
+    result=[]
+    for u,v in points:
+        forward=ss*u+cp*v
+        result.append(sample(x+ac*u+b*forward,z-bc*u+a*forward))
+    return result
 
 def body_angles(terrain,p,yaw,c):
     pts=wheel_points(c);h=heights(terrain,p[0],p[2],yaw,pts)
@@ -68,6 +78,22 @@ def crater_resistance(c,craters):
     contacts=c.get('wheelContact',(True,)*4)
     return sum(min(1.,depth/.32) for depth,touch in zip(depths,contacts) if touch)*.25
 
+@lru_cache(maxsize=64)
+def _spring_setup(pts,size,mass,front_weight,frequency,damping):
+    """Share only invariant coefficients, keyed by geometry and tuning values.
+
+    Shapes and handling profiles may be edited in place. Never retain a live
+    vehicle, its pose, or any sample of terrain that can be damaged or repaired.
+    """
+    omega=2*math.pi*frequency
+    weights=(front_weight/2,)*2+((1-front_weight)/2,)*2
+    zcom=sum(w*q[1] for w,q in zip(weights,pts));xcom=sum(w*q[0] for w,q in zip(weights,pts))
+    w,body_h,l=size
+    ix=mass*(l*l+body_h*body_h)/12;iz=mass*(w*w+body_h*body_h)/12
+    springs=tuple((wx,wz,wx-xcom,wz-zcom,mass*w*G,mass*w*omega*omega,2*mass*w*omega*damping)
+                  for (wx,wz),w in zip(pts,weights))
+    return ix,iz,springs
+
 def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None):
     """Return a tentative position and independent body state; commit only
     after the existing authoritative collision sweep accepts the pose."""
@@ -82,32 +108,31 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
     old_ground=heights(terrain,p[0],p[2],start_yaw,pts,pitch,roll)
     ground=heights(terrain,x,z,yaw,pts,pitch,roll)
     center=terrain.height(x,z);old_center=terrain.height(p[0],p[2])
-    compression=h['compression'];droop=h['droop'];omega=2*math.pi*h['frequency']
-    # Each spring carries its share of the chassis at the authored rest
-    # height. Solve torques about a longitudinally balanced centre of mass.
-    weights=[h['frontWeight']/2]*2+[(1-h['frontWeight'])/2]*2
-    zcom=sum(w*q[1] for w,q in zip(weights,pts));xcom=sum(w*q[0] for w,q in zip(weights,pts))
-    w,body_h,l=(c.get('collisionShape') or {}).get('size',[c.get('width',1.95),c.get('height',1.65),c.get('length',4.8)])
-    ix=mass*(l*l+body_h*body_h)/12;iz=mass*(w*w+body_h*body_h)/12
+    compression=h['compression'];droop=h['droop']
+    size=tuple(_body_size(c,c.get('collisionShape') or {}))
+    ix,iz,springs=_spring_setup(tuple(map(tuple,pts)),size,mass,h['frontWeight'],h['frequency'],h['damping'])
     count=max(1,math.ceil(dt/.0125));step=dt/count;land=0.
-    # Spring constants, lever arms and load transfer inputs are identical
-    # across physics substeps. Only wheel deflection and the pose evolve.
-    springs=[(wx,wz,wx-xcom,wz-zcom,mass*w*G,mass*w*omega*omega,2*mass*w*omega*h['damping'])
-             for (wx,wz),w in zip(pts,weights)]
+    pitch_decay=math.exp(-step*.55);roll_decay=math.exp(-step*.65);free_decay=math.exp(-step*.18)
+    weight=mass*G
     long_torque=mass*h['comHeight']*clamp(long_acc,-12.,12.)
     lat_torque=mass*h['comHeight']*clamp(lat_acc,-10.,10.)
     travel=[0.]*4;contacts=[False]*4
-    sp=math.sin(pitch);side=math.cos(pitch)*math.sin(roll)
-    up=max(.35,math.cos(pitch)*math.cos(roll))
+    cp=math.cos(pitch);sp=math.sin(pitch);side=cp*math.sin(roll)
+    up=max(.35,cp*math.cos(roll))
+    yaw_change=math.atan2(math.sin(yaw-start_yaw),math.cos(yaw-start_yaw))
+    unchanged=old_ground==ground
     for i in range(count):
         t=(i+1)/count
-        ground_now=[a+(b-a)*t for a,b in zip(old_ground,ground)]
         # Refresh the projected contacts while the body rotates on a hill.
         # Ordinary flat-road traffic keeps the inexpensive interpolated path.
         if abs(pitch)+abs(roll)>.12:
-            angle=start_yaw+math.atan2(math.sin(yaw-start_yaw),math.cos(yaw-start_yaw))*t
+            angle=start_yaw+yaw_change*t
             ground_now=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,angle,pts,pitch,roll)
-        fy=-mass*G;tx=tz=0.;support=0.
+        elif unchanged:
+            ground_now=ground
+        else:
+            ground_now=[a+(b-a)*t for a,b in zip(old_ground,ground)]
+        fy=-weight;tx=tz=0.;support=0.
         for j,(wx,wz,dx,dz,rest,k,damper) in enumerate(springs):
             height=ground_now[j]
             ry=side*wx-sp*wz
@@ -122,11 +147,11 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
                 if contact:
                     support+=force;fy+=force;tx-=force*dz;tz+=force*dx
             contacts[j]=contact
-        load=clamp(support/(mass*G),0.,1.)
+        load=clamp(support/weight,0.,1.)
         tx+=long_torque*load
         tz+=lat_torque*load
-        pr=clamp((pr+tx/ix*step)*math.exp(-step*(.55 if load>.01 else .18)),-2.4,2.4)
-        rr=clamp((rr+tz/iz*step)*math.exp(-step*(.65 if load>.01 else .18)),-2.4,2.4)
+        pr=clamp((pr+tx/ix*step)*(pitch_decay if load>.01 else free_decay),-2.4,2.4)
+        rr=clamp((rr+tz/iz*step)*(roll_decay if load>.01 else free_decay),-2.4,2.4)
         vy=clamp(vy+fy/mass*step,-22.,12.)
         previous_y=y;y+=vy*step
         pitch=clamp(pitch+pr*step,-ANGLE_LIMIT,ANGLE_LIMIT);roll=clamp(roll+rr*step,-ANGLE_LIMIT,ANGLE_LIMIT)
@@ -136,12 +161,15 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
         # This is not a terrain-following clamp: only penetration below
         # the compressed suspension envelope triggers an upward impulse.
         if abs(pitch)+abs(roll)>.12:
-            angle=start_yaw+math.atan2(math.sin(yaw-start_yaw),math.cos(yaw-start_yaw))*t
+            angle=start_yaw+yaw_change*t
             ground_now=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,angle,pts,pitch,roll)
         cp=math.cos(pitch);sp=math.sin(pitch);side=cp*math.sin(roll)
         up=max(.35,cp*math.cos(roll))
-        floor=max(height+(RIDE-compression)*up-(side*wx-sp*wz)-.035
-                  for (wx,wz),height in zip(pts,ground_now))
+        compressed=(RIDE-compression)*up
+        floor=-math.inf
+        for (wx,wz),height in zip(pts,ground_now):
+            stop=height+compressed-(side*wx-sp*wz)-.035
+            if stop>floor:floor=stop
         center_now=old_center*(1-t)+center*t
         floor=max(floor,center_now+RIDE-.12)
         if y<floor:

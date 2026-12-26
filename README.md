@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.18 · Flüssigeres Fahren im NPC-Verkehr**
+**V0.16.19 · Serverzeiten bei Regen und Schnee**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -13,6 +13,26 @@ Standardmäßig bindet die Native-API nur an 127.0.0.1:8765; für eine
 öffentliche VPS-Installation ist ein externer HTTPS-Reverse-Proxy notwendig.
 Der native Datenbestand liegt getrennt vom Docker-Volume. Details, Befehle
 und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
+
+## Neu in 0.16.19
+
+- Unter Linux wählt der Server bei mindestens vier verfügbaren logischen CPUs einen festen Kern für den Simulations-Thread. Die Wegsuche läuft auf den übrigen Kernen. Der Server berücksichtigt die CPU-Zuteilung von Docker. Auf kleineren Systemen und ohne Unterstützung durch das Betriebssystem bleibt die normale Prozessplanung aktiv.
+- Die Spielwelt läuft weiter mit 20 Schritten pro Sekunde. Kleine Schwankungen beim Aufwachen des Servers führen seltener zu ausgelassenen und anschließend doppelten Bewegungsschritten. Zwischen den Phasen kann der Server wartende Spieleranfragen vorlassen.
+- Bei Lastspitzen kann der Server die Fahrt eines einzelnen, weit entfernten NPC-Autos um höchstens einen Schritt verschieben. Das gilt ab 55 Metern Abstand zu allen Spielern und nur bei freier Umgebung. Besetzte Fahrzeuge, nahe NPCs und Einsatzfahrzeuge bleiben davon ausgenommen.
+- Fahrzeuge verwenden feste Werte für Fahrwerk und Reifen mehrfach. Nach einem Zusammenstoß prüft der Server die aktuellen Fahrzeugpositionen bei jedem weiteren Kontakt. Geländeänderungen, Nässe und Schnee wirken sich weiterhin auf die Fahrt aus.
+- Fußgänger prüfen kurze Schritte mit einer gemeinsamen Liste naher Hindernisse. Bewegt sich eine Tür, wird diese Liste ungültig. Beim Wechsel der Außenanlagen bleiben die Kollisionsdaten der Krankenhausetagen im Speicher und müssen nicht erneut kopiert werden.
+
+### Fahrtest mit 50-ms-Grenze
+
+Nach dem nativen Build startet dieser Befehl für Regen und Schnee jeweils eine Fahrt mit 400 Schritten im echten 20-Hz-Takt und zwei Navigationsprozessen.
+
+```sh
+python3 scripts/world_paced_benchmark.py --assets .sl-native/runtime/web/assets/polyhaven --require-under-ms 50
+```
+
+Der Test misst die verstrichene Zeit vom Aufwachen bis zum nächsten Warten des Servers. Die Fahrbefehle und die CPU-Zeit des Simulations-Threads werden getrennt ausgewiesen. Ab 50 ms für einen einzelnen Schritt endet der Test nach beiden Fahrten mit einem Fehler. Die Ausgabe enthält auch die drei langsamsten Schritte und die Anzahl naher NPCs. Der Test erfasst weder Netzwerkverzögerungen noch die Bildrate des Browsers. Für einen Vergleich die Tests einzeln auf derselben Maschine ausführen.
+
+Mit `--ticks 180` prüft der Test den dicht belebten Streckenanfang. `minNpcsWithin30m` und `peakNpcsWithin30m` zeigen die Spanne der NPC-Zahlen, `movingNearWall` die Rechenzeiten bei Fahrt mit mindestens zwei NPCs im Umkreis von 30 Metern. Für die 50-ms-Grenze zählen weiterhin alle Schritte.
 
 ## Neu in 0.16.18
 
@@ -350,6 +370,7 @@ node scripts/world_render_benchmark.mjs --drive
 ## Neu in 0.15.75
 
 - Docker hat standardmäßig keine Ein-Kern-Begrenzung. Die autoritative Welt bleibt bewusst geordnet auf einem Spielserver; die unabhängige CPU-intensive NPC-A*-Wegsuche (einschließlich Reparaturpersonal) und native Markt-Wegplanung laufen jetzt in separaten, per Spawn gestarteten Python-Prozessen. Nur kopierte Geometrie und Geländedaten werden übertragen; Live-Kollisions- und Zustandsprüfungen bleiben beim Spielserver. Überlast oder Fehler der Wegsuche haben einen begrenzten lokalen Fallback.
+- `SECOND_LIVE_SIMULATION_CPU=auto` wählt unter Linux die höchste zugelassene CPU-Nummer, wenn mindestens vier logische CPUs und genügend CPU-Quota verfügbar sind. `off` deaktiviert die Bindung. Eine zugelassene CPU-Nummer setzt die Zuordnung bei mindestens zwei verfügbaren logischen CPUs manuell. In `simulationTiming.simulationCpu` steht die aktive Nummer oder `null`.
 - `SECOND_LIVE_NAV_WORKERS=auto` (Standard) berücksichtigt CPU-Affinität und cgroup-Quota, reserviert mindestens einen logischen CPU-Kern und nutzt bis zu vier Navigationsprozesse. Mit `0` abschaltbar, explizite Werte bis acht werden auf verfügbare CPUs begrenzt. Die Prozesse starten bei Bedarf. Der Hauptsimulationsschritt und Three.js/WebGL-Renderaufrufe selbst bleiben seriell.
 - Ein dedizierter Browser-Web-Worker übernimmt Free-World-HTTP-POSTs und JSON-Dekodierung abseits des Renderthreads. Authentifizierung, Reihenfolge und Keepalive beim Verlassen bleiben erhalten. Nicht unterstützte Worker fallen vor dem Senden auf den bisherigen Request-Pfad zurück; bereits abgeschickte Aktionen werden bei einem Worker-Fehler niemals automatisch doppelt gesendet.
 - F3 zeigt CPU-Verfügbarkeit im Browser, Netzwerkpfad, JSON-Dekodierzeit und die tatsächlich verwendeten Navigationsprozesse, Warteschlange und abgeschlossene Aufgaben. Neue echte Prozess- und Chromium-Worker-Tests; die konkrete FPS-Verbesserung auf dem Zielrechner muss gemessen werden.

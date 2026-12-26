@@ -7,7 +7,7 @@ from contextlib import closing
 from collections import deque
 from functools import cache
 from village_structure import VillageStructure, prism_ray, prism_overlap, walker_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
-from village_maintenance import pedestrian_step, recover_pedestrian, fire_step
+from village_maintenance import pedestrian_blocked, pedestrian_step, recover_pedestrian, fire_step
 from free_combat import MELEE, melee_pose, apply_impact, hit_fields, hurt_player
 
 TREE_REGROW_SECONDS=24*60*60
@@ -29,6 +29,18 @@ def face_pedestrian_goal(npc,dx,dz,dt):
     limit=dt*(5.3+.23*(abs(npc['slot'])%5))
     yaw+=max(-limit,min(limit,delta))
     npc['yaw']=math.atan2(math.sin(yaw),math.cos(yaw))
+
+def needs_traffic_probe(npc,ranges):
+    if not ranges:return npc.get('vehicleEvadeGoal') is not None
+    # Leave all initialization, goal motion, notice and retry cleanup to
+    # pedestrian_evade. Skip only a pedestrian already in its idle state.
+    if (npc.get('vehicleEvadeUntil')!=0. or 'vehicleEvadeGoal' in npc or
+            'vehicleEvadeAt' in npc or 'trafficNotice' in npc or '_evadeRetry' in npc):
+        return True
+    x,_,z=npc['position']
+    for origin,reach in ranges:
+        if abs(x-origin[0])<=reach and abs(z-origin[2])<=reach:return True
+    return False
 
 CENTER=(-65.,-30.)
 FOREST_ROADS=[
@@ -479,6 +491,13 @@ class Village:
             height=max(height,medical.interior_support(x,z,reference+.30))
         return height
     def market_walk_plan(self,building,entry):
+        # The navigation worker can drain the entire search off the game thread.
+        search=Village._market_steps(self,building,entry)
+        try:
+            while True:next(search)
+        except StopIteration as result:return result.value
+
+    def _market_steps(self,building,entry):
         # Plan once per native market layout. Browse an actual intact shelf
         # and then stand on the CUSTOMER side of the real cashier station.
         floor=building['door']['floor'];b,size=building['bounds']
@@ -520,7 +539,12 @@ class Village:
         def point(q):return (entry[0]+q[0]*step,entry[2]+q[1]*step)
         start=(0,0);prev={start:None};queue=deque([start])
         if not clear(point(start)):return None
+        expanded=0
         while queue and len(prev)<3200:
+            if expanded==24:
+                yield
+                expanded=0
+            expanded+=1
             node=queue.popleft()
             for dx,dz in ((1,0),(-1,0),(0,1),(0,-1)):
                 nxt=(node[0]+dx,node[1]+dz)
@@ -530,7 +554,12 @@ class Village:
             # A bounded second BFS from the previous stop; all nodes belong
             # to the same connected physical walkable component.
             seen={a:None};todo=deque([a])
+            expanded=0
             while todo and c not in seen:
+                if expanded==32:
+                    yield
+                    expanded=0
+                expanded+=1
                 node=todo.popleft()
                 for dx,dz in ((1,0),(-1,0),(0,1),(0,-1)):
                     q=node[0]+dx,node[1]+dz
@@ -547,10 +576,15 @@ class Village:
         reachable=[(node,*point(node)) for node in prev]
         def target(parts,customer=False):
             choices=[]
+            scanned=0
             for part in parts:
                 p,d=part['bounds'];center=(p[0]+d[0]/2,p[2]+d[2]/2)
                 staff=part.get('staffTarget')
                 for node,x,z in reachable:
+                    if scanned==1024:
+                        yield
+                        scanned=0
+                    scanned+=1
                     if x<p[0]-1 or x>p[0]+d[0]+1 or z<p[2]-1 or z>p[2]+d[2]+1:continue
                     gap=math.hypot(max(p[0]-x,0.,x-p[0]-d[0]),max(p[2]-z,0.,z-p[2]-d[2]))
                     if not .40<=gap<=.95:continue
@@ -560,11 +594,13 @@ class Village:
                     choices.append((cost,node,center))
             return min(choices,default=None)
         parts=[p for p in self.structure.by_building[building['id']] if p.get('furniture') and p['hp']>0]
-        browse=target([p for p in parts if p['type'] in ('shelf','chiller')])
-        checkout=target([p for p in parts if p['type']=='checkout'],True)
+        browse=yield from target([p for p in parts if p['type'] in ('shelf','chiller')])
+        checkout=yield from target([p for p in parts if p['type']=='checkout'],True)
         if not browse or not checkout:return None
         _,shop,face=browse;_,pay,register=checkout
-        a=path(start,shop);bpath=path(shop,pay);back=path(pay,start)
+        a=yield from path(start,shop)
+        bpath=yield from path(shop,pay)
+        back=yield from path(pay,start)
         if not a or not bpath or not back:return None
         return (a,bpath,back,face,register)
 
@@ -603,9 +639,12 @@ class Village:
 
     def visit_route(self,npc):
         building=self.structure.rows.get(npc['visit_building'])
-        if not building or building['door'].get('usable') is False:return None,[]
+        if not building or building['door'].get('usable') is False:
+            npc.pop('_marketSteps',None)
+            return None,[]
         world=getattr(getattr(self,'event',None),'world',None)
         if not building['hp'] or building['id'] in getattr(world,'house_fires',()):
+            npc.pop('_marketSteps',None)
             npc.update(visit_index=-1,visit_elapsed=0.,visit_wait=0.)
             return None,[]
         d=building['door'];x,z,side=d['front'],d['z'],d['side'];lane=npc['home'][0]
@@ -624,8 +663,9 @@ class Village:
             if cache is None:
                 entry=basic[2]
                 pool=getattr(self,'navigation_workers',None)
+                stamp=(building['id'],tuple(entry),tuple(sorted(building['damage'].items())))
                 if pool and pool.count and not pool.unavailable:
-                    stamp=(building['id'],tuple(entry),tuple(sorted(building['damage'].items())))
+                    npc.pop('_marketSteps',None)
                     pending=npc.get('marketSearch')
                     if pending and pending[0]!=stamp:
                         pending[1].cancel();npc.pop('marketSearch',None);pending=None
@@ -640,7 +680,22 @@ class Village:
                     try:plan=pending[1].result()['path']
                     except Exception:
                         pool.fallbacks+=1;plan=None
-                else:plan=self.market_walk_plan(building,entry)
+                elif getattr(world,'_simulation_active',False):
+                    # Single-core servers also start three seconds before the
+                    # visit. Spread the same BFS across bounded work slices.
+                    layout=self.structure.colliders[building['id']]
+                    job=npc.get('_marketSteps')
+                    if not job or job[0]!=stamp or job[1] is not layout:
+                        job=npc['_marketSteps']=(stamp,layout,self._market_steps(building,entry))
+                    try:
+                        next(job[2])
+                        return building,[]
+                    except StopIteration as result:
+                        npc.pop('_marketSteps',None)
+                        plan=result.value
+                else:
+                    npc.pop('_marketSteps',None)
+                    plan=self.market_walk_plan(building,entry)
                 if plan:
                     a,c,back,face,register=plan
                     route=basic[:3]+a+c+back+basic[-2:]
@@ -937,9 +992,9 @@ class Village:
             npc.pop('retaliateUntil',None)
             npc.update(target=player,weapon='pistol')
         return False
-    def tick(self,now,players,blocked,ray_box,solid_rows,body_box,spawn):
+    def tick(self,now,players,blocked,ray_box,solid_rows,body_box,spawn,*,motion_dt=None):
         # Requests may arrive in bursts; advance NPC simulation at a stable 20 Hz.
-        elapsed=max(0.,min(1.,now-self.last_tick));self.last_tick=now
+        elapsed=max(0.,min(1.,now-self.last_tick if motion_dt is None else motion_dt));self.last_tick=now
         # The scheduled 20 Hz server must never do a full second of old
         # pathfinding/recovery while it holds the global control lock.
         # In normal operation this still advances exactly one 50 ms step.
@@ -975,9 +1030,12 @@ class Village:
             # existing movement, perception and contacts are never skipped.
             world.traffic._evadePlanBudget=2
             corridors=world.traffic.moving_vehicle_corridors()
+            # Same conservative square as Traffic.pedestrian_danger at
+            # its default horizon. Compute each vehicle's range only once.
+            ranges=[(c[0],c[5]*1.15+8.) for c in corridors]
             for n in self.npcs:
                 if n.get('seat'):continue
-                if (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
+                if needs_traffic_probe(n,ranges) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
                     evading.add(n['slot'])
                 elif (getattr(world,'blast_fires',None) or getattr(world,'house_fires',None)) and fire_step(world,n,now,dt) is not None:
                     evading.add(n['slot'])
@@ -1059,13 +1117,16 @@ class Village:
                     pedestrian_step(world,npc,npc['home'],dt,now,NPC_WALK_SPEED)
                     continue
                 npc.pop('vehicleEvadeReturn',None)
-                if not blocked(npc['home']):
+                busy=(pedestrian_blocked(world,npc,npc['home']) if blocked==getattr(world,'blocked',None)
+                      else blocked(npc['home']))
+                if not busy:
                     npc.update(position=npc['home'][:],target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=npc['staffActivity'])
                 else:npc.update(target=None,weapon=None,velocity=[0.,0.,0.],moving=False,activity=None)
                 continue
             p=npc['position'];home=npc['home'];before=p[:]
             npc.update(velocity=[0.,0.,0.],moving=False,activity=None,dialogue=None)
-            mate=next((n for n in self.npcs if n['slot']==npc.get('socialPartner') and n['hp']>0),None)
+            partner=npc.get('socialPartner')
+            mate=next((n for n in self.npcs if n['slot']==partner and n['hp']>0),None) if partner is not None else None
             if mate and now<npc.get('socialUntil',0.) and not npc.get('target'):
                 dx,dz=mate['position'][0]-p[0],mate['position'][2]-p[2]
                 face_pedestrian_goal(npc,dx,dz,dt);npc['activity']='talk'

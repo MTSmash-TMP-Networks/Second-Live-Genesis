@@ -133,11 +133,37 @@ class HeightField:
 class Terrain(HeightField):
     def __init__(self,doc):
         super().__init__(doc['heights'])
-        self.doc=doc;self._visual_packet=None;self.craters=None
+        self.doc=doc;self._visual_packet=None;self.craters=None;self._gentle={}
         if doc.get('version')!=CONFIG['version'] or len(self.heights)!=N*N:
             raise ValueError('Invalid persisted terrain')
 
+    def set_height(self,k,height):
+        self.heights[k]=height
+        self._gentle.clear()
+
+    def gentle_road(self,x,z):
+        # Linear interpolation cannot leave the range of its grid vertices.
+        # Cover the full tile plus 4 m in every direction. With a wheel
+        # separation >= 1 m, a 60 cm range bounds both slopes by .60,
+        # twist by .30 m and centre deviation by .60 m. Only the rejection
+        # test can be elided. Suspension and grip still use live samples.
+        i,j=math.floor((x+H)/STEP),math.floor((z+H)/STEP)
+        margin=math.ceil(4./STEP)
+        if min(i,j)<margin or max(i,j)+margin+1>=N:return False
+        key=j*N+i
+        result=self._gentle.get(key)
+        if result is None:
+            first=key-margin*(N+1)
+            width=2*margin+2
+            heights=[]
+            for k in range(first,first+width*N,N):
+                heights.extend(self.heights[k:k+width])
+            result=max(heights)-min(heights)<=60
+            self._gentle[key]=result
+        return result
+
     def set_blast_vertices(self,vertices):
+        self._gentle.clear()
         # Depth alone follows exactly the same triangles as the road. A
         # single byte per vertex avoids searching every blast for every tire.
         self.craters=None
@@ -168,6 +194,7 @@ class Terrain(HeightField):
 
     def water(self,x,z):
         for lake in self.doc['lakes']:
+            if abs(x-lake['x'])>=lake['rx'] or abs(z-lake['z'])>=lake['rz']:continue
             if lake_radius(x,z,lake)<1 and self.height(x,z)<lake['level']-.025:return lake['level']
         return 0.
     def max_height(self,b,s):

@@ -3,7 +3,7 @@ import math
 import random
 
 from game_accounts import DEFAULT_AVATAR
-from village import CENTER, NPC_SIDEWALKS
+from village import CENTER, NPC_SIDEWALKS, local_solids
 from village_structure import prism_ray
 from free_traffic import local_point, vehicle_ray
 from vehicle_handling import reset_motion
@@ -151,7 +151,9 @@ class VillageEvent:
         if not .6<length<=8.:return None
         direction=[v/length for v in delta]
         if w.terrain.ray(origin,direction,length)<length-.05:return None
-        if any(prism_ray(origin,direction,o,length)<length-.05 for o in w.solid_rows()):return None
+        nearby=local_solids(w.solid_rows,min(origin[0],aim[0]),min(origin[2],aim[2]),
+                           max(origin[0],aim[0]),max(origin[2],aim[2]))
+        if any(prism_ray(origin,direction,o,length)<length-.05 for o in nearby):return None
         if any(vehicle_ray(c,origin,direction,length,ray_box)<length-.05 for c in w.traffic.cars.values() if not c.get('towed')):return None
         if any(ray_box(origin,direction,*w.body_box(p['position']),length)<length-.25 for p in w.players.values() if not p.get('vehicle')):return None
         if any(other is not n and other is not target and other['hp']>0 and
@@ -318,7 +320,7 @@ class VillageEvent:
         if now<n.get('vehicleDownUntil',0.):return
         if n.get('vehicleDownAt') is not None:
             if w.blocked(n['position']) and w.traffic.walk_blocked(n['position']):
-                w.traffic.separate_pedestrian(w,n,static=list(w.solid_rows()))
+                w.traffic.separate_pedestrian(w,n,static=w.collision_solids())
             if w.blocked(n['position']):return
             n.update(vehicleDownAt=None,vehicleDownUntil=0.)
         if not self.observed(n['position'],80.):

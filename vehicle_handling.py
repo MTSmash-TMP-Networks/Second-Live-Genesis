@@ -136,40 +136,55 @@ class TireSurface:
         x,z,X,Z=bounds
         for i in range(math.floor(x/self.CELL),math.floor(X/self.CELL)+1):
             for j in range(math.floor(z/self.CELL),math.floor(Z/self.CELL)+1):
-                self.bins.setdefault((i,j),[]).append(entry)
+                # Pavements can be added after the initial road pass. Keep
+                # priority descending and preserve insertion order for ties.
+                entries=self.bins.setdefault((i,j),[])
+                k=len(entries)
+                while k and entries[k-1][0]<entry[0]:k-=1
+                entries.insert(k,entry)
 
     def add_segment(self,a,b,radius,surface,priority):
         dx,dz=b[0]-a[0],b[1]-a[1];ll=dx*dx+dz*dz
         if ll<=1e-8:return
+        # A cell can contain many short curve segments. Reject distant ones
+        # in the projection's own coordinate frame, allowing for rounding at
+        # the endcaps. Only the original squared-distance test decides a hit.
+        pad=abs(radius)+8*math.ulp(max(1.,abs(dx),abs(dz),abs(radius)))
+        x0,x1=min(0.,dx)-pad,max(0.,dx)+pad
+        z0,z1=min(0.,dz)-pad,max(0.,dz)+pad
         self.add((min(a[0],b[0])-radius,min(a[1],b[1])-radius,max(a[0],b[0])+radius,max(a[1],b[1])+radius),
-                 (priority,surface,(a[0],a[1],dx,dz,ll,radius*radius),None))
+                 (priority,surface,(a[0],a[1],dx,dz,ll,radius*radius,x0,x1,z0,z1),None))
 
     def add_rect(self,x,z,w,d,surface='yard',priority=7):
         rect=(x,z,x+w,z+d)
         self.add(rect,(priority,surface,None,rect))
 
     def at(self,x,z):
-        result='grass';best=0
         for priority,surface,segment,rect in self.bins.get((math.floor(x/self.CELL),math.floor(z/self.CELL)),()):
-            if priority<=best:continue
+            if priority<=0:break
             if rect:
-                hit=rect[0]<=x<=rect[2] and rect[1]<=z<=rect[3]
+                if rect[0]<=x<=rect[2] and rect[1]<=z<=rect[3]:return surface
             else:
-                ax,az,dx,dz,ll,r2=segment
-                u=clamp(((x-ax)*dx+(z-az)*dz)/ll,0.,1.)
-                hit=(x-ax-u*dx)**2+(z-az-u*dz)**2<=r2
-            if hit:result=surface;best=priority
-        return result
+                ax,az,dx,dz,ll,r2,x0,x1,z0,z1=segment
+                vx,vz=x-ax,z-az
+                if not x0<=vx<=x1 or not z0<=vz<=z1:continue
+                u=(vx*dx+vz*dz)/ll
+                if u<0.:u=0.
+                elif u>1.:u=1.
+                if (vx-u*dx)**2+(vz-u*dz)**2<=r2:return surface
+        return 'grass'
 
     def wheels(self,c,terrain,pos,yaw):
         a,b=math.cos(yaw),math.sin(yaw)
         pitch=c.get('pitch',0.) if c.get('bodyPhysics') else 0.
         roll=c.get('roll',0.) if c.get('bodyPhysics') else 0.
         cp,sp,cr,sr=math.cos(pitch),math.sin(pitch),math.cos(roll),math.sin(roll)
+        ac,bc,ss=a*cr,b*cr,sp*sr
         result=[]
         for u,v in wheel_points(c):
-            x=pos[0]+a*cr*u+b*(sp*sr*u+cp*v)
-            z=pos[2]-b*cr*u+a*(sp*sr*u+cp*v)
+            forward=ss*u+cp*v
+            x=pos[0]+ac*u+b*forward
+            z=pos[2]-bc*u+a*forward
             water=terrain.water(x,z)
             result.append('water' if water>0. and water>terrain.height(x,z)+.025 else self.at(x,z))
         return result
@@ -262,7 +277,8 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
     else:share=front
     demand=abs(a) if brake or gas>.02 else 0.
     long_req=[demand*share*.5]*2+[demand*(1.-share)*.5]*2
-    raw_yaw=-candidate*math.tan(steer_angle)/wheelbase
+    steer_tan=math.tan(steer_angle)
+    raw_yaw=-candidate*steer_tan/wheelbase
     lateral_req=abs(candidate*raw_yaw)
     lat_req=[lateral_req*front*.5]*2+[lateral_req*rear*.5]*2
     scale=[min(1.,cap/max(1e-8,math.hypot(x,y))) for cap,x,y in zip(capacities,long_req,lat_req)]
@@ -271,17 +287,18 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
     # Limit cornering to actual available grip rather than applying a
     # scripted yaw at any speed. Preserve the existing steering smoothing.
     available=sum(y*k for y,k in zip(lat_req,scale))
-    desired=-speed*math.tan(steer_angle)/wheelbase
+    desired=-speed*steer_tan/wheelbase
     limit=min(available,basegrip*surface*8.3)/max(abs(speed),.12)
     desired=clamp(desired,-limit,limit)
     rate=c.get('yawRate',0.)+(desired-c.get('yawRate',0.))*(1.-math.exp(-dt*(9. if handbrake else 12.)))
     # An unequal adhesion budget can pull a car to one side. The moment
     # follows the longitudinal force imbalance, not a random steering error.
     # Limit this lightweight approximation so a curb crossing cannot snap yaw.
+    points=wheel_points(c)
     if abs(speed)>.25 and (grip[0]!=grip[1] or grip[2]!=grip[3]):
         left=long_req[0]*scale[0]+long_req[2]*scale[2]
         right=long_req[1]*scale[1]+long_req[3]*scale[3]
-        track=max(.6,abs(wheel_points(c)[1][0]-wheel_points(c)[0][0]))
+        track=max(.6,abs(points[1][0]-points[0][0]))
         inertia=(wheelbase*wheelbase+track*track)/12.
         moment=(right-left)*track*.5*math.copysign(1.,a)
         rate+=clamp(moment/inertia*dt,-.10,.10)
@@ -304,10 +321,11 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
     # actual axle slip forces, not a scripted yaw multiplier. Use the same
     # grounded grip budget and preserve the incoming momentum on rotation.
     # No extra physics work for ordinary driving, crawlers or airborne cars.
+    steer_cos,steer_sin=math.cos(steer_angle),math.sin(steer_angle)
     if handbrake and not emergency and abs(speed)>2.5 and any(contacts[:2]) and any(contacts[2:]):
         old_side=c.get('sideSpeed',0.)
         old_rate=c.get('yawRate',0.)
-        front_contact=(old_side-front_arm*old_rate)*math.cos(steer_angle)-speed*math.sin(steer_angle)
+        front_contact=(old_side-front_arm*old_rate)*steer_cos-speed*steer_sin
         rear_contact=old_side+rear_arm*old_rate
         lateral_budget=[math.sqrt(max(0.,cap*cap-(req*k)**2))
                         for cap,req,k in zip(capacities,long_req,scale)]
@@ -315,7 +333,7 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
         rear_budget=min(sum(lateral_budget[2:]),.22*sum(capacities[2:]))
         front_force=clamp(-front_contact*5.,-front_budget,front_budget)
         rear_force=clamp(-rear_contact*4.,-rear_budget,rear_budget)
-        track=max(.6,abs(wheel_points(c)[1][0]-wheel_points(c)[0][0]))
+        track=max(.6,abs(points[1][0]-points[0][0]))
         inertia=max(.8,(wheelbase*wheelbase+track*track)/12.)
         angular_acc=(-front_arm*front_force+rear_arm*rear_force)/inertia
         rate=clamp(old_rate+dt*(angular_acc-.65*old_rate),-1.6,1.6)
@@ -331,14 +349,13 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
         speed=math.copysign(max(0.,math.copysign(1.,speed)*v_new),speed)
         side=clamp(side_new,-abs(speed)*.85,abs(speed)*.85)
     # Measure lateral contact velocity in each axle's own wheel direction.
-    front_slip=abs((side-front_arm*rate)*math.cos(steer_angle)-speed*math.sin(steer_angle))
+    front_slip=abs((side-front_arm*rate)*steer_cos-speed*steer_sin)
     rear_slip=abs(side+rear_arm*rate)
     skids=[];spins=[];locks=[];rolling=[]
     moving=max(abs(old),abs(speed))
     drive_share=1. if p['drive']=='front' else 0. if p['drive']=='rear' else front
     torque=max(0.,requested_drive if requested_drive is not None else demand)
     drive_demand=[torque*drive_share*.5]*2+[torque*(1.-drive_share)*.5]*2
-    points=wheel_points(c)
     for i in range(4):
         axle=i//2;sliding=front_slip if axle==0 else rear_slip
         cap=capacities[i]
@@ -368,7 +385,7 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
         # every wheel the same chassis speed.
         u,v=points[i]
         longitudinal=speed+rate*u
-        if axle==0:longitudinal=longitudinal*math.cos(steer_angle)+(side+rate*v)*math.sin(steer_angle)
+        if axle==0:longitudinal=longitudinal*steer_cos+(side+rate*v)*steer_sin
         direction=-1. if speed<-.03 or speed<=.03 and c.get('gear',0)<0 else 1.
         rolling.append(clamp(longitudinal*(1.-lock)+direction*spin*(4.+.55*torque),-40.,55.))
     update_tire_heat(c,spins,gas,surfaces,dt)
