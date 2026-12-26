@@ -953,7 +953,9 @@ def road_car(key,kind,model,color,p,yaw,route,d,cruise,driver,now,shape):
     return c
 
 class Traffic:
+    airfield=None
     _weather=None
+    _east_edge=149.6
     adhesion=travel_pace=1.
 
     @property
@@ -968,6 +970,7 @@ class Traffic:
         self.travel_pace=.30+.70*self.adhesion
 
     def __init__(self,terrain,clock,vehicle_profiles=None):
+        self._east_edge=terrain.doc.get('frontier',{}).get('east',150.)-.4
         self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None;self.road_segments=road_segments(terrain.doc);self.tire_surfaces=TireSurface(terrain.doc)
         self.flow=TrafficFlow(self,terrain.doc)
         if not self.routes:return
@@ -1965,7 +1968,8 @@ class Traffic:
             if abs(pos[0]-x)<=reach and abs(pos[2]-z)<=reach:yield other
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False):
         b,s=car_bounds(p,yaw,c)
-        if any(b[i]<-149.6 or b[i]+s[i]>149.6 for i in (0,2)):return True
+        if b[0]<-149.6 or b[0]+s[0]>self._east_edge or b[2]<-149.6 or b[2]+s[2]>149.6:return True
+        if self.airfield and self.airfield.vehicle_contact(p,yaw,c):return True
         if c.get('serviceMachine'):allow_water=False
         if not allow_water and self.terrain.water(p[0],p[2])>max(0.,p[1]+.1):return True
         # A slope is evaluated from its local contact plane, not from four
@@ -2274,6 +2278,7 @@ class Traffic:
         need(not row.get('seat') and not row.get('vehicle'),'Bitte zuerst aufstehen oder aussteigen')
         self.sync_manual_services()
         key=data.get('id');need(isinstance(key,str),'Fahrzeug nicht vorhanden')
+        if self.airfield and key in self.airfield.fleet:return self.airfield.board(world,row,key,now)
         service=self.manual_service(key)
         c=self.cars.get(key)
         if c is None and service is not None:c=self.manual_service_car(key,service,now)
@@ -2305,6 +2310,7 @@ class Traffic:
         row.update(vehicle=key,vehicleRole='driver',position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
         return 'Fahrzeug uebernommen' if was_npc else 'Eingestiegen'
     def exit(self,world,player,row,now):
+        if row.get("vehicleRole")=="pilot":return self.airfield.exit(world,row,now)
         c=self.get(row);need(c is not None and (c['owner']==player or c.get('passenger')==player),'Kein Fahrzeug')
         need(abs(c['speed'])<2.2 and not c.get('airborne'),'Zum Aussteigen zuerst anhalten')
         p=self.safe_exit(world,c,player);need(p is not None,'Kein freier Ausstieg')
@@ -2312,6 +2318,7 @@ class Traffic:
         row.update(position=p,yaw=c['yaw'],move_at=now,weapon=None)
         return 'Ausgestiegen'
     def release(self,player,row,now):
+        if row.get("vehicleRole")=="pilot":return self.airfield.release(row)
         c=self.get(row)
         if c and c.get('passenger')==player:
             for k in ('passenger','taxiDropoffD','taxiDestination','taxiWait','taxiHailUntil'):c.pop(k,None)
@@ -2320,6 +2327,9 @@ class Traffic:
             c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now);reset_motion(c,preserve_body=True)
         row['vehicle']=None;row.pop('vehicleRole',None)
     def control(self,player,row,data,now,*,horn_edge=None):
+        if row.get('vehicleRole')=='pilot':
+            from flight import flight_controls
+            return flight_controls(row,self.airfield.fleet[row['vehicle']],data,now)
         c=self.get(row)
         need(c is not None and c['owner']==player,'Fahrzeug nicht verfuegbar')
         seq=data.get('driveSeq')
@@ -2359,17 +2369,28 @@ class Traffic:
         return max(0.,level-self.terrain.height(x,z)) if level>0 else 0.
 
     def begin_sink(self,world,c,p,yaw,speed,now,static):
-        """One shared state transition, with a swept drift to a real lake bed."""
+        """One shared state transition, with a swept drift to the bed."""
         level=self.terrain.water(p[0],p[2])
         if not level or c.get('sinkingAt') is not None:return False
         start=[p[0],max(p[1],level-.18),p[2]]
         target=[p[0],self.terrain.height(p[0],p[2])+.085,p[2]]
         lake=next((l for l in self.terrain.doc['lakes'] if math.hypot((p[0]-l['x'])/l['rx'],(p[2]-l['z'])/l['rz'])<1),None)
         best=self.water_depth(p[0],p[2])
-        if lake and best<vehicle_dimensions(c)[1]+.55:
-            dx,dz=lake['x']-p[0],lake['z']-p[2];dist=math.hypot(dx,dz)
-            if dist>1e-6:
+        if best<vehicle_dimensions(c)[1]+.55:
+            if lake:
+                dx,dz=lake['x']-p[0],lake['z']-p[2]
+                dist=math.hypot(dx,dz)
                 reach=min(10.,dist)
+            else:
+                # Rivers and open sea have no lake centre. Sample the local
+                # downhill direction once at entry, then use the same swept
+                # drift and live collision checks as for an inland lake.
+                x,z=p[0],p[2]
+                dx=self.water_depth(x+1.,z)-self.water_depth(x-1.,z)
+                dz=self.water_depth(x,z+1.)-self.water_depth(x,z-1.)
+                dist=math.hypot(dx,dz)
+                reach=10.
+            if dist>1e-6:
                 for i in range(1,math.ceil(reach/.25)+1):
                     d=min(reach,i*.25);x=p[0]+dx*d/dist;z=p[2]+dz*d/dist
                     depth=self.water_depth(x,z)

@@ -21,6 +21,8 @@ from fire_station import choose_fire_station, fire_solids
 from service_damage import ServiceDamage
 from vehicle_prediction import prediction_packet
 from world_weather import weather_conditions
+import frontier
+from flight import Airfield
 import free_combat as combat
 import house_fire
 import fire_sites
@@ -30,6 +32,9 @@ L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
 SIZES=tuple(L['sizes'])
 SPAWN=L['spawn']
+# Only the eastern ice face moves. Construction remains on the original
+# square heightfield, but movement and rays extend across the open sea.
+EAST=L['east']
 CRATER_QUIET=15.  # Allow the 12 s impact fire to die down before dispatch.
 MAX_GROUND_BLASTS=32
 # Session-local appliance switches and brief, shared household activities.
@@ -148,7 +153,7 @@ def shot_boundary(origin,direction,limit):
     """Stop the fictional ray at the playable terrain or ice border."""
     for i in (0,2):
         if abs(direction[i])>1e-9:
-            plane=L['half'] if direction[i]>0 else -L['half']
+            plane=(EAST if i==0 else L['half']) if direction[i]>0 else -L['half']
             distance=(plane-origin[i])/direction[i]
             if distance>=0:limit=min(limit,distance)
     # The terrain ray below resolves the actual floor, including excavation
@@ -363,6 +368,8 @@ class FreeWorld:
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
         self.house_fires={};self.building_ruins={}
         self.traffic=Traffic(self.terrain,self.clock,self.native_buildings.get('vehicles'))
+        self.frontier_parts=list(frontier.solids(self.terrain.doc['frontier']))
+        self.airfield=self.traffic.airfield=Airfield(self.terrain.doc['frontier'])
         self.update_weather()
         self.init_street_furniture()
         from vehicle_handling import TireSurface
@@ -822,6 +829,7 @@ class FreeWorld:
         wall_time=self.day.wall()
         event_now=self.clock()
         result={'revision':self.revision,'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time,
+                'aircraft':self.airfield.snapshot(),
                 'vehicles':self.traffic.snapshot(self.players,event_now),'trafficTime':self.traffic.simulation_time(),
                 'trafficSignals':self.traffic.flow.snapshot(),'streetFurniture':self.street_damage_snapshot(),'towTruck':service.snapshot(event_now) if service else None,
                 'ambulance':self.medical.snapshot(event_now),'npcs':self.village.snapshot(),
@@ -926,6 +934,7 @@ class FreeWorld:
             if self.traffic.service:colliders+=self.traffic.service.solids(include_ruins=True)
             colliders+=self.police_parts
             colliders+=self.fire_parts
+            colliders+=self.frontier_parts
             colliders+=list(self.street_solids())
             # Native collision IDs are stable. Keep their slot numbers stable
             # too: opening one door must not shift thousands of subsequent
@@ -1114,6 +1123,7 @@ class FreeWorld:
         yield from self.street_solids()
         yield from getattr(self,'police_parts',())
         yield from getattr(self,'fire_parts',())
+        yield from getattr(self,'frontier_parts',())
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
     def solid_rows(self):
         yield from self.exterior_solid_rows()
@@ -1372,6 +1382,7 @@ class FreeWorld:
                         if self.players:
                             self.drive_buffer.consume(self,self.clock())
                             self.traffic.tick(self,now)
+                            if self.airfield.pilots:self.airfield.tick(self,now)
                             self.drive_buffer.consume(self,self.clock())
                     traffic_done=time.perf_counter();time.sleep(0)
                     with self.lock:
@@ -1444,6 +1455,7 @@ class FreeWorld:
             npc_done=time.perf_counter()
             self.drive_buffer.consume(self,now)
             self.traffic.tick(self,now)
+            if self.airfield.pilots:self.airfield.tick(self,now)
             traffic_done=time.perf_counter()
             self.medical.tick(now)
             medical_done=time.perf_counter()
@@ -1566,7 +1578,8 @@ class FreeWorld:
         if self._simulation_active:
             self.drive_buffer.bind(player,row,self.traffic.get(row))
         out['drivePrediction']=(prediction_packet(self.traffic.get(row),out['driveAck'],self.traffic.simulation_time())
-                                if row.get('vehicle') and row.get('vehicleRole','driver')!='passenger' else None)
+                                if row.get('vehicle') and row.get('vehicleRole','driver')=='driver' else None)
+        out['aircraft']=self.airfield.snapshot()
         out['vehicles']=self.traffic.snapshot(self.players,event_now)
         out['trafficTime']=self.traffic.simulation_time()
         out['simulationTiming']=getattr(self,'simulation_timing',{})
@@ -1627,7 +1640,7 @@ class FreeWorld:
         height=seat['eye']+.12 if seat else 1.12 if row['stance']=='crouch' else 1.6
         return self.body_box(row['position'],height)
     def seat_space_clear(self,row,position,ignore=None,height=1.6,solids=None):
-        if abs(position[0])>L['half']-.28 or abs(position[2])>L['half']-.28 or position[1]<0 or position[1]+height>L['height']:return False
+        if not -L['half']+.28<=position[0]<=EAST-.28 or abs(position[2])>L['half']-.28 or position[1]<0 or position[1]+height>L['height']:return False
         if self.traffic.walk_blocked(position,height):return False
         box=self.body_box(position,height)
         if solids is None:solids=self.collision_solids()
@@ -1772,9 +1785,10 @@ class FreeWorld:
             if not p or p['hp']<=0 or abs(self.village.walk_height(x,z,y)-y)>.005:
                 self.stand_resident(npc,now,forced=True)
     def blocked(self,p,height=1.6,solids=None):
-        if abs(p[0])>L['half']-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
+        if not -L['half']+.28<=p[0]<=EAST-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025 or p[1]+height>L['height']+.001:return True
         b,s=self.body_box(p,height)
         if self.traffic.walk_blocked(p,height):return True
+        if getattr(self,'airfield',None) and self.airfield.blocks(p,height):return True
         rows=solids if solids is not None else self.collision_solids() if (getattr(self,'_simulation_active',False) or getattr(self,'_simulating',False)) else self.solid_rows()
         return any(walker_overlap(b,s,o) for o in nearby_collision_volume(rows,b,s,.001))
     def walk_solids(self):
@@ -1900,6 +1914,9 @@ class FreeWorld:
         need(not self.medical.reserved(b,s),'Stellplatz des Krankenhauses reserviert',409)
         need(not self.police_station or not overlap(b,s,*self.police_station['bounds']),'Gelände der Polizei reserviert',409)
         need(not self.fire_station or not overlap(b,s,*self.fire_station['bounds']),'Gelände der Feuerwehr reserviert',409)
+        need(not any(overlap(b,s,*site['bounds']) for site in self.terrain.doc['frontier']['sites'].values()),
+             'Flugplatz und Militärbasis bleiben frei',409)
+        need(not any(overlap(b,s,*part['bounds']) for part in self.frontier_parts),'Bauwerk im Stellplatz',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
         for other in [*self.players.values(),*self.village.snapshot()]:
             need(not overlap(b,s,*self.body_box(other['position'],1.6)),'Spieler im Stellplatz',409)
@@ -2279,6 +2296,9 @@ class FreeWorld:
         ray_started=time.perf_counter()
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
+        for part in self.frontier_parts:
+            t=ray_box(origin,direction,*part['bounds'],stop)
+            if t<stop:stop=t;boundary_hit=True
         construction_hit=station_hit=None
         for station,parts in ((self.police_station,self.police_parts),(self.fire_station,self.fire_parts)):
             if not station or not math.isfinite(ray_box(origin,direction,*station['bounds'],stop)):continue
@@ -2583,6 +2603,7 @@ class FreeWorld:
                 return result
             need(type(data.get('life')) is int and data['life']==row['life'],'Spieler wurde neu gespawnt',409)
             if row.get('seat') and op not in ('stand','furniture'):raise CaptureError('Bitte zuerst aufstehen',409)
+            if row.get('vehicleRole')=='pilot' and op!='vehicle_exit':raise CaptureError('Bitte zuerst landen und aussteigen',409)
             if row.get('vehicle') and op not in ('vehicle_exit','taxi_destination','vehicle_signal'):raise CaptureError('Bitte zuerst aussteigen',409)
             if op=='vehicle_enter':notice=self.traffic.enter(self,player,row,data,now)
             elif op=='vehicle_exit':notice=self.traffic.exit(self,player,row,now)

@@ -1,4 +1,5 @@
 """Persistent metric heightfield shared verbatim with the browser."""
+import frontier
 import base64
 import json
 import math
@@ -23,7 +24,7 @@ def trail_distance(x,z):
             best=min(best,math.hypot(x-a[0]-dx*t,z-a[1]-dz*t))
     return best
 
-ROAD_LAYOUT_VERSION=1
+ROAD_LAYOUT_VERSION=2
 ROAD_SHOULDER=.65
 ROAD_TREE_MARGIN=1.25
 
@@ -46,6 +47,9 @@ def clear_road_tree(doc,row):
     """Only suppress trees on the new pavement/verge; keep their saved state."""
     if row.get('kind')!='tree':return False
     b,s=row['bounds'];x=b[0]+s[0]/2;z=b[2]+s[2]/2
+    coast=doc.get('frontier')
+    if coast and (frontier.site_at(coast['sites'],x,z,2.) or frontier.wet_area(x,z) or
+                  x>=frontier.interpolate(coast['shore'],z)-8):return True
     # Include trunk width and a modest verge; do not clear the whole canopy.
     for road in doc.get('roads',[]):
         radius=road['width']/2+ROAD_SHOULDER+ROAD_TREE_MARGIN+max(s[0],s[2])/2
@@ -111,7 +115,7 @@ def build_terrain(blocks=()):
                 if d<10:y*=smooth((d-3)/7)
             heights.append(max(0,min(2150,round(y*100))))
     doc={'version':CONFIG['version'],'step':STEP,'half':H,'heights':heights,'lakes':lakes,'paths':CONFIG['paths']}
-    ensure_roads(doc);ensure_lake_depth(doc,blocks)
+    ensure_roads(doc);ensure_lake_depth(doc,blocks);frontier.ensure_frontier(doc,blocks)
     return doc
 
 class HeightField:
@@ -119,6 +123,7 @@ class HeightField:
         self.heights=heights
 
     def height(self,x,z):
+        if x>H and 'frontier' in getattr(self,'doc',{}):return -5.
         # Most wheel probes lie inside the grid. Clamp only boundary
         # samples, keeping the final row/column on the last triangle.
         u=(x+H)/STEP;v=(z+H)/STEP
@@ -167,6 +172,9 @@ class Terrain(HeightField):
         return self._visual_packet
 
     def water(self,x,z):
+        if ((x>=131 or z < -40) and 'frontier' in self.doc and x<=frontier.COAST['east'] and
+                abs(z)<=H and frontier.wet_area(x,z) and self.height(x,z)<frontier.COAST['level']-.025):
+            return frontier.COAST['level']
         for lake in self.doc['lakes']:
             if lake_radius(x,z,lake)<1 and self.height(x,z)<lake['level']-.025:return lake['level']
         return 0.
@@ -212,7 +220,8 @@ def load_terrain(db,blocks):
     if row:
         doc=json.loads(row[0]);terrain=Terrain(doc)
         road_changed=ensure_roads(doc);depth_changed=ensure_lake_depth(doc,blocks)
-        if road_changed or depth_changed:db.execute('UPDATE free_terrain SET data=? WHERE id=1',(json.dumps(doc,separators=(',',':')),))
+        coast_changed=frontier.ensure_frontier(doc,blocks)
+        if road_changed or depth_changed or coast_changed:db.execute('UPDATE free_terrain SET data=? WHERE id=1',(json.dumps(doc,separators=(',',':')),))
         return terrain
     doc=build_terrain(blocks)
     db.execute('INSERT INTO free_terrain VALUES(1,?)',(json.dumps(doc,separators=(',',':')),))

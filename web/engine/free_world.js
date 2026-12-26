@@ -1,3 +1,4 @@
+import {CoastView} from './flight.js';
 import * as THREE from 'three';
 import layout from './free_world_layout.json';
 import {RoomModels} from './room_customization.js';
@@ -67,7 +68,7 @@ export function showCabinDoor(car,transfer,pose){
  }
 }
 
-const H=layout.half,Y=layout.height,G=layout.grid;
+const H=layout.half,EAST=layout.east,Y=layout.height,G=layout.grid;
 const ICE_GATE={x:48,width:2,height:2.65};
 export function freeBounds(block){if(block.bounds){const [b,s]=block.bounds;return {p:b.map((v,i)=>v+s[i]/2),s};}if(block.pose){const {p,extent:e}=block.pose;return {p:[p[0],p[1]+e/2,p[2]],s:[e,e,e]};}return {p:block.cell.map((v,i)=>(v+block.dims[i]/2)*G),s:block.dims.map(v=>v*G)};}
 export function freeBox(block){if(block.bounds)return block.bounds;const {p,s}=freeBounds(block);return [p.map((v,i)=>v-s[i]/2),s];}
@@ -214,14 +215,15 @@ export function freeRay(origin,direction,blocks,limit=layout.reach,includeDestro
  }
  const groundHit=terrainRay(terrain,origin,direction,Math.min(limit,best?.dist??limit));
  consider(groundHit);
- // The six interior faces accept blocks (not an invisible room shell).
+ // Rays, including the chase camera, reach the actual cliff. The
+ // construction grid stays on the original square heightfield.
  for(let i=0;i<3;i++)for(const side of [-1,1]){
   if(i===1&&(side>0||terrain))continue; // The heightfield replaces the old flat ground.
-  const plane=i===1?0:side*H,d=direction[i];
+  const plane=i===1?0:i===0&&side>0?EAST:side*H,d=direction[i];
   if(Math.abs(d)<1e-9||side*d<=0)continue;
   const t=(plane-origin[i])/d;if(t<0||t>limit)continue;
   const p=origin.map((o,j)=>o+direction[j]*t);
-  if(p[0]<-H-.001||p[0]>H+.001||p[2]<-H-.001||p[2]>H+.001||p[1]<-.001||p[1]>Y+.001)continue;
+  if(p[0]<-H-.001||p[0]>EAST+.001||p[2]<-H-.001||p[2]>H+.001||p[1]<-6||p[1]>Y+.001)continue;
   const normal=[0,0,0];normal[i]=-side;consider({dist:t,normal,point:p});
  }
  return best;
@@ -263,7 +265,7 @@ export function freeSecretDoorAt(origin,direction,blocks=[]){
  return !!hit&&hit.id===null&&hit.normal[2]===1;
 }
 export function freeBlocked(blocks,x,y,z,height=1.6){
- if(Math.abs(x)>H-.28||Math.abs(z)>H-.28||y+height>Y+.001||y<terrainHeight(blocks.terrain,x,z)-.025)return true;
+ if(x<-H+.28||x>EAST-.28||Math.abs(z)>H-.28||y+height>Y+.001||y<terrainHeight(blocks.terrain,x,z)-.025)return true;
  const min=[x-.25,y+.015,z-.25],size=[.5,height-.015,.5];return freeNearbyObstacles(blocks,x,z,.30).some(b=>(b.hp??100)>0&&walkerPrismOverlap(min,size,b.bounds?b:{bounds:freeBox(b)}));
 }
 export function freeGround(blocks,x,y,z){
@@ -334,9 +336,12 @@ function grassSurface(){
  const ground=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({map,vertexColors:true,roughness:1}));ground.receiveShadow=true;return ground;
 }
 export function freeIceCliffData(side){
- const segments=104,stride=segments+1,span=H+6,positions=[],uvs=[],colors=[],indices=[];
+ // The south mesh rotates by pi, so its extension runs along local -X.
+ // Keep the original three-metre spacing at the ice gate and waterfall.
+ const start=-(side===2?EAST:H)-6,end=(side===0?EAST:H)+6;
+ const segments=Math.ceil((end-start)/3),stride=segments+1,positions=[],uvs=[],colors=[],indices=[];
  for(let row=0;row<6;row++)for(let i=0;i<=segments;i++){
- const x=-span+2*span*i/segments,t=x*.19+side*2.71,peak=Y+7+3.2*Math.sin(t*.47)+2.4*Math.sin(t*1.43)+1.3*Math.cos(t*2.78),y=[0,3,8,15,Y,peak][row];
+ const x=start+(end-start)*i/segments,t=x*.19+side*2.71,peak=Y+7+3.2*Math.sin(t*.47)+2.4*Math.sin(t*1.43)+1.3*Math.cos(t*2.78),y=[-6,3,8,15,Y,peak][row];
  const relief=row<2?0:row<5?.06*(1+Math.sin(t*1.9+row*.85)):1.5+1.3*(1+Math.sin(t*.73));
  positions.push(x,y,-relief);uvs.push(x/9,y/9);
  const tint=.91+.06*Math.sin(t*.98+row*.61)+.035*Math.cos(t*2.3-row*.84);colors.push(tint*.96,Math.min(1,tint+.015),Math.min(1,tint+.055));
@@ -348,7 +353,7 @@ function iceCliff(side,material){
  const d=freeIceCliffData(side),geometry=new THREE.BufferGeometry();
  for(const [k,v,n] of [['position',d.positions,3],['uv',d.uvs,2],['color',d.colors,3]])geometry.setAttribute(k,new THREE.Float32BufferAttribute(v,n));
  geometry.setIndex(d.indices);geometry.computeVertexNormals();geometry.computeBoundingSphere();
- const mesh=new THREE.Mesh(geometry,material),[x,z,angle]=[[0,-H,0],[H,0,-Math.PI/2],[0,H,Math.PI],[-H,0,Math.PI/2]][side];
+ const mesh=new THREE.Mesh(geometry,material),[x,z,angle]=[[0,-H,0],[EAST,0,-Math.PI/2],[0,H,Math.PI],[-H,0,Math.PI/2]][side];
  mesh.position.set(x,0,z);mesh.rotation.y=angle;mesh.castShadow=true;mesh.receiveShadow=true;return mesh;
 }
 function iceGate(scene,box,map){
@@ -878,6 +883,10 @@ export class FreeWorldView{
  setTerrain(doc,visual=null){
   if(!validTerrain(doc))return;
   this.roadWorks?.clear();
+  if(this.terrain!==doc){
+   this.coast?.dispose();
+   this.coast=doc.frontier?new CoastView(this.scene,doc):null;
+  }
   this.policeStation?.set(doc.policeStation);
   this.fireStation?.set(doc.fireStation);
   this.syncStationRuins();
@@ -911,6 +920,7 @@ export class FreeWorldView{
   this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;
   this.sunlight.shadow.needsUpdate=true;
   updateGroundGrade(geometry,doc,changed);
+  this.coast?.water.userData.update(doc,changed);
   this.village.updateConstructionSurface();
   this.nature.vegetation.rebuildSites();
  }
@@ -978,6 +988,10 @@ export class FreeWorldView{
   const darkness=Math.max(s.night,weather.storm*.72,weather.rain*.48,weather.snow*.59);
   this.policeStation?.update(now,player,this.peers,view.radius,darkness);
   this.fireStation?.update(now,player,this.peers,view.radius,darkness);
+  if(this.coast){
+   this.coast.water.userData.animate(now/1000,s.day,weather.storm,d,horizon,player,view);
+   this.coast.sites.userData.animate(now/1000);
+  }
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;
   this.village.forest.update(player,this.performance,now,view.radius);
@@ -1462,6 +1476,7 @@ export class FreeWorldView{
   this.vegetationObstacleKey=null;
   this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
   this.policeStation?.clear();
+  this.coast?.dispose();this.coast=null;
   this.fireStation?.clear();
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();

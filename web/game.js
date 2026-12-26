@@ -1,4 +1,4 @@
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
@@ -353,7 +353,7 @@ function movementStance(crouch,sprint,moving,canStand,blockedSprint){
 function movementSpeed(stance,vr=false){return vr?1.6:stance==='sprint'?5.8:stance==='crouch'?1.65:3.4;}
 function wantsCrouch(){return touchCrouch||keys.has('ControlLeft')||keys.has('ControlRight')||keys.has('KeyC');}
 function wantsSprint(){return touchSprint||keys.has('ShiftLeft')||keys.has('ShiftRight');}
-function clearControls(){if(freeState)freeState.waterPointer=null;clearVehicleHorn(freeState);releaseTrigger();setScopeZoom(false);keys.clear();touchSprint=false;touchCrouch=false;touchMove=[0,0];look=null;$('stick').classList.remove('moving');$('stick').style.removeProperty('--jx');$('stick').style.removeProperty('--jy');}
+function clearControls(){if(freeState)freeState.liftUp=freeState.liftDown=freeState.waterPointer=null;clearVehicleHorn(freeState);releaseTrigger();setScopeZoom(false);keys.clear();touchSprint=false;touchCrouch=false;touchMove=[0,0];look=null;$('stick').classList.remove('moving');$('stick').style.removeProperty('--jx');$('stick').style.removeProperty('--jy');}
 function setMode(v){mobile=v;document.body.classList.toggle('mobile',v);$('mode').textContent=v?'Desktop-Modus':'Touch-Modus';clearControls();if(v)document.exitPointerLock?.();}
 let token=sessionStorage.getItem('second_live_token')||'';let protectedGame=false,personalWorld=false; $('token').value=token;
 const api=async(path,data)=>{
@@ -727,6 +727,7 @@ function applyRoomPreview(result){
   roomPreview={revision:-1,blocks:[],scenery:[],roads:[],station:null,hospital:null};
   renderer.setWindowWorld(freeView,(time,camera,dt)=>{
    const phase=freeView.updateSky(time,camera,false);
+   freeView.coast?.step(dt,time,null);
    freeView.traffic.step(dt,camera,null,true,freeView.trafficNight,time,false);
    freeView.step(dt,camera,null,false,renderer.weaponModels);
    return phase;
@@ -743,6 +744,7 @@ function applyRoomPreview(result){
   freeView.setVegetationObstacles(rows,s.roads);freeView.setWeatherObstacles([]);
  }
  if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
+ freeView.coast?.sync(result.aircraft,performance.now());
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
  freeView.roadWorks?.sync(result.maintenance,freeView.blastSerial);
  freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
@@ -1260,10 +1262,13 @@ function freeDims(size=freeSize,shape=freeShape){
 function freeShapeLabel(){return {'cube':'Würfel','wall-z':'Wandplatte Z','wall-x':'Wandplatte X','floor':'Bodenplatte'}[freeShape];}
 function freeOwn(b){return !!b&&b.ownerSlot===accountProfile?.slot;}
 function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).filter(b=>b.hp>0).flatMap(b=>b.kind==='construction-site'?(b.colliders||[]):[b]));}
-function freeWalkBlocked(s,x,y,z,height=1.6){return freeBlocked(freeObstacles(s),x,y,z,height)||vehicleBlocked(s.vehicles,x,y,z,height)||vehicleBlocked(s.serviceVehicles,x,y,z,height);}
+function freeWalkBlocked(s,x,y,z,height=1.6){return aircraftBlocks(s.aircraft,x,y,z,height)||freeBlocked(freeObstacles(s),x,y,z,height)||vehicleBlocked(s.vehicles,x,y,z,height)||vehicleBlocked(s.serviceVehicles,x,y,z,height);}
 function rideTarget(v){return !!v&&(v.taxiAvailable||v.driverSlot!=null&&v.passengerSlot==null&&['sedan','hatchback','suv','taxi'].includes(v.kind));}
 function freeVehicleTarget(s){
  if(!s||freeHeld||s.seat||s.vehicle)return null;
+ for(const a of s.aircraft||[]){
+  if(a.driverSlot==null&&a.grounded&&Math.hypot(player.x-a.position[0],player.y-a.position[1],player.z-a.position[2])<=3.75)return a;
+ }
  const rows=s.vehicles.concat((s.serviceVehicles||[]).filter(v=>v.phase==='idle')).filter(v=>!v.fireDuty&&v.passengerSlot==null&&(v.driverSlot==null||rideTarget(v)));
  const candidate=nearestVehicle(rows.map(v=>rideTarget(v)?{...v,driverSlot:null}:v),player);
  return rows.find(v=>v.id===candidate?.id)||null;
@@ -1480,7 +1485,7 @@ function rebuildFreeObstacles(s){
   const burned=new Set((s.buildingRuins||[]).map(r=>r.id));
   const serviceSolid=p=>p.solid&&(p.hp??100)>0&&!burned.has(p.building);
   s.collisionPacket=null;s.validCollisionPacket=null;
-  s.obstacles=base.concat(buildings.flatMap(villageColliders),
+  s.obstacles=base.concat(buildings.flatMap(villageColliders),s.terrain?.frontier?frontierSolids(s.terrain.frontier):[],
    scenery.filter(r=>r.kind==='construction-site').flatMap(r=>(r.colliders||[]).filter(p=>(p.hp??100)>0)),
    (s.serviceStation?.parts||[]).filter(serviceSolid),(s.hospital?.parts||[]).filter(serviceSolid),
    s.terrain?.policeStation?policeStationSolids(s.terrain.policeStation).filter(p=>p.vehicleSurface||!burned.has('police')):[],
@@ -1630,6 +1635,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   }
  }
  if(vehicleChanged){
+  s.liftUp=s.liftDown=null;
   s.dashboardActive=false;s.gaugeAt=-Infinity;
   s.cameraYaw=null;s.cameraDistance=null;s.lookYaw=0;s.lookPitch=0;s.lastPollAt=-Infinity;s.controlKey=null;
   clearControls();freeHeld=null;equipped=null;reloadId=null;reloadLeft=0;renderer?.reload?.(0);updateAmmo();
@@ -1666,6 +1672,8 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   else freeView.setTerrain(s.terrain,result.terrainVisual);
  }
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
+ s.aircraft=result.aircraft||[];
+ freeView.coast?.sync(s.aircraft,snapshotStart);
  freeView.roadWorks?.sync(result.maintenance,freeView.blastSerial);
  freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
  if(result.blastFires)s.incidents=result.blastFires;
@@ -1922,6 +1930,11 @@ function freeDriveInput(){
 function freeHandbrake(){return !canPlay()||document.hidden||!document.hasFocus()||!!freeState?.editing||keys.has('Space');}
 function freeArmInput(){const active=canPlay()&&!document.hidden&&document.hasFocus()&&!freeState?.editing;const axis=(a,b)=>active?Number(keys.has(a))-Number(keys.has(b)):0;return {arm:[axis('KeyR','KeyF'),axis('KeyT','KeyG'),axis('KeyY','KeyH')],bucketAction:active?(keys.has('KeyJ')?'dig':keys.has('KeyK')?'dump':keys.has('KeyL')?'interact':null):null};}
 function freeDrivePayload(s){
+ if(s.vehicleRole==='pilot'){
+  const active=!s.editing&&canPlay()&&!document.hidden&&document.hasFocus();
+  const lift=active?Number(keys.has('KeyR')||s.liftUp!=null)-Number(keys.has('KeyF')||s.liftDown!=null):0;
+  return {drive:freeDriveInput(),lift};
+ }
  // Preserve a tap while a steering request is in flight. It expires
  // locally instead of playing late after a long network interruption.
  const active=s.vehicleRole==='driver'&&!s.editing&&canPlay()&&!document.hidden&&document.hasFocus();
@@ -1936,7 +1949,7 @@ function freeDriveCommand(s,payload=freeDrivePayload(s)){
  // Only dispatched controls advance the sequence. Ordinary world snapshots
  // are read-only and cannot renew or overwrite the active driving command.
  s.controlKey=JSON.stringify([s.vehicle,s.life,payload]);s.controlSentAt=performance.now();
- s.controlWater=!!payload.water;s.controlHandbrake=payload.handbrake;s.controlThrottle=payload.drive[0];
+ s.controlLift=payload.lift||0;s.controlWater=!!payload.water;s.controlHandbrake=payload.handbrake;s.controlThrottle=payload.drive[0];
  s.controlPreviewKey=s.controlKey;
  freeView.traffic.setDriveInput(s.vehicle,command,s.controlSentAt);
  return command;
@@ -1971,7 +1984,7 @@ function freeControlPoll(s,now){
  if(key===s.controlKey&&now-(s.controlSentAt??-Infinity)<interval)return;
  // Analog sticks may change every rendered frame. Coalesce to at most 20Hz;
  // brake/release remains immediate, including tab blur and touch cancellation.
- const stop=s.controlWater&&!payload.water||payload.handbrake&&!s.controlHandbrake||payload.drive[0]===0&&s.controlThrottle!==0;
+ const stop=s.controlLift&&!payload.lift||s.controlWater&&!payload.water||payload.handbrake&&!s.controlHandbrake||payload.drive[0]===0&&s.controlThrottle!==0;
  if(!stop&&now-(s.controlSentAt??-Infinity)<50)return;
  s.controlKey=key;s.controlSentAt=now;
  const started=performance.now(),p=freeRequest({action:'drive_input',queueDrive:true,lease:s.lease,life:s.life,shotCursor:s.shotCursor??0,...freeDriveCommand(s,payload)})
@@ -1990,7 +2003,7 @@ async function freeVehicleAction(action){
   if(freeState!==s||!canPlay())return;
   const life=s.life;applyFreeSnapshot(s,await freeRequest(freeMove(s)));
   if(freeState!==s||s.life!==life||!canPlay())return;
-  if(entering&&!s.vehicles.concat(s.serviceVehicles||[]).some(v=>v.id===target.id))return; // Preserve the selected vehicle; the server validates current reach and occupancy.
+  if(entering&&!s.vehicles.concat(s.serviceVehicles||[],s.aircraft||[]).some(v=>v.id===target.id))return; // Preserve the selected vehicle; the server validates current reach and occupancy.
   const id=entering?target.id:s.vehicle,passenger=entering?action==='vehicle_ride':s.vehicleRole==='passenger';
   const reply=await freeRequest({action,lease:s.lease,revision:s.revision,life:s.life,...(target?{id:target.id}:{})});
   if(freeState!==s||s.life!==life)return;
@@ -2495,6 +2508,15 @@ function updateFreeStatus(s){
  panel.classList.toggle('vehicle-warning',!!condition);
  const burned=!!s.fireDamageUntil&&!s.vehicle&&performance.now()<s.fireDamageUntil;
  panel.classList.toggle('fire-damage',burned);
+ if(s.vehicleRole==='pilot'){
+  const a=s.aircraft.find(r=>r.id===s.vehicle);
+  if(a){
+   const [x,y,z]=a.position,agl=Math.max(0,y-Math.max(terrainHeight(s.terrain,x,z),terrainWater(s.terrain,x,z)));
+   const action=a.grounded?(a.kind==='plane'&&a.speed<11?'Boden':'R · Abheben'):Math.round(agl)+' m über Grund';
+   detail.textContent=Math.round(Math.abs(a.speed)*3.6)+' km/h · '+action+' · '+s.hp+' HP';
+  }
+  return;
+ }
  if(!s.vehicle){detail.textContent=s.hp+' HP · '+(burned?'Feuerschaden':s.score+' Punkte');return;}
  const kind=car?.fireEngine?'Löschfahrzeug':car?.police?'Streifenwagen':car?.kind==='excavator'?'Bagger':car?.kind==='ambulance'?'Krankenwagen':car?.kind==='tow-service'?'Abschleppwagen':'Auto';
  const signals=car?.id==='tow-service'?(car.amberLight?' · Warnlicht':''):
@@ -2507,7 +2529,7 @@ function updateFreeStatus(s){
 }
 function updateVehicleGauge(pose,now){
  const s=freeState,gauge=$('vehicle-gauge');
- if(!s?.vehicle){if(!gauge.hidden)gauge.hidden=true;return;}
+ if(!s?.vehicle||s.vehicleRole==='pilot'){if(!gauge.hidden)gauge.hidden=true;return;}
  // Only hide the fallback when the rendered driver pose has live instruments.
  // View switches and a streamed cockpit becoming ready bypass the HUD timer.
  const dashboard=first&&s.vehicleRole!=='passenger'&&pose?.kind!=='excavator'&&pose?.dashboardActive===true;
@@ -2531,7 +2553,7 @@ function updateFreeUI(){
  if(!s)return;
  $('free-online').textContent=s.online+' Spieler';$('free-health-bar').style.width=Math.max(0,Math.min(100,s.hp))+'%';
  updateFreeStatus(s);document.body.classList.toggle('free-armed',!!equipped);
- $('free-hud-size').textContent=freeHeld?freeHeld.name+' · '+freeHeldExtent().toFixed(2).replace('.',',')+' m':equipped?weaponNames[equipped]+' · '+(reloadId?'Lädt …':ammo[equipped]+' / '+clipSize[equipped]):'Unbewaffnet';
+ $('free-hud-size').textContent=s.vehicleRole==='pilot'?(s.vehicle==='plane'?'Kleinflugzeug':'Helikopter'):freeHeld?freeHeld.name+' · '+freeHeldExtent().toFixed(2).replace('.',',')+' m':equipped?weaponNames[equipped]+' · '+(reloadId?'Lädt …':ammo[equipped]+' / '+clipSize[equipped]):'Unbewaffnet';
  $('free-size').value=String(freeSize);$('free-shape').value=freeShape;$('free-model-select').value=freeModelSource||'';
  $('free-model-take').disabled=!freeModelSource||s.editing||!!s.seat||!!s.vehicle||freeModelUploading;$('free-block-take').disabled=s.editing||!!s.seat||!!s.vehicle;
  const key=JSON.stringify(s.textures);if(key!==freeTextureKey){
@@ -2549,6 +2571,13 @@ function updateFreeHint(vr=false){
  const s=freeState;if(!s)return;
  const playing=canPlay()&&!vr,now=performance.now();
  const driver=drivenVehicle(s),service=signalVehicle(s,driver),tow=service?.id==='tow-service';
+ for(const [id,key] of [['touchClimb','liftUp'],['touchDescend','liftDown']]){
+  const button=$(id);
+  button.hidden=s.vehicleRole!=='pilot';
+  button.disabled=!playing||s.editing;
+  if(button.hidden||button.disabled)s[key]=null;
+  button.setAttribute('aria-pressed',String(s[key]!=null));
+ }
  const lightButton=$('touchBlueLight'),sirenButton=$('touchSiren'),hornButton=$('touchHorn');
  if((!driver||!playing||s.editing)&&(s.hornInput||s.hornTapUntil))clearVehicleHorn(s);
  const waterButton=$('touchWater');
@@ -2576,6 +2605,15 @@ function updateFreeHint(vr=false){
   $('touchInteract').textContent='Aussteigen';$('touchInteract').disabled=!playing||s.editing;
   for(const id of ['touchRepair','touchFire','touchReload','touchJump','touchSprint','touchCrouch','touchSecondary'])$(id).disabled=true;
   $('touchSecondary').hidden=$('touchZoom').hidden=$('held-model-size').hidden=$('touchRotateLeft').hidden=$('touchRotateRight').hidden=true;
+  if(s.vehicleRole==='pilot'){
+   const plane=s.vehicle==='plane';
+   $('interaction-name').textContent=plane?'Kleinflugzeug · ab 40 km/h abheben':'Helikopter · Senkrechtstart';
+   $('interaction-actions').textContent=mobile?'Steigen und Sinken halten · Steuerknüppel zum Fliegen':
+    'W/S · '+(plane?'Gas und Bremse':'Vor und zurück')+'   A/D · Drehen   R/F · Steigen und Sinken   E · Nach Landung aussteigen';
+   $('cross').classList.toggle('actionable',false);
+   $('hint').textContent='R/F · Steigen und Sinken   V · Ansicht   H · Steuerung';
+   updateFreeUI();return;
+  }
   if(s.vehicleRole==='passenger'){
    $('interaction-name').textContent=ridingTaxi(s)?'Taxi · Fahrgast':'Beifahrer';
    $('interaction-actions').textContent=ridingTaxi(s)?'M · Ziel auf Karte wählen · V · Ansicht · E · Aussteigen':'V · Ansicht · Maus · Rundumblick · E · Aussteigen';
@@ -2622,7 +2660,7 @@ function updateFreeHint(vr=false){
  $('touchRepair').disabled=!playing||s.editing||(!carFix&&(burning||!fix&&!serviceFix));$('touchReload').disabled=!equipped||!!reloadId;$('touchArsenal').disabled=false;$('touchArsenal').textContent='Inventar';
  $('touchJump').disabled=player.stance==='crouch';$('touchSprint').disabled=$('touchCrouch').disabled=!playing;
  $('touchSprint').setAttribute('aria-pressed',String(player.stance==='sprint'||touchSprint));$('touchCrouch').setAttribute('aria-pressed',String(player.stance==='crouch'||touchCrouch));
- $('interaction-name').textContent=exit?'HOTEL · Ausgang':vehicle?((vehicle.fireEngine?'Löschfahrzeug':vehicle.police?'Streifenwagen':vehicle.kind==='excavator'?'Bagger':vehicle.kind==='ambulance'?'Krankenwagen':vehicle.kind==='tow-service'?'Abschleppwagen':vehicle.kind==='taxi'?'Taxi':'Auto')+' · '+(vehicle.hp??100)+'%'+(vehicleConditionLabel(vehicle)?' · '+vehicleConditionLabel(vehicle):'')):gate?'Eingefrorene Tür':light?'Lichtschalter':door?(door.door.label||'Gebäudetür'):pane?'Fenster':item?use.name:h?(candidate?'Objekt abstellen':canRemove?'Eigenen Block entfernen':'Stellplatz blockiert'):streetFix?((streetFix.asset==='street-lamp'?'Laterne':'Ampel')+' · '+streetFix.hp+'%'):burning?'Gebäudebrand':rebuild?'Gebäude abgebrannt':structureFix?.scorched?'Brandschaden':structureFix?(structureFix.windowPane?'Fensterscheibe zerbrochen':structureFix.stage===4?'Gebäudeteil zerstört':structureFix.stage>0?'Gebäudeteil beschädigt':'Gebäude beschädigt'):own?(target.hp?'Eigenes Objekt':'Objekt zerstört'):'Free World';
+ $('interaction-name').textContent=exit?'HOTEL · Ausgang':vehicle?((vehicle.kind==='plane'?'Kleinflugzeug':vehicle.kind==='helicopter'?'Helikopter':vehicle.fireEngine?'Löschfahrzeug':vehicle.police?'Streifenwagen':vehicle.kind==='excavator'?'Bagger':vehicle.kind==='ambulance'?'Krankenwagen':vehicle.kind==='tow-service'?'Abschleppwagen':vehicle.kind==='taxi'?'Taxi':'Auto')+' · '+(vehicle.hp??100)+'%'+(vehicleConditionLabel(vehicle)?' · '+vehicleConditionLabel(vehicle):'')):gate?'Eingefrorene Tür':light?'Lichtschalter':door?(door.door.label||'Gebäudetür'):pane?'Fenster':item?use.name:h?(candidate?'Objekt abstellen':canRemove?'Eigenen Block entfernen':'Stellplatz blockiert'):streetFix?((streetFix.asset==='street-lamp'?'Laterne':'Ampel')+' · '+streetFix.hp+'%'):burning?'Gebäudebrand':rebuild?'Gebäude abgebrannt':structureFix?.scorched?'Brandschaden':structureFix?(structureFix.windowPane?'Fensterscheibe zerbrochen':structureFix.stage===4?'Gebäudeteil zerstört':structureFix.stage>0?'Gebäudeteil beschädigt':'Gebäude beschädigt'):own?(target.hp?'Eigenes Objekt':'Objekt zerstört'):'Free World';
  $('interaction-actions').textContent=exit?'E · Zum Hotel':vehicle?(vehicleFireActive(vehicle)?'Fahrzeug brennt – Abstand halten':(vehicle.hp??100)<=0?'Fahrzeug defekt · R: Reparieren':(rideTarget(vehicle)?(vehicle.taxiAvailable?'E · Taxi rufen / mitfahren · G · Übernehmen':'E · Mitfahren (bei Stillstand)'):Math.abs(vehicle.speed)>2.2?'Fahrzeug hält an …':vehicle.npc?'E · Fahrzeug übernehmen':'E · Einsteigen')+(carFix?' · R: Reparieren':'')):gate?'E · Untersuchen':light?(light.on?'E · Licht ausschalten':'E · Licht einschalten'):door?('E · '+(door.door.open?'Schließen':'Öffnen')+(!burning&&((door.damage?.[448]||0)>0||door.parts?.some(p=>p.doorLeaf&&p.id===fix?.id))?' · R: Reparieren':'')):pane?('E · '+(pane.open?'Fenster schließen':'Fenster öffnen')):item?((use.disabled?'':'E · ')+use.label)+(item.stage&&!burning?' · R: Reparieren':''):h?(building?'Linksklick: setzen · Rechtsklick: entfernen · +/−: Größe · Q/F: drehen · 0: abbrechen':(h.kind==='block'?'Linksklick/E: abstellen':'E: abstellen · B: Wand')+' · Q/F: drehen · +/−: Größe · 0: abbrechen'):streetFix?'R · Reparieren':burning?'Abstand halten · Auf die Feuerwehr warten':rebuild?(mobile?'Aufbauen':'R · Wiederaufbauen'):structureFix?.scorched?(mobile?'Reparatur':'R · Brandschaden beheben'):structureFix?(structureFix.windowPane?'R: Fensterscheibe reparieren · Shift+R: Gebäude wiederaufbauen':'R: Teil reparieren · Shift+R: Gebäude wiederaufbauen'):serviceFix?'R: Einsatzfahrzeug reparieren':own?(target.hp?'E · Aufheben · Entf · Entfernen'+(target.hp<100?' · R: Reparieren':''):'R · Reparieren · Entf · Entfernen'):'I · Inventar · 1–3 · Spielwaffen · 4 · Baublock';
  $('cross').classList.toggle('actionable',playing&&(exit||!!vehicle||gate||!!light||!!door||!!pane||!!item||!!candidate||own||canRemove||!!structureFix&&!burning||!!streetFix||!!serviceFix));
  $('hint').textContent='Free World · I: Inventar';updateFreeUI();
@@ -2978,6 +3016,22 @@ $('mode').onclick=()=>setMode(!mobile);setMode(mobile);
 const stick=$('stick');let stickId=null;function moveStick(e){let r=stick.getBoundingClientRect(),x=(e.clientX-r.left-r.width/2)/(r.width*.36),y=(e.clientY-r.top-r.height/2)/(r.height*.36),l=Math.max(1,Math.hypot(x,y));touchMove=[x/l,-y/l];stick.style.setProperty('--jx',`${x/l*33}px`);stick.style.setProperty('--jy',`${y/l*33}px`);}stick.addEventListener('pointerdown',e=>{if(!canPlay()||stickId!==null)return;e.preventDefault();stickId=e.pointerId;stick.setPointerCapture(e.pointerId);moveStick(e);});stick.addEventListener('pointermove',e=>{if(e.pointerId===stickId&&canPlay())moveStick(e);});for(const n of ['pointerup','pointercancel','lostpointercapture'])stick.addEventListener(n,e=>{if(e.pointerId===stickId){stickId=null;touchMove=[0,0];stick.style.setProperty('--jx','0px');stick.style.setProperty('--jy','0px');}});
 canvas.addEventListener('pointerdown',e=>{if(!canPlay()||posture?.sleeping||(!mobile&&document.pointerLockElement===canvas))return;if(look)return;look={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);});canvas.addEventListener('pointermove',e=>{if(!look||look.id!==e.pointerId||!canPlay()||posture?.sleeping)return;const sensitivity=scopeZoom ? .002 : .005;changeLook(e.clientX-look.x,e.clientY-look.y,sensitivity);look.x=e.clientX;look.y=e.clientY;});for(const n of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(n,e=>{if(look?.id===e.pointerId)look=null;});
 for(const [id,fn] of [['touchInteract',interact],['touchBlueLight',()=>toggleVehicleSignal('light')],['touchSiren',()=>toggleVehicleSignal('siren')],['touchSecondary',()=>{if(ridingTaxi())openTaxiMap();else if(freeState)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(!posture&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});
+for(const [id,key] of [['touchClimb','liftUp'],['touchDescend','liftDown']]){
+ const button=$(id);
+ button.addEventListener('pointerdown',e=>{
+  e.preventDefault();
+  const s=freeState;
+  if(s?.vehicleRole!=='pilot'||!canPlay()||s.editing)return;
+  button.setPointerCapture(e.pointerId);s[key]=e.pointerId;
+  freeControlPoll(s,performance.now());
+ });
+ for(const event of ['pointerup','pointercancel','lostpointercapture']){
+  button.addEventListener(event,e=>{
+   if(freeState?.[key]!==e.pointerId)return;
+   freeState[key]=null;freeControlPoll(freeState,performance.now());
+  });
+ }
+}
 const waterButton=$('touchWater');
 waterButton.addEventListener('pointerdown',e=>{
  e.preventDefault();
@@ -3051,10 +3105,11 @@ function freeMinimapLayer(s,dpr){
  if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.dpr===dpr)return cached;
  // Rasterize the static map once at the same device-pixel scale as the
  // on-screen map. Every render frame now only transforms that image.
- const half=FREE_LAYOUT.half,margin=half+1,canvas=document.createElement('canvas'),pixels=Math.ceil(margin*2*3.5*dpr);
+ const half=FREE_LAYOUT.half,east=s.terrain?.frontier?.east??half,cx=(east-half)/2;
+ const margin=half+cx+1,canvas=document.createElement('canvas'),pixels=Math.ceil(margin*2*3.5*Math.min(1.5,dpr));
  canvas.width=canvas.height=pixels;
  const ctx=canvas.getContext('2d'),factor=pixels/(margin*2);
- ctx.setTransform(factor,0,0,factor,margin*factor,margin*factor);
+ ctx.setTransform(factor,0,0,factor,(margin-cx)*factor,margin*factor);
  const box=(p,s,color)=>{ctx.fillStyle=color;ctx.fillRect(p[0]-s[0]/2,p[2]-s[2]/2,s[0],s[2]);};
   box([0,0,0],[half*2,0,half*2],'#496340');
   const terrain=s.terrain;
@@ -3068,6 +3123,20 @@ function freeMinimapLayer(s,dpr){
    for(const lake of terrain.lakes){ctx.beginPath();ctx.ellipse(lake.x,lake.z,lake.rx*.83,lake.rz*.83,0,0,Math.PI*2);ctx.fillStyle='#477e90';ctx.fill();}
    ctx.strokeStyle='#c2af87';ctx.lineWidth=1.65;
    for(const path of terrain.paths){ctx.beginPath();path.forEach(([x,z],i)=>i?ctx.lineTo(x,z):ctx.moveTo(x,z));ctx.stroke();}
+   const coast=terrain.frontier;
+   if(coast){
+    const fill=(points,color)=>{
+     ctx.beginPath();points.forEach(([x,z],i)=>i?ctx.lineTo(x,z):ctx.moveTo(x,z));
+     ctx.closePath();ctx.fillStyle=color;ctx.fill();
+    };
+    for(const offset of [8,0])fill([...coast.shore.map(([z,x])=>[x-offset,z]),[east,half],[east,-half]],offset?'#d7c292':'#376d87');
+    fill([...coast.river.map(([x,z,w])=>[x,z-w]),...coast.river.map(([x,z,w])=>[x,z+w]).reverse()],'#509ab1');
+    for(const [name,site] of Object.entries(coast.sites)){
+     const {p,s}=freeBounds(site);box(p,s,name==='base'?'#757762':'#8c908c');
+     for(const [,x,,z,w,,d] of site.parts)box([x,0,z],[w,0,d],'#373f45');
+    }
+    if(coast.sites.airport)box([-11,0,-136],[134,0,12],'#414347');
+   }
    ctx.lineJoin='round';ctx.lineCap='butt';
    for(const road of terrain.roads||[]){
     ctx.beginPath();road.points.forEach(([x,z],i)=>i?ctx.lineTo(x,z):ctx.moveTo(x,z));
@@ -3077,9 +3146,9 @@ function freeMinimapLayer(s,dpr){
    for(const r of s.villageRoads||[])if(r.kind==='street')box([r.x,0,r.z],[r.w,0,r.d],'#5e6162');
   }
   for(const b of s.blocks){if((b.hp??100)<=0)continue;const {p,s}=freeBounds(b);box(p,s,b.model?'#e1bc85':b.texture?'#9bbeb8':'#a9b5bc');}
-  for(const x of [-half,half])box([x,0,0],[.2,0,2*half],'#abb8bf');
-  for(const z of [-half,half])box([0,0,z],[2*half,0,.2],'#abb8bf');box([0,0,half],[2,0,.3],'#68e3b7');
- return s.minimapLayer={canvas,half:margin,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads};
+  for(const x of [-half,east])box([x,0,0],[.2,0,2*half],'#abb8bf');
+  for(const z of [-half,half])box([cx,0,z],[east+half,0,.2],'#abb8bf');box([0,0,half],[2,0,.3],'#68e3b7');
+ return s.minimapLayer={canvas,half:margin,cx,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads};
 }
 function policeMarker(ctx,x,y,r){
  ctx.save();ctx.translate(x,y);
@@ -3103,19 +3172,19 @@ function drawTaxiMap(){
  const s=freeState;if(!ridingTaxi(s))return;
  const map=$('taxi-map-canvas'),ctx=map.getContext('2d'),layer=freeMinimapLayer(s,1),half=layer.half;
  ctx.clearRect(0,0,map.width,map.height);ctx.drawImage(layer.canvas,0,0,map.width,map.height);
- const dot=(x,z,color)=>{ctx.beginPath();ctx.arc((x+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,7,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();};
+ const dot=(x,z,color)=>{ctx.beginPath();ctx.arc((x-layer.cx+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,7,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();};
  const police=s.terrain?.policeStation;
  $('taxi-map-police').hidden=!police;
  $('taxi-map-police').disabled=s.editing;
  if(police){
   const [x,,z]=police.origin;
-  policeMarker(ctx,(x+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,13);
+  policeMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,13);
  }
  const station=s.terrain?.fireStation;
  $('taxi-map-fire').hidden=!station;$('taxi-map-fire').disabled=s.editing;
  if(station){
   const [x,,z]=station.origin;
-  fireMarker(ctx,(x+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,13);
+  fireMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,13);
  }
  dot(player.x,player.z,'#75e4c4');
  const dest=s.vehicles.find(v=>v.id===s.vehicle)?.taxiDestination;
@@ -3141,8 +3210,8 @@ function selectTaxiStation(station,name){
 $('taxi-map-canvas').onclick=e=>{
  if(!ridingTaxi())return;
  $('taxi-map-status').textContent='Das Taxi hält am nächsten erreichbaren Straßenpunkt.';
- const r=e.currentTarget.getBoundingClientRect(),h=FREE_LAYOUT.half+1;
- taxiSelection=[Math.max(-150,Math.min(150,((e.clientX-r.left)/r.width*2-1)*h)),Math.max(-150,Math.min(150,((e.clientY-r.top)/r.height*2-1)*h))];
+ const r=e.currentTarget.getBoundingClientRect(),{half:h,cx}=freeMinimapLayer(freeState,1);
+ taxiSelection=[Math.max(-150,Math.min(150,cx+((e.clientX-r.left)/r.width*2-1)*h)),Math.max(-150,Math.min(150,((e.clientY-r.top)/r.height*2-1)*h))];
  drawTaxiMap();
 };
 $('taxi-map-close').onclick=()=>$('taxi-map').close();
@@ -3168,12 +3237,12 @@ function updateMinimap(now,vr=false){
  ctx.setTransform(res/192,0,0,res/192,0,0);ctx.clearRect(0,0,192,192);
  ctx.save();ctx.beginPath();ctx.arc(96,96,91,0,Math.PI*2);ctx.clip();
  ctx.fillStyle='#171417';ctx.fillRect(0,0,192,192);
- const scale=freeState?3.5:lobbyState?8:13;
+ const scale=freeState?(freeState.vehicleRole==='pilot' ? .88 : 3.5):lobbyState?8:13;
  const box=(p,s,color)=>{ctx.fillStyle=color;ctx.fillRect(p[0]-s[0]/2,p[2]-s[2]/2,s[0],s[2]);};
  ctx.save();ctx.translate(96,96);ctx.scale(scale,scale);ctx.rotate(player.yaw);ctx.translate(-player.x,-player.z);
  if(freeState){
   const layer=freeMinimapLayer(freeState,dpr);
-  ctx.drawImage(layer.canvas,-layer.half,-layer.half,layer.half*2,layer.half*2);
+  ctx.drawImage(layer.canvas,layer.cx-layer.half,-layer.half,layer.half*2,layer.half*2);
  }else if(lobbyState){
   const L=LOBBY_LAYOUT;box([0,0,0],[L.halfWidth*2,0,L.halfLength*2],'#394854');
   for(const x of [-L.halfWidth,L.halfWidth])box([x,0,0],[.15,0,L.halfLength*2],'#82929e');
@@ -3206,6 +3275,17 @@ function updateMinimap(now,vr=false){
    for(const f of freeState.houseFires||[])incident(f.point);
    for(const car of freeState.vehicles)if(vehicleFireActive(car))incident(car.position);
   }
+  const coast=freeState.terrain?.frontier;
+  if(coast){
+   const marker=(x,z,glyph,tint,r)=>{
+    const [u,v]=minimapEdge(project(x,z),r);
+    ctx.fillStyle=tint;ctx.fillRect(u-6,v-6,12,12);
+    ctx.fillStyle='#fff';ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(glyph,u,v);
+   };
+   if(coast.sites.airport)marker(0,-110,'✈','#0c547f',82);
+   if(coast.sites.base)marker(36,122,'M','#4e5436',67);
+   for(const a of freeState.aircraft||[])if(a.id!==freeState.vehicle)dot(project(a.position[0],a.position[2]),'#faf3ba',3.3);
+  }
   const fireStation=freeState.terrain?.fireStation;
   if(fireStation){
    const [x,,z]=fireStation.origin;
@@ -3232,7 +3312,11 @@ function updateMinimap(now,vr=false){
  ctx.restore();ctx.beginPath();ctx.arc(96,96,91,0,Math.PI*2);ctx.strokeStyle='#cec7c4c7';ctx.lineWidth=2;ctx.stroke();
  const own=accountProfile?lobbyDoor(accountProfile.slot)?.number:null;
  const inside=site=>site&&player.x>=site[0][0]&&player.x<=site[0][0]+site[1][0]&&player.z>=site[0][2]&&player.z<=site[0][2]+site[1][2];
- const label=inside(freeState?.terrain?.fireStation?.bounds)?'Feuerwache':inside(freeState?.terrain?.policeStation?.bounds)?'Polizeiwache':freeState?'Free World':lobbyState?'Hotelflur · '+(own?'Zimmer '+own:'Hotel'):own?'Zimmer '+own:'Hotelzimmer';
+ const coast=freeState?.terrain?.frontier;
+ const region=coast&&(inside(coast.sites.airport?.bounds)?'Flugplatz':inside(coast.sites.base?.bounds)?'Militärbasis':
+  player.x>124?(terrainWater(freeState.terrain,player.x,player.z)?'Küste · Meer':'Küste'):
+  player.z< -40&&terrainWater(freeState.terrain,player.x,player.z)?(player.x< -138?'Wasserfall':'Fluss'):null);
+ const label=region|| (inside(freeState?.terrain?.fireStation?.bounds)?'Feuerwache':inside(freeState?.terrain?.policeStation?.bounds)?'Polizeiwache':freeState?'Free World':lobbyState?'Hotelflur · '+(own?'Zimmer '+own:'Hotel'):own?'Zimmer '+own:'Hotelzimmer');
  if($('minimap-location').textContent!==label)$('minimap-location').textContent=label;
  if(freeState)freePhasePeak('map',mapStart);
 }
@@ -3387,7 +3471,10 @@ function frame(now,xrFrame){
     else{player.x=pose.x;player.z=pose.z;player.y=pose.y;player.vy=0;posture.yaw=pose.yaw;}
   }
   if(freeState)freeView.traffic.setDriveInput(freeState.vehicleRole==='passenger'?null:freeState.vehicle,freeDrivePayload(freeState),now);
-  const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom,freeState.vehicleRole):null;
+  const trafficStart=performance.now(),piloting=freeState?.vehicleRole==='pilot';
+  const car=freeState?freeView.traffic.step(dt,player,piloting?null:freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom,freeState.vehicleRole):null;
+  const aircraft=freeState&&freeView.coast?.step(dt,now,freeState.vehicle);
+  const carPose=piloting?aircraft:car;
   if(freeState)freePhasePeak('traffic',trafficStart);
   updateVehicleGauge(carPose,now);
   updateNpcDialogue();
@@ -3405,7 +3492,26 @@ function frame(now,xrFrame){
   let d=dir(),eye=playerEye(),target=eye.map((v,i)=>v+d[i]),chaseFocus=null;
   if(presentedPlayer!==player){const offset=freeState.presentationOffset;eye=eye.map((v,i)=>v+offset[i]);target=eye.map((v,i)=>v+d[i]);}
   const torch=started&&flashlightOn&&!vr&&!posture?.sleeping?{origin:eye,direction:d}:null;
-  if(carPose){
+  if(carPose?.aircraft){
+   const a=carPose.yaw,heading=a+(freeState.lookYaw||0),pitch=freeState.lookPitch||0;
+   const near=carPose.kind==='plane'?3.65:2.8;
+   if(first){
+    eye=[player.x-Math.sin(a)*near,player.y+1.6+near*Math.sin(carPose.pitch),player.z-Math.cos(a)*near];
+    const tilt=carPose.pitch-pitch;
+    d=[-Math.sin(heading)*Math.cos(tilt),Math.sin(tilt),-Math.cos(heading)*Math.cos(tilt)];
+    target=eye.map((v,i)=>v+d[i]);
+   }else{
+    target=[player.x,player.y+1.65,player.z];
+    const tilt=Math.max(.08,Math.min(1.3,.32+pitch));
+    const ray=[Math.sin(heading)*Math.cos(tilt),Math.sin(tilt),Math.cos(heading)*Math.cos(tilt)];
+    const range=carPose.kind==='plane'?14.8:16.5;
+    const hit=freeRay(target,ray,freeObstacles(freeState),range,false,freeState.terrain);
+    const allowed=hit?Math.max(.25,hit.dist-.2):range;
+    const distance=freeState.cameraDistance=Math.min(allowed,(freeState.cameraDistance??range)+dt*12);
+    eye=target.map((v,i)=>v+ray[i]*distance);
+    d=ray.map(v=>-v);
+   }
+  }else if(carPose){
    const a=carPose.yaw;
    if(first){({eye,target}=vehicleCameraPose(carPose,freeState.lookYaw||0,freeState.lookPitch||0));}
    else{const old=freeState.cameraYaw??a;const delta=Math.atan2(Math.sin(a-old),Math.cos(a-old));const camYaw=freeState.cameraYaw=old+delta*(1-Math.exp(-dt*9));
@@ -3460,6 +3566,18 @@ function frame(now,xrFrame){
      }
     }
     if(chaseFocus){
+     // Keep a downward third-person camera boom above the waves. Pull
+     // along the already collision-tested segment so walls stay occluded.
+     if(eye[1]<1){
+      const water=terrainWater(freeState.terrain,eye[0],eye[2]);
+      if(water>0&&eye[1]<water+.16){
+       if(chaseFocus[1]>water+.26){
+        const fraction=(chaseFocus[1]-water-.16)/(chaseFocus[1]-eye[1]);
+        for(const i of [0,2])eye[i]=chaseFocus[i]+fraction*(eye[i]-chaseFocus[i]);
+       }
+       eye[1]=water+.16;
+      }
+     }
      const view=freeState.chaseView??={};
      view.focus=chaseFocus;view.eye=eye;view.target=target;
     }else freeState.chaseView=null;
@@ -3476,7 +3594,7 @@ function frame(now,xrFrame){
     if(canPlay()&&!document.hidden&&document.hasFocus()&&$('phone').hidden){
      audio.listener(eye,d);
      const own=freeState.vehicles.find(v=>v.id===freeState.vehicle);
-     if(carPose&&(own?.hp??100)>0)audio.engine({...own,...carPose},freeDriveInput()[0],first);else audio.stopEngine();
+     if(carPose&&!piloting&&(own?.hp??100)>0)audio.engine({...own,...carPose},freeDriveInput()[0],first);else audio.stopEngine();
      // The player engine remains per-frame; nearby banks update at 10Hz.
      if(now-(freeState.trafficAudioAt??-Infinity)>=100){
       freeState.trafficAudioAt=now;

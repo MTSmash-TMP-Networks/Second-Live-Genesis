@@ -6,6 +6,7 @@ import {loadVerifiedModel} from './model_texture_loader.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+import {frontierLine} from './world_collision_math.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
 
 const KINDS=['grass','tall','meadow','reeds','cattails','bush','juniper','hedge','daisies','poppies','lily','fern','stone'];
@@ -44,6 +45,9 @@ export function vegetationClearance(doc,boxes=[],roads=[]){
   const points=curve.getPoints(Math.max(2,Math.ceil(curve.getLength())));
   for(let i=1;i<points.length;i++)segment([points[i-1].x,points[i-1].z],[points[i].x,points[i].z],1.8);
  }
+ for(const site of Object.values(doc.frontier?.sites||{})){
+  const [b,s]=site.bounds;rect(b[0],b[2],s[0],s[2],.6);
+ }
  // Hotel arrival apron and taxi bay.
  rect(-9,125,19,25,1);
  return (x,z)=>(grid.get(Math.floor(x/size)+':'+Math.floor(z/size))||[]).some(test=>test(x,z));
@@ -53,7 +57,7 @@ export function* plantSitesProgress(doc,boxes=[],roads=[]){
  const blocked=vegetationClearance(doc,boxes,roads),out=[];
  let r=rand(1938801);const cell=(x,z,salt)=>rand((Math.imul(Math.round(x*100),73856093)^Math.imul(Math.round(z*100),19349663)^salt)>>>0);
  const add=(kind,x,z,y,scale)=>out.push({kind,x,y,z,scale,yaw:r()*Math.PI*2});
- const dry=(x,z)=>!blocked(x,z)&&!terrainWater(doc,x,z);
+ const dry=(x,z)=>(!doc.frontier||x<125||x<frontierLine(doc.frontier.shore,z)-8)&&!blocked(x,z)&&!terrainWater(doc,x,z);
  for(let x=-145;x<=145;x+=2.2){for(let z=-145;z<=145;z+=2.2){
   r=cell(x,z,1938801);
   const px=x+(r()-.5)*1.85,pz=z+(r()-.5)*1.85,y=terrainHeight(doc,px,pz),density=.42+.25*Math.sin(px*.073+Math.cos(pz*.062))+.19*Math.cos(pz*.095-px*.032);

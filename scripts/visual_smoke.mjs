@@ -703,9 +703,15 @@ console.log('Server-indexed collision and rays match unindexed exact geometry');
  assert.ok(freeExitAt([0,1.5,148],[0,0,1]));
  assert.ok(freeWorldDoorAt([0,1.5,-64],[0,0,-1]));
  assert.ok(!freeWorldDoorAt([0,1.5,-64],[0,0,1]));
- const wall=freeRay([148,1.5,0],[1,0,0],[]);
- assert.equal(wall.normal[0],-1);
- assert.equal(freePlacement(wall,[1,4,4],[]).cell[0],299);
+ const west=freeRay([-148,1.5,0],[-1,0,0],[]);
+ assert.equal(west.normal[0],1);
+ assert.equal(freePlacement(west,[1,4,4],[]).cell[0],-300);
+ assert.equal(freeRay([148,1.5,0],[1,0,0],[]),null);
+ const east=freeRay([268,1.5,0],[1,0,0],[]);
+ assert.equal(east.normal[0],-1);assert.equal(east.dist,2);
+ assert.equal(freePlacement(east,[1,4,4],[]),null);
+ assert.equal(freeRay([225,1.5,-148],[0,0,-1],[]).dist,2);
+ assert.ok(!freeBlocked([],269,0,149));assert.ok(freeBlocked([],270,0,149));
  assert.ok(!freeBlocked([],149,0,149));assert.ok(freeBlocked([],150,0,150));
 }
 console.log('Free World raster, wall/floor placement, stacking, collision and portal tests passed');
@@ -760,6 +766,9 @@ console.log('Independent model metric placement, rotation and block grid sizes p
  assert.ok(freeBlocked([],48,0,-150));
  for(let side=0;side<4;side++){
   const d=freeIceCliffData(side),n=d.positions.length/3,top=[];
+  const xs=d.positions.filter((_,i)=>i%3===0);
+  assert.equal(Math.max(...xs),side===0?276:156);
+  assert.equal(Math.min(...xs),side===2?-276:-156);
   assert.ok(n>500&&d.colors.length===n*3&&d.uvs.length===n*2);
   assert.ok(d.positions.every(Number.isFinite)&&d.indices.every(i=>i>=0&&i<n));
   for(let i=0;i<n;i++){const y=d.positions[i*3+1],z=d.positions[i*3+2];if(y<=24)assert.ok(z<=0&&z>=-.120001);else top.push(y);}
@@ -1564,10 +1573,20 @@ import {rainLoopWave,soundWave} from './audio.js';
 console.log('Free World weather cycle, lightning, shelters and audio checks passed');
 
 import {terrainHeight,terrainRay,terrainGeometry,terrainMaxHeight,trailGeometry,lakeGeometry,decodeTerrainVisual,makeTrailMask,clipTrailTriangle} from './free_terrain.js';
+import {PredictionObstacles} from './vehicle_collision.js';
 import {foliageCardTexture,foliageCluster} from './free_nature.js';
 {
  const heights=new Array(151*151).fill(0),k=75*151+75;heights[k]=1000;heights[k+1]=1200;heights[k+151]=1400;heights[k+152]=1600;
  const doc={version:1,half:150,step:2,heights,lakes:[],paths:[]};
+ const sea={...doc,frontier:{east:270,shore:[[-150,138],[150,138]],level:.12}};
+ const waterRows=[];waterRows.terrain=sea;
+ assert.equal(terrainWater(sea,211,0),.12);
+ assert.ok(!freeBlocked(waterRows,211,-.5,0));
+ assert.ok(Math.abs(terrainRay(sea,[211,1,0],[0,-1,0],8).dist-6)<.001);
+ assert.equal(freeRay([211,1,0],[1,0,0],waterRows,100).dist,59);
+ const guard=new PredictionObstacles();
+ assert.ok(!guard.blocked({position:[151,0,0],yaw:0}));
+ assert.ok(guard.blocked({position:[269,0,0],yaw:0}));
  assert.equal(terrainHeight(doc,.5,.5),11.5);assert.equal(terrainHeight(doc,1.5,1.5),14.5);
  assert.equal(terrainMaxHeight(doc,[0,0,0],[2,1,2]),16);
  assert.ok(Math.abs(terrainRay(doc,[.5,20,.5],[0,-1,0],20).dist-8.5)<.001);

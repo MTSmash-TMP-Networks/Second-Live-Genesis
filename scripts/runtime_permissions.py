@@ -5,14 +5,14 @@ import tempfile
 from pathlib import Path
 
 MODULES = ('server.py', 'updater_api.py', 'wall_damage.py', 'world_capture.py', 'hotel_lobby.py', 'game_accounts.py',
-           'room_models.py', 'free_world.py', 'police_station.py', 'fire_station.py', 'fire_service.py', 'house_fire.py', 'fire_sites.py', 'service_fire.py', 'world_weather.py', 'world_impact_store.py', 'free_terrain.py', 'free_traffic.py', 'world_socket.py', 'world_sync.py', 'drive_input.py', 'free_combat.py', 'vehicle_prediction.py',
+           'room_models.py', 'free_world.py', 'flight.py', 'frontier.py', 'police_station.py', 'fire_station.py', 'fire_service.py', 'house_fire.py', 'fire_sites.py', 'service_fire.py', 'world_weather.py', 'world_impact_store.py', 'free_terrain.py', 'free_traffic.py', 'world_socket.py', 'world_sync.py', 'drive_input.py', 'free_combat.py', 'vehicle_prediction.py',
            'traffic_flow.py', 'vehicle_handling.py', 'vehicle_dynamics.py', 'vehicle-handling.json', 'vehicle_service.py', 'medical_service.py',
            'hospital_damage.py', 'service_damage.py', 'village_maintenance.py', 'village.py', 'village_event.py', 'village_structure.py', 'house_furnishings.py', 'house_routes.py', 'house_routines.py',
            'village_assets.py', 'runtime_permissions.py')
 REQUIRED_WEB = ('index.html', 'game.js', 'audio.js', 'updater.js', 'free-world-transport.js', 'free-world-worker.js',
                 'world-sync.js', 'world-socket.js', 'asset-cache.js', 'asset-cache-worker.js',
                 'engine/vehicle-physics-worker.bundle.js', 'engine/npc-gait-worker.bundle.js', 'engine/basis/basis_transcoder.js', 'engine/basis/basis_transcoder.wasm',
-                'engine/renderer.bundle.js', 'engine/wall_layout.json', 'engine/hotel_layout.json', 'engine/lobby_layout.json', 'engine/character_options.json', 'engine/free_world_layout.json', 'engine/weather_cycle.json', 'engine/free_terrain_layout.json', 'engine/building_layout.json',
+                'engine/renderer.bundle.js', 'engine/wall_layout.json', 'engine/hotel_layout.json', 'engine/lobby_layout.json', 'engine/character_options.json', 'engine/free_world_layout.json', 'engine/weather_cycle.json', 'engine/free_terrain_layout.json', 'engine/frontier_layout.json', 'engine/frontier_sites.json', 'engine/building_layout.json',
                 'assets/polyhaven/manifest.json')
 
 

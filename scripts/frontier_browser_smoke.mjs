@@ -1,0 +1,86 @@
+// Run from the repository root with esbuild, Three and playwright-core.
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {build} from 'esbuild';
+import {chromium} from 'playwright-core';
+import {resolve} from 'node:path';
+
+const fixture=spawnSync(process.env.PYTHON||'python3',['-c',`
+import json
+from free_terrain import build_terrain, Terrain
+from flight import Airfield
+from frontier import solids
+doc = build_terrain()
+t = Terrain(doc)
+points = [[x,z,t.height(x,z),t.water(x,z)] for x in range(-150,271,3) for z in range(-150,151,5)]
+print(json.dumps(dict(doc=doc,visual=t.visual_packet(),points=points,
+    aircraft=Airfield(doc['frontier']).snapshot(),obstacles=list(solids(doc['frontier'])))))
+`],{maxBuffer:2e6,encoding:'utf8'});
+assert.equal(fixture.status,0,fixture.stderr);
+const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
+ import * as THREE from 'three';
+ import {FreeWorldView} from './web/engine/free_world.js';
+ import {frontierSolids,aircraftBlocks} from './web/engine/flight.js';
+ import {terrainHeight,terrainWater} from './web/engine/world_collision_math.js';
+ window.start=({doc,visual,points,aircraft,obstacles})=>{
+  const check=(ok,message)=>{if(!ok)throw Error(message);};
+  for(const [x,z,height,water] of points){
+   check(Math.abs(terrainHeight(doc,x,z)-height)<1e-5,'terrain '+x+' '+z);
+   check(terrainWater(doc,x,z)===water,'water '+x+' '+z);
+  }
+  check(JSON.stringify(frontierSolids(doc.frontier))===JSON.stringify(obstacles),'collider mismatch');
+  const view=new FreeWorldView({deferModels:true});
+  view.setTerrain(doc,visual);
+  view.coast.sync(aircraft,100);
+  view.syncClock(.48,100,100);
+  const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+  renderer.setSize(736,414);
+  document.body.appendChild(renderer.domElement);
+  const camera=new THREE.PerspectiveCamera(54,736/414,.08,360);
+  window.draw=([eye,look])=>{
+   const [x,y,z]=eye;
+   camera.position.set(x,y,z);camera.lookAt(...look);
+   view.updateSky(1200,{x,y,z},false,false);
+   renderer.render(view.scene,camera);
+   check(renderer.getContext().getError()===0,'WebGL rendering');
+  };
+  window.finish=()=>{
+   for(const a of aircraft){
+    const row={...a,driverSlot:7,grounded:false,power:.8,climb:2,speed:5,position:[a.position[0],8,a.position[2]]};
+    check(aircraftBlocks(aircraft,...a.position,1.6),'walk collision');
+    view.coast.sync([row],1000);
+    const pose=view.coast.step(.05,1050,a.id);
+    check(pose.y>8&&pose.id===a.id&&pose.aircraft,'moving craft');
+   }
+   const coast=view.coast;
+   view.clear();
+   check(!view.coast&&!coast.water.parent&&!coast.sites.parent&&!coast.aircraft.size,'released world');
+   renderer.dispose();
+  };
+  return points.length;
+ };
+`},write:false,bundle:true,platform:'browser',format:'iife'});
+const browser=await chromium.launch({executablePath:process.env.SECOND_LIVE_BROWSER_PATH,
+ args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+try{
+ const page=await browser.newPage({viewport:{width:736,height:414}}),errors=[];
+ page.on('pageerror',e=>errors.push(String(e)));
+ page.on('console',m=>{if(m.type()==='error'&&/shader|WebGL|ReferenceError/i.test(m.text()))errors.push(m.text());});
+ await page.route('**/*',r=>r.request().url()==='http://localhost/'?
+  r.fulfill({contentType:'text/html',body:'<style>body{margin:0}</style>'}):r.fulfill({status:404}));
+ await page.goto('http://localhost/');
+ await page.addScriptTag({content:bundle.outputFiles[0].text});
+ const count=await page.evaluate(data=>window.start(data),JSON.parse(fixture.stdout));
+ for(const [name,...args] of [
+  ['airport',[8,18,-84],[-19,2,-120]],['helicopter',[4,3.8,-111],[12,1.1,-117]],
+  ['plane',[-58,3.4,-130],[-66,1.4,-136]],['base',[23,4,121],[48,2,122]],
+  ['waterfall',[-124,3,-80],[-148,11,-82]],['bridge',[-14,4,-78],[1,.35,-90]],
+  ['estuary',[161,18,-31],[130,1,-65]],['sea',[184,2,25],[269,3,14]]
+ ]){
+  await page.evaluate(v=>window.draw(v),args);
+  if(process.env.FRONTIER_PREVIEWS)await page.screenshot({path:resolve(process.env.FRONTIER_PREVIEWS,name+'.jpg')});
+ }
+ await page.evaluate(()=>window.finish());
+ assert.deepEqual(errors,[]);
+ console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 8 views / both pilots / cleanup');
+}finally{await browser.close();}
