@@ -102,7 +102,46 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
-import {normalizeVehicleTemplate,createImportedVehicle} from '../web/engine/free_traffic.js';
+import {normalizeVehicleTemplate,createImportedVehicle,poseCockpitSteering,updateCockpit} from '../web/engine/free_traffic.js';
+// Exercise the real low roof, hub, dashboard and cockpit eye together.
+// Canvas text is checked here, while the actual raster uses WebGL.
+function checkCockpit(instance,file){
+ const rig=instance.cockpit;assert.ok(rig,file+' missing cockpit');
+ const before=rig.node.position.clone(),saved=globalThis.document,labels=[];
+ const gradient={addColorStop(){}};
+ const context=new Proxy({createLinearGradient:()=>gradient,createRadialGradient:()=>gradient,fillText:text=>labels.push(text)},
+  {get:(target,key)=>target[key]??(()=>{})});
+ globalThis.document={createElement:()=>({getContext:()=>context})};
+ try{
+  updateCockpit(rig,false,true,14,1,2600,3);assert.ok(!rig.display);
+  updateCockpit(rig,true,true,14,1,2600,3);
+  const {mesh,hood,map}=rig.display;
+  assert.ok(mesh.visible&&hood.parent===mesh&&mesh.parent===instance.root);
+  assert.ok(labels.includes('50')&&labels.includes('D3'));
+  const v=map.version;
+  updateCockpit(rig,true,true,14,1,2600,3);assert.equal(map.version,v);
+  updateCockpit(rig,true,true,-3,0,1200,-1);assert.ok(map.version>v&&labels.includes('R'));
+  const eye=new THREE.Vector3(...instance.driver.eye);
+  const {width,height}=mesh.geometry.parameters;
+  for(const angle of [0,.16,-.32]){
+   poseCockpitSteering(rig,angle);instance.root.updateMatrixWorld(true);
+   // Rays through both dials, current speed, gear and lamp indicator.
+   for(const [x,y] of [[-.32,0],[.32,0],[0,0],[0,-.34],[0,.35]]){
+    const target=mesh.localToWorld(new THREE.Vector3(x*width,y*height,0));
+    assert.ok(target.y<eye.y-.22*(eye.z-target.z),file+' cluster blocks windshield');
+    const ray=new THREE.Raycaster(eye,target.clone().sub(eye).normalize());
+    const hit=ray.intersectObject(instance.root,true).find(h=>h.object.visible);
+    assert.ok(hit?.object===mesh,file+' gauge '+[x,y]+' blocked by '+hit?.object?.name+' at '+angle);
+   }
+  }
+  poseCockpitSteering(rig,0);
+  updateCockpit(rig,true,false,14,1,2600,3);
+  assert.ok(!mesh.visible&&before.distanceTo(rig.node.position)<1e-8);
+  updateCockpit(rig,true,true,14,1,2600,3);
+  updateCockpit(rig,false,true,14,1,2600,3);
+  assert.ok(!mesh.visible&&before.distanceTo(rig.node.position)<1e-8);
+ }finally{if(saved===undefined)delete globalThis.document;else globalThis.document=saved;}
+}
 if(process.argv[2]){
  globalThis.self=globalThis;
  globalThis.createImageBitmap=async()=>({width:1,height:1});
@@ -113,6 +152,7 @@ if(process.argv[2]){
   const glb=await loader.parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'');
   const template=normalizeVehicleTemplate(glb.scene,entry.model,manifest.profiles[entry.model]);
   const instance=createImportedVehicle(template,{kind:'sedan',color:'#ffffff'});
+  if(entry.lod===0)checkCockpit(instance,entry.file);
   const target={...row,damage:[100,100,100,100]};
   let frames=0;
   do{

@@ -420,6 +420,128 @@ export function selectDetailedActors(actors,player,profile){
 export function worldPixelRatio(width,height,base,profile){
  return Math.max(.45,Math.min(base*profile.resolution,Math.sqrt(profile.maxPixels/Math.max(1,width*height))));
 }
+
+// One sculpted sole, mirrored on the other foot. A narrow pushed-up rim,
+// separated heel, arched instep and chevron lugs read at different distances.
+function bootImprintTexture(){
+ const width=64,height=128,pixels=new Uint8Array(width*height*4),noise=terrainRandom(73517);
+ for(let j=0;j<height;j++)for(let i=0;i<width;i++){
+  const y=(j+.5)/height,x=(i+.5)/width-.5,grain=noise()-.5;
+  const arch=Math.exp(-((y-.406)**2)/.013);
+  const lateral=x-.055*arch+.048*(y-.52);
+  const edge=Math.abs(lateral)-.353+.082*arch-.036*Math.sin((y-.35)*6);
+  const toe=Math.hypot((x+.036)*.52,y-.76)-.185;
+  const heel=Math.hypot(x*.52,y-.205)-.153;
+  const d=Math.max(edge*.52,y>.76?toe:y<.205?heel:-1)+grain*.008;
+  if(d>.039)continue;
+  const chevron=(y+.095*Math.abs(lateral))*.99;
+  const lug=chevron%.063<.042&&Math.abs(lateral)>.035&&Math.abs(y-.36)>.052;
+  const tread=Math.abs(lateral)>.245?y%.069<.046:lug;
+  const rim=Math.max(0,1-Math.abs(d-.009)/.023);
+  const bevel=Math.max(0,1-Math.abs(d+.019)/.022);
+  const pressure=Math.min(1,Math.max(0,.52+Math.abs(y-.41)*2-.28*arch));
+  const shade=Math.min(238,Math.max(42,148-(tread?48:0)-bevel*33+rim*105+grain*37));
+  const k=(j*width+i)*4;
+  pixels[k]=shade-14;pixels[k+1]=shade;pixels[k+2]=shade+16;
+  pixels[k+3]=Math.round(215*pressure*Math.min(1,(.039-d)/.03));
+ }
+ const map=new THREE.DataTexture(pixels,width,height,THREE.RGBAFormat);
+ map.colorSpace=THREE.SRGBColorSpace;map.generateMipmaps=true;
+ map.minFilter=THREE.LinearMipmapLinearFilter;map.magFilter=THREE.LinearFilter;map.needsUpdate=true;
+ return map;
+}
+
+// A single pooled draw for local, multiplayer and nearby pedestrian prints.
+// Only a planted foot samples the surface or writes geometry. Age and thaw
+// are uniforms, so fading a crowded trail costs no per-step geometry updates.
+export class SnowFootprints{
+ constructor(scene,capacity=192){
+  this.capacity=capacity;this.samples=new Map();this.frame=0;this.clock={value:0};this.cover={value:0};
+  this.geometry=new THREE.BufferGeometry();
+  this.positions=new Float32Array(capacity*12);this.birth=new Float32Array(capacity*4);
+  const uv=new Float32Array(capacity*8),indices=[];
+  for(let i=0;i<capacity;i++){
+   const j=i*4;indices.push(j,j+1,j+2,j+2,j+1,j+3);
+   uv.set([0,0,1,0,0,1,1,1],i*8);
+  }
+  this.geometry.setIndex(indices);this.geometry.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+  this.geometry.setAttribute('position',new THREE.BufferAttribute(this.positions,3).setUsage(THREE.DynamicDrawUsage));
+  this.geometry.setAttribute('footTime',new THREE.BufferAttribute(this.birth,1).setUsage(THREE.DynamicDrawUsage));
+  const material=new THREE.MeshBasicMaterial({map:bootImprintTexture(),transparent:true,depthWrite:false,
+   polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
+  material.onBeforeCompile=shader=>{
+   shader.uniforms.footClock=this.clock;shader.uniforms.footCover=this.cover;
+   shader.vertexShader='attribute float footTime; varying float soleTime;\n'+shader.vertexShader.replace(
+    '#include <uv_vertex>','#include <uv_vertex>\nsoleTime=abs(footTime);if(footTime<0.0)vMapUv.x=1.0-vMapUv.x;');
+   shader.fragmentShader='uniform float footClock,footCover; varying float soleTime;\n'+shader.fragmentShader.replace(
+    '#include <map_fragment>',`#include <map_fragment>
+     diffuseColor.a*=smoothstep(.06,.48,footCover)*(1.0-smoothstep(9.,25.,footClock-soleTime));
+     if(diffuseColor.a<.01)discard;`);
+  };
+  this.mesh=new THREE.Mesh(this.geometry,material);this.mesh.name='Snow boot impressions';
+  this.mesh.renderOrder=3;this.mesh.frustumCulled=false;this.mesh.userData.noImpact=true;
+  this.mesh.userData.prepareWeather=true;
+  scene.add(this.mesh);this.clear();
+ }
+ clear(){
+  this.samples.clear();this.count=this.cursor=0;this.clock.value=1;this.mesh.visible=false;
+  this.geometry.setDrawRange(0,0);this.active=false;this.terrain=this.shelter=this.surfaces=null;
+ }
+ begin(dt,weather,terrain,shelter,surfaces){
+  this.frame++;this.cover.value=weather?.cover||0;
+  if(this.cover.value<.08){if(this.active)this.clear();return false;}
+  this.active=true;this.terrain=terrain;this.shelter=shelter;this.surfaces=surfaces;
+  this.dt=dt;this.clock.value+=dt*(1+.65*(weather.snow||0)+2*(weather.rain||0));
+  if(this.count&&this.clock.value-this.last>=25){this.count=this.cursor=0;this.mesh.visible=false;this.geometry.setDrawRange(0,0);}
+  return true;
+ }
+ walk(key,pos,yaw,stance='walk',grounded=true){
+  if(!this.active||!grounded||this.dt<=0)return;
+  const x=pos.x,y=pos.y,z=pos.z;
+  let a=this.samples.get(key);
+  if(!a){
+   if(key!=='local'&&this.samples.size>=48)return;
+   a={frame:-1};this.samples.set(key,a);
+  }
+  const dx=x-a.x,dz=z-a.z,dist=Math.hypot(dx,dz);
+  if(a.frame!==this.frame-1||dist>Math.min(1.2,.35+this.dt*9)||Math.abs(y-a.y)>.36){
+   a.side=1;a.travel=0;a.stride=.32;
+  }else if(dist>.0005){
+   a.travel+=dist;
+   if(a.travel>=a.stride){
+    const back=dx*Math.sin(yaw)+dz*Math.cos(yaw)>0;
+    const direction=Math.atan2(back?dx:-dx,back?dz:-dz);
+    this.plant(x,y,z,direction,a.side);
+    a.travel=Math.min(.18,a.travel-a.stride);a.side=-a.side;
+    a.stride=(stance==='sprint'?.86:stance==='crouch'?.39:.61)+.036*Math.sin(this.cursor*2.39);
+   }
+  }
+  a.frame=this.frame;a.x=x;a.y=y;a.z=z;
+ }
+ height(x,z){
+  return this.surfaces?.surfaceHeight?this.surfaces.surfaceHeight(x,z):terrainHeight(this.terrain,x,z);
+ }
+ plant(x,y,z,yaw,side){
+  x+=side*.094*Math.cos(yaw);z-=side*.094*Math.sin(yaw);
+  const ground=this.height(x,z);
+  if(Math.abs(y-ground)>.16||terrainWater(this.terrain,x,z)>0||this.shelter?.height(x,z,true)>ground+.32)return;
+  const angle=yaw-side*.087+.026*Math.sin(this.cursor*3.79),c=Math.cos(angle),s=Math.sin(angle);
+  const slot=this.cursor%this.capacity;
+  for(let i=0;i<4;i++){
+   const u=i%2?.081:-.081,v=i<2?.166:-.166;
+   const px=x+c*u+s*v,pz=z-s*u+c*v,at=slot*12+i*3;
+   this.positions[at]=px;this.positions[at+1]=this.height(px,pz)+.009;this.positions[at+2]=pz;
+   this.birth[slot*4+i]=side*this.clock.value;
+  }
+  this.cursor++;this.last=this.clock.value;this.count=Math.min(this.count+1,this.capacity);
+  this.mesh.visible=true;this.geometry.setDrawRange(0,this.count*6);
+  this.geometry.attributes.position.needsUpdate=this.geometry.attributes.footTime.needsUpdate=true;
+ }
+ end(){
+  if(this.active&&this.frame%60===0)for(const [key,a] of this.samples)if(a.frame!==this.frame)this.samples.delete(key);
+ }
+}
+
 export class FreeWorldView{
  constructor({deferModels=false}={}){
   this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,45,85);
@@ -450,6 +572,7 @@ export class FreeWorldView{
   this.sun=new THREE.Mesh(new THREE.SphereGeometry(7,24,16),new THREE.MeshBasicMaterial({color:0xffdf99,toneMapped:false,fog:false,depthWrite:false}));
   this.moon=new THREE.Mesh(new THREE.SphereGeometry(4.5,24,16),new THREE.MeshBasicMaterial({color:0xe3eaff,toneMapped:false,fog:false,depthWrite:false}));this.sun.renderOrder=this.moon.renderOrder=-9;this.sky.add(this.sun,this.moon);
   this.weather=new FreeWeather(this.scene,this.sky,freeBox,freeRay);
+  this.footprints=new SnowFootprints(this.scene);
   this.phase=0.5;this.phaseTime=0;this.effects=new ShotEffects(this.scene,Math.max(...Object.values(layout.weaponReach)));this.models=new RoomModels(this.scene);this.models.root.name='Shared Free World models';this.modelRefs=new Map();
   this.heldModels=new RoomModels(this.scene);this.heldModels.root.name='Local object placement preview';this.heldModels.root.visible=false;this.heldAsset=null;
   this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.textureJobs=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
@@ -606,6 +729,7 @@ export class FreeWorldView{
  updateEarth(edits){if(!this.terrain)return;const a=this.nature.ground.geometry.attributes.position;let changed=false;for(const entry of edits){if(!Array.isArray(entry)||entry.length!==2)continue;const [i,h]=entry;if(!Number.isInteger(i)||i<0||i>=this.terrain.heights.length||!Number.isInteger(h)||Math.abs(h)>80||this.terrain.heights[i]===h)continue;this.terrain.heights[i]=h;a.setY(i,h/100);changed=true;}if(changed){this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.sunlight.shadow.needsUpdate=true;a.needsUpdate=true;this.nature.ground.geometry.computeVertexNormals();this.nature.ground.geometry.computeBoundingSphere();this.village.updateConstructionSurface();}}
  setWeatherObstacles(rows){this.weather.setObstacles(rows);}
  setVegetationObstacles(rows,roads){
+  this.weather.setRoads(roads);
   // Stumps keep the same planting clearance as live trees. Do not start
   // a new vegetation pass over the entire map for a fallen trunk.
   const boxes=rows.filter(r=>r.kind==='tree'||(r.hp??100)>0).map(freeBox);
@@ -892,8 +1016,14 @@ export class FreeWorldView{
   if(kind==='punch')this.rightPunch=!this.rightPunch;
   this.swing={kind,at:performance.now()};
  }
- step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[],transfer=null){
+ step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[],transfer=null,inVehicle=false){
   this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
+  const prints=this.footprints;
+  if(prints?.begin(dt,this.weather.state,this.terrain,this.weather.shelter,this.weather)){
+   prints.mesh.material.color.setScalar(.06+.94*(1-(this.trafficNight||0)));
+   if(profile&&!seat&&!transfer&&!inVehicle&&!player.jumpTime&&!this.weather.state.sheltered)
+    prints.walk('local',player,player.yaw,player.stance);
+  }
   for(const {row,size} of this.models.physicsModels()){const a=row.rotation*Math.PI/360;this.models.drawBody(row.id,{p:[row.x,row.y+Math.max(.015,size[1]*row.extent)/2,row.z],q:[0,Math.sin(a),0,Math.cos(a)]},row.hp);}
   const now=performance.now(),t=1-Math.exp(-dt*12);this.preparePeerDetails(player,now);
   this.npcGait?.begin(now);
@@ -1000,6 +1130,8 @@ export class FreeWorldView{
      g.position.y+=Math.sin(hop*Math.PI)*.17;g.rotation.x=-Math.sin(hop*Math.PI)*.13;
     }
    }
+   if(prints?.active&&distance<22&&!p.vehicle&&!p.seat&&!p.jumpTime&&!p.medicalInCar&&p.activity!=='evade')
+    prints.walk(a,g.position,g.rotation.y,p.stance);
    const hitAge=a.hitAt===undefined||a.hitAt>now?Infinity:(now-a.hitAt)/1000;
    const interval=hitAge<.55&&distance<65?1/30:distance<12?(p.slot<0?Math.max(1/30,this.performance.nearPose):this.performance.nearPose):distance<this.performance.npcHighRadius?1/30:.10;
    a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+animationDt);
@@ -1048,6 +1180,7 @@ export class FreeWorldView{
    recordPose(p,poseStart);
   }
   this.npcGait?.flush(now);
+  prints?.end();
   this.poseStats={updated:poseCount,deferred:poseDeferred,ms:poseMs,budget:poseBudget};
   const car=transfer&&profile&&this.traffic.cars.get(transfer.id);
   const cabin=car&&cabinPose(car,transfer,player);
@@ -1078,6 +1211,7 @@ export class FreeWorldView{
  }
  clear(){
   this.swing=null;
+  this.footprints?.clear();
   this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();
   this.vegetationObstacleKey=null;

@@ -1547,6 +1547,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   }else if(!result.notice&&!initial)$('notice').textContent='Aufgestanden';
  }
  if(vehicleChanged){
+  s.dashboardActive=false;s.gaugeAt=-Infinity;
   s.cameraYaw=null;s.cameraDistance=null;s.lookYaw=0;s.lookPitch=0;s.lastPollAt=-Infinity;s.controlKey=null;
   clearControls();freeHeld=null;equipped=null;reloadId=null;reloadLeft=0;renderer?.reload?.(0);updateAmmo();
   if(s.vehicle){s.returnFirst=first;first=false;player.pitch=0;s.vehicleHintUntil=performance.now()+4000;$('weaponstatus').textContent='Fahrzeug';}
@@ -2236,9 +2237,34 @@ function updateNpcDialogue(){
  if(box.hidden!==!npc)box.hidden=!npc;
  if(npc&&box.textContent!==npc.dialogue)box.textContent=npc.dialogue;
 }
-function updateVehicleGauge(pose){
- const gauge=$('vehicle-gauge'),visible=!!pose&&!!freeState?.vehicle&&canPlay()&&!studioOpen;
- gauge.hidden=!visible;if(!visible)return;
+function updateFreeStatus(s){
+ const panel=$('free-hud'),detail=$('free-hud-detail');
+ const dashboard=!!(s.vehicle&&s.dashboardActive);
+ const car=s.vehicle&&(s.vehicles.find(v=>v.id===s.vehicle)||s.serviceVehicles?.find(v=>v.id===s.vehicle));
+ const condition=car?vehicleConditionLabel(car):'';
+ panel.classList.toggle('has-dashboard',dashboard);
+ panel.classList.toggle('vehicle-warning',!!condition);
+ if(!s.vehicle){detail.textContent=s.hp+' HP · '+s.score+' Punkte';return;}
+ const kind=car?.kind==='excavator'?'Bagger':car?.kind==='ambulance'?'Krankenwagen':car?.kind==='tow-service'?'Abschleppwagen':'Auto';
+ const status=kind+' '+(car?.hp??100)+'%',health=s.hp+' HP';
+ if(dashboard){detail.textContent=status+' · '+health+(condition?'\n'+condition:'');return;}
+ const gear=car?.gear===-1?'R':car?.gear>0?'D'+car.gear:'N';
+ detail.textContent=Math.round(Math.abs(car?.speed||0)*3.6)+' km/h · '+gear+' · '+Math.round((car?.rpm||0)/100)*100+' U/min · '+
+  status+(condition?' · '+condition:'')+' · '+health;
+}
+function updateVehicleGauge(pose,now){
+ const s=freeState,gauge=$('vehicle-gauge');
+ if(!s?.vehicle){if(!gauge.hidden)gauge.hidden=true;return;}
+ // Only hide the fallback when the rendered driver pose has live instruments.
+ // View switches and a streamed cockpit becoming ready bypass the HUD timer.
+ const dashboard=first&&s.vehicleRole!=='passenger'&&pose?.kind!=='excavator'&&pose?.dashboardActive===true;
+ if(s.dashboardActive!==dashboard){s.dashboardActive=dashboard;updateFreeStatus(s);}
+ else if(now-(s.gaugeAt??-Infinity)<75)return;
+ s.gaugeAt=now;
+ if(!pose&&!dashboard)pose=s.vehicles.find(v=>v.id===s.vehicle)||s.serviceVehicles?.find(v=>v.id===s.vehicle);
+ const hidden=dashboard||!pose||!canPlay()||studioOpen;
+ if(gauge.hidden!==hidden)gauge.hidden=hidden;
+ if(hidden)return;
  const km=Math.round(Math.abs(pose.speed||0)*3.6),rpm=Math.max(0,Math.round((pose.rpm||0)/100)*100),gear=pose.gear===-1?'R':pose.gear>0?'D'+pose.gear:'N';
  const limit=pose.kind==='excavator'?12:120;
  const label=$('vehicle-gauge-speed'),details=$('vehicle-gauge-info'),next=gear+' · '+rpm+' U/min'+(pose.kind==='excavator'?' · Schaufel '+Math.round((freeState.vehicles.find(v=>v.id===freeState.vehicle)?.bucketSoil||0)/48*100)+'%':'');
@@ -2251,8 +2277,7 @@ function updateFreeUI(){
  if(!s?.vehicle)$('vehicle-gauge').hidden=true;
  if(!s)return;
  $('free-online').textContent=s.online+' Spieler';$('free-health-bar').style.width=Math.max(0,Math.min(100,s.hp))+'%';
- const car=s.vehicle?s.vehicles.find(v=>v.id===s.vehicle):null;
- $('free-hud-detail').textContent=s.vehicle?Math.round(Math.abs(car?.speed||0)*3.6)+' km/h · '+(car?.gear===-1?'R':car?.gear>0?'D'+car.gear:'N')+' · '+Math.round((car?.rpm||0)/100)*100+' U/min · '+(car?.kind==='excavator'?'Bagger':car?.kind==='ambulance'?'Krankenwagen':car?.kind==='tow-service'?'Abschleppwagen':'Auto')+' '+(car?.hp??100)+'%'+(vehicleConditionLabel(car)?' · '+vehicleConditionLabel(car):'')+' · '+s.hp+' HP':s.hp+' HP · '+s.score+' Punkte';document.body.classList.toggle('free-armed',!!equipped);
+ updateFreeStatus(s);document.body.classList.toggle('free-armed',!!equipped);
  $('free-hud-size').textContent=freeHeld?freeHeld.name+' · '+freeHeldExtent().toFixed(2).replace('.',',')+' m':equipped?weaponNames[equipped]+' · '+(reloadId?'Lädt …':ammo[equipped]+' / '+clipSize[equipped]):'Unbewaffnet';
  $('free-size').value=String(freeSize);$('free-shape').value=freeShape;$('free-model-select').value=freeModelSource||'';
  $('free-model-take').disabled=!freeModelSource||s.editing||!!s.seat||!!s.vehicle||freeModelUploading;$('free-block-take').disabled=s.editing||!!s.seat||!!s.vehicle;
@@ -2273,7 +2298,7 @@ function updateFreeHint(vr=false){
  const msg=$('notice').textContent;if(msg!==freeLastNotice){freeLastNotice=msg;freeNoticeUntil=now+3500;}
  document.body.classList.toggle('free-notice',playing&&!!msg&&now<freeNoticeUntil);
  if(s.vehicle){
-  $('interaction-prompt').hidden=!playing||(!vehicleHintVisible(s,now)&&s.vehicleRole!=='passenger');$('interaction-name').textContent='Fahrzeug · '+Math.round(Math.abs(s.vehicles.find(v=>v.id===s.vehicle)?.speed||0)*3.6)+' km/h';
+  $('interaction-prompt').hidden=!playing||(!vehicleHintVisible(s,now)&&s.vehicleRole!=='passenger');$('interaction-name').textContent=s.dashboardActive?'Fahrzeug · Cockpit':'Fahrzeug · '+Math.round(Math.abs(s.vehicles.find(v=>v.id===s.vehicle)?.speed||0)*3.6)+' km/h';
   $('interaction-actions').textContent=s.vehicles.find(v=>v.id===s.vehicle)?.kind==='excavator'?'W/S: Fahren · A/D: Drehen · R/F: Arm · T/G: Stiel · Y/H: Schaufel · J: Graben · K: Abladen · L: Objekt bewegen · E: Aussteigen':'W: Gas · S: Bremsen / Rückwärts · A/D: Lenken · Leertaste: Handbremse · W + Leertaste: Burnout im Stand · V: Innen-/GTA-Ansicht · Maus: Rundumblick · C: Zentrieren · E: Aussteigen';
   $('touchInteract').textContent='Aussteigen';$('touchInteract').disabled=!playing||s.editing;
   for(const id of ['touchRepair','touchFire','touchReload','touchJump','touchSprint','touchCrouch','touchSecondary'])$(id).disabled=true;
@@ -2992,7 +3017,7 @@ function frame(now,xrFrame){
   if(freeState)freeView.traffic.setDriveInput(freeState.vehicleRole==='passenger'?null:freeState.vehicle,freeDrivePayload(freeState),now);
   const trafficStart=performance.now(),carPose=freeState?freeView.traffic.step(dt,player,freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom,freeState.vehicleRole):null;
   if(freeState)freePhasePeak('traffic',trafficStart);
-  if(!freeState?.vehicle||now-(freeState.gaugeAt??-Infinity)>=75){if(freeState)freeState.gaugeAt=now;updateVehicleGauge(carPose||freeState?.vehicles.find(v=>v.id===freeState.vehicle));}
+  updateVehicleGauge(carPose,now);
   updateNpcDialogue();
   if(carPose)Object.assign(player,{x:carPose.x,y:carPose.y,z:carPose.z,yaw:carPose.yaw,vy:0,stance:'walk',pitch:0});
   // Simulation coordinates remain authoritative. Small network correction
@@ -3064,7 +3089,7 @@ function frame(now,xrFrame){
     if($('free-weather').textContent!==forecast)$('free-weather').textContent=forecast;
     if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered||!!carPose&&first,weather.thunder,weather.snow,weather.wind);
     freePhasePeak('sky',skyStart);const actorStart=performance.now();
-    freeView.step(dt,presentedPlayer,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer);
+    freeView.step(dt,presentedPlayer,accountProfile,!freeState.vehicle&&!first&&Math.hypot(eye[0]-player.x,eye[2]-player.z)>.5,renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer,!!freeState.vehicle);
     freePhasePeak('actors',actorStart);
     if(canPlay()&&!document.hidden&&document.hasFocus()&&$('phone').hidden){
      audio.listener(eye,d);
@@ -3084,7 +3109,7 @@ function frame(now,xrFrame){
     }else{if(freeState)freeState.trafficAudioAt=-Infinity;audio.stopEngine();audio.stopTraffic();}
     if(canPlay()&&freeHeld)freeView.showPreview(freeCandidate(freeHeld),freeHeld,loadFreeHeldModel);else freeView.showPreview(null);
     const renderStart=performance.now();
-    try{renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch);}
+    try{renderer.render(canvas,eye,target,mobile,dt,player,scopeZoom,false,freeView.scene,torch,!!carPose?.dashboardActive);}
     finally{if(transfer?.hinge)transfer.hinge.quaternion.copy(transfer.closed);}
     freePhasePeak('render',renderStart);
     updateMinimap(now,vr);

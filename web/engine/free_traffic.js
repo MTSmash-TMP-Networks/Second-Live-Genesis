@@ -433,7 +433,14 @@ export function createCockpitRig(root,seat,steering=namedSteering(root)){
  if(axis.lengthSq()<.5)axis.set(0,0,1);
  if(axis.dot(toward)<0)axis.negate();
  const base=steering.quaternion.clone().normalize(),offset=center.multiply(steering.scale);
- return {root,node:steering,base,position:steering.position.clone(),axis,offset,restOffset:offset.clone().applyQuaternion(base),q:new THREE.Quaternion(),scratch:new THREE.Vector3(),anchor,eye,materials:new Set(),angle:0};
+ // A low roof limits how far the driver can sit above the steering
+ // column. Set its cockpit adjustment in the imported node's parent frame.
+ const clearance=(seat?.wheelRadius||.17)+.118;
+ const drop=bounded(clearance-(eye.y-anchor.y),0,.085);
+ const parent=steering.parent||root;
+ const column=parent.worldToLocal(root.localToWorld(new THREE.Vector3(0,-drop,0)))
+  .sub(parent.worldToLocal(root.localToWorld(new THREE.Vector3())));
+ return {root,node:steering,base,column,lowered:false,position:steering.position.clone(),axis,offset,restOffset:offset.clone().applyQuaternion(base),q:new THREE.Quaternion(),scratch:new THREE.Vector3(),anchor,eye,materials:new Set(),angle:0};
 }
 export function poseCockpitSteering(rig,roadAngle){
  if(!rig)return;
@@ -461,32 +468,123 @@ export function collectCockpitInstruments(rig,owned){
   o.material=Array.isArray(o.material)?o.material.map(apply):apply(o.material);
  });
 }
-// Small model-local readout only when the GLB lacks identifiable gauges.
-// No additional world lights; texture updates only on speed changes.
-export function updateCockpit(rig,active,powered,speed,night=0){
+// The dial faces are painted once. Each active car uploads only one small
+// instrument texture when its displayed speed, revs, gear or lights change.
+const dialAngle=f=>(.76+1.48*f)*Math.PI;
+function dialCircle(c,x,y,r,fill){
+ c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fillStyle=fill;c.fill();
+}
+let sharedDialFaces;
+function instrumentFaces(){
+ const face=document.createElement('canvas');face.width=640;face.height=224;
+ const c=face.getContext('2d');if(!c)return null;
+ const hood=c.createLinearGradient(0,0,0,224);
+ hood.addColorStop(0,'#383d43');hood.addColorStop(.14,'#0c1015');hood.addColorStop(1,'#06080b');
+ c.fillStyle=hood;c.beginPath();c.moveTo(112,3);c.lineTo(528,3);
+ c.bezierCurveTo(668,3,667,221,528,221);c.lineTo(112,221);c.bezierCurveTo(-27,221,-28,3,112,3);c.fill();
+ c.textAlign='center';c.textBaseline='middle';
+ for(const x of [115,525]){
+  const tach=x===115,steps=tach?8:6;
+  dialCircle(c,x,112,104,'#05080c');dialCircle(c,x,112,101,'#828b93');
+  const faceColor=c.createRadialGradient(x,112,0,x,112,99);
+  faceColor.addColorStop(0,'#080c12');faceColor.addColorStop(.84,'#1c262e');faceColor.addColorStop(1,'#070a0f');
+  dialCircle(c,x,112,98,faceColor);
+  c.font='600 18px sans-serif';
+  for(let i=0;i<=steps*5;i++){
+   const major=i%5===0,a=dialAngle(i/(steps*5)),dx=Math.cos(a),dy=Math.sin(a);
+   c.fillStyle=c.strokeStyle=tach&&i>=32?'#ff533f':major?'#f7faff':'#9aafbe';
+   c.lineWidth=major?4:2;
+   c.beginPath();c.moveTo(x+dx*94,112+dy*94);c.lineTo(x+dx*(major?79:86),112+dy*(major?79:86));c.stroke();
+   if(major)c.fillText(String(i/5*(tach?1:40)),x+dx*63,112+dy*63);
+  }
+  c.fillStyle='#ccdae1';c.font='16px sans-serif';c.fillText(tach?'×1000':'km/h',x,171);
+ }
+ return face;
+}
+function drawNeedle(c,x,f){
+ c.save();c.translate(x,112);c.rotate(dialAngle(bounded(f,0,1)));
+ c.fillStyle='#ff673f';c.beginPath();c.moveTo(-14,-4);c.lineTo(90,-1);c.lineTo(90,1);c.lineTo(-14,4);c.fill();c.restore();
+ dialCircle(c,x,112,11,'#83868b');dialCircle(c,x,112,8,'#141a22');
+}
+// Sweep a recessed instrument hood around the two dials. Its lower edge
+// extends into the dash. A single opaque mesh also hides gaps in the GLB.
+function instrumentHood(width){
+ const points=[],colors=[],index=[],color=new THREE.Color();
+ const profile=[[-.61,-.32],[-.58,.025],[-.525,.134],[-.43,.186],[-.29,.205],[0,.21],[.29,.205],[.43,.186],[.525,.134],[.58,.025],[.61,-.32]];
+ const n=profile.length;
+ for(const [z,s,paint] of [[-.67,1.04,0x101217],[-.03,1.04,0x32353a],[.045,1,0x23252b],[.049,.975,0x636870],[.05,.961,0x272b30],[.05,.925,0x15181c],[-.006,.9,0x060809]]){
+  const first=points.length/3;
+  color.setHex(paint);
+  for(const [x,y] of profile){
+   const shade=1-Math.abs(x)*.68;
+   points.push(x*s*width,y*s*width,z*width);
+   colors.push(color.r*shade,color.g*shade,color.b*shade);
+  }
+  if(first)for(let i=first;i<first+n-1;i++)index.push(i-n,i,i+1,i+1,i+1-n,i-n);
+ }
+ const start=points.length/3-n;
+ for(let i=1;i<n-1;i++)index.push(start,start+i,start+i+1);
+ const g=new THREE.BufferGeometry();g.setIndex(index);
+ g.setAttribute('position',new THREE.Float32BufferAttribute(points,3));
+ g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+ return new THREE.Mesh(g,new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide,toneMapped:false,fog:false}));
+}
+function createInstrumentCluster(rig){
+ const face=sharedDialFaces??=instrumentFaces();if(!face)return;
+ const canvas=document.createElement('canvas');canvas.width=face.width;canvas.height=face.height;
+ const ctx=canvas.getContext('2d');if(!ctx)return;
+ const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
+ map.generateMipmaps=false;map.minFilter=THREE.LinearFilter;
+ const mat=new THREE.MeshBasicMaterial({map,toneMapped:false,alphaTest:.5,fog:false});
+ // Mount behind the steering rim. Size and aim use the fitted seat and
+ // wheel centre so the cluster stays below the driver's line of sight.
+ const eye=rig.eye,hub=rig.anchor;
+ // The low sports car has a raised factory binnacle immediately
+ // behind the steering column, with less room for a recessed panel.
+ const depth=eye.z-hub.z+(eye.y-hub.y<.25 ? .028 : .105);
+ const width=depth*.57;
+ const mesh=new THREE.Mesh(new THREE.PlaneGeometry(width,width*face.height/face.width),mat);
+ mesh.name='Cockpit instrument cluster';
+ mesh.position.set(hub.x,eye.y-depth*.395,eye.z-depth);
+ mesh.lookAt(eye);
+ const hood=instrumentHood(width);mesh.add(hood);
+ rig.root.add(mesh);rig.display={mesh,hood,ctx,map,face,last:null};mesh.visible=false;
+}
+export function updateCockpit(rig,active,powered,speed,night=0,rpm=0,gear=0){
  if(!rig)return;
  for(const m of rig.materials)m.emissiveIntensity=powered?(active?.45+night*.7:.15):0;
- if(rig.materials.size)return;
- if(!rig.display&&active&&typeof document!=='undefined'){
-  const canvas=document.createElement('canvas');canvas.width=192;canvas.height=80;
-  const ctx=canvas.getContext('2d');if(!ctx)return;
-  const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
-  const mat=new THREE.MeshBasicMaterial({map,toneMapped:false});
-  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(.17,.071),mat);
-  mesh.name='Cockpit illuminated speed readout';mesh.position.copy(rig.anchor).add(new THREE.Vector3(0,.16,-.065));
-  mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(rig.eye,mesh.position,new THREE.Vector3(0,1,0)));
-  rig.root.add(mesh);rig.display={mesh,ctx,map,last:null};mesh.visible=false;
+ if(!rig.display&&active&&typeof document!=='undefined')createInstrumentCluster(rig);
+ const d=rig.display;if(!d)return;
+ d.mesh.visible=!!active&&powered;
+ if(d.mesh.visible!==rig.lowered){
+  rig.lowered=d.mesh.visible;
+  const sign=rig.lowered?1:-1;
+  rig.position.addScaledVector(rig.column,sign);
+  rig.node.position.addScaledVector(rig.column,sign);
  }
- const d=rig.display;if(!d)return;d.mesh.visible=!!active;
- if(!active)return;
- const value=powered?Math.min(999,Math.round(Math.abs(Number(speed)||0)*3.6)):-1;
- if(value===d.last)return;d.last=value;
- const c=d.ctx;c.fillStyle='#10171c';c.fillRect(0,0,192,80);
- if(powered){c.fillStyle='#c2edff';c.font='bold 44px monospace';c.textAlign='center';c.fillText(String(value),76,53);c.font='16px sans-serif';c.fillText('km/h',151,54);}
+ if(!d.mesh.visible)return;
+ const value=Math.min(999,Math.round(Math.abs(Number(speed)||0)*3.6));
+ const revs=Math.round(Math.max(0,rpm||0)/100)*100,lights=night>.10;
+ if(d.last===value&&d.revs===revs&&d.gear===gear&&d.lights===lights)return;
+ d.last=value;d.revs=revs;d.gear=gear;d.lights=lights;
+ const c=d.ctx;c.drawImage(d.face,0,0);
+ drawNeedle(c,115,revs/8000);drawNeedle(c,525,value/240);
+ c.textAlign='center';c.textBaseline='middle';c.fillStyle='#f8fcff';
+ c.font='600 78px sans-serif';c.fillText(String(value),320,98);
+ c.font='500 24px sans-serif';c.fillStyle='#c8d4db';c.fillText('km/h',320,151);
+ c.fillStyle='#ffbe74';c.font='bold 30px sans-serif';c.fillText(gear<0?'R':gear>0?'D'+gear:'N',320,188);
+ if(lights){
+  c.strokeStyle='#5de49d';c.lineWidth=4;c.beginPath();c.moveTo(320,22);
+  c.bezierCurveTo(350,22,350,43,320,43);c.closePath();
+  for(let y=23;y<=42;y+=9){c.moveTo(313,y);c.lineTo(296,y+4);}
+  c.stroke();
+ }
  d.map.needsUpdate=true;
 }
 function disposeCockpit(rig){
- const d=rig?.display;if(!d)return;d.mesh.removeFromParent();d.mesh.geometry.dispose();d.mesh.material.dispose();d.map.dispose();rig.display=null;
+ const d=rig?.display;if(!d)return;d.mesh.removeFromParent();
+ for(const part of [d.mesh,d.hood]){part.geometry.dispose();part.material.dispose();}
+ d.map.dispose();rig.display=null;
 }
 function seatCandidate(root,wheel){
  if(!wheel)return null;
@@ -547,7 +645,7 @@ export function measureFittedDriver(root,key,fallback=null){
  const wheelCenter=wheel?wheel.toArray():[hip[0],hip[1]+.27,hip[2]-.42];
  const radius=wb&&!wb.isEmpty()?bounded(Math.max(...wb.getSize(new THREE.Vector3()).toArray())/2,.13,.24):.18;
  return {position,hip,scale,roof,cabinRoof,roofSamples:cab.samples,minHip,
-   eye:[hip[0],Math.min(cabinRoof-.085,hip[1]+.65*scale),hip[2]-.035],
+   eye:[hip[0],Math.min(cabinRoof-.085,Math.max(hip[1]+.65*scale,wheel?wheel.y+radius+.116:0)),hip[2]-(wheel ? .19 : .035)],
    wheel:wheelCenter,wheelRadius:radius,source:real?'seat:'+real.node:wheel?'steering-anchor':'cab-estimate'};
 }
 // Measure the visible posed vertices, including hair and skin deformation,
@@ -1061,7 +1159,7 @@ export function vehicleTerrainAttitude(terrain,x,z,yaw,row=null){
 export function vehicleCameraPose(pose,lookYaw=0,lookPitch=0){
  const euler=new THREE.Euler(pose.pitch||0,pose.yaw||0,pose.roll||0,'YXZ');
  const eye=new THREE.Vector3(...(pose.eye||[-.43,1.23,0])).applyEuler(euler).add(new THREE.Vector3(pose.x,pose.y,pose.z));
- const target=new THREE.Vector3(0,-.22,-10).applyEuler(new THREE.Euler(-lookPitch,lookYaw,0,'YXZ')).applyEuler(euler).add(eye);
+ const target=new THREE.Vector3(0,pose.dashboardActive?-.99:-.22,-10).applyEuler(new THREE.Euler(-lookPitch,lookYaw,0,'YXZ')).applyEuler(euler).add(eye);
  return {eye:eye.toArray(),target:target.toArray()};
 }
 // GTA-style orbit, relative to the car but independent of steering.
@@ -2185,7 +2283,7 @@ export class VehicleServiceView{
   }
   root.visible=false;
  }
- step(player,dt,now,time,scoped=false,own=false,first=false,sharedTime=null,ownSample=null){
+ step(player,dt,now,time,scoped=false,own=false,first=false,sharedTime=null,ownSample=null,night=0){
   if(typeof window!=='undefined')for(const [name,retry] of this.retryModels){
    if(now<retry.at)continue;this.retryModels.delete(name);
    if(retry.building)void this.importBuilding(...retry.args);else void this.importVehicle(...retry.args);
@@ -2267,7 +2365,7 @@ export class VehicleServiceView{
   if(this.vehicleModel){
     poseSuspensionWheels(this.vehicleModel.suspensionRig,pose);
     poseCockpitSteering(this.vehicleModel.cockpit,-(pose.steerAngle??bounded(pose.steer||0,-1,1)*.52));
-    updateCockpit(this.vehicleModel.cockpit,own&&first,(this.row.hp??100)>0,pose.speed);
+    updateCockpit(this.vehicleModel.cockpit,own&&first,(this.row.hp??100)>0,pose.speed,night,pose.rpm??this.row.rpm,pose.gear??this.row.gear);
    }
   const avatar=this.row.avatar,near=own||Math.hypot(pose.position[0]-player.x,pose.position[2]-player.z)<28;
   const signature=avatar&&near&&this.vehicleModel?JSON.stringify(avatar):'';
@@ -2708,10 +2806,11 @@ export function createTaxiParking(parking){
 // host may break a wall, push another car or award collision damage.
 // Lights care only about the nearest car. Full sorting + temporary arrays
 // on every rendered frame do not change the result (ties keep map order).
-export function nearestHeadlightCar(cars,own,player){
+export function nearestHeadlightCar(cars,own,player,originalOnly=false){
  const occupied=cars.get(own);if(occupied)return occupied;
  let nearest=null,best=Infinity;
  for(const actor of cars.values()){
+  if(actor.root.visible===false||(actor.row?.hp??100)<=0||actor.row?.towed||actor.row?.kind==='excavator'||(originalOnly&&!actor.model?.nativeLights))continue;
   const dx=actor.root.position.x-player.x,dz=actor.root.position.z-player.z,d2=dx*dx+dz*dz;
   if(d2<best){best=d2;nearest=actor;}
  }
@@ -2809,7 +2908,7 @@ export class TrafficView{
   this.fireFX=new VehicleFireEffects(this.scene);
   const lightRoot=new THREE.Group();lightRoot.name='Nearest traffic headlights';this.scene.add(lightRoot);
   this.headlights={root:lightRoot,lights:[-1,1].map(()=>{
-   const l=new THREE.SpotLight(0xffeed0,0,35,.27,.55,2);l.castShadow=false;l.visible=this.streaming;lightRoot.add(l,l.target);return l;
+   const l=new THREE.SpotLight(0xfff0da,0,58,.345,.62,1.55);l.castShadow=false;l.visible=this.streaming;lightRoot.add(l,l.target);return l;
   })};
  }
  sync(rows,departed=[],trafficTime=null,received=performance.now()){
@@ -3028,7 +3127,7 @@ export class TrafficView{
    if(u.realistic||u.realisticStatus==='loading'||now<(u.realisticRetryAt||0))return;
    prepareRealistic(root,u.character,CHARACTER_OPTIONS);driverBusy=true;this.driverLoadAt=now;
   };
-  this.service.step(player,dt,now,this.time,scoped,own==='tow-service',first,sharedTime,own==='tow-service'?ownSample:null);this.medical.step(player,dt,now,this.time,scoped,own==='ambulance',first,sharedTime,own==='ambulance'?ownSample:null);
+  this.service.step(player,dt,now,this.time,scoped,own==='tow-service',first,sharedTime,own==='tow-service'?ownSample:null,night);this.medical.step(player,dt,now,this.time,scoped,own==='ambulance',first,sharedTime,own==='ambulance'?ownSample:null,night);
    for(const v of [this.service,this.medical]){
     if(v.contactShadow)v.contactShadow.mesh.visible=false;
     if(!v.truck||!v.renderPose||!v.truck.visible)continue;
@@ -3037,7 +3136,7 @@ export class TrafficView{
     }
     if(!v.contactShadow){v.contactShadow=makeVehicleContactShadow(v.row.width||2.5,v.row.length||6.6);this.scene.add(v.contactShadow.mesh);}
     updateVehicleContactShadow(v.contactShadow,v.truck,this.terrain,night,this.terrainRevision);
-    if(v.row.id===own&&v.row.phase==='manual'){const p=v.renderPose,r=v.row;ownPose={...r,x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw,speed:p.speed,rpm:p.rpm??r.rpm,gear:p.gear??r.gear,engineLoad:p.engineLoad??r.engineLoad,slip:p.slip??r.slip,wheelSurface:p.wheelSurface??r.wheelSurface,wheelSkid:p.wheelSkid??r.wheelSkid,wheelSpin:p.wheelSpin??r.wheelSpin,wheelLock:p.wheelLock??r.wheelLock,wheelRoll:p.wheelRoll??r.wheelRoll,eye:v.vehicleModel?.driverSeat?.eye||[-.58,1.95,-r.length*.22],pitch:p.pitch||0,roll:p.roll||0,airborne:!!p.airborne,verticalSpeed:p.verticalSpeed||0};}
+    if(v.row.id===own&&v.row.phase==='manual'){const p=v.renderPose,r=v.row;ownPose={...r,x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw,speed:p.speed,rpm:p.rpm??r.rpm,gear:p.gear??r.gear,engineLoad:p.engineLoad??r.engineLoad,slip:p.slip??r.slip,wheelSurface:p.wheelSurface??r.wheelSurface,wheelSkid:p.wheelSkid??r.wheelSkid,wheelSpin:p.wheelSpin??r.wheelSpin,wheelLock:p.wheelLock??r.wheelLock,wheelRoll:p.wheelRoll??r.wheelRoll,dashboardActive:!!v.vehicleModel?.cockpit?.display?.mesh.visible,eye:v.vehicleModel?.driverSeat?.eye||[-.58,1.95,-r.length*.22],pitch:p.pitch||0,roll:p.roll||0,airborne:!!p.airborne,verticalSpeed:p.verticalSpeed||0};}
     if(this.streaming&&this.terrain){
      const distance=Math.hypot(v.truck.position.x-player.x,v.truck.position.z-player.z);
      this.brakeTrails??=new BrakeTrails(this.scene,2048,this.fireFX?.turbulence);
@@ -3128,7 +3227,7 @@ export class TrafficView{
    }
    poseSuspensionWheels(a.model.suspensionRig,attached?null:pose||r);
    poseCockpitSteering(a.model.cockpit,steer);
-    updateCockpit(a.model.cockpit,r.id===own&&first,(r.hp??100)>0,pose?.speed??r.speed,night);
+    updateCockpit(a.model.cockpit,r.id===own&&first&&driver,(r.hp??100)>0,pose?.speed??r.speed,night,pose?.rpm??r.rpm,pose?.gear??r.gear);
    // Moving cars must never leave a previous pose in the low-rate sun map.
     if(a.shadow!==false){a.shadow=false;a.root.traverse(o=>{if(o.isMesh)o.castShadow=false;});}
     if((!this.originalOnly||a.model.nativeLights)&&!attached&&!r.towed&&(r.id===own||dist<(profile?.shadowActorRadius||42)+12)){
@@ -3203,7 +3302,7 @@ export class TrafficView{
     }
    }else if(a.passenger)a.passenger.visible=false;
    }
-   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:pose?.rpm??r.rpm,gear:pose?.gear??r.gear,engineLoad:pose?.engineLoad??r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,eye:role==='passenger'?(taxiPassengerSeat(a.model.driver).eye||[.43,1.23,0]):excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
+   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:pose?.rpm??r.rpm,gear:pose?.gear??r.gear,engineLoad:pose?.engineLoad??r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,dashboardActive:!!a.model.cockpit?.display?.mesh.visible,eye:role==='passenger'?(taxiPassengerSeat(a.model.driver).eye||[.43,1.23,0]):excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp((this.targetScratch??(this.targetScratch=new THREE.Vector3())).set(...e.row.position),t);e.root.rotation.y=e.row.yaw;
@@ -3217,16 +3316,29 @@ export class TrafficView{
     }
    }
   }
-  if(this.headlights&&now-(this.headlightAt??-Infinity)>=33){
-   this.headlightAt=now;
-   const nearest=nearestHeadlightCar(this.cars,own,player);
-   const on=!!nearest&&!excavatorRow(nearest.row)&&(!this.originalOnly||!!nearest.model.nativeLights)&&(nearest.row.hp??100)>0&&night>.10&&Math.hypot(nearest.root.position.x-player.x,nearest.root.position.z-player.z)<45;
-   if(on)nearest.root.updateWorldMatrix(true,false);
+  // Follow the driver's interpolated chassis every frame, including service
+  // vehicles. Keep the two existing shadowless slots for the entire scene.
+  const serviceCar=own==='tow-service'?this.service:own==='ambulance'?this.medical:null;
+  if(serviceCar?.truck&&!this.headlights)this.ensureEffects();
+  if(this.headlights&&(own||this.headlightOwn!==own||now-(this.headlightAt??-Infinity)>=33)){
+   this.headlightAt=now;this.headlightOwn=own;
+   const nearest=serviceCar?null:nearestHeadlightCar(this.cars,own,player,this.originalOnly);
+   const car=serviceCar?.truck||nearest?.root,row=serviceCar?.row||nearest?.row;
+   const on=!!car&&car.visible&&!!row&&(row.hp??100)>0&&!row.towed&&!excavatorRow(row)&&night>.10&&
+    (!this.originalOnly||!!(serviceCar?.vehicleModel||nearest?.model.nativeLights))&&
+    (row.id===own||Math.hypot(car.position.x-player.x,car.position.z-player.z)<45);
+   // A softer falloff keeps wet road markings legible at 20–40 m
+   // without washing out nearby objects or the illuminated bumper.
+   const intensity=on?1400*bounded((night-.10)/.75,0,1):0;
+   if(on)car.updateWorldMatrix(true,false);
    const from=this.headlightFrom??(this.headlightFrom=new THREE.Vector3()),to=this.headlightTo??(this.headlightTo=new THREE.Vector3());
+   const size=on?vehicleSize(row):null;
    for(const [i,l] of this.headlights.lights.entries()){
-    // Fixed spotlight count prevents scene-wide shader variants on approach.
-    l.visible=this.streaming||on;l.intensity=on?140*night:0;
-    if(on){const a=nearest.root;l.position.copy(a.localToWorld(from.set(i===0?-.68:.68,.73,-2.38)));l.target.position.copy(a.localToWorld(to.set(i===0?-.80:.80,.20,-25)));}
+    l.visible=this.streaming||on;l.intensity=intensity;
+    if(!on)continue;
+    const side=i===0?-1:1,z=-size[2]*.5-.06,y=vehicleBase(row)+size[1]*.38;
+    l.position.copy(from.set(side*size[0]*.35,y,z).applyMatrix4(car.matrixWorld));
+    l.target.position.copy(to.set(side*1.35,.04,z-21).applyMatrix4(car.matrixWorld));
    }
   }
   if(this.fireFX&&now-(this.fireAt??-Infinity)>=33){

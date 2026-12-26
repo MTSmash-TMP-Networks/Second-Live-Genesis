@@ -356,7 +356,7 @@ export class RoomRenderer {
     camera.lookAt(...target);camera.updateMatrixWorld(true);
     const visible=[];
     scene.traverseVisible(object=>{if((object.isMesh||object.isPoints||object.isLine||object.isSprite)&&(!object.frustumCulled||object.isSprite||frusta.some(frustum=>frustum.intersectsObject(object))))visible.push(object);});
-    // Prepare the three small precipitation/lightning programs on entry,
+    // Prepare the weather programs on entry,
     // including dry starts. No precipitation is drawn for this preload.
     for(const object of scene.children)if(!object.visible&&object.userData.prepareWeather)visible.push(object);
     // Three 0.170 compileAsync accepts an Object3D plus the target scene.
@@ -1016,7 +1016,7 @@ export class RoomRenderer {
       preview.getContext('2d')?.drawImage(canvas,0,0);
     }
   }
-  render(canvas,eye,target,mobile,dt=1/60,player=null,scopeZoom=false,inLobby=false,worldScene=null,flashlight=null){
+  render(canvas,eye,target,mobile,dt=1/60,player=null,scopeZoom=false,inLobby=false,worldScene=null,flashlight=null,dashboard=false){
     const scene=worldScene||(inLobby?this.lobby.scene:this.scene);
     updateFlashlight(this.flashlight,scene,this.xrMode.active?null:flashlight);
     // Camera-attached inventory models must belong to the scene being rendered.
@@ -1048,7 +1048,7 @@ export class RoomRenderer {
     const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight),baseDpr=Math.min(devicePixelRatio||1,worldScene?(this.quality==='1k'||mobile?1:1.25):(this.quality==='1k'||mobile?1.25:1.75));
     const profile=worldScene?.userData.worldPerformance,dpr=profile?Math.round(worldPixelRatio(w,h,baseDpr,profile)*100)/100:baseDpr;
     if(w!==this.width||h!==this.height||dpr!==this.dpr){this.width=w;this.height=h;this.dpr=dpr;this.renderer.setPixelRatio(dpr);this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
-    const fov=scopeZoom?28:65;if(this.camera.fov!==fov){this.camera.fov=fov;this.camera.updateProjectionMatrix();}
+    const fov=scopeZoom?28:dashboard&&w>h?55:65;if(this.camera.fov!==fov){this.camera.fov=fov;this.camera.updateProjectionMatrix();}
     this.camera.position.set(...eye);this.camera.lookAt(...target);
     worldScene?.worldSky?.position.copy(this.camera.position);
     if(!worldScene&&!inLobby)this.drawWindowWorld(eye,mobile);

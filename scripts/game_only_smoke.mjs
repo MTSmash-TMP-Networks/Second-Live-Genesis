@@ -731,7 +731,7 @@ assert.ok(!html.includes('<strong>Dorfmodelle</strong>'));
  assert.ok(game.includes("if(freeState.seat)await freeEdit('stand')"));
  assert.ok(game.includes("else if(freeChairTarget(freeState))await freeEdit('sit')"));
  assert.ok(game.includes('!posture&&!freeState?.seat&&!freeState?.vehicle&&!lobbyTransition'));
- assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer)'));
+ assert.ok(game.includes('renderer.weaponModels,equipped,freeState.seat,freeState.wounds||[],freeState.transfer,!!freeState.vehicle)'));
 }
 
 assert.ok(ids.includes('free-weather'));
@@ -777,6 +777,41 @@ assert.ok(game.includes("hidden=!playing||(!vehicleHintVisible(s,now)&&s.vehicle
 assert.ok(game.includes("s.vehicleHintUntil=performance.now()+4000"));
 assert.ok(game.includes("s.vehicleHintUntil=0"));
 console.log('Vehicle control introduction expires and can be recalled without resetting on polling');
+
+// Exercise the real HUD functions, including view changes within one update
+// interval and the gap before the native cockpit has finished loading.
+const gaugeTest=new Function('assert',getPart('function vehicleFireActive(','function freeTarget(')+
+ getPart('function updateFreeStatus(','function updateFreeUI(')+`
+ let first=true,studioOpen=false,playing=true;
+ const canPlay=()=>playing,flags=new Set(),elements={};
+ const $=id=>elements[id]??={textContent:'',hidden:true,style:{setProperty(){}},
+  classList:{toggle:(key,on)=>on?flags.add(key):flags.delete(key)}};
+ const car={id:'gt',kind:'sedan',hp:65,speed:15,gear:3,rpm:2480};
+ const freeState={vehicle:'gt',vehicleRole:'driver',vehicles:[car],hp:83,score:4};
+ const gauge=$('vehicle-gauge'),detail=$('free-hud-detail');
+ updateVehicleGauge(null,1000);
+ assert.equal(gauge.hidden,false);assert.equal($('vehicle-gauge-speed').textContent,'54');
+ assert.ok(detail.textContent.includes('54 km/h · D3 · 2500 U/min'));
+ const ready={...car,dashboardActive:true};
+ updateVehicleGauge(ready,1001);
+ assert.equal(gauge.hidden,true);assert.ok(flags.has('has-dashboard'));
+ assert.equal(detail.textContent,'Auto 65% · 83 HP');
+ car.condition='burning';updateFreeStatus(freeState);
+ assert.equal(detail.textContent,'Auto 65% · 83 HP\\nBRENNT – AUSSTEIGEN');assert.ok(flags.has('vehicle-warning'));
+ first=false;updateVehicleGauge(ready,1002);
+ assert.equal(gauge.hidden,false);assert.ok(detail.textContent.includes('2500 U/min'));
+ first=true;updateVehicleGauge(ready,1003);updateVehicleGauge(car,1004);
+ assert.equal(gauge.hidden,false,'Cockpit unavailable');
+ freeState.vehicleRole='passenger';updateVehicleGauge(ready,1100);
+ assert.equal(gauge.hidden,false,'The driver display is not a passenger gauge');
+ freeState.vehicleRole='driver';car.kind='excavator';car.bucketSoil=24;
+ updateVehicleGauge({...car,dashboardActive:true},1200);
+ assert.equal(gauge.hidden,false);assert.match($('vehicle-gauge-info').textContent,/Schaufel 50%/);
+ freeState.vehicle=null;updateVehicleGauge(null,1201);updateFreeStatus(freeState);
+ assert.equal(gauge.hidden,true);assert.equal(flags.size,0);assert.equal(detail.textContent,'83 HP · 4 Punkte');
+ `);
+gaugeTest(assert);
+console.log('Live cockpit, vehicle warnings, external HUD and control fallback verified');
 
 // The actual cockpit transform is verified against the rendered chassis in
 // visual_smoke.mjs, including the original flat-road anchor.

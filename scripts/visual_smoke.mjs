@@ -1226,6 +1226,47 @@ import {rainLoopWave,soundWave} from './audio.js';
  assert.ok(!weather.rain.visible&&!weather.bolt.visible);assert.equal(weather.rainGeometry.drawRange.count,0);
 }
 {
+ // Force a known tip through the asphalt during one 16 ms interval. With
+ // wind the contact occurs *between* the two sampled drop positions.
+ const scene=new THREE.Scene(),weather=new FreeWeather(scene,new THREE.Group(),r=>r.bounds,freeRay);
+ const eye={x:0,y:0,z:0},sky={day:1,twilight:0},time=300,w=freeWeatherState(time);
+ const wrap=x=>x-Math.floor(x);
+ weather.setRoads([{kind:'street',x:0,z:0,w:8,d:50},{kind:'walk',x:5,z:0,w:2,d:50}]);
+ assert.equal(weather.surfaceHeight(0,-2),.014);assert.equal(weather.surfaceHeight(4.5,-2),.075);
+ weather.drops[0]=[wrap((17-.65*time-3.1*w.drift)/34),wrap((15+.55*time)/34),wrap((time*14+.18)/21),.5];
+ weather.sync(time,0);weather.update(0,eye,sky);
+ const mesh=weather.splashes,g=mesh.geometry,hits=g.attributes.hit.array;
+ assert.equal(mesh.visible,false);assert.equal(g.instanceCount,0);
+ weather.update(16,eye,sky);
+ assert.ok(mesh.visible&&g.instanceCount>0);
+ const travel=(.18-.014-.035)/14;
+ assert.ok(Math.abs(hits[0]-(.65+3.1*w.wind)*travel)<.001);
+ assert.ok(Math.abs(hits[1]-.023)<.001&&Math.abs(hits[2]+2+.55*travel)<.001);
+ const first=hits[3];weather.update(32,eye,sky);
+ assert.ok(hits[3]>first&&hits[3]<1);
+ for(let i=3;i<40;i++)weather.update(i*16,eye,sky);
+ assert.ok(g.instanceCount>0&&g.instanceCount<=g.attributes.hit.count);
+ weather.performance={rain:.45};weather.update(640,eye,sky,true);
+ assert.ok(g.instanceCount<=Math.round(g.attributes.hit.count*.45));
+ for(let k=0;k<4*g.instanceCount;k+=4)assert.ok(hits[k]**2+hits[k+2]**2>=2.56);
+ // A repaired roof removes already active contacts as well as future ones.
+ weather.setObstacles([{id:'roof',bounds:[[-20,4,-20],[40,.5,40]],hp:100}]);
+ for(let i=41;i<57;i++)weather.update(i*16,eye,sky);
+ assert.equal(g.instanceCount,0);assert.equal(mesh.visible,false);
+ weather.setObstacles([]);weather.setRoads([]);
+ weather.terrain={version:1,half:150,step:2,heights:Array(151*151).fill(200),
+  roads:[{width:6,points:[[0,-50],[0,50]]}],paths:[[[6,-20],[6,20]]],lakes:[{x:-7,z:0,rx:2,rz:2,level:2.4}]};
+ assert.equal(weather.surfaceHeight(0,0),2.085);assert.equal(weather.surfaceHeight(3.4,0),2.074);
+ assert.equal(weather.surfaceHeight(6,0),2.065);assert.equal(weather.surfaceHeight(-7,0),2.4);
+ for(let i=57;i<85;i++)weather.update(i*16,eye,sky);
+ assert.ok(g.instanceCount>0);assert.equal(g.attributes.hit.array,hits);
+ for(let k=0;k<4*g.instanceCount;k+=4)assert.ok(Math.abs(hits[k+1]-weather.surfaceHeight(hits[k],hits[k+2])-.009)<.001);
+ weather.sync(650,1400);weather.update(1400,eye,sky);
+ assert.equal(mesh.visible,false);assert.equal(g.instanceCount,0);
+ weather.clear();assert.equal(g.instanceCount,0);
+ console.log('Rain contacts follow falling tips, reuse bounded buffers and respect pavement, water, roofs and cockpit');
+}
+{
  for(const rate of [16000,44100,48000]){
   const rain=rainLoopWave(rate),thunder=soundWave('thunder',rate);
   assert.equal(rain.length,rate*4);assert.equal(thunder.length,Math.ceil(rate*3.2));
@@ -2894,3 +2935,52 @@ console.log('Hiking paths are clipped to the actual road/shoulder and village pa
  assert.equal(ammo.m16,32,'Only an explicitly rejected 429 restores the locally reserved round');
 }
 console.log('Real M16 handler: independent bounded trigger cadence, immediate tracer, authoritative impact and exact ammo accounting passed');
+
+// The same pooled snow trail is used in first person, third person and for
+// nearby actors. Check real mesh data, including stationary and interrupted walks.
+import {SnowFootprints} from './free_world.js';
+{
+ const scene=new THREE.Scene(),prints=new SnowFootprints(scene,12);
+ const weather={cover:.8,snow:.2},road={surfaceHeight:(x,z)=>.075+x*.18};
+ const ceiling={height:()=>0},pos={x:0,y:0,z:0};
+ function move(z,grounded=true,stance='walk',key='local'){
+  prints.begin(.05,weather,null,ceiling,road);
+  pos.z=z;prints.walk(key,pos,0,stance,grounded);prints.end();
+ }
+ for(let i=0;i<60;i++)move(0);
+ assert.equal(prints.count,0,'Standing still must not print');
+ for(let i=1;i<=16;i++)move(-.1*i);
+ assert.equal(prints.count,3);
+ assert.ok(prints.birth[0]>0&&prints.birth[4]<0&&prints.birth[8]>0,'Alternating soles');
+ for(let i=0;i<3;i++){
+  const p=prints.positions,k=i*12;
+  assert.equal(Math.sign(p[k]+p[k+3]+p[k+6]+p[k+9]),i%2?-1:1);
+  assert.ok(p[k+8]<p[k+2],'Toes point forward');
+  for(let n=k;n<k+12;n+=3)assert.ok(Math.abs(p[n+1]-road.surfaceHeight(p[n],p[n+2])-.009)<1e-6,'Slope follows the raised pavement');
+ }
+ const version=prints.geometry.attributes.position.version;
+ for(let i=0;i<20;i++)move(-1.6);
+ assert.equal(prints.geometry.attributes.position.version,version,'Fading does not upload vertex data');
+ move(-30);move(-30.1);move(-30.45,false);move(-30.75);
+ assert.equal(prints.count,3,'A teleport or jump breaks the stride');
+ ceiling.height=()=>4;
+ for(let i=0;i<20;i++)move(-30.75-i*.1);
+ assert.equal(prints.count,3,'Roofed ground remains clean');
+ ceiling.height=()=>0;
+ for(let i=0;i<15;i++)move(i*.1,true,'crouch','npc');
+ assert.ok(prints.count>4,'Nearby pedestrians have independent strides');
+ for(let i=0;i<100;i++)move(i*.2,true,'sprint');
+ assert.equal(prints.count,12);assert.equal(scene.children.length,1);assert.equal(prints.geometry.drawRange.count,72);
+ prints.begin(26,weather,null);prints.end();
+ assert.equal(prints.mesh.visible,false);assert.equal(prints.count,0);
+ const lake={half:5,step:5,heights:Array(9).fill(0),lakes:[{x:0,z:0,rx:4,rz:4,level:1}]};
+ for(let i=0;i<16;i++){
+  prints.begin(.05,weather,lake);pos.z=i*.1;prints.walk('local',pos,0);prints.end();
+ }
+ assert.equal(prints.count,0,'No boots printed on lake water');
+ for(let i=0;i<10;i++)move(i*.1);
+ assert.ok(prints.count>0);
+ prints.begin(.05,{cover:0,snow:1},null);prints.end();
+ assert.equal(prints.count,0);assert.equal(prints.samples.size,0,'A thaw removes the trail');
+}
+console.log('Pooled snow footprints follow walking distance, raised slopes and shelter without ghost trails.');

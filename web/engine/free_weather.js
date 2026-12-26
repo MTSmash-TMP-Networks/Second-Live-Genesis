@@ -95,6 +95,7 @@ function shelterTop(row,x,z){
 export class RainShelter{
  constructor(bounds,ray,half=150){
   this.bounds=bounds;this.ray=ray;this.half=half;this.bins=new Map();
+  this.origin=[0,36,0];this.down=[0,-1,0];
   // A 64 m rolling grid covers the whole rain volume. Tags distinguish
   // distant half-metre cells without flushing the whole cache while driving.
   this.tags=new Int32Array(128*128);this.heights=new Float32Array(128*128);
@@ -163,7 +164,8 @@ export class RainShelter{
   if(Math.abs(x)>this.half||Math.abs(z)>this.half)return 0;
   if(!exact&&this.tags[slot]===key)return this.heights[slot];
   const rows=!this.indexed&&this.bins.get(Math.floor(x/6)*1024+Math.floor(z/6));
-  const hit=rows?.length?this.ray([x,36,z],[0,-1,0],rows,36):null;
+  if(rows?.length){this.origin[0]=x;this.origin[2]=z;}
+  const hit=rows?.length?this.ray(this.origin,this.down,rows,36):null;
   const h=this.indexed?this.columnHeight(x,z):hit?Math.max(0,36-hit.dist):0;
   if(!exact){this.tags[slot]=key;this.heights[slot]=h;}
   return h;
@@ -234,6 +236,68 @@ function uploadPrecipitation(mesh,n){
  mesh.visible=n>0;geometry.setDrawRange(0,n);
  if(n){position.clearUpdateRanges();position.addUpdateRange(0,n*3);position.needsUpdate=true;}
 }
+// Fixed storage, one transparent draw. Each instance contains a ripple that
+// lies on the contact plane and four small droplets following short arcs.
+const splashLimit=144;
+function makeSplashes(){
+ const g=new THREE.InstancedBufferGeometry(),vertices=[],faces=[];
+ for(let i=0;i<5;i++){
+  const n=4*i;
+  vertices.push(-1,-1,i,1,-1,i,1,1,i,-1,1,i);
+  faces.push(n,n+1,n+2,n,n+2,n+3);
+ }
+ g.setIndex(faces);g.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+ for(const name of ['hit','surface'])g.setAttribute(name,new THREE.InstancedBufferAttribute(new Float32Array(4*splashLimit),4).setUsage(THREE.DynamicDrawUsage));
+ g.instanceCount=0;
+ const material=new THREE.ShaderMaterial({
+  uniforms:{daylight:{value:1}},transparent:true,depthWrite:false,toneMapped:false,side:THREE.DoubleSide,
+  vertexShader:`
+   attribute vec4 hit;
+   attribute vec4 surface;
+   varying vec2 uvLocal;
+   varying float opacity;
+   varying float ring;
+   void main(){
+    float age=hit.w, seed=surface.w;
+    vec3 p=hit.xyz;
+    uvLocal=position.xy;
+    ring=step(position.z,.5);
+    if(ring>.5){
+     vec2 offset=position.xy*surface.z*(.16+.84*sqrt(age));
+     p.xz+=offset;
+     p.y+=dot(offset,surface.xy);
+     opacity=(1.-age)*(.48+.22*seed);
+     gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
+    }else{
+     float n=fract(seed*7.52+position.z*.382);
+     float t=min(1.,age*(2.15+1.5*n));
+     float a=position.z*2.39+seed*6.28;
+     vec2 offset=vec2(cos(a),sin(a))*surface.z*(.12+t*(.34+.42*n));
+     p.xz+=offset;
+     p.y+=dot(offset,surface.xy)+4.*t*(1.-t)*(.023+.073*n);
+     vec4 mv=modelViewMatrix*vec4(p,1.);
+     mv.xy+=position.xy*vec2(.007,.015)*(.78+.46*n);
+     gl_Position=projectionMatrix*mv;
+     opacity=.91*(1.-t*t);
+    }
+   }`,
+  fragmentShader:`
+   uniform float daylight;
+   varying vec2 uvLocal;
+   varying float opacity;
+   varying float ring;
+   void main(){
+    float d=length(uvLocal);
+    float aa=clamp(fwidth(d),.025,.25);
+    float alpha=ring>.5?1.-smoothstep(.043,.08+aa,abs(d-.74)):1.-smoothstep(.22,1.,d);
+    gl_FragColor=vec4(.76,.87,.94,alpha*opacity*(.39+.61*daylight));
+   }`
+ });
+ material.forceSinglePass=true;
+ const mesh=new THREE.Mesh(g,material);mesh.name='Rain surface contacts';mesh.renderOrder=4;
+ mesh.frustumCulled=false;mesh.visible=false;
+ return mesh;
+}
 export class FreeWeather{
  constructor(scene,sky,bounds,ray){
   this.clock=new WeatherClock();this.shelter=new RainShelter(bounds,ray);this.state=freeWeatherState(0);
@@ -241,6 +305,8 @@ export class FreeWeather{
   this.clouds=new THREE.Mesh(new THREE.SphereGeometry(380,32,24),new THREE.ShaderMaterial({side:THREE.BackSide,transparent:true,depthWrite:false,toneMapped:false,uniforms,vertexShader:cloudVertex,fragmentShader:cloudFragment}));
   this.clouds.name='Procedural cloud layer';this.clouds.renderOrder=-8;sky.add(this.clouds);
   this.count=1400;this.drops=Array.from({length:this.count},(_,i)=>[hash(i*7+1),hash(i*7+2),hash(i*7+3),hash(i*7+4)]);
+  this.splashes=makeSplashes();scene.add(this.splashes);
+  this.roadBins=new Map();this.clearance=new Float32Array(this.count);this.resetSplashes();
   this.positions=new Float32Array(this.count*6);
   this.rainGeometry=new THREE.BufferGeometry();this.rainGeometry.setAttribute('position',new THREE.BufferAttribute(this.positions,3).setUsage(THREE.DynamicDrawUsage));
   this.rainGeometry.setDrawRange(0,0);
@@ -257,15 +323,107 @@ export class FreeWeather{
   this.boltGeometry.setAttribute('position',new THREE.BufferAttribute(this.boltPositions,3).setUsage(THREE.DynamicDrawUsage));
   this.boltGeometry.setDrawRange(0,0);this.bolt=new THREE.LineSegments(this.boltGeometry,new THREE.LineBasicMaterial({color:0xd7e9ff,transparent:true,opacity:0,depthWrite:false,toneMapped:false}));
   this.bolt.name='Distant cloud lightning';this.bolt.frustumCulled=false;this.bolt.visible=false;this.bolt.renderOrder=2;scene.add(this.bolt);
-  for(const layer of [this.snow,this.rain,this.bolt])layer.userData.prepareWeather=true;
+  for(const layer of [this.snow,this.rain,this.splashes,this.bolt])layer.userData.prepareWeather=true;
   this.boltId=null;this.thunderId=null;
  }
- setObstacles(rows){this.shelter.set(rows);}
+ setObstacles(rows){this.shelter.set(rows);this.checkShelter=true;}
+ set terrain(doc){
+  if(this._terrain===doc)return;
+  this._terrain=doc;this.setRoads(this.roads);
+ }
+ get terrain(){return this._terrain;}
+ setRoads(rows){
+  if(rows===this.roads&&this.roadTerrain===this.terrain)return;
+  this.roads=rows;this.roadTerrain=this.terrain;this.roadBins.clear();this.resetSplashes();
+  const add=(r,x0,z0,x1,z1)=>{
+   for(let i=Math.floor(Math.max(-150,x0)/8);i<=Math.floor(Math.min(150,x1)/8);i++)
+    for(let j=Math.floor(Math.max(-150,z0)/8);j<=Math.floor(Math.min(150,z1)/8);j++){
+     const key=i*1024+j;
+     if(!this.roadBins.has(key))this.roadBins.set(key,[]);
+     this.roadBins.get(key).push(r);
+    }
+  };
+  // Match the static planes in VillageRoads, including sidewalks above
+  // asphalt. Only near-ground drops need to consult these short lists.
+  for(const row of rows||[]){
+   const {x,z,w,d,kind}=row;
+   if(![x,z,w,d].every(Number.isFinite)||w<=0||d<=0)continue;
+   const level=kind==='walk'?.075:kind==='street'?.014:kind==='path'?.009:kind==='crosswalk'?.0265:0;
+   if(!level)continue;
+   const r={x0:x-w/2,x1:x+w/2,z0:z-d/2,z1:z+d/2,level};
+   add(r,r.x0,r.z0,r.x1,r.z1);
+  }
+  // Rural roads and trails follow the heightfield. Use the same centreline
+  // and shoulder width as the wheel surfaces, with the road mesh's lifts.
+  const path=(points,width,id)=>{
+   const radius=width?width+.65:.85;
+   for(let i=1;i<points.length;i++){
+    const [x,z]=points[i-1],[u,v]=points[i],dx=u-x,dz=v-z,ll=dx*dx+dz*dz;
+    if(ll<1e-8)continue;
+    const taper=id==='village-south'&&i===1?1:id==='village-north'&&i===points.length-1?-1:0;
+    add({x,z,dx,dz,ll,taper,edge:radius*radius,lane:width*width},
+     Math.min(x,u)-radius,Math.min(z,v)-radius,Math.max(x,u)+radius,Math.max(z,v)+radius);
+   }
+  };
+  for(const r of this.terrain?.roads||[])path(r.points,r.width/2,r.id);
+  for(const points of this.terrain?.paths||[])path(points,0);
+ }
+ roadHeight(x,z,ground=terrainHeight(this.terrain,x,z)){
+  const rows=this.roadBins.get(Math.floor(x/8)*1024+Math.floor(z/8));
+  let h=0;
+  if(rows)for(let i=0;i<rows.length;i++){
+   const r=rows[i];
+   if(r.level){
+    if(x>=r.x0&&x<=r.x1&&z>=r.z0&&z<=r.z1)h=Math.max(h,r.level);
+   }else{
+    const dx=x-r.x,dz=z-r.z,t=clamp((dx*r.dx+dz*r.dz)/r.ll);
+    const d=(dx-t*r.dx)**2+(dz-t*r.dz)**2;
+    if(d>r.edge)continue;
+    const taper=r.taper?.06*clamp(1-(r.taper>0?t:1-t)*Math.sqrt(r.ll)/2):0;
+    h=Math.max(h,ground+(r.lane===0?.065:d<=r.lane?.085:.074)-taper);
+   }
+  }
+  return h;
+ }
+ surfaceHeight(x,z){
+  const ground=terrainHeight(this.terrain,x,z);
+  return Math.max(ground,terrainWater(this.terrain,x,z),this.roadHeight(x,z,ground));
+ }
+ resetSplashes(){
+  this.splashes.visible=false;this.splashes.geometry.instanceCount=0;
+  this.rainAt=null;this.priorRain=0;
+ }
+ ageSplashes(dt,player,cockpit,limit){
+  const g=this.splashes.geometry,h=g.attributes.hit.array,s=g.attributes.surface.array;
+  let kept=0;
+  for(let i=0;i<g.instanceCount&&kept<limit;i++){
+   const k=i*4,x=h[k],z=h[k+2],age=h[k+3]+dt/(.28+.12*s[k+3]);
+   if(age>=1)continue;
+   const d=(x-player.x)**2+(z-player.z)**2;
+   if(d>256||cockpit&&d<2.56)continue;
+   if(this.checkShelter&&this.shelter.height(x,z,true)>h[k+1])continue;
+   const j=kept++*4;
+   if(j!==k){h.copyWithin(j,k,k+4);s.copyWithin(j,k,k+4);}
+   h[j+3]=age;
+  }
+  this.checkShelter=false;g.instanceCount=kept;
+ }
+ splashAt(x,z,seed,elapsed){
+  const y=this.surfaceHeight(x,z);
+  if(this.shelter.height(x,z,true)>y+.01)return;
+  const dx=this.surfaceHeight(x+.08,z)-this.surfaceHeight(x-.08,z);
+  const dz=this.surfaceHeight(x,z+.08)-this.surfaceHeight(x,z-.08);
+  if(Math.abs(dx)>.12||Math.abs(dz)>.12)return;
+  const g=this.splashes.geometry,k=g.instanceCount++;
+  const wet=terrainWater(this.terrain,x,z)>0||this.roadHeight(x,z)>0;
+  g.attributes.hit.setXYZW(k,x,y+.009,z,elapsed/(.28+.12*seed));
+  g.attributes.surface.setXYZW(k,dx/.16,dz/.16,(wet?.118:.074)+.066*seed,seed);
+ }
  footing(stance,weather=this.state.sheltered?null:this.state){
   return weather?1-weather.cover*(stance==='sprint'?.24:.16)-weather.wetness*.045:1;
  }
  sync(seconds,now){this.clock.sync(seconds,now);}
- clear(){this.clock.reset();this.shelter.set([]);this.state=freeWeatherState(0);uploadPrecipitation(this.snow,0);this.rain.visible=false;this.bolt.visible=false;this.boltId=null;this.thunderId=null;this.rainGeometry.setDrawRange(0,0);this.boltGeometry.setDrawRange(0,0);}
+ clear(){this.resetSplashes();this.roads=null;this.roadTerrain=null;this.rainTerrain=null;this.roadBins.clear();this.clock.reset();this.shelter.set([]);this.state=freeWeatherState(0);uploadPrecipitation(this.snow,0);this.rain.visible=false;this.bolt.visible=false;this.boltId=null;this.thunderId=null;this.rainGeometry.setDrawRange(0,0);this.boltGeometry.setDrawRange(0,0);}
  makeBolt(strike){
   const points=[],seed=strike.seed,start=[strike.x,137,strike.z];let last=start;
   for(let i=1;i<=14;i++){
@@ -283,6 +441,11 @@ export class FreeWeather{
   const budget=this.count*clamp(this.performance?.rain??1),rain=Math.round(budget*w.rain);
   const flakes=Math.min(this.count-rain,Math.round(budget*w.snow));
   const wind=.65+3.1*w.wind,flow=.65*time+3.1*w.drift;
+  const dt=this.rainAt===null?0:time-this.rainAt;
+  const quality=budget/this.count,limit=Math.round(splashLimit*quality);
+  if(!rain||dt<0||dt>.16||this.rainTerrain!==this.terrain)this.resetSplashes();
+  if(this.splashes.geometry.instanceCount)this.ageSplashes(dt,player,cockpit,limit);
+  this.rainTerrain=this.terrain;
   let nr=0,ns=0;
   for(let i=0;i<rain+flakes;i++){
    // Stable seeds when the rain count changes during mixed precipitation.
@@ -293,16 +456,40 @@ export class FreeWeather{
    const tx=snow?flow*(.46+.22*d)+Math.sin(sway)*.46:flow;
    const tz=snow?time*.23+Math.cos(sway*.72)*.32:time*.55;
    const x=player.x+mod(a*range+tx-player.x,range)-range/2,z=player.z+mod(b*range-tz-player.z,range)-range/2;
+   const previous=snow||i>=this.priorRain?0:this.clearance[i];
+   if(!snow)this.clearance[i]=0;
    if(Math.abs(x)>150||Math.abs(z)>150)continue;
    const y=player.y-2+mod(c*high-time*speed-player.y+2,high);
    if(cockpit&&y<player.y+1.95&&(x-player.x)**2+(z-player.z)**2<2.56)continue;
-   if(y<.035||y<this.shelter.height(x,z)+.035||y<terrainHeight(this.terrain,x,z)+.035||y<terrainWater(this.terrain,x,z)+.035)continue;
+   if(y<.035&&!previous)continue;
+   const land=terrainHeight(this.terrain,x,z);
+   const floor=Math.max(land,terrainWater(this.terrain,x,z),y<land+.14?this.roadHeight(x,z,land):0);
+   const gap=y-floor-.035;
+   if(gap<0){
+    // Crossing of the actual streak tip, not random marks near the player.
+    // Rewind the wind drift to its time of contact within this frame.
+    if(!snow&&previous>0&&dt>0&&previous-gap<dt*(speed+wind)+.21&&
+       this.splashes.geometry.instanceCount<limit&&(x-player.x)**2+(z-player.z)**2<(9+5*quality)**2){
+     const age=Math.min(dt,-gap/speed);
+     this.splashAt(x-wind*age,z+.55*age,d,age);
+    }
+    continue;
+   }
+   if(y<this.shelter.height(x,z)+.035)continue;
+   if(!snow)this.clearance[i]=gap;
    const out=snow?this.snowPositions:this.positions,j=snow?ns++*3:nr++*6;
    out[j]=x;out[j+1]=y;out[j+2]=z;
    if(!snow){
     const length=.23+.32*d;
     out[j+3]=x-wind/speed*length;out[j+4]=y+length;out[j+5]=z+.55/speed*length;
    }
+  }
+  this.rainAt=time;this.priorRain=rain;
+  const splash=this.splashes;
+  splash.visible=splash.geometry.instanceCount>0;
+  if(splash.visible){
+   splash.material.uniforms.daylight.value=sky.day;
+   splash.geometry.attributes.hit.needsUpdate=true;splash.geometry.attributes.surface.needsUpdate=true;
   }
   uploadPrecipitation(this.rain,nr*2);uploadPrecipitation(this.snow,ns);
   this.snow.material.uniforms.daylight.value=sky.day;

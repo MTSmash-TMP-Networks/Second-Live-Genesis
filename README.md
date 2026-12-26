@@ -1,6 +1,6 @@
 # Second Live – World Genesis
 
-**V0.16.5 · Fahrverhalten, Nahkampf und Trefferreaktionen in der Free World**
+**V0.16.5 · Fahrverhalten, Cockpit, Wetterspuren und Nahkampf in der Free World**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
@@ -18,6 +18,8 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 | Aktion in der Free World | Steuerung |
 | --- | --- |
+| Zwischen Fahrersitz und Außenansicht wechseln | **V** |
+| Blick im Fahrzeug zentrieren | **C** |
 | Waffe weglegen | **0** |
 | Boxen, wenn die Hände frei sind | Linksklick oder **J** |
 | Treten, wenn die Hände frei sind | Rechtsklick oder **K** |
@@ -29,6 +31,8 @@ Die neuen Waffen sind auch über das Mausrad und das Telefon verfügbar. Im Touc
 - Die Schrotflinte verteilt einen Schuss auf mehrere Trefferbahnen. Die Panzerfaust hat eine sichtbare Flugzeit. Der Server legt den Einschlagpunkt beim Abschuss fest und prüft beim Einschlag die aktuelle Entfernung und Deckung der Figuren.
 - NPCs zucken je nach Trefferzone und Richtung zurück. Manche wehren sich im Nahkampf. Druckstellen, Stoffrisse und Verfärbungen folgen bei unterstützten Figuren der Bewegung des Kleidungsstücks.
 - Bei ausgelasteter Simulation kann die neueste Lenk- oder Bremseingabe bereits entgegengenommen werden. Der Server bestätigt erst die angewandte Eingabe. Entfernte Türbewegungen lassen die lokalen Fahr- und Dachberechnungen bestehen. Der Reparaturdienst prüft gezielt beschädigte Gebäudeteile.
+- Im Cockpit zeigen zwei beleuchtete Rundinstrumente Geschwindigkeit und Drehzahl. In der Mitte stehen Tempo, Gang und Lichtstatus. Die zusätzliche Tempoanzeige verschwindet, sobald die Instrumente bereit sind. Die Scheinwerfer folgen dem Wagen bei Dunkelheit und Niederschlag auch in Kurven und an Steigungen.
+- Auf einer Schneedecke hinterlassen die Spielfigur und nahe Fußgänger abwechselnd linke und rechte Schuhabdrücke. Schnee und Regen lassen die Spuren schneller verblassen. Auftreffende Regentropfen erzeugen kurze Spritzer und Ringe. Diese Effekte werden im Browser berechnet und sind lokal sichtbar.
 - Die Zufahrt unter dem Krankenhausvordach ist befahrbar. Die Reifen reagieren auf den Übergang von Gras zu Asphalt. Stützen und Poller bleiben Hindernisse.
 - Auf freier, weitgehend ebener Fläche können explodierte Autos auf dem Dach liegen bleiben. Die Lage des Wracks zählt bei Kollisionen und wird beim Bergen zurückgesetzt. Kleine Splitter und abgerissene Karosserieteile folgen dem Gelände als lokale Grafikeffekte.
 

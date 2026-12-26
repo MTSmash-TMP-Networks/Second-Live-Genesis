@@ -8,7 +8,9 @@ import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 
 const repo=fileURLToPath(new URL('../',import.meta.url));
-const drive=process.argv.includes('--drive');
+// --cockpit uses the occupied night view with live gauges and beams.
+const cockpit=process.argv.includes('--cockpit');
+const drive=cockpit||process.argv.includes('--drive');
 const weather=process.argv.find(arg=>arg.startsWith('--weather='))?.slice(10)||'clear';
 const weatherTime={clear:0,rain:200,snow:650}[weather];
 assert.ok(Number.isFinite(weatherTime),'Choose --weather=clear, rain or snow');
@@ -48,8 +50,8 @@ try{
   return route.fulfill({path:file});
  });
  await page.goto(origin);
- const measurement=await page.evaluate(async(drive)=>{
-  const {RoomRenderer,FreeWorldView,WORLD_PERFORMANCE_PROFILES,vehicleOrbitPose}=await import('/engine/renderer.bundle.js');
+ const measurement=await page.evaluate(async({drive,cockpit})=>{
+  const {RoomRenderer,FreeWorldView,WORLD_PERFORMANCE_PROFILES,vehicleOrbitPose,vehicleCameraPose}=await import('/engine/renderer.bundle.js');
   const t=performance.now(),sleep=n=>new Promise(r=>setTimeout(r,n)),snap=await (await fetch('/snapshot.json')).json();
   const canvas=document.querySelector('canvas'),room=new RoomRenderer(canvas,'1k','lebombo',()=>{}),gl=room.renderer;
   const v=new FreeWorldView({deferModels:true});v.setPerformance(WORLD_PERFORMANCE_PROFILES[0]);v.setTerrain(snap.terrain,snap.terrainVisual);
@@ -97,11 +99,12 @@ try{
    // Use the same six-direction WebGL preparation as the join flow.
    // Otherwise turning around the wreck also measures first-time building
    // shader compilation and buffer uploads for the opposite side of town.
-   v.syncClock(.39,performance.now(),snap.weatherTime);
+   const phaseTime=cockpit?.10:.39;
+   v.syncClock(phaseTime,performance.now(),snap.weatherTime);
    v.updateSky(performance.now(),{x:-63.3,y:.085,z:-17},false);
    await room.prepareWorld(v.scene,{position:[-63.3,1.7,-17],target:[-63.3,1.7,-18]});
    const frames=[],anchor=performance.now()+1000,ctx=gl.getContext();
-   v.weather.clock.reset();v.syncClock(.39,anchor,snap.weatherTime);
+   v.weather.clock.reset();v.syncClock(phaseTime,anchor,snap.weatherTime);
    for(let i=-5;i<37;i++){
     const now=anchor+i*50,hit=i>=14,burning=i>=20,blast=i>=27;
     const phase=blast?'blast':burning?'fire':hit?'hit':'drive';
@@ -117,14 +120,20 @@ try{
     const cars=[hero,...others.map((a,j)=>({...a,position:[j?-66.7:-63.3,.085,j?-36+i*.31:-30.9-.58*(1-Math.exp(-7*recoil))],
      yaw:j?Math.PI:0,speed:j?6.2:hit?4.06*Math.exp(-7*recoil):0}))];
     v.traffic.sync(cars,[],snap.trafficTime+30+i*.05,now);
-    v.updateSky(now,player,false);
     const start=performance.now();
-    v.traffic.step(.05,player,car.id,false,v.trafficNight,now,false);
-    v.step(.05,player,null,false);
-    const {eye,target}=vehicleOrbitPose({...player,speed:hero.speed},hit?Math.min(2.34,(i-14)*.23):0,.035);
-    room.begin();room.render(canvas,eye,target,false,.05,null,false,false,v.scene);
+    v.updateSky(now,player,false,cockpit);
+    const pose=v.traffic.step(.05,player,car.id,cockpit,v.trafficNight,now,false);
+    v.step(.05,player,null,false,null,null,null,[],null,true);
+    const {eye,target}=cockpit?vehicleCameraPose(pose):vehicleOrbitPose({...player,speed:hero.speed},hit?Math.min(2.34,(i-14)*.23):0,.035);
+    room.begin();room.render(canvas,eye,target,false,.05,null,false,false,v.scene,null,pose.dashboardActive);
     const submit=performance.now()-start;
+    if(cockpit&&i>=0){
+     if(pose.dashboardActive===blast)throw Error('Incorrect instrument power during '+phase);
+     if(!v.traffic.headlights.lights.every(l=>l.visible&&(l.intensity>0)===!blast))
+      throw Error('Incorrect headlight power during '+phase);
+    }
     if(i===8&&snap.weatherTime){
+     if(v.weather.state.rain>.5&&!v.weather.splashes.visible)throw Error('Missing ground contacts');
      const layer=v.weather.state.snow>0?v.weather.snow:v.weather.rain;
      if(!layer.visible||!layer.geometry.drawRange.count)throw Error('Missing precipitation');
      if(!v.traffic.brakeTrails.sprayPool.some(p=>p&&p.life>0))throw Error('Missing wheel plume');
@@ -146,7 +155,7 @@ try{
   }
   if(gl.getContext().isContextLost())throw Error('WebGL context lost');
   return rows;
- },drive);
+ },{drive,cockpit});
  assert.deepEqual(errors,[]);
  assert.ok(measurement.every(m=>m.calls>0&&m.triangles>0));
  if(drive){
@@ -159,7 +168,7 @@ try{
     peakTriangles:Math.max(...frames.map(row=>row.triangles))};
   });
   console.table(groups);
-  console.log('CPU submission only. Fixed replay steps, no FPS estimate.');
+  console.log('CPU submission including sky and weather. Fixed replay steps, no FPS estimate.');
  }else{
  console.table(measurement);
  console.log('Eight cameras',measurement.reduce((sum,row)=>({
