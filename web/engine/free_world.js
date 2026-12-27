@@ -16,6 +16,7 @@ import {NatureSurface,updateGroundGrade} from './free_nature.js';
 import {TrafficView,taxiPassengerSeat} from './free_traffic.js';
 import {showCabinDoor,closeCabinDoor,releaseCabinDoor,cabinVehicle,doorProfile} from './cabin_doors.js';
 export {showCabinDoor};
+import {takeoverTimeline,eventAge,driverEjectionPose} from './driver_ejection.js';
 import {servicePartGroup} from './service_model_damage.js';
 import {burnedPlot,buildingScorch,VillageNpcMotion,RemotePlayerMotion,villageFallPose,villageDefeatPose,villagePrismOverlap,villagePrismRay,villagePrismTop,stairSurface,constructionSupport,walkerPrismOverlap,villageSurfaceIntact,villageMaskAccept,patchVillageShader} from './village_damage.js';
 import {FreeWorldImpactMarks} from './impact_marks.js';
@@ -29,7 +30,7 @@ import {NpcGaitClient} from './npc_gait_client.js';
 import {builderAction,applyBuilderPose,stowBuilderTool} from './builder_pose.js';
 import {applyParachute,clearParachute} from './parachute.js';
 import {SwimWater} from './swimming.js';
-import {applySwimPose,applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
+import {applySwimPose,applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyDriverPullPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 // Display-only seat transfer. The multiplayer capsule has already changed
 // ownership. Use the actual seat plus the existing local figure until the
@@ -38,7 +39,7 @@ const transferEase=t=>{t=Math.max(0,Math.min(1,t));return t*t*(3-2*t);};
 export function cabinPose(car,transfer,player){
  const seat=car?.model?.driver||car?.model?.driverSeat;
  if(!seat?.position||!car.root.visible||car.model.excavator)return null;
- const {entering,passenger,outside,t}=transfer,phase=entering?t:1-t;
+ const {entering,passenger,outside,t}=transfer,takeover=transfer.takeover&&takeoverTimeline(t*transfer.takeover.duration),phase=takeover?takeover.phase:entering?t:1-t;
  const p=entering?outside:player,base=car.root;
  const yaw=base.rotation.y,c=Math.cos(yaw),s=Math.sin(yaw);
  const dx=p.x-base.position.x,dz=p.z-base.position.z;
@@ -54,20 +55,22 @@ export function cabinPose(car,transfer,player){
  const edge=(shape?.[0]??(car.row.width||1.95)*.5)+.46;
  const atDoor=shape?shape[3]+(shape[4]-shape[3])*.72:z;
  const localX=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*c-dz*s,side*edge,approach),sx,through);
- const localZ=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*s+dz*c,atDoor,approach),z,through);
+ const landing=transfer.takeover?.landing;
+ const landingZ=landing?(landing[0]-base.position.x)*s+(landing[2]-base.position.z)*c:atDoor;
+ const localZ=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*s+dz*c,atDoor,approach),z,through)-(takeover?.pull||0)*Math.sign(landingZ-atDoor||1)*.54;
  const point=new THREE.Vector3(localX,THREE.MathUtils.lerp(p.y-base.position.y,y,seated),localZ);
  const incline=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),yaw).slerp(base.quaternion,seated);
  point.applyQuaternion(incline).add(base.position);
  const turn=Math.atan2(Math.sin(p.yaw-yaw),Math.cos(p.yaw-yaw))*(1-approach);
  const reach=transferEase((phase-.07)/.31)*(1-transferEase((phase-.69)/.30));
  if(entering&&actor)actor.visible=false;
- return {point,yaw:yaw+turn+side*.52*reach,side,seated,reach,passenger,
+ return {point,yaw:yaw+turn+side*.52*reach+(takeover?.pull||0)*side*Math.PI*.42,side,seated,reach,passenger,pull:takeover?.pull||0,
   scale:THREE.MathUtils.lerp(1,slot?.scale||seat.scale||.82,seated)};
 }
 function cabinFigure(g,cabin,dt,models,wounds){
  g.visible=true;g.position.copy(cabin.point);g.rotation.y=cabin.yaw;g.scale.setScalar(cabin.scale);
- resetRoomAvatarPose(g);animateCharacter(g,dt,cabin.reach>0&&cabin.seated<.12,'walk');
- applyCabinPose(g,cabin);updateRoomAvatarProp(g,models,null);syncAvatarWounds(g,wounds);
+ resetRoomAvatarPose(g);animateCharacter(g,dt,cabin.reach>0&&cabin.seated<.12&&!cabin.pull,'walk');
+ applyCabinPose(g,cabin);applyDriverPullPose(g,cabin.pull);updateRoomAvatarProp(g,models,null);syncAvatarWounds(g,wounds);
 }
 function endRemoteTransfer(transfer){
  releaseCabinDoor(transfer);
@@ -1174,20 +1177,26 @@ export class FreeWorldView{
  syncCabins(previous,rows,local,observer,now){
   for(const row of rows){
    const old=previous.get(row.id);
-   if(!old||row.spawnSeq!==old.spawnSeq||row.hp<=0||row.kind==='excavator'||
+   if((!old&&!row.takeover)||(old&&row.spawnSeq!==old.spawnSeq)||row.hp<=0||row.kind==='excavator'||
       Math.hypot(observer.x-row.position[0],observer.z-row.position[2])>40)continue;
    for(const passenger of [false,true]){
     const field=passenger?'passengerSlot':'driverSlot';
-    if(row[field]===old[field])continue;
-    const entering=row[field]!=null,slot=entering?row[field]:old[field];
+    if(row[field]===old?.[field]||!old&&(passenger||!row.takeover))continue;
+    const entering=row[field]!=null,slot=entering?row[field]:old?.[field];
     const custodySide=passenger&&(entering?row:old).custodySide;
     if(slot==null||slot===local||slot<0&&!custodySide)continue;
-    const actor=entering&&this.peers.get(slot),p=actor?.target;
+    const takeover=entering&&!passenger?row.takeover:null;
+    let actor=entering&&this.peers.get(slot),p=actor?.target;
+    if(!p&&takeover?.outside&&row.avatar){
+     p={slot,nickname:'Spieler',avatar:row.avatar,position:takeover.outside,yaw:row.yaw,wounds:[]};
+     actor={g:this.avatar(p,false),target:p};
+    }
     if(entering&&(!p||p.dead))continue;
     const outside=p?{x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw}:null;
     const remote=this.remoteCabins??=new Map();
     if(remote.has(slot))endRemoteTransfer(remote.get(slot));
-    remote.set(slot,{id:row.id,entering,slot,passenger,custodySide,start:now,actor,outside});
+    remote.set(slot,{id:row.id,entering,slot,passenger,custodySide,start:now-(takeover?.age||0)*1000,actor,outside,side:takeover?.side,takeover,duration:takeover?takeover.duration*1000:1080});
+    if(takeover?.outside&&outside)[outside.x,outside.y,outside.z]=takeover.outside;
     if(actor){this.npcGait?.invalidate(actor.g);this.peers.delete(slot);}
    }
   }
@@ -1195,7 +1204,7 @@ export class FreeWorldView{
  remoteTransfers(now,dt,models){
   if(!this.remoteCabins?.size)return;
   for(const [slot,t] of this.remoteCabins){
-   t.t=Math.max(0,(now-t.start)/1080);
+   t.t=Math.max(0,(now-t.start)/(t.duration||1080));
    const car=cabinVehicle(this.traffic,t.id),a=t.actor||this.peers.get(slot),p=a?.target;
    if(t.t>=1||!car||!p||p.dead||car.row.hp<=0){
     if(a&&!t.actor){a.g.scale.setScalar(1);a.poseAt=-Infinity;}
@@ -1204,10 +1213,16 @@ export class FreeWorldView{
    const cabin=cabinPose(car,t,{x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw});
    if(!cabin)continue;
    cabinFigure(a.g,cabin,dt,models,p.wounds||[]);
-   showCabinDoor(car,t,cabin);
+   if(!t.takeover)showCabinDoor(car,t,cabin);
   }
  }
+ takeoverDoors(now){
+  const doors=this.ejectionDoors??=new Map();
+  for(const [id,t] of doors){const car=this.traffic.cars.get(id),e=car?.row.takeover;if(!e||!car.root.visible||eventAge(e,car.receivedAt,now)>=e.duration){releaseCabinDoor(t);doors.delete(id);}}
+  for(const [id,car] of this.traffic.cars){const e=car.row.takeover;if(!e||!car.root.visible||!car.model?.root)continue;const age=eventAge(e,car.receivedAt,now);if(age>=e.duration)continue;const t=doors.get(id)||{};doors.set(id,t);showCabinDoor(car,t,{side:e.side,reach:takeoverTimeline(age).door});}
+ }
  closeCabins(){
+  for(const t of this.ejectionDoors?.values()||[])closeCabinDoor(t);
   closeCabinDoor(this.localCabin);
   if(this.remoteCabins?.size)for(const t of [...this.remoteCabins.values()].reverse())closeCabinDoor(t);
  }
@@ -1227,7 +1242,7 @@ export class FreeWorldView{
    seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);let a=this.peers.get(p.slot);
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
    if(!a){
-    const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar):null;
+    const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar,!!p.driverEjection):null;
     const g=transferred||this.avatar(p,!!(p.dead&&p.slot>=10000));if(transferred){g.worldRenderClass=p.slot<0?'NPC':'Spieler';g.worldActorCull=p.slot<0;g.worldAssetOwner=this.scene;this.scene.add(g);}
     g.position.set(...p.position);g.rotation.set(0,p.yaw,0);
     a={g,signature,detail:!!g.userData.realisticStatus,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);
@@ -1279,7 +1294,11 @@ export class FreeWorldView{
      const at=now-Math.max(0,p.vehicleEvadeAge)*1000;
      if(a.evadeSince===undefined||Math.abs(at-a.evadeSince)>700)a.evadeSince=at;
     }else a.evadeSince=undefined;
-    if(Number.isFinite(p.vehicleDownAge)&&p.vehicleDownRemaining>0){
+    if(p.driverEjection){
+     if(a.ejectionSince===undefined){a.ejectionSince=now-(p.driverEjection.age||0)*1000;a.ejectionSeat=a.g.userData.vehicleSeatFit||this.traffic.cars.get(p.driverCar)?.model?.driver;a.poseAt=-Infinity;this.npcGait?.invalidate(a.g);}
+     a.downSince=undefined;a.getUpAt=undefined;
+    }else if(a.ejectionSince!==undefined){a.ejectionSince=undefined;a.ejectionSeat=null;a.g.scale.setScalar(1);a.g.rotation.x=a.g.rotation.z=0;a.poseAt=-Infinity;a.motion=new VillageNpcMotion();a.motion.push(p,now);}
+    else if(Number.isFinite(p.vehicleDownAge)&&p.vehicleDownRemaining>0){
      const start=now-Math.max(0,p.vehicleDownAge)*1000;
      a.downSince=a.downSince===undefined?start:Math.min(start,a.downSince);
      a.getUpAt=undefined;
@@ -1424,6 +1443,21 @@ export class FreeWorldView{
     this.peerShadow(a,distance);
     continue;
    }
+   if(p.driverEjection&&a.ejectionSince!==undefined){
+    const pose=driverEjectionPose(p.driverEjection,(now-a.ejectionSince)/1000,a.ejectionSeat);
+    g.position.fromArray(pose.position);g.rotation.set(pose.pitch,pose.yaw,pose.roll,'YXZ');g.scale.setScalar(pose.scale);
+    const distance=Math.hypot(g.position.x-player.x,g.position.z-player.z);
+    this.peerVisible(a,distance<(this.viewRange?.scoped?this.viewRange.radius:this.performance.npcRadius));
+    if(!g.visible)continue;
+    a.poseElapsed=Math.min(.25,(a.poseElapsed||0)+dt);
+    if(now-a.poseAt>=1000/30-.5&&poseAllowed(p)){
+     const start=performance.now();resetRoomAvatarPose(g);animateCharacter(g,a.poseElapsed,false,'walk');
+     applyCabinPose(g,pose);if(pose.seated<.1)applyVillageDefeatPose(g,{...pose,reach:pose.fallReach});
+     applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);syncAvatarWounds(g,p.wounds);
+     a.poseAt=now;a.poseElapsed=0;recordPose(p,start);
+    }
+    this.peerShadow(a,distance);continue;
+   }
    if(p.seat){
     g.position.set(...p.seat.position);g.rotation.set(0,p.seat.yaw,0,'YXZ');moving=false;
    }else if(p.slot<0){
@@ -1554,6 +1588,7 @@ export class FreeWorldView{
   this.swimWater?.draw(this.terrain,seconds,storm,this.trafficNight||0);
   this.poseStats={updated:poseCount,deferred:poseDeferred,ms:poseMs,budget:poseBudget};
   this.remoteTransfers(now,dt,models);
+  this.takeoverDoors(now);
   if(this.localCabin!==transfer){releaseCabinDoor(this.localCabin);this.localCabin=transfer;}
   const car=transfer&&profile&&cabinVehicle(this.traffic,transfer.id);
   const cabin=car&&cabinPose(car,transfer,player);
@@ -1562,7 +1597,7 @@ export class FreeWorldView{
    if(!this.local)this.local=this.avatar(profile);
    cabinFigure(this.local,cabin,dt,models,wounds);
    if(transfer.hideActor)this.local.visible=false;
-   showCabinDoor(car,transfer,cabin);
+   if(!transfer.takeover)showCabinDoor(car,transfer,cabin);
   }else if(third&&profile){
    if(!this.local)this.local=this.avatar(profile);
    this.local.scale.setScalar(1);
@@ -1598,6 +1633,7 @@ export class FreeWorldView{
  }
  clear(){
   releaseCabinDoor(this.localCabin);this.localCabin=null;
+  for(const t of this.ejectionDoors?.values()||[])releaseCabinDoor(t);this.ejectionDoors?.clear();
   if(this.remoteCabins){for(const t of this.remoteCabins.values())endRemoteTransfer(t);this.remoteCabins.clear();}
   this.swing=null;
   this.blastFires?.clear();this.houseFires?.clear();

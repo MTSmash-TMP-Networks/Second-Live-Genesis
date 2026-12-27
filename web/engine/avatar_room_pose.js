@@ -255,6 +255,20 @@ export function applyCabinPose(root,pose){
  }
 }
 
+// Two handed reach and pull, blended over the existing entry pose.
+export function applyDriverPullPose(root,strength){
+ if(!strength)return;
+ const rig=roomRig(root);
+ if(rig){
+  aimBone(root,rig.Spine1,rig.Spine2,[0,1,-.38],strength);
+  for(const name of ['Left','Right']){
+   const side=rigSide(root,rig,name);
+   aimBone(root,rig[name+'Arm'],rig[name+'ForeArm'],[side*.14,-.38,-1],strength);
+   aimBone(root,rig[name+'ForeArm'],rig[name+'Hand'],[-side*.08,.05,-1],strength);
+  }
+ }else for(const node of root.userData.arms||[]){remember(root,node);node.rotation.x-=1.1*strength;}
+}
+ 
 // Positive time follows the physical jump. Negative time counts down the
 // landing recovery. The root and therefore the hit capsule never move here.
 export function applyJumpPose(root,time,weapon=null){

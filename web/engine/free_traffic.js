@@ -3071,9 +3071,9 @@ export class TrafficView{
   }
   return false;
  }
- takeDriver(id,avatar){
+ takeDriver(id,avatar,ejection=false){
   const car=this.cars.get(id);
-  if(!car?.driver||car.signature!==JSON.stringify(avatar))return null;
+  if(!car?.driver||(ejection&&!car.driverNpc)||car.signature!==JSON.stringify(avatar))return null;
   const root=car.driver;car.driver=null;car.signature='';car.driverPoseKey=null;
   resetRoomAvatarPose(root);root.removeFromParent();root.scale.setScalar(1);
   root.rotation.set(0,0,0);root.visible=true;root.userData.villageNpc=true;
@@ -3375,7 +3375,8 @@ export class TrafficView{
     else if(signature)a.signature='';
    }
    if(a.driver){
-    a.driver.visible=driverVisible&&!(r.id===own&&first&&role!=='passenger');
+    a.driverNpc=!!r.npc;
+    a.driver.visible=driverVisible&&!(r.takeover&&r.takeover.age+Math.max(0,now-a.receivedAt)/1000<r.takeover.duration)&&!(r.id===own&&first&&role!=='passenger');
     if(driverNear&&!(r.id===own&&first&&role!=='passenger'))promoteDriver(a.driver);
     // Fit safety vests on the upright avatar before lowering the hips.
     // Once attached to the spine, the vest follows the seated pose.

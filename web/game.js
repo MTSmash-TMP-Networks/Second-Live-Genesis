@@ -1685,12 +1685,14 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   const passenger=(entering?s.vehicleRole:oldRole)==='passenger';
   s.transfer=null;
   if(!initial&&s.life===result.life&&row&&row.kind!=='excavator'&&row.hp>0&&Math.abs(row.speed||0)<3){
-   const outside=approaching||{x:player.x,y:player.y,z:player.z,yaw:player.yaw};
+   const takeover=entering&&!passenger?row.takeover:null;
+   const outside={...(approaching||{x:player.x,y:player.y,z:player.z,yaw:player.yaw})};
+   if(takeover?.outside)[outside.x,outside.y,outside.z]=takeover.outside;
    const dx=outside.x-row.position[0],dz=outside.z-row.position[2],yaw=row.yaw;
    const custodySide=passenger&&row.custodySide;
-   const side=custodySide||Math.sign(dx*Math.cos(yaw)-dz*Math.sin(yaw))||(passenger?1:-1);
+   const side=takeover?.side||custodySide||Math.sign(dx*Math.cos(yaw)-dz*Math.sin(yaw))||(passenger?1:-1);
    const from=s.chaseView?{...s.chaseView}:null;
-   s.transfer={id,entering,passenger,custodySide,side,outside,from,life:s.life,start:performance.now(),
+   s.transfer={id,entering,passenger,custodySide,side,outside,from,life:s.life,start:performance.now()-(takeover?.age||0)*1000,takeover,duration:takeover?takeover.duration*1000:1080,
     anchor:row.position.slice(),yaw,long:custodySide ? .86 : row.length>5 ? -row.length*.31 : 0};
   }
   if(!initial&&s.life===result.life)audio.play('door');
@@ -1792,6 +1794,8 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(!initial){
   freeView.syncCabins(previousCars,s.vehicles,result.slot,player,snapshotStart);
   freeView.syncCabins(previousCars,s.serviceVehicles,result.slot,player,snapshotStart);
+ }else if(s.vehicles.some(v=>v.takeover)){
+  freeView.syncCabins(new Map(),s.vehicles,result.slot,player,snapshotStart);
  }
  freeView.sync([...s.peers.filter(p=>!p.vehicle),...s.npcs,...s.corpses]);s.lastOK=performance.now();freeView.syncClock(result.dayPhase,s.lastOK,result.weatherTime);
  freeView.traffic.setPredictionObstacles(freeObstacles(s),s.townRoads||s.villageRoads||[]);
@@ -2053,7 +2057,7 @@ async function leaveFreeWorld(){
  finally{lobbyTransition=worldTransitionRecovery;if(!worldTransitionRecovery)worldLoading.close();clearControls();framePacer.reset();}
 }
 function freeDriveInput(){
- if(!canPlay()||document.hidden||!document.hasFocus()||freeState?.editing||freeState?.transfer?.entering&&performance.now()-freeState.transfer.start<890)return [0,0];
+ if(!canPlay()||document.hidden||!document.hasFocus()||freeState?.editing||freeState?.transfer?.entering&&performance.now()-freeState.transfer.start<(freeState.transfer.takeover?freeState.transfer.duration:890))return [0,0];
  const clamp=x=>Math.max(-1,Math.min(1,x));
  return [clamp(Number(keys.has('KeyW'))-Number(keys.has('KeyS'))+touchMove[1]),clamp(Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+touchMove[0])];
 }
@@ -3758,7 +3762,7 @@ function frame(now,xrFrame){
   if(freeState){
     const transfer=freeState.transfer;
     if(transfer){
-     transfer.t=Math.max(0,(now-transfer.start)/1080);
+     transfer.t=Math.max(0,(now-transfer.start)/(transfer.duration||1080));
      if(transfer.t>=1||vr||equipped||freeState.seat||freeState.life!==transfer.life||
         freeState.vehicle!==(transfer.entering?transfer.id:null)){
       freeState.transfer=null;

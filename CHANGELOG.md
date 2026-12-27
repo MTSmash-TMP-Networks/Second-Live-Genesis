@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Animate occupied road-vehicle takeovers: open the driver door, pull the existing NPC out of its seat, show a non-fatal fall and recovery, then enter and drive. Synchronize the sequence and reserve a clear landing before transferring ownership.
+
 - Repair the original noodle-shop exterior without altering its source GLB: remove the two unsupported cable components and add a single static, detailed dining/kitchen batch. Generate collision profiles for the real rear partition, counter, kitchen, vending machine and six stools, shift the existing stools to leave a clear entrance aisle, label the storefront and menu, and align two pooled interior lights with the ceiling fixtures.
 
 - Keep abandoned aircraft in the world: lose lift, continue their motion, explode on impact, retain a charred wreck and respawn on a clear home pad. Share car fire/smoke effects and spatial explosion audio; show an occupied crash before recovering the pilot. Synchronize crash and spawn sequences without adding per-aircraft particle pools.

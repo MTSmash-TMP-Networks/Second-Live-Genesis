@@ -1,0 +1,55 @@
+name: Driver ejection and cabin transfer
+on:
+  pull_request:
+    paths:
+      - 'free_traffic.py'
+      - 'village.py'
+      - 'web/game.js'
+      - 'web/engine/driver_ejection.js'
+      - 'web/engine/free_world.js'
+      - 'web/engine/free_traffic.js'
+      - 'web/engine/avatar_room_pose.js'
+      - 'web/engine/cabin_doors.js'
+      - 'scripts/driver_ejection_smoke.mjs'
+      - 'tests/test_driver_ejection.py'
+      - 'tests/test_police_vehicles.py'
+      - '.github/workflows/driver-ejection.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'free_traffic.py'
+      - 'village.py'
+      - 'web/game.js'
+      - 'web/engine/driver_ejection.js'
+      - 'web/engine/free_world.js'
+      - 'web/engine/free_traffic.js'
+      - 'web/engine/avatar_room_pose.js'
+      - 'web/engine/cabin_doors.js'
+      - 'scripts/driver_ejection_smoke.mjs'
+      - 'tests/test_driver_ejection.py'
+      - 'tests/test_police_vehicles.py'
+      - '.github/workflows/driver-ejection.yml'
+permissions:
+  contents: read
+jobs:
+  driver-ejection:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m unittest discover -s tests -p test_driver_ejection.py -v
+      - run: python -m unittest discover -s tests -p test_police_vehicles.py -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
+      - run: |
+          for test in driver_ejection_smoke cabin_doors_smoke; do
+            node_modules/.bin/esbuild scripts/$test.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/$test.mjs
+            node /tmp/$test.mjs
+          done
+      - run: |
+          node_modules/.bin/esbuild web/engine/renderer.js --bundle --platform=browser --format=esm --target=es2020 --outfile=/tmp/renderer.bundle.mjs
+          node --input-type=module --check < web/game.js

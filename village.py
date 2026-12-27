@@ -854,6 +854,9 @@ class Village:
                  **({'seat':r['seat']} if r.get('seat') else {}),
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
+                 **({'driverEjection':{**{k:v for k,v in r['driverEjection'].items() if k!='at'},
+                                       'age':max(0.,server_time-r['driverEjection']['at'])}}
+                    if r.get('driverEjection') and server_time<r.get('vehicleDownUntil',0.) else {}),
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
                  'vehicleDownRemaining':max(0.,r.get('vehicleDownUntil',0.)-server_time)} for r in self.npcs if r['hp']>0]
     def corpses(self,now):
@@ -977,7 +980,7 @@ class Village:
             world.traffic._evadePlanBudget=2
             corridors=world.traffic.moving_vehicle_corridors()
             for n in self.npcs:
-                if n.get('seat'):continue
+                if n.get('seat') or n.get('driverEjection'):continue
                 if (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
                     evading.add(n['slot'])
                 elif (getattr(world,'blast_fires',None) or getattr(world,'house_fires',None)) and fire_step(world,n,now,dt) is not None:
@@ -1035,7 +1038,7 @@ class Village:
                 if staff and now>=npc['respawn'] and (blocked(npc['home']) or any(overlap(*body_box(npc['home']),*body_box(p['position'])) for p in players.values())):
                     npc['respawn']=now+.5
                 if now>=npc['respawn'] and not blocked(npc['home']):
-                    npc.pop('navPlan',None);npc.pop('navSafe',None);npc['navBlocked']=0.
+                    npc.pop('navPlan',None);npc.pop('navSafe',None);npc.pop('driverEjection',None);npc['navBlocked']=0.
                     npc.update(hp=100,life=npc['life']+1,position=npc['home'][:],target=None,weapon=None,shot=None,velocity=[0.,0.,0.],moving=False,dead_at=None,patrol_turn_until=0.,trail=[],hit_seq=0,hit_zone=None,hit_at=None,wounds=[],injured_legs=[],stagger_until=0.,visit_elapsed=0.,visit_index=-1,visit_wait=0.,activity=None,vehicleDownAt=None,vehicleDownUntil=0.)
                 else:continue
             if npc.get('vehicleDownAt') is not None:
@@ -1049,6 +1052,7 @@ class Village:
                     npc['vehicleDownUntil']=now+.3
                     npc.update(velocity=[0.,0.,0.],moving=False,activity=None);continue
                 npc.update(vehicleDownAt=None,vehicleDownUntil=0.)
+                npc.pop('driverEjection',None)
             if now<npc['stagger_until'] and npc.get('_impact'):
                 npc.update(velocity=[0.,0.,0.],moving=False,activity=None)
                 continue

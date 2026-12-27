@@ -20,6 +20,10 @@ FIRE_HP=15
 SINK_SECONDS=4.5
 SINK_RECYCLE_SECONDS=60.
 EXCAVATOR='construction-excavator'
+# The door opens, the original driver is moved out, then the new driver
+# finishes boarding. Always use authoritative wall-clock seconds.
+TAKEOVER_SECONDS=2.25
+EJECTION_SECONDS=3.25
 
 class SolidIndex(list):
     """Exact X/Z broad phase with incremental membership after scene edits.
@@ -1230,6 +1234,10 @@ class Traffic:
                          **({'police':True,'patrol':c['patrol']} if c.get('police') else {}),
                          **vehicle_signals(c,c['id'],signal_time),
                          **({'collisionShape':c['collisionShape'],'width':vehicle_dimensions(c)[0],'height':vehicle_dimensions(c)[1],'length':vehicle_dimensions(c)[2]} if c.get('collisionShape') else {}),
+                         **({'takeover':{'age':max(0.,signal_time-c['takeoverAt']),'side':-1,
+                                       'duration':TAKEOVER_SECONDS,'landing':c['takeoverLanding'][:],
+                                       'outside':c['takeoverOutside'][:]}}
+                            if owner and signal_time<c.get('takeoverUntil',0.) else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
                          **({k:c[k] for k in ('maintenanceService','maintenancePhase','maintenanceCrew')} if c.get('maintenanceService') else {}),
@@ -1317,6 +1325,7 @@ class Traffic:
         self.impact_sound(c,point,'metal',16.*strength,now)
 
     def reset_damage(self,c):
+        for key in ('takeoverAt','takeoverUntil','takeoverLanding','takeoverOutside'):c.pop(key,None)
         self.restore_wreck(c)
         c.pop('extinguished',None)
         reset_signals(c)
@@ -2261,6 +2270,42 @@ class Traffic:
             if any(n['hp']>0 and math.dist(n['position'],p)<.65 for n in world.village.npcs):continue
             return p
         return None
+    def ejection_exit(self,world,c,player,static):
+        # The fitted road cars have their driver on the left (-X).
+        # Do not silently relocate a driver through the opposite door or
+        # through a wall. Validate the door corridor AND space for the fall.
+        w,_,length=vehicle_dimensions(c)
+        pos=world.players[player]['position']
+        x,_,z=vehicle_local(c,pos)
+        need(x<=-w*.22 and abs(z)<=length*.5+.65,
+             'Zum Fahrer an die linke Fahrertuer gehen')
+        need(not tilted(c) or abs(c.get('roll',0.))<.15 and abs(c.get('pitch',0.))<.15,
+             'Fahrzeug steht nicht sicher')
+        door_z={'boxy-off-roader':-.30,'grand-tourer':.35,'luxury-suv':.10}.get(c.get('assetModel'),.10)
+        ground=world.village.walk_height(c['position'][0],c['position'][2])
+        def clear(local_x,local_z,height):
+            q=local_point(c['position'],c['yaw'],local_x,local_z)
+            q[1]=world.village.walk_height(q[0],q[2],ground)
+            if (abs(q[1]-ground)>.35 or self.terrain.water(q[0],q[2])>max(0.,q[1]+.05)
+                    or world.blocked(q,height,static)):return None
+            if any(k!=player and not r.get('vehicle') and math.dist(q,r['position'])<.55 for k,r in world.players.items()):return None
+            if any(n['hp']>0 and math.dist(q,n['position'])<.55 for n in world.village.npcs):return None
+            return q
+        # The player steps out of the landing line as part of the animation.
+        # Prefer the end of the doorway away from the approaching player.
+        direction=1. if z<=door_z else -1.
+        for dz in (direction*.55,-direction*.55,0.):
+            landing_x=-w*.5-.72
+            landing_z=door_z+dz
+            landing=clear(landing_x,landing_z,1.60)
+            if landing is None:continue
+            if any(clear(-w*.5-.36-.36*t,door_z+dz*t,1.60) is None for t in (0.,.5,1.)):continue
+            # A horizontal body extends away from the threshold. Reserve the
+            # entire visible footprint, not just its upright capsule.
+            if any(clear(landing_x-d,landing_z,.55) is None for d in (.35,.70,1.05,1.40)):continue
+            return landing
+        return None
+
     def manual_service(self,key):
         if key=='tow-service':return self.service
         if key=='ambulance':return getattr(self,'medical',None)
@@ -2432,13 +2477,27 @@ class Traffic:
         need(c['hp']>0 and c.get('fireAt') is None,'Fahrzeug brennt oder ist defekt - zuerst reparieren')
         need(self.in_reach(c,row['position']),'Fahrzeug ausser Reichweite')
         need(abs(c['speed'])<=2.2 and not c.get('airborne'),'Warte bis das Fahrzeug anhaelt')
-        self.check_access(world,row,c,self.static(world))
+        static=self.static(world)
+        self.check_access(world,row,c,static)
         was_npc=c['npc']
+        ejection=was_npc and not c.get('driverAway') and c.get('driverHp',100)>0
+        # Reserve a safe landing BEFORE changing medical, seat or NPC state.
+        exit_p=(self.ejection_exit(world,c,player,static) if ejection else self.safe_exit(world,c,player)) if was_npc else None
+        if was_npc:need(exit_p is not None,'Fahrertuer blockiert - kein freier Platz zum Herausziehen')
         if getattr(world,'medical',None):world.medical.detach_driver(c)
         if was_npc:
-            exit_p=self.safe_exit(world,c,player)
-            need(exit_p is not None,'Kein Platz zum Aussteigen des Fahrers')
-            self.disembark_npc(world,c,exit_p,now)
+            driver=self.disembark_npc(world,c,exit_p,now)
+            if ejection:
+                driver.update(driverEjection={'vehicle':key,'spawnSeq':c.get('spawnSeq',0),
+                                              'origin':c['position'][:],'yaw':c['yaw'],'side':-1,
+                                              'width':vehicle_dimensions(c)[0],'landing':exit_p[:],
+                                              'at':now,'duration':EJECTION_SECONDS},
+                              vehicleDownAt=now,vehicleDownUntil=now+EJECTION_SECONDS,
+                              target=None,weapon=None,activity=None,velocity=[0.,0.,0.],moving=False,
+                              yaw=c['yaw']+math.pi/2,roamYaw=c['yaw']+math.pi/2)
+                # Retain this identity and health; no new casualty or bounty.
+                c.update(takeoverAt=now,takeoverUntil=now+TAKEOVER_SECONDS,
+                         takeoverLanding=exit_p[:],takeoverOutside=row['position'][:])
         c.pop('passPath',None);c.pop('passTrail',None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
@@ -2453,6 +2512,7 @@ class Traffic:
     def exit(self,world,player,row,now):
         if row.get("vehicleRole")=="pilot":return self.airfield.exit(world,row,now)
         c=self.get(row);need(c is not None and (c['owner']==player or c.get('passenger')==player),'Kein Fahrzeug')
+        need(now>=c.get('takeoverUntil',0.),'Fahrzeuguebernahme laeuft noch')
         need(abs(c['speed'])<2.2 and not c.get('airborne'),'Zum Aussteigen zuerst anhalten')
         p=self.safe_exit(world,c,player);need(p is not None,'Kein freier Ausstieg')
         self.release(player,row,now)
@@ -2464,6 +2524,7 @@ class Traffic:
         if c and c.get('passenger')==player:
             for k in ('passenger','taxiDropoffD','taxiDestination','taxiWait','taxiHailUntil'):c.pop(k,None)
         elif c and c['owner']==player:
+            for k in ('takeoverAt','takeoverUntil','takeoverLanding','takeoverOutside'):c.pop(k,None)
             reset_signals(c)
             c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now);reset_motion(c,preserve_body=True)
         row['vehicle']=None;row.pop('vehicleRole',None)
@@ -2501,7 +2562,9 @@ class Traffic:
             c['hornHeld']=horn
         else:
             c['hornHeld']=False
-        c.update(input=[0.,0.] if c.get('sinkingAt') is not None else [clamp(x,-1.,1.) for x in value],inputAt=now,handbrake=brake)
+        taking_over=now<c.get('takeoverUntil',0.)
+        c.update(input=[0.,0.] if taking_over or c.get('sinkingAt') is not None else [clamp(x,-1.,1.) for x in value],
+                 inputAt=now,handbrake=brake or taking_over)
         row.update(position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
         if seq is not None:row['driveSeq']=seq
         return True
@@ -2665,6 +2728,7 @@ class Traffic:
             if c['owner'] is not None and (not owner or owner.get('vehicle')!=c['id'] or owner['life']!=c['ownerLife']):
                 if owner and owner.get('vehicle')==c['id']:owner['vehicle']=None
                 reset_signals(c)
+                for k in ('takeoverAt','takeoverUntil','takeoverLanding','takeoverOutside'):c.pop(k,None)
                 c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,speed=0.,steer=0.,input=[0.,0.],brake=True,abandoned=now);reset_motion(c)
         self.sync_manual_services()
         # Fire deadlines use server time, not the capped movement step. Even
@@ -2733,6 +2797,11 @@ class Traffic:
                     continue
                 if c.get('fireDuty'):continue  # FireService owns the dispatch route.
                 if c['owner'] is not None:
+                    # Even a fast queued input cannot drive away during the
+                    # acknowledged ejection; external contact remains normal.
+                    if sim_now<c.get('takeoverUntil',0.):
+                        c.update(input=[0.,0.],speed=0.,steer=0.,brake=True)
+                        continue
                     stale=now-c['inputAt']>=.8
                     if c.get('constructionMachine'):self.step_arm(world,c,step,sim_now,stale)
                     throttle,turn=c['input'] if not stale else (0.,0.)
