@@ -883,7 +883,7 @@ def driver_game_ray(c,origin,direction,limit,ray_box):
     if c.get('fireEngine'):return ray_box(local,d,[-.93,1.3,-2.91],[.74,1.12,1.12],limit)
     if c.get('maintenanceService'):return ray_box(local,d,[-.93,1.12,-2.1],[.8,1.1,1.12],limit)
     # Broad arcade cabin target for the five visual vehicle profiles.
-    low=c.get('assetModel') in ('grand-tourer','muscle-coupe','mid-engine-supercar')
+    low=c.get('assetModel') in ('grand-tourer','muscle-coupe','mid-engine-supercar','mustang-fastback')
     return ray_box(local,d,[-.76,.54 if low else .72,-.78],[.72,.80 if low else .94,1.18],limit)
 
 def recovery_at(c):
@@ -1115,6 +1115,24 @@ class Traffic:
             key='car-'+str(i+1)
             self.cars[key]=road_car(key,kind,models[i],color,[x,terrain.height(x,z)+.085,z],yaw,
                                     i%4,d,5.6+(i%3)*.65,driver,self.last,(vehicle_profiles or {}).get(models[i]))
+
+        # Separate stable identity and spare-driver slots; don't replace an
+        # existing civilian or create a proxy when the original model isn't installed.
+        shape=(vehicle_profiles or {}).get('mustang-fastback')
+        if shape:
+            route_index=3
+            route=self.routes[route_index]
+            for offset in range(0,int(route.length),7):
+                d=(.77*route.length+offset)%route.length
+                x,z,yaw=route.sample(d)
+                if any(math.hypot(x-c['position'][0],z-c['position'][2])<10. for c in self.cars.values()):continue
+                if any(math.hypot(x-j['center'][0],z-j['center'][1])<14. for j in self.flow.junctions):continue
+                key='car-13'
+                car=road_car(key,'sedan','mustang-fastback','#25272c',[x,terrain.height(x,z)+.085,z],yaw,
+                             route_index,d,6.6,{**DEFAULT_AVATAR,'model':7},self.last,shape)
+                car['driverIndex']=70
+                self.cars[key]=car
+                break
 
     def install_police(self,world):
         if not self.routes:return

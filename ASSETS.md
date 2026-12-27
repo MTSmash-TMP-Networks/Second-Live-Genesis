@@ -84,3 +84,7 @@ The pinned CC0 door source documents meshopt geometry and KTX2 textures: https:/
 
 ### Door texture hotfix (0.7.5)
 The optional Tevy GLBs are normalized during the Docker build by `scripts/convert_door.mjs`, using the Basis Universal transcoder shipped with Three.js 0.170.0 only inside the Node build stage. LDR KTX2 textures become embedded RGBA PNGs; Meshopt geometry, source/license metadata and material references are retained. Output records include checksums and the original source SHA-256. The browser does not receive a Basis transcoder, so its existing CSP does not require `unsafe-eval`. File names change to `1k-png.glb` and `2k-png.glb`. Conversion failures omit the affected optional model; browser load timeouts preserve the procedural door. The synthetic conversion test checks PNG fidelity and GLB/manifest integrity; the actual source asset and native WebGL rendering have not been tested in the restricted development environment.
+
+### Mustang Fastback
+
+The optional-vehicles/mustang bank contains optimized derivatives of the user-supplied “2022 Shotgun '67 Mustang Fastback Weaver Customs” by [Ddiaz Design](https://sketchfab.com/ddiaz-design), [original model](https://sketchfab.com/3d-models/2022-shotgun-67-mustang-fastback-weaver-customs-ee5465ab99074eaeb3e1fa9930e93ebe), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The project owner confirmed the necessary rights for use and publication. See the accompanying LICENSE.txt; the original file is not modified. The supplied Mustang is not part of the Tevy CC0 model bank.

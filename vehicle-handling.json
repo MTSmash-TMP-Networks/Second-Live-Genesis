@@ -142,5 +142,21 @@
     "tractionBias": 0.47,
     "brakeBias": 0.66,
     "brakeDeceleration": 8.5
+  },
+  "mustang-fastback": {
+    "mass": 1630,
+    "comHeight": 0.56,
+    "frequency": 1.75,
+    "damping": 0.62,
+    "compression": 0.17,
+    "droop": 0.18,
+    "drive": "rear",
+    "frontWeight": 0.54,
+    "wheelbase": 2.751,
+    "steeringLock": 36,
+    "tractionLoss": 0.76,
+    "tractionBias": 0.55,
+    "brakeBias": 0.62,
+    "brakeDeceleration": 9.7
   }
 }

@@ -63,7 +63,7 @@ function hornType(row){
  if(row.kind==='excavator'||row.assetModel==='construction-excavator')return 'excavator';
  if(row.kind==='suv'||row.assetModel==='boxy-off-roader'||row.assetModel==='luxury-suv')return 'suv';
  if(row.assetModel==='mid-engine-supercar')return 'sport';
- if(row.assetModel==='muscle-coupe')return 'muscle';
+ if(['muscle-coupe','mustang-fastback'].includes(row.assetModel))return 'muscle';
  return 'car';
 }
 export function hornLoopWave(rate,row={}){
@@ -159,6 +159,7 @@ const ENGINE_VOICES={
  'construction-excavator':{pulses:2,body:1,edge:.18,idle:800,red:2500},
  'grand-tourer':{pulses:3,body:.68,edge:.42,idle:850,red:6500},
  'muscle-coupe':{pulses:4,body:1,edge:.26,idle:780,red:6200},
+ 'mustang-fastback':{pulses:4,body:1,edge:.26,idle:780,red:6200},
  'luxury-suv':{pulses:3,body:.82,edge:.22,idle:750,red:5700},
  'mid-engine-supercar':{pulses:5,body:.47,edge:.88,idle:950,red:7800},
  'boxy-off-roader':{pulses:2,body:.93,edge:.33,idle:800,red:5200}
@@ -339,7 +340,7 @@ export class GameAudio {
   engineBank(row,inside){
     const banks=this.engineBanks;if(!banks)return null;
     if((row.fireEngine||row.assetModel==='fire-engine'||row.assetModel==='service-truck'||row.assetModel==='road-truck'||row.assetModel==='boxy-off-roader'||row.assetModel==='construction-excavator')&&banks.truck)return banks.truck;
-    if(row.assetModel==='muscle-coupe'&&banks.muscle)return banks.muscle;
+    if(['muscle-coupe','mustang-fastback'].includes(row.assetModel)&&banks.muscle)return banks.muscle;
     return (inside?(banks.inside||banks.outside||banks.driving):(banks.outside||banks.inside||banks.driving))||banks.muscle||banks.truck;
   }
   createEngineVoice(bank,spatial,inside){

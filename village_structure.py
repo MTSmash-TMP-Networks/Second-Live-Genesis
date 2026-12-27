@@ -283,7 +283,7 @@ def load_native_buildings(asset_root):
     vehicles=data.get('vehicles')
     if vehicles is not None:
         models={'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','ambulance','tow-truck'}
-        if not isinstance(vehicles,dict) or set(vehicles)!=models:raise ValueError('Incomplete original vehicle collision profiles')
+        if not isinstance(vehicles,dict) or not models<=set(vehicles)<=models|{'mustang-fastback'}:raise ValueError('Incomplete original vehicle collision profiles')
         premium={r['file']:r for r in json.loads((root/'premium-vehicles'/'manifest.json').read_text('utf8')).get('files',[])}
         services={r['file']:r for r in json.loads((root/'service-models'/'manifest.json').read_text('utf8')).get('files',[])}
         result['vehicles']={}

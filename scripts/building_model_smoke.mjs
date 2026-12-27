@@ -944,7 +944,7 @@ import {updatePoliceLights} from './suv_detail.js';
 {
  const folder='premium-vehicles',manifestPath=path.join(bank,folder,'manifest.json');
  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
- const keys=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'];
+ const keys=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','mustang-fastback'];
  assert.equal(manifest.format,'second-live-premium-vehicles-v2');
  assert.equal(manifest.ready,keys.length*2);
  const measuredProfiles={};
