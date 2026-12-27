@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Route the west-country curve around the third completed town house; migrate saved road layouts to version 4 without moving buildings or player objects. Verify both traffic directions, full-route vehicle clearance, terrain support and rain driving with all town houses built.
+
 - Add four separately staged original low-poly Free World weapon props (Desert Eagle, Mini Uzi, AK-47 and G36), with separate inventory entries, shared fictional game tuning and authoritative magazine/cooldown checks. Reuse existing avatar hand poses, spatial sound and impact effects; preserve the supplied CC BY 4.0 source metadata and previous equipment.
 
 - Add the supplied Mustang Fastback as a separate traffic vehicle with original wheel and steering pivots, a fitted driver seat and animated doors. Bundle two checksum-pinned, decimated, meshopt-compressed LODs in Docker and native Debian installations, with the original model attribution and existing cars retained.

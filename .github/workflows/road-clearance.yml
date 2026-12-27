@@ -1,0 +1,43 @@
+name: Road clearance and traffic
+on:
+  pull_request:
+    paths:
+      - 'free_terrain.py'
+      - 'web/engine/free_terrain_layout.json'
+      - 'free_traffic.py'
+      - 'traffic_flow.py'
+      - 'town_growth.py'
+      - 'village.py'
+      - 'tests/test_road_clearance.py'
+      - 'tests/test_traffic*.py'
+      - 'tests/test_realtime_npc_traffic.py'
+      - '.github/workflows/road-clearance.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'free_terrain.py'
+      - 'web/engine/free_terrain_layout.json'
+      - 'free_traffic.py'
+      - 'traffic_flow.py'
+      - 'town_growth.py'
+      - 'village.py'
+      - 'tests/test_road_clearance.py'
+      - 'tests/test_traffic*.py'
+      - 'tests/test_realtime_npc_traffic.py'
+      - '.github/workflows/road-clearance.yml'
+permissions:
+  contents: read
+jobs:
+  traffic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Road migration, clearance and traffic regressions
+        run: |
+          set -e
+          for test in test_road_clearance.py test_traffic_stalls.py test_realtime_npc_traffic.py test_traffic_performance.py test_police_vehicles.py test_vehicle_prediction.py; do
+            python -m unittest discover -s tests -p "$test" -v
+          done
