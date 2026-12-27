@@ -48,7 +48,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   window.drawHotelPreview=()=>{
    const room=Object.create(RoomRenderer.prototype),roomCamera=new THREE.PerspectiveCamera(54,736/414,.08,350);
    const eye=[0,1.7,-1];roomCamera.position.set(...eye);roomCamera.lookAt(-5,1.7,-1);roomCamera.updateMatrixWorld(true);
-   Object.assign(room,{renderer,camera:roomCamera,scene:new THREE.Scene(),xrMode:{active:false},curtainProgress:0});
+   Object.assign(room,{renderer,camera:roomCamera,scene:new THREE.Scene(),xrMode:{active:false},curtainControl:{progress:0}});
    // The actual hotel render path explicitly disables standard shadows.
    // Test it even before the first aircraft atlas render has initialized its depth texture.
    room.setWindowWorld(view,(now,observer,dt)=>view.updateSky(now,observer,false));
