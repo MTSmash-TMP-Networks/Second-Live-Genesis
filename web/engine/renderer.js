@@ -1050,7 +1050,7 @@ export class RoomRenderer {
     for(let i=this.cursor;i<this.pool.length;i++)this.pool[i].visible=false;
     const far=worldScene?(worldScene.userData.worldViewFar??130):350;
     if(this.camera.far!==far){this.camera.far=far;this.camera.updateProjectionMatrix();}
-    if(this.xrMode.active){if(player)this.xrMode.place(player);this.renderer.render(scene,this.camera);return;}
+    if(this.xrMode.active){if(player)this.xrMode.place(player);worldScene?.userData.renderAircraftShadows?.(this.renderer);this.renderer.render(scene,this.camera);return;}
     const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight),baseDpr=Math.min(devicePixelRatio||1,worldScene?(this.quality==='1k'||mobile?1:1.25):(this.quality==='1k'||mobile?1.25:1.75));
     const profile=worldScene?.userData.worldPerformance,dpr=profile?Math.round(worldPixelRatio(w,h,baseDpr,profile)*100)/100:baseDpr;
     if(w!==this.width||h!==this.height||dpr!==this.dpr){this.width=w;this.height=h;this.dpr=dpr;this.renderer.setPixelRatio(dpr);this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
@@ -1080,4 +1080,5 @@ export class RoomRenderer {
 }
 
 export {createHospitalModule,updateHospitalModule,stepHospitalModule} from './village_interior.js';
+
 

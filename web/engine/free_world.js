@@ -2,6 +2,7 @@ import {TownGrowthView} from './town_growth.js';
 import {ConstructionWorkView} from './construction_work.js';
 import {TownStreets,withTownStreets} from './town_streets.js';
 import {CoastView} from './flight.js';
+import {AircraftReceivers} from './aircraft_receivers.js';
 import * as THREE from 'three';
 import layout from './free_world_layout.json';
 import {RoomModels} from './room_customization.js';
@@ -699,6 +700,18 @@ export class FreeWorldView{
   const box=(p,s,m)=>{const o=new THREE.Mesh(this.cube,m);o.position.set(...p);o.scale.set(...s);this.scene.add(o);return o;};
   this.impactMarks=new FreeWorldImpactMarks();this.impactProxies=new Map();this.impactProxyMaterial=new THREE.MeshBasicMaterial({visible:false});
   this.terrainRoot=new THREE.Group();this.terrainRoot.worldRenderClass='Gelaende';this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
+  // Register only architectural/terrain receivers, not every NPC, car or
+  // vegetation instance. New streamed GLBs are registered at attachment.
+  this.aircraftReceivers=new AircraftReceivers();
+  const receivers=this.aircraftReceivers;
+  for(const root of [this.ground,this.nature.details,this.village.buildingRoot,
+   this.village.roadRoot,this.village.constructionRoot,this.models.root])receivers.watch(root);
+  this.nature.aircraftReceivers=receivers;
+  const buildingClasses=new Set(['Klinik','Werkstatt','Polizeiwache','Feuerwache']);
+  this.scene.addEventListener('childadded',({child})=>{
+   if((child.isMesh&&child.receiveShadow)||buildingClasses.has(child.worldRenderClass)||
+      child.name==='Residential streets')receivers.watch(child);
+  });
   const iceMap=terrainTexture(false),iceMaterial=new THREE.MeshStandardMaterial({map:iceMap,vertexColors:true,roughness:.84});
   for(let side=0;side<4;side++)this.terrainRoot.add(iceCliff(side,iceMaterial));
   iceGate(this.scene,box,iceMap);
@@ -910,7 +923,7 @@ export class FreeWorldView{
   this.roadWorks?.clear();
   if(this.terrain!==doc){
    this.coast?.dispose();
-   this.coast=doc.frontier?new CoastView(this.scene,doc):null;
+   this.coast=doc.frontier?new CoastView(this.scene,doc,this.aircraftReceivers):null;
   }
   this.townStreets.setTerrain(doc);
   this.policeStation?.set(doc.policeStation);
@@ -1610,4 +1623,5 @@ export class FreeWorldView{
   for(const t of this.textures.values())t.dispose();this.textures.clear();
  }
 }
+
 
