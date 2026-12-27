@@ -120,8 +120,9 @@ COPY --from=renderer /build/browser-basis/ /app/web/engine/basis/
 COPY --from=realistic-avatar /build/rocketbox/ /app/web/assets/avatars/data/
 COPY docs/AVATAR-LICENSE.txt /app/web/assets/avatars/LICENSE.txt
 COPY optional-npcs/ /tmp/optional-npcs/
+COPY bundled-npcs/ /tmp/bundled-npcs/
 COPY scripts/bundle_npc_assets.py /tmp/bundle_npc_assets.py
-RUN python -u /tmp/bundle_npc_assets.py /tmp/optional-npcs /app/web/assets/avatars/data && rm -rf /tmp/optional-npcs /tmp/bundle_npc_assets.py
+RUN python -u /tmp/bundle_npc_assets.py /tmp/optional-npcs /app/web/assets/avatars/data /tmp/bundled-npcs && rm -rf /tmp/optional-npcs /tmp/bundled-npcs /tmp/bundle_npc_assets.py
 COPY optional-player-avatars/ /tmp/optional-player-avatars/
 COPY scripts/bundle_player_avatars.py /tmp/bundle_player_avatars.py
 RUN python -u /tmp/bundle_player_avatars.py /tmp/optional-player-avatars /app/web/assets/avatars/data /app/web/engine/player_avatar_manifest.json && rm -rf /tmp/optional-player-avatars /tmp/bundle_player_avatars.py

@@ -1,0 +1,8 @@
+Blonde Confidence — Grauwolf (https://sketchfab.com/Grauwolf)
+Original model: https://sketchfab.com/3d-models/blonde-confidence-ceff618b423244368bc5a86487236db9
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+Original supplied GLB SHA-256: e7bb747052bd0ca8409f100329a3e3934bf1f6faaa5390b7eedba32ee033bb33
+Second Live modifications: geometry decimation, original embedded texture resizing,
+fitted humanoid skinning and original in-place idle/walk animations. These
+adaptations are distributed under CC BY 4.0. No claim of author endorsement.

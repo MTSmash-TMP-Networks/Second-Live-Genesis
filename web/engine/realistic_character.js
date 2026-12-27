@@ -9,15 +9,25 @@ import {buildNpcGaitPlan} from './npc_gait_client.js';
 export {advanceVillageGait} from './npc_gait_math.js';
 
 const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
-let npcOverrides;
-// Scope a local special character to the event actor, even if a normal
-// pedestrian or a player shares the fallback avatar index.
-export function selectVillageNpcOverride(entries,model,specialEvent=false){
+let npcOverrides,npcOverrideRetryAt=0;
+// A local event model and the built-in extra resident are never applied to
+// ordinary NPC identities or player profiles.
+export function selectVillageNpcOverride(entries,model,specialEvent=false,addon=null){
+ if(addon===26){const extra=entries.get(addon);if(extra?.scope==='village-addon')return extra;}
  const entry=entries.get(model);
  return entry&&((entry.scope??'village')==='village'||entry.scope==='village-event'&&specialEvent&&model===9)?entry:null;
 }
 async function villageNpcOverrides(){
- if(!npcOverrides)npcOverrides=fetch(base+'npc-overrides.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(m=>new Map((m?.format==='npc-overrides-v1'?m.models||[]:[]).filter(e=>Number.isInteger(e.model)&&e.model>=1&&e.model<=20&&/^npc-\d\d-[0-9a-f]{12}\.glb$/.test(e.file)&&Number.isInteger(e.size)&&e.size>0&&e.size<=16*1024*1024).map(e=>[e.model,e]))).catch(()=>new Map());
+ if(npcOverrides)return npcOverrides;
+ if(performance.now()<npcOverrideRetryAt)return new Map();
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+ npcOverrides=fetch(base+'npc-overrides.json',{cache:'no-store',signal:controller.signal})
+  .then(r=>{if(!r.ok)throw Error('NPC manifest HTTP '+r.status);return r.json();})
+  .then(m=>new Map((m?.format==='npc-overrides-v1'&&Array.isArray(m.models)?m.models:[]).filter(e=>Number.isInteger(e.model)&&
+    (e.model>=1&&e.model<=20||e.model===26&&e.scope==='village-addon')&&
+    new RegExp('^npc-'+String(e.model).padStart(2,'0')+'-[0-9a-f]{12}\\.glb$').test(e.file)&&Number.isInteger(e.size)&&e.size>0&&e.size<=16*1024*1024).map(e=>[e.model,e])))
+  .catch(error=>{npcOverrides=null;npcOverrideRetryAt=performance.now()+15000;console.warn('NPC manifest:',error.message||error);return new Map();})
+  .finally(()=>clearTimeout(timer));
  return npcOverrides;
 }
 
@@ -31,7 +41,7 @@ function pump(){
   const job=queue.shift();
   if([...job.users].every(u=>u.disposed)){pending.delete(job.file);job.reject(Error('Avatar no longer needed'));continue;}
   active++;
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),job.timeout);
   fetch(base+job.file+'?v='+job.version,{signal:controller.signal}).then(async res=>{
    if(!res.ok)throw Error('Modell nicht verfügbar (HTTP '+res.status+')');
    const bytes=await res.arrayBuffer();
@@ -45,7 +55,7 @@ function requestModel(entry,u){
  if(cache.has(entry.file)){const bytes=cache.get(entry.file);cache.delete(entry.file);cache.set(entry.file,bytes);return Promise.resolve(bytes);}
  let job=pending.get(entry.file);
  if(!job){
-  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set()};
+  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set(),timeout:entry.customNpc&&entry.size<4*1024*1024?20000:60000};
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject;});
   pending.set(entry.file,job);queue.push(job);
  }
@@ -335,13 +345,14 @@ export function prepareRealistic(root,a,options,studio=false){
  const standardLook=resolveRocketboxLook(a,options);
  const load=async(forceStandard=false)=>{
   let look=standardLook;
-  if(u.villageNpc&&!forceStandard){const entry=selectVillageNpcOverride(await villageNpcOverrides(),a.model,u.specialEvent);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
+  if(u.villageNpc&&!forceStandard){const entry=selectVillageNpcOverride(await villageNpcOverrides(),a.model,u.specialEvent,u.npcAddon);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
   if(u.disposed)return;
   let model=null,template=null;
   try{
    let animations;
+   if(u.npcAddon===26&&look.model.scope!=='village-addon')throw Error('Zusätzliches NPC-Modell wird erneut geladen');
    if(u.villageNpc){
-    try{template=await acquireVillageTemplate(look.model);}catch(e){if(!look.model.customNpc||u.originalOnly)throw e;u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC failed:',u.customNpcError);look=standardLook;template=await acquireVillageTemplate(look.model);}
+    try{template=await acquireVillageTemplate(look.model);}catch(e){if(!look.model.customNpc||u.originalOnly||u.npcAddon)throw e;u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC failed:',u.customNpcError);look=standardLook;template=await acquireVillageTemplate(look.model);}
     if(u.disposed){releaseVillageTemplate(template);return;}
     ({model,animations}=cloneVillageTemplate(template.gltf));
    }else{
@@ -416,7 +427,7 @@ export function prepareRealistic(root,a,options,studio=false){
   }catch(e){
    if(model)releaseAvatarScene(model,template?.resources);
    releaseVillageTemplate(template);
-   if(!u.disposed&&look.model.customNpc&&!u.originalOnly){u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC incompatible, using Rocketbox:',u.customNpcError);return load(true);}
+   if(!u.disposed&&look.model.customNpc&&!u.originalOnly&&!u.npcAddon){u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC incompatible, using Rocketbox:',u.customNpcError);return load(true);}
    if(!u.disposed){
     u.realisticStatus='fallback';u.realisticError=String(e?.message||e).slice(0,280);
     u.realisticFailures=(u.realisticFailures||0)+1;

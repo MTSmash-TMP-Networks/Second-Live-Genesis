@@ -189,7 +189,7 @@ def stage_runtime() -> Path:
     shutil.copy2(ROOT / "docs" / "AVATAR-LICENSE.txt",
                  assets / "avatars" / "LICENSE.txt")
     step("bundle_npc_assets.py", ROOT / "optional-npcs",
-         assets / "avatars" / "data")
+         assets / "avatars" / "data", ROOT / "bundled-npcs")
     step("bundle_player_avatars.py", ROOT / "optional-player-avatars",
          assets / "avatars" / "data", ROOT / "web" / "engine" / "player_avatar_manifest.json")
     # The revision belongs to the prepared runtime, not a later checkout.

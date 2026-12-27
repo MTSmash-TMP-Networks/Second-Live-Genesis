@@ -457,7 +457,7 @@ export function selectDetailedActors(actors,player,profile){
  const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
  const resident=a=>a.target.slot<0;
  const mechanic=a=>resident(a)&&!!a.target.maintenanceRole;
- const retained=a=>a.detail&&['ready','loading'].includes(a.g?.userData?.realisticStatus);
+ const retained=a=>a.detail&&distance(a)<=Math.max(65,profile.npcRadius??65)+8&&['ready','loading'].includes(a.g?.userData?.realisticStatus);
  // The two dedicated mechanics must not wait behind 41 retained residents.
  // Keep those original models resident and reserve two bounded crew slots.
  const crew=actors.filter(a=>mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
@@ -1245,7 +1245,7 @@ export class FreeWorldView{
   }
   for(const p of peers){
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
-   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);let a=this.peers.get(p.slot);
+   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.slot<0?p.avatar?.npcAddon:null,p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);let a=this.peers.get(p.slot);
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
    if(!a){
     const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar):null;

@@ -133,11 +133,12 @@ function lightCharacter(a,villageNpc){
  return root;
 }
 export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false,visibleDistanceBody=false}={}){
- // Remote human players must never become name-only placeholders.
- // A bounded articulated distance body stays visible while GLB loads.
- if(visibleDistanceBody&&!originalOnly){
+ // Players and NPCs keep a bounded articulated body while loading,
+ // at distance, and if an imported avatar temporarily fails.
+ if((visibleDistanceBody||villageNpc)&&!originalOnly){
   const a=normalizeCharacter(value),root=lightCharacter(a,villageNpc);
   root.userData.specialEvent=!!specialEvent;
+  root.userData.npcAddon=villageNpc&&value?.npcAddon===26?26:null;
   if(!legacyOnly)prepareRealistic(root,a,options,studio);
   return root;
  }

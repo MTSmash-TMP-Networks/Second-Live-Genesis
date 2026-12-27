@@ -52,9 +52,9 @@ ROADS=[
 
 # The two continuous sidewalks are derived from the actual village road plan.
 NPC_SIDEWALKS=tuple(sorted((r for r in ROADS if r['kind']=='walk' and r['d']>r['w']),key=lambda r:r['x']))
-NPC_PATROL_SEEDS=((0,-48.),(1,-33.),(0,-18.),(1,-8.),(0,-30.),(1,-49.))
-NPC_MODELS=(1,2,3,4,13,18)
-NPC_BUILDINGS=('building-0-0','building-1-1','building-0-2','building-1-2','building-0-1','building-1-0')
+NPC_PATROL_SEEDS=((0,-48.),(1,-33.),(0,-18.),(1,-8.),(0,-30.),(1,-49.),(0,-39.))
+NPC_MODELS=(1,2,3,4,13,18,18)
+NPC_BUILDINGS=('building-0-0','building-1-1','building-0-2','building-1-2','building-0-1','building-1-0','building-0-1')
 SIDEWALK_Y=.075
 # Stable staff slots are additional to the six existing training/visitor NPCs.
 STAFF_STATIONS=(
@@ -264,7 +264,8 @@ class Village:
                         if abs(z+dz-lane['z'])<=lane['d']/2-5.4)
             home=next((p for p in candidates if not any(overlap([p[0]-.3,p[1],p[2]-.3],[.6,1.6,.6],*box) for box in blocks)),None)
             if home is None:continue
-            self.npcs.append({'slot':-100-i,'nickname':f'Test-NPC {i+1}','avatar':{'model':NPC_MODELS[i],'height':1,'beard':0 if i>=4 else 1},
+            addon=i==6
+            self.npcs.append({'slot':-108 if addon else -100-i,'nickname':'Blonde Confidence' if addon else f'Test-NPC {i+1}','avatar':{'model':NPC_MODELS[i],'height':1,'beard':0 if i>=4 else 1,**({'npcAddon':26,'body':3,'hair':2,'hairColor':3,'top':0,'topColor':7,'trousersColor':0} if addon else {})},
                 'position':home[:],'home':home,'yaw':0.,'stance':'walk','weapon':None,'hp':100,'life':1,'score':0,
                 'target':None,'velocity':[0.,0.,0.],'moving':False,'trail':[],'route':i%2,'patrol_turn_until':0.,'next_action':self.last_tick,'respawn':0.,'dead_at':None,'shot_seq':0,'shot':None,'hit_seq':0,'hit_zone':None,'hit_at':None,'injured_legs':[],'stagger_until':0.,'visit_building':NPC_BUILDINGS[i],'visit_elapsed':0.,'visit_after':12.+i*4.,'visit_index':-1,'visit_wait':0.,'activity':None})
         for slot,role,building_id,kind,activity,avatar in STAFF_STATIONS:

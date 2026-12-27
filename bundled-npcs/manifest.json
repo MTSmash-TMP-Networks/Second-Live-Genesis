@@ -1,0 +1,16 @@
+{
+  "models": [
+    {
+      "model": 26,
+      "scope": "village-addon",
+      "file": "npc-26.glb",
+      "title": "Blonde Confidence",
+      "source": "https://sketchfab.com/3d-models/blonde-confidence-ceff618b423244368bc5a86487236db9",
+      "author": "Grauwolf (https://sketchfab.com/Grauwolf)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "adaptation": "Geometry reduced, original textures resized, fitted humanoid skeleton and original idle/walk animation added.",
+      "sha256": "ddff296e9f9cf5867cf2e705e87729b49e5ce0fd5f7f29528c62630c1315f8d4"
+    }
+  ]
+}
