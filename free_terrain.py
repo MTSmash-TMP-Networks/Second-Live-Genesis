@@ -24,7 +24,8 @@ def trail_distance(x,z):
             best=min(best,math.hypot(x-a[0]-dx*t,z-a[1]-dz*t))
     return best
 
-ROAD_LAYOUT_VERSION=3
+# V4 moves the west-country curve outward, clear of the final town lot.
+ROAD_LAYOUT_VERSION=4
 ROAD_SHOULDER=.65
 ROAD_TREE_MARGIN=1.25
 
