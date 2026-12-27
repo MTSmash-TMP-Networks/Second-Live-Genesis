@@ -65,6 +65,23 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(self.agent.config_revision(), NEW)
         self.assertFalse((self.agent.requests / "request.json").exists())
 
+    def test_check_result_does_not_drop_the_next_request(self):
+        bridge = UpdateBridge(self.agent.work, "")
+        self.agent.current_health = lambda: OLD
+        self.agent.remote_head = lambda: NEW
+        check = self.agent.check
+        def during_check():
+            check()
+            self.assertEqual(bridge.status()["state"], "queued")
+            with self.assertRaises(RuntimeError):
+                bridge.submit({"action": "install", "revision": NEW})
+        self.agent.check = during_check
+        bridge.submit({"action": "check"})
+        self.agent.process()
+        self.assertEqual(bridge.status()["state"], "available")
+        bridge.submit({"action": "install", "revision": NEW})
+        self.assertTrue((self.agent.requests / "request.json").exists())
+
     def test_failed_build_leaves_live_data(self):
         self.agent.current_health = lambda: OLD
         self.agent.remote_head = lambda: NEW
