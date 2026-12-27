@@ -17,6 +17,8 @@ SOURCE=ROOT/'optional-weapons'
 class WeaponPackTests(unittest.TestCase):
     def test_pinned_local_assets_and_matches_shared_rules(self):
         catalog=json.loads(CATALOG.read_text())
+        index=json.loads(CATALOG.with_name('weapon_pack_assets.json').read_text())
+        self.assertEqual(index,{i:{'bytes':size,'sha256':digest} for i,(size,_,digest) in PINS.items()})
         self.assertEqual(set(catalog),{'deagle','mini-uzi','ak47','g36'})
         self.assertTrue({'pistol','rifle','m16','shotgun','launcher'} <= GAME_PROPS)
         with tempfile.TemporaryDirectory() as out:

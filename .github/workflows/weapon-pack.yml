@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3 playwright-core@1.58.2
       - run: |
           python scripts/bundle_weapon_pack.py optional-weapons /tmp/weapon-pack-stage web/engine/weapon_pack.json
           python -m unittest discover -s tests -p test_weapon_pack.py -v
@@ -43,3 +43,7 @@ jobs:
           node_modules/.bin/esbuild web/engine/npc_gait_worker.js --bundle --platform=browser --format=esm --target=es2020 --outfile=/tmp/npc-gait-worker.bundle.mjs
           node --check web/game.js
           node --test tests/test_audio.mjs
+      - run: npx playwright-core install --with-deps chromium
+      - run: |
+          node_modules/.bin/esbuild scripts/weapon_pack_browser_entry.mjs --bundle --platform=browser --format=esm --outfile=/tmp/weapon-browser.js
+          node scripts/weapon_pack_browser_smoke.mjs /tmp/weapon-pack-stage /tmp/weapon-browser.js
