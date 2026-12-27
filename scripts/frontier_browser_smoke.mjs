@@ -20,6 +20,7 @@ assert.equal(fixture.status,0,fixture.stderr);
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
  import {FreeWorldView} from './web/engine/free_world.js';
+ import {RoomRenderer} from './web/engine/renderer.js';
  import {PredictionSurfaces} from './web/engine/vehicle_prediction.js';
  import {frontierSolids,aircraftBlocks} from './web/engine/flight.js';
  import {terrainHeight,terrainWater} from './web/engine/world_collision_math.js';
@@ -44,6 +45,19 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   renderer.setSize(736,414);
   document.body.appendChild(renderer.domElement);
   const camera=new THREE.PerspectiveCamera(54,736/414,.08,360);
+  window.drawHotelPreview=()=>{
+   const room=Object.create(RoomRenderer.prototype),roomCamera=new THREE.PerspectiveCamera(54,736/414,.08,350);
+   const eye=[0,1.7,-1];roomCamera.position.set(...eye);roomCamera.lookAt(-5,1.7,-1);roomCamera.updateMatrixWorld(true);
+   Object.assign(room,{renderer,camera:roomCamera,scene:new THREE.Scene(),xrMode:{active:false},curtainControl:{progress:0}});
+   // The actual hotel render path explicitly disables standard shadows.
+   // Test it even before the first aircraft atlas render has initialized its depth texture.
+   room.setWindowWorld(view,(now,observer,dt)=>view.updateSky(now,observer,false));
+   room.drawWindowWorld(eye,false,performance.now());
+   check(room.windowStats.status==='live','Hotel window: '+JSON.stringify(room.windowStats));
+   check(room.windowStats.opaque>0&&room.worldWindow.visible,'hotel render target is not visible');
+   check(renderer.getContext().getError()===0,'Hotel preview WebGL error');
+   room.setWindowWorld(null);room.windowTarget.dispose();room.worldWindow.geometry.dispose();room.worldWindow.material.dispose();
+  };
   window.draw=([eye,look])=>{
    const [x,y,z]=eye;
    camera.position.set(x,y,z);camera.lookAt(...look);
@@ -79,6 +93,7 @@ try{
  await page.goto('http://localhost/');
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  const count=await page.evaluate(data=>window.start(data),JSON.parse(fixture.stdout));
+ await page.evaluate(()=>window.drawHotelPreview());
  for(const [name,...args] of [
   ['airport',[8,18,-84],[-19,2,-120]],['helicopter',[4,3.8,-111],[12,1.1,-117]],
   ['plane',[-58,3.4,-130],[-66,1.4,-136]],['base',[23,4,121],[48,2,122]],
@@ -89,8 +104,9 @@ try{
   await page.evaluate(v=>window.draw(v),args);
   if(process.env.FRONTIER_PREVIEWS)await page.screenshot({path:resolve(process.env.FRONTIER_PREVIEWS,name+'.jpg')});
  }
+ await page.evaluate(()=>window.drawHotelPreview());
  await page.evaluate(()=>window.finish());
  assert.deepEqual(errors,[]);
- console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 9 views / both pilots / cleanup');
+ console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 9 views / hotel window before and after the atlas / both pilots / cleanup');
 }finally{await browser.close();}
 

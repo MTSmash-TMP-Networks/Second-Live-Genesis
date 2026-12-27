@@ -1,0 +1,39 @@
+name: Free World preparation
+on:
+  pull_request:
+    paths:
+      - 'server.py'
+      - 'web/game.js'
+      - 'web/world-preload.js'
+      - 'tests/test_world_preloading.py'
+      - 'tests/test_world_startup.py'
+      - 'scripts/world_preload_smoke.mjs'
+      - '.github/workflows/world-preparation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'server.py'
+      - 'web/game.js'
+      - 'web/world-preload.js'
+      - 'tests/test_world_preloading.py'
+      - 'tests/test_world_startup.py'
+      - 'scripts/world_preload_smoke.mjs'
+      - '.github/workflows/world-preparation.yml'
+permissions:
+  contents: read
+jobs:
+  prepare-and-join:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m unittest discover -s tests -p test_world_preloading.py -v
+      - run: python -m unittest discover -s tests -p test_world_startup.py -v
+      - run: node --check web/game.js && node --check web/world-preload.js
+      - run: node scripts/world_preload_smoke.mjs

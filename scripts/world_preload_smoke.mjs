@@ -6,9 +6,43 @@ const source=name=>{
  throw Error('Missing fixture source '+name);
 };
 const moduleSource=source('world-preload.js');
-const {WorldPreloader,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
+const {WorldPreloader,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation,fetchHotelPreview}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+// Read-only entry preparation: distinguish slow progressing transfers from
+// stalled headers/body, preserve cancel and HTTP authorization errors.
+{
+ const payload={spawn:[0,0,146],terrain:{name:'Gelände'},scenery:[],blocks:[],vehicles:[]};
+ const bytes=new TextEncoder().encode(JSON.stringify(payload)),reports=[];
+ const received=await fetchWorldPreparation({lease:'hall',headers:{'X-Test':'kept'},inactivityMs:100,totalMs:1000,
+  onProgress:p=>reports.push(p),fetcher:async(url,options)=>{
+   assert.equal(url,'/api/free-world/prepare');assert.equal(options.method,'POST');
+   assert.equal(options.cache,'no-store');assert.equal(options.credentials,'same-origin');
+   assert.equal(options.headers['X-Test'],'kept');assert.deepEqual(JSON.parse(options.body),{lease:'hall'});
+   return new Response(new ReadableStream({start(c){
+    let cursor=0;const timer=setInterval(()=>{c.enqueue(bytes.slice(cursor,cursor+1));cursor++;if(cursor===5){clearInterval(timer);c.enqueue(bytes.slice(cursor));c.close();}},32);
+   }}),{headers:{'Content-Encoding':'gzip','Content-Length':'10'}});
+  }});
+ assert.deepEqual(received,payload);assert.ok(reports.length);assert.equal(reports[0].ratio,undefined);
+ const stall=(_url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(abortError()),{once:true}));
+ await assert.rejects(fetchWorldPreparation({fetcher:stall,inactivityMs:20,totalMs:500}),/Server liefert noch keine Weltdaten/);
+ let cancelled=false;
+ await assert.rejects(fetchWorldPreparation({inactivityMs:20,totalMs:500,fetcher:async()=>new Response(new ReadableStream({start(c){c.enqueue(bytes.slice(0,5));},cancel(){cancelled=true;}}))}),/Übertragung der Weltdaten steht still/);
+ assert.equal(cancelled,true);
+ const cancel=new AbortController(),pending=fetchWorldPreparation({fetcher:stall,signal:cancel.signal});cancel.abort();
+ await assert.rejects(pending,e=>e.name==='AbortError');
+ await assert.rejects(fetchWorldPreparation({fetcher:stall,inactivityMs:500,totalMs:20}),/Zeitlimit erreicht/);
+ for(const status of [401,409,503])await assert.rejects(fetchWorldPreparation({fetcher:async()=>new Response(JSON.stringify({error:'Test'}),{status})}),e=>e.status===status&&e.message==='Test');
+ await assert.rejects(fetchWorldPreparation({fetcher:async()=>new Response('<html>proxy error</html>',{status:502})}),e=>e.status===502);
+ await assert.rejects(fetchWorldPreparation({fetcher:async()=>new Response('{}')}),/Ungültige Weltvorbereitung/);
+ const preview={revision:3,terrain:payload.terrain,vehicles:[],npcs:[]};
+ assert.deepEqual(await fetchHotelPreview({revision:2,fetcher:async(url,options)=>{
+  assert.equal(url,'/api/hotel/preview');assert.equal(options.priority,'low');assert.deepEqual(JSON.parse(options.body),{revision:2});
+  return new Response(JSON.stringify(preview));
+ }}),preview);
+ await assert.rejects(fetchHotelPreview({fetcher:stall,inactivityMs:20,totalMs:500}),/Server liefert noch keine Weltdaten/);
+}
 
 const snapshot={spawn:[0,0,146],serviceStation:{origin:[12,0,135],parts:[{bounds:[[10,0,130],[14,6,16]]}]},hospital:{origin:[100,0,0],parts:[]},
  towTruck:{position:[14,0,138]},ambulance:{position:[100,0,0]},villageRoads:[{}],trafficSignals:[{arms:[{position:[0,0,125]}]}],

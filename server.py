@@ -599,14 +599,33 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             self.send_header("Content-Length", str(len(body)))
             self.headers_common(cache_control)
             if getattr(self,"session_cookie",None): self.send_header("Set-Cookie",self.session_cookie)
-            self.end_headers()
-            self.wfile.write(body)
+            path = urlsplit(self.path).path
+            preparation = path in ("/api/free-world/prepare", "/api/hotel/preview")
+            result = "failed"
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+                result = "sent"
+            except (ConnectionError, TimeoutError):
+                # The response has already started. Do not send a second
+                # status (503) or treat a cancelled browser as a disk error.
+                self.close_connection = True
+                result = "disconnected"
+            finally:
+                if preparation:
+                    started = getattr(self, "_prepare_started", None)
+                    elapsed = round((time.monotonic() - started) * 1000, 1) if started is not None else None
+                    # Repeated successful incremental previews need no extra log.
+                    if path == "/api/free-world/prepare" or result != "sent" or status != 200 or getattr(self, "_initial_preview", False) or (elapsed or 0) >= 1000:
+                        print("SL-PREPARE " + json.dumps({"route": path, "status": status, "result": result,
+                            "wire_bytes": len(body), "encoding": content_encoding or "identity",
+                            "elapsed_ms": elapsed}, separators=(",", ":")), flush=True)
 
         def send_json(self, status, value):
             body = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode("utf-8")
             # Compress the large, frequent world snapshots, not account/session
             # responses or initial lease-bearing entries. Never change JSON fields.
-            eligible = (status == 200 and urlsplit(self.path).path in ("/api/free-world", "/api/hotel/preview")
+            eligible = (status == 200 and urlsplit(self.path).path in ("/api/free-world", "/api/hotel/preview", "/api/free-world/prepare")
                         and isinstance(value, dict) and "lease" not in value and "revision" in value and len(body) >= 2048)
             if eligible:
                 encodings = {}
@@ -1241,6 +1260,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     raise CaptureError('Unbekannte Kontoaktion',400)
                 self.capture_reply(account_action);return
             if path == '/api/free-world/prepare':
+                self._prepare_started = time.monotonic()
                 if not accounts or not lobby or not free_world:
                     self.send_json(404, {'error': 'Gemeinsame Welt nicht verfuegbar'});return
                 if not self.require_game():return
@@ -1251,6 +1271,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         return {**free_world.window_snapshot(-1), 'spawn': list(FREE_LAYOUT['spawn']), 'yaw': 0.}
                 self.capture_reply(prepare_world);return
             if path=="/api/hotel/preview":
+                self._prepare_started = time.monotonic()
                 if not accounts or not lobby or not free_world:
                     self.send_json(404,{'error':'Gemeinsame Welt nicht verfuegbar'});return
                 if not self.require_game():return
@@ -1258,6 +1279,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     player=self.player();data=self.read_capture_body()
                     revision=data.get('revision',-1)
                     if type(revision) is not int or revision < -1:raise CaptureError('Ungueltige Weltrevision',400)
+                    self._initial_preview = revision == -1
                     with world_transition:
                         with lobby.lock:
                             lobby.prune(lobby.clock());hall=set(lobby.players)

@@ -2,7 +2,7 @@ import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LA
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
-import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed } from './world-preload.js';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -775,12 +775,8 @@ async function pollRoomWindow(){
  if(now-roomWindowAt<2000)return;
  const epoch=roomViewEpoch,profile=accountProfile,controller=new AbortController();
  roomWindowPending=controller;roomWindowAt=now;
- const timer=setTimeout(()=>controller.abort(),15000);
  try{
-  const response=await fetch('/api/hotel/preview',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-   priority:'low',headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({revision:roomPreview?.revision??-1})});
-  if(!response.ok)throw Error('Vorschau HTTP '+response.status);
-  const data=await response.json();
+  const data=await fetchHotelPreview({revision:roomPreview?.revision??-1,headers:freeTextureHeaders(),signal:controller.signal});
   await renderer.waitForWorldPreparation(controller.signal);
   if(!currentRoomRequest(epoch,profile))return;
   applyRoomPreview(data);roomWindowError='';
@@ -790,7 +786,7 @@ async function pollRoomWindow(){
    if(roomPreview)roomPreview.revision=-1;
    console.warn('Hotel Free World snapshot:',roomWindowError);
   }
- }finally{clearTimeout(timer);if(roomWindowPending===controller)roomWindowPending=null;}
+ }finally{if(roomWindowPending===controller)roomWindowPending=null;}
 }
 async function pollRoomWorld(){
  if(!inSharedRoom()||roomWorldPending)return;
@@ -1897,18 +1893,8 @@ function applyHitCamera(s,eye,target,now){
  target[2]+=dx*side*.021*amplitude;
  target[1]+=range*.032*amplitude*Math.sin(t*46);
 }
-async function prepareWorldSnapshot(hall,signal){
- const controller=new AbortController(),cancel=()=>controller.abort(),timer=setTimeout(()=>controller.abort(),20000);
- signal?.addEventListener('abort',cancel,{once:true});
- try{
-  checkAbort(signal);
-  const response=await fetch('/api/free-world/prepare',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-   headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify(hall?{lease:hall.lease}:{})});
-  const result=await response.json();if(!response.ok){const e=Error(result.error||'Weltvorbereitung nicht erreichbar');e.status=response.status;throw e;}
-  if(!Array.isArray(result.spawn)||result.spawn.length!==3||!result.spawn.every(Number.isFinite)||!result.terrain||!Array.isArray(result.scenery)||!Array.isArray(result.blocks)||!Array.isArray(result.vehicles))throw Error('Ungültige Weltvorbereitung');
-  return result;
- }catch(e){if(signal?.aborted)throw abortError();if(e.name==='AbortError')throw Error('Weltvorbereitung antwortet nicht. Bitte erneut versuchen.');throw e;}
- finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
+async function prepareWorldSnapshot(hall,signal,onProgress){
+ return fetchWorldPreparation({lease:hall?.lease,headers:freeTextureHeaders(),signal,onProgress});
 }
 async function preloadWorldInHotel(){
  if(!inSharedRoom()||studioOpen||worldBackgroundRequest||!backgroundAllowed()||performance.now()-worldBackgroundAt<30000)return;
@@ -1946,7 +1932,7 @@ function prepareWorldView(snapshot,needs){
  freeView.sync([...(snapshot.peers||[]).filter(p=>!p.vehicle),...(snapshot.npcs||[]),...(snapshot.corpses||[])]);freeView.syncClock(snapshot.dayPhase,now,snapshot.weatherTime);
 }
 async function prepareFreeWorld(hall){
- await worldPreloader.stopBackground();worldBackgroundRequest?.abort();
+ worldBackgroundRequest?.abort();await worldPreloader.stopBackground();
  const profile=accountProfile;
  while(true){
   const controller=new AbortController();worldPreparation={hall,profile,controller,phase:'download'};
@@ -1954,7 +1940,7 @@ async function prepareFreeWorld(hall){
   try{
    worldLoading.update({phase:'Startbereich wird ermittelt',detail:'Die Hotelsitzung bleibt verbunden.'});
    await nextPaint(controller.signal);
-   const snapshot=await prepareWorldSnapshot(hall,controller.signal);
+   const snapshot=await prepareWorldSnapshot(hall,controller.signal,p=>worldLoading.update(p));
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
    const selection=foregroundPreloadOptions(mobile,navigator,modelTextureStats().enabled);
    const needs=worldAssetNeeds(snapshot,selection),fullWorld=needs.fullWorld;

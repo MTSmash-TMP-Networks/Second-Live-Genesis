@@ -107,6 +107,65 @@ function activityWatch(signal,milliseconds,label){
  signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();else touch();
  return {signal:controller.signal,touch,stop(){clearTimeout(timer);signal?.removeEventListener('abort',cancel);},error(error){return timedOut&&!signal?.aborted?Error(label+': Kein Ladefortschritt. Bitte erneut versuchen.'):error;}};
 }
+// The snapshot is JSON, not an asset or a world entry. Bound idle time and
+// overall time separately so a healthy but slow transfer can complete.
+async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fetcher=(...args)=>fetch(...args),inactivityMs=45000,totalMs=120000,priority='high'}={}){
+ const label=path==='/api/hotel/preview'?'Fenstervorschau':'Weltvorbereitung';
+ checkAbort(signal);
+ const overall=new AbortController(),cancel=()=>overall.abort();
+ let totalExpired=false,reader=null,receiving=false,complete=false;
+ const deadline=setTimeout(()=>{totalExpired=true;overall.abort();},totalMs);
+ signal?.addEventListener('abort',cancel,{once:true});
+ const watch=activityWatch(overall.signal,inactivityMs,label);
+ const stopReader=()=>{reader?.cancel().catch(()=>{});};
+ try{
+  const response=await fetcher(path,{method:'POST',credentials:'same-origin',cache:'no-store',signal:watch.signal,priority,
+   headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(data)});
+  checkAbort(watch.signal);watch.touch();receiving=true;
+  let result;
+  if(response.body?.getReader){
+   reader=response.body.getReader();watch.signal.addEventListener('abort',stopReader,{once:true});
+   const decoder=new TextDecoder();let text='',loaded=0,lastReport=-Infinity;
+   while(true){
+    checkAbort(watch.signal);
+    const {done,value}=await reader.read();
+    checkAbort(watch.signal);
+    if(done){complete=true;break;}
+    if(!value.byteLength)continue;
+    watch.touch();loaded+=value.byteLength;text+=decoder.decode(value,{stream:true});
+    const now=performance.now();
+    // Content-Length is the compressed size; decoded bytes cannot give a
+    // valid percentage. Limit DOM updates to four per second.
+    if(response.ok&&now-lastReport>=250){lastReport=now;onProgress({phase:'Weltdaten werden übertragen',detail:formatBytes(loaded)+' empfangen · Hotelsitzung bleibt verbunden.'});}
+   }
+   text+=decoder.decode();
+   try{result=JSON.parse(text);}catch(error){if(response.ok)throw error;}
+  }else{
+   try{result=await response.json();}catch(error){if(response.ok)throw error;}
+   checkAbort(watch.signal);
+  }
+  if(!response.ok){const e=Error(result?.error||label+' nicht erreichbar (HTTP '+response.status+')');e.status=response.status;throw e;}
+  return result;
+ }catch(error){
+  if(signal?.aborted)throw abortError();
+  if(totalExpired)throw Error(label+': Zeitlimit erreicht. Bitte erneut versuchen.');
+  const mapped=watch.error(error);
+  if(mapped!==error)throw Error(receiving?'Übertragung der Weltdaten steht still. Bitte erneut versuchen.':'Der Server liefert noch keine Weltdaten. Bitte erneut versuchen.');
+  throw error;
+ }finally{
+  clearTimeout(deadline);signal?.removeEventListener('abort',cancel);watch.stop();
+  watch.signal.removeEventListener('abort',stopReader);
+  if(!complete)stopReader();reader?.releaseLock();
+ }
+}
+export async function fetchWorldPreparation({lease,...options}={}){
+ const result=await fetchWorldJSON('/api/free-world/prepare',lease===undefined?{}:{lease},options);
+ if(!finitePosition(result?.spawn)||!result.terrain||!Array.isArray(result.scenery)||!Array.isArray(result.blocks)||!Array.isArray(result.vehicles))throw Error('Ungültige Weltvorbereitung');
+ return result;
+}
+export function fetchHotelPreview({revision=-1,...options}={}){
+ return fetchWorldJSON('/api/hotel/preview',{revision},{priority:'low',...options});
+}
 export class WorldPreloader{
  constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false}={}){this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
  async plan(snapshot,{signal,fullWorld=false,publicRadius}={}){
