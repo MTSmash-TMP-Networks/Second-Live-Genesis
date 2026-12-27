@@ -14,10 +14,10 @@ function rendererFixture(){
  for(const [id,spec] of Object.entries(EXTRA_WEAPONS))r.weaponModels[id]=spec.family==='automatic'?r.buildM16():r.buildPistol();
  r.weaponRoot=new THREE.Group();r.weaponRoot.add(...Object.values(r.weaponModels));r.propPaths={};return r;
 }
-let missing=null;const nativeFetch=globalThis.fetch;
+let missing=null,transient=null;const nativeFetch=globalThis.fetch;
 globalThis.fetch=async (url)=>{
  if(String(url).startsWith("blob:"))return nativeFetch(url);
- const name=url.split('/').pop().split('?')[0];if(name===missing)return new Response('',{status:404});
+ const name=url.split('/').pop().split('?')[0];if(name===missing)return new Response('',{status:404});if(name===transient){transient=null;return new Response('',{status:503});}
  return new Response(readFileSync(dir+'/'+name));
 };
 const r=rendererFixture(),fallback={...r.weaponModels};
@@ -51,6 +51,15 @@ clearRoomAvatarProps(avatar);
 assert.equal(avatar.userData.roomAvatarProps.size,0);
 missing='ak47.glb';const partial=rendererFixture(),old=partial.weaponModels.ak47;
 await partial.loadWeaponPack();
-assert.equal(partial.weaponModels.ak47,old);
+assert.notEqual(partial.weaponModels.ak47,old);
+assert.ok(partial.weaponModels.ak47.userData.originalWeaponUnavailable);
+assert.equal(partial.weaponModels.ak47.children.length,0);
+assert.equal(updateRoomAvatarProp(avatar,partial.weaponModels,'ak47'),null);
 assert.equal(Object.keys(partial.propPaths).length,3);
 console.log('Missing optional model does not block the rest of the pack');
+
+missing=null;transient='g36.glb';const retry=rendererFixture();
+await retry.loadWeaponPack();
+assert.equal(Object.keys(retry.propPaths).length,4);
+assert.ok(!retry.weaponModels.g36.userData.originalWeaponUnavailable);
+console.log('Transient 503 retries original, unavailable GLB never renders as another weapon');
