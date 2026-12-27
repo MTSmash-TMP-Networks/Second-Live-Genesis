@@ -17,7 +17,8 @@ API='https://3d-api.freegameui.net/v1/assets/model/'
 PAGE='https://3d.freegameui.net/en/models/'
 MODELS={'house-a':'house-suburban-a-kit','house-b':'house-tokyo-box-b-kit',
         'shop-a':'tokyo-convenience-store-kit'}
-RAW_LIMIT=80*1024*1024
+# Current publisher GLBs include models up to 121.2 MiB before optimization.
+RAW_LIMIT=128*1024*1024
 Image.MAX_IMAGE_PIXELS=4096*4096
 
 def permitted(url):
@@ -162,6 +163,22 @@ def self_test():
         assert im.size==(32,16) and im.getpixel((0,0))[3]==128
     assert validate(cooked)==1
     assert not permitted('https://freegameui.net.example.org/model.glb')
+    # Publisher metadata observed during a fresh Debian 13 install.
+    # Only the incoming GLB limit increases; cooked models still use LIMIT.
+    reported_sizes={'house-a':107884844,'house-b':74992716,'shop-a':127085632}
+    for key,reported_size in reported_sizes.items():
+        slug=MODELS[key]
+        row={'filename':slug+'.glb','downloadable':True,'size':reported_size,
+             'sha256':'a'*64,'download_url':API+'fixture'}
+        detail={'data':{'files':[row]}}
+        assert file_record(detail,slug)==(reported_size,'a'*64,API+'fixture')
+        for invalid_size in (RAW_LIMIT+1,31,str(reported_size),True):
+            row['size']=invalid_size
+            try:file_record(detail,slug)
+            except ValueError:pass
+            else:raise AssertionError('Invalid source size accepted: '+repr(invalid_size))
+        row['size']=RAW_LIMIT
+        assert file_record(detail,slug)[0]==RAW_LIMIT
     slug=MODELS['house-a'];row={'filename':slug+'.glb','downloadable':True,'size':len(raw),
         'sha256':hashlib.sha256(raw).hexdigest(),'download_url':API+'fixture'}
     detail=json.dumps({'data':{'files':[row]}}).encode()
