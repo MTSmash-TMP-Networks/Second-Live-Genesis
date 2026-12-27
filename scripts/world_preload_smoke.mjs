@@ -203,7 +203,9 @@ if(oldRAF)globalThis.requestAnimationFrame=oldRAF;else delete globalThis.request
 // if a cancelled transition mutates authority, or an uncertain join retries.
 const game=source('game.js');
 const between=(text,start,end)=>{const a=text.indexOf(start),b=text.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return text.slice(a,b);};
-const prepareSource=between(source('engine/free_world.js'),' async prepareSpawn(',' async prepareResidentGraphics(').trim().replace(/^async prepareSpawn\(/,'async function prepareSpawn(');
+const avatarStatusSource=between(source('engine/free_world.js'),'export function foregroundAvatarStatus(','export function worldRenderFar(').replace(/^export /,'');
+const prepareBody=between(source('engine/free_world.js'),' async prepareSpawn(',' async prepareResidentGraphics(').trim().replace(/^async prepareSpawn\(/,'async function prepareSpawn(');
+const prepareSource='(()=>{'+avatarStatusSource+';return ('+prepareBody+');})()';
 {
  // Bring the nearest seated actors into the shader pass before driving.
  // A distant car must not lengthen the join, and Cancel must still work.
@@ -261,6 +263,19 @@ const prepareSource=between(source('engine/free_world.js'),' async prepareSpawn(
  await pending;
  assert.deepEqual(loads,vehicles.map(row=>[row.kind,1,true]),'All current vehicles use the serialized preparation path');
  assert.deepEqual(actors,[-1,-2,-3],'Resident NPCs are promoted while a distant player stays streamed');
+ // A failed original NPC download with a visible fallback is not the same
+ // as a failed building/vehicle. World entry must remain safe and usable.
+ const failed=peers.get(-1);failed.g.userData={realisticStatus:'fallback',realisticError:'The operation was aborted.',body:{visible:true}};
+ await prepare.call(view,{position,needs});
+ assert.equal(failed.g.userData.realisticStatus,'fallback');
+ assert.deepEqual(actors,[-1,-2,-3],'No retry storm during foreground loading');
+ // A pending download may continue after the bounded readiness grace.
+ failed.g.userData.realisticStatus='loading';
+ let clock=0;
+ const fastPrepare=new Function('freeBounds','performance','return ('+prepareSource+');')(b=>({p:b.position,s:[1,1,1]}),{now(){clock+=13000;return clock;}});
+ await fastPrepare.call(view,{position,needs});
+ assert.equal(failed.g.userData.realisticStatus,'loading');
+
  view.village.modelStatus.construction='error';view.village.modelErrors.construction='Construction unavailable';
  await assert.rejects(prepare.call(view,{position,needs}),/Construction unavailable/);
 }
