@@ -169,3 +169,48 @@ export function snowSurface(material,cover,kind='ground'){
  };
  material.customProgramCacheKey=()=>key+'-snow-'+kind;
 }
+
+// A small, terrain-following additive light footprint. All distant sources
+// share ONE draw call; no extra Three.js lights, shadow maps or per-source
+// textures. Depth testing keeps the glow behind opaque walls and vehicles.
+export class GroundLightBatch{
+ constructor(root,capacity){
+  this.capacity=capacity;this.count=0;this.side=7;const n=this.side,vertices=n*n;
+  this.geometry=new THREE.BufferGeometry();
+  this.positions=new Float32Array(capacity*vertices*3);this.colors=new Float32Array(capacity*vertices*4);
+  this.geometry.setAttribute('position',new THREE.BufferAttribute(this.positions,3).setUsage(THREE.DynamicDrawUsage));
+  this.geometry.setAttribute('color',new THREE.BufferAttribute(this.colors,4).setUsage(THREE.DynamicDrawUsage));
+  const indices=[];
+  for(let k=0;k<capacity;k++)for(let j=0;j<n-1;j++)for(let i=0;i<n-1;i++){
+   const a=k*vertices+j*n+i;indices.push(a,a+n,a+1,a+1,a+n,a+n+1);
+  }
+  this.geometry.setIndex(indices);this.geometry.setDrawRange(0,0);
+  this.material=new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:0,depthWrite:false,blending:THREE.AdditiveBlending,toneMapped:false,side:THREE.DoubleSide});
+  // Attenuate alpha, not the emitted colour, in atmospheric fog.
+  this.material.onBeforeCompile=shader=>{shader.fragmentShader=shader.fragmentShader.replace('#include <fog_fragment>',
+   '#ifdef USE_FOG\n#ifdef FOG_EXP2\nfloat lightFog = 1.0-exp(-fogDensity*fogDensity*vFogDepth*vFogDepth);\n#else\nfloat lightFog = smoothstep(fogNear,fogFar,vFogDepth);\n#endif\ngl_FragColor.a *= 1.0-lightFog;\n#endif');};
+  this.mesh=new THREE.Mesh(this.geometry,this.material);this.mesh.name='Batched distant ground light';this.mesh.frustumCulled=false;this.mesh.visible=false;
+  this.mesh.userData.noImpact=true;this.mesh.renderOrder=3;root.add(this.mesh);
+ }
+ begin(){this.count=0;}
+ add(x,z,yaw,width,length,colour,strength,height){
+  if(this.count>=this.capacity||strength<=0)return;
+  const n=this.side,vertices=n*n,c=Math.cos(yaw),s=Math.sin(yaw);
+  for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+   const u=2*i/(n-1)-1,v=2*j/(n-1)-1,k=this.count*vertices+j*n+i;
+   const px=x+c*u*width+s*v*length,pz=z-s*u*width+c*v*length;
+   const h=height(px,pz);
+   const alpha=Math.max(0,1-u*u-v*v)**2*strength;
+   this.positions[3*k]=px;this.positions[3*k+1]=Number.isFinite(h)?h:0;this.positions[3*k+2]=pz;
+   this.colors[4*k]=colour.r;this.colors[4*k+1]=colour.g;this.colors[4*k+2]=colour.b;this.colors[4*k+3]=Number.isFinite(h)?alpha:0;
+  }
+  this.count++;
+ }
+ end(){
+  this.geometry.setDrawRange(0,this.count*(this.side-1)**2*6);
+  this.geometry.attributes.position.needsUpdate=this.geometry.attributes.color.needsUpdate=true;
+  this.mesh.visible=this.count>0&&this.material.opacity>.005;
+ }
+ setLevel(level){this.material.opacity=Math.max(0,Math.min(1,level));this.mesh.visible=this.count>0&&level>.005;}
+ dispose(){this.mesh.removeFromParent();this.geometry.dispose();this.material.dispose();}
+}

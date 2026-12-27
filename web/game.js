@@ -765,6 +765,7 @@ function applyRoomPreview(result){
  if(!freeView.terrain)throw Error('Ungültiges Weltgelände');
  freeView.traffic.sync(result.vehicles||[],[],result.trafficTime,now);
  freeView.traffic.signals.sync(result.trafficSignals||[]);
+ freeView.village.roads.setStreetObjects(result.streetObjects||[]);
  freeView.village.roads.setDamage(result.streetFurniture||{});
  freeView.traffic.service.sync(s.station,result.towTruck,result.trafficTime,now);
  freeView.traffic.syncParking(s.station?.taxiParking||null);
@@ -1723,7 +1724,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(result.constructionWork||result.scenery)freeView.syncConstructionWork(result.constructionWork);
  if(result.streetFurniture)s.streetDamage=result.streetFurniture;
  freeView.village.roads.setDamage(s.streetDamage||{});
- if(Array.isArray(result.streetObjects))s.streetObjects=result.streetObjects;
+ if(Array.isArray(result.streetObjects)){s.streetObjects=result.streetObjects;freeView.village.roads.setStreetObjects(s.streetObjects);}
  if(freeView.syncBuildingRuins?.(result.buildingRuins,result.trafficTime,result.buildingScars,result.houseFires)){
   s.buildingRuins=result.buildingRuins;s.buildingScars=result.buildingScars||[];
  }
@@ -1942,7 +1943,7 @@ function prepareWorldView(snapshot,needs){
  freeView.policeStation?.syncLocks(snapshot.cellLocks);
  freeView.roadWorks?.sync(snapshot.maintenance,freeView.blastSerial);
  const now=performance.now();
- freeView.traffic.sync(snapshot.vehicles||[],[],snapshot.trafficTime,now);freeView.traffic.signals.sync(snapshot.trafficSignals||[]);freeView.village.roads.setDamage(snapshot.streetFurniture||{});
+ freeView.traffic.sync(snapshot.vehicles||[],[],snapshot.trafficTime,now);freeView.traffic.signals.sync(snapshot.trafficSignals||[]);freeView.village.roads.setStreetObjects(snapshot.streetObjects||[]);freeView.village.roads.setDamage(snapshot.streetFurniture||{});
  if(needs.service.some(k=>['fuel','workshop','tow-truck'].includes(k))||freeView.traffic.service.station)freeView.traffic.service.sync(snapshot.serviceStation,snapshot.towTruck,snapshot.trafficTime,now);
  freeView.traffic.syncParking(snapshot.serviceStation?.taxiParking||null);
  if(needs.service.some(k=>['hospital','ambulance'].includes(k))||freeView.traffic.medical.station)freeView.traffic.medical.sync(snapshot.hospital,snapshot.ambulance,snapshot.trafficTime,now);

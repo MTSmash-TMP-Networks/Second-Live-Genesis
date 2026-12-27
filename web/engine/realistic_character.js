@@ -55,7 +55,7 @@ function requestModel(entry,u){
  if(cache.has(entry.file)){const bytes=cache.get(entry.file);cache.delete(entry.file);cache.set(entry.file,bytes);return Promise.resolve(bytes);}
  let job=pending.get(entry.file);
  if(!job){
-  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set(),timeout:entry.customNpc&&entry.size<4*1024*1024?20000:60000};
+  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set(),timeout:entry.customNpc&&entry.size<4*1024*1024?45000:90000};
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject;});
   pending.set(entry.file,job);queue.push(job);
  }
@@ -429,7 +429,7 @@ export function prepareRealistic(root,a,options,studio=false){
    releaseVillageTemplate(template);
    if(!u.disposed&&look.model.customNpc&&!u.originalOnly&&!u.npcAddon){u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC incompatible, using Rocketbox:',u.customNpcError);return load(true);}
    if(!u.disposed){
-    u.realisticStatus='fallback';u.realisticError=String(e?.message||e).slice(0,280);
+    u.realisticStatus='fallback';u.realisticError=e?.name==='AbortError'?'Download-Zeitlimit erreicht; Modell wird im Spiel erneut versucht':String(e?.message||e).slice(0,280);
     u.realisticFailures=(u.realisticFailures||0)+1;
     u.realisticRetryAt=performance.now()+Math.min(60000,5000*2**Math.min(4,u.realisticFailures-1));
     u.body.visible=!u.originalOnly&&!studio;console.warn('Second Live Avatar:',look.model.file,u.realisticError);

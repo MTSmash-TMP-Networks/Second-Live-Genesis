@@ -1,0 +1,41 @@
+import * as THREE from 'three';
+import {GroundLightBatch} from '../web/engine/street_finish.js';
+import {VillageRoads} from '../web/engine/village_landscape.js';
+import {windowRoom,windowLightLevel} from '../web/engine/village.js';
+import {foregroundAvatarStatus} from '../web/engine/free_world.js';
+export function run(){
+ const assert=(ok,message)=>{if(!ok)throw Error(message);};
+ const root=new THREE.Group(),scene=new THREE.Scene();scene.add(root);
+ const ground=new THREE.Mesh(new THREE.PlaneGeometry(30,30),new THREE.MeshBasicMaterial({color:0x101010}));
+ ground.rotation.x=-Math.PI/2;scene.add(ground);
+ const camera=new THREE.OrthographicCamera(-8,8,8,-8,.1,30);camera.position.set(0,10,0);camera.up.set(0,0,-1);camera.lookAt(0,0,0);
+ const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});renderer.setSize(128,128);document.body.appendChild(renderer.domElement);
+ const batch=new GroundLightBatch(root,2);
+ batch.begin();batch.add(0,0,0,4,4,new THREE.Color(0xffdfac),.5,()=>.14);batch.end();
+ const read=()=>{renderer.render(scene,camera);const gl=renderer.getContext(),pixel=new Uint8Array(4);gl.readPixels(64,64,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);assert(gl.getError()===0,'WebGL error');return pixel[0];};
+ const day=read();batch.setLevel(1);const night=read();
+ assert(night>day+25,'Distant glow does not illuminate ground');
+ scene.fog=new THREE.Fog(0x000000,1,3);const fogNight=read();batch.setLevel(0);const fogDay=read();assert(Math.abs(fogNight-fogDay)<4,'Glow does not fade in distance fog');scene.fog=null;
+ assert(batch.geometry.drawRange.count===216,'Expected single batched footprint');batch.dispose();
+ const roads=new VillageRoads(new THREE.Group(),(root,p,s,m)=>{const o=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),m);o.position.set(...p);o.scale.set(...s);root.add(o);return o;},{stableLighting:true});
+ // Authoritative fixture rows, no dependence on client-side site placement.
+ roads.setStreetObjects(Array.from({length:20},(_,i)=>({id:'lamp:road:test:'+i,asset:'street-lamp',position:[i*8,0,0],yaw:0})));
+ roads.setNight(1,{x:0,z:0},8);
+ assert(roads.lampSites.length===20&&roads.glows.count===20,'All streetlights must retain a visible glow');
+ assert(roads.lightPool.length===8&&roads.lightPool.every(l=>!l.castShadow),'Dynamic light budget increased');
+ const damaged='lamp:road:test:0';roads.setDamage({[damaged]:0});assert(roads.glows.count===19,'Destroyed lamp still glowing');
+ roads.setDamage({});assert(roads.glows.count===20,'Repaired lamp must glow again');roads.setNight(0,{x:50,z:0},8);assert(!roads.glows.mesh.visible&&roads.lightPool.every(l=>l.intensity===0),'Daylight must turn street lighting off');
+ roads.clear();renderer.dispose();
+ const pane={index:4,face:2,bounds:[[0,1,1],[.1,1,1]]},room={index:2,floor:0,zones:[[.25,0,3,4]],lamp:[1,2.4,2]};
+ const row={kind:'house',hp:100,rooms:[room,{...room,index:3,floor:3}],roomLights:{2:true}};
+ assert(windowRoom(row,pane)===room,'Window assigned to wrong floor');
+ assert(windowLightLevel(row,pane,1)===1,'Switched-on room should glow at night');
+ assert(windowLightLevel(row,pane,0)===0,'Daytime glass changed');
+ assert(windowLightLevel({...row,roomLights:{3:true}},pane,1)===0,'Wrong room lit through wall');
+ assert(windowLightLevel({...row,damage:{4:4}},pane,1)===0,'Broken pane still glowing');
+ assert(windowLightLevel({kind:'shop',fit:{interiorLights:[[0,2,0]]}},null,1)===1,'Shop not glowing at distance');
+ assert(foregroundAvatarStatus({g:{userData:{realisticStatus:'fallback',body:{visible:true}}}})==='ready-deferred','Aborted NPC must not block Free World');
+ assert(foregroundAvatarStatus({g:{userData:{realisticStatus:'loading'}}})==='loading','Pending avatar incorrectly marked ready');
+ return {day,night,fogNight,fogDay,lampBudget:8,extraGlowCount:20};
+}
+window.runNightLighting=run;

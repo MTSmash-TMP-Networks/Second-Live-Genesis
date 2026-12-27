@@ -34,4 +34,20 @@ try{
  assert.ok(result.triangles>=23999);assert.ok(result.visible>0&&result.fallback>0);
  assert.equal(result.error,0);assert.deepEqual(errors,[]);
  console.log('Real WebGL NPC rendering, texture decode, gait, visible load/failure and original model:',result,status);
+ // Reproduce a dropped NPC transfer during initial world preparation.
+ // The existing body must remain visible and the exact licensed GLB must
+ // be retryable without a page reload or replacing the actor identity.
+ const flaky=await browser.newPage({viewport:{width:480,height:480}}),pattern='**/npc-26-*.glb*';
+ await flaky.route(pattern,route=>route.abort('failed'));
+ await flaky.goto('http://127.0.0.1:'+server.address().port+'/index.html');
+ await flaky.waitForFunction(()=>window.npcStatus?.()[0].status==='fallback',{},{timeout:20000});
+ assert.ok((await flaky.evaluate(()=>window.npcStatus()))[0].visible>0,'Aborted NPC became invisible');
+ await flaky.unroute(pattern);
+ // The original failed job has been removed from the queue by this point.
+ await flaky.evaluate(()=>window.retryAddon());
+ await flaky.waitForFunction(()=>window.npcStatus()[0].status==='ready',{},{timeout:20000});
+ assert.equal((await flaky.evaluate(()=>window.npcStatus()))[0].source,'licensed-custom');
+ await flaky.close();
+ console.log('Aborted NPC transfer: visible fallback and successful retry of the original model');
+
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

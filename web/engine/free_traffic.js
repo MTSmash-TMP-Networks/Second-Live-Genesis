@@ -1,6 +1,6 @@
 // Server-owned traffic presentation. Cars remain playable without optional GLBs.
 import * as THREE from 'three';
-import {streetReflection,noiseField} from './street_finish.js';
+import {streetReflection,noiseField,GroundLightBatch} from './street_finish.js';
 import {finishVehicleMaterial,vehicleLampRole,taxiLabelMaterial,taxiRoofSign} from './vehicle_finish.js';
 import {createFireEngine,updateFireEngine} from './fire_engine.js';
 import {createRepairTruck,updateRepairTruck} from './repair_truck.js';
@@ -2987,6 +2987,7 @@ export class TrafficView{
   if(this.fireFX)return;
   this.fireFX=new VehicleFireEffects(this.scene);
   const lightRoot=new THREE.Group();lightRoot.name='Nearest traffic headlights';this.scene.add(lightRoot);
+  this.headlightGlows=new GroundLightBatch(lightRoot,64);this.headlightColour=new THREE.Color(0xffedce);
   this.headlights={root:lightRoot,lights:[-1,1].map(()=>{
    const l=new THREE.SpotLight(0xfff0da,0,58,.345,.62,1.55);l.castShadow=false;l.visible=this.streaming;lightRoot.add(l,l.target);return l;
   })};
@@ -3461,10 +3462,11 @@ export class TrafficView{
    const car=serviceCar?.truck||nearest?.root,row=serviceCar?.row||nearest?.row;
    const on=!!car&&car.visible&&!!row&&(row.hp??100)>0&&!row.towed&&!excavatorRow(row)&&night>.10&&
     (!this.originalOnly||!!(serviceCar?.vehicleModel||nearest?.model.nativeLights))&&
-    (row.id===own||Math.hypot(car.position.x-player.x,car.position.z-player.z)<45);
+    (row.id===own||Math.hypot(car.position.x-player.x,car.position.z-player.z)<100);
    // A softer falloff keeps wet road markings legible at 20–40 m
    // without washing out nearby objects or the illuminated bumper.
-   const intensity=on?1400*bounded((night-.10)/.75,0,1):0;
+   const rangeFade=on&&row.id!==own?THREE.MathUtils.smoothstep(100-Math.hypot(car.position.x-player.x,car.position.z-player.z),0,40):1;
+   const intensity=on?1400*bounded((night-.10)/.75,0,1)*rangeFade:0;
    if(on)car.updateWorldMatrix(true,false);
    const from=this.headlightFrom??(this.headlightFrom=new THREE.Vector3()),to=this.headlightTo??(this.headlightTo=new THREE.Vector3());
    const size=on?vehicleSize(row):null;
@@ -3475,6 +3477,28 @@ export class TrafficView{
     l.position.copy(from.set(side*size[0]*.35,y,z).applyMatrix4(car.matrixWorld));
     l.target.position.copy(to.set(side*1.35,.04,z-21).applyMatrix4(car.matrixWorld));
    }
+  }
+  // Every powered car has an inexpensive longer-range wash on the road,
+  // not just the nearest pair of real spotlights. Update at 20 Hz and
+  // keep the existing two-light shader budget.
+  if(this.headlightGlows&&now-(this.glowAt??-Infinity)>=50){
+   this.glowAt=now;const batch=this.headlightGlows,level=THREE.MathUtils.smoothstep(night,.10,.85);
+   batch.begin();
+   if(level>.005){
+    const actors=[...this.cars.values(),...([this.service,this.medical].filter(v=>v.truck&&v.row).map(v=>({root:v.truck,row:v.row,model:v.vehicleModel})))];
+    for(const a of actors){
+     const r=a.row,p=a.root.position,dist=Math.hypot(p.x-player.x,p.z-player.z);
+     if(!a.root.visible||!r||(r.hp??100)<=0||r.towed||excavatorRow(r)||dist>125||!a.model?.root||(!a.model.nativeLights&&this.originalOnly&&!a.model.fireEngine&&!a.model.repairTruck&&!a.model.lighting)||r.condition==='sinking'||r.condition==='submerged')continue;
+     const size=vehicleSize(r),yaw=a.root.rotation.y,reach=size[2]/2+8;
+     const h=terrainHeight(this.terrain,p.x,p.z);
+     if(Math.abs(p.y-h)>2.0)continue;
+     batch.add(p.x-Math.sin(yaw)*reach,p.z-Math.cos(yaw)*reach,yaw,3.8,8.5,this.headlightColour,.40*THREE.MathUtils.smoothstep(125-dist,0,25),(x,z)=>{
+      const h=terrainHeight(this.terrain,x,z);
+      return terrainWater(this.terrain,x,z)>h+.025?NaN:h+.14;
+     });
+    }
+   }
+   batch.setLevel(level);batch.end();
   }
   if(!this.fireFX&&this.aircraftEffects&&[...this.aircraftEffects.values()].some(a=>a.row.condition==='exploded'))this.ensureEffects();
   if(this.fireFX&&now-(this.fireAt??-Infinity)>=33){
@@ -3488,5 +3512,5 @@ export class TrafficView{
   if(ownPose&&ownMotion)ownPose.orbitSpeed=ownMotion.orbitSpeed(ownPose.speed,now);
   return ownPose;
  }
- clear(){this.pedestrianCarBins?.clear();this.pedestrianIndexAt=-Infinity;this.headlightAt=-Infinity;this.fireAt=-Infinity;this.visualApplied=0;this.visualSkipped=0;this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionRegionKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
+ clear(){this.pedestrianCarBins?.clear();this.pedestrianIndexAt=-Infinity;this.headlightAt=-Infinity;this.fireAt=-Infinity;this.glowAt=-Infinity;this.headlightGlows?.dispose();this.headlightGlows=null;this.visualApplied=0;this.visualSkipped=0;this.prediction?.clear();this.workerPhysics?.close();this.workerPhysics=null;this.workerBlocked=false;this.workerPhysicsMs=0;this.workerContactReuses=0;this.predictionRows=null;this.predictionGeometryKey=null;this.predictionRegionKey=null;this.predictionObstacles=null;this.predictionIndexBuilds=0;this.predictionTerrain=null;this.predictionSurfaces=null;this.presentationTime=null;if(this.rankScratch)this.rankScratch.length=0;if(this.orderScratch)this.orderScratch.length=0;this.brakeTrails?.dispose();this.brakeTrails=null;this.service.clear();this.medical.clear();this.signals.clear();this.fireFX?.dispose();this.fireFX=null;if(this.headlights){for(const l of this.headlights.lights)l.dispose?.();this.headlights.root.removeFromParent();this.headlights=null;}this.syncParking(null);for(const a of this.cars.values())this.remove(a);this.cars.clear();this.planAt=-Infinity;this.driverLoadAt=-Infinity;for(const e of this.departed.values())disposeCharacter(e.root);this.departed.clear();}
 }

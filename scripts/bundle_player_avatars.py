@@ -26,6 +26,7 @@ def verify(raw,entry):
     require(tag==b'JSON' and n%4==0 and n<=len(raw)-20,'Invalid GLB JSON chunk')
     d=json.loads(raw[20:20+n])
     meta=d['asset']['extras']
+    require(entry['label']==meta['source_mesh'].split('_')[0].capitalize(),'Avatar label does not match source mesh: '+ident)
     require(meta['original_sha256']==SOURCE_SHA and 'CC-BY-4.0' in meta['license'] and
             meta['source_mesh'].split('_')[0].lower()==ident,'Source attribution mismatch')
     require(len(d['skins'])==len(d['meshes'])==len(d['images'])==1,'Unexpected avatar assembly')

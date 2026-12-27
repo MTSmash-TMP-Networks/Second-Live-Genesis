@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
-import {streetMaterial,roadPaint,snowSurface} from './street_finish.js';
+import {streetMaterial,roadPaint,snowSurface,GroundLightBatch} from './street_finish.js';
 import {foliageCardTexture,foliageCluster,RoadGrade} from './free_nature.js';
 import {streetModel,batchStreetLamps,setStreetLampNight,setStreetLampInstance} from './street_models.js';
+import {terrainHeight,terrainWater} from './free_terrain.js';
 
 function seeded(seed){let s=seed>>>0;return ()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};}
 function hash(s){let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;}
@@ -51,15 +52,16 @@ export class VillageRoads{
   // as position markers; changing intensity/position does not recompile shaders.
   this.lightPool=stableLighting?Array.from({length:8},()=>new THREE.PointLight(0xffe5bd,0,17,2)):[];
   for(const light of this.lightPool)this.root.add(light);
+  this.extraLamps=[];this.extraLampKey='[]';this.lastRoads=[];this.glowColour=new THREE.Color(0xffdfac);
   this.cap=new THREE.CylinderGeometry(.5,.5,1,20);this.dynamic=[];this.grades=[];this.key='';
  }
  clear(){
-  this.grades.length=0;
+  this.glows?.dispose();this.glows=null;this.lampRankAt=-Infinity;this.grades.length=0;
   this.root.traverse(m=>{if(m.isInstancedMesh)m.dispose();});for(const g of this.dynamic)g.dispose();this.dynamic=[];
   for(const light of this.lights)light.dispose?.();this.lights=[];this.lampSites=[];this.lampBatches=[];
   this.lampFallbackRoot.clear();this.lampModelRoot.clear();this.root.clear();
   this.root.add(this.lampFallbackRoot,this.lampModelRoot);this.lampFallbackRoot.visible=true;
-  for(const light of this.lightPool){light.intensity=0;this.root.add(light);}
+  for(const light of this.lightPool){light.intensity=0;light.userData.source=null;this.root.add(light);}
  }
  installLamps(){
   if(!this.lampTemplate||!this.lampSites.length)return;
@@ -73,12 +75,12 @@ export class VillageRoads{
   this.lampBatches=this.lampModelRoot.children.filter(o=>o.isInstancedMesh);
   const anyBroken=this.lampSites.some(site=>this.damage[site.id]===0);
   for(const mesh of this.lampBatches)if(mesh.userData.streetLampFallen)mesh.visible=anyBroken;
-  this.lampFallbackRoot.visible=false;this.lampModelStatus='ready';
+  this.lampFallbackRoot.visible=false;this.lampModelStatus='ready';this.rebuildGlows();
  }
  setDamage(rows){
   const next=Object.fromEntries(Object.entries(rows||{}).filter(([id,hp])=>id.startsWith('lamp:')&&hp===0));
   const key=Object.keys(next).sort().join('|');if(key===this.damageKey)return;
-  const previous=this.damage;this.damage=next;this.damageKey=key;
+  const previous=this.damage;this.damage=next;this.damageKey=key;this.lampRankAt=-Infinity;
   const changed=[];
   for(const site of this.lampSites){
    const broken=this.damage[site.id]===0;
@@ -96,7 +98,26 @@ export class VillageRoads{
   }
   const anyBroken=this.lampSites.some(site=>this.damage[site.id]===0);
   for(const mesh of this.lampBatches)if(mesh.userData.streetLampFallen)mesh.visible=anyBroken;
-  this.setNight(this.night,this.lastLampPlayer,this.lastMaxLights);
+  this.rebuildGlows();this.setNight(this.night,this.lastLampPlayer,this.lastMaxLights);
+ }
+ setStreetObjects(rows){
+  if(!Array.isArray(rows))return;
+  const extra=rows.filter(r=>r.asset==='street-lamp'&&r.id.startsWith('lamp:road:')&&r.position?.length===3&&r.position.every(Number.isFinite)&&Number.isFinite(r.yaw)).map(({id,position,yaw})=>({id,position,yaw}));
+  const key=JSON.stringify(extra);if(key===this.extraLampKey)return;
+  this.extraLampKey=key;this.extraLamps=extra;this.set(this.lastRoads);
+ }
+ rebuildGlows(){
+  if(!this.lampSites.length)return;
+  if(!this.glows)this.glows=new GroundLightBatch(this.root,this.lampSites.length);
+  this.glows.begin();
+  for(const [i,site] of this.lampSites.entries()){
+   if(this.damage[site.id]===0)continue;
+   const p=this.lights[i].position;
+   this.glows.add(p.x,p.z,site.yaw,5.8,6.8,this.glowColour,.43,(x,z)=>{
+    const h=terrainHeight(this.terrain,x,z);return terrainWater(this.terrain,x,z)>h+.025?NaN:h+.14;
+   });
+  }
+  this.glows.end();
  }
  ensureLampModel(){
   if(typeof window==='undefined'||!this.lampSites.length||this.lampTemplate||this.lampLoading||performance.now()<this.lampRetryAt)return;
@@ -112,31 +133,34 @@ export class VillageRoads{
   this.night=Number.isFinite(night)?Math.max(0,Math.min(1,night)):0;
   const t=Math.max(0,Math.min(1,(this.night-.10)/.75)),level=t*t*(3-2*t);
   this.lamp.emissiveIntensity=.12+2.4*level;
+  this.glows?.setLevel(level);
   if(this.lampTemplate)setStreetLampNight(this.lampTemplate,level);else this.ensureLampModel();
-  // With a full pool each lamp has a permanent slot. Ranking every
-  // animation frame allocated arrays even in daylight and moved the lights.
-  if(this.lightPool.length&&this.lights.length<=this.lightPool.length){
-   for(let i=0;i<this.lightPool.length;i++){
-    const slot=this.lightPool[i],source=this.lights[i];
-    if(source)slot.position.copy(source.position);
-    slot.intensity=source&&level>.005&&this.damage[this.lampSites[i].id]!==0?115*level:0;
-   }
-   return;
-  }
-  const intact=this.lights.filter((_,i)=>this.damage[this.lampSites[i]?.id]!==0);
-  // All eight current village lamps remain physically illuminated, even
-  // when viewed from the hotel. Only future larger layouts need selection.
-  const ranked=intact.map(light=>({light,d:player?Math.hypot(light.position.x-player.x,light.position.z-player.z):0})).sort((a,b)=>a.d-b.d);
+  const intact=()=>this.lights.filter((_,i)=>this.damage[this.lampSites[i]?.id]!==0);
+  const distance=light=>player?Math.hypot(light.position.x-player.x,light.position.z-player.z):0;
   if(this.lightPool.length){
-   for(let i=0;i<this.lightPool.length;i++){
-    const slot=this.lightPool[i],source=(intact.length<=this.lightPool.length||i<maxLights)?ranked[i]?.light:null;
+   // Stable assignments avoid swapping two nearby lights every frame. Glow
+   // footprints remain even when a real light loses its budgeted slot.
+   const now=performance.now();
+   if(now-(this.lampRankAt??-Infinity)>=250||!this.lampRankPlayer||!player||Math.hypot(player.x-this.lampRankPlayer.x,player.z-this.lampRankPlayer.z)>5){
+   this.lampRankAt=now;this.lampRankPlayer=player?{x:player.x,z:player.z}:null;
+   const active=new Set(this.lightPool.map(l=>l.userData.source));
+   const ranked=intact().map(light=>({light,d:distance(light)-(active.has(light)?5:0)})).sort((a,b)=>a.d-b.d);
+   const chosen=new Set(ranked.slice(0,Math.min(maxLights,this.lightPool.length)).map(r=>r.light));
+   for(const slot of this.lightPool)if(!chosen.has(slot.userData.source))slot.userData.source=null;
+   for(const source of chosen)if(!this.lightPool.some(l=>l.userData.source===source)){
+    const slot=this.lightPool.find(l=>!l.userData.source);if(slot)slot.userData.source=source;
+   }
+   }
+   for(const slot of this.lightPool){
+    const source=slot.userData.source;
     if(source)slot.position.copy(source.position);
-    slot.intensity=source&&level>.005?115*level:0;
+    slot.intensity=source?105*level*THREE.MathUtils.smoothstep(85-distance(source),0,30):0;
    }
    return;
   }
-  const near=new Set(ranked.slice(0,Math.max(maxLights,8)).map(a=>a.light));
-  for(const light of this.lights){const visible=level>.005&&near.has(light);light.intensity=visible?115*level:0;light.visible=visible;}
+  const ranked=intact().sort((a,b)=>distance(a)-distance(b));
+  const near=new Set(ranked.slice(0,maxLights));
+  for(const light of this.lights){const visible=level>.005&&near.has(light);light.intensity=visible?105*level:0;light.visible=visible;}
  }
  surface(r,y){
   const road=r.kind==='street';
@@ -171,12 +195,13 @@ export class VillageRoads{
  setTerrain(doc){
   this.terrain=doc;
   for(const grade of this.grades)grade.update(doc);
+  this.rebuildGlows();
  }
  cylinder(x,y,z,r,h,mat){
   const o=new THREE.Mesh(this.cap,mat);o.scale.set(2*r,h,2*r);o.position.set(x,y,z);o.castShadow=true;o.receiveShadow=true;this.root.add(o);return o;
  }
  set(roads){
-  const key=JSON.stringify(roads);if(key===this.key)return;this.key=key;this.clear();
+  this.lastRoads=roads;const key=JSON.stringify(roads)+this.extraLampKey;if(key===this.key)return;this.key=key;this.clear();
   const box=(p,s,m,shadow=false)=>{const o=this.box(this.root,p,s,m);o.castShadow=shadow;return o;};
   // A single rigid box would bridge a crater. Merge flexible strips into
   // one mesh per material, keeping the paint and drain covers on the road.
@@ -239,6 +264,17 @@ export class VillageRoads{
     }
    }
   }
+  for(const extra of this.extraLamps){
+   const site={...extra,index:this.lampSites.length};this.lampSites.push(site);
+   const [x,y,z]=site.position,armX=x+Math.sin(site.yaw)*.4,armZ=z+Math.cos(site.yaw)*.4;
+   if(!this.originalOnly){
+    const g=new THREE.Group();g.position.set(x,y,z);g.rotation.y=site.yaw;this.lampFallbackRoot.add(g);site.fallback=g;
+    this.box(g,[0,1.8,0],[.13,3.6,.13],this.metal);
+    this.box(g,[0,3.58,.2],[.13,.09,.55],this.metal);
+    site.bulb=this.box(g,[0,3.51,.4],[.34,.12,.27],this.lamp);
+   }
+   const light=new THREE.PointLight(0xffe5bd,0,17,2);light.position.set(armX,y+3.4,armZ);light.visible=false;light.castShadow=false;this.root.add(light);this.lights.push(light);
+  }
   for(const r of roads.filter(r=>r.kind==='crosswalk')){
    for(let x=r.x-r.w/2+.38;x<r.x+r.w/2-.12;x+=.58)
     strip(lines,x,.0265,r.z,.32,r.d-.25);
@@ -266,7 +302,7 @@ export class VillageRoads{
    mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();parent.add(mesh);
   }
   }
-  this.installLamps();this.setNight(this.night);
+  this.installLamps();this.rebuildGlows();this.setNight(this.night);
  }
 }
 function variedGeometry(g,amount){
