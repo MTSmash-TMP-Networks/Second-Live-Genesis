@@ -16,6 +16,7 @@ import {freeBlocked,freeGround} from './free_world.js';
 import {fitServiceModel,ServiceModelDamage,servicePartReplaced,attachServiceBeacons,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,measureFittedDriver,serviceWheelRig,advanceServiceWheels} from './free_traffic.js';
 import {measureBuildingEnvelope,visibleModelBounds,fitOriginalBuilding,nativeEntranceProfile,mountNativeDoors,poseNativeDoors,nativeApertureRepair,applyNativeAperture,alignFlatbed,nativeDoorLeaves,hospitalModuleDoorRig,prepareModernVillageKit,modernVillageSource,nativeCheckoutProfile,nativeInteriorProfile,nativeWindowProfile,nativeRoomProfile,nativeInteriorObstacles,constructionFrameColliders,constructionCabinProfile,excavatorRig,poseExcavator,excavatorTracks,advanceExcavatorTracks} from './model_fit.js';
 import {createHash} from 'node:crypto';
+import {noodleShopSource,noodleShopObstacles,noodleShopLights} from './noodle_shop.js';
 import {buildHospitalInterior} from './hospital_layout.mjs';
 import {measureHospitalShell,measureHospitalFloorSeals,prepareHospitalStairs,measureHospitalModuleFloor,hospitalModuleColliders} from './hospital_shell.js';
 import {fitOriginalHotelFurniture,findHotelTVScreen} from './room_decor.js';
@@ -148,7 +149,7 @@ let count=0;
 for(const [key,base] of Object.entries(layout.village)){
  const raw=await model('world-models',key);if(!raw)continue;
  const sourceRecord=worldManifest.files.find(r=>r.file===key+'-png.glb');
- const modern=modernVillageSource(sourceRecord);
+ const modern=modernVillageSource(sourceRecord),noodle=key==='shop-b'&&noodleShopSource(sourceRecord);
  prepareModernVillageKit(raw,sourceRecord);
  if(modern)console.log('Prepared modern kit:',key,JSON.stringify(raw.userData.modernApertures));
  const source=geometryList(raw),sourceVisible=visibleCount(raw);
@@ -225,11 +226,11 @@ for(const [key,base] of Object.entries(layout.village)){
   console.log('Original supermarket furniture:',fit.furniture.map(p=>p.asset+'@'+p.center.map(v=>v.toFixed(2)).join(',')).join(' | ')||'no verified placement');
  }
  if(shop){
-  fit.interiorLights=nativeShopLights(sample,s,floor,fit.furniture||[]);
+  fit.interiorLights=noodle?noodleShopLights(sample):nativeShopLights(sample,s,floor,fit.furniture||[]);
   console.log('Original native shop ceiling anchors:',key,JSON.stringify(fit.interiorLights));
   if(key==='shop-a')assert.ok(fit.interiorLights.length>=4,'Supermarket needs four measured ceiling light anchors');
  }
- fit.nativeObstacles=nativeInteriorObstacles(sample,modern);
+ fit.nativeObstacles=noodle?noodleShopObstacles(sample):nativeInteriorObstacles(sample,modern);
  if(fit.nativeObstacles.length)console.log('Original interior collision volumes:',key,fit.nativeObstacles.length);
  const interior=nativeInteriorProfile(sample,modern,floor);
  if(interior){fit.nativeWalk=interior;fit.windows=nativeWindowProfile(sample,modern);fit.rooms=nativeRoomProfile(sample,modern,interior);console.log('Original room lighting:',key,JSON.stringify(fit.rooms.map(({zones,...r})=>({...r,zoneCount:zones.length}))));console.log('Native stair/floor profile:',key,JSON.stringify(interior));console.log('Original independent glazing:',key,JSON.stringify(fit.windows));}

@@ -748,7 +748,8 @@ export class VillageInterior{
   const shop=this.shopLights.map(e=>{
    const [b,s]=e.row.bounds;
    const inside=player.x>=b[0]&&player.x<=b[0]+s[0]&&player.z>=b[2]&&player.z<=b[2]+s[2]&&(!Number.isFinite(player.y)||player.y>=b[1]-.3&&player.y<=b[1]+3.2);
-   return {...e,inside,distance:Math.hypot(e.position.x-player.x,e.position.z-player.z)};
+   const noodle=e.row.modelKey==='shop-b'&&e.row.fit?.nativeObstacles?.some(o=>o.node==='NoodleRearPartition');
+   return {...e,inside,intensity:noodle?(inside?12:5):(inside?30:15),distance:Math.hypot(e.position.x-player.x,e.position.z-player.z)};
   }).filter(e=>e.distance<12&&!occupied).sort((a,b)=>Number(b.inside)-Number(a.inside)||a.distance-b.distance);
   const localShop=shop.find(e=>e.inside)?.row;
   const shopCount=Math.min(maxLights,localShop?4:2);
@@ -761,7 +762,7 @@ export class VillageInterior{
   if(this.lightPool.length){
    for(let i=0;i<this.lightPool.length;i++){
     const slot=this.lightPool[i],entry=i<maxLights&&lights[i]?.distance<100?lights[i]:null,source=entry?.light;
-    if(entry?.shop){slot.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));slot.color.set(0xfff5e5);slot.distance=8.5;slot.intensity=entry.shop.inside?30:15;continue;}
+    if(entry?.shop){slot.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));slot.color.set(0xfff5e5);slot.distance=8.5;slot.intensity=entry.shop.intensity;continue;}
     slot.color.set(0xffe6c2);
     if(source){source.getWorldPosition(this.lightPosition);slot.position.copy(this.root.worldToLocal(this.lightPosition));}
     slot.distance=entry?.room?.radius??8.5;
@@ -772,7 +773,7 @@ export class VillageInterior{
    while(this.shopPool.length<chosen.length){const l=new THREE.PointLight(0xfff5e5,0,8.5,2);l.castShadow=false;this.shopPool.push(l);}
    for(const [i,l] of this.shopPool.entries()){
     const entry=chosen[i];
-    if(entry){if(!l.parent)this.root.add(l);l.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));l.intensity=entry.shop.inside?30:15;}
+    if(entry){if(!l.parent)this.root.add(l);l.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));l.intensity=entry.shop.intensity;}
     else{l.intensity=0;l.removeFromParent();}
    }
    for(let i=0;i<lights.length;i++){

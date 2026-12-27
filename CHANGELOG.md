@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Repair the original noodle-shop exterior without altering its source GLB: remove the two unsupported cable components and add a single static, detailed dining/kitchen batch. Generate collision profiles for the real rear partition, counter, kitchen, vending machine and six stools, shift the existing stools to leave a clear entrance aisle, label the storefront and menu, and align two pooled interior lights with the ceiling fixtures.
+
 - Keep abandoned aircraft in the world: lose lift, continue their motion, explode on impact, retain a charred wreck and respawn on a clear home pad. Share car fire/smoke effects and spatial explosion audio; show an occupied crash before recovering the pilot. Synchronize crash and spawn sequences without adding per-aircraft particle pools.
 
 - Acknowledge the Free World session separately from its full compressed initial snapshot, with bounded startup lease grace and progress-aware transfer. Preserve real-time gameplay deadlines and never retry an uncertain world transition.

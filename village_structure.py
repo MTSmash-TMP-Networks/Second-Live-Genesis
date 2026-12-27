@@ -182,17 +182,22 @@ def load_native_buildings(asset_root):
                     raise ValueError('Invalid native shop ceiling light: '+key)
             obstacles=spec.get('nativeObstacles',[])
             market=group=='village' and record.get('asset_id')=='tokyo-convenience-store-kit'
-            if not isinstance(obstacles,list) or len(obstacles)>160 or (modern_house and len(obstacles)<20) or (market and len(obstacles)!=2):
+            noodle=(group=='village' and key=='shop-b' and record.get('provider')=='Tevy' and
+                    record.get('license')=='CC0-1.0' and record.get('source')=='https://tevy.dev/models/noodle-shop/v1/lod0.glb')
+            noodle_names={'NoodleRearPartition','NoodleCounter','NoodleKitchen','NoodleVending'}|{'NoodleStool'+str(i) for i in range(6)}
+            if not isinstance(obstacles,list) or len(obstacles)>160 or (modern_house and len(obstacles)<20) or (market and len(obstacles)!=2) or (noodle and len(obstacles)!=10):
                 raise ValueError('Missing or invalid original interior obstacles: '+key)
-            if obstacles and not (modern_house or market):raise ValueError('Unexpected interior obstacles: '+key)
+            if obstacles and not (modern_house or market or noodle):raise ValueError('Unexpected interior obstacles: '+key)
             names=set()
             for item in obstacles:
                 name=item.get('node');bounds=item.get('bounds',[])
-                if not isinstance(name,str) or len(name)>100 or name in names or (modern_house and not name.startswith(('P1_W','P2_W'))) or (market and name not in ('CVS_Partition','CVS_WalkInCooler')):
+                if not isinstance(name,str) or len(name)>100 or name in names or (modern_house and not name.startswith(('P1_W','P2_W'))) or (market and name not in ('CVS_Partition','CVS_WalkInCooler')) or (noodle and name not in noodle_names):
                     raise ValueError('Invalid native obstacle identity: '+key)
                 names.add(name)
                 if len(bounds)!=2 or any(len(v)!=3 for v in bounds) or not all(finite(v) and abs(v)<=60 for v in bounds[0]) or not all(finite(v) and .011<=v<=60 for v in bounds[1]):
                     raise ValueError('Invalid native obstacle dimensions: '+key)
+                if noodle and (not contains_box([[-size[2]/2,-.01,-size[0]/2],[size[2],size[1]+.01,size[0]]],bounds,.05) or 'hinge' in item):
+                    raise ValueError('Noodle shop obstacle exceeds original shell: '+key)
                 if 'hinge' in item:
                     hinge=item['hinge']
                     if (not name.endswith('_Leaf') or not isinstance(hinge,list) or len(hinge)!=2 or
