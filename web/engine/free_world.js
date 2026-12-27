@@ -929,7 +929,7 @@ export class FreeWorldView{
   this.policeStation?.set(doc.policeStation);
   this.fireStation?.set(doc.fireStation);
   this.syncStationRuins();
-  this.blastSerial=null;this.blastVertices=null;this.blastMarks.mesh.visible=false;this.terrain=doc;this.traffic.terrain=doc;this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.nature.set(doc,visual);this.weather.terrain=doc;this.village.setTerrain(doc);this.village.roads.setTerrain(doc);
+  this.blastSerial=null;this.blastVertices=null;this.blastMarks.mesh.visible=false;this.terrain=doc;this.traffic.terrain=doc;this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;this.nature.set(doc,visual);this.aircraftReceivers.material(this.ground.material);this.weather.terrain=doc;this.village.setTerrain(doc);this.village.roads.setTerrain(doc);
  }
  updateEarth(edits,blasts){
   if(!this.terrain)return;

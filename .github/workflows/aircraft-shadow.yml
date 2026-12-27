@@ -12,6 +12,7 @@ on:
       - 'web/engine/free_world.js'
       - 'web/engine/renderer.js'
       - 'scripts/aircraft_shadow*'
+      - 'scripts/frontier_browser_smoke.mjs'
       - '.github/workflows/aircraft-shadow.yml'
   push:
     branches: [main]
@@ -26,6 +27,7 @@ on:
       - 'web/engine/free_world.js'
       - 'web/engine/renderer.js'
       - 'scripts/aircraft_shadow*'
+      - 'scripts/frontier_browser_smoke.mjs'
       - '.github/workflows/aircraft-shadow.yml'
 permissions:
   contents: read
@@ -42,3 +44,4 @@ jobs:
       - run: for f in aircraft_receivers aircraft_shadow flight free_world renderer frontier_water free_nature lake_surface_shader; do node --check "web/engine/$f.js" || exit; done
       - run: npx playwright-core install --with-deps chromium
       - run: node scripts/aircraft_shadow_browser_smoke.mjs
+      - run: node scripts/frontier_browser_smoke.mjs

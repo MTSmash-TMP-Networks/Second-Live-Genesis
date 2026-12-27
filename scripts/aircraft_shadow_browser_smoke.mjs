@@ -42,7 +42,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   };
   const baseline=(x,y)=>{receivers.disableAll();render();return sample(x,y);};
   const shadowAt=(x,y)=>{draw();return sample(x,y);};
-  const darker=(x,y,message)=>{const a=baseline(x,y),b=shadowAt(x,y);check(b<a*.92,message+': '+a+' → '+b);return [a,b];};
+  const darker=(x,y,message)=>{const a=baseline(x,y),calls=renderer.info.render.calls,b=shadowAt(x,y);check(b<a*.92,message+': '+a+' → '+b);check(renderer.info.render.calls===calls,'unexpected extra receiver draw');return [a,b];};
   const oldX=-(8+1.43)*.75;
   const land=darker(oldX,0,'ground fuselage shadow missing');
   const noGhost=baseline(1.5,0);check(Math.abs(shadowAt(1.5,0)-noGhost)<7,'ghost directly below craft');
@@ -58,6 +58,13 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   roof.receiveShadow=true;group.add(roof);
   const roofResult=darker(roofX,3,'sloped roof not shadowed');
   roof.visible=false;
+  // Police/fire station roofs are instances. Verify actual world-space
+  // instance transforms, as well as native material shader composition.
+  const instanceGeo=horizontal(9,0);
+  const instance=new THREE.InstancedMesh(instanceGeo,mat,1);
+  instance.setMatrixAt(0,new THREE.Matrix4().makeTranslation(roofX,3,0));
+  instance.instanceMatrix.needsUpdate=true;instance.receiveShadow=true;group.add(instance);
+  const instanceResult=darker(roofX,3,'instanced roof not shadowed');instance.visible=false;
   const highX=(20-8-1.43)*.75;
   const high=new THREE.Mesh(horizontal(10,20,highX),mat);high.receiveShadow=true;group.add(high);
   const highBase=baseline(highX,20);check(Math.abs(shadowAt(highX,20)-highBase)<7,'roof above aircraft erroneously shadowed');high.visible=false;
@@ -97,11 +104,11 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   renderer.autoClear=true;
   receivers.disableAll();render();check(u.slAircraftParams0.value.x===0&&u.slAircraftParams1.value.x===0,'night shadow still active');
   shadow.dispose();other.dispose();receivers.dispose();
-  for(const g of [ground.geometry,roof.geometry,high.geometry,waterGeo,lakeGeo])g.dispose();
+  for(const g of [ground.geometry,roof.geometry,high.geometry,instanceGeo,waterGeo,lakeGeo])g.dispose();
   for(const m of [mat,waterMat,lakeMat])m.dispose();tide.dispose();
   for(const m of [model,plane])m.traverse(o=>{if(o.isMesh){o.geometry.dispose();o.material.dispose();}});
   renderer.dispose();
-  return {land,roof:roofResult,water:waterResult,lake:lakeResult,secondTile,white,changed,otherChanged,passes:shadow.passes};
+  return {land,roof:roofResult,instancedRoof:instanceResult,water:waterResult,lake:lakeResult,secondTile,white,changed,otherChanged,passes:shadow.passes};
  };
 `},write:false,bundle:true,platform:'browser',format:'iife'});
 const browser=await chromium.launch({executablePath:process.env.SECOND_LIVE_BROWSER_PATH||undefined,
