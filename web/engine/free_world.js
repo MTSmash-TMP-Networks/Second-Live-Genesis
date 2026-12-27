@@ -24,18 +24,20 @@ import {GroundBloodPools} from './wound_detail.js';
 import {ShotEffects,BlastMarks,BlastFires,HouseFires,RoadWorks,meleeContactTime} from './shotfx.js';
 import {meleePhase} from './combat_visual.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
+import {PLAYER_AVATAR_CATALOG} from './rocketbox_look.js';
 import {prepareRealistic} from './realistic_character.js';
 import {NpcGaitClient} from './npc_gait_client.js';
 import {builderAction,applyBuilderPose,stowBuilderTool} from './builder_pose.js';
 import {applyParachute,clearParachute} from './parachute.js';
 import {SwimWater} from './swimming.js';
-import {applySwimPose,applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
+import {avatarShotPose,applySwimPose,applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 // Display-only seat transfer. The multiplayer capsule has already changed
 // ownership. Use the actual seat plus the existing local figure until the
 // separate in-car occupant takes over, never two visible player bodies.
 const transferEase=t=>{t=Math.max(0,Math.min(1,t));return t*t*(3-2*t);};
-export function cabinPose(car,transfer,player){
+const playerCabinModels=new Set(PLAYER_AVATAR_CATALOG.models.map(m=>m.index));
+export function cabinPose(car,transfer,player,avatar=null){
  const seat=car?.model?.driver||car?.model?.driverSeat;
  if(!seat?.position||!car.root.visible||car.model.excavator)return null;
  const {entering,passenger,outside,t}=transfer,phase=entering?t:1-t;
@@ -43,26 +45,45 @@ export function cabinPose(car,transfer,player){
  const yaw=base.rotation.y,c=Math.cos(yaw),s=Math.sin(yaw);
  const dx=p.x-base.position.x,dz=p.z-base.position.z;
  if(Math.hypot(dx,dz)>Math.max(4.4,(car.row.length||0)*.5+2)||Math.abs(p.y-base.position.y)>1.1)return null;
- const side=transfer.custodySide||transfer.side||Math.sign(dx*c-dz*s)||(passenger?1:-1),approach=transferEase(phase/.40);
+ const side=transfer.custodySide||transfer.side||Math.sign(dx*c-dz*s)||(passenger?1:-1);
  transfer.side=side;
- const seated=transferEase((phase-.35)/.48),through=transferEase((phase-.43)/.44);
  const actor=passenger?car.passenger:car.driver;
- const slot=entering&&actor?.userData.vehicleSeatFit;
- const [sx,y,z]=slot?.position||(passenger?taxiPassengerSeat(seat,transfer.custodySide):seat).position;
+ const slot=(entering||playerCabinModels.has(avatar?.model))&&actor?.userData.vehicleSeatFit;
+ const target=passenger?taxiPassengerSeat(seat,transfer.custodySide):seat;
+ const [sx,y,z]=slot?.position||target.position;
  const shape=doorProfile(car,!!transfer.custodySide);
- // Wait behind the arc of the opening leaf, then tuck the legs inside.
+ const tracked=!!shape&&playerCabinModels.has(avatar?.model);
+ const approach=transferEase(phase/(tracked?.22:.40));
+ const seated=tracked?transferEase((phase-.44)/.41):transferEase((phase-.35)/.48);
+ const through=tracked?transferEase((phase-.49)/.38):transferEase((phase-.43)/.44);
+ const reach=tracked?transferEase((phase-.12)/.27)*(1-transferEase((phase-.69)/.30))
+  :transferEase((phase-.07)/.31)*(1-transferEase((phase-.69)/.30));
+ // Use the same hinge axis and angle as showCabinDoor. This is the
+ // measured panel's latch-side contact anchor (not a mesh raycast).
+ const latch=shape?new THREE.Vector3(0,(shape[1]*.32+shape[2]*.68),shape[4]-shape[3]-.10)
+  .applyAxisAngle(new THREE.Vector3(0,1,0),side*1.30*reach)
+  .add(new THREE.Vector3(side*shape[0],0,shape[3])):null;
  const edge=(shape?.[0]??(car.row.width||1.95)*.5)+.46;
  const atDoor=shape?shape[3]+(shape[4]-shape[3])*.72:z;
- const localX=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*c-dz*s,side*edge,approach),sx,through);
- const localZ=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*s+dz*c,atDoor,approach),z,through);
+ // The new five player rigs first approach and follow the opening leaf,
+ // then release it and move through the doorway. Old avatars are unchanged.
+ const release=tracked?transferEase((phase-.34)/.16):1;
+ const stepX=tracked?THREE.MathUtils.lerp(latch.x+side*.37,side*edge,release):side*edge;
+ const stepZ=tracked?THREE.MathUtils.lerp(latch.z+.17,atDoor,release):atDoor;
+ const localX=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*c-dz*s,stepX,approach),sx,through);
+ const localZ=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*s+dz*c,stepZ,approach),z,through);
  const point=new THREE.Vector3(localX,THREE.MathUtils.lerp(p.y-base.position.y,y,seated),localZ);
  const incline=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),yaw).slerp(base.quaternion,seated);
  point.applyQuaternion(incline).add(base.position);
  const turn=Math.atan2(Math.sin(p.yaw-yaw),Math.cos(p.yaw-yaw))*(1-approach);
- const reach=transferEase((phase-.07)/.31)*(1-transferEase((phase-.69)/.30));
  if(entering&&actor)actor.visible=false;
- return {point,yaw:yaw+turn+side*.52*reach,side,seated,reach,passenger,
-  scale:THREE.MathUtils.lerp(1,slot?.scale||seat.scale||.82,seated)};
+ const finalScale=slot?.scale||seat.scale||.82;
+ base.updateWorldMatrix(true,false);
+ const doorGrip=tracked?latch.applyMatrix4(base.matrixWorld):null;
+ const wheel=!passenger&&seat.wheel&&playerCabinModels.has(avatar?.model)?{center:seat.wheel.map((v,i)=>(v-[sx,y,z][i])/finalScale),radius:(seat.wheelRadius||.18)/finalScale,angle:0}:null;
+ const doorContact=tracked?transferEase((phase-.09)/.13)*(1-release):0;
+ return {point,yaw:yaw+turn+side*.52*reach,side,seated,reach,passenger,doorGrip,doorContact,wheel,
+  scale:THREE.MathUtils.lerp(1,finalScale,seated)};
 }
 function cabinFigure(g,cabin,dt,models,wounds){
  g.visible=true;g.position.copy(cabin.point);g.rotation.y=cabin.yaw;g.scale.setScalar(cabin.scale);
@@ -1201,7 +1222,7 @@ export class FreeWorldView{
     if(a&&!t.actor){a.g.scale.setScalar(1);a.poseAt=-Infinity;}
     endRemoteTransfer(t);this.remoteCabins.delete(slot);continue;
    }
-   const cabin=cabinPose(car,t,{x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw});
+   const cabin=cabinPose(car,t,{x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw},p.avatar);
    if(!cabin)continue;
    cabinFigure(a.g,cabin,dt,models,p.wounds||[]);
    showCabinDoor(car,t,cabin);
@@ -1337,6 +1358,15 @@ export class FreeWorldView{
    key=[shadow,g.userData.realisticStatus,g.userData.staffApronRealistic?.uuid,a.target.weapon||''].join(':');
   if(key===a.shadowKey)return;
   a.shadowKey=key;g.traverse(o=>{if(o.isMesh){o.castShadow=shadow&&!(Array.isArray(o.material)?o.material.some(m=>m.transparent):o.material?.transparent);o.receiveShadow=shadow;}});
+ }
+ fireAvatar(weapon,direction,slot=null,age=0){
+  if(age>=.36)return;
+  const event={weapon,vertical:direction?.[1]||0,at:performance.now()-Math.max(0,age)*1000};
+  if(slot===null)this.localShot=event;
+  else if(Number.isInteger(slot)&&slot>=0){
+   const actor=this.peers.get(slot);
+   if(actor){actor.shotPose=event;actor.poseAt=-Infinity;}
+  }
  }
  melee(kind){
   if(kind==='punch')this.rightPunch=!this.rightPunch;
@@ -1537,7 +1567,7 @@ export class FreeWorldView{
     applyVillageNpcReaction(g,reaction);
     if(p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
     if(doActivity&&!work)applyVillageActivity(g,p.activity,moving,animationDt,seated);
-    if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon);
+    if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon,null,avatarShotPose(a.shotPose,p.weapon,now));
    }
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
    if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
@@ -1556,7 +1586,7 @@ export class FreeWorldView{
   this.remoteTransfers(now,dt,models);
   if(this.localCabin!==transfer){releaseCabinDoor(this.localCabin);this.localCabin=transfer;}
   const car=transfer&&profile&&cabinVehicle(this.traffic,transfer.id);
-  const cabin=car&&cabinPose(car,transfer,player);
+  const cabin=car&&cabinPose(car,transfer,player,profile.avatar);
   if(this.local&&(!third||!profile||!parachute||cabin))clearParachute(this.local);
   if(cabin){
    if(!this.local)this.local=this.avatar(profile);
@@ -1593,13 +1623,13 @@ export class FreeWorldView{
     if(age<.55)applyVillageNpcReaction(this.local,{...hit,age,remotePlayer:true,moving});
     else this.localImpact=null;
    }
-   updateRoomAvatarProp(this.local,models,seat?null:weapon);syncAvatarWounds(this.local,wounds);
+   updateRoomAvatarProp(this.local,models,seat?null:weapon,null,avatarShotPose(this.localShot,weapon,now));syncAvatarWounds(this.local,wounds);
   }else if(this.local)this.local.visible=false;
  }
  clear(){
   releaseCabinDoor(this.localCabin);this.localCabin=null;
   if(this.remoteCabins){for(const t of this.remoteCabins.values())endRemoteTransfer(t);this.remoteCabins.clear();}
-  this.swing=null;
+  this.swing=null;this.localShot=null;
   this.blastFires?.clear();this.houseFires?.clear();
   this.roadWorks?.clear();
   for(const plot of this.buildingRuins.values())plot.dispose();

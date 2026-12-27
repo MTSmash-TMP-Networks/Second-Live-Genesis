@@ -240,7 +240,7 @@ export function applyCabinPose(root,pose){
  const {seated,reach,passenger}=pose;
  if(seated<=0&&!reach)return;
  if(seated>0){
-  applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:!passenger});
+  applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:!passenger,wheel:pose.wheel});
   for(const [bone,base] of root.userData.roomPoseSaved||[]){
    bone.position.lerp(base.position,1-seated);
    bone.quaternion.slerp(base.quaternion,1-seated);
@@ -248,11 +248,28 @@ export function applyCabinPose(root,pose){
  }
  const rig=roomRig(root);
  if(rig&&reach){
-  const duck=reach*(1-seated*.75);
+  const duck=(pose.doorGrip?Math.min(.65,pose.doorContact):reach)*(1-seated*.75);
   aimBone(root,rig.Spine1,rig.Spine2,[-pose.side*.4,1,-.60],duck);
-  const arm=rigSide(root,rig,'Left')===pose.side?'Left':'Right';
-  aimBone(root,rig[arm+'Arm'],rig[arm+'ForeArm'],[pose.side*.65,-.66,-.48],reach);
-  aimBone(root,rig[arm+'ForeArm'],rig[arm+'Hand'],[pose.side*.10,.27,-1],reach);
+  const contactSide=pose.doorGrip&&root.userData.realisticSource==='player-pack'?-pose.side:pose.side;
+  const arm=rigSide(root,rig,'Left')===contactSide?'Left':'Right';
+  if(root.userData.realisticSource==='player-pack'&&pose.doorGrip){
+   // Track a point on the moving panel, not a fixed gesture in avatar space.
+   // Release when the panel leaves arm reach during the transfer into the seat.
+   const goal=root.worldToLocal(pose.doorGrip.clone()),shoulder=point(root,rig[arm+'Arm']);
+   const elbow=point(root,rig[arm+'ForeArm']),wrist=point(root,rig[arm+'Hand']);
+   const limit=shoulder.distanceTo(elbow)+elbow.distanceTo(wrist);
+   const weight=pose.doorContact*(1-seated)*THREE.MathUtils.clamp((limit+.10-goal.distanceTo(shoulder))/.12,0,1);
+   if(weight>.001){
+    const joints=[rig[arm+'Arm'],rig[arm+'ForeArm'],rig[arm+'Hand'],...['Thumb','Index','Middle','Ring','Pinky'].flatMap(f=>[1,2,3].map(i=>rig[arm+'Hand'+f+i]))].filter(Boolean);
+    const base=joints.map(b=>b.quaternion.clone());
+    const forward=goal.clone().sub(wrist);if(forward.lengthSq()<.001)forward.set(0,0,-1);forward.normalize();
+    posePropPalm(root,rig,arm,goal,forward,new THREE.Vector3(0,-1,0),.7);
+    for(let i=0;i<joints.length;i++)joints[i].quaternion.slerp(base[i],1-weight);
+   }
+  }else{
+   aimBone(root,rig[arm+'Arm'],rig[arm+'ForeArm'],[pose.side*.65,-.66,-.48],reach);
+   aimBone(root,rig[arm+'ForeArm'],rig[arm+'Hand'],[pose.side*.10,.27,-1],reach);
+  }
  }
 }
 
@@ -400,7 +417,10 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
     const {center,radius,angle=0}=pose.wheel;
     for(const side of ['Left','Right']){
      const sign=rigSide(root,rig,side),x=sign*radius*.90,y=radius*.27;
-     armToWheel(root,rig,side,[center[0]+x*Math.cos(angle)-y*Math.sin(angle),center[1]+x*Math.sin(angle)+y*Math.cos(angle),center[2]]);
+     const grip=[center[0]+x*Math.cos(angle)-y*Math.sin(angle),center[1]+x*Math.sin(angle)+y*Math.cos(angle),center[2]];
+     if(u.realisticSource==='player-pack')posePropPalm(root,rig,side,new THREE.Vector3(...grip),
+      new THREE.Vector3(-sign*.22,.28,-1).normalize(),new THREE.Vector3(0,0,1),.7);
+     else armToWheel(root,rig,side,grip);
     }
    }
    if(rig.Head&&rig.Head.parent){
@@ -867,10 +887,18 @@ export function clearRoomAvatarProps(root){
  const props=root?.userData.roomAvatarProps;if(!props)return;
  for(const e of props.values())e.holder.removeFromParent();props.clear();
 }
-export function updateRoomAvatarProp(root,models,kind,precomputed=null){
+export function avatarShotPose(event,weapon,now){
+ if(!weapon||event?.weapon!==weapon)return null;
+ const age=(now-event.at)/1000;
+ if(!Number.isFinite(age)||age<0||age>=.36)return null;
+ const aim=1-THREE.MathUtils.smoothstep(age,.12,.36);
+ const kick=Math.exp(-age*24);
+ return {aim,kick,pitch:Math.asin(THREE.MathUtils.clamp(event.vertical||0,-.7,.7))};
+}
+export function updateRoomAvatarProp(root,models,kind,precomputed=null,shot=null){
  const u=root.userData,props=u.roomAvatarProps??=new Map(),source=models?.[kind];
  for(const e of props.values())e.holder.visible=false;
- if(!source)return null;
+ if(!source||source.userData.originalWeaponUnavailable)return null;
  const rig=roomRig(root);
  let hand=null;
  if(rig?.RightHand)hand=point(root,rig.RightHand);
@@ -895,12 +923,15 @@ export function updateRoomAvatarProp(root,models,kind,precomputed=null){
   entry.gripFit=fit?{rig,relative:new THREE.Vector3(...fit.relative),reach:fit.reach,yaw:fit.yaw,pitch:fit.pitch}:null;
   holder.updateWorldMatrix(true,false);return holder;
  }
- return solveAvatarPropPose(root,entry,kind,hand);
+ return solveAvatarPropPose(root,entry,kind,hand,shot);
 }
 // The identical palm/finger and two-arm contact solver works on a transform-
 // only rig. The caller owns visible meshes and their measured grip points.
-export function solveAvatarPropPose(root,entry,kind,hand=null){
+export function solveAvatarPropPose(root,entry,kind,hand=null,shot=null){
  const u=root.userData,rig=roomRig(root);
+ // Only the five imported player rigs require the new action layer.
+ const firing=u.realisticSource==='player-pack'&&shot;
+ if(firing)avatarBoneOffset(root,rig?.Spine1,X,-.055*shot.kick);
  hand??=rig?.RightHand?point(root,rig.RightHand):null;
  if(!hand)return null;
  // Align the main grip to the actual right wrist, then solve the
@@ -912,8 +943,15 @@ export function solveAvatarPropPose(root,entry,kind,hand=null){
  const goal=new THREE.Vector3(right.x*.48,right.y-.23*h,-.23*h);
  if(isOneHandedWeapon(kind)){goal.x=right.x*.85;goal.y=right.y-.23*h;goal.z=-.42*h;}
  const forwardRight=new THREE.Vector3(0,-.8,-.6).normalize(),normalRight=new THREE.Vector3(-sign,0,0);
+ const kick=firing?shot.kick:0,aim=firing?shot.aim:0;
+ const shotPitch=firing?shot.pitch*aim+.13*kick:0;
+ if(firing){
+  goal.y+=h*(.13*aim+.018*kick);goal.z-=h*.055*aim;goal.z+=h*.035*kick;
+  forwardRight.lerp(new THREE.Vector3(0,-.42,-.91).normalize(),aim).normalize();
+  forwardRight.applyAxisAngle(X,shotPitch);
+ }
  let wrist=posePropPalm(root,rig,'Right',goal,forwardRight,normalRight)||hand;
- const holder=entry.holder;holder.position.copy(wrist);holder.rotation.set(-.09,-sign*.12,0);
+ const holder=entry.holder;holder.position.copy(wrist);holder.rotation.set(-.09+shotPitch,-sign*.12,0);
  if(entry.grips.left){
   const offset=entry.grips.left.clone().sub(entry.grips.right);
   // A small yaw adjustment reduces out-of-reach support contacts without
@@ -923,16 +961,16 @@ export function solveAvatarPropPose(root,entry,kind,hand=null){
   // Cache the fit for the current skeleton and relative shoulder geometry.
   // Normal locomotion does not rerun the candidate search every frame.
   const relative=left.clone().sub(wrist),fit=entry.gripFit;
-  if(!fit||fit.rig!==rig||fit.relative.distanceTo(relative)>.07||Math.abs(fit.reach-maxReach)>.025){
+  if(!fit||fit.rig!==rig||fit.relative.distanceTo(relative)>.07||Math.abs(fit.reach-maxReach)>.025||Math.abs((fit.shotPitch||0)-shotPitch)>.12){
    let best=Infinity,bestYaw=holder.rotation.y,bestPitch=holder.rotation.x;
    for(const yaw of [-sign*.35,-sign*.20,-sign*.08,0,sign*.15,sign*.30])for(const pitch of [-.25,-.12,0,.14]){
-    const contact=offset.clone().applyEuler(new THREE.Euler(pitch,yaw,0)).add(wrist),dist=left.distanceTo(contact);
+    const contact=offset.clone().applyEuler(new THREE.Euler(pitch+shotPitch,yaw,0)).add(wrist),dist=left.distanceTo(contact);
     const score=Math.max(0,dist-maxReach)*15+Math.abs(yaw)*.12+Math.abs(pitch+.09)*.15;
     if(score<best){best=score;bestYaw=yaw;bestPitch=pitch;}
    }
-   entry.gripFit={rig,relative,reach:maxReach,yaw:bestYaw,pitch:bestPitch};
+   entry.gripFit={rig,relative,reach:maxReach,yaw:bestYaw,pitch:bestPitch,shotPitch};
   }
-  holder.rotation.set(entry.gripFit.pitch,entry.gripFit.yaw,0);
+  holder.rotation.set(entry.gripFit.pitch+shotPitch,entry.gripFit.yaw,0);
   const rotatedOffset=offset.applyEuler(holder.rotation);
   // Fit the supporting wrist, not just the palm, within the actual two-bone
   // reach. Translate the main grip toward the supporting shoulder if needed;

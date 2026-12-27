@@ -3,6 +3,13 @@ on:
   pull_request:
     paths:
       - 'optional-player-avatars/**'
+      - 'optional-vehicles/mustang/**'
+      - 'optional-weapons/**'
+      - 'web/engine/free_world.js'
+      - 'web/engine/free_traffic.js'
+      - 'web/engine/cabin_doors.js'
+      - 'web/engine/weapon_pack*'
+      - 'web/engine/renderer.js'
       - 'scripts/*player_avatar*'
       - 'scripts/realistic_avatar_smoke.mjs'
       - 'scripts/debian_native_build.py'
@@ -36,6 +43,9 @@ jobs:
       - run: |
           node_modules/.bin/esbuild scripts/player_avatar_smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/player-avatar-smoke.mjs
           node /tmp/player-avatar-smoke.mjs /tmp/player-avatars
+          python scripts/bundle_weapon_pack.py optional-weapons /tmp/player-avatar-weapons web/engine/weapon_pack.json
+          node_modules/.bin/esbuild scripts/player_avatar_actions_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/player-avatar-actions.mjs
+          node /tmp/player-avatar-actions.mjs /tmp/player-avatars /tmp/player-avatar-weapons
           cp scripts/realistic_avatar_smoke.mjs web/engine/.catalog-smoke.mjs
           node_modules/.bin/esbuild web/engine/.catalog-smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/catalog-smoke.mjs
           node /tmp/catalog-smoke.mjs

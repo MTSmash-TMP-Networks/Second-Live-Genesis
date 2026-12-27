@@ -87,7 +87,9 @@ export class RoomRenderer {
     this.weaponRoot.rotation.set(.02,.16,0);
     this.weaponModels={pistol:this.buildPistol(),rifle:this.buildRifle(),m16:this.buildM16(),
       shotgun:buildCombatProp('shotgun'),launcher:buildCombatProp('launcher')};
-    for(const [id,spec] of Object.entries(EXTRA_WEAPONS))this.weaponModels[id]=spec.family==='automatic'?this.buildM16():this.buildPistol();
+    for(const id of Object.keys(EXTRA_WEAPONS)){
+      const pending=this.weaponModels[id]=new THREE.Group();pending.userData.originalWeaponUnavailable=true;
+    }
     for(const model of Object.values(this.weaponModels)){ model.visible=false; this.weaponRoot.add(model); }
     this.weaponRoot.visible=false;
     this.viewHands={};
@@ -508,36 +510,59 @@ export class RoomRenderer {
   }
 
   async loadWeaponPack(){
-    const base=BASE+'weapon-pack/',controller=new AbortController();
-    const timeout=setTimeout(()=>controller.abort(),6500);
+    const base=BASE+'weapon-pack/';
+    // Never silently relabel a generic pistol or M16 as a supplied GLB.
+    // Retry a transient network/cache failure once with a fresh request;
+    // missing optional art must not prevent entering the rest of the game.
+    const request=async (url,decode)=>{
+      let failure;
+      for(let attempt=0;attempt<2;attempt++){
+        const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
+        try{
+          const response=await fetch(url,{cache:attempt?'reload':'no-store',signal:controller.signal});
+          if(!response.ok){const error=Error('HTTP '+response.status);error.permanent=response.status===404;throw error;}
+          return await decode(response);
+        }catch(e){failure=e;if(e.permanent)break;}
+        finally{clearTimeout(timeout);controller.abort();}
+      }
+      throw failure;
+    };
+    const unavailable=id=>{
+      if(this.propPaths[id])return; // preserve an already verified model
+      const old=this.weaponModels[id];
+      if(old?.userData.originalWeaponUnavailable)return;
+      if(old)this.weaponRoot.remove(old);
+      const pending=new THREE.Group();pending.visible=false;pending.userData.originalWeaponUnavailable=true;
+      this.weaponModels[id]=pending;this.weaponRoot.add(pending);
+    };
+    for(const id of Object.keys(EXTRA_WEAPONS))unavailable(id);
     try{
-      const response=await fetch(base+'manifest.json',{cache:'no-store',signal:controller.signal});
-      if(!response.ok)throw Error('Weapon pack HTTP '+response.status);
-      const manifest=await response.json();
+      const manifest=await request(base+'manifest.json',r=>r.json());
       if(manifest.format!=='second-live-weapon-pack-v1'||!Array.isArray(manifest.files))throw Error('Invalid weapon pack manifest');
       const models=await Promise.all(Object.entries(EXTRA_WEAPONS).map(async ([id,spec])=>{
         try{
           const record=manifest.files.find(r=>r.id===id&&r.file===id+'.glb');
-          if(!record||record.license!=='CC-BY-4.0'||!Number.isSafeInteger(record.bytes)||record.bytes<20||record.bytes>2*1024*1024||!(/^[a-f0-9]{64}$/).test(record.sha256))throw Error('Invalid local weapon prop record');
+          if(!record||record.license!=='CC-BY-4.0'||!Number.isSafeInteger(record.bytes)||record.bytes<20||record.bytes>2*1024*1024||!(/^[a-f0-9]{64}$/.test(record.sha256)))throw Error('Invalid local weapon prop record');
           const file=base+record.file+'?v='+record.sha256.slice(0,12);
-          const res=await fetch(file,{signal:controller.signal});if(!res.ok)throw Error('Weapon prop HTTP '+res.status);
-          const bytes=await res.arrayBuffer();
-          if(bytes.byteLength!==record.bytes||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Invalid weapon prop bytes');
-          if(globalThis.crypto?.subtle){
-            const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-            if(digest!==record.sha256)throw Error('Weapon prop checksum mismatch');
-          }
-          const gltf=await withAssetDeadline(()=>new GLTFLoader().parseAsync(bytes,''),5000);
+          const bytes=await request(file,async res=>{
+            const bytes=await res.arrayBuffer();
+            if(bytes.byteLength!==record.bytes||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Invalid weapon prop bytes');
+            if(globalThis.crypto?.subtle){
+              const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+              if(digest!==record.sha256)throw Error('Weapon prop checksum mismatch');
+            }
+            return bytes;
+          });
+          const gltf=await withAssetDeadline(()=>new GLTFLoader().parseAsync(bytes,''),8000);
           const reference=this.weaponModels[spec.family==='automatic'?'m16':'pistol'].clone(true);reference.visible=true;
           return {id,file,root:fitPackWeapon(gltf.scene,id,reference)};
-        }catch(e){console.warn('Optional weapon prop',id,e.message);return null;}
+        }catch(e){console.warn('Original weapon prop unavailable',id,e.message);return null;}
       }));
       for(const row of models.filter(Boolean)){
         this.weaponRoot.remove(this.weaponModels[row.id]);this.weaponRoot.add(row.root);
         this.weaponModels[row.id]=row.root;this.propPaths[row.id]=row.file;
       }
-    }catch(e){console.warn('Optional weapon pack:',e.message);}
-    finally{clearTimeout(timeout);controller.abort();}
+    }catch(e){console.warn('Original weapon pack:',e.message);}
   }
 
   // Imported skinned avatar meshes, with local sleeve geometry. The old

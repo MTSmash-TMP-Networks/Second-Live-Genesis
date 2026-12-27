@@ -221,8 +221,9 @@ let accountsEnabled=false,accountProfile=null,authMode='login',studioOpen=false,
 const weaponIds=['pistol','rifle','m16','shotgun','launcher',...Object.keys(EXTRA_WEAPONS)];
 const weaponCycle=['none','pistol','rifle','m16'];
 const freeInventoryCycle=[...weaponCycle,'block','shotgun','launcher',...Object.keys(EXTRA_WEAPONS)];
+const weaponModelReady=id=>!EXTRA_WEAPONS[id]||!!renderer?.propPaths?.[id];
 const weaponNames={pistol:'Pistole',rifle:'Scharfschützengewehr',m16:'M16',shotgun:'Schrotflinte',launcher:'Panzerfaust',...Object.fromEntries(Object.entries(EXTRA_WEAPONS).map(([id,s])=>[id,s.name]))};
-function nextWeapon(current,direction,includeBlock=false){const cycle=includeBlock?freeInventoryCycle:weaponCycle,i=Math.max(0,cycle.indexOf(current||'none'));return cycle[(i+(direction>0?1:-1)+cycle.length)%cycle.length];}
+function nextWeapon(current,direction,includeBlock=false){const cycle=includeBlock?freeInventoryCycle.filter(weaponModelReady):weaponCycle,i=Math.max(0,cycle.indexOf(current||'none'));return cycle[(i+(direction>0?1:-1)+cycle.length)%cycle.length];}
 function wheelInventorySlot(weapon,heldObject,inFreeWorld,direction){if(inFreeWorld&&heldObject&&(heldObject.kind!=='block'||heldObject.id))return null;return nextWeapon(inFreeWorld&&heldObject?'block':weapon,direction,inFreeWorld);}
 // Abstract, tunable game parameters, not real firearm specifications.
 const clipSize={pistol:12,rifle:1,m16:40,shotgun:6,launcher:1,...Object.fromEntries(Object.entries(EXTRA_WEAPONS).map(([id,s])=>[id,s.clip]))};
@@ -423,6 +424,7 @@ function chooseWeapon(id){
  if(id!=='none'&&(freeState?.swimming||freeState?.policeCase?.phase==='arrest'))return;
  if(freeState?.parachute||freeState?.editing||(!freeState&&!weaponCycle.includes(id)))return;
  if(id!=='none'&&(!weaponIds.includes(id)||held||posture||freeState?.seat||freeState?.vehicle||lobbyState||lobbyTransition))return;
+ if(!weaponModelReady(id)){$('notice').textContent='Originalmodell noch nicht verfügbar. Bitte Spiel neu laden.';return;}
  setScopeZoom(false);releaseTrigger();
  if(reloadId){reloadId=null;reloadLeft=0;renderer?.reload?.(0);}
  equipped=id==='none'?null:id;
@@ -1179,7 +1181,7 @@ function showPhonePage(page){
   for(const id of ['none',...weaponIds]){
    const button=$('equip-'+id);
    button.hidden=!freeState&&!weaponCycle.includes(id);
-   button.disabled=id!=='none'&&!!(freeState?.vehicle||freeState?.swimming||freeState?.seat||posture||held);
+   button.disabled=id!=='none'&&(!weaponModelReady(id)||!!(freeState?.vehicle||freeState?.swimming||freeState?.seat||posture||held));
    button.setAttribute('aria-pressed',String(!freeHeld&&(equipped||'none')===id));
   }
  }
@@ -2423,7 +2425,7 @@ function playRemoteAttack(s,event){
  const ray={...shot,age};
  renderer.shot(weapon,ray,freeView.effects,true);
  if(melee){if(age<.2)audio.play('swing',origin,weapon==='kick'?1:0);}
- else audio.play('shot',origin,weaponSoundVariant(weapon));
+ else {Number.isInteger(event.slot)&&freeView.fireAvatar(weapon,shot.direction,event.slot,age);audio.play('shot',origin,weaponSoundVariant(weapon));}
  combatContact(s,weapon,ray,false);
 }
 function combatContact(s,weapon,shot,local){
@@ -2477,6 +2479,7 @@ async function freePulse(weapon){
    const origin=[command.position[0],command.position[1]+(command.stance==='crouch'?1.02:1.58),command.position[2]];
    muzzle=renderer.shot(weapon,{origin,direction:command.direction,
     distance:Math.min(FREE_LAYOUT.weaponReach?.[weapon]||80,80),impact:false},freeView.effects);
+   freeView.fireAvatar(weapon,command.direction);
    audio.play('shot',null,weaponSoundVariant(weapon));
    ammo[weapon]--;updateAmmo();
   }
@@ -3909,7 +3912,7 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
     }
     $('m16-credit').textContent=renderer.m16Credit||'Lokale Spielrequisite';
     for(const id of weaponIds){
-      $('model-'+id).textContent=EXTRA_WEAPONS[id]?(renderer.propPaths?.[id]?'Originalmodell · 00amza':'Lokales Ersatzmodell') : !weaponCycle.includes(id)?'Free World · 3D-Spielmodell':renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell';
+      $('model-'+id).textContent=EXTRA_WEAPONS[id]?(renderer.propPaths?.[id]?'Originalmodell · 00amza':'Originalmodell fehlt · Spiel neu laden') : !weaponCycle.includes(id)?'Free World · 3D-Spielmodell':renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell';
     }
     $('realismstatus').textContent=(freeEnabled?'Live-Fensterausblick auf die Free World':'Fensterausblick: neutraler Himmel')+' · Hotelzimmer: modellierte Stoffe und Möbel'+' · Tür: '+(renderer.realismStatus?.door==='ready'?'Originalmodell':'Lokale Kassettentür')+' · Hände: '+(renderer.realismStatus?.hands==='ready'?'WebXR-Originalmodelle':'Modell nicht vollständig verfügbar');
     status.textContent='Rapier-Physik wird geladen …';bootPhase(3,'Physik und Sitzung werden vorbereitet');
