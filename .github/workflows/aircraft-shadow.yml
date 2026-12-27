@@ -39,7 +39,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 playwright-core@1.58.2
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3 playwright-core@1.58.2
       - run: node scripts/aircraft_shadow_smoke.mjs
       - run: for f in aircraft_receivers aircraft_shadow flight free_world renderer frontier_water free_nature lake_surface_shader; do node --check "web/engine/$f.js" || exit; done
       - run: npx playwright-core install --with-deps chromium
