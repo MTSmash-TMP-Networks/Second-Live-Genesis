@@ -77,6 +77,65 @@ for(const [name,act] of Object.entries(r.actions)){
   assert.ok(s.x<.9&&s.z<.85,name+' deformation '+s.toArray());
  }
 }
+// Verify actual deformed shoe vertices, not only ankle bone angles.
+const soles=[[],[]],shoeV=new THREE.Vector3();
+for(let i=0;i<position.count;i++)if(position.getY(i)<.19)soles[position.getX(i)>0?0:1].push(i);
+function soleBounds(){
+ second.updateMatrixWorld(true);mesh.skeleton.update();
+ return soles.map(ids=>{
+  const box=new THREE.Box3();
+  for(const i of ids){mesh.getVertexPosition(i,shoeV);box.expandByPoint(shoeV.applyMatrix4(mesh.matrixWorld));}
+  return {y:box.min.y-second.position.y,z:(box.min.z+box.max.z)/2};
+ });
+}
+const walk=r.actions.walk,stepDuration=walk.getClip().duration;
+let contact=0,swing=0,pitchDrift=0,previous=[null,null];
+for(let i=0;i<128;i++){
+ const phase=i/128;
+ r.mixer.stopAllAction();walk.reset().setEffectiveWeight(1).setEffectiveTimeScale(1).play();r.mixer.setTime(stepDuration*phase);
+ const feet=soleBounds();
+ for(let side=0;side<2;side++){
+  const p=(phase+side*.5)%1,foot=feet[side];
+  if(p<.625){
+   contact=Math.max(contact,Math.abs(foot.y));
+   assert.ok(Math.abs(foot.y)<.012,'stance shoe missed floor: '+JSON.stringify({p,foot}));
+   if(p>.16&&p<.47&&previous[side]){
+    // World facing correction rotates +Z to -Z, so during support
+    // the foot moves towards +Z relative to the walking NPC.
+    const expected=1.35*stepDuration*(1/128);
+    pitchDrift=Math.max(pitchDrift,Math.abs(foot.z-previous[side].z-expected));
+   }
+  }else if(p>.70&&p<.92){
+   swing=Math.max(swing,foot.y);
+   assert.ok(foot.y>.015,'swing shoe dragged the ground '+JSON.stringify({p,foot}));
+  }
+  assert.ok(foot.y>-.012,'shoe penetrates ground');
+  previous[side]=foot;
+ }
+ assert.ok(Math.min(...feet.map(f=>f.y))<.012,'both feet lost ground contact');
+}
+assert.ok(swing>.065&&swing<.10,'unnatural swing clearance '+swing);
+assert.ok(pitchDrift<.003,'stance foot drift per frame '+pitchDrift);
+r.mixer.stopAllAction();r.actions.idle.reset().setEffectiveWeight(1).play();r.mixer.update(0);
+assert.ok(soleBounds().every(f=>Math.abs(f.y)<.008),'idle feet not planted');
+// Each of the shoes must be influenced only by its own leg, never
+// by the opposite foot. This catches the original asymmetric scan bug.
+for(let side=0;side<2;side++)for(const i of soles[side])for(let j=0;j<4;j++){
+ if(skinWeight.getComponent(i,j)<1e-6)continue;
+ assert.equal(mesh.skeleton.bones[skinIndex.getComponent(i,j)].name,(side===0?'Left':'Right')+'Foot','cross-weighted shoe vertex');
+}
+console.log('High heel ground contact, actual skinned vertices:',{contact,swing,pitchDrift,stepDuration});
+for(const act of Object.values(r.actions))act.reset().play();
+r.walkWeight=0;r.walkRate=1;
+let transitionLow=0,transitionHigh=0;
+for(let i=0;i<180;i++){
+ second.userData.villagePlayback=i<90?1:1.2;
+ animateCharacter(second,1/60,i<100);
+ const bottom=Math.min(...soleBounds().map(f=>f.y));
+ transitionLow=Math.min(transitionLow,bottom);transitionHigh=Math.max(transitionHigh,bottom);
+ assert.ok(bottom>-.035&&bottom<.055,'idle/walk transition loses floor '+bottom);
+}
+console.log('Start and stop transition:',{transitionLow,transitionHigh});
 r.mixer.stopAllAction();r.actions.idle.reset().play();r.mixer.update(0);
 applyRoomAvatarPose(second,{kind:'sit',hip:.48,driving:false});assert.ok(bounds().getSize(p).length()<2.4);resetRoomAvatarPose(second);
 assert.ok(requests.includes('ryan_smart.glb'));
