@@ -1053,7 +1053,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 filepath = (root / rel).resolve()
                 types = {".obj": "text/plain; charset=utf-8", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".bin": "application/octet-stream", ".hdr": "application/octet-stream", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
-                typ = "application/json" if rel in ("manifest.json","vehicles/manifest.json","nature/manifest.json","premium-vehicles/manifest.json","vegetation/manifest.json","service-models/manifest.json","world-models/manifest.json","hospital-interior-profile.json") else "text/plain; charset=utf-8" if rel in ("hands/LICENSE.txt","premium-vehicles/LICENSE.txt","vegetation/LICENSE.txt") else types.get(filepath.suffix.lower())
+                typ = "application/json" if rel in ("manifest.json","vehicles/manifest.json","nature/manifest.json","premium-vehicles/manifest.json","weapon-pack/manifest.json","vegetation/manifest.json","service-models/manifest.json","world-models/manifest.json","hospital-interior-profile.json") else "text/plain; charset=utf-8" if rel in ("hands/LICENSE.txt","premium-vehicles/LICENSE.txt","weapon-pack/LICENSE.txt","vegetation/LICENSE.txt") else types.get(filepath.suffix.lower())
                 if not typ or not filepath.is_relative_to(root) or not filepath.is_file():
                     self.send_json(404, {"error": "Asset nicht gefunden"})
                     return

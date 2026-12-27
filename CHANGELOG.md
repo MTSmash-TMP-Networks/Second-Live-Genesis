@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Add four separately staged original low-poly Free World weapon props (Desert Eagle, Mini Uzi, AK-47 and G36), with separate inventory entries, shared fictional game tuning and authoritative magazine/cooldown checks. Reuse existing avatar hand poses, spatial sound and impact effects; preserve the supplied CC BY 4.0 source metadata and previous equipment.
+
 - Add the supplied Mustang Fastback as a separate traffic vehicle with original wheel and steering pivots, a fitted driver seat and animated doors. Bundle two checksum-pinned, decimated, meshopt-compressed LODs in Docker and native Debian installations, with the original model attribution and existing cars retained.
 
 - Repair the original noodle-shop exterior without altering its source GLB: remove the two unsupported cable components and add a single static, detailed dining/kitchen batch. Generate collision profiles for the real rear partition, counter, kitchen, vending machine and six stools, shift the existing stools to leave a clear entrance aisle, label the storefront and menu, and align two pooled interior lights with the ceiling fixtures.

@@ -1,0 +1,6 @@
+{
+  "deagle": {"name":"Desert Eagle","node":"ThirdPersonDesertEagle","family":"pistol","clip":7,"interval":0.42,"reload":1.55,"damage":[37,2,2],"reach":22,"impulse":[0.41,0.28],"kick":0.10,"sound":0,"displayLength":0.31,"key":7},
+  "mini-uzi": {"name":"Mini Uzi","node":"ThirdPersonMiniUzi","family":"compact","clip":24,"interval":0.16,"reload":1.5,"damage":[17,1,1],"reach":25,"impulse":[0.22,0.13],"kick":0.055,"sound":2,"displayLength":0.38,"key":8},
+  "ak47": {"name":"AK-47","node":"ThirdPersonAK47","family":"automatic","clip":26,"interval":0.18,"reload":1.75,"damage":[32,2,2],"reach":65,"impulse":[0.38,0.27],"kick":0.085,"sound":2,"displayLength":0.87,"key":9},
+  "g36": {"name":"G36","node":"G36","family":"automatic","clip":26,"interval":0.17,"reload":1.65,"damage":[29,2,2],"reach":72,"impulse":[0.33,0.23],"kick":0.07,"sound":2,"displayLength":0.79}
+}

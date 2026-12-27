@@ -117,6 +117,7 @@ def prepare_assets() -> None:
     step("download_hands.py", "--output", assets, "--local",
          ROOT / "optional-hands")
     step("download_m16.py", "--output", assets)
+    step("bundle_weapon_pack.py", ROOT / "optional-weapons", assets / "weapon-pack", ROOT / "web" / "engine" / "weapon_pack.json")
     step("download_door.py", "--output", assets)
     step("download_nature.py", assets)
     step("download_vegetation.py", assets)

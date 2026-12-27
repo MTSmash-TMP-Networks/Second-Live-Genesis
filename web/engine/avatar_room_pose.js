@@ -1,3 +1,4 @@
+import {isOneHandedWeapon} from './weapon_pack.js';
 // Local avatar presentation only; no camera, movement or weapon simulation changes.
 import * as THREE from 'three';
 import {skinnedWound,impactStainMaterial,woundAppearance} from './wound_detail.js';
@@ -320,7 +321,7 @@ export function avatarPropGrips(source,kind){
  if(map.has(kind))return map.get(kind);
  if(source.userData?.grips){
   const {left,right}=source.userData.grips;
-  const grips={right:new THREE.Vector3(...right),left:new THREE.Vector3(...left)};
+  const grips={right:new THREE.Vector3(...right),left:left?new THREE.Vector3(...left):null};
   map.set(kind,grips);return grips;
  }
  const prop=source.clone(true);prop.visible=true;prop.updateWorldMatrix(true,true);
@@ -333,7 +334,7 @@ export function avatarPropGrips(source,kind){
   const ys=band.map(v=>v.y).sort((a,b)=>a-b),xs=band.map(v=>v.x).sort((a,b)=>a-b);
   return new THREE.Vector3(under?xs[Math.floor((xs.length-1)*.5)]:xs[Math.floor((xs.length-1)*.78)]+.009,ys[Math.floor((ys.length-1)*(under?.12:.22))]-(under?.012:0),z);
  };
- const grips={right:contact(kind==='pistol'?.76:.69,.12,false),left:kind==='pistol'?null:contact(.38,.11,true)};
+ const grips={right:contact(isOneHandedWeapon(kind)?.76:.69,.12,false),left:isOneHandedWeapon(kind)?null:contact(.38,.11,true)};
  map.set(kind,grips);return grips;
 }
 function offsetTo(root,body,joint,target){
@@ -430,10 +431,10 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
   // A relaxed cosmetic carry pose; the authored leg animation remains untouched.
   if(r&&rig){
    bend(root,rig,'Right','Arm','ForeArm','Hand',[.16,-1,-.22],[.04,-.38,-1]);
-   if(weapon!=='pistol')bend(root,rig,'Left','Arm','ForeArm','Hand',[-.12,-1,-.18],[.30,-.38,-1]);
+   if(!isOneHandedWeapon(weapon))bend(root,rig,'Left','Arm','ForeArm','Hand',[-.12,-1,-.18],[.30,-.38,-1]);
   }else if(!r){
    remember(root,u.arms[1]);remember(root,u.elbows[1]);u.arms[1].rotation.x=.18;u.elbows[1].rotation.x=.95;
-   if(weapon!=='pistol'){remember(root,u.arms[0]);remember(root,u.elbows[0]);u.arms[0].rotation.x=.20;u.elbows[0].rotation.x=.95;}
+   if(!isOneHandedWeapon(weapon)){remember(root,u.arms[0]);remember(root,u.elbows[0]);u.arms[0].rotation.x=.20;u.elbows[0].rotation.x=.95;}
   }
  }
  // During a short transfer blend against this frame's gait sample. The
@@ -909,7 +910,7 @@ export function solveAvatarPropPose(root,entry,kind,hand=null){
  const left=rig?.LeftArm?point(root,rig.LeftArm):point(root,u.arms[0]);
  const h=u.height||1,sign=Math.sign(right.x-left.x)||1;
  const goal=new THREE.Vector3(right.x*.48,right.y-.23*h,-.23*h);
- if(kind==='pistol'){goal.x=right.x*.85;goal.y=right.y-.23*h;goal.z=-.42*h;}
+ if(isOneHandedWeapon(kind)){goal.x=right.x*.85;goal.y=right.y-.23*h;goal.z=-.42*h;}
  const forwardRight=new THREE.Vector3(0,-.8,-.6).normalize(),normalRight=new THREE.Vector3(-sign,0,0);
  let wrist=posePropPalm(root,rig,'Right',goal,forwardRight,normalRight)||hand;
  const holder=entry.holder;holder.position.copy(wrist);holder.rotation.set(-.09,-sign*.12,0);
