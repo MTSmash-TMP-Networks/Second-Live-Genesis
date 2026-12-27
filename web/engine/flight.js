@@ -1,6 +1,7 @@
 import {createAircraft,createFrontierSites} from './frontier_sites.js';
 import {createFrontierWater} from './frontier_water.js';
 import {AircraftShadow} from './aircraft_shadow.js';
+import {AircraftReceivers} from './aircraft_receivers.js';
 
 export function frontierSolids(coast){
  if(!coast)return [];
@@ -30,17 +31,18 @@ function disposeTree(group){
 }
 
 export class CoastView{
- constructor(scene,doc){
-  this.water=createFrontierWater(doc);
+ constructor(scene,doc,receivers=new AircraftReceivers()){
+  this.receivers=receivers;
+  this.water=createFrontierWater(doc,receivers.uniforms);
   this.sites=createFrontierSites(doc.frontier.sites);
-  scene.add(this.water,this.sites);
+  scene.add(this.water,this.sites);receivers.watch(this.water);receivers.watch(this.sites);
   this.aircraft=new Map();this.shadowLight=null;
   for(const home of doc.frontier.sites.airport?.aircraft||[]){
    const mesh=createAircraft(home.kind);
    mesh.position.fromArray(home.position);
    mesh.rotation.set(0,home.yaw,0,'YXZ');
    scene.add(mesh);
-   const shadow=new AircraftShadow(mesh,doc);scene.add(shadow.mesh);
+   const shadow=new AircraftShadow(mesh,doc,receivers,this.aircraft.size);
    this.aircraft.set(home.kind,{mesh,row:home,shadow});
   }
  }
@@ -89,7 +91,8 @@ export class CoastView{
   this.water.removeFromParent();this.water.dispose();
   disposeTree(this.sites);
   for(const {mesh,shadow} of this.aircraft.values()){shadow.dispose();disposeTree(mesh);}
-  this.aircraft.clear();
+  this.aircraft.clear();this.receivers.dispose();
  }
 }
+
 

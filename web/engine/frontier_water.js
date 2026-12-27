@@ -1,6 +1,7 @@
 // The river, estuary and coastal water share a continuous surface. All animation
 // is on the GPU. Neither waves nor spray require an extra scene render.
 import * as THREE from 'three';
+import {aircraftReceiverUniforms,aircraftReceiverGLSL} from './aircraft_receivers.js';
 import {terrainHeight,frontierLine as sample} from './world_collision_math.js';
 import {noiseField} from './street_finish.js';
 
@@ -54,8 +55,8 @@ function shader(uniforms,vertexShader,fragmentShader,transparent=false){
  });
 }
 
-function surfaceMaterial(uniforms){
- return shader(uniforms,`
+export function frontierSurfaceMaterial(uniforms,aircraft=aircraftReceiverUniforms()){
+ return shader({...uniforms,...aircraft},`
   attribute vec4 channel;
   varying vec4 vChannel;
   varying vec3 vWorld;
@@ -69,6 +70,7 @@ function surfaceMaterial(uniforms){
   varying vec4 vChannel;
   varying vec3 vWorld;
   uniform vec2 impact;
+  ${aircraftReceiverGLSL}
   void main(){
    vec2 p=vWorld.xz;
    float depth=max(0.,vChannel.x),beach=vChannel.y,bank=vChannel.z;
@@ -97,7 +99,8 @@ function surfaceMaterial(uniforms){
    vec3 reflected=sky*mix(vec3(.43,.64,.85),vec3(.92),fresnel);
    vec3 color=mix(water,reflected,min(.88,fresnel*.87+.08));
    float sparkle=pow(max(0.,dot(V,reflect(-solar,N))),150.);
-   color+=vec3(1.,.92,.74)*sparkle*1.45*daylight*(1.-storm*.86);
+   float aircraftShade=slAircraftOcclusion(vWorld);
+   color+=vec3(1.,.92,.74)*sparkle*1.45*daylight*(1.-storm*.86)*(1.-aircraftShade);
    // A narrow wash at the wet edge, broader broken crests farther out,
    // and turbulence where the cascade hits the pool.
    float foam=smoothstep(.62,1.16,a.a*.78+b.a*.57+.29);
@@ -110,6 +113,8 @@ function surfaceMaterial(uniforms){
    float crest=(1.-smoothstep(2.,6.,distanceToBase))*.38*smoothstep(.50,1.,sin(6.*distanceToBase-6.*clock+b.a*2.));
    float white=min(.97,foam*(surf+edges+falls+.16*crest)+stream+falls*.41+crest);
    color=mix(color,vec3(.81,.91,.94)*(.064+daylight*.94),white);
+   // Preserve the sky reflection and moving waves; dim only this local sun patch.
+   color*=1.-aircraftShade*.42;
    gl_FragColor=vec4(color,1.);`);
 }
 
@@ -128,7 +133,7 @@ function mesh(group,name,g,material){
 
 // Keep one set of triangles all the way through the mouth of the river.
 // The banks themselves clip the water. Use a coarser grid offshore.
-function channelMesh(group,doc,uniforms){
+function channelMesh(group,doc,uniforms,aircraft){
  const {half:h,step}=doc,{level,east,river,shore}=doc.frontier;
  const n=2*h/step+1,rows=Array.from({length:n},(_,i)=>sample(shore,i*step-h));
  const coastStart=Math.min(...rows)-2*step;
@@ -161,7 +166,7 @@ function channelMesh(group,doc,uniforms){
  }
  const g=geometry(pos,index);
  const channel=new THREE.Float32BufferAttribute(channels,4);g.setAttribute('channel',channel);
- const surface=mesh(group,'River and tidal basin',g,surfaceMaterial(uniforms));
+ const surface=mesh(group,'River and tidal basin',g,frontierSurfaceMaterial(uniforms,aircraft));
  surface.userData.cull=(river,sea)=>{
   surface.visible=river||sea;
   g.setDrawRange(river?0:split,(river?split:0)+(sea?g.index.count-split:0));
@@ -262,7 +267,7 @@ function strand(group,doc,rand){
 
 // The stream starts on the lip of the west ice wall. Quadratic height in
 // travel time makes streaks accelerate under gravity as they approach the pool.
-function cascade(group,doc,uniforms,rand){
+function cascade(group,doc,uniforms,rand,aircraft){
  const {river,level}=doc.frontier,[x,z,r]=river[0];
  const p=[],uv=[],indices=[];
  for(let l=0;l<7;l++){
@@ -285,14 +290,18 @@ function cascade(group,doc,uniforms,rand){
  }
  const g=geometry(p,indices);
  g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
- const fall=mesh(group,'Glacier cascade',g,shader(uniforms,`
+ const fall=mesh(group,'Glacier cascade',g,shader({...uniforms,...aircraft},`
   varying vec2 vUV;
+  varying vec3 vSLAircraftWater;
   void main(){
    vUV=uv;
    vec3 path=position;
    path.x+=.12*uv.y*sin(position.z*3.4+clock*3.9-uv.y*8.);
+   vSLAircraftWater=(modelMatrix*vec4(path,1.)).xyz;
    vec4 mvPosition=modelViewMatrix*vec4(path,1.);`,`
   varying vec2 vUV;
+  varying vec3 vSLAircraftWater;
+  ${aircraftReceiverGLSL}
   void main(){
    vec2 q=vec2(vUV.x,vUV.y-clock*.39);
    vec4 a=texture2D(tide,q*vec2(.65,1.35));
@@ -300,7 +309,7 @@ function cascade(group,doc,uniforms,rand){
    float white=smoothstep(.04,.87,.61*a.b+.42*b.a+.3*vUV.y-.18);
    vec3 body=mix(vec3(.037,.257,.311),vec3(.85,.96,1.),white);
    body*=.88+.20*a.a;
-   gl_FragColor=vec4(body*(.072+.96*daylight),.79+.2*white);
+   gl_FragColor=vec4(body*(.072+.96*daylight)*(1.-.42*slAircraftOcclusion(vSLAircraftWater)),.79+.2*white);
   `,true));
  fall.renderOrder=2;
  // Billboards use camera space for perspective-correct size. Their positions,
@@ -414,7 +423,7 @@ function bridge(group,layout){
  inst.name='Airfield bridge';inst.castShadow=true;inst.receiveShadow=true;group.add(inst);
 }
 
-export function createFrontierWater(doc){
+export function createFrontierWater(doc,aircraft=aircraftReceiverUniforms()){
  const group=new THREE.Group(),frontier=doc?.frontier;
  group.name='Glacial river and coast';
  if(!frontier){group.dispose=()=>group.removeFromParent();return group;}
@@ -426,9 +435,9 @@ export function createFrontierWater(doc){
   clock:{value:0},daylight:{value:1},storm:{value:0},
   solar:{value:new THREE.Vector3(.58,.8,.18).normalize()},sky:{value:new THREE.Color(0xd3dfeb)}
  };
- const channelUpdate=channelMesh(group,doc,uniforms);
+ const channelUpdate=channelMesh(group,doc,uniforms,aircraft);
  const sandUpdate=strand(group,doc,rand);
- cascade(group,doc,uniforms,rand);stones(group,doc,rand);bridge(group,frontier.bridge);
+ cascade(group,doc,uniforms,rand,aircraft);stones(group,doc,rand);bridge(group,frontier.bridge);
  // Long, narrow features have enormous bounding spheres. Exclude distant
  // banks before Three.js submits all the invisible pebbles and water vertices.
  const edge=Math.min(...frontier.shore.map(k=>k[1]))-14;
@@ -458,3 +467,4 @@ export function createFrontierWater(doc){
  };
  return group;
 }
+
