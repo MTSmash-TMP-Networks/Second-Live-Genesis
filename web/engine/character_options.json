@@ -210,8 +210,14 @@
       "Mei · Freizeit",
       "Olivia · Freizeit / Smart Casual",
       "Aisha · Business",
-      "Sophia · Business"
+      "Sophia · Business",
+      "Tommy · Low Poly",
+      "Franklin · Low Poly",
+      "Lucia · Low Poly",
+      "Johnson · Low Poly",
+      "Jason · Low Poly"
     ],
-    "default": 0
+    "default": 0,
+    "playerOnlyFrom": 21
   }
 }

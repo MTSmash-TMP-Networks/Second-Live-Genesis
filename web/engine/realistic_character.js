@@ -32,7 +32,7 @@ function pump(){
   if([...job.users].every(u=>u.disposed)){pending.delete(job.file);job.reject(Error('Avatar no longer needed'));continue;}
   active++;
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
-  fetch(base+job.file+'?v=0.12.0',{signal:controller.signal}).then(async res=>{
+  fetch(base+job.file+'?v='+job.version,{signal:controller.signal}).then(async res=>{
    if(!res.ok)throw Error('Modell nicht verfügbar (HTTP '+res.status+')');
    const bytes=await res.arrayBuffer();
    if(bytes.byteLength!==job.size||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Ungültige Modelldatei');
@@ -45,7 +45,7 @@ function requestModel(entry,u){
  if(cache.has(entry.file)){const bytes=cache.get(entry.file);cache.delete(entry.file);cache.set(entry.file,bytes);return Promise.resolve(bytes);}
  let job=pending.get(entry.file);
  if(!job){
-  job={file:entry.file,size:entry.size,users:new Set()};
+  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set()};
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject;});
   pending.set(entry.file,job);queue.push(job);
  }
@@ -204,11 +204,11 @@ function prepareMaterials(model,shared=false){
 function applyAppearance(r,look){
  const available=new Set(r.parts.map(p=>p.label)),{top,visible}=outfitParts(look.top,available);
  for(const p of r.parts){
-  if(!look.model.customNpc&&allParts.has(p.label))p.mesh.visible=visible.has(p.label);
+  if(!look.model.customNpc&&!look.model.customPlayer&&allParts.has(p.label))p.mesh.visible=visible.has(p.label);
   for(let i=0;i<p.materials.length;i++){
    const m=p.materials[i];if(!m.color||!p.base[i])continue;
    m.color.copy(p.base[i]);
-   if(look.model.customNpc)continue;
+   if(look.model.customNpc||look.model.customPlayer)continue;
    if(p.label==='Trousers')m.color.multiply(new THREE.Color(look.trousers));
    else if(look.tint&&/^(Outfit_|Top_)/.test(p.label)){
     m.color.multiply(new THREE.Color(look.tint));
@@ -412,7 +412,7 @@ export function prepareRealistic(root,a,options,studio=false){
    }
    model=null;template=null;
    u.body.visible=false;u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
-   u.realisticStatus='ready';u.realisticSource=look.model.customNpc?'licensed-custom':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
+   u.realisticStatus='ready';u.realisticSource=look.model.customNpc?'licensed-custom':look.model.customPlayer?'player-pack':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
   }catch(e){
    if(model)releaseAvatarScene(model,template?.resources);
    releaseVillageTemplate(template);
@@ -421,7 +421,7 @@ export function prepareRealistic(root,a,options,studio=false){
     u.realisticStatus='fallback';u.realisticError=String(e?.message||e).slice(0,280);
     u.realisticFailures=(u.realisticFailures||0)+1;
     u.realisticRetryAt=performance.now()+Math.min(60000,5000*2**Math.min(4,u.realisticFailures-1));
-    u.body.visible=!u.originalOnly&&!studio;console.warn('Second Live Rocketbox:',look.model.file,u.realisticError);
+    u.body.visible=!u.originalOnly&&!studio;console.warn('Second Live Avatar:',look.model.file,u.realisticError);
    }
   }
  };

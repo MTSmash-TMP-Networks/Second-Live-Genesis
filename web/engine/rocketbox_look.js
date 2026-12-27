@@ -1,11 +1,14 @@
 // Only settings that genuinely exist in the prepared Rocketbox GLBs.
 import catalog from './rocketbox_manifest.json';
+import playerCatalog from './player_avatar_manifest.json';
 export const ROCKETBOX_CATALOG=catalog;
+export const PLAYER_AVATAR_CATALOG=playerCatalog;
 export function rocketboxLook(profile,options,manifest){
- const model=manifest.models[profile.model-1]||manifest.models.find(m=>m.id===(profile.body===3?'emma':'ryan'));
- const top=['tee','formal','shirt','original'][profile.top]||'original';
+ const custom=playerCatalog.models.find(m=>m.index===profile.model);
+ const model=custom||manifest.models[profile.model-1]||manifest.models.find(m=>m.id===(profile.body===3?'emma':'ryan'));
+ const top=custom?'original':['tee','formal','shirt','original'][profile.top]||'original';
  const color=(key,index)=>'#'+options[key].colors[index];
- return {model,top,tint:profile.topColor===options.topColor.values.length-1?null:color('topColor',profile.topColor),trousers:color('trousersColor',profile.trousersColor),height:[1.65,1.77,1.90][profile.height]||1.77};
+ return {model,top,tint:custom||profile.topColor===options.topColor.values.length-1?null:color('topColor',profile.topColor),trousers:color('trousersColor',profile.trousersColor),height:[1.65,1.77,1.90][profile.height]||1.77};
 }
 export const resolveRocketboxLook=(profile,options)=>rocketboxLook(profile,options,catalog);
 export const OUTFIT_PARTS={

@@ -1061,7 +1061,7 @@ function updateAvatarModelStatus(){
  const studio=renderer?.studio,u=studio?.root?.userData,status=u?.realisticStatus;
  const node=$('character-model-status'),retry=$('character-model-retry');
  const previous=studio?.previous?' Die letzte fertige Vorschau bleibt sichtbar.':'';
- const message=status==='ready'?'Rocketbox · '+(u.realistic?.look.model.label||'')+' · 3D-Modell bereit':status==='loading'?'3D-Charakter wird geladen …'+previous:status==='fallback'?'Modell konnte nicht geladen werden. '+(u.realisticError||'')+previous:'';
+ const message=status==='ready'?(u.realistic?.look.model.customPlayer?'Low Poly':'Rocketbox')+' · '+(u.realistic?.look.model.label||'')+' · 3D-Modell bereit':status==='loading'?'3D-Charakter wird geladen …'+previous:status==='fallback'?'Modell konnte nicht geladen werden. '+(u.realisticError||'')+previous:'';
  if(node&&node.textContent!==message)node.textContent=message;
  if(retry)retry.hidden=status!=='fallback';
 }
@@ -1069,7 +1069,9 @@ function updateAvatarModelStatus(){
 const studioFields=['model','height','top','topColor','trousersColor'];
 function renderCharacterFields(){
  const area=$('character-fields');area.replaceChildren();
+ const fixedOutfit=characterDraft.model>=CHARACTER_OPTIONS.model.playerOnlyFrom;
  for(const key of studioFields){
+  if(fixedOutfit&&key!=='model'&&key!=='height')continue;
   const entry=CHARACTER_OPTIONS[key];
   const label=document.createElement('label');label.textContent=entry.label;
   if(key==='model')label.className='character-model-field';
@@ -1078,11 +1080,11 @@ function renderCharacterFields(){
   for(const [index,name] of entry.values.entries()){const o=document.createElement('option');o.value=String(index);o.textContent=name;select.append(o);}
   select.value=String(characterDraft[key]);select.onchange=()=>{
    characterDraft[key]=Number(select.value);
-   if(key==='top')renderCharacterFields();
+   if(key==='top'||key==='model')renderCharacterFields();
    renderer.studio.set(characterDraft);
   };label.append(select);area.append(label);
  }
- $('character-outfit-note').textContent=[0,2].includes(characterDraft.top)?'Oberteil und Hose lassen sich getrennt färben.':'Original-Outfit und Anzug sind zusammenhängende Kleidungsmodelle; die Farbe wirkt auf das gesamte Outfit.';
+ $('character-outfit-note').textContent=fixedOutfit?'Dieses Modell behält sein originales Outfit und seine Farben.':[0,2].includes(characterDraft.top)?'Oberteil und Hose lassen sich getrennt färben.':'Original-Outfit und Anzug sind zusammenhängende Kleidungsmodelle; die Farbe wirkt auf das gesamte Outfit.';
 }
 function closeStudio(){
  studioOpen=false;renderer?.studio?.clear();$('character-editor').hidden=true;document.body.classList.remove('character-editing');clearControls();

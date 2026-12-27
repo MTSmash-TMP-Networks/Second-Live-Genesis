@@ -1,5 +1,6 @@
 import {Source,Texture} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 
 // Original avatar GLBs repeat identical skin/outfit images, including across
 // identities. Share their decoded pixels, never their texture settings. A
@@ -68,7 +69,7 @@ export function configureAvatarQuality(quality){compactAvatars=quality==='1k';}
 // Only its embedded ImageBitmap source loader is replaced for this parse.
 // Other image formats/loaders keep their existing supported fallback path.
 export async function parseAvatar(bytes,pool=avatarImages,{compact=compactAvatars}={}){
- const owner=pool.owner(),loader=new GLTFLoader();
+ const owner=pool.owner(),loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
  loader.register(parser=>{
   const original=parser.loadImageSource.bind(parser);
   parser.loadImageSource=(index,imageLoader)=>{

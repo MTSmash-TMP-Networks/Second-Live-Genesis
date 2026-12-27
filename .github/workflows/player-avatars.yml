@@ -1,0 +1,45 @@
+name: Player avatar pack
+on:
+  pull_request:
+    paths:
+      - 'optional-player-avatars/**'
+      - 'scripts/*player_avatar*'
+      - 'scripts/realistic_avatar_smoke.mjs'
+      - 'scripts/debian_native_build.py'
+      - 'Dockerfile'
+      - 'game_accounts.py'
+      - 'web/game.js'
+      - 'web/engine/character*'
+      - 'web/engine/avatar*'
+      - 'web/engine/rocketbox*'
+      - 'web/engine/realistic_character.js'
+      - 'web/engine/player_avatar_manifest.json'
+      - 'tests/test_player_avatars.py'
+      - '.github/workflows/player-avatars.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
+      - run: |
+          python -m unittest discover -s tests -p test_player_avatars.py -v
+          python scripts/bundle_player_avatars.py optional-player-avatars /tmp/player-avatars web/engine/player_avatar_manifest.json
+      - run: |
+          node_modules/.bin/esbuild scripts/player_avatar_smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/player-avatar-smoke.mjs
+          node /tmp/player-avatar-smoke.mjs /tmp/player-avatars
+          cp scripts/realistic_avatar_smoke.mjs web/engine/.catalog-smoke.mjs
+          node_modules/.bin/esbuild web/engine/.catalog-smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/catalog-smoke.mjs
+          node /tmp/catalog-smoke.mjs
+          rm web/engine/.catalog-smoke.mjs
+          node_modules/.bin/esbuild web/engine/renderer.js --bundle --platform=browser --format=esm --target=es2020 --outfile=/tmp/renderer.bundle.mjs
+          node_modules/.bin/esbuild web/engine/npc_gait_worker.js --bundle --platform=browser --format=esm --outfile=/tmp/npc-gait-worker.bundle.mjs
+          node --check web/game.js

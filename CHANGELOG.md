@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Add five selectable Low Poly player identities from the supplied model pack, with fitted 52-joint skinning and original in-place idle, walk, run, crouch and crouch-walk clips. Use the existing pose/vehicle/prop system, lazy-loaded local meshopt GLBs and verified native/Docker staging. Keep the original 20 Rocketbox indices and NPC roster unchanged.
+
 - Route the west-country curve around the third completed town house; migrate saved road layouts to version 4 without moving buildings or player objects. Verify both traffic directions, full-route vehicle clearance, terrain support and rain driving with all town houses built.
 
 - Add four separately staged original low-poly Free World weapon props (Desert Eagle, Mini Uzi, AK-47 and G36), with separate inventory entries, shared fictional game tuning and authoritative magazine/cooldown checks. Reuse existing avatar hand poses, spatial sound and impact effects; preserve the supplied CC BY 4.0 source metadata and previous equipment.

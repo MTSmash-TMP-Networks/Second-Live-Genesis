@@ -1,0 +1,55 @@
+{
+  "format": "second-live-player-avatars-v1",
+  "models": [
+    {
+      "index": 21,
+      "id": "jason",
+      "label": "Tommy",
+      "file": "player-jason.glb",
+      "size": 744628,
+      "sha256": "d3bfb44439f69fa50e13ccf55b338854b787ab83cdbd67d0aa4bfef217019352",
+      "triangles": 15394,
+      "customPlayer": true
+    },
+    {
+      "index": 22,
+      "id": "johnson",
+      "label": "Franklin",
+      "file": "player-johnson.glb",
+      "size": 715552,
+      "sha256": "6ce5a1628cc03284650c81069a9c3d5154a6536c638c9f5f8d2759d64a796e7b",
+      "triangles": 15662,
+      "customPlayer": true
+    },
+    {
+      "index": 23,
+      "id": "lucia",
+      "label": "Lucia",
+      "file": "player-lucia.glb",
+      "size": 711840,
+      "sha256": "0fadf2c2400c79a5d58fd0008b2fd120cf907794eb3393daf2d654791a56b20e",
+      "triangles": 15975,
+      "customPlayer": true
+    },
+    {
+      "index": 24,
+      "id": "franklin",
+      "label": "Johnson",
+      "file": "player-franklin.glb",
+      "size": 707704,
+      "sha256": "ecd8e7981569f0c6faeb9a39205c27c9f8cd389df3d3cfa882973f1f0cfa4234",
+      "triangles": 16205,
+      "customPlayer": true
+    },
+    {
+      "index": 25,
+      "id": "tommy",
+      "label": "Jason",
+      "file": "player-tommy.glb",
+      "size": 749308,
+      "sha256": "bd340712f18cd21962614dd0ac592cb99db9b86ce9a5038b75b84eaa1cd842f0",
+      "triangles": 16147,
+      "customPlayer": true
+    }
+  ]
+}
