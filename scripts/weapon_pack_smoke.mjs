@@ -15,9 +15,10 @@ function rendererFixture(){
  r.weaponRoot=new THREE.Group();r.weaponRoot.add(...Object.values(r.weaponModels));r.propPaths={};return r;
 }
 let missing=null,transient=null;const nativeFetch=globalThis.fetch;
+let manifestRequests=0;const requests=new Map();
 globalThis.fetch=async (url)=>{
  if(String(url).startsWith("blob:"))return nativeFetch(url);
- const name=url.split('/').pop().split('?')[0];if(name===missing)return new Response('',{status:404});if(name===transient){transient=null;return new Response('',{status:503});}
+ const name=url.split('/').pop().split('?')[0];requests.set(name,(requests.get(name)||0)+1);if(name==='manifest.json'){manifestRequests++;return new Response('',{status:503});}if(missing==='all'||name===missing)return new Response('',{status:404});if(name===transient){transient=null;return new Response('',{status:503});}
  return new Response(readFileSync(dir+'/'+name));
 };
 const r=rendererFixture(),fallback={...r.weaponModels};
@@ -69,3 +70,46 @@ assert.ok(original.weaponModels.pistol.userData.originalWeaponUnavailable);
 assert.equal(original.weaponModels.pistol.children.length,0);
 assert.equal(Object.keys(original.propPaths).length,7);
 console.log('Standard visual slot never silently falls back to a different gun');
+
+// The former one-shot gate locked all slots permanently after a failed
+// manifest or download. A later selection must recover the exact GLB.
+missing='all';const offline=rendererFixture();
+await offline.loadWeaponPack();
+assert.equal(Object.keys(offline.propPaths).length,0);
+assert.ok(Object.keys(PACK_WEAPONS).every(id=>offline.weaponPackStates[id]==='failed'));
+missing=null;const prior=requests.get('pistol.glb');
+const one=offline.ensureWeaponModel('pistol'),two=offline.ensureWeaponModel('pistol');
+assert.equal(one,two,'duplicate selections must share the same transfer');
+assert.equal(await one,true);
+assert.equal(requests.get('pistol.glb'),prior+1);
+assert.ok(offline.propPaths.pistol.includes('pistol.glb?v='));
+await offline.loadWeaponPack();
+assert.equal(Object.keys(offline.propPaths).length,8);
+assert.equal(manifestRequests,0,'weapon availability must not depend on a separate manifest request');
+console.log('Complete initial failure, repeated selection, deduplicated recovery and full exact pack passed');
+
+// Exercise the actual game selection routine without booting the hotel.
+// A pending choice must remain selectable, equip once ready, and never
+// override a newer choice or a change of world.
+const {runInNewContext}=await import('node:vm');
+const source=readFileSync('web/game.js','utf8');
+const selector=source.slice(source.indexOf('function chooseWeapon(id){'),source.indexOf('function arsenal()'));
+const elements=new Map(),$=id=>{if(!elements.has(id))elements.set(id,{textContent:'',hidden:true,dataset:{},onclick(){}});return elements.get(id);};
+let complete;
+const context={$,weaponSelectionIntent:0,freeState:{life:1},weaponCycle:['none','pistol'],weaponIds:['pistol','launcher'],
+ weaponNames:{pistol:'M9',launcher:'Panzerfaust'},renderer:{ensureWeaponModel:()=>new Promise(r=>complete=r)},started:true,studioOpen:false,
+ held:null,posture:null,lobbyState:null,lobbyTransition:false,freeHeld:null,equipped:null,reloadId:null,reloadLeft:0,
+ weaponModelReady:id=>id!=='pistol'||context.ready,isAutomaticWeapon:()=>false,ready:false,
+ setScopeZoom(){},releaseTrigger(){},updateFreeUI(){},updateAmmo(){}};
+runInNewContext(selector,context);
+assert.equal(context.chooseWeapon('pistol'),false);
+assert.equal(context.equipped,null);
+context.ready=true;complete(true);await Promise.resolve();
+assert.equal(context.equipped,'pistol');
+context.ready=false;context.chooseWeapon('pistol');context.chooseWeapon('launcher');
+context.ready=true;complete(true);await Promise.resolve();
+assert.equal(context.equipped,'launcher','late download replaced more recent selection');
+context.ready=false;context.chooseWeapon('pistol');context.freeState={life:2};context.ready=true;complete(true);await Promise.resolve();
+assert.equal(context.equipped,'launcher','late download crossed world/session boundary');
+assert.ok(!source.includes("button.disabled=id!=='none'&&(!weaponModelReady(id)"),'inventory must not disable retry');
+console.log('Actual inventory selection retries and respects later choice / new world');
