@@ -599,14 +599,30 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             self.send_header("Content-Length", str(len(body)))
             self.headers_common(cache_control)
             if getattr(self,"session_cookie",None): self.send_header("Set-Cookie",self.session_cookie)
-            self.end_headers()
-            self.wfile.write(body)
+            preparation = urlsplit(self.path).path == "/api/free-world/prepare"
+            result = "failed"
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+                result = "sent"
+            except (ConnectionError, TimeoutError):
+                # The response has already started. Do not send a second
+                # status (503) or treat a cancelled browser as a disk error.
+                self.close_connection = True
+                result = "disconnected"
+            finally:
+                if preparation:
+                    started = getattr(self, "_prepare_started", None)
+                    elapsed = round((time.monotonic() - started) * 1000, 1) if started is not None else None
+                    print("SL-PREPARE " + json.dumps({"status": status, "result": result,
+                        "wire_bytes": len(body), "encoding": content_encoding or "identity",
+                        "elapsed_ms": elapsed}, separators=(",", ":")), flush=True)
 
         def send_json(self, status, value):
             body = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode("utf-8")
             # Compress the large, frequent world snapshots, not account/session
             # responses or initial lease-bearing entries. Never change JSON fields.
-            eligible = (status == 200 and urlsplit(self.path).path in ("/api/free-world", "/api/hotel/preview")
+            eligible = (status == 200 and urlsplit(self.path).path in ("/api/free-world", "/api/hotel/preview", "/api/free-world/prepare")
                         and isinstance(value, dict) and "lease" not in value and "revision" in value and len(body) >= 2048)
             if eligible:
                 encodings = {}
@@ -1241,6 +1257,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     raise CaptureError('Unbekannte Kontoaktion',400)
                 self.capture_reply(account_action);return
             if path == '/api/free-world/prepare':
+                self._prepare_started = time.monotonic()
                 if not accounts or not lobby or not free_world:
                     self.send_json(404, {'error': 'Gemeinsame Welt nicht verfuegbar'});return
                 if not self.require_game():return

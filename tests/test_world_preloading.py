@@ -10,7 +10,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import server
 from hotel_lobby import HotelLobby, LEASE
@@ -92,6 +92,49 @@ class WorldPreparationHTTPTest(unittest.TestCase):
             disabled, headers = self.req(path, {'revision': 7}, headers={'Accept-Encoding': 'gzip;q=0, *;q=1'}, raw=True)
             self.assertIsNone(headers.get('Content-Encoding'))
             self.assertEqual(disabled, plain)
+
+    def test_preparation_compression_is_negotiated_and_byte_exact(self):
+        self.req('/api/hotel/world', {'sleeping': False})
+        hall = self.req('/api/lobby', {'action': 'enter'})
+        before = copy.deepcopy(self.lobby.players[self.player])
+        snapshot = {'revision': 7, 'terrain': {'size': 300}, 'scenery': [],
+                    'blocks': [], 'vehicles': [],
+                    'terrainVisual': {'height': [1.25, 2.5, 3.75] * 10000}}
+        path, data = '/api/free-world/prepare', {'lease': hall['lease']}
+        with patch.object(self.world, 'window_snapshot', return_value=snapshot):
+            plain, headers = self.req(path, data, {'Accept-Encoding': 'identity'}, raw=True)
+            self.assertIsNone(headers.get('Content-Encoding'))
+            self.assertEqual(headers['Vary'], 'Accept-Encoding')
+            packed, headers = self.req(path, data, {'Accept-Encoding': 'gzip, deflate'}, raw=True)
+            self.assertEqual(headers['Content-Encoding'], 'gzip')
+            self.assertEqual(headers['Vary'], 'Accept-Encoding')
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertEqual(int(headers['Content-Length']), len(packed))
+            self.assertEqual(gzip.decompress(packed), plain)
+            self.assertLess(len(packed), len(plain) / 10)
+            self.assertNotIn('lease', json.loads(plain))
+            disabled, headers = self.req(path, data, {'Accept-Encoding': 'gzip;q=0, *;q=1'}, raw=True)
+            self.assertIsNone(headers.get('Content-Encoding'))
+            self.assertEqual(disabled, plain)
+            self.assert_status(409, path, {'lease': 'wrong'}, {'Accept-Encoding': 'gzip'})
+        self.assertEqual(self.lobby.players[self.player], before)
+        self.assertNotIn(self.player, self.world.players)
+
+    def test_disconnect_does_not_send_second_status(self):
+        # A browser may cancel a read-only prefetch during foreground entry.
+        # A failed socket write after 200 must not become a storage error 503.
+        handler = object.__new__(self.srv.RequestHandlerClass)
+        handler.path = '/api/free-world/prepare'
+        handler.headers = {}
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.headers_common = Mock()
+        handler.end_headers = Mock()
+        handler.wfile = Mock()
+        handler.wfile.write.side_effect = BrokenPipeError()
+        handler.capture_reply(lambda: {'revision': 7})
+        handler.send_response.assert_called_once_with(200)
+        self.assertTrue(handler.close_connection)
 
     def test_corridor_preparation_preserves_lease_and_cannot_bypass_door(self):
         hall = self.req('/api/lobby', {'action': 'enter'})
