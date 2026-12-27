@@ -650,7 +650,7 @@ function npcSeatBlend(a,now){
 
 export class FreeWorldView{
  constructor({deferModels=false}={}){
-  this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,45,85);
+  this.scene=new THREE.Scene();this.scene.userData.renderAircraftShadows=renderer=>this.coast?.renderShadows(renderer);this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,45,85);
   // This world root is permanently at the identity transform. Three.js
   // otherwise marks it dirty on every render and forces all descendant
   // world matrices (including static buildings) to be multiplied again.
@@ -1020,6 +1020,7 @@ export class FreeWorldView{
   this.policeStation?.update(now,player,this.peers,view.radius,darkness);
   this.fireStation?.update(now,player,this.peers,view.radius,darkness);
   if(this.coast){
+   this.coast.setShadowLight(d,shadowStrength,player,view,this.traffic.terrainRevision);
    this.coast.water.userData.animate(now/1000,s.day,weather.storm,d,horizon,player,view);
    this.coast.sites.userData.animate(now/1000);
   }
@@ -1609,3 +1610,4 @@ export class FreeWorldView{
   for(const t of this.textures.values())t.dispose();this.textures.clear();
  }
 }
+

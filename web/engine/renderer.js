@@ -1063,7 +1063,7 @@ export class RoomRenderer {
      const info=this.renderer.info,autoReset=info.autoReset,start=performance.now();
      info.autoReset=false;info.reset();
      const hidden=this.cullOffscreenWorldActors(worldScene);
-     try{this.renderer.render(scene,this.camera);}
+     try{worldScene.userData.renderAircraftShadows?.(this.renderer);this.renderer.render(scene,this.camera);}
      finally{for(const root of hidden)root.visible=true;info.autoReset=autoReset;}
      const submitted=performance.now()-start,now=performance.now();
      this.sampleWorldDrawSources(scene,now);
@@ -1080,3 +1080,4 @@ export class RoomRenderer {
 }
 
 export {createHospitalModule,updateHospitalModule,stepHospitalModule} from './village_interior.js';
+

@@ -48,6 +48,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
    const [x,y,z]=eye;
    camera.position.set(x,y,z);camera.lookAt(...look);
    view.updateSky(1200,{x,y,z},false,false);
+   view.scene.userData.renderAircraftShadows?.(renderer);
    renderer.render(view.scene,camera);
    check(renderer.getContext().getError()===0,'WebGL rendering');
   };
@@ -92,3 +93,4 @@ try{
  assert.deepEqual(errors,[]);
  console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 9 views / both pilots / cleanup');
 }finally{await browser.close();}
+
