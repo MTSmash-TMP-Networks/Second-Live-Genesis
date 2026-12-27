@@ -412,8 +412,14 @@ const modernSources={
 // for the full room footprint. Its entrance already clears the facade.
 const packedBoxB={door:'HouseEntry_Door',moving:/^HouseEntry_(?:Door|Pull)$/,hinge:-1,
  floor:'S1_FloorWood',repair:[],depth:[.38,.95]};
+const packedHouseA={door:'HouseEntry_Door',moving:/^HouseEntry_(?:Door|Pull)$/,hinge:1,
+ floor:'S1_FloorWood',repair:[],depth:[.32,.14]};
 function modernSpec(root,id){
- return id==='house-tokyo-box-b-kit'&&root.getObjectByName('HouseEntry_Pull')?packedBoxB:modernSources[id];
+ if((id==='house-suburban-a-kit'||id==='house-tokyo-box-b-kit')&&root.getObjectByName('HouseEntry_Pull')&&root.getObjectByName('S1_FloorWood')){
+  if(id==='house-suburban-a-kit')return packedHouseA;
+  if(id==='house-tokyo-box-b-kit')return packedBoxB;
+ }
+ return modernSources[id];
 }
 export function modernVillageSource(record){
  const id=record?.asset_id;
@@ -489,11 +495,93 @@ function preparePackedBoxB(raw){
   S1_DomaTile:'S1_Doma',S1_DomaSkirting:'S1_DomaBaseboard',HousePorch:'BoxB_EntryPorch'
  }))requireMesh(name).name=alias;
 }
+// New Suburban A export packs each facade's stationary outer panes into a
+// single indexed mesh. Restore the original 20 independently addressable
+// glazing IDs from the actual 12-triangle panes and keep the sliding panes.
+function preparePackedHouseA(raw){
+ const requireMesh=name=>{
+  const node=raw.getObjectByName(name);
+  if(!node?.isMesh)throw Error('Missing Suburban A part: '+name);
+  return node;
+ };
+ for(const [facade,finish,slots] of [
+  ['Back','Frost',[2]],['Back','Glass',[1,3,4]],
+  ['Front','Glass',[1,2,3]],['Left','Glass',[1]],
+  ['Right','Frost',[1]],['Right','Glass',[2]]
+ ]){
+  const source=requireMesh('HouseWindows'+facade+'Panes'+finish);
+  if(source.geometry.index?.count!==slots.length*36||Array.isArray(source.material))throw Error('Unexpected Suburban A glazing: '+source.name);
+  const geo=source.geometry.toNonIndexed(),axis=['Left','Right'].includes(facade)?'z':'x';
+  for(const [i,slot] of slots.entries()){
+   const inner=requireMesh('HouseWindow_'+facade[0]+slot+'_InnerPane');
+   if(inner.geometry.index?.count!==36)throw Error('Unexpected sliding pane: '+inner.name);
+   const part=new THREE.BufferGeometry();
+   for(const [key,a] of Object.entries(geo.attributes)){
+    const size=a.itemSize;
+    part.setAttribute(key,new THREE.BufferAttribute(a.array.slice(i*36*size,(i+1)*36*size),size,a.normalized));
+   }
+   const outer=source.clone(false);outer.geometry=part;source.parent.add(outer);
+   raw.updateWorldMatrix(true,true);
+   const a=visibleModelBounds(outer),b=visibleModelBounds(inner);
+   if(Math.abs(a.min.y-b.min.y)>.025||Math.abs(a.max.y-b.max.y)>.025||
+      Math.min(Math.abs(a.min[axis]-b.max[axis]),Math.abs(a.max[axis]-b.min[axis]))>.06)
+    throw Error('Unexpected Suburban A pane position: '+facade+slot);
+   const left=a.getCenter(new THREE.Vector3())[axis]<b.getCenter(new THREE.Vector3())[axis];
+   const base='HouseWindow_'+facade+'_'+slot+'_Pane_';
+   outer.name=base+(left?'L':'R');inner.name=base+(left?'R':'L');
+  }
+  geo.dispose();source.removeFromParent();
+ }
+ requireMesh('HousePorch').attach(requireMesh('HousePorchNosing'));
+ for(const [name,alias] of Object.entries({S1_FloorBlock:'S1_FloorBlock_1',S2_FloorSlab:'S2_FloorSlab_1',
+  S1_DomaTile:'S1_Doma',S1_DomaSkirting:'S1_DomaBaseboard',HousePorch:'HouseEntry_Porch'}))requireMesh(name).name=alias;
+}
+// New convenience-store export has actual separate sliding assemblies,
+// walls and modular empty shelving. Preserve the standard CVS building,
+// its real checkout, enclosing cooler and doors, and leave the established
+// placement of stocked retail models to the existing profile generator.
+function preparePackedShop(raw){
+ const requireMesh=name=>{
+  const node=raw.getObjectByName(name);
+  if(!node?.isMesh)throw Error('Missing re-exported convenience store part: '+name);
+  return node;
+ };
+ const floor=requireMesh('CVS_Floor'),left=requireMesh('CVS_LeafL'),right=requireMesh('CVS_LeafR');
+ const other=raw.children.filter(n=>/^(?:CVT|CVE|CTE)_/.test(n.name));
+ for(const n of other)n.removeFromParent();
+ let foreign=false;raw.traverse(o=>{if(/^(?:CVT|CVE|CTE)_/.test(o.name))foreign=true;});
+ if(foreign)throw Error('Foreign convenience store variant still present');
+ const lb=visibleModelBounds(left),rb=visibleModelBounds(right),box=lb.clone().union(rb),sz=box.getSize(new THREE.Vector3());
+ if(sz.x<.75||sz.x>2.2||sz.y<1.8||sz.y>2.6||sz.z>.16||Math.abs(lb.max.x-rb.min.x)>.04||
+    !left.getObjectByName('CVS_LeafLGlass')||!right.getObjectByName('CVS_LeafRGlass'))
+  throw Error('Unexpected re-exported convenience store sliding doors');
+ const center=box.getCenter(new THREE.Vector3());
+ groupOriginalNodes(raw,[left],'Front_Door_Left',center);
+ groupOriginalNodes(raw,[right],'Front_Door_Right',center);
+ floor.name='CVS_FloorSlab';
+ groupOriginalNodes(raw,['CVS_FrontWall','CVS_LeftWall','CVS_RearWall','CVS_RightWall'].map(requireMesh),'CVS_Walls',new THREE.Vector3());
+ const cooler=raw.children.filter(n=>/^CVS_Cooler/.test(n.name));
+ for(const name of ['CVS_CoolerRear','CVS_CoolerCheeks','CVS_CoolerLoadDoor'])requireMesh(name);
+ groupOriginalNodes(raw,cooler,'CVS_WalkInCooler',new THREE.Vector3());
+ const counter=['CVS_CounterBoards','CVS_CounterCore','CVS_CounterEnds','CVS_CounterKick','CVS_CounterKickEnds','CVS_CounterPanels','CVS_CounterTop'].map(requireMesh);
+ groupOriginalNodes(raw,counter,'NativeCheckout',visibleModelBounds(counter[0]).getCenter(new THREE.Vector3()));
+ const empty=raw.children.filter(n=>/^CVS_(?:R\d+_)?(?:Gondola_|Fridge_|Case_|Magazine_|Wall_|Rack_|End_)/.test(n.name)||
+  /^CVS_(?:CaseCheek[LR]|CasePane[LR]|CentreCase|RunEnds|WallShelfEnd)$/.test(n.name));
+ if(!empty.length)throw Error('Missing modular convenience store fixtures');
+ for(const node of empty)node.removeFromParent();
+}
 export function prepareModernVillageKit(raw,record){
  const id=modernVillageSource(record);if(!id||raw.userData.modernVillageKit===id)return raw;
  const spec=modernSpec(raw,id),shop=id==='tokyo-convenience-store-kit';
  raw.updateWorldMatrix(true,true);
  if(spec===packedBoxB)preparePackedBoxB(raw);
+ if(spec===packedHouseA)preparePackedHouseA(raw);
+ if(shop&&raw.getObjectByName('CVS_Floor')&&raw.getObjectByName('CVS_LeafL')){
+  preparePackedShop(raw);
+  raw.userData.modernVillageKit=id;raw.userData.modernApertures=[];
+  raw.updateWorldMatrix(true,true);
+  return raw;
+ }
  if(shop){
   // The downloaded scene contains both the standard CVS store and compact CVT
   // store. Only the standard building belongs on the market parcel.
@@ -515,7 +603,7 @@ export function prepareModernVillageKit(raw,record){
  if(!leaf?.isMesh||!floor?.isMesh)throw Error('Original entrance/floor missing: '+id);
  const b=visibleModelBounds(leaf),size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
  // HouseEntry_Door includes the raised outer panel (up to 166 mm overall).
- const maxDepth=spec.door==='HouseEntry_Door'?.166:.16;
+ const maxDepth=spec.door==='HouseEntry_Door'?.167:.16;
  if(size.x<.75||size.x>2.2||size.y<1.8||size.y>2.6||size.z>maxDepth)throw Error('Unexpected modern original door envelope: '+id);
  if(shop){
   const frames=splitOriginalDoorMesh(raw,'CVS_DoorLeaves',center.x);
@@ -526,8 +614,10 @@ export function prepareModernVillageKit(raw,record){
  }else{
   const parts=[];raw.traverse(o=>{if(o.isMesh&&spec.moving.test(o.name))parts.push(o);});
   if(!parts.includes(leaf)||parts.length<2)throw Error('Incomplete original house door parts');
-  center.x=spec.hinge>0?b.max.x:b.min.x;
-  groupOriginalNodes(raw,parts,'FrontDoor',center);
+  if(spec===packedHouseA||spec===packedBoxB)center.copy(leaf.getWorldPosition(new THREE.Vector3()));
+  else center.x=spec.hinge>0?b.max.x:b.min.x;
+  const roots=parts.filter(node=>{for(let p=node.parent;p;p=p.parent)if(parts.includes(p))return false;return true;});
+  groupOriginalNodes(raw,roots,'FrontDoor',center);
  }
  // Only repair actual triangles inside the measured leaf opening in the
  // explicitly identified stationary facade meshes. No replacement facade.
@@ -609,12 +699,12 @@ export function nativeInteriorObstacles(root,id){
   result.push({node:name,bounds:[lo,size],...(hinge?{hinge}:{})});
  };
  root.traverseVisible(o=>{
-  if(!o.isMesh)return;
   const name=o.name;
   if(market){
    if(!['CVS_Partition','CVS_WalkInCooler'].includes(name))return;
    const box=visibleModelBounds(o);add(name,box.min.toArray(),box.max.toArray());return;
   }
+  if(!o.isMesh)return;
   if(/^P[12]_W\d+_D\d+_Leaf$/.test(name)){
    // The handle is a child. Measure both as one moving obstacle, leaving
    // the original frame and hinge barrels in the static building batch.
@@ -1183,3 +1273,4 @@ export function advanceExcavatorTracks(tracks,distance,turn){
   poseTrack(track);
  }
 }
+
