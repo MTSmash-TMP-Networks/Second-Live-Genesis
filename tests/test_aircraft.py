@@ -3,7 +3,7 @@ import math
 import tempfile
 import unittest
 
-from flight import MAX_ALTITUDE, STEP
+from flight import MAX_ALTITUDE, STEP, WRECK_SECONDS, PILOT_RECOVERY_SECONDS
 from free_world import FreeWorld
 from game_accounts import DEFAULT_AVATAR
 from world_capture import CaptureError
@@ -49,6 +49,35 @@ class AircraftTests(unittest.TestCase):
             self.now += STEP
             self.field.tick(self.world, self.now)
             self.assertEqual(self.pilot['position'], self.field.fleet[self.pilot['vehicle']]['position'])
+
+    def tick_for(self, seconds):
+        # Keep active fixture sessions alive, as actual periodic polls do.
+        for _ in range(math.ceil(seconds/STEP)):
+            self.now += STEP
+            for row in self.world.players.values():row['seen']=self.now
+            self.field.tick(self.world,self.now)
+
+    def await_wreck(self, kind):
+        for _ in range(math.ceil(15/STEP)):
+            if self.field.fleet[kind]['condition']=='exploded':break
+            self.tick_for(STEP)
+        craft=self.field.fleet[kind]
+        self.assertEqual(craft['condition'],'exploded')
+        self.assertGreater(craft['explosionSeq'],0)
+        return craft
+
+    def await_respawn(self, kind):
+        old=self.field.fleet[kind]
+        for _ in range(math.ceil((WRECK_SECONDS+5)/STEP)):
+            if self.field.fleet[kind] is not old:break
+            self.tick_for(STEP)
+        craft=self.field.fleet[kind]
+        self.assertIsNot(craft,old)
+        self.assertEqual(craft['condition'],'normal')
+        self.assertEqual(craft['position'],self.field.home[kind]['position'])
+        self.assertEqual(craft['explosionSeq'],old['explosionSeq'])
+        self.assertEqual(craft['spawnSeq'],old['spawnSeq']+1)
+        return craft
 
     def test_distance_occupancy_and_shared_snapshots(self):
         other = self.enter('guest', 2)
@@ -170,8 +199,11 @@ class AircraftTests(unittest.TestCase):
                 self.assertEqual(state['position'][1], altitude)
                 self.assertEqual(state['parachute'], {'age':0.,'turn':0.})
                 self.assertNotIn(kind, self.field.pilots)
-                self.assertTrue(self.field.fleet[kind]['grounded'])
-                self.assertIsNone(self.field.fleet[kind]['driverSlot'])
+                self.assertIs(self.field.fleet[kind],craft)
+                self.assertFalse(craft['grounded'])
+                self.assertEqual(craft['condition'],'uncontrolled')
+                self.assertEqual(craft['position'][1],altitude)
+                self.assertIsNone(craft['driverSlot'])
                 self.assertEqual(self.request('observe','observer')['peers'][0]['parachute'],state['parachute'])
                 self.assertTrue(self.request('walk_sync',position=[0,0,0])['resync'])
                 with self.assertRaises(CaptureError):
@@ -196,6 +228,13 @@ class AircraftTests(unittest.TestCase):
                 self.assertIsNone(self.request('observe','observer')['peers'][0]['parachute'])
                 self.assertFalse(self.world.blocked(self.pilot['position']))
                 self.assertFalse(self.request('walk_sync',position=self.pilot['position'],yaw=0.)['corrected'])
+                wreck=self.await_wreck(kind)
+                # A hovering helicopter may strike its actual home pad.
+                # It must still be a wreck rather than the respawned aircraft.
+                self.assertIs(wreck,craft)
+                self.assertEqual(wreck['spawnSeq'],0)
+                self.assertEqual(wreck['explosionSeq'],1)
+                self.assertEqual(self.request('observe')['aircraft'],self.request('observe','observer')['aircraft'])
 
     def test_high_jump_water_roof_and_low_exit(self):
         for x,y,z in [(185.,MAX_ALTITUDE,0.),(-42.,7.,-116.),(4.,.25,-136.)]:
@@ -217,8 +256,10 @@ class AircraftTests(unittest.TestCase):
                 elif x==-42.:
                     self.assertAlmostEqual(h,6.03,delta=.03)
                 self.assertFalse(self.world.blocked(self.pilot['position']))
+                self.await_wreck('helicopter')
+                self.await_respawn('helicopter')
 
-    def test_dropped_input_expires_and_disconnect_returns_craft(self):
+    def test_dropped_input_expires_and_disconnect_crashes_unattended_craft(self):
         c = self.board('helicopter')
         self.fly(8, lift=1.)
         for _ in range(40):
@@ -228,30 +269,111 @@ class AircraftTests(unittest.TestCase):
         self.assertFalse(c['grounded'])
         self.fly(180, lift=1.)
         self.assertAlmostEqual(c['position'][1], MAX_ALTITUDE)
+        position=c['position'][:]
         self.world.disconnect('pilot')
         self.assertFalse(self.field.pilots)
-        returned = self.field.fleet['helicopter']
-        self.assertEqual(returned['position'], self.field.home['helicopter']['position'])
-        self.assertIsNone(returned['driverSlot'])
-        self.enter('guest', 2)
-        self.board('helicopter', 'guest')
+        self.assertIs(self.field.fleet['helicopter'],c)
+        self.assertEqual(c['position'],position)
+        self.assertEqual(c['condition'],'uncontrolled')
+        self.assertIsNone(c['driverSlot'])
+        self.tick_for(.4)
+        self.assertNotEqual(c['position'],position)
+        wreck=self.await_wreck('helicopter')
+        self.assertIs(wreck,c)
+        self.assertEqual(wreck['explosionSeq'],1)
+        self.enter('guest',2)
+        returned=self.await_respawn('helicopter')
+        self.board('helicopter','guest')
         self.now += 20.
         self.world.prune(self.now)
         self.assertFalse(self.field.pilots)
         self.assertIsNone(returned['driverSlot'])
+        self.assertEqual(returned['condition'],'normal','parked craft stays intact on release')
 
-    def test_water_and_tower_impact_recover_pilot_and_aircraft_together(self):
-        self.board('helicopter')
+    def test_water_and_tower_impact_show_wreck_then_recover_pilot(self):
+        self.enter('observer',2)
         for p, speed, climb in (([185., .2, 0.], 0., -3.), ([-4., 1.6, -110.], 15., 0.)):
-            c = self.field.fleet['helicopter']
+            c = self.board('helicopter')
+            before_seq=c['explosionSeq']
+            life=self.pilot['life']
             c.update(position=p, speed=speed, climb=climb, grounded=False)
             self.pilot['position'] = p[:]
             self.fly(1)
             state = self.request('observe')
-            self.assertIn('Notbergung', state['notice'])
-            self.assertEqual(state['position'], self.field.home['helicopter']['position'])
-            returned = self.field.fleet['helicopter']
-            self.assertTrue(returned['grounded'])
-            self.assertEqual(returned['driverSlot'], 1)
-            self.assertEqual(returned['speed'], 0.)
-            self.assertIs(self.field.pilots['helicopter'], self.pilot)
+            self.assertEqual(c['condition'],'exploded')
+            self.assertEqual(state['life'],life)
+            self.assertIs(self.field.fleet['helicopter'],c)
+            self.assertNotEqual(c['position'],self.field.home['helicopter']['position'])
+            self.assertEqual(c['explosionSeq'],before_seq+1)
+            self.assertEqual(state['aircraft'], self.request('observe','observer')['aircraft'])
+            self.assertFalse(self.request('drive_input', vehicleId='helicopter', driveSeq=10000, drive=[1.,1.],lift=1.)['applied'])
+            self.tick_for(PILOT_RECOVERY_SECONDS+.1)
+            state=self.request('observe')
+            self.assertIn('abgestürzt',state['notice'])
+            self.assertEqual(state['life'],life+1)
+            self.assertEqual(state['position'],self.world.vehicle_explosion_spawn())
+            self.assertIsNone(state['vehicle'])
+            self.assertIsNone(c['driverSlot'])
+            self.assertEqual(c['explosionSeq'],before_seq+1)
+            self.tick_for(1)
+            self.assertEqual(self.pilot['life'],life+1)
+            self.assertTrue(c['grounded'])
+            self.assertFalse(self.field.pilots)
+            self.assertIs(self.field.fleet['helicopter'],c)
+            self.await_respawn('helicopter')
+
+    def test_wreck_stays_until_home_pad_is_clear_and_cannot_be_boarded(self):
+        observer=self.enter('observer',2)
+        c=self.board('plane')
+        c.update(position=[0.,15.,-136.],grounded=False,speed=17.,climb=-1.)
+        self.pilot['position']=c['position'][:]
+        self.request('vehicle_exit')
+        wreck=self.await_wreck('plane')
+        self.tick_for(4)
+        self.assertTrue(wreck['grounded'])
+        observer['position']=wreck['position'][:]
+        with self.assertRaises(CaptureError):
+            self.request('vehicle_enter','observer',id='plane')
+        observer['position']=self.field.home['plane']['position'][:]
+        self.tick_for(WRECK_SECONDS+2)
+        self.assertIs(self.field.fleet['plane'],wreck)
+        observer['position']=[0.,0.,0.]
+        self.await_respawn('plane')
+
+    def test_piloted_plane_impact_uses_same_wreck_and_life_cycle(self):
+        c=self.board('plane')
+        c.update(position=[185.,.2,0.], speed=17., climb=-3., grounded=False)
+        self.pilot['position']=c['position'][:]
+        self.fly(1)
+        self.assertEqual(c['condition'],'exploded')
+        self.assertEqual(c['explosionSeq'],1)
+        life=self.pilot['life']
+        self.tick_for(PILOT_RECOVERY_SECONDS+.1)
+        self.assertIsNone(self.pilot['vehicle'])
+        self.assertEqual(self.pilot['life'],life+1)
+        self.assertEqual(c['explosionSeq'],1)
+        self.assertIs(self.field.fleet['plane'],c)
+
+
+class IdleAircraftTests(unittest.TestCase):
+    def test_idle_scheduler_keeps_unoccupied_craft_falling(self):
+        import time
+        with tempfile.TemporaryDirectory() as root:
+            world=FreeWorld(root)
+            try:
+                world.start_simulation()
+                with world.lock:
+                    craft=world.airfield.fleet['helicopter']
+                    craft.update(position=[12.,.7,-117.],grounded=False,
+                                 condition='uncontrolled',climb=-1.,tickAt=world.clock())
+                deadline=time.monotonic()+3.
+                while time.monotonic()<deadline:
+                    with world.lock:
+                        if craft['condition']=='exploded':break
+                    time.sleep(.025)
+                with world.lock:
+                    self.assertFalse(world.players)
+                    self.assertEqual(craft['condition'],'exploded')
+                    self.assertEqual(craft['explosionSeq'],1)
+                    self.assertTrue(world.airfield.has_pending())
+            finally:world.stop_simulation()

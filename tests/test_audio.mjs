@@ -71,3 +71,18 @@ console.log('Real recording crossfade, RPM/load response, voice limit, spatial l
  }finally{globalThis.fetch=originalFetch;}
 }
 console.log('Audio loading failure, bounded retry and shared decode regression verified');
+
+{
+ const craft={id:'helicopter',kind:'helicopter',position:[5,9,0],power:.8,driverSlot:7,condition:'normal',speed:7,climb:0};
+ mock.flightBanks=new Map([['helicopter',{...bank,centers:[0,1],buffers:[buffer,buffer]}]]);
+ mock.aircraft([craft],[0,9,0]);
+ const flightVoice=mock.aircraftNodes.get('helicopter');
+ assert.ok(flightVoice);
+ const piloted=flightVoice.level.gain.value;
+ mock.aircraft([{...craft,driverSlot:null,power:.4,condition:'uncontrolled'}],[0,9,0]);
+ assert.equal(mock.aircraftNodes.get('helicopter'),flightVoice,'unmanned aircraft fades the existing spatial voice');
+ assert.ok(flightVoice.level.gain.value<piloted);
+ mock.aircraft([{...craft,power:0,condition:'exploded'}],[0,9,0]);
+ assert.equal(mock.aircraftNodes.size,0,'no engine audio on destroyed aircraft');
+}
+console.log('Aircraft engine fade after jump and silence on impact verified');

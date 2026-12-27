@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Keep abandoned aircraft in the world: lose lift, continue their motion, explode on impact, retain a charred wreck and respawn on a clear home pad. Share car fire/smoke effects and spatial explosion audio; show an occupied crash before recovering the pilot. Synchronize crash and spawn sequences without adding per-aircraft particle pools.
+
 - Acknowledge the Free World session separately from its full compressed initial snapshot, with bounded startup lease grace and progress-aware transfer. Preserve real-time gameplay deadlines and never retry an uncertain world transition.
 
 - Compress the read-only Free World preparation response when negotiated. Track live transfer progress instead of aborting world preparation and hotel-window preview after fixed short deadlines, keep the hotel lease, and report cancelled transfers without a second HTTP status.

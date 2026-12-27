@@ -43,25 +43,33 @@ export class CoastView{
    mesh.rotation.set(0,home.yaw,0,'YXZ');
    scene.add(mesh);
    const shadow=new AircraftShadow(mesh,doc,receivers,this.aircraft.size);
-   this.aircraft.set(home.kind,{mesh,row:home,shadow});
+   this.aircraft.set(home.kind,{mesh,root:mesh,row:{...home,condition:'normal',spawnSeq:0,explosionSeq:0},shadow,fxSeed:120+this.aircraft.size});
   }
  }
  sync(rows,now){
   for(const row of rows||[]){
    const entry=this.aircraft.get(row.id);
    if(!entry)continue;
+   if((row.spawnSeq??0)<(entry.row.spawnSeq??0)||(row.explosionSeq??0)<(entry.row.explosionSeq??0))continue;
    const {mesh}=entry;
-   if(entry.row.driverSlot!==row.driverSlot||mesh.position.distanceToSquared({x:row.position[0],y:row.position[1],z:row.position[2]})>100){
+   const wrecked=row.condition==='exploded';
+   if((row.spawnSeq??0)!==(entry.row.spawnSeq??0)||wrecked!==!!entry.wrecked||entry.row.driverSlot!==row.driverSlot||mesh.position.distanceToSquared({x:row.position[0],y:row.position[1],z:row.position[2]})>100){
     mesh.position.fromArray(row.position);
     mesh.rotation.set(row.pitch,row.yaw,row.bank,'YXZ');
    }
-   entry.row=row;entry.at=now;
+   if(wrecked!==!!entry.wrecked){
+    // Meshes use vertex colors; tint the existing materials instead of
+    // building or loading another high-detail model for an accident.
+    mesh.traverse(o=>o.material?.color?.setScalar(wrecked?.22:1));
+    entry.wrecked=wrecked;
+   }
+   entry.row=row;entry.at=now;entry.receivedAt=now;
   }
  }
  step(dt,now,vehicle){
   let own=null;
   for(const {mesh,row,at} of this.aircraft.values()){
-   if(!at)continue;
+   if(at===undefined)continue;
    const [x,y,z]=row.position,p=mesh.position,r=mesh.rotation;
    // Bound extrapolation when a packet is late. Smooth yaw across ±π.
    const t=Math.max(0,Math.min(.105,(now-at)/1000));

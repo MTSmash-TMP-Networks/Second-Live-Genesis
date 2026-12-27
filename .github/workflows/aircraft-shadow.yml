@@ -8,6 +8,14 @@ on:
       - 'web/engine/free_nature.js'
       - 'web/engine/lake_surface_shader.js'
       - 'web/engine/flight.js'
+      - 'web/engine/free_traffic.js'
+      - 'flight.py'
+      - 'free_world.py'
+      - 'free_traffic.py'
+      - 'tests/test_aircraft.py'
+      - 'web/audio.js'
+      - 'tests/test_audio.mjs'
+      - 'tests/test_vehicle_blast.py'
       - 'web/engine/frontier_sites.js'
       - 'web/engine/free_world.js'
       - 'web/engine/renderer.js'
@@ -23,6 +31,14 @@ on:
       - 'web/engine/free_nature.js'
       - 'web/engine/lake_surface_shader.js'
       - 'web/engine/flight.js'
+      - 'web/engine/free_traffic.js'
+      - 'flight.py'
+      - 'free_world.py'
+      - 'free_traffic.py'
+      - 'tests/test_aircraft.py'
+      - 'web/audio.js'
+      - 'tests/test_audio.mjs'
+      - 'tests/test_vehicle_blast.py'
       - 'web/engine/frontier_sites.js'
       - 'web/engine/free_world.js'
       - 'web/engine/renderer.js'
@@ -36,12 +52,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m unittest discover -s tests -p test_aircraft.py -v
+      - run: python -m unittest discover -s tests -p test_vehicle_blast.py -v
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3 playwright-core@1.58.2
+      - run: node tests/test_audio.mjs
       - run: node scripts/aircraft_shadow_smoke.mjs
-      - run: for f in aircraft_receivers aircraft_shadow flight free_world renderer frontier_water free_nature lake_surface_shader; do node --check "web/engine/$f.js" || exit; done
+      - run: for f in aircraft_receivers aircraft_shadow flight free_traffic free_world renderer frontier_water free_nature lake_surface_shader; do node --check "web/engine/$f.js" || exit; done
       - run: npx playwright-core install --with-deps chromium
       - run: node scripts/aircraft_shadow_browser_smoke.mjs
       - run: node scripts/frontier_browser_smoke.mjs

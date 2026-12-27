@@ -6,12 +6,15 @@ from village_structure import prism_overlap
 
 MAX_ALTITUDE = 46.
 STEP = .05
+WRECK_SECONDS = 24.
+PILOT_RECOVERY_SECONDS = 1.4
 
 
-def reset(home):
+def reset(home, explosion_seq=0, spawn_seq=0):
     return dict(id=home['kind'], kind=home['kind'], position=home['position'][:],
                 yaw=home['yaw'], speed=0., climb=0., bank=0., pitch=0., power=0.,
-                grounded=True, driverSlot=None, controls=(0., 0., 0.), inputAt=0.)
+                grounded=True, driverSlot=None, controls=(0., 0., 0.), inputAt=0.,
+                condition='normal', explosionSeq=explosion_seq, spawnSeq=spawn_seq)
 
 
 def approach(current, goal, step):
@@ -79,7 +82,7 @@ def descend(world, row, now):
 
 def flight_controls(row, plane, data, now):
     seq = data.get('driveSeq')
-    if (type(seq) is not int or not 0 <= seq <= 9007199254740991 or seq <= row.get('driveSeq', -1)
+    if (plane['condition'] != 'normal' or type(seq) is not int or not 0 <= seq <= 9007199254740991 or seq <= row.get('driveSeq', -1)
             or data.get('vehicleId') != plane['id'] or row['slot'] != plane['driverSlot']):
         return False
     axes = data.get('drive')
@@ -110,6 +113,7 @@ class Airfield:
         self.fleet = {key: reset(c) for key, c in self.home.items()}
         self.pilots = {}
         self.east = frontier['east']
+        self.now = 0.
 
     def blocks(self, p, height):
         return any(body_contact(c,p,height) for c in self.fleet.values())
@@ -125,12 +129,23 @@ class Airfield:
         return False
 
     def snapshot(self):
-        return [{**{k: v for k,v in c.items() if k not in ('controls','inputAt','tickAt')}, 'position': c['position'][:]}
-                for c in self.fleet.values()]
+        rows = []
+        for c in self.fleet.values():
+            row = {k:v for k,v in c.items() if k not in
+                   ('controls','inputAt','tickAt','explodedAt','retryAt','abandonedAt')}
+            row['position'] = c['position'][:]
+            if c['condition'] == 'exploded':
+                row['explosionPosition'] = c['explosionPosition'][:]
+                row['explosionAge'] = max(0., self.now-c['explodedAt'])
+            rows.append(row)
+        return rows
+
+    def has_pending(self):
+        return any(c['condition'] != 'normal' for c in self.fleet.values())
 
     def board(self, world, row, kind, now):
         c = self.fleet[kind]
-        need(c['driverSlot'] is None and c['grounded'] and abs(c['speed']) < .2, 'Fluggerät belegt')
+        need(c['condition'] == 'normal' and c['driverSlot'] is None and c['grounded'] and abs(c['speed']) < .2, 'Fluggerät belegt oder nicht einsatzbereit')
         need(math.dist(row['position'], c['position']) <= 3.8, 'Bitte zur Kabine gehen')
         # A nearby wall or a fenced-off landing must not allow boarding through it.
         p = row['position']
@@ -146,26 +161,32 @@ class Airfield:
                    weapon=None, stance='walk', move_at=now)
         return 'Flugzeug bereit' if kind == 'plane' else 'Helikopter bereit'
 
-    def release(self, row):
+    def release(self, row, now=None):
         key = row.get('vehicle')
         if self.pilots.get(key) is not row:
             return
         del self.pilots[key]
         c = self.fleet[key]
-        if not c['grounded'] or abs(c['speed']) > .5:
-            self.fleet[key] = reset(self.home[key])
-        else:
-            c.update(speed=0., power=0., controls=(0.,0.,0.), driverSlot=None)
+        if now is None:
+            now = c.get('tickAt', self.now)
+        c.update(controls=(0.,0.,0.), driverSlot=None, tickAt=now)
+        # Losing the pilot must never move the aircraft to its home pad.
+        # A rolling ground vehicle stops; a flying one keeps its momentum.
+        if c['condition'] == 'normal':
+            if not c['grounded']:
+                c.update(condition='uncontrolled', abandonedAt=now)
+            else:
+                c.update(speed=0., climb=0., power=0.)
         row.update(vehicle=None)
         row.pop('vehicleRole', None)
 
     def exit(self, world, row, now):
         c = self.fleet[row['vehicle']]
         x, y, z = c['position']
+        need(c['condition'] == 'normal', 'Fluggerät zerstört – Bergung läuft')
         if not c['grounded']:
-            # Release the seat once, using the existing recovery path for
-            # unattended aircraft. The pilot stays at the actual jump height.
-            self.release(row)
+            # Detach at the jump height; the aircraft continues independently.
+            self.release(row, now)
             for side in (2., -2., 0.):
                 p = [x+side*math.cos(c['yaw']), y, z-side*math.sin(c['yaw'])]
                 if not world.blocked(p, airborne=True):
@@ -184,36 +205,103 @@ class Airfield:
             if (abs(p[1]-y) > .5 or world.terrain.water(a,b) or world.blocked(p) or
                     any(math.dist(p,r['position']) < .7 for r in world.players.values() if r is not row)):
                 continue
-            self.release(row)
+            self.release(row, now)
             row.update(position=p, move_at=now)
             return 'Ausgestiegen'
         need(False, 'Kein freier Platz zum Aussteigen')
 
+    def explode(self, c, now):
+        if c['condition'] == 'exploded':
+            return
+        c.update(condition='exploded', explodedAt=now, explosionPosition=c['position'][:],
+                 explosionSeq=c['explosionSeq']+1, speed=0., power=0.,
+                 climb=0. if c['grounded'] else min(0., c['climb']),
+                 bank=.58 if c['kind'] == 'plane' else -.83, pitch=-.16,
+                 controls=(0.,0.,0.))
+
+    def recover_pilot(self, world, row, now):
+        # Like a destroyed car, advance life once and discard stale movement.
+        self.release(row, now)
+        row.update(hp=100, life=row['life']+1, position=world.vehicle_explosion_spawn(),
+                   yaw=0., move_at=now, shield=now+3, seat=None, seat_return=None,
+                   weapon=None, stance='walk', hitSeq=0, hitAt=None, hitZone=None,
+                   wounds=[], vehicleNotice='Fluggerät abgestürzt')
+        for transient in ('_impact','_push','_pushPending','jumpTime','_walk_budget','_fireUntil','parachute'):
+            row.pop(transient, None)
+
+    def settle_wreck(self, world, c, dt):
+        # A collision above terrain leaves a falling wreck, not a hovering
+        # object. The small vertical body sweep also stops on a roof.
+        if c['grounded']:
+            return
+        x,y,z = c['position']
+        floor = world.terrain.height(x,z)
+        water = world.terrain.water(x,z)
+        if water:floor = max(floor, water)
+        climb = max(-20., c['climb']-9.81*dt)
+        ny = min(y, max(floor, y+climb*dt))
+        b, size = [x-.75,ny,z-.75], [1.5,max(.01,y-ny+.01),1.5]
+        for o in nearby_collision_volume(world.collision_solids(),b,size):
+            top=o['bounds'][0][1]+o['bounds'][1][1]
+            if ny<=top<=y+.01 and prism_overlap(b,size,o):
+                ny=max(ny,min(y,top));floor=max(floor,top)
+        c.update(position=[x,ny,z], grounded=ny<=floor+.01, climb=climb)
+        if c['grounded']:c['climb']=0.
+
+    def pad_clear(self, world, kind):
+        home=self.home[kind]
+        p=home['position']
+        if any(math.dist(p,row['position'])<4. for row in world.players.values()):
+            return False
+        if world.traffic.walk_blocked(p,2.35):
+            return False
+        if any(body_contact(other,p,2.35) for key,other in self.fleet.items() if key!=kind):
+            return False
+        b,size=[p[0]-.9,p[1]+.05,p[2]-1.5],[1.8,2.2,3.]
+        return not any(prism_overlap(b,size,o) for o in nearby_collision_volume(world.collision_solids(),b,size))
+
     def tick(self, world, now):
+        self.now = now
         for row in world.players.values():
             if row.get('parachute'):
                 descend(world, row, now)
-        for kind, row in self.pilots.items():
-            c = self.fleet[kind]
-            elapsed = min(.25, max(0., now-c['tickAt']))
+        for kind, c in self.fleet.items():
+            row = self.pilots.get(kind)
+            if row is None and c['condition'] == 'normal':
+                continue
+            elapsed = min(.25, max(0., now-c.get('tickAt',now)))
             c['tickAt'] = now
             while elapsed > 1e-8:
                 dt = min(STEP, elapsed)
                 elapsed -= dt
-                if not self.advance(world, c, dt, now):
-                    # Recover the pilot and craft together, without a free walk
-                    # update ever being able to teleport to a chosen position.
-                    c = self.fleet[kind] = reset(self.home[kind])
-                    c.update(driverSlot=row['slot'], tickAt=now)
-                    row['vehicleNotice'] = 'Notbergung zum Flugplatz'
-                    break
-            row.update(position=c['position'][:], yaw=c['yaw'], move_at=now)
+                if c['condition'] == 'exploded':
+                    self.settle_wreck(world,c,dt)
+                elif not self.advance(world,c,dt,now):
+                    self.explode(c,now)
+            if row is not None:
+                row.update(position=c['position'][:], yaw=c['yaw'], move_at=now)
+                if c['condition']=='exploded' and now-c['explodedAt']>=PILOT_RECOVERY_SECONDS:
+                    self.recover_pilot(world,row,now)
+            if (c['condition']=='exploded' and c['grounded'] and kind not in self.pilots and
+                    now-c['explodedAt']>=WRECK_SECONDS and now>=c.get('retryAt',0.)):
+                c['retryAt']=now+1.
+                if self.pad_clear(world,kind):
+                    # Monotonic sequences let all renderers distinguish a
+                    # new explosion from a late snapshot and a pad respawn.
+                    self.fleet[kind]=reset(self.home[kind],c['explosionSeq'],c['spawnSeq']+1)
 
     def advance(self, world, c, dt, now):
         thrust, turn, lift = c['controls'] if now-c['inputAt'] < .55 else (0.,0.,0.)
         x, y, z = c['position']
         plane, ground = c['kind'] == 'plane', c['grounded']
-        if plane:
+        abandoned = c['condition'] == 'uncontrolled'
+        if abandoned:
+            # Arcade motion: a plane retains forward momentum and loses lift;
+            # an unpowered helicopter drops faster and gradually slows.
+            speed = approach(c['speed'], 4. if plane else 0., dt*(1.9 if plane else 2.5))
+            vertical = max(-15. if plane else -20., c['climb']-dt*(3.2 if plane else 7.8))
+            rate = .36 if plane else -.52
+        elif plane:
             # 11 m/s rotation speed. In flight, throttle changes the trimmed
             # speed. Holding the brake bleeds lift and then brakes the wheels.
             speed = approach(c['speed'], 23. if thrust > 0 else 0. if thrust < 0 or ground else 14.,
@@ -231,11 +319,14 @@ class Airfield:
             # At the ice boundary allow turning back without leaving the map.
             nx, nz, speed = x, z, 0.
         floor = world.terrain.height(nx, nz)
-        if world.terrain.water(nx,nz) and ny < world.terrain.water(nx,nz)+.05:
+        water = world.terrain.water(nx,nz)
+        if water and ny < water+.05:
+            c.update(position=[nx,water,nz], yaw=yaw, grounded=True)
             return False
         on_ground = ny <= floor+.001
         if on_ground:
-            if floor-ny > .42:
+            if abandoned or floor-ny > .42 or (not ground and abs(c['bank'])>.30 and climb < -3.2 and abs(speed)>12):
+                c.update(position=[nx,floor,nz], yaw=yaw, grounded=True)
                 return False
             ny, climb = floor, 0.
             if not plane:speed = 0.
@@ -254,11 +345,11 @@ class Airfield:
                         any(prism_overlap(b,s,o) for o in nearby_collision_volume(obstacles,b,s)) or
                         any(body_contact(o,[px,ny+h,pz],s[1]) for o in self.fleet.values() if o is not c) or
                         world.traffic.walk_blocked([px,ny+h,pz],s[1])):
-                    if not ground or abs(speed)>5:return False
+                    if abandoned or not ground or abs(speed)>5:return False
                     c.update(speed=0., climb=0.)
                     return True
         c.update(position=[nx,ny,nz], yaw=yaw, grounded=on_ground, speed=speed, climb=climb,
-                 power=approach(c['power'], .4+abs(speed)/40 if plane else 1., dt*1.5),
-                 bank=approach(c['bank'], 0. if on_ground else -rate*(.42 if plane else .16), dt*1.25),
-                 pitch=approach(c['pitch'], 0. if on_ground else climb*.041 if plane else -speed*.012, dt*.75))
+                 power=approach(c['power'],0. if abandoned else (.4+abs(speed)/40 if plane else 1.),dt*1.5),
+                 bank=approach(c['bank'], (.65 if plane else -.72) if abandoned else (0. if on_ground else -rate*(.42 if plane else .16)),dt*1.25),
+                 pitch=approach(c['pitch'], max(-.65,climb*.045) if abandoned else (0. if on_ground else climb*.041 if plane else -speed*.012),dt*.75))
         return True

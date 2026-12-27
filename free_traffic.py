@@ -2459,7 +2459,7 @@ class Traffic:
         row.update(position=p,yaw=c['yaw'],move_at=now,weapon=None)
         return 'Ausgestiegen'
     def release(self,player,row,now):
-        if row.get("vehicleRole")=="pilot":return self.airfield.release(row)
+        if row.get("vehicleRole")=="pilot":return self.airfield.release(row,now)
         c=self.get(row)
         if c and c.get('passenger')==player:
             for k in ('passenger','taxiDropoffD','taxiDestination','taxiWait','taxiHailUntil'):c.pop(k,None)

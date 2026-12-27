@@ -1286,7 +1286,7 @@ function rideTarget(v){return !!v&&(v.taxiAvailable||v.driverSlot!=null&&v.passe
 function freeVehicleTarget(s){
  if(!s||freeHeld||s.seat||s.vehicle)return null;
  for(const a of s.aircraft||[]){
-  if(a.driverSlot==null&&a.grounded&&Math.hypot(player.x-a.position[0],player.y-a.position[1],player.z-a.position[2])<=3.75)return a;
+  if((a.condition??'normal')==='normal'&&a.driverSlot==null&&a.grounded&&Math.hypot(player.x-a.position[0],player.y-a.position[1],player.z-a.position[2])<=3.75)return a;
  }
  const rows=s.vehicles.concat((s.serviceVehicles||[]).filter(v=>v.phase==='idle')).filter(v=>!v.fireDuty&&v.passengerSlot==null&&(v.driverSlot==null||rideTarget(v)));
  const candidate=nearestVehicle(rows.map(v=>rideTarget(v)?{...v,driverSlot:null}:v),player);
@@ -1741,7 +1741,19 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  }
  freeView.policeStation?.syncLocks(s.cellLocks);
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
- s.aircraft=result.aircraft||[];
+ const oldAircraft=s.aircraft||[];
+ s.aircraft=(result.aircraft||[]).map(a=>{
+  const old=oldAircraft.find(v=>v.id===a.id);
+  if(old&&((a.spawnSeq??0)<(old.spawnSeq??0)||(a.explosionSeq??0)<(old.explosionSeq??0)))return old;
+  const point=a.explosionPosition||a.position,own=previousVehicle===a.id;
+  if(!initial&&old&&(a.explosionSeq||0)>(old.explosionSeq||0)&&Number.isFinite(a.explosionAge)&&a.explosionAge<2.5&&
+     (own||Math.hypot(point[0]-player.x,point[2]-player.z)<100)){
+   audio.play('explosion',own?null:point,0,1);
+   const distance=Math.hypot(point[0]-player.x,point[1]-player.y,point[2]-player.z);
+   if(distance<24)s.cameraImpact={at:performance.now(),strength:(1-distance/24)**2};
+  }
+  return a;
+ });
  freeView.coast?.sync(s.aircraft,snapshotStart);
  freeView.roadWorks?.sync(result.maintenance,freeView.blastSerial);
  freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
@@ -3652,8 +3664,8 @@ function frame(now,xrFrame){
   }
   if(freeState)freeView.traffic.setDriveInput(freeState.vehicleRole==='passenger'?null:freeState.vehicle,freeDrivePayload(freeState),now);
   const trafficStart=performance.now(),piloting=freeState?.vehicleRole==='pilot';
-  const car=freeState?freeView.traffic.step(dt,player,piloting?null:freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom,freeState.vehicleRole):null;
   const aircraft=freeState&&freeView.coast?.step(dt,now,freeState.vehicle);
+  const car=freeState?freeView.traffic.step(dt,player,piloting?null:freeState.vehicle,first,freeView.trafficNight||0,now,scopeZoom,freeState.vehicleRole):null;
   const carPose=piloting?aircraft:car;
   if(freeState)freePhasePeak('traffic',trafficStart);
   updateVehicleGauge(carPose,now);

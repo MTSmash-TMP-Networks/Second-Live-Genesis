@@ -1551,15 +1551,18 @@ export class VehicleFireEffects{
   this.light=new THREE.PointLight(0xff782e,0,18,2);this.root.add(this.light);
   this.light.castShadow=false;this.light.visible=true;
  }
- step(cars,player,time,now,performance){
+ step(cars,player,time,now,performance,aircraft=null){
   this.smoke.count=this.fire.count=0;this.light.intensity=0;
   let nearest=Infinity;
   const low=performance?.reflections===false;
   this.smoke.material.uniforms.rise.value=time*.15%1;
   this.fire.material.uniforms.rise.value=time*.68%1;
-  for(const a of cars.values()){
+  // Share the two existing draw buffers and light with aircraft. A normal
+  // or unpowered aircraft has no particles, and no separate debris physics.
+  for(const group of [cars,aircraft])for(const a of group?.values()||[]){
    if(!a.row.crash&&a.row.condition==='normal'&&!a.model?.pendingPanels)continue;
-   const p=a.root.position,dist=Math.hypot(p.x-player.x,p.z-player.z);
+   const p=a.root.position,blastOrigin=a.row.explosionPosition;
+   const dist=Math.min(Math.hypot(p.x-player.x,p.z-player.z),blastOrigin?Math.hypot(blastOrigin[0]-player.x,blastOrigin[2]-player.z):Infinity);
    if(a.model)this.debris.observe(a,dist,now,low);
    if(!a.root.visible||dist>100)continue;
    const fx=vehicleVisualState(a.row,Math.max(0,(now-(a.receivedAt??now))/1000));
@@ -1618,15 +1621,18 @@ export class VehicleFireEffects{
     }
    }
    if(fx.blast>=0){
+    const [bx,by,bz]=blastOrigin||[p.x,p.y,p.z];
     const t=fx.blast,v=t/1.6;
     for(let i=0;i<(low?14:24);i++){
      const k=seed+i*9,angle=fxNoise(k)*Math.PI*2,speed=1.5+fxNoise(k+1)*3.5;
-     fxParticle(this.fire,p.x+Math.cos(angle)*speed*t,p.y+.9+(2+fxNoise(k+2)*3)*t-1.45*t*t,p.z+Math.sin(angle)*speed*t,.35+(1-v)*1.2,(1-v)**2,1,.43+.45*fxNoise(k+2),.12,k);
+     fxParticle(this.fire,bx+Math.cos(angle)*speed*t,by+.9+(2+fxNoise(k+2)*3)*t-1.45*t*t,bz+Math.sin(angle)*speed*t,.35+(1-v)*1.2,(1-v)**2,1,.43+.45*fxNoise(k+2),.12,k);
     }
-    if(t<.35)fxParticle(this.fire,p.x,p.y+1.1,p.z,2+t*9,1-t/.35,1,.85,.38,seed);
+    if(t<.35)fxParticle(this.fire,bx,by+1.1,bz,2+t*9,1-t/.35,1,.85,.38,seed);
    }
    if((fx.fire||fx.blast>=0)&&dist<nearest&&dist<32){
-    nearest=dist;this.light.position.set(sx,sy+.6,sz);
+    nearest=dist;
+    if(fx.blast>=0&&blastOrigin)this.light.position.set(blastOrigin[0],blastOrigin[1]+1.5,blastOrigin[2]);
+    else this.light.position.set(sx,sy+.6,sz);
     this.light.intensity=fx.blast>=0?90*(1-fx.blast/1.6)+25*fx.fire:fx.fire*(22+7*Math.sin(time*17+seed));
    }
   }
@@ -3469,11 +3475,12 @@ export class TrafficView{
     l.target.position.copy(to.set(side*1.35,.04,z-21).applyMatrix4(car.matrixWorld));
    }
   }
+  if(!this.fireFX&&this.aircraftEffects&&[...this.aircraftEffects.values()].some(a=>a.row.condition==='exploded'))this.ensureEffects();
   if(this.fireFX&&now-(this.fireAt??-Infinity)>=33){
    this.fireAt=now;const actors=new Map(this.cars);
    for(const v of [this.service,this.medical])if(v.truck&&v.row)actors.set(v.row.id,{root:v.truck,row:v.row,receivedAt:v.receivedAt,fxSeed:v.medical?101:102});
    this.fireFX.debris.terrain=this.terrain;
-   this.fireFX.step(actors,player,this.time,now,this.performance);
+   this.fireFX.step(actors,player,this.time,now,this.performance,this.aircraftEffects);
   }
   this.brakeTrails?.advance(dt,this.weather);
   if(now-(this.pedestrianIndexAt??-Infinity)>=33){this.pedestrianIndexAt=now;this.rebuildPedestrianVehicleIndex();}

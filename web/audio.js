@@ -436,7 +436,8 @@ export class GameAudio {
     if(!rows?.length||!eye?.every(Number.isFinite)){this.stopAircraft();return;}
     const voices=this.aircraftNodes??=new Map();
     for(const kind of ['helicopter','plane']){
-      const row=rows.find(v=>v?.kind===kind&&v.driverSlot!=null&&v.position?.length===3&&
+      const row=rows.find(v=>v?.kind===kind&&v.condition!=='exploded'&&
+        (v.driverSlot!=null||v.condition==='uncontrolled'&&v.power>.03)&&v.position?.length===3&&
         v.position.every(Number.isFinite)&&Number.isFinite(v.power));
       const heli=kind==='helicopter',range=heli?155:130,local=row?.id===own;
       const p=row?.position,dx=p?p[0]-eye[0]:0,dy=p?p[1]+(heli?2.7:1.2)-eye[1]:0,dz=p?p[2]-eye[2]:0;
@@ -490,7 +491,7 @@ export class GameAudio {
         smooth(motor.gain.gain,heli?.43+.39*load:.32+.47*load);
         smooth(voice.filter.frequency,inside?1360+load*950:6100-4200*clamp(distance/range),.11);
         const gain=local?(inside?.82:1):1.24*clamp((range-distance)/30)/(1+distance/26);
-        smooth(voice.level.gain,gain,.042);
+        smooth(voice.level.gain,gain*(row.condition==='uncontrolled'?power:1),.042);
         voice.last=now;
       }catch(error){
         this.disposeEngineVoice(voice,false);voices.delete(kind);
