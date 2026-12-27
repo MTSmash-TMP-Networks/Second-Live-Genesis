@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Required, version-pinned CC0 traffic models. No catalogue scraping or ZIP fallback."""
+"""Required pinned traffic models: CC0 source downloads and a local licensed Mustang."""
 import hashlib
 import json
 import struct
@@ -108,7 +108,31 @@ def download(target, name, pin):
                 raise RuntimeError('Required primary vehicle unavailable: '+url) from exc
             time.sleep(attempt+1)
 
-def bundle(target):
+MUSTANG_SOURCE = 'https://sketchfab.com/3d-models/2022-shotgun-67-mustang-fastback-weaver-customs-ee5465ab99074eaeb3e1fa9930e93ebe'
+MUSTANG_PINS = {
+    0: (2243800, 79585, 'e33030394bafc416696611392aca7eebed011332afaa5d15ea7feefd05024947'),
+    1: (1713568, 30824, '1c73c5e3c98f18655f8400b2fbac3fd4c84c8a49b686b2deba6c6da8d1d0541b'),
+}
+MUSTANG_ORIGINAL_SHA = 'c65a950c9026175479a8e20e91be888c88f8daec671da12e4c5cd4820e74cb65'
+
+def local_mustang(target, source):
+    records=[]
+    for lod,(size,triangles,sha) in MUSTANG_PINS.items():
+        name=f'mustang-fastback-lod{lod}.glb'
+        raw=(source/name).read_bytes()
+        require(len(raw)==size and hashlib.sha256(raw).hexdigest()==sha, 'Mustang source checksum mismatch: '+name)
+        require(inspect_glb(raw, converted=True, lod=lod)==triangles, 'Invalid Mustang geometry')
+        temp=target/(name+'.tmp')
+        temp.write_bytes(raw)
+        temp.replace(target/name)
+        records.append({'file':name,'model':'mustang-fastback','asset_id':'2022-shotgun-67-mustang-fastback-weaver-customs',
+                        'version':1,'lod':lod,'triangles':triangles,'source':MUSTANG_SOURCE,'page':MUSTANG_SOURCE,
+                        'provider':'Ddiaz Design','author':'Ddiaz Design','license':'CC-BY-NC-SA-4.0',
+                        'original_sha256':MUSTANG_ORIGINAL_SHA,'bytes':size,'sha256':sha})
+        print('Local licensed Mustang:',name,triangles,'triangles',size,'bytes',flush=True)
+    return records
+
+def bundle(target, local=None):
     target = Path(target)
     target.mkdir(parents=True,exist_ok=True)
     (target/'manifest.json').unlink(missing_ok=True)
@@ -119,13 +143,15 @@ def bundle(target):
     for model in SPECS:
         levels={r['lod']:r['triangles'] for r in records if r['model']==model}
         require(levels[1]<levels[0], 'LOD1 must be lighter than LOD0: '+model)
-    manifest = {'format':'second-live-traffic-source-v2','provider':'Tevy','license':'CC0-1.0',
+    local=Path(local) if local is not None else Path(__file__).resolve().parents[1]/'optional-vehicles'/'mustang'
+    records.extend(local_mustang(target,local))
+    manifest = {'format':'second-live-traffic-source-v2','provider':'mixed','license':'per-file',
                 'files':records,'ready':len(records),'errors':[]}
-    (target/'LICENSE.txt').write_text('Primary vehicle models: Tevy (https://tevy.dev/models), CC0 1.0. Orientation, scale, paint, LOD selection and animation adapted for Second Live. Each versioned source URL is in manifest.json.\n','utf8')
+    (target/'LICENSE.txt').write_text('Tevy source vehicle models: Tevy (https://tevy.dev/models), CC0 1.0. Orientation, scale, paint, LOD selection and animation adapted for Second Live. Each versioned source URL is in manifest.json.\n\n'+(local/'LICENSE.txt').read_text('utf8'),'utf8')
     temp=target/'manifest.json.tmp'
     temp.write_text(json.dumps(manifest,indent=2),'utf8')
     temp.replace(target/'manifest.json')
-    print(f'Primary vehicles: {len(records)}/{len(PINS)} verified GLB source files.',flush=True)
+    print(f'Primary vehicles: {len(records)}/{len(PINS)+len(MUSTANG_PINS)} verified GLB source files.',flush=True)
 
 if __name__ == '__main__':
-    bundle(sys.argv[1])
+    bundle(sys.argv[1], sys.argv[2] if len(sys.argv)>2 else None)

@@ -41,7 +41,8 @@ const PREMIUM=Object.freeze({
  'grand-tourer':{size:[2.075167,1.326799,4.782776],centerZ:.035763,minY:0,hip:[.36,.49,-.42],scale:.78,paint:'Paint_Maroon'},
  'luxury-suv':{size:[2.354037,1.848110,4.964593],centerZ:.046174,minY:0,hip:[.41,.84,-.35],scale:.86,paint:'Paint_Pearl'},
  'mid-engine-supercar':{size:[2.145167,1.160000,4.455526],centerZ:.006737,minY:0,hip:[.35,.37,-.22],scale:.74,paint:'Paint_Yellow'},
- 'muscle-coupe':{size:[2.109875,1.368325,4.869930],centerZ:.024535,minY:0,hip:[.37,.52,-.45],scale:.80,paint:'Paint_Orange'}
+ 'muscle-coupe':{size:[2.109875,1.368325,4.869930],centerZ:.024535,minY:0,hip:[.37,.52,-.45],scale:.80,paint:'Paint_Orange'},
+ 'mustang-fastback':{size:[1.78805,1.38090,4.73137],centerZ:-.01220,minY:-.00497,hip:[.365,.57,-.132],scale:.86,paint:'paint_body'}
 });
 const isPremium=model=>Object.hasOwn(PREMIUM,model);
 let premiumManifestPromise,premiumManifestAt=-Infinity;
@@ -60,7 +61,7 @@ function premiumFiles(){
    premiumManifestErrors=(m.errors||[]).map(e=>e.model+': '+e.error);
    vehicleManifests.premium=m;
    const files=new Set((m.files||[]).filter(f=>isPremium(f.model)&&[0,1].includes(f.lod)&&f.file===f.model+'-lod'+f.lod+'-png.glb').map(f=>f.file));
-   console.info('Premium vehicles:',files.size,'/ 10 local assets');return files;
+   console.info('Premium vehicles:',files.size,'/ '+(Object.keys(PREMIUM).length*2)+' local assets');return files;
   });
  }).catch(e=>{premiumManifestErrors=[String(e.message||e)];console.warn('Premium vehicle manifest:',e.message||e);return new Set();});}
  return premiumManifestPromise;

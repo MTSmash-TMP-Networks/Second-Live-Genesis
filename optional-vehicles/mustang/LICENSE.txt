@@ -1,0 +1,11 @@
+2022 Shotgun '67 Mustang Fastback Weaver Customs
+Original model: Ddiaz Design (https://sketchfab.com/ddiaz-design)
+Source: https://sketchfab.com/3d-models/2022-shotgun-67-mustang-fastback-weaver-customs-ee5465ab99074eaeb3e1fa9930e93ebe
+Source license: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+The project owner confirms having the necessary rights for use and publication.
+Original SHA-256: c65a950c9026175479a8e20e91be888c88f8daec671da12e4c5cd4820e74cb65
+These adapted models preserve original authorship and source license.
+Changes: corrected metre scale, wheel/steering/seat anchors, separated front/rear lamp geometry,
+mesh simplification, meshopt compression, near/distant levels of detail.
+No claim of CC0 or endorsement by the automobile maker is made.

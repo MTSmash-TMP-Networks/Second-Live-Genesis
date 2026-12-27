@@ -223,7 +223,7 @@ export async function normalizeDoors(root, decode) {
 export async function normalizeTraffic(root, decode, folderName='vehicles') {
   assert(['vehicles','premium-vehicles'].includes(folderName),'Invalid vehicle bank');
   const primary=folderName==='premium-vehicles';
-  const pattern=primary?/^(boxy-off-roader|grand-tourer|luxury-suv|mid-engine-supercar|muscle-coupe)-lod[01]\.glb$/:/^(sedan|hatchback|suv|taxi)-lod[012]\.glb$/;
+  const pattern=primary?/^(boxy-off-roader|grand-tourer|luxury-suv|mid-engine-supercar|muscle-coupe|mustang-fastback)-lod[01]\.glb$/:/^(sedan|hatchback|suv|taxi)-lod[012]\.glb$/;
   const folder=path.join(root,folderName),manifestPath=path.join(folder,'manifest.json');
   if(!fs.existsSync(manifestPath))return null;
   const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[],compressed=[];
@@ -272,7 +272,7 @@ export async function normalizeTraffic(root, decode, folderName='vehicles') {
       console.warn(`Optional vehicle ${record.file}: ${e.message}; fallback remains active`);
     }finally{fs.rmSync(original,{force:true});}
   }
-  if(primary)assert(records.length===10&&new Set(records.map(r=>r.file)).size===10,'Incomplete required primary vehicle bank after conversion');
+  if(primary)assert(records.length===12&&new Set(records.map(r=>r.file)).size===12,'Incomplete required primary vehicle bank after conversion');
   manifest.files=records;
   manifest.compressed_files=[...new Map(compressed.filter(c=>records.some(r=>r.file===c.fallback&&r.source_sha256===c.sha256)).map(c=>[c.file,c])).values()];
   manifest.format=primary?'second-live-premium-vehicles-v2':'meshopt-png-v1';manifest.ready=records.length;

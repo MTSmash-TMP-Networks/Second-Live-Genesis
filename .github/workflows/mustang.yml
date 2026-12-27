@@ -1,0 +1,61 @@
+name: Mustang vehicle integration
+on:
+  pull_request:
+    paths:
+      - 'optional-vehicles/mustang/**'
+      - 'free_traffic.py'
+      - 'vehicle_handling.py'
+      - 'vehicle-handling.json'
+      - 'village_structure.py'
+      - 'web/engine/free_traffic.js'
+      - 'web/engine/cabin_doors.js'
+      - 'web/audio.js'
+      - 'scripts/*mustang*'
+      - 'scripts/bundle_premium_vehicles.py'
+      - 'scripts/building_model_smoke.mjs'
+      - 'scripts/convert_door.mjs'
+      - 'scripts/debian_native_build.py'
+      - 'Dockerfile'
+      - 'tests/test_mustang.py'
+      - '.github/workflows/mustang.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'optional-vehicles/mustang/**'
+      - 'free_traffic.py'
+      - 'vehicle_handling.py'
+      - 'vehicle-handling.json'
+      - 'village_structure.py'
+      - 'web/engine/free_traffic.js'
+      - 'web/engine/cabin_doors.js'
+      - 'web/audio.js'
+      - 'scripts/*mustang*'
+      - 'scripts/bundle_premium_vehicles.py'
+      - 'scripts/building_model_smoke.mjs'
+      - 'scripts/convert_door.mjs'
+      - 'scripts/debian_native_build.py'
+      - 'Dockerfile'
+      - 'tests/test_mustang.py'
+      - '.github/workflows/mustang.yml'
+permissions:
+  contents: read
+jobs:
+  verify-mustang:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
+      - run: |
+          node_modules/.bin/esbuild scripts/mustang_model_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/mustang-smoke.mjs
+          node /tmp/mustang-smoke.mjs optional-vehicles/mustang /tmp/mustang-shape.json
+      - run: |
+          MUSTANG_SHAPE=/tmp/mustang-shape.json python -m unittest discover -s tests -p test_mustang.py -v
+          python -m unittest discover -s tests -p test_police_vehicles.py -v
+          python -m unittest discover -s tests -p test_vehicle_prediction.py -v
+      - run: node_modules/.bin/esbuild web/engine/renderer.js --bundle --platform=browser --format=esm --target=es2020 --outfile=/tmp/renderer.bundle.mjs

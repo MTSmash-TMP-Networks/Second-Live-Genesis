@@ -73,7 +73,8 @@ RUN python -u download_vegetation.py /build/polyhaven
 
 FROM vegetation-assets AS traffic-assets
 COPY scripts/bundle_premium_vehicles.py scripts/download_service_assets.py ./
-RUN python -u bundle_premium_vehicles.py /build/polyhaven/premium-vehicles
+COPY optional-vehicles/mustang/ /build/optional-vehicles/mustang/
+RUN python -u bundle_premium_vehicles.py /build/polyhaven/premium-vehicles /build/optional-vehicles/mustang
 # New CC0 village assets are qualified by the same native door tests.
 COPY scripts/download_modern_buildings.py ./
 RUN python -m pip install --no-cache-dir --only-binary=:all: Pillow==12.2.0
