@@ -1,0 +1,36 @@
+name: Aircraft shadow renderer
+on:
+  pull_request:
+    paths:
+      - 'web/engine/aircraft_shadow.js'
+      - 'web/engine/flight.js'
+      - 'web/engine/frontier_sites.js'
+      - 'web/engine/free_world.js'
+      - 'web/engine/renderer.js'
+      - 'scripts/aircraft_shadow*'
+      - '.github/workflows/aircraft-shadow.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'web/engine/aircraft_shadow.js'
+      - 'web/engine/flight.js'
+      - 'web/engine/frontier_sites.js'
+      - 'web/engine/free_world.js'
+      - 'web/engine/renderer.js'
+      - 'scripts/aircraft_shadow*'
+      - '.github/workflows/aircraft-shadow.yml'
+permissions:
+  contents: read
+jobs:
+  projected-shadow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 playwright-core@1.58.2
+      - run: node scripts/aircraft_shadow_smoke.mjs
+      - run: node --check web/engine/flight.js && node --check web/engine/free_world.js && node --check web/engine/renderer.js
+      - run: npx playwright-core install --with-deps chromium
+      - run: node scripts/aircraft_shadow_browser_smoke.mjs
