@@ -1,6 +1,7 @@
 // Fit physical building faces, not decorative roofs, plinths or canopies.
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+import {prepareNoodleShop} from './noodle_shop.js';
 const normalMatrix=new THREE.Matrix3(),ray=new THREE.Raycaster();
 function visibleMeshes(root){
  const meshes=[];
@@ -571,6 +572,7 @@ function preparePackedShop(raw){
  for(const node of empty)node.removeFromParent();
 }
 export function prepareModernVillageKit(raw,record){
+ prepareNoodleShop(raw,record);
  const id=modernVillageSource(record);if(!id||raw.userData.modernVillageKit===id)return raw;
  const spec=modernSpec(raw,id),shop=id==='tokyo-convenience-store-kit';
  raw.updateWorldMatrix(true,true);

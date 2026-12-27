@@ -582,7 +582,7 @@ export class VillageDamageMask{
    const alpha={map:original.map||null,alphaMap:original.alphaMap||null,alphaTest:original.alphaTest||0};
    o.customDepthMaterial=patch(new THREE.MeshDepthMaterial({...alpha,depthPacking:THREE.RGBADepthPacking}),false);
    o.customDistanceMaterial=patch(new THREE.MeshDistanceMaterial(alpha),false);
-   o.castShadow=true;o.receiveShadow=true;
+   o.castShadow=!o.userData.noodleShopDetail;o.receiveShadow=true;
   });
   return ()=>{for(const m of owned)m.dispose();};
  }

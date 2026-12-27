@@ -1,0 +1,71 @@
+name: Noodle shop model and collision
+on:
+  pull_request:
+    paths:
+      - 'web/engine/noodle_shop.js'
+      - 'web/engine/model_fit.js'
+      - 'web/engine/village_interior.js'
+      - 'web/engine/village_damage.js'
+      - 'scripts/building_model_smoke.mjs'
+      - 'scripts/convert_door.mjs'
+      - 'scripts/noodle_shop_smoke.mjs'
+      - 'village_structure.py'
+      - 'tests/test_noodle_shop.py'
+      - 'Dockerfile'
+      - '.github/workflows/noodle-shop.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'web/engine/noodle_shop.js'
+      - 'web/engine/model_fit.js'
+      - 'web/engine/village_interior.js'
+      - 'web/engine/village_damage.js'
+      - 'scripts/building_model_smoke.mjs'
+      - 'scripts/convert_door.mjs'
+      - 'scripts/noodle_shop_smoke.mjs'
+      - 'village_structure.py'
+      - 'tests/test_noodle_shop.py'
+      - 'Dockerfile'
+      - '.github/workflows/noodle-shop.yml'
+permissions:
+  contents: read
+jobs:
+  original-model:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0
+      - name: Fetch and verify the exact existing CC0 source
+        run: |
+          curl --fail --retry 3 --location --max-time 120 https://tevy.dev/models/noodle-shop/v1/lod0.glb -o "$RUNNER_TEMP/noodle.glb"
+          echo "81510c8a8a2d2a9a1e9f34fe6ab23eec0387ec7c2ed38f33468ff67eef08f83e  $RUNNER_TEMP/noodle.glb" | sha256sum -c
+      - run: node scripts/noodle_shop_smoke.mjs "$RUNNER_TEMP/noodle.glb" "$RUNNER_TEMP/noodle-profile.json"
+      - name: Convert the original textures using the production installer converter
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import {createRequire} from 'node:module';
+          import {convertGLB, makeDecoder} from './scripts/convert_door.mjs';
+          const basis='node_modules/three/examples/jsm/libs/basis';
+          const wrapper=path.join(process.env.RUNNER_TEMP,'basis.cjs');
+          fs.copyFileSync(path.join(basis,'basis_transcoder.js'),wrapper);
+          const BASIS=createRequire(import.meta.url)(wrapper);
+          const mod=await BASIS({wasmBinary:fs.readFileSync(path.join(basis,'basis_transcoder.wasm'))});
+          mod.initializeBasis();
+          const {raw,converted}=await convertGLB(fs.readFileSync(path.join(process.env.RUNNER_TEMP,'noodle.glb')),makeDecoder(mod));
+          if(!converted)throw Error('Missing source KTX2 textures');
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP,'noodle-png.glb'),raw);
+          JS
+      - run: node scripts/noodle_shop_smoke.mjs "$RUNNER_TEMP/noodle-png.glb" "$RUNNER_TEMP/noodle-profile.json"
+      - run: NOODLE_SHOP_PROFILE="$RUNNER_TEMP/noodle-profile.json" python -m unittest discover -s tests -p test_noodle_shop.py -v
+      - run: |
+          for f in model_fit noodle_shop village_interior village_damage; do node --check "web/engine/$f.js" || exit; done
+          node --check scripts/building_model_smoke.mjs
+          python -m py_compile village_structure.py tests/test_noodle_shop.py
