@@ -1,0 +1,37 @@
+name: Native update controller
+on:
+  pull_request:
+    paths:
+      - 'scripts/native_updater.py'
+      - 'scripts/install_native_updater.sh'
+      - 'scripts/debian_native_build.py'
+      - 'debian-start.sh'
+      - 'updater_api.py'
+      - 'web/updater.js'
+      - 'tests/test_native_updater.py'
+      - '.github/workflows/native-updater.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/native_updater.py'
+      - 'scripts/install_native_updater.sh'
+      - 'scripts/debian_native_build.py'
+      - 'debian-start.sh'
+      - 'updater_api.py'
+      - 'web/updater.js'
+      - 'tests/test_native_updater.py'
+      - '.github/workflows/native-updater.yml'
+permissions:
+  contents: read
+jobs:
+  native-transaction:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m unittest discover -s tests -p test_native_updater.py -v
+      - run: bash -n debian-start.sh && bash -n scripts/install_native_updater.sh
+      - run: python -m py_compile scripts/debian_native_build.py scripts/native_updater.py
+      - run: node --check web/updater.js
