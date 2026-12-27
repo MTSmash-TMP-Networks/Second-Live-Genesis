@@ -1372,6 +1372,12 @@ class FreeWorld:
                         combat.tick_fires(self,now)
                         self.regrow_village()
                         npc_phases={'regrowMs':round((time.perf_counter()-phase)*1000,1)}
+                    elif self.airfield.has_pending():
+                        # An abandoned aircraft keeps falling even if the
+                        # last pilot disconnects. Do not wake NPC simulation.
+                        self._simulating=True
+                        try:self.airfield.tick(self,now)
+                        finally:self._simulating=False
                 if active:
                     time.sleep(0)
                     with self.lock:

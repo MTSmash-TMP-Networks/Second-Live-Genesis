@@ -924,6 +924,7 @@ export class FreeWorldView{
   if(this.terrain!==doc){
    this.coast?.dispose();
    this.coast=doc.frontier?new CoastView(this.scene,doc,this.aircraftReceivers):null;
+   this.traffic.aircraftEffects=this.coast?.aircraft||null;
   }
   this.townStreets.setTerrain(doc);
   this.policeStation?.set(doc.policeStation);
@@ -1612,7 +1613,7 @@ export class FreeWorldView{
   this.policeStation?.clear();
   this.townGrowth.clear();this.townStreets.clear();this.nature.townLots=null;
   this.constructionWork.clear();
-  this.coast?.dispose();this.coast=null;
+  this.coast?.dispose();this.coast=null;this.traffic.aircraftEffects=null;
   this.fireStation?.clear();
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
