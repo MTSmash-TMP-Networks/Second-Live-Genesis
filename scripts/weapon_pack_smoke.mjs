@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import * as THREE from 'three';
 import {RoomRenderer} from '../web/engine/renderer.js';
-import {EXTRA_WEAPONS,isOneHandedWeapon,isAutomaticWeapon,weaponSoundVariant} from '../web/engine/weapon_pack.js';
+import {EXTRA_WEAPONS,PACK_WEAPONS,isOneHandedWeapon,isAutomaticWeapon,weaponSoundVariant} from '../web/engine/weapon_pack.js';
 import {avatarPropGrips,applyRoomAvatarPose,updateRoomAvatarProp,clearRoomAvatarProps} from '../web/engine/avatar_room_pose.js';
 import {createCharacter,DEFAULT_CHARACTER} from '../web/engine/character.js';
 globalThis.self=globalThis;
@@ -11,7 +11,7 @@ const dir=process.argv[2]||'/tmp/weapon-pack-stage';
 function rendererFixture(){
  const r=Object.create(RoomRenderer.prototype);
  r.weaponModels={pistol:r.buildPistol(),m16:r.buildM16()};
- for(const [id,spec] of Object.entries(EXTRA_WEAPONS))r.weaponModels[id]=spec.family==='automatic'?r.buildM16():r.buildPistol();
+ for(const [id,spec] of Object.entries(PACK_WEAPONS))if(!r.weaponModels[id])r.weaponModels[id]=spec.family==='automatic'?r.buildM16():r.buildPistol();
  r.weaponRoot=new THREE.Group();r.weaponRoot.add(...Object.values(r.weaponModels));r.propPaths={};return r;
 }
 let missing=null,transient=null;const nativeFetch=globalThis.fetch;
@@ -23,7 +23,7 @@ globalThis.fetch=async (url)=>{
 const r=rendererFixture(),fallback={...r.weaponModels};
 await r.loadWeaponPack();
 const avatar=createCharacter(DEFAULT_CHARACTER,{legacyOnly:true});
-for(const [id,spec] of Object.entries(EXTRA_WEAPONS)){
+for(const [id,spec] of Object.entries(PACK_WEAPONS)){
  const root=r.weaponModels[id];
  assert.notEqual(root,fallback[id],id+' failed to load');
  assert.ok(r.propPaths[id].includes(id+'.glb?v='));
@@ -38,8 +38,8 @@ for(const [id,spec] of Object.entries(EXTRA_WEAPONS)){
  assert.ok(grips.right.toArray().every(Number.isFinite));
  assert.equal(grips.left===null,isOneHandedWeapon(id));
  if(grips.left)assert.ok(grips.left.toArray().every(Number.isFinite));
- assert.equal(isAutomaticWeapon(id),spec.family!=='pistol');
- assert.equal(weaponSoundVariant(id),spec.sound);
+ assert.equal(isAutomaticWeapon(id),['automatic','compact'].includes(spec.family));
+ if(EXTRA_WEAPONS[id])assert.equal(weaponSoundVariant(id),spec.sound);
  applyRoomAvatarPose(avatar,null,id,0);
  const holder=updateRoomAvatarProp(avatar,r.weaponModels,id);
  assert.ok(holder?.visible,id+' avatar holder missing');
@@ -55,11 +55,17 @@ assert.notEqual(partial.weaponModels.ak47,old);
 assert.ok(partial.weaponModels.ak47.userData.originalWeaponUnavailable);
 assert.equal(partial.weaponModels.ak47.children.length,0);
 assert.equal(updateRoomAvatarProp(avatar,partial.weaponModels,'ak47'),null);
-assert.equal(Object.keys(partial.propPaths).length,3);
+assert.equal(Object.keys(partial.propPaths).length,7);
 console.log('Missing optional model does not block the rest of the pack');
 
 missing=null;transient='g36.glb';const retry=rendererFixture();
 await retry.loadWeaponPack();
-assert.equal(Object.keys(retry.propPaths).length,4);
+assert.equal(Object.keys(retry.propPaths).length,8);
 assert.ok(!retry.weaponModels.g36.userData.originalWeaponUnavailable);
 console.log('Transient 503 retries original, unavailable GLB never renders as another weapon');
+
+missing='pistol.glb';const original=rendererFixture();await original.loadWeaponPack();
+assert.ok(original.weaponModels.pistol.userData.originalWeaponUnavailable);
+assert.equal(original.weaponModels.pistol.children.length,0);
+assert.equal(Object.keys(original.propPaths).length,7);
+console.log('Standard visual slot never silently falls back to a different gun');

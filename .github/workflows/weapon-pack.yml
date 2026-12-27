@@ -13,7 +13,7 @@ on:
       - 'Dockerfile'
       - 'web/game.js'
       - 'web/index.html'
-      - 'web/engine/weapon_pack.*'
+      - 'web/engine/weapon_pack*'
       - 'web/engine/free_world_layout.json'
       - 'web/engine/renderer.js'
       - 'web/engine/avatar_room_pose.js'

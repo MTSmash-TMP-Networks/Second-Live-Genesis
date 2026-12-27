@@ -1,5 +1,5 @@
 // Test the actual five packaged characters, actual Mustang geometry and all
-// four supplied weapon meshes, through production entry/seat/prop functions.
+// eight supplied weapon meshes, through production entry/seat/prop functions.
 import assert from 'node:assert/strict';
 import {readFileSync,existsSync} from 'node:fs';
 import * as THREE from 'three';
@@ -32,7 +32,7 @@ const renderer=Object.create(RoomRenderer.prototype);
 renderer.weaponModels={pistol:renderer.buildPistol(),rifle:renderer.buildRifle(),m16:renderer.buildM16(),shotgun:buildCombatProp('shotgun'),launcher:buildCombatProp('launcher')};
 for(const [kind,spec] of Object.entries(EXTRA_WEAPONS))renderer.weaponModels[kind]=spec.family==='automatic'?renderer.buildM16():renderer.buildPistol();
 renderer.weaponRoot=new THREE.Group();renderer.weaponRoot.add(...Object.values(renderer.weaponModels));renderer.propPaths={};
-await renderer.loadWeaponPack();assert.equal(Object.keys(renderer.propPaths).length,4);
+await renderer.loadWeaponPack();assert.equal(Object.keys(renderer.propPaths).length,8);
 const raw=readFileSync('optional-vehicles/mustang/mustang-fastback-lod0.glb');
 const glb=(await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(raw.buffer.slice(raw.byteOffset,raw.byteOffset+raw.byteLength),'')).scene;
 const row={id:'test-car',assetModel:'mustang-fastback',kind:'sedan',color:'#25272c',length:4.7,width:1.9};

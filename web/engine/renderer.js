@@ -22,8 +22,8 @@ export { WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSuppo
 import { isolateDisplayProp } from './display_prop.js';
 import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture, findHotelTVScreen } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
-import {EXTRA_WEAPONS,isOneHandedWeapon,fitPackWeapon} from './weapon_pack.js';
-export {EXTRA_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './weapon_pack.js';
+import {EXTRA_WEAPONS,STANDARD_WEAPON_MODELS,PACK_WEAPONS,isOneHandedWeapon,fitPackWeapon} from './weapon_pack.js';
+export {EXTRA_WEAPONS,STANDARD_WEAPON_MODELS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './weapon_pack.js';
 import { HOTEL_LAYOUT, hotelMaterials, applyPhotoMaterials, createHotelModel } from './hotel_room.js';
 export { HOTEL_LAYOUT };
 import { buildPortalDoor, PORTAL_SIDES } from './portal_door.js';
@@ -535,11 +535,20 @@ export class RoomRenderer {
       const pending=new THREE.Group();pending.visible=false;pending.userData.originalWeaponUnavailable=true;
       this.weaponModels[id]=pending;this.weaponRoot.add(pending);
     };
-    for(const id of Object.keys(EXTRA_WEAPONS))unavailable(id);
+    const references={};
+    for(const [id,spec] of Object.entries(PACK_WEAPONS)){
+      const key=STANDARD_WEAPON_MODELS[id]?id:spec.family==='automatic'?'m16':'pistol';
+      let reference=this.weaponModels[key];
+      if(!reference||reference.userData.originalWeaponUnavailable){
+        reference=key==='rifle'?this.buildRifle():key==='m16'?this.buildM16():key==='shotgun'?buildCombatProp('shotgun'):this.buildPistol();
+      }
+      references[id]=reference.clone(true);references[id].visible=true;
+    }
+    for(const id of Object.keys(PACK_WEAPONS))unavailable(id);
     try{
       const manifest=await request(base+'manifest.json',r=>r.json());
       if(manifest.format!=='second-live-weapon-pack-v1'||!Array.isArray(manifest.files))throw Error('Invalid weapon pack manifest');
-      const models=await Promise.all(Object.entries(EXTRA_WEAPONS).map(async ([id,spec])=>{
+      const models=await Promise.all(Object.entries(PACK_WEAPONS).map(async ([id,spec])=>{
         try{
           const record=manifest.files.find(r=>r.id===id&&r.file===id+'.glb');
           if(!record||record.license!=='CC-BY-4.0'||!Number.isSafeInteger(record.bytes)||record.bytes<20||record.bytes>2*1024*1024||!(/^[a-f0-9]{64}$/.test(record.sha256)))throw Error('Invalid local weapon prop record');
@@ -554,13 +563,13 @@ export class RoomRenderer {
             return bytes;
           });
           const gltf=await withAssetDeadline(()=>new GLTFLoader().parseAsync(bytes,''),8000);
-          const reference=this.weaponModels[spec.family==='automatic'?'m16':'pistol'].clone(true);reference.visible=true;
-          return {id,file,root:fitPackWeapon(gltf.scene,id,reference)};
+          return {id,file,root:fitPackWeapon(gltf.scene,id,references[id])};
         }catch(e){console.warn('Original weapon prop unavailable',id,e.message);return null;}
       }));
       for(const row of models.filter(Boolean)){
         this.weaponRoot.remove(this.weaponModels[row.id]);this.weaponRoot.add(row.root);
         this.weaponModels[row.id]=row.root;this.propPaths[row.id]=row.file;
+        if(this.realismStatus)this.realismStatus[row.id]='ready';
       }
     }catch(e){console.warn('Original weapon pack:',e.message);}
   }
@@ -628,6 +637,7 @@ export class RoomRenderer {
   async loadOptionalWeaponPhotos(manifest,path,_textureLoader){
     this.photoPaths={};
     for(const id of ['pistol','rifle']){
+      if(STANDARD_WEAPON_MODELS[id])continue;
       const url=manifest.photos?.[id];
       if(!url)continue;
       try{ this.photoPaths[id]=path(url); }
@@ -644,6 +654,7 @@ export class RoomRenderer {
     // Library scenes can contain alternate versions and detached display objects.
     // Select and fit a single visual assembly rather than rendering the whole scene.
     for(const id of ['pistol','rifle']){
+      if(STANDARD_WEAPON_MODELS[id]){this.realismStatus[id]='pending';continue;}
       const url=manifest.prop_models?.[this.quality]?.[id];if(!url){this.realismStatus[id]='local';continue;}
       try{
         const gltf=await loader.loadAsync(path(url));
@@ -713,8 +724,9 @@ export class RoomRenderer {
     impactStainMaterial('shot',1);
     await this.loadRealism(manifest,path,loader,manager);
     impactStainMaterial('shot');
-    await this.loadM16(manifest,path,manager);
+    if(!STANDARD_WEAPON_MODELS.m16)await this.loadM16(manifest,path,manager);
     await this.loadWeaponPack();
+    this.m16Credit='Waffenpaket: 00amza · CC BY 4.0';
     impactStainMaterial('blast');
     impactStainMaterial('shot',2);
     this.ensureInventoryPreviews();

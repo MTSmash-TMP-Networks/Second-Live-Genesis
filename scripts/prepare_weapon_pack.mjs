@@ -13,7 +13,9 @@ const [input,out]=process.argv.slice(2);
 if(!input||!out)throw Error('Usage: node scripts/prepare_weapon_pack.mjs SOURCE.glb OUTPUT_DIR');
 const source=await fs.readFile(input),hash=createHash('sha256').update(source).digest('hex');
 assert.equal(hash,'5ac48902ed2d76c97c0ed2c4abcd0cc9d6b919cf1f2f5e2c304ef1c0a7aa6e58');
-const pack=JSON.parse(await fs.readFile(new URL('../web/engine/weapon_pack.json',import.meta.url)));
+const extra=JSON.parse(await fs.readFile(new URL('../web/engine/weapon_pack.json',import.meta.url)));
+const standard=JSON.parse(await fs.readFile(new URL('../web/engine/weapon_pack_standard.json',import.meta.url)));
+const pack={...extra,...standard};
 const io=new NodeIO().registerExtensions(ALL_EXTENSIONS);
 await fs.mkdir(out,{recursive:true});
 for(const [id,spec] of Object.entries(pack)){

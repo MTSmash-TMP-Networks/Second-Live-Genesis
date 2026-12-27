@@ -4,6 +4,6 @@ Source: https://sketchfab.com/3d-models/weapons-pack-lowpoly-pro-094a428a5dc54bb
 Creative Commons Attribution 4.0 International
 https://creativecommons.org/licenses/by/4.0/
 Original SHA-256: 5ac48902ed2d76c97c0ed2c4abcd0cc9d6b919cf1f2f5e2c304ef1c0a7aa6e58
-Changes: extracted four individual low-poly visual assemblies from the supplied model,
+Changes: extracted eight individual low-poly visual assemblies from the supplied model,
 retained their textures, welded duplicate vertices and aligned game-art coordinates.
 These are fictional game display props, not functional or engineering models.

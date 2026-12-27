@@ -91,7 +91,7 @@ The optional-vehicles/mustang bank contains optimized derivatives of the user-su
 
 ### Weapons Pack Lowpoly Pro
 
-Four isolated visual assets from the user-supplied [Weapons Pack Lowpoly Pro](https://sketchfab.com/3d-models/weapons-pack-lowpoly-pro-094a428a5dc54bb1a7a06eabae6b7f87) by [00amza](https://sketchfab.com/00amza), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The four local GLBs retain their textures and attribution; see optional-weapons/LICENSE.txt. Changes are extraction, game-art orientation and vertex welding. The original upload remains unchanged.
+Eight isolated visual assets from the user-supplied [Weapons Pack Lowpoly Pro](https://sketchfab.com/3d-models/weapons-pack-lowpoly-pro-094a428a5dc54bb1a7a06eabae6b7f87) by [00amza](https://sketchfab.com/00amza), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The eight local GLBs retain their textures and attribution; see optional-weapons/LICENSE.txt. Changes are extraction, game-art orientation and vertex welding. The original upload remains unchanged. The visual replacements for the established slots are M9 (pistol), AWP (rifle), M4A1 (m16), and M1014 (shotgun); server IDs, gameplay and saved inventories are unchanged. The earlier downloaded standard props are not selected by the renderer for these slots. The launcher retains its existing appearance.
 
 ### Additional player profile models
 

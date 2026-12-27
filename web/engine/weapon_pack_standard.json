@@ -1,0 +1,6 @@
+{
+  "pistol": {"name":"M9","node":"ThirdPersonM9","family":"pistol","displayLength":0.27},
+  "rifle": {"name":"AWP","node":"ThirdPersonAWP","family":"long","displayLength":1.02},
+  "m16": {"name":"M4A1","node":"ThirdPersonM4A1","family":"automatic","displayLength":0.84},
+  "shotgun": {"name":"M1014","node":"ThirdPersonM1014","family":"long","displayLength":0.91}
+}

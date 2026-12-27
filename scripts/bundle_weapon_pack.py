@@ -14,6 +14,10 @@ PINS = {
     'mini-uzi': (266760, 2826, 'b27fb05549749dfcccfbdeab2d0ccd8f526d7aa8bf2ab636e58009fbcf67c6e6'),
     'ak47': (334432, 2412, '3581630ef62e569cbcb332ae3ec9a80f9fd3efd1affebbc32c6b3b95576479c1'),
     'g36': (266508, 1977, '0c673a9c78d20b4026cf6def1103f158bb7e5d9a87d54482f93f83f01072eb86'),
+    'pistol': (274348, 1416, '5c6c8b52414fdda92de4caa9f306a418c271c61713e3e3a47fec855aa40bbd9e'),
+    'rifle': (263992, 2246, '54dbd0f31fba2252a5194d1c393e4ba4d06d801eefdafbf86f31e2e4b422a48f'),
+    'm16': (318792, 2285, '3fb208931cc4649e5fe83975edfc7b762786f7c7bccb873b6945e53edca0093f'),
+    'shotgun': (282940, 2043, '03a54205fb4f0276ac984b6a342b567bad2379c9dd25781ab4b009ca044690c8'),
 }
 
 
@@ -48,9 +52,14 @@ def verify(raw, ident, node):
 
 def bundle(source, target, catalog):
     source, target = Path(source), Path(target)
-    specs = json.loads(Path(catalog).read_text('utf8'))
+    catalog = Path(catalog)
+    extras = json.loads(catalog.read_text('utf8'))
+    standard = json.loads(catalog.with_name('weapon_pack_standard.json').read_text('utf8'))
+    require(set(standard) == {'pistol','rifle','m16','shotgun'} and not set(standard)&set(extras),
+            'Standard weapon visual slots must be distinct from additional combat IDs')
+    specs = {**extras, **standard}
     require(set(specs)==set(PINS), 'Weapon catalog/asset mismatch')
-    # Validate all four sources before publishing the local manifest.
+    # Validate all eight sources before publishing the local manifest.
     records=[]
     for ident in specs:
         raw = (source/(ident+'.glb')).read_bytes()
