@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 import numpy as np
 from PIL import Image
-from prepare_player_avatars import GLB, aim, inv, mul, unit, quat_axis, X, Y, Z, IDENTITY
+from prepare_player_avatars import GLB, aim, inv, mul, unit, quat_axis, rot, X, Y, Z, IDENTITY
 
 SOURCE_SHA='e7bb747052bd0ca8409f100329a3e3934bf1f6faaa5390b7eedba32ee033bb33'
 
@@ -63,7 +63,13 @@ def weights(pos,rgb):
         a=blend(a,single(side+'Leg'),1-smooth(.655,.790,y))
         a=blend(a,single(side+'Foot'),1-smooth(.235,.32,y))
         leg.append(a)
-    split=smooth(-.065,.017,x)
+    # The asymmetric scan's right shoe reaches x=-.007, inside the old
+    # pelvis-wide transition. That cross-weighted the two shoes and twisted
+    # the right foot as the *other* leg moved. Follow the measured leg gap
+    # down the entire separated leg, blending only around the joined hips.
+    center=np.interp(y,[0,.50,.75,.80,.85,.90,.97,1.05],[.10,.04,-.006,-.022,-.035,-.039,-.030,-.024])
+    width=.015+.026*smooth(.90,1.05,y)
+    split=smooth(center-width,center+width,x)
     w=blend(w,blend(leg[1],leg[0],split),1-smooth(1.015,1.15,y))
     skin=smooth(.03,.16,(rgb[:,0]-rgb[:,2])/np.maximum(rgb[:,0],.1))
     for side in ('Left','Right'):
@@ -88,34 +94,83 @@ def weights(pos,rgb):
     ids=np.argsort(-w,axis=1)[:,:4];ws=np.take_along_axis(w,ids,axis=1);ws/=ws.sum(1,keepdims=True)
     return ids.astype(np.uint8),ws.astype('<f4')
 
-def pose(kind,phase):
+# Shoe soles are rigidly weighted to the foot below the ankle. Measure the
+# actual authored stiletto heel and forefoot rather than assuming a flat shoe.
+WALK_DURATION=.84
+SUPPORT=.625
+STANCE_TRAVEL=.73  # model metres, ~1.35 m/s after the world's height scaling
+
+def shoe_profiles(pos):
+    profiles={}
+    for side,sign in [('Left',1),('Right',-1)]:
+        shoe=pos[(sign*pos[:,0]>0)&(pos[:,1]<.19)].astype(float)
+        rear=shoe[shoe[:,2]<shoe[:,2].min()+.038]
+        front=shoe[shoe[:,2]>shoe[:,2].max()-.065]
+        heel=rear[np.argmin(rear[:,1])]
+        ball=front[np.argmin(front[:,1])]
+        pitch=math.atan2(ball[1]-heel[1],ball[2]-heel[2])
+        profiles[side]=(shoe-xyz(side+'Foot'),pitch)
+    return profiles
+
+def pose(kind,phase,profiles):
     moving=kind=='walk';t=xyz('Hips').copy();q={n:IDENTITY.copy() for n in BONES}
     wave=2*math.pi*phase
     q['Spine1']=quat_axis(X,.018 if moving else .008*math.sin(wave))
-    q['Spine2']=quat_axis(Y, (.036 if moving else .014)*math.sin(wave))
+    q['Spine2']=quat_axis(Y,(.036 if moving else .014)*math.sin(wave))
     q['Head']=quat_axis(Y,-.018*math.sin(wave))
-    if moving:t[1]-=.028-.009*math.cos(2*wave)
+    # Solve both ankle targets before the legs. A common pelvis height keeps
+    # every stance target reachable instead of silently clamping a floating foot.
+    goals={}
     for side,offset in [('Left',0),('Right',.5)]:
         p=(phase+offset)%1
-        q[side+'Arm']=quat_axis(X,(-.15*math.cos(p*2*math.pi) if moving else .015*math.sin(wave)))
+        q[side+'Arm']=quat_axis(X,(-.13*math.cos(p*2*math.pi) if moving else .015*math.sin(wave)))
         q[side+'ForeArm']=quat_axis(X,.04+.035*math.cos(p*2*math.pi) if moving else 0)
-        if not moving:continue
+        hip=xyz(side+'UpLeg')
+        goal=xyz(side+'Foot').copy();shoe,neutral=profiles[side]
+        pitch=neutral;lift=0.
+        if moving:
+            goal[0]=hip[0]+(.035 if side=='Left' else -.025)
+            # Controlled heel strike, flat supported heel/ball, then toe-off.
+            if p<SUPPORT:
+                u=p/SUPPORT
+                goal[2]=hip[2]+STANCE_TRAVEL*(.5-u)
+                pitch=neutral-.09*(1-float(smooth(0,.22,u)))+.16*float(smooth(.78,1,u))
+            else:
+                u=(p-SUPPORT)/(1-SUPPORT)
+                # Hermite curve matches stance velocity at liftoff and
+                # landing, so neither foot snaps direction at the seam.
+                m=-(1-SUPPORT)/SUPPORT
+                forward=float(smooth(0,1,u))+m*(2*u**3-3*u*u+u)
+                goal[2]=hip[2]+STANCE_TRAVEL*(-.5+forward)
+                pitch=neutral+.16*(1-float(smooth(0,1,u)))-.09*float(smooth(0,1,u))
+                lift=.085*math.sin(math.pi*u)**2
+        footQ=quat_axis(X,pitch)
+        # Rotation about the ankle changes the lowest point of the sole.
+        # Plant the real heel/toe contact on Y=0, preserving shoe shape.
+        goal[1]=-float(np.min(rot(footQ,shoe)[:,1]))+lift
+        a=np.linalg.norm(xyz(side+'Leg')-hip)
+        b=np.linalg.norm(xyz(side+'Foot')-xyz(side+'Leg'))
+        horizontal=goal[[0,2]]-hip[[0,2]]
+        maxdrop=math.sqrt(max(0,(a+b-.012)**2-np.dot(horizontal,horizontal)))
+        goals[side]=(goal,footQ,a,b,maxdrop)
+    # Subtle vertical movement; the lowest necessary pelvis position is
+    # determined from actual leg lengths and the shoe contact constraints.
+    if moving:t[1]-=.037+.034*math.cos(2*wave)
+    else:t[1]-=.020
+    for side,(goal,footQ,a,b,maxdrop) in goals.items():
+        t[1]=min(t[1],goal[1]+maxdrop-xyz(side+'UpLeg')[1]+xyz('Hips')[1])
+    for side,(goal,footQ,a,b,_) in goals.items():
         hip=xyz(side+'UpLeg')+t-xyz('Hips')
         rk=xyz(side+'Leg')-xyz(side+'UpLeg')
-        rf=xyz(side+'Foot')-xyz(side+'Leg');a,b=np.linalg.norm(rk),np.linalg.norm(rf)
-        goal=xyz(side+'Foot').copy();support=.60
-        # Preserve high-heel orientation and alternate grounded support and
-        # swing. Small lateral correction brings the posed scan toward gait.
-        goal[0]=hip[0]+(goal[0]-hip[0])*.68
-        if p<support:goal[2]+=.235*(1-2*p/support)
-        else:
-            u=(p-support)/(1-support);goal[2]+=.235*(-1+2*float(smooth(0,1,u)));goal[1]+=.095*math.sin(math.pi*u)
-        dv=goal-hip;length=np.linalg.norm(dv);axis=unit(dv)
-        reach=np.clip(length,abs(a-b)+.003,a+b-.002);along=(a*a+reach*reach-b*b)/(2*reach)
-        pole=unit(Z-axis*np.dot(axis,Z));knee=hip+axis*along+pole*math.sqrt(max(0,a*a-along*along))
-        ankle=hip+axis*reach
-        qa=aim(rk,knee-hip);qb=aim(rf,ankle-knee)
-        q[side+'UpLeg']=qa;q[side+'Leg']=mul(inv(qa),qb);q[side+'Foot']=inv(qb)
+        rf=xyz(side+'Foot')-xyz(side+'Leg')
+        dv=goal-hip;reach=np.linalg.norm(dv);axis=unit(dv)
+        assert abs(a-b)<reach<a+b, (side,phase,reach)
+        along=(a*a+reach*reach-b*b)/(2*reach)
+        pole=unit(Z-axis*np.dot(axis,Z))
+        knee=hip+axis*along+pole*math.sqrt(max(0,a*a-along*along))
+        qa=aim(rk,knee-hip);qb=aim(rf,goal-knee)
+        q[side+'UpLeg']=qa;q[side+'Leg']=mul(inv(qa),qb)
+        q[side+'Foot']=mul(inv(qb),footQ)
     return t,q
 
 def rig(source,reduced,out):
@@ -135,7 +190,7 @@ def rig(source,reduced,out):
     im=np.array(Image.open(io.BytesIO(view(doc['images'][tex['source']]['bufferView']))).convert('RGB'))
     ix=(uv[:,0]%1*(im.shape[1]-1)).astype(int);iy=(uv[:,1]%1*(im.shape[0]-1)).astype(int)
     joints,ws=weights(pos,im[iy,ix]/255.)
-    g=GLB(asset);d=g.d;d['asset']['generator']='Second Live posed scan NPC adaptation v1';d['asset']['extras'].update(original_sha256=SOURCE_SHA,adaptation='Decimated geometry; original mapped textures resized; fitted skeletal rig plus original idle/walk clips.')
+    g=GLB(asset);d=g.d;d['asset']['generator']='Second Live posed scan NPC adaptation v2';d['asset']['extras'].update(original_sha256=SOURCE_SHA,adaptation='Decimated geometry; original mapped textures resized; fitted skeletal rig plus shoe-contact-corrected idle/walk clips.')
     names=list(BONES);ids={k:i for i,k in enumerate(names)}
     for name,(parent,pnt) in BONES.items():
         node={'name':name,'translation':(pnt-(xyz(parent) if parent else 0)).tolist()}
@@ -162,9 +217,10 @@ def rig(source,reduced,out):
         im.thumbnail((1024,1024),Image.Resampling.LANCZOS)
         buf=io.BytesIO();im.save(buf,'JPEG',quality=91,subsampling=0,optimize=True)
         d['images'].append({'bufferView':g.view(buf.getvalue()),'mimeType':'image/jpeg'})
-    for kind,duration in [('idle',3.2),('walk',.96)]:
+    profiles=shoe_profiles(pos)
+    for kind,duration in [('idle',3.2),('walk',WALK_DURATION)]:
         frames=33;times=np.linspace(0,duration,frames,dtype='<f4');timing=g.acc(times,'SCALAR',minmax=True)
-        samples=[pose(kind,i/(frames-1)) for i in range(frames)];samples[-1]=samples[0]
+        samples=[pose(kind,i/(frames-1),profiles) for i in range(frames)];samples[-1]=samples[0]
         clip={'name':kind,'channels':[],'samplers':[]}
         def channel(node,key,arr,typ):
             i=len(clip['samplers']);clip['samplers'].append({'input':timing,'output':g.acc(np.asarray(arr,dtype='<f4'),typ),'interpolation':'LINEAR'})

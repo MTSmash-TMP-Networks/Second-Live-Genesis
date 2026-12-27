@@ -4,5 +4,6 @@ License: Creative Commons Attribution 4.0 International
 https://creativecommons.org/licenses/by/4.0/
 Original supplied GLB SHA-256: e7bb747052bd0ca8409f100329a3e3934bf1f6faaa5390b7eedba32ee033bb33
 Second Live modifications: geometry decimation, original embedded texture resizing,
-fitted humanoid skinning and original in-place idle/walk animations. These
+fitted humanoid skinning and original in-place idle/walk animations with
+measured sole contact and corrected individual leg weights. These
 adaptations are distributed under CC BY 4.0. No claim of author endorsement.

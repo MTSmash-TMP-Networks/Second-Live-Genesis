@@ -9,8 +9,8 @@
       "author": "Grauwolf (https://sketchfab.com/Grauwolf)",
       "license": "CC-BY-4.0",
       "license_url": "https://creativecommons.org/licenses/by/4.0/",
-      "adaptation": "Geometry reduced, original textures resized, fitted humanoid skeleton and original idle/walk animation added.",
-      "sha256": "ddff296e9f9cf5867cf2e705e87729b49e5ce0fd5f7f29528c62630c1315f8d4"
+      "adaptation": "Geometry reduced, original textures resized, fitted humanoid skeleton and original idle/walk animation with measured heel/toe ground contact.",
+      "sha256": "d1f0f5beab7f2989f383d617dea76d36d0a8c25fda10a3c8bf0233a4f1974c0f"
     }
   ]
 }
