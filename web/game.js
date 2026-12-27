@@ -2,7 +2,7 @@ import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LA
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
-import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation } from './world-preload.js';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -775,12 +775,8 @@ async function pollRoomWindow(){
  if(now-roomWindowAt<2000)return;
  const epoch=roomViewEpoch,profile=accountProfile,controller=new AbortController();
  roomWindowPending=controller;roomWindowAt=now;
- const timer=setTimeout(()=>controller.abort(),15000);
  try{
-  const response=await fetch('/api/hotel/preview',{method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-   priority:'low',headers:{...freeTextureHeaders(),'Content-Type':'application/json'},body:JSON.stringify({revision:roomPreview?.revision??-1})});
-  if(!response.ok)throw Error('Vorschau HTTP '+response.status);
-  const data=await response.json();
+  const data=await fetchHotelPreview({revision:roomPreview?.revision??-1,headers:freeTextureHeaders(),signal:controller.signal});
   await renderer.waitForWorldPreparation(controller.signal);
   if(!currentRoomRequest(epoch,profile))return;
   applyRoomPreview(data);roomWindowError='';
@@ -790,7 +786,7 @@ async function pollRoomWindow(){
    if(roomPreview)roomPreview.revision=-1;
    console.warn('Hotel Free World snapshot:',roomWindowError);
   }
- }finally{clearTimeout(timer);if(roomWindowPending===controller)roomWindowPending=null;}
+ }finally{if(roomWindowPending===controller)roomWindowPending=null;}
 }
 async function pollRoomWorld(){
  if(!inSharedRoom()||roomWorldPending)return;

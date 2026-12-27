@@ -6,7 +6,7 @@ const source=name=>{
  throw Error('Missing fixture source '+name);
 };
 const moduleSource=source('world-preload.js');
-const {WorldPreloader,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
+const {WorldPreloader,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation,fetchHotelPreview}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -36,6 +36,12 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  for(const status of [401,409,503])await assert.rejects(fetchWorldPreparation({fetcher:async()=>new Response(JSON.stringify({error:'Test'}),{status})}),e=>e.status===status&&e.message==='Test');
  await assert.rejects(fetchWorldPreparation({fetcher:async()=>new Response('<html>proxy error</html>',{status:502})}),e=>e.status===502);
  await assert.rejects(fetchWorldPreparation({fetcher:async()=>new Response('{}')}),/Ungültige Weltvorbereitung/);
+ const preview={revision:3,terrain:payload.terrain,vehicles:[],npcs:[]};
+ assert.deepEqual(await fetchHotelPreview({revision:2,fetcher:async(url,options)=>{
+  assert.equal(url,'/api/hotel/preview');assert.equal(options.priority,'low');assert.deepEqual(JSON.parse(options.body),{revision:2});
+  return new Response(JSON.stringify(preview));
+ }}),preview);
+ await assert.rejects(fetchHotelPreview({fetcher:stall,inactivityMs:20,totalMs:500}),/Server liefert noch keine Weltdaten/);
 }
 
 const snapshot={spawn:[0,0,146],serviceStation:{origin:[12,0,135],parts:[{bounds:[[10,0,130],[14,6,16]]}]},hospital:{origin:[100,0,0],parts:[]},

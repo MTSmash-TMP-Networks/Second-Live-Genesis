@@ -109,17 +109,18 @@ function activityWatch(signal,milliseconds,label){
 }
 // The snapshot is JSON, not an asset or a world entry. Bound idle time and
 // overall time separately so a healthy but slow transfer can complete.
-export async function fetchWorldPreparation({lease,headers={},signal,onProgress=()=>{},fetcher=(...args)=>fetch(...args),inactivityMs=45000,totalMs=120000}={}){
+async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fetcher=(...args)=>fetch(...args),inactivityMs=45000,totalMs=120000,priority='high'}={}){
+ const label=path==='/api/hotel/preview'?'Fenstervorschau':'Weltvorbereitung';
  checkAbort(signal);
  const overall=new AbortController(),cancel=()=>overall.abort();
  let totalExpired=false,reader=null,receiving=false,complete=false;
  const deadline=setTimeout(()=>{totalExpired=true;overall.abort();},totalMs);
  signal?.addEventListener('abort',cancel,{once:true});
- const watch=activityWatch(overall.signal,inactivityMs,'Weltvorbereitung');
+ const watch=activityWatch(overall.signal,inactivityMs,label);
  const stopReader=()=>{reader?.cancel().catch(()=>{});};
  try{
-  const response=await fetcher('/api/free-world/prepare',{method:'POST',credentials:'same-origin',cache:'no-store',signal:watch.signal,
-   headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(lease===undefined?{}:{lease})});
+  const response=await fetcher(path,{method:'POST',credentials:'same-origin',cache:'no-store',signal:watch.signal,priority,
+   headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(data)});
   checkAbort(watch.signal);watch.touch();receiving=true;
   let result;
   if(response.body?.getReader){
@@ -143,12 +144,11 @@ export async function fetchWorldPreparation({lease,headers={},signal,onProgress=
    try{result=await response.json();}catch(error){if(response.ok)throw error;}
    checkAbort(watch.signal);
   }
-  if(!response.ok){const e=Error(result?.error||'Weltvorbereitung nicht erreichbar (HTTP '+response.status+')');e.status=response.status;throw e;}
-  if(!finitePosition(result?.spawn)||!result.terrain||!Array.isArray(result.scenery)||!Array.isArray(result.blocks)||!Array.isArray(result.vehicles))throw Error('Ungültige Weltvorbereitung');
+  if(!response.ok){const e=Error(result?.error||label+' nicht erreichbar (HTTP '+response.status+')');e.status=response.status;throw e;}
   return result;
  }catch(error){
   if(signal?.aborted)throw abortError();
-  if(totalExpired)throw Error('Weltvorbereitung: Zeitlimit erreicht. Bitte erneut versuchen.');
+  if(totalExpired)throw Error(label+': Zeitlimit erreicht. Bitte erneut versuchen.');
   const mapped=watch.error(error);
   if(mapped!==error)throw Error(receiving?'Übertragung der Weltdaten steht still. Bitte erneut versuchen.':'Der Server liefert noch keine Weltdaten. Bitte erneut versuchen.');
   throw error;
@@ -157,6 +157,14 @@ export async function fetchWorldPreparation({lease,headers={},signal,onProgress=
   watch.signal.removeEventListener('abort',stopReader);
   if(!complete)stopReader();reader?.releaseLock();
  }
+}
+export async function fetchWorldPreparation({lease,...options}={}){
+ const result=await fetchWorldJSON('/api/free-world/prepare',lease===undefined?{}:{lease},options);
+ if(!finitePosition(result?.spawn)||!result.terrain||!Array.isArray(result.scenery)||!Array.isArray(result.blocks)||!Array.isArray(result.vehicles))throw Error('Ungültige Weltvorbereitung');
+ return result;
+}
+export function fetchHotelPreview({revision=-1,...options}={}){
+ return fetchWorldJSON('/api/hotel/preview',{revision},{priority:'low',...options});
 }
 export class WorldPreloader{
  constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false}={}){this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}

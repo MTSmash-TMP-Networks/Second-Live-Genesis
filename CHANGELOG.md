@@ -2,7 +2,7 @@
 
 ## 0.16.23
 
-- Compress the read-only Free World preparation response when negotiated. Track live transfer progress instead of aborting all requests at 20 seconds, keep the hotel lease, and report cancelled transfers without a second HTTP status.
+- Compress the read-only Free World preparation response when negotiated. Track live transfer progress instead of aborting world preparation and hotel-window preview after fixed short deadlines, keep the hotel lease, and report cancelled transfers without a second HTTP status.
 
 - Escort arrested players and the village attacker to a patrol vehicle, reserve its rear seat and drive them to the police station. Walk through reception to a free cell and start the custody timer when the gate locks. Release reservations on interruption or disconnect.
 - Add two furnished cells with sliding gates. Synchronize their collision volumes, occupancy checks and visible locks for all clients.
