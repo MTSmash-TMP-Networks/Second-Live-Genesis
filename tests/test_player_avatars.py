@@ -22,6 +22,9 @@ class PlayerAvatarTests(unittest.TestCase):
         for index,entry in enumerate(old['models'],1):
             self.assertTrue(OPTIONS['model']['values'][index].startswith(entry['label']))
         for entry in manifest['models']:
+            self.assertEqual(entry['label'],entry['id'].capitalize())
+            meta=verify((ASSETS/entry['file']).read_bytes(),entry)['asset']['extras']
+            self.assertEqual(entry['label'],meta['source_mesh'].split('_')[0].capitalize())
             profile=clean_avatar({**DEFAULT_AVATAR,'model':entry['index']})
             self.assertEqual(profile['model'],entry['index'])
             self.assertEqual(OPTIONS['model']['values'][entry['index']],entry['label']+' · Low Poly')

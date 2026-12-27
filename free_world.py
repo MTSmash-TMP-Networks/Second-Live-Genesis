@@ -429,6 +429,7 @@ class FreeWorld:
         self.village.event=VillageEvent(self)
         self.law=PoliceDuty(self)
         self.growth=self.village.growth=TownGrowth(self,block_bounds)
+        self.add_country_street_lamps()
         self.site_work=self.village.site_work=ConstructionWork(self)
         self.village.residents=residents(self)
         self.village.day_seconds=L['daySeconds']
@@ -1081,6 +1082,71 @@ class FreeWorld:
             for key,hp in db.execute('SELECT id,hp FROM street_furniture'):
                 if key in self.street_furniture:self.street_furniture[key]['hp']=max(0,min(100,hp))
         self.traffic.flow.street_furniture=self.street_furniture
+
+    def add_country_street_lamps(self):
+        """Stagger lights outside the paved shoulder, never inside a traffic lane.
+        Keep existing lamp IDs intact, and use route/station IDs for new posts.
+        The same rows already drive collision, damage, repair and client sync.
+        """
+        from free_terrain import distance_rect, ROAD_SHOULDER
+        from town_growth import LOTS, house, footprints, roads_for
+        roads=self.terrain.doc.get('roads', [])
+        segments=[(a,b,r['width']/2+ROAD_SHOULDER) for r in roads
+                  for a,b in zip(r['points'],r['points'][1:]) if math.dist(a,b)>1e-6]
+        def gap(x,z,a,b):
+            dx=b[0]-a[0];dz=b[1]-a[1]
+            t=max(0.,min(1.,((x-a[0])*dx+(z-a[1])*dz)/(dx*dx+dz*dz)))
+            return math.hypot(x-a[0]-t*dx,z-a[1]-t*dz)
+        # Entire reserved lots and yards, including unfinished future houses.
+        reserved=[p['bounds'] for p in self.village.rows.values() if 'bounds' in p]
+        reserved.extend(block_bounds(b) for b in self.blocks.values())
+        reserved.extend(p['bounds'] for p in self.street_furniture.values())
+        reserved.extend(p['bounds'] for p in self.terrain.doc['frontier']['sites'].values())
+        for row in (self.village.construction,self.police_station,self.fire_station,
+                    self.medical.station,self.traffic.service.station if self.traffic.service else None):
+            if row:
+                reserved.append(row['bounds'])
+                for name in ('apron','approach'):
+                    if row.get(name):reserved.append(row[name])
+                if row.get('taxiParking'):reserved.append(row['taxiParking']['bounds'])
+        for key in LOTS:
+            future=house(self,key);reserved.append(future["bounds"])
+            reserved.extend(footprints({**future,"roads":roads_for(key)}))
+        added=[]
+        for r in roads:
+            points=r['points']
+            lengths=[math.dist(a,b) for a,b in zip(points,points[1:])]
+            total=sum(lengths)
+            # One pole every 13m, alternating road sides. Leave junction ends free.
+            for i,station in enumerate(range(7,int(total-4),13)):
+                remain=station
+                for a,b,length in zip(points,points[1:],lengths):
+                    if length>0 and remain<=length:break
+                    remain-=length
+                else:continue
+                dx=(b[0]-a[0])/length;dz=(b[1]-a[1])/length
+                cx=a[0]+dx*remain;cz=a[1]+dz*remain
+                for side in (1 if i%2==0 else -1,-1 if i%2==0 else 1):
+                    offset=r['width']/2+ROAD_SHOULDER+.65
+                    x=round(cx-side*dz*offset,4);z=round(cz+side*dx*offset,4)
+                    y=self.terrain.height(x,z)
+                    if abs(x)>TERRAIN_HALF-1 or abs(z)>TERRAIN_HALF-1:continue
+                    if self.terrain.water(x,z)>y+.025:continue
+                    if any(gap(x,z,a,b)<width+.40 for a,b,width in segments):continue
+                    if any(distance_rect(x,z,*box)<.55 for box in reserved):continue
+                    if any(math.hypot(x-p['position'][0],z-p['position'][2])<5. for p in added):continue
+                    key='lamp:road:'+r['id']+':'+str(i)+':'+str(side)
+                    # Original lamp arm points along local +Z, back toward the road.
+                    yaw=math.atan2(cx-x,cz-z)
+                    part={'id':key,'kind':'street-furniture','asset':'street-lamp',
+                          'position':[x,y,z],'yaw':yaw,'hp':100,'solid':True,
+                          'bounds':[[x-.12,y,z-.12],[.24,4.,.24]]}
+                    self.street_furniture[key]=part;added.append(part)
+                    break
+        with closing(sqlite3.connect(self.path)) as db:
+            for key,hp in db.execute('SELECT id,hp FROM street_furniture'):
+                if key.startswith('lamp:road:') and key in self.street_furniture:
+                    self.street_furniture[key]['hp']=max(0,min(100,hp))
 
     def street_solids(self):
         return (p for p in getattr(self,'street_furniture',{}).values() if p['hp']>0)
@@ -1992,6 +2058,7 @@ class FreeWorld:
         need(not any(x['id']!=exclude and overlap(b,s,*block_bounds(x)) for x in self.blocks.values()),'Stellplatz belegt',409)
         need(b[1]+.002>=self.terrain.max_height(b,s),'Bauobjekt ragt in das Gelaende',409)
         need(not any(prism_overlap(b,s,o) for o in self.village.solids()),'Baum oder Gebaeude im Stellplatz',409)
+        need(not any(overlap(b,s,*p['bounds']) for p in self.street_solids()),'Strassenlaterne oder Ampel im Stellplatz',409)
         need(not self.village.construction or not overlap(b,s,*self.village.construction['bounds']),'Baustellenflaeche reserviert',409)
         need(not self.traffic.service or not self.traffic.service.reserved(b,s),'Stellplatz der Tankstelle reserviert',409)
         need(not self.medical.reserved(b,s),'Stellplatz des Krankenhauses reserviert',409)

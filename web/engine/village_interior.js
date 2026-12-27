@@ -730,7 +730,8 @@ export class VillageInterior{
     continue;
    }
    const distance=Math.hypot(e.root.position.x-player.x,e.root.position.z-player.z);
-   e.inRange=distance<radius+(e.inRange?4:0);e.root.visible=e.intact&&e.inRange;
+   const visibleRadius=e.root.userData.interiorLight?Math.max(radius,100):radius;
+   e.inRange=distance<visibleRadius+(e.inRange?4:0);e.root.visible=e.intact&&e.inRange;
    const light=e.root.userData.interiorLight;if(!light)continue;
    if(!e.intact||e.item.theme==='home'&&this.furnitureSynced&&!this.furniture.has(id)){light.visible=false;continue;}
    if(distance>=100){light.visible=false;continue;}
@@ -739,7 +740,7 @@ export class VillageInterior{
   const occupied=[...this.roomEntries.values()].find(e=>roomContains(e.room,player));
   for(const e of this.roomEntries.values()){
    const p=e.room.lamp,distance=Math.hypot(p[0]-player.x,p[2]-player.z,((player.y??0)+1.4-p[1])*1.8);
-   e.root.visible=distance<100;e.light.visible=false;
+   e.root.visible=distance<125;e.light.visible=false;
    // Prioritize the observer's own room. Do not light a switched-off
    // room with a point-light from its neighbour through a thin wall.
    if(e.root.visible&&e.on&&(!occupied||occupied.room.building!==e.room.building||occupied===e))
@@ -750,7 +751,7 @@ export class VillageInterior{
    const inside=player.x>=b[0]&&player.x<=b[0]+s[0]&&player.z>=b[2]&&player.z<=b[2]+s[2]&&(!Number.isFinite(player.y)||player.y>=b[1]-.3&&player.y<=b[1]+3.2);
    const noodle=e.row.modelKey==='shop-b'&&e.row.fit?.nativeObstacles?.some(o=>o.node==='NoodleRearPartition');
    return {...e,inside,intensity:noodle?(inside?12:5):(inside?30:15),distance:Math.hypot(e.position.x-player.x,e.position.z-player.z)};
-  }).filter(e=>e.distance<12&&!occupied).sort((a,b)=>Number(b.inside)-Number(a.inside)||a.distance-b.distance);
+  }).filter(e=>e.distance<100&&!occupied).sort((a,b)=>Number(b.inside)-Number(a.inside)||a.distance-b.distance);
   const localShop=shop.find(e=>e.inside)?.row;
   const shopCount=Math.min(maxLights,localShop?4:2);
   const selected=shop.filter(e=>!localShop||e.row===localShop).slice(0,shopCount);
@@ -762,7 +763,7 @@ export class VillageInterior{
   if(this.lightPool.length){
    for(let i=0;i<this.lightPool.length;i++){
     const slot=this.lightPool[i],entry=i<maxLights&&lights[i]?.distance<100?lights[i]:null,source=entry?.light;
-    if(entry?.shop){slot.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));slot.color.set(0xfff5e5);slot.distance=8.5;slot.intensity=entry.shop.intensity;continue;}
+    if(entry?.shop){slot.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));slot.color.set(0xfff5e5);slot.distance=8.5;slot.intensity=entry.shop.intensity*THREE.MathUtils.smoothstep(100-entry.shop.distance,0,45);continue;}
     slot.color.set(0xffe6c2);
     if(source){source.getWorldPosition(this.lightPosition);slot.position.copy(this.root.worldToLocal(this.lightPosition));}
     slot.distance=entry?.room?.radius??8.5;
@@ -773,7 +774,7 @@ export class VillageInterior{
    while(this.shopPool.length<chosen.length){const l=new THREE.PointLight(0xfff5e5,0,8.5,2);l.castShadow=false;this.shopPool.push(l);}
    for(const [i,l] of this.shopPool.entries()){
     const entry=chosen[i];
-    if(entry){if(!l.parent)this.root.add(l);l.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));l.intensity=entry.shop.intensity;}
+    if(entry){if(!l.parent)this.root.add(l);l.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));l.intensity=entry.shop.intensity*THREE.MathUtils.smoothstep(100-entry.shop.distance,0,45);}
     else{l.intensity=0;l.removeFromParent();}
    }
    for(let i=0;i<lights.length;i++){

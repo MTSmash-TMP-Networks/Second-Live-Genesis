@@ -157,6 +157,61 @@ function poseFallenFence(root,part,t){
  root.position.y+=Math.max(0,part.position[1]-b.min.y);
  root.updateMatrixWorld(true);
 }
+// Associate each authored pane with the physical room directly behind it.
+export function windowRoom(row,pane){
+ const [b,s]=pane.bounds,x=b[0]+s[0]/2,y=b[1]+s[1]/2,z=b[2]+s[2]/2;
+ const dx=pane.face===2?.5:pane.face===3?-.5:0,dz=pane.face===4?.5:pane.face===5?-.5:0;
+ let best=null,score=Infinity;
+ for(const room of row.rooms||[]){
+  if(y<room.floor-.15||y>room.floor+3.1)continue;
+  for(const [a,c,X,Z] of room.zones){
+   const gap=Math.hypot(Math.max(a-x-dx,0,x+dx-X),Math.max(c-z-dz,0,z+dz-Z));
+   if(gap>1.3)continue;
+   const d=gap*4+Math.abs(y-room.floor-1.3)*.65+Math.hypot(x-room.lamp[0],z-room.lamp[2])*.04;
+   if(d<score){score=d;best=room;}
+  }
+ }
+ return best;
+}
+const WINDOW_WARM=new THREE.Color(0xffdb9c);
+export function windowLightLevel(row,pane,night,roomIndex=pane?windowRoom(row,pane)?.index:null){
+ if((row.hp??100)<=0||(row.damage?.[pane?.index]||0)>=4)return 0;
+ const on=row.kind==='shop'?!!row.fit?.interiorLights?.length:!!(pane&&row.roomLights?.[roomIndex]===true);
+ return on?THREE.MathUtils.smoothstep(night,.04,.80):0;
+}
+function prepareWindowLights(entry,placed){
+ const row=entry.row,owned=[],lights=[],seen=new Set();
+ const setup=(node,pane)=>{
+  if(!node?.isMesh||seen.has(node))return;seen.add(node);
+  const original=Array.isArray(node.material)?node.material:[node.material];
+  const materials=original.map(m=>{
+   if(!m?.isMeshStandardMaterial||!m.emissive)return m;
+   const clone=m.clone();owned.push(clone);
+   lights.push({pane,node,roomIndex:pane?windowRoom(row,pane)?.index:null,material:clone,base:m.emissive.clone(),intensity:m.emissiveIntensity,opacity:m.opacity});
+   return clone;
+  });
+  node.material=Array.isArray(node.material)?materials:materials[0];
+  node.userData.villageWindow=true;
+ };
+ for(const pane of row.windows||[])setup(placed.getObjectByName(pane.node),pane);
+ // Some shop kits have authored storefront glass but no openable-window
+ // records. Only exterior glazing is eligible, never fridges or furniture.
+ if(row.kind==='shop'){
+  placed.updateWorldMatrix(true,true);
+  const [b,s]=row.bounds,box=new THREE.Box3(),center=new THREE.Vector3();
+  placed.traverse(node=>{
+   if(!node.isMesh||seen.has(node)||!/glass|glaz|window|pane/i.test(node.name))return;
+   const mats=Array.isArray(node.material)?node.material:[node.material];
+   if(!mats.some(m=>m?.transparent&&m.isMeshStandardMaterial))return;
+   box.setFromObject(node);if(box.isEmpty())return;box.getCenter(center);
+   if(center.y<b[1]+.3||center.y>b[1]+3.1)return;
+   if(Math.min(Math.abs(center.x-b[0]),Math.abs(center.x-b[0]-s[0]),Math.abs(center.z-b[2]),Math.abs(center.z-b[2]-s[2]))>.85)return;
+   setup(node,null);
+  });
+ }
+ entry.windowLights=lights;
+ return ()=>{for(const m of owned)m.dispose();entry.windowLights=[];};
+}
 export class VillageView{
  constructor(scene,{stableLighting=false,originalOnly=false,deferModels=false}={}){
   this.originalOnly=typeof window!=='undefined'||originalOnly;
@@ -321,6 +376,15 @@ export class VillageView{
   entry.doorAngle=d.open?-Math.PI/2:0;
   entry.doorSlide=d.open?d.width/2:0;
  }
+ setWindowNight(night,reflection){
+  for(const entry of this.buildings.values())for(const e of entry.windowLights||[]){
+   const level=entry.ruin?0:windowLightLevel(entry.row,e.pane,night,e.roomIndex??null);
+   e.material.emissive.copy(e.base).lerp(WINDOW_WARM,level);
+   e.material.emissiveIntensity=e.intensity*(1-level)+1.55*level;
+   if(e.material.transparent)e.material.opacity=Math.min(1,e.opacity+.12*level);
+   if(e.material.envMap)e.material.envMapIntensity=reflection;
+  }
+ }
  updateRange(player,radius){
   this.constructionRoot.visible=!!this.constructionRow&&villageBoundsDistance(this.constructionRow.bounds,player)<radius;
   // Cull entire distant buildings, including hidden damage fragments and
@@ -455,11 +519,12 @@ export class VillageView{
    pivot.position.copy(placed.worldToLocal(new THREE.Vector3(...hinge)));placed.add(pivot);pivot.updateWorldMatrix(true,true);pivot.attach(node);
    entry.windowRigs.set(pane.index,{pivot,yaw});
   }
+  const releaseWindows=prepareWindowLights(entry,placed);
   // Attach shader damage AFTER the native leaves/windows have been moved
   // out of the static wrapper. Batch only the remaining opaque static meshes.
   const releaseBatch=batchNativeBuilding(wrapper,entry,asset,new Set(apertureGeometry));
   const releaseNative=entry.mask.attach(placed,true);
-  entry.release=()=>{releaseNative();releaseBatch();for(const g of apertureGeometry)g.dispose();};
+  entry.release=()=>{releaseNative();releaseBatch();releaseWindows();for(const g of apertureGeometry)g.dispose();};
   this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
   if(row.door?.usable===false)this.modelErrors[entry.key]='Originalmodell: kein begehbarer Eingang nachgewiesen';
   else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';

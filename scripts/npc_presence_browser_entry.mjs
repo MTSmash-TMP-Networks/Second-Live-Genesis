@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import {createCharacter,DEFAULT_CHARACTER,animateCharacter} from '../web/engine/character.js';
+import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,animateCharacter} from '../web/engine/character.js';
 import {roomRig} from '../web/engine/avatar_room_pose.js';
+import {prepareRealistic} from '../web/engine/realistic_character.js';
 const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});renderer.setSize(480,480);
 renderer.setClearColor(0x697683);document.body.appendChild(renderer.domElement);
 const scene=new THREE.Scene();
@@ -12,6 +13,7 @@ const existing=createCharacter({...DEFAULT_CHARACTER,model:13},{villageNpc:true}
 const meshes=root=>{let num=0;root.traverseVisible(o=>{if(o.isMesh)num++;});return num;};
 window.npcStatus=()=>[addon,existing].map(a=>({status:a.userData.realisticStatus,visible:meshes(a),error:a.userData.realisticError,source:a.userData.realisticSource}));
 window.initial=window.npcStatus();
+window.retryAddon=()=>prepareRealistic(addon,addon.userData.character,CHARACTER_OPTIONS);
 window.npcFrame=()=>{
  const r=addon.userData.realistic;if(!r)return null;
  const rig=roomRig(addon),before=rig.LeftLeg.quaternion.clone();

@@ -408,6 +408,15 @@ export function worldViewRange(profile,rain=0,scoped=false){
 // Three's fog uses view-space depth, just like the camera far plane.
 // Leave a buffer behind the opaque haze. Streaming, shadows, simulation
 // and scoped visibility keep their existing ranges.
+// Avatar downloads are not a world-geometry dependency: every free-world
+// person already has an articulated, visible streaming body. Failed downloads
+// must not strand the player in the hotel.
+export function foregroundAvatarStatus(actor){
+ const u=actor.g.userData;
+ if(u.realisticStatus==='ready')return 'ready';
+ if(u.realisticStatus==='fallback'&&u.body?.visible)return 'ready-deferred';
+ return 'loading';
+}
 export function worldRenderFar(view){
  return view.scoped?view.far:Math.min(view.far,Math.ceil(view.fogFar)+6);
 }
@@ -754,7 +763,7 @@ export class FreeWorldView{
   // Private models and textures always use the local radius.
   const player={x:position[0],y:position[1],z:position[2]},radius=needs?.radius??55,fullWorld=!!needs?.fullWorld;
   const aborted=()=>{if(signal?.aborted)throw new DOMException('Laden abgebrochen','AbortError');};
-  const tasks=[],observe=(label,status,error,retryable=false)=>tasks.push({label,status,error,retryable});
+  const tasks=[],observe=(label,status,error,retryable=false,streamable=false)=>tasks.push({label,status,error,retryable,streamable});
   const promise=(label,job)=>{const entry={value:'loading',error:null};Promise.resolve(job).then(()=>entry.value='ready',e=>{entry.value='error';entry.error=e;});observe(label,()=>entry.value,()=>entry.error);};
   promise('Geländetexturen',this.nature.assetReady);promise('Vegetationsmodelle',this.nature.vegetation.assetReady);
   for(const name of needs?.service||[]){
@@ -786,7 +795,7 @@ export class FreeWorldView{
    ((fullWorld&&a.target.slot<0)||actorDistance(a)<=24))
    .sort((a,b)=>actorDistance(a)-actorDistance(b)).slice(0,fullWorld?43:2);
   if(fullWorld&&this.village.constructionRow)observe('Baustelle',()=>this.village.modelStatus.construction,()=>this.village.modelErrors.construction);
-  for(const a of actors)observe(fullWorld?'Person in der Welt':'Person im Startbereich',()=>a.g.userData.realisticStatus==='ready'?'ready':a.g.userData.realisticStatus==='fallback'?'error':'loading',()=>a.g.userData.realisticError);
+  for(const a of actors)observe(fullWorld?'Person in der Welt':'Person im Startbereich',()=>foregroundAvatarStatus(a),()=>a.g.userData.realisticError,false,true);
   for(const [id,e] of this.models.entries){
    const block=this.modelRefs.get(id);if(!block)continue;const {p,s}=freeBounds(block);
    if(Math.hypot(Math.max(0,Math.abs(p[0]-player.x)-s[0]/2),Math.max(0,Math.abs(p[2]-player.z)-s[2]/2))<=radius){
@@ -804,7 +813,7 @@ export class FreeWorldView{
    const job=this.textureJobs.get(key);job?.promise.finally(()=>signal?.removeEventListener('abort',cancel)).catch(()=>{});
    observe('Eigene Blocktextur',()=>this.textureJobs.get(key)?.status||'error',()=>this.textureJobs.get(key)?.error||'Textur nicht verfügbar',true);
   }
-  const started=performance.now();
+  const started=performance.now();let essentialReadyAt=null;
   while(true){
    aborted();const now=performance.now();
    const failed=tasks.find(t=>['fallback','error','profile-mismatch','degraded'].some(v=>String(t.status()).startsWith(v)));
@@ -812,9 +821,18 @@ export class FreeWorldView{
    const ready=tasks.filter(t=>String(t.status()).startsWith('ready')||t.status()==='legacy').length;
    onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+(fullWorld?' Komponenten in der Welt':' Komponenten im Startbereich'),ratio:tasks.length?ready/tasks.length:1});
    if(ready===tasks.length)break;
+   // Continue after a bounded grace period once the actual world is safe.
+   // Slow avatars keep their existing distance bodies and retry on demand.
+   const essentialReady=tasks.every(t=>t.streamable||String(t.status()).startsWith('ready')||t.status()==='legacy');
+   if(essentialReady){
+    essentialReadyAt??=now;
+    if(now-essentialReadyAt>=12000){
+     onProgress({phase:'Welt bereit',detail:'Personenmodelle werden im Spiel weiter geladen',ratio:1});break;
+    }
+   }else essentialReadyAt=null;
    if(now-started>(fullWorld?300000:120000))throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
    const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1,true);
-   if(!actors.some(a=>a.g.userData.realisticStatus==='loading')){const a=actors.find(a=>a.g.userData.realisticStatus!=='ready');if(a)this.replacePeerDetail(a,true);}
+   if(!actors.some(a=>a.g.userData.realisticStatus==='loading')){const a=actors.find(a=>foregroundAvatarStatus(a)==='loading');if(a)this.replacePeerDetail(a,true);}
    // Preserve the full renderer profile. These calls prepare visibility and
    // shader state around the spawn; they do not advance a player session.
    this.updateSky(now,player,false);this.village.updateRange(player,this.viewRange?.radius||radius);
@@ -978,6 +996,7 @@ export class FreeWorldView{
   if(!changed)return;
   for(const grade of this.nature.grades||[])grade.update(doc,changed);
   for(const grade of this.village.roads?.grades||[])grade.update(doc,changed);
+  this.village.roads.rebuildGlows();
   this.traffic.terrainRevision=(this.traffic.terrainRevision||0)+1;
   this.sunlight.shadow.needsUpdate=true;
   updateGroundGrade(geometry,doc,changed);
@@ -1068,7 +1087,9 @@ export class FreeWorldView{
   this.village.updateRange(player,view.radius);
   wetStreet(this.village.roads.materials.street,weather.wetness);
   this.village.roads.snowCover.value=this.village.forest.snowCover.value=weather.cover;
-  for(const glass of this.village.windowGlass)glass.envMapIntensity=.06+.48*s.day*(1-overcast);
+  const glassReflection=.06+.48*s.day*(1-overcast);
+  for(const glass of this.village.windowGlass)glass.envMapIntensity=glassReflection;
+  this.village.setWindowNight(darkness,glassReflection);
   this.village.roads.setNight(darkness,player,8);
   this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),6);
   return phase;
@@ -1639,7 +1660,7 @@ export class FreeWorldView{
   this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();
   this.vegetationObstacleKey=null;
-  this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);
+  this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);this.village.roads.setStreetObjects([]);
   this.policeStation?.clear();
   this.townGrowth.clear();this.townStreets.clear();this.nature.townLots=null;
   this.constructionWork.clear();

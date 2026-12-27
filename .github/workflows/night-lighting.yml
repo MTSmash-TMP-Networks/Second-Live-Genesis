@@ -1,0 +1,37 @@
+name: Night lighting and world entry
+on:
+  pull_request:
+    paths:
+      - 'free_world.py'
+      - 'web/game.js'
+      - 'web/engine/free_world.js'
+      - 'web/engine/free_traffic.js'
+      - 'web/engine/village*.js'
+      - 'web/engine/street_finish.js'
+      - 'web/engine/realistic_character.js'
+      - 'tests/test_night_lighting.py'
+      - 'scripts/night_lighting*.mjs'
+      - '.github/workflows/night-lighting.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          for test in test_night_lighting.py test_road_clearance.py test_traffic_stalls.py test_traffic_performance.py test_realtime_npc_traffic.py; do
+            python -m unittest discover -s tests -p "$test" -v || exit 1
+          done
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3 playwright-core@1.58.2
+      - run: |
+          node_modules/.bin/esbuild scripts/night_lighting_browser_entry.mjs --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/night-browser.js
+          node_modules/.bin/esbuild web/engine/renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/renderer.bundle.mjs
+      - run: npx playwright-core install --with-deps chromium
+      - run: node scripts/night_lighting_browser_smoke.mjs /tmp/night-browser.js

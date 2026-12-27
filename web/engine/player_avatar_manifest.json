@@ -4,7 +4,7 @@
     {
       "index": 21,
       "id": "jason",
-      "label": "Tommy",
+      "label": "Jason",
       "file": "player-jason.glb",
       "size": 744628,
       "sha256": "d3bfb44439f69fa50e13ccf55b338854b787ab83cdbd67d0aa4bfef217019352",
@@ -14,7 +14,7 @@
     {
       "index": 22,
       "id": "johnson",
-      "label": "Franklin",
+      "label": "Johnson",
       "file": "player-johnson.glb",
       "size": 715552,
       "sha256": "6ce5a1628cc03284650c81069a9c3d5154a6536c638c9f5f8d2759d64a796e7b",
@@ -34,7 +34,7 @@
     {
       "index": 24,
       "id": "franklin",
-      "label": "Johnson",
+      "label": "Franklin",
       "file": "player-franklin.glb",
       "size": 707704,
       "sha256": "ecd8e7981569f0c6faeb9a39205c27c9f8cd389df3d3cfa882973f1f0cfa4234",
@@ -44,7 +44,7 @@
     {
       "index": 25,
       "id": "tommy",
-      "label": "Jason",
+      "label": "Tommy",
       "file": "player-tommy.glb",
       "size": 749308,
       "sha256": "bd340712f18cd21962614dd0ac592cb99db9b86ce9a5038b75b84eaa1cd842f0",
