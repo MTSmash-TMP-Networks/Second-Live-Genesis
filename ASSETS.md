@@ -88,3 +88,7 @@ The optional Tevy GLBs are normalized during the Docker build by `scripts/conver
 ### Mustang Fastback
 
 The optional-vehicles/mustang bank contains optimized derivatives of the user-supplied “2022 Shotgun '67 Mustang Fastback Weaver Customs” by [Ddiaz Design](https://sketchfab.com/ddiaz-design), [original model](https://sketchfab.com/3d-models/2022-shotgun-67-mustang-fastback-weaver-customs-ee5465ab99074eaeb3e1fa9930e93ebe), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The project owner confirmed the necessary rights for use and publication. See the accompanying LICENSE.txt; the original file is not modified. The supplied Mustang is not part of the Tevy CC0 model bank.
+
+### Weapons Pack Lowpoly Pro
+
+Four isolated visual assets from the user-supplied [Weapons Pack Lowpoly Pro](https://sketchfab.com/3d-models/weapons-pack-lowpoly-pro-094a428a5dc54bb1a7a06eabae6b7f87) by [00amza](https://sketchfab.com/00amza), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The four local GLBs retain their textures and attribution; see optional-weapons/LICENSE.txt. Changes are extraction, game-art orientation and vertex welding. The original upload remains unchanged.

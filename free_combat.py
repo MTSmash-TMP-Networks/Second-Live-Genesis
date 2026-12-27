@@ -1,5 +1,7 @@
 """Server-owned Free World attacks. Positions and damage are never client claims."""
 import math
+import json
+from pathlib import Path
 import house_fire
 import fire_sites
 from typing import NamedTuple
@@ -12,6 +14,11 @@ MELEE = {'punch': .38, 'kick': .72}
 # Shots per uninterrupted burst, minimum spacing, reload pause.
 MAGAZINES = {'shotgun': (6, .72, 2.), 'launcher': (1, 1.8, 2.5)}
 DAMAGE = {'punch': (16, 0, 0), 'kick': (27, 0, 0), 'shotgun': (55, 2, 2), 'launcher': (130, 4, 4)}
+# The four additional props are Free World only. All values in this catalog
+# are fictional game balance values, shared with the browser.
+EXTRA_WEAPONS = json.loads((Path(__file__).resolve().parent/'web/engine/weapon_pack.json').read_text('utf8'))
+MAGAZINES.update({key:(spec['clip'],spec['interval'],spec['reload']) for key,spec in EXTRA_WEAPONS.items()})
+DAMAGE.update({key:tuple(spec['damage']) for key,spec in EXTRA_WEAPONS.items()})
 RADIUS = 5.
 FIRE_LIFETIME = 12.
 # Matches the visible flame phase in BlastFires. Embers and smoke are harmless.
@@ -20,6 +27,7 @@ FIRE_INTERVAL, FIRE_DAMAGE = .5, 8
 # Arcade reaction amplitude and maximum grounded travel, in world units.
 IMPULSES = {'pistol': (.24,.16), 'm16': (.37,.24), 'rifle': (.65,.52),
             'shotgun': (.76,.67), 'launcher': (1.,2.15)}
+IMPULSES.update({key:tuple(spec['impulse']) for key,spec in EXTRA_WEAPONS.items()})
 
 
 def hit_fields(actor, now):
@@ -84,7 +92,7 @@ def apply_impact(world, actor, weapon, direction, damage, now):
         return
     dead = actor['hp']==0
     power,travel = IMPULSES.get(weapon,(.12 if weapon=='punch' else .2,0.))
-    if weapon in MAGAZINES:
+    if weapon in ('shotgun','launcher'):
         # Launcher damage already includes distance/cover. The shotgun
         # delivers one combined event per victim, scaled by pellet hits.
         factor = min(1.,damage/(DAMAGE['launcher'][0] if weapon=='launcher' else 98.))

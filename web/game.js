@@ -1,3 +1,4 @@
+import {EXTRA_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './engine/renderer.bundle.js';
 import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
@@ -217,17 +218,17 @@ function updatePerformanceHud(now,jsMs){
 }
 let hotelHallPending=false,hotelNeighborPending=false,hotelViewEpoch=0,hotelViewMask='',hotelNeighborAt=0;
 let accountsEnabled=false,accountProfile=null,authMode='login',studioOpen=false,editingFromGame=false,characterDraft=null,accountBusy=false;
-const weaponIds=['pistol','rifle','m16','shotgun','launcher'];
+const weaponIds=['pistol','rifle','m16','shotgun','launcher',...Object.keys(EXTRA_WEAPONS)];
 const weaponCycle=['none','pistol','rifle','m16'];
-const freeInventoryCycle=[...weaponCycle,'block','shotgun','launcher'];
-const weaponNames={pistol:'Pistole',rifle:'Scharfschützengewehr',m16:'M16',shotgun:'Schrotflinte',launcher:'Panzerfaust'};
+const freeInventoryCycle=[...weaponCycle,'block','shotgun','launcher',...Object.keys(EXTRA_WEAPONS)];
+const weaponNames={pistol:'Pistole',rifle:'Scharfschützengewehr',m16:'M16',shotgun:'Schrotflinte',launcher:'Panzerfaust',...Object.fromEntries(Object.entries(EXTRA_WEAPONS).map(([id,s])=>[id,s.name]))};
 function nextWeapon(current,direction,includeBlock=false){const cycle=includeBlock?freeInventoryCycle:weaponCycle,i=Math.max(0,cycle.indexOf(current||'none'));return cycle[(i+(direction>0?1:-1)+cycle.length)%cycle.length];}
 function wheelInventorySlot(weapon,heldObject,inFreeWorld,direction){if(inFreeWorld&&heldObject&&(heldObject.kind!=='block'||heldObject.id))return null;return nextWeapon(inFreeWorld&&heldObject?'block':weapon,direction,inFreeWorld);}
 // Abstract, tunable game parameters, not real firearm specifications.
-const clipSize={pistol:12,rifle:1,m16:40,shotgun:6,launcher:1};
+const clipSize={pistol:12,rifle:1,m16:40,shotgun:6,launcher:1,...Object.fromEntries(Object.entries(EXTRA_WEAPONS).map(([id,s])=>[id,s.clip]))};
 const ammo={...clipSize};let reloadLeft=0,reloadId=null;
-const RELOAD_TIME={pistol:1.05,rifle:1.65,m16:1.35,shotgun:2,launcher:2.5};
-const FIRE_INTERVAL={pistol:.24,rifle:.45,m16:.08,shotgun:.72,launcher:1.8,punch:.38,kick:.72};
+const RELOAD_TIME={pistol:1.05,rifle:1.65,m16:1.35,shotgun:2,launcher:2.5,...Object.fromEntries(Object.entries(EXTRA_WEAPONS).map(([id,s])=>[id,s.reload]))};
+const FIRE_INTERVAL={pistol:.24,rifle:.45,m16:.08,shotgun:.72,launcher:1.8,punch:.38,kick:.72,...Object.fromEntries(Object.entries(EXTRA_WEAPONS).map(([id,s])=>[id,s.interval]))};
 // Bounded pipeline. The server independently validates every shot and hit;
 // a slow wall-damage acknowledgement must not gate the next trigger edge.
 const MAX_PENDING_SHOTS=8;
@@ -236,13 +237,13 @@ let triggerHeld=false,triggerPointer=null,fireCooldown=0;
 function releaseTrigger(){triggerHeld=false;triggerPointer=null;}
 function pressTrigger(){
  if(!canPlay()||posture||!equipped||lobbyState||lobbyTransition||reloadId)return;
- triggerHeld=equipped==='m16';fire();
+ triggerHeld=isAutomaticWeapon(equipped);fire();
 }
 function stepTrigger(dt){
  fireCooldown=Math.max(0,fireCooldown-dt);
  if(!canPlay()||posture||!equipped||lobbyState||lobbyTransition){releaseTrigger();return;}
  if(!reloadId&&ammo[equipped]===0)startReload(true);
- if(equipped!=='m16'){releaseTrigger();return;}
+ if(!isAutomaticWeapon(equipped)){releaseTrigger();return;}
  if(triggerHeld&&!reloadId&&!busy&&fireCooldown<=0)fire();
 }
 function updateAmmo(){
@@ -252,7 +253,7 @@ function updateAmmo(){
 function startReload(automatic=false){
  if(!canPlay()||posture||!equipped||reloadId||ammo[equipped]===clipSize[equipped]||lobbyState||lobbyTransition)return;
  if(freeState&&(freeState.shotsInFlight||0)>0)return;
- if(automatic!==true||equipped!=='m16')releaseTrigger();
+ if(automatic!==true||!isAutomaticWeapon(equipped))releaseTrigger();
  setScopeZoom(false);reloadId=equipped;reloadLeft=RELOAD_TIME[reloadId];audio.play('reload',null,0);updateAmmo();
 }
 function stepReload(dt){
@@ -427,7 +428,7 @@ function chooseWeapon(id){
  equipped=id==='none'?null:id;
  if(freeState){freeHeld=null;updateFreeUI();}
  updateAmmo();
- $('weaponstatus').textContent=equipped==='pistol'?'Pistole · Einzelfeuer':equipped==='rifle'?'Scharfschützengewehr · Einzelschuss · Rechtsklick: Zoom':equipped==='m16'?'M16 · Dauerfeuer':weaponNames[id]||'Unbewaffnet';
+ $('weaponstatus').textContent=equipped==='pistol'?'Pistole · Einzelfeuer':equipped==='rifle'?'Scharfschützengewehr · Einzelschuss · Rechtsklick: Zoom':isAutomaticWeapon(equipped)?weaponNames[id]+' · Dauerfeuer':weaponNames[id]||'Unbewaffnet';
 }
 function arsenal(){if(freeState){phone('inventory');return;}if(!started||studioOpen||lobbyState||lobbyTransition){$('notice').textContent='Das Inventar ist in deinem Hotelzimmer verfügbar.';return;}phone('inventory');}
 $('closearsenal').onclick=()=>showPhonePage('home');
@@ -2420,7 +2421,7 @@ function playRemoteAttack(s,event){
  const ray={...shot,age};
  renderer.shot(weapon,ray,freeView.effects,true);
  if(melee){if(age<.2)audio.play('swing',origin,weapon==='kick'?1:0);}
- else audio.play('shot',origin,weaponIds.indexOf(weapon));
+ else audio.play('shot',origin,weaponSoundVariant(weapon));
  combatContact(s,weapon,ray,false);
 }
 function combatContact(s,weapon,shot,local){
@@ -2474,7 +2475,7 @@ async function freePulse(weapon){
    const origin=[command.position[0],command.position[1]+(command.stance==='crouch'?1.02:1.58),command.position[2]];
    muzzle=renderer.shot(weapon,{origin,direction:command.direction,
     distance:Math.min(FREE_LAYOUT.weaponReach?.[weapon]||80,80),impact:false},freeView.effects);
-   audio.play('shot',null,weaponIds.indexOf(weapon));
+   audio.play('shot',null,weaponSoundVariant(weapon));
    ammo[weapon]--;updateAmmo();
   }
   $('cross').classList.add('pulse');setTimeout(()=>$('cross').classList.remove('pulse'),100);
@@ -2560,6 +2561,7 @@ function freeKey(code){
  }
  if(code==='Digit4'){freeTakeBlock();return true;}
  if(code==='Digit5'||code==='Digit6'){chooseWeapon(code==='Digit5'?'shotgun':'launcher');return true;}
+ const extra=Object.entries(EXTRA_WEAPONS).find(([,s])=>s.key!=null&&code==='Digit'+s.key);if(extra){chooseWeapon(extra[0]);return true;}
  if(code==='KeyJ'||code==='KeyK'){freeStrike(code==='KeyJ'?'punch':'kick');return true;}
  if(code==='Delete'){void freeEdit('remove');return true;}return false;}
 function drivenVehicle(s){
@@ -3164,7 +3166,7 @@ function fire(ray=null){
   const direction=ray?.direction||dir(),origin=ray?.origin||playerEye(),a=renderer.surfaceHit(origin,direction,held);
   ammo[weapon]--;fireCooldown=FIRE_INTERVAL[weapon];updateAmmo();
   renderer.shot(weapon,{origin,direction,distance:Math.min(8,a.dist),impact:a.dist<=8});
-  audio.play('shot',null,weaponIds.indexOf(weapon));if(a.dist<=8)audio.play('impact',origin.map((v,i)=>v+direction[i]*a.dist));
+  audio.play('shot',null,weaponSoundVariant(weapon));if(a.dist<=8)audio.play('impact',origin.map((v,i)=>v+direction[i]*a.dist));
   $('cross').classList.add('pulse');setTimeout(()=>$('cross').classList.remove('pulse'),100);
   const extra={weapon};
   if(a.id&&state.objects[a.id]>0&&!movableDecor(a.id)){physicsWorld.impulse(a.id,direction,GAME_IMPULSE[weapon]);action('hit',a.id,a.mark,extra);}
@@ -3905,7 +3907,7 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
     }
     $('m16-credit').textContent=renderer.m16Credit||'Lokale Spielrequisite';
     for(const id of weaponIds){
-      $('model-'+id).textContent=!weaponCycle.includes(id)?'Free World · 3D-Spielmodell':renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell';
+      $('model-'+id).textContent=EXTRA_WEAPONS[id]?(renderer.propPaths?.[id]?'Originalmodell · 00amza':'Lokales Ersatzmodell') : !weaponCycle.includes(id)?'Free World · 3D-Spielmodell':renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell';
     }
     $('realismstatus').textContent=(freeEnabled?'Live-Fensterausblick auf die Free World':'Fensterausblick: neutraler Himmel')+' · Hotelzimmer: modellierte Stoffe und Möbel'+' · Tür: '+(renderer.realismStatus?.door==='ready'?'Originalmodell':'Lokale Kassettentür')+' · Hände: '+(renderer.realismStatus?.hands==='ready'?'WebXR-Originalmodelle':'Modell nicht vollständig verfügbar');
     status.textContent='Rapier-Physik wird geladen …';bootPhase(3,'Physik und Sitzung werden vorbereitet');

@@ -22,6 +22,8 @@ export { WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSuppo
 import { isolateDisplayProp } from './display_prop.js';
 import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture, findHotelTVScreen } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
+import {EXTRA_WEAPONS,isOneHandedWeapon,fitPackWeapon} from './weapon_pack.js';
+export {EXTRA_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './weapon_pack.js';
 import { HOTEL_LAYOUT, hotelMaterials, applyPhotoMaterials, createHotelModel } from './hotel_room.js';
 export { HOTEL_LAYOUT };
 import { buildPortalDoor, PORTAL_SIDES } from './portal_door.js';
@@ -85,6 +87,7 @@ export class RoomRenderer {
     this.weaponRoot.rotation.set(.02,.16,0);
     this.weaponModels={pistol:this.buildPistol(),rifle:this.buildRifle(),m16:this.buildM16(),
       shotgun:buildCombatProp('shotgun'),launcher:buildCombatProp('launcher')};
+    for(const [id,spec] of Object.entries(EXTRA_WEAPONS))this.weaponModels[id]=spec.family==='automatic'?this.buildM16():this.buildPistol();
     for(const model of Object.values(this.weaponModels)){ model.visible=false; this.weaponRoot.add(model); }
     this.weaponRoot.visible=false;
     this.viewHands={};
@@ -504,6 +507,39 @@ export class RoomRenderer {
     }catch(e){console.warn('Optionales M16-Spielmodell nicht verfuegbar',e);}
   }
 
+  async loadWeaponPack(){
+    const base=BASE+'weapon-pack/',controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),6500);
+    try{
+      const response=await fetch(base+'manifest.json',{cache:'no-store',signal:controller.signal});
+      if(!response.ok)throw Error('Weapon pack HTTP '+response.status);
+      const manifest=await response.json();
+      if(manifest.format!=='second-live-weapon-pack-v1'||!Array.isArray(manifest.files))throw Error('Invalid weapon pack manifest');
+      const models=await Promise.all(Object.entries(EXTRA_WEAPONS).map(async ([id,spec])=>{
+        try{
+          const record=manifest.files.find(r=>r.id===id&&r.file===id+'.glb');
+          if(!record||record.license!=='CC-BY-4.0'||!Number.isSafeInteger(record.bytes)||record.bytes<20||record.bytes>2*1024*1024||!(/^[a-f0-9]{64}$/).test(record.sha256))throw Error('Invalid local weapon prop record');
+          const file=base+record.file+'?v='+record.sha256.slice(0,12);
+          const res=await fetch(file,{signal:controller.signal});if(!res.ok)throw Error('Weapon prop HTTP '+res.status);
+          const bytes=await res.arrayBuffer();
+          if(bytes.byteLength!==record.bytes||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Invalid weapon prop bytes');
+          if(globalThis.crypto?.subtle){
+            const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+            if(digest!==record.sha256)throw Error('Weapon prop checksum mismatch');
+          }
+          const gltf=await withAssetDeadline(()=>new GLTFLoader().parseAsync(bytes,''),5000);
+          const reference=this.weaponModels[spec.family==='automatic'?'m16':'pistol'].clone(true);reference.visible=true;
+          return {id,file,root:fitPackWeapon(gltf.scene,id,reference)};
+        }catch(e){console.warn('Optional weapon prop',id,e.message);return null;}
+      }));
+      for(const row of models.filter(Boolean)){
+        this.weaponRoot.remove(this.weaponModels[row.id]);this.weaponRoot.add(row.root);
+        this.weaponModels[row.id]=row.root;this.propPaths[row.id]=row.file;
+      }
+    }catch(e){console.warn('Optional weapon pack:',e.message);}
+    finally{clearTimeout(timeout);controller.abort();}
+  }
+
   // Imported skinned avatar meshes, with local sleeve geometry. The old
   // disconnected procedural hand is not drawn if the asset is unavailable.
   buildGloves(kind){
@@ -529,8 +565,8 @@ export class RoomRenderer {
       capsule(a.toArray(),b.toArray(),.034,sleeve);capsule(a.toArray(),a.clone().lerp(b,.16).toArray(),.035,cuff);g.add(model);g.userData.importedHands++;
     }catch(e){console.warn('Handpose nicht verfuegbar',side,e);}};
     const grips=prop.userData.grips;
-    hand('right',grips?.right||contact(kind==='pistol'?.76:.69,.12,'side'),[-.50,.40,-.76],[-1,.05,0],[.95,1.0,.65],[.182,-.265,.342]);
-    if(kind!=='pistol')hand('left',grips?.left||contact(.38,.11,'under'),[.90,.10,-.35],[0,1,0],[.74,.97,.57],[-.224,-.248,.176]);
+    hand('right',grips?.right||contact(isOneHandedWeapon(kind)?.76:.69,.12,'side'),[-.50,.40,-.76],[-1,.05,0],[.95,1.0,.65],[.182,-.265,.342]);
+    if(!isOneHandedWeapon(kind))hand('left',grips?.left||contact(.38,.11,'under'),[.90,.10,-.35],[0,1,0],[.74,.97,.57],[-.224,-.248,.176]);
     return g;
   }
 
@@ -541,7 +577,7 @@ export class RoomRenderer {
     scene.add(new THREE.HemisphereLight(0xf4f5f2,0x33404c,1.6));
     for(const [p,color,intensity] of [[[2,3,2],0xfff4df,2.2],[[-2,1,-1],0xadc3d7,1.1]]){const light=new THREE.DirectionalLight(color,intensity);light.position.set(...p);scene.add(light);}
     const model=source.clone(true);model.visible=true;const root=new THREE.Group();root.add(model);scene.add(root);
-    root.rotation.set(-.08,id!=='pistol'?Math.PI*.45:Math.PI*.38,.04);root.updateMatrixWorld(true);
+    root.rotation.set(-.08,!isOneHandedWeapon(id)?Math.PI*.45:Math.PI*.38,.04);root.updateMatrixWorld(true);
     const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3());
     if(box.isEmpty()||!Number.isFinite(size.length()))return null;
     const aspect=width/height,half=Math.max(size.y/2,size.x/(2*aspect),.05)*1.18;
@@ -653,6 +689,7 @@ export class RoomRenderer {
     await this.loadRealism(manifest,path,loader,manager);
     impactStainMaterial('shot');
     await this.loadM16(manifest,path,manager);
+    await this.loadWeaponPack();
     impactStainMaterial('blast');
     impactStainMaterial('shot',2);
     this.ensureInventoryPreviews();
@@ -963,12 +1000,12 @@ export class RoomRenderer {
   shot(kind,ray,effects=this.effects,remote=false){
     if(kind==='punch'||kind==='kick'){if(ray)effects.contact(kind,ray);return;}
     // Distinct fictional viewmodel feedback, independent of real ballistics.
-    if(!remote)this.kick=({pistol:.060,m16:.078,rifle:.13,shotgun:.136,launcher:.084})[kind]??.060;
+    if(!remote)this.kick=EXTRA_WEAPONS[kind]?.kick??({pistol:.060,m16:.078,rifle:.13,shotgun:.136,launcher:.084})[kind]??.060;
     if(ray){
       let source=null,caseSource=null;
       if(!remote&&this.weaponRoot.visible&&!this.xrMode.active){
         this.camera.updateMatrixWorld(true);
-        const anchor=this.weaponModels[kind]?.userData.front||[0,.035,kind!=='pistol'?-.79:-.20];
+        const anchor=this.weaponModels[kind]?.userData.front||[0,.035,!isOneHandedWeapon(kind)?-.79:-.20];
         const front=this.weaponRoot.localToWorld(new THREE.Vector3(...anchor));
         if(front.distanceTo(new THREE.Vector3(...ray.origin))<ray.distance)source=front.toArray();
         caseSource=this.weaponRoot.localToWorld(new THREE.Vector3(.055,.025,0)).toArray();
