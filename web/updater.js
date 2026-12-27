@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const panel=$('updater'),check=$('update-check'),install=$('update-install'),reload=$('update-reload');
 const openers=[$('update-open-welcome'),$('update-open-phone')];
 const autoToggle=$('update-auto-toggle'),autoInfo=$('update-auto-info'),log=$('update-log');
-let autoEnabled=null;
+let autoEnabled=null,nativeMode=false;
 let timer=null,latest=null,pending=null,busy=false,pollActive=false,epoch=0,accessEpoch=0,allowed=false;
 const activeStates=new Set(['queued','checking','downloading','building','switching','rollback']);
 const labels={idle:'Bereit / aktuell',available:'Update verfügbar',queued:'Auftrag eingereiht',checking:'GitHub wird geprüft',downloading:'Quellcode wird geladen',building:'Docker-Image wird gebaut',switching:'Container wird aktualisiert',rollback:'Vorheriges Image wird gestartet',rolled_back:'Vorherige Version wiederhergestellt',success:'Update installiert',error:'Update fehlgeschlagen',offline:'Host-Updater nicht erreichbar',disabled:'Nicht eingerichtet'};
@@ -24,16 +24,19 @@ function showHistory(data){
   }).join('\n\n'):'Noch keine protokollierten Update-Ereignisse.';
 }
 function show(data){
+  if(data.mode)nativeMode=data.mode==='native';
   latest=data.latest||null;
   const state=data.state||'offline';busy=activeStates.has(state);
-  $('update-phase').textContent=labels[state]||state;
+  $('update-phase').textContent=(nativeMode?{building:'Native Runtime wird gebaut',switching:'Nativer Dienst wird aktualisiert',rollback:'Vorherige Runtime wird wiederhergestellt'}[state]:null)||labels[state]||state;
   $('update-message').textContent=data.message||'';
   $('update-current').textContent=data.current==='local'?'Lokaler Build':(data.current||'–');
   $('update-latest').textContent=latest||'–';
   check.disabled=!allowed||busy||['offline','disabled'].includes(state);
   install.disabled=!allowed||busy||state!=='available'||!latest;
   reload.hidden=state!=='success';
-  if(data.auto&&typeof data.auto.enabled==='boolean'){
+  autoToggle.hidden=nativeMode;
+  if(nativeMode){autoEnabled=null;autoInfo.textContent='Manuelle Updates aus GitHub main (nativer Debian-Dienst).';}
+  else if(data.auto&&typeof data.auto.enabled==='boolean'){
     autoEnabled=data.auto.enabled;
     autoToggle.textContent=autoEnabled?'Automatische Updates ausschalten':'Automatische Updates einschalten';
     const next=data.auto.next_check?new Date(data.auto.next_check*1000).toLocaleTimeString('de-DE'):null;
@@ -80,7 +83,7 @@ async function submit(body){
   if(!allowed||panel.hidden||busy)return;
   busy=true;check.disabled=install.disabled=autoToggle.disabled=true;const currentEpoch=++epoch;
   if(body.action==='install')pending=body.revision;
-  try{await api('/api/update',body);if(currentEpoch===epoch&&!panel.hidden)show({state:'queued',latest,message:'Auftrag an den Docker-Host gesendet.'});}
+  try{await api('/api/update',body);if(currentEpoch===epoch&&!panel.hidden)show({state:'queued',latest,message:'Auftrag an den Host-Updater gesendet.'});}
   catch(e){
     if(currentEpoch!==epoch)return;
     if(e.status===401||e.status===403){accessEpoch++;setAccess(false);return;}
@@ -98,3 +101,4 @@ window.addEventListener('sl-account-change',()=>{accessEpoch++;setAccess(false);
 window.addEventListener('focus',refreshAccess);
 $('token').addEventListener('change',refreshAccess);
 refreshAccess();
+

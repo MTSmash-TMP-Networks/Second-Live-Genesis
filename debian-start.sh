@@ -98,6 +98,9 @@ need_deps
   fail 'Kein vollstaendiges Second-Live-Projektverzeichnis.'
 mkdir -p "$NATIVE/data"
 chmod 700 "$NATIVE" "$NATIVE/data"
+# Native Ingame-Updater shares this lock. Do not publish competing runtimes.
+exec 9>"$NATIVE/update.lock"
+flock -n 9 || fail 'Ein nativer Build oder Update laeuft bereits.'
 if [ "$REBUILD" -eq 1 ] || [ ! -s "$NATIVE/runtime/web/engine/renderer.bundle.js" ] ||
    [ ! -s "$NATIVE/runtime/web/assets/polyhaven/manifest.json" ]; then
   [ "$REBUILD" -ne 2 ] || fail 'Keine vorbereitete native Runtime; ohne --no-build erneut starten.'
@@ -114,6 +117,8 @@ else
   "$PYTHON" scripts/debian_native_build.py config
 fi
 if [ "$ACTION" = foreground ]; then
+  flock -u 9
+  exec 9>&-
   exec "$PYTHON" scripts/debian_native_build.py foreground
 fi
 [ "$ACTION" = start ] || fail 'Unbekannte Aktion'
@@ -143,5 +148,6 @@ fi
 "$PYTHON" scripts/debian_native_build.py health
 echo 'Native Second Live Instanz laeuft ueber systemd.'
 echo 'Daten: .sl-native/data (separat vom Docker-Volume).'
-echo 'Admin-Updates: fuer native Installationen ./debian-start.sh --build verwenden.'
+echo 'Admin-Updates: optionaler Host-Agent (siehe docs/DEBIAN-NATIVE.md). Ohne Agent ./debian-start.sh --build verwenden.'
 echo 'Oeffentliche Zugriffe ausschliesslich ueber konfiguriertes HTTPS-Reverse-Proxy freigeben.'
+

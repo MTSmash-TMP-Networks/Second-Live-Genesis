@@ -86,14 +86,65 @@ Spielcode und Asset-Quellen sind gleich, aber SQLite-Spielstände werden
 ist deshalb zunächst separat. Für einen späteren Import beide Server
 anhalten, Backup erstellen und die Daten einmalig offline kopieren.
 
-Der bisherige Host-Updater ist Docker-Compose-spezifisch; Native verwendet
-vorerst den expliziten Git-Update- und Rebuild-Weg:
+### Updates direkt im Spiel (optional)
+
+Der native Host-Agent wird einmalig durch den lokalen Serverbetreiber
+installiert. Die bereits lokal aktivierte Admin-E-Mail und Passwortanmeldung
+bleiben Voraussetzung; normale Spielerkonten haben keinen Zugriff.
+
+Im installierten Git-Checkout zuerst die neue Revision bewusst holen
+(als Eigentümer des Checkouts, nicht als root). Danach einmalig als root:
+
+    bash scripts/install_native_updater.sh
+
+Die Installation erzeugt second-live-native-updater.service, einen separaten
+systemd-Drop-in und eine enge sudoers-Regel, die ausschließlich Start/Stop
+von second-live-native.service erlaubt. Der Agent selbst läuft als derselbe
+unprivilegierte Benutzer wie das Spiel. Der Spieldienst bekommt ausschließlich
+Schreibzugriff auf das Request-Verzeichnis; Status und Programmdateien bleiben
+unter seiner systemd-Dateisystembeschränkung schreibgeschützt. Kein Docker,
+kein SSH-Schlüssel, keine neuen öffentlichen Ports und keine Änderung an TLS,
+Konten, Token oder Admin-Drop-ins.
+
+Danach **System-Update → Prüfen → Installieren** im Spiel öffnen. Der Agent
+akzeptiert ausschließlich die geprüfte, exakte GitHub-main-Revision aus
+dem fest eingetragenen Projekt. Er lädt sie in einen separaten Checkout,
+verwendet vorhandene Build-/Asset-Caches und baut eine isolierte Runtime.
+Ein echter lokaler HTTP-Starttest mit temporären Daten prüft Health,
+Grafikassets, Registrierung/Spielzugriff und die Ablehnung anonymer
+Spiel-/Admin-Anfragen. Erst dann stoppt der Agent kurz den aktiven Dienst,
+sichert die Daten offline einschließlich SQLite-Dateien und tauscht die
+Runtime aus. Nach erneutem Start muss der Healthcheck die erwartete Revision
+melden. Bei Fehlern vor dem Wechsel bleibt das Spiel online; bei Fehlern beim
+Wechsel stellt der Agent die alte Runtime, Konfiguration und den vorherigen
+Datenstand wieder her. Ein Transaktionsjournal ermöglicht Wiederherstellung
+nach einem unterbrochenen Wechsel. Die letzten Sicherungen liegen in
+.sl-native/update/last-good/. Keine automatische Rückrollaktion nach einem
+bereits bestätigten erfolgreichen Update; später entstandene Spielstände
+dürfen dabei nicht ungefragt ersetzt werden.
+
+Der Bootstrap-Befehl startet den Spieldienst einmal neu. Weitere Builds
+laufen im Hintergrund, aber können CPU, RAM, I/O und zusätzlichen Speicher
+beanspruchen. Der Stop für Backup und Wechsel dauert abhängig von Datenmenge
+und Serverstart. Aktive Sitzungen verbinden sich anschließend erneut.
+Automatische Updates sind im nativen Modus bewusst nicht aktiviert.
+
+    systemctl status second-live-native-updater.service
+    journalctl -u second-live-native-updater.service -f
+    journalctl -u second-live-native.service -n 100 --no-pager
+
+Die manuelle Aktualisierung bleibt möglich: den Checkout zuerst auf den
+gewünschten main-Stand bringen und als Spiel-Dienstbenutzer ausführen:
 
     git pull --ff-only
     ./debian-start.sh --build
 
-Es findet kein heimlicher Docker-Start und kein automatisches
-Live-Update des nativen Dienstes statt.
+Ein gemeinsamer Dateilock verhindert konkurrierende native Builds. Einen
+laufenden Update-Auftrag nicht mit manuellem Start/Stop unterbrechen.
+Der Agent aktualisiert seinen eigenen root-verwalteten Installer nicht
+automatisch; Änderungen am Host-Agenten erfordern eine bewusste lokale
+Aktualisierung. Das Spiel prüft noch keinen GitHub-CI-Freigabestatus, sondern
+vertraut main und den beschriebenen lokalen Starttests.
 
 ## Build- und Testgleichheit
 
@@ -117,3 +168,4 @@ P95/P99-Simulationstick, HTTP-/WebSocket-Latenz, Positionskorrekturen,
 Speicher und I/O messen. Die Client-FPS hängen hauptsächlich auch von
 GPU und Browser ab. Ein Native-Wechsel alleine beweist keine
 Leistungsverbesserung.
+

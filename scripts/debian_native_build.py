@@ -189,6 +189,12 @@ def stage_runtime() -> Path:
                  assets / "avatars" / "LICENSE.txt")
     step("bundle_npc_assets.py", ROOT / "optional-npcs",
          assets / "avatars" / "data")
+    # The revision belongs to the prepared runtime, not a later checkout.
+    if (ROOT / ".git").exists():
+        revision = subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+        if re.fullmatch(r"[0-9a-f]{40}", revision):
+            (target / ".revision").write_text(revision + "\n", "utf-8")
     return target
 
 
@@ -280,7 +286,10 @@ def config(bind: str | None = None, port: int | None = None) -> None:
         print("WARNUNG: Oeffentlicher HTTP-Port ohne TLS! Reverse-Proxy bevorzugen.",
               file=sys.stderr)
     revision = "local"
-    if (ROOT / ".git").exists():
+    marker = RUNTIME / ".revision"
+    if marker.is_file() and re.fullmatch(r"[0-9a-f]{40}", marker.read_text("utf-8").strip()):
+        revision = marker.read_text("utf-8").strip()
+    elif (ROOT / ".git").exists():
         try:
             revision = subprocess.check_output(
                 ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
@@ -416,3 +425,4 @@ if __name__ == "__main__":
     except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print("FEHLER (Debian native):", exc, file=sys.stderr)
         sys.exit(1)
+
