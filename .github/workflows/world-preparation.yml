@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'server.py'
+      - 'free_world.py'
+      - 'web/free-world-transport.js'
       - 'web/game.js'
       - 'web/world-preload.js'
       - 'tests/test_world_preloading.py'
@@ -13,6 +15,8 @@ on:
     branches: [main]
     paths:
       - 'server.py'
+      - 'free_world.py'
+      - 'web/free-world-transport.js'
       - 'web/game.js'
       - 'web/world-preload.js'
       - 'tests/test_world_preloading.py'
@@ -35,5 +39,5 @@ jobs:
           node-version: '22'
       - run: python -m unittest discover -s tests -p test_world_preloading.py -v
       - run: python -m unittest discover -s tests -p test_world_startup.py -v
-      - run: node --check web/game.js && node --check web/world-preload.js
+      - run: node --check web/game.js && node --check web/world-preload.js && node --check web/free-world-transport.js
       - run: node scripts/world_preload_smoke.mjs

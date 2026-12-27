@@ -107,10 +107,11 @@ function activityWatch(signal,milliseconds,label){
  signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();else touch();
  return {signal:controller.signal,touch,stop(){clearTimeout(timer);signal?.removeEventListener('abort',cancel);},error(error){return timedOut&&!signal?.aborted?Error(label+': Kein Ladefortschritt. Bitte erneut versuchen.'):error;}};
 }
-// The snapshot is JSON, not an asset or a world entry. Bound idle time and
-// overall time separately so a healthy but slow transfer can complete.
+// Bound idle time and overall time separately so a healthy but slow
+// initial transfer can complete without altering real-time game deadlines.
 async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fetcher=(...args)=>fetch(...args),inactivityMs=45000,totalMs=120000,priority='high'}={}){
- const label=path==='/api/hotel/preview'?'Fenstervorschau':'Weltvorbereitung';
+ const joining=path==='/api/free-world';
+ const label=joining?'Weltbeitritt':path==='/api/hotel/preview'?'Fenstervorschau':'Weltvorbereitung';
  checkAbort(signal);
  const overall=new AbortController(),cancel=()=>overall.abort();
  let totalExpired=false,reader=null,receiving=false,complete=false;
@@ -136,7 +137,7 @@ async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fet
     const now=performance.now();
     // Content-Length is the compressed size; decoded bytes cannot give a
     // valid percentage. Limit DOM updates to four per second.
-    if(response.ok&&now-lastReport>=250){lastReport=now;onProgress({phase:'Weltdaten werden übertragen',detail:formatBytes(loaded)+' empfangen · Hotelsitzung bleibt verbunden.'});}
+    if(response.ok&&now-lastReport>=250){lastReport=now;onProgress({phase:joining?'Spielsitzung wird synchronisiert':'Weltdaten werden übertragen',detail:formatBytes(loaded)+' empfangen'+(joining?'':' · Hotelsitzung bleibt verbunden.')});}
    }
    text+=decoder.decode();
    try{result=JSON.parse(text);}catch(error){if(response.ok)throw error;}
@@ -162,6 +163,23 @@ export async function fetchWorldPreparation({lease,...options}={}){
  const result=await fetchWorldJSON('/api/free-world/prepare',lease===undefined?{}:{lease},options);
  if(!finitePosition(result?.spawn)||!result.terrain||!Array.isArray(result.scenery)||!Array.isArray(result.blocks)||!Array.isArray(result.vehicles))throw Error('Ungültige Weltvorbereitung');
  return result;
+}
+export async function fetchWorldEntry({lease,...options}={}){
+ // Do not retry the mutating request: the old corridor lease may have
+ // already been consumed even when a proxy disconnects before the ACK.
+ const entry=await fetchWorldJSON('/api/free-world',{action:'enter',lease,entryProtocol:'deferred-v1'},options);
+ try{
+  if(typeof entry?.lease!=='string'||!entry.lease)throw Error('Ungültige Spielsitzung');
+  const snapshot=entry.entryProtocol==='deferred-v1'
+   ?await (async()=>{
+    options.onProgress?.({phase:'Spielsitzung bestätigt · Weltabgleich',detail:'Aktuelle Weltdaten werden übertragen.'});
+    return fetchWorldJSON('/api/free-world',{action:'observe',lease:entry.lease,revision:-1,sceneEpoch:-1,initialEntry:true},options);
+   })():entry; // Compatibility with a server that still replies with a full entry.
+  if(!finitePosition(snapshot?.position)||!Number.isInteger(snapshot.revision)||!snapshot.terrain||
+     !snapshot.sceneCollision||!Array.isArray(snapshot.scenery)||!Array.isArray(snapshot.blocks)||!Array.isArray(snapshot.vehicles))
+   throw Error('Ungültiger initialer Weltzustand');
+  return {...snapshot,lease:entry.lease};
+ }catch(error){error.entryCommitted=true;throw error;}
 }
 export function fetchHotelPreview({revision=-1,...options}={}){
  return fetchWorldJSON('/api/hotel/preview',{revision},{priority:'low',...options});
@@ -305,7 +323,7 @@ export class WorldLoadingOverlay{
   this.retryFinish?.(false);
   this.root.setAttribute('aria-busy','false');const message=this.node('world-loading-error');message.textContent=error.message||String(error);message.hidden=false;
   const retry=this.node('world-loading-retry');retry.hidden=false;retry.textContent=retryLabel;const cancel=this.node('world-loading-cancel');cancel.textContent=cancelLabel;
-  return new Promise(resolve=>{let settled=false;const cancel=()=>finish(false);const finish=value=>{if(settled)return;settled=true;signal?.removeEventListener('abort',cancel);this.retryFinish=null;this.retryAction=null;this.setCancel(null);resolve(value);};this.retryFinish=finish;this.retryAction=()=>finish(true);this.setCancel(cancel);signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)finish(false);else retry.focus({preventScroll:true});});
+  return new Promise(resolve=>{let settled=false;const cancel=()=>finish(false);const finish=value=>{if(settled)return;settled=true;signal?.removeEventListener('abort',cancel);this.retryFinish=null;this.retryAction=null;this.setCancel(null);resolve(value);};this.retryFinish=finish;this.retryAction=()=>finish(true);this.setCancel(cancelLabel===null?null:cancel);signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)finish(false);else retry.focus({preventScroll:true});});
  }
  close(){this.retryFinish?.(false);if(!this.root)return;this.root.hidden=true;this.root.setAttribute('aria-busy','false');this.setCancel(null);this.retryAction=null;const focus=this.previousFocus;this.previousFocus=null;if(focus?.isConnected&&!focus.hidden)focus.focus?.({preventScroll:true});}
 }

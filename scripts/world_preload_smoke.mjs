@@ -6,7 +6,7 @@ const source=name=>{
  throw Error('Missing fixture source '+name);
 };
 const moduleSource=source('world-preload.js');
-const {WorldPreloader,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation,fetchHotelPreview}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
+const {WorldPreloader,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation,fetchHotelPreview,fetchWorldEntry}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -42,6 +42,49 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   return new Response(JSON.stringify(preview));
  }}),preview);
  await assert.rejects(fetchHotelPreview({fetcher:stall,inactivityMs:20,totalMs:500}),/Server liefert noch keine Weltdaten/);
+}
+
+// A committed world entry is never retried, even when the subsequent
+// compressed snapshot is slow, malformed or disconnected.
+{
+ const ack={entryProtocol:'deferred-v1',lease:'world'},full={position:[0,0,146],revision:7,terrain:{},sceneCollision:{epoch:9},scenery:[],blocks:[],vehicles:[]};
+ const calls=[],reports=[];
+ const result=await fetchWorldEntry({lease:'hall',inactivityMs:100,totalMs:1000,headers:{'X-Test':'kept'},onProgress:p=>reports.push(p),
+  fetcher:async(url,options)=>{
+   assert.equal(url,'/api/free-world');assert.equal(options.headers['X-Test'],'kept');
+   calls.push(JSON.parse(options.body));
+   if(calls.length===1)return new Response(JSON.stringify(ack));
+   const bytes=new TextEncoder().encode(JSON.stringify(full));
+   return new Response(new ReadableStream({start(c){
+    let cursor=0;const timer=setInterval(()=>{c.enqueue(bytes.slice(cursor,cursor+1));cursor++;if(cursor===5){clearInterval(timer);c.enqueue(bytes.slice(cursor));c.close();}},32);
+   }}),{headers:{'Content-Encoding':'gzip','Content-Length':'10'}});
+  }});
+ assert.deepEqual(result,{...full,lease:'world'});
+ assert.deepEqual(calls,[{action:'enter',lease:'hall',entryProtocol:'deferred-v1'},{action:'observe',lease:'world',revision:-1,sceneEpoch:-1,initialEntry:true}]);
+ assert.ok(reports.some(p=>p.phase.includes('Spielsitzung bestätigt')));
+ let count=0;
+ assert.deepEqual(await fetchWorldEntry({lease:'hall',fetcher:async()=>{count++;return new Response(JSON.stringify({...full,lease:'old'}));}}),{...full,lease:'old'});
+ assert.equal(count,1,'legacy servers return their full snapshot in one request');
+ for(const status of [409,503]){
+  count=0;
+  await assert.rejects(fetchWorldEntry({lease:'hall',fetcher:async()=>++count===1?new Response(JSON.stringify(ack)):new Response(JSON.stringify({error:'snapshot failed'}),{status})}),e=>e.entryCommitted===true&&e.status===status);
+  assert.equal(count,2,'never repeat enter after acknowledgement');
+ }
+ count=0;
+ await assert.rejects(fetchWorldEntry({lease:'hall',fetcher:async()=>{count++;throw Error('lost ACK');}}),/lost ACK/);
+ assert.equal(count,1);
+ // Exercise the actual transport routing with an initialized worker mock.
+ const transportSource=source('free-world-transport.js')
+  .replace("import {WorldSocketClient} from './world-socket.js';",'class WorldSocketClient{}')
+  .replace("import {fetchWorldEntry} from './world-preload.js';","import {fetchWorldEntry} from 'data:text/javascript;base64,"+Buffer.from(moduleSource).toString('base64')+"';");
+ const {WorldTransport}=await import('data:text/javascript;base64,'+Buffer.from(transportSource).toString('base64'));
+ const transport=new WorldTransport();transport.start=()=>{throw Error('entry blocked by realtime worker');};
+ const originalFetch=globalThis.fetch;
+ try{
+  let requests=0;globalThis.fetch=async()=>new Response(JSON.stringify(++requests===1?ack:full));
+  assert.deepEqual(await transport.request({action:'enter',lease:'hall'}),{...full,lease:'world'});
+  assert.equal(requests,2);assert.equal(transport.mode,'HTTP · Weltbeitritt');
+ }finally{globalThis.fetch=originalFetch;}
 }
 
 const snapshot={spawn:[0,0,146],serviceStation:{origin:[12,0,135],parts:[{bounds:[[10,0,130],[14,6,16]]}]},hospital:{origin:[100,0,0],parts:[]},
@@ -273,6 +316,10 @@ function hallEntryContext(){
  assert.deepEqual(c.order,['prepare','enter','snapshot','reload']);
  assert.equal(c.worldTransitionRecovery,true);assert.equal(c.lobbyTransition,true,'controls stay locked until reload after committed entry failure');
  assert.equal(c.order.filter(x=>x==='enter').length,1,'never retry a committed transition');
+}
+{
+ const c=entryContext();c.freeRequest=async()=>{c.order.push('enter');throw Object.assign(Error('Snapshot failed'),{status:503,entryCommitted:true});};const p=c.enter();c.ready.resolve();await p;
+ assert.ok(c.order.includes('reload'));assert.ok(c.worldTransitionRecovery);assert.equal(c.order.filter(x=>x==='enter').length,1);
 }
 const leaveSource=between(game,'async function leaveFreeWorld(){','function freeDriveInput(){');
 {

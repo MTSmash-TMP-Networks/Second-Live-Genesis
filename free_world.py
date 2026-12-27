@@ -1497,9 +1497,13 @@ class FreeWorld:
         finally:
             self._simulating=False
             if not self._simulation_active:self._solid_index=None;self._solid_key=None
+    @staticmethod
+    def presence_active(row,now):
+        return now-row['seen']<L['leaseSeconds'] or now<row.get('entry_until',-math.inf)
+
     def prune(self,now):
         for player,row in list(self.players.items()):
-            if now-row['seen']>=L['leaseSeconds']:
+            if not self.presence_active(row,now):
                 self.law.forget(row,now)
                 self.traffic.release(player,row,now);self.players.pop(player,None)
                 self.drive_buffer.forget(player)
@@ -1644,7 +1648,7 @@ class FreeWorld:
             out['blocks']=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()]
         out['snapshotMs']=round((time.perf_counter()-snapshot_start)*1000,2)
         return out
-    def enter(self,player,profile):
+    def enter(self,player,profile,*,deferred_snapshot=False):
         with self.lock:
             now=self.clock();self.prune(now);self.day.forget(player)
             self.drive_buffer.forget(player)
@@ -1658,6 +1662,13 @@ class FreeWorld:
             # Catch up once after idle. A new client joining a live world
             # must not run a second full tick inside the scheduler's phases.
             if first or not self._simulation_active:self.tick_village(now)
+            if deferred_snapshot:
+                # The initial full snapshot has a separate bounded transfer.
+                # Keep the new lease alive until the first normal game poll,
+                # even if decoding or transferring the snapshot takes >15s.
+                row['seen']=self.clock()
+                row['entry_until']=row['seen']+150.
+                return {'entryProtocol':'deferred-v1','lease':row['lease']}
             return {**self.snapshot(player,row),'lease':row['lease']}
     def body_box(self,p,height=1.6):
         return [p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5]
@@ -2621,6 +2632,8 @@ class FreeWorld:
     def request(self,player,data):
         with self.lock:
             now=self.clock();row=self.member(player,data.get('lease'));op=data.get('action')
+            if 'entry_until' in row and not (op=='observe' and data.get('initialEntry') is True):
+                row.pop('entry_until');row['seen']=now
             if getattr(self,"drive_buffer",None):self.drive_buffer.consume(self,now)
             # When the production scheduler crashes, repair it independently
             # instead of doing a full (possibly 500ms+) world tick inside

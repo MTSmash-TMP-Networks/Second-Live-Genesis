@@ -13,7 +13,7 @@ import urllib.request
 from unittest.mock import Mock, patch
 
 import server
-from hotel_lobby import HotelLobby, LEASE
+from hotel_lobby import HotelLobby, LEASE, LAYOUT as HALL_LAYOUT
 
 
 class WorldPreparationHTTPTest(unittest.TestCase):
@@ -119,6 +119,72 @@ class WorldPreparationHTTPTest(unittest.TestCase):
             self.assert_status(409, path, {'lease': 'wrong'}, {'Accept-Encoding': 'gzip'})
         self.assertEqual(self.lobby.players[self.player], before)
         self.assertNotIn(self.player, self.world.players)
+
+    def _at_free_door(self):
+        hall = self.req('/api/lobby', {'action': 'enter'})
+        with self.lobby.lock:
+            self.lobby.players[self.player]['position'] = [0, 0, -HALL_LAYOUT['halfLength'] + 1.5]
+        return hall
+
+    def test_deferred_join_separates_lease_from_compressed_full_snapshot(self):
+        hall = self._at_free_door()
+        path = '/api/free-world'
+        enter = {'action': 'enter', 'lease': hall['lease'], 'entryProtocol': 'deferred-v1'}
+        # Acknowledging entry must not construct or freeze a full snapshot.
+        with patch.object(self.world, 'snapshot', side_effect=AssertionError('Snapshot during ACK')):
+            body, headers = self.req(path, enter, {'Accept-Encoding': 'gzip'}, raw=True)
+        ack = json.loads(body)
+        self.assertEqual(set(ack), {'lease', 'entryProtocol'})
+        self.assertEqual(ack['entryProtocol'], 'deferred-v1')
+        self.assertLess(len(body), 256)
+        self.assertIsNone(headers.get('Content-Encoding'))
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.assertNotIn(self.player, self.lobby.players)
+        self.assert_status(409, path, enter)
+        row = self.world.players[self.player]
+        self.assertEqual(row['lease'], ack['lease'])
+        with self.world.lock:
+            row['seen'] -= server.FREE_LAYOUT['leaseSeconds'] + 1
+        self.assert_status(409, '/api/free-world/prepare', {})
+        observe = {'action': 'observe', 'lease': ack['lease'], 'revision': -1,
+                   'sceneEpoch': -1, 'initialEntry': True}
+        self.assert_status(409, path, {**observe, 'lease': 'wrong'})
+        self.assert_status(401, path, observe, {'Cookie': ''})
+        packed, headers = self.req(path, observe, {'Accept-Encoding': 'gzip'}, raw=True)
+        self.assertEqual(headers['Content-Encoding'], 'gzip')
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        full = json.loads(gzip.decompress(packed))
+        self.assertTrue({'terrain', 'sceneCollision', 'scenery', 'blocks', 'vehicles', 'position', 'revision'} <= full.keys())
+        self.assertNotIn('lease', full)
+        self.assertIn('entry_until', row)
+        self.assertEqual(row['lease'], ack['lease'])
+        self.req(path, {'action': 'observe', 'lease': ack['lease'],
+                        'revision': full['revision'], 'sceneEpoch': full['sceneEpoch']})
+        self.assertNotIn('entry_until', row)
+        with self.world.lock:
+            row['seen'] -= server.FREE_LAYOUT['leaseSeconds'] + 1
+            self.world.prune(self.world.clock())
+        self.assertNotIn(self.player, self.world.players)
+
+    def test_abandoned_deferred_join_expires(self):
+        hall = self._at_free_door()
+        self.req('/api/free-world', {'action': 'enter', 'lease': hall['lease'],
+                                    'entryProtocol': 'deferred-v1'})
+        with self.world.lock:
+            row = self.world.players[self.player]
+            row['seen'] -= 151
+            row['entry_until'] -= 151
+            self.world.prune(self.world.clock())
+        self.assertNotIn(self.player, self.world.players)
+
+    def test_legacy_join_still_returns_full_snapshot(self):
+        hall = self._at_free_door()
+        body, headers = self.req('/api/free-world', {'action': 'enter', 'lease': hall['lease']},
+                                 {'Accept-Encoding': 'gzip'}, raw=True)
+        full = json.loads(body)
+        self.assertTrue({'lease', 'terrain', 'sceneCollision', 'position'} <= full.keys())
+        self.assertIsNone(headers.get('Content-Encoding'))
+        self.assertNotIn('entry_until', self.world.players[self.player])
 
     def test_disconnect_does_not_send_second_status(self):
         # A browser may cancel a read-only prefetch during foreground entry.

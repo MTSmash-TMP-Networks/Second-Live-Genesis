@@ -1,4 +1,5 @@
 import {WorldSocketClient} from './world-socket.js';
+import {fetchWorldEntry} from './world-preload.js';
 // Rendering applies snapshots; the worker owns transport, decompression and
 // acknowledged delta reconstruction. HTTP stays available on old hosts/proxies.
 export async function requestWorld(data,headers={},keepalive=false){
@@ -74,14 +75,19 @@ export class WorldTransport{
   });
   return this.starting;
  }
- async request(data,headers={},keepalive=false){
+ async request(data,headers={},keepalive=false,{onProgress,signal}={}){
   try{
    let result;
    // Urgent confirmations bypass the snapshot worker entirely. Large world
    // JSON parsing in that worker must never delay driving, walking or shots.
    // The direct fast WebSocket handles only small authoritative packets.
    const urgent=!keepalive&&(data.action==='drive_input'||data.action==='walk_sync'||data.action==='pulse'&&data.fast===true);
-   if(urgent){
+   if(data.action==='enter'&&!keepalive){
+    // Session transfer is a one-shot HTTP transaction, not a real-time
+    // worker RPC. Its read-only follow-up can be large on a developed world.
+    result={value:await fetchWorldEntry({lease:data.lease,headers,onProgress,signal}),decodeMs:0,encodedBytes:null};
+    this.mode='HTTP · Weltbeitritt';
+   }else if(urgent){
     result=await this.fastDirect.request(data,headers)||await requestWorld(data,headers,false);
     this.mode=result.transport?'Schnellkanal · '+result.transport:'Schnellkanal · HTTP';
    }else if(keepalive||!(await this.start())||!this.worker||this.disabled){

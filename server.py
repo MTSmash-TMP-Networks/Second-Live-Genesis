@@ -561,7 +561,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             with free_world.lock:
                 now = free_world.clock()
                 active = free_world.players.get(player)
-                if active is not None and now - active['seen'] < FREE_LAYOUT['leaseSeconds']:
+                if active is not None and free_world.presence_active(active, now):
                     raise CaptureError('Die Free World ist bereits betreten', 409)
                 room = free_world.day.rooms.get(player)
                 if row is None and (room is None or now - room['seen'] >= FREE_LAYOUT['leaseSeconds']):
@@ -620,6 +620,11 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         print("SL-PREPARE " + json.dumps({"route": path, "status": status, "result": result,
                             "wire_bytes": len(body), "encoding": content_encoding or "identity",
                             "elapsed_ms": elapsed}, separators=(",", ":")), flush=True)
+                if getattr(self, "_join_action", None):
+                    print("SL-JOIN " + json.dumps({"phase": self._join_action, "status": status, "result": result,
+                        "wire_bytes": len(body), "encoding": content_encoding or "identity",
+                        "elapsed_ms": round((time.perf_counter()-self._join_started)*1000,1)},
+                        separators=(",", ":")), flush=True)
 
         def send_json(self, status, value):
             body = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode("utf-8")
@@ -1177,6 +1182,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     # commands as WebSocket, including a 64-point walk trail.
                     data=self.read_capture_body(MAX_WORLD_MESSAGE)
                     op=data.get('action')
+                    if op=='enter' or (op=='observe' and data.get('initialEntry') is True):
+                        self._join_action='ack' if op=='enter' else 'snapshot'
+                        self._join_started=http_started
                     if op=='drive_input' and data.get('queueDrive') is True:
                         return free_world.drive_request(player,data)
                     if op in ('enter','leave'):
@@ -1185,7 +1193,9 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                             if op=='enter':
                                 lobby.take_free(player,data.get('lease'))
                                 with free_world.lock:
-                                    return free_world.freeze_transport_snapshot(free_world.enter(player,profile))
+                                    deferred=data.get('entryProtocol')=='deferred-v1'
+                                    entry=free_world.enter(player,profile,deferred_snapshot=deferred)
+                                    return entry if deferred else free_world.freeze_transport_snapshot(entry)
                             free_world.request(player,data)
                             result=lobby.return_free(player,profile,accounts.directory())
                             result['facades']=facades.snapshot()
