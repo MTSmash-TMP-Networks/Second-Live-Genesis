@@ -48,41 +48,55 @@ def validate(data):
         raise ValueError('Invalid embedded buffer')
     return triangles
 
-def main(folder,dest):
-    root=Path(folder);out=Path(dest);out.mkdir(parents=True,exist_ok=True)
+def main(folder,dest,bundled=None):
+    out=Path(dest);out.mkdir(parents=True,exist_ok=True)
     records=[];seen=set()
-    try:
-        manifest=json.loads((root/'manifest.json').read_text('utf8')) if (root/'manifest.json').is_file() else {}
-    except (ValueError,OSError) as exc:
-        print('Optional NPC manifest ignored:',exc,flush=True);manifest={}
-    if not isinstance(manifest,dict):manifest={}
-    entries=manifest.get('models',[])
-    if not isinstance(entries,list):entries=[]
-    for e in entries[:20]:
+    roots=[(Path(folder),False)]
+    if bundled is not None:roots.append((Path(bundled),True))
+    for root,required in roots:
         try:
-            if not isinstance(e,dict):raise ValueError('Invalid manifest entry')
-            number=e.get('model');name=e.get('file')
-            if type(number) is not int or not 1<=number<=20 or number in seen:raise ValueError('Invalid NPC slot')
-            if name!=f'npc-{number:02d}.glb':raise ValueError('Unexpected GLB filename')
-            if e.get('license') not in ('CC0-1.0','CC-BY-4.0','owned','licensed') or not e.get('source') or not e.get('author'):
-                raise ValueError('Explicit licence, source and author required')
-            if e['license']=='licensed' and (not isinstance(e.get('permission'),str) or not e['permission'].strip()):
-                raise ValueError('Explicit operator permission record required')
-            scope=e.get('scope','village')
-            if scope not in ('village','village-event') or scope=='village-event' and number!=9:
-                raise ValueError('Invalid NPC override scope')
-            path=root/name
-            if path.is_symlink() or not path.is_file() or path.stat().st_size>MAX:raise ValueError('Missing or oversized GLB')
-            data=path.read_bytes();tris=validate(data);digest=hashlib.sha256(data).hexdigest()
-            if e.get('sha256')!=digest:raise ValueError('SHA-256 mismatch')
-            file=f'npc-{number:02d}-{digest[:12]}.glb'
-            (out/file).write_bytes(data);seen.add(number)
-            records.append({**{k:e[k] for k in ('model','license','source','author')},'scope':scope,'file':file,
-                            'size':len(data),'sha256':digest,'triangles':tris})
-            print('NPC override ready:',file,flush=True)
-        except Exception as exc:
-            print('Optional NPC ignored:',exc,flush=True)
+            manifest=json.loads((root/'manifest.json').read_text('utf8')) if required or (root/'manifest.json').is_file() else {}
+            if not isinstance(manifest,dict) or not isinstance(manifest.get('models',[]),list):
+                raise ValueError('Invalid NPC manifest')
+            entries=manifest.get('models',[])
+            if required and len(entries)!=1:raise ValueError('Missing bundled NPC')
+        except (ValueError,OSError) as exc:
+            if required:raise
+            print('Optional NPC manifest ignored:',exc,flush=True);continue
+        for e in entries[:20]:
+            try:
+                if not isinstance(e,dict):raise ValueError('Invalid manifest entry')
+                number=e.get('model');name=e.get('file')
+                if type(number) is not int or (number!=26 if required else not 1<=number<=20) or number in seen:
+                    raise ValueError('Invalid NPC slot')
+                if name!=f'npc-{number:02d}.glb':raise ValueError('Unexpected GLB filename')
+                if e.get('license') not in ('CC0-1.0','CC-BY-4.0','owned','licensed') or not e.get('source') or not e.get('author'):
+                    raise ValueError('Explicit licence, source and author required')
+                if e['license']=='licensed' and (not isinstance(e.get('permission'),str) or not e['permission'].strip()):
+                    raise ValueError('Explicit operator permission record required')
+                scope=e.get('scope','village')
+                if required:
+                    if scope!='village-addon':raise ValueError('Invalid bundled NPC scope')
+                elif scope not in ('village','village-event') or scope=='village-event' and number!=9:
+                    raise ValueError('Invalid NPC override scope')
+                path=root/name
+                if path.is_symlink() or not path.is_file() or path.stat().st_size>MAX:raise ValueError('Missing or oversized GLB')
+                data=path.read_bytes();tris=validate(data);digest=hashlib.sha256(data).hexdigest()
+                if e.get('sha256')!=digest:raise ValueError('SHA-256 mismatch')
+                if required and (tris>30000 or len(data)>4*1024*1024):raise ValueError('Bundled NPC budget exceeded')
+                file=f'npc-{number:02d}-{digest[:12]}.glb'
+                (out/file).write_bytes(data);seen.add(number)
+                records.append({**{k:e[k] for k in ('model','license','source','author')},'scope':scope,'file':file,
+                                'size':len(data),'sha256':digest,'triangles':tris,
+                                **{k:e[k] for k in ('title','adaptation','license_url') if k in e}})
+                print('NPC model ready:',file,flush=True)
+            except Exception as exc:
+                if required:raise
+                print('Optional NPC ignored:',exc,flush=True)
+    if bundled is not None:
+        (out/'npc-addons-LICENSE.txt').write_text((Path(bundled)/'LICENSE.txt').read_text('utf8'),'utf8')
     (out/'npc-overrides.json').write_text(json.dumps({'format':'npc-overrides-v1','models':records},indent=2),'utf8')
     print(f'Optional NPC models: {len(records)}; Rocketbox remains the default.',flush=True)
 
 if __name__=='__main__':main(*sys.argv[1:])
+

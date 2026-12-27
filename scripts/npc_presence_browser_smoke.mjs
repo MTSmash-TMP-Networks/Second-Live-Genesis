@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright-core';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {resolve,basename} from 'node:path';
+const [dir,bundle,rocketbox]=process.argv.slice(2);
+if(!dir||!bundle)throw Error('Usage: smoke.mjs staged-dir browser-bundle [rocketbox-dir]');
+const server=createServer(async(req,res)=>{
+ const name=basename(new URL(req.url,'http://localhost').pathname);
+ try{
+  if(name==='index.html'||name===''){res.setHeader('content-type','text/html');res.end('<!doctype html><meta charset="utf-8"><script type="module" src="/test.js"></script>');return;}
+  if(name==='test.js'){res.setHeader('content-type','text/javascript');res.end(await readFile(bundle));return;}
+  if(!/^(?:npc-overrides\.json|npc-\d\d-[0-9a-f]{12}\.glb|emma_casual\.glb)$/.test(name))throw Error('Unknown file');
+  const path=name==='emma_casual.glb'&&rocketbox?resolve(rocketbox,name):resolve(dir,name);
+  res.setHeader('content-type',name.endsWith('.json')?'application/json':'model/gltf-binary');
+  res.end(await readFile(path));
+ }catch{res.statusCode=503;res.end();}
+});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+let browser;
+try{
+ browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+ const page=await browser.newPage({viewport:{width:480,height:480}}),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.goto('http://127.0.0.1:'+server.address().port+'/index.html');
+ await page.waitForFunction(()=>window.npcStatus&&window.npcStatus()[0].status==='ready'&&['ready','fallback'].includes(window.npcStatus()[1].status),{},{timeout:20000});
+ const initial=await page.evaluate(()=>window.initial),status=await page.evaluate(()=>window.npcStatus());
+ assert.ok(initial.every(a=>a.visible>0),'NPC invisible while loading');
+ assert.equal(status[0].source,'licensed-custom');assert.ok(status.every(a=>a.visible>0),'NPC invisible after load/error');
+ assert.equal(status[1].status,rocketbox?'ready':'fallback');
+ if(rocketbox)assert.equal(status[1].source,'Rocketbox');
+ const result=await page.evaluate(()=>window.npcFrame());
+ assert.ok(result.moved>.05,'native walking clip did not articulate the knee');
+ assert.ok(result.triangles>=23999);assert.ok(result.visible>0&&result.fallback>0);
+ assert.equal(result.error,0);assert.deepEqual(errors,[]);
+ console.log('Real WebGL NPC rendering, texture decode, gait, visible load/failure and original model:',result,status);
+}finally{await browser?.close();await new Promise(r=>server.close(r));}
