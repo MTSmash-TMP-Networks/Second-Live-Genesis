@@ -1,4 +1,4 @@
-import {EXTRA_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './engine/renderer.bundle.js';
+import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './engine/renderer.bundle.js';
 import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
@@ -221,9 +221,9 @@ let accountsEnabled=false,accountProfile=null,authMode='login',studioOpen=false,
 const weaponIds=['pistol','rifle','m16','shotgun','launcher',...Object.keys(EXTRA_WEAPONS)];
 const weaponCycle=['none','pistol','rifle','m16'];
 const freeInventoryCycle=[...weaponCycle,'block','shotgun','launcher',...Object.keys(EXTRA_WEAPONS)];
-const weaponModelReady=id=>!EXTRA_WEAPONS[id]||!!renderer?.propPaths?.[id];
-const weaponNames={pistol:'Pistole',rifle:'Scharfschützengewehr',m16:'M16',shotgun:'Schrotflinte',launcher:'Panzerfaust',...Object.fromEntries(Object.entries(EXTRA_WEAPONS).map(([id,s])=>[id,s.name]))};
-function nextWeapon(current,direction,includeBlock=false){const cycle=includeBlock?freeInventoryCycle.filter(weaponModelReady):weaponCycle,i=Math.max(0,cycle.indexOf(current||'none'));return cycle[(i+(direction>0?1:-1)+cycle.length)%cycle.length];}
+const weaponModelReady=id=>!PACK_WEAPONS[id]||!!renderer?.propPaths?.[id];
+const weaponNames={pistol:'Pistole',rifle:'Scharfschützengewehr',m16:'M16',shotgun:'Schrotflinte',launcher:'Panzerfaust',...Object.fromEntries(Object.entries(PACK_WEAPONS).map(([id,s])=>[id,s.name]))};
+function nextWeapon(current,direction,includeBlock=false){const cycle=(includeBlock?freeInventoryCycle:weaponCycle).filter(weaponModelReady),i=Math.max(0,cycle.indexOf(current||'none'));return cycle[(i+(direction>0?1:-1)+cycle.length)%cycle.length];}
 function wheelInventorySlot(weapon,heldObject,inFreeWorld,direction){if(inFreeWorld&&heldObject&&(heldObject.kind!=='block'||heldObject.id))return null;return nextWeapon(inFreeWorld&&heldObject?'block':weapon,direction,inFreeWorld);}
 // Abstract, tunable game parameters, not real firearm specifications.
 const clipSize={pistol:12,rifle:1,m16:40,shotgun:6,launcher:1,...Object.fromEntries(Object.entries(EXTRA_WEAPONS).map(([id,s])=>[id,s.clip]))};
@@ -430,7 +430,7 @@ function chooseWeapon(id){
  equipped=id==='none'?null:id;
  if(freeState){freeHeld=null;updateFreeUI();}
  updateAmmo();
- $('weaponstatus').textContent=equipped==='pistol'?'Pistole · Einzelfeuer':equipped==='rifle'?'Scharfschützengewehr · Einzelschuss · Rechtsklick: Zoom':isAutomaticWeapon(equipped)?weaponNames[id]+' · Dauerfeuer':weaponNames[id]||'Unbewaffnet';
+ $('weaponstatus').textContent=equipped==='pistol'?weaponNames[id]+' · Einzelfeuer':equipped==='rifle'?weaponNames[id]+' · Einzelschuss · Rechtsklick: Zoom':isAutomaticWeapon(equipped)?weaponNames[id]+' · Dauerfeuer':weaponNames[id]||'Unbewaffnet';
 }
 function arsenal(){if(freeState){phone('inventory');return;}if(!started||studioOpen||lobbyState||lobbyTransition){$('notice').textContent='Das Inventar ist in deinem Hotelzimmer verfügbar.';return;}phone('inventory');}
 $('closearsenal').onclick=()=>showPhonePage('home');
@@ -3912,7 +3912,7 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
     }
     $('m16-credit').textContent=renderer.m16Credit||'Lokale Spielrequisite';
     for(const id of weaponIds){
-      $('model-'+id).textContent=EXTRA_WEAPONS[id]?(renderer.propPaths?.[id]?'Originalmodell · 00amza':'Originalmodell fehlt · Spiel neu laden') : !weaponCycle.includes(id)?'Free World · 3D-Spielmodell':renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell';
+      $('model-'+id).textContent=PACK_WEAPONS[id]?(renderer.propPaths?.[id]?'Originalmodell · 00amza':'Originalmodell fehlt · Spiel neu laden') : !weaponCycle.includes(id)?'Free World · 3D-Spielmodell':renderer.propPaths?.[id]?(id==='m16'?'OpenGameArt Originalmodell':'Fototexturiertes Originalmodell'):'Lokales Ersatzmodell';
     }
     $('realismstatus').textContent=(freeEnabled?'Live-Fensterausblick auf die Free World':'Fensterausblick: neutraler Himmel')+' · Hotelzimmer: modellierte Stoffe und Möbel'+' · Tür: '+(renderer.realismStatus?.door==='ready'?'Originalmodell':'Lokale Kassettentür')+' · Hände: '+(renderer.realismStatus?.hands==='ready'?'WebXR-Originalmodelle':'Modell nicht vollständig verfügbar');
     status.textContent='Rapier-Physik wird geladen …';bootPhase(3,'Physik und Sitzung werden vorbereitet');

@@ -1,8 +1,13 @@
 import * as THREE from 'three';
 import catalog from './weapon_pack.json';
+import standard from './weapon_pack_standard.json';
 
 // Shared fictional game tuning. The original source is purely render art.
 export const EXTRA_WEAPONS=Object.freeze(catalog);
+// Visual replacement only: established server IDs, gameplay and saved
+// inventories remain unchanged. The launcher has no counterpart in the pack.
+export const STANDARD_WEAPON_MODELS=Object.freeze(standard);
+export const PACK_WEAPONS=Object.freeze({...catalog,...standard});
 export const isAutomaticWeapon=id=>id==='m16'||['compact','automatic'].includes(EXTRA_WEAPONS[id]?.family);
 export const isOneHandedWeapon=id=>id==='pistol'||EXTRA_WEAPONS[id]?.family==='pistol';
 export const weaponSoundVariant=id=>EXTRA_WEAPONS[id]?.sound??['pistol','rifle','m16','shotgun','launcher'].indexOf(id);
@@ -10,7 +15,7 @@ export const weaponSoundVariant=id=>EXTRA_WEAPONS[id]?.sound??['pistol','rifle',
 // Fit one isolated source asset to the established camera/hand frame, with
 // a uniformly scaled silhouette. The exported assets already face -Z.
 export function fitPackWeapon(scene,id,reference){
- const spec=EXTRA_WEAPONS[id];if(!spec)throw Error('Unknown extra weapon');
+ const spec=PACK_WEAPONS[id];if(!spec)throw Error('Unknown extra weapon');
  const root=new THREE.Group(),visual=new THREE.Group();
  visual.add(scene);root.add(visual);root.updateMatrixWorld(true);
  let meshCount=0;scene.traverse(o=>{if(o.isMesh)meshCount++;});

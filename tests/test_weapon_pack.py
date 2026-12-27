@@ -1,4 +1,4 @@
-"""Regression tests for the four separately staged fictional Free World props."""
+"""Regression tests for the eight staged fictional game props."""
 import json
 import math
 from pathlib import Path
@@ -21,9 +21,10 @@ class WeaponPackTests(unittest.TestCase):
         self.assertTrue({'pistol','rifle','m16','shotgun','launcher'} <= GAME_PROPS)
         with tempfile.TemporaryDirectory() as out:
             manifest=bundle(SOURCE,out,CATALOG)
-            self.assertEqual(manifest['ready'],4)
-            self.assertLess(sum(r['bytes'] for r in manifest['files']),2*1024*1024)
-            self.assertLess(sum(r['triangles'] for r in manifest['files']),10000)
+            self.assertEqual(manifest['ready'],8)
+            self.assertEqual({r['id'] for r in manifest['files']},set(catalog)|{'pistol','rifle','m16','shotgun'})
+            self.assertLess(sum(r['bytes'] for r in manifest['files']),3*1024*1024)
+            self.assertLess(sum(r['triangles'] for r in manifest['files']),20000)
             self.assertTrue((Path(out)/'LICENSE.txt').is_file())
             for ident,spec in catalog.items():
                 with self.subTest(ident=ident):
@@ -36,6 +37,22 @@ class WeaponPackTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify(raw[:-1]+bytes([raw[-1]^1]),ident,spec['node'])
 
+    def test_standard_visual_models_keep_server_slots(self):
+        standards=json.loads(CATALOG.with_name('weapon_pack_standard.json').read_text())
+        self.assertEqual({id:spec['node'] for id,spec in standards.items()},
+                         {'pistol':'ThirdPersonM9','rifle':'ThirdPersonAWP','m16':'ThirdPersonM4A1','shotgun':'ThirdPersonM1014'})
+        self.assertTrue(set(standards)<=GAME_PROPS)
+        self.assertTrue(set(standards)<=set(combat.IMPULSES))
+        self.assertTrue(set(standards).isdisjoint(combat.EXTRA_WEAPONS))
+        with tempfile.TemporaryDirectory() as out:
+            bundle(SOURCE,out,CATALOG)
+            for ident,spec in standards.items():
+                with self.subTest(ident=ident):
+                    data=(SOURCE/(ident+'.glb')).read_bytes()
+                    self.assertEqual((Path(out)/(ident+'.glb')).read_bytes(),data)
+                    self.assertEqual(verify(data,ident,spec['node'])['id'],ident)
+                    with self.assertRaises(ValueError):
+                        verify(data,ident,'WrongOriginal')
     def test_authoritative_cooldown_magazine_and_switch(self):
         for ident,spec in combat.EXTRA_WEAPONS.items():
             with self.subTest(ident=ident):
