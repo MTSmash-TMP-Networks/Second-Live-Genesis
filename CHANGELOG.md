@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Acknowledge the Free World session separately from its full compressed initial snapshot, with bounded startup lease grace and progress-aware transfer. Preserve real-time gameplay deadlines and never retry an uncertain world transition.
+
 - Compress the read-only Free World preparation response when negotiated. Track live transfer progress instead of aborting world preparation and hotel-window preview after fixed short deadlines, keep the hotel lease, and report cancelled transfers without a second HTTP status.
 
 - Escort arrested players and the village attacker to a patrol vehicle, reserve its rear seat and drive them to the police station. Walk through reception to a free cell and start the custody timer when the gate locks. Release reservations on interruption or disconnect.

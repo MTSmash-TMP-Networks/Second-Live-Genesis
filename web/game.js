@@ -1567,7 +1567,8 @@ async function freeRequest(data,keepalive=false){
  if(data.action!=='enter'&&freeState)data={...data,sceneEpoch:freeState.collisionPacket?.epoch??-1,viewUpdates:!!freeState.treeSlots,view:scopeZoom?'scope':'normal'};
  const requestStart=performance.now();
  try{
-  const j=await worldTransport.request(data,freeTextureHeaders(),keepalive);
+  const j=await worldTransport.request(data,freeTextureHeaders(),keepalive,data.action==='enter'?{
+   onProgress:p=>worldLoading.update(p),signal:worldPreparation?.controller.signal}:undefined);
   if(j.geometryUpdate)restoreWorldGeometry(freeState,j);
   if(data.action==='update'||data.action==='observe'||data.action==='enter')freeRequestMs=performance.now()-requestStart;
   return j;
@@ -2001,12 +2002,13 @@ async function enterFreeWorld(){
   void freeView.village.loadModels();
  }catch(e){
   $('notice').textContent=e.name==='AbortError'?'Weltwechsel abgebrochen. Du bleibst im Hotel.':e.message||'Free World nicht erreichbar';
-  if(joined)recoverWorldTransition('Der Weltwechsel wurde bestätigt. Die Ansicht wird neu aufgebaut.');
+  if(joined||e.entryCommitted)recoverWorldTransition('Der Weltwechsel wurde bestätigt. Die Ansicht wird neu aufgebaut.');
   else if(e.status===401)recoverAccountSession(e);
-  else if(worldPreparation?.phase==='joining'&&!joined&&!e.status){
+  else if(worldPreparation?.phase==='joining'&&!joined&&(!e.status||e.status>=500)){
    // The server might already have accepted enter. Never repeat an
    // uncertain mutation against a possibly consumed corridor lease.
-   if(await worldLoading.retry(Error('Die Verbindung wurde beim Weltwechsel unterbrochen. Bitte das Spiel neu laden.'),{retryLabel:'Spiel neu laden',cancelLabel:'Schließen'}))location.reload();
+   worldTransitionRecovery=true;
+   if(await worldLoading.retry(Error('Die Verbindung wurde beim Weltwechsel unterbrochen. Bitte das Spiel neu laden.'),{retryLabel:'Spiel neu laden',cancelLabel:null}))location.reload();
   }
  }
  finally{
