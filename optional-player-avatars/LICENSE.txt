@@ -1,0 +1,10 @@
+Supplied source: Tommy Jason Lucia Lowpoly GTA by 00amza
+Author: https://sketchfab.com/00amza
+Source: https://sketchfab.com/3d-models/tommy-jason-lucia-lowpoly-gta-dbf1b3bd2110464b852bf450deee5f59
+Source license metadata: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+Source mesh names are retained as file keys; profile labels follow their actual visual identities.
+Original SHA-256: 9a100318dba219ed83cd6f3cbf0ceb6fc5535d935c7420b0c899df114b7110f9
+The project owner confirmed the necessary rights to use and publish the supplied figures.
+Changes by Second Live: individual extraction, scale to metres, named skeletal rig,
+skin weights, independently authored animation clips, JPEG texture conversion,
+meshopt compression. Source mesh identity and UV layout preserved.

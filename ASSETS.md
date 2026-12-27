@@ -92,3 +92,7 @@ The optional-vehicles/mustang bank contains optimized derivatives of the user-su
 ### Weapons Pack Lowpoly Pro
 
 Four isolated visual assets from the user-supplied [Weapons Pack Lowpoly Pro](https://sketchfab.com/3d-models/weapons-pack-lowpoly-pro-094a428a5dc54bb1a7a06eabae6b7f87) by [00amza](https://sketchfab.com/00amza), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The four local GLBs retain their textures and attribution; see optional-weapons/LICENSE.txt. Changes are extraction, game-art orientation and vertex welding. The original upload remains unchanged.
+
+### Additional player profile models
+
+Jason, Johnson, Lucia, Franklin and Tommy: user-supplied **Tommy Jason Lucia Lowpoly GTA** by [00amza](https://sketchfab.com/00amza), [source](https://sketchfab.com/3d-models/tommy-jason-lucia-lowpoly-gta-dbf1b3bd2110464b852bf450deee5f59), CC BY 4.0; project owner confirmed necessary rights to use and publish the supplied figures. Original GLB SHA-256 `9a100318dba219ed83cd6f3cbf0ceb6fc5535d935c7420b0c899df114b7110f9`. Adaptations: individual extraction, metre scaling, fitted humanoid skin weights and original animation clips, JPEG texture conversion and meshopt compression. The supplied original is unmodified. Source names appear swapped for Jason/Tommy and Johnson/Franklin; the catalog labels follow the model appearance while file keys and metadata preserve the original source nodes. See `optional-player-avatars/LICENSE.txt`. Models are only selected by player profiles; no additional NPC population.

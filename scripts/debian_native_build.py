@@ -190,6 +190,8 @@ def stage_runtime() -> Path:
                  assets / "avatars" / "LICENSE.txt")
     step("bundle_npc_assets.py", ROOT / "optional-npcs",
          assets / "avatars" / "data")
+    step("bundle_player_avatars.py", ROOT / "optional-player-avatars",
+         assets / "avatars" / "data", ROOT / "web" / "engine" / "player_avatar_manifest.json")
     # The revision belongs to the prepared runtime, not a later checkout.
     if (ROOT / ".git").exists():
         revision = subprocess.check_output(
