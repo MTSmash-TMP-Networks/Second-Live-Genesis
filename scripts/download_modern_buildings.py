@@ -115,9 +115,14 @@ def acquire(slug):
     size,digest,url=file_record(detail,slug)
     raw=fetch(url,size)
     if len(raw)!=size or hashlib.sha256(raw).hexdigest()!=digest:raise ValueError('Publisher checksum mismatch')
-    for side in (1024,768,512):
+    # Select the largest texture tier that fits the existing service model
+    # budget. Preserve every mesh, node and material, including door geometry.
+    for side in (1024,768,512,384,256):
         cooked=resize_textures(raw,side)
-        if len(cooked)>LIMIT:continue
+        if len(cooked)>LIMIT:
+            print('Modern building texture tier over budget:',slug,side,'px;',
+                  len(cooked),'bytes >',LIMIT,flush=True)
+            continue
         tris=validate(cooked)
         print('Modern building:',slug,size,'->',len(cooked),'bytes;',tris,'triangles; texture max',side,flush=True)
         return cooked,{'author':'Free Game 3D Assets','source':PAGE+slug,'license':'CC0-1.0',
@@ -188,6 +193,35 @@ def self_test():
         try:acquire(slug)
         except ValueError:pass
         else:raise AssertionError('Bad source checksum accepted')
+    # Real noisy textures force the measured 384/256px fallback paths,
+    # without weakening geometry, alpha, checksum or the runtime byte cap.
+    from random import Random
+    pixels=io.BytesIO()
+    Image.frombytes('RGBA',(512,512),Random(42).randbytes(512*512*4)).save(pixels,format='PNG')
+    noisy_png=pixels.getvalue()
+    noisy_doc=json.loads(json.dumps(doc))
+    noisy_doc['bufferViews'][1]['byteLength']=len(noisy_png)
+    noisy_doc['buffers'][0]['byteLength']=len(geom)+len(noisy_png)
+    noisy=write_glb(noisy_doc,geom+noisy_png)
+    sizes={side:len(resize_textures(noisy,side)) for side in (512,384,256)}
+    assert sizes[512]>sizes[384]>sizes[256]
+    row.update(size=len(noisy),sha256=hashlib.sha256(noisy).hexdigest())
+    detail=json.dumps({'data':{'files':[row]}}).encode()
+    for side in (384,256):
+        with patch(__name__+'.LIMIT',sizes[side]),patch(__name__+'.fetch',side_effect=[detail,noisy]):
+            selected,info=acquire(slug)
+        assert info['texture_max']==side and len(selected)==sizes[side]
+        assert info['origin_sha256']==row['sha256'] and validate(selected)==1
+        selected_doc,selected_bin=read_glb(selected)
+        assert selected_bin[:len(geom)]==geom and selected_doc['nodes']==doc['nodes']
+        assert selected_doc['meshes']==doc['meshes'] and selected_doc['materials']==doc['materials']
+        view=selected_doc['bufferViews'][1]
+        with Image.open(io.BytesIO(selected_bin[view['byteOffset']:view['byteOffset']+view['byteLength']])) as im:
+            assert im.size==(side,side) and 'A' in im.getbands()
+    with patch(__name__+'.LIMIT',sizes[256]-1),patch(__name__+'.fetch',side_effect=[detail,noisy]):
+        try:acquire(slug)
+        except ValueError as exc:assert 'exceeds budget' in str(exc)
+        else:raise AssertionError('Oversized optimized building accepted')
     print('Modern building repack, geometry, alpha and checksum self-test passed',flush=True)
 
 if __name__=='__main__':
