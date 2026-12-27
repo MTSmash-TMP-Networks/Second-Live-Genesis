@@ -53,6 +53,71 @@ class PoliceDutyTests(unittest.TestCase):
             else:self.law.tick(self.now,.05,set())
             if self.phase()==until:break
 
+    def recall_injured_officer(self):
+        a=self.w.players['witness']
+        a['position']=self.position(6.)
+        self.c['speed']=0.
+        self.law.report(a,'Körperverletzung',self.now)
+        self.advance(1)
+        n=self.law.cases[id(a)].officer
+        self.assertIsNotNone(n)
+        self.w.village.damage_npc(n,'witness',100,self.now)
+        self.advance(1)
+        self.law.forget(a,self.now)
+        self.advance(1)
+        self.assertFalse(n['patrolOfficer'])
+        self.assertEqual(n['driverCar'],self.c['id'])
+        return n
+
+    def test_treated_officer_keeps_player_and_npc_traffic_running(self):
+        w=self.w
+        car=w.traffic.cars['police-station-1']
+        car.update(position=[0.,.085,106.],yaw=0.,speed=0.,parked=True)
+        self.actor['position']=[-2.2,0.,106.]
+        self.request('vehicle_enter',id=car['id'])
+        self.assertEqual(self.actor['vehicleRole'],'driver')
+        n=self.recall_injured_officer()
+        w.medical.restore_patient(n,n['home'][:],self.now)
+        n['medicalPath']=[n['home'][:]]
+        start=car['position'][:]
+        others={k:c['position'][:] for k,c in w.traffic.cars.items() if c['npc'] and not c.get('patrol')}
+        for seq in range(1,11):
+            self.request('drive_input',vehicleId=car['id'],driveSeq=seq,drive=[1,0],handbrake=False)
+            self.advance(3,True)
+        self.assertFalse(n.get('medicalState'))
+        self.assertGreater(math.dist(start,car['position']),1.)
+        self.assertTrue(any(math.dist(p,w.traffic.cars[k]['position'])>1. for k,p in others.items()))
+
+    def test_recalled_officer_respawn_and_second_dispatch(self):
+        n=self.recall_injured_officer()
+        n.update(medicalState=None,respawn=self.now)
+        self.advance(2,True)
+        self.assertEqual(n['hp'],100)
+        self.assertEqual(n['roamTurns'],0)
+        a=self.w.players['witness']
+        self.c['speed']=0.
+        self.law.report(a,'Körperverletzung',self.now)
+        self.advance(1)
+        case=self.law.cases[id(a)]
+        self.assertIs(case.patrol,self.c)
+        self.assertIsNotNone(case.officer)
+        self.assertIn(n,self.w.village.npcs)
+        slots=[r['slot'] for r in self.w.village.snapshot()]
+        self.assertEqual(len(slots),len(set(slots)))
+
+    def test_partial_roam_state_preserves_due_turn(self):
+        v=self.w.village
+        n=v.add_driver(self.w.traffic.cars['car-1'],[0.,0.,106.],.4,self.now)
+        self.actor['position']=[3.,0.,106.]
+        for k in ('roamYaw','roamTurnAt','roamTurns'):n.pop(k)
+        v.roam_driver(n,self.now,.05,self.w.players,lambda p:False)
+        self.assertAlmostEqual(n['roamYaw'],.4)
+        self.assertEqual(n['roamTurnAt'],self.now+5.)
+        n.pop('roamTurns')
+        v.roam_driver(n,self.now+5.,.05,self.w.players,lambda p:False)
+        self.assertEqual(n['roamTurns'],1)
+        self.assertGreater(n['roamTurnAt'],self.now+5.)
+
     def test_measurement_control_and_warning_only_for_driver(self):
         car=self.drive()
         self.advance(5)

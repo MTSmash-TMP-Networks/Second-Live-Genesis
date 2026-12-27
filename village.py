@@ -21,6 +21,12 @@ GREETINGS=(('Hallo! Wie geht es dir?', 'Gut, danke! Bis später.'),
            ('Kommst du nachher ins Café?', 'Ja, bis gleich!'),
            ('Schön, dich zu sehen!', 'Dich auch! Mach’s gut.'))
 
+def ensure_driver_roam(npc,now):
+    """Keep an existing walk in progress when a driver's state is incomplete."""
+    npc.setdefault('roamYaw',npc['yaw'])
+    npc.setdefault('roamTurnAt',now+5.)
+    npc.setdefault('roamTurns',0)
+
 def face_pedestrian_goal(npc,dx,dz,dt):
     """Turn on the spot at a bounded speed, independent of the client frame rate."""
     if abs(dx)+abs(dz)<.001:return
@@ -300,8 +306,8 @@ class Village:
              'target':None,'velocity':[0.,0.,0.],'moving':False,'trail':[],'route':0,'patrol_turn_until':0.,
              'next_action':now,'respawn':0.,'dead_at':None,'shot_seq':0,'shot':None,
              'hit_seq':0,'hit_zone':None,'hit_at':None,'injured_legs':[],'stagger_until':0.,
-             'visit_building':None,'visit_elapsed':0.,'visit_after':math.inf,'visit_index':-1,'visit_wait':0.,'activity':None,
-             'roamYaw':yaw,'roamTurnAt':now+5.,'roamTurns':0}
+             'visit_building':None,'visit_elapsed':0.,'visit_after':math.inf,'visit_index':-1,'visit_wait':0.,'activity':None}
+        ensure_driver_roam(npc,now)
         if car.get('police'):npc.update(police=True,nickname='Polizei')
         self.npcs.append(npc)
         return npc
@@ -338,6 +344,8 @@ class Village:
         # Sleeping simulation outside every player's render neighbourhood
         # does not despawn the identity or change its position.
         if not any(math.hypot(p[0]-r['position'][0],p[2]-r['position'][2])<125 for r in players.values()):return
+        if 'roamTurnAt' not in npc or 'roamYaw' not in npc or 'roamTurns' not in npc:
+            ensure_driver_roam(npc,now)
         if now>=npc['roamTurnAt']:
             n=npc['roamTurns']+1;npc['roamTurns']=n
             npc['roamYaw']+=math.sin(n*2.39+abs(npc['slot']))*.85

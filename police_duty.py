@@ -4,7 +4,7 @@ import math
 
 from police_transport import Transport, available_station
 from town_growth import worker
-from village import face_pedestrian_goal
+from village import ensure_driver_roam, face_pedestrian_goal
 from village_maintenance import pedestrian_step
 from village_structure import prism_ray
 
@@ -190,6 +190,7 @@ class PoliceDuty:
                     self.world.village.npcs.remove(n)
                 else:
                     n.update(patrolOfficer=False,driverCar=key)
+                    ensure_driver_roam(n,now)
             c.pop('patrolHalt',None)
             c.pop('patrolTarget',None)
             del self.returning[key]
@@ -302,7 +303,14 @@ class PoliceDuty:
                 if p is None:continue
                 n=worker(0,p,now)
                 n.pop('builderRole')
-                n.update(slot=-710-int(c['id'].rsplit('-',1)[1]),police=True,patrolOfficer=True,
+                # A previous partner can still be in treatment or walking home.
+                # Keep their network identity, including during a later dispatch.
+                slot=-710-int(c['id'].rsplit('-',1)[1])
+                occupied={other['slot'] for other in w.village.npcs}
+                if slot in occupied:
+                    slot=-1000
+                    while slot in occupied:slot-=1
+                n.update(slot=slot,police=True,patrolOfficer=True,
                          nickname='Polizei',avatar=c.pop('patrolPartner'),dialogue='Polizei! Stehen bleiben!')
                 w.village.npcs.append(n)
                 case.officer=n
