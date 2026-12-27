@@ -450,9 +450,8 @@ class NativeUpdater:
                         pass
                     else:
                         raise UpdateError("Nur gepruefte manuelle Update-Auftraege erlaubt")
-                    # An install stays queued until install publishes downloading.
-                    if action == "check":
-                        path.unlink()
+                    # Keep the no-overwrite queue file until completion. This
+                    # closes the race between publishing available and unlink.
                 if action == "check":
                     self.check()
                 else:
