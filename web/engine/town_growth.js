@@ -211,6 +211,105 @@ function construction(b,w,h,d,entry,phase,rebuild){
  block(dx+.47,2.829,(low+high)/2,.21,.067,.041,STEEL);
 }
 
+// Public and commercial shells use a concrete frame and a flat roof.
+// Cap bays and storeys independently of map size (including player plots).
+function commercialShell(b,lot,w,h,d){
+ const {block,beam}=b,{id,phase}=lot;
+ const edge=.18,mid=-w/2,slab=0xbdb9b2,rebar=0x9b5938;
+ const bays=n=>Math.min(7,Math.max(1,Math.round((n-2*edge)/4)));
+ const nx=bays(w),nz=bays(d),dx=(w-2*edge)/nx,dz=(d-2*edge)/nz;
+ const xs=Array.from({length:nx+1},(_,i)=>-edge-i*dx);
+ const zs=Array.from({length:nz+1},(_,i)=>-d/2+edge+i*dz);
+ const accent={hospital:0xef6c35,firehouse:0xcd3026,police:0x2863ae,fuel:0xf9b218,
+               workshop:0xd98627,cabin:0x608197,construction:AMBER}[id]??0x358574;
+ block(mid,.07,0,w,.14,d,0x897c70);
+ block(mid,.22,0,w-.08,.16,d-.08,slab);
+ if(phase==='foundation'){
+  // Plywood formwork, starter bars and a strapped pack of steel sections.
+  for(const sign of [-1,1]){
+   block(mid,.26,sign*(d/2-.06),w-.04,.25,.08,PINE);
+   block(mid+sign*(w/2-.06),.26,0,.08,.25,d-.15,PINE);
+  }
+  for(const x of xs)for(const z of zs){
+   for(const t of [-.08,.08])block(x+t,.58,z+t,.035,.61,.035,rebar);
+   block(x,.46,z,.23,.11,.23,STEEL);
+  }
+  for(const z of zs)block(mid,.394,z,w-.22,.028,.028,rebar);
+  for(const x of xs)block(x,.394,0,.028,.028,d-.22,rebar);
+  const span=Math.min(w*.55,3.8);
+  for(let i=0;i<4;i++)block(mid,.36+i*.13,0,span,.115,Math.min(.8,d*.28),STEEL);
+  for(const sign of [-1,1])block(mid+sign*span*.3,.56,0,.068,.53,Math.min(.82,d*.29),AMBER);
+  return;
+ }
+ const roof=phase==='roof',height=roof?h:Math.min(3,h);
+ const fuel=id==='fuel',garage=id==='workshop'||id==='firehouse',skeleton=id==='construction';
+ const levels=garage||fuel?1:Math.min(6,Math.max(1,Math.round(height/3.5)));
+ const pitch=(height-.3)/levels,entry=lot.entryZ-lot.bounds[0][2]-d/2;
+ for(const x of xs)for(const z of zs){
+  if(fuel&&(x===xs[0]||x===xs[nx]))continue;
+  block(x,.3+levels*pitch/2,z,.24,levels*pitch,.24,slab);
+  block(x,.58,z,.31,.56,.31,0x868681);
+ }
+ for(let floor=0;floor<levels;floor++){
+  const y=.3+floor*pitch,top=y+pitch;
+  for(const x of xs)block(x,top-.24,0,.24,.18,d-.18,STEEL);
+  for(const z of zs)block(mid,top-.24,z,w-.18,.18,.24,STEEL);
+  if(!roof){
+   // The deck is laid a bay at a time on open joists.
+   for(const z of zs)block(mid,top-.075,z,w,.15,.13,AMBER);
+   for(const x of xs)block(x,top-.075,0,.13,.15,d,AMBER);
+   for(let i=0;i<nz;i++){
+    const span=(w-.28)*(i%2 ? .39 : .57);
+    block(-w+.14+span/2,top-.09,zs[i]+dz/2,span,.13,dz-.11,PINE);
+    block(mid,top-.17,zs[i]+dz/2,w-.31,.14,.12,STEEL);
+   }
+   break;
+  }
+  const membrane=floor===levels-1&&!skeleton;
+  block(mid,top-(membrane ? .12 : .08),0,w,.16,d,membrane?STEEL:slab);
+  // Leave the entrance, fire engine bays and the fuel forecourt open.
+  // Glazing and doors belong to the completed imported model.
+  if(!fuel&&!skeleton){
+   for(const z of [zs[0],zs[nz]]){
+    block(mid,y+pitch*.16,z,w-.29,pitch*.32,.16,0xd3cfc6);
+    block(mid,top-.44,z,w-.29,.26,.16,0x9ca5a5);
+    for(let i=0;i<nx;i++)block(xs[i]-dx/2,y+pitch*.5,z,.055,pitch*.65,.14,INK);
+   }
+   for(const x of [xs[0],xs[nx]])for(let j=0;j<nz;j++){
+    const z=zs[j]+dz/2;
+    if(floor===0&&x===xs[0]&&(garage||Math.abs(entry-z)<=dz/2))continue;
+    block(x,y+pitch*.155,z,.16,pitch*.31,dz-.2,MILK);
+    block(x,top-.48,z,.16,.32,dz-.2,STEEL);
+    block(x,y+pitch*.5,z,.14,pitch*.64,.055,INK);
+   }
+  }
+  for(const sign of [-1,1]){
+   block(mid,top-.18,sign*(d/2-.035),w,.28,.07,accent);
+   block(mid+sign*(w/2-.035),top-.18,0,.07,.28,d-.15,accent);
+  }
+ }
+ if(roof&&!skeleton){
+  // Membrane between coping strips, with low standing seams.
+  for(const x of xs)block(x,height-.023,0,.067,.046,d-.08,ZINC);
+  for(const sign of [-1,1])block(mid,height-.025,sign*(d/2-.078),w-.12,.05,.118,ZINC);
+ }
+ // Braced working platform inside the footprint, with guard rails.
+ const len=Math.min(3.2,w-.45),z=d/2-.32;
+ for(const sign of [-1,1]){
+  const x=mid+sign*len/2;
+  for(const v of [z,z-.52])block(x,height/2,v,.055,height,.055,ZINC);
+  for(let i=0;i<levels;i++){
+   const y=.3+i*pitch;
+   beam([x,y,z],[mid-sign*len/2,y+pitch-.26,z],.05,ZINC,box);
+  }
+ }
+ for(let i=1;i<=levels;i++){
+  const y=.3+i*pitch;
+  block(mid,y-.96,z-.26,len+.12,.09,.63,PINE);
+  for(const drop of [.22,.53])block(mid,y-drop,z,len,.048,.048,AMBER);
+ }
+}
+
 function plot(b,lot,rebuild){
  const {bounds:[[x,,z],[w,h,d]],side,entryZ,phase}=lot;
  const front=side>0?x+w:x,center=z+d/2,entry=entryZ-center;
@@ -235,7 +334,8 @@ function plot(b,lot,rebuild){
    block(x,.47,z,.083,.94,.083,WOOD);
    block(x,.92,z,.095,.16,.095,AMBER);
   }
- }else construction(b,w,h,d,entry,phase,rebuild);
+ }else if(rebuild&&lot.kind&&lot.kind!=='house')commercialShell(b,lot,w,h,d);
+ else construction(b,w,h,d,entry,phase,rebuild);
 }
 
 function planter(b,x,z,w,d){

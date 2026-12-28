@@ -6,7 +6,7 @@ import {AircraftReceivers} from './aircraft_receivers.js';
 import * as THREE from 'three';
 import layout from './free_world_layout.json';
 import {RoomModels} from './room_customization.js';
-import {VillageView} from './village.js';
+import {VillageView,setRuinVisible,villageBoundsDistance} from './village.js';
 import {PoliceStationView} from './police_station.js';
 import {FireStationView} from './fire_station.js';
 import {wetStreet} from './street_finish.js';
@@ -916,7 +916,7 @@ export class FreeWorldView{
   }
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
- syncBuildingRuins(rows,time,scars=[],fires=[]){
+ syncBuildingRuins(rows,time,scars=[],fires=[],rebuild){
   if(!Array.isArray(rows)||!Number.isFinite(time)||time<this.ruinTime)return false;
   const plots=this.buildingRuins,animate=Number.isFinite(this.ruinTime);
   this.ruinTime=time;
@@ -932,21 +932,26 @@ export class FreeWorldView{
    }
    this.syncStationRuins();
   }
-  if(animate&&rows.length===plots.size&&rows.every(r=>plots.has(r.id)))return true;
-  const next=new Set(rows.map(r=>r.id));
-  for(const [id,plot] of plots){
-   if(next.has(id))continue;
-   plot.dispose();plots.delete(id);
+  if(!animate||rows.length!==plots.size||rows.some(r=>!plots.has(r.id))){
+   const next=new Set(rows.map(r=>r.id));
+   for(const [id,plot] of plots){
+    if(next.has(id))continue;
+    plot.dispose();plots.delete(id);
+   }
+   for(const row of rows){
+    if(plots.has(row.id))continue;
+    const plot=burnedPlot(row,animate);
+    plot.bounds=row.bounds;
+    plots.set(row.id,plot);
+    this.scene.add(plot.root);
+   }
+   this.traffic.service.setBuildingRuins(plots);
+   this.traffic.medical.setBuildingRuins(plots);
+   this.syncStationRuins();
   }
-  for(const row of rows){
-   if(plots.has(row.id))continue;
-   const plot=burnedPlot(row,animate);
-   plots.set(row.id,plot);
-   this.scene.add(plot.root);
-  }
-  this.traffic.service.setBuildingRuins(plots);
-  this.traffic.medical.setBuildingRuins(plots);
-  this.syncStationRuins();
+  // Apply the crew phase after its ruin exists, including the first
+  // snapshot on rejoin. A phase change alone does not replace the plot.
+  this.village.syncRebuild?.(rebuild,plots);
   return true;
  }
  syncStationRuins(){
@@ -1442,8 +1447,7 @@ export class FreeWorldView{
   this.blastFires?.step(player);
   this.houseFires?.step(player,this.viewRange?.fogFar,this.performance?.resolution);
   if(this.buildingRuins?.size)for(const plot of this.buildingRuins.values()){
-   const p=plot.root.position;
-   plot.root.visible=Math.hypot(player.x-p.x,player.z-p.z)<(this.viewRange?.radius??125)+20;
+   setRuinVisible(plot,villageBoundsDistance(plot.bounds,player)<(this.viewRange?.radius??125)+20);
    plot.step(dt);
   }
   const prints=this.footprints;

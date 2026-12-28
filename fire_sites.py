@@ -157,7 +157,7 @@ def collapse(world, key, now):
     world.revision += 1
 
 
-def rebuild(world, key, now, player=None):
+def rebuild(world, key, now, player=None, *, by_crew=False):
     site = world.building_ruins.get(key)
     if key in world.house_fires:
         return False
@@ -175,6 +175,13 @@ def rebuild(world, key, now, player=None):
     else:
         if site['kind'] == 'blocks':
             from free_world import block_bounds
+            # No client can request a crew repair. An automatic handover
+            # restores only the original connected group, with ownership intact.
+            if by_crew:
+                player = site['parts'][0]['owner']
+                if any(world.blocks.get(p['id']) is not p or world.fire_blocks.get(p['id']) != key
+                       for p in site['parts']):
+                    return False
             if any(p['owner'] != player for p in site['parts']):
                 return False
             parts = [dict(bounds=block_bounds(p),hp=0) for p in site['parts']]
@@ -194,5 +201,6 @@ def rebuild(world, key, now, player=None):
     with closing(sqlite3.connect(world.path)) as db, db:
         db.execute('DELETE FROM building_ruins WHERE building=?',(key,))
     del world.building_ruins[key]
+    world.maintenance.clear_rebuild(key)
     world.revision += 1
     return True

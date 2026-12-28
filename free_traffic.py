@@ -351,7 +351,7 @@ def vehicle_signals(c,key,now):
                 'blueLight':bool((powered or crew) and c['blueLight']),
                 'siren':bool((powered or crew) and c['siren'])}
     if key=='ambulance' or c.get('police'):
-        powered=powered or bool(c and c.get('patrol') and c.get('patrolTarget') and c.get('npc')
+        powered=powered or bool(c and c.get('patrol') and c.get('patrolTarget') and (c.get('npc') or c.get('patrolDriverOut'))
                                 and c['hp']>0 and not c.get('towed') and c.get('fireAt') is None)
         return {'horn':horn,'blueLight':powered and c.get('blueLight',False),'siren':powered and c.get('siren',False)}
     return {'horn':horn}
@@ -2279,8 +2279,11 @@ class Traffic:
             self.separate_pedestrian(world,npc,car_index=car_index,
                 static=world.collision_solids() if hasattr(world,'collision_solids') else None)
 
-    def build_blocked(self,b,s):
-        return bool(self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s),c) for c in self.cars.values())
+    def build_blocked(self,b,s,*,allow_lift=False):
+        if self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s):
+            return True
+        return any(not c.get('towed') and not (allow_lift and c.get('serviceState')=='repairing')
+                   and intersects(c['position'],c['yaw'],(b,s),c) for c in self.cars.values())
     def safe_exit(self,world,c,player=None):
         points=[(-2.,.15),(2.,.15),(-2.2,1.5),(2.2,1.5),(0.,3.2),(0.,-3.2),(-3.2,0.),(3.2,0.)]
         if c.get('publicBus'):
@@ -2697,7 +2700,7 @@ class Traffic:
         self.sync_manual_services()
         if not self.cars:return
         for c in self.cars.values():
-            if c.get('patrol') and (not c['npc'] or c.get('towed') or c.get('owner') is not None or c['hp']<=0):
+            if c.get('patrol') and ((not c['npc'] and not c.get('patrolDriverOut')) or c.get('towed') or c.get('owner') is not None or c['hp']<=0):
                 self._patrol_drives.pop(c['id'],None)
             owner=world.players.get(c['owner'])
             if owner:c['weatherGrip']=self.adhesion

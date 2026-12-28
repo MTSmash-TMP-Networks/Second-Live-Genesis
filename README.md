@@ -16,6 +16,10 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Wiederaufbau in der ganzen Stadt** – Das Werkstattteam baut auch Krankenhaus, Polizeistation, Feuerwache, Werkstatt, Tankstelle, Geschäfte, Baustellen und abgebrannte Spielerbauten wieder auf. Ist ein Einsatzort blockiert, kann es andere Ruinen zuerst bearbeiten. Bei Spielerbauten bleiben die ursprünglichen Eigentümer erhalten.
+- **Rettungsdienst** – Ist die Klinikzufahrt zugeparkt, sucht der Krankenwagen einen anderen Halteplatz mit freiem Fußweg zum Eingang. Bei der Abholung kann das Team die Trage durch eine Tür und um Hindernisse bewegen.
+- **Streifenbesatzungen** – Bei einer Festnahme steigt die Zweierstreife aus. Eine Person geht auf den Verdächtigen zu, die zweite sichert am Wagen. Fällt eine Einsatzkraft aus, kann die andere die Festnahme und die Fahrt zur Wache übernehmen. Für einfache Geschwindigkeitskontrollen bleibt die Besatzung im Auto.
+
 - **Wiederaufbau nach Hausbränden** – Sobald der Brand vorbei und der Bauplatz frei ist, fährt das Werkstattteam mit dem Lkw vor. Es räumt den Schutt weg, legt das Fundament und baut Wände und Dach wieder auf. Die vier Bauphasen dauern zusammen rund 28 Sekunden zuzüglich Anfahrt und Wartezeiten. Die Bewohner können anschließend nach Hause zurückkehren. Das funktioniert auch bei Häusern, die NPCs gerade erst gebaut haben.
 - **Unterbrochene Arbeiten** – Solange jemand auf dem Bauplatz steht oder dort ein Fahrzeug parkt, wartet die Crew oder versucht es später erneut. Nach einem Serverneustart bleiben fertige Häuser erhalten. Bei einer unfertigen Ruine beginnt das Team wieder mit dem Aufräumen.
 
