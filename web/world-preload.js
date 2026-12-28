@@ -51,7 +51,8 @@ export function worldAssetNeeds(snapshot,{fullWorld=false,radius=WORLD_PRELOAD_L
  if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
  if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>positionDistance(a.position,spawn)<=publicRadius)||positionDistance(r.position,spawn)<=publicRadius))world.add('traffic-light');
  for(const row of [...(snapshot?.vehicles||[])].sort((a,b)=>positionDistance(a.position,spawn)-positionDistance(b.position,spawn))){
-  // The renderer builds the shuttle and municipal trucks locally. Player-driven
+  // The bus loads its own GLB over a local rig. It and the municipal trucks
+  // have no premium car entry. Player-driven
   // service vehicles already use the towTruck and ambulance entries above.
   if(row.publicBus||row.serviceMachine||row.fireEngine||row.kind==='road-truck'||row.kind==='excavator')continue;
   if(positionDistance(row.position,spawn)>publicRadius)continue;

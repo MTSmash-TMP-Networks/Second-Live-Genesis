@@ -1,5 +1,57 @@
 import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {snowSurface} from './street_finish.js';
+
+const beachFiles={
+ bed:'lounger.glb?v=38c3f339f1e7',
+ umbrella:'umbrella.glb?v=a6e0fb69f0b3'
+};
+
+// Tint alternating canvas panels, leaving the wooden shaft and base untouched.
+// The colour of each parasol still comes from its server-side fixture.
+function beachCanvas(material){
+ material.onBeforeCompile=shader=>{
+  const varying='varying vec3 beachLocal;\n';
+  shader.vertexShader=varying+shader.vertexShader.replace('#include <begin_vertex>',
+   '#include <begin_vertex>\nbeachLocal=position;');
+  shader.fragmentShader=varying+shader.fragmentShader.replace('#include <color_fragment>',`
+   #ifdef USE_COLOR
+    vec2 p=beachLocal.xz;
+    float seam=p.x*p.y*(p.x*p.x-p.y*p.y);
+    float aa=max(.00001,fwidth(seam));
+    float fabric=step(1.75,beachLocal.y)*smoothstep(.002,.005,dot(p,p));
+    diffuseColor.rgb*=mix(vec3(1.),vColor.rgb,fabric*smoothstep(-aa,aa,seam));
+   #endif
+  `);
+ };
+}
+
+function beachBatch(type,model,parts){
+ const mesh=new THREE.InstancedMesh(model.geometry,model.material,parts.length);
+ mesh.name=type==='bed'?'beach-lounger':'beach-umbrella';
+ const matrix=new THREE.Matrix4(),color=new THREE.Color();
+ parts.forEach(({bounds:[[x,y,z],[w,h,d]],side,color:tint},i)=>{
+  // Both GLBs are authored in metres, with Y=0 at the measured sand level.
+  // The head end faces -X. Keep the centre and heading of the bed pose.
+  const dir=side===-1?-1:1;
+  if(type==='bed')matrix.makeScale(dir*w/2.15,h/.84,dir*d/.86);
+  else{
+   matrix.makeScale(1,h/2.38,1);
+   mesh.setColorAt(i,color.setHex(tint?0xff6845:0x26accb));
+  }
+  mesh.setMatrixAt(i,matrix.setPosition(x+w/2,y,z+d/2));
+ });
+ mesh.computeBoundingSphere();mesh.receiveShadow=mesh.castShadow=true;
+ return mesh;
+}
+
+function releaseBeach(model){
+ if(!model)return;
+ model.geometry.dispose();
+ model.material.map?.dispose();
+ model.material.map?.image?.close?.();
+ model.material.dispose();
+}
 
 // Each park uses at most nine immutable instanced batches, regardless of the
 // number of slats or flowers. The same authoritative boxes drive collisions.
@@ -16,7 +68,7 @@ export class PublicParks {
    if(!['flower','sign'].includes(name))snowSurface(mat,snowCover,name==='foliage'?'leaf':undefined);
    this.materials[name]=mat;
   }
-  this.signs=[];
+  this.signs=[];this.snowCover=snowCover;this.beachModels=new Map();this.beachReady=Promise.resolve();
  }
  set(rows){
   const key=JSON.stringify(rows);
@@ -25,10 +77,49 @@ export class PublicParks {
   for(const mesh of this.signs){mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
   this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();});
   this.signs=[];this.root.clear();
-  for(const row of rows)this.build(row);
+  if(!rows.some(row=>row.kind==='beach')){
+   for(const asset of this.beachModels.values())asset.ready.then(releaseBeach);
+   this.beachModels.clear();
+  }
+  const pending=[];
+  for(const row of rows){
+   const group=new THREE.Group();group.name=row.label;this.root.add(group);
+   if(row.kind==='beach'&&typeof window!=='undefined'){
+    for(const type of Object.keys(beachFiles)){
+     const parts=row.colliders.filter(part=>part.type===type);
+     if(parts.length)pending.push(this.beach(group,type,parts));
+    }
+    this.build(group,{...row,colliders:row.colliders.filter(part=>!beachFiles[part.type])});
+   }else this.build(group,row);
+  }
+  this.beachReady=Promise.all(pending);
  }
- build(row){
-  const group=new THREE.Group();group.name=row.label;this.root.add(group);
+ async beach(group,type,parts){
+  let asset=this.beachModels.get(type);
+  if(!asset){
+   asset={};this.beachModels.set(type,asset);
+   asset.ready=new GLTFLoader().loadAsync('/assets/polyhaven/beach/'+beachFiles[type]).then(({scene})=>{
+    const model=scene.children[0];
+    if(!model?.isMesh||!model.material?.map)throw Error('Invalid beach model');
+    if(type==='umbrella')beachCanvas(model.material);
+    snowSurface(model.material,this.snowCover);
+    asset.model=model;
+    return model;
+   }).catch(error=>console.warn('Optional beach model',type,error));
+  }
+  // Render the lightweight fixtures immediately, even on offline or older
+  // installations. A late response can only replace its own current batch.
+  if(!asset.model){
+   const start=group.children.length;
+   this.build(group,{paths:[],colliders:parts});
+   const temporary=group.children.slice(start);
+   await asset.ready;
+   if(group.parent!==this.root||!asset.model)return;
+   for(const mesh of temporary){group.remove(mesh);mesh.dispose();}
+  }
+  group.add(beachBatch(type,asset.model,parts));
+ }
+ build(group,row){
   const items=new Map(),add=(mat,x,y,z,w,h,d)=>{if(!items.has(mat))items.set(mat,[]);items.get(mat).push([x,y,z,w,h,d]);};
   const surface=(bounds,mat,y)=>{
    const [[x,,z],[w,,d]]=bounds;add(mat,x+w/2,y,z+d/2,w,.025,d);

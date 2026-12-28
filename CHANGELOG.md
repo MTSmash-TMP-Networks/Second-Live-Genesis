@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Line 1 now runs a short yellow school bus with moving wheels, a folding entrance and a window seat. Sonnenstrand uses cushioned wooden loungers and striped parasols. All three models ship with the game and can load after world entry.
+
 - World Life Phase 4: a drivable public shuttle loop with collision-validated stop bays, passenger boarding and next-stop notices; two 24×18 m parks and a dry shoreline leisure site with usable loungers, umbrellas and six bounded, weather-aware local visitors. Fixed shared mesh batches, existing NPC poses and traffic simulation; reserve new public areas without changing the saved terrain.
 
 - World Life Phase 3: collision-checked public parks with walkable paths, flower beds, signs and shared seats; existing residents make staggered leisure visits, meet familiar neighbours and visit the café during selected leisure periods. Park batches reuse the daylight, shadow and snow systems; no extra NPCs or traffic lanes. Protect player buildings, commuter bays and future town plots.
