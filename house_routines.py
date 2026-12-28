@@ -1,4 +1,4 @@
-"""One resident per furnished house. Movement, props and seats use the shared world."""
+"""Civilian daily schedules and furnished-home routines in the shared world."""
 import math
 from house_routes import house_routes, nearby_doors
 from village_maintenance import pedestrian_step
@@ -19,12 +19,12 @@ def timetable(hours, index):
     return None
 
 
-def residents(world):
+def residents(world, assignments=None):
     """Prepare immutable waypoint lists at load time, never in the driving loop."""
     village = world.village
     homes = {}
     for npc in village.npcs:
-        building = village.structure.rows.get(npc.get('visit_building'))
+        building = village.structure.rows.get(assignments.get(npc['slot']) if assignments is not None else npc.get('visit_building'))
         if not building or building['kind'] != 'house' or npc.get('staffRole'):
             continue
         paths = house_routes(village, building)
@@ -146,7 +146,7 @@ class Resident:
         village = world.village
         # The last few centimetres matter at narrow landings. Do not cut
         # a corner when walking around the bed or onto the highest tread.
-        if math.hypot(p[0]-q[0],p[2]-q[2]) <= .035 and abs(p[1]-q[1]) <= .15:
+        if math.hypot(p[0]-q[0],p[2]-q[2]) <= (.80 if q == self.lane else .035) and abs(p[1]-q[1]) <= .15:
             self.pending.pop(0)
             if forward:
                 self.path.append(q)
@@ -165,7 +165,7 @@ class Resident:
         # the measured corridor and stair sequence even if a player blocks it.
         if self.path:
             npc['navRetry'] = now + .5
-        if pedestrian_step(world, npc, q, dt, now, village.walking_pace(npc), avoid_npcs=True):
+        if daily_walk(world,npc,q,dt,now):
             self.blocked = 0.
         else:
             if not self.blocked:
@@ -184,7 +184,8 @@ class Resident:
         kitchen = self.available('kitchen')
         if kind == 'sleep':
             choices = self.available('bed')
-            choices.sort(key=lambda k: any((p.get('seat') or {}).get('id') == k for p in self.world.players.values()))
+            choices.sort(key=lambda k: any((p.get('seat') or {}).get('id') == k
+                                           for p in (*self.world.players.values(), *self.world.village.npcs)))
             dest = choices + sofa
             self.alternatives = dest[1:]
         elif kind in ('breakfast','lunch','dinner'):
@@ -222,7 +223,7 @@ class Resident:
                 elif kind == 'chair':
                     self.state, self.until = 'eating', now + 9. + self.index
                 else:
-                    self.state, self.until = 'relaxing', now + 21. + 5.*self.index
+                    self.state, self.until = 'relaxing', math.inf if self.job[0]=='sleep' else now + 21. + 5.*self.index
                     tv = self.fixture('media')
                     if tv and self.job[0] != 'sleep' and (self.job[0]=='evening' or self.visits % 3 != 2):
                         if tv not in self.world.house_actions and self.use(npc, tv, now):
@@ -242,7 +243,7 @@ class Resident:
             return
         if self.job[0]=='sleep' and self.alternatives:
             self.go(npc, self.alternatives.pop(0), now)
-        elif kind=='chair' and self.meal[0] in self.paths:
+        elif kind=='chair' and self.meal and self.meal[0] in self.paths:
             self.go(npc, self.meal[0], now)
         else:
             self.retry = now + 12.
@@ -263,7 +264,7 @@ class Resident:
             self.go(npc, None, now, .9 if lying else .6)
         npc['activity'] = None
 
-    def step(self, npc, now, dt, hours, near, showers):
+    def step(self, npc, now, dt, hours, near, showers, *, planned=False, due=None):
         if not self.building['hp']:
             if self.state:
                 self.interrupt(npc, now)
@@ -280,7 +281,13 @@ class Resident:
                 self.go(npc, None, now)
             self.walk(npc, now, dt)
             return True
-        due = timetable(hours, self.index)
+        if not planned:
+            due = timetable(hours, self.index)
+        elif self.state == 'walk' and self.destination and self.job != due:
+            # Finish returning through the measured corridor before a commute.
+            self.go(npc, None, now)
+            if self.path:
+                self.pending.insert(0, (self.path[-1], None))
         if self.state is None:
             if now < self.retry or not near and not (due and due[0]=='sleep'):
                 return False
@@ -288,6 +295,8 @@ class Resident:
                 if due == self.last:
                     return False
             else:
+                if planned:
+                    return False
                 npc['visit_elapsed'] += dt * (1. + 1.5 * showers)
                 if npc['visit_elapsed'] < npc['visit_after']:
                     return False
@@ -306,7 +315,8 @@ class Resident:
             tv_on = self.fixture('media') in self.world.house_actions
             self.state = npc['activity'] = 'watchingTV' if tv_on else 'relaxing'
             if (npc.get('seat') and self.part(self.destination) and now < self.until
-                    and (not due or due == self.job) and (self.job[0]!='evening' or due == self.job)):
+                    and (due == self.job if planned else not due or due == self.job)
+                    and (self.job[0]!='evening' or due == self.job)):
                 return True
         else:
             place, start = self.meal
@@ -330,4 +340,383 @@ class Resident:
                 if self.world.house_actions.get(place) is dish and (self.destination==place or npc.get('seat')):
                     self.use(npc, place, now)
         self.finish(npc, now, due)
+        return True
+
+
+# Stable households reuse the existing seven pedestrians. Service employees,
+# emergency responders, construction crews and displaced drivers keep their
+# specialised behaviour and are not recruited into the civilian timetable.
+HOUSEHOLDS = {
+    -100: ('building-0-0', 'building-0-1', 'stock'),
+    -101: ('building-1-0', 'building-1-1', 'cafe'),
+    -102: ('building-0-2', 'building-0-1', 'frontage'),
+    -103: ('building-1-2', 'building-1-1', 'frontage'),
+    -104: ('building-0-2', 'building-0-1', 'frontage'),
+    -105: ('building-1-0', 'building-1-1', 'frontage'),
+    -108: ('building-0-0', 'building-0-1', 'frontage'),
+}
+HOUSEHOLD_INDEX = {slot:i for i,slot in enumerate(HOUSEHOLDS)}
+HOME_ACTIVITIES = frozenset(('sleep', 'breakfast', 'dinner', 'evening'))
+
+
+def daily_routine(hours, index, showers=0.):
+    """Stable, staggered local-time agenda; day identity survives midnight.
+
+    Work takes place in two shifts, with a lunch break. Errands and leisure
+    use the existing shopping and social animations. Rain/snow suppress
+    outdoor leisure, not necessary travel or essential services.
+    """
+    shift = (0., .45, .90, .22, .72, 1.10, .58)[index % 7]
+    day, hour = divmod(hours - shift, 24.)
+    if hour < 6. or hour >= 22.:
+        return 'sleep', int(day - (hour < 6.)), 0
+    for end, kind, period in (
+        (7.5, 'breakfast', 0), (11.5, 'work', 0),
+        (13., 'lunch', 0), (16.5, 'work', 1),
+        (18., 'shopping', 0), (19.5, 'leisure', 0),
+        (20.5, 'dinner', 0), (22., 'evening', 0),
+    ):
+        if hour < end:
+            if kind == 'leisure' and showers >= .45:
+                kind = 'evening'
+            return kind, int(day), period
+    raise AssertionError('Invalid day schedule')
+
+
+def daily_walk(world,npc,goal,dt,now):
+    village=world.village
+    p=npc['position']
+    life=getattr(village,'life',None)
+    budget=life.nav_budget(npc) if life else 36
+    if life and npc.get('homeRoutine') and life.village.sheltered(p):
+        # Measured interior corridors are reversible. Keep an existing
+        # resident route intact rather than launching A* around a housemate.
+        budget=0
+        npc.pop('navPlan',None)
+    lane=min((-69.57,-60.43),key=lambda x:abs(p[0]-x))
+    dz=goal[2]-p[2]
+    # Walk on the right-hand half of the same sidewalk during long
+    # longitudinal trips. Bring people back to the exact entrance only
+    # at arrival, so opposite-direction commuters do not deadlock.
+    if abs(p[0]-lane)<2.2 and abs(goal[0]-lane)<2.2 and abs(dz)>1.15:
+        track=lane+math.copysign(.58,dz)
+        if abs(p[0]-track)>.17:
+            x,z=track,p[2]+math.copysign(min(.75,abs(dz)-.65),dz)
+        else:
+            x,z=track,goal[2]-math.copysign(.65,dz)
+        q=(x,village.walk_height(x,z,p[1]),z)
+        return pedestrian_step(world,npc,q,dt,now,village.walking_pace(npc),avoid_npcs=True,
+                               search_budget=budget)
+    return pedestrian_step(world,npc,goal,dt,now,village.walking_pace(npc),avoid_npcs=True,
+                           search_budget=budget)
+
+
+class DailyJourney:
+    """One bounded waypoint sequence, no teleport and no unbounded searches."""
+    def __init__(self):
+        self.agenda = None
+        self.done = None
+        self.route = ()
+        self.index = 0
+        self.outbound = True
+        self.hold = None
+        self.actions = {}
+        self.building = None
+        self.until = 0.
+        self.wait_at = -1
+        self.loop = False
+        self.indoor = False
+        self.cancelled = False
+        self.retry = 0.
+        self.decision_at = -math.inf
+        self.life = None
+        self.recheck = False
+
+    def clear(self, npc):
+        self.route = ()
+        self.index = 0
+        self.hold = self.building = None
+        self.actions = {}
+        self.outbound = True
+        self.until = 0.
+        self.wait_at = -1
+        self.loop = False
+        self.indoor = False
+        self.cancelled = False
+        npc.update(visit_index=-1, visit_wait=0., activity=None)
+        npc.pop('navPlan', None)
+        npc.update(navBlocked=0., navFailures=0.)
+
+    def leave(self, npc):
+        if not self.route or not self.outbound or self.cancelled:
+            return
+        if self.loop:
+            self.clear(npc)
+            return
+        if self.hold is None and self.actions and self.index>max(self.actions):
+            # Already on the exit part of a round trip: keep walking out.
+            self.cancelled = True
+            return
+        # The current segment may have been interrupted halfway. Retrace
+        # the last reached waypoint; only then retreat to the entrance.
+        self.index = max(0, self.index - 1)
+        self.outbound = False
+        self.wait_at = -1
+        self.until = 0.
+        npc.pop('navPlan', None)
+        npc.update(navBlocked=0., navFailures=0., activity=None)
+
+
+class WorldLife:
+    """Civilian schedules on the existing authoritative simulation clock.
+
+    Expensive geometry work is done once during world preparation. Decisions
+    are sampled once per second per actor; only nearby actors invoke the
+    normal 20 Hz pedestrian solver. No new actor, thread, database or asset.
+    """
+    RADIUS = 65.
+    def __init__(self, world):
+        self.world = world
+        self.village = world.village
+        self.journeys = {n['slot']: DailyJourney() for n in self.village.npcs
+                         if n['slot'] in HOUSEHOLDS}
+        self.actors = {n['slot']:n for n in self.village.npcs if n['slot'] in self.journeys}
+        self.slots = tuple(self.journeys)
+        self.nav_turn = -1
+        self.homes = {slot: HOUSEHOLDS[slot][0] for slot in self.journeys}
+        self.routes = {}
+        self.workposts = {}
+        for key in dict.fromkeys(k for slot in self.journeys for k in HOUSEHOLDS[slot][:2]):
+            b = self.village.structure.rows.get(key)
+            if not b:
+                continue
+            lane = -69.57 if b['door']['side']==1 else -60.43
+            probe = {'home':[lane,0.,b['door']['z']], 'visit_building':key, 'visit_index':-1, 'dailyRouteProbe':True}
+            _, path = self.village.visit_route(probe)
+            if path:
+                self.routes[key] = (tuple(tuple(q) for q in path), dict(probe['visitActions']))
+        for slot in self.journeys:
+            key = HOUSEHOLDS[slot][1]
+            b = self.village.structure.rows.get(key)
+            if not b:
+                continue
+            door = b['door']
+            lane = -69.57 if door['side']==1 else -60.43
+            # Distributed posts near shop frontage, out of the doorway and
+            # outside the traffic lane. Live movement still checks obstacles.
+            offsets = { -102: -3.2, -103: -3.2, -104: 3.2, -105: 3.2, -108: 5.3 }
+            z = door['z'] + offsets.get(slot, 1.4)
+            x = lane - door['side']*1.65
+            dz = .85 if offsets.get(slot, 0.) < 0 else -.85
+            for px in (x,lane-door['side']*1.25,lane-door['side']*.65):
+                points=tuple((px,self.village.walk_height(px,qz),qz) for qz in (z,z+dz))
+                if all(not world.blocked(q) for q in points):
+                    self.workposts[slot]=points
+                    break
+
+    def begin_step(self):
+        if self.slots:
+            self.nav_turn = (self.nav_turn+1)%len(self.slots)
+
+    def nav_budget(self, npc):
+        # Walking still runs at 20 Hz; only route search work is rotated.
+        # With seven civilians there is at most one eight-node expansion
+        # batch (or one worker poll) in a world tick.
+        return 8 if self.slots and self.slots[self.nav_turn]==npc['slot'] else 0
+
+    def manages(self, npc):
+        return npc['slot'] in self.journeys
+
+    def can_social(self, npc):
+        j = self.journeys.get(npc['slot'])
+        return (j is None or j.agenda is None or j.agenda[0]=='leisure') and not npc.get('homeRoutine') and not npc.get('seat')
+
+    def usable(self, key):
+        b = self.village.structure.rows.get(key)
+        return bool(b and b['hp'] and key not in self.world.house_fires and b['door'].get('usable',True))
+
+    def pause(self, npc, now):
+        j = self.journeys.get(npc['slot'])
+        if j:
+            j.recheck = True
+            j.retry = now + 2.
+            j.leave(npc)
+
+    def decision(self, npc, j, now, hours, showers):
+        # Even the off-screen actors age with the same shared clock. A
+        # discontinuity (sleep vote / restart) takes effect within one second.
+        slot = npc['slot']
+        if j.life != npc['life']:
+            j.clear(npc)
+            j.life = npc['life']
+            j.agenda = j.done = None
+            j.decision_at = -math.inf
+        if j.recheck or now >= j.decision_at:
+            agenda = daily_routine(hours, HOUSEHOLD_INDEX[slot], showers)
+            j.decision_at = now + .85 + (abs(slot)%5)*.045
+            if agenda != j.agenda or j.recheck:
+                j.leave(npc)
+                j.agenda = agenda
+                j.done = None
+            j.recheck = False
+        npc['dailyRoutine'] = j.agenda[0]
+        return j.agenda
+
+    def shop_busy(self, key, slot):
+        # The original entrances and register lanes are narrow. Only one
+        # scheduled customer/helper is inside at once. The existing cashier
+        # and barista are independent and are never displaced.
+        return any(other != slot and visit.indoor and visit.building==key
+                   and visit.route and self.actors[other]['hp']>0
+                   and not self.actors[other].get('medicalState')
+                   for other,visit in self.journeys.items())
+
+    def start(self, npc, j, agenda, now):
+        slot = npc['slot']
+        home, workplace, role = HOUSEHOLDS[slot]
+        kind = agenda[0]
+        key = home if kind in HOME_ACTIVITIES else workplace
+        npc['dailyPlace'] = key
+        if not self.usable(key):
+            j.retry = now + 8.
+            return
+        route, actions = self.routes.get(key, ((), {}))
+        # One indoor helper per shop. Other shifts use separate frontage
+        # posts, not the cashier station or the NPC customer queue.
+        busy = key==workplace and self.shop_busy(key,slot)
+        if kind in ('shopping','lunch') and busy:
+            j.retry = now+1.5+(abs(slot)%7)*.15
+            return
+        if kind == 'work' and (role == 'frontage' or not route or busy):
+            points = self.workposts.get(slot)
+            if points:
+                j.route = points
+                j.loop = True
+                j.actions = {0: ('visit', None), 1: ('visit', None)}
+        elif kind in ('shopping', 'lunch'):
+            j.route = route
+            j.actions = actions
+            j.indoor = bool(route)
+        elif kind == 'work' or kind in HOME_ACTIVITIES:
+            if route:
+                stop = min(actions) if actions else 3
+                j.route = route[:stop+1]
+                j.indoor = True
+                j.hold = stop
+                j.actions = {stop: ('browse' if role=='stock' and kind=='work' else
+                                     'cafe' if role=='cafe' and kind=='work' else 'visit',
+                                     actions.get(stop,(None,None))[1])}
+        else: # leisure: wander between safe sidewalk destinations, then talk
+            lane = npc['home'][0]
+            z = npc['home'][2] + (3.4 if (slot+agenda[1])%2 else -3.4)
+            j.route = tuple((lane,self.village.walk_height(lane,qz),qz) for qz in (z,npc['home'][2]))
+            j.loop = True
+            j.actions = {}
+            key = None
+            npc['dailyPlace'] = 'sidewalk'
+        if not j.route:
+            j.retry = now + 8.
+            return
+        j.index = 0
+        j.outbound = True
+        j.building = key
+        j.wait_at = -1
+        j.until = 0.
+        npc.update(visit_building=key or home, visit_index=0, navBlocked=0., navFailures=0.)
+        npc.pop('navPlan', None)
+
+    def walk(self, npc, j, now, dt):
+        q = j.route[j.index]
+        p = npc['position']
+        at_lane = j.indoor and (j.index==0 or j.hold is None and j.index==len(j.route)-1)
+        if math.hypot(q[0]-p[0], q[2]-p[2]) <= (.80 if at_lane else .055 if j.hold==j.index else .036 if j.indoor else .055) and abs(q[1]-p[1]) < .30:
+            action = j.actions.get(j.index) if j.outbound and not j.cancelled else None
+            if j.loop:
+                if j.wait_at != j.index:
+                    j.wait_at = j.index
+                    j.until = now+16.+abs(npc['slot'])%11
+                if action:
+                    npc['activity'] = action[0]
+                else:
+                    npc['visit_index'] = -1
+                if now >= j.until:
+                    j.index = (j.index+1)%len(j.route)
+                    j.wait_at = -1
+                    npc['visit_index'] = j.index
+                return
+            if action:
+                activity, face = action
+                if face:
+                    npc['yaw'] = math.atan2(p[0]-face[0], p[2]-face[1])
+                npc['activity'] = activity
+                if activity=='purchase':
+                    npc['dialogue'] = 'Das ist alles, danke!'
+                if j.hold == j.index:
+                    return
+                if j.wait_at != j.index:
+                    j.wait_at = j.index
+                    j.until = now+(4.5 if activity=='purchase' else 9.)
+                if now < j.until:
+                    return
+            if j.outbound and j.hold == j.index:
+                return
+            nxt = j.index + (1 if j.outbound else -1)
+            if not 0 <= nxt < len(j.route):
+                if j.outbound and not j.cancelled:
+                    j.done = j.agenda
+                j.clear(npc)
+                return
+            j.index = nxt
+            npc['visit_index'] = nxt
+            return
+        # Auto-opening is part of pedestrian_step's live door solver. The
+        # existing movement cap and collision checks also apply to commutes.
+        if now < j.retry:
+            return
+        daily_walk(self.world,npc,q,dt,now)
+        if npc.get('navFailures',0)>=2 and not npc.get('navPlan'):
+            # Stale/blocked destinations are never permission to teleport.
+            # Retreat if possible, otherwise wait and retry a bounded search.
+            if j.outbound and j.index>0:
+                j.leave(npc)
+            npc.update(navFailures=0,navBlocked=0.,navRetry=now+3.)
+            j.retry = now + 3.
+
+    def step(self, npc, now, dt, hours, players, showers):
+        j = self.journeys[npc['slot']]
+        agenda = self.decision(npc,j,now,hours,showers)
+        home, workplace, _ = HOUSEHOLDS[npc['slot']]
+        resident = self.village.residents.get(npc['slot'])
+        p = npc['position']
+        # A player approaching the village wakes the existing pedestrians;
+        # nobody is moved in the background or respawned at a new position.
+        near = any((p[0]-r['position'][0])**2+(p[2]-r['position'][2])**2 < self.RADIUS**2
+                   for r in players.values())
+        if not near:
+            return True
+        due = agenda[:2] if agenda[0] in HOME_ACTIVITIES else None
+        if resident and resident.state:
+            npc['dailyPlace'] = home
+            if resident.step(npc,now,dt,hours,near,showers,planned=True,due=due):
+                return True
+        if j.route:
+            if j.building and not self.usable(j.building):
+                b = self.village.structure.rows.get(j.building)
+                if not b or not all(b['bounds'][0][i]-.25<=p[i]<=b['bounds'][0][i]+b['bounds'][1][i]+.25 for i in (0,2)):
+                    j.clear(npc)
+                    j.retry = now+8.
+                    return True
+                j.leave(npc)
+            self.walk(npc,j,now,dt)
+            return True
+        if resident and due and self.usable(home):
+            npc.update(visit_building=home,dailyPlace=home)
+            if resident.step(npc,now,dt,hours,near,showers,planned=True,due=due):
+                return True
+            # A completed meal or failed/occupied bed waits at the house
+            # instead of immediately starting a competing shopping trip.
+            return True
+        if j.done == agenda or now < j.retry:
+            return True
+        self.start(npc,j,agenda,now)
         return True
