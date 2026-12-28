@@ -259,6 +259,15 @@ def repair_metadata(part, station, profile, preferred=None):
     floor=part.get('repairStorey')
     if floor is None:
         floor=min(range(len(levels)),key=lambda i:abs(levels[i]-reference))
+    # The entrance canopy extends beyond the first-floor walking surface.
+    # Use the forecourt if even the nearest edge is beyond repair reach.
+    # Keep the original damage cell, storey and collision geometry intact.
+    if floor==1 and part.get('nativeShell') and layout.get('bounds'):
+        start,size=layout['bounds']
+        if b[2]>origin[2]+start[2]+size[2]+1.45:
+            part.update(repairFloor=0,floorHeight=round(origin[1]+levels[0],5))
+            part.pop('repairRoute',None)
+            return
     eligible=[key for key,path in routes.items()
         if path and abs(path[-1][1]-levels[floor])<.25]
     if not eligible:

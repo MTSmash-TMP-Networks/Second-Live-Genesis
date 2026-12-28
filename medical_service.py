@@ -552,6 +552,26 @@ class MedicalService:
     def reserved(self,b,s):
         return bool(self.station and overlap_box(b,s,*self.station['bounds']))
 
+    def entry_reason(self):
+        """One decision for the interaction prompt and the authoritative request."""
+        if getattr(self,'manualCar',None):return 'Krankenwagen bereits besetzt'
+        if self.hp<=0:return 'Krankenwagen zuerst reparieren'
+        if self.phase=='loading':return 'Patient wird eingeladen'
+        if self.phase=='treating':return 'Patient wird an die Klinik übergeben'
+        if abs(self.speed)>=.5 or self.bodyState.get('airborne'):return 'Warte, bis der Krankenwagen steht'
+        if self.phase not in ('idle','pickup','transport'):return 'Krankenwagen im Einsatz'
+        return ''
+
+    def pause_dispatch(self):
+        # Called only after reach, line of access and ownership checks. A
+        # casualty still on scene stays in the queue. An onboard patient
+        # stays with this vehicle, including across a driver's disconnect.
+        if self.phase=='pickup':
+            self.patient=None;self.phase='idle'
+        self.search=None;self.path=[];self.blocked_for=0.
+        self.pickup_entry=None;self.transfer_path=None;self.transfer_search=None
+        self.detours=0;self.backing=0.;self.retry=0.
+
     def snapshot(self,signal_time=None):
         from free_traffic import vehicle_signals
         from vehicle_dynamics import snapshot_body
@@ -559,7 +579,9 @@ class MedicalService:
         if not self.station:return None
         if signal_time is None:signal_time=self.world.clock()
         rescue=self.rescue_pose(self.world.clock())
+        unavailable=self.entry_reason()
         return {'id':'ambulance',**service_health(self,self.world.clock()),'position':self.position[:],'yaw':self.yaw,
+                'canEnter':not unavailable,'entryReason':unavailable,
                 **vehicle_signals(getattr(self,'manualCar',None),'ambulance',signal_time),
                 'speed':self.speed,**({k:self.manualCar.get(k,0) for k in ('rpm','gear','steer','brake','pitch','roll','slip','engineLoad','shiftSeq','shiftLeft')} if getattr(self,'manualCar',None) else {}),
                 'driverSlot':self.manualCar.get('seatSlot') if getattr(self,'manualCar',None) else None,
@@ -697,10 +719,18 @@ class MedicalService:
         # The same identity is treated on that floor, using the verified routes
         # and live collision/occupancy checks before it can stand up again.
         if closed_for_fire(self.world,'hospital'):return
+        ready=None
         for npc in self.world.village.npcs:
-            if npc.get('medicalState')!='onsite' or now<npc.get('medicalRetry',0.):continue
+            state=npc.get('medicalState')
+            if state not in ('onsite','treating') or npc is self.patient or now<npc.get('medicalRetry',0.):continue
             npc['medicalRetry']=now+.5
-            if not station_ready(self.station,'hospital'):continue
+            if ready is None:ready=station_ready(self.station,'hospital')
+            if not ready:continue
+            if state=='treating':
+                # Already handed over. Retry the normal ward/exit checks
+                # independently of the van, even while a player drives it.
+                self.discharge(npc,now)
+                continue
             p=npc['position'];role=npc.get('hospitalRole');candidates=[];patrol=None
             if role:
                 patrol=npc['hospitalRoute']
@@ -807,6 +837,10 @@ class MedicalService:
         grid=RecoveryGrid(self.world,parts,width=.55,length=.55,height=1.6)
         return grid.segment(p,dest)
 
+    @staticmethod
+    def side_exits(p):
+        return [[p[0]+a,0.,p[2]+b] for a,b in ((1,0),(-1,0),(0,1),(0,-1),(2,0),(-2,0))]
+
     def plan(self,now,*,detour=False,alternate=False):
         if not detour:self.detours=0;self.backing=0.
         self.search=None;self.path=[];self.speed=0.;self.blocked_for=0.
@@ -851,8 +885,19 @@ class MedicalService:
                     x,_,_,z=self.crossing
                     entrance=[x,self.world.terrain.height(x,z),z]
                 foot=RecoveryGrid(self.world,parts,.55,.55,1.6,extra=parked)
-                goals=[n for n in grid.nodes(dest,3) if 3.1<math.dist(grid.point(n),dest)<=8.5
+                nearby=grid.nodes(dest,3)
+                goals=[n for n in nearby if 3.1<math.dist(grid.point(n),dest)<=8.5
                        and (not entrance or foot.segment(grid.point(n),entrance))]
+                if not goals and entrance and not self.interior:
+                    # The small clinic can discharge beside its normal exit.
+                    # Check those points and the outer edge of the same
+                    # three-cell grid. Never bypass a measured ward route.
+                    bays=[n for n in nearby if 3.1<math.dist(grid.point(n),dest)<=9.5]
+                    for q in [entrance[:]]+self.side_exits(entrance):
+                        q[1]=self.world.village.walk_height(q[0],q[2])
+                        if not foot.clear(q,0.) or self.world.blocked(q):continue
+                        goals=[n for n in bays if foot.segment(grid.point(n),q)]
+                        if goals:break
         self.search=grid.plan(self.position,goals)
         self.reason='planning';self.plan_at=now
 
@@ -983,7 +1028,7 @@ class MedicalService:
                 if not world.blocked(q) and not any(r.get('hp',100)>0 and math.dist(q,r['position'])<.8 for r in [*world.players.values(),*world.village.npcs]):
                     p=q;wing_path=path[:index+1][::-1];break
             if not wing_path:return False
-        candidates=[p] if wing_path else [p]+[[p[0]+a,0.,p[2]+b] for a,b in ((1,0),(-1,0),(0,1),(0,-1),(2,0),(-2,0))]
+        candidates=[p] if wing_path else [p]+self.side_exits(p)
         for q in candidates:
             q[1]=world.village.walk_height(q[0],q[2],q[1] if wing_path else None)
             if world.blocked(q) or any(r.get('hp',100)>0 and not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.8 for r in [*world.players.values(),*world.village.npcs]):
@@ -1192,6 +1237,15 @@ class MedicalService:
         self.treat_onsite(now)
         self.plan_walks(now)
         if getattr(self,'manualCar',None):return
+        # A driver can disconnect over a bump. Without a driver or route
+        # nothing else advances the suspension, leaving the cab locked in air.
+        body=getattr(self,'bodyState',None)
+        if body and not self.speed and (body.get('airborne') or abs(body.get('verticalSpeed',0.))>.02):
+            from vehicle_dynamics import suspension_step
+            car={**self.collision_shape,**body,'yaw':self.yaw}
+            x,_,z=self.position
+            self.position,self.bodyState=suspension_step(car,self.world.terrain,self.position,x,z,self.yaw,dt)
+            if self.bodyState.get('airborne'):return
         if self.hp<=0:
             self.speed=0.;self.reason='service-vehicle-disabled'
             return
@@ -1267,8 +1321,9 @@ class MedicalService:
             self.load_from=None;self.load_to=None;self.load_duration=None
             self.retry=now;self.plan(now);return
         if self.phase=='treating' and now>=self.until:
-            if closed_for_fire(self.world,'hospital') or not station_ready(self.station,'hospital'):
-                self.reason='hospital-damaged';return
-            if not self.discharge(self.patient,now):
-                self.reason='exit-blocked';return
+            # The handover is complete. A damaged clinic or an occupied
+            # exit delays discharge, not the next call or access to the cab.
+            if (closed_for_fire(self.world,'hospital') or not station_ready(self.station,'hospital')
+                    or not self.discharge(self.patient,now)):
+                self.patient['medicalRetry']=now+.5
             self.patient=None;self.phase='idle';self.reason='idle';self.speed=0.

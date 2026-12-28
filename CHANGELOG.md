@@ -2,6 +2,9 @@
 
 ## 0.16.23
 
+- Allow keyboard and touch entry into a stopped ambulance on pickup and return trips. Preserve queued calls and onboard patients across manual driving and disconnects. Show the reason when entry is unavailable and route repairs to the service vehicle.
+- Release the ambulance after handover even if the clinic has to delay discharge. Check additional safe drop-off points when both the small clinic bay and its exit are blocked. Allow the crew to repair the upper ward and projecting entrance canopy from accessible positions.
+
 - Extend the four-stage NPC rebuild to all fire-damaged ruins, including hospitals, police and fire stations, shops, construction sites and player structures. Crews retry blocked approaches and preserve ownership.
 - Let ambulances use alternate drop-off bays with a clear path to the clinic. Stretcher pickups can go through doors and around obstacles.
 - Deploy both patrol officers for arrests. The remaining officer can take over pursuit, arrest and transport if a partner goes down. Keep the two original crew identities through treatment and return.

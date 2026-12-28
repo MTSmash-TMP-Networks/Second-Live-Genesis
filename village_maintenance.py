@@ -1861,7 +1861,10 @@ class RepairCrew:
         elif target['source'] in ('street','construction'):
             part.update(furniture=True,floorHeight=part['bounds'][0][1])
         elif target['source']=='service':
-            part['furniture']=not (part.get('nativeShell') or part.get('hospitalStructure'))
+            # The compact clinic's upper ward is a facade above a solid
+            # ceiling. Only furniture needs line of sight to its centre.
+            part['furniture']=not (part.get('nativeShell') or part.get('hospitalStructure')
+                                   or part.get('id')=='hospital:upper-ward')
         return part
 
     @staticmethod
