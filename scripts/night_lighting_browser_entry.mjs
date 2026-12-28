@@ -4,9 +4,9 @@ import {VillageRoads} from '../web/engine/village_landscape.js';
 import {PublicParks} from '../web/engine/public_parks.js';
 import {AircraftReceivers} from '../web/engine/aircraft_receivers.js';
 import {windowRoom,windowLightLevel} from '../web/engine/village.js';
-import {publicShuttleModel,importedVehicleSatisfied} from '../web/engine/free_traffic.js';
+import {publicShuttleModel,taxiPassengerSeat,importedVehicleSatisfied} from '../web/engine/free_traffic.js';
 import {foregroundAvatarStatus} from '../web/engine/free_world.js';
-export function run(){
+export async function run(offline=false){
  const assert=(ok,message)=>{if(!ok)throw Error(message);};
  const root=new THREE.Group(),scene=new THREE.Scene();scene.add(root);
  const ground=new THREE.Mesh(new THREE.PlaneGeometry(30,30),new THREE.MeshBasicMaterial({color:0x101010}));
@@ -47,10 +47,37 @@ export function run(){
  assert(canopies.reduce((n,m)=>n+m.count,0)===8,'Missing the eight beach umbrellas');
  assert(beachGroup.children.filter(o=>o.isInstancedMesh).length<=10,'Beach fixtures lost instancing');
  renderer.render(scene,camera);
- const busRow={id:'bus-1',publicBus:true,kind:'suv',assetModel:'city-shuttle',color:'#16817a',collisionShape:{size:[2.04,2.38,5.25],base:.12}};
+ const busRow={id:'bus-1',publicBus:true,kind:'suv',assetModel:'city-shuttle',color:'#ffb519',collisionShape:{size:[2.04,2.38,5.25],base:.12}};
  const bus=publicShuttleModel(busRow);scene.add(bus.root);renderer.render(scene,camera);
  assert(bus.wheels.length===4&&bus.driver&&bus.nativeLights&&importedVehicleSatisfied({row:busRow,model:bus,lod:0},0),'Bus has no complete model or blocks import preload');
  assert(new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3()).z<5.4,'Bus exceeds physical length');
+ const [loaded]=await Promise.all([bus.ready,parks.beachReady]);
+ assert(loaded===!offline,'School bus did not use the expected local model or fallback');
+ const size=new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3());
+ assert(size.z>5&&size.z<5.4&&size.x<2.32&&size.y<2.52,'School bus does not fit its stops');
+ const eye=new THREE.Vector3(...taxiPassengerSeat(bus.driver).eye);
+ assert(eye.z>bus.driver.eye[2]+.6,'Bus passenger placed in the entrance');
+ bus.root.updateMatrixWorld(true);
+ const view=new THREE.Raycaster(eye,new THREE.Vector3(0,0,-1),0,3);
+ assert(!view.intersectObject(bus.root).some(hit=>!hit.object.material.transparent),'Opaque bus windscreen');
+ if(offline){
+  assert(canopies.every(m=>m.parent===beachGroup),'Offline beach lost fallback geometry');
+ }else{
+  const body=bus.root.getObjectByName('School bus body');
+  assert(body?.material.map&&bus.wheels.every(w=>w.spin.children.length===1&&w.spin.children[0].name==='wheel'),'Missing textured body or wheel');
+  assert(beachGroup.children.length===2,'Beach fallback still visible alongside GLBs');
+  for(const name of ['beach-lounger','beach-umbrella']){
+   const mesh=beachGroup.getObjectByName(name);
+   assert(mesh?.isInstancedMesh&&mesh.count===8&&mesh.geometry.index.count<=18000&&mesh.material.map&&mesh.castShadow,name+' missing or over budget');
+  }
+  const shade=beachGroup.getObjectByName('beach-umbrella');
+  assert(shade.instanceColor.getX(0)!==shade.instanceColor.getX(1),'Lost alternating umbrella fabrics');
+ }
+ const entrance=new THREE.Raycaster(new THREE.Vector3(1.7,1.6,-.70),new THREE.Vector3(-1,0,0),0,1);
+ bus.foldDoor(true,.6);read();
+ assert(!entrance.intersectObject(bus.root).length,'Folding door obstructs the entrance');
+ bus.foldDoor(false,.6);read();
+ assert(entrance.intersectObject(bus.root.getObjectByName('Bus entrance')).length,'Bus leaves stop with open door');
  parks.set([]);assert(parkRoot.children.length===0,'Old park still rendered');receivers.dispose();
  renderer.dispose();
  const pane={index:4,face:2,bounds:[[0,1,1],[.1,1,1]]},room={index:2,floor:0,zones:[[.25,0,3,4]],lamp:[1,2.4,2]};

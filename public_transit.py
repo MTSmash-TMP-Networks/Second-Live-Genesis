@@ -30,7 +30,7 @@ class PublicTransit:
         w=self.world;t=w.traffic
         if not t.routes:return
         r=t.routes[0];static=t.static(w)
-        c=road_car('bus-1','suv','city-shuttle','#16817a',[0.,0.,0.],0.,0,0.,6.4,
+        c=road_car('bus-1','suv','city-shuttle','#ffb519',[0.,0.,0.],0.,0,0.,6.4,
                    {**DEFAULT_AVATAR,'model':11,'top':2,'topColor':2},w.clock(),SHAPE)
         def fit(key,label,ds):
             for d in ds:

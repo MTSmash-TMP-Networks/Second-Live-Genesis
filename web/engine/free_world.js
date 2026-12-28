@@ -64,14 +64,16 @@ export function cabinPose(car,transfer,player,avatar=null){
   .applyAxisAngle(new THREE.Vector3(0,1,0),side*1.30*reach)
   .add(new THREE.Vector3(side*shape[0],0,shape[3])):null;
  const edge=(shape?.[0]??(car.row.width||1.95)*.5)+.46;
- const atDoor=shape?shape[3]+(shape[4]-shape[3])*.72:z;
+ const atDoor=car.row.publicBus?-.82:shape?shape[3]+(shape[4]-shape[3])*.72:z;
  // The new five player rigs first approach and follow the opening leaf,
  // then release it and move through the doorway. Old avatars are unchanged.
  const release=tracked?transferEase((phase-.34)/.16):1;
  const stepX=tracked?THREE.MathUtils.lerp(latch.x+side*.37,side*edge,release):side*edge;
  const stepZ=tracked?THREE.MathUtils.lerp(latch.z+.17,atDoor,release):atDoor;
  const localX=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*c-dz*s,stepX,approach),sx,through);
- const localZ=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*s+dz*c,stepZ,approach),z,through);
+ // Pass the front jamb before moving back to the first passenger bench.
+ const seatProgress=car.row.publicBus?transferEase((through-.43)/.57):through;
+ const localZ=THREE.MathUtils.lerp(THREE.MathUtils.lerp(dx*s+dz*c,stepZ,approach),z,seatProgress);
  const point=new THREE.Vector3(localX,THREE.MathUtils.lerp(p.y-base.position.y,y,seated),localZ);
  const incline=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),yaw).slerp(base.quaternion,seated);
  point.applyQuaternion(incline).add(base.position);

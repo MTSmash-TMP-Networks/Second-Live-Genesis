@@ -1,6 +1,16 @@
 # Asset-Herkunft und Lizenzen
 
-Die Originaldateien werden erst beim Docker-Build heruntergeladen. Inventarfotos sind weiterhin optional. Die nachstehenden Asset-Seiten wurden fuer den v0.6-Startraum ausgewaehlt und recherchiert.
+## Buslinie und Sonnenstrand
+
+Drei bearbeitete Modelle von Mint unter CC0 1.0 liegen im Repository.
+Docker und der native Build übernehmen sie direkt aus dem Checkout.
+
+- [Short School Bus](https://mint.gg/free-3d-models/short-school-bus) – [Anpassung für Linie 1](optional-vehicles/school-bus/README.md)
+- [Wooden Sun Lounger](https://mint.gg/free-3d-models/wooden-sun-lounger) und [Patio Umbrella](https://mint.gg/free-3d-models/patio-umbrella) – [Maße und Bearbeitung](optional-beach/README.md)
+
+## Startraum
+
+Die Originaldateien für den Startraum werden erst beim Docker-Build heruntergeladen. Inventarfotos sind weiterhin optional. Die nachstehenden Asset-Seiten wurden fuer den v0.6-Startraum ausgewaehlt und recherchiert.
 
 - [Wooden Floor 01](https://polyhaven.com/a/wooden_floor_01) — Charlotte Baglioni, Rico Cilliers; CC0, 2 m
 - [White Plaster 02](https://polyhaven.com/a/white_plaster_02) — Rob Tuytel; CC0, 1 m

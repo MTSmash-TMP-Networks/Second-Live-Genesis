@@ -3,7 +3,14 @@ import {chromium} from 'playwright-core';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 const bundle=process.argv[2];if(!bundle)throw Error('Missing test bundle');
+const assets=new Map([
+ ['/assets/polyhaven/vehicles/school-bus.glb','optional-vehicles/school-bus/school-bus.glb'],
+ ['/assets/polyhaven/beach/lounger.glb','optional-beach/lounger.glb'],
+ ['/assets/polyhaven/beach/umbrella.glb','optional-beach/umbrella.glb']
+]);
 const server=createServer(async(req,res)=>{
+ const file=assets.get(req.url.split('?')[0]);
+ if(file){res.setHeader('content-type','model/gltf-binary');res.end(await readFile(file));return;}
  if(req.url==='/test.js'){res.setHeader('content-type','text/javascript');res.end(await readFile(bundle));return;}
  if(req.url==='/'){res.setHeader('content-type','text/html');res.end('<!doctype html><meta charset="utf-8"><script type="module" src="/test.js"></script>');return;}
  res.statusCode=404;res.end();
@@ -18,5 +25,8 @@ try{
  await page.goto('http://127.0.0.1:'+server.address().port+'/');
  await page.waitForFunction(()=>window.runNightLighting);
  console.log('Night lighting WebGL and fallback:',await page.evaluate(()=>window.runNightLighting()));
+ await page.route('**/*.glb*',route=>route.fulfill({status:404}));
+ await page.reload();await page.waitForFunction(()=>window.runNightLighting);
+ await page.evaluate(()=>window.runNightLighting(true));
  assert.deepEqual(errors,[]);
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

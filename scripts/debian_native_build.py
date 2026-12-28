@@ -186,6 +186,17 @@ def stage_runtime() -> Path:
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, dest)
+    # Mirror the final Docker COPY layers. Always use the current checkout,
+    # even when the prepared Poly Haven directory came from an older build.
+    for source, folder in (
+        ("optional-vehicles/school-bus/school-bus.glb", "vehicles"),
+        ("optional-beach/lounger.glb", "beach"),
+        ("optional-beach/umbrella.glb", "beach"),
+    ):
+        dest = assets / "polyhaven" / folder / Path(source).name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.unlink(missing_ok=True)
+        shutil.copy2(ROOT / source, dest)
     shutil.copy2(ROOT / "docs" / "AVATAR-LICENSE.txt",
                  assets / "avatars" / "LICENSE.txt")
     step("bundle_npc_assets.py", ROOT / "optional-npcs",

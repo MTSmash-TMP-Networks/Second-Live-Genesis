@@ -724,6 +724,7 @@ function beginSeatFitFrame(now){
  if(typeof window!=='undefined'&&seatFitFrame!==now){seatFitFrame=now;seatFitBudget=2.5;}
 }
 export function taxiPassengerSeat(driver,custodySide=0){
+ if(driver?.busPassenger&&!custodySide)return driver.busPassenger;
  const p=driver?.position||[-.43,.24,.10];
  // The police SUV's second row sits 70 cm behind its front seats.
  const mirror=v=>Array.isArray(v)?(custodySide?[custodySide*Math.abs(v[0]),v[1],v[2]+.70]:[-v[0],v[1],v[2]]):undefined;
@@ -1133,7 +1134,9 @@ export async function prepareVehicleBatches(model,row,alive=()=>true,pause=()=>n
  return removed;
 }
 function releaseModel(model){
- if(!model)return;restoreVehicleBatches(model);disposeCockpit(model.cockpit);model.root.removeFromParent();
+ if(!model)return;
+ if(model.publicShuttle)model.released=true;
+ restoreVehicleBatches(model);disposeCockpit(model.cockpit);model.root.removeFromParent();
  model.backhoe?.dispose();
  for(const w of model.wheels||[])disposeWheelBurstVisual(w);
  model.root.userData.ownedPaint?.dispose();for(const m of model.root.userData.ownedMaterials||[])m.dispose();
@@ -2887,57 +2890,132 @@ export function nearestHeadlightCar(cars,own,player,originalOnly=false){
  }
  return nearest;
 }
-// Authored low-poly city shuttle. No external GLB or separate preload;
-// shared materials are batched while the four wheels retain normal motion.
+// The local, complete rig can be used immediately, including while offline.
+// This GLB contains the windowed body and one centred, reusable tyre mesh.
+async function fitSchoolBus(model,proxy){
+ const {root,wheels}=model;
+ const {scene}=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+  .loadAsync('/assets/polyhaven/vehicles/school-bus.glb?v=59f9c1f65806');
+ const body=scene.getObjectByName('shell'),wheel=scene.getObjectByName('wheel');
+ if(model.released||model.progressPrepare||model.damagePrepared||!body?.isMesh||!wheel?.isMesh){
+  disposeServiceModel(scene);
+  if(!body?.isMesh||!wheel?.isMesh)throw Error('Missing school bus body or wheel');
+  return false;
+ }
+ for(const mesh of [body,wheel]){
+  mesh.receiveShadow=true;
+  root.userData.ownedMaterials.add(mesh.material);
+  for(const tex of Object.values(mesh.material))if(tex?.isTexture)root.userData.ownedTextures.add(tex);
+  mesh.userData.vehicleOwnedGeometry=true;
+ }
+ body.name='School bus body';
+ root.add(body);proxy.removeFromParent();
+ proxy.traverse(o=>{if(o.userData.vehicleOwnedGeometry)o.geometry.dispose();});
+ for(const {spin,pivot} of wheels){
+  spin.clear();
+  // Preserve the GLB node's quantization transform below the spin axis.
+  // Only the first wheel owns the shared geometry for disposal.
+  const part=wheel.clone();part.userData.vehicleOwnedGeometry=pivot===wheels[0].pivot;
+  if(pivot.position.x<0)part.rotateY(Math.PI);
+  spin.add(part);
+ }
+ return true;
+}
 export function publicShuttleModel(row){
- const root=new THREE.Group();root.name='Stadtbus Linie 1';
- const owned=root.userData.ownedMaterials=new Set();
+ const root=new THREE.Group(),proxy=new THREE.Group();root.name='Schulbus · Linie 1';root.add(proxy);
+ const owned=root.userData.ownedMaterials=new Set();root.userData.ownedTextures=new Set();
  const mat=(name,color,opts={})=>{const m=new THREE.MeshStandardMaterial({name,color,roughness:.48,...opts});owned.add(m);return m;};
- const paint=mat('Bus body',row.color||0x16817a,{metalness:.18}),cream=mat('Roof and stripe',0xe5e8dc),
-  black=mat('Rubber trim',0x232e32),inside=mat('Seats',0x365764),silver=mat('Wheel hub',0x9ca7aa,{metalness:.6}),
-  glass=mat('Bus window',0x92b2b9,{transparent:true,opacity:.35,depthWrite:false,roughness:.12}),
+ const paint=mat('Bus body',0xffb519,{metalness:.1}),black=mat('Rubber trim',0x181e23),
+  seat=mat('Seat vinyl',0x3c5355),silver=mat('Wheel hub',0x9ca7aa,{metalness:.6}),
+  glass=mat('Bus window',0x52768b,{transparent:true,opacity:.38,depthWrite:false,roughness:.1}),
   head=mat('Headlights',0xffeed0,{emissive:0xffeed0}),rear=mat('Tail lights',0xd82927,{emissive:0xf12b24}),
   blink=mat('Indicator',0xff9911,{emissive:0xff9911});
- const [w,h,l]=vehicleSize(row),x=w/2,z=l/2,roof=h+.09;
  const add=(m,p,s,g=box)=>solid(root,m,p,s,g);
- add(paint,[0,.78,0],[w,1.07,l-.08],coarseBox);
- add(cream,[0,roof-.10,0],[w-.035,.27,l-.08],coarseBox);
- add(black,[0,.33,0],[w-.08,.27,l-.03],coarseBox);
- add(cream,[0,1.23,0],[w+.006,.12,l-.12]);
+ const shell=(m,p,s)=>solid(proxy,m,p,s,coarseBox);
+ shell(paint,[0,1.05,1.08],[1.91,.91,2.96]);
+ shell(paint,[-.20,1.05,-.91],[1.49,.91,1.08]);
+ shell(paint,[0,.97,-1.92],[1.88,.84,1.31]);
+ shell(black,[0,.47,-2.49],[1.95,.26,.24]);
+ shell(black,[0,.95,-2.565],[.82,.54,.06]);
+ shell(paint,[0,2.29,.58],[1.94,.39,3.98]);
+ shell(black,[0,.61,2.52],[1.96,.21,.17]);
+ // Interior, glazing, lamps and route boards are shared across both bodies.
+ add(black,[0,.60,.64],[1.81,.12,3.63]);
+ add(black,[0,2.18,.55],[1.82,.045,3.80]);
+ add(black,[0,1.33,-1.30],[1.77,.19,.28],coarseBox);
+ add(glass,[0,1.72,-1.373],[1.84,.60,.024]).rotation.x=.20;
+ add(glass,[0,1.75,2.512],[1.76,.51,.024]).rotation.x=-.11;
+ add(black,[0,1.75,2.525],[.045,.54,.05]).rotation.x=-.11;
+ add(paint,[-.958,.899,-.81],[.055,1.088,.85]);
+ add(glass,[-.945,1.72,-.81],[.027,.69,.85]);
+ add(black,[-.952,1.43,-.81],[.044,.055,.85]);
+ add(black,[-.99,1.27,-.55],[.028,.044,.18]);
+ for(const y of [.96,.688])add(black,[-.988,y,-.81],[.024,.065,.84]);
  for(const side of [-1,1]){
-  const xx=side*(x-.033);
-  for(const zz of [-1.87,-.66,.56,1.77])add(glass,[xx,1.77,zz],[.044,.93,1.05]);
-  for(const zz of [-2.49,-1.25,0.,1.24,2.49])add(paint,[xx,1.77,zz],[.065,.97,.16]);
-  add(black,[side*(x+.004),1.32,-.66],[.028,.07,1.03]);
-  add(black,[side*(x-.006),.98,-.05],[.033,.93,.048]);
-  add(black,[side*(x-.006),.98,-1.29],[.033,.93,.048]);
-  add(black,[side*(x-.065),1.87,-2.16],[.12,.20,.25]);
-  add(head,[side*.67,.91,-z+.014],[.27,.14,.065]);
-  add(rear,[side*.79,.94,z-.014],[.17,.23,.065]);
-  add(blink,[side*.9,1.02,-z+.02],[.13,.09,.04]);
+  const x=side*.95;
+  for(const z of [-1.34,-.36,.55,1.52,2.42])shell(paint,[x,1.8,z],[.06,.73,.11]);
+  for(const y of [.96,1.21,1.44])shell(black,[x,y,1.07],[.04,.04,2.84]);
+  add(glass,[side*.935,1.76,1.04],[.028,.53,2.62]);
+  add(black,[side*.953,1.765,1.04],[.028,.022,2.58]);
+  add(black,[side*.987,1.75,-1.43],[.18,.034,.037]);
+  add(black,[side*1.082,1.79,-1.43],[.114,.254,.078],coarseBox);
+  for(const z of [.12,.99,1.90,...(side<0?[-.82]:[])]){
+   add(seat,[side*.52,1.04,z],[.63,.13,.48],coarseBox);
+   add(seat,[side*.52,1.34,z+.23],[.63,.68,.118],coarseBox);
+   add(black,[side*.52,.82,z],[.36,.38,.28]);
+  }
+  add(black,[side*.748,.78,-2.575],[.298,.188,.041],coarseBox);
+  add(head,[side*.67,.783,-2.594],[.132,.135,.043],coarseBox);
+  add(blink,[side*.814,.78,-2.602],[.094,.14,.035],coarseBox);
+  add(rear,[side*.76,.87,2.561],[.155,.162,.055],coarseBox);
+  add(blink,[side*.76,1.065,2.566],[.15,.095,.047],coarseBox);
+  for(const x of [.46,.687]){
+   add(black,[side*x,2.21,2.491],[.194,.192,.053],coarseBox);
+   add(rear,[side*x,2.21,2.516],[.15,.146,.039],coarseBox);
+  }
  }
- for(const zz of [-z+.04,z-.04])add(glass,[0,1.77,zz],[w-.21,.93,.047]);
- add(black,[0,2.24,-z+.024],[1.44,.22,.05]);
  if(typeof document!=='undefined'){
-  const canvas=document.createElement('canvas');canvas.width=384;canvas.height=64;
-  const c=canvas.getContext('2d');c.fillStyle='#182328';c.fillRect(0,0,384,64);c.fillStyle='#ffe0a0';c.font='bold 34px sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText('1 · STADTBUS',192,32);
+  const canvas=document.createElement('canvas');canvas.width=384;canvas.height=96;
+  const c=canvas.getContext('2d');c.fillStyle='#ffb414';c.fillRect(0,0,384,96);c.fillStyle='#15191a';
+  c.strokeStyle=c.fillStyle;c.lineWidth=7;c.strokeRect(4,4,376,88);
+  c.font='900 62px sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText('SCHOOL BUS',192,51,354);
   const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
-  root.userData.ownedTextures=new Set([texture]);const print=mat('Route display',0xffffff,{map:texture,emissive:0xffbe50,emissiveMap:texture,emissiveIntensity:.35});
-  const display=add(print,[0,2.24,-z+.006],[1.38,.19,.012]);display.rotation.y=Math.PI;
+  root.userData.ownedTextures.add(texture);
+  const board=mat('School bus sign',0xffffff,{map:texture,emissive:0xffbe50,emissiveMap:texture,emissiveIntensity:.21});
+  add(board,[0,2.245,-1.457],[.65,.216,.04]).rotation.y=Math.PI;
+  add(board,[0,2.218,2.498],[.714,.188,.037]);
  }
- for(const xx of [-.47,.47])for(const zz of [-1.5,.1,1.44]){
-  add(inside,[xx,.88,zz],[.54,.18,.51]);add(inside,[xx,1.19,zz+.27],[.54,.58,.12]);
+ // Two linked leaves fold together on the kerb side at scheduled stops.
+ const near=new THREE.Group(),far=new THREE.Group();root.add(near);near.add(far);
+ near.name='Bus entrance';
+ near.position.set(.946,1.198,-1.219);far.position.z=.40;
+ for(const leaf of [near,far]){
+  for(const z of [.022,.378])solid(leaf,black,[0,0,z],[.054,1.74,.044]);
+  for(const y of [-.836,0,.836])solid(leaf,paint,[0,y,.2],[.05,.07,.35]);
+  solid(leaf,glass,[0,0,.2],[.018,1.63,.33]);batchVehicleMeshes(leaf);
  }
- add(black,[0,1.20,-2.04],[w-.24,.16,.37]);
+ add(black,[.79,.325,-.82],[.36,.07,.82]);
  const wheels=[];
- for(const xx of [-.87,.87])for(const zz of [-1.66,1.66]){
-  const pivot=new THREE.Group(),spin=new THREE.Group();pivot.position.set(xx,.345,zz);root.add(pivot);pivot.add(spin);
-  solid(spin,black,[0,0,0],[1,1,1],tire);solid(spin,silver,[Math.sign(xx)*.12,0,0],[1,1,1],rim);
-  wheels.push({pivot,spin,front:zz<0,slot:(zz<0?0:2)+(xx<0?0:1)});
+ for(const x of [-.804,.804])for(const z of [-1.935,1.274]){
+  // A fixed arch liner keeps the hollow chassis closed when the tyre steers.
+  add(black,[x*.77,.50,z],[.10,1.3,1.3],coarseTire);
+  const pivot=new THREE.Group(),spin=new THREE.Group();pivot.name='Wheel pivot';pivot.position.set(x,.42,z);root.add(pivot);pivot.add(spin);
+  solid(spin,black,[0,0,0],[1.4,1.22,1.22],coarseTire);solid(spin,silver,[0,0,0],[1.44,1.2,1.2],coarseHub);
+  wheels.push({pivot,spin,front:z<0,slot:(z<0?0:2)+(x<0?0:1)});
  }
- batchVehicleMeshes(root);
- const driver={position:[-.47,.40,-1.50],hip:[-.47,.89,-1.50],eye:[-.47,1.58,-1.67],scale:1,roof:roof-.2,cabinRoof:roof-.2,wheel:[-.47,1.15,-1.97],wheelRadius:.18};
- return {root,wheels,wheelRadius:.345,driver,publicShuttle:true,nativeLights:{head:new Set([head]),rear:new Set([rear]),blink:new Set([blink])}};
+ batchVehicleMeshes(proxy);batchVehicleMeshes(root);
+ const driver={position:[-.52,.61,-.82],hip:[-.52,1.1,-.82],eye:[-.52,1.78,-.97],scale:1,roof:2.16,cabinRoof:2.16,wheel:[-.52,1.38,-1.19],wheelRadius:.18,
+  busPassenger:{position:[.52,.61,.12],hip:[.52,1.1,.12],eye:[.52,1.78,-.04],scale:1,cabinRoof:2.16,passenger:true}};
+ const model={root,wheels,wheelRadius:.42,driver,publicShuttle:true,nativeLights:{head:new Set([head]),rear:new Set([rear]),blink:new Set([blink])},
+  foldDoor(open,dt){
+   const angle=THREE.MathUtils.damp(near.rotation.y,open?1.47:0,9,dt);
+   near.rotation.y=angle;far.rotation.y=-2*angle;
+  }};
+ model.foldDoor(row.busAtStop,1);
+ if(typeof window!=='undefined')model.ready=fitSchoolBus(model,proxy).catch(error=>{
+  console.warn('Schulbus bleibt im vereinfachten Modell',error);return false;
+ });
+ return model;
 }
 function municipalTruckModel(row){
  const model=row.fireEngine?createFireEngine(0,carEnvironment):createRepairTruck(carEnvironment);
@@ -3379,6 +3457,7 @@ export class TrafficView{
      w.node.quaternion.copy(q);
     }
    }
+   if(a.model.publicShuttle)a.model.foldDoor(r.busAtStop,dt);
    poseSuspensionWheels(a.model.suspensionRig,attached?null:pose||r);
    poseCockpitSteering(a.model.cockpit,steer);
     updateCockpit(a.model.cockpit,r.id===own&&first&&driver,(r.hp??100)>0,pose?.speed??r.speed,night,pose?.rpm??r.rpm,pose?.gear??r.gear);
