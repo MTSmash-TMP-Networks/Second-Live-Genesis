@@ -38,6 +38,27 @@ class NativeTests(unittest.TestCase):
         self.candidate.mkdir()
         (self.candidate / "server.py").write_text("new")
 
+    def test_local_harbor_model_survives_candidate_checkout(self):
+        source = self.root / "optional-harbor"
+        source.mkdir()
+        name = "city_props_collection_volume_1.glb"
+        (source / name).write_bytes(b"pack")
+        (source / "other").write_bytes(b"extra")
+        self.agent.run = lambda *args, cwd, **kw: (cwd / ".sl-native/runtime").mkdir()
+        for case in ("regular", "link"):
+            folder = self.native / case
+            dest = folder / "optional-harbor"
+            dest.mkdir(parents=True)
+            if case == "link":
+                (source / name).unlink()
+                (source / name).symlink_to(source / "other")
+            self.agent.build(folder)
+            self.assertFalse((dest / "other").exists())
+            if case == "regular":
+                self.assertEqual((dest / name).read_bytes(), b"pack")
+            else:
+                self.assertFalse((dest / name).exists())
+
     def test_revision_and_existing_config(self):
         mod.set_revision(self.agent.env, NEW)
         self.assertEqual(self.agent.config_revision(), NEW)

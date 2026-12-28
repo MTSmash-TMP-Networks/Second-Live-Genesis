@@ -952,6 +952,19 @@ def routes(doc):
                      [ridge[-1]], r['harbor-avenue-2'][::-1])
         # Inner lanes need a radius greater than the 1.55 m lane offset.
         loops.extend([Route(coast,5.),Route(coast[::-1],5.)])
+        # Line 2 shares the village and hotel roads, turns around one city
+        # block and returns via the west road. Leave long tangents at each
+        # corner for the inside lane to clear the kerb without reversing.
+        if doc.get('harbor'):
+            approach=[p for p in r['harbor-approach'] if p[1]<228]
+            south=[p for p in r['village-south'] if p[0]<-14]
+            west=[p for p in reversed(r['west-country']) if p[0]<-14 and math.dist(p,[-65,-70])>14]
+            loop=concat([[-65,-70]],south,[[0,44],[0,62]],approach,
+                         [[-16,244],[48,244],[48,288],[-16,288],[-16,244]],
+                         approach[::-1],[[0,62]],west)
+            line=Route(loop,5.)
+            line.hotel_shuttle=True
+            loops.append(line)
     return loops
 
 def road_car(key,kind,model,color,p,yaw,route,d,cruise,driver,now,shape):
@@ -1349,7 +1362,7 @@ class Traffic:
                          'passengerSlot':passenger['slot'] if passenger else c['custodySlot'] if c.get('custodyNpc') else -640 if crew else -621 if c.get('maintenancePassenger') else c['patrolPartnerSlot'] if c.get('patrolPartner') else None,
                          'passengerAvatar':passenger['avatar'] if passenger else c.get('custodyNpc') or crew or c.get('maintenancePassenger') or c.get('patrolPartner'),
                          'taxiAvailable':self.taxi_available(c),
-                         **({'publicBus':True,'busAtStop':bool(c.get('busAtStop')),'busNextStop':c.get('busNextStop')} if c.get('publicBus') else {}),
+                         **({'publicBus':True,'busLine':c['busLine'],'busPassengers':c.get('busPassengers',[]),'busAtStop':bool(c.get('busAtStop')),'busNextStop':c.get('busNextStop')} if c.get('publicBus') else {}),
                          'taxiDestination':c.get('taxiDestination') if passenger else None,
                          'taxiWaiting':bool(c.get('taxiWait')),
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
@@ -2380,6 +2393,9 @@ class Traffic:
         points=[(-2.,.15),(2.,.15),(-2.2,1.5),(2.2,1.5),(0.,3.2),(0.,-3.2),(-3.2,0.),(3.2,0.)]
         if c.get('publicBus'):
             points=[(2.,.15),(2.,-1.1),(2.,1.5),(-2.,.15),(-2.2,1.5),(0.,3.5),(0.,-3.5)]
+            # Keep the door and the queue clear for the other passengers.
+            if c.get('busLine')==2 and c.get('busAtStop'):
+                points[:0]=[(2.85,0.),(2.85,.95),(2.2,-3.15)]
         if c.get('constructionMachine') or c.get('serviceMachine') or c.get('fireEngine'):
             w,_,l=vehicle_dimensions(c);side=w/2+.72;end=l/2+.72
             points=[(x,z) for x in (-side,side) for z in (0.,-l*.22,l*.22)]+[(0.,end),(0.,-end),(-side-.5,0.),(side+.5,0.)]
@@ -2471,7 +2487,7 @@ class Traffic:
         if taxi:c['taxiWait']=True
         row.update(vehicle=key,vehicleRole='passenger',position=c['position'][:],yaw=c['yaw'],
                    stance='walk',weapon=None,move_at=now)
-        return 'Buslinie 1 – nächste Haltestelle: '+c['busNextStop'] if bus else 'Taxi - Ziel auf der Karte waehlen' if taxi else 'Als Beifahrer eingestiegen'
+        return f"Buslinie {c['busLine']} – nächste Haltestelle: "+c['busNextStop'] if bus else 'Taxi - Ziel auf der Karte waehlen' if taxi else 'Als Beifahrer eingestiegen'
 
     def taxi_departure_plan(self,world,c):
         """Use the actual hotel access road before joining an NPC traffic loop."""
@@ -2485,6 +2501,7 @@ class Traffic:
         junction=min(points,key=lambda q:q[1]);lane_x=junction[0]+1.55
         candidates=[]
         for index,route in enumerate(self.routes):
+            if getattr(route,'hotel_shuttle',False):continue
             for d in range(0,int(route.length),2):
                 x,z,a=route.sample(d)
                 if z>junction[1]+3. or abs(x-lane_x)>9. or abs(wrap(a))>1.0:continue
@@ -2560,7 +2577,7 @@ class Traffic:
         c=self.cars.get(key)
         if c is None and service is not None:c=self.manual_service_car(key,service,now)
         need(c is not None,'Fahrzeug nicht vorhanden')
-        need(not c.get('publicBus'),'Buslinie 1: An einer Haltestelle mitfahren')
+        need(not c.get('publicBus'),'An einer Bushaltestelle mitfahren')
         need(not c.get('fireDuty'),'Dieses Löschfahrzeug ist für die Feuerwehrbesatzung reserviert')
         need(not (c.get('patrolTarget') or c.get('stationDuty')),'Streifenwagen im Einsatz')
         need(c.get('sinkingAt') is None,'Fahrzeug ist im Wasser versunken')

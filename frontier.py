@@ -123,10 +123,19 @@ def ensure_frontier(doc, blocks):
 
 
 def harbor_solids(layout):
+    def pieces(row, prefix):
+        for j,(dx,y,dz,w,h,d) in enumerate(row['parts']):
+            yield dict(id=prefix if not j else f'{prefix}:{j}',kind='harbor',hp=100,
+                       bounds=[[row['x']+dx,y,row['z']+dz],[w,h,d]])
     for i,b in enumerate(layout['buildings']):
+        if b.get('parts'):
+            yield from pieces(b,f'harbor:{i}')
+            continue
         w,d=b['w'],b['d']
         yield dict(id=f'harbor:{i}',kind='harbor',hp=100,
                    bounds=[[b['x']-w/2,0,b['z']-d/2],[w,b['h'],d]])
+    for i,item in enumerate(layout.get('furniture',[])):
+        yield from pieces(item,f'harbor-street:{i}')
     for i,t in enumerate(layout.get('trees',[])):
         yield dict(id=f'harbor-tree:{i}',kind='harbor',hp=100,
                    bounds=[[t['x']-.18,0,t['z']-.18],[.36,2.4,.36]])

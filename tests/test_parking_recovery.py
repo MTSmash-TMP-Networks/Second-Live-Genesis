@@ -178,7 +178,7 @@ class ParkingRecoveryTests(unittest.TestCase):
         channel = WorldSyncChannel()
         state = w.snapshot('player', self.actor)
         bays = state['residentialParking']
-        self.assertEqual(len(bays),6)
+        self.assertEqual(len(bays),8)
         for b in bays:
             x,_,z = b['position']
             self.assertEqual(self.t.tire_surfaces.at(x,z),'parking')

@@ -503,6 +503,55 @@ class PublicLifeTests(unittest.TestCase):
                         if guest['activity']=='sipDrink':break
                     else:self.fail('The guest never returned for a drink after the storm')
 
+    def test_hotel_line_exchanges_guests_and_returns_to_the_village(self):
+        w,clock=self.make_world()
+        line=w.public_transit.express
+        c=line.car
+        self.assertEqual([s['id'] for s in line.stops],['village-center','hotel'])
+        self.assertAlmostEqual(line.stops[1]['board'][2],251.45)
+        player=self.observer(w,'visitor',1,line.stops[0]['board'])
+        boarded=exited=False
+        guests=line.guests.riders
+        outbound={n['slot'] for n in guests if n['busReady']<=clock[0]}
+        inbound={n['slot'] for n in guests if n['busState']=='hotel'}
+        self.assertEqual((len(outbound),len(inbound)),(2,2))
+        departed=[];entered=set();returned=set();walked=set()
+        for _ in range(5600):
+            self.tick(w,clock)
+            if c['busAtStop'] and not boarded:
+                self.assertIn('Buslinie 2',w.traffic.ride(w,'visitor',player,{'id':c['id']},clock[0]))
+                boarded=True
+            elif c['busAtStop'] and line.index==1 and not exited:
+                self.assertEqual(w.traffic.exit(w,'visitor',player,clock[0]),'Ausgestiegen')
+                exited=True
+            for n in guests:
+                slot=n['slot']
+                if slot in outbound and n['busState']=='entering':
+                    self.assertIn(n,w.village.npcs)
+                    if n['moving']:walked.add(slot)
+                if slot in outbound and n['busState']=='hotel':
+                    self.assertLess(math.dist(n['position'],line.door),.15)
+                    entered.add(slot)
+                if slot in inbound and n['busStop']==0 and n['moving']:
+                    self.assertIn(n,w.village.npcs)
+                    returned.add(slot)
+            if line.phase!='depart' or (departed and departed[-1]==line.index):continue
+            departed.append(line.index)
+            row=next(r for r in w.traffic.snapshot(w.players) if r['id']==c['id'])
+            aboard={p['slot'] for p in row['busPassengers']}
+            self.assertEqual(row['busLine'],2)
+            self.assertEqual({p['seat'] for p in row['busPassengers']},{0,1})
+            self.assertFalse(aboard.intersection(n['slot'] for n in w.village.npcs))
+            if len(departed)==3:break
+            self.assertEqual(aboard,inbound if line.index else outbound)
+        self.assertTrue(boarded and exited)
+        self.assertEqual(departed,[0,1,0])
+        self.assertEqual(walked,entered)
+        self.assertEqual(entered,outbound)
+        self.assertEqual(returned,inbound)
+        self.assertEqual(c['hp'],100)
+        self.assertTrue(c['npc'])
+
     def test_full_bus_loop_and_boarding_in_live_traffic(self):
         w,clock=self.make_world();t=w.traffic;b=w.public_transit;c=b.car
         self.assertIsNotNone(c)

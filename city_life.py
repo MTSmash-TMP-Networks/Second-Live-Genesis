@@ -106,6 +106,8 @@ class CityLife:
         self._day_key=None
         self._public={}
         self.prepare()
+        self.visitors={}
+        self.prepare_hotel()
 
     def game_hours(self):
         w=self.world
@@ -191,6 +193,122 @@ class CityLife:
                   'deadline':0.,'actor':npc,'life':npc['life']}
             self.trips[slot]=trip;self.cars[car['id']]=trip
 
+    def prepare_hotel(self):
+        """One legal pull-off per direction on the existing waterfront loop."""
+        from free_traffic import wrap
+        w=self.world;t=w.traffic
+        hotel=next((b for b in w.terrain.doc.get('harbor',{}).get('buildings',())
+                    if b.get('role')=='hotel'),None)
+        if not hotel:return
+        x=hotel['x'];front=hotel['z']-hotel['d']/2
+        street=next((r for r in w.terrain.doc['roads'] if r['id']=='harbor-cross-0'),None)
+        if not street:return
+        road=street['points'][0][1]
+        static=t.static(w)
+        # Both routes already cross this block. Only sample their east/west
+        # straight once; the rest of the circuit remains ordinary traffic.
+        for key,direction,bx in (('car-7',-1,x-3),('car-8',1,x+8)):
+            car=t.cars.get(key)
+            if not car:continue
+            r=t.routes[car['route']];yaw=-direction*math.pi/2
+            d=next((start+abs(bx-a[0]) for start,a,b,_ in r.sections if
+                    a[1]==b[1]==road and (bx-a[0])*direction>9 and (b[0]-bx)*direction>9),None)
+            if d is None:continue
+            q=pose(w,bx,road+direction*5.6)
+            begin,end=d-9,d+9
+            ax,az,a=r.sample(begin);cx,cz,b=r.sample(end)
+            if abs(wrap(a-yaw))>.01 or abs(wrap(b-yaw))>.01:continue
+            enter=access_curve(w,car,pose(w,ax,az),a,q,yaw,static)
+            leave=access_curve(w,car,q,yaw,pose(w,cx,cz),b,static)
+            if not enter or not leave:continue
+            # Keep clear of the coach bay on the west side of the entrance.
+            def foot(u,v):return [u,w.village.walk_height(u,v),v]
+            walk=[foot(bx,q[2]+1.7)]
+            if direction<0:
+                walk.extend([foot(x+1.6,road-3.85),foot(x+1.6,road+4.3)])
+            walk.append(foot(x+(.3 if direction<0 else .9),front-.45))
+            bay={'p':q,'yaw':yaw,'board':walk[0],'in':enter,'out':leave,
+                 'entry':begin,'join':end}
+            self.visitors[key]=dict(car=car,hotel=bay,location='hotel',destination='hotel',
+                                    phase='cruise',route=car['route'],path=walk,actor=None,check_at=0.)
+
+    @staticmethod
+    def end_visit(trip):
+        c=trip['car']
+        for field in ('commuteConnector','commuteStopD','commuterSlot'):c.pop(field,None)
+        trip.update(phase='cruise',actor=None)
+
+    def visit_tick(self,now):
+        """Two fixed drivers. Guests inside are absent from outdoor snapshots."""
+        from free_combat import active_fires,near_fire
+        from vehicle_service import driver_index
+        w=self.world;t=w.traffic
+        for trip in self.visitors.values():
+            c=trip['car'];bay=trip['hotel'];phase=trip['phase']
+            if phase=='cruise':
+                if (now<trip['check_at'] or not c['npc'] or c['route']!=trip['route'] or c.get('owner') is not None
+                    or c['hp']<=65 or c.get('driverAway') or c.get('driverFlee') or c.get('eventDriver')
+                    or c.get('eventStop') or c.get('passPath') or c.get('serviceState') or c.get('trafficStop')
+                    or c.get('passenger') is not None or c.get('fireAt') is not None or c.get('towed')):continue
+                if not 10.<(bay['entry']-c['d'])%t.routes[c['route']].length<20.:continue
+                trip['check_at']=now+.75
+                if (t.occupied(w,c,bay['p'],bay['yaw'],t.static(w),walkers=True)
+                        or near_fire(w,bay['board'],None,active_fires(w,now),1.)):continue
+                slot=-200-driver_index(c)-11*c.get('driverGeneration',0)
+                c.update(commuterSlot=slot,commuteStopD=bay['entry'])
+                trip.update(phase='road',progress=0.,blocked_since=None,board_wait=None)
+                continue
+            n=trip['actor']
+            if phase=='inside':
+                if now<trip['until']:continue
+                p=trip['path'][-1]
+                if (w.blocked(p) or near_fire(w,p,None,active_fires(w,now),.5)
+                        or not w.seat_space_clear(n,p)):continue
+                n.update(position=p[:],yaw=0.,moving=False,velocity=[0.,0.,0.],
+                         trail=[],motionReset=n.get('motionReset',0)+1)
+                w.village.npcs.append(n)
+                trip.update(phase='return',index=len(trip['path'])-2,deadline=now+35.)
+            if (c.get('owner') is not None or c['hp']<=0 or c.get('towed') or c.get('serviceState')
+                or c.get('driverFlee') or c.get('fireAt') is not None or c['route']!=trip['route']
+                or (n is None and not c['npc']) or (n is not None and
+                     (n['hp']<=0 or n.get('medicalState') or n.get('gunfire') or now>trip['deadline']
+                      or not c.get('parked') or math.dist(c['position'],bay['p'])>.5))):
+                self.end_visit(trip)
+
+    def visit_walk(self,n,now,dt):
+        from free_traffic import reset_motion
+        from village_maintenance import pedestrian_step
+        w=self.world;trip=self.visitors.get(n['driverCar'])
+        if not trip or trip['actor'] is not n:return False
+        c=trip['car'];path=trip['path'];i=trip['index']
+        p=n['position'];goal=path[i]
+        n.update(moving=False,velocity=[0.,0.,0.],activity=None)
+        if math.dist(p,goal)>.16:
+            if abs(goal[2]-p[2])>7.5:
+                # Wait at the kerb if a vehicle will reach the crossing first.
+                for other in w.traffic.nearby_cars(p,38.,c):
+                    dx=other['position'][0]-goal[0];vx=-math.sin(other['yaw'])*other['speed']
+                    dz=abs(other['position'][2]-(goal[2]+p[2])/2)
+                    # A stopped bus swings across the crossing when leaving
+                    # the bay. Its current velocity alone misses that hazard.
+                    if other.get('publicBus') and other.get('commuteConnector') and dz<6. and -15.<dx<4.:return True
+                    if dz<3.6 and (abs(dx)<3.5 or dx*vx<0 and abs(dx)<abs(vx)*5+3):return True
+            pedestrian_step(w,n,goal,dt,now,w.village.walking_pace(n),avoid_npcs=True,search_budget=3)
+        elif trip['phase']=='walk':
+            if i<len(path)-1:trip['index']+=1
+            else:
+                w.village.npcs.remove(n)
+                trip.update(phase='inside',until=now+12.+abs(n['slot'])%11)
+        elif i:trip['index']-=1
+        else:
+            if c.get('passenger') is not None:return True
+            w.village.npcs.remove(n)
+            c.update(parked=False,npc=True,driverAway=False,driverHp=n['hp'],
+                     speed=0.,brake=True,commuteConnector=True,abandoned=None)
+            reset_motion(c)
+            trip.update(phase='depart',progress=0.,blocked_since=None,actor=None)
+        return True
+
     def cancel(self,trip):
         car=trip['car']
         for k in ('commuteConnector','commuteStopD','commuterSlot'):car.pop(k,None)
@@ -258,8 +376,8 @@ class CityLife:
     def step_car(self,car,dt,static,now):
         from free_traffic import approach,transmission,wrap,reset_motion
         from vehicle_dynamics import suspension_step,save_body,restore_body
-        trip=self.cars.get(car['id'])
-        if not trip or trip['phase']=='parked':return False
+        trip=self.cars.get(car['id']) or self.visitors.get(car['id'])
+        if not trip or trip['phase'] not in ('road','arrive','depart'):return False
         w=self.world;t=w.traffic;c=car
         # Existing contact, owner, rescue, fire and medical code remains
         # authoritative. Never restore a displaced car to an old access pose.
@@ -306,13 +424,24 @@ class CityLife:
         if nd<path.length-.0001:return True
         if phase=='depart':
             c['d']=bay['join'];c['commuteStopD']=dest['entry'];c.pop('commuteConnector',None)
-            trip['phase']='road'
+            if 'hotel' in trip:self.end_visit(trip)
+            else:trip['phase']='road'
         else:
             c.update(speed=0.,brake=True,indicator=0)
             q=dest['board']
-            if w.blocked(q) or any(math.dist(q,n['position'])<.7 for n in (*w.players.values(),*w.village.npcs) if n['hp']>0):return True
-            self.reinsert(trip,q,c['yaw'],now)
+            if w.blocked(q) or any(math.dist(q,n['position'])<.7 for n in (*w.players.values(),*w.village.npcs) if n['hp']>0):
+                # If someone camps beside the door, skip this visit and
+                # safely pull back out with the original driver still seated.
+                if 'hotel' in trip:
+                    if trip['board_wait'] is None:trip['board_wait']=now
+                    elif now-trip['board_wait']>8.:trip.update(phase='depart',progress=0.)
+                return True
+            if 'hotel' in trip:
+                n=t.disembark_npc(w,c,q,now)
+                trip.update(phase='walk',actor=n,index=1,deadline=now+35.)
+            else:
+                self.reinsert(trip,q,c['yaw'],now)
+                trip.update(location=trip['destination'],destination=None,phase='parked',attempt=None)
             c.update(npc=False,parked=True,driverAway=True,abandoned=None)
             c.pop('commuteConnector',None);reset_motion(c)
-            trip.update(location=trip['destination'],destination=None,phase='parked',attempt=None)
         return True

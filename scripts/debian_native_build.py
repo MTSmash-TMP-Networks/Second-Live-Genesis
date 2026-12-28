@@ -193,11 +193,14 @@ def stage_runtime() -> Path:
         ("optional-beach/lounger.glb", "beach"),
         ("optional-beach/umbrella.glb", "beach"),
         ("optional-beach/tiki-bar.glb", "beach"),
+        ("optional-harbor/pizzeria.glb", "harbor"),
+        ("optional-harbor/tree.glb", "harbor"),
     ):
         dest = assets / "polyhaven" / folder / Path(source).name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.unlink(missing_ok=True)
         shutil.copy2(ROOT / source, dest)
+    step("bundle_harbor_props.py", ROOT / "optional-harbor", assets / "polyhaven" / "harbor")
     shutil.copy2(ROOT / "docs" / "AVATAR-LICENSE.txt",
                  assets / "avatars" / "LICENSE.txt")
     step("bundle_npc_assets.py", ROOT / "optional-npcs",

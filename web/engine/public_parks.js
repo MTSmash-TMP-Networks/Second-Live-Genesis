@@ -241,12 +241,20 @@ export class PublicParks {
      const c=canvas.getContext('2d');c.fillStyle='#375c43';c.fillRect(0,0,512,192);
      c.strokeStyle='#d5e0bb';c.lineWidth=7;c.strokeRect(12,12,488,168);
      c.fillStyle='#f8f2d9';c.font='bold 54px sans-serif';c.textAlign='center';c.textBaseline='middle';
-     c.fillText(row.label,256,96,460);
+     if(row.platform?.destination){
+      c.fillText(row.label,256,66,454);
+      c.fillStyle='#ffe2a6';c.font='bold 43px sans-serif';
+      c.fillText('→ '+row.platform.destination,256,132,454);
+     }else c.fillText(row.label,256,96,460);
      const tex=new THREE.CanvasTexture(canvas);tex.colorSpace=THREE.SRGBColorSpace;
      const mat=new THREE.MeshBasicMaterial({map:tex,side:THREE.DoubleSide});
      const mesh=new THREE.Mesh(new THREE.PlaneGeometry(d,.50),mat);
      mesh.rotation.y=-row.side*Math.PI/2;mesh.position.set(x-row.side*(w/2+.002),by+1.25,z);
      group.add(mesh);this.signs.push(mesh);
+     if(row.platform?.destination){
+      const other=mesh.clone();other.rotation.y+=Math.PI;other.position.x=x+row.side*(w/2+.002);
+      group.add(other);
+     }
     }
    }
   }

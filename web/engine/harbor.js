@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {snowSurface} from './street_finish.js';
 import layout from './harbor_layout.json';
+import {detailRanges,harborDetails} from './harbor_details.js';
 
 const lobbyHeight=3.9;
 const floorCount=h=>Math.round((h-lobbyHeight)/3.18);
@@ -17,8 +18,12 @@ export const HARBOR_HOTEL=Object.freeze({
 // include the facade, but clearances for balconies are above pedestrian height.
 export function harborSolids(layout){
  if(!layout)return [];
+ const pieces=({parts,x,z},prefix)=>parts.map(([dx,y,dz,w,h,d],j)=>({
+  id:j?prefix+':'+j:prefix,kind:'harbor',hp:100,bounds:[[x+dx,y,z+dz],[w,h,d]]}));
  return [
-  ...layout.buildings.map(({x,z,w,d,h},i)=>({id:'harbor:'+i,kind:'harbor',hp:100,bounds:[[x-w/2,0,z-d/2],[w,h,d]]})),
+  ...layout.buildings.flatMap(({x,z,w,d,h,parts},i)=>parts?pieces({parts,x,z},'harbor:'+i):
+    [{id:'harbor:'+i,kind:'harbor',hp:100,bounds:[[x-w/2,0,z-d/2],[w,h,d]]}]),
+  ...(layout.furniture||[]).flatMap((item,i)=>pieces(item,'harbor-street:'+i)),
   ...(layout.trees||[]).map(({x,z},i)=>({id:'harbor-tree:'+i,kind:'harbor',hp:100,bounds:[[x-.18,0,z-.18],[.36,2.4,.36]]})),
   // Only the observation deck projects over the walkable plaza.
   ...layout.buildings.flatMap(({x,z,style},i)=>style==='tower'?
@@ -566,9 +571,12 @@ export function buildHarbor(layout,snowCover={value:0}){
   const batch=new Block(),group=new THREE.Group();
   batch.pavement(left+4.65,right-4.65,top+4.65,bottom-4.65,buildings,trees);
   if(right===112)batch.promenade(top);
-  for(const a of buildings)batch.building(a);
-  for(const {x,z} of trees)batch.tree(x,z);
+  const pizza=buildings.find(b=>b.role==='pizzeria');
+  for(const a of buildings)if(a!==pizza)batch.building(a);
+  for(const t of trees)if(!t.detailed)batch.tree(t.x,t.z);
+  const slots=pizza&&detailRanges(batch,layout,pizza);
   batch.attach(group,materials,cube,plane);
+  if(slots&&layout.models?.length)root.userData.details=harborDetails(group,slots,layout.models,snowCover);
   group.name='Kaiblock '+(blocks.length+1);
   root.add(group);
   blocks.push({group,x:(left+right)/2,z:top+22,radius:right===112?48:38});
@@ -578,8 +586,10 @@ export function buildHarbor(layout,snowCover={value:0}){
   const range=Math.max(view?.fogFar??0,view?.radius??125);
   for(const {group,x,z,radius} of blocks)group.visible=(player.x-x)**2+(player.z-z)**2<(range+radius)**2;
   root.visible=blocks.some(b=>b.group.visible);
+  root.userData.details?.update(day,player);
  };
  root.userData.dispose=()=>{
+  root.userData.details?.dispose();delete root.userData.details;
   root.removeFromParent();
   for(const {group} of blocks){
    group.children[0].geometry.dispose();

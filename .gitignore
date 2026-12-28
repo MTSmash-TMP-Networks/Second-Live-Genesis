@@ -24,3 +24,6 @@ optional-city-models/manifest.json
 optional-vehicles/*.zip
 optional-npcs/*.glb
 optional-npcs/manifest.json
+
+# Local-only Sketchfab export for the harbor street furniture.
+optional-harbor/city_props_collection_volume_1.glb

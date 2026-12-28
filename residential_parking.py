@@ -46,6 +46,13 @@ def residential_bays(world):
     # bays sit on the same verge, just north of the two short access paths.
     for key, x, yaw in (('building-0-2', -72.5, math.pi), ('building-1-2', -57.5, 0.)):
         rows.append(_bay(key, x, world.terrain.height(x, -16.), -16., yaw, house=key))
+    # Fixed curbside spaces for arriving hotel guests, including the opposite
+    # carriageway. The towing service uses the same footprints as the renderer.
+    for key, visit in city.visitors.items():
+        bay=visit['hotel'];x,_,z=bay['p']
+        row=_bay('hotel-'+key,x,world.terrain.height(x,z),z,bay['yaw'])
+        row['kind']='hotel'
+        rows.append(row)
     for key, project in world.growth.projects.items():
         if project['phase'] in ('garden', 'done'):
             rows.append(growth_bay(key))

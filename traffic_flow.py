@@ -77,11 +77,20 @@ class TrafficFlow:
             self.junctions.append(j)
             for i,route in enumerate(traffic.routes):
                 n=max(1,math.ceil(route.length/.5))
-                d=min((k*route.length/n for k in range(n)),key=lambda d:math.dist(route.center(d),(x,z)))
-                if math.dist(route.center(d),(x,z))>3.:continue
-                before=route.center(d-14.)
-                arm=arm_for([before[0]-x,before[1]-z],arms)
-                self.routes[i].append({'junction':j,'d':d,'arm':arm})
+                # An out-and-back service can traverse this same signal
+                # twice, approaching from opposite sides on separate legs.
+                passes=[]
+                for k in range(n):
+                    d=k*route.length/n
+                    delta=math.dist(route.center(d),(x,z))
+                    if delta>3.:continue
+                    if passes and abs(signed_distance(route,passes[-1][1],d))<10.:
+                        passes[-1]=min(passes[-1],(delta,d))
+                    else:passes.append((delta,d))
+                for _,d in passes:
+                    before=route.center(d-14.)
+                    arm=arm_for([before[0]-x,before[1]-z],arms)
+                    self.routes[i].append({'junction':j,'d':d,'arm':arm})
     def info(self,c):
         if not c.get('npc') or c.get('parked') or c.get('commuteConnector') or c.get('fireEngine') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
         # A dispatched crew is driving in world coordinates. Its old loop

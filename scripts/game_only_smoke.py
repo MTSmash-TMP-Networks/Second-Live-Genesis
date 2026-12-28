@@ -159,10 +159,10 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual({c['id'] for c in police},{'police-station-1','police-station-2','police-patrol-1','police-patrol-2'})
             self.assertEqual(sum(c['npc'] and c['patrol'] for c in police),2)
             repairs=[c for c in a['vehicles'] if c.get('maintenanceService')]
-            self.assertEqual(len(ordinary),14)
+            self.assertEqual(len(ordinary),15)
             self.assertEqual({c['id'] for c in ordinary},
-                             {'car-'+str(i) for i in range(1,12)} | {'bus-1','commute-car-1','commute-car-2'})
-            self.assertEqual([c['id'] for c in ordinary if c.get('publicBus')],['bus-1'])
+                             {'car-'+str(i) for i in range(1,12)} | {'bus-1','bus-2','commute-car-1','commute-car-2'})
+            self.assertEqual([c['id'] for c in ordinary if c.get('publicBus')],['bus-1','bus-2'])
             self.assertEqual(len(repairs),1)
             repair=repairs[0];transport=world.maintenance.transport
             self.assertEqual((repair['id'],repair['kind'],repair['assetModel']),('car-12','road-truck','road-truck'))
@@ -179,7 +179,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(sum(c['kind']=='taxi' for c in a['vehicles']),3)
             self.assertEqual({c['assetModel'] for c in a['vehicles']},{'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','fire-engine','road-truck','city-shuttle'})
             self.assertTrue(all(c['assetModel']=='luxury-suv' for c in a['vehicles'] if c['kind']=='taxi'))
-            self.assertEqual(len(world.traffic.routes),6)
+            self.assertEqual(len(world.traffic.routes),7)
             self.assertTrue(all(r.length>300 for r in world.traffic.routes))
             taxi=world.traffic.cars['car-11']
             self.assertTrue(taxi['parked'])
