@@ -17,7 +17,9 @@ for(let i=1;i<weatherKeys.length;i++){
  const a=weatherKeys[i-1],b=weatherKeys[i];
  travel.push(travel[i-1]+(b[0]-a[0])*(a[windIndex]+b[windIndex])*.5);
 }
-const strikeTimes=[270,284,301,316,334];
+// Only the weather schedule slows down. Flashes, wind, falling drops and
+// the synchronized clock still use actual seconds.
+const strikeTimes=cycleData.lightningSeconds;
 export function freeWeatherState(seconds){
  const time=Number.isFinite(seconds)?seconds:0,cycle=Math.floor(time/WEATHER_SECONDS),phase=mod(time,WEATHER_SECONDS);
  let i=1;

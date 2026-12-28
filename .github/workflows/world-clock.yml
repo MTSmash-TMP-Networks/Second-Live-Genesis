@@ -1,0 +1,45 @@
+name: Shared day and weather cycle
+on:
+  pull_request:
+    paths:
+      - 'free_world.py'
+      - 'world_weather.py'
+      - 'web/game.js'
+      - 'web/engine/free_world.js'
+      - 'web/engine/free_world_layout.json'
+      - 'web/engine/free_weather.js'
+      - 'web/engine/weather_cycle.json'
+      - 'tests/test_world_clock.py'
+      - 'scripts/world_clock_smoke.mjs'
+      - '.github/workflows/world-clock.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'free_world.py'
+      - 'world_weather.py'
+      - 'web/game.js'
+      - 'web/engine/free_world.js'
+      - 'web/engine/free_world_layout.json'
+      - 'web/engine/free_weather.js'
+      - 'web/engine/weather_cycle.json'
+      - 'tests/test_world_clock.py'
+      - 'scripts/world_clock_smoke.mjs'
+      - '.github/workflows/world-clock.yml'
+permissions:
+  contents: read
+jobs:
+  clock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m unittest discover -s tests -p test_world_clock.py -v
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10
+      - run: |
+          node_modules/.bin/esbuild scripts/world_clock_smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/world-clock-smoke.mjs
+          node /tmp/world-clock-smoke.mjs
