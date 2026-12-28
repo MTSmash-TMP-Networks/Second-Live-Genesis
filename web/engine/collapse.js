@@ -1,3 +1,4 @@
+import {DebrisContacts} from './debris_physics.js';
 import * as THREE from 'three';
 import {clip,carve} from './harbor_fracture.js';
 import {noiseField} from './street_finish.js';
@@ -74,7 +75,7 @@ function trajectory(x,y,z,site,point,rand,small,partial){
  const axis=new THREE.Vector3(rand()-.5,(rand()-.5)*.51,rand()-.5).normalize();
  const rot=new THREE.Quaternion(),offset=new THREE.Vector3(),scale=new THREE.Vector3();
  const transform=new THREE.Matrix4();
- return {transform,end:delay+fall+bounce+.42,update(age){
+ return {transform,delay,end:delay+fall+bounce+.42,update(age){
   const t=Math.max(0,age-delay),land=Math.min(t,fall),after=Math.max(0,t-fall);
   const hop=Math.min(after,bounce),settle=ease(clamp((after-bounce)/.42));
   const move=land+.29*hop;
@@ -88,7 +89,7 @@ function trajectory(x,y,z,site,point,rand,small,partial){
 }
 
 let dustField;
-function dust(site,point,rand,onlyCuts){
+export function dust(site,point,rand,onlyCuts){
  const size=64;
  if(!dustField){
   const grain=noiseField(size,[[4,.72],[8,.37],[16,.24],[32,.14]],627);
@@ -202,9 +203,10 @@ export function startCollapse({group,site,point,key,start,end,detail,instances,c
  point=point||(focus?focus.slice(0,3).map((v,i)=>v+.5*focus[i+3]):[x,1.5,z-d/2]);
  const cloud=dust(site,point,rand,onlyCuts);
  let lifetime=cloud.duration,age=0,dead=false;
- const bodies=[],solids=[],color=new THREE.Color();
+ const contacts=new DebrisContacts(),bodies=[],solids=[],color=new THREE.Color();
  function chunk(a,b,c,small){
   const body=trajectory(a,b,c,site,point,rand,small,!!onlyCuts);
+  body.radius=small?.105:.58;
   lifetime=Math.max(lifetime,body.end);bodies.push(body);
   return body;
  }
@@ -218,6 +220,7 @@ export function startCollapse({group,site,point,key,start,end,detail,instances,c
    const scale=new THREE.Matrix4().makeScale(dx,dy,dz);
    for(let i=0;i<nx;i++)for(let j=0;j<ny;j++)for(let k=0;k<nz;k++){
     const body=chunk(p[0]+(i+.5)*dx,p[1]+(j+.5)*dy,p[2]+(k+.5)*dz);
+    body.radius=Math.min(.87,.24*Math.hypot(dx,dy,dz));
     solids.push({body,scale,ink});
    }
   };
@@ -347,7 +350,14 @@ export function startCollapse({group,site,point,key,start,end,detail,instances,c
   age+=Math.max(0,dt);
   if(age>=lifetime){root.visible=false;return false;}
   cloud.setAge(age);
-  for(const body of bodies)body.update(age);
+  contacts.begin(dt);
+  for(let i=0;i<bodies.length;i++){
+   const b=bodies[i];b.update(age);
+   if(age>b.delay&&age<b.end-.17){
+    contacts.add(i,b.transform,b.radius,1/(.035+b.radius**3));
+   }
+  }
+  contacts.solve(group);
   for(const {body,begin,stop} of slices){
    for(let j=begin;j<stop;j+=3){
     v.fromArray(positions,j).applyMatrix4(body.transform).toArray(animated.array,j);

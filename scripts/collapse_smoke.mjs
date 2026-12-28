@@ -18,7 +18,6 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   performance.now=()=>clock;
   city.userData.setDamage({});
   for(const [i,site] of layout.buildings.entries()){
-   if(site.style==='tower')continue;
    const {x,z,d,w,h}=site,key='harbor:'+i,name='Collapse '+key;
    const check=(ok,message)=>{if(!ok)throw Error(key+' '+message);};
    camera.position.set(x-5,3.8,z-d/2-14);camera.lookAt(x,4.7,z-d/2);

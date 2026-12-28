@@ -1,3 +1,4 @@
+import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
 import * as THREE from 'three';
 import {tintStructure,tintNativeStructure} from './structure_damage.js';
 import {streetReflection} from './street_finish.js';
@@ -407,7 +408,8 @@ export class VillageView{
    const root=e.imported||e.fallback;
    if(root)root.visible=visible&&(!e.row.fit?.nativeOnly||!!e.imported);
    if(e.doorPivot)e.doorPivot.visible=visible&&(e.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
-   if(e.mask?.cuts)e.mask.cuts.visible=!this.originalOnly&&!e.nativeOnly&&!e.row.fit?.nativeOnly&&visible&&(e.mask.cuts.geometry.attributes.position?.count||0)>0;
+   if(e.mask?.cuts)e.mask.cuts.visible=visible&&(e.mask.nativeOnly?!!e.mask.rim:
+     (e.mask.cuts.geometry.attributes.position?.count||0)>0);
   }
  }
  step(dt){
@@ -510,7 +512,8 @@ export class VillageView{
   entry.doorPivot?.removeFromParent();entry.doorPivot=null;
   for(const g of entry.doorGeometries||[])g.dispose();entry.doorGeometries=[];entry.slidingDoors=null;
   entry.nativeOnly=true;entry.nativeRoot=wrapper;entry.fittedRoot=null;entry.cityFit=!!asset.city;
-  entry.mask.cuts.removeFromParent();entry.mask.cuts.visible=false;
+  this.buildingRoot.add(entry.mask.cuts);
+  entry.mask.cuts.visible=!!entry.mask.rim||!!entry.mask.cuts.geometry?.attributes.position?.count;
   this.buildingRoot.add(placed);entry.imported=placed;
   entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind,motion:row.fit?.entrance?.motion??1});
   // The GLB leaf origin sits on the hinge pin. Keep its child handle
@@ -547,19 +550,27 @@ export class VillageView{
  }
  collapse(entry,animate){
   if(entry.ruin)return;
-  entry.ruin=burnedPlot(entry.row,animate);
+  entry.ruin=burnedPlot(entry.row,animate,entry.imported||entry.fallback);
+  entry.mask.clearRim();
   this.buildingRoot.add(entry.ruin.root);
   for(const node of [entry.imported,entry.fallback,entry.doorPivot,entry.mask.cuts])if(node)node.visible=false;
  }
- setDamage(damage={}){
-  this.siteDamage=damage;
+ setDamage(damage={},fractures={}){
+  const before=this.siteFractures;
+  this.siteDamage=damage;this.siteFractures=fractures;
   if(this.rebuilding){
    const mesh=this.rebuilding.worksite;
    tintStructure(mesh,damage[mesh.userData.rebuildKey]);
   }
   for(const child of this.constructionRoot.children){
    const id=child.userData.fireSite;
-   if(id)tintNativeStructure(child,damage[id]);
+   if(!id)continue;
+   const record=fractures[id],start=before?.[id]?.cuts?.length||0;
+   if(before&&record?.cuts?.length>start&&this.constructionRoot.visible)
+    shedSections(child,id,record.cuts.slice(start),record.point);
+   else if(!record)stopSections(child,id);
+   tintNativeStructure(child,damage[id]);
+   setStructuralCuts(child,record);
   }
  }
  syncRebuild(site,plots){
@@ -608,7 +619,16 @@ export class VillageView{
    return;
   }
   this.constructionKey=key;this.constructionCabinDoors={};this.constructionFalls=[];
-  for(const child of this.constructionRoot.children)if(child.userData.fireSite)tintNativeStructure(child);
+  for(const child of this.constructionRoot.children)if(child.userData.fireSite){
+   const id=child.userData.fireSite;
+   const body=row?.parts?.find(p=>p.asset===(id==='cabin'?'construction-cabin':'construction-frame'));
+   if(body?.hp===0&&previous.get(body.id)?.hp>0&&this.constructionRoot.visible){
+    const batches=[];
+    child.traverseVisible(mesh=>{if(mesh.isMesh)batches.push({mesh});});
+    if(!collapseSections(child,id,body.bounds,batches))shedSections(child,id,[body.bounds.flat()]);
+   }else stopSections(child,id);
+   restoreCuts(child);tintNativeStructure(child);
+  }
   for(const item of this.constructionOwned)item.dispose?.();
   this.constructionOwned=[];this.constructionRoot.clear();this.constructionSurface=null;
   if(!row)return;
@@ -672,7 +692,7 @@ export class VillageView{
      mesh.name='Original construction fence instances';this.constructionRoot.add(mesh);this.constructionOwned.push(mesh);
     }
    }
-   if(this.siteDamage)this.setDamage(this.siteDamage);
+   if(this.siteDamage)this.setDamage(this.siteDamage,this.siteFractures);
    this.modelStatus.construction='ready';delete this.modelErrors.construction;
   })().catch(error=>{if(this.constructionKey===key){this.modelStatus.construction='error';this.modelErrors.construction=String(error.message||error).slice(0,180);console.warn('Original construction site:',error);}});
  }

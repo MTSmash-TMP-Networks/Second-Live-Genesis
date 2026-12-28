@@ -1,4 +1,4 @@
-"""Small, authoritative rectangular breaches cut from actual harbor solids.
+"""Small, authoritative rectangular breaches cut from world solids.
 
 All coordinates are metres in world space. Only the cut list is saved. The
 original collision layout, including the restaurant's rooms, is immutable.
@@ -45,11 +45,25 @@ def subtract(bounds,cut):
             hi[i] = end[i]
 
 
-def fragments(part,cuts):
-    pieces = [part['bounds']]
+def carve(bounds,cuts):
+    pieces = [bounds]
     for cut in cuts:
         pieces = [box for b in pieces for box in subtract(b,cut)]
-    for i,bounds in enumerate(pieces):
+    return pieces
+
+
+def cut_tile(part,cuts):
+    """Preserve the measured slab/tread prisms, never fill the gaps between them."""
+    if 'pieces' not in part:
+        yield from fragments(part,cuts)
+        return
+    pieces = [{**p,'bounds':box} for p in part['pieces'] for box in carve(p['bounds'],cuts)]
+    if pieces:
+        yield {**part,'pieces':pieces}
+
+
+def fragments(part,cuts):
+    for i,bounds in enumerate(carve(part['bounds'],cuts)):
         ident = part['id'] if not i else f"{part['id']}:piece:{i}"
         yield {**part,'id':ident,'bounds':bounds}
 
@@ -106,7 +120,8 @@ def breach(bounds,point,amount,previous):
     if len(cuts)>=MAX_CUTS:
         return cuts
     power = min(1.,amount/130.)**.5
-    radii = [2.65*power,2.1*power,2.65*power]
+    # A small guardhouse or bar should retain its far wall or posts.
+    radii = [min(2.65,size[0]*.32)*power,2.1*power,min(2.65,size[2]*.32)*power]
     lo = [a-r for a,r in zip(point,radii)]
     hi = [a+r for a,r in zip(point,radii)]
     # Include the porch, eaves, sills and other visible trim beyond the

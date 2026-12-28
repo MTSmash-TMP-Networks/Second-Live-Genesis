@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import {bindCollapseMask,collapseSettlement} from './settlement_collapse.js';
+import {DebrisContacts} from './debris_physics.js';
 import {villagePrismOverlap} from './world_collision_math.js';
 import {polygons,site,boundary} from './wall_layout.js';
 
@@ -456,7 +458,12 @@ float villageStageAt(vec3 p){
 `;
 export function patchVillageShader(shader,uniforms){
  Object.assign(shader.uniforms,uniforms);
- shader.vertexShader='varying vec3 vVillageWorld;\n'+shader.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\nvVillageWorld=(modelMatrix*vec4(transformed,1.0)).xyz;');
+ shader.vertexShader='varying vec3 vVillageWorld;\n'+shader.vertexShader.replace('#include <project_vertex>',`#include <project_vertex>
+ #ifdef SETTLEMENT_FALL
+  vVillageWorld=priorPosition;
+ #else
+  vVillageWorld=(modelMatrix*vec4(transformed,1.0)).xyz;
+ #endif`);
  shader.fragmentShader=fragmentHeader+shader.fragmentShader.replace('#include <clipping_planes_fragment>','#include <clipping_planes_fragment>\nif(villageDoorHole(vVillageWorld)||villageInteriorHole(vVillageWorld)||villageFacadeHole(vVillageWorld))discard;float villageStage=villageStageAt(vVillageWorld);if(villageStage>3.5)discard;');
  // Baked contact falloff near the footing. Reuse the damage mask's
  // existing world coordinate, with no extra texture or shadow pass.
@@ -565,7 +572,35 @@ export class VillageDamageMask{
    }
   }
   this.uniforms.villageChanged.value=changed?1:0;this.texture.needsUpdate=true;
-  if(!this.nativeOnly){this.cuts.geometry.dispose();this.cuts.geometry=villageCutGeometry(row);this.cuts.visible=this.cuts.geometry.attributes.position.count>0;}
+  // Native assets originally discarded damaged pixels without giving the
+  // opened plaster a thickness. Only allocate the Voronoi rim once a cell
+  // has actually broken. Keep an undamaged original free of extra meshes.
+  if(this.nativeOnly){
+   const open=Object.values(row.damage||{}).some(v=>v>=4);
+   const geometry=open?villageCutGeometry(row):null;
+   if(geometry?.attributes.position.count){
+    if(!this.rim){
+     const material=new THREE.MeshStandardMaterial({color:0xb5a290,map:cutTexture(),roughness:.99,side:THREE.DoubleSide});
+     // Keep the doorway clear in the exposed layer.
+     material.onBeforeCompile=shader=>{
+      patchVillageShader(shader,this.uniforms);
+      shader.fragmentShader=shader.fragmentShader.replace('if(villageStage>3.5)discard;','');
+     };
+     material.customProgramCacheKey=()=> 'village-native-fracture-rim';
+     this.rim=new THREE.Mesh(geometry,material);
+     this.rim.name='Exposed masonry '+row.id;
+     this.rim.receiveShadow=true;this.rim.userData.noImpact=true;this.cuts.add(this.rim);
+    }else{this.rim.geometry.dispose();this.rim.geometry=geometry;}
+   }else{geometry?.dispose();this.clearRim();}
+   this.cuts.visible=!!this.rim;
+  }else{
+   this.cuts.geometry.dispose();this.cuts.geometry=villageCutGeometry(row);
+   this.cuts.visible=this.cuts.geometry.attributes.position.count>0;
+  }
+ }
+ clearRim(){
+  const target=this.rim;if(!target)return;
+  target.removeFromParent();target.geometry.dispose();target.material.map.dispose();target.material.dispose();this.rim=null;
  }
  attach(root,native=false){
   const copies=new Map(),owned=new Set(),uniforms=native?this.nativeUniforms:this.uniforms;
@@ -586,36 +621,67 @@ export class VillageDamageMask{
    o.customDistanceMaterial=patch(new THREE.MeshDistanceMaterial(alpha),false);
    o.castShadow=!o.userData.noodleShopDetail;o.receiveShadow=true;
   });
-  return ()=>{for(const m of owned)m.dispose();};
+  const detach=bindCollapseMask(root,'village',shader=>patchVillageShader(shader,uniforms));
+  return ()=>{detach();for(const m of owned)m.dispose();};
  }
- dispose(){this.texture.dispose();this.cuts.removeFromParent();this.cuts.geometry?.dispose();this.cuts.material?.map?.dispose();this.cuts.material?.dispose();}
+ dispose(){this.clearRim();this.texture.dispose();this.cuts.removeFromParent();this.cuts.geometry?.dispose();this.cuts.material?.map?.dispose();this.cuts.material?.dispose();}
 }
 export class VillageRubble{
- constructor(scene){this.scene=scene;this.items=[];this.geometry=new THREE.DodecahedronGeometry(1,0);this.material=new THREE.MeshStandardMaterial({color:0x9d8873,roughness:.96});this.glassGeometry=new THREE.BufferGeometry();this.glassGeometry.setAttribute('position',new THREE.Float32BufferAttribute([-.5,-.4,0,.5,-.25,0,-.18,.65,0],3));this.glassGeometry.computeVertexNormals();this.glassMaterial=new THREE.MeshStandardMaterial({color:0xc2e8ee,metalness:.12,roughness:.15,transparent:true,opacity:.76,side:THREE.DoubleSide,depthWrite:false});}
- spawn(part){
-  const [b,s]=part.bounds;
-  // A single vehicle impact can remove many cells. Never allocate and
-  // discard more meshes than the visible rubble budget in one update.
-  for(let i=0;i<(part.windowPane?15:5)&&this.items.length<80;i++){
-   const mesh=new THREE.Mesh(part.windowPane?this.glassGeometry:this.geometry,part.windowPane?this.glassMaterial:this.material),r=part.windowPane?(.045+Math.random()*.09):(.08+Math.random()*.13);
-   mesh.position.set(...b.map((n,j)=>n+s[j]*(.15+Math.random()*.7)));mesh.scale.set(r,r*.75,r*.8);mesh.rotation.set(Math.random()*3,Math.random()*3,0);
-   this.scene.add(mesh);this.items.push({mesh,velocity:new THREE.Vector3((Math.random()-.5)*1.8,Math.random()*1.2,(Math.random()-.5)*1.8),age:0,r});
-   if(this.items.length>80)this.items.shift().mesh.removeFromParent();
+ constructor(scene){
+  this.contacts=new DebrisContacts();this.scene=scene;this.items=[];
+  const pane=new THREE.BufferGeometry();
+  pane.setAttribute('position',new THREE.Float32BufferAttribute([-.5,-.4,0,.5,-.25,0,-.18,.65,0],3));
+  pane.computeVertexNormals();
+  const stone=new THREE.MeshStandardMaterial({color:0x9d8873,roughness:.96});
+  const glass=new THREE.MeshStandardMaterial({color:0xc2e8ee,metalness:.12,roughness:.15,transparent:true,opacity:.76,side:THREE.DoubleSide,depthWrite:false});
+  this.batches=[new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1,0),stone,80),new THREE.InstancedMesh(pane,glass,80)];
+  for(const mesh of this.batches){
+   mesh.name='Village debris';mesh.userData.noImpact=true;mesh.count=0;
+   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);mesh.frustumCulled=false;
   }
+ }
+ spawn(part){
+  const [b,s]=part.bounds,glass=!!part.windowPane;
+  // Even a multi-cell vehicle impact draws at most two batches.
+  const mesh=this.batches[glass?1:0];
+  for(let i=0;i<(glass?15:5)&&this.items.length<80;i++){
+   const pose=new THREE.Object3D(),r=glass?(.045+Math.random()*.09):(.08+Math.random()*.13);
+   pose.position.set(...b.map((n,j)=>n+s[j]*(.15+Math.random()*.7)));
+   pose.scale.set(r,r*.75,r*.8);pose.rotation.set(Math.random()*3,Math.random()*3,0);
+   this.items.push({pose,mesh,velocity:new THREE.Vector3((Math.random()-.5)*1.8,Math.random()*1.2,(Math.random()-.5)*1.8),age:0,r,life:glass?4.5:7});
+   pose.updateMatrix();mesh.setMatrixAt(mesh.count++,pose.matrix);
+  }
+  if(mesh.count&&!mesh.parent)this.scene.add(mesh);
+  mesh.instanceMatrix.needsUpdate=true;
  }
  step(dt){
+  if(!this.items.length)return;
+  this.contacts.begin(dt);
   for(let i=this.items.length-1;i>=0;i--){
-   const e=this.items[i];e.age+=dt;e.velocity.y-=9.81*dt;e.mesh.position.addScaledVector(e.velocity,dt);e.mesh.rotation.x+=dt*2;
-   if(e.mesh.position.y<e.r*.65){e.mesh.position.y=e.r*.65;e.velocity.y=Math.max(0,-e.velocity.y*.23);e.velocity.x*=.6;e.velocity.z*=.6;}
-   if(e.age>(e.mesh.material===this.glassMaterial?4.5:7)){e.mesh.removeFromParent();this.items.splice(i,1);}
+   const e=this.items[i],p=e.pose.position;e.age+=dt;
+   if(e.age>e.life){this.items.splice(i,1);continue;}
+   e.velocity.y-=9.81*dt;p.addScaledVector(e.velocity,dt);e.pose.rotation.x+=dt*2;
+   if(p.y<e.r*.65){p.y=e.r*.65;e.velocity.y=Math.max(0,-e.velocity.y*.23);e.velocity.x*=.6;e.velocity.z*=.6;}
+   this.contacts.addPosition(e.pose.id,p,e.r*.77,1/e.r,e.velocity);
+  }
+  this.contacts.solve(this.scene);
+  if(!this.items.length||this.contacts.bodies.size>256)this.contacts.clear();
+  for(const mesh of this.batches)mesh.count=0;
+  for(const {mesh,pose} of this.items){pose.updateMatrix();mesh.setMatrixAt(mesh.count++,pose.matrix);}
+  for(const mesh of this.batches){
+   if(mesh.count)mesh.instanceMatrix.needsUpdate=true;
+   else if(mesh.parent){mesh.removeFromParent();mesh.dispose();}
   }
  }
- clear(){for(const e of this.items)e.mesh.removeFromParent();this.items=[];}
+ clear(){
+  this.contacts.clear();this.items=[];
+  for(const mesh of this.batches){mesh.count=0;mesh.removeFromParent();mesh.dispose();}
+ }
 }
 
 // Two static batches per burned plot. Only witnesses of the collapse see the
 // falling timbers and cooling embers. A rejoin gets the identical settled ruin.
-export function burnedPlot(row,falling){
+export function burnedPlot(row,falling,source=null){
  const [[x,y,z],[width,h,depth]]=row.bounds;
  // Scale broken beams to fit small cabins and player-built structures.
  const w=Math.max(5,width),d=Math.max(5,depth);
@@ -628,6 +694,7 @@ export function burnedPlot(row,falling){
  root.position.set(x+width/2,apron?Math.max(y,.06):y,z+depth/2);
  root.scale.set(width/w,1,depth/d);
  const boxes=[],stones=[],embers=[],drops=[];
+ let collapse=falling&&source?collapseSettlement(row,source,root):null;
  function add(batch,rgb,x,y,z,a,b,c,yaw=0,tilt=0,roll=0,drop=0){
   pose.position.set(x,y,z);pose.scale.set(a,b,c);pose.rotation.set(tilt,yaw,roll,'YXZ');
   pose.updateMatrix();
@@ -669,7 +736,7 @@ export function burnedPlot(row,falling){
   mesh.receiveShadow=true;mesh.userData.noImpact=true;
   items.forEach(({matrix,tint,drop},i)=>{
    mesh.setMatrixAt(i,matrix);mesh.setColorAt(i,tint);
-   if(falling&&drop)drops.push({mesh,index:16*i+13,y:matrix.elements[13],drop});
+   if(falling&&!collapse&&drop)drops.push({mesh,index:16*i+13,y:matrix.elements[13],drop});
   });
   root.add(mesh);
   return mesh;
@@ -680,6 +747,7 @@ export function burnedPlot(row,falling){
  if(falling)glow=batch(embers,new THREE.BoxGeometry(),new THREE.MeshBasicMaterial({transparent:true,opacity:0,depthWrite:false}));
  function release(mesh){mesh.removeFromParent();mesh.dispose();mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
  function step(dt){
+  if(collapse&&!collapse.step(dt)){collapse.dispose();collapse=null;}
   if(!glow)return;
   age+=dt;
   if(drops.length){
@@ -693,7 +761,7 @@ export function burnedPlot(row,falling){
   if(age>=9){release(glow);glow=null;}
  }
  step(0);
- return {root,step,dispose(){root.removeFromParent();for(const mesh of [...root.children])release(mesh);}};
+ return {root,step,dispose(){collapse?.dispose();collapse=null;root.removeFromParent();for(const mesh of [...root.children])release(mesh);}};
 }
 
 // Municipal halls and site buildings have no interchangeable damage panels.

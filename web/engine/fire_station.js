@@ -1,16 +1,18 @@
 import * as THREE from 'three';
+import {restoreCuts,splitSolids,stopSections} from './structure_fracture.js';
 import {syncStationDamage} from './structure_damage.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Same east-facing basis as fire_solids(). Used by clients that don't
 // receive the host's precomputed scene collision packet.
-export function fireStationSolids(station){
+export function fireStationSolids(station,fractures={}){
  if(!station)return [];
  const [x,,z]=station.origin;
- return station.parts.map(([name,u,y,v,w,h,d],i)=>({
+ const rows=station.parts.map(([name,u,y,v,w,h,d],i)=>({
   id:'firehouse:'+name+':'+i,kind:'fire-station',hp:100,
   bounds:[[x+v-d/2,y,z-u-w/2],[d,h,w]],...(name==='apron'?{vehicleSurface:true}:{})
  }));
+ return splitSolids(rows,fractures,()=>'firehouse');
 }
 
 const RED=0xb91920,VERMILION=0xea3025,BEAM=0x303b44,COAL=0x192125,STEEL=0x82929a;
@@ -274,7 +276,7 @@ function near(p,x,z){
 
 export class FireStationView{
  constructor(scene){this.scene=scene;}
- setDamage(damage={}){this.hp=damage.firehouse??100;syncStationDamage(this);}
+ setDamage(damage={},fractures={}){this.fracture=fractures.firehouse;this.hp=damage.firehouse??100;syncStationDamage(this);}
  setRuined(ruined){this.ruined=ruined;syncStationDamage(this);}
  set(station){
   if(this.station===station)return;
@@ -284,6 +286,7 @@ export class FireStationView{
   const root=this.root=new THREE.Group();
   root.name=root.worldRenderClass='Feuerwache';
   root.position.set(...station.origin);root.rotation.y=HALF_PI;
+  this.structureKey='firehouse';
   this.model=build(root,station);
   syncStationDamage(this);
   this.scene.add(root);
@@ -310,6 +313,7 @@ export class FireStationView{
  }
  clear(){
   if(!this.root)return;
+  restoreCuts(this.root);stopSections(this.root,this.structureKey);
   const resources=new Set();
   this.root.traverse(o=>{
    if(!o.isMesh)return;

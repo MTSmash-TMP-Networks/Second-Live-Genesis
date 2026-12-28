@@ -1,3 +1,5 @@
+import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
+import {exposedCore} from './harbor_fracture.js';
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -292,6 +294,12 @@ function damageLayer(mesh){
  };
 }
 
+export function siteKey(id){
+ if(id.startsWith('airport:hangar-')&&!id.startsWith('airport:hangar-crates:'))return 'airport:hangar-back:0';
+ if(id.startsWith('airport:tower'))return 'airport:tower:6';
+ return id;
+}
+
 function siteDamage(root,kind,parts,ranges,meshes,animated){
  const layers=meshes.map(damageLayer);
  const states=parts.map(([name],i)=>({id:kind+':'+name+':'+i,hp:100,detail:animated[name]}));
@@ -327,18 +335,75 @@ function siteDamage(root,kind,parts,ranges,meshes,animated){
    debris.computeBoundingSphere();
   }
  }
- return damage=>{
-  let changed=false;
+ const volumes=new Map(),clears=[];
+ for(const [i,[name,x,y,z,w,h,d]] of parts.entries()){
+  const key=siteKey(states[i].id);
+  if(!volumes.has(key))volumes.set(key,[]);
+  volumes.get(key).push([x-w/2,y,z-d/2,w,h,d]);
+ }
+ const clear=()=>{
+  restoreCuts(meshes[0]);
+  for(const f of clears)f();
+  clears.length=0;
+ };
+ let previous=null;
+ const update=(damage,fractures)=>{
+  const cuts=[],spans=new Map(meshes.map(m=>[m,[]]));
+  let changed=false,recut=false;
+  for(const [key,boxes] of volumes){
+   const hp=damage[key]??100,record=hp?fractures[key]:null;
+   const before=previous?.[key],a=before?.cuts||[],b=record?.cuts||[];
+   if(previous&&root.visible&&b.length>a.length)shedSections(root,key,b.slice(a.length),record.point);
+   if(previous&&hp===0&&states.find(s=>s.id===key)?.hp>0){
+    let fallen=false;
+    if(/:(hangar-back|tower|barracks|garage|watch|guard):/.test(key)){
+     const batches=[];
+     for(let i=0;i<states.length;i++)if(siteKey(states[i].id)===key){
+      for(const [j,mesh] of meshes.entries())batches.push({mesh,start:ranges[i-1]?.[j]??0,end:ranges[i][j]});
+     }
+     const lo=[0,1,2].map(j=>Math.min(...boxes.map(v=>v[j])));
+     const size=lo.map((a,j)=>Math.max(...boxes.map(v=>v[j]+v[j+3]))-a);
+     fallen=collapseSections(root,key,[lo,size],batches);
+    }
+    if(!fallen)shedSections(root,key,boxes,before?.point);
+   }
+   if(hp===100)stopSections(root,key);
+   if(a.length!==b.length||a.length&&JSON.stringify(a)!==JSON.stringify(b))recut=true;
+   cuts.push(...b);
+  }
+  if(cuts.length&&states.some(s=>(s.hp===0)!==(damage[s.id]===0)))recut=true;
+  previous=fractures;
+  if(recut)clear();
   for(let i=0;i<states.length;i++){
    const s=states[i],hp=damage[s.id]??100;
+   const boxes=fractures[siteKey(s.id)]?.cuts;
+   if(recut&&hp&&boxes?.length)for(const [j,mesh] of meshes.entries()){
+    // The label atlas contains four indexed vertices per six indices.
+    const ratio=j===1?4/6:1;
+    spans.get(mesh).push({start:(ranges[i-1]?.[j]??0)*ratio,end:ranges[i][j]*ratio,boxes});
+   }
    if(hp===s.hp)continue;
    for(let j=0;j<layers.length;j++)layers[j](ranges[i-1]?.[j]??0,ranges[i][j],hp,s.hp);
    if(s.detail)s.detail.visible=hp>0;
    if((hp>0)!==(s.hp>0))changed=true;
    s.hp=hp;
   }
+  if(recut&&cuts.length){
+   setStructuralCuts(meshes[0],{cuts},{meshes,spans});
+   for(const [key,boxes] of volumes){
+    const c=fractures[key]?.cuts;
+    if(!c?.length||damage[key]===0)continue;
+    const lo=[0,1,2].map(j=>Math.min(...boxes.map(v=>v[j])));
+    const [w,h,d]=lo.map((a,j)=>Math.max(...boxes.map(v=>v[j]+v[j+3]))-a);
+    const x=lo[0]+w/2,z=lo[2]+d/2;
+    const site={w,h,d,x,z,parts:boxes.map(([u,y,v,a,b,c])=>[u-x,y,v-z,a,b,c])};
+    clears.push(exposedCore({site,key,group:root},c));
+   }
+  }
   if(changed)scatter();
  };
+ update.dispose=()=>{clear();for(const key of volumes.keys())stopSections(root,key);};
+ return update;
 }
 
 function airport(root,site,updates){
@@ -571,7 +636,8 @@ export function createFrontierSites(sites){
  const root=new THREE.Group(),animations=[],updates=[];
  if(sites?.airport)animations.push(airport(root,sites.airport,updates));
  if(sites?.base)animations.push(base(root,sites.base,updates));
- root.userData.setDamage=damage=>{for(const update of updates)update(damage);};
+ root.userData.setDamage=(damage={},fractures={})=>{for(const update of updates)update(damage,fractures);};
+ root.userData.clearDamage=()=>{for(const update of updates)update.dispose();};
  root.userData.animate=seconds=>{for(const update of animations)update(seconds);};
  return root;
 }

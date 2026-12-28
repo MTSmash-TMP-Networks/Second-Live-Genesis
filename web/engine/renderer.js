@@ -1,3 +1,4 @@
+export {splitSolids} from './structure_fracture.js';
 export {frontierSolids,aircraftBlocks} from './flight.js';
 export {harborSolids,HARBOR_HOTEL} from './harbor.js';
 export { RoomPhysics } from './physics.js';

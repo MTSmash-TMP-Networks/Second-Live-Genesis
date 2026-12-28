@@ -208,11 +208,83 @@ class WorldDamageTests(unittest.TestCase):
             match.update(self.now+35., 12., w.players, 0., set())
             begin.assert_called_once()
 
+    def test_frontier_bar_and_tower_openings_survive_restart(self):
+        w = self.world
+        cases = [
+            ('airport:hangar-back:0',[-42.,2.,-130.],[0,0,1],[-42.,.075,-125.4]),
+            ('base:barracks:9',[49.,1.4,121.],[0,0,-1],[49.,.075,116.5]),
+            ('beach-east:bar',[130.,1.6,64.],[1,0,0],[134.64,.72,64.]),
+            ('airport:tower:6',[-9.,2.,-125.],[0,0,1],[-9.,.075,-111.5]),
+            ('harbor:11',[4.,44.,310.],[1,0,0],None),
+        ]
+        for key,origin,ray,pos in cases:
+            with self.subTest(key=key):
+                before = w._trace_shot('p','rifle',origin,ray)[0]['distance']
+                if pos:self.assertTrue(w.blocked(pos))
+                old = w.scene_packet()['epoch']
+                self.fire(origin,ray,key)
+                self.assertNotEqual(w.scene_packet()['epoch'],old)
+                after = w._trace_shot('p','rifle',origin,ray)[0]['distance']
+                self.assertGreater(after,before+.7)
+                if pos:self.assertFalse(w.blocked(pos))
+        saved = self.damage.fractures
+        w = self.load()
+        self.assertEqual(self.damage.fractures,saved)
+        for key,origin,ray,pos in cases:
+            with self.subTest(key=key):
+                if pos:
+                    self.assertFalse(w.blocked(pos))
+                    self.actor['position'] = pos
+                    self.assertFalse(self.damage.repair(key))
+                    self.actor['position'] = [-65.,.075,-49.]
+                self.assertTrue(self.damage.repair(key))
+                self.assertNotIn(key,self.damage.fractures)
+                if pos:self.assertTrue(w.blocked(pos))
+
+    def test_broken_prison_gate_stays_open_across_lock_packets(self):
+        from police_station import set_cell_locked
+        w = self.world
+        self.assertTrue(set_cell_locked(w,0,True))
+        first,other = (w.police_parts[i] for i in w.police_station['cells'])
+        x,y,z = point = [a+s*.5 for a,s in zip(*first['bounds'])]
+        self.assertTrue(w.blocked([x,.09,z]))
+        self.damage.hit(first,130,'launcher',self.now,point=point)
+        for locked in (True,False,True):
+            self.assertTrue(set_cell_locked(w,0,locked))
+            self.assertNotIn(first['id'],self.collision_ids())
+            self.assertIn(other['id'],self.collision_ids())
+            self.assertFalse(w.blocked([x,.09,z]))
+        self.assertTrue(self.damage.repair('police'))
+        self.assertTrue(w.blocked([x,.09,z]))
+        self.assertIn(first['id'],self.collision_ids())
+
+    def test_scorched_station_breach_waits_for_pedestrian(self):
+        import house_fire
+        w = self.world
+        key = 'firehouse'
+        self.fire([-28.,2.,132.],[1.,0.,0.],key)
+        house_fire.extinguish(w,key,self.now)
+        w = self.load()
+        self.actor['position'] = [-25.9,.09,132.]
+        self.assertFalse(w.blocked(self.actor['position']))
+        self.assertFalse(fire_sites.rebuild(w,key,self.now))
+        self.assertIn(key,w.building_scars)
+        self.actor['position'] = [-33.,.09,132.]
+        self.assertTrue(fire_sites.rebuild(w,key,self.now))
+        self.assertNotIn(key,self.damage.fractures)
+        self.assertTrue(w.blocked([-25.9,.09,132.]))
+        self.assertNotIn(key,self.load().world_damage.fractures)
+
     def test_repeated_direct_impacts_collapse_stations_before_fire_timeout(self):
         w = self.world
         for key, origin in (('police',[-27.,2.,85.]), ('firehouse',[-28.,2.,132.])):
-            for hp in (71, 42, 13, 0):
-                self.fire(origin, [1.,0.,0.], key)
+            # Aim at remaining wall, not through the previous opening.
+            for hp,offset in zip((71,42,13,0),(0.,-5.7,5.7,3.)):
+                current = [origin[0],origin[1],origin[2]+offset]
+                self.fire(current, [1.,0.,0.], key)
+                through = w._trace_shot('p','rifle',current,[1.,0.,0.])[0]
+                self.assertGreater(through['distance'],2.5)
+                self.assertEqual(key in self.damage.fractures,hp>0)
                 self.assertEqual(w.street_damage_snapshot()[key], hp)
                 self.assertEqual(key in w.house_fires, hp > 0)
                 self.assertEqual(key in w.building_ruins, hp == 0)
@@ -284,6 +356,33 @@ class WorldDamageTests(unittest.TestCase):
         self.assertTrue(repair, w.maintenance.snapshot())
         self.assertNotIn(key, w.street_damage_snapshot())
         self.assertIn(key, self.collision_ids())
+
+    def test_construction_breach_cuts_support_and_survives_new_work(self):
+        from village_structure import prism_ray
+        sizes = {'construction-frame': [29.,21.,20.], 'construction-cabin': [10.,5.,4.],
+                 'construction-fence': [3.45,2.,.15], 'construction-excavator': [3.,3.,5.]}
+        models = {k: dict(size=v, scale=1., nativeHash=k) for k,v in sizes.items()}
+        models['construction-excavator']['operatorEye'] = [0.,2.,0.]
+        slab = [[-14.5,3.8,-10.],[29.,.18,20.]]
+        models['construction-frame']['collisionGroups'] = [dict(bounds=slab, pieces=[dict(bounds=slab)])]
+        profiles = {'construction':models}
+        w = self.load(profiles)
+        frame = self.damage.groups['construction']['parts'][0]
+        x,_,z = frame['position']
+        origin,ray = [x,6.,z],[0.,-1.,0.]
+        self.assertGreater(w.village.walk_height(x,z,4.),3.8)
+        self.fire(origin,ray,'construction')
+        self.assertLess(w.village.walk_height(x,z,4.),1.)
+        self.assertGreater(w.village.walk_height(x+6.,z,4.),3.8)
+        w.site_work.install()
+        def slab_row():
+            return next(p for p in w.village.construction_solids() if ':tile:' in p['id'])
+        self.assertGreater(prism_ray(origin,ray,slab_row(),10),10)
+        w = self.load(profiles)
+        self.assertLess(w.village.walk_height(x,z,4.),1.)
+        self.assertGreater(prism_ray(origin,ray,slab_row(),10),10)
+        self.assertEqual(self.damage.key(slab_row()),'construction')
+        self.assertIn('construction',w.house_fires)
 
     def test_native_construction_vehicles_and_tiles_persist_across_restart(self):
         sizes = {'construction-frame': [29.,21.,20.], 'construction-cabin': [10.,5.,4.],

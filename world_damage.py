@@ -73,8 +73,11 @@ class WorldDamage:
         self.fractures = {}
         self.pieces = {}
         self.breach_epoch = 0
-        self.shells = {'harbor:'+str(i) for i,b in enumerate(world.terrain.doc['harbor']['buildings'])
-                       if b['style']!='tower'}
+        self.shells = {'harbor:'+str(i) for i in range(len(world.terrain.doc['harbor']['buildings']))}
+        self.shells.update(('airport:hangar-back:0','airport:tower:6','beach-east:bar',*STRUCTURES))
+        self._construction_cache = None
+        self._station_cache = {}
+        world.village.world_damage = self
         self.hotel = next(('harbor:'+str(i) for i,b in enumerate(world.terrain.doc['harbor']['buildings'])
                            if b.get('role') == 'hotel'), None)
         equipment = (p for p in (world.village.construction or {}).get('colliders', ())
@@ -83,6 +86,8 @@ class WorldDamage:
             key, material = group_for(part)
             self.groups.setdefault(key, dict(id=key, hp=100, material=material, parts=[]))['parts'].append(part)
             self.owners[part['id']] = key
+            if key.startswith('base:') and material=='masonry':
+                self.shells.add(key)
         for key in STRUCTURES:
             if key in world.fire_sites:
                 site = world.fire_sites[key]
@@ -127,6 +132,13 @@ class WorldDamage:
         w = self.world
         parts = self.groups[key]['parts']
         cuts = self.fractures.get(key,{}).get('cuts')
+        self.breach_epoch += 1
+        if key in STRUCTURES:
+            # Door poses and newly built floors replace their source rows.
+            # Resolve those against live geometry, not the initial fire site.
+            self._station_cache.pop(key,None)
+            self._construction_cache = None
+            return
         fragments = {p['id']:list(harbor_fracture.fragments(p,cuts)) for p in parts} if cuts else {}
         if fragments and not any(fragments.values()):
             # A corrupt saved cut cannot erase a building with positive HP.
@@ -139,10 +151,67 @@ class WorldDamage:
         for group in fragments.values():
             for piece in group:
                 self.owners[piece['id']] = key
-        w.active_frontier = ([p for part in w.frontier_parts
-                              for p in self.pieces.get(part['id'],(part,))]
-                             if self.pieces else w.frontier_parts)
-        self.breach_epoch += 1
+        def active(rows):
+            return [p for part in rows for p in self.pieces.get(part['id'],(part,))]
+        w.active_frontier = active(w.frontier_parts) if self.pieces else w.frontier_parts
+        w.active_coast = active(w._coast_parts) if self.pieces else w._coast_parts
+        self.park_rows = active(w.village.park_parts.values()) if self.pieces else None
+
+    def park_solids(self):
+        rows = getattr(self,'park_rows',None)
+        return self.world.village.park_parts.values() if rows is None else rows
+
+    def station_rows(self,key,rows):
+        cuts = self.fractures.get(key,{}).get('cuts')
+        if not cuts:return rows
+        cached = self._station_cache.get(key)
+        locks = self.world.cell_locks if key=='police' else 0
+        if not cached or rows is not cached[0] or locks!=cached[1]:
+            pieces = []
+            for part in rows:
+                if part.get('vehicleSurface'):
+                    pieces.append(part)
+                else:
+                    pieces.extend(harbor_fracture.fragments(part,cuts))
+            self._station_cache[key] = cached = rows,locks,pieces
+        return cached[2]
+
+    def construction_rows(self,rows):
+        if not (self.fractures.get('construction',{}).get('cuts') or
+                self.fractures.get('cabin',{}).get('cuts')):
+            return rows
+        cache = self._construction_cache
+        if not cache or rows is not cache[0] or len(rows)!=cache[1]:
+            pieces = []
+            for part in rows:
+                cuts = self.fractures.get(self.key(part),{}).get('cuts')
+                if cuts:
+                    pieces.extend(harbor_fracture.cut_tile(part,cuts))
+                else:
+                    pieces.append(part)
+            self._construction_cache = cache = rows,len(rows),pieces
+        return cache[2]
+
+    def can_restore(self,key):
+        """Only test the missing volume. A pedestrian elsewhere inside the
+        building, or a car in an untouched bay, must not stall the crew."""
+        cuts = self.fractures.get(key,{}).get('cuts')
+        if not cuts:return True
+        w = self.world
+        parts = self.groups[key]['parts']
+        if key in ('construction','cabin'):
+            parts = (p for p in w.village.construction['colliders'] if self.key(p)==key)
+        elif key=='police':
+            parts = (p for p in w.police_parts if not p.get('vehicleSurface'))
+        for p in parts:
+            for leaf in p.get('pieces',(p,)):
+                base,size = leaf['bounds']
+                for cut in cuts:
+                    lo = [max(u,v) for u,v in zip(base,cut)]
+                    extent = [min(base[i]+size[i],cut[i]+cut[i+3])-lo[i] for i in range(3)]
+                    if min(extent)>1e-6 and w.growth.occupied([lo,extent],ruin=True):
+                        return False
+        return True
 
     def update(self, group, hp):
         key = group['id']
@@ -178,6 +247,8 @@ class WorldDamage:
     def reset_structure(self, key):
         # The existing fire/ruin tables take over as soon as the shell falls.
         if key in self.damaged:
+            if self.fractures.pop(key,None):
+                self.refresh_shell(key)
             self.update(self.groups[key],100)
             self.save([key])
 
@@ -185,6 +256,7 @@ class WorldDamage:
         if part.get('kind') == 'worksite':
             return part['id']
         ident = part.get('id')
+        if isinstance(ident,str):ident = ident.partition(':piece:')[0]
         if part.get('constructionTile'):
             ident = ':'.join(ident.split(':')[:2])
         return self.owners.get(ident)
@@ -307,7 +379,8 @@ class WorldDamage:
         # enclosing box across an open doorway or inside the hangar.
         breached = bool(self.fractures.get(key,{}).get('cuts'))
         destroyed = not g['hp'] or breached
-        if destroyed and any(w.growth.occupied(p['bounds'], ruin=True) for p in g['parts']):return False
+        if breached and not self.can_restore(key):return False
+        if not g['hp'] and any(w.growth.occupied(p['bounds'], ruin=True) for p in g['parts']):return False
         self.fractures.pop(key,None)
         if breached:self.refresh_shell(key)
         self.update(g,100)
