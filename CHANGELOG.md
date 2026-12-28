@@ -2,7 +2,7 @@
 
 ## 0.16.23
 
-- Redistribute the existing civilian fleet over six bidirectional regional circuits connecting village, country roads, the southern service corridor, every harbor avenue and cross street, and the ridge. Keep mission-specific routes, road clearance and the original vehicle budget; use bounded local right-of-way reservations at previously uncontrolled harbor intersections.
+- Redistribute the existing civilian fleet over three regional circuits used in both directions connecting village, country roads, the southern service corridor, every harbor avenue and cross street, and the ridge. Keep mission-specific routes, road clearance and the original vehicle budget; use bounded local right-of-way reservations at previously uncontrolled harbor intersections.
 
 - Give Hotel Hafenblick a signed entrance on the first harbor cross street. Connect the lobby to the pavement in front, mark the door on the minimap and render the live view from a south-facing upper floor window.
 

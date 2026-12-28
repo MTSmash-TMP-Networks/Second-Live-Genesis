@@ -1261,7 +1261,7 @@ class Traffic:
             if i<6 and region:
                 # Spread existing cars over the north, hillside and city
                 # rather than spawn a second fleet or crowd one crossing.
-                d=(.07,.068,.23,.76,.38,.637)[i]*route.length
+                d=(.07,.068,.23,.76,.36,.60)[i]*route.length
             x,z,yaw=route.sample(d)
             driver={**DEFAULT_AVATAR,'model':[1,14,5,18,3,13,4,16,2,15,6][i]}
             key='car-'+str(i+1)

@@ -13,6 +13,9 @@ on:
       - 'tests/test_road_clearance.py'
       - 'tests/test_traffic*.py'
       - 'tests/test_realtime_npc_traffic.py'
+      - 'tests/test_parking_recovery.py'
+      - 'tests/test_public_parking.py'
+      - 'vehicle_service.py'
       - '.github/workflows/road-clearance.yml'
   push:
     branches: [main]
@@ -28,6 +31,9 @@ on:
       - 'tests/test_road_clearance.py'
       - 'tests/test_traffic*.py'
       - 'tests/test_realtime_npc_traffic.py'
+      - 'tests/test_parking_recovery.py'
+      - 'tests/test_public_parking.py'
+      - 'vehicle_service.py'
       - '.github/workflows/road-clearance.yml'
 permissions:
   contents: read
@@ -42,6 +48,6 @@ jobs:
       - name: Road migration, clearance and traffic regressions
         run: |
           set -e
-          for test in test_road_clearance.py test_traffic_regions.py test_traffic_stalls.py test_realtime_npc_traffic.py test_traffic_performance.py test_police_vehicles.py test_police_duty.py test_vehicle_prediction.py; do
+          for test in test_road_clearance.py test_traffic_regions.py test_traffic_stalls.py test_realtime_npc_traffic.py test_traffic_performance.py test_police_vehicles.py test_police_duty.py test_vehicle_prediction.py test_parking_recovery.py test_public_parking.py; do
             python -m unittest discover -s tests -p "$test" -v
           done
