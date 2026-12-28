@@ -93,7 +93,7 @@ export class ConstructionWorkView{
  setDamage(damage={},fractures={}){
   this.fractures=fractures;
   this.damage=damage;
-  this.vehicles?.setDamage(damage);
+  this.vehicles?.setDamage(damage,fractures);
   if(this.shell){
    this.shell.visible=damage.construction!==0;
    tintStructure(this.shell,damage.construction);
@@ -115,7 +115,7 @@ export class ConstructionWorkView{
    if(key!==this.equipmentKey){
     this.vehicles?.dispose();
     this.vehicles=equipment.length?createSiteVehicles(this.root,equipment):null;
-    this.vehicles?.setDamage(this.damage);
+    this.vehicles?.setDamage(this.damage,this.fractures);
     this.equipmentKey=key;
    }
   }

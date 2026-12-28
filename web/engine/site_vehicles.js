@@ -1,3 +1,4 @@
+import {CurvedImpacts,meshSources} from './curved_impact.js';
 // Fixed machines on the original building parcel. The server owns their
 // surveyed parking positions and task clock. Only moving assemblies need
 // separate draws. Local -Z is the cab end and Y=0 is the support plane.
@@ -221,7 +222,7 @@ function breakdown(parent,machine,material,crane){
 
 export function createSiteVehicles(parent,equipment=[]){
  const material=new THREE.MeshStandardMaterial({name:'Construction fleet',roughness:.5,metalness:.18,vertexColors:true});
- const b=builder(material),animate=[];
+ const b=builder(material),animate=[],impacts=new CurvedImpacts();
  const root=group(parent,'Construction fleet');
  for(const row of equipment){
   if(row.kind!=='crane'&&row.kind!=='mixer')continue;
@@ -241,17 +242,18 @@ export function createSiteVehicles(parent,equipment=[]){
   for(const entry of animate)if(entry.hp)entry.run(f,incomplete&&work.active);
  };
  update(0);
- return {root,update,setDamage(damage={}){
+ return {root,update,setDamage(damage={},fractures={}){
   for(const entry of animate){
    const hp=damage[entry.id]??100;
-   if(hp===entry.hp)continue;
+   if(hp===entry.hp){if(!hp)impacts.delete(entry.id);continue;}
    entry.hp=hp;
    entry.machine.visible=hp>0;
    tintStructure(entry.machine,hp||100);
    if(!hp)entry.pile??=breakdown(root,entry.machine,material,entry.crane);
    if(entry.pile)entry.pile.visible=!hp;
+   impacts.set(entry.id,entry.machine,meshSources(entry.machine),fractures[entry.id],hp,.22,.6);
   }
  },dispose(){
-  root.removeFromParent();root.traverse(o=>o.geometry?.dispose());material.dispose();
+  impacts.clear();root.removeFromParent();root.traverse(o=>o.geometry?.dispose());material.dispose();
  }};
 }

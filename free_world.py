@@ -24,6 +24,7 @@ from service_damage import ServiceDamage
 from vehicle_prediction import prediction_packet
 from world_weather import weather_conditions
 import frontier
+import round_hit
 from flight import Airfield, glide_controls, parachute_pose
 from town_growth import TownGrowth
 from construction_work import ConstructionWork
@@ -879,7 +880,7 @@ class FreeWorld:
                 'aircraft':self.airfield.snapshot(),
                 'vehicles':self.traffic.snapshot(self.players,event_now),'trafficTime':self.traffic.simulation_time(),
                 'trafficSignals':self.traffic.flow.snapshot(),'streetFurniture':self.street_damage_snapshot(),
-                'worldFractures':self.world_damage.fractures.copy(),'towTruck':service.snapshot(event_now) if service else None,
+                'worldFractures':self.world_fracture_snapshot(),'towTruck':service.snapshot(event_now) if service else None,
                 'ambulance':self.medical.snapshot(event_now),'npcs':self.village.snapshot(),
                 'cityLife':self.city_life.snapshot(),
                 'corpses':self.village.corpses(self.clock())+self.player_defeats(self.clock()),
@@ -1108,6 +1109,7 @@ class FreeWorld:
         # The village layout and the signal controller are the authoritative
         # site sources. IDs are deterministic for the built-in layout.
         self.street_furniture={}
+        self.street_fractures={}
         def add(key,kind,position,yaw):
             x,y,z=position
             self.street_furniture[key]={'id':key,'kind':'street-furniture','asset':kind,
@@ -1125,9 +1127,16 @@ class FreeWorld:
             for a in j['arms']:
                 add('signal:'+j['id']+':'+a['id'],'traffic-light',a['position'],a['yaw'])
         with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('CREATE TABLE IF NOT EXISTS street_furniture(id TEXT PRIMARY KEY,hp INTEGER NOT NULL)')
-            for key,hp in db.execute('SELECT id,hp FROM street_furniture'):
+            db.execute('CREATE TABLE IF NOT EXISTS street_furniture(id TEXT PRIMARY KEY,hp INTEGER NOT NULL,impact TEXT)')
+            if 'impact' not in {r[1] for r in db.execute('PRAGMA table_info(street_furniture)')}:
+                db.execute('ALTER TABLE street_furniture ADD COLUMN impact TEXT')
+            for key,hp,impact in db.execute('SELECT id,hp,impact FROM street_furniture'):
                 if key in self.street_furniture:self.street_furniture[key]['hp']=max(0,min(100,hp))
+                if 0<hp<100 and impact:
+                    import harbor_fracture
+                    try:record=json.loads(impact)
+                    except ValueError:continue
+                    if harbor_fracture.valid(record) and not record['cuts']:self.street_fractures[key]=record
         self.traffic.flow.street_furniture=self.street_furniture
 
     def add_country_street_lamps(self):
@@ -1205,21 +1214,28 @@ class FreeWorld:
         out.update(self.world_damage.packet())
         return out
 
+    def world_fracture_snapshot(self):
+        # Sparse records only. Street and grouped scenery share the existing
+        # wire format, but only real cuts can change a collision epoch.
+        return {**self.world_damage.fractures,**self.street_fractures}
+
     def persist_street_damage(self,parts):
-        rows=[(p['id'],p['hp']) for p in parts]
+        rows=[(p['id'],p['hp'],json.dumps(self.street_fractures[p['id']]) if p['id'] in self.street_fractures else None) for p in parts]
         if not rows:return
         with closing(sqlite3.connect(self.path)) as db,db:
-            db.executemany('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',rows)
+            db.executemany('INSERT OR REPLACE INTO street_furniture(id,hp,impact) VALUES(?,?,?)',rows)
 
-    def damage_street_furniture(self,key,amount,*,persist=True):
+    def damage_street_furniture(self,key,amount,*,persist=True,point=None):
         p=self.street_furniture.get(key)
         if not p or not p['hp'] or amount<=0:return False
         hp=max(0,p['hp']-int(amount))
         if hp==p['hp']:return False
-        if persist:
-            with closing(sqlite3.connect(self.path)) as db,db:
-                db.execute('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',(key,hp))
+        if not hp:
+            self.street_fractures.pop(key,None)
+        elif point is not None:
+            self.street_fractures[key]={'point':[round(x,3) for x in point],'cuts':[]}
         p['hp']=hp
+        if persist:self.persist_street_damage([p])
         maintenance=getattr(self,'maintenance',None)
         if maintenance:maintenance.damaged('street:'+key,self.clock())
         if hp>0:self.visual_revision()
@@ -1235,7 +1251,8 @@ class FreeWorld:
         # occupancy guard as hospital furnishings and service structures.
         if not self.service_damage.clear_for_repair([part]):return False
         with closing(sqlite3.connect(self.path)) as db,db:
-            db.execute('INSERT OR REPLACE INTO street_furniture VALUES(?,?)',(key,100))
+            db.execute('INSERT OR REPLACE INTO street_furniture(id,hp) VALUES(?,?)',(key,100))
+        self.street_fractures.pop(key,None)
         part.update(hp=100,stage=0,solid=True)
         self.clear_impacts([key]);self.revision+=1
         return True
@@ -1747,7 +1764,7 @@ class FreeWorld:
         if workers:out['navigationWorkers']=workers.stats()
         out['trafficSignals']=self.traffic.flow.snapshot()
         out['streetFurniture']=self.street_damage_snapshot()
-        out['worldFractures']=self.world_damage.fractures.copy()
+        out['worldFractures']=self.world_fracture_snapshot()
         if revision!=self.revision:out['streetObjects']=list(self.street_furniture.values())
         # Former drivers now arrive in npcs/corpses, not a second render list.
         out['departedDrivers']=[]
@@ -2581,7 +2598,10 @@ class FreeWorld:
         prop_hit=None
         for part in (*parts,*self.growth.colliders,*self.world_damage.park_solids()):
             if part['hp']<=0:continue
-            t=prism_ray(origin,direction,part,stop) if part.get('roundTower') else ray_box(origin,direction,*part['bounds'],stop)
+            if part.get('hitRound'):
+                t=round_hit.ray(origin,direction,part,stop,ray_box)
+            else:
+                t=prism_ray(origin,direction,part,stop) if part.get('roundTower') else ray_box(origin,direction,*part['bounds'],stop)
             if t<stop:stop=t;boundary_hit=True;prop_hit=(t,part)
         construction_hit=station_hit=None
         for key,station,parts in (('police',self.police_station,self.police_parts),('firehouse',self.fire_station,self.fire_parts)):
@@ -2698,9 +2718,10 @@ class FreeWorld:
                 return ('Objekt zerstört' if not hp else 'Objekt beschädigt'),shot
         if contact.kind=='street':
             street_hit=contact.entity
-            self.damage_street_furniture(street_hit['id'],damage)
+            self.damage_street_furniture(street_hit['id'],damage,point=[a+d*stop for a,d in zip(origin,direction)])
             shot['streetHit']={'id':street_hit['id'],'hp':street_hit['hp']}
             shot['worldDamage']={'kind':'street','id':street_hit['id'],'hp':street_hit['hp']}
+            if street_hit['id'] in self.street_fractures:shot['worldDamage']['fracture']=self.street_fractures[street_hit['id']]
             return ('Strassenobjekt zerstoert' if not street_hit['hp'] else 'Strassenobjekt beschaedigt'),shot
         if contact.kind=='construction':
             part=contact.entity

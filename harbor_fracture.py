@@ -147,7 +147,7 @@ def breach(bounds,point,amount,previous):
     return cuts
 
 
-def tower_solids(site,deck=False):
+def round_solids(site,deck=None):
     """Convex horizontal prisms approximate the actual tapered round bands.
 
     Keep the angular sampling of the visible shell and bound the radial error
@@ -156,7 +156,7 @@ def tower_solids(site,deck=False):
     x,z=site['x'],site['z']
     pieces=[]
     for y,r,t,s,n in site['roundBands']:
-        if (41<=y<55.8)!=deck:
+        if deck is not None and (41<=y<55.8)!=deck:
             continue
         count=max(1,math.ceil(abs(s-r)/.26))
         for i in range(count):
@@ -170,6 +170,18 @@ def tower_solids(site,deck=False):
             hi=[max(p[0] for p in poly),b,max(p[1] for p in poly)]
             pieces.append(dict(bounds=[lo,[v-u for u,v in zip(lo,hi)]],axes=[0,2,1],poly=poly))
     return pieces
+
+
+def tower_solids(site,deck=False):
+    return round_solids(site,deck)
+
+
+def round_part(part,site):
+    pieces = round_solids(site)
+    lo = [min(p['bounds'][0][i] for p in pieces) for i in range(3)]
+    hi = [max(p['bounds'][0][i]+p['bounds'][1][i] for p in pieces) for i in range(3)]
+    return {**part,'bounds':[lo,[b-a for a,b in zip(lo,hi)]],
+            'roundTower':True,'roundProfile':site,'pieces':pieces}
 
 
 def cut_round_part(part,cuts):
@@ -205,8 +217,8 @@ def round_breach(bounds,point,amount,previous,site):
     x,y,z=point
     r=max((a+(b-a)*(y-lo)/(hi-lo) for lo,a,hi,b,_ in site['roundBands'] if lo<=y<=hi),default=2.)
     power=min(1.,amount/130.)**.5
-    width=min(1.8,max(.35,r*.77))*power
-    height=1.95*power
+    width=min(1.8,max(.035,r*.77))*power
+    height=min(1.95,max(.06,r*1.1))*power
     cuts=list(previous)
     for lower,upper,scale in ((-1.,-.72,.52),(-.72,-.34,.84),(-.34,.34,1.),(.34,.72,.84),(.72,1.,.52)):
         if len(cuts)>=MAX_ROUND_CUTS:break

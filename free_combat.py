@@ -695,7 +695,7 @@ def _damage_surroundings(world, player, owner, source, hits, now):
         elif contact.kind=='prop':
             world.world_damage.hit(part,amount,'launcher',now,pending=props,point=dest)
         elif contact.kind=='street':
-            if world.damage_street_furniture(part['id'],amount,persist=False):
+            if world.damage_street_furniture(part['id'],amount,persist=False,point=dest):
                 street.append(part)
         else:
             shot = {'origin':source,'direction':direction,'distance':distance,'impact':True}

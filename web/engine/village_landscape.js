@@ -1,3 +1,4 @@
+import {CurvedImpacts,meshSources} from './curved_impact.js';
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {streetMaterial,roadPaint,snowSurface,GroundLightBatch} from './street_finish.js';
@@ -46,7 +47,7 @@ export class VillageRoads{
   this.metal=new THREE.MeshStandardMaterial({color:0x414747,roughness:.82,metalness:.24});
   this.wood=new THREE.MeshStandardMaterial({color:0x80624a,roughness:.91});
   this.lamp=new THREE.MeshStandardMaterial({color:0xf7e4ae,emissive:0xffdfac,emissiveIntensity:.12,roughness:.4});
-  this.lights=[];this.night=0;this.lampSites=[];this.lampBatches=[];this.lampTemplate=null;this.lampModelStatus='fallback';this.lampModelError='';this.lampLoading=false;this.lampRetryAt=0;this.lastLampPlayer=null;this.lastMaxLights=8;this.damage={};this.damageKey='';
+  this.lights=[];this.night=0;this.lampImpacts=new CurvedImpacts();this.lampPoints={};this.lampDamage={};this.lampSites=[];this.lampBatches=[];this.lampTemplate=null;this.lampModelStatus='fallback';this.lampModelError='';this.lampLoading=false;this.lampRetryAt=0;this.lastLampPlayer=null;this.lastMaxLights=8;this.damage={};this.damageKey='';
   this.lampFallbackRoot=new THREE.Group();this.lampModelRoot=new THREE.Group();this.root.add(this.lampFallbackRoot,this.lampModelRoot);
   // In Free World use a small fixed number of real lights. Source lamps remain
   // as position markers; changing intensity/position does not recompile shaders.
@@ -56,7 +57,7 @@ export class VillageRoads{
   this.cap=new THREE.CylinderGeometry(.5,.5,1,20);this.dynamic=[];this.grades=[];this.key='';
  }
  clear(){
-  this.glows?.dispose();this.glows=null;this.lampRankAt=-Infinity;this.grades.length=0;
+  this.lampImpacts.clear();this.glows?.dispose();this.glows=null;this.lampRankAt=-Infinity;this.grades.length=0;
   this.root.traverse(m=>{if(m.isInstancedMesh)m.dispose();});for(const g of this.dynamic)g.dispose();this.dynamic=[];
   for(const light of this.lights)light.dispose?.();this.lights=[];this.lampSites=[];this.lampBatches=[];
   this.lampFallbackRoot.clear();this.lampModelRoot.clear();this.root.clear();
@@ -75,11 +76,21 @@ export class VillageRoads{
   this.lampBatches=this.lampModelRoot.children.filter(o=>o.isInstancedMesh);
   const anyBroken=this.lampSites.some(site=>this.damage[site.id]===0);
   for(const mesh of this.lampBatches)if(mesh.userData.streetLampFallen)mesh.visible=anyBroken;
-  this.lampFallbackRoot.visible=false;this.lampModelStatus='ready';this.rebuildGlows();
+  this.lampFallbackRoot.visible=false;this.lampModelStatus='ready';this.rebuildGlows();this.applyLampImpacts();
  }
- setDamage(rows){
+ applyLampImpacts(){
+  for(const site of this.lampSites){
+   const hp=this.lampDamage[site.id]??100,record=this.lampPoints[site.id];
+   if(!record||!hp){this.lampImpacts.delete(site.id);continue;}
+   const sources=this.lampTemplate?this.lampBatches.filter(m=>!m.userData.streetLampFallen)
+    .map(mesh=>({mesh,instance:site.index,allow:true})):meshSources(site.fallback);
+   this.lampImpacts.set(site.id,this.lampModelRoot,sources,record,hp,.09,.38);
+  }
+ }
+ setDamage(rows,fractures={}){
+  this.lampDamage=rows||{};this.lampPoints=fractures;
   const next=Object.fromEntries(Object.entries(rows||{}).filter(([id,hp])=>id.startsWith('lamp:')&&hp===0));
-  const key=Object.keys(next).sort().join('|');if(key===this.damageKey)return;
+  const key=Object.keys(next).sort().join('|');if(key===this.damageKey){this.applyLampImpacts();return;}
   const previous=this.damage;this.damage=next;this.damageKey=key;this.lampRankAt=-Infinity;
   const changed=[];
   for(const site of this.lampSites){
@@ -99,6 +110,7 @@ export class VillageRoads{
   const anyBroken=this.lampSites.some(site=>this.damage[site.id]===0);
   for(const mesh of this.lampBatches)if(mesh.userData.streetLampFallen)mesh.visible=anyBroken;
   this.rebuildGlows();this.setNight(this.night,this.lastLampPlayer,this.lastMaxLights);
+  this.applyLampImpacts();
  }
  setStreetObjects(rows){
   if(!Array.isArray(rows))return;
@@ -302,7 +314,7 @@ export class VillageRoads{
    mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();parent.add(mesh);
   }
   }
-  this.installLamps();this.rebuildGlows();this.setNight(this.night);
+  this.installLamps();this.rebuildGlows();this.setNight(this.night);this.applyLampImpacts();
  }
 }
 function variedGeometry(g,amount){

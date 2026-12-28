@@ -34,10 +34,17 @@ def site_at(sites, x, z, margin=0):
 
 
 def solids(frontier):
+    from harbor_fracture import round_part
     for key, site in [*frontier['sites'].items(), ('bridge', frontier['bridge'])]:
         for i, (name, x, y, z, w, h, d) in enumerate(site['parts']):
-            yield {'id': f'{key}:{name}:{i}', 'kind': key, 'hp': 100,
-                   'bounds': [[x-w/2, y, z-d/2], [w, h, d]]}
+            part = {'id': f'{key}:{name}:{i}', 'kind': key, 'hp': 100,
+                    'bounds': [[x-w/2, y, z-d/2], [w, h, d]]}
+            # Old saved maps do not yet carry roundProfiles. Resolve the
+            # catalogue by name without changing placement or persistent IDs.
+            profiles = SITES.get(key,{}).get('roundProfiles',{})
+            if name in profiles:
+                part = round_part(part,dict(x=x,z=z,roundBands=profiles[name]))
+            yield part
 
 
 def shape(x, z, height, river, width, shore):
@@ -124,6 +131,7 @@ def ensure_frontier(doc, blocks):
 
 def harbor_solids(layout):
     from harbor_fracture import tower_solids
+    from round_hit import CATALOG,configure
     def pieces(row, prefix):
         for j,(dx,y,dz,w,h,d) in enumerate(row['parts']):
             yield dict(id=prefix if not j else f'{prefix}:{j}',kind='harbor',hp=100,
@@ -140,7 +148,10 @@ def harbor_solids(layout):
             row['bounds']=[[b['x']-3.85,0,b['z']-3.85],[7.7,b['h'],7.7]]
         yield row
     for i,item in enumerate(layout.get('furniture',[])):
-        yield from pieces(item,f'harbor-street:{i}')
+        for part in pieces(item,f'harbor-street:{i}'):
+            profile=CATALOG['harbor'].get(item.get('kind'))
+            if profile:configure(part,item['x'],0.019,item['z'],profile)
+            yield part
     for i,t in enumerate(layout.get('trees',[])):
         yield dict(id=f'harbor-tree:{i}',kind='harbor',hp=100,
                    bounds=[[t['x']-.18,0,t['z']-.18],[.36,2.4,.36]])
