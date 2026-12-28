@@ -3,7 +3,10 @@ import {noiseField} from './street_finish.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
 import {sameCollisionCell} from './world_collision_math.js';
 import cycleData from './weather_cycle.json';
+import layout from './free_world_layout.json';
 export const WEATHER_SECONDS=cycleData.blockSeconds;
+const climate=cycleData.climate;
+export const SEASON_SECONDS=climate.daysPerSeason*layout.daySeconds,YEAR_SECONDS=SEASON_SECONDS*climate.seasons.length;
 const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
 const mix=(a,b,t)=>a+(b-a)*t;
 const smooth=t=>t*t*(3-2*t);
@@ -15,31 +18,44 @@ function weatherRandom(block,salt){
  x=Math.imul(x^(x>>>15),0x846ca68b);
  return ((x^(x>>>16))>>>0)/4294967296;
 }
+export function seasonInfo(seconds){
+ const time=Number.isFinite(seconds)?seconds:0,yearPhase=mod(time-climate.epochSeconds,YEAR_SECONDS)/YEAR_SECONDS;
+ const position=yearPhase*climate.seasons.length,index=Math.min(Math.floor(position),climate.seasons.length-1),season=climate.seasons[index];
+ return {id:season.id,label:season.label,progress:position-index,offset:-climate.temperatureAmplitude*Math.cos(2*Math.PI*(yearPhase-.125))};
+}
 function frontTypes(block){
+ const {id:name,progress}=seasonInfo((block+.5)*WEATHER_SECONDS);
  const count=cycleData.snowEveryBlocks,group=Math.floor(block/count);
- if(mod(block,count)===1+Math.floor(weatherRandom(group,1)*(count-2)))return ['snow'];
- let roll=weatherRandom(block,2)*cycleData.patterns.reduce((sum,p)=>sum+p.weight,0);
- for(const p of cycleData.patterns){
-  roll-=p.weight;
-  if(roll<0){const types=p.fronts.slice();return weatherRandom(block,3)<.5?types.reverse():types;}
+ if(mod(block,count)===1+Math.floor(weatherRandom(group,1)*(count-2))){
+  const shoulder=climate.shoulderSnowFraction,coldShoulder=(name==='spring'&&progress<shoulder)||(name==='autumn'&&progress>1-shoulder);
+  if(name==='winter'||(coldShoulder&&weatherRandom(block,4)<climate.shoulderSnowChance))return ['snow'];
  }
- throw Error('Invalid weather pattern weights');
+ const weights=climate.seasons.find(s=>s.id===name).weights;
+ let roll=weatherRandom(block,2)*weights.reduce((sum,w)=>sum+w,0);
+ for(const [i,weight] of weights.entries()){
+  roll-=weight;
+  if(roll<0){const types=cycleData.patterns[i].slice();return weatherRandom(block,3)<.5?types.reverse():types;}
+ }
+ throw Error('Invalid seasonal weather pattern weights');
 }
 // Keep this generator in step with world_weather.py. The shared seed and
 // wall-clock index make reconnects, restarts and different clients agree.
 const windIndex=1+cycleData.fields.indexOf('wind'),anchor=cycleData.anchor,scheduleCache=new Map();
 export function weatherSchedule(block){
  let cached=scheduleCache.get(block);if(cached)return cached;
- const types=frontTypes(block),frames=[[0,...anchor]],strikes=[],events=[];
+ const absolute=block*WEATHER_SECONDS,climateOffset=at=>seasonInfo(absolute+at).offset;
+ const anchorAt=at=>[at,...anchor.slice(0,-1),anchor[anchor.length-1]+climateOffset(at)];
+ const types=frontTypes(block),frames=[anchorAt(0)],strikes=[],events=[];
  let cursor=0;
  function dryGap(start,end,gap){
   const count=Math.max(1,Math.floor((end-start)/900));
   for(let j=0;j<count;j++){
    const key=100+gap*32+j*3,f=weatherRandom(block,key);
-   frames.push([start+(end-start)*(j+1)/(count+1),.08+.30*f,0,0,0,0,0,
-               .14+.10*weatherRandom(block,key+1),13+9*weatherRandom(block,key+2)]);
+   const at=start+(end-start)*(j+1)/(count+1);
+   frames.push([at,.08+.30*f,0,0,0,0,0,
+               .14+.10*weatherRandom(block,key+1),13+9*weatherRandom(block,key+2)+climateOffset(at)]);
   }
-  frames.push([end,...anchor]);
+  frames.push(anchorAt(end));
  }
  for(const [i,kind] of types.entries()){
   const spec=cycleData.fronts[kind],low=i*WEATHER_SECONDS/types.length,high=(i+1)*WEATHER_SECONDS/types.length,key=20+i*8;
@@ -50,9 +66,17 @@ export function weatherSchedule(block){
   for(const [f,...values] of spec.frames){
    values[0]=anchor[0]+(values[0]-anchor[0])*strength;
    for(let k=1;k<6;k++)values[k]*=strength;
-   frames.push([start+f*duration,...values]);
+   const at=start+f*duration,shift=climateOffset(at),last=values.length-1;
+   if(kind==='snow'){
+    const ambient=anchor[anchor.length-1]+shift;
+    values[last]=f<.65?Math.min(values[last],ambient+1):Math.max(0,Math.min(values[last],ambient+4));
+   }else{
+    values[last]+=shift;
+    if(kind==='rain'||kind==='storm')values[last]=Math.max(1,values[last]);
+   }
+   frames.push([at,...values]);
   }
-  frames.push([end,...anchor]);
+  frames.push(anchorAt(end));
   for(const f of spec.lightning||[])strikes.push(start+f*duration);
   events.push([kind,start,duration]);cursor=end;
  }
@@ -96,7 +120,8 @@ export function freeWeatherState(seconds){
  }
  const label=storm>.28?'Gewitter':snow>.035&&rain>.035?'Schneeregen':snow>.78?'Starker Schneefall':
   snow>.035?'Schneefall':rain>.035?'Regen':cover>.04&&temperature>0?'Tauwetter':cloud>.50?'Bewölkt':'Heiter';
- return {...w,flash,strike,label,drift};
+ const season=seasonInfo(time);
+ return {...w,flash,strike,label,drift,season:season.id,seasonLabel:season.label};
 }
 export class WeatherClock{
  constructor(){this.reset();}

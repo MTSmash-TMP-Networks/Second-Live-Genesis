@@ -3828,9 +3828,9 @@ function frame(now,xrFrame){
     view.focus=chaseFocus||null;view.eye=eye;view.target=target;
     $('npc-greeting').hidden=true;renderer.equip(equipped,first&&!scopeZoom);
     const skyStart=performance.now(),phase=freeView.updateSky(now,player,scopeZoom,!!carPose&&first),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
-    const timeLabel=String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
+    const weather=freeView.weather.state,timeLabel=weather.seasonLabel+' · '+String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
     if($('free-time').textContent!==timeLabel)$('free-time').textContent=timeLabel;
-    const weather=freeView.weather.state,forecast=weather.label+' · '+Math.round(weather.temperature)+' °C';
+    const forecast=weather.label+' · '+Math.round(weather.temperature)+' °C';
     if($('free-weather').textContent!==forecast)$('free-weather').textContent=forecast;
     if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered||!!carPose&&first,weather.thunder,weather.snow,weather.wind);
     freePhasePeak('sky',skyStart);const actorStart=performance.now();

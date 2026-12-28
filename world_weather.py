@@ -4,7 +4,12 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-_CYCLE = json.loads((Path(__file__).resolve().parent / 'web/engine/weather_cycle.json').read_text('utf8'))
+_ENGINE = Path(__file__).resolve().parent / 'web/engine'
+_CYCLE = json.loads((_ENGINE / 'weather_cycle.json').read_text('utf8'))
+_CLIMATE = _CYCLE['climate']
+_DAY_SECONDS = json.loads((_ENGINE / 'free_world_layout.json').read_text('utf8'))['daySeconds']
+SEASON_SECONDS = _CLIMATE['daysPerSeason'] * _DAY_SECONDS
+YEAR_SECONDS = SEASON_SECONDS * len(_CLIMATE['seasons'])
 _FIELDS = _CYCLE['fields']
 _ANCHOR = _CYCLE['anchor']
 _WIND = 1 + _FIELDS.index('wind')
@@ -20,29 +25,57 @@ def _random(block, salt):
     return (x ^ (x >> 16)) / 4294967296
 
 
+def season_info(seconds):
+    """Continuous climate on the same UTC clock as weather, independent of sleep."""
+    time = seconds if math.isfinite(seconds) else 0.
+    year_phase = ((time-_CLIMATE['epochSeconds']) % YEAR_SECONDS) / YEAR_SECONDS
+    position = year_phase*len(_CLIMATE['seasons'])
+    index = min(int(position), len(_CLIMATE['seasons'])-1)
+    season = _CLIMATE['seasons'][index]
+    return {
+        'id': season['id'], 'label': season['label'], 'progress': position-index,
+        'offset': -_CLIMATE['temperatureAmplitude']*math.cos(2*math.pi*(year_phase-.125)),
+    }
+
+
 def _front_types(block):
-    # Choose one winter front in each group, away from the endpoints so
-    # consecutive blocks cannot both snow and no winter is skipped forever.
+    # The same rare winter candidate is allowed only in winter, or sometimes
+    # at the cold end of autumn and the beginning of spring.
+    season = season_info((block+.5)*WEATHER_SECONDS)
+    name, progress = season['id'], season['progress']
     count = _CYCLE['snowEveryBlocks']
     group, offset = divmod(block, count)
     if offset == 1 + int(_random(group, 1) * (count-2)):
-        return ['snow']
-    roll = _random(block, 2) * sum(p['weight'] for p in _CYCLE['patterns'])
-    for p in _CYCLE['patterns']:
-        roll -= p['weight']
+        shoulder = _CLIMATE['shoulderSnowFraction']
+        cold_shoulder = ((name=='spring' and progress<shoulder) or
+                         (name=='autumn' and progress>1-shoulder))
+        if name=='winter' or (cold_shoulder and _random(block, 4)<_CLIMATE['shoulderSnowChance']):
+            return ['snow']
+    weights = next(s['weights'] for s in _CLIMATE['seasons'] if s['id']==name)
+    roll = _random(block, 2) * sum(weights)
+    for types, weight in zip(_CYCLE['patterns'], weights):
+        roll -= weight
         if roll < 0:
-            types = p['fronts'][:]
+            types = types[:]
             if _random(block, 3) < .5:
                 types.reverse()
             return types
-    raise AssertionError('Invalid weather pattern weights')
+    raise AssertionError('Invalid seasonal weather pattern weights')
 
 
 @lru_cache(maxsize=32)
 def weather_schedule(block):
     """Generate bounded real-time fronts only on a block change, not per tick."""
     types = _front_types(block)
-    frames = [[0, *_ANCHOR]]
+    absolute = block*WEATHER_SECONDS
+
+    def climate_offset(at):
+        return season_info(absolute+at)['offset']
+
+    def anchor_at(at):
+        return [at, *_ANCHOR[:-1], _ANCHOR[-1]+climate_offset(at)]
+
+    frames = [anchor_at(0)]
     strikes = []
     events = []
     cursor = 0.
@@ -53,10 +86,10 @@ def weather_schedule(block):
         for j in range(count):
             key = 100+gap*32+j*3
             f = _random(block, key)
-            frames.append([start+(end-start)*(j+1)/(count+1),
-                           .08+.30*f, 0, 0, 0, 0, 0,
-                           .14+.10*_random(block, key+1), 13+9*_random(block, key+2)])
-        frames.append([end, *_ANCHOR])
+            at = start+(end-start)*(j+1)/(count+1)
+            frames.append([at, .08+.30*f, 0, 0, 0, 0, 0,
+                           .14+.10*_random(block, key+1), 13+9*_random(block, key+2)+climate_offset(at)])
+        frames.append(anchor_at(end))
 
     for i, kind in enumerate(types):
         spec = _CYCLE['fronts'][kind]
@@ -72,8 +105,20 @@ def weather_schedule(block):
             values[0] = _ANCHOR[0]+(values[0]-_ANCHOR[0])*strength
             for k in range(1, 6):
                 values[k] *= strength
-            frames.append([start+f*duration, *values])
-        frames.append([end, *_ANCHOR])
+            at = start+f*duration
+            shift = climate_offset(at)
+            if kind=='snow':
+                # Cold fronts reach freezing temperatures even in a mild
+                # shoulder season, with above-zero thaw after snowfall.
+                ambient = _ANCHOR[-1]+shift
+                values[-1] = (min(values[-1], ambient+1) if f<.65 else
+                              max(0, min(values[-1], ambient+4)))
+            else:
+                values[-1] += shift
+                if kind in ('rain', 'storm'):
+                    values[-1] = max(1, values[-1])
+            frames.append([at, *values])
+        frames.append(anchor_at(end))
         for f in spec.get('lightning', ()):
             strikes.append(start+f*duration)
         events.append((kind, start, duration))
