@@ -255,7 +255,7 @@ export async function normalizeTraffic(root, decode, folderName='vehicles') {
       assert(['wheel_fl','wheel_fr','wheel_rl','wheel_rr',...(primary&&record.lod===0?['steering_wheel']:[])].every(n=>names.has(n)),'Missing wheel pivots');
       fs.writeFileSync(dest+'.tmp',result.raw);fs.renameSync(dest+'.tmp',dest);
       records.push({...record,file:name,bytes:result.raw.length,source_sha256:record.sha256,
-       sha256:createHash('sha256').update(result.raw).digest('hex'),texture_format:'png'});
+       sha256:createHash('sha256').update(result.raw).digest('hex'),texture_format:doc.images?.some(i=>i.mimeType==='image/webp')?'webp':doc.images?.some(i=>i.mimeType==='image/jpeg')?'jpeg':'png'});
       // Keep exactly the pinned original bytes, not a second lossy encode.
       // Only publish after the full PNG compatibility conversion validated
       // the embedded images, dimensions and mesh nodes above.
@@ -277,7 +277,7 @@ export async function normalizeTraffic(root, decode, folderName='vehicles') {
   manifest.compressed_files=[...new Map(compressed.filter(c=>records.some(r=>r.file===c.fallback&&r.source_sha256===c.sha256)).map(c=>[c.file,c])).values()];
   manifest.format=primary?'second-live-premium-vehicles-v2':'meshopt-png-v1';manifest.ready=records.length;
   fs.writeFileSync(manifestPath+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(manifestPath+'.tmp',manifestPath);
-  console.log(`Traffic models ready: ${records.length}/${primary?10:12}`);
+  console.log(`Traffic models ready: ${records.length}/${12}`);
   return manifest;
 }
 

@@ -427,6 +427,9 @@ class FreeWorld:
             self.traffic.tire_surfaces.add_rect(b[0],b[2],s[0],s[2],'yard')
         self.traffic.install_police(self)
         self.traffic.install_fire_service(self)
+        vehicles=frontier.ENGINE.parent/'assets'/'polyhaven'/'vehicles'
+        if all((vehicles/f'titan-lod{lod}.glb').is_file() for lod in (0,1)):
+            self.traffic.install_titan(self)
         self.revision=1
         self.maintenance=RepairCrew(self);self.village.maintenance=self.maintenance
         self.village.event=VillageEvent(self)

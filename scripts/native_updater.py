@@ -259,14 +259,16 @@ class NativeUpdater:
         candidate_native.mkdir(mode=0o700)
         # Only the operator's fixed local export. The packer verifies the
         # source digest before parsing it in the candidate asset build.
-        name = "city_props_collection_volume_1.glb"
-        art = self.root / "optional-harbor" / name
-        destination = folder / "optional-harbor"
-        if (not art.parent.is_symlink() and not art.is_symlink() and art.is_file()
-                and 0 < art.stat().st_size <= 60*1024*1024
-                and not destination.is_symlink() and destination.is_dir()):
-            with art.open("rb") as source, (destination / name).open("xb") as target:
-                shutil.copyfileobj(source, target)
+        for name,limit in (("optional-harbor/city_props_collection_volume_1.glb",60),
+                           ("optional-vehicles/medical/chevrolet_silverado_2500_ambulance.glb",4),
+                           ("optional-vehicles/medical/ambulance_stretcher_-_free_3d_model.glb",6),
+                           ("optional-vehicles/medical/stretcher.glb",1)):
+            art, dest = self.root / name, folder / name
+            if (not art.is_symlink() and art.is_file() and art.resolve()==art
+                    and 0 < art.stat().st_size <= limit*1024*1024
+                    and dest.parent.is_dir() and dest.parent.resolve()==dest.parent):
+                with art.open("rb") as source, dest.open("xb") as target:
+                    shutil.copyfileobj(source, target)
         # Reuse only the build caches, never live player data or live runtime.
         for name in ("build", "asset-venv"):
             real = self.native / name

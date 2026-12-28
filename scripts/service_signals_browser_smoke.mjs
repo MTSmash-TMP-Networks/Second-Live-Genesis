@@ -281,6 +281,7 @@ try{
   const FREE_LAYOUT={half:150},freePhasePeak=noop,started=true,studioOpen=false,posture=null,scopeZoom=false,accountProfile=null;
   const clearControls=noop,ridingTaxi=()=>true,freeBounds=({bounds:[base,s]})=>({p:base.map((v,i)=>v+s[i]/2),s});
   const site={origin:[-20,0,85],entrance:[-15,.06,85],bounds:[[-30,0,75],[26.2,5,20]],building:[[-25,0,76],[10,3.95,18]],apron:[[-25,0,75],[21.2,.06,20]]};
+  const HARBOR_HOTEL={x:1,doorZ:254,doorWidth:2};
   const freeState={vehicle:'car-11',vehicles:[{id:'car-11',position:[-10,0,85]},{id:'police-station-1',police:true,position:[-9,0,80]}],
    blocks:[],villageRoads:[],terrain:{lakes:[],paths:[],policeStation:site,fireStation:{...site,origin:[-20,0,132],bounds:[[-30,0,122],[26.2,5,20]],entrance:[-15,.06,126]}}};
   let active=true;

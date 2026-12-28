@@ -1,0 +1,44 @@
+{
+  "boxy-off-roader": {
+    "id": "silverado",
+    "sha256": [
+      "73640daf1aea0492191ffbbda2dc2ca1a2d0172633452b14b5d9826e426702cf",
+      "2cd895fb2d29b9d44fc8e752cf91e5bd53f2033c9151ecbc0ae9de5482ee1490"
+    ]
+  },
+  "grand-tourer": {
+    "id": "malibu",
+    "sha256": [
+      "54c2770678d24320ae70bf28c832ef187e5da391cdb074cf6ced4b25932f58eb",
+      "04ae5b0c2e4c342bf8176bfdbb99a4135ce5bfabe8b5f9f16f0a00cecc8b4bab"
+    ]
+  },
+  "luxury-suv": {
+    "id": "alpina",
+    "sha256": [
+      "44d70aa9377fd280f53dcc6efd0c39b30053bc24fec6b9716601dffe0e37d918",
+      "722ceabe76f8c2044813b2e0b2afc5cee48f992e9d857e224c9e8669566f7f35"
+    ]
+  },
+  "mid-engine-supercar": {
+    "id": "corvette",
+    "sha256": [
+      "276502fc2d93c026da4ea16f53676d4f7caffa87f9b372f037a63679c6abc54d",
+      "411445d61c838f0c166165c1809acb4541ea7c3c98f5fedc97a581790a42d421"
+    ]
+  },
+  "muscle-coupe": {
+    "id": "golf16",
+    "sha256": [
+      "bd7fe17d4f2d8153f134502efe3ae5e7f908b2e3dcf2aeec930e7a1da359ee6b",
+      "620444df676a9e2ba9fd3d6a2f5e62697c83a98ff69d0a16f479742fdbbe50a1"
+    ]
+  },
+  "mustang-fastback": {
+    "id": "golf92",
+    "sha256": [
+      "8a4a3d2376a4112d826196f8caa2bb9ece6f5432aa07b1c1ea60c9591f48e8fd",
+      "186bd246872c97a852bc07b4d60ec4a585898a6d3229498ed92ca37c87e61e76"
+    ]
+  }
+}

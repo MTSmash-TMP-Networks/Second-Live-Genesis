@@ -824,7 +824,7 @@ export class FreeWorldView{
   const carNames=new Set((needs?.cars||[]).map(c=>c.model));
   const publicRadius=needs?.publicRadius??radius;
   const cars=[...this.traffic.cars.values()].filter(a=>distance(a)<=publicRadius&&
-   (carNames.has(a.row.assetModel||a.row.kind)||(fullWorld&&a.row.kind==='excavator')))
+   (carNames.has(a.row.assetModel||a.row.kind)||(fullWorld&&['excavator','tank'].includes(a.row.kind))))
    .sort((a,b)=>distance(a)-distance(b)).slice(0,fullWorld?Infinity:3);
   // Normal traffic uses LOD1. Keep a better original when it is resident.
   const carReady=a=>a.loadStatus==='ready'&&a.lod>=0&&a.lod<=1;
@@ -1279,7 +1279,7 @@ export class FreeWorldView{
  syncCabins(previous,rows,local,observer,now){
   for(const row of rows){
    const old=previous.get(row.id);
-   if(!old||row.spawnSeq!==old.spawnSeq||row.hp<=0||row.kind==='excavator'||
+   if(!old||row.spawnSeq!==old.spawnSeq||row.hp<=0||row.kind==='excavator'||row.kind==='tank'||
       Math.hypot(observer.x-row.position[0],observer.z-row.position[2])>40)continue;
    for(const passenger of [false,true]){
     // Officers change seats after a casualty, so track their actual NPC

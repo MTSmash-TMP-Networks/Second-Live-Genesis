@@ -60,7 +60,7 @@ function hornType(row){
  if(row.fireEngine)return 'fire';
  if(row.police)return 'police';
  if(row.kind==='taxi')return 'taxi';
- if(row.kind==='excavator'||row.assetModel==='construction-excavator')return 'excavator';
+ if(row.kind==='tank'||row.kind==='excavator'||row.assetModel==='construction-excavator')return 'excavator';
  if(row.kind==='suv'||row.assetModel==='boxy-off-roader'||row.assetModel==='luxury-suv')return 'suv';
  if(row.assetModel==='mid-engine-supercar')return 'sport';
  if(['muscle-coupe','mustang-fastback'].includes(row.assetModel))return 'muscle';
@@ -156,6 +156,7 @@ export function soundWave(kind,rate,variant=0){
 // of the real cars. The server supplies gearbox RPM, load and tire slip.
 const ENGINE_VOICES={
  'road-truck':{pulses:3,body:1,edge:.18,idle:700,red:2900},
+ 'titan-x01':{pulses:4,body:1,edge:.14,idle:800,red:2500},
  'construction-excavator':{pulses:2,body:1,edge:.18,idle:800,red:2500},
  'grand-tourer':{pulses:3,body:.68,edge:.42,idle:850,red:6500},
  'muscle-coupe':{pulses:4,body:1,edge:.26,idle:780,red:6200},
@@ -339,7 +340,7 @@ export class GameAudio {
   }
   engineBank(row,inside){
     const banks=this.engineBanks;if(!banks)return null;
-    if((row.fireEngine||row.assetModel==='fire-engine'||row.assetModel==='service-truck'||row.assetModel==='road-truck'||row.assetModel==='boxy-off-roader'||row.assetModel==='construction-excavator')&&banks.truck)return banks.truck;
+    if((row.kind==='tank'||row.fireEngine||row.assetModel==='fire-engine'||row.assetModel==='service-truck'||row.assetModel==='road-truck'||row.assetModel==='boxy-off-roader'||row.assetModel==='construction-excavator')&&banks.truck)return banks.truck;
     if(['muscle-coupe','mustang-fastback'].includes(row.assetModel)&&banks.muscle)return banks.muscle;
     return (inside?(banks.inside||banks.outside||banks.driving):(banks.outside||banks.inside||banks.driving))||banks.muscle||banks.truck;
   }

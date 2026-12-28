@@ -4,7 +4,7 @@ WORKDIR /build
 RUN npm install --no-audit --no-fund --save-exact three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
 COPY scripts/build_browser_basis.mjs ./
 RUN node build_browser_basis.mjs
-COPY web/engine/harbor.js web/engine/harbor_details.js web/engine/harbor_layout.json web/engine/renderer.js web/engine/flashlight.js web/engine/physics.js web/engine/architecture.js web/engine/xr.js web/engine/room_decor.js web/engine/hotel_room.js web/engine/hotel_layout.json web/engine/hotel_reference.json web/engine/shotfx.js web/engine/impact_marks.js web/engine/display_prop.js web/engine/wall_layout.js web/engine/wall_mesh.js web/engine/hand_mesh.js web/engine/avatar_hands.js web/engine/portal_door.js web/engine/optional_asset.js web/engine/hotel_lobby.js web/engine/lobby_layout.js web/engine/lobby_layout.json web/engine/hotel_connections.js web/engine/character.js web/engine/character_options.json web/engine/realistic_character.js web/engine/rocketbox_look.js web/engine/rocketbox_manifest.json web/engine/room_customization.js web/engine/avatar_room_pose.js web/engine/free_world.js web/engine/village.js web/engine/village_damage.js web/engine/village_landscape.js web/engine/village_interior.js web/engine/house_finish.js web/engine/combat_visual.js web/engine/wound_detail.js web/engine/free_weather.js web/engine/free_terrain.js web/engine/free_nature.js web/engine/free_vegetation.js web/engine/free_traffic.js web/engine/street_models.js web/engine/model_fit.js web/engine/noodle_shop.js web/engine/hospital_shell.js web/engine/free_world_layout.json ./
+COPY web/engine/titan.js web/engine/harbor.js web/engine/harbor_details.js web/engine/harbor_layout.json web/engine/renderer.js web/engine/flashlight.js web/engine/physics.js web/engine/architecture.js web/engine/xr.js web/engine/room_decor.js web/engine/hotel_room.js web/engine/hotel_layout.json web/engine/hotel_reference.json web/engine/shotfx.js web/engine/impact_marks.js web/engine/display_prop.js web/engine/wall_layout.js web/engine/wall_mesh.js web/engine/hand_mesh.js web/engine/avatar_hands.js web/engine/portal_door.js web/engine/optional_asset.js web/engine/hotel_lobby.js web/engine/lobby_layout.js web/engine/lobby_layout.json web/engine/hotel_connections.js web/engine/character.js web/engine/character_options.json web/engine/realistic_character.js web/engine/rocketbox_look.js web/engine/rocketbox_manifest.json web/engine/room_customization.js web/engine/avatar_room_pose.js web/engine/free_world.js web/engine/village.js web/engine/village_damage.js web/engine/village_landscape.js web/engine/village_interior.js web/engine/house_finish.js web/engine/combat_visual.js web/engine/wound_detail.js web/engine/free_weather.js web/engine/free_terrain.js web/engine/free_nature.js web/engine/free_vegetation.js web/engine/free_traffic.js web/engine/street_models.js web/engine/model_fit.js web/engine/noodle_shop.js web/engine/hospital_shell.js web/engine/free_world_layout.json ./
 COPY web/engine/weapon_pack.js web/engine/weapon_pack.json web/engine/weapon_pack_standard.json web/engine/weapon_pack_assets.json web/engine/player_avatar_manifest.json ./
 COPY web/engine/aircraft_receivers.js web/engine/aircraft_shadow.js web/engine/lake_surface_shader.js web/engine/public_parks.js web/engine/beach_outfit.js web/engine/beach_volley.js ./
 COPY web/engine/wall_layout.json /build/wall_layout.json
@@ -75,8 +75,8 @@ RUN python -u download_vegetation.py /build/polyhaven
 
 FROM vegetation-assets AS traffic-assets
 COPY scripts/bundle_premium_vehicles.py scripts/download_service_assets.py ./
-COPY optional-vehicles/mustang/ /build/optional-vehicles/mustang/
-RUN python -u bundle_premium_vehicles.py /build/polyhaven/premium-vehicles /build/optional-vehicles/mustang
+COPY optional-vehicles/fleet/ /build/optional-vehicles/fleet/
+RUN python -u bundle_premium_vehicles.py /build/polyhaven/premium-vehicles /build/optional-vehicles/fleet
 COPY optional-weapons/ /build/optional-weapons/
 COPY scripts/bundle_weapon_pack.py ./
 COPY web/engine/weapon_pack.json web/engine/weapon_pack_standard.json /build/
@@ -137,6 +137,10 @@ RUN python -u /tmp/bundle_player_avatars.py /tmp/optional-player-avatars /app/we
 COPY --from=door-converted /build/polyhaven /app/web/assets/polyhaven/
 # Local detail models overlay the prepared assets without rebuilding them.
 COPY optional-vehicles/school-bus/school-bus.glb /app/web/assets/polyhaven/vehicles/
+COPY optional-vehicles/titan/titan-lod0.glb optional-vehicles/titan/titan-lod1.glb /app/web/assets/polyhaven/vehicles/
+RUN --mount=type=bind,source=optional-vehicles/medical,target=/tmp/medical \
+    --mount=type=bind,source=scripts/bundle_medical.py,target=/tmp/bundle_medical.py \
+    python /tmp/bundle_medical.py /tmp/medical /app/web/assets/polyhaven/service-models
 COPY --from=harbor-details /build/harbor/ /app/web/assets/polyhaven/harbor/
 COPY optional-beach/lounger.glb optional-beach/umbrella.glb optional-beach/tiki-bar.glb /app/web/assets/polyhaven/beach/
 ARG SECOND_LIVE_REVISION=local

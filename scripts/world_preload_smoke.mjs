@@ -100,7 +100,7 @@ assert.ok(!needs.cars.some(c=>c.model==='fire-engine'),'native fire truck needs 
 assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must not occupy a download slot');
 {
  const position=shuttle.position;
- const vehicles=[shuttle,{kind:'tow-service',assetModel:'tow-truck',serviceMachine:true,position},
+ const vehicles=[shuttle,{kind:'tank',assetModel:'titan-x01',position},{kind:'tow-service',assetModel:'tow-truck',serviceMachine:true,position},
   {kind:'ambulance',assetModel:'ambulance',serviceMachine:true,position}];
  const service={files:records(['tow-truck','ambulance'])};
  const mixed={spawn:position,vehicles,towTruck:{position},ambulance:{position}};
@@ -108,6 +108,10 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
   const assets=buildWorldAssetPlan(mixed,{service},options);
   assert.deepEqual(assets.map(a=>a.label),['tow-truck','ambulance']);
   assert.ok(assets.every(a=>a.url.includes('/service-models/')));
+  const medical={silverado:{file:'silverado.glb',bytes:800,sha256:'f'.repeat(64)}};
+  const override=buildWorldAssetPlan(mixed,{service:{...service,medical}},options);
+  assert.ok(override.some(a=>a.url.endsWith('/silverado.glb?v=ffffffffffff')));
+  assert.ok(!override.some(a=>a.url.includes('ambulance-png')));
  }
  assert.throws(()=>buildWorldAssetPlan({spawn:position,vehicles:[shuttle,{kind:'suv',assetModel:'luxury-suv',position}]},{}),
   /Fahrzeugmodell fehlt im Build: luxury-suv/);

@@ -54,7 +54,7 @@ export function worldAssetNeeds(snapshot,{fullWorld=false,radius=WORLD_PRELOAD_L
   // The bus loads its own GLB over a local rig. It and the municipal trucks
   // have no premium car entry. Player-driven
   // service vehicles already use the towTruck and ambulance entries above.
-  if(row.publicBus||row.serviceMachine||row.fireEngine||row.kind==='road-truck'||row.kind==='excavator')continue;
+  if(row.kind==='tank'||row.publicBus||row.serviceMachine||row.fireEngine||row.kind==='road-truck'||row.kind==='excavator')continue;
   if(positionDistance(row.position,spawn)>publicRadius)continue;
   const model=row.assetModel||row.kind;
   if(!/^[a-z][a-z-]+$/.test(model)||cars.some(r=>r.model===model))continue;
@@ -79,7 +79,8 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
   }else add(urlFor(e),e.bytes,label,priority);
  };
  for(const [type,keys,folder] of [['service',needs.service,'service-models'],['world',needs.world,'world-models']])for(const key of keys){
-  const file=key+'-png.glb',e=modelRecord(manifests[type],file);
+  const local=key==='ambulance'&&type==='service'&&manifests.service?.medical?.silverado;
+  const file=key+'-png.glb',e=local?.file==='silverado.glb'?local:modelRecord(manifests[type],file);
   if(!e)throw Error('Originalmodell fehlt im Build: '+key);
   addModel(folder,manifests[type],e,key,type==='service'?0:2);
  }

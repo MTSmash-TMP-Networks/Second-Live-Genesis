@@ -34,6 +34,7 @@ def weather_grip(weather):
     return 1.-max(wet*(.26+.13*freeze),.52*snow)
 
 def profile(c):
+    if c.get('kind')=='tank':return (12.5,3.6,1.05,2500.,800.,4.6)
     if c.get('assetModel')=='construction-excavator':return (2.4,2.1,1.15,2500.,800.,2.8)
     base=PROFILES.get(c.get('assetModel'),PROFILES['grand-tourer'])
     leak=c.get('crash')
@@ -244,11 +245,12 @@ def tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade):
     condition=.35+.65*hp
     if c.get('fireAt') is not None:condition*=.45
     stop=emergency or handbrake or hp<=0
-    cap=(2.4 if throttle>=0 else 1.8)*condition
+    tank=c.get('kind')=='tank'
+    cap=((12.5 if throttle>=0 else 5.) if tank else (2.4 if throttle>=0 else 1.8))*condition
     target=0. if stop else throttle*cap
     gravity=1.1*grade/math.sqrt(1.+grade*grade)
-    acceleration=2.1*condition*(.85+.15*surface)
-    rate=4.8 if stop or old*target<0 else max(.8,acceleration-max(0.,math.copysign(1.,target)*gravity))
+    acceleration=(3.6 if tank else 2.1)*condition*(.85+.15*surface)
+    rate=(7. if tank else 4.8) if stop or old*target<0 else max(.8,acceleration-max(0.,math.copysign(1.,target)*gravity))
     speed=approach(old,target,dt*rate*(.5+.5*c.get('weatherGrip',1.)))
     steer=approach(c.get('steer',0.),0. if stop else turn,dt*3.8)
     desired=0. if stop else -.68*steer*condition*(.85+.15*surface)*(1.-.24*min(1.,abs(speed)/2.4))
@@ -419,7 +421,7 @@ def tire_forces(c,old,candidate,steer_angle,brake,handbrake,gas,dt,surface,baseg
 
 def drive_step(c,throttle,turn,handbrake,dt,surface=1.,emergency=False,grade=0.,surfaces=None,crater=0.):
     """Advance power, tires and yaw once; caller sweeps the existing colliders."""
-    if c.get('assetModel')=='construction-excavator':return tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade)
+    if c.get('assetModel') in ('construction-excavator','titan-x01'):return tracked_step(c,throttle,turn,handbrake,dt,surface,emergency,grade)
     top,launch,grip,red,idle,wheelbase=profile(c)
     p=handling(c)
     if surfaces is not None:surface=sum(SURFACE_GRIP[s] for s in surfaces)/4.

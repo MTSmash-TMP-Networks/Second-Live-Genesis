@@ -1019,7 +1019,7 @@ import {updatePoliceLights} from './suv_detail.js';
      if(/^rim_paint(?:_body)?$/i.test(material.name))assert.notEqual(material.color.getHex(),paint,key+' rim follows body paint');
      if(/^glass(?:_clear)?$/i.test(material.name))assert.ok(material.transparent&&!material.depthWrite,key+' opaque glass');
     }
-    assert.equal(!!instance.exterior,lod===0&&key==='luxury-suv');
+    assert.equal(!!instance.exterior,!instance.fleet&&lod===0&&key==='luxury-suv');
     assert.equal(instance.wheels.length,4);assert.ok(instance.premium);
     if(lod===0){
      assert.ok(instance.steering&&instance.cockpit,key+' missing original steering wheel');

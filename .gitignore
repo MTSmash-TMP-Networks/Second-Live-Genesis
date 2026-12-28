@@ -27,3 +27,6 @@ optional-npcs/manifest.json
 
 # Local-only Sketchfab export for the harbor street furniture.
 optional-harbor/city_props_collection_volume_1.glb
+optional-vehicles/medical/chevrolet_silverado_2500_ambulance.glb
+optional-vehicles/medical/stretcher.glb
+optional-vehicles/medical/ambulance_stretcher_-_free_3d_model.glb
