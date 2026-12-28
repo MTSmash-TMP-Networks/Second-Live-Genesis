@@ -879,7 +879,7 @@ def fire_step(world,npc,now,dt,goal=None,pace=3.5,*,fixed=False):
     npc['fireRetry']=now+.2
     return False
 
-def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boarding=False):
+def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boarding=False,search_budget=36):
     """Bounded detours for village pedestrians. A path is a proposal, never
     permission to ignore live collision, changed floors or moving vehicles."""
     p=npc['position']
@@ -902,6 +902,22 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boardi
         mid[1]=world.village.walk_height(mid[0],mid[2],p[1])
         open_navigation_doors(world,p,q,now)
         return q if clear(mid,p) and clear(q,p) else None
+    def crowd_bypass():
+        if search_budget==36 or not avoid_npcs or world.village.sheltered(p):
+            return None
+        dx,dz=goal[0]-p[0],goal[2]-p[2]
+        length=math.hypot(dx,dz)
+        if length<.30:return None
+        ux,uz=dx/length,dz/length
+        if not any(n is not npc and n.get('hp',0)>0 and abs(n['position'][1]-p[1])<.5
+                   and math.hypot(n['position'][0]-p[0],n['position'][2]-p[2])<1.10
+                   for n in world.village.npcs):
+            return None
+        for sign in (1.,-1.):
+            x,z=p[0]+.55*ux+.8*sign*uz,p[2]+.55*uz-.8*sign*ux
+            q=toward((x,p[1],z))
+            if q is not None:return q
+        return None
     def move(q):
         npc.update(position=q,yaw=math.atan2(p[0]-q[0],p[2]-q[2]),
                    velocity=[(q[i]-p[i])/dt for i in range(3)],moving=True,
@@ -931,7 +947,17 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boardi
     if plan is not None:
         route=plan['route']
         if not route.done:
-            route.advance(36)
+            # A scheduled civilian's temporary obstruction may have walked
+            # away while its bounded search was waiting for a turn.
+            if search_budget!=36:
+                steer=fire_step(world,npc,now,dt,goal,pace)
+                if steer is not None:return steer
+                q=toward(goal,stop) or crowd_bypass()
+                if q is not None:
+                    npc.pop('navPlan',None)
+                    return move(q)
+            if search_budget:
+                route.advance(search_budget)
             return False
         if plan['path'] is None:
             plan['path']=list(route.path or ())
@@ -952,14 +978,14 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boardi
             npc['navBlocked']=max(2.,npc.get('navBlocked',0.))
     steer=fire_step(world,npc,now,dt,goal,pace)
     if steer is not None:return steer
-    q=toward(goal,stop)
+    q=toward(goal,stop) or crowd_bypass()
     if q is not None:return move(q)
     npc['navBlocked']=npc.get('navBlocked',0.)+dt
     # Multi-level local search uses real support transitions; no vertical
     # shortcut between stacked floor cells is ever added to the graph.
-    if npc['navBlocked']>=.30 and now>=npc.get('navRetry',0.):
+    if search_budget and npc['navBlocked']>=.30 and now>=npc.get('navRetry',0.):
         npc['navPlan']={'goal':list(goal),'route':navigation_route(world,p,destination=goal,allow_doors=True,precision=.25,exact=True,stop=stop,
-                                                   people=crew_detours(world,npc,boarding=boarding) if npc.get('maintenanceRole') or boarding else (),
+                                                   people=crew_detours(world,npc,boarding=boarding) if npc.get('maintenanceRole') or boarding or (avoid_npcs and search_budget!=36) else (),
                                                    max_distance=max(MAX_DISTANCE,math.hypot(goal[0]-p[0],goal[2]-p[2])+3.)),
                         'path':None,'blocked':0.}
         npc['navRetry']=now+2.

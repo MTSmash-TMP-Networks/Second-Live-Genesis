@@ -577,7 +577,7 @@ class Village:
         if not a or not bpath or not back:return None
         return (a,bpath,back,face,register)
 
-    def native_visit_route(self,building,lane):
+    def native_visit_route(self,building,lane,*,commute=False):
         # Derive a round trip from the measured actual entrance and an
         # accessible ground-floor point, rather than a guessed room center.
         d=building['door'];side=d['side'];front=d['front'];z=d['z']
@@ -585,18 +585,21 @@ class Village:
         outside=[front+side*1.1,0.,z]
         def ground(x,z):return [x,self.walk_height(x,z,d['floor']),z]
         outside=ground(outside[0],z)
-        def clear(p):
+        def clear(p,radius=.25):
             x,y,z=p
             if abs(y-d['floor'])>=.30:return False
-            body=[x-.25,y+.015,z-.25]
+            # Scheduled round trips must also clear the return corner after
+            # the arrival tolerance. Test a wider footprint and denser samples
+            # once at load time; keep the original occasional visits unchanged.
+            body=[x-radius,y+.015,z-radius]
             for part in building_walk_cell(self,building,x,z):
                 b,s=part['bounds']
-                if x+.25<b[0] or x-.25>b[0]+s[0] or z+.25<b[2] or z-.25>b[2]+s[2]:continue
-                if walker_overlap(body,(.5,1.585,.5),part):return False
+                if x+radius<b[0] or x-radius>b[0]+s[0] or z+radius<b[2] or z-radius>b[2]+s[2]:continue
+                if walker_overlap(body,(2*radius,1.585,2*radius),part):return False
             return True
-        def segment(a,b):
-            count=max(1,math.ceil(math.hypot(a[0]-b[0],a[2]-b[2])/.10))
-            return all(clear(ground(a[0]+(b[0]-a[0])*i/count,a[2]+(b[2]-a[2])*i/count)) for i in range(count+1))
+        def segment(a,b,radius=.25):
+            count=max(1,math.ceil(math.hypot(a[0]-b[0],a[2]-b[2])/(.04 if commute else .10)))
+            return all(clear(ground(a[0]+(b[0]-a[0])*i/count,a[2]+(b[2]-a[2])*i/count),radius) for i in range(count+1))
         inside=next((q for depth in (.85,.65,.45) if segment(outside,q:=ground(leaf-side*depth,z))),None)
         if inside is None:return []
         b,s=building['bounds']
@@ -605,9 +608,15 @@ class Village:
         for depth in (1.7,1.4,1.1,.85):
             for dz in (0.,.55,-.55,1.,-1.):
                 q=ground(leaf-side*depth,z+dz)
-                if b[0]+.35<=q[0]<=b[0]+s[0]-.35 and b[2]+.35<=q[2]<=b[2]+s[2]-.35 and segment(inside,q):
+                if b[0]+.35<=q[0]<=b[0]+s[0]-.35 and b[2]+.35<=q[2]<=b[2]+s[2]-.35 and segment(inside,q,.275 if commute else .25):
                     at=ground(lane,z)
                     return [at,outside,inside,q,inside,outside,at]
+        if commute:
+            # There is a verified entrance but no roomy interior stop.
+            # Visit the foyer (a short reversible trip); the market still
+            # replaces this with the authored shelf/register plan.
+            at=ground(lane,z)
+            return [at,outside,inside,inside,inside,outside,at]
         return []
 
     def visit_route(self,npc):
@@ -623,7 +632,7 @@ class Village:
             cached=npc.get('nativeVisitPlan')
             stamp=tuple(sorted(building['damage'].items()))
             if cached is None or (npc['visit_index']<0 and npc.get('nativeVisitStamp')!=stamp):
-                cached=self.native_visit_route(building,lane);npc['nativeVisitPlan']=cached;npc['nativeVisitStamp']=stamp
+                cached=self.native_visit_route(building,lane,commute=npc.get('dailyRouteProbe',False));npc['nativeVisitPlan']=cached;npc['nativeVisitStamp']=stamp
             basic=cached
             if not basic:return building,[]
         if building.get('modelKey')=='shop-a' and building.get('fit',{}).get('nativeAccess'):
@@ -665,6 +674,7 @@ class Village:
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
         civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt'))
+                   and (not getattr(self,'life',None) or self.life.can_social(n))
                    and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('fireEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
         for n in self.npcs:
@@ -861,6 +871,7 @@ class Village:
                  **({'roadRepair':True} if r.get('roadRepair') and r.get('activity')=='repair' else {}),
                  **melee_pose(r,server_time),**hit_fields(r,server_time),'wounds':list(r.get('wounds',[])),
                  **({'seat':r['seat']} if r.get('seat') else {}),
+                 **({'dailyRoutine':r['dailyRoutine'],'dailyPlace':r.get('dailyPlace')} if 'dailyRoutine' in r else {}),
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
                  'vehicleDownAge':max(0.,server_time-r['vehicleDownAt']) if r.get('vehicleDownAt') is not None and server_time<r.get('vehicleDownUntil',0.) else None,
@@ -918,6 +929,7 @@ class Village:
         if npc['hp']<=0:return False
         world=getattr(getattr(self,'event',None),'world',None)
         resident=self.residents.get(npc['slot'])
+        if getattr(self,'life',None):self.life.pause(npc,now)
         if resident and resident.state:resident.interrupt(npc,now)
         elif world is not None and npc.get('seat'):world.stand_resident(npc,now,forced=True)
         npc['hit_seq']+=1;npc['hit_zone']=zone;npc['hit_at']=now
@@ -979,7 +991,9 @@ class Village:
         world=getattr(getattr(self,'event',None),'world',None)
         showers=max(self.weather.get('rain',0.),self.weather.get('snow',0.))
         evading=set()
-        hours=(world.day.wall()+world.day.offset)*24/self.day_seconds if self.residents else 0.
+        life=getattr(self,'life',None)
+        if life:life.begin_step()
+        hours=(world.day.wall()+world.day.offset)*24/self.day_seconds if world is not None and (self.residents or life) else 0.
         if world is not None:
             # At most two new expensive avoidance plans per fixed NPC step;
             # existing movement, perception and contacts are never skipped.
@@ -994,6 +1008,7 @@ class Village:
                 if n['slot'] in evading:
                     resident=self.residents.get(n['slot'])
                     if resident and resident.state:resident.interrupt(n,now)
+                    if life:life.pause(n,now)
         # Audit all live pedestrians, even stationary staff, patients and
         # encounter NPCs whose behaviour bypasses the normal patrol step.
         # Stagger the check across fixed ticks to bound server load.
@@ -1024,7 +1039,9 @@ class Village:
             if npc['hp']<=0 and npc.get('medicalState'):continue
             staff=npc.get('staffRole')
             if (world is not None and not npc.get('medicalState') and not npc.get('seat')
-                    and self.leave_shop(world,npc,now,dt)):continue
+                    and self.leave_shop(world,npc,now,dt)):
+                if life:life.pause(npc,now)
+                continue
             if staff and not self.staff_station_open(npc):
                 if npc['hp']>0:
                     npc.update(hp=0,dead_at=None,respawn=now,trail=[],activity=None,velocity=[0.,0.,0.],moving=False)
@@ -1091,7 +1108,7 @@ class Village:
                 continue
             near=any(math.hypot(r['position'][0]-home[0],r['position'][2]-home[2])<38 for r in players.values())
             resident=self.residents.get(npc['slot'])
-            if not near and not resident:
+            if not near and not resident and not (life and life.manages(npc)):
                 npc.update(target=None,weapon=None,stance='walk');continue
             target=players.get(npc['target'])
             unarmed=npc.get('retaliateUntil') is not None
@@ -1102,6 +1119,10 @@ class Village:
             visiting=False
             if not target:
                 npc.update(target=None,weapon=None,stance='walk')
+                if life and life.manages(npc):
+                    if now>=max(npc['stagger_until'],npc['patrol_turn_until']):
+                        life.step(npc,now,dt,hours,players,showers)
+                    continue
                 if resident:
                     if resident.step(npc,now,dt,hours,near,showers) or not near:continue
                 elif npc['visit_index']<0:

@@ -1,0 +1,34 @@
+name: Civilian world life
+on:
+  pull_request:
+    paths:
+      - 'house_routines.py'
+      - 'free_world.py'
+      - 'village.py'
+      - 'village_maintenance.py'
+      - 'tests/test_world_life.py'
+      - '.github/workflows/world-life.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'house_routines.py'
+      - 'free_world.py'
+      - 'village.py'
+      - 'village_maintenance.py'
+      - 'tests/test_world_life.py'
+      - '.github/workflows/world-life.yml'
+permissions:
+  contents: read
+jobs:
+  civilian-routines:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m unittest discover -s tests -p test_world_life.py -v
+          python -m unittest discover -s tests -p test_realtime_npc_traffic.py -v
+          python -m unittest discover -s tests -p test_traffic_stalls.py -v
+          python -m unittest discover -s tests -p test_free_combat.py -v

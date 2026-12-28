@@ -10,7 +10,7 @@ from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
 from village_event import VillageEvent
-from house_routines import residents
+from house_routines import residents, WorldLife
 from village_structure import door_part, prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
 from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, HospitalSolidIndex, nearby_solids, nearby_collision_volume, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
@@ -431,7 +431,8 @@ class FreeWorld:
         self.growth=self.village.growth=TownGrowth(self,block_bounds)
         self.add_country_street_lamps()
         self.site_work=self.village.site_work=ConstructionWork(self)
-        self.village.residents=residents(self)
+        self.village.life=WorldLife(self)
+        self.village.residents=residents(self,self.village.life.homes)
         self.village.day_seconds=L['daySeconds']
         self.medical.install_interior_staff(self.clock())
         self._scene_revision=-1;self._scene_key=None;self._scene_packet=None;self._scene_epoch=0
