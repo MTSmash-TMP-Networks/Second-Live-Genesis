@@ -8,6 +8,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {createCharacter,DEFAULT_CHARACTER,animateCharacter,disposeCharacter} from '../web/engine/character.js';
 import {PLAYER_AVATAR_CATALOG} from '../web/engine/rocketbox_look.js';
 import {roomRig,resetRoomAvatarPose,applyRoomAvatarPose,applyCabinPose,updateRoomAvatarProp,avatarShotPose} from '../web/engine/avatar_room_pose.js';
+import {buildNpcPoseRig,captureNpcPoseRig,createNpcPoseProxy,solveNpcPoseProxy,applyNpcPoseResult} from '../web/engine/npc_pose_rig.js';
 import {FreeWorldView,cabinPose,showCabinDoor} from '../web/engine/free_world.js';
 import {releaseCabinDoor} from '../web/engine/cabin_doors.js';
 import {measureVehicleProfile,normalizeVehicleTemplate,createImportedVehicle,prepareVehicleBatches,applyVehicleDriverPose,taxiPassengerSeat,seatedDriverTop} from '../web/engine/free_traffic.js';
@@ -52,12 +53,49 @@ const finite=(root,mesh)=>{
  }
  assert.ok(box.getSize(new THREE.Vector3()).length()<3,'exploding skin');
 };
+function checkLeisure(root,rig){
+ // One authored skeleton, run directly and through the exact NPC worker
+ // solver at the intermediate handoff and all three final poses.
+ const npc=buildNpcPoseRig(root,{channels:[]}),proxy=createNpcPoseProxy(npc.description);
+ root.position.set(132,.55,45);root.rotation.y=-Math.PI/2;
+ const joints=['Head','Hips','RightLeg','LeftLeg','RightFoot','LeftFoot','LeftHand','RightHand'];
+ const sample=()=>joints.map(k=>root.worldToLocal(point(rig[k])));
+ const variants=new Set();
+ for(const lounger of [1,2,3])for(const blend of [0,.5,1]){
+  base(root);
+  const seat={type:'bed',kind:'lie',hip:.76,lounger,blend};
+  const before=sample(),job=captureNpcPoseRig(root,npc,{seat});
+  applyRoomAvatarPose(root,seat);
+  const expected=sample(),[head,hip,right,left,footR,footL]=expected;
+  assert.ok(Math.abs(hip.y-THREE.MathUtils.lerp(before[1].y,.742,blend))<.001,'hip lifts during transfer');
+  if(blend===1){
+   assert.ok(Math.abs(head.z)<.001&&head.y>.80&&head.y<.86,'missed inclined head cushion');
+   for(const foot of [footR,footL])assert.ok(foot.z<-1.22&&foot.z>-1.67&&foot.y>.63&&foot.y<.73,'heels off the deck');
+   variants.add(Math.round((right.y-left.y)*10));
+  }
+  resetRoomAvatarPose(root);
+  const result=solveNpcPoseProxy(proxy,job,[],[],{walkTime:0},1);
+  applyNpcPoseResult(root,npc,result);
+  sample().forEach((p,i)=>assert.ok(p.distanceTo(expected[i])<1e-5,'worker pose differs at '+joints[i]));
+  resetRoomAvatarPose(root);
+  sample().forEach((p,i)=>assert.ok(p.distanceTo(before[i])<1e-5,'pose persisted at '+joints[i]));
+ }
+ assert.equal(variants.size,3,'repeated lounger poses');
+ applyRoomAvatarPose(root,{kind:'sit',type:'sofa',hip:.66});
+ assert.ok(Math.abs(sample()[1].y-.66)<.001,'park bench height');
+ resetRoomAvatarPose(root);
+ applyRoomAvatarPose(root,{kind:'lie',type:'bed',hip:.76});
+ assert.ok(Math.abs(sample()[0].y-.805)<.001,'village pillow moved');
+ resetRoomAvatarPose(root);
+ root.position.set(0,0,0);root.rotation.y=0;
+}
 for(const entry of PLAYER_AVATAR_CATALOG.models){
  const profile={...DEFAULT_CHARACTER,model:entry.index};
  const root=createCharacter(profile,{studio:true});
  for(let i=0;i<500&&root.userData.realisticStatus==='loading';i++)await new Promise(r=>setTimeout(r,10));
  assert.equal(root.userData.realisticStatus,'ready',root.userData.realisticError);
  const rig=roomRig(root),mesh=root.userData.realistic.parts[0].mesh;
+ checkLeisure(root,rig);
  // First solve the actual in-car pose (both directions and steering turns).
  car.root.add(root);
  for(const side of [-1,1]){
@@ -133,5 +171,5 @@ for(const entry of PLAYER_AVATAR_CATALOG.models){
   }
  }
  disposeCharacter(root);
- console.log(entry.label,'actual entry/exit, seated roof fit, all nine weapon poses');
+ console.log(entry.label,'loungers and worker pose parity, actual entry/exit, seated roof fit, all nine weapon poses');
 }

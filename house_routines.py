@@ -2,6 +2,7 @@
 import math
 from house_routes import house_routes, nearby_doors
 from village_maintenance import pedestrian_step
+from village import face_pedestrian_goal
 from world_capture import CaptureError
 from city_life import weekday, shop_open
 
@@ -31,12 +32,16 @@ def residents(world, assignments=None):
         paths = house_routes(village, building)
         if paths:
             homes[npc['slot']] = Resident(world, npc, building, paths, len(homes))
+    for r in homes.values():
+        r.housemates = tuple(other for other in homes.values() if other is not r and other.building is r.building)
     return homes
 
 
 class Resident:
     def __init__(self, world, npc, building, paths, index):
         self.world = world
+        self.actor = npc
+        self.housemates = ()
         self.building = building
         self.paths = paths
         self.index = index
@@ -53,10 +58,14 @@ class Resident:
             if min(x, outside) < px < max(x, outside) and abs(z-pz) < .55:
                 z = pz + math.copysign(.85, z-pz)
         self.lane = [x, world.village.walk_height(x, z), z]
+        # A lamp detour is a corner, not the general sidewalk. A loose
+        # arrival tolerance here cuts across the very post we routed around.
+        self.lane_tolerance = .10 if z != building['door']['z'] else .80
         self.path = []
         self.pending = []
         self.state = self.job = self.last = self.destination = None
         self.tv = self.meal = None
+        self.shared_meal = None
         self.retry = self.until = self.blocked = 0.
         self.visits = 0
 
@@ -69,6 +78,17 @@ class Resident:
 
     def fixture(self, kind):
         return next((k for k in self.items.get(kind, ()) if self.part(k)), None)
+
+    def kitchen_busy(self, job):
+        if not job or job[0] not in ('breakfast','lunch','dinner'):return False
+        # An upstairs sleeper needs several seconds to reach the foyer.
+        # They can start downstairs as the cook heads out. Someone entering
+        # from outside instead waits until the doorway has cleared.
+        upstairs = self.state=='sleeping'
+        for r in self.housemates:
+            if r.job==job:return True
+            if not upstairs and r.state=='walk' and r.destination is None:return True
+        return False
 
     def use(self, npc, key, now):
         part = self.part(key)
@@ -147,7 +167,7 @@ class Resident:
         village = world.village
         # The last few centimetres matter at narrow landings. Do not cut
         # a corner when walking around the bed or onto the highest tread.
-        if math.hypot(p[0]-q[0],p[2]-q[2]) <= (.80 if q == self.lane else .035) and abs(p[1]-q[1]) <= .15:
+        if math.hypot(p[0]-q[0],p[2]-q[2]) <= (self.lane_tolerance if q == self.lane else .035) and abs(p[1]-q[1]) <= .15:
             self.pending.pop(0)
             if forward:
                 self.path.append(q)
@@ -157,6 +177,14 @@ class Resident:
             return
         if self.blocked and now < self.retry:
             return
+        if abs(q[1]-p[1])>2.:
+            # The stairs turn back on themselves at a narrow landing.
+            # Wait at the foot until a housemate ahead has cleared it.
+            for r in self.housemates:
+                other=r.actor
+                if other['hp']<=0 or r.state!='walk' or not r.pending:continue
+                if r.pending[0][0]==q and math.dist(other['position'],q)<math.dist(p,q):return
+                if r.path and r.path[-1]==q and math.dist(other['position'],q)<1.6:return
         for key in nearby_doors(self.building, p):
             if key == self.building['id']:
                 village.set_door(self.building, True, now, world.players, world.solid_rows, world.body_box)
@@ -185,7 +213,10 @@ class Resident:
         kitchen = self.available('kitchen')
         if kind == 'sleep':
             choices = self.available('bed')
-            choices.sort(key=lambda k: any((p.get('seat') or {}).get('id') == k
+            # Housemates can get up together. Prefer distinct beds before
+            # entering the stairwell. Only the actual sit() reserves a place.
+            heading_to = {r.destination for r in self.housemates if r.state=='walk' and r.destination}
+            choices.sort(key=lambda k: k in heading_to or any((p.get('seat') or {}).get('id') == k
                                            for p in (*self.world.players.values(), *self.world.village.npcs)))
             dest = choices + sofa
             self.alternatives = dest[1:]
@@ -207,7 +238,13 @@ class Resident:
         if kind == 'kitchen':
             self.world.furniture_snapshot(now)
             place = self.fixture('dining') or self.destination
-            # Residents cook for themselves. Do not appropriate a player's meal.
+            # A second portion can be shared only while the identical dish
+            # from a housemate remains on the table. Leave player meals alone.
+            dish = self.world.house_actions.get(place)
+            if dish and any(r.shared_meal is dish for r in self.housemates):
+                self.meal = place, dish.start
+                self.state, self.until = 'cooking', now
+                return
             if place not in self.world.house_actions and self.use(npc, self.destination, now):
                 dish = self.world.house_actions.get(place)
                 if dish and dish.kind == 'dining':
@@ -295,6 +332,9 @@ class Resident:
             if due:
                 if due == self.last:
                     return False
+                if self.kitchen_busy(due):
+                    self.retry = now+1.
+                    return False
             else:
                 if planned:
                     return False
@@ -311,6 +351,8 @@ class Resident:
         # sleeping. Midnight and a hotel sleep vote use the same world clock.
         if self.state == 'sleeping':
             if due == self.job and npc.get('seat') and self.part(self.destination):
+                return True
+            if npc.get('seat') and self.part(self.destination) and self.kitchen_busy(due):
                 return True
         elif self.state in ('watchingTV','relaxing'):
             tv_on = self.fixture('media') in self.world.house_actions
@@ -339,7 +381,8 @@ class Resident:
                     return True
                 self.world.furniture_snapshot(now)
                 if self.world.house_actions.get(place) is dish and (self.destination==place or npc.get('seat')):
-                    self.use(npc, place, now)
+                    if self.use(npc,place,now):
+                        self.shared_meal = self.world.house_actions.get(place)
         self.finish(npc, now, due)
         return True
 
@@ -445,9 +488,11 @@ class DailyJourney:
         self.decision_at = -math.inf
         self.life = None
         self.recheck = False
+        self.waiting = None
 
     def clear(self, npc):
         self.route = ()
+        self.waiting = None
         self.index = 0
         self.hold = self.building = None
         self.actions = {}
@@ -501,6 +546,7 @@ class WorldLife:
         self.homes = {slot: HOUSEHOLDS[slot][0] for slot in self.journeys}
         self.routes = {}
         self.workposts = {}
+        self.promenades = {}
         for key in dict.fromkeys(k for slot in self.journeys for k in HOUSEHOLDS[slot][:2]):
             b = self.village.structure.rows.get(key)
             if not b:
@@ -510,7 +556,28 @@ class WorldLife:
             _, path = self.village.visit_route(probe)
             if path:
                 self.routes[key] = (tuple(tuple(q) for q in path), dict(probe['visitActions']))
+        entrances = [route[0][2] for route,_ in self.routes.values()]
         for slot in self.journeys:
+            # Give each pedestrian a stretch of their own sidewalk. Rest
+            # on its outer edge and keep the shop/home entrances clear.
+            lane,_,z0 = self.actors[slot]['home']
+            edge = lane + math.copysign(.69,lane+65.)
+            stops = []
+            neighbors = [other['home'][2]-z0 for other in self.actors.values()
+                         if other['slot']!=slot and other['home'][0]==lane]
+            for dz in (-4.2,4.2,-6.2,6.2,-3.5,3.5,-2.6,2.6,-8.,8.):
+                z = z0+dz
+                if not -56 < z < -3 or any(abs(z-entry)<1.6 for entry in entrances):
+                    continue
+                if stops and abs(z-stops[0][2])<4.:
+                    continue
+                if any(dz*d>0 and abs(dz)>.5*abs(d)-.8 for d in neighbors):
+                    continue
+                q = (edge,self.village.walk_height(edge,z),z)
+                if not world.blocked(q):
+                    stops.append(q)
+                    if len(stops)==2:break
+            if len(stops)==2:self.promenades[slot]=tuple(stops)
             key = HOUSEHOLDS[slot][1]
             b = self.village.structure.rows.get(key)
             if not b:
@@ -544,7 +611,8 @@ class WorldLife:
 
     def can_social(self, npc):
         j = self.journeys.get(npc['slot'])
-        return (j is None or j.agenda is None or j.agenda[0]=='leisure') and not npc.get('homeRoutine') and not npc.get('seat')
+        available = j is None or j.agenda is not None and (j.agenda[0]=='leisure' or j.done==j.agenda)
+        return available and not npc.get('homeRoutine') and not npc.get('seat')
 
     def usable(self, key):
         b = self.village.structure.rows.get(key)
@@ -577,6 +645,8 @@ class WorldLife:
             j.decision_at = now + .85 + (abs(slot)%5)*.045
             if agenda != j.agenda or j.recheck:
                 j.leave(npc)
+                if not j.route:
+                    j.clear(npc)
                 j.agenda = agenda
                 j.done = None
             j.recheck = False
@@ -594,6 +664,7 @@ class WorldLife:
 
     def start(self, npc, j, agenda, now):
         slot = npc['slot']
+        j.waiting = None
         home, workplace, role = HOUSEHOLDS[slot]
         kind = agenda[0]
         key = home if kind in HOME_ACTIVITIES else workplace
@@ -612,6 +683,9 @@ class WorldLife:
         # posts, not the cashier station or the NPC customer queue.
         busy = key==workplace and self.shop_busy(key,slot)
         if kind in ('shopping','lunch','cafe') and busy:
+            # Approach separate frontage positions, never queue in the
+            # entrance or freeze wherever the previous activity ended.
+            if slot in self.workposts:j.waiting = self.workposts[slot][0]
             j.retry = now+1.5+(abs(slot)%7)*.15
             return
         if kind == 'work' and (role == 'frontage' or not route or busy):
@@ -622,7 +696,8 @@ class WorldLife:
                 j.actions = {0: ('visit', None), 1: ('visit', None)}
         elif kind in ('shopping', 'lunch','cafe'):
             j.route = route
-            j.actions = {i: ('cafe', a[1]) for i,a in actions.items()} if kind=='cafe' else actions
+            stop = 'cafe' if workplace=='building-1-1' else 'browse'
+            j.actions = {i: (stop, face) if a=='visit' else (a,face) for i,(a,face) in actions.items()}
             j.indoor = bool(route)
         elif kind == 'work' or kind in HOME_ACTIVITIES:
             if route:
@@ -633,14 +708,9 @@ class WorldLife:
                 j.actions = {stop: ('browse' if role=='stock' and kind=='work' else
                                      'cafe' if role=='cafe' and kind=='work' else 'visit',
                                      actions.get(stop,(None,None))[1])}
-        else: # leisure: wander between safe sidewalk destinations, then talk
-            lane = npc['home'][0]
-            z = npc['home'][2] + (3.4 if (slot+agenda[1])%2 else -3.4)
-            j.route = tuple((lane,self.village.walk_height(lane,qz),qz) for qz in (z,npc['home'][2]))
-            j.loop = True
-            j.actions = {}
-            key = None
-            npc['dailyPlace'] = 'sidewalk'
+        else:
+            j.done = agenda
+            return
         if not j.route:
             j.retry = now + 8.
             return
@@ -652,11 +722,37 @@ class WorldLife:
         npc.update(visit_building=key or home, visit_index=0, navBlocked=0., navFailures=0.)
         npc.pop('navPlan', None)
 
+    def stroll(self, npc, j, now, dt):
+        # A completed purchase releases the reservation immediately. Walk
+        # clear of the doorway and take varied short breaks, without buying
+        # the same items again or keeping the next customer outside.
+        stops = self.promenades.get(npc['slot'])
+        if not stops:return
+        npc['dailyPlace']='sidewalk'
+        p=npc['position'];q=stops[j.index]
+        if math.dist(p,q)<.16:
+            if j.wait_at!=j.index:
+                j.wait_at=j.index
+                j.until=now+4.+(int(now)+abs(npc['slot']))%6
+            npc.update(activity='visit',visit_index=-1)
+            face_pedestrian_goal(npc,-65.-p[0],stops[1-j.index][2]-p[2],dt)
+            if now<j.until:return
+        else:
+            npc['visit_index']=j.index
+            daily_walk(self.world,npc,q,dt,now)
+            if npc.get('navBlocked',0.)<2. and not npc.get('navFailures'):return
+        j.index=1-j.index
+        j.wait_at=-1
+        npc.pop('navPlan',None)
+        npc.update(navBlocked=0.,navFailures=0)
+
     def walk(self, npc, j, now, dt):
         if j.park and npc.get('seat'):
             # A change in weather or schedule cancels the rest, but the
             # resident must stand via the saved approach before walking.
-            if j.outbound and not j.cancelled and now<j.until:return
+            if j.outbound and not j.cancelled and now<j.until:
+                npc['activity']='rest'
+                return
             if not self.world.stand_resident(npc,now):return
         q = j.route[j.index]
         p = npc['position']
@@ -666,9 +762,10 @@ class WorldLife:
             if j.loop:
                 if j.wait_at != j.index:
                     j.wait_at = j.index
-                    j.until = now+16.+abs(npc['slot'])%11
+                    j.until = now+6.+(abs(npc['slot'])+int(now))%7
                 if action:
                     npc['activity'] = action[0]
+                    face_pedestrian_goal(npc,-65.-p[0],j.route[1-j.index][2]-p[2],dt)
                 else:
                     npc['visit_index'] = -1
                 if now >= j.until:
@@ -678,24 +775,31 @@ class WorldLife:
                 return
             if action and action[0]=='park-chat':
                 if j.wait_at!=j.index:
-                    j.wait_at=j.index;j.until=now+22.
+                    j.wait_at=j.index
+                    j.met_at=now
+                    other=self.journeys.get(action[1])
+                    j.until=now+(22. if other and other.park==j.park and other.outbound else 3.)
                 # Existing nearby conversation system handles reciprocal
                 # dialogue and facing, only while both actors are available.
                 npc['visit_index']=-1
-                if now<j.until:return
+                npc['activity']='visit'
+                face_pedestrian_goal(npc,j.route[1][0]-p[0],j.route[1][2]-p[2],dt)
+                if now<j.until and npc.get('socialStart',-math.inf)<j.met_at:return
                 npc['visit_index']=j.index
                 action=None
             if action and action[0]=='park-rest':
                 if j.wait_at!=j.index:
                     j.wait_at=j.index;j.until=now+18.+abs(npc['slot'])%7
                     part=self.world.village.park_parts.get(action[1])
-                    if part:self.world.seat_resident(npc,part,now)
+                    if not part or not self.world.seat_resident(npc,part,now):
+                        j.until=now
+                    else:npc['activity']='rest'
                 if now<j.until:return
                 action=None
             if action:
                 activity, face = action
                 if face:
-                    npc['yaw'] = math.atan2(p[0]-face[0], p[2]-face[1])
+                    face_pedestrian_goal(npc,face[0]-p[0],face[1]-p[2],dt)
                 npc['activity'] = activity
                 if activity=='purchase':
                     npc['dialogue'] = 'Das ist alles, danke!'
@@ -767,10 +871,21 @@ class WorldLife:
             npc.update(visit_building=home,dailyPlace=home)
             if resident.step(npc,now,dt,hours,near,showers,planned=True,due=due):
                 return True
-            # A completed meal or failed/occupied bed waits at the house
-            # instead of immediately starting a competing shopping trip.
+            # Keep the household exit clear while a second resident eats.
+            if due[0] in ('breakfast','dinner') and resident.last==due:
+                self.stroll(npc,j,now,dt)
             return True
-        if j.done == agenda or now < j.retry:
+        if j.done == agenda:
+            self.stroll(npc,j,now,dt)
+            return True
+        if now < j.retry:
+            if j.waiting:
+                if math.dist(p,j.waiting)>.15:
+                    daily_walk(self.world,npc,j.waiting,dt,now)
+                else:
+                    door=self.village.structure.rows[workplace]['door']
+                    face_pedestrian_goal(npc,door['front']-p[0],door['z']-p[2],dt)
+                    npc['activity']='browse'
             return True
         self.start(npc,j,agenda,now)
         return True

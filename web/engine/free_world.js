@@ -654,7 +654,12 @@ function poseFallenBody(g,pose,yaw){
 // Keep the same compact, serializable pose on the local, peer and worker
 // rigs. Older snapshots only supplied a chair's hip height.
 function furniturePose(seat){
- return seat?{kind:seat.kind==='lie'?'lie':'sit',type:seat.type,hip:seat.hip}:null;
+ if(!seat)return null;
+ const pose={kind:seat.kind==='lie'?'lie':'sit',type:seat.type,hip:seat.hip};
+ // The loungers share a bed's reservation protocol but have inclined
+ // cushions. Keep the same stance on every viewer and both animation paths.
+ if(typeof seat.id==='string'&&seat.id.startsWith('beach-east:lounger-'))pose.lounger=1+Number(seat.id.slice(seat.id.lastIndexOf('-')+1))%3;
+ return pose;
 }
 
 // Only short, visible NPC transfers are blended. A hit, evacuation or
@@ -1299,7 +1304,10 @@ export class FreeWorldView{
      if(changed)a.poseAt=-Infinity;
      if(changed||p.dead||p.medicalState||p.vehicleDownRemaining>0||p.hitSeq>(a.hitSeq||0))stowBuilderTool(a.g);
     }
-    if(p.activity!==a.target?.activity&&(homeActivity(p.activity)||homeActivity(a.target?.activity)))a.poseAt=-Infinity;
+    if(p.activity!==a.target?.activity){
+     a.activityStart=now;
+     if(homeActivity(p.activity)||homeActivity(a.target?.activity)||p.activity==='wave')a.poseAt=-Infinity;
+    }
    }
    if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){
     a.push=beginHitMotion(a,p,now);
@@ -1570,14 +1578,16 @@ export class FreeWorldView{
    const swing=a.swing&&!seated&&!p.weapon&&meleePhase(a.swing.kind,(now-a.swing.at)/1000);
    const lookYaw=p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0;
    const atHome=p.slot<0&&homeActivity(p.activity);
-   const doActivity=p.slot<0&&seatBlend===null&&(!seated||atHome)&&!p.weapon&&!swing&&hitAge>=.55;
+   const resting=!!seated&&p.activity==='rest';
+   const doActivity=p.slot<0&&seatBlend===null&&(!seated||atHome||resting)&&!p.weapon&&!swing&&hitAge>=.55;
+   const gestureAge=p.activity==='wave'?(now-(a.activityStart??now))*.001:0;
    const work=(p.builderRole||p.maintenanceRole)&&builderAction(p,moving,doActivity&&!pushed,distance);
-   const activeActivity=!work&&doActivity&&(!moving&&(atHome||['visit','browse','cafe','talk','purchase','checkout','barista','repair'].includes(p.activity))||(g.userData.villageActivityWeight||0)>=.001);
+   const activeActivity=!work&&doActivity&&(!moving&&(atHome||resting||['visit','browse','cafe','talk','wave','purchase','checkout','barista','repair'].includes(p.activity))||(g.userData.villageActivityWeight||0)>=.001);
    // Ordinary walking stays on the much smaller gait-only worker packet.
    // Send a skeleton hierarchy only for actual interactions or injuries.
    const complex=!!(swing||seated||p.weapon||hitAge<.55||reaction.legs.length||activeActivity);
    const overlay=complex?{key:JSON.stringify(['live',seated,p.weapon||null,swing?a.swing.seq:null,hitAge<.55?a.hitAt:null,a.hitZone,reaction.legs,p.activity||null,seatBlend!==null]),
-    seat:seated,weapon:p.weapon||null,swing,rightPunch:a.swing?.seq%2===1,lookYaw,reaction,doActivity,activity:p.activity}:null;
+    seat:seated,weapon:p.weapon||null,swing,rightPunch:a.swing?.seq%2===1,lookYaw,reaction,doActivity,activity:p.activity,gestureAge}:null;
    // The blend amount changes each frame, never the worker's state key.
    if(seatBlend!==null)seated.blend=seatBlend;
    const ambient=!work&&!complex&&!p.jumpTime&&p.activity!=='evade'&&distance<35;
@@ -1597,7 +1607,7 @@ export class FreeWorldView{
     if(seated||p.weapon)applyRoomAvatarPose(g,seated,seated?null:p.weapon,lookYaw);
     applyVillageNpcReaction(g,reaction);
     if(p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
-    if(doActivity&&!work)applyVillageActivity(g,p.activity,moving,animationDt,seated);
+    if(doActivity&&!work)applyVillageActivity(g,p.activity,moving,animationDt,seated,gestureAge);
     if(p.weapon||g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,p.weapon,null,avatarShotPose(a.shotPose,p.weapon,now));
    }
    // Visible uniforms, wounds and prop meshes still belong to WebGL.

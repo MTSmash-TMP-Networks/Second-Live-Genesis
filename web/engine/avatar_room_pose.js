@@ -159,6 +159,16 @@ function palmLength(root,rig,side){
  const wrist=rig?.[side+'Hand'],middle=rig?.[side+'HandMiddle1'];
  return wrist&&middle?Math.min(.075,point(root,wrist).distanceTo(point(root,middle))*.65):0;
 }
+function alignKnuckles(root,rig,side,forward,normal){
+ const index=rig[side+'HandIndex1'],pinky=rig[side+'HandPinky1'];
+ if(!index||!pinky)return;
+ const width=point(root,pinky).sub(point(root,index));
+ width.addScaledVector(forward,-width.dot(forward)).normalize();
+ const target=normal.clone().cross(forward).multiplyScalar(rigSide(root,rig,side)).normalize();
+ const roll=Math.atan2(width.clone().cross(target).dot(forward),width.dot(target));
+ avatarBoneOffset(root,rig[side+'Hand'],forward,roll);
+ return target;
+}
 function posePropPalm(root,rig,side,contact,forward,normal,clench=0){
  const palm=palmLength(root,rig,side),goal=contact.clone().addScaledVector(forward,-palm);
  const wrist=cosmeticArmTo(root,side,goal);
@@ -169,11 +179,7 @@ function posePropPalm(root,rig,side,contact,forward,normal,clench=0){
   const index=rig[side+'HandIndex1'],pinky=rig[side+'HandPinky1'];
   if(clench&&index&&pinky){
    // Roll the knuckles from a vertical guard to a horizontal fist.
-   const width=point(root,pinky).sub(point(root,index));
-   width.addScaledVector(forward,-width.dot(forward)).normalize();
-   const target=normal.clone().cross(forward).multiplyScalar(rigSide(root,rig,side)).normalize();
-   const roll=Math.atan2(width.clone().cross(target).dot(forward),width.dot(target));
-   avatarBoneOffset(root,hand,forward,roll);
+   const target=alignKnuckles(root,rig,side,forward,normal);
    const thumb=rig[side+'HandThumb1'],tip=rig[side+'HandThumb3'];
    if(thumb&&tip){
     const goal=point(root,index).addScaledVector(normal,.042).addScaledVector(target,.01);
@@ -366,12 +372,44 @@ function tiltForBed(root,body,head,bed){
  // The camera anchor is at the head end, not the standing feet.
  offsetTo(root,body,head,bed?[0,.805,-.045]:[0,.86,0]);
 }
-function fitBed(root,rig,lookYaw){
+function tiltForLounger(root,body,head,hip){
+ // Align the head and pelvis to the two cushions. Imported rigs differ
+ // in torso length and their native idle clip shifts the pelvis.
+ const rise=.084;
+ let angle=Math.PI/2-.14;
+ if(hip){
+  const delta=point(root,head).sub(point(root,hip));
+  angle=Math.acos(rise/Math.max(.4,Math.hypot(delta.y,delta.z)))-Math.atan2(delta.z,delta.y);
+ }
+ remember(root,body);
+ body.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(X,angle));
+ offsetTo(root,body,head,[0,.826,0]);
+}
+function fitBed(root,rig,lookYaw,lounger){
  // In village beds the pillow is raised above the duvet. Fold the knees
  // just enough for the heels to rest on the covers of a 1.93 m bed.
  if(rig){
   for(const side of ['Left','Right']){
    const sign=rigSide(root,rig,side,'UpLeg');
+   if(lounger&&rig.Hips){
+    // A longer deck allows one or both legs to extend. Anchor heels
+    // independently and alternate the resting hand across sunbeds.
+    const bent=sign===lounger-2;
+    limbTo(root,rig[side+'UpLeg'],rig[side+'Leg'],rig[side+'Foot'],[sign*.137,.672,bent?-1.31:-1.55],Y);
+    aimBone(root,rig[side+'Foot'],rig[side+'ToeBase'],[sign*(bent?.13:.36),1,-.38]);
+    if(bent){
+     const torsoLength=-point(root,rig.Hips).z;
+     const handHeight=THREE.MathUtils.clamp(.87+(torsoLength-.59)*.62,.86,.93);
+     limbTo(root,rig[side+'Arm'],rig[side+'ForeArm'],rig[side+'Hand'],[sign*.085,handHeight,-.56],new THREE.Vector3(sign,-1.2,-.38));
+     const towardCentre=new THREE.Vector3(-sign,0,-.16).normalize();
+     aimBone(root,rig[side+'Hand'],rig[side+'HandMiddle1'],towardCentre.toArray());
+     alignKnuckles(root,rig,side,towardCentre,new THREE.Vector3(0,-1,0));
+    }else{
+     bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.25,-.38,-1],[-sign*.10,-.04,-1]);
+     aimBone(root,rig[side+'Hand'],rig[side+'HandMiddle1'],[-sign*.15,0,-1]);
+    }
+    continue;
+   }
    limbTo(root,rig[side+'UpLeg'],rig[side+'Leg'],rig[side+'Foot'],[sign*.115,.688,-1.335],Y);
    aimBone(root,rig[side+'Foot'],rig[side+'ToeBase'],[sign*.13,1,-.28]);
    bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.18,-.045,-1],[-sign*.08,.31,-1]);
@@ -379,16 +417,21 @@ function fitBed(root,rig,lookYaw){
   avatarBoneOffset(root,rig.Head,Z,Math.max(-.55,Math.min(.55,lookYaw)));
  }else{
   const u=root.userData;
-  const flex=.85+(u.height-.925)*2.12;
   for(let i=0;i<2;i++){
+   const bent=lounger===1+i*2;
+   const flex=lounger?(bent ? .84 : .40):.85+(u.height-.925)*2.12;
    for(const node of [u.legs[i],u.knees[i],u.arms[i],u.elbows[i]])remember(root,node);
    u.legs[i].rotation.x=flex;u.knees[i].rotation.x=.16-2*flex;
-   u.arms[i].rotation.x=.03;u.elbows[i].rotation.x=.34;
+   u.arms[i].rotation.x=lounger?-.05:.03;u.elbows[i].rotation.x=lounger?.05:.34;
   }
  }
 }
 export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
  const u=root.userData,r=u.realistic,rig=roomRig(root);
+ // A tilt around the feet would lift the pelvis above a standing hip
+ // halfway into a reclining transfer. Blend the actual hip instead.
+ const joint=pose?.kind==='lie'&&pose.blend!=null?(r?rig?.Hips:u.legs?.[0]):null;
+ const hipStart=joint?point(root,joint):null;
  if(pose?.kind==='sit'){
   const hip=Number.isFinite(pose.hip)?pose.hip:.69;
   const furniture=pose.type==='chair'||pose.type==='sofa'||pose.type==='toilet';
@@ -441,9 +484,12 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
   }
  }else if(pose?.kind==='lie'){
   const bed=pose.type==='bed';
-  if(r&&rig?.Head)tiltForBed(root,r.pivot,rig.Head,bed);
-  else if(!r)tiltForBed(root,u.body,u.head,bed);
-  if(bed)fitBed(root,rig,lookYaw);
+  const body=r?.pivot||u.body,head=r?rig?.Head:u.head;
+  if(head){
+   if(pose.lounger)tiltForLounger(root,body,head,rig?.Hips);
+   else tiltForBed(root,body,head,bed);
+   if(bed)fitBed(root,rig,lookYaw,pose.lounger);
+  }
   if(r&&pose.sleeping)for(const m of r.morphMeshes||[])for(const key of ['eyeBlinkLeft','eyeBlinkRight']){
    const i=m.morphTargetDictionary[key];if(i!==undefined)m.morphTargetInfluences[i]=1;
   }
@@ -460,11 +506,12 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
  // During a short transfer blend against this frame's gait sample. The
  // source rig is restored before the next solve, including on a worker.
  if(pose?.blend!=null){
+  if(joint)hipStart.lerp(point(root,joint),pose.blend);
   for(const [bone,base] of u.roomPoseSaved||[]){
    bone.position.lerp(base.position,1-pose.blend);
    bone.quaternion.slerp(base.quaternion,1-pose.blend);
   }
-  if(pose.kind==='lie')(r?.pivot||u.body).position.y+=Math.sin(Math.PI*pose.blend)*.18;
+  if(joint)offsetTo(root,r?.pivot||u.body,joint,hipStart.toArray());
  }
  root.updateWorldMatrix(true,true);
 }
@@ -831,8 +878,20 @@ export function syncHomeDetails(root,activity,seat=null){
 }
 // Subtle idle activity overlays while a village visitor is stopped near a
 // fixture. No root translation or locomotion phase reset.
-export function applyVillageActivity(root,activity,moving,dt,seat=null){
+export function applyVillageActivity(root,activity,moving,dt,seat=null,gestureAge=0){
  const u=root.userData;if(!u.villageNpc)return;
+ if(!moving&&seat&&activity==='rest'){
+  // The head is already reclined on a lounger. Turn it around the
+  // cushion normal, without shifting the pelvis or unplanting the feet.
+  const rig=roomRig(root),lying=seat.kind==='lie';
+  u.villageActivityWeight=0;
+  u.villageActivityPhase=(u.villageActivityPhase||0)+Math.max(0,Math.min(.25,dt));
+  const t=u.villageActivityPhase+(seat.lounger||0)*2.1;
+  avatarBoneOffset(root,rig?.Spine1,X,Math.sin(t*1.52)*.009);
+  avatarBoneOffset(root,rig?.Head||u.head,lying?Z:Y,(lying?.10:.23)*Math.sin(t*.59));
+  avatarBoneOffset(root,rig?.Head||u.head,X,Math.sin(t*1.25)*.017);
+  return;
+ }
  if(!moving&&homeActivity(activity)){
   u.villageActivityWeight=0;
   u.villageActivityPhase=(u.villageActivityPhase||0)+Math.max(0,Math.min(.25,dt));
@@ -841,13 +900,32 @@ export function applyVillageActivity(root,activity,moving,dt,seat=null){
  }
  const staff=activity==='checkout'||activity==='barista';
  const work=activity==='repair';
- const active=!moving&&(['visit','browse','cafe','talk','purchase'].includes(activity)||staff||work);
+ const active=!moving&&(['visit','browse','cafe','talk','wave','purchase'].includes(activity)||staff||work);
  const t=1-Math.exp(-Math.max(0,Math.min(.25,dt))*5);
  u.villageActivityWeight=(u.villageActivityWeight||0)+((active?1:0)-(u.villageActivityWeight||0))*t;
  const weight=u.villageActivityWeight;if(weight<.001)return;
  u.villageActivityPhase=(u.villageActivityPhase||0)+Math.max(0,Math.min(.25,dt));
  const phase=u.villageActivityPhase,pitch=(.08+.06*Math.sin(phase*1.65))*weight,yaw=Math.sin(phase*.9)*.18*weight;
  const rig=roomRig(root);
+ if(active&&activity==='wave'){
+  // One short greeting, with a soft lift and release even if the
+  // animation worker skips samples or the actor has just come into view.
+  const lift=THREE.MathUtils.smoothstep(gestureAge,0,.24)*(1-THREE.MathUtils.smoothstep(gestureAge,.64,.94));
+  const swing=.32*Math.sin((gestureAge-.22)*17);
+  if(rig){
+   const side=rigSide(root,rig,'Right');
+   aimBone(root,rig.RightArm,rig.RightForeArm,[side*.76,-.22,-.63],lift);
+   aimBone(root,rig.RightForeArm,rig.RightHand,[side*swing,1,-.15],lift);
+   aimBone(root,rig.RightHand,rig.RightHandMiddle1,[side*(swing+.06),1,-.05],lift);
+  }else if(u.arms&&u.elbows){
+   avatarBoneOffset(root,u.arms[1],X,1.28*lift);
+   avatarBoneOffset(root,u.arms[1],Y,-.69*lift);
+   avatarBoneOffset(root,u.elbows[1],X,1.85*lift);
+   avatarBoneOffset(root,u.elbows[1],Z,swing*lift);
+  }
+  avatarBoneOffset(root,rig?.Head||u.head,X,-.09*lift);
+  return;
+ }
  if(rig){
   if(work){
    const hit=(.5+.5*Math.sin(phase*9.5))**2;
@@ -858,9 +936,12 @@ export function applyVillageActivity(root,activity,moving,dt,seat=null){
   avatarBoneOffset(root,rig.Head,X,pitch);
   avatarBoneOffset(root,rig.Head,Y,yaw);
   if(activity==='browse'||activity==='cafe'||activity==='purchase')avatarBoneOffset(root,rig.RightForeArm,X,-(.13+.07*Math.sin(phase*1.4))*weight);
-  if(activity==='talk'||activity==='purchase'){
+  if(active&&(activity==='talk'||activity==='purchase')){
    const gesture=(.5+.5*Math.sin(phase*2.7))**2*weight;
-   avatarBoneOffset(root,rig.RightArm,X,.18*gesture);avatarBoneOffset(root,rig.RightForeArm,X,.52*gesture);avatarBoneOffset(root,rig.LeftForeArm,X,.18*gesture);
+   avatarBoneOffset(root,rig.RightArm,X,.24*gesture);
+   avatarBoneOffset(root,rig.RightForeArm,X,.88*gesture);
+   avatarBoneOffset(root,rig.LeftForeArm,X,.42*(weight-gesture));
+   avatarBoneOffset(root,rig.Head,X,-.10*gesture);
   }
   if(staff){
    // Small hand movement towards the register; keep both feet at the station.
@@ -872,6 +953,13 @@ export function applyVillageActivity(root,activity,moving,dt,seat=null){
   }
  }else if(u.head){
   remember(root,u.head);u.head.rotation.x+=pitch;u.head.rotation.y+=yaw;
+  if(active&&(activity==='talk'||activity==='purchase')){
+   const gesture=(.5+.5*Math.sin(phase*2.7))**2*weight;
+   avatarBoneOffset(root,u.arms[1],X,.24*gesture);
+   avatarBoneOffset(root,u.elbows[1],X,.88*gesture);
+   avatarBoneOffset(root,u.elbows[0],X,.42*(weight-gesture));
+   u.head.rotation.x-=.10*gesture;
+  }
   if(work){const hit=.5+.5*Math.sin(phase*9.5);for(let i=0;i<2;i++){remember(root,u.arms[i]);remember(root,u.elbows[i]);u.arms[i].rotation.x+=(.55+.45*(i?hit:0))*weight;u.elbows[i].rotation.x+=(.6+.3*(i?hit:0))*weight;}}
   if(staff){
    const gesture=(.5+.5*Math.sin(phase*1.6))**3;

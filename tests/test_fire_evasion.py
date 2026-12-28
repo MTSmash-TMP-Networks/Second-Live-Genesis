@@ -46,6 +46,9 @@ class FireEvasionTests(unittest.TestCase):
         return positions
 
     def test_patrol_curves_around_flames_without_waiting_for_extinction(self):
+        # This fixture moves an actor to a patrol 100 m away from the city.
+        # Do not let the live day's shopping/commute override that target.
+        self.w.village.life.journeys.pop(self.n['slot'],None)
         self.fire(38.,68.5)
         path=self.walk(143)
         self.assertGreater(min(math.hypot(x-38.,z-68.5) for x,_,z in path),1.55)

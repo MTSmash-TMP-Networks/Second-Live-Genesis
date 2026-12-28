@@ -75,7 +75,7 @@ class Access:
 class CityLife:
     # Compact residential pilot: two private cars, existing pedestrian actors.
     # Locations are on the grass verge rather than in a live traffic lane.
-    SPECS = ((-100,-1,0,(-46,-47,-48),(-13,-12,-11)),
+    SPECS = ((-100,-1,0,(-46,-47,-48,-41),(-13,-12,-11)),
              (-101,1,1,(-42,-41,-40),(-26,-27,-25)))
 
     def __init__(self,world):
@@ -112,10 +112,20 @@ class CityLife:
         return shop_open(key,self.hours)
 
     def prepare(self):
-        from free_traffic import road_car,wrap
+        from free_traffic import car_bounds,road_car,wrap
         w=self.world;t=w.traffic
         if len(t.routes)<2:return
         static=t.static(w)
+        # A driveway can be physically free and still cross the measured
+        # walking route from a pavement to a house's front door. Check the
+        # parked footprint once here, not separately for every pedestrian.
+        accesses=[]
+        for resident in w.village.residents.values():
+            approach=next(iter(resident.paths.values()),None)
+            if not approach:continue
+            end=approach[0]
+            start=resident.lane
+            accesses.append([(min(start[i],end[i])-.4,max(start[i],end[i])+.4) for i in (0,2)])
         for i,(slot,side,index,home_z,work_z) in enumerate(self.SPECS,1):
             if slot not in w.village.life.actors:continue
             yaw=math.pi if side<0 else 0.
@@ -135,9 +145,12 @@ class CityLife:
                     for offset in (7.5,7.8,8.1):
                         x=-65+side*offset;p=pose(w,x,z)
                         if t.occupied(w,car,p,yaw,static,walkers=False):continue
+                        b,s=car_bounds(p,yaw,car)
+                        if any(b[0]<x1 and b[0]+s[0]>x0 and b[2]<z1 and b[2]+s[2]>z0
+                               for (x0,x1),(z0,z1) in accesses):continue
                         board=[x-side*1.85,w.village.walk_height(x-side*1.85,z),z]
                         if w.blocked(board):continue
-                        for lead in (9,12,15):
+                        for lead in (9,12,15,7.5):
                             d1,x1,z1,a1=min(samples,key=lambda v:abs(v[2]-(z-direction*lead)))
                             d2,x2,z2,a2=min(samples,key=lambda v:abs(v[2]-(z+direction*lead)))
                             if min(abs(z1-z),abs(z2-z))<7.:continue

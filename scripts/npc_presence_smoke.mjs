@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import * as THREE from 'three';
 import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,animateCharacter,disposeCharacter} from '../web/engine/character.js';
 import {prepareRealistic,selectVillageNpcOverride} from '../web/engine/realistic_character.js';
-import {roomRig,applyRoomAvatarPose,resetRoomAvatarPose} from '../web/engine/avatar_room_pose.js';
+import {roomRig,applyRoomAvatarPose,resetRoomAvatarPose,applyVillageActivity} from '../web/engine/avatar_room_pose.js';
 import {FreeWorldView,selectDetailedActors} from '../web/engine/free_world.js';
 
 const dir=process.argv[2];if(!dir)throw Error('Missing staged avatar directory');
@@ -138,6 +138,22 @@ for(let i=0;i<180;i++){
 console.log('Start and stop transition:',{transitionLow,transitionHigh});
 r.mixer.stopAllAction();r.actions.idle.reset().play();r.mixer.update(0);
 applyRoomAvatarPose(second,{kind:'sit',hip:.48,driving:false});assert.ok(bounds().getSize(p).length()<2.4);resetRoomAvatarPose(second);
+// Greeting and rest overlays must leave the underlying idle clip intact.
+const height=bone=>bone.getWorldPosition(new THREE.Vector3()).y;
+const idleHand=height(rig.RightHand);
+applyVillageActivity(second,'wave',false,.1,null,.45);
+assert.ok(height(rig.RightHand)>height(rig.RightArm),'raise greeting hand above shoulder');
+resetRoomAvatarPose(second);
+applyVillageActivity(second,'wave',false,.1,null,.98);
+assert.ok(Math.abs(height(rig.RightHand)-idleHand)<.001,'release greeting');
+resetRoomAvatarPose(second);
+const lounge={kind:'lie',type:'bed',lounger:1};
+applyRoomAvatarPose(second,lounge);
+const neck=rig.Head.quaternion.clone(),hipY=height(rig.Hips);
+applyVillageActivity(second,'rest',false,.18,lounge);
+assert.ok(neck.angleTo(rig.Head.quaternion)>.005,'small resting head turn');
+assert.ok(Math.abs(height(rig.Hips)-hipY)<.001,'hips stay on cushion');
+resetRoomAvatarPose(second);
 assert.ok(requests.includes('ryan_smart.glb'));
 assert.equal(requests.filter(p=>p===entry.file).length,2);
 assert.equal(requests.filter(p=>p==='npc-overrides.json').length,1);

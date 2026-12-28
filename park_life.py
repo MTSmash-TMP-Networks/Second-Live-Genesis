@@ -173,7 +173,7 @@ class ParkLife:
         # Keep a reversible route, no direct shortcut through adjacent homes.
         exit_z=z+sign*(1. if side<0 and sign>0 else 2.)
         j.route=(*entry,stop,entry[2],entry[1],pos(lane,exit_z))
-        j.actions={2:('park-chat',None),3:('park-rest',p['colliders'][0 if sign<0 else 1]['id'])}
+        j.actions={2:('park-chat',FRIENDS[slot]),3:('park-rest',p['colliders'][0 if sign<0 else 1]['id'])}
         j.park=p['id']
         npc['dailyPlace']=p['id']
         return True

@@ -97,6 +97,15 @@ export async function run(offline=false){
  assert(bus.wheels.length===4&&bus.driver&&bus.nativeLights&&importedVehicleSatisfied({row:busRow,model:bus,lod:0},0),'Bus has no complete model or blocks import preload');
  assert(new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3()).z<5.4,'Bus exceeds physical length');
  const [loaded]=await Promise.all([bus.ready,parks.beachReady]);
+ // Measure the loaded furniture itself, including the offline fallbacks.
+ // The hip joint needs clearance above the seat, as do the heels on the deck.
+ parkRoot.updateMatrixWorld(true);
+ const topAt=(group,x,z)=>new THREE.Raycaster(new THREE.Vector3(x,1.8,z),new THREE.Vector3(0,-1,0))
+  .intersectObject(group,true)[0]?.point.y;
+ const bench=topAt(group,2.32,2.08),edge=topAt(group,2.064,2.08);
+ assert(bench>.49&&bench<.55&&edge<bench&&edge>.45,'Bench cuts through seated thighs');
+ const head=topAt(beachGroup,4.075-.602,2.43)-.5,deck=topAt(beachGroup,4.075+.74,2.43)-.5;
+ assert(head>.67&&head<.75&&deck>.58&&deck<.64,'Lounger and reclining pose have different supports');
  assert(loaded===!offline,'School bus did not use the expected local model or fallback');
  const size=new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3());
  assert(size.z>5&&size.z<5.4&&size.x<2.32&&size.y<2.52,'School bus does not fit its stops');

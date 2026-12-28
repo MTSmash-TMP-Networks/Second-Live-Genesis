@@ -8,7 +8,7 @@ from collections import deque
 from functools import cache
 from village_structure import VillageStructure, prism_ray, prism_overlap, walker_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
 from village_maintenance import pedestrian_step, recover_pedestrian, fire_step
-from free_combat import MELEE, melee_pose, apply_impact, hit_fields, hurt_player
+from free_combat import MELEE, melee_pose, apply_impact, hit_fields, hurt_player, active_fires, near_fire
 
 TREE_REGROW_SECONDS=24*60*60
 NPC_STEP=.05
@@ -286,7 +286,7 @@ class Village:
             box=([home[0]-.25,home[1]+.015,home[2]-.25],[.5,1.585,.5])
             npc={'slot':slot,'nickname':'Markt-Mitarbeiterin' if role=='market' else 'Cafe-Mitarbeiter',
                  'avatar':dict(avatar),'staffRole':role,'staffStation':counter['id'],'staffActivity':activity,
-                 'position':home[:],'home':home,'yaw':yaw,'stance':'walk','weapon':None,'hp':100,'life':1,'score':0,
+                 'position':home[:],'home':home,'yaw':yaw,'counterYaw':yaw,'stance':'walk','weapon':None,'hp':100,'life':1,'score':0,
                  'target':None,'velocity':[0.,0.,0.],'moving':False,'trail':[],'route':0,'patrol_turn_until':0.,
                  'next_action':self.last_tick,'respawn':0.,'dead_at':None,'shot_seq':0,'shot':None,
                  'hit_seq':0,'hit_zone':None,'hit_at':None,'injured_legs':[],'stagger_until':0.,
@@ -423,6 +423,61 @@ class Village:
         counter=self.structure.parts.get(npc['staffStation'])
         x,y,z=npc['home']
         return bool(counter and counter['hp']>0 and self.walk_height(x,z)>=y-.005)
+
+    def serve_customer(self,npc,players,solid_rows,now,dt):
+        """Acknowledge one visible customer. Do not track players through walls."""
+        yaw=npc['counterYaw']
+        x,y,z=npc['position']
+        npc['dialogue']=None
+        if not npc.get('activity'):
+            npc.pop('customer',None)
+            return
+        if now>=npc.get('lookForCustomer',0.):
+            npc['lookForCustomer']=now+.4
+            nearest=3.1
+            customer=None
+            for other in (*players.values(),*self.npcs):
+                if (other is npc or other.get('hp',100)<=0 or other.get('vehicle') or
+                        other.get('medicalInCar') or other.get('seat') or
+                        other.get('slot',0)<0 and other.get('activity') not in ('purchase','cafe')):continue
+                px,py,pz=other['position']
+                dx,dz=px-x,pz-z
+                if abs(py-y)>.4 or abs(dx)>nearest or abs(dz)>nearest:continue
+                d=math.hypot(dx,dz)
+                if d<.45 or d>=nearest or -dx*math.sin(yaw)-dz*math.cos(yaw)<.25*d:continue
+                origin=(x,y+1.48,z)
+                ray=(dx/d,(py-y)/d,dz/d)
+                parts=local_solids(solid_rows,min(x,px),min(z,pz),max(x,px),max(z,pz))
+                if any(prism_ray(origin,ray,part,d)<d-.12 for part in parts):continue
+                customer=other.get('slot')
+                npc['customerYaw']=math.atan2(-dx,-dz)
+                nearest=d
+            if customer!=npc.get('customer'):
+                npc['customer']=customer
+                if customer is not None and now>=npc.get('greetAfter',0.):
+                    npc.update(greetAt=now,greetAfter=now+12.)
+                else:npc.pop('greetAt',None)
+        if npc.get('customer') is not None:
+            yaw=npc['customerYaw']
+            age=now-npc.get('greetAt',-math.inf)
+            if .2<=age<2.1:
+                npc['dialogue']='Was darf es sein?' if npc['staffRole']=='cafe' else 'Guten Tag!'
+                if age<1.15:npc['activity']='wave'
+        face_pedestrian_goal(npc,-math.sin(yaw),-math.cos(yaw),dt)
+
+    def leave_unsafe_seat(self,world,npc,now,corridors,fires):
+        seat=npc['seat']
+        if not near_fire(world,npc['position'],seat,fires,.85):
+            # A car passing outside a house must not wake its residents.
+            if seat['id'] not in self.park_parts:return False
+            traffic=world.traffic
+            if not any(traffic.pedestrian_danger(npc['position'],c) is not None
+                       and traffic.pedestrian_notice(world,npc,c,now) for c in corridors):return False
+        if not world.stand_resident(npc,now):return False
+        npc.update(activity='evade',socialUntil=0.,socialPartner=None,dialogue=None,
+                   _seatUnsafeUntil=now+12.,publicRestAfter=now+12.)
+        for field in ('publicChoice','publicPath','publicPause'):npc.pop(field,None)
+        return True
     def door_clear(self,row,players,solid_rows,body_box):
         b,s=row['door']['bounds'];b=[b[0]-.25,b[1],b[2]];s=[s[0]+.5,s[1],s[2]]
         if getattr(self,'vehicle_blocked',lambda *_:False)(b,s):return False
@@ -678,7 +733,7 @@ class Village:
     def social_step(self,now,players,solid_rows):
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
-        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt'))
+        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice'))
                    and (not getattr(self,'life',None) or self.life.can_social(n))
                    and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('fireEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
@@ -712,7 +767,8 @@ class Village:
                 if any(prism_ray(origin,direction,o,d)<d-.15 for o in candidates):continue
                 parks=getattr(world,'park_life',None)
                 together=parks and a.get('dailyPlace') in parks.parks and a.get('dailyPlace')==b.get('dailyPlace')
-                lines=(('Schön, dich im Park zu sehen!', 'Ja, lass uns eine Runde gehen.') if together and parks.friend(a['slot'],b['slot']) else
+                lines=(('Wie ist das Wasser heute?', 'Die Wellen sind schön ruhig.') if together and a['dailyPlace']=='beach-east' else
+                       ('Schön, dich im Park zu sehen!', 'Ja, lass uns eine Runde gehen.') if together and parks.friend(a['slot'],b['slot']) else
                        ('Ein schöner Platz für eine Pause.', 'Hier ist es wirklich angenehm.') if together else
                        GREETINGS[(int(now//11)+a['slot']+b['slot'])%len(GREETINGS)])
                 a.update(socialPartner=b['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=True,socialLine=lines[0])
@@ -1011,11 +1067,14 @@ class Village:
             # existing movement, perception and contacts are never skipped.
             world.traffic._evadePlanBudget=2
             corridors=world.traffic.moving_vehicle_corridors()
+            fires=active_fires(world,now)
             for n in self.npcs:
-                if n.get('seat'):continue
+                if n.get('seat'):
+                    if not self.leave_unsafe_seat(world,n,now,corridors,fires):continue
+                    evading.add(n['slot'])
                 if (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
                     evading.add(n['slot'])
-                elif (getattr(world,'blast_fires',None) or getattr(world,'house_fires',None)) and fire_step(world,n,now,dt) is not None:
+                elif fires and fire_step(world,n,now,dt) is not None:
                     evading.add(n['slot'])
                 if n['slot'] in evading:
                     resident=self.residents.get(n['slot'])
@@ -1044,7 +1103,7 @@ class Village:
         if getattr(self,'site_work',None):self.site_work.tick(now,dt)
         if getattr(world,'law',None):world.law.tick(now,dt,evading)
         if getattr(self,'event',None):self.event.step(now,dt)
-        if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()) or (life and any(j.park for j in life.journeys.values())):self.social_step(now,players,solid_rows)
+        if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()) or (life and any(j.park or j.done for j in life.journeys.values())):self.social_step(now,players,solid_rows)
         for npc in list(self.npcs):
             if npc.get('eventRole') or npc['slot'] in evading:continue
             medical=getattr(self,'medical',None)
@@ -1107,16 +1166,23 @@ class Village:
                 npc.pop('vehicleEvadeReturn',None)
                 if not blocked(npc['home']):
                     npc.update(position=npc['home'][:],target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=npc['staffActivity'] if not city or city.open(npc.get('visit_building')) else None)
-                else:npc.update(target=None,weapon=None,velocity=[0.,0.,0.],moving=False,activity=None)
+                    self.serve_customer(npc,players,solid_rows,now,dt)
+                else:npc.update(target=None,weapon=None,velocity=[0.,0.,0.],moving=False,activity=None,dialogue=None)
                 continue
             p=npc['position'];home=npc['home'];before=p[:]
             npc.update(velocity=[0.,0.,0.],moving=False,activity=None,dialogue=None)
-            mate=next((n for n in self.npcs if n['slot']==npc.get('socialPartner') and n['hp']>0),None)
+            partner=npc.get('socialPartner')
+            mate=next((n for n in self.npcs if n['slot']==partner and n['hp']>0),None) if partner is not None else None
             if mate and now<npc.get('socialUntil',0.) and not npc.get('target'):
                 dx,dz=mate['position'][0]-p[0],mate['position'][2]-p[2]
-                face_pedestrian_goal(npc,dx,dz,dt);npc['activity']='talk'
+                face_pedestrian_goal(npc,dx,dz,dt)
                 age=now-npc['socialStart'];leader=npc.get('socialLeader')
-                if (leader and age<2.6) or (not leader and age>=2.6):npc['dialogue']=npc.get('socialLine')
+                # One gestures and speaks while the other listens. Let them
+                # turn towards one another before the greeting and reply.
+                speaking=(.35<=age<2.6) if leader else (2.8<=age<5.35)
+                wave=(.35<=age<1.4) if leader else (4.4<=age<5.35)
+                npc['activity']='wave' if wave else 'talk' if speaking else 'visit'
+                if speaking:npc['dialogue']=npc.get('socialLine')
                 continue
             near=any(math.hypot(r['position'][0]-home[0],r['position'][2]-home[2])<38 for r in players.values())
             resident=self.residents.get(npc['slot'])

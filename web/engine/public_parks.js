@@ -145,21 +145,29 @@ export class PublicParks {
     // Front is aligned with the server's chair_pose convention (world X).
     const back=x-part.side*(w/2-.055);
     for(const zz of [z-d*.36,z+d*.36]){
-     add('metal',x,by+.30,zz,w*.88,.06,.10);
-     for(const xx of [x-w*.32,x+w*.32])add('metal',xx,by+.29,zz,.07,.58,.09);
+     add('metal',x,by+.40,zz,w*.88,.06,.10);
+     for(const xx of [x-w*.32,x+w*.32])add('metal',xx,by+.22,zz,.07,.44,.09);
      add('metal',back,by+.48,zz,.066,.92,.07);
     }
-    for(let i=0;i<5;i++)add('wood',bx+(i+.5)*w/5,by+.605,z,w/5-.013,.075,d);
-    for(let i=0;i<3;i++)add('wood',back,by+.72+i*.086,z,.08,.066,d);
+    // The .66 m anchor is the hip joint. Leave room for the thighs and
+    // round off the leading edge where the knees drop towards the path.
+    for(let i=0;i<5;i++){
+     const front=part.side===1?i:4-i;
+     add('wood',bx+(i+.5)*w/5,by+(front===4?.447:.485),z,w/5-.013,.075,d);
+    }
+    for(let i=0;i<4;i++)add('wood',back,by+.60+i*.096,z,.08,.066,d);
    }else if(part.type==='bed'){
-    // Reclining pelvis is the same height as the authoritative bed pose.
-    // Four feet, a raised cloth deck, trim and a thin head cushion.
+    // Match the GLB deck (0.615 m) and the rising head cushion during
+    // streaming, so the hips and heels never sink through the fallback.
     for(const xx of [x-w*.37,x+w*.37])for(const zz of [z-d*.36,z+d*.36])
-     add('metal',xx,by+.32,zz,.07,.68,.07);
-    add('wood',x,by+.66,z,w,.09,d);
-    add('canvas',x,by+.727,z,w-.08,.09,d-.08);
-    for(let i=0;i<5;i++)add('blue',bx+.20+i*.40,by+.778,z,.095,.012,d-.12);
-    add('canvas',x-part.side*w*.34,by+.81,z,.38,.085,d*.78);
+     add('metal',xx,by+.23,zz,.07,.50,.07);
+    add('wood',x,by+.477,z,w,.09,d);
+    add('canvas',x,by+.57,z,w-.08,.09,d-.08);
+    for(let i=0;i<4;i++)add('blue',x-.15+i*.36,by+.615,z,.095,.012,d-.12);
+    for(let i=0;i<4;i++){
+     const rise=.04+i*.047;
+     add('canvas',x-part.side*(.415+i*.177),by+.61+rise*.5,z,.177,rise,d-.08);
+    }
    }else if(part.type==='umbrella'){
     add('metal',x,by+1.05,z,.075,2.1,.075);
     add('stone',x,by+.095,z,.38,.19,.38);

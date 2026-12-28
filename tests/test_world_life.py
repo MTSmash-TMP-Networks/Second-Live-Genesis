@@ -127,5 +127,91 @@ class WorldLifeTests(unittest.TestCase):
         life.start(other,other_j,kind,clock[0]+3)
         self.assertFalse(other_j.route)
 
+    def test_all_shoppers_clear_the_entrance_and_move_on(self):
+        w,clock,wall=self.make_world(17.65)
+        v=w.village
+        v.weather.update(rain=0.,snow=0.)
+        v.event.next_at=math.inf
+        # All seven residents need the two single-customer businesses.
+        # Neither an earlier buyer nor the queue should block their exit.
+        self.assertEqual(self.advance(w,clock,150),set(HOUSEHOLDS))
+        for slot,j in v.life.journeys.items():
+            self.assertEqual(j.done,('shopping',0,0),slot)
+            self.assertFalse(j.route)
+            self.assertIsNone(j.waiting)
+        self.assertEqual(self.advance(w,clock,25),set(HOUSEHOLDS))
+        # Change intentions during the return leg of a stroll.
+        n=v.life.actors[-100];j=v.life.journeys[-100]
+        j.index=1
+        wall[0]+=24*150.
+        v.life.step(n,clock[0]+2,.05,wall[0]/150.,w.players,0.)
+        self.assertEqual(j.agenda,('shopping',1,0))
+        self.assertEqual(j.index,0)
+        self.assertTrue(j.indoor)
+
+    def test_friends_greet_listen_then_rest_on_the_benches(self):
+        w,clock,_=self.make_world(19.15)
+        v=w.village
+        v.event.next_at=math.inf
+        v.weather.update(rain=0.,snow=0.)
+        w.players['observer']['position']=[-69.57,.075,-5.]
+        friends=[v.life.actors[k] for k in (-102,-104)]
+        gestures=set();speakers=set();rested=set()
+        for _ in range(1500):
+            clock[0]+=.05
+            v.tick(clock[0],w.players,w.blocked,ray_box,w.solid_rows,w.body_box,SPAWN)
+            for n,mate in (friends,friends[::-1]):
+                if n.get('socialPartner')==mate['slot']:
+                    if n['activity']=='wave':gestures.add(n['slot'])
+                    if n.get('dialogue'):
+                        self.assertFalse(mate.get('dialogue'))
+                        self.assertEqual(mate['activity'],'visit')
+                        speakers.add(n['slot'])
+                if n.get('seat') and n['activity']=='rest':
+                    self.assertFalse(n['moving'])
+                    rested.add(n['slot'])
+        for actors in (gestures,speakers,rested):
+            self.assertEqual(actors,{-102,-104})
+
+    def test_shared_homes_with_commuter_cars_use_all_sofas_and_bedrooms(self):
+        from test_house_routes import route_houses
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        clock=[100.];wall=[21.7*150.]
+        w=FreeWorld(tmp.name,clock=lambda:clock[0],wall=lambda:wall[0],
+                    native_buildings={'village':route_houses()})
+        self.addCleanup(w.stop_simulation)
+        w.enter('observer',{'slot':1,'nickname':'observer','avatar':DEFAULT_AVATAR},deferred_snapshot=True)
+        w.players['observer']['position']=[-65.,.075,-27.]
+        w._simulating=True;w._simulation_active=True
+        self.addCleanup(setattr,w,'_simulation_active',False)
+        v=w.village
+        v.event.next_at=math.inf
+        v.weather.update(rain=0.,snow=0.)
+        self.assertEqual(len(w.city_life.trips),2)
+        for hour,activity,kind in ((21.7,'watchingTV','sit'),(23.5,'sleeping','lie')):
+            wall[0]=hour*150.
+            for _ in range(850):
+                clock[0]+=.05
+                v.tick(clock[0],w.players,w.blocked,ray_box,w.solid_rows,w.body_box,SPAWN)
+            seats=set()
+            for n in v.life.actors.values():
+                self.assertEqual(n['activity'],activity,n['slot'])
+                self.assertEqual(n['seat']['kind'],kind)
+                seats.add((n['seat']['id'],n['seat']['slot']))
+            self.assertEqual(len(seats),7)
+        # A shared wake-up must not send both residents through the
+        # narrow kitchen in opposite directions or block the front door.
+        wall[0]=31.25*150.
+        ate=set()
+        for i in range(2100):
+            clock[0]+=.05
+            v.tick(clock[0],w.players,w.blocked,ray_box,w.solid_rows,w.body_box,SPAWN)
+            if not i%5:w.furniture_snapshot(clock[0])
+            ate.update(k for k,n in v.life.actors.items() if n['activity']=='eating')
+        self.assertEqual(ate,set(HOUSEHOLDS))
+        self.assertTrue(all(n.get('nextMeal') for n in v.life.actors.values()))
+        self.assertTrue(all(not n.get('seat') and not n.get('homeRoutine') for n in v.life.actors.values()))
+
 
 if __name__=='__main__':unittest.main()
