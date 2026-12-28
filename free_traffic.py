@@ -2318,9 +2318,13 @@ class Traffic:
         return labels[signal]+(' eingeschaltet' if enabled else ' ausgeschaltet')
     def manual_service_car(self,key,service,now):
         need(service is not None and service.station,'Einsatzfahrzeug nicht vorhanden')
-        need(not getattr(service,'manualCar',None) and service.phase=='idle' and abs(service.speed)<.5 and
-             not getattr(service,'target',None) and not getattr(service,'patient',None),'Einsatzfahrzeug ist im Einsatz',409)
-        need(service.hp>0,'Einsatzfahrzeug zuerst reparieren',409)
+        if key=='ambulance':
+            reason=service.entry_reason()
+            need(not reason,reason,409)
+        else:
+            need(not getattr(service,'manualCar',None) and service.phase=='idle' and abs(service.speed)<.5 and
+                 not getattr(service,'target',None),'Einsatzfahrzeug ist im Einsatz',409)
+            need(service.hp>0,'Einsatzfahrzeug zuerst reparieren',409)
         return {**service.collision_shape,**getattr(service,'bodyState',{}),'kind':key,'color':'#ffffff',
                 'position':service.position[:],'yaw':service.yaw,'home':service.position[:],'homeYaw':service.yaw,
                 'speed':0.,'steer':0.,'brake':True,'indicator':0,'route':0,'d':0.,'cruise':0.,
@@ -2338,7 +2342,10 @@ class Traffic:
                 if c['hp']<=0:service.destroyed_at=self.last
             service.hp=c['hp'];service.damage=c['damage'][:]
             if c['owner'] is None:
-                service.manualCar=None;service.speed=0.;service.phase='idle';service.reason='manual-drive-ended'
+                service.manualCar=None;service.speed=0.;service.reason='manual-drive-ended'
+                # Resume a paused transport from the driver's actual stop.
+                # The medical tick will compute a fresh route after release.
+                service.phase='transport' if key=='ambulance' and service.patient is not None else 'idle'
                 service.retry=self.last+.5
                 if key=='tow-service':service.returnPending=True
                 self.cars.pop(key,None)
@@ -2488,6 +2495,7 @@ class Traffic:
         reset_signals(c)
         reset_motion(c,preserve_body=True)
         if c.get('serviceMachine'):
+            if key=='ambulance':service.pause_dispatch()
             self.cars[key]=c;service.manualCar=c;service.reason='player-driving';service.speed=0.
         row.update(vehicle=key,vehicleRole='driver',position=c['position'][:],yaw=c['yaw'],stance='walk',weapon=None,move_at=now)
         return 'Fahrzeug uebernommen' if was_npc else 'Eingestiegen'

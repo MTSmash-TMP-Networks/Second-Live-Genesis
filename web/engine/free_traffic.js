@@ -27,7 +27,7 @@ import {applyVehicleDamageProgressive,beginVehicleDamageFrame} from './vehicle_d
 import {fitConstructionPart} from './village.js';
 import {LocalVehiclePrediction,PredictionSurfaces} from './vehicle_prediction.js';
 import {VehiclePhysicsClient,predictionRegion} from './vehicle_physics_client.js';
-import {excavatorRow,serviceRow,vehicleSize,vehicleBase,vehicleBlocked,PredictionObstacles,predictionCollisionGuard} from './vehicle_collision.js';
+import {excavatorRow,serviceRow,vehicleSize,vehicleBase,vehicleBlocked,collisionFrame,PredictionObstacles,predictionCollisionGuard} from './vehicle_collision.js';
 export {vehicleBlocked} from './vehicle_collision.js';
 
 const WIDTH=1.95,LENGTH=4.8,HALF_W=WIDTH/2,HALF_L=LENGTH/2;
@@ -1158,12 +1158,25 @@ function lamps(parent){
 }
 function vehicleReach(c,p){
  if(!excavatorRow(c)&&!serviceRow(c)&&!c.fireEngine)return Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z);
- if(Math.abs(p.y-c.position[1])>=2)return Infinity;
- const dx=p.x-c.position[0],dz=p.z-c.position[2],a=Math.cos(c.yaw),b=Math.sin(c.yaw),[w,,l]=vehicleSize(c);
- return Math.hypot(Math.max(0,Math.abs(dx*a-dz*b)-w/2),Math.max(0,Math.abs(dx*b+dz*a)-l/2));
+ const dx=p.x-c.position[0],dy=p.y-c.position[1],dz=p.z-c.position[2],[w,,l]=vehicleSize(c);
+ let x,y,z;
+ // Match the server's vehicle_local() on ramps and uneven ground.
+ if(c.bodyPhysics&&(Math.abs(c.pitch||0)>.001||Math.abs(c.roll||0)>.001)){
+  [x,y,z]=collisionFrame(c).axes.map(axis=>axis[0]*dx+axis[1]*dy+axis[2]*dz);
+ }else{
+  const a=Math.cos(c.yaw),b=Math.sin(c.yaw);
+  x=dx*a-dz*b;y=dy;z=dx*b+dz*a;
+ }
+ return Math.abs(y)>=2?Infinity:Math.hypot(Math.max(0,Math.abs(x)-w/2),Math.max(0,Math.abs(z)-l/2));
+}
+export function vehicleInReach(c,p){
+ return Array.isArray(c?.position)&&vehicleReach(c,p)<=((excavatorRow(c)||serviceRow(c)||c.fireEngine)?1.5:3.6);
 }
 export function nearestVehicle(rows,p){
- return (rows||[]).filter(c=>c.driverSlot==null&&!c.fireDuty&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&(!serviceRow(c)||c.phase==='idle'&&c.hp>0)&&Array.isArray(c.position)&&vehicleReach(c,p)<=((excavatorRow(c)||serviceRow(c)||c.fireEngine)?1.5:3.6))
+ // The server can hand over a stopped ambulance on either leg of a trip.
+ // Older snapshots and the tow truck use the original idle-only rule.
+ return (rows||[]).filter(c=>c.driverSlot==null&&!c.fireDuty&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&
+  (!serviceRow(c)||c.hp>0&&(c.canEnter??(c.phase==='idle')))&&vehicleInReach(c,p))
   .sort((a,b)=>vehicleReach(a,p)-vehicleReach(b,p))[0]||null;
 }
 const bounded=(v,a,b)=>Math.max(a,Math.min(b,v));

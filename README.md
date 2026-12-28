@@ -16,6 +16,9 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Krankenwagen übernehmen** – Steht der Wagen, kannst du an der Fahrertür mit **E** oder per Touch einsteigen. Eine ausstehende Abholung bleibt vorgemerkt. Ein Patient an Bord fährt mit und der Rettungsdienst setzt den Transport nach deinem Ausstieg oder einem Verbindungsabbruch fort. Während des Einladens und der Übergabe zeigt der Hinweis, warum der Wagen kurz gesperrt ist. Einen beschädigten Wagen reparierst du mit **R**.
+- **Klinikübergabe** – Nach acht Sekunden übernimmt die Klinik die Behandlung. Der Krankenwagen ist dann auch bei Gebäudeschäden oder einem versperrten Ausgang wieder frei. Sind Bucht und Ausgang der kleinen Klinik zugeparkt, sucht er nach weiteren Halteplätzen mit freiem Fußweg.
+
 - **Wiederaufbau in der ganzen Stadt** – Das Werkstattteam baut auch Krankenhaus, Polizeistation, Feuerwache, Werkstatt, Tankstelle, Geschäfte, Baustellen und abgebrannte Spielerbauten wieder auf. Ist ein Einsatzort blockiert, kann es andere Ruinen zuerst bearbeiten. Bei Spielerbauten bleiben die ursprünglichen Eigentümer erhalten.
 - **Rettungsdienst** – Ist die Klinikzufahrt zugeparkt, sucht der Krankenwagen einen anderen Halteplatz mit freiem Fußweg zum Eingang. Bei der Abholung kann das Team die Trage durch eine Tür und um Hindernisse bewegen.
 - **Streifenbesatzungen** – Bei einer Festnahme steigt die Zweierstreife aus. Eine Person geht auf den Verdächtigen zu, die zweite sichert am Wagen. Fällt eine Einsatzkraft aus, kann die andere die Festnahme und die Fahrt zur Wache übernehmen. Für einfache Geschwindigkeitskontrollen bleibt die Besatzung im Auto.

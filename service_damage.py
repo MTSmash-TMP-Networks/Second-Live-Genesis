@@ -281,7 +281,11 @@ class ServiceDamage:
     def repair_parts(self,service,parts):
         changed=[p for p in parts if p.get('hp',100)<100]
         if not changed or any(self.closed(p) for p in changed) or not self.clear_for_repair(changed):return False
+        clinic_restored=service is self.world.medical and any(p['hp']<=0 for p in changed)
         self.restore_parts(service,changed)
+        # A single repair can complete the clinic just like a full rebuild.
+        # Reuse its floor bins only if the checked geometry matches exactly.
+        if clinic_restored:self.world.restore_hospital_layout()
         return True
 
     def restore_parts(self,service,changed):
