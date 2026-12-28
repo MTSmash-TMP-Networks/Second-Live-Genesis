@@ -9,7 +9,20 @@ const fixture=JSON.parse(execFileSync(process.env.PYTHON||'python3',['-c',`
 import json
 from frontier import ENGINE, harbor_solids
 layout = json.loads((ENGINE / 'harbor_layout.json').read_text('utf8'))
-print(json.dumps(dict(layout=layout,solids=list(harbor_solids(layout)))))
+from harbor_fracture import breach, fragments
+solids = list(harbor_solids(layout))
+stages = []
+for i,b in enumerate(layout['buildings']):
+    if b['style']=='tower':
+        continue
+    x,z,w,h,d=[b[k] for k in ('x','z','w','h','d')]
+    key='harbor:'+str(i)
+    cuts=[]
+    for point in ([x,6,z-d/2],[x,6,z-d/2+2.65]):
+        cuts=breach([[x-w/2,0,z-d/2],[w,h,d]],point,130,cuts)
+        target=[s for s in solids if s['id'].split(':')[:2]==key.split(':')]
+        stages.append(dict(key=key,cuts=cuts,point=point,parts=[r for s in target for r in fragments(s,cuts)]))
+print(json.dumps(dict(layout=layout,solids=solids,stages=stages)))
 `],{encoding:'utf8'}));
 for(const {id,bounds:[[x,,z],[w,,d]]} of fixture.solids){
  for(const axis of [-78,-16,48,112])assert.ok(x+w<=axis-6||x>=axis+6,id+' encroaches on avenue');
@@ -18,7 +31,7 @@ for(const {id,bounds:[[x,,z],[w,,d]]} of fixture.solids){
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
  import {buildHarbor,harborSolids} from './web/engine/harbor.js';
- window.runHarbor=async(layout,localProps)=>{
+ window.runHarbor=async(layout,localProps,stages)=>{
   const check=(ok,message)=>{if(!ok)throw Error(message);};
   const renderer=new THREE.WebGLRenderer({preserveDrawingBuffer:true});
   renderer.setSize(480,270);
@@ -113,6 +126,43 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   view(23,210);check(!interior.visible,'hide the dining room beyond the block');
   view(23,130);check(groups.every(g=>!g.visible),'restore distant geometry');
   view(23,248);check(interior.visible&&groups.every(g=>g.visible),'return to harbor');
+  // Client-side movement between server packets must use the exact same
+  // disjoint boxes and stable piece IDs as the Python simulation.
+  for(const {key,cuts,point,parts} of stages){
+   const rows=harborSolids(layout,{},{[key]:{cuts,point}}).filter(p=>p.id===key||p.id.startsWith(key+':'));
+   check(rows.length===parts.length&&rows.every((r,i)=>r.id===parts[i].id&&
+    r.bounds.flat().every((v,k)=>Math.abs(v-parts[i].bounds.flat()[k])<1e-6)),key+' collision mismatch');
+  }
+  const key='harbor:'+pizza,section=stages.filter(s=>s.key===key)[0];
+  const shell=groups[0].getObjectByName('shell'),source=shell.geometry.index.array.slice();
+  const ray=new THREE.Raycaster(new THREE.Vector3(21,6,244),new THREE.Vector3(0,0,1));
+  function depth(){
+   renderer.render(scene,camera);
+   const visible=[];
+   close.traverseVisible(mesh=>{if(mesh.isMesh)visible.push(mesh);});
+   return ray.intersectObjects(visible,false)[0]?.distance;
+  }
+  // The storefront is recessed from the collision envelope. Test the
+  // exposed back surface against the actual cut, including aggregate relief.
+  const back=section.cuts[0][2]+section.cuts[0][5]-ray.ray.origin.z;
+  const open=()=>Math.abs(depth()-back)<.40;
+  const original=depth(),memory=renderer.info.memory.geometries;
+  check(original>8&&original<10,'expected intact wall');
+  const hp={[key]:59};
+  close.userData.setDamage(hp,{[key]:section});
+  check(open(),'GLB shot blocked by original wall');
+  const core=close.getObjectByName('Freigelegte Wand '+key),edge=shell.getObjectByName('Abplatzungen');
+  close.userData.setDamage(hp,{[key]:structuredClone(section)});
+  check(core&&core===close.getObjectByName(core.name),'rebuilt unchanged mesh');
+  for(let n=1;n<=8;n++)close.userData.setDamage({[key]:59-n},{[key]:structuredClone(section)});
+  check(edge&&core===close.getObjectByName(core.name)&&edge===shell.getObjectByName(edge.name),'re-cut on small arms fire');
+  view(23,130);
+  check(!groups[0].visible&&open(),'proxy sealed the opening');
+  view(23,248);
+  check(groups[0].visible&&edge===shell.getObjectByName(edge.name)&&open(),'GLB reloaded uncut');
+  close.userData.setDamage({});
+  check(depth()===original&&shell.geometry.index.array.every((v,i)=>v===source[i]),'restored facade');
+  check(renderer.info.memory.geometries===memory&&gl.getError()===gl.NO_ERROR,'leaked breach geometry');
   close.userData.dispose();
   check(!renderer.info.memory.geometries&&!renderer.info.memory.textures,'detail disposal');
   renderer.dispose();
@@ -137,7 +187,7 @@ try{
  page.on('pageerror',e=>errors.push(e.message));
  page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
  await page.addScriptTag({content:bundle.outputFiles[0].text});
- const {calls,triangles,solids}=await page.evaluate(args=>window.runHarbor(...args),[fixture.layout,!!props]);
+ const {calls,triangles,solids}=await page.evaluate(args=>window.runHarbor(...args),[fixture.layout,!!props,fixture.stages]);
  assert.deepEqual(requests,['pizzeria.glb','tree.glb',...(props?['props.glb']:[])]);
  assert.deepEqual(errors,[]);
  assert.deepEqual(solids,fixture.solids);

@@ -2,12 +2,14 @@
 
 A model may have many collision boxes. Resolve hits against those original
 boxes, but charge one hit per model per explosion. The same sparse HPs feed
-the regular street-furniture snapshots. Only destruction/restoration
-invalidates physical geometry.
+the regular street-furniture snapshots. Only breaches, destruction and restoration
+invalidate physical geometry.
 """
 from contextlib import closing
 import json
 import sqlite3
+
+import harbor_fracture
 
 from free_traffic import SolidIndex, car_bounds, nearby_collision_volume, vehicle_solid_intersects
 
@@ -68,6 +70,11 @@ class WorldDamage:
         self.damaged = {}
         self.removed = set()
         self.snapshot = {}
+        self.fractures = {}
+        self.pieces = {}
+        self.breach_epoch = 0
+        self.shells = {'harbor:'+str(i) for i,b in enumerate(world.terrain.doc['harbor']['buildings'])
+                       if b['style']!='tower'}
         self.hotel = next(('harbor:'+str(i) for i,b in enumerate(world.terrain.doc['harbor']['buildings'])
                            if b.get('role') == 'hotel'), None)
         equipment = (p for p in (world.village.construction or {}).get('colliders', ())
@@ -92,14 +99,50 @@ class WorldDamage:
         self.roadside = SolidIndex(p for g in self.groups.values() if STRENGTH[g['material']] < 200
                                   for p in g['parts'])
         with closing(sqlite3.connect(world.path)) as db,db:
-            db.execute('CREATE TABLE IF NOT EXISTS world_damage(id TEXT PRIMARY KEY, hp INTEGER, bounds TEXT)')
-            for key, hp, bounds in db.execute('SELECT id,hp,bounds FROM world_damage'):
+            db.execute('CREATE TABLE IF NOT EXISTS world_damage(id TEXT PRIMARY KEY, hp INTEGER, bounds TEXT, fracture TEXT)')
+            if 'fracture' not in {r[1] for r in db.execute('PRAGMA table_info(world_damage)')}:
+                db.execute('ALTER TABLE world_damage ADD COLUMN fracture TEXT')
+            for key, hp, bounds, fracture in db.execute('SELECT id,hp,bounds,fracture FROM world_damage'):
                 g = self.groups.get(key)
                 if not g or key in world.building_ruins or json.loads(bounds) != g['bounds']:
                     # A different asset pack may relocate a building or park.
                     db.execute('DELETE FROM world_damage WHERE id=?',(key,))
                 elif 0 <= hp < 100:
                     self.update(g, hp)
+                    if hp and fracture and key in self.shells:
+                        try:
+                            record = json.loads(fracture)
+                        except ValueError:
+                            continue
+                        if harbor_fracture.valid(record):
+                            self.fractures[key] = record
+        for key, record in self.fractures.items():
+            if record['cuts']:
+                self.refresh_shell(key)
+
+    def refresh_shell(self, key):
+        # The original parts remain the placement and repair footprints. All
+        # active walks, rays, vehicles and spatial bins use the same pieces.
+        # Only re-cut the shell hit, even if several buildings are damaged.
+        w = self.world
+        parts = self.groups[key]['parts']
+        cuts = self.fractures.get(key,{}).get('cuts')
+        fragments = {p['id']:list(harbor_fracture.fragments(p,cuts)) for p in parts} if cuts else {}
+        if fragments and not any(fragments.values()):
+            # A corrupt saved cut cannot erase a building with positive HP.
+            self.fractures[key] = dict(self.fractures[key],cuts=[])
+            fragments.clear()
+        for part in parts:
+            for piece in self.pieces.pop(part['id'],())[1:]:
+                self.owners.pop(piece['id'],None)
+        self.pieces.update(fragments)
+        for group in fragments.values():
+            for piece in group:
+                self.owners[piece['id']] = key
+        w.active_frontier = ([p for part in w.frontier_parts
+                              for p in self.pieces.get(part['id'],(part,))]
+                             if self.pieces else w.frontier_parts)
+        self.breach_epoch += 1
 
     def update(self, group, hp):
         key = group['id']
@@ -116,6 +159,8 @@ class WorldDamage:
         else:self.removed.add(key)
         for p in group['parts']:
             p['hp'] = hp
+            for piece in self.pieces.get(p['id'],()):
+                piece['hp'] = hp
             if hp < 100:self.snapshot[p['id']] = hp
             else:self.snapshot.pop(p['id'],None)
 
@@ -126,8 +171,9 @@ class WorldDamage:
                 if g['hp'] >= 100:
                     db.execute('DELETE FROM world_damage WHERE id=?',(key,))
                 else:
-                    db.execute('INSERT OR REPLACE INTO world_damage VALUES (?,?,?)',
-                               (key,g['hp'],json.dumps(g['bounds'])))
+                    record = self.fractures.get(key)
+                    db.execute('INSERT OR REPLACE INTO world_damage(id,hp,bounds,fracture) VALUES (?,?,?,?)',
+                               (key,g['hp'],json.dumps(g['bounds']),json.dumps(record) if record else None))
 
     def reset_structure(self, key):
         # The existing fire/ruin tables take over as soon as the shell falls.
@@ -151,6 +197,8 @@ class WorldDamage:
         # Before the next authoritative snapshot, the shooter's client
         # can apply one confirmed impact to the complete set of meshes.
         event = dict(kind='street', id=key, hp=hp)
+        if key in self.fractures:
+            event['fracture'] = self.fractures[key]
         if key in self.groups and key not in STRUCTURES:
             parts = self.groups[key]['parts']
             if len(parts) > 1:
@@ -192,7 +240,7 @@ class WorldDamage:
                 w.revision += 1
         return hp
 
-    def hit(self, part, damage, weapon, now, pending=None):
+    def hit(self, part, damage, weapon, now, pending=None, *, point=None):
         """Return (object ID, health), or None for stale/invalid contacts."""
         key = self.key(part)
         w = self.world
@@ -214,10 +262,21 @@ class WorldDamage:
             house_fire.collapse_structure(w,key,now)
             return key,0
         self.update(g,hp)
+        old = self.fractures.get(key)
+        previous = old['cuts'] if old else []
+        cuts = previous
+        if not hp:
+            self.fractures.pop(key,None)
+        elif key in self.shells and point is not None:
+            if weapon=='launcher' and damage>=58:
+                cuts = harbor_fracture.breach(g['bounds'],point,damage,previous)
+            self.fractures[key] = {'point':[round(x,3) for x in point],'cuts':cuts}
+        if cuts!=previous or (not hp and previous):
+            self.refresh_shell(key)
         if pending is None:self.save([key])
         else:pending.add(key)
         w.maintenance.damaged('world:'+key,now)
-        if hp:w.visual_revision()
+        if hp and cuts==previous:w.visual_revision()
         else:
             w.revision += 1
             if part['kind'] == 'park-part':
@@ -246,8 +305,11 @@ class WorldDamage:
         # The town's occupancy check includes aircraft as well as parked
         # cars, people and player builds. Test each real piece, not an
         # enclosing box across an open doorway or inside the hangar.
-        if not g['hp'] and any(w.growth.occupied(p['bounds'], ruin=True) for p in g['parts']):return False
-        destroyed = not g['hp']
+        breached = bool(self.fractures.get(key,{}).get('cuts'))
+        destroyed = not g['hp'] or breached
+        if destroyed and any(w.growth.occupied(p['bounds'], ruin=True) for p in g['parts']):return False
+        self.fractures.pop(key,None)
+        if breached:self.refresh_shell(key)
         self.update(g,100)
         self.save([key])
         if destroyed:w.revision += 1

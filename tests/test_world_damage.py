@@ -60,9 +60,21 @@ class WorldDamageTests(unittest.TestCase):
             self.fire([21., 6., 245.], [0., 0., 1.], key)
             snapshot = w.window_snapshot(w.revision)['streetFurniture']
             self.assertEqual({snapshot[i] for i in ids}, {hp})
-            self.assertEqual(epoch == w.scene_packet()['epoch'], bool(hp))
+            # A breach is physical, so even a surviving facade gets a new
+            # collision packet. Only the severed bay above the second hit falls.
+            self.assertNotEqual(epoch, w.scene_packet()['epoch'])
+            epoch = w.scene_packet()['epoch']
             if hp:
+                through, contact = w._trace_shot('p','rifle',[21.,6.,245.],[0.,0.,1.])
+                self.assertEqual(self.damage.key(contact.entity), key)
+                self.assertAlmostEqual(through['distance'], 7.73+(2.65 if hp==59 else 5.3))
+                upper = w._trace_shot('p','rifle',[21.,10.,245.],[0.,0.,1.])[0]
+                self.assertAlmostEqual(upper['distance'], 7.73+(0 if hp==59 else 1.35))
+                side = w._trace_shot('p','rifle',[17.,10.,245.],[0.,0.,1.])[0]
+                self.assertAlmostEqual(side['distance'], 7.73)
                 self.assertTrue(ids <= self.collision_ids())
+            else:
+                self.assertNotIn(key, self.damage.fractures)
         self.assertFalse(ids & self.collision_ids())
         self.assertFalse(any(p['id'] in ids for p in w.solid_rows()))
         w = self.load()
@@ -76,6 +88,55 @@ class WorldDamageTests(unittest.TestCase):
         self.assertTrue(w.maintenance.repair(target))
         self.assertTrue(ids <= self.collision_ids())
         self.assertFalse(ids.intersection(self.load().street_damage_snapshot()))
+
+    def test_breach_walk_reload_and_safe_repair(self):
+        w = self.world
+        key = 'harbor:0'
+        pos = [-60., .075, 254.]
+        self.assertTrue(w.blocked(pos))
+        origin, ray = [-60., 1.4, 245.], [0., 0., 1.]
+        shot, contact = w._trace_shot('p','launcher',origin,ray)
+        self.assertEqual(shot['surface'], 'concrete')
+        combat.launch(w, 'p', self.actor, shot, contact, self.now)
+        self.assertEqual(shot['explosion']['surface'], 'concrete')
+        self.assertTrue(w.blocked(pos))
+        self.now += shot['flight']
+        combat.settle_blasts(w, self.now)
+        self.assertFalse(w.blocked(pos))
+        packet = w.window_snapshot(w.revision)['worldFractures']
+        self.assertEqual(packet[key]['point'], [-60.,1.4,253.])
+        self.assertEqual(len(packet[key]['cuts']), 1)
+        self.assertEqual(w.snapshot('p',self.actor)['worldFractures'],packet)
+        w = self.load()
+        self.assertEqual(self.damage.fractures, packet)
+        for z in (252.,253.,254.,255.):
+            self.assertFalse(w.blocked([-60.,.075,z]))
+        self.assertTrue(w.blocked([-56.,.075,254.]))
+        self.assertTrue(w.blocked([-60.,.075,256.]))
+        self.assertTrue(any(i.startswith(key+':piece:') for i in self.collision_ids()))
+        self.actor['position'] = pos
+        self.assertFalse(self.damage.repair(key))
+        self.actor['position'] = origin
+        self.crew_repairs(key, [-60.,0.,247.])
+        self.assertTrue(w.blocked(pos))
+        self.assertFalse(w.window_snapshot(w.revision)['worldFractures'])
+        self.assertFalse(any(i.startswith(key+':piece:') for i in self.collision_ids()))
+        self.assertFalse(any(i.startswith(key+':piece:') for i in self.damage.owners))
+        self.assertFalse(self.load().world_damage.fractures)
+
+    def test_hotel_impact_point_without_geometry_churn_then_breach(self):
+        w = self.world
+        key = self.damage.hotel
+        origin, ray = [1.,7.,245.], [0.,0.,1.]
+        epoch = w.scene_packet()['epoch']
+        feedback = self.fire(origin, ray, key, 'rifle')
+        self.assertEqual(feedback['fracture'], {'point':[1.,7.,254.], 'cuts':[]})
+        self.assertEqual(w.scene_packet()['epoch'], epoch)
+        self.fire(origin, ray, key)
+        self.assertTrue(self.damage.hotel_open)
+        self.assertTrue(self.damage.fractures[key]['cuts'])
+        self.assertFalse(feedback['fracture']['cuts'])
+        self.assertNotEqual(w.scene_packet()['epoch'], epoch)
 
     def test_airport_base_bridge_park_and_street(self):
         for key, origin, ray in (
@@ -203,10 +264,13 @@ class WorldDamageTests(unittest.TestCase):
         self.assertEqual(indirect, self.load().street_damage_snapshot()[key])
 
     def test_repair_crew_walks_to_park_and_replaces_missing_bench(self):
-        w = self.world
         key = 'park-central:bench-0'
         self.fire([-19.,.5,-24.], [1.,0.,0.], key)
-        worker = w.public_life.pedestrian(-452, 'Crew', 4, 1, [-20.,0.,-24.], None)
+        self.crew_repairs(key, [-20.,0.,-24.])
+
+    def crew_repairs(self, key, position):
+        w = self.world
+        worker = w.public_life.pedestrian(-452, 'Crew', 4, 1, position, None)
         w.village.npcs.append(worker)
         repair = False
         for _ in range(20*70):
@@ -218,6 +282,7 @@ class WorldDamageTests(unittest.TestCase):
             if key not in w.street_damage_snapshot():
                 break
         self.assertTrue(repair, w.maintenance.snapshot())
+        self.assertNotIn(key, w.street_damage_snapshot())
         self.assertIn(key, self.collision_ids())
 
     def test_native_construction_vehicles_and_tiles_persist_across_restart(self):

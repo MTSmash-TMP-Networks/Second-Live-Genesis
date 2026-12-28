@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {snowSurface} from './street_finish.js';
+import {fracturedSolids} from './harbor_fracture.js';
 import {recordPart,harborDamage} from './harbor_damage.js';
 import layout from './harbor_layout.json';
 import {detailRanges,harborDetails} from './harbor_details.js';
@@ -18,11 +19,11 @@ export const HARBOR_HOTEL=Object.freeze({
 
 // The nine waterfront blocks use the server's footprints. Width and depth
 // include the facade, but clearances for balconies are above pedestrian height.
-export function harborSolids(layout,damage={}){
+export function harborSolids(layout,damage={},fractures={}){
  if(!layout)return [];
  const pieces=({parts,x,z},prefix)=>parts.map(([dx,y,dz,w,h,d],j)=>({
   id:j?prefix+':'+j:prefix,kind:'harbor',hp:100,bounds:[[x+dx,y,z+dz],[w,h,d]]}));
- return [
+ const rows=[
   ...layout.buildings.flatMap(({x,z,w,d,h,parts},i)=>parts?pieces({parts,x,z},'harbor:'+i):
     [{id:'harbor:'+i,kind:'harbor',hp:100,bounds:[[x-w/2,0,z-d/2],[w,h,d]]}]),
   ...(layout.furniture||[]).flatMap((item,i)=>pieces(item,'harbor-street:'+i)),
@@ -35,6 +36,7 @@ export function harborSolids(layout,damage={}){
   p.hp=damage[(type==='harbor-deck'?'harbor':type)+':'+i]??damage[p.id]??100;
   return p.hp>0;
  });
+ return fracturedSolids(rows,fractures);
 }
 
 const styles={brick:0,sand:1,blue:2,loft:3,porcelain:4};
@@ -590,7 +592,7 @@ export function buildHarbor(layout,snowCover={value:0}){
  }
  const animate=harborDamage(root,blocks,cube,materials.detail);
  root.userData.update=(day=1,player,view)=>{
-  animate();
+  animate(player);
   materials.skin.emissiveIntensity=.83*(1-day)**2;
   const range=Math.max(view?.fogFar??0,view?.radius??125);
   for(const {group,x,z,radius} of blocks)group.visible=(player.x-x)**2+(player.z-z)**2<(range+radius)**2;

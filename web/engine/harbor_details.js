@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {recordPart,showDetail} from './harbor_damage.js';
 import {tintNativeStructure} from './structure_damage.js';
+import {prepareShell} from './collapse.js';
 import {snowSurface} from './street_finish.js';
 
 // Keep walkable, inexpensive geometry even while the local asset pack loads.
@@ -85,7 +86,7 @@ export function harborDetails(group,slots,models,snow){
  function refresh(entry){
   if(entry.kind==='pizzeria'){
    const hp=slots.pizzeria[0].hp;
-   tintNativeStructure(entry.root,hp);
+   tintNativeStructure(entry.root,slots.pizzeria[0].fracture?.cuts?.length?Math.max(hp,78):hp);
    entry.root.visible=!entry.distant&&hp>0;
   }
   for(const {mesh,rows,baseline} of entry.batches){
@@ -110,11 +111,15 @@ export function harborDetails(group,slots,models,snow){
   if(kind==='pizzeria'){
    scene.position.set(site.x,.027,site.z);
    root.add(scene);
+   slots.pizzeria[0].detail=root;
    entry.inside=scene.getObjectByName('inside');
    scene.traverse(n=>{
     if(!n.isMesh)return;
     n.receiveShadow=true;n.castShadow=n.name==='shell';
-    if(n.name==='shell')snowSurface(n.material,snow);
+    if(n.name==='shell'){
+     // Partition the pristine shell once, before the first index cut.
+     prepareShell(n.geometry);snowSurface(n.material,snow);
+    }
     if(n.name==='windows'){n.material.depthWrite=false;n.material.forceSinglePass=true;}
     if(n.name==='lights'||n.name==='inside'){
      n.material.emissiveMap=n.material.map;n.material.emissive.setHex(0xffebcf);

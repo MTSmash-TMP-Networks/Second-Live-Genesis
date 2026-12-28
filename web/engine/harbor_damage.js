@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import {cutExterior,cutRestaurant,exposedCore} from './harbor_fracture.js';
+import {startCollapse} from './collapse.js';
 import {burnedPlot} from './village_damage.js';
 
 // Remain batched with the original block. Only retain the affected portion
@@ -53,7 +55,15 @@ function facadeRange(geometry,a,b){
  };
 }
 
-function paint(part){
+function restoreSurface(part,keepDetail=false){
+ part.undoExterior?.();part.undoExterior=null;
+ if(!keepDetail){
+  part.undoRestaurant?.();part.undoRestaurant=null;
+ }
+}
+
+function paint(part,keepDetail=false){
+ restoreSurface(part,keepDetail);
  if(!part.painters){
   const {group,start,end,instances}=part;
   part.painters=[];
@@ -62,13 +72,22 @@ function paint(part){
    if(a<b)part.painters.push(instanceRange(group.children[i+1],a,b));
   });
  }
- for(const apply of part.painters)apply(part.hp,part.masked);
+ const cuts=part.fracture?.cuts;
+ // Keep the remaining facade recognisable around a local breach.
+ const hp=cuts?.length?Math.max(part.hp,74):part.hp;
+ for(const apply of part.painters)apply(hp,part.masked);
+ if(cuts?.length){
+  if(part.masked&&part.detail)part.undoRestaurant??=cutRestaurant(part.detail,cuts);
+  else part.undoExterior=cutExterior(part,cuts);
+ }
 }
 
 export function showDetail(parts,shown){
  for(const part of parts){
   if(part.masked===shown)continue;
-  part.masked=shown;paint(part);
+  // Keep the already clipped restaurant while it is out of range.
+  // Show/hide only the simple proxy on repeated crossings of the LOD.
+  part.masked=shown;paint(part,true);
  }
 }
 
@@ -109,30 +128,57 @@ function debris(parts,cube,material,impacts){
 
 export function harborDamage(root,blocks,cube,material){
  let initialized=false;
- const falling=new Set(),plots=new Map();
+ const falling=new Set(),plots=new Map(),moving=new Map();
+ let observer=null;
+ function stopCollapse(part){
+  moving.get(part)?.dispose();moving.delete(part);
+ }
  root.userData.clearDamage=()=>{
   for(const plot of plots.values())plot.dispose();
+  for(const {parts} of blocks)for(const part of parts){
+   stopCollapse(part);restoreSurface(part);part.clearCore?.();
+  }
   plots.clear();falling.clear();
  };
- root.userData.setDamage=(damage={})=>{
+ root.userData.setDamage=(damage={},fractures={})=>{
   let dirty=false;
   for(const block of blocks){
    const {group,parts}=block;
    let changed=false,impacts=null;
    for(const part of parts){
     const hp=damage[part.key]??100;
-    if(hp===part.hp)continue;
+    const fracture=hp>0?fractures[part.key]:null;
+    const before=part.fracture?.cuts||[],cuts=fracture?.cuts||[];
+    if(!before.length&&!cuts.length&&hp===part.hp)continue;
+    // Small arms can lower HP without changing the existing holes. Avoid
+    // re-clipping a GLB, allocating rubble and uploading buffers every shot.
+    if(before.length&&before.length===cuts.length&&JSON.stringify(before)===JSON.stringify(cuts)){
+     dirty ||= hp!==part.hp;part.hp=hp;part.fracture=fracture;continue;
+    }
     dirty=true;
     const animate=initialized&&group.visible&&root.visible;
     if(part.site.w){
+     const {x,z,w,d,h}=part.site,point=fracture?.point||part.fracture?.point;
+     // The first new box is the crater. Only additional boxes are
+     // losses of support, even if the crater itself clips the roofline.
+     const onlyCuts=cuts.slice(before.length+1);
+     if(!hp||hp===100)stopCollapse(part);
+     if(animate&&observer&&Math.hypot(observer.x-x,observer.z-z)<92&&
+        (!hp||onlyCuts.length)&&moving.size<3&&part.site.style!=='tower'){
+      stopCollapse(part);
+      restoreSurface(part);
+      const effect=startCollapse({...part,point,cuts:before,onlyCuts:hp?onlyCuts:undefined});
+      effect.at=performance.now();moving.set(part,effect);
+     }
      if(!hp){
-      const {x,z,w,d,h}=part.site;
-      const plot=burnedPlot({id:part.key,bounds:[[x-w/2,.035,z-d/2],[w,h,d]]},animate);
+      const plot=burnedPlot({id:part.key,bounds:[[x-w/2,.035,z-d/2],[w,h,d]]},animate&&!moving.has(part));
       group.add(plot.root);plots.set(part,plot);
-      if(animate)plot.start=performance.now();
+      if(animate&&!moving.has(part))plot.start=performance.now();
      }else if(!part.hp){
       plots.get(part).dispose();plots.delete(part);
      }
+     part.clearCore?.();part.clearCore=cuts.length?exposedCore(part,cuts):null;
+     part.fracture=fracture;
     }else{
      if(!hp&&animate)(impacts??=new Set()).add(part);
      if(!part.hp||!hp)changed=true;
@@ -154,9 +200,14 @@ export function harborDamage(root,blocks,cube,material){
   initialized=true;
   if(dirty)root.userData.details?.setDamage();
  };
- return ()=>{
-  if(!falling.size&&!plots.size)return;
+ return player=>{
+  observer=player;
+  if(!falling.size&&!plots.size&&!moving.size)return;
   const now=performance.now();
+  for(const [part,effect] of moving){
+   if(!effect.step((now-effect.at)*.001))stopCollapse(part);
+   else effect.at=now;
+  }
   for(const plot of plots.values()){
    if(plot.start===undefined)continue;
    plot.step((now-plot.start)*.001);

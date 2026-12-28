@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+import {ImpactFragments,impactMaterial} from './impact_fragments.js';
 import {noiseField,streetMaterial} from './street_finish.js';
 import layout from './free_world_layout.json';
 
@@ -346,9 +347,22 @@ function explosion(e,t){
   }
   if(t<.23)particle(clouds,0,.61,0,3.1+8*t,1,.96,.78,clamp(1.34-t*6),0,.87,0,3);
   if(t<.57)particle(clouds,0,1.3,0,3.8,1,.51,.09,.38*(1-t/.57),0,.78,0,3);
-  // Dark fragments travel in independent arcs through the pressure front.
-  // Keep the entire burst in the same instanced pass as the smoke.
-  if(t<2.25)for(let i=0;i<23;i++){
+  // Crushed material follows the ejecta cone out of the contacted wall.
+  // This dust can form high above the ground, unlike the pressure ring.
+  if((e.material==='stone'||e.material==='wood'||e.material==='earth')&&t<1.6){
+    const warm=e.material==='wood'||e.material==='earth';
+    for(let i=0;i<9;i++){
+      const n=fract(.618*i+e.seed),a=i*2.4+e.seed,life=t/(.88+n*.72);
+      if(life>=1)continue;
+      const r=(1-Math.exp(-4*t))*(.85+n*2.3);
+      const x=r*(.58*Math.cos(a)-e.axis.x),z=r*(.58*Math.sin(a)-e.axis.z);
+      particle(clouds,x,r*(.75-n*.53-e.axis.y)+t*.26,z,.24+Math.sqrt(t)*(1+n),
+        .69,warm?.48:.65,warm?.32:.61,clamp(t*16)*(1-life)*.76,a+t*.5,.76+n*.37,n+t*.17);
+    }
+  }
+  // Vehicle chain reactions keep cheap silhouettes in the smoke batch.
+  // A rocket instead emits surface-specific 3D fragments once on contact.
+  if(e.kind!=='blast'&&t<2.25)for(let i=0;i<23;i++){
     const n=fract(i*.618+e.seed),a=2.4*i+e.seed*9+n*.46,lift=3.1+n*7;
     const r=(3.9+fract(i*.742)*7.2)*(1-Math.exp(-t*2.31));
     const x=Math.cos(a)*r,z=Math.sin(a)*r;
@@ -876,6 +890,7 @@ export class ShotEffects {
     if(maxDistance>8){
       const fx=makeFlight();this.freeFlights.push(fx);
       scene.prepareShots=[fx.body,fx.flame,fx.fire,fx.clouds];
+      this.fragments=new ImpactFragments(scene);
     }
     this.maxDistance=maxDistance;this.scene=scene;this.items=[];this.light=new THREE.PointLight(0xffb95d,0,2.2,2);scene.add(this.light);
     this.trailGeo=new THREE.CylinderGeometry(.008,.014,1,6);this.trailMat=new THREE.MeshBasicMaterial({color:0xffd68a,toneMapped:false});
@@ -937,6 +952,7 @@ export class ShotEffects {
   contact(weapon,shot){
     const age=Math.max(0,shot.age||0),d=shot.direction;
     if(!validPoint(shot.origin)||!validPoint(d)||!Number.isFinite(shot.distance))return;
+    const material=this.fragments&&impactMaterial(shot);
     const from=vec(shot.origin),point=from.clone().addScaledVector(vec(d),shot.distance);
     if(weapon==='launcher'&&validPoint(shot.explosion?.point)){
       const to=vec(shot.explosion.point),flight=Number.isFinite(shot.flight)?Math.max(.001,Math.min(1.25,shot.flight)):.001;
@@ -956,7 +972,7 @@ export class ShotEffects {
       const start=this.clock()-age*1000;
       const seed=fract(Math.sin(to.x*19.31+to.z*17.73+to.y*29.12)*43758.5453);
       this.add(fx.mesh,{kind:'rocket',fx,age,start,from,to,flight,length,axis,duration:flight+blastLifetime,
-        seed,scale:1,groundHeight:this.groundHeight});
+        seed,scale:1,groundHeight:this.groundHeight,material});
       this.flightCount++;this.showFlight(this.items.at(-1));return;
     }
     if(age>.42)return;
@@ -979,18 +995,23 @@ export class ShotEffects {
     }
     if(!shot.impact)return;
     const melee=weapon==='kick'||weapon==='punch';
+    if(material&&!melee)this.fragments.emit(material,point,vec(d).normalize(),false,this.fragmentHeight??this.groundHeight,age);
     const delay=Math.max(0,meleeContactTime(weapon)-age);
     if(melee||shot.target==='avatar'||!shot.target&&(shot.npcHit||shot.playerHit)){
       // A quick cloth/dust release at contact. Characters never spark like metal.
       this.puff(point,0xd3c5b2,melee?.21:.28,.16,new THREE.Vector3(-d[0]*.4,.48,-d[2]*.4),.52,delay);
       this.puff(point,0x64615f,.23,.22,new THREE.Vector3(d[0]*.27,.26,d[2]*.27),.37,delay);
-    }else if(shot.target==='vehicle')this.burst(point);
-    else this.puff(point,0xc2b39f,.39,.39,new THREE.Vector3(-d[0]*.54,.48,-d[2]*.54),.62);
+    }else if(material==='metal'||material==='vehicle')this.burst(point);
+    else{
+      const dust=material==='wood'?0xb38d5f:material==='earth'?0x806349:material==='glass'?0xc9dce6:0xc2b39f;
+      this.puff(point,dust,.39,.39,new THREE.Vector3(-d[0]*.54,.48,-d[2]*.54),material==='glass'?.21:.62);
+    }
   }
   showFlight(e){
     if(e.kind==='rocket'&&e.age>=e.flight){
       e.kind='blast';
       const age=e.age-e.flight;
+      if(e.material)this.fragments.emit(e.material,e.to,e.axis,true,this.fragmentHeight??e.groundHeight,age);
       // Reuse the one existing transient light. Never replay a stale flash.
       const intensity=271*Math.exp(-age*31);
       if(age<.17&&this.light.intensity<intensity){
@@ -1003,6 +1024,7 @@ export class ShotEffects {
   burst(position){for(let i=0;i<5;i++){const m=new THREE.Mesh(this.sparkGeo,this.sparkMat);m.position.copy(position);this.add(m,{kind:'spark',duration:.20+Math.random()*.09,velocity:new THREE.Vector3((Math.random()-.5)*1.5,Math.random()*.9,(Math.random()-.5)*1.5)});}}
   update(delta){
     const elapsed=Number.isFinite(delta)?Math.max(0,delta):0,dt=Math.min(.05,elapsed);
+    this.fragments?.update(elapsed);
     const now=this.flightCount||this.light.intensity?this.clock():0;
     if(this.light.intensity){
       this.light.intensity*=Math.exp(-Math.max(elapsed,(now-this.lightAt)*.001)*31);

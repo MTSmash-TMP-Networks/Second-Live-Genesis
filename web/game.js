@@ -803,7 +803,8 @@ function applyRoomPreview(result){
  freeView.traffic.signals.sync(result.trafficSignals||[]);
  freeView.village.roads.setStreetObjects(result.streetObjects||[]);
  s.streetDamage=result.streetFurniture??s.streetDamage??{};
- freeView.setWorldDamage(s.streetDamage);
+ s.worldFractures=result.worldFractures??s.worldFractures??{};
+ freeView.setWorldDamage(s.streetDamage,s.worldFractures);
  freeView.traffic.service.sync(s.station,result.towTruck,result.trafficTime,now);
  freeView.traffic.syncParking(s.station?.taxiParking||null);
  freeView.traffic.medical?.sync(s.hospital,result.ambulance,result.trafficTime,now);
@@ -1526,8 +1527,9 @@ function freeRepairTarget(s,whole=false){
   if(burning||s.buildingScars?.some(r=>r.id===key))return {id:'ruin:'+key,kind:'building-part',stage:1,scorched:true,burning};
   if(s.streetDamage?.[key]>0)return {id:key,kind:'world-part',hp:s.streetDamage[key]};
  }
- if(solid&&s.streetDamage?.[solid.id]>0&&solid.kind!=='street-furniture'&&solid.kind!=='worksite')
-  return {id:solid.id,kind:'world-part',hp:s.streetDamage[solid.id]};
+ const source=solid?.kind==='harbor'?solid.id.split(':piece:')[0]:solid?.id;
+ if(solid&&s.streetDamage?.[source]>0&&solid.kind!=='street-furniture'&&solid.kind!=='worksite')
+  return {id:source,kind:'world-part',hp:s.streetDamage[source]};
  const part=nearby.find(b=>b.id===hit.id);
  if(part){
   if(part.kind==='street-furniture'||part.kind==='construction-fence'||part.kind==='world-part')return part.hp<100?part:null;
@@ -1606,7 +1608,7 @@ function rebuildFreeObstacles(s,damageOnly=false){
   }
   s.collisionPacket=null;s.validCollisionPacket=null;
   s.obstacles=base.concat(parkParts.filter(solid),(s.streetObjects||[]).filter(solid),buildings.flatMap(villageColliders),
-   s.terrain?.frontier?frontierSolids(s.terrain.frontier,damage):[],s.terrain?.harbor?harborSolids(s.terrain.harbor,damage):[],
+   s.terrain?.frontier?frontierSolids(s.terrain.frontier,damage):[],s.terrain?.harbor?harborSolids(s.terrain.harbor,damage,s.worldFractures):[],
    construction.filter(solid),works,(s.serviceStation?.parts||[]).filter(serviceSolid),(s.hospital?.parts||[]).filter(serviceSolid),
    s.terrain?.policeStation?policeStationSolids(s.terrain.policeStation,s.cellLocks).filter(p=>p.vehicleSurface||!burned.has('police')&&active(p)):[],
    s.terrain?.fireStation?fireStationSolids(s.terrain.fireStation).filter(p=>p.vehicleSurface||!burned.has('firehouse')&&active(p)):[]);
@@ -1820,7 +1822,8 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(!updatedDoors&&(Array.isArray(result.scenery)||Array.isArray(result.villageRoads)))freeView.village.set(s.scenery,s.villageRoads||[]);
  if(result.constructionWork||result.scenery)freeView.syncConstructionWork(result.constructionWork);
  if(result.streetFurniture||initial)s.streetDamage=result.streetFurniture||{};
- const solidsChanged=freeView.setWorldDamage?.(s.streetDamage);
+ if(result.worldFractures||initial)s.worldFractures=result.worldFractures||{};
+ const solidsChanged=freeView.setWorldDamage?.(s.streetDamage,s.worldFractures);
  if(Array.isArray(result.streetObjects)){s.streetObjects=result.streetObjects;freeView.village.roads.setStreetObjects(s.streetObjects);}
  if(freeView.syncBuildingRuins?.(result.buildingRuins,result.trafficTime,result.buildingScars,result.houseFires,result.maintenance?.rebuild)){
   s.buildingRuins=result.buildingRuins;s.buildingScars=result.buildingScars||[];
@@ -2057,7 +2060,7 @@ function prepareWorldView(snapshot,needs){
  freeView.policeStation?.syncLocks(snapshot.cellLocks);
  freeView.roadWorks?.sync(snapshot.maintenance,freeView.blastSerial);
  const now=performance.now();
- freeView.traffic.sync(snapshot.vehicles||[],[],snapshot.trafficTime,now);freeView.traffic.signals.sync(snapshot.trafficSignals||[]);freeView.village.roads.setStreetObjects(snapshot.streetObjects||[]);freeView.setWorldDamage(snapshot.streetFurniture||{});
+ freeView.traffic.sync(snapshot.vehicles||[],[],snapshot.trafficTime,now);freeView.traffic.signals.sync(snapshot.trafficSignals||[]);freeView.village.roads.setStreetObjects(snapshot.streetObjects||[]);freeView.setWorldDamage(snapshot.streetFurniture||{},snapshot.worldFractures||{});
  if(needs.service.some(k=>['fuel','workshop','tow-truck'].includes(k))||freeView.traffic.service.station)freeView.traffic.service.sync(snapshot.serviceStation,snapshot.towTruck,snapshot.trafficTime,now);
  freeView.traffic.syncParking(snapshot.serviceStation?.taxiParking||null);
  if(needs.service.some(k=>['hospital','ambulance'].includes(k))||freeView.traffic.medical.station)freeView.traffic.medical.sync(snapshot.hospital,snapshot.ambulance,snapshot.trafficTime,now);
@@ -2491,7 +2494,16 @@ function applyFreeConfirmedShot(s,shot){
    }
    if(d.hp<100)damage[d.id]=d.hp;else delete damage[d.id];
    s.streetDamage=damage;
-   if(freeView.setWorldDamage?.(damage)){
+   if(d.fracture||s.worldFractures?.[d.id]){
+    const fractures={...s.worldFractures};
+    if(d.fracture&&d.hp>0)fractures[d.id]=d.fracture;
+    else delete fractures[d.id];
+    // The old fixed grid cannot index newly separated pieces. Use local
+    // rectangles until the next authoritative collision epoch arrives.
+    if(d.fracture?.cuts?.length||s.worldFractures?.[d.id]?.cuts?.length)s.collisionPacket=null;
+    s.worldFractures=fractures;
+   }
+   if(freeView.setWorldDamage?.(damage,s.worldFractures)){
     s.maskWorldDamage=true;
     rebuildFreeObstacles(s,true);
     freeView.setWeatherObstacles(s.obstacles);
