@@ -4,7 +4,8 @@ import math
 from free_traffic import nearby_collision_volume, need
 from village_structure import prism_overlap
 
-MAX_ALTITUDE = 46.
+MAX_ALTITUDE = 120.
+MAX_LANDING = 22.4  # 24 m walking ceiling minus standing height.
 STEP = .05
 WRECK_SECONDS = 24.
 PILOT_RECOVERY_SECONDS = 1.4
@@ -36,6 +37,25 @@ def glide_controls(row, data, now):
     row['parachute'].update(controls=tuple(axes), inputAt=now)
 
 
+def roof_clearance(world, x, y, z, nx, nz, dt):
+    """Steer towards the nearest edge before crossing a non-walkable roof."""
+    # The city blocks are in the same broad phase as the rest of the scenery.
+    # A player gliding into a tower face still goes through normal wall checks.
+    b, s = [nx-.3,y-12.,nz-.3], [.6,12.01,.6]
+    for part in nearby_collision_volume(world.collision_solids(),b,s):
+        if part.get('kind') != 'harbor':
+            continue
+        (a,h,c),(w,height,d) = part['bounds']
+        top = h+height
+        if not (MAX_LANDING < top <= y+.01 and y-12. < top and
+                a-.3 < nx < a+w+.3 and c-.3 < nz < c+d+.3):
+            continue
+        _,dx,dz = min((x-a,-1,0),(a+w-x,1,0),(z-c,0,-1),(c+d-z,0,1))
+        # A low jump directly over a roof may need a moment of extra lift.
+        return x+dx*4*dt, z+dz*4*dt, min(y,top+.1)
+    return nx, nz, 0.
+
+
 def descend(world, row, now):
     chute = row['parachute']
     if chute['life'] != row['life']:
@@ -57,10 +77,15 @@ def descend(world, row, now):
         x, y, z = row['position']
         d = chute['speed']*dt
         nx, nz = x-math.sin(row['yaw'])*d, z-math.cos(row['yaw'])*d
+        clearance = 0.
+        if y > MAX_LANDING and nz > 150:
+            nx,nz,clearance = roof_clearance(world,x,y,z,nx,nz,dt)
         if world.blocked([nx,y,nz], airborne=True):
             nx, nz = x, z
         floor = world.swim_floor(nx, nz)
         ny = max(floor, y-chute['sink']*dt)
+        if clearance:
+            ny = max(ny,clearance)
         landed = ny <= floor
         if world.blocked([nx,ny,nz], airborne=True):
             # Stop on the first supporting roof, paving or terrain contact.
@@ -72,7 +97,7 @@ def descend(world, row, now):
                     low = mid
                 else:
                     high = mid
-            ny, landed = high, True
+            ny, landed = high, high <= MAX_LANDING
         row.update(position=[nx,ny,nz], move_at=now)
         if landed:
             row.pop('parachute')
@@ -315,7 +340,7 @@ class Airfield:
         yaw = math.remainder(c['yaw']-rate*dt, math.tau)
         nx, nz = x-speed*dt*math.sin(yaw), z-speed*dt*math.cos(yaw)
         ny = min(MAX_ALTITUDE, y+climb*dt)
-        if not (-144 <= nx <= self.east-6 and abs(nz) <= 144):
+        if not (-144 <= nx <= self.east-6 and -144 <= nz <= world.terrain.doc.get('south',150.)-6):
             # At the ice boundary allow turning back without leaving the map.
             nx, nz, speed = x, z, 0.
         floor = world.terrain.height(nx, nz)
@@ -333,21 +358,20 @@ class Airfield:
         if ny >= MAX_ALTITUDE:climb = min(climb, 0.)
         # Oriented wing and fuselage samples bound the swept distance even
         # on a delayed tick. Query the existing local collision index only.
-        if ny < 32:
-            cs, sn = math.cos(yaw), math.sin(yaw)
-            samples = ((0,0,.2),(0,-2.4,.4),(0,2.4,.5),(-2.2,0,1.9),(2.2,0,1.9),
-                       (-4.55,0,1.9),(4.55,0,1.9)) if plane else ((0,0,.15),(0,-1.7,.5),(0,1.7,.5),(0,4.1,1.5),(0,6.8,1.5))
-            obstacles = world.collision_solids()
-            for u, v, h in samples:
-                px, pz = nx+u*cs+v*sn, nz-u*sn+v*cs
-                b, s = [px-.78, ny+h, pz-.78], [1.56, .38 if h>1 else 2., 1.56]
-                if (world.terrain.height(px,pz) > ny+h or
-                        any(prism_overlap(b,s,o) for o in nearby_collision_volume(obstacles,b,s)) or
-                        any(body_contact(o,[px,ny+h,pz],s[1]) for o in self.fleet.values() if o is not c) or
-                        world.traffic.walk_blocked([px,ny+h,pz],s[1])):
-                    if abandoned or not ground or abs(speed)>5:return False
-                    c.update(speed=0., climb=0.)
-                    return True
+        cs, sn = math.cos(yaw), math.sin(yaw)
+        samples = ((0,0,.2),(0,-2.4,.4),(0,2.4,.5),(-2.2,0,1.9),(2.2,0,1.9),
+                   (-4.55,0,1.9),(4.55,0,1.9)) if plane else ((0,0,.15),(0,-1.7,.5),(0,1.7,.5),(0,4.1,1.5),(0,6.8,1.5))
+        obstacles = world.collision_solids()
+        for u, v, h in samples:
+            px, pz = nx+u*cs+v*sn, nz-u*sn+v*cs
+            b, s = [px-.78, ny+h, pz-.78], [1.56, .38 if h>1 else 2., 1.56]
+            if ((ny < 32 and world.terrain.height(px,pz) > ny+h) or
+                    any(prism_overlap(b,s,o) for o in nearby_collision_volume(obstacles,b,s)) or
+                    any(body_contact(o,[px,ny+h,pz],s[1]) for o in self.fleet.values() if o is not c) or
+                    (ny < 32 and world.traffic.walk_blocked([px,ny+h,pz],s[1]))):
+                if abandoned or not ground or abs(speed)>5:return False
+                c.update(speed=0., climb=0.)
+                return True
         c.update(position=[nx,ny,nz], yaw=yaw, grounded=on_ground, speed=speed, climb=climb,
                  power=approach(c['power'],0. if abandoned else (.4+abs(speed)/40 if plane else 1.),dt*1.5),
                  bank=approach(c['bank'], (.65 if plane else -.72) if abandoned else (0. if on_ground else -rate*(.42 if plane else .16)),dt*1.25),

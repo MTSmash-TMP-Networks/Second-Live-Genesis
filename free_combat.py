@@ -422,7 +422,7 @@ def _residual_fire(world,point,kind,due):
     """Only real rocket arrivals leave a short-lived fire."""
     from free_world import L
     x,y,z=point
-    if max(abs(x),abs(z))>=L['half']-.001 or world.terrain.water(x,z)>0:return
+    if abs(x)>=L['half']-.001 or not -L['half']+.001<z<L['south']-.001 or world.terrain.water(x,z)>0:return
     # Resolve support after terrain deformation, including upstairs floors.
     floor=world.village.walk_height(x,z,y)
     mobile=kind in ('vehicle','serviceVehicle','player','npc','driver')

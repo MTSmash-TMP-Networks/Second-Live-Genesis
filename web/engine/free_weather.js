@@ -114,7 +114,7 @@ export function freeWeatherState(seconds){
  for(let i=0;i<strikeTimes.length;i++){
   const seed=(cycle*31+i)|0,when=strikeTimes[i]+(hash(seed)-.5)*4,age=phase-when;
   if(age<0||age>4)continue;
-  strike={id:cycle+':'+i,age,seed,x:mix(-134,134,hash(seed+77)),z:mix(-134,134,hash(seed+151))};
+  strike={id:cycle+':'+i,age,seed,x:mix(-134,134,hash(seed+77)),z:mix(-layout.half+16,layout.south-16,hash(seed+151))};
   // One short, softly decaying light pulse; never a repeating strobe.
   flash=age<.42?Math.sin(Math.PI*clamp(age/.42))*.78:0;
  }
@@ -138,6 +138,7 @@ export class WeatherClock{
 // Vertical specialization of villagePrismRay. A drop needs just a height,
 // never an allocated ray, candidate list, impact point or face normal.
 // Clip against the same planes, including the tolerance for parallel edges.
+const SHELTER_CEILING=128; // Above the tallest waterfront roofs.
 function shelterTop(row,x,z){
  if(row.pieces){
   let top=0;
@@ -147,20 +148,20 @@ function shelterTop(row,x,z){
  const b=row.bounds[0],s=row.bounds[1];
  if(!row.poly){
   const top=b[1]+s[1];
-  return top<=36&&top>=0&&x>=b[0]&&x<=b[0]+s[0]&&z>=b[2]&&z<=b[2]+s[2]?36-(36-top):0;
+  return top<=SHELTER_CEILING&&top>=0&&x>=b[0]&&x<=b[0]+s[0]&&z>=b[2]&&z<=b[2]+s[2]?SHELTER_CEILING-(SHELTER_CEILING-top):0;
  }
  const [u,v,axis]=row.axes,poly=row.poly;
- let lo=0,hi=36,entered=false;
+ let lo=0,hi=SHELTER_CEILING,entered=false;
  if(axis===1){
-  const t=36-(b[1]+s[1]);
+  const t=SHELTER_CEILING-(b[1]+s[1]);
   if(t>=0){lo=t;entered=true;}
-  hi=Math.min(hi,36-b[1]);
+  hi=Math.min(hi,SHELTER_CEILING-b[1]);
   if(lo>hi+1e-9)return 0;
  }else{
   const c=axis===0?x:z;
   if(c-b[axis]<-1e-8||b[axis]+s[axis]-c< -1e-8)return 0;
  }
- const a=u===0?x:u===1?36:z,d=v===0?x:v===1?36:z;
+ const a=u===0?x:u===1?SHELTER_CEILING:z,d=v===0?x:v===1?SHELTER_CEILING:z;
  for(let i=0;i<poly.length;i++){
   const p=poly[i],q=poly[(i+1)%poly.length],dx=q[0]-p[0],dy=q[1]-p[1];
   if(Math.abs(dx)+Math.abs(dy)<2e-10&&Math.hypot(dx,dy)<1e-10)continue;
@@ -170,14 +171,14 @@ function shelterTop(row,x,z){
   if(slope>0){if(t>=lo){lo=t;entered=true;}}else hi=Math.min(hi,t);
   if(lo>hi+1e-9)return 0;
  }
- return entered&&lo<=36?36-lo:0;
+ return entered&&lo<=SHELTER_CEILING?SHELTER_CEILING-lo:0;
 }
 // Spatially indexed vertical shelter tests use the same solid prisms as the
 // rest of the world, including repaired/destroyed roofs and custom blocks.
 export class RainShelter{
  constructor(bounds,ray,half=150){
-  this.bounds=bounds;this.ray=ray;this.half=half;this.bins=new Map();
-  this.origin=[0,36,0];this.down=[0,-1,0];
+  this.bounds=bounds;this.ray=ray;this.half=half;this.south=half;this.bins=new Map();
+  this.origin=[0,SHELTER_CEILING,0];this.down=[0,-1,0];
   // A 64 m rolling grid covers the whole rain volume. Tags distinguish
   // distant half-metre cells without flushing the whole cache while driving.
   this.tags=new Int32Array(128*128);this.heights=new Float32Array(128*128);
@@ -234,21 +235,21 @@ export class RainShelter{
    const row=this.indexed[index];
    if(row.collisionInactive||(row.hp??100)<=0||x<x0-.001||x>x1+.001||z<z0-.001||z>z1+.001)continue;
    if(!row.poly&&!row.pieces){
-    if(top<=36&&x>=x0&&x<=x1&&z>=z0&&z<=z1)height=Math.max(height,36-(36-top));
+    if(top<=SHELTER_CEILING&&x>=x0&&x<=x1&&z>=z0&&z<=z1)height=Math.max(height,SHELTER_CEILING-(SHELTER_CEILING-top));
    }else height=Math.max(height,shelterTop(row,x,z));
   }
   return height;
  }
  height(x,z,exact=false){
   const ix=Math.floor(x*2),iz=Math.floor(z*2);
-  const slot=(ix&127)*128+(iz&127),key=(ix+512)*1024+iz+512;
+  const slot=(ix&127)*128+(iz&127),key=(ix+512)*2048+iz+512;
   if(!exact){x=ix/2+.25;z=iz/2+.25;}
-  if(Math.abs(x)>this.half||Math.abs(z)>this.half)return 0;
+  if(Math.abs(x)>this.half||z<-this.half||z>this.south)return 0;
   if(!exact&&this.tags[slot]===key)return this.heights[slot];
   const rows=!this.indexed&&this.bins.get(Math.floor(x/6)*1024+Math.floor(z/6));
   if(rows?.length){this.origin[0]=x;this.origin[2]=z;}
-  const hit=rows?.length?this.ray(this.origin,this.down,rows,36):null;
-  const h=this.indexed?this.columnHeight(x,z):hit?Math.max(0,36-hit.dist):0;
+  const hit=rows?.length?this.ray(this.origin,this.down,rows,this.origin[1]):null;
+  const h=this.indexed?this.columnHeight(x,z):hit?Math.max(0,this.origin[1]-hit.dist):0;
   if(!exact){this.tags[slot]=key;this.heights[slot]=h;}
   return h;
  }
@@ -411,15 +412,16 @@ export class FreeWeather{
  setObstacles(rows){this.shelter.set(rows);this.checkShelter=true;}
  set terrain(doc){
   if(this._terrain===doc)return;
-  this._terrain=doc;this.setRoads(this.roads);
+  this._terrain=doc;this.shelter.south=doc?.south??this.shelter.half;this.setRoads(this.roads);
  }
  get terrain(){return this._terrain;}
  setRoads(rows){
   if(rows===this.roads&&this.roadTerrain===this.terrain)return;
   this.roads=rows;this.roadTerrain=this.terrain;this.roadBins.clear();this.resetSplashes();
+  const south=this.terrain?.south??layout.half;
   const add=(r,x0,z0,x1,z1)=>{
    for(let i=Math.floor(Math.max(-150,x0)/8);i<=Math.floor(Math.min(150,x1)/8);i++)
-    for(let j=Math.floor(Math.max(-150,z0)/8);j<=Math.floor(Math.min(150,z1)/8);j++){
+    for(let j=Math.floor(Math.max(-150,z0)/8);j<=Math.floor(Math.min(south,z1)/8);j++){
      const key=i*1024+j;
      if(!this.roadBins.has(key))this.roadBins.set(key,[]);
      this.roadBins.get(key).push(r);
@@ -546,7 +548,7 @@ export class FreeWeather{
    const x=player.x+mod(a*range+tx-player.x,range)-range/2,z=player.z+mod(b*range-tz-player.z,range)-range/2;
    const previous=snow||i>=this.priorRain?0:this.clearance[i];
    if(!snow)this.clearance[i]=0;
-   if(x< -150||x>(this.terrain?.frontier?.east??150)||Math.abs(z)>150)continue;
+   if(x< -150||x>(this.terrain?.frontier?.east??150)||z< -150||z>(this.terrain?.south??150))continue;
    const y=player.y-2+mod(c*high-time*speed-player.y+2,high);
    if(cockpit&&y<player.y+1.95&&(x-player.x)**2+(z-player.z)**2<2.56)continue;
    if(y<.035&&!previous)continue;

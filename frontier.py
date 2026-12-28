@@ -120,3 +120,18 @@ def ensure_frontier(doc, blocks):
                 continue
             doc['heights'][k] = round(100*shape(x, z, doc['heights'][k]/100., center, width, shore))
     return True
+
+
+def harbor_solids(layout):
+    for i,b in enumerate(layout['buildings']):
+        w,d=b['w'],b['d']
+        yield dict(id=f'harbor:{i}',kind='harbor',hp=100,
+                   bounds=[[b['x']-w/2,0,b['z']-d/2],[w,b['h'],d]])
+    for i,t in enumerate(layout.get('trees',[])):
+        yield dict(id=f'harbor-tree:{i}',kind='harbor',hp=100,
+                   bounds=[[t['x']-.18,0,t['z']-.18],[.36,2.4,.36]])
+    # Keep the plaza walkable below the overhanging observation deck.
+    for i,b in enumerate(layout['buildings']):
+        if b.get('style') == 'tower':
+            yield dict(id=f'harbor-deck:{i}',kind='harbor',hp=100,
+                       bounds=[[b['x']-8.75,41,b['z']-8.75],[17.5,14.8,17.5]])

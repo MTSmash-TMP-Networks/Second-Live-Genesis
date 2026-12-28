@@ -200,9 +200,15 @@ def choose_taxi_parking(world,station,occupied):
                 'bounds':[box,size],'ground':ground,'entry':entry,'pickup':pickup}
     return None
 
+def last_service_row(terrain):
+    return math.floor((getattr(terrain,'doc',{}).get('south',150.)-6.)/CELL)
+
+
 class RecoveryGrid:
     """Lazy, incremental A* with bounded work per server poll."""
     def __init__(self,world,parts,width=2.5,length=6.6,height=2.65,*,extra=()):
+        self.south=getattr(world.terrain,'doc',{}).get('south',150.)
+        self.last_z=last_service_row(world.terrain)
         self.terrain=world.terrain;self.blocked=set();self.cache={};self.edges={};self.bins={}
         self.width=width;self.length=length;self.height=height;self.margin=min(MARGIN,width/2+.05)
         from village_structure import prism_overlap
@@ -228,7 +234,7 @@ class RecoveryGrid:
                     self.bins.setdefault((i,j),[]).append(part)
             # Floors and high canopy roofs are not obstacles to a truck.
             for i in range(max(-48,math.ceil((b[0]-self.margin)/CELL)),min(48,math.floor((b[0]+s[0]+self.margin)/CELL))+1):
-                for j in range(max(-48,math.ceil((b[2]-self.margin)/CELL)),min(48,math.floor((b[2]+s[2]+self.margin)/CELL))+1):
+                for j in range(max(-48,math.ceil((b[2]-self.margin)/CELL)),min(self.last_z,math.floor((b[2]+s[2]+self.margin)/CELL))+1):
                     cell=(i,j)
                     if cell not in ground:ground[cell]=self.terrain.height(i*CELL,j*CELL)
                     y=ground[cell]
@@ -253,7 +259,7 @@ class RecoveryGrid:
     def open(self,n):
         if n in self.cache:return self.cache[n]
         i,j=n
-        if n in self.blocked or max(abs(i),abs(j))>48:return False
+        if n in self.blocked or abs(i)>48 or not -48<=j<=self.last_z:return False
         x,z=i*CELL,j*CELL;y=self.terrain.height(x,z)
         if self.static is not None:
             for part in self.static_parts(x,y+.205,z):
@@ -272,7 +278,7 @@ class RecoveryGrid:
         a,b=abs(math.cos(yaw)),abs(math.sin(yaw))
         width=self.width*a+self.length*b;length=self.width*b+self.length*a
         x,y,z=p
-        if abs(x)+width/2>149.5 or abs(z)+length/2>149.5:return False
+        if abs(x)+width/2>149.5 or z-length/2< -149.5 or z+length/2>self.south-.5:return False
         if self.terrain.water(x,z)>max(0.,y+.05):return False
         box=[x-width/2,y+.12,z-length/2];size=[width,self.height,length]
         # Most candidates in a hospital bin are on other storeys or outside
@@ -428,7 +434,9 @@ class TowService:
         from free_traffic import car_bounds,nearby_collision_volume
         shape={**self.collision_shape,**(self.bodyState if body is None else body)}
         b,s=car_bounds(p,yaw,shape)
-        if max(abs(p[0]),abs(p[2]))>146. or self.traffic.terrain.water(p[0],p[2])>max(0.,p[1]+.05):return False
+        terrain=self.traffic.terrain
+        if (abs(p[0])>146. or not -146.<=p[2]<=getattr(terrain,'doc',{}).get('south',150.)-4.
+                or terrain.water(p[0],p[2])>max(0.,p[1]+.05)):return False
         from free_traffic import vehicle_solid_intersects,car_intersects,service_contact,intersects
         for part in nearby_collision_volume(world.solid_rows() if parts is None else parts,b,s,.001):
             if vehicle_solid_intersects(p,yaw,part,shape):return False

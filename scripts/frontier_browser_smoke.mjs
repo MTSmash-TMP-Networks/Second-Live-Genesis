@@ -7,21 +7,23 @@ import {resolve} from 'node:path';
 
 const fixture=spawnSync(process.env.PYTHON||'python3',['-c',`
 import json
-from free_terrain import build_terrain, Terrain
+from free_terrain import build_terrain, coastal_district
+from free_world import SOUTH
 from flight import Airfield
-from frontier import solids
-doc = build_terrain()
-t = Terrain(doc)
-points = [[x,z,t.height(x,z),t.water(x,z)] for x in range(-150,271,3) for z in range(-150,151,5)]
+from frontier import solids, harbor_solids
+t = coastal_district(build_terrain(), SOUTH)
+doc = t.doc
+points = [[x,z,t.height(x,z),t.water(x,z)] for x in range(-150,271,3) for z in range(-150,SOUTH+1,5)]
 print(json.dumps(dict(doc=doc,visual=t.visual_packet(),points=points,
-    aircraft=Airfield(doc['frontier']).snapshot(),obstacles=list(solids(doc['frontier'])))))
-`],{maxBuffer:2e6,encoding:'utf8'});
+    aircraft=Airfield(doc['frontier']).snapshot(),obstacles=list(solids(doc['frontier']))+list(harbor_solids(doc['harbor'])))))
+`],{maxBuffer:4e6,encoding:'utf8'});
 assert.equal(fixture.status,0,fixture.stderr);
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
  import {FreeWorldView} from './web/engine/free_world.js';
  import {RoomRenderer} from './web/engine/renderer.js';
  import {PredictionSurfaces} from './web/engine/vehicle_prediction.js';
+ import {harborSolids} from './web/engine/harbor.js';
  import {frontierSolids,aircraftBlocks} from './web/engine/flight.js';
  import {terrainHeight,terrainWater} from './web/engine/world_collision_math.js';
  window.start=({doc,visual,points,aircraft,obstacles})=>{
@@ -30,7 +32,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
    check(Math.abs(terrainHeight(doc,x,z)-height)<1e-5,'terrain '+x+' '+z);
    check(terrainWater(doc,x,z)===water,'water '+x+' '+z);
   }
-  check(JSON.stringify(frontierSolids(doc.frontier))===JSON.stringify(obstacles),'collider mismatch');
+  check(JSON.stringify([...frontierSolids(doc.frontier),...harborSolids(doc.harbor)])===JSON.stringify(obstacles),'collider mismatch');
   const pavement=new PredictionSurfaces(doc);
   const gate=doc.frontier.sites.base.parts.find(p=>p[0]==='gate-top');
   for(const dz of [-1.75,1.75])for(let x=0;x<=41;x+=.5){
@@ -39,6 +41,15 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   check(pavement.at(51,122)==='yard','paved military apron');
   const view=new FreeWorldView({deferModels:true});
   view.setTerrain(doc,visual);
+  check(view.harbor?.parent===view.scene,'coastal district not mounted');
+  const terrain=view.nature.ground.geometry.attributes.position;
+  check(terrain.count===151*301&&terrain.getZ(terrain.count-1)===450,'southern row');
+  check(pavement.at(48,310)==='asphalt','coastal avenue');
+  const index=(310+150)/2*151+(48+150)/2;
+  view.updateEarth([],{serial:1,marks:[[48,310,3.65,60,'asphalt']],vertices:[[index,0,-60]]});
+  check(Math.abs(terrain.getY(index)+.6)<.001&&terrainHeight(doc,48,310)===-.6,'coastal crater');
+  view.updateEarth([],{serial:2,marks:[],vertices:[]});
+  check(terrain.getY(index)===0,'coastal street repaired');
   view.coast.sync(aircraft,100);
   view.syncClock(.48,100,100);
   const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
@@ -58,10 +69,16 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
    check(renderer.getContext().getError()===0,'Hotel preview WebGL error');
    room.setWindowWorld(null);room.windowTarget.dispose();room.worldWindow.geometry.dispose();room.worldWindow.material.dispose();
   };
-  window.draw=([eye,look])=>{
+  window.draw=([eye,look,blast])=>{
    const [x,y,z]=eye;
    camera.position.set(x,y,z);camera.lookAt(...look);
    view.updateSky(1200,{x,y,z},false,false);
+   if(blast){
+    view.effects.contact('launcher',{origin:eye,direction:[0,-.1,-1],distance:16,flight:.7,
+      explosion:{point:[48,.1,288],radius:5},age:1.10});
+    view.effects.update(0);
+    check(view.effects.flightCount===1,'explosion in district');
+   }
    view.scene.userData.renderAircraftShadows?.(renderer);
    renderer.render(view.scene,camera);
    check(renderer.getContext().getError()===0,'WebGL rendering');
@@ -101,9 +118,9 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
     fx.step(new Map(),player,1.3,1300,{},view.traffic.aircraftEffects);
     check(fx.fire.count===0&&fx.smoke.count===0&&fx.light.intensity===0,'no leftover particles after respawn');
    }
-   const coast=view.coast;
+   const coast=view.coast,harbor=view.harbor;
    view.clear();
-   check(!view.coast&&!coast.water.parent&&!coast.sites.parent&&!coast.aircraft.size,'released world');
+   check(!view.harbor&&!harbor.parent&&!view.coast&&!coast.water.parent&&!coast.sites.parent&&!coast.aircraft.size,'released world');
    renderer.dispose();
   };
   return points.length;
@@ -126,7 +143,9 @@ try{
   ['plane',[-58,3.4,-130],[-66,1.4,-136]],['base',[23,4,121],[48,2,122]],
   ['turnoff',[.3,2.1,136],[8,1.64,122]],
   ['waterfall',[-124,3,-80],[-148,11,-82]],['bridge',[-14,4,-78],[1,.35,-90]],
-  ['estuary',[161,18,-31],[130,1,-65]],['sea',[184,2,25],[269,3,14]]
+  ['estuary',[161,18,-31],[130,1,-65]],['sea',[184,2,25],[269,3,14]],
+  ['skyline',[141,66,409],[12,17,311]],['approach',[-16,2,219],[0,20,299]],
+  ['avenue',[48,1.8,304],[48,4,270]],['blast',[48,1.8,304],[48,4,270],true]
  ]){
   await page.evaluate(v=>window.draw(v),args);
   if(process.env.FRONTIER_PREVIEWS)await page.screenshot({path:resolve(process.env.FRONTIER_PREVIEWS,name+'.jpg')});
@@ -134,6 +153,6 @@ try{
  await page.evaluate(()=>window.drawHotelPreview());
  await page.evaluate(()=>window.finish());
  assert.deepEqual(errors,[]);
- console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 9 views / hotel window before and after the atlas / both pilots / cleanup');
+ console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 13 views / hotel window before and after the atlas / both pilots / cleanup');
 }finally{await browser.close();}
 

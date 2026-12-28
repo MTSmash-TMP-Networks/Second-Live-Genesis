@@ -51,9 +51,15 @@ def navigation_parked_solids(world):
                        'poly':footprint(service.position,service.yaw,service.collision_shape)}
 
 
+def pedestrian_bounds(terrain,p):
+    return (abs(p[0])<=148.5 and -148.5<=p[2] and
+            (p[2]<=148.5 or p[2]<=getattr(terrain,'doc',{}).get('south',150.)-1.5))
+
+
 class FootRoute:
     """Incremental local A*: never run an entire search in a frame/poll."""
     def __init__(self,world,start,part=None,destination=None,allow_doors=True,precision=STEP,exact=False,stop=0.,max_distance=MAX_DISTANCE,goal_only=False,people=()):
+        self.south=getattr(world.terrain,'doc',{}).get('south',150.)
         self.world=world;self.origin=start[:];self.part=part;self.destination=destination
         self.people=people
         self.step=precision;self.exact=exact;self.stop=stop;self.endpoint=None
@@ -129,7 +135,7 @@ class FootRoute:
     def open(self,n):
         if n in self.cache:return self.cache[n]
         p=self.point(n);x,y,z=p
-        ok=max(abs(x),abs(z))<148. and math.hypot(x-self.center[0],z-self.center[2])<self.max_distance and self.world.terrain.water(x,z)<=max(0.,y+.04)
+        ok=abs(x)<148. and -148.<z<self.south-2. and math.hypot(x-self.center[0],z-self.center[2])<self.max_distance and self.world.terrain.water(x,z)<=max(0.,y+.04)
         if ok:
             ok=self.clear(p)
         self.cache[n]=ok;return ok
@@ -710,7 +716,7 @@ def recover_pedestrian(world,npc,now):
     only if the saved position is gone or has become obstructed."""
     p=npc['position']
     def dry_clear(q):
-        return (abs(q[1]-p[1])<=.301 and max(abs(q[0]),abs(q[2]))<=148.5 and
+        return (abs(q[1]-p[1])<=.301 and pedestrian_bounds(world.terrain,q) and
                 world.terrain.water(q[0],q[2])<=max(0.,q[1]+.05) and not world.blocked(q) and
                 not any(not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and
                         math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.62 for r in world.players.values()) and
@@ -870,7 +876,7 @@ def fire_step(world,npc,now,dt,goal=None,pace=3.5,*,fixed=False):
         else:choices.append((-abs(offset),ux,uz))
     step=min(.18,dt*pace)
     def clear(q):
-        if (abs(q[1]-p[1])>.301 or max(abs(q[0]),abs(q[2]))>148.5 or
+        if (abs(q[1]-p[1])>.301 or not pedestrian_bounds(world.terrain,q) or
                 world.terrain.water(q[0],q[2])>max(0.,q[1]+.05) or world.blocked(q)):return False
         for actor in (*world.players.values(),*world.village.npcs):
             if actor is npc or actor.get('vehicle') or actor.get('medicalInCar') or actor.get('hp',100)<=0:continue
@@ -897,7 +903,7 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boardi
     permission to ignore live collision, changed floors or moving vehicles."""
     p=npc['position']
     def clear(q,reference):
-        if abs(q[1]-reference[1])>.301 or max(abs(q[0]),abs(q[2]))>148.5:
+        if abs(q[1]-reference[1])>.301 or not pedestrian_bounds(world.terrain,q):
             return False
         if world.terrain.water(q[0],q[2])>max(0.,q[1]+.05) or world.blocked(q):return False
         others=[a for a in world.players.values() if a is not npc]
@@ -1065,7 +1071,7 @@ class DeferredRepairPlan:
     movement and disembark checks remain authoritative.
     """
     def __init__(self,transport,pool,dest,dimensions,returning):
-        from vehicle_service import CELL
+        from vehicle_service import CELL,last_service_row
         self.transport=transport;self.pool=pool;self.dest=dest[:]
         self.start=transport.car['position'][:];self.dimensions=dimensions
         self.done=False;self.path=None;self.future=None;self.error=None
@@ -1073,7 +1079,8 @@ class DeferredRepairPlan:
         i,j=round(dest[0]/CELL),round(dest[2]/CELL);r=0 if returning else 6
         nodes=[(i+a,j+b) for a in range(-r,r+1) for b in range(-r,r+1)]
         nodes.sort(key=lambda n:math.hypot(n[0]*CELL-dest[0],n[1]*CELL-dest[2]))
-        self.nodes=iter(n for n in nodes if max(abs(n[0]),abs(n[1]))<=48
+        last_z=last_service_row(getattr(transport.world,'terrain',None))
+        self.nodes=iter(n for n in nodes if abs(n[0])<=48 and -48<=n[1]<=last_z
                         and (math.hypot(n[0]*CELL-dest[0],n[1]*CELL-dest[2])<=3.1 if returning else
                              4.<=math.hypot(n[0]*CELL-dest[0],n[1]*CELL-dest[2])<=18.
                              and n not in transport.parking_reject))

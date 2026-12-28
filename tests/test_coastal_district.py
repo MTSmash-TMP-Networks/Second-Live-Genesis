@@ -1,0 +1,116 @@
+"""Playable southern extension with stable old save indices and routes."""
+from contextlib import closing
+import json
+import math
+import sqlite3
+import tempfile
+import unittest
+
+from free_terrain import N
+from free_world import FreeWorld, SOUTH, shot_boundary
+from game_accounts import DEFAULT_AVATAR
+
+
+class CoastalDistrictTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.directory = root.name
+        self.world = self.load()
+
+    def load(self):
+        w = FreeWorld(self.directory, lambda: 100., wall=lambda: 0.)
+        w._simulation_active = True
+        self.addCleanup(w.stop_simulation)
+        return w
+
+    def test_persistent_core_and_new_crater_reload(self):
+        w = self.world
+        with closing(sqlite3.connect(w.path)) as db:
+            core = json.loads(db.execute('SELECT data FROM free_terrain').fetchone()[0])
+        self.assertEqual(len(core['heights']), N*N)
+        self.assertEqual(w.terrain.heights[:N*N], core['heights'])
+        self.assertEqual(w.terrain.doc['roads'][:len(core['roads'])], core['roads'])
+        self.assertEqual(len(w.terrain.heights), 301*N)
+        w.blast_ground([48., 0., 310.])
+        self.assertEqual(w.ground_blasts['marks'][0][-1], 'asphalt')
+        self.assertLess(w.terrain.height(48, 310), -.5)
+        self.assertGreater(w.terrain.craters.height(48, 310), .5)
+        self.assertTrue(all(i >= N*N for i,_,_ in w.ground_blasts['vertices']))
+        w.stop_simulation()
+        reloaded = self.load()
+        self.assertEqual(w.terrain.heights, reloaded.terrain.heights)
+        self.assertEqual(w.terrain.doc['roads'], reloaded.terrain.doc['roads'])
+        self.assertEqual(w.ground_blasts['vertices'], reloaded.ground_blasts['vertices'])
+
+    def test_cross_old_boundary_and_hit_tower(self):
+        w = self.world
+        state = w.enter('visitor', dict(slot=1, nickname='Visitor', avatar=DEFAULT_AVATAR))
+        self.assertEqual(state['terrain']['south'], SOUTH)
+        row = w.players['visitor']
+        row['position'] = [0., 0., 146.]
+        for i in range(1,111):
+            z = 146.+i*.2
+            cmd = dict(position=[0.,w.terrain.height(0,z),z], yaw=math.pi, life=row['life'])
+            self.assertFalse(w.update(row, cmd, row['move_at']+.1), cmd)
+        self.assertEqual(row['position'][2], 168.)
+        self.assertEqual(shot_boundary([0.,15.,149.], [0.,0.,1.], 500.), SOUTH-149.)
+        self.assertGreater(w.traffic.water_depth(200.,310.), 4.)
+        self.assertTrue(w.blocked([16.,0.,310.]))
+        self.assertFalse(w.blocked([22.,0.,310.]))
+        self.assertTrue(w.blocked([22.,47.,310.], airborne=True))
+        shot,_ = w._trace_shot('visitor','rifle',[-16.,1.5,310.],[1.,0.,0.])
+        self.assertAlmostEqual(shot['distance'], 28.5)
+        buildings = w.scene_packet()['buildings']
+        self.assertTrue({o['id'] for o in w.harbor_parts} <= {o['id'] for o in buildings})
+
+    def test_all_new_roads_are_clear_and_graded(self):
+        w = self.world
+        traffic = w.traffic
+        car = traffic.cars['car-1']
+        # Probe static clearance with moving cars off the test section.
+        traffic.cars = {car['id']:car}
+        solids = w.collision_solids()
+        roads = [r for r in w.terrain.doc['roads'] if r['id'].startswith('harbor-')]
+        self.assertEqual(len(roads), 10)
+        h = w.terrain.height
+        for road in roads:
+            for a,b in zip(road['points'], road['points'][1:]):
+                length = math.dist(a,b)
+                steps = math.ceil(length*2)
+                dx,dz = (b[0]-a[0])/length,(b[1]-a[1])/length
+                yaw = math.atan2(-dx,-dz)
+                for i in range(steps+1):
+                    x,z = a[0]+dx*i*length/steps,a[1]+dz*i*length/steps
+                    y = h(x,z)
+                    self.assertLess(abs(h(x+dx,z+dz)-h(x-dx,z-dz))/2, .12)
+                    self.assertLess(abs(h(x+dz,z-dx)-h(x-dz,z+dx))/2, .05)
+                    self.assertEqual(traffic.tire_surfaces.at(x,z), 'asphalt')
+                    self.assertFalse(w.blocked([x,y,z], solids=solids), (x,z))
+                    self.assertFalse(traffic.occupied(w,car,[x,y+.085,z],yaw,solids,False), (x,z))
+
+    def test_civilian_circuit_in_both_directions(self):
+        w = self.world
+        t = w.traffic
+        t.cars = {k:c for k,c in t.cars.items() if c['route'] in (4,5)}
+        self.assertEqual({c['route'] for c in t.cars.values()}, {4,5})
+        for route in t.routes[4:]:
+            for i in range(math.floor(10*route.length)):
+                x,z,yaw = route.sample(i*.1)
+                u,v,_ = route.sample((i+1)*.1)
+                self.assertGreater((x-u)*math.sin(yaw)+(z-v)*math.cos(yaw), 0.)
+        distance = dict.fromkeys(t.cars, 0.)
+        parts = t.static(w)
+        for i in range(3200):
+            t.last = 100.+(i+1)*.05
+            t.flow.begin_tick(w)
+            t.flow.advance(t.last)
+            for key,car in t.cars.items():
+                start = car['d']
+                t.flow.npc_step(w,car,.05,parts,t.last)
+                moved = (car['d']-start)%t.routes[car['route']].length
+                self.assertLess(moved, .5)
+                distance[key] += moved
+        for key,car in t.cars.items():
+            self.assertGreater(distance[key], t.routes[car['route']].length)
+            self.assertEqual(car['hp'], 100)

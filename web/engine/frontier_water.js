@@ -135,7 +135,7 @@ function mesh(group,name,g,material){
 // The banks themselves clip the water. Use a coarser grid offshore.
 function channelMesh(group,doc,uniforms,aircraft){
  const {half:h,step}=doc,{level,east,river,shore}=doc.frontier;
- const n=2*h/step+1,rows=Array.from({length:n},(_,i)=>sample(shore,i*step-h));
+ const stride=2*h/step+1,n=doc.heights.length/stride,rows=Array.from({length:n},(_,i)=>sample(shore,i*step-h));
  const coastStart=Math.min(...rows)-2*step;
  const pos=[],index=[],channels=[];
  // The vertex index is also the lookup for sparse terrain edits.
@@ -173,7 +173,7 @@ function channelMesh(group,doc,uniforms,aircraft){
  };
  // Continue the last row of the old heightfield into a submerged sandy shelf.
  const bed=[],faces=[];
- for(let z=-h;z<=h;z+=step){
+ for(let z=-h;z<=(doc.south??h);z+=step){
   const i=bed.length/3;
   bed.push(h,terrainHeight(doc,h,z),z,east,terrainHeight(doc,east,z),z);
   if(i)faces.push(i-2,i,i-1,i-1,i,i+1);
@@ -183,8 +183,8 @@ function channelMesh(group,doc,uniforms,aircraft){
  return (current,changed)=>{
   let dirty=false;
   for(const k of changed){
-   if(k<0||k>=n*n)continue;
-   const i=keys[(k%n)*n+Math.floor(k/n)];
+   if(k<0||k>=current.heights.length)continue;
+   const i=keys[(k%stride)*n+Math.floor(k/stride)];
    if(i>=0){channel.setX(i,level-current.heights[k]/100);dirty=true;}
   }
   if(dirty)channel.needsUpdate=true;
@@ -217,7 +217,7 @@ function strand(group,doc,rand){
  const start=step*Math.floor((Math.min(...shore.map(k=>k[1]))-12)/step);
  const stride=(h-start)/step+1;
  const p=[],t=[],c=[],indices=[];
- for(let z=-h;z<=h;z+=step){
+ for(let z=-h;z<=(doc.south??h);z+=step){
   const edge=sample(shore,z);
   for(let x=start;x<=h;x+=step){
    const i=p.length/3,dist=edge-x;
@@ -225,7 +225,7 @@ function strand(group,doc,rand){
    const wet=.56+.44*THREE.MathUtils.smoothstep(dist+.6*Math.sin(z*1.52),0.,3.2);
    const fade=1-THREE.MathUtils.smoothstep(dist+1.24*Math.sin(z*.43)+rand()*.65,6.6,10.2);
    c.push(wet,wet,wet,fade);
-   if(x<h&&z<h)indices.push(i,i+stride,i+1,i+1,i+stride,i+stride+1);
+   if(x<h&&z<(doc.south??h))indices.push(i,i+stride,i+1,i+1,i+stride,i+stride+1);
   }
  }
  const g=geometry(p,indices);
@@ -239,7 +239,7 @@ function strand(group,doc,rand){
  // Small pebble beds near the high-water mark interspersed with marram grass.
  const leaves=[],colors=[];
  for(let k=0;k<88;k++){
-  const z=rand()*294-147,x=sample(shore,z)-6.3-rand()*2.6,y=terrainHeight(doc,x,z);
+  const z=rand()*((doc.south??h)+h-6)-h+3,x=sample(shore,z)-6.3-rand()*2.6,y=terrainHeight(doc,x,z);
   if(y<level+.05)continue;
   for(let i=0;i<17;i++){
    const a=rand()*6.28,dx=Math.sin(a),dz=Math.cos(a),r=.22*rand(),height=.18+rand()*.46;
@@ -270,7 +270,7 @@ function strand(group,doc,rand){
   let dirty=false;
   for(const k of changed){
    const col=(k%n)-(start+h)/step;
-   if(col<0||k>=n*n)continue;
+   if(col<0||k>=current.heights.length)continue;
    g.attributes.position.setY(Math.floor(k/n)*stride+col,current.heights[k]/100);
    dirty=true;
   }
@@ -390,7 +390,7 @@ function stones(group,doc,rand){
   }
  }
  for(let i=0;i<124;i++){
-  const z=rand()*296-148,x=sample(shore,z)-.7-rand()*6.;
+  const z=rand()*((doc.south??doc.half)+doc.half-4)-doc.half+2,x=sample(shore,z)-.7-rand()*6.;
   for(let j=0;j<4;j++){
    const px=x+rand()*.55,pz=z+rand()*.61,y=terrainHeight(doc,px,pz),s=.03+.18*rand()**3;
    if(y>level)rock(chips,px,y,pz,s,.47*s,s*.77);
@@ -457,7 +457,7 @@ export function createFrontierWater(doc,aircraft=aircraftReceiverUniforms()){
  const south=Math.max(...frontier.river.map(k=>k[1]+k[2]))+5;
  const north=Math.min(...frontier.river.map(k=>k[1]-k[2]))-5;
  group.userData.animate=(seconds,daylight=1,storm=0,lightDir,horizon,player,view)=>{
-  const radius=Math.min(view?.radius??Infinity,(view?.fogFar??Infinity)*1.15+8);
+  const radius=view?.fogFar!=null?view.fogFar*1.15+8:(view?.radius??Infinity);
   const sea=!player||player.x+radius>=edge;
   const river=!player||(player.z-radius<=south&&player.z+radius>=north&&player.x-radius<=edge+12);
   for(const part of group.children){

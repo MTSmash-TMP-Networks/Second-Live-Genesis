@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import {TrafficView,vehicleDent,VehicleFireEffects} from '../web/engine/free_traffic.js';
 import {applyVehicleDamageProgressive} from '../web/engine/vehicle_damage_progressive.js';
 import {contactKernel,poseBlastWreck,VehicleDebris} from '../web/engine/vehicle_crash.js';
+import {ShotEffects} from '../web/engine/shotfx.js';
 
 const hit={x:.79,z:-1,power:.91,seq:1,coolant:.9,oil:.3};
 const damage=[100,0,0,0];
@@ -87,6 +88,43 @@ fx.step(actors,player,4,3000,{reflections:false});assert.ok(fx.fire.count>0&&fx.
 actor.row=blast;fx.step(actors,player,5,4000,{});assert.ok(fx.fire.count>=24);assert.equal(fx.debris.mesh.count,26);
 fx.step(actors,{x:200,z:200},6,5000,{});assert.equal(fx.fire.count,0);assert.equal(fx.light.intensity,0);
 fx.dispose();assert.deepEqual(scene.children,[root]);
+{
+ const slope=(x,z)=>.16*x-.13*z;
+ const shots=new ShotEffects(new THREE.Scene(),100,()=>0);shots.groundHeight=slope;
+ const launch=y=>shots.contact('launcher',{origin:[0,y+1,12],direction:[0,-.08,-1],distance:12,
+   explosion:{point:[0,y,0]},flight:.5,age:.89});
+ function checkDust(clouds,expected){
+  const {motion,centerSize}=clouds.attributes;
+  assert.ok(clouds.instanceCount<=centerSize.count);
+  let dust=0;
+  for(let i=0;i<clouds.instanceCount;i++)if(motion.getW(i)===8){
+   dust++;
+   const ground=slope(centerSize.getX(i),centerSize.getZ(i));
+   const clearance=centerSize.getY(i)-ground;
+   assert.ok(clearance>0&&clearance<1,'Dust follows the hill');
+  }
+  assert.equal(dust>0,expected);
+ }
+ launch(0);launch(20);launch(0);
+ const [land,air,replay]=shots.items;
+ checkDust(land.fx.clouds.geometry,true);checkDust(air.fx.clouds.geometry,false);
+ assert.deepEqual(land.fx.clouds.geometry.attributes.centerSize.array,
+  replay.fx.clouds.geometry.attributes.centerSize.array,'Same event age reproduces the same burst');
+ const nearby=new VehicleFireEffects(scene,slope),wrecks=new Map();
+ for(let i=0;i<6;i++)wrecks.set(i,{root:new THREE.Group(),row:{...blast},receivedAt:0,fxSeed:i+1});
+ nearby.step(wrecks,player,.39,390,{});
+ const {fire,clouds}=nearby.bursts.fx;
+ assert.equal(nearby.bursts.count,2,'Nearby chain reaction has a fixed budget');
+ assert.equal(fire.material,land.fx.fire.material);
+ assert.ok(fire.visible&&clouds.visible);checkDust(clouds.geometry,true);
+ const centers=clouds.geometry.attributes.centerSize.array.slice();
+ wrecks.get(0).root.position.set(6,3,-2);
+ nearby.step(wrecks,player,.39,390,{});
+ assert.deepEqual(clouds.geometry.attributes.centerSize.array,centers,'Moving wreck leaves its dust behind');
+ nearby.step(wrecks,player,1.7,1700,{});
+ assert.ok(!fire.visible&&!clouds.visible&&nearby.smoke.count>0);
+ nearby.dispose();assert.deepEqual(scene.children,[root]);
+}
 const traffic=new TrafficView(new THREE.Scene());
 const ready={id:'test',kind:'sedan',position:[0,0,0],yaw:0,speed:0,steer:0,color:'#aaccee',spawnSeq:0};
 traffic.sync([{...ready,hp:100}],[],1,1000);

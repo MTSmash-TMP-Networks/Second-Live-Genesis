@@ -204,6 +204,16 @@ def make_scenery(terrain=None,native_profiles=None):
                 rows.append({'id':f'nature-tree-{ix+150}-{iz+150}','kind':'tree','variant':extra.randrange(3),'height':h,
                              'bounds':[[round(x-w/2,2),0,round(z-w/2,2)],[w,round(h*.65,2),w]],'hp':100})
                 existing.append((x,z))
+        # Seed the new ridge separately so original tree IDs, widths and
+        # saved damage never shift. Village applies road clearance below.
+        if terrain.doc.get('harbor'):
+            grove=random.Random(741009)
+            for x0 in range(-138,129,12):
+                for z0 in range(162,terrain.doc['south']-6,12):
+                    x,z=x0+grove.uniform(-4,4),z0+grove.uniform(-4,4)
+                    if -87<x<121 and 235<z<384:continue
+                    if grove.random()>(.75 if x<-80 or z>396 else .39):continue
+                    tree(x,z)
         for row in rows:
             if row['kind']!='tree':continue
             b,s=row['bounds'];b[1]=round(terrain.height(b[0]+s[0]/2,b[2]+s[2]/2),4)
@@ -369,12 +379,13 @@ class Village:
         pace=self.walking_pace(npc)
         heading=npc['roamYaw']
         world=getattr(getattr(self,'event',None),'world',None)
+        south=getattr(self.terrain,'doc',{}).get('south',150.)
         # Forward movement, local obstacle avoidance, no teleporting or
         # oscillation from alternating failed forward/backward steps.
         for offset in (0.,.75,-.75,1.55,-1.55,2.4,-2.4,math.pi):
             yaw=heading+offset;x=p[0]-math.sin(yaw)*pace*dt;z=p[2]-math.cos(yaw)*pace*dt
             q=[x,self.walk_height(x,z,p[1]),z]
-            if abs(q[1]-p[1])>.301 or max(abs(x),abs(z))>148.5:continue
+            if abs(q[1]-p[1])>.301 or abs(x)>148.5 or not -148.5<=z<=south-1.5:continue
             if self.terrain is not None and self.terrain.water(x,z)>max(0.,q[1]+.05):continue
             if any(not r.get('vehicle') and math.hypot(x-r['position'][0],z-r['position'][2])<.65 for r in players.values()):continue
             if blocked(q):continue

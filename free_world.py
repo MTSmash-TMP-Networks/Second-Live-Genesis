@@ -13,7 +13,7 @@ from village_event import VillageEvent
 from gunfire_evasion import alert as alert_bystanders
 from house_routines import residents, WorldLife
 from village_structure import door_part, prism_overlap, prism_ray, walker_overlap
-from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
+from free_terrain import load_terrain,coastal_district,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
 from free_traffic import Traffic, SolidIndex, ZonedSolidIndex, HospitalSolidIndex, nearby_solids, nearby_collision_volume, vehicle_ray, vehicle_zone, vehicle_solid_intersects, driver_game_ray, vehicle_tire_ray
 from village_maintenance import RepairCrew
 from medical_service import MedicalService
@@ -36,9 +36,9 @@ L=json.loads((Path(__file__).resolve().parent/'web/engine/free_world_layout.json
 HALF=int(L['half']/L['grid']);HEIGHT=int(L['height']/L['grid'])
 SIZES=tuple(L['sizes'])
 SPAWN=L['spawn']
-# Only the eastern ice face moves. Construction remains on the original
-# square heightfield, but movement and rays extend across the open sea.
+# Keep the original construction grid independent of travel limits.
 EAST=L['east']
+SOUTH=L['south']
 CRATER_QUIET=15.  # Allow the 12 s impact fire to die down before dispatch.
 MAX_GROUND_BLASTS=32
 # Session-local appliance switches and brief, shared household activities.
@@ -158,7 +158,7 @@ def shot_boundary(origin,direction,limit):
     """Stop the fictional ray at the playable terrain or ice border."""
     for i in (0,2):
         if abs(direction[i])>1e-9:
-            plane=(EAST if i==0 else L['half']) if direction[i]>0 else -L['half']
+            plane=(EAST if i==0 else SOUTH) if direction[i]>0 else -L['half']
             distance=(plane-origin[i])/direction[i]
             if distance>=0:limit=min(limit,distance)
     # The terrain ray below resolves the actual floor, including excavation
@@ -369,11 +369,13 @@ class FreeWorld:
             # Persist the migrated terrain once; subsequent player builds do
             # not move hills, lakes or trees on a server restart.
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
-            self.terrain=load_terrain(db,legacy_boxes)
+            self.terrain=coastal_district(load_terrain(db,legacy_boxes).doc,SOUTH)
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
         self.house_fires={};self.building_ruins={}
         self.traffic=Traffic(self.terrain,self.clock,self.native_buildings.get('vehicles'))
-        self.frontier_parts=list(frontier.solids(self.terrain.doc['frontier']))
+        self._coast_parts=list(frontier.solids(self.terrain.doc['frontier']))
+        self.harbor_parts=list(frontier.harbor_solids(self.terrain.doc['harbor']))
+        self.frontier_parts=self._coast_parts+self.harbor_parts
         self.airfield=self.traffic.airfield=Airfield(self.terrain.doc['frontier'])
         self.update_weather()
         self.init_street_furniture()
@@ -648,7 +650,7 @@ class FreeWorld:
         x,y,z=point
         terrain=self.terrain
         height=terrain.height(x,z)
-        if abs(y-height)>1.35 or max(abs(x),abs(z))>TERRAIN_HALF-2 or terrain.water(x,z)>0:return
+        if abs(y-height)>1.35 or abs(x)>TERRAIN_HALF-2 or not -TERRAIN_HALF+2<=z<=SOUTH-2 or terrain.water(x,z)>0:return
         if math.hypot(x-SPAWN[0],z-SPAWN[2])<5:return
         surfaces=self.traffic.tire_surfaces
         surface=self._blast_surface(x,z)
@@ -656,6 +658,7 @@ class FreeWorld:
         fixed.extend(r['bounds'] for r in (self.medical.station,self.traffic.service.station if self.traffic.service else None,
                                             self.village.construction,self.police_station,self.fire_station) if r)
         fixed.extend(block_bounds(b) for b in self.blocks.values())
+        if z>TERRAIN_HALF:fixed.extend(r['bounds'] for r in self.harbor_parts)
         fixed.extend(r['bounds'] for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0 and
                      abs(r['bounds'][0][0]-x)<8 and abs(r['bounds'][0][2]-z)<8)
         # Each vertex affects the four neighbouring 2 m cells. Protect even
@@ -674,7 +677,7 @@ class FreeWorld:
         if deformable(x,z) and not protected(x,z,0):
             ci,cj=round((x+TERRAIN_HALF)/TERRAIN_STEP),round((z+TERRAIN_HALF)/TERRAIN_STEP)
             for i in range(max(1,ci-2),min(TERRAIN_N-1,ci+3)):
-                for j in range(max(1,cj-2),min(TERRAIN_N-1,cj+3)):
+                for j in range(max(1,cj-2),min(terrain.rows-1,cj+3)):
                     px,pz=i*TERRAIN_STEP-TERRAIN_HALF,j*TERRAIN_STEP-TERRAIN_HALF
                     t=math.hypot(px-x,pz-z)/radius
                     if t>=1 or protected(px,pz,TERRAIN_STEP+.05):continue
@@ -785,7 +788,7 @@ class FreeWorld:
         ground=self.terrain.height(x,z)
         if not ground-.24<=y<=ground+(.55 if action=='dig' else 1.65):return False
         i=round((x+TERRAIN_HALF)/TERRAIN_STEP);j=round((z+TERRAIN_HALF)/TERRAIN_STEP)
-        if not(1<=i<TERRAIN_N-1 and 1<=j<TERRAIN_N-1):return False
+        if not(1<=i<TERRAIN_N-1 and 1<=j<self.terrain.rows-1):return False
         gx=i*TERRAIN_STEP-TERRAIN_HALF;gz=j*TERRAIN_STEP-TERRAIN_HALF;k=j*TERRAIN_N+i
         # The changed vertex influences its four adjacent heightfield cells.
         # Keep that complete footprint inside the site and away from every
@@ -1123,6 +1126,7 @@ class FreeWorld:
         # Entire reserved lots and yards, including unfinished future houses.
         reserved=[p['bounds'] for p in self.village.rows.values() if 'bounds' in p]
         reserved.extend(block_bounds(b) for b in self.blocks.values())
+        reserved.extend(p['bounds'] for p in self.harbor_parts)
         reserved.extend(p['bounds'] for p in self.street_furniture.values())
         reserved.extend(p['bounds'] for p in self.terrain.doc['frontier']['sites'].values())
         for row in (self.village.construction,self.police_station,self.fire_station,
@@ -1141,7 +1145,8 @@ class FreeWorld:
             lengths=[math.dist(a,b) for a,b in zip(points,points[1:])]
             total=sum(lengths)
             # One pole every 13m, alternating road sides. Leave junction ends free.
-            for i,station in enumerate(range(7,int(total-4),13)):
+            spacing=26 if r['id'].startswith('harbor-') else 13
+            for i,station in enumerate(range(7,int(total-4),spacing)):
                 remain=station
                 for a,b,length in zip(points,points[1:],lengths):
                     if length>0 and remain<=length:break
@@ -1153,7 +1158,7 @@ class FreeWorld:
                     offset=r['width']/2+ROAD_SHOULDER+.65
                     x=round(cx-side*dz*offset,4);z=round(cz+side*dx*offset,4)
                     y=self.terrain.height(x,z)
-                    if abs(x)>TERRAIN_HALF-1 or abs(z)>TERRAIN_HALF-1:continue
+                    if abs(x)>TERRAIN_HALF-1 or not -TERRAIN_HALF+1<=z<=SOUTH-1:continue
                     if self.terrain.water(x,z)>y+.025:continue
                     if any(gap(x,z,a,b)<width+.40 for a,b,width in segments):continue
                     if any(distance_rect(x,z,*box)<.55 for box in reserved):continue
@@ -1780,7 +1785,7 @@ class FreeWorld:
         height=seat['eye']+.12 if seat else 1.12 if row['stance']=='crouch' else 1.6
         return self.body_box(row['position'],height)
     def seat_space_clear(self,row,position,ignore=None,height=1.6,solids=None):
-        if not -L['half']+.28<=position[0]<=EAST-.28 or abs(position[2])>L['half']-.28 or position[1]<0 or position[1]+height>L['height']:return False
+        if not -L['half']+.28<=position[0]<=EAST-.28 or not -L['half']+.28<=position[2]<=SOUTH-.28 or position[1]<0 or position[1]+height>L['height']:return False
         if self.traffic.walk_blocked(position,height):return False
         box=self.body_box(position,height)
         if solids is None:solids=self.collision_solids()
@@ -1933,7 +1938,7 @@ class FreeWorld:
             if not p or p['hp']<=0 or abs(self.village.walk_height(x,z,y)-y)>.005:
                 self.stand_resident(npc,now,forced=True)
     def blocked(self,p,height=1.6,solids=None,*,airborne=False):
-        if not -L['half']+.28<=p[0]<=EAST-.28 or abs(p[2])>L['half']-.28 or p[1]<self.terrain.height(p[0],p[2])-.025:return True
+        if not -L['half']+.28<=p[0]<=EAST-.28 or not -L['half']+.28<=p[2]<=SOUTH-.28 or p[1]<self.terrain.height(p[0],p[2])-.025:return True
         if not airborne and p[1]+height>L['height']+.001:return True
         b,s=self.body_box(p,height)
         if self.traffic.walk_blocked(p,height):return True
@@ -2507,7 +2512,9 @@ class FreeWorld:
         ray_started=time.perf_counter()
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
-        for part in self.frontier_parts+self.growth.colliders:
+        # Shots in the original town cannot touch the southern blocks.
+        parts=self.frontier_parts if origin[2]+max(0.,direction[2]*stop)>TERRAIN_HALF else self._coast_parts
+        for part in parts+self.growth.colliders:
             t=ray_box(origin,direction,*part['bounds'],stop)
             if t<stop:stop=t;boundary_hit=True
         construction_hit=station_hit=None
