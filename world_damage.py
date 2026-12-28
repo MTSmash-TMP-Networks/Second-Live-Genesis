@@ -78,6 +78,7 @@ class WorldDamage:
         self._construction_cache = None
         self._station_cache = {}
         world.village.world_damage = self
+        self.round_sites = {'harbor:'+str(i): b for i,b in enumerate(world.terrain.doc['harbor']['buildings']) if b.get('roundBands')}
         self.hotel = next(('harbor:'+str(i) for i,b in enumerate(world.terrain.doc['harbor']['buildings'])
                            if b.get('role') == 'hotel'), None)
         equipment = (p for p in (world.village.construction or {}).get('colliders', ())
@@ -341,7 +342,8 @@ class WorldDamage:
             self.fractures.pop(key,None)
         elif key in self.shells and point is not None:
             if weapon=='launcher' and damage>=58:
-                cuts = harbor_fracture.breach(g['bounds'],point,damage,previous)
+                cuts = (harbor_fracture.round_breach(g['bounds'],point,damage,previous,self.round_sites[key])
+                        if key in self.round_sites else harbor_fracture.breach(g['bounds'],point,damage,previous))
             self.fractures[key] = {'point':[round(x,3) for x in point],'cuts':cuts}
         if cuts!=previous or (not hp and previous):
             self.refresh_shell(key)

@@ -16,6 +16,7 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Runde Bauwerke und Busverkehr** – Der Aussichtsturm hat Bruchflächen und Kollisionsformen entlang seiner verjüngten runden Fassade. Busse halten vor Fußgängern an. NPCs, die die Ein- oder Ausfahrt einer Haltebucht blockieren, gehen zur Seite. Hotelgäste warten am Gehweg, bevor sie zur geöffneten Tür laufen. Der Bus räumt laufenden Ein- und Ausstiegen begrenzt zusätzliche Zeit ein.
 - **Durchbrüche in der Spielwelt** – Schwere Treffer reißen Öffnungen in die Fassaden aller 23 Hafengebäude, auch am Aussichtsturm. Das gilt ebenfalls für Gebäude am Flughafen und auf der Militärbasis, für Polizei, Feuerwache, Baustelle und Strandbar. Schüsse und Bewegung berücksichtigen die verbleibenden Wände. Der Server speichert die Öffnungen bis zur Reparatur.
 - **Einstürze** – Weitere Treffer können ungestützte Abschnitte abreißen. Wohnhäuser, Krankenhaus, Werkstatt und Tankstelle nutzen ihre bisherige Aufteilung in Bauteile. Beim Einsturz zerfallen die sichtbaren Modelle in größere Stücke.
 - **Trümmerkollisionen** – Der Browser berechnet für nahe Bruchstücke vereinfachte Kollisionen mit Boden, Hindernissen, Fahrzeugen und anderen Teilen desselben Effekts. Kleine Splitter verursachen keinen zusätzlichen Schaden. Nach einem vollständigen Einsturz bleiben auf ausreichend großen Grundstücken zwei massive Trümmerhaufen. Sie blockieren Wege, Fahrzeuge und Schüsse für alle Spieler, bis das Gebäude wiederhergestellt ist.

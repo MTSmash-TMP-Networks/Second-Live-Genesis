@@ -6,6 +6,7 @@ original collision layout, including the restaurant's rooms, is immutable.
 import math
 
 MAX_CUTS = 8
+MAX_ROUND_CUTS = 10
 MIN_SPALL = 1e-6
 TRIM = 1.6
 
@@ -19,7 +20,7 @@ def valid(record):
             type(x) in (float,int) and -1000<x<1000 for x in v)
 
     cuts = record.get('cuts')
-    return (vector(record.get('point'),3) and isinstance(cuts,list) and len(cuts)<=MAX_CUTS
+    return (vector(record.get('point'),3) and isinstance(cuts,list) and len(cuts)<=MAX_ROUND_CUTS
             and all(vector(c,6) and min(c[3:])>0 for c in cuts))
 
 
@@ -63,6 +64,9 @@ def cut_tile(part,cuts):
 
 
 def fragments(part,cuts):
+    if part.get('roundTower'):
+        yield from cut_round_part(part,cuts)
+        return
     for i,bounds in enumerate(carve(part['bounds'],cuts)):
         ident = part['id'] if not i else f"{part['id']}:piece:{i}"
         yield {**part,'id':ident,'bounds':bounds}
@@ -140,4 +144,75 @@ def breach(bounds,point,amount,previous):
                 break
             if cut not in cuts:
                 cuts.append(cut)
+    return cuts
+
+
+def tower_solids(site,deck=False):
+    """Convex horizontal prisms approximate the actual tapered round bands.
+
+    Keep the angular sampling of the visible shell and bound the radial error
+    of the tapered pieces. The enclosing row remains stable across old saves.
+    """
+    x,z=site['x'],site['z']
+    pieces=[]
+    for y,r,t,s,n in site['roundBands']:
+        if (41<=y<55.8)!=deck:
+            continue
+        count=max(1,math.ceil(abs(s-r)/.26))
+        for i in range(count):
+            a=y+(t-y)*i/count
+            b=y+(t-y)*(i+1)/count
+            radius=r+(s-r)*(i+.5)/count
+            # The renderer starts its bands along Z, including the 14-gon.
+            poly=[[round(x+radius*math.sin(-2*math.pi*j/n),6),
+                   round(z+radius*math.cos(-2*math.pi*j/n),6)] for j in range(n)]
+            lo=[min(p[0] for p in poly),a,min(p[1] for p in poly)]
+            hi=[max(p[0] for p in poly),b,max(p[1] for p in poly)]
+            pieces.append(dict(bounds=[lo,[v-u for u,v in zip(lo,hi)]],axes=[0,2,1],poly=poly))
+    return pieces
+
+
+def cut_round_part(part,cuts):
+    """Cut the same convex profiles on either side of the network."""
+    pieces=[]
+    for p in part['pieces']:
+        for bounds in carve(p['bounds'],cuts):
+            if bounds is p['bounds']:
+                pieces.append(p)
+                continue
+            poly=p['poly']
+            lo,size=bounds
+            for j,k in enumerate((0,2)):
+                for side,edge in ((1,lo[k]),(-1,lo[k]+size[k])):
+                    if not poly:break
+                    out=[]
+                    a=poly[-1];d=side*(a[j]-edge)
+                    for b in poly:
+                        e=side*(b[j]-edge)
+                        if (d>=0)!=(e>=0):
+                            f=d/(d-e)
+                            out.append([u+f*(v-u) for u,v in zip(a,b)])
+                        if e>=0:out.append(b)
+                        a,d=b,e
+                    poly=out
+            if len(poly)>=3:
+                pieces.append(dict(bounds=bounds,axes=p['axes'],poly=poly))
+    if pieces:yield {**part,'pieces':pieces}
+
+
+def round_breach(bounds,point,amount,previous,site):
+    """Rounded stepped opening on a cylindrical mast, without floor-bay cuts."""
+    x,y,z=point
+    r=max((a+(b-a)*(y-lo)/(hi-lo) for lo,a,hi,b,_ in site['roundBands'] if lo<=y<=hi),default=2.)
+    power=min(1.,amount/130.)**.5
+    width=min(1.8,max(.35,r*.77))*power
+    height=1.95*power
+    cuts=list(previous)
+    for lower,upper,scale in ((-1.,-.72,.52),(-.72,-.34,.84),(-.34,.34,1.),(.34,.72,.84),(.72,1.,.52)):
+        if len(cuts)>=MAX_ROUND_CUTS:break
+        lo=[x-width*scale,max(0.,y+height*lower),z-width*scale]
+        hi=[x+width*scale,y+height*upper,z+width*scale]
+        if hi[1]-lo[1]>.005:
+            floor=[round(v,3) for v in lo];ceiling=[round(v,3) for v in hi]
+            cuts.append(floor+[round(b-a,3) for a,b in zip(floor,ceiling)])
     return cuts

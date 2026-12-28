@@ -123,6 +123,7 @@ def ensure_frontier(doc, blocks):
 
 
 def harbor_solids(layout):
+    from harbor_fracture import tower_solids
     def pieces(row, prefix):
         for j,(dx,y,dz,w,h,d) in enumerate(row['parts']):
             yield dict(id=prefix if not j else f'{prefix}:{j}',kind='harbor',hp=100,
@@ -132,8 +133,12 @@ def harbor_solids(layout):
             yield from pieces(b,f'harbor:{i}')
             continue
         w,d=b['w'],b['d']
-        yield dict(id=f'harbor:{i}',kind='harbor',hp=100,
-                   bounds=[[b['x']-w/2,0,b['z']-d/2],[w,b['h'],d]])
+        row=dict(id=f'harbor:{i}',kind='harbor',hp=100,
+                 bounds=[[b['x']-w/2,0,b['z']-d/2],[w,b['h'],d]])
+        if b.get('roundBands'):
+            row.update(roundTower=True,pieces=tower_solids(b))
+            row['bounds']=[[b['x']-3.85,0,b['z']-3.85],[7.7,b['h'],7.7]]
+        yield row
     for i,item in enumerate(layout.get('furniture',[])):
         yield from pieces(item,f'harbor-street:{i}')
     for i,t in enumerate(layout.get('trees',[])):
@@ -142,5 +147,7 @@ def harbor_solids(layout):
     # Keep the plaza walkable below the overhanging observation deck.
     for i,b in enumerate(layout['buildings']):
         if b.get('style') == 'tower':
-            yield dict(id=f'harbor-deck:{i}',kind='harbor',hp=100,
-                       bounds=[[b['x']-8.75,41,b['z']-8.75],[17.5,14.8,17.5]])
+            row=dict(id=f'harbor-deck:{i}',kind='harbor',hp=100,
+                     bounds=[[b['x']-8.75,41,b['z']-8.75],[17.5,14.8,17.5]])
+            if b.get('roundBands'):row.update(roundTower=True,pieces=tower_solids(b,deck=True))
+            yield row

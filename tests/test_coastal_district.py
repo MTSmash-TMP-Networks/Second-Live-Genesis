@@ -60,9 +60,40 @@ class CoastalDistrictTests(unittest.TestCase):
         self.assertFalse(w.blocked([22.,0.,310.]))
         self.assertTrue(w.blocked([22.,47.,310.], airborne=True))
         shot,_ = w._trace_shot('visitor','rifle',[-16.,1.5,310.],[1.,0.,0.])
-        self.assertAlmostEqual(shot['distance'], 28.5)
+        self.assertAlmostEqual(shot['distance'], 32.-3.45*math.cos(math.pi/14), places=5)
         buildings = w.scene_packet()['buildings']
         self.assertTrue({o['id'] for o in w.harbor_parts} <= {o['id'] for o in buildings})
+
+    def test_tapered_tower_hit_and_persistent_breach(self):
+        from village_structure import prism_ray
+        w=self.world
+        group=w.world_damage.groups['harbor:11']
+        part=group['parts'][0]
+        # The old rectangular collider was hit even outside the taper.
+        self.assertTrue(math.isinf(prism_ray([19.2,20.,290.],[0,0,1],part,100.)))
+        self.assertFalse(w.blocked([19.1,20.,312.9],airborne=True))
+        origin=[16.,20.,290.];direction=[0.,0.,1.]
+        before=prism_ray(origin,direction,part,100.)
+        self.assertGreater(before,17.)
+        self.assertLess(before,18.)
+        key,hp=w.world_damage.hit(part,130,'launcher',w.clock(),
+                                  point=[16.,20.,290.+before])
+        record=w.world_damage.fractures[key]
+        self.assertGreater(hp,0)
+        self.assertEqual(len(record['cuts']),5)
+        after=prism_ray(origin,direction,w.world_damage.pieces[part['id']][0],100.)
+        self.assertGreater(after,before+1.)
+        self.assertAlmostEqual(prism_ray([16.,25.,290.],direction,part,100.),
+                               prism_ray([16.,25.,290.],direction,w.world_damage.pieces[part['id']][0],100.))
+        # Neither the rounded cut nor its collision changes on reload.
+        w.stop_simulation();w=self.load()
+        self.assertEqual(w.world_damage.fractures[key],record)
+        part=w.world_damage.groups[key]['parts'][0]
+        self.assertAlmostEqual(prism_ray(origin,direction,w.world_damage.pieces[part['id']][0],100.),after)
+        # A normal repair clears the rounded opening with the same collider.
+        self.assertTrue(w.world_damage.repair(key))
+        self.assertNotIn(key,w.world_damage.fractures)
+        self.assertAlmostEqual(prism_ray(origin,direction,part,100.),before)
 
     def test_hotel_pavement_handles_a_full_lobby_and_avoids_fire(self):
         from hotel_lobby import CAPACITY

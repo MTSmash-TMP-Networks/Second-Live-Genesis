@@ -30,7 +30,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
    const memory={...renderer.info.memory};
    city.userData.setDamage({[key]:76},{[key]:{point,cuts:[cut]}});
    check(!city.getObjectByName(name),'ordinary breach must not generate a collapse');
-   for(const partial of [true,false]){
+   for(const partial of site.roundBands?[false]:[true,false]){
     if(partial){
      const next=[x-w*.1,0,z-d/2-.2,w*.16,3.8,4.1];
      city.userData.setDamage({[key]:36},{[key]:{point,cuts:[cut,next,strip]}});

@@ -62,6 +62,10 @@ class PublicTransit:
                         xx,zz,aa=r.sample(d+lead);o=access_curve(w,c,p,a,pose(w,xx,zz),aa,static)
                         if not o:continue
                         if any(hull_intersects(pp,ay,sign,c) for path in (i,o) for pp,ay in path.points):continue
+                        safe_wait=[*paths.get('queue',()),*paths.get('square',())]
+                        if paths.get('gate'):safe_wait.append(paths['gate'])
+                        if any(hull_intersects(pp,ay,w.body_box(q),c) for q in safe_wait
+                               for path in (i,o) for pp,ay in path.points):continue
                         return dict(id=key,label=label,p=p,yaw=a,board=q,entry=d-lead,join=d+lead,enter=i,leave=o,sign=sign,**paths)
         specs=STOPS
         if self.line==2:
@@ -108,6 +112,80 @@ class PublicTransit:
         c.update(busAtStop=False,busNextStop=s['label'],commuteStopD=s['entry'])
         self.progress=0.;self.phase='road'
 
+    def yield_blockers(self,probe,yaw,now):
+        """A stationary shuttle still needs a clear swept path.
+
+        Ask only live NPCs actually blocking the next movement to step aside.
+        Never waive collision checks or move a player out of the way.
+        """
+        from free_traffic import intersects,local_point
+        w=self.world;c=self.car;s=self.stops[self.index]
+        checked=0;blocked=False
+        # Reserve a few metres of the inbound lane as well as the bay;
+        # a late pedestrian can block the entry point itself.
+        road_probes=[]
+        if self.phase=='road':
+            route=w.traffic.routes[c['route']]
+            remaining=(s['entry']-c['d'])%route.length
+            for offset in range(7):
+                x,z,a=route.sample(c['d']+min(remaining,offset))
+                road_probes.append(([x,c['position'][1],z],a))
+        for n in w.village.npcs:
+            if n['hp']<=0 or n.get('medicalInCar') or not intersects(probe,yaw,w.body_box(n['position']),c):continue
+            blocked=True
+            if n.get('medicalState') or n.get('vehicleDownAt') is not None or n.get('seat'):continue
+            request=n.get('busYield')
+            if request and request['bus']==c['id'] and now<request['until']:continue
+            if now<n.get('busYieldRetry',0.):continue
+            if checked>=2:break
+            checked+=1;n['busYieldRetry']=now+.8
+            p=n['position']
+            candidates=[]
+            if n.get('busGuest') and self.guests and n['busStop']==self.index:
+                candidates.extend(s.get('queue',()))
+                candidates.extend(s.get('square',()))
+            # Try both sides of the actual bus. Keep the chosen point clear
+            # of the full entry and exit paths so nobody blocks it again.
+            dx,dz=p[0]-c['position'][0],p[2]-c['position'][2]
+            lateral=math.cos(c['yaw'])*dx-math.sin(c['yaw'])*dz
+            along=math.sin(c['yaw'])*dx+math.cos(c['yaw'])*dz
+            for sign in (1 if lateral>=0 else -1,-1 if lateral>=0 else 1):
+                for offset in (2.35,3.15,4.0):
+                    for forward in (0.,-1.0,1.0):
+                        q=local_point(c['position'],c['yaw'],offset*sign,max(-3.3,min(3.3,along))+forward)
+                        q[1]=w.village.walk_height(q[0],q[2],p[1])
+                        candidates.append(q)
+            for q in sorted(candidates,key=lambda q:math.dist(q,p)):
+                if abs(q[1]-p[1])>.30 or math.dist(q,p)<.65 or w.blocked(q):continue
+                if w.terrain.water(q[0],q[2])>max(0.,q[1]+.05) or not w.seat_space_clear(n,q):continue
+                box=w.body_box(q)
+                if any(intersects(pp,a,box,c) for pp,a in road_probes):continue
+                if any(intersects(pp,a,box,c) for path in (s['enter'],s['leave']) for pp,a in path.points):continue
+                if any(other is not n and (req:=other.get('busYield')) and now<req['until'] and math.dist(q,req['goal'])<.7
+                       for other in w.village.npcs):continue
+                n.pop('navPlan',None)
+                n.pop('vehicleEvadeGoal',None);n['vehicleEvadeUntil']=0.
+                n['busYield']={'bus':c['id'],'stop':self.index,'goal':q,'until':now+12.}
+                break
+        return blocked
+
+    def pedestrian_yield(self,n,now,dt):
+        from village_maintenance import pedestrian_step
+        request=n.get('busYield')
+        if not request:return False
+        if self.car is None or request['bus']!=self.car['id']:
+            if self.express:return self.express.pedestrian_yield(n,now,dt)
+            n.pop('busYield',None);return False
+        if (now>=request['until'] or self.index!=request['stop'] or self.phase not in ('road','arrive','depart')
+                or not self.car['npc'] or self.car['hp']<=0 or self.car.get('fireAt') is not None
+                or self.car.get('driverFlee') or self.car.get('driverAway') or n['hp']<=0
+                or n.get('vehicleDownAt') is not None or n.get('medicalState') or n.get('seat')):
+            n.pop('busYield',None);return False
+        n.update(velocity=[0.,0.,0.],moving=False,activity=None,stance='walk')
+        if math.dist(n['position'],request['goal'])>.15:
+            pedestrian_step(self.world,n,request['goal'],dt,now,1.7,stop=.05,avoid_npcs=True,search_budget=5)
+        return True
+
     def step(self,c,dt,static,now):
         from free_traffic import approach,transmission,wrap,reset_motion
         from vehicle_dynamics import suspension_step,save_body,restore_body
@@ -123,6 +201,16 @@ class PublicTransit:
         s=self.stops[self.index]
         if self.phase=='road':
             c['commuteStopD']=s['entry']
+            remain=(s['entry']-c['d'])%r.length
+            if .02<remain<10.:
+                # The last metres are a pedestrian zone. Hold before the
+                # ordinary road solver can make contact with somebody
+                # who is still crossing the entry lane.
+                x,z,a=r.sample(c['d']+min(remain,max(.85,abs(c['speed'])*dt+.60)))
+                if self.yield_blockers([x,c['position'][1],z],a,now):
+                    c.update(speed=0.,brake=True)
+                    transmission(c,0.,0.,dt)
+                    return True
             t.flow.npc_step(self.world,c,dt,static,now)
             remain=(s['entry']-c['d'])%r.length
             if min(remain,r.length-remain)<.02 and abs(c['speed'])<.2:
@@ -132,6 +220,10 @@ class PublicTransit:
         if self.phase=='dwell':
             c.update(speed=0.,brake=True,indicator=0)
             transmission(c,0.,0.,dt)
+            # Finish an already-started exchange before closing the doors.
+            # A bounded grace period still lets the timetable recover.
+            if now>=self.until and self.guests and now<self.dwell_limit and self.guests.exchange_pending():
+                self.until=min(self.dwell_limit,now+.65)
             if now>=self.until:
                 self.phase='depart';self.progress=0.;self.blocked_since=None
                 c['busAtStop']=False
@@ -149,6 +241,7 @@ class PublicTransit:
         c.update(body)
         if t.occupied(self.world,c,probe,a,static,walkers=True):
             restore_body(c,before);c.update(speed=0.,brake=True);transmission(c,0.,0.,dt)
+            self.yield_blockers(probe,a,now)
             if self.blocked_since is None:self.blocked_since=now
             elif now-self.blocked_since>35.:
                 c.update(driverFlee=True,driverFleeAt=now,busAtStop=False)
@@ -158,7 +251,7 @@ class PublicTransit:
         self.progress=nd;transmission(c,speed,.3 if speed>.05 else 0.,dt)
         if nd<path.length-.0001:return True
         if self.phase=='arrive':
-            c.update(speed=0.,brake=True,indicator=0,busAtStop=True);self.phase='dwell';self.until=now+DWELL_SECONDS
+            c.update(speed=0.,brake=True,indicator=0,busAtStop=True);self.phase='dwell';self.until=now+DWELL_SECONDS;self.dwell_limit=self.until+6.
             c['busNextStop']=self.stops[(self.index+1)%len(self.stops)]['label']
             reset_motion(c,preserve_body=True)
         else:
@@ -178,8 +271,10 @@ class HotelGuests:
             q[1]=world.village.walk_height(q[0],q[2])
             points.append(q)
             return q
-        path=dict(door=point(1.58,-.82),queue=[point(2.1,1.65),point(2.1,.65)])
-        if key=='hotel':path['front']=point(2.05,-1.75)
+        path=dict(door=point(1.58,-.82),gate=point(2.1,-.82),queue=[point(2.1,1.65),point(2.1,.65)])
+        if key=='hotel':
+            path['front']=point(2.05,-1.75)
+            path['square']=[point(2.5,-2.8),point(2.5,-3.8)]
         else:path['square']=[point(3.,-4.8),point(3.,-3.45)]
         return dict(path,walkway=points)
 
@@ -233,12 +328,21 @@ class HotelGuests:
                     self.manifest()
                 self.next_exit=now+.9
 
+    def exchange_pending(self):
+        stop=self.line.index
+        return any(n['busState']=='riding' and n['busStop']!=stop or
+                   n.get('busBoarding') and n['busStop']==stop and n['busState']=='waiting'
+                   and n['hp']>0 for n in self.riders)
+
     def walk(self,n,now,dt):
         from village_maintenance import pedestrian_step
         line=self.line;seat=n['busSeat'];stop=n['busStop'];s=line.stops[stop]
         n.update(velocity=[0.,0.,0.],moving=False,activity=None)
         state=n['busState'];boarding=False
-        if not stop and now<n['busReady']:
+        # Don't send two pairs towards the same door/queue position.
+        prior=any(x is not n and x['busStop']==stop and x['busSeat']==seat and x['busState']=='waiting'
+                  and x['hp']>0 and (x['busReady'],x['slot'])<(n['busReady'],n['slot']) for x in self.riders)
+        if (state=='waiting' and prior) or (not stop and now<n['busReady']):
             goal=s['square'][seat]
         elif state in ('arriving','leaving'):
             # Turn at the open end of the shelter, clear of the glass.
@@ -247,10 +351,19 @@ class HotelGuests:
             goal=line.door
         else:
             boarding=((stop or self.world.world_damage.hotel_open) and line.car.get('busAtStop') and line.index==stop and now>=n['busReady']
-                      and now>=self.next_exit and now<line.until-.15
+                      and now>=self.next_exit and not prior and (n.get('busBoarding') or now<line.until-.15)
                       and not any(x['busState']=='riding' and (x['busStop']!=stop or x['busSeat']==seat)
                                   for x in self.riders))
-            goal=s['door'] if boarding else s['queue'][seat]
+            if boarding:
+                n['busBoarding']=True
+                # Reach the curb-side gate before approaching the door.
+                # This keeps approach paths outside the swept shuttle hull.
+                if n.get('busAtGate') or math.dist(n['position'],s['gate'])<.18:
+                    n['busAtGate']=True;goal=s['door']
+                else:goal=s['gate']
+            else:goal=s['queue'][seat]
+        if not boarding:
+            n.pop('busBoarding',None);n.pop('busAtGate',None)
         if math.dist(n['position'],goal)>.13:
             pedestrian_step(self.world,n,goal,dt,now,1.5,stop=.05,avoid_npcs=True,search_budget=5)
         elif state in ('arriving','leaving'):
@@ -258,7 +371,10 @@ class HotelGuests:
         elif state=='entering':
             self.world.village.npcs.remove(n)
             n.update(busState='hotel',busReady=now+62.+seat*4.,evacuating=False)
+        elif boarding and goal is s['gate']:
+            n['busAtGate']=True
         elif boarding:
+            n.pop('busBoarding',None);n.pop('busAtGate',None)
             self.world.village.npcs.remove(n)
             n['busState']='riding'
             self.manifest()

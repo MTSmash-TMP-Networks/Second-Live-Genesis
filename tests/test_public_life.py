@@ -552,6 +552,93 @@ class PublicLifeTests(unittest.TestCase):
         self.assertEqual(c['hp'],100)
         self.assertTrue(c['npc'])
 
+    def test_bus_brakes_on_entry_lane_until_pedestrian_is_clear(self):
+        from city_life import pose
+        from free_traffic import local_point,intersects
+        for weather in ('rain','snow'):
+            with self.subTest(weather=weather):
+                w,clock=self.make_world()
+                w.village.weather.update(rain=.9 if weather=='rain' else 0.,
+                                         snow=.9 if weather=='snow' else 0.,wetness=.9,
+                                         temperature=-4. if weather=='snow' else 8.)
+                line=w.public_transit.express
+                c=line.car;s=line.stops[0];route=w.traffic.routes[c['route']]
+                w.traffic.cars={c['id']:c}
+                d=s['entry']-4.9;x,z,a=route.sample(d);p=pose(w,x,z)
+                c.update(position=p,yaw=a,d=d,speed=0.,brake=True,commuteStopD=s['entry'])
+                line.phase='road'
+                q=local_point(p,a,0.,-3.1)
+                q[1]=w.village.walk_height(q[0],q[2])
+                n=w.public_life.pedestrian(-9871,'Wartender',7,1,q,'bus-test')
+                w.village.npcs=[n]
+                self.assertFalse(intersects(p,a,w.body_box(q),c))
+                static=w.traffic.static(w)
+                requested=False
+                for _ in range(20*30):
+                    clock[0]+=.05
+                    line.step(c,.05,static,clock[0])
+                    if n.get('busYield'):
+                        requested=True
+                        line.pedestrian_yield(n,clock[0],.05)
+                    self.assertEqual(n['hp'],100)
+                    self.assertIsNone(n.get('vehicleDownAt'))
+                    if line.phase=='dwell':break
+                self.assertTrue(requested)
+                self.assertEqual(c['hp'],100)
+                self.assertEqual(line.phase,'dwell')
+
+    def test_waiting_guest_and_bystander_clear_stationary_shuttle(self):
+        from free_traffic import intersects,local_point
+        w,clock=self.make_world()
+        line=w.public_transit.express
+        c=line.car;s=line.stops[0];path=s['enter']
+        # Reproduce the reported jam independently of the timetable.
+        # Both pedestrians start inside the approach sweep, outside the
+        # current hull. Even at zero speed, ordinary collisions remain on.
+        w.traffic.cars={c['id']:c}
+        guests=line.guests.riders
+        guest=guests[0]
+        p,a=path.sample(path.length-4.9)
+        c.update(position=p[:],yaw=a,speed=0.,brake=True,commuteConnector=True)
+        line.phase='arrive';line.progress=path.length-4.9;line.index=0
+        spot=local_point(s['p'],s['yaw'],.7,.0)
+        spot[1]=w.village.walk_height(spot[0],spot[2])
+        guest.update(position=spot[:],home=spot[:],busReady=clock[0])
+        other=w.public_life.pedestrian(-9871,'Wartender',3,2,spot,'bus-test')
+        other['eventRole']='bystander'
+        other['position']=local_point(s['p'],s['yaw'],-.3,-1.7)
+        other['position'][1]=w.village.walk_height(other['position'][0],other['position'][2])
+        self.assertFalse(intersects(p,a,w.body_box(guest['position']),c))
+        self.assertFalse(intersects(p,a,w.body_box(other['position']),c))
+        w.village.npcs=[guest,guests[1],other]
+        # Hold the obstructing positions until the stopped bus explicitly
+        # asks for room, as can happen with a queue or stationary pedestrian.
+        requested=set()
+        static=w.traffic.static(w)
+        for _ in range(20*30):
+            clock[0]+=.05
+            line.step(c,.05,static,clock[0])
+            for n in (guest,other):
+                if n.get('busYield'):
+                    requested.add(n['slot'])
+                    line.pedestrian_yield(n,clock[0],.05)
+            if line.phase=='dwell':break
+        self.assertEqual(requested,{guest['slot'],other['slot']})
+        self.assertEqual(line.phase,'dwell')
+        self.assertTrue(c['busAtStop'])
+        self.assertFalse(c.get('driverFlee'))
+        self.assertFalse(any(intersects(c['position'],c['yaw'],w.body_box(n['position']),c)
+                             for n in w.village.npcs))
+        for _ in range(20*14):
+            clock[0]+=.05
+            line.guests.tick(clock[0])
+            for n in list(w.village.npcs):
+                if n.get('busGuest'):line.guests.walk(n,clock[0],.05)
+            line.step(c,.05,static,clock[0])
+            if line.phase=='depart':break
+        self.assertEqual({p['slot'] for p in c['busPassengers']},{guest['slot'],guests[1]['slot']})
+        self.assertEqual(line.phase,'depart')
+
     def test_full_bus_loop_and_boarding_in_live_traffic(self):
         w,clock=self.make_world();t=w.traffic;b=w.public_transit;c=b.car
         self.assertIsNotNone(c)
