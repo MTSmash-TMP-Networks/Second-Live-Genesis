@@ -16,6 +16,9 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Gemeinsame Fahndung** – Sieht dich eine freie Streife aus höchstens 65 Metern Entfernung, schließt sie sich der Verfolgung an. Beide Streifen teilen sich die letzte Sichtung. Wer dich zuerst stellt, bringt dich zur Wache. Die Anzeige nennt die Anzahl der beteiligten Streifen, sobald es mehrere sind. Für eine reine Geschwindigkeitskontrolle bleibt eine Streife zuständig.
+- **Mustang Fastback** – Fahrer und Beifahrer stellen ihre Füße im tiefen Sitz jetzt nach vorn in den Fußraum. Die Schuhe bleiben im Wagen.
+
 - **Krankenwagen übernehmen** – Steht der Wagen, kannst du an der Fahrertür mit **E** oder per Touch einsteigen. Eine ausstehende Abholung bleibt vorgemerkt. Ein Patient an Bord fährt mit und der Rettungsdienst setzt den Transport nach deinem Ausstieg oder einem Verbindungsabbruch fort. Während des Einladens und der Übergabe zeigt der Hinweis, warum der Wagen kurz gesperrt ist. Einen beschädigten Wagen reparierst du mit **R**.
 - **Klinikübergabe** – Nach acht Sekunden übernimmt die Klinik die Behandlung. Der Krankenwagen ist dann auch bei Gebäudeschäden oder einem versperrten Ausgang wieder frei. Sind Bucht und Ausgang der kleinen Klinik zugeparkt, sucht er nach weiteren Halteplätzen mit freiem Fußweg.
 

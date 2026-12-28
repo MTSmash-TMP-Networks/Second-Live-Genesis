@@ -231,7 +231,10 @@ class TrafficFlow:
         width,_,length=vehicle_dimensions(c)
         offset=0.
         crossing=False
-        for p,fx,fz,reach,half in self.responders:
+        # A patrol dispatched mid-yield is itself a responder. Retain the
+        # lateral shift for a collision-checked merge, but stop pulling over.
+        dispatched=c.get('patrolTarget')
+        for p,fx,fz,reach,half in (() if dispatched else self.responders):
             dx,dz=x-p[0],z-p[2]
             if abs(dx)>reach+20. or abs(dz)>reach+20. or abs(c['position'][1]-p[1])>2.5:continue
             along=fx*dx+fz*dz
@@ -258,7 +261,7 @@ class TrafficFlow:
             if not state:state=c['_yield']={'shift':0.}
             state.update(until=now+.45,goal=offset,crossing=crossing)
         if not state:return None
-        if now>=state['until']:
+        if dispatched or now>=state['until']:
             state.update(goal=0.,crossing=False)
         if state['goal']==0 and not state['crossing'] and state['shift']==0:
             c.pop('_yield')

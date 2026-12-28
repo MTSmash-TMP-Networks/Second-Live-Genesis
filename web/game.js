@@ -1873,19 +1873,21 @@ function syncPoliceCase(s,result){
  const panel=$('police-case');
  const stars=$('police-stars');
  if(!next){panel.hidden=true;if(stars)stars.hidden=true;return;}
- const {phase,reason,limit,speed,remaining,vehicle,stage,cell,searching,escaped}=next;
+ const {phase,reason,limit,speed,remaining,vehicle,stage,cell,searching,escaped,patrolCount}=next;
  if(!previous||phase!==previous.phase||stage!==previous.stage||cell!==previous.cell||vehicle!==previous.vehicle||reason!==previous.reason||
-    limit!==previous.limit||speed!==previous.speed||next.stars!==previous.stars||searching!==previous.searching||escaped!==previous.escaped){
+    limit!==previous.limit||speed!==previous.speed||next.stars!==previous.stars||searching!==previous.searching||escaped!==previous.escaped||
+    patrolCount!==previous.patrolCount){
   const level=phase==='arrest'||phase==='released'?0:Math.min(5,Math.max(1,next.stars|0));
   if(stars){
    stars.hidden=!level;
    stars.dataset.level=String(level);
    stars.ariaLabel='Fahndungsstufe '+level+' von 5';
   }
-  const text=searching?['Polizei sucht dich','Bleib außer Sicht, bis die Fahndung endet.']:{
+  const multiple=phase==='wanted'&&patrolCount>1;
+  const text=searching?[multiple?patrolCount+' Streifen suchen dich':'Polizei sucht dich','Bleib außer Sicht, bis die Fahndung endet.']:{
    stop:['Verkehrskontrolle','Abbremsen und anhalten.'],
    checking:['Kontrolle läuft',vehicle?'Fahrzeug stehen lassen.':'Bitte stehen bleiben.'],
-   wanted:['Verfolgung aktiv',vehicle?'Anhalten, aussteigen und stehen bleiben.':'Bleib bei der Polizei stehen, um dich zu ergeben.'],
+   wanted:[multiple?patrolCount+' Streifen verfolgen dich':'Verfolgung aktiv',vehicle?'Anhalten, aussteigen und stehen bleiben.':'Bleib bei der Polizei stehen, um dich zu ergeben.'],
    arrest:({
     escort:['Festgenommen','Du wirst zum Streifenwagen begleitet.'],
     boarding:['Einsteigen','Du nimmst auf der Rückbank Platz.'],

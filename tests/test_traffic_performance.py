@@ -249,6 +249,22 @@ class EmergencyTrafficTests(unittest.TestCase):
                 self.assertGreater(speeds[-1], 3.)
                 self.assertLess(unit['position'][2], car['position'][2])
 
+    def test_patrol_joining_pursuit_merges_back_without_yielding_to_itself(self):
+        world, car, unit = self.encounter('police-patrol-1')
+        car.update(kind='suv', assetModel='luxury-suv', police=True, patrol=True)
+        self.drive(world, car, unit, 15)
+        shift = car['position'][0]
+        self.assertGreater(shift, 1.)
+        # The first patrol stops. Only the newly dispatched car signals now.
+        unit.update(patrolHalt=True, speed=0.)
+        car.update(patrolTarget=unit['patrolTarget'], blueLight=True, siren=True)
+        frames = self.drive(world, car, unit, 120)
+        offsets = [shift] + [x for x, _, _ in frames]
+        self.assertTrue(all(0. <= a-b < .3 for a, b in zip(offsets, offsets[1:])))
+        self.assertAlmostEqual(offsets[-1], 0., delta=.05)
+        self.assertNotIn('_yield', car)
+        self.assertGreater(car['speed'], 5.)
+
     def test_manual_blue_light_or_siren_each_give_priority(self):
         for service in ('police-station-1', 'fire-engine-2', 'ambulance'):
             for signal in ('blueLight', 'siren'):

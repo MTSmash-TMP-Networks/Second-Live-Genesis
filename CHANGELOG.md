@@ -2,6 +2,10 @@
 
 ## 0.16.23
 
+- Allow idle patrols with a clear view of a wanted player within 65 m to join a pursuit or resume a search. Share sightings and wanted stars, show multiple crews on the HUD and give custody to the first crew to complete the arrest. Keep ordinary speed checks with a single unit.
+- Let a newly dispatched patrol merge back from the shoulder without yielding to its own emergency signal.
+- Fit driver and passenger legs to the Mustang Fastback footwell during entry, driving and exit, including the lightweight NPC model.
+
 - Allow keyboard and touch entry into a stopped ambulance on pickup and return trips. Preserve queued calls and onboard patients across manual driving and disconnects. Show the reason when entry is unavailable and route repairs to the service vehicle.
 - Release the ambulance after handover even if the clinic has to delay discharge. Check additional safe drop-off points when both the small clinic bay and its exit are blocked. Allow the crew to repair the upper ward and projecting entrance canopy from accessible positions.
 
