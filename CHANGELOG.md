@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Give Hotel Hafenblick a signed entrance on the first harbor cross street. Connect the lobby to the pavement in front, mark the door on the minimap and render the live view from a south-facing upper floor window.
+
 - Extend Free World south to 450 m with a signed through road at the hotel, ten new roads, a ridge circuit, nine coastal blocks, a promenade and an 84 m observation tower. Append terrain rows without renumbering saved vertices. Keep the existing construction grid and taxi destinations. New buildings are solid exteriors.
 - Route two existing civilian drivers around the waterfront, raise the flight ceiling to 120 m and steer parachutes clear of tall roofs. Align map bounds, collisions, weather, craters, repairs and terrain prediction.
 - Render rocket, vehicle and aircraft explosions with pooled smoke, flash, ground-aware dust and debris. Batch the new street facades by block and keep the original actor budgets.

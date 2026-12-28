@@ -64,6 +64,27 @@ class CoastalDistrictTests(unittest.TestCase):
         buildings = w.scene_packet()['buildings']
         self.assertTrue({o['id'] for o in w.harbor_parts} <= {o['id'] for o in buildings})
 
+    def test_hotel_pavement_handles_a_full_lobby_and_avoids_fire(self):
+        from hotel_lobby import CAPACITY
+        w = self.world
+        hotel, = [b for b in w.terrain.doc['harbor']['buildings'] if b.get('role') == 'hotel']
+        front = hotel['z'] - hotel['d']/2
+        center = w.hotel_arrival()
+        self.assertEqual(center, [hotel['x'], 0., front-2])
+        self.assertTrue(w.blocked([hotel['x'], 0., front]))
+        for i in range(CAPACITY):
+            p = w.hotel_arrival()
+            self.assertLess(abs(p[0]-hotel['x']), hotel['w']/2)
+            self.assertTrue(front-4 <= p[2] <= front-1)
+            self.assertFalse(w.blocked(p))
+            self.assertTrue(all(math.dist(p, row['position']) >= .5 for row in w.players.values()))
+            w.enter(str(i), dict(slot=i, nickname=str(i), avatar=DEFAULT_AVATAR),
+                    arrival=p, deferred_snapshot=True)
+            self.assertEqual(w.players[str(i)]['position'], p)
+        w.players.clear()
+        w.blast_fires.append((1, w.clock()-2, center, True))
+        self.assertGreater(math.dist(w.hotel_arrival(), center), 2.)
+
     def test_all_new_roads_are_clear_and_graded(self):
         w = self.world
         traffic = w.traffic

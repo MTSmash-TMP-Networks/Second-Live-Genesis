@@ -2,7 +2,7 @@ import {TownGrowthView} from './town_growth.js';
 import {ConstructionWorkView} from './construction_work.js';
 import {TownStreets,withTownStreets} from './town_streets.js';
 import {CoastView} from './flight.js';
-import {buildHarbor} from './harbor.js';
+import {buildHarbor,HARBOR_HOTEL} from './harbor.js';
 import {AircraftReceivers} from './aircraft_receivers.js';
 import * as THREE from 'three';
 import layout from './free_world_layout.json';
@@ -287,8 +287,9 @@ export function freeModelPlacement(p,extent,rotation,blocks,players=[]){
 }
 export function freeExitAt(origin,direction){
  if(direction[2]<=1e-8)return false;
- const t=(H-origin[2])/direction[2];
- return t>=0&&t<=3.2&&Math.abs(origin[0]+direction[0]*t)<1.0&&origin[1]+direction[1]*t>=0&&origin[1]+direction[1]*t<=2.6;
+ const t=(HARBOR_HOTEL.doorZ-.08-origin[2])/direction[2];
+ const y=origin[1]+direction[1]*t;
+ return t>=0&&t<=3.2&&Math.abs(origin[0]+direction[0]*t-HARBOR_HOTEL.x)<=HARBOR_HOTEL.doorWidth/2&&y>=0&&y<=2.65;
 }
 export function freeSecretDoorAt(origin,direction,blocks=[]){
  if(direction[2]>=-1e-8)return false;
@@ -320,7 +321,7 @@ function textSprite(value,width=1.5,height=.4){
  const tex=new THREE.CanvasTexture(c);tex.colorSpace=THREE.SRGBColorSpace;
  const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,depthTest:true}));sprite.scale.set(width,height,1);sprite.raycast=()=>{};return sprite;
 }
-// Keep the return point at the old south gate with a clear carriageway below.
+// The old southern boundary is now the approach road to the harbor.
 function hotelRoadGate(scene,box){
  const steel=new THREE.MeshStandardMaterial({color:0x58646c,metalness:.45,roughness:.58});
  const concrete=new THREE.MeshStandardMaterial({color:0xaaaaa4,roughness:.9});
@@ -338,7 +339,7 @@ function hotelRoadGate(scene,box){
   ctx.lineWidth=15;ctx.beginPath();ctx.moveTo(81,154);ctx.lineTo(81,39);
   ctx.moveTo(41,81);ctx.lineTo(81,39);ctx.lineTo(121,81);ctx.stroke();
   ctx.fillStyle='#f8fcff';ctx.font='bold 80px system-ui';ctx.fillText(side<0?'Hafenviertel':'Zentrum',165,92,555);
-  ctx.font='600 51px system-ui';ctx.fillText(side<0?'Hotelzugang':'Flughafen',168,157);
+  ctx.font='600 51px system-ui';ctx.fillText(side<0?'Hotel Hafenblick':'Flughafen',168,157);
   const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
   const sign=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({map,toneMapped:false}));
   sign.position.set(0,5.3,H+side*.16);sign.rotation.y=side<0?Math.PI:0;scene.add(sign);

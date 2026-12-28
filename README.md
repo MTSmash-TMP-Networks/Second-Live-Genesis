@@ -16,7 +16,8 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
-- **Hafenviertel** – Folge am Hotel dem blauen Schild nach Süden. Die freie Welt ist jetzt 420 × 600 m groß. Zehn neue Straßen führen durch neun Häuserblöcke und über den bewaldeten Höhenzug. Am Meer verläuft eine 132 m lange Promenade. Im Zentrum siehst du den 84 m hohen Aussichtsturm. Die 23 neuen Gebäude haben Außenfassaden und feste Kollisionen. Sie sind noch nicht begehbar oder zerstörbar.
+- **Hafenviertel** – Folge dem blauen Schild nach Süden und biege an der ersten Kreuzung links ab. Die freie Welt ist jetzt 420 × 600 m groß. Zehn neue Straßen führen durch neun Häuserblöcke und über den bewaldeten Höhenzug. Am Meer verläuft eine 132 m lange Promenade. Im Zentrum siehst du den 84 m hohen Aussichtsturm. Alle 23 Gebäude haben feste Außenwände.
+- **Hotel Hafenblick** – Das goldene Bettsymbol auf der Minikarte führt zum Eingang. Schau unter dem Vordach auf die Glastür und drücke **E** oder tippe auf **Hotel**. Vom Hotelflur kommst du in dein Zimmer und wieder auf den Gehweg vor dem Hotel. Das Zimmerfenster im zweiten Obergeschoss zeigt die Straße und den Platz am Aussichtsturm.
 - **Verkehr und Flug** – Zwei bestehende NPC-Fahrer fahren auf der neuen Runde in entgegengesetzte Richtungen. Die maximale Flughöhe steigt auf 120 m. Taxis und das Bauraster bleiben im bisherigen Stadtgebiet. Alte Geländedaten und Spielstände bleiben erhalten.
 - **Explosionen** – Bei Raketen- und Fahrzeugexplosionen breitet sich Staub über dem Boden aus. Ein kurzer Lichtblitz, Funken, abprallende Trümmer und aufsteigender Rauch folgen dem Einschlag. Bei Explosionen in der Luft bleibt die Staubwelle aus.
 
@@ -550,7 +551,7 @@ Quellen: [modman34 – car engine](https://freesound.org/people/modman34/sounds/
 
 ## Neu in 0.15.59 – Shared Night & Hotel Window
 
-- Live-Fensterblick auf die öffentliche Free World aus einer virtuellen erhöhten Hotelposition am Dorf. Die vorhandene Szene mit Gelände, Gebäuden, Fahrzeugen und NPCs wird durch das Fenster perspektivisch gerendert, ohne weiteren WebGL-Kontext oder Spieler-Login in der Free World. Begrenzte Auflösung und Aktualisierung (5/8 FPS). VR behält vorläufig den bisherigen Hintergrund.
+- Live-Fensterblick auf die öffentliche Free World aus dem Hotel Hafenblick im Hafenviertel. Die vorhandene Szene mit Gelände, Gebäuden, Fahrzeugen und NPCs wird durch das Fenster perspektivisch gerendert, ohne weiteren WebGL-Kontext oder Spieler-Login in der Free World. Begrenzte Auflösung und Aktualisierung (5/8 FPS). VR behält vorläufig den bisherigen Hintergrund.
 - Gemeinsame, im Welt-Datenspeicher persistierte Tageszeit. Zimmerbeleuchtung folgt der Free World; Vorhänge und Lampenschalter bleiben wirksam.
 - Nachts beginnt beim Hinlegen ins eigene Bett die Schlafabstimmung. Nur wenn alle aktiven Konten (Hotelzimmer, Flur und Free World) schlafen, endet nach kurzer Bestätigung die Nacht um 07:00. Spieler im Flur/Free World gelten als wach. Aufwachen bricht die Abstimmung ab, inaktive Zimmer-Sitzungen verfallen nach 15 Sekunden. Wetterzeit bleibt unverändert.
 - Schlafanzeige mit Anzahl schlafender und aktiver Spieler. Der Server prüft das Bett und entscheidet allein über den gemeinsamen Zeitsprung.

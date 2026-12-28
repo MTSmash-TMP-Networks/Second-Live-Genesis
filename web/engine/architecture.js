@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {HARBOR_HOTEL} from './harbor.js';
 
 // A continuous cloth surface with metric UVs; no stacked rectangular slats.
 export function curtainGeometry({x,z0,z1,top,bottom,folds,amplitude,segments=96,rows=24}) {
@@ -41,7 +42,7 @@ export const HOTEL_WINDOW_PLANE_X=-5.38;
 export const HOTEL_WINDOW_APERTURE_X=-5.12;
 // Fixed one-to-one room-to-world rigid transform. The hotel viewpoint never
 // moves with the render texture or the room camera's looking direction.
-export const HOTEL_WINDOW_WORLD=Object.freeze({x:-65,y:7.5,z:8});
+export const HOTEL_WINDOW_WORLD=HARBOR_HOTEL.window;
 // A stationary display behind the railing. Large enough for every legal room
 // eye (including the old corridor extension); pixels outside the active
 // off-axis crop are discarded, not stretched over the surrounding wall.
@@ -58,7 +59,7 @@ export function hotelWindowNeedsRender(previousEye,eye,now,last,interval){
 }
 export function hotelWindowWorldPoint(point){
  const {x,y,z}=HOTEL_WINDOW_WORLD;
- return new THREE.Vector3(x-(point[2]+1),y+point[1]-1.74,z+point[0]-HOTEL_WINDOW_PLANE_X);
+ return new THREE.Vector3(x+(point[2]+1),y+point[1]-1.74,z-(point[0]-HOTEL_WINDOW_PLANE_X));
 }
 export function hotelWindowCoverage(eye,pad=0){
  const ratio=(eye[0]-HOTEL_WINDOW_PLANE_X)/Math.max(.05,eye[0]-HOTEL_WINDOW_APERTURE_X);
@@ -70,15 +71,17 @@ export function hotelWindowCovers(outer,inner){
   Math.abs(outer.y-inner.y)+inner.height/2<=outer.height/2+1e-8;
 }
 export function configureHotelWindowCamera(cam,eye,far=130,coverage=hotelWindowCoverage(eye,.45)){
- const distance=eye[0]-HOTEL_WINDOW_PLANE_X,n=cam.near;
+ const distance=eye[0]-HOTEL_WINDOW_PLANE_X;
  if(distance<=0)throw Error('Hotel window eye must be on room side');
+ // Clip the hotel's own wall and mullions without hiding the rest of the block.
+ const n=distance+.24;
  const {x,y,z}=hotelWindowWorldPoint(eye);
  const {x:centerX,y:centerY}=hotelWindowWorldPoint([HOTEL_WINDOW_PLANE_X,coverage.y,coverage.z]);
- cam.position.set(x,y,z);cam.lookAt(x,y,z-1);cam.far=far;
- cam.projectionMatrix.makePerspective((centerX-coverage.width/2-x)*n/distance,(centerX+coverage.width/2-x)*n/distance,
+ cam.position.set(x,y,z);cam.lookAt(x,y,z+1);cam.near=n;cam.far=far;
+ cam.projectionMatrix.makePerspective((x-centerX-coverage.width/2)*n/distance,(x-centerX+coverage.width/2)*n/distance,
   (centerY+coverage.height/2-y)*n/distance,(centerY-coverage.height/2-y)*n/distance,n,far);
  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();cam.updateMatrixWorld(true);
- return {x,y,z,yaw:0,stance:'walk'};
+ return {x,y,z,yaw:Math.PI,stance:'walk'};
 }
 export function applyRoomDaylight(r,progress,decor={}){
  const t=Math.max(0,Math.min(1,progress)),surviving=(decor.surface_curtainrod||0)>=4?0:

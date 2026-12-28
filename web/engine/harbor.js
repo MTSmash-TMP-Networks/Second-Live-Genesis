@@ -1,5 +1,17 @@
 import * as THREE from 'three';
 import {snowSurface} from './street_finish.js';
+import layout from './harbor_layout.json';
+
+const lobbyHeight=3.9;
+const floorCount=h=>Math.round((h-lobbyHeight)/3.18);
+const hotel=layout.buildings.find(b=>b.role==='hotel');
+// The front door faces the cross street. The central second-floor
+// window on the opposite side overlooks the waterfront district.
+export const HARBOR_HOTEL=Object.freeze({
+ x:hotel.x,doorZ:hotel.z-hotel.d/2,doorWidth:2.30,
+ window:Object.freeze({x:hotel.x,z:hotel.z+hotel.d/2,
+  y:lobbyHeight+1.5*(hotel.h-lobbyHeight)/floorCount(hotel.h)})
+});
 
 // The nine waterfront blocks use the server's footprints. Width and depth
 // include the facade, but clearances for balconies are above pedestrian height.
@@ -31,6 +43,57 @@ function texture(context){
  return t;
 }
 function rect(c,color,x,y,w,h){c.fillStyle=color;c.fillRect(x,y,w,h);}
+
+// Three independently addressable strips fit the whole marquee into the
+// last tile. The projecting blade also uses the five top-row glyphs.
+function hotelLetters(c,lamp){
+ for(const ctx of [c,lamp]){
+  ctx.save();
+  rect(ctx,ctx===c?'#102f37':'#020806',0,0,128,128);
+  ctx.fillStyle=ctx===c?'#ffedbd':'#ffd78a';
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ['HOTEL','HAFEN','BLICK'].forEach((word,row)=>{
+   ctx.font=row?'bold 30px serif':'bold 27px sans-serif';
+   for(let i=0;i<5;i++){
+    const x=row===2?[16,41,61,82,107][i]:16+24*i;
+    ctx.fillText(word[i],x,22+row*42,22);
+   }
+  });
+  ctx.restore();
+ }
+}
+
+// Warm reception glimpsed through reflected sky and the two glass leaves.
+function hotelLobby(c,lamp){
+ for(const ctx of [c,lamp]){
+  const night=ctx===lamp;
+  const wall=ctx.createLinearGradient(0,0,0,128);
+  wall.addColorStop(0,'#1c2729');wall.addColorStop(.54,'#ae8050');wall.addColorStop(1,'#483225');
+  rect(ctx,wall,0,0,128,128);
+  for(let i=0;i<128;i+=4)rect(ctx,'#1d0d0966',i,19,1,71);
+  rect(ctx,'#523c29',0,88,128,40);
+  for(let i=0;i<128;i+=16)rect(ctx,'#32291d',i,88,1,40);
+  rect(ctx,'#624127',22,69,84,25);
+  rect(ctx,'#ffdea6',21,68,86,2);
+  rect(ctx,'#ca9255',24,91,80,2);
+  for(const x of [18,32,49,79,96,110]){
+   const y=25+(x*7%21);
+   rect(ctx,'#1e1a16',x,0,1,y);
+   ctx.fillStyle='#ffedba';ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fill();
+   rect(ctx,'#b28250',x-2,y-4,5,2);
+  }
+  if(night)continue;
+  const sky=ctx.createLinearGradient(0,0,0,128);
+  sky.addColorStop(0,'#7eafc4bb');sky.addColorStop(.53,'#28485991');sky.addColorStop(1,'#132b385c');
+  rect(ctx,sky,0,0,128,128);
+  for(const x of [15,74]){
+   ctx.fillStyle='#d5efff24';ctx.beginPath();ctx.moveTo(x,0);
+   ctx.lineTo(x+18,0);ctx.lineTo(x+38,128);ctx.lineTo(x+20,128);ctx.fill();
+  }
+ }
+ // A constant sample here supplies the warm mast and canopy lights.
+ rect(lamp,'#ffe0a2',0,0,7,7);
+}
 
 // Shelved displays on the fixed panes and pendant lamps behind the door.
 // The same silhouettes mask the emission map after dark.
@@ -141,6 +204,10 @@ function facadeAtlas(){
     }
    }
    for(let i=0;i<500;i++)rect(c,'#44393314',rng()*128,rng()*128,1,1);
+  }else if(row===7&&col===7){
+   hotelLetters(c,lamp);
+  }else if(row===7&&col===3){
+   hotelLobby(c,lamp);
   }else if(row===7&&col>=4){
    promenadeTile(c,lamp,col);
   }else if(row===7){
@@ -149,7 +216,6 @@ function facadeAtlas(){
     rect(c,'#8193a6',i,0,1,128);rect(c,'#8294a6',0,i,128,1);
    }
    if(col===2)rect(lamp,'#ff4017',0,0,128,128);
-   if(col===3)rect(lamp,'#ffe0a2',0,0,128,128);
   }else{
    const shop=row===5,glazed=row===2;
    rect(c,paint[row]||'#414346',0,0,128,128);
@@ -231,18 +297,27 @@ class Block{
   this.pos=[];this.uv=[];this.uv1=[];this.colors=[];this.indices=[];
   this.trim=[];this.canopy=[];
  }
- face(a,b,c,d,tile,tint=0xffffff,shade=1){
+ face(a,b,c,d,tile,tint=0xffffff,shade=1,patch=null){
   const n=this.pos.length/3,ink=new THREE.Color(tint).multiplyScalar(shade);
   this.pos.push(...a,...b,...c,...d);
   for(let i=0;i<4;i++)this.colors.push(ink.r,ink.g,ink.b);
   const x=tile%8,y=7-Math.floor(tile/8),l=(x+.02)/8,r=(x+.98)/8,t=(y+.98)/8,f=(y+.02)/8;
+  this.indices.push(n,n+1,n+2,n,n+2,n+3);
+  if(patch){
+   const [u,v,x1,y1]=patch,uv=[u,128-y1,x1,128-y1,x1,128-v,u,128-v];
+   for(let i=0;i<8;i+=2){
+    const U=(x+uv[i]/128)/8,V=(y+uv[i+1]/128)/8;
+    this.uv.push(U,V);this.uv1.push(U,V);
+   }
+   return;
+  }
   if(tile===56||tile===58||tile===59)this.uv.push(.0625,.0625,.0625,.0625,.0625,.0625,.0625,.0625);
   else this.uv.push(l,f,r,f,r,t,l,t);
   // Never sample the illuminated row beside the paving, even under
   // extreme minification at a low camera angle.
-  if(tile>=48&&tile!==58&&tile!==59&&tile!==62)this.uv1.push(.0625,.1875,.0625,.1875,.0625,.1875,.0625,.1875);
+  if(tile===59)for(let i=0;i<4;i++)this.uv1.push((x*128+3)/1024,(y*128+125)/1024);
+  else if(tile>=48&&tile!==58&&tile!==62)this.uv1.push(.0625,.1875,.0625,.1875,.0625,.1875,.0625,.1875);
   else this.uv1.push(l,f,r,f,r,t,l,t);
-  this.indices.push(n,n+1,n+2,n,n+2,n+3);
  }
  floor(x,y,z,w,d,tile,shade=1){
   const l=x-w/2,r=x+w/2,t=z-d/2,b=z+d/2;
@@ -295,20 +370,87 @@ class Block{
   for(const z of [top+.11,bottom-.11])this.box((left+right)/2,.03,z,w,.06,.22,concrete);
   for(const x of [left+.11,right-.11])this.box(x,.03,(top+bottom)/2,.22,.06,d-.44,concrete);
  }
- building({x,z,w,d,h,style}){
+ hotelFront(point,box,w,h,dy,levels){
+  const teal=0x143540,brass=0xc39a5d,oak=0x744a33;
+  const panel=(u,y,v,width,height,tile,patch=null)=>{
+   const a=u-width/2,b=u+width/2,t=y+height/2,f=y-height/2;
+   this.face(point(a,f,v),point(b,f,v),point(b,t,v),point(a,t,v),tile,0xffffff,1,patch);
+  };
+  // The brass jambs terminate at the edges of the 2.30 m entrance.
+  box(0,1.94,.035,3,3.88,.07,teal);
+  panel(0,1.34,.08,HARBOR_HOTEL.doorWidth,2.62,59,[8,8,124,124]);
+  box(0,2.70,.11,2.46,.11,.14,brass);
+  box(0,1.34,.10,.045,2.62,.06,brass);
+  box(0,.11,.10,2.30,.16,.06,brass);
+  box(0,.026,1.05,2.44,.022,2.08,teal);
+  for(const s of [-1,1]){
+   box(1.11*s,.039,1.05,.034,.006,2.08,brass);
+   box(1.19*s,1.34,.11,.08,2.62,.14,brass);
+   box(.13*s,1.14,.20,.034,.76,.045,brass);
+   for(const y of [.83,1.45])box(.13*s,y,.15,.035,.035,.1,brass);
+   box(1.49*s,1.78,.24,.31,1.28,.19,teal);
+   box(1.49*s,1.78,.34,.25,1.18,.03,brass);
+   panel(1.49*s,1.78,.36,.19,1.10,59);
+  }
+  // A deep, column-free portico with oak soffit and recessed downlights.
+  box(0,3.38,1.18,9.7,.86,2.36,teal);
+  for(let i=-16;i<=16;i++)box(i*.29,2.925,1.22,.25,.055,2.24,oak);
+  for(const y of [2.98,3.78])box(0,y,1.20,9.78,.045,2.39,brass);
+  for(const s of [-1,1]){
+   panel(s*4.29,3.38,2.366,.53,.53,60);
+   for(const z of [.71,1.94]){
+    const a=1.48*s;
+    this.face(point(a-.13,2.89,z-.12),point(a+.13,2.89,z-.12),
+     point(a+.13,2.89,z+.12),point(a-.13,2.89,z+.12),59);
+   }
+  }
+  panel(-2.78,3.38,2.366,2.06,.65,63,[4,4,124,40]);
+  box(-1.46,3.38,2.37,.028,.37,.025,brass);
+  panel(.03,3.38,2.366,2.53,.74,63,[4,46,124,82]);
+  panel(2.56,3.38,2.366,2.53,.74,63,[4,88,124,124]);
+  // The vertical sign reads from either approach along the cross street.
+  const end=w/2-.4;
+  for(const y of [5.4,10.2])box(end,y,.94,.13,.13,1.88,brass);
+  box(end,7.8,1.19,.28,4.67,1.17,teal);
+  for(const s of [-1,1]){
+   box(end,7.8,1.19+s*.57,.32,4.7,.04,brass);
+   for(let i=0;i<5;i++){
+    const y=9.50-.85*i;
+    const at=(u,v)=>point(end+s*.144,y+v,1.19-s*u);
+    this.face(at(-.35,-.4),at(.35,-.4),at(.35,.4),at(-.35,.4),63,0xffffff,1,[4+24*i,4,28+24*i,40]);
+   }
+  }
+  // Dark piers and brass inlays flank the central stack of suites.
+  for(const side of [-1,1]){
+   box(1.50*side,(h+4)/2,.18,.38,h-4,.28,teal);
+   box(1.50*side,(h+4)/2,.33,.06,h-4,.04,brass);
+   box((w/2-.17)*side,(h+4)/2,.08,.32,h-4,.22,teal);
+  }
+  for(let floor=0;floor<levels;floor++){
+   const y=lobbyHeight+floor*dy;
+   box(0,y+.15,.3,2.79,.22,.59,teal);
+   box(0,y+.9,.53,2.78,.045,.05,brass);
+   for(let i=-6;i<=6;i++)box(.213*i,y+.57,.53,.033,.65,.033,teal);
+  }
+  box(0,h-.23,.22,w+.4,.36,.5,teal);
+  box(0,h-.09,.25,w+.54,.07,.53,brass);
+ }
+ building({x,z,w,d,h,style,role}){
   if(style==='tower'){this.tower(x,z,h);return;}
   const row=styles[style],r=random(x*733+z*341),glazed=style==='blue';
-  const base=3.9,levels=Math.round((h-base)/3.18),dy=(h-base)/levels;
+  const base=lobbyHeight,levels=floorCount(h),dy=(h-base)/levels;
   const edge=glazed?0x557080:style==='loft'?0x494848:concrete;
   for(const [nx,nz] of [[0,1],[1,0],[0,-1],[-1,0]]){
    const length=nz?w:d,bays=Math.round(length/(glazed?3.9:3.27)),step=length/bays;
    const point=(u,y,v=0)=>[x+nx*(w/2+v)+nz*u,y,z+nz*(d/2+v)-nx*u];
    const box=(u,y,v,width,height,depth,color)=>this.box(...point(u,y,v),nz?width:depth,height,nz?depth:width,color);
+   const hotel=role==='hotel',front=hotel&&nz===-1;
    const door=1+2*Math.floor(r()*4);
    for(let i=0;i<bays;i++){
     const a=step*i-length/2,b=a+step;
-    const shop=i===Math.floor(bays/2)?door:(door===1||door===7?0:2)+(r()<.5?0:4);
-    this.face(point(a,0),point(b,0),point(b,base),point(a,base),40+shop);
+    const center=i===Math.floor(bays/2);
+    const shop=hotel?(i%2?0:4):center?door:(door===1||door===7?0:2)+(r()<.5?0:4);
+    if(!front||!center)this.face(point(a,0),point(b,0),point(b,base),point(a,base),40+shop);
     for(let j=0;j<levels;j++){
      const y=base+j*dy;
      this.face(point(a,y),point(b,y),point(b,y+dy),point(a,y+dy),row*8+Math.floor(r()*8),
@@ -327,7 +469,8 @@ class Block{
    if(glazed||style==='sand')for(let j=1;j<levels;j++)
     box(0,base+j*dy,.08,length+.19,.14,.24,edge);
    // A shadowed canopy above the shop entrance and trim around the roof.
-   box(bays%2?0:step/2,3.05,.51,step+.4,.12,1.16,trim);
+   if(front)this.hotelFront(point,box,w,h,dy,levels);
+   if(!hotel)box(bays%2?0:step/2,3.05,.51,step+.4,.12,1.16,trim);
    box(0,h+.19,-.12,length,.38,.22,edge);
   }
   this.floor(x,h,z,w,d,53);
