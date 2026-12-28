@@ -1281,7 +1281,7 @@ export class FreeWorldView{
   }
   for(const p of peers){
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
-   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.slot<0?p.avatar?.npcAddon:null,p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);let a=this.peers.get(p.slot);
+   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.slot<0?p.avatar?.npcAddon:null,p.slot<0?p.avatar?.beachOutfit:null,p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);let a=this.peers.get(p.slot);
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
    if(!a){
     const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar):null;
@@ -1292,7 +1292,7 @@ export class FreeWorldView{
    const now=performance.now();
    if(a.hitSeq>0&&Number.isInteger(p.hitSeq)&&p.hitSeq<a.hitSeq&&!p.dead)continue;
    if(p.seat?.id!==a.target?.seat?.id||p.seat?.slot!==a.target?.seat?.slot)a.poseAt=-Infinity;
-   if(p.slot>=0&&!!p.swimming!==!!a.target?.swimming)a.poseAt=-Infinity;
+   if(!!p.swimming!==!!a.target?.swimming)a.poseAt=-Infinity;
    if(p.slot>=0&&!!p.parachute!==!!a.target?.parachute){
     a.poseAt=-Infinity;
     if(!p.parachute)clearParachute(a.g);
@@ -1561,15 +1561,21 @@ export class FreeWorldView{
    if(!poseAllowed(p)){this.peerShadow(a,distance);continue;}
    const poseStart=performance.now();
    animationDt=a.poseElapsed;a.poseElapsed=0;a.poseAt=now;a.poseStatus=status;
-   if(p.slot>=0&&(p.parachute||p.swimming)){
-    resetRoomAvatarPose(g);animateCharacter(g,animationDt,false,'walk');
-    if(p.parachute)applyParachute(g,p.parachute,now);
+   if((p.slot>=0&&p.parachute)||(p.swimming&&this.terrain)){
+    if(p.slot>=0&&p.parachute){
+     resetRoomAvatarPose(g);animateCharacter(g,animationDt,false,'walk');
+     applyParachute(g,p.parachute,now);
+    }
     else{
      this.swimWater??=new SwimWater(this.scene);
-     applySwimPose(g,this.swimWater.sample(a,this.terrain,g.position,g.rotation.y,p.stance==='sprint',animationDt,seconds,storm,distance<28));
+     const swim=this.swimWater.sample(a,this.terrain,g.position,g.rotation.y,p.stance==='sprint',animationDt,seconds,storm,distance<28);
+     if(p.slot>=0||!sampleNpc(g,animationDt,false,{key:'swim',swim})){
+      resetRoomAvatarPose(g);animateCharacter(g,animationDt,false,'walk');
+      applySwimPose(g,swim);
+     }
     }
     if(g.userData.roomAvatarProps?.size)updateRoomAvatarProp(g,models,null);
-    syncAvatarWounds(g,p.wounds);this.peerShadow(a,distance);
+    syncAvatarWounds(g,p.wounds);this.peerShadow(a,distance);recordPose(p,poseStart);
     continue;
    }
    const reaction={age:hitAge,zone:a.hitZone,legs:p.slot<0?p.injuredLegs||[]:[],moving,remotePlayer:p.slot>=0,

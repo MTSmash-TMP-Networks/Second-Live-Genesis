@@ -192,6 +192,7 @@ def stage_runtime() -> Path:
         ("optional-vehicles/school-bus/school-bus.glb", "vehicles"),
         ("optional-beach/lounger.glb", "beach"),
         ("optional-beach/umbrella.glb", "beach"),
+        ("optional-beach/tiki-bar.glb", "beach"),
     ):
         dest = assets / "polyhaven" / folder / Path(source).name
         dest.parent.mkdir(parents=True, exist_ok=True)

@@ -127,6 +127,12 @@ export async function run(offline=false){
   const shade=beachGroup.getObjectByName('beach-umbrella');
   assert(shade.instanceColor.getX(0)!==shade.instanceColor.getX(1),'Lost alternating umbrella fabrics');
  }
+ const kiosk={...beach,colliders:[...beach.colliders,{type:'beach-bar',bounds:[[3.92,.5,20.72],[.6,1.08,2.56]]}]};
+ parks.set([fixture,kiosk]);await parks.beachReady;parkRoot.updateMatrixWorld(true);
+ const barGroup=parkRoot.children[1],bar=barGroup.getObjectByName('beach-bar');
+ assert(offline?!bar:bar?.isInstancedMesh&&bar.count===1&&bar.geometry.index.count<30000&&bar.material.map&&bar.castShadow,'Beach bar model or fallback failed');
+ const counter=topAt(barGroup,4.2,22);
+ assert(counter>1.55&&counter<1.61,'Counter outside interaction bounds '+counter);
  const entrance=new THREE.Raycaster(new THREE.Vector3(1.7,1.6,-.70),new THREE.Vector3(-1,0,0),0,1);
  bus.foldDoor(true,.6);read();
  assert(!entrance.intersectObject(bus.root).length,'Folding door obstructs the entrance');

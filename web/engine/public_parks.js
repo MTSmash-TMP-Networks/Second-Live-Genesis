@@ -3,6 +3,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {snowSurface} from './street_finish.js';
 
 const beachFiles={
+ 'beach-bar':'tiki-bar.glb?v=bae1973c678a',
  bed:'lounger.glb?v=38c3f339f1e7',
  umbrella:'umbrella.glb?v=a6e0fb69f0b3'
 };
@@ -28,12 +29,18 @@ function beachCanvas(material){
 
 function beachBatch(type,model,parts){
  const mesh=new THREE.InstancedMesh(model.geometry,model.material,parts.length);
- mesh.name=type==='bed'?'beach-lounger':'beach-umbrella';
+ mesh.name=type==='beach-bar'?type:type==='bed'?'beach-lounger':'beach-umbrella';
  const matrix=new THREE.Matrix4(),color=new THREE.Color();
  parts.forEach(({bounds:[[x,y,z],[w,h,d]],side,color:tint},i)=>{
-  // Both GLBs are authored in metres, with Y=0 at the measured sand level.
+  // Beach GLBs are authored in metres, with Y=0 at the measured sand level.
   // The head end faces -X. Keep the centre and heading of the bed pose.
   const dir=side===-1?-1:1;
+  if(type==='beach-bar'){
+   // The server anchors the counter. The GLB origin is 22 cm behind it.
+   matrix.makeRotationY(Math.PI/2);
+   mesh.setMatrixAt(i,matrix.setPosition(x+w/2-.22,y,z+d/2));
+   return;
+  }
   if(type==='bed')matrix.makeScale(dir*w/2.15,h/.84,dir*d/.86);
   else{
    matrix.makeScale(1,h/2.38,1);
@@ -90,9 +97,27 @@ export class PublicParks {
      if(parts.length)pending.push(this.beach(group,type,parts));
     }
     this.build(group,{...row,colliders:row.colliders.filter(part=>!beachFiles[part.type])});
+    const bar=row.colliders.find(p=>p.type==='beach-bar');
+    if(bar)this.barSign(group,bar);
    }else this.build(group,row);
   }
   this.beachReady=Promise.all(pending);
+ }
+ barSign(group,bar){
+  if(typeof document==='undefined')return;
+  const [[x,y,z],[w,,d]]=bar.bounds;
+  const canvas=document.createElement('canvas');canvas.width=768;canvas.height=128;
+  const c=canvas.getContext('2d');
+  c.fillStyle='#153e41';c.fillRect(0,0,768,128);
+  c.strokeStyle='#e7b568';c.lineWidth=4;c.strokeRect(8,8,752,112);
+  c.fillStyle='#ffd27e';c.beginPath();c.arc(81,66,34,Math.PI,0);c.fill();
+  for(let i=0;i<3;i++)c.fillRect(42+i*6,71+i*9,78-i*12,4);
+  c.font='bold 72px sans-serif';c.fillStyle='#fff3d4';c.textAlign='center';c.textBaseline='middle';
+  c.fillText('S T R A N D B A R',429,67,570);
+  const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
+  const sign=new THREE.Mesh(new THREE.PlaneGeometry(2.22,.37),new THREE.MeshStandardMaterial({map,roughness:.92}));
+  sign.rotation.y=Math.PI/2;sign.position.set(x+w+.2,y+2.035,z+d/2);
+  group.add(sign);this.signs.push(sign);
  }
  async beach(group,type,parts){
   let asset=this.beachModels.get(type);
@@ -138,10 +163,19 @@ export class PublicParks {
    // One unobtrusive painted boarding line beside the waiting area.
    slab('mark',[board[0]-.7*Math.cos(yaw),0,board[2]+.7*Math.sin(yaw)],.075,5.6,.049);
   }
-  for(const path of row.paths)surface(path,'path',.047);
+  // The beach reserves sand around the counter, without paving over it.
+  if(row.kind!=='beach')for(const path of row.paths)surface(path,'path',.047);
   for(const part of row.colliders){
    const [[bx,by,bz],[w,h,d]]=part.bounds,x=bx+w/2,z=bz+d/2;
-   if(part.type==='sofa'){
+   if(part.type==='beach-bar'){
+    const cx=x-.22;
+    add('wood',x,by+.5,z,w,1,d);
+    add('sign',x,by+1.04,z,w+.04,.08,d);
+    add('wood',cx-.73,by+.9,z,.16,1.8,d);
+    for(const dx of [-.75,.62])for(const dz of [-1.3,1.3])
+     add('wood',cx+dx,by+1.25,z+dz,.14,2.5,.14);
+    for(let i=0;i<6;i++)add('wood',cx-.06,by+2.21+i*.192,z,2.54-i*.38,.22,3.5-i*.45);
+   }else if(part.type==='sofa'){
     // Front is aligned with the server's chair_pose convention (world X).
     const back=x-part.side*(w/2-.055);
     for(const zz of [z-d*.36,z+d*.36]){

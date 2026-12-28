@@ -688,7 +688,7 @@ function staffCloth(parent,rows,material){
 }
 function staffApron(role,rows,scale){
  const group=new THREE.Group();group.name=role==='maintenance'?'Reparaturkolonne · Warnweste':'Village staff apron '+role;
- const cloth=new THREE.MeshStandardMaterial({color:role==='maintenance'?0xf18126:role==='market'?0x315c47:0x633e32,roughness:.96,side:THREE.DoubleSide});
+ const cloth=new THREE.MeshStandardMaterial({color:role==='maintenance'?0xf18126:role==='market'?0x315c47:role==='beach'?0x0b7181:0x633e32,roughness:.96,side:THREE.DoubleSide});
  const pocket=cloth.clone();pocket.color.multiplyScalar(1.13);
  staffCloth(group,rows.slice(role==='maintenance'?1:0,5),cloth);
  for(const side of [-1,1]){
@@ -783,7 +783,7 @@ function fitServiceUniform(root,role){
 export function applyVillageStaffUniform(root,role){
  const u=root.userData;if(!u.villageNpc)return null;
  if(role==='police'||role==='firefighter')return fitServiceUniform(root,role);
- if(!['market','cafe','maintenance'].includes(role))return null;
+ if(!['market','cafe','maintenance','beach'].includes(role))return null;
  if(!u.originalOnly&&!u.staffApronFallback){
   u.staffApronFallback=staffApron(role,staffApronShape.map(([y,w,z])=>[y,w,z,0]),1);
   u.body.add(u.staffApronFallback);

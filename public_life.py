@@ -18,7 +18,8 @@ PARKS=(
     ('park-country','Landpark',((57,10),(30,-35),(25,8),(20,10),(10,9))),
 )
 BEACH_Z=(45.,47.,49.,51.,53.,55.,57.,59.)
-VISITORS=(4,13,5,16,2,15)
+PARK_VISITORS=(4,13)
+BEACH_VISITORS=(5,16,2,15)
 
 class PublicLife:
     def __init__(self,world):
@@ -29,6 +30,8 @@ class PublicLife:
         self.shelters={}
         self.last_seat_attempt=None
         self.prepare()
+        from beach_bar import install_beach_bar
+        install_beach_bar(self)
 
     def prepare(self):
         w=self.world;v=w.village;parks=w.park_life
@@ -114,7 +117,7 @@ class PublicLife:
                 # spare. Real reservations only happen at the chair.
                 places=[(part,p) for part,p,home in visits]
                 for i in range(0,len(visits),2):
-                    self.visitor(row,places[i:]+places[:i],len(self.visitors),visits[i][2])
+                    self.visitor(row,places[i:]+places[:i],len(self.visitors),visits[i][2],i//2)
 
     @staticmethod
     def layout(key,label,x,z):
@@ -141,7 +144,7 @@ class PublicLife:
         w.village.rows[key]=row
         w.village.park_parts.update((p['id'],p) for p in row['colliders'])
 
-    def visitor(self,row,places,index,home=None):
+    def visitor(self,row,places,index,home=None,beach_index=None):
         w=self.world;v=w.village
         part,approach=places[0]
         # Stable slots outside the existing resident, reserve-driver,
@@ -150,12 +153,13 @@ class PublicLife:
         if w.blocked(approach):return
         home=home or approach[:]
         n=dict(slot=slot,nickname='Strandgast' if row['kind']=='beach' else 'Parkbesucher',
-               avatar={**DEFAULT_AVATAR,'model':VISITORS[index%len(VISITORS)],'beard':0,'topColor':index%8},
+               avatar={**DEFAULT_AVATAR,'model':BEACH_VISITORS[beach_index] if beach_index is not None else PARK_VISITORS[index],'beard':0,'topColor':index%8},
                position=home[:],home=home[:],yaw=0.,stance='walk',weapon=None,hp=100,life=1,score=0,
                target=None,velocity=[0.,0.,0.],moving=False,trail=[],route=0,patrol_turn_until=0.,
                next_action=v.last_tick,respawn=0.,dead_at=None,shot_seq=0,shot=None,hit_seq=0,hit_zone=None,
                hit_at=None,injured_legs=[],stagger_until=0.,visit_building=None,visit_elapsed=0.,
                visit_after=math.inf,visit_index=-1,visit_wait=0.,activity=None,dailyPlace=row['id'])
+        if beach_index is not None:n['avatar']['beachOutfit']=beach_index+1
         if any(a['slot']==slot for a in v.npcs):return
         v.npcs.append(n)
         self.visitors[slot]=(row,part,approach,home)
@@ -190,16 +194,24 @@ class PublicLife:
             # Different lanes for passing visitors. Approach each bed
             # through the narrow gap between the cushion and the next pole.
             lane=row['aisle']+(.98 if slot%2 else .26)
+            # After a swim, align with a free gap from the sea side.
+            # A different lounger may now be occupied by a player.
+            if x>self.shore(z)-3.:
+                gap=choice[1][2] if choice else home[2]
+                path=[point(self.shore(gap)-1.9,gap)]
+                if choice:return [*path,choice[1]]
+                path.append(point(lane,gap))
+                z=gap
             if choice or shelter:
                 goal=choice[1] if choice else shelter
                 if abs(z-goal[2])>.12:
-                    path=[point(lane,z),point(lane,goal[2])]
+                    path.extend((point(lane,z),point(lane,goal[2])))
             else:
                 turn=npc.get('publicTurn',0)
                 offset=(3.1,5.3,-1.7,-3.6)[(turn+slot)%4]
                 dest=max(BEACH_Z[0]-.8,min(BEACH_Z[-1]+.9,home[2]+offset))
                 if abs(dest-z)<1.:dest=home[2]+(2.6 if z<=home[2] else -.7)
-                path=[point(lane,z)]
+                path.append(point(lane,z))
                 goal=point(lane,dest)
         else:
             if choice:
@@ -214,14 +226,99 @@ class PublicLife:
         path.append(goal)
         return path
 
+    def shore(self,z):
+        return interpolate(self.world.terrain.doc['frontier']['shore'],z)
+
+    @staticmethod
+    def in_water(npc):
+        # The shallow wading phase is already off the pedestrian navmesh.
+        trip=npc.get('publicSwim')
+        return bool(trip and trip['wet'])
+
+    @staticmethod
+    def stop_swim(npc):
+        npc.pop('publicSwim',None)
+        npc.pop('swimming',None)
+        if npc.get('activity')=='swim':npc['activity']=None
+
+    def start_swim(self,npc,seat,now):
+        # Use the exit beside the actual lounger, never cut across another
+        # bed when the usual standing point was blocked.
+        entry=next((p for part,p in self.access[npc['slot']] if part['id']==seat['id']),None)
+        if not entry or math.dist(entry,npc['position'])>.10:return
+        z=entry[2];shore=self.shore(z)
+        lap=npc['avatar']['beachOutfit']+npc.get('publicVisits',0)
+        far=shore+10.2+.65*(lap%4)
+        side=1. if lap%2 else -1.
+        # A semicircle offshore. Validate the depth on the actual terrain,
+        # since an older save may have a shallower or built-up shoreline.
+        w=self.world
+        if not w.swimming({'position':[far,w.swim_floor(far,z),z]}):return
+        path=[(far+.8*math.sin(i*math.pi/8),z+side*.8*(1.-math.cos(i*math.pi/8))) for i in range(9)]
+        npc.update(publicSwim=dict(path=path,wet=False,end=now+22.,side=side,start=z),
+                   publicSwimAfter=now+72.+lap%5*4.,publicPath=[],publicChoice=None)
+
+    def swim_step(self,npc,trip,now,dt,continue_trip):
+        from free_world import SWIM
+        from free_combat import active_fires,near_fire
+        w=self.world;p=npc['position'];x,_,z=p
+        path=trip['path']
+        if not continue_trip or now>=trip['end']:path.clear()
+        while path and math.hypot(path[0][0]-x,path[0][1]-z)<.05:path.pop(0)
+        if not path and not trip['wet'] and x<=self.shore(z)-1.8:
+            self.stop_swim(npc)
+            npc['publicRestAfter']=max(now,(npc.get('hit_at') or -math.inf)+8.,npc.get('_seatUnsafeUntil',0.))
+            return
+        if w.swimming(npc):pace=SWIM['pace']*(.84+.04*npc['avatar']['beachOutfit'])
+        elif trip['wet']:pace=1.
+        else:pace=w.village.walking_pace(npc)
+        fires=active_fires(w,now)
+        # Filter once for all attempts, including a sidestep on the way back.
+        nearby=[a['position'] for a in (*w.players.values(),*w.village.npcs)
+                if a is not npc and a.get('hp',100)>0 and not a.get('vehicle')
+                and not a.get('medicalInCar') and abs(a['position'][0]-x)<.75 and abs(a['position'][2]-z)<.75]
+        # One short, swept step. Never snap to a waypoint, a free bed or
+        # dry ground, even after the last observer leaves or a storm begins.
+        def advance(tx,tz):
+            dx,dz=tx-x,tz-z
+            distance=math.hypot(dx,dz)
+            if distance<1e-6:return False
+            scale=min(1.,.10/distance,dt*pace/distance)
+            for fraction in (.5,1.):
+                xx=x+dx*scale*fraction;zz=z+dz*scale*fraction
+                q=[xx,w.swim_floor(xx,zz),zz]
+                if abs(q[1]-p[1])>.30 or w.blocked(q):return False
+                if fires and near_fire(w,q,None,fires,.3):return False
+                for a,b,c in nearby:
+                    if abs(q[1]-b)<1.1 and math.hypot(xx-a,zz-c)<min(.62,math.hypot(x-a,z-c)):return False
+            face_pedestrian_goal(npc,dx,dz,dt)
+            npc.update(position=q,moving=True,velocity=[(q[i]-p[i])/dt for i in range(3)])
+            trip['wet']=bool(w.terrain.water(xx,zz))
+            if not trip['wet']:npc['navSafe']=q[:]
+            return True
+
+        # On obstruction turn back. If the way ashore is occupied, slide
+        # parallel to the shore until the next clear exit. No path search.
+        if path and not advance(*path[0]):path.clear()
+        if not path and not advance(x-1.,z):
+            if not trip['wet']:
+                self.stop_swim(npc)
+                return
+            for sign in (trip['side'],-trip['side']):
+                if abs(z+sign*.1-trip['start'])<=4. and advance(x,z+sign):
+                    trip['side']=sign
+                    break
+        npc['swimming']=w.swimming(npc)
+        npc['activity']='swim' if npc['swimming'] else None
+
     def step(self,npc,now,dt,hours,players,showers):
         from village_maintenance import pedestrian_step
         w=self.world;row,part,_,home=self.visitors[npc['slot']]
         weather=w.village.weather
         beach=row['kind']=='beach'
         slot=abs(npc['slot'])
-        # Some guests enjoy a short, fully dressed rest on cool clear
-        # mornings. Others prefer walking until the beach warms up.
+        # A cool but dry morning permits a short rest. Only warm, calm
+        # daylight permits a swim and departure requires a nearby observer.
         seat=npc.get('seat')
         min_temp=(5.,11.,3.,9.)[slot%4] if beach else 0.
         dry=(showers<(.35 if seat else .18) and weather.get('cover',0.)<.08
@@ -230,6 +327,14 @@ class PublicLife:
                and weather.get('temperature',15.)>=min_temp-(1. if seat else 0.))
         npc['dailyRoutine']='leisure' if relax else 'walk'
         npc['dailyPlace']=row['id']
+        near=any(math.hypot(p['position'][0]-npc['position'][0],p['position'][2]-npc['position'][2])<65 for p in players.values())
+        swim_ok=(beach and near and relax and 8.<=hours%24<18.5 and showers<.08
+                 and weather.get('temperature',15.)>=19. and weather.get('storm',0.)<.1
+                 and not npc.get('injured_legs') and not npc.get('target')
+                 and (npc.get('hit_at') is None or now-npc['hit_at']>=8.))
+        if npc.get('publicSwim'):
+            self.swim_step(npc,npc['publicSwim'],now,dt,swim_ok)
+            return
         if seat:
             npc['activity']='rest'
             if relax:npc.pop('publicStandAt',None)
@@ -237,8 +342,10 @@ class PublicLife:
             if now>=min(npc.get('publicStandAt',math.inf),npc.get('publicRestUntil',now)):
                 if w.stand_resident(npc,now):
                     npc['publicRestAfter']=now+8.+(slot*5)%9
+                    if swim_ok and now>=npc.get('publicSwimAfter',0.):
+                        self.start_swim(npc,seat,now)
             return
-        if not any(math.hypot(p['position'][0]-npc['position'][0],p['position'][2]-npc['position'][2])<65 for p in players.values()):return
+        if not near:return
 
         if relax and 'publicRestAfter' not in npc:
             npc['publicRestAfter']=npc['publicPause']=now+.8*(slot%4)
@@ -277,6 +384,7 @@ class PublicLife:
                 npc.pop('publicStandAt',None)
                 visits=npc.get('publicVisits',0)+1
                 duration=(35. if weather.get('temperature',15.)>=12. else 17.)+(slot*13+visits*7)%34
+                if swim_ok and visits==1:duration=20.+2.8*(slot%4)
                 npc.update(publicVisits=visits,publicChoice=None,publicRestUntil=now+duration,activity='rest')
                 return
         if choice:

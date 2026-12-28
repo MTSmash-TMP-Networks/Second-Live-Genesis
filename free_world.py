@@ -2185,11 +2185,12 @@ class FreeWorld:
 
     def use_house_item(self,row,data,now):
         key=data.get('id')
-        part=self.village.structure.parts.get(key) if isinstance(key,str) else None
-        need(part and part.get('furniture') and part.get('theme')=='home' and part['hp']>0,
+        part=self.furniture_part(key) if isinstance(key,str) else None
+        bar=bool(part and part.get('type')=='beach-bar' and part.get('theme')=='beach')
+        need(part and part.get('furniture') and (bar or part.get('theme')=='home') and part['hp']>0,
              'Möbelstück nicht verfügbar',409)
         kind=part['type']
-        need(kind in HOUSE_SWITCHES or kind in HOUSE_ACTIVITIES,'Hier ist eine andere Aktion nötig')
+        need(bar or kind in HOUSE_SWITCHES or kind in HOUSE_ACTIVITIES,'Hier ist eine andere Aktion nötig')
         need(now-row['edit_at']>=.18,'Bitte kurz warten',429)
         seat=row.get('seat')
         if seat:
@@ -2216,6 +2217,16 @@ class FreeWorld:
         ignore=seat['id'] if seat and -math.sin(seat['yaw'])*ray[0]>0 else key
         need(not any(o.get('id') not in (key,ignore) and prism_ray(eye,ray,o,distance)<distance-.01 for o in nearby),
              'Möbelstück verdeckt',409)
+        if bar:
+            need(x>=part['bounds'][0][0]+part['bounds'][1][0],'Bitte vor den Tresen treten',409)
+            need(any(n.get('staffStation')==key and n['hp']>0 and not n.get('medicalState')
+                     and math.dist(n['home'],n['position'])<.2 for n in self.village.npcs),
+                 'Die Strandbar ist gerade unbesetzt',409)
+            need(now>=row.get('nextCoconut',0.),'Du hast gerade etwas getrunken',409)
+            row.update(edit_at=now,nextCoconut=now+30.)
+            restored=min(5,100-row['hp'])
+            row['hp']+=restored
+            return 'Kokoswasser getrunken'+(' · +%d HP'%restored if restored else '')
         self.furniture_snapshot(now)
         actions=self.house_actions
         row['edit_at']=now

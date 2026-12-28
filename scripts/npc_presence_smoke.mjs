@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import * as THREE from 'three';
 import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,animateCharacter,disposeCharacter} from '../web/engine/character.js';
 import {prepareRealistic,selectVillageNpcOverride} from '../web/engine/realistic_character.js';
-import {roomRig,applyRoomAvatarPose,resetRoomAvatarPose,applyVillageActivity} from '../web/engine/avatar_room_pose.js';
+import {applySwimPose,roomRig,applyRoomAvatarPose,resetRoomAvatarPose,applyVillageActivity} from '../web/engine/avatar_room_pose.js';
 import {FreeWorldView,selectDetailedActors} from '../web/engine/free_world.js';
 
 const dir=process.argv[2];if(!dir)throw Error('Missing staged avatar directory');
@@ -37,6 +37,17 @@ const visible=root=>{let count=0;root.traverseVisible(o=>{if(o.isMesh)count++;})
 
 // Exercise the real world actor factory, not only the standalone avatar.
 const view=Object.create(FreeWorldView.prototype);view.scene=new THREE.Scene();
+for(const [i,model] of [5,16,2,15].entries()){
+ const guest=view.avatar({slot:-1402-i,nickname:'Gast',avatar:{...DEFAULT_CHARACTER,model,beachOutfit:i+1}},false);
+ assert.equal(guest.userData.beachOutfit,i+1);
+ applySwimPose(guest,{phase:1.2,stroke:1,depth:1.37});
+ const height=guest.userData.head.getWorldPosition(new THREE.Vector3()).y;
+ assert.ok(height>1.50&&height<1.65,'Swimming distance body head at '+height);
+ resetRoomAvatarPose(guest);disposeCharacter(guest);
+}
+const ordinary=createCharacter({...DEFAULT_CHARACTER,model:5,beachOutfit:1},{legacyOnly:true,visibleDistanceBody:true});
+assert.ok(!ordinary.userData.beachOutfit);
+disposeCharacter(ordinary);
 const first=view.avatar({slot:-100,nickname:'existing',avatar:{...DEFAULT_CHARACTER,model:1}},false);
 const second=view.avatar({slot:-108,nickname:'Blonde Confidence',avatar:{...DEFAULT_CHARACTER,model:18,npcAddon:26}},false);
 assert.ok(visible(first)&&visible(second),'distance NPCs must be visible before queuing');

@@ -8,6 +8,10 @@ Docker und der native Build übernehmen sie direkt aus dem Checkout.
 - [Short School Bus](https://mint.gg/free-3d-models/short-school-bus) – [Anpassung für Linie 1](optional-vehicles/school-bus/README.md)
 - [Wooden Sun Lounger](https://mint.gg/free-3d-models/wooden-sun-lounger) und [Patio Umbrella](https://mint.gg/free-3d-models/patio-umbrella) – [Maße und Bearbeitung](optional-beach/README.md)
 
+Die [Tiki Bar von vinish.dev](https://vinish.dev/free-3d-models/tiki-and-polynesia)
+steht unter [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Die [bearbeitete Strandbar](optional-beach/README.md#strandbar) wird ebenfalls mitgeliefert.
+
 ## Startraum
 
 Die Originaldateien für den Startraum werden erst beim Docker-Build heruntergeladen. Inventarfotos sind weiterhin optional. Die nachstehenden Asset-Seiten wurden fuer den v0.6-Startraum ausgewaehlt und recherchiert.

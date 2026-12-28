@@ -44,7 +44,7 @@ class PublicLifeTests(unittest.TestCase):
                 self.assertEqual(r['bounds'][1][0]*r['bounds'][1][2],432.)
                 self.assertFalse(w.blocked([r['aisle'],0.,r['center']]))
                 self.assertEqual(sum(p['type']=='sofa' for p in r['colliders']),4)
-        beach=sites['beach-east'];self.assertEqual(len(beach['colliders']),16)
+        beach=sites['beach-east'];self.assertEqual(sum(p['type'] in ('bed','umbrella') for p in beach['colliders']),16)
         for part in beach['colliders']:
             if part['type']!='bed':continue
             x,y,z=chair_pose(part)['position']
@@ -147,6 +147,120 @@ class PublicLifeTests(unittest.TestCase):
         self.assertEqual(len(taken),4)
         self.assertFalse(taken & busy)
         self.assertEqual(sum(bool(p.get('seat')) for p in w.players.values()),2)
+
+    def test_beach_swim_round_trip_and_reoccupied_lounger(self):
+        w,clock=self.make_world()
+        viewer=self.observer(w,'visitor',1,[131.,.55,50.])
+        w.village.weather.update(temperature=25.,rain=0.,snow=0.,storm=0.,wetness=0.,cover=0.)
+        visitors=[n for n in w.village.npcs if w.public_life.manages(n) and n['dailyPlace']=='beach-east']
+        self.assertEqual([(n['avatar']['model'],n['avatar']['beachOutfit']) for n in visitors],
+                         [(5,1),(16,2),(2,3),(15,4)])
+        rested={};waded=set();swam={};returned=set();overlap=False
+        for _ in range(1450):
+            old={n['slot']:(n['position'][:],bool(n.get('seat'))) for n in visitors}
+            self.tick(w,clock)
+            if all(n.get('swimming') for n in visitors):overlap=True
+            for n in visitors:
+                slot=n['slot'];q=n['position']
+                if n.get('seat'):
+                    rested.setdefault(slot,n['seat']['id'])
+                    if slot in swam:
+                        returned.add(slot)
+                        self.assertNotEqual(n['seat']['id'],viewer['seat']['id'])
+                    continue
+                if not old[slot][1]:self.assertLess(math.dist(old[slot][0],q),.13)
+                self.assertFalse(w.blocked(q))
+                self.assertAlmostEqual(q[1],w.swim_floor(q[0],q[2]),places=4)
+                self.assertEqual(bool(n.get('swimming')),w.swimming(n))
+                self.assertEqual(w.public_life.in_water(n),bool(w.terrain.water(q[0],q[2])))
+                if not n.get('swimming'):
+                    if w.public_life.in_water(n):waded.add(slot)
+                    continue
+                self.assertEqual(n['activity'],'swim')
+                self.assertIn(slot,rested)
+                self.assertIn(slot,waded)
+                if slot in swam:continue
+                swam[slot]=clock[0]
+                snapshot=next(a for a in w.village.snapshot() if a['slot']==slot)
+                self.assertTrue(snapshot['swimming'])
+                if len(swam)==1:
+                    # No reservation remains while the visitor swims.
+                    _,_,entry,_=w.public_life.visitors[slot]
+                    viewer['position']=entry[:]
+                    w.sit(viewer,{'id':rested[slot]},clock[0])
+            if len(returned)==4:break
+        self.assertEqual(len(returned),4)
+        self.assertTrue(overlap)
+        self.assertGreater(max(swam.values())-min(swam.values()),10.)
+
+    def test_surviving_swimmer_returns_and_casualty_respawns_on_land(self):
+        w,clock=self.make_world()
+        self.observer(w,'visitor',1,[131.,.55,50.])
+        v=w.village
+        v.weather.update(temperature=25.,rain=0.,snow=0.,storm=0.,wetness=0.,cover=0.)
+        visitors=[n for n in v.npcs if w.public_life.manages(n) and n['dailyPlace']=='beach-east']
+        for _ in range(160):
+            self.tick(w,clock)
+            if all(n.get('seat') for n in visitors):break
+        for n in visitors:n['publicRestUntil']=clock[0]
+        for _ in range(240):
+            self.tick(w,clock)
+            if all(n.get('swimming') for n in visitors):break
+        self.assertTrue(all(n.get('swimming') for n in visitors))
+        survivor,casualty=visitors[:2]
+        life=casualty['life']
+        self.assertFalse(v.damage_npc(survivor,'visitor',12,clock[0],weapon='pistol',direction=(1.,0.,0.)))
+        self.assertTrue(v.damage_npc(casualty,'visitor',100,clock[0],weapon='pistol',direction=(1.,0.,0.)))
+        self.assertFalse(casualty.get('swimming') or casualty.get('publicSwim') or casualty.get('medicalState'))
+        for _ in range(160):
+            x=survivor['position'][0]
+            self.tick(w,clock)
+            self.assertFalse(survivor.get('target') or survivor.get('weapon'))
+            self.assertLessEqual(survivor['position'][0],x)
+            if not w.public_life.in_water(survivor):break
+        self.assertFalse(w.public_life.in_water(survivor))
+        self.assertEqual(survivor['hp'],88)
+        for _ in range(330):
+            self.tick(w,clock)
+            if casualty['life']!=life:break
+        self.assertEqual(casualty['life'],life+1)
+        self.assertEqual(casualty['hp'],100)
+        self.assertFalse(casualty.get('swimming') or casualty.get('publicSwim'))
+        self.assertEqual(w.terrain.water(casualty['position'][0],casualty['position'][2]),0.)
+        self.assertFalse(w.blocked(casualty['position']))
+
+    def test_swimmers_turn_back_when_interrupted(self):
+        for reason in ('storm','empty'):
+            with self.subTest(reason=reason):
+                w,clock=self.make_world()
+                player=self.observer(w,'visitor',1,[131.,.55,50.])
+                weather=w.village.weather
+                weather.update(temperature=25.,rain=0.,snow=0.,storm=0.,wetness=0.,cover=0.)
+                n=next(n for n in w.village.npcs if n.get('dailyPlace')=='beach-east')
+                def step():
+                    clock[0]+=.05
+                    w.public_life.step(n,clock[0],.05,12.,w.players,weather['rain'])
+                for _ in range(1050):
+                    step()
+                    if n.get('swimming'):break
+                self.assertTrue(n.get('swimming'))
+                x,_,z=n['position']
+                if reason=='storm':
+                    weather.update(storm=1.,rain=.9)
+                    # A second person is standing in the way out of the sea.
+                    player['position']=[x-1.7,w.swim_floor(x-1.7,z),z]
+                else:w.players.clear()
+                for _ in range(200):
+                    p=n['position'][:]
+                    step()
+                    q=n['position']
+                    self.assertLess(math.dist(p,q),.13)
+                    self.assertLessEqual(q[0],p[0])
+                    self.assertGreaterEqual(math.hypot(q[0]-player['position'][0],q[2]-player['position'][2]),.62)
+                    if not n.get('publicSwim'):break
+                self.assertFalse(n.get('publicSwim'))
+                self.assertFalse(n.get('swimming'))
+                self.assertFalse(w.terrain.water(n['position'][0],n['position'][2]))
 
     def test_full_bus_loop_and_boarding_in_live_traffic(self):
         w,clock=self.make_world();t=w.traffic;b=w.public_transit;c=b.car

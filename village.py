@@ -420,7 +420,7 @@ class Village:
         return True
 
     def staff_station_open(self,npc):
-        counter=self.structure.parts.get(npc['staffStation'])
+        counter=(self.park_parts if npc['staffRole']=='beach' else self.structure.parts).get(npc['staffStation'])
         x,y,z=npc['home']
         return bool(counter and counter['hp']>0 and self.walk_height(x,z)>=y-.005)
 
@@ -461,7 +461,7 @@ class Village:
             yaw=npc['customerYaw']
             age=now-npc.get('greetAt',-math.inf)
             if .2<=age<2.1:
-                npc['dialogue']='Was darf es sein?' if npc['staffRole']=='cafe' else 'Guten Tag!'
+                npc['dialogue']={'beach':'Eine frische Kokosnuss?', 'cafe':'Was darf es sein?'}.get(npc['staffRole'],'Guten Tag!')
                 if age<1.15:npc['activity']='wave'
         face_pedestrian_goal(npc,-math.sin(yaw),-math.cos(yaw),dt)
 
@@ -733,7 +733,7 @@ class Village:
     def social_step(self,now,players,solid_rows):
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
-        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice'))
+        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice','publicSwim'))
                    and (not getattr(self,'life',None) or self.life.can_social(n))
                    and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('fireEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
@@ -937,6 +937,7 @@ class Village:
                  **({'roadRepair':True} if r.get('roadRepair') and r.get('activity')=='repair' else {}),
                  **melee_pose(r,server_time),**hit_fields(r,server_time),'wounds':list(r.get('wounds',[])),
                  **({'seat':r['seat']} if r.get('seat') else {}),
+                 **({'swimming':True} if r.get('swimming') else {}),
                  **({'dailyRoutine':r['dailyRoutine'],'dailyPlace':r.get('dailyPlace')} if 'dailyRoutine' in r else {}),
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
@@ -1006,14 +1007,22 @@ class Village:
             npc['injured_legs'].append(zone)
         if weapon!='fire':npc['stagger_until']=now+(.43 if weapon=='kick' else .24)
         apply_impact(world,npc,weapon,direction,damage,now)
+        public=getattr(world,'public_life',None)
+        wet=bool(public and public.in_water(npc))
+        if public and npc.get('publicSwim') and (not wet or not npc['hp']):
+            public.stop_swim(npc)
         if not npc['hp']:
+            for key in ('publicPath','publicChoice','publicPause','publicStandAt','publicCover'):
+                npc.pop(key,None)
             npc.update(target=None,weapon=None,respawn=now+15,dead_at=now,shot=None,velocity=[0.,0.,0.],moving=False)
             medical=getattr(self,'medical',None)
             if npc.get('eventRole'):npc['respawn']=math.inf
-            elif medical:medical.enqueue(npc,now)
+            # The ambulance only has land routes. A casualty offshore uses
+            # the ordinary timed respawn at their dry home point.
+            elif medical and not wet:medical.enqueue(npc,now)
             return True
         # A burn must not arm a bystander or interrupt escape with a stagger.
-        if weapon=='fire':return False
+        if weapon=='fire' or wet:return False
         # Civilian employees stay unarmed and do not become training opponents.
         if npc.get('builderRole') or npc.get('staffRole') or npc.get('hospitalRole') or npc.get('driverCar') or npc.get('eventRole') or npc.get('maintenanceRole') or zone=='vehicle':return False
         if npc['target']!=player:npc['next_action']=now+1.0
@@ -1061,6 +1070,7 @@ class Village:
         if life:life.begin_step()
         hours=(world.day.wall()+world.day.offset)*24/self.day_seconds if world is not None and (self.residents or life) else 0.
         city=getattr(world,'city_life',None)
+        public=getattr(world,'public_life',None)
         if city:city.refresh(now,hours)
         if world is not None:
             # At most two new expensive avoidance plans per fixed NPC step;
@@ -1069,6 +1079,9 @@ class Village:
             corridors=world.traffic.moving_vehicle_corridors()
             fires=active_fires(world,now)
             for n in self.npcs:
+                # The swim route owns both the shallows and deep water.
+                # Land avoidance and recovery must never select the seabed.
+                if public and public.in_water(n):continue
                 if n.get('seat'):
                     if not self.leave_unsafe_seat(world,n,now,corridors,fires):continue
                     evading.add(n['slot'])
@@ -1077,6 +1090,7 @@ class Village:
                 elif fires and fire_step(world,n,now,dt) is not None:
                     evading.add(n['slot'])
                 if n['slot'] in evading:
+                    if public and n.get('publicSwim'):public.stop_swim(n)
                     resident=self.residents.get(n['slot'])
                     if resident and resident.state:resident.interrupt(n,now)
                     if life:life.pause(n,now)
@@ -1086,6 +1100,7 @@ class Village:
         if world is not None:
             eligible=[n for n in self.npcs
                       if n['slot'] not in evading and n['hp']>0 and not n.get('medicalInCar') and not n.get('seat')
+                      and not (public and public.in_water(n))
                       and n.get('vehicleDownAt') is None and now>=n.get('navAuditAt',-math.inf)]
             # Oldest due first: do not let an entire crowd run expensive
             # wall recovery in one authoritative tick. Deferred NPCs keep
@@ -1186,7 +1201,6 @@ class Village:
                 continue
             near=any(math.hypot(r['position'][0]-home[0],r['position'][2]-home[2])<38 for r in players.values())
             resident=self.residents.get(npc['slot'])
-            public=getattr(world,'public_life',None)
             local_visitor=public and public.manages(npc)
             if not near and not resident and not (life and life.manages(npc)) and not local_visitor:
                 npc.update(target=None,weapon=None,stance='walk');continue
