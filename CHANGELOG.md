@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Redistribute the existing civilian fleet over six bidirectional regional circuits connecting village, country roads, the southern service corridor, every harbor avenue and cross street, and the ridge. Keep mission-specific routes, road clearance and the original vehicle budget; use bounded local right-of-way reservations at previously uncontrolled harbor intersections.
+
 - Give Hotel Hafenblick a signed entrance on the first harbor cross street. Connect the lobby to the pavement in front, mark the door on the minimap and render the live view from a south-facing upper floor window.
 
 - Extend Free World south to 450 m with a signed through road at the hotel, ten new roads, a ridge circuit, nine coastal blocks, a promenade and an 84 m observation tower. Append terrain rows without renumbering saved vertices. Keep the existing construction grid and taxi destinations. New buildings are solid exteriors.

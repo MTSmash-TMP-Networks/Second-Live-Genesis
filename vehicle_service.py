@@ -746,7 +746,7 @@ class TowService:
                     c['parkAfterService']=False
         if not c.get('parkAfterService') and not goals:
             driveway=self.station['driveway'];samples=[]
-            routes=(c['route'],) if c.get('patrol') else (2,3)
+            routes=(c['route'],) if c.get('patrol') or getattr(self.traffic.routes[c['route']],'regional',False) else (2,3)
             for index in routes:
                 if index>=len(self.traffic.routes):continue
                 route=self.traffic.routes[index]
