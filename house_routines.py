@@ -150,6 +150,33 @@ class Resident:
         if not destination:
             self.job = self.meal = None
 
+    def retreat(self, npc, now, dt):
+        """Use the room's measured way out instead of cutting through furniture."""
+        alarm = npc['gunfire']
+        if self.state in ('sleeping','watchingTV','relaxing'):
+            self.stop_tv(npc)
+            # Take cover on this floor. A second person on the same sofa
+            # follows to a nearer point, so they can both turn back safely.
+            following = any(r.destination == self.destination and r.state == 'walk'
+                            and r.actor.get('gunfire') for r in self.housemates)
+            distance = 1.1 if following else 4.
+            path = self.path
+            turn = len(path)-1
+            while turn>2 and distance>0 and abs(path[turn-1][1]-path[turn][1])<.3:
+                distance -= math.dist(path[turn],path[turn-1])
+                turn -= 1
+            self.pending = [(q, False) for q in reversed(path[turn:-1])]
+            self.pending.extend((q, True) for q in path[turn+1:])
+            self.state, self.until, self.blocked = 'walk', now, 0.
+            alarm['cover'] = True
+        elif self.state in ('cooking','eating'):
+            self.go(npc, None, now)
+        if self.destination and (not self.pending or alarm.get('cover') and self.pending[0][1]):
+            # Hold at the last safe turn before retracing the approach.
+            self.until = max(self.until, npc['_seatUnsafeUntil'])
+            return
+        self.walk(npc, now, dt)
+
     def walk(self, npc, now, dt):
         if now < self.until:
             return
@@ -441,6 +468,7 @@ def daily_routine(hours, index, showers=0.):
 
 def daily_walk(world,npc,goal,dt,now):
     village=world.village
+    pace=village.walking_pace(npc,npc.get('activity')=='flee')
     p=npc['position']
     life=getattr(village,'life',None)
     budget=life.nav_budget(npc) if life else 36
@@ -461,9 +489,9 @@ def daily_walk(world,npc,goal,dt,now):
         else:
             x,z=track,goal[2]-math.copysign(.65,dz)
         q=(x,village.walk_height(x,z,p[1]),z)
-        return pedestrian_step(world,npc,q,dt,now,village.walking_pace(npc),avoid_npcs=True,
+        return pedestrian_step(world,npc,q,dt,now,pace,avoid_npcs=True,
                                search_budget=budget)
-    return pedestrian_step(world,npc,goal,dt,now,village.walking_pace(npc),avoid_npcs=True,
+    return pedestrian_step(world,npc,goal,dt,now,pace,avoid_npcs=True,
                            search_budget=budget)
 
 
