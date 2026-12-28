@@ -380,12 +380,36 @@ def shotgun(world, player, row, shot, center, now):
     return notice,shot
 
 
+def material_at(contact, world_damage):
+    """Only public fixture IDs or material names are sent to listeners."""
+    part = contact.entity
+    if not part:
+        return 'terrain'
+    if contact.kind=='prop':
+        material = world_damage.groups.get(world_damage.key(part),{}).get('material')
+        if material in ('tree','concrete','masonry','metal','wood'):
+            return material
+    if contact.kind in ('street','prop','construction','station'):
+        return str(part['id'])
+    if part.get('kind')=='tree':
+        return 'tree'
+    kind = str(part.get('type') or part.get('asset') or '')
+    if 'window' in kind or 'glass' in kind:
+        return 'glass'
+    if part.get('furniture') or 'door' in kind:
+        return 'wood'
+    if part.get('vehicleSurface') or part.get('kind')=='service-station':
+        return 'metal'
+    return 'concrete'
+
+
 def launch(world, player, row, shot, contact, now):
     # The client's tracer and the simulation use the same host-selected
     # destination and arrival time. No client timer or claimed radius is used.
     point = [a+b*shot['distance'] for a,b in zip(shot['origin'], shot['direction'])]
     flight = min(1.25, .16 + shot['distance']/78.)
     shot.update(flight=flight, explosion={'point':point,'radius':RADIUS}, impact=True)
+    if shot.get('surface'):shot['explosion']['surface']=shot['surface']
     # Only a single pending entry per player is possible before reloading.
     # Retain neither live actors nor mutable scene objects during flight.
     surface = None
@@ -669,7 +693,7 @@ def _damage_surroundings(world, player, owner, source, hits, now):
             trees.append(part)
             if not part['hp']:broken.append(part['id'])
         elif contact.kind=='prop':
-            world.world_damage.hit(part,amount,'launcher',now,pending=props)
+            world.world_damage.hit(part,amount,'launcher',now,pending=props,point=dest)
         elif contact.kind=='street':
             if world.damage_street_furniture(part['id'],amount,persist=False):
                 street.append(part)

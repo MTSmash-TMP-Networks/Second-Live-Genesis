@@ -1,0 +1,128 @@
+"""Small, authoritative rectangular breaches cut from actual harbor solids.
+
+All coordinates are metres in world space. Only the cut list is saved. The
+original collision layout, including the restaurant's rooms, is immutable.
+"""
+import math
+
+MAX_CUTS = 8
+MIN_SPALL = 1e-6
+TRIM = 1.6
+
+
+def valid(record):
+    if not isinstance(record,dict):
+        return False
+
+    def vector(v,n):
+        return isinstance(v,list) and len(v)==n and all(
+            type(x) in (float,int) and -1000<x<1000 for x in v)
+
+    cuts = record.get('cuts')
+    return (vector(record.get('point'),3) and isinstance(cuts,list) and len(cuts)<=MAX_CUTS
+            and all(vector(c,6) and min(c[3:])>0 for c in cuts))
+
+
+def subtract(bounds,cut):
+    """Emit disjoint remainders in X, Y, Z order, low side before high."""
+    base,size = bounds
+    lo = base[:]
+    hi = [a+s for a,s in zip(lo,size)]
+    end = [cut[i]+cut[i+3] for i in range(3)]
+    if any(min(hi[i],end[i])-max(lo[i],cut[i])<=MIN_SPALL for i in range(3)):
+        yield bounds
+        return
+    for i in range(3):
+        if cut[i]-lo[i]>MIN_SPALL:
+            edge = hi[:]
+            edge[i] = cut[i]
+            yield [lo[:],[b-a for a,b in zip(lo,edge)]]
+            lo[i] = cut[i]
+        if hi[i]-end[i]>MIN_SPALL:
+            edge = lo[:]
+            edge[i] = end[i]
+            yield [edge,[b-a for a,b in zip(edge,hi)]]
+            hi[i] = end[i]
+
+
+def fragments(part,cuts):
+    pieces = [part['bounds']]
+    for cut in cuts:
+        pieces = [box for b in pieces for box in subtract(b,cut)]
+    for i,bounds in enumerate(pieces):
+        ident = part['id'] if not i else f"{part['id']}:piece:{i}"
+        yield {**part,'id':ident,'bounds':bounds}
+
+
+def _box(lo,hi):
+    return [round(x,3) for x in lo]+[round(b-a,3) for a,b in zip(lo,hi)]
+
+
+def _unsupported(base,top,cuts):
+    """Scan floor supports on each facade, only after an impact.
+
+    A beam can cantilever from one end. A bay whose two columns are severed
+    loses the facade above it. Adjacent unsupported bays share one cut.
+    """
+    for axis in (0,2):
+        along = 2-axis
+        length = top[along]-base[along]
+        count = max(2,round(length/2.45))
+        for sign in (-1,1):
+            face = base[axis] if sign<0 else top[axis]
+            plane = face-sign*.45
+            spans = [c for c in cuts if c[axis]<plane<c[axis]+c[axis+3]]
+            if not spans:
+                continue
+            previous = start = None
+            for i in range(count+1):
+                u = base[along]+.35+(length-.7)*i/count
+                column = min((c[1]+c[4] for c in spans if c[along]<u<c[along]+c[along+3]),
+                             default=math.inf)
+                if previous is not None:
+                    left,height = previous
+                    bottom = max(height,column)
+                    if bottom<top[1]-.12:
+                        if start is None:
+                            start = left
+                            level = bottom
+                        level = max(level,bottom)
+                    if start is not None and (i==count or bottom>=top[1]-.12):
+                        end = u if bottom<top[1]-.12 else left
+                        lo,hi = base[:],top[:]
+                        lo[along],hi[along] = start,end
+                        lo[1],hi[1] = level-.02,top[1]+TRIM
+                        lo[axis],hi[axis] = sorted((face+sign*TRIM,face-sign*1.35))
+                        yield _box(lo,hi)
+                        start = None
+                previous = u,column
+
+
+def breach(bounds,point,amount,previous):
+    """Derive a cavity from the server-validated contact, never client input."""
+    base,size = bounds
+    top = [a+b for a,b in zip(base,size)]
+    cuts = list(previous)
+    if len(cuts)>=MAX_CUTS:
+        return cuts
+    power = min(1.,amount/130.)**.5
+    radii = [2.65*power,2.1*power,2.65*power]
+    lo = [a-r for a,r in zip(point,radii)]
+    hi = [a+r for a,r in zip(point,radii)]
+    # Include the porch, eaves, sills and other visible trim beyond the
+    # shell. Avoid leaving thin, impassable remnants of a plinth.
+    for i in range(3):
+        if lo[i]<base[i]+.28:
+            lo[i] = base[i] if i==1 else base[i]-TRIM
+        if hi[i]>top[i]-.28:
+            hi[i] = top[i]+TRIM
+    cuts.append(_box(lo,hi))
+    # A first strike breaches the wall. A second heavy hit can also drop
+    # unsupported upper bays on any facade, even on an adjoining side.
+    if previous:
+        for cut in _unsupported(base,top,cuts[:]):
+            if len(cuts)==MAX_CUTS:
+                break
+            if cut not in cuts:
+                cuts.append(cut)
+    return cuts

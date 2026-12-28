@@ -376,6 +376,7 @@ class FreeWorld:
         self._coast_parts=list(frontier.solids(self.terrain.doc['frontier']))
         self.harbor_parts=list(frontier.harbor_solids(self.terrain.doc['harbor']))
         self.frontier_parts=self._coast_parts+self.harbor_parts
+        self.active_frontier=self.frontier_parts
         self.airfield=self.traffic.airfield=Airfield(self.terrain.doc['frontier'])
         self.update_weather()
         self.init_street_furniture()
@@ -870,7 +871,8 @@ class FreeWorld:
         result={'revision':self.revision,'dayPhase':self.day.phase(wall_time),'weatherTime':wall_time,
                 'aircraft':self.airfield.snapshot(),
                 'vehicles':self.traffic.snapshot(self.players,event_now),'trafficTime':self.traffic.simulation_time(),
-                'trafficSignals':self.traffic.flow.snapshot(),'streetFurniture':self.street_damage_snapshot(),'towTruck':service.snapshot(event_now) if service else None,
+                'trafficSignals':self.traffic.flow.snapshot(),'streetFurniture':self.street_damage_snapshot(),
+                'worldFractures':self.world_damage.fractures.copy(),'towTruck':service.snapshot(event_now) if service else None,
                 'ambulance':self.medical.snapshot(event_now),'npcs':self.village.snapshot(),
                 'cityLife':self.city_life.snapshot(),
                 'corpses':self.village.corpses(self.clock())+self.player_defeats(self.clock()),
@@ -959,7 +961,7 @@ class FreeWorld:
              self.service_damage.scene_key(exclude_hospital=True) if scheduled else self.service_damage.scene_key(),
              tuple((p['id'],p['bounds'][1][1]) for p in self.growth.colliders),
              tuple(p['id'] for p in self.street_solids()),
-             frozenset(self.world_damage.removed),
+             frozenset(self.world_damage.removed),self.world_damage.breach_epoch,
              tuple(k for k in ('police','firehouse') if k in self.building_ruins))
         inactive=self.service_damage.inactive_groups()
         key=(layout,doors,getattr(self,'_hospital_collision_epoch',0) if scheduled else self.medical.interior_scene_key(),
@@ -984,7 +986,7 @@ class FreeWorld:
             if self.traffic.service:colliders+=self.traffic.service.solids(include_ruins=True)
             colliders+=self.police_parts
             colliders+=self.fire_parts
-            colliders.extend(p for p in self.frontier_parts if p['hp']>0)
+            colliders.extend(p for p in self.active_frontier if p['hp']>0)
             colliders+=self.growth.colliders
             colliders.extend(self.street_solids())
             colliders.extend(p for p in self.village.park_parts.values() if p['hp']>0)
@@ -1244,7 +1246,7 @@ class FreeWorld:
         yield from self.street_solids()
         yield from getattr(self,'police_parts',())
         yield from getattr(self,'fire_parts',())
-        yield from (p for p in getattr(self,'frontier_parts',()) if p['hp']>0)
+        yield from (p for p in getattr(self,'active_frontier',()) if p['hp']>0)
         if hasattr(self,'growth'):yield from self.growth.colliders
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
     def solid_rows(self):
@@ -1728,6 +1730,7 @@ class FreeWorld:
         if workers:out['navigationWorkers']=workers.stats()
         out['trafficSignals']=self.traffic.flow.snapshot()
         out['streetFurniture']=self.street_damage_snapshot()
+        out['worldFractures']=self.world_damage.fractures.copy()
         if revision!=self.revision:out['streetObjects']=list(self.street_furniture.values())
         # Former drivers now arrive in npcs/corpses, not a second render list.
         out['departedDrivers']=[]
@@ -2551,7 +2554,7 @@ class FreeWorld:
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
         # Shots in the original town cannot touch the southern blocks.
-        parts=self.frontier_parts if origin[2]+max(0.,direction[2]*stop)>TERRAIN_HALF else self._coast_parts
+        parts=self.active_frontier if origin[2]+max(0.,direction[2]*stop)>TERRAIN_HALF else self._coast_parts
         prop_hit=None
         for part in (*parts,*self.growth.colliders,*self.village.park_parts.values()):
             if part['hp']<=0:continue
@@ -2652,8 +2655,11 @@ class FreeWorld:
             contact=Contact('service' if kind=='part' else 'serviceVehicle',part,service)
         else:contact=Contact('world' if boundary_hit else 'air')
         if contact.kind in ('npc','player','driver'):shot['target']='avatar'
-        elif contact.kind in ('vehicle','serviceVehicle'):shot['target']='vehicle'
-        elif shot['impact']:shot['target']='world'
+        elif contact.kind in ('vehicle','serviceVehicle'):
+            shot['target']=shot['surface']='vehicle'
+        elif shot['impact']:
+            shot['target']='world'
+            shot['surface']=combat.material_at(contact,self.world_damage)
         return shot,contact
 
     def _apply_contact(self,player,row,weapon,shot,contact,now,damage=None):
@@ -2661,7 +2667,8 @@ class FreeWorld:
         if damage is None:damage=self.damage_profiles[weapon][0]
         if (contact.entity and contact.kind in ('prop','station','construction','world')
                 and self.world_damage.key(contact.entity)):
-            hit=self.world_damage.hit(contact.entity,damage,weapon,now)
+            point=[a+d*stop for a,d in zip(origin,direction)]
+            hit=self.world_damage.hit(contact.entity,damage,weapon,now,point=point)
             if hit:
                 key,hp=hit
                 shot['worldDamage']=self.world_damage.feedback(key,hp)
@@ -2915,7 +2922,7 @@ class FreeWorld:
                 shot['eventSequence']=self.shot_sequence
                 self.shot_events.append({'seq':self.shot_sequence,'slot':row['slot'],'weapon':data['weapon'],
                                          'shot':{k:shot[k] for k in ('origin','direction','distance','impact','melee',
-                                                'target','hitZone','flight','explosion','pellets','victims') if k in shot},
+                                                'target','surface','hitZone','flight','explosion','pellets','victims') if k in shot},
                                          'damage':{k:shot[k] for k in ('worldDamage','impactMark','clearImpactTarget','npcHit','worldRevision','eventSequence') if k in shot},
                                          'at':now})
                 # High-frequency input uses a compact acknowledgement. All

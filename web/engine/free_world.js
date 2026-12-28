@@ -769,6 +769,7 @@ export class FreeWorldView{
   });
   this.phase=0.5;this.phaseTime=0;this.effects=new ShotEffects(this.scene,Math.max(...Object.values(layout.weaponReach)));
   this.effects.groundHeight=(x,z)=>terrainHeight(this.terrain,x,z);
+  this.effects.fragmentHeight=(x,z)=>{const ground=terrainHeight(this.terrain,x,z);return this.weather.roadHeight(x,z,ground)??ground;};
   this.models=new RoomModels(this.scene);this.models.root.name='Shared Free World models';this.modelRefs=new Map();
   this.heldModels=new RoomModels(this.scene);this.heldModels.root.name='Local object placement preview';this.heldModels.root.visible=false;this.heldAsset=null;
   this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.textureJobs=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
@@ -951,13 +952,17 @@ export class FreeWorldView{
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
  // The same sparse snapshot drives the window view, entry preparation,
  // full world and fast shot acknowledgements. Unchanged snapshots must not
- // traverse every fixture. Only a crossing of zero changes solid geometry.
- setWorldDamage(damage={}){
+ // traverse every fixture. A breach can also change the grid above zero HP.
+ setWorldDamage(damage={},fractures={}){
+  const sections=Object.keys(fractures),last=this.worldFractures||{};
+  const newCut=fractures!==last&&(sections.length!==Object.keys(last).length||
+   sections.some(id=>fractures[id]!==last[id]&&JSON.stringify(fractures[id].cuts)!==JSON.stringify(last[id]?.cuts)));
+  this.worldFractures=fractures;
   const before=this.worldDamage;
-  if(before===damage)return false;
+  if(!newCut&&before===damage)return false;
   const keys=Object.keys(damage),previous=before?Object.keys(before):[];
-  if(before&&keys.length===previous.length&&keys.every(id=>damage[id]===before[id]))return false;
-  const changed=keys.some(id=>damage[id]===0&&before?.[id]!==0)||
+  if(!newCut&&before&&keys.length===previous.length&&keys.every(id=>damage[id]===before[id]))return false;
+  const changed=newCut||keys.some(id=>damage[id]===0&&before?.[id]!==0)||
    previous.some(id=>before[id]===0&&damage[id]!==0);
   this.worldDamage=damage;
   this.village.roads.setDamage(damage);
@@ -968,7 +973,7 @@ export class FreeWorldView{
   this.policeStation.setDamage(damage);
   this.fireStation.setDamage(damage);
   this.coast?.setDamage(damage);
-  this.harbor?.userData.setDamage?.(damage);
+  this.harbor?.userData.setDamage?.(damage,fractures);
   return changed;
  }
  syncBuildingRuins(rows,time,scars=[],fires=[],rebuild){
@@ -1044,7 +1049,7 @@ export class FreeWorldView{
    this.traffic.aircraftEffects=this.coast?.aircraft||null;
    if(this.worldDamage){
     this.coast?.setDamage(this.worldDamage);
-    this.harbor?.userData.setDamage?.(this.worldDamage);
+    this.harbor?.userData.setDamage?.(this.worldDamage,this.worldFractures);
    }
   }
   this.townStreets.setTerrain(doc);
@@ -1810,6 +1815,7 @@ export class FreeWorldView{
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
   while(this.effects.items.length)this.effects.remove(0);this.effects.light.intensity=0;
+  this.effects.fragments?.clear();
   if(this.local){clearRoomAvatarProps(this.local);disposeCharacter(this.local);this.local=null;}
   for(const mesh of this.meshes){this.scene.remove(mesh);mesh.dispose?.();}this.meshes=[];
   for(const m of this.materials.values())m.dispose();this.materials.clear();
