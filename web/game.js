@@ -786,6 +786,7 @@ function applyRoomPreview(result){
  freeView.coast?.sync(result.aircraft,performance.now());
  if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
  freeView.roadWorks?.sync(result.maintenance,freeView.blastSerial);
+ freeView.village.syncRebuild?.(result.maintenance?.rebuild);
  freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
  if(result.blastFires)s.incidents=result.blastFires;
  if(freeView.houseFires?.sync(result.houseFires,result.trafficTime,freeView.village.buildings,freeView.village.constructionRow))s.houseFires=result.houseFires;
@@ -1799,6 +1800,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  });
  freeView.coast?.sync(s.aircraft,snapshotStart);
  freeView.roadWorks?.sync(result.maintenance,freeView.blastSerial);
+ freeView.village.syncRebuild?.(result.maintenance?.rebuild);
  freeView.blastFires?.sync(result.blastFires,freeView.blastSerial);
  if(result.blastFires)s.incidents=result.blastFires;
  if(freeView.houseFires?.sync(result.houseFires,result.trafficTime,freeView.village.buildings,freeView.village.constructionRow))s.houseFires=result.houseFires;
@@ -1987,6 +1989,7 @@ function prepareWorldView(snapshot,needs){
  freeView.setTerrain(snapshot.terrain,snapshot.terrainVisual);freeView.updateEarth(snapshot.terrainEdits||[],snapshot.groundBlasts);
  freeView.policeStation?.syncLocks(snapshot.cellLocks);
  freeView.roadWorks?.sync(snapshot.maintenance,freeView.blastSerial);
+ freeView.village.syncRebuild?.(snapshot.maintenance?.rebuild);
  const now=performance.now();
  freeView.traffic.sync(snapshot.vehicles||[],[],snapshot.trafficTime,now);freeView.traffic.signals.sync(snapshot.trafficSignals||[]);freeView.village.roads.setStreetObjects(snapshot.streetObjects||[]);freeView.village.roads.setDamage(snapshot.streetFurniture||{});
  if(needs.service.some(k=>['fuel','workshop','tow-truck'].includes(k))||freeView.traffic.service.station)freeView.traffic.service.sync(snapshot.serviceStation,snapshot.towTruck,snapshot.trafficTime,now);

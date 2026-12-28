@@ -935,6 +935,7 @@ class Village:
     def snapshot(self):
         server_time=max(self.motion_time,self.clock())
         return [{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','weapon','hp','life','score','shot_seq','shot','velocity','moving')},'motionTime':self.motion_time,'serverTime':server_time,'motionTrail':list(r['trail']),'motionReset':r.get('motionReset',0),'eventRole':r.get('eventRole'),'maintenanceRole':r.get('maintenanceRole'),**({'builderRole':r['builderRole']} if r.get('builderRole') else {}),
+                 **({'rebuildPhase':r['rebuildPhase']} if r.get('rebuildPhase') and r.get('activity')=='repair' else {}),
                  **({'roadRepair':True} if r.get('roadRepair') and r.get('activity')=='repair' else {}),
                  **melee_pose(r,server_time),**hit_fields(r,server_time),'wounds':list(r.get('wounds',[])),
                  **({'seat':r['seat']} if r.get('seat') else {}),

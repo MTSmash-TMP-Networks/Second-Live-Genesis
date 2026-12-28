@@ -27,6 +27,16 @@ for(const field of [{roadRepair:false},{activity:'evade'},{dead:true},{vehicle:'
 assert.equal(builderAction(lead,true,true,8),null);
 assert.equal(builderAction(lead,false,false,8),null);
 assert.equal(builderAction(lead,false,true,46),null);
+const rebuildTools={clear:['shovel','shovel'],foundation:['pave','shovel'],frame:['hammer','hammer'],roof:['hammer','hammer']};
+for(const [rebuildPhase,tools] of Object.entries(rebuildTools)){
+ for(const [i,maintenanceRole] of ['lead','helper'].entries()){
+  const worker={maintenanceRole,activity:'repair',rebuildPhase};
+  assert.equal(builderAction(worker,false,true,8),tools[i]);
+  assert.equal(builderAction(worker,true,true,8),null);
+  assert.equal(builderAction(worker,false,false,8),null);
+  assert.equal(builderAction({...worker,activity:'evade'},false,true,8),null);
+ }
+}
 
 const residents=Array.from({length:41},(_,i)=>({target:{slot:-100-i,position:[i,0,0]}}));
 const crew=['maintenanceRole','maintenanceRole','builderRole','builderRole'].map((role,i)=>({
@@ -56,7 +66,7 @@ async function checkRig(file,mechanic=null){
  root.userData.realistic={model,pivot,mixer,height:1.77};
  const rig=roomRig(root),feet=[rig.LeftFoot,rig.RightFoot].map(foot=>point(root,foot));
  const base=Object.values(rig).map(node=>[node,node.position.clone(),node.quaternion.clone()]);
- const actions=mechanic?[builderAction(mechanic,false,true,8)]:['chop','hammer','plant','pave','haul'];
+ const actions=mechanic?['shovel','pave','hammer']:['chop','hammer','plant','pave','haul'];
  for(const activity of actions){
   const grips=activity==='chop'?[[0,-.085],[0,.089]]:activity==='pave'?[[-.173,0],[.173,0]]:
    activity==='haul'?[[-.237,-.064],[.237,-.064]]:activity==='shovel'?[[0,-.307],[0,0]]:[null,[0,0]];

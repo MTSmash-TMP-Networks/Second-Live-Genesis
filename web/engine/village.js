@@ -8,6 +8,7 @@ import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_
 import {VillageRoads,VillageForest} from './village_landscape.js';
 import {PublicParks} from './public_parks.js';
 import {VillageInterior} from './village_interior.js';
+import {rebuildPlot} from './town_growth.js';
 import {fitHouseEntrance} from './house_finish.js';
 import {terrainHeight} from './free_terrain.js';
 import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNativeDoors,poseNativeDoors,applyNativeAperture,nativeDoorName,prepareModernVillageKit} from './model_fit.js';
@@ -394,7 +395,11 @@ export class VillageView{
   // door leaves, without touching authoritative colliders or damage state.
   for(const e of this.buildings.values()){
    const visible=villageBoundsDistance(e.row.bounds,player)<radius;
-   if(e.ruin){e.ruin.root.visible=visible;continue;}
+   if(e.ruin){
+    if(e.worksite)e.worksite.visible=visible;
+    e.ruin.root.visible=visible&&(!e.worksite||e.worksite.userData.phase==='clear');
+    continue;
+   }
    const root=e.imported||e.fallback;
    if(root)root.visible=visible&&(!e.row.fit?.nativeOnly||!!e.imported);
    if(e.doorPivot)e.doorPivot.visible=visible&&(e.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
@@ -542,6 +547,24 @@ export class VillageView{
   this.buildingRoot.add(entry.ruin.root);
   for(const node of [entry.imported,entry.fallback,entry.doorPivot,entry.mask.cuts])if(node)node.visible=false;
  }
+ syncRebuild(site){
+  const entry=site&&this.buildings.get(site.id),previous=this.rebuilding;
+  if(previous){
+   const mesh=previous.worksite;
+   if(previous===entry&&mesh.userData.phase===site.phase)return;
+   // Preserve the last distance cull if work stops or moves to another lot.
+   previous.ruin.root.visible=mesh.visible;
+   mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
+   previous.worksite=null;this.rebuilding=null;
+  }
+  // Only authoritative scenery may remove the ruin and restore its doors.
+  if(!entry?.ruin||entry.row.kind!=='house'||!['clear','foundation','frame','roof'].includes(site.phase))return;
+  const mesh=rebuildPlot(site,this.roads.snowCover);
+  this.rebuilding=entry;entry.worksite=mesh;
+  mesh.visible=entry.ruin.root.visible;
+  if(site.phase!=='clear')entry.ruin.root.visible=false;
+  this.buildingRoot.add(mesh);
+ }
  async constructionAsset(part){
   const key=part.asset+':'+part.hash;
   if(!this.constructionAssets.has(key)){
@@ -668,6 +691,7 @@ export class VillageView{
   this.setConstruction(rows.find(r=>r.kind==='construction-site')||null);
   const buildings=rows.filter(r=>r.kind==='house'||r.kind==='shop'),active=new Set(buildings.map(r=>r.id));
   for(const [id,entry] of this.buildings)if(!active.has(id)){
+   if(this.rebuilding===entry)this.syncRebuild(null);
    entry.ruin?.dispose();
    (entry.imported||entry.fallback)?.removeFromParent();entry.doorPivot?.removeFromParent();for(const g of entry.doorGeometries||[])g.dispose();entry.release?.();entry.mask.dispose();this.buildings.delete(id);
   }
@@ -678,6 +702,7 @@ export class VillageView{
      current.row=row;this.collapse(current,true);continue;
     }
     if(current.ruin){
+     if(this.rebuilding===current)this.syncRebuild(null);
      current.ruin.dispose();current.ruin=null;
      current.row=row;this.installModel(current);
      const root=current.imported||current.fallback;

@@ -318,5 +318,6 @@ def rebuild(world, key):
     if any(prism_overlap(*box, part) for box in boxes for part in parts):
         return False
     structure.repair(structure.by_building[key][0], whole=True)
+    world.maintenance.clear_rebuild(key)
     world.revision += 1
     return True
