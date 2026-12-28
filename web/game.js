@@ -1319,15 +1319,15 @@ function freeDims(size=freeSize,shape=freeShape){
 }
 function freeShapeLabel(){return {'cube':'Würfel','wall-z':'Wandplatte Z','wall-x':'Wandplatte X','floor':'Bodenplatte'}[freeShape];}
 function freeOwn(b){return !!b&&b.ownerSlot===accountProfile?.slot;}
-function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).filter(b=>b.hp>0).flatMap(b=>['construction-site','park'].includes(b.kind)?(b.colliders||[]):[b]));}
+function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).filter(b=>b.hp>0).flatMap(b=>['construction-site','park','beach','transit-stop'].includes(b.kind)?(b.colliders||[]):[b]));}
 function freeWalkBlocked(s,x,y,z,height=1.6){return aircraftBlocks(s.aircraft,x,y,z,height)||freeBlocked(freeObstacles(s),x,y,z,height)||vehicleBlocked(s.vehicles,x,y,z,height)||vehicleBlocked(s.serviceVehicles,x,y,z,height);}
-function rideTarget(v){return !!v&&(v.taxiAvailable||v.driverSlot!=null&&v.passengerSlot==null&&['sedan','hatchback','suv','taxi'].includes(v.kind));}
+function rideTarget(v){return !!v&&((v.publicBus?v.busAtStop&&v.npc&&v.passengerSlot==null:v.taxiAvailable||v.driverSlot!=null&&v.passengerSlot==null&&['sedan','hatchback','suv','taxi'].includes(v.kind)));}
 function freeVehicleTarget(s){
  if(!s||freeHeld||s.seat||s.vehicle)return null;
  for(const a of s.aircraft||[]){
   if((a.condition??'normal')==='normal'&&a.driverSlot==null&&a.grounded&&Math.hypot(player.x-a.position[0],player.y-a.position[1],player.z-a.position[2])<=3.75)return a;
  }
- const rows=s.vehicles.concat((s.serviceVehicles||[]).filter(v=>v.phase==='idle')).filter(v=>!v.fireDuty&&v.passengerSlot==null&&(v.driverSlot==null||rideTarget(v)));
+ const rows=s.vehicles.concat((s.serviceVehicles||[]).filter(v=>v.phase==='idle')).filter(v=>!v.fireDuty&&(!v.publicBus||rideTarget(v))&&v.passengerSlot==null&&(v.driverSlot==null||rideTarget(v)));
  const candidate=nearestVehicle(rows.map(v=>rideTarget(v)?{...v,driverSlot:null}:v),player);
  return rows.find(v=>v.id===candidate?.id)||null;
 }
@@ -1414,13 +1414,13 @@ function freeFurnitureTarget(s){
  if(typeof hit?.id!=='string')return null;
  const item=s.furnitureById?.get(hit.id)??(!s.furnitureById&&(s.structureParts||[]).find(p=>p.id===hit.id));
  if(!item?.furniture||!(item.hp>0)||!Object.hasOwn(homeUses,item.type))return null;
- if(item.type!=='chair'&&item.theme!=='home'&&item.theme!=='park')return null;
+ if(item.type!=='chair'&&item.theme!=='home'&&item.theme!=='park'&&item.theme!=='beach')return null;
  if(s.seat&&(!['media','desk','coffee','dining','lamp'].includes(item.type)||item.type!=='media'&&hit.dist>2.5))return null;
  return item;
 }
 function furnitureHint(s,item){
  if(!item)return null;
- const [defaultName,off,on]=homeUses[item.type],name=item.theme==='park'?'Parkbank':defaultName;
+ const [defaultName,off,on]=homeUses[item.type],name=item.theme==='park'?'Parkbank':item.theme==='beach'?'Strandliege':defaultName;
  const state=s.houseActions?.find(a=>a.id===item.id);
  if(freeChairTarget(s,item)){
   const used=[...(s.peers||[]),...(s.npcs||[])].filter(p=>p.seat?.id===item.id),capacity=used[0]?.seat.capacity||(item.theme==='park'?2:1);
@@ -1537,7 +1537,7 @@ function rebuildFreeObstacles(s){
   cache.set(row.id,group);return group;
  });
  s.structureCache=cache;s.structureParts=s.structureGroups.flatMap(group=>group.parts);
- const parks=scenery.filter(r=>r.kind==='park'),parkParts=parks.flatMap(r=>r.colliders||[]);
+ const parks=scenery.filter(r=>['park','beach','transit-stop'].includes(r.kind)),parkParts=parks.flatMap(r=>r.colliders||[]);
  s.parkMapKey=JSON.stringify(parks.map(r=>[r.id,r.bounds,r.paths]));s.parkRows=parks;
  s.furnitureById=new Map(s.structureParts.concat(parkParts).filter(p=>p.furniture).map(p=>[p.id,p]));
  if(!bindSceneIndex(s)){
@@ -2861,8 +2861,10 @@ function updateFreeHint(vr=false){
    updateFreeUI();return;
   }
   if(s.vehicleRole==='passenger'){
-   $('interaction-name').textContent=ridingTaxi(s)?'Taxi · Fahrgast':'Beifahrer';
-   $('interaction-actions').textContent=ridingTaxi(s)?'M · Ziel auf Karte wählen · V · Ansicht · E · Aussteigen':'V · Ansicht · Maus · Rundumblick · E · Aussteigen';
+   const bus=s.vehicles.find(v=>v.id===s.vehicle&&v.publicBus);
+   $('interaction-name').textContent=bus?'Buslinie 1 · Weiter: '+bus.busNextStop:ridingTaxi(s)?'Taxi · Fahrgast':'Beifahrer';
+   $('interaction-actions').textContent=bus?(bus.busAtStop?'E · Hier aussteigen':'Nächste Haltestelle abwarten · V · Ansicht'):ridingTaxi(s)?'M · Ziel auf Karte wählen · V · Ansicht · E · Aussteigen':'V · Ansicht · Maus · Rundumblick · E · Aussteigen';
+   if(bus)$('touchInteract').disabled=!playing||s.editing||(!bus.busAtStop&&bus.npc&&bus.hp>0&&!vehicleFireActive(bus));
    $('touchSecondary').hidden=!ridingTaxi(s);$('touchSecondary').disabled=!playing||s.editing;$('touchSecondary').textContent='Taxiziel';
   }
   $('cross').classList.toggle('actionable',false);$('hint').textContent=s.vehicleRole==='passenger'?'Mitfahren · V: Ansicht · E: Aussteigen'+(ridingTaxi(s)?' · M: Taxiziel':''):'Fahren · X: Hupe · V: Innen-/GTA-Ansicht · Maus/Touch: Rundumblick · C: Zentrieren · E: Aussteigen';updateFreeUI();return;
@@ -2906,8 +2908,8 @@ function updateFreeHint(vr=false){
  $('touchRepair').disabled=!playing||s.editing||(!carFix&&(burning||!fix&&!serviceFix));$('touchReload').disabled=!equipped||!!reloadId;$('touchArsenal').disabled=false;$('touchArsenal').textContent='Inventar';
  $('touchJump').disabled=player.stance==='crouch';$('touchSprint').disabled=$('touchCrouch').disabled=!playing;
  $('touchSprint').setAttribute('aria-pressed',String(player.stance==='sprint'||touchSprint));$('touchCrouch').setAttribute('aria-pressed',String(player.stance==='crouch'||touchCrouch));
- $('interaction-name').textContent=exit?'HOTEL · Ausgang':vehicle?((vehicle.kind==='plane'?'Kleinflugzeug':vehicle.kind==='helicopter'?'Helikopter':vehicle.fireEngine?'Löschfahrzeug':vehicle.police?'Streifenwagen':vehicle.kind==='excavator'?'Bagger':vehicle.kind==='ambulance'?'Krankenwagen':vehicle.kind==='tow-service'?'Abschleppwagen':vehicle.kind==='taxi'?'Taxi':'Auto')+' · '+(vehicle.hp??100)+'%'+(vehicleConditionLabel(vehicle)?' · '+vehicleConditionLabel(vehicle):'')):gate?'Eingefrorene Tür':light?'Lichtschalter':door?(door.door.label||'Gebäudetür'):pane?'Fenster':item?use.name:h?(candidate?'Objekt abstellen':canRemove?'Eigenen Block entfernen':'Stellplatz blockiert'):streetFix?((streetFix.asset==='street-lamp'?'Laterne':'Ampel')+' · '+streetFix.hp+'%'):burning?'Gebäudebrand':rebuild?'Gebäude abgebrannt':structureFix?.scorched?'Brandschaden':structureFix?(structureFix.windowPane?'Fensterscheibe zerbrochen':structureFix.stage===4?'Gebäudeteil zerstört':structureFix.stage>0?'Gebäudeteil beschädigt':'Gebäude beschädigt'):own?(target.hp?'Eigenes Objekt':'Objekt zerstört'):'Free World';
- $('interaction-actions').textContent=exit?'E · Zum Hotel':vehicle?(vehicleFireActive(vehicle)?'Fahrzeug brennt – Abstand halten':(vehicle.hp??100)<=0?'Fahrzeug defekt · R: Reparieren':(rideTarget(vehicle)?(vehicle.taxiAvailable?'E · Taxi rufen / mitfahren · G · Übernehmen':'E · Mitfahren (bei Stillstand)'):Math.abs(vehicle.speed)>2.2?'Fahrzeug hält an …':vehicle.npc?'E · Fahrzeug übernehmen':'E · Einsteigen')+(carFix?' · R: Reparieren':'')):gate?'E · Untersuchen':light?(light.on?'E · Licht ausschalten':'E · Licht einschalten'):door?('E · '+(door.door.open?'Schließen':'Öffnen')+(!burning&&((door.damage?.[448]||0)>0||door.parts?.some(p=>p.doorLeaf&&p.id===fix?.id))?' · R: Reparieren':'')):pane?('E · '+(pane.open?'Fenster schließen':'Fenster öffnen')):item?((use.disabled?'':'E · ')+use.label)+(item.stage&&!burning?' · R: Reparieren':''):h?(building?'Linksklick: setzen · Rechtsklick: entfernen · +/−: Größe · Q/F: drehen · 0: abbrechen':(h.kind==='block'?'Linksklick/E: abstellen':'E: abstellen · B: Wand')+' · Q/F: drehen · +/−: Größe · 0: abbrechen'):streetFix?'R · Reparieren':burning?'Abstand halten · Auf die Feuerwehr warten':rebuild?(mobile?'Aufbauen':'R · Wiederaufbauen'):structureFix?.scorched?(mobile?'Reparatur':'R · Brandschaden beheben'):structureFix?(structureFix.windowPane?'R: Fensterscheibe reparieren · Shift+R: Gebäude wiederaufbauen':'R: Teil reparieren · Shift+R: Gebäude wiederaufbauen'):serviceFix?'R: Einsatzfahrzeug reparieren':own?(target.hp?'E · Aufheben · Entf · Entfernen'+(target.hp<100?' · R: Reparieren':''):'R · Reparieren · Entf · Entfernen'):'I · Inventar · 1–3 · Spielwaffen · 4 · Baublock';
+ $('interaction-name').textContent=exit?'HOTEL · Ausgang':vehicle?((vehicle.kind==='plane'?'Kleinflugzeug':vehicle.kind==='helicopter'?'Helikopter':vehicle.fireEngine?'Löschfahrzeug':vehicle.police?'Streifenwagen':vehicle.kind==='excavator'?'Bagger':vehicle.kind==='ambulance'?'Krankenwagen':vehicle.kind==='tow-service'?'Abschleppwagen':vehicle.publicBus?'Buslinie 1':vehicle.kind==='taxi'?'Taxi':'Auto')+' · '+(vehicle.hp??100)+'%'+(vehicleConditionLabel(vehicle)?' · '+vehicleConditionLabel(vehicle):'')):gate?'Eingefrorene Tür':light?'Lichtschalter':door?(door.door.label||'Gebäudetür'):pane?'Fenster':item?use.name:h?(candidate?'Objekt abstellen':canRemove?'Eigenen Block entfernen':'Stellplatz blockiert'):streetFix?((streetFix.asset==='street-lamp'?'Laterne':'Ampel')+' · '+streetFix.hp+'%'):burning?'Gebäudebrand':rebuild?'Gebäude abgebrannt':structureFix?.scorched?'Brandschaden':structureFix?(structureFix.windowPane?'Fensterscheibe zerbrochen':structureFix.stage===4?'Gebäudeteil zerstört':structureFix.stage>0?'Gebäudeteil beschädigt':'Gebäude beschädigt'):own?(target.hp?'Eigenes Objekt':'Objekt zerstört'):'Free World';
+ $('interaction-actions').textContent=exit?'E · Zum Hotel':vehicle?(vehicleFireActive(vehicle)?'Fahrzeug brennt – Abstand halten':(vehicle.hp??100)<=0?'Fahrzeug defekt · R: Reparieren':(rideTarget(vehicle)?(vehicle.publicBus?'E · Bus betreten · Weiter: '+vehicle.busNextStop:vehicle.taxiAvailable?'E · Taxi rufen / mitfahren · G · Übernehmen':'E · Mitfahren (bei Stillstand)'):Math.abs(vehicle.speed)>2.2?'Fahrzeug hält an …':vehicle.npc?'E · Fahrzeug übernehmen':'E · Einsteigen')+(carFix?' · R: Reparieren':'')):gate?'E · Untersuchen':light?(light.on?'E · Licht ausschalten':'E · Licht einschalten'):door?('E · '+(door.door.open?'Schließen':'Öffnen')+(!burning&&((door.damage?.[448]||0)>0||door.parts?.some(p=>p.doorLeaf&&p.id===fix?.id))?' · R: Reparieren':'')):pane?('E · '+(pane.open?'Fenster schließen':'Fenster öffnen')):item?((use.disabled?'':'E · ')+use.label)+(item.stage&&!burning?' · R: Reparieren':''):h?(building?'Linksklick: setzen · Rechtsklick: entfernen · +/−: Größe · Q/F: drehen · 0: abbrechen':(h.kind==='block'?'Linksklick/E: abstellen':'E: abstellen · B: Wand')+' · Q/F: drehen · +/−: Größe · 0: abbrechen'):streetFix?'R · Reparieren':burning?'Abstand halten · Auf die Feuerwehr warten':rebuild?(mobile?'Aufbauen':'R · Wiederaufbauen'):structureFix?.scorched?(mobile?'Reparatur':'R · Brandschaden beheben'):structureFix?(structureFix.windowPane?'R: Fensterscheibe reparieren · Shift+R: Gebäude wiederaufbauen':'R: Teil reparieren · Shift+R: Gebäude wiederaufbauen'):serviceFix?'R: Einsatzfahrzeug reparieren':own?(target.hp?'E · Aufheben · Entf · Entfernen'+(target.hp<100?' · R: Reparieren':''):'R · Reparieren · Entf · Entfernen'):'I · Inventar · 1–3 · Spielwaffen · 4 · Baublock';
  $('cross').classList.toggle('actionable',playing&&(exit||!!vehicle||gate||!!light||!!door||!!pane||!!item||!!candidate||own||canRemove||!!structureFix&&!burning||!!streetFix||!!serviceFix));
  $('hint').textContent='Free World · I: Inventar';updateFreeUI();
 }
@@ -3397,7 +3399,7 @@ function freeMinimapLayer(s,dpr){
    for(const r of s.townRoads||s.villageRoads||[])if(r.kind==='street')box([r.x,0,r.z],[r.w,0,r.d],'#5e6162');
   }
   for(const park of s.parkRows||[]){
-   const {p,s}=freeBounds(park);box(p,s,'#8ab35e');
+   const {p,s}=freeBounds(park);box(p,s,park.kind==='beach'?'#efd291':park.kind==='transit-stop'?'#16969a':'#8ab35e');
    for(const bounds of park.paths||[]){const {p,s}=freeBounds({bounds});box(p,s,'#c9b894');}
   }
   for(const b of s.blocks){if((b.hp??100)<=0)continue;const {p,s}=freeBounds(b);box(p,s,b.model?'#e1bc85':b.texture?'#9bbeb8':'#a9b5bc');}
@@ -3522,7 +3524,7 @@ function updateMinimap(now,vr=false){
   if(freeState.towTruck){const p=freeView.traffic.service.renderPose?.position||freeState.towTruck.position;dot(project(p[0],p[2]),'#efa447',4);}
   if(freeState.ambulance){const p=freeView.traffic.medical.renderPose?.position||freeState.ambulance.position;dot(project(p[0],p[2]),'#55b8ff',4);}
   for(const park of freeState.parkRows||[]){const {p}=freeBounds(park),q=project(p[0],p[2]);if(Math.hypot(...q)>73)continue;
-   ctx.fillStyle='#edf6d7';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.fillStyle='#3c733c';ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('P',...q);
+   ctx.fillStyle='#edf6d7';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.fillStyle='#3c733c';ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(park.kind==='beach'?'S':park.kind==='transit-stop'?'B':'P',...q);
   }
   if(freeState.hospital){const p=freeState.hospital.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#f8f8f3';ctx.fillRect(q[0]-6,q[1]-6,12,12);ctx.fillStyle='#c52932';ctx.font='bold 10px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('H',...q);}
   if(freeState.serviceStation){const p=freeState.serviceStation.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#e14339';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText('T',...q);}

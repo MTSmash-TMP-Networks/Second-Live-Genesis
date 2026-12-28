@@ -4,6 +4,9 @@ on:
     paths:
       - 'city_life.py'
       - 'park_life.py'
+      - 'public_life.py'
+      - 'public_transit.py'
+      - 'tests/test_public_life.py'
       - 'tests/test_park_life.py'
       - 'web/engine/public_parks.js'
       - 'free_traffic.py'
@@ -21,6 +24,9 @@ on:
     paths:
       - 'city_life.py'
       - 'park_life.py'
+      - 'public_life.py'
+      - 'public_transit.py'
+      - 'tests/test_public_life.py'
       - 'tests/test_park_life.py'
       - 'web/engine/public_parks.js'
       - 'free_traffic.py'
@@ -47,6 +53,7 @@ jobs:
           python -m unittest discover -s tests -p test_world_life.py -v
           python -m unittest discover -s tests -p test_city_life.py -v
           python -m unittest discover -s tests -p test_park_life.py -v
+          python -m unittest discover -s tests -p test_public_life.py -v
           python -m unittest discover -s tests -p test_realtime_npc_traffic.py -v
           python -m unittest discover -s tests -p test_traffic_stalls.py -v
           python -m unittest discover -s tests -p test_free_combat.py -v

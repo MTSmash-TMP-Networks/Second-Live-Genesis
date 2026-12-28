@@ -664,7 +664,7 @@ export class VillageView{
  }
  set(rows,roads){
   this.setRoads(roads||[]);
-  this.parks.set(rows.filter(r=>r.kind==='park'));
+  this.parks.set(rows.filter(r=>['park','beach','transit-stop'].includes(r.kind)));
   this.setConstruction(rows.find(r=>r.kind==='construction-site')||null);
   const buildings=rows.filter(r=>r.kind==='house'||r.kind==='shop'),active=new Set(buildings.map(r=>r.id));
   for(const [id,entry] of this.buildings)if(!active.has(id)){

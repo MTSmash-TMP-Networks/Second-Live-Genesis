@@ -449,6 +449,10 @@ class FreeWorld:
         self.city_life=CityLife(self)
         from park_life import ParkLife
         self.park_life=ParkLife(self)
+        from public_life import PublicLife
+        self.public_life=PublicLife(self)
+        from public_transit import PublicTransit
+        self.public_transit=PublicTransit(self)
 
     def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
         if collision and service is self.medical:
@@ -2080,7 +2084,8 @@ class FreeWorld:
         need(not approach or not overlap(b,s,*approach),'Zufahrt zur Militärbasis freihalten',409)
         need(not any(overlap(b,s,*part['bounds']) for part in self.frontier_parts),'Bauwerk im Stellplatz',409)
         need(not any(overlap(b,s,*box) for box in self.growth.reserved),'Bauplatz oder Zufahrt der Stadt reserviert',409)
-        need(not self.park_life.reserved(b,s),'Öffentlicher Park oder Fußweg bleibt frei',409)
+        need(not self.park_life.reserved(b,s),'Öffentlicher Freizeitbereich oder Fußweg bleibt frei',409)
+        need(not any(overlap(b,s,*area) for area in self.public_transit.reserved),'Bushaltestelle und Zufahrt bleiben frei',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
         for other in [*self.players.values(),*self.village.snapshot()]:
             need(not overlap(b,s,*self.body_box(other['position'],1.6)),'Spieler im Stellplatz',409)

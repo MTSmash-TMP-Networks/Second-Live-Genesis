@@ -1257,6 +1257,7 @@ class Traffic:
                          'passengerSlot':passenger['slot'] if passenger else c['custodySlot'] if c.get('custodyNpc') else -640 if crew else -621 if c.get('maintenancePassenger') else -710-int(c['id'].rsplit('-',1)[1]) if c.get('patrolPartner') else None,
                          'passengerAvatar':passenger['avatar'] if passenger else c.get('custodyNpc') or crew or c.get('maintenancePassenger') or c.get('patrolPartner'),
                          'taxiAvailable':self.taxi_available(c),
+                         **({'publicBus':True,'busAtStop':bool(c.get('busAtStop')),'busNextStop':c.get('busNextStop')} if c.get('publicBus') else {}),
                          'taxiDestination':c.get('taxiDestination') if passenger else None,
                          'taxiWaiting':bool(c.get('taxiWait')),
                          'driverHp':c.get('driverHp',100),'driverDefeated':c.get('driverDefeatedAt') is not None,'driverHitSeq':c.get('driverHitSeq',0),
@@ -2275,6 +2276,8 @@ class Traffic:
         return bool(self.service and self.service.blocks(b,s) or getattr(self,'medical',None) and self.medical.blocks(b,s)) or any(not c.get('towed') and intersects(c['position'],c['yaw'],(b,s),c) for c in self.cars.values())
     def safe_exit(self,world,c,player=None):
         points=[(-2.,.15),(2.,.15),(-2.2,1.5),(2.2,1.5),(0.,3.2),(0.,-3.2),(-3.2,0.),(3.2,0.)]
+        if c.get('publicBus'):
+            points=[(2.,.15),(2.,-1.1),(2.,1.5),(-2.,.15),(-2.2,1.5),(0.,3.5),(0.,-3.5)]
         if c.get('constructionMachine') or c.get('serviceMachine') or c.get('fireEngine'):
             w,_,l=vehicle_dimensions(c);side=w/2+.72;end=l/2+.72
             points=[(x,z) for x in (-side,side) for z in (0.,-l*.22,l*.22)]+[(0.,end),(0.,-end),(-side-.5,0.),(side+.5,0.)]
@@ -2342,7 +2345,8 @@ class Traffic:
         key=data.get('id');need(isinstance(key,str),'Fahrzeug nicht vorhanden')
         c=self.cars.get(key);need(c is not None,'Fahrzeug nicht vorhanden')
         taxi=self.taxi_available(c)
-        need(taxi or (c.get('owner') is not None and c.get('kind') in ('sedan','hatchback','suv','taxi')),
+        bus=c.get('publicBus') and c.get('npc') and c.get('busAtStop')
+        need(bus or taxi or (c.get('owner') is not None and c.get('kind') in ('sedan','hatchback','suv','taxi')),
              'Kein freier Mitfahrplatz')
         need(not c.get('passenger') and not c.get('eventPassenger'),'Beifahrersitz besetzt')
         need(c['hp']>0 and c.get('fireAt') is None and c.get('sinkingAt') is None and
@@ -2358,7 +2362,7 @@ class Traffic:
         if taxi:c['taxiWait']=True
         row.update(vehicle=key,vehicleRole='passenger',position=c['position'][:],yaw=c['yaw'],
                    stance='walk',weapon=None,move_at=now)
-        return 'Taxi - Ziel auf der Karte waehlen' if taxi else 'Als Beifahrer eingestiegen'
+        return 'Buslinie 1 – nächste Haltestelle: '+c['busNextStop'] if bus else 'Taxi - Ziel auf der Karte waehlen' if taxi else 'Als Beifahrer eingestiegen'
 
     def taxi_departure_plan(self,world,c):
         """Use the actual hotel access road before joining an NPC traffic loop."""
@@ -2447,6 +2451,7 @@ class Traffic:
         c=self.cars.get(key)
         if c is None and service is not None:c=self.manual_service_car(key,service,now)
         need(c is not None,'Fahrzeug nicht vorhanden')
+        need(not c.get('publicBus'),'Buslinie 1: An einer Haltestelle mitfahren')
         need(not c.get('fireDuty'),'Dieses Löschfahrzeug ist für die Feuerwehrbesatzung reserviert')
         need(not c.get('patrolTarget'),'Streifenwagen im Einsatz')
         need(c.get('sinkingAt') is None,'Fahrzeug ist im Wasser versunken')
@@ -2480,6 +2485,7 @@ class Traffic:
         if row.get("vehicleRole")=="pilot":return self.airfield.exit(world,row,now)
         c=self.get(row);need(c is not None and (c['owner']==player or c.get('passenger')==player),'Kein Fahrzeug')
         need(abs(c['speed'])<2.2 and not c.get('airborne'),'Zum Aussteigen zuerst anhalten')
+        need(not c.get('publicBus') or c.get('busAtStop') or not c.get('npc') or c.get('fireAt') is not None or c['hp']<=0,'Warte auf die nächste Bushaltestelle')
         p=self.safe_exit(world,c,player);need(p is not None,'Kein freier Ausstieg')
         self.release(player,row,now)
         row.update(position=p,yaw=c['yaw'],move_at=now,weapon=None)
@@ -2834,6 +2840,9 @@ class Traffic:
                             for wheel,spin in enumerate(c['wheelSpin']):
                                 if spin<=.05:c['wheelRoll'][wheel]=speed*(1.-c['wheelLock'][wheel])
                     row=world.players[c['owner']];row.update(position=q[:],yaw=angle,weapon=None)
+                    continue
+                transit=getattr(world,'public_transit',None)
+                if transit and c.get('publicBus') and transit.step(c,step,static,sim_now):
                     continue
                 city=getattr(world,'city_life',None)
                 if city and c.get('commuterSlot') is not None and city.step_car(c,step,static,sim_now):

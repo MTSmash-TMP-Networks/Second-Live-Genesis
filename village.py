@@ -1120,7 +1120,9 @@ class Village:
                 continue
             near=any(math.hypot(r['position'][0]-home[0],r['position'][2]-home[2])<38 for r in players.values())
             resident=self.residents.get(npc['slot'])
-            if not near and not resident and not (life and life.manages(npc)):
+            public=getattr(world,'public_life',None)
+            local_visitor=public and public.manages(npc)
+            if not near and not resident and not (life and life.manages(npc)) and not local_visitor:
                 npc.update(target=None,weapon=None,stance='walk');continue
             target=players.get(npc['target'])
             unarmed=npc.get('retaliateUntil') is not None
@@ -1131,6 +1133,10 @@ class Village:
             visiting=False
             if not target:
                 npc.update(target=None,weapon=None,stance='walk')
+                if local_visitor:
+                    if now>=max(npc['stagger_until'],npc['patrol_turn_until']):
+                        public.step(npc,now,dt,hours,players,showers)
+                    continue
                 if life and life.manages(npc):
                     if now>=max(npc['stagger_until'],npc['patrol_turn_until']):
                         life.step(npc,now,dt,hours,players,showers)

@@ -27,11 +27,11 @@ class ParkLifeTests(unittest.TestCase):
 
     def test_sites_clear_and_snapshot_contains_exact_parts(self):
         w,_,_=self.make_world()
-        parks=w.park_life.parks
+        parks={k:r for k,r in w.park_life.parks.items() if k in ('park-west','park-east')}
         self.assertEqual(set(parks),{'park-west','park-east'})
         self.assertEqual(len(w.city_life.trips),2)
-        self.assertEqual(len(w.village.park_parts),10)
-        self.assertEqual(sum(p.startswith('lamp:park:') for p in w.street_furniture),2)
+        self.assertEqual(sum(p.startswith(('park-west:','park-east:')) for p in w.village.park_parts),10)
+        self.assertEqual(sum(p in ('lamp:park:park-west','lamp:park:park-east') for p in w.street_furniture),2)
         solids=w.collision_solids()
         packet=w.scene_packet()
         for row in parks.values():
