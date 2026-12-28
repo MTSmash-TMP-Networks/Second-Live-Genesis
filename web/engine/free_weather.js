@@ -3,34 +3,89 @@ import {noiseField} from './street_finish.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
 import {sameCollisionCell} from './world_collision_math.js';
 import cycleData from './weather_cycle.json';
-const weatherKeys=cycleData.frames;
-export const WEATHER_SECONDS=weatherKeys[weatherKeys.length-1][0];
+export const WEATHER_SECONDS=cycleData.blockSeconds;
 const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
 const mix=(a,b,t)=>a+(b-a)*t;
 const smooth=t=>t*t*(3-2*t);
 const mod=(x,n)=>((x%n)+n)%n;
 function hash(n){let x=Math.imul((n|0)^0x716b9,0x45d9f3b);x=Math.imul(x^(x>>>16),0x45d9f3b);return ((x^(x>>>16))>>>0)/4294967296;}
-// The average of smoothstep over a whole interval is 1/2. Store the
-// integrated wind so gusts change the velocity without teleporting flakes.
-const windIndex=1+cycleData.fields.indexOf('wind'),travel=[0];
-for(let i=1;i<weatherKeys.length;i++){
- const a=weatherKeys[i-1],b=weatherKeys[i];
- travel.push(travel[i-1]+(b[0]-a[0])*(a[windIndex]+b[windIndex])*.5);
+function weatherRandom(block,salt){
+ let x=(block|0)^cycleData.seed^Math.imul(salt,0x9e3779b9);
+ x=Math.imul(x^(x>>>16),0x7feb352d);
+ x=Math.imul(x^(x>>>15),0x846ca68b);
+ return ((x^(x>>>16))>>>0)/4294967296;
 }
-// Only the weather schedule slows down. Flashes, wind, falling drops and
-// the synchronized clock still use actual seconds.
-const strikeTimes=cycleData.lightningSeconds;
+function frontTypes(block){
+ const count=cycleData.snowEveryBlocks,group=Math.floor(block/count);
+ if(mod(block,count)===1+Math.floor(weatherRandom(group,1)*(count-2)))return ['snow'];
+ let roll=weatherRandom(block,2)*cycleData.patterns.reduce((sum,p)=>sum+p.weight,0);
+ for(const p of cycleData.patterns){
+  roll-=p.weight;
+  if(roll<0){const types=p.fronts.slice();return weatherRandom(block,3)<.5?types.reverse():types;}
+ }
+ throw Error('Invalid weather pattern weights');
+}
+// Keep this generator in step with world_weather.py. The shared seed and
+// wall-clock index make reconnects, restarts and different clients agree.
+const windIndex=1+cycleData.fields.indexOf('wind'),anchor=cycleData.anchor,scheduleCache=new Map();
+export function weatherSchedule(block){
+ let cached=scheduleCache.get(block);if(cached)return cached;
+ const types=frontTypes(block),frames=[[0,...anchor]],strikes=[],events=[];
+ let cursor=0;
+ function dryGap(start,end,gap){
+  const count=Math.max(1,Math.floor((end-start)/900));
+  for(let j=0;j<count;j++){
+   const key=100+gap*32+j*3,f=weatherRandom(block,key);
+   frames.push([start+(end-start)*(j+1)/(count+1),.08+.30*f,0,0,0,0,0,
+               .14+.10*weatherRandom(block,key+1),13+9*weatherRandom(block,key+2)]);
+  }
+  frames.push([end,...anchor]);
+ }
+ for(const [i,kind] of types.entries()){
+  const spec=cycleData.fronts[kind],low=i*WEATHER_SECONDS/types.length,high=(i+1)*WEATHER_SECONDS/types.length,key=20+i*8;
+  const [lo,hi]=spec.duration,duration=lo+(hi-lo)*weatherRandom(block,key);
+  const start=low+240+(high-low-480-duration)*weatherRandom(block,key+1),end=start+duration;
+  dryGap(cursor,start,i);
+  const strength=.70+.30*weatherRandom(block,key+2);
+  for(const [f,...values] of spec.frames){
+   values[0]=anchor[0]+(values[0]-anchor[0])*strength;
+   for(let k=1;k<6;k++)values[k]*=strength;
+   frames.push([start+f*duration,...values]);
+  }
+  frames.push([end,...anchor]);
+  for(const f of spec.lightning||[])strikes.push(start+f*duration);
+  events.push([kind,start,duration]);cursor=end;
+ }
+ dryGap(cursor,WEATHER_SECONDS,types.length);
+ // Equal integrated wind across blocks preserves continuous precipitation
+ // motion, even though the timing and severity of each front are different.
+ let area=0;
+ for(let i=1;i<frames.length;i++){
+  const a=frames[i-1],b=frames[i];area+=(b[0]-a[0])*(a[windIndex]+b[windIndex])*.5;
+ }
+ const edge=anchor[windIndex-1]*(frames[1][0]+WEATHER_SECONDS-frames[frames.length-2][0])*.5;
+ const scale=(cycleData.meanWind*WEATHER_SECONDS-edge)/(area-edge);
+ for(let i=1;i<frames.length-1;i++)frames[i][windIndex]*=scale;
+ const travel=[0];
+ for(let i=1;i<frames.length;i++){
+  const a=frames[i-1],b=frames[i];
+  travel.push(travel[i-1]+(b[0]-a[0])*(a[windIndex]+b[windIndex])*.5);
+ }
+ cached={frames,strikes,events,travel};
+ if(scheduleCache.size>=16)scheduleCache.delete(scheduleCache.keys().next().value);
+ scheduleCache.set(block,cached);
+ return cached;
+}
 export function freeWeatherState(seconds){
  const time=Number.isFinite(seconds)?seconds:0,cycle=Math.floor(time/WEATHER_SECONDS),phase=mod(time,WEATHER_SECONDS);
+ const {frames:weatherKeys,strikes:strikeTimes,travel}=weatherSchedule(cycle);
  let i=1;
  while(i<weatherKeys.length-1&&phase>weatherKeys[i][0])i++;
  const a=weatherKeys[i-1],b=weatherKeys[i],f=(phase-a[0])/(b[0]-a[0]),t=smooth(f);
  const w={};
  for(let k=0;k<cycleData.fields.length;k++)w[cycleData.fields[k]]=mix(a[k+1],b[k+1],t);
- const strength=.91+.09*Math.cos(cycle*2.4);
- w.snow*=strength;w.cover*=strength;
  const {rain,storm,snow,cover,cloud,temperature}=w;
- const drift=cycle*travel[travel.length-1]+travel[i-1]+(phase-a[0])*mix(a[windIndex],b[windIndex],f*f*(1-.5*f));
+ const drift=cycle*WEATHER_SECONDS*cycleData.meanWind+travel[i-1]+(phase-a[0])*mix(a[windIndex],b[windIndex],f*f*(1-.5*f));
  let strike=null,flash=0;
  for(let i=0;i<strikeTimes.length;i++){
   const seed=(cycle*31+i)|0,when=strikeTimes[i]+(hash(seed)-.5)*4,age=phase-when;
