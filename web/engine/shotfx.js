@@ -104,10 +104,14 @@ function flightAssets(){
           mv+=modelViewMatrix*vec4(position*centerSize.w*radius,0.);
           facing=clamp(dot(normalize(mat3(modelViewMatrix)*position),normalize(-mv.xyz)),0.,1.);
         }else if(motion.w>=5.&&motion.w<6.5){
-          // Root the flame at its world-space contact, even from a low
-          // cockpit camera. Only its width faces the observer.
-          mv.xyz+=mat3(modelViewMatrix)*vec3(0.,(position.y+1.)*.5*motion.y,0.);
+          // The plume leans in a shared world direction. Maintain a small
+          // visible cross section when looking down from an aircraft.
+          float h=(position.y+1.)*.5;
+          vec3 up=mat3(modelViewMatrix)*vec3(0.,1.,0.);
+          vec3 wind=mat3(modelViewMatrix)*vec3(.16,0.,.044);
+          mv.xyz+=motion.y*h*(up+wind*h);
           mv.x+=centerSize.w*position.x;
+          mv.y+=centerSize.w*h*smoothstep(.82,1.,abs(up.z));
         }else if(motion.w==2.){
           vec2 dir=(modelViewMatrix*vec4(motion.xyz,0.)).xy;
           vec2 side=normalize(vec2(dir.y,-dir.x)+vec2(.00001));
@@ -173,18 +177,27 @@ function flightAssets(){
           }else rgb+=vec3(1.,.30,.045)*color.r*(.75-local.y)*(.24+n);
           alpha*=smoothstep(-.16,.52,density)*(.52+.70*n)*(1.-smoothstep(.70,1.,r2));
         }else if(data.w>4.5){
+          // Two independently moving flows tear holes in a hot sheet.
+          // Broad eddies bend the column before the faster tips break off.
           float h=local.y*.5+.5;
-          vec2 uv=vec2(local.x*.36+data.z,h*.66-data.x);
-          float curl=texture2D(turbulence,uv).r-.5;
-          float detail=texture2D(turbulence,uv*vec2(1.7,2.3)+curl*.32).r-.5;
-          float x=local.x+(.10+.58*h)*curl-.15*h*h;
-          float core=1.-abs(x)*1.20-h*(.96+.48*abs(x))+curl*.69+detail*.36;
-          rgb=mix(vec3(.94,.105,.008),vec3(1.,.51,.035),smoothstep(.05,.46,core));
-          rgb=mix(rgb,vec3(1.,.95,.57),smoothstep(.44,.9,core));
-          // Broken facades expose flame bases from the side. Feather the
-          // underside with the same rising turbulence as the flame edge.
-          float foot=data.w>5.5?smoothstep(0.,.24,h+curl*.13):smoothstep(0.,.07,h);
-          alpha*=smoothstep(.015,.22,core)*foot*(1.-smoothstep(.75,1.,h));
+          float time=data.x;
+          vec2 uv=vec2(.34*local.x+data.z*2.7,.54*h-time);
+          vec3 wave=texture2D(turbulence,uv*vec2(.89,.74)+data.z).rgb-.5;
+          vec2 flow=uv+wave.gb*vec2(.25,.095)*(.55+h);
+          vec3 fuel=texture2D(turbulence,flow*vec2(1.7,1.21)).rgb-.5;
+          float detail=texture2D(turbulence,flow*vec2(3.2,2.4)+fuel.gb*.21).r-.5;
+          float x=local.x+(.10+.58*h)*wave.g+fuel.b*.18;
+          float edge=1.-smoothstep(.62,1.,abs(local.x));
+          float mixHeat=wave.r*.55+fuel.r*.82+detail*.32;
+          float heat=.64-.82*h-x*x*(.97+.39*h)+mixHeat;
+          // Translucent red edges and pale folds, with a dark pocket
+          // just above the fuel. Feather all four sides of the quad.
+          float foot=smoothstep(.0,data.w>5.5?.22:.105,h+wave.r*.062);
+          float body=heat-.15*(1.-smoothstep(.04,.31,h));
+          rgb=mix(vec3(.64,.056,.008),vec3(1.,.345,.026),smoothstep(-.11,.15,body));
+          rgb=mix(rgb,vec3(1.,.78,.24),smoothstep(.14,.46,body));
+          rgb=mix(rgb,vec3(1.,.985,.80),smoothstep(.41,.78,body));
+          alpha*=edge*foot*(1.-smoothstep(.77,1.,h))*smoothstep(-.12,.26,heat);
         }else if(data.w>3.5){
           float rim=abs(local.x+.21*local.y)+.71*abs(local.y-.12*local.x);
           if(rim>.83 || local.x-local.y>.96)discard;
@@ -636,20 +649,21 @@ export class BlastFires{
    for(const root of site.roots){
     const {x,y,z,seed,scale}=root;
     const phase=age*(.91+.3*seed)+seed*31;
-    const pulse=.85+.10*Math.sin(phase*8)+.08*Math.sin(phase*15);
-    // Warm updrafts rise, thin and drift. Emit the transparent layers
-    // before the bright core to avoid a grey veil in front of the flame.
-    const u=fract(age*.43+seed),drift=u*(.4+seed*.45);
-    particle(mesh,x+drift,y+.34+u*3.1,z+.23*u,.32+u*.88,
-      .16+.18*(1-flame),.15+.18*(1-flame),.145+.18*(1-flame),
-      start*haze*.42*Math.sin(Math.PI*u),phase*.36,1.18,seed+u*.53);
-    particle(mesh,x,y+.095,z,.65*scale,1,.20,.014,start*ember*pulse*.51,0,.47,0,3);
+    const pulse=.83+.17*Math.sin(phase*5)+.11*Math.sin(phase*9.1);
+    // Mix a few tall surges with a low, broad bed of burning material.
+    // The smoke above the hottest pockets is denser and lit from below.
+    const u=fract(age*.34+seed),drift=u*u*1.72,roll=phase*.87+u*5;
+    const shade=.10+.13*u+.19*(1-flame),lit=flame*(1-u)**4;
+    particle(mesh,x+drift+u*.36*Math.cos(roll),y+.49+u*4.8,z+.42*u+u*.35*Math.sin(roll),.58+u*1.28,
+      shade+.41*lit,shade+.12*lit,shade*.96,
+      start*haze*.57*Math.sin(Math.PI*u),phase*.25,1.23,seed+u*.54);
+    particle(mesh,x,y+.11,z,1.05*scale,1,.23,.012,start*ember*pulse*.42,0,.68,0,3);
     if(flame>0){
-     particle(mesh,x,y,z,.47*scale*(.44+.56*flame),1,.49,.06,start*clamp(flame*2)*.94,
-       phase*.69,(.16+1.30*flame)*scale*pulse,seed,5);
+     particle(mesh,x,y,z,.77*scale*(.44+.56*flame),1,.49,.06,start*clamp(flame*2)*.94,
+       phase*.31,(.16+2.55*flame)*scale*pulse,seed,5);
     }
-    const v=fract(phase*.75);
-    particle(mesh,x+.30*v+Math.sin(phase*5)*.10,y+.07+v*(.47+seed)*ember,z+.13*v,
+    const v=fract(phase*.47);
+    particle(mesh,x+.48*v*v+Math.sin(phase*3)*.10,y+.07+v*(.93+seed*1.63)*ember,z+.13*v,
       .012,1,.41,.035,start*ember*(1-v),.005,.034,0,2);
    }
   }
@@ -838,7 +852,7 @@ export class HouseFires{
     const scale=root.scale*(1+stage*.095)*(.92+seed*.19)+(root.y-y)*.19;
     if(!coarse||seed<.36)particle(mesh,x,y+.55,z,1.26*scale,1,.22,.025,strength*pulse*.60,0,1.1,0,3);
     particle(mesh,x,y,z,.77*scale,1,.45,.06,strength*.98,
-     phase*.6,2.38*scale*pulse,seed,6);
+     phase*.33,2.38*scale*pulse,seed,6);
     if(!coarse){
      const u=fract(phase*.55);
      particle(mesh,x+.98*u+.16*Math.sin(phase*4),y+.5+u*scale*3,z+.39*u,.023,
