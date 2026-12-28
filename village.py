@@ -295,6 +295,11 @@ class Village:
                 npc['hp']=0
             self.npcs.append(npc)
     def add_driver(self,car,position,yaw,now):
+        world=getattr(getattr(self,'event',None),'world',None)
+        city=getattr(world,'city_life',None)
+        if city:
+            driver=city.displaced_driver(car,position,yaw,now)
+            if driver is not None:return driver
         # Each original or reserve driver has a stable walking identity.
         # Police and civilian vehicle numbers overlap, their slots do not.
         from vehicle_service import driver_index
@@ -994,6 +999,8 @@ class Village:
         life=getattr(self,'life',None)
         if life:life.begin_step()
         hours=(world.day.wall()+world.day.offset)*24/self.day_seconds if world is not None and (self.residents or life) else 0.
+        city=getattr(world,'city_life',None)
+        if city:city.refresh(now,hours)
         if world is not None:
             # At most two new expensive avoidance plans per fixed NPC step;
             # existing movement, perception and contacts are never skipped.
@@ -1033,7 +1040,7 @@ class Village:
         if getattr(world,'law',None):world.law.tick(now,dt,evading)
         if getattr(self,'event',None):self.event.step(now,dt)
         if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()):self.social_step(now,players,solid_rows)
-        for npc in self.npcs:
+        for npc in list(self.npcs):
             if npc.get('eventRole') or npc['slot'] in evading:continue
             medical=getattr(self,'medical',None)
             if npc['hp']<=0 and npc.get('medicalState'):continue
@@ -1094,7 +1101,7 @@ class Village:
                     continue
                 npc.pop('vehicleEvadeReturn',None)
                 if not blocked(npc['home']):
-                    npc.update(position=npc['home'][:],target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=npc['staffActivity'])
+                    npc.update(position=npc['home'][:],target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=npc['staffActivity'] if not city or city.open(npc.get('visit_building')) else None)
                 else:npc.update(target=None,weapon=None,velocity=[0.,0.,0.],moving=False,activity=None)
                 continue
             p=npc['position'];home=npc['home'];before=p[:]

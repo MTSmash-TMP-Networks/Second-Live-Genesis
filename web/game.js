@@ -1644,6 +1644,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   s.fastDamageRevision=-1;s.fastDamageEntities?.clear();
  }
  const snapshotStart=performance.now();
+ if(result.cityLife)s.cityLife=result.cityLife;
  const freshPosition=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
  if(Number.isFinite(result.positionSyncTime)&&freshPosition&&(!observing||result.corrected))s.lastPositionSyncTime=result.positionSyncTime;
  const corrected=result.corrected&&freshPosition;
@@ -2754,6 +2755,25 @@ function updateFreeUI(){
  if(!s){$('police-case').hidden=true;return;}
  $('free-online').textContent=s.online+' Spieler';$('free-health-bar').style.width=Math.max(0,Math.min(100,s.hp))+'%';
  updateFreeStatus(s);document.body.classList.toggle('free-armed',!!equipped);
+ // Two cached opening-hour rows, refreshed with the normal HUD cadence.
+ const shops=s.cityLife?.shops||{},labels={'building-0-1':'Markt','building-1-1':'Café'};
+ let closest=null,closestDistance=9;
+ const formatHour=h=>String(Math.floor(h)).padStart(2,'0')+':'+String(Math.round((h%1)*60)).padStart(2,'0');
+ const hoursText=[];
+ for(const [id,shop] of Object.entries(shops)){
+  if(!labels[id]||!Array.isArray(shop.hours)||shop.hours.length!==2)continue;
+  const label=labels[id]+' '+(shop.open?'geöffnet':'geschlossen');
+  hoursText.push(label+' ('+shop.hours.map(formatHour).join('–')+' Uhr)');
+  const door=s.scenery?.find(b=>b.id===id)?.door;
+  if(door){
+   const distance=Math.hypot(player.x-door.front,player.z-door.z);
+   if(distance<closestDistance){closestDistance=distance;closest=label;}
+  }
+ }
+ s.nearShop=closest;
+ const cityTitle=[s.cityLife?.weekday,...hoursText].filter(Boolean).join(' · ');
+ if($('free-time').title!==cityTitle)$('free-time').title=cityTitle;
+
  $('free-hud-size').textContent=s.swimming?(mobile?'Schwimmen · Sprint für mehr Tempo':'Schwimmen · Umschalt für mehr Tempo'):s.parachute?(mobile?'Mit Stick lenken':'A/D lenken · W/S gleiten und bremsen'):s.vehicleRole==='pilot'?(s.vehicle==='plane'?'Kleinflugzeug':'Helikopter'):freeHeld?freeHeld.name+' · '+freeHeldExtent().toFixed(2).replace('.',',')+' m':equipped?weaponNames[equipped]+' · '+(reloadId?'Lädt …':ammo[equipped]+' / '+clipSize[equipped]):'Unbewaffnet';
  $('free-size').value=String(freeSize);$('free-shape').value=freeShape;$('free-model-select').value=freeModelSource||'';
  $('free-model-take').disabled=!freeModelSource||s.editing||!!s.seat||!!s.vehicle||!!s.swimming||!!s.parachute||freeModelUploading;$('free-block-take').disabled=s.editing||!!s.seat||!!s.vehicle||!!s.swimming||!!s.parachute;
@@ -3828,9 +3848,9 @@ function frame(now,xrFrame){
     view.focus=chaseFocus||null;view.eye=eye;view.target=target;
     $('npc-greeting').hidden=true;renderer.equip(equipped,first&&!scopeZoom);
     const skyStart=performance.now(),phase=freeView.updateSky(now,player,scopeZoom,!!carPose&&first),hours=Math.floor(phase*24),minutes=Math.floor(phase*1440)%60;
-    const weather=freeView.weather.state,timeLabel=weather.seasonLabel+' · '+String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
+    const weather=freeView.weather.state,timeLabel=(freeState.cityLife?.weekday?freeState.cityLife.weekday.slice(0,2)+' · ':'')+weather.seasonLabel+' · '+String(hours).padStart(2,'0')+':'+String(minutes).padStart(2,'0');
     if($('free-time').textContent!==timeLabel)$('free-time').textContent=timeLabel;
-    const forecast=weather.label+' · '+Math.round(weather.temperature)+' °C';
+    const forecast=weather.label+' · '+Math.round(weather.temperature)+' °C'+(freeState.nearShop?' · '+freeState.nearShop:'');
     if($('free-weather').textContent!==forecast)$('free-weather').textContent=forecast;
     if(document.hidden||!document.hasFocus()||!$('phone').hidden)audio.stopWeather();else audio.weather(weather.rain,weather.sheltered||!!carPose&&first,weather.thunder,weather.snow,weather.wind);
     freePhasePeak('sky',skyStart);const actorStart=performance.now();

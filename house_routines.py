@@ -3,6 +3,7 @@ import math
 from house_routes import house_routes, nearby_doors
 from village_maintenance import pedestrian_step
 from world_capture import CaptureError
+from city_life import weekday, shop_open
 
 
 def timetable(hours, index):
@@ -368,8 +369,20 @@ def daily_routine(hours, index, showers=0.):
     """
     shift = (0., .45, .90, .22, .72, 1.10, .58)[index % 7]
     day, hour = divmod(hours - shift, 24.)
-    if hour < 6. or hour >= 22.:
-        return 'sleep', int(day - (hour < 6.)), 0
+    # Weekend shifts are shorter; residents have later breakfasts and
+    # more leisure. A small subset of retail helpers still works.
+    weekend = weekday(day*24.) >= 5
+    wake = 7.5 if weekend else 6.
+    if hour < wake or hour >= 22.:
+        return 'sleep', int(day - (hour < wake)), 0
+    if weekend:
+        duty = index % 3 == int(day) % 3
+        for end, kind in ((9.5,'breakfast'),(12.,'work' if duty else 'leisure'),
+                          (13.5,'lunch'),(15.5,'work' if duty else 'shopping'),
+                          (18.,'leisure'),(20.5,'dinner'),(22.,'evening')):
+            if hour < end:
+                return ('evening' if kind=='leisure' and showers>=.45 else kind), int(day), int(hour>=13.5)
+
     for end, kind, period in (
         (7.5, 'breakfast', 0), (11.5, 'work', 0),
         (13., 'lunch', 0), (16.5, 'work', 1),
@@ -553,6 +566,8 @@ class WorldLife:
             j.decision_at = -math.inf
         if j.recheck or now >= j.decision_at:
             agenda = daily_routine(hours, HOUSEHOLD_INDEX[slot], showers)
+            if agenda[0] in ('work','shopping','lunch') and not shop_open(HOUSEHOLDS[slot][1],hours):
+                agenda = ('evening' if showers>=.45 else 'leisure',agenda[1],agenda[2])
             j.decision_at = now + .85 + (abs(slot)%5)*.045
             if agenda != j.agenda or j.recheck:
                 j.leave(npc)
@@ -700,6 +715,9 @@ class WorldLife:
             if resident.step(npc,now,dt,hours,near,showers,planned=True,due=due):
                 return True
         if j.route:
+            if j.building == workplace and not shop_open(workplace,hours):
+                j.leave(npc)
+                if not j.route:return True
             if j.building and not self.usable(j.building):
                 b = self.village.structure.rows.get(j.building)
                 if not b or not all(b['bounds'][0][i]-.25<=p[i]<=b['bounds'][0][i]+b['bounds'][1][i]+.25 for i in (0,2)):
@@ -708,6 +726,9 @@ class WorldLife:
                     return True
                 j.leave(npc)
             self.walk(npc,j,now,dt)
+            return True
+        city=getattr(self.world,'city_life',None)
+        if city and city.before_walk(npc,j,agenda,now,dt):
             return True
         if resident and due and self.usable(home):
             npc.update(visit_building=home,dailyPlace=home)
