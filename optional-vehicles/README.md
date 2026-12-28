@@ -1,13 +1,5 @@
-# Primary vehicle assets (Tevy)
+# Fahrzeuge
 
-The Docker build downloads the five selected CC0 1.0 models directly from their fixed versioned Tevy GLB URLs. No Vinish archive or optional local ZIP is used anymore. LOD0 and LOD1 are detail levels of the same original model, not substitute cars.
+Docker und die native Installation übernehmen die [sechs Straßenfahrzeuge](fleet/README.md) und den [TITAN X01](../ASSETS.md#fuhrpark) mit jeweils zwei Detailstufen. Die vormaligen internen Modellkennungen bleiben für gespeicherte Spielstände und Handlingprofile erhalten. Die frühere Mustang-Datei dient ausschließlich dem bestehenden Regressionstest. Der Build lädt keine alten Tevy-Pkw für diese sechs Plätze herunter.
 
-| Stable world ID | Tevy asset | Version |
-| --- | --- | --- |
-| boxy-off-roader | [Crew-Cab Pickup](https://tevy.dev/models/pickup-truck) | 1 |
-| grand-tourer | [Electric Grand Tourer](https://tevy.dev/models/electric-gt) | 1 |
-| luxury-suv | [Mid-Size SUV](https://tevy.dev/models/suv) | 1 |
-| mid-engine-supercar | [Mid-Engine Supercar](https://tevy.dev/models/supercar) | 2 |
-| muscle-coupe | [Muscle Car](https://tevy.dev/models/muscle-car) | 1 |
-
-All ten files are required. The build validates the versioned unique-mesh triangle counts (catalogue limits for as-yet unmeasured LOD1 files), four wheel nodes, LOD0 steering, embedded GLB data, and SHA-256 integrity through build-time texture conversion and HTTP delivery. Native vehicle geometry is used to measure the ground plane, size and driver anchor. No browser-side external fetch or procedural vehicle substitution is allowed.
+Die [medizinischen Modelle](medical/README.md) können einzeln lokal installiert werden. Für den [Linienbus](school-bus/README.md) bleibt die bestehende Zuordnung erhalten.

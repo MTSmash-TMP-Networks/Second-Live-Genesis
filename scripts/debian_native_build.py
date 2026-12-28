@@ -121,7 +121,7 @@ def prepare_assets() -> None:
     step("download_door.py", "--output", assets)
     step("download_nature.py", assets)
     step("download_vegetation.py", assets)
-    step("bundle_premium_vehicles.py", assets / "premium-vehicles", ROOT / "optional-vehicles" / "mustang")
+    step("bundle_premium_vehicles.py", assets / "premium-vehicles", ROOT / "optional-vehicles" / "fleet")
     # Match Dockerfile's COPY optional-city-models/ into the licensed model
     # bank before any native city-building download/verification takes place.
     optional_cities = ROOT / "optional-city-models"
@@ -193,6 +193,8 @@ def stage_runtime() -> Path:
         ("optional-beach/lounger.glb", "beach"),
         ("optional-beach/umbrella.glb", "beach"),
         ("optional-beach/tiki-bar.glb", "beach"),
+        ("optional-vehicles/titan/titan-lod0.glb", "vehicles"),
+        ("optional-vehicles/titan/titan-lod1.glb", "vehicles"),
         ("optional-harbor/pizzeria.glb", "harbor"),
         ("optional-harbor/tree.glb", "harbor"),
     ):
@@ -200,6 +202,7 @@ def stage_runtime() -> Path:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.unlink(missing_ok=True)
         shutil.copy2(ROOT / source, dest)
+    step("bundle_medical.py", ROOT / "optional-vehicles" / "medical", assets / "polyhaven" / "service-models")
     step("bundle_harbor_props.py", ROOT / "optional-harbor", assets / "polyhaven" / "harbor")
     shutil.copy2(ROOT / "docs" / "AVATAR-LICENSE.txt",
                  assets / "avatars" / "LICENSE.txt")

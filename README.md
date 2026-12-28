@@ -16,6 +16,9 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **TITAN X01** – Auf dem Hof der Militärbasis steht ein fahrbarer Kettenpanzer. An der Seite mit **E** einsteigen. Mit **W/S** fahren, mit **A/D** lenken oder im Stand drehen. **V** wechselt zwischen Außenansicht und Dachluke. Zum Aussteigen anhalten. Die Kanone ist in dieser Version rein optisch.
+- **Fahrzeugwechsel** – Im Verkehr fahren zwei Golf GTI, Chevrolet Malibu, Corvette C7 Z06, Silverado und BMW Alpina XB7. Für den [optionalen Rettungswagen und die Trage](optional-vehicles/medical/README.md) die eigenen Originaldateien vor dem lokalen Build hinterlegen. Die [Modelllizenzen](optional-vehicles/fleet/README.md) der beiden Golf setzen eine nichtkommerzielle Verwendung voraus.
+
 - **Linie 2** – Der zweite Bus pendelt zwischen dem südlichen Dorfhalt und dem Hotel Hafenblick. Fahrgäste wechseln an beiden Haltestellen. Am Halt kannst du mit **E** mitfahren oder aussteigen. Die erste Linie fährt ihre bisherige Strecke weiter.
 - **Hotelgäste und Pizzeria** – Autofahrer parken vor dem Hotel, gehen zum Eingang und fahren nach ihrem Besuch weiter. Östlich vom Hotel kannst du unter dem PIZZA-Schild bis zur Theke gehen. Hinweise zu den [Hafenmodellen und zur optionalen Straßenausstattung](optional-harbor/README.md).
 

@@ -744,6 +744,7 @@ def contact_impulse(v,other,n,mass=1.,other_mass=None,restitution=.12):
     return first,second,closing
 
 def vehicle_mass(c):
+    if c.get('kind')=='tank':return 14.
     if c.get('assetModel')=='construction-excavator':return 5.
     return HANDLING.get(c.get('assetModel'),HANDLING['grand-tourer'])['mass']/1560.
 
@@ -854,7 +855,7 @@ def vehicle_ray(c,origin,direction,limit,ray_box):
     return ray_box(local,d,[-w/2,vehicle_base(c),-l/2],[w,h,l],limit)
 
 def vehicle_tire_ray(c,origin,direction,limit,ray_box):
-    if c.get('constructionMachine'):return math.inf,None
+    if c.get('constructionMachine') or c.get('kind')=='tank':return math.inf,None
     local=vehicle_local(c,origin)
     a,b=math.cos(c['yaw']),math.sin(c['yaw'])
     d=[dot3(direction,n) for n in chassis_axes(c['yaw'],c)] if tilted(c) else [a*direction[0]-b*direction[2],direction[1],b*direction[0]+a*direction[2]]
@@ -889,7 +890,7 @@ def driver_game_ray(c,origin,direction,limit,ray_box):
 
 def recovery_at(c):
     # The passenger-car flatbed cannot recover a crawler safely.
-    if c.get('constructionMachine') or c.get('serviceMachine') or c.get('fireEngine') or c.get('sinkingAt') is not None:return None
+    if c.get('constructionMachine') or c.get('serviceMachine') or c.get('kind')=='tank' or c.get('fireEngine') or c.get('sinkingAt') is not None:return None
     if not c.get('towed') and c.get('contactVelocity'):return None
     value=c.get('explodedAt')
     return value if value is not None else c.get('driverDisabledAt')
@@ -1315,6 +1316,24 @@ class Traffic:
         if now>=c.get('bucketAt',0.) and c.get('bucketAction'):
             action=c['bucketAction'];c['bucketAt']=now+.55
             if hasattr(world,'excavate'):world.excavate(c,self.arm_tip(c),action)
+    def install_titan(self,world):
+        # Keep the gate and the through lane clear. Legacy worlds can have
+        # a relocated gate or a player structure in the nominal footprint.
+        base=self.terrain.doc['frontier']['sites']['base']
+        gate=next(part for part in base['parts'] if part[0]=='gate-top')
+        shape=dict(size=[4.,2.65,7.68],base=0.,
+                   hull=[[-1.65,-3.84],[1.65,-3.84],[2.,-3.42],[2.,3.42],
+                         [1.65,3.84],[-1.65,3.84],[-2.,3.42],[-2.,-3.42]])
+        yaw=math.pi/2
+        parts=self.static(world)
+        for x,z in [(54.,gate[3]),(50.,122.),(60.,121.),(45.,122.)]:
+            p=[x,self.terrain.height(x,z)+.085,z]
+            c=road_car('titan-1','tank','titan-x01','#54563c',p,yaw,0,0.,0.,DEFAULT_AVATAR,self.last,shape)
+            c.update(driverIndex=198,npc=False,driverAway=True,parked=True,home=p[:],homeYaw=yaw)
+            if self.occupied(world,c,p,yaw,parts,walkers=False):continue
+            self.cars[c['id']]=c
+            return c
+
     def install_excavator(self,world):
         site=world.village.construction
         if not site:return
@@ -2183,7 +2202,7 @@ class Traffic:
         return True,speed*(.60 if changed else 1.)
 
     def in_reach(self,c,p):
-        if not (c.get('constructionMachine') or c.get('serviceMachine') or c.get('fireEngine')):return math.dist(p,c['position'])<=3.6
+        if not (c.get('constructionMachine') or c.get('serviceMachine') or c.get('kind')=='tank' or c.get('fireEngine')):return math.dist(p,c['position'])<=3.6
         x,y,z=vehicle_local(c,p);w,_,l=vehicle_dimensions(c)
         return abs(y)<2. and math.hypot(max(0.,abs(x)-w/2),max(0.,abs(z)-l/2))<=1.5
 
@@ -2396,7 +2415,7 @@ class Traffic:
             # Keep the door and the queue clear for the other passengers.
             if c.get('busLine')==2 and c.get('busAtStop'):
                 points[:0]=[(2.85,0.),(2.85,.95),(2.2,-3.15)]
-        if c.get('constructionMachine') or c.get('serviceMachine') or c.get('fireEngine'):
+        if c.get('constructionMachine') or c.get('serviceMachine') or c.get('kind')=='tank' or c.get('fireEngine'):
             w,_,l=vehicle_dimensions(c);side=w/2+.72;end=l/2+.72
             points=[(x,z) for x in (-side,side) for z in (0.,-l*.22,l*.22)]+[(0.,end),(0.,-end),(-side-.5,0.),(side+.5,0.)]
         for x,z in points:
@@ -2721,7 +2740,7 @@ class Traffic:
     def restore_unseen(self,world,c,static,clearance):
         # Preserve the traffic loop for a patrol and the actual reserved
         # bay for a fleet car. Check both ends, including other occupants.
-        parked=c.get('constructionMachine') or c.get('fireEngine') or (c.get('police') and not c.get('patrol'))
+        parked=c.get('kind')=='tank' or c.get('constructionMachine') or c.get('fireEngine') or (c.get('police') and not c.get('patrol'))
         if parked:q=c['home'][:];yaw=c['homeYaw']
         else:
             x,z,yaw=self.routes[c['route']].sample(c['d'])
@@ -2910,7 +2929,7 @@ class Traffic:
                     # grip when one axle/side leaves the road. Tests with
                     # minimal synthetic traffic may still use the old scalar.
                     atlas=getattr(self,'tire_surfaces',None)
-                    surfaces=atlas.wheels(c,self.terrain,p,yaw) if atlas and not c.get('constructionMachine') else None
+                    surfaces=atlas.wheels(c,self.terrain,p,yaw) if atlas and not c.get('constructionMachine') and c.get('kind')!='tank' else None
                     surface=1. if surfaces else road_grip(self.road_segments,p[0],p[2])
                     grade,_,_,_=vehicle_ground(self.terrain,p,yaw,c)
                     old_side=c.get('sideSpeed',0.)

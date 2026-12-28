@@ -11,7 +11,7 @@ BANKS={
     'service-models': {'fuel','workshop','hospital','ambulance','tow-truck'},
     'world-models': {'house-a','house-b','shop-a','shop-b','traffic-light','street-lamp','prop-shelf','prop-checkout','prop-chiller','prop-fridge-row','prop-workbench','prop-wheelchair','construction-frame','construction-excavator','construction-fence','construction-cabin','hotel-radiator','hotel-tv-stand','hospital-ward','hospital-theatre','hospital-reception','hospital-corridor','hospital-corridor-doors','hospital-corridor-tee','hospital-stairs'},
 }
-PREMIUM={'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'}
+PREMIUM={'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','mustang-fastback'}
 MAX=80*1024*1024
 
 def require(condition,message):
@@ -109,17 +109,21 @@ def check(base,revision=None,require_premium=False):
     print('All 11 vegetation GLBs delivered with matching hashes.',flush=True)
     premium=get_json(base+'/assets/polyhaven/premium-vehicles/manifest.json')
     require(premium.get('format')=='second-live-premium-vehicles-v2','Invalid primary vehicle bank')
-    from bundle_premium_vehicles import PINS,inspect_glb,source_url,valid_triangles
+    from bundle_premium_vehicles import SLOTS,inspect_glb
+    from pathlib import Path
+    pins=json.loads((Path(__file__).resolve().parents[1]/'optional-vehicles/fleet/manifest.json').read_text())
+    PINS={f'{model}-lod{lod}-png.glb':(slug,lod,pins[model]['sha256'][lod])
+          for model,slug in SLOTS.items() for lod in (0,1)}
     rows=premium.get('files',[])
     names=[r.get('file') for r in rows]
     require(len(names)==len(set(names))==premium.get('ready')==len(PINS) and set(names)==set(PINS),'Incomplete primary vehicle bank')
     require(set(premium.get('profiles',{}))==PREMIUM,'Missing measured vehicle profiles')
     for row in rows:
-        name=row['file'];slug,version,lod,tris=PINS[name]
+        name=row['file'];slug,lod,digest=PINS[name]
         model=name.rsplit('-lod',1)[0];size=row.get('bytes')
-        require(row.get('model')==model and row.get('asset_id')==slug and row.get('version')==version
-                and row.get('lod')==lod and valid_triangles(name,row.get('triangles')) and row.get('source')==source_url(slug,version,lod)
-                and row.get('provider')=='Tevy' and row.get('license')=='CC0-1.0','Primary source identity mismatch: '+name)
+        require(row.get('model')==model and row.get('asset_id')==slug and row.get('version')==1
+                and row.get('lod')==lod and row.get('source_sha256')==digest and row.get('source','').startswith('https://sketchfab.com/3d-models/')
+                and row.get('provider')=='Sketchfab' and row.get('license')==('CC-BY-NC-SA-4.0' if slug.startswith('golf') else 'CC-BY-4.0'),'Primary source identity mismatch: '+name)
         require(type(size) is int and 32<=size<=MAX and len(row.get('source_sha256',''))==64,'Invalid primary source record')
         with urlopen(base+'/assets/polyhaven/premium-vehicles/'+name,timeout=45) as r:
             require(r.status==200 and r.headers.get_content_type()=='model/gltf-binary','Vehicle MIME: '+name)

@@ -1,5 +1,6 @@
 // Server-owned traffic presentation. Cars remain playable without optional GLBs.
 import * as THREE from 'three';
+import {createTitan} from './titan.js';
 import {streetReflection,noiseField,GroundLightBatch} from './street_finish.js';
 import {finishVehicleMaterial,vehicleLampRole,taxiLabelMaterial,taxiRoofSign} from './vehicle_finish.js';
 import {createFireEngine,updateFireEngine} from './fire_engine.js';
@@ -32,7 +33,7 @@ import {excavatorRow,serviceRow,vehicleSize,vehicleBase,vehicleBlocked,collision
 export {vehicleBlocked} from './vehicle_collision.js';
 
 const WIDTH=1.95,LENGTH=4.8,HALF_W=WIDTH/2,HALF_L=LENGTH/2;
-const KINDS=new Set(['sedan','hatchback','suv','taxi','excavator','fire-engine','road-truck']);
+const KINDS=new Set(['sedan','hatchback','suv','taxi','tank','excavator','fire-engine','road-truck']);
 const wheelNames=['wheel_FL','wheel_FR','wheel_RL','wheel_RR'];
 // Bounds and seat coordinates are measured from the five uploaded LOD0
 // originals, in metres. Both LODs share the same transform, so the vehicle
@@ -815,7 +816,13 @@ export function measureVehicleProfile(raw){
   clamp(wheel.y-.26,b.min.y+s.y*.24,b.min.y+s.y*.55),
   clamp(wheel.z+.40,b.min.z+s.z*.26,b.max.z-s.z*.19)];
  const avatarScale=clamp((b.max.y-hip[1]-.035)/.66,.35,.86);
+ const seat=raw.userData.fleet;
  const profile={size:s.toArray(),center:center.toArray(),minY:b.min.y,hip,avatarScale};
+ if(seat){
+  // Authoring coordinates face +Z. Apply the same transform as the wheels.
+  const point=aligned.children[0].localToWorld(new THREE.Vector3(...seat.hip));
+  profile.hip=point.toArray();profile.avatarScale=seat.scale;
+ }
  if(!validVehicleProfile(profile))throw Error('Invalid measured vehicle profile');
  return profile;
 }
@@ -849,6 +856,7 @@ export function measureVehicleCollision(root){
  return {size:[span(0),high-low,span(1)].map(round),base:round(low),hull};
 }
 export function normalizeVehicleTemplate(raw,model=null,profile=null){
+ if(model&&raw.userData.fleet&&!profile)profile=measureVehicleProfile(raw);
  const {aligned,wheels,b,s,center}=orientVehicle(raw);
  const root=new THREE.Group();root.add(aligned);const spec=premiumModelSpec(model);
  if(spec&&profile){
@@ -878,7 +886,21 @@ export function normalizeVehicleTemplate(raw,model=null,profile=null){
   root.scale.set(WIDTH/s.x,Math.min(1.84,s.y*LENGTH/s.z)/s.y,LENGTH/s.z);
  }
  root.updateMatrixWorld(true);
- if(spec)root.userData.driver=measureFittedDriver(root,model,root.userData.driver);
+ const seat=raw.userData.fleet;
+ if(seat&&spec){
+  // The six new cars carry measured seat and pedal anchors in both LODs.
+  // Never reuse the previous model's carpet or take the antenna as roof.
+  root.userData.fleet=seat.id;
+  const hip=raw.localToWorld(new THREE.Vector3(...seat.hip)).toArray();
+  const cab=driverCabinRoof(root,hip,new THREE.Box3().setFromObject(root));
+  const scale=THREE.MathUtils.clamp(Math.min(seat.scale*root.scale.x,(cab.height-hip[1]-.045)/.85),.42,1);
+  const measured=measureFittedDriver(root,model,root.userData.driver);
+  const position=[hip[0],hip[1]-.49*scale,hip[2]];
+  const eye=[hip[0],Math.min(cab.height-.075,hip[1]+.68*scale),hip[2]-.07];
+  const floor=(seat.footwell.floor-b.min.y)*root.scale.y;
+  root.userData.driver={...measured,source:'seat:'+seat.id,position,hip,scale,eye,
+    cabinRoof:cab.height,roofSamples:cab.samples,footwell:{floor,reach:seat.footwell.reach*root.scale.z}};
+ }else if(spec)root.userData.driver=measureFittedDriver(root,model,root.userData.driver);
  root.userData.wheelRadius=Math.max(.23,Math.min(.48,new THREE.Box3().setFromObject(wheels[0]).getSize(new THREE.Vector3()).y/2));
  return root;
 }
@@ -977,8 +999,8 @@ export function createImportedVehicle(templateRoot,row,lod=0){
  // wheel positions so left/right cannot invert after model normalization.
  for(let i=0;i<wheels.length;i++)if(suspensionRig[i]){wheels[i].slot=suspensionRig[i].slot;wheels[i].front=wheels[i].slot<2;}
  root.userData.ownedMaterials=owned;
- const imported={root,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator,sourceResources:retainVehicleSource(templateRoot),textureMode:templateRoot.userData.textureMode||'PNG'};
- if(lod===0&&model.userData.premium==='luxury-suv')imported.exterior=addSuvDetails(imported,row,carEnvironment);
+ const imported={root,fleet:model.userData.fleet,armRig,wheels,suspensionRig,steering,steeringBase:steering?.quaternion.clone(),cockpit,nativeLights,driver,wheelRadius:model.userData.wheelRadius,premium:!!spec,excavator:!!model.userData.excavator,sourceResources:retainVehicleSource(templateRoot),textureMode:templateRoot.userData.textureMode||'PNG'};
+ if(!imported.fleet&&lod===0&&model.userData.premium==='luxury-suv')imported.exterior=addSuvDetails(imported,row,carEnvironment);
  if(row.police&&model.userData.premium==='luxury-suv'){
   imported.policeLights=addPoliceKit(imported);
   updatePoliceLights(imported.policeLights,row,0);
@@ -1145,6 +1167,7 @@ export async function prepareVehicleBatches(model,row,alive=()=>true,pause=()=>n
 }
 function releaseModel(model){
  if(!model)return;
+ if(model.titan){model.titan.dispose();model.root.removeFromParent();return;}
  if(model.publicShuttle)model.released=true;
  restoreVehicleBatches(model);disposeCockpit(model.cockpit);model.root.removeFromParent();
  model.backhoe?.dispose();
@@ -1167,7 +1190,7 @@ function lamps(parent){
  return {head,rear,blink,root};
 }
 function vehicleReach(c,p){
- if(!excavatorRow(c)&&!serviceRow(c)&&!c.fireEngine)return Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z);
+ if(!excavatorRow(c)&&!serviceRow(c)&&c.kind!=='tank'&&!c.fireEngine)return Math.hypot(c.position[0]-p.x,c.position[1]-p.y,c.position[2]-p.z);
  const dx=p.x-c.position[0],dy=p.y-c.position[1],dz=p.z-c.position[2],[w,,l]=vehicleSize(c);
  let x,y,z;
  // Match the server's vehicle_local() on ramps and uneven ground.
@@ -1180,7 +1203,7 @@ function vehicleReach(c,p){
  return Math.abs(y)>=2?Infinity:Math.hypot(Math.max(0,Math.abs(x)-w/2),Math.max(0,Math.abs(z)-l/2));
 }
 export function vehicleInReach(c,p){
- return Array.isArray(c?.position)&&vehicleReach(c,p)<=((excavatorRow(c)||serviceRow(c)||c.fireEngine)?1.5:3.6);
+ return Array.isArray(c?.position)&&vehicleReach(c,p)<=((excavatorRow(c)||serviceRow(c)||c.kind==='tank'||c.fireEngine)?1.5:3.6);
 }
 export function nearestVehicle(rows,p){
  // The server can hand over a stopped ambulance on either leg of a trip.
@@ -1405,8 +1428,8 @@ export function applyVehicleDamage(model,row){
  // The original test/build path stays synchronous. In a real browser, an
  // authoritative crash queues its detailed mesh deformation across frames,
  // so driving, shooting and camera motion never wait for 360k vertices.
- if(!model.excavator&&(typeof window!=='undefined'||row.crash||model.damagePrepared))return applyVehicleDamageProgressive(model,row,vehicleDent,typeof window==='undefined'?Infinity:2.5);
- if(model.excavator){
+ if(!model.titan&&!model.excavator&&(typeof window!=='undefined'||row.crash||model.damagePrepared))return applyVehicleDamageProgressive(model,row,vehicleDent,typeof window==='undefined'?Infinity:2.5);
+ if(model.excavator||model.titan){
   // Preserve the rigid crawler and original arm geometry.
   const hp=Number.isFinite(row.hp)?bounded(row.hp,0,100):100,wet=['sinking','submerged','flooded'].includes(row.condition),shade=wet?1:row.condition==='exploded'?.25:.45+.55*hp/100;
   if(model.damageKey===shade)return;model.damageKey=shade;
@@ -1693,6 +1716,7 @@ export class VehicleFireEffects{
 // Inspect a parked original on foot without loading LOD0 for every car
 // passing the player. A wider exit radius avoids swapping on a door step.
 export function residentVehicleLod(actor,distance,own,inspect=false){
+ if(actor.row?.kind==='tank')return own||distance<28?0:1;
  if(excavatorRow(actor.row))return 1;
  if(own)return 0;
  if(actor.requestedLod===0&&actor.pending)return 0;
@@ -1711,6 +1735,7 @@ export function vehicleVisualInterval(distance,own=false,profile=null,scoped=fal
  return 100;
 }
 export function importedVehicleSatisfied(actor,lod){
+ if(actor.row?.kind==='tank')return !!actor.model.titan&&actor.lod<=Math.min(lod,1);
  if(actor.row.publicBus)return !!actor.model?.publicShuttle;
  if(actor.row.fireEngine)return !!actor.model?.fireEngine;
  if(actor.row.kind==='road-truck')return !!actor.model?.repairTruck;
@@ -1789,7 +1814,7 @@ async function serviceFiles(){
    const files=new Map(m.files.filter(f=>/^(fuel|workshop|hospital|ambulance|tow-truck)-png\.glb$/.test(f.file||'')).map(f=>[f.file,f]));
    const errors=new Map((m.errors||[]).map(e=>[e.model,e.stage+': '+e.error]));
    console.info('Second Live service GLBs:',files.size,'/ 5',m.errors||[]);
-   return {files,errors,compressed_files:m.compressed_files};
+   return {files,errors,compressed_files:m.compressed_files,medical:m.medical};
   });
   // Handle errors at each model loader, without hiding HTTP errors.
   serviceManifest.catch(()=>{});
@@ -1844,12 +1869,63 @@ export function fitServiceModel(raw,key,size,center,bottom=0,nativeScale=null){
  root.position.set(center[0],bottom,center[2]);root.updateMatrixWorld(true);
  return root;
 }
+// These parts share a primitive with the pedals and unlit trim respectively.
+// The build accepts one exact export. Preserve its UVs and normal vectors
+// while giving the wheel and rear lenses independent pivots and materials.
+function prepareSilverado(scene){
+ scene.updateMatrixWorld(true);
+ const blue=scene.getObjectByName('Object_96').material;
+ function split(name,choose){
+  const node=scene.getObjectByName(name),g=node.geometry,indices=g.index.array;
+  const keep=[],parts=new Map();
+  for(let i=0;i<indices.length;i+=3){
+   const label=choose(i/3);
+   if(label&&!parts.has(label))parts.set(label,[]);
+   (label?parts.get(label):keep).push(indices[i],indices[i+1],indices[i+2]);
+  }
+  g.setIndex(keep);
+  for(const [label,selected] of parts){
+   const piece=g.clone();piece.setIndex(selected);
+   const local=piece.toNonIndexed().applyMatrix4(node.matrixWorld);piece.dispose();
+   const pivot=new THREE.Vector3();local.computeBoundingBox();local.boundingBox.getCenter(pivot);
+   local.translate(-pivot.x,-pivot.y,-pivot.z);
+   const mesh=new THREE.Mesh(local,label==='steering_wheel'?node.material:blue);
+   mesh.name=label;mesh.position.copy(pivot);scene.add(mesh);
+  }
+ }
+ split('Object_71',i=>(i>=90&&i<330||i>=660&&i<768)&&'steering_wheel');
+ split('Object_87',i=>{
+  if(i<34||i>=64&&i<70)return 'Rear beacon';
+  if(i>=70&&i<106||i>=58&&i<60)return 'Front beacon';
+ });
+ split('Object_122',i=>i>=2&&'Side beacon');
+}
+
 async function loadServiceModel(key,size,center,bottom,onError,nativeScale=null,nativeHash=null,nativeShell=null){
  if(typeof window==='undefined')return null;
  const name=key+'-png.glb';
  let raw=null;
  try{
   const manifest=await serviceFiles(),entry=manifest.files.get(name);
+  if(key==='ambulance'&&manifest.medical?.silverado?.file==='silverado.glb'){
+   let local;
+   try{
+    // This local model is already fitted with pivots in vehicle metres.
+    const {scene}=await loadVerifiedModel('/assets/polyhaven/service-models/',manifest.medical.silverado);
+    local=scene;
+    prepareSilverado(scene);
+    scene.userData.serviceProvider='ActsOfDoge';
+    scene.userData.silverado=true;
+    scene.traverse(o=>{if(o.isMesh){
+     o.receiveShadow=true;
+     if(o.material.transparent){o.material.depthWrite=false;o.material.forceSinglePass=true;}
+    }});
+    return scene;
+   }catch(error){
+    if(local)disposeServiceModel(local);
+    console.warn('Silverado unavailable, using standard ambulance',error.message);
+   }
+  }
   if(!entry)throw Error(manifest.errors.get(key)||'Modell fehlt im Build');
   if(nativeHash&&entry.sha256!==nativeHash)throw Error('Originalmodell passt nicht zum physischen Profil');
   const gltf=await loadVerifiedModel('/assets/polyhaven/service-models/',entry,manifest.compressed_files);
@@ -2152,7 +2228,8 @@ export class VehicleServiceView{
   const mixer=new THREE.AnimationMixer(model),roll=model.userData.animations?.find(c=>/wheel.?roll/i.test(c.name));
   const wheelAction=!suspensionRig.length&&roll?mixer.clipAction(roll).play():null;
   const cockpit=createCockpitRig(metric,driverSeat);collectCockpitInstruments(cockpit,materials);
-  this.vehicleModel={root:metric,wheelAction,mixer,lighting,driverSeat,suspensionRig,cockpit};
+  const rearDoors=model.userData.silverado?['loading_L','loading_R'].map(key=>model.getObjectByName(key)):null;
+  this.vehicleModel={root:metric,wheelAction,mixer,lighting,driverSeat,suspensionRig,cockpit,rearDoors};
   if(lighting.mode==='unavailable')this.modelErrors[name]='Originalmodell: keine sichere Dachposition fuer Signalleuchte gefunden';
   this.modelStatus[name]=(model.userData.preferredError?'degraded':'ready')+(model.userData.serviceProvider?' ('+model.userData.serviceProvider+')':'');
   if(model.userData.preferredError)this.modelErrors[name]=model.userData.preferredError;
@@ -2329,6 +2406,15 @@ export class VehicleServiceView{
    }
   }
  }
+ async importStretcher(parent){
+  try{
+   const entry=(await serviceFiles()).medical?.stretcher;
+   if(entry?.file!=='stretcher.glb'||this.ramp!==parent)return;
+   const {scene}=await loadVerifiedModel('/assets/polyhaven/service-models/',entry);
+   if(this.ramp!==parent){disposeServiceModel(scene);return;}
+   parent.clear();parent.add(scene);this.assetRoots.add(scene);
+  }catch(error){console.warn('Using standard rescue cot',error.message);}
+ }
  createAmbulance(){
   const root=new THREE.Group();root.name='Rettungswagen';this.scene.add(root);this.truck=root;
   if(this.originalOnly){
@@ -2340,7 +2426,9 @@ export class VehicleServiceView{
    solid(stretcher,white,[0,.56,0],[.63,.13,1.77],coarseBox);
    for(const x of [-.25,.25])for(const z of [-.65,.65])solid(stretcher,steel,[x,.21,z],[.07,.42,.07],coarseBox);
    for(const x of [-.24,.24])for(const z of [-1.04,1.04])solid(stretcher,steel,[x,.57,z],[.035,.035,.32],coarseBox);
-   stretcher.visible=false;this.ramp=stretcher;root.visible=false;return;
+   stretcher.visible=false;this.ramp=stretcher;root.visible=false;
+   if(typeof window!=='undefined')this.importStretcher(stretcher);
+   return;
   }
   const m=(color,extra={})=>{const out=new THREE.MeshStandardMaterial({color,roughness:.48,...extra});this.owned.push(out);return out;};
   const white=m(0xf5f4ed),red=m(0xd32635),steel=m(0x48515a),glass=m(0x47687d,{roughness:.24}),blue=m(0x3e9bff,{emissive:0x187dff,emissiveIntensity:.3});
@@ -2491,6 +2579,11 @@ export class VehicleServiceView{
   if(this.vehicleModel){
    const v=this.vehicleModel;
    advanceServiceWheels(v.suspensionRig,pose,dt);
+   if(v.rearDoors){
+    const target=this.row.phase==='loading'&&(this.row.hp??100)>0?1.67:0;
+    const angle=THREE.MathUtils.damp(v.rearDoors[1].rotation.y,target,9,dt);
+    v.rearDoors[0].rotation.y=-angle;v.rearDoors[1].rotation.y=angle;
+   }
    if(v.wheelAction){v.wheelAction.setEffectiveTimeScale((pose.speed||0)*.35);v.mixer.update(dt);}
    poseCockpitSteering(v.cockpit,-(pose.steerAngle??bounded(pose.steer||0,-1,1)*.52));
    updateCockpit(v.cockpit,own&&first,(this.row.hp??100)>0,pose.speed,night,pose.rpm??this.row.rpm,pose.gear??this.row.gear);
@@ -3193,8 +3286,8 @@ export class TrafficView{
    if(!a){
     const root=new THREE.Group();root.name='Traffic '+r.id;root.position.set(...r.position);root.rotation.y=r.yaw;this.scene.add(root);
     const municipal=r.fireEngine||r.kind==='road-truck',localBus=r.publicBus;
-    const model=localBus?publicShuttleModel(r):municipal?municipalTruckModel(r):this.originalOnly||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
-    root.worldRenderClass='Fahrzeuge';a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)||municipal?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};
+    const model=localBus?publicShuttleModel(r):municipal?municipalTruckModel(r):this.originalOnly||r.kind==='tank'||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
+    root.worldRenderClass='Fahrzeuge';a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||r.kind==='tank'||excavatorRow(r)||municipal?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};
     if(municipal||localBus)Object.assign(a,{assetKey:r.kind,loadStatus:'ready',lod:0});
     this.cars.set(r.id,a);
    }
@@ -3313,7 +3406,7 @@ export class TrafficView{
   const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod,now=performance.now();
   // Explicitly permit a same-author LOD0 -> LOD1 transition after exiting.
   // Never discard the displayed original until the replacement is ready.
-  const downgrade=this.streaming&&isPremium(model)&&a.lod===0&&lod>0;
+  const downgrade=this.streaming&&(isPremium(model)||a.row.kind==='tank')&&a.lod===0&&lod>0;
   if(this.streaming&&importedVehicleSatisfied(a,lod)&&!downgrade)return;
   if(downgrade&&now-(a.requestedSince??now)<3000)return;
   if(a.pending||typeof document==='undefined')return;
@@ -3323,6 +3416,23 @@ export class TrafficView{
   }else if(a.wanted===wanted)return;
   a.wanted=wanted;a.pending=true;a.loadStatus='loading';a.loadError='';this.loadPending++;
   (async()=>{
+   if(a.row.kind==='tank'){
+    const level=Math.min(1,lod),titan=await createTitan(level);
+    const alive=()=>this.cars.get(a.row.id)===a&&a.wanted===wanted&&!(downgrade&&a.requestedLod===0);
+    await prepareImportedWorldModel(titan.root,this.scene,alive);
+    if(!alive()){
+     titan.dispose();
+     if(downgrade&&a.model.titan)a.loadStatus='ready';
+     return;
+    }
+    const {root}=titan,materials=new Set();
+    root.traverse(n=>{if(n.isMesh)for(const m of [].concat(n.material))materials.add(m);});
+    root.userData.ownedMaterials=materials;
+    releaseModel(a.model);
+    a.model={root,titan,wheels:[],wheelRadius:.5,nativeLights:{head:new Set(),rear:new Set(),blink:new Set()}};
+    a.root.add(root);a.lod=level;a.assetKey=wanted;a.shadow=null;
+    a.loadStatus='ready';a.retryKey=null;a.retryAt=0;return;
+   }
    if(excavatorRow(a.row)){
     const t=await excavatorTemplate(a.row);
     if(this.cars.get(a.row.id)!==a||a.wanted!==wanted)return;
@@ -3515,6 +3625,18 @@ export class TrafficView{
      this.brakeTrails.step({...r,...pose},a.root,this.terrain,pose?.speed??r.speed??0,visualElapsed,this,dist,r.id===own,night);
     }else this.brakeTrails.forget(r.id);
    }
+   if(a.model.titan){
+    const rig=a.model.titan,p=a.root.position,yaw=a.root.rotation.y;
+    if(rig.lastPosition){
+     const turn=angleDelta(rig.lastYaw,yaw),mid=yaw-turn/2;
+     const dx=p.x-rig.lastPosition.x,dz=p.z-rig.lastPosition.z;
+     if(dx*dx+dz*dz<9&&Math.abs(turn)<.4){
+      const travel=-dx*Math.sin(mid)-dz*Math.cos(mid);
+      rig.update(travel-1.5*turn,travel+1.5*turn,visualElapsed);
+     }
+    }else rig.lastPosition=new THREE.Vector3();
+    rig.lastPosition.copy(p);rig.lastYaw=yaw;
+   }
    if(a.model.armRig){
     const rig=a.model.armRig,p=a.root.position,yaw=a.root.rotation.y;
     a.armAngles??=[0,0,0];for(let i=0;i<3;i++)a.armAngles[i]+=((r.armAngles?.[i]||0)-a.armAngles[i])*t;
@@ -3588,7 +3710,7 @@ export class TrafficView{
    const driverNear=r.id===own||dist<driverRange+9;
    // Identity is stable across FPS tiers and the transition from NPC to
    // player driving. The actual GLB stays resident after the car moves away.
-   const signature=a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver)&&(r.id!==own||!first||role==='passenger'||a.driver)?a.avatarKey:'';
+   const signature=r.kind!=='tank'&&a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver)&&(r.id!==own||!first||role==='passenger'||a.driver)?a.avatarKey:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
     if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!(r.specialDriver||r.maintenanceService||(r.police||r.fireEngine)&&r.driverSlot==null)}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
@@ -3678,7 +3800,7 @@ export class TrafficView{
     }
    }else if(a.passenger)a.passenger.visible=false;
    }
-   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:pose?.rpm??r.rpm,gear:pose?.gear??r.gear,engineLoad:pose?.engineLoad??r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,dashboardActive:!!a.model.cockpit?.display?.mesh.visible,eye:role==='passenger'?(taxiPassengerSeat(a.model.driver,r.custodySide).eye||[.43,1.23,0]):excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
+   if(r.id===own)ownPose={id:r.id,kind:r.kind,assetModel:r.assetModel,width:r.width,height:r.height,length:r.length,airborne:pose?.airborne??r.airborne??false,verticalSpeed:pose?.verticalSpeed??r.verticalSpeed??0,x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.root.rotation.y,speed:pose?.speed??r.speed,rpm:pose?.rpm??r.rpm,gear:pose?.gear??r.gear,engineLoad:pose?.engineLoad??r.engineLoad,shiftSeq:r.shiftSeq,shiftLeft:r.shiftLeft,slip:pose?.slip??r.slip,wheelSurface:pose?.wheelSurface??r.wheelSurface,wheelSkid:pose?.wheelSkid??r.wheelSkid,wheelSpin:pose?.wheelSpin??r.wheelSpin,wheelLock:pose?.wheelLock??r.wheelLock,wheelRoll:pose?.wheelRoll??r.wheelRoll,dashboardActive:!!a.model.cockpit?.display?.mesh.visible,eye:r.kind==='tank'?[.47,3.04,.34]:role==='passenger'?(taxiPassengerSeat(a.model.driver,r.custodySide).eye||[.43,1.23,0]):excavatorRow(r)?r.operatorEye||[0,6,0]:a.model.driver?.eye||[-.43,1.23,0],pitch:a.root.rotation.x,roll:a.root.rotation.z};
   }
   for(const e of this.departed.values()){
    e.root.position.lerp((this.targetScratch??(this.targetScratch=new THREE.Vector3())).set(...e.row.position),t);e.root.rotation.y=e.row.yaw;

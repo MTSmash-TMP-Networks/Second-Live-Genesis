@@ -20,7 +20,7 @@ def unattended(c):
     """Only unstaffed, stationary road cars fit the service flatbed."""
     return (c.get('npc') is False and c.get('owner') is None and c.get('passenger') is None
             and not (c.get('serviceState') or c.get('towed') or c.get('constructionMachine')
-                     or c.get('maintenanceService') or c.get('serviceMachine') or c.get('fireEngine')
+                     or c.get('kind')=='tank' or c.get('maintenanceService') or c.get('serviceMachine') or c.get('fireEngine')
                      or c.get('publicBus') or c.get('patrolDriverOut') or c.get('patrolTarget')
                      or c.get('custodySlot') is not None or c.get('eventDriver') or c.get('eventPassenger')
                      or c.get('trafficStop') or c.get('airborne') or c.get('contactVelocity'))

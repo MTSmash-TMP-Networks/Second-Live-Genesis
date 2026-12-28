@@ -22,7 +22,7 @@ STATE_KEYS = (
 def prediction_packet(car, ack, simulation_time):
     if (not car or car.get('owner') is None or car.get('towed') or
             car.get('hp', 0) <= 0 or car.get('sinkingAt') is not None or
-            car.get('constructionMachine') or car.get('serviceState') or
+            car.get('constructionMachine') or car.get('kind')=='tank' or car.get('serviceState') or
             car.get('contactVelocity')):
         return None
     state = {key: deepcopy(car[key]) for key in STATE_KEYS if key in car}

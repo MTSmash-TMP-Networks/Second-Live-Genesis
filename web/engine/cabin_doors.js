@@ -19,6 +19,18 @@ const profiles={
  'road-truck':[.983,.939,2.302,-2.508,-1.164,.867]
 };
 
+// Measured after fitting each replacement to vehicle coordinates. The
+// original assetModel still identifies the traffic slot, not the body shell.
+const fleetProfiles={
+ silverado:[.774,.466,1.492,-.920,.145,.548,1.043,1.02],
+ malibu:[.781,.294,1.228,-.838,.241,.568,.806,1.43],
+ alpina:[.817,.335,1.448,-.870,.216,.545,.954,1.23],
+ golf16:[.824,.158,1.198,-.740,.556,.554,.749,1.49],
+ golf92:[.776,.302,1.340,-.760,.441,.535,.854,1.03],
+ corvette:[.792,.258,1.054,-.442,.709,.510,.715,1.68]
+};
+const alpinaRear=[.817,.336,1.448,.224,1.132,.536];
+
 export function cabinVehicle(traffic,id){
  const service=id==='ambulance'?traffic.medical:id==='tow-service'?traffic.service:null;
  if(service?.vehicleModel&&service.row&&service.truck)return {model:service.vehicleModel,row:service.row,root:service.truck,driver:service.driver};
@@ -26,6 +38,9 @@ export function cabinVehicle(traffic,id){
 }
 
 export function doorProfile(car,rear){
+ const fleet=car.model?.fleet;
+ if(rear&&fleet==='alpina')return alpinaRear;
+ if(!rear&&Object.hasOwn(fleetProfiles,fleet))return fleetProfiles[fleet];
  const row=car.row;
  return profiles[rear?'custody':row.fireEngine?'fire-engine':row.id==='tow-service'?row.id:row.assetModel]||profiles[row.kind];
 }
@@ -34,8 +49,14 @@ function planes(profile,side){
  const [,bottom,top,front,back,inner,belt,slope]=profile;
  const cuts=[[side,0,0,-inner],[0,1,0,-bottom],[0,-1,0,top],[0,0,1,-front],[0,0,-1,back]];
  if(slope)cuts.push([0,-slope,1,belt*slope-front]);
+ // The fleet models share meshes between the outer door and the footwell.
+ // Follow the inward rake of the side glass but leave the seat and dash
+ // fixed below the belt line. The cutter's mask supports up to eight planes.
+ if(Object.values(fleetProfiles).includes(profile)){
+  cuts.push([side,.09,0,-inner-.09*belt],[side,0,1,-front-profile[0]+.043]);
+ }
  // Keep the rear wheel arch clear when the prisoner door opens.
- if(profile===profiles.custody)cuts.push([0,1.35,-1,.014]);
+ if(profile===profiles.custody||profile===alpinaRear)cuts.push([0,1.35,-1,.014]);
  return cuts;
 }
 
@@ -55,7 +76,7 @@ function cutDoor(car,profile,side){
  root.updateWorldMatrix(true,true);
  const inverse=root.matrixWorld.clone().invert();
  hinge.position.set(side*profile[0],0,profile[3]);
- hinge.name=profile===profiles.custody?'Prisoner door':'Cabin door';
+ hinge.name=profile===profiles.custody||profile===alpinaRear?'Prisoner door':'Cabin door';
  root.traverseVisible(mesh=>{
   if(!mesh.isMesh||mesh.isSkinnedMesh||mesh.isInstancedMesh||!mesh.geometry?.attributes.position||
      Array.isArray(mesh.material)||/wheel|caliper|steer|seat|tyre|tire|chassis|windshield|brake|disc|rim|light|grille|dash|bonnet/i.test(mesh.name))return;
@@ -83,12 +104,17 @@ function cutDoor(car,profile,side){
   rest.boundingSphere=panel.boundingSphere=source.boundingSphere;
   // Retain original local positions. The police wrap samples them in its
   // shader, independently of the animated hinge and the car's world pose.
-  const part=new THREE.Mesh(panel,mesh.material);
+  // The simplified shells omit the back of the door skin. Only the open
+  // panel needs a reverse face. Keep the shared body material untouched.
+  const backing=car.model.fleet&&mesh.material.name==='paint_body'&&mesh.material.side===THREE.FrontSide
+   ?mesh.material.clone():null;
+  if(backing)backing.side=THREE.DoubleSide;
+  const part=new THREE.Mesh(panel,backing||mesh.material);
   part.matrixAutoUpdate=false;part.matrix.copy(transform);
   part.matrix.elements[12]-=hinge.position.x;part.matrix.elements[14]-=hinge.position.z;
   part.receiveShadow=mesh.receiveShadow;part.renderOrder=mesh.renderOrder;
   hinge.add(part);
-  parts.push({source,mesh,rest,panel});
+  parts.push({source,mesh,rest,panel,backing});
  };
  const fallback=()=>items.forEach((item,i)=>assemble(splitGeometry(item),i));
  // This is a separate, one-shot instance. Never queue geometry work in
@@ -123,7 +149,7 @@ export function releaseCabinDoor(transfer){
  if(!transfer)return;
  closeCabinDoor(transfer);
  if(transfer.door?.worker){transfer.door.worker.terminate();transfer.door.worker=null;}
- for(const p of transfer.door?.parts||[]){p.panel.dispose();p.rest.dispose();}
+ for(const p of transfer.door?.parts||[]){p.panel.dispose();p.rest.dispose();p.backing?.dispose();}
  transfer.door=null;
 }
 
