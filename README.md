@@ -16,6 +16,7 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Verfolgung zu Fuß** – Fällt ein Streifenwagen bei laufender Fahndung aus, verfolgen dich einsatzfähige Beamte zu Fuß weiter. Verlieren sie dich aus den Augen, suchen sie am letzten bekannten Ort. Wenn sie dich stellen, übernimmt ein fahrbereiter Streifenwagen den Transport zur Wache.
 - **Alltag im Wohnviertel** – Die sieben Bewohner gehen längere Wege zwischen den Geschäften und Vorgärten, machen kurze Pausen und wechseln bei blockierten Zielen die Route. Pendler warten vor der Ausfahrt auf Fußgänger. Auch von der anderen Straßenseite aus siehst du die Bewohner weiterlaufen.
 - **Verstärkung aus dem Revier** – Neben den beiden regulären Streifen stehen zwei feste Zweierteams bereit. Bei schweren Taten oder längeren Verfolgungen laufen sie zu den Wagen, steigen ein und fahren mit Blaulicht zum Einsatz. Die Fahndungsanzeige meldet anrückende Verstärkung. Der Empfang bleibt besetzt.
 - **Flucht vor der Polizei** – Fährst du bei einer Kontrolle trotz Anhaltesignal sechs Sekunden lang weiter über 55 km/h in Sichtweite der Streife, beginnt eine Fahndung mit drei Sternen. Fährst du während einer Festnahme davon, steigen die Beamten wieder ein und setzen die Verfolgung fort. Nach verlorenem Sichtkontakt suchen sie am letzten bekannten Ort.

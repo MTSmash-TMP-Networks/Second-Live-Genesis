@@ -21,7 +21,8 @@ def driver_exits(car):
 
 def driver_boards(car,driver):
     car.pop('patrolDriverOut',None)
-    car.update(npc=True,driverAway=False,driverHp=driver['hp'],avatar=driver['avatar'])
+    car.update(npc=True,driverAway=False,driverHp=driver['hp'],avatar=driver['avatar'],
+               patrolDriverSlot=driver['slot'])
 
 
 def stop_walking(actor):

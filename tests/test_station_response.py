@@ -145,8 +145,34 @@ class StationResponseTests(unittest.TestCase):
         self.assertTrue(driver['medicalState'])
         self.assertEqual(driver['hp'],0)
         self.assertIn(partner,self.w.village.npcs)
+        case=self.law.cases[id(self.actor)]
+        self.assertEqual([f.officer for f in case.foot],[partner])
+        self.assertTrue(partner['patrolOfficer'] and not partner.get('stationOfficer'))
         self.assertFalse(c.get('stationDuty') or c.get('patrolTarget') or c.get('npc'))
         self.assertEqual(sum(n is driver for n in self.w.village.npcs),1)
+        self.law.forget(self.actor,self.now)
+        self.assertNotIn(c['id'],self.law.returning)
+        self.assertTrue(partner['stationOfficer'] and driver['stationOfficer'])
+        self.assertEqual(driver['hp'],0)
+
+    def test_disconnect_while_suv_is_airborne_keeps_both_station_officers(self):
+        self.wanted()
+        for _ in range(270):self.step()
+        team=self.teams[0]
+        c=team.car
+        x,y,z=c['position']
+        self.w.traffic.blast_car(c,[x-1.,y+.4,z],[1.,0.,0.],130,1.,self.now)
+        self.step(True)
+        self.assertTrue(c.get('contactVelocity'))
+        self.assertIn(c['id'],self.law.exits)
+        for n in self.reserve.crew(team):self.assertNotIn(n,self.w.village.npcs)
+        self.w.disconnect('driver')
+        for _ in range(160):self.step(True)
+        self.assertNotIn(c['id'],self.law.exits)
+        self.assertEqual(team.stage,'station')
+        for n in self.reserve.crew(team):
+            self.assertTrue(n['stationOfficer'] and not n.get('patrolOfficer'))
+            self.assertEqual(sum(m['slot']==n['slot'] for m in self.w.village.npcs),1)
 
     def test_officer_can_run_after_a_sprinting_suspect(self):
         c=self.law.patrols[0]
