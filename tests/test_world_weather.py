@@ -3,26 +3,40 @@ import tempfile
 import unittest
 
 from free_world import FreeWorld
-from world_weather import weather_conditions, WEATHER_SECONDS
+from world_weather import weather_conditions, weather_schedule, WEATHER_SECONDS
 
 
 class WeatherTests(unittest.TestCase):
     def test_surface_memory_and_precipitation(self):
-        for epoch in (0, 47 * WEATHER_SECONDS, -WEATHER_SECONDS):
-            sample = lambda offset: weather_conditions(epoch + offset)
-            self.assertEqual(sample(65)['wetness'], 0)
-            self.assertEqual(sample(300)['storm'], 1)
-            self.assertEqual(sample(420)['rain'], 0)
-            self.assertGreater(sample(420)['wetness'], 0.6)
-            self.assertGreater(sample(527)['snow'] * sample(527)['rain'], 0)
-            self.assertLess(sample(650)['temperature'], 0)
-            self.assertGreater(sample(650)['snow'], .8)
-            self.assertGreater(sample(763)['cover'], .8)
-            self.assertEqual(sample(763)['snow'], 0)
-            self.assertLess(sample(835)['cover'], sample(763)['cover'])
-            self.assertGreater(sample(835)['wetness'], .5)
-            self.assertEqual(sample(943)['wetness'] + sample(943)['cover'], 0)
-            self.assertEqual(sample(WEATHER_SECONDS), sample(0))
+        # Front timing and strength now vary by season and block. Check a
+        # real rain, storm and snow front at the same relative stages.
+        for block,kind in ((-1,'rain'),(2,'storm'),(181,'snow')):
+            epoch=block*WEATHER_SECONDS
+            event,=weather_schedule(block)[2]
+            self.assertEqual(event[0],kind)
+            _,start,duration=event
+            def sample(fraction):
+                return weather_conditions(epoch+start+fraction*duration)
+            self.assertEqual(sample(0)['wetness']+sample(0)['cover'],0)
+            if kind=='snow':
+                self.assertLess(sample(.46)['temperature'],0)
+                self.assertGreater(sample(.46)['snow'],.5)
+                self.assertEqual(sample(.66)['snow'],0)
+                self.assertGreater(sample(.66)['cover'],.4)
+                self.assertLess(sample(.88)['cover'],sample(.66)['cover'])
+                self.assertGreater(sample(.88)['wetness'],.2)
+            else:
+                self.assertGreater(sample(.43)['rain'],.5)
+                if kind=='storm':
+                    self.assertGreater(sample(.4)['storm'],.9)
+                self.assertEqual(sample(.73)['rain'],0)
+                self.assertGreater(sample(.73)['wetness'],.4)
+                self.assertLess(sample(.88)['wetness'],sample(.73)['wetness'])
+            self.assertEqual(sample(1)['wetness']+sample(1)['cover'],0)
+            # Adjacent blocks share a continuous climate, not a repeating day.
+            boundary=epoch+WEATHER_SECONDS
+            for key,value in weather_conditions(boundary).items():
+                self.assertAlmostEqual(weather_conditions(boundary-.001)[key],value,places=6)
 
     def test_bounds_and_continuity(self):
         prev = weather_conditions(-.25)

@@ -488,6 +488,20 @@ def fire_exposed(world,fire,position,solids=None,*,seat=None):
                    for p in nearby_collision_volume(solids,lo,list(map(abs,delta)),.001))
 
 
+def near_fire(world,position,seat,fires,margin=0.):
+    """Use the same floor, range and wall checks for heat and early warning."""
+    for fire in fires:
+        x,y,z=position
+        if seat and seat.get('kind')=='lie':
+            # The network anchor is the pillow. Check down to the feet.
+            feet=x-1.30*math.sin(seat['yaw'])
+            x=min(max(x,feet),max(min(x,feet),fire.x))
+        if ((x-fire.x)**2+(z-fire.z)**2<=(fire.radius+margin)**2 and
+                fire_reaches(fire,(x,y,z)) and fire_exposed(world,fire,(x,y,z),seat=seat)):
+            return True
+    return False
+
+
 def _burn(world,actor,now,npc):
     # One cooldown per actor even in overlapping fires. Never replay missed
     # damage after a slow tick, a network burst or a trip through the menu.
@@ -519,18 +533,8 @@ def tick_fires(world,now):
             p=actor['position']
             seat=actor.get('seat')
             if not isinstance(seat,dict):seat=None
-            for f in fires:
-                if seat and seat.get('kind')=='lie':
-                    # The network anchor is the pillow. Flames at the other
-                    # end of a mattress can also reach the sleeper.
-                    x,y,z=actor['position']
-                    feet=x-1.30*math.sin(seat['yaw'])
-                    p=[min(max(x,feet),max(min(x,feet),f.x)),y,z]
-                dx,dz=p[0]-f.x,p[2]-f.z
-                if (dx*dx+dz*dz<=f.radius*f.radius and fire_reaches(f,p)
-                        and fire_exposed(world,f,p,seat=seat)):
-                    _burn(world,actor,now,npc)
-                    break
+            if near_fire(world,p,seat,fires):
+                _burn(world,actor,now,npc)
 
 
 def burn_on_walk(world,row,now,origin,path,solids):

@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Beach guests use free loungers with three reclining poses, walk between breaks and seek shelter in rain. Park visitors, neighbours and counter staff react to their surroundings and take turns greeting each other. Residents share household furniture and continue their day after errands.
+
 - Limit hospital rendering during drive-bys. The entrance and facade participate in full-world warm-up, passing vehicles no longer activate six storeys or the indoor light pool, and nearby rooms follow the player's floor on foot.
 
 - Line 1 now runs a short yellow school bus with moving wheels, a folding entrance and a window seat. Sonnenstrand uses cushioned wooden loungers and striped parasols. All three models ship with the game and can load after world entry.

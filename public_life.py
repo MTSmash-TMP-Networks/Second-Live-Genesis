@@ -6,6 +6,7 @@ never deleted. All fixtures have matching server and browser geometry.
 import math
 from game_accounts import DEFAULT_AVATAR
 from park_life import box, intersects
+from village import face_pedestrian_goal
 from free_terrain import ROAD_SHOULDER
 from frontier import interpolate
 from town_growth import LOTS, footprints, house, roads_for
@@ -24,6 +25,9 @@ class PublicLife:
         self.world=world
         self.visitors={}
         self.sites={}
+        self.access={}
+        self.shelters={}
+        self.last_seat_attempt=None
         self.prepare()
 
     def prepare(self):
@@ -55,9 +59,17 @@ class PublicLife:
                 if any(intersects(p['bounds'],b,.25) for p in row['colliders'] for b in trees):continue
                 self.add(row);fixed.append(row['bounds'])
                 parks.add_lamp(row,fixed[:-1]+trees)
-                # One visitor per park plus a freely available extra bench.
-                part=row['colliders'][0];b,s=part['bounds']
-                self.visitor(row,part,[b[0]+s[0]+1.4,0.,b[2]+s[2]*.5],len(self.visitors))
+                benches=[]
+                for part in row['colliders']:
+                    if part['type']!='sofa':continue
+                    b,s=part['bounds']
+                    x=b[0]+s[0]*.5+part['side']*1.1;z=b[2]+s[2]*.5
+                    access=[x,v.walk_height(x,z),z]
+                    if not w.blocked(access):benches.append((part,access))
+                if benches:
+                    first=benches[0][1]
+                    benches.sort(key=lambda pair:math.dist(pair[1],first))
+                    self.visitor(row,benches,len(self.visitors))
                 break
         # The dry sandy shore slopes gently. Centre each lounger on its
         # measured reclining head position; legs follow the terrain.
@@ -71,8 +83,10 @@ class PublicLife:
             bounds=[[x-1.075,y,z-.43],[2.15,.84,.86]]
             pole_x=x-1.36;pole_z=z+.77;py=v.walk_height(pole_x,pole_z)
             pole=[[pole_x-.06,py,pole_z-.06],[.12,2.38,.12]]
-            p=[head,y,z-.88];p[1]=v.walk_height(p[0],p[2])
-            home=[x-2.55,v.walk_height(x-2.55,z-.88),z-.88]
+            # Leave clearance for both a walking body and the small
+            # waypoint tolerance alongside the previous parasol pole.
+            p=[head,v.walk_height(head,z-.81),z-.81]
+            home=[x-2.55,v.walk_height(x-2.55,z-.81),z-.81]
             areas=[bounds,pole]
             if any(intersects(a,b,.30) for a in areas for b in fixed+trees):continue
             if any(t.water(xx,zz)>0 or abs(v.walk_height(xx,zz)-y)>.29
@@ -83,6 +97,9 @@ class PublicLife:
             ident='beach-east:'
             part=dict(id=ident+'lounger-'+str(i),kind='park-part',bounds=bounds,hp=100,solid=True,type='bed',side=1,furniture=True,theme='beach')
             parts.extend((part,dict(id=ident+'umbrella-'+str(i),kind='park-part',bounds=pole,hp=100,solid=True,type='umbrella',color=i%2)))
+            cover=[pole_x-.62,v.walk_height(pole_x-.62,pole_z),pole_z]
+            if not t.water(cover[0],pole_z) and not w.blocked(cover):
+                self.shelters[part['id']]=cover
             visits.append((part,p,home))
         if len(visits)>=4:
             x0=min(p['bounds'][0][0] for p in parts)-1.5;x1=max(p['bounds'][0][0]+p['bounds'][1][0] for p in parts)+.5
@@ -93,8 +110,11 @@ class PublicLife:
             if not any(intersects(bounds,b,.05) for b in fixed):
                 row=dict(id='beach-east',kind='beach',label='Sonnenstrand',bounds=bounds,hp=100,paths=[],colliders=parts,side=1,aisle=x0,center=(z0+z1)/2)
                 self.add(row)
-                for part,p,home in visits[::2][:4]:
-                    self.visitor(row,part,p,len(self.visitors),home)
+                # Give each visitor a different first choice and adjacent
+                # spare. Real reservations only happen at the chair.
+                places=[(part,p) for part,p,home in visits]
+                for i in range(0,len(visits),2):
+                    self.visitor(row,places[i:]+places[:i],len(self.visitors),visits[i][2])
 
     @staticmethod
     def layout(key,label,x,z):
@@ -121,8 +141,9 @@ class PublicLife:
         w.village.rows[key]=row
         w.village.park_parts.update((p['id'],p) for p in row['colliders'])
 
-    def visitor(self,row,part,approach,index,home=None):
+    def visitor(self,row,places,index,home=None):
         w=self.world;v=w.village
+        part,approach=places[0]
         # Stable slots outside the existing resident, reserve-driver,
         # hospital and emergency ranges.
         slot=-1400-index
@@ -138,45 +159,133 @@ class PublicLife:
         if any(a['slot']==slot for a in v.npcs):return
         v.npcs.append(n)
         self.visitors[slot]=(row,part,approach,home)
+        self.access[slot]=places
 
     def manages(self,npc):
         return npc['slot'] in self.visitors
 
+    def choose_place(self,npc,now):
+        """Only pick a destination. The normal seat lock decides on arrival."""
+        used={}
+        for actor in (*self.world.players.values(),*self.world.village.npcs):
+            seat=actor.get('seat')
+            if seat and actor.get('hp',100)>0:
+                used[seat['id']]=used.get(seat['id'],0)+1
+        avoid=npc.get('publicAvoid',{})
+        for part,p in self.access[npc['slot']]:
+            if (part['hp']>0 and now>=avoid.get(part['id'],0.) and
+                    used.get(part['id'],0)<(1 if part['type']=='bed' else 2)):
+                return part,p
+        return None
+
+    def route(self,npc,row,home,choice,shelter):
+        """Walk behind parasols / along the central park path before turning in."""
+        v=self.world.village
+        def point(x,z):
+            return [x,v.walk_height(x,z),z]
+        x,_,z=npc['position']
+        slot=abs(npc['slot'])
+        path=[]
+        if row['kind']=='beach':
+            # Different lanes for passing visitors. Approach each bed
+            # through the narrow gap between the cushion and the next pole.
+            lane=row['aisle']+(.98 if slot%2 else .26)
+            if choice or shelter:
+                goal=choice[1] if choice else shelter
+                if abs(z-goal[2])>.12:
+                    path=[point(lane,z),point(lane,goal[2])]
+            else:
+                turn=npc.get('publicTurn',0)
+                offset=(3.1,5.3,-1.7,-3.6)[(turn+slot)%4]
+                dest=max(BEACH_Z[0]-.8,min(BEACH_Z[-1]+.9,home[2]+offset))
+                if abs(dest-z)<1.:dest=home[2]+(2.6 if z<=home[2] else -.7)
+                path=[point(lane,z)]
+                goal=point(lane,dest)
+        else:
+            if choice:
+                goal=choice[1]
+                if abs(x-goal[0])>3.:
+                    path=[point(x,row['center']),point(goal[0],row['center'])]
+            else:
+                # Take a lap along the main promenade and pause by a flower bed.
+                turn=(npc.get('publicTurn',0)+slot)%4
+                goal=point(row['aisle']+(-7.,-2.,6.,2.)[turn],row['center'])
+                if abs(z-row['center'])>.12:path=[point(x,row['center'])]
+        path.append(goal)
+        return path
+
     def step(self,npc,now,dt,hours,players,showers):
         from village_maintenance import pedestrian_step
-        w=self.world;row,part,approach,home=self.visitors[npc['slot']]
-        # Weather and opening hours affect leisure rather than spawning a
-        # new crowd. Offscreen don't pathfind; a sitting visitor can still
-        # stand when the weather changes.
-        day=8.5<=hours%24<20.
+        w=self.world;row,part,_,home=self.visitors[npc['slot']]
+        weather=w.village.weather
         beach=row['kind']=='beach'
-        temp=w.village.weather.get('temperature',15.)
-        relaxing=day and showers<.40 and (not beach or temp>=12.)
-        npc['dailyRoutine']='leisure' if relaxing else 'walk'
+        slot=abs(npc['slot'])
+        # Some guests enjoy a short, fully dressed rest on cool clear
+        # mornings. Others prefer walking until the beach warms up.
+        seat=npc.get('seat')
+        min_temp=(5.,11.,3.,9.)[slot%4] if beach else 0.
+        dry=(showers<(.35 if seat else .18) and weather.get('cover',0.)<.08
+             and weather.get('wetness',0.)<.50)
+        relax=(6.3+.23*(slot%4)<=hours%24<19.7-.25*(slot%3) and dry
+               and weather.get('temperature',15.)>=min_temp-(1. if seat else 0.))
+        npc['dailyRoutine']='leisure' if relax else 'walk'
         npc['dailyPlace']=row['id']
-        if npc.get('seat'):
-            if not relaxing or now>=npc.get('publicRestUntil',math.inf):
+        if seat:
+            npc['activity']='rest'
+            if relax:npc.pop('publicStandAt',None)
+            else:npc.setdefault('publicStandAt',now+.18*(slot%6))
+            if now>=min(npc.get('publicStandAt',math.inf),npc.get('publicRestUntil',now)):
                 if w.stand_resident(npc,now):
-                    npc['publicRestAfter']=now+8.+abs(npc['slot'])%7
-            else:npc['activity']='rest'
+                    npc['publicRestAfter']=now+8.+(slot*5)%9
             return
         if not any(math.hypot(p['position'][0]-npc['position'][0],p['position'][2]-npc['position'][2])<65 for p in players.values()):return
-        if not day:
-            goal=home
-        elif relaxing and now>=npc.get('publicRestAfter',0.):
-            goal=approach
-            if math.dist(npc['position'],goal)<.25 and now>=npc.get('publicSeatRetry',0.):
-                npc['publicSeatRetry']=now+2.
-                if w.seat_resident(npc,part,now):
-                    npc['publicRestUntil']=now+32.+abs(npc['slot'])%13
-                    return
-        else:
-            goal=home
-            if math.dist(npc['position'],home)<.2 and now>=npc.get('publicWalkAfter',0.):
-                npc['publicWalkAfter']=now+8.
-                # A short local walk on dry ground, never across the road.
-                npc['publicWalkGoal']=[home[0],w.village.walk_height(home[0],home[2]+1.3),home[2]+1.3]
-            if npc.get('publicWalkGoal') and now<npc.get('publicWalkAfter',0.)-4.:
-                goal=npc['publicWalkGoal']
-        if math.dist(npc['position'],goal)>.12:
-            pedestrian_step(w,npc,goal,dt,now,w.village.walking_pace(npc),avoid_npcs=True,search_budget=0)
+
+        if relax and 'publicRestAfter' not in npc:
+            npc['publicRestAfter']=npc['publicPause']=now+.8*(slot%4)
+        ready=relax and now>=npc.get('publicRestAfter',0.)
+        # Wait out a passing shower under a real parasol. In a storm
+        # continue inland instead of lingering under the canopy.
+        shelter=None
+        if (beach and weather.get('rain',0.)>=.18 and weather.get('storm',0.)<.2
+                and now>=npc.get('publicCoverAfter',0.)):
+            shelter=self.shelters.get(part['id'])
+        choice=npc.get('publicChoice')
+        if ready!=bool(choice) or bool(shelter)!=npc.get('publicCover',False) or not npc.get('publicPath'):
+            if not ready and now<npc.get('publicPause',0.) and weather.get('storm',0.)<.2:
+                face_pedestrian_goal(npc,1. if beach else row['aisle']-npc['position'][0],
+                                     .15 if beach else (-3. if slot%2 else 3.),dt)
+                return
+            choice=self.choose_place(npc,now) if ready else None
+            if ready and not choice:npc['publicRestAfter']=now+4.+slot%3
+            npc.update(publicChoice=choice,publicCover=bool(shelter),
+                       publicPath=self.route(npc,row,home,choice,shelter),publicStuck=0.)
+            if not choice and not shelter:npc['publicTurn']=npc.get('publicTurn',0)+1
+        path=npc['publicPath']
+        while path and math.dist(npc['position'],path[0])<.055:path.pop(0)
+        if path:
+            pace=w.village.walking_pace(npc)*(.86+.045*(slot%4))
+            moved=pedestrian_step(w,npc,path[0],dt,now,pace,avoid_npcs=True,search_budget=0)
+            npc['publicStuck']=0. if moved else npc['publicStuck']+dt
+            if npc['publicStuck']<.85:return
+        elif choice:
+            # One bounded seat validation per world tick, including the
+            # checks along the body and the saved exit on the sloping sand.
+            if self.last_seat_attempt==now:
+                path.append(choice[1]);return
+            self.last_seat_attempt=now
+            if w.seat_resident(npc,choice[0],now):
+                npc.pop('publicStandAt',None)
+                visits=npc.get('publicVisits',0)+1
+                duration=(35. if weather.get('temperature',15.)>=12. else 17.)+(slot*13+visits*7)%34
+                npc.update(publicVisits=visits,publicChoice=None,publicRestUntil=now+duration,activity='rest')
+                return
+        if choice:
+            # A person, vehicle or damaged fixture now blocks the approach.
+            # Do not keep walking into it or compete for a player's seat.
+            npc.setdefault('publicAvoid',{})[choice[0]['id']]=now+15.
+            npc['publicChoice']=None
+        elif shelter:
+            npc['publicCoverAfter']=now+16.+slot%7
+            if not path:npc['publicPause']=now+5.+slot%5
+        else:npc['publicPause']=now+(1.6+.6*((slot+npc['publicTurn'])%4) if dry else .3)
+        path.clear()

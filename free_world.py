@@ -1814,8 +1814,12 @@ class FreeWorld:
         choices=[(first if not i else chair_pose(part,i)) for i in range(first['capacity']) if i not in used]
         need(choices,'Platz ist besetzt',409)
         solids=self.collision_solids()
-        for seat in sorted(choices,key=lambda pose:math.dist(old,pose['position'])):
+        # A returning housemate can reach the front cushion even when
+        # someone already occupies the far one. Players keep nearest-first.
+        make_room=bool(row.get('homeRoutine') and part.get('theme')=='home' and part['type']=='sofa')
+        for seat in sorted(choices,key=lambda pose:math.dist(old,pose['position']),reverse=make_room):
             x,y,z=position=seat['position']
+            if row.get('slot',0)<0 and combat.near_fire(self,position,seat,combat.active_fires(self,now),.85):continue
             if abs(self.village.walk_height(x,z,y)-y)>.005:continue
             if not self.seat_path_clear(row,old,position,key,solids):continue
             if seat['kind']=='lie':
@@ -1835,6 +1839,7 @@ class FreeWorld:
             npc.pop(field,None)
     def seat_resident(self,npc,part,now):
         if (npc.get('seat') or npc['hp']<=0 or npc.get('vehicle') or npc.get('medicalInCar')
+                or now<npc.get('_seatUnsafeUntil',0.)
                 or npc.get('vehicleDownAt') is not None or npc.get('target') or npc.get('weapon')):
             return False
         # Save only a walkable approach, never an overlapping stair, a

@@ -123,6 +123,82 @@ class ParkLifeTests(unittest.TestCase):
         self.assertEqual(v.life.journeys[-103].done,('cafe',0,0))
         self.assertFalse(n.get('seat'))
 
+    def test_lounger_is_vacated_before_exposed_flames_reach_the_feet(self):
+        import free_combat
+        w,clock,_=self.make_world(12.)
+        w.traffic.cars.clear()
+        guests=w.public_life.visitors
+        n=next(n for n in w.village.npcs if n['slot'] in guests and n.get('dailyPlace')=='beach-east')
+        _,part,p,_=guests[n['slot']]
+        n['position']=p[:]
+        w.players['observer']['position']=[131.,.55,50.]
+        w.village.weather.update(temperature=25.,wetness=0.,cover=0.)
+        self.assertTrue(w.seat_resident(n,part,clock[0]))
+        n['publicRestUntil']=clock[0]+60.
+        x,y,z=n['position']
+        flame=(x+1.3+1.80,y,z)
+        w.blast_fires.append((1,clock[0]-.6,flame,True))
+        clock[0]+=.05
+        free_combat.tick_fires(w,clock[0])
+        self.assertTrue(n['seat'])
+        w.village.tick(clock[0],w.players,w.blocked,ray_box,w.solid_rows,w.body_box,SPAWN)
+        self.assertIsNone(n['seat'])
+        self.assertEqual(n['hp'],100)
+        self.assertFalse(w.blocked(n['position']))
+        self.assertFalse(w.seat_resident(n,part,clock[0]))
+        n.pop('_seatUnsafeUntil')
+        self.assertFalse(w.seat_resident(n,part,clock[0]))
+        self.assertTrue(w.seat_resident(n,part,clock[0]+30.))
+
+    def test_resting_guest_needs_time_to_notice_an_approaching_vehicle(self):
+        w,clock,_=self.make_world(12.)
+        w.players['observer']['position']=[131.,.55,50.]
+        w.village.weather.update(temperature=25.,wetness=0.,cover=0.)
+        n=next(n for n in w.village.npcs if n['slot']==-1402)
+        _,part,p,_=w.public_life.visitors[n['slot']]
+        n['position']=p[:]
+        self.assertTrue(w.seat_resident(n,part,clock[0]))
+        n['publicRestUntil']=clock[0]+60.
+        x,y,z=n['position']
+        car=next(iter(w.traffic.cars.values()))
+        w.traffic.cars={car['id']:car}
+        car.update(position=[x-6.,y,z],yaw=-math.pi/2,speed=1.8)
+        for i in range(40):
+            clock[0]+=.05
+            car['position'][0]+=.05*car['speed']
+            w.village.tick(clock[0],w.players,w.blocked,ray_box,w.solid_rows,w.body_box,SPAWN)
+            if i==22:
+                self.assertIsNotNone(n.get('trafficNotice'))
+                self.assertTrue(n['seat'])
+        self.assertIsNone(n['seat'])
+        self.assertGreater(abs(n['position'][2]-z),1.25)
+        self.assertGreater(n['publicRestAfter'],clock[0])
+
+    def test_customers_are_greeted_once_at_open_counters(self):
+        w,clock,_=self.make_world(12.)
+        customer=w.players['observer']
+        staff=[n for n in w.village.npcs if n.get('staffStation')]
+        self.assertEqual(len(staff),2)
+        for n in staff:
+            x,y,z=n['home']
+            yaw=n['counterYaw']
+            customer['position']=[x-2.1*math.sin(yaw),y,z+.6]
+            self.assertFalse(w.blocked(customer['position']))
+            def at_counter():
+                clock[0]+=.05
+                w.village.tick(clock[0],w.players,w.blocked,ray_box,w.solid_rows,w.body_box,SPAWN)
+                return n['activity'],n.get('dialogue')
+            greeting=[at_counter() for _ in range(22)]
+            self.assertTrue(any(act=='wave' and line for act,line in greeting))
+            self.assertGreater(abs(yaw-n['yaw']),.10)
+            self.assertEqual(n['position'],n['home'])
+            for _ in range(60):at_counter()
+            self.assertEqual(at_counter(),(n['staffActivity'],None))
+            customer['position']=[x,y+3.,z]
+            for _ in range(14):at_counter()
+            self.assertIsNone(n.get('customer'))
+            self.assertAlmostEqual(n['yaw'],yaw)
+
     def test_existing_build_preserved_and_lamp_damage_persists(self):
         w,_,_=self.make_world()
         row=w.park_life.parks['park-west']

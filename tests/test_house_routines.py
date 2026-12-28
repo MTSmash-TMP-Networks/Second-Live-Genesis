@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from free_world import FreeWorld, HouseAction, SPAWN, ray_box
+from free_world import FreeWorld, HouseAction, L, SPAWN, ray_box
 from game_accounts import DEFAULT_AVATAR
 from house_routines import timetable
 from house_fire import ignite
@@ -16,8 +16,11 @@ class HouseRoutines(unittest.TestCase):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.now=100.
-        self.hour=20.5
-        w=self.w=FreeWorld(tmp.name,lambda:self.now,wall=lambda:self.hour*50,
+        # Civilian shifts are staggered. Pick times when all four households
+        # share the same activity in the current world clock.
+        self.hour=21.7
+        self.hour_seconds=L['daySeconds']/24.
+        w=self.w=FreeWorld(tmp.name,lambda:self.now,wall=lambda:self.hour*self.hour_seconds,
                            native_buildings={'village':route_houses()})
         self.addCleanup(w.stop_simulation)
         self.v=w.village
@@ -27,8 +30,10 @@ class HouseRoutines(unittest.TestCase):
         self.observer['position']=[-65.,.075,-30.]
         w.traffic.cars.clear()
         self.v.weather={}
-        self.v.npcs=[n for n in self.v.npcs if n['slot'] in self.v.residents]
-        self.assertEqual(len(self.v.npcs),4)
+        # Isolate one resident per home as before the shared-household
+        # expansion. Keep the actual day planner and walking simulation.
+        self.v.npcs=[n for n in self.v.npcs if n['slot'] in (-100,-102,-103,-105)]
+        self.assertEqual(len({self.v.residents[n['slot']].building['id'] for n in self.v.npcs}),4)
 
     def advance(self,seconds):
         w=self.w
@@ -89,7 +94,7 @@ class HouseRoutines(unittest.TestCase):
         self.assertEqual({n['activity'] for n in snap},{'watchingTV'})
         self.assertEqual({n['seat']['type'] for n in snap},{'sofa'})
         self.assertEqual(len(self.w.furniture_snapshot(self.now)),4)
-        self.hour=23.
+        self.hour=23.25
         self.advance(24)
         self.assertFalse(self.w.house_actions)
         beds=household_snapshot()
@@ -102,7 +107,7 @@ class HouseRoutines(unittest.TestCase):
         self.assertEqual([n['seat'] for n in beds],[n['seat'] for n in household_snapshot()])
         # A vote can advance the shared clock, including while the village
         # is out of sight. All residents must wake up without a client event.
-        self.w.day.offset=5.5*50.
+        self.w.day.offset=5.25*self.hour_seconds
         seen=self.advance(49)
         self.assertTrue(all({'cooking','eating'}<=actions for actions in seen),seen)
         self.assertTrue(all(not n.get('seat') and not n.get('homeRoutine') for n in self.v.npcs))
@@ -132,7 +137,7 @@ class HouseRoutines(unittest.TestCase):
 
     def test_player_meal_is_not_stolen(self):
         npc,r=self.first()
-        self.hour=12.
+        self.hour=6.25
         table=r.fixture('dining')
         self.w.house_actions[table]=HouseAction('dining',self.now,1)
         seen,=self.advance(26.)
