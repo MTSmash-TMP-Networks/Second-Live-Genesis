@@ -975,11 +975,11 @@ export class FreeWorldView{
   this.constructionWork.sync({...state,origin:site.bounds[0],bounds:site.bounds,
    parts:intact?site.workParts:[],equipment:site.equipment,active:intact&&state.active});
  }
- syncTownGrowth(rows,roads){
+ syncTownGrowth(rows,roads,parking){
   this.nature.updateTrails(rows);
   this.townGrowth.sync(rows);
-  this.townStreets.sync(rows);
-  return withTownStreets(roads,rows);
+  this.townStreets.sync(rows,parking);
+  return withTownStreets(roads,rows,parking);
  }
  setTerrain(doc,visual=null){
   if(!validTerrain(doc))return;

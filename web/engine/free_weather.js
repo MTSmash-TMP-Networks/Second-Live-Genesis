@@ -430,9 +430,9 @@ export class FreeWeather{
   for(const row of rows||[]){
    const {x,z,w,d,kind}=row;
    if(![x,z,w,d].every(Number.isFinite)||w<=0||d<=0)continue;
-   const level=kind==='walk'?.075:kind==='street'?.014:kind==='path'?.009:kind==='crosswalk'?.0265:0;
+   const level=kind==='parking'?.085:kind==='walk'?.075:kind==='street'?.014:kind==='path'?.009:kind==='crosswalk'?.0265:0;
    if(!level)continue;
-   const r={x0:x-w/2,x1:x+w/2,z0:z-d/2,z1:z+d/2,level,graded:kind==='street'||kind==='crosswalk'};
+   const r={x0:x-w/2,x1:x+w/2,z0:z-d/2,z1:z+d/2,level,graded:kind==='street'||kind==='crosswalk'||kind==='parking'};
    add(r,r.x0,r.z0,r.x1,r.z1);
   }
   // Rural roads and trails follow the heightfield. Use the same centreline

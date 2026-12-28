@@ -16,6 +16,9 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Parken im Wohnviertel** – Vor den vier Wohnhäusern und an den beiden Arbeitsplätzen der Pendler findest du Stellplätze mit weißen Linien und einem P. Auf der Minikarte sind sie blau. Bei Neubauten entsteht der Stellplatz mit dem Vorgarten. Die NPCs nutzen die Markierungen zu Hause und bei der Arbeit.
+- **Abschleppdienst** – Beim Aussteigen erfährst du, ob dein Auto richtig steht. Außerhalb eines Stellplatzes bleiben dir 35 Sekunden zum Umparken. Steigst du vor dem Aufladen wieder ein, bricht der Abschleppdienst die Abholung ab. Abgeschleppte Autos findest du auf einem freien Platz an der Werkstatt. Sind alle Plätze belegt, kann ein Ersatzfahrer das Auto zurück in den Verkehr bringen.
+
 - **Gemeinsame Fahndung** – Sieht dich eine freie Streife aus höchstens 65 Metern Entfernung, schließt sie sich der Verfolgung an. Beide Streifen teilen sich die letzte Sichtung. Wer dich zuerst stellt, bringt dich zur Wache. Die Anzeige nennt die Anzahl der beteiligten Streifen, sobald es mehrere sind. Für eine reine Geschwindigkeitskontrolle bleibt eine Streife zuständig.
 - **Mustang Fastback** – Fahrer und Beifahrer stellen ihre Füße im tiefen Sitz jetzt nach vorn in den Fußraum. Die Schuhe bleiben im Wagen.
 

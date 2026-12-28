@@ -5,22 +5,33 @@ import {streetMaterial,wetStreet,snowSurface,roadPaint} from './street_finish.js
 // Keep the existing village atlas and worker environment stable while the
 // builders walk, carry timber or change the completion of their current job.
 const EMPTY=[],combined=new WeakMap();
-export function withTownStreets(base,townGrowth){
+export function withTownStreets(base,townGrowth,parking){
  base=base||EMPTY;
- if(!townGrowth?.length)return base;
+ if(!townGrowth?.length&&!parking?.length)return base;
  const last=combined.get(base),prior=last?.rows;
  let count=0,same=!!prior;
- for(const site of townGrowth)for(let i=0;i<site.roadCount;i++){
+ for(const site of townGrowth||EMPTY)for(let i=0;i<site.roadCount;i++){
   const r=site.roads[i],p=prior?.[base.length+count];
   count++;
-  if(!p||r.x!==p.x||r.z!==p.z||r.w!==p.w||r.d!==p.d)same=false;
+  if(!p?.town||r.x!==p.x||r.z!==p.z||r.w!==p.w||r.d!==p.d)same=false;
+ }
+ // The server supplies cardinal, world-aligned footprints. Use the same
+ // rectangles for the pavement, both prediction paths and vegetation.
+ for(const bay of parking||EMPTY){
+  const [[x,,z],[w,,d]]=bay.bounds,p=prior?.[base.length+count];
+  count++;
+  if(p?.kind!=='parking'||p.x!==x+w/2||p.z!==z+d/2||p.w!==w||p.d!==d||p.yaw!==bay.yaw)same=false;
  }
  if(!count)return base;
  if(same&&prior.length===base.length+count)return prior;
  const rows=base.slice();
- for(const site of townGrowth)for(let i=0;i<site.roadCount;i++){
+ for(const site of townGrowth||EMPTY)for(let i=0;i<site.roadCount;i++){
   const {x,z,w,d}=site.roads[i];
   rows.push({x,z,w,d,kind:'street',town:true});
+ }
+ for(const bay of parking||EMPTY){
+  const [[x,,z],[w,,d]]=bay.bounds;
+  rows.push({x:x+w/2,z:z+d/2,w,d,kind:'parking',yaw:bay.yaw});
  }
  combined.set(base,{rows});
  return rows;
@@ -38,13 +49,14 @@ function lift(x,z){
 // into the existing terrain cuts and rise back up when a crater is repaired.
 class Panels{
  constructor(){this.pos=[];this.colors=[];this.uv=[];this.indices=[];}
- panel(x0,x1,z0,z1,y,tint){
+ panel(x0,x1,z0,z1,y,tint,level=null){
   const n=Math.max(1,Math.ceil((x1-x0)*4)),m=Math.max(1,Math.ceil((z1-z0)*4));
   for(let j=0;j<=m;j++)for(let i=0;i<=n;i++){
    const x=x0+(x1-x0)*i/n,z=z0+(z1-z0)*j/m,k=this.pos.length/3;
-   const shade=typeof tint==='number'?tint:tint(x,z);
-   this.pos.push(x,lift(x,z)+y,z);this.uv.push(x/5,-z/5);
-   this.colors.push(shade,shade,shade);
+   const shade=typeof tint==='function'?tint(x,z):tint;
+   this.pos.push(x,(level??lift(x,z))+y,z);this.uv.push(x/5,-z/5);
+   if(Array.isArray(shade))this.colors.push(...shade);
+   else this.colors.push(shade,shade,shade);
    if(i<n&&j<m)this.indices.push(k,k+n+1,k+1,k+1,k+n+1,k+n+2);
   }
  }
@@ -79,8 +91,36 @@ function edge(trim,paint,horizontal,a,b,line,sign){
  }
 }
 
-function streetBatches(roads){
+// Share the existing three street batches even in the original village.
+// Paint in bay-local coordinates so the P faces the approaching driver.
+function parkingBay(bay,asphalt,trim,paint){
+ const {x,z,w,d,yaw}=bay,c=Math.round(Math.cos(yaw)),s=Math.round(Math.sin(yaw));
+ const half=(c?w:d)/2,end=(c?d:w)/2;
+ function rect(batch,x0,x1,z0,z1,y,tint){
+  const ax=x+c*x0+s*z0,bx=x+c*x1+s*z1,az=z-s*x0+c*z0,bz=z-s*x1+c*z1;
+  batch.panel(Math.min(ax,bx),Math.max(ax,bx),Math.min(az,bz),Math.max(az,bz),y,tint,.085);
+ }
+ rect(asphalt,-half,half,-end,end,0,.92);
+ for(const sign of [-1,1]){
+  rect(trim,sign*half,sign*(half-.09),-end,end,.001,.34);
+  rect(trim,-half+.09,half-.09,sign*end,sign*(end-.09),.001,.34);
+  rect(paint,sign*(half-.17),sign*(half-.25),-end+.17,end-.17,.005,.93);
+  rect(paint,-half+.25,half-.25,sign*(end-.17),sign*(end-.25),.005,.93);
+ }
+ // A flush blue panel under the white stencil retains contrast in snow.
+ const p=-end+1.12;
+ rect(asphalt,-.54,.54,p-.61,p+.61,.002,[.09,.52,2.9]);
+ const stroke=(x0,x1,z0,z1)=>rect(paint,x0,x1,p+z0,p+z1,.006,1);
+ stroke(-.27,-.12,-.43,.43);
+ stroke(-.12,.21,-.43,-.29);
+ stroke(-.12,.21,-.05,.09);
+ stroke(.15,.29,-.29,-.05);
+}
+
+function streetBatches(rows){
  const asphalt=new Panels(),trim=new Panels(),paint=new Panels();
+ const roads=rows.filter(r=>r.kind==='street');
+ for(const r of rows)if(r.kind==='parking')parkingBay(r,asphalt,trim,paint);
  // Split at property lines so elbow overlaps are drawn only once and a
  // connected segment never leaves a stripe or curb across the carriageway.
  const rects=roads.map(({x,z,w,d})=>[x-w/2,z-d/2,x+w/2,z+d/2]);
@@ -114,8 +154,8 @@ export class TownStreets{
  constructor(scene){
   this.scene=scene;this.base=[];this.rows=this.base;this.grades=[];this.snow={value:0};
  }
- sync(townGrowth){
-  const rows=withTownStreets(this.base,townGrowth);
+ sync(townGrowth,parking){
+  const rows=withTownStreets(this.base,townGrowth,parking);
   if(this.rows===rows)return;
   this.release();this.rows=rows;
   if(!rows.length)return;

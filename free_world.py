@@ -448,12 +448,24 @@ class FreeWorld:
             self._hospital_layout = self.hospital_collision_index()
         from city_life import CityLife
         self.city_life=CityLife(self)
+        from public_parking import public_bays
+        self.public_parking=public_bays(self)
+        self.refresh_parking()
         from park_life import ParkLife
         self.park_life=ParkLife(self)
         from public_life import PublicLife
         self.public_life=PublicLife(self)
         from public_transit import PublicTransit
         self.public_transit=PublicTransit(self)
+
+    def refresh_parking(self):
+        from residential_parking import residential_bays
+        bays=residential_bays(self)
+        if bays==getattr(self,'residential_parking',None):return
+        self.residential_parking=bays
+        self.traffic.tire_surfaces.set_parking(bays)
+        if self.traffic.service:
+            self.traffic.service.parking=self.public_parking+bays
 
     def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
         if collision and service is self.medical:
@@ -861,7 +873,7 @@ class FreeWorld:
                 streetObjects=list(self.street_furniture.values()),
                 scenery=[{**r,**({'damage':dict(r['damage']),'door':dict(r['door'])} if 'damage' in r else {}),
                           **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()],
-                villageRoads=ROADS,townGrowth=self.growth.public,
+                villageRoads=ROADS,townGrowth=self.growth.public,residentialParking=self.residential_parking,
                 blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
         result['terrainEdits']=list(self.earth_edits.items())
         result['groundBlasts']=self.ground_blasts
@@ -1729,6 +1741,7 @@ class FreeWorld:
                             **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()]
             out['villageRoads']=ROADS
             out['townGrowth']=self.growth.public
+            out['residentialParking']=self.residential_parking
             out['blocks']=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()]
         out['snapshotMs']=round((time.perf_counter()-snapshot_start)*1000,2)
         return out
@@ -2090,6 +2103,7 @@ class FreeWorld:
         need(not approach or not overlap(b,s,*approach),'Zufahrt zur Militärbasis freihalten',409)
         need(not any(overlap(b,s,*part['bounds']) for part in self.frontier_parts),'Bauwerk im Stellplatz',409)
         need(not any(overlap(b,s,*box) for box in self.growth.reserved),'Bauplatz oder Zufahrt der Stadt reserviert',409)
+        need(not any(overlap(b,s,*bay['bounds']) for bay in self.residential_parking),'Stellplatz reserviert',409)
         need(not self.park_life.reserved(b,s),'Öffentlicher Freizeitbereich oder Fußweg bleibt frei',409)
         need(not any(overlap(b,s,*area) for area in self.public_transit.reserved),'Bushaltestelle und Zufahrt bleiben frei',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)

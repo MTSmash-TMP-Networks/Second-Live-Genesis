@@ -7,6 +7,8 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
  import {TownStreets,withTownStreets} from './web/engine/town_streets.js';
  import {PredictionSurfaces} from './web/engine/vehicle_prediction.js';
+ import {VehiclePhysicsRuntime} from './web/engine/vehicle_physics_worker.js';
+ import {WorldSyncDecoder} from './web/world-sync.js';
  import {roadGeometry} from './web/engine/free_nature.js';
  import {streetMaterial,roadPaint} from './web/engine/street_finish.js';
  const check=(v,why)=>{if(!v)throw Error(why);};
@@ -31,6 +33,32 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  const projects=[{id:'west',roadCount:1,roads:[paved(-69.8,6,9.6,5.2),paved(-72,16.3,5.2,15.4)]},
   {id:'east',roadCount:0,roads:[paved(-56,6,18,5.2),paved(-41.7,6,10.6,5.2),paved(-39,16.3,5.2,15.4)]}];
  town.setTerrain(doc);
+ const bays=[
+  {id:'old',bounds:[[-78,0,15],[3,.085,6]],yaw:Math.PI},
+  {id:'new',bounds:[[-80,0,10],[5.4,.085,3]],yaw:Math.PI/2}
+ ];
+ const decoder=new WorldSyncDecoder();
+ const snapshot=decoder.apply({worldSync:1,seq:1,base:0,full:{residentialParking:[bays[0]]}});
+ const tick=decoder.apply({worldSync:1,seq:2,base:1,delta:{}});
+ check(!Object.hasOwn(tick,'residentialParking'),'unchanged bays stay in the worker');
+ const handover=decoder.apply({worldSync:1,seq:3,base:2,delta:{set:{residentialParking:bays}}});
+ check(snapshot.residentialParking.length===1&&handover.residentialParking.length===2,'immutable parking update');
+ const parking=new TownStreets(scene);parking.setTerrain(doc);parking.sync([],handover.residentialParking);
+ const pads=parking.root;
+ check(pads.children.length===3,'marked parking available before the first street is built');
+ parking.sync([],structuredClone(bays));
+ check(parking.root===pads,'no repeated pad rebuild on identical snapshots');
+ const roads=withTownStreets(base,[],bays),worker=new VehiclePhysicsRuntime();
+ worker.receive({type:'environment',terrain:doc,roads:structuredClone(roads)});
+ for(const surface of [new PredictionSurfaces(doc,roads),worker.surfaces]){
+  check(surface.at(-76,18)==='parking'&&surface.at(-79,12)==='parking','same parking traction on both prediction paths');
+  check(surface.at(-74,18)==='grass'&&surface.at(-79,14)==='grass','parallel and perpendicular parking bounds');
+ }
+ const rotated=[bays[0],{...bays[1],yaw:-Math.PI/2}];
+ parking.sync([],rotated);
+ check(!pads.parent&&parking.root!==pads,'refresh the stencil when direction changes');
+ parking.sync([],[]);check(!parking.root&&!parking.grades.length,'drop removed bays');
+ parking.clear();
  town.sync([{...projects[0],roadCount:0}]);
  check(!town.root,'no road before paving');
  town.sync(projects);
@@ -58,14 +86,25 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  restored.clear();
  doc.heights[index]=0;town.setTerrain(doc);
  check(Array.from(pos.array).every((y,i)=>i%3!==1||y>.08),'repaired pavement clears trails');
- town.update({x:80,z:10},0,50);check(!root.visible,'range culling');
+ town.sync(projects,bays);
+ const pavedRoot=town.root;
+ check(!root.parent&&pavedRoot.children.length===3,'parking shares finishes with growing town');
+ const asphalt=pavedRoot.children[0].geometry.attributes.position;
+ const pad=()=>Array.from(asphalt.array).filter((y,i,a)=>i%3===1&&Math.abs(a[i-1]+76)<.1&&Math.abs(a[i+1]-18)<.1);
+ check(pad().length>0&&pad().every(y=>Math.abs(y-.085)<.001),'flush parking surface');
+ const slot=84*151+37;
+ doc.heights[slot]=-65;town.setTerrain(doc,new Set([slot,slot-1,slot-151,slot-152]));
+ check(pad().every(y=>y<-.55),'parking sinks in crater');
+ doc.heights[slot]=0;town.setTerrain(doc);
+ check(pad().every(y=>y>.08),'repair restores pad');
+ town.update({x:80,z:10},0,50);check(!pavedRoot.visible,'range culling');
  window.draw=cover=>{
   town.update({x:-72,z:8},10,85,{cover,wetness:.23});
   renderer.render(scene,camera);
-  check(root.visible&&renderer.getContext().getError()===0,'road rendering');
+  check(pavedRoot.visible&&renderer.getContext().getError()===0,'road rendering');
   return renderer.info.render.calls;
  };
- window.finish=()=>{town.clear();check(!root.parent&&!town.grades.length,'remove grade and meshes');renderer.dispose();};
+ window.finish=()=>{town.clear();check(!pavedRoot.parent&&!town.grades.length,'remove grade and meshes');renderer.dispose();};
 `},write:false,bundle:true,platform:'browser',format:'iife'});
 const browser=await chromium.launch({executablePath:process.env.SECOND_LIVE_BROWSER_PATH,
  args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
@@ -82,5 +121,5 @@ try{
  }
  await page.evaluate(()=>window.finish());
  assert.deepEqual(errors,[]);
- console.log('Road staging, prediction, crater and repair, range culling and weather passed in Chromium');
+ console.log('Road staging, residential parking, prediction, crater and repair, range culling and weather passed in Chromium');
 }finally{await browser.close();}

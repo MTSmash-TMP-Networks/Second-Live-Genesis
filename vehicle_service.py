@@ -10,10 +10,39 @@ CELL=3.
 MARGIN=1.30
 SPATIAL_BIN=8.
 PICKUP_WAIT=22.
+PARKING_GRACE=35.
 LOAD_SECONDS=3.
 UNLOAD_SECONDS=3.
 REPAIR_SECONDS=8.
 MAX_DRIVER_GENERATION=2
+
+def unattended(c):
+    """Only unstaffed, stationary road cars fit the service flatbed."""
+    return (c.get('npc') is False and c.get('owner') is None and c.get('passenger') is None
+            and not (c.get('serviceState') or c.get('towed') or c.get('constructionMachine')
+                     or c.get('maintenanceService') or c.get('serviceMachine') or c.get('fireEngine')
+                     or c.get('publicBus') or c.get('patrolDriverOut') or c.get('patrolTarget')
+                     or c.get('custodySlot') is not None or c.get('eventDriver') or c.get('eventPassenger')
+                     or c.get('trafficStop') or c.get('airborne') or c.get('contactVelocity'))
+            and c.get('sinkingAt') is None and c.get('fireAt') is None
+            and c.get('driverDisabledAt') is None and c.get('hp',0)>0 and abs(c['speed'])<.2)
+
+
+def parked_in(c,bays):
+    """Test the actual hull, allowing a small bumper/paint overhang."""
+    from free_traffic import footprint
+    x,y,z=c['position']
+    for bay in bays:
+        bx,by,bz=bay['position']
+        width,_,length=bay['size']
+        if abs(y-by)>.65 or abs(x-bx)>2. or abs(z-bz)>2.:continue
+        co,si=math.cos(bay['yaw']),math.sin(bay['yaw'])
+        local=[(x-bx)*co-(z-bz)*si,0.,(x-bx)*si+(z-bz)*co]
+        hull=footprint(local,c['yaw']-bay['yaw'],c)
+        if all(abs(u)<=width/2+.18 and abs(v)<=length/2+.25 for u,v in hull):
+            return bay
+    return None
+
 
 def driver_index(c):
     return c['driverIndex'] if 'driverIndex' in c else int(c['id'].rsplit('-',1)[1])
@@ -77,8 +106,10 @@ def station_at(x,z,native_profiles=None):
     if native and not workshop.get('driveable',False):
         bay_x=0.;lane=max(3.2,min(cz,9.5))
     drop_x=-4.5 if native and not workshop.get('driveable',False) else 0.
+    # Park nose out along the road-facing edge. The old row crossed the
+    # winch/drop lane and could disable every recovery with one parked car.
     for i in range(5):
-        add('bay-line-'+str(i),[-7+i*2.7,.058,lane],[.075,.012,5.6],'#ecebe0',False)
+        add('bay-line-'+str(i),[-12.1,.058,-8.2+i*2.7],[5.6,.012,.075],'#ecebe0',False)
     x_max=max(12.,cx+w/2+.3);z_max=max(11.5,cz+d/2+.3)
     if native:
         # Keep the ground apron aligned to the larger real model footprint.
@@ -320,6 +351,9 @@ class TowService:
         self.traffic=traffic;self.world=world;self.station=choose_station(world);self.target=None;self.phase='idle'
         from free_traffic import service_vehicle_shape
         self.collision_shape=service_vehicle_shape(world,'tow-service');self.bodyState={}
+        self.parking=[]
+        self.unattended_since={}
+        self.next_parking_scan=0.
         init_service_health(self)
         self.position=self.station['home'][:] if self.station else [0.,0.,0.]
         self.yaw=math.pi/2;self.speed=0.;self.search=None;self.path=[];self.revision=-1
@@ -341,7 +375,8 @@ class TowService:
                 'avatar':self.world.players.get(self.manualCar.get('owner'),{}).get('avatar') if getattr(self,'manualCar',None) else None,
                 'kind':'tow-service','assetModel':'tow-truck',
                 'phase':'manual' if getattr(self,'manualCar',None) else self.phase,'target':self.target,'job':self.job,'reason':self.reason,
-                'queued':sum(recovery_at(c) is not None and not c.get('towed') for c in self.traffic.cars.values()),
+                'queued':sum(not c.get('towed') and (recovery_at(c) is not None or
+                             self.parking_due(c,signal_time)) for c in self.traffic.cars.values()),
                 **self.collision_shape,**snapshot_body(getattr(self,'manualCar',None) or self.bodyState),**tire_snapshot(getattr(self,'manualCar',None) or {})}
     def bounds(self,p=None,yaw=None):
         p=self.position if p is None else p;yaw=self.yaw if yaw is None else yaw
@@ -445,28 +480,65 @@ class TowService:
             if any(o is not c and not o.get('towed') and overlap_box(*box,*car_bounds(o['position'],o['yaw'],o)) for o in self.traffic.cars.values()):return False
             if any(not r.get('vehicle') and r.get('hp',100)>0 and overlap_box(*box,*world.body_box(r['position'])) for r in [*world.players.values(),*world.village.npcs]):return False
         return True
+    def scan_parking(self,now):
+        # Do not project every vehicle onto every bay on each physics tick.
+        # The exit time is authoritative even when the player leaves the area.
+        if now<self.next_parking_scan:return
+        self.next_parking_scan=now+.5
+        pending={}
+        for c in self.traffic.cars.values():
+            if not unattended(c):continue
+            if parked_in(c,self.parking):
+                c['abandoned']=None
+                continue
+            key=c['id']
+            since=c.get('abandoned')
+            if since is None:since=self.unattended_since.get(key,now)
+            pending[key]=since
+        self.unattended_since=pending
+
+    def parking_due(self,c,now):
+        since=self.unattended_since.get(c['id'])
+        return (since is not None and now-since>=PARKING_GRACE and unattended(c)
+                and (c.get('abandoned') is None or now-c['abandoned']>=PARKING_GRACE))
+
+    def ready(self,c,now):
+        from free_traffic import recovery_at
+        if (not c or c.get('owner') is not None or c.get('passenger') is not None
+                or c.get('towed') or c.get('serviceState')):
+            return False
+        wreck=recovery_at(c)
+        if wreck is not None:return now-wreck>=PICKUP_WAIT
+        # The driver may have returned, or a collision may have pushed
+        # this car onto a bay during route planning or before winching.
+        return self.parking_due(c,now) and not parked_in(c,self.parking)
+
     def eligible(self,now):
-        # Reserve only the actual workshop/loading lane. A repaired car that
-        # has already left the yard must not stop all further recoveries.
         from free_traffic import car_bounds,recovery_at
+        self.scan_parking(now)
+        jobs=[c for c in self.traffic.cars.values()
+              if (c.get('explodedAt') is not None or c.get('driverDisabledAt') is not None
+                  or c['id'] in self.unattended_since)
+              and now>=c.get('towRetryAt',0.) and self.ready(c,now)]
+        if not jobs:return []
+        # An unattended car in the loading lane must itself be collected
+        # first. An occupied lane still prevents unsafe unloading.
         bay=self.station['bay'];drop=self.station['drop']
         lane=([drop[0]-2.,bay[1],bay[2]-3.2],[bay[0]-drop[0]+5.,3.,6.4])
         center=[lane[0][i]+lane[1][i]/2 for i in range(3)]
-        blocked=[]
-        # Idle dispatch runs every tick. Only project a vehicle's full hull
-        # if its chassis can reach the workshop lane in the first place.
+        blocked=set()
         for c in self.traffic.nearby_cars(center,max(lane[1][0],lane[1][2])/2):
-            if overlap_box(*car_bounds(c['position'],c['yaw'],c),*lane):blocked.append(c)
-        # A wreck in the loading lane is itself an urgent recovery job.
-        # Healthy vehicles or a workshop job must clear it first.
-        if any(recovery_at(c) is None or c.get('serviceState') for c in blocked):
-            self.reason='workshop-lane-occupied';return []
-        jobs=[c for c in self.traffic.cars.values() if recovery_at(c) is not None and
-              now-recovery_at(c)>=PICKUP_WAIT and c.get('owner') is None and not c.get('passenger') and not c.get('serviceState') and
-              now>=c.get('towRetryAt',0.)]
+            if overlap_box(*car_bounds(c['position'],c['yaw'],c),*lane):blocked.add(c['id'])
         if blocked:
-            ids={c['id'] for c in blocked};jobs=[c for c in jobs if c['id'] in ids]
-        return sorted(jobs,key=lambda c:(math.dist(self.position,c['position']),recovery_at(c),c['id']))
+            jobs=[c for c in jobs if c['id'] in blocked]
+            if len(jobs)!=len(blocked):
+                self.reason='workshop-lane-occupied'
+                return []
+        def priority(c):
+            wreck=recovery_at(c)
+            return (wreck is None,math.dist(self.position,c['position']),
+                    self.unattended_since[c['id']] if wreck is None else wreck,c['id'])
+        return sorted(jobs,key=priority)
     def dispatch(self,world,now):
         if closed_for_fire(world,'workshop'):return False
         jobs=self.eligible(now)
@@ -475,17 +547,16 @@ class TowService:
         self.start_plan(world,c['position'],now,'pickup')
         return True
     def cancel(self,world,now):
-        from free_traffic import recovery_at
         c=self.traffic.cars.get(self.target)
         if c and c.get('towed'):return
-        if c and recovery_at(c) is not None:c['towRetryAt']=now+20.
+        if self.ready(c,now):c['towRetryAt']=now+20.
         self.target=None;self.retry=now;self.search=None;self.path=[];self.haulPath=[];self.speed=0.;self.waitSince=None
         # Never drive home just because the first wreck is inaccessible.
         # Start planning the next eligible job from the current position.
         if self.dispatch(world,now):return
         self.returnPending=True;self.start_plan(world,self.station['home'],now,'return')
     def tick(self,world,now,dt,parts):
-        from free_traffic import recovery_at
+        self.scan_parking(now)
         if not self.station or getattr(self,'manualCar',None):return
         if self.hp<=0:
             self.speed=0.;self.reason='service-vehicle-disabled'
@@ -498,8 +569,15 @@ class TowService:
                 self.attempts=0;self.start_plan(world,self.station['home'],now,'return')
             return
         if self.phase=='return' and self.dispatch(world,now):return
+        if self.phase in ('pickup','checking-haul','ready-load'):
+            if not self.ready(c,now):
+                self.cancel(world,now)
+                return
+            # A displaced target needs a new approach, not a long-distance winch.
+            if self.phase!='pickup' and math.dist(self.position,c['position'])>11.:
+                self.start_plan(world,c['position'],now,'pickup')
+                return
         if self.phase=='checking-haul':
-            if not c or recovery_at(c) is None:self.cancel(world,now);return
             self.search.advance(100)
             if not self.search.done:return
             if not self.search.path:
@@ -507,7 +585,6 @@ class TowService:
             self.haulPath=self.search.path;self.search=None
             self.phase='ready-load';self.waitSince=now
         if self.phase=='ready-load':
-            if not c or recovery_at(c) is None:self.cancel(world,now);return
             yaw=yaw_to(c['position'],self.position)
             if not self.dynamic_clear(world,self.position,yaw,c['id'],parts) or not self.load_clear(world,c,yaw,parts):
                 self.reason='loading-area-blocked'
@@ -517,9 +594,13 @@ class TowService:
             self.yaw=yaw;self.loadFrom=c['position'][:];self.loadYaw=c['yaw'];self.reason='loading'
             medical=getattr(world,'medical',None)
             if medical:medical.detach_driver(c)
+            if self.parking_due(c,now):
+                self.unattended_since.pop(c['id'],None)
+                c['parkingPickup']=True
+                city=getattr(world,'city_life',None)
+                if city:city.vehicle_taken(c)
             self.phase='loading';self.until=now+LOAD_SECONDS;c.update(towed=True,serviceState='loading',driverDefeatedAt=None,driverFlee=False);return
         if self.phase in ('pickup','haul','return'):
-            if self.phase=='pickup' and (not c or recovery_at(c) is None):self.cancel(world,now);return
             dest=c['position'] if self.phase=='pickup' else self.station['drop'] if self.phase=='haul' else self.station['home']
             if self.search is None and not self.path:
                 if now<self.retry:return
@@ -599,9 +680,14 @@ class TowService:
         self.traffic.reset_damage(c)
         # Replacements have distinct stable identities; original drivers stay
         # on foot. Keep the roster finite across repeated destruction cycles.
-        station_car=c.get('police') and not c.get('patrol')
-        if c.get('driverAway') and not station_car:assign_replacement_driver(world.village,c)
-        if c.get('driverAway') and not station_car:
+        return_to_bay=c.get('police') and not c.get('patrol')
+        if c.pop('parkingPickup',False) and not c.get('police'):
+            # A workshop attendant parks a collected civilian vehicle so
+            # the player can find it again without chasing a new NPC driver.
+            c['driverAway']=True
+            return_to_bay=True
+        if c.get('driverAway') and not return_to_bay:assign_replacement_driver(world.village,c)
+        if c.get('driverAway') and not return_to_bay:
             # Reuse a nearby former driver if the bounded reserve is exhausted.
             # A distant pedestrian must never be silently deleted or teleported.
             old=next((n for n in world.village.npcs if n.get('driverCar')==c['id'] and not n.get('patrolUnit') and
@@ -620,43 +706,54 @@ class TowService:
                  parkAfterService=bool(c.get('driverAway')),speed=0.)
         self.departures.pop(c['id'],None)
     def departure_plan(self,world,c,parts):
-        from free_traffic import car_bounds,local_point,WIDTH,LENGTH,HEIGHT
+        from free_traffic import car_bounds,vehicle_dimensions
         parked=[{'bounds':car_bounds(o['position'],o['yaw'],o)} for o in self.traffic.cars.values()
                 if o is not c and not o.get('towed') and abs(o['speed'])<.2]
-        grid=RecoveryGrid(world,parts,WIDTH,LENGTH,HEIGHT,extra=[*parked,{'bounds':self.bounds()}])
-        # Choose several genuinely reachable joins on the road network, not
-        # a fixed point at (0,62) which may be occupied or off the road.
-        driveway=self.station['driveway'];samples=[]
-        routes=(c['route'],) if c.get('patrol') else (2,3)
-        for index in routes:
-            if index>=len(self.traffic.routes):continue
-            route=self.traffic.routes[index]
-            for d in range(0,math.ceil(route.length),4):
-                x,z,yaw=route.sample(d)
-                p=[x,world.terrain.height(x,z)+.085,z]
-                samples.append((math.hypot(x-driveway[0],z-driveway[2]),index,d,p,yaw))
-        goals={}
-        if c.get('police') and not c.get('patrol'):
-            q,yaw=c['home'],c['homeYaw']
-            if grid.clear(q,yaw) and not self.traffic.occupied(world,c,q,yaw,parts):
-                for n in grid.nodes(q,1):
-                    if grid.segment(grid.point(n),q):goals[n]=(c['route'],c['d'],q,yaw)
-        # Don't occupy the workshop indefinitely when the assigned parking
-        # bay is blocked. Use the existing checked roadside fallback.
-        if goals:samples=[]
-        for _,index,d,p,yaw in sorted(samples,key=lambda v:v[0])[:48]:
-            points=[p]
-            if c.get('parkAfterService'):
-                points=[local_point(p,yaw,x,0.) for x in (-5.2,5.2)]
-            for q in points:
-                q[1]=world.terrain.height(q[0],q[2])+.085
-                if not grid.clear(q,yaw) or self.traffic.occupied(world,c,q,yaw,parts):continue
-                for n in grid.nodes(q,1):
-                    if not grid.segment(grid.point(n),q):continue
-                    goals.setdefault(n,(index,d,q,yaw))
+        width,height,length=vehicle_dimensions(c)
+        grid=RecoveryGrid(world,parts,width,length,height,extra=[*parked,{'bounds':self.bounds()}])
+        goals={};approaches={}
+        def add_parking(q,yaw,entry):
+            if not grid.clear(q,yaw) or self.traffic.occupied(world,c,q,yaw,parts):return
+            if entry!=q and not grid.segment(entry,q,yaw):return
+            for n in grid.nodes(entry,1):
+                if n not in goals and grid.segment(grid.point(n),entry):
+                    goals[n]=(c['route'],c['d'],q,yaw)
+                    if entry!=q:approaches[n]=entry
                     break
-            if len(goals)>=12:break
-        return {'search':grid.plan(c['position'],goals),'goals':goals,'path':None,'goal':None,
+        if c.get('police') and not c.get('patrol'):
+            add_parking(c['home'],c['homeYaw'],c['home'])
+        if c.get('parkAfterService') and not goals:
+            # Line up in front of the marked row. Approaching directly on
+            # a diagonal can cut across a neighbouring parked car.
+            for bay in self.parking:
+                if not bay['id'].startswith('workshop-') or bay['id']=='workshop-taxi':continue
+                x,y,z=bay['position']
+                add_parking([x,y+.085,z],-math.pi/2,[x-6.,y+.085,z])
+            if not goals and not c.get('police'):
+                # All spaces occupied: release the car into normal traffic
+                # with a real spare driver, never onto an unmarked shoulder.
+                assign_replacement_driver(world.village,c)
+                if not c.get('driverAway'):
+                    c.pop('serviceAvatar',None)
+                    c['parkAfterService']=False
+        if not c.get('parkAfterService') and not goals:
+            driveway=self.station['driveway'];samples=[]
+            routes=(c['route'],) if c.get('patrol') else (2,3)
+            for index in routes:
+                if index>=len(self.traffic.routes):continue
+                route=self.traffic.routes[index]
+                for d in range(0,math.ceil(route.length),4):
+                    x,z,yaw=route.sample(d)
+                    p=[x,world.terrain.height(x,z)+.085,z]
+                    samples.append((math.hypot(x-driveway[0],z-driveway[2]),index,d,p,yaw))
+            for _,index,d,p,yaw in sorted(samples,key=lambda v:v[0])[:48]:
+                if not grid.clear(p,yaw) or self.traffic.occupied(world,c,p,yaw,parts):continue
+                for n in grid.nodes(p,1):
+                    if not grid.segment(grid.point(n),p):continue
+                    goals.setdefault(n,(index,d,p,yaw))
+                    break
+                if len(goals)>=12:break
+        return {'search':grid.plan(c['position'],goals),'goals':goals,'approaches':approaches,'path':None,'goal':None,
                 'next':world.clock(),'blocked':0.}
     def depart(self,world,c,step,parts):
         now=world.clock();key=c['id'];state=self.departures.get(key)
@@ -675,7 +772,9 @@ class TowService:
             if not path:
                 state['next']=now+2.;state['path']=None;return
             last=path[-1];node=(round(last[0]/CELL),round(last[2]/CELL))
-            state['goal']=state['goals'][node];state['path']=path+[state['goal'][2]]
+            state['goal']=state['goals'][node]
+            if node in state['approaches']:path.append(state['approaches'][node])
+            state['path']=path+[state['goal'][2]]
         if state['path'] is None:
             if now>=state['next']:self.departures.pop(key,None)
             c['speed']=0.;return
@@ -689,7 +788,6 @@ class TowService:
             self.traffic.pedestrian_contact(world,c,c['position'],q,yaw,c.get('speed',0.),parts,now)
             parked=c.pop('parkAfterService',False);c.pop('serviceAvatar',None)
             c.update(serviceState=None,route=index,d=d,position=q[:],yaw=yaw,speed=0.,npc=not parked,parked=parked,abandoned=None)
-            if parked and c.get('police') and not c.get('patrol') and q!=c['home']:c['abandoned']=now
             self.departures.pop(key,None);return
         p=c['position'];goal=path[0];distance=math.hypot(goal[0]-p[0],goal[2]-p[2])
         if distance<.025:path.pop(0);c['speed']=0.;return
