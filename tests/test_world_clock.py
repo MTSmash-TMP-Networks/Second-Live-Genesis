@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from free_world import FreeWorld, L, SharedDay
-from world_weather import WEATHER_SECONDS, weather_conditions
+from world_weather import WEATHER_SECONDS, weather_conditions, weather_schedule
 
 
 class WorldClockTests(unittest.TestCase):
@@ -50,44 +50,107 @@ class WorldClockTests(unittest.TestCase):
 
     def test_weather_fronts_hold_and_change_gradually(self):
         self.assertEqual(WEATHER_SECONDS, 4800)
-        self.assertAlmostEqual(weather_conditions(420)['cloud'], .16)
-        self.assertAlmostEqual(weather_conditions(1560)['cloud'], (.32+.74)/2)
-        self.assertEqual(weather_conditions(1620)['rain'], 0)
-        self.assertAlmostEqual(weather_conditions(1710)['rain'], .55)
-        self.assertAlmostEqual(weather_conditions(1810)['rain'], .78)
-        self.assertEqual(weather_conditions(1860)['storm'], 1)
-        self.assertGreater(weather_conditions(1920)['storm'], .8)
-        self.assertEqual(weather_conditions(2040)['rain'], 0)
-        self.assertGreater(weather_conditions(2040)['wetness'], .8)
-        self.assertEqual(weather_conditions(2400)['wetness'], 0)
-        self.assertEqual(weather_conditions(3800)['rain'], 0)
-        self.assertGreater(weather_conditions(3800)['snow'], .7)
-        self.assertGreater(weather_conditions(3940)['cover'], .6)
-        self.assertEqual(weather_conditions(4320)['cover'], 0)
+        examples = {}
+        for block in range(60):
+            _, _, events = weather_schedule(block)
+            for kind, start, duration in events:
+                examples.setdefault(kind, (block*WEATHER_SECONDS+start, duration))
+        self.assertEqual(set(examples), {'cloud', 'rain', 'storm', 'snow'})
+        for kind, (start, duration) in examples.items():
+            first = weather_conditions(start)
+            self.assertEqual(first['rain'], 0)
+            self.assertEqual(first['snow'], 0)
+            last = weather_conditions(start+duration)
+            self.assertAlmostEqual(last['wetness'], 0)
+            self.assertAlmostEqual(last['cover'], 0)
+            self.assertAlmostEqual(last['cloud'], .19)
 
-    def test_weather_favours_long_clear_and_dry_periods(self):
+        start, duration = examples['rain']
+        self.assertGreater(weather_conditions(start+.43*duration)['rain'], .5)
+        midway = weather_conditions(start+.22*duration)
+        self.assertAlmostEqual(midway['rain'],
+                               weather_conditions(start+.28*duration)['rain']/2)
+        self.assertAlmostEqual(weather_conditions(start+.66*duration)['rain'], 0)
+        self.assertGreater(weather_conditions(start+.66*duration)['wetness'], .5)
+        start, duration = examples['storm']
+        self.assertGreaterEqual(weather_conditions(start+.40*duration)['storm'], .7)
+        start, duration = examples['snow']
+        self.assertGreater(weather_conditions(start+.46*duration)['snow'], .5)
+        self.assertLess(weather_conditions(start+.46*duration)['temperature'], 0)
+        self.assertGreater(weather_conditions(start+.72*duration)['cover'], .3)
+        self.assertAlmostEqual(weather_conditions(start+.72*duration)['snow'], 0)
+        self.assertGreater(weather_conditions(start+.72*duration)['temperature'], 0)
+
+    def test_varied_schedules_have_long_clear_spells_and_rare_snow(self):
         def clear(w):
             return (w['cloud'] <= .5 and w['storm'] <= .28
                     and max(w['rain'], w['snow']) <= .035
                     and not (w['cover'] > .04 and w['temperature'] > 0))
 
-        for cycle in range(3):
-            start = cycle*WEATHER_SECONDS
-            samples = [weather_conditions(start+t) for t in range(int(WEATHER_SECONDS))]
-            dry = sum(max(w['rain'], w['snow']) <= .035 for w in samples)
-            sunny = sum(clear(w) for w in samples)
-            rain = sum(w['rain'] > .035 for w in samples)
-            snow = sum(w['snow'] > .035 for w in samples)
-            self.assertGreaterEqual(dry, .84*WEATHER_SECONDS)
-            self.assertGreaterEqual(sunny, .75*WEATHER_SECONDS)
-            self.assertTrue(60 < rain < 8*60)
-            self.assertTrue(60 < snow < 6*60)
-            # At least 33 uninterrupted clear minutes spanning the seam.
-            self.assertTrue(all(clear(weather_conditions(start+t))
-                                for t in range(4320, 6301)))
+        totals = dict(clear=0, dry=0, snow=0, rain=0, samples=0)
+        event_types, starts, lengths, patterns = set(), set(), set(), set()
+        snow_blocks = []
+        streak = longest = 0
+        # Include past, future and current Unix-time blocks, plus cache eviction.
+        for group_start in (-60, 0, 360000):
+            for block in range(group_start, group_start+60):
+                frames, strikes, events = weather_schedule(block)
+                self.assertEqual(frames[0][1:], frames[-1][1:])
+                self.assertTrue(all(a[0]<b[0] for a,b in zip(frames,frames[1:])))
+                for frame in frames:
+                    self.assertTrue(all(0 <= v <= 1 for v in frame[1:-1]))
+                patterns.add(tuple(kind for kind, _, _ in events))
+                for kind, at, duration in events:
+                    event_types.add(kind)
+                    starts.add(round(at))
+                    lengths.add(round(duration))
+                    if kind=='snow':
+                        snow_blocks.append(block)
+                for strike in strikes:
+                    self.assertGreater(weather_conditions(block*WEATHER_SECONDS+strike)['storm'], .28)
+                block_clear = 0
+                for t in range(0, WEATHER_SECONDS, 15):
+                    w = weather_conditions(block*WEATHER_SECONDS+t)
+                    sunny = clear(w)
+                    block_clear += sunny
+                    totals['clear'] += sunny
+                    totals['dry'] += max(w['rain'], w['snow']) <= .035
+                    totals['rain'] += w['rain'] > .035
+                    totals['snow'] += w['snow'] > .035
+                    totals['samples'] += 1
+                    streak = streak+15 if sunny else 0
+                    longest = max(longest, streak)
+                self.assertGreaterEqual(block_clear, .70*WEATHER_SECONDS/15)
+            # One randomly placed snow front per six blocks; never adjacent.
+            for first in range(group_start, group_start+60, 6):
+                self.assertEqual(sum(first <= b < first+6 for b in snow_blocks), 1)
+            streak = 0
+        self.assertTrue(all(b-a>=3 for a,b in zip(snow_blocks,snow_blocks[1:])))
+        self.assertEqual(event_types, {'cloud','rain','storm','snow'})
+        self.assertIn((), patterns)
+        self.assertIn(('rain','rain'), patterns)
+        self.assertTrue(('rain','storm') in patterns or ('storm','rain') in patterns)
+        self.assertGreater(len(starts), 100)
+        self.assertGreater(len(lengths), 60)
+        self.assertGreaterEqual(totals['clear']/totals['samples'], .80)
+        self.assertGreaterEqual(totals['dry']/totals['samples'], .90)
+        self.assertGreater(totals['rain']/totals['samples'], .02)
+        self.assertTrue(.005 <= totals['snow']/totals['samples'] <= .02)
+        self.assertGreaterEqual(longest, 33*60)
+
+    def test_weather_reconstructs_after_restart_or_out_of_order_queries(self):
+        block = 374660
+        schedule = weather_schedule(block)
+        time = block*WEATHER_SECONDS+1234.5
+        weather = weather_conditions(time)
+        for other in range(block-50, block+50):
+            weather_schedule(other)
+        weather_schedule.cache_clear()
+        self.assertEqual(weather_schedule(block), schedule)
+        self.assertEqual(weather_conditions(time), weather)
 
     def test_cycle_is_finite_and_continuous_across_midnight_and_seams(self):
-        for end in (-4800, 0, 4800, 9600, 3600):
+        for end in (-4800, 0, 4800, 9600, 3600, 374660*4800):
             before, after = weather_conditions(end-.0001), weather_conditions(end+.0001)
             for k, v in before.items():
                 self.assertTrue(math.isfinite(v))
