@@ -1675,6 +1675,7 @@ export function vehicleVisualInterval(distance,own=false,profile=null,scoped=fal
  return 100;
 }
 export function importedVehicleSatisfied(actor,lod){
+ if(actor.row.publicBus)return !!actor.model?.publicShuttle;
  if(actor.row.fireEngine)return !!actor.model?.fireEngine;
  if(actor.row.kind==='road-truck')return !!actor.model?.repairTruck;
  if(excavatorRow(actor.row))return !!actor.model?.excavator;
@@ -2886,6 +2887,58 @@ export function nearestHeadlightCar(cars,own,player,originalOnly=false){
  }
  return nearest;
 }
+// Authored low-poly city shuttle. No external GLB or separate preload;
+// shared materials are batched while the four wheels retain normal motion.
+export function publicShuttleModel(row){
+ const root=new THREE.Group();root.name='Stadtbus Linie 1';
+ const owned=root.userData.ownedMaterials=new Set();
+ const mat=(name,color,opts={})=>{const m=new THREE.MeshStandardMaterial({name,color,roughness:.48,...opts});owned.add(m);return m;};
+ const paint=mat('Bus body',row.color||0x16817a,{metalness:.18}),cream=mat('Roof and stripe',0xe5e8dc),
+  black=mat('Rubber trim',0x232e32),inside=mat('Seats',0x365764),silver=mat('Wheel hub',0x9ca7aa,{metalness:.6}),
+  glass=mat('Bus window',0x92b2b9,{transparent:true,opacity:.35,depthWrite:false,roughness:.12}),
+  head=mat('Headlights',0xffeed0,{emissive:0xffeed0}),rear=mat('Tail lights',0xd82927,{emissive:0xf12b24}),
+  blink=mat('Indicator',0xff9911,{emissive:0xff9911});
+ const [w,h,l]=vehicleSize(row),x=w/2,z=l/2,roof=h+.09;
+ const add=(m,p,s,g=box)=>solid(root,m,p,s,g);
+ add(paint,[0,.78,0],[w,1.07,l-.08],coarseBox);
+ add(cream,[0,roof-.10,0],[w-.035,.27,l-.08],coarseBox);
+ add(black,[0,.33,0],[w-.08,.27,l-.03],coarseBox);
+ add(cream,[0,1.23,0],[w+.006,.12,l-.12]);
+ for(const side of [-1,1]){
+  const xx=side*(x-.033);
+  for(const zz of [-1.87,-.66,.56,1.77])add(glass,[xx,1.77,zz],[.044,.93,1.05]);
+  for(const zz of [-2.49,-1.25,0.,1.24,2.49])add(paint,[xx,1.77,zz],[.065,.97,.16]);
+  add(black,[side*(x+.004),1.32,-.66],[.028,.07,1.03]);
+  add(black,[side*(x-.006),.98,-.05],[.033,.93,.048]);
+  add(black,[side*(x-.006),.98,-1.29],[.033,.93,.048]);
+  add(black,[side*(x-.065),1.87,-2.16],[.12,.20,.25]);
+  add(head,[side*.67,.91,-z+.014],[.27,.14,.065]);
+  add(rear,[side*.79,.94,z-.014],[.17,.23,.065]);
+  add(blink,[side*.9,1.02,-z+.02],[.13,.09,.04]);
+ }
+ for(const zz of [-z+.04,z-.04])add(glass,[0,1.77,zz],[w-.21,.93,.047]);
+ add(black,[0,2.24,-z+.024],[1.44,.22,.05]);
+ if(typeof document!=='undefined'){
+  const canvas=document.createElement('canvas');canvas.width=384;canvas.height=64;
+  const c=canvas.getContext('2d');c.fillStyle='#182328';c.fillRect(0,0,384,64);c.fillStyle='#ffe0a0';c.font='bold 34px sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText('1 · STADTBUS',192,32);
+  const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
+  root.userData.ownedTextures=new Set([texture]);const print=mat('Route display',0xffffff,{map:texture,emissive:0xffbe50,emissiveMap:texture,emissiveIntensity:.35});
+  const display=add(print,[0,2.24,-z+.006],[1.38,.19,.012]);display.rotation.y=Math.PI;
+ }
+ for(const xx of [-.47,.47])for(const zz of [-1.5,.1,1.44]){
+  add(inside,[xx,.88,zz],[.54,.18,.51]);add(inside,[xx,1.19,zz+.27],[.54,.58,.12]);
+ }
+ add(black,[0,1.20,-2.04],[w-.24,.16,.37]);
+ const wheels=[];
+ for(const xx of [-.87,.87])for(const zz of [-1.66,1.66]){
+  const pivot=new THREE.Group(),spin=new THREE.Group();pivot.position.set(xx,.345,zz);root.add(pivot);pivot.add(spin);
+  solid(spin,black,[0,0,0],[1,1,1],tire);solid(spin,silver,[Math.sign(xx)*.12,0,0],[1,1,1],rim);
+  wheels.push({pivot,spin,front:zz<0,slot:(zz<0?0:2)+(xx<0?0:1)});
+ }
+ batchVehicleMeshes(root);
+ const driver={position:[-.47,.40,-1.50],hip:[-.47,.89,-1.50],eye:[-.47,1.58,-1.67],scale:1,roof:roof-.2,cabinRoof:roof-.2,wheel:[-.47,1.15,-1.97],wheelRadius:.18};
+ return {root,wheels,wheelRadius:.345,driver,publicShuttle:true,nativeLights:{head:new Set([head]),rear:new Set([rear]),blink:new Set([blink])}};
+}
 function municipalTruckModel(row){
  const model=row.fireEngine?createFireEngine(0,carEnvironment):createRepairTruck(carEnvironment);
  model.suspensionRig=wheelSuspensionRig(model.root,model.wheels.map(w=>w.node));
@@ -3003,10 +3056,10 @@ export class TrafficView{
    seen.add(r.id);let a=this.cars.get(r.id);
    if(!a){
     const root=new THREE.Group();root.name='Traffic '+r.id;root.position.set(...r.position);root.rotation.y=r.yaw;this.scene.add(root);
-    const municipal=r.fireEngine||r.kind==='road-truck';
-    const model=municipal?municipalTruckModel(r):this.originalOnly||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
+    const municipal=r.fireEngine||r.kind==='road-truck',localBus=r.publicBus;
+    const model=localBus?publicShuttleModel(r):municipal?municipalTruckModel(r):this.originalOnly||excavatorRow(r)?{root:new THREE.Group(),wheels:[],wheelRadius:.34}:this.streaming?coarseVehicle(r):fallback(r);root.add(model.root);
     root.worldRenderClass='Fahrzeuge';a={root,model,row:r,phase:0,contactShadow:null,lights:this.originalOnly||excavatorRow(r)||municipal?null:lamps(root),lod:this.originalOnly?-1:this.streaming?2:-1,assetKey:!this.originalOnly&&this.streaming?'coarse':null,wanted:null,pending:false,driver:null,signature:'',motion:new VehicleMotion(),requestedLod:-1};
-    if(municipal)Object.assign(a,{assetKey:r.kind,loadStatus:'ready',lod:0});
+    if(municipal||localBus)Object.assign(a,{assetKey:r.kind,loadStatus:'ready',lod:0});
     this.cars.set(r.id,a);
    }
    if(r.crash&&r.crash.seq!==a.row.crash?.seq&&r.spawnSeq===a.row.spawnSeq){
@@ -3097,7 +3150,7 @@ export class TrafficView{
   }
  }
  load(a,lod,preparing=false){
-  if(a.model.fireEngine||a.model.repairTruck)return;
+  if(a.model.publicShuttle||a.model.fireEngine||a.model.repairTruck)return;
   const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod,now=performance.now();
   // Explicitly permit a same-author LOD0 -> LOD1 transition after exiting.
   // Never discard the displayed original until the replacement is ready.

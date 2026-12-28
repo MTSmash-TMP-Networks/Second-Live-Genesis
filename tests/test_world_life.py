@@ -71,7 +71,7 @@ class WorldLifeTests(unittest.TestCase):
         self.assertEqual({n['dailyRoutine'] for n in actors.values()},{'sleep'})
         self.assertTrue(all(n['home']==homes_before[slot] for slot,n in actors.items()))
         self.assertGreaterEqual(sum(math.dist(before[slot],n['position'])>3 for slot,n in actors.items()),5)
-        self.assertEqual(set(actors),{n['slot'] for n in v.snapshot() if 'dailyRoutine' in n})
+        self.assertEqual(set(actors)|set(w.public_life.visitors),{n['slot'] for n in v.snapshot() if 'dailyRoutine' in n})
 
     def test_offscreen_decisions_no_walking_or_pathfinding(self):
         w,clock,wall=self.make_world()

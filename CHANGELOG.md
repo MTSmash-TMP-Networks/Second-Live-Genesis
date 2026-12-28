@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- World Life Phase 4: a drivable public shuttle loop with collision-validated stop bays, passenger boarding and next-stop notices; two 24×18 m parks and a dry shoreline leisure site with usable loungers, umbrellas and six bounded, weather-aware local visitors. Fixed shared mesh batches, existing NPC poses and traffic simulation; reserve new public areas without changing the saved terrain.
+
 - World Life Phase 3: collision-checked public parks with walkable paths, flower beds, signs and shared seats; existing residents make staggered leisure visits, meet familiar neighbours and visit the café during selected leisure periods. Park batches reuse the daylight, shadow and snow systems; no extra NPCs or traffic lanes. Protect player buildings, commuter bays and future town plots.
 
 - World Life Phase 2: shared weekday/weekend calendar, market and café opening hours, shorter weekend shifts, two collision-validated private commuter cars with the existing residents and traffic AI, and mostly friendly taxi visitor encounters. Show the calendar and nearby shop opening status in the HUD. Preserve the regular traffic fleet and existing world clock.

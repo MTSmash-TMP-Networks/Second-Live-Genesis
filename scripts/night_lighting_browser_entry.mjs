@@ -4,6 +4,7 @@ import {VillageRoads} from '../web/engine/village_landscape.js';
 import {PublicParks} from '../web/engine/public_parks.js';
 import {AircraftReceivers} from '../web/engine/aircraft_receivers.js';
 import {windowRoom,windowLightLevel} from '../web/engine/village.js';
+import {publicShuttleModel,importedVehicleSatisfied} from '../web/engine/free_traffic.js';
 import {foregroundAvatarStatus} from '../web/engine/free_world.js';
 export function run(){
  const assert=(ok,message)=>{if(!ok)throw Error(message);};
@@ -40,6 +41,16 @@ export function run(){
  const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(6,9,3);scene.add(sun,new THREE.AmbientLight(0xffffff,1));
  const clear=read();snow.value=1;const snowy=read();assert(snowy>clear,'Park paths must use the shared snow coverage');
  parks.set([structuredClone(fixture)]);assert(parkRoot.children[0]===group,'Unchanged park was rebuilt');
+ const beach={id:'beach-test',label:'Sonnenstrand',kind:'beach',side:1,bounds:[[2,.5,2],[5,.02,8]],paths:[],colliders:[]};
+ for(let i=0;i<8;i++){beach.colliders.push({type:'bed',side:1,bounds:[[3,.5,2+i*2],[2.15,.84,.86]]},{type:'umbrella',color:i%2,bounds:[[2,.5,3+i*2],[.12,2.38,.12]]});}
+ parks.set([fixture,beach]);const beachGroup=parkRoot.children[1],canopies=beachGroup.children.filter(o=>o.isInstancedMesh&&o.geometry.type==='ConeGeometry');
+ assert(canopies.reduce((n,m)=>n+m.count,0)===8,'Missing the eight beach umbrellas');
+ assert(beachGroup.children.filter(o=>o.isInstancedMesh).length<=10,'Beach fixtures lost instancing');
+ renderer.render(scene,camera);
+ const busRow={id:'bus-1',publicBus:true,kind:'suv',assetModel:'city-shuttle',color:'#16817a',collisionShape:{size:[2.04,2.38,5.25],base:.12}};
+ const bus=publicShuttleModel(busRow);scene.add(bus.root);renderer.render(scene,camera);
+ assert(bus.wheels.length===4&&bus.driver&&bus.nativeLights&&importedVehicleSatisfied({row:busRow,model:bus,lod:0},0),'Bus has no complete model or blocks import preload');
+ assert(new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3()).z<5.4,'Bus exceeds physical length');
  parks.set([]);assert(parkRoot.children.length===0,'Old park still rendered');receivers.dispose();
  renderer.dispose();
  const pane={index:4,face:2,bounds:[[0,1,1],[.1,1,1]]},room={index:2,floor:0,zones:[[.25,0,3,4]],lamp:[1,2.4,2]};

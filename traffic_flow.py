@@ -184,7 +184,7 @@ class TrafficFlow:
                 car.get('parked') or car.get('owner') is not None or car.get('towed') or
                 car['hp']<=0 or car.get('serviceState') or car.get('fireAt') is not None or
                 car.get('driverFlee') or car.get('eventStop') or car.get('eventDropoffD') is not None or
-                car.get('commuterSlot') is not None or car.get('taxiDropoffD') is not None or car.get('taxiWait') or
+                car.get('publicBus') or car.get('commuterSlot') is not None or car.get('taxiDropoffD') is not None or car.get('taxiWait') or
                 self.traffic.last<car.get('taxiHailUntil',0.) or
                 car.get('passPath') or gap(car['position'],plan['position'])>.15 or
                 car['route']!=plan['route'] or abs(car['d']-plan['d'])>.15 or
@@ -461,7 +461,7 @@ class TrafficFlow:
             gate=stop_cap if gate is None else min(gate,stop_cap)
         if target>0.:target=self.follow_speed(c,target)
         # Detect a traffic obstruction early, not only after touching it.
-        if work_cap is None and not access and not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and c.get('commuterSlot') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
+        if work_cap is None and not access and not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and not c.get('publicBus') and c.get('commuterSlot') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
             if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
         pending=getattr(self,'_pass_plan',None)
         if pending and pending['car'] is c:target=0.
