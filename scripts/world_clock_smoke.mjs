@@ -9,7 +9,7 @@ assert.equal(WEATHER_SECONDS,4800);
 
 // Compare the actual renderer's interpolation with the Python simulation,
 // including long-running servers, cycle seams and every weather type.
-const times=[-4800.01,-1,0,390,515,820,1190,1450,1650,2055,3100,3700,4799.999,4800,9600,1798370000];
+const times=[-4800.01,-1,0,420,1560,1710,1810,1860,1920,2040,2400,3800,3940,4320,4799.999,4800,9600,1798370000];
 for(let t=0;t<=WEATHER_SECONDS;t+=7.25)times.push(t);
 const expected=JSON.parse(execFileSync('python3',['-c',
  'import sys,json;from world_weather import weather_conditions;print(json.dumps([weather_conditions(t) for t in json.load(sys.stdin)]))'],
@@ -21,8 +21,21 @@ for(const [i,t] of times.entries()){
  }
 }
 
-// A long storm has longer gaps between lightning events, but each flash
-// and bolt retains its real-time duration and never becomes a long strobe.
+// Sample the rendered weather labels, not just numerical precipitation.
+for(let cycleIndex=0;cycleIndex<3;cycleIndex++){
+ const start=cycleIndex*WEATHER_SECONDS,counts=new Map();
+ for(let t=0;t<WEATHER_SECONDS;t++){
+  const label=freeWeatherState(start+t).label;
+  counts.set(label,(counts.get(label)||0)+1);
+ }
+ assert.ok(counts.get('Heiter')>=.75*WEATHER_SECONDS);
+ assert.ok(counts.get('Regen')>0&&counts.get('Gewitter')>0&&counts.get('Schneefall')>0);
+ for(let t=4320;t<=6300;t++)assert.equal(freeWeatherState(start+t).label,'Heiter');
+ console.log('Clear weather minutes:', (counts.get('Heiter')/60).toFixed(1));
+}
+
+// Storm timing and the original real-time flash duration are independent.
+// Each bolt retains its real-time duration and never becomes a long strobe.
 assert.equal(freeWeatherState(270).strike,null);
 for(const t of cycle.lightningSeconds){
  let first=null,last=null,flashStart=null,flashEnd=null;
@@ -38,9 +51,9 @@ for(const t of cycle.lightningSeconds){
 
 // Droplets, wind drift and the interpolation clock must stay in real seconds.
 const clock=new WeatherClock();
-clock.sync(1450,1000);
-assert.equal(clock.time(2000),1451);
-assert.ok(Math.abs(freeWeatherState(1451).drift-freeWeatherState(1450).drift-freeWeatherState(1450.5).wind)<1e-5);
-clock.sync(1451,2000);
-assert.equal(clock.time(3000),1452);
+clock.sync(1890,1000);
+assert.equal(clock.time(2000),1891);
+assert.ok(Math.abs(freeWeatherState(1891).drift-freeWeatherState(1890).drift-freeWeatherState(1890.5).wind)<1e-5);
+clock.sync(1891,2000);
+assert.equal(clock.time(3000),1892);
 console.log('Server/render weather parity:',times.length,'samples; lightning, daylight and real-time drift passed');
