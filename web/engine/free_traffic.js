@@ -3167,8 +3167,20 @@ export class TrafficView{
     a.hitAt=a.lastImpactAt=received;
    }
    a.row=r;a.receivedAt=received;a.fxSeed??=this.cars.size;a.avatarKey=r.avatar?JSON.stringify(r.avatar)+(r.specialDriver?'|event':'')+(r.maintenanceService?'|maintenance':'')+((r.police||r.fireEngine)&&r.driverSlot!=null?'|player':''):'';a.motion.push(r,trafficTime,received);
+   // A seat can empty between visual updates, even while the vehicle is
+   // culled. Retire the occupant before the on-foot snapshot is rendered.
+   // Keep the old driver available for takeDriver until the next step.
+   if(a.driver&&a.signature!==a.avatarKey){a.driver.visible=false;a.visualAt=null;}
    const passengerKey=r.passengerAvatar?JSON.stringify([r.passengerSlot,r.passengerAvatar]):r.eventPassenger?JSON.stringify(r.eventPassenger):'';
-   if(passengerKey!==a.passengerKey){if(a.passenger)disposeCharacter(a.passenger);a.passenger=null;a.passengerKey=passengerKey;a.passengerPoseKey=null;}
+   if(passengerKey!==a.passengerKey){
+    if(a.passenger)disposeCharacter(a.passenger);
+    a.passenger=null;a.passengerKey=passengerKey;a.passengerPoseKey=null;a.visualAt=null;
+   }
+   const escortKey=r.custodySide&&r.escortAvatar?JSON.stringify(r.escortAvatar):'';
+   if(escortKey!==a.escortKey){
+    if(a.escort)disposeCharacter(a.escort);
+    a.escort=null;a.escortKey=escortKey;a.escortPoseKey=null;a.visualAt=null;
+   }
   }
   for(const [id,a] of this.cars)if(!seen.has(id)){this.brakeTrails?.forget(id);this.remove(a);this.cars.delete(id);}
   const gone=new Set();
@@ -3230,6 +3242,9 @@ export class TrafficView{
  takeDriver(id,avatar){
   const car=this.cars.get(id);
   if(!car?.driver||car.signature!==JSON.stringify(avatar))return null;
+  // The patrol partner and driver can share an appearance. A returning
+  // officer's driverCar reference cannot vacate an occupied driver seat.
+  if(car.row.police&&car.row.npc&&car.row.avatar)return null;
   const root=car.driver;car.driver=null;car.signature='';car.driverPoseKey=null;
   resetRoomAvatarPose(root);root.removeFromParent();root.scale.setScalar(1);
   root.rotation.set(0,0,0);root.visible=true;root.userData.villageNpc=true;
@@ -3360,8 +3375,9 @@ export class TrafficView{
   this.presentationTime=Number.isFinite(sharedTime)?sharedTime/1000:null;
   // Prioritize the occupied vehicle, then the nearest upcoming real model.
   const ordered=this.streaming?this.orderedCars(player,own):this.cars.values();
-  const avatarRoots=this.streaming?[...this.cars.values()].map(a=>a.driver).concat([...this.departed.values()].map(e=>e.root)).filter(Boolean):[];
-  let driverBusy=avatarRoots.some(g=>g.userData.realisticStatus==='loading');
+  const loading=g=>g?.userData.realisticStatus==='loading';
+  let driverBusy=this.streaming&&([...this.cars.values()].some(a=>loading(a.driver)||loading(a.passenger)||loading(a.escort))||
+   [...this.departed.values()].some(e=>loading(e.root)));
   const promoteDriver=root=>{
    if(!this.streaming||driverBusy||typeof window==='undefined'||now-this.driverLoadAt<1800)return;
    const u=root.userData;
@@ -3433,7 +3449,9 @@ export class TrafficView{
     if(this.streaming&&a.model.premium&&a.lod===0&&a.requestedLod>0)this.load(a,a.requestedLod);
     if(a.root.parent===this.scene)a.root.removeFromParent();
     // Keep vehicle resources resident; an off-screen car is not rendered.
-    if(a.driver)a.driver.visible=false;
+    if(a.driver&&a.signature!==a.avatarKey){
+     disposeCharacter(a.driver);a.driver=null;a.signature='';a.driverPoseKey=null;
+    }else if(a.driver)a.driver.visible=false;
     if(a.passenger)a.passenger.visible=false;
     if(a.escort)a.escort.visible=false;
     this.brakeTrails?.forget(r.id);a.visualAt=-Infinity;
@@ -3549,8 +3567,7 @@ export class TrafficView{
    }
    // The arresting officer rides up front, leaving the rear seat for
    // the detainee. Reuse the passenger fit while the model LOD is stable.
-   if(!r.escortAvatar&&a.escort){disposeCharacter(a.escort);a.escort=null;}
-   if(r.escortAvatar&&driverNear&&!a.model.coarse&&a.model.driver&&(!this.originalOnly||a.model.nativeLights)){
+   if(a.escortKey&&driverNear&&!a.model.coarse&&a.model.driver&&(!this.originalOnly||a.model.nativeLights)){
     if(!a.escort){
      a.escort=createCharacter(r.escortAvatar,{lowDetail:true,legacyOnly:this.streaming,villageNpc:true});
      a.root.add(a.escort);a.escortPoseKey=null;
@@ -3560,9 +3577,14 @@ export class TrafficView{
     if(g.visible){
      promoteDriver(g);
      applyVillageStaffUniform(g,'police');
-     const key=a.model.root.uuid+':'+g.userData.realisticStatus;
+     // The deferred height scan resumes only for the same seat object.
+     // Recreating it every frame also starves the detainee of fit time.
+     if(a.escortSeatModel!==a.model.root.uuid){
+      a.escortSeatModel=a.model.root.uuid;a.escortSeat=taxiPassengerSeat(a.model.driver);
+     }
+     const key=a.escortSeatModel+':'+g.userData.realisticStatus;
      if(a.escortPoseKey!==key){
-      if(applyVehicleDriverPose(g,taxiPassengerSeat(a.model.driver),0,false,true)){
+      if(applyVehicleDriverPose(g,a.escortSeat,0,false,true)){
        a.escortPoseKey=key;g.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
       }else g.visible=false;
      }

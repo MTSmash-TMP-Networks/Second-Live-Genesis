@@ -2,6 +2,10 @@
 
 ## 0.16.23
 
+- Patrol cars retain their own officers across stops, injuries and hospital treatment. A private five-star indicator distinguishes pursuit, search and release. A patrol that loses sight of the player searches the last known location.
+
+- Nearby bystanders flee gunfire and interrupt conversations, beach activities and rest. They resume their routines once the danger passes.
+
 - On cool, dry days two beach guests take a break from their loungers to play volleyball on the sand. The court has a net, marked boundaries and a shared ball. The pair leave when the weather changes.
 
 - Beachgoers take turns ordering coconut water, accept it from the bartender, walk back with it and take sips on a free lounger. Interruptions clear the counter and leave players free to use the beach furniture.

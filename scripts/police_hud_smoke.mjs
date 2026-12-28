@@ -42,8 +42,17 @@ try{
  `});
  const panel=page.locator('#police-case');
  assert.ok(await panel.isHidden());
- const speed={phase:'stop',speed:76,limit:50,reason:'Geschwindigkeitsüberschreitung',vehicle:true};
+ const speed={phase:'stop',stars:1,speed:76,limit:50,reason:'Geschwindigkeitsüberschreitung',vehicle:true};
+ const stars=page.locator('#police-stars');
+ async function checkStars(level){
+  if(!level){assert.ok(await stars.isHidden());return;}
+  assert.ok(await stars.isVisible());
+  assert.equal(await stars.getAttribute('aria-label'),'Fahndungsstufe '+level+' von 5');
+  const active=await stars.evaluate(el=>[...el.children].filter(i=>getComputedStyle(i).backgroundColor==='rgb(255, 203, 107)').length);
+  assert.equal(active,level);
+ }
  await page.evaluate(row=>sample(row,1),speed);
+ await checkStars(1);
  assert.match(await panel.innerText(),/76 statt 50 km\/h/);
  for(const [width,height] of [[1440,900],[1024,768],[844,390],[667,375],[390,844],[320,568]]){
   await page.setViewportSize({width,height});
@@ -60,9 +69,27 @@ try{
  }
  await page.evaluate(row=>sample({...row,phase:'checking',remaining:3.1},2),speed);
  assert.equal(await page.locator('#police-time').textContent(),'4 s');
- await page.evaluate(()=>sample({phase:'wanted',serious:true,reason:'Körperverletzung',vehicle:true},3));
+ const wanted={phase:'wanted',stars:3,serious:true,reason:'Körperverletzung',vehicle:true};
+ await page.evaluate(row=>sample(row,3),wanted);
  assert.match(await panel.innerText(),/aussteigen/);
+ await checkStars(3);
+ for(const level of [4,5,4,3,2,1]){
+  await page.evaluate(({row,level})=>sample({...row,stars:level,searching:true,remaining:level*15},3.1),{row:wanted,level});
+  await checkStars(level);
+  assert.match(await panel.innerText(),/Polizei sucht dich/);
+  assert.equal(await page.locator('#police-time').textContent(),level*15+' s');
+  assert.ok(await page.evaluate(()=>keys.has('KeyW')&&triggerHeld));
+ }
+ await page.evaluate(row=>sample({...row,stars:1},3.2),wanted);
+ assert.match(await panel.innerText(),/Verfolgung aktiv/);
+ assert.equal(await page.locator('#police-time').textContent(),'');
+ await page.evaluate(()=>sample({phase:'released',stars:0,escaped:true},3.3));
+ await checkStars(0);
+ assert.match(await panel.innerText(),/Fahndung beendet/);
+ await page.evaluate(row=>{sample(null,3.4);sample(null,3.6);sample(row,3.5);},wanted);
+ assert.ok(await panel.isHidden(),'stale update revived pursuit');
  await page.evaluate(()=>sample({phase:'arrest',serious:true,reason:'Körperverletzung',remaining:11.2},4));
+ await checkStars(0);
  assert.equal(await page.locator('#police-time').textContent(),'12 s');
  assert.ok(await page.evaluate(()=>canPlay(true)&&!canPlay()&&!triggerHeld&&!keys.size&&!equipped&&!reloadId&&!player.vy&&!touchMove.some(Boolean)&&stickId===null));
  assert.ok(await page.locator('#touch').isHidden());
@@ -82,5 +109,5 @@ try{
  assert.ok(await panel.isHidden());
  await page.evaluate(()=>{$('phone').hidden=true;sample(null,6);});
  assert.ok(await panel.isHidden());assert.deepEqual(errors,[]);
- console.log('Police HUD, six viewport sizes, arrest controls, observation and release passed');
+ console.log('Police HUD, six viewport sizes, five levels, search, pursuit, arrest controls, observation and release passed');
 }finally{await browser.close();}

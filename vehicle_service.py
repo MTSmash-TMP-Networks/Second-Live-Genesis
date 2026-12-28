@@ -604,7 +604,7 @@ class TowService:
         if c.get('driverAway') and not station_car:
             # Reuse a nearby former driver if the bounded reserve is exhausted.
             # A distant pedestrian must never be silently deleted or teleported.
-            old=next((n for n in world.village.npcs if n.get('driverCar')==c['id'] and
+            old=next((n for n in world.village.npcs if n.get('driverCar')==c['id'] and not n.get('patrolUnit') and
                       n['hp']>0 and now>=n.get('vehicleDownUntil',0.) and
                       math.dist(n['position'],c['position'])<3.6),None)
             if old:

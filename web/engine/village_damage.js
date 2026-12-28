@@ -315,7 +315,9 @@ export class VillageNpcMotion {
   this.time=Number.isFinite(sharedTime)?clamp(sharedTime,samples[0].stamp,last.stamp):Math.min(last.stamp,Math.max(before,before+step*rate));
   while(samples.length>2&&samples[1].stamp<=this.time)samples.shift();
   let a=samples[0],b=a;
-  if(this.time>=last.stamp){a=last;b=last;}
+  // At the latest confirmed timestamp the last segment still describes
+  // this frame's stride. A subsequent stalled clock yields zero below.
+  if(this.time>=last.stamp){a=samples.at(-2)||last;b=last;}
   else if(this.time>a.stamp){for(let i=1;i<samples.length;i++){b=samples[i];if(b.stamp>=this.time)break;a=b;}}
   const span=b.stamp-a.stamp,t=span>1e-7?clamp((this.time-a.stamp)/span,0,1):0;
   const position=a.position.map((p,j)=>p+(b.position[j]-p)*t);

@@ -546,4 +546,56 @@ class PublicLifeTests(unittest.TestCase):
         self.assertTrue(row['publicBus'] and row['busAtStop'])
         self.assertEqual(row['busNextStop'],'Küstenweg')
 
+    def test_burst_turns_swimmer_around_and_staff_resume_work(self):
+        w,clock,viewer,guests,staff,step=self.beach_service(25.)
+        for _ in range(20*80):
+            step()
+            swimmer=next((n for n in guests if n.get('swimming') and n['publicSwim']['path']),None)
+            if swimmer:break
+        self.assertIsNotNone(swimmer)
+        viewer.update(weapon='mini-uzi',shield=0.)
+        fled=set()
+        for i in range(20*30):
+            if i<72 and i%4==0:
+                w.pulse('visitor',viewer,dict(weapon='mini-uzi',direction=[0.,1.,0.]),clock[0])
+                if i==0:reaction=staff['gunfire']
+                self.assertIs(staff['gunfire'],reaction)
+            x=swimmer['position'][0]
+            step()
+            if w.public_life.in_water(swimmer):
+                self.assertLessEqual(swimmer['position'][0],x)
+                self.assertFalse(swimmer['publicSwim']['path'])
+            for n in [*guests,staff]:
+                if n.get('activity')=='flee':
+                    self.assertFalse(w.public_life.in_water(n))
+                    fled.add(n['slot'])
+        self.assertEqual(fled,{n['slot'] for n in [*guests,staff]})
+        self.assertFalse(any(n.get('gunfire') for n in [*guests,staff]))
+        self.assertFalse(swimmer.get('publicSwim'))
+        self.assertEqual(staff['activity'],'barista')
+
+    def test_beach_guests_leave_loungers_and_interrupt_game_on_gunfire(self):
+        w,clock,viewer,guests,staff,step=self.beach_service(16.)
+        for _ in range(20*70):
+            step()
+            if any(n.get('volleyBall') for n in guests) and any(n.get('seat') for n in guests):break
+        else:self.fail('No game alongside a resting guest')
+        resting=[n for n in guests if n.get('seat')]
+        viewer.update(position=[127.,.5,43.],weapon='pistol',shield=0.)
+        w.pulse('visitor',viewer,dict(weapon='pistol',direction=[0.,1.,0.]),clock[0])
+        fled=set()
+        for _ in range(40):
+            step()
+            for n in guests:
+                if n['activity']=='flee' and n['moving']:
+                    self.assertFalse(n.get('seat'))
+                    self.assertFalse(w.terrain.water(n['position'][0],n['position'][2]))
+                    self.assertFalse(w.blocked(n['position']))
+                    fled.add(n['slot'])
+        self.assertFalse(w.public_life.match.players)
+        self.assertIsNone(w.public_life.bar.customer)
+        self.assertFalse(any(n.get('volleyBall') for n in guests))
+        self.assertTrue(all(n['slot'] in fled for n in resting))
+        self.assertEqual(len(fled),len(guests))
+
 if __name__=='__main__':unittest.main()

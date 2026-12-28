@@ -6,6 +6,7 @@ from game_accounts import DEFAULT_AVATAR
 from village import CENTER, NPC_SIDEWALKS
 from village_structure import prism_ray
 from free_combat import report_injury
+from gunfire_evasion import alert as alert_bystanders
 from free_traffic import local_point, vehicle_ray
 from vehicle_handling import reset_motion
 from village_maintenance import pedestrian_step
@@ -214,6 +215,7 @@ class VillageEvent:
         if now<n['next_action'] or now<n['stagger_until']:return
         n['next_action']=now+1.15
         n['shot_seq']+=1;n['shot']=shot
+        alert_bystanders(w,shot['origin'],'pistol',now,n)
         shot.update(target='avatar',hitZone='torso')
         point=[v+d*max(0.,shot['distance']-.22) for v,d in zip(shot['origin'],shot['direction'])]
         w.record_avatar_wound(target,point,shot['direction'],'torso',target['hit_seq']+1,'pistol')
@@ -351,7 +353,7 @@ class VillageEvent:
             if (math.hypot(p[0]-CENTER[0],p[2]-CENTER[1])>60. or now>=self.deadline) and not self.observed(p,65.):
                 self.finish(now)
             return
-        if n.get('vehicleEvadingAt')==now or n.get('fireEvadingAt')==now:return
+        if n.get('vehicleEvadingAt')==now or n.get('fireEvadingAt')==now or n.get('gunfire'):return
         n.update(velocity=[0.,0.,0.],moving=False,activity=None)
         if n['hp']<=0:
             self.release_reservation()

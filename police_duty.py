@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import math
 
-from police_transport import Transport, available_station
+from police_transport import Transport, available_station, stop_walking
 from town_growth import worker
 from village import ensure_driver_roam, face_pedestrian_goal
 from village_maintenance import pedestrian_step
@@ -11,6 +11,9 @@ from village_structure import prism_ray
 LIMIT = 50
 GRACE = 5
 CHECK_TIME = 4.
+SEVERITY = {'Gefährlicher Unfall': 2, 'Körperverletzung': 3, 'Tötungsdelikt': 4}
+LOSE_SIGHT = 2.
+SECONDS_PER_STAR = 15.
 
 
 @dataclass
@@ -29,6 +32,19 @@ class Case:
     next_exit: float = 0.
     contact: float = 0.
     transport: Transport = None
+    stars: int = 1
+    last_report: float = -math.inf
+    sight_test: float = 0.
+    seen_at: float = 0.
+    last_known: list = None
+    searching: bool = False
+    escaped: bool = False
+
+    def sighting(self, target, now):
+        self.last_known = target['position'][:]
+        self.seen_at = now
+        self.searching = False
+        self.expires = now + LOSE_SIGHT + self.stars * SECONDS_PER_STAR
 
 
 def distance(a,b):
@@ -42,6 +58,11 @@ def operational(c):
             c.get('sinkingAt') is None)
 
 
+def ready_on_foot(n,now,evading):
+    return (n['slot'] not in evading and n.get('vehicleDownAt') is None
+            and now>=n['stagger_until'])
+
+
 class PoliceDuty:
     def __init__(self,world):
         self.world=world
@@ -50,11 +71,26 @@ class PoliceDuty:
         self.next_radar=0.
         self.returning={}
         self.patrols=[c for c in world.traffic.cars.values() if c.get('patrol')]
+        # A patrol owns a single partner for its entire life. Only the on-foot
+        # representation belongs in village.npcs. Boarding never heals them.
+        self.officers={}
+        for car in self.patrols:
+            n=worker(0,car['position'],world.village.last_tick)
+            n.pop('builderRole')
+            n.update(slot=-710-int(car['id'].rsplit('-',1)[1]),police=True,
+                     patrolUnit=car['id'],nickname='Polizei',avatar=dict(car['avatar']))
+            self.officers[car['id']]=n
+            car['patrolPartnerSlot']=n['slot']
 
     def public(self,row,now):
         case=self.cases.get(id(row))
-        if not case or row['life']!=case.life:return None
+        if not case or row['life']!=case.life or row['hp']<=0:return None
         state=dict(phase=case.phase,reason=case.reason,serious=not case.speed,vehicle=bool(row.get('vehicle')))
+        active=case.phase in ('stop','checking','wanted')
+        state['stars']=case.stars if active else 0
+        if active and case.searching:
+            state.update(searching=True,remaining=max(0,math.ceil(case.expires-now)))
+        if case.escaped:state['escaped']=True
         if case.speed:state.update(speed=case.speed,limit=LIMIT)
         if case.transport:
             t=case.transport
@@ -73,15 +109,44 @@ class PoliceDuty:
         if player is None and actor is not w.village.event.actor:return
         if actor['hp']<=0 or not self.patrols:return
         case=self.cases.get(id(actor))
+        if case and (case.life!=actor['life'] or case.phase=='released' or now>=case.expires and case.phase!='arrest'):
+            self.finish(case,now)
+            case=None
         if case and case.phase=='arrest':return
+        severity=SEVERITY.get(reason,3)
         if case:
-            if case.reason!='Tötungsdelikt':case.reason=reason
+            # A blast can report several injuries together. Only separate
+            # incidents escalate beyond the most serious confirmed offence.
+            if SEVERITY.get(case.reason,1)<=severity:case.reason=reason
+            repeat=not case.speed and now-case.last_report>=3.
+            case.stars=min(5,max(severity,case.stars+int(repeat)))
             case.phase='wanted'
             case.speed=0
             case.expires=now+120
             case.contact=0.
         else:
-            self.cases[id(actor)]=Case(actor,actor['life'],reason,'wanted',now+120,player)
+            case=Case(actor,actor['life'],reason,'wanted',now+120,player,stars=severity)
+            self.cases[id(actor)]=case
+        case.last_report=now
+        if player is not None:case.sighting(actor,now)
+
+    def track(self,case,target,now):
+        # Limit visibility rays to two samples per second per pursuit.
+        # Only the dispatched crew can refresh its last confirmed position.
+        if now>=case.sight_test:
+            case.sight_test=now+.5
+            c=case.patrol
+            if c and operational(c):
+                for observer in (case.officer,c):
+                    if (observer and observer['hp']>0 and not observer.get('medicalState')
+                            and distance(observer,target)<=65. and self.visible(observer,target)):
+                        case.sighting(target,now)
+                        return
+        if now-case.seen_at>=LOSE_SIGHT:
+            case.searching=True
+            case.contact=0.
+            if case.phase=='checking':case.phase='stop'
+            case.stars=max(1,math.ceil((case.expires-now)/SECONDS_PER_STAR))
 
     def visible(self,a,b):
         # Query only the local spatial bins, and only for a speed candidate
@@ -99,8 +164,10 @@ class PoliceDuty:
         return not any(prism_ray(start,ray,s,length)<length-.1 for s in nearby)
 
     def available(self):
+        occupied={n['slot'] for n in self.world.village.npcs}
         return [c for c in self.patrols if operational(c) and not c.get('passPath') and c.get('passenger') is None
-                and not c.get('patrolTarget') and c['id'] not in self.returning]
+                and not c.get('patrolTarget') and c['id'] not in self.returning
+                and c['patrolPartnerSlot'] not in occupied]
 
     def radar(self,now):
         w=self.world
@@ -130,6 +197,7 @@ class PoliceDuty:
             if now-start<.6 or not self.visible(patrol,c):continue
             case=Case(actor,actor.get('life',0),'Geschwindigkeitsüberschreitung','stop',
                       now+55.,player,round(kmh))
+            if player is not None:case.sighting(c,now)
             self.cases[id(actor)]=case
             self.assign(case,patrol,c)
             free.remove(patrol)
@@ -138,7 +206,7 @@ class PoliceDuty:
     def assign(self,case,patrol,target):
         case.patrol=patrol
         patrol.update(patrolTarget=target['position'][:],patrolHalt=False,blueLight=True,siren=True,
-                      patrolPartner=dict(patrol['avatar']))
+                      patrolPartner=self.officers[patrol['id']]['avatar'])
 
     def stop_car(self,case,car):
         if case.stopped is not None and case.stopped is not car:
@@ -148,12 +216,17 @@ class PoliceDuty:
 
     def detach(self,case,now):
         self.stop_car(case,None)
+        case.contact=0.
         c=case.patrol
         if c is None:return
         c.pop('patrolPartner',None)
         if c.get('owner') is None:c.update(blueLight=False,siren=False)
         if case.officer:
+            c['patrolHalt']=True
+            stop_walking(case.officer)
+            case.officer.update(activity=None,dialogue=None)
             self.returning[c['id']]=(case.officer,c,now+18)
+            case.next_exit=now+1.
             case.officer=None
         else:
             c.pop('patrolTarget',None)
@@ -180,17 +253,37 @@ class PoliceDuty:
 
     def recall(self,now,dt,evading):
         for key,(n,c,end) in list(self.returning.items()):
-            if (operational(c) and n['hp']>0 and not n.get('medicalState') and now<end
-                    and distance(n,c)>2.8):
-                if n['slot'] not in evading:
-                    pedestrian_step(self.world,n,n['home'],dt,now,1.9,.2,avoid_npcs=True)
-                continue
-            if n in self.world.village.npcs:
-                if n['hp']>0 and not n.get('medicalState'):
-                    self.world.village.npcs.remove(n)
-                else:
+            patient=n['hp']<=0 or n.get('medicalState')
+            if patient or not operational(c):
+                # Leave the driver free to circulate during treatment, but
+                # keep the unit off dispatch until both people are back.
+                if patient and n.get('patrolOfficer'):
                     n.update(patrolOfficer=False,driverCar=key)
                     ensure_driver_roam(n,now)
+                c.pop('patrolHalt',None)
+                c.pop('patrolTarget',None)
+                if end is not None:self.returning[key]=(n,c,None)
+                continue
+            n.pop('driverCar',None)
+            n['patrolOfficer']=True
+            if not ready_on_foot(n,now,evading):continue
+            gap=distance(n,c)
+            if end is None or now>=end:
+                # After discharge the patrol may be far from its old exit.
+                # Pick the officer up instead of despawning them on a timer.
+                c.update(patrolTarget=n['position'][:],patrolHalt=gap<=7.)
+                if gap>7. or abs(c['speed'])>1.:continue
+                if gap>2.8:
+                    exit_point=self.world.traffic.safe_exit(self.world,c)
+                    if exit_point is None:continue
+                    n['home']=exit_point
+                self.returning[key]=(n,c,now+18)
+            if gap>2.8 or not self.visible(n,c):
+                pace=self.world.village.walking_pace(n) if n['injured_legs'] else 1.9
+                pedestrian_step(self.world,n,n['home'],dt,now,pace,.2,avoid_npcs=True)
+                continue
+            if abs(c['speed'])>1.:continue
+            self.world.village.npcs.remove(n)
             c.pop('patrolHalt',None)
             c.pop('patrolTarget',None)
             del self.returning[key]
@@ -251,13 +344,16 @@ class PoliceDuty:
                 if ((c and not operational(c)) or (n and (n['hp']<=0 or n.get('medicalState'))) or
                     (case.transport.stage in ('boarding','drive','arrival') and a.get('vehicle')!=c['id'])):
                     self.finish(case,now,True)
-                elif not n or n['slot'] not in evading or now>=case.expires:
+                elif not n or ready_on_foot(n,now,evading) or now>=case.expires:
                     case.transport.step(self,case,now,dt)
                 continue
             if now>=case.expires:
-                self.finish(case,now)
+                case.escaped=case.player is not None and case.phase!='released'
+                self.finish(case,now,case.escaped)
                 continue
             if case.phase=='released':continue
+            if case.player is not None:
+                self.track(case,w.traffic.get(a) or a,now)
             if a.get('parachute') or (case.player is not None and w.swimming(a)) or a.get('vehicleRole')=='pilot':
                 self.detach(case,now)
                 continue
@@ -276,8 +372,18 @@ class PoliceDuty:
             if c is None:
                 free=self.available()
                 if not free:continue
+                if case.searching:target={'position':case.last_known}
                 c=min(free,key=lambda p:distance(p,target))
                 self.assign(case,c,target)
+            if case.searching:
+                # Do not let a patrol home in on a hidden player. Recall an
+                # officer on foot before sending the car to the last sighting.
+                if case.officer:
+                    self.detach(case,now)
+                else:
+                    self.stop_car(case,None)
+                    c.update(patrolTarget=case.last_known,patrolHalt=False,blueLight=True,siren=False)
+                continue
             if car and car.get('npc') and (case.player is None or car.get('passenger')==case.player):
                 self.stop_car(case,car)
             elif case.stopped is not None:self.stop_car(case,None)
@@ -297,32 +403,37 @@ class PoliceDuty:
                      siren=not stationary or gap>16)
             if case.speed:continue
             if case.officer is None:
-                if not stationary or abs(c['speed'])>1. or gap>16 or now<case.next_exit:continue
+                # A momentary braking dip should not send the partner out
+                # and back in again on each stop-and-go traffic tick.
+                if not stationary:
+                    case.next_exit=now+.65
+                    continue
+                if abs(c['speed'])>1. or gap>16 or now<case.next_exit:continue
                 case.next_exit=now+1.
                 p=w.traffic.safe_exit(w,c)
                 if p is None:continue
-                n=worker(0,p,now)
-                n.pop('builderRole')
-                # A previous partner can still be in treatment or walking home.
-                # Keep their network identity, including during a later dispatch.
-                slot=-710-int(c['id'].rsplit('-',1)[1])
-                occupied={other['slot'] for other in w.village.npcs}
-                if slot in occupied:
-                    slot=-1000
-                    while slot in occupied:slot-=1
-                n.update(slot=slot,police=True,patrolOfficer=True,
-                         nickname='Polizei',avatar=c.pop('patrolPartner'),dialogue='Polizei! Stehen bleiben!')
+                n=self.officers[c['id']]
+                if (n['hp']<=0 or n.get('medicalState') or
+                        any(other['slot']==n['slot'] for other in w.village.npcs)):continue
+                c.pop('patrolPartner',None)
+                c['patrolHalt']=True
+                w.reset_resident_motion(n)
+                n.update(position=p,home=p[:],navSafe=p[:],patrolOfficer=True,
+                         yaw=c['yaw'],activity=None,dialogue='Polizei! Stehen bleiben!')
                 w.village.npcs.append(n)
                 case.officer=n
             officer=case.officer
             if gap>22 or not stationary:
                 self.detach(case,now)
                 continue
-            if officer['slot'] in evading or now<officer['stagger_until']:continue
+            if not ready_on_foot(officer,now,evading):
+                case.contact=0.
+                continue
             reach=3.1 if car else 1.65
             if distance(officer,target)>reach or not self.visible(officer,target):
                 case.contact=0.
-                pedestrian_step(w,officer,target['position'],dt,now,2.4,reach-.25,avoid_npcs=True)
+                pace=w.village.walking_pace(officer,True) if officer['injured_legs'] else 2.4
+                pedestrian_step(w,officer,target['position'],dt,now,pace,reach-.25,avoid_npcs=True)
                 continue
             face_pedestrian_goal(officer,target['position'][0]-officer['position'][0],
                                  target['position'][2]-officer['position'][2],dt)

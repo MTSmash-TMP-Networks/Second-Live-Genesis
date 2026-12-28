@@ -9,17 +9,19 @@ export class NpcGaitRuntime{
   });
   const clips=plan.clips.map(c=>THREE.AnimationClip.parse(c)),mixer=new THREE.AnimationMixer(model);
   const actions={idle:mixer.clipAction(clips[0]).play(),walk:mixer.clipAction(clips[1]).play()};
+  if(clips[2])actions.run=mixer.clipAction(clips[2]).play();
   const rig={mixer,actions,time:0,walkWeight:0,walkRate:1};
   this.templates.set(key,{nodes,channels:plan.channels,rig,proxy:plan.poseRig?createNpcPoseProxy(plan.poseRig):null,walkDuration:clips[1].duration,values:plan.channels.reduce((n,c)=>n+c.size,0)});
  }
  sample(job){
   const t=this.templates.get(job.key);if(!t)throw Error('Missing NPC gait template');
   const r=t.rig;
-  // Stateless clocks allow the same original clip pair to serve all
+  // Stateless clocks allow the same original clips to serve all
   // residents of a model without sharing their mutable bone poses.
   r.actions.idle.reset().play();r.actions.walk.reset().play();
+  r.actions.run?.reset().play();
   applyGaitClock(r,job.state);
-  advanceVillageGait(r,job.dt,job.moving,job.playback);
+  advanceVillageGait(r,job.dt,job.moving,job.playback,job.sprintSpeed);
   const pose=new Float32Array(t.values);let offset=0;
   for(let i=0;i<t.channels.length;i++){const c=t.channels[i];t.nodes[i][c.property].toArray(pose,offset);offset+=c.size;}
   const state=gaitClock(r);

@@ -16,6 +16,10 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Fahndung** – Die Sterne zeigen deine aktuelle Fahndungsstufe. Eine Geschwindigkeitskontrolle beginnt mit einem Stern, ein gefährlicher Unfall mit zwei, Körperverletzung mit drei und ein Tötungsdelikt mit vier. Wiederholte Taten erhöhen die Stufe auf bis zu fünf Sterne. Jede Streife hat eine feste Besatzung.
+- **Sichtkontakt** – Solange „Verfolgung aktiv“ angezeigt wird, verfolgt dich die Streife. Nach zwei Sekunden ohne Sichtkontakt sucht sie am letzten bekannten Ort. Bleib außer Sicht, dann erlischt alle 15 Sekunden ein Stern. Der Countdown zeigt die verbleibende Zeit bis zur Entwarnung. Entdeckt dich die Streife erneut, setzt sie die Verfolgung fort.
+- **Schüsse** – Unbeteiligte in der Nähe laufen weg, auch wenn ein Schuss ins Leere geht. Wer am Strand im Wasser ist, kehrt ans Ufer zurück.
+
 - Nach einer Festnahme begleitet dich ein Polizist zum Streifenwagen. Du steigst hinten ein, fährst zur Wache und gehst unter Begleitung in eine freie Zelle. Auch der bewaffnete Angreifer im Dorf kann so zur Wache gebracht werden. Eine normale Geschwindigkeitskontrolle bleibt eine Verwarnung.
 - Die Wache hat zwei Zellen mit Pritsche, Waschbecken, Toilette und verschiebbarem Gitter. Sobald die Tür verriegelt ist, beginnt der zwölfsekündige Gewahrsam. Danach öffnet sich die Tür und du kannst selbst hinausgehen. Bei einem zerstörten Streifenwagen, einer brennenden Wache oder dauerhaft versperrtem Weg endet der Einsatz vorzeitig.
 - Im Fluss, im Meer und in den beiden Teichen wechselst du mit zunehmender Wassertiefe vom Waten zum Schwimmen. Steuere mit **WASD** oder dem Touch-Stick. Mit **Umschalt** oder Sprint schwimmst du schneller. Ohne Eingabe hältst du dich an der Oberfläche. Die Hände sind beim Schwimmen für die Schwimmzüge frei.

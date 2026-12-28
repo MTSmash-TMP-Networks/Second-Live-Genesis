@@ -1852,12 +1852,12 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
 // Only a transition cancels controls. Countdown changes never restart input.
 function syncPoliceCase(s,result){
  const next=result.policeCase,previous=s.policeCase;
- if(!next&&!previous)return;
  const stamp=result.positionSyncTime;
  if(Number.isFinite(stamp)){
   if(stamp<(s.policeStamp??-Infinity))return;
   s.policeStamp=stamp;
  }
+ if(!next&&!previous)return;
  s.policeCase=next;
  if((next?.phase==='arrest')!==(previous?.phase==='arrest')){
   clearControls();stickId=null;s.walkTrail=null;s.controlKey=null;
@@ -1868,14 +1868,21 @@ function syncPoliceCase(s,result){
   }
  }
  const panel=$('police-case');
- if(!next){panel.hidden=true;return;}
- const {phase,reason,limit,speed,remaining,vehicle,stage,cell}=next;
+ const stars=$('police-stars');
+ if(!next){panel.hidden=true;if(stars)stars.hidden=true;return;}
+ const {phase,reason,limit,speed,remaining,vehicle,stage,cell,searching,escaped}=next;
  if(!previous||phase!==previous.phase||stage!==previous.stage||cell!==previous.cell||vehicle!==previous.vehicle||reason!==previous.reason||
-    limit!==previous.limit||speed!==previous.speed){
-  const text={
+    limit!==previous.limit||speed!==previous.speed||next.stars!==previous.stars||searching!==previous.searching||escaped!==previous.escaped){
+  const level=phase==='arrest'||phase==='released'?0:Math.min(5,Math.max(1,next.stars|0));
+  if(stars){
+   stars.hidden=!level;
+   stars.dataset.level=String(level);
+   stars.ariaLabel='Fahndungsstufe '+level+' von 5';
+  }
+  const text=searching?['Polizei sucht dich','Bleib außer Sicht, bis die Fahndung endet.']:{
    stop:['Verkehrskontrolle','Abbremsen und anhalten.'],
    checking:['Kontrolle läuft',vehicle?'Fahrzeug stehen lassen.':'Bitte stehen bleiben.'],
-   wanted:['Fahndung',vehicle?'Anhalten, aussteigen und bei der Polizei stehen bleiben.':'Bleib bei der Polizei stehen, um dich zu ergeben.'],
+   wanted:['Verfolgung aktiv',vehicle?'Anhalten, aussteigen und stehen bleiben.':'Bleib bei der Polizei stehen, um dich zu ergeben.'],
    arrest:({
     escort:['Festgenommen','Du wirst zum Streifenwagen begleitet.'],
     boarding:['Einsteigen','Du nimmst auf der Rückbank Platz.'],
@@ -1885,10 +1892,11 @@ function syncPoliceCase(s,result){
     booking:['Aufnahme','Du wirst in die Zelle begleitet.'],
     cell:['Zelle '+cell,'Die Tür öffnet sich nach Ablauf der Haftzeit.']
    })[stage]||['Festgenommen','Warte auf deine Freilassung.'],
-   released:['Freigegeben',vehicle?'Du kannst weiterfahren.':'Du kannst weitergehen.']
+   released:escaped?['Fahndung beendet','Du wirst nicht mehr verfolgt.']:['Freigegeben',vehicle?'Du kannst weiterfahren.':'Du kannst weitergehen.']
   }[phase];
   if(!text){panel.hidden=true;return;}
   panel.dataset.phase=phase;
+  panel.dataset.search=searching?'yes':'no';
   $('police-title').textContent=text[0];
   $('police-action').textContent=text[1];
   $('police-reason').textContent=phase==='released'?'':reason||'';
@@ -1896,7 +1904,7 @@ function syncPoliceCase(s,result){
    ?speed+' statt '+limit+' km/h':'';
   panel.hidden=false;
  }
- const clock=$('police-time'),value=remaining>0&&(phase==='checking'||phase==='arrest')?Math.ceil(remaining)+' s':'';
+ const clock=$('police-time'),value=remaining>0&&(searching||phase==='checking'||phase==='arrest')?Math.ceil(remaining)+' s':'';
  if(clock.textContent!==value)clock.textContent=value;
 }
 // All three paths (snapshot, walk and attack) install the same authoritative

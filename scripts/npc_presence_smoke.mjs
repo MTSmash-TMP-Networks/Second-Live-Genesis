@@ -5,6 +5,10 @@ import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,animateCharacter,dis
 import {prepareRealistic,selectVillageNpcOverride} from '../web/engine/realistic_character.js';
 import {syncBeachDrink,applySwimPose,roomRig,applyRoomAvatarPose,resetRoomAvatarPose,applyVillageActivity} from '../web/engine/avatar_room_pose.js';
 import {FreeWorldView,selectDetailedActors} from '../web/engine/free_world.js';
+import {serializeNpcGaitPlan} from '../web/engine/npc_gait_client.js';
+import {gaitClock} from '../web/engine/npc_gait_math.js';
+import {NpcGaitRuntime} from '../web/engine/npc_gait_worker.js';
+import {VillageNpcMotion} from '../web/engine/village_damage.js';
 
 const dir=process.argv[2];if(!dir)throw Error('Missing staged avatar directory');
 const manifest=JSON.parse(readFileSync(dir+'/npc-overrides.json'));
@@ -91,8 +95,9 @@ for(const [name,act] of Object.entries(r.actions)){
   r.mixer.stopAllAction();act.reset().setEffectiveWeight(1).setEffectiveTimeScale(1).play();r.mixer.setTime(act.getClip().duration*phase);
   const b=bounds(),s=b.getSize(p);
   assert.ok(s.y>1.55&&s.y<1.90,name+' height '+s.y);
-  assert.ok(b.min.y>-.11&&b.min.y<.14,name+' floor '+b.min.y);
-  assert.ok(s.x<.9&&s.z<.85,name+' deformation '+s.toArray());
+  // The airborne phase of a running stride is longer and clears the floor.
+  assert.ok(b.min.y>-.11&&b.min.y<(name==='run'?.18:.14),name+' floor '+b.min.y);
+  assert.ok(s.x<.9&&s.z<(name==='run'?1.12:.85),name+' deformation '+s.toArray());
  }
 }
 // Verify actual deformed shoe vertices, not only ankle bone angles.
@@ -154,6 +159,39 @@ for(let i=0;i<180;i++){
  assert.ok(bottom>-.035&&bottom<.055,'idle/walk transition loses floor '+bottom);
 }
 console.log('Start and stop transition:',{transitionLow,transitionHigh});
+// Run a real skinned NPC through a shot reaction and back to idle. The
+// transform-only worker must match the synchronous mixer on every frame.
+const runtime=new NpcGaitRuntime();
+runtime.register('resident',serializeNpcGaitPlan(r.gaitPlan));
+for(const lag of [0,.07]){
+ const motion=new VillageNpcMotion();
+ for(let i=0;i<30;i++){
+  const t=i*.05;
+  motion.push({motionTime:t,position:[4*t,0,0],yaw:0,velocity:[4,0,0],moving:true},t*1000);
+  const pose=motion.frame(t*1000,.05,t-lag);
+  if(i>=2)assert.ok(pose.moving,'no sliding at the last confirmed sample');
+ }
+ for(let i=0;i<10;i++)motion.frame(1500+i*50,.05,1.45);
+ assert.ok(!motion.walking,'no running in place if updates stop');
+}
+let clearance=0,stride=0;
+for(let i=0;i<78;i++){
+ const moving=i<42,sprintSpeed=moving?3.9:0;
+ second.userData.villageSprintSpeed=sprintSpeed;
+ const sample=runtime.sample({key:'resident',state:gaitClock(r),dt:1/30,moving,playback:1.2,sprintSpeed});
+ animateCharacter(second,1/30,moving,moving?'sprint':'walk');
+ const direct=r.gaitPlan.channels.flatMap(c=>c.node[c.property].toArray());
+ assert.ok(direct.every((v,n)=>Math.abs(v-sample.pose[n])<2e-5),'worker sprint frame '+i);
+ if(i>10&&moving){
+  const [left,right]=soleBounds();
+  clearance=Math.max(clearance,Math.min(left.y,right.y));
+  stride=Math.max(stride,Math.abs(left.z-right.z));
+  assert.ok(r.actions.run.getEffectiveWeight()>.99&&r.actions.walk.getEffectiveWeight()<.01);
+ }
+}
+assert.ok(clearance>.065&&stride>.55,'sprint lifts both feet and extends legs');
+assert.equal(r.actions.run.getEffectiveWeight(),0);
+assert.equal(r.actions.idle.getEffectiveWeight(),1);
 r.mixer.stopAllAction();r.actions.idle.reset().play();r.mixer.update(0);
 applyRoomAvatarPose(second,{kind:'sit',hip:.48,driving:false});assert.ok(bounds().getSize(p).length()<2.4);resetRoomAvatarPose(second);
 // Greeting and rest overlays must leave the underlying idle clip intact.
@@ -183,4 +221,4 @@ const far=Array.from({length:41},(_,i)=>({detail:true,g:{userData:{realisticStat
 const close={detail:false,target:{slot:-108,position:[0,0,1]}};
 assert.ok(selectDetailedActors([...far,close],{x:0,z:0},{npcRadius:90,npcHighRadius:19,npcHighCount:2}).includes(close),'distant retained avatars must not starve nearby ones');
 for(const root of [first,second,normal,player])disposeCharacter(root);
-console.log('NPC distance/loading/failure/retry, original model, skin, two clips, seat and bounded avatar budget passed');
+console.log('NPC distance/loading/failure/retry, original model, skin, walk, worker sprint, seat and bounded avatar budget passed');

@@ -44,8 +44,8 @@ class BeachMatch:
         if any(other is n for other in self.players):
             self.finish(now)
         elif n.get('volley'):
-            # Replan the way back from the end of an evasive movement.
-            self.depart(n, now)
+            # A sprint can last many ticks. Fit the detour once at its end.
+            n['volley']['replan'] = True
 
     def begin(self, guests, now):
         self.after = now+3.
@@ -131,6 +131,8 @@ class BeachMatch:
     def step(self, n, now, dt):
         w = self.public.world
         v = n['volley']
+        if v.pop('replan', False):
+            self.depart(n, now)
         path = v['path']
         while path and math.dist(n['position'], path[0]) < .05:
             path.pop(0)

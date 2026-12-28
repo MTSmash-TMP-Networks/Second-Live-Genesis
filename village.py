@@ -8,6 +8,7 @@ from collections import deque
 from functools import cache
 from village_structure import VillageStructure, prism_ray, prism_overlap, walker_overlap, native_support, construction_support, DOOR_INDEX, BUILDING_LAYOUT
 from village_maintenance import pedestrian_step, recover_pedestrian, fire_step
+from gunfire_evasion import alert as alert_bystanders, gunfire_step
 from free_combat import MELEE, melee_pose, apply_impact, hit_fields, hurt_player, active_fires, near_fire
 
 TREE_REGROW_SECONDS=24*60*60
@@ -733,7 +734,7 @@ class Village:
     def social_step(self,now,players,solid_rows):
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
-        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice','publicSwim','publicDrink','volley'))
+        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','patrolOfficer','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice','publicSwim','publicDrink','volley','gunfire'))
                    and (not getattr(self,'life',None) or self.life.can_social(n))
                    and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('fireEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
@@ -1029,7 +1030,7 @@ class Village:
         # A burn must not arm a bystander or interrupt escape with a stagger.
         if weapon=='fire' or wet:return False
         # Civilian employees stay unarmed and do not become training opponents.
-        if npc.get('builderRole') or npc.get('staffRole') or npc.get('hospitalRole') or npc.get('driverCar') or npc.get('eventRole') or npc.get('maintenanceRole') or zone=='vehicle':return False
+        if npc.get('builderRole') or npc.get('staffRole') or npc.get('hospitalRole') or npc.get('driverCar') or npc.get('patrolOfficer') or npc.get('eventRole') or npc.get('maintenanceRole') or zone=='vehicle':return False
         if npc['target']!=player:npc['next_action']=now+1.0
         # An unarmed exchange should not conjure a firearm. Civilians above
         # stay out of combat, others disengage after a short chase.
@@ -1086,21 +1087,33 @@ class Village:
             for n in self.npcs:
                 # The swim route owns both the shallows and deep water.
                 # Land avoidance and recovery must never select the seabed.
-                if public and public.in_water(n):continue
-                if n.get('seat'):
-                    if not self.leave_unsafe_seat(world,n,now,corridors,fires):continue
+                if public and public.in_water(n):
+                    # The existing swim route owns the entire return to shore.
+                    if n.get('gunfire'):
+                        n['publicSwim']['path'].clear()
+                        if now>=n['gunfire']['until']:n.pop('gunfire')
+                    continue
+                if n.get('seat') and self.leave_unsafe_seat(world,n,now,corridors,fires):
                     evading.add(n['slot'])
-                if (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
+                if n.get('seat'):
+                    if not n.get('gunfire'):continue
+                    if not gunfire_step(world,n,now,dt):continue
+                    evading.add(n['slot'])
+                elif (corridors or n.get('vehicleEvadeGoal') is not None) and world.traffic.pedestrian_evade(world,n,now,dt,corridors):
                     evading.add(n['slot'])
                 elif fires and fire_step(world,n,now,dt) is not None:
                     evading.add(n['slot'])
+                elif n.get('gunfire') and gunfire_step(world,n,now,dt):
+                    evading.add(n['slot'])
                 if n['slot'] in evading:
+                    fleeing=n.get('activity')=='flee'
                     if public and n.get('publicSwim'):public.stop_swim(n)
                     if public and n.get('volley'):public.match.interrupt(n,now)
                     if public and n.get('publicDrink'):public.bar.cancel(n,now)
                     resident=self.residents.get(n['slot'])
                     if resident and resident.state:resident.interrupt(n,now)
                     if life:life.pause(n,now)
+                    if fleeing:n['activity']='flee'
         # Audit all live pedestrians, even stationary staff, patients and
         # encounter NPCs whose behaviour bypasses the normal patrol step.
         # Stagger the check across fixed ticks to bound server load.
@@ -1326,6 +1339,7 @@ class Village:
             else:
                 npc['shot_seq']+=1;npc['shot']={'origin':origin,'direction':direction,'distance':distance,
                                                 'impact':True,'target':'avatar','hitZone':'torso'}
+                if world is not None:alert_bystanders(world,origin,'pistol',now,npc)
             # Use the same bounded cosmetic hit records as PvP. The NPC
             # already aims at the torso; place the mark on the hit volume.
             contact=ray_box(origin,direction,*body_box(target['position']),distance)

@@ -226,9 +226,13 @@ def main():
                             if command.get('begin'):
                                 law.forget(row,fire_now)
                                 patrol=law.available()[0]
-                                patrol.update(position=[x+24.,.085,z],speed=0.,yaw=1.5708)
-                                row.update(position=[x+25.35,0.,z+2.4],move_at=fire_now)
+                                # The repair truck can still be on the central approach
+                                # after the crater test. Start off its route, with a
+                                # full drive across the forecourt to the drop-off.
+                                patrol.update(position=[x+24.,.085,z+8.],speed=0.,yaw=1.5708)
+                                row.update(position=[x+25.35,0.,z+10.4],move_at=fire_now)
                                 world.players[walk_peer].update(position=[x+15.,.06,z-2.],move_at=fire_now)
+                                assert not world.traffic.occupied(world,patrol,patrol['position'],patrol['yaw'],world.collision_solids())
                                 law.report(row,'Körperverletzung',fire_now)
                                 law.assign(law.cases[id(row)],patrol,row)
                             # Let slower hosts advance this scenario in short

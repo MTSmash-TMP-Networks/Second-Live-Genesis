@@ -10,6 +10,7 @@ from world_capture import CaptureError
 from room_models import image_size, MAX_FILE, validate_glb
 from village import Village, ROADS
 from village_event import VillageEvent
+from gunfire_evasion import alert as alert_bystanders
 from house_routines import residents, WorldLife
 from village_structure import door_part, prism_overlap, prism_ray, walker_overlap
 from free_terrain import load_terrain,H as TERRAIN_HALF,STEP as TERRAIN_STEP,N as TERRAIN_N
@@ -2454,6 +2455,10 @@ class FreeWorld:
         # Total hit cost includes raycasts, damage logic and durable HP writes.
         started=time.perf_counter()
         notice,shot=self._pulse_target(player,row,data,now)
+        # Broadcast one sound per accepted trigger, including missed shots,
+        # never once per pellet, damage event or network acknowledgement.
+        if data['weapon'] not in combat.MELEE:
+            alert_bystanders(self,shot['origin'],data['weapon'],now,row)
         shot['serverMs']=round((time.perf_counter()-started)*1000,2)
         return notice,shot
 

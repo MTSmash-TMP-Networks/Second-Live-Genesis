@@ -5,7 +5,7 @@ import {parseAvatar,releaseAvatarImages} from './avatar_images.js';
 import {prepareImportedWorldModel} from './model_texture_loader.js';
 import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
-import {advanceVillageGait} from './npc_gait_math.js';
+import {advanceVillageGait,npcStride} from './npc_gait_math.js';
 import {buildNpcGaitPlan} from './npc_gait_client.js';
 export {advanceVillageGait} from './npc_gait_math.js';
 
@@ -255,10 +255,10 @@ export function stabilizePatrolClip(source,model){
  return clip;
 }
 
-// Bake one in-place running stride from the player's own idle skeleton.
+// Bake one in-place running stride from the avatar's own idle skeleton.
 // Coordinates are measured after the avatar's facing correction, before
 // world placement. No IK, geometry scans or extra mixer run during play.
-export function buildSprintClip(model){
+export function buildSprintClip(model,stride=3.3){
  const bones={};
  model.updateWorldMatrix(true,true);
  model.traverse(b=>{if(b.isBone)bones[b.name.replace(/^mixamorig:?/i,'')]=b;});
@@ -309,7 +309,7 @@ export function buildSprintClip(model){
   const h=pos(thigh).y-pos(foot).y,side=Math.sign(pos(thigh).x-pos(hip).x)||1;
   const high=[],low=[],ankle=[],elbow=[],hand=[];
   for(let i=0;i<frames;i++){
-   const j=(i+10*index)%frames,z=travel[j],y=h+bob[j%10]-lift[j];
+   const j=(i+10*index)%frames,z=travel[j]*stride/3.3,y=h+bob[j%10]-lift[j];
    const reach=Math.min(a+b-.002,Math.hypot(y,z)),angle=Math.atan2(-z,y);
    const upper=angle+Math.acos(THREE.MathUtils.clamp((a*a+reach*reach-b*b)/(2*a*reach),-1,1));
    const lower=angle-Math.acos(THREE.MathUtils.clamp((b*b+reach*reach-a*a)/(2*b*reach),-1,1));
@@ -368,7 +368,6 @@ export function prepareRealistic(root,a,options,studio=false){
    // All world-driven avatars (including players) use in-place gait.
    // Strip horizontal root motion while preserving vertical gait and bones.
    idle=stabilizePatrolClip(idle,model);walk=stabilizePatrolClip(walk,model);
-   const gaitPlan=u.villageNpc&&typeof Worker!=='undefined'&&typeof window!=='undefined'?buildNpcGaitPlan(model,idle,walk):null;
    const mixer=new THREE.AnimationMixer(model),actions={idle:mixer.clipAction(idle),walk:mixer.clipAction(walk)};
    for(const id of ['run','crouch','crouchwalk']){let clip=findClip(animations,id);if(clip){clip=stabilizePatrolClip(clip,model);actions[id]=mixer.clipAction(clip);}}
    if(u.hotelNpc){
@@ -383,7 +382,6 @@ export function prepareRealistic(root,a,options,studio=false){
     }
    }
    actions.idle.play();mixer.update(0);model.updateMatrixWorld(true);
-   if(u.villageNpc)actions.walk.setEffectiveWeight(0).setEffectiveTimeScale(0).play();
    // All shipped garments use the same body. Fit uniformly rather than distorting proportions.
    let bounds=u.villageNpc?villageBounds.get(look.model.file):null;
    if(!bounds){
@@ -399,9 +397,22 @@ export function prepareRealistic(root,a,options,studio=false){
    const center=bounds.getCenter(new THREE.Vector3());
    const offset=new THREE.Group();offset.position.set(-center.x,-bounds.min.y,-center.z);offset.add(model);
    const pivot=new THREE.Group();pivot.rotation.y=Math.PI;pivot.add(offset);
-   if(!studio&&!u.hotelNpc&&!u.villageNpc&&!actions.run){
-    const run=buildSprintClip(model);
+   if(!studio&&!u.hotelNpc&&!actions.run){
+    // Bake once per resident GLB, never on a gunshot or during animation.
+    if(template&&template.sprint===undefined)template.sprint=buildSprintClip(model,npcStride);
+    const run=template?template.sprint:buildSprintClip(model);
     if(run)actions.run=mixer.clipAction(run);
+   }
+   let gaitPlan=null;
+   if(u.villageNpc){
+    if(typeof Worker!=='undefined'&&typeof window!=='undefined'){
+     // Return from the idle measurement to the actual bind transforms.
+     mixer.stopAllAction();
+     gaitPlan=buildNpcGaitPlan(model,idle,walk,actions.run?.getClip());
+     actions.idle.play();mixer.update(0);
+    }
+    actions.walk.setEffectiveWeight(0).setEffectiveTimeScale(0).play();
+    actions.run?.setEffectiveWeight(0).setEffectiveTimeScale(0).play();
    }
    const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template,gaitPlan};
    // Fit the clone only after caching the original identity's neutral bounds.
@@ -457,7 +468,7 @@ export function animateRealistic(root,dt,moving,stance){
  const crouch=stance==='crouch',sprint=stance==='sprint'&&moving;
  const delta=Math.max(0,Math.min(dt,.1));
  if(u.villageNpc){
-  advanceVillageGait(r,dt,moving,u.villagePlayback||1);
+  advanceVillageGait(r,dt,moving,u.villagePlayback||1,sprint?u.villageSprintSpeed||4:0);
   if(u.nameTag)u.nameTag.position.y=r.height+.17;
   return true;
  }

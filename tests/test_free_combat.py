@@ -145,13 +145,24 @@ class FreeCombatTests(unittest.TestCase):
         free_combat.settle_blasts(self.world,self.now+shot['flight']-.001)
         self.assertEqual(wall['hp'],100)
         self.now+=shot['flight']+.001
-        self.world.tick_village(self.now)
+        # Cover blocks the physical impulse. Sample before the pedestrian
+        # step so voluntary flight from the sound is tested separately.
+        village=self.world.village
+        step=village.tick
+        def after_impact(*args,**kwargs):
+            self.assertEqual(self.world.pending_blasts,{})
+            self.assertEqual(self.npc['position'],[5.,0.,0.])
+            self.assertEqual(self.npc['hp'],100)
+            return step(*args,**kwargs)
+        with patch.object(village,'tick',side_effect=after_impact):
+            self.world.tick_village(self.now)
         self.assertEqual(self.world.pending_blasts,{})
         self.assertLess(self.extra['hp'],100)
         self.assertEqual(self.extra['wounds'][-1]['kind'],'blast')
         self.assertEqual(self.other['hp'],100)
         self.assertEqual(self.npc['hp'],100)
-        self.assertEqual(self.npc['position'],[5.,0.,0.])
+        self.assertEqual(self.npc['activity'],'flee')
+        self.assertGreater(self.npc['position'][0],5.)
         self.assertEqual(self.other['position'],[3.5,0.,-1.4])
         self.assertGreater(self.extra['position'][2],1.4)
         self.assertLess(self.actor['position'][0],0.)
@@ -345,3 +356,61 @@ class FreeCombatTests(unittest.TestCase):
                 t=ray_box(origin,direction,*service.bounds(),limit)
                 if t<expected[0]:expected=(t,'vehicle',service,None)
             self.assertEqual(damage.hit_test(origin,direction,limit,ray_box),expected)
+
+    def test_melee_and_rejected_shots_do_not_alarm_bystanders(self):
+        n=self.npc
+        n['position']=[4.,0.,0.]
+        self.fire('punch',(0.,1.,0.))
+        self.assertNotIn('gunfire',n)
+        self.now+=1.
+        with self.assertRaises(CaptureError):self.fire('pistol',(0.,0.,0.))
+        self.assertNotIn('gunfire',n)
+
+    def test_missed_shot_scatters_nearby_bystanders_but_not_distant_walkers(self):
+        w=self.world
+        n=self.npc
+        w.village.npcs.append(self.extra)
+        n.update(position=[4.,0.,0.],home=[4.,0.,0.],socialPartner=-99,socialUntil=self.now+30.)
+        self.extra.update(position=[38.,0.,66.],home=[38.,0.,66.])
+        self.fire('pistol',(0.,1.,0.))
+        self.assertNotIn('gunfire',self.extra)
+        self.assertIsNone(self.world.law.public(self.actor,self.now))
+        sprinting=False
+        for _ in range(35):
+            previous=n['position'][:]
+            self.now+=.05
+            w.tick_village(self.now)
+            self.assertLess(math.dist(previous,n['position']),.3)
+            self.assertFalse(w.blocked(n['position']))
+            if n['activity']=='flee':
+                self.assertIsNone(n.get('socialPartner'))
+                if n['moving'] and math.hypot(n['velocity'][0],n['velocity'][2])>2.5:
+                    sprinting=True
+                    row=next(r for r in w.village.snapshot() if r['slot']==n['slot'])
+                    self.assertEqual(row['stance'],'sprint')
+                    self.assertEqual(row['activity'],'flee')
+        self.assertTrue(sprinting)
+        self.assertGreater(math.dist(n['position'],self.actor['position']),6.)
+        for _ in range(95):
+            self.now+=.05
+            w.tick_village(self.now)
+        self.assertNotIn('gunfire',n)
+        self.assertNotEqual(n['activity'],'flee')
+        self.assertEqual(n['stance'],'walk')
+
+    def test_visitor_shot_sends_onlooker_running(self):
+        w=self.world
+        self.extra.update(position=[0.,0.,4.],home=[0.,0.,4.])
+        w.village.npcs.append(self.extra)
+        event=w.village.event
+        self.npc['position']=[4.,0.,0.]
+        self.assertTrue(event.start([1.25,0.,0.],self.now))
+        event.attack(self.now,.05)
+        self.assertEqual(event.actor['shot_seq'],1)
+        self.assertFalse(event.actor.get('gunfire'))
+        self.assertTrue(self.extra.get('gunfire'))
+        for _ in range(18):
+            self.now+=.05
+            w.tick_village(self.now)
+        self.assertEqual(self.extra['activity'],'flee')
+        self.assertGreater(self.extra['position'][2],4.)
