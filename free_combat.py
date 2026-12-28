@@ -389,7 +389,7 @@ def launch(world, player, row, shot, contact, now):
     # Only a single pending entry per player is possible before reloading.
     # Retain neither live actors nor mutable scene objects during flight.
     surface = None
-    if contact.kind in ('scenery', 'construction', 'street', 'block', 'service', 'partition', 'station', 'hospitalShell'):
+    if contact.kind in ('scenery', 'construction', 'street', 'prop', 'block', 'service', 'partition', 'station', 'hospitalShell'):
         surface = (contact.kind, contact.entity['id'])
     world.pending_blasts[player] = (now+flight, row['lease'], row['life'], tuple(point),
                                     tuple(shot['origin']), tuple(shot['direction']), surface, contact.kind)
@@ -597,6 +597,11 @@ def _blast_contacts(world, static, source, surface, exposed):
     """Resolve cover against the intact scene before removing any pieces."""
     from free_world import distance_to_box
     candidates = []
+    # A hangar or pizzeria has multiple physical meshes but one structure.
+    # Avoid counting the direct hit again through its adjacent colliders.
+    direct_group = world.world_damage.owners.get(surface[1]) if surface else None
+    if surface and surface[0]=='construction':
+        direct_group=world.world_damage.owners.get(':'.join(surface[1].split(':')[:2]))
     def consider(part,contact):
         if surface == (contact.kind,part['id']):
             return  # the original direct hit is revalidated separately
@@ -614,6 +619,8 @@ def _blast_contacts(world, static, source, surface, exposed):
             consider(part,Contact('scenery',part))
         elif kind == 'street-furniture':
             consider(part,Contact('street',part))
+        elif (key:=world.world_damage.key(part)):
+            if key!=direct_group:consider(part,Contact('prop',part,key))
         elif kind == 'construction-part' and not part.get('constructionTile'):
             consider(part,Contact('construction',part))
         elif kind in ('hospital-part','service-station') or part.get('hospitalDamage'):
@@ -627,12 +634,13 @@ def _blast_contacts(world, static, source, surface, exposed):
     hits,seen,blocks = [],set(),0
     candidates.sort(key=lambda c:c[0])
     for _,part,contact in candidates[:48]:
-        if part['id'] in seen or (contact.kind=='block' and blocks>=4):
+        ident=contact.detail if contact.kind=='prop' else part['id']
+        if ident in seen or (contact.kind=='block' and blocks>=4):
             continue
         dest = _surface_point(source,part)
         result = exposed(dest) if dest is not None else None
         if result:
-            seen.add(part['id'])
+            seen.add(ident)
             blocks += contact.kind=='block'
             hits.append((contact,dest,*result))
             if len(hits)>=24:
@@ -644,6 +652,7 @@ def _damage_surroundings(world, player, owner, source, hits, now):
     # Use the normal breakage, persistence and repair paths. Group large
     # sets of cells so each hit does not reopen SQLite and rebuild a facade.
     broken,services,trees,street = [],[],[],[]
+    props=set()
     walls = {4:[],2:[],1:[]}
     for contact,dest,amount,direction,distance in hits:
         part = contact.entity
@@ -659,6 +668,8 @@ def _damage_surroundings(world, player, owner, source, hits, now):
             world.village.damage_tree(part,amount,yaw,persist=False)
             trees.append(part)
             if not part['hp']:broken.append(part['id'])
+        elif contact.kind=='prop':
+            world.world_damage.hit(part,amount,'launcher',now,pending=props)
         elif contact.kind=='street':
             if world.damage_street_furniture(part['id'],amount,persist=False):
                 street.append(part)
@@ -667,6 +678,7 @@ def _damage_surroundings(world, player, owner, source, hits, now):
             world._apply_contact(player,owner,'launcher',shot,contact,now,amount)
     if services:world.service_damage.save_many(services)
     if street:world.persist_street_damage(street)
+    if props:world.world_damage.save(props)
     if trees:world.village.persist_tree_damage(trees)
     changed = [p for step,parts in walls.items() if parts
                for p in world.village.structure.damage_many(parts,step)]
@@ -736,10 +748,7 @@ def _blast(world, player, owner, point, origin, ray, surface, now):
         if (contact.kind == surface[0] and contact.entity['id'] == surface[1] and
                 abs(shot['distance']-math.dist(origin,point)) <= .02):
             direct=True
-            # These shapes have no individual damage model. Whole-building
-            # fire still applies, including cabin door and frame collision tiles.
-            if contact.kind not in ('partition','station','hospitalShell') and not (
-                    contact.kind=='construction' and fire_sites.owner(world,surface)):
+            if contact.kind not in ('partition','hospitalShell'):
                 world._apply_contact(player,owner,'launcher',shot,contact,now)
             if contact.kind=='service' and contact.detail is world.medical:
                 hospital.append(contact.entity)

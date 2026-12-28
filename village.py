@@ -949,7 +949,7 @@ class Village:
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
         yield from self.structure.solids()
         yield from self.construction_solids()
-        yield from getattr(self,'park_parts',{}).values()
+        yield from (p for p in getattr(self,'park_parts',{}).values() if p['hp']>0)
     def targets(self,origin,reach):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
         yield from self.structure.targets(origin,reach)

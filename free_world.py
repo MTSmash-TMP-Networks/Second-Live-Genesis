@@ -462,6 +462,8 @@ class FreeWorld:
         self.public_life=PublicLife(self)
         from public_transit import PublicTransit
         self.public_transit=PublicTransit(self)
+        from world_damage import WorldDamage
+        self.world_damage=WorldDamage(self)
 
     def refresh_parking(self):
         from residential_parking import residential_bays
@@ -957,6 +959,7 @@ class FreeWorld:
              self.service_damage.scene_key(exclude_hospital=True) if scheduled else self.service_damage.scene_key(),
              tuple((p['id'],p['bounds'][1][1]) for p in self.growth.colliders),
              tuple(p['id'] for p in self.street_solids()),
+             frozenset(self.world_damage.removed),
              tuple(k for k in ('police','firehouse') if k in self.building_ruins))
         inactive=self.service_damage.inactive_groups()
         key=(layout,doors,getattr(self,'_hospital_collision_epoch',0) if scheduled else self.medical.interior_scene_key(),
@@ -981,8 +984,10 @@ class FreeWorld:
             if self.traffic.service:colliders+=self.traffic.service.solids(include_ruins=True)
             colliders+=self.police_parts
             colliders+=self.fire_parts
-            colliders+=self.frontier_parts+self.growth.colliders
-            colliders+=list(self.street_solids())+list(self.village.park_parts.values())
+            colliders.extend(p for p in self.frontier_parts if p['hp']>0)
+            colliders+=self.growth.colliders
+            colliders.extend(self.street_solids())
+            colliders.extend(p for p in self.village.park_parts.values() if p['hp']>0)
             # Native collision IDs are stable. Keep their slot numbers stable
             # too: opening one door must not shift thousands of subsequent
             # hospital parts and invalidate every spatial bin on the wire.
@@ -1183,7 +1188,9 @@ class FreeWorld:
         return (p for p in getattr(self,'street_furniture',{}).values() if p['hp']>0)
 
     def street_damage_snapshot(self):
-        return {key:p['hp'] for key,p in self.street_furniture.items() if p['hp']<100}
+        out={key:p['hp'] for key,p in self.street_furniture.items() if p['hp']<100}
+        out.update(self.world_damage.packet())
+        return out
 
     def persist_street_damage(self,parts):
         rows=[(p['id'],p['hp']) for p in parts]
@@ -1228,7 +1235,7 @@ class FreeWorld:
             if self.damage_street_furniture(p['id'],min(100,max(25,round(abs(speed)*15))),persist=False):
                 changed.append(p)
         if changed:self.persist_street_damage(changed)
-        return bool(changed)
+        return self.world_damage.vehicle_impact(position,yaw,speed,vehicle) or bool(changed)
 
     def exterior_solid_rows(self):
         for b in self.blocks.values():
@@ -1237,7 +1244,7 @@ class FreeWorld:
         yield from self.street_solids()
         yield from getattr(self,'police_parts',())
         yield from getattr(self,'fire_parts',())
-        yield from getattr(self,'frontier_parts',())
+        yield from (p for p in getattr(self,'frontier_parts',()) if p['hp']>0)
         if hasattr(self,'growth'):yield from self.growth.colliders
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
     def solid_rows(self):
@@ -2414,6 +2421,15 @@ class FreeWorld:
                 need(self.repair_construction_fence(i),'Wiederaufbau blockiert',409)
                 row['edit_at']=now
                 return 'Zaun repariert'
+            key=self.world_damage.owners.get(i,i)
+            group=self.world_damage.damaged.get(key)
+            if group:
+                eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
+                need(any(distance_to_box(eye,*p['bounds'])<=L['reach'] for p in group['parts']),'Objekt außer Reichweite')
+                need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
+                need(self.world_damage.repair(key),'Wiederaufbau blockiert',409)
+                row['edit_at']=now
+                return 'Objekt repariert'
             street=self.street_furniture.get(i)
             if street is not None:
                 eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
@@ -2536,9 +2552,11 @@ class FreeWorld:
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
         # Shots in the original town cannot touch the southern blocks.
         parts=self.frontier_parts if origin[2]+max(0.,direction[2]*stop)>TERRAIN_HALF else self._coast_parts
-        for part in parts+self.growth.colliders:
+        prop_hit=None
+        for part in (*parts,*self.growth.colliders,*self.village.park_parts.values()):
+            if part['hp']<=0:continue
             t=ray_box(origin,direction,*part['bounds'],stop)
-            if t<stop:stop=t;boundary_hit=True
+            if t<stop:stop=t;boundary_hit=True;prop_hit=(t,part)
         construction_hit=station_hit=None
         for station,parts in ((self.police_station,self.police_parts),(self.fire_station,self.fire_parts)):
             if not station or not math.isfinite(ray_box(origin,direction,*station['bounds'],stop)):continue
@@ -2546,7 +2564,8 @@ class FreeWorld:
                 t=ray_box(origin,direction,*part['bounds'],stop)
                 if t<stop:
                     stop=t;boundary_hit=True
-                    if weapon=='launcher' and not part.get('vehicleSurface'):station_hit=(t,'station',part)
+                    if not part.get('vehicleSurface'):
+                        station_hit=(t,'station' if weapon=='launcher' else 'world',part)
         for part in self.village.construction_solids():
             t=prism_ray(origin,direction,part,stop)
             if t<stop:stop=t;boundary_hit=True;construction_hit=(t,part)
@@ -2624,6 +2643,7 @@ class FreeWorld:
         elif target_vehicle is not None:contact=Contact('vehicle',target_vehicle,tire_slot)
         elif target_block is not None:contact=Contact('block',target_block)
         elif target_scenery is not None:contact=Contact('scenery',target_scenery)
+        elif prop_hit and prop_hit[0]==stop:contact=Contact('prop',prop_hit[1])
         elif partition_hit and partition_hit[0]==stop:contact=Contact('partition',partition_hit[1])
         elif station_hit and station_hit[0]==stop:contact=Contact(*station_hit[1:])
         elif construction_hit and construction_hit[0]==stop:contact=Contact('construction',construction_hit[1])
@@ -2639,6 +2659,13 @@ class FreeWorld:
     def _apply_contact(self,player,row,weapon,shot,contact,now,damage=None):
         origin,direction,stop=shot['origin'],shot['direction'],shot['distance']
         if damage is None:damage=self.damage_profiles[weapon][0]
+        if (contact.entity and contact.kind in ('prop','station','construction','world')
+                and self.world_damage.key(contact.entity)):
+            hit=self.world_damage.hit(contact.entity,damage,weapon,now)
+            if hit:
+                key,hp=hit
+                shot['worldDamage']=self.world_damage.feedback(key,hp)
+                return ('Objekt zerstört' if not hp else 'Objekt beschädigt'),shot
         if contact.kind=='street':
             street_hit=contact.entity
             self.damage_street_furniture(street_hit['id'],damage)

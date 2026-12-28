@@ -78,8 +78,8 @@ export async function run(offline=false){
  const parkRoot=new THREE.Group(),snow={value:0},parks=new PublicParks(parkRoot,snow);scene.add(parkRoot);
  const fixture={id:'park-test',label:'Lindenpark',kind:'park',side:1,bounds:[[-5,0,-6],[10,.02,12]],
   paths:[[[-3,0,-.7],[5,.02,1.4]]],colliders:[
-   {type:'sofa',side:-1,bounds:[[2,0,1],[.64,.94,2.16]]},
-   {type:'planter',bounds:[[-4,0,2],[2.1,.45,.84]]},{type:'sign',bounds:[[-4,0,-3],[.22,1.55,1.1]]}]};
+   {id:'park-test:bench-0',type:'sofa',side:-1,bounds:[[2,0,1],[.64,.94,2.16]]},
+   {id:'park-test:flowers-0',type:'planter',bounds:[[-4,0,2],[2.1,.45,.84]]},{id:'park-test:sign',type:'sign',bounds:[[-4,0,-3],[.22,1.55,1.1]]}]};
  const receivers=new AircraftReceivers();receivers.watch(parkRoot);
  parks.set([fixture]);const group=parkRoot.children[0];
  assert(group.children.filter(o=>o.isInstancedMesh).length<=9,'Park is not render-batched');
@@ -88,7 +88,7 @@ export async function run(offline=false){
  const clear=read();snow.value=1;const snowy=read();assert(snowy>clear,'Park paths must use the shared snow coverage');
  parks.set([structuredClone(fixture)]);assert(parkRoot.children[0]===group,'Unchanged park was rebuilt');
  const beach={id:'beach-test',label:'Sonnenstrand',kind:'beach',side:1,bounds:[[2,.5,2],[5,.02,8]],paths:[],colliders:[]};
- for(let i=0;i<8;i++){beach.colliders.push({type:'bed',side:1,bounds:[[3,.5,2+i*2],[2.15,.84,.86]]},{type:'umbrella',color:i%2,bounds:[[2,.5,3+i*2],[.12,2.38,.12]]});}
+ for(let i=0;i<8;i++){beach.colliders.push({id:'beach-east:lounger-'+i,type:'bed',side:1,bounds:[[3,.5,2+i*2],[2.15,.84,.86]]},{id:'beach-east:umbrella-'+i,type:'umbrella',color:i%2,bounds:[[2,.5,3+i*2],[.12,2.38,.12]]});}
  parks.set([fixture,beach]);const beachGroup=parkRoot.children[1],canopies=beachGroup.children.filter(o=>o.isInstancedMesh&&o.geometry.type==='ConeGeometry');
  assert(canopies.reduce((n,m)=>n+m.count,0)===8,'Missing the eight beach umbrellas');
  assert(beachGroup.children.filter(o=>o.isInstancedMesh).length<=10,'Beach fixtures lost instancing');
@@ -97,7 +97,11 @@ export async function run(offline=false){
  const bus=publicShuttleModel(busRow);scene.add(bus.root);renderer.render(scene,camera);
  assert(bus.wheels.length===4&&bus.driver&&bus.nativeLights&&importedVehicleSatisfied({row:busRow,model:bus,lod:0},0),'Bus has no complete model or blocks import preload');
  assert(new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3()).z<5.4,'Bus exceeds physical length');
+ // A late optional model must respect breaks received while it was loading.
+ parks.setDamage({'beach-east:lounger-2':0});
  const [loaded]=await Promise.all([bus.ready,parks.beachReady]);
+ assert(!new THREE.Raycaster(new THREE.Vector3(4,1.8,6.43),new THREE.Vector3(0,-1,0)).intersectObject(beachGroup,true).length,'Late GLB revived a broken lounger');
+ parks.setDamage({});
  // Measure the loaded furniture itself, including the offline fallbacks.
  // The hip joint needs clearance above the seat, as do the heels on the deck.
  parkRoot.updateMatrixWorld(true);
@@ -128,14 +132,36 @@ export async function run(offline=false){
   const shade=beachGroup.getObjectByName('beach-umbrella');
   assert(shade.instanceColor.getX(0)!==shade.instanceColor.getX(1),'Lost alternating umbrella fabrics');
  }
- const kiosk={...beach,colliders:[...beach.colliders,{type:'beach-bar',bounds:[[3.92,.5,20.72],[.6,1.08,2.56]]},
-  {type:'volley-net',bounds:[[1.2,1.25,29.96],[5.6,1,.08]],width:5.6,length:12}]};
+ const kiosk={...beach,colliders:[...beach.colliders,{id:'beach-east:bar',type:'beach-bar',bounds:[[3.92,.5,20.72],[.6,1.08,2.56]]},
+  {id:'beach-east:volley-net',type:'volley-net',bounds:[[1.2,1.25,29.96],[5.6,1,.08]],width:5.6,length:12}]};
  parks.set([fixture,kiosk]);await parks.beachReady;parkRoot.updateMatrixWorld(true);
  const barGroup=parkRoot.children[1],bar=barGroup.getObjectByName('beach-bar');
  assert(offline?!bar:bar?.isInstancedMesh&&bar.count===1&&bar.geometry.index.count<30000&&bar.material.map&&bar.castShadow,'Beach bar model or fallback failed');
  const counter=topAt(barGroup,4.2,22);
  assert(counter>1.55&&counter<1.61,'Counter outside interaction bounds '+counter);
  assert(parks.lines?.parent===barGroup&&parks.lines.geometry.index.count>300,'Missing court boundaries');
+ const after=parkRoot.children[0],benchKey='park-test:bench-0',fallen={
+  [benchKey]:0,'park-test:sign':0,'beach-east:lounger-0':0,
+  'beach-east:umbrella-0':0,'beach-east:bar':0,'beach-east:volley-net':0
+ };
+ const boards=after.children.find(m=>m.material===parks.materials.wood);
+ const flower=after.children.find(m=>m.material===parks.materials.flower),flowerVersion=flower.instanceMatrix.version;
+ parks.setDamage({[benchKey]:40});
+ assert(flower.instanceMatrix.version===flowerVersion,'Damage uploaded unrelated park batches');
+ assert(boards.count>0&&boards.instanceColor.getX(0)<.65,'Damaged bench did not darken');
+ const stable=boards.instanceMatrix.version;parks.setDamage({[benchKey]:40});
+ assert(boards.instanceMatrix.version===stable,'Identical damage reuploaded the batch');
+ const label=barGroup.children.find(m=>!m.isInstancedMesh&&m.material.map);
+ const shade=barGroup.getObjectByName('beach-umbrella'),secondColor=shade?.instanceColor.getX(1);
+ parks.setDamage(fallen);read();
+ assert(boards.count===0&&topAt(after,2.32,2.08)<.2,'Broken bench still solid');
+ assert(!label.visible&&!topAt(barGroup,4.2,22),'Destroyed bar or sign still present');
+ assert(!topAt(barGroup,4.075+.74,2.43)&&topAt(barGroup,4.075+.74,4.43)>1,'Wrong lounger removed');
+ assert(parks.debris?.visible&&parks.debris.count>10,'No park debris');
+ if(shade)assert(shade.count===7&&shade.instanceColor.getX(0)===secondColor,'Parasol lost fabric after compaction');
+ parks.setDamage({});read();
+ assert(!parks.debris.visible&&label.visible&&boards.instanceColor.getX(0)===1,'Repair left debris or darkening');
+ assert(topAt(after,2.32,2.08)>.49&&topAt(barGroup,4.2,22)>1.55&&topAt(barGroup,4.815,2.43)>1,'Repair did not restore fixtures');
  const ball=new BeachBall(parkRoot);
  ball.sync({start:10,from:[4,1.14,27.36],to:[4,1.14,32.64],duration:1.6,rise:3.1392},10,0);
  ball.step(800,10.8,null,{x:4,z:28},40);

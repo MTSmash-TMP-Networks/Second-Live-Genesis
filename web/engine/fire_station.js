@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {syncStationDamage} from './structure_damage.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Same east-facing basis as fire_solids(). Used by clients that don't
@@ -273,6 +274,8 @@ function near(p,x,z){
 
 export class FireStationView{
  constructor(scene){this.scene=scene;}
+ setDamage(damage={}){this.hp=damage.firehouse??100;syncStationDamage(this);}
+ setRuined(ruined){this.ruined=ruined;syncStationDamage(this);}
  set(station){
   if(this.station===station)return;
   this.clear();
@@ -282,6 +285,7 @@ export class FireStationView{
   root.name=root.worldRenderClass='Feuerwache';
   root.position.set(...station.origin);root.rotation.y=HALF_PI;
   this.model=build(root,station);
+  syncStationDamage(this);
   this.scene.add(root);
   this.open=0;this.hold=0;this.last=null;
  }

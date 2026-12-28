@@ -1272,6 +1272,7 @@ class RepairTransport:
                 footprints=[s['bounds'] for s in self.world.fire_sites.values() if s['kind']=='construction']
             if self.target.get('rebuild') and 'gate' not in part and not self.off_road(q):return False
             return all(any(q[i]<b[i]-3.2 or q[i]>b[i]+s[i]+3.2 for i in (0,2)) for b,s in footprints)
+        if self.target['source']=='world':return horizontal_distance(q,self.target['part'])>=3.2
         if self.target['source']!='crater':return True
         gap=math.hypot(q[0]-dest[0],q[2]-dest[2])-self.target['part']['craterRadius']
         if gap<4. or self.seek_dig and gap>DIG_MAX_REACH-.55:return False
@@ -1571,6 +1572,17 @@ class RepairTransport:
             return True
         p=lead['position']
         job=self.crew.job
+        if job['target']['source']=='world':
+            # Long rails and fences are often approached from opposite
+            # doors of the truck. Keep the helper out of the lead's final
+            # steps, then join them alongside the future object.
+            if job['search'] or job['path'] or job['legs']:return True
+            goal=self.crew.helper_point(job['target'],p,n['position'])
+            if math.dist(n['position'],goal)>.18:
+                pedestrian_step(self.world,n,goal,dt,now,1.5,avoid_npcs=True)
+            elif lead.get('activity')=='repair':
+                n.update(activity='repair',yaw=lead['yaw'])
+            return True
         if job['target'].get('rebuild') and not (job['search'] or job['path'] or job['legs']):
             # Never let a helper following the lead across rubble stand in
             # tomorrow's wall. Walk out normally before raising the slab.
@@ -1637,6 +1649,8 @@ class RepairTransport:
         if self.phase=='boarding':
             self.board(now);self.seat_state();return
         if self.target and (self.target['building'] in getattr(self.world,'house_fires',()) or
+                self.target['source']=='world' and (self.target['part']['id'] in self.world.house_fires
+                                                      or self.target['part']['hp']>=100) or
                 self.target['source']=='service' and self.world.service_damage.closed(self.target['part'])):
             self.target=None;self.search=None;self.plan(now,True)
             return
@@ -1762,6 +1776,10 @@ class RepairCrew:
             for service,part in service_damage.repair_candidates():
                 if part.get('hp',100)<100:
                     yield {'source':'service','part':part,'building':'service:'+part['building'],'service':service}
+        for group in w.world_damage.damaged.values():
+            key=group['id']
+            if key not in w.house_fires and key not in w.building_ruins and key not in w.building_scars:
+                yield {'source':'world','part':group,'building':'world:'+key}
         for part in getattr(w,'street_furniture',{}).values():
             if part.get('hp',100)<100:yield {'source':'street','part':part,'building':'street:'+part['id']}
         for part in (getattr(w.village,'construction',None) or {}).get('parts',()):
@@ -1815,7 +1833,7 @@ class RepairCrew:
         return True
 
     def helper_point(self,target,lead,position):
-        site=self.world.fire_sites[target['building']]
+        site=target['part'] if target['source']=='world' else self.world.fire_sites[target['building']]
         b,s=site.get('plot',site['bounds'])
         # Stand alongside the lead rather than crossing their position.
         axis=max((0,2),key=lambda i:max(b[i]-lead[i],lead[i]-b[i]-s[i]))
@@ -1849,6 +1867,9 @@ class RepairCrew:
             if target['building'] in getattr(self.world,'house_fires',()):return None
             if target.get('rebuild') and self.world.village.structure.rows[target['building']]['hp']:return None
             part=self.world.village.structure.parts.get(j['part'])
+        elif source=='world':
+            if j['part'] in self.world.house_fires:return None
+            part=self.world.world_damage.damaged.get(j['part'])
         elif source=='street':part=self.world.street_furniture.get(j['part'])
         elif source=='construction':part=self.world.construction_fence(j['part'])
         elif source=='crater':
@@ -1865,6 +1886,10 @@ class RepairCrew:
             part['floorHeight']=part['bounds'][0][1]
             if target['source']=='ruin':part['ruinApproach']=True
             else:part['rebuildFront']=target['rebuild']
+        elif target['source']=='world':
+            # Approach the group's footprint from outside. Upper decks
+            # share the supporting building's ground-level repair target.
+            part.update(furniture=False,floorHeight=part['bounds'][0][1])
         elif target['source'] in ('street','construction'):
             part.update(furniture=True,floorHeight=part['bounds'][0][1])
         elif target['source']=='service':
@@ -1879,7 +1904,7 @@ class RepairCrew:
         # A detached driver still belongs to the traffic/medical lifecycle.
         # Hospital patients and staff retain their floor-specific schedules.
         return (n.get('hp',0)>0 and not any(n.get(k) for k in
-                ('staffRole','builderRole','hospitalRole','driverCar','eventRole','medicalState','medicalInCar',
+                ('staffRole','builderRole','hospitalRole','driverCar','busGuest','eventRole','medicalState','medicalInCar',
                  'target','weapon','vehicle','seat','injured_legs')) and
                 not n.get('homeRoutine') and n.get('vehicleDownAt') is None and now>=n.get('stagger_until',0.) and
                 now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now)
@@ -2065,7 +2090,7 @@ class RepairCrew:
             part=target['part']
             if target['source']!=previous['source']:continue
             if self.heavy_patch(target) and n in self.transport.members:continue
-            if target['source'] not in ('street','construction','crater') and target['building']!=previous['building']:continue
+            if target['source'] not in ('street','construction','crater','world') and target['building']!=previous['building']:continue
             if not self.ready(target,now):continue
             if now<self.worker_retry.get((part['id'],n['slot']),0.):continue
             if part.get('floorHeight') is not None and abs(part['floorHeight']-p[1])>.45:continue
@@ -2150,6 +2175,7 @@ class RepairCrew:
             from fire_sites import rebuild
             return rebuild(w,target['building'],w.clock(),by_crew=True)
         if target['source']=='service':return w.service_damage.repair_parts(target['service'],[part])
+        if target['source']=='world':return w.world_damage.repair(part['id'])
         if target['source']=='street':return w.repair_street_furniture(part['id'])
         if target['source']=='construction':return w.repair_construction_fence(part['id'])
         if target['source']=='crater':return w.repair_crater(target['job']['id'])

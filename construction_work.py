@@ -99,8 +99,9 @@ class ConstructionWork:
         return [x,self.world.village.walk_height(x,z),z]
 
     def safe(self):
-        return self.frame['hp']>0 and not any(
-            key in self.world.house_fires or key in self.world.building_ruins for key in ('construction','cabin'))
+        return (self.frame['hp']>0 and not self.world.world_damage.removed.intersection(
+            ('site-equipment:0','site-equipment:3')) and not any(
+            key in self.world.house_fires or key in self.world.building_ruins for key in ('construction','cabin')))
 
     def tick(self, now, dt):
         if not self.site:

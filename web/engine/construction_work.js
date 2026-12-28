@@ -1,6 +1,7 @@
 // The original GLB owns the structure and stairwell. Only the bays installed
 // by the crew get infill, using the same world-space boxes as collision.
 import * as THREE from 'three';
+import {tintStructure} from './structure_damage.js';
 import {snowSurface,streetReflection} from './street_finish.js';
 import {vehicleBatch} from './vehicle_batch.js';
 import {createSiteVehicles} from './site_vehicles.js';
@@ -88,6 +89,14 @@ export class ConstructionWorkView{
  constructor(scene){
   this.scene=scene;this.snow={value:0};this.state=null;
  }
+ setDamage(damage={}){
+  this.damage=damage;
+  this.vehicles?.setDamage(damage);
+  if(this.shell){
+   this.shell.visible=damage.construction!==0;
+   tintStructure(this.shell,damage.construction);
+  }
+ }
  sync(state){
   if(!state?.bounds){this.clear();return;}
   if(!this.root){
@@ -103,6 +112,7 @@ export class ConstructionWorkView{
    if(key!==this.equipmentKey){
     this.vehicles?.dispose();
     this.vehicles=equipment.length?createSiteVehicles(this.root,equipment):null;
+    this.vehicles?.setDamage(this.damage);
     this.equipmentKey=key;
    }
   }
@@ -111,6 +121,8 @@ export class ConstructionWorkView{
    if(key!==this.partsKey){
     this.clearShell();
     if(parts.length)facade(this.shell,parts,this.materials??=finishes(this.snow));
+    delete this.shell.userData.structuralHp;
+    this.setDamage(this.damage);
     this.partsKey=key;
    }
   }
@@ -130,6 +142,7 @@ export class ConstructionWorkView{
   this.shell.clear();
  }
  clear(){
+  this.damage=undefined;
   if(!this.root)return;
   this.vehicles?.dispose();this.vehicles=null;this.clearShell();
   if(this.materials){

@@ -103,10 +103,11 @@ class PublicLife:
             # surrounding sea or the entire terrain sector.
             ident='beach-east:'
             part=dict(id=ident+'lounger-'+str(i),kind='park-part',bounds=bounds,hp=100,solid=True,type='bed',side=1,furniture=True,theme='beach')
-            parts.extend((part,dict(id=ident+'umbrella-'+str(i),kind='park-part',bounds=pole,hp=100,solid=True,type='umbrella',color=i%2)))
+            umbrella=dict(id=ident+'umbrella-'+str(i),kind='park-part',bounds=pole,hp=100,solid=True,type='umbrella',color=i%2)
+            parts.extend((part,umbrella))
             cover=[pole_x-.62,v.walk_height(pole_x-.62,pole_z),pole_z]
             if not t.water(cover[0],pole_z) and not w.blocked(cover):
-                self.shelters[part['id']]=cover
+                self.shelters[part['id']]=(umbrella,cover)
             visits.append((part,p,home))
         if len(visits)>=4:
             x0=min(p['bounds'][0][0] for p in parts)-1.5;x1=max(p['bounds'][0][0]+p['bounds'][1][0] for p in parts)+.5
@@ -393,7 +394,8 @@ class PublicLife:
         shelter=None
         if (beach and weather.get('rain',0.)>=.18 and weather.get('storm',0.)<.2
                 and now>=npc.get('publicCoverAfter',0.)):
-            shelter=self.shelters.get(part['id'])
+            cover=self.shelters.get(part['id'])
+            if cover and cover[0]['hp']>0:shelter=cover[1]
         choice=npc.get('publicChoice')
         if ready!=bool(choice) or bool(shelter)!=npc.get('publicCover',False) or not npc.get('publicPath'):
             if not ready and now<npc.get('publicPause',0.) and weather.get('storm',0.)<.2:

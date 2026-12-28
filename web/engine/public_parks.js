@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {terrainHeight} from './world_collision_math.js';
 import {courtLines} from './beach_volley.js';
 import {snowSurface} from './street_finish.js';
 
@@ -61,14 +62,14 @@ function releaseBeach(model){
  model.material.dispose();
 }
 
-// Each park uses at most nine immutable instanced batches, regardless of the
+// Each park uses at most nine instanced material batches, regardless of the
 // number of slats or flowers. The same authoritative boxes drive collisions.
 export class PublicParks {
  constructor(root,snowCover){
   this.root=root;this.key='';this.cube=new THREE.BoxGeometry(1,1,1);this.canopy=new THREE.ConeGeometry(1,1,20,1,false);
-  this.materials={};
+  this.materials={};this.batches=new Map();this.fixtures=new Map();
   for(const [name,color,metalness] of [
-   ['lawn',0x71924e,0],['path',0xb7a58b,0],['wood',0x976438,0],
+   ['rubble',0xffffff,0],['lawn',0x71924e,0],['path',0xb7a58b,0],['wood',0x976438,0],
    ['metal',0x303a38,.35],['stone',0xaaa18b,0],['soil',0x67523d,0],
    ['foliage',0x497e32,0],['flower',0xf3bd59,0],['sign',0x375c43,0],['canvas',0xf6e9cf,0],['blue',0x247f9e,0],['coral',0xe8a04a,0],['bay',0x727674,0],['mark',0xeac364,0]
   ]){
@@ -78,13 +79,99 @@ export class PublicParks {
   }
   this.signs=[];this.snowCover=snowCover;this.beachModels=new Map();this.beachReady=Promise.resolve();
  }
- setTerrain(doc){this.terrain=doc;this.lines?.userData.fit(doc);}
+ setTerrain(doc){this.terrain=doc;this.lines?.userData.fit(doc);if(this.debris?.visible)this.scatter();}
+ // Keep the original poses and alternating parasol colours. Compacting live
+ // instances leaves neither degenerate transforms nor invisible ray hits.
+ batch(mesh,parts){
+  if(!parts.some(p=>p?.id))return;
+  const batch={parts,poses:mesh.instanceMatrix.array.slice(),colors:mesh.instanceColor?.array.slice()};
+  this.batches.set(mesh,batch);
+  this.refresh(mesh,batch);
+ }
+ refresh(mesh,{parts,poses,colors}){
+  const color=new THREE.Color();
+  mesh.count=0;
+  for(let i=0;i<parts.length;i++){
+   const hp=this.fixtures.get(parts[i]?.id)?.hp??100;
+   if(hp<=0)continue;
+   const dest=mesh.count++;
+   mesh.instanceMatrix.array.set(poses.subarray(i*16,i*16+16),dest*16);
+   if(colors)color.fromArray(colors,i*3);else color.setScalar(1);
+   mesh.setColorAt(dest,color.multiplyScalar(.23+.0077*hp));
+  }
+  mesh.visible=mesh.count>0;
+  mesh.instanceMatrix.needsUpdate=true;
+  if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
+ }
+ label(mesh,part){
+  const state=this.fixtures.get(part.id);
+  if(!state)return;
+  state.labels.push(mesh);
+  mesh.visible=state.hp>0;mesh.material.color.setScalar(.23+.0077*state.hp);
+ }
+ setDamage(damage={}){
+  this.damage=damage;
+  let changed=null,scatter=false;
+  for(const [id,state] of this.fixtures){
+   const hp=damage[id]??100;
+   if(state.hp===hp)continue;
+   if((hp>0)!==(state.hp>0))scatter=true;
+   state.hp=hp;
+   (changed??=new Set()).add(id);
+   for(const mesh of state.labels){
+    mesh.visible=hp>0;mesh.material.color.setScalar(.23+.0077*hp);
+   }
+  }
+  if(changed)for(const [mesh,batch] of this.batches){
+   if(batch.parts.some(part=>changed.has(part?.id)))this.refresh(mesh,batch);
+  }
+  if(scatter)this.scatter();
+ }
+ scatter(){
+  // One draw for all parks, stops and beach wreckage. Anchor every shard
+  // to the sand slope, with a stable pattern after reconnects and repairs.
+  let debris=this.debris;
+  if(debris)debris.count=0;
+  for(const {part,hp} of this.fixtures.values()){
+   if(hp>0||part.type==='bar-frame')continue;
+   if(!debris){
+    this.debris=debris=new THREE.InstancedMesh(this.cube,this.materials.rubble,this.fixtures.size*14);
+    debris.name='Park and beach debris';debris.count=0;debris.receiveShadow=true;
+    this.root.add(debris);
+   }
+   let seed=1;
+   for(const ch of part.id)seed=Math.imul(seed,31)+ch.charCodeAt(0);
+   const rand=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
+   const [[bx,by,bz],[w,,d]]=part.bounds,pose=new THREE.Object3D(),color=new THREE.Color();
+   const bar=part.type==='beach-bar',net=part.type==='volley-net',stone=part.type==='planter';
+   const canvas=part.type==='umbrella'||net,metal=part.type==='volley-post'||part.type==='sign';
+   for(let i=0;i<(bar?14:7);i++){
+    const x=bx+w*.5+(rand()-.5)*Math.max(bar?2:.85,w),z=bz+d*.5+(rand()-.5)*Math.max(.85,d);
+    const y=this.terrain?terrainHeight(this.terrain,x,z):by-(net?1.25:0);
+    const beam=!(i%3)&&!stone,thickness=beam?.048:stone?.13:.032;
+    pose.scale.set(beam?.45+rand()*(bar?1.2:.49):.16+rand()*.19,thickness,beam?.071:.085+rand()*.15);
+    pose.position.set(x,y+.045+thickness*.5+rand()*.028,z);
+    pose.rotation.set(rand()*.36-.18,(w>d?0:Math.PI*.5)+rand()*1.8-.9,rand()*.16-.08);
+    pose.updateMatrix();
+    color.setHex(stone?0x9b9586:metal||i===0?0x464747:canvas&&!beam?(part.color?0xff6845:0x26accb):0x96663e);
+    debris.setMatrixAt(debris.count,pose.matrix);
+    debris.setColorAt(debris.count++,color.multiplyScalar(.25+rand()*.67));
+   }
+  }
+  if(!debris)return;
+  debris.visible=debris.count>0;
+  if(debris.visible){
+   debris.instanceMatrix.needsUpdate=true;debris.instanceColor.needsUpdate=true;
+   debris.computeBoundingSphere();
+  }
+ }
  set(rows){
-  const key=JSON.stringify(rows);
+  const key=JSON.stringify(rows,(k,v)=>k==='hp'?undefined:v);
   if(key===this.key)return;
   this.key=key;
   for(const mesh of this.signs){mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
   this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();});
+  this.batches.clear();this.fixtures.clear();this.debris=null;
   this.lines=null;this.signs=[];this.root.clear();
   if(!rows.some(row=>row.kind==='beach')){
    for(const asset of this.beachModels.values())asset.ready.then(releaseBeach);
@@ -92,6 +179,10 @@ export class PublicParks {
   }
   const pending=[];
   for(const row of rows){
+   for(const part of row.colliders)if(part.id){
+    const hp=this.damage?this.damage[part.id]??100:part.hp??100;
+    this.fixtures.set(part.id,{part,hp,labels:[]});
+   }
    const group=new THREE.Group();group.name=row.label;this.root.add(group);
    if(row.kind==='beach'&&typeof window!=='undefined'){
     for(const type of Object.keys(beachFiles)){
@@ -103,6 +194,7 @@ export class PublicParks {
     if(bar)this.barSign(group,bar);
    }else this.build(group,row);
   }
+  this.scatter();
   this.beachReady=Promise.all(pending);
  }
  barSign(group,bar){
@@ -119,7 +211,7 @@ export class PublicParks {
   const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
   const sign=new THREE.Mesh(new THREE.PlaneGeometry(2.22,.37),new THREE.MeshStandardMaterial({map,roughness:.92}));
   sign.rotation.y=Math.PI/2;sign.position.set(x+w+.2,y+2.035,z+d/2);
-  group.add(sign);this.signs.push(sign);
+  group.add(sign);this.signs.push(sign);this.label(sign,bar);
  }
  async beach(group,type,parts){
   let asset=this.beachModels.get(type);
@@ -142,12 +234,14 @@ export class PublicParks {
    const temporary=group.children.slice(start);
    await asset.ready;
    if(group.parent!==this.root||!asset.model)return;
-   for(const mesh of temporary){group.remove(mesh);mesh.dispose();}
+   for(const mesh of temporary){this.batches.delete(mesh);group.remove(mesh);mesh.dispose();}
   }
-  group.add(beachBatch(type,asset.model,parts));
+  const mesh=beachBatch(type,asset.model,parts);
+  this.batch(mesh,parts);group.add(mesh);
  }
  build(group,row){
-  const items=new Map(),add=(mat,x,y,z,w,h,d)=>{if(!items.has(mat))items.set(mat,[]);items.get(mat).push([x,y,z,w,h,d]);};
+  let fixture=null;
+  const items=new Map(),add=(mat,x,y,z,w,h,d)=>{if(!items.has(mat))items.set(mat,[]);items.get(mat).push([x,y,z,w,h,d,fixture]);};
   const surface=(bounds,mat,y)=>{
    const [[x,,z],[w,,d]]=bounds;add(mat,x+w/2,y,z+d/2,w,.025,d);
   };
@@ -168,6 +262,7 @@ export class PublicParks {
   // The beach reserves sand around the counter, without paving over it.
   if(row.kind!=='beach')for(const path of row.paths)surface(path,'path',.047);
   for(const part of row.colliders){
+   fixture=part;
    const [[bx,by,bz],[w,h,d]]=part.bounds,x=bx+w/2,z=bz+d/2;
    if(part.type==='volley-net'){
     this.lines=courtLines(part);this.lines.userData.fit(this.terrain);
@@ -224,7 +319,7 @@ export class PublicParks {
     add('metal',x,by+1.05,z,.075,2.1,.075);
     add('stone',x,by+.095,z,.38,.19,.38);
     const key=part.color?'coral':'blue';if(!shades.has(key))shades.set(key,[]);
-    shades.get(key).push([x,by+2.18,z,1.10,.40,1.10]);
+    shades.get(key).push([x,by+2.18,z,1.10,.40,1.10,part]);
    }else if(part.type==='planter'){
     add('stone',x,by+.16,z,w,.32,d);
     add('soil',x,by+.327,z,w-.12,.015,d-.12);
@@ -250,10 +345,10 @@ export class PublicParks {
      const mat=new THREE.MeshBasicMaterial({map:tex,side:THREE.DoubleSide});
      const mesh=new THREE.Mesh(new THREE.PlaneGeometry(d,.50),mat);
      mesh.rotation.y=-row.side*Math.PI/2;mesh.position.set(x-row.side*(w/2+.002),by+1.25,z);
-     group.add(mesh);this.signs.push(mesh);
+     group.add(mesh);this.signs.push(mesh);this.label(mesh,part);
      if(row.platform?.destination){
       const other=mesh.clone();other.rotation.y+=Math.PI;other.position.x=x+row.side*(w/2+.002);
-      group.add(other);
+      group.add(other);this.label(other,part);
      }
     }
    }
@@ -266,6 +361,7 @@ export class PublicParks {
    }
    mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();mesh.receiveShadow=true;
    mesh.castShadow=!['lawn','path'].includes(name);
+   this.batch(mesh,boxes.map(box=>box[6]));
    group.add(mesh);
   }
  }

@@ -69,6 +69,21 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   check(day>0&&lights>day&&snowy>day,'window and snow response');
   const {calls,triangles}=renderer.info.render;
   check(calls>0&&calls<=27&&triangles<40000,'draw budget');
+  const tower=layout.buildings.findIndex(b=>b.style==='tower');
+  const hotel=layout.buildings.findIndex(b=>b.role==='hotel');
+  const pizza=layout.buildings.findIndex(b=>b.role==='pizzeria');
+  const tree=layout.trees.findIndex(t=>t.detailed);
+  const ruined={['harbor:'+tower]:0,['harbor:'+hotel]:0,['harbor:'+pizza]:0,
+   ['harbor-tree:'+tree]:0,'harbor-street:0':0};
+  const remaining=harborSolids(layout,ruined);
+  check(remaining.length>40&&!remaining.some(p=>p.id==='harbor-deck:'+tower||
+   p.id.startsWith('harbor:'+pizza+':')||p.id.startsWith('harbor-street:0')||p.id in ruined),'destroy grouped colliders');
+  city.userData.setDamage({['harbor:'+hotel]:25});
+  check(brightness(1,0)<day,'blackened hotel');
+  city.userData.setDamage(ruined);
+  check(city.getObjectByName('Burned foundation harbor:'+hotel)&&city.getObjectByName('Hafentrümmer')&&brightness(1,0)!==day,'collapsed buildings and debris');
+  city.userData.setDamage({});
+  check(!city.getObjectByName('Hafentrümmer')&&brightness(1,0)===day,'exact facade restoration');
   city.userData.dispose();
   check(!city.parent&&!renderer.info.memory.geometries&&!renderer.info.memory.textures,'district disposal');
   const models=['pizzeria','tree',...(localProps?['props']:[])];
@@ -79,10 +94,18 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   check(!close.userData.details.ready,'no downloads from village');
   camera.position.set(23,1.7,248);camera.lookAt(23,1.8,260);
   view(23,248);
+  close.userData.setDamage(ruined);
   await close.userData.details.ready;
   view(23,248);
   const groups=models.map(k=>close.getObjectByName('Hafen · '+k));
-  check(groups.every(g=>g?.visible),'all installed models visible');
+  const trunk=groups[1].children[0].instanceMatrix;
+  check(!groups[0].visible&&trunk.array[13]===-1000&&trunk.array[29]>-1,'damage during asset load');
+  if(localProps)check(groups[2].getObjectByName(layout.furniture[0].kind).instanceMatrix.array[13]===-1000,'damaged prop');
+  view(23,130);view(23,248);
+  check(!groups[0].visible&&trunk.array[13]===-1000,'damage survives detail transitions');
+  close.userData.setDamage({});
+  view(23,248);
+  check(groups.every(g=>g?.visible)&&trunk.array[13]>-1,'all installed models restored');
   const interior=groups[0].getObjectByName('inside');
   check(interior.visible&&groups[1].children.every(t=>t.isInstancedMesh&&t.count===5),'interior and shared trees');
   renderer.render(scene,camera);
