@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Limit hospital rendering during drive-bys. The entrance and facade participate in full-world warm-up, passing vehicles no longer activate six storeys or the indoor light pool, and nearby rooms follow the player's floor on foot.
+
 - Line 1 now runs a short yellow school bus with moving wheels, a folding entrance and a window seat. Sonnenstrand uses cushioned wooden loungers and striped parasols. All three models ship with the game and can load after world entry.
 
 - World Life Phase 4: a drivable public shuttle loop with collision-validated stop bays, passenger boarding and next-stop notices; two 24×18 m parks and a dry shoreline leisure site with usable loungers, umbrellas and six bounded, weather-aware local visitors. Fixed shared mesh batches, existing NPC poses and traffic simulation; reserve new public areas without changing the saved terrain.

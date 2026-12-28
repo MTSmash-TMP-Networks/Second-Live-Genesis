@@ -4,10 +4,55 @@ import {VillageRoads} from '../web/engine/village_landscape.js';
 import {PublicParks} from '../web/engine/public_parks.js';
 import {AircraftReceivers} from '../web/engine/aircraft_receivers.js';
 import {windowRoom,windowLightLevel} from '../web/engine/village.js';
-import {publicShuttleModel,taxiPassengerSeat,importedVehicleSatisfied} from '../web/engine/free_traffic.js';
+import {TrafficView,publicShuttleModel,taxiPassengerSeat,importedVehicleSatisfied} from '../web/engine/free_traffic.js';
 import {foregroundAvatarStatus} from '../web/engine/free_world.js';
+// Exercise the real TrafficView handoff for both the occupied car and bus.
+// Only the module anchors matter here, so no remote model bank is needed.
+function hospitalDriveBy(assert){
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene),view=traffic.medical;
+ const station=view.station=new THREE.Group();scene.add(station);station.position.set(27,0,15);
+ view.stationRow={modelFit:{hospital:{center:[4.43,0,-9.29],size:[44.25,28.71,25.22]}}};
+ const room=(x,y,z)=>{
+  const node=new THREE.Group();node.position.set(x,y,z);node.visible=false;
+  node.userData.hospitalDoors=[];station.add(node);
+  view.interiorModules.set(node.uuid,node);view.interiorLightAnchors.push([x,y+2.45,z]);
+  return node;
+ };
+ const entrance=room(0,.12,-2.07);
+ const cells=new THREE.InstancedMesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial(),6);
+ cells.userData.entranceCount=2;view.interiorArchitectureMeshes.add(cells);station.add(cells);
+ for(let floor=0;floor<6;floor++)for(let i=0;i<5;i++){
+  room((i-2)*4,.12+floor*3.6,-10).userData.hospitalStair=i===4&&floor<5;
+ }
+ view.interiorLights=Array.from({length:4},()=>new THREE.PointLight(0xffffff,0,9));
+ const visible=()=>[...view.interiorModules.values()].filter(node=>node.visible);
+ const mounted=()=>view.interiorLights.filter(l=>l.parent).length;
+ let now=0;
+ function step(z,vehicle,y=.12,scoped=false){
+  traffic.step(.05,{x:27,y,z},vehicle,false,0,now+=300,scoped,vehicle==='bus-1'?'passenger':'driver');
+ }
+ for(const id of ['car-1','bus-1','ambulance']){
+  for(const z of [43,36,29,25]){
+   step(z,id);assert(station.visible&&!view.interiorVisible&&!visible().length&&!mounted(),'Forecourt activated hospital rooms or lights');
+  }
+  step(21,id);assert(entrance.visible&&visible().length===1&&cells.count===2&&!mounted(),'Vehicle must see the entrance without activating other floors');
+  step(24,id);assert(view.interiorVisible,'Missing hysteresis at entrance');
+  step(28,id);assert(!view.interiorVisible&&!visible().length,'Rooms stayed visible after departure');
+ }
+ step(29,null);assert(!mounted(),'A dark light pool changed the global shaders');
+ step(15,null);assert(entrance.visible&&visible().length===6&&cells.count===6&&mounted()===4,'Lobby lost lighting or clinical rooms');
+ step(5,null,1.92);assert(visible().length===11,'Stairs must show both adjoining floors');
+ step(5,null,18.12);assert(visible().length===6&&visible().every(n=>n.position.y>18||n.userData.hospitalStair),'Missing stair landing on top floor');
+ step(36,null,.12,true);assert(visible().length===31,'Scoped hospital view is incomplete');
+ step(15,null);step(15,'bus-1');assert(!mounted(),'Boarding left the light pool active');
+ view.burnedBuildings=new Set(['hospital']);step(15,null);
+ assert(!view.interiorVisible&&!visible().length&&!mounted(),'Burned hospital still active');
+ traffic.clear();cells.dispose();cells.geometry.dispose();cells.material.dispose();
+}
+
 export async function run(offline=false){
  const assert=(ok,message)=>{if(!ok)throw Error(message);};
+ hospitalDriveBy(assert);
  const root=new THREE.Group(),scene=new THREE.Scene();scene.add(root);
  const ground=new THREE.Mesh(new THREE.PlaneGeometry(30,30),new THREE.MeshBasicMaterial({color:0x101010}));
  ground.rotation.x=-Math.PI/2;scene.add(ground);

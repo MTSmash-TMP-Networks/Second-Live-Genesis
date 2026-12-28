@@ -892,6 +892,14 @@ export class FreeWorldView{
    this.village.updateRange(player,430);
    for(const a of this.traffic.cars.values())expose(a.root);
    for(const a of this.peers.values())if(!a.target.dead)expose(a.g);
+   // The hospital can be beyond the normal draw radius at spawn. Warm
+   // just its exterior and entrance in the full-map pass. Do not fetch
+   // anything here or promote hidden wards, ruined rooms or damage cells.
+   const medical=this.traffic.medical;
+   if(medical?.station&&!medical.burnedBuildings?.has('hospital')){
+    expose(medical.station);
+    expose(medical.interiorModules.get('hospital-module:entry'));
+   }
    await prepare();
   }finally{
    for(let i=restore.length-1;i>=0;i--)restore[i]();
