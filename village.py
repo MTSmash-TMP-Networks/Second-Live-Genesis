@@ -710,7 +710,11 @@ class Village:
                                           max(origin[0],end[0])+.001,max(origin[2],end[2])+.001)
                             if hasattr(solids,'nearby') else solids)
                 if any(prism_ray(origin,direction,o,d)<d-.15 for o in candidates):continue
-                lines=GREETINGS[(int(now//11)+a['slot']+b['slot'])%len(GREETINGS)]
+                parks=getattr(world,'park_life',None)
+                together=parks and a.get('dailyPlace') in parks.parks and a.get('dailyPlace')==b.get('dailyPlace')
+                lines=(('Schön, dich im Park zu sehen!', 'Ja, lass uns eine Runde gehen.') if together and parks.friend(a['slot'],b['slot']) else
+                       ('Ein schöner Platz für eine Pause.', 'Hier ist es wirklich angenehm.') if together else
+                       GREETINGS[(int(now//11)+a['slot']+b['slot'])%len(GREETINGS)])
                 a.update(socialPartner=b['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=True,socialLine=lines[0])
                 b.update(socialPartner=a['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=False,socialLine=lines[1])
                 break
@@ -867,6 +871,7 @@ class Village:
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
         yield from self.structure.solids()
         yield from self.construction_solids()
+        yield from getattr(self,'park_parts',{}).values()
     def targets(self,origin,reach):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
         yield from self.structure.targets(origin,reach)
@@ -1039,7 +1044,7 @@ class Village:
         if getattr(self,'site_work',None):self.site_work.tick(now,dt)
         if getattr(world,'law',None):world.law.tick(now,dt,evading)
         if getattr(self,'event',None):self.event.step(now,dt)
-        if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()):self.social_step(now,players,solid_rows)
+        if any(r.get('fit',{}).get('nativeAccess') for r in self.structure.rows.values()) or (life and any(j.park for j in life.journeys.values())):self.social_step(now,players,solid_rows)
         for npc in list(self.npcs):
             if npc.get('eventRole') or npc['slot'] in evading:continue
             medical=getattr(self,'medical',None)

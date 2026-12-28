@@ -447,6 +447,8 @@ class FreeWorld:
             self._hospital_layout = self.hospital_collision_index()
         from city_life import CityLife
         self.city_life=CityLife(self)
+        from park_life import ParkLife
+        self.park_life=ParkLife(self)
 
     def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
         if collision and service is self.medical:
@@ -957,7 +959,7 @@ class FreeWorld:
             colliders+=self.police_parts
             colliders+=self.fire_parts
             colliders+=self.frontier_parts+self.growth.colliders
-            colliders+=list(self.street_solids())
+            colliders+=list(self.street_solids())+list(self.village.park_parts.values())
             # Native collision IDs are stable. Keep their slot numbers stable
             # too: opening one door must not shift thousands of subsequent
             # hospital parts and invalidate every spatial bin on the wire.
@@ -1788,10 +1790,13 @@ class FreeWorld:
             if abs(self.village.walk_height(p[0],p[2],p[1])-p[1])>.22:return False
             if not self.seat_space_clear(row,p,ignore,solids=solids):return False
         return True
+    def furniture_part(self,key):
+        return self.village.structure.parts.get(key) or self.village.park_parts.get(key)
+
     def sit(self,row,data,now):
         need(not row.get('seat'),'Bitte zuerst aufstehen',409)
         key=data.get('id');need(isinstance(key,str),'Ungueltiger Sitzplatz')
-        part=self.village.structure.parts.get(key)
+        part=self.furniture_part(key)
         need(part and part.get('furniture') and part['hp']>0 and part['type'] in ('chair','sofa','bed','toilet'),
              'Platz nicht verfügbar',409)
         old=row['position'];b,s=part['bounds']
@@ -1891,7 +1896,7 @@ class FreeWorld:
         for row in self.players.values():
             seat=row.get('seat')
             if not seat:continue
-            p=self.village.structure.parts.get(seat['id']);x,y,z=seat['position']
+            p=self.furniture_part(seat['id']);x,y,z=seat['position']
             if not p or p['hp']<=0 or abs(self.village.walk_height(x,z,y)-y)>.005:
                 self.stand(row,now,True)
         # Snapshots are per connection. Only recheck resident support on
@@ -1901,7 +1906,7 @@ class FreeWorld:
         for npc in self.village.npcs:
             seat=npc.get('seat')
             if not seat:continue
-            p=self.village.structure.parts.get(seat['id']);x,y,z=seat['position']
+            p=self.furniture_part(seat['id']);x,y,z=seat['position']
             if not p or p['hp']<=0 or abs(self.village.walk_height(x,z,y)-y)>.005:
                 self.stand_resident(npc,now,forced=True)
     def blocked(self,p,height=1.6,solids=None,*,airborne=False):
@@ -2075,6 +2080,7 @@ class FreeWorld:
         need(not approach or not overlap(b,s,*approach),'Zufahrt zur Militärbasis freihalten',409)
         need(not any(overlap(b,s,*part['bounds']) for part in self.frontier_parts),'Bauwerk im Stellplatz',409)
         need(not any(overlap(b,s,*box) for box in self.growth.reserved),'Bauplatz oder Zufahrt der Stadt reserviert',409)
+        need(not self.park_life.reserved(b,s),'Öffentlicher Park oder Fußweg bleibt frei',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
         for other in [*self.players.values(),*self.village.snapshot()]:
             need(not overlap(b,s,*self.body_box(other['position'],1.6)),'Spieler im Stellplatz',409)

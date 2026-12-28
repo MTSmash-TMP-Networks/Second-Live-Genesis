@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import {GroundLightBatch} from '../web/engine/street_finish.js';
 import {VillageRoads} from '../web/engine/village_landscape.js';
+import {PublicParks} from '../web/engine/public_parks.js';
+import {AircraftReceivers} from '../web/engine/aircraft_receivers.js';
 import {windowRoom,windowLightLevel} from '../web/engine/village.js';
 import {foregroundAvatarStatus} from '../web/engine/free_world.js';
 export function run(){
@@ -19,13 +21,27 @@ export function run(){
  assert(batch.geometry.drawRange.count===216,'Expected single batched footprint');batch.dispose();
  const roads=new VillageRoads(new THREE.Group(),(root,p,s,m)=>{const o=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),m);o.position.set(...p);o.scale.set(...s);root.add(o);return o;},{stableLighting:true});
  // Authoritative fixture rows, no dependence on client-side site placement.
- roads.setStreetObjects(Array.from({length:20},(_,i)=>({id:'lamp:road:test:'+i,asset:'street-lamp',position:[i*8,0,0],yaw:0})));
+ roads.setStreetObjects(Array.from({length:20},(_,i)=>({id:i===19?'lamp:park:test':'lamp:road:test:'+i,asset:'street-lamp',position:[i*8,0,0],yaw:0})));
  roads.setNight(1,{x:0,z:0},8);
  assert(roads.lampSites.length===20&&roads.glows.count===20,'All streetlights must retain a visible glow');
  assert(roads.lightPool.length===8&&roads.lightPool.every(l=>!l.castShadow),'Dynamic light budget increased');
  const damaged='lamp:road:test:0';roads.setDamage({[damaged]:0});assert(roads.glows.count===19,'Destroyed lamp still glowing');
  roads.setDamage({});assert(roads.glows.count===20,'Repaired lamp must glow again');roads.setNight(0,{x:50,z:0},8);assert(!roads.glows.mesh.visible&&roads.lightPool.every(l=>l.intensity===0),'Daylight must turn street lighting off');
- roads.clear();renderer.dispose();
+ roads.clear();
+ const parkRoot=new THREE.Group(),snow={value:0},parks=new PublicParks(parkRoot,snow);scene.add(parkRoot);
+ const fixture={id:'park-test',label:'Lindenpark',kind:'park',side:1,bounds:[[-5,0,-6],[10,.02,12]],
+  paths:[[[-3,0,-.7],[5,.02,1.4]]],colliders:[
+   {type:'sofa',side:-1,bounds:[[2,0,1],[.64,.94,2.16]]},
+   {type:'planter',bounds:[[-4,0,2],[2.1,.45,.84]]},{type:'sign',bounds:[[-4,0,-3],[.22,1.55,1.1]]}]};
+ const receivers=new AircraftReceivers();receivers.watch(parkRoot);
+ parks.set([fixture]);const group=parkRoot.children[0];
+ assert(group.children.filter(o=>o.isInstancedMesh).length<=9,'Park is not render-batched');
+ assert(group.children.filter(o=>o.isInstancedMesh).some(o=>o.count>=8),'Missing shared furniture/plant geometry');
+ const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(6,9,3);scene.add(sun,new THREE.AmbientLight(0xffffff,1));
+ const clear=read();snow.value=1;const snowy=read();assert(snowy>clear,'Park paths must use the shared snow coverage');
+ parks.set([structuredClone(fixture)]);assert(parkRoot.children[0]===group,'Unchanged park was rebuilt');
+ parks.set([]);assert(parkRoot.children.length===0,'Old park still rendered');receivers.dispose();
+ renderer.dispose();
  const pane={index:4,face:2,bounds:[[0,1,1],[.1,1,1]]},room={index:2,floor:0,zones:[[.25,0,3,4]],lamp:[1,2.4,2]};
  const row={kind:'house',hp:100,rooms:[room,{...room,index:3,floor:3}],roomLights:{2:true}};
  assert(windowRoom(row,pane)===room,'Window assigned to wrong floor');

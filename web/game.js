@@ -1319,7 +1319,7 @@ function freeDims(size=freeSize,shape=freeShape){
 }
 function freeShapeLabel(){return {'cube':'Würfel','wall-z':'Wandplatte Z','wall-x':'Wandplatte X','floor':'Bodenplatte'}[freeShape];}
 function freeOwn(b){return !!b&&b.ownerSlot===accountProfile?.slot;}
-function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).filter(b=>b.hp>0).flatMap(b=>b.kind==='construction-site'?(b.colliders||[]):[b]));}
+function freeObstacles(s){return s.obstacles||s.blocks.concat((s.scenery||[]).filter(b=>b.hp>0).flatMap(b=>['construction-site','park'].includes(b.kind)?(b.colliders||[]):[b]));}
 function freeWalkBlocked(s,x,y,z,height=1.6){return aircraftBlocks(s.aircraft,x,y,z,height)||freeBlocked(freeObstacles(s),x,y,z,height)||vehicleBlocked(s.vehicles,x,y,z,height)||vehicleBlocked(s.serviceVehicles,x,y,z,height);}
 function rideTarget(v){return !!v&&(v.taxiAvailable||v.driverSlot!=null&&v.passengerSlot==null&&['sedan','hatchback','suv','taxi'].includes(v.kind));}
 function freeVehicleTarget(s){
@@ -1414,16 +1414,16 @@ function freeFurnitureTarget(s){
  if(typeof hit?.id!=='string')return null;
  const item=s.furnitureById?.get(hit.id)??(!s.furnitureById&&(s.structureParts||[]).find(p=>p.id===hit.id));
  if(!item?.furniture||!(item.hp>0)||!Object.hasOwn(homeUses,item.type))return null;
- if(item.type!=='chair'&&item.theme!=='home')return null;
+ if(item.type!=='chair'&&item.theme!=='home'&&item.theme!=='park')return null;
  if(s.seat&&(!['media','desk','coffee','dining','lamp'].includes(item.type)||item.type!=='media'&&hit.dist>2.5))return null;
  return item;
 }
 function furnitureHint(s,item){
  if(!item)return null;
- const [name,off,on]=homeUses[item.type];
+ const [defaultName,off,on]=homeUses[item.type],name=item.theme==='park'?'Parkbank':defaultName;
  const state=s.houseActions?.find(a=>a.id===item.id);
  if(freeChairTarget(s,item)){
-  const used=[...(s.peers||[]),...(s.npcs||[])].filter(p=>p.seat?.id===item.id),capacity=used[0]?.seat.capacity||1;
+  const used=[...(s.peers||[]),...(s.npcs||[])].filter(p=>p.seat?.id===item.id),capacity=used[0]?.seat.capacity||(item.theme==='park'?2:1);
   return {name:used.length?name+' · '+used.length+'/'+capacity:name,label:used.length>=capacity?'Besetzt':off,disabled:used.length>=capacity};
  }
  if(item.type==='kitchen'&&state)return {name,label:state.ready?'Essen':'Kocht …',disabled:!state.ready};
@@ -1537,13 +1537,15 @@ function rebuildFreeObstacles(s){
   cache.set(row.id,group);return group;
  });
  s.structureCache=cache;s.structureParts=s.structureGroups.flatMap(group=>group.parts);
- s.furnitureById=new Map(s.structureParts.filter(p=>p.furniture).map(p=>[p.id,p]));
+ const parks=scenery.filter(r=>r.kind==='park'),parkParts=parks.flatMap(r=>r.colliders||[]);
+ s.parkMapKey=JSON.stringify(parks.map(r=>[r.id,r.bounds,r.paths]));s.parkRows=parks;
+ s.furnitureById=new Map(s.structureParts.concat(parkParts).filter(p=>p.furniture).map(p=>[p.id,p]));
  if(!bindSceneIndex(s)){
   const base=s.blocks.concat(scenery.filter(b=>b.kind==='tree'&&b.hp>0));
   const burned=new Set((s.buildingRuins||[]).map(r=>r.id));
   const serviceSolid=p=>p.solid&&(p.hp??100)>0&&!burned.has(p.building);
   s.collisionPacket=null;s.validCollisionPacket=null;
-  s.obstacles=base.concat(buildings.flatMap(villageColliders),s.terrain?.frontier?frontierSolids(s.terrain.frontier):[],
+  s.obstacles=base.concat(parkParts,(s.streetObjects||[]).filter(r=>r.id?.startsWith('lamp:park:')&&(r.hp??100)>0),buildings.flatMap(villageColliders),s.terrain?.frontier?frontierSolids(s.terrain.frontier):[],
    scenery.filter(r=>r.kind==='construction-site').flatMap(r=>(r.colliders||[]).filter(p=>(p.hp??100)>0)),
    (s.serviceStation?.parts||[]).filter(serviceSolid),(s.hospital?.parts||[]).filter(serviceSolid),
    s.terrain?.policeStation?policeStationSolids(s.terrain.policeStation,s.cellLocks).filter(p=>p.vehicleSurface||!burned.has('police')):[],
@@ -2770,6 +2772,7 @@ function updateFreeUI(){
    if(distance<closestDistance){closestDistance=distance;closest=label;}
   }
  }
+ for(const park of s.parkRows||[]){const [[x,,z],[w,,d]]=park.bounds;const dist=Math.hypot(player.x-x-w/2,player.z-z-d/2);if(dist<closestDistance){closestDistance=dist;closest=park.label;}}
  s.nearShop=closest;
  const cityTitle=[s.cityLife?.weekday,...hoursText].filter(Boolean).join(' · ');
  if($('free-time').title!==cityTitle)$('free-time').title=cityTitle;
@@ -3345,7 +3348,7 @@ function minimapRoomShapes(walls,objects,layout,bodies,held){
 let lastMinimap=-Infinity;
 function freeMinimapLayer(s,dpr){
  const cached=s.minimapLayer;
- if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.town===s.townGrowth&&cached.dpr===dpr)return cached;
+ if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.town===s.townGrowth&&cached.parks===s.parkMapKey&&cached.dpr===dpr)return cached;
  // Rasterize the static map once at the same device-pixel scale as the
  // on-screen map. Every render frame now only transforms that image.
  const half=FREE_LAYOUT.half,east=s.terrain?.frontier?.east??half,cx=(east-half)/2;
@@ -3393,10 +3396,14 @@ function freeMinimapLayer(s,dpr){
    }
    for(const r of s.townRoads||s.villageRoads||[])if(r.kind==='street')box([r.x,0,r.z],[r.w,0,r.d],'#5e6162');
   }
+  for(const park of s.parkRows||[]){
+   const {p,s}=freeBounds(park);box(p,s,'#8ab35e');
+   for(const bounds of park.paths||[]){const {p,s}=freeBounds({bounds});box(p,s,'#c9b894');}
+  }
   for(const b of s.blocks){if((b.hp??100)<=0)continue;const {p,s}=freeBounds(b);box(p,s,b.model?'#e1bc85':b.texture?'#9bbeb8':'#a9b5bc');}
   for(const x of [-half,east])box([x,0,0],[.2,0,2*half],'#abb8bf');
   for(const z of [-half,half])box([cx,0,z],[east+half,0,.2],'#abb8bf');box([0,0,half],[2,0,.3],'#68e3b7');
- return s.minimapLayer={canvas,half:margin,cx,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth};
+ return s.minimapLayer={canvas,half:margin,cx,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,parks:s.parkMapKey};
 }
 function policeMarker(ctx,x,y,r){
  ctx.save();ctx.translate(x,y);
@@ -3514,6 +3521,9 @@ function updateMinimap(now,vr=false){
    }
   if(freeState.towTruck){const p=freeView.traffic.service.renderPose?.position||freeState.towTruck.position;dot(project(p[0],p[2]),'#efa447',4);}
   if(freeState.ambulance){const p=freeView.traffic.medical.renderPose?.position||freeState.ambulance.position;dot(project(p[0],p[2]),'#55b8ff',4);}
+  for(const park of freeState.parkRows||[]){const {p}=freeBounds(park),q=project(p[0],p[2]);if(Math.hypot(...q)>73)continue;
+   ctx.fillStyle='#edf6d7';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.fillStyle='#3c733c';ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('P',...q);
+  }
   if(freeState.hospital){const p=freeState.hospital.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#f8f8f3';ctx.fillRect(q[0]-6,q[1]-6,12,12);ctx.fillStyle='#c52932';ctx.font='bold 10px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('H',...q);}
   if(freeState.serviceStation){const p=freeState.serviceStation.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#e14339';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText('T',...q);}
   if(freeState.vehicle&&freeState.vehicles.some(v=>v.id===freeState.vehicle&&v.fireEngine)){
