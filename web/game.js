@@ -1894,6 +1894,7 @@ function syncPoliceCase(s,result){
    checking:['Kontrolle läuft',vehicle?'Fahrzeug stehen lassen.':'Bitte stehen bleiben.'],
    wanted:[multiple?patrolCount+' Streifen verfolgen dich':'Verfolgung aktiv',vehicle?'Anhalten, aussteigen und stehen bleiben.':'Bleib bei der Polizei stehen, um dich zu ergeben.'],
    arrest:({
+    pickup:['Festgenommen','Eine Streife kommt, um dich abzuholen.'],
     escort:['Festgenommen','Du wirst zum Streifenwagen begleitet.'],
     boarding:['Einsteigen','Du nimmst auf der Rückbank Platz.'],
     drive:['Polizeitransport','Auf dem Weg zur Wache.'],

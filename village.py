@@ -297,13 +297,14 @@ class Village:
             self.npcs.append(npc)
     def add_driver(self,car,position,yaw,now):
         world=getattr(getattr(self,'event',None),'world',None)
-        if car.get('stationDuty') and world and not car.get('patrolDriverOut'):
-            # A reserve officer is already on the roster. A hit in the
-            # driver's seat must give EMS the same person, not a new NPC.
+        if (car.get('stationDuty') or car.get('patrolUrgency')) and world and not car.get('patrolDriverOut'):
+            # Fire evacuation and EMS must use the dispatch roster too.
             officer=world.law.drivers[car['id']]
             if officer not in self.npcs:
                 world.reset_resident_motion(officer)
-                officer.update(position=position[:],navSafe=position[:],yaw=yaw,stationOfficer=True)
+                officer.update(position=position[:],navSafe=position[:],yaw=yaw,
+                               stationOfficer=bool(car.get('stationDuty')),patrolOfficer=bool(car.get('patrol')))
+                if car.get('patrol'):officer['home']=position[:]
                 self.npcs.append(officer)
             return officer
         city=getattr(world,'city_life',None)

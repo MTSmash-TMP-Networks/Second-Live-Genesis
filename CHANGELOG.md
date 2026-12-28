@@ -2,6 +2,7 @@
 
 ## 0.16.23
 
+- Keep surviving officers in pursuit on foot when a patrol car burns, breaks down or loses its driver. Wait for a safe exit, share sightings and hand detainees to a working patrol. Reuse the same crew across fire evacuation, medical care, towing and return to the station.
 - Give residents distinct work rounds, short stops and alternative destinations when blocked. Stagger distant updates up to 120 m and check for pedestrians before pulling out of a commuter bay.
 - Staff reception and dispatch two additional two-person teams from the police station using the existing SUVs. Animate both doors, announce pending backup and return crews to their posts after a call.
 - Escalate sustained speeding after an order to stop, keep crews assigned when a suspect drives away, and improve pursuit, obstacle recovery and parking without bypassing collision checks.

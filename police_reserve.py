@@ -198,6 +198,14 @@ class StationResponse:
         c.update(npc=False,driverAway=True,parked=True,speed=0.,brake=True,blueLight=False,siren=False)
         self.stand_down(team,now)
 
+    def return_on_foot(self,n):
+        team=next(t for t in self.teams if t.car['id']==n['patrolUnit'])
+        stop_walking(n)
+        n.pop('driverCar',None)
+        n.update(stationOfficer=True,patrolOfficer=False,home=n['post'][:],
+                 weapon=None,activity=None,dialogue=None,walkIndex=0,
+                 postRoute=self.aisle(team,n['position'])[1::-1]+[n['post']])
+
     def posts(self,team,now,dt,evading):
         w=self.world
         opened=available_station(w)
@@ -267,7 +275,7 @@ class StationResponse:
                 if case:self.approach(team,now,dt,evading)
                 else:self.stand_down(team,now)
                 continue
-            if any(u.patrol is c for k in self.law.cases.values() for u in k.units):continue
+            if c['id'] in self.law.exits or any(u.patrol is c for k in self.law.cases.values() for u in k.units):continue
             if c.get('airborne') or c.get('contactVelocity'):continue
             if team.stage=='recover' or not usable(c):
                 self.recover(team,now)

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from free_world import FreeWorld, SPAWN, ray_box
+from free_traffic import local_point
 from game_accounts import DEFAULT_AVATAR
 from police_station import cell_route
 from world_capture import CaptureError
@@ -101,6 +102,148 @@ class PoliceDutyTests(unittest.TestCase):
         self.assertTrue(second['siren'])
         self.assertEqual(second['patrolTarget'],car['position'])
         self.assertNotIn('patrolTarget',first)
+
+    def test_dismounted_crew_runs_after_wreck_and_hands_over_to_live_patrol(self):
+        lead,backup=self.law.patrols
+        lead['speed']=0.
+        self.actor.update(position=self.position(12.),stance='sprint')
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.advance(1)
+        case=self.law.cases[id(self.actor)]
+        crew=case.officer,case.cover
+        start=[math.dist(n['position'],self.actor['position']) for n in crew]
+        self.w.traffic.hurt(lead,0,100,self.now)
+        self.advance(20)
+        self.assertIs(case.patrol,backup)
+        self.assertFalse(lead.get('patrolTarget') or lead['blueLight'] or lead['siren'])
+        for n,gap in zip(crew,start):
+            self.assertTrue(n['patrolOfficer'] and n['moving'])
+            self.assertLess(math.dist(n['position'],self.actor['position']),gap-3.)
+        self.advance(80,until='arrest')
+        self.assertTrue(self.actor.get('detained'))
+        self.assertIn(case.guard,crew)
+        self.assertEqual(self.law.public(self.actor,self.now)['stage'],'pickup')
+        self.assertFalse(lead.get('passenger') or lead.get('custodySide'))
+        backup.update(position=self.position(19.),speed=0.,yaw=lead['yaw'])
+        for _ in range(250):
+            self.advance(1)
+            if self.actor.get('vehicle'):break
+        self.assertEqual(self.actor.get('vehicle'),backup['id'])
+        self.assertEqual(backup['passenger'],'driver')
+        self.assertFalse(case.foot or case.guard)
+        self.assertTrue(self.actor['detained'])
+
+    def test_foot_sightings_search_and_escape_without_a_working_car(self):
+        self.law.patrols[1]['hp']=0
+        self.actor['position']=self.position(11.)
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.advance(1)
+        case=self.law.cases[id(self.actor)]
+        case.backup_at=math.inf
+        self.w.traffic.hurt(self.c,0,100,self.now)
+        self.actor['position']=self.position(28.)
+        self.advance(48)
+        self.assertFalse(case.units or case.searching)
+        self.assertEqual(case.last_known,self.actor['position'])
+        self.actor['position']=[100.,0.,-100.]
+        self.advance(50)
+        self.assertTrue(case.searching)
+        self.assertEqual(case.last_known,self.position(28.))
+        self.assertFalse(self.actor.get('detained'))
+        self.now=case.expires
+        self.advance(2)
+        self.assertTrue(self.law.public(self.actor,self.now)['escaped'])
+        self.assertFalse(case.foot)
+
+    def test_explosion_before_law_tick_reuses_both_seats_and_no_repair_clone(self):
+        self.drive(16.)
+        self.law.report(self.actor,'Tötungsdelikt',self.now)
+        self.advance(1)
+        c=self.c
+        key=c['id']
+        self.w.traffic.explode(self.w,c,self.now)
+        self.advance(20,traffic=True)
+        case=self.law.cases[id(self.actor)]
+        expected={self.law.officers[key]['slot'],self.law.drivers[key]['slot']}
+        self.assertEqual({f.officer['slot'] for f in case.foot},expected)
+        self.assertFalse(self.actor.get('detained'))
+        walking=[n['slot'] for n in self.w.village.npcs if n.get('patrolUnit')==key or n.get('driverCar')==key]
+        self.assertCountEqual(walking,expected)
+        service=self.w.traffic.service
+        self.assertTrue(service.ready(c,self.now+25.))
+        c.update(serviceState='repairing',serviceUntil=self.now)
+        service.repair_tick(self.w,c,self.now)
+        service.departures[key]=dict(search=None,path=[],goal=(c['route'],c['d'],self.position(45.),c['yaw']),blocked=0)
+        service.depart(self.w,c,.05,self.w.traffic.static(self.w))
+        self.assertTrue(c['npc'])
+        row=next(o for o in self.w.traffic.snapshot(self.w.players) if o['id']==key)
+        self.assertNotIn(row.get('patrolDriverSlot'),expected)
+        self.assertNotIn(c,self.law.available())
+
+    def test_blast_waits_for_landing_and_both_officers_get_around_wreck(self):
+        self.drive(16.)
+        self.law.report(self.actor,'Tötungsdelikt',self.now)
+        self.advance(1)
+        case=self.law.cases[id(self.actor)]
+        c=self.c
+        self.w.traffic.release('driver',self.actor,self.now)
+        self.actor['position']=local_point(c['position'],c['yaw'],-18.,0.)
+        point=local_point(c['position'],c['yaw'],-1.,0.)
+        self.w.traffic.blast_car(c,point,[math.cos(c['yaw']),0.,-math.sin(c['yaw'])],130,1.,self.now)
+        self.advance(1,traffic=True)
+        self.assertTrue(c.get('contactVelocity'))
+        self.assertFalse(case.foot)
+        for _ in range(90):
+            self.advance(1,traffic=True)
+            if case.foot:break
+        self.assertFalse(c.get('airborne') or c.get('contactVelocity'))
+        self.assertEqual(len(case.foot),2)
+        before={f.officer['slot']:math.dist(f.officer['position'],self.actor['position']) for f in case.foot}
+        self.advance(90,traffic=True)
+        self.assertEqual(len(case.foot),2)
+        for f in case.foot:
+            gap=math.dist(f.officer['position'],self.actor['position'])
+            self.assertLess(gap,before[f.officer['slot']]-4.)
+
+    def test_guard_lost_after_safe_exit_and_no_unbounded_pickup(self):
+        car=self.drive(16.)
+        self.law.report(self.actor,'Tötungsdelikt',self.now)
+        self.advance(1)
+        self.w.traffic.hurt(self.c,0,100,self.now)
+        self.advance(1)
+        case=self.law.cases[id(self.actor)]
+        guard,other=(f.officer for f in case.foot)
+        guard['position']=local_point(car['position'],car['yaw'],2.,0.)
+        self.advance(12)
+        self.assertFalse(case.guard or self.actor.get('detained'))
+        car['speed']=0.
+        self.advance(14)
+        self.assertIs(case.guard,guard)
+        self.assertFalse(self.actor.get('vehicle'))
+        self.w.village.damage_npc(guard,None,100,self.now)
+        self.advance(1)
+        self.assertFalse(case.guard or self.actor.get('detained'))
+        self.assertEqual([f.officer for f in case.foot],[other])
+        other['position']=self.actor['position'][:]
+        self.advance(12)
+        self.assertIs(case.guard,other)
+        self.now=case.pickup_until
+        self.advance(1)
+        self.assertFalse(self.actor.get('detained'))
+        self.assertEqual(self.phase(),'released')
+
+    def test_no_transport_available_does_not_leave_player_locked(self):
+        self.law.patrols[1]['hp']=0
+        for team in self.law.reserve.teams:team.car['hp']=0
+        self.actor['position']=self.position(8.)
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.advance(1)
+        self.w.traffic.hurt(self.c,0,100,self.now)
+        self.advance(90,until='arrest')
+        self.assertTrue(self.actor.get('detained'))
+        self.advance(100,until='released')
+        self.assertEqual(self.phase(),'released')
+        self.assertFalse(self.actor.get('detained') or self.actor.get('vehicle'))
 
     def test_two_dismounted_crews_do_not_pool_contact_time_or_double_book(self):
         first,second=self.law.patrols
