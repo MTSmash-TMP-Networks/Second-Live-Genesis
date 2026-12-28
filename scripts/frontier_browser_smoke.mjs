@@ -21,6 +21,7 @@ assert.equal(fixture.status,0,fixture.stderr);
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
  import {FreeWorldView} from './web/engine/free_world.js';
+ import {BlastFires,HouseFires} from './web/engine/shotfx.js';
  import {RoomRenderer} from './web/engine/renderer.js';
  import {PredictionSurfaces} from './web/engine/vehicle_prediction.js';
  import {harborSolids} from './web/engine/harbor.js';
@@ -84,6 +85,37 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
    check(renderer.getContext().getError()===0,'WebGL rendering');
   };
   window.finish=()=>{
+   // The old upright sprites disappeared when looking down from a helicopter.
+   // Use an empty background so the sky and buildings cannot pass the test.
+   const gl=renderer.getContext(),pixels=new Uint8Array(4*gl.drawingBufferWidth*gl.drawingBufferHeight);
+   for(const house of [false,true]){
+    let ms=0;
+    const scene=new THREE.Scene(),clock=()=>ms,point=[0,0,0];
+    const fire=house?new HouseFires(scene,clock):new BlastFires(scene,()=>0,clock);
+    if(house)fire.sync([{id:'building-0',point,age:0,stage:0,bounds:[[-5,0,-8],[10,6,8]],
+     fronts:[[5,2,-4],[-5,2,-4],[0,2,0],[0,2,-8]]}],1,new Map());
+    else fire.sync([{id:1,point,ground:true,age:0}],1);
+    for(const eye of [[0,1.3,6],[0,6,.005]]){
+     camera.position.set(...eye);camera.lookAt(0,.6,0);
+     const mask=new Uint8Array(pixels.length/4);
+     for(const t of [2000,2150]){
+      ms=t;fire.step(camera.position);
+      renderer.render(scene,camera);
+      check(renderer.info.render.calls===1,'single fire batch');
+      gl.readPixels(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+      let hot=0,changed=0;
+      for(let i=0;i<pixels.length;i+=4){
+       const lit=pixels[i]>=160&&pixels[i+1]>=90&&pixels[i+2]<pixels[i+1]*.85?1:0;
+       hot+=lit;
+       if(mask[i/4]!==lit)changed++;
+       mask[i/4]=lit;
+      }
+      check(hot>mask.length*.004,'visible flame from '+eye+' house='+house);
+      if(t===2150)check(changed>hot*.05,'flame moves with time');
+     }
+    }
+    fire.clear();fire.mesh.geometry.dispose();
+   }
    for(const a of aircraft){
     const row={...a,driverSlot:7,grounded:false,power:.8,climb:2,speed:5,position:[a.position[0],8,a.position[2]]};
     check(aircraftBlocks(aircraft,...a.position,1.6),'walk collision');
