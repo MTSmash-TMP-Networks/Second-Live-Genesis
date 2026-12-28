@@ -5,13 +5,26 @@
   "snowEveryBlocks": 6,
   "meanWind": 0.22,
   "anchor": [0.19, 0, 0, 0, 0, 0, 0.18, 14],
+  "climate": {
+    "epochSeconds": 1798416000,
+    "daysPerSeason": 90,
+    "temperatureAmplitude": 14,
+    "shoulderSnowFraction": 0.25,
+    "shoulderSnowChance": 0.25,
+    "seasons": [
+      {"id": "winter", "label": "Winter", "weights": [30, 27, 33, 3, 7, 0]},
+      {"id": "spring", "label": "Frühling", "weights": [22, 13, 37, 12, 12, 4]},
+      {"id": "summer", "label": "Sommer", "weights": [38, 10, 27, 17, 5, 3]},
+      {"id": "autumn", "label": "Herbst", "weights": [18, 20, 40, 8, 11, 3]}
+    ]
+  },
   "patterns": [
-    {"weight": 20, "fronts": []},
-    {"weight": 15, "fronts": ["cloud"]},
-    {"weight": 35, "fronts": ["rain"]},
-    {"weight": 15, "fronts": ["storm"]},
-    {"weight": 10, "fronts": ["rain", "rain"]},
-    {"weight": 5, "fronts": ["rain", "storm"]}
+    [],
+    ["cloud"],
+    ["rain"],
+    ["storm"],
+    ["rain", "rain"],
+    ["rain", "storm"]
   ],
   "fronts": {
     "cloud": {

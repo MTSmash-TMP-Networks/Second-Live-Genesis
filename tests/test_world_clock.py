@@ -4,7 +4,10 @@ import tempfile
 import unittest
 
 from free_world import FreeWorld, L, SharedDay
-from world_weather import WEATHER_SECONDS, weather_conditions, weather_schedule
+from world_weather import (SEASON_SECONDS, YEAR_SECONDS, WEATHER_SECONDS, season_info,
+                           weather_conditions, weather_schedule)
+
+EPOCH = 1798416000
 
 
 class WorldClockTests(unittest.TestCase):
@@ -23,7 +26,8 @@ class WorldClockTests(unittest.TestCase):
     def test_hotel_sleep_keeps_weather_and_persists_day_offset(self):
         with tempfile.TemporaryDirectory() as directory:
             clock = [100.]
-            wall = [3300.]
+            wall = [EPOCH+3300.]
+            season = season_info(wall[0])['id']
             world = FreeWorld(directory, clock=lambda: clock[0], wall=lambda: wall[0])
             self.addCleanup(world.stop_simulation)
             self.assertEqual(world.village.day_seconds, L['daySeconds'])
@@ -38,6 +42,7 @@ class WorldClockTests(unittest.TestCase):
             self.assertTrue(second['skipped'])
             self.assertAlmostEqual(second['dayPhase'], 7/24)
             self.assertEqual(second['weatherTime'], wall[0])
+            self.assertEqual(season_info(second['weatherTime'])['id'], season)
             world.update_weather()
             expected = weather_conditions(wall[0])
             self.assertEqual(world.traffic.weather, expected)
@@ -51,15 +56,15 @@ class WorldClockTests(unittest.TestCase):
     def test_weather_fronts_hold_and_change_gradually(self):
         self.assertEqual(WEATHER_SECONDS, 4800)
         examples = {}
-        for block in range(60):
+        for block in range(EPOCH//WEATHER_SECONDS, (EPOCH+YEAR_SECONDS)//WEATHER_SECONDS):
             _, _, events = weather_schedule(block)
             for kind, start, duration in events:
                 examples.setdefault(kind, (block*WEATHER_SECONDS+start, duration))
         self.assertEqual(set(examples), {'cloud', 'rain', 'storm', 'snow'})
         for kind, (start, duration) in examples.items():
             first = weather_conditions(start)
-            self.assertEqual(first['rain'], 0)
-            self.assertEqual(first['snow'], 0)
+            self.assertAlmostEqual(first['rain'], 0)
+            self.assertAlmostEqual(first['snow'], 0)
             last = weather_conditions(start+duration)
             self.assertAlmostEqual(last['wetness'], 0)
             self.assertAlmostEqual(last['cover'], 0)
@@ -90,12 +95,13 @@ class WorldClockTests(unittest.TestCase):
         totals = dict(clear=0, dry=0, snow=0, rain=0, samples=0)
         event_types, starts, lengths, patterns = set(), set(), set(), set()
         snow_blocks = []
+        climates = {name: dict(samples=0, temperature=0., snow=0) for name in ('winter', 'spring', 'summer', 'autumn')}
         streak = longest = 0
-        # Include past, future and current Unix-time blocks, plus cache eviction.
-        for group_start in (-60, 0, 360000):
-            for block in range(group_start, group_start+60):
+        # Three successive game years, with distinct hashed weather fronts.
+        for group_start in range(EPOCH//WEATHER_SECONDS, (EPOCH+3*YEAR_SECONDS)//WEATHER_SECONDS, YEAR_SECONDS//WEATHER_SECONDS):
+            for block in range(group_start, group_start+YEAR_SECONDS//WEATHER_SECONDS):
                 frames, strikes, events = weather_schedule(block)
-                self.assertEqual(frames[0][1:], frames[-1][1:])
+                self.assertEqual(frames[-1][1:], weather_schedule(block+1)[0][0][1:])
                 self.assertTrue(all(a[0]<b[0] for a,b in zip(frames,frames[1:])))
                 for frame in frames:
                     self.assertTrue(all(0 <= v <= 1 for v in frame[1:-1]))
@@ -106,11 +112,20 @@ class WorldClockTests(unittest.TestCase):
                     lengths.add(round(duration))
                     if kind=='snow':
                         snow_blocks.append(block)
+                        season = season_info((block+.5)*WEATHER_SECONDS)
+                        self.assertTrue(season['id']=='winter' or
+                                        (season['id']=='spring' and season['progress']<.25) or
+                                        (season['id']=='autumn' and season['progress']>.75))
                 for strike in strikes:
                     self.assertGreater(weather_conditions(block*WEATHER_SECONDS+strike)['storm'], .28)
                 block_clear = 0
-                for t in range(0, WEATHER_SECONDS, 15):
+                for t in range(0, WEATHER_SECONDS, 30):
                     w = weather_conditions(block*WEATHER_SECONDS+t)
+                    season = season_info(block*WEATHER_SECONDS+t)['id']
+                    sample = climates[season]
+                    sample['samples'] += 1
+                    sample['temperature'] += w['temperature']
+                    sample['snow'] += w['snow'] > .035
                     sunny = clear(w)
                     block_clear += sunny
                     totals['clear'] += sunny
@@ -118,12 +133,13 @@ class WorldClockTests(unittest.TestCase):
                     totals['rain'] += w['rain'] > .035
                     totals['snow'] += w['snow'] > .035
                     totals['samples'] += 1
-                    streak = streak+15 if sunny else 0
+                    streak = streak+30 if sunny else 0
                     longest = max(longest, streak)
-                self.assertGreaterEqual(block_clear, .70*WEATHER_SECONDS/15)
-            # One randomly placed snow front per six blocks; never adjacent.
-            for first in range(group_start, group_start+60, 6):
-                self.assertEqual(sum(first <= b < first+6 for b in snow_blocks), 1)
+                self.assertGreaterEqual(block_clear, .70*WEATHER_SECONDS/30)
+            # Every full six-block group lying entirely in winter has one snow front.
+            for first in range(group_start, group_start+YEAR_SECONDS//WEATHER_SECONDS, 6):
+                if first%6==0 and all(season_info((b+.5)*WEATHER_SECONDS)['id']=='winter' for b in range(first,first+6)):
+                    self.assertEqual(sum(first <= b < first+6 for b in snow_blocks), 1)
             streak = 0
         self.assertTrue(all(b-a>=3 for a,b in zip(snow_blocks,snow_blocks[1:])))
         self.assertEqual(event_types, {'cloud','rain','storm','snow'})
@@ -135,8 +151,32 @@ class WorldClockTests(unittest.TestCase):
         self.assertGreaterEqual(totals['clear']/totals['samples'], .80)
         self.assertGreaterEqual(totals['dry']/totals['samples'], .90)
         self.assertGreater(totals['rain']/totals['samples'], .02)
-        self.assertTrue(.005 <= totals['snow']/totals['samples'] <= .02)
+        self.assertTrue(.001 <= totals['snow']/totals['samples'] <= .01)
         self.assertGreaterEqual(longest, 33*60)
+        averages = {s: d['temperature']/d['samples'] for s,d in climates.items()}
+        self.assertGreater(averages['summer'], 24)
+        self.assertLess(averages['winter'], 8)
+        self.assertGreater(averages['summer']-averages['winter'], 18)
+        for shoulder in ('spring', 'autumn'):
+            self.assertTrue(averages['winter'] < averages[shoulder] < averages['summer'])
+        self.assertEqual(climates['summer']['snow'], 0)
+        self.assertGreater(climates['winter']['snow'], climates['spring']['snow']+climates['autumn']['snow'])
+
+    def test_calendar_repeats_and_temperature_is_continuous(self):
+        self.assertEqual(SEASON_SECONDS, 90*3600)
+        self.assertEqual(YEAR_SECONDS, 360*3600)
+        names = ('winter', 'spring', 'summer', 'autumn')
+        for year in (-1, 0, 1):
+            for i, name in enumerate(names):
+                start = EPOCH+year*YEAR_SECONDS+i*SEASON_SECONDS
+                self.assertEqual(season_info(start)['id'], name)
+                self.assertEqual(season_info(start-1)['id'], names[i-1])
+                self.assertAlmostEqual(season_info(start+SEASON_SECONDS/2)['progress'], .5)
+                before, after = season_info(start-.001), season_info(start+.001)
+                self.assertAlmostEqual(before['offset'], after['offset'], places=5)
+                for k, v in weather_conditions(start-.001).items():
+                    self.assertAlmostEqual(v, weather_conditions(start+.001)[k], places=4)
+        self.assertEqual(season_info(float('nan')), season_info(0))
 
     def test_weather_reconstructs_after_restart_or_out_of_order_queries(self):
         block = 374660
