@@ -26,7 +26,7 @@
   "textureSize": 512,
   "leaseSeconds": 15,
   "pollMilliseconds": 250,
-  "daySeconds": 1200,
+  "daySeconds": 3600,
   "maxModels": 16,
   "maxOwnModels": 4,
   "maxModelBytes": 134217728
