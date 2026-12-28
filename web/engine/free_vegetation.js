@@ -48,6 +48,7 @@ export function vegetationClearance(doc,boxes=[],roads=[]){
  for(const site of Object.values(doc.frontier?.sites||{})){
   const [b,s]=site.bounds;rect(b[0],b[2],s[0],s[2],.6);
  }
+ if(doc.harbor)rect(-78,244,190,132,0);
  // Hotel arrival apron and taxi bay.
  rect(-9,125,19,25,1);
  return (x,z)=>(grid.get(Math.floor(x/size)+':'+Math.floor(z/size))||[]).some(test=>test(x,z));
@@ -58,7 +59,7 @@ export function* plantSitesProgress(doc,boxes=[],roads=[]){
  let r=rand(1938801);const cell=(x,z,salt)=>rand((Math.imul(Math.round(x*100),73856093)^Math.imul(Math.round(z*100),19349663)^salt)>>>0);
  const add=(kind,x,z,y,scale)=>out.push({kind,x,y,z,scale,yaw:r()*Math.PI*2});
  const dry=(x,z)=>(!doc.frontier||x<125||x<frontierLine(doc.frontier.shore,z)-8)&&!blocked(x,z)&&!terrainWater(doc,x,z);
- for(let x=-145;x<=145;x+=2.2){for(let z=-145;z<=145;z+=2.2){
+ for(let x=-145;x<=145;x+=2.2){for(let z=-145;z<=(doc.south??150)-5;z+=2.2){
   r=cell(x,z,1938801);
   const px=x+(r()-.5)*1.85,pz=z+(r()-.5)*1.85,y=terrainHeight(doc,px,pz),density=.42+.25*Math.sin(px*.073+Math.cos(pz*.062))+.19*Math.cos(pz*.095-px*.032);
   if(r()>density||!dry(px,pz))continue;
@@ -70,7 +71,7 @@ export function* plantSitesProgress(doc,boxes=[],roads=[]){
  // Resume between 2.2m world rows so no frame processes the entire map.
  yield null;
  }
- for(let x=-139;x<=139;x+=8.4){for(let z=-139;z<=139;z+=8.4){
+ for(let x=-139;x<=139;x+=8.4){for(let z=-139;z<=(doc.south??150)-11;z+=8.4){
   r=cell(x,z,3860129);
   const px=x+(r()-.5)*6,pz=z+(r()-.5)*6,y=terrainHeight(doc,px,pz);
   if(r()>.31||!dry(px,pz)||blocked(px+1.7,pz)||blocked(px-1.7,pz)||blocked(px,pz+1.7)||blocked(px,pz-1.7))continue;

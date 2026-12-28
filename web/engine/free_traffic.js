@@ -6,6 +6,7 @@ import {createFireEngine,updateFireEngine} from './fire_engine.js';
 import {createRepairTruck,updateRepairTruck} from './repair_truck.js';
 import {addSuvDetails,addPoliceKit,updatePoliceLights} from './suv_detail.js';
 import {VehicleDebris,poseBlastWreck} from './vehicle_crash.js';
+import {VehicleBursts} from './shotfx.js';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {configureModelTextureCompression,loadVerifiedModel,prepareImportedWorldModel} from './model_texture_loader.js';
@@ -1556,7 +1557,7 @@ export function vehicleVisualState(row,elapsed=0){
   blast:condition==='exploded'&&age<1.6?age:-1};
 }
 export class VehicleFireEffects{
- constructor(scene){
+ constructor(scene,groundHeight){
   this.root=new THREE.Group();this.root.name='Traffic fire particle pools';scene.add(this.root);
   // A single 16 KiB noise tile for both passes. Advecting UVs provide fine
   // curling smoke and flame detail without per-pixel trigonometry.
@@ -1565,6 +1566,7 @@ export class VehicleFireEffects{
   texture.wrapS=texture.wrapT=THREE.RepeatWrapping;
   texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.needsUpdate=true;
   this.smoke=vehicleParticleBatch(this.root,false,texture);this.fire=vehicleParticleBatch(this.root,true,texture);
+  this.bursts=new VehicleBursts(this.root,groundHeight);
   this.debris=new VehicleDebris(this.root);
   // RoomRenderer.prepareWorld traverses visible objects only. Include the
   // empty draw ranges in its loading pass so the first impact does not
@@ -1579,6 +1581,7 @@ export class VehicleFireEffects{
  }
  step(cars,player,time,now,performance,aircraft=null){
   this.smoke.count=this.fire.count=0;this.light.intensity=0;
+  this.bursts.reset();
   let nearest=Infinity;
   const low=performance?.reflections===false;
   this.smoke.material.uniforms.rise.value=time*.15%1;
@@ -1587,7 +1590,14 @@ export class VehicleFireEffects{
   // or unpowered aircraft has no particles, and no separate debris physics.
   for(const group of [cars,aircraft])for(const a of group?.values()||[]){
    if(!a.row.crash&&a.row.condition==='normal'&&!a.model?.pendingPanels)continue;
-   const p=a.root.position,blastOrigin=a.row.explosionPosition;
+   const p=a.root.position;
+   // The pressure wave stays at ignition, even when the wreck is thrown.
+   // Aircraft provide an exact host origin. Cars have a monotonic event id.
+   if(a.row.condition==='exploded'&&!a.row.explosionPosition&&a.row.explosionAge<1.6&&
+       (!a.blastAnchor||a.blastAnchor.seq!==a.row.explosionSeq)){
+    a.blastAnchor={seq:a.row.explosionSeq,point:p.toArray()};
+   }
+   const blastOrigin=a.row.explosionPosition||(a.row.condition==='exploded'&&a.row.explosionAge<1.6?a.blastAnchor?.point:null);
    const dist=Math.min(Math.hypot(p.x-player.x,p.z-player.z),blastOrigin?Math.hypot(blastOrigin[0]-player.x,blastOrigin[2]-player.z):Infinity);
    if(a.model)this.debris.observe(a,dist,now,low);
    if(!a.root.visible||dist>100)continue;
@@ -1646,8 +1656,8 @@ export class VehicleFireEffects{
       .026+.066*fxNoise(k+2),(1-v)*.92,1,.44,.03,k);
     }
    }
-   if(fx.blast>=0){
-    const [bx,by,bz]=blastOrigin||[p.x,p.y,p.z];
+   if(fx.blast>=0&&(dist>(low?22:54)||!this.bursts.add(blastOrigin,fx.blast,seed))){
+    const [bx,by,bz]=blastOrigin;
     const t=fx.blast,v=t/1.6;
     for(let i=0;i<(low?14:24);i++){
      const k=seed+i*9,angle=fxNoise(k)*Math.PI*2,speed=1.5+fxNoise(k+1)*3.5;
@@ -1659,10 +1669,11 @@ export class VehicleFireEffects{
     nearest=dist;
     if(fx.blast>=0&&blastOrigin)this.light.position.set(blastOrigin[0],blastOrigin[1]+1.5,blastOrigin[2]);
     else this.light.position.set(sx,sy+.6,sz);
-    this.light.intensity=fx.blast>=0?90*(1-fx.blast/1.6)+25*fx.fire:fx.fire*(22+7*Math.sin(time*17+seed));
+    this.light.intensity=fx.fire*(22+7*Math.sin(time*17+seed))+
+     (fx.blast>=0?230*Math.exp(-fx.blast*10.4):0);
    }
   }
-  this.debris.step(now,player);
+  this.bursts.finish();this.debris.step(now,player);
   if(this.warming)this.debris.mesh.visible=true;
   for(const b of [this.smoke,this.fire]){
    b.geometry.setDrawRange(0,b.count);b.points.visible=b.count>0||!!this.warming;
@@ -1675,7 +1686,7 @@ export class VehicleFireEffects{
  }
  dispose(){
   for(const b of [this.smoke,this.fire]){b.geometry.dispose();b.material.dispose();}
-  this.turbulence.dispose();this.debris.dispose();this.light.dispose?.();this.root.removeFromParent();
+  this.bursts.dispose();this.turbulence.dispose();this.debris.dispose();this.light.dispose?.();this.root.removeFromParent();
  }
 }
 
@@ -3161,7 +3172,7 @@ export class TrafficView{
  }
  ensureEffects(){
   if(this.fireFX)return;
-  this.fireFX=new VehicleFireEffects(this.scene);
+  this.fireFX=new VehicleFireEffects(this.scene,(x,z)=>terrainHeight(this.terrain,x,z));
   const lightRoot=new THREE.Group();lightRoot.name='Nearest traffic headlights';this.scene.add(lightRoot);
   this.headlightGlows=new GroundLightBatch(lightRoot,64);this.headlightColour=new THREE.Color(0xffedce);
   this.headlights={root:lightRoot,lights:[-1,1].map(()=>{

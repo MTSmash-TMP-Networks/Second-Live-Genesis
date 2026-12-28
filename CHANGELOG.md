@@ -2,6 +2,10 @@
 
 ## 0.16.23
 
+- Extend Free World south to 450 m with a signed through road at the hotel, ten new roads, a ridge circuit, nine coastal blocks, a promenade and an 84 m observation tower. Append terrain rows without renumbering saved vertices. Keep the existing construction grid and taxi destinations. New buildings are solid exteriors.
+- Route two existing civilian drivers around the waterfront, raise the flight ceiling to 120 m and steer parachutes clear of tall roofs. Align map bounds, collisions, weather, craters, repairs and terrain prediction.
+- Render rocket, vehicle and aircraft explosions with pooled smoke, flash, ground-aware dust and debris. Batch the new street facades by block and keep the original actor budgets.
+
 - Keep surviving officers in pursuit on foot when a patrol car burns, breaks down or loses its driver. Wait for a safe exit, share sightings and hand detainees to a working patrol. Reuse the same crew across fire evacuation, medical care, towing and return to the station.
 - Give residents distinct work rounds, short stops and alternative destinations when blocked. Stagger distant updates up to 120 m and check for pedestrians before pulling out of a commuter bay.
 - Staff reception and dispatch two additional two-person teams from the police station using the existing SUVs. Animate both doors, announce pending backup and return crews to their posts after a call.

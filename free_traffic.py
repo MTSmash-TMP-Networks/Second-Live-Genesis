@@ -902,12 +902,12 @@ def concat(*paths):
     if len(out)>1 and math.dist(out[0],out[-1])<.001:out.pop()
     return out
 
-def round_loop(points):
+def round_loop(points,corner=1.5):
     # Only short corner cuts; do not stray outside the road at intersections.
     out=[]
     for i,p in enumerate(points):
         a=points[i-1];b=points[(i+1)%len(points)]
-        la=math.dist(a,p);lb=math.dist(p,b);d=min(1.5,la*.35,lb*.35)
+        la=math.dist(a,p);lb=math.dist(p,b);d=min(corner,la*.35,lb*.35)
         if d<.001:continue
         q=[p[j]+(a[j]-p[j])*d/la for j in range(2)]
         r=[p[j]+(b[j]-p[j])*d/lb for j in range(2)]
@@ -916,8 +916,8 @@ def round_loop(points):
     return concat(out)
 
 class Route:
-    def __init__(self,points):
-        self.points=round_loop(points)
+    def __init__(self,points,corner=1.5):
+        self.points=round_loop(points,corner)
         self.sections=[];self.ends=[];self.length=0.
         for a,b in zip(self.points,self.points[1:]+self.points[:1]):
             length=math.dist(a,b)
@@ -942,7 +942,17 @@ def routes(doc):
     village=[[-65,-58.5],[-65,-1.5]]
     east=concat(r['east-country'],r['village-north'],village,r['village-south'])
     west=concat(r['west-country'],r['hotel-link'],r['village-south'][::-1],village[::-1],r['village-north'][::-1])
-    return [Route(east),Route(east[::-1]),Route(west),Route(west[::-1])]
+    loops=[Route(east),Route(east[::-1]),Route(west),Route(west[::-1])]
+    if 'harbor-ridge' in r:
+        # Keep the original route indices for commuters, patrols and taxis.
+        ridge=r['harbor-ridge']
+        # Skip redundant points on the straight ends so the waterfront
+        # turn is not restricted to the final two metres of the approach.
+        coast=concat([ridge[0]], [p for p in ridge[1:-1] if p[1]!=ridge[0][1] and p[0]!=ridge[-1][0]],
+                     [ridge[-1]], r['harbor-avenue-2'][::-1])
+        # Inner lanes need a radius greater than the 1.55 m lane offset.
+        loops.extend([Route(coast,5.),Route(coast[::-1],5.)])
+    return loops
 
 def road_car(key,kind,model,color,p,yaw,route,d,cruise,driver,now,shape):
     """Same driving, damage and recovery state for civilian and police cars."""
@@ -1160,6 +1170,7 @@ class Traffic:
     airfield=None
     _weather=None
     _east_edge=149.6
+    _south_edge=149.6
     adhesion=travel_pace=1.
 
     @property
@@ -1175,6 +1186,7 @@ class Traffic:
 
     def __init__(self,terrain,clock,vehicle_profiles=None):
         self._east_edge=terrain.doc.get('frontier',{}).get('east',150.)-.4
+        self._south_edge=terrain.doc.get('south',150.)-.4
         self.terrain=terrain;self.routes=routes(terrain.doc);self.last=clock();self.accumulator=0.;self.cars={};self.service=None;self.road_segments=road_segments(terrain.doc);self.tire_surfaces=TireSurface(terrain.doc)
         self._patrol_drives={}
         self.flow=TrafficFlow(self,terrain.doc)
@@ -1184,12 +1196,14 @@ class Traffic:
         # All five supplied models are used; the three taxis use the four-door SUV.
         models=['grand-tourer','muscle-coupe','luxury-suv','mid-engine-supercar','boxy-off-roader','luxury-suv','grand-tourer','muscle-coupe','luxury-suv','luxury-suv','luxury-suv']
         for i,(kind,color) in enumerate(zip(kinds,colors)):
-            route=self.routes[i%4];d=(.19+.29*(i//4))*route.length
+            # Redistribute two civilian drivers, keeping the simulation budget fixed.
+            route_index=i-2 if len(self.routes)>4 and i in (6,7) else i%4
+            route=self.routes[route_index];d=(.19+.29*(i//4))*route.length
             x,z,yaw=route.sample(d)
             driver={**DEFAULT_AVATAR,'model':[1,14,5,18,3,13,4,16,2,15,6][i]}
             key='car-'+str(i+1)
             self.cars[key]=road_car(key,kind,models[i],color,[x,terrain.height(x,z)+.085,z],yaw,
-                                    i%4,d,5.6+(i%3)*.65,driver,self.last,(vehicle_profiles or {}).get(models[i]))
+                                    route_index,d,5.6+(i%3)*.65,driver,self.last,(vehicle_profiles or {}).get(models[i]))
 
         # Separate stable identity and spare-driver slots; don't replace an
         # existing civilian or create a proxy when the original model isn't installed.
@@ -2012,7 +2026,7 @@ class Traffic:
         if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating') or npc.get('vehicleDownAt') is not None:return False
         p=npc['position'];goal=npc.get('vehicleEvadeGoal')
         def clear(q):
-            return (abs(q[1]-p[1])<=.301 and max(abs(q[0]),abs(q[2]))<=148.5 and
+            return (abs(q[1]-p[1])<=.301 and abs(q[0])<=148.5 and -148.5<=q[2]<=self._south_edge-1.1 and
                     self.terrain.water(q[0],q[2])<=max(0.,q[1]+.05) and not world.blocked(q) and
                     not any(not r.get('vehicle') and math.dist(q,r['position'])<.60 for r in world.players.values()) and
                     not any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
@@ -2212,7 +2226,7 @@ class Traffic:
             if abs(pos[0]-x)<=reach and abs(pos[2]-z)<=reach:yield other
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False,relief=None):
         b,s=car_bounds(p,yaw,c)
-        if b[0]<-149.6 or b[0]+s[0]>self._east_edge or b[2]<-149.6 or b[2]+s[2]>149.6:return True
+        if b[0]<-149.6 or b[0]+s[0]>self._east_edge or b[2]<-149.6 or b[2]+s[2]>self._south_edge:return True
         if self.airfield and self.airfield.vehicle_contact(p,yaw,c):return True
         if c.get('serviceMachine'):allow_water=False
         if not allow_water and self.terrain.water(p[0],p[2])>max(0.,p[1]+.1):return True

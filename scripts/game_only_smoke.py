@@ -179,7 +179,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(sum(c['kind']=='taxi' for c in a['vehicles']),3)
             self.assertEqual({c['assetModel'] for c in a['vehicles']},{'boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe','fire-engine','road-truck','city-shuttle'})
             self.assertTrue(all(c['assetModel']=='luxury-suv' for c in a['vehicles'] if c['kind']=='taxi'))
-            self.assertEqual(len(world.traffic.routes),4)
+            self.assertEqual(len(world.traffic.routes),6)
             self.assertTrue(all(r.length>300 for r in world.traffic.routes))
             taxi=world.traffic.cars['car-11']
             self.assertTrue(taxi['parked'])
@@ -2663,7 +2663,8 @@ class GameOnlyTest(unittest.TestCase):
                     for hx in (-80,-50):
                         for hz in (-49,-30,-11):
                             self.assertGreater(math.hypot(max(0,abs(x-hx)-5),max(0,abs(z-hz)-5)),r['width']/2+.65)
-        self.assertGreater(total,860);self.assertLess(total,880)
+        # V4 widened the west-country curve around the final town lot.
+        self.assertAlmostEqual(total,885.070155,places=5)
         trees=[r for r in make_scenery(terrain) if r['kind']=='tree']
         suppressed=[r for r in trees if clear_road_tree(terrain.doc,r)]
         self.assertTrue(suppressed);self.assertGreater(len(trees)-len(suppressed),150)
@@ -4321,7 +4322,7 @@ class GameOnlyTest(unittest.TestCase):
             self.assertEqual(scene['count'],len(session['blocks'])+scene['treeSlots']+len(scene['buildings']))
             self.assertEqual(set(i for cell in scene['cells'].values() for i in cell),set(range(scene['count'])))
             self.assertTrue(all('bounds' in p for p in scene['buildings']))
-            self.assertEqual(len(base64.b64decode(session['terrainVisual']['data'],validate=True)),N*N*5)
+            self.assertEqual(len(base64.b64decode(session['terrainVisual']['data'],validate=True)),N*((world.terrain.doc['south']+world.terrain.doc['half'])//world.terrain.doc['step']+1)*5)
             self.assertIs(world.terrain.visual_packet(),world.terrain.visual_packet())
             self.assertIs(scene,world.scene_packet())
             # An impact-only revision keeps the existing collision packet.

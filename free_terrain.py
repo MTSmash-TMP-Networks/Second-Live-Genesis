@@ -1,5 +1,6 @@
 """Persistent metric heightfield shared verbatim with the browser."""
 import frontier
+from functools import lru_cache
 import base64
 import json
 import math
@@ -122,6 +123,7 @@ def build_terrain(blocks=()):
 class HeightField:
     def __init__(self,heights):
         self.heights=heights
+        self.rows=len(heights)//N
 
     def height(self,x,z):
         if x>H and 'frontier' in getattr(self,'doc',{}):return -5.
@@ -129,9 +131,9 @@ class HeightField:
         # samples, keeping the final row/column on the last triangle.
         u=(x+H)/STEP;v=(z+H)/STEP
         if not 0.<=u<N-1:u=max(0.,min(N-1.,u))
-        if not 0.<=v<N-1:v=max(0.,min(N-1.,v))
+        if not 0.<=v<self.rows-1:v=max(0.,min(self.rows-1.,v))
         i=int(u) if u<N-1 else N-2
-        j=int(v) if v<N-1 else N-2
+        j=int(v) if v<self.rows-1 else self.rows-2
         a=u-i;b=v-j;k=j*N+i
         h00,h10,h01,h11=(self.heights[k],self.heights[k+1],self.heights[k+N],self.heights[k+N+1])
         return ((h00+(h10-h00)*a+(h01-h00)*b) if a+b<=1 else (h11+(h01-h11)*(1-a)+(h10-h11)*(1-b)))/100
@@ -140,7 +142,7 @@ class Terrain(HeightField):
     def __init__(self,doc):
         super().__init__(doc['heights'])
         self.doc=doc;self._visual_packet=None;self.craters=None
-        if doc.get('version')!=CONFIG['version'] or len(self.heights)!=N*N:
+        if doc.get('version')!=CONFIG['version'] or len(self.heights)!=N*((doc.get('south',H)+H)//STEP+1):
             raise ValueError('Invalid persisted terrain')
 
     def set_blast_vertices(self,vertices):
@@ -148,7 +150,7 @@ class Terrain(HeightField):
         # single byte per vertex avoids searching every blast for every tire.
         self.craters=None
         if vertices:
-            depths=bytearray(N*N)
+            depths=bytearray(len(self.heights))
             for i,base,height in vertices:depths[i]=base-height
             self.craters=HeightField(depths)
 
@@ -157,7 +159,7 @@ class Terrain(HeightField):
         if self._visual_packet is not None:return self._visual_packet
         values=bytearray()
         def byte(v):return max(0,min(255,round(v*255)))
-        for j in range(N):
+        for j in range(self.rows):
             for i in range(N):
                 x,z=-H+i*STEP,-H+j*STEP;y=self.heights[j*N+i]/100
                 slope=math.hypot(self.height(x+1,z)-self.height(x-1,z),self.height(x,z+1)-self.height(x,z-1))/2
@@ -168,25 +170,25 @@ class Terrain(HeightField):
                 forest=.95 if bank else max(0.,min(.84,patch*.9+(.17 if x<-25 and -105<z<12 else 0.)))
                 rock=max(.16 if bank else 0.,min(.96,(slope-.32)*1.6+max(0.,y-12)*.065))
                 values.extend(map(byte,(shade*(1-.09*stone),shade*(1-.25*stone),shade*(1-.12*stone),forest,rock)))
-        self._visual_packet={'version':1,'count':N*N,'channels':5,'encoding':'u8-base64',
+        self._visual_packet={'version':1,'count':len(self.heights),'channels':5,'encoding':'u8-base64',
                              'data':base64.b64encode(values).decode('ascii')}
         return self._visual_packet
 
     def water(self,x,z):
         if ((x>=131 or z < -40) and 'frontier' in self.doc and x<=frontier.COAST['east'] and
-                abs(z)<=H and frontier.wet_area(x,z) and self.height(x,z)<frontier.COAST['level']-.025):
+                -H<=z<=self.doc.get('south',H) and frontier.wet_area(x,z) and self.height(x,z)<frontier.COAST['level']-.025):
             return frontier.COAST['level']
         for lake in self.doc['lakes']:
             if lake_radius(x,z,lake)<1 and self.height(x,z)<lake['level']-.025:return lake['level']
         return 0.
     def max_height(self,b,s):
         xs=[b[0],b[0]+s[0]]+[i*STEP-H for i in range(max(0,math.ceil((b[0]+H)/STEP)),min(N-1,math.floor((b[0]+s[0]+H)/STEP))+1)]
-        zs=[b[2],b[2]+s[2]]+[i*STEP-H for i in range(max(0,math.ceil((b[2]+H)/STEP)),min(N-1,math.floor((b[2]+s[2]+H)/STEP))+1)]
+        zs=[b[2],b[2]+s[2]]+[i*STEP-H for i in range(max(0,math.ceil((b[2]+H)/STEP)),min(self.rows-1,math.floor((b[2]+s[2]+H)/STEP))+1)]
         result=max(self.height(x,z) for x in xs for z in zs)
         # Cell diagonals can intersect a footprint edge between grid nodes.
         for x in (b[0],b[0]+s[0]):
             q=(x+H)/STEP;f=q-math.floor(q)
-            for j in range(max(0,math.floor((b[2]+H)/STEP)),min(N-2,math.floor((b[2]+s[2]+H)/STEP))+1):
+            for j in range(max(0,math.floor((b[2]+H)/STEP)),min(self.rows-2,math.floor((b[2]+s[2]+H)/STEP))+1):
                 z=-H+(j+1-f)*STEP
                 if b[2]<=z<=b[2]+s[2]:result=max(result,self.height(x,z))
         for z in (b[2],b[2]+s[2]):
@@ -227,3 +229,71 @@ def load_terrain(db,blocks):
     doc=build_terrain(blocks)
     db.execute('INSERT INTO free_terrain VALUES(1,?)',(json.dumps(doc,separators=(',',':')),))
     return Terrain(doc)
+
+
+def coastal_district(doc,south):
+    """Append rows at runtime. The original SQL heightfield, vertex numbers,
+    block coordinates and road IDs remain valid, including on an older server.
+    Earth edits and blast damage use the same persistent sparse overlays.
+    """
+    district=json.loads((frontier.ENGINE/'harbor_layout.json').read_text('utf8'))
+    roads,rows,junctions=southern_rows(south)
+    coast=dict(doc['frontier'],shore=frontier.COAST['shore'],south=south)
+    return Terrain(dict(doc,south=south,frontier=coast,harbor=district,
+                        heights=doc['heights']+list(rows),roads=doc['roads']+roads,
+                        roadJunctions=doc.get('roadJunctions',[])+junctions))
+
+
+@lru_cache(maxsize=1)
+def southern_rows(south):
+    # The hotel road leads down a shallow saddle. A second loop runs from
+    # the waterfront up to the wooded ridge and back along the west side.
+    cols=(-78,-16,48,112)
+    cross=(244,288,332,376)
+    roads=[dict(id='harbor-approach',width=6.5,
+                points=road_points([(0,150),(0,173),(-16,204),(-16,244)])),
+           dict(id='harbor-ridge',width=7,
+                points=road_points([(-78,244),(-103,244),(-121,269),(-109,313),
+                                    (-122,354),(-107,399),(-73,418),(-18,415),
+                                    (24,398),(73,418),(112,409),(112,376)]))]
+    for i,x in enumerate(cols):
+        roads.append(dict(id=f'harbor-avenue-{i}',width=8,points=[[x,cross[0]],[x,cross[-1]]]))
+    for i,z in enumerate(cross):
+        roads.append(dict(id=f'harbor-cross-{i}',width=8,points=[[cols[0],z],[cols[-1],z]]))
+    junctions=[[x,z] for x in cols for z in cross]
+    # Project nearby vertices onto the smoothed ridge route just once. The
+    # carriageway stays level across the axle even on steep side slopes.
+    bed={}
+    ridge=roads[1]['points']
+    length=sum(math.dist(a,b) for a,b in zip(ridge,ridge[1:]))
+    start=0.
+    for (ax,az),(bx,bz) in zip(ridge,ridge[1:]):
+        dx,dz=bx-ax,bz-az
+        span=math.hypot(dx,dz)
+        for z in range(math.floor((min(az,bz)-18)/STEP)*STEP,math.ceil(max(az,bz)+18),STEP):
+            for x in range(math.floor((min(ax,bx)-18)/STEP)*STEP,math.ceil(max(ax,bx)+18),STEP):
+                t=max(0.,min(1.,((x-ax)*dx+(z-az)*dz)/(span*span)))
+                distance=math.hypot(x-ax-t*dx,z-az-t*dz)
+                if distance>=18 or ((x,z) in bed and distance>=bed[x,z][0]):continue
+                station=start+t*span
+                grade=6*smooth(station/92)*smooth((length-station)/100)
+                bed[x,z]=distance,grade
+        start+=span
+    rows=[]
+    for z in range(H+STEP,south+1,STEP):
+        shore=frontier.interpolate(frontier.COAST['shore'],z)
+        for x in range(-H,H+1,STEP):
+            # Grade the city pad once. Continuous low-frequency slopes on
+            # the ridge loop keep its shoulders flush with the road mesh.
+            west=smooth((-x-86)/56)
+            end=smooth((z-384)/62)
+            valley=math.sin((z-150)*math.pi/86)**2 if z<236 else 0.
+            y=(west*(11+3*math.sin(z*.060))+end*(6+2.7*math.sin(x*.061))+
+               valley*(1.9+10*smooth((abs(x+9)-16)/65)))*smooth((z-H)/32)
+            y=y*(1-.5*west*end)*(1-smooth((x-118)/15))
+            if (x,z) in bed:
+                distance,grade=bed[x,z]
+                y=grade+(y-grade)*smooth((distance-6)/12)
+            if x>shore-12:y=frontier.shape(x,z,y,-82,6,shore)
+            rows.append(round(y*100))
+    return roads,tuple(rows),junctions

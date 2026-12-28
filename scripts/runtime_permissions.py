@@ -12,7 +12,7 @@ MODULES = ('server.py', 'updater_api.py', 'wall_damage.py', 'world_capture.py', 
 REQUIRED_WEB = ('index.html', 'game.js', 'audio.js', 'updater.js', 'free-world-transport.js', 'free-world-worker.js',
                 'world-sync.js', 'world-socket.js', 'asset-cache.js', 'asset-cache-worker.js',
                 'engine/vehicle-physics-worker.bundle.js', 'engine/npc-gait-worker.bundle.js', 'engine/basis/basis_transcoder.js', 'engine/basis/basis_transcoder.wasm',
-                'engine/renderer.bundle.js', 'engine/wall_layout.json', 'engine/hotel_layout.json', 'engine/lobby_layout.json', 'engine/character_options.json', 'engine/free_world_layout.json', 'engine/weather_cycle.json', 'engine/free_terrain_layout.json', 'engine/frontier_layout.json', 'engine/frontier_sites.json', 'engine/building_layout.json',
+                'engine/renderer.bundle.js', 'engine/wall_layout.json', 'engine/hotel_layout.json', 'engine/lobby_layout.json', 'engine/character_options.json', 'engine/free_world_layout.json', 'engine/weather_cycle.json', 'engine/free_terrain_layout.json', 'engine/frontier_layout.json', 'engine/harbor_layout.json', 'engine/frontier_sites.json', 'engine/building_layout.json',
                 'assets/polyhaven/manifest.json')
 
 

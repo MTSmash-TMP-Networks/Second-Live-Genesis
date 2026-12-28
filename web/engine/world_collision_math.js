@@ -18,8 +18,8 @@ export function sameCollisionCell(before,after,key){
 export function terrainHeight(doc,x,z){
  if(!doc)return 0;
  if(x>doc.half&&doc.frontier)return -5;
- const {half:h,step:s,heights:a}=doc,n=Math.round(h*2/s)+1;
- const u=Math.max(0,Math.min(n-1,(x+h)/s)),v=Math.max(0,Math.min(n-1,(z+h)/s)),i=Math.min(n-2,Math.floor(u)),j=Math.min(n-2,Math.floor(v)),f=u-i,g=v-j,k=j*n+i;
+ const {half:h,step:s,heights:a}=doc,n=Math.round(h*2/s)+1,rows=a.length/n;
+ const u=Math.max(0,Math.min(n-1,(x+h)/s)),v=Math.max(0,Math.min(rows-1,(z+h)/s)),i=Math.min(n-2,Math.floor(u)),j=Math.min(rows-2,Math.floor(v)),f=u-i,g=v-j,k=j*n+i;
  const A=a[k],B=a[k+1],C=a[k+n],D=a[k+n+1];
  return (f+g<=1?A+(B-A)*f+(C-A)*g:D+(C-D)*(1-f)+(B-D)*(1-g))/100;
 }
@@ -33,7 +33,7 @@ export function frontierLine(points,value,column=1){
 export function terrainWater(doc,x,z){
  if(!doc)return 0;
  const coast=doc.frontier;
- if(coast&&(x>=131||z< -40)&&x<=coast.east&&Math.abs(z)<=doc.half){
+ if(coast&&(x>=131||z< -40)&&x<=coast.east&&z>=-doc.half&&z<=(doc.south??doc.half)){
   const r=coast.river;
   if(((x>=131&&x>=frontierLine(coast.shore,z)-2)||
      (z> -103&&z< -40&&x>=-doc.half&&x<=155&&Math.abs(z-frontierLine(r,x))<frontierLine(r,x,2)+2))&&

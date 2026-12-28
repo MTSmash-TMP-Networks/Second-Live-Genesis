@@ -578,7 +578,8 @@ import {freeWorldDoorAt} from './lobby_layout.js';
   assert.deepEqual(selectDetailedActors(residents,{x:0,z:0},tier),residents,'all eight nearby village NPCs eligible');
  for(const a of residents){a.detail=true;a.g.userData.realisticStatus='ready';}
  assert.deepEqual(selectDetailedActors(residents,{x:0,z:0},profile),residents,'performance tier preserves loaded residents');
- assert.equal(selectDetailedActors(residents,{x:1000,z:1000},profile).length,8,'loaded village identities retained outside view');
+ assert.equal(selectDetailedActors(residents,{x:0,z:68},profile).length,8,'loaded village identities retained at edge of view');
+ assert.equal(selectDetailedActors(residents,{x:16,z:310},profile).length,0,'distant village models released in coastal district');
  residents[0].target.dead=true;assert.ok(selectDetailedActors(residents,{x:0,z:0},profile).includes(residents[0]),'preserve loaded corpse appearance');
  const formerDrivers=Array.from({length:11},(_,i)=>({detail:false,target:{slot:-201-i,driverCar:'car-'+(i+1),position:[i+1,0,0]},g:{userData:{}}}));
  for(const tier of WORLD_PERFORMANCE_PROFILES)
@@ -598,6 +599,8 @@ import {freeWorldDoorAt} from './lobby_layout.js';
   assert.ok(dry.skyScale*420+8<dry.far,'sky remains in camera range');
   for(const view of [dry,wet])assert.ok(worldRenderFar(view)>view.fogFar&&worldRenderFar(view)<view.far);
   assert.equal(worldRenderFar(zoom),zoom.far);
+  const flight=worldViewRange(tier,1,false,120);
+  assert.ok(flight.fogFar>140&&worldRenderFar(flight)>flight.fogFar&&flight.radius===dry.radius);
   assert.equal(zoom.far,330);assert.ok(zoom.fogFar>=300);
   assert.ok(zoom.skyScale*420+8<zoom.far);
  }
@@ -712,7 +715,10 @@ console.log('Server-indexed collision and rays match unindexed exact geometry');
  assert.equal(freePlacement(east,[1,4,4],[]),null);
  assert.equal(freeRay([225,1.5,-148],[0,0,-1],[]).dist,2);
  assert.ok(!freeBlocked([],269,0,149));assert.ok(freeBlocked([],270,0,149));
- assert.ok(!freeBlocked([],149,0,149));assert.ok(freeBlocked([],150,0,150));
+ assert.ok(!freeBlocked([],149,0,149));assert.ok(!freeBlocked([],150,0,150));
+ assert.ok(!freeBlocked([],0,0,449));assert.ok(freeBlocked([],0,0,450));
+ assert.equal(freeRay([0,1.5,148],[0,0,1],[]),null);
+ assert.equal(freeRay([0,1.5,448],[0,0,1],[]).dist,2);
 }
 console.log('Free World raster, wall/floor placement, stacking, collision and portal tests passed');
 
@@ -767,8 +773,8 @@ console.log('Independent model metric placement, rotation and block grid sizes p
  for(let side=0;side<4;side++){
   const d=freeIceCliffData(side),n=d.positions.length/3,top=[];
   const xs=d.positions.filter((_,i)=>i%3===0);
-  assert.equal(Math.max(...xs),side===0?276:156);
-  assert.equal(Math.min(...xs),side===2?-276:-156);
+  assert.equal(Math.max(...xs),[276,456,156,156][side]);
+  assert.equal(Math.min(...xs),[-156,-156,-276,-456][side]);
   assert.ok(n>500&&d.colors.length===n*3&&d.uvs.length===n*2);
   assert.ok(d.positions.every(Number.isFinite)&&d.indices.every(i=>i>=0&&i<n));
   for(let i=0;i<n;i++){const y=d.positions[i*3+1],z=d.positions[i*3+2];if(y<=24)assert.ok(z<=0&&z>=-.120001);else top.push(y);}
@@ -776,6 +782,22 @@ console.log('Independent model metric placement, rotation and block grid sizes p
  }
 }
 console.log('Ice geometry, gate range and collision checks passed');
+
+{
+ const tower={kind:'harbor',bounds:[[12.5,0,306.5],[7,84,7]],hp:100};
+ const obstacles=new PredictionObstacles([tower]);
+ const blocked=(x,z)=>obstacles.blocked({position:[x,.085,z],yaw:0});
+ assert.ok(!blocked(0,150)&&!blocked(48,310)&&blocked(16,310)&&blocked(0,449));
+ assert.ok(freeBlocked([tower],16,0,310));
+ const weather=new FreeWeather(new THREE.Scene(),new THREE.Group(),row=>row.bounds,freeRay);
+ weather.setObstacles([tower]);
+ weather.terrain={south:450,roads:[{width:8,points:[[48,244],[48,376]]}]};
+ assert.equal(weather.shelter.height(16,310),84);
+ assert.equal(weather.roadHeight(48,310,0),.085);
+ weather.clear();
+}
+console.log('Coastal driving bounds, tower collision, rain shelter and road heights verified');
+
 
 import { createFlashlight, updateFlashlight } from './flashlight.js';
 {
@@ -1011,19 +1033,20 @@ console.log('Village NPC continuous gait, animation blending and low-FPS playbac
  assert.ok(roads.lights.every(l=>l.distance===17&&l.decay===2&&l.position.y===3.2));
  assert.equal(new Set(roads.lights.map(l=>l.position.x+','+l.position.z)).size,8);
  roads.setNight(.5);assert.ok(roads.lights[0].intensity>0&&roads.lights[0].intensity<115);
- roads.setNight(1);assert.ok(roads.lights.every(l=>l.visible&&l.intensity===115));assert.ok(roads.lamp.emissiveIntensity>2);
+ roads.setNight(1);assert.ok(roads.lights.every(l=>l.visible&&l.intensity===105));assert.ok(roads.lamp.emissiveIntensity>2);
  for(let x=-70.57;x<=-59.43;x+=.5)for(let z=-58.5;z<=-1.5;z+=.5){
   const contribution=roads.lights.reduce((sum,l)=>{const d=Math.hypot(x-l.position.x,z-l.position.z,l.position.y);const cutoff=Math.max(0,1-(d/l.distance)**4)**2;return sum+l.intensity*cutoff*l.position.y/(d*d*d);},0);
   assert.ok(contribution>.1,'street and sidewalk are within the modeled local light coverage');
  }
  const old=roads.lights.slice();roads.set(plan);assert.ok(roads.lights.every((l,i)=>l===old[i]));
  roads.set(plan.concat({x:-65,z:-1,w:3,d:18,kind:'path'}));
- assert.equal(roads.lights.length,8);assert.ok(roads.lights.every(l=>l.intensity===115));
+ assert.equal(roads.lights.length,8);assert.ok(roads.lights.every(l=>l.intensity===105));
  roads.setNight(0);assert.ok(roads.lights.every(l=>!l.visible&&l.intensity===0));
  const fixedRoot=new THREE.Group(),fixed=new VillageRoads(fixedRoot,(r,p,s,m)=>{const o=new THREE.Mesh(cube,m);o.position.set(...p);o.scale.set(...s);r.add(o);return o;},{stableLighting:true});
  fixed.set(plan);const slots=fixed.lightPool.slice();
  fixed.setNight(1,{x:-65,z:-30});assert.ok(slots.every(l=>l.visible&&l.intensity>0));assert.ok(fixed.lights.every(l=>!l.visible));
- fixed.setNight(1,{x:100,z:100},4);assert.ok(slots.every(l=>l.intensity===115),'all village lamps stay lit at distance');
+ fixed.setNight(1,{x:16,z:310},4);assert.ok(slots.every(l=>l.intensity===0),'village lamps fade in the southern district');
+ fixed.setNight(1,{x:-65,z:-30});assert.ok(slots.every(l=>l.intensity===105),'nearby street lamps return on approach');
  fixed.setDamage({'lamp:0':0});assert.equal(slots.filter(l=>l.intensity>0).length,7);
  fixed.setDamage({});assert.equal(slots.filter(l=>l.intensity>0).length,8);
  fixed.setNight(0,{x:100,z:100});assert.ok(slots.every(l=>l.visible&&l.intensity===0));
@@ -1431,23 +1454,38 @@ console.log('NPC meal, sofa, sleep, exit, motion history and cooking poses verif
 }
 console.log('Free World shop staff uniforms, apron geometry and reversible work poses verified');
 
-import {WEATHER_SECONDS,freeWeatherState,WeatherClock,RainShelter,FreeWeather} from './free_weather.js';
+import {WEATHER_SECONDS,weatherSchedule,freeWeatherState,WeatherClock,RainShelter,FreeWeather} from './free_weather.js';
+import weatherCycle from './weather_cycle.json';
 import {rainLoopWave,soundWave} from './audio.js';
+import {weaponSoundVariant} from './weapon_pack.js';
 
+// The seeded seasonal clock has distinct storm and winter blocks. Sample
+// fractions of their actual fronts, including the dry and melting tails.
+function scheduledFront(kind,offset){
+ const block=weatherCycle.climate.epochSeconds/WEATHER_SECONDS+offset;
+ const {events,strikes}=weatherSchedule(block);
+ assert.deepEqual(events.map(e=>e[0]),[kind]);
+ const [,start,length]=events[0],base=block*WEATHER_SECONDS;
+ return {base,strikes,at:f=>base+start+length*f};
+}
+const stormFront=scheduledFront('storm',3),snowFront=scheduledFront('snow',31);
 {
- const period=WEATHER_SECONDS,base=period*3712345;
- assert.equal(freeWeatherState(base+40).label,'Heiter');
- assert.equal(freeWeatherState(base+128).label,'Bewölkt');
- assert.equal(freeWeatherState(base+200).label,'Regen');
- assert.equal(freeWeatherState(base+300).label,'Gewitter');
- assert.equal(freeWeatherState(base+470).rain,0);
- assert.ok(freeWeatherState(base+420).wetness>.6);
- assert.equal(freeWeatherState(base+527).label,'Schneeregen');
- assert.equal(freeWeatherState(base+650).label,'Starker Schneefall');
- const thaw=freeWeatherState(base+835);
- assert.ok(thaw.cover>0&&thaw.wetness>.5&&thaw.temperature>0&&thaw.label==='Tauwetter');
- assert.equal(freeWeatherState(base+943).wetness,0);
- for(let t=0;t<period;t+=.1){
+ const period=WEATHER_SECONDS,base=stormFront.base;
+ const storm=f=>freeWeatherState(stormFront.at(f)),snow=f=>freeWeatherState(snowFront.at(f));
+ assert.equal(storm(0).label,'Heiter');
+ assert.equal(storm(.13).label,'Bewölkt');
+ assert.equal(storm(.23).label,'Regen');
+ assert.equal(storm(.40).label,'Gewitter');
+ assert.equal(storm(.72).rain,0);
+ assert.ok(storm(.72).wetness>.6);
+ assert.equal(snow(.34).label,'Schneefall');
+ const peak=snow(.46);
+ assert.ok(peak.snow>.7&&peak.rain===0&&peak.temperature<0&&peak.season==='winter');
+ assert.ok(Math.abs(snow(.56).cover-peak.snow*.65/.78)<1e-8);
+ const thaw=snow(.88);
+ assert.ok(thaw.cover>0&&Math.abs(thaw.wetness-peak.snow*.30/.78)<1e-8&&thaw.temperature>0&&thaw.label==='Tauwetter');
+ assert.equal(snow(1).wetness,0);
+ for(const {base} of [stormFront,snowFront])for(let t=0;t<period;t+=.1){
   const s=freeWeatherState(base+t),next=freeWeatherState(base+t+.1);
   assert.ok([s.cloud,s.rain,s.storm,s.flash,s.snow,s.cover,s.wetness,s.wind].every(v=>Number.isFinite(v)&&v>=0&&v<=1));
   assert.ok(Math.abs(next.snow-s.snow)<.01&&Math.abs(next.cover-s.cover)<.01&&Math.abs(next.wetness-s.wetness)<.01);
@@ -1456,8 +1494,14 @@ import {rainLoopWave,soundWave} from './audio.js';
  }
  assert.ok(Math.abs(freeWeatherState(base+period-.001).cloud-freeWeatherState(base+period).cloud)<1e-6);
  const flashes=new Set();
- for(let t=264;t<342;t+=.025){const s=freeWeatherState(base+t);if(s.flash>0){assert.ok(s.strike&&s.strike.age<.42);flashes.add(s.strike.id);}}
- assert.equal(flashes.size,5);
+ let event=null;
+ assert.equal(stormFront.strikes.length,weatherCycle.fronts.storm.lightning.length);
+ for(const when of stormFront.strikes)for(let t=when-2;t<when+2.5;t+=.025){
+  const s=freeWeatherState(base+t);
+  if(s.flash>0){assert.ok(s.strike&&s.strike.age<.42);flashes.add(s.strike.id);}
+  if(!event&&s.flash>.2)event={time:base+t-s.strike.age,...s.strike};
+ }
+ assert.equal(flashes.size,stormFront.strikes.length);
  const a=new WeatherClock(),b=new WeatherClock();a.sync(base,1000);b.sync(base,9000);
  assert.equal(a.time(1200),b.time(9200));
  a.sync(base+.19,1200);assert.ok(a.time(1200)>=base+.2-1e-7);
@@ -1480,25 +1524,24 @@ import {rainLoopWave,soundWave} from './audio.js';
  trunk.hp=0;shelter.invalidate();assert.equal(shelter.height(0,0),6.5);
  roofParts.hp=0;shelter.set(local);assert.equal(shelter.height(1,1,true),6.5);
  const scene=new THREE.Scene(),sky=new THREE.Group(),weather=new FreeWeather(scene,sky,b=>b.bounds,freeRay);scene.add(sky);
- weather.setObstacles([roof]);weather.sync(base+300,1000);
+ weather.setObstacles([roof]);weather.sync(stormFront.at(.4),1000);
  let state=weather.update(1000,{x:0,y:0,z:0},{day:1,twilight:0});
- assert.ok(state.sheltered&&state.rain===1&&weather.rain.visible);
+ assert.ok(state.sheltered&&state.rain===storm(.4).rain&&state.rain>.9&&weather.rain.visible);
  assert.ok(weather.rainGeometry.drawRange.count>0&&weather.rainGeometry.drawRange.count<=2800);
  for(let i=0;i<weather.rainGeometry.drawRange.count;i++)assert.ok(weather.positions[i*3+1]>=6.5);
  roof.hp=0;weather.setObstacles([roof]);
  state=weather.update(1050,{x:0,y:0,z:0},{day:1,twilight:0});
  assert.ok(!state.sheltered);assert.ok(Array.from({length:weather.rainGeometry.drawRange.count/2},(_,i)=>weather.positions[i*6+1]).some(y=>y<6));
- let event=null;for(let t=264;t<290;t+=.02){const s=freeWeatherState(base+t);if(s.flash>.2){event={time:base+t-s.strike.age,...s.strike};break;}}
  assert.ok(event);
  weather.clear();weather.sync(event.time+.18,2000);weather.update(2000,{x:event.x,y:0,z:event.z},{day:0,twilight:0});
  assert.ok(weather.bolt.visible);assert.equal(weather.boltGeometry.drawRange.count,44);
  assert.ok([...weather.boltPositions].every(Number.isFinite));
  let thunder=0;for(let i=1;i<=180;i++){state=weather.update(2000+i*1000/60,{x:event.x,y:0,z:event.z},{day:0,twilight:0});if(state.thunder)thunder++;}
  assert.equal(thunder,1);
- weather.clear();roof.hp=100;weather.setObstacles([roof]);weather.sync(base+650,0);
+ weather.clear();roof.hp=100;weather.setObstacles([roof]);weather.sync(snowFront.at(.46),0);
  const snowBuffer=weather.snowPositions;
  state=weather.update(0,{x:0,y:0,z:0},{day:1,twilight:0});
- assert.ok(state.sheltered&&state.cover>.75&&weather.snow.visible&&!weather.rain.visible&&!weather.bolt.visible);
+ assert.ok(state.sheltered&&state.cover===peak.cover&&state.snow===peak.snow&&weather.snow.visible&&!weather.rain.visible&&!weather.bolt.visible);
  assert.equal(weather.footing('sprint'),1);
  assert.ok(weather.footing('sprint',state)<weather.footing('walk',state)&&weather.footing('walk',state)<1);
  const n=weather.snowGeometry.drawRange.count;
@@ -1512,9 +1555,9 @@ import {rainLoopWave,soundWave} from './audio.js';
   for(let i=0;i<weather.snowGeometry.drawRange.count*3;i+=3)
    assert.ok(snowBuffer[i+1]>=1.95||Math.hypot(snowBuffer[i],snowBuffer[i+2])>=1.6);
  }
- weather.sync(base+763,100);
+ weather.sync(snowFront.at(.65),100);
  state=weather.update(100,{x:0,y:0,z:0},{day:1,twilight:0});
- assert.ok(!weather.snow.visible&&state.cover>.8&&state.snow===0);
+ assert.ok(!weather.snow.visible&&Math.abs(state.cover-snow(.56).cover)<1e-8&&state.snow===0);
  weather.clear();assert.equal(weather.snowGeometry.drawRange.count,0);
  assert.ok(!weather.rain.visible&&!weather.bolt.visible);assert.equal(weather.rainGeometry.drawRange.count,0);
 }
@@ -1522,7 +1565,7 @@ import {rainLoopWave,soundWave} from './audio.js';
  // Force a known tip through the asphalt during one 16 ms interval. With
  // wind the contact occurs *between* the two sampled drop positions.
  const scene=new THREE.Scene(),weather=new FreeWeather(scene,new THREE.Group(),r=>r.bounds,freeRay);
- const eye={x:0,y:0,z:0},sky={day:1,twilight:0},time=300,w=freeWeatherState(time);
+ const eye={x:0,y:0,z:0},sky={day:1,twilight:0},time=stormFront.at(.4),w=freeWeatherState(time);
  const wrap=x=>x-Math.floor(x);
  weather.setRoads([{kind:'street',x:0,z:0,w:8,d:50},{kind:'walk',x:5,z:0,w:2,d:50}]);
  assert.equal(weather.surfaceHeight(0,-2),.014);assert.equal(weather.surfaceHeight(4.5,-2),.075);
@@ -1554,7 +1597,7 @@ import {rainLoopWave,soundWave} from './audio.js';
  for(let i=57;i<85;i++)weather.update(i*16,eye,sky);
  assert.ok(g.instanceCount>0);assert.equal(g.attributes.hit.array,hits);
  for(let k=0;k<4*g.instanceCount;k+=4)assert.ok(Math.abs(hits[k+1]-weather.surfaceHeight(hits[k],hits[k+2])-.009)<.001);
- weather.sync(650,1400);weather.update(1400,eye,sky);
+ weather.sync(snowFront.at(.56),1400);weather.update(1400,eye,sky);
  assert.equal(mesh.visible,false);assert.equal(g.instanceCount,0);
  weather.clear();assert.equal(g.instanceCount,0);
  console.log('Rain contacts follow falling tips, reuse bounded buffers and respect pavement, water, roofs and cockpit');
@@ -3273,14 +3316,14 @@ console.log('Hiking paths are clipped to the actual road/shoulder and village pa
  const helper=source.indexOf('function applyFreeConfirmedShot(s,shot){');
  assert.ok(helper>0&&helper<start&&end>start,'Real free-world fire handler and confirmed-shot helper must exist');
  const pending=[],s={life:1,editing:false,seat:null,vehicle:null,shotsInFlight:0};
- const ammo={m16:40},effects={bursts:[],contact(weapon,shot){if(shot.impact)this.bursts.push(shot);}},tracers=[],sounds=[];
+ const ammo={m16:40},effects={bursts:[],contact(weapon,shot){if(shot.impact)this.bursts.push(shot);}},tracers=[],sounds=[],recoils=[];
  const cross={classList:{add(){},remove(){}}},notice={textContent:''};
  let reloads=0;
  const sandbox={
   freeState:s,freeHeld:null,lobbyTransition:false,canPlay:()=>true,equipped:'m16',ammo,clipSize:{m16:40},
   player:{x:0,y:0,z:0,stance:'walk',yaw:0},freeMove:()=>({position:[0,0,0],stance:'walk',yaw:0,life:1,lease:'test'}),
   dir:()=>[0,0,-1],FIRE_INTERVAL:{m16:.08},FREE_LAYOUT:{weaponReach:{m16:120}},
-  renderer:{shot(...args){tracers.push(args);}},freeView:{effects},audio:{play(...args){sounds.push(args);}},
+  renderer:{shot(...args){tracers.push(args);}},freeView:{effects,fireAvatar(...args){recoils.push(args);}},weaponSoundVariant,audio:{play(...args){sounds.push(args);}},
   weaponIds:['pistol','rifle','m16'],updateAmmo(){},startReload(){reloads++;},$:(id)=>id==='cross'?cross:notice,
   setTimeout,performance,location:{reload(){throw Error('Unexpected game reload');}},
   freeRequest(cmd){return new Promise((resolve,reject)=>pending.push({cmd,resolve,reject}));}
@@ -3293,6 +3336,7 @@ console.log('Hiking paths are clipped to the actual road/shoulder and village pa
  assert.equal(s.shotsInFlight,8,'A pending impact cannot stop the remaining bounded burst');
  assert.equal(pending.length,8,'All eight independently aimed shots must reach the transport');
  assert.equal(tracers.length,8,'All muzzle/tracer animations begin on trigger, not late server ACK');
+ assert.equal(recoils.length,8);assert.equal(sounds.filter(([kind])=>kind==='shot').length,8);
  assert.equal(ammo.m16,32,'Each trigger reserves exactly one round');
  assert.equal(await sandbox.trigger('m16'),false,'Ninth outstanding shot must be backpressured');
  assert.equal(pending.length,8);
@@ -3414,7 +3458,7 @@ console.log('Fatal wound pools respect pose, surface, water, lifetime and the pr
  const geometry=terrainGeometry(terrain),surfaceHeight=(x,z)=>terrainHeight(terrain,x,z);
  const view=Object.assign(Object.create(FreeWorldView.prototype),{
   terrain,townStreets:new TownStreets(scene),weather:{surfaceHeight},nature:{ground:{geometry},vegetation:{rebuildSites(){}}},
-  blastMarks,traffic:{},sunlight:{shadow:{}},village:{updateConstructionSurface(){}}
+  blastMarks,traffic:{},sunlight:{shadow:{}},village:{roads:{rebuildGlows(){}},updateConstructionSurface(){}}
  });
  const packet={serial:1,marks:[[0,0,3.65,78]],vertices:[[center,0,-78]]};
  view.updateEarth([],packet);
@@ -3495,7 +3539,8 @@ console.log('Pooled roadwork cones, progress, overlapping craters and cleanup ve
   roadJunctions:[[0,0]],paths:[[[0,-42],[0,-18]]]};
  const plan=[{kind:'street',x:-65,z:-30,w:7,d:57},{kind:'crosswalk',x:-65,z:-28,w:7,d:3.1}];
  const view=Object.assign(Object.create(FreeWorldView.prototype),{
-  weather,nature,townStreets:new TownStreets(scene),blastMarks:new BlastMarks(scene),traffic:{},sunlight:{shadow:{}},
+  weather,nature,ground,aircraftReceivers:{material(m){assert.equal(m,ground.material);}},
+  townStreets:new TownStreets(scene),blastMarks:new BlastMarks(scene),traffic:{},sunlight:{shadow:{}},
   village:{roads,setTerrain(){},updateConstructionSurface(){}}
  });
  weather.setRoads(plan);view.setTerrain(terrain);

@@ -31,7 +31,8 @@ class EasternSeaTests(unittest.TestCase):
                 self.assertFalse(w.update(row, command, row['move_at']+.1), command)
             self.assertEqual(row['position'][0], end)
         self.assertTrue(w.blocked([EAST-.2, -.5, 0.]))
-        self.assertTrue(w.blocked([200., -.5, 149.8]))
+        self.assertFalse(w.blocked([200., -.5, 149.8]))
+        self.assertTrue(w.blocked([200., -.5, 449.8]))
         self.assertTrue(w.blocked([-149.8, 1., 0.]))
         with self.assertRaises(CaptureError):
             grid_box([300, 0, 0], [1, 1, 1])

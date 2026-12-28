@@ -2,20 +2,20 @@
 // Triangulation is identical for surface queries, rendering and placement.
 import * as THREE from 'three';
 export function validTerrain(doc){
- return !!doc&&doc.version===1&&doc.half===150&&doc.step===2&&Array.isArray(doc.heights)&&doc.heights.length===151*151;
+ return !!doc&&doc.version===1&&doc.half===150&&doc.step===2&&Array.isArray(doc.heights)&&(doc.south==null||doc.south===450)&&doc.heights.length===151*(((doc.south??doc.half)+doc.half)/doc.step+1);
 }
 import {terrainHeight,terrainWater} from './world_collision_math.js';
 export {terrainHeight,terrainWater} from './world_collision_math.js';
 export function terrainMaxHeight(doc,b,s){
  if(!doc)return 0;
- const {half:h,step:d}=doc,n=Math.round(2*h/d)+1,xs=[b[0],b[0]+s[0]],zs=[b[2],b[2]+s[2]];
+ const {half:h,step:d}=doc,n=Math.round(2*h/d)+1,rows=doc.heights.length/n,xs=[b[0],b[0]+s[0]],zs=[b[2],b[2]+s[2]];
  for(let i=Math.max(0,Math.ceil((b[0]+h)/d));i<=Math.min(n-1,Math.floor((b[0]+s[0]+h)/d));i++)xs.push(i*d-h);
- for(let j=Math.max(0,Math.ceil((b[2]+h)/d));j<=Math.min(n-1,Math.floor((b[2]+s[2]+h)/d));j++)zs.push(j*d-h);
+ for(let j=Math.max(0,Math.ceil((b[2]+h)/d));j<=Math.min(rows-1,Math.floor((b[2]+s[2]+h)/d));j++)zs.push(j*d-h);
  let result=0;const sample=(x,z)=>{result=Math.max(result,terrainHeight(doc,x,z));};
  for(const x of xs)for(const z of zs)sample(x,z);
  for(const x of [b[0],b[0]+s[0]]){
   const q=(x+h)/d,f=q-Math.floor(q);
-  for(let j=Math.max(0,Math.floor((b[2]+h)/d));j<=Math.min(n-2,Math.floor((b[2]+s[2]+h)/d));j++){const z=-h+(j+1-f)*d;if(z>=b[2]&&z<=b[2]+s[2])sample(x,z);}
+  for(let j=Math.max(0,Math.floor((b[2]+h)/d));j<=Math.min(rows-2,Math.floor((b[2]+s[2]+h)/d));j++){const z=-h+(j+1-f)*d;if(z>=b[2]&&z<=b[2]+s[2])sample(x,z);}
  }
  for(const z of [b[2],b[2]+s[2]]){
   const q=(z+h)/d,f=q-Math.floor(q);
@@ -31,7 +31,7 @@ export function terrainRay(doc,origin,direction,limit){
  for(let i=1;i<=n;i++){
   const t=limit*i/n;if(gap(t)<=0){
    let lo=prev,hi=t;for(let j=0;j<12;j++){const mid=(lo+hi)*.5;if(gap(mid)>0)lo=mid;else hi=mid;}
-   const p=point(hi);if(p[0]<-doc.half-.001||p[0]>(doc.frontier?.east??doc.half)+.001||Math.abs(p[2])>doc.half+.001)return null;
+   const p=point(hi);if(p[0]<-doc.half-.001||p[0]>(doc.frontier?.east??doc.half)+.001||p[2]<-doc.half-.001||p[2]>(doc.south??doc.half)+.001)return null;
    p[1]=terrainHeight(doc,p[0],p[2]);
    return {dist:hi,point:p,normal:[0,1,0],terrain:true};
   }prev=t;
@@ -53,8 +53,8 @@ export function decodeTerrainVisual(doc,packet){
  }catch{return null;}
 }
 export function terrainGeometry(doc,visual=null){
- const {half:h,step:s}=doc,n=Math.round(h*2/s)+1,pos=[],uv=[],colors=[],indices=[];
- for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+ const {half:h,step:s}=doc,n=Math.round(h*2/s)+1,rows=doc.heights.length/n,pos=[],uv=[],colors=[],indices=[];
+ for(let j=0;j<rows;j++)for(let i=0;i<n;i++){
   const x=-h+i*s,z=-h+j*s,y=doc.heights[j*n+i]/100;
   pos.push(x,y,z);uv.push((x+h)/5,(z+h)/5);
   if(!visual){
@@ -62,7 +62,7 @@ export function terrainGeometry(doc,visual=null){
    const stone=Math.max(0,Math.min(1,(slope-.27)*2.2+(y-11)*.045)),shade=.87+.075*Math.sin(x*.13+z*.08)+.035*Math.cos(z*.43-x*.27);
    colors.push(shade*(1-.09*stone),shade*(1-.25*stone),shade*(1-.12*stone));
   }
-  if(i<n-1&&j<n-1){const a=j*n+i;indices.push(a,a+n,a+1,a+1,a+n,a+n+1);}
+  if(i<n-1&&j<rows-1){const a=j*n+i;indices.push(a,a+n,a+1,a+1,a+n,a+n+1);}
  }
  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setAttribute('color',new THREE.Float32BufferAttribute(visual?visual.colors:colors,3));g.setIndex(indices);g.computeVertexNormals();g.computeBoundingSphere();return g;
 }

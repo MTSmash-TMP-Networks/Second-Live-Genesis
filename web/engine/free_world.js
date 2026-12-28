@@ -2,6 +2,7 @@ import {TownGrowthView} from './town_growth.js';
 import {ConstructionWorkView} from './construction_work.js';
 import {TownStreets,withTownStreets} from './town_streets.js';
 import {CoastView} from './flight.js';
+import {buildHarbor} from './harbor.js';
 import {AircraftReceivers} from './aircraft_receivers.js';
 import * as THREE from 'three';
 import layout from './free_world_layout.json';
@@ -100,7 +101,7 @@ function endRemoteTransfer(transfer){
  }
 }
 
-const H=layout.half,EAST=layout.east,Y=layout.height,G=layout.grid;
+const H=layout.half,EAST=layout.east,SOUTH=layout.south,Y=layout.height,G=layout.grid;
 const ICE_GATE={x:48,width:2,height:2.65};
 export function freeBounds(block){if(block.bounds){const [b,s]=block.bounds;return {p:b.map((v,i)=>v+s[i]/2),s};}if(block.pose){const {p,extent:e}=block.pose;return {p:[p[0],p[1]+e/2,p[2]],s:[e,e,e]};}return {p:block.cell.map((v,i)=>(v+block.dims[i]/2)*G),s:block.dims.map(v=>v*G)};}
 export function freeBox(block){if(block.bounds)return block.bounds;const {p,s}=freeBounds(block);return [p.map((v,i)=>v-s[i]/2),s];}
@@ -251,11 +252,11 @@ export function freeRay(origin,direction,blocks,limit=layout.reach,includeDestro
  // construction grid stays on the original square heightfield.
  for(let i=0;i<3;i++)for(const side of [-1,1]){
   if(i===1&&(side>0||terrain))continue; // The heightfield replaces the old flat ground.
-  const plane=i===1?0:i===0&&side>0?EAST:side*H,d=direction[i];
+  const plane=i===1?0:side<0?-H:i===0?EAST:SOUTH,d=direction[i];
   if(Math.abs(d)<1e-9||side*d<=0)continue;
   const t=(plane-origin[i])/d;if(t<0||t>limit)continue;
   const p=origin.map((o,j)=>o+direction[j]*t);
-  if(p[0]<-H-.001||p[0]>EAST+.001||p[2]<-H-.001||p[2]>H+.001||p[1]<-6||p[1]>Y+.001)continue;
+  if(p[0]<-H-.001||p[0]>EAST+.001||p[2]<-H-.001||p[2]>SOUTH+.001||p[1]<-6||p[1]>Y+.001)continue;
   const normal=[0,0,0];normal[i]=-side;consider({dist:t,normal,point:p});
  }
  return best;
@@ -297,7 +298,7 @@ export function freeSecretDoorAt(origin,direction,blocks=[]){
  return !!hit&&hit.id===null&&hit.normal[2]===1;
 }
 export function freeBlocked(blocks,x,y,z,height=1.6){
- if(x<-H+.28||x>EAST-.28||Math.abs(z)>H-.28||y+height>Y+.001||y<terrainHeight(blocks.terrain,x,z)-.025)return true;
+ if(x<-H+.28||x>EAST-.28||z<-H+.28||z>SOUTH-.28||y+height>Y+.001||y<terrainHeight(blocks.terrain,x,z)-.025)return true;
  const min=[x-.25,y+.015,z-.25],size=[.5,height-.015,.5];return freeNearbyObstacles(blocks,x,z,.30).some(b=>(b.hp??100)>0&&walkerPrismOverlap(min,size,b.bounds?b:{bounds:freeBox(b)}));
 }
 export function freeGround(blocks,x,y,z){
@@ -318,6 +319,30 @@ function textSprite(value,width=1.5,height=.4){
  ctx.fillStyle='#253644';ctx.fillRect(0,0,512,128);ctx.strokeStyle='#89b9c1';ctx.lineWidth=4;ctx.strokeRect(3,3,506,122);ctx.fillStyle='#fff';ctx.font='600 50px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(String(value),256,64,470);
  const tex=new THREE.CanvasTexture(c);tex.colorSpace=THREE.SRGBColorSpace;
  const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,depthTest:true}));sprite.scale.set(width,height,1);sprite.raycast=()=>{};return sprite;
+}
+// Keep the return point at the old south gate with a clear carriageway below.
+function hotelRoadGate(scene,box){
+ const steel=new THREE.MeshStandardMaterial({color:0x58646c,metalness:.45,roughness:.58});
+ const concrete=new THREE.MeshStandardMaterial({color:0xaaaaa4,roughness:.9});
+ for(const side of [-1,1]){
+  box([side*4.35,2.7,H],[.17,5.4,.22],steel);
+  box([side*4.35,.31,H],[.48,.62,.56],concrete);
+ }
+ box([0,5.3,H],[8.95,.28,.28],steel);
+ const geometry=new THREE.PlaneGeometry(5.2,1.3);
+ for(const side of [-1,1]){
+  const canvas=document.createElement('canvas');canvas.width=768;canvas.height=192;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#144278';ctx.fillRect(0,0,768,192);
+  ctx.strokeStyle='#f8fcff';ctx.lineWidth=7;ctx.strokeRect(7,7,754,178);
+  ctx.lineWidth=15;ctx.beginPath();ctx.moveTo(81,154);ctx.lineTo(81,39);
+  ctx.moveTo(41,81);ctx.lineTo(81,39);ctx.lineTo(121,81);ctx.stroke();
+  ctx.fillStyle='#f8fcff';ctx.font='bold 80px system-ui';ctx.fillText(side<0?'Hafenviertel':'Zentrum',165,92,555);
+  ctx.font='600 51px system-ui';ctx.fillText(side<0?'Hotelzugang':'Flughafen',168,157);
+  const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
+  const sign=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({map,toneMapped:false}));
+  sign.position.set(0,5.3,H+side*.16);sign.rotation.y=side<0?Math.PI:0;scene.add(sign);
+ }
 }
 // One virtual solar cycle, phase 0 = midnight, 0.5 = noon.
 // Constant palettes and per-view scratch keep sky/weather updates from
@@ -370,7 +395,7 @@ function grassSurface(){
 export function freeIceCliffData(side){
  // The south mesh rotates by pi, so its extension runs along local -X.
  // Keep the original three-metre spacing at the ice gate and waterfall.
- const start=-(side===2?EAST:H)-6,end=(side===0?EAST:H)+6;
+ const start=-(side===2?EAST:side===3?SOUTH:H)-6,end=(side===0?EAST:side===1?SOUTH:H)+6;
  const segments=Math.ceil((end-start)/3),stride=segments+1,positions=[],uvs=[],colors=[],indices=[];
  for(let row=0;row<6;row++)for(let i=0;i<=segments;i++){
  const x=start+(end-start)*i/segments,t=x*.19+side*2.71,peak=Y+7+3.2*Math.sin(t*.47)+2.4*Math.sin(t*1.43)+1.3*Math.cos(t*2.78),y=[-6,3,8,15,Y,peak][row];
@@ -385,7 +410,7 @@ function iceCliff(side,material){
  const d=freeIceCliffData(side),geometry=new THREE.BufferGeometry();
  for(const [k,v,n] of [['position',d.positions,3],['uv',d.uvs,2],['color',d.colors,3]])geometry.setAttribute(k,new THREE.Float32BufferAttribute(v,n));
  geometry.setIndex(d.indices);geometry.computeVertexNormals();geometry.computeBoundingSphere();
- const mesh=new THREE.Mesh(geometry,material),[x,z,angle]=[[0,-H,0],[EAST,0,-Math.PI/2],[0,H,Math.PI],[-H,0,Math.PI/2]][side];
+ const mesh=new THREE.Mesh(geometry,material),[x,z,angle]=[[0,-H,0],[EAST,0,-Math.PI/2],[0,SOUTH,Math.PI],[-H,0,Math.PI/2]][side];
  mesh.position.set(x,0,z);mesh.rotation.y=angle;mesh.castShadow=true;mesh.receiveShadow=true;return mesh;
 }
 function iceGate(scene,box,map){
@@ -403,10 +428,16 @@ export const WORLD_PERFORMANCE_PROFILES=Object.freeze([
  Object.freeze({name:'Details',resolution:1,maxPixels:2500000,fogNear:50,fogFar:95,npcRadius:120,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:120,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
 ]);
 // The camera clips distant geometry; fog alone doesn't save draw work.
-export function worldViewRange(profile,rain=0,scoped=false){
+export function worldViewRange(profile,rain=0,scoped=false,altitude=0,z=0){
  const wet=Math.max(0,Math.min(1,Number.isFinite(rain)?rain:0));
  if(scoped)return {far:330,fogNear:150-100*wet,fogFar:310-195*wet,radius:345,skyScale:.75,scoped:true};
- return {far:130,fogNear:(profile.fogNear??45)*(1-.42*wet),fogFar:(profile.fogFar??85)*(1-.32*wet),radius:125,skyScale:.27,scoped:false};
+ // Open up the skyline gradually on the road south. Storms and the lower
+ // performance tier shorten that extra range without changing actor budgets.
+ const t=Math.max(0,Math.min(1,(z-165)/70));
+ const coast=t*t*(3-2*t)*(1-wet)*(profile.reflections===false ? .65 : 1);
+ const rise=Math.max(0,altitude-Y),extra=1.2*rise+60*coast;
+ return {far:130+extra,fogNear:(profile.fogNear??45)*(1-.42*wet)+.76*rise+40*coast,
+  fogFar:(profile.fogFar??85)*(1-.32*wet)+extra,radius:125,skyScale:.27+extra/420,scoped:false};
 }
 // Three's fog uses view-space depth, just like the camera far plane.
 // Leave a buffer behind the opaque haze. Streaming, shadows, simulation
@@ -735,7 +766,9 @@ export class FreeWorldView{
    const surface=this.weather.surfaceHeight(x,z);
    return this.groundRows?.length?Math.max(surface,freeGround(this.groundRows,x,y,z)):surface;
   });
-  this.phase=0.5;this.phaseTime=0;this.effects=new ShotEffects(this.scene,Math.max(...Object.values(layout.weaponReach)));this.models=new RoomModels(this.scene);this.models.root.name='Shared Free World models';this.modelRefs=new Map();
+  this.phase=0.5;this.phaseTime=0;this.effects=new ShotEffects(this.scene,Math.max(...Object.values(layout.weaponReach)));
+  this.effects.groundHeight=(x,z)=>terrainHeight(this.terrain,x,z);
+  this.models=new RoomModels(this.scene);this.models.root.name='Shared Free World models';this.modelRefs=new Map();
   this.heldModels=new RoomModels(this.scene);this.heldModels.root.name='Local object placement preview';this.heldModels.root.visible=false;this.heldAsset=null;
   this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.textureJobs=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
   const box=(p,s,m)=>{const o=new THREE.Mesh(this.cube,m);o.position.set(...p);o.scale.set(...s);this.scene.add(o);return o;};
@@ -756,8 +789,7 @@ export class FreeWorldView{
   const iceMap=terrainTexture(false),iceMaterial=new THREE.MeshStandardMaterial({map:iceMap,vertexColors:true,roughness:.84});
   for(let side=0;side<4;side++)this.terrainRoot.add(iceCliff(side,iceMaterial));
   iceGate(this.scene,box,iceMap);
-  const dark=new THREE.MeshStandardMaterial({color:0x405a68,roughness:.8});box([0,1.25,H-.045],[2,2.5,.09],dark);
-  const sign=textSprite('HOTEL',2.3,.55);sign.position.set(0,2.98,H-.18);this.scene.add(sign);
+  hotelRoadGate(this.scene,box);
   this.preview=new THREE.Mesh(this.cube,new THREE.MeshBasicMaterial({color:0x37c4a1,transparent:true,opacity:.28,depthWrite:false}));
   this.preview.visible=false;this.scene.add(this.preview);
   const outline=new THREE.LineSegments(new THREE.EdgesGeometry(this.cube),new THREE.LineBasicMaterial({color:0x138a78,transparent:true,opacity:.92}));this.preview.add(outline);
@@ -987,6 +1019,9 @@ export class FreeWorldView{
   if(this.terrain!==doc){
    this.coast?.dispose();
    this.coast=doc.frontier?new CoastView(this.scene,doc,this.aircraftReceivers):null;
+   this.harbor?.userData.dispose();
+   this.harbor=doc.harbor?buildHarbor(doc.harbor,this.village.forest.snowCover):null;
+   if(this.harbor){this.scene.add(this.harbor);this.aircraftReceivers.watch(this.harbor);}
    this.traffic.aircraftEffects=this.coast?.aircraft||null;
   }
   this.townStreets.setTerrain(doc);
@@ -1062,7 +1097,7 @@ export class FreeWorldView{
   cloudHorizon.copy(SKY_PALETTE.overcastHorizonNight).lerp(SKY_PALETTE.overcastHorizonDay,s.day);
   top.lerp(cloudTop,overcast).lerp(SKY_PALETTE.flash,weather.flash*.21);
   horizon.lerp(cloudHorizon,overcast).lerp(SKY_PALETTE.horizonFlash,weather.flash*.18);
-  const view=worldViewRange(this.performance,Math.max(weather.rain,weather.snow),scoped);
+  const view=worldViewRange(this.performance,Math.max(weather.rain,weather.snow),scoped,player.y,player.z);
   const renderFar=worldRenderFar(view);
   this.viewRange=view;this.scene.userData.worldViewFar=renderFar;
   this.scene.fog.near=view.fogNear;this.scene.fog.far=view.fogFar;
@@ -1098,6 +1133,7 @@ export class FreeWorldView{
   const darkness=Math.max(s.night,weather.storm*.72,weather.rain*.48,weather.snow*.59);
   this.policeStation?.update(now,player,this.peers,view.radius,darkness);
   this.fireStation?.update(now,player,this.peers,view.radius,darkness);
+  this.harbor?.userData.update(s.day,player,view);
   if(this.coast){
    this.coast.water.userData.clearCourt?.(this.village.parks?.lines?.userData.court);
    this.coast.setShadowLight(d,shadowStrength,player,view,this.traffic.terrainRevision);
@@ -1743,6 +1779,7 @@ export class FreeWorldView{
   this.policeStation?.clear();
   this.townGrowth.clear();this.townStreets.clear();this.nature.townLots=null;
   this.constructionWork.clear();
+  this.harbor?.userData.dispose();this.harbor=null;
   this.coast?.dispose();this.coast=null;this.traffic.aircraftEffects=null;
   this.fireStation?.clear();
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();

@@ -62,7 +62,7 @@ function noImpact(mesh){mesh.userData.noImpact=true;return mesh;}
 
 // The host already rounded the road centerlines. Subdivide those exact
 // polylines and use bounded miter joins so trees, map and pavement agree.
-export function roadStations(points){
+export function roadStations(points,spacing=.45){
  const p=[];
  for(const v of points)if(!p.length||Math.hypot(v[0]-p.at(-1)[0],v[1]-p.at(-1)[1])>1e-6)p.push(v);
  if(p.length<2)return [];
@@ -80,7 +80,7 @@ export function roadStations(points){
  });
  const stations=[];let d=0;
  for(let i=0;i<lengths.length;i++){
-  const n=Math.max(1,Math.ceil(lengths[i]/.45)),a=p[i],b=p[i+1],u=offsets[i],v=offsets[i+1];
+  const n=Math.max(1,Math.ceil(lengths[i]/spacing)),a=p[i],b=p[i+1],u=offsets[i],v=offsets[i+1];
   for(let j=0;j<n;j++){
    const t=j/n;stations.push({x:a[0]+(b[0]-a[0])*t,z:a[1]+(b[1]-a[1])*t,
     ox:u[0]+(v[0]-u[0])*t,oz:u[1]+(v[1]-u[1])*t,d:d+lengths[i]*t});
@@ -97,7 +97,7 @@ const ROAD_SHOULDER=.65;
 export function roadTrailMask(doc,villageRoads=[]){
  const polygons=[],roads=doc.roads||[],edge=.03,stationsAt=(s,o)=>[s.x+s.ox*o,s.z+s.oz*o];
  for(const road of roads){
-  const stations=roadStations(road.points),w=road.width/2+ROAD_SHOULDER+edge;
+  const stations=roadStations(road.points,road.id?.startsWith("harbor-") ? .85 : .45),w=road.width/2+ROAD_SHOULDER+edge;
   for(let i=1;i<stations.length;i++){
    const a=stations[i-1],b=stations[i],al=stationsAt(a,-w),ar=stationsAt(a,w),bl=stationsAt(b,-w),br=stationsAt(b,w);
    // Split into convex triangles using the same diagonal as roadBuilder.
@@ -127,7 +127,7 @@ function roadBuilder(doc){
  };
  const strip=(stations,left,right,lift)=>{
   if(stations.length<2)return;
-  const cols=Math.max(1,Math.ceil((right-left)/.45)),first=position.length/3;
+  const cols=Math.max(1,Math.ceil((right-left)/(stations[0].z>150 ? .85 : .45))),first=position.length/3;
   for(const s of stations)for(let j=0;j<=cols;j++){
    const o=left+(right-left)*j/cols;vertex(s.x+s.ox*o,s.z+s.oz*o,lift(s));
   }
@@ -156,32 +156,35 @@ export function roadGeometry(doc){
  const shoulder=roadBuilder(doc),asphalt=roadBuilder(doc),paint=roadBuilder(doc);
  const junctions=doc.roadJunctions||[],roads=doc.roads||[];
  for(const road of roads){
-  const stations=roadStations(road.points);if(stations.length<2)continue;
+  const city=road.id?.startsWith('harbor-');
+  const stations=roadStations(road.points,city ? .85 : .45);if(stations.length<2)continue;
   const length=stations.at(-1).d,w=road.width/2;
   const start=junctions.some(p=>Math.hypot(stations[0].x-p[0],stations[0].z-p[1])<.01);
   const end=junctions.some(p=>Math.hypot(stations.at(-1).x-p[0],stations.at(-1).z-p[1])<.01);
   // Taper into the old village pavement without moving the road or sidewalks.
   const lift=(kind,s)=>{
    const distance=road.id==='village-south'?s.d:road.id==='village-north'?length-s.d:2;
-   return ROAD_LIFT[kind]-.060*Math.max(0,1-distance/2);
+   return ROAD_LIFT[kind]+(road.id?.startsWith('harbor-cross-') ? .001 : 0)-.060*Math.max(0,1-distance/2);
   };
   shoulder.strip(stations,-w-ROAD_SHOULDER,w+ROAD_SHOULDER,s=>lift('shoulder',s));
   asphalt.strip(stations,-w,w,s=>lift('asphalt',s));
   for(let i=1;i<stations.length;i++){
    const a=stations[i-1],b=stations[i],x=(a.x+b.x)/2,z=(a.z+b.z)/2,d=(a.d+b.d)/2;
    // No confusing lane markings through junctions or directly at the hotel door.
-   if(junctions.some(p=>Math.hypot(x-p[0],z-p[1])<5.6)||(road.id==='hotel-south'&&d<3))continue;
+   let crossing=Infinity;
+   for(const [jx,jz] of junctions)crossing=Math.min(crossing,Math.hypot(x-jx,z-jz));
+   if(crossing<5.6||(road.id==='hotel-south'&&d<3))continue;
    const l=s=>lift('paint',s);
    for(const side of [-1,1]){
     const off=side*(w-.24);paint.strip([a,b],off-.05,off+.05,l);
    }
    // The server stops approaching cars 10 m from each signal. Reserve
    // the preceding 2.45 m for a crossing, including the short hotel link.
-   const near=Math.min(start?d:Infinity,end?length-d:Infinity);
+   const near=city?crossing:Math.min(start?d:Infinity,end?length-d:Infinity);
    if(near>=5.75&&near<8.2){
     for(let o=-w+.52;o+.34<w-.32;o+=.62)paint.strip([a,b],o,o+.34,l);
    }else if(near>=8.2&&near<8.65){
-    if(start&&(!end||d<length/2))paint.strip([a,b],-w+.32,-.1,l);
+    if(city ? junctions.some(([jx,jz])=>Math.hypot(jx-a.x,jz-a.z)<near) : start&&(!end||d<length/2))paint.strip([a,b],-w+.32,-.1,l);
     else paint.strip([a,b],.1,w-.32,l);
    }else if(near>=8.65&&d%7.5<3)paint.strip([a,b],-.06,.06,l);
   }
@@ -240,14 +243,14 @@ function uploadGrade(position,normal,first,last){
 // Sum the incident triangle normals on the same diagonal used by
 // terrainGeometry. A crater need not rescan all 45,000 terrain faces.
 export function updateGroundGrade(geometry,doc,changed){
- const {position,normal}=geometry.attributes,n=doc.half*2/doc.step+1,dirty=new Set();
+ const {position,normal}=geometry.attributes,n=doc.half*2/doc.step+1,rows=position.count/n,dirty=new Set();
  for(const c of changed)dirty.add(c).add(c+1).add(c+n).add(c+n+1);
  let first=position.count,last=-1;
  for(const i of dirty){
   if(i<0||i>=position.count)continue;
   const col=i%n,row=Math.floor(i/n);
   let dx=0,dy=0,dz=0;
-  for(let z=Math.max(0,row-1);z<=Math.min(n-2,row);z++)for(let x=Math.max(0,col-1);x<=Math.min(n-2,col);x++){
+  for(let z=Math.max(0,row-1);z<=Math.min(rows-2,row);z++)for(let x=Math.max(0,col-1);x<=Math.min(n-2,col);x++){
    const a=z*n+x,b=a+1,c=a+n,d=c+1;
    if(i!==d){dx+=position.getY(a)-position.getY(b);dy+=doc.step;dz+=position.getY(a)-position.getY(c);}
    if(i!==a){dx+=position.getY(c)-position.getY(d);dy+=doc.step;dz+=position.getY(b)-position.getY(d);}
@@ -258,8 +261,9 @@ export function updateGroundGrade(geometry,doc,changed){
  }
  uploadGrade(position,normal,first,last);
  // Heightfield updates are clamped to [-3, 21.5] metres.
- geometry.boundingSphere.center.set(0,0,0);
- geometry.boundingSphere.radius=Math.hypot(doc.half,doc.half,22);
+ const span=(rows-1)*doc.step/2;
+ geometry.boundingSphere.center.set(0,0,span-doc.half);
+ geometry.boundingSphere.radius=Math.hypot(doc.half,span,22);
 }
 
 // Tile meshes share one position/normal buffer per road layer. Index those

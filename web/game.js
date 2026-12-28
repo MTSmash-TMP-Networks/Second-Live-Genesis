@@ -1,5 +1,5 @@
 import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './engine/renderer.bundle.js';
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, harborSolids, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
@@ -1553,7 +1553,7 @@ function rebuildFreeObstacles(s){
   const burned=new Set((s.buildingRuins||[]).map(r=>r.id));
   const serviceSolid=p=>p.solid&&(p.hp??100)>0&&!burned.has(p.building);
   s.collisionPacket=null;s.validCollisionPacket=null;
-  s.obstacles=base.concat(parkParts,(s.streetObjects||[]).filter(r=>r.id?.startsWith('lamp:park:')&&(r.hp??100)>0),buildings.flatMap(villageColliders),s.terrain?.frontier?frontierSolids(s.terrain.frontier):[],
+  s.obstacles=base.concat(parkParts,(s.streetObjects||[]).filter(r=>r.id?.startsWith('lamp:park:')&&(r.hp??100)>0),buildings.flatMap(villageColliders),s.terrain?.frontier?frontierSolids(s.terrain.frontier):[],s.terrain?.harbor?harborSolids(s.terrain.harbor):[],
    scenery.filter(r=>r.kind==='construction-site').flatMap(r=>(r.colliders||[]).filter(p=>(p.hp??100)>0)),
    (s.serviceStation?.parts||[]).filter(serviceSolid),(s.hospital?.parts||[]).filter(serviceSolid),
    s.terrain?.policeStation?policeStationSolids(s.terrain.policeStation,s.cellLocks).filter(p=>p.vehicleSurface||!burned.has('police')):[],
@@ -3389,15 +3389,16 @@ let lastMinimap=-Infinity;
 function freeMinimapLayer(s,dpr){
  const cached=s.minimapLayer;
  if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.town===s.townGrowth&&cached.parking===s.residentialParking&&cached.parks===s.parkMapKey&&cached.dpr===dpr)return cached;
- // Rasterize the static map once at the same device-pixel scale as the
- // on-screen map. Every render frame now only transforms that image.
- const half=FREE_LAYOUT.half,east=s.terrain?.frontier?.east??half,cx=(east-half)/2;
- const margin=half+cx+1,canvas=document.createElement('canvas'),pixels=Math.ceil(margin*2*3.5*Math.min(1.5,dpr));
+ // Cache a square map around the extended world's midpoint. Limit the
+ // backing canvas to 16 MiB even at high pixel ratios.
+ const half=FREE_LAYOUT.half,east=s.terrain?.frontier?.east??half,south=s.terrain?.south??half;
+ const cx=(east-half)/2,cz=(south-half)/2,margin=half+Math.max(cx,cz)+1;
+ const canvas=document.createElement('canvas'),pixels=Math.min(2048,Math.ceil(margin*2*3.5*Math.min(1.5,dpr)));
  canvas.width=canvas.height=pixels;
  const ctx=canvas.getContext('2d'),factor=pixels/(margin*2);
- ctx.setTransform(factor,0,0,factor,(margin-cx)*factor,margin*factor);
+ ctx.setTransform(factor,0,0,factor,(margin-cx)*factor,(margin-cz)*factor);
  const box=(p,s,color)=>{ctx.fillStyle=color;ctx.fillRect(p[0]-s[0]/2,p[2]-s[2]/2,s[0],s[2]);};
-  box([0,0,0],[half*2,0,half*2],'#496340');
+  box([0,0,cz],[half*2,0,south+half],'#496340');
   const terrain=s.terrain;
   if(terrain){
    for(const station of [terrain.policeStation,terrain.fireStation]){
@@ -3415,7 +3416,7 @@ function freeMinimapLayer(s,dpr){
      ctx.beginPath();points.forEach(([x,z],i)=>i?ctx.lineTo(x,z):ctx.moveTo(x,z));
      ctx.closePath();ctx.fillStyle=color;ctx.fill();
     };
-    for(const offset of [8,0])fill([...coast.shore.map(([z,x])=>[x-offset,z]),[east,half],[east,-half]],offset?'#d7c292':'#376d87');
+    for(const offset of [8,0])fill([...coast.shore.map(([z,x])=>[x-offset,z]),[east,south],[east,-half]],offset?'#d7c292':'#376d87');
     fill([...coast.river.map(([x,z,w])=>[x,z-w]),...coast.river.map(([x,z,w])=>[x,z+w]).reverse()],'#509ab1');
     for(const [name,site] of Object.entries(coast.sites)){
      const {p,s}=freeBounds(site);box(p,s,name==='base'?'#757762':'#8c908c');
@@ -3428,6 +3429,10 @@ function freeMinimapLayer(s,dpr){
     ctx.beginPath();road.points.forEach(([x,z],i)=>i?ctx.lineTo(x,z):ctx.moveTo(x,z));
     ctx.strokeStyle='#9e9b8c';ctx.lineWidth=road.width+1.3;ctx.stroke();
     ctx.strokeStyle='#5e6162';ctx.lineWidth=road.width;ctx.stroke();
+   }
+   for(const {x,z,w,d,h} of terrain.harbor?.buildings||[]){
+    box([x,0,z],[w,0,d],h>30?'#9aacba':'#c6b8a8');
+    ctx.strokeStyle='#4c575c';ctx.lineWidth=.4;ctx.strokeRect(x-w/2,z-d/2,w,d);
    }
    for(const lot of s.townGrowth||[]){
     const [[x,,z],[w,,d]]=lot.bounds,ready=lot.phase==='done',front=lot.side===1?x+w:x;
@@ -3442,9 +3447,9 @@ function freeMinimapLayer(s,dpr){
    for(const bounds of park.paths||[]){const {p,s}=freeBounds({bounds});box(p,s,'#c9b894');}
   }
   for(const b of s.blocks){if((b.hp??100)<=0)continue;const {p,s}=freeBounds(b);box(p,s,b.model?'#e1bc85':b.texture?'#9bbeb8':'#a9b5bc');}
-  for(const x of [-half,east])box([x,0,0],[.2,0,2*half],'#abb8bf');
-  for(const z of [-half,half])box([cx,0,z],[east+half,0,.2],'#abb8bf');box([0,0,half],[2,0,.3],'#68e3b7');
- return s.minimapLayer={canvas,half:margin,cx,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,parking:s.residentialParking,parks:s.parkMapKey};
+  for(const x of [-half,east])box([x,0,cz],[.2,0,south+half],'#abb8bf');
+  for(const z of [-half,south])box([cx,0,z],[east+half,0,.2],'#abb8bf');box([0,0,half],[2,0,.3],'#68e3b7');
+ return s.minimapLayer={canvas,half:margin,cx,cz,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,parking:s.residentialParking,parks:s.parkMapKey};
 }
 function policeMarker(ctx,x,y,r){
  ctx.save();ctx.translate(x,y);
@@ -3468,19 +3473,19 @@ function drawTaxiMap(){
  const s=freeState;if(!ridingTaxi(s))return;
  const map=$('taxi-map-canvas'),ctx=map.getContext('2d'),layer=freeMinimapLayer(s,1),half=layer.half;
  ctx.clearRect(0,0,map.width,map.height);ctx.drawImage(layer.canvas,0,0,map.width,map.height);
- const dot=(x,z,color)=>{ctx.beginPath();ctx.arc((x-layer.cx+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,7,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();};
+ const dot=(x,z,color)=>{ctx.beginPath();ctx.arc((x-layer.cx+half)/(2*half)*map.width,(z-layer.cz+half)/(2*half)*map.height,7,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();};
  const police=s.terrain?.policeStation;
  $('taxi-map-police').hidden=!police;
  $('taxi-map-police').disabled=s.editing;
  if(police){
   const [x,,z]=police.origin;
-  policeMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,13);
+  policeMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z-layer.cz+half)/(2*half)*map.height,13);
  }
  const station=s.terrain?.fireStation;
  $('taxi-map-fire').hidden=!station;$('taxi-map-fire').disabled=s.editing;
  if(station){
   const [x,,z]=station.origin;
-  fireMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z+half)/(2*half)*map.height,13);
+  fireMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z-layer.cz+half)/(2*half)*map.height,13);
  }
  dot(player.x,player.z,'#75e4c4');
  const dest=s.vehicles.find(v=>v.id===s.vehicle)?.taxiDestination;
@@ -3507,8 +3512,13 @@ function selectTaxiStation(station,name){
 $('taxi-map-canvas').onclick=e=>{
  if(!ridingTaxi())return;
  $('taxi-map-status').textContent='Das Taxi hält am nächsten erreichbaren Straßenpunkt.';
- const r=e.currentTarget.getBoundingClientRect(),{half:h,cx}=freeMinimapLayer(freeState,1);
- taxiSelection=[Math.max(-150,Math.min(150,cx+((e.clientX-r.left)/r.width*2-1)*h)),Math.max(-150,Math.min(150,((e.clientY-r.top)/r.height*2-1)*h))];
+ const r=e.currentTarget.getBoundingClientRect(),{half:h,cx,cz}=freeMinimapLayer(freeState,1);
+ const x=cx+((e.clientX-r.left)/r.width*2-1)*h,z=cz+((e.clientY-r.top)/r.height*2-1)*h;
+ // Taxi waypoints still belong to the two established town loops.
+ if(Math.max(Math.abs(x),Math.abs(z))>FREE_LAYOUT.half){
+  taxiSelection=null;
+  $('taxi-map-status').textContent='Das Taxi fährt nur im alten Stadtgebiet. Bitte dort ein Ziel wählen.';
+ }else taxiSelection=[x,z];
  drawTaxiMap();
 };
 $('taxi-map-close').onclick=()=>$('taxi-map').close();
@@ -3539,7 +3549,7 @@ function updateMinimap(now,vr=false){
  ctx.save();ctx.translate(96,96);ctx.scale(scale,scale);ctx.rotate(player.yaw);ctx.translate(-player.x,-player.z);
  if(freeState){
   const layer=freeMinimapLayer(freeState,dpr);
-  ctx.drawImage(layer.canvas,layer.cx-layer.half,-layer.half,layer.half*2,layer.half*2);
+  ctx.drawImage(layer.canvas,layer.cx-layer.half,layer.cz-layer.half,layer.half*2,layer.half*2);
  }else if(lobbyState){
   const L=LOBBY_LAYOUT;box([0,0,0],[L.halfWidth*2,0,L.halfLength*2],'#394854');
   for(const x of [-L.halfWidth,L.halfWidth])box([x,0,0],[.15,0,L.halfLength*2],'#82929e');

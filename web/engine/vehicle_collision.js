@@ -133,7 +133,7 @@ export class PredictionObstacles{
   this.queryCount++;
   const frame=collisionFrame(row),span=COLLISION_AXES.map(n=>collisionSpan(frame,n)),min=span.map(s=>s[0]),size=span.map(s=>s[1]-s[0]);
   const edge=layout.half-.4;
-  if(min[0]<-edge||min[0]+size[0]>layout.east-.4||min[2]<-edge||min[2]+size[2]>edge)return true;
+  if(min[0]<-edge||min[0]+size[0]>layout.east-.4||min[2]<-edge||min[2]+size[2]>layout.south-.4)return true;
   // A partial local scene is conservative: never extrapolate a car through
   // an area whose exact obstacle rows have not yet been supplied.
   const c=this.coverage;

@@ -88,11 +88,12 @@ def escape_step(world, n, state, now, dt):
         if abs(x-p[0]) < .85 and abs(z-p[2]) < .85:
             nearby.append((x, y, z, min(.62**2, (x-p[0])**2 + (z-p[2])**2)))
     fires = active_fires(world, now)
+    south = getattr(world.terrain, 'doc', {}).get('south', 150.)
     for index, heading in enumerate(headings(n, state, now)):
         ux, uz = math.cos(heading), math.sin(heading)
         for travel in (.5*step, step):
             x, z = p[0]+ux*travel, p[2]+uz*travel
-            if max(abs(x), abs(z)) > 148.5:
+            if abs(x) > 148.5 or not -148.5 <= z <= south-1.5:
                 break
             y = world.village.walk_height(x, z, p[1])
             water = world.terrain.water(x, z)

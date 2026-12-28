@@ -809,7 +809,8 @@ class MedicalService:
         shape={**self.collision_shape,**(self.bodyState if body is None else body)}
         b,s=car_bounds(p,yaw,shape)
         world=self.world
-        if max(abs(p[0]),abs(p[2]))>146. or world.terrain.water(p[0],p[2])>max(0.,p[1]+.05):return False
+        if abs(p[0])>146. or not -146.<=p[2]<=getattr(world.terrain,'doc',{}).get('south',150.)-4.:return False
+        if world.terrain.water(p[0],p[2])>max(0.,p[1]+.05):return False
         if any(vehicle_solid_intersects(p,yaw,o,shape) for o in nearby_collision_volume(parts,b,s,.001)):return False
         if any(not c.get('towed') and car_intersects(p,yaw,c['position'],c['yaw'],shape,c)
                for c in world.traffic.cars.values()):return False

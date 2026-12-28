@@ -236,13 +236,35 @@ class AircraftTests(unittest.TestCase):
                 self.assertEqual(wreck['explosionSeq'],1)
                 self.assertEqual(self.request('observe')['aircraft'],self.request('observe','observer')['aircraft'])
 
+    def test_southern_flight_and_tall_roof(self):
+        heli = self.board('helicopter')
+        heli.update(position=[0.,MAX_ALTITUDE,144.], grounded=False, yaw=math.pi)
+        self.fly(40, throttle=1.)
+        self.assertGreater(heli['position'][2],150.)
+        heli.update(position=[0.,MAX_ALTITUDE,443.])
+        self.fly(8, throttle=1.)
+        self.assertLessEqual(heli['position'][2],self.world.terrain.doc['south']-6.)
+        tower = max(self.world.terrain.doc['harbor']['buildings'],key=lambda b:b['h'])
+        x,z,h = (tower[k] for k in ('x','z','h'))
+        self.assertGreater(MAX_ALTITUDE,h+6.)
+        heli.update(position=[x,h-2.,z], speed=0., yaw=0.)
+        self.assertFalse(self.field.advance(self.world,heli,STEP,self.now))
+        heli.update(position=[x,h+1.,z])
+        self.assertIsNotNone(self.request('vehicle_exit')['parachute'])
+        for _ in range(math.ceil((h+8.)/(2.*STEP))):
+            self.tick_for(STEP)
+            if not self.pilot.get('parachute'):break
+        self.assertNotIn('parachute',self.pilot)
+        self.assertLessEqual(self.pilot['position'][1],22.4)
+        self.assertFalse(self.world.blocked(self.pilot['position']))
+
     def test_high_jump_water_roof_and_low_exit(self):
         for x,y,z in [(185.,MAX_ALTITUDE,0.),(-42.,7.,-116.),(4.,.25,-136.)]:
             with self.subTest(origin=[x,y,z]):
                 heli=self.board('helicopter')
                 heli.update(position=[x,y,z],yaw=0.,grounded=False)
                 self.assertIsNotNone(self.request('vehicle_exit')['parachute'])
-                for i in range(500):
+                for i in range(math.ceil((MAX_ALTITUDE+5.)/(2.*STEP))):
                     if i%5==0:self.request('update',glide=[-1.,0.])
                     self.now+=STEP
                     self.field.tick(self.world,self.now)
@@ -256,8 +278,13 @@ class AircraftTests(unittest.TestCase):
                 elif x==-42.:
                     self.assertAlmostEqual(h,6.03,delta=.03)
                 self.assertFalse(self.world.blocked(self.pilot['position']))
-                self.await_wreck('helicopter')
-                self.await_respawn('helicopter')
+                # A long glide from the ceiling can outlast the wreck timer.
+                if self.field.fleet['helicopter'] is heli:
+                    self.await_wreck('helicopter')
+                    self.await_respawn('helicopter')
+                else:
+                    self.assertEqual(heli['condition'],'exploded')
+                    self.assertEqual(self.field.fleet['helicopter']['spawnSeq'],heli['spawnSeq']+1)
 
     def test_dropped_input_expires_and_disconnect_crashes_unattended_craft(self):
         c = self.board('helicopter')
@@ -267,7 +294,7 @@ class AircraftTests(unittest.TestCase):
             self.field.tick(self.world, self.now)
         self.assertAlmostEqual(c['climb'], 0.)
         self.assertFalse(c['grounded'])
-        self.fly(180, lift=1.)
+        self.fly(math.ceil((MAX_ALTITUDE/5.8+1.)/STEP), lift=1.)
         self.assertAlmostEqual(c['position'][1], MAX_ALTITUDE)
         position=c['position'][:]
         self.world.disconnect('pilot')

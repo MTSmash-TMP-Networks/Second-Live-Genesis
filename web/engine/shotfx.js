@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {noiseField,streetMaterial} from './street_finish.js';
+import layout from './free_world_layout.json';
 
 // Presentation-only effects. No simulation of real ammunition or ballistics.
 const MAX_EFFECTS=32;
@@ -71,10 +72,19 @@ function flightAssets(){
   }
   plume.setAttribute('color',new THREE.Float32BufferAttribute(fireColors,4));
   const plumeMat=new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,depthWrite:false,toneMapped:false,blending:THREE.AdditiveBlending});
-  // Periodic turbulence is generated once. Two filtered samples replace
-  // procedural noise loops on every overlapping smoke/fire fragment.
+  // Pack density, two independent warp directions and a baked light gradient
+  // into one periodic tile. No noise loops on overlapping smoke fragments.
   const size=128,field=noiseField(size,[[4,.70],[9,.50],[17,.26],[35,.15],[62,.07]],472);
-  const noise=new THREE.DataTexture(Uint8Array.from(field,x=>255*clamp(.5+x)),size,size,THREE.RedFormat);
+  const rgba=new Uint8Array(size*size*4);
+  const density=(x,y)=>field[(x&127)+size*(y&127)];
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+    const i=4*(y*size+x);
+    rgba[i]=255*clamp(.5+density(x,y));
+    rgba[i+1]=255*clamp(.5+density(y+39,-x));
+    rgba[i+2]=255*clamp(.5+density(61-x,y+41));
+    rgba[i+3]=255*clamp(.5+density(x+2,y-3)-density(x-2,y+3));
+  }
+  const noise=new THREE.DataTexture(rgba,size,size,THREE.RGBAFormat);
   noise.magFilter=THREE.LinearFilter;noise.minFilter=THREE.LinearMipmapLinearFilter;noise.generateMipmaps=true;
   noise.wrapS=noise.wrapT=THREE.RepeatWrapping;noise.needsUpdate=true;
   const particles=new THREE.ShaderMaterial({
@@ -93,7 +103,7 @@ function flightAssets(){
                             +.06*sin(dot(position,vec3(6.,-3.,6.))+motion.y*6.);
           mv+=modelViewMatrix*vec4(position*centerSize.w*radius,0.);
           facing=clamp(dot(normalize(mat3(modelViewMatrix)*position),normalize(-mv.xyz)),0.,1.);
-        }else if(motion.w>=5.){
+        }else if(motion.w>=5.&&motion.w<6.5){
           // Root the flame at its world-space contact, even from a low
           // cockpit camera. Only its width faces the observer.
           mv.xyz+=mat3(modelViewMatrix)*vec3(0.,(position.y+1.)*.5*motion.y,0.);
@@ -102,6 +112,12 @@ function flightAssets(){
           vec2 dir=(modelViewMatrix*vec4(motion.xyz,0.)).xy;
           vec2 side=normalize(vec2(dir.y,-dir.x)+vec2(.00001));
           mv.xy+=dir*position.y+centerSize.w*side*position.x;
+        }else if(motion.w>7.5){
+          // Project local up onto the billboard. Fade through its estimated
+          // contact with terrain without needing to read the depth buffer.
+          vec2 offset=position.xy*vec2(1.,motion.y);
+          facing=motion.x+dot(offset,modelViewMatrix[1].xy);
+          mv.xy+=offset*centerSize.w;
         }else{
           float c=cos(motion.x),s=sin(motion.x);
           mv.xy+=mat2(c,s,-s,c)*(position.xy*vec2(1.,motion.y))*centerSize.w;
@@ -119,18 +135,43 @@ function flightAssets(){
         float r2=dot(local.xy,local.xy),alpha=color.a;
         vec3 rgb=color.rgb;
         if(data.w>.5&&data.w<1.5){
-          vec2 q=local.xy*.74+local.z*vec2(.38,-.31)+vec2(data.y,-data.x*.56);
-          vec2 uv=local.yz*1.18+local.x*vec2(-.68,.64)+vec2(data.x*.54,data.y);
-          float curl=texture2D(turbulence,uv).r;
-          float n=texture2D(turbulence,q+curl*.25).r*.56+curl*.44;
-          float heat=clamp(data.z+n*1.58-1.11+.18*facing,0.,1.);
-          rgb=mix(vec3(.16,.095,.073),vec3(.94,.21,.03),smoothstep(.03,.31,heat));
-          rgb=mix(rgb,vec3(1.,.75,.15),smoothstep(.28,.65,heat));
-          rgb=mix(rgb,vec3(1.,.99,.86),smoothstep(.58,.93,heat));
-          alpha*=smoothstep(.30,.73,n+.31*facing)*smoothstep(.13,.62,facing);
+          // Advect two projections around each lobe. The cooler outer layer
+          // rolls over the core, leaving hot seams as the surface darkens.
+          vec2 q=local.xy*.58+local.z*vec2(.27,-.23)+vec2(data.y,-data.x*.45);
+          vec2 uv=local.yz*.65+local.x*vec2(-.39,.42)+vec2(-data.x*.46,data.y);
+          vec3 curl=texture2D(turbulence,uv).rgb;
+          vec3 billow=texture2D(turbulence,q+(curl.gb-.5)*.24).rgb;
+          float detail=texture2D(turbulence,q*2.7+billow.gb*.35).r;
+          float n=.26*curl.r+.57*billow.r+.17*detail;
+          float heat=data.z+1.42*(n-.5)+.22*facing-.19*local.y-.21;
+          rgb=mix(vec3(.095,.083,.086),vec3(.49,.115,.029),smoothstep(-.21,.1,heat));
+          rgb=mix(rgb,vec3(1.,.31,.026),smoothstep(.06,.27,heat));
+          rgb=mix(rgb,vec3(1.,.76,.18),smoothstep(.23,.53,heat));
+          rgb=mix(rgb,vec3(1.,.99,.85),smoothstep(.51,.81,heat));
+          alpha*=smoothstep(.16,.64,n+.46*facing)*smoothstep(.03,.65,facing);
         }else if(data.w>1.5&&data.w<2.5){
           alpha*=(1.-smoothstep(.10,1.,r2))*(.68+.46*local.y);
           rgb.gb*=.93+local.y*.60;
+        }else if(data.w>6.5){
+          if(r2>1.)discard;
+          bool dust=data.w>7.5;
+          vec2 uv=local.xy*vec2(.46,dust?.28:.49)+vec2(data.z,-data.z*.78);
+          vec3 warp=texture2D(turbulence,uv*.76).rgb;
+          vec4 billow=texture2D(turbulence,uv+(warp.gb-.5)*.21);
+          float fine=texture2D(turbulence,uv*2.8+billow.gb*.19).r;
+          float n=.28*warp.r+.52*billow.r+.20*fine;
+          float density=.68-r2+.82*(n-.5);
+          float light=.89+.29*local.y-.16*local.x+.62*(billow.a-.5)+.31*(fine-.5);
+          if(!dust)rgb=color.ggb;
+          rgb*=max(.25,light);
+          // Soft skylight on the torn edges. For soot, the warm underside
+          // is lit from within by the same pulse that cools the fireball.
+          rgb+=vec3(.16,.16,.17)*max(0.,local.y+.35)*(1.-smoothstep(.0,.55,density));
+          if(dust){
+            alpha*=smoothstep(-.025,.11,facing);
+            rgb*=.76+.24*smoothstep(.02,.24,facing);
+          }else rgb+=vec3(1.,.30,.045)*color.r*(.75-local.y)*(.24+n);
+          alpha*=smoothstep(-.16,.52,density)*(.52+.70*n)*(1.-smoothstep(.70,1.,r2));
         }else if(data.w>4.5){
           float h=local.y*.5+.5;
           vec2 uv=vec2(local.x*.36+data.z,h*.66-data.x);
@@ -174,22 +215,38 @@ function particle(mesh,x,y,z,size,r,g,b,alpha,u,v,w,kind=0){
   if(alpha<.006||size<=0)return;
   const geometry=mesh.geometry,attrs=geometry.attributes,i=geometry.instanceCount;
   if(i>=attrs.centerSize.count)return;
+  // Vehicle bursts share a world-space batch, while a rocket uses the local
+  // transform of its flight mesh. Only streaks encode offsets in motion.
+  const burst=mesh.burst;
+  if(burst){
+    const {to,scale}=burst;
+    x=to.x+scale*x;y=to.y+scale*y;z=to.z+scale*z;size*=scale;
+    if(kind===2){u*=scale;v*=scale;w*=scale;}
+  }
   attrs.centerSize.setXYZW(i,x,y,z,size);attrs.tint.setXYZW(i,r,g,b,alpha);
   attrs.motion.setXYZW(i,u,v,w,kind);geometry.instanceCount++;
 }
 function uploadBatch(mesh){
   const g=mesh.geometry;mesh.visible=!!g.instanceCount;
   if(!mesh.visible)return;
-  const a=g.attributes;a.centerSize.needsUpdate=a.tint.needsUpdate=a.motion.needsUpdate=true;
+  const a=g.attributes;
+  for(const key of ['centerSize','tint','motion']){
+    const attr=a[key];attr.clearUpdateRanges();attr.addUpdateRange(0,g.instanceCount*4);attr.needsUpdate=true;
+  }
+}
+function blastBatches(count){
+  const fire=particleBatch(new THREE.IcosahedronGeometry(1,3),10*count,'Rolling fire');
+  const clouds=particleBatch(new THREE.PlaneGeometry(2,2),128*count,'Smoke, dust and embers');
+  fire.renderOrder=6;clouds.renderOrder=7;
+  return {fire,clouds};
 }
 function makeFlight(){
   const {hull,hullMat,plume,plumeMat}=flightAssets();
   const mesh=new THREE.Group(),body=new THREE.Mesh(hull,hullMat),flame=new THREE.Mesh(plume,plumeMat);
   mesh.name='Kestrel flight';body.name='Finned projectile';flame.name='Exhaust core';
   flame.position.z=-.43;
-  const fire=particleBatch(new THREE.IcosahedronGeometry(1,4),10,'Rolling fire');
-  const clouds=particleBatch(new THREE.PlaneGeometry(2,2),128,'Smoke, dust and embers');
-  flame.renderOrder=5;fire.renderOrder=6;clouds.renderOrder=7;
+  const {fire,clouds}=blastBatches(1);
+  flame.renderOrder=5;
   body.add(flame);mesh.add(body,fire,clouds);
   return {mesh,body,flame,fire,clouds};
 }
@@ -223,59 +280,106 @@ function flightWake(e,t){
     }
   }
 }
+function floorOffset(e,x,z){
+  if(!e.groundHeight)return 0;
+  const {to,scale}=e;
+  return (e.groundHeight(to.x+x*scale,to.z+z*scale)-to.y)/scale;
+}
 function explosion(e,t){
   const {fire,clouds}=e.fx;
-  // Fast horizontal pressure front. Slower, darker billows rise above it.
-  for(let i=0;i<15;i++){
-    const a=i*2.4+e.seed*6.28,n=fract(.382*i+e.seed);
-    const x=Math.cos(a),z=Math.sin(a);
-    if(t<1.10){
-      const r=(1-Math.exp(-7*t))*(3.52+n*1.61);
-      particle(clouds,x*r,.12+t*(.24+n*.25),z*r,1.31+t+.31*n,
-        .57,.51,.43,.70*(1-t/1.1)**2,.09*x,.22+n*.18,n+t*.17);
-    }
-    const age=t-.045-i*.012;
-    if(age<=0)continue;
-    const r=(.46+n*2.6)*(1-Math.exp(-age*3.4));
-    const w=age/(1.77+n*.62);
-    const heat=clamp(1-age*1.3);
-    const alpha=clamp(age*1.66)**2*clamp((1-w)*1.6);
-    particle(clouds,r*x+age*.43,.31+age*(1.51+n*.8)+.82*(i%3),r*z,1.08+Math.sqrt(age)*1.46+n*.42,
-      .26+heat*.39,.25+heat*.11,.245-heat*.045,alpha*.85,a+age*(n-.46),.74+n*.38,n+age*.23);
-  }
   // Individually expanding volumes stagger ignition, cooling from a bright
   // centre to dim, ragged edges before the smoke takes over.
   for(let i=0;i<10;i++){
-    const n=fract(i*.724+e.seed),a=i*2.4+e.seed*5.8,age=t-i*.011;
-    const w=age/(.54+n*.28);
+    const n=fract(i*.724+e.seed),a=i*2.4+e.seed*5.8,age=t-i*.013;
+    const w=age/(.55+n*.29);
     if(w<0||w>1)continue;
-    const spread=1-Math.exp(-age*10),r=i===0?0:spread*(1.01+n*1.86);
-    const y=.18+spread*(i%3===0?2.54:.33+n*.94)+age*1.3;
-    const radius=(i===0?2.62:1.42+.68*n)*(.26+.74*spread);
-    particle(fire,r*Math.cos(a),y,r*Math.sin(a),radius,1,1,1,clamp((1-w)*2.1),
-      age,n,.94-w*.93,1);
+    const spread=1-Math.exp(-age*10),r=i===0?0:spread*(1.18+n*2.06);
+    const y=.18+spread*(i%3===0?2.17+n:.4+n*1.17)+age*1.72;
+    const radius=(i===0?2.72:1.37+.82*n)*(.22+.78*spread);
+    particle(fire,r*Math.cos(a),y,r*Math.sin(a),radius,1,1,1,clamp((1-w)*2.7),
+      age,n,.87-w*1.05,1);
+  }
+  // Rising soot curls over the cooler lobes. Red carries the short-lived
+  // internal glow, leaving a grey smoke column after the fire disappears.
+  for(let i=0;i<15;i++){
+    const age=t-.08-i*.013;
+    if(age<=0)break;
+    const a=i*2.4+e.seed*6.28,n=fract(.382*i+e.seed),tall=i%3===0;
+    const rise=Math.sqrt(age),r=(tall?.53+n:1.1+n*2.1)*(1-Math.exp(-age*5));
+    const life=age/(1.74+n*.61),grey=.16+.15*life+.08*n;
+    const alpha=clamp(age*2.52)**2*clamp((1-life)*1.88);
+    particle(clouds,r*Math.cos(a)+age*.57,.53+rise*(tall?3.7:1.5+n)+age*(tall?1.46:.86),r*Math.sin(a),
+      .95+rise*1.41+n*.47,clamp(1.34-t*1.69),grey,grey*.97,alpha*.94,
+      (n-.5)*(.46+age*.84),.76+n*.36,n+age*.19,7);
+  }
+  // A fast, low pressure front kicks up a second, slower bank of dust.
+  // Sample the surface under each billow instead of floating a horizontal
+  // ring beneath an airborne impact or burying one in a hillside.
+  const ground=floorOffset(e,0,0),contact=clamp(1.35+ground*.45);
+  if(contact>0&&t<2.22)for(let i=0;i<26;i++){
+    const inner=i>=16,a=i*2.4+e.seed*6.28,n=fract(.618*i+e.seed);
+    const age=t-(inner?.118:0);
+    if(age<=0)break;
+    const life=age/(inner?1.52+.56*n:1.04+.72*n);
+    if(life>=1)continue;
+    const r=(1-Math.exp(-(inner?3.5:6.8)*age))*(inner?2+n*1.7:4.96+1.67*n);
+    const x=Math.cos(a)*r+age*.42,z=Math.sin(a)*r;
+    const lift=(inner?.55:.32)+age*(.13+n*.25),y=floorOffset(e,x,z)+lift;
+    const w=1.16+Math.sqrt(age)*1.31+.52*n;
+    const alpha=clamp(age*11)*clamp((1-life)*1.63)*contact;
+    const light=clamp(1-t*2.4);
+    particle(clouds,x,y,z,w,.64+.32*light,.59+.14*light,.53,.88*alpha,
+      lift/w,(inner?.54:.27)+n*.16+age*.14,n+age*.18,8);
   }
   if(t<.23)particle(clouds,0,.61,0,3.1+8*t,1,.96,.78,clamp(1.34-t*6),0,.87,0,3);
   if(t<.57)particle(clouds,0,1.3,0,3.8,1,.51,.09,.38*(1-t/.57),0,.78,0,3);
   // Dark fragments travel in independent arcs through the pressure front.
   // Keep the entire burst in the same instanced pass as the smoke.
-  if(t<1.68)for(let i=0;i<23;i++){
-    const a=2.4*i+e.seed*9,n=fract(i*.618+e.seed),lift=3.1+n*7;
-    const r=(2.7+fract(i*.742)*6.5)*(1-Math.exp(-t*1.72));
-    const y=.22+t*(lift-6.3*t);
-    if(y<0)continue;
-    particle(clouds,Math.cos(a)*r,y,Math.sin(a)*r,.042+n*.081,
-      .16+n*.085,.119+n*.068,.089+n*.05,clamp(y*6),a+t*(6+n*16),.58+n*.53,n,4);
+  if(t<2.25)for(let i=0;i<23;i++){
+    const n=fract(i*.618+e.seed),a=2.4*i+e.seed*9+n*.46,lift=3.1+n*7;
+    const r=(3.9+fract(i*.742)*7.2)*(1-Math.exp(-t*2.31));
+    const x=Math.cos(a)*r,z=Math.sin(a)*r;
+    const bounce=t-(lift+Math.sqrt(lift*lift+25.2*Math.max(0,.22-ground)))/12.6;
+    const y=bounce<=0?.22+t*(lift-6.3*t):floorOffset(e,x,z)+bounce*(lift*.31-6.3*bounce);
+    const alpha=bounce<=0?1:clamp((lift*.31-6.3*bounce)*2);
+    particle(clouds,x,y,z,.037+n*.088,.16+n*.085,.119+n*.068,.089+n*.05,
+      alpha*clamp((2.25-t)*4),a+t*(6+n*16),.44+n*.67,n,4);
   }
   if(t<1.24)for(let i=0;i<41;i++){
     const n=fract(i*.427+e.seed),life=.38+.84*n;
     if(t>life)continue;
-    const a=i*2.40+e.seed,radial=5+fract(.827*i)*12,vy=1+10*n;
+    const a=i*2.40+e.seed,radial=7+fract(.827*i)*16,vy=1+11*n;
     const vx=Math.cos(a)*radial,vz=Math.sin(a)*radial;
     const drag=Math.exp(-1.7*t),pos=(1-drag)/1.7,streak=.034*drag;
     const y=.22+vy*t-7.5*t*t;
+    if(y<ground)continue;
     particle(clouds,vx*pos,y,vz*pos,.014+.01*n,1,.38+.51*n,.09,
       clamp((life-t)*4),vx*streak,(vy-15*t)*streak,vz*streak,2);
+  }
+}
+// Two draws for the entire nearby vehicle pile-up. The traffic renderer
+// keeps its cheaper point sprites for distant or excess simultaneous hits.
+export class VehicleBursts{
+  constructor(root,groundHeight){
+    const {fire,clouds}=this.fx=blastBatches(2);
+    this.to=new THREE.Vector3();this.scale=.79;this.groundHeight=groundHeight;
+    fire.burst=clouds.burst=this;fire.visible=clouds.visible=false;
+    root.add(fire,clouds);this.reset();
+  }
+  reset(){
+    this.count=0;this.fx.fire.geometry.instanceCount=this.fx.clouds.geometry.instanceCount=0;
+  }
+  add(origin,t,seed){
+    if(this.count>=2)return false;
+    this.count++;this.to.fromArray(origin);this.seed=fract(seed);
+    // Fit the dissipating tail into the existing 1.6 s vehicle blast window.
+    explosion(this,t+Math.max(0,t-.7)**2*1.3);
+    return true;
+  }
+  finish(){uploadBatch(this.fx.fire);uploadBatch(this.fx.clouds);}
+  dispose(){
+    // Shared shader and turbulence texture also belong to the live rockets.
+    this.fx.fire.geometry.dispose();this.fx.clouds.geometry.dispose();
   }
 }
 function sampleFlight(e){
@@ -438,7 +542,7 @@ export class RoadWorks{
    if(!marks?.some(here))return;
    this.site=site;this.serial=serial;
    const neighbours=marks.filter(m=>!here(m));
-   const free=(u,v,pad)=>Math.max(Math.abs(u),Math.abs(v))<150-pad&&
+   const free=(u,v,pad)=>Math.abs(u)<layout.half-pad&&v>-layout.half+pad&&v<layout.south-pad&&
     !neighbours.some(([px,pz,radius])=>(px-u)**2+(pz-v)**2<(radius+pad)**2);
    const obj=new THREE.Object3D(),color=new THREE.Color();
    for(let i=0;i<10;i++){
@@ -836,7 +940,9 @@ export class ShotEffects {
       const fx=this.freeFlights.pop()||makeFlight(),axis=to.clone().sub(from),length=axis.length();
       if(length<.0001)axis.set(0,0,-1);else axis.divideScalar(length);
       const start=this.clock()-age*1000;
-      this.add(fx.mesh,{kind:'rocket',fx,age,start,from,to,flight,length,axis,duration:flight+blastLifetime,seed:Math.random()});
+      const seed=fract(Math.sin(to.x*19.31+to.z*17.73+to.y*29.12)*43758.5453);
+      this.add(fx.mesh,{kind:'rocket',fx,age,start,from,to,flight,length,axis,duration:flight+blastLifetime,
+        seed,scale:1,groundHeight:this.groundHeight});
       this.flightCount++;this.showFlight(this.items.at(-1));return;
     }
     if(age>.42)return;
