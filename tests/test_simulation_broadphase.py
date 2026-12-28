@@ -322,7 +322,7 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.assertEqual(cached['stateSha256'], fresh['stateSha256'])
         self.assertEqual(cached['walkCorrections'], 0)
         self.assertGreater(cached['vehicleDisplacementMeters'], 1.)
-        self.assertEqual(cached['fixture']['npcs'], 16)
+        self.assertEqual(cached['fixture']['npcs'], 21)  # two station crews and the desk officer
         self.assertEqual(cached['fixture']['vehicles'], 21)
         self.assertEqual(cached['fixture']['fireEngines'], 2)
         self.assertEqual(cached['fixture']['policeVehicles'], 4)

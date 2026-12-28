@@ -16,10 +16,14 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Alltag im Wohnviertel** – Die sieben Bewohner gehen längere Wege zwischen den Geschäften und Vorgärten, machen kurze Pausen und wechseln bei blockierten Zielen die Route. Pendler warten vor der Ausfahrt auf Fußgänger. Auch von der anderen Straßenseite aus siehst du die Bewohner weiterlaufen.
+- **Verstärkung aus dem Revier** – Neben den beiden regulären Streifen stehen zwei feste Zweierteams bereit. Bei schweren Taten oder längeren Verfolgungen laufen sie zu den Wagen, steigen ein und fahren mit Blaulicht zum Einsatz. Die Fahndungsanzeige meldet anrückende Verstärkung. Der Empfang bleibt besetzt.
+- **Flucht vor der Polizei** – Fährst du bei einer Kontrolle trotz Anhaltesignal sechs Sekunden lang weiter über 55 km/h in Sichtweite der Streife, beginnt eine Fahndung mit drei Sternen. Fährst du während einer Festnahme davon, steigen die Beamten wieder ein und setzen die Verfolgung fort. Nach verlorenem Sichtkontakt suchen sie am letzten bekannten Ort.
+
 - **Parken im Wohnviertel** – Vor den vier Wohnhäusern und an den beiden Arbeitsplätzen der Pendler findest du Stellplätze mit weißen Linien und einem P. Auf der Minikarte sind sie blau. Bei Neubauten entsteht der Stellplatz mit dem Vorgarten. Die NPCs nutzen die Markierungen zu Hause und bei der Arbeit.
 - **Abschleppdienst** – Beim Aussteigen erfährst du, ob dein Auto richtig steht. Außerhalb eines Stellplatzes bleiben dir 35 Sekunden zum Umparken. Steigst du vor dem Aufladen wieder ein, bricht der Abschleppdienst die Abholung ab. Abgeschleppte Autos findest du auf einem freien Platz an der Werkstatt. Sind alle Plätze belegt, kann ein Ersatzfahrer das Auto zurück in den Verkehr bringen.
 
-- **Gemeinsame Fahndung** – Sieht dich eine freie Streife aus höchstens 65 Metern Entfernung, schließt sie sich der Verfolgung an. Beide Streifen teilen sich die letzte Sichtung. Wer dich zuerst stellt, bringt dich zur Wache. Die Anzeige nennt die Anzahl der beteiligten Streifen, sobald es mehrere sind. Für eine reine Geschwindigkeitskontrolle bleibt eine Streife zuständig.
+- **Gemeinsame Fahndung** – Sieht dich eine freie Streife aus höchstens 65 Metern Entfernung, schließt sie sich der Verfolgung an. Bei hoher Fahndungsstufe kann die Polizei weitere Wagen per Funk hinzuziehen. Bis zu vier Streifen teilen sich die letzte Sichtung. Wer dich zuerst stellt, bringt dich zur Wache. Für eine reine Geschwindigkeitskontrolle bleibt eine Streife zuständig.
 - **Mustang Fastback** – Fahrer und Beifahrer stellen ihre Füße im tiefen Sitz jetzt nach vorn in den Fußraum. Die Schuhe bleiben im Wagen.
 
 - **Krankenwagen übernehmen** – Steht der Wagen, kannst du an der Fahrertür mit **E** oder per Touch einsteigen. Eine ausstehende Abholung bleibt vorgemerkt. Ein Patient an Bord fährt mit und der Rettungsdienst setzt den Transport nach deinem Ausstieg oder einem Verbindungsabbruch fort. Während des Einladens und der Übergabe zeigt der Hinweis, warum der Wagen kurz gesperrt ist. Einen beschädigten Wagen reparierst du mit **R**.

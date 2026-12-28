@@ -297,6 +297,15 @@ class Village:
             self.npcs.append(npc)
     def add_driver(self,car,position,yaw,now):
         world=getattr(getattr(self,'event',None),'world',None)
+        if car.get('stationDuty') and world and not car.get('patrolDriverOut'):
+            # A reserve officer is already on the roster. A hit in the
+            # driver's seat must give EMS the same person, not a new NPC.
+            officer=world.law.drivers[car['id']]
+            if officer not in self.npcs:
+                world.reset_resident_motion(officer)
+                officer.update(position=position[:],navSafe=position[:],yaw=yaw,stationOfficer=True)
+                self.npcs.append(officer)
+            return officer
         city=getattr(world,'city_life',None)
         if city:
             driver=city.displaced_driver(car,position,yaw,now)
@@ -734,7 +743,7 @@ class Village:
     def social_step(self,now,players,solid_rows):
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
-        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','patrolOfficer','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice','publicSwim','publicDrink','volley','gunfire'))
+        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','patrolOfficer','stationOfficer','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice','publicSwim','publicDrink','volley','gunfire'))
                    and (not getattr(self,'life',None) or self.life.can_social(n))
                    and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('fireEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
@@ -1031,7 +1040,7 @@ class Village:
         # A burn must not arm a bystander or interrupt escape with a stagger.
         if weapon=='fire' or wet:return False
         # Civilian employees stay unarmed and do not become training opponents.
-        if npc.get('builderRole') or npc.get('staffRole') or npc.get('hospitalRole') or npc.get('driverCar') or npc.get('patrolOfficer') or npc.get('eventRole') or npc.get('maintenanceRole') or zone=='vehicle':return False
+        if npc.get('builderRole') or npc.get('staffRole') or npc.get('hospitalRole') or npc.get('driverCar') or npc.get('patrolOfficer') or npc.get('stationOfficer') or npc.get('eventRole') or npc.get('maintenanceRole') or zone=='vehicle':return False
         if npc['target']!=player:npc['next_action']=now+1.0
         # An unarmed exchange should not conjure a firearm. Civilians above
         # stay out of combat, others disengage after a short chase.
@@ -1189,7 +1198,7 @@ class Village:
                 continue
             if medical and medical.walk_step(npc,now,dt,blocked,players):continue
             if medical and medical.staff_step(npc,now,dt,players):continue
-            if npc.get('patrolOfficer'):continue
+            if npc.get('patrolOfficer') or npc.get('stationOfficer'):continue
             if npc.get('builderRole'):
                 crew=self.site_work if npc.get('siteWorker') else self.growth
                 crew.step(npc,now,dt);continue

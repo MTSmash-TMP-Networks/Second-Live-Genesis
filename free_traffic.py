@@ -351,7 +351,8 @@ def vehicle_signals(c,key,now):
                 'blueLight':bool((powered or crew) and c['blueLight']),
                 'siren':bool((powered or crew) and c['siren'])}
     if key=='ambulance' or c.get('police'):
-        powered=powered or bool(c and c.get('patrol') and c.get('patrolTarget') and (c.get('npc') or c.get('patrolDriverOut'))
+        duty=c and (c.get('stationDuty') or c.get('patrol') and c.get('patrolTarget'))
+        powered=powered or bool(duty and (c.get('npc') or c.get('patrolDriverOut'))
                                 and c['hp']>0 and not c.get('towed') and c.get('fireAt') is None)
         return {'horn':horn,'blueLight':powered and c.get('blueLight',False),'siren':powered and c.get('siren',False)}
     return {'horn':horn}
@@ -976,14 +977,22 @@ class PatrolDrive:
         self.join=None
         self.blocked=0.
         self.retry=0.
+        self.parking=False
+        self.bay_entry=None
+        self.departing=False
+        self.reversing=False
+        self.last_target=None
+        self.target_speed=0.
+        self.back_until=0.
+        self.next_back=0.
 
     def plan(self,traffic,world,c,goal,parts):
         from vehicle_service import RecoveryGrid
         # The recovery planner shares the world's static spatial index.
         # Moving vehicles and pedestrians are tested again at each probe.
         obstacles=[{'bounds':car_bounds(v['position'],v['yaw'],v)}
-                   for v in traffic.cars.values() if v is not c and not v.get('towed') and abs(v['speed'])<.4]
-        if c.get('custodySide'):
+                   for v in traffic.cars.values() if v is not c and not v.get('towed') and abs(v['speed'])<1.6]
+        if c.get('custodySide') or self.parking or self.blocked>.65:
             # A foot passenger watching the arrival can occupy a grid edge
             # while the centre of the real approach is still clear.
             obstacles.extend({'bounds':world.body_box(a['position'])}
@@ -995,35 +1004,89 @@ class PatrolDrive:
             obstacles.append({'bounds':[[site['x']-r,-1.,site['z']-r],[2*r,5.,2*r]]})
         w,h,l=vehicle_dimensions(c)
         grid=RecoveryGrid(world,parts,w,l,h,extra=obstacles)
-        goals=grid.nodes(goal,2)
-        if self.join is not None or c.get('custodySide'):goals=goals[:1]
-        else:goals=[n for n in goals if math.dist(grid.point(n),goal)>=4.5]
         self.planned=tuple(goal)
+        if c.get('patrolUrgency') and self.join is None and not (self.parking or c.get('custodySide')) and self.blocked<=.65:
+            # Keep straight chases on the actual road, not the closest A*
+            # grid line. A new clear leg continues at the existing speed.
+            p=c['position']
+            length=math.hypot(goal[0]-p[0],goal[2]-p[2])
+            fraction=min(42.,length-6.2)/length
+            q=[x+(y-x)*fraction for x,y in zip(p,goal)]
+            if grid.segment(p,q):
+                self.path=[q]
+                return
+        goals=grid.nodes(goal,2)
+        if self.join is not None or c.get('custodySide') or self.parking:goals=goals[:1]
+        else:goals=[n for n in goals if math.dist(grid.point(n),goal)>=4.5]
         self.search=grid.plan(c['position'],goals)
 
     def advance(self,traffic,world,c,target,dt,parts,now):
         from vehicle_service import yaw_to
         p=c['position'];route=traffic.routes[c['route']]
         returning=target is None
-        if returning!=(self.join is not None):
+        parking=bool(c.get('stationReturn'))
+        if c.get('stationDuty') and self.bay_entry is None:
+            self.bay_entry=local_point(c['home'],c['homeYaw'],0.,-4.8)
+            self.departing=math.dist(c['home'],p)<.25
+        if returning!=(self.join is not None) or parking!=self.parking:
             self.path=[];self.search=None;self.retry=0.;self.blocked=0.
+            self.parking=parking
+            self.reversing=parking and math.dist(c['home'],p)<.25
+            self.departing=False
+            self.last_target=None;self.target_speed=0.
+            self.back_until=0.
             self.join=None
             if returning:
                 d,_=patrol_lane(route,p)
                 self.join=(d+8.)%route.length
+        if self.bay_entry and (parking or self.departing):
+            # Pull straight out of the bay and reverse into it from the
+            # same approach. Keep the entrance free between the two bays.
+            entry_gap=math.dist(p,self.bay_entry)
+            if entry_gap<.1:
+                self.departing=False
+                self.reversing=parking
+                self.search=None;self.path=[];self.retry=0.
+            if self.departing or self.reversing:
+                q=c['home'] if self.reversing else self.bay_entry
+                gap=math.dist(p,q)
+                turn=wrap(c['homeYaw']-c['yaw'])
+                speed=min(3.2 if self.reversing else 6.,abs(c['speed'])+dt*5.,math.sqrt(8.*gap))
+                step=min(gap,speed*dt) if abs(turn)<.1 else 0.
+                self.sweep(traffic,world,c,dt,parts,q,gap,clamp(turn,-1.85*dt,1.85*dt),step,self.reversing)
+                return False
         if returning:
             x,z,a=route.sample(self.join)
             goal=[x,traffic.terrain.height(x,z)+.085,z]
-        else:goal=target
+        else:goal=self.bay_entry if parking else target
         distance=math.hypot(p[0]-goal[0],p[2]-goal[2])
-        room=max(0.,distance-(0. if returning or c.get('custodySide') else 6.2))
-        if not returning and room<.08:
+        urgency=c.get('patrolUrgency',0) if not (returning or parking or c.get('custodySide')) else 0
+        if urgency:
+            # Estimate opening speed from consecutive sightings only. A
+            # stationary last sighting must still bring the unit to a halt.
+            if self.last_target:
+                dx,dz=goal[0]-self.last_target[0],goal[2]-self.last_target[2]
+                away=(dx*(goal[0]-p[0])+dz*(goal[2]-p[2]))/(dt*max(.1,distance))
+                self.target_speed=.75*self.target_speed+.25*clamp(away,0.,24.)
+            self.last_target=tuple(goal)
+        else:
+            self.last_target=None;self.target_speed=0.
+        room=max(0.,distance-(0. if returning or parking or c.get('custodySide') else 6.2))
+        if not returning and not parking and room<.08:
             self.path=[];self.search=None
             c.update(speed=0.,brake=True,steer=0.)
             transmission(c,0.,0.,dt)
             return False
         if now<self.retry:
             c.update(speed=0.,brake=True)
+            return False
+        if now<self.back_until:
+            # A free grid edge can still be unreachable when a queue leaves
+            # no room to swing the front corner. Back up at most one metre
+            # before trying the turn again. A blocked rear ends the attempt.
+            back=local_point(p,c['yaw'],0.,1.)
+            if not self.sweep(traffic,world,c,dt,parts,back,1.,0.,1.5*dt,True):
+                self.back_until=0.
             return False
         # A runner turning back should not send a patrol all the way to
         # the previous endpoint. Follow the common first leg while it lasts.
@@ -1032,9 +1095,12 @@ class PatrolDrive:
             if distance<10. or abs(wrap(old-yaw_to(p,goal)))>.44:self.path=[]
         # On the last few metres, aim at the actual drop-off instead of
         # snapping to a grid line. All probes still sweep the moving car.
-        direct_range=15. if c.get('custodySide') else 10.
-        if self.search or (not self.path and (distance>direct_range or self.blocked>.65)):
-            if not self.search:self.plan(traffic,world,c,goal,parts)
+        direct_range=15. if c.get('custodySide') or parking else 10.
+        if urgency and len(self.path)==1 and math.dist(self.path[0],p)<2. and distance>11.:
+            self.path=[]
+        if not self.search and not self.path and (distance>direct_range or self.blocked>.65):
+            self.plan(traffic,world,c,goal,parts)
+        if self.search:
             self.search.advance(14,time_budget=.0012)
             if self.search.done:
                 self.path=self.search.path or []
@@ -1051,13 +1117,25 @@ class PatrolDrive:
         wanted=a if returning and not self.path and remaining<.4 else yaw_to(p,q)
         turn=wrap(wanted-yaw)
         angle=clamp(turn,-1.85*dt,1.85*dt)
-        pace=(9. if returning else 15.)*traffic.travel_pace
+        pace=(9. if returning or parking else 18.+urgency if urgency else 15.)*traffic.travel_pace
         if abs(turn)>.43:pace=min(pace,3.8)
-        speed=approach(c['speed'],min(pace,math.sqrt(11.*room*traffic.adhesion)),dt*6.5)
+        speed=approach(c['speed'],min(pace,self.target_speed+math.sqrt(11.*room*traffic.adhesion)),dt*(8. if urgency else 6.5))
         step=min(remaining,room,max(0.,speed*dt)*max(0.,math.cos(turn)))
         if traffic.flow.road_work:
             limit=traffic.flow.work_limit(c,dt,wanted)
             if limit is not None:step=min(step,limit*dt)
+        if not self.sweep(traffic,world,c,dt,parts,q,remaining,angle,step):
+            if self.blocked>.2 and abs(turn)>.2 and now>=self.next_back:
+                self.back_until=now+.65
+                self.next_back=now+3.
+            return False
+        if returning and not self.path and distance<.01 and abs(turn)<.03:
+            c['d']=self.join
+            return True
+        return False
+
+    def sweep(self,traffic,world,c,dt,parts,q,remaining,angle,step,reverse=False):
+        p=c['position'];yaw=c['yaw']
         # Collision-sweep corners as well as centre, including the final
         # alignment with the patrol lane. Never teleport back after a check.
         count=max(1,math.ceil((step+3.*abs(angle))/.31))
@@ -1072,13 +1150,10 @@ class PatrolDrive:
                 transmission(c,0.,0.,dt)
                 return False
         self.blocked=0.
-        c.update(position=probe,yaw=heading,speed=step/dt,steer=-angle/(1.85*dt),
-                 brake=step/dt<c['speed']-.015 or room<.1,indicator=0)
+        c.update(position=probe,yaw=heading,speed=(-step if reverse else step)/dt,steer=-angle/(1.85*dt),
+                 brake=step/dt<abs(c['speed'])-.015 or step<.001,indicator=0)
         transmission(c,c['speed'],.55 if step else 0.,dt)
-        if returning and not self.path and distance<.01 and abs(turn)<.03:
-            c['d']=self.join
-            return True
-        return False
+        return True
 
 
 class Traffic:
@@ -1246,6 +1321,9 @@ class Traffic:
                          **({k:c[k] for k in ('width','height','length','assetHash','modelScale','operatorEye','operatorDriver','armAngles','bucketSoil')} if c.get('constructionMachine') else {}),
                          **({'width':c['width'],'height':c['height'],'length':c['length'],'serviceMachine':True} if c.get('serviceMachine') else {}),
                          **({'police':True,'patrol':c['patrol']} if c.get('police') else {}),
+                         **({'stationDuty':True} if c.get('stationDuty') else {}),
+                         **({'patrolDriverSlot':c['patrolDriverSlot']} if c.get('npc') and c.get('patrolDriverSlot') is not None
+                            and (c.get('patrol') or c.get('stationDuty')) and not c.get('serviceState') else {}),
                          **vehicle_signals(c,c['id'],signal_time),
                          **({'collisionShape':c['collisionShape'],'width':vehicle_dimensions(c)[0],'height':vehicle_dimensions(c)[1],'length':vehicle_dimensions(c)[2]} if c.get('collisionShape') else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
@@ -2470,7 +2548,7 @@ class Traffic:
         need(c is not None,'Fahrzeug nicht vorhanden')
         need(not c.get('publicBus'),'Buslinie 1: An einer Haltestelle mitfahren')
         need(not c.get('fireDuty'),'Dieses Löschfahrzeug ist für die Feuerwehrbesatzung reserviert')
-        need(not c.get('patrolTarget'),'Streifenwagen im Einsatz')
+        need(not (c.get('patrolTarget') or c.get('stationDuty')),'Streifenwagen im Einsatz')
         need(c.get('sinkingAt') is None,'Fahrzeug ist im Wasser versunken')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
         need(c['owner'] is None and not c.get('passenger'),'Fahrzeug ist bereits besetzt')
@@ -2677,19 +2755,22 @@ class Traffic:
     def _patrol_step(self,world,c,step,parts,now):
         target=c.get('patrolTarget')
         drive=self._patrol_drives.get(c['id'])
-        if c.get('patrolHalt'):
-            if drive:
+        station=c.get('stationDuty')
+        if c.get('patrolHalt') or (station and not target):
+            if drive or station:
                 c.update(speed=0.,brake=True)
                 transmission(c,0.,0.,step)
             else:self._checked_stop(world,c,step,parts,now)
             return
         route=self.routes[c['route']]
-        if not drive and c.get('custodySide') and target:
-            # Drive all the way onto the station apron. Incident stops keep
-            # a much wider gap, and are allowed to remain on the patrol lane.
+        if not drive and target and (station or c.get('custodySide') or
+                (c.get('patrolUrgency') and not c.get('passPath') and not c.get('_yield'))):
+            # A station car has no road-loop coordinate. A pursuit can also
+            # leave the circuit in either direction, without waiting for a
+            # distant junction to turn around.
             drive=self._patrol_drives[c['id']]=PatrolDrive()
         if not drive:
-            if not target or c.get('passPath'):
+            if not target or c.get('passPath') or c.get('_yield'):
                 self.flow.npc_step(world,c,step,parts,now)
                 return
             x,_,z=c['position']
@@ -2716,7 +2797,7 @@ class Traffic:
         self.sync_manual_services()
         if not self.cars:return
         for c in self.cars.values():
-            if c.get('patrol') and ((not c['npc'] and not c.get('patrolDriverOut')) or c.get('towed') or c.get('owner') is not None or c['hp']<=0):
+            if (c.get('patrol') or c.get('stationDuty')) and ((not c['npc'] and not c.get('patrolDriverOut')) or c.get('towed') or c.get('owner') is not None or c['hp']<=0):
                 self._patrol_drives.pop(c['id'],None)
             owner=world.players.get(c['owner'])
             if owner:c['weatherGrip']=self.adhesion
@@ -2889,7 +2970,7 @@ class Traffic:
                     continue
                 if c.get('trafficStop'):
                     self._checked_stop(world,c,step,static,sim_now)
-                elif c.get('patrol') and (c.get('patrolTarget') or c.get('patrolHalt') or c['id'] in self._patrol_drives):
+                elif c.get('stationDuty') or (c.get('patrol') and (c.get('patrolTarget') or c.get('patrolHalt') or c['id'] in self._patrol_drives)):
                     self._patrol_step(world,c,step,static,sim_now)
                 else:self.flow.npc_step(world,c,step,static,sim_now)
                 atlas=getattr(self,'tire_surfaces',None)

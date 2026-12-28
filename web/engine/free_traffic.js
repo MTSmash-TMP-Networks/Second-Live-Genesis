@@ -1184,7 +1184,7 @@ export function vehicleInReach(c,p){
 export function nearestVehicle(rows,p){
  // The server can hand over a stopped ambulance on either leg of a trip.
  // Older snapshots and the tow truck use the original idle-only rule.
- return (rows||[]).filter(c=>c.driverSlot==null&&!c.fireDuty&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&
+ return (rows||[]).filter(c=>c.driverSlot==null&&!c.stationDuty&&!c.fireDuty&&!c.towed&&!c.serviceState&&!['sinking','submerged','flooded'].includes(c.condition)&&
   (!serviceRow(c)||c.hp>0&&(c.canEnter??(c.phase==='idle')))&&vehicleInReach(c,p))
   .sort((a,b)=>vehicleReach(a,p)-vehicleReach(b,p))[0]||null;
 }

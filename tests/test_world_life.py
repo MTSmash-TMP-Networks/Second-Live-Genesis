@@ -89,6 +89,61 @@ class WorldLifeTests(unittest.TestCase):
         self.assertEqual(before,{slot:n['position'] for slot,n in v.life.actors.items()})
         self.assertTrue(all(n['dailyRoutine']=='sleep' for n in v.life.actors.values()))
 
+    def test_work_rounds_continue_past_arrival_without_blocking_parked_cars(self):
+        w,clock,_ = self.make_world()
+        v = w.village
+        v.event.next_at = math.inf
+        actors = v.life.actors
+        # Sample after the initial walk from each spawn has already ended.
+        self.advance(w,clock,42.)
+        samples = {slot:[] for slot in actors}
+        actions = {slot:set() for slot in actors}
+        for _ in range(60):
+            self.advance(w,clock,1.)
+            for slot,n in actors.items():
+                samples[slot].append(n['position'][:])
+                if n.get('activity'):actions[slot].add(n['activity'])
+        for slot,points in samples.items():
+            outside = HOUSEHOLDS[slot][2]=='frontage'
+            span = max(math.dist(a,b) for a in points for b in points)
+            self.assertGreater(span,9. if outside else 6.,slot)
+            self.assertTrue(actions[slot] & {'browse','cafe'},slot)
+            if outside:self.assertIn('visit',actions[slot],slot)
+            for point in v.life.workposts[slot]:
+                for bay in w.residential_parking:
+                    p,s = bay['bounds']
+                    self.assertFalse(all(p[i]-.3<point[i]<p[i]+s[i]+.3 for i in (0,2)),(slot,point))
+
+    def test_still_visible_across_the_main_road_with_staggered_walking(self):
+        w,clock,_ = self.make_world()
+        life = w.village.life
+        w.players['observer']['position'] = [15.,0.,-27.]
+        with patch.object(life,'follow',wraps=life.follow) as follow:
+            movers = self.advance(w,clock,5.)
+        self.assertEqual(movers,set(HOUSEHOLDS))
+        self.assertLess(follow.call_count,100*len(movers)*.65)
+
+    def test_walk_away_from_a_blocked_work_stop(self):
+        w,clock,_ = self.make_world()
+        life=w.village.life
+        n=life.actors[-102]
+        j=life.journeys[n['slot']]
+        # Occupy a stop without trapping the pedestrian against a wall.
+        goal,other=life.workposts[n['slot']]
+        w.players['observer']['position']=list(goal)
+        n['position']=[goal[0],goal[1],goal[2]-1.]
+        self.advance(w,clock,10.)
+        self.assertEqual(j.index,1)
+        self.assertLess(math.dist(n['position'],other),math.dist(goal,other)-4.)
+
+    def test_shared_homes_without_native_furniture_have_distinct_destinations(self):
+        w,clock,_=self.make_world(23.8)
+        self.advance(w,clock,55.)
+        for slot,j in w.village.life.journeys.items():
+            n=w.village.life.actors[slot]
+            self.assertEqual(n['activity'],'visit',slot)
+            self.assertLess(math.dist(n['position'],j.route[j.hold]),.25,slot)
+
     def test_route_budget_is_shared_and_fair(self):
         w,_,_=self.make_world()
         life=w.village.life

@@ -521,6 +521,9 @@ class DailyJourney:
         self.cancelled = False
         self.park = None
         self.retry = 0.
+        self.progress = math.inf
+        self.progress_at = 0.
+        self.distant_pose = None
         self.decision_at = -math.inf
         self.life = None
         self.recheck = False
@@ -539,6 +542,8 @@ class DailyJourney:
         self.indoor = False
         self.cancelled = False
         self.park = None
+        self.progress = math.inf
+        self.distant_pose = None
         npc.update(visit_index=-1, visit_wait=0., activity=None)
         npc.pop('navPlan', None)
         npc.update(navBlocked=0., navFailures=0.)
@@ -571,6 +576,7 @@ class WorldLife:
     normal 20 Hz pedestrian solver. No new actor, thread, database or asset.
     """
     RADIUS = 65.
+    VISIBLE_RADIUS = 120.  # Match the largest normal browser NPC radius.
     def __init__(self, world):
         self.world = world
         self.village = world.village
@@ -578,9 +584,11 @@ class WorldLife:
                          if n['slot'] in HOUSEHOLDS}
         self.actors = {n['slot']:n for n in self.village.npcs if n['slot'] in self.journeys}
         self.slots = tuple(self.journeys)
+        self.slot_index = {slot:i for i,slot in enumerate(self.slots)}
         self.nav_turn = -1
         self.homes = {slot: HOUSEHOLDS[slot][0] for slot in self.journeys}
         self.routes = {}
+        self.home_stops = {}
         self.workposts = {}
         self.promenades = {}
         for key in dict.fromkeys(k for slot in self.journeys for k in HOUSEHOLDS[slot][:2]):
@@ -592,6 +600,16 @@ class WorldLife:
             _, path = self.village.visit_route(probe)
             if path:
                 self.routes[key] = (tuple(tuple(q) for q in path), dict(probe['visitActions']))
+                if b['kind']=='house' and not b.get('fit',{}).get('nativeAccess'):
+                    # Basic houses have just one visit marker. Let a second
+                    # occupant use the other side of the hall. Furnished kits
+                    # already have individual beds and seats in Resident.
+                    occupants = [slot for slot,home in self.homes.items() if home==key]
+                    if len(occupants)>1:
+                        x,_,z = path[3]
+                        z = 2*b['door']['z']-z
+                        q = (x,self.village.walk_height(x,z),z)
+                        if not world.blocked(q):self.home_stops[occupants[1]]=q
         entrances = [route[0][2] for route,_ in self.routes.values()]
         for slot in self.journeys:
             # Give each pedestrian a stretch of their own sidewalk. Rest
@@ -620,17 +638,25 @@ class WorldLife:
                 continue
             door = b['door']
             lane = -69.57 if door['side']==1 else -60.43
-            # Distributed posts near shop frontage, out of the doorway and
-            # outside the traffic lane. Live movement still checks obstacles.
-            offsets = { -102: -3.2, -103: -3.2, -104: 3.2, -105: 3.2, -108: 5.3 }
-            z = door['z'] + offsets.get(slot, 1.4)
-            x = lane - door['side']*1.65
-            dz = .85 if offsets.get(slot, 0.) < 0 else -.85
-            for px in (x,lane-door['side']*1.25,lane-door['side']*.65):
-                points=tuple((px,self.village.walk_height(px,qz),qz) for qz in (z,z+dz))
-                if all(not world.blocked(q) for q in points):
-                    self.workposts[slot]=points
-                    break
+            # Work rounds go from the shop to a nearby house on the same
+            # sidewalk. Pause beside the garden, clear of doors, parking
+            # spaces and the point where a commuter gets out of the car.
+            post = {-102:-3.2, -103:-3.2, -104:3.2, -105:3.2, -108:7.6}.get(slot,-1.6)
+            front = next((r['door'] for r in self.village.structure.rows.values()
+                          if r['kind']=='house' and r['door']['side']==door['side']
+                          and (r['door']['z']-door['z'])*post>0), None)
+            if not front:continue
+            garden = front['z'] + (3. if post < 0 or slot==-108 else -3.)
+            points=[]
+            for z in (door['z']+post,garden):
+                for offset in (1.07,.84,.64):
+                    x = lane-door['side']*offset
+                    q = (x,self.village.walk_height(x,z),z)
+                    if not world.blocked(q):
+                        points.append(q)
+                        break
+            if len(points)==2:
+                self.workposts[slot]=tuple(points)
 
     def begin_step(self):
         if self.slots:
@@ -647,7 +673,7 @@ class WorldLife:
 
     def can_social(self, npc):
         j = self.journeys.get(npc['slot'])
-        available = j is None or j.agenda is not None and (j.agenda[0]=='leisure' or j.done==j.agenda)
+        available = j is None or j.agenda is not None and (j.agenda[0]=='leisure' or j.done==j.agenda or j.loop)
         return available and not npc.get('homeRoutine') and not npc.get('seat')
 
     def usable(self, key):
@@ -729,7 +755,9 @@ class WorldLife:
             if points:
                 j.route = points
                 j.loop = True
-                j.actions = {0: ('visit', None), 1: ('visit', None)}
+                door=self.village.structure.rows[key]['door']
+                j.actions = {0: ('cafe' if key=='building-1-1' else 'browse',(door['front'],door['z'])),
+                             1: ('visit',(door['front'],points[1][2]))}
         elif kind in ('shopping', 'lunch','cafe'):
             j.route = route
             stop = 'cafe' if workplace=='building-1-1' else 'browse'
@@ -738,9 +766,13 @@ class WorldLife:
         elif kind == 'work' or kind in HOME_ACTIVITIES:
             if route:
                 stop = min(actions) if actions else 3
-                j.route = route[:stop+1]
+                # Let the shop helper actually walk back out after each
+                # task. This also frees the single-customer aisle at lunch.
+                j.route = route if kind=='work' else route[:stop+1]
+                if kind in HOME_ACTIVITIES and slot in self.home_stops:
+                    j.route = (*j.route[:-1],self.home_stops[slot])
                 j.indoor = True
-                j.hold = stop
+                j.hold = None if kind=='work' else stop
                 j.actions = {stop: ('browse' if role=='stock' and kind=='work' else
                                      'cafe' if role=='cafe' and kind=='work' else 'visit',
                                      actions.get(stop,(None,None))[1])}
@@ -754,6 +786,7 @@ class WorldLife:
         j.outbound = True
         j.building = key
         j.wait_at = -1
+        j.progress = math.inf
         j.until = 0.
         npc.update(visit_building=key or home, visit_index=0, navBlocked=0., navFailures=0.)
         npc.pop('navPlan', None)
@@ -776,11 +809,21 @@ class WorldLife:
         else:
             npc['visit_index']=j.index
             daily_walk(self.world,npc,q,dt,now)
-            if npc.get('navBlocked',0.)<2. and not npc.get('navFailures'):return
+            if not self.stalled(npc,j,q,now) and npc.get('navBlocked',0.)<2. and not npc.get('navFailures'):return
         j.index=1-j.index
+        j.progress=math.inf
         j.wait_at=-1
         npc.pop('navPlan',None)
         npc.update(navBlocked=0.,navFailures=0)
+
+    @staticmethod
+    def stalled(npc,j,q,now):
+        # Two walkers sidestepping each other can both report movement
+        # without getting nearer. Do not keep such an optional stop forever.
+        distance=math.dist(npc['position'],q)
+        if distance<j.progress-.25:
+            j.progress,j.progress_at=distance,now
+        return now-j.progress_at>4.
 
     def walk(self, npc, j, now, dt):
         if j.park and npc.get('seat'):
@@ -798,16 +841,18 @@ class WorldLife:
             if j.loop:
                 if j.wait_at != j.index:
                     j.wait_at = j.index
-                    j.until = now+6.+(abs(npc['slot'])+int(now))%7
+                    j.until = now+3.+(abs(npc['slot'])+int(now))%5
                 if action:
-                    npc['activity'] = action[0]
-                    face_pedestrian_goal(npc,-65.-p[0],j.route[1-j.index][2]-p[2],dt)
-                else:
-                    npc['visit_index'] = -1
+                    npc.update(activity=action[0],visit_index=-1)
+                    face_pedestrian_goal(npc,action[1][0]-p[0],action[1][1]-p[2],dt)
                 if now >= j.until:
-                    j.index = (j.index+1)%len(j.route)
-                    j.wait_at = -1
-                    npc['visit_index'] = j.index
+                    if j.index==1:
+                        j.clear(npc)
+                    else:
+                        j.index = 1
+                        j.wait_at = -1
+                        j.progress = math.inf
+                        npc['visit_index'] = j.index
                 return
             if action and action[0]=='park-chat':
                 if j.wait_at!=j.index:
@@ -843,14 +888,15 @@ class WorldLife:
                     return
                 if j.wait_at != j.index:
                     j.wait_at = j.index
-                    j.until = now+(4.5 if activity=='purchase' else 9.)
+                    j.until = now+(4.5 if activity=='purchase' else
+                                   11.+abs(npc['slot'])%3 if j.agenda[0]=='work' else 9.)
                 if now < j.until:
                     return
             if j.outbound and j.hold == j.index:
                 return
             nxt = j.index + (1 if j.outbound else -1)
             if not 0 <= nxt < len(j.route):
-                if j.outbound and not j.cancelled:
+                if j.outbound and not j.cancelled and j.agenda[0]!='work':
                     j.done = j.agenda
                 j.clear(npc)
                 return
@@ -862,6 +908,13 @@ class WorldLife:
         if now < j.retry:
             return
         daily_walk(self.world,npc,q,dt,now)
+        if j.loop and self.stalled(npc,j,q,now):
+            j.index=1-j.index
+            j.progress=math.inf
+            j.wait_at=-1
+            npc.pop('navPlan',None)
+            npc.update(visit_index=j.index,navFailures=0,navBlocked=0.)
+            return
         if npc.get('navFailures',0)>=2 and not npc.get('navPlan'):
             # Stale/blocked destinations are never permission to teleport.
             # Retreat if possible, otherwise wait and retry a bounded search.
@@ -871,21 +924,40 @@ class WorldLife:
             j.retry = now + 3.
 
     def step(self, npc, now, dt, hours, players, showers):
-        j = self.journeys[npc['slot']]
+        slot = npc['slot']
+        j = self.journeys[slot]
         agenda = self.decision(npc,j,now,hours,showers)
+        p = npc['position']
+        distance = min(((p[0]-r['position'][0])**2+(p[2]-r['position'][2])**2
+                        for r in players.values()), default=math.inf)
+        if distance >= self.VISIBLE_RADIUS**2:
+            j.distant_pose = None
+            return True
+        if distance < self.RADIUS**2:
+            j.distant_pose = None
+            return self.follow(npc,j,agenda,now,dt,hours,showers)
+        # Across the road residents are still visible. Stagger their steps
+        # using the existing navigation rotation so each keeps their own
+        # search turn. Preserve gait and gestures on the intervening sample.
+        age = now-j.distant_pose[0] if j.distant_pose else math.inf
+        skip = (self.nav_turn-self.slot_index[slot])%len(self.slots)%2
+        if skip and age < .09:
+            _,moving,velocity,activity = j.distant_pose
+            npc.update(moving=moving,velocity=velocity,activity=activity)
+            return True
+        elapsed = min(.1,max(dt,age)) if age<.15 else dt
+        self.follow(npc,j,agenda,now,elapsed,hours,showers)
+        j.distant_pose = (now,npc['moving'],npc['velocity'],npc['activity'])
+        return True
+
+    def follow(self, npc, j, agenda, now, dt, hours, showers):
         home, workplace, _ = HOUSEHOLDS[npc['slot']]
         resident = self.village.residents.get(npc['slot'])
         p = npc['position']
-        # A player approaching the village wakes the existing pedestrians;
-        # nobody is moved in the background or respawned at a new position.
-        near = any((p[0]-r['position'][0])**2+(p[2]-r['position'][2])**2 < self.RADIUS**2
-                   for r in players.values())
-        if not near:
-            return True
         due = agenda[:2] if agenda[0] in HOME_ACTIVITIES else None
         if resident and resident.state:
             npc['dailyPlace'] = home
-            if resident.step(npc,now,dt,hours,near,showers,planned=True,due=due):
+            if resident.step(npc,now,dt,hours,True,showers,planned=True,due=due):
                 return True
         if j.route:
             if j.building == workplace and not shop_open(workplace,hours):
@@ -905,7 +977,7 @@ class WorldLife:
             return True
         if resident and due and self.usable(home):
             npc.update(visit_building=home,dailyPlace=home)
-            if resident.step(npc,now,dt,hours,near,showers,planned=True,due=due):
+            if resident.step(npc,now,dt,hours,True,showers,planned=True,due=due):
                 return True
             # Keep the household exit clear while a second resident eats.
             if due[0] in ('breakfast','dinner') and resident.last==due:
@@ -922,6 +994,8 @@ class WorldLife:
                     door=self.village.structure.rows[workplace]['door']
                     face_pedestrian_goal(npc,door['front']-p[0],door['z']-p[2],dt)
                     npc['activity']='browse'
+            else:
+                self.stroll(npc,j,now,dt)
             return True
         self.start(npc,j,agenda,now)
         return True

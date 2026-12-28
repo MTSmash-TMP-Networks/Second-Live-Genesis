@@ -82,6 +82,18 @@ try{
  assert.equal(await title.textContent(),'2 Streifen verfolgen dich');
  await checkStars(3);
  await checkLayout();
+ await page.evaluate(row=>sample({...row,patrolCount:2,reinforcements:1},3.011),wanted);
+ assert.match(await panel.innerText(),/Verstärkung rückt aus/);
+ assert.equal(await title.textContent(),'2 Streifen verfolgen dich');
+ await checkLayout();
+ await page.evaluate(row=>sample({...row,patrolCount:2,reinforcements:2},3.012),wanted);
+ assert.match(await panel.innerText(),/2 Streifen rücken aus/);
+ await checkLayout();
+ await page.evaluate(row=>sample({...row,patrolCount:2},3.013),wanted);
+ assert.equal(await page.locator('#police-speed').textContent(),'');
+ await page.evaluate(row=>sample({...row,patrolCount:4},3.014),wanted);
+ assert.equal(await title.textContent(),'4 Streifen verfolgen dich');
+ assert.ok(await page.evaluate(()=>keys.has('KeyW')&&triggerHeld));
  await page.evaluate(row=>sample({...row,patrolCount:1},3.02),wanted);
  assert.equal(await title.textContent(),'Verfolgung aktiv');
  await page.evaluate(row=>sample({...row,patrolCount:2,searching:true,remaining:44.2},3.03),wanted);

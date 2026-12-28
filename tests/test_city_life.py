@@ -117,6 +117,27 @@ class CityLifeTests(unittest.TestCase):
         self.assertNotIn('commuteStopD',c)
         self.assertNotIn('commuteConnector',c)
 
+    def test_commuter_waits_in_the_bay_for_a_pedestrian_then_pulls_out(self):
+        w,clock,_ = self.make_world()
+        city = w.city_life
+        trip = city.trips[-100]
+        driver,car = trip['actor'],trip['car']
+        driver['position'] = trip['home']['board'][:]
+        j=w.village.life.journeys[driver['slot']]
+        self.assertTrue(city.before_walk(driver,j,('work',0,0),clock[0],.05))
+        walker = w.village.life.actors[-102]
+        x,_,z = trip['home']['out'].crossing
+        walker.update(moving=True,position=[x,.075,z+3.5],velocity=[0.,0.,-1.35])
+        static = w.traffic.static(w)
+        start = car['position'][:]
+        city.step_car(car,.05,static,clock[0])
+        self.assertEqual(car['position'],start)
+        self.assertEqual(trip['progress'],0.)
+        walker['position'][2]=z-4.
+        city.step_car(car,.05,static,clock[0]+.05)
+        self.assertGreater(trip['progress'],0.)
+        self.assertIsNone(trip['blocked_since'])
+
     def test_parked_car_player_takeover_cancels_only_its_commute(self):
         w,clock,_=self.make_world()
         city=w.city_life;trip=city.trips[-100];n=trip['actor'];c=trip['car']
