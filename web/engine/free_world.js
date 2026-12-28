@@ -735,7 +735,7 @@ export class FreeWorldView{
   this.aircraftReceivers=new AircraftReceivers();
   const receivers=this.aircraftReceivers;
   for(const root of [this.ground,this.nature.details,this.village.buildingRoot,
-   this.village.roadRoot,this.village.constructionRoot,this.models.root])receivers.watch(root);
+   this.village.roadRoot,this.village.constructionRoot,this.village.parkRoot,this.models.root])receivers.watch(root);
   this.nature.aircraftReceivers=receivers;
   const buildingClasses=new Set(['Klinik','Werkstatt','Polizeiwache','Feuerwache']);
   this.scene.addEventListener('childadded',({child})=>{

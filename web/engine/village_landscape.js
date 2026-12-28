@@ -102,7 +102,7 @@ export class VillageRoads{
  }
  setStreetObjects(rows){
   if(!Array.isArray(rows))return;
-  const extra=rows.filter(r=>r.asset==='street-lamp'&&r.id.startsWith('lamp:road:')&&r.position?.length===3&&r.position.every(Number.isFinite)&&Number.isFinite(r.yaw)).map(({id,position,yaw})=>({id,position,yaw}));
+  const extra=rows.filter(r=>r.asset==='street-lamp'&&(r.id.startsWith('lamp:road:')||r.id.startsWith('lamp:park:'))&&r.position?.length===3&&r.position.every(Number.isFinite)&&Number.isFinite(r.yaw)).map(({id,position,yaw})=>({id,position,yaw}));
   const key=JSON.stringify(extra);if(key===this.extraLampKey)return;
   this.extraLampKey=key;this.extraLamps=extra;this.set(this.lastRoads);
  }

@@ -6,6 +6,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_DOOR_INDEX,burnedOut,burnedPlot,buildingScorch} from './village_damage.js';
 import {VillageRoads,VillageForest} from './village_landscape.js';
+import {PublicParks} from './public_parks.js';
 import {VillageInterior} from './village_interior.js';
 import {fitHouseEntrance} from './house_finish.js';
 import {terrainHeight} from './free_terrain.js';
@@ -226,6 +227,8 @@ export class VillageView{
   this.cube=new THREE.BoxGeometry(1,1,1);
   this.forest=new VillageForest(this.treeRoot);
   this.roads=new VillageRoads(this.roadRoot,(...args)=>this.box(...args),{stableLighting,originalOnly:this.originalOnly});
+  this.parkRoot=new THREE.Group();this.parkRoot.name="Public parks";this.parkRoot.worldRenderClass="Parks";this.root.add(this.parkRoot);
+  this.parks=new PublicParks(this.parkRoot,this.roads.snowCover);
   this.walls=[0xb98d6c,0xd7bd9c,0xa5917c,0xb78a7a,0xd8c4ad,0x9f846d].map(color=>new THREE.MeshStandardMaterial({color,roughness:.93}));
   this.trim=new THREE.MeshStandardMaterial({color:0xb8ada0,roughness:.88});
   this.roof=new THREE.MeshStandardMaterial({color:0x43484b,roughness:.95});
@@ -661,6 +664,7 @@ export class VillageView{
  }
  set(rows,roads){
   this.setRoads(roads||[]);
+  this.parks.set(rows.filter(r=>r.kind==='park'));
   this.setConstruction(rows.find(r=>r.kind==='construction-site')||null);
   const buildings=rows.filter(r=>r.kind==='house'||r.kind==='shop'),active=new Set(buildings.map(r=>r.id));
   for(const [id,entry] of this.buildings)if(!active.has(id)){

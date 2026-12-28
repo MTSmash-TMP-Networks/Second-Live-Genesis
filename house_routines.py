@@ -440,6 +440,7 @@ class DailyJourney:
         self.loop = False
         self.indoor = False
         self.cancelled = False
+        self.park = None
         self.retry = 0.
         self.decision_at = -math.inf
         self.life = None
@@ -456,6 +457,7 @@ class DailyJourney:
         self.loop = False
         self.indoor = False
         self.cancelled = False
+        self.park = None
         npc.update(visit_index=-1, visit_wait=0., activity=None)
         npc.pop('navPlan', None)
         npc.update(navBlocked=0., navFailures=0.)
@@ -566,7 +568,11 @@ class WorldLife:
             j.decision_at = -math.inf
         if j.recheck or now >= j.decision_at:
             agenda = daily_routine(hours, HOUSEHOLD_INDEX[slot], showers)
-            if agenda[0] in ('work','shopping','lunch') and not shop_open(HOUSEHOLDS[slot][1],hours):
+            parks=getattr(self.world,'park_life',None)
+            if parks and slot==-103 and agenda[0] in ('leisure','evening'):
+                original=daily_routine(hours,HOUSEHOLD_INDEX[slot]) if showers>=.45 else agenda
+                agenda=parks.cafe_agenda(slot,agenda,original,hours,showers)
+            if agenda[0] in ('work','shopping','lunch','cafe') and not shop_open(HOUSEHOLDS[slot][1],hours):
                 agenda = ('evening' if showers>=.45 else 'leisure',agenda[1],agenda[2])
             j.decision_at = now + .85 + (abs(slot)%5)*.045
             if agenda != j.agenda or j.recheck:
@@ -592,6 +598,12 @@ class WorldLife:
         kind = agenda[0]
         key = home if kind in HOME_ACTIVITIES else workplace
         npc['dailyPlace'] = key
+        parks=getattr(self.world,'park_life',None)
+        if kind=='leisure' and parks and parks.visit(npc,j,agenda):
+            j.index=0;j.outbound=True;j.building=None;j.wait_at=-1;j.until=0.
+            npc.update(visit_building=home,visit_index=0,navBlocked=0.,navFailures=0.)
+            npc.pop('navPlan',None)
+            return
         if not self.usable(key):
             j.retry = now + 8.
             return
@@ -599,7 +611,7 @@ class WorldLife:
         # One indoor helper per shop. Other shifts use separate frontage
         # posts, not the cashier station or the NPC customer queue.
         busy = key==workplace and self.shop_busy(key,slot)
-        if kind in ('shopping','lunch') and busy:
+        if kind in ('shopping','lunch','cafe') and busy:
             j.retry = now+1.5+(abs(slot)%7)*.15
             return
         if kind == 'work' and (role == 'frontage' or not route or busy):
@@ -608,9 +620,9 @@ class WorldLife:
                 j.route = points
                 j.loop = True
                 j.actions = {0: ('visit', None), 1: ('visit', None)}
-        elif kind in ('shopping', 'lunch'):
+        elif kind in ('shopping', 'lunch','cafe'):
             j.route = route
-            j.actions = actions
+            j.actions = {i: ('cafe', a[1]) for i,a in actions.items()} if kind=='cafe' else actions
             j.indoor = bool(route)
         elif kind == 'work' or kind in HOME_ACTIVITIES:
             if route:
@@ -641,9 +653,14 @@ class WorldLife:
         npc.pop('navPlan', None)
 
     def walk(self, npc, j, now, dt):
+        if j.park and npc.get('seat'):
+            # A change in weather or schedule cancels the rest, but the
+            # resident must stand via the saved approach before walking.
+            if j.outbound and not j.cancelled and now<j.until:return
+            if not self.world.stand_resident(npc,now):return
         q = j.route[j.index]
         p = npc['position']
-        at_lane = j.indoor and (j.index==0 or j.hold is None and j.index==len(j.route)-1)
+        at_lane = (j.indoor or j.park) and (j.index==0 or j.hold is None and j.index==len(j.route)-1)
         if math.hypot(q[0]-p[0], q[2]-p[2]) <= (.80 if at_lane else .055 if j.hold==j.index else .036 if j.indoor else .055) and abs(q[1]-p[1]) < .30:
             action = j.actions.get(j.index) if j.outbound and not j.cancelled else None
             if j.loop:
@@ -659,6 +676,22 @@ class WorldLife:
                     j.wait_at = -1
                     npc['visit_index'] = j.index
                 return
+            if action and action[0]=='park-chat':
+                if j.wait_at!=j.index:
+                    j.wait_at=j.index;j.until=now+22.
+                # Existing nearby conversation system handles reciprocal
+                # dialogue and facing, only while both actors are available.
+                npc['visit_index']=-1
+                if now<j.until:return
+                npc['visit_index']=j.index
+                action=None
+            if action and action[0]=='park-rest':
+                if j.wait_at!=j.index:
+                    j.wait_at=j.index;j.until=now+18.+abs(npc['slot'])%7
+                    part=self.world.village.park_parts.get(action[1])
+                    if part:self.world.seat_resident(npc,part,now)
+                if now<j.until:return
+                action=None
             if action:
                 activity, face = action
                 if face:
