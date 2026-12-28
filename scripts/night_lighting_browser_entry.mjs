@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {GroundLightBatch} from '../web/engine/street_finish.js';
 import {VillageRoads} from '../web/engine/village_landscape.js';
 import {PublicParks} from '../web/engine/public_parks.js';
+import {BeachBall} from '../web/engine/beach_volley.js';
 import {AircraftReceivers} from '../web/engine/aircraft_receivers.js';
 import {windowRoom,windowLightLevel} from '../web/engine/village.js';
 import {TrafficView,publicShuttleModel,taxiPassengerSeat,importedVehicleSatisfied} from '../web/engine/free_traffic.js';
@@ -127,12 +128,21 @@ export async function run(offline=false){
   const shade=beachGroup.getObjectByName('beach-umbrella');
   assert(shade.instanceColor.getX(0)!==shade.instanceColor.getX(1),'Lost alternating umbrella fabrics');
  }
- const kiosk={...beach,colliders:[...beach.colliders,{type:'beach-bar',bounds:[[3.92,.5,20.72],[.6,1.08,2.56]]}]};
+ const kiosk={...beach,colliders:[...beach.colliders,{type:'beach-bar',bounds:[[3.92,.5,20.72],[.6,1.08,2.56]]},
+  {type:'volley-net',bounds:[[1.2,1.25,29.96],[5.6,1,.08]],width:5.6,length:12}]};
  parks.set([fixture,kiosk]);await parks.beachReady;parkRoot.updateMatrixWorld(true);
  const barGroup=parkRoot.children[1],bar=barGroup.getObjectByName('beach-bar');
  assert(offline?!bar:bar?.isInstancedMesh&&bar.count===1&&bar.geometry.index.count<30000&&bar.material.map&&bar.castShadow,'Beach bar model or fallback failed');
  const counter=topAt(barGroup,4.2,22);
  assert(counter>1.55&&counter<1.61,'Counter outside interaction bounds '+counter);
+ assert(parks.lines?.parent===barGroup&&parks.lines.geometry.index.count>300,'Missing court boundaries');
+ const ball=new BeachBall(parkRoot);
+ ball.sync({start:10,from:[4,1.14,27.36],to:[4,1.14,32.64],duration:1.6,rise:3.1392},10,0);
+ ball.step(800,10.8,null,{x:4,z:28},40);
+ assert(ball.mesh.visible&&Math.abs(ball.mesh.position.z-30)<.001&&ball.mesh.position.y>4,'Ball did not clear the net');
+ ball.sync(null);
+ assert(!ball.mesh.visible&&!ball.shadow.visible,'Ball remained after the rally');
+ ball.dispose();
  const entrance=new THREE.Raycaster(new THREE.Vector3(1.7,1.6,-.70),new THREE.Vector3(-1,0,0),0,1);
  bus.foldDoor(true,.6);read();
  assert(!entrance.intersectObject(bus.root).length,'Folding door obstructs the entrance');

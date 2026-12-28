@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import * as THREE from 'three';
 import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,animateCharacter,disposeCharacter} from '../web/engine/character.js';
 import {prepareRealistic,selectVillageNpcOverride} from '../web/engine/realistic_character.js';
-import {applySwimPose,roomRig,applyRoomAvatarPose,resetRoomAvatarPose,applyVillageActivity} from '../web/engine/avatar_room_pose.js';
+import {syncBeachDrink,applySwimPose,roomRig,applyRoomAvatarPose,resetRoomAvatarPose,applyVillageActivity} from '../web/engine/avatar_room_pose.js';
 import {FreeWorldView,selectDetailedActors} from '../web/engine/free_world.js';
 
 const dir=process.argv[2];if(!dir)throw Error('Missing staged avatar directory');
@@ -43,6 +43,13 @@ for(const [i,model] of [5,16,2,15].entries()){
  applySwimPose(guest,{phase:1.2,stroke:1,depth:1.37});
  const height=guest.userData.head.getWorldPosition(new THREE.Vector3()).y;
  assert.ok(height>1.50&&height<1.65,'Swimming distance body head at '+height);
+ resetRoomAvatarPose(guest);
+ const bed={kind:'lie',type:'bed',lounger:1,hip:.76};
+ applyRoomAvatarPose(guest,bed);applyVillageActivity(guest,'sipDrink',false,.05,bed,2);
+ syncBeachDrink(guest,'sipDrink');
+ const cup=guest.userData.beachDrink;
+ assert.ok(cup.visible&&cup.position.toArray().every(Number.isFinite));
+ syncBeachDrink(guest,null);assert.ok(!cup.visible);
  resetRoomAvatarPose(guest);disposeCharacter(guest);
 }
 const ordinary=createCharacter({...DEFAULT_CHARACTER,model:5,beachOutfit:1},{legacyOnly:true,visibleDistanceBody:true});

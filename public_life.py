@@ -31,7 +31,11 @@ class PublicLife:
         self.last_seat_attempt=None
         self.prepare()
         from beach_bar import install_beach_bar
-        install_beach_bar(self)
+        from beach_match import BeachMatch
+        from beach_volley import install_court
+        self.bar=install_beach_bar(self)
+        self.court=install_court(self)
+        self.match=BeachMatch(self,self.court) if self.court else None
 
     def prepare(self):
         w=self.world;v=w.village;parks=w.park_life
@@ -196,7 +200,13 @@ class PublicLife:
             lane=row['aisle']+(.98 if slot%2 else .26)
             # After a swim, align with a free gap from the sea side.
             # A different lounger may now be occupied by a player.
-            if x>self.shore(z)-3.:
+            # A cancelled order may leave a guest facing the counter.
+            # Go round the end of the row instead of walking through it.
+            if self.bar and (npc.get('publicDrink') or self.bar.in_front(x,z)):
+                if choice:return self.coastal_path(npc,choice[1],2.05)
+                z=home[2]
+                path=self.coastal_path(npc,point(lane,z),2.05)
+            elif x>self.shore(z)-3.:
                 gap=choice[1][2] if choice else home[2]
                 path=[point(self.shore(gap)-1.9,gap)]
                 if choice:return [*path,choice[1]]
@@ -225,6 +235,19 @@ class PublicLife:
                 if abs(z-row['center'])>.12:path=[point(x,row['center'])]
         path.append(goal)
         return path
+
+    def coastal_path(self,npc,goal,offset):
+        # Follow the bends on dry sand, including at the alternate sites.
+        z=npc['position'][2];end=goal[2]
+        shore=self.world.terrain.doc['frontier']['shore']
+        bends=[a for a,_ in shore if min(z,end)<a<max(z,end)]
+        if z>end:bends.reverse()
+        points=[]
+        for a in (z,*bends,end):
+            x=self.shore(a)-offset
+            points.append([x,self.world.village.walk_height(x,a),a])
+        points.append(goal)
+        return points
 
     def shore(self,z):
         return interpolate(self.world.terrain.doc['frontier']['shore'],z)
@@ -319,6 +342,9 @@ class PublicLife:
         slot=abs(npc['slot'])
         # A cool but dry morning permits a short rest. Only warm, calm
         # daylight permits a swim and departure requires a nearby observer.
+        if npc.get('volley'):
+            self.match.step(npc,now,dt)
+            return
         seat=npc.get('seat')
         min_temp=(5.,11.,3.,9.)[slot%4] if beach else 0.
         dry=(showers<(.35 if seat else .18) and weather.get('cover',0.)<.08
@@ -335,11 +361,18 @@ class PublicLife:
         if npc.get('publicSwim'):
             self.swim_step(npc,npc['publicSwim'],now,dt,swim_ok)
             return
+        bar_ok=(beach and self.bar and near and relax and showers<.18 and weather.get('storm',0.)<.1
+                and not npc.get('target') and now>=npc.get('_seatUnsafeUntil',0.))
+        if npc.get('publicDrink') and self.bar.step(npc,now,dt,bar_ok):return
         if seat:
             npc['activity']='rest'
             if relax:npc.pop('publicStandAt',None)
             else:npc.setdefault('publicStandAt',now+.18*(slot%6))
             if now>=min(npc.get('publicStandAt',math.inf),npc.get('publicRestUntil',now)):
+                # Preserve the first swimming trip on warm days. Alternate
+                # later breaks without reserving loungers or queueing at the bar.
+                if (bar_ok and (not swim_ok or npc.get('publicVisits',0)>1)
+                        and now>=npc.get('drinkAfter',0.) and self.bar.visit(npc,now)):return
                 if w.stand_resident(npc,now):
                     npc['publicRestAfter']=now+8.+(slot*5)%9
                     if swim_ok and now>=npc.get('publicSwimAfter',0.):
@@ -385,7 +418,13 @@ class PublicLife:
                 visits=npc.get('publicVisits',0)+1
                 duration=(35. if weather.get('temperature',15.)>=12. else 17.)+(slot*13+visits*7)%34
                 if swim_ok and visits==1:duration=20.+2.8*(slot%4)
-                npc.update(publicVisits=visits,publicChoice=None,publicRestUntil=now+duration,activity='rest')
+                elif npc.get('publicDrink'):
+                    npc['publicDrink'].update(sip=now+1.,end=now+19.)
+                    npc['drinkAfter']=now+125.+(slot%4)*8.
+                elif bar_ok and now>=npc.get('drinkAfter',0.):
+                    duration=18.+(4-npc['avatar']['beachOutfit'])*4.5
+                npc.update(publicVisits=visits,publicChoice=None,publicRestUntil=now+duration,
+                           activity='carryDrink' if npc.get('publicDrink') else 'rest')
                 return
         if choice:
             # A person, vehicle or damaged fixture now blocks the approach.

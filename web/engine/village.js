@@ -557,7 +557,7 @@ export class VillageView{
   }
   return this.constructionAssets.get(key);
  }
- setTerrain(doc){this.terrain=doc;this.updateConstructionSurface();}
+ setTerrain(doc){this.terrain=doc;this.parks.setTerrain(doc);this.updateConstructionSurface();}
  updateConstructionSurface(){const mesh=this.constructionSurface;if(!mesh||!this.terrain)return;const a=mesh.geometry.attributes.position;for(let i=0;i<a.count;i++){a.setY(i,terrainHeight(this.terrain,a.getX(i)+mesh.position.x,a.getZ(i)+mesh.position.z)+.018-mesh.position.y);}a.needsUpdate=true;mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingSphere();}
  setConstruction(row){
   const key=row?JSON.stringify([row.bounds,row.parts]):'';

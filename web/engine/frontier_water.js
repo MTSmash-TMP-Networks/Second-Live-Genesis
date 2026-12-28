@@ -252,6 +252,19 @@ function strand(group,doc,rand){
  const grass=new THREE.BufferGeometry();
  grass.setAttribute('position',new THREE.Float32BufferAttribute(leaves,3));
  grass.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));grass.computeVertexNormals();
+ // Keep the installed court clear without changing grass elsewhere.
+ let lastCourt;
+ group.userData.clearCourt=court=>{
+  if(lastCourt===court)return;
+  lastCourt=court;
+  if(!court){grass.setIndex(null);return;}
+  const index=[],p=grass.attributes.position;
+  for(let i=0;i<p.count;i+=3){
+   if(Math.abs(p.getX(i)-court.x)>court.width/2+.5||Math.abs(p.getZ(i)-court.z)>court.length/2+.5)
+    index.push(i,i+1,i+2);
+  }
+  grass.setIndex(index);
+ };
  mesh(group,'Dune grass',grass,new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide})).userData.coast=true;
  return (current,changed)=>{
   let dirty=false;

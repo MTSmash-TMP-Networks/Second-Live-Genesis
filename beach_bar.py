@@ -12,6 +12,8 @@ BAR_SLOT = -1410
 # Midway between counter and shelf. This 57 cm gap must admit the 55 cm
 # medical corridor as well as an ordinary pedestrian walking along Z.
 STAFF_X = -.365
+ORDERS = ('Ein Kokoswasser, bitte!', 'Eine Kokosnuss für mich, bitte.',
+          'Könnte ich ein Kokoswasser bekommen?', 'Einmal Kokoswasser, bitte.')
 
 
 def install_beach_bar(public):
@@ -31,7 +33,9 @@ def install_beach_bar(public):
     row['paths'].append(area)
     v.park_parts.update((part['id'], part) for part in parts)
     home = [x+STAFF_X, v.walk_height(x+STAFF_X, z), z]
-    v.npcs.append(bartender(home, v.last_tick))
+    staff = bartender(home, v.last_tick)
+    v.npcs.append(staff)
+    return BeachBar(public, staff)
 
 
 def choose_site(w, row):
@@ -94,3 +98,129 @@ def bartender(home, now):
                 hit_seq=0, hit_zone=None, hit_at=None, injured_legs=[], stagger_until=0.,
                 visit_building='beach-east', visit_elapsed=0., visit_after=math.inf,
                 visit_index=-1, visit_wait=0., activity='barista')
+
+
+class BeachBar:
+    """One guest at the counter. Beds stay available until someone sits down."""
+
+    def __init__(self, public, staff):
+        self.public = public
+        self.staff = staff
+        x, _, z = staff['home']
+        self.counter = self.point(x+1.36, z)
+        self.customer = None
+        self.free_at = 0.
+
+    def point(self, x, z):
+        return [x, self.public.world.village.walk_height(x, z), z]
+
+    def in_front(self, x, z):
+        return x > self.staff['home'][0]+.85 and abs(z-self.counter[2]) < 2.2
+
+    def open(self, now):
+        staff = self.staff
+        return (staff['hp'] > 0 and not staff.get('medicalState') and not staff.get('vehicleEvadeReturn')
+                and staff['activity'] in ('barista', 'wave', 'serveDrink')
+                and now >= staff['stagger_until'] and math.dist(staff['home'], staff['position']) < .2
+                and self.public.world.village.park_parts[BAR_ID]['hp'] > 0)
+
+    def visit(self, npc, now):
+        """Keep resting until the previous guest has stepped away."""
+        w = self.public.world
+        if not self.open(now):
+            return False
+        if self.customer is not None and now >= self.customer.get('publicDrink', {}).get('end', 0.):
+            self.cancel(self.customer, now)
+        if self.customer is not None or now < self.free_at:
+            npc['publicRestUntil'] = now + 2. + .37*npc['avatar']['beachOutfit']
+            return True
+        if w.blocked(self.counter) or any(math.dist(self.counter, p['position']) < .68 for p in w.players.values()):
+            return False
+        if w.stand_resident(npc, now):
+            self.customer = npc
+            trip = dict(phase='approach', path=self.public.coastal_path(npc, self.counter, 1.16), end=now+36., stuck=0.)
+            npc.update(publicDrink=trip, publicPath=[], publicChoice=None, publicCover=False)
+        return True
+
+    def cancel(self, npc, now):
+        if self.customer is npc:
+            self.customer = None
+        npc.pop('publicDrink', None)
+        npc.pop('drinkStart', None)
+        npc.update(publicPath=[], publicChoice=None, drinkAfter=max(npc.get('drinkAfter', 0.), now+23.))
+        if npc.get('activity') in ('orderDrink', 'takeDrink', 'carryDrink', 'sipDrink'):
+            npc.update(activity=None, dialogue=None)
+
+    def serve(self, dt):
+        from village import face_pedestrian_goal
+        guest = self.customer
+        if not guest or guest.get('activity') not in ('orderDrink', 'takeDrink'):
+            return False
+        staff = self.staff
+        face_pedestrian_goal(staff, 1., 0., dt)
+        staff['dialogue'] = None
+        if guest['activity'] == 'takeDrink':
+            staff.update(activity='serveDrink', dialogue='Bitte schön!', drinkStart=guest['drinkStart'])
+        return True
+
+    def step(self, npc, now, dt, allowed):
+        """Return False to use the normal walk-to-bed and seat checks."""
+        from village import face_pedestrian_goal
+        from village_maintenance import pedestrian_step
+        w = self.public.world
+        trip = npc['publicDrink']
+        phase = trip['phase']
+        if not allowed or now >= trip['end'] or ('sip' in trip and not npc.get('seat')):
+            self.cancel(npc, now)
+            return False
+        if phase == 'carryDrink':
+            if npc.get('seat'):
+                if now >= trip['sip']:
+                    npc.update(activity='sipDrink', drinkStart=trip['sip'])
+                else:
+                    npc['activity'] = 'carryDrink'
+                return True
+            npc['activity'] = 'carryDrink'
+            if now < trip['leave']:
+                npc['dialogue'] = 'Danke!'
+                return True
+            return False
+        if not self.open(now):
+            self.cancel(npc, now)
+            return False
+        path = trip['path']
+        while path and math.dist(npc['position'], path[0]) < .045:
+            path.pop(0)
+        if path:
+            pace = w.village.walking_pace(npc)
+            moved = pedestrian_step(w, npc, path[0], dt, now, pace, avoid_npcs=True, search_budget=0)
+            trip['stuck'] = 0. if moved else trip['stuck']+dt
+            if trip['stuck'] > 1.2:
+                self.cancel(npc, now)
+            return True
+        if math.dist(npc['position'], self.counter) > .12:
+            self.cancel(npc, now)
+            return False
+        face_pedestrian_goal(npc, -1., 0., dt)
+        if phase == 'approach':
+            trip.update(phase='orderDrink', until=now+1.65)
+        elif now >= trip['until']:
+            if phase == 'orderDrink':
+                trip.update(phase='takeDrink', until=now+1.6)
+            elif self.staff.get('drinkStart') != npc.get('drinkStart'):
+                # Only complete a handover the bartender actually performed.
+                self.cancel(npc, now)
+                return False
+            else:
+                self.customer = None
+                self.free_at = now+3.
+                trip.update(phase='carryDrink', leave=now+.7, end=now+45.)
+                npc.update(publicRestAfter=now, publicPause=now)
+        if phase != trip['phase']:
+            npc['drinkStart'] = now
+        npc['activity'] = trip['phase']
+        if trip['phase'] == 'orderDrink':
+            npc['dialogue'] = ORDERS[npc['avatar']['beachOutfit']-1]
+        elif trip['phase'] == 'carryDrink':
+            npc['dialogue'] = 'Danke!'
+        return True

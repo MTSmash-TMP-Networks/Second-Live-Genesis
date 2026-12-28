@@ -7,7 +7,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {createCharacter,DEFAULT_CHARACTER,animateCharacter,disposeCharacter} from '../web/engine/character.js';
 import {PLAYER_AVATAR_CATALOG} from '../web/engine/rocketbox_look.js';
-import {applySwimPose,roomRig,resetRoomAvatarPose,applyRoomAvatarPose,applyCabinPose,updateRoomAvatarProp,avatarShotPose} from '../web/engine/avatar_room_pose.js';
+import {applyVillageActivity,syncBeachDrink,applySwimPose,roomRig,resetRoomAvatarPose,applyRoomAvatarPose,applyCabinPose,updateRoomAvatarProp,avatarShotPose} from '../web/engine/avatar_room_pose.js';
 import {buildNpcPoseRig,captureNpcPoseRig,createNpcPoseProxy,solveNpcPoseProxy,applyNpcPoseResult} from '../web/engine/npc_pose_rig.js';
 import {FreeWorldView,cabinPose,showCabinDoor} from '../web/engine/free_world.js';
 import {releaseCabinDoor} from '../web/engine/cabin_doors.js';
@@ -92,6 +92,43 @@ function checkLeisure(root,rig){
   sample().forEach((p,i)=>assert.ok(p.distanceTo(expected[i])<1e-5,'worker swim differs at '+joints[i]));
   resetRoomAvatarPose(root);
  }
+ // Carry the same drink during the walking and reclining transitions.
+ const previousNpc=root.userData.villageNpc;root.userData.villageNpc=true;
+ let cup=null;
+ for(const [activity,gestureAge,blend] of [['orderDrink',.72],['takeDrink',1.45],['serveDrink',1.45],
+  ['carryDrink',0],['carryDrink',4],['carryDrink',12,.5],['sipDrink',2,1],['sipDrink',4,1]]){
+  base(root);
+  const seat=blend?{type:'bed',kind:'lie',hip:.76,lounger:1,blend}:null;
+  const moving=activity==='carryDrink'&&!blend;
+  const job=captureNpcPoseRig(root,npc,{doActivity:true,dt:.05,moving,activity,seat,gestureAge});
+  if(seat)applyRoomAvatarPose(root,seat);
+  applyVillageActivity(root,activity,moving,.05,seat,gestureAge);
+  syncBeachDrink(root,activity);
+  const expected=sample(),prop=root.userData.beachDrink;
+  if(activity==='orderDrink'||activity==='takeDrink')assert.ok(!prop?.visible);
+  else{
+   assert.ok(prop?.visible&&prop.position.distanceTo(expected[7])<.24,'drink lost hand contact');
+   if(cup)assert.equal(prop,cup);else cup=prop;
+   if(blend===1)assert.ok(Math.abs(expected[1].y-.742)<.001,'drinking lifted hips');
+  }
+  resetRoomAvatarPose(root);
+  applyNpcPoseResult(root,npc,solveNpcPoseProxy(proxy,job,[],[],{walkTime:0},1));
+  sample().forEach((p,i)=>assert.ok(p.distanceTo(expected[i])<1e-5,'worker '+activity+' differs at '+joints[i]));
+  resetRoomAvatarPose(root);
+ }
+ syncBeachDrink(root,null);assert.ok(!cup.visible);
+ for(const gestureAge of [0,.15,.4,.7]){
+  base(root);
+  const activity='volleyHit',job=captureNpcPoseRig(root,npc,{doActivity:true,dt:.05,moving:false,activity,gestureAge});
+  applyVillageActivity(root,activity,false,.05,null,gestureAge);
+  const expected=sample();
+  if(gestureAge===.4)for(const p of expected.slice(6))assert.ok(p.distanceTo(new THREE.Vector3(0,1.14,-.56))<.24,'missed reception');
+  resetRoomAvatarPose(root);
+  applyNpcPoseResult(root,npc,solveNpcPoseProxy(proxy,job,[],[],{walkTime:0},1));
+  sample().forEach((p,i)=>assert.ok(p.distanceTo(expected[i])<1e-5,'worker volley differs at '+joints[i]));
+  resetRoomAvatarPose(root);
+ }
+ root.userData.villageNpc=previousNpc;
  applyRoomAvatarPose(root,{kind:'sit',type:'sofa',hip:.66});
  assert.ok(Math.abs(sample()[1].y-.66)<.001,'park bench height');
  resetRoomAvatarPose(root);
@@ -182,5 +219,5 @@ for(const entry of PLAYER_AVATAR_CATALOG.models){
   }
  }
  disposeCharacter(root);
- console.log(entry.label,'loungers and worker pose parity, actual entry/exit, seated roof fit, all nine weapon poses');
+ console.log(entry.label,'loungers, drink handover and worker pose parity, actual entry/exit, seated roof fit, all nine weapon poses');
 }
