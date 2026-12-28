@@ -98,7 +98,8 @@ class BeachMatch:
             return
         w = self.public.world
         weather = w.village.weather
-        playable = (8 <= weather.get('temperature', 15.) < 19 and 8 <= hours % 24 < 18.5
+        playable = (w.village.park_parts['beach-east:volley-net']['hp'] > 0
+                    and 8 <= weather.get('temperature', 15.) < 19 and 8 <= hours % 24 < 18.5
                     and showers < .08 and weather.get('storm', 0.) < .1
                     and weather.get('cover', 0.) < .08 and weather.get('wetness', 0.) < .5
                     and any(math.hypot(p['position'][0]-self.x, p['position'][2]-self.z) < 65

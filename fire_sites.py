@@ -141,6 +141,7 @@ def spread(world, key, fire, stage, now):
 
 
 def collapse(world, key, now):
+    if hasattr(world,'world_damage'):world.world_damage.reset_structure(key)
     site = world.fire_sites[key]
     world.building_ruins[key] = site
     if site['kind'] == 'service':
@@ -169,6 +170,7 @@ def rebuild(world, key, now, player=None, *, by_crew=False):
         with closing(sqlite3.connect(world.path)) as db,db:
             db.execute('DELETE FROM building_scars WHERE building=?',(key,))
         del world.building_scars[key]
+        world.world_damage.reset_structure(key)
         world.revision += 1
         return True
     if site['kind'] == 'service':

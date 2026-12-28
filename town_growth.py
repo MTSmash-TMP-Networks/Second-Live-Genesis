@@ -151,6 +151,7 @@ class TownGrowth:
         # The log and the tree belong to the same transaction. An interrupted
         # harvest can never yield duplicate timber after a server restart.
         state = {k: row[k] for k in ('phase','roadCount','wood','cargo','work')}
+        if 'integrity' in row:state['integrity']=row['integrity']
         with closing(sqlite3.connect(self.world.path)) as db, db:
             db.execute('INSERT OR REPLACE INTO town_projects VALUES (?,?)', (row['id'], json.dumps(state)))
             if tree:
@@ -183,10 +184,10 @@ class TownGrowth:
             r for p in self.projects.values() for r in p['roads'][:p['roadCount']])
         self._project_colliders = []
         row = self.active
-        if row and row['phase'] in ('foundation','frame','roof'):
+        if row and row.get('integrity',100)>0 and row['phase'] in ('foundation','frame','roof'):
             b,s = row['bounds']
             h = {'foundation':.32, 'frame':3., 'roof':s[1]}[row['phase']]
-            self._project_colliders = [dict(id='worksite:'+row['id'], kind='worksite', hp=100,
+            self._project_colliders = [dict(id='worksite:'+row['id'], kind='worksite', hp=row.get('integrity',100),
                                    bounds=[b[:],[s[0],h,s[2]]])]
         self.reserved = [box for p in self.projects.values() for box in footprints(p)]
         # Keep exactly the same trunk clearance during regrowth as at harvest.
@@ -363,6 +364,7 @@ class TownGrowth:
         self.world.revision+=1
 
     def advance(self, p, phase):
+        p.pop('integrity',None)
         p.update(phase=phase,work=0.)
         self.save(p)
         if phase=='garden':
@@ -451,7 +453,11 @@ class TownGrowth:
             self.say(n,now,'Bitte den Bauplatz frei machen!')
             p['retry']=now+1.
             return
-        if phase=='road':
+        if p.get('integrity') == 0:
+            # Keep the harvested resources and completed roads. Builders
+            # must clear the footprint before restarting the foundation.
+            self.advance(p,'foundation')
+        elif phase=='road':
             p['roadCount']+=1
             p['wood']-=MIN_TIMBER
             self.advance(p,'foundation')

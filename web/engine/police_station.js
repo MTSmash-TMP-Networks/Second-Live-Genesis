@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {syncStationDamage} from './structure_damage.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Station coordinates are metres relative to the lobby, with +Z pointing
@@ -301,6 +302,8 @@ function nearDoor(p,x,z){
 }
 export class PoliceStationView{
  constructor(scene){this.scene=scene;}
+ setDamage(damage={}){this.hp=damage.police??100;syncStationDamage(this);}
+ setRuined(ruined){this.ruined=ruined;syncStationDamage(this);}
  set(station){
   if(this.station===station)return;
   this.clear();
@@ -310,6 +313,7 @@ export class PoliceStationView{
   root.name='Polizeiwache';root.worldRenderClass='Polizeiwache';
   root.position.set(...station.origin);root.rotation.y=Math.PI/2;
   this.model=architecture(root,station);
+  syncStationDamage(this);
   this.scene.add(root);this.open=0;this.hold=0;this.last=null;this.locks=0;
  }
  syncLocks(mask=0){

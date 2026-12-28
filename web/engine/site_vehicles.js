@@ -2,6 +2,7 @@
 // surveyed parking positions and task clock. Only moving assemblies need
 // separate draws. Local -Z is the cab end and Y=0 is the support plane.
 import * as THREE from 'three';
+import {tintStructure} from './structure_damage.js';
 import {vehicleBatch} from './vehicle_batch.js';
 
 const {PI,sin,cos,hypot}=Math,H=PI/2,flat=[0,0,0],axle=[0,0,H];
@@ -194,6 +195,30 @@ function craneBody(root,b){
  };
 }
 
+// Fragments use the original machine pose in the surveyed parking bay.
+// Build one extra batch only after a collapse, with no suspended boom,
+// spinning drum or collision-sized wreck left in the builders' path.
+function breakdown(parent,machine,material,crane){
+ const pile=group(parent,machine.name+' debris');
+ pile.position.copy(machine.position);pile.rotation.copy(machine.rotation);
+ const b=builder(material);
+ let seed=crane?187:401;
+ const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+ for(let i=0;i<32;i++){
+  const beam=i%4===0,c=i%5?i%3?slate:black:crane?0x9d6c18:0x9b4421;
+  b.box(pile,c,(rand()-.5)*3,.04+rand()*.1,(rand()-.5)*8.3,
+   beam?.17:.2+rand()*.66,.07+.08*rand(),beam?2.45:.25+rand()*.55,
+   [rand()*.15-.07,rand()*1.7-.85,rand()*.48-.24]);
+ }
+ for(const s of [-1,1]){
+  const z=(rand()-.5)*5;
+  b.box(pile,black,1.35*s,.134,z,1,1,1,flat,tire);
+  b.rod(pile,slate,1.35*s,.14,z,.252,.166);
+ }
+ b.finish();
+ return pile;
+}
+
 export function createSiteVehicles(parent,equipment=[]){
  const material=new THREE.MeshStandardMaterial({name:'Construction fleet',roughness:.5,metalness:.18,vertexColors:true});
  const b=builder(material),animate=[];
@@ -204,7 +229,8 @@ export function createSiteVehicles(parent,equipment=[]){
   machine.rotation.y=row.yaw;
   const crane=row.kind==='crane';
   chassis(machine,b,crane);
-  animate.push(crane?craneBody(machine,b):mixerBody(machine,b));
+  animate.push({machine,crane,run:crane?craneBody(machine,b):mixerBody(machine,b),
+   id:crane?'site-equipment:0':'site-equipment:3',hp:100});
  }
  b.finish();
  const update=(_time,visible=true,work={})=>{
@@ -212,10 +238,20 @@ export function createSiteVehicles(parent,equipment=[]){
   if(!visible)return;
   const incomplete=work?.stage<work?.total;
   const f=incomplete?THREE.MathUtils.clamp(work?.progress||0,0,1):0;
-  for(const run of animate)run(f,incomplete&&work.active);
+  for(const entry of animate)if(entry.hp)entry.run(f,incomplete&&work.active);
  };
  update(0);
- return {root,update,dispose(){
+ return {root,update,setDamage(damage={}){
+  for(const entry of animate){
+   const hp=damage[entry.id]??100;
+   if(hp===entry.hp)continue;
+   entry.hp=hp;
+   entry.machine.visible=hp>0;
+   tintStructure(entry.machine,hp||100);
+   if(!hp)entry.pile??=breakdown(root,entry.machine,material,entry.crane);
+   if(entry.pile)entry.pile.visible=!hp;
+  }
+ },dispose(){
   root.removeFromParent();root.traverse(o=>o.geometry?.dispose());material.dispose();
  }};
 }

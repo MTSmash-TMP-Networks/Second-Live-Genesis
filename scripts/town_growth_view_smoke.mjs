@@ -6,6 +6,8 @@ import {chromium} from 'playwright-core';
 
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
+ import {PoliceStationView} from './web/engine/police_station.js';
+ import {FireStationView} from './web/engine/fire_station.js';
  import {TownGrowthView} from './web/engine/town_growth.js';
  import {VillageView,setRuinVisible} from './web/engine/village.js';
  import {FreeWorldView} from './web/engine/free_world.js';
@@ -54,6 +56,21 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
      check(p.getX(i)>=0&&p.getX(i)<=5,'front garden footprint');
     }
    }
+  }
+  if(phase==='frame'){
+   const old=current.geometry,other=view.lots.get('b').geometry;
+   const shade=old.attributes.color.array[1],otherShade=other.attributes.color.array[1];
+   view.setDamage({'worksite:a':41});
+   check(old.attributes.color.array[1]<shade&&other.attributes.color.array[1]===otherShade,'individual frame damage');
+   view.setDamage({'worksite:a':0});
+   const rubble=current.geometry;
+   rubble.computeBoundingBox();
+   check(old!==rubble&&rubble.boundingBox.max.y<.5,'low rubble only on collapsed lot');
+   view.sync([lot,{...right,phase}]);view.setDamage({'worksite:a':0});
+   check(current.geometry===rubble&&view.lots.get('b').geometry===other,'repeated health snapshot reuses geometry');
+   renderer.render(scene,camera);
+   view.setDamage({});
+   check(current.geometry!==rubble&&current.geometry.attributes.color.array[1]===shade,'frame rebuilt');
   }
   if(phase==='done'||phase==='garden'){
    camera.position.set(7.7,3.18,3.65);camera.lookAt(2.6,.33,-.55);
@@ -136,6 +153,35 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   scene,buildingRuins:new Map(),ruinTime:-Infinity,
   traffic:{service:new VehicleServiceView(scene),medical:new VehicleServiceView(scene,true)}
  });
+ window.damageFacilities=()=>{
+  const site={origin:[0,0,0],entrance:[5,.06,0],parts:[
+   ['apron',0,0,5.6,20,.06,21.2],['roof',0,3.55,0,18.5,.4,10.5],
+   ['glass',4.4,.06,4.9,6.4,2.74,.1]]};
+  for(const [key,Station] of [['police',PoliceStationView],['firehouse',FireStationView]]){
+   const station=new Station(scene);
+   station.set(site);
+   const {exterior,apronCount}=station.model,colors=exterior.instanceColor.array,original=colors.slice();
+   station.setDamage({[key]:20});
+   check(colors.some((v,i)=>v!==original[i])&&colors.slice(0,apronCount*3).every((v,i)=>v===original[i]),'apron paint intact');
+   station.setDamage({[key]:0});
+   check(exterior.count===apronCount&&station.root.children.filter(c=>c.visible).length===1,'apron stays when shell collapses');
+   station.setRuined(true);station.setDamage({});
+   check(station.model.collapsed,'fire ruins take over');
+   station.setRuined(false);
+   check(!station.model.collapsed&&colors.every((v,i)=>v===original[i]),'repaired station');
+   station.clear();
+  }
+  const material=new THREE.MeshStandardMaterial(),geometry=new THREE.BoxGeometry();
+  const native=new THREE.Mesh(geometry,material);
+  native.userData.fireSite='cabin';village.constructionRoot.add(native);
+  village.setDamage({cabin:50});
+  check(material.color.r<.8&&native.visible,'damaged site office');
+  village.setDamage({cabin:0});
+  check(!native.visible,'collapsed site office');
+  village.setDamage({});
+  check(native.visible&&material.color.r===1,'restored native material');
+  native.removeFromParent();geometry.dispose();material.dispose();
+ };
  let clock=0;
  window.publicSite=([id,kind,w,h,d],phase)=>{
   city.village=village;
@@ -200,6 +246,7 @@ try{
   if(process.env.GROWTH_PREVIEWS)await page.screenshot({path:resolve(process.env.GROWTH_PREVIEWS,'rebuild-'+phase+'.jpg')});
  }
  await page.evaluate(()=>window.finish());
+ await page.evaluate(()=>window.damageFacilities());
  let maximum=0;
  for(const site of [
   ['hospital','service',16.4,11.5,12],['police','station',10,3.95,18],['firehouse','station',11,5.44,19.6],

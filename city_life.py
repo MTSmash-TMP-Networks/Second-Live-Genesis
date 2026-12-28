@@ -246,7 +246,7 @@ class CityLife:
         for trip in self.visitors.values():
             c=trip['car'];bay=trip['hotel'];phase=trip['phase']
             if phase=='cruise':
-                if (now<trip['check_at'] or not c['npc'] or c['route']!=trip['route'] or c.get('owner') is not None
+                if (not w.world_damage.hotel_open or now<trip['check_at'] or not c['npc'] or c['route']!=trip['route'] or c.get('owner') is not None
                     or c['hp']<=65 or c.get('driverAway') or c.get('driverFlee') or c.get('eventDriver')
                     or c.get('eventStop') or c.get('passPath') or c.get('serviceState') or c.get('trafficStop')
                     or c.get('passenger') is not None or c.get('fireAt') is not None or c.get('towed')):continue
@@ -259,8 +259,10 @@ class CityLife:
                 trip.update(phase='road',progress=0.,blocked_since=None,board_wait=None)
                 continue
             n=trip['actor']
+            if phase=='walk' and not w.world_damage.hotel_open:
+                trip['phase']='return'
             if phase=='inside':
-                if now<trip['until']:continue
+                if w.world_damage.hotel_open and now<trip['until']:continue
                 p=trip['path'][-1]
                 if (w.blocked(p) or near_fire(w,p,None,active_fires(w,now),.5)
                         or not w.seat_space_clear(n,p)):continue

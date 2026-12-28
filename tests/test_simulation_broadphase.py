@@ -322,8 +322,11 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.assertEqual(cached['stateSha256'], fresh['stateSha256'])
         self.assertEqual(cached['walkCorrections'], 0)
         self.assertGreater(cached['vehicleDisplacementMeters'], 1.)
-        self.assertEqual(cached['fixture']['npcs'], 21)  # two station crews and the desk officer
-        self.assertEqual(cached['fixture']['vehicles'], 21)
+        # Hafenblick adds four guests waiting in the village (the other
+        # two start indoors) and one coach for the second bus line.
+        self.assertEqual(cached['fixture']['npcs'], 25)
+        # This fixture loads no optional vehicle pack or parked Titan.
+        self.assertEqual(cached['fixture']['vehicles'], 22)
         self.assertEqual(cached['fixture']['fireEngines'], 2)
         self.assertEqual(cached['fixture']['policeVehicles'], 4)
 

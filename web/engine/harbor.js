@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {snowSurface} from './street_finish.js';
+import {recordPart,harborDamage} from './harbor_damage.js';
 import layout from './harbor_layout.json';
 import {detailRanges,harborDetails} from './harbor_details.js';
 
@@ -9,6 +10,7 @@ const hotel=layout.buildings.find(b=>b.role==='hotel');
 // The front door faces the cross street. The central second-floor
 // window on the opposite side overlooks the waterfront district.
 export const HARBOR_HOTEL=Object.freeze({
+ damageId:'harbor:'+layout.buildings.indexOf(hotel),
  x:hotel.x,doorZ:hotel.z-hotel.d/2,doorWidth:2.30,
  window:Object.freeze({x:hotel.x,z:hotel.z+hotel.d/2,
   y:lobbyHeight+1.5*(hotel.h-lobbyHeight)/floorCount(hotel.h)})
@@ -16,7 +18,7 @@ export const HARBOR_HOTEL=Object.freeze({
 
 // The nine waterfront blocks use the server's footprints. Width and depth
 // include the facade, but clearances for balconies are above pedestrian height.
-export function harborSolids(layout){
+export function harborSolids(layout,damage={}){
  if(!layout)return [];
  const pieces=({parts,x,z},prefix)=>parts.map(([dx,y,dz,w,h,d],j)=>({
   id:j?prefix+':'+j:prefix,kind:'harbor',hp:100,bounds:[[x+dx,y,z+dz],[w,h,d]]}));
@@ -28,7 +30,11 @@ export function harborSolids(layout){
   // Only the observation deck projects over the walkable plaza.
   ...layout.buildings.flatMap(({x,z,style},i)=>style==='tower'?
    [{id:'harbor-deck:'+i,kind:'harbor',hp:100,bounds:[[x-8.75,41,z-8.75],[17.5,14.8,17.5]]}]:[])
- ];
+ ].filter(p=>{
+  const [type,i]=p.id.split(':');
+  p.hp=damage[(type==='harbor-deck'?'harbor':type)+':'+i]??damage[p.id]??100;
+  return p.hp>0;
+ });
 }
 
 const styles={brick:0,sand:1,blue:2,loft:3,porcelain:4};
@@ -300,7 +306,7 @@ function leafTexture(){
 class Block{
  constructor(){
   this.pos=[];this.uv=[];this.uv1=[];this.colors=[];this.indices=[];
-  this.trim=[];this.canopy=[];
+  this.trim=[];this.canopy=[];this.parts=[];
  }
  face(a,b,c,d,tile,tint=0xffffff,shade=1,patch=null){
   const n=this.pos.length/3,ink=new THREE.Color(tint).multiplyScalar(shade);
@@ -572,16 +578,19 @@ export function buildHarbor(layout,snowCover={value:0}){
   batch.pavement(left+4.65,right-4.65,top+4.65,bottom-4.65,buildings,trees);
   if(right===112)batch.promenade(top);
   const pizza=buildings.find(b=>b.role==='pizzeria');
-  for(const a of buildings)if(a!==pizza)batch.building(a);
-  for(const t of trees)if(!t.detailed)batch.tree(t.x,t.z);
+  for(const a of buildings)if(a!==pizza)recordPart(batch,'harbor:'+layout.buildings.indexOf(a),a,()=>batch.building(a));
+  for(const t of trees)if(!t.detailed)recordPart(batch,'harbor-tree:'+layout.trees.indexOf(t),t,()=>batch.tree(t.x,t.z));
   const slots=pizza&&detailRanges(batch,layout,pizza);
   batch.attach(group,materials,cube,plane);
   if(slots&&layout.models?.length)root.userData.details=harborDetails(group,slots,layout.models,snowCover);
   group.name='Kaiblock '+(blocks.length+1);
   root.add(group);
-  blocks.push({group,x:(left+right)/2,z:top+22,radius:right===112?48:38});
+  for(const part of batch.parts)part.group=group;
+  blocks.push({group,parts:batch.parts,x:(left+right)/2,z:top+22,radius:right===112?48:38});
  }
+ const animate=harborDamage(root,blocks,cube,materials.detail);
  root.userData.update=(day=1,player,view)=>{
+  animate();
   materials.skin.emissiveIntensity=.83*(1-day)**2;
   const range=Math.max(view?.fogFar??0,view?.radius??125);
   for(const {group,x,z,radius} of blocks)group.visible=(player.x-x)**2+(player.z-z)**2<(range+radius)**2;
@@ -589,6 +598,7 @@ export function buildHarbor(layout,snowCover={value:0}){
   root.userData.details?.update(day,player);
  };
  root.userData.dispose=()=>{
+  root.userData.clearDamage();
   root.userData.details?.dispose();delete root.userData.details;
   root.removeFromParent();
   for(const {group} of blocks){

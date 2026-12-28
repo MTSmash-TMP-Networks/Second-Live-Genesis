@@ -3,10 +3,13 @@ import {createFrontierWater} from './frontier_water.js';
 import {AircraftShadow} from './aircraft_shadow.js';
 import {AircraftReceivers} from './aircraft_receivers.js';
 
-export function frontierSolids(coast){
+export function frontierSolids(coast,damage={}){
  if(!coast)return [];
  return Object.entries({...coast.sites,bridge:coast.bridge}).flatMap(([kind,site])=>
-  site.parts.map(([name,x,y,z,w,h,d],i)=>({id:kind+':'+name+':'+i,kind,hp:100,bounds:[[x-w/2,y,z-d/2],[w,h,d]]})));
+  site.parts.map(([name,x,y,z,w,h,d],i)=>{
+   const id=kind+':'+name+':'+i;
+   return {id,kind,hp:damage[id]??100,bounds:[[x-w/2,y,z-d/2],[w,h,d]]};
+  }).filter(part=>part.hp>0));
 }
 
 export function aircraftBlocks(rows,x,y,z,h){
@@ -24,6 +27,7 @@ export function aircraftBlocks(rows,x,y,z,h){
 function disposeTree(group){
  group.removeFromParent();
  group.traverse(object=>{
+  if(object.isInstancedMesh)object.dispose();
   object.geometry?.dispose();
   object.material?.map?.dispose();
   object.material?.dispose();
@@ -45,6 +49,10 @@ export class CoastView{
    const shadow=new AircraftShadow(mesh,doc,receivers,this.aircraft.size);
    this.aircraft.set(home.kind,{mesh,root:mesh,row:{...home,condition:'normal',spawnSeq:0,explosionSeq:0},shadow,fxSeed:120+this.aircraft.size});
   }
+ }
+ setDamage(damage={}){
+  this.sites.userData.setDamage(damage);
+  this.water.userData.setDamage?.(damage);
  }
  sync(rows,now){
   for(const row of rows||[]){

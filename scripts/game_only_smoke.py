@@ -543,18 +543,22 @@ class GameOnlyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             world=FreeWorld(Path(tmp))
             lamps=[p for p in world.street_solids() if p['asset']=='street-lamp']
-            self.assertEqual(len(lamps),8)
-            lamp=lamps[0];key=lamp['id']
-            self.assertTrue(world.damage_street_furniture(key,40))
-            self.assertEqual(world.street_damage_snapshot()[key],60)
-            self.assertTrue(world.damage_street_furniture(key,60))
-            self.assertNotIn(key,{p['id'] for p in world.street_solids()})
-            self.assertFalse(world.damage_street_furniture(key,1))
+            # The eight original village lights keep their numeric save IDs.
+            # The new roads and parks have additional namespaced fixtures.
+            original={p['id'] for p in lamps if p['id'].removeprefix('lamp:').isdigit()}
+            self.assertEqual(original,{'lamp:'+str(i) for i in range(8)})
+            keys=['lamp:0',next(p['id'] for p in lamps if p['id'].startswith('lamp:road:'))]
+            for key in keys:
+                self.assertTrue(world.damage_street_furniture(key,40))
+                self.assertEqual(world.street_damage_snapshot()[key],60)
+                self.assertTrue(world.damage_street_furniture(key,60))
+                self.assertNotIn(key,{p['id'] for p in world.street_solids()})
+                self.assertFalse(world.damage_street_furniture(key,1))
             signal=next(p for p in world.street_solids() if p['asset']=='traffic-light')
             world.damage_street_furniture(signal['id'],100)
             self.assertTrue(any(a['state']=='off' and a['hp']==0 for j in world.traffic.flow.snapshot() for a in j['arms']))
             reopened=FreeWorld(Path(tmp))
-            self.assertEqual(reopened.street_damage_snapshot()[key],0)
+            for key in keys:self.assertEqual(reopened.street_damage_snapshot()[key],0)
             self.assertEqual(reopened.street_damage_snapshot()[signal['id']],0)
 
     def test_street_furniture_repair_restores_function_and_defers_occupied_rebuild(self):
@@ -656,7 +660,13 @@ class GameOnlyTest(unittest.TestCase):
             world=FreeWorld(tmp,lambda:now[0])
             world.enter('witness',{'slot':0,'nickname':'Witness','avatar':DEFAULT_AVATAR})
             world.players['witness']['position']=[90.,0.,90.]
-            part=next(p for p in world.street_furniture.values() if p['asset']=='traffic-light')
+            # Exercise the pedestrian planner with the original village
+            # residents. Police posted at the new depot would be only 33 m
+            # away and would turn this into another local repair test.
+            world.village.npcs=[n for n in world.village.npcs if -105<=n['slot']<=-100]
+            self.assertEqual(len(world.village.npcs),6)
+            part=next(p for p in world.street_furniture.values()
+                      if p['asset']=='traffic-light' and p['id'].endswith(':hotel-link'))
             starts={n['slot']:n['position'][:] for n in world.village.npcs}
             world.damage_street_furniture(part['id'],100)
             now[0]+=9.;seen=set();worker=None
@@ -670,7 +680,9 @@ class GameOnlyTest(unittest.TestCase):
                 if part['hp']==100:break
             self.assertEqual(part['hp'],100,'A fixture outside the old62m scan radius stays broken')
             self.assertEqual(seen,{'walking','repair'})
+            self.assertGreater(math.dist(starts[worker['slot']],part['position']),62.)
             self.assertGreater(math.dist(starts[worker['slot']],worker['position']),62.)
+            self.assertLess(math.dist(worker['position'],part['position']),4.)
             self.assertEqual(FreeWorld(tmp,lambda:now[0]).street_furniture[part['id']]['hp'],100)
 
     def test_repair_crew_keeps_roles_and_reassigns_dead_worker(self):

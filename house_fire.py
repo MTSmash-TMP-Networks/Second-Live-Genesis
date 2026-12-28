@@ -255,6 +255,23 @@ def tick(world, now):
                 world.house_actions.pop(p['id'],None)
 
 
+def collapse_structure(world,key,now):
+    """Repeated impacts can bring down a shell before its fire burns out."""
+    if key in world.building_ruins:return
+    fire_sites.collapse(world,key,now)
+    if key in world.house_fires:
+        extinguish(world,key,now,collapsed=True)
+    else:
+        with closing(sqlite3.connect(world.path)) as db,db:
+            db.execute('INSERT OR REPLACE INTO building_ruins VALUES (?,?)',
+                       (key,json.dumps(_context(world.fire_sites[key]))))
+            db.execute('DELETE FROM building_scars WHERE building=?',(key,))
+        world.building_scars.pop(key,None)
+        world.maintenance.damaged(key,now)
+    world.release_invalid_seats(now)
+    _lost_support(world,key,now)
+
+
 def _lost_support(world, key, now):
     # The local player falls with client gravity. Detached NPCs have no
     # gravity integrator, so invalidate obsolete upstairs paths on collapse.

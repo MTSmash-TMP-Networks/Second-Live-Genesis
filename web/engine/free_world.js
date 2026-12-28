@@ -285,8 +285,8 @@ export function freeModelPlacement(p,extent,rotation,blocks,players=[]){
  if(players.some(p=>freeOverlap(min,size,[p[0]-.28,p[1]+.015,p[2]-.28],[.56,1.6,.56])))return null;
  return {pose};
 }
-export function freeExitAt(origin,direction){
- if(direction[2]<=1e-8)return false;
+export function freeExitAt(origin,direction,damage){
+ if(direction[2]<=1e-8||damage?.[HARBOR_HOTEL.damageId]===0)return false;
  const t=(HARBOR_HOTEL.doorZ-.08-origin[2])/direction[2];
  const y=origin[1]+direction[1]*t;
  return t>=0&&t<=3.2&&Math.abs(origin[0]+direction[0]*t-HARBOR_HOTEL.x)<=HARBOR_HOTEL.doorWidth/2&&y>=0&&y<=2.65;
@@ -949,6 +949,28 @@ export class FreeWorldView{
   }
  }
  syncClock(phase,now,weatherTime){if(Number.isFinite(phase)){this.phase=phase;this.phaseTime=now;}this.weather.sync(weatherTime,now);}
+ // The same sparse snapshot drives the window view, entry preparation,
+ // full world and fast shot acknowledgements. Unchanged snapshots must not
+ // traverse every fixture. Only a crossing of zero changes solid geometry.
+ setWorldDamage(damage={}){
+  const before=this.worldDamage;
+  if(before===damage)return false;
+  const keys=Object.keys(damage),previous=before?Object.keys(before):[];
+  if(before&&keys.length===previous.length&&keys.every(id=>damage[id]===before[id]))return false;
+  const changed=keys.some(id=>damage[id]===0&&before?.[id]!==0)||
+   previous.some(id=>before[id]===0&&damage[id]!==0);
+  this.worldDamage=damage;
+  this.village.roads.setDamage(damage);
+  this.village.parks.setDamage(damage);
+  this.village.setDamage(damage);
+  this.constructionWork.setDamage(damage);
+  this.townGrowth.setDamage(damage);
+  this.policeStation.setDamage(damage);
+  this.fireStation.setDamage(damage);
+  this.coast?.setDamage(damage);
+  this.harbor?.userData.setDamage?.(damage);
+  return changed;
+ }
  syncBuildingRuins(rows,time,scars=[],fires=[],rebuild){
   if(!Array.isArray(rows)||!Number.isFinite(time)||time<this.ruinTime)return false;
   const plots=this.buildingRuins,animate=Number.isFinite(this.ruinTime);
@@ -994,11 +1016,7 @@ export class FreeWorldView{
    const model=station?.model;
    if(!model)continue;
    buildingScorch(station.root,this.village.siteScars?.get(id));
-   const collapsed=this.buildingRuins.has(id);
-   if(collapsed===!!model.collapsed)continue;
-   model.collapsed=collapsed;
-   for(const node of station.root.children)node.visible=!collapsed||node===model.exterior;
-   model.exterior.count=collapsed?model.apronCount:model.exterior.instanceMatrix.count;
+   station.setRuined(this.buildingRuins.has(id));
   }
  }
  syncConstructionWork(state=this.constructionWork.state){
@@ -1024,6 +1042,10 @@ export class FreeWorldView{
    this.harbor=doc.harbor?buildHarbor(doc.harbor,this.village.forest.snowCover):null;
    if(this.harbor){this.scene.add(this.harbor);this.aircraftReceivers.watch(this.harbor);}
    this.traffic.aircraftEffects=this.coast?.aircraft||null;
+   if(this.worldDamage){
+    this.coast?.setDamage(this.worldDamage);
+    this.harbor?.userData.setDamage?.(this.worldDamage);
+   }
   }
   this.townStreets.setTerrain(doc);
   this.policeStation?.set(doc.policeStation);
@@ -1770,6 +1792,8 @@ export class FreeWorldView{
   this.village.syncRebuild(null);
   for(const plot of this.buildingRuins.values())plot.dispose();
   this.buildingRuins.clear();this.ruinTime=-Infinity;this.village.siteScars?.clear();
+  this.setWorldDamage({});
+  this.policeStation.setRuined(false);this.fireStation.setRuined(false);
   this.swimWater?.dispose();this.swimWater=null;
   this.volley?.dispose();this.volley=null;
   this.footprints?.clear();this.bloodPools?.clear();this.blastMarks.mesh.visible=false;this.blastVertices=null;this.blastSerial=null;this.groundRows=null;this.localImpact=null;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {tintStructure} from './structure_damage.js';
 import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js';
 import {snowSurface} from './street_finish.js';
 
@@ -437,11 +438,25 @@ function plotMaterial(snow){
  return material;
 }
 
+function plotGeometry(lot,rebuild,collapsed){
+ const {bounds:[[x,,z],[w,,d]]}=lot,b=builder(Math.round(x*713+z*1897));
+ if(collapsed){
+  // Keep debris in the old footprint. The road and other lots survive.
+  const {block,random}=b;
+  block(-w/2,.016,0,w-.06,.04,d-.06,0x64574a);
+  for(let i=0;i<64;i++){
+   const beam=i%6===0;
+   block(-.9-random()*(w-1.8),.07+random()*.085,(random()-.5)*(d-1.8),
+    beam?1.87:.24+random()*.55,.11+random()*.1,beam?.18:.25+random()*.31,
+    beam?0x523d2f:i%3?0x8a7668:0x8a4734,.22*random(),random()*3,.33*random()-.165);
+  }
+ }else plot(b,lot,rebuild);
+ return b.geometry();
+}
+
 function plotMesh(lot,material,rebuild=false){
  const {id,bounds:[[x,y,z],[w,,d]],phase,side}=lot;
- const b=builder(Math.round(x*713+z*1897));
- plot(b,lot,rebuild);
- const mesh=new THREE.Mesh(b.geometry(),material);
+ const mesh=new THREE.Mesh(plotGeometry(lot,rebuild,false),material);
  mesh.name=(rebuild?'Rebuild – ':'Village – ')+id+' / '+phase;
  mesh.position.set(side>0?x+w:x,y,z+d/2);
  mesh.scale.x=side;
@@ -463,6 +478,21 @@ export class TownGrowthView{
   this.lots=new Map();
   this.material=null;this.snow={value:0};
  }
+ setDamage(damage={}){
+  this.damage=damage;
+  for(const [id,mesh] of this.lots){
+   const {worksite,collapsed=false}=mesh.userData;
+   if(!worksite)continue;
+   const hp=damage['worksite:'+id]??100;
+   if(collapsed!==(hp===0)){
+    mesh.geometry.dispose();
+    mesh.geometry=plotGeometry(worksite,false,!hp);
+    mesh.userData.collapsed=!hp;
+    delete mesh.userData.structuralHp;
+   }
+   tintStructure(mesh,hp||100);
+  }
+ }
  sync(townGrowth){
   if(!townGrowth)return;
   for(const [id,mesh] of this.lots){
@@ -480,9 +510,11 @@ export class TownGrowthView{
    if(old){old.removeFromParent();old.geometry.dispose();}
    this.material??=plotMaterial(this.snow);
    const mesh=plotMesh(lot,this.material);
+   if(['foundation','frame','roof'].includes(phase))mesh.userData.worksite=lot;
    mesh.userData.roadCount=roadCount;mesh.userData.logs=logs;
    this.lots.set(id,mesh);this.scene.add(mesh);
   }
+  if(this.damage)this.setDamage(this.damage);
  }
  update(player,now,radius=140,weather){
   if(!player||!this.material)return;
@@ -499,6 +531,6 @@ export class TownGrowthView{
  }
  clear(){
   for(const mesh of this.lots.values()){mesh.removeFromParent();mesh.geometry.dispose();}
-  this.lots.clear();this.material?.dispose();this.material=null;this.snow.value=0;
+  this.damage=undefined;this.lots.clear();this.material?.dispose();this.material=null;this.snow.value=0;
  }
 }

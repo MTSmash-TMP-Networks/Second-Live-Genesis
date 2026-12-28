@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {tintStructure,tintNativeStructure} from './structure_damage.js';
 import {streetReflection} from './street_finish.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {loadVerifiedModel} from './model_texture_loader.js';
@@ -550,6 +551,17 @@ export class VillageView{
   this.buildingRoot.add(entry.ruin.root);
   for(const node of [entry.imported,entry.fallback,entry.doorPivot,entry.mask.cuts])if(node)node.visible=false;
  }
+ setDamage(damage={}){
+  this.siteDamage=damage;
+  if(this.rebuilding){
+   const mesh=this.rebuilding.worksite;
+   tintStructure(mesh,damage[mesh.userData.rebuildKey]);
+  }
+  for(const child of this.constructionRoot.children){
+   const id=child.userData.fireSite;
+   if(id)tintNativeStructure(child,damage[id]);
+  }
+ }
  syncRebuild(site,plots){
   const entry=site&&(this.buildings.get(site.id)??plots?.get(site.id)),previous=this.rebuilding;
   if(previous){
@@ -565,6 +577,8 @@ export class VillageView{
   if(!ruin?.parent||!['clear','foundation','frame','roof'].includes(site.phase))return;
   const mesh=rebuildPlot(site,this.roads.snowCover);
   this.rebuilding=entry;entry.worksite=mesh;
+  mesh.userData.rebuildKey='rebuild:'+site.id;
+  tintStructure(mesh,this.siteDamage?.[mesh.userData.rebuildKey]);
   setRuinVisible(entry,ruin.visible);
   ruin.parent.add(mesh);
  }
@@ -594,6 +608,7 @@ export class VillageView{
    return;
   }
   this.constructionKey=key;this.constructionCabinDoors={};this.constructionFalls=[];
+  for(const child of this.constructionRoot.children)if(child.userData.fireSite)tintNativeStructure(child);
   for(const item of this.constructionOwned)item.dispose?.();
   this.constructionOwned=[];this.constructionRoot.clear();this.constructionSurface=null;
   if(!row)return;
@@ -657,6 +672,7 @@ export class VillageView{
      mesh.name='Original construction fence instances';this.constructionRoot.add(mesh);this.constructionOwned.push(mesh);
     }
    }
+   if(this.siteDamage)this.setDamage(this.siteDamage);
    this.modelStatus.construction='ready';delete this.modelErrors.construction;
   })().catch(error=>{if(this.constructionKey===key){this.modelStatus.construction='error';this.modelErrors.construction=String(error.message||error).slice(0,180);console.warn('Original construction site:',error);}});
  }

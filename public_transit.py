@@ -212,6 +212,11 @@ class HotelGuests:
         if self.world.traffic.cars.get(c['id']) is not c:return
         broken=not c['npc'] or c['hp']<=0 or c.get('driverFlee') or c.get('driverAway') or c.get('fireAt') is not None
         for n in self.riders:
+            if not self.world.world_damage.hotel_open:
+                if n['busState']=='hotel' and not n.get('evacuating'):
+                    n.update(busReady=now,evacuating=True)
+                if n['busState'] in ('entering','arriving'):
+                    n['busState']='leaving'
             if n['busState']=='hotel' and now>=n['busReady']:
                 if not self.appear(n,line.door,'leaving'):n['busReady']=now+.5
             if n['busState']!='riding' or now<self.next_exit:continue
@@ -241,7 +246,7 @@ class HotelGuests:
         elif state=='entering':
             goal=line.door
         else:
-            boarding=(line.car.get('busAtStop') and line.index==stop and now>=n['busReady']
+            boarding=((stop or self.world.world_damage.hotel_open) and line.car.get('busAtStop') and line.index==stop and now>=n['busReady']
                       and now>=self.next_exit and now<line.until-.15
                       and not any(x['busState']=='riding' and (x['busStop']!=stop or x['busSeat']==seat)
                                   for x in self.riders))
@@ -252,7 +257,7 @@ class HotelGuests:
             n['busState']='entering' if state=='arriving' else 'waiting'
         elif state=='entering':
             self.world.village.npcs.remove(n)
-            n.update(busState='hotel',busReady=now+62.+seat*4.)
+            n.update(busState='hotel',busReady=now+62.+seat*4.,evacuating=False)
         elif boarding:
             self.world.village.npcs.remove(n)
             n['busState']='riding'

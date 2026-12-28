@@ -8,13 +8,14 @@ const OLIVE=0x697051,ARMY=0x454d39,KHAKI=0xb9b295;
 // All fixed details of a building set / airframe share one vertex-colour draw.
 // Parts are built in local metres. Only the spinning assemblies get a pivot.
 function batch(){
- const parts=[];
+ const parts=[];let vertices=0;
  function paint(g,c,x=0,y=0,z=0){
   if(g.index)g=g.toNonIndexed();
   g.deleteAttribute('uv');
   const color=new THREE.Color(c),colors=new Float32Array(g.attributes.position.count*3);
   for(let i=0;i<colors.length;i+=3)color.toArray(colors,i);
   g.setAttribute('color',new THREE.BufferAttribute(colors,3));
+  vertices+=g.attributes.position.count;
   parts.push(g.translate(x,y,z));
  }
  function box(x,y,z,w,h,d,c,rx=0,ry=0,rz=0){
@@ -34,7 +35,7 @@ function batch(){
   const m=new THREE.Mesh(geom,mat);m.name=name;m.castShadow=!emissive;m.receiveShadow=!emissive;
   return m;
  }
- return {box,strut,paint,mesh};
+ return {box,strut,paint,mesh,get count(){return vertices;}};
 }
 
 // Elliptical sections [longitudinal z, centre y, half width, half height].
@@ -257,11 +258,91 @@ function placards(root,labels){
   panels.push(g.rotateY(angle).translate(x,y,z));
  });
  const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;map.anisotropy=4;
- root.add(new THREE.Mesh(mergeGeometries(panels),new THREE.MeshBasicMaterial({map,toneMapped:false})));
+ const board=new THREE.Mesh(mergeGeometries(panels),new THREE.MeshBasicMaterial({map,toneMapped:false}));
+ root.add(board);
  for(const p of panels)p.dispose();
+ return board;
 }
-function airport(root,site){
- const b=batch(),lamps=batch(),sock=batch(),signs=[];
+
+// Keep the site's original batches. Each structure owns a contiguous range
+// in the building, label and lamp buffers. Only a collapse changes topology.
+function damageLayer(mesh){
+ const geo=mesh.geometry,color=geo.attributes.color;
+ let paint,indices;
+ return (start,end,hp,previous)=>{
+  if(start===end)return;
+  if(color&&hp>0){
+   paint??=color.array.slice();
+   for(let i=start;i<end;i++){
+    const soot=1-(1-hp/100)*(.66+.31*Math.sin(i*.17)**2);
+    for(let j=0;j<3;j++)color.array[3*i+j]=paint[3*i+j]*soot;
+   }
+   color.needsUpdate=true;
+  }
+  if(hp>0&&previous>0)return;
+  if(!geo.index){
+   const Index=geo.attributes.position.count>=65535?Uint32Array:Uint16Array;
+   geo.setIndex(new THREE.BufferAttribute(Index.from({length:geo.attributes.position.count},(_,i)=>i),1));
+  }
+  const index=geo.index;
+  indices??=index.array.slice();
+  if(hp>0)index.array.set(indices.subarray(start,end),start);
+  else index.array.fill(0,start,end);
+  index.needsUpdate=true;
+ };
+}
+
+function siteDamage(root,kind,parts,ranges,meshes,animated){
+ const layers=meshes.map(damageLayer);
+ const states=parts.map(([name],i)=>({id:kind+':'+name+':'+i,hp:100,detail:animated[name]}));
+ // One bounded instanced draw per affected site, shared by every wreck.
+ // Deterministic rubble also lines up after a reconnect or a repair.
+ const debris=new THREE.InstancedMesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({roughness:.96}),parts.length*20);
+ debris.name=kind+' rubble';debris.visible=false;debris.count=0;debris.receiveShadow=true;debris.castShadow=true;
+ root.add(debris);
+ function scatter(){
+  const transform=new THREE.Object3D(),color=new THREE.Color();
+  debris.count=0;
+  for(const [i,[name,x,,z,w,h,d]] of parts.entries()){
+   if(states[i].hp>0)continue;
+   let seed=(i+1)*7879;
+   const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+   const large=w*d>10,n=large?20:Math.min(18,Math.ceil(4+Math.max(w,d)*.46));
+   const metal=/gate|fence|radar|sign|flag|windsock/.test(name);
+   const scale=large?.94:metal?.32:.53;
+   for(let j=0;j<n;j++){
+    const beam=j%4===0,rise=scale*(beam?.11:.13+rand()*.31);
+    transform.scale.set(scale*(beam?1.6+rand()*1.7:.3+rand()*.87),rise,scale*(beam?.18:.34+rand()*.48));
+    transform.position.set(x+(rand()-.5)*Math.max(1.3,w),.068+rise*.36,z+(rand()-.5)*Math.max(1.3,d));
+    transform.rotation.set(rand()*.54,(w>d?0:HALF)+(rand()-.5)*(beam?1.2:PI),rand()*.2-.1);
+    transform.updateMatrix();
+    debris.setMatrixAt(debris.count,transform.matrix);
+    color.setHex(beam?TRIM:metal?STEEL:0x938776).multiplyScalar(.22+.68*rand());
+    debris.setColorAt(debris.count++,color);
+   }
+  }
+  debris.visible=debris.count>0;
+  if(debris.visible){
+   debris.instanceMatrix.needsUpdate=true;debris.instanceColor.needsUpdate=true;
+   debris.computeBoundingSphere();
+  }
+ }
+ return damage=>{
+  let changed=false;
+  for(let i=0;i<states.length;i++){
+   const s=states[i],hp=damage[s.id]??100;
+   if(hp===s.hp)continue;
+   for(let j=0;j<layers.length;j++)layers[j](ranges[i-1]?.[j]??0,ranges[i][j],hp,s.hp);
+   if(s.detail)s.detail.visible=hp>0;
+   if((hp>0)!==(s.hp>0))changed=true;
+   s.hp=hp;
+  }
+  if(changed)scatter();
+ };
+}
+
+function airport(root,site,updates){
+ const b=batch(),lamps=batch(),sock=batch(),signs=[],ranges=[];
  pavement(root,site,true);
  for(const [name,x,y,z,w,h,d] of site.parts){
   const block=c=>b.box(x,y+h/2,z,w,h,d,c);
@@ -349,6 +430,7 @@ function airport(root,site){
     signs.push(['FLUGPLATZ',x,1.23,z+.12,5,.8,0],['AUSFAHRT',x,1.23,z-.12,5,.8,PI]);
     break;
   }
+  ranges.push([b.count,signs.length*6,lamps.count]);
  }
  for(const s of [-1,1]){
   for(let x=-78;x<57;x+=6)lamps.box(x,.052,-136+6.22*s,.16,.053,.16,0xffebae);
@@ -357,13 +439,14 @@ function airport(root,site){
  }
  for(let j=0;j<10;j++)lamps.box(12+6.74*Math.cos(j*.2*PI),.054,-117+6.74*Math.sin(j*.2*PI),.15,.061,.15,0x4af9be);
  const wind=sock.mesh('Windsack');wind.position.set(28,5.26,-121);
- root.add(b.mesh('Flugplatz'),lamps.mesh('Befeuerung',true),wind);
- placards(root,signs);
+ const building=b.mesh('Flugplatz'),lights=lamps.mesh('Befeuerung',true);
+ root.add(building,lights,wind);
+ updates.push(siteDamage(root,'airport',site.parts,ranges,[building,placards(root,signs),lights],{windsock:wind}));
  return t=>{wind.rotation.y=.57+.31*Math.sin(t*.51);wind.rotation.z=.049*Math.sin(3*t);};
 }
 
-function base(root,site){
- const b=batch(),radar=batch(),signs=[];
+function base(root,site,updates){
+ const b=batch(),radar=batch(),signs=[],ranges=[];
  pavement(root,site,false);
  for(const [name,x,y,z,w,h,d] of site.parts){
   const block=c=>b.box(x,y+h/2,z,w,h,d,c);
@@ -475,16 +558,20 @@ function base(root,site){
     radar.box(0,0,2.08,.38,.38,.32,ARMY);
     break;
   }
+  ranges.push([b.count,signs.length*6]);
  }
  const dish=radar.mesh('Radar');dish.position.set(51,8.64,135);
- root.add(b.mesh('Militärbasis'),dish);placards(root,signs);
+ const building=b.mesh('Militärbasis');
+ root.add(building,dish);
+ updates.push(siteDamage(root,'base',site.parts,ranges,[building,placards(root,signs)],{radar:dish}));
  return t=>{dish.rotation.y=t*.54;};
 }
 
 export function createFrontierSites(sites){
- const root=new THREE.Group(),animations=[];
- if(sites?.airport)animations.push(airport(root,sites.airport));
- if(sites?.base)animations.push(base(root,sites.base));
+ const root=new THREE.Group(),animations=[],updates=[];
+ if(sites?.airport)animations.push(airport(root,sites.airport,updates));
+ if(sites?.base)animations.push(base(root,sites.base,updates));
+ root.userData.setDamage=damage=>{for(const update of updates)update(damage);};
  root.userData.animate=seconds=>{for(const update of animations)update(seconds);};
  return root;
 }

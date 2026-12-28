@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {recordPart,showDetail} from './harbor_damage.js';
+import {tintNativeStructure} from './structure_damage.js';
 import {snowSurface} from './street_finish.js';
 
 // Keep walkable, inexpensive geometry even while the local asset pack loads.
@@ -51,16 +53,11 @@ function restaurant(batch,site){
 // separate set of draw calls for distant objects and the no-pack version.
 export function detailRanges(batch,layout,site){
  const trees=layout.trees.filter(t=>t.detailed),items=layout.furniture||[];
- const add=fn=>{
-  const trim=batch.trim.length,leaves=batch.canopy.length;
-  fn();
-  return [[trim,batch.trim.length],[leaves,batch.canopy.length]];
- };
  return {
-  site,trees,items,
-  pizzeria:add(()=>restaurant(batch,site)),
-  tree:add(()=>{for(const t of trees)batch.tree(t.x,t.z);}),
-  props:add(()=>{for(const item of items)street(batch,item);})
+  site,
+  pizzeria:[recordPart(batch,'harbor:'+layout.buildings.indexOf(site),site,()=>restaurant(batch,site))],
+  tree:trees.map(t=>recordPart(batch,'harbor-tree:'+layout.trees.indexOf(t),t,()=>batch.tree(t.x,t.z))),
+  props:items.map((item,i)=>recordPart(batch,'harbor-street:'+i,item,()=>street(batch,item)))
  };
 }
 
@@ -85,7 +82,22 @@ const versions={pizzeria:'a51cd6e71c61',tree:'9bf432c8aea5',props:'38e4e41077bb'
 export function harborDetails(group,slots,models,snow){
  const loader=new GLTFLoader(),sets=[];
  let stopped=false,loading=null;
- const [trim,leaves]=group.children.slice(1);
+ function refresh(entry){
+  if(entry.kind==='pizzeria'){
+   const hp=slots.pizzeria[0].hp;
+   tintNativeStructure(entry.root,hp);
+   entry.root.visible=!entry.distant&&hp>0;
+  }
+  for(const {mesh,rows,baseline} of entry.batches){
+   for(let i=0;i<rows.length;i++){
+    const hp=rows[i].hp,j=i*16+13;
+    mesh.instanceMatrix.array[j]=hp?baseline[i]:-1000;
+    mesh.setColorAt(i,shade.setScalar(.2+hp*.008));
+   }
+   mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=true;
+  }
+ }
+ const shade=new THREE.Color();
  const controller=new AbortController();
  async function load(kind){
   const res=await fetch('/assets/polyhaven/harbor/'+kind+'.glb?v='+versions[kind],{signal:controller.signal});
@@ -93,7 +105,7 @@ export function harborDetails(group,slots,models,snow){
   const {scene}=await loader.parseAsync(await res.arrayBuffer(),'');
   if(stopped){disposeScene(scene);return;}
   const root=new THREE.Group(),site=slots.site;
-  const entry={kind,root,lights:[],distant:true};
+  const entry={kind,root,lights:[],distant:true,batches:[]};
   root.name='Hafen · '+kind;
   if(kind==='pizzeria'){
    scene.position.set(site.x,.027,site.z);
@@ -112,7 +124,7 @@ export function harborDetails(group,slots,models,snow){
   }else{
    // Models are grounded, with transforms already baked in metres.
    for(const model of scene.children){
-    const rows=kind==='tree'?slots.trees:slots.items.filter(r=>r.kind===model.name);
+    const rows=kind==='tree'?slots.tree:slots.props.filter(r=>r.site.kind===model.name);
     if(!rows.length)continue;
     model.traverse(part=>{
      if(!part.isMesh)return;
@@ -122,7 +134,7 @@ export function harborDetails(group,slots,models,snow){
      // The vendor baked a diagonal layout into the street collection.
      // Unrotate in mesh space before applying non-uniform metre scales.
      const align=new THREE.Matrix4().makeRotationY(model.name==='shelter' ? .2981584 : model.name==='bench' ? -.16 : 0);
-     rows.forEach(({x,z,scale},i)=>{
+     rows.forEach(({site:{x,z,scale}},i)=>{
       p.position.set(x,.019,z);
       if(kind==='tree'){
        p.rotation.y=x*3.4;p.scale.setScalar(.91+.034*i);
@@ -135,13 +147,11 @@ export function harborDetails(group,slots,models,snow){
      if(mesh.material.transparent){mesh.material.depthWrite=false;mesh.material.forceSinglePass=true;}
      else snowSurface(mesh.material,snow,kind==='tree'?'leaf':'ground');
      mesh.computeBoundingSphere();root.add(mesh);
+     entry.batches.push({mesh,rows,baseline:rows.map((_,i)=>mesh.instanceMatrix.array[i*16+13])});
     });
    }
   }
-  entry.ranges=slots[kind].map(([a,b],i)=>{
-   const mesh=i?leaves:trim;
-   return {mesh,start:a*16,values:mesh.instanceMatrix.array.slice(a*16,b*16)};
-  });
+  refresh(entry);
   sets.push(entry);root.visible=false;group.add(root);
  }
  function update(day,p){
@@ -158,24 +168,18 @@ export function harborDetails(group,slots,models,snow){
    const far=dist>(entry.kind==='pizzeria'?110:68)+(entry.distant?0:8);
    if(entry.distant!==far){
     entry.distant=far;entry.root.visible=!far;
-    for(const {mesh,start,values} of entry.ranges){
-     if(!values.length)continue;
-     const a=mesh.instanceMatrix.array;
-     if(far)a.set(values,start);
-     // Keep the normal transform valid for all instances in the draw.
-     else for(let j=start+13;j<start+values.length;j+=16)a[j]=-1000;
-     mesh.instanceMatrix.needsUpdate=true;
-    }
+    showDetail(slots[entry.kind],!far);
+    refresh(entry);
    }
-   if(!far&&entry.inside){
+   if(entry.root.visible&&entry.inside){
     entry.inside.visible=dist<38;
     for(const n of entry.lights){
-     n.material.emissiveIntensity=n===entry.inside ? .16+.34*(1-day) : .24+.78*(1-day);
+     n.material.emissiveIntensity=slots.pizzeria[0].hp*.01*(n===entry.inside ? .16+.34*(1-day) : .24+.78*(1-day));
     }
    }
   }
  }
- return {update,get ready(){return loading;},dispose(){
+ return {update,setDamage(){for(const entry of sets)refresh(entry);},get ready(){return loading;},dispose(){
   stopped=true;controller.abort();for(const {root} of sets)disposeScene(root);sets.length=0;
  }};
 }

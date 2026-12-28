@@ -409,11 +409,11 @@ function stones(group,doc,rand){
 
 function bridge(group,layout){
  if(!layout?.parts?.length)return;
- const pieces=[];
+ const pieces=[],rails=[];
  function box(x,y,z,w,h,d,color){
   pieces.push([new THREE.Matrix4().makeScale(w,h,d).setPosition(x,y,z),new THREE.Color(color)]);
  }
- for(const [,x,y,z,w,h,d] of layout.parts){
+ for(const [name,x,y,z,w,h,d] of layout.parts){
   const side=Math.sign(x);
   box(x+side*.99,y-.025,z,2.77,.16,d,0x9c9b8f);
   box(x+side*2.28,y-.175,z,.19,.36,d,0x5d696f);
@@ -421,6 +421,7 @@ function bridge(group,layout){
   for(const end of [-1,1]){
    box(x+side*2.36,y-.32,z+end*(d/2-2),.53,.73,1.64,0x7d817f);
   }
+  const start=pieces.length;
   box(x,y+.075,z,w+.14,.15,d,0xa9aea8);
   for(const height of [.41,h-.045])box(x,y+height,z,w*.69,.09,d,0x344c50);
   for(let i=0;i<=10;i++){
@@ -428,12 +429,35 @@ function bridge(group,layout){
    box(x,y+h/2,at,w,h,w,0x456367);
    box(x,y+h-.17,at,w+.018,.1,w+.018,0xf7ba4e);
   }
+  rails.push({id:'bridge:'+name+':'+rails.length,hp:100,start,end:pieces.length,side,x,y});
  }
  const inst=new THREE.InstancedMesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({roughness:.68}),pieces.length);
  for(let i=0;i<pieces.length;i++){
   const [m,c]=pieces[i];inst.setMatrixAt(i,m);inst.setColorAt(i,c);
  }
  inst.name='Airfield bridge';inst.castShadow=true;inst.receiveShadow=true;group.add(inst);
+ // Leave the deck and support piers untouched. Bent posts fall to the
+ // outside of the lane on the surviving footway.
+ group.userData.setDamage=damage=>{
+  for(const rail of rails){
+   const hp=damage[rail.id]??100;
+   if(hp===rail.hp)continue;
+   rail.hp=hp;
+   for(let i=rail.start;i<rail.end;i++){
+    const [original,paint]=pieces[i],j=i-rail.start;
+    let m=original;
+    if(hp<=0){
+     const [,,z]=original.elements.slice(12);
+     const x=rail.x+rail.side*(.29+(j%4)*.21);
+     m=new THREE.Matrix4().makeRotationZ(rail.side*(j%2?1.49:1.67)).multiply(original);
+     m.setPosition(x,rail.y+.15,z+Math.sin(j)*.09);
+    }
+    inst.setMatrixAt(i,m);
+    inst.setColorAt(i,paint.clone().multiplyScalar(.25+.75*hp/100));
+   }
+   inst.instanceMatrix.needsUpdate=true;inst.instanceColor.needsUpdate=true;
+  }
+ };
 }
 
 export function createFrontierWater(doc,aircraft=aircraftReceiverUniforms()){
