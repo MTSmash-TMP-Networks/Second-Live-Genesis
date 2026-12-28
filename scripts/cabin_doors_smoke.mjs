@@ -6,7 +6,8 @@ import {join} from 'node:path';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
-import {createImportedVehicle,fitServiceModel,measureFittedDriver,normalizeVehicleTemplate,prepareVehicleBatches,taxiPassengerSeat} from '../web/engine/free_traffic.js';
+import {TrafficView,createImportedVehicle,fitServiceModel,measureFittedDriver,normalizeVehicleTemplate,prepareVehicleBatches,taxiPassengerSeat} from '../web/engine/free_traffic.js';
+import {DEFAULT_CHARACTER,disposeCharacter} from '../web/engine/character.js';
 import {FreeWorldView,cabinPose,showCabinDoor} from '../web/engine/free_world.js';
 import {closeCabinDoor,releaseCabinDoor} from '../web/engine/cabin_doors.js';
 import {createFireEngine} from '../web/engine/fire_engine.js';
@@ -102,6 +103,50 @@ const context={peers};
 FreeWorldView.prototype.syncCabins.call(context,new Map([[car.id,car]]),[boarded],1,{x:1,z:0},120);
 assert.equal(context.remoteCabins.get(14).custodySide,-1);
 assert.ok(!peers.has(14));
+// A busy browser fits seats over multiple frames. An officer must not
+// restart the same fit on every frame or remain in a culled car on exit.
+{
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true});
+ const avatar={...DEFAULT_CHARACTER,model:9};
+ const patrol={...car,kind:'suv',assetModel:'luxury-suv',police:true,patrol:true,
+  color:'#223344',yaw:0,speed:0,avatar,npc:true,driverSlot:null};
+ const partner={...patrol,passengerSlot:-711,passengerAvatar:avatar};
+ const transport={...patrol,...boarded,passengerAvatar:{...DEFAULT_CHARACTER,model:7},escortAvatar:avatar};
+ traffic.sync([transport]);
+ const a=traffic.cars.get(patrol.id);
+ a.model.driver={position:[-.46,.22,.11],scale:.84,cabinRoof:1.55};
+ a.model.coarse=false;traffic.driverLoadAt=Infinity;
+ const clock=globalThis.performance,browser=globalThis.window;
+ let now=1000,elapsed=0;
+ const frame=(x=0)=>traffic.step(.016,{x,z:1},null,false,0,now+=17);
+ try{
+  globalThis.window={};globalThis.performance={now:()=>++elapsed};
+  for(let i=0;i<80;i++)frame();
+  const {driver,escort,passenger}=a;
+  assert.ok(driver.visible&&escort.visible&&passenger.visible,'all three seats fitted');
+  assert.ok(driver.position.x<0&&escort.position.x>0&&passenger.position.z-escort.position.z>.65);
+  assert.equal(traffic.takeDriver(car.id,avatar),null,'partner cannot take the active driver');
+  traffic.sync([transport]);frame();
+  assert.equal(a.escort,escort);
+  frame(400);assert.equal(a.root.parent,null);
+  traffic.sync([patrol]);
+  assert.equal(a.escort,null);assert.equal(a.passenger,null);
+  for(const g of [escort,passenger])assert.ok(!g.parent&&g.userData.disposed);
+  traffic.sync([partner]);
+  for(let i=0;i<50;i++)frame();
+  assert.ok(a.passenger.visible&&a.passenger.position.x>0&&!a.escort);
+  assert.equal(a.driver,driver);
+  traffic.sync([{...patrol,npc:false,avatar:null}]);
+  assert.ok(!driver.visible&&!a.passenger);
+  assert.equal(traffic.takeDriver(car.id,avatar),driver,'actual driver exit');
+  disposeCharacter(driver);
+ }finally{
+  globalThis.performance=clock;
+  if(browser===undefined)delete globalThis.window;else globalThis.window=browser;
+  traffic.clear();
+ }
+ assert.equal(scene.children.length,0);
+}
 // Interrupting a cold first entry must not reattach geometry after exit.
 {
  const previous=globalThis.Worker;

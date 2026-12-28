@@ -1254,7 +1254,7 @@ class Traffic:
                          **({'maintenanceDig':c['maintenanceDig']} if c.get('maintenanceDig') else {}),
                          'eventPassenger':c.get('eventPassenger') if owner is None and c.get('eventTaxi') else None,
                          **({'custodySide':c['custodySide'],'escortAvatar':c.get('patrolPartner')} if c.get('custodySide') else {}),
-                         'passengerSlot':passenger['slot'] if passenger else c['custodySlot'] if c.get('custodyNpc') else -640 if crew else -621 if c.get('maintenancePassenger') else -710-int(c['id'].rsplit('-',1)[1]) if c.get('patrolPartner') else None,
+                         'passengerSlot':passenger['slot'] if passenger else c['custodySlot'] if c.get('custodyNpc') else -640 if crew else -621 if c.get('maintenancePassenger') else c['patrolPartnerSlot'] if c.get('patrolPartner') else None,
                          'passengerAvatar':passenger['avatar'] if passenger else c.get('custodyNpc') or crew or c.get('maintenancePassenger') or c.get('patrolPartner'),
                          'taxiAvailable':self.taxi_available(c),
                          **({'publicBus':True,'busAtStop':bool(c.get('busAtStop')),'busNextStop':c.get('busNextStop')} if c.get('publicBus') else {}),

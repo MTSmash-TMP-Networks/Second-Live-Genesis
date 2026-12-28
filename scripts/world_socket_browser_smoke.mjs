@@ -32,13 +32,13 @@ export async function createHarness(config){
  };
  const freeState={lease:config.lease,life:config.life,vehicle:null,vehicleRole:null,seat:null,revision:-1,blocks:[],scenery:[],peers:[],vehicles:[],lastOK:performance.now(),editing:false};
  const player={x:config.position[0],y:config.position[1],z:config.position[2],yaw:0,pitch:0,vy:0,stance:'walk',eyeHeight:1.65};
- const freeView={syncCabins:noop,syncConstructionWork:noop,syncTownGrowth:(lots,roads)=>roads,traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
+ const freeView={fireAvatar:noop,syncCabins:noop,syncConstructionWork:noop,syncTownGrowth:(lots,roads)=>roads,traffic:{sync:noop,signals:{sync:noop},medical:{sync:noop},service:{sync:noop},syncParking:noop,setPredictionObstacles:noop,setPrediction:noop,setDriveInput:noop},village:{set:noop,roads:{setDamage:noop,setStreetObjects:noop}},setBlocks:noop,setWeatherObstacles:noop,setVegetationObstacles:noop,setTerrain:noop,updateEarth(edits,blasts){if(blasts)this.ground=blasts;},syncImpactMarks:noop,sync:noop,syncClock:noop,syncRemotePlayers:noop};
  const document={hidden:false,hasFocus:()=>true,body:{classList:{toggle:noop}}},canPlay=()=>true,lobbyTransition=false,studioOpen=false,scopeZoom=false,worldPreparation=null;
  const FREE_LAYOUT={pollMilliseconds:250,leaseSeconds:20},freeTextureHeaders=()=>({'X-SecondLive-Token':config.token}),freeObstacles=s=>s.obstacles||[],rebuildFreeObstacles=s=>{s.obstacles=[];};
  let freeHeld=null,freeRequestMs=0,first=true,reloadId=null,reloadLeft=0,equipped=null,footCameraDistance=null,stickId=null;
  let clientSnapshotApplyMs=0,clientSnapshotApplyPeakMs=0,clientSnapshotApplyAt=-Infinity;
  const clearControls=noop,updateAmmo=noop,updateWorldStatus=noop,updateFreeUI=noop,freePhasePeak=noop,loadFreeTexture=noop,loadFreeModel=noop,audio={play:noop,stopEngine:noop},keys=new Set(),touchMove=[0,0];
- const weaponIds=['pistol','launcher'],renderer={shot:(weapon,ray)=>remote.push({weapon,ray})};
+ const weaponSoundVariant=noop,weaponIds=['pistol','launcher'],renderer={shot:(weapon,ray)=>remote.push({weapon,ray})};
  const notice={set textContent(value){notices.push({at:performance.now(),value});}},policeHud={};
  const $=id=>id.startsWith('police-')?(policeHud[id]??={dataset:{},hidden:true,textContent:''}):notice;
  const location={reload(){errors.push({at:performance.now(),message:'Unexpected session reload'});}};
@@ -490,16 +490,17 @@ try{
  for(const s of await observeBoth(true)){
   assert.ok(s.swimming&&s.peers[0].swimming&&s.position[1]<0&&s.peers[0].position[1]<0);
  }
- for(const stage of ['escort','boarding','drive','intake','cell','released']){
+ for(const stage of ['wanted','escort','boarding','drive','intake','cell','released']){
   let observed;
   for(let i=0;i<8;i++){
-   const current=await command('custody_pair',{stage,begin:stage==='escort'&&!i});
+   const current=await command('custody_pair',{stage,begin:stage==='wanted'&&!i});
    observed=current.stage||current.phase;
    if(observed===stage)break;
   }
   assert.equal(observed,stage,'station fixture must reach '+stage);
   const [subject,witness]=await observeBoth(false);
   assert.equal(subject.custody.stage||subject.custody.phase,stage);
+  assert.equal(subject.custody.stars,stage==='wanted'?3:0);
   assert.ok(!witness.custody,'private charge');
   if(stage==='boarding'||stage==='drive'){
    assert.equal(subject.carrier.passengerSlot,pilot.slot);

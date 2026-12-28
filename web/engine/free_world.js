@@ -1307,6 +1307,11 @@ export class FreeWorldView{
    }
    if(p.slot<0){
     npcSeatChange(a,p,now);
+    if(p.activity==='flee'&&a.target?.activity!=='flee'){
+     // Cancel a greeting, work or meal before the next gait sample.
+     a.g.userData.villageActivityWeight=0;a.poseAt=-Infinity;
+     this.npcGait?.invalidate(a.g);
+    }
     if(p.builderRole||p.maintenanceRole){
      const changed=p.activity!==a.target?.activity||p.roadRepair!==a.target?.roadRepair;
      if(changed)a.poseAt=-Infinity;
@@ -1572,6 +1577,11 @@ export class FreeWorldView{
    }
    const seatBlend=a.seatTransfer?npcSeatBlend(a,now):null;
    if(seatBlend!==null)moving=false;
+   if(p.slot<0){
+    // The smoothed walking cadence is deliberately capped. A running
+    // stride instead follows the actual speed supplied by the server.
+    g.userData.villageSprintSpeed=moving&&p.stance==='sprint'?(Math.hypot(p.velocity?.[0],p.velocity?.[2])||4):0;
+   }
    if(prints?.active&&!pushed&&seatBlend===null&&distance<22&&!p.vehicle&&!p.seat&&!p.parachute&&!p.swimming&&!p.jumpTime&&!p.medicalInCar&&p.activity!=='evade')
     prints.walk(a,g.position,g.rotation.y,p.stance);
    const hitAge=a.hitAt===undefined||a.hitAt>now?Infinity:(now-a.hitAt)/1000;
@@ -1621,7 +1631,7 @@ export class FreeWorldView{
     seat:seated,weapon:p.weapon||null,swing,rightPunch:a.swing?.seq%2===1,lookYaw,reaction,doActivity,activity:p.activity,gestureAge}:null;
    // The blend amount changes each frame, never the worker's state key.
    if(seatBlend!==null)seated.blend=seatBlend;
-   const ambient=!work&&!complex&&!p.jumpTime&&p.activity!=='evade'&&distance<35;
+   const ambient=!work&&!complex&&!p.jumpTime&&p.activity!=='evade'&&p.activity!=='flee'&&distance<35;
    const playerStride=p.slot>=0&&moving&&!p.jumpTime&&!seated;
    if(ambient||playerStride){
     const pos=g.position;

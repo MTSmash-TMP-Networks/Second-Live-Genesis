@@ -854,7 +854,9 @@ class MedicalService:
             if world.blocked(q) or any(r.get('hp',100)>0 and not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.8 for r in [*world.players.values(),*world.village.npcs]):
                 continue
             self.restore_patient(npc,q,now,self.entrance_path(wing_path,True))
-            if npc.get('driverCar'):npc['home']=[-60.43,.075,-8.]
+            # A patrol partner returns to the last safe door position, where
+            # their own car can collect them. Only former drivers roam town.
+            if npc.get('driverCar') and not npc.get('patrolUnit'):npc['home']=[-60.43,.075,-8.]
             return True
         return False
 

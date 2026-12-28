@@ -3,14 +3,15 @@ import {gaitClock,applyGaitClock} from './npc_gait_math.js';
 import {avatarPropGrips,resetRoomAvatarPose,updateRoomAvatarProp} from './avatar_room_pose.js';
 import {buildNpcPoseRig,captureNpcPoseRig,applyNpcPoseResult} from './npc_pose_rig.js';
 
-// Inspect the original bind transforms before either mixer action starts.
+// Inspect the original bind transforms before the mixer actions start.
 // A transform-only clip can run on a tiny proxy rig in the worker: the
 // complete skinned mesh, textures, materials and scene stay in WebGL.
-export function buildNpcGaitPlan(model,idle,walk){
+export function buildNpcGaitPlan(model,idle,walk,run=null){
  try{
-  if(!idle?.tracks?.length||!walk?.tracks?.length||idle.blendMode!==THREE.NormalAnimationBlendMode||walk.blendMode!==THREE.NormalAnimationBlendMode)return null;
+  const clips=run?[idle,walk,run]:[idle,walk];
+  if(clips.some(c=>!c?.tracks?.length||c.blendMode!==THREE.NormalAnimationBlendMode))return null;
   const channels=[],byName=new Map();
-  for(const clip of [idle,walk])for(const track of clip.tracks){
+  for(const clip of clips)for(const track of clip.tracks){
    const parsed=THREE.PropertyBinding.parseTrackName(track.name),property=parsed.propertyName;
    if(parsed.objectName!==undefined||parsed.propertyIndex!==undefined||!['position','quaternion','scale'].includes(property))return null;
    if(![THREE.InterpolateLinear,THREE.InterpolateDiscrete,THREE.InterpolateSmooth].includes(track.getInterpolation())||track.createInterpolant?.isInterpolantFactoryMethodGLTFCubicSpline)return null;
@@ -18,7 +19,7 @@ export function buildNpcGaitPlan(model,idle,walk){
    if(!node?.[property]?.toArray||track.getValueSize()!==size)return null;
    if(!byName.has(track.name)){byName.set(track.name,channels.length);channels.push({node,property,size,base:node[property].toArray()});}
   }
-  return {channels,byName,clips:[idle,walk]};
+  return {channels,byName,clips};
  }catch{return null;}
 }
 export function serializeNpcGaitPlan(plan,rig=null){
@@ -86,7 +87,8 @@ export class NpcGaitClient{
   // State edges (hit, weapon change, seat, fall, activity) show their exact
   // synchronous first pose immediately. Old worker replies cannot undo it.
   const source=overlay?.weapon?models?.[overlay.weapon]:null;
-  const stateKey=overlay?overlay.key+'|'+(source?.uuid||''):'gait';
+  const sprintSpeed=moving?root.userData.villageSprintSpeed||0:0;
+  const stateKey=(overlay?overlay.key+'|'+(source?.uuid||''):'gait')+(sprintSpeed?'|run':'');
   if(e.stateKey!==stateKey){
    this.invalidate(root);e.stateKey=stateKey;e.applied=r.time;return false;
   }
@@ -124,7 +126,7 @@ export class NpcGaitClient{
     poseJob=captureNpcPoseRig(root,rig,{...params,dt:e.elapsed,moving:!!moving,grips,fit});
    }
    e.pending=true;
-   this.queue.push({entry:e,epoch:e.epoch,key,state:gaitClock(r),dt:e.elapsed,moving:!!moving,playback:root.userData.villagePlayback||1,poseJob});
+   this.queue.push({entry:e,epoch:e.epoch,key,state:gaitClock(r),dt:e.elapsed,moving:!!moving,playback:root.userData.villagePlayback||1,sprintSpeed,poseJob});
    e.elapsed=0;
   }
   if(root.userData.nameTag)root.userData.nameTag.position.y=r.height+.17;
@@ -134,7 +136,7 @@ export class NpcGaitClient{
   if(!this.worker||this.pending||!this.queue.length)return;
   const jobs=this.queue;this.queue=[];const id=++this.sequence;this.pending={id,jobs,at:now};
   try{
-   const payload=jobs.map(({key,state,dt,moving,playback,poseJob},index)=>({index,key,state,dt,moving,playback,poseJob}));
+   const payload=jobs.map(({key,state,dt,moving,playback,sprintSpeed,poseJob},index)=>({index,key,state,dt,moving,playback,sprintSpeed,poseJob}));
    this.worker.postMessage({type:'sample',id,jobs:payload},payload.filter(j=>j.poseJob).map(j=>j.poseJob.transforms.buffer));
   }
   catch(e){this.fail(e?.message||e);}

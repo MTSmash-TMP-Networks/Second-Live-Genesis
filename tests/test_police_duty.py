@@ -69,6 +69,134 @@ class PoliceDutyTests(unittest.TestCase):
         self.assertEqual(n['driverCar'],self.c['id'])
         return n
 
+    def test_two_patrols_cannot_replenish_officers_while_patients_wait(self):
+        v=self.w.village
+        initial={n['slot'] for n in v.npcs}
+        pairs=list(zip(self.w.players.values(),self.law.patrols))
+        self.assertEqual(len(pairs),2)
+        for actor,car in pairs:
+            route=self.w.traffic.routes[car['route']]
+            x,z,_=route.sample(car['d']+6.)
+            actor['position']=[x,0.,z]
+            self.law.report(actor,'Körperverletzung',self.now)
+        self.advance(1)
+        crew=set()
+        for actor,car in pairs:
+            case=self.law.cases[id(actor)]
+            self.assertIs(case.patrol,car)
+            self.assertIsNotNone(case.officer)
+            crew.add(case.officer['slot'])
+        self.assertEqual(len(crew),2)
+        self.assertTrue(crew.isdisjoint(initial))
+        # A new report outlasts the one-second exit delay. The original
+        # bug allocated a new fallback slot on each pass through this loop.
+        for _ in range(6):
+            for key,actor in self.w.players.items():
+                case=self.law.cases.get(id(actor))
+                if case and case.officer:
+                    self.assertTrue(v.damage_npc(case.officer,key,100,self.now))
+                self.law.report(actor,'Körperverletzung',self.now)
+            self.advance(24)
+        self.assertCountEqual([n['slot'] for n in v.npcs],initial|crew)
+        self.assertCountEqual([n['slot'] for n in v.corpses(self.now) if n['staffRole']=='police'],crew)
+        self.assertFalse(any(n.get('patrolOfficer') for n in v.npcs))
+        self.assertFalse(any(c.get('patrolPartner') for c in self.law.patrols))
+        self.assertTrue(all(n.get('medicalState') for n in v.npcs if n['slot'] in crew))
+
+    def test_aborted_dispatches_preserve_injuries_and_identity(self):
+        v=self.w.village
+        original=None
+        for i in range(5):
+            key=('driver','witness')[i%2]
+            actor=self.w.players[key]
+            actor['position']=self.position(6.+i)
+            self.law.report(actor,'Körperverletzung',self.now)
+            self.advance(1)
+            case=self.law.cases[id(actor)]
+            self.assertIs(case.patrol,self.c)
+            n=case.officer
+            self.assertIsNotNone(n)
+            if original is None:
+                original=n
+                identity=(n['slot'],n['life'])
+            self.assertIs(n,original)
+            self.assertEqual((n['slot'],n['life']),identity)
+            self.assertEqual(n['hp'],100-i*12)
+            self.assertEqual(sum(r['slot']==n['slot'] for r in v.snapshot()),1)
+            self.assertFalse(v.damage_npc(n,key,12,self.now))
+            if i==0:
+                # Abort the first arrest during boarding, the rest on foot.
+                # Only one representation of the officer may be visible.
+                for _ in range(260):
+                    self.advance(1)
+                    if self.c.get('custodySide'):break
+                self.assertEqual(actor.get('vehicle'),self.c['id'])
+                self.assertIs(case.transport.seat_officer,n)
+                self.assertNotIn(n['slot'],{r['slot'] for r in v.snapshot()})
+            self.law.forget(actor,self.now)
+            self.advance(12)
+            self.assertNotIn(self.c['id'],self.law.returning)
+            self.assertFalse(self.c.get('patrolTarget'))
+            self.assertFalse(self.c.get('custodySide') or self.c.get('passenger'))
+            self.assertNotIn(n['slot'],{r['slot'] for r in v.snapshot()})
+
+    def test_short_traffic_pauses_keep_the_same_officer_in_the_passenger_seat(self):
+        def passenger_slot():
+            cars=self.w.traffic.snapshot(self.w.players,self.now)
+            return next(c['passengerSlot'] for c in cars if c['id']==self.c['id'])
+        car=self.drive(8.)
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        case=self.law.cases[id(self.actor)]
+        for i in range(6):
+            car['speed']=3.
+            self.advance(1)
+            if not i:
+                slot=passenger_slot()
+                self.assertIsNotNone(slot)
+            car['speed']=0.
+            self.advance(8)
+            self.assertIsNone(case.officer)
+            self.assertEqual(passenger_slot(),slot)
+            self.assertNotIn(slot,{n['slot'] for n in self.w.village.snapshot()})
+        self.advance(16)
+        self.assertIsNone(passenger_slot())
+        self.assertEqual(case.officer['slot'],slot)
+        self.assertEqual(sum(n['slot']==slot for n in self.w.village.snapshot()),1)
+        # The driver pulls away before contact and stops again nearby.
+        original=case.officer
+        car['speed']=3.
+        car['position']=self.actor['position']=self.position(12.)
+        self.advance(30)
+        self.assertIsNone(case.officer)
+        self.assertEqual(passenger_slot(),slot)
+        car['speed']=0.
+        self.advance(19)
+        self.assertIs(case.officer,original)
+        self.assertIsNone(passenger_slot())
+        self.assertEqual(sum(n['slot']==slot for n in self.w.village.snapshot()),1)
+
+    def test_officer_becomes_available_only_after_finishing_medical_return(self):
+        n=self.recall_injured_officer()
+        self.law.patrols[1]['owner']='witness'
+        self.actor['position']=self.position(7.)
+        slot,life=n['slot'],n['life']
+        self.w.medical.restore_patient(n,n['home'][:],self.now)
+        self.assertEqual(n['medicalState'],'returning')
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.advance(24)
+        self.assertFalse(any(r.get('patrolOfficer') for r in self.w.village.npcs))
+        self.assertFalse(self.c.get('patrolPartner'))
+        self.law.forget(self.actor,self.now)
+        n['medicalPath']=[n['home'][:]]
+        self.advance(2,True)
+        self.assertFalse(n.get('medicalState'))
+        self.c['speed']=0.
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.advance(1)
+        self.assertIs(self.law.cases[id(self.actor)].officer,n)
+        self.assertEqual((n['slot'],n['life'],n['hp']),(slot,life+1,100))
+        self.assertEqual(sum(r['slot']==slot for r in self.w.village.snapshot()),1)
+
     def test_treated_officer_keeps_player_and_npc_traffic_running(self):
         w=self.w
         car=w.traffic.cars['police-station-1']
@@ -100,7 +228,7 @@ class PoliceDutyTests(unittest.TestCase):
         self.advance(1)
         case=self.law.cases[id(a)]
         self.assertIs(case.patrol,self.c)
-        self.assertIsNotNone(case.officer)
+        self.assertIs(case.officer,n)
         self.assertIn(n,self.w.village.npcs)
         slots=[r['slot'] for r in self.w.village.snapshot()]
         self.assertEqual(len(slots),len(set(slots)))
@@ -276,3 +404,85 @@ class PoliceDutyTests(unittest.TestCase):
         self.assertFalse(self.law.cases)
         self.assertTrue(self.c['blueLight'])
         self.assertFalse(self.law.patrols[1]['siren'])
+
+    def test_wanted_levels_are_private_and_group_simultaneous_reports(self):
+        a=self.actor
+        def state():return self.law.public(a,self.now)
+        self.drive()
+        self.advance(24)
+        self.assertEqual(self.request('observe')['policeCase']['stars'],1)
+        for reason,expected in [('Gefährlicher Unfall',2),('Körperverletzung',3),
+                                ('Tötungsdelikt',4),('Körperverletzung',4)]:
+            self.law.report(a,reason,self.now)
+            self.assertEqual(state()['stars'],expected)
+        self.assertEqual(state()['reason'],'Tötungsdelikt')
+        self.assertNotIn('speed',state())
+        self.now+=4.
+        for _ in range(10):self.law.report(a,'Körperverletzung',self.now)
+        self.assertEqual(state()['stars'],5)
+        self.assertIsNone(self.law.public(self.w.players['witness'],self.now))
+        a['life']+=1
+        self.assertIsNone(state())
+        self.law.report(a,'Gefährlicher Unfall',self.now)
+        self.assertEqual(state()['stars'],2)
+
+    def test_search_uses_last_sighting_and_loses_one_star_at_a_time(self):
+        a=self.actor
+        car=self.drive(25.)
+        self.law.report(a,'Körperverletzung',self.now)
+        self.advance(3)
+        case=self.law.cases[id(a)]
+        patrol=case.patrol
+        last=car['position'][:]
+        def state():return self.law.public(a,self.now)
+        def move(p):
+            car['position']=p
+            a['position']=p[:]
+        # No movement of the car here. Drive the real tracking logic while
+        # crossing the patrol's visibility limit, then reacquire the suspect.
+        move([last[0]+100,0.,last[2]])
+        self.advance(60)
+        self.assertTrue(state()['searching'])
+        self.assertEqual(patrol['patrolTarget'],last)
+        self.assertFalse(patrol['siren'])
+        self.assertEqual(state()['stars'],3)
+        self.assertIn(state()['remaining'],(44,45))
+        self.now+=15.
+        self.advance(1)
+        self.assertEqual(state()['stars'],2)
+        move(last)
+        self.advance(15)
+        self.assertFalse(state().get('searching'))
+        self.assertTrue(patrol['siren'])
+        self.assertEqual(state()['stars'],2)
+        # Staying in sight keeps the chase alive beyond the previous deadline.
+        self.now+=29.
+        self.advance(1)
+        self.assertEqual(state()['phase'],'wanted')
+        move([last[0]+100,0.,last[2]])
+        self.now+=18.
+        self.advance(1)
+        self.assertEqual(state()['stars'],1)
+        self.now+=15.
+        self.advance(1)
+        self.assertEqual(state()['phase'],'released')
+        self.assertTrue(state()['escaped'])
+        self.assertEqual(state()['stars'],0)
+        self.assertNotIn('patrolTarget',patrol)
+        self.assertFalse(patrol['siren'] or patrol['blueLight'])
+        self.advance(62)
+        self.assertIsNone(state())
+
+    def test_wanted_without_available_patrol_expires(self):
+        for p in self.law.patrols:p['owner']='witness'
+        self.law.report(self.actor,'Gefährlicher Unfall',self.now)
+        self.advance(46)
+        state=self.request('observe')['policeCase']
+        self.assertTrue(state['searching'])
+        self.assertEqual(state['stars'],2)
+        self.assertLessEqual(state['remaining'],30)
+        self.now+=31.
+        self.advance(1)
+        self.assertEqual(self.phase(),'released')
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.assertEqual(self.law.public(self.actor,self.now)['stars'],3)
