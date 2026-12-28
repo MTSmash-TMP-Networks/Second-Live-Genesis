@@ -3062,6 +3062,8 @@ export function publicShuttleModel(row){
  batchVehicleMeshes(proxy);batchVehicleMeshes(root);
  const driver={position:[-.52,.61,-.82],hip:[-.52,1.1,-.82],eye:[-.52,1.78,-.97],scale:1,roof:2.16,cabinRoof:2.16,wheel:[-.52,1.38,-1.19],wheelRadius:.18,
   busPassenger:{position:[.52,.61,.12],hip:[.52,1.1,.12],eye:[.52,1.78,-.04],scale:1,cabinRoof:2.16,passenger:true}};
+ driver.rearBusSeats=[-.52,.52].map(x=>({...driver.busPassenger,
+  position:[x,.61,.99],hip:[x,1.1,.99],eye:[x,1.78,.83]}));
  const model={root,wheels,wheelRadius:.42,driver,publicShuttle:true,nativeLights:{head:new Set([head]),rear:new Set([rear]),blink:new Set([blink])},
   foldDoor(open,dt){
    const angle=THREE.MathUtils.damp(near.rotation.y,open?1.47:0,9,dt);
@@ -3209,6 +3211,14 @@ export class TrafficView{
     if(a.passenger)disposeCharacter(a.passenger);
     a.passenger=null;a.passengerKey=passengerKey;a.passengerPoseKey=null;a.visualAt=null;
    }
+   if(a.busRiders||r.busPassengers?.length){
+    // Retire each passenger individually when the server puts the same
+    // person back on the pavement, including when this bus is culled.
+    const previous=a.busRiders||[];
+    a.busRiders=(r.busPassengers||[]).map(row=>previous.find(p=>p.row.slot===row.slot)||{row});
+    for(const p of previous)if(p.root&&!a.busRiders.includes(p))disposeCharacter(p.root);
+    if(a.busRiders.length!==previous.length)a.visualAt=null;
+   }
    const escortKey=r.custodySide&&r.escortAvatar?JSON.stringify(r.escortAvatar):'';
    if(escortKey!==a.escortKey){
     if(a.escort)disposeCharacter(a.escort);
@@ -3283,7 +3293,7 @@ export class TrafficView{
   root.rotation.set(0,0,0);root.visible=true;root.userData.villageNpc=true;
   return root;
  }
- remove(a){removeVehicleContactShadow(a.contactShadow);if(a.waterRipple){a.waterRipple.removeFromParent();a.waterRipple.geometry.dispose();a.waterRipple.material.dispose();}if(a.driver)disposeCharacter(a.driver);if(a.escort)disposeCharacter(a.escort);if(a.passenger)disposeCharacter(a.passenger);releaseModel(a.model);a.root.removeFromParent();if(a.lights){a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}}
+ remove(a){if(a.busRiders)for(const p of a.busRiders)if(p.root)disposeCharacter(p.root);removeVehicleContactShadow(a.contactShadow);if(a.waterRipple){a.waterRipple.removeFromParent();a.waterRipple.geometry.dispose();a.waterRipple.material.dispose();}if(a.driver)disposeCharacter(a.driver);if(a.escort)disposeCharacter(a.escort);if(a.passenger)disposeCharacter(a.passenger);releaseModel(a.model);a.root.removeFromParent();if(a.lights){a.lights.head.dispose();a.lights.rear.dispose();for(const m of a.lights.blink)m.dispose();}}
  planDetails(player,own,now,scoped=false){
   const profile=this.performance;
   if(!this.streaming||!profile)return;
@@ -3409,7 +3419,7 @@ export class TrafficView{
   // Prioritize the occupied vehicle, then the nearest upcoming real model.
   const ordered=this.streaming?this.orderedCars(player,own):this.cars.values();
   const loading=g=>g?.userData.realisticStatus==='loading';
-  let driverBusy=this.streaming&&([...this.cars.values()].some(a=>loading(a.driver)||loading(a.passenger)||loading(a.escort))||
+  let driverBusy=this.streaming&&([...this.cars.values()].some(a=>loading(a.driver)||loading(a.passenger)||loading(a.escort)||a.busRiders?.some(p=>loading(p.root)))||
    [...this.departed.values()].some(e=>loading(e.root)));
   const promoteDriver=root=>{
    if(!this.streaming||driverBusy||typeof window==='undefined'||now-this.driverLoadAt<1800)return;
@@ -3486,6 +3496,7 @@ export class TrafficView{
      disposeCharacter(a.driver);a.driver=null;a.signature='';a.driverPoseKey=null;
     }else if(a.driver)a.driver.visible=false;
     if(a.passenger)a.passenger.visible=false;
+    if(a.busRiders)for(const p of a.busRiders)if(p.root)p.root.visible=false;
     if(a.escort)a.escort.visible=false;
     this.brakeTrails?.forget(r.id);a.visualAt=-Infinity;
     continue;
@@ -3596,6 +3607,24 @@ export class TrafficView{
      if(applyVehicleDriverPose(a.driver,seat,Math.round(steer*7)/7,!!r.driverDefeated,true)){
       a.driverPoseKey=key;a.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
      }else a.driver.visible=false;
+    }
+   }
+   if(a.busRiders)for(const rider of a.busRiders){
+    const seat=a.model.driver?.rearBusSeats?.[rider.row.seat];
+    if(!driverVisible||!seat){
+     if(rider.root)rider.root.visible=false;
+     continue;
+    }
+    if(!rider.root){
+     rider.root=createCharacter(rider.row.avatar,{lowDetail:true,legacyOnly:this.streaming,villageNpc:true});
+     a.root.add(rider.root);
+    }
+    const g=rider.root;
+    promoteDriver(g);
+    const key=a.model.root.uuid+':'+g.userData.realisticStatus;
+    g.visible=rider.pose===key||applyVehicleDriverPose(g,seat,0,false,true);
+    if(g.visible&&rider.pose!==key){
+     rider.pose=key;g.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }
    }
    // The arresting officer rides up front, leaving the rear seat for

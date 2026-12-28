@@ -148,6 +148,15 @@ class PublicLife:
         w.village.rows[key]=row
         w.village.park_parts.update((p['id'],p) for p in row['colliders'])
 
+    def pedestrian(self,slot,name,model,color,home,place):
+        return dict(slot=slot,nickname=name,
+               avatar={**DEFAULT_AVATAR,'model':model,'beard':0,'topColor':color},
+               position=home[:],home=home[:],yaw=0.,stance='walk',weapon=None,hp=100,life=1,score=0,
+               target=None,velocity=[0.,0.,0.],moving=False,trail=[],route=0,patrol_turn_until=0.,
+               next_action=self.world.village.last_tick,respawn=0.,dead_at=None,shot_seq=0,shot=None,hit_seq=0,hit_zone=None,
+               hit_at=None,injured_legs=[],stagger_until=0.,visit_building=None,visit_elapsed=0.,
+               visit_after=math.inf,visit_index=-1,visit_wait=0.,activity=None,dailyPlace=place)
+
     def visitor(self,row,places,index,home=None,beach_index=None):
         w=self.world;v=w.village
         part,approach=places[0]
@@ -156,13 +165,9 @@ class PublicLife:
         slot=-1400-index
         if w.blocked(approach):return
         home=home or approach[:]
-        n=dict(slot=slot,nickname='Strandgast' if row['kind']=='beach' else 'Parkbesucher',
-               avatar={**DEFAULT_AVATAR,'model':BEACH_VISITORS[beach_index] if beach_index is not None else PARK_VISITORS[index],'beard':0,'topColor':index%8},
-               position=home[:],home=home[:],yaw=0.,stance='walk',weapon=None,hp=100,life=1,score=0,
-               target=None,velocity=[0.,0.,0.],moving=False,trail=[],route=0,patrol_turn_until=0.,
-               next_action=v.last_tick,respawn=0.,dead_at=None,shot_seq=0,shot=None,hit_seq=0,hit_zone=None,
-               hit_at=None,injured_legs=[],stagger_until=0.,visit_building=None,visit_elapsed=0.,
-               visit_after=math.inf,visit_index=-1,visit_wait=0.,activity=None,dailyPlace=row['id'])
+        n=self.pedestrian(slot,'Strandgast' if row['kind']=='beach' else 'Parkbesucher',
+                          BEACH_VISITORS[beach_index] if beach_index is not None else PARK_VISITORS[index],
+                          index%8,home,row['id'])
         if beach_index is not None:n['avatar']['beachOutfit']=beach_index+1
         if any(a['slot']==slot for a in v.npcs):return
         v.npcs.append(n)

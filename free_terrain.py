@@ -237,6 +237,9 @@ def coastal_district(doc,south):
     Earth edits and blast damage use the same persistent sparse overlays.
     """
     district=json.loads((frontier.ENGINE/'harbor_layout.json').read_text('utf8'))
+    # The server advertises only assets actually present in this build.
+    assets=frontier.ENGINE.parent/'assets'/'polyhaven'/'harbor'
+    district['models']=[k for k in ('pizzeria','tree','props') if (assets/(k+'.glb')).is_file()]
     roads,rows,junctions=southern_rows(south)
     coast=dict(doc['frontier'],shore=frontier.COAST['shore'],south=south)
     return Terrain(dict(doc,south=south,frontier=coast,harbor=district,

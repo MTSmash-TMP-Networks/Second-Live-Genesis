@@ -257,6 +257,16 @@ class NativeUpdater:
     def build(self, folder):
         candidate_native = folder / ".sl-native"
         candidate_native.mkdir(mode=0o700)
+        # Only the operator's fixed local export. The packer verifies the
+        # source digest before parsing it in the candidate asset build.
+        name = "city_props_collection_volume_1.glb"
+        art = self.root / "optional-harbor" / name
+        destination = folder / "optional-harbor"
+        if (not art.parent.is_symlink() and not art.is_symlink() and art.is_file()
+                and 0 < art.stat().st_size <= 60*1024*1024
+                and not destination.is_symlink() and destination.is_dir()):
+            with art.open("rb") as source, (destination / name).open("xb") as target:
+                shutil.copyfileobj(source, target)
         # Reuse only the build caches, never live player data or live runtime.
         for name in ("build", "asset-venv"):
             real = self.native / name

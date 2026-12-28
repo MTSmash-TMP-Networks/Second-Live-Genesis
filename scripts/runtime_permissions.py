@@ -8,6 +8,7 @@ MODULES = ('server.py', 'updater_api.py', 'wall_damage.py', 'world_capture.py', 
            'room_models.py', 'free_world.py', 'police_duty.py', 'police_reserve.py', 'police_transport.py', 'construction_work.py', 'town_growth.py', 'residential_parking.py', 'public_parking.py', 'flight.py', 'frontier.py', 'police_station.py', 'fire_station.py', 'fire_service.py', 'house_fire.py', 'fire_sites.py', 'service_fire.py', 'world_weather.py', 'world_impact_store.py', 'free_terrain.py', 'free_traffic.py', 'world_socket.py', 'world_sync.py', 'drive_input.py', 'free_combat.py', 'vehicle_prediction.py',
            'traffic_flow.py', 'vehicle_handling.py', 'vehicle_dynamics.py', 'vehicle-handling.json', 'vehicle_service.py', 'medical_service.py',
            'hospital_damage.py', 'service_damage.py', 'village_maintenance.py', 'village.py', 'village_event.py', 'village_structure.py', 'house_furnishings.py', 'house_routes.py', 'house_routines.py',
+           'gunfire_evasion.py', 'city_life.py', 'park_life.py', 'public_life.py', 'beach_bar.py', 'beach_volley.py', 'beach_match.py', 'public_transit.py',
            'village_assets.py', 'runtime_permissions.py')
 REQUIRED_WEB = ('index.html', 'game.js', 'audio.js', 'updater.js', 'free-world-transport.js', 'free-world-worker.js',
                 'world-sync.js', 'world-socket.js', 'asset-cache.js', 'asset-cache-worker.js',

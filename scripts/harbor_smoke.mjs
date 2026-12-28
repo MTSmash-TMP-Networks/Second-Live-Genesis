@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {build} from 'esbuild';
 import {chromium} from 'playwright-core';
+import {resolve} from 'node:path';
 
 const fixture=JSON.parse(execFileSync(process.env.PYTHON||'python3',['-c',`
 import json
@@ -17,7 +18,7 @@ for(const {id,bounds:[[x,,z],[w,,d]]} of fixture.solids){
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
  import {buildHarbor,harborSolids} from './web/engine/harbor.js';
- window.runHarbor=layout=>{
+ window.runHarbor=async(layout,localProps)=>{
   const check=(ok,message)=>{if(!ok)throw Error(message);};
   const renderer=new THREE.WebGLRenderer({preserveDrawingBuffer:true});
   renderer.setSize(480,270);
@@ -70,6 +71,27 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   check(calls>0&&calls<=27&&triangles<40000,'draw budget');
   city.userData.dispose();
   check(!city.parent&&!renderer.info.memory.geometries&&!renderer.info.memory.textures,'district disposal');
+  const models=['pizzeria','tree',...(localProps?['props']:[])];
+  const close=buildHarbor({...layout,models},snow);
+  scene.add(close);
+  const view=(x,z)=>close.userData.update(.3,{x,z},{radius:125});
+  view(0,0);
+  check(!close.userData.details.ready,'no downloads from village');
+  camera.position.set(23,1.7,248);camera.lookAt(23,1.8,260);
+  view(23,248);
+  await close.userData.details.ready;
+  view(23,248);
+  const groups=models.map(k=>close.getObjectByName('Hafen · '+k));
+  check(groups.every(g=>g?.visible),'all installed models visible');
+  const interior=groups[0].getObjectByName('inside');
+  check(interior.visible&&groups[1].children.every(t=>t.isInstancedMesh&&t.count===5),'interior and shared trees');
+  renderer.render(scene,camera);
+  check(gl.getError()===gl.NO_ERROR&&renderer.info.render.calls<55,'detail budget');
+  view(23,210);check(!interior.visible,'hide the dining room beyond the block');
+  view(23,130);check(groups.every(g=>!g.visible),'restore distant geometry');
+  view(23,248);check(interior.visible&&groups.every(g=>g.visible),'return to harbor');
+  close.userData.dispose();
+  check(!renderer.info.memory.geometries&&!renderer.info.memory.textures,'detail disposal');
   renderer.dispose();
   return {calls,triangles,solids:harborSolids(layout)};
  };
@@ -79,10 +101,21 @@ const browser=await chromium.launch({executablePath:process.env.SECOND_LIVE_BROW
  args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 try{
  const page=await browser.newPage(),errors=[];
+ const props=process.env.HARBOR_PROPS;
+ const requests=[];
+ await page.route('http://localhost/**',route=>{
+  const file=new URL(route.request().url()).pathname.split('/').pop();
+  if(!file)return route.fulfill({contentType:'text/html',body:'<!doctype html>'});
+  assert.ok(['pizzeria.glb','tree.glb','props.glb'].includes(file));
+  requests.push(file);
+  return route.fulfill({path:file==='props.glb'?resolve(props):resolve('optional-harbor',file)});
+ });
+ await page.goto('http://localhost/');
  page.on('pageerror',e=>errors.push(e.message));
  page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
  await page.addScriptTag({content:bundle.outputFiles[0].text});
- const {calls,triangles,solids}=await page.evaluate(layout=>window.runHarbor(layout),fixture.layout);
+ const {calls,triangles,solids}=await page.evaluate(args=>window.runHarbor(...args),[fixture.layout,!!props]);
+ assert.deepEqual(requests,['pizzeria.glb','tree.glb',...(props?['props.glb']:[])]);
  assert.deepEqual(errors,[]);
  assert.deepEqual(solids,fixture.solids);
  console.log('Harbor WebGL2 and collider parity',{calls,triangles,solids:solids.length});

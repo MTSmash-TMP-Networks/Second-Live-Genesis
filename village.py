@@ -755,7 +755,7 @@ class Village:
     def social_step(self,now,players,solid_rows):
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
-        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','patrolOfficer','stationOfficer','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice','publicSwim','publicDrink','volley','gunfire'))
+        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','patrolOfficer','stationOfficer','eventRole','maintenanceRole','busGuest','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice','publicSwim','publicDrink','volley','gunfire'))
                    and (not getattr(self,'life',None) or self.life.can_social(n))
                    and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('fireEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
@@ -1099,7 +1099,11 @@ class Village:
         hours=(world.day.wall()+world.day.offset)*24/self.day_seconds if world is not None and (self.residents or life) else 0.
         city=getattr(world,'city_life',None)
         public=getattr(world,'public_life',None)
-        if city:city.refresh(now,hours)
+        shuttle=getattr(getattr(world,'public_transit',None),'express',None)
+        if shuttle and shuttle.guests:shuttle.guests.tick(now)
+        if city:
+            city.refresh(now,hours)
+            city.visit_tick(now)
         if world is not None:
             # At most two new expensive avoidance plans per fixed NPC step;
             # existing movement, perception and contacts are never skipped.
@@ -1215,7 +1219,10 @@ class Village:
                 crew=self.site_work if npc.get('siteWorker') else self.growth
                 crew.step(npc,now,dt);continue
             if getattr(self,'maintenance',None) and self.maintenance.step(npc,now,dt):continue
+            if npc.get('busGuest') and shuttle and shuttle.guests:
+                shuttle.guests.walk(npc,now,dt);continue
             if npc.get('driverCar'):
+                if city and city.visit_walk(npc,now,dt):continue
                 self.roam_driver(npc,now,dt,players,blocked);continue
             if staff:
                 if npc.get('vehicleEvadeReturn') and world is not None and math.dist(npc['position'],npc['home'])>.065:

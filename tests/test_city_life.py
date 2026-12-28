@@ -96,6 +96,61 @@ class CityLifeTests(unittest.TestCase):
             self.assertEqual(city.snapshot()['commuters'],0)
         self.assertGreaterEqual(sum(math.dist(initial[k],c['position'])>1 for k,c in ordinary.items()),8)
 
+    def test_hotel_loop_drivers_park_visit_and_rejoin_traffic(self):
+        from vehicle_service import parked_in
+        w,clock,_=self.make_world()
+        w.players['observer']['position']=w.hotel_arrival()
+        visits=w.city_life.visitors
+        self.assertEqual(len(visits),2)
+        phases={key:set() for key in visits}
+        drivers={}
+        # Use the real start positions. A driver crossing from the far
+        # side must wait until the bus has pulled away from the stop.
+        for _ in range(3100):
+            before={k:v['car']['position'][:] for k,v in visits.items()}
+            self.tick(w,clock)
+            for key,trip in visits.items():
+                c,n,phase=trip['car'],trip['actor'],trip['phase']
+                phases[key].add(phase)
+                self.assertLess(math.dist(before[key],c['position']),.6)
+                outdoors=[r for r in w.village.npcs if r.get('driverCar')==key]
+                self.assertEqual(len(outdoors),int(phase in ('walk','return')))
+                if phase in ('walk','return','inside'):
+                    self.assertIs(drivers.setdefault(key,n),n)
+                    self.assertEqual(parked_in(c,w.residential_parking)['kind'],'hotel')
+                    self.assertFalse(c['npc'])
+                    if phase=='inside':self.assertLess(math.dist(n['position'],[1.6,0.,254.]),.9)
+                    else:self.assertIs(outdoors[0],n)
+            if all('depart' in phases[k] and v['phase']=='cruise' for k,v in visits.items()):break
+        for key,trip in visits.items():
+            self.assertTrue({'road','arrive','walk','inside','return','depart'}<=phases[key])
+            self.assertEqual(trip['phase'],'cruise')
+            self.assertTrue(trip['car']['npc'])
+            self.assertNotIn('commuterSlot',trip['car'])
+
+    def test_guest_returns_without_reclaiming_a_taken_car(self):
+        w,clock,_=self.make_world()
+        player=w.players['observer']
+        player['position']=[0.,0.,252.]
+        trip=w.city_life.visitors['car-8']
+        c=trip['car']
+        c['d']=trip['hotel']['entry']-18.
+        x,z,a=w.traffic.routes[c['route']].sample(c['d'])
+        c.update(position=[x,.085,z],yaw=a,speed=5.)
+        for _ in range(400):
+            self.tick(w,clock)
+            if trip['phase']=='inside':break
+        self.assertEqual(trip['phase'],'inside')
+        n,c=trip['actor'],trip['car']
+        player['position']=trip['hotel']['board'][:]
+        w.traffic.enter(w,'observer',player,{'id':c['id']},clock[0])
+        w.city_life.visit_tick(trip['until']+.1)
+        self.assertEqual(c['owner'],'observer')
+        self.assertFalse(c['npc'])
+        self.assertEqual(trip['phase'],'cruise')
+        self.assertNotIn('commuterSlot',c)
+        self.assertEqual(sum(r is n for r in w.village.npcs),1)
+
     def test_live_obstacle_and_driver_takeover(self):
         w,clock,_=self.make_world()
         city=w.city_life;trip=city.trips[-100];n=trip['actor'];c=trip['car']

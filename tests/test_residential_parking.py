@@ -25,7 +25,8 @@ class ResidentialParkingTests(unittest.TestCase):
                 w = self.world(native)
                 city = w.city_life
                 rows = residential_bays(w)
-                self.assertEqual(len(rows), 6)
+                self.assertEqual(len([r for r in rows if r['kind']!='hotel']), 6)
+                self.assertEqual(len([r for r in rows if r['kind']=='hotel']), 2)
                 self.assertEqual(w.residential_parking, rows)
                 self.assertEqual(len(city.trips), 2)
                 homes = {r['id'] for r in w.village.rows.values() if r['kind'] == 'house'}

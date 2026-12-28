@@ -16,6 +16,9 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Linie 2** – Der zweite Bus pendelt zwischen dem südlichen Dorfhalt und dem Hotel Hafenblick. Fahrgäste wechseln an beiden Haltestellen. Am Halt kannst du mit **E** mitfahren oder aussteigen. Die erste Linie fährt ihre bisherige Strecke weiter.
+- **Hotelgäste und Pizzeria** – Autofahrer parken vor dem Hotel, gehen zum Eingang und fahren nach ihrem Besuch weiter. Östlich vom Hotel kannst du unter dem PIZZA-Schild bis zur Theke gehen. Hinweise zu den [Hafenmodellen und zur optionalen Straßenausstattung](optional-harbor/README.md).
+
 - **Hafenviertel** – Folge dem blauen Schild nach Süden und biege an der ersten Kreuzung links ab. Die freie Welt ist jetzt 420 × 600 m groß. Zehn neue Straßen führen durch neun Häuserblöcke und über den bewaldeten Höhenzug. Am Meer verläuft eine 132 m lange Promenade. Im Zentrum siehst du den 84 m hohen Aussichtsturm. Alle 23 Gebäude haben feste Außenwände.
 - **Hotel Hafenblick** – Das goldene Bettsymbol auf der Minikarte führt zum Eingang. Schau unter dem Vordach auf die Glastür und drücke **E** oder tippe auf **Hotel**. Vom Hotelflur kommst du in dein Zimmer und wieder auf den Gehweg vor dem Hotel. Das Zimmerfenster im zweiten Obergeschoss zeigt die Straße und den Platz am Aussichtsturm.
 - **Verkehr und Flug** – Zwei bestehende NPC-Fahrer fahren auf der neuen Runde in entgegengesetzte Richtungen. Die maximale Flughöhe steigt auf 120 m. Taxis und das Bauraster bleiben im bisherigen Stadtgebiet. Alte Geländedaten und Spielstände bleiben erhalten.

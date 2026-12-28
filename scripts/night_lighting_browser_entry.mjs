@@ -148,6 +148,20 @@ export async function run(offline=false){
  assert(!entrance.intersectObject(bus.root).length,'Folding door obstructs the entrance');
  bus.foldDoor(false,.6);read();
  assert(entrance.intersectObject(bus.root.getObjectByName('Bus entrance')).length,'Bus leaves stop with open door');
+ const express=new TrafficView(new THREE.Scene(),{streaming:true});
+ const trip={...busRow,id:'bus-2',busLine:2,position:[0,.085,0],yaw:0,speed:0,hp:100,damage:[0,0,0,0],
+  busPassengers:[0,1].map(seat=>({slot:-1430-seat,seat,avatar:{model:3+seat}}))};
+ express.sync([trip]);
+ const shuttle=express.cars.get(trip.id);
+ await shuttle.model.ready;
+ for(let i=0;i<20;i++)express.step(.05,{x:4,y:0,z:0},null,false,0,performance.now()+i*80);
+ const [left,right]=shuttle.busRiders;
+ assert(left.root?.visible&&right.root?.visible&&left.root.position.x<0&&right.root.position.x>0,'Missing seated hotel passengers');
+ assert(left.root.position.z>eye.z+.5,'Hotel passenger occupies the player seat');
+ express.sync([{...trip,busPassengers:trip.busPassengers.slice(1)}]);
+ assert(!left.root.parent&&shuttle.busRiders[0]===right,'Wrong passenger left the bus');
+ express.sync([]);
+ assert(!right.root.parent,'Bus passenger remained after vehicle removal');
  parks.set([]);assert(parkRoot.children.length===0,'Old park still rendered');receivers.dispose();
  renderer.dispose();
  const pane={index:4,face:2,bounds:[[0,1,1],[.1,1,1]]},room={index:2,floor:0,zones:[[.25,0,3,4]],lamp:[1,2.4,2]};

@@ -85,6 +85,19 @@ class CoastalDistrictTests(unittest.TestCase):
         w.blast_fires.append((1, w.clock()-2, center, True))
         self.assertGreater(math.dist(w.hotel_arrival(), center), 2.)
 
+    def test_pizzeria_aisle_and_hotel_bus_shelter_are_walkable(self):
+        w = self.world
+        # Walk from the pavement through the open storefront to the counter.
+        for i in range(50):
+            point = [23.34, 0., 250. + .2*i]
+            self.assertFalse(w.blocked(point), point)
+        for point in ([22.,0.,255.], [25.,0.,255.], [23.34,0.,260.5], [23.34,4.,256.]):
+            self.assertTrue(w.blocked(point), point)
+        for i in range(14):
+            self.assertFalse(w.blocked([-3.8,0.,250. + .2*i]))
+        for x,z in [(-3.8,253.55), (-5.5,252.65), (-2.1,252.65), (16.,251.2)]:
+            self.assertTrue(w.blocked([x,0.,z]), (x,z))
+
     def test_all_new_roads_are_clear_and_graded(self):
         w = self.world
         traffic = w.traffic

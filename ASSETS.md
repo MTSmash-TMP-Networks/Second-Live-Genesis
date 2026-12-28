@@ -1,5 +1,17 @@
 # Asset-Herkunft und Lizenzen
 
+## Hafenviertel
+
+Die folgenden beiden Modelle stehen unter [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Die bearbeiteten Fassungen liegen in [optional-harbor](optional-harbor/).
+
+- [Pizzeria](https://sketchfab.com/3d-models/pizzeria-82bd5312fe3c45f1ae4a6e93fe9dc89c) von [Elbolillo](https://sketchfab.com/Elbolilloduro). Das Gebäude wurde aus dem Straßenzug ausgeschnitten, der Eingang geöffnet und die Texturen in einem Atlas zusammengefasst. Gastraum, Fassade, Lichtflächen und Glas werden getrennt dargestellt.
+- [Low Poly Tree Scene Free](https://sketchfab.com/3d-models/low-poly-tree-scene-free-89daa5e21f0d4f08a59dba0d566e88bd) von [Nicholas-3D](https://sketchfab.com/Nicholas01). Ein Baum wurde herausgelöst, skaliert und mit verkleinerten Texturen und vereinfachten Materialien für die Mehrfachverwendung aufbereitet.
+
+Das optionale lokale Modellpaket [City Props Collection volume 1](https://sketchfab.com/3d-models/city-props-collection-volume-1-32b8b82bb1e9489c993799c91967a916) von [TampaJoey](https://sketchfab.com/TampaJoey)
+steht unter der [Sketchfab Standard License](https://sketchfab.com/licenses).
+Der öffentliche Build enthält eigene Modelle für Haltestelle, Bänke, Lampen, Abfalleimer und Hydrant.
+
 ## Buslinie und Sonnenstrand
 
 Drei bearbeitete Modelle von Mint unter CC0 1.0 liegen im Repository.

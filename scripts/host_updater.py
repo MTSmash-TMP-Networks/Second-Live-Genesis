@@ -397,6 +397,7 @@ finally:
             # Optional premium car and humanoid packs are local input data,
             # not tracked source. Copy only fixed filenames and bounded sizes.
             for name,limit in [('optional-vehicles/Second-Live-Premium-Vehicles.zip',64*1024*1024),
+                               ('optional-harbor/city_props_collection_volume_1.glb',60*1024*1024),
                                ('optional-npcs/manifest.json',64*1024),
                                *((f'optional-npcs/npc-{i:02d}.glb',16*1024*1024) for i in range(1,21))]:
                 art=self.root/name
