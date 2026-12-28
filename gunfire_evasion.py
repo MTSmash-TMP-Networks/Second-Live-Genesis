@@ -134,7 +134,15 @@ def gunfire_step(world, n, now, dt):
         return False
     if dt <= 0 or now < n.get('stagger_until', 0.):
         return False
-    if n.get('seat') and not world.stand_resident(n, now):
+    resident = world.village.residents.get(n['slot'])
+    indoors = resident and resident.state and resident.path and resident.building['hp']
+    departure = resident.path[-2] if indoors and len(resident.path) > 1 else None
+    # Two occupants can share the same approach to a sofa. Wait for the
+    # first to clear it rather than stepping into their collision radius.
+    if indoors and n.get('seat') and any(math.dist(n['seat_return']['position'], r.actor['position']) < .85
+                                         for r in resident.housemates if not r.actor.get('seat') and r.actor['hp'] > 0):
+        return False
+    if n.get('seat') and not world.stand_resident(n, now, departure=departure):
         # Keep the seat until there is an actual clear exit.
         return False
     if not state.get('started'):
@@ -148,6 +156,11 @@ def gunfire_step(world, n, now, dt):
     n['_seatUnsafeUntil'] = max(n.get('_seatUnsafeUntil', 0.), state['until']+4.)
     n['publicRestAfter'] = max(n.get('publicRestAfter', 0.), n['_seatUnsafeUntil'])
     n.update(moving=False, velocity=[0., 0., 0.], activity=None, stance='walk')
-    if now >= state.get('retry', 0.):
+    if indoors:
+        # A straight sprint from a bed can strand the resident behind a
+        # wall. Keep both the escape route and its return leg.
+        n.update(activity='flee', stance='sprint')
+        resident.retreat(n, now, dt)
+    elif now >= state.get('retry', 0.):
         escape_step(world, n, state, now, dt)
     return True

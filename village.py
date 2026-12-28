@@ -1111,7 +1111,8 @@ class Village:
                     if public and n.get('volley'):public.match.interrupt(n,now)
                     if public and n.get('publicDrink'):public.bar.cancel(n,now)
                     resident=self.residents.get(n['slot'])
-                    if resident and resident.state:resident.interrupt(n,now)
+                    if resident and resident.state and not (fleeing and resident.path):
+                        resident.interrupt(n,now)
                     if life:life.pause(n,now)
                     if fleeing:n['activity']='flee'
         # Audit all live pedestrians, even stationary staff, patients and

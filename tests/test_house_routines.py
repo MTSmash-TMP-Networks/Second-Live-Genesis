@@ -57,6 +57,51 @@ class HouseRoutines(unittest.TestCase):
         self.v.npcs=[n]
         return n,self.v.residents[n['slot']]
 
+    def check_home_alarm(self,activity,furniture):
+        self.v.npcs=list(self.v.life.actors.values())  # Include both occupants of shared sofas.
+        residents=self.v.npcs[:]
+        self.advance(30.)
+        for n in residents:
+            self.assertEqual(n['activity'],activity)
+            self.assertEqual(n['seat']['type'],furniture)
+            if activity=='sleeping':self.assertGreater(n['position'][1],2.)
+        self.observer.update(weapon='pistol',shield=0.)
+        self.w.pulse('p',self.observer,dict(weapon='pistol',direction=[0.,1.,0.]),self.now)
+        fled=set()
+        for _ in range(20*60):
+            previous={n['slot']:n['position'][:] for n in residents if not n.get('seat')}
+            self.advance(.05)
+            for n in residents:
+                if n.get('seat'):continue
+                slot=n['slot'];p=n['position']
+                self.assertFalse(self.w.blocked(p),(slot,p))
+                # Seat poses may shift to the saved approach. All other
+                # motion must stay within one step, including on stairs.
+                if slot in previous:
+                    old=previous[slot]
+                    self.assertLessEqual(math.hypot(p[0]-old[0],p[2]-old[2]),.23,(slot,old,p))
+                    self.assertLessEqual(abs(p[1]-old[1]),.301,(slot,old,p))
+                if n['activity']=='flee' and n['moving']:
+                    self.assertEqual(n['stance'],'sprint')
+                    fled.add(slot)
+            if len(fled)==len(residents) and all(n.get('seat') and n['activity']==activity for n in residents):break
+        self.assertEqual(fled,{n['slot'] for n in residents})
+        for n in residents:
+            with self.subTest(activity=activity,slot=n['slot']):
+                self.assertFalse(n.get('gunfire'))
+                self.assertEqual(n['activity'],activity,n['position'])
+                self.assertEqual(n['seat']['type'],furniture)
+                part=self.w.furniture_part(n['seat']['id'])
+                self.assertEqual(part['building'],self.v.residents[n['slot']].building['id'])
+                if activity=='sleeping':self.assertGreater(n['position'][1],2.)
+
+    def test_return_to_sofas_after_gunfire(self):
+        self.check_home_alarm('watchingTV','sofa')
+
+    def test_return_to_upstairs_beds_after_gunfire(self):
+        self.hour=23.25
+        self.check_home_alarm('sleeping','bed')
+
     def test_fire_wakes_resident_and_suspends_visits(self):
         npc, resident = self.first()
         self.hour = 23.
