@@ -20,7 +20,7 @@ print(json.dumps(dict(doc=doc,visual=t.visual_packet(),points=points,
 assert.equal(fixture.status,0,fixture.stderr);
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
- import {FreeWorldView} from './web/engine/free_world.js';
+ import {FreeWorldView,freeExitAt} from './web/engine/free_world.js';
  import {BlastFires,HouseFires} from './web/engine/shotfx.js';
  import {RoomRenderer} from './web/engine/renderer.js';
  import {PredictionSurfaces} from './web/engine/vehicle_prediction.js';
@@ -43,6 +43,9 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   const view=new FreeWorldView({deferModels:true});
   view.setTerrain(doc,visual);
   check(view.harbor?.parent===view.scene,'coastal district not mounted');
+  const hotel=doc.harbor.buildings.find(b=>b.role==='hotel');
+  check(hotel&&freeExitAt([hotel.x,1.65,hotel.z-hotel.d/2-2],[0,0,1]),'walk back through the lobby entrance');
+  check(!freeExitAt([0,1.65,148],[0,0,1]),'no return portal under the road sign');
   const terrain=view.nature.ground.geometry.attributes.position;
   check(terrain.count===151*301&&terrain.getZ(terrain.count-1)===450,'southern row');
   check(pavement.at(48,310)==='asphalt','coastal avenue');
@@ -67,6 +70,9 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
    room.drawWindowWorld(eye,false,performance.now());
    check(room.windowStats.status==='live','Hotel window: '+JSON.stringify(room.windowStats));
    check(room.windowStats.opaque>0&&room.worldWindow.visible,'hotel render target is not visible');
+   const cam=room.windowCamera,facade=hotel.z+hotel.d/2;
+   check(cam.position.z<facade&&cam.position.z+cam.near>facade,'clip the south facade from inside the room');
+   check(view.harbor.visible&&room.windowStats.colors>1,'live district beyond hotel window');
    check(renderer.getContext().getError()===0,'Hotel preview WebGL error');
    room.setWindowWorld(null);room.windowTarget.dispose();room.worldWindow.geometry.dispose();room.worldWindow.material.dispose();
   };
@@ -177,7 +183,7 @@ try{
   ['waterfall',[-124,3,-80],[-148,11,-82]],['bridge',[-14,4,-78],[1,.35,-90]],
   ['estuary',[161,18,-31],[130,1,-65]],['sea',[184,2,25],[269,3,14]],
   ['skyline',[141,66,409],[12,17,311]],['approach',[-16,2,219],[0,20,299]],
-  ['avenue',[48,1.8,304],[48,4,270]],['blast',[48,1.8,304],[48,4,270],true]
+  ['hotel',[1,1.67,245],[1,2.18,254]],['avenue',[48,1.8,304],[48,4,270]],['blast',[48,1.8,304],[48,4,270],true]
  ]){
   await page.evaluate(v=>window.draw(v),args);
   if(process.env.FRONTIER_PREVIEWS)await page.screenshot({path:resolve(process.env.FRONTIER_PREVIEWS,name+'.jpg')});
@@ -185,6 +191,6 @@ try{
  await page.evaluate(()=>window.drawHotelPreview());
  await page.evaluate(()=>window.finish());
  assert.deepEqual(errors,[]);
- console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 13 views / hotel window before and after the atlas / both pilots / cleanup');
+ console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 14 views / hotel window before and after the atlas / both pilots / cleanup');
 }finally{await browser.close();}
 

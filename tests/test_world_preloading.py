@@ -61,7 +61,7 @@ class WorldPreparationHTTPTest(unittest.TestCase):
         before_players = copy.deepcopy(self.world.players)
         body, headers = self.req('/api/free-world/prepare', {}, raw=True)
         prepared = json.loads(body)
-        self.assertEqual(prepared['spawn'], server.FREE_LAYOUT['spawn'])
+        self.assertEqual(prepared['spawn'], [1, 0, 252])
         self.assertEqual(prepared['yaw'], 0.)
         self.assertTrue({'terrain', 'scenery', 'serviceStation', 'hospital', 'blocks', 'vehicles'} <= prepared.keys())
         self.assertTrue({'lease', 'inventory', 'textures', 'email', 'models', 'position'}.isdisjoint(prepared))
@@ -129,6 +129,7 @@ class WorldPreparationHTTPTest(unittest.TestCase):
     def test_deferred_join_separates_lease_from_compressed_full_snapshot(self):
         hall = self._at_free_door()
         path = '/api/free-world'
+        prepared = self.req(path + '/prepare', {'lease': hall['lease']})
         enter = {'action': 'enter', 'lease': hall['lease'], 'entryProtocol': 'deferred-v1'}
         # Acknowledging entry must not construct or freeze a full snapshot.
         with patch.object(self.world, 'snapshot', side_effect=AssertionError('Snapshot during ACK')):
@@ -154,6 +155,7 @@ class WorldPreparationHTTPTest(unittest.TestCase):
         self.assertEqual(headers['Content-Encoding'], 'gzip')
         self.assertEqual(headers['Cache-Control'], 'no-store')
         full = json.loads(gzip.decompress(packed))
+        self.assertEqual(full['position'], prepared['spawn'])
         self.assertTrue({'terrain', 'sceneCollision', 'scenery', 'blocks', 'vehicles', 'position', 'revision'} <= full.keys())
         self.assertNotIn('lease', full)
         self.assertIn('entry_until', row)
@@ -176,6 +178,16 @@ class WorldPreparationHTTPTest(unittest.TestCase):
             row['entry_until'] -= 151
             self.world.prune(self.world.clock())
         self.assertNotIn(self.player, self.world.players)
+
+    def test_obstructed_hotel_keeps_the_hall_lease_for_retry(self):
+        hall = self._at_free_door()
+        entry = {'action': 'enter', 'lease': hall['lease']}
+        prepared = self.req('/api/free-world/prepare', {'lease': hall['lease']})
+        with patch.object(self.world.traffic, 'walk_blocked', return_value=True):
+            self.assert_status(409, '/api/free-world', entry)
+        self.assertNotIn(self.player, self.world.players)
+        self.assertEqual(self.lobby.players[self.player]['lease'], hall['lease'])
+        self.assertEqual(self.req('/api/free-world', entry)['position'], prepared['spawn'])
 
     def test_legacy_join_still_returns_full_snapshot(self):
         hall = self._at_free_door()

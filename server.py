@@ -1191,10 +1191,13 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         with world_transition:
                             profile=accounts.profile(player)
                             if op=='enter':
-                                lobby.take_free(player,data.get('lease'))
                                 with free_world.lock:
+                                    # A preview never reserves space. Recheck under the world
+                                    # lock before consuming the corridor lease.
+                                    arrival=free_world.hotel_arrival()
+                                    lobby.take_free(player,data.get('lease'))
                                     deferred=data.get('entryProtocol')=='deferred-v1'
-                                    entry=free_world.enter(player,profile,deferred_snapshot=deferred)
+                                    entry=free_world.enter(player,profile,deferred_snapshot=deferred,arrival=arrival)
                                     return entry if deferred else free_world.freeze_transport_snapshot(entry)
                             free_world.request(player,data)
                             result=lobby.return_free(player,profile,accounts.directory())
@@ -1278,7 +1281,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     player = self.player()
                     data = self.read_capture_body()
                     with world_preparation(player, data.get('lease')):
-                        return {**free_world.window_snapshot(-1), 'spawn': list(FREE_LAYOUT['spawn']), 'yaw': 0.}
+                        return {**free_world.window_snapshot(-1), 'spawn': free_world.hotel_arrival(), 'yaw': 0.}
                 self.capture_reply(prepare_world);return
             if path=="/api/hotel/preview":
                 self._prepare_started = time.monotonic()

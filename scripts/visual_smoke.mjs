@@ -703,7 +703,13 @@ console.log('Server-indexed collision and rays match unindexed exact geometry');
  assert.equal(freeBounds(stacked).s[1],.5);
  assert.ok(validFreeGrid([0,0,70],[2,2,2]));
  assert.ok(!validFreeGrid([0,0,290],[2,2,2]));
- assert.ok(freeExitAt([0,1.5,148],[0,0,1]));
+ assert.ok(!freeExitAt([0,1.5,148],[0,0,1]),'old road sign is not a portal');
+ for(const x of [0,1,2])assert.ok(freeExitAt([x,1.5,252],[0,0,1]),'both glass doors lead into the lobby');
+ assert.ok(freeExitAt([1,1,253.7],[0,0,1]),'crouched at the door');
+ for(const eye of [[1,1.65,250],[1,1.65,255],[2.5,1.65,252],[1,3,252]]){
+  assert.ok(!freeExitAt(eye,[0,0,1]),'only the reachable entrance rectangle is active');
+ }
+ assert.ok(!freeExitAt([1,1.65,252],[0,0,-1]));
  assert.ok(freeWorldDoorAt([0,1.5,-64],[0,0,-1]));
  assert.ok(!freeWorldDoorAt([0,1.5,-64],[0,0,1]));
  const west=freeRay([-148,1.5,0],[-1,0,0],[]);
@@ -2720,23 +2726,27 @@ import {RoomRenderer} from './renderer.js';
   const needed=hotelWindowCoverage(eye),coverage=hotelWindowCoverage(eye,.45);
   assert.ok(hotelWindowCovers(coverage,needed),'overscan must cover the opening');
   configureHotelWindowCamera(camera,eye,130,coverage);
-  const cx=world.x-(coverage.z+1),cy=world.y+coverage.y-1.74;
+  const cx=world.x+(coverage.z+1),cy=world.y+coverage.y-1.74;
+  assert.ok(new THREE.Vector3(cx,cy,world.z).project(camera).z< -1,'hide the facade');
+  assert.ok(new THREE.Vector3(cx,cy,world.z+1).project(camera).z> -1,'preserve nearby scenery');
   for(const a of [-1,1])for(const b of [-1,1]){
-   const q=new THREE.Vector3(cx+a*coverage.width/2,cy+b*coverage.height/2,world.z).project(camera);
+   const q=new THREE.Vector3(cx-a*coverage.width/2,cy+b*coverage.height/2,world.z).project(camera);
    assert.ok(Math.abs(q.x-a)<1e-6&&Math.abs(q.y-b)<1e-6,'render plane corners must map to exact target corners');
   }
   for(const ay of [.92,2.56])for(const az of [-2.3,.3]){
    const t=(HOTEL_WINDOW_PLANE_X-eye[0])/(HOTEL_WINDOW_APERTURE_X-eye[0]);
    const y=eye[1]+(ay-eye[1])*t,z=eye[2]+(az-eye[2])*t;
    assert.ok(Math.abs(y-coverage.y)<=coverage.height/2&&Math.abs(z-coverage.z)<=coverage.width/2,'every ray through the outer opening must hit the live display');
-   const q=new THREE.Vector3(world.x-(z+1),world.y+y-1.74,world.z).project(camera);
+   const q=new THREE.Vector3(world.x+(z+1),world.y+y-1.74,world.z).project(camera);
    assert.ok(Math.abs(q.x)<1&&Math.abs(q.y)<1,'no HDRI gap at a steep viewing angle');
   }
  }
  const first=hotelWindowCoverage([-4.7,1.6,-1],.45);
  assert.ok(!hotelWindowCovers(first,hotelWindowCoverage([-4.7,1.6,2])),'moving near the window requires a fresh render target');
- configureHotelWindowCamera(camera,[-3,1.65,-1]);const a=new THREE.Vector3(-65,7.5,-20).project(camera).x;
- configureHotelWindowCamera(camera,[-3,1.65,0]);const b=new THREE.Vector3(-65,7.5,-20).project(camera).x;
+ assert.equal(world.x,1);assert.equal(world.z,268);
+ const landmark=new THREE.Vector3(16,world.y,310);
+ configureHotelWindowCamera(camera,[-3,1.65,-1]);const a=landmark.clone().project(camera).x;
+ configureHotelWindowCamera(camera,[-3,1.65,0]);const b=landmark.clone().project(camera).x;
  assert.ok(Math.abs(a-b)>.1,'moving in room must change exterior parallax');
  const r={worldDaylight:1,roomSun:{},roomHemi:{},roomIndoorLight:false,windowDaylight:{fill:{},spill:{}},scene:{}};
  const full=applyRoomDaylight(r,0);assert.equal(full,1);assert.equal(r.roomSun.intensity,2.5);

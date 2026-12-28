@@ -1,5 +1,5 @@
 export {frontierSolids,aircraftBlocks} from './flight.js';
-export {harborSolids} from './harbor.js';
+export {harborSolids,HARBOR_HOTEL} from './harbor.js';
 export { RoomPhysics } from './physics.js';
 import * as THREE from 'three';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';

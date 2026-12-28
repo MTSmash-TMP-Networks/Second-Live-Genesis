@@ -1750,7 +1750,25 @@ class FreeWorld:
             out['blocks']=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()]
         out['snapshotMs']=round((time.perf_counter()-snapshot_start)*1000,2)
         return out
-    def enter(self,player,profile,*,deferred_snapshot=False):
+    def hotel_arrival(self):
+        """Find a free spot on the pavement just outside the north-facing hotel."""
+        hotel=next(b for b in self.terrain.doc['harbor']['buildings'] if b.get('role')=='hotel')
+        front=hotel['z']-hotel['d']/2
+        solids=self.collision_solids()
+        fires=combat.active_fires(self,self.clock())
+        # Prefer the doorway, then alternate sides. Keep the last row back
+        # from the kerb, even if an entire party leaves the lobby together.
+        for setback in (2,3,1,4):
+            z=front-setback
+            for step in range(int(hotel['w']/2)):
+                for dx in ((step,-step) if step else (0,)):
+                    x=hotel['x']+dx
+                    p=[x,self.terrain.height(x,z),z]
+                    if self.airfield.blocks(p,1.6) or combat.near_fire(self,p,None,fires,.5):continue
+                    if self.seat_space_clear(None,p,solids=solids):return p
+        raise CaptureError('Hotelvorplatz belegt. Bitte kurz warten.',409)
+
+    def enter(self,player,profile,*,deferred_snapshot=False,arrival=None):
         with self.lock:
             now=self.clock();self.prune(now);self.day.forget(player)
             self.drive_buffer.forget(player)
@@ -1758,7 +1776,8 @@ class FreeWorld:
             if player in self.players:
                 self.law.forget(self.players[player],now)
                 self.traffic.release(player,self.players[player],now)
-            row={'slot':profile['slot'],'nickname':profile['nickname'],'avatar':profile['avatar'],'lease':secrets.token_urlsafe(24),'seen':now,'move_at':now,'edit_at':-100.,'pulse_at':-100.,'position':list(SPAWN),'yaw':0.,'stance':'walk','weapon':None,'seat':None,'seat_return':None,'vehicle':None,'hp':100,'life':1,'score':0,'shield':now+3}
+            position=list(SPAWN if arrival is None else arrival)
+            row={'slot':profile['slot'],'nickname':profile['nickname'],'avatar':profile['avatar'],'lease':secrets.token_urlsafe(24),'seen':now,'move_at':now,'edit_at':-100.,'pulse_at':-100.,'position':position,'yaw':0.,'stance':'walk','weapon':None,'seat':None,'seat_return':None,'vehicle':None,'hp':100,'life':1,'score':0,'shield':now+3}
             self.players[player]=row
             self._texture_snapshot_cache.pop(player,None)
             # Catch up once after idle. A new client joining a live world
