@@ -1816,11 +1816,12 @@ class Traffic:
             c['contactVelocity']=[vx,vz];c['contactSpin']=spin
         else:
             c.pop('contactVelocity',None);c.pop('contactSpin',None);c['speed']=0.;c['slip']=0.
-            # Service dispatchers can replan from the new pose after a
-            # bump. Do not strand their crew as an abandoned civilian car.
+            # A bump must not silently dismiss a living driver. Once the
+            # impulse has settled the driver can manoeuvre back to the lane.
             if (c.get('npc') and not c.get('parked') and c.get('fireAt') is None
-                    and not c.get('driverFlee') and not c.get('maintenanceService') and not c.get('fireDuty')):
-                c.update(npc=False,abandoned=now,passPath=None,passTrail=None)
+                    and c['hp']>0 and not c.get('driverAway') and not c.get('driverFlee')
+                    and not c.get('maintenanceService') and not c.get('fireDuty')):
+                c['_rejoin']=True
         if wreck:
             # Repair and loading must right the car where it actually landed.
             up=chassis_axes(actual,c)[1]
@@ -2131,7 +2132,7 @@ class Traffic:
             size=shape['size'] if shape else vehicle_dimensions(other)
             reach=pad+_chassis_reach(*size)
             if abs(pos[0]-x)<=reach and abs(pos[2]-z)<=reach:yield other
-    def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False):
+    def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False,relief=None):
         b,s=car_bounds(p,yaw,c)
         if b[0]<-149.6 or b[0]+s[0]>self._east_edge or b[2]<-149.6 or b[2]+s[2]>149.6:return True
         if self.airfield and self.airfield.vehicle_contact(p,yaw,c):return True
@@ -2146,7 +2147,13 @@ class Traffic:
             if vehicle_solid_intersects(p,yaw,box,c):return True
         if service_contact(c,p,yaw,self.service) or service_contact(c,p,yaw,getattr(self,'medical',None)):return True
         for o in self.nearby_cars(p,_chassis_reach(*vehicle_dimensions(c))+.12,c):
-            if o['id']!=c['id'] and car_intersects(p,yaw,o['position'],o['yaw'],c,o):return True
+            if o['id']==c['id'] or not car_intersects(p,yaw,o['position'],o['yaw'],c,o):continue
+            # Only a driver already interlocked with this exact vehicle may
+            # take a step that strictly reduces the existing penetration.
+            if relief and o['id'] in relief:
+                hit=planar_manifold(footprint(p,yaw,c),footprint(o['position'],o['yaw'],o))
+                if hit and hit[0]<relief[o['id']]-1.e-6:continue
+            return True
         if walkers:
             for key,row in world.players.items():
                 if key in (c['owner'],ignore) or row.get('vehicle'):continue

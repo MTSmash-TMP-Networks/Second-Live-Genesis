@@ -57,6 +57,7 @@ class TrafficFlow:
     def __init__(self,traffic,doc):
         self.traffic=traffic;self.junctions=[];self.routes=[[] for _ in traffic.routes]
         self.road_work=None
+        self.responders=[];self.signal_stops={}
         self.local_cache={};self.local_revision=None;self.next_plan=traffic.last
         for index,(x,z) in enumerate(doc.get('roadJunctions',[])):
             arms=[]
@@ -174,6 +175,25 @@ class TrafficFlow:
         self.local_cache.clear();self.local_revision=world.revision
         crew=getattr(world,'maintenance',None)
         self.road_work=crew.road_work(self.traffic.last) if crew else None
+        self.responders.clear()
+        stopped=self.signal_stops;self.signal_stops={}
+        # Autonomous ambulances have their own controller. A player-driven
+        # one is already a normal car and must never be announced twice.
+        m=getattr(self.traffic,'medical',None)
+        if (m and getattr(m,'phase',None) in ('pickup','transport') and m.station
+                and not getattr(m,'manualCar',None) and m.hp>0):
+            yaw=next((math.atan2(m.position[0]-p[0],m.position[2]-p[2])
+                      for p in m.path[:2] if gap(p,m.position)>.05),m.yaw)
+            self.announce(m.position,yaw,m.speed,m.collision_shape,stopped)
+        for car in self.traffic.cars.values():
+            if not (car.get('blueLight') or car.get('siren')):continue
+            if not (car.get('police') or car.get('fireEngine') or car['id']=='ambulance'):continue
+            if (car['hp']<=0 or car.get('towed') or car.get('sinkingAt') is not None
+                    or car.get('fireAt') is not None or car.get('explodedAt') is not None):continue
+            if car.get('owner') is None and not (car.get('npc') and
+                    (car.get('fireDuty')=='responding' or car.get('patrolTarget') and not car.get('patrolHalt'))):
+                continue
+            self.announce(car['position'],car['yaw'],car['speed'],car,stopped)
         # Traffic AI planning is background work, not vehicle integration.
         # Share a finite probe budget across the entire real-time world tick.
         self._pass_probe_budget=12
@@ -190,6 +210,100 @@ class TrafficFlow:
                 car['route']!=plan['route'] or abs(car['d']-plan['d'])>.15 or
                 abs(angle_delta(car['yaw'],plan['yaw']))>.05 or abs(car['speed'])>.1):
                 self._pass_plan=None
+
+    def announce(self,p,yaw,speed,car,stopped):
+        from free_traffic import vehicle_dimensions
+        if speed<-.1:return
+        # Allow a moment to clear a jam, but never block an entire street
+        # indefinitely for a parked vehicle with its lights still on.
+        if speed<.25:
+            now=self.traffic.last
+            since=self.signal_stops[car['id']]=stopped.get(car['id'],now)
+            if now-since>3.:return
+        self.responders.append((p,-math.sin(yaw),-math.cos(yaw),
+                                min(48.,16.+1.9*speed),vehicle_dimensions(car)[0]/2))
+
+    def give_way(self,c,route,now):
+        """Return the desired rightward offset and an optional speed cap."""
+        from free_traffic import vehicle_dimensions
+        x,z,a=route.sample(c['d'])
+        hx,hz=-math.sin(a),-math.cos(a)
+        width,_,length=vehicle_dimensions(c)
+        offset=0.
+        crossing=False
+        for p,fx,fz,reach,half in self.responders:
+            dx,dz=x-p[0],z-p[2]
+            if abs(dx)>reach+20. or abs(dz)>reach+20. or abs(c['position'][1]-p[1])>2.5:continue
+            along=fx*dx+fz*dz
+            side=fx*dz-fz*dx
+            alignment=hx*fx+hz*fz
+            if abs(alignment)<.72:
+                # Cross traffic stops before the conflict point. A driver
+                # already in the crossing must keep moving out of the way.
+                hit=-side/(fx*hz-fz*hx)
+                if length*.5+half+.4<hit<21. and -2.<along+hit*alignment<reach:
+                    crossing=True
+            elif -6.5<along<reach and abs(side)<half+width*.5+1.6:
+                # Traffic on both sides uses its own right shoulder. Do not
+                # steer into a vehicle already passing on the outside.
+                if side*alignment<-.85:continue
+                room=half+width*.5+.52
+                offset=max(offset,min(2.85,max(.65,room-side*alignment)))
+        state=c.get('_yield')
+        if (offset or crossing) and not state:
+            junction=self.info(c)
+            if junction and junction[0]<5.5 and junction[1]['junction']['holder']==c['id']:
+                return None
+        if offset or crossing:
+            if not state:state=c['_yield']={'shift':0.}
+            state.update(until=now+.45,goal=offset,crossing=crossing)
+        if not state:return None
+        if now>=state['until']:
+            state.update(goal=0.,crossing=False)
+        if state['goal']==0 and not state['crossing'] and state['shift']==0:
+            c.pop('_yield')
+            return None
+        return state
+
+    def shoulder_step(self,world,c,route,state,speed,step,parts):
+        """Keep route progress while moving aside and merging back under live collision checks."""
+        from free_traffic import approach,transmission,wrap
+        from vehicle_dynamics import suspension_step,save_body,restore_body
+        p=c['position'];yaw=c['yaw'];old=c['speed']
+        shift=state['shift'];goal=state['goal']
+        rate=min(1.9 if goal>shift else 1.45,abs(goal-shift)*5.)
+        next_shift=approach(shift,goal,rate*self.traffic.travel_pace*step)
+        if abs(next_shift-goal)<.015:next_shift=goal
+        signal=1 if goal>shift else -1 if goal<shift else 0
+        # If blocked ahead, make room without advancing into the queue.
+        # Never move a walker or deal impact damage in order to pull over.
+        moves=[(speed,next_shift)]
+        if speed and next_shift!=shift:
+            moves.extend(((0.,next_shift),(speed,shift)))
+        for travel,lateral in moves:
+            nd=c['d']+travel*step
+            x,z,a=route.sample(nd)
+            x+=lateral*math.cos(a);z-=lateral*math.sin(a)
+            turn=max(-.24,min(.24,(lateral-shift)/step/max(6.,travel)))
+            angle=wrap(yaw+approach(0.,angle_delta(a-turn,yaw),step*1.35))
+            if math.hypot(x-p[0],z-p[2])>step*(travel*1.6+2.1):continue
+            before=save_body(c)
+            q,body=suspension_step(c,self.traffic.terrain,p,x,z,angle,step,(travel-old)/step,-travel*wrap(angle-yaw)/step)
+            c.update(body)
+            if self.traffic.occupied(world,c,q,angle,parts,walkers=True):
+                restore_body(c,before)
+                continue
+            state['shift']=lateral
+            c.update(position=q,d=nd%route.length,yaw=angle,speed=travel,steer=turn*3.,
+                     indicator=signal,brake=travel<old-.015 or travel<.2)
+            transmission(c,travel,.2 if travel>0 else 0.,step)
+            return
+        # If the entrance back into the lane has closed, use the same
+        # low-speed recovery as a car displaced by a bump.
+        if not goal and not state['crossing']:c['_rejoin']=True
+        c.update(speed=0.,steer=0.,brake=True,indicator=signal)
+        transmission(c,0.,0.,step)
+
     def local_static(self,world,c,parts):
         from free_traffic import SolidIndex
         # The shared broad phase already selects nearby candidates at each
@@ -218,7 +332,9 @@ class TrafficFlow:
     def _pass_candidates(self,c,route,total):
         """Generate exact candidate probes without monopolizing the world lock."""
         from free_traffic import local_point
-        for side in (-3.15,2.85):
+        # A car standing crosswise can span both normal passing paths.
+        # The wider fallback still has to clear every probe on both sides.
+        for side in (-3.15,2.85,-4.1,4.1):
             for lead in (6.,3.8):
                 for back in (0.,3.5,6.):
                     if back and any(-CLEAR-back<signed_distance(route,c['d'],e['d'])< -CLEAR for e in self.routes[c['route']]):continue
@@ -249,7 +365,9 @@ class TrafficFlow:
         plan=getattr(self,'_pass_plan',None) if live else None
         if plan and plan['car'] is not c:return False
         if not plan:
-            if now<c.get('passRetry',0.):return False
+            # Waiting for the shared planning slot is not a failed attempt.
+            # Otherwise cars ticking in the same order can starve forever.
+            if now<self.next_plan or now<c.get('passRetry',0.):return False
             # A queued NPC first brakes normally. Its immutable starting pose
             # is needed for incremental detour planning. Manual drivers are
             # never subjected to this AI scheduling.
@@ -269,9 +387,17 @@ class TrafficFlow:
             if plan:self._pass_plan=None
             return False
         if not plan:
-            if now<self.next_plan:return False
             if live and getattr(self,'_pass_probe_budget',12)<=0:return False
-            total=min(32.,max(18.,blocked+13.))
+            total=max(18.,blocked+13.)
+            # Leave merging space beyond a second stopped car in a short
+            # queue. Never extend the plan past an unclaimed junction.
+            x,_,z=c['position'];sx,sz=-math.sin(c['yaw']),-math.cos(c['yaw'])
+            for other in self.traffic.cars.values():
+                if other is c or other.get('towed') or abs(other['speed'])>1.6:continue
+                dx=other['position'][0]-x;dz=other['position'][2]-z
+                along=sx*dx+sz*dz
+                if 0.<along<=20. and abs(sx*dz-sz*dx)<2.:
+                    total=max(total,along+12.)
             for entry in self.routes[c['route']]:
                 ahead=signed_distance(route,c['d'],entry['d'])
                 if -CLEAR<=ahead<=total+STOP and entry['junction']['holder']!=c['id']:
@@ -311,9 +437,13 @@ class TrafficFlow:
         if c['passBlocked']<=4. or c.get('passRetreat'):return True
         retreat=[];prev=c['position']
         for rd,rp,ra in reversed(c.get('passTrail',[])):
+            # An overtake can start by reversing on the original lane.
+            # Retreat only to that lane, not forward into a gap which the
+            # car ahead may since have closed.
             if gap(prev,rp)<.025:continue
             dx=rp[0]-prev[0];dz=rp[2]-prev[2]
             reverse=math.sin(ra)*dx+math.cos(ra)*dz>0
+            if retreat and retreat[-1][3] and not reverse and not c.get('taxiDeparture'):break
             retreat.append((rd,rp,ra,reverse));prev=rp
         # A vehicle trapped in a queue can spend hundreds of ticks testing
         # the same retreat. Probe the last obstruction first, then recheck
@@ -415,11 +545,120 @@ class TrafficFlow:
             target=min(target,room/headway)
         return target
 
+    def recover_lane(self,world,c,route,parts,step,now):
+        """Clear existing overlap and drive back to the same loop in short, checked steps."""
+        from free_traffic import car_intersects,footprint,planar_manifold,transmission,vehicle_dimensions,wrap
+        from vehicle_dynamics import suspension_step,save_body,restore_body
+        p=c['position'];yaw=c['yaw']
+        c['_checkOverlap']=now+.25
+        overlaps={};normals=[]
+        reach=math.hypot(*vehicle_dimensions(c))*.5+.12
+        for other in self.traffic.nearby_cars(p,reach,c):
+            q,a=other['position'],other['yaw']
+            if not car_intersects(p,yaw,q,a,c,other):continue
+            hit=planar_manifold(footprint(p,yaw,c),footprint(q,a,other))
+            if hit:
+                overlaps[other['id']]=hit[0]
+                normals.append(hit[1])
+        if not overlaps and not c.get('_rejoin'):return False
+        c['_rejoin']=True
+        c.pop('_yield',None)
+        if overtaking(c):
+            c.pop('passPath',None);c.pop('passTrail',None)
+        if getattr(self,'_pass_plan',None) and self._pass_plan['car'] is c:self._pass_plan=None
+        access=c.get('passPath')
+        lane=access or route
+        d=access.d if access else c['d']
+        pace=2.*self.traffic.travel_pace
+        stride=step*pace
+        if overlaps:
+            # Try the shortest separation, then oblique motion if a kerb,
+            # wall or another car prevents moving along the contact normal.
+            dx=sum(n[0] for n in normals);dz=sum(n[1] for n in normals)
+            length=math.hypot(dx,dz)
+            if length<.001:dx,dz=normals[0]
+            else:dx/=length;dz/=length
+            moves=[(d,stride*(dx*co-dz*si),stride*(dz*co+dx*si),yaw)
+                   for co,si in ((1.,0.),(.6,.8),(.6,-.8))]
+        else:
+            # Project locally, never onto a different road at a crossing.
+            # Only the route coordinate changes here, not the physical pose.
+            for _ in range(3):
+                x,z,a=lane.sample(d)
+                advance=(x-p[0])*math.sin(a)+(z-p[2])*math.cos(a)
+                if abs(advance)<.005:break
+                d+=max(-4.,min(4.,advance))
+                if access:d=max(access.stations[0],min(access.join,d))
+            x,z,a=lane.sample(d)
+            if access:access.d=d
+            else:c['d']=d%route.length
+            if math.hypot(x-p[0],z-p[2])<.015 and abs(angle_delta(a,yaw))<.035:
+                c.pop('_rejoin')
+                return False
+            # Rejoin diagonally. If the original lane is still occupied,
+            # continue alongside it until a safe gap opens.
+            speed,_=self.limit(c,pace,step,now)
+            if self.road_work:
+                cap=self.work_limit(c,step,a)
+                if cap is not None:speed=min(speed,cap)
+            if c.get('eventStop') or c.get('taxiWait') or c.get('trafficStop'):speed=0.
+            for key in ('commuteStopD','taxiDropoffD','eventDropoffD'):
+                if c.get(key) is not None:speed=min(speed,((c[key]-d)%route.length)/step)
+            # Parallel cars must not keep identical speeds forever. The
+            # leading car merges first, with a stable tie break at equal d.
+            for other in self.traffic.nearby_cars(p,5.,c):
+                if not other.get('_rejoin') or other.get('route')!=c['route']:continue
+                ox,oy,oz=other['position']
+                along=(p[0]-ox)*math.sin(a)+(p[2]-oz)*math.cos(a)
+                if abs(oy-p[1])<2.5 and (along>.01 or abs(along)<=.01 and str(other['id'])<str(c['id'])):
+                    speed=0.
+                    break
+            forward=min(speed*step,stride*.8)
+            angle=wrap(yaw+max(-step,min(step,angle_delta(a,yaw))))
+            tx,tz,_=lane.sample(d+forward)
+            lateral=math.hypot(x-p[0],z-p[2])
+            scale=min(1.,stride*.6/max(.001,lateral))
+            moves=[(d+forward,tx-x+(x-p[0])*scale,tz-z+(z-p[2])*scale,angle)]
+            if forward:
+                moves.extend(((d+forward,tx-x,tz-z,yaw),
+                              (d,(x-p[0])*scale,(z-p[2])*scale,angle)))
+            if forward and lateral<4.:
+                # A diagonal parked car can obstruct both forward probes.
+                # Give it extra clearance before trying the merge again.
+                side=1 if (p[0]-x)*math.cos(a)-(p[2]-z)*math.sin(a)>0 else -1
+                moves.append((d,side*stride*math.cos(a),-side*stride*math.sin(a),yaw))
+        for nd,dx,dz,angle in moves:
+            if math.hypot(dx,dz)>stride*1.25:continue
+            before=save_body(c)
+            q,body=suspension_step(c,self.traffic.terrain,p,p[0]+dx,p[2]+dz,angle,step)
+            c.update(body)
+            if self.traffic.occupied(world,c,q,angle,parts,walkers=True,relief=overlaps):
+                restore_body(c,before)
+                continue
+            if access:access.d=min(access.join,nd)
+            else:c['d']=nd%route.length
+            speed=-(dx*math.sin(angle)+dz*math.cos(angle))/step
+            side=dx*math.cos(angle)-dz*math.sin(angle)
+            c.update(position=q,yaw=angle,speed=speed,steer=-angle_delta(angle,yaw)/step,
+                     indicator=1 if side>.005 else -1 if side<-.005 else 0,brake=speed<=0.)
+            transmission(c,speed,.15,step)
+            return True
+        c.update(speed=0.,steer=0.,brake=True)
+        transmission(c,0.,0.,step)
+        return True
+
     def npc_step(self,world,c,step,parts,now):
         from free_traffic import approach,wrap,clamp,transmission
         from vehicle_dynamics import suspension_step,save_body,restore_body
         route=self.traffic.routes[c['route']];p=c['position'];yaw=c['yaw'];old=max(0.,c['speed'])
         local=self.local_static(world,c,parts)
+        # Even the checked way back can become blocked after a pass was
+        # planned. Abandon the stale path and merge from the actual pose.
+        if overtaking(c) and c.get('passBlocked',0.)>6.:c['_rejoin']=True
+        if ((c.get('_rejoin') or (old<.2 and now>=c.get('_checkOverlap',0.)))
+                and not c.get('driverFlee') and c.get('fireAt') is None
+                and self.recover_lane(world,c,route,local,step,now)):
+            return
         access=c.get('passPath') if isinstance(c.get('passPath'),TaxiApproach) else None
         if not access and self.pass_step(world,c,step,local,now):
             transmission(c,c['speed'],.45,step);return
@@ -459,9 +698,28 @@ class TrafficFlow:
             target=min(target,math.sqrt(9.*grip*remaining+loss*loss)-loss)
             stop_cap=remaining/max(.001,step)
             gate=stop_cap if gate is None else min(gate,stop_cap)
+        yielding=None
+        if (self.responders or c.get('_yield')) and not access and not c.get('fireEngine') and (
+                c.get('_yield') or not c.get('patrolTarget')):
+            if c.get('_yield') or not (burning or taxi_hold or c.get('eventStop') or c.get('driverFlee') or
+                                        drop is not None and remaining<8.):
+                yielding=self.give_way(c,route,now)
+            if yielding:
+                # A bus bay or driveway starts at the original lane centre.
+                # Finish the merge before the connector takes ownership.
+                if drop is not None and remaining<8.:
+                    yielding['goal']=0.
+                    if yielding['shift']>0:
+                        target=0.
+                        gate=min(gate,max(0.,remaining-.25)/step)
+                if yielding['crossing']:target=0.
+                elif yielding['goal']:
+                    target=min(target,2.4 if yielding['shift']+.15<yielding['goal'] else 0.)
+                else:target=min(target,3.8)
+                if getattr(self,'_pass_plan',None) and self._pass_plan['car'] is c:self._pass_plan=None
         if target>0.:target=self.follow_speed(c,target)
         # Detect a traffic obstruction early, not only after touching it.
-        if work_cap is None and not access and not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and not c.get('publicBus') and c.get('commuterSlot') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
+        if not yielding and work_cap is None and not access and not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and not c.get('publicBus') and c.get('commuterSlot') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
             if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
         pending=getattr(self,'_pass_plan',None)
         if pending and pending['car'] is c:target=0.
@@ -479,6 +737,9 @@ class TrafficFlow:
         target=self.traffic.pedestrian_caution(world,c,target)
         speed=approach(old,target,(9.*grip if target<old else 2.8*self.traffic.travel_pace)*step)
         if gate is not None:speed=min(speed,gate)
+        if yielding:
+            self.shoulder_step(world,c,route,yielding,speed,step,local)
+            return
         nd=d+speed*step;x,z,a=sample(nd)
         before=save_body(c)
         q,body=suspension_step(c,self.traffic.terrain,p,x,z,a,step,(speed-old)/step,-speed*wrap(a-yaw)/step)

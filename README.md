@@ -16,6 +16,10 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Rettungsgasse** – Bei Einsatzfahrten von Rettungsdienst, Feuerwehr und Polizei bremsen NPC-Fahrer, blinken und fahren nach rechts, soweit Platz ist. Querverkehr wartet vor der Kreuzung. Nach der Durchfahrt fädeln sich die Fahrzeuge wieder ein. Wenn du selbst ein Einsatzfahrzeug fährst, genügt Blaulicht oder Sirene. Das orange Warnlicht am Abschleppwagen löst keine Rettungsgasse aus.
+- **Krankenwagen** – Auf freier, trockener Strecke fährt der Rettungswagen bis zu 49 km/h. Bei Stau sucht er auf der Hin- und Rückfahrt einen freien Weg. Falls nötig setzt er vorsichtig zurück.
+- **Nach einem Zusammenstoß** – Wer noch fahren kann, rangiert zurück auf die eigene Strecke. Beim Ausweichen achten die Fahrer auf Fußgänger, andere Fahrzeuge und Hindernisse.
+
 - **Fahndung** – Die Sterne zeigen deine aktuelle Fahndungsstufe. Eine Geschwindigkeitskontrolle beginnt mit einem Stern, ein gefährlicher Unfall mit zwei, Körperverletzung mit drei und ein Tötungsdelikt mit vier. Wiederholte Taten erhöhen die Stufe auf bis zu fünf Sterne. Jede Streife hat eine feste Besatzung.
 - **Sichtkontakt** – Solange „Verfolgung aktiv“ angezeigt wird, verfolgt dich die Streife. Nach zwei Sekunden ohne Sichtkontakt sucht sie am letzten bekannten Ort. Bleib außer Sicht, dann erlischt alle 15 Sekunden ein Stern. Der Countdown zeigt die verbleibende Zeit bis zur Entwarnung. Entdeckt dich die Streife erneut, setzt sie die Verfolgung fort.
 - **Schüsse** – Unbeteiligte in der Nähe laufen weg, auch wenn ein Schuss ins Leere geht. Wer am Strand im Wasser ist, kehrt ans Ufer zurück.

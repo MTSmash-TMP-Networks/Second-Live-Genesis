@@ -2,6 +2,9 @@
 
 ## 0.16.23
 
+- Traffic pulls over for ambulances, police and fire engines, waits at crossings and merges back after the response. A player driving an emergency vehicle can request priority with either the blue lights or the siren.
+- Ambulances accelerate on clear roads and reroute around blocked or slow queues on pickup and transport. Drivable NPC cars recover from contact and return to their own routes without respawning.
+
 - Patrol cars retain their own officers across stops, injuries and hospital treatment. A private five-star indicator distinguishes pursuit, search and release. A patrol that loses sight of the player searches the last known location.
 
 - Nearby bystanders flee gunfire and interrupt conversations, beach activities and rest. They resume their routines once the danger passes.
