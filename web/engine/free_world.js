@@ -1245,25 +1245,31 @@ export class FreeWorldView{
    if(!old||row.spawnSeq!==old.spawnSeq||row.hp<=0||row.kind==='excavator'||
       Math.hypot(observer.x-row.position[0],observer.z-row.position[2])>40)continue;
    for(const passenger of [false,true]){
-    const field=passenger?'passengerSlot':'driverSlot';
-    if(row[field]===old[field])continue;
-    const entering=row[field]!=null,slot=entering?row[field]:old[field];
-    const custodySide=passenger&&(entering?row:old).custodySide;
-    if(slot==null||slot===local||slot<0&&!custodySide)continue;
+    // Officers change seats after a casualty, so track their actual NPC
+    // slots. A police driver is never a player's vehicle lease.
+    const before=passenger?old.passengerSlot:old.driverSlot??old.patrolDriverSlot;
+    const after=passenger?row.passengerSlot:row.driverSlot??row.patrolDriverSlot;
+    if(before===after)continue;
+    const entering=after!=null,slot=entering?after:before;
+    const occupied=entering?row:old,custodySide=passenger&&occupied.custodySide;
+    const officer=slot<0&&occupied.police&&!custodySide;
+    if(slot==null||slot===local||slot<0&&!custodySide&&!officer)continue;
     const actor=entering&&this.peers.get(slot),p=actor?.target;
     if(entering&&(!p||p.dead))continue;
     const outside=p?{x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw}:null;
     const remote=this.remoteCabins??=new Map();
     if(remote.has(slot))endRemoteTransfer(remote.get(slot));
-    remote.set(slot,{id:row.id,entering,slot,passenger,custodySide,start:now,actor,outside});
+    remote.set(slot,{id:row.id,entering,slot,passenger,custodySide,start:now,actor,outside,
+      side:officer?(passenger?1:-1):null,duration:officer?(entering?880:680):1080});
     if(actor){this.npcGait?.invalidate(actor.g);this.peers.delete(slot);}
    }
   }
  }
  remoteTransfers(now,dt,models){
   if(!this.remoteCabins?.size)return;
+  let cutting;
   for(const [slot,t] of this.remoteCabins){
-   t.t=Math.max(0,(now-t.start)/1080);
+   t.t=Math.max(0,(now-t.start)/t.duration);
    const car=cabinVehicle(this.traffic,t.id),a=t.actor||this.peers.get(slot),p=a?.target;
    if(t.t>=1||!car||!p||p.dead||car.row.hp<=0){
     if(a&&!t.actor){a.g.scale.setScalar(1);a.poseAt=-Infinity;}
@@ -1272,7 +1278,12 @@ export class FreeWorldView{
    const cabin=cabinPose(car,t,{x:p.position[0],y:p.position[1],z:p.position[2],yaw:p.yaw},p.avatar);
    if(!cabin)continue;
    cabinFigure(a.g,cabin,dt,models,p.wounds||[]);
-   showCabinDoor(car,t,cabin);
+   // A merged SUV skin needs the second cut on the remaining shell.
+   // Starting both workers on the original mesh wastes the second cut.
+   if((slot>=0||cabin.reach>0)&&!cutting?.has(car)){
+    showCabinDoor(car,t,cabin);
+    if(this.remoteCabins.size>1&&t.door?.worker)(cutting??=new Set()).add(car);
+   }
   }
  }
  closeCabins(){

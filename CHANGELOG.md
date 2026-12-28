@@ -2,6 +2,10 @@
 
 ## 0.16.23
 
+- Give residents distinct work rounds, short stops and alternative destinations when blocked. Stagger distant updates up to 120 m and check for pedestrians before pulling out of a commuter bay.
+- Staff reception and dispatch two additional two-person teams from the police station using the existing SUVs. Animate both doors, announce pending backup and return crews to their posts after a call.
+- Escalate sustained speeding after an order to stop, keep crews assigned when a suspect drives away, and improve pursuit, obstacle recovery and parking without bypassing collision checks.
+
 - Mark residential and commuter parking on the ground and minimap. Add a bay at each new home during landscaping and share the same parking geometry with traffic, driving prediction and weather effects.
 - Give drivers 35 seconds to move an unattended car outside a marked space. Recheck seats and vehicle alignment before loading, prioritise wrecks and tow abandoned cars to the workshop. Keep the loading lane clear and use a replacement driver when all customer spaces are occupied.
 

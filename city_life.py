@@ -62,6 +62,21 @@ class Access:
         for (p,_),(q,_) in zip(points,points[1:]):
             self.stations.append(self.stations[-1]+math.hypot(q[0]-p[0],q[2]-p[2]))
         self.length=self.stations[-1]
+        self.crossing=self.sample(self.length*.5)[0]
+
+    def crossing_in_use(self,world,pace):
+        # A driver needs time to accelerate from the bay to the sidewalk.
+        # Give approaching pedestrians priority *before* pulling across it.
+        # The exact live hull checks still run throughout the manoeuvre.
+        x,_,z=self.crossing
+        lead=min(4.,.4+self.length*.5/max(1.,2.4*pace))
+        for n in world.village.npcs:
+            if not n['moving'] or n['hp']<=0:continue
+            px,py,pz=n['position']
+            if py>1.5 or abs(px-x)>4. or abs(pz-z)>10.:continue
+            vx,_,vz=n['velocity']
+            if abs(px+vx*lead-x)<1.9 and abs(pz+vz*lead-z)<2.8:return True
+        return False
 
     def sample(self,d):
         from free_traffic import wrap
@@ -274,7 +289,8 @@ class CityLife:
         before=save_body(c)
         probe,body=suspension_step(c,t.terrain,c['position'],q[0],q[2],a,dt,(speed-old)/dt,-speed*wrap(a-c['yaw'])/dt)
         c.update(body)
-        if t.occupied(w,c,probe,a,static,walkers=True):
+        if (phase=='depart' and not trip['progress'] and path.crossing_in_use(w,t.travel_pace)
+                or t.occupied(w,c,probe,a,static,walkers=True)):
             restore_body(c,before);c.update(speed=0.,brake=True);transmission(c,0.,0.,dt)
             if trip.get('blocked_since') is None:trip['blocked_since']=now
             # Don't give up on someone briefly crossing the driveway. On a

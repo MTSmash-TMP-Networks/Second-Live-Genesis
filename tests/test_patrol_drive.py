@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from free_world import FreeWorld
-from free_traffic import car_intersects, vehicle_solid_intersects
+from free_traffic import car_intersects, vehicle_solid_intersects, vehicle_signals
 
 
 class PatrolDriveTests(unittest.TestCase):
@@ -17,6 +17,7 @@ class PatrolDriveTests(unittest.TestCase):
         w._simulation_active=True
         self.t=t=w.traffic
         self.c=c=t.cars['police-patrol-1']
+        self.reserve=[t.cars[f'police-station-{n}'] for n in (1,2)]
         self.civilian=t.cars['car-1']
         t.cars={c['id']:c}
         t.service=None
@@ -109,3 +110,77 @@ class PatrolDriveTests(unittest.TestCase):
         for _ in range(30):self.step()
         self.assertGreater(other['speed'],1.)
         self.assertFalse(car_intersects(self.c['position'],self.c['yaw'],other['position'],other['yaw'],self.c,other))
+
+    def test_pursuit_closes_on_moving_car_without_running_into_it(self):
+        # A rolling target must not cause the responder to brake at every
+        # obsolete route endpoint, gradually falling out of sight.
+        c=self.c
+        c.update(position=[-1.55,.085,114.],yaw=0.,patrolUrgency=4)
+        speeds=[]
+        for i in range(220):
+            c['patrolTarget']=[-1.55,.085,80.-min(130.,i*.65)]
+            self.step()
+            speeds.append(c['speed'])
+            gap=math.dist(c['position'],c['patrolTarget'])
+            self.assertGreaterEqual(gap,6.19)
+            if i>=170:self.assertLess(gap,9.)
+        self.assertGreater(max(speeds),18.)
+        self.assertEqual(c['speed'],0.)
+
+    def test_checked_reverse_creates_clearance_for_a_blocked_turn(self):
+        # A queue can leave room to drive sideways, but not enough for
+        # the front corner of a long vehicle to turn into that free path.
+        c=self.c
+        c.update(position=[40.,.085,44.],yaw=0.,speed=0.,patrolTarget=[49.,.085,44.],patrolUrgency=4)
+        barrier=dict(id='test-closure',hp=100,bounds=[[37.,0.,41.35],[6.,3.,.20]])
+        self.w.frontier_parts.append(barrier)
+        self.w.revision+=1
+        reversed_distance=0.
+        for _ in range(90):
+            self.step()
+            reversed_distance+=max(0.,-c['speed'])*.05
+            self.assertFalse(vehicle_solid_intersects(c['position'],c['yaw'],barrier,c))
+        self.assertGreater(reversed_distance,0.)
+        self.assertLessEqual(reversed_distance,1.)
+        self.assertLess(math.dist(c['position'],c['patrolTarget']),6.3)
+
+    def test_station_teams_pull_out_and_reverse_into_their_own_spaces(self):
+        a,b=self.reserve
+        self.c=a
+        self.t.cars={c['id']:c for c in self.reserve}
+        for c in self.reserve:
+            c.update(stationDuty=True,npc=True,parked=False,driverAway=False,
+                     patrolHalt=True,blueLight=True,siren=False)
+            self.assertFalse(c['patrol'])
+            self.assertTrue(vehicle_signals(c,c['id'],self.now)['blueLight'])
+        self.step()
+        for c in self.reserve:
+            self.assertEqual(c['position'],c['home'])
+            c.update(patrolHalt=False,patrolTarget=[-1.55,.085,12.],patrolUrgency=4,siren=True)
+            self.assertTrue(vehicle_signals(c,c['id'],self.now)['siren'])
+            self.assertIsNone(self.t.flow.info(c))
+        for returning in (False,True):
+            backed=set()
+            for i in range(600):
+                p=b['position'][:]
+                self.step()
+                self.assertLess(math.dist(p,b['position']),1.2)
+                self.assertFalse(car_intersects(a['position'],a['yaw'],b['position'],b['yaw'],a,b))
+                for c in self.reserve:
+                    if c['speed']<-.1:backed.add(c['id'])
+                if all(math.dist(c['position'],c['patrolTarget'])<(.05 if returning else 7.)
+                       and abs(c['speed'])<.01 for c in self.reserve):break
+            else:self.fail(('returning',returning,a['position'],b['position']))
+            if not returning:
+                for c in self.reserve:
+                    c.pop('patrolUrgency')
+                    c.pop('patrolTarget')
+                    c.update(blueLight=False,siren=False)
+                before=[c['position'][:] for c in self.reserve]
+                for _ in range(10):self.step()
+                self.assertEqual(before,[c['position'] for c in self.reserve])
+                for c in self.reserve:
+                    c.update(patrolTarget=c['home'],stationReturn=True)
+            else:
+                self.assertEqual(backed,set(self.t.cars))
+                for c in self.reserve:self.assertAlmostEqual(c['yaw'],c['homeYaw'],places=2)

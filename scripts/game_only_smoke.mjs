@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {bindSceneIndex} from './free_world.js';
 import {soundWave} from './audio.js';
+import {isAutomaticWeapon,weaponSoundVariant} from './weapon_pack.js';
 const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
 const game=readFileSync(new URL('./game.js',import.meta.url),'utf8');
 const updater=readFileSync(new URL('./updater.js',import.meta.url),'utf8');
@@ -67,14 +68,20 @@ for(const size of [.1,.8,2.4])for(const yaw of [0,Math.PI/2,Math.PI,Math.PI*1.5]
 const ahead=modelFront({x:0,z:0,yaw:0},.8);
 assert.equal(ahead.x,0);assert.ok(ahead.z< -1);
 console.log('Room model placement and phone UI checks passed');
-const cycle=new Function(getPart("const weaponIds=","const clipSize=")+"return nextWeapon;")();
+// The room and base inventory tests run without the optional weapon pack.
+// Keep the real trigger and sound mappings when evaluating game.js in isolation.
+function baseInventoryTest(...args){
+ const test=new Function('EXTRA_WEAPONS','PACK_WEAPONS','isAutomaticWeapon','weaponSoundVariant',...args);
+ return test.bind(null,{},{},isAutomaticWeapon,weaponSoundVariant);
+}
+const cycle=baseInventoryTest(getPart("const weaponIds=","const clipSize=")+"return nextWeapon;")();
 assert.equal(cycle(null,1),'pistol');assert.equal(cycle('pistol',1),'rifle');
 assert.equal(cycle('rifle',1),'m16');assert.equal(cycle('m16',1),'none');
 assert.equal(cycle('none',-1),'m16');assert.equal(cycle('rifle',-1),'pistol');
 
 
 // Exercise the actual client fire/reload functions with mocked game objects.
-const weaponTest=new Function('assert',"const weaponIds=['pistol','rifle','m16'];\nlet equipped='rifle',posture=null,lobbyState=null,freeState=null,lobbyTransition=false,busy=false,held=null;\nlet shots=[],mutations=[],notices={},impulses=[];\nconst $=id=>notices[id]??={textContent:'',classList:{add(){},remove(){}}};\nconst canPlay=()=>true,setScopeZoom=()=>{},setTimeout=()=>{};\nconst renderer={surfaceHit:()=>({id:'surface_0',dist:1,mark:{point:[0,0,0],normal:[0,0,1]}}),shot:id=>shots.push(id),reload(){}};\nconst audio={play(){}},physicsWorld={impulse(...a){impulses.push(a)}},state={objects:{}},WALLS={surface_0:{}},DECOR_BOUNDS={};\nconst dir=()=>[0,0,-1],playerEye=()=>[0,1,0],movableDecor=()=>false;\nconst action=(op,id,mark,extra)=>mutations.push({op,id,extra});\n"+getPart("const clipSize=","const rgb=")+getPart("function fire(ray=null){","function repairTarget(")+"assert.equal(clipSize.rifle,1);\npressTrigger();assert.equal(shots.length,1);assert.equal(ammo.rifle,0);assert.equal(reloadId,'rifle');assert.equal(triggerHeld,false);\nstepTrigger(1);pressTrigger();assert.equal(shots.length,1);\nstepReload(.1);pressTrigger();assert.equal(shots.length,1);\nstepReload(10);stepTrigger(1);assert.equal(ammo.rifle,1);assert.equal(shots.length,1);\npressTrigger();assert.equal(shots.length,2);assert.equal(reloadId,'rifle');\nassert.equal(mutations[0].extra.weapon,'rifle');\nstepReload(10);stepTrigger(1);\nequipped='pistol';pressTrigger();stepTrigger(1);assert.equal(shots.length,3);assert.equal(triggerHeld,false);\nammo.pistol=1;pressTrigger();assert.equal(shots.length,4);assert.equal(reloadId,'pistol');\nstepReload(10);stepTrigger(1);assert.equal(ammo.pistol,clipSize.pistol);\nequipped='m16';pressTrigger();assert.equal(shots.length,5);assert.equal(triggerHeld,true);\nfor(let i=0;i<10;i++)stepTrigger(.1);\nassert.equal(shots.length,15);assert.ok(mutations.slice(4).every(x=>x.extra.weapon==='m16'));\nbusy=true;stepTrigger(1);assert.equal(shots.length,15);busy=false;\nreleaseTrigger();stepTrigger(1);assert.equal(shots.length,15);\nammo.m16=1;pressTrigger();assert.equal(shots.length,16);assert.equal(reloadId,'m16');assert.equal(triggerHeld,true);\nstepTrigger(1);assert.equal(shots.length,16);stepReload(10);stepTrigger(1);assert.equal(shots.length,17);\nreleaseTrigger();stepTrigger(1);assert.equal(shots.length,17);\nammo.m16=1;pressTrigger();assert.equal(reloadId,'m16');releaseTrigger();stepReload(10);stepTrigger(1);assert.equal(shots.length,18);\nequipped='rifle';ammo.rifle=0;stepTrigger(1);assert.equal(reloadId,'rifle');stepReload(10);\nlobbyState={};pressTrigger();assert.equal(shots.length,18);\n");
+const weaponTest=baseInventoryTest('assert',"const weaponIds=['pistol','rifle','m16'];\nlet equipped='rifle',posture=null,lobbyState=null,freeState=null,lobbyTransition=false,busy=false,held=null;\nlet shots=[],mutations=[],notices={},impulses=[];\nconst $=id=>notices[id]??={textContent:'',classList:{add(){},remove(){}}};\nconst canPlay=()=>true,setScopeZoom=()=>{},setTimeout=()=>{};\nconst renderer={surfaceHit:()=>({id:'surface_0',dist:1,mark:{point:[0,0,0],normal:[0,0,1]}}),shot:id=>shots.push(id),reload(){}};\nconst audio={play(){}},physicsWorld={impulse(...a){impulses.push(a)}},state={objects:{}},WALLS={surface_0:{}},DECOR_BOUNDS={};\nconst dir=()=>[0,0,-1],playerEye=()=>[0,1,0],movableDecor=()=>false;\nconst action=(op,id,mark,extra)=>mutations.push({op,id,extra});\n"+getPart("const clipSize=","const rgb=")+getPart("function fire(ray=null){","function repairTarget(")+"assert.equal(clipSize.rifle,1);\npressTrigger();assert.equal(shots.length,1);assert.equal(ammo.rifle,0);assert.equal(reloadId,'rifle');assert.equal(triggerHeld,false);\nstepTrigger(1);pressTrigger();assert.equal(shots.length,1);\nstepReload(.1);pressTrigger();assert.equal(shots.length,1);\nstepReload(10);stepTrigger(1);assert.equal(ammo.rifle,1);assert.equal(shots.length,1);\npressTrigger();assert.equal(shots.length,2);assert.equal(reloadId,'rifle');\nassert.equal(mutations[0].extra.weapon,'rifle');\nstepReload(10);stepTrigger(1);\nequipped='pistol';pressTrigger();stepTrigger(1);assert.equal(shots.length,3);assert.equal(triggerHeld,false);\nammo.pistol=1;pressTrigger();assert.equal(shots.length,4);assert.equal(reloadId,'pistol');\nstepReload(10);stepTrigger(1);assert.equal(ammo.pistol,clipSize.pistol);\nequipped='m16';pressTrigger();assert.equal(shots.length,5);assert.equal(triggerHeld,true);\nfor(let i=0;i<10;i++)stepTrigger(.1);\nassert.equal(shots.length,15);assert.ok(mutations.slice(4).every(x=>x.extra.weapon==='m16'));\nbusy=true;stepTrigger(1);assert.equal(shots.length,15);busy=false;\nreleaseTrigger();stepTrigger(1);assert.equal(shots.length,15);\nammo.m16=1;pressTrigger();assert.equal(shots.length,16);assert.equal(reloadId,'m16');assert.equal(triggerHeld,true);\nstepTrigger(1);assert.equal(shots.length,16);stepReload(10);stepTrigger(1);assert.equal(shots.length,17);\nreleaseTrigger();stepTrigger(1);assert.equal(shots.length,17);\nammo.m16=1;pressTrigger();assert.equal(reloadId,'m16');releaseTrigger();stepReload(10);stepTrigger(1);assert.equal(shots.length,18);\nequipped='rifle';ammo.rifle=0;stepTrigger(1);assert.equal(reloadId,'rifle');stepReload(10);\nlobbyState={};pressTrigger();assert.equal(shots.length,18);\n");
 weaponTest(assert);
 console.log('Automatic reload, single-shot rifle and held-fire regression checks passed');
 
@@ -375,7 +382,7 @@ console.log('Free World UI, separate scene, block presets and phone access check
 assert.ok(ids.includes('free-inventory')&&ids.includes('equip-block')&&ids.includes('free-model-take'));
 assert.ok(!game.includes('freeTool')&&!html.includes('free-pvp-mode'));
 assert.ok(game.includes("if(freeState){phone('inventory');return;}"));
-const freeKeyTest=new Function('assert',`
+const freeKeyTest=baseInventoryTest('assert',`
 let blocks=0,removals=0,freeState=null;
 const selected=[],attacks=[],chooseWeapon=id=>selected.push(id),freeStrike=kind=>attacks.push(kind);
 const ridingTaxi=()=>freeState?.vehicleRole==='passenger',freeVehicleTarget=()=>null;let maps=0;const openTaxiMap=()=>maps++;
@@ -440,13 +447,13 @@ const repeatBlockPlacement=new Function('assert',`
  })();
 `);await repeatBlockPlacement(assert);
 console.log('Free World repeat placement and one-shot object handling passed');
-const combinedPulse=new Function('assert',`
+const combinedPulse=baseInventoryTest('assert',`
  return (async()=>{
  let freeState={life:1,lease:'test',revision:0,editing:false,pending:null},freeHeld=null,lobbyTransition=false;
  let equipped='m16',ammo={m16:2},fireCooldown=0,reloadId=null;
  const MAX_PENDING_SHOTS=8,clipSize={m16:40},FREE_LAYOUT={weaponReach:{m16:120}};
  const FIRE_INTERVAL={m16:.08},canPlay=()=>true,dir=()=>[0,0,-1],freeMove=()=>({action:'update',position:[1,0,2],yaw:0,stance:'walk'}),applyFreeSnapshot=()=>{};
- const audio={play(){}},renderer={shot(){}},freeView={effects:{}},weaponIds=['pistol','rifle','m16'],updateAmmo=()=>{},startReload=()=>{};
+ const audio={play(){}},renderer={shot(){}},freeView={effects:{},fireAvatar(){}},weaponIds=['pistol','rifle','m16'],updateAmmo=()=>{},startReload=()=>{};
  const $=()=>({textContent:'',classList:{add(){},remove(){}}}),setTimeout=()=>{},requests=[];
  const freeRequest=async data=>{requests.push(data);return {shot:{}};};
  `+getPart('async function freeEdit(','function freePrimary(')+`
@@ -461,7 +468,7 @@ console.log('Single validated movement-and-shot request verified');
 for(const id of ['shotgun','launcher']){
  for(const prefix of ['equip','photo','fallback','model'])assert.ok(ids.includes(prefix+'-'+id));
 }
-const testCombatInput=new Function('assert',`
+const testCombatInput=baseInventoryTest('assert',`
  return (async()=>{
  let freeState={life:1,lease:'test',revision:0,editing:false,pending:null},freeHeld=null,lobbyTransition=false;
  let held=null,posture=null,lobbyState=null,equipped=null,busy=false,playing=true,now=0;
@@ -471,7 +478,7 @@ const testCombatInput=new Function('assert',`
  const renderer={melee:id=>motion.push('local-'+id),shot:(id,shot,fx,remote)=>{traces.push([id,!!remote]);return muzzle;},reload(){}};
  const npc={slot:-1,hitSeq:5,hitAge:3},reactions=[];
  freeState.npcs=[npc];
- const freeView={melee:id=>motion.push('body-'+id),effects:{contact:(id,shot)=>{if(id==='launcher')assert.deepEqual(shot.source,muzzle);contacts.push(id);}},
+ const freeView={fireAvatar(){},melee:id=>motion.push('body-'+id),effects:{contact:(id,shot)=>{if(id==='launcher')assert.deepEqual(shot.source,muzzle);contacts.push(id);}},
   sync:rows=>reactions.push([rows[0].hitSeq,rows[0].hitAge])};
  const $=()=>({textContent:'',classList:{add:id=>flashes.push(id),remove(){}}}),setScopeZoom=()=>{},updateFreeUI=()=>{};
  const setTimeout=(fn,ms)=>timers.push({fn,ms}),clearTimeout=()=>{},performance={now:()=>now},audio={play:(id,p)=>{sounds.push(id);points.push(p);}};
@@ -535,7 +542,7 @@ console.log('Free World unarmed and ranged input, cooldown, synchronized impacts
 
 for(const id of ['phone-app-flashlight','phone-page-flashlight','flashlight-toggle','flashlight-status'])assert.ok(ids.includes(id));
 assert.equal(nav('flashlight',true,false),'flashlight');assert.equal(nav('flashlight',false,false),'welcome');assert.equal(nav('flashlight',true,true),'character');
-const wheelSlot=new Function(getPart('const weaponIds=','const clipSize=')+'return wheelInventorySlot;')();
+const wheelSlot=baseInventoryTest(getPart('const weaponIds=','const clipSize=')+'return wheelInventorySlot;')();
 const blockPreset={kind:'block',dims:[2,2,2]},heldModel={kind:'model',source:'model'},existingBlock={...blockPreset,id:3};
 assert.equal(wheelSlot('m16',null,true,1),'block');
 assert.equal(wheelSlot(null,blockPreset,true,1),'shotgun');
@@ -720,16 +727,20 @@ assert.ok(game.includes('sceneEpoch:freeState.collisionPacket?.epoch??-1'));
  globalThis.fetch=async (url,options)=>{
   sent.push(JSON.parse(options.body));assert.equal(url,'/api/free-world');
   assert.equal(options.credentials,'same-origin');assert.equal(options.headers['X-SecondLive-Token'],'test-token');
-  return {ok:true,text:async()=>'{}',headers:{get:name=>name==='Content-Length'?'2':null}};
+  const body=sent.at(-1).action==='enter'?JSON.stringify({lease:'test',position:[0,0,0],revision:0,
+   terrain:{},sceneCollision:{},scenery:[],blocks:[],vehicles:[]}):'{}';
+  return new Response(body,{headers:{'Content-Length':String(body.length)}});
  };
  try{
   const request=new Function('freeState','performance','worldTransport','freeTextureHeaders','freeRequestMs','scopeZoom',
+   'worldPreparation','worldLoading','sendClientPerformance',
    getPart('async function freeRequest(','async function loadFreeModel(')+'return freeRequest;')(
-   s,{now:()=>1},transport,()=>({'X-SecondLive-Token':'test-token'}),requestMs,false);
+   s,{now:()=>1},transport,()=>({'X-SecondLive-Token':'test-token'}),requestMs,false,null,{update(){}},()=>{});
   await request({action:'update'});assert.equal(sent[0].sceneEpoch,-1);
   s.collisionPacket={epoch:7};await request({action:'update'});assert.equal(sent[1].sceneEpoch,7);
-  await request({action:'enter'});assert.ok(!Object.hasOwn(sent[2],'sceneEpoch'));
   assert.equal(transport.mode,'direkt');assert.equal(transport.snapshotBytes,2);
+  await request({action:'enter'});assert.ok(!Object.hasOwn(sent[2],'sceneEpoch'));
+  assert.equal(transport.mode,'HTTP · Weltbeitritt');
  }finally{globalThis.fetch=originalFetch;transport.close();}
 }
 assert.ok(game.includes('freeView.setTerrain(s.terrain,result.terrainVisual)'));

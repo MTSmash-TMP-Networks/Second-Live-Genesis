@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
-import {TrafficView,createImportedVehicle,fitServiceModel,measureFittedDriver,normalizeVehicleTemplate,prepareVehicleBatches,taxiPassengerSeat} from '../web/engine/free_traffic.js';
-import {DEFAULT_CHARACTER,disposeCharacter} from '../web/engine/character.js';
+import {TrafficView,createImportedVehicle,fitServiceModel,measureFittedDriver,nearestVehicle,normalizeVehicleTemplate,prepareVehicleBatches,taxiPassengerSeat} from '../web/engine/free_traffic.js';
+import {DEFAULT_CHARACTER,createCharacter,disposeCharacter} from '../web/engine/character.js';
 import {FreeWorldView,cabinPose,showCabinDoor} from '../web/engine/free_world.js';
 import {closeCabinDoor,releaseCabinDoor} from '../web/engine/cabin_doors.js';
 import {createFireEngine} from '../web/engine/fire_engine.js';
@@ -103,6 +103,63 @@ const context={peers};
 FreeWorldView.prototype.syncCabins.call(context,new Map([[car.id,car]]),[boarded],1,{x:1,z:0},120);
 assert.equal(context.remoteCabins.get(14).custodySide,-1);
 assert.ok(!peers.has(14));
+// Both station officers use the existing walking actors and opposite front
+// doors. The two cuts may share a single body mesh, as on a merged SUV.
+{
+ const parked={...car,id:'police-station-1',kind:'suv',assetModel:'luxury-suv',police:true,
+  npc:false,driverSlot:null,yaw:0,speed:0};
+ const waiting={...parked,stationDuty:true};
+ const assigned={...waiting,npc:true,patrolDriverSlot:-741,passengerSlot:-731};
+ const occupants=[[assigned.patrolDriverSlot,-1],[assigned.passengerSlot,1]];
+ const origin={x:1.55,y:0,z:0};
+ assert.equal(nearestVehicle([parked],origin),parked);
+ assert.equal(nearestVehicle([waiting],origin),null);
+ const view=Object.create(FreeWorldView.prototype),scene=new THREE.Scene();
+ const root=new THREE.Group(),model={root:new THREE.Group(),driver:{position:[-.46,.22,.11],scale:.84}};
+ const skin=new THREE.BoxGeometry(1.82,1.4,4.6,4,4,12).translate(0,.8,0);
+ const body=new THREE.Mesh(skin,new THREE.MeshBasicMaterial());
+ model.root.add(body);root.add(model.root);scene.add(root);
+ const suv={row:assigned,root,model,driver:new THREE.Group(),passenger:new THREE.Group()};
+ view.traffic={cars:new Map([[parked.id,suv]])};
+ const actors=()=>{
+  const peers=new Map();
+  for(const [slot,side] of occupants){
+   const avatar={...DEFAULT_CHARACTER,model:side<0?9:14};
+   const g=createCharacter(avatar,{lowDetail:true,legacyOnly:true,villageNpc:true});
+   scene.add(g);
+   peers.set(slot,{g,target:{slot,position:[side*1.72,0,0],yaw:0,avatar,staffRole:'police'}});
+  }
+  return peers;
+ };
+ view.peers=actors();
+ const apply=(a,b,t)=>view.syncCabins(new Map([[a.id,a]]),[b],1,origin,t);
+ apply(parked,waiting,1);
+ assert.ok(!view.remoteCabins?.size);
+ for(const entering of [true,false]){
+  const time=entering?100:1600;
+  suv.row=entering?assigned:waiting;
+  apply(entering?waiting:assigned,suv.row,time);
+  assert.equal(view.peers.size,0);
+  if(!entering)view.peers=actors();
+  assert.equal(view.remoteCabins.size,2);
+  view.remoteTransfers(time+350,.016,null);
+  for(const [slot,side] of occupants){
+   const transfer=view.remoteCabins.get(slot);
+   assert.equal(transfer.entering,entering);
+   assert.equal(transfer.door.side,side);
+   assert.ok(transfer.door.hinge.rotation.y*side>1);
+   assert.ok(transfer.door.parts.length);
+  }
+  if(entering)assert.ok(!suv.driver.visible&&!suv.passenger.visible);
+  view.closeCabins();
+  assert.equal(body.geometry,skin);
+  view.remoteTransfers(time+1100,.016,null);
+  assert.equal(view.remoteCabins.size,0);
+  assert.equal(view.peers.size,entering?0:2);
+ }
+ for(const {g} of view.peers.values())disposeCharacter(g);
+ body.material.dispose();skin.dispose();
+}
 // A busy browser fits seats over multiple frames. An officer must not
 // restart the same fit on every frame or remain in a culled car on exit.
 {

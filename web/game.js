@@ -1878,10 +1878,10 @@ function syncPoliceCase(s,result){
  const panel=$('police-case');
  const stars=$('police-stars');
  if(!next){panel.hidden=true;if(stars)stars.hidden=true;return;}
- const {phase,reason,limit,speed,remaining,vehicle,stage,cell,searching,escaped,patrolCount}=next;
+ const {phase,reason,limit,speed,remaining,vehicle,stage,cell,searching,escaped,patrolCount,reinforcements}=next;
  if(!previous||phase!==previous.phase||stage!==previous.stage||cell!==previous.cell||vehicle!==previous.vehicle||reason!==previous.reason||
     limit!==previous.limit||speed!==previous.speed||next.stars!==previous.stars||searching!==previous.searching||escaped!==previous.escaped||
-    patrolCount!==previous.patrolCount){
+    patrolCount!==previous.patrolCount||reinforcements!==previous.reinforcements){
   const level=phase==='arrest'||phase==='released'?0:Math.min(5,Math.max(1,next.stars|0));
   if(stars){
    stars.hidden=!level;
@@ -1910,8 +1910,11 @@ function syncPoliceCase(s,result){
   $('police-title').textContent=text[0];
   $('police-action').textContent=text[1];
   $('police-reason').textContent=phase==='released'?'':reason||'';
-  $('police-speed').textContent=phase!=='released'&&Number.isFinite(speed)&&Number.isFinite(limit)
-   ?speed+' statt '+limit+' km/h':'';
+  // Use the traffic-check detail line. Crews walking to their cars do
+  // not count as additional patrols on the road until they have boarded.
+  $('police-speed').textContent=phase==='wanted'&&reinforcements>0
+   ?(reinforcements===1?'Verstärkung rückt aus':reinforcements+' Streifen rücken aus')
+   :phase!=='released'&&Number.isFinite(speed)&&Number.isFinite(limit)?speed+' statt '+limit+' km/h':'';
   panel.hidden=false;
  }
  const clock=$('police-time'),value=remaining>0&&(searching||phase==='checking'||phase==='arrest')?Math.ceil(remaining)+' s':'';

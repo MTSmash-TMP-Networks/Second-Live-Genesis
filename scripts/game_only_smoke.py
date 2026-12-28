@@ -4054,17 +4054,21 @@ class GameOnlyTest(unittest.TestCase):
         now=[10.]
         profile={'slot':0,'nickname':'Guest','avatar':DEFAULT_AVATAR}
         with tempfile.TemporaryDirectory() as tmp:
-            world=FreeWorld(tmp,lambda:now[0])
+            world=FreeWorld(tmp,lambda:now[0],wall=lambda:10.*150.)
             now[0]+=3600.
             session=world.enter('a',profile)
-            self.assertEqual(len(session['npcs']),8)
+            self.assertCountEqual([n['slot'] for n in session['npcs']],
+                                  [n['slot'] for n in world.village.npcs if n['hp']>0])
+            self.assertEqual(sum(n.get('staffRole')=='police' for n in session['npcs']),5)
             for npc in session['npcs']:
                 self.assertEqual(npc['serverTime'],now[0])
                 self.assertGreaterEqual(npc['motionTime'],now[0]-.06)
                 self.assertTrue(npc['motionTrail'])
                 self.assertAlmostEqual(npc['motionTrail'][-1][0],npc['motionTime'])
             row=world.players['a']
-            npc=world.village.npcs[0]
+            # The first household now commutes by car. Observe an actual
+            # pedestrian walking south at the start of the market shift.
+            npc=world.village.life.actors[-108]
             x,y,z=npc['position']
             row.update(position=[x+10,y,z])
             for _ in range(12):
@@ -4165,8 +4169,8 @@ class GameOnlyTest(unittest.TestCase):
             village=Village(path,[],lambda:now[0])
             patrols=[n for n in village.npcs if not n.get('staffRole')]
             self.assertEqual([n['avatar']['model'] for n in patrols],list(NPC_MODELS))
-            self.assertEqual(len(patrols),6)
-            self.assertEqual(sum(n['avatar']['model']>=13 for n in patrols),2)
+            self.assertEqual(len(patrols),7)
+            self.assertEqual(sum(n['avatar']['model']>=13 for n in patrols),3)
             players={'observer':{'position':[-65.,0.,-30.]}}
             def body(p):return [p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5]
             def blocked(p):return any(prism_overlap(*body(p),o) for o in village.solids())
@@ -4194,9 +4198,9 @@ class GameOnlyTest(unittest.TestCase):
                     elif npc['slot'] in entered and npc['visit_index']==-1:returned.add(npc['slot'])
                     if d['open']:opened.add(row['id'])
                     if npc['activity']:activities.add(npc['activity'])
-                if len(returned)==6 and len(opened)==6:break
-            self.assertEqual(len(entered),6)
-            self.assertEqual(len(returned),6)
+                if len(returned)==len(patrols) and len(opened)==6:break
+            self.assertEqual(len(entered),len(patrols))
+            self.assertEqual(len(returned),len(patrols))
             self.assertEqual(len(opened),6)
             self.assertEqual(activities,{'visit','browse','cafe'})
             row=village.structure.rows['building-0-0'];key=row['id']+':'+str(DOOR_INDEX)
@@ -4214,12 +4218,13 @@ class GameOnlyTest(unittest.TestCase):
         now=[100.]
         profile={'slot':0,'nickname':'Guest','avatar':DEFAULT_AVATAR}
         with tempfile.TemporaryDirectory() as tmp:
-            world=FreeWorld(tmp,lambda:now[0])
+            world=FreeWorld(tmp,lambda:now[0],wall=lambda:10.*150.)
             session=world.enter('a',profile)
-            staff=[n for n in world.village.npcs if n.get('staffRole')]
-            self.assertEqual({n['staffRole'] for n in staff},{'market','cafe'})
-            self.assertEqual(len(session['npcs']),8)
-            self.assertEqual(len({n['slot'] for n in session['npcs']}),8)
+            self.assertCountEqual([n['staffRole'] for n in session['npcs'] if n.get('staffRole')],
+                                  ['market','cafe','beach',*['police']*5])
+            staff=[n for n in world.village.npcs if n.get('staffRole') in ('market','cafe')]
+            self.assertEqual(len(session['npcs']),len(world.village.npcs))
+            self.assertEqual(len({n['slot'] for n in session['npcs']}),len(session['npcs']))
             self.assertEqual({n['avatar']['model'] for n in staff},{5,14})
             for n in staff:
                 self.assertEqual(n['hp'],100)

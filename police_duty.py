@@ -4,6 +4,7 @@ import math
 
 from police_transport import (Transport, available_station, door_point, driver_boards,
                               driver_exits, free, stop_walking)
+from police_reserve import StationResponse
 from town_growth import worker
 from village import ensure_driver_roam, face_pedestrian_goal
 from village_maintenance import pedestrian_step
@@ -26,6 +27,7 @@ class Unit:
     cover: dict = None
     next_exit: float = 0.
     contact: float = 0.
+    regroup_until: float = 0.
 
 
 @dataclass
@@ -48,6 +50,9 @@ class Case:
     last_known: list = None
     searching: bool = False
     escaped: bool = False
+    started: float = 0.
+    backup_at: float = 0.
+    fleeing_since: float = None
 
     # The first unit is the original dispatch until an arrest leaves only
     # the arresting crew in charge of the transport.
@@ -103,9 +108,10 @@ class PoliceDuty:
         # belong in the pedestrian list, and neither seat can heal a wound.
         self.officers={}
         self.drivers={}
-        for car in self.patrols:
+        station=[c for c in world.traffic.cars.values() if c.get('police') and 'home' in c and not c.get('patrol')]
+        for car in [*self.patrols,*station]:
             key=car['id']
-            index=int(key.rsplit('-',1)[1])
+            index=int(key.rsplit('-',1)[1])+(0 if car.get('patrol') else 20)
             for roster,slot in ((self.officers,-710-index),(self.drivers,-720-index)):
                 n=worker(0,car['position'],world.village.last_tick)
                 n.pop('builderRole')
@@ -113,6 +119,8 @@ class PoliceDuty:
                 roster[key]=n
             self.officers[key]['avatar']['model']=(14 if car['avatar']['model']==9 else 9)
             car['patrolPartnerSlot']=self.officers[key]['slot']
+            car['patrolDriverSlot']=self.drivers[key]['slot']
+        self.reserve=StationResponse(self,station)
 
     def public(self,row,now):
         case=self.cases.get(id(row))
@@ -120,7 +128,10 @@ class PoliceDuty:
         state=dict(phase=case.phase,reason=case.reason,serious=not case.speed,vehicle=bool(row.get('vehicle')))
         active=case.phase in ('stop','checking','wanted')
         state['stars']=case.stars if active else 0
-        if case.phase=='wanted':state['patrolCount']=len(case.units)
+        if case.phase=='wanted':
+            state['patrolCount']=len(case.units)
+            pending=self.reserve.count(case)
+            if pending:state['reinforcements']=pending
         if active and case.searching:
             state.update(searching=True,remaining=max(0,math.ceil(case.expires-now)))
         if case.escaped:state['escaped']=True
@@ -140,13 +151,14 @@ class PoliceDuty:
         w=self.world
         player=next((k for k,r in w.players.items() if r is actor),None)
         if player is None and actor is not w.village.event.actor:return
-        if actor['hp']<=0 or not self.patrols:return
+        if actor['hp']<=0 or not (self.patrols or self.reserve.teams):return
         case=self.cases.get(id(actor))
         if case and (case.life!=actor['life'] or case.phase=='released' or now>=case.expires and case.phase!='arrest'):
             self.finish(case,now)
             case=None
         if case and case.phase=='arrest':return
         severity=SEVERITY.get(reason,3)
+        new_call=not case or case.phase!='wanted'
         if case:
             # A blast can report several injuries together. Only separate
             # incidents escalate beyond the most serious confirmed offence.
@@ -160,26 +172,33 @@ class PoliceDuty:
         else:
             case=Case(actor,actor['life'],reason,'wanted',now+120,player,stars=severity)
             self.cases[id(actor)]=case
+        if new_call:
+            case.started=now
+            case.backup_at=now+1.5
         case.last_report=now
         if player is not None:case.sighting(actor,now)
+        else:case.last_known=actor['position'][:]
 
     def sees(self,observer,target):
         return (observer and observer['hp']>0 and not observer.get('medicalState')
                 and distance(observer,target)<=SIGHT_RANGE and self.visible(observer,target))
 
     def track(self,case,target,now,allow_support=True):
-        # Sample the entire case twice a second. A free patrol must see the
-        # suspect itself before it can join, even while the lead has sight.
+        # Share one sighting check per case every half second. A radio call
+        # is never itself evidence of a new location.
         if now>=case.sight_test:
             case.sight_test=now+.5
             seen=any(self.sees(u.officer,target) or
                      self.sees(u.cover if u.patrol.get('patrolDriverOut') else u.patrol,target)
                      for u in case.units)
-            if allow_support and case.phase=='wanted' and len(case.units)<len(self.patrols):
+            if allow_support and case.phase=='wanted':
                 for patrol in self.available():
                     if self.sees(patrol,target):
                         self.assign(case,patrol,target)
                         seen=True
+                    elif seen and case.stars>=4 and now-case.started>=4.:
+                        # The lead can radio in a confirmed sighting to a distant car.
+                        self.assign(case,patrol,target)
             if seen:case.sighting(target,now)
         if now-case.seen_at>=LOSE_SIGHT:
             case.searching=True
@@ -258,12 +277,14 @@ class PoliceDuty:
         self.returning.setdefault(c['id'],{})[n['slot']]=(n,now+18.)
 
     def detach(self,case,now):
+        self.reserve.cancel(case,now)
         self.stop_car(case,None)
         for unit in case.units[:]:self.release_unit(case,unit,now)
 
     def release_unit(self,case,unit,now):
         case.units.remove(unit)
         c=unit.patrol
+        c.pop('patrolUrgency',None)
         c.pop('patrolPartner',None)
         if c.get('owner') is None:c.update(blueLight=False,siren=False)
         for n in (unit.officer,unit.cover):
@@ -377,6 +398,7 @@ class PoliceDuty:
             # driver role and may transport the suspect alone.
             self.drivers[key],self.officers[key]=unit.officer,self.drivers[key]
             c['patrolPartnerSlot']=self.officers[key]['slot']
+            c['patrolDriverSlot']=self.drivers[key]['slot']
 
     def arrest(self,case,unit,now):
         w=self.world
@@ -411,6 +433,8 @@ class PoliceDuty:
             row.update(weapon=None,moving=False,activity=None,velocity=[0.,0.,0.])
         # Only commit custody once the suspect can safely leave the vehicle.
         # All other crews return to their own cars, even on a same-tick tie.
+        self.reserve.cancel(case,now)
+        unit.patrol.pop('patrolUrgency',None)
         for other in case.units[:]:
             if other is not unit:self.release_unit(case,other,now)
         self.stop_car(case,None)
@@ -423,7 +447,7 @@ class PoliceDuty:
         if case.cover:case.cover.update(weapon=None,dialogue=None)
 
     def tick(self,now,dt,evading):
-        if not self.patrols:return
+        if not (self.patrols or self.reserve.teams):return
         self.recall(now,dt,evading)
         w=self.world
         active=[]
@@ -486,6 +510,9 @@ class PoliceDuty:
         # claim another crew. Stars and last sighting belong to the suspect.
         for case,car,target in active:
             if case.player is not None:self.track(case,target,now)
+            if case.phase=='wanted':
+                self.reserve.request(case,now)
+                for unit in case.units:unit.patrol['patrolUrgency']=case.stars
             if case.searching:
                 self.stop_car(case,None)
                 for unit in case.units[:]:
@@ -501,15 +528,44 @@ class PoliceDuty:
                 self.pursue(case,unit,car,target,now,dt,evading)
                 if case.phase in ('arrest','released'):break
             if not case.units and case.stopped is not None:self.stop_car(case,None)
+        self.reserve.tick(now,dt,evading)
         if now>=self.next_radar and w.players:
             self.next_radar=now+.2
             self.radar(now)
+
+    def regroup(self,case,unit,now,dt,evading):
+        # Pulling away from an arrest must not cancel the assignment or
+        # switch off the lights. The driver takes the wheel first.
+        c=unit.patrol
+        if not unit.regroup_until:unit.regroup_until=now+12.
+        if now>=unit.regroup_until:
+            self.release_unit(case,unit,now)
+            return
+        unit.contact=0.
+        c.update(patrolHalt=True,siren=False)
+        for field in ('cover','officer'):
+            n=getattr(unit,field)
+            if not n:continue
+            n.update(weapon=None,dialogue=None)
+            if not self.return_step(n,c,now,dt,evading):return
+            if n is self.officers[c['id']]:c['patrolPartner']=n['avatar']
+            setattr(unit,field,None)
+        unit.regroup_until=0.
+        unit.next_exit=now+.9
 
     def pursue(self,case,unit,car,target,now,dt,evading):
         c=unit.patrol;a=case.actor;w=self.world
         gap=distance(c,target)
         stationary=not car or abs(car['speed'])<.55 and not car.get('airborne')
         if case.speed:
+            # A sustained high-speed escape after a visible signal is a
+            # pursuit. Normal braking and a brief speed spike are not.
+            if case.player is not None and car and abs(car['speed'])*3.6>LIMIT+GRACE and gap<SIGHT_RANGE:
+                if case.fleeing_since is None:case.fleeing_since=now
+                if now-case.fleeing_since>=6. and self.visible(c,target):
+                    self.report(a,'Flucht vor Verkehrskontrolle',now)
+                    return
+            else:case.fleeing_since=None
             if stationary and gap<18 and self.visible(c,target):
                 if case.phase!='checking':
                     case.phase='checking'
@@ -534,8 +590,8 @@ class PoliceDuty:
             if unit.officer is None:return
             unit.next_exit=now
         officer=unit.officer
-        if gap>22 or not stationary:
-            self.release_unit(case,unit,now)
+        if unit.regroup_until or gap>30 or not stationary:
+            self.regroup(case,unit,now,dt,evading)
             return
         if not c.get('patrolDriverOut') and now>=unit.next_exit and abs(c['speed'])<=1.:
             unit.next_exit=now+.65
@@ -555,8 +611,13 @@ class PoliceDuty:
         reach=3.1 if car else 1.65
         if distance(officer,target)>reach or not self.visible(officer,target):
             unit.contact=0.
-            pace=w.village.walking_pace(officer,True) if officer['injured_legs'] else 3.45 if armed else 2.4
-            pedestrian_step(w,officer,target['position'],dt,now,pace,reach-.25,avoid_npcs=True)
+            # Each walk probe is capped at 12 cm. Split a running stride
+            # without increasing the search budget when the first probe fails.
+            sprint=not car and a.get('stance')=='sprint' and not officer['injured_legs']
+            pace=4.75 if sprint else w.village.walking_pace(officer,True) if officer['injured_legs'] else 3.45 if armed else 2.4
+            steps=2 if sprint else 1
+            for _ in range(steps):
+                if not pedestrian_step(w,officer,target['position'],dt/steps,now,pace,reach-.25,avoid_npcs=True):break
             return
         face_pedestrian_goal(officer,target['position'][0]-officer['position'][0],
                              target['position'][2]-officer['position'][2],dt)
