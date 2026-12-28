@@ -128,6 +128,7 @@ class TireSurface:
         self.bins={}
         self._town_roads=()
         self._town_entries=set()
+        self._parking_entries=set()
         for road in doc.get('roads',()):
             width=road.get('width',6.)/2
             for a,b in zip(road['points'],road['points'][1:]):
@@ -159,6 +160,12 @@ class TireSurface:
         rect=(x,z,x+w,z+d)
         self.add(rect,(priority,surface,None,rect))
 
+    def set_parking(self,bays):
+        # The same painted footprint is used by browser tyre prediction.
+        self._replace_rects(self._parking_entries,
+            ((p[0],p[2],p[0]+s[0],p[2]+s[2]) for p,s in (b['bounds'] for b in bays)),
+            'parking',8)
+
     def set_town_roads(self,roads):
         """Replace only the streets actually paved by this world's builders."""
         rects=tuple((r['x']-r['w']/2,r['z']-r['d']/2,r['x']+r['w']/2,r['z']+r['d']/2)
@@ -166,16 +173,19 @@ class TireSurface:
         if rects==self._town_roads:return
         # Edit the index at a construction milestone, keeping wheel queries
         # unchanged. An authored street might occupy the exact same rectangle.
-        if self._town_entries:
-            for key,rows in list(self.bins.items()):
-                rows[:]=[entry for entry in rows if id(entry) not in self._town_entries]
-                if not rows:del self.bins[key]
-            self._town_entries.clear()
-        for rect in rects:
-            entry=(5,'asphalt',None,rect)
-            self.add(rect,entry)
-            self._town_entries.add(id(entry))
+        self._replace_rects(self._town_entries,rects,'asphalt',5)
         self._town_roads=rects
+
+    def _replace_rects(self,entries,rects,surface,priority):
+        if entries:
+            for key,rows in list(self.bins.items()):
+                rows[:]=[entry for entry in rows if id(entry) not in entries]
+                if not rows:del self.bins[key]
+            entries.clear()
+        for rect in rects:
+            entry=(priority,surface,None,rect)
+            self.add(rect,entry)
+            entries.add(id(entry))
 
     def at(self,x,z):
         result='grass';best=0

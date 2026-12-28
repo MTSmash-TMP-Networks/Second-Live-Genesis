@@ -8,6 +8,7 @@ import json
 import math
 import sqlite3
 
+from residential_parking import growth_bay
 from village import ROADS, TREE_REGROW_SECONDS, face_pedestrian_goal, overlap
 from village_maintenance import pedestrian_step
 from village_structure import BUILDING_LAYOUT, VillageStructure, door_definition
@@ -61,6 +62,7 @@ def footprints(row):
     # including the garden. Switching asset packs must not evict a player.
     x,z,lane,*_ = LOTS[row['id']]
     yield [[x-10 if x<lane else x-5.4, 0., z-5], [15.4, 8., 10.]]
+    yield growth_bay(row['id'])['bounds']
     for r in row['roads']:
         yield road_box(r)
 
@@ -176,6 +178,7 @@ class TownGrowth:
         return self._project_colliders + [site] if site else self._project_colliders
 
     def refresh(self):
+        if hasattr(self.world,'city_life'):self.world.refresh_parking()
         self.world.traffic.tire_surfaces.set_town_roads(
             r for p in self.projects.values() for r in p['roads'][:p['roadCount']])
         self._project_colliders = []

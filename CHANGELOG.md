@@ -2,6 +2,9 @@
 
 ## 0.16.23
 
+- Mark residential and commuter parking on the ground and minimap. Add a bay at each new home during landscaping and share the same parking geometry with traffic, driving prediction and weather effects.
+- Give drivers 35 seconds to move an unattended car outside a marked space. Recheck seats and vehicle alignment before loading, prioritise wrecks and tow abandoned cars to the workshop. Keep the loading lane clear and use a replacement driver when all customer spaces are occupied.
+
 - Allow idle patrols with a clear view of a wanted player within 65 m to join a pursuit or resume a search. Share sightings and wanted stars, show multiple crews on the HUD and give custody to the first crew to complete the arrest. Keep ordinary speed checks with a single unit.
 - Let a newly dispatched patrol merge back from the shoulder without yielding to its own emergency signal.
 - Fit driver and passenger legs to the Mustang Fastback footwell during entry, driving and exit, including the lightweight NPC model.

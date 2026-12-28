@@ -113,8 +113,25 @@ class PoliceVehicleTests(unittest.TestCase):
         for p in self.w.players.values():p['position']=[0.,0.,146.]
         for npc in self.w.village.npcs:
             if npc.get('driverCar'):npc['position']=[0.,0.,134.]
+        # No invisible reset when the player leaves. Both abandoned
+        # patrols must pass through recovery before receiving a new driver.
+        self.t.cars={c['id']:c for c in self.patrols}
         self.now+=36.
         self.advance(1)
+        tow=self.t.service
+        self.assertEqual({c['id'] for c in tow.eligible(self.now)},set(self.t.cars))
+        self.assertFalse(any(c['npc'] for c in self.patrols))
+        parts=self.t.static(self.w)
+        collected=set()
+        for _ in range(2000):
+            self.now+=.2
+            tow.tick(self.w,self.now,.2,parts)
+            for c in self.patrols:
+                if c.get('towed'):collected.add(c['id'])
+                tow.repair_tick(self.w,c,self.now)
+                if c.get('serviceState')=='departing':tow.depart(self.w,c,.2,parts)
+            if all(c['npc'] and not c.get('serviceState') for c in self.patrols):break
+        self.assertEqual(collected,set(self.t.cars))
         for c in self.patrols:
             self.assertTrue(c['npc'])
             self.assertGreater(c['driverGeneration'],0)

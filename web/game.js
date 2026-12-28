@@ -772,12 +772,16 @@ function applyRoomPreview(result){
  const s=roomPreview;
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;freeView.setBlocks(s.blocks,result.revision,loadFreeTexture,loadFreeModel);}
  if(Array.isArray(result.scenery)){s.scenery=result.scenery;s.roads=result.villageRoads||[];freeView.village.set(s.scenery,s.roads);}
- if(Array.isArray(result.townGrowth)){s.townGrowth=result.townGrowth;s.townRoads=freeView.syncTownGrowth(s.townGrowth,s.roads);}
+ if(Array.isArray(result.townGrowth))s.townGrowth=result.townGrowth;
+ if(Array.isArray(result.residentialParking))s.residentialParking=result.residentialParking;
+ if(result.townGrowth||result.residentialParking||s.townGrowth&&result.villageRoads){
+  s.townRoads=freeView.syncTownGrowth(s.townGrowth||[],s.roads,s.residentialParking);
+ }
  if(result.constructionWork||result.scenery)freeView.syncConstructionWork(result.constructionWork);
  if(Object.hasOwn(result,'serviceStation'))s.station=result.serviceStation;
  if(Object.hasOwn(result,'hospital'))s.hospital=result.hospital;
  if(result.terrain){s.police=result.terrain.policeStation;s.fireStation=result.terrain.fireStation;}
- if(Array.isArray(result.blocks)||Array.isArray(result.scenery)){
+ if(Array.isArray(result.blocks)||Array.isArray(result.scenery)||result.residentialParking){
   const rows=s.blocks.concat(s.scenery,s.station?[s.station]:[],s.hospital?[s.hospital]:[],s.police?[s.police]:[],s.fireStation?[s.fireStation]:[],s.station?.taxiParking?[s.station.taxiParking]:[]);
   freeView.setVegetationObstacles(rows.concat(s.townGrowth||[]),s.townRoads||s.roads);freeView.setWeatherObstacles([]);
  }
@@ -1754,8 +1758,9 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(Number.isSafeInteger(result.revision))s.revision=result.revision;
  if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
  if(Array.isArray(result.townGrowth))s.townGrowth=result.townGrowth;
- if(s.townGrowth&&(result.townGrowth||result.villageRoads)){
-  s.townRoads=freeView.syncTownGrowth(s.townGrowth,s.villageRoads);
+ if(Array.isArray(result.residentialParking))s.residentialParking=result.residentialParking;
+ if(result.townGrowth||result.residentialParking||s.townGrowth&&result.villageRoads){
+  s.townRoads=freeView.syncTownGrowth(s.townGrowth||[],s.villageRoads,s.residentialParking);
  }
  if(result.treeUpdates)applyTreeUpdates(s,result.treeUpdates);
  if(Array.isArray(result.scenery))s.scenery=result.scenery;
@@ -1776,7 +1781,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   // A cosmetic impact does not invalidate the rain/roof spatial cache.
   if(!s.collisionPacket||s.weatherCollisionPacket!==s.collisionPacket){freeView.setWeatherObstacles(s.obstacles);s.weatherCollisionPacket=s.collisionPacket;}
  }
- if(result.townGrowth||result.scenery||result.blocks||result.sceneCollision||!s.vegetationReady){
+ if(result.townGrowth||result.residentialParking||result.scenery||result.blocks||result.sceneCollision||!s.vegetationReady){
   s.vegetationReady=true;
   freeView.setVegetationObstacles(s.blocks.concat(s.townGrowth||[],s.scenery||[],s.serviceStation?[s.serviceStation]:[],s.hospital?[s.hospital]:[],s.terrain?.policeStation?[s.terrain.policeStation]:[],s.terrain?.fireStation?[s.terrain.fireStation]:[],s.serviceStation?.taxiParking?[s.serviceStation.taxiParking]:[]),s.townRoads||s.villageRoads||[]);
  }
@@ -1986,7 +1991,8 @@ function prepareWorldView(snapshot,needs){
  freeView.setBlocks(blocks,snapshot.revision,loadFreeTexture,loadFreeModel);freeView.village.set(scenery,snapshot.villageRoads||[]);
  if(snapshot.constructionWork)freeView.syncConstructionWork(snapshot.constructionWork);
  const obstacles=blocks.concat(scenery,snapshot.serviceStation?[snapshot.serviceStation]:[],snapshot.hospital?[snapshot.hospital]:[],snapshot.terrain?.policeStation?[snapshot.terrain.policeStation]:[],snapshot.terrain?.fireStation?[snapshot.terrain.fireStation]:[],snapshot.serviceStation?.taxiParking?[snapshot.serviceStation.taxiParking]:[]);
- const streets=snapshot.townGrowth?freeView.syncTownGrowth(snapshot.townGrowth,snapshot.villageRoads):snapshot.villageRoads;
+ const streets=snapshot.townGrowth||snapshot.residentialParking?
+  freeView.syncTownGrowth(snapshot.townGrowth||[],snapshot.villageRoads,snapshot.residentialParking):snapshot.villageRoads;
  freeView.setVegetationObstacles(obstacles.concat(snapshot.townGrowth||[]),streets||[]);freeView.setWeatherObstacles([]);
  worldPreparation.terrainKey=JSON.stringify(snapshot.terrain);worldPreparation.earthKey=JSON.stringify(snapshot.terrainEdits||[]);
  freeView.setTerrain(snapshot.terrain,snapshot.terrainVisual);freeView.updateEarth(snapshot.terrainEdits||[],snapshot.groundBlasts);
@@ -3378,7 +3384,7 @@ function minimapRoomShapes(walls,objects,layout,bodies,held){
 let lastMinimap=-Infinity;
 function freeMinimapLayer(s,dpr){
  const cached=s.minimapLayer;
- if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.town===s.townGrowth&&cached.parks===s.parkMapKey&&cached.dpr===dpr)return cached;
+ if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.town===s.townGrowth&&cached.parking===s.residentialParking&&cached.parks===s.parkMapKey&&cached.dpr===dpr)return cached;
  // Rasterize the static map once at the same device-pixel scale as the
  // on-screen map. Every render frame now only transforms that image.
  const half=FREE_LAYOUT.half,east=s.terrain?.frontier?.east??half,cx=(east-half)/2;
@@ -3425,6 +3431,7 @@ function freeMinimapLayer(s,dpr){
     box([x+w/2,0,z+d/2],[w,0,d],ready?'#efdfbc':'#f2ab4a');
    }
    for(const r of s.townRoads||s.villageRoads||[])if(r.kind==='street')box([r.x,0,r.z],[r.w,0,r.d],'#5e6162');
+   for(const r of s.townRoads||[])if(r.kind==='parking')box([r.x,0,r.z],[r.w,0,r.d],'#549ad6');
   }
   for(const park of s.parkRows||[]){
    const {p,s}=freeBounds(park);box(p,s,park.kind==='beach'?'#efd291':park.kind==='transit-stop'?'#16969a':'#8ab35e');
@@ -3433,7 +3440,7 @@ function freeMinimapLayer(s,dpr){
   for(const b of s.blocks){if((b.hp??100)<=0)continue;const {p,s}=freeBounds(b);box(p,s,b.model?'#e1bc85':b.texture?'#9bbeb8':'#a9b5bc');}
   for(const x of [-half,east])box([x,0,0],[.2,0,2*half],'#abb8bf');
   for(const z of [-half,half])box([cx,0,z],[east+half,0,.2],'#abb8bf');box([0,0,half],[2,0,.3],'#68e3b7');
- return s.minimapLayer={canvas,half:margin,cx,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,parks:s.parkMapKey};
+ return s.minimapLayer={canvas,half:margin,cx,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,parking:s.residentialParking,parks:s.parkMapKey};
 }
 function policeMarker(ctx,x,y,r){
  ctx.save();ctx.translate(x,y);

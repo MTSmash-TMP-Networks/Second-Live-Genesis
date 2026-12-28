@@ -233,6 +233,7 @@ class RecoveryTests(unittest.TestCase):
     def test_tow_lane_and_live_clearance_rechecked_after_retry(self):
         tow = TowService.__new__(TowService)
         tow.traffic = self.world.traffic
+        tow.parking, tow.unattended_since, tow.next_parking_scan = [], {}, 0.
         tow.bodyState = {}
         tow.collision_shape = service_vehicle_shape(self.world, 'tow-service')
         tow.station = dict(bay=[-21., 0., 0.], drop=[-27., 0., 0.])

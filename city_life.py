@@ -74,14 +74,18 @@ class Access:
 
 class CityLife:
     # Compact residential pilot: two private cars, existing pedestrian actors.
-    # Locations are on the grass verge rather than in a live traffic lane.
-    SPECS = ((-100,-1,0,(-46,-47,-48,-41),(-13,-12,-11)),
-             (-101,1,1,(-42,-41,-40),(-26,-27,-25)))
+    # Leave the full six-metre parking bay clear of house and shop paths,
+    # including entrances offset from the facade centre in the native kits.
+    SPECS = ((-100,-1,0,(-54.5,-41,-40),(-25,-24,-23)),
+             (-101,1,1,(-55.5,-42,-41),(-25,-26)))
 
     def __init__(self,world):
         self.world=world
         self.trips={}
         self.cars={}
+        # A player can take a car and cancel its commute. Keep only the
+        # surveyed parking coordinates, independent of the live vehicle.
+        self.parking={}
         self.hours=self.game_hours()
         self.checked=-math.inf
         self._day_key=None
@@ -134,7 +138,8 @@ class CityLife:
             samples=[]
             for j in range(int(route.length*4)):
                 d=j*.25;x,z,a=route.sample(d)
-                if abs(x+65)<2 and -57<z<-3 and abs(wrap(a-yaw))<.02:samples.append((d,x,z,a))
+                # Include the straight approach for bays by the first houses.
+                if abs(x+65)<2 and -66<z<-3 and abs(wrap(a-yaw))<.02:samples.append((d,x,z,a))
             if not samples:continue
             npc=w.village.life.actors[slot]
             car=road_car('commute-car-'+str(i),'sedan','grand-tourer',('#536571','#8a6c58')[i-1],
@@ -161,6 +166,7 @@ class CityLife:
                 return None
             home,work=bay(home_z),bay(work_z)
             if not home or not work:continue
+            self.parking[slot]={'home':home['p'][:], 'work':work['p'][:]}
             car.update(position=home['p'][:],yaw=yaw,d=home['join'],npc=False,
                        parked=True,driverAway=True,driverIndex=120+i,commuterSlot=slot)
             t.cars[car['id']]=car

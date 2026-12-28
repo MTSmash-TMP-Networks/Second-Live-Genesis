@@ -2491,6 +2491,7 @@ class Traffic:
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
         for k in ('eventTaxi','eventPassenger','eventDropoffD'):c.pop(k,None)
+        c.pop('towRetryAt',None)
         c.update(owner=player,ownerLife=row['life'],seatSlot=row['slot'],npc=False,speed=0.,steer=0.,input=[0.,0.],inputAt=now,parked=False,abandoned=None,weatherGrip=self.adhesion)
         reset_signals(c)
         reset_motion(c,preserve_body=True)
@@ -2505,14 +2506,21 @@ class Traffic:
         need(abs(c['speed'])<2.2 and not c.get('airborne'),'Zum Aussteigen zuerst anhalten')
         need(not c.get('publicBus') or c.get('busAtStop') or not c.get('npc') or c.get('fireAt') is not None or c['hp']<=0,'Warte auf die nächste Bushaltestelle')
         p=self.safe_exit(world,c,player);need(p is not None,'Kein freier Ausstieg')
+        driver=c['owner']==player
         self.release(player,row,now)
         row.update(position=p,yaw=c['yaw'],move_at=now,weapon=None)
+        if driver and self.service and self.service.station:
+            from vehicle_service import PARKING_GRACE, parked_in, unattended
+            if unattended(c):
+                if parked_in(c,self.service.parking):return 'Auf Stellplatz geparkt'
+                return f'Kein Stellplatz – du hast {int(PARKING_GRACE)} Sekunden zum Umparken.'
         return 'Ausgestiegen'
     def release(self,player,row,now):
         if row.get("vehicleRole")=="pilot":return self.airfield.release(row,now)
         c=self.get(row)
         if c and c.get('passenger')==player:
             for k in ('passenger','taxiDropoffD','taxiDestination','taxiWait','taxiHailUntil'):c.pop(k,None)
+            if c.get('owner') is None and not c.get('npc'):c['abandoned']=now
         elif c and c['owner']==player:
             reset_signals(c)
             c.update(owner=None,ownerLife=None,seatSlot=None,npc=False,input=[0.,0.],speed=0.,steer=0.,brake=True,abandoned=now);reset_motion(c,preserve_body=True)
@@ -2869,9 +2877,10 @@ class Traffic:
                     if body_enabled(c) and (c.get('airborne') or abs(c.get('verticalSpeed',0.))>.025 or abs(c.get('pitchRate',0.))>.025 or abs(c.get('rollRate',0.))>.025):
                         c['position']=self.settle_body(world,c,p,yaw,step,static)
                     if c.get('constructionMachine') or c.get('serviceMachine'):continue # never join ordinary NPC traffic
-                    # An abandoned car stays where the player left it. Rejoin
-                    # traffic only when nobody can see the reset or occupy its start.
-                    if not burning and c['abandoned'] is not None and now-c['abandoned']>35 and all(math.dist(r['position'],p)>45 for r in world.players.values()):
+                    # A fire engine is too large for the flatbed. Passenger
+                    # cars stay where they were left until physically collected.
+                    if (c.get('fireEngine') and not burning and c['abandoned'] is not None
+                            and now-c['abandoned']>35 and all(math.dist(r['position'],p)>45 for r in world.players.values())):
                         self.restore_unseen(world,c,static,45.)
                     continue
                 if c['parked']:
