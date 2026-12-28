@@ -59,6 +59,9 @@ class TrafficFlow:
         self.road_work=None
         self.responders=[];self.signal_stops={}
         self.local_cache={};self.local_revision=None;self.next_plan=traffic.last
+        # Reuse the fixed route samples for all signals and priority junctions.
+        samples=[[(k*route.length/n,route.center(k*route.length/n)) for k in range(n)]
+                 for route in traffic.routes for n in (max(1,math.ceil(route.length/.5)),)] if doc.get('roadJunctions') else []
         for index,(x,z) in enumerate(doc.get('roadJunctions',[])):
             arms=[]
             for road in doc.get('roads',[]):
@@ -72,17 +75,31 @@ class TrafficFlow:
                 ux,uz=dx/norm,dz/norm
                 width=road['width'];px=x+ux*(STOP+1.4)+uz*(width/2+.5);pz=z+uz*(STOP+1.4)-ux*(width/2+.5)
                 arms.append({'id':road['id'],'out':[ux,uz],'position':[px,traffic.terrain.height(px,pz),pz],'yaw':math.atan2(ux,uz)})
+            # City roads run through several intersections without ending
+            # there. Keep existing physical lights; add internal right-of-way
+            # reservations for the other city-grid crossings.
+            virtual=len(arms)<3 and z>=244 and bool(doc.get('harbor'))
+            if virtual:
+                for road in doc.get('roads',()):
+                    if not road['id'].startswith(('harbor-avenue-','harbor-cross-')):continue
+                    a,b=road['points'][0],road['points'][-1]
+                    dx,dz=b[0]-a[0],b[1]-a[1];length=math.hypot(dx,dz)
+                    if length<.1:continue
+                    ux,uz=dx/length,dz/length
+                    along=(x-a[0])*ux+(z-a[1])*uz
+                    if not .1<along<length-.1 or abs((x-a[0])*uz-(z-a[1])*ux)>.1:continue
+                    for side in (-1,1):
+                        arms.append({'id':road['id']+(':-' if side<0 else ':+'),
+                                     'out':[side*ux,side*uz]})
             if len(arms)<3:continue
-            j={'id':'junction-'+str(index),'center':[x,z],'arms':arms,'active':0,'phase':'green','since':traffic.last,'holder':None,'lastProgress':traffic.last,'holderD':None,'blocked':{},'next':0,'wait':{}}
+            j={'id':'junction-'+str(index),'center':[x,z],'arms':arms,'active':0,'phase':'green','since':traffic.last,'holder':None,'lastProgress':traffic.last,'holderD':None,'blocked':{},'next':0,'wait':{},'virtual':virtual}
             self.junctions.append(j)
             for i,route in enumerate(traffic.routes):
-                n=max(1,math.ceil(route.length/.5))
                 # An out-and-back service can traverse this same signal
                 # twice, approaching from opposite sides on separate legs.
                 passes=[]
-                for k in range(n):
-                    d=k*route.length/n
-                    delta=math.dist(route.center(d),(x,z))
+                for d,p in samples[i]:
+                    delta=math.dist(p,(x,z))
                     if delta>3.:continue
                     if passes and abs(signed_distance(route,passes[-1][1],d))<10.:
                         passes[-1]=min(passes[-1],(delta,d))
@@ -115,8 +132,10 @@ class TrafficFlow:
         for c in cars.values():
             value=self.info(c)
             if value:infos[c['id']]=value
+        grouped={}
+        for key,(d,r) in infos.items():grouped.setdefault(r['junction']['id'],[]).append((key,d,r))
         for j in self.junctions:
-            center=[j['center'][0],0.,j['center'][1]]
+            entries=grouped.get(j['id'],())
             holder=cars.get(j['holder'])
 
             if holder is not None:
@@ -132,13 +151,20 @@ class TrafficFlow:
             elif j['holder'] is not None:j['holder']=None
             j['blocked']={key:until for key,until in j['blocked'].items() if now<until}
             if j['holder'] is None:
-                inside=[(d,key) for key,(d,r) in infos.items() if r['junction'] is j and -CLEAR<=d<5.5 and key not in j['blocked']]
-                if inside and j['phase']!='green':
+                inside=[(d,key) for key,d,r in entries if -CLEAR<=d<5.5 and key not in j['blocked']]
+                if inside and (j.get('virtual',False) or j['phase']!='green'):
                     j['holder']=min(inside)[1];j['lastProgress']=now;j['holderD']=None
             present={}
-            for key,(d,r) in infos.items():
-                if r['junction'] is j and -CLEAR<=d<=APPROACH and key not in j['blocked']:
+            for key,d,r in entries:
+                if -CLEAR<=d<=APPROACH and key not in j['blocked']:
                     present.setdefault(r['arm'],[]).append((d,key))
+            if j.get('virtual',False):
+                # First arrived near the junction, first served. Reserve
+                # only one car until it clears, never wait on an empty arm.
+                ready={key:d for key,d,_ in entries if -CLEAR<=d<=STOP+2.5 and key not in j['blocked']}
+                j['wait']={key:j['wait'].get(key,now) for key in ready}
+                j['preferred']=min(ready,key=lambda key:(j['wait'][key],ready[key],key),default=None)
+                continue
             j['wait']={a:j['wait'].get(a,now) for a in present}
             age=now-j['since'];arms=j['arms'];active=arms[j['active']]['id']
             if j['phase']=='green':
@@ -169,7 +195,11 @@ class TrafficFlow:
                 if distance<ahead<=APPROACH:
                     desired=min(desired,max(.5,math.sqrt(8.*self.traffic.adhesion*max(0.,ahead-STOP))))
         if j['holder']==c['id']:return desired,None
-        green=j['phase']=='green' and j['arms'][j['active']]['id']==r['arm']
+        if j.get('virtual',False) and j['holder'] is None and j.get('preferred') in (None,c['id']) and c['id'] not in j['blocked']:
+            if distance<=STOP+2.5:
+                j['holder']=c['id'];j['lastProgress']=now;j['holderD']=distance
+            return desired,None
+        green=not j.get('virtual',False) and j['phase']=='green' and j['arms'][j['active']]['id']==r['arm']
         remaining=max(0.,distance-STOP)
         if green and j['holder'] is None and remaining<=2.5 and c['id'] not in j['blocked']:
             j['holder']=c['id'];j['lastProgress']=now;j['holderD']=distance;return desired,None
@@ -182,7 +212,7 @@ class TrafficFlow:
         return [{'id':j['id'],'arms':[{**a,'hp':furniture.get('signal:'+j['id']+':'+a['id'],{}).get('hp',100),
                  'state':('off' if furniture.get('signal:'+j['id']+':'+a['id'],{}).get('hp',100)<=0 else
                           j['phase'] if j['phase']!='red' and i==j['active'] else 'red')}
-                 for i,a in enumerate(j['arms'])]} for j in self.junctions]
+                 for i,a in enumerate(j['arms'])]} for j in self.junctions if not j.get('virtual',False)]
     def begin_tick(self,world):
         self.local_cache.clear();self.local_revision=world.revision
         crew=getattr(world,'maintenance',None)

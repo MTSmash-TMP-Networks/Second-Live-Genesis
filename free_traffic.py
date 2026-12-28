@@ -937,6 +937,47 @@ class Route:
         x=p[0]-dz/norm*1.55;z=p[1]+dx/norm*1.55
         return x,z,math.atan2(-dx,-dz)
 
+def region_loops(roads, village):
+    """Fixed regional circuits, using the existing road centrelines.
+
+    Collapse straight tangents before rounding junction corners so the
+    inner lane never reverses around a closely spaced spline endpoint.
+    No searches or route construction in the simulation tick.
+    """
+    def simplify(points):
+        out=[]
+        for p in points:
+            while len(out)>=2:
+                a,b=out[-2:]
+                ux,uz=b[0]-a[0],b[1]-a[1]
+                vx,vz=p[0]-b[0],p[1]-b[1]
+                if abs(ux*vz-uz*vx)>1e-6 or ux*vx+uz*vz<=0:break
+                out.pop()
+            out.append(p)
+        return out
+    # The east and west country roads, and the village-facing alternative.
+    east=roads['east-country']
+    through=concat(roads['village-south'][::-1],village[::-1],roads['village-north'][::-1])
+    north=[concat(east,roads['west-country']),concat(through,roads['west-country'])]
+    trunk=concat(roads['hotel-south'][::-1],roads['harbor-approach'])
+    ridge=roads['harbor-ridge']
+    districts=[
+        [[-16,244],[112,244],[112,332],[48,332],[48,376],[-78,376],[-78,288],[-16,288],[-16,244]],
+        [[-16,244],[-78,244],[-78,288],[48,288],[48,332],[112,332],[112,376],[-16,376],[-16,244]],
+        concat([[-16,244]],ridge,[[112,288],[48,288],[48,332],[-78,332],[-78,288],[48,288],[48,244],[-16,244]]),
+    ]
+    # concat removes a repeated final point; preserve the approach
+    # intersection on the return leg explicitly.
+    result=[]
+    for i,city in enumerate(districts):
+        raw=concat(north[i%2],trunk,city,[[-16,244]],trunk[::-1],roads['hotel-link'])
+        loop=simplify(raw+[raw[0]])[:-1]
+        for points in (loop,loop[::-1]):
+            route=Route(points,5.)
+            route.regional=True
+            result.append(route)
+    return result
+
 def routes(doc):
     r={r['id']:r['points'] for r in doc.get('roads',[])}
     if not all(k in r for k in ('east-country','village-north','village-south','west-country','hotel-link')):return []
@@ -966,6 +1007,7 @@ def routes(doc):
             line=Route(loop,5.)
             line.hotel_shuttle=True
             loops.append(line)
+            loops.extend(region_loops(r,village))
     return loops
 
 def road_car(key,kind,model,color,p,yaw,route,d,cruise,driver,now,shape):
@@ -1209,10 +1251,17 @@ class Traffic:
         colors=['#667785','#a03236','#3e454a','#eeeff2','#31574d','#4a5e80','#b49c7b','#535764','#efbd28','#efbd28','#efbd28']
         # All five supplied models are used; the three taxis use the four-door SUV.
         models=['grand-tourer','muscle-coupe','luxury-suv','mid-engine-supercar','boxy-off-roader','luxury-suv','grand-tourer','muscle-coupe','luxury-suv','luxury-suv','luxury-suv']
+        region=[j for j,r in enumerate(self.routes) if getattr(r,'regional',False)]
         for i,(kind,color) in enumerate(zip(kinds,colors)):
-            # Redistribute two civilian drivers, keeping the simulation budget fixed.
+            # Keep mission-specific local loops and hotel visitor IDs stable.
             route_index=i-2 if len(self.routes)>4 and i in (6,7) else i%4
+            if i<6 and region:
+                route_index=region[(0,2,1,3,4,5)[i]]
             route=self.routes[route_index];d=(.19+.29*(i//4))*route.length
+            if i<6 and region:
+                # Spread existing cars over the north, hillside and city
+                # rather than spawn a second fleet or crowd one crossing.
+                d=(.07,.068,.23,.76,.36,.60)[i]*route.length
             x,z,yaw=route.sample(d)
             driver={**DEFAULT_AVATAR,'model':[1,14,5,18,3,13,4,16,2,15,6][i]}
             key='car-'+str(i+1)
@@ -1223,7 +1272,7 @@ class Traffic:
         # existing civilian or create a proxy when the original model isn't installed.
         shape=(vehicle_profiles or {}).get('mustang-fastback')
         if shape:
-            route_index=3
+            route_index=region[-1] if region else 3
             route=self.routes[route_index]
             for offset in range(0,int(route.length),7):
                 d=(.77*route.length+offset)%route.length

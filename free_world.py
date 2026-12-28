@@ -1124,6 +1124,7 @@ class FreeWorld:
                     add('lamp:'+str(index),'street-lamp',[r['x']+side*(r['w']/2+2.10),0.,z],-side*math.pi/2)
                     index+=1;z+=14
         for j in self.traffic.flow.junctions:
+            if j['virtual']:continue
             for a in j['arms']:
                 add('signal:'+j['id']+':'+a['id'],'traffic-light',a['position'],a['yaw'])
         with closing(sqlite3.connect(self.path)) as db,db:
