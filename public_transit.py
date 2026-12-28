@@ -120,7 +120,7 @@ class PublicTransit:
         """
         from free_traffic import intersects,local_point
         w=self.world;c=self.car;s=self.stops[self.index]
-        checked=0
+        checked=0;blocked=False
         # Reserve a few metres of the inbound lane as well as the bay;
         # a late pedestrian can block the entry point itself.
         road_probes=[]
@@ -131,9 +131,9 @@ class PublicTransit:
                 x,z,a=route.sample(c['d']+min(remaining,offset))
                 road_probes.append(([x,c['position'][1],z],a))
         for n in w.village.npcs:
-            if (n['hp']<=0 or n.get('medicalInCar') or n.get('medicalState') or n.get('vehicleDownAt') is not None
-                    or n.get('seat') or not intersects(probe,yaw,w.body_box(n['position']),c)):
-                continue
+            if n['hp']<=0 or n.get('medicalInCar') or not intersects(probe,yaw,w.body_box(n['position']),c):continue
+            blocked=True
+            if n.get('medicalState') or n.get('vehicleDownAt') is not None or n.get('seat'):continue
             request=n.get('busYield')
             if request and request['bus']==c['id'] and now<request['until']:continue
             if now<n.get('busYieldRetry',0.):continue
@@ -167,6 +167,7 @@ class PublicTransit:
                 n.pop('vehicleEvadeGoal',None);n['vehicleEvadeUntil']=0.
                 n['busYield']={'bus':c['id'],'stop':self.index,'goal':q,'until':now+12.}
                 break
+        return blocked
 
     def pedestrian_yield(self,n,now,dt):
         from village_maintenance import pedestrian_step
@@ -200,16 +201,21 @@ class PublicTransit:
         s=self.stops[self.index]
         if self.phase=='road':
             c['commuteStopD']=s['entry']
+            remain=(s['entry']-c['d'])%r.length
+            if .02<remain<10.:
+                # The last metres are a pedestrian zone. Hold before the
+                # ordinary road solver can make contact with somebody
+                # who is still crossing the entry lane.
+                x,z,a=r.sample(c['d']+min(remain,max(.85,abs(c['speed'])*dt+.60)))
+                if self.yield_blockers([x,c['position'][1],z],a,now):
+                    c.update(speed=0.,brake=True)
+                    transmission(c,0.,0.,dt)
+                    return True
             t.flow.npc_step(self.world,c,dt,static,now)
             remain=(s['entry']-c['d'])%r.length
             if min(remain,r.length-remain)<.02 and abs(c['speed'])<.2:
                 self.phase='arrive';self.progress=0.;self.blocked_since=None
                 c.pop('commuteStopD',None);c['commuteConnector']=True
-            elif remain<10. and abs(c['speed'])<.30:
-                # The ordinary moving-car warning no longer sees a bus
-                # stopped by a pedestrian in front of its bay.
-                x,z,a=r.sample(c['d']+min(remain,.75))
-                self.yield_blockers([x,c['position'][1],z],a,now)
             return True
         if self.phase=='dwell':
             c.update(speed=0.,brake=True,indicator=0)

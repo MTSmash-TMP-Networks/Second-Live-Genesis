@@ -552,6 +552,41 @@ class PublicLifeTests(unittest.TestCase):
         self.assertEqual(c['hp'],100)
         self.assertTrue(c['npc'])
 
+    def test_bus_brakes_on_entry_lane_until_pedestrian_is_clear(self):
+        from city_life import pose
+        from free_traffic import local_point,intersects
+        for weather in ('rain','snow'):
+            with self.subTest(weather=weather):
+                w,clock=self.make_world()
+                w.village.weather.update(rain=.9 if weather=='rain' else 0.,
+                                         snow=.9 if weather=='snow' else 0.,wetness=.9,
+                                         temperature=-4. if weather=='snow' else 8.)
+                line=w.public_transit.express
+                c=line.car;s=line.stops[0];route=w.traffic.routes[c['route']]
+                w.traffic.cars={c['id']:c}
+                d=s['entry']-4.9;x,z,a=route.sample(d);p=pose(w,x,z)
+                c.update(position=p,yaw=a,d=d,speed=0.,brake=True,commuteStopD=s['entry'])
+                line.phase='road'
+                q=local_point(p,a,0.,-3.1)
+                q[1]=w.village.walk_height(q[0],q[2])
+                n=w.public_life.pedestrian(-9871,'Wartender',7,1,q,'bus-test')
+                w.village.npcs=[n]
+                self.assertFalse(intersects(p,a,w.body_box(q),c))
+                static=w.traffic.static(w)
+                requested=False
+                for _ in range(20*30):
+                    clock[0]+=.05
+                    line.step(c,.05,static,clock[0])
+                    if n.get('busYield'):
+                        requested=True
+                        line.pedestrian_yield(n,clock[0],.05)
+                    self.assertEqual(n['hp'],100)
+                    self.assertIsNone(n.get('vehicleDownAt'))
+                    if line.phase=='dwell':break
+                self.assertTrue(requested)
+                self.assertEqual(c['hp'],100)
+                self.assertEqual(line.phase,'dwell')
+
     def test_waiting_guest_and_bystander_clear_stationary_shuttle(self):
         from free_traffic import intersects,local_point
         w,clock=self.make_world()
