@@ -1,7 +1,9 @@
 """Public transit, larger parks and weather-aware beach visitors."""
 import math
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 
 from free_world import FreeWorld, SPAWN, ray_box, chair_pose
 from game_accounts import DEFAULT_AVATAR
@@ -9,11 +11,13 @@ from park_life import intersects
 from world_capture import CaptureError
 
 class PublicLifeTests(unittest.TestCase):
-    def make_world(self,wall_time=12.*150.):
-        tmp=tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+    def make_world(self,wall_time=12.*150.,*,saved=None):
+        if saved is None:
+            tmp=tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            saved=tmp.name
         clock=[100.];wall=[wall_time]
-        w=FreeWorld(tmp.name,clock=lambda:clock[0],wall=lambda:wall[0])
+        w=FreeWorld(saved,clock=lambda:clock[0],wall=lambda:wall[0])
         self.addCleanup(w.stop_simulation)
         self.addCleanup(setattr,w,'_simulation_active',False)
         w._simulating=True;w._simulation_active=True;w.village.event.next_at=math.inf
@@ -261,6 +265,243 @@ class PublicLifeTests(unittest.TestCase):
                 self.assertFalse(n.get('publicSwim'))
                 self.assertFalse(n.get('swimming'))
                 self.assertFalse(w.terrain.water(n['position'][0],n['position'][2]))
+
+    def beach_service(self,temperature,*,move_bar=False):
+        """Real 20 Hz village simulation, restricted to the five beach actors."""
+        w,clock=self.make_world()
+        if move_bar:
+            # A pre-kiosk save leaves only the far end of the beach free.
+            with closing(sqlite3.connect(w.path)) as db,db:
+                db.executemany('INSERT INTO blocks(owner,slot,cell,dims) VALUES(?,?,?,?)',[
+                    ('guest',1,'[270,2,126]','[2,2,12]'),('guest',1,'[264,2,80]','[1,1,1]')])
+            w.stop_simulation()
+            w,clock=self.make_world(saved=w.path.parent)
+            self.assertLess(w.public_life.bar.counter[2],40.)
+        viewer=self.observer(w,'visitor',1,[131.,.55,50.])
+        v=w.village
+        guests=[n for n in v.npcs if w.public_life.manages(n) and n.get('dailyPlace')=='beach-east']
+        staff=next(n for n in v.npcs if n.get('staffRole')=='beach')
+        self.assertEqual(len(guests),4)
+        v.npcs[:]=[*guests,staff]
+        v.growth=None  # No construction crew spawns during the long visit.
+        v.weather.update(temperature=temperature,rain=0.,snow=0.,storm=0.,wetness=0.,cover=0.)
+        def step():
+            clock[0]+=.05
+            v.tick(clock[0],w.players,w.blocked,ray_box,w.solid_rows,w.body_box,SPAWN)
+        return w,clock,viewer,guests,staff,step
+
+    def test_volleyball_rally_between_lounger_breaks(self):
+        w,clock,viewer,guests,staff,step=self.beach_service(16.)
+        court=w.public_life.court
+        x,z=court['x'],court['z']
+        parts=w.public_life.sites['beach-east']['colliders']
+        net,=[p for p in parts if p['type']=='volley-net']
+        self.assertEqual(sum(p['type']=='volley-post' for p in parts),2)
+        net_top=net['bounds'][0][1]+net['bounds'][1][1]
+        seated=set();pair=set();hits=set();returned=set();flights=[]
+        for _ in range(20*150):
+            old={n['slot']:n['position'][:] for n in guests if not n.get('seat')}
+            step()
+            for n in guests:
+                slot=n['slot'];p=n['position']
+                if n.get('seat'):
+                    if slot in pair:returned.add(slot)
+                    seated.add(slot)
+                    continue
+                # Check the whole walk, including the detour around the net.
+                if slot in old:self.assertLess(math.dist(old[slot],p),.23)
+                self.assertFalse(w.blocked(p))
+                self.assertFalse(w.terrain.water(p[0],p[2]))
+                if n['activity']=='volleyHit':hits.add(slot)
+            balls=[n for n in guests if n.get('volleyBall')]
+            self.assertLessEqual(len(balls),1)
+            if balls:
+                ball=balls[0]['volleyBall']
+                if flights and flights[-1]==ball['start']:continue
+                flights.append(ball['start'])
+                players=[n for n in guests if n['activity'] in ('volleyReady','volleyHit','volleyMove')]
+                self.assertEqual(len(players),2)
+                for n in players:
+                    self.assertIn(n['slot'],seated)
+                    self.assertFalse(n.get('seat'))
+                    pair.add(n['slot'])
+                    self.assertLess(abs(n['position'][0]-x),court['width']/2)
+                    self.assertLess(abs(n['position'][2]-z),court['length']/2)
+                a,b=(n['position'] for n in players)
+                self.assertLess((a[2]-z)*(b[2]-z),0.)
+                actor,=[a for a in w.village.snapshot() if a.get('volleyBall')]
+                self.assertEqual(actor['volleyBall'],ball)
+                self.assertLessEqual(ball['start'],actor['motionTime']+.05)
+                self.assertLess(actor['motionTime'],ball['start']+ball['duration'])
+                # At the plane of the net the whole ball must clear the tape.
+                start,end=ball['from'],ball['to']
+                self.assertLess((start[2]-z)*(end[2]-z),0.)
+                t=(z-start[2])/(end[2]-start[2])
+                self.assertLess(abs(start[0]*(1-t)+end[0]*t-x),court['width']/2)
+                height=start[1]*(1-t)+end[1]*t+4*ball['rise']*t*(1-t)
+                self.assertGreater(height,net_top+.1)
+            if len(returned)==2:break
+        self.assertEqual(len(pair),2)
+        self.assertEqual(hits,pair)
+        self.assertEqual(returned,pair)
+        self.assertGreater(len(flights),6)
+        self.assertGreater(flights[-1]-flights[0],25.)
+        self.assertFalse(any('volleyBall' in n for n in w.village.snapshot()))
+
+    def test_volleyball_stops_in_a_storm(self):
+        w,clock,viewer,guests,staff,step=self.beach_service(16.)
+        for _ in range(20*75):
+            step()
+            if any(n.get('volleyBall') for n in guests):break
+        else:self.fail('No game started in dry weather')
+        players=[n for n in guests if n['activity'] in ('volleyReady','volleyHit','volleyMove')]
+        self.assertEqual(len(players),2)
+        w.village.weather.update(rain=.9,storm=.8,wetness=.9)
+        court=w.public_life.court
+        for i in range(20*50):
+            step()
+            if i>=10:
+                self.assertFalse(any(n.get('volleyBall') or n['activity']=='volleyHit' for n in guests))
+                if all(abs(n['position'][2]-court['z'])>court['length']/2 for n in players):break
+        else:self.fail('Players did not leave the court during the storm')
+        self.assertFalse(any('volleyBall' in n for n in w.village.snapshot()))
+
+    def test_interrupted_receiver_walks_around_the_net(self):
+        w,clock,viewer,guests,staff,step=self.beach_service(16.)
+        z=w.public_life.court['z']
+        for _ in range(20*90):
+            step()
+            if any(n.get('volleyBall') and n['volleyBall']['to'][2]<z for n in guests):break
+        else:self.fail('No return to the far side of the court')
+        player=next(n for n in guests if n['position'][2]<z)
+        self.assertFalse(w.village.damage_npc(player,None,12,clock[0]))
+        # A request can snapshot the partner mid-strike, before the next tick.
+        self.assertFalse(any('volleyBall' in n for n in w.village.snapshot()))
+        for _ in range(20*45):
+            p=player['position'][:]
+            step()
+            if player.get('seat'):break
+            self.assertFalse(w.blocked(player['position']))
+            self.assertLess(math.dist(p,player['position']),.23)
+        else:self.fail('An interrupted guest remained trapped behind the net')
+        self.assertEqual(player['seat']['kind'],'lie')
+
+    def test_swimmers_order_receive_carry_and_drink_on_free_loungers(self):
+        self.check_drink_round(25.,move_bar=False)
+
+    def test_guest_visits_with_relocated_bar_on_a_cool_day(self):
+        self.check_drink_round(16.,move_bar=True)
+
+    def check_drink_round(self,temperature,*,move_bar):
+        w,clock,viewer,guests,staff,step=self.beach_service(temperature,move_bar=move_bar)
+        sequence=('orderDrink','takeDrink','carryDrink','sipDrink','rest')
+        swam=set();beds={};visits={};served=set();finished=set();carried={}
+        displaced=None
+        for _ in range(20*360):
+            step()
+            at_counter=[n for n in guests if n['activity'] in ('orderDrink','takeDrink')]
+            self.assertLessEqual(len(at_counter),1)
+            for n in guests:
+                slot=n['slot'];activity=n['activity'];seat=n.get('seat')
+                if slot in finished:continue
+                if n.get('swimming'):swam.add(slot)
+                if slot not in visits:
+                    if seat:beds[slot]=seat['id']
+                    if activity!='orderDrink':continue
+                    self.assertEqual(slot in swam,temperature>=19.)
+                    self.assertIn(slot,beds)
+                    visits[slot]={}
+                    if displaced is None:
+                        # Sitting down at the free lounger must succeed even
+                        # while its last occupant is placing an order.
+                        displaced=slot
+                        viewer['position']=next(p[:] for part,p in w.public_life.access[slot]
+                                                if part['id']==beds[slot])
+                        self.assertEqual(w.sit(viewer,{'id':beds[slot]},clock[0]),'Hinlegen')
+                if activity not in sequence:continue
+                if activity in ('orderDrink','takeDrink'):
+                    self.assertFalse(seat)
+                    self.assertGreater(n['position'][0],staff['position'][0])
+                    self.assertLess(math.dist(n['position'],staff['position']),2.)
+                    if activity=='takeDrink' and staff['activity']=='serveDrink':served.add(slot)
+                elif activity=='carryDrink' and not seat:
+                    p=n['position']
+                    self.assertFalse(w.blocked(p))
+                    self.assertFalse(w.terrain.water(p[0],p[2]))
+                    self.assertLess(math.dist(p,carried.get(slot,p)),.13)
+                    carried[slot]=p[:]
+                elif activity=='sipDrink':
+                    self.assertEqual(seat['kind'],'lie')
+                    self.assertLess(math.dist(carried[slot],n['position']),1.1)
+                    self.assertEqual(n['position'],chair_pose(w.furniture_part(seat['id']))['position'])
+                    self.assertNotEqual(seat['id'],viewer['seat']['id'])
+                    if slot==displaced:self.assertLessEqual(abs(n['position'][2]-viewer['position'][2]),2.1)
+                times=visits[slot]
+                if activity in times:continue
+                self.assertEqual(activity,sequence[len(times)],(slot,times))
+                times[activity]=clock[0]
+                actor=next(a for a in w.village.snapshot() if a['slot']==slot)
+                self.assertEqual(actor['activity'],activity)
+                if activity=='rest':
+                    self.assertIn(slot,served)
+                    self.assertGreater(times['takeDrink']-times['orderDrink'],.8)
+                    self.assertGreater(times['carryDrink']-times['takeDrink'],.8)
+                    self.assertGreater(times['sipDrink']-times['carryDrink'],2.)
+                    self.assertGreater(times['rest']-times['sipDrink'],12.)
+                    self.assertEqual(seat['kind'],'lie')
+                    finished.add(slot)
+            if len(finished)==4:break
+        self.assertEqual(finished,{n['slot'] for n in guests},visits)
+        self.assertEqual(viewer['seat']['id'],beds[displaced])
+        if move_bar:
+            # Keep the original bed occupied until the *next* order. The
+            # guest must be able to leave the alternate and switch back.
+            guest=next(n for n in guests if n['slot']==displaced)
+            for _ in range(20*200):
+                step()
+                if guest['activity']=='orderDrink':break
+            self.assertEqual(guest['activity'],'orderDrink')
+            self.assertGreater(clock[0]-visits[displaced]['sipDrink'],100.)
+            self.assertEqual(w.stand(viewer,clock[0]),'Aufgestanden')
+            viewer['position']=[131.,.55,50.]
+            for _ in range(20*48):
+                step()
+                if guest['activity']=='sipDrink':break
+            self.assertEqual(guest['activity'],'sipDrink')
+            self.assertEqual(guest['seat']['id'],beds[displaced])
+
+    def test_beach_orders_stop_when_service_is_unsafe_or_unavailable(self):
+        for reason in ('storm','staff','fire'):
+            with self.subTest(reason=reason):
+                w,clock,viewer,guests,staff,step=self.beach_service(16.,move_bar=reason=='storm')
+                action='carryDrink' if reason=='fire' else 'orderDrink'
+                for _ in range(20*90):
+                    step()
+                    guest=next((n for n in guests if n['activity']==action),None)
+                    if guest:break
+                self.assertIsNotNone(guest)
+                if reason=='storm':w.village.weather.update(rain=.9,storm=.8,wetness=.9)
+                elif reason=='staff':w.village.damage_npc(staff,None,100,clock[0])
+                else:w.blast_fires.append((1,clock[0]-.6,tuple(guest['position']),True))
+                for _ in range(20*6):
+                    step()
+                    self.assertNotIn(guest['activity'],('takeDrink','sipDrink'))
+                self.assertNotIn(guest['activity'],('orderDrink','carryDrink'))
+                self.assertFalse(guest.get('publicDrink'))
+                self.assertIsNot(w.public_life.bar.customer,guest)
+                if reason=='storm':
+                    self.assertTrue(all(not n.get('seat') for n in guests))
+                    w.village.weather.update(rain=0.,storm=0.,wetness=0.)
+                for _ in range(20*45):
+                    step()
+                    if guest.get('seat'):break
+                self.assertEqual(guest['activity'],'rest')
+                self.assertEqual(guest['seat']['kind'],'lie')
+                if reason=='storm':
+                    for _ in range(20*180):
+                        step()
+                        if guest['activity']=='sipDrink':break
+                    else:self.fail('The guest never returned for a drink after the storm')
 
     def test_full_bus_loop_and_boarding_in_live_traffic(self):
         w,clock=self.make_world();t=w.traffic;b=w.public_transit;c=b.car

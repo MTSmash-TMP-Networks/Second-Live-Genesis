@@ -92,6 +92,9 @@ class FireEvasionTests(unittest.TestCase):
             self.assertGreaterEqual(n['hp'],100-2*combat.FIRE_DAMAGE)
 
     def test_employee_leaves_counter_then_walks_back(self):
+        # The cafe only resumes service during opening hours. Do not let
+        # the host clock choose between the daytime and overnight cases.
+        self.w.day.wall=lambda:self.w.village.day_seconds*.5
         self.w.village.npcs[:]=[self.staff]
         home=self.staff['home'][:]
         self.fire(home[0],home[2])
@@ -101,6 +104,10 @@ class FireEvasionTests(unittest.TestCase):
         self.walk(179)
         self.assertEqual(self.staff['position'],home)
         self.assertEqual(self.staff['activity'],self.staff['staffActivity'])
+        self.w.day.wall=lambda:0.
+        self.walk(20)
+        self.assertEqual(self.staff['position'],home)
+        self.assertIsNone(self.staff['activity'])
 
     def test_returning_patient_waits_out_an_unsafe_waypoint(self):
         self.fire(38.,68.5)

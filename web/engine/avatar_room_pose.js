@@ -3,7 +3,7 @@ import {isOneHandedWeapon} from './weapon_pack.js';
 import * as THREE from 'three';
 import {skinnedWound,impactStainMaterial,woundAppearance} from './wound_detail.js';
 const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0),Z=new THREE.Vector3(0,0,1);
-const keys=['Hips','Spine','Spine1','Spine2','Head','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand',
+const keys=['Hips','Spine','Spine1','Spine2','Head','MUpperLip','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand',
  'LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','RightUpLeg','RightLeg','RightFoot','RightToeBase',
  ...['Left','Right'].flatMap(side=>['Thumb','Index','Middle','Ring','Pinky'].flatMap(f=>[1,2,3].map(i=>side+'Hand'+f+i)))];
 export function roomRig(root){
@@ -876,10 +876,207 @@ export function syncHomeDetails(root,activity,seat=null){
  u.spoon.visible=true;u.spoon.position.copy(hand);
  u.spoon.quaternion.setFromUnitVectors(Z,spoonAxis(cooking,lift,side));
 }
+// The same cup-space offsets drive the hand solver and the rendered prop.
+// The bartender faces the opposite way and offers the straw to the guest.
+const cupGrip=new THREE.Vector3(.097,-.009,.046);
+const strawTip=new THREE.Vector3(-.152,.127,.137);
+let coconutGeometry;
+function makeCoconut(){
+ if(!coconutGeometry){
+  // One shared, vertex-coloured mesh: fibrous shell, pale cut edge, water,
+  // a slice of lime and a bent paper straw. No textures or extra draws.
+  const positions=[],colors=[],indices=[],color=new THREE.Color(),point=new THREE.Vector3();
+  function lathe(origin,rotation,segments,rings){
+   for(const [j,[radius,y,tint,grain=0]] of rings.entries()){
+    const n=positions.length/3;
+    for(let i=0;i<segments;i++){
+     const t=i*Math.PI*2/segments,r=radius*(1+grain*.025*Math.cos(i*13.7));
+     point.set(Math.cos(t)*r,y,Math.sin(t)*r).applyQuaternion(rotation).add(origin);
+     positions.push(point.x,point.y,point.z);
+     color.set(tint).multiplyScalar(1+grain*.27*Math.cos(i*8.2));
+     colors.push(color.r,color.g,color.b);
+     if(!j)continue;
+     const a=n+i,b=n+(i+1)%segments;
+     indices.push(a-segments,a,b-segments,b-segments,a,b);
+    }
+   }
+  }
+  lathe(new THREE.Vector3(),new THREE.Quaternion(),28,[
+   [0,-.077,0x542617],[.036,-.076,0x622b14,1],[.068,-.052,0x803e1d,1],
+   [.082,-.012,0x924d22,1],[.080,.025,0xab5e2a,1],[.066,.059,0xb57037,1],
+   [.064,.062,0xffdb94],[.059,.063,0xfff4da],[.049,.063,0xfffcf0],
+   [.047,.054,0xf2daac],[.046,.052,0x99decd],[0,.052,0xdaf6dc]
+  ]);
+  lathe(new THREE.Vector3(.024,.075,-.048),new THREE.Quaternion().setFromEuler(new THREE.Euler(1.37,.55,0)),16,[
+   [0,-.005,0xe2ef77],[.026,-.005,0xbbd735,1],[.029,-.005,0xfff7ce],[.032,-.004,0x6da428],
+   [.032,.004,0x528a1c],[.029,.005,0xfff7ce],[.026,.005,0xc0df46,1],[0,.005,0xf3f59d]
+  ]);
+  const bend=new THREE.Vector3(-.05,.118,.049);
+  for(const [a,b] of [[new THREE.Vector3(0,.049,0),bend],[bend,strawTip]]){
+   const axis=b.clone().sub(a),length=axis.length(),rings=[];
+   for(let j=0;j<6;j++){
+    const tint=j%2?0xffefe3:0xf34246;
+    rings.push([.005,length*j/6-.001,tint],[.005,length*(j+1)/6,tint]);
+   }
+   rings.push([0,length,0x7d2827]);
+   lathe(a,new THREE.Quaternion().setFromUnitVectors(Y,axis.normalize()),7,rings);
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  geo.setIndex(indices);geo.computeVertexNormals();coconutGeometry=geo;
+ }
+ const cup=new THREE.Mesh(coconutGeometry,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.72}));
+ cup.name='Beach coconut';cup.raycast=()=>{};cup.castShadow=true;return cup;
+}
+// The main thread follows the actual sampled palm, including worker poses,
+// interruptions and LOD changes. The worker never constructs render meshes.
+export function syncBeachDrink(root,activity){
+ const u=root.userData;
+ if(u.beachDrink)u.beachDrink.visible=false;
+ if(activity!=='serveDrink'&&activity!=='carryDrink'&&activity!=='sipDrink')return;
+ const rig=roomRig(root),wrist=rig?.RightHand,elbow=u.elbows?.[1];
+ if(!wrist&&!elbow)return;
+ const palm=wrist?point(root,wrist):root.worldToLocal(elbow.localToWorld(new THREE.Vector3(0,-.32,0)));
+ if(wrist&&rig.RightHandMiddle1)palm.lerp(point(root,rig.RightHandMiddle1),.65);
+ if(!u.beachDrink){u.beachDrink=makeCoconut();root.add(u.beachDrink);}
+ const cup=u.beachDrink;
+ cup.visible=true;cup.position.copy(palm).sub(cupGrip);cup.rotation.y=activity==='serveDrink'?Math.PI:0;
+}
+function drinkGesture(root,activity,age,seat,moving){
+ const u=root.userData,rig=roomRig(root),head=rig?.Head||u.head;
+ const shoulder=rig?.RightArm||u.arms?.[1],hand=rig?.RightHand;
+ if(!head||!shoulder)return;
+ const smooth=THREE.MathUtils.smoothstep;
+ if(activity==='orderDrink'){
+  // Open the palm toward the bar and nod before reaching for the drink.
+  const ask=smooth(age,0,.4)*(1-smooth(age,.96,1.47));
+  avatarBoneOffset(root,head,X,-.16*ask*Math.sin(age*5));
+  avatarBoneOffset(root,shoulder,X,.24*ask);
+  avatarBoneOffset(root,rig?.RightForeArm||u.elbows?.[1],X,1.26*ask);
+  avatarBoneOffset(root,hand,Z,-.91*ask);
+  return;
+ }
+ const serving=activity==='serveDrink',taking=activity==='takeDrink';
+ const reach=serving?smooth(age,0,.98):taking?smooth(age,.36,1.41):
+  activity==='carryDrink'&&!moving&&!seat?1-smooth(age,.03,.64):0;
+ const t=age%6,lying=seat?.kind==='lie'?seat.blend??1:0;
+ const sip=activity==='sipDrink'?lying*smooth(t,.54,1.56)*(1-smooth(t,2.64,3.72)):0;
+ // Sit up a little for each sip. Bend above the joint that parents the
+ // thighs, keeping the pelvis and both feet planted on the deck.
+ if(rig){
+  const support=sip&&rig.LeftHand?point(root,rig.LeftHand):null;
+  const lean=reach*(serving ? .73 : .66);
+  avatarBoneOffset(root,rig.Spine1,X,-lean-.75*sip);
+  avatarBoneOffset(root,rig.LeftArm,X,lean);
+  if(support&&rig.LeftArm&&rig.LeftForeArm){
+   const upper=rig.LeftArm.quaternion.clone(),lower=rig.LeftForeArm.quaternion.clone();
+   limbTo(root,rig.LeftArm,rig.LeftForeArm,rig.LeftHand,support.toArray(),new THREE.Vector3(-.54,-1,.21));
+   const relaxed=1-smooth(sip,0,.25);
+   rig.LeftArm.quaternion.slerp(upper,relaxed);rig.LeftForeArm.quaternion.slerp(lower,relaxed);
+  }
+ }else if(u.body&&u.legs&&(sip||reach)){
+  // The distance torso has no spine joint. Pivot about the pelvis and
+  // counter-rotate the legs so both soles retain their original anchors.
+  const hip=point(root,u.legs[0]),lean=.34*sip+.21*reach;
+  avatarBoneOffset(root,u.body,X,-lean);
+  offsetTo(root,u.body,u.legs[0],hip.toArray());
+  for(const limb of [...u.legs,u.arms[0]])avatarBoneOffset(root,limb,X,lean);
+ }
+ avatarBoneOffset(root,head,X,.30*reach-.60*sip-.06*Math.sin(age*3));
+ avatarBoneOffset(root,head,lying?Z:Y,-.09*sip+.043*Math.sin(age*1.35));
+ const arm=point(root,shoulder);
+ const cup=new THREE.Vector3(.212,arm.y-.285+.012*Math.sin(age*4),arm.z-.337);
+ if(lying)cup.lerp(new THREE.Vector3(.187,.976,-.53),lying);
+ if(reach){
+  cup.lerp(new THREE.Vector3(0,serving?1.175:1.28,-.68),reach);
+  cup.y+=.074*Math.sin(Math.PI*reach);
+ }
+ if(sip){
+  // Authored Rocketbox upper lip in head-local space, or the centre of
+  // the distance model's lower face. Follow the moving head, not a timer.
+  const lips=rig?.MUpperLip?head.worldToLocal(rig.MUpperLip.getWorldPosition(new THREE.Vector3())).addScaledVector(X,-.01).addScaledVector(Y,-.005):
+   rig?new THREE.Vector3(.04,.109,0):new THREE.Vector3(0,-.034,-.105);
+  const mouth=root.worldToLocal(head.localToWorld(lips));
+  cup.lerp(mouth.sub(strawTip),sip);cup.y+=.101*Math.sin(Math.PI*sip);
+ }
+ const forward=new THREE.Vector3(-.21,.09,-1).normalize();
+ const goal=cup.add(cupGrip).addScaledVector(forward,-palmLength(root,rig,'Right'));
+ if(taking&&age<.55){
+  const wrist=hand?point(root,hand):root.worldToLocal(u.elbows[1].localToWorld(new THREE.Vector3(0,-.32,0)));
+  goal.lerp(wrist,1-smooth(age,0,.55));
+ }
+ cosmeticArmTo(root,'Right',goal);
+ if(!hand||!rig.RightHandMiddle1)return;
+ // Keep the thumb above the shell and curl fingers around its curved rim.
+ const inward=new THREE.Vector3(-1,0,.21).normalize();
+ aimBone(root,hand,rig.RightHandMiddle1,forward.toArray());
+ alignKnuckles(root,rig,'Right',forward,inward);
+ aimBone(root,rig.RightHandThumb1,rig.RightHandThumb3,[-1,.58,.18]);
+ for(const finger of ['Index','Middle','Ring','Pinky']){
+  const name='RightHand'+finger;
+  aimBone(root,rig[name+1],rig[name+2],[-.20,0,-1]);
+  aimBone(root,rig[name+2],rig[name+3],[-.72,0,-1]);
+ }
+}
+// A forearm pass has a short dip, a two-handed lift and a relaxed release.
+// Age, not the sampled gait clock, locks the platform to the ball at 400 ms.
+function volleyGesture(root,hit,age,phase){
+ const u=root.userData,rig=roomRig(root),smooth=THREE.MathUtils.smoothstep;
+ const rise=smooth(age,.15,.4);
+ const dip=hit?smooth(age,0,.15)*(1-rise):0;
+ const lift=hit?rise*(1-smooth(age,.4,.8)):0;
+ const joined=hit?smooth(age,.04,.28)*(1-smooth(age,.48,.8)):0;
+ const shift=Math.sin(phase*2.7)*(1-joined),bounce=Math.sin(phase*4.4)*(1-joined);
+ const lean=.32+.32*dip+.56*lift;
+ if(rig){
+  avatarBoneOffset(root,rig.Spine1,X,-lean);
+  avatarBoneOffset(root,rig.Spine2,Z,.055*shift);
+ }else if(u.body&&u.legs){
+  const hip=point(root,u.legs[0]),tilt=.42*lean;
+  avatarBoneOffset(root,u.body,X,-tilt);offsetTo(root,u.body,u.legs[0],hip.toArray());
+  for(const leg of u.legs)avatarBoneOffset(root,leg,X,tilt);
+ }
+ lowerWithPlantedFeet(root,rig,.075+.114*dip+.052*lift+.014*bounce);
+ avatarBoneOffset(root,rig?.Head||u.head,X,(rig ? .43 : .27)-.23*dip-.24*lift+.04*bounce);
+ avatarBoneOffset(root,rig?.Head||u.head,Y,.08*shift);
+ // Two wrists flanking the centreline. The 108 mm radius ball sits on
+ // top of the forearms, just behind the joined thumbs.
+ for(const side of ['Left','Right']){
+  const s=rigSide(root,rig,side);
+  const x=s*(.174-.132*joined)+.027*shift;
+  const wrist=new THREE.Vector3(x,.912-.136*dip+(rig ? .090 : .096)*lift+.022*bounce,-.328-.056*dip-.246*lift);
+  cosmeticArmTo(root,side,wrist);
+  if(!rig?.[side+'HandMiddle1'])continue;
+  const forward=new THREE.Vector3(-s*(.52-.43*joined),-.12,-1).normalize();
+  const inward=new THREE.Vector3(-s,.86-.76*joined,0).normalize();
+  const hand=side+'Hand';
+  aimBone(root,rig[hand],rig[hand+'Middle1'],forward.toArray());
+  alignKnuckles(root,rig,side,forward,inward);
+  if(!joined)continue;
+  for(const finger of ['Index','Middle','Ring','Pinky']){
+   const name=hand+finger;
+   aimBone(root,rig[name+1],rig[name+2],[-s,0,-.1],joined);
+   aimBone(root,rig[name+2],rig[name+3],[-s*.16,0,1],joined);
+  }
+  aimBone(root,rig[hand+'Thumb1'],rig[hand+'Thumb3'],[-s*.12,.03,-1],joined);
+ }
+}
 // Subtle idle activity overlays while a village visitor is stopped near a
 // fixture. No root translation or locomotion phase reset.
 export function applyVillageActivity(root,activity,moving,dt,seat=null,gestureAge=0){
  const u=root.userData;if(!u.villageNpc)return;
+ if(activity==='volleyReady'||activity==='volleyHit'){
+  u.villageActivityWeight=0;
+  u.villageActivityPhase=(u.villageActivityPhase||0)+Math.max(0,Math.min(.25,dt));
+  volleyGesture(root,activity==='volleyHit',gestureAge,u.villageActivityPhase);
+  root.updateWorldMatrix(true,true);return;
+ }
+ if(activity==='orderDrink'||activity==='serveDrink'||activity==='takeDrink'||activity==='carryDrink'||activity==='sipDrink'){
+  u.villageActivityWeight=0;
+  drinkGesture(root,activity,gestureAge,seat,moving);
+  root.updateWorldMatrix(true,true);return;
+ }
  if(!moving&&seat&&activity==='rest'){
   // The head is already reclined on a lounger. Turn it around the
   // cushion normal, without shifting the pelvis or unplanting the feet.

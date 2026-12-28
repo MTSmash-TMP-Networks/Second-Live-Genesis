@@ -733,7 +733,7 @@ class Village:
     def social_step(self,now,players,solid_rows):
         # Only the authored live world uses the social schedule. No new
         # avatar instances, network services or external AI dependency.
-        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice','publicSwim'))
+        civilians=[n for n in self.npcs if n['hp']>0 and not any(n.get(k) for k in ('staffRole','builderRole','hospitalRole','driverCar','eventRole','maintenanceRole','medicalState','repairJob','target','weapon','vehicleDownAt','publicChoice','publicSwim','publicDrink','volley'))
                    and (not getattr(self,'life',None) or self.life.can_social(n))
                    and now>=n.get('vehicleEvadeUntil',0.) and n.get('vehicleEvadingAt')!=now and n.get('fireEvadingAt')!=now and n.get('visit_index',-1)<0 and any(math.dist(n['position'],p['position'])<30 for p in players.values())]
         by_slot={n['slot']:n for n in civilians}
@@ -938,6 +938,9 @@ class Village:
                  **melee_pose(r,server_time),**hit_fields(r,server_time),'wounds':list(r.get('wounds',[])),
                  **({'seat':r['seat']} if r.get('seat') else {}),
                  **({'swimming':True} if r.get('swimming') else {}),
+                 **({'volleyBall':r['volleyBall']} if 'volleyBall' in r else {}),
+                 **({'volleyContact':r['volley']['contact']} if r['activity']=='volleyHit' and 'volley' in r else {}),
+                 **({'drinkStart':r['drinkStart']} if 'drinkStart' in r and (r.get('publicDrink') or r['activity']=='serveDrink') else {}),
                  **({'dailyRoutine':r['dailyRoutine'],'dailyPlace':r.get('dailyPlace')} if 'dailyRoutine' in r else {}),
                  'injuredLegs':list(r['injured_legs']),'activity':r['activity'],'dialogue':r.get('dialogue'),'staffRole':'police' if r.get('police') else r.get('staffRole'),'hospitalRole':r.get('hospitalRole'),'driverCar':r.get('driverCar'),'medicalState':r.get('medicalState'),
                  'vehicleEvadeAge':max(0.,server_time-r['vehicleEvadeAt']) if r.get('activity')=='evade' and r.get('vehicleEvadeAt') is not None else None,
@@ -1008,6 +1011,8 @@ class Village:
         if weapon!='fire':npc['stagger_until']=now+(.43 if weapon=='kick' else .24)
         apply_impact(world,npc,weapon,direction,damage,now)
         public=getattr(world,'public_life',None)
+        if public and npc.get('volley'):public.match.interrupt(npc,now)
+        if public and npc.get('publicDrink'):public.bar.cancel(npc,now)
         wet=bool(public and public.in_water(npc))
         if public and npc.get('publicSwim') and (not wet or not npc['hp']):
             public.stop_swim(npc)
@@ -1091,6 +1096,8 @@ class Village:
                     evading.add(n['slot'])
                 if n['slot'] in evading:
                     if public and n.get('publicSwim'):public.stop_swim(n)
+                    if public and n.get('volley'):public.match.interrupt(n,now)
+                    if public and n.get('publicDrink'):public.bar.cancel(n,now)
                     resident=self.residents.get(n['slot'])
                     if resident and resident.state:resident.interrupt(n,now)
                     if life:life.pause(n,now)
@@ -1114,6 +1121,7 @@ class Village:
                 if recover_pedestrian(world,n,now) and getattr(self,'maintenance',None):
                     job=self.maintenance.job
                     if job and job['slot']==n['slot']:self.maintenance.cancel(now)
+        if public and public.match:public.match.update(now,hours,players,showers,evading)
         if getattr(self,'growth',None):self.growth.tick(now,dt)
         if getattr(self,'site_work',None):self.site_work.tick(now,dt)
         if getattr(world,'law',None):world.law.tick(now,dt,evading)
@@ -1181,6 +1189,7 @@ class Village:
                 npc.pop('vehicleEvadeReturn',None)
                 if not blocked(npc['home']):
                     npc.update(position=npc['home'][:],target=None,weapon=None,stance='walk',velocity=[0.,0.,0.],moving=False,activity=npc['staffActivity'] if not city or city.open(npc.get('visit_building')) else None)
+                    if staff=='beach' and public and public.bar and public.bar.serve(dt):continue
                     self.serve_customer(npc,players,solid_rows,now,dt)
                 else:npc.update(target=None,weapon=None,velocity=[0.,0.,0.],moving=False,activity=None,dialogue=None)
                 continue

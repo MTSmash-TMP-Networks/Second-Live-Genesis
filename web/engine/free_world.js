@@ -29,8 +29,9 @@ import {prepareRealistic} from './realistic_character.js';
 import {NpcGaitClient} from './npc_gait_client.js';
 import {builderAction,applyBuilderPose,stowBuilderTool} from './builder_pose.js';
 import {applyParachute,clearParachute} from './parachute.js';
+import {BeachBall} from './beach_volley.js';
 import {SwimWater} from './swimming.js';
-import {avatarShotPose,applySwimPose,applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
+import {avatarShotPose,applySwimPose,syncBeachDrink,applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
 // Display-only seat transfer. The multiplayer capsule has already changed
 // ownership. Use the actual seat plus the existing local figure until the
@@ -662,6 +663,9 @@ function furniturePose(seat){
  return pose;
 }
 
+const volleyPose=a=>a==='volleyReady'||a==='volleyHit';
+const drinkActivities=new Set(['orderDrink','takeDrink','serveDrink','carryDrink','sipDrink']);
+
 // Only short, visible NPC transfers are blended. A hit, evacuation or
 // respawn must use the authoritative location without crossing a wall.
 function npcSeatChange(a,p,now){
@@ -1018,6 +1022,7 @@ export class FreeWorldView{
   this.townStreets.setTerrain(doc,changed);
   this.coast?.water.userData.update(doc,changed);
   this.village.updateConstructionSurface();
+  this.village.parks?.setTerrain(doc);
   this.nature.vegetation.rebuildSites();
  }
  setWeatherObstacles(rows){this.groundRows=rows;this.weather.setObstacles(rows);}
@@ -1089,6 +1094,7 @@ export class FreeWorldView{
   this.policeStation?.update(now,player,this.peers,view.radius,darkness);
   this.fireStation?.update(now,player,this.peers,view.radius,darkness);
   if(this.coast){
+   this.coast.water.userData.clearCourt?.(this.village.parks?.lines?.userData.court);
    this.coast.setShadowLight(d,shadowStrength,player,view,this.traffic.terrainRevision);
    this.coast.water.userData.animate(now/1000,s.day,weather.storm,d,horizon,player,view);
    this.coast.sites.userData.animate(now/1000);
@@ -1271,6 +1277,7 @@ export class FreeWorldView{
  syncRemotePlayers(peers){this.sync(peers,true);}
  sync(peers,playersOnly=false){
   const seen=new Set();
+  let ball=null;
   // A defeated player is replicated separately from the respawn. Keep
   // the loaded body for the collapse, even if the respawn arrives first.
   if(!playersOnly)for(const p of peers){
@@ -1281,6 +1288,7 @@ export class FreeWorldView{
   }
   for(const p of peers){
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
+   if(p.slot<0&&p.volleyBall&&!p.dead)ball=p;
    seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.slot<0?p.avatar?.npcAddon:null,p.slot<0?p.avatar?.beachOutfit:null,p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);let a=this.peers.get(p.slot);
    if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
    if(!a){
@@ -1305,10 +1313,18 @@ export class FreeWorldView{
      if(changed||p.dead||p.medicalState||p.vehicleDownRemaining>0||p.hitSeq>(a.hitSeq||0))stowBuilderTool(a.g);
     }
     if(p.activity!==a.target?.activity){
-     a.activityStart=now;
-     if(homeActivity(p.activity)||homeActivity(a.target?.activity)||p.activity==='wave')a.poseAt=-Infinity;
+     // A late join or LOD upgrade must not replay a handover mid-walk.
+     const drink=drinkActivities.has(p.activity);
+     const age=drink&&Number.isFinite(p.drinkStart)&&Number.isFinite(p.motionTime)?Math.max(0,p.motionTime-p.drinkStart):0;
+     a.activityStart=now-age*1000;
+     if(volleyPose(p.activity)||volleyPose(a.target?.activity)||drink||drinkActivities.has(a.target?.activity)||homeActivity(p.activity)||homeActivity(a.target?.activity)||p.activity==='wave')a.poseAt=-Infinity;
+    }
+    if(a.g.userData.beachDrink?.visible&&(p.dead||p.swimming||p.vehicleDownRemaining>0||!drinkActivities.has(p.activity))){
+     syncBeachDrink(a.g,null);
     }
    }
+   if(p.slot<0&&p.activity==='volleyHit'&&Number.isFinite(p.volleyContact))
+    a.activityStart=now-(p.motionTime-p.volleyContact+.4)*1000;
    if(Number.isInteger(p.hitSeq)&&p.hitSeq>0&&p.hitSeq!==a.hitSeq){
     a.push=beginHitMotion(a,p,now);
     // The host resolves a swing immediately. Let the fist/foot reach the
@@ -1352,6 +1368,10 @@ export class FreeWorldView{
    }
    if(p.slot>=0){if(p.seat)a.playerMotion=null;else{a.playerMotion??=new RemotePlayerMotion();a.playerMotion.push(p,now);}}
    a.target=p;
+  }
+  if(!playersOnly&&(ball||this.volley)){
+   this.volley??=new BeachBall(this.scene);
+   this.volley.sync(ball?.volleyBall,ball?.motionTime,performance.now());
   }
   for(const [slot,a] of this.peers)if((!playersOnly||slot>=0&&!a.target.dead)&&!seen.has(slot)){clearRoomAvatarProps(a.g);disposeCharacter(a.g);this.peers.delete(slot);}
  }
@@ -1437,6 +1457,7 @@ export class FreeWorldView{
   }
   this.swimSound=stroke?.contact ? .25+stroke.stroke*.46:0;
   this.swimBob=stroke?.depth ? .028*Math.sin(stroke.phase)+Math.max(-.08,stroke.depth-layout.swim.draft):0;
+  this.volley?.step(now,this.traffic.presentationTime,this.terrain,player,this.performance.npcRadius);
   this.npcGait?.begin(now);
   const sampleNpc=(root,elapsed,moving,overlay)=>{
    if(!root.userData.realistic?.gaitPlan)return false;
@@ -1585,10 +1606,14 @@ export class FreeWorldView{
    const lookYaw=p.seat?Math.atan2(Math.sin(p.yaw-p.seat.yaw),Math.cos(p.yaw-p.seat.yaw)):0;
    const atHome=p.slot<0&&homeActivity(p.activity);
    const resting=!!seated&&p.activity==='rest';
-   const doActivity=p.slot<0&&seatBlend===null&&(!seated||atHome||resting)&&!p.weapon&&!swing&&hitAge>=.55;
-   const gestureAge=p.activity==='wave'?(now-(a.activityStart??now))*.001:0;
+   const drink=p.slot<0&&drinkActivities.has(p.activity);
+   const volley=p.slot<0&&volleyPose(p.activity);
+   const doActivity=p.slot<0&&(drink||volley||seatBlend===null&&(!seated||atHome||resting))&&!p.weapon&&!swing&&hitAge>=.55;
+   const gestureAge=volley&&Number.isFinite(p.volleyContact)&&Number.isFinite(this.traffic.presentationTime)
+    ? Math.max(0,this.traffic.presentationTime-p.volleyContact+.4)
+    : drink||volley||p.activity==='wave'?(now-(a.activityStart??now))*.001:0;
    const work=(p.builderRole||p.maintenanceRole)&&builderAction(p,moving,doActivity&&!pushed,distance);
-   const activeActivity=!work&&doActivity&&(!moving&&(atHome||resting||['visit','browse','cafe','talk','wave','purchase','checkout','barista','repair'].includes(p.activity))||(g.userData.villageActivityWeight||0)>=.001);
+   const activeActivity=!work&&doActivity&&(drink||volley||!moving&&(atHome||resting||['visit','browse','cafe','talk','wave','purchase','checkout','barista','repair'].includes(p.activity))||(g.userData.villageActivityWeight||0)>=.001);
    // Ordinary walking stays on the much smaller gait-only worker packet.
    // Send a skeleton hierarchy only for actual interactions or injuries.
    const complex=!!(swing||seated||p.weapon||hitAge<.55||reaction.legs.length||activeActivity);
@@ -1619,6 +1644,7 @@ export class FreeWorldView{
    // Visible uniforms, wounds and prop meshes still belong to WebGL.
    if(offloaded&&p.slot<0)applyVillageStaffUniform(g,p.maintenanceRole?'maintenance':p.staffRole);
    if(p.builderRole||p.maintenanceRole)applyBuilderPose(g,work,now*.001+Math.abs(p.slot)*.417,!!p.maintenanceRole);
+   if(drink||g.userData.beachDrink?.visible)syncBeachDrink(g,drink&&doActivity?p.activity:null);
    if(atHome||g.userData.spoon?.visible||g.userData.homeFace)syncHomeDetails(g,doActivity&&!moving?p.activity:null,seated);
    if(seated&&g.userData.nameTag)g.userData.nameTag.position.y=seated.kind==='lie'?1.22:(p.seat?.eye??1.20)+.54;
    if(ambient)applyHumanPose(g,animationDt,moving,p.slot,player);
@@ -1682,6 +1708,7 @@ export class FreeWorldView{
   for(const plot of this.buildingRuins.values())plot.dispose();
   this.buildingRuins.clear();this.ruinTime=-Infinity;this.village.siteScars?.clear();
   this.swimWater?.dispose();this.swimWater=null;
+  this.volley?.dispose();this.volley=null;
   this.footprints?.clear();this.bloodPools?.clear();this.blastMarks.mesh.visible=false;this.blastVertices=null;this.blastSerial=null;this.groundRows=null;this.localImpact=null;
   this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();

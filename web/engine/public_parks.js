@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {courtLines} from './beach_volley.js';
 import {snowSurface} from './street_finish.js';
 
 const beachFiles={
@@ -77,13 +78,14 @@ export class PublicParks {
   }
   this.signs=[];this.snowCover=snowCover;this.beachModels=new Map();this.beachReady=Promise.resolve();
  }
+ setTerrain(doc){this.terrain=doc;this.lines?.userData.fit(doc);}
  set(rows){
   const key=JSON.stringify(rows);
   if(key===this.key)return;
   this.key=key;
   for(const mesh of this.signs){mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
   this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();});
-  this.signs=[];this.root.clear();
+  this.lines=null;this.signs=[];this.root.clear();
   if(!rows.some(row=>row.kind==='beach')){
    for(const asset of this.beachModels.values())asset.ready.then(releaseBeach);
    this.beachModels.clear();
@@ -167,7 +169,23 @@ export class PublicParks {
   if(row.kind!=='beach')for(const path of row.paths)surface(path,'path',.047);
   for(const part of row.colliders){
    const [[bx,by,bz],[w,h,d]]=part.bounds,x=bx+w/2,z=bz+d/2;
-   if(part.type==='beach-bar'){
+   if(part.type==='volley-net'){
+    this.lines=courtLines(part);this.lines.userData.fit(this.terrain);
+    group.add(this.lines);this.signs.push(this.lines);
+    // Single instanced batches for the dark cords, white tapes and bindings.
+    for(let i=1;i<56;i++)add('sign',bx+w*i/56,by+h/2,z,.007,h,.007);
+    for(let i=1;i<10;i++)add('sign',x,by+h*i/10,z,w,.007,.007);
+    for(const dy of [.027,h-.035])add('canvas',x,by+dy,z,w,.07,.031);
+    for(const side of [-1,1]){
+     const px=x+side*(w*.5-.15);
+     add('canvas',px,by+h/2,z,.046,h,.038);
+     for(let i=0;i<6;i++)add(i%2?'canvas':'coral',px,by+h+.05+i*.1,z,.028,.1,.028);
+    }
+   }else if(part.type==='volley-post'){
+    add('metal',x,by+h/2,z,w*.68,h,d*.68);
+    add('blue',x,by+.61,z,w+.04,1.22,d+.04);
+    for(const dy of [.12,.22,1.12,h])add('canvas',x,by+dy,z,w+.05,.045,d+.05);
+   }else if(part.type==='beach-bar'){
     const cx=x-.22;
     add('wood',x,by+.5,z,w,1,d);
     add('sign',x,by+1.04,z,w+.04,.08,d);

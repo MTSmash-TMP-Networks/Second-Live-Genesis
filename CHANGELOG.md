@@ -2,6 +2,10 @@
 
 ## 0.16.23
 
+- On cool, dry days two beach guests take a break from their loungers to play volleyball on the sand. The court has a net, marked boundaries and a shared ball. The pair leave when the weather changes.
+
+- Beachgoers take turns ordering coconut water, accept it from the bartender, walk back with it and take sips on a free lounger. Interruptions clear the counter and leave players free to use the beach furniture.
+
 - Beachgoers wear swim shirts and shorts, wade out for a swim in warm, calm daytime weather and return to available loungers. The new beach bar serves coconut water and uses a locally bundled, simplified Tiki Bar model by vinish.dev.
 
 - Beach guests use free loungers with three reclining poses, walk between breaks and seek shelter in rain. Park visitors, neighbours and counter staff react to their surroundings and take turns greeting each other. Residents share household furniture and continue their day after errands.
