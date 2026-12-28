@@ -88,14 +88,19 @@ export async function verifyWorldPreparation(){
   require(!uploaded.has(residentMap),'Local preload must leave distant originals alone');
   const resident=new THREE.Group(),parked=new THREE.Group(),ranges=[];
   resident.visible=false;parked.visible=false;scene.add(parked);
+  const station=new THREE.Group(),entrance=new THREE.Group(),ward=new THREE.Group();
+  scene.add(station);station.add(entrance,ward);
+  station.visible=entrance.visible=ward.visible=false;
+  const medical={station,interiorModules:new Map([['hospital-module:entry',entrance],['hospital-module:ward-0',ward]])};
   const view=Object.assign(Object.create(FreeWorldView.prototype),{
    scene,viewRange:{radius:80},village:{updateRange(_player,radius){ranges.push(radius);}},
-   traffic:{cars:new Map([[1,{root:parked}]])},peers:new Map([[-1,{target:{dead:false},g:resident}]])
+   traffic:{medical,cars:new Map([[1,{root:parked}]])},peers:new Map([[-1,{target:{dead:false},g:resident}]])
   });
-  const restored=()=>!parked.visible&&parked.parent===scene&&!resident.visible&&!resident.parent&&
+  const restored=()=>!station.visible&&!entrance.visible&&!ward.visible&&!parked.visible&&parked.parent===scene&&!resident.visible&&!resident.parent&&
    ranges.slice(-2).join(',')==='430,80'&&renderer.getRenderTarget()===oldTarget&&settings()===before;
   const fullProgress=[];
   await view.prepareResidentGraphics([0,0,5],async()=>{
+   require(station.visible&&entrance.visible&&!ward.visible,'Hospital warm-up should only expose the shell and entry');
    require(parked.visible&&resident.visible&&resident.parent===scene,'Whole-map warm-up must include detached NPCs and cars');
    await room.prepareWorld(scene,{position:[0,0,5],target:[0,0,0],fullWorld:true,onProgress:row=>fullProgress.push(row)});
   });
@@ -109,7 +114,7 @@ export async function verifyWorldPreparation(){
    }));
   }catch(error){if(error.name!=='AbortError')throw error;cancelled=true;}
   require(cancelled&&restored()&&gl.getError()===gl.NO_ERROR,'Cancellation must also restore the scene and release the target');
-  scene.remove(parked);
+  scene.remove(parked,station);
   // Fresh geometry, never rendered by the real scene: the streaming
   // preparation must allocate GPU buffers without touching its draw range.
   const lateGeometry=new THREE.BoxGeometry(1,1,1);

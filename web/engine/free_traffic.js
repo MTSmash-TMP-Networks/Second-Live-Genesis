@@ -2041,8 +2041,12 @@ export class VehicleServiceView{
       const mesh=new THREE.InstancedMesh(hospitalArchitectureBox,material,parts.length);
       mesh.name='Hospital architecture '+color;mesh.castShadow=false;mesh.receiveShadow=true;mesh.visible=this.interiorVisible;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);root.add(mesh);this.owned.push(mesh);this.interiorArchitectureMeshes.add(mesh);
+      // The layout emits floors bottom-up. Keep the existing instance
+      // indices for damage and repairs, even with a custom unsorted layout.
+      mesh.userData.entranceCount=0;
       for(const [index,part] of parts.entries()){
        const [b,s]=part.bounds,p=b.map((v,i)=>v+s[i]/2-station.origin[i]);
+       if(b[1]-station.origin[1]<4)mesh.userData.entranceCount=index+1;
        const matrix=new THREE.Matrix4().compose(new THREE.Vector3(...p),new THREE.Quaternion(),new THREE.Vector3(...s));
        const hidden=matrix.clone().scale(new THREE.Vector3(0,0,0));
        mesh.setMatrixAt(index,(part.hp??100)>0?matrix:hidden);
@@ -2050,7 +2054,13 @@ export class VehicleServiceView{
       }
       mesh.computeBoundingSphere();mesh.computeBoundingBox();
      }
-     for(const item of station.interior){const node=createHospitalModule(item,station.origin);node.worldRenderClass='Klinikinterior';node.visible=this.interiorVisible;root.add(node);this.interiorModules.set(item.id,node);this.interiorLightAnchors.push(item.position.map((v,i)=>v-station.origin[i]+(i===1?2.45:0)));}
+     for(const item of station.interior){
+      const node=createHospitalModule(item,station.origin);
+      node.worldRenderClass='Klinikinterior';node.visible=this.interiorVisible;
+      node.userData.hospitalStair=item.asset==='hospital-stairs';
+      root.add(node);this.interiorModules.set(item.id,node);
+      this.interiorLightAnchors.push([node.position.x,node.position.y+2.45,node.position.z]);
+     }
      for(let i=0;i<4;i++){const light=new THREE.PointLight(0xfff5e5,0,9,2);light.castShadow=false;this.interiorLights.push(light);this.owned.push(light);}
     }
     // One complete hospital, from the ground floor to the roof.
@@ -2367,7 +2377,7 @@ export class VehicleServiceView{
   }
   root.visible=false;
  }
- step(player,dt,now,time,scoped=false,own=false,first=false,sharedTime=null,ownSample=null,night=0){
+ step(player,dt,now,time,scoped=false,own=false,first=false,sharedTime=null,ownSample=null,night=0,inVehicle=own){
   if(typeof window!=='undefined')for(const [name,retry] of this.retryModels){
    if(now<retry.at)continue;this.retryModels.delete(name);
    if(retry.building)void this.importBuilding(...retry.args);else void this.importVehicle(...retry.args);
@@ -2383,32 +2393,45 @@ export class VehicleServiceView{
    const hospital=this.stationRow;
    const spec=hospital?serviceBuildingSpec(hospital,'hospital'):null;
    const localX=player.x-this.station.position.x,localZ=player.z-this.station.position.z;
-   // Measure distance to the actual exterior, not to the forecourt origin.
-   // Preserve the full interior at doors/windows and through a scoped view.
-   // Hysteresis avoids repeatedly activating every room while driving past.
+   const localY=(player.y||0)-this.station.position.y;
    const shellDistance=spec?Math.hypot(Math.max(0,Math.abs(localX-spec.center[0])-spec.size[0]/2),
     Math.max(0,Math.abs(localZ-spec.center[2])-spec.size[2]/2)):stationDistance;
    const standing=!this.burnedBuildings?.has('hospital');
-   const interiorVisible=standing&&this.station.visible&&(scoped?stationDistance<90:shellDistance<(this.interiorVisible?22:18));
+   // The parking apron is outside the shell. A passenger or driver there
+   // should not trigger six floors of GPU uploads and scene-wide relighting.
+   const driving=inVehicle&&!scoped;
+   const range=driving?(this.interiorVisible?7:5):(this.interiorVisible?22:18);
+   const interiorVisible=standing&&this.station.visible&&(scoped?stationDistance<90:shellDistance<range);
    if(interiorVisible!==this.interiorVisible){
     this.interiorVisible=interiorVisible;
-    for(const node of this.interiorModules.values())node.visible=interiorVisible;
     for(const mesh of this.interiorArchitectureMeshes)mesh.visible=interiorVisible;
+    if(!interiorVisible)for(const node of this.interiorModules.values())node.visible=false;
    }
    if(this.interiorArchitectureCuts)this.interiorArchitectureCuts.visible=interiorVisible&&this.interiorArchitectureCuts.geometry.attributes.position.count>0;
-   if(interiorVisible)for(const node of this.interiorModules.values())stepHospitalModule(node,dt);
-   if(this.interiorLights.length&&now-this.interiorLightAt>=250){
-    this.interiorLightAt=now;
-    const p=[player.x-this.station.position.x,(player.y||0)-this.station.position.y,player.z-this.station.position.z];
-    const distance=a=>Math.hypot(a[0]-p[0],(a[1]-p[1]-1.4)*2,a[2]-p[2]);
-    const nearest=Math.min(...this.interiorLightAnchors.map(distance));
-    // Zero-intensity PointLights still increase the global shader light
-    // count. Mount the pool only near the rooms, with hysteresis so camera
-    // movement at the boundary cannot trigger repeated shader compilation.
-    const active=standing&&this.station.visible&&nearest<(this.interiorLightingActive?21:17);
+   if(interiorVisible)for(const mesh of this.interiorArchitectureMeshes){
+    // Include the entrance ceiling. Restore every cell as soon as the
+    // player steps out, looks through a scope or reaches a higher floor.
+    mesh.count=driving&&localY<2.6?mesh.userData.entranceCount:mesh.instanceMatrix.count;
+   }
+   const roomRadius=driving?10:shellDistance>0?18:32;
+   if(interiorVisible)for(const node of this.interiorModules.values()){
+    // Positions are station-local floor anchors, 3.6 m apart. Adjacent
+    // levels overlap on the stairs. Scoped views retain the full building.
+    const {x,y,z}=node.position,dy=localY-y;
+    const onLevel=dy>-2.6&&dy<(node.userData.hospitalStair?6.2:2.6);
+    node.visible=scoped||(onLevel&&(x-localX)**2+(z-localZ)**2<=roomRadius*roomRadius);
+    if(node.visible)stepHospitalModule(node,dt);
+   }
+   // Light count affects every material's shader, even at intensity zero.
+   // Detach immediately on departure. Never add a dark pool on approach.
+   const allowLights=interiorVisible&&!driving;
+   if(this.interiorLights.length&&(allowLights?now-this.interiorLightAt>=250:this.interiorLightingActive)){
+    this.interiorLightAt=allowLights?now:-Infinity;
+    const distance=a=>Math.hypot(a[0]-localX,(a[1]-localY-1.4)*2,a[2]-localZ);
+    const active=allowLights&&this.interiorLightAnchors.some(a=>distance(a)<(this.interiorLightingActive?13:12));
     if(active!==this.interiorLightingActive){
      this.interiorLightingActive=active;
-     for(const light of this.interiorLights){if(active)this.station.add(light);else light.removeFromParent();}
+     for(const light of this.interiorLights){if(active)this.station.add(light);else{light.intensity=0;light.removeFromParent();}}
     }
     if(active){
      const anchors=this.interiorLightAnchors.slice().sort((a,b)=>distance(a)-distance(b));
@@ -3345,7 +3368,8 @@ export class TrafficView{
    if(u.realistic||u.realisticStatus==='loading'||now<(u.realisticRetryAt||0))return;
    prepareRealistic(root,u.character,CHARACTER_OPTIONS);driverBusy=true;this.driverLoadAt=now;
   };
-  this.service.step(player,dt,now,this.time,scoped,own==='tow-service',first,sharedTime,own==='tow-service'?ownSample:null,night);this.medical.step(player,dt,now,this.time,scoped,own==='ambulance',first,sharedTime,own==='ambulance'?ownSample:null,night);
+  this.service.step(player,dt,now,this.time,scoped,own==='tow-service',first,sharedTime,own==='tow-service'?ownSample:null,night);
+  this.medical.step(player,dt,now,this.time,scoped,own==='ambulance',first,sharedTime,own==='ambulance'?ownSample:null,night,!!own);
    for(const v of [this.service,this.medical]){
     if(v.contactShadow)v.contactShadow.mesh.visible=false;
     if(!v.truck||!v.renderPose||!v.truck.visible)continue;
