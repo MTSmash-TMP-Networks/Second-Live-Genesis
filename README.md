@@ -16,6 +16,8 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Runde Objekte** – Der Betonsockel des Militärradars nutzt wie der Aussichtsturm formgerechte Materialausbrüche und verbleibende Kollisionen. Laternen, Hydranten, Mülleimer, Strand-Sonnenschirme und weitere Park-, Hafen- und Baustellenobjekte erhalten lokale, auf die sichtbaren Modellflächen zugeschnittene Trefferstellen (auch auf Originalmodellen und beweglichen Bauteilen). Bei kleinen Objekten bleiben die Lauf- und Fahrzeugkollisionen bewusst vereinfacht; die sichtbaren Treffer sind keine vollständige volumetrische Netzzerlegung. Die letzte Trefferstelle wird gespeichert, beim Wiederaufbau entfernt und die Anzahl gleichzeitiger sichtbarer Oberflächentreffer begrenzt.
+
 - **Runde Bauwerke und Busverkehr** – Der Aussichtsturm hat Bruchflächen und Kollisionsformen entlang seiner verjüngten runden Fassade. Busse halten vor Fußgängern an. NPCs, die die Ein- oder Ausfahrt einer Haltebucht blockieren, gehen zur Seite. Hotelgäste warten am Gehweg, bevor sie zur geöffneten Tür laufen. Der Bus räumt laufenden Ein- und Ausstiegen begrenzt zusätzliche Zeit ein.
 - **Durchbrüche in der Spielwelt** – Schwere Treffer reißen Öffnungen in die Fassaden aller 23 Hafengebäude, auch am Aussichtsturm. Das gilt ebenfalls für Gebäude am Flughafen und auf der Militärbasis, für Polizei, Feuerwache, Baustelle und Strandbar. Schüsse und Bewegung berücksichtigen die verbleibenden Wände. Der Server speichert die Öffnungen bis zur Reparatur.
 - **Einstürze** – Weitere Treffer können ungestützte Abschnitte abreißen. Wohnhäuser, Krankenhaus, Werkstatt und Tankstelle nutzen ihre bisherige Aufteilung in Bauteile. Beim Einsturz zerfallen die sichtbaren Modelle in größere Stücke.

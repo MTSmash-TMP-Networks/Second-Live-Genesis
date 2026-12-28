@@ -79,7 +79,7 @@ def cluster_traffic(world,car,driver):
     return [v['id'] for v in selected]
 
 
-def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=None, weather='clear'):
+def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=None, weather='clear', damaged_round=False):
     if not 2 <= frames <= 600:
         raise ValueError('frames must be between 2 and 600')
     with tempfile.TemporaryDirectory(prefix='second-live-simulation-') as tmp:
@@ -91,6 +91,21 @@ def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=N
         start_time = {'clear': 0., 'rain': 200., 'snow': 650.}[weather]
         world = FreeWorld(tmp, lambda: now[0], native_buildings=native,
                           wall=lambda: start_time + (now[0]-100.))
+        if damaged_round:
+            # Persistent visual damage on distinct round fixtures, plus a
+            # physical breach in the concrete radar; no artificial hot loop.
+            for group in world.world_damage.groups.values():
+                for part in group['parts']:
+                    if part.get('hitRound'):
+                        x,z,bands=part['hitRound']
+                        lo,r,hi,r2,_=bands[0]
+                        world.world_damage.hit(part,8,'pistol',now[0],point=[x,(lo+hi)/2,z-r])
+                        break
+                if ':radar:' in group['id']:
+                    world.world_damage.hit(group['parts'][0],130,'launcher',now[0],point=[51,3,133])
+            for part in list(world.street_furniture.values())[:24]:
+                x,y,z=part['position']
+                world.damage_street_furniture(part['id'],12,point=[x,y+1.6,z-.12])
         for slot, player in enumerate(('walker', 'driver')):
             world.enter(player, {'slot': slot, 'nickname': player, 'avatar': DEFAULT_AVATAR})
         walker, driver = world.players['walker'], world.players['driver']
@@ -139,7 +154,7 @@ def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=N
                              'fireEngines': sum(bool(c.get('fireEngine')) for c in world.traffic.cars.values()),
                              'policeVehicles': sum(bool(c.get('police')) for c in world.traffic.cars.values()),
                              'persistentStaticIndex': not fresh_solids,'clusteredCars':cluster,
-                             'nativeProfiles': bool(native), 'weather': weather},
+                             'nativeProfiles': bool(native), 'weather': weather, 'damagedRound': damaged_round},
                   'tick': timings(ticks), 'walkInput': timings(walks), 'driveInput': timings(controls),
                   'ticksOver50Ms': sum(ms > 50 for ms in ticks), 'walkCorrections': corrections,
                   'vehicleDisplacementMeters': round(math.dist(start, car['position']), 3),
@@ -160,9 +175,10 @@ if __name__ == '__main__':
     parser.add_argument('--profile', action='store_true')
     parser.add_argument('--assets',type=Path,help='Directory containing native-buildings.json')
     parser.add_argument('--clustered', action='store_true',help='Three cars queued near NPCs using the real server road geometry')
+    parser.add_argument('--damaged-round', action='store_true',help='Preload round-object hits and a concrete breach')
     args = parser.parse_args()
     if not 2 <= args.frames <= 600:parser.error('--frames must be between 2 and 600')
-    result = run(args.frames, args.fresh_solids, args.profile, args.clustered, args.assets, args.weather)
+    result = run(args.frames, args.fresh_solids, args.profile, args.clustered, args.assets, args.weather, args.damaged_round)
     profile_text = result.pop('profile', None)
     print(json.dumps(result, indent=2))
     if profile_text:print(profile_text)

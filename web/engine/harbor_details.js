@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import profiles from './round_objects.json' with { type: 'json' };
+import {CurvedImpacts} from './curved_impact.js';
 import {recordPart,showDetail} from './harbor_damage.js';
 import {tintNativeStructure} from './structure_damage.js';
 import {prepareShell} from './collapse.js';
@@ -11,6 +13,14 @@ import {snowSurface} from './street_finish.js';
 function street(batch,{kind,x,z}){
  const steel=0x203b47,brass=0xc9a160,oak=0xab6742;
  const box=(u,y,v,w,h,d,c)=>batch.box(x+u,y+.02,z+v,w,h,d,c);
+ const band=([lo,r,hi,s,n],color)=>{
+  const at=(a,h,r)=>[x+Math.sin(a)*r,h+.019,z+Math.cos(a)*r];
+  for(let i=0;i<n;i++){
+   const a=2*Math.PI*i/n,b=2*Math.PI*(i+1)/n;
+   batch.face(at(a,lo,r),at(b,lo,r),at(b,hi,s),at(a,hi,s),56,color);
+   batch.face([x,hi+.019,z],at(a,hi,s),at(b,hi,s),[x,hi+.019,z],56,color);
+  }
+ };
  if(kind==='shelter'){
   for(const s of [-1,1]){
    for(const v of [-.64,.91])box(1.72*s,1.12,v,.09,2.24,.09,steel);
@@ -30,13 +40,12 @@ function street(batch,{kind,x,z}){
   for(let i=0;i<5;i++)box(0,.49,-.41+i*.17,1.9,.09,.15,oak);
   for(const y of [.72,.93])box(0,y,.38,1.9,.16,.09,oak);
  }else if(kind==='lamp'){
-  box(0,1.86,0,.105,3.72,.105,steel);box(0,.24,0,.27,.48,.27,steel);
-  box(0,3.86,0,.36,.48,.36,0xffe6aa);box(0,4.14,0,.46,.09,.46,steel);
+  profiles.harbor.lamp.forEach((b,i)=>band(b,i===5?0xffe6aa:steel));
  }else if(kind==='bin'){
-  box(0,.39,0,.56,.78,.56,steel);box(0,.84,0,.61,.07,.61,brass);
+  profiles.harbor.bin.forEach((b,i)=>band(b,i===2?brass:steel));
  }else if(kind==='hydrant'){
-  box(0,.47,0,.26,.94,.26,0xb33e28);box(0,.68,0,.48,.18,.18,0xb33e28);
-  box(0,1,0,.35,.17,.35,0x932423);
+  profiles.harbor.hydrant.forEach((b,i)=>band(b,i===6?0x932423:0xb33e28));
+  box(0,.69,0,.48,.16,.17,0xb33e28);
  }
 }
 function restaurant(batch,site){
@@ -83,6 +92,7 @@ const versions={pizzeria:'a51cd6e71c61',tree:'9bf432c8aea5',props:'38e4e41077bb'
 export function harborDetails(group,slots,models,snow){
  const loader=new GLTFLoader(),sets=[];
  let stopped=false,loading=null;
+ const impacts=new CurvedImpacts();
  function refresh(entry){
   if(entry.kind==='pizzeria'){
    const hp=slots.pizzeria[0].hp;
@@ -96,6 +106,18 @@ export function harborDetails(group,slots,models,snow){
     mesh.setColorAt(i,shade.setScalar(.2+hp*.008));
    }
    mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=true;
+  }
+  if(entry.kind!=='pizzeria'){
+   // Resolve only the affected instance. The optional GLB and the cheap
+   // fallback can never share the wrong cut or leave a stale mark on LOD.
+   const rows=entry.kind==='tree'?slots.tree:slots.props;
+   for(const part of rows){
+    if(entry.distant||!part.hp||!part.fracture?.point){impacts.delete(part.key);continue;}
+    const sources=entry.batches.flatMap(({mesh,rows})=>{
+     const instance=rows.indexOf(part);return instance<0?[]:[{mesh,instance}];
+    });
+    impacts.set(part.key,entry.root,sources,part.fracture,part.hp,part.site.kind==='lamp'?.095:.18);
+   }
   }
  }
  const shade=new THREE.Color();
@@ -185,6 +207,6 @@ export function harborDetails(group,slots,models,snow){
   }
  }
  return {update,setDamage(){for(const entry of sets)refresh(entry);},get ready(){return loading;},dispose(){
-  stopped=true;controller.abort();for(const {root} of sets)disposeScene(root);sets.length=0;
+  stopped=true;controller.abort();impacts.clear();for(const {root} of sets)disposeScene(root);sets.length=0;
  }};
 }

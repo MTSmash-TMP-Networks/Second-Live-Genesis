@@ -1,4 +1,6 @@
 import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
+import {CurvedImpacts,meshSources} from './curved_impact.js';
+import catalog from './frontier_sites.json' with { type: 'json' };
 import {exposedCore} from './harbor_fracture.js';
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
@@ -335,11 +337,13 @@ function siteDamage(root,kind,parts,ranges,meshes,animated){
    debris.computeBoundingSphere();
   }
  }
- const volumes=new Map(),clears=[];
+ const volumes=new Map(),profiles=new Map(),clears=[],impacts=new CurvedImpacts();
  for(const [i,[name,x,y,z,w,h,d]] of parts.entries()){
   const key=siteKey(states[i].id);
   if(!volumes.has(key))volumes.set(key,[]);
   volumes.get(key).push([x-w/2,y,z-d/2,w,h,d]);
+  const bands=catalog[kind]?.roundProfiles?.[name];
+  if(bands)profiles.set(key,{x,z,roundBands:bands});
  }
  const clear=()=>{
   restoreCuts(meshes[0]);
@@ -353,10 +357,10 @@ function siteDamage(root,kind,parts,ranges,meshes,animated){
   for(const [key,boxes] of volumes){
    const hp=damage[key]??100,record=hp?fractures[key]:null;
    const before=previous?.[key],a=before?.cuts||[],b=record?.cuts||[];
-   if(previous&&root.visible&&b.length>a.length)shedSections(root,key,b.slice(a.length),record.point);
+   if(previous&&root.visible&&b.length>a.length)shedSections(root,key,b.slice(a.length),record.point,false,profiles.get(key));
    if(previous&&hp===0&&states.find(s=>s.id===key)?.hp>0){
     let fallen=false;
-    if(/:(hangar-back|tower|barracks|garage|watch|guard):/.test(key)){
+    if(/:(hangar-back|tower|barracks|garage|watch|guard|radar):/.test(key)){
      const batches=[];
      for(let i=0;i<states.length;i++)if(siteKey(states[i].id)===key){
       for(const [j,mesh] of meshes.entries())batches.push({mesh,start:ranges[i-1]?.[j]??0,end:ranges[i][j]});
@@ -380,7 +384,7 @@ function siteDamage(root,kind,parts,ranges,meshes,animated){
    if(recut&&hp&&boxes?.length)for(const [j,mesh] of meshes.entries()){
     // The label atlas contains four indexed vertices per six indices.
     const ratio=j===1?4/6:1;
-    spans.get(mesh).push({start:(ranges[i-1]?.[j]??0)*ratio,end:ranges[i][j]*ratio,boxes});
+    spans.get(mesh).push({start:(ranges[i-1]?.[j]??0)*ratio,end:ranges[i][j]*ratio,boxes,roundSite:profiles.get(siteKey(s.id))});
    }
    if(hp===s.hp)continue;
    for(let j=0;j<layers.length;j++)layers[j](ranges[i-1]?.[j]??0,ranges[i][j],hp,s.hp);
@@ -396,13 +400,22 @@ function siteDamage(root,kind,parts,ranges,meshes,animated){
     const lo=[0,1,2].map(j=>Math.min(...boxes.map(v=>v[j])));
     const [w,h,d]=lo.map((a,j)=>Math.max(...boxes.map(v=>v[j]+v[j+3]))-a);
     const x=lo[0]+w/2,z=lo[2]+d/2;
-    const site={w,h,d,x,z,parts:boxes.map(([u,y,v,a,b,c])=>[u-x,y,v-z,a,b,c])};
+    const site=profiles.get(key)||{w,h,d,x,z,parts:boxes.map(([u,y,v,a,b,c])=>[u-x,y,v-z,a,b,c])};
     clears.push(exposedCore({site,key,group:root},c));
    }
   }
+  for(let i=0;i<states.length;i++){
+   const s=states[i],key=siteKey(s.id),record=fractures[key];
+   if(key!==s.id||!s.hp||!record?.point||record.cuts?.length){impacts.delete(s.id);continue;}
+   const sources=[];
+   if(s.detail)sources.push(...meshSources(s.detail));
+   const start=ranges[i-1]?.[0]??0,end=ranges[i][0];
+   if(end>start)sources.push({mesh:meshes[0],first:start,last:end,start,end});
+   impacts.set(s.id,root,sources,record,s.hp,profiles.has(key)?.21:.13);
+  }
   if(changed)scatter();
  };
- update.dispose=()=>{clear();for(const key of volumes.keys())stopSections(root,key);};
+ update.dispose=()=>{impacts.clear();clear();for(const key of volumes.keys())stopSections(root,key);};
  return update;
 }
 
@@ -611,9 +624,7 @@ function base(root,site,updates){
     for(let i=0;i<3;i++)b.box(x+1.01,6.18-i*.39,z,2,.39,.036,[BLACK,RED,GOLD][i]);
     break;
    case 'radar':
-    b.strut([x,0,z],[x,6.38,z],2.65,OLIVE,1.68,12);
-    b.strut([x,6.38,z],[x,6.8,z],2.39,TRIM,2.39,12);
-    b.strut([x,6.8,z],[x,8.69,z],.41,STEEL);
+    catalog.base.roundProfiles.radar.forEach(([a,r,t,s,n],i)=>b.strut([x,a,z],[x,t,z],r,[OLIVE,TRIM,STEEL][i],s,n));
     for(let i=-6;i<=6;i++){
      const r=i*.52,h=2.16-r*r*.095;
      radar.box(r,0,r*r*.065,.536,h,.12,KHAKI,0,-r*.13);

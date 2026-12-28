@@ -1,3 +1,5 @@
+import {roundPart} from './harbor_fracture.js';
+import catalog from './frontier_sites.json' with { type: 'json' };
 import {splitSolids} from './structure_fracture.js';
 import {createAircraft,createFrontierSites,siteKey} from './frontier_sites.js';
 import {createFrontierWater} from './frontier_water.js';
@@ -9,7 +11,9 @@ export function frontierSolids(coast,damage={},fractures={}){
  const rows=Object.entries({...coast.sites,bridge:coast.bridge}).flatMap(([kind,site])=>
   site.parts.map(([name,x,y,z,w,h,d],i)=>{
    const id=kind+':'+name+':'+i;
-   return {id,kind,hp:damage[id]??100,bounds:[[x-w/2,y,z-d/2],[w,h,d]]};
+   const part={id,kind,hp:damage[id]??100,bounds:[[x-w/2,y,z-d/2],[w,h,d]]};
+   const bands=catalog[kind]?.roundProfiles?.[name];
+   return bands?roundPart(part,{x,z,roundBands:bands}):part;
   }).filter(part=>part.hp>0));
  return splitSolids(rows,fractures,p=>siteKey(p.id));
 }

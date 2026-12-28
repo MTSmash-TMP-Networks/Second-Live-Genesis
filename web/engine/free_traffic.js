@@ -1,3 +1,4 @@
+import {CurvedImpacts,meshSources} from './curved_impact.js';
 // Server-owned traffic presentation. Cars remain playable without optional GLBs.
 import * as THREE from 'three';
 import {createTitan} from './titan.js';
@@ -2663,7 +2664,7 @@ export class VehicleServiceView{
 
 // Traffic signals are server-owned. Emissive meshes, no dynamic lights.
 export class TrafficSignalView{
- constructor(scene,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.root=new THREE.Group();this.root.name='Traffic signals';this.items=new Map();this.template=null;this.modelStatus='fallback';this.modelError='';this.loading=false;this.retryAt=0;if(this.originalOnly)return;this.geometry=new THREE.BoxGeometry(1,1,1);this.lens=new THREE.SphereGeometry(.115,10,6);this.pole=new THREE.CylinderGeometry(.065,.085,1,10);
+ constructor(scene,{originalOnly=false}={}){this.originalOnly=typeof window!=='undefined'||originalOnly;this.scene=scene;this.root=new THREE.Group();this.root.name='Traffic signals';this.items=new Map();this.impacts=new CurvedImpacts();this.damage={};this.fractures={};this.template=null;this.modelStatus='fallback';this.modelError='';this.loading=false;this.retryAt=0;if(this.originalOnly)return;this.geometry=new THREE.BoxGeometry(1,1,1);this.lens=new THREE.SphereGeometry(.115,10,6);this.pole=new THREE.CylinderGeometry(.065,.085,1,10);
   this.housing=new THREE.MeshStandardMaterial({color:0x202426,roughness:.82});this.metal=new THREE.MeshStandardMaterial({color:0x777e81,roughness:.75});
   this.on={};this.off={};for(const [state,color] of [['red',0xff2325],['yellow',0xffb72a],['green',0x2bea65]]){
    this.on[state]=new THREE.MeshStandardMaterial({color,emissive:color,emissiveIntensity:2.4,roughness:.35});
@@ -2679,16 +2680,17 @@ export class TrafficSignalView{
  ensureModel(){
   if(typeof window==='undefined'||!this.items.size||this.template||this.loading||performance.now()<this.retryAt)return;
   this.loading=true;this.modelStatus='loading';
-  streetModel('traffic-light').then(t=>{this.template=t;this.modelStatus='ready';this.modelError='';for(const item of this.items.values())this.installOriginal(item);})
+  streetModel('traffic-light').then(t=>{this.template=t;this.modelStatus='ready';this.modelError='';for(const item of this.items.values())this.installOriginal(item);this.applyImpacts();})
    .catch(e=>{this.modelStatus='fallback';this.modelError=String(e.message||e).slice(0,160);this.retryAt=performance.now()+30000;})
    .finally(()=>{this.loading=false;});
  }
  sync(rows){
-  const seen=new Set();
+  const seen=new Set();let created=false;
   for(const junction of rows||[])for(const arm of junction.arms||[]){
    if(!Array.isArray(arm.position)||!arm.position.every(Number.isFinite)||!Number.isFinite(arm.yaw))continue;
    const key=junction.id+':'+arm.id;seen.add(key);let item=this.items.get(key);
    if(!item){
+    created=true;
     const root=new THREE.Group();root.name='Ampel '+key;root.position.set(...arm.position);root.rotation.y=arm.yaw;
     const fallback=this.originalOnly?null:new THREE.Group(),lenses={};
     if(fallback){root.add(fallback);
@@ -2705,13 +2707,21 @@ export class TrafficSignalView{
    if(item.state!==arm.state){item.state=arm.state;for(const [name,lens] of Object.entries(item.lenses))lens.material=name===arm.state?this.on[name]:this.off[name];if(item.original)applyTrafficSignal(item.original,this.template,item.state);}
    this.installOriginal(item);
   }
-  for(const [key,item] of this.items)if(!seen.has(key)){item.root.removeFromParent();this.items.delete(key);}
+  for(const [key,item] of this.items)if(!seen.has(key)){this.impacts.delete('signal:'+key);item.root.removeFromParent();this.items.delete(key);}
   if(this.items.size){if(this.root.parent!==this.scene)this.scene.add(this.root);}
   else this.root.removeFromParent();
-  this.ensureModel();
+  this.ensureModel();if(created)this.applyImpacts();
+ }
+ setDamage(damage={},fractures={}){this.damage=damage;this.fractures=fractures;this.applyImpacts();}
+ applyImpacts(){
+  for(const [key,item] of this.items){
+   const id='signal:'+key,hp=this.damage[id]??100;
+   if(!this.fractures[id]||hp>=100||!hp){this.impacts.delete(id);continue;}
+   this.impacts.set(id,item.root,meshSources(item.original||item.fallback),this.fractures[id],hp,.09,.4);
+  }
  }
  step(player,radius){for(const item of this.items.values())item.root.visible=Math.hypot(item.root.position.x-player.x,item.root.position.z-player.z)<radius+15;}
- clear(){for(const item of this.items.values())item.root.removeFromParent();this.items.clear();this.root.removeFromParent();}
+ clear(){this.impacts.clear();for(const item of this.items.values())item.root.removeFromParent();this.items.clear();this.root.removeFromParent();}
 }
 // Cheap ground-conforming shadow generated once per car and updated with its
 // exact interpolated display pose. Never increase the static sun map rate.

@@ -10,6 +10,7 @@ import json
 import sqlite3
 
 import harbor_fracture
+import round_hit
 
 from free_traffic import SolidIndex, car_bounds, nearby_collision_volume, vehicle_solid_intersects
 
@@ -37,6 +38,8 @@ def group_for(part):
             return 'airport:tower:6', 'reinforced'
         return ident, 'wood' if name == 'hangar-crates' else 'metal'
     if prefix == 'base':
+        if name=='radar':
+            return ident, 'concrete'
         if name.startswith('gate'):
             return 'base:gate:5', 'metal'
         if name in ('sign-post','direction'):
@@ -84,9 +87,18 @@ class WorldDamage:
         equipment = (p for p in (world.village.construction or {}).get('colliders', ())
                      if p['id'].startswith('site-equipment:'))
         for part in (*world.frontier_parts, *world.village.park_parts.values(), *equipment):
+            if part.get('type')=='umbrella':
+                b,d=part['bounds']
+                # This thin projectile-only canopy is deliberately not a
+                # pedestrian or vehicle solid over the neighbouring lounger.
+                profile=round_hit.CATALOG['umbrella']
+                round_hit.configure(part,b[0]+d[0]/2,b[1],b[2]+d[2]/2,profile['solid'],profile['shell'])
             key, material = group_for(part)
             self.groups.setdefault(key, dict(id=key, hp=100, material=material, parts=[]))['parts'].append(part)
             self.owners[part['id']] = key
+            if part.get('roundProfile'):
+                self.round_sites[key]=part['roundProfile']
+                self.shells.add(key)
             if key.startswith('base:') and material=='masonry':
                 self.shells.add(key)
         for key in STRUCTURES:
@@ -110,17 +122,18 @@ class WorldDamage:
                 db.execute('ALTER TABLE world_damage ADD COLUMN fracture TEXT')
             for key, hp, bounds, fracture in db.execute('SELECT id,hp,bounds,fracture FROM world_damage'):
                 g = self.groups.get(key)
-                if not g or key in world.building_ruins or json.loads(bounds) != g['bounds']:
+                if not g or key in world.building_ruins or (json.loads(bounds) != g['bounds']
+                        and not (key.startswith('base:radar:') and json.loads(bounds)==[[48.25,0,132.25],[5.5,7.7,5.5]])):
                     # A different asset pack may relocate a building or park.
                     db.execute('DELETE FROM world_damage WHERE id=?',(key,))
                 elif 0 <= hp < 100:
                     self.update(g, hp)
-                    if hp and fracture and key in self.shells:
+                    if hp and fracture:
                         try:
                             record = json.loads(fracture)
                         except ValueError:
                             continue
-                        if harbor_fracture.valid(record):
+                        if harbor_fracture.valid(record) and (key in self.shells or not record['cuts']):
                             self.fractures[key] = record
         for key, record in self.fractures.items():
             if record['cuts']:
@@ -340,8 +353,8 @@ class WorldDamage:
         cuts = previous
         if not hp:
             self.fractures.pop(key,None)
-        elif key in self.shells and point is not None:
-            if weapon=='launcher' and damage>=58:
+        elif point is not None:
+            if key in self.shells and weapon=='launcher' and damage>=58:
                 cuts = (harbor_fracture.round_breach(g['bounds'],point,damage,previous,self.round_sites[key])
                         if key in self.round_sites else harbor_fracture.breach(g['bounds'],point,damage,previous))
             self.fractures[key] = {'point':[round(x,3) for x in point],'cuts':cuts}

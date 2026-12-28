@@ -966,17 +966,21 @@ export class FreeWorldView{
  // traverse every fixture. A breach can also change the grid above zero HP.
  setWorldDamage(damage={},fractures={}){
   const sections=Object.keys(fractures),last=this.worldFractures||{};
-  const newCut=fractures!==last&&(sections.length!==Object.keys(last).length||
-   sections.some(id=>fractures[id]!==last[id]&&JSON.stringify(fractures[id].cuts)!==JSON.stringify(last[id]?.cuts)));
+  const priorSections=Object.keys(last);
+  const newRecord=fractures!==last&&(sections.length!==priorSections.length||
+   sections.some(id=>fractures[id]!==last[id]&&JSON.stringify(fractures[id])!==JSON.stringify(last[id])));
+  const newCut=newRecord&&[...new Set([...sections,...priorSections])].some(id=>
+   JSON.stringify(fractures[id]?.cuts||[])!==JSON.stringify(last[id]?.cuts||[]));
   this.worldFractures=fractures;
   const before=this.worldDamage;
-  if(!newCut&&before===damage)return false;
+  if(!newRecord&&before===damage)return false;
   const keys=Object.keys(damage),previous=before?Object.keys(before):[];
-  if(!newCut&&before&&keys.length===previous.length&&keys.every(id=>damage[id]===before[id]))return false;
+  if(!newRecord&&before&&keys.length===previous.length&&keys.every(id=>damage[id]===before[id]))return false;
   const changed=newCut||keys.some(id=>damage[id]===0&&before?.[id]!==0)||
    previous.some(id=>before[id]===0&&damage[id]!==0);
   this.worldDamage=damage;
-  this.village.roads.setDamage(damage);
+  this.village.roads.setDamage(damage,fractures);
+  this.traffic?.signals?.setDamage?.(damage,fractures);
   this.village.parks.setDamage(damage,fractures);
   this.village.setDamage(damage,fractures);
   this.constructionWork.setDamage(damage,fractures);

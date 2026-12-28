@@ -26,10 +26,10 @@ export function carve(bounds,cuts){
 }
 // The same sampled round profiles as the server. Slope subdivisions
 // are bounded by radial change, not by the height of the building.
-export function towerSolids(site,deck=false){
+export function roundSolids(site,deck=null){
  const pieces=[],{x,z}=site;
  for(const [y,r,t,s,n] of site.roundBands){
-  if((y>=41&&y<55.8)!==deck)continue;
+  if(deck!==null&&(y>=41&&y<55.8)!==deck)continue;
   const count=Math.max(1,Math.ceil(Math.abs(s-r)/.26));
   for(let i=0;i<count;i++){
    const a=y+(t-y)*i/count,b=y+(t-y)*(i+1)/count,radius=r+(s-r)*(i+.5)/count;
@@ -42,6 +42,13 @@ export function towerSolids(site,deck=false){
  }
  return pieces;
 }
+export function towerSolids(site,deck=false){return roundSolids(site,deck);}
+export function roundPart(part,site){
+ const pieces=roundSolids(site);
+ const lo=[0,1,2].map(i=>Math.min(...pieces.map(p=>p.bounds[0][i])));
+ const hi=lo.map((_,i)=>Math.max(...pieces.map(p=>p.bounds[0][i]+p.bounds[1][i])));
+ return {...part,roundTower:true,roundProfile:site,pieces,bounds:[lo,hi.map((v,i)=>v-lo[i])]};
+}
 function clipPlane(poly,distance){
  if(!poly.length)return poly;
  let a=poly.at(-1),d=distance(a);const out=[];
@@ -53,7 +60,7 @@ function clipPlane(poly,distance){
  }
  return out;
 }
-function cutRoundPart(part,cuts){
+export function cutRoundPart(part,cuts){
  const pieces=[];
  for(const p of part.pieces)for(const bounds of carve(p.bounds,cuts)){
   if(bounds===p.bounds){pieces.push(p);continue;}

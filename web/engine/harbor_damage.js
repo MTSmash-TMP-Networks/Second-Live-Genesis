@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {CurvedImpacts} from './curved_impact.js';
 import {cutExterior,cutRestaurant,exposedCore} from './harbor_fracture.js';
 import {startCollapse} from './collapse.js';
 import {burnedPlot} from './village_damage.js';
@@ -41,8 +42,9 @@ function instanceRange(mesh,a,b){
 function facadeRange(geometry,a,b){
  const {position,color,uv1}=geometry.attributes;
  const restore=[position,color,uv1].map(attr=>remember(attr,a,b));
- return hp=>{
+ return (hp,masked=false)=>{
   for(const reset of restore)reset();
+  if(masked){for(let i=a;i<b;i++)position.setY(i,-1000);position.needsUpdate=true;return;}
   if(hp===100)return;
   for(let i=a;i<b;i++){
    // Panel-sized patches of blackened cladding and failed windows.
@@ -87,7 +89,7 @@ export function showDetail(parts,shown){
   if(part.masked===shown)continue;
   // Keep the already clipped restaurant while it is out of range.
   // Show/hide only the simple proxy on repeated crossings of the LOD.
-  part.masked=shown;paint(part,true);
+  part.masked=shown;paint(part,true);part.syncImpact?.();
  }
 }
 
@@ -128,6 +130,20 @@ function debris(parts,cube,material,impacts){
 
 export function harborDamage(root,blocks,cube,material){
  let initialized=false;
+ const impacts=new CurvedImpacts();
+ for(const {parts} of blocks)for(const part of parts){
+  if(part.site.w)continue;
+  part.syncImpact=()=>{
+   if(part.masked||!part.hp||!part.fracture?.point){impacts.delete(part.key);return;}
+   const sources=[];
+   if(part.start<part.end)sources.push({mesh:part.group.children[0],start:part.start,end:part.end,first:part.start*1.5,last:part.end*1.5});
+   part.instances.forEach(([a,b],j)=>{
+    for(let i=a;i<b&&sources.length<80;i++)sources.push({mesh:part.group.children[j+1],instance:i});
+   });
+   const size=part.site.kind==='lamp'?.095:part.site.kind==='hydrant'?.14:part.site.kind==='bin'?.19:.16;
+   impacts.set(part.key,part.group,sources,part.fracture,part.hp,size);
+  };
+ }
  const falling=new Set(),plots=new Map(),moving=new Map();
  let observer=null;
  function stopCollapse(part){
@@ -138,7 +154,7 @@ export function harborDamage(root,blocks,cube,material){
   for(const {parts} of blocks)for(const part of parts){
    stopCollapse(part);restoreSurface(part);part.clearCore?.();
   }
-  plots.clear();falling.clear();
+  plots.clear();falling.clear();impacts.clear();
  };
  root.userData.setDamage=(damage={},fractures={})=>{
   let dirty=false;
@@ -149,7 +165,7 @@ export function harborDamage(root,blocks,cube,material){
     const hp=damage[part.key]??100;
     const fracture=hp>0?fractures[part.key]:null;
     const before=part.fracture?.cuts||[],cuts=fracture?.cuts||[];
-    if(!before.length&&!cuts.length&&hp===part.hp)continue;
+    if(!before.length&&!cuts.length&&hp===part.hp&&JSON.stringify(fracture?.point)===JSON.stringify(part.fracture?.point))continue;
     // Small arms can lower HP without changing the existing holes. Avoid
     // re-clipping a GLB, allocating rubble and uploading buffers every shot.
     if(before.length&&before.length===cuts.length&&JSON.stringify(before)===JSON.stringify(cuts)){
@@ -183,7 +199,7 @@ export function harborDamage(root,blocks,cube,material){
      if(!hp&&animate)(impacts??=new Set()).add(part);
      if(!part.hp||!hp)changed=true;
     }
-    part.hp=hp;paint(part);
+    part.fracture=fracture;part.hp=hp;paint(part);part.syncImpact?.();
    }
    if(!changed)continue;
    if(block.fragments){

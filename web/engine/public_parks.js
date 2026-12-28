@@ -1,3 +1,4 @@
+import {CurvedImpacts} from './curved_impact.js';
 import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
@@ -67,8 +68,8 @@ function releaseBeach(model){
 // number of slats or flowers. The same authoritative boxes drive collisions.
 export class PublicParks {
  constructor(root,snowCover){
-  this.root=root;this.key='';this.cube=new THREE.BoxGeometry(1,1,1);this.canopy=new THREE.ConeGeometry(1,1,20,1,false);
-  this.materials={};this.batches=new Map();this.fixtures=new Map();
+  this.root=root;this.key='';this.cube=new THREE.BoxGeometry(1,1,1);this.canopy=new THREE.ConeGeometry(1,1,20,1,true);this.pole=new THREE.CylinderGeometry(.5,.5,1,12);
+  this.impacts=new CurvedImpacts();this.fractures={};this.materials={};this.batches=new Map();this.fixtures=new Map();
   for(const [name,color,metalness] of [
    ['rubble',0xffffff,0],['lawn',0x71924e,0],['path',0xb7a58b,0],['wood',0x976438,0],
    ['metal',0x303a38,.35],['stone',0xaaa18b,0],['soil',0x67523d,0],
@@ -91,11 +92,12 @@ export class PublicParks {
  }
  refresh(mesh,{parts,poses,colors}){
   const color=new THREE.Color();
+  const batch=this.batches.get(mesh);batch.live=[];
   mesh.count=0;
   for(let i=0;i<parts.length;i++){
    const hp=this.fixtures.get(parts[i]?.id)?.hp??100;
    if(hp<=0)continue;
-   const dest=mesh.count++;
+   const dest=mesh.count++;batch.live.push(parts[i]);
    mesh.instanceMatrix.array.set(poses.subarray(i*16,i*16+16),dest*16);
    if(colors)color.fromArray(colors,i*3);else color.setScalar(1);
    mesh.setColorAt(dest,color.multiplyScalar(.23+.0077*hp));
@@ -117,6 +119,16 @@ export class PublicParks {
   if(state)meshes.push(...state.labels);
   setStructuralCuts(this.root,state?.hp?this.barFracture:null,{meshes});
  }
+ applyImpacts(){
+  for(const [id,state] of this.fixtures){
+   if(!state.hp||!this.fractures[id]?.point){this.impacts.delete(id);continue;}
+   const sources=[];
+   for(const [mesh,batch] of this.batches){
+    batch.live?.forEach((part,instance)=>{if(part?.id===id)sources.push({mesh,instance});});
+   }
+   this.impacts.set(id,this.root,sources,this.fractures[id],state.hp,state.part.type==='umbrella'?.13:.16);
+  }
+ }
  setDamage(damage={},fractures={}){
   const key='beach-east:bar',record=fractures[key],before=this.barFracture;
   const hp=damage[key]??100,prior=this.damage?.[key]??100;
@@ -134,7 +146,7 @@ export class PublicParks {
   const refreshBar=hp!==prior||JSON.stringify(record?.cuts)!==JSON.stringify(before?.cuts);
   if(refreshBar)restoreCuts(this.root);
   this.barFracture=record;
-  this.damage=damage;
+  this.damage=damage;this.fractures=fractures;
   let changed=null,scatter=false;
   for(const [id,state] of this.fixtures){
    const hp=damage[id]??100;
@@ -151,6 +163,7 @@ export class PublicParks {
   }
   if(refreshBar)this.applyBarCuts();
   if(scatter)this.scatter();
+  this.applyImpacts();
  }
  scatter(){
   // One draw for all parks, stops and beach wreckage. Anchor every shard
@@ -194,7 +207,7 @@ export class PublicParks {
   const key=JSON.stringify(rows,(k,v)=>k==='hp'?undefined:v);
   if(key===this.key)return;
   this.key=key;
-  restoreCuts(this.root);stopSections(this.root,'beach-east:bar');
+  this.impacts.clear();restoreCuts(this.root);stopSections(this.root,'beach-east:bar');
   for(const mesh of this.signs){mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
   this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();});
   this.batches.clear();this.fixtures.clear();this.debris=null;
@@ -222,6 +235,7 @@ export class PublicParks {
   }
   this.scatter();
   if(this.barFracture)this.applyBarCuts();
+  this.applyImpacts();
   this.beachReady=Promise.all(pending);
  }
  barSign(group,bar){
@@ -266,6 +280,7 @@ export class PublicParks {
   }
   const mesh=beachBatch(type,asset.model,parts);
   this.batch(mesh,parts);group.add(mesh);
+  this.applyImpacts();
   if(type==='beach-bar'&&this.barFracture)this.applyBarCuts();
  }
  build(group,row){
@@ -275,7 +290,7 @@ export class PublicParks {
    const [[x,,z],[w,,d]]=bounds;add(mat,x+w/2,y,z+d/2,w,.025,d);
   };
   if(row.kind==='park')surface(row.bounds,'lawn',.025);
-  const shades=new Map();
+  const shades=new Map(),posts=[];
   if(row.kind==='transit-stop'&&row.platform){
    const {position,board,yaw}=row.platform;
    const slab=(mat,p,w,d,y)=>{
@@ -345,10 +360,9 @@ export class PublicParks {
      add('canvas',x-part.side*(.415+i*.177),by+.61+rise*.5,z,.177,rise,d-.08);
     }
    }else if(part.type==='umbrella'){
-    add('metal',x,by+1.05,z,.075,2.1,.075);
-    add('stone',x,by+.095,z,.38,.19,.38);
+    posts.push(['metal',[x,by+1.075,z,.067,1.69,.067,part]],['stone',[x,by+.115,z,.44,.23,.44,part]]);
     const key=part.color?'coral':'blue';if(!shades.has(key))shades.set(key,[]);
-    shades.get(key).push([x,by+2.18,z,1.10,.40,1.10,part]);
+    shades.get(key).push([x,by+2.145,z,1.0,.47,1.0,part]);
    }else if(part.type==='planter'){
     add('stone',x,by+.16,z,w,.32,d);
     add('soil',x,by+.327,z,w-.12,.015,d-.12);
@@ -383,7 +397,7 @@ export class PublicParks {
    }
   }
   const matrix=new THREE.Matrix4(),q=new THREE.Quaternion(),pos=new THREE.Vector3(),scale=new THREE.Vector3();
-  for(const [name,boxes,geometry] of [...Array.from(items,([m,b])=>[m,b,this.cube]),...Array.from(shades,([m,b])=>[m,b,this.canopy])]){
+  for(const [name,boxes,geometry] of [...Array.from(items,([m,b])=>[m,b,this.cube]),...Array.from(shades,([m,b])=>[m,b,this.canopy]),...['metal','stone'].map(m=>[m,posts.filter(p=>p[0]===m).map(p=>p[1]),this.pole]).filter(([,p])=>p.length)]){
    const mesh=new THREE.InstancedMesh(geometry,this.materials[name],boxes.length);
    for(let i=0;i<boxes.length;i++){
     const [x,y,z,w,h,d]=boxes[i];matrix.compose(pos.set(x,y,z),q,scale.set(w,h,d));mesh.setMatrixAt(i,matrix);

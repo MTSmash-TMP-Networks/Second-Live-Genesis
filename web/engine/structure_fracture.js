@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {carve,cutMesh} from './harbor_fracture.js';
+import {carve,cutMesh,cutRoundPart} from './harbor_fracture.js';
 import {collapseSettlement} from './settlement_collapse.js';
 import {DebrisContacts} from './debris_physics.js';
 
@@ -10,6 +10,7 @@ export function splitSolids(rows,records,keyFor){
  return rows.flatMap(p=>{
   const cuts=!p.vehicleSurface&&records[keyFor(p)]?.cuts;
   if(!cuts?.length)return [p];
+  if(p.roundTower)return cutRoundPart(p,cuts);
   if(p.pieces){
    const pieces=p.pieces.flatMap(v=>carve(v.bounds,cuts).map(bounds=>({...v,bounds})));
    return pieces.length?[{...p,pieces}]:[];
@@ -124,7 +125,7 @@ function splitSurface(mesh,cuts,undo,spans){
  if(!spans&&!instance&&mesh.material?.name==='Site masonry')target.name='shell';
  target.castShadow=mesh.castShadow;target.receiveShadow=mesh.receiveShadow;
  if(spans){
-  for(const {start,end,boxes} of spans)if(start<end)cutMesh(target,boxes,target,reverse,start,end);
+  for(const {start,end,boxes,roundSite} of spans)if(start<end)cutMesh(target,boxes,target,reverse,start,end,roundSite);
  }else cutMesh(target,local,target,reverse);
  if(!reverse.length){g.dispose();return;}
  mesh.geometry=g;
@@ -224,7 +225,7 @@ export function collapseSections(root,key,bounds,batches){
  items.set(key,{fall:{step:fall.step,dispose}});
  return true;
 }
-export function shedSections(root,key,boxes,point,wood=false){
+export function shedSections(root,key,boxes,point,wood=false,roundSite=null){
  const scene=sceneOf(root);
  if(!scene||!boxes.length)return;
  stopSections(root,key);
@@ -241,6 +242,12 @@ export function shedSections(root,key,boxes,point,wood=false){
    const size=.16+rand()**1.5*1.2;
    const thin=Math.min(.13+rand()*.16,size*.58);
    const p=new THREE.Vector3(x+w*rand(),y+h*(.12+rand()*.88),z+d*rand());
+   if(roundSite&&!roundSite.roundBands.some(([lo,r,hi,s,n])=>{
+    if(p.y<lo||p.y>hi)return false;
+    const dx=p.x-roundSite.x,dz=p.z-roundSite.z,angle=Math.atan2(dx,dz),step=2*Math.PI/n;
+    const radius=(r+(s-r)*(p.y-lo)/(hi-lo))*Math.cos(step/2)/Math.cos(angle-(Math.floor(angle/step)+.5)*step);
+    return Math.hypot(dx,dz)<=radius;
+   }))continue;
    const radial=point?Math.atan2(p.z-point[2],p.x-point[0]):rand()*Math.PI*2;
    const speed=.45+rand()*2.2,r=thin*.66;
    o.position.copy(p);o.rotation.set(0,rand()*.1,0);
@@ -252,6 +259,7 @@ export function shedSections(root,key,boxes,point,wood=false){
     scale:o.scale.clone(),delay:rand()*.22,ink:wood?0x85512a:i%4?0x92867c:0x454947});
   }
  }
+ if(!rows.length)return;
  const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({roughness:.94}),rows.length);
  mesh.name='Gelöste Bauteile '+key;mesh.receiveShadow=true;mesh.frustumCulled=false;mesh.userData.noImpact=true;
  rows.forEach((s,i)=>{mesh.setMatrixAt(i,s.matrix);mesh.setColorAt(i,new THREE.Color(s.ink).multiplyScalar(.54+rand()*.69));});

@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import {snowSurface} from './street_finish.js';
 import {fracturedSolids,towerSolids} from './harbor_fracture.js';
 import {recordPart,harborDamage} from './harbor_damage.js';
-import layout from './harbor_layout.json';
+import layout from './harbor_layout.json' with { type: 'json' };
+import profiles from './round_objects.json' with { type: 'json' };
 import {detailRanges,harborDetails} from './harbor_details.js';
 
 const lobbyHeight=3.9;
@@ -30,7 +31,17 @@ export function harborSolids(layout,damage={},fractures={}){
    return [{id:key,kind:'harbor',hp:100,bounds:roundBands?[[x-3.85,0,z-3.85],[7.7,h,7.7]]:[[x-w/2,0,z-d/2],[w,h,d]],
     ...(roundBands?{roundTower:true,pieces:towerSolids(site)}:{})}];
   }),
-  ...(layout.furniture||[]).flatMap((item,i)=>pieces(item,'harbor-street:'+i)),
+  ...(layout.furniture||[]).flatMap((item,i)=>{
+   const rows=pieces(item,'harbor-street:'+i),profile=profiles.harbor[item.kind];
+   if(profile){
+    const bands=profile.map(([a,r,b,s])=>[.019+a,r,.019+b,s,false]);
+    const radius=Math.max(...bands.flatMap(b=>[b[1],b[3]]));
+    const bottom=Math.min(...bands.map(b=>b[0])),top=Math.max(...bands.map(b=>b[2]));
+    for(const row of rows)Object.assign(row,{hitRound:[item.x,item.z,bands],
+     hitBounds:[[item.x-radius,bottom,item.z-radius],[radius*2,top-bottom,radius*2]]});
+   }
+   return rows;
+  }),
   ...(layout.trees||[]).map(({x,z},i)=>({id:'harbor-tree:'+i,kind:'harbor',hp:100,bounds:[[x-.18,0,z-.18],[.36,2.4,.36]]})),
   // Only the observation deck projects over the walkable plaza.
   ...layout.buildings.flatMap((site,i)=>site.style==='tower'?
