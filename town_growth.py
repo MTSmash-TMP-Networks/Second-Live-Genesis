@@ -217,11 +217,11 @@ class TownGrowth:
                 choices.append((dist,r['id'],r))
         return [r for _,_,r in sorted(choices)[:MIN_TIMBER-p['wood']]]
 
-    def occupied(self, box):
+    def occupied(self, box, *, ruin=False, allow_lift=False):
         w = self.world
-        if w.traffic.build_blocked(*box):
+        if w.traffic.build_blocked(*box, allow_lift=allow_lift):
             return True
-        if any(intersects_area(box, self.block_bounds(b)) for b in w.blocks.values()):
+        if any(intersects_area(box, self.block_bounds(b)) for b in w.blocks.values() if not ruin or b['hp']>0):
             return True
         if any(overlap(*box, *w.body_box(a['position'])) for a in (*w.players.values(), *w.village.npcs)
                if a.get('hp',100)>0):

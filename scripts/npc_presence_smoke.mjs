@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,animateCharacter,disposeCharacter} from '../web/engine/character.js';
 import {prepareRealistic,selectVillageNpcOverride} from '../web/engine/realistic_character.js';
 import {syncBeachDrink,applySwimPose,roomRig,applyRoomAvatarPose,resetRoomAvatarPose,applyVillageActivity} from '../web/engine/avatar_room_pose.js';
-import {FreeWorldView,selectDetailedActors} from '../web/engine/free_world.js';
+import {FreeWorldView,selectDetailedActors,WORLD_PERFORMANCE_PROFILES} from '../web/engine/free_world.js';
 import {serializeNpcGaitPlan} from '../web/engine/npc_gait_client.js';
 import {gaitClock} from '../web/engine/npc_gait_math.js';
 import {NpcGaitRuntime} from '../web/engine/npc_gait_worker.js';
@@ -220,5 +220,17 @@ assert.ok(visible(normal));
 const far=Array.from({length:41},(_,i)=>({detail:true,g:{userData:{realisticStatus:'ready'}},target:{slot:-1000-i,position:[200+i,0,200]}}));
 const close={detail:false,target:{slot:-108,position:[0,0,1]}};
 assert.ok(selectDetailedActors([...far,close],{x:0,z:0},{npcRadius:90,npcHighRadius:19,npcHighCount:2}).includes(close),'distant retained avatars must not starve nearby ones');
+// A patrol has two persistent identities. Neither loading nor ready
+// models should consume slots indefinitely after the patrol moves away.
+for(const tier of WORLD_PERFORMANCE_PROFILES){
+ const pair=['ready','loading'].map((realisticStatus,i)=>({detail:true,g:{userData:{realisticStatus}},
+  target:{slot:-710-10*i,staffRole:'police',position:[0,0,0]}}));
+ const selected=x=>selectDetailedActors(pair,{x,z:0},tier);
+ assert.deepEqual(selected(tier.npcRadius+8),pair,'both patrol officers retained through the outer margin');
+ assert.deepEqual(selected(tier.npcRadius+8.01),[],'outside the margin both detail slots become available');
+ for(const a of pair)a.detail=false;
+ assert.deepEqual(selected(65.01),[],'do not reload a distant crew');
+ assert.deepEqual(selected(65),pair,'both patrol identities eligible again on approach');
+}
 for(const root of [first,second,normal,player])disposeCharacter(root);
 console.log('NPC distance/loading/failure/retry, original model, skin, walk, worker sprint, seat and bounded avatar budget passed');

@@ -85,8 +85,10 @@ class PoliceDutyTests(unittest.TestCase):
             case=self.law.cases[id(actor)]
             self.assertIs(case.patrol,car)
             self.assertIsNotNone(case.officer)
-            crew.add(case.officer['slot'])
-        self.assertEqual(len(crew),2)
+            self.assertIsNotNone(case.cover)
+            self.assertIsNot(case.cover,case.officer)
+            crew.update([case.officer['slot'],case.cover['slot']])
+        self.assertEqual(len(crew),4)
         self.assertTrue(crew.isdisjoint(initial))
         # A new report outlasts the one-second exit delay. The original
         # bug allocated a new fallback slot on each pass through this loop.
@@ -102,6 +104,80 @@ class PoliceDutyTests(unittest.TestCase):
         self.assertFalse(any(n.get('patrolOfficer') for n in v.npcs))
         self.assertFalse(any(c.get('patrolPartner') for c in self.law.patrols))
         self.assertTrue(all(n.get('medicalState') for n in v.npcs if n['slot'] in crew))
+
+    def _single_officer_response(self,down):
+        w,c,a=self.w,self.c,self.actor
+        def snapshot():
+            return next(car for car in w.traffic.snapshot(w.players,self.now) if car['id']==c['id'])
+
+        a.update(position=self.position(8.),weapon='pistol',shield=0.)
+        self.law.report(a,'Körperverletzung',self.now)
+        self.advance(1)
+        case=self.law.cases[id(a)]
+        origin=c['position'][:]
+        officer,driver=case.officer,case.cover
+        self.assertIsNotNone(driver)
+        self.assertGreater(math.dist(officer['position'],driver['position']),2.)
+        for n in (officer,driver):
+            self.assertIn(n,w.village.npcs)
+            self.assertEqual(n['weapon'],'pistol')
+        empty=snapshot()
+        self.assertTrue(empty['blueLight'])
+        self.assertFalse(empty['npc'] or empty['avatar'] or empty['passengerAvatar'])
+        self.assertFalse(w.traffic.hit_driver(w,c,100,self.now))
+        self.assertEqual(c.get('driverHp',100),100)
+        victim=getattr(case,down)
+        survivor=driver if victim is officer else officer
+        gap=math.dist(survivor['position'],a['position'])
+        # Use the actual trigger, not a direct HP edit. This also runs
+        # hit detection, crime reporting and civilian gunfire evasion.
+        delta=[v-p for v,p in zip(victim['position'],a['position'])]
+        length=math.hypot(*delta)
+        shot=self.request('pulse',weapon='pistol',direction=[d/length for d in delta],fast=True)['shot']
+        self.assertEqual(shot['npcHit']['slot'],victim['slot'])
+        self.assertTrue(shot['npcHit']['defeated'])
+        self.assertNotIn('gunfire',survivor)
+        self.advance(20,True)
+        self.assertNotEqual(survivor['activity'],'flee')
+        self.assertIsNone(survivor['target'])
+        self.assertIs(case.patrol,c)
+        self.assertIs(case.officer,survivor)
+        self.assertIsNone(case.cover)
+        self.assertEqual(self.phase(),'wanted')
+        self.assertGreaterEqual(case.stars,4)
+        self.assertLess(math.dist(origin,c['position']),.05)
+        self.assertLess(math.dist(survivor['position'],a['position']),gap)
+        self.assertNotIn(c,self.law.available())
+        self.assertTrue(victim.get('medicalState'))
+        self.assertFalse(victim['patrolOfficer'])
+        # The same survivor escorts, drives and books. No ghost escort
+        # may be created in the passenger seat to replace the casualty.
+        stages=[]
+        for _ in range(1100):
+            self.advance(1,True)
+            status=self.law.public(a,self.now)
+            stage=status.get('stage') or status['phase']
+            if stage in stages:continue
+            stages.append(stage)
+            if stage=='drive':
+                seated=snapshot()
+                self.assertEqual(seated['avatar'],survivor['avatar'])
+                self.assertEqual(seated['passengerSlot'],a['slot'])
+                self.assertFalse(seated.get('escortAvatar'))
+                self.assertNotIn(survivor,w.village.npcs)
+            if stage=='intake':
+                self.assertIs(case.officer,survivor)
+                self.assertFalse(snapshot()['avatar'])
+            if stage=='cell':
+                self.assertTrue(w.cell_locks)
+                break
+        self.assertEqual(stages,['wanted','escort','boarding','drive','arrival','intake','booking','cell'])
+
+    def test_driver_continues_after_partner_is_shot(self):
+        self._single_officer_response('officer')
+
+    def test_partner_continues_after_driver_is_shot(self):
+        self._single_officer_response('cover')
 
     def test_aborted_dispatches_preserve_injuries_and_identity(self):
         v=self.w.village
@@ -257,6 +333,7 @@ class PoliceDutyTests(unittest.TestCase):
         self.advance(24)
         state=self.request('observe')['policeCase']
         self.assertEqual((state['phase'],state['speed'],state['limit']),('stop',72,50))
+        self.assertFalse(any(n.get('patrolOfficer') for n in self.w.village.npcs))
         self.assertIsNone(self.law.public(self.w.players['witness'],self.now))
         patrol=next(r for r in self.w.traffic.snapshot(self.w.players,self.now) if r['id']==self.c['id'])
         self.assertTrue(patrol['siren'] and patrol['blueLight'])

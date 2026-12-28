@@ -137,6 +137,11 @@ class FootRoute:
         return horizontal_distance(p,self.part) if self.part else math.hypot(p[0]-self.center[0],p[2]-self.center[2])
     def goal(self,p):
         if self.part:
+            if self.part.get('ruinApproach'):
+                # Stay close to the surveyed point outside the future wall.
+                # A normal repair may stop 1.45 m away on the wrong side.
+                return (self.heuristic(p)<=.6 and abs(p[1]-self.part['floorHeight'])<=.45
+                        and self.clear(p))
             if 'rebuildFront' in self.part:
                 front,side,entry=self.part['rebuildFront']
                 # A destroyed door is not a suitable work position. Never
@@ -581,7 +586,7 @@ class NavigationWorkers:
             part=opts.get('part')
             if part is not None:
                 opts['part']={k:deepcopy(part[k]) for k in
-                              ('id','bounds','floorHeight','repairSurface','furniture','craterRadius','rebuildFront')
+                              ('id','bounds','floorHeight','repairSurface','furniture','craterRadius','rebuildFront','ruinApproach')
                               if k in part}
             snapshot=(prepared,pickle.dumps(list(navigation_parked_solids(world)),protocol=pickle.HIGHEST_PROTOCOL)) if prepared is not None else navigation_snapshot(world,start,opts)
             return snapshot,start[:],opts
@@ -1258,6 +1263,7 @@ class RepairTransport:
                 # The frame and cabin share a fenced parcel. Do not park
                 # in the sister building's future footprint either.
                 footprints=[s['bounds'] for s in self.world.fire_sites.values() if s['kind']=='construction']
+            if self.target.get('rebuild') and 'gate' not in part and not self.off_road(q):return False
             return all(any(q[i]<b[i]-3.2 or q[i]>b[i]+s[i]+3.2 for i in (0,2)) for b,s in footprints)
         if self.target['source']!='crater':return True
         gap=math.hypot(q[0]-dest[0],q[2]-dest[2])-self.target['part']['craterRadius']
@@ -1341,6 +1347,22 @@ class RepairTransport:
 
     def dispatch(self,target,now):
         self.seek_dig=self.crew.heavy_patch(target)
+        if target.get('rebuild'):
+            key=target['building']
+            previous=self.crew.rebuild_attempts.get(key,(0.,0))[1]
+            self.crew.rebuild_attempts[key]=(now,previous+1)
+            part=target['part'];sides=part.get('approaches')
+            if sides:
+                # The nearest facade may face parked ambulances or the
+                # staff assembly area. Try a new side after a failed trip.
+                w=self.world;offset=previous%len(sides)
+                for x,z in sides[offset:]+sides[:offset]:
+                    point=[x,w.village.walk_height(x,z),z]
+                    if w.blocked(point):continue
+                    if any(n.get('hp',100)>0 and math.dist(n['position'],point)<1.
+                           for n in (*w.players.values(),*w.village.npcs)):continue
+                    part['bounds'][0]=point
+                    break
         self.target=target;self.parking_reject.clear();self.plan(now)
 
     def failed(self,now):
@@ -1541,6 +1563,16 @@ class RepairTransport:
             pedestrian_step(self.world,n,n['home'],dt,now,1.35,avoid_npcs=True,boarding=True)
             return True
         p=lead['position']
+        job=self.crew.job
+        if job['target'].get('rebuild') and not (job['search'] or job['path'] or job['legs']):
+            # Never let a helper following the lead across rubble stand in
+            # tomorrow's wall. Walk out normally before raising the slab.
+            site=self.world.fire_sites[job['building']]
+            b,size=site.get('plot',site['bounds'])
+            if prism_overlap(*self.world.body_box(n['position']),dict(bounds=[b,size])):
+                goal=self.crew.helper_point(job['target'],p,n['position'])
+                pedestrian_step(self.world,n,goal,dt,now,1.5,avoid_npcs=True)
+                return True
         if not self.follow or math.dist(self.follow[-1],p)>.18:self.follow.append(p[:])
         while self.follow and math.dist(n['position'],self.follow[0])<.16:self.follow.pop(0)
         distance=math.dist(n['position'],p)
@@ -1635,7 +1667,10 @@ class RepairTransport:
         if targets:
             def priority(t):
                 distance=min((horizontal_distance(r['position'],t['part']) for r in self.world.players.values()),default=0.)
-                return (not self.crew.road_hole(t),distance+.1*horizontal_distance(c['position'],t['part']),t['part']['id'])
+                # A long return trip can outlast the retry cooldown. Give
+                # every other eligible ruin a turn before repeating that trip.
+                attempted=self.crew.rebuild_attempts.get(t['building'],(0.,0))[0] if t.get('rebuild') else 0.
+                return (not self.crew.road_hole(t),attempted,distance+.1*horizontal_distance(c['position'],t['part']),t['part']['id'])
             target=min(targets,key=priority)
             self.dispatch(target,now)
         self.seat_state()
@@ -1644,14 +1679,15 @@ class RepairTransport:
 class RepairCrew:
     """One visible crew, shared by public buildings and street fixtures.
 
-    Targets retain their owning damage API. The crew cannot repair user
-    builds, borrow an occupied driver, or bypass a safe restoration check.
+    Targets retain their owning damage API. Only a registered, collapsed
+    structure qualifies for reconstruction, never a loose player block.
     """
     def __init__(self,world):
         self.world=world;self.next_scan=world.clock()+1.;self.quiet={};self.retry={};self.worker_retry={}
         self.job=None;self.reason='idle';self.pending=0;self.pending_at=0.;self.scan_cursor=0
         self.clearing=None
         self.rebuild_site=None;self.rebuild_solid=None
+        self.rebuild_attempts={}
         self.transport=RepairTransport(self)
 
     def tick(self,now):
@@ -1660,6 +1696,7 @@ class RepairCrew:
         if self.world.players:self.transport.tick(now)
 
     def damaged(self,building,now):
+        self.rebuild_attempts.pop(building,None)
         self.quiet[building]=now+QUIET_SECONDS
         self.next_scan=min(self.next_scan,now+.15)
         self.pending_at=0.;self.transport.scan_at=min(self.transport.scan_at,now+.15)
@@ -1676,7 +1713,7 @@ class RepairCrew:
                 # requests to patch a structure that no longer exists.
                 part=next(p for p in w.village.structure.by_building[row['id']] if p.get('doorLeaf'))
                 target={'source':'village','part':part,'building':row['id']}
-                if row['kind']=='house':
+                if row['kind'] in ('house','shop'):
                     door=row['door']
                     target['rebuild']=(door['front'],door['side'],door['z'])
                 yield target
@@ -1685,7 +1722,7 @@ class RepairCrew:
                 if part.get('stage',0):yield {'source':'village','part':part,'building':part['building']}
         for group in (getattr(w,'building_ruins',{}),getattr(w,'building_scars',{})):
             for key,site in group.items():
-                if site.get('kind')=='blocks' or key in w.house_fires:continue
+                if key in w.house_fires:continue
                 # Meet the team at the side facing the nearest road. Stay
                 # outside the future footprint, even with a large hospital.
                 # The hospital drive paving is part of the restoration
@@ -1703,10 +1740,16 @@ class RepairCrew:
                     x,z=b[0]+s[0]/2,b[2]+s[2]/2
                     sides=((x,b[2]-1.7),(x,b[2]+s[2]+1.7),(b[0]-1.7,z),(b[0]+s[0]+1.7,z))
                     roads=w.terrain.doc.get('roads',())
-                    x,z=min(sides,key=lambda q:min(((q[0]-r[0])**2+(q[1]-r[-1])**2
+                    ordered=sorted(sides,key=lambda q:min(((q[0]-r[0])**2+(q[1]-r[-1])**2
                         for road in roads for r in road.get('points',())),default=0.))
+                    x,z=ordered[0]
+                    if key in w.building_ruins:part['approaches']=ordered
                 part['bounds']=[[x,w.terrain.height(x,z),z],[.01,.5,.01]]
-                yield {'source':'ruin','part':part,'building':key}
+                target={'source':'ruin','part':part,'building':key}
+                if key in w.building_ruins:
+                    front,size=site['bounds']
+                    target['rebuild']=(front[0]+size[0],1,front[2]+size[2]/2)
+                yield target
         service_damage=getattr(w,'service_damage',None)
         if service_damage:
             for service,part in service_damage.repair_candidates():
@@ -1754,11 +1797,33 @@ class RepairCrew:
             self.clearing=None
         return None
 
+    def site_clear(self,key):
+        w=self.world;site=w.fire_sites[key]
+        # A wreck on the lift cannot leave until the garage reopens. Keep
+        # the whole plot clear of other traffic and people even in that case.
+        if w.growth.occupied(site.get('plot',site['bounds']),ruin=site['kind']=='blocks',allow_lift=key=='workshop'):
+            return False
+        if key=='workshop' and any(c.get('serviceState')=='repairing' for c in w.traffic.cars.values()):
+            return w.service_damage.clear_for_repair([dict(p,hp=0) for p in site['parts']])
+        return True
+
+    def helper_point(self,target,lead,position):
+        site=self.world.fire_sites[target['building']]
+        b,s=site.get('plot',site['bounds'])
+        # Stand alongside the lead rather than crossing their position.
+        axis=max((0,2),key=lambda i:max(b[i]-lead[i],lead[i]-b[i]-s[i]))
+        other=2-axis
+        q=lead[:];q[other]+=.95 if position[other]>=lead[other] else -.95
+        q[1]=self.world.village.walk_height(q[0],q[2],lead[1])
+        return q
+
     def ready(self,target,now,*,dispatch=False):
         if now<self.quiet.get(target['building'],0.) or now<self.retry.get(target['part']['id'],0.):return False
         if target.get('rebuild'):
-            row=self.world.village.structure.rows[target['building']]
-            return not row['hp'] and not self.world.growth.occupied(row['bounds'])
+            key=target['building']
+            ruined=(key in self.world.building_ruins if target['source']=='ruin'
+                    else not self.world.village.structure.rows[key]['hp'])
+            return ruined and self.site_clear(key)
         if target['source']!='crater':return True
         # A player parked in the nearest hole must not monopolize the team.
         job=target['job']
@@ -1790,7 +1855,9 @@ class RepairCrew:
     def navigation_part(target):
         part=dict(target['part'])
         if target.get('rebuild'):
-            part.update(rebuildFront=target['rebuild'],floorHeight=part['bounds'][0][1])
+            part['floorHeight']=part['bounds'][0][1]
+            if target['source']=='ruin':part['ruinApproach']=True
+            else:part['rebuildFront']=target['rebuild']
         elif target['source'] in ('street','construction'):
             part.update(furniture=True,floorHeight=part['bounds'][0][1])
         elif target['source']=='service':
@@ -1821,7 +1888,7 @@ class RepairCrew:
         # The authoritative ruin persists until the existing safe, atomic
         # restoration succeeds. No partial houses are written to the save.
         j=self.job;key=target['building']
-        row=self.world.village.structure.rows[key]
+        row=self.world.fire_sites[key]
         count=len(REBUILD_PHASES)
         phase=REBUILD_PHASES[min(count-1,int(j['work']*count/REBUILD_SECONDS))]
         changed=not self.rebuild_site or self.rebuild_site['phase']!=phase
@@ -1829,7 +1896,7 @@ class RepairCrew:
             # Occupancy checks run at transitions, never for every part of
             # every house on every frame. Wait briefly, then yield the truck.
             if now<j.get('check_site_at',0.):return False
-            if self.world.growth.occupied(row['bounds']):
+            if not self.site_clear(key):
                 j.setdefault('obstructed',now)
                 j['check_site_at']=now+.25
                 if now-j['obstructed']>=8.:self.fail(n,now)
@@ -1837,7 +1904,7 @@ class RepairCrew:
             j.pop('obstructed',None)
             if changed:
                 b,s=row['bounds'];_,side,entry=target['rebuild']
-                self.rebuild_site=dict(id=key,bounds=row['bounds'],side=side,entryZ=entry,phase=phase)
+                self.rebuild_site=dict(id=key,kind=row['kind'],bounds=row['bounds'],side=side,entryZ=entry,phase=phase)
                 height={'clear':0.,'foundation':.32,'frame':min(3.,s[1]),'roof':s[1]}[phase]
                 if height:
                     self.rebuild_solid=dict(id='rebuild:'+key,kind='worksite',hp=100,
@@ -1971,7 +2038,9 @@ class RepairCrew:
         self.clear_rebuild(j.get('building'))
         # These points were actually walked with live support/collision checks.
         # Retracing them keeps upper-floor workers on the verified stairs.
-        path=[p[:] for p in reversed(j['walked'])]
+        # A route walked through rubble may now cross solid walls.
+        path=[] if j.get('target') and j['target'].get('rebuild') and j['completed'] else [
+            p[:] for p in reversed(j['walked'])]
         j.update(part=None,building=None,target=None,phase='return',search=None,path=path,
                  legs=self.hospital_exit_legs(path[-1] if path else n['position'])+
                       [{'kind':'destination','goal':n['home'][:]}],work=0.,blocked=0.,replans=0)
@@ -2069,7 +2138,7 @@ class RepairCrew:
         w=self.world;part=target['part']
         if target['source']=='ruin':
             from fire_sites import rebuild
-            return rebuild(w,target['building'],w.clock())
+            return rebuild(w,target['building'],w.clock(),by_crew=True)
         if target['source']=='service':return w.service_damage.repair_parts(target['service'],[part])
         if target['source']=='street':return w.repair_street_furniture(part['id'])
         if target['source']=='construction':return w.repair_construction_fence(part['id'])
@@ -2165,11 +2234,15 @@ class RepairCrew:
         part=target['part'];b,s=part['bounds']
         if w.blocked(p) or (part.get('floorHeight') is not None and abs(p[1]-part['floorHeight'])>.45):self.fail(n,now);return True
         n['yaw']=math.atan2(p[0]-b[0]-s[0]/2,p[2]-b[2]-s[2]/2)
-        if target.get('rebuild') and not self.advance_rebuild(n,target,now,dt):return True
+        if target.get('rebuild'):
+            base,size=w.fire_sites[target['building']]['bounds']
+            n['yaw']=math.atan2(p[0]-base[0]-size[0]/2,p[2]-base[2]-size[2]/2)
+            if not self.advance_rebuild(n,target,now,dt):return True
         n['activity']='repair';n['roadRepair']=self.road_hole(target);j['work']+=dt
         if j['work']<(REBUILD_SECONDS if target.get('rebuild') else WORK_SECONDS):return True
         if not self.can_work(n,target) or not self.repair(target):self.fail(n,now);return True
         if self.road_hole(target):self.clearing=(target['job'],now+5.)
+        if target.get('rebuild'):self.rebuild_attempts.pop(target['building'],None)
         self.pending=max(0,self.pending-1);j['completed']+=1
         self.continue_nearby(n,now)
         return True

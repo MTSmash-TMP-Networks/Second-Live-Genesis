@@ -7,7 +7,9 @@ import {chromium} from 'playwright-core';
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
  import {TownGrowthView} from './web/engine/town_growth.js';
- import {VillageView} from './web/engine/village.js';
+ import {VillageView,setRuinVisible} from './web/engine/village.js';
+ import {FreeWorldView} from './web/engine/free_world.js';
+ import {VehicleServiceView} from './web/engine/free_traffic.js';
  const check=(v,why)=>{if(!v)throw Error(why);};
  const scene=new THREE.Scene(),view=new TownGrowthView(scene);
  const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
@@ -129,7 +131,55 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   check(!view.lots.size&&old.every(m=>!m.parent),'remove obsolete plots');
   view.clear();view.clear();
   check(!view.material&&disposed===1,'release shared material');
-  renderer.dispose();
+ };
+ const city=Object.assign(Object.create(FreeWorldView.prototype),{
+  scene,buildingRuins:new Map(),ruinTime:-Infinity,
+  traffic:{service:new VehicleServiceView(scene),medical:new VehicleServiceView(scene,true)}
+ });
+ let clock=0;
+ window.publicSite=([id,kind,w,h,d],phase)=>{
+  city.village=village;
+  const shop=kind==='shop';
+  const site={id,kind,bounds:[[-w/2,.06,-d/2],[w,h,d]],side:shop?-1:1,entryZ:0,phase};
+  if(shop)village.set([{...site,hp:0,damage:{'-1':4}}],[]);
+  const rows=shop?[]:[{id,bounds:site.bounds}];
+  const sync=(t,s)=>city.syncBuildingRuins(rows,t,[],[],s);
+  const old=village.rebuilding?.worksite;
+  sync(++clock,site);
+  const entry=shop?village.buildings.get(id):city.buildingRuins.get(id);
+  const mesh=entry.worksite,root=(entry.ruin||entry).root;
+  check(!old||!old.parent,'discard old frame');
+  check(mesh?.parent&&root.visible===(phase==='clear'),'stage on first snapshot or rejoin');
+  sync(++clock,{...site});
+  check(mesh===entry.worksite,'unchanged city plot reuses geometry');
+  check(sync(clock-1,null)===false&&mesh===entry.worksite,'ignore stale worksite');
+  setRuinVisible(entry,false);
+  check(!root.visible&&!mesh.visible,'distance culls debris and frame');
+  setRuinVisible(entry,true);
+  check(root.visible===(phase==='clear')&&mesh.visible,'restore current worksite');
+  const g=mesh.geometry;
+  for(const a of Object.values(g.attributes))check(a.array.every(Number.isFinite),'finite vertices');
+  const box=new THREE.Box3().setFromObject(mesh);
+  check(box.min.x>=-w/2-.001&&box.max.x<=w/2+.001&&box.min.z>=-d/2-.001&&box.max.z<=d/2+.001,'keep apron clear');
+  if(phase==='frame'||phase==='roof')check(Math.abs(box.max.y-.06-(phase==='frame'?Math.min(3,h):h))<.001,'match structural height');
+  check(g.index.count<45000,'public site triangle budget');
+  if(id==='hospital')check(city.traffic.medical.burnedBuildings.has(id),'hospital hidden');
+  if(id==='fuel'||id==='workshop')check(city.traffic.service.burnedBuildings.has(id),'garage hidden');
+  const dist=Math.max(6,w,h,d);
+  camera.position.set(site.side*dist*1.14,dist*.87,dist*.85);camera.lookAt(0,h*.32,0);
+  renderer.render(scene,camera);
+  check(renderer.getContext().getError()===0,'public site WebGL');
+  if(phase==='roof'){
+   sync(++clock,null);
+   check(!mesh.parent&&root.visible,'interruption restores ruin');
+   sync(++clock,site);
+   const finished=entry.worksite;
+   if(shop)village.set([],[]);
+   city.syncBuildingRuins([],++clock);
+   check(!finished.parent&&!root.parent&&!village.rebuilding,'restored facility frees worksite');
+   check(!city.traffic.medical.burnedBuildings?.size&&!city.traffic.service.burnedBuildings?.size,'services available again');
+  }
+  return g.index.count/3;
  };
 `},write:false,bundle:true,platform:'browser',format:'iife'});
 const browser=await chromium.launch({executablePath:process.env.SECOND_LIVE_BROWSER_PATH,
@@ -150,6 +200,17 @@ try{
   if(process.env.GROWTH_PREVIEWS)await page.screenshot({path:resolve(process.env.GROWTH_PREVIEWS,'rebuild-'+phase+'.jpg')});
  }
  await page.evaluate(()=>window.finish());
+ let maximum=0;
+ for(const site of [
+  ['hospital','service',16.4,11.5,12],['police','station',10,3.95,18],['firehouse','station',11,5.44,19.6],
+  ['fuel','service',18.65,4.6,11.29],['workshop','service',9.71,4.54,8.9],['market','shop',10,4.3,10],
+  ['construction','construction',29,21,20],['cabin','construction',10,5,4],['block-1','blocks',2,2,2],
+  ['block-2','blocks',36,24,32]
+ ])for(const phase of ['clear','foundation','frame','roof']){
+  maximum=Math.max(maximum,await page.evaluate(([s,p])=>window.publicSite(s,p),[site,phase]));
+  if(process.env.GROWTH_PREVIEWS)await page.screenshot({path:resolve(process.env.GROWTH_PREVIEWS,site[0]+'-'+phase+'.jpg')});
+ }
+ console.log('Reconstructed facilities in Chromium, max triangles',maximum);
  assert.deepEqual(errors,[]);
  console.log('Town growth in Chromium, triangles per phase',triangles);
 }finally{await browser.close();}

@@ -288,6 +288,8 @@ class MedicalService:
         self.path=[];self.search=None;self.walk_search=None;self.walk_patient=None
         self.last=world.clock();self.retry=0.;self.until=0.;self.blocked_for=0.
         self.detours=0;self.backing=0.
+        self.pickup_entry=None;self.transfer_search=None;self.transfer_path=None
+        self.alternate_bay=False
         self.plan_at=0.;self.walk_at=0.;self.reason='idle';self.job=0
         self.load_from=None;self.load_to=None;self.load_yaw=0.;self.load_duration=None
 
@@ -595,6 +597,18 @@ class MedicalService:
         def blend(a,b,t):
             t=max(0.,min(1.,t))
             return [x+(y-x)*t for x,y in zip(a,b)]
+        def transfer(t):
+            if not self.transfer_path:return blend(start,dest,t),self.load_yaw
+            # One measured route for crew, stretcher and patient on both legs.
+            remaining=max(0.,min(1.,t))*self.transfer_length
+            a=start
+            for b in self.transfer_path:
+                length=math.dist(a,b)
+                if length>1.e-6 and remaining<=length+1.e-6:
+                    return blend(a,b,remaining/length),yaw_to(a,b)
+                remaining-=length;a=b
+            return dest[:],self.load_yaw
+        yaw=self.load_yaw
         # Rear-door area -> patient -> kneel/lift -> carry back -> load.
         # The stretcher's feet are .65 m below its patient anchor. Keep them
         # above the terrain and carry the real grips near the bearers' hips.
@@ -602,21 +616,21 @@ class MedicalService:
         if age<.5:
             stage='exit';q=start[:];height=carry_height;moving=False
         elif age<.5+walk:
-            stage='approach';q=blend(start,dest,(age-.5)/walk);height=carry_height;moving=True
+            stage='approach';q,yaw=transfer((age-.5)/walk);height=carry_height;moving=True
         elif age<2.+walk:
-            stage='lift';q=dest[:];u=(age-.5-walk)/1.5
+            stage='lift';q,yaw=transfer(1.);u=(age-.5-walk)/1.5
             height=carry_height-(carry_height-rest_height)*max(0.,1.-abs(2*u-1.));moving=False
         elif age<2.+2*walk:
-            stage='carry';q=blend(dest,start,(age-2.-walk)/walk);height=carry_height;moving=True
+            stage='carry';q,yaw=transfer(1.-(age-2.-walk)/walk);height=carry_height;moving=True
         else:
             stage='load';u=max(0.,min(1.,age-(2.+2*walk)))
             q=blend(start,[start[0]-math.sin(self.yaw)*1.15,start[1],start[2]-math.cos(self.yaw)*1.15],u)
             height=carry_height+.18*u;moving=False
         ground=self.world.terrain.height(q[0],q[2])
-        q[1]=max(ground,dest[1] if stage=='lift' else ground)+height
+        q[1]=max(ground,q[1] if self.transfer_path or stage=='lift' else ground)+height
         # The existing stretcher mesh is centered .65 m behind the
         # lying avatar's origin. Two crew stand beyond its opposite ends.
-        yaw=self.load_yaw;dx,dz=math.sin(yaw),math.cos(yaw)
+        dx,dz=math.sin(yaw),math.cos(yaw)
         crew=[]
         for i,k in enumerate((-.54,1.84)):
             x,z=q[0]+dx*k,q[2]+dz*k
@@ -635,14 +649,17 @@ class MedicalService:
             self.detach_driver(car);car['driverDefeatedAt']=None
         dest=self.patient_position(npc)
         # Keep the rear doors toward the pickup, using the same collision envelope.
-        yaw=yaw_to(dest,self.position)
+        yaw=yaw_to(self.pickup_entry or dest,self.position)
         if not self.clear(self.position,yaw,parts) or not self.pickup_clear(self.position,dest,parts):
             return False
         self.yaw=yaw;self.load_from=dest[:]
         self.load_to=[self.position[0]+math.sin(yaw)*2.9,self.position[1],
                       self.position[2]+math.cos(yaw)*2.9]
-        self.load_yaw=yaw_to(self.load_to,dest)
+        self.load_yaw=yaw_to(self.load_to,self.pickup_entry or dest)
         distance=math.hypot(self.load_from[0]-self.load_to[0],self.load_from[2]-self.load_to[2])
+        if self.transfer_path:
+            self.transfer_length=distance=(math.dist(self.load_to,self.pickup_entry)+
+                sum(math.dist(a,b) for a,b in zip(self.transfer_path,self.transfer_path[1:])))
         self.load_duration=3.+2.*max(.8,distance/1.35)
         npc['medicalState']='loading';self.phase='loading';self.until=now+self.load_duration
         self.reason='loading'
@@ -778,18 +795,23 @@ class MedicalService:
                 revision=world.village.door_revision
                 world.village.set_door(building,True,now,world.players,world.solid_rows,world.body_box)
                 if world.village.door_revision!=revision:world.revision+=1
-                return
+                return building
 
     def pickup_clear(self,p,dest,parts):
-        # A short game-only transfer requires an unobstructed walking corridor.
+        # Revalidate the actual transfer after driving, and before departure.
+        if self.pickup_entry:
+            if not self.transfer_path or math.dist(self.transfer_path[-1],dest)>.15:return False
+            if any(self.world.blocked(q) for q in self.transfer_path):return False
+            dest=self.pickup_entry
         if not 3.5<=math.hypot(p[0]-dest[0],p[2]-dest[2])<=12.:return False
         grid=RecoveryGrid(self.world,parts,width=.55,length=.55,height=1.6)
         return grid.segment(p,dest)
 
-    def plan(self,now,*,detour=False):
+    def plan(self,now,*,detour=False,alternate=False):
         if not detour:self.detours=0;self.backing=0.
         self.search=None;self.path=[];self.speed=0.;self.blocked_for=0.
-        if self.phase=='pickup':self.open_patient_door(self.patient,now)
+        self.pickup_entry=None;self.transfer_path=None;self.transfer_search=None
+        if self.phase=='pickup':building=self.open_patient_door(self.patient,now)
         parts,parked=self.obstacles()
         shape=getattr(self,'collision_shape',{})
         grid=RecoveryGrid(self.world,parts,shape.get('width',WIDTH),shape.get('length',LENGTH),
@@ -797,24 +819,48 @@ class MedicalService:
         if self.phase=='pickup':
             dest=self.patient_position(self.patient)
             foot=RecoveryGrid(self.world,parts,.55,.55,1.6)
-            goals=[]
-            for n in grid.nodes(dest,4):
-                p=grid.point(n);distance=math.hypot(p[0]-dest[0],p[2]-dest[2])
-                if not 3.5<=distance<=12.:continue
-                yaw=yaw_to(p,dest)
-                if not grid.clear(p,yaw) or not foot.segment(p,dest):continue
-                goals.append(n)
-            self.search=grid.plan(self.position,goals)
+            def pickup_goals(target):
+                for n in grid.nodes(target,4):
+                    p=grid.point(n);distance=math.hypot(p[0]-target[0],p[2]-target[2])
+                    if not 3.5<=distance<=12.:continue
+                    if grid.clear(p,yaw_to(p,target)) and foot.segment(p,target):yield n
+            goals=list(pickup_goals(dest))
+            if not goals and building and building.get('hp') and building['id'] not in getattr(self.world,'house_fires',()):
+                # Shelves, counters and partitions often rule out a straight
+                # stretcher run. Park outside the door and independently plan
+                # the indoor approach with the same bounded solver as NPCs.
+                from village_maintenance import navigation_route
+                d=building['door'];x=d['front']+d['side']*1.1;z=d['z']
+                self.pickup_entry=[x,self.world.village.walk_height(x,z,d['floor']),z]
+                goals=list(pickup_goals(self.pickup_entry))
+                if goals:
+                    self.transfer_search=navigation_route(self.world,self.pickup_entry,destination=dest[:],
+                                                         exact=True,precision=.25,allow_doors=False)
         else:
             dest=self.station['home']
-            goals=[n for n in grid.nodes(dest,1) if math.hypot(grid.point(n)[0]-dest[0],grid.point(n)[2]-dest[2])<=3.1]
-            self.search=grid.plan(self.position,goals)
+            goals=[n for n in grid.nodes(dest,1) if math.dist(grid.point(n),dest)<=3.1]
+            # One diagonally parked car can occupy all five normal grid
+            # points. Try nearby unloading positions with a clear footway to
+            # the clinic rather than indefinitely retrying the same bay.
+            self.alternate_bay=alternate or not goals
+            if self.alternate_bay:
+                entrance=self.station.get('exit')
+                if self.crossing:
+                    # The verified native entrance crosses a raised slab.
+                    # The terrain-only grid joins it on the outside edge.
+                    x,_,_,z=self.crossing
+                    entrance=[x,self.world.terrain.height(x,z),z]
+                foot=RecoveryGrid(self.world,parts,.55,.55,1.6,extra=parked)
+                goals=[n for n in grid.nodes(dest,3) if 3.1<math.dist(grid.point(n),dest)<=8.5
+                       and (not entrance or foot.segment(grid.point(n),entrance))]
+        self.search=grid.plan(self.position,goals)
         self.reason='planning';self.plan_at=now
 
     def fail(self,now):
         self.search=None;self.path=[];self.speed=0.;self.blocked_for=0.
         self.detours=0;self.backing=0.
         if self.phase=='pickup':
+            self.pickup_entry=None;self.transfer_path=None;self.transfer_search=None
             self.patient.update(medicalState='waiting',medicalRetry=now+12.)
             self.patient=None;self.phase='idle';self.reason='pickup-blocked'
             self.load_from=None;self.load_to=None;self.load_duration=None
@@ -1157,7 +1203,17 @@ class MedicalService:
             self.job+=1;self.phase='pickup';self.plan(now);return
         if self.phase in ('pickup','transport'):
             if self.phase=='pickup' and self.patient.get('medicalState')!='waiting':
+                self.pickup_entry=None;self.transfer_search=None;self.transfer_path=None
                 self.patient=None;self.phase='idle';self.search=None;self.path=[];self.speed=0.;return
+            if self.transfer_search is not None:
+                # A saturated worker pool must not hold the only ambulance.
+                if now-self.plan_at>16.:self.fail(now);return
+                route=self.transfer_search
+                route.advance(24)
+                if not route.done:return
+                self.transfer_search=None
+                if route.path is None:self.fail(now);return
+                self.transfer_path=[self.pickup_entry,*route.path]
             if self.search is None and not self.path:
                 if now<self.retry:return
                 if self.backing>.001:
@@ -1170,7 +1226,9 @@ class MedicalService:
                 search=self.search;self.search=None
                 if not search.path:
                     pinned=bool(search.goals) and not search.expanded
-                    if pinned or self.detours:self.reroute(now,pinned=pinned)
+                    if self.phase=='transport' and not self.alternate_bay and not pinned:
+                        self.plan(now,detour=True,alternate=True)
+                    elif pinned or self.detours:self.reroute(now,pinned=pinned)
                     else:self.fail(now)
                     return
                 self.path=search.path;self.reason='driving'
@@ -1195,6 +1253,8 @@ class MedicalService:
                 self.phase='treating';self.patient['medicalState']='treating'
                 self.until=now+TREAT_TIME;self.reason='treatment'
             return
+        if self.phase=='loading' and self.pickup_entry:
+            self.open_patient_door(self.patient,now)
         if self.phase=='loading' and now>=self.until:
             dest=self.patient_position(self.patient)
             if not self.pickup_clear(self.position,dest,self.world.collision_solids()):

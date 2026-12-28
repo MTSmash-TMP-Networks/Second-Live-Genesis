@@ -184,7 +184,12 @@ class BuildingFireTests(unittest.TestCase):
         self.assertEqual([p['hp'] for p in w.blocks.values()],[0,0,0,100])
         fresh = self.world()
         self.assertEqual(fire['blocks'],fresh.window_snapshot()['buildingRuins'][0]['blocks'])
-        self.assertFalse(any(t['building']==fire['id'] for t in w.maintenance.targets()))
+        # The registered ruin is now eligible for crew dispatch, but not
+        # while it is hot. No player gains rights to someone else's blocks.
+        job, = (t for t in w.maintenance.targets() if t['building']==fire['id'])
+        self.assertTrue(job.get('rebuild'))
+        self.assertFalse(w.maintenance.ready(job,self.now))
+        self.assertTrue(w.maintenance.ready(job,self.now+10.))
         req = dict(id='ruin:'+fire['id'],whole=True)
         with self.assertRaisesRegex(CaptureError,'eigene'):
             w.repair('other',self.actor,req,self.now)

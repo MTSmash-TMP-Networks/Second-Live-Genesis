@@ -13,6 +13,17 @@ def available_station(w):
     return w.police_station and 'police' not in w.building_ruins and 'police' not in w.house_fires
 
 
+def driver_exits(car):
+    # A reserved, unoccupied car neither drives nor exposes a seated hitbox.
+    car.update(patrolDriverOut=True,driverAway=True,npc=False,patrolHalt=True,
+               speed=0.,brake=True,abandoned=None,driverFlee=False,siren=False)
+
+
+def driver_boards(car,driver):
+    car.pop('patrolDriverOut',None)
+    car.update(npc=True,driverAway=False,driverHp=driver['hp'],avatar=driver['avatar'])
+
+
 def stop_walking(actor):
     actor.update(moving=False,velocity=[0.,0.,0.])
     actor.pop('navPlan',None)
@@ -49,6 +60,7 @@ class Transport:
     until: float = 0.
     cell: int = None
     seat_officer: dict = None
+    solo: bool = False
     waypoint: int = 0
 
     def begin(self,stage,now,seconds):
@@ -62,7 +74,12 @@ class Transport:
         w.village.npcs.remove(n)
         self.seat_officer=n
         case.officer=None
-        c.update(patrolPartner=n['avatar'],custodySide=self.side,patrolHalt=True)
+        # After losing their partner the remaining officer takes the wheel.
+        # Do not render the same avatar in the escort seat as well.
+        self.solo=bool(c.get('patrolDriverOut'))
+        if self.solo:driver_boards(c,n)
+        else:c['patrolPartner']=n['avatar']
+        c.update(custodySide=self.side,patrolHalt=True)
         if case.player is None:
             w.village.npcs.remove(a)
             c.update(custodyNpc=a['avatar'],custodySlot=a['slot'])
@@ -105,8 +122,11 @@ class Transport:
             choices=[]
             for side in (-1,1):
                 q=door_point(w,c,side)
-                if q and door_point(w,c,side,True):
-                    choices.append((math.dist(q,a['position']),side))
+                front=door_point(w,c,side,True)
+                if q and front:
+                    # Choose an approach for both people. Picking solely by
+                    # the detainee can make them cross at the front bumper.
+                    choices.append((math.dist(q,a['position'])+math.dist(front,n['position']),side))
             if not choices:return
             self.side=min(choices)[1]
         q=door_point(w,c,self.side)
@@ -139,6 +159,7 @@ class Transport:
             return
         self.alight(w,case,now,p)
         c.pop('patrolPartner',None)
+        if self.solo:driver_exits(c)
         case.officer=n
         self.seat_officer=None
         stop_walking(n)

@@ -107,6 +107,13 @@ export function villageBoundsDistance(bounds,player){
  const [p,s]=bounds;
  return Math.hypot(Math.max(p[0]-player.x,0,player.x-p[0]-s[0]),Math.max(p[2]-player.z,0,player.z-p[2]-s[2]));
 }
+// Village entries own their ruin, while other plots are the ruin itself.
+function debrisRoot(entry){return entry.ruin?.root??entry.root;}
+export function setRuinVisible(entry,visible){
+ const mesh=entry.worksite;
+ if(mesh)mesh.visible=visible;
+ debrisRoot(entry).visible=visible&&(!mesh||mesh.userData.phase==='clear');
+}
 // Align a new source's identifiable front door towards local +Z, then use
 // the existing server doorway and floor. Older prepared GLBs retain their
 // exact original orientation and native door extraction.
@@ -395,11 +402,7 @@ export class VillageView{
   // door leaves, without touching authoritative colliders or damage state.
   for(const e of this.buildings.values()){
    const visible=villageBoundsDistance(e.row.bounds,player)<radius;
-   if(e.ruin){
-    if(e.worksite)e.worksite.visible=visible;
-    e.ruin.root.visible=visible&&(!e.worksite||e.worksite.userData.phase==='clear');
-    continue;
-   }
+   if(e.ruin){setRuinVisible(e,visible);continue;}
    const root=e.imported||e.fallback;
    if(root)root.visible=visible&&(!e.row.fit?.nativeOnly||!!e.imported);
    if(e.doorPivot)e.doorPivot.visible=visible&&(e.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
@@ -547,23 +550,23 @@ export class VillageView{
   this.buildingRoot.add(entry.ruin.root);
   for(const node of [entry.imported,entry.fallback,entry.doorPivot,entry.mask.cuts])if(node)node.visible=false;
  }
- syncRebuild(site){
-  const entry=site&&this.buildings.get(site.id),previous=this.rebuilding;
+ syncRebuild(site,plots){
+  const entry=site&&(this.buildings.get(site.id)??plots?.get(site.id)),previous=this.rebuilding;
   if(previous){
    const mesh=previous.worksite;
    if(previous===entry&&mesh.userData.phase===site.phase)return;
    // Preserve the last distance cull if work stops or moves to another lot.
-   previous.ruin.root.visible=mesh.visible;
+   debrisRoot(previous).visible=mesh.visible;
    mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
    previous.worksite=null;this.rebuilding=null;
   }
   // Only authoritative scenery may remove the ruin and restore its doors.
-  if(!entry?.ruin||entry.row.kind!=='house'||!['clear','foundation','frame','roof'].includes(site.phase))return;
+  const ruin=entry&&debrisRoot(entry);
+  if(!ruin?.parent||!['clear','foundation','frame','roof'].includes(site.phase))return;
   const mesh=rebuildPlot(site,this.roads.snowCover);
   this.rebuilding=entry;entry.worksite=mesh;
-  mesh.visible=entry.ruin.root.visible;
-  if(site.phase!=='clear')entry.ruin.root.visible=false;
-  this.buildingRoot.add(mesh);
+  setRuinVisible(entry,ruin.visible);
+  ruin.parent.add(mesh);
  }
  async constructionAsset(part){
   const key=part.asset+':'+part.hash;

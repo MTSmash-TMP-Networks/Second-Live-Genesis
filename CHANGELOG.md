@@ -2,6 +2,10 @@
 
 ## 0.16.23
 
+- Extend the four-stage NPC rebuild to all fire-damaged ruins, including hospitals, police and fire stations, shops, construction sites and player structures. Crews retry blocked approaches and preserve ownership.
+- Let ambulances use alternate drop-off bays with a clear path to the clinic. Stretcher pickups can go through doors and around obstacles.
+- Deploy both patrol officers for arrests. The remaining officer can take over pursuit, arrest and transport if a partner goes down. Keep the two original crew identities through treatment and return.
+
 - Workshop crews rebuild burnt-out homes in four visible stages, keep occupied plots clear and retry interrupted jobs. Completed homes retain their rooms and doors across restarts. New homes enter the fire registry as soon as construction finishes.
 - Workers walk the final step to the measured work position. Evacuated housemates can pass each other on the way home.
 
