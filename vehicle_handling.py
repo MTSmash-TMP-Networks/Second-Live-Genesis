@@ -89,6 +89,9 @@ def tire_snapshot(c):
 
 def reset_motion(c,preserve_body=False):
     clear_tire_state(c)
+    c.pop('_yield',None)
+    c.pop('_rejoin',None)
+    c.pop('_checkOverlap',None)
     body={k:c[k] for k in ('pitch','roll') if k in c} if preserve_body and c.get('bodyPhysics') else {}
     if not preserve_body:clear_body(c)
     c.update(gear=0,rpm=profile(c)[4],engineLoad=0.,shiftLeft=0.,shiftLock=0.,

@@ -31,8 +31,14 @@ class CraterCrewTests(unittest.TestCase):
             if n in self.world.village.npcs:
                 self.crew.step(n,self.now,.1)
 
+    def blast_dig_site(self):
+        # Keep the boom clear of the street lamp at (-4.55, 104).
+        # A crater at (0, 106) now requires the crew to work by hand.
+        x,z=0.,110.
+        self.world.blast_ground([x,self.world.terrain.height(x,z),z])
+
     def digging(self):
-        self.world.blast_ground([0.,0.,106.])
+        self.blast_dig_site()
         self.now+=CRATER_QUIET
         for _ in range(250):
             self.step()
@@ -103,7 +109,7 @@ class CraterCrewTests(unittest.TestCase):
     def test_blast_and_disablement_clear_live_boom(self):
         self.digging()
         w=self.world
-        w.blast_ground([0.,w.terrain.height(0.,106.),106.])
+        self.blast_dig_site()
         self.step()
         self.assertNotIn('maintenanceDig',self.van.car)
         self.assertIsNone(self.crew.road_work(self.now))

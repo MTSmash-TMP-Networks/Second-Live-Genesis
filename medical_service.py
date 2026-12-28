@@ -287,6 +287,7 @@ class MedicalService:
         self.yaw=0.;self.speed=0.;self.phase='idle';self.patient=None
         self.path=[];self.search=None;self.walk_search=None;self.walk_patient=None
         self.last=world.clock();self.retry=0.;self.until=0.;self.blocked_for=0.
+        self.detours=0;self.backing=0.
         self.plan_at=0.;self.walk_at=0.;self.reason='idle';self.job=0
         self.load_from=None;self.load_to=None;self.load_yaw=0.;self.load_duration=None
 
@@ -746,9 +747,12 @@ class MedicalService:
         # walking and traffic. Reconstructing six floors of measured boxes
         # for every ambulance/navigation step can stall the 20 Hz server tick.
         parts=self.world.collision_solids()
+        # A rolling queue can still close the entire lane. Include its live
+        # hulls on the local leg, without freezing distant moving traffic
+        # into obstacles for the duration of a cross-town trip.
         parked=[{'bounds':car_bounds(c['position'],c['yaw'],c)}
                 for c in self.world.traffic.cars.values()
-                if not c.get('towed') and abs(c['speed'])<.2]
+                if not c.get('towed') and (abs(c['speed'])<.2 or math.dist(self.position,c['position'])<18.)]
         tow=self.world.traffic.service
         if tow and tow.station:parked.append({'bounds':tow.bounds()})
         return parts,parked
@@ -782,11 +786,14 @@ class MedicalService:
         grid=RecoveryGrid(self.world,parts,width=.55,length=.55,height=1.6)
         return grid.segment(p,dest)
 
-    def plan(self,now):
+    def plan(self,now,*,detour=False):
+        if not detour:self.detours=0;self.backing=0.
         self.search=None;self.path=[];self.speed=0.;self.blocked_for=0.
         if self.phase=='pickup':self.open_patient_door(self.patient,now)
         parts,parked=self.obstacles()
-        grid=RecoveryGrid(self.world,parts,WIDTH,LENGTH,HEIGHT,extra=parked)
+        shape=getattr(self,'collision_shape',{})
+        grid=RecoveryGrid(self.world,parts,shape.get('width',WIDTH),shape.get('length',LENGTH),
+                          shape.get('height',HEIGHT),extra=parked)
         if self.phase=='pickup':
             dest=self.patient_position(self.patient)
             foot=RecoveryGrid(self.world,parts,.55,.55,1.6)
@@ -806,6 +813,7 @@ class MedicalService:
 
     def fail(self,now):
         self.search=None;self.path=[];self.speed=0.;self.blocked_for=0.
+        self.detours=0;self.backing=0.
         if self.phase=='pickup':
             self.patient.update(medicalState='waiting',medicalRetry=now+12.)
             self.patient=None;self.phase='idle';self.reason='pickup-blocked'
@@ -813,17 +821,98 @@ class MedicalService:
         else:
             self.retry=now+2.;self.reason='return-route-blocked'
 
+    def reroute(self,now,*,pinned=False):
+        # A temporary queue should not cancel the assignment or cost the
+        # patient a fresh dispatch. Bound retries when there really is no way.
+        if self.detours>=3:
+            self.fail(now);return
+        self.detours+=1;self.detour_start=self.position[:]
+        self.path=[];self.speed=0.;self.blocked_for=0.
+        self.retry=now+.15*self.detours;self.reason='traffic-blocked'
+        if pinned and self.detours<=2:self.backing=2.5
+
+    def back_out(self,dt,parts):
+        # A car can cut in closer than our braking margin. Only reverse
+        # when no grid edge connects to the current pose. Never push a
+        # person out of the way, and re-check the space behind every tick.
+        from vehicle_dynamics import suspension_step
+        pace=2.*self.world.traffic.travel_pace
+        remaining=min(self.backing,dt*pace)
+        while remaining>.001:
+            p=self.position;step=min(.28,remaining)
+            x=p[0]+math.sin(self.yaw)*step;z=p[2]+math.cos(self.yaw)*step
+            c={**self.collision_shape,**self.bodyState,'position':p,'yaw':self.yaw}
+            q,body=suspension_step(c,self.world.terrain,p,x,z,self.yaw,step/pace)
+            if abs(q[1]-p[1])>.4 or not self.clear(q,self.yaw,parts,body=body):
+                self.backing=0.;self.speed=0.;return
+            self.position=q;self.bodyState=body;self.speed=-pace
+            remaining-=step;self.backing-=step
+
+    def approach_speed(self,dt):
+        """Brake for the next bend, pickup or obstruction along the actual path."""
+        from free_traffic import car_intersects,service_contact
+        traffic=self.world.traffic
+        p=self.position;angle=self.yaw;distance=0.;limit=13.5
+        nearby=list(traffic.nearby_cars(p,15.))
+        tow=traffic.service
+        if tow and (not tow.station or math.dist(tow.position,p)>20.):tow=None
+        for goal in self.path[:6]:
+            length=math.hypot(goal[0]-p[0],goal[2]-p[2])
+            if length<1.e-6:continue
+            yaw=yaw_to(p,goal)
+            turn=abs(math.remainder(yaw-angle,math.tau))
+            if turn>.35:
+                corner=5.5 if turn<1.2 else 3.
+                limit=min(limit,math.sqrt(corner**2+16.*distance))
+            # Keep enough room to steer away, before a bumper-to-bumper
+            # stop leaves the recovery grid no safe first edge. These are
+            # forecasts only; move() still sweeps every actual step.
+            if nearby or tow:
+                count=math.ceil(length/1.5)
+                for i in range(1,count+1):
+                    q=[a+(b-a)*i/count for a,b in zip(p,goal)]
+                    blocker=next((c for c in nearby if car_intersects(
+                        q,yaw,c['position'],c['yaw'],self.collision_shape,c)),None)
+                    if blocker or service_contact(self.collision_shape,q,yaw,tow):
+                        gap=distance+length*i/count-3.5
+                        # A crawling queue need not come to a complete stop
+                        # before it qualifies for a change of lane.
+                        if gap<4. and (not blocker or abs(blocker['speed'])<5.):
+                            self.queue_ahead=True
+                        if gap<=0.:return 0.
+                        limit=min(limit,math.sqrt(16.*gap))
+                        break
+            distance+=length;p=goal;angle=yaw
+            if distance>11.:break
+        else:
+            limit=min(limit,math.sqrt(16.*distance))
+        pace=min(limit*traffic.travel_pace,max(0.,self.speed)+8.*dt)
+        car={**self.collision_shape,'position':self.position,'yaw':self.yaw,'speed':self.speed}
+        return traffic.pedestrian_caution(self.world,car,pace)
+
     def move(self,dt,parts):
-        pace=7.*self.world.traffic.travel_pace
+        from vehicle_dynamics import body_angles,suspension_step
+        self.queue_ahead=False
+        # A pickup node can be exactly twelve metres away from the patient.
+        # Stopping even a centimetre short would invalidate that transfer.
+        while self.path and math.hypot(self.path[0][0]-self.position[0],self.path[0][2]-self.position[2])<1.e-6:
+            self.path.pop(0)
+        if not self.path:return True
+        pace=self.approach_speed(dt)
+        if not pace:self.speed=0.;return False
         remaining=dt*pace;self.speed=0.
-        while self.path and remaining>.001:
+        while self.path and remaining>1.e-6:
             p=self.position;goal=self.path[0]
             dist=math.hypot(goal[0]-p[0],goal[2]-p[2])
-            if dist<.04:self.path.pop(0);continue
+            if dist<1.e-6:self.path.pop(0);continue
             yaw=yaw_to(p,goal);amount=min(.28,dist,remaining)
-            q=[p[k]+(goal[k]-p[k])*amount/dist for k in range(3)]
-            from vehicle_dynamics import suspension_step
+            q=goal if amount==dist else [p[k]+(goal[k]-p[k])*amount/dist for k in range(3)]
             c={**self.collision_shape,**self.bodyState,'position':p,'yaw':self.yaw}
+            if abs(math.remainder(yaw-self.yaw,math.tau))>.3:
+                # Grid headings change at a corner. Reorient the wheel plane
+                # to the slope so the old camber cannot launch the ambulance.
+                c['pitch'],c['roll']=body_angles(self.world.terrain,p,yaw,c)
+                c.update(yaw=yaw,pitchRate=0.,rollRate=0.)
             q,body=suspension_step(c,self.world.terrain,p,q[0],q[2],yaw,amount/pace)
             if not self.clear(q,yaw,parts,walkers=False,body=body):self.speed=0.;return False
             self.bodyState=body;c.update(body)
@@ -1071,20 +1160,29 @@ class MedicalService:
                 self.patient=None;self.phase='idle';self.search=None;self.path=[];self.speed=0.;return
             if self.search is None and not self.path:
                 if now<self.retry:return
-                self.plan(now)
+                if self.backing>.001:
+                    self.back_out(dt,self.world.collision_solids());return
+                self.plan(now,detour=bool(self.detours))
             if self.search is not None:
                 if now-self.plan_at<.07:return
                 self.plan_at=now;self.search.advance(96)
                 if not self.search.done:return
-                path=self.search.path;self.search=None
-                if not path:self.fail(now);return
-                self.path=path;self.reason='driving'
+                search=self.search;self.search=None
+                if not search.path:
+                    pinned=bool(search.goals) and not search.expanded
+                    if pinned or self.detours:self.reroute(now,pinned=pinned)
+                    else:self.fail(now)
+                    return
+                self.path=search.path;self.reason='driving'
             parts=self.world.collision_solids()
-            if not self.move(dt,parts):
-                self.blocked_for+=dt;self.reason='traffic-blocked'
-                if self.blocked_for>4.:self.fail(now)
+            moved=self.move(dt,parts)
+            if not moved or (self.queue_ahead and self.path):
+                self.blocked_for+=dt
+                if not moved:self.reason='traffic-blocked'
+                if self.blocked_for>=.3:self.reroute(now)
                 return
-            self.blocked_for=0.
+            if self.detours and math.dist(self.position,self.detour_start)>4.:self.detours=0
+            self.blocked_for=0.;self.reason='driving'
             if self.path:return
             self.speed=0.
             if self.phase=='pickup':

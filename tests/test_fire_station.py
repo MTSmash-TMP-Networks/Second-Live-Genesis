@@ -73,6 +73,9 @@ class FireStationTests(unittest.TestCase):
 
     def test_plot_selection_preserves_police_and_saved_structures(self):
         w = self.world
+        # Match FreeWorld's placement phase. Country lamps are generated
+        # only afterwards, around the site actually selected for the station.
+        w.init_street_furniture()
         other = choose_fire_station(w, [self.site['bounds']])
         self.assertIsNotNone(other)
         for site in (w.police_station, self.site):

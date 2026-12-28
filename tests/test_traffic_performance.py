@@ -174,3 +174,150 @@ class TrafficPerformanceTests(unittest.TestCase):
                 if not any(abs(traffic.dot3(edge, e)) > 1.-1e-9 for e in expected):
                     expected.append(edge)
             self.assertEqual(traffic.frame_edges(frame), tuple(expected))
+
+
+class EmergencyTrafficTests(unittest.TestCase):
+    """Run the actual civilian controller against a moving dispatch."""
+
+    def encounter(self, service, *, phase='pickup', manual=False, signal=None):
+        from fire_service import SHAPE
+        world = flat_world()
+        sim = world.traffic
+        car = make_car('civilian', 0., -20.)
+        car.update(kind='sedan', d=20., speed=6., brake=False, indicator=0)
+        sim.cars[car['id']] = car
+        unit = make_car(service, 0., -2.)
+        unit.update(speed=7., d=2., npc=not manual, owner=1 if manual else None,
+                    blueLight=not manual or signal == 'blueLight',
+                    siren=not manual or signal == 'siren')
+        if service == 'ambulance':
+            shape = traffic.service_vehicle_shape(world, service)
+            unit.update(shape, kind=service)
+            world.medical = sim.medical = SimpleNamespace(
+                position=unit['position'], yaw=0., speed=unit['speed'], station={'id': 'hospital'},
+                phase='idle' if manual else phase, path=[[0., .085, -100.]], hp=100,
+                collision_shape=shape, manualCar=unit if manual else None)
+            if not manual:
+                # Automatic ambulances live outside the normal traffic map.
+                return world, car, unit
+        elif service in ('fire-engine-1', 'fire-engine-2'):
+            unit.update(kind='fire-engine', assetModel='fire-engine', fireEngine=True,
+                        collisionShape=SHAPE, fireDuty=None if manual else 'responding')
+        elif service == 'tow-service':
+            unit.update(traffic.service_vehicle_shape(world, service), kind=service, amberLight=True)
+        else:
+            unit.update(kind='suv', assetModel='luxury-suv', police=True, patrol=not manual,
+                        patrolTarget=None if manual else [0., .085, -100.])
+        sim.cars[service] = unit
+        if manual:
+            world.players[1] = dict(vehicle=service, vehicleRole='driver', position=unit['position'])
+        return world, car, unit
+
+    def drive(self, world, car, unit, ticks, obstacles=()):
+        sim = world.traffic
+        parts = traffic.SolidIndex(obstacles)
+        history = []
+        for _ in range(ticks):
+            sim.last += traffic.STEP
+            sim.flow.begin_tick(world)
+            sim.flow.advance(sim.last)
+            sim.flow.npc_step(world, car, traffic.STEP, parts, sim.last)
+            history.append((car['position'][0], car['indicator'], car['speed']))
+            for axis, direction in ((0, math.sin(unit['yaw'])), (2, math.cos(unit['yaw']))):
+                unit['position'][axis] -= direction * unit['speed'] * traffic.STEP
+            self.assertFalse(traffic.car_intersects(car['position'], car['yaw'],
+                                                  unit['position'], unit['yaw'], car, unit))
+            for obstacle in obstacles:
+                self.assertFalse(traffic.vehicle_solid_intersects(
+                    car['position'], car['yaw'], obstacle, car))
+        return history
+
+    def test_pull_right_for_each_dispatch_then_merge_after_it_passes(self):
+        for service, phase in [('ambulance', 'pickup'), ('ambulance', 'transport'),
+                               ('police-patrol-1', None), ('fire-engine-1', None)]:
+            with self.subTest(service=service, phase=phase):
+                world, car, unit = self.encounter(service, phase=phase)
+                frames = self.drive(world, car, unit, 180)
+                offsets, indicators, speeds = zip(*frames)
+                self.assertGreater(max(offsets), 1.)
+                self.assertIn(1, indicators[:40])
+                self.assertIn(-1, indicators[indicators.index(1)+1:])
+                self.assertLess(min(speeds), car['cruise'])
+                self.assertLess(max(abs(b-a) for a, b in zip((0., *offsets), offsets)), .3)
+                self.assertAlmostEqual(offsets[-1], 0., delta=.05)
+                self.assertEqual(indicators[-1], 0)
+                self.assertGreater(speeds[-1], 3.)
+                self.assertLess(unit['position'][2], car['position'][2])
+
+    def test_manual_blue_light_or_siren_each_give_priority(self):
+        for service in ('police-station-1', 'fire-engine-2', 'ambulance'):
+            for signal in ('blueLight', 'siren'):
+                with self.subTest(service=service, signal=signal):
+                    world, car, unit = self.encounter(service, manual=True, signal=signal)
+                    self.drive(world, car, unit, 32)
+                    self.assertGreater(car['position'][0], .6)
+
+    def test_inactive_towed_or_amber_only_vehicles_do_not_clear_a_lane(self):
+        for service, options, changes in [
+                ('ambulance', dict(phase='idle'), dict(speed=0.)),
+                ('ambulance', dict(phase='loading'), dict(speed=0.)),
+                ('police-patrol-1', {}, dict(patrolTarget=None, blueLight=False, siren=False)),
+                ('police-patrol-1', {}, dict(patrolHalt=True, siren=False, speed=0.)),
+                ('police-patrol-1', {}, dict(towed=True)),
+                ('fire-engine-1', {}, dict(fireDuty='spraying', siren=False, speed=0.)),
+                ('ambulance', dict(manual=True), {}),
+                ('tow-service', dict(manual=True), {})]:
+            with self.subTest(service=service, options=options, changes=changes):
+                world, car, unit = self.encounter(service, **options)
+                unit.update(changes)
+                if not unit['speed']:
+                    unit['position'][2] = -11.  # Even stationary units are close enough to matter.
+                if service == 'ambulance':
+                    world.medical.speed = unit['speed']
+                    world.medical.path = []
+                frames = self.drive(world, car, unit, 32)
+                self.assertTrue(all(x == 0. and indicator == 0 and speed == 6.
+                                    for x, indicator, speed in frames))
+
+    def test_blocked_shoulder_does_not_send_car_through_wall(self):
+        world, car, unit = self.encounter('ambulance')
+        wall = dict(id='wall', bounds=[[1.35, 0., -80.], [1., 3., 80.]])
+        frames = self.drive(world, car, unit, 32, [wall])
+        self.assertLess(min(speed for _, _, speed in frames), car['cruise'])
+        self.assertLess(car['position'][2], -23.)  # Keep rolling along the free lane.
+
+    def test_pedestrian_on_shoulder_is_not_pushed_out_of_the_way(self):
+        world, car, unit = self.encounter('police-patrol-1')
+        world.body_box = lambda p: ([p[0]-.25, p[1]+.015, p[2]-.25], [.5, 1.585, .5])
+        walker = dict(slot=-101, position=[2.5, 0., -23.], hp=100)
+        world.village.npcs.append(walker)
+        self.drive(world, car, unit, 32)
+        self.assertEqual(walker['hp'], 100)
+        self.assertEqual(walker['position'], [2.5, 0., -23.])
+        self.assertFalse(traffic.intersects(car['position'], car['yaw'],
+                                            world.body_box(walker['position']), car))
+
+    def test_crossing_patrol_keeps_intersection_clear_then_releases_car(self):
+        world, car, unit = self.encounter('police-patrol-1')
+        unit.update(position=[-14., .085, -32.], yaw=-math.pi/2, patrolTarget=[60., .085, -32.])
+        self.drive(world, car, unit, 40)
+        self.assertGreater(car['position'][2], -29.)
+        self.drive(world, car, unit, 90)
+        self.assertLess(car['position'][2], -32.)
+
+    def test_stopped_blue_light_car_does_not_hold_cross_traffic_forever(self):
+        world, car, unit = self.encounter('police-station-1', manual=True, signal='blueLight')
+        unit.update(position=[-10., .085, -32.], yaw=-math.pi/2, speed=0.)
+        self.drive(world, car, unit, 38)
+        self.assertGreater(car['position'][2], -29.)
+        self.drive(world, car, unit, 140)
+        self.assertLess(car['position'][2], -32.)
+
+    def test_opposing_driver_uses_own_right_and_resumes(self):
+        world, car, unit = self.encounter('fire-engine-1')
+        unit.update(position=[0., .085, -48.], yaw=math.pi)
+        frames = self.drive(world, car, unit, 160)
+        self.assertGreater(max(x for x, _, _ in frames), 2.)
+        self.assertGreaterEqual(min(x for x, _, _ in frames), 0.)
+        self.assertAlmostEqual(car['position'][0], 0., delta=.05)
+        self.assertGreater(car['speed'], 3.)
