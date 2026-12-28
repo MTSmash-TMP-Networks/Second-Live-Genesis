@@ -164,7 +164,7 @@ export function harborDamage(root,blocks,cube,material){
      const onlyCuts=cuts.slice(before.length+1);
      if(!hp||hp===100)stopCollapse(part);
      if(animate&&observer&&Math.hypot(observer.x-x,observer.z-z)<92&&
-        (!hp||onlyCuts.length)&&moving.size<3&&part.site.style!=='tower'){
+        (!hp||onlyCuts.length)&&moving.size<3){
       stopCollapse(part);
       restoreSurface(part);
       const effect=startCollapse({...part,point,cuts:before,onlyCuts:hp?onlyCuts:undefined});

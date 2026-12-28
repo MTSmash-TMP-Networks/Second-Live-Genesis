@@ -90,6 +90,7 @@ def owner(world, surface):
     if kind == 'block':
         refresh_blocks(world)
         return world.fire_blocks.get(ident)
+    if isinstance(ident,str):ident = ident.partition(':piece:')[0]
     if kind == 'construction':
         ident = ':'.join(ident.split(':')[:2])
     if kind == 'hospitalShell':
@@ -165,7 +166,7 @@ def rebuild(world, key, now, player=None, *, by_crew=False):
     if key in world.house_fires:
         return False
     if not site:
-        if key not in world.building_scars:
+        if key not in world.building_scars or not world.world_damage.can_restore(key):
             return False
         with closing(sqlite3.connect(world.path)) as db,db:
             db.execute('DELETE FROM building_scars WHERE building=?',(key,))

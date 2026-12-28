@@ -1,17 +1,19 @@
 import * as THREE from 'three';
+import {restoreCuts,splitSolids,stopSections} from './structure_fracture.js';
 import {syncStationDamage} from './structure_damage.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Station coordinates are metres relative to the lobby, with +Z pointing
 // to the road. Keep the legacy browser fallback identical to police_solids.
-export function policeStationSolids(station,locks=0){
+export function policeStationSolids(station,locks=0,fractures={}){
  if(!station)return [];
  const [x,,z]=station.origin;
- return station.parts.map(([name,u,y,v,w,h,d],i)=>{
+ const rows=station.parts.map(([name,u,y,v,w,h,d],i)=>{
   if(name==='cellGate'&&!(locks&(1<<station.cells.indexOf(i))))u+=Math.sign(u)*station.gateTravel;
   return {id:'police:'+name+':'+i,kind:'police-station',hp:100,
    bounds:[[x+v-d/2,y,z-u-w/2],[d,h,w]],...(name==='apron'?{vehicleSurface:true}:{})};
  });
+ return splitSolids(rows,fractures,()=>'police');
 }
 
 const navy=0x143457,blue=0x0957ab,metal=0x354858,white=0xe6edf2,oak=0xba8655;
@@ -302,7 +304,7 @@ function nearDoor(p,x,z){
 }
 export class PoliceStationView{
  constructor(scene){this.scene=scene;}
- setDamage(damage={}){this.hp=damage.police??100;syncStationDamage(this);}
+ setDamage(damage={},fractures={}){this.fracture=fractures.police;this.hp=damage.police??100;syncStationDamage(this);}
  setRuined(ruined){this.ruined=ruined;syncStationDamage(this);}
  set(station){
   if(this.station===station)return;
@@ -312,6 +314,7 @@ export class PoliceStationView{
   const root=this.root=new THREE.Group();
   root.name='Polizeiwache';root.worldRenderClass='Polizeiwache';
   root.position.set(...station.origin);root.rotation.y=Math.PI/2;
+  this.structureKey='police';
   this.model=architecture(root,station);
   syncStationDamage(this);
   this.scene.add(root);this.open=0;this.hold=0;this.last=null;this.locks=0;
@@ -351,6 +354,7 @@ export class PoliceStationView{
  }
  clear(){
   if(!this.root)return;
+  restoreCuts(this.root);stopSections(this.root,this.structureKey);
   const resources=new Set();
   this.root.traverse(o=>{
    if(!o.isMesh)return;

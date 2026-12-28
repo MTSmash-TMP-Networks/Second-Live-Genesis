@@ -1,3 +1,4 @@
+import {DebrisContacts} from './debris_physics.js';
 import * as THREE from 'three';
 
 // Only surface data from the simulation can start a spray. In particular a
@@ -70,7 +71,7 @@ function batch(type,profile){
 
 // A bounded pool shared by all players in one Free World view. No per-shot
 // geometry allocations, rigid-body registrations or timers. This transient
-// layer never claims collisions or changes the server's structural state.
+// layer resolves local contacts without changing the server structural state.
 export class ImpactFragments{
  constructor(scene){
   this.scene=scene;this.root=new THREE.Group();this.root.name='Impact fragments';
@@ -80,7 +81,7 @@ export class ImpactFragments{
    const b=this.batches[type]=batch(type,profile);
    this.root.add(b.mesh);(scene.prepareBlastMarks??=[]).push(b.mesh);
   }
-  this.layers=Object.values(this.batches);this.active=false;
+  this.contacts=new DebrisContacts();this.layers=Object.values(this.batches);this.active=false;
  }
  emit(material,point,axis,heavy,ground=flat,age=0){
   if(age>.55||!['stone','wood','metal','glass','earth','vehicle'].includes(material))return;
@@ -99,6 +100,7 @@ export class ImpactFragments{
    b.spawned=true;
    const index=mesh.count<states.length?mesh.count++:b.cursor++%states.length;
    const s=states[index],p=s.pose;
+   this.contacts.bodies.delete(s);
    const size=(heavy?.065:.013)+(heavy?.48:.071)*random()**2;
    const len=type==='wood'?1.72:type==='metal'?1.16:type==='glass'?.77:1;
    const width=type==='wood'?.26:.48+.5*random();
@@ -157,6 +159,7 @@ export class ImpactFragments{
  }
  update(dt){
   if(!this.active||!(dt>0))return;
+  this.contacts.begin(dt);
   let active=false;
   for(const {mesh,states,profile} of this.layers){
    if(!mesh.count)continue;
@@ -181,15 +184,26 @@ export class ImpactFragments{
      s.pose.scale.copy(s.scale).multiplyScalar(s.ttl/s.fade);
      if(s.rest)s.pose.position.y=s.baseY+s.pose.scale.y*.5;
     }
-    s.pose.updateMatrix();mesh.setMatrixAt(i,s.pose.matrix);dirty=true;
+    if(!s.rest){
+     s.batch=mesh;s.slot=i;
+     const radius=Math.max(s.pose.scale.x,s.pose.scale.z)*.32;
+     this.contacts.addPosition(s,s.pose.position,radius,1/(.008+radius**3),s.velocity);
+    }else{
+     s.pose.updateMatrix();mesh.setMatrixAt(i,s.pose.matrix);dirty=true;
+    }
    }
    if(dirty)mesh.instanceMatrix.needsUpdate=true;
    mesh.visible=mesh.count>0;active=active||mesh.visible;
   }
+  this.contacts.solve(this.scene);
+  for(const b of this.contacts.active){
+   const s=b.id;
+   s.pose.updateMatrix();s.batch.setMatrixAt(s.slot,s.pose.matrix);s.batch.instanceMatrix.needsUpdate=true;
+  }
   if(!active)this.clear();
  }
  clear(){
-  this.active=false;this.root.removeFromParent();
+  this.contacts.clear();this.active=false;this.root.removeFromParent();
   for(const b of this.layers){
    b.mesh.count=b.cursor=0;b.mesh.visible=false;
   }

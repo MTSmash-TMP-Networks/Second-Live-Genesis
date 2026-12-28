@@ -1,3 +1,4 @@
+import {collapseSections,setStructuralCuts,shedSections,stopSections} from './structure_fracture.js';
 // Take one pristine colour copy on the first hit. Tint only the affected
 // batch, even when the mixer, crane or other lots share the same material.
 const pristine=new WeakMap();
@@ -46,7 +47,21 @@ export function syncStationDamage(station){
  const {model,root,hp=100,ruined}=station;
  if(!model)return;
  const collapsed=!!ruined||hp===0;
- tintStructure(model.exterior,collapsed?100:hp,model.apronCount);
+ const fracture=collapsed?null:station.fracture;
+ const count=fracture?.cuts?.length||0,key=station.structureKey;
+ if(model.damageReady&&root.visible&&((collapsed&&!model.collapsed)||count>model.previousCuts)){
+  if(collapsed){
+   const batches=[];
+   root.traverseVisible(mesh=>{
+    if(mesh.isMesh)batches.push({mesh,start:mesh===model.exterior?model.apronCount:0});
+   });
+   const bounds=station.station.building||station.station.bounds;
+   if(bounds&&!collapseSections(root,key,bounds,batches))shedSections(root,key,[bounds.flat()]);
+  }else shedSections(root,key,fracture.cuts.slice(model.previousCuts),fracture.point);
+ }else if(!collapsed&&hp===100)stopSections(root,key);
+ model.damageReady=true;model.previousCuts=count;
+ tintStructure(model.exterior,collapsed?100:count?Math.max(hp,72):hp,model.apronCount);
+ setStructuralCuts(root,fracture,{skip:new Map([[model.exterior,model.apronCount]])});
  if(collapsed===!!model.collapsed)return;
  model.collapsed=collapsed;
  for(const node of root.children)node.visible=!collapsed||node===model.exterior;

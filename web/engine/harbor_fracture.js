@@ -27,7 +27,8 @@ export function carve(bounds,cuts){
 export function fracturedSolids(rows,fractures){
  if(!Object.keys(fractures).length)return rows;
  return rows.flatMap(p=>{
-  const cuts=fractures[p.id.split(':',2).join(':')]?.cuts;
+  const [type,index]=p.id.split(':',2);
+  const cuts=fractures[(type==='harbor-deck'?'harbor':type)+':'+index]?.cuts;
   if(!cuts?.length)return [p];
   return carve(p.bounds,cuts).map((bounds,i)=>({...p,bounds,id:i?p.id+':piece:'+i:p.id}));
  });
@@ -128,7 +129,7 @@ function rimBuilder(cuts){
  return {trace,finish};
 }
 
-function cutMesh(mesh,cuts,parent,undo,start=0,end=Infinity){
+export function cutMesh(mesh,cuts,parent,undo,start=0,end=Infinity){
  const g=mesh.geometry,idx=g.index,attrs=g.attributes;
  if(!idx||!attrs.position)return;
  const rim=start!==0||end!==Infinity||mesh.name==='shell'?rimBuilder(cuts):null;
@@ -258,7 +259,7 @@ export function cutExterior(part,cuts){
 let scratch;
 export function exposedCore(part,cuts){
  const {x,z,w,h,d,parts,style}=part.site,brick=style==='brick'||style==='loft';
- const source=parts?parts.map(([u,y,v,a,b,c])=>[[x+u,y,z+v],[a,b,c]]):[[[x-w*.5,0,z-d*.5],[w,h,d]]];
+ const source=style==='tower'?[[[x-w*.5,0,z-d*.5],[w,h,d]],[[x-8.75,41,z-8.75],[17.5,14.8,17.5]]]:parts?parts.map(([u,y,v,a,b,c])=>[[x+u,y,z+v],[a,b,c]]):[[[x-w*.5,0,z-d*.5],[w,h,d]]];
  const [pos,rgb]=scratch??=[new Float32Array(166000),new Float32Array(166000)];
  let used=0;
  const ink=new THREE.Color(),object=new THREE.Object3D(),v=new THREE.Vector3();

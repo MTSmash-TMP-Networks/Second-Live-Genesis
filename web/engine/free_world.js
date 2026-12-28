@@ -1,3 +1,5 @@
+import {debrisEnvironment,setDebrisWorld,RestingDebris} from './debris_physics.js';
+import {stepFractures} from './structure_fracture.js';
 import {TownGrowthView} from './town_growth.js';
 import {ConstructionWorkView} from './construction_work.js';
 import {TownStreets,withTownStreets} from './town_streets.js';
@@ -163,6 +165,13 @@ export function bindSceneIndex(state){
  state.obstacles=rows.concat(packet.buildings);
  // Slot positions remain stable when an entire service building collapses.
  // Keep the worker's immutable baseline intact for both deltas and rebuilds.
+ // The six rubble slots are pre-indexed beside the service walls. Only
+ // the inactiveServices mask crosses the wire on collapse and rebuild.
+ for(let i=rows.length;i<count;i++){
+  const p=state.obstacles[i];
+  if(p.rubbleFor&&!packet.inactiveServices?.includes(p.rubbleFor))
+   state.obstacles[i]={id:p.id,bounds:p.bounds,hp:0,collisionInactive:true};
+ }
  if(packet.inactiveServices?.length){
   for(let i=rows.length;i<count;i++){
    const part=state.obstacles[i];
@@ -768,6 +777,8 @@ export class FreeWorldView{
    return this.groundRows?.length?Math.max(surface,freeGround(this.groundRows,x,y,z)):surface;
   });
   this.phase=0.5;this.phaseTime=0;this.effects=new ShotEffects(this.scene,Math.max(...Object.values(layout.weaponReach)));
+  this.restingDebris=new RestingDebris(this.scene);this.debrisFrame=0;
+  setDebrisWorld(this.scene,debrisEnvironment(this,freeNearbyObstacles));
   this.effects.groundHeight=(x,z)=>terrainHeight(this.terrain,x,z);
   this.effects.fragmentHeight=(x,z)=>{const ground=terrainHeight(this.terrain,x,z);return this.weather.roadHeight(x,z,ground)??ground;};
   this.models=new RoomModels(this.scene);this.models.root.name='Shared Free World models';this.modelRefs=new Map();
@@ -966,13 +977,13 @@ export class FreeWorldView{
    previous.some(id=>before[id]===0&&damage[id]!==0);
   this.worldDamage=damage;
   this.village.roads.setDamage(damage);
-  this.village.parks.setDamage(damage);
-  this.village.setDamage(damage);
-  this.constructionWork.setDamage(damage);
+  this.village.parks.setDamage(damage,fractures);
+  this.village.setDamage(damage,fractures);
+  this.constructionWork.setDamage(damage,fractures);
   this.townGrowth.setDamage(damage);
-  this.policeStation.setDamage(damage);
-  this.fireStation.setDamage(damage);
-  this.coast?.setDamage(damage);
+  this.policeStation.setDamage(damage,fractures);
+  this.fireStation.setDamage(damage,fractures);
+  this.coast?.setDamage(damage,fractures);
   this.harbor?.userData.setDamage?.(damage,fractures);
   return changed;
  }
@@ -1000,7 +1011,8 @@ export class FreeWorldView{
    }
    for(const row of rows){
     if(plots.has(row.id))continue;
-    const plot=burnedPlot(row,animate);
+    const source=(row.id==='hospital'?this.traffic.medical:this.traffic.service)?.stationModels?.get(row.id);
+    const plot=burnedPlot(row,animate,source);
     plot.bounds=row.bounds;
     plots.set(row.id,plot);
     this.scene.add(plot.root);
@@ -1048,7 +1060,7 @@ export class FreeWorldView{
    if(this.harbor){this.scene.add(this.harbor);this.aircraftReceivers.watch(this.harbor);}
    this.traffic.aircraftEffects=this.coast?.aircraft||null;
    if(this.worldDamage){
-    this.coast?.setDamage(this.worldDamage);
+    this.coast?.setDamage(this.worldDamage,this.worldFractures);
     this.harbor?.userData.setDamage?.(this.worldDamage,this.worldFractures);
    }
   }
@@ -1517,7 +1529,7 @@ export class FreeWorldView{
   this.swing={kind,at:performance.now()};
  }
  step(dt,player,profile,third,models=null,weapon=null,seat=null,wounds=[],transfer=null,inVehicle=false,parachute=null,swimming=false){
-  this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
+  this.debrisFrame++;stepFractures(this.scene,dt);this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
   this.bloodPools?.step(dt,this.terrain);
   this.blastFires?.step(player);
   this.houseFires?.step(player,this.viewRange?.fogFar,this.performance?.resolution);
@@ -1815,7 +1827,8 @@ export class FreeWorldView{
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
   this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
   while(this.effects.items.length)this.effects.remove(0);this.effects.light.intensity=0;
-  this.effects.fragments?.clear();
+  stepFractures(this.scene,Infinity);this.restingDebris.clear();
+  this.groundRows=null;this.debrisFrame++;this.effects.fragments?.clear();
   if(this.local){clearRoomAvatarProps(this.local);disposeCharacter(this.local);this.local=null;}
   for(const mesh of this.meshes){this.scene.remove(mesh);mesh.dispose?.();}this.meshes=[];
   for(const m of this.materials.values())m.dispose();this.materials.clear();

@@ -29,6 +29,7 @@ from town_growth import TownGrowth
 from construction_work import ConstructionWork
 import free_combat as combat
 import house_fire
+import world_rubble
 import fire_sites
 from free_combat import Contact
 
@@ -377,6 +378,7 @@ class FreeWorld:
         self.harbor_parts=list(frontier.harbor_solids(self.terrain.doc['harbor']))
         self.frontier_parts=self._coast_parts+self.harbor_parts
         self.active_frontier=self.frontier_parts
+        self.active_coast=self._coast_parts
         self.airfield=self.traffic.airfield=Airfield(self.terrain.doc['frontier'])
         self.update_weather()
         self.init_street_furniture()
@@ -665,6 +667,11 @@ class FreeWorld:
                                             self.village.construction,self.police_station,self.fire_station) if r)
         fixed.extend(block_bounds(b) for b in self.blocks.values())
         if z>TERRAIN_HALF:fixed.extend(r['bounds'] for r in self.harbor_parts)
+        else:
+            # A crater under a fixed support used to relocate the beach bar
+            # after restart and discard its saved holes as a relocated asset.
+            fixed.extend(self.world_damage.groups[k]['bounds'] for k in self.world_damage.shells
+                         if k.startswith(('base:','airport:','beach-')) and k in self.world_damage.groups)
         fixed.extend(r['bounds'] for r in self.village.rows.values() if r['kind']=='tree' and r['hp']>0 and
                      abs(r['bounds'][0][0]-x)<8 and abs(r['bounds'][0][2]-z)<8)
         # Each vertex affects the four neighbouring 2 m cells. Protect even
@@ -893,6 +900,7 @@ class FreeWorld:
         result['blastFires']=self.blast_fire_snapshot(event_now)
         result['houseFires']=house_fire.snapshot(self,event_now)
         result['buildingRuins']=house_fire.ruins(self)
+        result['settledDebris']=world_rubble.settled(self)
         result['buildingScars']=list(self.building_scars.values())
         result['houseActions']=self.furniture_snapshot(self.clock())
         if revision<0:result.update(terrain=self.terrain.doc,terrainVisual=self.terrain.visual_packet())
@@ -910,6 +918,7 @@ class FreeWorld:
         for ident,opened in doors.items():
             if self._scene_key[1][ident]==opened:continue
             if ident.startswith('police:cellGate:'):
+                if self.world_damage.fractures.get('police',{}).get('cuts'):return False
                 changes[ident]=self.police_parts[int(ident.rsplit(':',1)[1])]
                 continue
             if ident in self.village.structure.room_doors:
@@ -962,6 +971,7 @@ class FreeWorld:
              tuple((p['id'],p['bounds'][1][1]) for p in self.growth.colliders),
              tuple(p['id'] for p in self.street_solids()),
              frozenset(self.world_damage.removed),self.world_damage.breach_epoch,
+             tuple(p['id'] for p in world_rubble.settled(self) if 'rubbleFor' not in p),
              tuple(k for k in ('police','firehouse') if k in self.building_ruins))
         inactive=self.service_damage.inactive_groups()
         key=(layout,doors,getattr(self,'_hospital_collision_epoch',0) if scheduled else self.medical.interior_scene_key(),
@@ -984,12 +994,13 @@ class FreeWorld:
             # The client still applies its own includeDestroyed/hp policy.
             colliders=list(self.village.structure.solids())+list(self.village.construction_solids())+self.medical.scene_solids(scheduled)
             if self.traffic.service:colliders+=self.traffic.service.solids(include_ruins=True)
-            colliders+=self.police_parts
-            colliders+=self.fire_parts
+            colliders+=self.world_damage.station_rows('police',self.police_parts)
+            colliders+=self.world_damage.station_rows('firehouse',self.fire_parts)
             colliders.extend(p for p in self.active_frontier if p['hp']>0)
+            colliders.extend(world_rubble.static_slots(self))
             colliders+=self.growth.colliders
             colliders.extend(self.street_solids())
-            colliders.extend(p for p in self.village.park_parts.values() if p['hp']>0)
+            colliders.extend(p for p in self.world_damage.park_solids() if p['hp']>0)
             # Native collision IDs are stable. Keep their slot numbers stable
             # too: opening one door must not shift thousands of subsequent
             # hospital parts and invalidate every spatial bin on the wire.
@@ -1244,8 +1255,13 @@ class FreeWorld:
             if b['hp']>0:yield {'id':b['id'],'bounds':block_bounds(b)}
         yield from self.village.solids()
         yield from self.street_solids()
-        yield from getattr(self,'police_parts',())
-        yield from getattr(self,'fire_parts',())
+        yield from world_rubble.settled(self)
+        if hasattr(self,'world_damage'):
+            yield from self.world_damage.station_rows('police',self.police_parts)
+            yield from self.world_damage.station_rows('firehouse',self.fire_parts)
+        else:
+            yield from getattr(self,'police_parts',())
+            yield from getattr(self,'fire_parts',())
         yield from (p for p in getattr(self,'active_frontier',()) if p['hp']>0)
         if hasattr(self,'growth'):yield from self.growth.colliders
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
@@ -1711,6 +1727,7 @@ class FreeWorld:
         out['blastFires']=self.blast_fire_snapshot(event_now)
         out['houseFires']=house_fire.snapshot(self,event_now)
         out['buildingRuins']=house_fire.ruins(self)
+        out['settledDebris']=world_rubble.settled(self)
         out['buildingScars']=list(self.building_scars.values())
         out['houseActions']=self.furniture_snapshot(event_now)
         out['vehicle']=row.get('vehicle')
@@ -2553,17 +2570,23 @@ class FreeWorld:
         ray_started=time.perf_counter()
         reach=L['weaponReach'][weapon];stop=shot_boundary(origin,direction,reach)
         stop=min(stop,self.terrain.ray(origin,direction,stop));boundary_hit=stop<reach
+        rubble_hit=None
+        for piece in world_rubble.settled(self):
+            t=ray_box(origin,direction,*piece['bounds'],stop)
+            if t<stop:
+                stop=rubble_hit=t
+                boundary_hit=True
         # Shots in the original town cannot touch the southern blocks.
-        parts=self.active_frontier if origin[2]+max(0.,direction[2]*stop)>TERRAIN_HALF else self._coast_parts
+        parts=self.active_frontier if origin[2]+max(0.,direction[2]*stop)>TERRAIN_HALF else self.active_coast
         prop_hit=None
-        for part in (*parts,*self.growth.colliders,*self.village.park_parts.values()):
+        for part in (*parts,*self.growth.colliders,*self.world_damage.park_solids()):
             if part['hp']<=0:continue
             t=ray_box(origin,direction,*part['bounds'],stop)
             if t<stop:stop=t;boundary_hit=True;prop_hit=(t,part)
         construction_hit=station_hit=None
-        for station,parts in ((self.police_station,self.police_parts),(self.fire_station,self.fire_parts)):
+        for key,station,parts in (('police',self.police_station,self.police_parts),('firehouse',self.fire_station,self.fire_parts)):
             if not station or not math.isfinite(ray_box(origin,direction,*station['bounds'],stop)):continue
-            for part in parts:
+            for part in self.world_damage.station_rows(key,parts):
                 t=ray_box(origin,direction,*part['bounds'],stop)
                 if t<stop:
                     stop=t;boundary_hit=True
@@ -2659,7 +2682,7 @@ class FreeWorld:
             shot['target']=shot['surface']='vehicle'
         elif shot['impact']:
             shot['target']='world'
-            shot['surface']=combat.material_at(contact,self.world_damage)
+            shot['surface']='concrete' if rubble_hit==stop else combat.material_at(contact,self.world_damage)
         return shot,contact
 
     def _apply_contact(self,player,row,weapon,shot,contact,now,damage=None):

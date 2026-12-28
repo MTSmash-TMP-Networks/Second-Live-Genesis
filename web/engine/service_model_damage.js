@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import {physicsReady} from './physics.js';
 import {polygons} from './wall_layout.js';
+import {bindCollapseMask} from './settlement_collapse.js';
 import {edgeTexture} from './wall_mesh.js';
 
 export function servicePartGroup(part){
@@ -243,7 +244,11 @@ export function patchServiceDamageShader(shader,uniforms){
  #ifdef USE_INSTANCING
   servicePosition=instanceMatrix*servicePosition;
  #endif
- vServiceWorld=(modelMatrix*servicePosition).xyz;`);
+ #ifdef SETTLEMENT_FALL
+  vServiceWorld=priorPosition;
+ #else
+  vServiceWorld=(modelMatrix*servicePosition).xyz;
+ #endif`);
  shader.fragmentShader=`varying vec3 vServiceWorld;
  uniform sampler2D serviceDamageTree;
  uniform int serviceTreeWidth;
@@ -294,6 +299,9 @@ export class ServiceModelDamage{
   this.uniforms={serviceZoneCount:{value:0},serviceNodeCount:{value:0},serviceTreeWidth:{value:2},
    serviceDamageTree:{value:null},serviceFractureTree:{value:null},serviceFractureWidth:{value:2}};
   const uniforms=this.uniforms;
+  if(['hospital','fuel','workshop'].includes(name)){
+   this.detachFall=bindCollapseMask(model,'service',shader=>patchServiceDamageShader(shader,uniforms));
+  }
   model.traverse(o=>{
    if(!o.isMesh||!selectMesh(o))return;this.meshes.push(o);
    const original=o.material;
@@ -354,7 +362,7 @@ export class ServiceModelDamage{
  intact(point){return serviceDamageTreeWear(this.tree,point)<.999;}
  dispose(){
   if(this.disposed)return;this.disposed=true;
-  this.uniforms.serviceDamageTree.value?.dispose();this.uniforms.serviceDamageTree.value=null;
+  this.detachFall?.();this.uniforms.serviceDamageTree.value?.dispose();this.uniforms.serviceDamageTree.value=null;
   this.uniforms.serviceFractureTree.value?.dispose();this.uniforms.serviceFractureTree.value=null;
   if(this.fractureRims){
    this.fractureRims.removeFromParent();this.fractureRims.geometry.dispose();

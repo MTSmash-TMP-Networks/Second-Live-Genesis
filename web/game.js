@@ -1,5 +1,5 @@
 import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './engine/renderer.bundle.js';
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
@@ -804,6 +804,7 @@ function applyRoomPreview(result){
  freeView.village.roads.setStreetObjects(result.streetObjects||[]);
  s.streetDamage=result.streetFurniture??s.streetDamage??{};
  s.worldFractures=result.worldFractures??s.worldFractures??{};
+ if(result.settledDebris)freeView.restingDebris?.sync(result.settledDebris);
  freeView.setWorldDamage(s.streetDamage,s.worldFractures);
  freeView.traffic.service.sync(s.station,result.towTruck,result.trafficTime,now);
  freeView.traffic.syncParking(s.station?.taxiParking||null);
@@ -1527,7 +1528,7 @@ function freeRepairTarget(s,whole=false){
   if(burning||s.buildingScars?.some(r=>r.id===key))return {id:'ruin:'+key,kind:'building-part',stage:1,scorched:true,burning};
   if(s.streetDamage?.[key]>0)return {id:key,kind:'world-part',hp:s.streetDamage[key]};
  }
- const source=solid?.kind==='harbor'?solid.id.split(':piece:')[0]:solid?.id;
+ const source=typeof solid?.id==='string'?solid.id.split(':piece:')[0]:solid?.id;
  if(solid&&s.streetDamage?.[source]>0&&solid.kind!=='street-furniture'&&solid.kind!=='worksite')
   return {id:source,kind:'world-part',hp:s.streetDamage[source]};
  const part=nearby.find(b=>b.id===hit.id);
@@ -1607,11 +1608,15 @@ function rebuildFreeObstacles(s,damageOnly=false){
    if(damage[id]!==0)works.push({id,kind:'worksite',hp:100,bounds:[origin,[w,height,d]]});
   }
   s.collisionPacket=null;s.validCollisionPacket=null;
-  s.obstacles=base.concat(parkParts.filter(solid),(s.streetObjects||[]).filter(solid),buildings.flatMap(villageColliders),
-   s.terrain?.frontier?frontierSolids(s.terrain.frontier,damage):[],s.terrain?.harbor?harborSolids(s.terrain.harbor,damage,s.worldFractures):[],
-   construction.filter(solid),works,(s.serviceStation?.parts||[]).filter(serviceSolid),(s.hospital?.parts||[]).filter(serviceSolid),
-   s.terrain?.policeStation?policeStationSolids(s.terrain.policeStation,s.cellLocks).filter(p=>p.vehicleSurface||!burned.has('police')&&active(p)):[],
-   s.terrain?.fireStation?fireStationSolids(s.terrain.fireStation).filter(p=>p.vehicleSurface||!burned.has('firehouse')&&active(p)):[]);
+  const splitPark=splitSolids(parkParts.filter(solid),s.worldFractures,p=>
+   p.type==='beach-bar'||p.type==='bar-frame'?'beach-east:bar':null);
+  const splitSite=splitSolids(construction.filter(solid),s.worldFractures,p=>
+   p.asset==='construction-cabin'?'cabin':p.asset==='construction-fence'||p.id.startsWith('site-equipment:')?null:'construction');
+  s.obstacles=base.concat(s.settledDebris||[],splitPark,(s.streetObjects||[]).filter(solid),buildings.flatMap(villageColliders),
+   s.terrain?.frontier?frontierSolids(s.terrain.frontier,damage,s.worldFractures):[],s.terrain?.harbor?harborSolids(s.terrain.harbor,damage,s.worldFractures):[],
+   splitSite,works,(s.serviceStation?.parts||[]).filter(serviceSolid),(s.hospital?.parts||[]).filter(serviceSolid),
+   s.terrain?.policeStation?policeStationSolids(s.terrain.policeStation,s.cellLocks,s.worldFractures).filter(p=>p.vehicleSurface||!burned.has('police')&&active(p)):[],
+   s.terrain?.fireStation?fireStationSolids(s.terrain.fireStation,s.worldFractures).filter(p=>p.vehicleSurface||!burned.has('firehouse')&&active(p)):[]);
  }
  s.obstacles.terrain=s.terrain;
 }
@@ -1823,7 +1828,9 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(result.constructionWork||result.scenery)freeView.syncConstructionWork(result.constructionWork);
  if(result.streetFurniture||initial)s.streetDamage=result.streetFurniture||{};
  if(result.worldFractures||initial)s.worldFractures=result.worldFractures||{};
- const solidsChanged=freeView.setWorldDamage?.(s.streetDamage,s.worldFractures);
+ if(result.settledDebris||initial)s.settledDebris=result.settledDebris||[];
+ const rubbleChanged=freeView.restingDebris?.sync(s.settledDebris);
+ const solidsChanged=freeView.setWorldDamage?.(s.streetDamage,s.worldFractures)||rubbleChanged;
  if(Array.isArray(result.streetObjects)){s.streetObjects=result.streetObjects;freeView.village.roads.setStreetObjects(s.streetObjects);}
  if(freeView.syncBuildingRuins?.(result.buildingRuins,result.trafficTime,result.buildingScars,result.houseFires,result.maintenance?.rebuild)){
   s.buildingRuins=result.buildingRuins;s.buildingScars=result.buildingScars||[];
@@ -2064,6 +2071,7 @@ function prepareWorldView(snapshot,needs){
  if(needs.service.some(k=>['fuel','workshop','tow-truck'].includes(k))||freeView.traffic.service.station)freeView.traffic.service.sync(snapshot.serviceStation,snapshot.towTruck,snapshot.trafficTime,now);
  freeView.traffic.syncParking(snapshot.serviceStation?.taxiParking||null);
  if(needs.service.some(k=>['hospital','ambulance'].includes(k))||freeView.traffic.medical.station)freeView.traffic.medical.sync(snapshot.hospital,snapshot.ambulance,snapshot.trafficTime,now);
+ freeView.restingDebris?.sync(snapshot.settledDebris);
  freeView.syncBuildingRuins?.(snapshot.buildingRuins,snapshot.trafficTime,snapshot.buildingScars,snapshot.houseFires,snapshot.maintenance?.rebuild);
  freeView.sync([...(snapshot.peers||[]).filter(p=>!p.vehicle),...(snapshot.npcs||[]),...(snapshot.corpses||[])]);freeView.syncClock(snapshot.dayPhase,now,snapshot.weatherTime);
 }

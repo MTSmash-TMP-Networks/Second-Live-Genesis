@@ -623,7 +623,7 @@ def _blast_contacts(world, static, source, surface, exposed):
     candidates = []
     # A hangar or pizzeria has multiple physical meshes but one structure.
     # Avoid counting the direct hit again through its adjacent colliders.
-    direct_group = world.world_damage.owners.get(surface[1]) if surface else None
+    direct_group = world.world_damage.key({'id':surface[1]}) if surface else None
     if surface and surface[0]=='construction':
         direct_group=world.world_damage.owners.get(':'.join(surface[1].split(':')[:2]))
     def consider(part,contact):

@@ -1,3 +1,4 @@
+import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {terrainHeight} from './world_collision_math.js';
@@ -109,7 +110,30 @@ export class PublicParks {
   state.labels.push(mesh);
   mesh.visible=state.hp>0;mesh.material.color.setScalar(.23+.0077*state.hp);
  }
- setDamage(damage={}){
+ applyBarCuts(){
+  const meshes=[];
+  for(const [mesh,batch] of this.batches)if(batch.parts.some(p=>p?.type==='beach-bar'))meshes.push(mesh);
+  const state=this.fixtures.get('beach-east:bar');
+  if(state)meshes.push(...state.labels);
+  setStructuralCuts(this.root,state?.hp?this.barFracture:null,{meshes});
+ }
+ setDamage(damage={},fractures={}){
+  const key='beach-east:bar',record=fractures[key],before=this.barFracture;
+  const hp=damage[key]??100,prior=this.damage?.[key]??100;
+  const count=before?.cuts?.length||0;
+  if(this.damage&&record?.cuts?.length>count)shedSections(this.root,key,record.cuts.slice(count),record.point,true);
+  else if(this.damage&&prior&&hp===0){
+   const parts=Array.from(this.fixtures.values()).map(s=>s.part).filter(p=>p.type==='beach-bar'||p.type==='bar-frame');
+   const bar=this.root.getObjectByName('beach-bar'),batches=[];
+   if(bar)bar.traverseVisible(mesh=>{if(mesh.isMesh)batches.push({mesh});});
+   const lo=[0,1,2].map(j=>Math.min(...parts.map(p=>p.bounds[0][j])));
+   const size=lo.map((a,j)=>Math.max(...parts.map(p=>p.bounds[0][j]+p.bounds[1][j]))-a);
+   if(!bar||!parts.length||!collapseSections(this.root,key,[lo,size],batches))
+    shedSections(this.root,key,parts.map(p=>p.bounds.flat()),before?.point,true);
+  }else if(hp===100)stopSections(this.root,key);
+  const refreshBar=hp!==prior||JSON.stringify(record?.cuts)!==JSON.stringify(before?.cuts);
+  if(refreshBar)restoreCuts(this.root);
+  this.barFracture=record;
   this.damage=damage;
   let changed=null,scatter=false;
   for(const [id,state] of this.fixtures){
@@ -125,6 +149,7 @@ export class PublicParks {
   if(changed)for(const [mesh,batch] of this.batches){
    if(batch.parts.some(part=>changed.has(part?.id)))this.refresh(mesh,batch);
   }
+  if(refreshBar)this.applyBarCuts();
   if(scatter)this.scatter();
  }
  scatter(){
@@ -169,6 +194,7 @@ export class PublicParks {
   const key=JSON.stringify(rows,(k,v)=>k==='hp'?undefined:v);
   if(key===this.key)return;
   this.key=key;
+  restoreCuts(this.root);stopSections(this.root,'beach-east:bar');
   for(const mesh of this.signs){mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
   this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();});
   this.batches.clear();this.fixtures.clear();this.debris=null;
@@ -195,6 +221,7 @@ export class PublicParks {
    }else this.build(group,row);
   }
   this.scatter();
+  if(this.barFracture)this.applyBarCuts();
   this.beachReady=Promise.all(pending);
  }
  barSign(group,bar){
@@ -234,10 +261,12 @@ export class PublicParks {
    const temporary=group.children.slice(start);
    await asset.ready;
    if(group.parent!==this.root||!asset.model)return;
+   if(type==='beach-bar')restoreCuts(this.root);
    for(const mesh of temporary){this.batches.delete(mesh);group.remove(mesh);mesh.dispose();}
   }
   const mesh=beachBatch(type,asset.model,parts);
   this.batch(mesh,parts);group.add(mesh);
+  if(type==='beach-bar'&&this.barFracture)this.applyBarCuts();
  }
  build(group,row){
   let fixture=null;

@@ -1,3 +1,4 @@
+import {setStructuralCuts,restoreCuts} from './structure_fracture.js';
 // The original GLB owns the structure and stairwell. Only the bays installed
 // by the crew get infill, using the same world-space boxes as collision.
 import * as THREE from 'three';
@@ -89,12 +90,14 @@ export class ConstructionWorkView{
  constructor(scene){
   this.scene=scene;this.snow={value:0};this.state=null;
  }
- setDamage(damage={}){
+ setDamage(damage={},fractures={}){
+  this.fractures=fractures;
   this.damage=damage;
   this.vehicles?.setDamage(damage);
   if(this.shell){
    this.shell.visible=damage.construction!==0;
    tintStructure(this.shell,damage.construction);
+   setStructuralCuts(this.shell,fractures.construction);
   }
  }
  sync(state){
@@ -122,7 +125,7 @@ export class ConstructionWorkView{
     this.clearShell();
     if(parts.length)facade(this.shell,parts,this.materials??=finishes(this.snow));
     delete this.shell.userData.structuralHp;
-    this.setDamage(this.damage);
+    this.setDamage(this.damage,this.fractures);
     this.partsKey=key;
    }
   }
@@ -138,11 +141,12 @@ export class ConstructionWorkView{
   this.vehicles?.update(now*.001,true,this.state);
  }
  clearShell(){
+  restoreCuts(this.shell);
   for(const mesh of this.shell.children)mesh.geometry.dispose();
   this.shell.clear();
  }
  clear(){
-  this.damage=undefined;
+  this.damage=this.fractures=undefined;
   if(!this.root)return;
   this.vehicles?.dispose();this.vehicles=null;this.clearShell();
   if(this.materials){

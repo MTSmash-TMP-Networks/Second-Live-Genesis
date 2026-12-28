@@ -112,6 +112,7 @@ def construction_tiles_at(village,x,z):
     site=getattr(village,'construction',None)
     if not site:return ()
     rows=site.get('colliders',())
+    if getattr(village,'world_damage',None):rows=village.world_damage.construction_rows(rows)
     cache=getattr(village,'_walk_tiles',None)
     # Cabin door motion replaces the list, a fallen fence appends to it.
     # Store its identity, not just id(), and retain authored order in each bin.
@@ -943,13 +944,16 @@ class Village:
         self.door_revision+=1
 
     def construction_solids(self):
-        yield from (p for p in (getattr(self,'construction',None) or {}).get('colliders',()) if p['hp']>0)
+        rows=(getattr(self,'construction',None) or {}).get('colliders',())
+        if getattr(self,'world_damage',None):rows=self.world_damage.construction_rows(rows)
+        yield from (p for p in rows if p['hp']>0)
 
     def solids(self):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
         yield from self.structure.solids()
         yield from self.construction_solids()
-        yield from (p for p in getattr(self,'park_parts',{}).values() if p['hp']>0)
+        park=self.world_damage.park_solids() if getattr(self,'world_damage',None) else getattr(self,'park_parts',{}).values()
+        yield from (p for p in park if p['hp']>0)
     def targets(self,origin,reach):
         yield from (row for row in self.rows.values() if row['kind']=='tree' and row['hp']>0)
         yield from self.structure.targets(origin,reach)
