@@ -46,7 +46,10 @@ const manifests=new Map([
  [prefix+'vehicles/manifest.json',{files:[record(taxi)]}],
 ]);
 const manifestHits=new Map(),normalAssets=[fuel,workshop,taxi,grass];
-const snapshot={spawn:[0,0,0],serviceStation:{origin:[4,0,0]},vehicles:[{kind:'taxi',position:[5,0,0]}]};
+// The built-in bus must not request the absent premium manifest, even when closest.
+const snapshot={spawn:[0,0,0],serviceStation:{origin:[4,0,0]},vehicles:[
+ {id:'bus-1',kind:'suv',assetModel:'city-shuttle',publicBus:true,position:[2,0,0]},
+ {kind:'taxi',position:[5,0,0]}]};
 const requestPlan=file=>({url:file.path,bytes:file.body.length,label:file.path.split('/').at(-1)});
 let active=0,peakActive=0;
 const server=createServer((req,res)=>{

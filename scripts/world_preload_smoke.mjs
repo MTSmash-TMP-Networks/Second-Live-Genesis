@@ -87,15 +87,31 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  }finally{globalThis.fetch=originalFetch;}
 }
 
+const shuttle={id:'bus-1',publicBus:true,kind:'suv',assetModel:'city-shuttle',position:[0,0,145]};
 const snapshot={spawn:[0,0,146],serviceStation:{origin:[12,0,135],parts:[{bounds:[[10,0,130],[14,6,16]]}]},hospital:{origin:[100,0,0],parts:[]},
  towTruck:{position:[14,0,138]},ambulance:{position:[100,0,0]},villageRoads:[{}],trafficSignals:[{arms:[{position:[0,0,125]}]}],
  scenery:[{modelKey:'house-a',bounds:[[10,0,120],[12,8,12]]},{modelKey:'shop-b',bounds:[[100,0,-100],[12,8,12]]}],
- vehicles:[{kind:'road-truck',assetModel:'road-truck',position:[1,0,145]},{kind:'fire-engine',assetModel:'fire-engine',fireEngine:true,position:[1,0,145]},{kind:'taxi',position:[8,0,135]},{kind:'sedan',assetModel:'luxury-sedan',position:[-10,0,126]},{kind:'suv',position:[120,0,-100]}]};
+ vehicles:[shuttle,{kind:'road-truck',assetModel:'road-truck',position:[1,0,145]},{kind:'fire-engine',assetModel:'fire-engine',fireEngine:true,position:[1,0,145]},{kind:'taxi',position:[8,0,135]},{kind:'sedan',assetModel:'luxury-sedan',position:[-10,0,126]},{kind:'suv',position:[120,0,-100]}]};
 const records=keys=>keys.map((key,i)=>({file:key+'-png.glb',bytes:10+i,sha256:'f'.repeat(64)}));
 const manifests={service:{files:records(['fuel','workshop','tow-truck'])},world:{files:records(['house-a','street-lamp','traffic-light'])},vehicles:{files:[{file:'taxi-lod0-png.glb',bytes:15}]},premium:{files:[{file:'luxury-sedan-lod0-png.glb',bytes:16}]},nature:{textures:{grass:{color:'/assets/polyhaven/nature/grass.jpg'}},files:[{file:'nature/grass.jpg',bytes:17}]}};
 const needs=worldAssetNeeds(snapshot),plan=buildWorldAssetPlan(snapshot,manifests);
 assert.ok(!needs.cars.some(c=>c.model==='road-truck'),'native maintenance truck needs no external model');
 assert.ok(!needs.cars.some(c=>c.model==='fire-engine'),'native fire truck needs no external model');
+assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must not occupy a download slot');
+{
+ const position=shuttle.position;
+ const vehicles=[shuttle,{kind:'tow-service',assetModel:'tow-truck',serviceMachine:true,position},
+  {kind:'ambulance',assetModel:'ambulance',serviceMachine:true,position}];
+ const service={files:records(['tow-truck','ambulance'])};
+ const mixed={spawn:position,vehicles,towTruck:{position},ambulance:{position}};
+ for(const options of [{},{publicRadius:125},{fullWorld:true}]){
+  const assets=buildWorldAssetPlan(mixed,{service},options);
+  assert.deepEqual(assets.map(a=>a.label),['tow-truck','ambulance']);
+  assert.ok(assets.every(a=>a.url.includes('/service-models/')));
+ }
+ assert.throws(()=>buildWorldAssetPlan({spawn:position,vehicles:[shuttle,{kind:'suv',assetModel:'luxury-suv',position}]},{}),
+  /Fahrzeugmodell fehlt im Build: luxury-suv/);
+}
 const outer={...snapshot,hospital:{origin:[0,0,45]},ambulance:{position:[0,0,44]}};
 const boundedDesktop=foregroundPreloadOptions(false,{deviceMemory:4});
 const desktop=worldAssetNeeds(outer,boundedDesktop);
