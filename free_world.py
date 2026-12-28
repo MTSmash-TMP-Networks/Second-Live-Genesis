@@ -2581,7 +2581,7 @@ class FreeWorld:
         prop_hit=None
         for part in (*parts,*self.growth.colliders,*self.world_damage.park_solids()):
             if part['hp']<=0:continue
-            t=ray_box(origin,direction,*part['bounds'],stop)
+            t=prism_ray(origin,direction,part,stop) if part.get('roundTower') else ray_box(origin,direction,*part['bounds'],stop)
             if t<stop:stop=t;boundary_hit=True;prop_hit=(t,part)
         construction_hit=station_hit=None
         for key,station,parts in (('police',self.police_station,self.police_parts),('firehouse',self.fire_station,self.fire_parts)):

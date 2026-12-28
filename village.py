@@ -1135,6 +1135,8 @@ class Village:
                     evading.add(n['slot'])
                 elif n.get('gunfire') and gunfire_step(world,n,now,dt):
                     evading.add(n['slot'])
+                elif n.get('busYield') and world.public_transit.pedestrian_yield(n,now,dt):
+                    evading.add(n['slot'])
                 if n['slot'] in evading:
                     fleeing=n.get('activity')=='flee'
                     if public and n.get('publicSwim'):public.stop_swim(n)

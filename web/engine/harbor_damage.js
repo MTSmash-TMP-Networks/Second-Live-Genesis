@@ -161,7 +161,7 @@ export function harborDamage(root,blocks,cube,material){
      const {x,z,w,d,h}=part.site,point=fracture?.point||part.fracture?.point;
      // The first new box is the crater. Only additional boxes are
      // losses of support, even if the crater itself clips the roofline.
-     const onlyCuts=cuts.slice(before.length+1);
+     const onlyCuts=part.site.roundBands?[]:cuts.slice(before.length+1);
      if(!hp||hp===100)stopCollapse(part);
      if(animate&&observer&&Math.hypot(observer.x-x,observer.z-z)<92&&
         (!hp||onlyCuts.length)&&moving.size<3){
