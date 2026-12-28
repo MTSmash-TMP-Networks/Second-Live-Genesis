@@ -122,7 +122,7 @@ function timber(b,z,wood){
  }
 }
 
-function construction(b,w,h,d,entry,phase){
+function construction(b,w,h,d,entry,phase,rebuild){
  const {block,beam}=b,floor=.22,eave=h*.63,peak=h-.23,half=d/2;
  const front=.12,back=w-.12;
  block(-w/2,.055,0,w,.115,d,0x827561);
@@ -188,37 +188,41 @@ function construction(b,w,h,d,entry,phase){
    }
   }
  }
- // Keep both hammering positions and the two-metre entryway clear.
+ // On a rebuild, put the trestle and ladder just inside the front wall.
+ // The existing garden, approach and workers occupy the exterior.
+ const dx=rebuild?-1.8:0;
  const worker=Math.min(2.5,d*.34);
  const low=entry>0?-worker+.56:-half+.12,high=entry>0?entry-1.1:-worker-.56;
- for(const x of [.18,.87]){
+ for(const x of [dx+.18,dx+.87]){
   for(const z of [low,high])beam([x,0,z],[x,3.55,z],.047,ZINC);
   for(const y of [.27,2.38,3.43])beam([x,y,low],[x,y,high],.038,STEEL);
  }
- for(const sign of [-1,1])beam([.87,.28,sign>0?low:high],[.87,2.38,sign>0?high:low],.037,ZINC);
- block(.52,2.43,(low+high)/2,.89,.11,high-low,PINE);
+ for(const sign of [-1,1])beam([dx+.87,.28,sign>0?low:high],[dx+.87,2.38,sign>0?high:low],.037,ZINC);
+ block(dx+.52,2.43,(low+high)/2,.89,.11,high-low,PINE);
  const ladderZ=entry>0?high-.48:low+.48;
  for(const z of [ladderZ-.24,ladderZ+.24])
-  beam([1.66,0,z],[.85,2.85,z],.053,AMBER,box);
+  beam([dx+1.66,0,z],[dx+.85,2.85,z],.053,AMBER,box);
  for(let i=1;i<=9;i++){
-  const y=i*.278,x=1.66-y*.81/2.85;
+  const y=i*.278,x=dx+1.66-y*.81/2.85;
   beam([x,y,ladderZ-.235],[x,y,ladderZ+.235],.027,ZINC);
  }
- block(.47,2.625,(low+high)/2,.48,.27,.26,BRICK);
- block(.47,2.752,(low+high)/2,.51,.052,.28,INK);
- block(.47,2.829,(low+high)/2,.21,.067,.041,STEEL);
+ block(dx+.47,2.625,(low+high)/2,.48,.27,.26,BRICK);
+ block(dx+.47,2.752,(low+high)/2,.51,.052,.28,INK);
+ block(dx+.47,2.829,(low+high)/2,.21,.067,.041,STEEL);
 }
 
-function plot(b,lot){
+function plot(b,lot,rebuild){
  const {bounds:[[x,,z],[w,h,d]],side,entryZ,phase}=lot;
  const front=side>0?x+w:x,center=z+d/2,entry=entryZ-center;
  if(phase==='done'||phase==='garden'){
   garden(b,d,entry,phase==='done');return;
  }
  const {block}=b;
- const left=entry>0?-1:1,storage=left*(d/2-1.08);
- projectBoard(b,storage,phase);
- if(phase==='clear'||phase==='road'||phase==='foundation')timber(b,storage,lot.wood);
+ if(!rebuild){
+  const left=entry>0?-1:1,storage=left*(d/2-1.08);
+  projectBoard(b,storage,phase);
+  if(phase==='clear'||phase==='road'||phase==='foundation')timber(b,storage,lot.wood);
+ }
  if(phase==='road')roadworks(b,lot.roads[lot.roadCount],front,center,side);
  if(phase==='clear'||phase==='road'){
   // Two lengths of striped survey tape along the sides of the footprint.
@@ -231,7 +235,7 @@ function plot(b,lot){
    block(x,.47,z,.083,.94,.083,WOOD);
    block(x,.92,z,.095,.16,.095,AMBER);
   }
- }else construction(b,w,h,d,entry,phase);
+ }else construction(b,w,h,d,entry,phase,rebuild);
 }
 
 function planter(b,x,z,w,d){
@@ -327,6 +331,32 @@ function garden(b,d,entry,done){
  }
 }
 
+function plotMaterial(snow){
+ const material=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.83,metalness:.015});
+ snowSurface(material,snow);
+ return material;
+}
+
+function plotMesh(lot,material,rebuild=false){
+ const {id,bounds:[[x,y,z],[w,,d]],phase,side}=lot;
+ const b=builder(Math.round(x*713+z*1897));
+ plot(b,lot,rebuild);
+ const mesh=new THREE.Mesh(b.geometry(),material);
+ mesh.name=(rebuild?'Rebuild – ':'Village – ')+id+' / '+phase;
+ mesh.position.set(side>0?x+w:x,y,z+d/2);
+ mesh.scale.x=side;
+ mesh.userData.phase=phase;
+ mesh.castShadow=mesh.receiveShadow=true;
+ mesh.updateMatrix();mesh.matrixAutoUpdate=false;
+ return mesh;
+}
+
+// A destroyed home can still own its completed TownGrowth garden. Its
+// temporary worksite therefore owns its own geometry and material.
+export function rebuildPlot(site,snow){
+ return plotMesh(site,plotMaterial(snow),true);
+}
+
 export class TownGrowthView{
  constructor(scene){
   this.scene=scene;
@@ -341,27 +371,16 @@ export class TownGrowthView{
    }
   }
   for(const lot of townGrowth){
-   const {id,bounds:[[x,y,z],[w,,d]],phase,side,wood,roadCount}=lot;
+   const {id,phase,wood,roadCount}=lot;
    // Lots have immutable positions. Work timers change far more often than
    // construction stages, so skip geometry work for all intermediate ticks.
    const old=this.lots.get(id);
    const logs=phase==='clear'||phase==='road'||phase==='foundation'?Math.min(10,wood||0):0;
    if(old&&old.userData.phase===phase&&old.userData.roadCount===roadCount&&old.userData.logs===logs)continue;
-   const b=builder(Math.round(x*713+z*1897));
-   plot(b,lot);
-   const geometry=b.geometry();
    if(old){old.removeFromParent();old.geometry.dispose();}
-   if(!this.material){
-    this.material=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.83,metalness:.015});
-    snowSurface(this.material,this.snow);
-   }
-   const mesh=new THREE.Mesh(geometry,this.material);
-   mesh.name='Village – '+id+' / '+phase;
-   mesh.position.set(side>0?x+w:x,y,z+d/2);
-   mesh.scale.x=side;
-   mesh.userData={phase,roadCount,logs};
-   mesh.castShadow=mesh.receiveShadow=true;
-   mesh.updateMatrix();mesh.matrixAutoUpdate=false;
+   this.material??=plotMaterial(this.snow);
+   const mesh=plotMesh(lot,this.material);
+   mesh.userData.roadCount=roadCount;mesh.userData.logs=logs;
    this.lots.set(id,mesh);this.scene.add(mesh);
   }
  }

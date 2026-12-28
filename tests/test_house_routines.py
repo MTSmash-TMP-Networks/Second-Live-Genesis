@@ -7,7 +7,7 @@ from unittest.mock import patch
 from free_world import FreeWorld, HouseAction, L, SPAWN, ray_box
 from game_accounts import DEFAULT_AVATAR
 from house_routines import timetable
-from house_fire import ignite
+from house_fire import COLLAPSE, ignite, tick as tick_house_fires
 from test_house_routes import route_houses
 
 
@@ -117,6 +117,37 @@ class HouseRoutines(unittest.TestCase):
         self.assertFalse(self.v.sheltered(npc['position']))
         self.assertFalse(npc['homeRoutine'])
         self.assertFalse(npc.get('seat'))
+
+    def test_housemates_pass_the_shared_lamp_after_rebuild(self):
+        self.hour = 23.25
+        self.w.growth.remaining = math.inf
+        self.v.npcs = [self.v.life.actors[slot] for slot in (-101, -105)]
+        key = 'building-1-0'
+        house = self.v.structure.rows[key]
+        self.advance(32.)
+        for npc in self.v.npcs:
+            self.assertEqual(npc['activity'], 'sleeping')
+        self.assertTrue(ignite(self.w, key, house['bounds'][0], self.now))
+        for _ in range(round(20*COLLAPSE)+1):
+            tick_house_fires(self.w, self.now+.05)
+            self.advance(.05)
+        self.assertEqual(house['hp'], 0)
+        for npc in self.v.npcs:
+            self.assertFalse(npc.get('seat'))
+            self.assertFalse(self.v.sheltered(npc['position']))
+
+        # Both occupants wait beside the same lamp. The one nearer the
+        # entrance must not walk back into the other to start the route.
+        job = next(t for t in self.w.maintenance.targets() if t['building']==key)
+        self.assertTrue(self.w.maintenance.repair(job))
+        self.advance(40.)
+        beds = set()
+        for npc in self.v.npcs:
+            self.assertEqual(npc['activity'], 'sleeping')
+            self.assertEqual(npc['seat']['type'], 'bed')
+            self.assertEqual(self.w.furniture_part(npc['seat']['id'])['building'], key)
+            beds.add(npc['seat']['id'])
+        self.assertEqual(len(beds), 2)
 
     def test_timetable_stagger_and_midnight(self):
         self.assertEqual(timetable(21.6,0),('sleep',0))

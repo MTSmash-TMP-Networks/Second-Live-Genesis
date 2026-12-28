@@ -141,7 +141,11 @@ class HouseFireTests(unittest.TestCase):
         transport = w.maintenance.transport
         transport.target = job
         self.assertFalse(transport.parking_clear([-80.,0.,-49.],part['bounds'][0]))
-        self.assertTrue(transport.parking_clear([-70.,0.,-49.],part['bounds'][0]))
+        # The cab would protrude into the lane even though the truck's
+        # centre is on paving. There is room beyond the front corner.
+        self.assertEqual(w.traffic.tire_surfaces.at(-67.5,-49.), 'street')
+        self.assertFalse(transport.parking_clear([-70.,0.,-49.],part['bounds'][0]))
+        self.assertTrue(transport.parking_clear([-72.,0.,-30.],part['bounds'][0]))
         self.assertFalse(w.maintenance.ready(job,self.now))
         self.now += 10.
         self.assertTrue(w.maintenance.ready(job,self.now))

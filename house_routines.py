@@ -194,7 +194,15 @@ class Resident:
         village = world.village
         # The last few centimetres matter at narrow landings. Do not cut
         # a corner when walking around the bed or onto the highest tread.
-        if math.hypot(p[0]-q[0],p[2]-q[2]) <= (self.lane_tolerance if q == self.lane else .035) and abs(p[1]-q[1]) <= .15:
+        reached = math.hypot(p[0]-q[0],p[2]-q[2]) <= (self.lane_tolerance if q == self.lane else .035)
+        # After an evacuation, housemates can queue at the same lamp.
+        # A resident already on the house side of that corner can proceed
+        # without backing into the person occupying the pavement waypoint.
+        if (not reached and q == self.lane and abs(p[2]-q[2]) <= .10
+                and 0. < (q[0]-p[0])*self.building['door']['side'] < .85):
+            reached = any(r.actor['hp'] > 0 and math.dist(r.actor['position'], q) < .55
+                          for r in self.housemates)
+        if reached and abs(p[1]-q[1]) <= .15:
             self.pending.pop(0)
             if forward:
                 self.path.append(q)

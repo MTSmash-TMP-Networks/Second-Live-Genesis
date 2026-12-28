@@ -91,7 +91,7 @@ class TownGrowth:
         self.tasks = {}
         self.remaining = 15.
         self.next_spawn = 0.
-        self.colliders = []
+        self._project_colliders = []
         with closing(sqlite3.connect(world.path)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS town_projects (id TEXT PRIMARY KEY, state TEXT NOT NULL)')
             saved = dict(db.execute('SELECT id,state FROM town_projects'))
@@ -160,18 +160,30 @@ class TownGrowth:
         # Retain all live doors, lights, damage and indexes of existing homes.
         extra = VillageStructure(self.world.path, [house(self.world, key)])
         village.rows.update(extra.rows)
+        # At startup register() runs after saved projects are installed.
+        # A live handover must also expose the house to fire and spread
+        # immediately, without resetting existing fires and ruins.
+        if hasattr(self.world, 'fire_sites'):
+            self.world.fire_sites.update(extra.rows)
         for name in ('rows', 'by_building', 'colliders', 'parts', 'room_doors'):
             getattr(village.structure, name).update(getattr(extra, name))
+
+    @property
+    def colliders(self):
+        # Both kinds of worksite use the same server and browser collision
+        # channel. A rebuilding crew never replaces a live expansion lot.
+        site = self.world.maintenance.rebuild_solid
+        return self._project_colliders + [site] if site else self._project_colliders
 
     def refresh(self):
         self.world.traffic.tire_surfaces.set_town_roads(
             r for p in self.projects.values() for r in p['roads'][:p['roadCount']])
-        self.colliders = []
+        self._project_colliders = []
         row = self.active
         if row and row['phase'] in ('foundation','frame','roof'):
             b,s = row['bounds']
             h = {'foundation':.32, 'frame':3., 'roof':s[1]}[row['phase']]
-            self.colliders = [dict(id='worksite:'+row['id'], kind='worksite', hp=100,
+            self._project_colliders = [dict(id='worksite:'+row['id'], kind='worksite', hp=100,
                                    bounds=[b[:],[s[0],h,s[2]]])]
         self.reserved = [box for p in self.projects.values() for box in footprints(p)]
         # Keep exactly the same trunk clearance during regrowth as at harvest.

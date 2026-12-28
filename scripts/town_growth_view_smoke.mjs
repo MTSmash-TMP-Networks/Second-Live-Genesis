@@ -7,6 +7,7 @@ import {chromium} from 'playwright-core';
 const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
  import * as THREE from 'three';
  import {TownGrowthView} from './web/engine/town_growth.js';
+ import {VillageView} from './web/engine/village.js';
  const check=(v,why)=>{if(!v)throw Error(why);};
  const scene=new THREE.Scene(),view=new TownGrowthView(scene);
  const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
@@ -64,7 +65,53 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   check(renderer.getContext().getError()===0,'WebGL');
   return current.geometry.index.count/3;
  };
+ let village;
+ window.rebuild=phase=>{
+  if(!village){
+   village=new VillageView(scene,{deferModels:true});
+   village.set([native,right].map(lot=>({...lot,kind:'house',hp:0,damage:{'-1':4}})),[]);
+   check(view.lots.get('a').userData.phase==='done','existing garden');
+  }
+  const entry=village.buildings.get('a'),ruin=entry.ruin.root,garden=view.lots.get('a');
+  const site={id:native.id,bounds:native.bounds,entryZ:native.entryZ,side:native.side,phase};
+  const old=entry.worksite;
+  let disposed=0;
+  old?.geometry.addEventListener('dispose',()=>disposed++);
+  old?.material.addEventListener('dispose',()=>disposed++);
+  village.syncRebuild(site);
+  const mesh=entry.worksite;
+  if(old)check(!old.parent&&disposed===2,'dispose previous worksite');
+  village.set([...village.buildings.values()].map(e=>({...e.row})),[]);
+  village.syncRebuild({...site});
+  check(mesh===entry.worksite&&entry.ruin.root===ruin&&garden===view.lots.get('a'),'reuse worksite, debris and garden');
+  check(ruin.visible===(phase==='clear'),'rubble while clearing only');
+  village.updateRange({x:-250,y:0,z:100},40);
+  check(!mesh.visible&&!ruin.visible,'cull worksite');
+  village.updateRange({x:2,y:0,z:2},60);
+  check(mesh.visible&&ruin.visible===(phase==='clear'),'culling preserves stage');
+  const geometry=mesh.geometry;
+  geometry.computeBoundingBox();
+  check(geometry.boundingBox.max.x<=0,'workers and established garden remain clear');
+  check(geometry.index.count>3&&geometry.index.count<45000,'rebuild triangle budget');
+  for(const a of Object.values(geometry.attributes))check(a.array.every(Number.isFinite),'finite worksite');
+  camera.position.set(12.5,6.9,8.35);camera.lookAt(-1.6,2.15,0);
+  renderer.render(scene,camera);
+  check(renderer.getContext().getError()===0,'rebuild WebGL');
+ };
  window.finish=()=>{
+  const a=village.buildings.get('a'),b=village.buildings.get('b');
+  const site={...right,phase:'frame'};
+  village.syncRebuild(site);
+  check(!a.worksite&&a.ruin.root.visible&&!b.ruin.root.visible,'crew moves to another ruin');
+  check(b.worksite.scale.x===-1&&b.worksite.position.x===18,'mirrored foundation');
+  village.syncRebuild();
+  check(!b.worksite&&b.ruin.root.visible,'cancel restores debris');
+  village.syncRebuild(site);
+  const frame=b.worksite,ruin=b.ruin.root;
+  village.set([{...right,kind:'house',hp:100,damage:{}}],[]);
+  village.syncRebuild(site);
+  check(!b.worksite&&!frame.parent&&!ruin.parent&&!b.ruin,'restored house supersedes late worksite');
+  village.set([],[]);
   const legacy={...native,id:'legacy',bounds:[[-90,0,13],[10,6.6,10]],entryZ:18};
   for(const phase of ['frame','done']){
    view.sync([{...legacy,phase}]);
@@ -97,6 +144,10 @@ try{
  for(const phase of ['clear','road','foundation','frame','roof','garden','done']){
   triangles[phase]=await page.evaluate(p=>window.renderStage(p),phase);
   if(process.env.GROWTH_PREVIEWS)await page.screenshot({path:resolve(process.env.GROWTH_PREVIEWS,phase+'.jpg')});
+ }
+ for(const phase of ['clear','foundation','frame','roof']){
+  await page.evaluate(p=>window.rebuild(p),phase);
+  if(process.env.GROWTH_PREVIEWS)await page.screenshot({path:resolve(process.env.GROWTH_PREVIEWS,'rebuild-'+phase+'.jpg')});
  }
  await page.evaluate(()=>window.finish());
  assert.deepEqual(errors,[]);

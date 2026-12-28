@@ -98,7 +98,11 @@ function kitFor(root,rig,scale,roadCrew){
 export function builderAction(p,moving,allowed,distance){
  if(!allowed||distance>45||p.medicalState||p.dead||p.seat||p.weapon||p.vehicle)return null;
  if(p.maintenanceRole){
-  if(moving||!p.roadRepair||p.activity!=='repair')return null;
+  if(moving||p.activity!=='repair')return null;
+  if(p.rebuildPhase==='clear')return 'shovel';
+  if(p.rebuildPhase==='foundation')return p.maintenanceRole==='lead'?'pave':'shovel';
+  if(p.rebuildPhase==='frame'||p.rebuildPhase==='roof')return 'hammer';
+  if(!p.roadRepair)return null;
   return p.maintenanceRole==='lead'?'shovel':'pave';
  }
  if(!p.builderRole)return null;

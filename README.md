@@ -16,6 +16,9 @@ und Einschränkungen: [Debian Native](docs/DEBIAN-NATIVE.md).
 
 ## Neu in 0.16.23
 
+- **Wiederaufbau nach Hausbränden** – Sobald der Brand vorbei und der Bauplatz frei ist, fährt das Werkstattteam mit dem Lkw vor. Es räumt den Schutt weg, legt das Fundament und baut Wände und Dach wieder auf. Die vier Bauphasen dauern zusammen rund 28 Sekunden zuzüglich Anfahrt und Wartezeiten. Die Bewohner können anschließend nach Hause zurückkehren. Das funktioniert auch bei Häusern, die NPCs gerade erst gebaut haben.
+- **Unterbrochene Arbeiten** – Solange jemand auf dem Bauplatz steht oder dort ein Fahrzeug parkt, wartet die Crew oder versucht es später erneut. Nach einem Serverneustart bleiben fertige Häuser erhalten. Bei einer unfertigen Ruine beginnt das Team wieder mit dem Aufräumen.
+
 - **Rettungsgasse** – Bei Einsatzfahrten von Rettungsdienst, Feuerwehr und Polizei bremsen NPC-Fahrer, blinken und fahren nach rechts, soweit Platz ist. Querverkehr wartet vor der Kreuzung. Nach der Durchfahrt fädeln sich die Fahrzeuge wieder ein. Wenn du selbst ein Einsatzfahrzeug fährst, genügt Blaulicht oder Sirene. Das orange Warnlicht am Abschleppwagen löst keine Rettungsgasse aus.
 - **Krankenwagen** – Auf freier, trockener Strecke fährt der Rettungswagen bis zu 49 km/h. Bei Stau sucht er auf der Hin- und Rückfahrt einen freien Weg. Falls nötig setzt er vorsichtig zurück.
 - **Nach einem Zusammenstoß** – Wer noch fahren kann, rangiert zurück auf die eigene Strecke. Beim Ausweichen achten die Fahrer auf Fußgänger, andere Fahrzeuge und Hindernisse.

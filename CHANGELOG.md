@@ -2,6 +2,9 @@
 
 ## 0.16.23
 
+- Workshop crews rebuild burnt-out homes in four visible stages, keep occupied plots clear and retry interrupted jobs. Completed homes retain their rooms and doors across restarts. New homes enter the fire registry as soon as construction finishes.
+- Workers walk the final step to the measured work position. Evacuated housemates can pass each other on the way home.
+
 - Traffic pulls over for ambulances, police and fire engines, waits at crossings and merges back after the response. A player driving an emergency vehicle can request priority with either the blue lights or the siren.
 - Ambulances accelerate on clear roads and reroute around blocked or slow queues on pickup and transport. Drivable NPC cars recover from contact and return to their own routes without respawning.
 

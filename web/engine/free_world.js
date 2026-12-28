@@ -1313,7 +1313,7 @@ export class FreeWorldView{
      this.npcGait?.invalidate(a.g);
     }
     if(p.builderRole||p.maintenanceRole){
-     const changed=p.activity!==a.target?.activity||p.roadRepair!==a.target?.roadRepair;
+     const changed=p.activity!==a.target?.activity||p.roadRepair!==a.target?.roadRepair||p.rebuildPhase!==a.target?.rebuildPhase;
      if(changed)a.poseAt=-Infinity;
      if(changed||p.dead||p.medicalState||p.vehicleDownRemaining>0||p.hitSeq>(a.hitSeq||0))stowBuilderTool(a.g);
     }
@@ -1715,6 +1715,7 @@ export class FreeWorldView{
   this.swing=null;this.localShot=null;
   this.blastFires?.clear();this.houseFires?.clear();
   this.roadWorks?.clear();
+  this.village.syncRebuild(null);
   for(const plot of this.buildingRuins.values())plot.dispose();
   this.buildingRuins.clear();this.ruinTime=-Infinity;this.village.siteScars?.clear();
   this.swimWater?.dispose();this.swimWater=null;
