@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import {snowSurface} from './street_finish.js';
 import {fracturedSolids,towerSolids} from './harbor_fracture.js';
 import {recordPart,harborDamage} from './harbor_damage.js';
-import layout from './harbor_layout.json';
-import profiles from './round_objects.json';
+import layout from './harbor_layout.json' with { type: 'json' };
+import profiles from './round_objects.json' with { type: 'json' };
 import {detailRanges,harborDetails} from './harbor_details.js';
 
 const lobbyHeight=3.9;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import profiles from './round_objects.json';
+import profiles from './round_objects.json' with { type: 'json' };
 import {CurvedImpacts} from './curved_impact.js';
 import {recordPart,showDetail} from './harbor_damage.js';
 import {tintNativeStructure} from './structure_damage.js';

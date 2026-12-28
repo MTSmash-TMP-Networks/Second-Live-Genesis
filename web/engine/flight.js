@@ -1,5 +1,5 @@
 import {roundPart} from './harbor_fracture.js';
-import catalog from './frontier_sites.json';
+import catalog from './frontier_sites.json' with { type: 'json' };
 import {splitSolids} from './structure_fracture.js';
 import {createAircraft,createFrontierSites,siteKey} from './frontier_sites.js';
 import {createFrontierWater} from './frontier_water.js';

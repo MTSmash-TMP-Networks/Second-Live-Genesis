@@ -1,6 +1,6 @@
 import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
 import {CurvedImpacts,meshSources} from './curved_impact.js';
-import catalog from './frontier_sites.json';
+import catalog from './frontier_sites.json' with { type: 'json' };
 import {exposedCore} from './harbor_fracture.js';
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
