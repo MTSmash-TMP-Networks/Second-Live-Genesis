@@ -2,6 +2,11 @@ name: Civilian world life
 on:
   pull_request:
     paths:
+      - 'city_life.py'
+      - 'free_traffic.py'
+      - 'traffic_flow.py'
+      - 'village_event.py'
+      - 'tests/test_city_life.py'
       - 'house_routines.py'
       - 'free_world.py'
       - 'village.py'
@@ -11,6 +16,11 @@ on:
   push:
     branches: [main]
     paths:
+      - 'city_life.py'
+      - 'free_traffic.py'
+      - 'traffic_flow.py'
+      - 'village_event.py'
+      - 'tests/test_city_life.py'
       - 'house_routines.py'
       - 'free_world.py'
       - 'village.py'
@@ -29,6 +39,7 @@ jobs:
           python-version: '3.13'
       - run: |
           python -m unittest discover -s tests -p test_world_life.py -v
+          python -m unittest discover -s tests -p test_city_life.py -v
           python -m unittest discover -s tests -p test_realtime_npc_traffic.py -v
           python -m unittest discover -s tests -p test_traffic_stalls.py -v
           python -m unittest discover -s tests -p test_free_combat.py -v

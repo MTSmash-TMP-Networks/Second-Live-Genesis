@@ -82,7 +82,7 @@ class TrafficFlow:
                 arm=arm_for([before[0]-x,before[1]-z],arms)
                 self.routes[i].append({'junction':j,'d':d,'arm':arm})
     def info(self,c):
-        if not c.get('npc') or c.get('parked') or c.get('fireEngine') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
+        if not c.get('npc') or c.get('parked') or c.get('commuteConnector') or c.get('fireEngine') or c.get('serviceState') or c.get('owner') is not None or c['hp']<=0:return None
         index=c['route'];route=self.traffic.routes[index]
         if isinstance(c.get('passPath'),TaxiApproach):
             # The stand joins from the south. The loop itself approaches
@@ -184,7 +184,7 @@ class TrafficFlow:
                 car.get('parked') or car.get('owner') is not None or car.get('towed') or
                 car['hp']<=0 or car.get('serviceState') or car.get('fireAt') is not None or
                 car.get('driverFlee') or car.get('eventStop') or car.get('eventDropoffD') is not None or
-                car.get('taxiDropoffD') is not None or car.get('taxiWait') or
+                car.get('commuterSlot') is not None or car.get('taxiDropoffD') is not None or car.get('taxiWait') or
                 self.traffic.last<car.get('taxiHailUntil',0.) or
                 car.get('passPath') or gap(car['position'],plan['position'])>.15 or
                 car['route']!=plan['route'] or abs(car['d']-plan['d'])>.15 or
@@ -446,20 +446,22 @@ class TrafficFlow:
         if work_cap is not None:
             target=min(target,work_cap)
             gate=work_cap if gate is None else min(gate,work_cap)
-        drop=taxi_drop if taxi_drop is not None else c.get('eventDropoffD')
+        commute_drop=c.get('commuteStopD')
+        drop=taxi_drop if taxi_drop is not None else commute_drop if commute_drop is not None else c.get('eventDropoffD')
         if drop is not None:
-            remaining=(drop-c['d'])%route.length if taxi_drop is not None else max(0.,signed_distance(route,c['d'],drop))
+            remaining=(drop-c['d'])%route.length if taxi_drop is not None or commute_drop is not None else max(0.,signed_distance(route,c['d'],drop))
+            if commute_drop is not None and (remaining<.001 or remaining>route.length-.001):remaining=0.
             if access:remaining+=access.join-d
             elif taxi_drop is not None and (remaining<.001 or remaining>route.length-.001):
                 remaining=0.;c.pop('taxiDropoffD',None);c['taxiWait']=True
             # The next step already consumes speed * step of braking room.
-            loss=4.5*grip*step if taxi_drop is not None else 0.
+            loss=4.5*grip*step if taxi_drop is not None or commute_drop is not None else 0.
             target=min(target,math.sqrt(9.*grip*remaining+loss*loss)-loss)
             stop_cap=remaining/max(.001,step)
             gate=stop_cap if gate is None else min(gate,stop_cap)
         if target>0.:target=self.follow_speed(c,target)
         # Detect a traffic obstruction early, not only after touching it.
-        if work_cap is None and not access and not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
+        if work_cap is None and not access and not burning and not c.get('driverFlee') and not c.get('eventStop') and c.get('eventDropoffD') is None and c.get('commuterSlot') is None and taxi_drop is None and not taxi_hold and self.build_pass(world,c,route,local,now):
             if self.pass_step(world,c,step,local,now):transmission(c,c['speed'],.45,step);return
         pending=getattr(self,'_pass_plan',None)
         if pending and pending['car'] is c:target=0.

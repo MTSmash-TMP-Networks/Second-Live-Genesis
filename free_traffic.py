@@ -1481,6 +1481,12 @@ class Traffic:
                  serviceState=None,speed=0.,steer=0.,brake=True,indicator=0,input=[0.,0.],abandoned=None)
         reset_motion(c)
         if getattr(world,'medical',None) and not c.get('eventDriver'):world.medical.queue_driver(c,now)
+        city=getattr(world,'city_life',None)
+        if city and c.get('commuterSlot') is not None:
+            # Fallback for worlds without a hospital: don't lose the saved
+            # resident when an ordinary defeated driver has no medical queue.
+            n=city.displaced_driver(c,self.safe_exit(world,c) or c['position'],c['yaw'],now)
+            if n is not None:world.village.damage_npc(n,None,100,now,'torso')
         return True
 
     def disembark_npc(self,world,c,p,now):
@@ -2457,6 +2463,8 @@ class Traffic:
             exit_p=self.safe_exit(world,c,player)
             need(exit_p is not None,'Kein Platz zum Aussteigen des Fahrers')
             self.disembark_npc(world,c,exit_p,now)
+        city=getattr(world,'city_life',None)
+        if city:city.vehicle_taken(c)
         c.pop('passPath',None);c.pop('passTrail',None)
         c.update(driverHp=100,driverDefeatedAt=None,driverDisabledAt=None,driverFlee=False)
         c.pop('serviceAvatar',None);c.pop('eventAvatar',None);c.pop('eventStop',None)
@@ -2826,6 +2834,9 @@ class Traffic:
                             for wheel,spin in enumerate(c['wheelSpin']):
                                 if spin<=.05:c['wheelRoll'][wheel]=speed*(1.-c['wheelLock'][wheel])
                     row=world.players[c['owner']];row.update(position=q[:],yaw=angle,weapon=None)
+                    continue
+                city=getattr(world,'city_life',None)
+                if city and c.get('commuterSlot') is not None and city.step_car(c,step,static,sim_now):
                     continue
                 if not c['npc']:
                     if body_enabled(c) and (c.get('airborne') or abs(c.get('verticalSpeed',0.))>.025 or abs(c.get('pitchRate',0.))>.025 or abs(c.get('rollRate',0.))>.025):

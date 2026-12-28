@@ -445,6 +445,8 @@ class FreeWorld:
         # it under the first driver's simulation lock can take several ticks.
         if self.native_buildings.get('service') and self.medical.station:
             self._hospital_layout = self.hospital_collision_index()
+        from city_life import CityLife
+        self.city_life=CityLife(self)
 
     def invalidate_station_snapshot(self,service,parts=(),module=None,*,collision=True):
         if collision and service is self.medical:
@@ -843,6 +845,7 @@ class FreeWorld:
                 'vehicles':self.traffic.snapshot(self.players,event_now),'trafficTime':self.traffic.simulation_time(),
                 'trafficSignals':self.traffic.flow.snapshot(),'streetFurniture':self.street_damage_snapshot(),'towTruck':service.snapshot(event_now) if service else None,
                 'ambulance':self.medical.snapshot(event_now),'npcs':self.village.snapshot(),
+                'cityLife':self.city_life.snapshot(),
                 'corpses':self.village.corpses(self.clock())+self.player_defeats(self.clock()),
                 'peers':[{**{k:r[k] for k in ('slot','nickname','avatar','position','yaw','stance','hp','life','score','weapon')},**self.peer_hit_fields(r,self.clock()),
                           'seat':r.get('seat'),'vehicle':r.get('vehicle'),'parachute':parachute_pose(r)} for r in self.players.values()]}
@@ -1702,6 +1705,7 @@ class FreeWorld:
         out['maintenance']=self.maintenance.snapshot()
         if self.site_work.site:out['constructionWork']=self.site_work.public
         out['cellLocks']=self.cell_locks
+        out['cityLife']=self.city_life.snapshot()
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())+self.player_defeats(self.clock())
         # A client can request a lost index even when its world revision is

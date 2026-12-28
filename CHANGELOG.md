@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- World Life Phase 2: shared weekday/weekend calendar, market and café opening hours, shorter weekend shifts, two collision-validated private commuter cars with the existing residents and traffic AI, and mostly friendly taxi visitor encounters. Show the calendar and nearby shop opening status in the HUD. Preserve the regular traffic fleet and existing world clock.
+
 - Add five selectable Low Poly player identities from the supplied model pack, with fitted 52-joint skinning and original in-place idle, walk, run, crouch and crouch-walk clips. Use the existing pose/vehicle/prop system, lazy-loaded local meshopt GLBs and verified native/Docker staging. Keep the original 20 Rocketbox indices and NPC roster unchanged.
 
 - Route the west-country curve around the third completed town house; migrate saved road layouts to version 4 without moving buildings or player objects. Verify both traffic directions, full-route vehicle clearance, terrain support and rain driving with all town houses built.

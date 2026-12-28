@@ -89,7 +89,9 @@ class VillageEvent:
         selected=self.choose_taxi()
         if selected is None:return False
         _,c,d=selected
-        return self.start(c['position'],now,arrival_car=c,dropoff_d=d)
+        # Most visitors now have a peaceful reason to come into town.
+        mode='social' if self.rng.random()<.78 else 'incident'
+        return self.start(c['position'],now,arrival_car=c,dropoff_d=d,mode=mode)
 
     def arrival(self,now):
         w=self.world;n=self.actor;c=w.traffic.cars.get(self.car_id)
@@ -115,13 +117,16 @@ class VillageEvent:
                  trail=[],next_action=now,motionReset=n.get('motionReset',0)+1)
         w.village.npcs.append(n)
         self.release_reservation()
-        self.phase='approach';self.deadline=now+22.;self.arrival_stop_at=None
+        self.phase='greet' if self.mode=='social' else 'approach';self.deadline=now+22.;self.arrival_stop_at=None
         # The taxi still has the same NPC driver, route and transmission.
         # It resumes normal traffic on the very next fixed simulation step.
 
-    def start(self,p,now,arrival_car=None,dropoff_d=None):
+    def start(self,p,now,arrival_car=None,dropoff_d=None,mode='incident'):
         if self.actor is not None:return False
         self.life+=1
+        self.mode=mode
+        self.greeting=None
+        self.greeting_check=now
         self.actor={'slot':EVENT_SLOT,'nickname':'Unbekannter Besucher','avatar':dict(EVENT_AVATAR),'eventRole':'visitor',
                     'position':p[:],'home':p[:],'yaw':0.,'stance':'walk','weapon':None,'hp':100,'life':self.life,'score':0,
                     'target':None,'velocity':[0.,0.,0.],'moving':False,'trail':[],'route':0,'patrol_turn_until':0.,
@@ -133,7 +138,7 @@ class VillageEvent:
             arrival_car.update(eventTaxi=True,eventPassenger=dict(self.actor['avatar']),eventDropoffD=dropoff_d)
         else:
             self.world.village.npcs.append(self.actor)
-            self.phase='approach';self.deadline=now+22.
+            self.phase='greet' if mode=='social' else 'approach';self.deadline=now+22.
         self.target_slot=None
         return True
 
@@ -159,6 +164,34 @@ class VillageEvent:
                ray_box(origin,direction,*w.body_box(other['position']),length)<length-.25
                for other in w.village.npcs):return None
         return {'origin':origin,'direction':direction,'distance':length,'impact':True}
+
+    def greet(self,now,dt):
+        n=self.actor;w=self.world
+        if now>=self.deadline:
+            n['dialogue']=None;self.phase='leave';return
+        if self.greeting is not None:
+            n.update(activity='talk',dialogue=self.greeting)
+            return
+        def eligible(p):
+            return (p is not n and p['hp']>0 and
+                    not any(p.get(key) for key in ('staffRole','eventRole','medicalState','seat','weapon','target','driverCar'))
+                    and distance(p['position'],n['position'])<12.)
+        check=now>=self.greeting_check
+        target=next((p for p in w.village.npcs if p['slot']==self.target_slot and eligible(p)),None)
+        if check:
+            self.greeting_check=now+.6
+            candidates=[p for p in w.village.npcs if eligible(p) and not w.village.sheltered(p['position'])]
+            target=min(candidates,key=lambda p:distance(p['position'],n['position']),default=None)
+            self.target_slot=target['slot'] if target else None
+        if target is None:return
+        p,q=n['position'],target['position']
+        if distance(p,q)>1.5:
+            self.walk(q,dt,now,stop=1.2);return
+        if not check or self.line_of_sight(target) is None:return
+        n['yaw']=math.atan2(p[0]-q[0],p[2]-q[2])
+        self.greeting=self.rng.choice(('Guten Tag!','Schönes Wetter heute.','Hallo, wie geht es?','Ich besuche heute die Stadt.'))
+        n.update(activity='talk',dialogue=self.greeting)
+        self.deadline=now+4.
 
     def attack(self,now,dt):
         n=self.actor;w=self.world
@@ -199,7 +232,7 @@ class VillageEvent:
     def eligible_car(self,c):
         if not (c and c['npc'] and not c.get('police') and not c.get('fireEngine') and not c.get('owner') and not c.get('driverAway') and not c.get('parked') and
                 c['hp']>65 and not c.get('towed') and not c.get('serviceState') and not c.get('passPath') and
-                c.get('fireAt') is None and not c.get('driverFlee') and not c.get('eventDriver') and not c.get('eventTaxi') and not c.get('passenger') and not c.get('taxiHailUntil',0)>self.world.clock()):return False
+                c.get('fireAt') is None and not c.get('driverFlee') and not c.get('eventDriver') and not c.get('commuterSlot') and not c.get('eventTaxi') and not c.get('passenger') and not c.get('taxiHailUntil',0)>self.world.clock()):return False
         if self.reserve_generation(c) is None:return False
         # The existing traffic controller follows this route; never jump an
         # off-route wreck or a player-parked car onto the road network.
@@ -333,6 +366,7 @@ class VillageEvent:
         if not self.observed(n['position'],80.):
             self.finish(now);return
         if self.phase=='approach':self.attack(now,dt)
+        elif self.phase=='greet':self.greet(now,dt)
         elif self.phase=='theft':self.theft(now,dt)
         else:
             n['weapon']=None
